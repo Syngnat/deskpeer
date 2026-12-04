@@ -89,7 +89,59 @@ public struct AppUpdateChecker: Sendable {
             .map { Int($0) ?? 0 }
     }
 
-    public static func formatReleaseNotes(_ raw: String) -> String {
+    public static func currentLocaleIdentifier() -> String {
+        Locale.preferredLanguages.first ?? Locale.current.identifier
+    }
+
+    private static func parseMarkdownHeading(_ trimmedLine: String) -> String? {
+        guard trimmedLine.hasPrefix("##") else { return nil }
+        let rest = trimmedLine.drop(while: { $0 == "#" })
+        guard rest.count < trimmedLine.count, let first = rest.first, first == " " || first == "\t" else {
+            return nil
+        }
+        return String(rest).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func classifyReleaseNotesHeading(_ title: String) -> String {
+        switch title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "中文", "简体中文", "中文说明", "更新说明", "zh", "zh-cn", "zh-hans":
+            return "zh"
+        case "english", "en", "en-us":
+            return "en"
+        default:
+            return ""
+        }
+    }
+
+    private static func isDownloadsHeading(_ title: String) -> Bool {
+        switch title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "downloads", "download", "下载", "安装包下载":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func stripDownloadsSection(_ normalized: String) -> String {
+        var kept: [String] = []
+        var skipping = false
+        for raw in normalized.components(separatedBy: "\n") {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            if let heading = parseMarkdownHeading(trimmed) {
+                if isDownloadsHeading(heading) {
+                    skipping = true
+                    continue
+                }
+                skipping = false
+            }
+            if !skipping {
+                kept.append(raw)
+            }
+        }
+        return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func selectLocalizedReleaseNotes(_ raw: String, locale: String = AppUpdateChecker.currentLocaleIdentifier()) -> String {
         let normalized = raw
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -98,11 +150,65 @@ public struct AppUpdateChecker: Sendable {
             return ""
         }
 
+        var zhLines: [String] = []
+        var enLines: [String] = []
+        var hasZh = false
+        var hasEn = false
+        var section = ""
+
+        for line in normalized.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let heading = parseMarkdownHeading(trimmed) {
+                switch classifyReleaseNotesHeading(heading) {
+                case "zh":
+                    section = "zh"
+                    hasZh = true
+                case "en":
+                    section = "en"
+                    hasEn = true
+                default:
+                    section = ""
+                }
+                continue
+            }
+            switch section {
+            case "zh":
+                zhLines.append(line)
+            case "en":
+                enLines.append(line)
+            default:
+                break
+            }
+        }
+
+        if !hasZh && !hasEn {
+            return stripDownloadsSection(normalized)
+        }
+
+        let zhBody = zhLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let enBody = enLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let preferZh = locale.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("zh")
+        if preferZh {
+            if !zhBody.isEmpty { return zhBody }
+            if !enBody.isEmpty { return enBody }
+            return ""
+        }
+        if !enBody.isEmpty { return enBody }
+        if !zhBody.isEmpty { return zhBody }
+        return ""
+    }
+
+    public static func formatReleaseNotes(_ raw: String, locale: String = AppUpdateChecker.currentLocaleIdentifier()) -> String {
+        let localized = selectLocalizedReleaseNotes(raw, locale: locale)
+        if localized.isEmpty {
+            return ""
+        }
+
         let headingRegex = try? NSRegularExpression(pattern: "^#{1,6}\\s+", options: [])
         let bulletRegex = try? NSRegularExpression(pattern: "^[-*]\\s+", options: [])
         let linkRegex = try? NSRegularExpression(pattern: "\\[([^\\]]+)\\]\\(([^)]+)\\)", options: [])
 
-        let lines = normalized.components(separatedBy: "\n").map { rawLine -> String in
+        let lines = localized.components(separatedBy: "\n").map { rawLine -> String in
             let trimmedRight = rawLine.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
             let trimmedStart = trimmedRight.drop(while: { $0 == " " || $0 == "\t" })
             let hasIndent = trimmedStart.startIndex > trimmedRight.startIndex
@@ -162,8 +268,12 @@ public struct AppUpdateChecker: Sendable {
         return nil
     }
 
-    public static func selectLatestIosRelease(from data: Data, currentVersion: String) throws -> AppReleaseInfo? {
-        let candidate = try selectLatestReleaseCandidate(from: data, currentVersion: currentVersion)
+    public static func selectLatestIosRelease(
+        from data: Data,
+        currentVersion: String,
+        locale: String = AppUpdateChecker.currentLocaleIdentifier()
+    ) throws -> AppReleaseInfo? {
+        let candidate = try selectLatestReleaseCandidate(from: data, currentVersion: currentVersion, locale: locale)
         return candidate?.info
     }
 
@@ -172,7 +282,11 @@ public struct AppUpdateChecker: Sendable {
         let checksumSumsUrl: URL?
     }
 
-    private static func selectLatestReleaseCandidate(from data: Data, currentVersion: String) throws -> ReleaseCandidate? {
+    private static func selectLatestReleaseCandidate(
+        from data: Data,
+        currentVersion: String,
+        locale: String = AppUpdateChecker.currentLocaleIdentifier()
+    ) throws -> ReleaseCandidate? {
         let releases = try JSONDecoder().decode([GitHubRelease].self, from: data)
         let eligible: [(release: GitHubRelease, version: String, ipa: GitHubAsset, ipaUrl: URL)] = releases.compactMap { release in
             guard !(release.draft ?? false),
@@ -209,7 +323,7 @@ public struct AppUpdateChecker: Sendable {
             releaseUrl: releaseUrl,
             size: latest.ipa.size ?? 0,
             sha256: digest,
-            releaseNotes: formatReleaseNotes(latest.release.body ?? "")
+            releaseNotes: formatReleaseNotes(latest.release.body ?? "", locale: locale)
         )
         return ReleaseCandidate(info: info, checksumSumsUrl: sumsUrl)
     }
@@ -235,7 +349,10 @@ public struct AppUpdateChecker: Sendable {
         }
     }
 
-    public func checkForUpdate(currentVersion: String) async throws -> AppReleaseInfo? {
+    public func checkForUpdate(
+        currentVersion: String,
+        locale: String = AppUpdateChecker.currentLocaleIdentifier()
+    ) async throws -> AppReleaseInfo? {
         guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=30") else {
             throw AppUpdateError.network("更新源地址无效。")
         }
@@ -256,7 +373,7 @@ public struct AppUpdateChecker: Sendable {
             throw AppUpdateError.network("检查更新失败（HTTP \(http.statusCode)）。")
         }
 
-        guard let candidate = try Self.selectLatestReleaseCandidate(from: data, currentVersion: currentVersion) else {
+        guard let candidate = try Self.selectLatestReleaseCandidate(from: data, currentVersion: currentVersion, locale: locale) else {
             return nil
         }
 

@@ -148,7 +148,7 @@ class UpdateManager(context: Context) {
                         apkUrl = apk.downloadUrl,
                         size = apk.size,
                         sha256 = checksum,
-                        releaseNotes = formatReleaseNotes(release.body),
+                        releaseNotes = formatReleaseNotes(release.body, currentAppLocaleTag()),
                         releaseUrl = release.htmlUrl,
                     ),
                 )
@@ -524,6 +524,12 @@ class UpdateManager(context: Context) {
     private fun sha256(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun currentAppLocaleTag(): String {
+        val locales = appContext.resources.configuration.locales
+        val active = if (!locales.isEmpty) locales[0] else Locale.getDefault()
+        return active.toLanguageTag()
     }
 
     private fun sha256(file: File): String {

@@ -376,6 +376,24 @@ struct DeskPeerCoreVerify {
         let formattedNotes = AppUpdateChecker.formatReleaseNotes("## Header\n- **Bold** [Link](https://example.com)\n\n\nBody")
         expect(formattedNotes == "Header\n• Bold Link\n\nBody", "formatReleaseNotes cleans Markdown")
         expect(AppUpdateChecker.formatReleaseNotes(" \r\n ") == "", "formatReleaseNotes collapses blank notes")
+        let bilingualBody = """
+        ## Downloads
+
+        Windows x64: [DeskPeer 0.0.48 installer](https://example.com/setup.exe)
+        iOS (unsigned IPA): [DeskPeer 0.0.48 unsigned IPA](https://example.com/48.ipa)
+
+        ### 中文
+
+        - 修复双端在线状态。
+
+        ### English
+
+        - Fix asymmetric presence.
+        """
+        expect(AppUpdateChecker.formatReleaseNotes(bilingualBody, locale: "zh-Hans") == "• 修复双端在线状态。", "formatReleaseNotes selects Chinese section and strips Downloads")
+        expect(AppUpdateChecker.formatReleaseNotes(bilingualBody, locale: "en-US") == "• Fix asymmetric presence.", "formatReleaseNotes selects English section and strips Downloads")
+        expect(AppUpdateChecker.formatReleaseNotes("### 中文\n\n- 仅中文", locale: "en") == "• 仅中文", "formatReleaseNotes falls back to Chinese when English missing")
+        expect(AppUpdateChecker.formatReleaseNotes("### English\n\n- English only", locale: "zh-Hans") == "• English only", "formatReleaseNotes falls back to English when Chinese missing")
         let mockSums = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *deskpeer-ios-0.0.44-unsigned.ipa\n"
         expect(
             AppUpdateChecker.parseSha256Sums(mockSums, assetName: "deskpeer-ios-0.0.44-unsigned.ipa") == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -395,6 +413,13 @@ struct DeskPeerCoreVerify {
             "selectLatestIosRelease picks latest non-draft IPA with notes"
         )
         expect(try AppUpdateChecker.selectLatestIosRelease(from: releaseJSON, currentVersion: "0.0.44") == nil, "selectLatestIosRelease returns nil when up to date")
+        let bilingualJSON = Data("""
+        [
+          {"tag_name":"v0.0.48","draft":false,"prerelease":false,"body":"## Downloads\\n\\nWindows x64: [Setup](https://example.com/setup.exe)\\n\\n### 中文\\n\\n- 中文条目\\n\\n### English\\n\\n- English item","assets":[{"name":"deskpeer-ios-0.0.48-unsigned.ipa","browser_download_url":"https://example.com/48.ipa","size":1234}]}
+        ]
+        """.utf8)
+        expect(try AppUpdateChecker.selectLatestIosRelease(from: bilingualJSON, currentVersion: "0.0.47", locale: "zh-Hans")?.releaseNotes == "• 中文条目", "selectLatestIosRelease filters zh notes")
+        expect(try AppUpdateChecker.selectLatestIosRelease(from: bilingualJSON, currentVersion: "0.0.47", locale: "en")?.releaseNotes == "• English item", "selectLatestIosRelease filters en notes")
 
         let bgMeta = BackgroundIpaDownloader.PendingDownloadMeta(
             version: "0.0.44",

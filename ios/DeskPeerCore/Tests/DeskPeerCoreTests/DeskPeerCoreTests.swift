@@ -421,6 +421,37 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(notes, "更新亮点\n• iOS: 新增 应用内检查更新\n• Android: 一键下载并安装\n\n说明\n普通描述")
         XCTAssertEqual(AppUpdateChecker.formatReleaseNotes(" \r\n "), "")
 
+        let bilingualReleaseBody = """
+        ## Downloads
+
+        Windows x64: [DeskPeer 0.0.48 installer](https://github.com/Syngnat/deskpeer/releases/download/v0.0.48/deskpeer-setup-0.0.48-amd64.exe)
+        iOS (unsigned IPA): [DeskPeer 0.0.48 unsigned IPA](https://github.com/Syngnat/deskpeer/releases/download/v0.0.48/deskpeer-ios-0.0.48-unsigned.ipa)
+
+        ### 中文
+
+        - 自动迁移历史默认信令地址。
+        - 修复双端在线状态不同步。
+
+        ### English
+
+        - Automatically migrate legacy default signaling URLs.
+        - Fix asymmetric online presence.
+        """
+        XCTAssertEqual(
+            AppUpdateChecker.formatReleaseNotes(bilingualReleaseBody, locale: "zh-Hans"),
+            "• 自动迁移历史默认信令地址。\n• 修复双端在线状态不同步。"
+        )
+        XCTAssertEqual(
+            AppUpdateChecker.formatReleaseNotes(bilingualReleaseBody, locale: "en-US"),
+            "• Automatically migrate legacy default signaling URLs.\n• Fix asymmetric online presence."
+        )
+        XCTAssertEqual(
+            AppUpdateChecker.formatReleaseNotes(bilingualReleaseBody, locale: ""),
+            "• Automatically migrate legacy default signaling URLs.\n• Fix asymmetric online presence."
+        )
+        XCTAssertEqual(AppUpdateChecker.formatReleaseNotes("### 中文\n\n- 仅中文", locale: "en"), "• 仅中文")
+        XCTAssertEqual(AppUpdateChecker.formatReleaseNotes("### English\n\n- English only", locale: "zh-Hans"), "• English only")
+
         let sums = """
         deadbeef  deskpeer-windows-0.0.44.exe
         0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *deskpeer-ios-0.0.44-unsigned.ipa
@@ -462,6 +493,22 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(available?.size, 300)
         XCTAssertEqual(available?.sha256, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         XCTAssertEqual(available?.releaseNotes, "新增\n• 支持更新弹窗")
+
+        let bilingualJson = """
+        [
+          {
+            "tag_name": "v0.0.48",
+            "draft": false,
+            "prerelease": false,
+            "body": "## Downloads\\n\\nWindows x64: [Setup](https://example.com/setup.exe)\\n\\n### 中文\\n\\n- 中文要点\\n\\n### English\\n\\n- English highlight",
+            "assets": [
+              {"name": "deskpeer-ios-0.0.48-unsigned.ipa", "browser_download_url": "https://example.com/48.ipa", "size": 300}
+            ]
+          }
+        ]
+        """.data(using: .utf8)!
+        XCTAssertEqual(try AppUpdateChecker.selectLatestIosRelease(from: bilingualJson, currentVersion: "0.0.47", locale: "zh-CN")?.releaseNotes, "• 中文要点")
+        XCTAssertEqual(try AppUpdateChecker.selectLatestIosRelease(from: bilingualJson, currentVersion: "0.0.47", locale: "en-US")?.releaseNotes, "• English highlight")
 
         let upToDate = try AppUpdateChecker.selectLatestIosRelease(from: json, currentVersion: "0.0.44")
         XCTAssertNil(upToDate)

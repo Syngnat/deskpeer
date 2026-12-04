@@ -74,4 +74,57 @@ class UpdateAssetsTest {
         assertEquals(expected, formatReleaseNotes(raw))
         assertEquals("", formatReleaseNotes("   \r\n  "))
     }
+
+    @Test
+    fun formatReleaseNotesFollowsLocaleAndStripsDownloads() {
+        val releaseBody = """
+            ## Downloads
+
+            Windows x64: [DeskPeer 0.0.48 installer](https://github.com/Syngnat/deskpeer/releases/download/v0.0.48/deskpeer-setup-0.0.48-amd64.exe)
+            Android arm64 (recommended): [DeskPeer 0.0.48 arm64-v8a APK](https://github.com/Syngnat/deskpeer/releases/download/v0.0.48/deskpeer-android-0.0.48-arm64-v8a.apk)
+            iOS (unsigned IPA): [DeskPeer 0.0.48 unsigned IPA](https://github.com/Syngnat/deskpeer/releases/download/v0.0.48/deskpeer-ios-0.0.48-unsigned.ipa)
+
+            ### 中文
+
+            - 自动迁移历史默认信令地址。
+            - 校验 Windows 旧目录系统服务。
+
+            ### English
+
+            - Automatically migrate legacy default signaling URLs.
+            - Detect stale Windows system services.
+        """.trimIndent()
+
+        assertEquals(
+            "• 自动迁移历史默认信令地址。\n• 校验 Windows 旧目录系统服务。",
+            formatReleaseNotes(releaseBody, "zh-CN"),
+        )
+        assertEquals(
+            "• 自动迁移历史默认信令地址。\n• 校验 Windows 旧目录系统服务。",
+            formatReleaseNotes(releaseBody, "zh-Hans"),
+        )
+        assertEquals(
+            "• Automatically migrate legacy default signaling URLs.\n• Detect stale Windows system services.",
+            formatReleaseNotes(releaseBody, "en-US"),
+        )
+        assertEquals(
+            "• Automatically migrate legacy default signaling URLs.\n• Detect stale Windows system services.",
+            formatReleaseNotes(releaseBody, ""),
+        )
+
+        val zhOnly = "### 中文\n\n- 仅中文说明"
+        assertEquals("• 仅中文说明", formatReleaseNotes(zhOnly, "en-US"))
+
+        val enOnly = "### English\n\n- English only note"
+        assertEquals("• English only note", formatReleaseNotes(enOnly, "zh-CN"))
+
+        val legacyWithDownloads = """
+            ## Downloads
+            - Windows x64: [Setup](https://example.com/setup.exe)
+
+            ## What's Changed
+            - Fixed crash
+        """.trimIndent()
+        assertEquals("What's Changed\n• Fixed crash", formatReleaseNotes(legacyWithDownloads, "zh-CN"))
+    }
 }
