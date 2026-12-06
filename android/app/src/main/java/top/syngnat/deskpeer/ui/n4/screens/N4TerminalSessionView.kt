@@ -99,7 +99,7 @@ fun N4TerminalSessionView(
     var targetRows by remember { mutableIntStateOf(28) }
     var followOutput by remember { mutableStateOf(true) }
 
-    val inputEnabled = !state.terminalExited
+    val inputEnabled = state.terminalReady && !state.terminalExited
 
     BackHandler {
         if (showShellPicker) showShellPicker = false else onExit()
@@ -141,8 +141,7 @@ fun N4TerminalSessionView(
         if (!inputEnabled) return
         if (command.isEmpty()) {
             viewModel.sendTerminalBytes(TerminalKeys.ENTER)
-        } else {
-            viewModel.sendTerminalText("$command\r")
+        } else if (viewModel.sendTerminalText("$command\r")) {
             command = ""
             followOutput = true
         }
@@ -229,12 +228,13 @@ fun N4TerminalSessionView(
             inputEnabled = inputEnabled,
             ctrlLatched = ctrlLatched,
             onToggleCtrl = { ctrlLatched = !ctrlLatched },
-            onSendBytes = viewModel::sendTerminalBytes,
+            onSendBytes = { viewModel.sendTerminalBytes(it) },
             onPaste = {
                 val text = clipboard.getText()?.text
                 if (!text.isNullOrEmpty()) viewModel.sendTerminalText(text)
             },
             onClear = viewModel::clearTerminal,
+            appCursorKeys = state.terminalAppCursorKeys,
             showRestart = state.terminalExited,
             restartAccent = state.terminalExited,
             onRestart = {

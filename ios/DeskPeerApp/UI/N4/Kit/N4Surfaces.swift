@@ -296,7 +296,7 @@ struct N4SessionKindPicker: View {
     private var modes: [(kind: SessionKind, title: String, icon: String)] {
         [
             (.desktop, L10n.t("远程桌面"), "desktopcomputer"),
-            (.files, L10n.t("文件传输"), "folder.badge.gearshape"),
+            (.files, L10n.t("文件管理"), "folder.badge.gearshape"),
             (.agent, "Agent CLI", "sparkles"),
             (.shell, L10n.t("远程 Shell"), "terminal"),
         ]

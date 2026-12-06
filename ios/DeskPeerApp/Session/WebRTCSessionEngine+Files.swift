@@ -23,6 +23,8 @@ final class FileTransferCoordinator: @unchecked Sendable {
         let totalBytes: Int64
     }
 
+    private static let maxCanceledTransferIds = 256
+
     private weak var engine: WebRTCSessionEngine?
     private let lock = NSLock()
     private var closed = false
@@ -30,6 +32,8 @@ final class FileTransferCoordinator: @unchecked Sendable {
     private var approvedDownloadDirs: [String: URL] = [:]
     private var downloadCompletedBytes: [String: Int64] = [:]
     private var canceledTransferIds: Set<String> = []
+    private var canceledTransferOrder: [String] = []
+    private var failReasonByTransferId: [String: String] = [:]
     private var pendingUploads: [PendingUploadBatch] = []
     private var activeUploadTask: Task<Void, Never>?
     private var activeUploadTransferId: String?
@@ -37,6 +41,31 @@ final class FileTransferCoordinator: @unchecked Sendable {
 
     init(engine: WebRTCSessionEngine) {
         self.engine = engine
+    }
+
+    private func recordCanceledTransferIdLocked(_ transferId: String) {
+        guard !transferId.isEmpty else { return }
+        if canceledTransferIds.contains(transferId) {
+            canceledTransferOrder.removeAll { $0 == transferId }
+            canceledTransferOrder.append(transferId)
+            return
+        }
+        canceledTransferIds.insert(transferId)
+        canceledTransferOrder.append(transferId)
+        while canceledTransferOrder.count > Self.maxCanceledTransferIds {
+            let oldest = canceledTransferOrder.removeFirst()
+            canceledTransferIds.remove(oldest)
+            failReasonByTransferId.removeValue(forKey: oldest)
+        }
+    }
+
+    private func isTransferCanceled(_ transferId: String) -> Bool {
+        guard !transferId.isEmpty else { return false }
+        return lock.withLock { canceledTransferIds.contains(transferId) }
+    }
+
+    private func takeFailReason(for transferId: String) -> String? {
+        lock.withLock { failReasonByTransferId.removeValue(forKey: transferId) }
     }
 
     func close() {
@@ -51,6 +80,8 @@ final class FileTransferCoordinator: @unchecked Sendable {
             approvedDownloadDirs.removeAll()
             downloadCompletedBytes.removeAll()
             canceledTransferIds.removeAll()
+            canceledTransferOrder.removeAll()
+            failReasonByTransferId.removeAll()
             return (t, files)
         }
         task?.cancel()
@@ -60,12 +91,120 @@ final class FileTransferCoordinator: @unchecked Sendable {
         }
     }
 
+    func handleChannelClosed(reason: String = FileManagerErrorText.channelClosed) {
+        abortAllActiveTransfers(reason: reason, notifyHostForDownloads: false)
+    }
+
+    func handleRemoteTransferError(_ errorText: String) {
+        abortAllActiveTransfers(reason: errorText, notifyHostForDownloads: false)
+    }
+
+    func handleFilesPermissionRevoked() {
+        abortAllActiveTransfers(reason: FileManagerErrorText.permissionDisabled, notifyHostForDownloads: true)
+    }
+
+    private func abortAllActiveTransfers(reason: String, notifyHostForDownloads: Bool) {
+        let (task, activeIncoming, abortedIds, downloadIdsToNotify) = lock.withLock {
+            () -> (Task<Void, Never>?, [IncomingFileState], [String], [String]) in
+            let t = activeUploadTask
+            var affected: [String] = []
+            if let activeTid = activeUploadTransferId {
+                affected.append(activeTid)
+                recordCanceledTransferIdLocked(activeTid)
+                failReasonByTransferId[activeTid] = reason
+            }
+            for batch in pendingUploads {
+                affected.append(batch.transferId)
+                recordCanceledTransferIdLocked(batch.transferId)
+                failReasonByTransferId[batch.transferId] = reason
+            }
+            pendingUploads.removeAll()
+
+            let files = Array(incomingFiles.values)
+            incomingFiles.removeAll()
+            var downloadIds = Array(approvedDownloadDirs.keys)
+            for inc in files {
+                let effectiveTid = inc.transferId.isEmpty ? inc.manifest.id : inc.transferId
+                if !effectiveTid.isEmpty && !downloadIds.contains(effectiveTid) {
+                    downloadIds.append(effectiveTid)
+                }
+            }
+            for tid in downloadIds {
+                recordCanceledTransferIdLocked(tid)
+                failReasonByTransferId[tid] = reason
+                affected.append(tid)
+            }
+            let notifyIds = Array(approvedDownloadDirs.keys)
+            approvedDownloadDirs.removeAll()
+            downloadCompletedBytes.removeAll()
+            return (t, files, affected, notifyIds)
+        }
+        task?.cancel()
+        for inc in activeIncoming {
+            try? inc.fileHandle.close()
+            try? FileManager.default.removeItem(at: inc.tempURL)
+        }
+        if notifyHostForDownloads, let engine {
+            for tid in downloadIdsToNotify where !tid.isEmpty {
+                _ = engine.sendFSMessage(FSMessage(
+                    type: FSMessageType.cancelTransfer,
+                    requestId: Wire.newId(),
+                    transferId: tid
+                ))
+            }
+        }
+        guard let engine else { return }
+        let uniqueIds = Set(abortedIds)
+        engine.updateState {
+            for tid in uniqueIds {
+                $0.fileManagerState.queue.markFailed(transferId: tid, error: reason)
+            }
+            $0.fileManagerState.queue.failAllActive(error: reason)
+        }
+    }
+
+    func failDownloadTransfer(transferId: String, error: String, notifyHost: Bool) {
+        let incomingToClean: [IncomingFileState] = lock.withLock {
+            if !transferId.isEmpty {
+                recordCanceledTransferIdLocked(transferId)
+                approvedDownloadDirs.removeValue(forKey: transferId)
+                downloadCompletedBytes.removeValue(forKey: transferId)
+            }
+            var matched: [IncomingFileState] = []
+            for (fid, inc) in incomingFiles where !transferId.isEmpty && (inc.transferId == transferId || fid == transferId) {
+                matched.append(inc)
+                incomingFiles.removeValue(forKey: fid)
+            }
+            return matched
+        }
+        for inc in incomingToClean {
+            try? inc.fileHandle.close()
+            try? FileManager.default.removeItem(at: inc.tempURL)
+        }
+        guard let engine else { return }
+        if notifyHost && !transferId.isEmpty {
+            _ = engine.sendFSMessage(FSMessage(
+                type: FSMessageType.cancelTransfer,
+                requestId: Wire.newId(),
+                transferId: transferId
+            ))
+        }
+        engine.updateState {
+            if !transferId.isEmpty {
+                $0.fileManagerState.queue.markFailed(transferId: transferId, error: error)
+            }
+            $0.fileManagerState.bannerError = error
+        }
+    }
+
     func registerApprovedDownload(transferId: String, localDir: URL) {
         lock.withLock {
             guard !closed else { return }
             approvedDownloadDirs[transferId] = localDir
             downloadCompletedBytes[transferId] = 0
             canceledTransferIds.remove(transferId)
+            canceledTransferOrder.removeAll { $0 == transferId }
+            failReasonByTransferId.removeValue(forKey: transferId)
         }
     }
 
@@ -98,10 +237,7 @@ final class FileTransferCoordinator: @unchecked Sendable {
                 remoteSeparator: remoteSeparator,
                 totalBytes: totalBytes
             ))
-            if activeUploadTask == nil {
-                return true
-            }
-            return false
+            return activeUploadTransferId == nil && activeUploadTask == nil
         }
         if shouldStart {
             pumpNextUpload()
@@ -110,7 +246,8 @@ final class FileTransferCoordinator: @unchecked Sendable {
 
     func cancelTransfer(transferId: String) -> Bool {
         let (wasUpload, taskToCancel, incomingToClean) = lock.withLock { () -> (Bool, Task<Void, Never>?, [IncomingFileState]) in
-            canceledTransferIds.insert(transferId)
+            recordCanceledTransferIdLocked(transferId)
+            failReasonByTransferId.removeValue(forKey: transferId)
             if activeUploadTransferId == transferId {
                 let t = activeUploadTask
                 return (true, t, [])
@@ -122,7 +259,7 @@ final class FileTransferCoordinator: @unchecked Sendable {
             approvedDownloadDirs.removeValue(forKey: transferId)
             downloadCompletedBytes.removeValue(forKey: transferId)
             var matched: [IncomingFileState] = []
-            for (fid, inc) in incomingFiles where inc.transferId == transferId {
+            for (fid, inc) in incomingFiles where inc.transferId == transferId || fid == transferId {
                 matched.append(inc)
                 incomingFiles.removeValue(forKey: fid)
             }
@@ -140,7 +277,7 @@ final class FileTransferCoordinator: @unchecked Sendable {
 
     private func pumpNextUpload() {
         let batch: PendingUploadBatch? = lock.withLock {
-            guard !closed, activeUploadTask == nil, !pendingUploads.isEmpty else { return nil }
+            guard !closed, activeUploadTransferId == nil, activeUploadTask == nil, !pendingUploads.isEmpty else { return nil }
             let next = pendingUploads.removeFirst()
             activeUploadTransferId = next.transferId
             return next
@@ -157,12 +294,19 @@ final class FileTransferCoordinator: @unchecked Sendable {
             }
             self.pumpNextUpload()
         }
+        var shouldCancelTask = false
         lock.withLock {
             if closed {
-                task.cancel()
-            } else {
+                shouldCancelTask = true
+            } else if activeUploadTransferId == batch.transferId {
                 activeUploadTask = task
+                if canceledTransferIds.contains(batch.transferId) {
+                    shouldCancelTask = true
+                }
             }
+        }
+        if shouldCancelTask {
+            task.cancel()
         }
     }
 
@@ -176,23 +320,73 @@ final class FileTransferCoordinator: @unchecked Sendable {
         let fileItems = batch.items.filter { !$0.isDir }
         let emptyDirs = batch.items.filter { $0.isDir }
 
-        for dirItem in emptyDirs {
-            if Task.isCancelled || engine.isClosed() {
-                engine.updateState { $0.fileManagerState.queue.markCanceled(transferId: tid) }
+        if !emptyDirs.isEmpty {
+            guard engine.hasFilesPermission() else {
+                let err = FileManagerErrorText.permissionDisabled
+                engine.updateState {
+                    $0.fileManagerState.queue.markFailed(transferId: tid, error: err)
+                    $0.fileManagerState.bannerError = err
+                }
                 return
             }
-            createRemoteNestedDir(
+            guard engine.isFSChannelOpen() else {
+                let err = FileManagerErrorText.channelNotOpen
+                engine.updateState {
+                    $0.fileManagerState.queue.markFailed(transferId: tid, error: err)
+                    $0.fileManagerState.bannerError = err
+                }
+                return
+            }
+            let dirsToCreate = deduplicatedMkdirSteps(
                 baseDir: batch.remoteDestDir,
-                relPath: dirItem.relPath,
-                separator: batch.remoteSeparator,
-                engine: engine
+                relPaths: emptyDirs.map(\.relPath),
+                separator: batch.remoteSeparator
             )
+            for step in dirsToCreate {
+                if Task.isCancelled || engine.isClosed() || isTransferCanceled(tid) {
+                    finishAbortedUpload(transferId: tid, engine: engine)
+                    return
+                }
+                guard engine.hasFilesPermission() else {
+                    let err = FileManagerErrorText.permissionDisabled
+                    engine.updateState {
+                        $0.fileManagerState.queue.markFailed(transferId: tid, error: err)
+                        $0.fileManagerState.bannerError = err
+                    }
+                    return
+                }
+                let reqId = Wire.newId()
+                engine.registerInternalBatchMkdir(requestId: reqId)
+                let sent = engine.sendFSMessage(FSMessage(
+                    type: FSMessageType.mkdir,
+                    requestId: reqId,
+                    path: step.parent,
+                    name: step.name
+                ))
+                if !sent {
+                    _ = engine.consumeInternalBatchMkdir(requestId: reqId)
+                    let err = FileManagerErrorText.channelNotOpen
+                    engine.updateState {
+                        $0.fileManagerState.queue.markFailed(transferId: tid, error: err)
+                        $0.fileManagerState.bannerError = err
+                    }
+                    return
+                }
+            }
         }
 
         var completedBytesBeforeCurrent: Int64 = 0
         for item in fileItems {
-            if Task.isCancelled || engine.isClosed() {
-                engine.updateState { $0.fileManagerState.queue.markCanceled(transferId: tid) }
+            if Task.isCancelled || engine.isClosed() || isTransferCanceled(tid) {
+                finishAbortedUpload(transferId: tid, engine: engine)
+                return
+            }
+            guard engine.hasFilesPermission() else {
+                let err = FileManagerErrorText.permissionDisabled
+                engine.updateState {
+                    $0.fileManagerState.queue.markFailed(transferId: tid, error: err)
+                    $0.fileManagerState.bannerError = err
+                }
                 return
             }
             do {
@@ -213,7 +407,7 @@ final class FileTransferCoordinator: @unchecked Sendable {
                     )
                 }
             } catch is CancellationError {
-                engine.updateState { $0.fileManagerState.queue.markCanceled(transferId: tid) }
+                finishAbortedUpload(transferId: tid, engine: engine)
                 return
             } catch {
                 let errText = error.localizedDescription.isEmpty
@@ -227,34 +421,56 @@ final class FileTransferCoordinator: @unchecked Sendable {
             }
         }
 
+        if Task.isCancelled || engine.isClosed() || isTransferCanceled(tid) {
+            finishAbortedUpload(transferId: tid, engine: engine)
+            return
+        }
         engine.updateState {
             $0.fileManagerState.queue.markCompleted(transferId: tid)
         }
         engine.refreshRemoteDirIfMatches(batch.remoteDestDir)
     }
 
-    private func createRemoteNestedDir(
-        baseDir: String,
-        relPath: String,
-        separator: String,
-        engine: WebRTCSessionEngine
-    ) {
-        guard let safeRel = FileTransferSafety.safeRelPath(relPath) else { return }
-        let sep = separator == "\\" ? "\\" : "/"
-        var parent = baseDir
-        for seg in safeRel.split(separator: "/").map(String.init) {
-            _ = engine.sendFSMessage(FSMessage(
-                type: FSMessageType.mkdir,
-                requestId: Wire.newId(),
-                path: parent,
-                name: seg
-            ))
-            if parent.hasSuffix(sep) {
-                parent += seg
-            } else {
-                parent += sep + seg
+    private func finishAbortedUpload(transferId: String, engine: WebRTCSessionEngine) {
+        if let reason = takeFailReason(for: transferId) {
+            engine.updateState {
+                $0.fileManagerState.queue.markFailed(transferId: transferId, error: reason)
+            }
+        } else {
+            engine.updateState {
+                $0.fileManagerState.queue.markCanceled(transferId: transferId)
             }
         }
+    }
+
+    private func deduplicatedMkdirSteps(
+        baseDir: String,
+        relPaths: [String],
+        separator: String
+    ) -> [(parent: String, name: String)] {
+        let sep = separator == "\\" ? "\\" : "/"
+        var seen: Set<String> = []
+        var steps: [(depth: Int, order: Int, parent: String, name: String)] = []
+        var orderCounter = 0
+
+        for rawRel in relPaths {
+            guard let safeRel = FileTransferSafety.safeRelPath(rawRel) else { continue }
+            var parent = baseDir
+            for (depth, seg) in safeRel.split(separator: "/").map(String.init).enumerated() {
+                let full = parent.hasSuffix(sep) ? (parent + seg) : (parent + sep + seg)
+                let key = (sep == "\\") ? full.lowercased() : full
+                if seen.insert(key).inserted {
+                    steps.append((depth: depth, order: orderCounter, parent: parent, name: seg))
+                    orderCounter += 1
+                }
+                parent = full
+            }
+        }
+        steps.sort { a, b in
+            if a.depth != b.depth { return a.depth < b.depth }
+            return a.order < b.order
+        }
+        return steps.map { ($0.parent, $0.name) }
     }
 
     private func streamSingleFile(
@@ -277,6 +493,12 @@ final class FileTransferCoordinator: @unchecked Sendable {
 
         let shaHex = try computeSHA256(url: fileURL, expectedSize: size)
         try Task.checkCancellation()
+        if engine.isClosed() || isTransferCanceled(transferId) {
+            throw CancellationError()
+        }
+        guard engine.hasFilesPermission() else {
+            throw LocalSandboxFSError.ioFailed(FileManagerErrorText.permissionDisabled)
+        }
 
         let fileId = Wire.newId()
         let fileName = fileURL.lastPathComponent
@@ -311,25 +533,43 @@ final class FileTransferCoordinator: @unchecked Sendable {
         var offset: Int64 = 0
         do {
             while offset < size {
-                if Task.isCancelled || engine.isClosed() {
+                if Task.isCancelled || engine.isClosed() || isTransferCanceled(transferId) {
                     throw CancellationError()
                 }
-                let remaining = Int(min(Int64(FileTransferWire.chunkSize), size - offset))
-                let chunkData = try readChunk(from: handle, count: remaining)
-                if chunkData.isEmpty { break }
+                guard engine.hasFilesPermission() else {
+                    throw LocalSandboxFSError.ioFailed(FileManagerErrorText.permissionDisabled)
+                }
 
-                while engine.filesChannelBufferedAmount() > FileTransferWire.maxBufferedBytes {
-                    if Task.isCancelled || engine.isClosed() {
+                while true {
+                    if Task.isCancelled || engine.isClosed() || isTransferCanceled(transferId) {
                         throw CancellationError()
+                    }
+                    guard engine.hasFilesPermission() else {
+                        throw LocalSandboxFSError.ioFailed(FileManagerErrorText.permissionDisabled)
+                    }
+                    guard let buffered = engine.filesChannelBufferedAmount() else {
+                        throw LocalSandboxFSError.ioFailed(FileManagerErrorText.channelClosed)
+                    }
+                    if buffered <= FileTransferWire.maxBufferedBytes {
+                        break
                     }
                     try await Task.sleep(nanoseconds: 10_000_000)
                 }
 
-                let chunkFrame = try FileTransferWire.encodeChunk(id: fileId, offset: offset, payload: chunkData)
-                guard engine.sendFilesBinaryFrame(chunkFrame) else {
-                    throw LocalSandboxFSError.ioFailed(FileManagerErrorText.channelNotOpen)
+                let remaining = Int(min(Int64(FileTransferWire.chunkSize), size - offset))
+                let chunkOffset = offset
+                let sentCount: Int = try autoreleasepool {
+                    let chunkData = try readChunk(from: handle, count: remaining)
+                    if chunkData.isEmpty { return 0 }
+                    let chunkFrame = try FileTransferWire.encodeChunk(id: fileId, offset: chunkOffset, payload: chunkData)
+                    guard engine.sendFilesBinaryFrame(chunkFrame) else {
+                        throw LocalSandboxFSError.ioFailed(FileManagerErrorText.channelClosed)
+                    }
+                    return chunkData.count
                 }
-                offset += Int64(chunkData.count)
+                if sentCount == 0 { break }
+
+                offset += Int64(sentCount)
                 let curTotalSent = completedBytesBeforeCurrent + offset
                 if shouldEmitProgress(force: offset >= size) {
                     engine.updateState {
@@ -347,7 +587,7 @@ final class FileTransferCoordinator: @unchecked Sendable {
             }
             let completeFrame = try FileTransferWire.encodeComplete(FileTransferComplete(id: fileId))
             guard engine.sendFilesBinaryFrame(completeFrame) else {
-                throw LocalSandboxFSError.ioFailed(FileManagerErrorText.channelNotOpen)
+                throw LocalSandboxFSError.ioFailed(FileManagerErrorText.channelClosed)
             }
         } catch {
             if let cancelFrame = try? FileTransferWire.encodeCancel(FileTransferCancel(id: fileId, reason: error.localizedDescription)) {
@@ -365,10 +605,14 @@ final class FileTransferCoordinator: @unchecked Sendable {
         while hashed < expectedSize {
             try Task.checkCancellation()
             let count = Int(min(Int64(FileTransferWire.chunkSize), expectedSize - hashed))
-            let chunk = try readChunk(from: handle, count: count)
-            if chunk.isEmpty { break }
-            hasher.update(data: chunk)
-            hashed += Int64(chunk.count)
+            let readCount: Int = try autoreleasepool {
+                let chunk = try readChunk(from: handle, count: count)
+                if chunk.isEmpty { return 0 }
+                hasher.update(data: chunk)
+                return chunk.count
+            }
+            if readCount == 0 { break }
+            hashed += Int64(readCount)
         }
         guard hashed == expectedSize else {
             throw LocalSandboxFSError.ioFailed(FileManagerErrorText.fileIncomplete)
@@ -401,25 +645,32 @@ final class FileTransferCoordinator: @unchecked Sendable {
 
     private func handleIncomingManifest(_ manifest: FileTransferManifest) {
         guard let engine else { return }
-        // Reject clipboard auto-uploads fail-closed on iOS.
-        if manifest.purpose == FileTransferWire.purposeClipboard {
+        // Fail-closed: reject any non-empty purpose (e.g. clipboard or unknown automated transfers).
+        let purpose = manifest.purpose?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !purpose.isEmpty {
+            return
+        }
+        guard engine.hasFilesPermission() else {
             return
         }
         let tid = manifest.transferId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !tid.isEmpty && lock.withLock({ canceledTransferIds.contains(tid) }) {
+        if !tid.isEmpty && isTransferCanceled(tid) {
             return
         }
 
-        func failDownload(_ msg: String) {
-            if !tid.isEmpty {
-                removeApprovedDownload(transferId: tid)
-                engine.updateState {
-                    $0.fileManagerState.queue.markFailed(transferId: tid, error: msg)
-                    $0.fileManagerState.bannerError = msg
-                }
-            } else {
-                engine.updateState { $0.fileManagerState.bannerError = msg }
+        // Security invariant: NEVER trust remote manifest.destDir, and NEVER accept unrecognized non-empty transferIds!
+        let approvedBase: URL
+        if !tid.isEmpty {
+            guard let mapped = approvedDownloadDir(for: tid) else {
+                return
             }
+            approvedBase = mapped
+        } else {
+            approvedBase = LocalSandboxFS.downloadsURL
+        }
+
+        func failDownload(_ msg: String) {
+            failDownloadTransfer(transferId: tid, error: msg, notifyHost: !tid.isEmpty)
         }
 
         guard FileTransferSafety.isValidFileId(manifest.id),
@@ -430,14 +681,6 @@ final class FileTransferCoordinator: @unchecked Sendable {
             return
         }
 
-        // Security invariant: NEVER trust remote manifest.destDir!
-        // Always save strictly inside controller-approved iOS sandbox folder.
-        let approvedBase: URL = {
-            if !tid.isEmpty, let mapped = approvedDownloadDir(for: tid) {
-                return mapped
-            }
-            return LocalSandboxFS.downloadsURL
-        }()
         guard FileTransferSafety.isPathInsideContainer(approvedBase, container: LocalSandboxFS.documentsURL) else {
             failDownload(FileManagerErrorText.invalidRelPath)
             return
@@ -471,7 +714,14 @@ final class FileTransferCoordinator: @unchecked Sendable {
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
-            let tempURL = targetDir.appendingPathComponent(".deskpeer-\(manifest.id).part")
+            let localPartId = Wire.newId()
+            let tempURL = targetDir.appendingPathComponent(".deskpeer-\(localPartId).part").standardizedFileURL
+            guard FileTransferSafety.isPathInsideContainer(tempURL, container: targetDir),
+                  FileTransferSafety.isPathInsideContainer(tempURL, container: approvedBase),
+                  FileTransferSafety.isPathInsideContainer(tempURL, container: LocalSandboxFS.documentsURL) else {
+                failDownload(FileManagerErrorText.invalidRelPath)
+                return
+            }
             _ = fm.createFile(atPath: tempURL.path, contents: nil)
             let handle = try FileHandle(forWritingTo: tempURL)
             let state = IncomingFileState(
@@ -485,7 +735,12 @@ final class FileTransferCoordinator: @unchecked Sendable {
                 hasher: SHA256()
             )
             let inserted: Bool = lock.withLock {
-                guard !closed, incomingFiles[manifest.id] == nil, incomingFiles.count < 16 else { return false }
+                guard !closed,
+                      (tid.isEmpty || (!canceledTransferIds.contains(tid) && approvedDownloadDirs[tid] != nil)),
+                      incomingFiles[manifest.id] == nil,
+                      incomingFiles.count < 16 else {
+                    return false
+                }
                 incomingFiles[manifest.id] = state
                 return true
             }
@@ -496,6 +751,7 @@ final class FileTransferCoordinator: @unchecked Sendable {
             }
             let effectiveTid = tid.isEmpty ? manifest.id : tid
             let displayFileName = finalFileName
+            let destLabel = LocalSandboxFS.displayLabel(for: approvedBase.path)
             engine.updateState {
                 if tid.isEmpty && !$0.fileManagerState.queue.jobs.contains(where: { $0.id == effectiveTid }) {
                     $0.fileManagerState.queue.enqueue(FileTransferJob(
@@ -505,7 +761,7 @@ final class FileTransferCoordinator: @unchecked Sendable {
                         fileCount: 1,
                         totalBytes: manifest.size,
                         currentFileName: displayFileName,
-                        destSummary: LocalSandboxFS.displayLabel(for: approvedBase.path),
+                        destSummary: destLabel,
                         status: .running
                     ))
                 } else {
@@ -521,33 +777,46 @@ final class FileTransferCoordinator: @unchecked Sendable {
         guard let engine else { return }
         enum ChunkOutcome {
             case ok(transferId: String, fileName: String, totalBytesSoFar: Int64, forceEmit: Bool)
-            case failed(transferId: String, message: String)
+            case failed(transferId: String, notifyHost: Bool, message: String, filesToClean: [IncomingFileState])
             case ignore
         }
 
         let outcome: ChunkOutcome = lock.withLock {
             guard !closed, var state = incomingFiles[id] else { return .ignore }
-            if offset != state.received || payload.isEmpty || state.received + Int64(payload.count) > state.manifest.size {
+            let rawTid = state.transferId
+            let effectiveTid = rawTid.isEmpty ? id : rawTid
+
+            func failLocked(_ message: String) -> ChunkOutcome {
                 incomingFiles.removeValue(forKey: id)
-                try? state.fileHandle.close()
-                try? FileManager.default.removeItem(at: state.tempURL)
-                return .failed(transferId: state.transferId.isEmpty ? id : state.transferId, message: FileManagerErrorText.fileIncomplete)
+                var toClean = [state]
+                if !rawTid.isEmpty {
+                    recordCanceledTransferIdLocked(rawTid)
+                    approvedDownloadDirs.removeValue(forKey: rawTid)
+                    downloadCompletedBytes.removeValue(forKey: rawTid)
+                    for (fid, inc) in incomingFiles where inc.transferId == rawTid {
+                        toClean.append(inc)
+                        incomingFiles.removeValue(forKey: fid)
+                    }
+                } else {
+                    downloadCompletedBytes.removeValue(forKey: id)
+                }
+                return .failed(transferId: effectiveTid, notifyHost: !rawTid.isEmpty, message: message, filesToClean: toClean)
+            }
+
+            if offset != state.received || payload.isEmpty || state.received + Int64(payload.count) > state.manifest.size {
+                return failLocked(FileManagerErrorText.fileIncomplete)
             }
             do {
                 try state.fileHandle.write(contentsOf: payload)
             } catch {
-                incomingFiles.removeValue(forKey: id)
-                try? state.fileHandle.close()
-                try? FileManager.default.removeItem(at: state.tempURL)
-                return .failed(transferId: state.transferId.isEmpty ? id : state.transferId, message: error.localizedDescription)
+                return failLocked(error.localizedDescription)
             }
             state.hasher.update(data: payload)
             state.received += Int64(payload.count)
             incomingFiles[id] = state
-            let tid = state.transferId.isEmpty ? id : state.transferId
-            let baseBytes = downloadCompletedBytes[tid] ?? 0
+            let baseBytes = downloadCompletedBytes[effectiveTid] ?? 0
             return .ok(
-                transferId: tid,
+                transferId: effectiveTid,
                 fileName: state.fileName,
                 totalBytesSoFar: baseBytes + state.received,
                 forceEmit: state.received >= state.manifest.size
@@ -557,7 +826,18 @@ final class FileTransferCoordinator: @unchecked Sendable {
         switch outcome {
         case .ignore:
             break
-        case .failed(let tid, let msg):
+        case .failed(let tid, let notifyHost, let msg, let filesToClean):
+            for inc in filesToClean {
+                try? inc.fileHandle.close()
+                try? FileManager.default.removeItem(at: inc.tempURL)
+            }
+            if notifyHost && !tid.isEmpty {
+                _ = engine.sendFSMessage(FSMessage(
+                    type: FSMessageType.cancelTransfer,
+                    requestId: Wire.newId(),
+                    transferId: tid
+                ))
+            }
             engine.updateState {
                 $0.fileManagerState.queue.markFailed(transferId: tid, error: msg)
                 $0.fileManagerState.bannerError = msg
@@ -581,7 +861,8 @@ final class FileTransferCoordinator: @unchecked Sendable {
             incomingFiles.removeValue(forKey: complete.id)
         }
         guard let state = removed else { return }
-        let tid = state.transferId.isEmpty ? complete.id : state.transferId
+        let rawTid = state.transferId
+        let tid = rawTid.isEmpty ? complete.id : rawTid
 
         do {
             try state.fileHandle.close()
@@ -595,8 +876,17 @@ final class FileTransferCoordinator: @unchecked Sendable {
                 throw LocalSandboxFSError.ioFailed(FileManagerErrorText.checksumMismatch)
             }
             let destURL = FileTransferSafety.uniqueDestinationURL(in: state.targetDir, fileName: state.fileName)
+            guard FileTransferSafety.isPathInsideContainer(destURL, container: state.targetDir),
+                  FileTransferSafety.isPathInsideContainer(destURL, container: LocalSandboxFS.documentsURL) else {
+                try? FileManager.default.removeItem(at: state.tempURL)
+                throw LocalSandboxFSError.outsideSandbox
+            }
             try FileManager.default.moveItem(at: state.tempURL, to: destURL)
             let newCompletedTotal: Int64 = lock.withLock {
+                if rawTid.isEmpty {
+                    downloadCompletedBytes.removeValue(forKey: tid)
+                    return state.received
+                }
                 let updated = (downloadCompletedBytes[tid] ?? 0) + state.received
                 downloadCompletedBytes[tid] = updated
                 return updated
@@ -612,24 +902,40 @@ final class FileTransferCoordinator: @unchecked Sendable {
         } catch {
             try? FileManager.default.removeItem(at: state.tempURL)
             let msg = error.localizedDescription
-            removeApprovedDownload(transferId: tid)
-            engine.updateState {
-                $0.fileManagerState.queue.markFailed(transferId: tid, error: msg)
-                $0.fileManagerState.bannerError = msg
-            }
+            failDownloadTransfer(transferId: tid, error: msg, notifyHost: !rawTid.isEmpty)
         }
     }
 
     private func handleIncomingCancel(_ cancel: FileTransferCancel) {
         guard let engine else { return }
-        let removed: IncomingFileState? = lock.withLock {
-            incomingFiles.removeValue(forKey: cancel.id)
+        let (removed, siblingsToClean): (IncomingFileState?, [IncomingFileState]) = lock.withLock {
+            guard let state = incomingFiles.removeValue(forKey: cancel.id) else {
+                return (nil, [])
+            }
+            let rawTid = state.transferId
+            let tid = rawTid.isEmpty ? cancel.id : rawTid
+            var siblings: [IncomingFileState] = []
+            if !rawTid.isEmpty {
+                recordCanceledTransferIdLocked(rawTid)
+                approvedDownloadDirs.removeValue(forKey: rawTid)
+                downloadCompletedBytes.removeValue(forKey: rawTid)
+                for (fid, inc) in incomingFiles where inc.transferId == rawTid {
+                    siblings.append(inc)
+                    incomingFiles.removeValue(forKey: fid)
+                }
+            } else {
+                downloadCompletedBytes.removeValue(forKey: tid)
+            }
+            return (state, siblings)
         }
         guard let state = removed else { return }
         try? state.fileHandle.close()
         try? FileManager.default.removeItem(at: state.tempURL)
+        for inc in siblingsToClean {
+            try? inc.fileHandle.close()
+            try? FileManager.default.removeItem(at: inc.tempURL)
+        }
         let tid = state.transferId.isEmpty ? cancel.id : state.transferId
-        removeApprovedDownload(transferId: tid)
         engine.updateState {
             $0.fileManagerState.queue.markCanceled(transferId: tid)
         }
@@ -796,24 +1102,27 @@ extension WebRTCSessionEngine {
             let targetLocalDir = curLocal.isEmpty ? LocalSandboxFS.downloadsURL.path : curLocal
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self, !self.isClosed() else { return }
-                do {
-                    let importedPaths = try LocalSandboxFS.importExternalURLs(urls, into: targetLocalDir)
+                let result = LocalSandboxFS.importExternalURLs(urls, into: targetLocalDir)
+                let importedPaths = result.importedPaths
+                let firstErr = result.firstErrorMessage
+                if !importedPaths.isEmpty {
                     self.loadLocalDir(targetLocalDir)
                     if autoUpload {
                         self.uploadLocalPaths(importedPaths)
+                        if let firstErr {
+                            self.updateState { $0.fileManagerState.bannerError = firstErr }
+                        }
                     } else {
                         let notice = String(format: FileManagerErrorText.importedNoticeFormat, importedPaths.count)
                         self.updateState {
                             $0.fileManagerState.local.selectedPaths = Set(importedPaths)
                             $0.fileManagerState.bannerNotice = notice
-                            $0.fileManagerState.bannerError = nil
+                            $0.fileManagerState.bannerError = firstErr
                         }
                     }
-                } catch {
+                } else {
                     self.updateState {
-                        $0.fileManagerState.bannerError = error.localizedDescription.isEmpty
-                            ? FileManagerErrorText.localImportFailed
-                            : error.localizedDescription
+                        $0.fileManagerState.bannerError = firstErr ?? FileManagerErrorText.localImportFailed
                     }
                 }
             }
@@ -904,6 +1213,12 @@ extension WebRTCSessionEngine {
     public func createRemoteDir(name: String) {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
+            guard self.state.permissions.files else {
+                var next = self.state
+                next.fileManagerState.bannerError = FileManagerErrorText.permissionDisabled
+                self.state = next
+                return
+            }
             let parent = self.state.fileManagerState.remote.currentPath.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !parent.isEmpty else {
                 var next = self.state
@@ -926,6 +1241,10 @@ extension WebRTCSessionEngine {
     }
 
     public func renameRemote(path: String, newName: String) {
+        guard hasFilesPermission() else {
+            updateState { $0.fileManagerState.bannerError = FileManagerErrorText.permissionDisabled }
+            return
+        }
         guard let safeName = FileTransferSafety.safeName(newName) else {
             updateState { $0.fileManagerState.bannerError = FileManagerErrorText.invalidFileName }
             return
@@ -937,6 +1256,10 @@ extension WebRTCSessionEngine {
 
     public func deleteRemote(paths: [String]) {
         guard !paths.isEmpty else { return }
+        guard hasFilesPermission() else {
+            updateState { $0.fileManagerState.bannerError = FileManagerErrorText.permissionDisabled }
+            return
+        }
         if !sendFSMessage(FSMessage(type: FSMessageType.delete, requestId: Wire.newId(), paths: paths)) {
             updateState { $0.fileManagerState.bannerError = FileManagerErrorText.channelNotOpen }
         }
@@ -961,6 +1284,12 @@ extension WebRTCSessionEngine {
     public func uploadLocalPaths(_ paths: [String]) {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
+            guard self.state.permissions.files else {
+                var next = self.state
+                next.fileManagerState.bannerError = FileManagerErrorText.permissionDisabled
+                self.state = next
+                return
+            }
             let filesOpen = self.withStateLock { !self.closed && self.filesChannel?.readyState == .open }
             guard filesOpen else {
                 var next = self.state
@@ -979,6 +1308,10 @@ extension WebRTCSessionEngine {
             let remoteSep = self.state.fileManagerState.remote.separator
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self, !self.isClosed() else { return }
+                guard self.hasFilesPermission() else {
+                    self.updateState { $0.fileManagerState.bannerError = FileManagerErrorText.permissionDisabled }
+                    return
+                }
                 do {
                     let collected = try LocalSandboxFS.collectTransferItems(paths: paths)
                     let fileCount = collected.items.filter { !$0.isDir }.count
@@ -1021,6 +1354,12 @@ extension WebRTCSessionEngine {
     public func downloadSelectedRemote() {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
+            guard self.state.permissions.files else {
+                var next = self.state
+                next.fileManagerState.bannerError = FileManagerErrorText.permissionDisabled
+                self.state = next
+                return
+            }
             let paths = Array(self.state.fileManagerState.remote.selectedPaths)
             guard !paths.isEmpty else {
                 var next = self.state
@@ -1111,6 +1450,62 @@ extension WebRTCSessionEngine {
 
     // MARK: Internal Channel Hooks
 
+    func hasFilesPermission() -> Bool {
+        withStateLock { latestPermissions.files }
+    }
+
+    func isFSChannelOpen() -> Bool {
+        withStateLock { !closed && fsChannel?.readyState == .open }
+    }
+
+    func registerInternalBatchMkdir(requestId: String) {
+        guard !requestId.isEmpty else { return }
+        withStateLock {
+            if fsInternalBatchMkdirIds.insert(requestId).inserted {
+                fsInternalBatchMkdirOrder.append(requestId)
+                while fsInternalBatchMkdirOrder.count > 512 {
+                    let oldest = fsInternalBatchMkdirOrder.removeFirst()
+                    fsInternalBatchMkdirIds.remove(oldest)
+                }
+            }
+        }
+    }
+
+    func consumeInternalBatchMkdir(requestId: String) -> Bool {
+        guard !requestId.isEmpty else { return false }
+        return withStateLock {
+            guard fsInternalBatchMkdirIds.remove(requestId) != nil else { return false }
+            fsInternalBatchMkdirOrder.removeAll { $0 == requestId }
+            return true
+        }
+    }
+
+    func handleFilesPermissionChangedOnMain(allowed: Bool) {
+        if !allowed {
+            fileTransferCoordinator?.handleFilesPermissionRevoked()
+            var next = state
+            next.fileManagerState.bannerError = FileManagerErrorText.permissionDisabled
+            next.fileManagerState.remote.isLoading = false
+            state = next
+            return
+        }
+        var next = state
+        if next.fileManagerState.bannerError == FileManagerErrorText.permissionDisabled {
+            next.fileManagerState.bannerError = nil
+        }
+        if next.fileManagerState.remote.error == FileManagerErrorText.permissionDisabled {
+            next.fileManagerState.remote.error = nil
+        }
+        state = next
+        if next.fileManagerState.fsReady {
+            if next.fileManagerState.remote.roots.isEmpty {
+                requestRemoteRoots()
+            } else {
+                refreshRemoteDir()
+            }
+        }
+    }
+
     func enableFilesModeOnMain() {
         withStateLock {
             filesModeFlag = true
@@ -1129,11 +1524,14 @@ extension WebRTCSessionEngine {
             guard !closed, let ch = fsChannel, ch.readyState == .open else { return false }
             if fsHelloRequested { return false }
             fsHelloRequested = true
+            fsHelloReceived = false
             return true
         }
         updateState {
-            $0.fileManagerState.fsReady = true
             $0.fileManagerState.remote.error = nil
+            if !$0.fileManagerState.fsReady {
+                $0.fileManagerState.remote.isLoading = true
+            }
             if $0.fileManagerState.local.roots.isEmpty {
                 self.loadLocalDir(LocalSandboxFS.downloadsURL.path)
             }
@@ -1141,6 +1539,35 @@ extension WebRTCSessionEngine {
         guard shouldSendHello else { return }
         if !sendFSMessage(FSMessage(type: FSMessageType.hello, requestId: Wire.newId())) {
             withStateLock { fsHelloRequested = false }
+            updateState { $0.fileManagerState.remote.isLoading = false }
+            return
+        }
+        let timeoutWork = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let timedOut = self.withStateLock { () -> Bool in
+                guard !self.closed, self.fsChannel?.readyState == .open, !self.fsHelloReceived else {
+                    return false
+                }
+                self.fsHelloTimeoutWorkItem = nil
+                return true
+            }
+            guard timedOut else { return }
+            self.updateState {
+                $0.fileManagerState.fsReady = false
+                $0.fileManagerState.remote.isLoading = false
+                $0.fileManagerState.remote.error = FileManagerErrorText.fsNotSupported
+                $0.fileManagerState.bannerError = FileManagerErrorText.fsNotSupported
+            }
+        }
+        withStateLock {
+            fsHelloTimeoutWorkItem?.cancel()
+            if closed || fsHelloReceived {
+                timeoutWork.cancel()
+                fsHelloTimeoutWorkItem = nil
+            } else {
+                fsHelloTimeoutWorkItem = timeoutWork
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 6.0, execute: timeoutWork)
+            }
         }
     }
 
@@ -1150,7 +1577,12 @@ extension WebRTCSessionEngine {
         } else if readyState == .closed || readyState == .closing {
             withStateLock {
                 fsHelloRequested = false
+                fsHelloReceived = false
+                fsHelloTimeoutWorkItem?.cancel()
+                fsHelloTimeoutWorkItem = nil
                 fsPendingListRequestId = nil
+                fsInternalBatchMkdirIds.removeAll()
+                fsInternalBatchMkdirOrder.removeAll()
                 fsListAssembler.reset()
                 if filesModeFlag && backgroundPolicy.isBackgrounded {
                     _ = backgroundPolicy.onTransportEvent(.disconnected)
@@ -1170,6 +1602,7 @@ extension WebRTCSessionEngine {
                     _ = backgroundPolicy.onTransportEvent(.disconnected)
                 }
             }
+            fileTransferCoordinator?.handleChannelClosed()
         }
         updateState {
             $0.fileManagerState.filesChannelReady = isOpen
@@ -1193,9 +1626,10 @@ extension WebRTCSessionEngine {
         return ch.sendData(RTCDataBuffer(data: data, isBinary: true))
     }
 
-    func filesChannelBufferedAmount() -> UInt64 {
+    func filesChannelBufferedAmount() -> UInt64? {
         let ch = withStateLock { closed ? nil : filesChannel }
-        return ch?.bufferedAmount ?? 0
+        guard let ch, ch.readyState == .open else { return nil }
+        return ch.bufferedAmount
     }
 
     func handleFilesBuffer(_ data: Data) {
@@ -1214,9 +1648,15 @@ extension WebRTCSessionEngine {
 
         switch msgType {
         case FSMessageType.hello, FSMessageType.roots:
+            withStateLock {
+                fsHelloReceived = true
+                fsHelloTimeoutWorkItem?.cancel()
+                fsHelloTimeoutWorkItem = nil
+            }
             if !msg.isOK {
                 let err = FileManagerErrorText.localized(code: msg.errorCode, fallback: msg.error)
                 updateState {
+                    $0.fileManagerState.fsReady = false
                     $0.fileManagerState.remote.error = err
                     $0.fileManagerState.remote.isLoading = false
                     $0.fileManagerState.bannerError = err
@@ -1241,10 +1681,15 @@ extension WebRTCSessionEngine {
                 next.fileManagerState.remote.separator = sep
                 next.fileManagerState.remote.roots = roots
                 next.fileManagerState.remote.error = nil
+                if hadInitialPath {
+                    next.fileManagerState.remote.isLoading = false
+                }
                 self.state = next
                 if !hadInitialPath {
                     let initialPath = !home.isEmpty ? home : dl
                     self.listRemoteDir(initialPath)
+                } else {
+                    self.refreshRemoteDir()
                 }
             }
 
@@ -1295,9 +1740,21 @@ extension WebRTCSessionEngine {
             }
 
         case FSMessageType.mkdir, FSMessageType.rename, FSMessageType.delete:
+            let reqId = msg.requestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let isInternalMkdir = (msgType == FSMessageType.mkdir) && consumeInternalBatchMkdir(requestId: reqId)
             if !msg.isOK {
+                if isInternalMkdir {
+                    let lowerErr = (msg.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let lowerCode = (msg.errorCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if lowerCode == "already_exists" || lowerErr.contains("already exists") || lowerErr.contains("file exists") {
+                        return
+                    }
+                }
                 let err = FileManagerErrorText.localized(code: msg.errorCode, fallback: msg.error)
                 updateState { $0.fileManagerState.bannerError = err }
+                return
+            }
+            if isInternalMkdir {
                 return
             }
             if msgType == FSMessageType.delete, let deleted = msg.paths {
@@ -1312,18 +1769,8 @@ extension WebRTCSessionEngine {
             let tid = (msg.transferId?.isEmpty == false ? msg.transferId! : (msg.requestId ?? ""))
             guard !tid.isEmpty else { return }
             if !msg.isOK {
-                fileTransferCoordinator?.removeApprovedDownload(transferId: tid)
                 let err = FileManagerErrorText.localized(code: msg.errorCode, fallback: msg.error)
-                updateState {
-                    $0.fileManagerState.queue.markDownloadAck(
-                        transferId: tid,
-                        fileCount: 0,
-                        totalBytes: 0,
-                        ok: false,
-                        error: err
-                    )
-                    $0.fileManagerState.bannerError = err
-                }
+                fileTransferCoordinator?.failDownloadTransfer(transferId: tid, error: err, notifyHost: false)
                 return
             }
             let fileCount = msg.fileCount ?? 0

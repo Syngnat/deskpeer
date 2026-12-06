@@ -90,11 +90,35 @@ func queryVerifiedConsoleUserToken() (windows.Token, error) {
 	return userToken, nil
 }
 
+// openVerifiedThreadOrConsoleUserToken returns a queryable Windows token for
+// the verified active console user. If the current OS thread is already
+// impersonating (e.g. nested call inside WithActiveConsoleUserFS), it inspects
+// the existing thread token via OpenThreadToken(openAsSelf=true) instead of
+// calling WTSQueryUserToken (which requires SE_TCB_NAME on the effective token
+// and fails with ERROR_PRIVILEGE_NOT_HELD while impersonating).
+func openVerifiedThreadOrConsoleUserToken() (windows.Token, error) {
+	var threadToken windows.Token
+	if err := windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE, true, &threadToken); err == nil {
+		if IsRunningAsSystem() {
+			var consoleSID string
+			if tu, uErr := threadToken.GetTokenUser(); uErr == nil && tu != nil && tu.User.Sid != nil {
+				consoleSID = tu.User.Sid.String()
+			}
+			if vErr := VerifyActiveConsoleUserSID(consoleSID); vErr != nil {
+				_ = threadToken.Close()
+				return 0, vErr
+			}
+		}
+		return threadToken, nil
+	}
+	return queryVerifiedConsoleUserToken()
+}
+
 // ActiveConsoleUserPath returns the expanded PATH value from the active
 // interactive console user's environment block (including HKCU\Environment\Path),
 // after verifying the console user matches DeskPeerService's SCM owner SID.
 func ActiveConsoleUserPath() (string, error) {
-	userToken, err := queryVerifiedConsoleUserToken()
+	userToken, err := openVerifiedThreadOrConsoleUserToken()
 	if err != nil {
 		return "", err
 	}
@@ -112,8 +136,19 @@ func ActiveConsoleUserPath() (string, error) {
 	return "", nil
 }
 
-// IsReparsePoint reports whether path exists and carries the Windows
-// FILE_ATTRIBUTE_REPARSE_POINT attribute (symlink or NTFS junction).
+// isReparseTagNameSurrogate implements the Win32 IsReparseTagNameSurrogate
+// macro (bit 29 = 0x20000000). True for symlinks (0xA000000C), mount points /
+// NTFS junctions (0xA0000003), and WSL/LX symlinks (0xA000001D); false for
+// non-redirection filesystem filter tags such as OneDrive Cloud Files
+// (IO_REPARSE_TAG_CLOUD_* = 0x9000xxxx), Deduplication, and WOF.
+func isReparseTagNameSurrogate(tag uint32) bool {
+	return tag&0x20000000 != 0
+}
+
+// IsReparsePoint reports whether path exists and carries a Windows name-
+// surrogate reparse point (symlink, NTFS junction/mount point, or LX symlink).
+// Non-surrogate reparse points such as OneDrive Files On-Demand cloud folders
+// are permitted.
 func IsReparsePoint(path string) bool {
 	trimmed := strings.TrimSpace(path)
 	if trimmed == "" {
@@ -127,7 +162,17 @@ func IsReparsePoint(path string) bool {
 	if err != nil {
 		return false
 	}
-	return attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
+	if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+		return false
+	}
+	var findData windows.Win32finddata
+	handle, err := windows.FindFirstFile(ptr, &findData)
+	if err != nil {
+		// Fail closed if the reparse tag cannot be inspected.
+		return true
+	}
+	_ = windows.FindClose(handle)
+	return isReparseTagNameSurrogate(findData.Reserved0)
 }
 
 // RejectReparsePointPath fails closed if targetPath, its parent directory

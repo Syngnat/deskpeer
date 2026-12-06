@@ -68,7 +68,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.Agent = cs.agentSnapshot()
 	st.Files = cs.fileManagerSnapshot()
 	st.ViewOnly = !st.Terminal.Active && !st.Agent.Active && !st.Files.Standalone && !access.Mouse && !access.Keyboard
-	st.FilesDisabled = !access.Files || st.Agent.Active || st.Terminal.IsShellSession
+	st.FilesDisabled = !cs.filesAvailable() || !access.Files || st.Agent.Active || st.Terminal.IsShellSession
 	st.KeyboardAllowed = access.Keyboard || st.Terminal.Active || st.Agent.Active
 	if !stage.Visible {
 		if _, warn := cs.activeRemoteWarning(); warn != "" {

@@ -647,6 +647,7 @@ private fun ConnectionSheet(
                 stringResource(R.string.direct_option_title),
                 stringResource(R.string.direct_option_body),
                 stringResource(directConnectRes),
+                enabled = device.online,
             ) { onConnect(device, null, sessionKind) }
             Spacer(Modifier.height(10.dp))
             ConnectionOption(
@@ -655,6 +656,7 @@ private fun ConnectionSheet(
                 stringResource(R.string.unattended_option_body),
                 stringResource(unattendedConnectRes),
                 selected = pinMode,
+                enabled = device.online,
             ) { pinMode = true }
             if (pinMode) {
                 Spacer(Modifier.height(14.dp))
@@ -671,6 +673,7 @@ private fun ConnectionSheet(
                 Spacer(Modifier.height(16.dp))
                 PrimaryActionButton(
                     stringResource(unattendedConnectRes),
+                    enabled = device.online,
                     onClick = {
                         if (pin.length != 6) pinError = "pin_length" else onConnect(device, pin, sessionKind)
                     },
@@ -712,6 +715,7 @@ private fun ConnectionOption(
     body: String,
     action: String,
     selected: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
@@ -719,9 +723,9 @@ private fun ConnectionOption(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) p.accentSoft else p.surfaceAlt)
-            .border(1.dp, if (selected) p.accentBorder else p.border, RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .background(if (selected && enabled) p.accentSoft else p.surfaceAlt)
+            .border(1.dp, if (selected && enabled) p.accentBorder else p.border, RoundedCornerShape(16.dp))
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(15.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -729,15 +733,15 @@ private fun ConnectionOption(
             Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(p.surface),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = null, tint = p.accent, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = null, tint = if (enabled) p.accent else p.textMuted, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.size(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
+            Text(title, color = if (enabled) p.textPrimary else p.textMuted, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(3.dp))
-            Text(body, color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
+            Text(body, color = if (enabled) p.textSecondary else p.textMuted, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(7.dp))
-            Text(action, color = p.accent, style = MaterialTheme.typography.labelLarge)
+            Text(action, color = if (enabled) p.accent else p.textMuted, style = MaterialTheme.typography.labelLarge)
         }
         Spacer(Modifier.size(8.dp))
         Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(17.dp))

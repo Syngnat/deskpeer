@@ -22,7 +22,7 @@ struct N4AgentMessageRow: View {
             Spacer(minLength: 44)
             Text(message.text)
                 .font(.system(size: N4TokensGen.textBase))
-                .foregroundStyle(n4.stageBg)
+                .foregroundStyle(n4.stageAccentText)
                 .textSelection(.enabled)
                 .padding(.horizontal, N4TokensGen.spaceS3)
                 .padding(.vertical, N4TokensGen.spaceS2)
@@ -189,7 +189,7 @@ private struct N4AgentToolCard: View {
 
     private var statusColor: Color {
         switch tool.status {
-        case .running: return n4.warning
+        case .running: return n4.stageWarning
         case .succeeded: return n4.stageAccent
         case .failed: return n4.stageDanger
         }

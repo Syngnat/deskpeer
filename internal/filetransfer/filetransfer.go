@@ -17,9 +17,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
-var ErrClipboardFilesDisabled = errors.New("clipboard file transfers are disabled")
+var (
+	ErrClipboardFilesDisabled = errors.New("clipboard file transfers are disabled")
+	ErrFileRejectedOrCanceled = errors.New("file transfer was rejected or canceled")
+)
 
 const (
 	ChunkSize                  = 60 << 10
@@ -168,6 +173,16 @@ func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, bu
 		return Manifest{}, err
 	}
 	defer file.Close()
+	return SendOpenedFileWithOptions(ctxDone, file, filepath.Base(path), send, buffered, progress, options)
+}
+
+// SendOpenedFileWithOptions streams an already-opened regular *os.File. Callers
+// running under Windows LocalSystem impersonation can open+stat the file inside
+// WithActiveConsoleUserFS and then stream it outside the impersonated OS thread.
+func SendOpenedFileWithOptions(ctxDone <-chan struct{}, file *os.File, displayName string, send SendFunc, buffered BufferedFunc, progress ProgressFunc, options SendOptions) (manifest Manifest, err error) {
+	if file == nil {
+		return Manifest{}, errors.New("file handle is nil")
+	}
 	info, err := file.Stat()
 	if err != nil {
 		return Manifest{}, err
@@ -177,6 +192,9 @@ func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, bu
 	}
 	if info.Size() > MaxFileSize {
 		return Manifest{}, errors.New("file exceeds 2 GiB")
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return Manifest{}, err
 	}
 	hash := sha256.New()
 	hashBuf := make([]byte, ChunkSize)
@@ -203,8 +221,12 @@ func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, bu
 	if hashed != info.Size() {
 		return Manifest{}, errors.New("file size changed during hashing")
 	}
+	name := strings.TrimSpace(displayName)
+	if name == "" {
+		name = filepath.Base(file.Name())
+	}
 	manifest = Manifest{
-		ID: randomID(), Name: filepath.Base(path), Size: info.Size(),
+		ID: randomID(), Name: name, Size: info.Size(),
 		SHA256: hex.EncodeToString(hash.Sum(nil)), Modified: info.ModTime().UTC(),
 		Purpose: options.Purpose, BatchID: options.BatchID, BatchIndex: options.BatchIndex, BatchCount: options.BatchCount,
 		DestDir: strings.TrimSpace(options.DestDir), RelPath: strings.TrimSpace(options.RelPath), TransferID: strings.TrimSpace(options.TransferID),
@@ -332,19 +354,46 @@ func (b *ClipboardBatch) Add(event Event) ([]string, bool) {
 		paths = append(paths, entry.files[index])
 	}
 	delete(b.batches, manifest.BatchID)
+	for i, existing := range b.order {
+		if existing == manifest.BatchID {
+			b.order = append(b.order[:i], b.order[i+1:]...)
+			break
+		}
+	}
 	return paths, true
 }
 
 func SendClipboardBatch(ctxDone <-chan struct{}, paths []string, send SendFunc, buffered BufferedFunc, progress ProgressFunc) error {
+	return SendClipboardBatchWithOpener(ctxDone, paths, os.Open, send, buffered, progress)
+}
+
+func SendClipboardBatchWithOpener(ctxDone <-chan struct{}, paths []string, openFn func(string) (*os.File, error), send SendFunc, buffered BufferedFunc, progress ProgressFunc) error {
 	if len(paths) == 0 {
 		return errors.New("clipboard file list is empty")
 	}
 	if len(paths) > MaxClipboardFiles {
 		return errors.New("clipboard has too many files")
 	}
+	if openFn == nil {
+		openFn = os.Open
+	}
+	opened := make([]*os.File, 0, len(paths))
+	closeAll := func() {
+		for _, f := range opened {
+			if f != nil {
+				_ = f.Close()
+			}
+		}
+	}
+	defer closeAll()
 	var total int64
 	for _, path := range paths {
-		info, err := os.Stat(path)
+		f, err := openFn(path)
+		if err != nil {
+			return fmt.Errorf("clipboard file is unavailable: %w", err)
+		}
+		opened = append(opened, f)
+		info, err := f.Stat()
 		if err != nil {
 			return fmt.Errorf("clipboard file is unavailable: %w", err)
 		}
@@ -361,7 +410,7 @@ func SendClipboardBatch(ctxDone <-chan struct{}, paths []string, send SendFunc, 
 	}
 	batchID := randomID()
 	for index, path := range paths {
-		if _, err := SendFileWithOptions(ctxDone, path, send, buffered, progress, SendOptions{
+		if _, err := SendOpenedFileWithOptions(ctxDone, opened[index], filepath.Base(path), send, buffered, progress, SendOptions{
 			Purpose: PurposeClipboard, BatchID: batchID, BatchIndex: index, BatchCount: len(paths),
 		}); err != nil {
 			return err
@@ -387,12 +436,15 @@ type receiverBatch struct {
 
 type Receiver struct {
 	mu                  sync.Mutex
+	closed              bool
 	baseDir             string
 	files               map[string]*incoming
 	batches             map[string]*receiverBatch
 	batchOrder          []string
 	rejectedClipboard   map[string]struct{}
 	rejectedOrder       []string
+	rejectedTransfers   map[string]struct{}
+	rejectedTransOrder  []string
 	allowClipboardFiles atomic.Bool
 	allowDestDir        atomic.Bool
 	destResolver        func(Manifest) (string, error)
@@ -448,6 +500,56 @@ func NewReceiver(baseDir string) (*Receiver, error) {
 func (r *Receiver) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.closed = true
+	errs := r.cancelAllLocked(false)
+	clear(r.rejectedClipboard)
+	r.rejectedOrder = nil
+	clear(r.rejectedTransfers)
+	r.rejectedTransOrder = nil
+	return errors.Join(errs...)
+}
+
+// CancelAll aborts all currently in-flight incoming files and deletes their
+// partial temp files without permanently closing the receiver (used on live
+// permission revocation so re-granting Files later still works).
+func (r *Receiver) CancelAll() error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return errors.Join(r.cancelAllLocked(true)...)
+}
+
+// CancelByTransferID aborts all in-flight incoming files belonging to transferID
+// and records their file IDs so subsequent pipelined chunks are absorbed cleanly.
+func (r *Receiver) CancelByTransferID(transferID string) error {
+	transferID = strings.TrimSpace(transferID)
+	if r == nil || transferID == "" {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var errs []error
+	for id, state := range r.files {
+		if strings.TrimSpace(state.manifest.TransferID) != transferID {
+			continue
+		}
+		if state.file != nil {
+			if err := state.file.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if err := os.Remove(state.tempPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+		delete(r.files, id)
+		r.recordRejectedTransferID(id)
+	}
+	return errors.Join(errs...)
+}
+
+func (r *Receiver) cancelAllLocked(recordRejected bool) []error {
 	var errs []error
 	for id, state := range r.files {
 		if state.file != nil {
@@ -459,10 +561,45 @@ func (r *Receiver) Close() error {
 			errs = append(errs, err)
 		}
 		delete(r.files, id)
+		if recordRejected {
+			r.recordRejectedTransferID(id)
+		}
 	}
-	clear(r.rejectedClipboard)
-	r.rejectedOrder = nil
-	return errors.Join(errs...)
+	clear(r.batches)
+	r.batchOrder = nil
+	return errs
+}
+
+func (r *Receiver) recordRejectedTransferID(id string) {
+	if len(id) != 32 {
+		return
+	}
+	if r.rejectedTransfers == nil {
+		r.rejectedTransfers = make(map[string]struct{})
+	}
+	if _, exists := r.rejectedTransfers[id]; exists {
+		return
+	}
+	for len(r.rejectedTransfers) >= maxRejectedClipboardIDs && len(r.rejectedTransOrder) > 0 {
+		oldest := r.rejectedTransOrder[0]
+		r.rejectedTransOrder = r.rejectedTransOrder[1:]
+		delete(r.rejectedTransfers, oldest)
+	}
+	r.rejectedTransfers[id] = struct{}{}
+	r.rejectedTransOrder = append(r.rejectedTransOrder, id)
+}
+
+func (r *Receiver) evictRejectedTransferID(id string) {
+	if _, exists := r.rejectedTransfers[id]; !exists {
+		return
+	}
+	delete(r.rejectedTransfers, id)
+	for i, existing := range r.rejectedTransOrder {
+		if existing == id {
+			r.rejectedTransOrder = append(r.rejectedTransOrder[:i], r.rejectedTransOrder[i+1:]...)
+			break
+		}
+	}
 }
 
 func (r *Receiver) recordRejectedClipboardID(id string) {
@@ -500,6 +637,9 @@ func (r *Receiver) evictRejectedClipboardID(id string) {
 func (r *Receiver) Handle(data []byte) (Event, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed {
+		return Event{}, os.ErrClosed
+	}
 	kind, manifest, complete, cancel, id, offset, payload, err := Decode(data)
 	if err != nil {
 		return Event{}, err
@@ -570,41 +710,73 @@ func (r *Receiver) start(manifest Manifest) (Event, error) {
 		if r.destResolver != nil {
 			resolved, err := r.destResolver(manifest)
 			if err != nil {
-				return Event{}, err
+				r.recordRejectedTransferID(manifest.ID)
+				return Event{Manifest: manifest}, err
 			}
 			if strings.TrimSpace(resolved) != "" {
-				targetDir = resolved
+				cleanDest, vErr := ValidateAbsoluteHostPath(resolved)
+				if vErr != nil {
+					r.recordRejectedTransferID(manifest.ID)
+					return Event{Manifest: manifest}, vErr
+				}
+				targetDir = cleanDest
 			}
 		} else if destDir := strings.TrimSpace(manifest.DestDir); destDir != "" && r.allowDestDir.Load() {
-			cleanDest := filepath.Clean(destDir)
-			if !filepath.IsAbs(cleanDest) {
-				return Event{}, errors.New("destination directory must be absolute")
+			cleanDest, vErr := ValidateAbsoluteHostPath(destDir)
+			if vErr != nil {
+				r.recordRejectedTransferID(manifest.ID)
+				return Event{Manifest: manifest}, vErr
 			}
 			info, err := os.Stat(cleanDest)
 			if err != nil || !info.IsDir() {
-				return Event{}, errors.New("destination directory is unavailable")
+				r.recordRejectedTransferID(manifest.ID)
+				return Event{Manifest: manifest}, errors.New("destination directory is unavailable")
 			}
 			targetDir = cleanDest
+		}
+		if err := ensureSafeDirectoryTarget(targetDir); err != nil {
+			r.recordRejectedTransferID(manifest.ID)
+			return Event{Manifest: manifest}, err
 		}
 		if rel := strings.TrimSpace(manifest.RelPath); rel != "" {
 			cleanRel, err := SafeRelPath(rel)
 			if err != nil {
-				return Event{}, err
+				r.recordRejectedTransferID(manifest.ID)
+				return Event{Manifest: manifest}, err
 			}
 			parts := strings.Split(cleanRel, "/")
 			fileName = parts[len(parts)-1]
 			if len(parts) > 1 {
-				subParts := append([]string{targetDir}, parts[:len(parts)-1]...)
-				targetDir = filepath.Join(subParts...)
-				if err := os.MkdirAll(targetDir, 0o755); err != nil {
-					return Event{}, err
+				curDir := targetDir
+				for _, seg := range parts[:len(parts)-1] {
+					curDir = filepath.Join(curDir, seg)
+					if linfo, lerr := os.Lstat(curDir); lerr == nil {
+						if linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
+							r.recordRejectedTransferID(manifest.ID)
+							return Event{Manifest: manifest}, errors.New("refusing to write through symlink or non-directory")
+						}
+						if err := winlock.RejectReparsePointPath(curDir); err != nil {
+							r.recordRejectedTransferID(manifest.ID)
+							return Event{Manifest: manifest}, err
+						}
+					} else if errors.Is(lerr, os.ErrNotExist) {
+						if err := os.Mkdir(curDir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+							r.recordRejectedTransferID(manifest.ID)
+							return Event{Manifest: manifest}, err
+						}
+					} else {
+						r.recordRejectedTransferID(manifest.ID)
+						return Event{Manifest: manifest}, lerr
+					}
 				}
+				targetDir = curDir
 			}
 		}
 	}
 	temp, err := os.CreateTemp(targetDir, ".deskpeer-*.part")
 	if err != nil {
-		return Event{}, err
+		r.recordRejectedTransferID(manifest.ID)
+		return Event{Manifest: manifest}, err
 	}
 	hasher := sha256.New()
 	r.files[manifest.ID] = &incoming{
@@ -629,9 +801,24 @@ func (r *Receiver) cleanupIncoming(id string, state *incoming) {
 	_ = os.Remove(state.tempPath)
 }
 
+func ensureSafeDirectoryTarget(dir string) error {
+	if err := winlock.RejectReparsePointPath(dir); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(dir); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("refusing to write through a symlink directory")
+		}
+	}
+	return nil
+}
+
 func (r *Receiver) chunk(id string, offset int64, payload []byte) (Event, error) {
 	if _, rejected := r.rejectedClipboard[id]; rejected {
 		return Event{}, ErrClipboardFilesDisabled
+	}
+	if _, rejected := r.rejectedTransfers[id]; rejected {
+		return Event{}, ErrFileRejectedOrCanceled
 	}
 	state, ok := r.files[id]
 	if !ok {
@@ -639,15 +826,17 @@ func (r *Receiver) chunk(id string, offset int64, payload []byte) (Event, error)
 	}
 	if offset != state.received || int64(len(payload)) == 0 || state.received+int64(len(payload)) > state.manifest.Size {
 		r.cleanupIncoming(id, state)
-		return Event{}, errors.New("file chunk is out of order")
+		return Event{Manifest: state.manifest}, errors.New("file chunk is out of order")
 	}
 	if _, err := state.file.WriteAt(payload, offset); err != nil {
 		r.cleanupIncoming(id, state)
-		return Event{}, err
+		r.recordRejectedTransferID(id)
+		return Event{Manifest: state.manifest}, err
 	}
 	if _, err := state.hasher.Write(payload); err != nil {
 		r.cleanupIncoming(id, state)
-		return Event{}, err
+		r.recordRejectedTransferID(id)
+		return Event{Manifest: state.manifest}, err
 	}
 	state.received += int64(len(payload))
 	return Event{Type: "progress", Manifest: state.manifest, Sent: state.received, Total: state.manifest.Size}, nil
@@ -658,6 +847,10 @@ func (r *Receiver) complete(complete Complete) (Event, error) {
 		r.evictRejectedClipboardID(complete.ID)
 		return Event{}, ErrClipboardFilesDisabled
 	}
+	if _, rejected := r.rejectedTransfers[complete.ID]; rejected {
+		r.evictRejectedTransferID(complete.ID)
+		return Event{}, ErrFileRejectedOrCanceled
+	}
 	state, ok := r.files[complete.ID]
 	if !ok {
 		return Event{}, errors.New("unknown file id")
@@ -666,16 +859,16 @@ func (r *Receiver) complete(complete Complete) (Event, error) {
 	if state.received != state.manifest.Size {
 		_ = state.file.Close()
 		_ = os.Remove(state.tempPath)
-		return Event{}, errors.New("file is incomplete")
+		return Event{Manifest: state.manifest}, errors.New("file is incomplete")
 	}
 	if err := state.file.Close(); err != nil {
 		_ = os.Remove(state.tempPath)
-		return Event{}, err
+		return Event{Manifest: state.manifest}, err
 	}
 	sum := fmt.Sprintf("%x", state.hasher.Sum(nil))
 	if !strings.EqualFold(sum, state.manifest.SHA256) {
 		_ = os.Remove(state.tempPath)
-		return Event{}, errors.New("file checksum mismatch")
+		return Event{Manifest: state.manifest}, errors.New("file checksum mismatch")
 	}
 	destDir := state.destDir
 	if destDir == "" {
@@ -687,13 +880,13 @@ func (r *Receiver) complete(complete Complete) (Event, error) {
 		name, err = SafeName(state.manifest.Name)
 		if err != nil {
 			_ = os.Remove(state.tempPath)
-			return Event{}, err
+			return Event{Manifest: state.manifest}, err
 		}
 	}
 	dest, err := linkOrRenameUnique(state.tempPath, destDir, name)
 	if err != nil {
 		_ = os.Remove(state.tempPath)
-		return Event{}, err
+		return Event{Manifest: state.manifest}, err
 	}
 	return Event{Type: "complete", Manifest: state.manifest, Path: dest, Sent: state.received, Total: state.manifest.Size}, nil
 }
@@ -702,6 +895,10 @@ func (r *Receiver) cancel(cancel Cancel) (Event, error) {
 	if _, rejected := r.rejectedClipboard[cancel.ID]; rejected {
 		r.evictRejectedClipboardID(cancel.ID)
 		return Event{}, ErrClipboardFilesDisabled
+	}
+	if _, rejected := r.rejectedTransfers[cancel.ID]; rejected {
+		r.evictRejectedTransferID(cancel.ID)
+		return Event{}, ErrFileRejectedOrCanceled
 	}
 	state, ok := r.files[cancel.ID]
 	if !ok {
@@ -794,7 +991,7 @@ func SafeName(name string) (string, error) {
 	}
 	var cleaned strings.Builder
 	for _, r := range name {
-		if r < 0x20 || strings.ContainsRune(`<>:"|?*`, r) {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`<>:"|?*`, r) {
 			cleaned.WriteByte('_')
 			continue
 		}
@@ -811,7 +1008,9 @@ func SafeName(name string) (string, error) {
 	stem, _, _ := strings.Cut(upper, ".")
 	stem = strings.TrimRight(stem, " ")
 	switch stem {
-	case "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³":
 		return "", errors.New("reserved file name")
 	}
 	return name, nil

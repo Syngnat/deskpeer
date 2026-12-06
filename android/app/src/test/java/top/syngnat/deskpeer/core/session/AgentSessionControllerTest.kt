@@ -669,4 +669,96 @@ class AgentSessionControllerTest {
         assertFalse(controller.state.value.ptyOpening)
         assertFalse(controller.sendAgentPtyText("blocked\r"))
     }
+
+    @Test fun stalePtyOutputDroppedPolicyRevocationWithRequestIdClearsPtyAndDecckmSynced() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude, codex),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                    ),
+                ),
+            ),
+        )
+
+        // Open PTY #1 (claude), then switch to PTY #2 (codex)
+        controller.switchAgentMode(AgentInteractionMode.PTY)
+        val open1Req = sent.last().requestId!!
+        controller.handleRawMessage(encode(AgentMessage(type = Wire.AGENT_MSG_PTY_READY, requestId = open1Req, cols = 80, rows = 28)))
+        controller.selectAgent("codex")
+        val open2Req = sent.last().requestId!!
+        controller.handleRawMessage(encode(AgentMessage(type = Wire.AGENT_MSG_PTY_READY, requestId = open2Req, cols = 80, rows = 28)))
+        assertTrue(controller.state.value.ptyReady)
+
+        // Stale pty_output tagged with open1Req MUST be dropped while open2Req is active
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_PTY_OUTPUT,
+                    requestId = open1Req,
+                    data = AgentMessage.encodePtyData("stale-claude-output".toByteArray(Charsets.UTF_8)),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.ptyLines.isEmpty())
+
+        // Matching pty_output renders cleanly and DECCKM toggles ptyAppCursorKeys
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_PTY_OUTPUT,
+                    requestId = open2Req,
+                    data = AgentMessage.encodePtyData("\u001b[?1hcodex-live".toByteArray(Charsets.UTF_8)),
+                ),
+            ),
+        )
+        assertEquals(listOf("codex-live"), controller.state.value.ptyLines)
+        assertTrue(controller.state.value.ptyAppCursorKeys)
+
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_PTY_OUTPUT,
+                    requestId = open2Req,
+                    data = AgentMessage.encodePtyData("\u001b[?1l".toByteArray(Charsets.UTF_8)),
+                ),
+            ),
+        )
+        assertFalse(controller.state.value.ptyAppCursorKeys)
+
+        // Policy revocation error codes clear active PTY even when tagged with a non-null requestId!
+        for (code in listOf("disabled", "agent_not_enabled", "agent_not_allowed", "no_allowed_roots", "workspace_not_allowed")) {
+            controller.restartAgentPty()
+            val req = sent.last().requestId!!
+            controller.handleRawMessage(encode(AgentMessage(type = Wire.AGENT_MSG_PTY_READY, requestId = req, cols = 80, rows = 28)))
+            assertTrue("expected ready before $code", controller.state.value.ptyReady)
+
+            controller.handleRawMessage(
+                encode(
+                    AgentMessage(
+                        type = Wire.AGENT_MSG_ERROR,
+                        requestId = "other-req-$code",
+                        errorCode = code,
+                        error = "revoked: $code",
+                    ),
+                ),
+            )
+            assertFalse("policy revocation '$code' must clear ptyReady", controller.state.value.ptyReady)
+            assertFalse("policy revocation '$code' must block PTY input", controller.sendAgentPtyText("x\r"))
+        }
+    }
 }

@@ -25,7 +25,7 @@ struct N4SessionTopHud: View {
             if isViewOnly {
                 Image(systemName: "eye.fill")
                     .font(.system(size: 12))
-                    .foregroundStyle(n4.warning)
+                    .foregroundStyle(n4.stageWarning)
             }
             Button(action: onDisconnect) {
                 Image(systemName: "power")
@@ -297,7 +297,7 @@ struct N4SessionLifecycleOverlay: View {
                         .multilineTextAlignment(.center)
                     Text((chrome.warning?.isEmpty == false ? chrome.warning : nil) ?? chrome.statusDetail)
                         .font(.system(size: N4TokensGen.textSm))
-                        .foregroundStyle(chrome.warning?.isEmpty == false ? n4.warning : n4.stageMuted)
+                        .foregroundStyle(chrome.warning?.isEmpty == false ? n4.stageWarning : n4.stageMuted)
                         .multilineTextAlignment(.center)
                     let cancelShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
                     Button(action: onExit) {
@@ -330,7 +330,7 @@ struct N4SessionLifecycleOverlay: View {
                                 Text(L10n.t("切换 TURN 中继重试"))
                                     .font(.system(size: N4TokensGen.textBase, weight: .bold))
                             }
-                            .foregroundStyle(n4.stageBg)
+                            .foregroundStyle(n4.stageAccentText)
                             .frame(maxWidth: .infinity, minHeight: 46)
                             .background(n4.stageAccent, in: btnShape)
                         }

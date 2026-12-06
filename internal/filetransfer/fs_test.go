@@ -1,6 +1,7 @@
 package filetransfer
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -280,5 +281,116 @@ func TestReceiverDestResolverAndRelPathSubdirCreation(t *testing.T) {
 	data, err := os.ReadFile(savedCustom)
 	if err != nil || string(data) != "dual-pane transfer payload" {
 		t.Fatalf("saved file content = %q, err=%v", string(data), err)
+	}
+}
+
+func TestValidateAbsoluteHostPathForOSAndRenameProtection(t *testing.T) {
+	badWin := []string{
+		"",
+		"relative\\path",
+		"C:relative.txt",
+		`\\server\share\file.txt`,
+		`\\.\PhysicalDrive0`,
+		`\\?\C:\Windows\System32`,
+		`C:\Users\alice\doc.txt:hidden`,
+		"C:\\Users\\alice\x00bad",
+	}
+	for _, p := range badWin {
+		if _, err := ValidateAbsoluteHostPathForOS("windows", p); err == nil {
+			t.Fatalf("ValidateAbsoluteHostPathForOS(windows, %q) succeeded, want error", p)
+		}
+	}
+	for _, good := range []string{`C:\`, `C:\Users\alice\Documents`, `D:\Work\file.txt`} {
+		if _, err := ValidateAbsoluteHostPathForOS("windows", good); err != nil {
+			t.Fatalf("ValidateAbsoluteHostPathForOS(windows, %q) failed: %v", good, err)
+		}
+	}
+	for _, badPosix := range []string{"", "rel/dir", "/tmp/a\x00b"} {
+		if _, err := ValidateAbsoluteHostPathForOS("linux", badPosix); err == nil {
+			t.Fatalf("ValidateAbsoluteHostPathForOS(linux, %q) succeeded, want error", badPosix)
+		}
+	}
+
+	// RenamePathProtected refuses renaming homeDir and supports case-only renames.
+	home := t.TempDir()
+	if _, err := RenamePathProtected(home, "hijack", home); err == nil {
+		t.Fatal("RenamePathProtected allowed renaming homeDir")
+	}
+	orig := filepath.Join(home, "readme.txt")
+	if err := os.WriteFile(orig, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := RenamePathProtected(orig, "Readme.txt", home)
+	if err != nil {
+		t.Fatalf("case-only RenamePathProtected failed: %v", err)
+	}
+	if filepath.Base(renamed) != "Readme.txt" {
+		t.Fatalf("renamed = %q, want Readme.txt", renamed)
+	}
+	if b, err := os.ReadFile(renamed); err != nil || string(b) != "hello" {
+		t.Fatalf("renamed file read = %q, err=%v", string(b), err)
+	}
+}
+
+func TestReceiverSymlinkSubdirRejectionAndCancelByTransferID(t *testing.T) {
+	base := t.TempDir()
+	outside := t.TempDir()
+	symSub := filepath.Join(base, "escape")
+	if err := os.Symlink(outside, symSub); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	rx, err := NewReceiver(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rx.Close()
+
+	// 1. Symlink RelPath segment must fail closed.
+	badManifest := Manifest{
+		ID:         strings.Repeat("a", 32),
+		Name:       "pwn.txt",
+		Size:       4,
+		SHA256:     strings.Repeat("0", 64),
+		RelPath:    "escape/pwn.txt",
+		TransferID: "dl-sym",
+	}
+	mf, err := EncodeManifest(badManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rx.Handle(mf); err == nil {
+		t.Fatal("expected symlink RelPath rejection")
+	}
+
+	// 2. CancelByTransferID cleans up active temp file & marks subsequent chunks ErrFileRejectedOrCanceled.
+	cancelID := strings.Repeat("b", 32)
+	okManifest := Manifest{
+		ID:         cancelID,
+		Name:       "big.bin",
+		Size:       100,
+		SHA256:     strings.Repeat("0", 64),
+		TransferID: "dl-cancel-1",
+	}
+	mf2, err := EncodeManifest(okManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rx.Handle(mf2); err != nil {
+		t.Fatalf("start cancelable file: %v", err)
+	}
+	rx.CancelByTransferID("dl-cancel-1")
+	cf, err := EncodeChunk(cancelID, 0, []byte("abcd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rx.Handle(cf); !errors.Is(err, ErrFileRejectedOrCanceled) {
+		t.Fatalf("post-cancel chunk err = %v, want ErrFileRejectedOrCanceled", err)
+	}
+
+	// 3. FSListAssembler rejects abusive ChunkCnt > 4096.
+	var asm FSListAssembler
+	if _, done := asm.Add(FSMessage{RequestID: "abuse", ChunkIdx: 0, ChunkCnt: 50000}); done {
+		t.Fatal("assembler must reject oversized ChunkCnt")
 	}
 }

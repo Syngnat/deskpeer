@@ -112,7 +112,7 @@ struct N4FileManagerQueueBar: View {
         let dirColor: Color = {
             switch job.status {
             case .failed: return n4.stageDanger
-            case .canceled: return n4.warning
+            case .canceled: return n4.stageWarning
             case .completed: return n4.stageAccent
             case .queued, .running: return n4.stageAccent
             }
@@ -192,7 +192,7 @@ struct N4FileManagerQueueBar: View {
             case .failed:
                 return (L10n.t("失败"), n4.stageDanger, n4.stageDanger.opacity(0.16))
             case .canceled:
-                return (L10n.t("已取消"), n4.warning, n4.warning.opacity(0.16))
+                return (L10n.t("已取消"), n4.stageWarning, n4.stageWarning.opacity(0.16))
             }
         }()
         return Text(label)

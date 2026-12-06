@@ -23,6 +23,7 @@ type HostState struct {
 	Disconnecting       bool
 	DisconnectLabel     string
 	ShieldExpanded      bool
+	OverlayHidden       bool
 	PrivacyCurtain      bool
 	PrivacySupported    bool
 	LocalInputPriority  bool
@@ -56,6 +57,7 @@ type HostActions struct {
 	TogglePause         func()
 	SendFile            func()
 	ToggleShieldExpand  func()
+	RestoreOverlay      func()
 	TogglePrivacy       func(bool)
 	ToggleLocalPriority func(bool)
 	Disconnect          func()
@@ -76,6 +78,9 @@ func (a HostActions) safe() HostActions {
 	}
 	if out.ToggleShieldExpand == nil {
 		out.ToggleShieldExpand = func() {}
+	}
+	if out.RestoreOverlay == nil {
+		out.RestoreOverlay = func() {}
 	}
 	if out.TogglePrivacy == nil {
 		out.TogglePrivacy = func(bool) {}

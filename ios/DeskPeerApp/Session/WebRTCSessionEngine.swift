@@ -83,7 +83,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     public internal(set) var state: SessionUiState {
         didSet {
-            withStateLock { latestPhase = state.phase }
+            withStateLock {
+                latestPhase = state.phase
+                latestPermissions = state.permissions
+            }
             stateContinuation?.yield(state)
         }
     }
@@ -133,6 +136,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     var fsListAssembler = FSListAssembler()
     var fsPendingListRequestId: String? = nil
     var fsHelloRequested: Bool = false
+    var fsHelloReceived: Bool = false
+    var fsHelloTimeoutWorkItem: DispatchWorkItem?
+    var fsInternalBatchMkdirIds: Set<String> = []
+    var fsInternalBatchMkdirOrder: [String] = []
     var fileTransferCoordinator: FileTransferCoordinator?
     var terminalOpenSent: Bool = false
     var terminalActiveRequestId: String = ""
@@ -210,6 +217,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var statsTask: Task<Void, Never>?
     private var statsRunning = false
     private var latestPhase: SessionPhase = .connecting
+    var latestPermissions: Permissions
     private var latestPeerState: RTCPeerConnectionState = .new
     private var latestIceState: RTCIceConnectionState = .new
     private var inputSeq: Int64 = 0
@@ -284,6 +292,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.turnProbesFresh = turnProbesFresh
         self.autoCodecRequested = (preferredCodec == .auto)
         self.requestedPermissions = defaultPerms
+        self.latestPermissions = defaultPerms
         self.sessionKind = sessionKind
         self.headlessMode = false
         self.shellModeFlag = isShell
@@ -583,6 +592,11 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             fsChannel = nil
             filesChannel = nil
             fsHelloRequested = false
+            fsHelloReceived = false
+            fsHelloTimeoutWorkItem?.cancel()
+            fsHelloTimeoutWorkItem = nil
+            fsInternalBatchMkdirIds.removeAll()
+            fsInternalBatchMkdirOrder.removeAll()
             fsPendingListRequestId = nil
             fsListAssembler.reset()
             terminalOpenSent = false
@@ -800,7 +814,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     self?.flushPendingPointerMove()
                 }
                 pointerFlushWorkItem = work
-                DispatchQueue.global(qos: .userInteractive).asyncAfter(
+                DispatchQueue.main.asyncAfter(
                     deadline: .now() + Self.pointerMoveMinInterval,
                     execute: work
                 )
@@ -1008,13 +1022,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     private func isInputAllowed(eventType: String) -> Bool {
-        let snapshot = state
-        guard snapshot.phase == .connected else { return false }
+        let (phase, perms) = withStateLock { (latestPhase, latestPermissions) }
+        guard phase == .connected else { return false }
         switch eventType {
         case "mouse":
-            return snapshot.permissions.screen && snapshot.permissions.mouse
+            return perms.screen && perms.mouse
         case "key", "text":
-            return snapshot.permissions.screen && snapshot.permissions.keyboard
+            return perms.screen && perms.keyboard
         default:
             return true
         }
@@ -2813,6 +2827,7 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                     $0.agentState.pendingListDirsRequestId = nil
                     $0.agentState.isRefreshingCatalog = false
                     $0.agentState.addingRootPath = nil
+                    $0.agentState.pendingAddRootRequestId = nil
                     if $0.agentState.activeRunId != nil {
                         $0.agentState = AgentStreamReducer.discardActiveRun(state: $0.agentState, error: disconnectedErr)
                     }
@@ -2870,6 +2885,7 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                 }
             }
             if let perms = msg.permissions {
+                let prevFilesAllowed = self.state.permissions.files
                 var next = self.state
                 next.permissions = perms
                 let actions = (msg.systemActions ?? [])
@@ -2877,6 +2893,9 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                     .filter { !$0.isEmpty }
                 next.supportedSystemActions = Set(actions)
                 self.state = next
+                if prevFilesAllowed != perms.files {
+                    self.handleFilesPermissionChangedOnMain(allowed: perms.files)
+                }
             }
             switch msg.type {
             case Wire.controlTerminalMode:
@@ -2897,7 +2916,13 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                 self.handleVideoStatusOnMain(msg)
             case "error":
                 let text = RemoteSessionPolicy.localizedRemoteError(code: msg.code, message: msg.message)
-                if RemoteSessionPolicy.isFatalRemoteError(code: msg.code, message: msg.message) {
+                if msg.code == Wire.errorCodeFileTransfer {
+                    self.fileTransferCoordinator?.handleRemoteTransferError(text)
+                    var next = self.state
+                    next.fileManagerState.bannerError = text
+                    next.warning = text
+                    self.state = next
+                } else if RemoteSessionPolicy.isFatalRemoteError(code: msg.code, message: msg.message) {
                     self.fail(text, canRetryWithTurn: false)
                 } else {
                     if RemoteSessionPolicy.isTransientDesktopUnavailableError(code: msg.code, message: msg.message) {

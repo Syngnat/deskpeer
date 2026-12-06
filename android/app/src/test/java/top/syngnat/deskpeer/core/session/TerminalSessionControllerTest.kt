@@ -322,4 +322,56 @@ class TerminalSessionControllerTest {
         assertTrue(controller.state.value.exited)
         assertEquals(0, controller.state.value.exitCode)
     }
+
+    @Test fun inputBlockedBeforeReadyOrOnSendFailureAndDecckmSyncedToState() {
+        var allowSend = true
+        val sent = mutableListOf<TerminalMessage>()
+        val controller = TerminalSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                if (!allowSend) return@TerminalSessionController false
+                sent += Wire.json.decodeFromString<TerminalMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+        )
+
+        // Before channel open and before TERMINAL_MSG_READY, input MUST be rejected
+        assertFalse(controller.sendText("early\r"))
+        controller.onChannelOpen()
+        val openReq = sent.last().requestId!!
+        assertFalse(controller.sendText("before-ready\r"))
+        assertFalse(sent.any { it.type == Wire.TERMINAL_MSG_INPUT })
+
+        // After ready, input succeeds
+        controller.handleRawMessage(
+            encode(TerminalMessage(type = Wire.TERMINAL_MSG_READY, requestId = openReq, shell = "/bin/zsh", cols = 80, rows = 28)),
+        )
+        assertTrue(controller.sendText("ls\r"))
+        assertEquals(Wire.TERMINAL_MSG_INPUT, sent.last().type)
+
+        // When sendRaw returns false, sendText returns false so UI preserves typed command
+        allowSend = false
+        assertFalse(controller.sendText("keep-me\r"))
+        allowSend = true
+
+        // DECCKM output toggles TerminalSessionState.appCursorKeys
+        controller.handleRawMessage(
+            encode(
+                TerminalMessage(
+                    type = Wire.TERMINAL_MSG_OUTPUT,
+                    requestId = openReq,
+                    data = TerminalMessage.encodeData("\u001b[?1h".toByteArray(Charsets.UTF_8)),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.appCursorKeys)
+
+        // Channel close resets appCursorKeys and blocks further input
+        controller.onChannelClosed()
+        assertFalse(controller.state.value.appCursorKeys)
+        assertFalse(controller.state.value.ready)
+        assertFalse(controller.sendText("after-close\r"))
+    }
 }

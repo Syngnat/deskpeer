@@ -108,9 +108,26 @@ class RemoteErrorTextTest {
         assertEquals(R.string.terminal_error_code_forbidden, terminalErrorStringRes("forbidden"))
         assertEquals(R.string.terminal_error_code_invalid_shell, terminalErrorStringRes("invalid_shell"))
         assertEquals(R.string.terminal_error_code_invalid_shell, terminalErrorStringRes("shell_not_found"))
+        assertEquals(R.string.terminal_error_code_disabled, terminalErrorStringRes("terminal_disabled"))
         assertEquals(R.string.terminal_error_code_disabled, terminalErrorStringRes("disabled"))
+        assertEquals(R.string.terminal_error_code_unsupported, terminalErrorStringRes("terminal_unsupported"))
+        assertEquals(R.string.terminal_error_code_too_many_requests, terminalErrorStringRes("too_many_requests"))
         assertEquals(R.string.terminal_error_code_policy_error, terminalErrorStringRes("policy_error"))
-        assertEquals(R.string.agent_error_code_no_active_console_user, terminalErrorStringRes("no_active_console_user"))
+        assertEquals(R.string.terminal_error_code_not_active, terminalErrorStringRes("terminal_not_active"))
+        assertEquals(R.string.terminal_error_code_no_active_console_user, terminalErrorStringRes("no_active_console_user"))
         assertNull(terminalErrorStringRes("unknown_terminal_code"))
+    }
+
+    @Test
+    fun allFileManagerErrorCodesMapToLocalizedStringResources() {
+        for (code in FileManagerErrorCode.entries) {
+            val resId = fileManagerErrorStringRes(code, hasArg = false)
+            assertTrue("expected valid string resource for $code", resId != 0)
+        }
+        assertEquals(R.string.files_error_file_too_large_item, fileManagerErrorStringRes(FileManagerErrorCode.FILE_TOO_LARGE, hasArg = true))
+        assertEquals(R.string.files_error_read_file_failed_item, fileManagerErrorStringRes(FileManagerErrorCode.READ_FILE_FAILED, hasArg = true))
+        assertEquals(R.string.files_error_delete_failed_item, fileManagerErrorStringRes(FileManagerErrorCode.DELETE_FAILED, hasArg = true))
+        assertEquals(R.string.files_error_file_not_found_item, fileManagerErrorStringRes(FileManagerErrorCode.FILE_NOT_FOUND, hasArg = true))
+        assertEquals(R.string.files_permission_disabled, fileManagerErrorStringRes(FileManagerErrorCode.PERMISSION_DISABLED, hasArg = false))
     }
 }

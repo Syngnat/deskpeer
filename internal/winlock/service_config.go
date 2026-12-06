@@ -137,10 +137,9 @@ func VerifyConsoleUserMatchesOwner(ownerSID, consoleSID string) error {
 	return nil
 }
 
-// reparseCheckTargets returns the target path, its immediate parent directory
-// (e.g. %APPDATA%\DeskPeer), and that directory's parent (e.g. %APPDATA%),
-// excluding bare filesystem roots so write guards can reject symlinks/junctions
-// without falsely flagging drive roots.
+// reparseCheckTargets returns the target path and all of its ancestor
+// directories up to (but excluding) bare filesystem roots so write guards can
+// reject symlinks/junctions at any depth without falsely flagging drive roots.
 func reparseCheckTargets(targetPath string) []string {
 	trimmed := strings.TrimSpace(targetPath)
 	if trimmed == "" {
@@ -148,7 +147,7 @@ func reparseCheckTargets(targetPath string) []string {
 	}
 	cleaned := filepath.Clean(trimmed)
 	var out []string
-	seen := make(map[string]struct{}, 3)
+	seen := make(map[string]struct{}, 8)
 	add := func(p string) {
 		p = strings.TrimSpace(p)
 		if p == "" || isRootPath(p) {
@@ -161,14 +160,13 @@ func reparseCheckTargets(targetPath string) []string {
 		seen[key] = struct{}{}
 		out = append(out, p)
 	}
-	add(cleaned)
-	dir := filepath.Dir(cleaned)
-	if dir != cleaned {
-		add(dir)
-		parent := filepath.Dir(dir)
-		if parent != dir {
-			add(parent)
+	for cur := cleaned; ; {
+		add(cur)
+		parent := filepath.Dir(cur)
+		if parent == cur || isRootPath(parent) {
+			break
 		}
+		cur = parent
 	}
 	return out
 }

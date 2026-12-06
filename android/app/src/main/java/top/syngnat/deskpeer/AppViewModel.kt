@@ -475,12 +475,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendTerminalText(text: String) {
-        sessionEngine?.sendTerminalText(text)
+    fun sendTerminalText(text: String): Boolean {
+        return sessionEngine?.sendTerminalText(text) ?: false
     }
 
-    fun sendTerminalBytes(bytes: ByteArray) {
-        sessionEngine?.sendTerminalBytes(bytes)
+    fun sendTerminalBytes(bytes: ByteArray): Boolean {
+        return sessionEngine?.sendTerminalBytes(bytes) ?: false
     }
 
     fun resizeTerminal(cols: Int, rows: Int) {

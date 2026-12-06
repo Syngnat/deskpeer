@@ -393,6 +393,8 @@ data class SessionRequestPayload(
     @SerialName("nat_type") val natType: String? = null,
     @SerialName("nat_port_step") val natPortStep: Int? = null,
     @SerialName("requested_permissions") val requestedPermissions: Permissions? = null,
+    @SerialName("controller_name") val controllerName: String? = null,
+    @SerialName("controller_os") val controllerOs: String? = null,
 )
 
 @Serializable

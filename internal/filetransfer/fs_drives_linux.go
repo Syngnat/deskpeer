@@ -4,6 +4,7 @@ package filetransfer
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 )
@@ -18,27 +19,34 @@ func listOSDrives() []FSRoot {
 			return
 		}
 		for _, entry := range entries {
-			name := strings.TrimSpace(entry.Name())
-			if name == "" || strings.HasPrefix(name, ".") {
+			rawName := entry.Name()
+			label := strings.TrimSpace(rawName)
+			if rawName == "" || label == "" || strings.HasPrefix(rawName, ".") {
 				continue
 			}
-			full := filepath.Join(dir, name)
+			full := filepath.Join(dir, rawName)
 			info, err := os.Stat(full)
 			if err != nil || !info.IsDir() {
 				continue
 			}
 			out = append(out, FSRoot{
 				ID:    "vol:" + full,
-				Label: name,
+				Label: label,
 				Path:  full,
 				Kind:  "drive",
 			})
 		}
 	}
 	scanMountRoot("/mnt")
-	if user := strings.TrimSpace(os.Getenv("USER")); user != "" {
-		scanMountRoot(filepath.Join("/media", user))
-		scanMountRoot(filepath.Join("/run/media", user))
+	username := strings.TrimSpace(os.Getenv("USER"))
+	if username == "" {
+		if u, err := user.Current(); err == nil && u != nil {
+			username = strings.TrimSpace(u.Username)
+		}
+	}
+	if username != "" {
+		scanMountRoot(filepath.Join("/media", username))
+		scanMountRoot(filepath.Join("/run/media", username))
 	}
 	return out
 }

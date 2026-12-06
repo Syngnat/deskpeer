@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"time"
 
@@ -16,6 +17,14 @@ type ptyInputEncoder struct {
 	mu                   sync.Mutex
 	suppressAltTextUntil time.Time
 	nowFn                func() time.Time
+	goos                 string
+}
+
+func (e *ptyInputEncoder) effectiveGOOS() string {
+	if e != nil && e.goos != "" {
+		return e.goos
+	}
+	return runtime.GOOS
 }
 
 func (e *ptyInputEncoder) now() time.Time {
@@ -84,13 +93,14 @@ func (e *ptyInputEncoder) encode(ev ui.InputEvent, appCursorKeys bool) (data []b
 		}
 		// Drop the immediate follow-up macOS interpretKeys glyph (e.g. ∫, ƒ, ∂)
 		// produced after InputKeyDown already sent an Alt/Option ESC sequence.
-		if e != nil && e.consumeAltSuppression() {
+		// Never swallow ordinary ASCII typing (e.g. after Alt+Backspace or on Windows/Linux).
+		if e != nil && isAltFollowUpText(ev) && e.consumeAltSuppression() {
 			return nil, false, true
 		}
 		return []byte(ev.Text), false, true
 	case ui.InputKeyDown:
 		data, isPaste, handled = encodeAgentPtyKeyDownWithOptions(ev.Key, ev.Mods, appCursorKeys)
-		if handled && e != nil && ev.Mods == ui.Alt && isAltTextProducingKey(ev.Key) {
+		if handled && e != nil && e.effectiveGOOS() == "darwin" && ev.Mods == ui.Alt && isAltTextProducingKey(ev.Key) {
 			e.armAltSuppression()
 		}
 		return data, isPaste, handled
@@ -99,10 +109,21 @@ func (e *ptyInputEncoder) encode(ev ui.InputEvent, appCursorKeys bool) (data []b
 	}
 }
 
+func isAltFollowUpText(ev ui.InputEvent) bool {
+	if ev.Mods&ui.Alt != 0 {
+		return true
+	}
+	for i := 0; i < len(ev.Text); i++ {
+		if ev.Text[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
 func isAltTextProducingKey(key ui.Key) bool {
 	return (key >= ui.KeyA && key <= ui.KeyZ) ||
-		(key >= ui.Key0 && key <= ui.Key9) ||
-		key == ui.KeyBackspace
+		(key >= ui.Key0 && key <= ui.Key9)
 }
 
 // encodeAgentPtyInputEvent translates a stateless MyGo InputEvent into raw VT/xterm bytes.
@@ -159,6 +180,9 @@ func encodeAgentPtyKeyDownWithOptions(key ui.Key, mods ui.Modifiers, appCursorKe
 
 	switch key {
 	case ui.KeyEnter:
+		if mods == ui.Shift || mods == ui.Alt {
+			return []byte("\x1b\r"), false, true
+		}
 		return []byte{'\r'}, false, true
 	case ui.KeyBackspace:
 		return []byte{0x7f}, false, true

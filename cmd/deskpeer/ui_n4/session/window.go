@@ -168,14 +168,14 @@ func renderSessionToolbar(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 				kit.PrimaryButton(c, tok, filesBtnLabel, kit.ButtonOpts{
 					Icon:         icons.Folder,
 					Height:       30,
-					Disabled:     st.ViewOnly || st.FilesDisabled,
+					Disabled:     st.FilesDisabled,
 					ReduceMotion: reduceMotion,
 				}, act.Files.ToggleOpen)
 			} else {
 				kit.KeycapButton(c, tok, filesBtnLabel, kit.ButtonOpts{
 					Icon:         icons.Folder,
 					Height:       30,
-					Disabled:     st.ViewOnly || st.FilesDisabled,
+					Disabled:     st.FilesDisabled,
 					ReduceMotion: reduceMotion,
 				}, act.Files.ToggleOpen)
 			}

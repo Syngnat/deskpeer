@@ -47,8 +47,14 @@ public enum SignalErrorFormatter {
         }
         if lower.contains("remote shell mode is not enabled") ||
             lower.contains("shell mode is disabled") ||
+            lower.contains("remote shell terminal is disabled") ||
             lower.contains("remote terminal is disabled") {
             return CoreL10n.t("目标设备尚未开启远程 Shell 模式，请在电脑端检查安全设置后重试。")
+        }
+        if lower.contains("remote shell terminal is not supported") ||
+            lower.contains("remote terminal is not supported") ||
+            lower.contains("terminal is not supported on this") {
+            return CoreL10n.t("目标设备的操作系统暂不支持远程 Shell 终端。")
         }
         if lower.contains("external guest access to shell is disabled") ||
             lower.contains("external guest access to remote shell is disabled") {

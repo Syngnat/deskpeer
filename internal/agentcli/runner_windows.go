@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -559,6 +560,7 @@ func probeVersionDirectWithDirs(ctx context.Context, execBin string, execArgs []
 		HideWindow:    true,
 		CreationFlags: createNoWindowFlag,
 	}
+	cmd.WaitDelay = 250 * time.Millisecond
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &outBuf, max: maxVersionProbeBytes}
 	cmd.Stderr = &limitedBuffer{buf: &errBuf, max: maxVersionProbeBytes}

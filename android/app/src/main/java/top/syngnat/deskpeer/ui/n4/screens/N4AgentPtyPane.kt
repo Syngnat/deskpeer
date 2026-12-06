@@ -307,6 +307,7 @@ internal fun N4AgentPtyPane(
                 if (!text.isNullOrEmpty()) onSendText(text)
             },
             onClear = onClear,
+            appCursorKeys = agentState.ptyAppCursorKeys,
             showRestart = true,
             restartAccent = agentState.ptyExited,
             restartEnabled = canRestart,

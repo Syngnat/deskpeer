@@ -19,9 +19,8 @@ struct N4FileManagerView: View {
     @State private var activeNarrowTab: FilePaneSide = .remote
     @State private var showFileImporter = false
     @State private var importAutoUpload = false
-    @State private var namePrompt: N4FileManagerNamePrompt?
+    @State private var activeSheet: FileManagerSheet?
     @State private var deletePrompt: N4FileManagerDeletePrompt?
-    @State private var shareItem: N4FileManagerShareItem?
 
     private var chrome: SessionChromeSnapshot {
         chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
@@ -31,11 +30,17 @@ struct N4FileManagerView: View {
         let snapshot = chrome
         ZStack {
             n4.stageBg.ignoresSafeArea()
-            if presentation.isStandalone && snapshot.phase != .connected {
+            if snapshot.phase != .connected {
                 N4SessionLifecycleOverlay(
                     chrome: snapshot,
-                    onRetryWithTurn: onRetryWithTurn,
-                    onExit: onDisconnect
+                    onRetryWithTurn: {
+                        if case .overlay(let onClose) = presentation { onClose() }
+                        onRetryWithTurn()
+                    },
+                    onExit: {
+                        if case .overlay(let onClose) = presentation { onClose() }
+                        onDisconnect()
+                    }
                 )
             } else {
                 connectedBody(chrome: snapshot)
@@ -45,13 +50,11 @@ struct N4FileManagerView: View {
         .onAppear {
             fileStore.prepare()
             if presentation.isStandalone {
-                UIApplication.shared.isIdleTimerDisabled = true
                 AppOrientationController.shared.resetToDefault()
             }
         }
         .onDisappear {
             if presentation.isStandalone {
-                UIApplication.shared.isIdleTimerDisabled = false
                 AppOrientationController.shared.resetToDefault()
             }
         }
@@ -60,31 +63,33 @@ struct N4FileManagerView: View {
                 engine.setBackgrounded(phase != .active)
             }
         }
-        .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            switch result {
-            case .success(let urls):
-                fileStore.importLocalFiles(urls: urls, autoUpload: importAutoUpload)
-            case .failure:
-                break
-            }
-        }
-        .sheet(item: $namePrompt) { prompt in
-            N4FileManagerNameSheet(
-                prompt: prompt,
-                onCancel: { namePrompt = nil },
-                onSubmit: { value in
-                    handleNamePromptSubmit(prompt: prompt, value: value)
-                    namePrompt = nil
+        .background(
+            Color.clear
+                .fileImporter(
+                    isPresented: $showFileImporter,
+                    allowedContentTypes: [.item],
+                    allowsMultipleSelection: true
+                ) { result in
+                    if case .success(let urls) = result {
+                        fileStore.importLocalFiles(urls: urls, autoUpload: importAutoUpload)
+                    }
                 }
-            )
-            .presentationDetents([.height(260), .medium])
-        }
-        .sheet(item: $shareItem) { item in
-            ActivityShareView(fileURL: item.fileURL)
+        )
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .name(let prompt):
+                N4FileManagerNameSheet(
+                    prompt: prompt,
+                    onCancel: { activeSheet = nil },
+                    onSubmit: { value in
+                        handleNamePromptSubmit(prompt: prompt, value: value)
+                        activeSheet = nil
+                    }
+                )
+                .presentationDetents([.height(260), .medium])
+            case .share(let item):
+                ActivityShareView(fileURL: item.fileURL)
+            }
         }
         .alert(
             L10n.t("确认删除"),
@@ -114,6 +119,7 @@ struct N4FileManagerView: View {
             ? (chrome.targetName.isEmpty ? L10n.t("远端设备") : chrome.targetName)
             : fm.remoteDeviceName
         let canTransfer = fm.fsReady && fm.filesChannelReady && chrome.permissions.files
+        let canMutateRemote = fm.fsReady && chrome.permissions.files
 
         return VStack(spacing: 0) {
             N4FileManagerTopBar(
@@ -127,23 +133,30 @@ struct N4FileManagerView: View {
 
             GeometryReader { geo in
                 let isDualPane = horizontalSizeClass == .regular || geo.size.width >= 680
+                let paneWidth = isDualPane ? (geo.size.width - 1) / 2 : geo.size.width
+                let showModTime = paneWidth >= 420
                 if isDualPane {
                     HStack(spacing: 0) {
-                        localPaneView(fm: fm, transferEnabled: canTransfer)
+                        localPaneView(fm: fm, transferEnabled: canTransfer, showModTime: showModTime)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         Rectangle().fill(n4.stageBorder).frame(width: 1)
-                        remotePaneView(fm: fm, remoteTitle: remoteTitle, transferEnabled: canTransfer)
+                        remotePaneView(fm: fm, remoteTitle: remoteTitle, transferEnabled: canTransfer, canMutate: canMutateRemote, showModTime: showModTime)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 } else {
                     VStack(spacing: 0) {
                         narrowTabSwitcher(fm: fm, remoteTitle: remoteTitle)
-                        if activeNarrowTab == .local {
-                            localPaneView(fm: fm, transferEnabled: canTransfer)
+                        ZStack {
+                            localPaneView(fm: fm, transferEnabled: canTransfer, showModTime: showModTime)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else {
-                            remotePaneView(fm: fm, remoteTitle: remoteTitle, transferEnabled: canTransfer)
+                                .opacity(activeNarrowTab == .local ? 1 : 0)
+                                .allowsHitTesting(activeNarrowTab == .local)
+                                .accessibilityHidden(activeNarrowTab != .local)
+                            remotePaneView(fm: fm, remoteTitle: remoteTitle, transferEnabled: canTransfer, canMutate: canMutateRemote, showModTime: showModTime)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .opacity(activeNarrowTab == .remote ? 1 : 0)
+                                .allowsHitTesting(activeNarrowTab == .remote)
+                                .accessibilityHidden(activeNarrowTab != .remote)
                         }
                     }
                 }
@@ -170,7 +183,7 @@ struct N4FileManagerView: View {
                 fileStore.dismissBanner()
             }
         } else if let warning, !warning.isEmpty {
-            bannerRow(icon: "exclamationmark.circle", text: warning, tint: n4.warning) {
+            bannerRow(icon: "exclamationmark.circle", text: warning, tint: n4.stageWarning) {
                 engine.clearWarning()
             }
         }
@@ -207,7 +220,7 @@ struct N4FileManagerView: View {
         let tabShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
         return HStack(spacing: 4) {
             narrowTabButton(
-                title: L10n.t("本机"),
+                title: L10n.t("本机文件"),
                 badgeCount: fm.local.selectedPaths.count,
                 selected: activeNarrowTab == .local,
                 shape: tabShape
@@ -251,20 +264,22 @@ struct N4FileManagerView: View {
                         .background(selected ? n4.stageBg.opacity(0.24) : n4.stageAccent.opacity(0.18), in: Capsule())
                 }
             }
-            .foregroundStyle(selected ? n4.stageBg : n4.stageMuted)
+            .foregroundStyle(selected ? n4.stageAccentText : n4.stageMuted)
             .frame(maxWidth: .infinity, minHeight: 34)
             .background(selected ? n4.stageAccent : Color.clear, in: shape)
         }
         .buttonStyle(.plain)
     }
 
-    private func localPaneView(fm: FileManagerState, transferEnabled: Bool) -> some View {
+    private func localPaneView(fm: FileManagerState, transferEnabled: Bool, showModTime: Bool) -> some View {
         N4FileManagerPane(
             side: .local,
-            title: L10n.t("本机"),
+            title: L10n.t("本机文件"),
             pane: fm.local,
             breadcrumbs: LocalSandboxFS.buildBreadcrumbs(for: fm.local.currentPath),
             transferEnabled: transferEnabled,
+            canMutate: true,
+            showModTime: showModTime,
             onSelectRoot: { fileStore.loadLocalDir($0) },
             onGoUp: { fileStore.goUpLocalDir() },
             onSelectBreadcrumb: { fileStore.loadLocalDir($0) },
@@ -286,37 +301,39 @@ struct N4FileManagerView: View {
                 showFileImporter = true
             },
             onCreateFolder: {
-                namePrompt = N4FileManagerNamePrompt(
+                activeSheet = .name(N4FileManagerNamePrompt(
                     action: .createLocalDir,
                     title: L10n.t("新建本机文件夹"),
                     placeholder: L10n.t("输入文件夹名称"),
                     initialValue: ""
-                )
+                ))
             },
             onRenameSingle: { entry in
-                namePrompt = N4FileManagerNamePrompt(
+                activeSheet = .name(N4FileManagerNamePrompt(
                     action: .renameLocal(path: entry.path),
                     title: L10n.t("重命名"),
                     placeholder: L10n.t("输入新名称"),
                     initialValue: entry.name
-                )
+                ))
             },
             onDeleteSelected: { paths in
                 deletePrompt = N4FileManagerDeletePrompt(isRemote: false, paths: paths)
             },
             onShareLocalFile: { entry in
-                shareItem = N4FileManagerShareItem(fileURL: URL(fileURLWithPath: entry.path))
+                activeSheet = .share(N4FileManagerShareItem(fileURL: URL(fileURLWithPath: entry.path)))
             }
         )
     }
 
-    private func remotePaneView(fm: FileManagerState, remoteTitle: String, transferEnabled: Bool) -> some View {
+    private func remotePaneView(fm: FileManagerState, remoteTitle: String, transferEnabled: Bool, canMutate: Bool, showModTime: Bool) -> some View {
         N4FileManagerPane(
             side: .remote,
             title: remoteTitle,
             pane: fm.remote,
             breadcrumbs: fm.remote.breadcrumbs(allLabel: L10n.t("全部")),
             transferEnabled: transferEnabled,
+            canMutate: canMutate,
+            showModTime: showModTime,
             onSelectRoot: { fileStore.listRemoteDir($0) },
             onGoUp: { fileStore.goUpRemoteDir() },
             onSelectBreadcrumb: { fileStore.listRemoteDir($0) },
@@ -328,20 +345,20 @@ struct N4FileManagerView: View {
             onPrimaryTransfer: { fileStore.downloadSelectedRemote() },
             onImportLocal: nil,
             onCreateFolder: {
-                namePrompt = N4FileManagerNamePrompt(
+                activeSheet = .name(N4FileManagerNamePrompt(
                     action: .createRemoteDir,
                     title: L10n.t("新建远端文件夹"),
                     placeholder: L10n.t("输入文件夹名称"),
                     initialValue: ""
-                )
+                ))
             },
             onRenameSingle: { entry in
-                namePrompt = N4FileManagerNamePrompt(
+                activeSheet = .name(N4FileManagerNamePrompt(
                     action: .renameRemote(path: entry.path),
                     title: L10n.t("重命名"),
                     placeholder: L10n.t("输入新名称"),
                     initialValue: entry.name
-                )
+                ))
             },
             onDeleteSelected: { paths in
                 deletePrompt = N4FileManagerDeletePrompt(isRemote: true, paths: paths)

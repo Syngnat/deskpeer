@@ -123,8 +123,14 @@ func isPathWithinRootForOS(goos, realRoot, realTarget string) bool {
 
 func splitWindowsVolumeAndRest(p string) (vol, rest string) {
 	slashed := strings.ReplaceAll(p, `\`, "/")
-	// Drive path: C:/... or C:
+	// Absolute drive path only: C:/... or bare C: (reject drive-relative C:foo)
 	if len(slashed) >= 2 && isASCIILetter(slashed[0]) && slashed[1] == ':' {
+		if len(slashed) == 2 {
+			return strings.ToUpper(slashed[:2]), ""
+		}
+		if slashed[2] != '/' {
+			return "", ""
+		}
 		return strings.ToUpper(slashed[:2]), strings.TrimLeft(slashed[2:], "/")
 	}
 	// UNC path: //server/share/...

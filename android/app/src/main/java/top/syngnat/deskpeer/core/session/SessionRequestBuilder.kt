@@ -81,6 +81,8 @@ internal fun buildSessionRequestPayload(
     natPortStep: Int? = null,
     requestedPermissions: Permissions? = null,
     sessionKind: String? = null,
+    controllerName: String? = null,
+    controllerOs: String? = null,
     encryptPin: (normalizedPin: String, targetKey: String, context: String) -> String = { normalizedPin, targetKey, context ->
         runCatching { Wire.json.decodeFromString<PublicKeyBundle>(targetKey) }
             .getOrElse { throw IllegalArgumentException("Target device encryption key is invalid") }
@@ -117,6 +119,8 @@ internal fun buildSessionRequestPayload(
         isFiles -> Permissions.filesOnly()
         else -> requestedPermissions
     }
+    val cleanControllerName = controllerName?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanControllerOs = controllerOs?.trim()?.takeIf { it.isNotEmpty() }
     val normalizedPin = pin?.filter(Char::isDigit)?.take(6)?.takeIf { pin.isNotBlank() }
     if (normalizedPin.isNullOrBlank()) {
         return SessionRequestPayload(
@@ -130,6 +134,8 @@ internal fun buildSessionRequestPayload(
             natType = natType,
             natPortStep = natPortStep,
             requestedPermissions = effectivePermissions,
+            controllerName = cleanControllerName,
+            controllerOs = cleanControllerOs,
         )
     }
     if (normalizedPin.length != 6) {
@@ -151,5 +157,7 @@ internal fun buildSessionRequestPayload(
         natType = natType,
         natPortStep = natPortStep,
         requestedPermissions = effectivePermissions,
+        controllerName = cleanControllerName,
+        controllerOs = cleanControllerOs,
     )
 }

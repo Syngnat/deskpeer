@@ -89,6 +89,7 @@ data class AgentSessionState(
     val ptyExitCode: Int? = null,
     val ptyLines: List<String> = emptyList(),
     val ptyTitle: String = "",
+    val ptyAppCursorKeys: Boolean = false,
 ) {
     val selectedAgent: AgentDescriptor?
         get() = agents.firstOrNull { it.id == selectedAgentId }
@@ -413,6 +414,7 @@ object AgentStreamReducer {
             error = if (hadActiveStreaming) errText ?: state.error else state.error,
             ptyOpening = false,
             ptyReady = false,
+            ptyAppCursorKeys = false,
             dirsLoading = false,
             catalogLoading = false,
             addingRootPath = null,
@@ -426,6 +428,7 @@ object AgentStreamReducer {
         state.copy(
             ptyLines = snap.lines,
             ptyTitle = snap.title,
+            ptyAppCursorKeys = snap.appCursorKeys,
         )
 
     private fun discardActiveRun(state: AgentSessionState): AgentSessionState {

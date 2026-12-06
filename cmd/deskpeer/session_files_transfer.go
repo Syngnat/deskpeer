@@ -1,13 +1,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
+	"time"
 
 	"syngnat.top/deskpeer/internal/filetransfer"
 	"syngnat.top/deskpeer/internal/protocol"
@@ -44,6 +47,80 @@ func (cs *controllerSession) clearCompletedFileTasks() {
 	cs.updateSessionUI(func() {})
 }
 
+func (cs *controllerSession) cancelReceivingTransfer(transferID string) {
+	if cs == nil {
+		return
+	}
+	cs.fileMu.Lock()
+	rx := cs.fileRx
+	cs.fileMu.Unlock()
+	if rx == nil {
+		return
+	}
+	if strings.TrimSpace(transferID) == "" {
+		rx.CancelAll()
+		return
+	}
+	rx.CancelByTransferID(transferID)
+}
+
+func (cs *controllerSession) handleFilesChannelClosed() {
+	if cs == nil {
+		return
+	}
+	cs.mu.Lock()
+	cs.filesReady = false
+	fm := cs.fileMgr
+	cs.mu.Unlock()
+	cs.cancelReceivingTransfer("")
+	if fm != nil {
+		fm.mu.Lock()
+		for _, t := range fm.tasks {
+			if t.status == "active" || t.status == "queued" {
+				t.status = "failed"
+				t.tone = badgeDanger
+				t.detail = tr("File transfer channel disconnected")
+				t.cancel()
+				delete(fm.approvedDownloadDirs, t.id)
+			}
+		}
+		clear(fm.approvedDownloadDirs)
+		fm.mu.Unlock()
+	}
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) handleFilesPermissionRevoked() {
+	if cs == nil {
+		return
+	}
+	cs.cancelReceivingTransfer("")
+	cs.mu.Lock()
+	fm := cs.fileMgr
+	cs.mu.Unlock()
+	if fm == nil {
+		return
+	}
+	fm.mu.Lock()
+	for _, t := range fm.tasks {
+		if t.status == "active" || t.status == "queued" {
+			t.status = "canceled"
+			t.tone = badgeNeutral
+			t.detail = tr("File transfer is disabled on the remote device.")
+			t.cancel()
+			delete(fm.approvedDownloadDirs, t.id)
+		}
+	}
+	clear(fm.approvedDownloadDirs)
+	if fm.modal.side == "remote" {
+		fm.modal = fileManagerModal{}
+	}
+	fm.mu.Unlock()
+	if !fm.standalone.Load() {
+		fm.open.Store(false)
+	}
+}
+
 func (cs *controllerSession) cancelFileTask(id string) {
 	fm := cs.ensureFileManager()
 	if fm == nil || id == "" {
@@ -60,9 +137,11 @@ func (cs *controllerSession) cancelFileTask(id string) {
 	task.detail = tr("Canceled")
 	task.tone = badgeNeutral
 	task.cancel()
+	delete(fm.approvedDownloadDirs, id)
 	fm.mu.Unlock()
 
 	if dir == "download" {
+		cs.cancelReceivingTransfer(id)
 		_ = cs.sendFSMessage(filetransfer.FSMessage{
 			Type:       filetransfer.FSMsgCancelTransfer,
 			TransferID: id,
@@ -200,40 +279,80 @@ func (cs *controllerSession) executeUploadTask(taskID string) {
 	cs.updateSessionUI(func() {})
 
 	combinedDone := make(chan struct{})
+	taskDone := make(chan struct{})
+	defer close(taskDone)
 	go func() {
 		select {
 		case <-cs.done:
 		case <-cancelCh:
+		case <-taskDone:
 		}
 		close(combinedDone)
 	}()
 
-	// Create any empty folders recursively on the remote side first.
-	for _, relDir := range emptyDirs {
-		select {
-		case <-combinedDone:
-			return
-		default:
-		}
-		parts := strings.Split(relDir, "/")
-		parent := destDir
+	// Create any empty folders recursively on the remote side first,
+	// deduplicating shared ancestor paths in parent-first depth order.
+	if len(emptyDirs) > 0 {
 		sep := "/"
 		fm.mu.Lock()
 		if fm.remote.separator != "" {
 			sep = fm.remote.separator
 		}
 		fm.mu.Unlock()
-		for _, seg := range parts {
-			_ = cs.sendFSMessage(filetransfer.FSMessage{
+		type mkdirStep struct {
+			depth  int
+			parent string
+			name   string
+			full   string
+		}
+		seenSteps := make(map[string]struct{})
+		var steps []mkdirStep
+		for _, relDir := range emptyDirs {
+			parts := strings.Split(relDir, "/")
+			parent := destDir
+			for depth, seg := range parts {
+				seg = strings.TrimSpace(seg)
+				if seg == "" {
+					continue
+				}
+				full := parent + sep + seg
+				if strings.HasSuffix(parent, sep) {
+					full = parent + seg
+				}
+				if _, dup := seenSteps[full]; !dup {
+					seenSteps[full] = struct{}{}
+					steps = append(steps, mkdirStep{depth: depth, parent: parent, name: seg, full: full})
+				}
+				parent = full
+			}
+		}
+		sort.SliceStable(steps, func(i, j int) bool {
+			return steps[i].depth < steps[j].depth
+		})
+		for _, st := range steps {
+			select {
+			case <-combinedDone:
+				return
+			default:
+			}
+			reqID := protocol.NewID()
+			fm.mu.Lock()
+			if fm.internalMkdirReqs == nil {
+				fm.internalMkdirReqs = make(map[string]struct{})
+			}
+			fm.internalMkdirReqs[reqID] = struct{}{}
+			fm.mu.Unlock()
+			if err := cs.sendFSMessage(filetransfer.FSMessage{
 				Type:      filetransfer.FSMsgMkdir,
-				RequestID: protocol.NewID(),
-				Path:      parent,
-				Name:      seg,
-			})
-			if strings.HasSuffix(parent, sep) {
-				parent += seg
-			} else {
-				parent += sep + seg
+				RequestID: reqID,
+				Path:      st.parent,
+				Name:      st.name,
+			}); err != nil {
+				fm.mu.Lock()
+				delete(fm.internalMkdirReqs, reqID)
+				fm.mu.Unlock()
+				cs.failFileTask(taskID, err.Error())
+				return
 			}
 		}
 	}
@@ -406,10 +525,11 @@ func (cs *controllerSession) handleFSDownloadAck(msg filetransfer.FSMessage) {
 	fm.mu.Lock()
 	task := fm.tasksByID[taskID]
 	localDir := fm.approvedDownloadDirs[taskID]
-	if task == nil || task.status == "canceled" {
+	if task == nil || task.status == "canceled" || task.status == "failed" {
 		fm.mu.Unlock()
 		return
 	}
+	task.ackReceived = true
 	task.fileCount = msg.FileCount
 	task.totalBytes = msg.TotalBytes
 	fm.mu.Unlock()
@@ -417,29 +537,40 @@ func (cs *controllerSession) handleFSDownloadAck(msg filetransfer.FSMessage) {
 	// Create any empty folders returned in the download plan safely inside localDir.
 	if localDir != "" {
 		for _, rel := range msg.EmptyDirs {
-			if cleanRel, err := filetransfer.SafeRelPath(rel); err == nil {
-				_ = os.MkdirAll(filepath.Join(localDir, filepath.FromSlash(cleanRel)), 0o755)
+			cleanRel, err := filetransfer.SafeRelPath(rel)
+			if err != nil {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Join(localDir, filepath.FromSlash(cleanRel)), 0o755); err != nil {
+				cs.failFileTask(taskID, err.Error())
+				_ = cs.sendFSMessage(filetransfer.FSMessage{
+					Type:       filetransfer.FSMsgCancelTransfer,
+					TransferID: taskID,
+				})
+				return
 			}
 		}
 	}
 
-	if msg.FileCount == 0 {
-		fm.mu.Lock()
-		if t := fm.tasksByID[taskID]; t != nil && t.status == "active" {
-			t.status = "done"
-			t.tone = badgeSuccess
-			t.detail = fmt.Sprintf(tr("Saved to %s"), localDir)
+	fm.mu.Lock()
+	refreshLocal := ""
+	completedNow := false
+	if t := fm.tasksByID[taskID]; t != nil && t.status == "active" && (msg.FileCount == 0 || t.filesDone >= msg.FileCount) {
+		t.status = "done"
+		t.tone = badgeSuccess
+		if t.totalBytes < t.sentBytes {
+			t.totalBytes = t.sentBytes
 		}
-		refreshLocal := ""
-		if strings.EqualFold(fm.local.currentPath, localDir) {
+		t.detail = fmt.Sprintf(tr("Saved to %s"), localDir)
+		delete(fm.approvedDownloadDirs, taskID)
+		completedNow = true
+		if normalizePanePathForCompare(fm.local.currentPath, fm.local.separator) == normalizePanePathForCompare(localDir, fm.local.separator) {
 			refreshLocal = fm.local.currentPath
 		}
-		fm.mu.Unlock()
-		if refreshLocal != "" {
-			cs.navigateFilePane("local", refreshLocal)
-		} else {
-			cs.updateSessionUI(func() {})
-		}
+	}
+	fm.mu.Unlock()
+	if completedNow && refreshLocal != "" {
+		cs.navigateFilePane("local", refreshLocal)
 		return
 	}
 	cs.updateSessionUI(func() {})
@@ -448,16 +579,20 @@ func (cs *controllerSession) handleFSDownloadAck(msg filetransfer.FSMessage) {
 // resolveControllerDownloadDir strictly resolves local save directories ONLY
 // from controller-approved TransferIDs, never trusting remote Manifest.DestDir.
 func (cs *controllerSession) resolveControllerDownloadDir(manifest filetransfer.Manifest) (string, error) {
-	if cs == nil || strings.TrimSpace(manifest.TransferID) == "" {
+	transferID := strings.TrimSpace(manifest.TransferID)
+	if cs == nil || transferID == "" {
 		return "", nil
 	}
 	fm := cs.ensureFileManager()
 	if fm == nil {
-		return "", nil
+		return "", errors.New("file manager is unavailable for download")
 	}
 	fm.mu.Lock()
-	dir := fm.approvedDownloadDirs[manifest.TransferID]
+	dir, ok := fm.approvedDownloadDirs[transferID]
 	fm.mu.Unlock()
+	if !ok || strings.TrimSpace(dir) == "" {
+		return "", errors.New("download transfer was canceled or is no longer authorized")
+	}
 	return dir, nil
 }
 
@@ -476,7 +611,12 @@ func (cs *controllerSession) updateDownloadTaskFromEvent(ev filetransfer.Event) 
 		fm.mu.Unlock()
 		return false
 	}
+	if task.status == "canceled" || task.status == "done" || task.status == "failed" {
+		fm.mu.Unlock()
+		return true
+	}
 	var refreshLocal string
+	shouldRedraw := true
 	switch ev.Type {
 	case "start", "progress":
 		if task.curFileID != ev.Manifest.ID {
@@ -493,34 +633,47 @@ func (cs *controllerSession) updateDownloadTaskFromEvent(ev filetransfer.Event) 
 			detail = fmt.Sprintf("(%d/%d) %s", min(task.filesDone+1, task.fileCount), task.fileCount, detail)
 		}
 		task.detail = detail
+		if ev.Type == "progress" {
+			nowMs := time.Now().UnixMilli()
+			prevMs := fm.lastDownloadUIAt.Load()
+			if nowMs-prevMs < 100 || !fm.lastDownloadUIAt.CompareAndSwap(prevMs, nowMs) {
+				shouldRedraw = false
+			}
+		} else {
+			fm.lastDownloadUIAt.Store(time.Now().UnixMilli())
+		}
 	case "complete":
 		task.baseSent += ev.Total
 		task.curSent = 0
 		task.curFileID = ""
 		task.filesDone++
 		task.sentBytes = task.baseSent
-		if task.fileCount <= 1 || task.filesDone >= task.fileCount {
+		if task.ackReceived && task.filesDone >= task.fileCount {
 			task.status = "done"
 			task.tone = badgeSuccess
 			if task.totalBytes < task.sentBytes {
 				task.totalBytes = task.sentBytes
 			}
 			task.detail = fmt.Sprintf(tr("Saved to %s"), task.targetDir)
-			if strings.EqualFold(fm.local.currentPath, task.targetDir) {
+			delete(fm.approvedDownloadDirs, taskID)
+			if normalizePanePathForCompare(fm.local.currentPath, fm.local.separator) == normalizePanePathForCompare(task.targetDir, fm.local.separator) {
 				refreshLocal = fm.local.currentPath
 			}
-		} else {
+		} else if task.fileCount > 1 {
 			task.detail = fmt.Sprintf("(%d/%d) %s", task.filesDone, task.fileCount, formatTransferProgress(task.sentBytes, task.totalBytes))
+		} else {
+			task.detail = formatTransferProgress(task.sentBytes, task.totalBytes)
 		}
 	case "cancel":
 		task.status = "canceled"
 		task.tone = badgeNeutral
 		task.detail = tr("Canceled")
+		delete(fm.approvedDownloadDirs, taskID)
 	}
 	fm.mu.Unlock()
 	if refreshLocal != "" {
 		cs.navigateFilePane("local", refreshLocal)
-	} else {
+	} else if shouldRedraw {
 		cs.updateSessionUI(func() {})
 	}
 	return true
@@ -531,14 +684,55 @@ func (cs *controllerSession) failFileTask(taskID, reason string) {
 	if fm == nil || taskID == "" {
 		return
 	}
+	var isDownload bool
 	fm.mu.Lock()
-	if task := fm.tasksByID[taskID]; task != nil && task.status != "canceled" {
+	if task := fm.tasksByID[taskID]; task != nil && task.status != "canceled" && task.status != "done" {
 		task.status = "failed"
 		task.tone = badgeDanger
 		task.detail = reason
+		isDownload = task.direction == "download"
+	}
+	delete(fm.approvedDownloadDirs, taskID)
+	fm.mu.Unlock()
+	if isDownload {
+		cs.cancelReceivingTransfer(taskID)
+	}
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) failActiveFileManagerTasks(reason string) {
+	if cs == nil {
+		return
+	}
+	cs.mu.Lock()
+	fm := cs.fileMgr
+	cs.mu.Unlock()
+	if fm == nil {
+		return
+	}
+	var failedDownloads []string
+	changed := false
+	fm.mu.Lock()
+	for _, t := range fm.tasks {
+		if t.status == "active" {
+			t.status = "failed"
+			t.tone = badgeDanger
+			t.detail = reason
+			t.cancel()
+			if t.direction == "download" {
+				delete(fm.approvedDownloadDirs, t.id)
+				failedDownloads = append(failedDownloads, t.id)
+			}
+			changed = true
+		}
 	}
 	fm.mu.Unlock()
-	cs.updateSessionUI(func() {})
+	for _, id := range failedDownloads {
+		cs.cancelReceivingTransfer(id)
+	}
+	if changed {
+		cs.updateSessionUI(func() {})
+	}
 }
 
 func openLocalPathInOS(target string) {
@@ -546,9 +740,9 @@ func openLocalPathInOS(target string) {
 	if target == "" {
 		return
 	}
-	dir := target
-	if info, err := os.Stat(target); err == nil && !info.IsDir() {
-		dir = filepath.Dir(target)
+	dir := filepath.Clean(target)
+	if info, err := os.Stat(dir); err == nil && !info.IsDir() {
+		dir = filepath.Dir(dir)
 	}
 	go func() {
 		var cmd *exec.Cmd
@@ -560,6 +754,6 @@ func openLocalPathInOS(target string) {
 		default:
 			cmd = exec.Command("xdg-open", dir)
 		}
-		_ = cmd.Start()
+		_ = cmd.Run()
 	}()
 }

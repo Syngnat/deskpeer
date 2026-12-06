@@ -203,6 +203,9 @@ func (s *liveSession) setFileActiveFlag(flag *atomic.Bool, active bool) {
 	if flag.Swap(active) == active {
 		return
 	}
+	if s.headless || s.agentOnly || s.shellOnly || s.filesOnly {
+		return
+	}
 	s.requestVideoReconfigure()
 	s.sendVideoPolicy()
 }

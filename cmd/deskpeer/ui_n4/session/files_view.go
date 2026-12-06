@@ -91,9 +91,10 @@ func renderFileManagerStage(c *ui.Context, tok styles.Tokens, st uibridge.Sessio
 		}
 
 		// Main 50% / 50% side-by-side panes
+		remoteWritable := fm.FSSupported && !fm.Disabled
 		ui.Row(c).WidthPercent(100).Grow(1).MinHeight(0).Gap(12).Children(func() {
-			renderFilePane(c, tok, fm.Local, fm.FSSupported, act, reduceMotion)
-			renderFilePane(c, tok, fm.Remote, fm.FSSupported, act, reduceMotion)
+			renderFilePane(c, tok, fm.Local, remoteWritable, act, reduceMotion)
+			renderFilePane(c, tok, fm.Remote, remoteWritable, act, reduceMotion)
 		})
 
 		// Collapsible bottom Transfer Queue bar

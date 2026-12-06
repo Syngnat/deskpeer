@@ -56,6 +56,7 @@ internal fun N4TerminalSoftKeyStrip(
     onSendBytes: (ByteArray) -> Unit,
     onPaste: () -> Unit,
     onClear: () -> Unit,
+    appCursorKeys: Boolean = false,
     showRestart: Boolean = false,
     restartAccent: Boolean = false,
     restartEnabled: Boolean = true,
@@ -77,7 +78,7 @@ internal fun N4TerminalSoftKeyStrip(
             enabled = inputEnabled,
             onClick = onToggleCtrl,
         )
-        TerminalKeys.quickKeys.forEach { (label, bytes) ->
+        TerminalKeys.quickKeys(appCursorKeys).forEach { (label, bytes) ->
             N4TerminalKeyChip(label = label, enabled = inputEnabled) {
                 onSendBytes(bytes)
             }
@@ -109,7 +110,7 @@ internal fun N4TerminalCommandInputBar(
     placeholder: String,
     ctrlLatched: Boolean,
     onCommandChange: (String) -> Unit,
-    onSendCtrlBytes: (ByteArray) -> Unit,
+    onSendCtrlBytes: (ByteArray) -> Boolean,
     onClearCtrl: () -> Unit,
     onSubmit: () -> Unit,
     applyImeInsets: Boolean = false,
@@ -159,8 +160,10 @@ internal fun N4TerminalCommandInputBar(
                     if (ctrlLatched && enabled && next.length == command.length + 1 && next.startsWith(command)) {
                         val ctrlBytes = TerminalKeys.ctrlByteForChar(next.last())
                         if (ctrlBytes != null) {
-                            onSendCtrlBytes(ctrlBytes)
-                            onClearCtrl()
+                            if (onSendCtrlBytes(ctrlBytes)) {
+                                onClearCtrl()
+                                return@BasicTextField
+                            }
                             return@BasicTextField
                         }
                     }
@@ -182,9 +185,10 @@ internal fun N4TerminalCommandInputBar(
                     if (ctrlLatched && enabled && command.length == 1) {
                         val ctrlBytes = TerminalKeys.ctrlByteForChar(command[0])
                         if (ctrlBytes != null) {
-                            onSendCtrlBytes(ctrlBytes)
-                            onClearCtrl()
-                            onCommandChange("")
+                            if (onSendCtrlBytes(ctrlBytes)) {
+                                onClearCtrl()
+                                onCommandChange("")
+                            }
                             return@KeyboardActions
                         }
                     }

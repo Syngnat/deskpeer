@@ -20,6 +20,7 @@ data class LocalListResult(
     val parentPath: String,
     val entries: List<FsEntry>,
     val error: String? = null,
+    val errorCode: FileManagerErrorCode? = null,
 )
 
 data class LocalTransferItem(
@@ -103,7 +104,8 @@ open class JvmLocalFsProvider(
                 resolvedPath = dir.absolutePath,
                 parentPath = parentFor(dir),
                 entries = emptyList(),
-                error = "Directory is unavailable",
+                error = FileManagerErrorCode.DIR_UNAVAILABLE.defaultEnglishMessage(),
+                errorCode = FileManagerErrorCode.DIR_UNAVAILABLE,
             )
         }
         val children = dir.listFiles()
@@ -111,7 +113,8 @@ open class JvmLocalFsProvider(
                 resolvedPath = dir.absolutePath,
                 parentPath = parentFor(dir),
                 entries = emptyList(),
-                error = "Permission denied",
+                error = FileManagerErrorCode.PERMISSION_DENIED.defaultEnglishMessage(),
+                errorCode = FileManagerErrorCode.PERMISSION_DENIED,
             )
         val entries = children.map { child ->
             val isDir = child.isDirectory
@@ -138,11 +141,12 @@ open class JvmLocalFsProvider(
 
     override fun makeDir(parentPath: String, name: String): Result<FsEntry> {
         val trimmedParent = parentPath.trim()
-        if (trimmedParent.isEmpty()) return Result.failure(IllegalArgumentException("Select a folder first"))
-        val safe = runCatching { FileTransferPaths.safeName(name) }.getOrElse { return Result.failure(it) }
+        if (trimmedParent.isEmpty()) return Result.failure(FileManagerException(FileManagerErrorCode.SELECT_FOLDER_FIRST))
+        val safe = runCatching { FileTransferPaths.safeName(name) }
+            .getOrElse { return Result.failure(FileManagerException(FileManagerErrorCode.INVALID_FILE_NAME, cause = it)) }
         val target = File(trimmedParent, safe)
-        if (target.exists()) return Result.failure(IOException("A file or folder with that name already exists"))
-        if (!target.mkdir()) return Result.failure(IOException("Failed to create folder"))
+        if (target.exists()) return Result.failure(FileManagerException(FileManagerErrorCode.ALREADY_EXISTS))
+        if (!target.mkdir()) return Result.failure(FileManagerException(FileManagerErrorCode.CREATE_FOLDER_FAILED))
         return Result.success(
             FsEntry(
                 name = safe,
@@ -156,55 +160,57 @@ open class JvmLocalFsProvider(
     override fun renamePath(path: String, newName: String): Result<String> {
         val trimmed = path.trim()
         val protected = protectedPaths()
-        if (trimmed.isEmpty() || FileTransferPaths.isProtectedRootPath(trimmed, protected)) {
-            return Result.failure(IllegalArgumentException("Cannot rename this path"))
+        if (isProtectedTarget(trimmed, protected)) {
+            return Result.failure(FileManagerException(FileManagerErrorCode.CANNOT_RENAME_PROTECTED))
         }
-        val safe = runCatching { FileTransferPaths.safeName(newName) }.getOrElse { return Result.failure(it) }
+        val safe = runCatching { FileTransferPaths.safeName(newName) }
+            .getOrElse { return Result.failure(FileManagerException(FileManagerErrorCode.INVALID_FILE_NAME, cause = it)) }
         val src = File(trimmed)
-        val parent = src.parentFile ?: return Result.failure(IllegalArgumentException("Cannot rename root path"))
+        val parent = src.parentFile ?: return Result.failure(FileManagerException(FileManagerErrorCode.CANNOT_RENAME_PROTECTED))
         val dst = File(parent, safe)
         if (src.absolutePath == dst.absolutePath) return Result.success(dst.absolutePath)
-        if (dst.exists()) return Result.failure(IOException("A file or folder with that name already exists"))
-        if (!src.renameTo(dst)) return Result.failure(IOException("Failed to rename item"))
+        if (dst.exists()) return Result.failure(FileManagerException(FileManagerErrorCode.ALREADY_EXISTS))
+        if (!src.renameTo(dst)) return Result.failure(FileManagerException(FileManagerErrorCode.RENAME_FAILED))
         return Result.success(dst.absolutePath)
     }
 
     override fun deletePaths(paths: List<String>): Result<Unit> {
-        if (paths.isEmpty()) return Result.failure(IllegalArgumentException("No paths selected"))
+        if (paths.isEmpty()) return Result.failure(FileManagerException(FileManagerErrorCode.NO_ITEMS_SELECTED))
         val protected = protectedPaths()
         for (raw in paths) {
             val trimmed = raw.trim()
-            if (trimmed.isEmpty() || FileTransferPaths.isProtectedRootPath(trimmed, protected)) {
-                return Result.failure(IllegalArgumentException("Refusing to delete protected path"))
+            if (isProtectedTarget(trimmed, protected)) {
+                return Result.failure(FileManagerException(FileManagerErrorCode.CANNOT_DELETE_PROTECTED))
             }
             val target = File(trimmed)
             if (target.exists() && !target.deleteRecursively()) {
-                return Result.failure(IOException("Failed to delete ${target.name}"))
+                return Result.failure(FileManagerException(FileManagerErrorCode.DELETE_FAILED, arg = target.name))
             }
         }
         return Result.success(Unit)
     }
 
     override fun collectUploadItems(paths: List<String>): Result<Pair<List<LocalTransferItem>, Long>> {
-        if (paths.isEmpty()) return Result.failure(IllegalArgumentException("No files selected"))
+        if (paths.isEmpty()) return Result.failure(FileManagerException(FileManagerErrorCode.NO_ITEMS_SELECTED))
         val items = mutableListOf<LocalTransferItem>()
         var totalBytes = 0L
 
         for (raw in paths) {
             val file = File(raw.trim())
-            if (!file.exists()) return Result.failure(IOException("File not found: ${file.name}"))
-            val baseName = runCatching { FileTransferPaths.safeName(file.name) }.getOrElse { return Result.failure(it) }
+            if (!file.exists()) return Result.failure(FileManagerException(FileManagerErrorCode.FILE_NOT_FOUND, arg = file.name))
+            val baseName = runCatching { FileTransferPaths.safeName(file.name) }
+                .getOrElse { return Result.failure(FileManagerException(FileManagerErrorCode.INVALID_FILE_NAME, cause = it)) }
             if (file.isFile) {
                 val len = file.length()
                 if (len > FileTransferWire.MAX_FILE_SIZE) {
-                    return Result.failure(IllegalArgumentException("$baseName exceeds 2 GiB limit"))
+                    return Result.failure(FileManagerException(FileManagerErrorCode.FILE_TOO_LARGE, arg = baseName))
                 }
                 totalBytes += len
                 if (items.size + 1 > FileTransferWire.MAX_FOLDER_TRANSFER_FILES) {
-                    return Result.failure(IllegalArgumentException("Too many files in transfer batch"))
+                    return Result.failure(FileManagerException(FileManagerErrorCode.BATCH_TOO_MANY_FILES))
                 }
                 if (totalBytes > FileTransferWire.MAX_FOLDER_TRANSFER_BYTES) {
-                    return Result.failure(IllegalArgumentException("Transfer batch exceeds 8 GiB limit"))
+                    return Result.failure(FileManagerException(FileManagerErrorCode.BATCH_TOO_LARGE))
                 }
                 items.add(
                     LocalTransferItem(
@@ -239,14 +245,14 @@ open class JvmLocalFsProvider(
                     } else if (child.isFile) {
                         val len = child.length()
                         if (len > FileTransferWire.MAX_FILE_SIZE) {
-                            return Result.failure(IllegalArgumentException("$childRel exceeds 2 GiB limit"))
+                            return Result.failure(FileManagerException(FileManagerErrorCode.FILE_TOO_LARGE, arg = childRel))
                         }
                         totalBytes += len
                         if (items.size + 1 > FileTransferWire.MAX_FOLDER_TRANSFER_FILES) {
-                            return Result.failure(IllegalArgumentException("Too many files in transfer batch"))
+                            return Result.failure(FileManagerException(FileManagerErrorCode.BATCH_TOO_MANY_FILES))
                         }
                         if (totalBytes > FileTransferWire.MAX_FOLDER_TRANSFER_BYTES) {
-                            return Result.failure(IllegalArgumentException("Transfer batch exceeds 8 GiB limit"))
+                            return Result.failure(FileManagerException(FileManagerErrorCode.BATCH_TOO_LARGE))
                         }
                         foundAny = true
                         items.add(
@@ -266,7 +272,7 @@ open class JvmLocalFsProvider(
             }
         }
         if (items.isEmpty()) {
-            return Result.failure(IllegalArgumentException("No transferable files found"))
+            return Result.failure(FileManagerException(FileManagerErrorCode.NO_TRANSFERABLE_FILES))
         }
         return Result.success(items to totalBytes)
     }
@@ -275,19 +281,20 @@ open class JvmLocalFsProvider(
         val rootCanon = runCatching {
             if (!baseDir.exists()) baseDir.mkdirs()
             baseDir.canonicalFile
-        }.getOrElse { return Result.failure(it) }
+        }.getOrElse { return Result.failure(FileManagerException(FileManagerErrorCode.CREATE_FOLDER_FAILED, cause = it)) }
         for (raw in relPaths) {
-            val clean = runCatching { FileTransferPaths.safeRelPath(raw) }.getOrElse { return Result.failure(it) }
+            val clean = runCatching { FileTransferPaths.safeRelPath(raw) }
+                .getOrElse { return Result.failure(FileManagerException(FileManagerErrorCode.INVALID_PATH, cause = it)) }
             var target = baseDir
             for (seg in clean.split('/')) {
                 target = File(target, seg)
             }
             val targetCanon = target.canonicalFile
             if (targetCanon != rootCanon && !targetCanon.path.startsWith(rootCanon.path + File.separator)) {
-                return Result.failure(SecurityException("empty dir escapes target directory"))
+                return Result.failure(FileManagerException(FileManagerErrorCode.INVALID_PATH))
             }
             if (!target.exists() && !target.mkdirs()) {
-                return Result.failure(IOException("Failed to create folder $clean"))
+                return Result.failure(FileManagerException(FileManagerErrorCode.CREATE_FOLDER_FAILED))
             }
         }
         return Result.success(Unit)
@@ -295,9 +302,28 @@ open class JvmLocalFsProvider(
 
     protected open fun protectedPaths(): Set<String> {
         val set = LinkedHashSet<String>()
-        set.add(defaultDownloadDir().absolutePath)
-        listRoots().forEach { if (it.path.isNotEmpty()) set.add(it.path) }
+        fun addWithCanonical(raw: String) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return
+            set.add(trimmed)
+            val f = File(trimmed)
+            set.add(f.absolutePath)
+            runCatching { f.canonicalPath }.getOrNull()?.let { set.add(it) }
+        }
+        addWithCanonical(defaultDownloadDir().absolutePath)
+        listRoots().forEach { if (it.path.isNotEmpty()) addWithCanonical(it.path) }
         return set
+    }
+
+    private fun isProtectedTarget(rawPath: String, protected: Set<String>): Boolean {
+        val trimmed = rawPath.trim()
+        if (trimmed.isEmpty()) return true
+        if (FileTransferPaths.isProtectedRootPath(trimmed, protected)) return true
+        val target = File(trimmed)
+        val normalized = runCatching { target.toPath().normalize().toString() }.getOrDefault(target.absolutePath)
+        if (FileTransferPaths.isProtectedRootPath(normalized, protected)) return true
+        val canonical = runCatching { target.canonicalPath }.getOrDefault(target.absolutePath)
+        return FileTransferPaths.isProtectedRootPath(canonical, protected)
     }
 
     private fun parentFor(dir: File): String {
@@ -397,7 +423,7 @@ class AndroidLocalFsProvider(
                     size = size,
                     openStream = {
                         resolver.openInputStream(uri)
-                            ?: throw IOException("Unable to read selected file: $safeName")
+                            ?: throw FileManagerException(FileManagerErrorCode.READ_FILE_FAILED, arg = safeName)
                     },
                 )
             }

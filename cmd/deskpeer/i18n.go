@@ -1636,6 +1636,18 @@ var zhHansMessages = map[string]string{
 	"Select remote files or folders to download first":                            "请先在右侧勾选要下载的文件或文件夹",
 	"Requesting download from remote device…":                                     "正在向远端请求下载…",
 	"Saved to %s":                                                                 "已保存至 %s",
+	"QR login link copied":                                                        "扫码登录链接已复制",
+	"Temporary share code copied":                                                 "临时分享码已复制",
+	"Rotating temporary share code…":                                              "正在轮换临时分享码…",
+	"Remote session":                                                              "远程会话",
+	"Remote desktop":                                                              "远程桌面",
+	"Diagnostics copied":                                                          "诊断信息已复制",
+	"Start DeskPeer automatically when signing into your desktop.":                "登录桌面系统时自动启动 DeskPeer。",
+	"Required to share this Mac's display during incoming sessions.":              "用于被控会话期间共享此 Mac 的屏幕画面。",
+	"Required to inject remote mouse and keyboard events on this Mac.":            "用于在此 Mac 上注入远程鼠标与键盘事件。",
+	"Node fingerprint copied":                                                     "本机节点指纹已复制",
+	"%s hardware decoder unavailable; using software.":                            "%s 硬件解码不可用，已切换为软件解码。",
+	"Decoder: ":                                                                   "解码方式：",
 }
 
 var (

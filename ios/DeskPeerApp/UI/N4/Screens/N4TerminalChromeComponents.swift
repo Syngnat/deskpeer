@@ -70,7 +70,7 @@ struct N4TerminalSoftKeyStrip<ExtraButtons: View>: View {
                 } label: {
                     Text("Ctrl")
                         .font(.system(size: N4TokensGen.textXs, weight: .bold, design: .monospaced))
-                        .foregroundStyle(ctrlLatched ? n4.stageBg : n4.stageText)
+                        .foregroundStyle(ctrlLatched ? n4.stageAccentText : n4.stageText)
                         .padding(.horizontal, 11)
                         .frame(minWidth: 44, minHeight: 36)
                         .background(ctrlLatched ? n4.stageAccent : n4.stageRaised, in: shape)
@@ -119,7 +119,7 @@ struct N4TerminalJumpToBottomButton: View {
         Button(action: action) {
             Image(systemName: "arrow.down")
                 .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(n4.stageBg)
+                .foregroundStyle(n4.stageAccentText)
                 .frame(width: 34, height: 34)
                 .background(n4.stageAccent, in: Circle())
         }
@@ -176,6 +176,7 @@ struct N4TerminalBannerBar: View {
     let tint: Color
     var actionTitle: String? = nil
     var action: (() -> Void)? = nil
+    var onDismiss: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: N4TokensGen.spaceS2) {
@@ -198,6 +199,16 @@ struct N4TerminalBannerBar: View {
                         .overlay(Capsule().stroke(n4.stageBorder, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
+            }
+            if let onDismiss {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(n4.stageMuted)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.t("关闭"))
             }
         }
         .padding(.horizontal, N4TokensGen.spaceS3)

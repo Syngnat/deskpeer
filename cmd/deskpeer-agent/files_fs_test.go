@@ -15,6 +15,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/consent"
 	"syngnat.top/deskpeer/internal/filetransfer"
+	"syngnat.top/deskpeer/internal/guestcode"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/protocol"
@@ -324,5 +325,79 @@ func TestAgentFSChannelEndToEndCRUDUploadAndDownload(t *testing.T) {
 	}
 	if _, err := os.Stat(ren.NewPath); !os.IsNotExist(err) {
 		t.Fatalf("expected remote folder %q to be deleted", ren.NewPath)
+	}
+	if len(del.Paths) != 0 {
+		t.Fatalf("FSMsgDelete reply should omit echoing Paths to stay under SCTP limit, got %v", del.Paths)
+	}
+}
+
+func TestGuestSharePolicyGatesShellAndFilesAndFilesOnlyIsolation(t *testing.T) {
+	dir := t.TempDir()
+	codePath := filepath.Join(dir, "guest-code.json")
+	polPath := guestcode.PolicyPathFor(codePath)
+	policy := guestcode.DefaultSharePolicy()
+	policy.DefaultPermissions.Files = false
+	policy.DefaultPermissions.Terminal = false
+	if err := guestcode.SavePolicy(polPath, policy); err != nil {
+		t.Fatal(err)
+	}
+
+	serverConn, signalConn, closeSrv := newTestSignalPair(t)
+	defer closeSrv()
+	a := &agent{
+		guestCodePath: codePath,
+		agentPolicyPath: filepath.Join(dir, "agent-cli-policy.json"),
+		gate:          unattended.NewGate(),
+		pending:       make(map[string]*pendingApproval),
+		log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	a.setSignalConn(signalConn)
+
+	// 1. Share capabilities omit both files and shell when disabled in guest policy.
+	shareCaps := a.agentHelloCapabilitiesForShare([]string{"screen"})
+	for _, c := range shareCaps {
+		if c == protocol.CapabilityFiles || c == protocol.CapabilityShell {
+			t.Fatalf("share caps must omit disabled guest capability %q: %v", c, shareCaps)
+		}
+	}
+
+	// 2. Guest SessionKindFiles and SessionKindShell are rejected before prompting.
+	for _, kind := range []string{protocol.SessionKindFiles, protocol.SessionKindShell} {
+		env, _ := protocol.NewEnvelope(protocol.TypeSessionRequest, "sess-guest-"+kind, "guest-99", "dev-1", protocol.SessionRequestPayload{
+			Mode:        protocol.SessionModeAttended,
+			SessionKind: kind,
+		})
+		if err := a.validateSessionKindRequest(env, protocol.SessionRequestPayload{SessionKind: kind}); err == nil {
+			t.Fatalf("expected guest %q session to be rejected when disabled in guest-share-policy.json", kind)
+		}
+		reply := readAgentReplyEnvelope(t, serverConn)
+		if reply.Type != protocol.TypeSessionReject {
+			t.Fatalf("guest %q reply = %s, want session.reject", kind, reply.Type)
+		}
+	}
+
+	// 3. filesOnly isolation: blocks input, terminal, and auto-lock on disconnect.
+	hostPolicyPath := filepath.Join(dir, "host-policy.json")
+	if err := hostsession.SavePolicy(hostPolicyPath, hostsession.Policy{AutoLockOnDisconnect: true}); err != nil {
+		t.Fatal(err)
+	}
+	locked := false
+	a.hostPolicyPath = hostPolicyPath
+	a.lockScreen = func() error { locked = true; return nil }
+	ls := &liveSession{
+		agent:       a,
+		id:          "sess-files-iso",
+		filesOnly:   true,
+		headless:    true,
+		permissions: protocol.FilesOnlyPermissions(),
+		done:        make(chan struct{}),
+	}
+	ls.hostStartedAt.Store(time.Now().Unix())
+	if ls.inputAllowed("mouse") || ls.inputAllowed("key") || ls.terminalAllowed() {
+		t.Fatal("filesOnly session must block desktop input and remote terminal")
+	}
+	ls.close()
+	if locked {
+		t.Fatal("filesOnly session disconnect must NOT trigger auto-lock")
 	}
 }

@@ -98,9 +98,12 @@ internal fun agentErrorStringRes(code: String?): Int? = when (code?.trim()?.lowe
 internal fun terminalErrorStringRes(code: String?): Int? = when (code?.trim()?.lowercase()) {
     "forbidden" -> R.string.terminal_error_code_forbidden
     "invalid_shell", "shell_not_found" -> R.string.terminal_error_code_invalid_shell
-    "disabled" -> R.string.terminal_error_code_disabled
+    "terminal_disabled", "disabled" -> R.string.terminal_error_code_disabled
+    "terminal_unsupported" -> R.string.terminal_error_code_unsupported
+    "too_many_requests" -> R.string.terminal_error_code_too_many_requests
     "policy_error" -> R.string.terminal_error_code_policy_error
-    "no_active_console_user" -> R.string.agent_error_code_no_active_console_user
+    "terminal_not_active" -> R.string.terminal_error_code_not_active
+    "no_active_console_user" -> R.string.terminal_error_code_no_active_console_user
     else -> null
 }
 

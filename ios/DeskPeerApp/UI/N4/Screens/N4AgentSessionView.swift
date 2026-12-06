@@ -113,11 +113,9 @@ struct N4AgentSessionView: View {
                 .presentationDetents([.medium, .large])
         }
         .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
             AppOrientationController.shared.resetToDefault()
         }
         .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
             AppOrientationController.shared.resetToDefault()
         }
         .onChange(of: scenePhase) { newPhase in
@@ -152,7 +150,7 @@ struct N4AgentSessionView: View {
         HStack(spacing: N4TokensGen.spaceS2) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "exclamationmark.circle")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(isError ? n4.stageDanger : n4.warning)
+                .foregroundStyle(isError ? n4.stageDanger : n4.stageWarning)
             Text(text)
                 .font(.system(size: N4TokensGen.textXs, weight: .medium))
                 .foregroundStyle(n4.stageText)
@@ -179,7 +177,7 @@ struct N4AgentSessionView: View {
         return HStack(spacing: N4TokensGen.spaceS2) {
             Image(systemName: "folder.badge.questionmark")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(n4.warning)
+                .foregroundStyle(n4.stageWarning)
             Text(L10n.t("被控端尚未配置允许的工作目录，无法运行指令。"))
                 .font(.system(size: N4TokensGen.textXs, weight: .medium))
                 .foregroundStyle(n4.stageText)
@@ -267,7 +265,7 @@ struct N4AgentSessionView: View {
                     } label: {
                         Image(systemName: "arrow.down")
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(n4.stageBg)
+                            .foregroundStyle(n4.stageAccentText)
                             .frame(width: 34, height: 34)
                             .background(n4.stageAccent, in: Circle())
                     }

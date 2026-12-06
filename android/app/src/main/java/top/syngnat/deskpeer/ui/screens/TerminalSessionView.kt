@@ -121,7 +121,7 @@ fun TerminalSessionView(
     var targetRows by remember { mutableIntStateOf(28) }
     var followOutput by remember { mutableStateOf(true) }
 
-    val inputEnabled = !state.terminalExited
+    val inputEnabled = state.terminalReady && !state.terminalExited
     val fallbackShell = stringResource(R.string.terminal_shell_default_label)
     val activeShellLabel = resolveActiveShellLabel(state, fallbackShell)
     val switchShellDesc = stringResource(R.string.terminal_shell_switch_desc)
@@ -176,8 +176,7 @@ fun TerminalSessionView(
         if (!inputEnabled) return
         if (command.isEmpty()) {
             viewModel.sendTerminalBytes(TerminalKeys.ENTER)
-        } else {
-            viewModel.sendTerminalText("$command\r")
+        } else if (viewModel.sendTerminalText("$command\r")) {
             command = ""
             followOutput = true
         }
@@ -397,7 +396,7 @@ fun TerminalSessionView(
                 accent = ctrlLatched,
                 enabled = inputEnabled,
             ) { ctrlLatched = !ctrlLatched }
-            TerminalKeys.quickKeys.forEach { (label, bytes) ->
+            TerminalKeys.quickKeys(state.terminalAppCursorKeys).forEach { (label, bytes) ->
                 TerminalKeyChip(label = label, enabled = inputEnabled) { viewModel.sendTerminalBytes(bytes) }
             }
             TerminalKeyChip(label = stringResource(R.string.terminal_key_paste), enabled = inputEnabled) {
@@ -441,8 +440,9 @@ fun TerminalSessionView(
                         if (ctrlLatched && inputEnabled && next.length == command.length + 1 && next.startsWith(command)) {
                             val ctrlBytes = TerminalKeys.ctrlByteForChar(next.last())
                             if (ctrlBytes != null) {
-                                viewModel.sendTerminalBytes(ctrlBytes)
-                                ctrlLatched = false
+                                if (viewModel.sendTerminalBytes(ctrlBytes)) {
+                                    ctrlLatched = false
+                                }
                                 return@BasicTextField
                             }
                         }
@@ -464,9 +464,10 @@ fun TerminalSessionView(
                         if (ctrlLatched && inputEnabled && command.length == 1) {
                             val ctrlBytes = TerminalKeys.ctrlByteForChar(command[0])
                             if (ctrlBytes != null) {
-                                viewModel.sendTerminalBytes(ctrlBytes)
-                                ctrlLatched = false
-                                command = ""
+                                if (viewModel.sendTerminalBytes(ctrlBytes)) {
+                                    ctrlLatched = false
+                                    command = ""
+                                }
                                 return@KeyboardActions
                             }
                         }

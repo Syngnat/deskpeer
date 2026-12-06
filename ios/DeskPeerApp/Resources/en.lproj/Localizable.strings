@@ -604,3 +604,9 @@
 "重命名" = "Rename";
 "零画面纯加密文件通道，支持双向浏览、文件夹上传下载与实时传输队列。" = "Zero-video encrypted file channel with bidirectional browsing, folder transfers, and live queue.";
 "返回桌面" = "Back to Desktop";
+"本机文件" = "Local";
+"文件管理" = "File Transfer";
+"文件传输通道已断开。" = "File transfer channel disconnected.";
+"目标设备的 DeskPeer 版本过旧，暂不支持远程文件浏览，请升级被控端后重试。" = "The remote DeskPeer version is too old for remote file browsing. Update the host and try again.";
+"目标设备的操作系统暂不支持远程 Shell 终端。" = "Remote shell terminal is not supported on the target operating system.";
+"无法加载目标设备的远程 Shell 策略配置，请检查电脑端配置后重试。" = "Failed to load the target computer's Remote Shell policy. Check host settings and try again.";

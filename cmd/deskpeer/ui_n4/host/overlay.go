@@ -45,6 +45,12 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 				if st.TransportLabel != "" {
 					kit.StatusPill(c, tok, st.TransportLabel, styles.ToneNeutral, false)
 				}
+				if st.OverlayHidden {
+					kit.KeycapButton(c, tok, act.Translate("Show floating dock"), kit.ButtonOpts{
+						Height:       30,
+						ReduceMotion: reduceMotion,
+					}, act.Host.RestoreOverlay)
+				}
 				if !nonDesktop {
 					pauseLbl := act.Translate("Pause input")
 					if st.Paused {

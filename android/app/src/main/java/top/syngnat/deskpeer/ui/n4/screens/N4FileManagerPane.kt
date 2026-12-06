@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,6 +67,7 @@ internal fun N4FileManagerPane(
     onPickSystemFiles: (() -> Unit)? = null,
 ) {
     val n4 = LocalN4Palette.current
+    val paneInteractive = channelReady && permissionGranted
     val visibleEntries = pane.filteredEntries
     val selectedCount = pane.selectedPaths.size
     val allSelected = visibleEntries.isNotEmpty() && visibleEntries.all { it.path in pane.selectedPaths }
@@ -75,11 +77,13 @@ internal fun N4FileManagerPane(
         null
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(n4.canvasBg),
     ) {
+        val showModified = maxWidth >= 420.dp
+        Column(modifier = Modifier.fillMaxSize()) {
         // Header + Primary Transfer Button
         Row(
             modifier = Modifier
@@ -113,8 +117,8 @@ internal fun N4FileManagerPane(
             N4PaneActionButton(
                 label = transferLabel,
                 icon = if (isRemote) Icons.Outlined.FileDownload else Icons.Outlined.FileUpload,
-                enabled = transferEnabled && selectedCount > 0,
-                emphasized = transferEnabled && selectedCount > 0,
+                enabled = transferEnabled && permissionGranted && selectedCount > 0,
+                emphasized = transferEnabled && permissionGranted && selectedCount > 0,
                 onClick = onPrimaryTransfer,
             )
         }
@@ -140,26 +144,26 @@ internal fun N4FileManagerPane(
             N4PaneActionButton(
                 label = stringResource(R.string.files_action_new_folder),
                 icon = Icons.Outlined.CreateNewFolder,
-                enabled = channelReady && pane.currentPath.isNotEmpty(),
+                enabled = paneInteractive && pane.currentPath.isNotEmpty(),
                 onClick = onNewFolder,
             )
             N4PaneActionButton(
                 label = stringResource(R.string.files_action_rename),
                 icon = Icons.Outlined.DriveFileRenameOutline,
-                enabled = channelReady && selectedSingle != null,
+                enabled = paneInteractive && selectedSingle != null,
                 onClick = { selectedSingle?.let(onRename) },
             )
             N4PaneActionButton(
                 label = stringResource(R.string.files_action_delete),
                 icon = Icons.Outlined.DeleteOutline,
-                enabled = channelReady && selectedCount > 0,
-                danger = selectedCount > 0,
+                enabled = paneInteractive && selectedCount > 0,
+                danger = paneInteractive && selectedCount > 0,
                 onClick = onDelete,
             )
             N4PaneActionButton(
                 label = stringResource(R.string.files_action_refresh),
                 icon = Icons.Outlined.Refresh,
-                enabled = channelReady,
+                enabled = paneInteractive,
                 onClick = onRefresh,
             )
         }
@@ -179,15 +183,15 @@ internal fun N4FileManagerPane(
                     val shape = RoundedCornerShape(N4TokensGen.RadiusPill)
                     Text(
                         text = n4LocalizedRootLabel(root),
-                        color = if (active) n4.textPrimary else n4.textSecondary,
+                        color = if (!paneInteractive) n4.textMuted else if (active) n4.textPrimary else n4.textSecondary,
                         fontSize = N4TokensGen.TextXs,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         modifier = Modifier
                             .clip(shape)
-                            .background(if (active) n4.thumbStart else n4.grooveStart, shape)
-                            .border(1.dp, if (active) n4.focusRing else n4.divider, shape)
-                            .clickable(role = Role.Tab) { onNavigate(root.path) }
+                            .background(if (active && paneInteractive) n4.thumbStart else n4.grooveStart, shape)
+                            .border(1.dp, if (active && paneInteractive) n4.focusRing else n4.divider, shape)
+                            .clickable(enabled = paneInteractive, role = Role.Tab) { onNavigate(root.path) }
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                 }
@@ -199,6 +203,7 @@ internal fun N4FileManagerPane(
             currentPath = pane.currentPath,
             breadcrumbs = pane.breadcrumbs,
             filterQuery = pane.filterQuery,
+            enabled = paneInteractive,
             onNavigate = onNavigate,
             onNavigateUp = onNavigateUp,
             onFilterChange = onFilterChange,
@@ -233,7 +238,8 @@ internal fun N4FileManagerPane(
         HorizontalDivider(color = n4.divider, thickness = 1.dp)
         N4PaneTableHeader(
             allSelected = allSelected,
-            hasEntries = visibleEntries.isNotEmpty(),
+            hasEntries = visibleEntries.isNotEmpty() && paneInteractive,
+            showModified = showModified,
             onToggleSelectAll = onToggleSelectAll,
         )
         HorizontalDivider(color = n4.divider, thickness = 1.dp)
@@ -243,7 +249,10 @@ internal fun N4FileManagerPane(
             when {
                 isRemote && !permissionGranted -> N4PaneStatusMessage(stringResource(R.string.files_permission_disabled), isError = true)
                 isRemote && !channelReady -> N4PaneStatusMessage(stringResource(R.string.files_connecting_channel), loading = true)
-                pane.loading -> N4PaneStatusMessage(stringResource(R.string.files_loading_remote), loading = true)
+                pane.loading -> N4PaneStatusMessage(
+                    stringResource(if (isRemote) R.string.files_loading_remote else R.string.files_loading_local),
+                    loading = true,
+                )
                 !pane.error.isNullOrBlank() -> N4PaneStatusMessage(pane.error, isError = true)
                 visibleEntries.isEmpty() -> N4PaneStatusMessage(
                     stringResource(if (pane.filterQuery.isNotBlank()) R.string.files_empty_filter else R.string.files_empty_folder),
@@ -253,6 +262,7 @@ internal fun N4FileManagerPane(
                         N4FileEntryRow(
                             entry = entry,
                             selected = entry.path in pane.selectedPaths,
+                            showModified = showModified,
                             onToggleSelect = { onToggleSelect(entry.path) },
                             onActivate = {
                                 if (entry.isDir) onNavigate(entry.path) else onToggleSelect(entry.path)
@@ -262,6 +272,7 @@ internal fun N4FileManagerPane(
                     }
                 }
             }
+        }
         }
     }
 }

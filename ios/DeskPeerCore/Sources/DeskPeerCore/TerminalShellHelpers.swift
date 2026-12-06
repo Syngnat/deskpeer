@@ -38,6 +38,9 @@ public enum TerminalInputHelper {
     }
 
     public static func encodeCtrlText(_ text: String) -> Data? {
+        if text == " " {
+            return encodeCtrlCharacter(" ")
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count == 1, let first = trimmed.first else {
             return nil
@@ -107,6 +110,12 @@ public enum TerminalErrorText {
         switch normCode {
         case "disabled", "terminal_disabled", "shell_disabled":
             return CoreL10n.t("目标设备尚未开启远程 Shell 模式，请在电脑端检查安全设置后重试。")
+        case "terminal_unsupported", "shell_unsupported", "unsupported":
+            return CoreL10n.t("目标设备的操作系统暂不支持远程 Shell 终端。")
+        case "policy_error":
+            return CoreL10n.t("无法加载目标设备的远程 Shell 策略配置，请检查电脑端配置后重试。")
+        case "terminal_not_active", "pty_not_active":
+            return CoreL10n.t("远程终端尚未启动或已退出，请重启终端后重试。")
         case "forbidden":
             return CoreL10n.t("当前会话没有执行该操作的权限。")
         case "no_active_console_user":

@@ -87,6 +87,15 @@ extension WebRTCSessionEngine {
         }
     }
 
+    public func clearTerminalError() {
+        DispatchQueue.main.async {
+            guard !self.isClosed(), self.state.terminalError != nil else { return }
+            var next = self.state
+            next.terminalError = nil
+            self.state = next
+        }
+    }
+
     public func restartTerminal() {
         let currentShellId = withStateLock { terminalRequestedShellId }
         switchTerminalShell(shellId: currentShellId)
@@ -94,7 +103,6 @@ extension WebRTCSessionEngine {
 
     public func switchTerminalShell(shellId: String) {
         let trimmed = shellId.trimmingCharacters(in: .whitespacesAndNewlines)
-        terminalScreen.reset()
         let reqId = Wire.newId()
         let spec = withStateLock { () -> (RTCDataChannel?, Int, Int, String, UInt64)? in
             if closed { return nil }
@@ -109,6 +117,7 @@ extension WebRTCSessionEngine {
             return (terminalChannel, terminalCols, terminalRows, trimmed, terminalGeneration)
         }
         guard let (ch, cols, rows, targetShellId, gen) = spec else { return }
+        terminalScreen.reset()
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
             let curGen = self.withStateLock { self.terminalGeneration }

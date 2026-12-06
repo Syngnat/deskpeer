@@ -46,9 +46,10 @@ type fileTransferTask struct {
 	detail     string
 	sentBytes  int64
 	totalBytes int64
-	fileCount  int
-	filesDone  int
-	baseSent   int64 // cumulative completed bytes across prior files in batch
+	fileCount   int
+	filesDone   int
+	ackReceived bool
+	baseSent    int64 // cumulative completed bytes across prior files in batch
 	curFileID  string
 	curSent    int64
 	tone       badgeTone
@@ -94,6 +95,8 @@ type sessionFileManager struct {
 	tasks                []*fileTransferTask
 	tasksByID            map[string]*fileTransferTask
 	approvedDownloadDirs map[string]string
+	internalMkdirReqs    map[string]struct{}
+	lastDownloadUIAt     atomic.Int64
 	uploadQueue          chan string
 	uploadWorkerOnce     sync.Once
 	modal                fileManagerModal
@@ -113,6 +116,7 @@ func newSessionFileManager(standalone bool) *sessionFileManager {
 		},
 		tasksByID:            make(map[string]*fileTransferTask),
 		approvedDownloadDirs: make(map[string]string),
+		internalMkdirReqs:    make(map[string]struct{}),
 		uploadQueue:          make(chan string, 64),
 	}
 	if standalone {
@@ -231,6 +235,9 @@ func (cs *controllerSession) bindFSChannel() {
 	}
 	fm := cs.ensureFileManager()
 	cs.channels.FS.OnOpen(func() {
+		if cs.isAgentMode() || cs.isShellMode() {
+			return
+		}
 		fm.fsReady.Store(true)
 		cs.initLocalFilePaneIfNeeded()
 		_ = cs.sendFSMessage(filetransfer.FSMessage{
@@ -243,6 +250,25 @@ func (cs *controllerSession) bindFSChannel() {
 	})
 	cs.channels.FS.OnClose(func() {
 		fm.fsReady.Store(false)
+		fm.mu.Lock()
+		fm.remote.loading = false
+		fm.remote.pendingReqID = ""
+		if fm.modal.busy && fm.modal.side == "remote" {
+			fm.modal.busy = false
+			fm.modal.pendingReq = ""
+			fm.modal.errText = tr("File transfer channel disconnected")
+		}
+		clear(fm.internalMkdirReqs)
+		for _, t := range fm.tasks {
+			if t.direction == "download" && (t.status == "active" || t.status == "queued") {
+				t.status = "failed"
+				t.tone = badgeDanger
+				t.detail = tr("File transfer channel disconnected")
+				t.cancel()
+				delete(fm.approvedDownloadDirs, t.id)
+			}
+		}
+		fm.mu.Unlock()
 		cs.updateSessionUI(func() {})
 	})
 }
@@ -333,6 +359,7 @@ func (cs *controllerSession) handleFSMessage(data []byte) {
 	switch msg.Type {
 	case filetransfer.FSMsgHello, filetransfer.FSMsgRoots:
 		if !msg.OK {
+			fm.ready.Store(true)
 			fm.mu.Lock()
 			fm.remote.loading = false
 			fm.remote.errText = msg.Error
@@ -401,6 +428,13 @@ func (cs *controllerSession) handleFSMessage(data []byte) {
 
 	case filetransfer.FSMsgMkdir, filetransfer.FSMsgRename, filetransfer.FSMsgDelete:
 		fm.mu.Lock()
+		isInternalMkdir := false
+		if msg.Type == filetransfer.FSMsgMkdir && msg.RequestID != "" && fm.internalMkdirReqs != nil {
+			if _, ok := fm.internalMkdirReqs[msg.RequestID]; ok {
+				delete(fm.internalMkdirReqs, msg.RequestID)
+				isInternalMkdir = true
+			}
+		}
 		matchesModal := fm.modal.pendingReq != "" && fm.modal.pendingReq == msg.RequestID
 		remotePath := fm.remote.currentPath
 		if matchesModal {
@@ -413,6 +447,9 @@ func (cs *controllerSession) handleFSMessage(data []byte) {
 			}
 		}
 		fm.mu.Unlock()
+		if isInternalMkdir {
+			return
+		}
 		if msg.OK {
 			cs.navigateFilePane("remote", remotePath)
 		} else {
@@ -546,7 +583,20 @@ func (cs *controllerSession) setFilePaneFilter(side, query string) {
 		return
 	}
 	fm.mu.Lock()
-	fm.paneLocked(side).filter = query
+	pane := fm.paneLocked(side)
+	pane.filter = query
+	if len(pane.selected) > 0 {
+		visible := filterFSEntries(pane.entries, pane.filter)
+		visibleSet := make(map[string]struct{}, len(visible))
+		for _, e := range visible {
+			visibleSet[e.Path] = struct{}{}
+		}
+		for p := range pane.selected {
+			if _, ok := visibleSet[p]; !ok {
+				delete(pane.selected, p)
+			}
+		}
+	}
 	fm.mu.Unlock()
 	cs.updateSessionUI(func() {})
 }
@@ -717,6 +767,10 @@ func (cs *controllerSession) closeFileManagerModal() {
 		return
 	}
 	fm.mu.Lock()
+	if fm.modal.busy {
+		fm.mu.Unlock()
+		return
+	}
 	fm.modal = fileManagerModal{}
 	fm.mu.Unlock()
 	cs.updateSessionUI(func() {})
@@ -777,7 +831,7 @@ func (cs *controllerSession) submitFileManagerModal() {
 		case "mkdir":
 			_, opErr = filetransfer.MakeDir(curPath, name)
 		case "rename":
-			_, opErr = filetransfer.RenamePath(m.targetPaths[0], name)
+			_, opErr = filetransfer.RenamePathProtected(m.targetPaths[0], name, homeDir)
 		case "delete":
 			opErr = filetransfer.DeletePaths(m.targetPaths, homeDir)
 		}
@@ -804,12 +858,40 @@ func (fm *sessionFileManager) paneLocked(side string) *filePaneModel {
 
 func selectedEntriesInOrder(pane *filePaneModel) []filetransfer.FSEntry {
 	var out []filetransfer.FSEntry
-	for _, e := range pane.entries {
+	for _, e := range filterFSEntries(pane.entries, pane.filter) {
 		if pane.selected[e.Path] {
 			out = append(out, e)
 		}
 	}
 	return out
+}
+
+func normalizePanePathForCompare(p, sep string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	if sep == `\` {
+		norm := strings.ReplaceAll(trimmed, "/", `\`)
+		for strings.Contains(norm, `\\`) {
+			norm = strings.ReplaceAll(norm, `\\`, `\`)
+		}
+		if len(norm) == 2 && norm[1] == ':' {
+			return strings.ToLower(norm + `\`)
+		}
+		if len(norm) > 3 && strings.HasSuffix(norm, `\`) {
+			norm = strings.TrimRight(norm, `\`)
+		}
+		return strings.ToLower(norm)
+	}
+	norm := strings.ReplaceAll(trimmed, `\`, "/")
+	for strings.Contains(norm, "//") {
+		norm = strings.ReplaceAll(norm, "//", "/")
+	}
+	if len(norm) > 1 && strings.HasSuffix(norm, "/") {
+		norm = strings.TrimRight(norm, "/")
+	}
+	return norm
 }
 
 func filterFSEntries(entries []filetransfer.FSEntry, query string) []filetransfer.FSEntry {
@@ -883,8 +965,9 @@ func (cs *controllerSession) fileManagerSnapshot() uibridge.FileManagerState {
 
 	buildPane := func(side string, pane *filePaneModel, title, badge string, actionReady bool) uibridge.FilePaneState {
 		roots := make([]uibridge.FilePaneRoot, 0, len(pane.roots))
+		curNorm := normalizePanePathForCompare(pane.currentPath, pane.separator)
 		for _, r := range pane.roots {
-			active := strings.EqualFold(filepath.Clean(r.Path), filepath.Clean(pane.currentPath))
+			active := curNorm != "" && normalizePanePathForCompare(r.Path, pane.separator) == curNorm
 			if r.Path == "" {
 				active = pane.currentPath == ""
 			}
@@ -937,7 +1020,7 @@ func (cs *controllerSession) fileManagerSnapshot() uibridge.FileManagerState {
 			Breadcrumbs:   crumbs,
 			Filter:        pane.filter,
 			Entries:       entries,
-			SelectedCount: len(pane.selected),
+			SelectedCount: selectedVisible,
 			AllSelected:   len(entries) > 0 && selectedVisible == len(entries),
 			Loading:       pane.loading,
 			ErrorText:     pane.errText,

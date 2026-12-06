@@ -411,3 +411,74 @@ func TestRemoteShellHostApprovalOverlayAndDefaultShellSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteShellCR3StaleReadySetDefaultErrorAndRequestID(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	var sent []protocol.TerminalMessage
+	cs := &controllerSession{
+		id:   "sess-shell-cr3",
+		done: make(chan struct{}),
+		term: newSessionTerminalStateForKind(protocol.SessionKindShell, ""),
+	}
+	cs.term.sendFn = func(m protocol.TerminalMessage) error {
+		sent = append(sent, m)
+		return nil
+	}
+
+	// 1. Open shell -> records activeRequestID and stays !ready until matching Ready arrives.
+	cs.openRemoteTerminalWithShell("pwsh")
+	if len(sent) != 1 || sent[0].Type != protocol.TerminalMsgOpen || sent[0].RequestID == "" {
+		t.Fatalf("unexpected open message: %+v", sent)
+	}
+	openReqID := sent[0].RequestID
+
+	// Stale Ready with mismatched RequestID must NOT flip ready=true!
+	staleReady, _ := json.Marshal(protocol.TerminalMessage{
+		Type:      protocol.TerminalMsgReady,
+		RequestID: "old-req-id",
+		ShellID:   "cmd",
+	})
+	cs.handleTerminalMessage(staleReady)
+	if cs.term.ready.Load() {
+		t.Fatal("stale TerminalMsgReady must NOT flip ts.ready to true")
+	}
+
+	// Matching Ready flips ready=true.
+	goodReady, _ := json.Marshal(protocol.TerminalMessage{
+		Type:            protocol.TerminalMsgReady,
+		RequestID:       openReqID,
+		ShellID:         "pwsh",
+		CanManageShells: true,
+	})
+	cs.handleTerminalMessage(goodReady)
+	if !cs.term.ready.Load() {
+		t.Fatal("matching TerminalMsgReady did not mark terminal ready")
+	}
+
+	// 2. Non-active set_default error ("shell_not_found") must NOT clear activeRequestID or openSent!
+	setDefErr, _ := json.Marshal(protocol.TerminalMessage{
+		Type:      protocol.TerminalMsgError,
+		RequestID: "set-def-req-99",
+		ErrorCode: "shell_not_found",
+		Error:     "requested shell is not available",
+	})
+	cs.handleTerminalMessage(setDefErr)
+	cs.term.mu.Lock()
+	gotActiveReq := cs.term.activeRequestID
+	cs.term.mu.Unlock()
+	if gotActiveReq != openReqID || !cs.term.openSent.Load() {
+		t.Fatalf("unrelated set_default error corrupted active shell state: activeReq=%q openSent=%v", gotActiveReq, cs.term.openSent.Load())
+	}
+
+	// 3. sendTerminalBytes attaches activeRequestID to TerminalMsgInput.
+	cs.sendTerminalBytes([]byte("ls\r"))
+	if len(sent) < 2 || sent[len(sent)-1].Type != protocol.TerminalMsgInput || sent[len(sent)-1].RequestID != openReqID {
+		t.Fatalf("TerminalMsgInput missing activeRequestID: %+v", sent[len(sent)-1])
+	}
+
+	// 4. switchRemoteShell resets ready=false until new Ready arrives.
+	cs.switchRemoteShell("cmd")
+	if cs.term.ready.Load() {
+		t.Fatal("switchRemoteShell must clear ts.ready until the new shell emits Ready")
+	}
+}

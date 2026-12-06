@@ -129,7 +129,7 @@ func IsRunningAsSystem() bool {
 // after verifying that the active console user matches DeskPeerService's SCM
 // owner SID (when running as LocalSystem).
 func ActiveConsoleUserHomeDir() (string, error) {
-	userToken, err := queryVerifiedConsoleUserToken()
+	userToken, err := openVerifiedThreadOrConsoleUserToken()
 	if err != nil {
 		return "", err
 	}

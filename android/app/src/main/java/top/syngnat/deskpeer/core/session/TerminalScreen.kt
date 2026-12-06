@@ -11,6 +11,7 @@ data class TerminalSnapshot(
     val rows: Int,
     val title: String,
     val altScreen: Boolean = false,
+    val appCursorKeys: Boolean = false,
 )
 
 object TerminalKeys {
@@ -25,19 +26,25 @@ object TerminalKeys {
     val ARROW_DOWN: ByteArray = "\u001b[B".toByteArray(Charsets.US_ASCII)
     val ARROW_LEFT: ByteArray = "\u001b[D".toByteArray(Charsets.US_ASCII)
     val ARROW_RIGHT: ByteArray = "\u001b[C".toByteArray(Charsets.US_ASCII)
+    val APP_ARROW_UP: ByteArray = "\u001bOA".toByteArray(Charsets.US_ASCII)
+    val APP_ARROW_DOWN: ByteArray = "\u001bOB".toByteArray(Charsets.US_ASCII)
+    val APP_ARROW_LEFT: ByteArray = "\u001bOD".toByteArray(Charsets.US_ASCII)
+    val APP_ARROW_RIGHT: ByteArray = "\u001bOC".toByteArray(Charsets.US_ASCII)
 
-    val quickKeys: List<Pair<String, ByteArray>> = listOf(
+    fun quickKeys(appCursorKeys: Boolean = false): List<Pair<String, ByteArray>> = listOf(
         "Esc" to ESC,
         "Tab" to TAB,
         "Shift+Tab" to SHIFT_TAB,
         "⌫" to BACKSPACE,
         "Ctrl+C" to CTRL_C,
         "Ctrl+D" to CTRL_D,
-        "↑" to ARROW_UP,
-        "↓" to ARROW_DOWN,
-        "←" to ARROW_LEFT,
-        "→" to ARROW_RIGHT,
+        "↑" to if (appCursorKeys) APP_ARROW_UP else ARROW_UP,
+        "↓" to if (appCursorKeys) APP_ARROW_DOWN else ARROW_DOWN,
+        "←" to if (appCursorKeys) APP_ARROW_LEFT else ARROW_LEFT,
+        "→" to if (appCursorKeys) APP_ARROW_RIGHT else ARROW_RIGHT,
     )
+
+    val quickKeys: List<Pair<String, ByteArray>> = quickKeys(appCursorKeys = false)
 
     fun ctrlByteForChar(ch: Char): ByteArray? {
         val code = when (ch) {
@@ -123,6 +130,7 @@ class TerminalScreen(
     private var scrollTop = 0
     private var scrollBottom: Int
     private var altScreenActive = false
+    private var appCursorKeys = false
     private var mainGrid: Array<IntArray>? = null
     private var mainCurRow = 0
     private var mainCurCol = 0
@@ -275,6 +283,7 @@ class TerminalScreen(
                 rows = rows,
                 title = title,
                 altScreen = altScreenActive,
+                appCursorKeys = appCursorKeys,
             )
         }
     }
@@ -289,6 +298,7 @@ class TerminalScreen(
 
     private fun fullReset() {
         altScreenActive = false
+        appCursorKeys = false
         mainGrid = null
         mainCurRow = 0
         mainCurCol = 0
@@ -521,6 +531,7 @@ class TerminalScreen(
         val modes = parseCsiParams(rawParams)
         for (mode in modes) {
             when (mode) {
+                1 -> appCursorKeys = enable
                 1049 -> if (enable) {
                     enterAltScreen(saveCursor = true, clearAlt = true)
                 } else {

@@ -23,6 +23,7 @@ internal data class TerminalSessionState(
     val exited: Boolean = false,
     val exitCode: Int? = null,
     val error: String? = null,
+    val appCursorKeys: Boolean = false,
 )
 
 /**
@@ -130,7 +131,7 @@ internal class TerminalSessionController(
             generation++
             publishScheduledGen = -1L
         }
-        publishState { it.copy(ready = false) }
+        publishState { it.copy(ready = false, appCursorKeys = false) }
     }
 
     fun handleRawMessage(raw: String) {
@@ -155,7 +156,10 @@ internal class TerminalSessionController(
 
     fun sendBytes(bytes: ByteArray): Boolean {
         if (isClosed() || bytes.isEmpty() || !isChannelOpen()) return false
-        val reqId = synchronized(lock) { activeRequestId }
+        val (isReady, reqId) = synchronized(lock) {
+            (ready && !awaitingReady) to activeRequestId
+        }
+        if (!isReady) return false
         var offset = 0
         val maxStep = min(16 * 1024, Wire.TERMINAL_MAX_CHUNK)
         while (offset < bytes.size) {
@@ -187,7 +191,7 @@ internal class TerminalSessionController(
         if (!changed) return
         screen.resize(clampedCols, clampedRows)
         val snap = screen.snapshot()
-        publishState { it.copy(lines = snap.lines, title = snap.title) }
+        publishState { it.copy(lines = snap.lines, title = snap.title, appCursorKeys = snap.appCursorKeys) }
         if (shouldSend && isChannelOpen()) {
             sendMessage(
                 TerminalMessage(
@@ -203,7 +207,7 @@ internal class TerminalSessionController(
     fun clear() {
         screen.clear()
         val snap = screen.snapshot()
-        publishState { it.copy(lines = snap.lines, title = snap.title) }
+        publishState { it.copy(lines = snap.lines, title = snap.title, appCursorKeys = snap.appCursorKeys) }
     }
 
     fun restart(): Boolean {
@@ -237,6 +241,7 @@ internal class TerminalSessionController(
                 exited = false,
                 exitCode = null,
                 error = null,
+                appCursorKeys = false,
                 requestId = params.reqId,
                 shellId = trimmed,
                 shell = matchedName ?: trimmed.ifBlank { cur.shell },
@@ -443,6 +448,7 @@ internal class TerminalSessionController(
                 ready = false,
                 exited = true,
                 exitCode = code,
+                appCursorKeys = false,
             )
         }
     }
@@ -503,6 +509,7 @@ internal class TerminalSessionController(
                     ready = !it.exited,
                     lines = snap.lines,
                     title = snap.title,
+                    appCursorKeys = snap.appCursorKeys,
                 )
             }
         }

@@ -24,7 +24,12 @@ struct N4Palette: Sendable {
     let stageText: Color
     let stageMuted: Color
     let stageAccent: Color
+    let stageAccentText: Color
     let stageDanger: Color
+    let stageDangerSoft: Color
+    let stageWarning: Color
+    let stageWarningSoft: Color
+    let stageSuccess: Color
 
     let heroStart: Color
     let heroEnd: Color
@@ -97,7 +102,12 @@ struct N4Palette: Sendable {
         stageText: N4TokensGen.lightStageText,
         stageMuted: N4TokensGen.lightStageMuted,
         stageAccent: N4TokensGen.lightStageAccent,
+        stageAccentText: N4TokensGen.darkStageBg,
         stageDanger: N4TokensGen.darkDanger,
+        stageDangerSoft: N4TokensGen.darkDangerSoft,
+        stageWarning: N4TokensGen.darkWarning,
+        stageWarningSoft: N4TokensGen.darkWarningSoft,
+        stageSuccess: N4TokensGen.darkSuccess,
         heroStart: N4TokensGen.surfaceHeroCardLightStart,
         heroEnd: N4TokensGen.surfaceHeroCardLightEnd,
         raisedStart: N4TokensGen.surfaceRaisedCardLightStart,
@@ -156,7 +166,12 @@ struct N4Palette: Sendable {
         stageText: N4TokensGen.darkStageText,
         stageMuted: N4TokensGen.darkStageMuted,
         stageAccent: N4TokensGen.darkStageAccent,
+        stageAccentText: N4TokensGen.darkStageBg,
         stageDanger: N4TokensGen.darkDanger,
+        stageDangerSoft: N4TokensGen.darkDangerSoft,
+        stageWarning: N4TokensGen.darkWarning,
+        stageWarningSoft: N4TokensGen.darkWarningSoft,
+        stageSuccess: N4TokensGen.darkSuccess,
         heroStart: N4TokensGen.surfaceHeroCardDarkStart,
         heroEnd: N4TokensGen.surfaceHeroCardDarkEnd,
         raisedStart: N4TokensGen.surfaceRaisedCardDarkStart,

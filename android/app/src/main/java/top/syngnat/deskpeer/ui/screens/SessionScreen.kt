@@ -1226,6 +1226,7 @@ private fun SessionConnectionStage(state: SessionChromeState) {
                     SessionPhase.WAITING_APPROVAL -> stringResource(
                         when {
                             state.filesMode -> R.string.files_session_waiting_title
+                            state.agentMode -> R.string.agent_session_waiting_title
                             state.shellMode -> R.string.shell_session_waiting_title
                             else -> R.string.session_waiting_title
                         },
@@ -1243,6 +1244,7 @@ private fun SessionConnectionStage(state: SessionChromeState) {
                     SessionPhase.WAITING_APPROVAL -> stringResource(
                         when {
                             state.filesMode -> R.string.files_session_waiting_body
+                            state.agentMode -> R.string.agent_session_waiting_body
                             state.shellMode -> R.string.shell_session_waiting_body
                             else -> R.string.session_waiting_body
                         },

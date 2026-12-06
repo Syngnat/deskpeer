@@ -172,6 +172,19 @@ func (s *liveSession) handleAgentAddRoot(msg protocol.AgentMessage) {
 		s.sendAgentError(msg.RequestID, "", "", "forbidden", "Only a trusted same-account owner may add allowed workspace roots.")
 		return
 	}
+	// Resolve host policy path and console home BEFORE entering Windows user
+	// impersonation so WTSQueryUserToken never runs under an impersonated thread.
+	policyPath := s.agent.effectiveAgentPolicyPath()
+	if winlock.IsRunningAsSystem() && (strings.TrimSpace(policyPath) == "" || winlock.IsSystemProfileDir(policyPath)) {
+		s.sendAgentError(msg.RequestID, "", "", "no_active_console_user", agentcli.ErrNoActiveConsoleUser.Error())
+		return
+	}
+	homeOverride := s.agent.agentNativeHome
+	if strings.TrimSpace(homeOverride) == "" && winlock.IsRunningAsSystem() {
+		if activeHome, herr := winlock.ActiveConsoleUserHomeDir(); herr == nil && strings.TrimSpace(activeHome) != "" && !winlock.IsSystemProfileDir(activeHome) {
+			homeOverride = activeHome
+		}
+	}
 	var addedRoot string
 	var errCode string
 	var errText string
@@ -179,7 +192,7 @@ func (s *liveSession) handleAgentAddRoot(msg protocol.AgentMessage) {
 
 	s.agent.agentPolicyMu.Lock()
 	fsErr := agentcli.WithActiveConsoleUserFS(func() error {
-		policy, err := s.agent.loadAgentCLIPolicy()
+		policy, err := agentcli.LoadPolicy(policyPath)
 		if err != nil {
 			errCode = "policy_error"
 			errText = err.Error()
@@ -191,7 +204,7 @@ func (s *liveSession) handleAgentAddRoot(msg protocol.AgentMessage) {
 			errText = "Remote Agent CLI mode is disabled on this device."
 			return errAgentCLIDisabled
 		}
-		realDir, err := resolveAddRootDir(msg.Cwd, s.agent.agentNativeHome)
+		realDir, err := resolveAddRootDir(msg.Cwd, homeOverride)
 		if err != nil {
 			errCode = "invalid_workspace"
 			if errors.Is(err, agentcli.ErrNoActiveConsoleUser) || errors.Is(err, winlock.ErrConsoleUserMismatch) {
@@ -206,7 +219,7 @@ func (s *liveSession) handleAgentAddRoot(msg protocol.AgentMessage) {
 			errText = err.Error()
 			return err
 		}
-		if err := agentcli.SavePolicy(s.agent.effectiveAgentPolicyPath(), policy); err != nil {
+		if err := agentcli.SavePolicy(policyPath, policy); err != nil {
 			errCode = "policy_error"
 			errText = err.Error()
 			return err
@@ -457,7 +470,14 @@ func (s *liveSession) evaluateAgentPolicyStillAllowed(agentID, cwd string) (code
 }
 
 func (s *liveSession) checkAgentRunPolicy(requestID, runID, agentID, cwd string, revoked *atomic.Bool, throttled bool) bool {
+	return s.checkAgentRunPolicyCtx(nil, requestID, runID, agentID, cwd, revoked, throttled)
+}
+
+func (s *liveSession) checkAgentRunPolicyCtx(runCtx context.Context, requestID, runID, agentID, cwd string, revoked *atomic.Bool, throttled bool) bool {
 	if s == nil || s.agent == nil {
+		return false
+	}
+	if runCtx != nil && runCtx.Err() != nil {
 		return false
 	}
 	if revoked != nil && revoked.Load() {
@@ -468,6 +488,9 @@ func (s *liveSession) checkAgentRunPolicy(requestID, runID, agentID, cwd string,
 	}
 	s.agentPolicyChkMu.Lock()
 	defer s.agentPolicyChkMu.Unlock()
+	if runCtx != nil && runCtx.Err() != nil {
+		return false
+	}
 	if revoked != nil && revoked.Load() {
 		return false
 	}
@@ -480,15 +503,47 @@ func (s *liveSession) checkAgentRunPolicy(requestID, runID, agentID, cwd string,
 		s.agentPolicyChkAt.Store(nowMs)
 		return true
 	}
+	if runCtx != nil && runCtx.Err() != nil {
+		return false
+	}
 	emitErr := true
 	if revoked != nil {
 		emitErr = revoked.CompareAndSwap(false, true)
 	}
 	if emitErr {
-		s.stopActiveAgentWorkload()
+		if code == "disabled" || strings.TrimSpace(runID) == "" {
+			s.stopActiveAgentWorkload()
+		} else {
+			s.recordAgentCancelSync(runID)
+		}
 		s.sendAgentError(requestID, runID, agentID, code, errMsg)
 	}
 	return false
+}
+
+func (s *liveSession) stopAgentPtyEpoch(epoch uint64) {
+	s.agentMu.Lock()
+	if epoch != 0 && s.agentPtyActiveEpoch != epoch {
+		s.agentMu.Unlock()
+		return
+	}
+	s.agentPtyOps = nil
+	s.agentPtySeq++
+	s.agentPtyCutoffEpoch = s.agentPtySeq
+	s.agentPtyActiveEpoch = 0
+	s.agentPtyReqID = ""
+	s.agentPtyAgentID = ""
+	s.agentPtyCwd = ""
+	runner := s.agentRunner
+	writer := s.agentPtyWriter
+	s.agentPtyWriter = nil
+	s.agentMu.Unlock()
+	if writer != nil {
+		writer.close()
+	}
+	if runner != nil {
+		_ = runner.ClosePTY()
+	}
 }
 
 func (s *liveSession) checkAgentPtyPolicy(requestID, agentID, cwd string, epoch uint64, throttled bool) bool {
@@ -500,6 +555,9 @@ func (s *liveSession) checkAgentPtyPolicy(requestID, agentID, cwd string, epoch 
 	activeReqID := s.agentPtyReqID
 	activeEpoch := s.agentPtyActiveEpoch
 	s.agentMu.Unlock()
+	if epoch != 0 && activeEpoch != epoch {
+		return false
+	}
 	if alreadyRevoked && (epoch == 0 || activeEpoch == 0 || activeEpoch == epoch) {
 		return false
 	}
@@ -513,6 +571,9 @@ func (s *liveSession) checkAgentPtyPolicy(requestID, agentID, cwd string, epoch 
 	activeReqID = s.agentPtyReqID
 	activeEpoch = s.agentPtyActiveEpoch
 	s.agentMu.Unlock()
+	if epoch != 0 && activeEpoch != epoch {
+		return false
+	}
 	if alreadyRevoked && (epoch == 0 || activeEpoch == 0 || activeEpoch == epoch) {
 		return false
 	}
@@ -526,7 +587,7 @@ func (s *liveSession) checkAgentPtyPolicy(requestID, agentID, cwd string, epoch 
 		return true
 	}
 	s.agentMu.Lock()
-	if s.agentPtyRevoked {
+	if s.agentPtyRevoked || (epoch != 0 && s.agentPtyActiveEpoch != epoch) {
 		s.agentMu.Unlock()
 		return false
 	}
@@ -540,7 +601,11 @@ func (s *liveSession) checkAgentPtyPolicy(requestID, agentID, cwd string, epoch 
 	if targetReqID == "" {
 		targetReqID = strings.TrimSpace(requestID)
 	}
-	s.stopActiveAgentWorkload()
+	if code == "disabled" {
+		s.stopActiveAgentWorkload()
+	} else {
+		s.stopAgentPtyEpoch(epoch)
+	}
 	s.sendAgentError(targetReqID, "", agentID, code, errMsg)
 	return false
 }

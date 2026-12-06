@@ -110,3 +110,35 @@ func TestTerminalMessageShellProfilesAndOmitemptyBackCompat(t *testing.T) {
 		t.Fatalf("TerminalMsgSetDefault = %q, want set_default", TerminalMsgSetDefault)
 	}
 }
+
+func TestValidateTerminalMessageAndSCTPChunkLimit(t *testing.T) {
+	if TerminalMaxChunk != 42*1024 {
+		t.Fatalf("TerminalMaxChunk = %d, want %d (<= 58 KiB SCTP frame)", TerminalMaxChunk, 42*1024)
+	}
+	maxPayload := TerminalMessage{
+		Type:      TerminalMsgOutput,
+		RequestID: "req-1",
+		ShellID:   "pwsh",
+		Data:      EncodeTerminalData(make([]byte, TerminalMaxChunk)),
+	}
+	wire, err := json.Marshal(maxPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wire) > TerminalMaxMessageBytes {
+		t.Fatalf("max terminal output JSON = %d bytes > TerminalMaxMessageBytes (%d)", len(wire), TerminalMaxMessageBytes)
+	}
+	if err := ValidateTerminalMessage(maxPayload); err != nil {
+		t.Fatalf("valid terminal message rejected: %v", err)
+	}
+	for _, bad := range []TerminalMessage{
+		{Type: ""},
+		{Type: "bogus"},
+		{Type: TerminalMsgOpen, RequestID: string(make([]byte, TerminalMaxIDBytes+1))},
+		{Type: TerminalMsgOpen, ShellID: "bash\x00evil"},
+	} {
+		if err := ValidateTerminalMessage(bad); err == nil {
+			t.Fatalf("ValidateTerminalMessage(%+v) succeeded, want error", bad)
+		}
+	}
+}

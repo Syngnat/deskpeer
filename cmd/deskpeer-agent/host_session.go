@@ -483,6 +483,13 @@ func (a *agent) updateHostPermissions(sessionID string, perms protocol.Permissio
 	if !normalized.Clipboard || !normalized.Files || !normalized.ClipboardFiles {
 		current.cancelClipboardFiles()
 	}
+	if !normalized.Files {
+		current.cancelFSDownload("")
+		current.cancelIncomingFiles()
+	}
+	if !normalized.Terminal && prev.Terminal {
+		current.cancelActiveTerminal()
+	}
 	if normalized.AudioSystem && !prev.AudioSystem {
 		current.startAudio(audio.SourceSystem)
 	} else if !normalized.AudioSystem && prev.AudioSystem {
@@ -586,7 +593,7 @@ func (a *agent) sessionClosed(s *liveSession) {
 		}
 		a.hostStateMu.Unlock()
 	}
-	if !hasActive && wasStarted && (s == nil || (!s.agentOnly && !s.shellOnly)) && a.effectiveHostPolicyPath() != "" {
+	if !hasActive && wasStarted && (s == nil || (!s.agentOnly && !s.shellOnly && !s.filesOnly)) && a.effectiveHostPolicyPath() != "" {
 		a.maybeAutoLockOnDisconnect(s.id)
 	}
 }

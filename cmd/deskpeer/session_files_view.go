@@ -29,9 +29,10 @@ func (cs *controllerSession) renderLegacyFileManagerStage(c *ui.Context, p palet
 			})
 		}
 
+		remoteWritable := fm.FSSupported && !fm.Disabled
 		ui.Row(c).WidthPercent(100).Grow(1).MinHeight(0).Gap(12).Children(func() {
-			cs.renderLegacyFilePane(c, p, fm.Local, fm.FSSupported)
-			cs.renderLegacyFilePane(c, p, fm.Remote, fm.FSSupported)
+			cs.renderLegacyFilePane(c, p, fm.Local, remoteWritable)
+			cs.renderLegacyFilePane(c, p, fm.Remote, remoteWritable)
 		})
 
 		cs.renderLegacyFileQueueBar(c, p, fm)
@@ -320,8 +321,18 @@ func (cs *controllerSession) renderLegacyFileQueueBar(c *ui.Context, p palette, 
 }
 
 func (cs *controllerSession) renderLegacyFileModal(c *ui.Context, p palette, m uibridge.FileManagerModalState) {
-	ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.55)).Center().Modal().Children(func() {
-		ui.Column(c).Width(400).MaxWidthPercent(90).Background(p.CardBG).Border(1, p.Border).Radius(12).Padding(18).Gap(10).Children(func() {
+	if !m.Busy && c.Shortcut(0, ui.KeyEscape) {
+		cs.closeFileManagerModal()
+		return
+	}
+	if !m.Busy && m.Kind == "delete" && c.Shortcut(0, ui.KeyEnter) {
+		cs.submitFileManagerModal()
+		return
+	}
+	backdrop := ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.55)).Center().Modal()
+	backdrop.Children(func() {
+		card := ui.Column(c).Width(400).MaxWidthPercent(90).Background(p.CardBG).Border(1, p.Border).Radius(12).Padding(18).Gap(10)
+		card.Children(func() {
 			ui.Text(c, m.Title).FontSize(14).FontWeight(700).TextColor(p.Text)
 			if strings.TrimSpace(m.Message) != "" {
 				ui.Text(c, m.Message).FontSize(12).TextColor(p.TextMuted).LineHeight(1.4)
@@ -355,4 +366,7 @@ func (cs *controllerSession) renderLegacyFileModal(c *ui.Context, p palette, m u
 			})
 		})
 	})
+	if !m.Busy && backdrop.Clicked() {
+		cs.closeFileManagerModal()
+	}
 }

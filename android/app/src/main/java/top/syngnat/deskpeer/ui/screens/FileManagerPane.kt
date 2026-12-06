@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -87,6 +88,7 @@ internal fun ClassicFileManagerPane(
     onPickSystemFiles: (() -> Unit)? = null,
 ) {
     val p = LocalDeskPeerPalette.current
+    val paneInteractive = channelReady && permissionGranted
     val visibleEntries = pane.filteredEntries
     val selectedCount = pane.selectedPaths.size
     val allSelected = visibleEntries.isNotEmpty() && visibleEntries.all { it.path in pane.selectedPaths }
@@ -96,7 +98,9 @@ internal fun ClassicFileManagerPane(
         null
     }
 
-    Column(modifier = modifier.fillMaxSize().background(p.bg)) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().background(p.bg)) {
+        val showModified = maxWidth >= 420.dp
+        Column(modifier = Modifier.fillMaxSize()) {
         // Header + Primary Transfer Button
         Row(
             modifier = Modifier
@@ -130,8 +134,8 @@ internal fun ClassicFileManagerPane(
             ClassicPaneActionBtn(
                 label = transferLabel,
                 icon = if (isRemote) Icons.Outlined.FileDownload else Icons.Outlined.FileUpload,
-                enabled = transferEnabled && selectedCount > 0,
-                emphasized = transferEnabled && selectedCount > 0,
+                enabled = transferEnabled && permissionGranted && selectedCount > 0,
+                emphasized = transferEnabled && permissionGranted && selectedCount > 0,
                 onClick = onPrimaryTransfer,
             )
         }
@@ -157,26 +161,26 @@ internal fun ClassicFileManagerPane(
             ClassicPaneActionBtn(
                 label = stringResource(R.string.files_action_new_folder),
                 icon = Icons.Outlined.CreateNewFolder,
-                enabled = channelReady && pane.currentPath.isNotEmpty(),
+                enabled = paneInteractive && pane.currentPath.isNotEmpty(),
                 onClick = onNewFolder,
             )
             ClassicPaneActionBtn(
                 label = stringResource(R.string.files_action_rename),
                 icon = Icons.Outlined.DriveFileRenameOutline,
-                enabled = channelReady && selectedSingle != null,
+                enabled = paneInteractive && selectedSingle != null,
                 onClick = { selectedSingle?.let(onRename) },
             )
             ClassicPaneActionBtn(
                 label = stringResource(R.string.files_action_delete),
                 icon = Icons.Outlined.DeleteOutline,
-                enabled = channelReady && selectedCount > 0,
-                danger = selectedCount > 0,
+                enabled = paneInteractive && selectedCount > 0,
+                danger = paneInteractive && selectedCount > 0,
                 onClick = onDelete,
             )
             ClassicPaneActionBtn(
                 label = stringResource(R.string.files_action_refresh),
                 icon = Icons.Outlined.Refresh,
-                enabled = channelReady,
+                enabled = paneInteractive,
                 onClick = onRefresh,
             )
         }
@@ -195,15 +199,15 @@ internal fun ClassicFileManagerPane(
                     val active = pane.currentPath == root.path
                     Text(
                         text = classicLocalizedRootLabel(root),
-                        color = if (active) p.accent else p.textSecondary,
+                        color = if (!paneInteractive) p.textMuted else if (active) p.accent else p.textSecondary,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(if (active) p.accentSoft else p.surface)
-                            .border(1.dp, if (active) p.accentBorder else p.border, CircleShape)
-                            .clickable(role = Role.Tab) { onNavigate(root.path) }
+                            .background(if (active && paneInteractive) p.accentSoft else p.surface)
+                            .border(1.dp, if (active && paneInteractive) p.accentBorder else p.border, CircleShape)
+                            .clickable(enabled = paneInteractive, role = Role.Tab) { onNavigate(root.path) }
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                 }
@@ -220,7 +224,7 @@ internal fun ClassicFileManagerPane(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val boxShape = RoundedCornerShape(10.dp)
-            val canUp = pane.currentPath.isNotEmpty()
+            val canUp = paneInteractive && pane.currentPath.isNotEmpty()
             Row(
                 modifier = Modifier
                     .clip(boxShape)
@@ -251,10 +255,10 @@ internal fun ClassicFileManagerPane(
                     val label = if (idx == 0 && crumb.path.isEmpty()) stringResource(R.string.files_root_all) else crumb.label
                     Text(
                         text = label,
-                        color = if (idx == pane.breadcrumbs.lastIndex) p.textPrimary else p.textSecondary,
+                        color = if (!paneInteractive) p.textMuted else if (idx == pane.breadcrumbs.lastIndex) p.textPrimary else p.textSecondary,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (idx == pane.breadcrumbs.lastIndex) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier.clickable(role = Role.Button) { onNavigate(crumb.path) },
+                        modifier = Modifier.clickable(enabled = paneInteractive, role = Role.Button) { onNavigate(crumb.path) },
                     )
                 }
             }
@@ -332,11 +336,13 @@ internal fun ClassicFileManagerPane(
                 tint = if (allSelected) p.accent else p.textMuted,
                 modifier = Modifier
                     .size(18.dp)
-                    .clickable(enabled = visibleEntries.isNotEmpty(), role = Role.Checkbox, onClick = onToggleSelectAll),
+                    .clickable(enabled = visibleEntries.isNotEmpty() && paneInteractive, role = Role.Checkbox, onClick = onToggleSelectAll),
             )
             Text(stringResource(R.string.files_col_name), color = p.textMuted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
             Text(stringResource(R.string.files_col_size), color = p.textMuted, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.End, modifier = Modifier.width(64.dp))
-            Text(stringResource(R.string.files_col_modified), color = p.textMuted, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.End, modifier = Modifier.width(78.dp))
+            if (showModified) {
+                Text(stringResource(R.string.files_col_modified), color = p.textMuted, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.End, modifier = Modifier.width(78.dp))
+            }
         }
         HorizontalDivider(color = p.border, thickness = 1.dp)
 
@@ -345,7 +351,10 @@ internal fun ClassicFileManagerPane(
             when {
                 isRemote && !permissionGranted -> ClassicPaneStatus(stringResource(R.string.files_permission_disabled), isError = true)
                 isRemote && !channelReady -> ClassicPaneStatus(stringResource(R.string.files_connecting_channel), loading = true)
-                pane.loading -> ClassicPaneStatus(stringResource(R.string.files_loading_remote), loading = true)
+                pane.loading -> ClassicPaneStatus(
+                    stringResource(if (isRemote) R.string.files_loading_remote else R.string.files_loading_local),
+                    loading = true,
+                )
                 !pane.error.isNullOrBlank() -> ClassicPaneStatus(pane.error, isError = true)
                 visibleEntries.isEmpty() -> ClassicPaneStatus(
                     stringResource(if (pane.filterQuery.isNotBlank()) R.string.files_empty_filter else R.string.files_empty_folder),
@@ -396,20 +405,23 @@ internal fun ClassicFileManagerPane(
                                 maxLines = 1,
                                 modifier = Modifier.width(64.dp),
                             )
-                            Text(
-                                text = FileTransferPaths.formatFsModTime(entry.modTime),
-                                color = p.textMuted,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
-                                textAlign = TextAlign.End,
-                                maxLines = 1,
-                                modifier = Modifier.width(78.dp),
-                            )
+                            if (showModified) {
+                                Text(
+                                    text = FileTransferPaths.formatFsModTime(entry.modTime),
+                                    color = p.textMuted,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    modifier = Modifier.width(78.dp),
+                                )
+                            }
                         }
                         HorizontalDivider(color = p.border.copy(alpha = 0.5f), thickness = 1.dp)
                     }
                 }
             }
+        }
         }
     }
 }

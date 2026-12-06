@@ -181,6 +181,14 @@ func probeVersionDirectWithDirs(ctx context.Context, execBin string, execArgs []
 		extraDirs = combined
 	}
 	cmd.Env = mergePathIntoEnv(terminal.SanitizeChildEnv(os.Environ()), extraDirs)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 250 * time.Millisecond
+	cmd.Cancel = func() error {
+		if cmd.Process != nil && cmd.Process.Pid > 0 {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return cmd.Process.Kill()
+	}
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &outBuf, max: maxVersionProbeBytes}
 	cmd.Stderr = &limitedBuffer{buf: &errBuf, max: maxVersionProbeBytes}

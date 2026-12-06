@@ -32,6 +32,16 @@ func (d Decision) Normalized() Decision {
 		d.TrustController = false
 		return d
 	}
+	if d.Permissions.Terminal && !d.Permissions.Screen && !d.Permissions.Mouse && !d.Permissions.Keyboard && !d.Permissions.Files && !d.Permissions.AgentCLI {
+		d.Permissions = protocol.ShellOnlyPermissions()
+		d.TrustController = false
+		return d
+	}
+	if d.Permissions.Files && !d.Permissions.Screen && !d.Permissions.Mouse && !d.Permissions.Keyboard && !d.Permissions.Terminal && !d.Permissions.AgentCLI {
+		d.Permissions = protocol.FilesOnlyPermissions()
+		d.TrustController = false
+		return d
+	}
 	d.Permissions = d.Permissions.OrAllWhenEmpty()
 	return d
 }
@@ -53,9 +63,23 @@ func (r Request) IsAgentCLI() bool {
 	return protocol.NormalizeSessionKind(r.SessionKind) == protocol.SessionKindAgent
 }
 
+func (r Request) IsShell() bool {
+	return protocol.NormalizeSessionKind(r.SessionKind) == protocol.SessionKindShell
+}
+
+func (r Request) IsFiles() bool {
+	return protocol.NormalizeSessionKind(r.SessionKind) == protocol.SessionKindFiles
+}
+
 func (r Request) NormalizedPermissions() protocol.Permissions {
 	if r.IsAgentCLI() {
 		return protocol.AgentOnlyPermissions()
+	}
+	if r.IsShell() {
+		return protocol.ShellOnlyPermissions()
+	}
+	if r.IsFiles() {
+		return protocol.FilesOnlyPermissions()
 	}
 	return r.Permissions.OrAllWhenEmpty()
 }
@@ -154,6 +178,78 @@ var englishAgentDialogText = dialogText{
 	Unknown:          "unknown",
 }
 
+var chineseShellDialogText = dialogText{
+	Caption:          "DeskPeer 安全确认",
+	Heading:          "远程 Shell 终端请求",
+	Subheading:       "来自另一台 DeskPeer 设备",
+	Question:         "允许这台设备在本机打开交互式远程 Shell 吗？",
+	Body:             "仅限命令行 Shell 模式（可执行任意命令；无屏幕画面、无键鼠控制、无文件传输）。只在你本人信任并确认时允许。",
+	DeviceLabel:      "控制方设备",
+	SessionLabel:     "会话标识",
+	PermissionTitle:  "允许范围",
+	PermissionScreen: "交互式命令行 Shell（高权限命令执行）",
+	PermissionInput:  "支持剪贴板文本粘贴（无屏幕/键鼠控制）",
+	PermissionOther:  "不包含文件传输与音频",
+	Countdown:        "%d 秒后自动拒绝",
+	Reject:           "拒绝",
+	Allow:            "允许远程 Shell",
+	Unknown:          "未知",
+}
+
+var englishShellDialogText = dialogText{
+	Caption:          "DeskPeer security check",
+	Heading:          "Remote Shell request",
+	Subheading:       "From another DeskPeer device",
+	Question:         "Allow this device to open an interactive Remote Shell?",
+	Body:             "Interactive command-line shell only (can execute arbitrary commands; no screen, input, or files). Allow only if you initiated and trust this connection.",
+	DeviceLabel:      "Controller",
+	SessionLabel:     "Session",
+	PermissionTitle:  "Allowed scope",
+	PermissionScreen: "Interactive OS command-line shell (command execution)",
+	PermissionInput:  "Clipboard text only (no screen, mouse, or keyboard)",
+	PermissionOther:  "No file transfer or audio",
+	Countdown:        "Automatically declines in %d seconds",
+	Reject:           "Decline",
+	Allow:            "Allow Remote Shell",
+	Unknown:          "unknown",
+}
+
+var chineseFilesDialogText = dialogText{
+	Caption:          "DeskPeer 安全确认",
+	Heading:          "远程文件传输请求",
+	Subheading:       "来自另一台 DeskPeer 设备",
+	Question:         "允许这台设备浏览并传输本机文件吗？",
+	Body:             "仅限文件传输模式（无屏幕画面、无键鼠控制、无远程终端）。只在你本人发起连接时允许。",
+	DeviceLabel:      "控制方设备",
+	SessionLabel:     "会话标识",
+	PermissionTitle:  "允许范围",
+	PermissionScreen: "浏览、上传、下载与管理本机文件",
+	PermissionInput:  "不包含屏幕共享与键鼠控制",
+	PermissionOther:  "不包含远程 Shell 与音频",
+	Countdown:        "%d 秒后自动拒绝",
+	Reject:           "拒绝",
+	Allow:            "允许文件传输",
+	Unknown:          "未知",
+}
+
+var englishFilesDialogText = dialogText{
+	Caption:          "DeskPeer security check",
+	Heading:          "Remote File Transfer request",
+	Subheading:       "From another DeskPeer device",
+	Question:         "Allow this device to browse and transfer files?",
+	Body:             "File transfer only (no screen sharing, no mouse/keyboard, no shell). Allow only if you initiated this connection.",
+	DeviceLabel:      "Controller",
+	SessionLabel:     "Session",
+	PermissionTitle:  "Allowed scope",
+	PermissionScreen: "Browse, upload, download, and manage files",
+	PermissionInput:  "No screen sharing or mouse/keyboard control",
+	PermissionOther:  "No remote shell or audio",
+	Countdown:        "Automatically declines in %d seconds",
+	Reject:           "Decline",
+	Allow:            "Allow File Transfer",
+	Unknown:          "unknown",
+}
+
 func New() Prompter {
 	if envFlag("DESKPEER_AUTO_APPROVE_ATTENDED") {
 		return autoPrompter{}
@@ -185,6 +281,18 @@ func dialogTextsFor(request Request) dialogText {
 			return englishAgentDialogText
 		}
 		return chineseAgentDialogText
+	}
+	if request.IsShell() {
+		if isEnglish {
+			return englishShellDialogText
+		}
+		return chineseShellDialogText
+	}
+	if request.IsFiles() {
+		if isEnglish {
+			return englishFilesDialogText
+		}
+		return chineseFilesDialogText
 	}
 	if isEnglish {
 		return englishDialogText

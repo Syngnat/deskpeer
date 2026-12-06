@@ -22,7 +22,7 @@ import (
 
 func TestAgentCR2PtyInputIMEAltDedupModifiedKeysAndDECCKM(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	enc := &ptyInputEncoder{nowFn: func() time.Time { return now }}
+	enc := &ptyInputEncoder{nowFn: func() time.Time { return now }, goos: "darwin"}
 
 	// D-2: InputCompose MUST return handled=true so macOS never calls discardComposition().
 	data, isPaste, handled := enc.encode(ui.InputEvent{Kind: ui.InputCompose, Text: "ni"}, false)
@@ -46,17 +46,41 @@ func TestAgentCR2PtyInputIMEAltDedupModifiedKeysAndDECCKM(t *testing.T) {
 		t.Fatalf("normal InputText after Option dedup = (%q, %v, %v), want (x, false, true)", data, isPaste, handled)
 	}
 
-	// D-2: Ctrl+Shift+V triggers paste; Alt+Backspace sends \x1b\x7f.
-	_, isPaste, handled = enc.encode(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyV, Mods: ui.Ctrl | ui.Shift}, false)
-	if !handled || !isPaste {
-		t.Fatalf("Ctrl+Shift+V = (paste=%v, handled=%v), want (true, true)", isPaste, handled)
-	}
+	// CR-v3: Alt+Backspace MUST NOT arm suppression or swallow subsequent typing.
 	data, _, handled = enc.encode(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyBackspace, Mods: ui.Alt}, false)
 	if !handled || string(data) != "\x1b\x7f" {
 		t.Fatalf("Alt+Backspace = (%q, %v), want (\\x1b\\x7f, true)", data, handled)
 	}
-	// Consume follow-up suppression from Alt+Backspace via elapsed time
-	now = now.Add(200 * time.Millisecond)
+	now = now.Add(5 * time.Millisecond)
+	data, _, handled = enc.encode(ui.InputEvent{Kind: ui.InputText, Text: "a"}, false)
+	if !handled || string(data) != "a" {
+		t.Fatalf("typing immediately after Alt+Backspace must NOT be swallowed, got (%q, %v)", data, handled)
+	}
+
+	// CR-v3: On Windows/Linux, Alt+B MUST NOT suppress subsequent fast typing (including non-ASCII IME).
+	winEnc := &ptyInputEncoder{nowFn: func() time.Time { return now }, goos: "windows"}
+	data, _, handled = winEnc.encode(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyB, Mods: ui.Alt}, false)
+	if !handled || string(data) != "\x1bb" {
+		t.Fatalf("Windows Alt+B = (%q, %v), want (\\x1bb, true)", data, handled)
+	}
+	data, _, handled = winEnc.encode(ui.InputEvent{Kind: ui.InputText, Text: "你"}, false)
+	if !handled || string(data) != "你" {
+		t.Fatalf("Windows typing after Alt+B must NOT be swallowed, got (%q, %v)", data, handled)
+	}
+
+	// CR-v3: Shift+Enter and Alt+Enter emit ESC+CR (\x1b\r) for multi-line Agent CLI prompts.
+	for _, mods := range []ui.Modifiers{ui.Shift, ui.Alt} {
+		data, _, handled = enc.encode(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyEnter, Mods: mods}, false)
+		if !handled || string(data) != "\x1b\r" {
+			t.Fatalf("Enter+mods(%v) = (%q, %v), want (\\x1b\\r, true)", mods, data, handled)
+		}
+	}
+
+	// D-2: Ctrl+Shift+V triggers paste.
+	_, isPaste, handled = enc.encode(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyV, Mods: ui.Ctrl | ui.Shift}, false)
+	if !handled || !isPaste {
+		t.Fatalf("Ctrl+Shift+V = (paste=%v, handled=%v), want (true, true)", isPaste, handled)
+	}
 
 	// D-2: Shift+Tab and xterm CSI modifier parameters (;2 Shift, ;3 Alt, ;5 Ctrl).
 	cases := []struct {

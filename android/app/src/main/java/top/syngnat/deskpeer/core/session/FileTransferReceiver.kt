@@ -42,7 +42,10 @@ class FileTransferReceiver(
         val stream: BufferedOutputStream,
         val digest: MessageDigest,
         var received: Long = 0L,
-    )
+    ) {
+        val transferKey: String
+            get() = manifest.transferId?.trim().orEmpty().ifEmpty { manifest.id }
+    }
 
     private val lock = Any()
     private val active = LinkedHashMap<String, IncomingFile>()
@@ -61,9 +64,19 @@ class FileTransferReceiver(
 
     fun cancelByTransferId(transferId: String) = synchronized(lock) {
         if (transferId.isBlank()) return@synchronized
-        val matching = active.entries.filter { it.value.manifest.transferId == transferId }.map { it.key }
+        val matching = active.entries.filter { it.value.transferKey == transferId }.map { it.key }
         for (id in matching) {
             val state = active.remove(id) ?: continue
+            runCatching { state.stream.close() }
+            runCatching { state.tempFile.delete() }
+            recordRejected(id)
+        }
+    }
+
+    fun cancelAllActive() = synchronized(lock) {
+        val entries = active.entries.toList()
+        active.clear()
+        for ((id, state) in entries) {
             runCatching { state.stream.close() }
             runCatching { state.tempFile.delete() }
             recordRejected(id)
@@ -82,45 +95,63 @@ class FileTransferReceiver(
     private fun start(manifest: FileManifest): Result<FileReceiveEvent?> {
         if (manifest.purpose == FileTransferWire.PURPOSE_CLIPBOARD) {
             recordRejected(manifest.id)
-            return Result.failure(IllegalStateException("clipboard file transfers are disabled"))
+            return Result.failure(
+                FileReceiveException(
+                    code = FileManagerErrorCode.CLIPBOARD_FILES_DISABLED,
+                    transferId = null,
+                ),
+            )
         }
         val tid = manifest.transferId?.trim().orEmpty()
-        if (tid.isNotEmpty() && isTransferCanceled(tid)) {
+        val transferKey = tid.ifEmpty { manifest.id }
+        if (isTransferCanceled(transferKey)) {
             recordRejected(manifest.id)
             return Result.success(null)
         }
         validateManifest(manifest)?.let { err ->
-            return Result.failure(err)
+            recordRejected(manifest.id)
+            val (code, arg) = classifyFileManagerError(err, FileManagerErrorCode.RECEIVE_FAILED)
+            return Result.failure(FileReceiveException(code = code, transferId = transferKey, arg = arg, message = err.message ?: code.defaultEnglishMessage(arg), cause = err))
         }
         if (active.containsKey(manifest.id)) {
-            return Result.failure(IllegalStateException("file id is already active"))
+            return Result.failure(FileReceiveException(FileManagerErrorCode.RECEIVE_FAILED, transferId = transferKey, message = "file id is already active"))
         }
         if (active.size >= MAX_ACTIVE_TRANSFERS) {
-            return Result.failure(IllegalStateException("too many concurrent file transfers"))
+            recordRejected(manifest.id)
+            return Result.failure(FileReceiveException(FileManagerErrorCode.RECEIVE_FAILED, transferId = transferKey, message = "too many concurrent file transfers"))
         }
         val activeBytes = active.values.sumOf { it.manifest.size }
         if (activeBytes + manifest.size > FileTransferWire.MAX_FILE_SIZE) {
-            return Result.failure(IllegalStateException("active incoming file transfers exceed 2 GiB"))
+            recordRejected(manifest.id)
+            return Result.failure(FileReceiveException(FileManagerErrorCode.FILE_TOO_LARGE, transferId = transferKey, arg = manifest.name))
         }
 
         // Controller NEVER trusts manifest.destDir; always resolve from local policy.
         val approvedRoot = (destResolver(manifest) ?: baseDir).also { dir ->
             if (!dir.exists() && !dir.mkdirs()) {
-                return Result.failure(IOException("failed to create download directory: ${dir.path}"))
+                recordRejected(manifest.id)
+                return Result.failure(FileReceiveException(FileManagerErrorCode.SAVE_FAILED, transferId = transferKey, message = "failed to create download directory: ${dir.path}"))
             }
             if (!dir.isDirectory) {
-                return Result.failure(IOException("download destination is not a directory"))
+                recordRejected(manifest.id)
+                return Result.failure(FileReceiveException(FileManagerErrorCode.SAVE_FAILED, transferId = transferKey, message = "download destination is not a directory"))
             }
         }
         val safeBaseName = runCatching { FileTransferPaths.safeName(manifest.name) }
-            .getOrElse { return Result.failure(it) }
+            .getOrElse {
+                recordRejected(manifest.id)
+                return Result.failure(FileReceiveException(FileManagerErrorCode.INVALID_FILE_NAME, transferId = transferKey, cause = it))
+            }
 
         var targetDir = approvedRoot
         var fileName = safeBaseName
         val relRaw = manifest.relPath?.trim().orEmpty()
         if (relRaw.isNotEmpty()) {
             val cleanRel = runCatching { FileTransferPaths.safeRelPath(relRaw) }
-                .getOrElse { return Result.failure(it) }
+                .getOrElse {
+                    recordRejected(manifest.id)
+                    return Result.failure(FileReceiveException(FileManagerErrorCode.INVALID_PATH, transferId = transferKey, cause = it))
+                }
             val parts = cleanRel.split('/')
             fileName = parts.last()
             if (parts.size > 1) {
@@ -131,10 +162,12 @@ class FileTransferReceiver(
                 val rootCanon = approvedRoot.canonicalFile
                 val dirCanon = dir.canonicalFile
                 if (dirCanon != rootCanon && !dirCanon.path.startsWith(rootCanon.path + File.separator)) {
-                    return Result.failure(SecurityException("relative path escapes target directory"))
+                    recordRejected(manifest.id)
+                    return Result.failure(FileReceiveException(FileManagerErrorCode.INVALID_PATH, transferId = transferKey, message = "relative path escapes target directory"))
                 }
                 if (!dir.exists() && !dir.mkdirs()) {
-                    return Result.failure(IOException("failed to create subdirectory: ${dir.path}"))
+                    recordRejected(manifest.id)
+                    return Result.failure(FileReceiveException(FileManagerErrorCode.SAVE_FAILED, transferId = transferKey, message = "failed to create subdirectory: ${dir.path}"))
                 }
                 targetDir = dir
             }
@@ -142,13 +175,17 @@ class FileTransferReceiver(
 
         val tempFile = runCatching {
             File.createTempFile(".deskpeer-", ".part", targetDir)
-        }.getOrElse { return Result.failure(it) }
+        }.getOrElse {
+            recordRejected(manifest.id)
+            return Result.failure(FileReceiveException(FileManagerErrorCode.SAVE_FAILED, transferId = transferKey, cause = it))
+        }
 
         val stream = runCatching {
             BufferedOutputStream(FileOutputStream(tempFile), 64 * 1024)
         }.getOrElse {
             tempFile.delete()
-            return Result.failure(it)
+            recordRejected(manifest.id)
+            return Result.failure(FileReceiveException(FileManagerErrorCode.SAVE_FAILED, transferId = transferKey, cause = it))
         }
 
         active[manifest.id] = IncomingFile(
@@ -174,17 +211,27 @@ class FileTransferReceiver(
         if (rejectedIds.contains(id)) {
             return Result.success(null)
         }
-        val state = active[id] ?: return Result.failure(IllegalStateException("unknown file id"))
+        val state = active[id] ?: return Result.failure(
+            FileReceiveException(FileManagerErrorCode.RECEIVE_FAILED, transferId = null, message = "unknown file id"),
+        )
+        if (isTransferCanceled(state.transferKey)) {
+            cleanup(id, state)
+            return Result.success(null)
+        }
         if (offset != state.received || payload.isEmpty() || state.received + payload.size > state.manifest.size) {
             cleanup(id, state)
-            return Result.failure(IllegalStateException("file chunk is out of order"))
+            return Result.failure(
+                FileReceiveException(FileManagerErrorCode.CHUNK_OUT_OF_ORDER, transferId = state.transferKey),
+            )
         }
         try {
             state.stream.write(payload)
             state.digest.update(payload)
         } catch (err: Throwable) {
             cleanup(id, state)
-            return Result.failure(err)
+            return Result.failure(
+                FileReceiveException(FileManagerErrorCode.SAVE_FAILED, transferId = state.transferKey, cause = err),
+            )
         }
         state.received += payload.size.toLong()
         return Result.success(
@@ -201,23 +248,40 @@ class FileTransferReceiver(
         if (rejectedIds.remove(complete.id)) {
             return Result.success(null)
         }
-        val state = active.remove(complete.id) ?: return Result.failure(IllegalStateException("unknown file id"))
+        val state = active.remove(complete.id) ?: return Result.failure(
+            FileReceiveException(FileManagerErrorCode.RECEIVE_FAILED, transferId = null, message = "unknown file id"),
+        )
+        if (isTransferCanceled(state.transferKey)) {
+            runCatching { state.stream.close() }
+            runCatching { state.tempFile.delete() }
+            recordRejected(complete.id)
+            return Result.success(null)
+        }
         if (state.received != state.manifest.size) {
             runCatching { state.stream.close() }
             state.tempFile.delete()
-            return Result.failure(IllegalStateException("file is incomplete"))
+            recordRejected(complete.id)
+            return Result.failure(
+                FileReceiveException(FileManagerErrorCode.FILE_INCOMPLETE, transferId = state.transferKey),
+            )
         }
         try {
             state.stream.flush()
             state.stream.close()
         } catch (err: Throwable) {
             state.tempFile.delete()
-            return Result.failure(err)
+            recordRejected(complete.id)
+            return Result.failure(
+                FileReceiveException(FileManagerErrorCode.SAVE_FAILED, transferId = state.transferKey, cause = err),
+            )
         }
         val shaHex = state.digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
         if (!shaHex.equals(state.manifest.sha256, ignoreCase = true)) {
             state.tempFile.delete()
-            return Result.failure(IllegalStateException("file checksum mismatch"))
+            recordRejected(complete.id)
+            return Result.failure(
+                FileReceiveException(FileManagerErrorCode.CHECKSUM_MISMATCH, transferId = state.transferKey),
+            )
         }
         val dest = uniqueDestination(state.destDir, state.fileName)
         if (!state.tempFile.renameTo(dest)) {
@@ -228,7 +292,10 @@ class FileTransferReceiver(
             }.getOrDefault(false)
             if (!copied) {
                 state.tempFile.delete()
-                return Result.failure(IOException("failed to save received file"))
+                recordRejected(complete.id)
+                return Result.failure(
+                    FileReceiveException(FileManagerErrorCode.SAVE_FAILED, transferId = state.transferKey),
+                )
             }
         }
         return Result.success(
@@ -249,6 +316,7 @@ class FileTransferReceiver(
         val state = active.remove(cancel.id) ?: return Result.success(null)
         runCatching { state.stream.close() }
         state.tempFile.delete()
+        recordRejected(cancel.id)
         return Result.success(
             FileReceiveEvent(
                 type = "cancel",
@@ -263,6 +331,7 @@ class FileTransferReceiver(
         active.remove(id)
         runCatching { state.stream.close() }
         runCatching { state.tempFile.delete() }
+        recordRejected(id)
     }
 
     private fun recordRejected(id: String) {

@@ -242,15 +242,24 @@ type liveSession struct {
 	agentOnly           bool
 	shellOnly           bool
 	filesOnly           bool
+	fsMu                sync.Mutex
+	fsClosed            bool
+	fsMutOps            []filetransfer.FSMessage
+	fsMutRunning        bool
+	fsReadSem           chan struct{}
 	fsSendMu            sync.Mutex
 	fsDownloadMu        sync.Mutex
-	fsDownloadCancels   map[string]context.CancelFunc
+	fsDownloadSeq       uint64
+	fsDownloadCancels   map[string]fsDownloadHandle
 	terminalMu          sync.Mutex
 	termSendMu          sync.Mutex
 	termClosed          bool
+	termLifecycleStarted bool
 	termSess            *terminal.Session
 	termWriter          *agentPtyWriter
 	termGen             uint64
+	termOpSeq           uint64
+	termOpenCutoffSeq   uint64
 	termReqID           string
 	termShellID         string
 	termOps             []termOp
@@ -258,6 +267,8 @@ type liveSession struct {
 	termShellsPushed    atomic.Bool
 	agentMu             sync.Mutex
 	agentClosed         bool
+	agentCatalogSeq     atomic.Uint64
+	agentCatalogSentSeq uint64
 	agentRunner         *agentcli.Runner
 	agentPtyWriter      *agentPtyWriter
 	agentPtyOps         []agentPtyOp
@@ -303,6 +314,7 @@ type liveSession struct {
 	fileMu               sync.Mutex
 	fileClosed           bool
 	fileRx               *filetransfer.Receiver
+	incomingFileIDs      map[string]struct{}
 	ignoredClipFileIDs   map[string]struct{}
 	ignoredClipFileOrder []string
 	incomingFileActive  atomic.Bool
@@ -674,7 +686,11 @@ func run() error {
 		a.setSignalConn(ws)
 		helloCaps := []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"}
 		if isHeadlessAgentMode() {
-			helloCaps = []string{"terminal", "files", "clipboard"}
+			if hostSupportsRemoteShell() {
+				helloCaps = []string{"terminal", "files", "clipboard"}
+			} else {
+				helloCaps = []string{"files", "clipboard"}
+			}
 		}
 		helloCaps = a.agentHelloCapabilities(helloCaps)
 		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", deviceID, "", protocol.ClientHelloPayload{
@@ -1830,7 +1846,7 @@ func (s *liveSession) localPreemptActive() bool {
 }
 
 func (s *liveSession) inputAllowed(eventType string) bool {
-	if s.agentOnly || s.shellOnly || s.paused.Load() || s.localPreemptActive() {
+	if s.agentOnly || s.shellOnly || s.filesOnly || s.paused.Load() || s.localPreemptActive() {
 		return false
 	}
 	perms := s.currentPermissions()
@@ -1851,7 +1867,7 @@ func (s *liveSession) sendPermissions() {
 	}
 	permissions := s.currentPermissions()
 	var sysActions []string
-	if !s.agentOnly && !s.shellOnly {
+	if !s.agentOnly && !s.shellOnly && !s.filesOnly {
 		sysActions = protocol.SupportedSystemActions()
 	}
 	_ = session.SendControl(control, protocol.ControlMessage{
@@ -1862,6 +1878,9 @@ func (s *liveSession) sendPermissions() {
 }
 
 func (s *liveSession) sendVideoPolicy() {
+	if s.headless || s.agentOnly || s.shellOnly || s.filesOnly {
+		return
+	}
 	control := s.controlChannel()
 	if control == nil {
 		return
@@ -1910,7 +1929,7 @@ func (s *liveSession) handleControl(data []byte) {
 	if err != nil {
 		return
 	}
-	if s.agentOnly || s.shellOnly {
+	if s.agentOnly || s.shellOnly || s.filesOnly {
 		if message.Type == protocol.ControlError && s.agent != nil && s.agent.log != nil {
 			s.agent.log.Warn("controller reported error", "message", message.Message)
 		}
@@ -2081,6 +2100,53 @@ func (s *liveSession) sendFileError(isManifest bool, msg string) {
 	s.sendControlError(protocol.ErrorCodeFileTransfer, msg)
 }
 
+func (s *liveSession) trackIncomingFileStart(fileID string) {
+	if fileID == "" {
+		return
+	}
+	s.fileMu.Lock()
+	if s.incomingFileIDs == nil {
+		s.incomingFileIDs = make(map[string]struct{})
+	}
+	wasEmpty := len(s.incomingFileIDs) == 0
+	s.incomingFileIDs[fileID] = struct{}{}
+	s.fileMu.Unlock()
+	if wasEmpty {
+		s.setIncomingFileActive(true)
+	}
+}
+
+func (s *liveSession) trackIncomingFileDone(fileID string) {
+	if fileID == "" {
+		return
+	}
+	s.fileMu.Lock()
+	if len(s.incomingFileIDs) == 0 {
+		s.fileMu.Unlock()
+		return
+	}
+	delete(s.incomingFileIDs, fileID)
+	nowEmpty := len(s.incomingFileIDs) == 0
+	s.fileMu.Unlock()
+	if nowEmpty {
+		s.setIncomingFileActive(false)
+	}
+}
+
+func (s *liveSession) cancelIncomingFiles() {
+	s.fileMu.Lock()
+	rx := s.fileRx
+	clear(s.incomingFileIDs)
+	s.fileMu.Unlock()
+	s.setIncomingFileActive(false)
+	if rx != nil {
+		_ = winlock.WithActiveConsoleUserFS(func() error {
+			rx.CancelAll()
+			return nil
+		})
+	}
+}
+
 func (s *liveSession) handleFile(data []byte) {
 	if s.agentOnly || s.shellOnly {
 		return
@@ -2089,6 +2155,7 @@ func (s *liveSession) handleFile(data []byte) {
 		return
 	}
 	isManifest := len(data) > 0 && data[0] == 1
+	isChunk := len(data) > 0 && data[0] == 2
 	if !s.currentPermissions().Files {
 		if clipID, ok := isClipboardFileManifest(data); ok {
 			s.recordIgnoredClipboardFileID(clipID)
@@ -2109,12 +2176,21 @@ func (s *liveSession) handleFile(data []byte) {
 		return
 	}
 	var event filetransfer.Event
-	err = winlock.WithActiveConsoleUserFS(func() error {
-		var herr error
-		event, herr = receiver.Handle(data)
-		return herr
-	})
+	if isChunk {
+		// Chunk frames write to an already-opened temp file handle; avoid
+		// locking an OS thread + Windows impersonation on every 16 KiB packet.
+		event, err = receiver.Handle(data)
+	} else {
+		err = winlock.WithActiveConsoleUserFS(func() error {
+			var herr error
+			event, herr = receiver.Handle(data)
+			return herr
+		})
+	}
 	if err != nil {
+		if errors.Is(err, filetransfer.ErrFileRejectedOrCanceled) {
+			return
+		}
 		if errors.Is(err, filetransfer.ErrClipboardFilesDisabled) {
 			if clipID, ok := isClipboardFileManifest(data); ok {
 				s.recordIgnoredClipboardFileID(clipID)
@@ -2124,18 +2200,20 @@ func (s *liveSession) handleFile(data []byte) {
 			}
 			return
 		}
+		if event.Manifest.ID != "" && event.Manifest.Purpose != filetransfer.PurposeClipboard {
+			s.trackIncomingFileDone(event.Manifest.ID)
+		}
 		if s.agent != nil && s.agent.log != nil {
 			s.agent.log.Warn("file receive failed", "err", err)
 		}
 		s.sendControlError(protocol.ErrorCodeFileTransfer, "File transfer: "+err.Error())
-		s.setIncomingFileActive(false)
 		return
 	}
 	isClipboardFile := event.Manifest.Purpose == filetransfer.PurposeClipboard
 	switch event.Type {
 	case "start":
 		if !isClipboardFile {
-			s.setIncomingFileActive(true)
+			s.trackIncomingFileStart(event.Manifest.ID)
 		}
 		if s.agent != nil && s.agent.log != nil {
 			s.agent.log.Info("file receiving", "name", event.Manifest.Name, "size", event.Total, "dest", event.Path)
@@ -2149,7 +2227,7 @@ func (s *liveSession) handleFile(data []byte) {
 		}
 	case "cancel":
 		if !isClipboardFile {
-			s.setIncomingFileActive(false)
+			s.trackIncomingFileDone(event.Manifest.ID)
 		}
 	case "progress", "complete":
 		if event.Type == "progress" {
@@ -2167,7 +2245,7 @@ func (s *liveSession) handleFile(data []byte) {
 			return
 		}
 		if !isClipboardFile {
-			s.setIncomingFileActive(false)
+			s.trackIncomingFileDone(event.Manifest.ID)
 		}
 		if s.agent != nil && s.agent.log != nil {
 			s.agent.log.Info("file received", "name", event.Manifest.Name, "path", event.Path, "size", event.Total)
@@ -2280,17 +2358,42 @@ func (s *liveSession) cancelClipboardFiles() {
 	}
 }
 
+func (s *liveSession) openUserFileSafe(path string) (*os.File, error) {
+	cleaned, err := filetransfer.ValidateAbsoluteHostPath(path)
+	if err != nil {
+		return nil, err
+	}
+	var opened *os.File
+	err = winlock.WithActiveConsoleUserFS(func() error {
+		if winlock.IsRunningAsSystem() {
+			if rerr := winlock.RejectReparsePointPath(cleaned); rerr != nil {
+				return rerr
+			}
+		}
+		f, oerr := os.Open(cleaned)
+		if oerr != nil {
+			return oerr
+		}
+		opened = f
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return opened, nil
+}
+
 func (s *liveSession) sendClipboardFiles(ctx context.Context, paths []string) {
 	s.sendFilesMu.Lock()
 	defer s.sendFilesMu.Unlock()
 	filesCh := s.filesChannel()
 	perms := s.currentPermissions()
-	if ctx.Err() != nil || s.agentOnly || s.shellOnly || !perms.Clipboard || !s.clipboardEnabled.Load() || !perms.ClipboardFiles || !perms.Files || !s.filesReady.Load() || filesCh == nil {
+	if ctx.Err() != nil || s.agentOnly || s.shellOnly || s.filesOnly || !perms.Clipboard || !s.clipboardEnabled.Load() || !perms.ClipboardFiles || !perms.Files || !s.filesReady.Load() || filesCh == nil {
 		return
 	}
 	s.setOutgoingFileActive(true)
 	defer s.setOutgoingFileActive(false)
-	err := filetransfer.SendClipboardBatch(ctx.Done(), paths, filesCh.Send, filesCh.BufferedAmount, func(event filetransfer.Event) {
+	err := filetransfer.SendClipboardBatchWithOpener(ctx.Done(), paths, s.openUserFileSafe, filesCh.Send, filesCh.BufferedAmount, func(event filetransfer.Event) {
 		s.agent.log.Debug("clipboard file progress", "name", event.Manifest.Name, "sent", event.Sent, "total", event.Total)
 	})
 	if err != nil && ctx.Err() == nil {
@@ -2312,11 +2415,16 @@ func (s *liveSession) sendFileToController(path string) {
 	defer s.sendFilesMu.Unlock()
 	s.setOutgoingFileActive(true)
 	defer s.setOutgoingFileActive(false)
-	manifest, err := filetransfer.SendFile(s.done, path, filesCh.Send, filesCh.BufferedAmount, func(event filetransfer.Event) {
-		if s.agent != nil && s.agent.log != nil {
-			s.agent.log.Debug("file send progress", "name", event.Manifest.Name, "sent", event.Sent, "total", event.Total)
-		}
-	})
+	opened, err := s.openUserFileSafe(path)
+	var manifest filetransfer.Manifest
+	if err == nil {
+		manifest, err = filetransfer.SendOpenedFileWithOptions(s.done, opened, filepath.Base(path), filesCh.Send, filesCh.BufferedAmount, func(event filetransfer.Event) {
+			if s.agent != nil && s.agent.log != nil {
+				s.agent.log.Debug("file send progress", "name", event.Manifest.Name, "sent", event.Sent, "total", event.Total)
+			}
+		}, filetransfer.SendOptions{})
+		_ = opened.Close()
+	}
 	if err != nil {
 		if s.agent != nil && s.agent.log != nil {
 			s.agent.log.Warn("file send failed", "name", manifest.Name, "err", err)
@@ -2372,7 +2480,7 @@ func clipboardHash(kind clipboard.Kind, data []byte) [32]byte {
 	return out
 }
 func (s *liveSession) startVideo() {
-	if s.headless || s.agentOnly || s.shellOnly {
+	if s.headless || s.agentOnly || s.shellOnly || s.filesOnly {
 		return
 	}
 	if len(s.videoTracks) == 0 || !s.videoRTP.Load() {
@@ -2626,14 +2734,18 @@ func (s *liveSession) reportInputError(err error) {
 
 func (s *liveSession) close() {
 	s.cancelClipboardFiles()
-	s.cancelFSDownload("")
+	s.stopFS()
 	s.fileMu.Lock()
 	s.fileClosed = true
+	clear(s.incomingFileIDs)
 	fileRx := s.fileRx
 	s.fileRx = nil
 	s.fileMu.Unlock()
+	s.setIncomingFileActive(false)
 	if fileRx != nil {
-		_ = fileRx.Close()
+		_ = winlock.WithActiveConsoleUserFS(func() error {
+			return fileRx.Close()
+		})
 	}
 	s.doneOnce.Do(func() { close(s.done) })
 	s.cancelOnce.Do(func() {

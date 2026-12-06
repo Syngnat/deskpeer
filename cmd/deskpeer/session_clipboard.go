@@ -125,7 +125,7 @@ func (cs *controllerSession) clipboardLoop() {
 		// Checking sessionWinFocused BEFORE ChangeCount()/Read() guarantees that local
 		// copies or PixPin screenshots taken while unfocused send nothing and still
 		// sync immediately when the user focuses the DeskPeer session window.
-		if cs.isNonDesktopMode() || !cs.permissionSnapshot().Clipboard || !cs.clipboardSyncEnabled.Load() || !cs.sessionWinFocused.Load() {
+		if cs.isNonDesktopMode() || cs.isHeadlessMode() || !cs.permissionSnapshot().Clipboard || !cs.clipboardSyncEnabled.Load() || !cs.sessionWinFocused.Load() {
 			continue
 		}
 		if cs.clipboardSendFn == nil && (cs.channels.Clipboard == nil || cs.channels.Clipboard.BufferedAmount() > 2<<20) {
@@ -183,7 +183,7 @@ func (cs *controllerSession) clipboardLoop() {
 }
 
 func (cs *controllerSession) handleClipboard(data []byte) {
-	if cs == nil || cs.isNonDesktopMode() || !cs.permissionSnapshot().Clipboard || !cs.clipboardSyncEnabled.Load() {
+	if cs == nil || cs.isNonDesktopMode() || cs.isHeadlessMode() || !cs.permissionSnapshot().Clipboard || !cs.clipboardSyncEnabled.Load() {
 		return
 	}
 	rawKind, payload, err := session.DecodeFrame(data)

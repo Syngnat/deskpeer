@@ -19,7 +19,7 @@ struct ClassicFileManagerTopBar: View {
                 .foregroundStyle(p.stageText)
                 .lineLimit(1)
 
-            badge(text: L10n.t("文件传输"), fg: p.stageAccent, bg: p.stageAccent.opacity(0.18))
+            badge(text: L10n.t("文件管理"), fg: p.stageAccent, bg: p.stageAccent.opacity(0.18))
             let rtt = telemetry.rttMs.map { " \($0)ms" } ?? ""
             badge(text: "\(telemetry.pathLabel)\(rtt)", fg: p.stageText, bg: p.stageRaised)
 
@@ -78,6 +78,8 @@ struct ClassicFileManagerPane: View {
     let pane: FilePaneState
     let breadcrumbs: [FSBreadcrumb]
     let transferEnabled: Bool
+    let canMutate: Bool
+    let showModTime: Bool
     let onSelectRoot: (String) -> Void
     let onGoUp: () -> Void
     let onSelectBreadcrumb: (String) -> Void
@@ -102,12 +104,12 @@ struct ClassicFileManagerPane: View {
         selectedEntries.count == 1 ? selectedEntries.first : nil
     }
     private var canRenameSelected: Bool {
-        guard let item = singleSelected else { return false }
+        guard canMutate, let item = singleSelected else { return false }
         if side == .local && pane.currentPath.isEmpty { return false }
         return !item.path.isEmpty
     }
     private var canDeleteSelected: Bool {
-        if pane.selectedPaths.isEmpty { return false }
+        if !canMutate || pane.selectedPaths.isEmpty { return false }
         if side == .local && pane.currentPath.isEmpty { return false }
         return true
     }
@@ -154,7 +156,7 @@ struct ClassicFileManagerPane: View {
                     } else {
                         toolBtn(title: L10n.t("← 下载"), icon: "arrow.down.circle.fill", accent: true, disabled: !transferEnabled || pane.selectedPaths.isEmpty, action: onPrimaryTransfer)
                     }
-                    toolBtn(title: L10n.t("新建"), icon: "folder.badge.plus", disabled: side == .remote && pane.currentPath.isEmpty, action: onCreateFolder)
+                    toolBtn(title: L10n.t("新建"), icon: "folder.badge.plus", disabled: !canMutate || (side == .remote && pane.currentPath.isEmpty), action: onCreateFolder)
                     toolBtn(title: L10n.t("重命名"), icon: "pencil", disabled: !canRenameSelected) {
                         if let item = singleSelected { onRenameSingle(item) }
                     }
@@ -181,7 +183,7 @@ struct ClassicFileManagerPane: View {
                             Button { onSelectRoot(root.path) } label: {
                                 Text(FSPathHelper.localizedRootLabel(root))
                                     .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(active ? p.stageBlack : p.stageText)
+                                    .foregroundStyle(active ? p.stageAccentText : p.stageText)
                                     .lineLimit(1)
                                     .padding(.horizontal, 10)
                                     .frame(minHeight: 28)
@@ -304,10 +306,12 @@ struct ClassicFileManagerPane: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(p.stageMuted)
                 .frame(width: 68, alignment: .trailing)
-            Text(L10n.t("修改时间"))
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(p.stageMuted)
-                .frame(width: 86, alignment: .trailing)
+            if showModTime {
+                Text(L10n.t("修改时间"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.stageMuted)
+                    .frame(width: 86, alignment: .trailing)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -364,7 +368,7 @@ struct ClassicFileManagerPane: View {
                             HStack(spacing: 8) {
                                 Image(systemName: entry.isDir ? "folder.fill" : "doc.text.fill")
                                     .font(.system(size: 15))
-                                    .foregroundStyle(entry.isDir ? p.warning : p.stageMuted)
+                                    .foregroundStyle(entry.isDir ? p.stageWarning : p.stageMuted)
                                 Text(entry.name)
                                     .font(.system(size: 13, weight: entry.isDir ? .semibold : .regular))
                                     .foregroundStyle(p.stageText)
@@ -379,11 +383,13 @@ struct ClassicFileManagerPane: View {
                                 .lineLimit(1)
                                 .frame(width: 68, alignment: .trailing)
 
-                            Text(FSPathHelper.formatModTime(entry.modTime))
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(p.stageMuted)
-                                .lineLimit(1)
-                                .frame(width: 86, alignment: .trailing)
+                            if showModTime {
+                                Text(FSPathHelper.formatModTime(entry.modTime))
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(p.stageMuted)
+                                    .lineLimit(1)
+                                    .frame(width: 86, alignment: .trailing)
+                            }
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
@@ -399,7 +405,7 @@ struct ClassicFileManagerPane: View {
                             if side == .local && !entry.isDir, let onShareLocalFile {
                                 Button(L10n.t("分享")) { onShareLocalFile(entry) }
                             }
-                            if !(side == .local && pane.currentPath.isEmpty) {
+                            if canMutate && !(side == .local && pane.currentPath.isEmpty) {
                                 Button(L10n.t("重命名")) { onRenameSingle(entry) }
                                 Button(L10n.t("删除"), role: .destructive) { onDeleteSelected([entry.path]) }
                             }
@@ -413,7 +419,7 @@ struct ClassicFileManagerPane: View {
 
     private func toolBtn(title: String, icon: String, accent: Bool = false, danger: Bool = false, disabled: Bool, action: @escaping () -> Void) -> some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        let fg: Color = danger ? p.stageDanger : (accent ? p.stageBlack : p.stageText)
+        let fg: Color = danger ? p.stageDanger : (accent ? p.stageAccentText : p.stageText)
         let bg: Color = danger ? p.stageDanger.opacity(0.16) : (accent ? p.stageAccent : p.stageRaised)
         let border: Color = danger ? p.stageDanger.opacity(0.45) : (accent ? p.stageAccent : p.stageBorder)
         return Button(action: action) {
@@ -528,7 +534,7 @@ struct ClassicFileManagerQueueBar: View {
     private func jobRow(_ job: FileTransferJob) -> some View {
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         let dirIcon = job.direction == .upload ? "arrow.up.circle.fill" : "arrow.down.circle.fill"
-        let tint: Color = job.status == .failed ? p.stageDanger : (job.status == .canceled ? p.warning : p.stageAccent)
+        let tint: Color = job.status == .failed ? p.stageDanger : (job.status == .canceled ? p.stageWarning : p.stageAccent)
         let pct = Int((job.progress * 100).rounded())
         let detail: String = {
             if let err = job.error, !err.isEmpty, job.status == .failed { return err }

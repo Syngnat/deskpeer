@@ -26,6 +26,10 @@ func Start(opts Options) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open /dev/ptmx: %w", err)
 	}
+	if err := unix.SetNonblock(masterFD, true); err != nil {
+		_ = unix.Close(masterFD)
+		return nil, fmt.Errorf("set /dev/ptmx non-blocking: %w", err)
+	}
 	master := os.NewFile(uintptr(masterFD), "/dev/ptmx")
 
 	if err := unix.IoctlSetPointerInt(masterFD, unix.TIOCSPTLCK, 0); err != nil {

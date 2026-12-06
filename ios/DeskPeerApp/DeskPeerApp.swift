@@ -1,5 +1,6 @@
 import DeskPeerCore
 import SwiftUI
+import UIKit
 
 enum AppTab: Hashable {
     case devices
@@ -67,6 +68,10 @@ private struct RootContentView: View {
 
     private var n4: N4Palette {
         N4Palette.resolve(dark: isDarkMode)
+    }
+
+    private var hasActiveSession: Bool {
+        vm.activeSessionEngine != nil
     }
 
     var body: some View {
@@ -222,8 +227,18 @@ private struct RootContentView: View {
         .environment(\.deskPeerPalette, p)
         .environment(\.n4Palette, n4)
         .environment(\.locale, L10n.locale)
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = hasActiveSession
+        }
+        .onChange(of: hasActiveSession) { active in
+            UIApplication.shared.isIdleTimerDisabled = active
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
+                UIApplication.shared.isIdleTimerDisabled = hasActiveSession
                 vm.presentPendingInstallIfNeeded()
             }
         }

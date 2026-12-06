@@ -31,7 +31,12 @@ public struct DeskPeerPalette: Sendable {
     public let stageText: Color
     public let stageMuted: Color
     public let stageAccent: Color
+    public let stageAccentText: Color
     public let stageDanger: Color
+    public let stageDangerSoft: Color
+    public let stageWarning: Color
+    public let stageWarningSoft: Color
+    public let stageSuccess: Color
 
     public var stageBg: Color { stageBlack }
 
@@ -66,7 +71,12 @@ public struct DeskPeerPalette: Sendable {
         stageText: Color(hex: 0xF6EFFA),
         stageMuted: Color(hex: 0xA498B0),
         stageAccent: Color(hex: 0xF0A66D),
-        stageDanger: Color(hex: 0xFB7185)
+        stageAccentText: Color(hex: 0x141117),
+        stageDanger: Color(hex: 0xFB7185),
+        stageDangerSoft: Color(hex: 0x381922),
+        stageWarning: Color(hex: 0xFBBF24),
+        stageWarningSoft: Color(hex: 0x352814),
+        stageSuccess: Color(hex: 0x34D399)
     )
 
     public static let paper12T = DeskPeerPalette(
@@ -100,7 +110,12 @@ public struct DeskPeerPalette: Sendable {
         stageText: Color(hex: 0xF6EFFA),
         stageMuted: Color(hex: 0xA498B0),
         stageAccent: Color(hex: 0xF0A66D),
-        stageDanger: Color(hex: 0xFB7185)
+        stageAccentText: Color(hex: 0x141117),
+        stageDanger: Color(hex: 0xFB7185),
+        stageDangerSoft: Color(hex: 0x381922),
+        stageWarning: Color(hex: 0xFBBF24),
+        stageWarningSoft: Color(hex: 0x352814),
+        stageSuccess: Color(hex: 0x34D399)
     )
 
     public static let classicDark = DeskPeerPalette(
@@ -134,7 +149,12 @@ public struct DeskPeerPalette: Sendable {
         stageText: obsidian12T.stageText,
         stageMuted: obsidian12T.stageMuted,
         stageAccent: obsidian12T.stageAccent,
-        stageDanger: obsidian12T.stageDanger
+        stageAccentText: obsidian12T.stageAccentText,
+        stageDanger: obsidian12T.stageDanger,
+        stageDangerSoft: obsidian12T.stageDangerSoft,
+        stageWarning: obsidian12T.stageWarning,
+        stageWarningSoft: obsidian12T.stageWarningSoft,
+        stageSuccess: obsidian12T.stageSuccess
     )
 
     public static let classicLight = DeskPeerPalette(
@@ -168,7 +188,12 @@ public struct DeskPeerPalette: Sendable {
         stageText: paper12T.stageText,
         stageMuted: paper12T.stageMuted,
         stageAccent: paper12T.stageAccent,
-        stageDanger: paper12T.stageDanger
+        stageAccentText: paper12T.stageAccentText,
+        stageDanger: paper12T.stageDanger,
+        stageDangerSoft: paper12T.stageDangerSoft,
+        stageWarning: paper12T.stageWarning,
+        stageWarningSoft: paper12T.stageWarningSoft,
+        stageSuccess: paper12T.stageSuccess
     )
 
     public static let n4Light = DeskPeerPalette(
@@ -202,7 +227,12 @@ public struct DeskPeerPalette: Sendable {
         stageText: N4TokensGen.lightStageText,
         stageMuted: N4TokensGen.lightStageMuted,
         stageAccent: N4TokensGen.lightStageAccent,
-        stageDanger: N4TokensGen.darkDanger
+        stageAccentText: N4TokensGen.darkStageBg,
+        stageDanger: N4TokensGen.darkDanger,
+        stageDangerSoft: N4TokensGen.darkDangerSoft,
+        stageWarning: N4TokensGen.darkWarning,
+        stageWarningSoft: N4TokensGen.darkWarningSoft,
+        stageSuccess: N4TokensGen.darkSuccess
     )
 
     public static let n4Dark = DeskPeerPalette(
@@ -236,7 +266,12 @@ public struct DeskPeerPalette: Sendable {
         stageText: N4TokensGen.darkStageText,
         stageMuted: N4TokensGen.darkStageMuted,
         stageAccent: N4TokensGen.darkStageAccent,
-        stageDanger: N4TokensGen.darkDanger
+        stageAccentText: N4TokensGen.darkStageBg,
+        stageDanger: N4TokensGen.darkDanger,
+        stageDangerSoft: N4TokensGen.darkDangerSoft,
+        stageWarning: N4TokensGen.darkWarning,
+        stageWarningSoft: N4TokensGen.darkWarningSoft,
+        stageSuccess: N4TokensGen.darkSuccess
     )
 
     public static let obsidianDark = obsidian12T

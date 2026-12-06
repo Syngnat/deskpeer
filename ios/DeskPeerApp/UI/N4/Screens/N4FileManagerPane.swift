@@ -14,6 +14,8 @@ struct N4FileManagerPane: View {
     let pane: FilePaneState
     let breadcrumbs: [FSBreadcrumb]
     let transferEnabled: Bool
+    let canMutate: Bool
+    let showModTime: Bool
     let onSelectRoot: (String) -> Void
     let onGoUp: () -> Void
     let onSelectBreadcrumb: (String) -> Void
@@ -38,12 +40,12 @@ struct N4FileManagerPane: View {
         selectedEntries.count == 1 ? selectedEntries.first : nil
     }
     private var canRenameSelected: Bool {
-        guard let item = singleSelected else { return false }
+        guard canMutate, let item = singleSelected else { return false }
         if side == .local && pane.currentPath.isEmpty { return false }
         return !item.path.isEmpty
     }
     private var canDeleteSelected: Bool {
-        if pane.selectedPaths.isEmpty { return false }
+        if !canMutate || pane.selectedPaths.isEmpty { return false }
         if side == .local && pane.currentPath.isEmpty { return false }
         return true
     }
@@ -108,7 +110,7 @@ struct N4FileManagerPane: View {
                     N4FileManagerToolButton(title: L10n.t("← 下载"), icon: "arrow.down.circle.fill", accent: true, disabled: !transferEnabled || pane.selectedPaths.isEmpty, action: onPrimaryTransfer)
                 }
 
-                N4FileManagerToolButton(title: L10n.t("新建"), icon: "folder.badge.plus", disabled: side == .remote && pane.currentPath.isEmpty, action: onCreateFolder)
+                N4FileManagerToolButton(title: L10n.t("新建"), icon: "folder.badge.plus", disabled: !canMutate || (side == .remote && pane.currentPath.isEmpty), action: onCreateFolder)
 
                 N4FileManagerToolButton(title: L10n.t("重命名"), icon: "pencil", disabled: !canRenameSelected) {
                     if let item = singleSelected { onRenameSingle(item) }
@@ -142,7 +144,7 @@ struct N4FileManagerPane: View {
                     } label: {
                         Text(FSPathHelper.localizedRootLabel(root))
                             .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                            .foregroundStyle(active ? n4.stageBg : n4.stageText)
+                            .foregroundStyle(active ? n4.stageAccentText : n4.stageText)
                             .lineLimit(1)
                             .padding(.horizontal, 10)
                             .frame(minHeight: 28)
@@ -269,10 +271,12 @@ struct N4FileManagerPane: View {
                 .foregroundStyle(n4.stageMuted)
                 .frame(width: 68, alignment: .trailing)
 
-            Text(L10n.t("修改时间"))
-                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                .foregroundStyle(n4.stageMuted)
-                .frame(width: 86, alignment: .trailing)
+            if showModTime {
+                Text(L10n.t("修改时间"))
+                    .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                    .foregroundStyle(n4.stageMuted)
+                    .frame(width: 86, alignment: .trailing)
+            }
         }
         .padding(.horizontal, N4TokensGen.spaceS3)
         .padding(.vertical, 6)
@@ -321,6 +325,8 @@ struct N4FileManagerPane: View {
                             entry: entry,
                             selected: pane.selectedPaths.contains(entry.path),
                             isLocalRootView: side == .local && pane.currentPath.isEmpty,
+                            canMutate: canMutate,
+                            showModTime: showModTime,
                             onToggleSelection: { onToggleSelection(entry.path) },
                             onOpenDirectory: { onOpenDirectory(entry) },
                             onRename: { onRenameSingle(entry) },

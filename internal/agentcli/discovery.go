@@ -221,7 +221,13 @@ func DetectCached(ctx context.Context, policy Policy, forceRefresh bool) []Detec
 			delete(discoveryInFlight, key)
 		}
 		flight.res = cloneDetectedAgents(agents)
-		if discoveryCacheGen == flight.gen {
+		skipCache := false
+		if winlock.IsRunningAsSystem() {
+			if _, homeErr := winlock.ActiveConsoleUserHomeDir(); homeErr != nil {
+				skipCache = true
+			}
+		}
+		if !skipCache && discoveryCacheGen == flight.gen {
 			discoveryCache = discoveryCacheEntry{
 				key:       key,
 				fetchedAt: time.Now(),

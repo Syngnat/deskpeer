@@ -213,6 +213,7 @@ object FileTransferCodec {
 
 class FsListAssembler(
     private val maxPending: Int = 8,
+    private val maxChunks: Int = MAX_CHUNKS,
 ) {
     private data class PendingList(
         val chunkCnt: Int,
@@ -231,12 +232,25 @@ class FsListAssembler(
         val cnt = msg.chunkCnt ?: 1
         val idx = msg.chunkIdx ?: 0
         val reqId = msg.requestId.orEmpty()
-        if (cnt <= 1 || idx < 0 || idx >= cnt || reqId.isEmpty()) {
+        if (cnt > maxChunks) {
+            if (reqId.isNotEmpty()) {
+                synchronized(lock) { pending.remove(reqId) }
+            }
+            return null
+        }
+        if (cnt <= 1) {
+            if (reqId.isNotEmpty()) {
+                synchronized(lock) { pending.remove(reqId) }
+            }
             return entries.toList()
+        }
+        if (idx < 0 || idx >= cnt || reqId.isEmpty()) {
+            return null
         }
         synchronized(lock) {
             var state = pending[reqId]
             if (state == null || state.chunkCnt != cnt) {
+                pending.remove(reqId)
                 while (pending.size >= maxPending) {
                     val oldest = pending.keys.firstOrNull() ?: break
                     pending.remove(oldest)
@@ -257,8 +271,14 @@ class FsListAssembler(
         }
     }
 
+    fun pendingCount(): Int = synchronized(lock) { pending.size }
+
     fun clear() {
         synchronized(lock) { pending.clear() }
+    }
+
+    companion object {
+        const val MAX_CHUNKS = 4096
     }
 }
 
@@ -390,14 +410,21 @@ object FileTransferPaths {
     fun isProtectedRootPath(path: String, protectedPaths: Set<String> = emptySet()): Boolean {
         val trimmed = path.trim()
         if (trimmed.isEmpty() || trimmed == "." || trimmed == "/" || trimmed == "\\") return true
-        val cleaned = trimmed.trimEnd('/', '\\').ifEmpty { "/" }
+        val cleaned = normalizeProtectedCandidate(trimmed)
         if (cleaned == "/" || cleaned == "\\") return true
         if (cleaned.length == 2 && cleaned[1] == ':' && cleaned[0].isLetter()) return true
         if (cleaned == "/storage" || cleaned == "/storage/emulated" || cleaned == "/storage/emulated/0") return true
         return protectedPaths.any { p ->
-            val normP = p.trim().trimEnd('/', '\\')
+            val normP = normalizeProtectedCandidate(p)
             normP.isNotEmpty() && normP == cleaned
         }
+    }
+
+    private fun normalizeProtectedCandidate(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val collapsed = trimmed.replace(Regex("/{2,}"), "/")
+        return collapsed.trimEnd('/', '\\').ifEmpty { if (trimmed.startsWith("/")) "/" else "" }
     }
 
     fun formatFsSize(size: Long, isDir: Boolean): String {

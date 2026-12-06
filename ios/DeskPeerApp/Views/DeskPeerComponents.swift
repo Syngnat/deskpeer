@@ -235,7 +235,7 @@ struct SessionKindGridPicker: View {
             OptionPillChip(label: L10n.t("远程桌面"), selected: selection == .desktop, filledAccent: true) {
                 selection = .desktop
             }
-            OptionPillChip(label: L10n.t("文件传输"), selected: selection == .files, filledAccent: true) {
+            OptionPillChip(label: L10n.t("文件管理"), selected: selection == .files, filledAccent: true) {
                 selection = .files
             }
             OptionPillChip(label: "Agent CLI", selected: selection == .agent, filledAccent: true) {

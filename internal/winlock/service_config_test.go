@@ -100,11 +100,14 @@ func TestReparseCheckTargetsAndWithActiveConsoleUserFS(t *testing.T) {
 	base := t.TempDir()
 	target := filepath.Join(base, "DeskPeer", "agent-cli-policy.json")
 	targets := reparseCheckTargets(target)
-	if len(targets) != 3 {
-		t.Fatalf("reparseCheckTargets(%q) = %#v, want 3 entries", target, targets)
+	if len(targets) < 4 {
+		t.Fatalf("reparseCheckTargets(%q) = %#v, want full ancestor chain (>= 4 entries)", target, targets)
 	}
 	if targets[0] != target || targets[1] != filepath.Join(base, "DeskPeer") || targets[2] != base {
-		t.Fatalf("unexpected reparse targets: %#v", targets)
+		t.Fatalf("unexpected reparse targets prefix: %#v", targets)
+	}
+	if last := targets[len(targets)-1]; isRootPath(last) {
+		t.Fatalf("reparseCheckTargets must stop before filesystem root, got last=%q", last)
 	}
 	if !isRootPath(`C:\`) || !isRootPath(`C:`) || !isRootPath(`/`) || isRootPath(`C:\Users`) {
 		t.Fatal("isRootPath classification mismatch")

@@ -26,18 +26,21 @@ extension WebRTCSessionEngine {
     public func addAgentRoot(_ cwd: String) {
         let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let reqId = Wire.newId()
         updateState {
-            $0.agentState.addingRootPath = trimmed
-            $0.agentState.errorBanner = nil
+            $0.agentState = AgentStreamReducer.beginAddRoot(state: $0.agentState, cwd: trimmed, requestId: reqId)
         }
         let msg = AgentMessage(
             type: AgentMessage.typeAddRoot,
-            requestId: Wire.newId(),
+            requestId: reqId,
             cwd: trimmed
         )
         if case .failure(let err) = sendAgentMessage(msg) {
             updateState {
-                $0.agentState.addingRootPath = nil
+                if $0.agentState.pendingAddRootRequestId == reqId {
+                    $0.agentState.addingRootPath = nil
+                    $0.agentState.pendingAddRootRequestId = nil
+                }
                 $0.agentState.errorBanner = err.localizedMessage
             }
         }
@@ -455,7 +458,11 @@ extension WebRTCSessionEngine {
                 return
             }
             let canAcceptOutput = withStateLock {
-                !closed && agentPtyGeneration == capturedGen && agentPtyReady && !agentPtyOpening
+                !closed &&
+                    agentPtyGeneration == capturedGen &&
+                    agentPtyReady &&
+                    !agentPtyOpening &&
+                    (msgReqId.isEmpty || agentPtyActiveRequestId == msgReqId)
             }
             guard canAcceptOutput else { return }
             agentTerminalScreen.write(raw)
@@ -465,6 +472,7 @@ extension WebRTCSessionEngine {
 
         var followUpResize: (ch: RTCDataChannel, cols: Int, rows: Int)? = nil
         var isNonPtyRequestError = false
+        var isPtyFailure = false
 
         if msgType == AgentMessage.typeCatalog {
             withStateLock {
@@ -548,35 +556,38 @@ extension WebRTCSessionEngine {
             }
             guard accepted else { return }
         } else if msgType == AgentMessage.typeError {
-            let (dropStaleError, nonPtyError) = withStateLock { () -> (Bool, Bool) in
+            let (dropStaleError, nonPtyError, ptyFailed) = withStateLock { () -> (Bool, Bool, Bool) in
                 let activeReq = agentPtyActiveRequestId
                 let runIdEmpty = (msg.runId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                 if runIdEmpty && !msgReqId.isEmpty && agentStaleListDirsRequestIds.contains(msgReqId) {
-                    return (true, true)
+                    return (true, true, false)
                 }
                 if runIdEmpty && !msgReqId.isEmpty && agentPendingListDirsRequestId == msgReqId {
                     agentPendingListDirsRequestId = nil
                 }
                 let matchesPtyReq = (!msgReqId.isEmpty && activeReq == msgReqId)
-                let errCode = msg.errorCode?.lowercased() ?? ""
-                let isTransientPtyError = (errCode == "pty_backpressure" || errCode == "pty_input_backpressure" || errCode == "pty_resize_failed" || errCode == "invalid_pty_input")
-                let isPtyCode = errCode.contains("pty") && !isTransientPtyError
-                let isPtyFailure = (matchesPtyReq && (!agentPtyReady || !isTransientPtyError)) ||
-                    (agentPtyOpening && msgReqId.isEmpty && runIdEmpty) ||
-                    (isPtyCode && (activeReq == nil || msgReqId.isEmpty || activeReq == msgReqId))
-                if isPtyFailure {
+                let errCode = msg.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                let isTransientPtyError = AgentStreamReducer.transientPtyErrorCodes.contains(errCode)
+                let isGlobalRevocation = AgentStreamReducer.globalRevocationErrorCodes.contains(errCode)
+                let isFatalPtyCode = AgentStreamReducer.fatalPtyErrorCodes.contains(errCode) || (errCode.contains("pty") && !isTransientPtyError)
+                let failed = isGlobalRevocation ||
+                    (matchesPtyReq && (!agentPtyReady || !isTransientPtyError)) ||
+                    (agentPtyOpening && msgReqId.isEmpty && runIdEmpty && !isTransientPtyError) ||
+                    (isFatalPtyCode && (activeReq == nil || msgReqId.isEmpty || activeReq == msgReqId))
+                if failed {
                     agentPtyOpenSent = false
                     agentPtyOpening = false
                     agentPtyReady = false
                     agentPtyActiveRequestId = nil
                     agentPtyResizeWorkItem?.cancel()
                     agentPtyResizeWorkItem = nil
-                    return (false, false)
+                    return (false, false, true)
                 }
-                return (false, !msgReqId.isEmpty && activeReq != nil && msgReqId != activeReq)
+                return (false, !msgReqId.isEmpty && activeReq != nil && msgReqId != activeReq, false)
             }
             guard !dropStaleError else { return }
             isNonPtyRequestError = nonPtyError
+            isPtyFailure = ptyFailed
         }
 
         if let resize = followUpResize {
@@ -588,6 +599,8 @@ extension WebRTCSessionEngine {
 
         let isPtyLifecycle = (msgType == AgentMessage.typePtyReady || msgType == AgentMessage.typePtyExit)
         let snap: TerminalSnapshot? = isPtyLifecycle ? agentTerminalScreen.snapshot() : nil
+        let capturedNonPtyError = isNonPtyRequestError
+        let capturedPtyFailure = isPtyFailure
 
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
@@ -603,8 +616,16 @@ extension WebRTCSessionEngine {
             let previousPtyError = self.state.agentState.ptyError
             let wasPtyReady = self.state.agentState.ptyReady
             var reduced = AgentStreamReducer.reduce(state: self.state.agentState, message: msg)
-            if msgType == AgentMessage.typeError && isNonPtyRequestError && wasPtyReady {
-                reduced.ptyError = previousPtyError
+            if msgType == AgentMessage.typeError {
+                if capturedPtyFailure {
+                    reduced.ptyReady = false
+                    if reduced.interactionMode == .pty {
+                        reduced.ptyError = AgentErrorText.localized(code: msg.errorCode, fallback: msg.error)
+                    }
+                } else if capturedNonPtyError && wasPtyReady {
+                    reduced.ptyError = previousPtyError
+                    reduced.ptyReady = wasPtyReady
+                }
             }
             if let snap {
                 reduced = AgentStreamReducer.applyPtySnapshot(
@@ -624,7 +645,8 @@ extension WebRTCSessionEngine {
                 let contextChanged = (reduced.selectedAgentId != prevAgentId) ||
                     !AgentPathHelper.pathsEqual(reduced.selectedCwd, prevCwd)
                 let browsingChanged = !AgentPathHelper.pathsEqual(reduced.browsingDir, prevBrowsingDir)
-                if !reduced.browsingDir.isEmpty && (browsingChanged || hadAddingRoot) {
+                let finishedAddingRoot = hadAddingRoot && (reduced.addingRootPath == nil)
+                if !reduced.browsingDir.isEmpty && (browsingChanged || finishedAddingRoot) {
                     self.listAgentDirs(cwd: reduced.browsingDir)
                 }
                 if previousMode == .pty && reduced.interactionMode == .chat {
@@ -715,7 +737,6 @@ extension WebRTCSessionEngine {
             return
         }
         closeAgentPtyChannelOnMain()
-        agentTerminalScreen.reset()
 
         let reqId = Wire.newId()
         let (ch, cols, rows, nextGen) = withStateLock { () -> (RTCDataChannel?, Int, Int, UInt64) in
@@ -738,6 +759,7 @@ extension WebRTCSessionEngine {
             agentPtyActiveRequestId = reqId
             return (ch, agentPtyCols, agentPtyRows, gen)
         }
+        agentTerminalScreen.reset()
         var next = state
         next.agentState.ptyGeneration = nextGen
         next.agentState.ptyLines = []

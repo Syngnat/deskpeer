@@ -530,4 +530,44 @@ class ProtocolModelsTest {
         assertEquals(fid, decCancel.cancel.id)
         assertEquals("user canceled", decCancel.cancel.reason)
     }
+
+    @Test fun sessionRequestPayloadRoundTripsControllerIdentityAndOmitsWhenNull() {
+        val withMeta = SessionRequestPayload(
+            mode = Wire.MODE_ATTENDED,
+            sessionKind = SessionKind.AGENT,
+            capabilities = listOf(Wire.CAPABILITY_AGENT_CLI),
+            controllerName = "Pixel 9 Pro",
+            controllerOs = "android",
+        )
+        val encoded = Wire.json.encodeToString(SessionRequestPayload.serializer(), withMeta)
+        assertTrue(encoded.contains("\"controller_name\":\"Pixel 9 Pro\""))
+        assertTrue(encoded.contains("\"controller_os\":\"android\""))
+        val decoded = Wire.json.decodeFromString<SessionRequestPayload>(encoded)
+        assertEquals("Pixel 9 Pro", decoded.controllerName)
+        assertEquals("android", decoded.controllerOs)
+
+        val withoutMeta = Wire.json.encodeToString(
+            SessionRequestPayload.serializer(),
+            SessionRequestPayload(mode = Wire.MODE_TRUSTED, capabilities = listOf("screen")),
+        )
+        assertFalse(withoutMeta.contains("controller_name"))
+        assertFalse(withoutMeta.contains("controller_os"))
+
+        val built = top.syngnat.deskpeer.core.session.buildSessionRequestPayload(
+            guest = true,
+            pin = null,
+            target = Device(id = "t1", name = "Mac", platform = "darwin"),
+            sessionId = "s1",
+            localDeviceId = "c1",
+            capabilities = listOf("screen"),
+            videoCodecs = listOf("vp9"),
+            videoCodec = "auto",
+            transport = "p2p",
+            sessionKind = SessionKind.AGENT,
+            controllerName = "Pixel 9 Pro",
+            controllerOs = "android",
+        )
+        assertEquals("Pixel 9 Pro", built.controllerName)
+        assertEquals("android", built.controllerOs)
+    }
 }

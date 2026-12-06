@@ -3458,6 +3458,126 @@ struct DeskPeerCoreVerify {
             expect(!SessionBackgroundPolicy.isPeerConnectedForForeground(peerConnected: true, iceConnected: true, agentMode: false, agentChannelPresent: false, agentChannelOpen: false, shellOrHeadlessMode: false, terminalChannelPresent: false, terminalChannelOpen: false, filesMode: true, fsChannelPresent: true, fsChannelOpen: true, filesChannelPresent: true, filesChannelOpen: false), "files mode requires open files channel")
             expect(SessionBackgroundPolicy.isPeerConnectedForForeground(peerConnected: true, iceConnected: true, agentMode: false, agentChannelPresent: false, agentChannelOpen: false, shellOrHeadlessMode: false, terminalChannelPresent: false, terminalChannelOpen: false, filesMode: true, fsChannelPresent: true, fsChannelOpen: true, filesChannelPresent: true, filesChannelOpen: true), "files mode healthy when peer + ICE + fs + files channels open")
             expect(SignalErrorFormatter.format("File transfer is disabled on the remote device.").contains("文件传输"), "SignalErrorFormatter localizes file transfer disabled")
+
+            // CR-v3 regression checks
+            // 1. FileTransferSafety.isValidFileId strict 32-char hex
+            expect(FileTransferSafety.isValidFileId("0123456789abcdef0123456789abcdef"), "isValidFileId accepts 32-char lower hex")
+            expect(FileTransferSafety.isValidFileId("0123456789ABCDEF0123456789ABCDEF"), "isValidFileId accepts 32-char upper hex")
+            expect(!FileTransferSafety.isValidFileId("../../../../etc/passwd0123456789"), "isValidFileId rejects 32-byte path traversal")
+            expect(!FileTransferSafety.isValidFileId("0123456789abcdef/123456789abcdef"), "isValidFileId rejects slash")
+            expect(!FileTransferSafety.isValidFileId("0123456789abcdefg123456789abcdef"), "isValidFileId rejects non-hex char")
+            expect(!FileTransferSafety.isValidFileId("0123456789abcdef"), "isValidFileId rejects short id")
+
+            // 2. FSListAssembler chunkCnt > 4096 DoS rejection
+            var dosAssembler = FSListAssembler()
+            let dosMsg = FSMessage(
+                type: FSMessageType.list,
+                requestId: "req-dos",
+                entries: [FSEntry(name: "a", path: "/a")],
+                chunkIdx: 0,
+                chunkCnt: FSListAssembler.maxChunkCount + 1
+            )
+            expect(dosAssembler.add(dosMsg) == nil, "FSListAssembler rejects chunkCnt > 4096")
+            let badIdxMsg = FSMessage(
+                type: FSMessageType.list,
+                requestId: "req-bad-idx",
+                entries: [FSEntry(name: "a", path: "/a")],
+                chunkIdx: 3,
+                chunkCnt: 3
+            )
+            expect(dosAssembler.add(badIdxMsg) == nil, "FSListAssembler rejects out-of-range chunkIdx")
+
+            // 3. FileTransferQueueState failAllActive & late download_ack(ok: false)
+            var q3 = FileTransferQueueState()
+            q3.enqueue(FileTransferJob(id: "dl-late", direction: .download, title: "docs", fileCount: 2, status: .queued))
+            q3.markDownloadAck(transferId: "dl-late", fileCount: 2, totalBytes: 1000, ok: true, error: nil)
+            expect(q3.jobs.first(where: { $0.id == "dl-late" })?.status == .running, "dl-late starts running after ok ack")
+            q3.markDownloadAck(transferId: "dl-late", fileCount: 2, totalBytes: 1000, ok: false, error: "io_error")
+            expect(q3.jobs.first(where: { $0.id == "dl-late" })?.status == .failed, "late download_ack(ok:false) fails running download")
+
+            q3.enqueue(FileTransferJob(id: "up-1", direction: .upload, title: "a.bin", fileCount: 1, totalBytes: 100, status: .running))
+            q3.enqueue(FileTransferJob(id: "dl-2", direction: .download, title: "b.bin", fileCount: 1, totalBytes: 200, status: .queued))
+            q3.enqueue(FileTransferJob(id: "done-1", direction: .upload, title: "c.bin", fileCount: 1, totalBytes: 50, status: .completed))
+            q3.failAllActive(error: FileManagerErrorText.channelClosed)
+            expect(q3.jobs.first(where: { $0.id == "up-1" })?.status == .failed, "failAllActive fails running upload")
+            expect(q3.jobs.first(where: { $0.id == "dl-2" })?.status == .failed, "failAllActive fails queued download")
+            expect(q3.jobs.first(where: { $0.id == "done-1" })?.status == .completed, "failAllActive preserves completed jobs")
+
+            // 4. Ctrl+Space encoding
+            expect(TerminalInputHelper.encodeCtrlText(" ") == Data([0x00]), "Ctrl+Space encodes NUL 0x00")
+            expect(TerminalInputHelper.encodeCtrlText("  ") == nil, "Ctrl+double-space rejected")
+
+            // 5. AgentStreamReducer ptyReady on fatal vs transient error + addingRootPath preservation
+            var agState = AgentStreamReducer.reduce(
+                state: AgentSessionState(),
+                message: AgentMessage(
+                    type: AgentMessage.typeCatalog,
+                    catalog: AgentCatalog(
+                        agents: [AgentDescriptor(id: "claude", name: "Claude", available: true, supportsStream: true, supportsPty: true)],
+                        allowedRoots: ["/work"],
+                        defaultAgentId: "claude",
+                        defaultCwd: "/work"
+                    )
+                )
+            )
+            agState = AgentStreamReducer.reduce(state: agState, message: AgentMessage(type: AgentMessage.typePtyReady, conversationId: "c-pty"))
+            expect(agState.ptyReady, "PTY becomes ready")
+            // Transient PTY backpressure error preserves ptyReady
+            agState = AgentStreamReducer.reduce(state: agState, message: AgentMessage(type: AgentMessage.typeError, error: "busy", errorCode: "pty_input_backpressure"))
+            expect(agState.ptyReady, "transient PTY error preserves ptyReady")
+            // Fatal revocation error clears ptyReady
+            agState = AgentStreamReducer.reduce(state: agState, message: AgentMessage(type: AgentMessage.typeError, error: "revoked", errorCode: "no_allowed_roots"))
+            expect(!agState.ptyReady, "no_allowed_roots clears ptyReady")
+            expect(agState.ptyError != nil, "no_allowed_roots sets ptyError")
+
+            agState = AgentStreamReducer.beginAddRoot(state: agState, cwd: "/extra/new-repo", requestId: "req-add-1")
+            // Unrelated concurrent catalog refresh without /extra/new-repo preserves addingRootPath
+            agState = AgentStreamReducer.reduce(
+                state: agState,
+                message: AgentMessage(
+                    type: AgentMessage.typeCatalog,
+                    requestId: "req-other-catalog",
+                    catalog: AgentCatalog(
+                        agents: agState.agents,
+                        allowedRoots: ["/work"],
+                        defaultAgentId: "claude",
+                        defaultCwd: "/work"
+                    )
+                )
+            )
+            expect(agState.addingRootPath == "/extra/new-repo", "unrelated catalog refresh preserves addingRootPath")
+            // Unrelated list_dirs error preserves addingRootPath
+            agState = AgentStreamReducer.reduce(state: agState, message: AgentMessage(type: AgentMessage.typeError, requestId: "req-dirs-9", error: "not found"))
+            expect(agState.addingRootPath == "/extra/new-repo", "unrelated error preserves addingRootPath")
+            // Matching add_root error clears addingRootPath
+            agState = AgentStreamReducer.reduce(state: agState, message: AgentMessage(type: AgentMessage.typeError, requestId: "req-add-1", error: "denied"))
+            expect(agState.addingRootPath == nil && agState.pendingAddRootRequestId == nil, "matching add_root error clears addingRootPath")
+
+            agState = AgentStreamReducer.beginAddRoot(state: agState, cwd: "/extra/new-repo-2", requestId: "req-add-2")
+            agState = AgentStreamReducer.reduce(
+                state: agState,
+                message: AgentMessage(
+                    type: AgentMessage.typeCatalog,
+                    requestId: "req-add-2",
+                    catalog: AgentCatalog(
+                        agents: agState.agents,
+                        allowedRoots: ["/work", "/extra/new-repo-2"],
+                        defaultAgentId: "claude",
+                        defaultCwd: "/work"
+                    )
+                )
+            )
+            expect(agState.addingRootPath == nil && agState.selectedCwd == "/extra/new-repo-2", "catalog with authorized root clears addingRootPath and selects it")
+
+            // 6. SignalErrorFormatter, TerminalErrorText, RemoteSessionPolicy new error localizations
+            expect(SignalErrorFormatter.format("Remote shell terminal is disabled on this device.").contains("远程 Shell"), "SignalErrorFormatter localizes Go shell disabled")
+            expect(SignalErrorFormatter.format("Remote shell terminal is not supported on this operating system.").contains("操作系统"), "SignalErrorFormatter localizes Go shell unsupported OS")
+            expect(TerminalErrorText.localized(code: "terminal_unsupported", fallback: nil).contains("操作系统"), "TerminalErrorText localizes terminal_unsupported")
+            expect(TerminalErrorText.localized(code: "policy_error", fallback: nil).contains("策略配置"), "TerminalErrorText localizes policy_error")
+            expect(TerminalErrorText.localized(code: "terminal_not_active", fallback: nil).contains("尚未启动"), "TerminalErrorText localizes terminal_not_active")
+            expect(RemoteSessionPolicy.localizedRemoteError(code: Wire.errorCodeFileTransfer, message: "File transfer is disabled on this device.").contains("文件传输"), "RemoteSessionPolicy localizes file_transfer_failed disabled")
+            expect(RemoteSessionPolicy.localizedRemoteError(code: Wire.errorCodeFileTransfer, message: "permission_denied").contains("文件传输"), "RemoteSessionPolicy localizes file_transfer_failed permission_denied")
+            expect(RemoteSessionPolicy.localizedRemoteError(code: Wire.errorCodeFileTransfer, message: "").contains("文件"), "RemoteSessionPolicy localizes empty file_transfer_failed")
         }
     }
 }

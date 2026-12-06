@@ -281,7 +281,9 @@ internal class AgentSessionController(
                 val bytes = runCatching { AgentMessage.decodePtyData(msg.data) }.getOrNull() ?: return
                 if (bytes.isEmpty()) return
                 val gen = synchronized(lock) {
-                    if (ptyOpenActive && ptyReady && !ptyOpening) ptyGeneration else -1L
+                    val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
+                    val reqMatches = incomingReq == null || activePtyRequestId == null || incomingReq == activePtyRequestId
+                    if (ptyOpenActive && ptyReady && !ptyOpening && reqMatches) ptyGeneration else -1L
                 }
                 if (gen < 0L) return
                 terminalScreen.write(bytes)
@@ -342,6 +344,7 @@ internal class AgentSessionController(
                     AgentStreamReducer.reduce(cur, msg, genericErrorMessage(), resolveErrorCode).copy(
                         ptyLines = snap.lines,
                         ptyTitle = snap.title,
+                        ptyAppCursorKeys = false,
                     )
                 }
             }
@@ -428,19 +431,19 @@ internal class AgentSessionController(
                 val match = synchronized(lock) {
                     val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
                     val isRunLess = msg.runId.isNullOrBlank()
+                    val isScopedNonPtyReq = incomingReq != null && (
+                        incomingReq == pendingListDirsRequestId ||
+                            incomingReq == pendingAddRootRequestId
+                        )
+                    val isGlobalPolicyRevocation = msg.errorCode.equals("disabled", ignoreCase = true) ||
+                        msg.errorCode.equals("agent_not_enabled", ignoreCase = true) ||
+                        msg.errorCode.equals("agent_not_allowed", ignoreCase = true) ||
+                        msg.errorCode.equals("no_allowed_roots", ignoreCase = true)
+                    val isWorkspaceRevocation = msg.errorCode.equals("workspace_not_allowed", ignoreCase = true) &&
+                        !isScopedNonPtyReq
                     val ptyRevokedCode = msg.errorCode.equals("pty_not_active", ignoreCase = true) ||
                         msg.errorCode.equals("pty_not_supported", ignoreCase = true) ||
-                        (
-                            ptyOpenActive &&
-                                isRunLess &&
-                                incomingReq == null &&
-                                (
-                                    msg.errorCode.equals("disabled", ignoreCase = true) ||
-                                        msg.errorCode.equals("agent_not_enabled", ignoreCase = true) ||
-                                        msg.errorCode.equals("agent_not_allowed", ignoreCase = true) ||
-                                        msg.errorCode.equals("workspace_not_allowed", ignoreCase = true)
-                                    )
-                            )
+                        (ptyOpenActive && isRunLess && (isGlobalPolicyRevocation || isWorkspaceRevocation))
                     val matchesPty = (incomingReq != null && incomingReq == activePtyRequestId) ||
                         (ptyOpening && isRunLess && incomingReq == null) ||
                         ptyRevokedCode
@@ -878,6 +881,7 @@ internal class AgentSessionController(
                 ptyExitCode = null,
                 ptyLines = emptyList(),
                 ptyTitle = "",
+                ptyAppCursorKeys = false,
                 error = null,
             )
         }

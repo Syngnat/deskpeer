@@ -37,12 +37,13 @@ const (
 
 type termOp struct {
 	kind         termOpKind
+	seq          uint64
 	msg          protocol.TerminalMessage
 	pendingInput []byte
 }
 
 func (s *liveSession) terminalAllowed() bool {
-	if s == nil || s.agentOnly || envFlag("DESKPEER_DISABLE_TERMINAL") {
+	if s == nil || s.agentOnly || s.filesOnly || envFlag("DESKPEER_DISABLE_TERMINAL") {
 		return false
 	}
 	if !s.currentPermissions().Terminal {
@@ -52,7 +53,7 @@ func (s *liveSession) terminalAllowed() bool {
 }
 
 func (s *liveSession) canManageShells() bool {
-	return s != nil && !s.isExternalGuest()
+	return s != nil && s.trusted && !s.isExternalGuest()
 }
 
 func (s *liveSession) hostDefaultShell() string {
@@ -98,14 +99,19 @@ func (s *liveSession) resolveShellForOpen(wantShellID, defaultShell string) (pro
 }
 
 func (s *liveSession) sendTerminalMode() {
+	if !s.terminalAllowed() {
+		return
+	}
 	control := s.controlChannel()
 	if control == nil {
 		return
 	}
 	defaultShell := s.hostDefaultShell()
-	shellLabel := terminal.ResolveShell("")
+	shellLabel := ""
 	if profile, _, _, err := s.resolveShellForOpen("", defaultShell); err == nil && profile.Path != "" {
 		shellLabel = profile.Path
+	} else if !winlock.IsRunningAsSystem() {
+		shellLabel = terminal.ResolveShell("")
 	}
 	enabled := true
 	_ = session.SendControl(control, protocol.ControlMessage{
@@ -125,7 +131,7 @@ func (s *liveSession) pushInitialTerminalShells() {
 		return
 	}
 	if s.termShellsPushed.CompareAndSwap(false, true) {
-		go s.sendTerminalShells("")
+		_ = s.enqueueTerminalOp(termOp{kind: termOpShells})
 	}
 }
 
@@ -150,18 +156,31 @@ func (s *liveSession) terminalChannel() *webrtc.DataChannel {
 	return s.channels.Terminal
 }
 
-func (s *liveSession) sendTerminalMsg(msg protocol.TerminalMessage) {
+func (s *liveSession) sendTerminalMsg(msg protocol.TerminalMessage) error {
 	dc := s.terminalChannel()
 	if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
-		return
+		return errors.New("terminal channel is not open")
 	}
 	raw, err := json.Marshal(msg)
 	if err != nil {
-		return
+		return err
+	}
+	if len(raw) > protocol.TerminalMaxMessageBytes {
+		return errors.New("terminal message exceeds frame size limit")
 	}
 	s.termSendMu.Lock()
 	defer s.termSendMu.Unlock()
-	_ = dc.SendText(string(raw))
+	if !waitAgentBackpressure(
+		s.sessionContext(),
+		func() bool { return dc.ReadyState() == webrtc.DataChannelStateOpen },
+		dc.BufferedAmount,
+		s.done,
+		s.sessionContext().Done(),
+		agentBackpressureTimeout,
+	) {
+		return errors.New("terminal channel backpressure or closed")
+	}
+	return dc.SendText(string(raw))
 }
 
 func (s *liveSession) attachTerminalChannel(dc *webrtc.DataChannel) {
@@ -176,7 +195,7 @@ func (s *liveSession) attachTerminalChannel(dc *webrtc.DataChannel) {
 		s.handleTerminalMessage(msg.Data)
 	})
 	dc.OnClose(func() {
-		s.stopTerminal()
+		go s.stopTerminal()
 	})
 	if dc.ReadyState() == webrtc.DataChannelStateOpen {
 		s.pushInitialTerminalShells()
@@ -192,6 +211,12 @@ func (s *liveSession) enqueueTerminalOp(op termOp) bool {
 	coalesceResize := op.kind == termOpResize && len(s.termOps) > 0 && s.termOps[len(s.termOps)-1].kind == termOpResize
 	if !coalesceResize && len(s.termOps) >= termMaxOpQueue {
 		return false
+	}
+	s.termOpSeq++
+	op.seq = s.termOpSeq
+	if op.kind == termOpOpen || op.kind == termOpClose {
+		s.termOpenCutoffSeq = op.seq
+		s.termLifecycleStarted = true
 	}
 	if coalesceResize {
 		s.termOps[len(s.termOps)-1] = op
@@ -222,7 +247,7 @@ func (s *liveSession) runTerminalWorker() {
 
 		switch op.kind {
 		case termOpOpen:
-			s.execTerminalOpen(op.msg, op.pendingInput)
+			s.execTerminalOpen(op)
 		case termOpResize:
 			s.execTerminalResize(op.msg)
 		case termOpClose:
@@ -232,30 +257,57 @@ func (s *liveSession) runTerminalWorker() {
 		case termOpSetDefault:
 			s.execTerminalSetDefault(op.msg)
 		case termOpInput:
+			if !s.terminalAllowed() {
+				continue
+			}
 			reqID := strings.TrimSpace(op.msg.RequestID)
 			s.terminalMu.Lock()
 			writer := s.termWriter
 			matchesReq := reqID == "" || s.termReqID == "" || reqID == s.termReqID
 			s.terminalMu.Unlock()
 			if writer != nil && matchesReq && len(op.pendingInput) > 0 {
-				_ = writer.enqueue(op.pendingInput)
+				if err := writer.enqueue(op.pendingInput); errors.Is(err, errAgentPTYBackpressure) {
+					_ = s.sendTerminalMsg(protocol.TerminalMessage{
+						Type:      protocol.TerminalMsgError,
+						RequestID: reqID,
+						ErrorCode: "pty_input_backpressure",
+						Error:     err.Error(),
+					})
+				}
 			}
 		}
 	}
 }
 
-func (s *liveSession) execTerminalOpen(msg protocol.TerminalMessage, pendingInput []byte) {
+func (s *liveSession) execTerminalOpen(op termOp) {
+	msg := op.msg
+	pendingInput := op.pendingInput
 	if s == nil || (s.ctx != nil && s.ctx.Err() != nil) {
 		return
 	}
 	reqID := strings.TrimSpace(msg.RequestID)
+	if !s.terminalAllowed() {
+		_ = s.sendTerminalMsg(protocol.TerminalMessage{
+			Type:      protocol.TerminalMsgError,
+			RequestID: reqID,
+			ErrorCode: "terminal_disabled",
+			Error:     "remote terminal is not enabled on this host",
+		})
+		return
+	}
+	s.terminalMu.Lock()
+	superseded := s.termClosed || op.seq < s.termOpenCutoffSeq
+	s.terminalMu.Unlock()
+	if superseded {
+		return
+	}
 	wantShellID := strings.TrimSpace(msg.ShellID)
 	cols, rows := protocol.ClampTerminalSize(msg.Cols, msg.Rows)
 	defaultShell := s.hostDefaultShell()
 
 	profile, args, profiles, err := s.resolveShellForOpen(wantShellID, defaultShell)
 	if err != nil {
-		s.sendTerminalMsg(protocol.TerminalMessage{
+		_ = s.sendTerminalMsg(protocol.TerminalMessage{
 			Type:      protocol.TerminalMsgError,
 			RequestID: reqID,
 			ShellID:   wantShellID,
@@ -266,7 +318,7 @@ func (s *liveSession) execTerminalOpen(msg protocol.TerminalMessage, pendingInpu
 	}
 
 	s.terminalMu.Lock()
-	if s.termClosed || (s.ctx != nil && s.ctx.Err() != nil) {
+	if s.termClosed || (s.ctx != nil && s.ctx.Err() != nil) || op.seq < s.termOpenCutoffSeq {
 		s.terminalMu.Unlock()
 		return
 	}
@@ -281,7 +333,7 @@ func (s *liveSession) execTerminalOpen(msg protocol.TerminalMessage, pendingInpu
 		if len(pendingInput) > 0 && existingWriter != nil {
 			_ = existingWriter.enqueue(pendingInput)
 		}
-		s.sendTerminalMsg(protocol.TerminalMessage{
+		_ = s.sendTerminalMsg(protocol.TerminalMessage{
 			Type:            protocol.TerminalMsgReady,
 			RequestID:       reqID,
 			ShellID:         existingShellID,
@@ -318,7 +370,7 @@ func (s *liveSession) execTerminalOpen(msg protocol.TerminalMessage, pendingInpu
 	}
 	sess, err := startFn(cols, rows, profile.Path, args)
 	if err != nil {
-		s.sendTerminalMsg(protocol.TerminalMessage{
+		_ = s.sendTerminalMsg(protocol.TerminalMessage{
 			Type:      protocol.TerminalMsgError,
 			RequestID: reqID,
 			ShellID:   profile.ID,
@@ -329,7 +381,7 @@ func (s *liveSession) execTerminalOpen(msg protocol.TerminalMessage, pendingInpu
 	}
 
 	s.terminalMu.Lock()
-	if s.termClosed || (s.ctx != nil && s.ctx.Err() != nil) || s.termGen != gen {
+	if s.termClosed || (s.ctx != nil && s.ctx.Err() != nil) || s.termGen != gen || op.seq < s.termOpenCutoffSeq || !s.terminalAllowed() {
 		s.terminalMu.Unlock()
 		_ = sess.Close()
 		return
@@ -351,7 +403,7 @@ func (s *liveSession) execTerminalOpen(msg protocol.TerminalMessage, pendingInpu
 	}
 	s.publishHostPresence()
 
-	s.sendTerminalMsg(protocol.TerminalMessage{
+	_ = s.sendTerminalMsg(protocol.TerminalMessage{
 		Type:            protocol.TerminalMsgReady,
 		RequestID:       reqID,
 		ShellID:         profile.ID,
@@ -403,6 +455,15 @@ func (s *liveSession) execTerminalClose(msg protocol.TerminalMessage) {
 
 func (s *liveSession) execTerminalSetDefault(msg protocol.TerminalMessage) {
 	reqID := strings.TrimSpace(msg.RequestID)
+	if !s.terminalAllowed() {
+		_ = s.sendTerminalMsg(protocol.TerminalMessage{
+			Type:      protocol.TerminalMsgError,
+			RequestID: reqID,
+			ErrorCode: "terminal_disabled",
+			Error:     "remote terminal is not enabled on this host",
+		})
+		return
+	}
 	if !s.canManageShells() {
 		s.sendTerminalMsg(protocol.TerminalMessage{
 			Type:      protocol.TerminalMsgError,
@@ -500,15 +561,17 @@ func (s *liveSession) streamTerminalOutput(sess *terminal.Session, writer *agent
 	for {
 		n, err := sess.Read(buf)
 		if n > 0 {
-			if !isCurrent() {
+			if !isCurrent() || !s.terminalAllowed() {
 				break
 			}
-			s.sendTerminalMsg(protocol.TerminalMessage{
+			if sendErr := s.sendTerminalMsg(protocol.TerminalMessage{
 				Type:      protocol.TerminalMsgOutput,
 				RequestID: reqID,
 				ShellID:   shellID,
 				Data:      protocol.EncodeTerminalData(buf[:n]),
-			})
+			}); sendErr != nil {
+				break
+			}
 		}
 		if err != nil {
 			if err != io.EOF && s.agent != nil && s.agent.log != nil {
@@ -532,7 +595,7 @@ func (s *liveSession) streamTerminalOutput(sess *terminal.Session, writer *agent
 	s.terminalMu.Unlock()
 	_ = sess.Close()
 	if stillActive {
-		s.sendTerminalMsg(protocol.TerminalMessage{
+		_ = s.sendTerminalMsg(protocol.TerminalMessage{
 			Type:      protocol.TerminalMsgExit,
 			RequestID: reqID,
 			ShellID:   shellID,
@@ -542,12 +605,29 @@ func (s *liveSession) streamTerminalOutput(sess *terminal.Session, writer *agent
 }
 
 func (s *liveSession) handleTerminalMessage(raw []byte) {
+	if len(raw) > protocol.TerminalMaxMessageBytes {
+		_ = s.sendTerminalMsg(protocol.TerminalMessage{
+			Type:      protocol.TerminalMsgError,
+			ErrorCode: "invalid_message",
+			Error:     "terminal message exceeds maximum size",
+		})
+		return
+	}
 	var msg protocol.TerminalMessage
 	if err := json.Unmarshal(raw, &msg); err != nil {
 		return
 	}
+	if err := protocol.ValidateTerminalMessage(msg); err != nil {
+		_ = s.sendTerminalMsg(protocol.TerminalMessage{
+			Type:      protocol.TerminalMsgError,
+			RequestID: strings.TrimSpace(msg.RequestID),
+			ErrorCode: "invalid_message",
+			Error:     err.Error(),
+		})
+		return
+	}
 	if !s.terminalAllowed() {
-		s.sendTerminalMsg(protocol.TerminalMessage{
+		_ = s.sendTerminalMsg(protocol.TerminalMessage{
 			Type:      protocol.TerminalMsgError,
 			RequestID: strings.TrimSpace(msg.RequestID),
 			ErrorCode: "terminal_disabled",
@@ -558,7 +638,7 @@ func (s *liveSession) handleTerminalMessage(raw []byte) {
 	switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 	case protocol.TerminalMsgShells:
 		if !s.enqueueTerminalOp(termOp{kind: termOpShells, msg: msg}) {
-			s.sendTerminalMsg(protocol.TerminalMessage{
+			_ = s.sendTerminalMsg(protocol.TerminalMessage{
 				Type:      protocol.TerminalMsgError,
 				RequestID: strings.TrimSpace(msg.RequestID),
 				ErrorCode: "too_many_requests",
@@ -567,7 +647,7 @@ func (s *liveSession) handleTerminalMessage(raw []byte) {
 		}
 	case protocol.TerminalMsgSetDefault:
 		if !s.enqueueTerminalOp(termOp{kind: termOpSetDefault, msg: msg}) {
-			s.sendTerminalMsg(protocol.TerminalMessage{
+			_ = s.sendTerminalMsg(protocol.TerminalMessage{
 				Type:      protocol.TerminalMsgError,
 				RequestID: strings.TrimSpace(msg.RequestID),
 				ErrorCode: "too_many_requests",
@@ -576,7 +656,7 @@ func (s *liveSession) handleTerminalMessage(raw []byte) {
 		}
 	case protocol.TerminalMsgOpen:
 		if !s.enqueueTerminalOp(termOp{kind: termOpOpen, msg: msg}) {
-			s.sendTerminalMsg(protocol.TerminalMessage{
+			_ = s.sendTerminalMsg(protocol.TerminalMessage{
 				Type:      protocol.TerminalMsgError,
 				RequestID: strings.TrimSpace(msg.RequestID),
 				ErrorCode: "too_many_requests",
@@ -600,19 +680,36 @@ func (s *liveSession) handleTerminalMessage(raw []byte) {
 		}
 		writer := s.termWriter
 		opRunning := s.termOpRunning
+		lifecycleStarted := s.termLifecycleStarted
 		s.terminalMu.Unlock()
 		if writer != nil {
-			_ = writer.enqueue(data)
+			if err := writer.enqueue(data); errors.Is(err, errAgentPTYBackpressure) {
+				_ = s.sendTerminalMsg(protocol.TerminalMessage{
+					Type:      protocol.TerminalMsgError,
+					RequestID: reqID,
+					ErrorCode: "pty_input_backpressure",
+					Error:     err.Error(),
+				})
+			}
 			return
 		}
 		if opRunning {
 			_ = s.enqueueTerminalOp(termOp{kind: termOpInput, msg: msg, pendingInput: data})
 			return
 		}
+		if reqID != "" || lifecycleStarted {
+			_ = s.sendTerminalMsg(protocol.TerminalMessage{
+				Type:      protocol.TerminalMsgError,
+				RequestID: reqID,
+				ErrorCode: "terminal_not_active",
+				Error:     "remote terminal is not active",
+			})
+			return
+		}
 		_ = s.enqueueTerminalOp(termOp{kind: termOpOpen, msg: msg, pendingInput: data})
 	case protocol.TerminalMsgResize:
 		if !s.enqueueTerminalOp(termOp{kind: termOpResize, msg: msg}) {
-			s.sendTerminalMsg(protocol.TerminalMessage{
+			_ = s.sendTerminalMsg(protocol.TerminalMessage{
 				Type:      protocol.TerminalMsgError,
 				RequestID: strings.TrimSpace(msg.RequestID),
 				ErrorCode: "too_many_requests",
@@ -621,13 +718,39 @@ func (s *liveSession) handleTerminalMessage(raw []byte) {
 		}
 	case protocol.TerminalMsgClose:
 		if !s.enqueueTerminalOp(termOp{kind: termOpClose, msg: msg}) {
-			s.sendTerminalMsg(protocol.TerminalMessage{
+			_ = s.sendTerminalMsg(protocol.TerminalMessage{
 				Type:      protocol.TerminalMsgError,
 				RequestID: strings.TrimSpace(msg.RequestID),
 				ErrorCode: "too_many_requests",
 				Error:     "too many pending terminal operations",
 			})
 		}
+	}
+}
+
+// cancelActiveTerminal terminates any running shell PTY when Terminal
+// permission is revoked mid-session without permanently closing the channel.
+func (s *liveSession) cancelActiveTerminal() {
+	if s == nil {
+		return
+	}
+	s.terminalMu.Lock()
+	s.termOps = nil
+	s.termGen++
+	s.termOpSeq++
+	s.termOpenCutoffSeq = s.termOpSeq
+	sess := s.termSess
+	writer := s.termWriter
+	s.termSess = nil
+	s.termWriter = nil
+	s.termReqID = ""
+	s.termShellID = ""
+	s.terminalMu.Unlock()
+	if writer != nil {
+		writer.close()
+	}
+	if sess != nil {
+		_ = sess.Close()
 	}
 }
 
@@ -639,6 +762,8 @@ func (s *liveSession) stopTerminal() {
 	s.termClosed = true
 	s.termOps = nil
 	s.termGen++
+	s.termOpSeq++
+	s.termOpenCutoffSeq = s.termOpSeq
 	sess := s.termSess
 	writer := s.termWriter
 	s.termSess = nil

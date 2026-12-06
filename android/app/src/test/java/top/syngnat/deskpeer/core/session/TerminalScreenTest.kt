@@ -344,4 +344,40 @@ class TerminalScreenTest {
         )
         assertEquals(TerminalMessage.MIN_ROWS, tinyRows)
     }
+
+    @Test fun decckmTogglesAppCursorKeysResetsProperlyAndQuickKeysEmitSs3OrCsi() {
+        val screen = TerminalScreen(initialCols = 40, initialRows = 10)
+        assertFalse(screen.snapshot().appCursorKeys)
+
+        screen.write("\u001b[?1h".toByteArray(Charsets.UTF_8))
+        assertTrue(screen.snapshot().appCursorKeys)
+
+        screen.write("\u001b[?1l".toByteArray(Charsets.UTF_8))
+        assertFalse(screen.snapshot().appCursorKeys)
+
+        // ESC c (RIS full reset) resets appCursorKeys back to false
+        screen.write("\u001b[?1h".toByteArray(Charsets.UTF_8))
+        assertTrue(screen.snapshot().appCursorKeys)
+        screen.write("\u001bc".toByteArray(Charsets.UTF_8))
+        assertFalse(screen.snapshot().appCursorKeys)
+
+        // reset() also resets appCursorKeys back to false
+        screen.write("\u001b[?1h".toByteArray(Charsets.UTF_8))
+        assertTrue(screen.snapshot().appCursorKeys)
+        screen.reset()
+        assertFalse(screen.snapshot().appCursorKeys)
+
+        // Quick keys emit CSI by default and SS3 when appCursorKeys == true
+        val normalKeys = TerminalKeys.quickKeys(appCursorKeys = false).toMap()
+        assertArrayEquals("\u001b[A".toByteArray(Charsets.US_ASCII), normalKeys["↑"])
+        assertArrayEquals("\u001b[B".toByteArray(Charsets.US_ASCII), normalKeys["↓"])
+        assertArrayEquals("\u001b[D".toByteArray(Charsets.US_ASCII), normalKeys["←"])
+        assertArrayEquals("\u001b[C".toByteArray(Charsets.US_ASCII), normalKeys["→"])
+
+        val appKeys = TerminalKeys.quickKeys(appCursorKeys = true).toMap()
+        assertArrayEquals("\u001bOA".toByteArray(Charsets.US_ASCII), appKeys["↑"])
+        assertArrayEquals("\u001bOB".toByteArray(Charsets.US_ASCII), appKeys["↓"])
+        assertArrayEquals("\u001bOD".toByteArray(Charsets.US_ASCII), appKeys["←"])
+        assertArrayEquals("\u001bOC".toByteArray(Charsets.US_ASCII), appKeys["→"])
+    }
 }

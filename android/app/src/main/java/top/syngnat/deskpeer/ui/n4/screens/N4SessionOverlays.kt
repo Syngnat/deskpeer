@@ -305,6 +305,7 @@ fun N4SessionLifecycleOverlay(
                     SessionPhase.WAITING_APPROVAL -> stringResource(
                         when {
                             state.filesMode -> R.string.files_session_waiting_title
+                            state.agentMode -> R.string.agent_session_waiting_title
                             state.shellMode -> R.string.shell_session_waiting_title
                             else -> R.string.session_waiting_title
                         },
@@ -315,6 +316,7 @@ fun N4SessionLifecycleOverlay(
                 Text(title, color = n4.stageText, fontSize = N4TokensGen.TextLg, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 val fallbackBodyRes = when {
                     state.phase == SessionPhase.WAITING_APPROVAL && state.filesMode -> R.string.files_session_waiting_body
+                    state.phase == SessionPhase.WAITING_APPROVAL && state.agentMode -> R.string.agent_session_waiting_body
                     state.phase == SessionPhase.WAITING_APPROVAL && state.shellMode -> R.string.shell_session_waiting_body
                     state.filesMode -> R.string.files_session_negotiating_body
                     state.agentMode -> R.string.agent_session_negotiating_body

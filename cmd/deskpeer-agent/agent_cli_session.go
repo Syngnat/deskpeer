@@ -101,8 +101,11 @@ func (a *agent) agentHelloCapabilities(base []string) []string {
 
 func (a *agent) agentHelloCapabilitiesForShare(base []string) []string {
 	caps := append([]string(nil), base...)
-	caps = appendCapabilityUnique(caps, protocol.CapabilityFiles)
-	if hostSupportsRemoteShell() {
+	guestPolicy := a.currentGuestPolicy()
+	if guestPolicy.DefaultPermissions.Files {
+		caps = appendCapabilityUnique(caps, protocol.CapabilityFiles)
+	}
+	if hostSupportsRemoteShell() && guestPolicy.DefaultPermissions.Terminal {
 		caps = appendCapabilityUnique(caps, protocol.CapabilityShell)
 	}
 	policy, err := a.loadAgentCLIPolicy()
@@ -124,6 +127,21 @@ func (a *agent) validateShellSessionRequest(env protocol.Envelope, req protocol.
 		a.sendReject(env, "Remote shell terminal is not supported on this operating system.")
 		return errors.New("remote shell terminal is unsupported")
 	}
+	if strings.HasPrefix(env.DeviceID, "guest-") && !a.currentGuestPolicy().DefaultPermissions.Terminal {
+		a.sendReject(env, "Remote shell terminal is disabled for guest sessions on this device.")
+		return errors.New("remote shell terminal is disabled for guest sessions")
+	}
+	return nil
+}
+
+func (a *agent) validateFilesSessionRequest(env protocol.Envelope, req protocol.SessionRequestPayload) error {
+	if protocol.NormalizeSessionKind(req.SessionKind) != protocol.SessionKindFiles {
+		return nil
+	}
+	if strings.HasPrefix(env.DeviceID, "guest-") && !a.currentGuestPolicy().DefaultPermissions.Files {
+		a.sendReject(env, "File transfer is disabled for guest sessions on this device.")
+		return errors.New("file transfer is disabled for guest sessions")
+	}
 	return nil
 }
 
@@ -133,6 +151,8 @@ func (a *agent) validateSessionKindRequest(env protocol.Envelope, req protocol.S
 		return a.validateAgentSessionRequest(env, req)
 	case protocol.SessionKindShell:
 		return a.validateShellSessionRequest(env, req)
+	case protocol.SessionKindFiles:
+		return a.validateFilesSessionRequest(env, req)
 	default:
 		return nil
 	}
@@ -419,6 +439,7 @@ func (s *liveSession) sendAgentCatalog(requestID string, forceRefresh bool) {
 	if s == nil || s.agent == nil || s.isAgentClosed() {
 		return
 	}
+	seq := s.agentCatalogSeq.Add(1)
 	policy, err := s.agent.loadAgentCLIPolicy()
 	if err != nil {
 		s.sendAgentError(requestID, "", "", "policy_error", err.Error())
@@ -448,6 +469,15 @@ func (s *liveSession) sendAgentCatalog(requestID string, forceRefresh bool) {
 	}
 	canManage := s.canManageAgentRoots()
 	catalog := agentcli.BuildCatalogWithWorkspaces(policy, detected, history, discovered, canManage, canManage)
+	s.agentMu.Lock()
+	if requestID == "" && seq < s.agentCatalogSentSeq {
+		s.agentMu.Unlock()
+		return
+	}
+	if seq > s.agentCatalogSentSeq {
+		s.agentCatalogSentSeq = seq
+	}
+	s.agentMu.Unlock()
 	s.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgCatalog,
 		RequestID: requestID,
@@ -646,7 +676,7 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			case <-s.done:
 				return
 			case <-ticker.C:
-				if !s.checkAgentRunPolicy(msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, false) {
+				if !s.checkAgentRunPolicyCtx(runCtx, msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, false) {
 					return
 				}
 			}
@@ -689,7 +719,7 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			if runRevoked.Load() {
 				return
 			}
-			if !s.checkAgentRunPolicy(msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, true) {
+			if !s.checkAgentRunPolicyCtx(runCtx, msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, true) {
 				return
 			}
 			if s.isExternalGuest() && ev.Kind == protocol.AgentEventSessionInit && ev.ConversationID != "" {

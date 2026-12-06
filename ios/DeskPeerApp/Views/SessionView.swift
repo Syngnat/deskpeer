@@ -66,7 +66,6 @@ struct SessionView: View {
         .preferredColorScheme(.dark)
         .statusBarHidden(state.phase == .connected && !state.shellMode && !state.headlessMode && !state.filesMode && !controlsVisible && !showFileManager)
         .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
             if state.shellMode || state.headlessMode || state.filesMode {
                 AppOrientationController.shared.resetToDefault()
             } else {
@@ -83,7 +82,6 @@ struct SessionView: View {
         }
         .onDisappear {
             releaseVirtualMousePressesIfNeeded()
-            UIApplication.shared.isIdleTimerDisabled = false
             AppOrientationController.shared.resetToDefault()
         }
         .onChange(of: pointerMode) { newMode in
@@ -517,7 +515,7 @@ struct SessionView: View {
                         .frame(width: 10, height: 10)
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(state.targetName.isEmpty ? (state.filesMode ? L10n.t("文件传输") : (state.shellMode ? L10n.t("远程 Shell") : L10n.t("远程桌面"))) : state.targetName)
+                        Text(state.targetName.isEmpty ? (state.filesMode ? L10n.t("文件管理") : (state.shellMode ? L10n.t("远程 Shell") : L10n.t("远程桌面"))) : state.targetName)
                             .font(.headline.weight(.semibold))
                             .foregroundColor(p.stageText)
                             .lineLimit(1)
@@ -788,7 +786,7 @@ struct SessionView: View {
             if state.filesMode { return L10n.t("正在建立文件传输安全通道") }
             return state.shellMode ? L10n.t("正在建立远程 Shell 安全通道") : L10n.t("正在建立安全媒体通道")
         case .connected:
-            if state.filesMode { return L10n.t("文件传输") }
+            if state.filesMode { return L10n.t("文件管理") }
             return state.shellMode ? L10n.t("远程命令行已就绪") : L10n.t("WebRTC P2P 已直连")
         case .ended:
             if state.filesMode { return L10n.t("文件传输会话已结束") }

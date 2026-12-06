@@ -94,6 +94,9 @@ func candidateSearchDirsFor(goos, pathEnv, homeDir, localAppData, appData string
 	out := make([]string, 0, len(raw))
 	for _, d := range raw {
 		trimmed := strings.TrimSpace(d)
+		if goos == "windows" {
+			trimmed = strings.TrimSpace(strings.Trim(trimmed, `"`))
+		}
 		if trimmed == "" {
 			continue
 		}

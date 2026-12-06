@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.63
+
+### 中文
+
+- 完成「远程 Shell」、「远程 Agent CLI」与「双栏双向文件传输」全端第三轮深度对抗代码审查与全量加固（Go Core/Agent、Desktop Classic 12T + N4 Ceramic、Android Classic + N4、iOS Classic + N4）：
+  - **Windows `LocalSystem` 服务安全与 OneDrive 兼容**：修复 `WithActiveConsoleUserFS` 内嵌套调用 `WTSQueryUserToken` 触发 `ERROR_PRIVILEGE_NOT_HELD (1314)` 的隐患，重解析点检测区分名称代理标签（放行 OneDrive 云占位目录、全路径拦截符号链接与 NTFS Junction），文件传输在模拟态校验打开句柄后于模拟态外流式发送，避免长时间锁定模拟线程；本地盘符枚举禁用系统缺盘弹窗并跳过阻塞的网络驱动器探针；
+  - **文件传输安全边界、并发保序与实时吊销**：控制端对未知/已取消/已完成的 `TransferID` 改为严格 fail-closed 并立即吊销 `approvedDownloadDirs`，多文件下载严格等待 `download_ack` 与全部文件完成双重确认，中途失败追加 `download_ack(ok=false)`；被控端 `fs` 变更操作按到达顺序串行化、读/下载并发受限并拒绝重复 `TransferID`、`FSMsgDelete` 响应不再回显大数组以防超 64 KiB SCTP 上限；全端拒绝 UNC / 设备路径 / NTFS ADS / 符号链接子目录并保护家目录禁止重命名，支持 Windows/macOS 仅大小写重命名；实时吊销 `Files` 权限或断开 `files`/`fs` 通道时立即中止在途传输与清理临时文件；
+  - **远程 Shell 与 Agent CLI 协议/权限闭环**：`guest-share-policy.json` 严格门控访客 `shell`/`files` 能力与建连；`TerminalMaxChunk` 收紧至 `42 KiB`（Base64 `≤ 56 KiB` 严守 SCTP 上限）并补齐 `ValidateTerminalMessage` 与 SCTP 背压；Unix PTY 启用 `O_NONBLOCK` 防止孤儿子进程阻塞关闭；Windows `LocalSystem` 在用户模拟态探测 Shell 并经 `DisableShellFallback` 直启；桌面/Android/iOS 对齐全部远程 Shell 错误码（`terminal_disabled`/`terminal_unsupported`/`no_active_console_user`/`too_many_requests`/`policy_error`/`terminal_not_active`），修复陈旧 `ready`、`set_default` 报错误拆活终端、`request_id` 透传、Agent PTY 跨世代策略吊销竞态与 `no_allowed_roots` 处理；
+  - **全端 UI 与交互修复**：桌面端修复 N4 只读会话下文件传输按钮被误禁用、筛选后隐藏勾选仍被操作、`Alt+Backspace`/Windows/Linux `Alt+<key>` 误吞后续按键、快捷键/Win 键钩子在文件管理器与无头模式下误截获、N4 悬浮球隐藏后无法恢复及 12 条中文翻译补齐；Android 与 iOS 修复文件管理器浮层触摸穿透、WebRTC 回调线程非阻塞队列化磁盘 I/O、JNI/原生 `DataChannel` 释放竞态、断链上传背压死等、移动端 `DECCKM` 应用光标键与软键盘/窄屏排版，并全面本地化文件管理器错误文案。
+
+### English
+
+- Complete Round-3 all-platform adversarial code review and hardening across **Remote Shell**, **Remote Agent CLI**, and **Dual-Pane Bidirectional File Transfer** (Go Core/Agent, Desktop Classic 12T + N4 Ceramic, Android Classic + N4, iOS Classic + N4):
+  - **Windows `LocalSystem` & OneDrive compatibility**: Fix nested `WTSQueryUserToken` `ERROR_PRIVILEGE_NOT_HELD (1314)` inside `WithActiveConsoleUserFS`; check `IsReparseTagNameSurrogate` across the full ancestor chain so OneDrive cloud folders work while symlinks/junctions remain blocked; open user files under impersonation and stream outside the locked OS thread; suppress empty-drive modal dialogs and avoid blocking SMB volume probes during drive enumeration;
+  - **File transfer security, ordering & live revocation**: Fail closed on unknown/evicted `TransferID` in controller download dir resolution and immediately evict `approvedDownloadDirs` on complete/cancel/failure; finalize multi-file downloads only once both `download_ack` and all files complete, emitting late `download_ack(ok=false)` on mid-batch errors; serialize mutating `fs` ops, cap concurrent reads/downloads, reject duplicate active `TransferID`s, and omit echoed `Paths` on `delete` responses to stay under the 64 KiB SCTP limit; reject UNC/device/ADS/symlink paths, protect home directories from rename, support case-only renames on Windows/macOS, and cancel/clean up in-flight transfers on live `Files` revocation or `files`/`fs` channel close;
+  - **Remote Shell & Agent CLI protocol/policy hardening**: Enforce `guest-share-policy.json` for guest `shell`/`files` sessions and capabilities; tighten `TerminalMaxChunk` to `42 KiB` (`≤ 56 KiB` base64) with `ValidateTerminalMessage` and SCTP backpressure; set `O_NONBLOCK` on Unix PTY masters; discover Windows shells under console-user impersonation and launch via `DisableShellFallback`; align all Remote Shell error codes across Desktop/Android/iOS, fix stale `ready` handling, prevent unrelated `set_default` errors from tearing down active shells, tag input/resize/close with `request_id`, and fix Agent PTY cross-epoch policy revocation races and `no_allowed_roots` handling;
+  - **Desktop, Android & iOS UX/stability**: Fix N4 View-Only toolbar disabling File Transfer, filter-hidden selection leakage, `Alt+Backspace`/Windows/Linux Alt text suppression, Win-key/shortcut interception in file manager/headless modes, N4 floating-dock restore button, and 12 missing `zh-Hans` strings; fix mobile file-manager overlay touch pass-through, move blocking disk I/O off WebRTC callbacks onto ordered queues, fix native `DataChannel` close races and upload backpressure hangs on disconnect, add mobile `DECCKM` cursor key support, improve keyboard/narrow-screen layouts, and fully localize file-manager errors.
+
 ## 0.0.62
 
 ### 中文

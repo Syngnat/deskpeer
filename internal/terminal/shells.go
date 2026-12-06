@@ -60,6 +60,14 @@ func DiscoverShells(defaultShellID string) []protocol.ShellProfile {
 			cfg.systemRoot = `C:\Windows`
 		}
 	}
+	var profiles []protocol.ShellProfile
+	if runtime.GOOS == "windows" && winlock.IsRunningAsSystem() {
+		_ = winlock.WithActiveConsoleUserFS(func() error {
+			profiles = discoverShellsWithEnv(runtime.GOOS, cfg, envPath, defaultShellLookupFor(runtime.GOOS, false), defaultShellID)
+			return nil
+		})
+		return profiles
+	}
 	return discoverShellsWithEnv(runtime.GOOS, cfg, envPath, defaultShellLookup(runtime.GOOS), defaultShellID)
 }
 
@@ -433,6 +441,10 @@ func ResolveShellLaunchFromProfiles(profiles []protocol.ShellProfile, requestedI
 }
 
 func defaultShellLookup(goos string) func(string) (string, bool) {
+	return defaultShellLookupFor(goos, true)
+}
+
+func defaultShellLookupFor(goos string, allowHostLookPath bool) func(string) (string, bool) {
 	return func(candidate string) (string, bool) {
 		trimmed := strings.TrimSpace(candidate)
 		if trimmed == "" {
@@ -449,7 +461,7 @@ func defaultShellLookup(goos string) func(string) (string, bool) {
 			}
 			return trimmed, true
 		}
-		if goos == runtime.GOOS {
+		if allowHostLookPath && goos == runtime.GOOS {
 			if found, err := exec.LookPath(trimmed); err == nil && found != "" {
 				return found, true
 			}

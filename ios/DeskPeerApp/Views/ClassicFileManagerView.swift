@@ -19,9 +19,8 @@ struct ClassicFileManagerView: View {
     @State private var activeNarrowTab: FilePaneSide = .remote
     @State private var showFileImporter = false
     @State private var importAutoUpload = false
-    @State private var namePrompt: N4FileManagerNamePrompt?
+    @State private var activeSheet: FileManagerSheet?
     @State private var deletePrompt: N4FileManagerDeletePrompt?
-    @State private var shareItem: N4FileManagerShareItem?
 
     private var chrome: SessionChromeSnapshot {
         chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
@@ -31,7 +30,7 @@ struct ClassicFileManagerView: View {
         let snapshot = chrome
         ZStack {
             p.stageBlack.ignoresSafeArea()
-            if presentation.isStandalone && snapshot.phase != .connected {
+            if snapshot.phase != .connected {
                 standaloneLifecycleCard(chrome: snapshot)
             } else {
                 connectedBody(chrome: snapshot)
@@ -41,13 +40,11 @@ struct ClassicFileManagerView: View {
         .onAppear {
             fileStore.prepare()
             if presentation.isStandalone {
-                UIApplication.shared.isIdleTimerDisabled = true
                 AppOrientationController.shared.resetToDefault()
             }
         }
         .onDisappear {
             if presentation.isStandalone {
-                UIApplication.shared.isIdleTimerDisabled = false
                 AppOrientationController.shared.resetToDefault()
             }
         }
@@ -56,29 +53,34 @@ struct ClassicFileManagerView: View {
                 engine.setBackgrounded(phase != .active)
             }
         }
-        .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            if case .success(let urls) = result {
-                fileStore.importLocalFiles(urls: urls, autoUpload: importAutoUpload)
-            }
-        }
-        .sheet(item: $namePrompt) { prompt in
-            N4FileManagerNameSheet(
-                prompt: prompt,
-                onCancel: { namePrompt = nil },
-                onSubmit: { value in
-                    handleNamePromptSubmit(prompt: prompt, value: value)
-                    namePrompt = nil
+        .background(
+            Color.clear
+                .fileImporter(
+                    isPresented: $showFileImporter,
+                    allowedContentTypes: [.item],
+                    allowsMultipleSelection: true
+                ) { result in
+                    if case .success(let urls) = result {
+                        fileStore.importLocalFiles(urls: urls, autoUpload: importAutoUpload)
+                    }
                 }
-            )
-            .environment(\.n4Palette, N4Palette.resolve(dark: true))
-            .presentationDetents([.height(260), .medium])
-        }
-        .sheet(item: $shareItem) { item in
-            ActivityShareView(fileURL: item.fileURL)
+        )
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .name(let prompt):
+                N4FileManagerNameSheet(
+                    prompt: prompt,
+                    onCancel: { activeSheet = nil },
+                    onSubmit: { value in
+                        handleNamePromptSubmit(prompt: prompt, value: value)
+                        activeSheet = nil
+                    }
+                )
+                .environment(\.n4Palette, N4Palette.resolve(dark: true))
+                .presentationDetents([.height(260), .medium])
+            case .share(let item):
+                ActivityShareView(fileURL: item.fileURL)
+            }
         }
         .alert(
             L10n.t("确认删除"),
@@ -108,6 +110,7 @@ struct ClassicFileManagerView: View {
             ? (chrome.targetName.isEmpty ? L10n.t("远端设备") : chrome.targetName)
             : fm.remoteDeviceName
         let canTransfer = fm.fsReady && fm.filesChannelReady && chrome.permissions.files
+        let canMutateRemote = fm.fsReady && chrome.permissions.files
 
         return VStack(spacing: 0) {
             ClassicFileManagerTopBar(
@@ -126,30 +129,37 @@ struct ClassicFileManagerView: View {
                     fileStore.dismissBanner()
                 }
             } else if let warning = chrome.warning, !warning.isEmpty {
-                bannerRow(icon: "exclamationmark.circle", text: warning, tint: p.warning) {
+                bannerRow(icon: "exclamationmark.circle", text: warning, tint: p.stageWarning) {
                     engine.clearWarning()
                 }
             }
 
             GeometryReader { geo in
                 let isDualPane = horizontalSizeClass == .regular || geo.size.width >= 680
+                let paneWidth = isDualPane ? (geo.size.width - 1) / 2 : geo.size.width
+                let showModTime = paneWidth >= 420
                 if isDualPane {
                     HStack(spacing: 0) {
-                        localPane(fm: fm, transferEnabled: canTransfer)
+                        localPane(fm: fm, transferEnabled: canTransfer, showModTime: showModTime)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         Rectangle().fill(p.stageBorder).frame(width: 1)
-                        remotePane(fm: fm, remoteTitle: remoteTitle, transferEnabled: canTransfer)
+                        remotePane(fm: fm, remoteTitle: remoteTitle, transferEnabled: canTransfer, canMutate: canMutateRemote, showModTime: showModTime)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 } else {
                     VStack(spacing: 0) {
                         narrowTabs(fm: fm, remoteTitle: remoteTitle)
-                        if activeNarrowTab == .local {
-                            localPane(fm: fm, transferEnabled: canTransfer)
+                        ZStack {
+                            localPane(fm: fm, transferEnabled: canTransfer, showModTime: showModTime)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else {
-                            remotePane(fm: fm, remoteTitle: remoteTitle, transferEnabled: canTransfer)
+                                .opacity(activeNarrowTab == .local ? 1 : 0)
+                                .allowsHitTesting(activeNarrowTab == .local)
+                                .accessibilityHidden(activeNarrowTab != .local)
+                            remotePane(fm: fm, remoteTitle: remoteTitle, transferEnabled: canTransfer, canMutate: canMutateRemote, showModTime: showModTime)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .opacity(activeNarrowTab == .remote ? 1 : 0)
+                                .allowsHitTesting(activeNarrowTab == .remote)
+                                .accessibilityHidden(activeNarrowTab != .remote)
                         }
                     }
                 }
@@ -191,17 +201,23 @@ struct ClassicFileManagerView: View {
                     .foregroundStyle(p.stageMuted)
                     .multilineTextAlignment(.center)
                 if isErr && chrome.canRetryWithTurn {
-                    Button(action: onRetryWithTurn) {
+                    Button {
+                        if case .overlay(let onClose) = presentation { onClose() }
+                        onRetryWithTurn()
+                    } label: {
                         Text(L10n.t("切换 TURN 中继重试"))
                             .font(.subheadline.weight(.bold))
-                            .foregroundStyle(p.stageBlack)
+                            .foregroundStyle(p.stageAccentText)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(p.stageAccent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
             }
-            Button(action: onDisconnect) {
+            Button {
+                if case .overlay(let onClose) = presentation { onClose() }
+                onDisconnect()
+            } label: {
                 Text(isTerminal ? L10n.t("返回设备列表") : L10n.t("取消连接"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(p.stageText)
@@ -238,7 +254,7 @@ struct ClassicFileManagerView: View {
         let groove = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let tab = RoundedRectangle(cornerRadius: 9, style: .continuous)
         return HStack(spacing: 4) {
-            narrowTabBtn(title: L10n.t("本机"), count: fm.local.selectedPaths.count, selected: activeNarrowTab == .local, shape: tab) {
+            narrowTabBtn(title: L10n.t("本机文件"), count: fm.local.selectedPaths.count, selected: activeNarrowTab == .local, shape: tab) {
                 activeNarrowTab = .local
             }
             narrowTabBtn(title: remoteTitle, count: fm.remote.selectedPaths.count, selected: activeNarrowTab == .remote, shape: tab) {
@@ -266,20 +282,22 @@ struct ClassicFileManagerView: View {
                         .background(selected ? p.stageBlack.opacity(0.24) : p.stageAccent.opacity(0.18), in: Capsule())
                 }
             }
-            .foregroundStyle(selected ? p.stageBlack : p.stageMuted)
+            .foregroundStyle(selected ? p.stageAccentText : p.stageMuted)
             .frame(maxWidth: .infinity, minHeight: 34)
             .background(selected ? p.stageAccent : Color.clear, in: shape)
         }
         .buttonStyle(.plain)
     }
 
-    private func localPane(fm: FileManagerState, transferEnabled: Bool) -> some View {
+    private func localPane(fm: FileManagerState, transferEnabled: Bool, showModTime: Bool) -> some View {
         ClassicFileManagerPane(
             side: .local,
-            title: L10n.t("本机"),
+            title: L10n.t("本机文件"),
             pane: fm.local,
             breadcrumbs: LocalSandboxFS.buildBreadcrumbs(for: fm.local.currentPath),
             transferEnabled: transferEnabled,
+            canMutate: true,
+            showModTime: showModTime,
             onSelectRoot: { fileStore.loadLocalDir($0) },
             onGoUp: { fileStore.goUpLocalDir() },
             onSelectBreadcrumb: { fileStore.loadLocalDir($0) },
@@ -301,33 +319,35 @@ struct ClassicFileManagerView: View {
                 showFileImporter = true
             },
             onCreateFolder: {
-                namePrompt = N4FileManagerNamePrompt(
+                activeSheet = .name(N4FileManagerNamePrompt(
                     action: .createLocalDir,
                     title: L10n.t("新建本机文件夹"),
                     placeholder: L10n.t("输入文件夹名称"),
                     initialValue: ""
-                )
+                ))
             },
             onRenameSingle: { entry in
-                namePrompt = N4FileManagerNamePrompt(
+                activeSheet = .name(N4FileManagerNamePrompt(
                     action: .renameLocal(path: entry.path),
                     title: L10n.t("重命名"),
                     placeholder: L10n.t("输入新名称"),
                     initialValue: entry.name
-                )
+                ))
             },
             onDeleteSelected: { deletePrompt = N4FileManagerDeletePrompt(isRemote: false, paths: $0) },
-            onShareLocalFile: { shareItem = N4FileManagerShareItem(fileURL: URL(fileURLWithPath: $0.path)) }
+            onShareLocalFile: { activeSheet = .share(N4FileManagerShareItem(fileURL: URL(fileURLWithPath: $0.path))) }
         )
     }
 
-    private func remotePane(fm: FileManagerState, remoteTitle: String, transferEnabled: Bool) -> some View {
+    private func remotePane(fm: FileManagerState, remoteTitle: String, transferEnabled: Bool, canMutate: Bool, showModTime: Bool) -> some View {
         ClassicFileManagerPane(
             side: .remote,
             title: remoteTitle,
             pane: fm.remote,
             breadcrumbs: fm.remote.breadcrumbs(allLabel: L10n.t("全部")),
             transferEnabled: transferEnabled,
+            canMutate: canMutate,
+            showModTime: showModTime,
             onSelectRoot: { fileStore.listRemoteDir($0) },
             onGoUp: { fileStore.goUpRemoteDir() },
             onSelectBreadcrumb: { fileStore.listRemoteDir($0) },
@@ -339,20 +359,20 @@ struct ClassicFileManagerView: View {
             onPrimaryTransfer: { fileStore.downloadSelectedRemote() },
             onImportLocal: nil,
             onCreateFolder: {
-                namePrompt = N4FileManagerNamePrompt(
+                activeSheet = .name(N4FileManagerNamePrompt(
                     action: .createRemoteDir,
                     title: L10n.t("新建远端文件夹"),
                     placeholder: L10n.t("输入文件夹名称"),
                     initialValue: ""
-                )
+                ))
             },
             onRenameSingle: { entry in
-                namePrompt = N4FileManagerNamePrompt(
+                activeSheet = .name(N4FileManagerNamePrompt(
                     action: .renameRemote(path: entry.path),
                     title: L10n.t("重命名"),
                     placeholder: L10n.t("输入新名称"),
                     initialValue: entry.name
-                )
+                ))
             },
             onDeleteSelected: { deletePrompt = N4FileManagerDeletePrompt(isRemote: true, paths: $0) },
             onShareLocalFile: nil

@@ -83,7 +83,7 @@ struct TerminalSessionView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(terminalStore.exited ? p.warning : (terminalStore.ready ? p.success : p.stageAccent))
+                    .fill(terminalStore.exited ? p.stageWarning : (terminalStore.ready ? p.stageSuccess : p.stageAccent))
                     .frame(width: 8, height: 8)
 
                 Text(state.targetName)
@@ -117,7 +117,7 @@ struct TerminalSessionView: View {
                 headerButton(
                     icon: copiedFeedback ? "checkmark" : "doc.on.doc",
                     label: copiedFeedback ? L10n.t("已复制") : L10n.t("复制"),
-                    tint: copiedFeedback ? p.success : p.stageText
+                    tint: copiedFeedback ? p.stageSuccess : p.stageText
                 ) {
                     copyOutput()
                 }
@@ -172,32 +172,36 @@ struct TerminalSessionView: View {
     @ViewBuilder
     private var statusBanners: some View {
         if let err = terminalStore.error, !err.isEmpty {
+            let canRestart = !terminalStore.ready || terminalStore.exited
             bannerRow(
                 icon: "exclamationmark.triangle.fill",
                 text: err,
                 fg: p.stageDanger,
-                bg: p.dangerSoft.opacity(0.45),
-                actionTitle: L10n.t("重试"),
-                action: { engine.restartTerminal() }
+                bg: p.stageDangerSoft,
+                actionTitle: canRestart ? L10n.t("重试") : nil,
+                action: canRestart ? { engine.restartTerminal() } : nil,
+                onDismiss: { engine.clearTerminalError() }
             )
         } else if terminalStore.exited {
             let code = terminalStore.exitCode ?? 0
             bannerRow(
                 icon: "terminal",
                 text: L10n.f("终端进程已退出（退出码 %ld）", code),
-                fg: p.warning,
-                bg: p.warningSoft.opacity(0.4),
+                fg: p.stageWarning,
+                bg: p.stageWarningSoft,
                 actionTitle: L10n.t("重启终端"),
-                action: { engine.restartTerminal() }
+                action: { engine.restartTerminal() },
+                onDismiss: nil
             )
         } else if let warning = state.warning, !warning.isEmpty {
             bannerRow(
                 icon: "exclamationmark.circle",
                 text: warning,
-                fg: p.warning,
-                bg: p.warningSoft.opacity(0.35),
+                fg: p.stageWarning,
+                bg: p.stageWarningSoft,
                 actionTitle: nil,
-                action: nil
+                action: nil,
+                onDismiss: { engine.clearWarning() }
             )
         }
     }
@@ -259,7 +263,7 @@ struct TerminalSessionView: View {
                     } label: {
                         Image(systemName: "arrow.down")
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(p.accentText)
+                            .foregroundStyle(p.stageAccentText)
                             .frame(width: 34, height: 34)
                             .background(p.stageAccent, in: Circle())
                     }
@@ -282,7 +286,7 @@ struct TerminalSessionView: View {
                 } label: {
                     Text("Ctrl")
                         .font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundStyle(ctrlLatched ? p.accentText : p.stageText)
+                        .foregroundStyle(ctrlLatched ? p.stageAccentText : p.stageText)
                         .padding(.horizontal, 11)
                         .frame(minWidth: 42, minHeight: 34)
                         .background(ctrlLatched ? p.stageAccent : p.stageRaised, in: shape)
@@ -378,7 +382,7 @@ struct TerminalSessionView: View {
             } label: {
                 Text(L10n.t("发送"))
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(p.accentText)
+                    .foregroundStyle(p.stageAccentText)
                     .padding(.horizontal, 14)
                     .frame(minHeight: 40)
                     .background(p.stageAccent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -439,7 +443,8 @@ struct TerminalSessionView: View {
         fg: Color,
         bg: Color,
         actionTitle: String?,
-        action: (() -> Void)?
+        action: (() -> Void)?,
+        onDismiss: (() -> Void)? = nil
     ) -> some View {
         HStack(spacing: 8) {
             Image(systemName: icon)
@@ -460,6 +465,16 @@ struct TerminalSessionView: View {
                         .background(p.stageRaised, in: Capsule())
                 }
                 .buttonStyle(.plain)
+            }
+            if let onDismiss {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(p.stageMuted)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.t("关闭"))
             }
         }
         .padding(.horizontal, 12)

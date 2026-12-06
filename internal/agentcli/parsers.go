@@ -156,6 +156,10 @@ func SplitStreamEvent(ev protocol.AgentStreamEvent, maxChunkBytes int) []protoco
 	ev.Error = clampUTF8Bytes(ev.Error, min(maxEventErrorBytes, maxChunkBytes))
 	ev.Status = clampUTF8Bytes(ev.Status, min(maxEventStatusBytes, maxChunkBytes))
 	ev.ToolSummary = clampUTF8Bytes(ev.ToolSummary, min(1024, maxChunkBytes))
+	ev.Model = clampUTF8Bytes(ev.Model, min(512, maxChunkBytes))
+	ev.ToolName = clampUTF8Bytes(ev.ToolName, min(512, maxChunkBytes))
+	ev.ToolID = clampUTF8Bytes(ev.ToolID, min(512, maxChunkBytes))
+	ev.ConversationID = clampUTF8Bytes(ev.ConversationID, min(512, maxChunkBytes))
 
 	if len(ev.Text) <= maxChunkBytes && len(ev.ToolOutput) <= maxChunkBytes {
 		return []protocol.AgentStreamEvent{ev}

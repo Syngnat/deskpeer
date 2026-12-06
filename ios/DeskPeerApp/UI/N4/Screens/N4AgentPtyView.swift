@@ -79,7 +79,7 @@ struct N4AgentPtyView: View {
             ptyBannerRow(
                 icon: "terminal",
                 text: L10n.f("Agent 进程已退出（退出码 %ld）", st.ptyExitCode ?? 0),
-                tint: n4.warning,
+                tint: n4.stageWarning,
                 actionTitle: L10n.t("重启 Agent")
             ) {
                 agentStore.restartPty()
@@ -260,7 +260,7 @@ struct N4AgentPtyView: View {
             } label: {
                 Text(L10n.t("发送"))
                     .font(.system(size: N4TokensGen.textSm, weight: .bold))
-                    .foregroundStyle(n4.stageBg)
+                    .foregroundStyle(n4.stageAccentText)
                     .padding(.horizontal, N4TokensGen.spaceS4)
                     .frame(minHeight: 44)
                     .background(n4.stageAccent, in: fieldShape)

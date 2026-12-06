@@ -160,7 +160,6 @@ struct N4SessionView: View {
             .environment(\.n4Palette, n4)
         }
         .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
             AppOrientationController.shared.apply(sessionOrientation: sessionOrientation)
         }
         .onChange(of: sessionOrientation) { next in
@@ -168,7 +167,6 @@ struct N4SessionView: View {
         }
         .onDisappear {
             releaseDragLockIfNeeded()
-            UIApplication.shared.isIdleTimerDisabled = false
             AppOrientationController.shared.resetToDefault()
         }
         .onChange(of: scenePhase) { phase in

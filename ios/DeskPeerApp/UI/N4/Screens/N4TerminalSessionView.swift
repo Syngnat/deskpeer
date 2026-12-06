@@ -82,11 +82,9 @@ struct N4TerminalSessionView: View {
             .presentationDetents([.medium, .large])
         }
         .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
             AppOrientationController.shared.resetToDefault()
         }
         .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
             AppOrientationController.shared.resetToDefault()
         }
         .onChange(of: scenePhase) { newPhase in
@@ -98,7 +96,7 @@ struct N4TerminalSessionView: View {
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(terminalStore.exited ? n4.warning : (terminalStore.ready ? n4.stageAccent : n4.stageMuted))
+                    .fill(terminalStore.exited ? n4.stageWarning : (terminalStore.ready ? n4.stageAccent : n4.stageMuted))
                     .frame(width: 8, height: 8)
 
                 Text(targetName)
@@ -179,11 +177,19 @@ struct N4TerminalSessionView: View {
     @ViewBuilder
     private func statusBanner(warning: String?) -> some View {
         if let err = terminalStore.error, !err.isEmpty {
-            N4TerminalBannerBar(icon: "exclamationmark.triangle.fill", text: err, tint: n4.stageDanger, actionTitle: L10n.t("重试"), action: { engine.restartTerminal() })
+            let canRestart = !terminalStore.ready || terminalStore.exited
+            N4TerminalBannerBar(
+                icon: "exclamationmark.triangle.fill",
+                text: err,
+                tint: n4.stageDanger,
+                actionTitle: canRestart ? L10n.t("重试") : nil,
+                action: canRestart ? { engine.restartTerminal() } : nil,
+                onDismiss: { engine.clearTerminalError() }
+            )
         } else if terminalStore.exited {
-            N4TerminalBannerBar(icon: "terminal", text: L10n.f("终端进程已退出（退出码 %ld）", terminalStore.exitCode ?? 0), tint: n4.warning, actionTitle: L10n.t("重启终端"), action: { engine.restartTerminal() })
+            N4TerminalBannerBar(icon: "terminal", text: L10n.f("终端进程已退出（退出码 %ld）", terminalStore.exitCode ?? 0), tint: n4.stageWarning, actionTitle: L10n.t("重启终端"), action: { engine.restartTerminal() })
         } else if let warning, !warning.isEmpty {
-            N4TerminalBannerBar(icon: "exclamationmark.circle", text: warning, tint: n4.warning)
+            N4TerminalBannerBar(icon: "exclamationmark.circle", text: warning, tint: n4.stageWarning, onDismiss: { engine.clearWarning() })
         }
     }
 
@@ -317,7 +323,7 @@ struct N4TerminalSessionView: View {
             } label: {
                 Text(L10n.t("发送"))
                     .font(.system(size: N4TokensGen.textSm, weight: .bold))
-                    .foregroundStyle(n4.stageBg)
+                    .foregroundStyle(n4.stageAccentText)
                     .padding(.horizontal, N4TokensGen.spaceS4)
                     .frame(minHeight: 44)
                     .background(n4.stageAccent, in: fieldShape)

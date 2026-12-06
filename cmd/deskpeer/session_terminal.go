@@ -237,12 +237,16 @@ func (cs *controllerSession) closeRemoteTerminal() {
 		ts.resizeTimer.Stop()
 		ts.resizeTimer = nil
 	}
+	reqID := ts.activeRequestID
 	ts.activeRequestID = ""
 	ts.mu.Unlock()
 	if !ts.openSent.Swap(false) {
 		return
 	}
-	_ = cs.sendTerminalMsg(protocol.TerminalMessage{Type: protocol.TerminalMsgClose})
+	_ = cs.sendTerminalMsg(protocol.TerminalMessage{
+		Type:      protocol.TerminalMsgClose,
+		RequestID: reqID,
+	})
 }
 
 func (cs *controllerSession) handleTerminalModeControl(message protocol.ControlMessage) {
@@ -397,6 +401,7 @@ func (cs *controllerSession) switchRemoteShell(shellID string) {
 	ts.mu.Unlock()
 	ts.ptyInput.reset()
 	ts.screen.Clear()
+	ts.ready.Store(false)
 	ts.openSent.Store(false)
 	cs.openRemoteTerminalWithShell(target)
 	cs.updateSessionUI(func() {})
@@ -485,12 +490,14 @@ func (cs *controllerSession) scheduleTerminalResize(cols, rows int) {
 		}
 		ts.sentCols = c
 		ts.sentRows = r
+		reqID := ts.activeRequestID
 		ts.mu.Unlock()
 		ts.screen.Resize(c, r)
 		_ = cs.sendTerminalMsg(protocol.TerminalMessage{
-			Type: protocol.TerminalMsgResize,
-			Cols: c,
-			Rows: r,
+			Type:      protocol.TerminalMsgResize,
+			RequestID: reqID,
+			Cols:      c,
+			Rows:      r,
 		})
 	})
 	ts.mu.Unlock()
@@ -539,12 +546,12 @@ func (cs *controllerSession) handleTerminalMessage(raw []byte) {
 		var needResize bool
 		var targetCols, targetRows int
 		ts.headless.Store(true)
-		wasReady := ts.ready.Swap(true)
 		ts.mu.Lock()
 		if msg.RequestID != "" && ts.activeRequestID != "" && msg.RequestID != ts.activeRequestID {
 			ts.mu.Unlock()
 			return
 		}
+		wasReady := ts.ready.Swap(true)
 		ts.shell = msg.Shell
 		if strings.TrimSpace(msg.ShellID) != "" {
 			ts.shellID = strings.TrimSpace(msg.ShellID)
@@ -636,16 +643,28 @@ func (cs *controllerSession) handleTerminalMessage(raw []byte) {
 		ts.mu.Lock()
 		ts.statusBanner = ""
 		ts.errText = msg.Error
-		if reqID != "" && reqID == ts.activeRequestID && !ts.ready.Load() {
+		matchesActiveOpen := reqID != "" && ts.activeRequestID != "" && reqID == ts.activeRequestID
+		if matchesActiveOpen || (reqID == "" && isFatalTerminalErrorCode(errCode)) {
 			ts.activeRequestID = ""
 			ts.openSent.Store(false)
-		} else if errCode == "shell_not_found" || errCode == "terminal_failed" || errCode == "not_supported" {
-			ts.activeRequestID = ""
-			ts.openSent.Store(false)
+			if isFatalTerminalErrorCode(errCode) {
+				ts.exited = true
+			}
 		}
 		ts.mu.Unlock()
 		ts.ready.Store(true)
 		cs.updateSessionUI(func() {})
+	}
+}
+
+func isFatalTerminalErrorCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "terminal_disabled", "terminal_unsupported", "terminal_error",
+		"terminal_not_active", "no_active_console_user", "policy_error",
+		"terminal_failed", "not_supported":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -694,9 +713,16 @@ func (cs *controllerSession) sendTerminalBytes(raw []byte) {
 	if cs == nil || len(raw) == 0 {
 		return
 	}
+	reqID := ""
+	if ts := cs.ensureTerminalState(); ts != nil {
+		ts.mu.Lock()
+		reqID = ts.activeRequestID
+		ts.mu.Unlock()
+	}
 	_ = cs.sendTerminalMsg(protocol.TerminalMessage{
-		Type: protocol.TerminalMsgInput,
-		Data: protocol.EncodeTerminalData(raw),
+		Type:      protocol.TerminalMsgInput,
+		RequestID: reqID,
+		Data:      protocol.EncodeTerminalData(raw),
 	})
 }
 

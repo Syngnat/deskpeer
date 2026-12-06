@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -58,13 +60,14 @@ internal fun N4PaneNavBar(
     currentPath: String,
     breadcrumbs: List<FsBreadcrumb>,
     filterQuery: String,
+    enabled: Boolean = true,
     onNavigate: (String) -> Unit,
     onNavigateUp: () -> Unit,
     onFilterChange: (String) -> Unit,
 ) {
     val n4 = LocalN4Palette.current
     val upShape = RoundedCornerShape(N4TokensGen.RadiusSm)
-    val canUp = currentPath.isNotEmpty()
+    val canUp = enabled && currentPath.isNotEmpty()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -113,10 +116,10 @@ internal fun N4PaneNavBar(
                 val label = if (idx == 0 && crumb.path.isEmpty()) stringResource(R.string.files_root_all) else crumb.label
                 Text(
                     text = label,
-                    color = if (idx == breadcrumbs.lastIndex) n4.textPrimary else n4.textSecondary,
+                    color = if (!enabled) n4.textMuted else if (idx == breadcrumbs.lastIndex) n4.textPrimary else n4.textSecondary,
                     fontSize = N4TokensGen.TextXs,
                     fontWeight = if (idx == breadcrumbs.lastIndex) FontWeight.SemiBold else FontWeight.Medium,
-                    modifier = Modifier.clickable(role = Role.Button) { onNavigate(crumb.path) },
+                    modifier = Modifier.clickable(enabled = enabled, role = Role.Button) { onNavigate(crumb.path) },
                 )
             }
         }
@@ -132,6 +135,7 @@ internal fun N4PaneNavBar(
 internal fun N4PaneTableHeader(
     allSelected: Boolean,
     hasEntries: Boolean,
+    showModified: Boolean,
     onToggleSelectAll: () -> Unit,
 ) {
     val n4 = LocalN4Palette.current
@@ -167,14 +171,16 @@ internal fun N4PaneTableHeader(
             textAlign = TextAlign.End,
             modifier = Modifier.width(64.dp),
         )
-        Text(
-            text = stringResource(R.string.files_col_modified),
-            color = n4.textMuted,
-            fontSize = N4TokensGen.TextXs,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.End,
-            modifier = Modifier.width(78.dp),
-        )
+        if (showModified) {
+            Text(
+                text = stringResource(R.string.files_col_modified),
+                color = n4.textMuted,
+                fontSize = N4TokensGen.TextXs,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(78.dp),
+            )
+        }
     }
 }
 
@@ -182,6 +188,7 @@ internal fun N4PaneTableHeader(
 internal fun N4FileEntryRow(
     entry: FsEntry,
     selected: Boolean,
+    showModified: Boolean,
     onToggleSelect: () -> Unit,
     onActivate: () -> Unit,
 ) {
@@ -227,15 +234,17 @@ internal fun N4FileEntryRow(
             maxLines = 1,
             modifier = Modifier.width(64.dp),
         )
-        Text(
-            text = FileTransferPaths.formatFsModTime(entry.modTime),
-            color = n4.textMuted,
-            fontSize = N4TokensGen.TextXs,
-            fontFamily = FontFamily.Monospace,
-            textAlign = TextAlign.End,
-            maxLines = 1,
-            modifier = Modifier.width(78.dp),
-        )
+        if (showModified) {
+            Text(
+                text = FileTransferPaths.formatFsModTime(entry.modTime),
+                color = n4.textMuted,
+                fontSize = N4TokensGen.TextXs,
+                fontFamily = FontFamily.Monospace,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.width(78.dp),
+            )
+        }
     }
 }
 
@@ -349,5 +358,29 @@ internal fun N4PaneStatusMessage(
             textAlign = TextAlign.Center,
             modifier = Modifier.semantics { contentDescription = message },
         )
+    }
+}
+
+@Composable
+internal fun N4FileBannerRow(
+    message: String,
+    fg: Color,
+    bg: Color,
+    onDismiss: () -> Unit,
+) {
+    val n4 = LocalN4Palette.current
+    val dismissDesc = stringResource(R.string.files_dismiss_banner_desc)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(bg)
+            .clickable(role = Role.Button, onClick = onDismiss)
+            .padding(horizontal = N4TokensGen.SpaceS3, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+    ) {
+        Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+        Text(text = message, color = fg, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Icon(Icons.Outlined.Close, contentDescription = dismissDesc, tint = n4.textMuted, modifier = Modifier.size(15.dp))
     }
 }

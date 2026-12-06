@@ -1,6 +1,7 @@
 package filetransfer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +11,56 @@ import (
 	"sort"
 	"strings"
 )
+
+// ValidateAbsoluteHostPath validates and normalizes a local host filesystem
+// path, rejecting relative paths, NUL bytes, UNC shares (\\host\share),
+// Win32 device/extended paths (\\.\, \\?\), drive-relative Windows paths
+// (C:foo), and NTFS Alternate Data Streams (file.txt:stream).
+func ValidateAbsoluteHostPath(raw string) (string, error) {
+	return ValidateAbsoluteHostPathForOS(runtime.GOOS, raw)
+}
+
+// ValidateAbsoluteHostPathForOS is the cross-platform testable core of
+// ValidateAbsoluteHostPath.
+func ValidateAbsoluteHostPathForOS(goos, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("path is required")
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return "", errors.New("path contains NUL byte")
+	}
+	if goos == "windows" {
+		if strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, "//") {
+			return "", errors.New("UNC and device paths are not allowed")
+		}
+		if len(trimmed) < 2 || !isDriveLetterByte(trimmed[0]) || trimmed[1] != ':' {
+			return "", errors.New("Windows path must be an absolute drive path")
+		}
+		if len(trimmed) == 2 {
+			return strings.ToUpper(trimmed[:1]) + `:\`, nil
+		}
+		if trimmed[2] != '\\' && trimmed[2] != '/' {
+			return "", errors.New("drive-relative Windows paths are not allowed")
+		}
+		if strings.ContainsRune(trimmed[2:], ':') {
+			return "", errors.New("NTFS alternate data stream paths are not allowed")
+		}
+		norm := strings.ToUpper(trimmed[:1]) + ":" + strings.ReplaceAll(trimmed[2:], "/", `\`)
+		if runtime.GOOS == "windows" {
+			return filepath.Clean(norm), nil
+		}
+		return norm, nil
+	}
+	if !strings.HasPrefix(trimmed, "/") {
+		return "", errors.New("path must be absolute")
+	}
+	return filepath.Clean(trimmed), nil
+}
+
+func isDriveLetterByte(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
 
 // ListRoots returns quick-access folders and mounted drives/volumes for the
 // local host OS. The first entry is always the virtual "all_disks" root.
@@ -82,9 +133,9 @@ func ListDir(path, homeDir, downloadDir string) (resolved, parent string, entrie
 		}
 		return "", "", entries, nil
 	}
-	cleaned := filepath.Clean(trimmed)
-	if runtime.GOOS == "windows" && len(cleaned) == 2 && cleaned[1] == ':' {
-		cleaned += `\`
+	cleaned, vErr := ValidateAbsoluteHostPath(trimmed)
+	if vErr != nil {
+		return trimmed, "", nil, vErr
 	}
 	dirEntries, err := os.ReadDir(cleaned)
 	if err != nil {
@@ -145,11 +196,15 @@ func MakeDir(parentDir, name string) (FSEntry, error) {
 	if parentDir == "" {
 		return FSEntry{}, errors.New("select a directory first")
 	}
+	cleanParent, err := ValidateAbsoluteHostPath(parentDir)
+	if err != nil {
+		return FSEntry{}, err
+	}
 	safeName, err := SafeName(name)
 	if err != nil {
 		return FSEntry{}, err
 	}
-	target := filepath.Join(filepath.Clean(parentDir), safeName)
+	target := filepath.Join(cleanParent, safeName)
 	if err := os.Mkdir(target, 0o755); err != nil {
 		return FSEntry{}, err
 	}
@@ -169,22 +224,38 @@ func MakeDir(parentDir, name string) (FSEntry, error) {
 // RenamePath renames oldPath within its parent directory to newName without
 // overwriting an existing sibling.
 func RenamePath(oldPath, newName string) (string, error) {
-	oldPath = strings.TrimSpace(oldPath)
-	if oldPath == "" || IsProtectedRootPath(oldPath, "") {
+	return RenamePathProtected(oldPath, newName, "")
+}
+
+// RenamePathProtected renames oldPath within its parent directory to newName,
+// refusing to rename protected roots or homeDir and preserving case-only renames
+// on case-insensitive filesystems (Windows / macOS APFS).
+func RenamePathProtected(oldPath, newName, homeDir string) (string, error) {
+	cleanedOld, err := ValidateAbsoluteHostPath(oldPath)
+	if err != nil {
+		return "", errors.New("cannot rename this path")
+	}
+	if IsProtectedRootPath(cleanedOld, homeDir) {
 		return "", errors.New("cannot rename this path")
 	}
 	safeName, err := SafeName(newName)
 	if err != nil {
 		return "", err
 	}
-	cleanedOld := filepath.Clean(oldPath)
 	parent := filepath.Dir(cleanedOld)
 	newPath := filepath.Join(parent, safeName)
-	if canonicalPathKey(cleanedOld) == canonicalPathKey(newPath) {
+	if cleanedOld == newPath {
 		return newPath, nil
 	}
-	if _, err := os.Lstat(newPath); err == nil {
-		return "", errors.New("a file or folder with that name already exists")
+	oldInfo, err := os.Lstat(cleanedOld)
+	if err != nil {
+		return "", err
+	}
+	if existingInfo, statErr := os.Lstat(newPath); statErr == nil {
+		// Allow case-only renames when old and new refer to the exact same inode/file.
+		if !os.SameFile(oldInfo, existingInfo) {
+			return "", errors.New("a file or folder with that name already exists")
+		}
 	}
 	if err := os.Rename(cleanedOld, newPath); err != nil {
 		return "", err
@@ -199,8 +270,8 @@ func DeletePaths(paths []string, homeDir string) error {
 		return errors.New("no paths specified")
 	}
 	for _, raw := range paths {
-		cleaned := filepath.Clean(strings.TrimSpace(raw))
-		if cleaned == "" || cleaned == "." || IsProtectedRootPath(cleaned, homeDir) {
+		cleaned, err := ValidateAbsoluteHostPath(raw)
+		if err != nil || IsProtectedRootPath(cleaned, homeDir) {
 			return fmt.Errorf("refusing to delete protected path %q", raw)
 		}
 		if err := os.RemoveAll(cleaned); err != nil {
@@ -210,15 +281,18 @@ func DeletePaths(paths []string, homeDir string) error {
 	return nil
 }
 
-// IsProtectedRootPath returns true for filesystem roots, drive roots, or the
-// user's home directory itself so destructive operations fail closed.
+// IsProtectedRootPath returns true for relative paths, filesystem roots, drive
+// roots, or the user's home directory itself so destructive operations fail closed.
 func IsProtectedRootPath(path, homeDir string) bool {
 	trimmed := strings.TrimSpace(path)
-	if trimmed == "" || trimmed == "." || trimmed == "/" || trimmed == `\` {
+	if trimmed == "" || trimmed == "." || trimmed == ".." || trimmed == "/" || trimmed == `\` {
+		return true
+	}
+	if !filepath.IsAbs(trimmed) && !(len(trimmed) >= 2 && isDriveLetterByte(trimmed[0]) && trimmed[1] == ':') {
 		return true
 	}
 	cleaned := filepath.Clean(trimmed)
-	if cleaned == "/" || cleaned == `\` || cleaned == "." {
+	if cleaned == "/" || cleaned == `\` || cleaned == "." || cleaned == ".." {
 		return true
 	}
 	// Windows drive roots ("C:", "C:\")
@@ -229,8 +303,18 @@ func IsProtectedRootPath(path, homeDir string) bool {
 		return true
 	}
 	if strings.TrimSpace(homeDir) != "" {
-		if canonicalPathKey(cleaned) == canonicalPathKey(filepath.Clean(homeDir)) {
+		cleanHome := filepath.Clean(homeDir)
+		if canonicalPathKey(cleaned) == canonicalPathKey(cleanHome) {
 			return true
+		}
+		if evalTarget, err := filepath.EvalSymlinks(cleaned); err == nil {
+			evalHome := cleanHome
+			if eh, hErr := filepath.EvalSymlinks(cleanHome); hErr == nil {
+				evalHome = eh
+			}
+			if canonicalPathKey(evalTarget) == canonicalPathKey(evalHome) {
+				return true
+			}
 		}
 	}
 	if parent := filepath.Dir(cleaned); parent == cleaned {
@@ -243,6 +327,16 @@ func IsProtectedRootPath(path, homeDir string) bool {
 // ordered transfer plan with validated forward-slash relative paths. Symlinks
 // are skipped to prevent escaping or recursive loops.
 func CollectTransferItems(paths []string) ([]TransferItem, int64, error) {
+	return CollectTransferItemsContext(context.Background(), paths)
+}
+
+// CollectTransferItemsContext expands selected regular files and directories
+// while respecting ctx cancellation and counting empty directories against the
+// batch item cap.
+func CollectTransferItemsContext(ctx context.Context, paths []string) ([]TransferItem, int64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if len(paths) == 0 {
 		return nil, 0, errors.New("no files selected")
 	}
@@ -250,7 +344,13 @@ func CollectTransferItems(paths []string) ([]TransferItem, int64, error) {
 	var totalBytes int64
 
 	for _, raw := range paths {
-		cleaned := filepath.Clean(strings.TrimSpace(raw))
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		cleaned, err := ValidateAbsoluteHostPath(raw)
+		if err != nil {
+			return nil, 0, err
+		}
 		info, err := os.Lstat(cleaned)
 		if err != nil {
 			return nil, 0, err
@@ -290,6 +390,9 @@ func CollectTransferItems(paths []string) ([]TransferItem, int64, error) {
 		}
 		foundAnyInDir := false
 		walkErr := filepath.WalkDir(cleaned, func(cur string, d fs.DirEntry, werr error) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if werr != nil {
 				return nil // skip unreadable entries cleanly
 			}
@@ -317,6 +420,9 @@ func CollectTransferItems(paths []string) ([]TransferItem, int64, error) {
 			if d.IsDir() {
 				subEntries, _ := os.ReadDir(cur)
 				if len(subEntries) == 0 {
+					if len(items)+1 > MaxFolderTransferFiles {
+						return errors.New("too many files in transfer batch")
+					}
 					foundAnyInDir = true
 					items = append(items, TransferItem{
 						LocalPath: cur,
@@ -352,6 +458,9 @@ func CollectTransferItems(paths []string) ([]TransferItem, int64, error) {
 			return nil, 0, walkErr
 		}
 		if !foundAnyInDir {
+			if len(items)+1 > MaxFolderTransferFiles {
+				return nil, 0, errors.New("too many files in transfer batch")
+			}
 			items = append(items, TransferItem{
 				LocalPath: cleaned,
 				RelPath:   baseName,

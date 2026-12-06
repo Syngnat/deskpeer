@@ -180,6 +180,7 @@ public struct AgentSessionState: Equatable, Sendable {
     public var pendingListDirsRequestId: String?
     public var isRefreshingCatalog: Bool
     public var addingRootPath: String?
+    public var pendingAddRootRequestId: String?
     public var messages: [AgentChatMessage]
     public var activeRunId: String?
     public var discardedRunIds: Set<String>
@@ -212,6 +213,7 @@ public struct AgentSessionState: Equatable, Sendable {
         isLoadingDirs: Bool = false,
         isRefreshingCatalog: Bool = false,
         addingRootPath: String? = nil,
+        pendingAddRootRequestId: String? = nil,
         messages: [AgentChatMessage] = [],
         activeRunId: String? = nil,
         discardedRunIds: Set<String> = [],
@@ -243,6 +245,7 @@ public struct AgentSessionState: Equatable, Sendable {
         self.pendingListDirsRequestId = pendingListDirsRequestId
         self.isRefreshingCatalog = isRefreshingCatalog
         self.addingRootPath = addingRootPath
+        self.pendingAddRootRequestId = pendingAddRootRequestId
         self.messages = messages
         self.activeRunId = activeRunId
         self.discardedRunIds = discardedRunIds
@@ -298,9 +301,43 @@ public enum AgentStreamReducer {
     public static let maxThinkingBytes = 128 * 1024
     public static let maxMessageTextBytes = 512 * 1024
     public static let maxDiscardedRunIds = 32
+    public static let transientPtyErrorCodes: Set<String> = [
+        "pty_backpressure",
+        "pty_input_backpressure",
+        "pty_resize_failed",
+        "invalid_pty_input",
+    ]
+    public static let globalRevocationErrorCodes: Set<String> = [
+        "disabled",
+        "agent_not_enabled",
+        "no_allowed_roots",
+    ]
+    public static let fatalPtyErrorCodes: Set<String> = [
+        "disabled",
+        "forbidden",
+        "no_allowed_roots",
+        "workspace_not_allowed",
+        "agent_not_allowed",
+        "pty_not_supported",
+        "pty_not_active",
+        "no_active_console_user",
+        "policy_error",
+        "agent_not_enabled",
+    ]
     private static let maxStaleListDirsRequestIds = 16
     private static let truncationPrefix = "…(truncated)\n"
     private static let truncationSuffix = "\n…(truncated)"
+
+    public static func beginAddRoot(state: AgentSessionState, cwd: String, requestId: String) -> AgentSessionState {
+        let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return state }
+        var next = state
+        let req = requestId.trimmingCharacters(in: .whitespacesAndNewlines)
+        next.addingRootPath = trimmed
+        next.pendingAddRootRequestId = req.isEmpty ? nil : req
+        next.errorBanner = nil
+        return next
+    }
 
     public static func beginListDirs(state: AgentSessionState, cwd: String, requestId: String) -> AgentSessionState {
         let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -323,11 +360,11 @@ public enum AgentStreamReducer {
 
         switch msgType {
         case AgentMessage.typeCatalog:
+            let msgReqId = message.requestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if let catalog = message.catalog {
-                applyCatalog(catalog, to: &next)
+                applyCatalog(catalog, requestId: msgReqId, to: &next)
             }
             next.isRefreshingCatalog = false
-            next.addingRootPath = nil
             next.errorBanner = nil
             if next.interactionMode == .pty && next.hasSelectableAgent && !next.selectedCwd.isEmpty {
                 next.ptyError = nil
@@ -387,21 +424,47 @@ public enum AgentStreamReducer {
                 return next
             }
             let resolved = AgentErrorText.localized(code: message.errorCode, fallback: message.error)
+            let matchedListDirsError: Bool
             if rawRunId.isEmpty && !msgReqId.isEmpty {
                 if let pending = next.pendingListDirsRequestId, !pending.isEmpty {
                     if pending == msgReqId {
                         next.isLoadingDirs = false
                         next.pendingListDirsRequestId = nil
+                        matchedListDirsError = true
+                    } else {
+                        matchedListDirsError = false
                     }
                 } else {
                     next.isLoadingDirs = false
+                    matchedListDirsError = false
                 }
             } else if rawRunId.isEmpty {
                 next.isLoadingDirs = false
                 next.pendingListDirsRequestId = nil
+                matchedListDirsError = false
+            } else {
+                matchedListDirsError = false
             }
             next.isRefreshingCatalog = false
-            next.addingRootPath = nil
+            let matchedAddRootError: Bool
+            if rawRunId.isEmpty {
+                if let pendingAddReq = next.pendingAddRootRequestId, !pendingAddReq.isEmpty {
+                    if msgReqId.isEmpty || msgReqId == pendingAddReq {
+                        next.addingRootPath = nil
+                        next.pendingAddRootRequestId = nil
+                        matchedAddRootError = !msgReqId.isEmpty
+                    } else {
+                        matchedAddRootError = false
+                    }
+                } else if !matchedListDirsError {
+                    next.addingRootPath = nil
+                    matchedAddRootError = false
+                } else {
+                    matchedAddRootError = false
+                }
+            } else {
+                matchedAddRootError = false
+            }
             next.errorBanner = resolved
             if !rawRunId.isEmpty {
                 recordDiscardedRunId(rawRunId, in: &next)
@@ -414,8 +477,22 @@ public enum AgentStreamReducer {
                 if next.activeRunId == rawRunId {
                     next.activeRunId = nil
                 }
-            } else if next.interactionMode == .pty {
-                next.ptyError = resolved
+            } else {
+                let errCode = message.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                let isTransientPty = Self.transientPtyErrorCodes.contains(errCode)
+                let isGlobalRevocation = Self.globalRevocationErrorCodes.contains(errCode)
+                let isFatalPtyCode = Self.fatalPtyErrorCodes.contains(errCode) || (errCode.contains("pty") && !isTransientPty)
+                if isGlobalRevocation || isFatalPtyCode {
+                    next.ptyReady = false
+                    next.ptyError = resolved
+                } else if next.interactionMode == .pty && !matchedListDirsError && !matchedAddRootError {
+                    if isTransientPty && next.ptyReady {
+                        // Keep live PTY active; errorBanner surfaces the transient warning.
+                    } else {
+                        next.ptyError = resolved
+                        next.ptyReady = false
+                    }
+                }
             }
 
         default:
@@ -475,6 +552,7 @@ public enum AgentStreamReducer {
         next.staleListDirsRequestIds.removeAll()
         next.isRefreshingCatalog = false
         next.addingRootPath = nil
+        next.pendingAddRootRequestId = nil
         next.errorBanner = nil
         return next
     }
@@ -683,11 +761,16 @@ public enum AgentStreamReducer {
         state.activeRunId = nil
     }
 
-    private static func applyCatalog(_ catalog: AgentCatalog, to state: inout AgentSessionState) {
+    private static func applyCatalog(_ catalog: AgentCatalog, requestId: String, to state: inout AgentSessionState) {
         let prevAgentId = state.selectedAgentId
         let prevCwd = state.selectedCwd
         let prevRoots = state.allowedRoots
         let pendingRoot = state.addingRootPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let pendingAddReq = state.pendingAddRootRequestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let matchedAddReq = !pendingAddReq.isEmpty && !requestId.isEmpty && requestId == pendingAddReq
+        let isUnrelatedCatalogReply = !pendingAddReq.isEmpty && !requestId.isEmpty && !matchedAddReq
+        let pendingExplicitlyInRoots = !pendingRoot.isEmpty &&
+            catalog.allowedRoots.contains(where: { AgentPathHelper.pathsEqual($0, pendingRoot) })
         state.catalogLoaded = true
         state.agents = catalog.agents
         state.allowedRoots = catalog.allowedRoots
@@ -724,8 +807,12 @@ public enum AgentStreamReducer {
         if catalog.allowedRoots.isEmpty {
             state.selectedCwd = ""
             state.browsingDir = ""
+            if matchedAddReq {
+                state.addingRootPath = nil
+                state.pendingAddRootRequestId = nil
+            }
         } else {
-            if !pendingRoot.isEmpty,
+            if !pendingRoot.isEmpty && (!isUnrelatedCatalogReply || pendingExplicitlyInRoots),
                let matchedRoot = AgentPathHelper.matchAuthorizedRoot(
                    prevRoots: prevRoots,
                    nextRoots: catalog.allowedRoots,
@@ -737,7 +824,13 @@ public enum AgentStreamReducer {
                     : matchedRoot
                 state.selectedCwd = targetCwd
                 state.browsingDir = targetCwd
+                state.addingRootPath = nil
+                state.pendingAddRootRequestId = nil
             } else {
+                if matchedAddReq {
+                    state.addingRootPath = nil
+                    state.pendingAddRootRequestId = nil
+                }
                 let currentCwdValid = !state.selectedCwd.isEmpty &&
                     catalog.allowedRoots.contains(where: { AgentPathHelper.isPath(state.selectedCwd, withinRoot: $0) })
                 if !currentCwdValid {

@@ -18,7 +18,7 @@ struct N4AgentTopBar: View {
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(agentState.isRunning ? n4.warning : (agentState.catalogLoaded ? n4.stageAccent : n4.stageMuted))
+                    .fill(agentState.isRunning ? n4.stageWarning : (agentState.catalogLoaded ? n4.stageAccent : n4.stageMuted))
                     .frame(width: 8, height: 8)
                 Text(targetName)
                     .font(.system(size: N4TokensGen.textBase, weight: .bold))
@@ -116,7 +116,7 @@ struct N4AgentTopBar: View {
         return Button(action: action) {
             Text(title)
                 .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                .foregroundStyle(active ? n4.stageBg : (enabled ? n4.stageMuted : n4.stageMuted.opacity(0.4)))
+                .foregroundStyle(active ? n4.stageAccentText : (enabled ? n4.stageMuted : n4.stageMuted.opacity(0.4)))
                 .padding(.horizontal, 10)
                 .frame(minHeight: 28)
                 .background(active ? n4.stageAccent : Color.clear, in: pillShape)
@@ -161,7 +161,7 @@ struct N4AgentChatEmptyState: View {
                     Button(action: onRefreshCatalog) {
                         Text(L10n.t("重试"))
                             .font(.system(size: N4TokensGen.textXs, weight: .bold))
-                            .foregroundStyle(n4.stageBg)
+                            .foregroundStyle(n4.stageAccentText)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(n4.stageAccent, in: Capsule())
@@ -206,7 +206,7 @@ struct N4AgentChatEmptyState: View {
                     Button(action: onOpenPicker) {
                         Text(L10n.t("授权目录"))
                             .font(.system(size: N4TokensGen.textXs, weight: .bold))
-                            .foregroundStyle(n4.stageBg)
+                            .foregroundStyle(n4.stageAccentText)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(n4.stageAccent, in: Capsule())
@@ -261,7 +261,7 @@ struct N4AgentChatComposer: View {
                             Button { onSelectMode(m) } label: {
                                 Text(m)
                                     .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(selected ? n4.stageBg : n4.stageMuted)
+                                    .foregroundStyle(selected ? n4.stageAccentText : n4.stageMuted)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
                                     .background(selected ? n4.stageAccent : n4.stageRaised, in: Capsule())
@@ -306,7 +306,7 @@ struct N4AgentChatComposer: View {
                             Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
                             Text(L10n.t("发送")).font(.system(size: N4TokensGen.textSm, weight: .bold))
                         }
-                        .foregroundStyle(n4.stageBg)
+                        .foregroundStyle(n4.stageAccentText)
                         .padding(.horizontal, N4TokensGen.spaceS3)
                         .frame(minHeight: 42)
                         .background(n4.stageAccent, in: fieldShape)

@@ -1,5 +1,9 @@
 package top.syngnat.deskpeer.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -34,15 +39,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -52,6 +61,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.AndroidLocalFsProvider
 import top.syngnat.deskpeer.core.session.SessionEngine
@@ -68,18 +80,33 @@ fun FileManagerScreen(
 ) {
     val p = LocalDeskPeerPalette.current
     val context = LocalContext.current
+    val activity = remember(context) { context.findFileManagerActivity() }
+    val coroutineScope = rememberCoroutineScope()
     val controller = remember(engine) { engine.fileManager() }
     val sessionState by engine.state.collectAsStateWithLifecycle()
     val fmState by controller.state.collectAsStateWithLifecycle()
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
     var dialog by remember { mutableStateOf<ClassicFileDialogState>(ClassicFileDialogState.None) }
 
+    DisposableEffect(activity, isOverlay) {
+        if (isOverlay || activity == null) return@DisposableEffect onDispose { }
+        activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+
     val pickFilesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         if (uris.isNotEmpty()) {
-            val sources = AndroidLocalFsProvider.resolveExternalSources(context, uris)
-            controller.uploadExternalFiles(sources)
+            val appCtx = context.applicationContext
+            coroutineScope.launch {
+                val sources = withContext(Dispatchers.IO) {
+                    AndroidLocalFsProvider.resolveExternalSources(appCtx, uris)
+                }
+                if (sources.isNotEmpty()) {
+                    controller.uploadExternalFiles(sources)
+                }
+            }
         }
     }
 
@@ -100,7 +127,15 @@ fun FileManagerScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(p.bg),
+            .background(p.bg)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+            }
+            .imePadding(),
     ) {
         // Dedicated Top Bar
         Row(
@@ -161,32 +196,24 @@ fun FileManagerScreen(
         }
         HorizontalDivider(color = p.border, thickness = 1.dp)
 
-        // Optional Banner
+        // Optional Session Warning Banner
+        sessionState.warning?.takeIf { it.isNotBlank() && it != fmState.bannerMessage }?.let { warn ->
+            ClassicFileBannerRow(
+                message = warn,
+                fg = p.warning,
+                bg = p.warningSoft,
+                onDismiss = engine::clearWarning,
+            )
+        }
+
+        // Optional File Manager Banner
         fmState.bannerMessage?.takeIf { it.isNotBlank() }?.let { banner ->
-            val dismissDesc = stringResource(R.string.files_dismiss_banner_desc)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (fmState.bannerIsError) p.dangerSoft else p.successSoft)
-                    .clickable(role = Role.Button, onClick = controller::dismissBanner)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.ErrorOutline,
-                    contentDescription = null,
-                    tint = if (fmState.bannerIsError) p.danger else p.success,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = banner,
-                    color = if (fmState.bannerIsError) p.danger else p.success,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(Icons.Outlined.Close, contentDescription = dismissDesc, tint = p.textMuted, modifier = Modifier.size(15.dp))
-            }
+            ClassicFileBannerRow(
+                message = banner,
+                fg = if (fmState.bannerIsError) p.danger else p.success,
+                bg = if (fmState.bannerIsError) p.dangerSoft else p.successSoft,
+                onDismiss = controller::dismissBanner,
+            )
         }
 
         // Responsive Dual-Pane (>= 680dp) or 2-Tab (< 680dp)
@@ -356,4 +383,34 @@ private fun ClassicPaneTabPill(
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+@Composable
+private fun ClassicFileBannerRow(
+    message: String,
+    fg: Color,
+    bg: Color,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalDeskPeerPalette.current
+    val dismissDesc = stringResource(R.string.files_dismiss_banner_desc)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(bg)
+            .clickable(role = Role.Button, onClick = onDismiss)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+        Text(text = message, color = fg, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+        Icon(Icons.Outlined.Close, contentDescription = dismissDesc, tint = p.textMuted, modifier = Modifier.size(15.dp))
+    }
+}
+
+private tailrec fun Context.findFileManagerActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findFileManagerActivity()
+    else -> null
 }

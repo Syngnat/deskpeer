@@ -14,10 +14,11 @@ import (
 // console user is logged in).
 func startLocalTerminalSession(cols, rows int, shellPath string, shellArgs []string) (*terminal.Session, error) {
 	opts := terminal.Options{
-		Shell:     shellPath,
-		ShellArgs: shellArgs,
-		Cols:      cols,
-		Rows:      rows,
+		Command:              shellPath,
+		Args:                 shellArgs,
+		DisableShellFallback: true,
+		Cols:                 cols,
+		Rows:                 rows,
 	}
 	if winlock.IsRunningAsSystem() {
 		token, err := agentcli.AcquireActiveConsoleUserToken()

@@ -17,15 +17,16 @@ func listOSDrives() []FSRoot {
 		return out
 	}
 	for _, entry := range entries {
-		name := strings.TrimSpace(entry.Name())
-		if name == "" || strings.HasPrefix(name, ".") {
+		rawName := entry.Name()
+		label := strings.TrimSpace(rawName)
+		if rawName == "" || label == "" || strings.HasPrefix(rawName, ".") {
 			continue
 		}
-		full := filepath.Join("/Volumes", name)
+		full := filepath.Join("/Volumes", rawName)
 		// Skip the symlink pointing back to "/" (typically "Macintosh HD"),
 		// while promoting its friendlier volume name onto the "/" entry.
 		if target, err := os.Readlink(full); err == nil && filepath.Clean(target) == "/" {
-			out[0].Label = name + " (/)"
+			out[0].Label = label + " (/)"
 			continue
 		}
 		info, err := os.Stat(full)
@@ -34,7 +35,7 @@ func listOSDrives() []FSRoot {
 		}
 		out = append(out, FSRoot{
 			ID:    "vol:" + full,
-			Label: name,
+			Label: label,
 			Path:  full,
 			Kind:  "drive",
 		})

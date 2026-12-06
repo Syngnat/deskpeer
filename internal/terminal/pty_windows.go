@@ -538,17 +538,30 @@ func resolveWindowsExecutable(target string, env []string, allowHostLookPath boo
 			exts = []string{".exe", ".com"}
 		}
 	}
-	for _, dir := range filepath.SplitList(pathVal) {
-		dir = strings.Trim(strings.TrimSpace(dir), `"`)
-		if dir == "" {
-			continue
-		}
-		for _, ext := range exts {
-			cand := filepath.Join(dir, target+ext)
-			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
-				return cand
+	var resolved string
+	probe := func() error {
+		for _, dir := range filepath.SplitList(pathVal) {
+			dir = strings.Trim(strings.TrimSpace(dir), `"`)
+			if dir == "" {
+				continue
+			}
+			for _, ext := range exts {
+				cand := filepath.Join(dir, target+ext)
+				if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+					resolved = cand
+					return nil
+				}
 			}
 		}
+		return nil
+	}
+	if !allowHostLookPath && winlock.IsRunningAsSystem() {
+		_ = winlock.WithActiveConsoleUserFS(probe)
+	} else {
+		_ = probe()
+	}
+	if resolved != "" {
+		return resolved
 	}
 	if allowHostLookPath {
 		if found, err := exec.LookPath(target); err == nil && found != "" {

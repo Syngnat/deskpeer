@@ -37,6 +37,18 @@ struct N4FileManagerDeletePrompt: Identifiable {
     let paths: [String]
 }
 
+enum FileManagerSheet: Identifiable {
+    case name(N4FileManagerNamePrompt)
+    case share(N4FileManagerShareItem)
+
+    var id: UUID {
+        switch self {
+        case .name(let prompt): return prompt.id
+        case .share(let item): return item.id
+        }
+    }
+}
+
 /// Dedicated top bar for N4 File Manager; leaf-observes SessionTelemetryStore so 1s RTT ticks never rebuild the file tables.
 struct N4FileManagerTopBar: View {
     @Environment(\.n4Palette) private var n4
@@ -56,7 +68,7 @@ struct N4FileManagerTopBar: View {
                 .foregroundStyle(n4.stageText)
                 .lineLimit(1)
 
-            pillBadge(text: L10n.t("文件传输"), fg: n4.stageAccent, bg: n4.stageAccent.opacity(0.16))
+            pillBadge(text: L10n.t("文件管理"), fg: n4.stageAccent, bg: n4.stageAccent.opacity(0.16))
 
             let rtt = telemetry.rttMs.map { " \($0)ms" } ?? ""
             pillBadge(text: "\(telemetry.pathLabel)\(rtt)", fg: n4.stageText, bg: n4.stageRaised)
@@ -175,7 +187,7 @@ struct N4FileManagerNameSheet: View {
                 Button(action: submit) {
                     Text(L10n.t("确认"))
                         .font(.system(size: N4TokensGen.textBase, weight: .bold))
-                        .foregroundStyle(n4.stageBg)
+                        .foregroundStyle(n4.stageAccentText)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(n4.stageAccent, in: btnShape)
                 }
@@ -215,7 +227,7 @@ struct N4FileManagerToolButton: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
-        let fg: Color = danger ? n4.stageDanger : (accent ? n4.stageBg : n4.stageText)
+        let fg: Color = danger ? n4.stageDanger : (accent ? n4.stageAccentText : n4.stageText)
         let bg: Color = danger ? n4.stageDanger.opacity(0.16) : (accent ? n4.stageAccent : n4.stageRaised)
         let border: Color = danger ? n4.stageDanger.opacity(0.45) : (accent ? n4.stageAccent : n4.stageBorder)
         Button(action: action) {
@@ -244,6 +256,8 @@ struct N4FileManagerEntryRow: View {
     let entry: FSEntry
     let selected: Bool
     let isLocalRootView: Bool
+    let canMutate: Bool
+    let showModTime: Bool
     let onToggleSelection: () -> Void
     let onOpenDirectory: () -> Void
     let onRename: () -> Void
@@ -263,7 +277,7 @@ struct N4FileManagerEntryRow: View {
             HStack(spacing: 8) {
                 Image(systemName: entry.isDir ? "folder.fill" : "doc.text.fill")
                     .font(.system(size: 15))
-                    .foregroundStyle(entry.isDir ? n4.warning : n4.stageMuted)
+                    .foregroundStyle(entry.isDir ? n4.stageWarning : n4.stageMuted)
                 Text(entry.name)
                     .font(.system(size: N4TokensGen.textSm, weight: entry.isDir ? .semibold : .regular))
                     .foregroundStyle(n4.stageText)
@@ -278,11 +292,13 @@ struct N4FileManagerEntryRow: View {
                 .lineLimit(1)
                 .frame(width: 68, alignment: .trailing)
 
-            Text(FSPathHelper.formatModTime(entry.modTime))
-                .font(.system(size: N4TokensGen.textXs, design: .monospaced))
-                .foregroundStyle(n4.stageMuted)
-                .lineLimit(1)
-                .frame(width: 86, alignment: .trailing)
+            if showModTime {
+                Text(FSPathHelper.formatModTime(entry.modTime))
+                    .font(.system(size: N4TokensGen.textXs, design: .monospaced))
+                    .foregroundStyle(n4.stageMuted)
+                    .lineLimit(1)
+                    .frame(width: 86, alignment: .trailing)
+            }
         }
         .padding(.horizontal, N4TokensGen.spaceS3)
         .padding(.vertical, 6)
@@ -298,7 +314,7 @@ struct N4FileManagerEntryRow: View {
             if side == .local && !entry.isDir, let onShare {
                 Button(L10n.t("分享"), action: onShare)
             }
-            if !isLocalRootView {
+            if canMutate && !isLocalRootView {
                 Button(L10n.t("重命名"), action: onRename)
                 Button(L10n.t("删除"), role: .destructive, action: onDelete)
             }

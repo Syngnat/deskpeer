@@ -131,7 +131,7 @@ func (s *liveSession) pollClipboardOnce(backend clipboard.Backend, counter clipb
 	}
 	clipboardCh := s.clipboardChannel()
 	perms := s.currentPermissions()
-	if s.agentOnly || s.shellOnly || !perms.Clipboard || !s.clipboardEnabled.Load() || clipboardCh == nil || clipboardCh.BufferedAmount() > 2<<20 {
+	if s.agentOnly || s.shellOnly || s.filesOnly || !perms.Clipboard || !s.clipboardEnabled.Load() || clipboardCh == nil || clipboardCh.BufferedAmount() > 2<<20 {
 		return
 	}
 	var seq uint64
@@ -169,7 +169,7 @@ func (s *liveSession) pollClipboardOnce(backend clipboard.Backend, counter clipb
 		return
 	}
 	perms = s.currentPermissions()
-	if s.agentOnly || s.shellOnly || !perms.Clipboard || !s.clipboardEnabled.Load() {
+	if s.agentOnly || s.shellOnly || s.filesOnly || !perms.Clipboard || !s.clipboardEnabled.Load() {
 		return
 	}
 	if err := clipboardCh.Send(session.EncodeFrame(byte(kind), data)); err != nil {
@@ -181,7 +181,7 @@ func (s *liveSession) pollClipboardOnce(backend clipboard.Backend, counter clipb
 }
 
 func (s *liveSession) handleClipboardWithBackend(data []byte, backend clipboard.Backend) {
-	if backend == nil || s.agentOnly || s.shellOnly || !s.currentPermissions().Clipboard || !s.clipboardEnabled.Load() {
+	if backend == nil || s.agentOnly || s.shellOnly || s.filesOnly || !s.currentPermissions().Clipboard || !s.clipboardEnabled.Load() {
 		return
 	}
 	rawKind, payload, err := session.DecodeFrame(data)

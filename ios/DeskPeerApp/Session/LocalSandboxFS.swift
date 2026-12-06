@@ -264,10 +264,16 @@ enum LocalSandboxFS {
         }
     }
 
-    static func importExternalURLs(_ urls: [URL], into preferredDirPath: String) throws -> [String] {
+    private static func isTemporaryPartFile(_ name: String) -> Bool {
+        name.hasPrefix(".deskpeer-") && name.hasSuffix(".part")
+    }
+
+    static func importExternalURLs(_ urls: [URL], into preferredDirPath: String) -> (importedPaths: [String], firstErrorMessage: String?) {
         let destDir = approvedLocalDir(for: preferredDirPath)
         let fm = FileManager.default
+        let coordinator = NSFileCoordinator(filePresenter: nil)
         var imported: [String] = []
+        var firstErrorMessage: String?
         for url in urls {
             let accessed = url.startAccessingSecurityScopedResource()
             defer {
@@ -275,13 +281,29 @@ enum LocalSandboxFS {
                     url.stopAccessingSecurityScopedResource()
                 }
             }
-            let rawName = url.lastPathComponent
-            let safeName = FileTransferSafety.safeName(rawName) ?? "imported-\(Wire.newId().prefix(6))"
-            let target = FileTransferSafety.uniqueDestinationURL(in: destDir, fileName: safeName, fileManager: fm)
-            try fm.copyItem(at: url, to: target)
-            imported.append(target.standardizedFileURL.path)
+            var coordError: NSError?
+            var copyError: Error?
+            var copiedPath: String?
+            coordinator.coordinate(readingItemAt: url, options: [], error: &coordError) { coordinatedURL in
+                let rawName = coordinatedURL.lastPathComponent.isEmpty ? url.lastPathComponent : coordinatedURL.lastPathComponent
+                let safeName = FileTransferSafety.safeName(rawName) ?? "imported-\(Wire.newId().prefix(6))"
+                let target = FileTransferSafety.uniqueDestinationURL(in: destDir, fileName: safeName, fileManager: fm)
+                do {
+                    try fm.copyItem(at: coordinatedURL, to: target)
+                    copiedPath = target.standardizedFileURL.path
+                } catch {
+                    copyError = error
+                }
+            }
+            if let copiedPath {
+                imported.append(copiedPath)
+            } else if firstErrorMessage == nil {
+                let err = copyError ?? coordError
+                let desc = err?.localizedDescription ?? ""
+                firstErrorMessage = desc.isEmpty ? FileManagerErrorText.localImportFailed : desc
+            }
         }
-        return imported
+        return (imported, firstErrorMessage)
     }
 
     static func collectTransferItems(paths: [String]) throws -> (items: [LocalTransferItem], totalBytes: Int64) {
@@ -299,7 +321,7 @@ enum LocalSandboxFS {
             guard let baseName = FileTransferSafety.safeName(url.lastPathComponent) else {
                 throw LocalSandboxFSError.invalidName
             }
-            if vals.isSymbolicLink == true {
+            if vals.isSymbolicLink == true || isTemporaryPartFile(baseName) {
                 continue
             }
             if vals.isRegularFile == true {
@@ -322,6 +344,8 @@ enum LocalSandboxFS {
             ) {
                 while let nextObj = enumerator.nextObject() {
                     guard let curURL = nextObj as? URL else { continue }
+                    let curName = curURL.lastPathComponent
+                    if isTemporaryPartFile(curName) { continue }
                     let curVals = try? curURL.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey])
                     if curVals?.isSymbolicLink == true {
                         if curVals?.isDirectory == true { enumerator.skipDescendants() }
@@ -336,8 +360,10 @@ enum LocalSandboxFS {
                         continue
                     }
                     if curVals?.isDirectory == true {
-                        let children = (try? fm.contentsOfDirectory(atPath: curURL.path)) ?? []
+                        let children = ((try? fm.contentsOfDirectory(atPath: curURL.path)) ?? [])
+                            .filter { !isTemporaryPartFile($0) }
                         if children.isEmpty {
+                            if items.count + 1 > FileTransferWire.maxFolderTransferFiles { throw LocalSandboxFSError.tooManyFiles }
                             foundAny = true
                             items.append(LocalTransferItem(localPath: curURL.path, relPath: safeRel, size: 0, isDir: true))
                         }
@@ -354,6 +380,7 @@ enum LocalSandboxFS {
                 }
             }
             if !foundAny {
+                if items.count + 1 > FileTransferWire.maxFolderTransferFiles { throw LocalSandboxFSError.tooManyFiles }
                 items.append(LocalTransferItem(localPath: url.path, relPath: baseName, size: 0, isDir: true))
             }
         }

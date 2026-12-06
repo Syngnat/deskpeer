@@ -16,7 +16,7 @@ struct N4SessionWarningBanner: View {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 13))
-                            .foregroundStyle(n4.warning)
+                            .foregroundStyle(n4.stageWarning)
                         Text(text)
                             .font(.system(size: N4TokensGen.textSm))
                             .foregroundStyle(n4.stageText)
@@ -28,7 +28,7 @@ struct N4SessionWarningBanner: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(n4.stageSurface.opacity(0.96), in: shape)
-                    .overlay(shape.stroke(n4.warning, lineWidth: 1))
+                    .overlay(shape.stroke(n4.stageWarning, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .padding(.horizontal, 16)

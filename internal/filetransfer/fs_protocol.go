@@ -130,17 +130,20 @@ func EncodeFSListResponses(base FSMessage, entries []FSEntry) ([][]byte, error) 
 		if err != nil {
 			return nil, err
 		}
+		if len(frame) > MaxFSFrameBytes {
+			return nil, fmt.Errorf("fs list envelope exceeds %d bytes", MaxFSFrameBytes)
+		}
 		return [][]byte{frame}, nil
 	}
 
-	// Measure base envelope overhead conservatively (reserve 64 bytes for chunk counters).
+	// Measure base envelope overhead conservatively (reserve 96 bytes for chunk counters).
 	overheadBytes, err := json.Marshal(base)
 	if err != nil {
 		return nil, err
 	}
 	budget := MaxFSFrameBytes - len(overheadBytes) - 96
-	if budget < 1024 {
-		budget = 1024
+	if budget < 256 {
+		return nil, fmt.Errorf("fs list envelope overhead (%d bytes) leaves insufficient chunk budget", len(overheadBytes))
 	}
 
 	var batches [][]FSEntry
@@ -175,6 +178,9 @@ func EncodeFSListResponses(base FSMessage, entries []FSEntry) ([][]byte, error) 
 		if err != nil {
 			return nil, err
 		}
+		if len(frame) > MaxFSFrameBytes {
+			return nil, fmt.Errorf("fs list chunk %d exceeds %d bytes (%d)", i, MaxFSFrameBytes, len(frame))
+		}
 		frames = append(frames, frame)
 	}
 	return frames, nil
@@ -192,11 +198,16 @@ type FSListAssembler struct {
 	order   []string
 }
 
+const maxFSListChunks = 4096
+
 // Add ingests a list chunk. When all chunks for RequestID have arrived it
 // returns the merged slice in chunk order and true.
 func (a *FSListAssembler) Add(msg FSMessage) ([]FSEntry, bool) {
 	if msg.ChunkCnt <= 1 {
 		return append([]FSEntry(nil), msg.Entries...), true
+	}
+	if msg.ChunkCnt > maxFSListChunks {
+		return nil, false
 	}
 	if msg.ChunkIdx < 0 || msg.ChunkIdx >= msg.ChunkCnt || msg.RequestID == "" {
 		return append([]FSEntry(nil), msg.Entries...), true
@@ -213,8 +224,12 @@ func (a *FSListAssembler) Add(msg FSMessage) ([]FSEntry, bool) {
 			a.order = a.order[1:]
 			delete(a.pending, oldest)
 		}
+		initCap := msg.ChunkCnt
+		if initCap > 64 {
+			initCap = 64
+		}
 		st = &pendingFSList{
-			chunks:   make(map[int][]FSEntry, msg.ChunkCnt),
+			chunks:   make(map[int][]FSEntry, initCap),
 			chunkCnt: msg.ChunkCnt,
 		}
 		a.pending[msg.RequestID] = st
@@ -229,6 +244,12 @@ func (a *FSListAssembler) Add(msg FSMessage) ([]FSEntry, bool) {
 		merged = append(merged, st.chunks[i]...)
 	}
 	delete(a.pending, msg.RequestID)
+	for i, existing := range a.order {
+		if existing == msg.RequestID {
+			a.order = append(a.order[:i], a.order[i+1:]...)
+			break
+		}
+	}
 	return merged, true
 }
 

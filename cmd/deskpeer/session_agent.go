@@ -832,7 +832,8 @@ func isTransientAgentPtyErrorCode(code string) bool {
 func isFatalAgentPtyErrorCode(code string) bool {
 	switch strings.ToLower(strings.TrimSpace(code)) {
 	case "pty_not_active", "pty_not_supported", "pty_failed", "pty_open_failed",
-		"agent_not_allowed", "workspace_not_allowed", "disabled", "policy_error", "no_active_console_user":
+		"agent_not_allowed", "workspace_not_allowed", "no_allowed_roots",
+		"disabled", "policy_error", "no_active_console_user":
 		return true
 	default:
 		return false

@@ -272,6 +272,7 @@ public struct FSListAssembler: Sendable {
     }
 
     public static let maxPendingAssemblies = 8
+    public static let maxChunkCount = 4096
     private var pending: [String: PendingList] = [:]
     private var order: [String] = []
 
@@ -285,8 +286,8 @@ public struct FSListAssembler: Sendable {
         if count <= 1 {
             return msg.entries ?? []
         }
-        if index < 0 || index >= count || reqId.isEmpty {
-            return msg.entries ?? []
+        guard count <= Self.maxChunkCount, index >= 0, index < count, !reqId.isEmpty else {
+            return nil
         }
         var state = pending[reqId]
         if state == nil || state?.chunkCnt != count {
@@ -589,7 +590,14 @@ public enum FileTransferSafety {
     }
 
     public static func isValidFileId(_ value: String) -> Bool {
-        value.utf8.count == 32
+        guard value.utf8.count == 32 else { return false }
+        for b in value.utf8 {
+            let isDigit = (b >= 0x30 && b <= 0x39)
+            let isLower = (b >= 0x61 && b <= 0x66)
+            let isUpper = (b >= 0x41 && b <= 0x46)
+            if !(isDigit || isLower || isUpper) { return false }
+        }
+        return true
     }
 
     /// Ensures `candidate` is strictly equal to or inside `container` using standardized paths.
@@ -971,6 +979,14 @@ public struct FileTransferQueueState: Equatable, Sendable {
         jobs[idx].status = .canceled
     }
 
+    public mutating func failAllActive(direction: FileTransferDirection? = nil, error: String) {
+        for idx in jobs.indices where jobs[idx].isActive {
+            if let direction, jobs[idx].direction != direction { continue }
+            jobs[idx].status = .failed
+            jobs[idx].error = error
+        }
+    }
+
     public mutating func clearCompleted() {
         jobs.removeAll(where: \.isTerminal)
     }
@@ -1068,6 +1084,9 @@ public struct FileManagerState: Equatable, Sendable {
 
 public enum FileManagerErrorText {
     public static var channelNotOpen: String { CoreL10n.t("文件传输通道尚未就绪，请稍候重试。") }
+    public static var channelClosed: String { CoreL10n.t("文件传输通道已断开。") }
+    public static var permissionDisabled: String { CoreL10n.t("目标设备已关闭文件传输权限，请在电脑端开启后重试。") }
+    public static var fsNotSupported: String { CoreL10n.t("目标设备的 DeskPeer 版本过旧，暂不支持远程文件浏览，请升级被控端后重试。") }
     public static var selectRemoteDirectoryFirst: String { CoreL10n.t("请先在远端进入一个可写入的目录。") }
     public static var selectFilesFirst: String { CoreL10n.t("请先勾选要操作的文件或文件夹。") }
     public static var invalidFileName: String { CoreL10n.t("名称不能为空且不能包含路径分隔符。") }
@@ -1087,11 +1106,14 @@ public enum FileManagerErrorText {
         let lowerCode = (code ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let raw = (fallback ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let lowerMsg = raw.lowercased()
-        if lowerCode == Wire.errorCodeFileTransfer && lowerMsg.contains("disabled") {
-            return CoreL10n.t("目标设备已关闭文件传输权限，请在电脑端开启后重试。")
+        if lowerCode == Wire.errorCodeFileTransfer && (lowerMsg.contains("disabled") || lowerMsg.contains("permission")) {
+            return permissionDisabled
         }
         if lowerMsg.contains("file transfer is disabled") {
-            return CoreL10n.t("目标设备已关闭文件传输权限，请在电脑端开启后重试。")
+            return permissionDisabled
+        }
+        if lowerMsg.contains("checksum") || lowerMsg.contains("sha256") || lowerMsg.contains("sha-256") {
+            return checksumMismatch
         }
         if lowerMsg.contains("select a directory first") {
             return selectRemoteDirectoryFirst

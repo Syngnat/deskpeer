@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/filetransfer"
@@ -259,9 +260,9 @@ func TestSessionFileManagerLocalAndRemoteProtocolState(t *testing.T) {
 		t.Fatalf("remote pane mismatch: title=%q count=%d", snap.Remote.Title, len(snap.Remote.Entries))
 	}
 
-	// Security: controller MUST refuse unapproved remote DestDir, and only accept approved transferID.
-	if got, err := cs.resolveControllerDownloadDir(filetransfer.Manifest{TransferID: "forged", DestDir: "/etc"}); err != nil || got != "" {
-		t.Fatalf("expected empty dir for forged transferID, got (%q, %v)", got, err)
+	// Security: controller MUST fail closed on unapproved TransferID (never fall back to default dir or remote DestDir).
+	if got, err := cs.resolveControllerDownloadDir(filetransfer.Manifest{TransferID: "forged", DestDir: "/etc"}); err == nil || got != "" {
+		t.Fatalf("expected error for forged transferID, got (%q, %v)", got, err)
 	}
 	fm.mu.Lock()
 	fm.approvedDownloadDirs["dl-ok"] = localDir
@@ -465,5 +466,170 @@ func TestHostApprovalIsolationForFileTransferClassicAndN4(t *testing.T) {
 	}
 	if ttClassicDock.HasText("Pause Remote Input") || ttClassicDock.HasText("Expand Shield") {
 		t.Fatal("Classic active files dock must hide desktop input/shield controls")
+	}
+}
+
+func TestFileManagerCR3SecurityLifecycleAndUXRegression(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	isolateThemeHooksForTest(t)
+
+	localDir := t.TempDir()
+	cs := &controllerSession{
+		id:          "sess-fm-cr3",
+		permissions: protocol.Permissions{Screen: true, Files: true}, // View-only + Files allowed
+		filesReady:  true,
+		done:        make(chan struct{}),
+	}
+	fm := cs.ensureFileManager()
+
+	// 1. resolveControllerDownloadDir MUST fail closed for unknown/unapproved TransferID.
+	if _, err := cs.resolveControllerDownloadDir(filetransfer.Manifest{TransferID: "unapproved-id"}); err == nil {
+		t.Fatal("resolveControllerDownloadDir must reject unapproved TransferID (fail closed)")
+	}
+
+	// 2. Multi-file download completes ONLY after BOTH ackReceived AND filesDone >= fileCount, then evicts approvedDownloadDirs.
+	taskID := "dl-race-1"
+	fm.mu.Lock()
+	fm.tasksByID[taskID] = &fileTransferTask{
+		id:        taskID,
+		direction: "download",
+		name:      "folder",
+		targetDir: localDir,
+		localPath: localDir,
+		status:    "active",
+		cancelCh:  make(chan struct{}),
+	}
+	fm.tasks = append(fm.tasks, fm.tasksByID[taskID])
+	fm.approvedDownloadDirs[taskID] = localDir
+	fm.mu.Unlock()
+
+	if dir, err := cs.resolveControllerDownloadDir(filetransfer.Manifest{TransferID: taskID}); err != nil || dir != localDir {
+		t.Fatalf("approved download dir = (%q, %v), want (%q, nil)", dir, err, localDir)
+	}
+	// File 1 arrives before DownloadAck -> must NOT prematurely finish!
+	cs.updateDownloadTaskFromEvent(filetransfer.Event{
+		Type:     "complete",
+		Manifest: filetransfer.Manifest{ID: "f1", TransferID: taskID},
+		Total:    100,
+	})
+	fm.mu.Lock()
+	if fm.tasksByID[taskID].status != "active" {
+		t.Fatalf("download finalized before ackReceived: status=%q", fm.tasksByID[taskID].status)
+	}
+	fm.mu.Unlock()
+
+	// DownloadAck arrives with FileCount=2 -> still active until File 2 finishes!
+	cs.handleFSDownloadAck(filetransfer.FSMessage{
+		Type:       filetransfer.FSMsgDownloadAck,
+		TransferID: taskID,
+		OK:         true,
+		FileCount:  2,
+		TotalBytes: 250,
+	})
+	fm.mu.Lock()
+	if fm.tasksByID[taskID].status != "active" {
+		t.Fatalf("download finalized at 1/2 files: status=%q", fm.tasksByID[taskID].status)
+	}
+	fm.mu.Unlock()
+
+	// File 2 arrives -> now completes AND evicts approvedDownloadDirs!
+	cs.updateDownloadTaskFromEvent(filetransfer.Event{
+		Type:     "complete",
+		Manifest: filetransfer.Manifest{ID: "f2", TransferID: taskID},
+		Total:    150,
+	})
+	fm.mu.Lock()
+	doneStatus := fm.tasksByID[taskID].status
+	fm.mu.Unlock()
+	if doneStatus != "done" {
+		t.Fatalf("download status after 2/2 = %q, want done", doneStatus)
+	}
+	if _, err := cs.resolveControllerDownloadDir(filetransfer.Manifest{TransferID: taskID}); err == nil {
+		t.Fatal("approvedDownloadDirs must be evicted immediately after download completion")
+	}
+
+	// 3. Filter prunes hidden selections & SelectedCount reflects visible entries only.
+	fm.mu.Lock()
+	fm.local.entries = []filetransfer.FSEntry{
+		{Name: "alpha.txt", Path: filepath.Join(localDir, "alpha.txt")},
+		{Name: "beta.txt", Path: filepath.Join(localDir, "beta.txt")},
+	}
+	fm.local.selected = map[string]bool{
+		filepath.Join(localDir, "alpha.txt"): true,
+		filepath.Join(localDir, "beta.txt"):  true,
+	}
+	fm.mu.Unlock()
+	cs.setFilePaneFilter("local", "alpha")
+	snap := cs.fileManagerSnapshot()
+	if snap.Local.SelectedCount != 1 {
+		t.Fatalf("SelectedCount after filter = %d, want 1", snap.Local.SelectedCount)
+	}
+	fm.mu.Lock()
+	sel := selectedEntriesInOrder(&fm.local)
+	fm.mu.Unlock()
+	if len(sel) != 1 || sel[0].Name != "alpha.txt" {
+		t.Fatalf("selectedEntriesInOrder after filter = %+v, want only alpha.txt", sel)
+	}
+
+	// 4. closeFileManagerModal is ignored while modal.busy == true.
+	fm.mu.Lock()
+	fm.modal = fileManagerModal{kind: "mkdir", side: "remote", busy: true}
+	fm.mu.Unlock()
+	cs.closeFileManagerModal()
+	fm.mu.Lock()
+	if fm.modal.kind != "mkdir" || !fm.modal.busy {
+		t.Fatalf("closeFileManagerModal must not dismiss busy modal: %+v", fm.modal)
+	}
+	fm.modal = fileManagerModal{}
+	fm.mu.Unlock()
+
+	// 5. FSMsgHello{OK: false} sets fm.ready=true so standalone Waiting Overlay clears to show error banner.
+	fm.standalone.Store(true)
+	fm.ready.Store(false)
+	rawHelloErr, _ := filetransfer.EncodeFSMessage(filetransfer.FSMessage{
+		Type:  filetransfer.FSMsgHello,
+		OK:    false,
+		Error: "File transfer is disabled on the remote device.",
+	})
+	cs.handleFSMessage(rawHelloErr)
+	if !fm.ready.Load() {
+		t.Fatal("FSMsgHello error must set fm.ready=true so standalone Files session reveals the error banner")
+	}
+
+	// 6. canCaptureWinKey is blocked when file manager is open.
+	fm.standalone.Store(false)
+	fm.open.Store(true)
+	cs.sessionWinFocused.Store(true)
+	cs.permissions = protocol.AllPermissions()
+	if cs.canCaptureWinKey() {
+		t.Fatal("canCaptureWinKey must be false while dual-pane file manager overlay is open")
+	}
+
+	// 7. Live permission revocation cancels active tasks & closes non-standalone file manager.
+	fm.mu.Lock()
+	fm.tasksByID["dl-revoke"] = &fileTransferTask{id: "dl-revoke", direction: "download", status: "active", cancelCh: make(chan struct{})}
+	fm.tasks = append(fm.tasks, fm.tasksByID["dl-revoke"])
+	fm.approvedDownloadDirs["dl-revoke"] = localDir
+	fm.mu.Unlock()
+	cs.setPermissions(protocol.Permissions{Screen: true, Files: false})
+	if fm.open.Load() {
+		t.Fatal("revoking Files permission must close non-standalone file manager overlay")
+	}
+	if _, err := cs.resolveControllerDownloadDir(filetransfer.Manifest{TransferID: "dl-revoke"}); err == nil {
+		t.Fatal("revoking Files permission must clear approvedDownloadDirs")
+	}
+
+	// 8. N4 View-Only session with Files=true keeps FilesDisabled=false (toolbar button enabled).
+	a, _ := makeTestAppWithUpdateQueue(t, appearanceLight)
+	csVO := &controllerSession{
+		id:          "sess-vo-files",
+		permissions: protocol.Permissions{Screen: true, Files: true},
+		filesReady:  true,
+		done:        make(chan struct{}),
+	}
+	csVO.channels.Files = &webrtc.DataChannel{}
+	stVO := a.buildN4SessionState(&ui.Context{}, csVO, sessionStageStatus{})
+	if !stVO.ViewOnly || stVO.FilesDisabled {
+		t.Fatalf("View-Only with Files=true: ViewOnly=%v FilesDisabled=%v, want (true, false)", stVO.ViewOnly, stVO.FilesDisabled)
 	}
 }

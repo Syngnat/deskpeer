@@ -735,6 +735,9 @@ func (cs *controllerSession) bindChannels() {
 		cs.mu.Unlock()
 		cs.updateSessionUI(func() {})
 	})
+	cs.channels.Files.OnClose(func() {
+		cs.handleFilesChannelClosed()
+	})
 	cs.channels.Files.OnMessage(func(msg webrtc.DataChannelMessage) {
 		cs.handleFile(msg.Data)
 	})
@@ -897,11 +900,17 @@ func (cs *controllerSession) handleFile(data []byte) {
 	}
 	event, err := receiver.Handle(data)
 	if err != nil {
+		if errors.Is(err, filetransfer.ErrFileRejectedOrCanceled) {
+			return
+		}
 		if errors.Is(err, filetransfer.ErrClipboardFilesDisabled) {
 			log.Printf("session %s ignoring clipboard file transfer (disabled)", cs.id)
 			return
 		}
 		log.Printf("session %s file receive failed: %v", cs.id, err)
+		if strings.TrimSpace(event.Manifest.TransferID) != "" {
+			cs.failFileTask(event.Manifest.TransferID, err.Error())
+		}
 		_ = cs.sendControlMsg(protocol.ControlMessage{Type: protocol.ControlError, Code: protocol.ErrorCodeFileTransfer, Message: "File receive failed: " + err.Error()})
 		cs.updateFileTransfer("receive", "", tr("File transfer"), err.Error(), 0, 0, false, badgeDanger, 0)
 		cs.updateSessionUI(func() {
@@ -912,15 +921,17 @@ func (cs *controllerSession) handleFile(data []byte) {
 	switch event.Type {
 	case "start", "progress":
 		trackedInQueue := cs.updateDownloadTaskFromEvent(event)
+		isStart := event.Type == "start"
 		if event.Manifest.Purpose != filetransfer.PurposeClipboard && (!trackedInQueue || !cs.isFileManagerOpen()) {
-			isStart := event.Type == "start"
 			if isStart || cs.shouldEmitFileTransferProgressUI(event.Sent, event.Total, false) {
 				cs.updateFileTransfer("receive", event.Manifest.ID, event.Manifest.Name, formatTransferProgress(event.Sent, event.Total), event.Sent, event.Total, true, badgeAccent, 0)
+				if !trackedInQueue {
+					cs.updateSessionUI(func() {
+						cs.status = fmt.Sprintf(tr("Receiving %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
+					})
+				}
 			}
 		}
-		cs.updateSessionUI(func() {
-			cs.status = fmt.Sprintf(tr("Receiving %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
-		})
 	case "complete":
 		if event.Manifest.Purpose == filetransfer.PurposeClipboard {
 			if !cs.permissionSnapshot().ClipboardFiles {
@@ -939,9 +950,11 @@ func (cs *controllerSession) handleFile(data []byte) {
 		if !trackedInQueue || !cs.isFileManagerOpen() {
 			cs.markFileTransferCompleted("receive", event.Manifest.ID, event.Manifest.Name, event.Path, event.Total)
 		}
-		cs.updateSessionUI(func() {
-			cs.status = tr("File received: ") + event.Path
-		})
+		if !trackedInQueue {
+			cs.updateSessionUI(func() {
+				cs.status = tr("File received: ") + event.Path
+			})
+		}
 	case "cancel":
 		cs.updateDownloadTaskFromEvent(event)
 	}
@@ -998,6 +1011,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 			cs.setPermissions(*message.Permissions)
 		}
 		cs.setRemoteSystemActions(message.SystemActions)
+		cs.updateSessionUI(func() {})
 	case protocol.ControlMonitors:
 		cs.updateSessionUI(func() {
 			cs.monitors = message.Monitors
@@ -1106,6 +1120,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 		}
 		if warnCode == protocol.ErrorCodeFileTransfer {
 			cs.failActiveFileTransfer(localized)
+			cs.failActiveFileManagerTasks(localized)
 		}
 		ttl := 15 * time.Second
 		if warnCode == protocol.ErrorCodeDesktopUnavailable {
@@ -1127,16 +1142,18 @@ func (cs *controllerSession) handleControl(data []byte) {
 			cs.updateSessionUI(func() {})
 		}
 	case protocol.ControlFileProgress:
-		if message.FileDone || (message.Total > 0 && message.Sent >= message.Total) {
-			cs.markFileTransferCompleted("send", message.FileID, message.FileName, message.FilePath, message.Total)
-		} else if message.Total > 0 && !cs.isFileTransferCompleted(message.FileID) && cs.shouldEmitFileTransferProgressUI(message.Sent, message.Total, false) {
-			cs.updateFileTransfer("send", message.FileID, message.FileName, formatTransferProgress(message.Sent, message.Total), message.Sent, message.Total, true, badgeAccent, 0)
-		}
-		cs.updateSessionUI(func() {
-			if message.Total > 0 {
-				cs.status = fmt.Sprintf(tr("File %s: %d/%d"), message.FileName, message.Sent, message.Total)
+		if !cs.isFileManagerOpen() {
+			if message.FileDone || (message.Total > 0 && message.Sent >= message.Total) {
+				cs.markFileTransferCompleted("send", message.FileID, message.FileName, message.FilePath, message.Total)
+			} else if message.Total > 0 && !cs.isFileTransferCompleted(message.FileID) && cs.shouldEmitFileTransferProgressUI(message.Sent, message.Total, false) {
+				cs.updateFileTransfer("send", message.FileID, message.FileName, formatTransferProgress(message.Sent, message.Total), message.Sent, message.Total, true, badgeAccent, 0)
 			}
-		})
+			cs.updateSessionUI(func() {
+				if message.Total > 0 {
+					cs.status = fmt.Sprintf(tr("File %s: %d/%d"), message.FileName, message.Sent, message.Total)
+				}
+			})
+		}
 	}
 }
 
@@ -1886,7 +1903,7 @@ func (cs *controllerSession) tryHandleShortcutKeyEvent(ev ui.InputEvent) bool {
 }
 
 func (a *app) registerSessionWindowShortcuts(c *ui.Context, cs *controllerSession) {
-	if a == nil || c == nil || (cs != nil && cs.isNonDesktopMode()) {
+	if a == nil || c == nil || (cs != nil && (cs.isNonDesktopMode() || cs.isHeadlessMode() || cs.isFileManagerOpen())) {
 		return
 	}
 	prefs := a.shortcutPrefs()
@@ -2108,6 +2125,7 @@ func (cs *controllerSession) inputAllowed(eventType string) bool {
 func (cs *controllerSession) setPermissions(permissions protocol.Permissions) {
 	permissions = permissions.Normalized()
 	cs.permissionsMu.Lock()
+	hadFiles := cs.permissions.Files
 	cs.permissions = permissions
 	cs.permissionsMu.Unlock()
 	if !permissions.AudioSystem {
@@ -2125,6 +2143,9 @@ func (cs *controllerSession) setPermissions(permissions protocol.Permissions) {
 	if !permissions.Clipboard {
 		cs.clipboardSyncEnabled.Store(false)
 		cs.cancelClipboardFiles()
+	}
+	if hadFiles && !permissions.Files {
+		cs.handleFilesPermissionRevoked()
 	}
 }
 

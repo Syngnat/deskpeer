@@ -26,7 +26,9 @@ func renderFileManagerModals(c *ui.Context, tok styles.Tokens, st uibridge.Sessi
 					}
 					ui.Icon(c, icons.SVG(ic)).Size(18, 18).TextColor(tok.ColorTextPrimary)
 					ui.Text(c, m.Title).FontSize(styles.TextMD).FontWeight(700).TextColor(tok.ColorTextPrimary).Grow(1)
-					kit.IconKeycap(c, tok, icons.Close, act.Translate("Close"), 26, true, false, reduceMotion, act.Files.CloseModal)
+					if !m.Busy {
+						kit.IconKeycap(c, tok, icons.Close, act.Translate("Close"), 26, true, false, reduceMotion, act.Files.CloseModal)
+					}
 				})
 
 				if m.Message != "" {

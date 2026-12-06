@@ -3658,4 +3658,94 @@ final class DeskPeerCoreTests: XCTestCase {
         ))
     }
 
+    func testCRv3SecurityQueueTerminalAndAgentRegressions() {
+        // 1. Strict 32-char hex file ID validation rejects path traversal
+        XCTAssertTrue(FileTransferSafety.isValidFileId("0123456789abcdef0123456789abcdef"))
+        XCTAssertTrue(FileTransferSafety.isValidFileId("0123456789ABCDEF0123456789ABCDEF"))
+        XCTAssertFalse(FileTransferSafety.isValidFileId("../../../../etc/passwd0123456789"))
+        XCTAssertFalse(FileTransferSafety.isValidFileId("0123456789abcdef/123456789abcdef"))
+        XCTAssertFalse(FileTransferSafety.isValidFileId("0123456789abcdefg123456789abcdef"))
+        XCTAssertFalse(FileTransferSafety.isValidFileId("0123456789abcdef"))
+
+        // 2. FSListAssembler rejects chunkCnt > 4096 and out-of-range chunkIdx
+        var assembler = FSListAssembler()
+        XCTAssertNil(assembler.add(FSMessage(
+            type: FSMessageType.list,
+            requestId: "req-dos",
+            entries: [FSEntry(name: "x", path: "/x")],
+            chunkIdx: 0,
+            chunkCnt: FSListAssembler.maxChunkCount + 1
+        )))
+        XCTAssertNil(assembler.add(FSMessage(
+            type: FSMessageType.list,
+            requestId: "req-bad",
+            entries: [FSEntry(name: "x", path: "/x")],
+            chunkIdx: 4,
+            chunkCnt: 4
+        )))
+
+        // 3. Late download_ack(ok: false) & failAllActive
+        var queue = FileTransferQueueState()
+        queue.enqueue(FileTransferJob(id: "dl-1", direction: .download, title: "dir", fileCount: 2, status: .queued))
+        queue.markDownloadAck(transferId: "dl-1", fileCount: 2, totalBytes: 2048, ok: true, error: nil)
+        XCTAssertEqual(queue.jobs.first(where: { $0.id == "dl-1" })?.status, .running)
+        queue.markDownloadAck(transferId: "dl-1", fileCount: 2, totalBytes: 2048, ok: false, error: "io_error")
+        XCTAssertEqual(queue.jobs.first(where: { $0.id == "dl-1" })?.status, .failed)
+
+        queue.enqueue(FileTransferJob(id: "up-1", direction: .upload, title: "a.bin", fileCount: 1, totalBytes: 100, status: .running))
+        queue.enqueue(FileTransferJob(id: "done-1", direction: .upload, title: "b.bin", fileCount: 1, totalBytes: 100, status: .completed))
+        queue.failAllActive(error: FileManagerErrorText.channelClosed)
+        XCTAssertEqual(queue.jobs.first(where: { $0.id == "up-1" })?.status, .failed)
+        XCTAssertEqual(queue.jobs.first(where: { $0.id == "done-1" })?.status, .completed)
+
+        // 4. Ctrl+Space encodes NUL
+        XCTAssertEqual(TerminalInputHelper.encodeCtrlText(" "), Data([0x00]))
+        XCTAssertNil(TerminalInputHelper.encodeCtrlText("  "))
+
+        // 5. AgentStreamReducer ptyReady clearing & addingRootPath preservation
+        var state = AgentStreamReducer.reduce(
+            state: AgentSessionState(),
+            message: AgentMessage(
+                type: AgentMessage.typeCatalog,
+                catalog: AgentCatalog(
+                    agents: [AgentDescriptor(id: "claude", name: "Claude", available: true, supportsStream: true, supportsPty: true)],
+                    allowedRoots: ["/work"],
+                    defaultAgentId: "claude",
+                    defaultCwd: "/work"
+                )
+            )
+        )
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(type: AgentMessage.typePtyReady, conversationId: "c1"))
+        XCTAssertTrue(state.ptyReady)
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(type: AgentMessage.typeError, error: "busy", errorCode: "pty_input_backpressure"))
+        XCTAssertTrue(state.ptyReady)
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(type: AgentMessage.typeError, error: "revoked", errorCode: "no_allowed_roots"))
+        XCTAssertFalse(state.ptyReady)
+        XCTAssertNotNil(state.ptyError)
+
+        state = AgentStreamReducer.beginAddRoot(state: state, cwd: "/extra/new-repo", requestId: "req-add-1")
+        state = AgentStreamReducer.reduce(
+            state: state,
+            message: AgentMessage(
+                type: AgentMessage.typeCatalog,
+                requestId: "req-other",
+                catalog: AgentCatalog(agents: state.agents, allowedRoots: ["/work"], defaultAgentId: "claude", defaultCwd: "/work")
+            )
+        )
+        XCTAssertEqual(state.addingRootPath, "/extra/new-repo")
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(type: AgentMessage.typeError, requestId: "req-add-1", error: "denied"))
+        XCTAssertNil(state.addingRootPath)
+        XCTAssertNil(state.pendingAddRootRequestId)
+
+        // 6. SignalErrorFormatter, TerminalErrorText & RemoteSessionPolicy localizations
+        XCTAssertTrue(SignalErrorFormatter.format("Remote shell terminal is disabled on this device.").contains("远程 Shell"))
+        XCTAssertTrue(SignalErrorFormatter.format("Remote shell terminal is not supported on this operating system.").contains("操作系统"))
+        XCTAssertTrue(TerminalErrorText.localized(code: "terminal_unsupported", fallback: nil).contains("操作系统"))
+        XCTAssertTrue(TerminalErrorText.localized(code: "policy_error", fallback: nil).contains("策略配置"))
+        XCTAssertTrue(TerminalErrorText.localized(code: "terminal_not_active", fallback: nil).contains("尚未启动"))
+        XCTAssertTrue(RemoteSessionPolicy.localizedRemoteError(code: Wire.errorCodeFileTransfer, message: "File transfer is disabled on this device.").contains("文件传输"))
+        XCTAssertTrue(RemoteSessionPolicy.localizedRemoteError(code: Wire.errorCodeFileTransfer, message: "permission_denied").contains("文件传输"))
+        XCTAssertTrue(RemoteSessionPolicy.localizedRemoteError(code: Wire.errorCodeFileTransfer, message: "").contains("文件"))
+    }
+
 }

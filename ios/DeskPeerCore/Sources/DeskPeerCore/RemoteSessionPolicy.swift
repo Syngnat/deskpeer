@@ -14,6 +14,7 @@ public enum RemoteSessionPolicy {
     public static let errorCodeDesktopUnavailable = "desktop_unavailable"
     public static let errorCodeInputSASService = "input_sas_service_required"
     public static let errorCodeInputSecureDesktop = "input_secure_desktop_required"
+    public static let errorCodeFileTransfer = Wire.errorCodeFileTransfer
     public static let desktopUnavailableWarningKey = CoreL10n.key("远端桌面视频暂时不可用（正在重新配置采集或处于安全桌面），正在等待恢复…")
     public static var desktopUnavailableWarningText: String { CoreL10n.t(desktopUnavailableWarningKey) }
     public static var sasRequiresServiceWarningText: String {
@@ -59,6 +60,9 @@ public enum RemoteSessionPolicy {
         }
         if code == errorCodeInputSecureDesktop {
             return secureDesktopRequiresServiceWarningText
+        }
+        if code == errorCodeFileTransfer {
+            return FileManagerErrorText.localized(code: code, fallback: message)
         }
         if code == "input_privilege_required" {
             let lower = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

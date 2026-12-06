@@ -344,6 +344,7 @@ func (a *app) buildN4HostState() uibridge.HostState {
 		Disconnecting:       a.hostSessionDisconnecting,
 		DisconnectLabel:     a.hostSessionDisconnectLabel(),
 		ShieldExpanded:      !activeNonDesktop && a.hostShieldExpanded,
+		OverlayHidden:       a.hostSessionOverlayHiddenID != "" && a.hostSessionOverlayHiddenID == a.hostSession.SessionID,
 		PrivacyCurtain:      a.hostSession.PrivacyCurtain,
 		PrivacySupported:    privacyCurtainSupported(),
 		LocalInputPriority:  a.hostSession.LocalInputPriority,
@@ -366,6 +367,7 @@ func (a *app) buildN4HostActions() uibridge.HostActions {
 		ToggleShieldExpand: func() {
 			a.toggleHostShieldExpanded()
 		},
+		RestoreOverlay:      a.restoreHostSessionOverlay,
 		TogglePrivacy:       a.toggleHostPrivacyCurtain,
 		ToggleLocalPriority: a.toggleHostLocalPriority,
 		Disconnect:          a.disconnectHostSession,
