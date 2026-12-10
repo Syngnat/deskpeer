@@ -119,12 +119,11 @@ func (a *app) initLocalUIPrefs(envURL string) {
 	if strings.TrimSpace(envURL) != "" {
 		prefs.ServerURL = editableServerURL(envURL)
 	}
-	if envPreset := strings.TrimSpace(os.Getenv("DESKPEER_UI_PRESET")); envPreset != "" {
+	if envPreset := envPresetOverride(); envPreset != "" {
 		resolved := ResolveThemePreset(envPreset)
-		if strings.EqualFold(resolved.ID, envPreset) {
-			prefs.AccountPrefs.ThemePreset = resolved.ID
-			prefs.AccountPrefs.ColorMode = resolved.DefaultAppearance
-		}
+		prefs.AccountPrefs.ThemePreset = resolved.ID
+		prefs.AccountPrefs.ColorMode = resolved.DefaultAppearance
+		a.presetOverrideActive = true
 	}
 	a.localPrefs = prefs
 	a.accountPrefs = prefs.AccountPrefs
@@ -172,7 +171,28 @@ func (a *app) showToast(msg string, tone badgeTone) {
 	})
 }
 
+// envPresetOverride returns the theme preset forced by DESKPEER_UI_PRESET.
+// The override wins over account sync so a developer can preview a preset
+// without mutating the account's saved preferences.
+func envPresetOverride() string {
+	raw := strings.TrimSpace(os.Getenv("DESKPEER_UI_PRESET"))
+	if raw == "" {
+		return ""
+	}
+	resolved := ResolveThemePreset(raw)
+	if !strings.EqualFold(resolved.ID, raw) {
+		return ""
+	}
+	return resolved.ID
+}
+
 func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist bool) {
+	if a.presetOverrideActive {
+		if env := envPresetOverride(); env != "" {
+			prefs.ThemePreset = env
+			prefs.ColorMode = ResolveThemePreset(env).DefaultAppearance
+		}
+	}
 	resolved := ResolveThemePreset(prefs.ThemePreset)
 	prefs.ThemePreset = resolved.ID
 	if prefs.BitrateCapMbps <= 0 {
@@ -242,16 +262,18 @@ func preserveLegacyPreferences(incoming client.AccountPreferences, local LocalUI
 			incoming.BitrateCapMbps = local.AccountPrefs.BitrateCapMbps
 		}
 	}
-	if local.AccountPrefs.ThemePreset == PresetIDN4 && incoming.ThemePreset != PresetIDN4 && len(available) > 0 {
-		serverSupportsN4 := false
+	localPreset := ResolveThemePreset(local.AccountPrefs.ThemePreset).ID
+	if (localPreset == PresetIDN4 || localPreset == PresetIDMinimal) &&
+		ResolveThemePreset(incoming.ThemePreset).ID != localPreset && len(available) > 0 {
+		serverSupportsPreset := false
 		for _, p := range available {
-			if strings.EqualFold(strings.TrimSpace(p.ID), PresetIDN4) {
-				serverSupportsN4 = true
+			if strings.EqualFold(strings.TrimSpace(p.ID), localPreset) {
+				serverSupportsPreset = true
 				break
 			}
 		}
-		if !serverSupportsN4 {
-			incoming.ThemePreset = PresetIDN4
+		if !serverSupportsPreset {
+			incoming.ThemePreset = localPreset
 		}
 	}
 	if !incoming.AutoLockKnown && (local.AccountPrefs.AutoLockOnDisconnect || local.AutoLockOnDisconnect) {

@@ -50,6 +50,7 @@ type palette struct {
 	OverlayBG     ui.Color
 	OverlayBorder ui.Color
 	OverlayText   ui.Color
+	HeroScrim     ui.LinearGradient
 
 	Border        ui.Color
 	BorderStrong  ui.Color
@@ -105,42 +106,42 @@ type palette struct {
 var (
 	deskpeerLogoSVG  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none"><path d="M12.23 1.79C13.52 1.85 14.93 1.96 16.01 2.74C16.19 2.90 16.34 3.10 16.44 3.32C16.48 3.48 16.54 3.64 16.50 3.81C16.41 4.08 16.26 4.32 16.08 4.54C12.76 8.10 11.92 13.16 12.11 17.85C12.11 18.40 12.29 18.90 12.29 19.60L12.29 21.82L11.81 22.18L11.81 19.60C11.81 18.90 11.91 18.52 11.91 17.97C11.86 17.64 11.79 17.30 11.64 17.00C9.78 13.76 6.24 12.06 2.86 10.89C2.59 10.70 2.44 10.36 2.42 10.04C2.96 6.53 5.64 3.71 8.76 2.47C8.82 2.44 8.87 2.41 8.93 2.39C9.99 2.02 11.11 1.81 12.23 1.79Z" fill="currentColor"/><path d="M17.26 4.66C19.09 6.00 21.13 7.69 21.58 10.04C21.63 10.62 21.12 11.09 20.54 11.11C19.90 11.34 19.27 11.60 18.65 11.88C16.53 12.85 14.52 14.18 13.10 16.05C13.05 11.96 14.04 7.93 16.75 5.07C16.87 4.92 16.98 4.77 17.26 4.66Z" fill="currentColor"/></svg>`))
 	deskpeerBrandSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none"><path d="M16.43 3.66C16.55 3.93 16.68 4.21 16.91 4.42C18.78 5.68 20.60 7.26 21.45 9.43C21.51 9.62 21.57 9.83 21.58 10.04C21.59 10.36 21.46 10.71 21.17 10.89C17.79 12.04 14.35 13.82 12.46 17.00C12.32 17.26 12.24 17.55 12.20 17.85L12.01 17.85C11.81 13.16 12.65 8.10 15.97 4.54C16.15 4.32 16.30 4.08 16.39 3.81L16.43 3.66Z" fill="#DD5628"/><path d="M12.23 1.79C13.52 1.85 14.93 1.96 16.01 2.74C16.19 2.90 16.34 3.10 16.44 3.32C16.48 3.48 16.54 3.64 16.50 3.81C16.41 4.08 16.26 4.32 16.08 4.54C12.76 8.10 11.92 13.16 12.11 17.85C12.11 18.40 12.29 18.90 12.29 19.60L12.29 21.82L11.81 22.18L11.81 19.60C11.81 18.90 11.91 18.52 11.91 17.97C11.86 17.64 11.79 17.30 11.64 17.00C9.78 13.76 6.24 12.06 2.86 10.89C2.59 10.70 2.44 10.36 2.42 10.04C2.96 6.53 5.64 3.71 8.76 2.47C8.82 2.44 8.87 2.41 8.93 2.39C9.99 2.02 11.11 1.81 12.23 1.79Z" fill="#303030"/></svg>`))
-	monitorSVG      = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7"/><path d="M12 16v4.5"/></svg>`))
-	laptopSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="11.5" rx="2"/><path d="M2.5 19.5h19"/></svg>`))
-	smartphoneSVG   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="2.5" width="11" height="19" rx="2.2"/><path d="M10.5 18h3"/></svg>`))
-	shieldSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 7.9-7.5 9.5-4.3-1.6-7.5-4.9-7.5-9.5V6L12 3z"/><path d="M9.5 12.2l1.8 1.8 3.5-3.6"/></svg>`))
-	keySVG          = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.8" cy="14.8" r="3.8"/><path d="M10.6 12L19.5 4"/><path d="M16 7l2.5 2.5"/><path d="M18.5 4.8l2.2 2.2"/></svg>`))
-	linkSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13.5a4.2 4.2 0 0 0 6 0l2.8-2.8a4.2 4.2 0 0 0-6-6l-1.5 1.5"/><path d="M14 10.5a4.2 4.2 0 0 0-6 0l-2.8 2.8a4.2 4.2 0 0 0 6 6l1.5-1.5"/></svg>`))
-	alertSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 8.2v4.3"/><circle cx="12" cy="15.8" r="0.8" fill="currentColor" stroke="none"/></svg>`))
-	infoSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 15.8v-4.3"/><circle cx="12" cy="8.2" r="0.8" fill="currentColor" stroke="none"/></svg>`))
-	chevronRightSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6.5L15 12l-5.5 5.5"/></svg>`))
-	chevronLeftSVG  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6.5L9 12l5.5 5.5"/></svg>`))
-	settingsSVG     = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.6"/><path d="M9.99 6.77L10.16 4.01h3.68l0.17 2.76A5.6 5.6 0 0 1 15.52 7.65L18.00 6.41l1.84 3.19-2.31 1.52A5.6 5.6 0 0 1 17.53 12.88L19.84 14.40l-1.84 3.19-2.48-1.24A5.6 5.6 0 0 1 14.01 17.23L13.84 19.99h-3.68l-0.17-2.76A5.6 5.6 0 0 1 8.48 16.35L6.00 17.59l-1.84-3.19 2.31-1.52A5.6 5.6 0 0 1 6.47 11.12L4.16 9.60l1.84-3.19 2.48 1.24A5.6 5.6 0 0 1 9.99 6.77Z"/></svg>`))
-	refreshSVG      = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.4-4.6L4 8.5"/><path d="M4 4.5v4h4"/><path d="M4 13a8 8 0 0 0 14.4 4.6L20 15.5"/><path d="M20 19.5v-4h-4"/></svg>`))
-	logOutSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 20.5H5.5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2h4"/><path d="M16 16.5l4.5-4.5L16 7.5"/><path d="M20.5 12H9.5"/></svg>`))
-	mailSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 7.5L12 13l8.5-5.5"/></svg>`))
-	lockSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="11" width="15" height="9.5" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>`))
-	eyeSVG          = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="3"/></svg>`))
-	eyeOffSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 17.5A10.4 10.4 0 0 1 12 18c-6 0-9.5-6-9.5-6a17.5 17.5 0 0 1 5-5.5"/><path d="M10 5.7A10.2 10.2 0 0 1 12 6c6 0 9.5 6 9.5 6a17.6 17.6 0 0 1-2.4 3.4"/><path d="M14.1 14.1a3 3 0 0 1-4.2-4.2"/><path d="M3.5 3.5l17 17"/></svg>`))
-	arrowRightSVG   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12h15"/><path d="M13 6l6.5 6-6.5 6"/></svg>`))
-	playSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4.8l12.5 7.2-12.5 7.2V4.8z"/></svg>`))
-	searchSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.8" cy="10.8" r="6.8"/><path d="M19.8 19.8l-3.9-3.9"/></svg>`))
-	sortSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4v16"/><path d="m4.5 7.5 3.5-3.5 3.5 3.5"/><path d="M16 20V4"/><path d="m12.5 16.5 3.5 3.5 3.5-3.5"/></svg>`))
-	serverSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.5"/><circle cx="7.5" cy="7.25" r="0.8" fill="currentColor"/><circle cx="7.5" cy="16.75" r="0.8" fill="currentColor"/></svg>`))
-	plusSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>`))
-	closeSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 6.5l-11 11"/><path d="M6.5 6.5l11 11"/></svg>`))
-	copySVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11.5" height="11.5" rx="2"/><path d="M5 15H4.5a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2H13a2 2 0 0 1 2 2V5"/></svg>`))
-	checkSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19.5 7"/></svg>`))
-	clockSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>`))
-	keyboardSVG     = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M6.5 9.5h.01"/><path d="M10.2 9.5h.01"/><path d="M13.8 9.5h.01"/><path d="M17.5 9.5h.01"/><path d="M7.5 13h.01"/><path d="M12 13h.01"/><path d="M16.5 13h.01"/><path d="M7.5 16h9"/></svg>`))
-	moreSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>`))
-	volumeSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg>`))
-	slidersSVG      = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="14" y2="7"/><line x1="18" y1="7" x2="20" y2="7"/><circle cx="16" cy="7" r="2"/><line x1="4" y1="17" x2="8" y2="17"/><line x1="12" y1="17" x2="20" y2="17"/><circle cx="10" cy="17" r="2"/></svg>`))
-	fileUploadSVG   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5L14 3.5z"/><polyline points="14 3.5 14 8.5 19 8.5"/><path d="M12 17v-5.5"/><path d="m9.5 14 2.5-2.5 2.5 2.5"/></svg>`))
-	activitySVG     = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 20 9 4 6 12 2 12"/></svg>`))
-	chevronDownSVG  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`))
-	allWindowsSVG   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="12.5" x2="21" y2="12.5"/><line x1="13" y1="4" x2="13" y2="12.5"/><line x1="9" y1="12.5" x2="9" y2="20"/><line x1="15" y1="12.5" x2="15" y2="20"/></svg>`))
-	showDesktopSVG  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7"/><path d="M12 16v4.5"/><circle cx="7.5" cy="7.5" r="0.85" fill="currentColor" stroke="none"/><circle cx="11" cy="7.5" r="0.85" fill="currentColor" stroke="none"/><circle cx="7.5" cy="11.2" r="0.85" fill="currentColor" stroke="none"/><circle cx="11" cy="11.2" r="0.85" fill="currentColor" stroke="none"/></svg>`))
+	monitorSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7"/><path d="M12 16v4.5"/></svg>`))
+	laptopSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="11.5" rx="2"/><path d="M2.5 19.5h19"/></svg>`))
+	smartphoneSVG    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="2.5" width="11" height="19" rx="2.2"/><path d="M10.5 18h3"/></svg>`))
+	shieldSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 7.9-7.5 9.5-4.3-1.6-7.5-4.9-7.5-9.5V6L12 3z"/><path d="M9.5 12.2l1.8 1.8 3.5-3.6"/></svg>`))
+	keySVG           = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.8" cy="14.8" r="3.8"/><path d="M10.6 12L19.5 4"/><path d="M16 7l2.5 2.5"/><path d="M18.5 4.8l2.2 2.2"/></svg>`))
+	linkSVG          = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13.5a4.2 4.2 0 0 0 6 0l2.8-2.8a4.2 4.2 0 0 0-6-6l-1.5 1.5"/><path d="M14 10.5a4.2 4.2 0 0 0-6 0l-2.8 2.8a4.2 4.2 0 0 0 6 6l1.5-1.5"/></svg>`))
+	alertSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 8.2v4.3"/><circle cx="12" cy="15.8" r="0.8" fill="currentColor" stroke="none"/></svg>`))
+	infoSVG          = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 15.8v-4.3"/><circle cx="12" cy="8.2" r="0.8" fill="currentColor" stroke="none"/></svg>`))
+	chevronRightSVG  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6.5L15 12l-5.5 5.5"/></svg>`))
+	chevronLeftSVG   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6.5L9 12l5.5 5.5"/></svg>`))
+	settingsSVG      = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.6"/><path d="M9.99 6.77L10.16 4.01h3.68l0.17 2.76A5.6 5.6 0 0 1 15.52 7.65L18.00 6.41l1.84 3.19-2.31 1.52A5.6 5.6 0 0 1 17.53 12.88L19.84 14.40l-1.84 3.19-2.48-1.24A5.6 5.6 0 0 1 14.01 17.23L13.84 19.99h-3.68l-0.17-2.76A5.6 5.6 0 0 1 8.48 16.35L6.00 17.59l-1.84-3.19 2.31-1.52A5.6 5.6 0 0 1 6.47 11.12L4.16 9.60l1.84-3.19 2.48 1.24A5.6 5.6 0 0 1 9.99 6.77Z"/></svg>`))
+	refreshSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.4-4.6L4 8.5"/><path d="M4 4.5v4h4"/><path d="M4 13a8 8 0 0 0 14.4 4.6L20 15.5"/><path d="M20 19.5v-4h-4"/></svg>`))
+	logOutSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 20.5H5.5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2h4"/><path d="M16 16.5l4.5-4.5L16 7.5"/><path d="M20.5 12H9.5"/></svg>`))
+	mailSVG          = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 7.5L12 13l8.5-5.5"/></svg>`))
+	lockSVG          = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="11" width="15" height="9.5" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>`))
+	eyeSVG           = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="3"/></svg>`))
+	eyeOffSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 17.5A10.4 10.4 0 0 1 12 18c-6 0-9.5-6-9.5-6a17.5 17.5 0 0 1 5-5.5"/><path d="M10 5.7A10.2 10.2 0 0 1 12 6c6 0 9.5 6 9.5 6a17.6 17.6 0 0 1-2.4 3.4"/><path d="M14.1 14.1a3 3 0 0 1-4.2-4.2"/><path d="M3.5 3.5l17 17"/></svg>`))
+	arrowRightSVG    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12h15"/><path d="M13 6l6.5 6-6.5 6"/></svg>`))
+	playSVG          = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4.8l12.5 7.2-12.5 7.2V4.8z"/></svg>`))
+	searchSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.8" cy="10.8" r="6.8"/><path d="M19.8 19.8l-3.9-3.9"/></svg>`))
+	sortSVG          = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4v16"/><path d="m4.5 7.5 3.5-3.5 3.5 3.5"/><path d="M16 20V4"/><path d="m12.5 16.5 3.5 3.5 3.5-3.5"/></svg>`))
+	serverSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.5"/><circle cx="7.5" cy="7.25" r="0.8" fill="currentColor"/><circle cx="7.5" cy="16.75" r="0.8" fill="currentColor"/></svg>`))
+	plusSVG          = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>`))
+	closeSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 6.5l-11 11"/><path d="M6.5 6.5l11 11"/></svg>`))
+	copySVG          = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11.5" height="11.5" rx="2"/><path d="M5 15H4.5a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2H13a2 2 0 0 1 2 2V5"/></svg>`))
+	checkSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19.5 7"/></svg>`))
+	clockSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>`))
+	keyboardSVG      = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M6.5 9.5h.01"/><path d="M10.2 9.5h.01"/><path d="M13.8 9.5h.01"/><path d="M17.5 9.5h.01"/><path d="M7.5 13h.01"/><path d="M12 13h.01"/><path d="M16.5 13h.01"/><path d="M7.5 16h9"/></svg>`))
+	moreSVG          = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>`))
+	volumeSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg>`))
+	slidersSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="14" y2="7"/><line x1="18" y1="7" x2="20" y2="7"/><circle cx="16" cy="7" r="2"/><line x1="4" y1="17" x2="8" y2="17"/><line x1="12" y1="17" x2="20" y2="17"/><circle cx="10" cy="17" r="2"/></svg>`))
+	fileUploadSVG    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5L14 3.5z"/><polyline points="14 3.5 14 8.5 19 8.5"/><path d="M12 17v-5.5"/><path d="m9.5 14 2.5-2.5 2.5 2.5"/></svg>`))
+	activitySVG      = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 20 9 4 6 12 2 12"/></svg>`))
+	chevronDownSVG   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`))
+	allWindowsSVG    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="12.5" x2="21" y2="12.5"/><line x1="13" y1="4" x2="13" y2="12.5"/><line x1="9" y1="12.5" x2="9" y2="20"/><line x1="15" y1="12.5" x2="15" y2="20"/></svg>`))
+	showDesktopSVG   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7"/><path d="M12 16v4.5"/><circle cx="7.5" cy="7.5" r="0.85" fill="currentColor" stroke="none"/><circle cx="11" cy="7.5" r="0.85" fill="currentColor" stroke="none"/><circle cx="7.5" cy="11.2" r="0.85" fill="currentColor" stroke="none"/><circle cx="11" cy="11.2" r="0.85" fill="currentColor" stroke="none"/></svg>`))
 )
 
 func lightPalette(highContrast, mica bool) palette {
@@ -350,6 +351,223 @@ func darkPalette(highContrast, mica bool) palette {
 	return p
 }
 
+// minimalLightPalette holds the 极简 (minimal) theme tokens: white cards on a
+// soft grey-blue canvas with a sky-blue accent.
+func minimalLightPalette(highContrast, mica bool) palette {
+	p := palette{
+		Dark:              false,
+		Mica:              mica,
+		OpaqueBG:          ui.Hex("#F4F7FB"),
+		WindowBG:          ui.Hex("#F4F7FB"),
+		SidebarBG:         ui.Hex("#FFFFFF"),
+		TopBarBG:          ui.Hex("#FFFFFF"),
+		CardBG:            ui.Hex("#FFFFFF"),
+		InputBG:           ui.Hex("#FFFFFF"),
+		TrackBG:           ui.Hex("#EDF1F6"),
+		Surface:           ui.Hex("#FFFFFF"),
+		SurfaceSubtle:     ui.Hex("#F8FAFD"),
+		SurfaceHover:      ui.Hex("#EEF3F9"),
+		SurfacePressed:    ui.Hex("#E2E9F3"),
+		NavPillBG:         ui.Hex("#FFFFFF"),
+		NavPillBorder:     ui.Hex("#E6EBF2"),
+		FlatNavActiveBG:   ui.Hex("#EAF0FF"),
+		FlatNavHoverBG:    ui.Hex("#F1F5FB"),
+		FlatTrackBG:       ui.Hex("#EDF1F6"),
+		FlatThumbBG:       ui.Hex("#FFFFFF"),
+		FlatButtonBG:      ui.Hex("#F1F5FA"),
+		FlatButtonHoverBG: ui.Hex("#E6EDF7"),
+		OverlayBG:         ui.RGBA(13, 18, 32, 0.44),
+		OverlayBorder:     ui.RGBA(255, 255, 255, 0.22),
+		OverlayText:       ui.Hex("#F2F5FA"),
+		HeroScrim: ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+			{Color: ui.RGBA(8, 14, 26, 0), At: 0},
+			{Color: ui.RGBA(8, 14, 26, 0.72), At: 1},
+		}},
+		Border:             ui.Hex("#E6EBF2"),
+		BorderStrong:       ui.Hex("#C3CAD4"),
+		ControlBorder:      ui.Hex("#68737F"),
+		Text:               ui.Hex("#18212B"),
+		TextMuted:          ui.Hex("#5F6A76"),
+		Accent:             ui.Hex("#2961EC"),
+		AccentTop:          ui.Hex("#2961EC"),
+		AccentBottom:       ui.Hex("#2457D6"),
+		AccentBorder:       ui.Hex("#1D46B3"),
+		AccentGlow:         ui.RGBA(41, 97, 236, 0.16),
+		AccentText:         ui.Hex("#FFFFFF"),
+		AccentHover:        ui.Hex("#2457D6"),
+		AccentPressed:      ui.Hex("#1D46B3"),
+		AccentOnSurface:    ui.Hex("#2457D6"),
+		AccentSoft:         ui.Hex("#EAF0FF"),
+		AccentSoftBorder:   ui.Hex("#C9D8FF"),
+		BrandTop:           ui.Hex("#2961EC"),
+		BrandBottom:        ui.Hex("#2457D6"),
+		BrandBorder:        ui.Hex("#DCE4F0"),
+		BrandGlow:          ui.RGBA(41, 97, 236, 0.12),
+		BrandSurface:       ui.Hex("#FFFFFF"),
+		BrandIcon:          ui.Hex("#303030"),
+		BrandText:          ui.Hex("#FFFFFF"),
+		Success:            ui.Hex("#0B7A4B"),
+		SuccessSoft:        ui.Hex("#E6F8EF"),
+		SuccessBorder:      ui.Hex("#A7E3C6"),
+		Warning:            ui.Hex("#A15C00"),
+		WarningSoft:        ui.Hex("#FFF7E6"),
+		WarningHover:       ui.Hex("#FCEBCB"),
+		WarningBorder:      ui.Hex("#F5D9A0"),
+		Danger:             ui.Hex("#D01B1B"),
+		DangerSoft:         ui.Hex("#FEF3F2"),
+		DangerBorder:       ui.Hex("#FECDCA"),
+		NeutralBadgeBG:     ui.Hex("#F1F5FA"),
+		NeutralBadgeBorder: ui.Hex("#DDE5EF"),
+		CardShadow:         ui.RGBA(16, 24, 40, 0.06),
+		ButtonShadow:       ui.RGBA(16, 24, 40, 0.05),
+		InsetBevel:         ui.RGBA(255, 255, 255, 0.45),
+		Amethyst:           ui.Hex("#4F46E5"),
+		AmethystSoft:       ui.Hex("#EEF0FF"),
+		AmethystBorder:     ui.Hex("#C7CCFF"),
+		StageBG:            ui.Hex("#0B1220"),
+	}
+	if mica {
+		p.WindowBG = ui.Transparent
+		p.TopBarBG = ui.Transparent
+		p.CardBG = ui.RGBA(255, 255, 255, 0.90)
+		p.SurfaceSubtle = ui.RGBA(255, 255, 255, 0.64)
+		p.InputBG = ui.RGBA(255, 255, 255, 0.94)
+		p.Border = ui.RGBA(16, 24, 40, 0.13)
+		p.NavPillBG = ui.RGBA(255, 255, 255, 0.84)
+		p.NavPillBorder = ui.RGBA(16, 24, 40, 0.15)
+		p.FlatNavActiveBG = ui.RGBA(45, 104, 250, 0.10)
+		p.FlatNavHoverBG = ui.RGBA(16, 24, 40, 0.05)
+		p.FlatTrackBG = ui.RGBA(16, 24, 40, 0.06)
+		p.FlatThumbBG = ui.Hex("#FFFFFF")
+		p.FlatButtonBG = ui.RGBA(16, 24, 40, 0.05)
+		p.FlatButtonHoverBG = ui.RGBA(16, 24, 40, 0.09)
+		p.WarningSoft = ui.RGBA(161, 92, 0, 0.14)
+		p.WarningHover = ui.RGBA(161, 92, 0, 0.22)
+	}
+	if highContrast {
+		p.Border = ui.Hex("#7A8796")
+		p.BorderStrong = ui.Hex("#56616E")
+		p.ControlBorder = ui.Hex("#414B57")
+		p.TextMuted = ui.Hex("#465160")
+		p.Accent = ui.Hex("#2457D6")
+		p.AccentTop = ui.Hex("#2D68FA")
+		p.AccentBottom = ui.Hex("#1D46B3")
+		p.AccentBorder = ui.Hex("#163A99")
+		p.AccentOnSurface = ui.Hex("#1D46B3")
+		p.BrandBorder = ui.Hex("#6B7484")
+	}
+	return p
+}
+
+func minimalDarkPalette(highContrast, mica bool) palette {
+	p := palette{
+		Dark:              true,
+		Mica:              mica,
+		OpaqueBG:          ui.Hex("#101216"),
+		WindowBG:          ui.Hex("#101216"),
+		SidebarBG:         ui.Hex("#15181D"),
+		TopBarBG:          ui.Hex("#101216"),
+		CardBG:            ui.Hex("#1A1D23"),
+		InputBG:           ui.Hex("#1A1D23"),
+		TrackBG:           ui.Hex("#23272F"),
+		Surface:           ui.Hex("#1A1D23"),
+		SurfaceSubtle:     ui.Hex("#15181D"),
+		SurfaceHover:      ui.Hex("#23272F"),
+		SurfacePressed:    ui.Hex("#2B303A"),
+		NavPillBG:         ui.Hex("#1A1D23"),
+		NavPillBorder:     ui.Hex("#343943"),
+		FlatNavActiveBG:   ui.Hex("#1D2E52"),
+		FlatNavHoverBG:    ui.Hex("#23272F"),
+		FlatTrackBG:       ui.Hex("#15181D"),
+		FlatThumbBG:       ui.Hex("#2B303A"),
+		FlatButtonBG:      ui.Hex("#1F232B"),
+		FlatButtonHoverBG: ui.Hex("#272C35"),
+		OverlayBG:         ui.RGBA(4, 6, 10, 0.66),
+		OverlayBorder:     ui.RGBA(242, 245, 250, 0.16),
+		OverlayText:       ui.Hex("#F2F5FA"),
+		HeroScrim: ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+			{Color: ui.RGBA(3, 6, 12, 0), At: 0},
+			{Color: ui.RGBA(3, 6, 12, 0.80), At: 1},
+		}},
+		Border:             ui.Hex("#343943"),
+		BorderStrong:       ui.Hex("#4A5262"),
+		ControlBorder:      ui.Hex("#8A94A0"),
+		Text:               ui.Hex("#F2F5FA"),
+		TextMuted:          ui.Hex("#A6AEBB"),
+		Accent:             ui.Hex("#6E9BFF"),
+		AccentTop:          ui.Hex("#7DA6FF"),
+		AccentBottom:       ui.Hex("#5B8CFF"),
+		AccentBorder:       ui.Hex("#A9C4FF"),
+		AccentGlow:         ui.RGBA(110, 155, 255, 0.24),
+		AccentText:         ui.Hex("#0B1220"),
+		AccentHover:        ui.Hex("#82AAFF"),
+		AccentPressed:      ui.Hex("#517FE8"),
+		AccentOnSurface:    ui.Hex("#8FB0FF"),
+		AccentSoft:         ui.Hex("#1D2E52"),
+		AccentSoftBorder:   ui.Hex("#35508C"),
+		BrandTop:           ui.Hex("#6E9BFF"),
+		BrandBottom:        ui.Hex("#5B8CFF"),
+		BrandBorder:        ui.Hex("#E6EBF2"),
+		BrandGlow:          ui.RGBA(110, 155, 255, 0.20),
+		BrandSurface:       ui.Hex("#F7FAFF"),
+		BrandIcon:          ui.Hex("#303030"),
+		BrandText:          ui.Hex("#0B1220"),
+		Success:            ui.Hex("#34D399"),
+		SuccessSoft:        ui.Hex("#12281F"),
+		SuccessBorder:      ui.Hex("#245C46"),
+		Warning:            ui.Hex("#F6B94A"),
+		WarningSoft:        ui.Hex("#2E2413"),
+		WarningHover:       ui.Hex("#3E3018"),
+		WarningBorder:      ui.Hex("#6A5120"),
+		Danger:             ui.Hex("#FF6B6B"),
+		DangerSoft:         ui.Hex("#3A1A1E"),
+		DangerBorder:       ui.Hex("#732F38"),
+		NeutralBadgeBG:     ui.Hex("#1F232B"),
+		NeutralBadgeBorder: ui.Hex("#343A45"),
+		CardShadow:         ui.RGBA(0, 0, 0, 0.36),
+		ButtonShadow:       ui.RGBA(0, 0, 0, 0.28),
+		InsetBevel:         ui.RGBA(242, 245, 250, 0.06),
+		Amethyst:           ui.Hex("#A5B4FC"),
+		AmethystSoft:       ui.Hex("#23284A"),
+		AmethystBorder:     ui.Hex("#454E8C"),
+		StageBG:            ui.Hex("#0A0D12"),
+	}
+	if mica {
+		p.WindowBG = ui.Transparent
+		p.TopBarBG = ui.Transparent
+		p.CardBG = ui.RGBA(26, 29, 35, 0.84)
+		p.SurfaceSubtle = ui.RGBA(21, 24, 29, 0.72)
+		p.InputBG = ui.RGBA(26, 29, 35, 0.86)
+		p.Border = ui.RGBA(242, 245, 250, 0.12)
+		p.NavPillBG = ui.RGBA(26, 29, 35, 0.88)
+		p.NavPillBorder = ui.RGBA(242, 245, 250, 0.14)
+		p.FlatNavActiveBG = ui.RGBA(110, 155, 255, 0.16)
+		p.FlatNavHoverBG = ui.RGBA(242, 245, 250, 0.08)
+		p.FlatTrackBG = ui.RGBA(26, 29, 35, 0.82)
+		p.FlatThumbBG = ui.RGBA(43, 48, 58, 0.92)
+		p.FlatButtonBG = ui.RGBA(31, 35, 43, 0.86)
+		p.FlatButtonHoverBG = ui.RGBA(39, 44, 53, 0.92)
+		p.WarningSoft = ui.RGBA(246, 185, 74, 0.16)
+		p.WarningHover = ui.RGBA(246, 185, 74, 0.24)
+	}
+	if highContrast {
+		p.Border = ui.Hex("#6D7788")
+		p.BorderStrong = ui.Hex("#B7C1CF")
+		p.ControlBorder = ui.Hex("#C7D0DD")
+		p.TextMuted = ui.Hex("#D2D9E3")
+		p.Accent = ui.Hex("#91B5FF")
+		p.AccentTop = ui.Hex("#A3C1FF")
+		p.AccentBottom = ui.Hex("#7EA4F5")
+		p.AccentBorder = ui.Hex("#C9DBFF")
+		p.AccentHover = ui.Hex("#A3C1FF")
+		p.AccentPressed = ui.Hex("#6E97EB")
+		p.AccentText = ui.Hex("#0B1220")
+		p.AccentOnSurface = ui.Hex("#A9C6FF")
+		p.BrandBorder = ui.Hex("#FFFFFF")
+	}
+	return p
+}
+
 func themeSourceForAppearance(mode int) mygo.ThemeSource {
 	switch mode {
 	case appearanceLight:
@@ -399,6 +617,12 @@ func (a *app) resolvePalette(c *ui.Context, mica bool) palette {
 		dark = true
 	}
 	hc := c.Preferences().HighContrast
+	if ResolveThemePreset(a.accountPrefs.ThemePreset).ID == PresetIDMinimal {
+		if dark {
+			return minimalDarkPalette(hc, mica)
+		}
+		return minimalLightPalette(hc, mica)
+	}
 	if dark {
 		return darkPalette(hc, mica)
 	}

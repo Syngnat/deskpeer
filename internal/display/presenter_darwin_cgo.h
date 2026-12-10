@@ -16,6 +16,7 @@ void *deskpeer_display_create(uintptr_t nativeHandle, int w, int h, int vrr, int
 
 int deskpeer_display_set_viewport(void *handle, int x, int y, int w, int h);
 void deskpeer_display_set_visible(void *handle, int visible);
+int deskpeer_display_set_stage_hole(void *handle, int x, int y, int w, int h);
 
 int deskpeer_display_present_cvpixelbuffer(
 	void *handle,

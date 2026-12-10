@@ -133,7 +133,7 @@ func (a *app) settingsShortcutsPanel(c *ui.Context, p palette) {
 	prefs := a.shortcutPrefs()
 	enabled := prefs.IsEnabled()
 
-	// Card A: Keyboard & Interception Policy (mirrors UU Remote [设置]-[键盘])
+	// Card A: Keyboard & Interception Policy (mirrors the Minimal settings keyboard section)
 	elevatedCard(c, p, 16, 18, 12, func() {
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
 			tText(c, "Keyboard & Interception Policy").FontSize(13).FontWeight(700).TextColor(p.Text)

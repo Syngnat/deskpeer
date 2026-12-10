@@ -924,13 +924,20 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 	if err := json.Unmarshal(prefBody, &prefOut); err != nil {
 		t.Fatal(err)
 	}
-	if prefOut.Preferences.ThemePreset != "12t" || len(prefOut.AvailablePresets) != 2 {
+	if prefOut.Preferences.ThemePreset != "12t" || len(prefOut.AvailablePresets) != 3 {
 		t.Fatalf("unexpected default preferences: %+v", prefOut)
 	}
+	hasMinimal := false
 	for _, p := range prefOut.AvailablePresets {
-		if id, _ := p["id"].(string); id == "classic" {
+		switch id, _ := p["id"].(string); id {
+		case "classic":
 			t.Fatalf("retired classic preset must not be advertised in available_presets: %+v", prefOut.AvailablePresets)
+		case "minimal":
+			hasMinimal = true
 		}
+	}
+	if !hasMinimal {
+		t.Fatalf("minimal preset missing from available_presets: %+v", prefOut.AvailablePresets)
 	}
 
 	// Connect mobile controller via WS and verify live preferences.update push

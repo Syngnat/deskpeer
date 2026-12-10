@@ -51,6 +51,10 @@ func TestPaletteContrast(t *testing.T) {
 		{"light-hc", lightPalette(true, false)},
 		{"dark", darkPalette(false, false)},
 		{"dark-hc", darkPalette(true, false)},
+		{"minimal-light", minimalLightPalette(false, false)},
+		{"minimal-light-hc", minimalLightPalette(true, false)},
+		{"minimal-dark", minimalDarkPalette(false, false)},
+		{"minimal-dark-hc", minimalDarkPalette(true, false)},
 	}
 
 	for _, tc := range cases {

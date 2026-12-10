@@ -115,7 +115,7 @@
     <string name="settings_account">Account</string>
     <string name="settings_not_signed_in">Guest session</string>
     <string name="settings_signed_in">Signed in</string>
-    <string name="settings_sign_in_cta">Sign in / Create account</string>
+    <string name="settings_sign_in_cta">Sign in / Sign up</string>
     <string name="settings_server">Server</string>
     <string name="default_server_label">Default server</string>
     <string name="settings_server_hint">Leave blank to use the default server, or enter a custom HTTPS address. Changing it signs you out.</string>
@@ -468,7 +468,8 @@
     <string name="settings_theme_sync_title">Theme &amp; layout preset</string>
     <string name="settings_theme_sync_hint">Synced across Desktop and Android automatically.</string>
     <string name="settings_preset_n4">N4 Ceramic</string>
-    <string name="settings_preset_12t">12T Workbench</string>
+    <string name="settings_preset_12t">12T Optical</string>
+    <string name="settings_preset_minimal">Minimal</string>
     <string name="settings_default_pointer_mode">Default pointer mode</string>
     <string name="action_paste">Paste</string>
     <string name="session_switch_turn">Switch to TURN relay</string>
@@ -1016,4 +1017,35 @@
     <string name="agent_escalate_files">Workspace Files</string>
     <string name="agent_escalate_shell">Same-Cwd Shell</string>
     <string name="agent_escalate_hint_action">Open %1$s</string>
+
+    <!-- Minimal mobile shell -->
+    <string name="minimal_online_summary">%1$d online · %2$d devices</string>
+    <string name="minimal_assist_title">Remote assistance</string>
+    <string name="minimal_tab_assist">Assist</string>
+    <string name="minimal_tab_me">Me</string>
+    <string name="minimal_favorites">Favorite devices</string>
+    <string name="minimal_online_devices">Online devices</string>
+    <string name="minimal_offline_devices">Offline devices</string>
+    <string name="minimal_quick_tools">Quick tools</string>
+    <string name="minimal_search_results">Search results (%1$d)</string>
+    <string name="minimal_no_matches">No matching devices</string>
+    <string name="minimal_no_matches_hint">Try another name or device code.</string>
+    <string name="minimal_enter_desktop">Enter desktop</string>
+    <string name="minimal_manage_device">Manage device</string>
+    <string name="minimal_controller">Controller</string>
+    <string name="minimal_assist_subtitle">Enter the other device\'s remote code, or use a fixed device code with a PIN.</string>
+    <string name="minimal_partner_title">Remote partner device</string>
+    <string name="minimal_partner_body">Enter the other device\'s 9-digit remote code to start a session.</string>
+    <string name="minimal_partner_label">Partner device code</string>
+    <string name="minimal_start_control">Start remote control</string>
+    <string name="minimal_recent_used">Recently used</string>
+    <string name="minimal_my_account">My account</string>
+    <string name="minimal_sign_in_hint">Sync your computers</string>
+    <string name="minimal_signed_in_summary">Signed in · %1$d devices · %2$d online</string>
+    <string name="minimal_scan_qr_login">Confirm QR sign-in</string>
+    <string name="minimal_about">About DeskPeer</string>
+    <string name="minimal_sign_in_title">Sign in to DeskPeer</string>
+    <string name="minimal_sign_in_subtitle">Sign in to sync your computers, or use a 9-digit remote code to help someone.</string>
+    <string name="minimal_default_server">Default server</string>
+    <string name="minimal_empty_hero_title">Start remote control</string>
 </resources>

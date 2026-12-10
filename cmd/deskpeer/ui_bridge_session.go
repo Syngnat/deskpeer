@@ -116,6 +116,9 @@ func (a *app) renderN4SessionView(c *ui.Context) {
 		cs.hideNativePresenter()
 	}
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
+	isFS := sessionWindowFullscreen(a, cs)
+	hidden, peek := a.fullscreenChromeEffectiveState(cs, stageStatus.Visible, isFS)
+	a.syncFullscreenHandleHole(c, cs, isFS, hidden, peek)
 	st := a.cachedN4SessionState(c, cs, stageStatus)
 	act := a.cachedN4SessionActions(cs)
 

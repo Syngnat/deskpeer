@@ -26,6 +26,11 @@ type presenterBridgeState struct {
 	presentedFrame *decodedVideoFrame
 	lastVP         display.ViewportState
 	hasVP          bool
+	holeActive     bool
+	holeX          int
+	holeY          int
+	holeW          int
+	holeH          int
 }
 
 var newVideoPresenterFn = display.NewVideoPresenter
@@ -156,11 +161,46 @@ func (cs *controllerSession) ensureNativePresenterLocked(physW, physH int) displ
 		return nil
 	}
 	p.SetVisible(false)
+	if b.holeActive {
+		if hp, ok := p.(display.StageHolePresenter); ok {
+			hp.SetStageHole(b.holeX, b.holeY, b.holeW, b.holeH)
+		}
+	}
 	b.presenter = p
 	b.visible = false
 	b.needsPresent = true
 	b.presentedFrame = nil
 	return p
+}
+
+// setStageHole punches a transparent capsule-shaped hole (window points,
+// top-left origin) through the native video layer so the collapsed fullscreen
+// pull handle rendered by MyGo stays visible over live video. A zero size
+// clears the hole. The value is cached so a presenter created later (first
+// native frame, reconnect) inherits it.
+func (cs *controllerSession) setStageHole(x, y, w, h int) {
+	if cs == nil {
+		return
+	}
+	if w <= 0 || h <= 0 {
+		x, y, w, h = 0, 0, 0, 0
+	}
+	active := w > 0 && h > 0
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	if b.holeActive == active && b.holeX == x && b.holeY == y && b.holeW == w && b.holeH == h {
+		b.mu.Unlock()
+		return
+	}
+	b.holeActive, b.holeX, b.holeY, b.holeW, b.holeH = active, x, y, w, h
+	p := b.presenter
+	b.mu.Unlock()
+	if p == nil {
+		return
+	}
+	if hp, ok := p.(display.StageHolePresenter); ok {
+		hp.SetStageHole(x, y, w, h)
+	}
 }
 
 func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bool {

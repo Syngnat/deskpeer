@@ -123,10 +123,10 @@ func TestSettingsViewSidebarCategorySwitching(t *testing.T) {
 	tt := ui.NewTester(a.view, 1280, 800)
 
 	cases := []struct {
-		navLabel     string
-		wantCat      int
-		wantPresent  []string
-		wantAbsent   []string
+		navLabel    string
+		wantCat     int
+		wantPresent []string
+		wantAbsent  []string
 	}{
 		{
 			navLabel:    "Video & Channels",
@@ -352,6 +352,30 @@ func TestSyncHostAutoLockPolicyPreservesOtherFlags(t *testing.T) {
 	}
 	if got.AutoLockOnDisconnect || !got.PrivacyCurtain || !got.AutoUnlock {
 		t.Fatalf("policy after disable = %#v, want AutoLockOnDisconnect=false and others true", got)
+	}
+}
+
+func TestEnvPresetOverrideEndsAfterExplicitSelection(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	dir := t.TempDir()
+	t.Setenv("DESKPEER_UI_PREFS_PATH", filepath.Join(dir, "ui-prefs.json"))
+	t.Setenv("DESKPEER_HOST_POLICY_PATH", filepath.Join(dir, "host-policy.json"))
+	t.Setenv("DESKPEER_UI_PRESET", PresetIDMinimal)
+	a := newSettingsTestApp(appearanceLight)
+
+	prefs := client.DefaultAccountPreferences()
+	prefs.ThemePreset = PresetID12T
+
+	a.presetOverrideActive = true
+	a.applyAccountPreferences(prefs, false)
+	if got := a.accountPrefs.ThemePreset; got != PresetIDMinimal {
+		t.Fatalf("while the launch override is active theme = %q, want %q", got, PresetIDMinimal)
+	}
+
+	a.presetOverrideActive = false
+	a.applyAccountPreferences(prefs, false)
+	if got := a.accountPrefs.ThemePreset; got != PresetID12T {
+		t.Fatalf("after an explicit selection theme = %q, want %q", got, PresetID12T)
 	}
 }
 
@@ -625,11 +649,11 @@ func TestSecurityCredentialStatusIndicatorsClearInClassicAndN4(t *testing.T) {
 	t.Cleanup(func() { currentSettingsOS = origOS })
 
 	for _, preset := range []struct {
-		id              string
-		enablePINBtn    string
-		updatePINBtn    string
-		saveCredBtn     string
-		updateCredBtn   string
+		id            string
+		enablePINBtn  string
+		updatePINBtn  string
+		saveCredBtn   string
+		updateCredBtn string
 	}{
 		{
 			id:            "12t",

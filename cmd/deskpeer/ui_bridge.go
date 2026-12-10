@@ -30,6 +30,8 @@ func (a *app) selectThemePreset(presetID string) {
 	if target.DefaultAppearance != "" {
 		next.ColorMode = target.DefaultAppearance
 	}
+	// An explicit choice from Settings ends the launch-time env preview.
+	a.presetOverrideActive = false
 	a.saveAccountPreferencesToServer(next)
 }
 
@@ -219,12 +221,12 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 			Busy:             a.busy,
 			ErrorText:        a.err,
 		},
-		Settings:        a.buildN4SettingsState(),
-		Host:            a.buildN4HostState(),
-		HostHealth:      a.buildN4HostHealthState(),
-		Update:          a.buildN4UpdateState(),
-		MacInstall:          a.buildN4MacInstallState(),
-		OnboardingOpen:      a.onboardingOpen,
+		Settings:       a.buildN4SettingsState(),
+		Host:           a.buildN4HostState(),
+		HostHealth:     a.buildN4HostHealthState(),
+		Update:         a.buildN4UpdateState(),
+		MacInstall:     a.buildN4MacInstallState(),
+		OnboardingOpen: a.onboardingOpen,
 		AddExternal: uibridge.AddExternalModalState{
 			Open:      a.addExternalModalOpen,
 			Code:      a.addExternalCode,
@@ -234,8 +236,8 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 			Busy:      a.addExternalBusy,
 			ErrorText: a.addExternalErr,
 		},
-		PostGuestPrompt: a.buildPostGuestPromptState(),
-		ClosePromptOpen: a.closePromptOpen,
+		PostGuestPrompt:     a.buildPostGuestPromptState(),
+		ClosePromptOpen:     a.closePromptOpen,
 		ActiveSessionsCount: a.totalSessionCount(),
 
 		Busy:       a.busy,
@@ -399,19 +401,19 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 				a.localPrefs.Language = langStr
 			})
 		},
-		SignOut:              a.signOut,
-		ConfirmCloseBehavior: a.confirmFirstCloseBehavior,
-		FocusSessions:        a.focusSessionWindow,
-		DismissClosePrompt:   func() { a.closePromptOpen = false },
-		OpenOnboarding:       a.openOnboardingGuide,
-		DismissOnboarding:    a.dismissOnboardingGuide,
-		OpenAddExternal:      a.openAddExternalModal,
-		CloseAddExternal:     a.closeAddExternalModal,
-		SetAddExternalCode:   func(v string) { a.addExternalCode = v; a.addExternalErr = "" },
-		SetAddExternalAlias:  func(v string) { a.addExternalAlias = v },
-		SetAddExternalPIN:    func(v string) { a.addExternalPIN = v; a.addExternalErr = "" },
+		SignOut:               a.signOut,
+		ConfirmCloseBehavior:  a.confirmFirstCloseBehavior,
+		FocusSessions:         a.focusSessionWindow,
+		DismissClosePrompt:    func() { a.closePromptOpen = false },
+		OpenOnboarding:        a.openOnboardingGuide,
+		DismissOnboarding:     a.dismissOnboardingGuide,
+		OpenAddExternal:       a.openAddExternalModal,
+		CloseAddExternal:      a.closeAddExternalModal,
+		SetAddExternalCode:    func(v string) { a.addExternalCode = v; a.addExternalErr = "" },
+		SetAddExternalAlias:   func(v string) { a.addExternalAlias = v },
+		SetAddExternalPIN:     func(v string) { a.addExternalPIN = v; a.addExternalErr = "" },
 		SetAddExternalShowPIN: func(v bool) { a.addExternalShowPIN = v },
-		SubmitAddExternal:    a.submitAddExternalDevice,
+		SubmitAddExternal:     a.submitAddExternalDevice,
 		RequestPostGuestAdd: func() {
 			if a.postGuestPrompt != nil {
 				a.requestAddExternalGrant(a.postGuestPrompt.TargetID, a.postGuestPrompt.TargetName, a.postGuestPrompt.GuestToken, nil)
@@ -537,8 +539,8 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 			}
 			a.fleetInspectorMACMode = mode
 		},
-		SetInspectorPolicy:  func(v string) { a.fleetInspectorPolicy = v },
-		SetInspectorCodec:   func(v string) { a.fleetInspectorCodec = v },
+		SetInspectorPolicy: func(v string) { a.fleetInspectorPolicy = v },
+		SetInspectorCodec:  func(v string) { a.fleetInspectorCodec = v },
 		SaveInspector: func(id string) {
 			if a.fleetInspectorEditing != "" && a.fleetInspectorEditing != id {
 				return
@@ -567,7 +569,7 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 			a.showToast(tr("Rotating temporary share code…"), badgeAccent)
 		},
 		SetSharePermission: a.setN4SharePermission,
-		SetDialMode: func(m int) { a.quickConnectMode = m },
+		SetDialMode:        func(m int) { a.quickConnectMode = m },
 		SetDialSessionKind: func(kind int) {
 			if kind < 0 || kind > 3 {
 				kind = 0

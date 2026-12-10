@@ -896,6 +896,8 @@ final class AppViewModel: ObservableObject {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "n4":
             return "n4"
+        case "minimal":
+            return "minimal"
         default:
             return "12t"
         }
@@ -904,7 +906,7 @@ final class AppViewModel: ObservableObject {
     func setThemePreset(_ preset: String) async {
         let normalized = Self.normalizeThemePreset(preset)
         if normalized != themePreset {
-            let defaultMode = (normalized == "n4") ? "light" : "system"
+            let defaultMode = (normalized == "n4" || normalized == "minimal") ? "light" : "system"
             colorMode = defaultMode
             store.setColorMode(defaultMode)
         }

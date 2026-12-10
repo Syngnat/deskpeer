@@ -213,6 +213,8 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 		systemPlayer: sysPlayer, micPlayer: micPlayer, previewOwner: previewOwner,
 		decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
 	}
+	cs.localViewOnly.Store(a.connectViewOnly)
+	a.connectViewOnly = false
 	cs.connecting.Store(true)
 	if cwd := strings.TrimSpace(params.initialCwd); cwd != "" {
 		if cs.term != nil {

@@ -1276,17 +1276,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateAccountPreferences(prefs: AccountPreferences) {
         val prev = _accountPreferences.value
-        val prevPreset = if (prev.themePreset.trim().equals("n4", ignoreCase = true)) "n4" else "12t"
+        val prevPreset = when (prev.themePreset.trim().lowercase()) {
+            "n4" -> "n4"
+            "minimal" -> "minimal"
+            else -> "12t"
+        }
         val rawPreset = prefs.themePreset.trim().lowercase()
         val normalizedPreset = when (rawPreset) {
             "n4" -> "n4"
+            "minimal" -> "minimal"
             else -> "12t"
         }
         val requestedColorMode = prefs.colorMode.trim().lowercase().let {
             if (it == "light" || it == "dark" || it == "system") it else "system"
         }
         val resolvedColorMode = if (normalizedPreset != prevPreset && requestedColorMode == prev.colorMode.trim().lowercase()) {
-            if (normalizedPreset == "n4") "light" else "system"
+            if (normalizedPreset == "n4" || normalizedPreset == "minimal") "light" else "system"
         } else {
             requestedColorMode
         }
@@ -1398,7 +1403,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applyAccountPreferences(prefs: AccountPreferences, fromServer: Boolean = false) {
-        val normalizedPreset = if (prefs.themePreset.trim().equals("n4", ignoreCase = true)) "n4" else "12t"
+        val normalizedPreset = when (prefs.themePreset.trim().lowercase()) {
+            "n4" -> "n4"
+            "minimal" -> "minimal"
+            else -> "12t"
+        }
         val clean = if (prefs.themePreset == normalizedPreset) prefs else prefs.copy(themePreset = normalizedPreset)
         secureStore.saveAccountPreferences(clean)
         _accountPreferences.value = clean

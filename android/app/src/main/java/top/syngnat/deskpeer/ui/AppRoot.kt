@@ -58,6 +58,14 @@ import top.syngnat.deskpeer.ui.screens.SessionScreen
 import top.syngnat.deskpeer.ui.screens.SettingsScreen
 import top.syngnat.deskpeer.ui.screens.WelcomeScreen
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.minimal.ROUTE_MINIMAL_ME
+import top.syngnat.deskpeer.ui.minimal.MinimalAssistScreen
+import top.syngnat.deskpeer.ui.minimal.MinimalBottomBar
+import top.syngnat.deskpeer.ui.minimal.MinimalHomeScreen
+import top.syngnat.deskpeer.ui.minimal.MinimalMeScreen
+import top.syngnat.deskpeer.ui.minimal.MinimalWelcomeScreen
+import top.syngnat.deskpeer.ui.minimal.minimalRouteForTab
+import top.syngnat.deskpeer.ui.minimal.minimalTabForRoute
 
 @Composable
 fun AppRoot(viewModel: AppViewModel) {
@@ -143,9 +151,10 @@ private fun AppNavigation(
     }
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: startDestination
-    val showBottomBar = shouldShowBottomBar(currentRoute)
     val rootUiState by viewModel.uiState.collectAsStateWithLifecycle()
     val useN4 = rootUiState.accountPreferences.themePreset.equals("n4", ignoreCase = true)
+    val useMinimal = rootUiState.accountPreferences.themePreset.equals("minimal", ignoreCase = true)
+    val showBottomBar = shouldShowBottomBar(currentRoute) && !(useMinimal && currentRoute == ROUTE_SETTINGS)
     val reducedMotion = rememberN4ReducedMotion()
 
     LaunchedEffect(showBottomBar) {
@@ -185,7 +194,16 @@ private fun AppNavigation(
         ) {
             composable(ROUTE_WELCOME) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-                if (useN4) {
+                if (useMinimal) {
+                    MinimalWelcomeScreen(
+                        uiState = uiState,
+                        onLogin = { email, password -> viewModel.login(email, password, onSuccess = ::goHome) },
+                        onRegister = { email, password -> viewModel.register(email, password, onSuccess = ::goHome) },
+                        onOpenAssist = { navigateToRoot(ROUTE_GUEST) },
+                        onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
+                        onPingServer = { viewModel.pingSignaling(manual = true) },
+                    )
+                } else if (useN4) {
                     N4WelcomeScreen(
                         uiState = uiState,
                         onLogin = { email, password -> viewModel.login(email, password, onSuccess = ::goHome) },
@@ -209,7 +227,21 @@ private fun AppNavigation(
             }
             composable(ROUTE_HOME) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-                if (useN4) {
+                if (useMinimal) {
+                    MinimalHomeScreen(
+                        uiState = uiState,
+                        onRefresh = viewModel::refreshDevices,
+                        onOpenAssist = { navigateToRoot(ROUTE_GUEST) },
+                        onApproveQrLogin = viewModel::approveQrLogin,
+                        onToggleFavorite = viewModel::toggleFavoriteDevice,
+                        onSetForceTurn = viewModel::setForceTurn,
+                        onShowNotice = viewModel::showNotice,
+                        onWakeDevice = viewModel::wakeDevice,
+                        onConnect = { device, pin, sessionKind ->
+                            viewModel.connectDevice(device, pin, sessionKind) { navController.navigate(ROUTE_SESSION) { launchSingleTop = true } }
+                        },
+                    )
+                } else if (useN4) {
                     N4HomeScreen(
                         uiState = uiState,
                         onRefresh = viewModel::refreshDevices,
@@ -246,7 +278,20 @@ private fun AppNavigation(
             }
             composable(ROUTE_GUEST) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-                if (useN4) {
+                if (useMinimal) {
+                    MinimalAssistScreen(
+                        uiState = uiState,
+                        onSetForceTurn = viewModel::setForceTurn,
+                        onClearError = viewModel::consumeError,
+                        onConnect = { code, permissionMode, pin, unattendedMode, sessionKind ->
+                            viewModel.joinGuest(code, pin, requireUnattended = unattendedMode) {
+                                viewModel.connectGuest(permissionMode, sessionKind) {
+                                    navController.navigate(ROUTE_SESSION) { launchSingleTop = true }
+                                }
+                            }
+                        },
+                    )
+                } else if (useN4) {
                     N4GuestCodeScreen(
                         uiState = uiState,
                         onSetForceTurn = viewModel::setForceTurn,
@@ -276,6 +321,21 @@ private fun AppNavigation(
                         applyBottomInsets = false,
                     )
                 }
+            }
+            composable(ROUTE_MINIMAL_ME) {
+                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                MinimalMeScreen(
+                    uiState = uiState,
+                    onOpenSignIn = { navigateToRoot(ROUTE_WELCOME) },
+                    onOpenSettings = {
+                        navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
+                    },
+                    onOpenAssist = { navigateToRoot(ROUTE_GUEST) },
+                    onRefreshDevices = viewModel::refreshDevices,
+                    onSignOut = { viewModel.logout { goWelcome() } },
+                    onApproveQrLogin = viewModel::approveQrLogin,
+                    onShowNotice = viewModel::showNotice,
+                )
             }
             composable(ROUTE_SETTINGS) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -321,7 +381,7 @@ private fun AppNavigation(
                 } else {
                     SettingsScreen(
                         uiState = uiState,
-                        onBack = null,
+                        onBack = if (useMinimal) ({ navController.popBackStack() }) else null,
                         onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
                         onSetForceTurn = viewModel::setForceTurn,
                         onSetDecoderMode = viewModel::setDecoderMode,
@@ -375,7 +435,18 @@ private fun AppNavigation(
             }
         }
         if (showBottomBar) {
-            if (useN4) {
+            if (useMinimal) {
+                MinimalBottomBar(
+                    selected = minimalTabForRoute(currentRoute),
+                    loggedIn = rootUiState.loggedIn,
+                    onSelect = { tab ->
+                        val dest = minimalRouteForTab(tab, viewModel.isLoggedInSnapshot())
+                        if (currentRoute != dest) {
+                            navigateToRoot(dest)
+                        }
+                    },
+                )
+            } else if (useN4) {
                 N4BottomBar(
                     selected = tabForRoute(currentRoute),
                     loggedIn = rootUiState.loggedIn,

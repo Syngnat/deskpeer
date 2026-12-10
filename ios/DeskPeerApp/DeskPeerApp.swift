@@ -62,6 +62,10 @@ private struct RootContentView: View {
         vm.themePreset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "n4"
     }
 
+    private var useMinimal: Bool {
+        vm.themePreset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "minimal"
+    }
+
     private var p: DeskPeerPalette {
         DeskPeerPalette.resolve(preset: vm.themePreset, dark: isDarkMode)
     }
@@ -182,7 +186,13 @@ private struct RootContentView: View {
                     Group {
                         switch selectedTab {
                         case .devices:
-                            if vm.user == nil {
+                            if useMinimal {
+                                if vm.user == nil {
+                                    MinimalWelcomeView(onOpenAssist: { selectedTab = .guestCode })
+                                } else {
+                                    MinimalHomeView(onOpenAssist: { selectedTab = .guestCode })
+                                }
+                            } else if vm.user == nil {
                                 if useN4 {
                                     N4WelcomeView(onOpenGuest: { selectedTab = .guestCode })
                                 } else {
@@ -199,13 +209,21 @@ private struct RootContentView: View {
                                 }
                             }
                         case .guestCode:
-                            if useN4 {
+                            if useMinimal {
+                                MinimalAssistView()
+                            } else if useN4 {
                                 N4GuestCodeView()
                             } else {
                                 GuestCodeView()
                             }
                         case .settings:
-                            if useN4 {
+                            if useMinimal {
+                                MinimalMeView(
+                                    onOpenSignIn: { selectedTab = .devices },
+                                    onOpenAssist: { selectedTab = .guestCode },
+                                    onSignedOut: { selectedTab = .devices }
+                                )
+                            } else if useN4 {
                                 N4SettingsView(
                                     onOpenSignIn: { selectedTab = .devices },
                                     onSignedOut: { selectedTab = .devices }
@@ -221,7 +239,9 @@ private struct RootContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .animation(N4Motion.soft(reduced: reducedMotion), value: selectedTab)
 
-                    if useN4 {
+                    if useMinimal {
+                        MinimalBottomBar(selectedTab: $selectedTab, isLoggedIn: vm.user != nil)
+                    } else if useN4 {
                         N4BottomBar(selectedTab: $selectedTab, isLoggedIn: vm.user != nil)
                     } else {
                         DeskPeerBottomBar(selectedTab: $selectedTab, isLoggedIn: vm.user != nil)

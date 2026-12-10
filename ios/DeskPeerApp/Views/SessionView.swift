@@ -804,7 +804,7 @@ struct SessionView: View {
     }
 }
 
-// MARK: - UU Remote-style Floating Dock Layer
+// MARK: - Minimal-style Floating Dock Layer
 
 private struct SessionFloatingDockLayer: View {
     @Binding var dockOnRight: Bool

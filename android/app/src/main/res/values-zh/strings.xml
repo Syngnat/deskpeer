@@ -468,7 +468,8 @@
     <string name="settings_theme_sync_title">主题与布局预设（跟随账号同步）</string>
     <string name="settings_theme_sync_hint">在桌面端或此处切换并保存后，同账号各端自动同步生效。</string>
     <string name="settings_preset_n4">N4 瓷感</string>
-    <string name="settings_preset_12t">12T 光学跳线台</string>
+    <string name="settings_preset_12t">12T 光学</string>
+    <string name="settings_preset_minimal">极简</string>
     <string name="settings_default_pointer_mode">默认指针模式</string>
     <string name="action_paste">粘贴</string>
     <string name="session_switch_turn">切换 TURN 中继重连</string>
@@ -1016,4 +1017,35 @@
     <string name="agent_escalate_files">工作区文件</string>
     <string name="agent_escalate_shell">同目录 Shell</string>
     <string name="agent_escalate_hint_action">打开%1$s</string>
+
+    <!-- Minimal mobile shell -->
+    <string name="minimal_online_summary">%1$d 台在线 · 共 %2$d 台设备</string>
+    <string name="minimal_assist_title">远程协助</string>
+    <string name="minimal_tab_assist">协助</string>
+    <string name="minimal_tab_me">我的</string>
+    <string name="minimal_favorites">收藏设备</string>
+    <string name="minimal_online_devices">在线设备</string>
+    <string name="minimal_offline_devices">离线设备</string>
+    <string name="minimal_quick_tools">快捷工具</string>
+    <string name="minimal_search_results">搜索结果（%1$d）</string>
+    <string name="minimal_no_matches">没有匹配的设备</string>
+    <string name="minimal_no_matches_hint">换个名称或设备码试试。</string>
+    <string name="minimal_enter_desktop">进入桌面</string>
+    <string name="minimal_manage_device">管理设备</string>
+    <string name="minimal_controller">控制器</string>
+    <string name="minimal_assist_subtitle">输入对方的远控码，或使用固定设备码 + PIN 免确认连接。</string>
+    <string name="minimal_partner_title">远程伙伴设备</string>
+    <string name="minimal_partner_body">输入对方的 9 位远控码即可发起远程会话。</string>
+    <string name="minimal_partner_label">对方设备码</string>
+    <string name="minimal_start_control">开始远控</string>
+    <string name="minimal_recent_used">最近使用</string>
+    <string name="minimal_my_account">我的账号</string>
+    <string name="minimal_sign_in_hint">登录后自动同步你的电脑</string>
+    <string name="minimal_signed_in_summary">已登录 · %1$d 台设备 · %2$d 台在线</string>
+    <string name="minimal_scan_qr_login">扫码登录确认</string>
+    <string name="minimal_about">关于 DeskPeer</string>
+    <string name="minimal_sign_in_title">登录 DeskPeer</string>
+    <string name="minimal_sign_in_subtitle">登录后自动同步你的电脑，或直接使用 9 位远控码协助他人。</string>
+    <string name="minimal_default_server">默认服务器</string>
+    <string name="minimal_empty_hero_title">开始远控</string>
 </resources>

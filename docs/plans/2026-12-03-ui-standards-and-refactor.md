@@ -4,7 +4,7 @@
 - **适用范围**：覆盖电脑端（Go + MyGo 原生控件）、Android（Kotlin + Jetpack Compose）与 iOS（Swift + SwiftUI + Metal）三端 UI 层结构重整、公共样式/动效抽离与性能优化。
 - **设计依据**：根目录 `deskpeer.pen` 两大定稿分区（N4 单色柔光陶瓷新拟态 + 145° 重点灰金属倒角 + V3 银杏叶矢量标）：
   - **电脑端设计区（`D01`–`D11`）**：统一 3-Tab 顶栏（已登录：`我的设备 | 远控码 | 系统设置`；未登录：`登录账号 | 远控码 | 系统设置`），`我的设备` 页内同源切换 `D01` 五卡点击弹簧居中转盘与 `D02` 双栏主从列表检视。
-  - **手机端设计区（`M01`–`M06`）**：借鉴网易 UU 远程移动端布局——竖屏常驻底部 3-Tab（`设备 | 远控连接 | 我的`）+ 主机微缩预览大卡片，横屏零顶栏遮挡全屏舞台 + 桌面级虚拟鼠标箭头 + 右下可拖拽三键滚轮拖拽锁面板 + 右侧吸边双层悬浮球 + 右侧实时硬解诊断抽屉。
+  - **手机端设计区（`M01`–`M06`）**：借鉴成熟远控产品的极简移动端布局——竖屏常驻底部 3-Tab（`设备 | 远控连接 | 我的`）+ 主机微缩预览大卡片，横屏零顶栏遮挡全屏舞台 + 桌面级虚拟鼠标箭头 + 右下可拖拽三键滚轮拖拽锁面板 + 右侧吸边双层悬浮球 + 右侧实时硬解诊断抽屉。
 - **工程参考与约束**：吸收本机 `Jolu` 项目的令牌自动生成、唯一资产入口、叶子级局部重绘与后台暂停轮询经验；严格遵守 [`AGENTS.md`](../../AGENTS.md)、[`docs/code-standards.md`](../code-standards.md) 与 [`LESSONS.md`](../../LESSONS.md)（L-005 超大文件拆分、L-010 持久反馈独立卡片、禁止引入 WebView）。
 
 ---
@@ -34,7 +34,7 @@ deskpeer/
 ├── ui-spec/                            # 顶层跨端公共标准与令牌真源（零平台业务代码）
 │   ├── styles/n4-tokens.json           # N4 浅/深/高对比度色阶、145° 表面与重点灰倒角渐变、阴影、几何、银杏叶路径
 │   └── motion/
-│       ├── motion-tokens.json          # shared（通用）/ desktop（五卡转盘·浮窗）/ mobile（UU 吸边球·波纹·侧抽屉）
+│       ├── motion-tokens.json          # shared（通用）/ desktop（五卡转盘·浮窗）/ mobile（极简吸边球·波纹·侧抽屉）
 │       └── README.md                   # 动效调用规范与 ReduceMotion 降级契约
 ├── internal/uispec/                    # 严格 JSON Schema 校验器与 Go / Kotlin / Swift 代码发射器
 ├── tools/gen-ui-spec/main.go           # 代码生成与 -check 一致性检查 CLI
@@ -62,7 +62,7 @@ deskpeer/
 ├── android/.../deskpeer/ui/
 │   ├── AppRoot.kt                      # 按预设路由至 legacy 或 n4
 │   ├── legacy/                         # 原有 Android 界面保留兜底
-│   └── n4/{styles,motion,kit,screens}/ # 对齐 M01–M06（UU 底部 3-Tab、主机大卡片、吸边球、虚拟鼠标板、APK 更新）
+│   └── n4/{styles,motion,kit,screens}/ # 对齐 M01–M06（极简底部 3-Tab、主机大卡片、吸边球、虚拟鼠标板、APK 更新）
 │
 └── ios/DeskPeerApp/UI/
     ├── Legacy/                         # 原有 iOS 界面保留兜底
@@ -97,5 +97,5 @@ deskpeer/
   - 已完成 `shell / surface / actions / inputs / data / feedback` 六分区零业务 N4 柔光陶瓷基础组件库、`D01` 五卡点击弹簧居中转盘容器及 `DESKPEER_UI_GALLERY=1` 独立预览窗，并通过无头交互与浅/深色渲染单测。
 - [x] **第 4 步：在 `cmd/deskpeer/ui_n4/` 模块化装齐电脑端 `D01`–`D11`（按模块分独立小 PR）**
   - 已按模块落地 `devices`（`D01` 五卡转盘 + `D02` 双栏主从列表 + `D11` 空态/移除二次确认）、`remotecode`（`D03` 双翼本机双码与双模拨号）、`auth`（`D06` 密码/注册/手机扫码）、`settings`（`D04`–`D05` 五分类侧栏全功能）、`host`（`D09` 授权审批弹窗/横幅/独立置顶悬浮条）、`updater`（`D10` 四态更新抽屉与 macOS 移入引导）与 `session`（`D07`–`D08` 远控会话工具栏/三浮窗/368px 实时诊断抽屉/独立持久化文件传输卡），全部通过离屏真机渲染自检与 AST 架构门禁。
-- [ ] **第 5 步：同步落地 Android `ui/n4/` 与 iOS `UI/N4/`（`M01`–`M06` UU 远程风格移动端，4 个独立小 PR）**
+- [ ] **第 5 步：同步落地 Android `ui/n4/` 与 iOS `UI/N4/`（`M01`–`M06` 极简风格移动端，4 个独立小 PR）**
   - 运行 `go run ./tools/gen-ui-spec -target all` 生成双端样式与移动端专属动效令牌；原界面归入 `legacy` 保底；在 `n4` 目录实现底部 3-Tab 主机大卡片、双模拨号、APK/IPA 更新弹窗、零顶栏横屏虚拟鼠标与吸边双层悬浮球、右侧多屏/硬解诊断抽屉及竖屏单手拇指触控舱。

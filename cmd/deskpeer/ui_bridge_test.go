@@ -176,7 +176,7 @@ func TestBidirectionalLiveSwitchBetweenLegacyAndN4(t *testing.T) {
 	}
 }
 
-func TestLegacyServerN4PresetFallbackAndPreservation(t *testing.T) {
+func TestLegacyServerThemePresetFallbackAndPreservation(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -231,6 +231,17 @@ func TestLegacyServerN4PresetFallbackAndPreservation(t *testing.T) {
 	remoteChanged := preserveLegacyPreferences(client.AccountPreferences{ThemePreset: "12t"}, local, upgradedAvail)
 	if remoteChanged.ThemePreset != "12t" {
 		t.Fatalf("upgraded server remote switch to 12t should be honored, got %q", remoteChanged.ThemePreset)
+	}
+
+	local.AccountPrefs.ThemePreset = PresetIDMinimal
+	preservedMinimal := preserveLegacyPreferences(client.AccountPreferences{ThemePreset: "12t"}, local, legacyAvail)
+	if preservedMinimal.ThemePreset != PresetIDMinimal {
+		t.Fatalf("legacy server overwrote local Minimal preset: got %q", preservedMinimal.ThemePreset)
+	}
+	upgradedAvail = append(upgradedAvail, client.ThemePresetDescriptor{ID: PresetIDMinimal})
+	remoteChangedMinimal := preserveLegacyPreferences(client.AccountPreferences{ThemePreset: "12t"}, local, upgradedAvail)
+	if remoteChangedMinimal.ThemePreset != "12t" {
+		t.Fatalf("upgraded server remote switch away from Minimal should be honored, got %q", remoteChangedMinimal.ThemePreset)
 	}
 }
 

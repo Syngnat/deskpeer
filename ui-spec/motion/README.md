@@ -8,7 +8,7 @@
 | :--- | :--- | :--- | :--- |
 | **三端通用 (`shared`)** | `shared` | 电脑端 `internal/ui/desktop/motion`、Android `ui/n4/motion`、iOS `UI/N4/Motion` | 按钮悬停 `120ms`、按压缩放 `0.985`、菜单/浮层 `160ms/120ms`、弹窗 `180ms`、顶栏/分段滑块 `snappy` 弹簧、`ReduceMotion` 降级 |
 | **电脑端专属 (`desktop`)** | `desktop` | 仅 `internal/ui/desktop/motion` | `D01` 五卡片点击弹簧居中转盘（`1.0 / 0.84 / 0.70` 三阶缩放与 `12px/18px` 边缘叠放）、会话顶部分层工具栏浮窗、`368px` 诊断抽屉 |
-| **移动端专属 (`mobile`)** | `mobile` | 仅 Android `ui/n4/motion` 与 iOS `UI/N4/Motion` | `M03` UU 风格右侧吸边双层悬浮胶囊（松手边缘磁吸弹簧 + `3s` 空闲半透明至 `0.72`）、虚拟鼠标点击波纹、横屏右侧抽屉阻尼、`5s` 顶部提示自动隐去 |
+| **移动端专属 (`mobile`)** | `mobile` | 仅 Android `ui/n4/motion` 与 iOS `UI/N4/Motion` | `M03` 极简风格右侧吸边双层悬浮胶囊（松手边缘磁吸弹簧 + `3s` 空闲半透明至 `0.72`）、虚拟鼠标点击波纹、横屏右侧抽屉阻尼、`5s` 顶部提示自动隐去 |
 
 ## 2. 性能与无障碍铁律
 

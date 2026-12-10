@@ -61,7 +61,11 @@ class SecureStore(context: Context) {
     fun loadAccountPreferences(): AccountPreferences {
         val raw = plainPrefs.getString(KEY_ACCOUNT_PREFS, null) ?: return AccountPreferences()
         val loaded = runCatching { json.decodeFromString<AccountPreferences>(raw) }.getOrElse { AccountPreferences() }
-        val normalizedPreset = if (loaded.themePreset.trim().equals("n4", ignoreCase = true)) "n4" else "12t"
+        val normalizedPreset = when (loaded.themePreset.trim().lowercase()) {
+            "n4" -> "n4"
+            "minimal" -> "minimal"
+            else -> "12t"
+        }
         return if (loaded.themePreset == normalizedPreset) loaded else loaded.copy(themePreset = normalizedPreset)
     }
 
