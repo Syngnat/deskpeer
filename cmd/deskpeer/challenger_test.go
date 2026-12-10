@@ -175,7 +175,7 @@ func TestChallengerDirectDisplayFrame1OcclusionAndMultiTab(t *testing.T) {
 		t.Fatalf("after Frame 1: stats=%+v visible=%v, want Presented=1 Dropped=0 visible=true", st1, mockP.Visible())
 	}
 
-	// 2. Occlusion (popovers, drawers/file-manager, toasts, file transfer, fullscreenChromeHidden)
+	// 2. Occlusion (popovers, drawers/file-manager, toasts, file transfer, fullscreenChromePeek)
 	// hides presenter (SetVisible(false)), and un-occlusion re-presents latest surface!
 	surfCounter := uintptr(0xAA02)
 	checkOcclusionRePresent := func(name string, setup, teardown func()) {
@@ -221,6 +221,9 @@ func TestChallengerDirectDisplayFrame1OcclusionAndMultiTab(t *testing.T) {
 		func() { a.fullscreenChromePeek = true },
 		func() { a.fullscreenChromePeek = false },
 	)
+	// The collapsed fullscreen grab handle is no longer an occlusion: the native
+	// video layer is punched through at the capsule (SetStageHole), so hovering
+	// or dragging it must keep the live video visible.
 	checkOcclusionRePresent("fileTransferCard",
 		func() {
 			cs.fileTransfer.mu.Lock()

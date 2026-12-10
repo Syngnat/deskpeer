@@ -229,8 +229,8 @@
 
 ### L-027 前端改版禁止在旧视图堆叠缝合或页面裸写样式/SVG/动效，必须遵守 `ui-spec` 真源、四层隔离与 AST 门禁
 
-- **规则**：桌面端与移动端仅保留并同步维护 **12T** 与 **N4** 双主题前端（`Classic` 预设已下线，历史存储或旧客户端上报的 `"classic"` 在各端与服务端均向后兼容归一化至 `"12t"`）；凡涉及主题配色、会话面板、组件交互或布局调整必须同时核对 **桌面 + Android + iOS 的 12T 与 N4** 全部端与主题（远控视频画布黑边/遮罩单独使用 `videoCanvasBg` 保持深黑，其余所有会话 HUD、浮球、工具栏、抽屉/弹窗与非视频会话页的 `stage*` 令牌必须跟随浅色/深色主题，禁止在移动端会话页硬编码深色 `Stage*` 常量、`DeskPeer12TDarkPalette` 或 `.preferredColorScheme(.dark)`），且严禁把多组操作按钮硬塞进 `.Clip()` 单行容器导致窄窗（`1060px`）主操作按钮被裁切；新版 N4 前端继续保持独立目录（`cmd/deskpeer/ui_n4/`、`android/.../ui/n4/`、`ios/.../UI/N4/`）与 12T 共用唯一业务与媒体内核；视觉与动效令牌只允许修改 `ui-spec/` 并由 `tools/gen-ui-spec` 生成，禁止手改 `*_gen.go` / `*Gen.kt` / `*Gen.swift`、禁止 `internal/ui/desktop/` 导入任何业务包、禁止在 `styles` / `icons` / `motion` 外裸写色值、SVG、阴影、渐变或动画参数、禁止 `ui_n4` 跨 feature 子包互引，且手写新 UI 文件严格 `≤ 400` 行、单函数 `≤ 150` 行。
-- **原因**：旧版桌面 UI 长期将色值字面量、阴影渐变、内联 SVG、状态桥接与业务渲染混写在超大 `*_view.go` 文件中，导致前端改版容易退化成“半新半旧缝合怪”、三端令牌漂移，且容易出现高频 FPS/RTT 或心跳刷新触发整树重建、窗口隐藏至托盘仍持续后台轮询等问题；同时保留名义上的 `Classic` 第三预设既误导维护对象（应维护 `12T` 与 `N4` 而非 `Classic` 与 `N4`），也增加了三端冗余分支；桌面端修完 12T/N4 浅色会话主题后，若未同步清理移动端 `DeskPeer12TLightPalette` / `paper12T` / `N4LightPalette` 中写死的深色 `stage*` 令牌以及 Android `SessionScreen.kt` 的深色 `Stage*` 顶层常量、iOS 会话页 `.preferredColorScheme(.dark)`，就会造成桌面浅色正常而手机端远控会话面板仍停留在深色琥珀金配色。
+- **规则**：桌面端与移动端同步维护 **12T**、**N4** 与 **极简**（`minimal`，2026-12-10 维护者批准新增的第三主题，桌面 + Android + iOS 三端同构）三套主题前端（`Classic` 预设已下线，历史存储或旧客户端上报的 `"classic"` 在各端与服务端均向后兼容归一化至 `"12t"`）；凡涉及主题配色、会话面板、组件交互或布局调整必须同时核对 **桌面 + Android + iOS 的 12T、N4 与极简** 全部端与主题（远控视频画布黑边/遮罩单独使用 `videoCanvasBg` 保持深黑，其余所有会话 HUD、浮球、工具栏、抽屉/弹窗与非视频会话页的 `stage*` 令牌必须跟随浅色/深色主题，禁止在移动端会话页硬编码深色 `Stage*` 常量、`DeskPeer12TDarkPalette` 或 `.preferredColorScheme(.dark)`），且严禁把多组操作按钮硬塞进 `.Clip()` 单行容器导致窄窗（`1060px`）主操作按钮被裁切；新版 N4 前端继续保持独立目录（`cmd/deskpeer/ui_n4/`、`android/.../ui/n4/`、`ios/.../UI/N4/`）与 12T 共用唯一业务与媒体内核；视觉与动效令牌只允许修改 `ui-spec/` 并由 `tools/gen-ui-spec` 生成，禁止手改 `*_gen.go` / `*Gen.kt` / `*Gen.swift`、禁止 `internal/ui/desktop/` 导入任何业务包、禁止在 `styles` / `icons` / `motion` 外裸写色值、SVG、阴影、渐变或动画参数、禁止 `ui_n4` 跨 feature 子包互引，且手写新 UI 文件严格 `≤ 400` 行、单函数 `≤ 150` 行。
+- **原因**：旧版桌面 UI 长期将色值字面量、阴影渐变、内联 SVG、状态桥接与业务渲染混写在超大 `*_view.go` 文件中，导致前端改版容易退化成“半新半旧缝合怪”、三端令牌漂移，且容易出现高频 FPS/RTT 或心跳刷新触发整树重建、窗口隐藏至托盘仍持续后台轮询等问题；同时保留名义上的 `Classic` 预设既误导维护对象（当前维护对象为 `12T`、`N4` 与极简主题，而非 `Classic`），也增加了三端冗余分支；桌面端修完 12T/N4 浅色会话主题后，若未同步清理移动端 `DeskPeer12TLightPalette` / `paper12T` / `N4LightPalette` 中写死的深色 `stage*` 令牌以及 Android `SessionScreen.kt` 的深色 `Stage*` 顶层常量、iOS 会话页 `.preferredColorScheme(.dark)`，就会造成桌面浅色正常而手机端远控会话面板仍停留在深色琥珀金配色。
 - **证据**：2026-12-03 N4 前端整理与重构基线（见 [`docs/plans/2026-12-03-ui-standards-and-refactor.md`](docs/plans/2026-12-03-ui-standards-and-refactor.md)、[`ui-spec/README.md`](ui-spec/README.md)、[`ui-spec/motion/README.md`](ui-spec/motion/README.md)）：旧桌面 5 个核心 UI 文件已由 [`internal/repoguard/ui_architecture_test.go`](internal/repoguard/ui_architecture_test.go) 固化 5 项自动化门禁；2026-12-07 用户实机截图反馈 12T 工作台主接入按钮被裁切、中部 TURN 胶囊与底栏重复、同账号设备多余无人值守 PIN、并明确下线 `Classic` 仅保留 `12T` 与 `N4`（配套 `cmd/deskpeer/workbench_layout_test.go` 在 `1060×700`/`1280×800` 中英文断言边界不溢出、Y 坐标不跳动及 12T/N4 双端一致性）；同日用户 Android 12T 浅色横屏远控实机截图反馈手机端会话浮球与工具面板未跟随浅色主题，排查确认 `95c22d1` 仅修了桌面端，Android/iOS 的 12T 与 N4 均遗漏了会话 `stage*` 浅色令牌与硬编码深色覆写（配套 `ThemePaletteTest.kt` 回归断言浅色 `stage*` 跟随主题且 `videoCanvasBg` 保持纯黑）。
 - **Seen**：2×（2026-12-04 N4 前端架构规范与 AST 门禁收口；2026-12-07 12T 工作台按钮裁切、同账号 PIN 收敛与全端下线 Classic 仅留 12T/N4）
 - **正确做法**：修改样式/动效令牌只编辑 `ui-spec/styles/n4-tokens.json` 与 `ui-spec/motion/motion-tokens.json`，运行 `go run ./tools/gen-ui-spec`（三端用 `-target all`）并用 `-check` 校验同步；桌面新页面仅消费 `internal/ui/desktop/{styles,icons,motion,kit}` 与 `cmd/deskpeer/uibridge` 只读快照/回调；高频指标仅局部更新叶子节点、窗口不可见时停纯视觉轮询并遵循 `ReduceMotion` 降级；提交前必跑 `go test -count=1 ./internal/repoguard`（已纳入 `tools/verify-local.sh` 与 `CI Gate`）。
@@ -858,7 +858,52 @@
   1. **macOS（`internal/display/presenter_darwin_cgo.m`）**：挂在 `NSWindow.contentView.layer` 上的直出 `CAMetalLayer` 必须设置 `layer.zPosition = 1000.0`（并在 `deskpeer_display_set_visible(..., 1)` 时维持），确保合成层级高于同级子视图 `MyGoSurfaceView.layer`（默认 `zPosition = 0`）；同时严禁把视频 `CAMetalLayer` 挂入 `MyGoSurfaceView.layer.sublayers`（MyGo `internal/darwin/surface.go:572` 会遍历其子层查找自己的渲染 `CAMetalLayer`）。
   2. **Windows（`internal/display/presenter_hwnd_windows.go`）**：直出子窗口 `DeskPeerDirectDisplayChild` 必须通过 `FindWindowExW(parent, 0, "MyGoSurface", nil)` 挂载为 MyGo 渲染子窗口 `MyGoSurface` 的直接子窗口（找不到时才回退 `parent`），并在 `SetPos` / `SetVisible(true)` 中使用 `SetWindowPos(..., HWND_TOP, ..., SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)`（不带 `SWP_NOZORDER`）；既避免被同级 `MyGoSurface` 遮挡黑屏、保持位于标题栏按钮与顶边之下，又利用 `WS_DISABLED` 让 Win32 鼠标/滚轮输入 100% 自动落回直接父窗口 `MyGoSurface` 且不引发跨线程 `SetWindowPos` 死锁。
   3. **遮挡避让（`cmd/deskpeer/video_presenter_bridge.go`）**：`isVideoStageOccluded` 同步覆盖 `fullscreenHandleDragging` 等舞台内交互浮层，确保遮挡时及时隐藏原生直出层并同步回 `ui.Bitmap`。
+  4. **上屏验收**：判断直出是否真正上屏，必须以窗口截图/像素采样为准；`PresenterStats.PresentedFrames`、`PresentSurface` 返回 `nil`、`first video frame` 日志都只证明 drawable 提交成功，不能证明图层可见。`PresentSurface` 在 `!visible` 时返回 `nil` 也会把丢帧伪装成成功，排查时应同时核对 layer 的 `hidden`、`zPosition` 与兄弟层顺序。
 - **原因**：`v0.1.0` 引入路线 B 原生零拷贝直出（`2c2b7d4`）后，命中 `HEVC`/`H.264` 原生硬解的会话会在 `drawVideoStage` 中置 `skipMyGoDraw = true`；但 macOS `presenter_darwin_cgo.m` 未设 `layer.zPosition`，导致 `CAMetalLayer` 被 `contentView` 的子视图 `MyGoSurfaceView` 黑底完全盖住；Windows `presenter_hwnd_windows.go` 懒创建的兄弟 `childHWND` 默认排在 `MyGoSurface` Z-order 底部且 `SetPos` 带 `SWP_NOZORDER`、`SetVisible` 仅 `ShowWindow(SW_SHOWNA)`，存在同源黑屏问题（且若仅把跨线程兄弟 `WS_DISABLED` 窗口提到 `HWND_TOP` 会导致鼠标落给不处理输入的顶层 `w.hwnd`）。
-- **证据**：2026-12-10 实机反馈（Mac 控原生 HEVC Windows 持续黑屏、控走位图渲染的 Windows 正常）+ 对照 MyGo `v0.10.0` `internal/darwin/{window,surface}.go` 与 `internal/windows/{window,surface,titlebar,topedge}.go` 源码核验；回归测试覆盖 macOS 真实 AppKit/Metal `CAMetalLayer` 实测（`internal/display/presenter_zorder_darwin_test.go`）、Windows Z-order 参数与宿主解析测试（`internal/display/presenter_zorder_windows_test.go`）及 `cmd/deskpeer` 遮挡守卫测试。
+- **证据**：2026-12-10 实机反馈（Mac 控原生 HEVC Windows 持续黑屏、控走位图渲染的 Windows 正常）+ 对照 MyGo `v0.10.0` `internal/darwin/{window,surface}.go` 与 `internal/windows/{window,surface,titlebar,topedge}.go` 源码核验；回归测试覆盖 macOS 真实 AppKit/Metal `CAMetalLayer` 实测（`internal/display/presenter_zorder_darwin_test.go`）、Windows Z-order 参数与宿主解析测试（`internal/display/presenter_zorder_windows_test.go`）及 `cmd/deskpeer` 遮挡守卫测试。另附 2026-12-10 探针复现（`cmd/presenterprobe`，绿色 MyGo 背景 + 品红直出帧）：`PresentedFrames` 持续增长但窗口全绿，lldb 将视频层 `zPosition` 从 0 改为 100 后同一窗口立即变品红；`deskpeer_display_create` 子层顺序为 `<CAMetalLayer(视频, index 0), NSViewBackingLayer(MyGoSurfaceView, index 1)>`。
 - **Seen**：1×（2026-12-10）
 - **正确做法**：任何在 MyGo 原生窗口上叠加平台图形层（`CALayer` / `HWND`）时，必须先查实 MyGo 窗口树结构（视图/子窗口父子关系、Z-order、事件响应链与跨线程消息规则），并用实机或真实原生对象单测验证可见性与输入穿透。
+### L-086 移动端极简主题全屏页面必须自补状态栏 Insets，窄屏等宽 Chips 必须改为固有宽度横向滚动
+
+- **规则**：
+  1. Android 自定义全屏极简主题页面（`ui/minimal/MinimalHomeScreen`、`MinimalAssistScreen`、`MinimalMeScreen`、`MinimalWelcomeScreen`）根布局必须在 `.background(...)` 之后、滚动容器之前显式 `.windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))`；底部导航条由 `MinimalBottomBar` 统一消费 `navigationBars`，页面自身不得重复添加底部 Insets。iOS SwiftUI 页面依赖安全区默认值，背景可 `ignoresSafeArea`，内容不得忽略。
+  2. 窄屏（320dp）下三枚权限 Chips 若使用 `Modifier.weight(1f)` / `frame(maxWidth: .infinity)` 均分宽度，中英文长标签会截断为 `Full con…`。必须改为固有宽度 Chip（Android 去掉 `weight`，iOS `MinimalChip(expands: false)`）并放入横向滚动容器；模式选择 2×2 网格可继续等宽。
+  3. 极简主题仅由 `themePreset == "minimal"` 激活，12T/N4 分支必须保持原样；极简主题设置页从「我的」以全屏页进入并隐藏底部栏，不得把设置入口散落到主界面。
+- **原因**：Android 模拟器实测 `Remote assistance` 标题压住状态栏时钟；320dp 英文环境权限 Chip 全部省略号截断，影响可读性（对应 L-028 布局稳定、L-029 可读性）。
+- **证据**：2026-12-09 Android 320×640 模拟器截图（修复前后对比）与 `:app:assembleDebug`/`testDebugUnitTest` 通过、iOS `xcodebuild` 模拟器构建通过。
+- **Seen**：1×（2026-12-09）
+- **正确做法**：新增移动端全屏页面先套状态栏 Insets 再排版；横向多枚 Chips 一律先按固有宽度验证 320dp 英文文案，再决定是否换行或滚动。
+
+### L-087 开发期 UI 预设环境变量只能作为启动默认值，用户显式切换主题后必须永久让位
+
+- **规则**：
+  1. `DESKPEER_UI_PRESET` 只允许在启动时决定初始预设（`initLocalUIPrefs`），并置 `a.presetOverrideActive = true`；`applyAccountPreferences` 只有在 `presetOverrideActive` 仍为 true 时才覆盖服务端下发的预设。
+  2. `selectThemePreset`、设置页「恢复默认」等任何用户显式选择必须先清 `presetOverrideActive = false`，再保存本地偏好并上报服务端。
+  3. 账号偏好同步（含登录后 `syncAccountPreferences`）不得无条件重放环境变量，否则表现为“点主题有 Toast、界面不变”。
+- **原因**：为了预览极简主题在 `applyAccountPreferences` 中无条件强制 `DESKPEER_UI_PRESET`，导致用户在设置页切到 12T 后立刻被账号同步改回极简主题，Toast 正常但界面不换，属于功能级回归而不是样式问题。
+- **证据**：2026-12-10 设置页选中极简主题 + “已同步”Toast 截图；回归测试 `TestEnvPresetOverrideEndsAfterExplicitSelection`（`cmd/deskpeer/settings_view_test.go`）。
+- **Seen**：1×（2026-12-10）
+- **正确做法**：环境变量仅在“从未做过显式选择”的会话里生效；新增任何“开发预览开关”时先回答“用户显式操作后它还会覆盖吗”。
+
+### L-088 MyGo 设备卡片的 ⋮ 菜单必须作为卡片 ButtonBase 的绝对定位兄弟层渲染，不能嵌套在卡片内部
+
+- **规则**：
+  1. 每张设备卡片的 `⋮` 热区与 `PopoverBase` 必须挂在卡片外层容器（先建 wrapper，再把 card 与按钮放进同一父级），按钮用 `.Absolute().Right().Top()` 覆盖在卡片右上角，不能放进卡片 `ButtonBase` 的 `Children`。
+  2. `PopoverBase` 的锚点必须是被覆盖的按钮本身；菜单打开状态按设备 ID 区分（`minimalCardMenuDevice`），避免列表滚动后所有卡片同时弹出。
+  3. 列表/卡片容器统一先建父级再 `Children` 追加子元素；Go 里先 `ui.ButtonBase(...)` 再包外层会得到错误父节点，是同类问题的常见成因。
+- **原因**：极简主题设备卡片把 `⋮` 按钮嵌进卡片 `ButtonBase` 内部时，卡片点击区域会吞掉按钮点击，菜单打不开；改挂到卡片外层后菜单、双击进入工作台与筛选都能共存。
+- **证据**：2026-12-10 极简主题设备列表截图与 `cmd/deskpeer` 测试、`internal/repoguard` AST 门禁通过。
+- **Seen**：1×（2026-12-10）
+- **正确做法**：卡片内只放内容；所有悬浮控件（收藏星、⋮、角标）统一由外层绝对定位覆盖并独立处理点击。
+
+### L-089 macOS 直出视频层上的 MyGo 悬浮把手必须用 even-odd mask 打孔，禁止用“悬停时隐藏整层视频”代替可见性
+
+- **规则**：
+  1. `internal/display` 的 presenter 通过可选接口 `StageHolePresenter.SetStageHole(x,y,w,h)` 在视频层上打一个胶囊形透明孔（坐标为窗口 points、左上原点；0 尺寸表示清除）。macOS 实现在 `presenter_darwin_cgo.m` 用 `CAShapeLayer` + `kCAFillRuleEvenOdd` 的外矩形 + 圆角矩形路径做 mask，并在 viewport/geometry 变化时重建。
+  2. 孔必须比 MyGo 绘制的胶囊内缩 1pt：否则反锯齿边缘会露出舞台底色；孔与胶囊的圆角半径都取 `min(w,h)/2`。
+  3. 全屏折叠状态必须由 `syncFullscreenHandleHole` 在两种前端（12T/极简 与 N4）渲染入口统一同步；peek、退出全屏、非桌面模式、文件管理器、会话结束时必须清除孔。
+  4. 不得再把 `fullscreenHandleHot` 一类“悬停即隐藏整层视频”放进 `isVideoStageOccluded`：那会让视频闪烁、且用户在悬停前根本看不到把手（本次用户反馈“没看到顶栏的小刘海”即此因）。
+- **原因**：直出 `CAMetalLayer` 的 `zPosition=1000` 高于全部 MyGo 层（L-085），任何 MyGo 绘制的悬浮把手都会被视频整块盖住；只有把视频层本身挖洞，把手才能常驻可见。
+- **证据**：2026-12-10 独立探针（绿底 MyGo 窗口 + 纯蓝视频 + `SetStageHole(300,30,200,44)`）截图中孔内为绿色胶囊、其余为蓝色；`TestFullscreenHandlePunchesStageHoleIn12TAndN4` 覆盖打孔/peek 清除/退出全屏清除；`DESKPEER_RENDER_DIR` 展示图确认胶囊尺寸 68×22、上边距 8。
+- **Seen**：1×（2026-12-10）
+- **正确做法**：任何要盖在 macOS 直出视频上的 MyGo 元素，先评估“打孔”而不是“藏视频”；新增悬浮元素时同步更新孔的形状与清理时机，并用独立探针截图验证像素。

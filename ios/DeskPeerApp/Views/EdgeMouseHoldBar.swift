@@ -59,7 +59,7 @@ struct EdgeMouseHoldTouchSurface: UIViewRepresentable {
     }
 }
 
-/// 12T UU Remote-style landscape side-edge capsule (inside the left black bar by default)
+/// 12T Minimal-style landscape side-edge capsule (inside the left black bar by default)
 /// providing press-and-hold Left and Right mouse buttons for two-handed dragging.
 struct SessionEdgeMouseHoldBar: View {
     let onLeftEdge: Bool

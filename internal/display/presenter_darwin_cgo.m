@@ -38,6 +38,11 @@
 @property (nonatomic, assign) int vpW;
 @property (nonatomic, assign) int vpH;
 @property (nonatomic, assign) BOOL vrr;
+@property (nonatomic, strong) CAShapeLayer *stageHoleMask;
+@property (nonatomic, assign) int stageHoleX;
+@property (nonatomic, assign) int stageHoleY;
+@property (nonatomic, assign) int stageHoleW;
+@property (nonatomic, assign) int stageHoleH;
 @end
 
 @implementation DeskPeerMetalPresenter
@@ -97,6 +102,62 @@ int deskpeer_display_has_avsamplebuffer_layer(void) {
 	return NSClassFromString(@"AVSampleBufferDisplayLayer") != nil ? 1 : 0;
 }
 
+// deskpeer_update_stage_hole_mask rebuilds the even-odd mask that keeps the
+// video layer opaque everywhere except a capsule-shaped cut-out. MyGo draws
+// the collapsed fullscreen pull handle on the surface *below* this layer, so
+// without the cut-out the handle is invisible over live video (L-090).
+// Hole coordinates are window points with a top-left origin; they are
+// converted into the layer's own (bottom-left unless flipped) coordinates.
+static void deskpeer_update_stage_hole_mask(DeskPeerMetalPresenter *p) {
+	if (!p) return;
+	[p.layerLock lock];
+	if (p.closed || !p.metalLayer || !p.hostView) {
+		[p.layerLock unlock];
+		return;
+	}
+	CAMetalLayer *layer = p.metalLayer;
+	NSView *view = p.hostView;
+	CAShapeLayer *mask = p.stageHoleMask;
+	[p.layerLock unlock];
+	if (!mask) return;
+
+	CGRect bounds = layer.bounds;
+	CGRect hole = CGRectZero;
+	if (p.stageHoleW > 0 && p.stageHoleH > 0) {
+		CGRect frame = layer.frame;
+		CGFloat x = (CGFloat)p.stageHoleX - frame.origin.x;
+		CGFloat y = 0.0;
+		if ([view isFlipped]) {
+			y = (CGFloat)p.stageHoleY - frame.origin.y;
+		} else {
+			CGFloat viewH = view.bounds.size.height;
+			CGFloat layerTop = viewH - (frame.origin.y + frame.size.height);
+			CGFloat holeTopFromLayerTop = (CGFloat)p.stageHoleY - layerTop;
+			y = frame.size.height - holeTopFromLayerTop - (CGFloat)p.stageHoleH;
+		}
+		hole = CGRectMake(x, y, (CGFloat)p.stageHoleW, (CGFloat)p.stageHoleH);
+		// Shrink by a point so the pill's anti-aliased edge overlaps video
+		// instead of exposing the MyGo stage backdrop around the capsule.
+		hole = CGRectInset(hole, 1.0, 1.0);
+		if (hole.size.width < 1.0 || hole.size.height < 1.0) hole = CGRectZero;
+	}
+
+	[CATransaction begin];
+	[CATransaction setDisableActions:YES];
+	mask.frame = bounds;
+	CGMutablePathRef path = CGPathCreateMutable();
+	CGPathAddRect(path, NULL, bounds);
+	if (!CGRectIsEmpty(hole)) {
+		CGFloat radius = MIN(hole.size.width, hole.size.height) / 2.0;
+		CGPathAddRoundedRect(path, NULL, hole, radius, radius);
+	}
+	mask.fillRule = kCAFillRuleEvenOdd;
+	mask.fillColor = [NSColor blackColor].CGColor;
+	mask.path = path;
+	CGPathRelease(path);
+	[CATransaction commit];
+}
+
 static void deskpeer_apply_layer_geometry(DeskPeerMetalPresenter *p, int x, int y, int w, int h) {
 	if (!p) return;
 	[p.layerLock lock];
@@ -125,6 +186,7 @@ static void deskpeer_apply_layer_geometry(DeskPeerMetalPresenter *p, int x, int 
 	layer.frame = CGRectMake(ptX, ptY, ptW, ptH);
 	layer.drawableSize = CGSizeMake((CGFloat)w, (CGFloat)h);
 	[CATransaction commit];
+	deskpeer_update_stage_hole_mask(p);
 }
 
 static id<MTLRenderPipelineState> deskpeer_make_pipeline(id<MTLDevice> dev, id<MTLLibrary> lib, NSString *fragName, NSError **errOut) {
@@ -236,6 +298,11 @@ void *deskpeer_display_create(uintptr_t nativeHandle, int w, int h, int vrr, int
 			if (scale <= 0.0) scale = 1.0;
 			layer.contentsScale = scale;
 
+			CAShapeLayer *holeMask = [CAShapeLayer layer];
+			holeMask.fillRule = kCAFillRuleEvenOdd;
+			holeMask.fillColor = [NSColor blackColor].CGColor;
+			layer.mask = holeMask;
+			p.stageHoleMask = holeMask;
 			p.hostView = view;
 			p.metalLayer = layer;
 			deskpeer_apply_layer_geometry(p, 0, 0, w, h);
@@ -294,6 +361,24 @@ void deskpeer_display_set_visible(void *handle, int visible) {
 	} else {
 		dispatch_async(dispatch_get_main_queue(), visBlock);
 	}
+}
+
+int deskpeer_display_set_stage_hole(void *handle, int x, int y, int w, int h) {
+	if (!handle) return -1;
+	DeskPeerMetalPresenter *p = (__bridge DeskPeerMetalPresenter *)handle;
+	void (^holeBlock)(void) = ^{
+		p.stageHoleX = x;
+		p.stageHoleY = y;
+		p.stageHoleW = w;
+		p.stageHoleH = h;
+		deskpeer_update_stage_hole_mask(p);
+	};
+	if ([NSThread isMainThread]) {
+		holeBlock();
+	} else {
+		dispatch_async(dispatch_get_main_queue(), holeBlock);
+	}
+	return 0;
 }
 
 static int deskpeer_encode_and_present(

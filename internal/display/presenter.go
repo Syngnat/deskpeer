@@ -57,11 +57,11 @@ var (
 
 // ViewportState captures the viewport geometry and scaling parameters passed to SetViewport.
 type ViewportState struct {
-	X, Y   int
-	W, H   int
-	Mode   ScaleMode
-	PanX   float64
-	PanY   float64
+	X, Y int
+	W, H int
+	Mode ScaleMode
+	PanX float64
+	PanY float64
 }
 
 // VideoPresenter renders decoded video surfaces directly onto a native OS
@@ -75,6 +75,15 @@ type VideoPresenter interface {
 	SupportsZeroCopy() bool
 	Stats() PresenterStats
 	Close() error
+}
+
+// StageHolePresenter is implemented by native presenters that can punch a
+// transparent, capsule-shaped rectangle through their video layer. MyGo draws
+// the collapsed fullscreen pull handle beneath that layer, so the hole keeps
+// the handle visible over live video. Coordinates are window points with a
+// top-left origin; a non-positive width or height clears the hole.
+type StageHolePresenter interface {
+	SetStageHole(x, y, w, h int)
 }
 
 // IsNativeDisabled reports whether direct-to-display native presentation is

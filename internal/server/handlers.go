@@ -365,10 +365,16 @@ var registeredThemePresets = []map[string]any{
 		"layout":  "workbench_n4",
 		"default": false,
 	},
+	{
+		"id":      "minimal",
+		"name":    "Minimal",
+		"layout":  "workbench_minimal",
+		"default": false,
+	},
 }
 
 func isValidThemePreset(id string) bool {
-	return id == "12t" || id == "n4"
+	return id == "12t" || id == "n4" || id == "minimal"
 }
 
 func (s *Server) handleGetPreferences(w http.ResponseWriter, r *http.Request) {

@@ -200,11 +200,22 @@ fun SettingsScreen(
             Spacer(Modifier.height(18.dp))
             SectionLabel(stringResource(R.string.settings_theme_sync_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
             PaperPanel(padding = 16.dp, highlighted = true) {
+                val activePreset = when (prefs.themePreset.trim().lowercase()) {
+                    "n4" -> "n4"
+                    "minimal" -> "minimal"
+                    else -> "12t"
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Palette, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(8.dp))
                     Text(
-                        text = stringResource(if (prefs.themePreset.equals("n4", ignoreCase = true)) R.string.settings_preset_n4 else R.string.settings_preset_12t),
+                        text = stringResource(
+                            when (activePreset) {
+                                "n4" -> R.string.settings_preset_n4
+                                "minimal" -> R.string.settings_preset_minimal
+                                else -> R.string.settings_preset_12t
+                            }
+                        ),
                         color = p.textPrimary,
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
@@ -216,11 +227,14 @@ fun SettingsScreen(
                 Text(stringResource(R.string.settings_theme_sync_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ThemeOptionChip(stringResource(R.string.settings_preset_n4), prefs.themePreset.equals("n4", ignoreCase = true), Modifier.weight(1f).fillMaxHeight()) {
+                    ThemeOptionChip(stringResource(R.string.settings_preset_n4), activePreset == "n4", Modifier.weight(1f).fillMaxHeight()) {
                         onUpdatePreferences(prefs.copy(themePreset = "n4"))
                     }
-                    ThemeOptionChip(stringResource(R.string.settings_preset_12t), !prefs.themePreset.equals("n4", ignoreCase = true), Modifier.weight(1f).fillMaxHeight()) {
+                    ThemeOptionChip(stringResource(R.string.settings_preset_12t), activePreset == "12t", Modifier.weight(1f).fillMaxHeight()) {
                         onUpdatePreferences(prefs.copy(themePreset = "12t"))
+                    }
+                    ThemeOptionChip(stringResource(R.string.settings_preset_minimal), activePreset == "minimal", Modifier.weight(1f).fillMaxHeight()) {
+                        onUpdatePreferences(prefs.copy(themePreset = "minimal"))
                     }
                 }
                 Spacer(Modifier.height(10.dp))

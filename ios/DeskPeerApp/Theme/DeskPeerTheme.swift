@@ -201,6 +201,86 @@ public struct DeskPeerPalette: Sendable {
         videoCanvasBg: N4TokensGen.darkStageBg
     )
 
+    public static let minimalLight = DeskPeerPalette(
+        id: "minimal",
+        dark: false,
+        bg: Color(hex: 0xF4F7FB),
+        surface: Color(hex: 0xFFFFFF),
+        surfaceAlt: Color(hex: 0xF1F5FA),
+        surfaceHover: Color(hex: 0xEEF3F9),
+        border: Color(hex: 0xE6EBF2),
+        controlBorder: Color(hex: 0x68737F),
+        textPrimary: Color(hex: 0x18212B),
+        textSecondary: Color(hex: 0x5F6A76),
+        textMuted: Color(hex: 0x6B7684),
+        accent: Color(hex: 0x2961EC),
+        accentSoft: Color(hex: 0xEAF0FF),
+        accentBorder: Color(hex: 0xC9D8FF),
+        accentText: Color(hex: 0xFFFFFF),
+        amethyst: Color(hex: 0x4F46E5),
+        amethystSoft: Color(hex: 0xEEF0FF),
+        success: Color(hex: 0x0B7A4B),
+        successSoft: Color(hex: 0xE6F8EF),
+        warning: Color(hex: 0xA15C00),
+        warningSoft: Color(hex: 0xFFF7E6),
+        danger: Color(hex: 0xD01B1B),
+        dangerSoft: Color(hex: 0xFEF3F2),
+        stageBlack: Color(hex: 0x0B1220),
+        stageSurface: Color(hex: 0x1A1D23),
+        stageRaised: Color(hex: 0x2C2C2E),
+        stageBorder: Color(hex: 0x343943),
+        stageText: Color(hex: 0xF2F5FA),
+        stageMuted: Color(hex: 0x9A9AA2),
+        stageAccent: Color(hex: 0x2D68FA),
+        stageAccentText: Color(hex: 0xFFFFFF),
+        stageDanger: Color(hex: 0xFF5A5F),
+        stageDangerSoft: Color(hex: 0x3A1A1E),
+        stageWarning: Color(hex: 0xF6B94A),
+        stageWarningSoft: Color(hex: 0x2E2413),
+        stageSuccess: Color(hex: 0x0B7A4B),
+        videoCanvasBg: Color(hex: 0x0B1220)
+    )
+
+    public static let minimalDark = DeskPeerPalette(
+        id: "minimal",
+        dark: true,
+        bg: Color(hex: 0x101216),
+        surface: Color(hex: 0x1A1D23),
+        surfaceAlt: Color(hex: 0x15181D),
+        surfaceHover: Color(hex: 0x23272F),
+        border: Color(hex: 0x343943),
+        controlBorder: Color(hex: 0x8A94A0),
+        textPrimary: Color(hex: 0xF2F5FA),
+        textSecondary: Color(hex: 0xA6AEBB),
+        textMuted: Color(hex: 0x8A94A0),
+        accent: Color(hex: 0x6E9BFF),
+        accentSoft: Color(hex: 0x1D2E52),
+        accentBorder: Color(hex: 0x35508C),
+        accentText: Color(hex: 0x0B1220),
+        amethyst: Color(hex: 0xA5B4FC),
+        amethystSoft: Color(hex: 0x23284A),
+        success: Color(hex: 0x34D399),
+        successSoft: Color(hex: 0x12281F),
+        warning: Color(hex: 0xF6B94A),
+        warningSoft: Color(hex: 0x2E2413),
+        danger: Color(hex: 0xFF6B6B),
+        dangerSoft: Color(hex: 0x3A1A1E),
+        stageBlack: Color(hex: 0x0A0D12),
+        stageSurface: Color(hex: 0x1A1D23),
+        stageRaised: Color(hex: 0x2C2C2E),
+        stageBorder: Color(hex: 0x343943),
+        stageText: Color(hex: 0xF2F5FA),
+        stageMuted: Color(hex: 0x9A9AA2),
+        stageAccent: Color(hex: 0x6E9BFF),
+        stageAccentText: Color(hex: 0x0B1220),
+        stageDanger: Color(hex: 0xFF5A5F),
+        stageDangerSoft: Color(hex: 0x3A1A1E),
+        stageWarning: Color(hex: 0xF6B94A),
+        stageWarningSoft: Color(hex: 0x2E2413),
+        stageSuccess: Color(hex: 0x34D399),
+        videoCanvasBg: Color(hex: 0x0B1220)
+    )
+
     public static let obsidianDark = obsidian12T
     public static let paperLight = paper12T
 
@@ -208,6 +288,8 @@ public struct DeskPeerPalette: Sendable {
         switch preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "n4":
             return dark ? n4Dark : n4Light
+        case "minimal":
+            return dark ? minimalDark : minimalLight
         default:
             return dark ? obsidian12T : paper12T
         }

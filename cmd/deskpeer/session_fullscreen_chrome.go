@@ -235,6 +235,31 @@ func (a *app) handleFullscreenChromePointerDown(cs *controllerSession, x, y, win
 	}
 }
 
+// syncFullscreenHandleHole mirrors the collapsed pull handle into the native
+// video layer as a transparent, capsule-shaped cut-out. Without it the direct
+// Metal layer (zPosition above every MyGo layer, L-085) covers the pill and
+// users only discover it by hovering the exact hidden rectangle (L-090).
+func (a *app) syncFullscreenHandleHole(c *ui.Context, cs *controllerSession, isFS, hidden, peek bool) {
+	if cs == nil {
+		return
+	}
+	if !isFS || !hidden || peek || cs.ended.Load() || cs.isNonDesktopMode() || cs.isFileManagerOpen() {
+		cs.setStageHole(0, 0, 0, 0)
+		return
+	}
+	winW, winH := c.Size()
+	x, y, w, h := uibridge.FullscreenHandleRect(a.fullscreenHandleEdge, a.fullscreenHandlePosValue(), winW, winH)
+	if a.fullscreenHandleDragging && a.fullscreenHandleDragMoved {
+		x, y = a.fullscreenHandleDragX, a.fullscreenHandleDragY
+	}
+	cs.setStageHole(
+		int(math.Round(float64(x))),
+		int(math.Round(float64(y))),
+		int(math.Round(float64(w))),
+		int(math.Round(float64(h))),
+	)
+}
+
 func fullscreenHandleChevronIcon(edge uint8) icons.Name {
 	switch edge {
 	case uibridge.FullscreenHandleEdgeLeft:
@@ -260,7 +285,10 @@ func (a *app) render12TFullscreenGrabHandle(c *ui.Context, p palette, cs *contro
 	}
 
 	ui.Box(c).Absolute().Fill().PassThrough().Children(func() {
-		// Compact UU-style pull tab dockable to Top, Left, or Right (never Bottom).
+		// Floating capsule dockable to Top, Left, or Right
+		// (never Bottom). The native video layer is punched through at this
+		// rectangle by the presenter, so the pill stays visible over live
+		// video instead of only appearing while hovered (L-090).
 		// Drag to reposition along Top/Left/Right; click to open floating controls (L-068: no Tooltip).
 		btn := ui.ButtonBase(c).
 			Key("12t-fs-chrome-handle").
@@ -270,11 +298,11 @@ func (a *app) render12TFullscreenGrabHandle(c *ui.Context, p palette, cs *contro
 			Top(y).
 			Width(w).
 			Height(h).
-			Radius(7).
+			Radius(min(w, h) / 2).
 			Cursor(cursor).
 			AlignItems(ui.Center).
 			Justify(ui.Center)
-		bg := p.SurfaceSubtle
+		bg := p.TopBarBG
 		border := p.BorderStrong
 		fg := p.TextMuted
 		if btn.Hovered() || btn.Pressed() || dragging {
@@ -283,7 +311,7 @@ func (a *app) render12TFullscreenGrabHandle(c *ui.Context, p palette, cs *contro
 			fg = p.AccentText
 		}
 		btn.Background(bg).Border(1, border).Children(func() {
-			ui.Icon(c, icons.SVG(fullscreenHandleChevronIcon(a.fullscreenHandleEdge))).Size(11, 11).TextColor(fg)
+			ui.Icon(c, icons.SVG(fullscreenHandleChevronIcon(a.fullscreenHandleEdge))).Size(13, 13).TextColor(fg)
 		})
 		dx, dy, held := btn.Dragged()
 		wasDragged := false

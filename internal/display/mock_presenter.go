@@ -22,6 +22,10 @@ type MockPresenter struct {
 	lastW       int
 	lastH       int
 	stats       PresenterStats
+	stageHoleX  int
+	stageHoleY  int
+	stageHoleW  int
+	stageHoleH  int
 }
 
 // NewMockPresenter returns a deterministic VideoPresenter for testing.
@@ -80,6 +84,23 @@ func (m *MockPresenter) SetVisible(visible bool) {
 	if !m.closed {
 		m.visible = visible
 	}
+}
+
+// SetStageHole records the capsule cut-out requested by the session chrome.
+func (m *MockPresenter) SetStageHole(x, y, w, h int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
+	m.stageHoleX, m.stageHoleY, m.stageHoleW, m.stageHoleH = x, y, w, h
+}
+
+// StageHole returns the last stage hole set on the presenter.
+func (m *MockPresenter) StageHole() (x, y, w, h int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stageHoleX, m.stageHoleY, m.stageHoleW, m.stageHoleH
 }
 
 func (m *MockPresenter) PresentSurface(ctx context.Context, surface media.DecodedSurface) error {

@@ -294,7 +294,7 @@ private fun ServerSelector(serverUrl: String, signalRttMs: Long?, signalEdgePop:
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ServerConnectionSheet(
+internal fun ServerConnectionSheet(
     initialUrl: String,
     busy: Boolean,
     onDismiss: () -> Unit,
@@ -435,7 +435,7 @@ private fun AuthModeItem(text: String, selected: Boolean, modifier: Modifier = M
 }
 
 @Composable
-private fun authErrorText(key: String): String = when (key) {
+internal fun authErrorText(key: String): String = when (key) {
     "email_required" -> stringResource(R.string.error_email_required)
     "email_invalid" -> stringResource(R.string.error_email_invalid)
     "password_required" -> stringResource(R.string.error_password_required)

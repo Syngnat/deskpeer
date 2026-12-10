@@ -179,18 +179,93 @@ val DeskPeerN4DarkPalette = DeskPeer12TDarkPalette.copy(
     videoCanvasBg = N4TokensGen.DarkStageBg,
 )
 
+val DeskPeerMinimalDarkPalette = DeskPeerPalette(
+    id = "minimal",
+    dark = true,
+    bg = Color(0xFF101216),
+    surface = Color(0xFF1A1D23),
+    surfaceAlt = Color(0xFF15181D),
+    surfaceHover = Color(0xFF23272F),
+    border = Color(0xFF343943),
+    controlBorder = Color(0xFF8A94A0),
+    textPrimary = Color(0xFFF2F5FA),
+    textSecondary = Color(0xFFA6AEBB),
+    textMuted = Color(0xFF8A94A0),
+    accent = Color(0xFF6E9BFF),
+    accentSoft = Color(0xFF1D2E52),
+    accentBorder = Color(0xFF35508C),
+    accentText = Color(0xFF0B1220),
+    amethyst = Color(0xFFA5B4FC),
+    amethystSoft = Color(0xFF23284A),
+    success = Color(0xFF34D399),
+    successSoft = Color(0xFF12281F),
+    warning = Color(0xFFF6B94A),
+    warningSoft = Color(0xFF2E2413),
+    danger = Color(0xFFFF6B6B),
+    dangerSoft = Color(0xFF3A1A1E),
+    stageBlack = Color(0xFF0A0D12),
+    stageSurface = Color(0xFF1A1D23),
+    stageRaised = Color(0xFF2C2C2E),
+    stageBorder = Color(0xFF343943),
+    stageText = Color(0xFFF2F5FA),
+    stageMuted = Color(0xFF9A9AA2),
+    stageAccent = Color(0xFF6E9BFF),
+    stageAccentText = Color(0xFF0B1220),
+    stageDanger = Color(0xFFFF5A5F),
+    videoCanvasBg = Color(0xFF0B1220),
+)
+
+val DeskPeerMinimalLightPalette = DeskPeerPalette(
+    id = "minimal",
+    dark = false,
+    bg = Color(0xFFF4F7FB),
+    surface = Color(0xFFFFFFFF),
+    surfaceAlt = Color(0xFFF1F5FA),
+    surfaceHover = Color(0xFFEEF3F9),
+    border = Color(0xFFE6EBF2),
+    controlBorder = Color(0xFF68737F),
+    textPrimary = Color(0xFF18212B),
+    textSecondary = Color(0xFF5F6A76),
+    textMuted = Color(0xFF6B7684),
+    accent = Color(0xFF2961EC),
+    accentSoft = Color(0xFFEAF0FF),
+    accentBorder = Color(0xFFC9D8FF),
+    accentText = Color(0xFFFFFFFF),
+    amethyst = Color(0xFF4F46E5),
+    amethystSoft = Color(0xFFEEF0FF),
+    success = Color(0xFF0B7A4B),
+    successSoft = Color(0xFFE6F8EF),
+    warning = Color(0xFFA15C00),
+    warningSoft = Color(0xFFFFF7E6),
+    danger = Color(0xFFD01B1B),
+    dangerSoft = Color(0xFFFEF3F2),
+    stageBlack = Color(0xFF0B1220),
+    stageSurface = Color(0xFF1A1D23),
+    stageRaised = Color(0xFF2C2C2E),
+    stageBorder = Color(0xFF343943),
+    stageText = Color(0xFFF2F5FA),
+    stageMuted = Color(0xFF9A9AA2),
+    stageAccent = Color(0xFF2D68FA),
+    stageAccentText = Color(0xFFFFFFFF),
+    stageDanger = Color(0xFFFF5A5F),
+    videoCanvasBg = Color(0xFF0B1220),
+)
+
 object ThemePresetRegistry {
     const val PRESET_N4 = "n4"
     const val PRESET_12T = "12t"
+    const val PRESET_MINIMAL = "minimal"
 
     fun normalizePresetId(id: String?): String = when (id?.trim()?.lowercase()) {
         PRESET_N4 -> PRESET_N4
+        PRESET_MINIMAL -> PRESET_MINIMAL
         else -> PRESET_12T
     }
 
     fun resolve(presetId: String?, darkTheme: Boolean): DeskPeerPalette {
         return when (normalizePresetId(presetId)) {
             PRESET_N4 -> if (darkTheme) DeskPeerN4DarkPalette else DeskPeerN4LightPalette
+            PRESET_MINIMAL -> if (darkTheme) DeskPeerMinimalDarkPalette else DeskPeerMinimalLightPalette
             else -> if (darkTheme) DeskPeer12TDarkPalette else DeskPeer12TLightPalette
         }
     }

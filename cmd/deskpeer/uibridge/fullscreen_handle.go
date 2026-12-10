@@ -5,8 +5,9 @@ const (
 	FullscreenHandleEdgeLeft  uint8 = 1
 	FullscreenHandleEdgeRight uint8 = 2
 
-	FullscreenHandleLongPx       float32 = 52
-	FullscreenHandleShortPx      float32 = 14
+	FullscreenHandleLongPx       float32 = 68
+	FullscreenHandleShortPx      float32 = 22
+	FullscreenHandleInsetPx      float32 = 8
 	FullscreenHandleMarginX      float32 = 48
 	FullscreenHandleMarginTop    float32 = 48
 	FullscreenHandleMarginBottom float32 = 72
@@ -37,17 +38,17 @@ func FullscreenHandleRect(edge uint8, pos, winW, winH float32) (x, y, w, h float
 		w, h = FullscreenHandleShortPx, FullscreenHandleLongPx
 		minY := min(FullscreenHandleMarginTop, max(0, (winH-h)/2))
 		maxY := max(minY, winH-h-FullscreenHandleMarginBottom)
-		return 0, minY + pos*(maxY-minY), w, h
+		return FullscreenHandleInsetPx, minY + pos*(maxY-minY), w, h
 	case FullscreenHandleEdgeRight:
 		w, h = FullscreenHandleShortPx, FullscreenHandleLongPx
 		minY := min(FullscreenHandleMarginTop, max(0, (winH-h)/2))
 		maxY := max(minY, winH-h-FullscreenHandleMarginBottom)
-		return max(0, winW-w), minY + pos*(maxY-minY), w, h
+		return max(0, winW-w-FullscreenHandleInsetPx), minY + pos*(maxY-minY), w, h
 	default:
 		w, h = FullscreenHandleLongPx, FullscreenHandleShortPx
 		minX := min(FullscreenHandleMarginX, max(0, (winW-w)/2))
 		maxX := max(minX, winW-w-minX)
-		return minX + pos*(maxX-minX), 0, w, h
+		return minX + pos*(maxX-minX), FullscreenHandleInsetPx, w, h
 	}
 }
 

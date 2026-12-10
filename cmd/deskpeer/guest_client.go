@@ -43,6 +43,8 @@ func (a *app) selectNav(nav int) {
 		a.clearGuestState()
 	}
 	a.activeNav = nav
+	a.minimal.mainScroll.X = 0
+	a.minimal.mainScroll.Y = 0
 	if nav != navSettings {
 		a.showMacPermissions = false
 		a.recordingShortcutID = ""

@@ -80,6 +80,11 @@ type app struct {
 	connectMode             int
 	connectSessionKind      int // 0=desktop, 1=agent, 2=shell, 3=files (Devices / Workbench)
 	quickConnectSessionKind int // 0=desktop, 1=agent, 2=shell, 3=files (Remote Code / Guest dial)
+
+	connectViewOnly      bool // next desktop session suppresses local mouse/keyboard input
+	presetOverrideActive bool
+	minimal              minimalUIState
+
 	pendingShellID          string
 	transportMode           int
 	closeBehavior        int
@@ -472,7 +477,13 @@ func (a *app) view(c *ui.Context) {
 	}
 	themed.Children(func() {
 		if a.user.ID == "" {
-			a.guestView(c, p)
+			if a.isMinimalActive() {
+				a.minimalGuestView(c, p)
+			} else {
+				a.guestView(c, p)
+			}
+		} else if a.isMinimalActive() {
+			a.minimalView(c, p)
 		} else {
 			a.devicesView(c, p)
 		}

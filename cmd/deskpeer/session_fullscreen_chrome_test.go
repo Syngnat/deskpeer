@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
+	"syngnat.top/deskpeer/internal/display"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -122,7 +123,7 @@ func TestFullscreenChromeHideAndRevealIn12TAndN4(t *testing.T) {
 
 			tester := ui.NewTester(a.sessionView, 1280, 800)
 
-			// 1. Entering fullscreen auto-collapses into the tiny UU-style top-center pull handle.
+			// 1. Entering fullscreen auto-collapses into the tiny Minimal-style top-center pull handle.
 			if !a.fullscreenChromeHidden || a.fullscreenChromePeek {
 				t.Fatalf("%s: expected fullscreen to auto-collapse (hidden=true peek=false), got hidden=%v peek=%v", preset, a.fullscreenChromeHidden, a.fullscreenChromePeek)
 			}
@@ -133,8 +134,11 @@ func TestFullscreenChromeHideAndRevealIn12TAndN4(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s: compact Show top bar pull handle must be present when collapsed", preset)
 			}
-			if handle.Y > 2 || handle.W > 60 || handle.H > 16 {
-				t.Fatalf("%s: pull handle must be slim and anchored at top edge (W<=60, H<=16, Y<=2), got %+v", preset, handle)
+			if handle.Y < uibridge.FullscreenHandleInsetPx-1 || handle.Y > uibridge.FullscreenHandleInsetPx+1 ||
+				handle.W < uibridge.FullscreenHandleLongPx-1 || handle.H < uibridge.FullscreenHandleShortPx-1 ||
+				handle.H > uibridge.FullscreenHandleShortPx+1 {
+				t.Fatalf("%s: pull handle must be a floating capsule (W≈%.0f, H≈%.0f, Y≈%.0f), got %+v",
+					preset, uibridge.FullscreenHandleLongPx, uibridge.FullscreenHandleShortPx, uibridge.FullscreenHandleInsetPx, handle)
 			}
 
 			// 2. Anti-accidental-trigger: moving near/to top edge OR hovering the handle must NOT pop the bar.
@@ -279,8 +283,11 @@ func TestFullscreenHandleDragTopLeftRightNeverBottomAndSideExpandIn12TAndN4(t *t
 				t.Fatalf("%s: expected handle snapped to Left edge, got edge=%d", preset, a.fullscreenHandleEdge)
 			}
 			hLeft, ok := tester.Find("Show top bar")
-			if !ok || hLeft.X > 2 || hLeft.W > 16 || hLeft.H < 48 {
-				t.Fatalf("%s: expected vertical Left-docked handle (X<=2, W<=16, H>=48), got ok=%v rect=%+v", preset, ok, hLeft)
+			if !ok || hLeft.X < uibridge.FullscreenHandleInsetPx-1 || hLeft.X > uibridge.FullscreenHandleInsetPx+1 ||
+				hLeft.W < uibridge.FullscreenHandleShortPx-1 || hLeft.W > uibridge.FullscreenHandleShortPx+1 ||
+				hLeft.H < uibridge.FullscreenHandleLongPx-1 {
+				t.Fatalf("%s: expected vertical Left-docked capsule (X≈%.0f, W≈%.0f, H≈%.0f), got ok=%v rect=%+v",
+					preset, uibridge.FullscreenHandleInsetPx, uibridge.FullscreenHandleShortPx, uibridge.FullscreenHandleLongPx, ok, hLeft)
 			}
 
 			// Clicking Left-docked handle expands full vertical panel ON THE LEFT SIDE.
@@ -322,8 +329,12 @@ func TestFullscreenHandleDragTopLeftRightNeverBottomAndSideExpandIn12TAndN4(t *t
 				t.Fatalf("%s: expected handle snapped to Right edge, got edge=%d", preset, a.fullscreenHandleEdge)
 			}
 			hRight, ok := tester.Find("Show top bar")
-			if !ok || hRight.X < 1260 || hRight.W > 16 || hRight.H < 48 {
-				t.Fatalf("%s: expected vertical Right-docked handle (X>=1260, W<=16, H>=48), got ok=%v rect=%+v", preset, ok, hRight)
+			wantRightX := float32(1280) - uibridge.FullscreenHandleShortPx - uibridge.FullscreenHandleInsetPx
+			if !ok || hRight.X < wantRightX-1 || hRight.X > wantRightX+1 ||
+				hRight.W < uibridge.FullscreenHandleShortPx-1 || hRight.W > uibridge.FullscreenHandleShortPx+1 ||
+				hRight.H < uibridge.FullscreenHandleLongPx-1 {
+				t.Fatalf("%s: expected vertical Right-docked capsule (X≈%.0f, W≈%.0f, H≈%.0f), got ok=%v rect=%+v",
+					preset, wantRightX, uibridge.FullscreenHandleShortPx, uibridge.FullscreenHandleLongPx, ok, hRight)
 			}
 
 			// Clicking Right-docked handle expands full vertical panel ON THE RIGHT SIDE.
@@ -408,6 +419,54 @@ func TestSessionLockOnDisconnectMovedFromSettingsToControlsIn12TAndN4(t *testing
 			}
 			if len(sent) != 2 || sent[1].Type != protocol.ControlLockOnDisconnect || sent[1].Enabled == nil || *sent[1].Enabled {
 				t.Fatalf("%s: sent control messages after OFF = %+v, want second ControlLockOnDisconnect(false)", preset, sent)
+			}
+		})
+	}
+}
+
+func TestFullscreenHandlePunchesStageHoleIn12TAndN4(t *testing.T) {
+	for _, preset := range []string{PresetID12T, PresetIDN4} {
+		t.Run(preset, func(t *testing.T) {
+			fs := true
+			a, cs := newFullscreenChromeTestApp(t, preset, &fs)
+			mock := display.NewMockPresenter()
+			if err := mock.Init(0x1234, 1280, 800, false); err != nil {
+				t.Fatalf("%s: init mock presenter: %v", preset, err)
+			}
+			cs.presenterBridge.mu.Lock()
+			cs.presenterBridge.presenter = mock
+			cs.presenterBridge.mu.Unlock()
+
+			tester := ui.NewTester(a.sessionView, 1280, 800)
+			tester.Frame()
+
+			x, y, w, h := mock.StageHole()
+			if w <= 0 || h <= 0 {
+				t.Fatalf("%s: expected stage hole while fullscreen chrome is collapsed, got (%d,%d,%d,%d)", preset, x, y, w, h)
+			}
+			if w < int(uibridge.FullscreenHandleLongPx)-1 || h < int(uibridge.FullscreenHandleShortPx)-1 {
+				t.Fatalf("%s: stage hole must match the capsule size (W≈%.0f, H≈%.0f), got (%d,%d,%d,%d)",
+					preset, uibridge.FullscreenHandleLongPx, uibridge.FullscreenHandleShortPx, x, y, w, h)
+			}
+			if y < int(uibridge.FullscreenHandleInsetPx)-1 || y > int(uibridge.FullscreenHandleInsetPx)+1 {
+				t.Fatalf("%s: stage hole must float below the top edge (Y≈%.0f), got y=%d", preset, uibridge.FullscreenHandleInsetPx, y)
+			}
+
+			// Peeking opens the floating capsule and hides the video layer; the
+			// hole must be cleared so a later re-present has no stale cut-out.
+			if err := tester.Click("Show top bar"); err != nil {
+				t.Fatalf("%s: click pull handle: %v", preset, err)
+			}
+			if _, _, w, h = mock.StageHole(); w != 0 || h != 0 {
+				t.Fatalf("%s: expected stage hole cleared while peeking, got (%d,%d)", preset, w, h)
+			}
+
+			// Exit fullscreen restores the docked bar; no hole may survive.
+			a.fullscreenChromePeek = false
+			fs = false
+			tester.Frame()
+			if _, _, w, h = mock.StageHole(); w != 0 || h != 0 {
+				t.Fatalf("%s: expected stage hole cleared outside fullscreen, got (%d,%d)", preset, w, h)
 			}
 		})
 	}

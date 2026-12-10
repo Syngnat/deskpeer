@@ -112,7 +112,9 @@ func (a *app) settingsSidebar(c *ui.Context, p palette, activeCat int, fp string
 		Background(p.SidebarBG).Border(1, p.Border).
 		Children(func() {
 			ui.Column(c).WidthPercent(100).Gap(8).Shrink(0).Children(func() {
-				tText(c, "Settings").FontSize(13).FontWeight(700).TextColor(p.Text).Padding(2, 6)
+				if !a.isMinimalActive() {
+					tText(c, "Settings").FontSize(13).FontWeight(700).TextColor(p.Text).Padding(2, 6)
+				}
 				a.settingsAccountNodeCard(c, p, fp)
 			})
 
@@ -326,6 +328,7 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, autoBitrateM
 						a.settingsBitrateMbps = autoBitrateMbps
 						a.languageIdx = 0
 						setLanguageByIndex(0)
+						a.presetOverrideActive = false
 						a.saveAccountPreferencesToServer(def)
 					}).Height(32)
 					primaryButton(c, p, "Save & Sync to Account", checkSVG, false, func() {

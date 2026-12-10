@@ -15,11 +15,11 @@ import (
 
 func TestThemePresetResolution(t *testing.T) {
 	presets := RegisteredThemePresets()
-	if len(presets) != 2 {
-		t.Fatalf("len(presets) = %d, want 2 (12t and n4 only)", len(presets))
+	if len(presets) != 3 {
+		t.Fatalf("len(presets) = %d, want 3 (12t, n4 and minimal)", len(presets))
 	}
-	if presets[0].ID != PresetID12T || presets[1].ID != PresetIDN4 {
-		t.Fatalf("preset IDs = [%q, %q], want [%q, %q]", presets[0].ID, presets[1].ID, PresetID12T, PresetIDN4)
+	if presets[0].ID != PresetID12T || presets[1].ID != PresetIDN4 || presets[2].ID != PresetIDMinimal {
+		t.Fatalf("preset IDs = [%q, %q, %q], want [%q, %q, %q]", presets[0].ID, presets[1].ID, presets[2].ID, PresetID12T, PresetIDN4, PresetIDMinimal)
 	}
 	for _, input := range []string{"", "12t", "12T", "classic", "CLASSIC", "unknown-future-preset"} {
 		got := ResolveThemePreset(input)
@@ -32,6 +32,15 @@ func TestThemePresetResolution(t *testing.T) {
 	}
 	if got := ResolveThemePreset("n4"); got.ID != PresetIDN4 || got.DefaultAppearance != "light" {
 		t.Fatalf("ResolveThemePreset(n4) = %+v, want id=%q DefaultAppearance=light", got, PresetIDN4)
+	}
+	if got := ResolveThemePreset("minimal"); got.ID != PresetIDMinimal || got.DefaultAppearance != "light" {
+		t.Fatalf("ResolveThemePreset(minimal) = %+v, want id=%q DefaultAppearance=light", got, PresetIDMinimal)
+	}
+	if got := ResolveThemePreset("Minimal"); got.ID != PresetIDMinimal {
+		t.Fatalf("ResolveThemePreset(Minimal).ID = %q, want %q", got.ID, PresetIDMinimal)
+	}
+	if name := ResolveThemePreset(PresetIDMinimal).DisplayName("zh-Hans"); name != "极简" {
+		t.Fatalf("Minimal preset zh-Hans name = %q, want 极简", name)
 	}
 	if name := ResolveThemePreset(PresetID12T).DisplayName("zh-Hans"); name == "" {
 		t.Fatal("expected non-empty zh-Hans display name")

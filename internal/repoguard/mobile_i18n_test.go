@@ -175,19 +175,26 @@ func iosLocalizedFiles(t *testing.T) []string {
 		t.Skip("ios/DeskPeerApp not present")
 	}
 	var files []string
-	n4 := filepath.Join(appDir, "UI", "N4")
-	err := filepath.WalkDir(n4, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
+	for _, dir := range []string{
+		filepath.Join(appDir, "UI", "N4"),
+		filepath.Join(appDir, "UI", "Minimal"),
+	} {
+		if _, statErr := os.Stat(dir); statErr != nil {
+			continue
 		}
-		if d.IsDir() || !strings.HasSuffix(path, ".swift") || strings.HasSuffix(path, "Gen.swift") {
+		err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".swift") || strings.HasSuffix(path, "Gen.swift") {
+				return nil
+			}
+			files = append(files, path)
 			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		files = append(files, path)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	for _, rel := range iosLocalizedSharedFiles {
 		files = append(files, filepath.Join(appDir, filepath.FromSlash(rel)))

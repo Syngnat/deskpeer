@@ -43,7 +43,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 /**
- * UU Remote-style landscape side-edge capsule (typically inside the left black bar)
+ * Minimal-style landscape side-edge capsule (typically inside the left black bar)
  * providing press-and-hold Left and Right mouse buttons for two-handed dragging,
  * text selection, and right-drag camera controls.
  */

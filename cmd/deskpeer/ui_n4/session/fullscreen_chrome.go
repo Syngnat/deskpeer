@@ -36,7 +36,9 @@ func renderFullscreenGrabHandle(c *ui.Context, tok styles.Tokens, st uibridge.Se
 	}
 
 	ui.Box(c).Absolute().Fill().PassThrough().Children(func() {
-		// Compact UU-style pull tab dockable to Top, Left, or Right (never Bottom).
+		// Floating capsule dockable to Top, Left, or Right
+		// (never Bottom). The native video layer is punched through at this
+		// rectangle by the presenter, so the pill stays visible over live video.
 		// Drag to reposition along Top/Left/Right; click to reveal floating controls (L-068: no Tooltip).
 		btn := ui.ButtonBase(c).
 			Key("n4-fs-chrome-handle").
@@ -46,7 +48,7 @@ func renderFullscreenGrabHandle(c *ui.Context, tok styles.Tokens, st uibridge.Se
 			Top(y).
 			Width(w).
 			Height(h).
-			Radius(styles.RadiusSM).
+			Radius(min(w, h) / 2).
 			Cursor(cursor).
 			AlignItems(ui.Center).
 			Justify(ui.Center)

@@ -119,6 +119,18 @@ func (p *darwinPresenter) SetVisible(visible bool) {
 	C.deskpeer_display_set_visible(p.handle, vis)
 }
 
+// SetStageHole punches a transparent capsule-shaped rectangle through the
+// native video layer so MyGo chrome beneath it stays visible. Coordinates are
+// window points with a top-left origin; a zero size clears the hole.
+func (p *darwinPresenter) SetStageHole(x, y, w, h int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || !p.initialized || p.handle == nil {
+		return
+	}
+	C.deskpeer_display_set_stage_hole(p.handle, C.int(x), C.int(y), C.int(w), C.int(h))
+}
+
 func (p *darwinPresenter) PresentSurface(ctx context.Context, surface media.DecodedSurface) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {

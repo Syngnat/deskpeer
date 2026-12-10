@@ -302,6 +302,7 @@ type controllerSession struct {
 	micPlayer      audio.Player
 	permissionsMu  sync.RWMutex
 	permissions    protocol.Permissions
+	localViewOnly  atomic.Bool // user asked for a watch-only session; drop local input
 
 	telemetryMu        sync.Mutex
 	telemetry          session.TelemetrySnapshot
@@ -1024,6 +1025,7 @@ func (a *app) sessionView(c *ui.Context) {
 	p := a.resolvePalette(c, false)
 	isFS := sessionWindowFullscreen(a, cs)
 	chromeHidden, chromePeek := a.fullscreenChromeEffectiveState(cs, stageStatus.Visible, isFS)
+	a.syncFullscreenHandleHole(c, cs, isFS, chromeHidden, chromePeek)
 	ui.Themed(c, p.uiTheme(c.Preferences())).Fill().Children(func() {
 		a.registerSessionWindowShortcuts(c, cs)
 		ui.Column(c).Fill().Background(p.WindowBG).Children(func() {
@@ -1812,6 +1814,12 @@ func (cs *controllerSession) permissionSnapshot() protocol.Permissions {
 }
 
 func (cs *controllerSession) inputAllowed(eventType string) bool {
+	if cs.localViewOnly.Load() {
+		switch eventType {
+		case "mouse", "key", "text":
+			return false
+		}
+	}
 	permissions := cs.permissionSnapshot()
 	switch eventType {
 	case "mouse":

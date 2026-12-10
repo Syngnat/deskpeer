@@ -3,8 +3,9 @@ package main
 import "strings"
 
 const (
-	PresetID12T = "12t"
-	PresetIDN4  = "n4"
+	PresetID12T     = "12t"
+	PresetIDN4      = "n4"
+	PresetIDMinimal = "minimal"
 )
 
 // ThemePreset describes an account-synced UI theme, layout, and interaction preset.
@@ -32,6 +33,14 @@ var registeredThemePresets = []ThemePreset{
 		NameEN:            "N4 Ceramic Neumorphism",
 		DescriptionZH:     "单色柔光陶瓷新拟态与 145° 重点灰金属倒角界面（支持与 12T 随时无缝切换）",
 		DescriptionEN:     "Soft monochrome ceramic neumorphism with 145° weighted-gray chamfer edges (switchable with 12T anytime)",
+		DefaultAppearance: "light",
+	},
+	{
+		ID:                PresetIDMinimal,
+		NameZH:            "极简",
+		NameEN:            "Minimal",
+		DescriptionZH:     "极简风格：亮白卡片、天蓝高亮与浅灰画布的清爽远程工作台（随账号同步至 Android / iOS）",
+		DescriptionEN:     "Minimal-style workbench with white cards, sky-blue accents and a soft grey canvas (synced to Android / iOS)",
 		DefaultAppearance: "light",
 	},
 }

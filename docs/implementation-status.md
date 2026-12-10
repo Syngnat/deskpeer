@@ -24,7 +24,7 @@ Windows 核心会话闭环已打通并通过两条真实传输路径验收：
 - 本机 FFmpeg 已验证 VP9/VP8 编码 → IVF → FFmpeg 解码；VP9 与 AV1 的 IVF 帧经 Pion payloader/depayloader 和 `ivfwriter` 重建后仍可解码。
 - 2026-12-05 在 Intel Iris Xe + NVIDIA RTX 3060 的 Windows 本机验证：随包 `ffmpeg -h decoder=av1/vp9` 均报告 `d3d11va`，AV1、VP9 均完成真实 D3D11VA → Y4M 解码且退出码为 0；VP8 不报告 D3D11VA 硬解，因此桌面 UI 不显示硬件选项。Android 设置页按 `MediaCodec.isHardwareAccelerated` 与 VP8 Main / VP9 Profile 0 / AV1 Main8 profile 决定是否显示硬件模式；iOS 按 `VTIsHardwareDecodeSupported` 与 VP9 Profile 0 / AV1 Main 门控，VP8 始终软件解码；Windows Hardware 解码失败会显式切回 Auto。Android `testDebugUnitTest` 与 `lintDebug` 已通过，iOS 构建与真机硬解仍需 CI Gate/真机验证。
 - 尚未完成两台真实设备之间的 VP9/VP8 P2P/TURN 1080p 首帧、持续帧率、清晰度、输入延迟、丢包恢复和 Android 真机温度验收。
-- 连接路径已做低风险预热：Agent 在发送 accept 后预取本会话 ICE 凭证；控制端复用已注册的 controller device ID，点击时不再重复 `ListDevices`；REST 空闲连接保持 5 分钟；自然回落时 relay 候选提名等待从 Pion 默认 2 秒降为 1 秒（`DESKPEER_RELAY_ACCEPTANCE_MS` 可覆盖）。P2P/TURN 首帧 p50/p95 仍需双机复测，不能据此宣称已经达到 UU 的速度。
+- 连接路径已做低风险预热：Agent 在发送 accept 后预取本会话 ICE 凭证；控制端复用已注册的 controller device ID，点击时不再重复 `ListDevices`；REST 空闲连接保持 5 分钟；自然回落时 relay 候选提名等待从 Pion 默认 2 秒降为 1 秒（`DESKPEER_RELAY_ACCEPTANCE_MS` 可覆盖）。P2P/TURN 首帧 p50/p95 仍需双机复测，不能据此宣称已经达到主流远控工具的速度。
 
 ## 2. 控制面与 coturn
 
