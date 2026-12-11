@@ -104,14 +104,41 @@ func (cs *controllerSession) hideNativePresenter() {
 	}
 }
 
+// nativePresentPathAvailable reports whether the GPU direct-present path could
+// take this frame right now. It mirrors the readiness checks in
+// tryPresentNativeFastPath but WITHOUT the occlusion veto: the point is to record
+// why the frame did not go direct, not to decide whether it may.
+//
+// The diagnosis matters because the drawer used to count as stage occlusion:
+// opening it switched presentation to the slow UI-thread upload path, the very
+// path that shows 26 ms stage→display and collapses to 0 fps on a HiDPI-scaled
+// 2560x1440 panel.
+func (cs *controllerSession) nativePresentPathAvailable() bool {
+	if cs == nil {
+		return false
+	}
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	ready := b.presenter != nil && b.visible && !b.needsPresent && !b.unavailable.Load()
+	b.mu.Unlock()
+	return ready
+}
+
 func isVideoStageOccluded(cs *controllerSession) bool {
 	if cs == nil || cs.closed.Load() || cs.ended.Load() || !cs.isActiveTab() ||
 		!cs.firstFrameReady.Load() || cs.isNonDesktopMode() || cs.isFileManagerOpen() ||
 		cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen ||
-		cs.diagnosticsOpen.Load() || cs.fileDragOver.Load() || cs.fileTransferSnapshot().visible ||
+		cs.fileDragOver.Load() || cs.fileTransferSnapshot().visible ||
 		strings.TrimSpace(cs.sessionToastText) != "" {
 		return true
 	}
+	// NOTE: the diagnostics drawer is deliberately NOT an occluder. It is a
+	// sibling of the video stage (ui.Row -> stage.Grow(1) + drawer.Width(368)),
+	// so it never covers a single video pixel. Treating it as occlusion used to
+	// drop the GPU direct-present path the moment a user opened the drawer to
+	// look at fps, which then presented through the 26 ms UI-thread upload path
+	// and collapsed the session to 0 fps. That made the drawer itself the
+	// outage, and made every number inside it describe the broken path.
 	if _, warn := cs.activeRemoteWarning(); warn != "" {
 		return true
 	}
