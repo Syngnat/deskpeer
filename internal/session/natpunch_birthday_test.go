@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net"
 	"sync"
@@ -55,6 +56,15 @@ func (c *countingCloseConn) Close() error {
 	})
 	return c.UDPConn.Close()
 }
+
+// natPunchIntegrationBudget is the ceiling for the simulated Cone <->
+// Symmetric-Random P2P handshake tests below. These drive a real WebRTC stack over
+// a simulated NAT switch, so the budget must absorb CI runner scheduling jitter on
+// top of the punch waves themselves: 5 s flaked repeatedly under load (the
+// 2026-12-11 ubuntu run timed out at exactly 5.00 s with a healthy encoder), so
+// keep a generous headroom. This is an integration budget, not a pacing assertion
+// (LESSONS L-108), so a fixed duration is correct here.
+const natPunchIntegrationBudget = 20 * time.Second
 
 func runSymmetricRandomVsConePair(
 	t *testing.T,
@@ -173,7 +183,10 @@ func runSymmetricRandomVsConePair(
 				symOK = true
 			}
 		case <-ctx.Done():
-			return false, false, "", symNet
+			// Keep the summary: on a loaded CI runner the punching waves simply
+			// needed longer than the budget, and an empty summary makes that
+			// indistinguishable from a real logic failure.
+			return false, false, fmt.Sprintf("timed out waiting for P2P connect after %s", waitBudget), symNet
 		}
 	}
 
@@ -254,7 +267,7 @@ func TestHardNATPunchConnectsSymmetricRandomControllerToConeAgent(t *testing.T) 
 			PunchConfig:  &fastConeCfg,
 			LocalNATType: protocol.NATTypeCone,
 			PeerNATType:  protocol.NATTypeSymmetricRandom,
-		}, 5*time.Second)
+		}, natPunchIntegrationBudget)
 		if !ok {
 			t.Fatal("expected Symmetric-Random controller <-> Cone agent with birthday punching to connect P2P")
 		}
@@ -303,7 +316,7 @@ func TestHardNATPunchConnectsConeControllerToSymmetricRandomAgent(t *testing.T) 
 		PunchConfig:  &fastConeCfg,
 		LocalNATType: protocol.NATTypeCone,
 		PeerNATType:  protocol.NATTypeSymmetricRandom,
-	}, 5*time.Second)
+	}, natPunchIntegrationBudget)
 	if !ok {
 		t.Fatal("expected Cone controller <-> Symmetric-Random agent with birthday punching to connect P2P")
 	}
