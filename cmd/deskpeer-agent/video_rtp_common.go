@@ -473,7 +473,7 @@ func (s *liveSession) runPooledPacerLoop(
 	defer streamPacer.stop()
 	defer func() {
 		for batch := range rtpSendQueue {
-			videostream.ReleaseAll(batch.packets)
+			pool.ReleaseAll(batch.packets)
 		}
 	}()
 	var rtpScratch rtp.Packet
@@ -491,7 +491,7 @@ func (s *liveSession) runPooledPacerLoop(
 	}
 	for batch := range rtpSendQueue {
 		if ctx.Err() != nil {
-			videostream.ReleaseAll(batch.packets)
+			pool.ReleaseAll(batch.packets)
 			return
 		}
 		if pendingPacerBps != nil {
@@ -526,13 +526,13 @@ func (s *liveSession) runPooledPacerLoop(
 			}
 		}
 		if err := writePooledFrameWithBlockHook(streamPacer, ctx, batch.packets, &rtpScratch, track.WriteRTP, onBlock); err != nil {
-			videostream.ReleaseAll(batch.packets)
+			pool.ReleaseAll(batch.packets)
 			if ctx.Err() == nil {
 				done <- err
 			}
 			return
 		}
-		videostream.ReleaseAll(batch.packets)
+		pool.ReleaseAll(batch.packets)
 		select {
 		case recycleCh <- batch.packets[:0]:
 		default:

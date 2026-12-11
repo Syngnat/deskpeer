@@ -281,7 +281,7 @@ func TestDirectDisplayPresenterBridgeOcclusionAndViewport(t *testing.T) {
 		t.Fatal("diagnosticsOpen: the drawer is a layout sibling of the video stage and must not count as occlusion")
 	}
 	cs.diagnosticsOpen.Store(false)
-	checkOccluded("sessionToastText", func() { cs.sessionToastText = "Copied" }, func() { cs.sessionToastText = "" })
+	checkOccluded("sessionToastText", func() { cs.sessionToastText = "Copied"; cs.sessionToastTextAtomic.Store("Copied") }, func() { cs.sessionToastText = ""; cs.sessionToastTextAtomic.Store("") })
 	checkOccluded("fullscreenChromePeek", func() { a.fullscreenChromePeek = true }, func() { a.fullscreenChromePeek = false })
 	checkOccluded("fullscreenHandleDragging", func() { a.fullscreenHandleDragging = true }, func() { a.fullscreenHandleDragging = false })
 	checkOccluded("sessionClosePromptOpen", func() { a.sessionClosePromptOpen = true }, func() { a.sessionClosePromptOpen = false })

@@ -46,16 +46,36 @@ func TestVideoPipelineTimingsRecordsEachHop(t *testing.T) {
 // showing it next to the average, because one 300 ms hitch reads as "laggy"
 // while barely moving the mean.
 func TestPipelineTimingP95TracksTail(t *testing.T) {
-	var ring []float64
+	var ring timingRing
 	var ewma float64
 	for i := 0; i < 19; i++ {
-		ewma = pushTimingSample(&ring, ewma, 5)
+		ewma = ring.push(ewma, 5)
 	}
-	ewma = pushTimingSample(&ring, ewma, 300)
-	if p := p95Timing(&ring, ewma); p < 100 {
+	ewma = ring.push(ewma, 300)
+	if p := ring.p95(ewma); p < 100 {
 		t.Fatalf("p95 = %v, want the 300 ms outlier in the tail", p)
 	}
 	if ewma >= 100 {
 		t.Fatalf("EMA = %v, want the single spike smoothed below 100", ewma)
+	}
+}
+
+// TestTimingRingSteadyStateZeroAlloc guards the round-1 perf fix: once the ring
+// is full, pushing samples must not allocate (the old append+reslice ring
+// reallocated every videoTimingSampleWindow frames on the per-frame hot path).
+func TestTimingRingSteadyStateZeroAlloc(t *testing.T) {
+	var ring timingRing
+	ewma := 0.0
+	for i := 0; i < videoTimingSampleWindow+10; i++ {
+		ewma = ring.push(ewma, float64(i))
+	}
+	allocs := testing.AllocsPerRun(1000, func() {
+		ewma = ring.push(ewma, 1.5)
+	})
+	if allocs != 0 {
+		t.Fatalf("steady-state timingRing.push allocated %v times per run, want 0", allocs)
+	}
+	if ring.n != videoTimingSampleWindow {
+		t.Fatalf("ring.n = %d, want %d", ring.n, videoTimingSampleWindow)
 	}
 }

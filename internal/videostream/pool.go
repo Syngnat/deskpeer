@@ -169,6 +169,65 @@ func ReleaseAll(pkts []*PooledPacket) {
 	}
 }
 
+// AcquireN pops up to n pre-allocated packets in a single lock acquisition and
+// returns them (plus heap overflow packets for any shortfall). Batch acquisition
+// keeps per-packet pool lock traffic off the packetize hot path.
+func (p *PacketPool) AcquireN(n int) []*PooledPacket {
+	if n <= 0 {
+		return nil
+	}
+	if p == nil {
+		out := make([]*PooledPacket, n)
+		for i := range out {
+			out[i] = &PooledPacket{Header: rtp.Header{Version: 2}, Generation: 1}
+		}
+		return out
+	}
+	p.mu.Lock()
+	avail := len(p.free)
+	take := n
+	if take > avail {
+		take = avail
+	}
+	out := make([]*PooledPacket, 0, n)
+	for i := 0; i < take; i++ {
+		idx := p.free[len(p.free)-1]
+		p.free = p.free[:len(p.free)-1]
+		gen := p.gens[idx]
+		pkt := &p.packets[idx]
+		pkt.Generation = gen
+		pkt.PayloadLen = 0
+		pkt.Header = rtp.Header{Version: 2}
+		out = append(out, pkt)
+	}
+	p.mu.Unlock()
+	for i := take; i < n; i++ {
+		p.overflowAllocs.Add(1)
+		out = append(out, &PooledPacket{Header: rtp.Header{Version: 2}, Generation: 1})
+	}
+	return out
+}
+
+// ReleaseAll releases every packet in pkts back to this pool under a single
+// lock acquisition and clears the slice elements. Packets not owned by this pool
+// (heap overflow) are safe no-ops, matching Release semantics. The per-frame
+// pacer/recycle path calls this instead of the per-packet free ReleaseAll so a
+// 150-packet keyframe costs one lock, not 150.
+func (p *PacketPool) ReleaseAll(pkts []*PooledPacket) {
+	if p == nil {
+		ReleaseAll(pkts)
+		return
+	}
+	p.mu.Lock()
+	for i, pkt := range pkts {
+		if pkt != nil {
+			p.releaseGenLocked(pkt, pkt.slot, pkt.Generation)
+			pkts[i] = nil
+		}
+	}
+	p.mu.Unlock()
+}
+
 // OverflowAllocs returns the cumulative count of heap allocations triggered
 // when Acquire was called on an exhausted pool.
 func (p *PacketPool) OverflowAllocs() uint64 {

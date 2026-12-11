@@ -1121,3 +1121,15 @@
 - **证据**：2026-12-11 用户诊断报告（会话 `85904af6...`）+ macmini `managed-agent.log`（TURN 会话 `5195b12b...` 零 PLI 对照）。可证伪回归：`TestPLIStormSkipStillAppliesScaleAfterCooldown` 与 `TestFlushSoftwareBitrateReconfigureNeverDropsSuppressedScale` 在 base `44765e8` 上 FAIL（3s 超时：降档从未被请求/被丢弃），修复后 PASS；控制端守卫 `TestVideoReorderTimeoutWhileStalledWidensWindow`、`TestShouldRequestPLIOnGapOnlyOnTransitionIntoWaiting`、`TestRTPFrameAssemblerGapLatchFeedsPLISuppression`（`cmd/deskpeer/session_video_pli_gap_test.go`）。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：任何"限流跳过"的分支都要问一句"被抑制的状态什么时候、靠什么机制补发"（L-104）；改重排/PLI 行为必须同时覆盖"已处于 waitingForKeyframe"的稳态，而不是只看健康路径；P2P 大码率下关键帧 AU 的存活是 0 fps 的分水岭，诊断报告里 decodedFPS==0 的单值 FPS 行就是"一帧都没进解码器"的铁证。
+
+### L-112 远控每帧热路径必须零分配、热路径锁只配原子镜像；阻塞发送要按事件可丢性分流
+
+- **规则**：
+  1. 视频接收/呈帧热路径上的每帧采样存储必须用固定环形缓冲（零分配稳态），禁止 append+reslice（会每 N 帧重分配一次且持锁）；`isVideoStageOccluded` 这类每帧调用 2-3 次的判定必须只读 atomic 镜像（`fileTransferVisible`、`sessionToastTextAtomic`、`hasRemoteWarningAtomic`、`fileMgrPtr`），不得为读一个布尔值而拿 `cs.mu` / `fileTransfer.mu`；UI 线程写的普通字段必须同步写 atomic 镜像供热路径读。
+  2. `internal/session/wire_pacer.go` 的 P2P 快路径（rateBps<=0）必须在重传判定之前直接放行——每包一次无意义的互斥锁在 9000 包/秒关键帧突发时就是可测的锁竞争；重传判定用 atomic maxSeq（CAS 环）替代互斥锁；限速路径的每包睡眠定时器必须进 sync.Pool 复用而不是每包 NewTimer。
+  3. `videostream.PacketPool` 要提供批量接口：`AcquireN` 单锁批量取、`(*PacketPool).ReleaseAll` 单锁批量还，每帧回收路径禁止逐包拿锁。
+  4. 有序输入通道的可靠 `Send` 在 SCTP 缓冲拥塞时会阻塞整个排空循环（连带拖住 key/up 释放事件）：拥塞时只允许丢弃"纯 mouse move"（可合并），其余事件一律照发（`shouldSkipCongestedMove`，阈值 64 KiB，L-064 释放事件不可丢）。
+- **原因**：2026-12-11 第 1 轮远控性能 CR 发现：514b0a4 新增的三段分段计时每帧各 append+reslice 一次数组且持锁；`isVideoStageOccluded` 每帧 2-3 次拿 `cs.mu`（与 MyGo UI 主线程同一把锁）+ `fileTransfer.mu` 结构体拷贝 + `TrimSpace`；wire pacer 在 P2P 无限速路径上仍为每包判定重传而拿 seqMu，限速路径每包 NewTimer；PacketPool 逐包 Acquire/Release 跨 goroutine 锁；`sendInputOnChannel` 在 16 KiB 以上背压时同步阻塞 Send 可能拖住整个 ordered 队列。以上在 60-120fps × 5-30 包/帧下叠加成可感知的 UI 线程停顿与发送抖动。
+- **证据**：2026-12-11 round-1 CR 三份报告（controller / agent send / transport）；守卫测试 `TestTimingRingSteadyStateZeroAlloc`（AllocsPerRun==0）、`TestIsVideoStageOccludedHotPath`（清洁路径 AllocsPerRun==0 且行为不变）、`TestIsVideoStageOccludedUsesAtomicMirrors`（源码级断言热路径只读 atomic）、`TestVideoWirePacerP2PFastPathZeroAlloc`（P2P 每包零分配且逆序 seq 也不分类）、`TestVideoWirePacerCappedRetransmissionStillClassified`（atomic maxSeq 保持 RFC3550 回绕分类）、`TestPacketPoolBatchAcquireReleaseAll`、`TestShouldSkipCongestedMove`。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：新增每帧执行的代码前先问"它分配吗、拿几次锁、在哪个线程上"；布尔/枚举状态优先 atomic 镜像，结构体快照留给非热路径；计时器进池；批量操作用批量接口；阻塞 IO 按事件可丢性分流并写守卫测试（AllocsPerRun==0 是最便宜的回归网）。

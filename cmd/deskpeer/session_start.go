@@ -215,6 +215,11 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 	cs.localViewOnly.Store(params.viewOnly || a.connectViewOnly)
 	a.connectViewOnly = false
 	cs.connecting.Store(true)
+	// Mirror fileMgr into the atomic pointer so isFileManagerOpen/isFilesMode can
+	// run on the per-frame video hot path without taking cs.mu.
+	if cs.fileMgr != nil {
+		cs.fileMgrPtr.Store(cs.fileMgr)
+	}
 	if cwd := strings.TrimSpace(params.initialCwd); cwd != "" {
 		if cs.term != nil {
 			cs.term.mu.Lock()

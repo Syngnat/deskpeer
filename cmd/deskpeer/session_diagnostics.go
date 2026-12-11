@@ -123,12 +123,14 @@ func (cs *controllerSession) showSessionToast(msg string, tone badgeTone) {
 		cs.sessionToastSeq++
 		seq := cs.sessionToastSeq
 		cs.sessionToastText = msg
+		cs.sessionToastTextAtomic.Store(msg)
 		cs.sessionToastTone = tone
 		go func() {
 			time.Sleep(3200 * time.Millisecond)
 			cs.updateSessionUI(func() {
 				if cs.sessionToastSeq == seq {
 					cs.sessionToastText = ""
+					cs.sessionToastTextAtomic.Store("")
 				}
 			})
 		}()

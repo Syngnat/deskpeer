@@ -35,6 +35,10 @@ type videoWireRateLimiter struct {
 	wakeCh    chan struct{}
 	closeOnce sync.Once
 	closed    chan struct{}
+	// timerPool recycles the per-packet sleep timers on the capped (TURN) hot
+	// path: at 1440p60 that is ~10k packets/s, and a fresh time.NewTimer per
+	// packet was pure allocation churn on the encoder send goroutine.
+	timerPool sync.Pool
 }
 
 func newVideoWireRateLimiter() *videoWireRateLimiter {
@@ -232,8 +236,23 @@ func (l *videoWireRateLimiter) sleepUntil(now, sendAt time.Time, resetCh, wakeCh
 	if wait < videoWirePacerMinSleep {
 		return false, nil
 	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
+	timer := l.timerPool.Get()
+	var t *time.Timer
+	if timer == nil {
+		t = time.NewTimer(wait)
+	} else {
+		t = timer.(*time.Timer)
+		t.Reset(wait)
+	}
+	defer func() {
+		if !t.Stop() {
+			select {
+			case <-t.C:
+			default:
+			}
+		}
+		l.timerPool.Put(t)
+	}()
 	select {
 	case <-l.closed:
 		return false, io.ErrClosedPipe
@@ -241,7 +260,7 @@ func (l *videoWireRateLimiter) sleepUntil(now, sendAt time.Time, resetCh, wakeCh
 		return false, errVideoWirePacerReset
 	case <-wakeCh:
 		return false, nil
-	case <-timer.C:
+	case <-t.C:
 		return false, nil
 	}
 }
@@ -268,24 +287,28 @@ func (p *videoWirePacerInterceptor) BindLocalStream(info *interceptor.StreamInfo
 		return writer
 	}
 	isFECStream := info.PayloadType == uint8(FECPayloadType) || strings.EqualFold(info.MimeType, MimeTypeFEC)
-	var seqMu sync.Mutex
-	var hasMaxSeq bool
-	var maxSeq uint16
+	// Retransmission tracking is only needed on the capped path: keep the P2P
+	// fast path (rateBps <= 0) a single atomic load with zero locks/allocs per
+	// packet — otherwise every primary packet pays a mutex against the NACK
+	// responder's retransmissions for no benefit.
+	var maxSeqSet atomic.Bool
+	var maxSeq atomic.Uint32
 	isRetransmission := func(seq uint16) bool {
-		seqMu.Lock()
-		defer seqMu.Unlock()
-		if !hasMaxSeq {
-			hasMaxSeq = true
-			maxSeq = seq
+		if !maxSeqSet.Load() && maxSeqSet.CompareAndSwap(false, true) {
+			maxSeq.Store(uint32(seq))
 			return false
 		}
-		// RFC 3550 16-bit sequence number wraparound comparison: packets with
-		// seq <= maxSeq are retransmissions from nack.ResponderInterceptor.
-		if int16(seq-maxSeq) <= 0 {
-			return true
+		for {
+			cur := uint16(maxSeq.Load())
+			// RFC 3550 16-bit sequence number wraparound comparison: packets with
+			// seq <= maxSeq are retransmissions from nack.ResponderInterceptor.
+			if int16(seq-cur) <= 0 {
+				return true
+			}
+			if maxSeq.CompareAndSwap(uint32(cur), uint32(seq)) {
+				return false
+			}
 		}
-		maxSeq = seq
-		return false
 	}
 	return interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
 		isFEC := isFECStream || (header != nil && header.PayloadType == uint8(FECPayloadType))
@@ -303,6 +326,11 @@ func (p *videoWirePacerInterceptor) BindLocalStream(info *interceptor.StreamInfo
 			}
 			return writer.Write(header, payload, attributes)
 		}
+		// P2P fast path first: no rate cap -> no retransmission classification,
+		// no pacing, straight to the wire.
+		if p.limiter.rateBps.Load() <= 0 {
+			return writer.Write(header, payload, attributes)
+		}
 		retransmit := false
 		if header != nil {
 			if (info.SSRCRetransmission != 0 && header.SSRC == info.SSRCRetransmission) || (info.SSRC != 0 && header.SSRC != info.SSRC) {
@@ -310,9 +338,6 @@ func (p *videoWirePacerInterceptor) BindLocalStream(info *interceptor.StreamInfo
 			} else {
 				retransmit = isRetransmission(header.SequenceNumber)
 			}
-		}
-		if p.limiter.rateBps.Load() <= 0 {
-			return writer.Write(header, payload, attributes)
 		}
 		wireBytes := header.MarshalSize() + len(payload) + videoWirePacerOverheadBytes
 		drop, err := p.limiter.waitWithPolicy(wireBytes, retransmit)

@@ -137,6 +137,28 @@ func (cs *controllerSession) ensureFileManager() *sessionFileManager {
 	}
 	fm := cs.fileMgr
 	cs.mu.Unlock()
+	// Mirror the pointer into an atomic so isFileManagerOpen/isFilesMode can run
+	// on the per-frame video hot path without taking cs.mu.
+	cs.fileMgrPtr.Store(fm)
+	return fm
+}
+
+func (cs *controllerSession) fileManager() *sessionFileManager {
+	if cs == nil {
+		return nil
+	}
+	// Hot path: the atomic mirror set at both creation sites (session_start
+	// literal + ensureFileManager). The locked fallback only serves tests that
+	// build the struct literal directly with fileMgr set.
+	if fm := cs.fileMgrPtr.Load(); fm != nil {
+		return fm
+	}
+	cs.mu.Lock()
+	fm := cs.fileMgr
+	cs.mu.Unlock()
+	if fm != nil {
+		cs.fileMgrPtr.Store(fm)
+	}
 	return fm
 }
 
@@ -144,9 +166,7 @@ func (cs *controllerSession) isFilesMode() bool {
 	if cs == nil {
 		return false
 	}
-	cs.mu.Lock()
-	fm := cs.fileMgr
-	cs.mu.Unlock()
+	fm := cs.fileManager()
 	return fm != nil && fm.standalone.Load()
 }
 
@@ -164,9 +184,7 @@ func (cs *controllerSession) isFileManagerOpen() bool {
 	if cs == nil {
 		return false
 	}
-	cs.mu.Lock()
-	fm := cs.fileMgr
-	cs.mu.Unlock()
+	fm := cs.fileManager()
 	return fm != nil && (fm.standalone.Load() || fm.open.Load())
 }
 
