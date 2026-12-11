@@ -452,6 +452,13 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 						inspectorMeta(c, p, "Decode → stage", formatPipelineTiming(timings.StageMs, timings.StageP95Ms))
 						inspectorMeta(c, p, "Stage → display", formatPipelineTiming(timings.DisplayMs, timings.DisplayP95Ms))
 						inspectorMeta(c, p, "Frame → display", formatPipelineTiming(timings.FrameToDisplayMs, timings.FrameToDisplayP95Ms))
+						// The drawer itself counts as stage occlusion, which disables the GPU
+						// direct-present path. Say so, or the reader compares fallback numbers
+						// against the smooth session they just left and blames the network.
+						if timings.UIThreadOnly {
+							ui.Text(c, tr("Measured on the UI-thread fallback path (this drawer occludes the video stage); the GPU direct path is faster.")).
+								FontSize(10).LineHeight(1.35).TextColor(p.Warning)
+						}
 					})
 				}
 

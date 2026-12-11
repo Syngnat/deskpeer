@@ -2639,7 +2639,11 @@ func (cs *controllerSession) commitPendingVideoFrame() bool {
 	cs.videoPresent.mu.Unlock()
 
 	// P0: the UI thread is taking this frame; close the stage -> display hop so the
-	// drawer can report what the user actually waited through.
+	// drawer can report what the user actually waited through. Record whether the
+	// GPU direct-present path was available for this frame: when the drawer itself
+	// (or a popover) occludes the stage, the sample describes the slow UI-thread
+	// fallback and must be labelled as such.
+	cs.videoTimings.setFastPathProbe(cs.nativePresentPathAvailable())
 	cs.videoTimings.markDisplay(time.Now())
 	if nextStatus != "" && cs.app != nil && cs.app.hasSession(cs) {
 		cs.status = nextStatus

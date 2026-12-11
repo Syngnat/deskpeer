@@ -38,6 +38,14 @@ type videoPipelineTimings struct {
 	displayEwma float64
 
 	sampleCount int
+	// fastPathSamples counts how many stage -> display samples were taken while
+	// the GPU direct-present path was available. When the app falls back to the
+	// UI-thread upload path (diagnostics drawer open, popovers, file drag) the
+	// hop measures the slow path instead of the one users actually run with, so
+	// the drawer must say so rather than present a contaminated number as truth.
+	fastPathSamples int
+	// fastPathProbe is pushed in by the presenter before each markDisplay.
+	fastPathProbe bool
 }
 
 const videoTimingSampleWindow = 60
@@ -53,6 +61,11 @@ type VideoPipelineTimingSnapshot struct {
 	FrameToDisplayMs    float64 // arrive -> display, summed EMA
 	FrameToDisplayP95Ms float64
 	Samples             int
+	// FastPathSamples counts how many display samples saw the GPU direct path
+	// available. UIThreadOnly is true when none did, which means the displayed
+	// figures describe the fallback path, not the normal one.
+	FastPathSamples int
+	UIThreadOnly    bool
 }
 
 func (t *videoPipelineTimings) markArrive(now time.Time) {
@@ -90,6 +103,21 @@ func (t *videoPipelineTimings) markStage(now time.Time) {
 	t.mu.Unlock()
 }
 
+// setFastPathProbe records whether the GPU direct-present path was available for
+// the frame about to be committed. The presenter bridge reports false whenever
+// the video stage is occluded (diagnostics drawer, popovers, file drag), which is
+// exactly when the measurement must be labelled as a UI-thread fallback sample.
+type fastPathProbeSetter interface{ setFastPathProbe(bool) }
+
+func (t *videoPipelineTimings) setFastPathProbe(available bool) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.fastPathProbe = available
+	t.mu.Unlock()
+}
+
 func (t *videoPipelineTimings) markDisplay(now time.Time) {
 	if t == nil {
 		return
@@ -98,6 +126,9 @@ func (t *videoPipelineTimings) markDisplay(now time.Time) {
 	if !t.lastStageAt.IsZero() {
 		t.displayEwma = pushTimingSample(&t.displaySamples, t.displayEwma, msBetween(t.lastStageAt, now))
 		t.lastStageAt = time.Time{}
+		if t.fastPathProbe {
+			t.fastPathSamples++
+		}
 	}
 	t.sampleCount++
 	t.mu.Unlock()
@@ -110,13 +141,15 @@ func (t *videoPipelineTimings) snapshot() VideoPipelineTimingSnapshot {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out := VideoPipelineTimingSnapshot{
-		DecodeMs:     t.decodeEwma,
-		DecodeP95Ms:  p95Timing(&t.decodeSamples, t.decodeEwma),
-		StageMs:      t.stageEwma,
-		StageP95Ms:   p95Timing(&t.stageSamples, t.stageEwma),
-		DisplayMs:    t.displayEwma,
-		DisplayP95Ms: p95Timing(&t.displaySamples, t.displayEwma),
-		Samples:      t.sampleCount,
+		DecodeMs:        t.decodeEwma,
+		DecodeP95Ms:     p95Timing(&t.decodeSamples, t.decodeEwma),
+		StageMs:         t.stageEwma,
+		StageP95Ms:      p95Timing(&t.stageSamples, t.stageEwma),
+		DisplayMs:       t.displayEwma,
+		DisplayP95Ms:    p95Timing(&t.displaySamples, t.displayEwma),
+		Samples:         t.sampleCount,
+		FastPathSamples: t.fastPathSamples,
+		UIThreadOnly:    t.sampleCount > 0 && t.fastPathSamples == 0,
 	}
 	// End to end is the sum of the three stage means: each stage only records a
 	// sample when the previous mark existed, so the sum is the honest path total.

@@ -270,7 +270,17 @@ func TestDirectDisplayPresenterBridgeOcclusionAndViewport(t *testing.T) {
 	checkOccluded("displayPopoverOpen", func() { cs.displayPopoverOpen = true }, func() { cs.displayPopoverOpen = false })
 	checkOccluded("audioPopoverOpen", func() { cs.audioPopoverOpen = true }, func() { cs.audioPopoverOpen = false })
 	checkOccluded("actionsPopoverOpen", func() { cs.actionsPopoverOpen = true }, func() { cs.actionsPopoverOpen = false })
-	checkOccluded("diagnosticsOpen", func() { cs.diagnosticsOpen.Store(true) }, func() { cs.diagnosticsOpen.Store(false) })
+	// The diagnostics drawer is deliberately NOT an occluder: it is a sibling of
+	// the video stage (ui.Row -> stage.Grow(1) + drawer.Width(368)) and covers no
+	// video pixel. Treating it as occlusion disabled the GPU direct path exactly
+	// when a user opened it to read fps, presenting through the ~26 ms UI-thread
+	// upload path and collapsing the session to 0 fps (2026-12-11 field report).
+	// The drawer and the popovers/toasts above must therefore diverge here.
+	cs.diagnosticsOpen.Store(true)
+	if isVideoStageOccluded(cs) {
+		t.Fatal("diagnosticsOpen: the drawer is a layout sibling of the video stage and must not count as occlusion")
+	}
+	cs.diagnosticsOpen.Store(false)
 	checkOccluded("sessionToastText", func() { cs.sessionToastText = "Copied" }, func() { cs.sessionToastText = "" })
 	checkOccluded("fullscreenChromePeek", func() { a.fullscreenChromePeek = true }, func() { a.fullscreenChromePeek = false })
 	checkOccluded("fullscreenHandleDragging", func() { a.fullscreenHandleDragging = true }, func() { a.fullscreenHandleDragging = false })
