@@ -280,13 +280,13 @@ type app struct {
 	sessionWinFocused      atomic.Bool
 	sessionClosePromptOpen bool
 	fullscreenChromeHidden    bool
-	fullscreenChromePeek      bool
+	fullscreenChromePeek bool
 	fullscreenChromeWasFS     bool
 	fullscreenChromePinned    bool
 	fullscreenHandleEdge      uint8
 	fullscreenHandlePosInit   bool
 	fullscreenHandlePos       float32
-	fullscreenHandleDragging  bool
+	fullscreenHandleDragging bool
 	fullscreenHandleDragMoved bool
 	fullscreenHandleDragDist  float32
 	fullscreenHandleDragX     float32

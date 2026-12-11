@@ -1133,3 +1133,16 @@
 - **证据**：2026-12-11 round-1 CR 三份报告（controller / agent send / transport）；守卫测试 `TestTimingRingSteadyStateZeroAlloc`（AllocsPerRun==0）、`TestIsVideoStageOccludedHotPath`（清洁路径 AllocsPerRun==0 且行为不变）、`TestIsVideoStageOccludedUsesAtomicMirrors`（源码级断言热路径只读 atomic）、`TestVideoWirePacerP2PFastPathZeroAlloc`（P2P 每包零分配且逆序 seq 也不分类）、`TestVideoWirePacerCappedRetransmissionStillClassified`（atomic maxSeq 保持 RFC3550 回绕分类）、`TestPacketPoolBatchAcquireReleaseAll`、`TestShouldSkipCongestedMove`。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：新增每帧执行的代码前先问"它分配吗、拿几次锁、在哪个线程上"；布尔/枚举状态优先 atomic 镜像，结构体快照留给非热路径；计时器进池；批量操作用批量接口；阻塞 IO 按事件可丢性分流并写守卫测试（AllocsPerRun==0 是最便宜的回归网）。
+
+### L-113 第 2 轮热路径/生命周期：跨线程读 UI 字段是数据竞争，遮挡判定要拆成"原子实时读 + UI 线程缓存"；关闭路径必须停掉所有定时器；流水线解析用零分配读
+
+- **规则**：
+  1. 视频热路径 goroutine（videoDisplayLoop / present hooks）**禁止直接读**由 MyGo UI 线程写入的 plain bool/string 字段（popover 开关、fullscreen chrome、toast 文本等）——那是数据竞争，且一次误判会把整帧从 GPU 直通踢到 26ms 的 UI 上传路径。做法：原子部分（fileDragOver/fileTransferVisible/toast/warning/fileMgr 指针等）实时读；plain-bool 部分由 UI 线程在每次重绘时算好写入 `occludedUIPart` 缓存，热路径读缓存（最多一帧陈旧，弹层变化本身触发重绘，会自纠正）。`ui.PopoverBase` 需要 `*bool` 的绑定字段保持 plain，不要为了热路径把它们改成 atomic 再反哺代理。
+  2. 会话/代理关闭路径（`liveSession.close`、`stopManagedAgentAndWait`）必须 stop 掉所有可能延迟触发的定时器（PR #114 的 `scaleApplyTimer`、`softwareBitrateRestartGate.timer`、managed reconcile retry），否则定时器会在 teardown 后调用已释放的会话（post-close hazard + 高达 20s 的闭包滞留）。
+  3. 每帧的流水线解析（Y4M 头扫描）用 `bufio.ReadSlice`（返回内部缓冲视图，零分配）而不是 `ReadString`+TrimSpace；FEC 接收环的主包存储用固定内联数组（`[1500]byte`，覆盖 RTPMTU 1160），recordPrimary 每包零分配。
+  4. 首帧/重连延迟：NAT 探测（只喂 LocalNATType hint）必须与信令连接并发、在 NewWithOptions 前 join，不要串行卡住拨号；`WaitOrCached` 的后台探测 goroutine 写缓冲 channel 不泄漏。
+  5. `hasPendingVideoFrame` 这类每帧多次调用的 pending 判定用 atomic 镜像（`pendingVideoFrameFlag`，在 videoPresent.mu 临界区内同步写），不要每帧拿 videoPresent.mu；`displayScaleFactor` 的缓存改为 atomic（bits + unixnano），慢路径才查屏幕。
+- **原因**：2026-12-11 第 2 轮 CR：`isVideoStageOccluded` 被 videoDisplayLoop goroutine 每帧调用 2-3 次，直接读 6 个 UI 线程写的 plain bool（-race 可证）；FEC recordPrimary 每包 alloc+copy+持锁；Y4M 每帧 ReadString 分配；PR #114 的两个定时器在 close 后仍可能触发；NAT 探测串行 1.2s 拖住每次重连的首帧。
+- **证据**：round-2 三份 CR 报告（lifecycle/leaks、decode/present、mobile 跨端）；守卫测试 `TestFECReceiverRecordPrimaryZeroAlloc`（AllocsPerRun==0）、`TestIsVideoStageOccludedUsesAtomicMirrors`（源码级断言 stageOccludedHot 不读 plain bool、原子路径只读镜像）、`TestIsVideoStageOccludedHotPath`、`TestLiveSessionCloseStopsPendingBitrateTimers`、occlusion 行为测试（-race）。附注：`TestHeadlessSessionTerminalSkipsVideoCodecFailureAndRendersBothUIs` 在大集合 -race 下的 isActiveTab 竞争在 origin/main 同样复现，属既有问题，不在本轮引入。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：跨线程共享的"判定输入"一律 atomic 或 UI 线程缓存；关闭路径枚举所有 AfterFunc/NewTimer 并 stop；解析热路径用 ReadSlice/内联数组；守卫用 AllocsPerRun==0 与源码级断言。

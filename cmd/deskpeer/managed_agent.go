@@ -34,6 +34,7 @@ type managedAgentState struct {
 	wanted                  bool
 	shareOnly               bool
 	reconcileRetryScheduled bool
+	reconcileRetryTimer     *time.Timer
 	gen                     uint64
 	err                     string
 }
@@ -416,12 +417,16 @@ func (a *app) scheduleFastWindowsServiceReconcile() {
 	if delay <= 0 {
 		delay = 4 * time.Second
 	}
-	time.AfterFunc(delay, func() {
+	timer := time.AfterFunc(delay, func() {
 		a.managed.mu.Lock()
 		a.managed.reconcileRetryScheduled = false
+		a.managed.reconcileRetryTimer = nil
 		a.managed.mu.Unlock()
 		a.reconcileWindowsServiceAgentAsync()
 	})
+	a.managed.mu.Lock()
+	a.managed.reconcileRetryTimer = timer
+	a.managed.mu.Unlock()
 }
 
 func (a *app) startManagedAgent() {
@@ -771,6 +776,13 @@ func (a *app) stopManagedAgentAndWait() {
 	a.managed.opMu.Lock()
 	defer a.managed.opMu.Unlock()
 	a.managed.mu.Lock()
+	// Round-2 lifecycle fix: disarm a pending reconcile retry so its timer can
+	// never fire into a quitting app.
+	if a.managed.reconcileRetryTimer != nil {
+		a.managed.reconcileRetryTimer.Stop()
+		a.managed.reconcileRetryTimer = nil
+	}
+	a.managed.reconcileRetryScheduled = false
 	done := a.managed.prevDone
 	a.managed.prevDone = nil
 	a.managed.mu.Unlock()

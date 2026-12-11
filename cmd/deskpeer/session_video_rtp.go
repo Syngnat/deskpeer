@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -42,6 +43,13 @@ const (
 	videoSoftwareStartupStallTimeout = 6 * time.Second
 	videoDecoderStallTimeout         = 6 * time.Second
 	videoDecoderStallMinFrames       = 3
+)
+
+// Y4M line prefixes as byte slices so the per-frame header scan allocates nothing
+// (bufio.ReadSlice returns a view; round-2 CR replaced ReadString+TrimSpace).
+var (
+	y4mMagicPrefix   = []byte("YUV4MPEG2")
+	frameMagicPrefix = []byte("FRAME")
 )
 
 func (cs *controllerSession) attachVideoTrack(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
@@ -2270,11 +2278,15 @@ func (cs *controllerSession) readY4MFrames(ctx context.Context, src io.Reader) e
 
 func (cs *controllerSession) readY4MFramesWithCounter(ctx context.Context, src io.Reader, decodedFrames *atomic.Int64) error {
 	reader := bufio.NewReaderSize(src, 4<<20)
-	header, err := reader.ReadString('\n')
+	// ReadSlice returns a view into the reader's buffer (no allocation per
+	// line); Y4M header lines are far shorter than the 4 MiB buffer, so
+	// ErrBufferFull cannot happen here. Round-2 CR: ReadString allocated a
+	// string per frame on this hot path.
+	header, err := reader.ReadSlice('\n')
 	if err != nil {
 		return err
 	}
-	width, height, yuv444, fullRange, err := parseY4MHeaderFormat(header)
+	width, height, yuv444, fullRange, err := parseY4MHeaderFormat(string(header))
 	if err != nil {
 		return err
 	}
@@ -2283,22 +2295,21 @@ func (cs *controllerSession) readY4MFramesWithCounter(ctx context.Context, src i
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
-		line, err := reader.ReadString('\n')
+		line, err := reader.ReadSlice('\n')
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			return err
 		}
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "YUV4MPEG2") {
-			width, height, yuv444, fullRange, err = parseY4MHeaderFormat(line)
+		if bytes.HasPrefix(line, y4mMagicPrefix) {
+			width, height, yuv444, fullRange, err = parseY4MHeaderFormat(string(line))
 			if err != nil {
 				return err
 			}
 			continue
 		}
-		if !strings.HasPrefix(line, "FRAME") {
+		if !bytes.HasPrefix(line, frameMagicPrefix) {
 			return fmt.Errorf("unexpected Y4M frame header %q", line)
 		}
 
@@ -2576,10 +2587,9 @@ func (cs *controllerSession) hasPendingVideoFrame() bool {
 	if cs == nil {
 		return false
 	}
-	cs.videoPresent.mu.Lock()
-	has := cs.videoPresent.pending != nil
-	cs.videoPresent.mu.Unlock()
-	return has
+	// Lock-free hot path (L-112): pendingVideoFrameFlag mirrors
+	// videoPresent.pending != nil, written under videoPresent.mu.
+	return cs.pendingVideoFrameFlag.Load()
 }
 
 func (cs *controllerSession) stageVideoFrame(frame *decodedVideoFrame, nextStatus string, sessionWin *mygo.Window) {
@@ -2599,6 +2609,7 @@ func (cs *controllerSession) stageVideoFrame(frame *decodedVideoFrame, nextStatu
 		cs.videoPresent.pendingSince = time.Now()
 	}
 	cs.videoPresent.pending = frame
+	cs.pendingVideoFrameFlag.Store(true)
 	if nextStatus != "" {
 		cs.videoPresent.pendingStatus = nextStatus
 	}
@@ -2653,6 +2664,7 @@ func (cs *controllerSession) clearVideoPresentFrames() {
 	pending := cs.videoPresent.pending
 	presented := cs.videoPresent.presented
 	cs.videoPresent.pending = nil
+	cs.pendingVideoFrameFlag.Store(false)
 	cs.videoPresent.pendingSince = time.Time{}
 	cs.videoPresent.presented = nil
 	cs.videoPresent.pendingStatus = ""
@@ -2686,6 +2698,7 @@ func (cs *controllerSession) commitPendingVideoFrame() bool {
 	cs.videoPresent.mu.Lock()
 	frame := cs.videoPresent.pending
 	cs.videoPresent.pending = nil
+	cs.pendingVideoFrameFlag.Store(false)
 	cs.videoPresent.pendingSince = time.Time{}
 	nextStatus := cs.videoPresent.pendingStatus
 	cs.videoPresent.pendingStatus = ""

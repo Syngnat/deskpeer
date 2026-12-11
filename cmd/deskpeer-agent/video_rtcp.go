@@ -433,6 +433,22 @@ func (s *liveSession) flushSoftwareBitrateReconfigure() {
 	s.requestVideoReconfigure()
 }
 
+// stopScaleApplyTimer disarms the pending PLI-storm trailing apply timer.
+// Called from liveSession.close: after teardown the timer closure must not run
+// requestBitrateChangeReconfigure into a dead session.
+func (s *liveSession) stopScaleApplyTimer() {
+	if s == nil {
+		return
+	}
+	s.scaleApplyMu.Lock()
+	defer s.scaleApplyMu.Unlock()
+	if s.scaleApplyTimer != nil {
+		s.scaleApplyTimer.Stop()
+		s.scaleApplyTimer = nil
+		s.scaleApplyAt = time.Time{}
+	}
+}
+
 // scheduleSoftwareBitrateApply arms a one-shot trailing reconfigure that applies
 // the current videoBitrateScale when the PLI-storm skip window expires.
 //
@@ -611,6 +627,21 @@ var rtcpSoftwareKeyframeRestartCooldown = 20 * time.Second
 // them into one trailing restart at the cooldown deadline so the final bitrate
 // is always applied. Native encoders retune in place and never use this gate.
 var rtcpSoftwareBitrateRestartCooldown = 12 * time.Second
+
+// stop disarms the pending trailing restart timer, if any. Called from
+// liveSession.close so a timer armed inside the PLI-storm skip window never
+// fires into a torn-down session (post-close native/bitrate call hazard).
+func (g *softwareBitrateRestartGate) stop() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.timer != nil {
+		g.timer.Stop()
+		g.timer = nil
+	}
+}
 
 func (s *liveSession) requestKeyframe() {
 	if !s.videoFrameSent.Load() {

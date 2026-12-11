@@ -5,27 +5,46 @@ import (
 	"testing"
 )
 
-// Source-level guard for the round-1 perf fix: the per-frame isVideoStageOccluded
-// hot path must read the atomic mirrors (fileTransferVisible, sessionToastSnapshot)
-// instead of fileTransferSnapshot() (fileTransfer.mu + struct copy) and the plain
-// sessionToastText string (UI-thread field), and activeRemoteWarning must consult
-// hasRemoteWarningAtomic BEFORE taking cs.mu.
+// Source-level guard for the round-1/round-2 perf fix: the per-frame hot-path
+// verdict stageOccludedHot must never read plain UI-thread bools directly — it
+// combines isVideoStageOccludedAtomicOnly (atomic mirrors only) with the
+// UI-redraw-refreshed occludedUIPart cache. The atomic part must use
+// fileTransferVisible / sessionToastSnapshot, and activeRemoteWarning must
+// consult its atomic before cs.mu.
 func TestIsVideoStageOccludedUsesAtomicMirrors(t *testing.T) {
 	source := readRepoSource(t, "cmd", "deskpeer", "video_presenter_bridge.go")
-	start := strings.Index(source, "func isVideoStageOccluded(")
+	start := strings.Index(source, "func isVideoStageOccludedAtomicOnly(")
 	if start < 0 {
-		t.Fatal("isVideoStageOccluded not found")
+		t.Fatal("isVideoStageOccludedAtomicOnly not found")
 	}
-	end := strings.Index(source[start:], "\n}")
-	body := source[start : start+end]
-	if strings.Contains(body, "fileTransferSnapshot()") {
-		t.Fatalf("isVideoStageOccluded still calls fileTransferSnapshot() (takes fileTransfer.mu per frame):\n%s", body)
+	end := strings.Index(source[start:], "func occlusionUIPart(")
+	if end < 0 {
+		t.Fatal("occlusionUIPart not found")
 	}
-	if !strings.Contains(body, "fileTransferVisible.Load()") {
-		t.Fatalf("isVideoStageOccluded must read the fileTransferVisible atomic:\n%s", body)
+	atomicBody := source[start : start+end]
+	if strings.Contains(atomicBody, "fileTransferSnapshot()") {
+		t.Fatalf("atomic occlusion path must not call fileTransferSnapshot() (takes fileTransfer.mu per frame):\n%s", atomicBody)
 	}
-	if !strings.Contains(body, "sessionToastSnapshot()") {
-		t.Fatalf("isVideoStageOccluded must read the toast via sessionToastSnapshot():\n%s", body)
+	if !strings.Contains(atomicBody, "fileTransferVisible.Load()") {
+		t.Fatalf("atomic occlusion path must read the fileTransferVisible atomic:\n%s", atomicBody)
+	}
+	if !strings.Contains(atomicBody, "sessionToastSnapshot()") {
+		t.Fatalf("atomic occlusion path must read the toast via sessionToastSnapshot():\n%s", atomicBody)
+	}
+
+	hot := strings.Index(source, "func (cs *controllerSession) stageOccludedHot(")
+	if hot < 0 {
+		t.Fatal("stageOccludedHot not found")
+	}
+	hotEnd := strings.Index(source[hot:], "\n}")
+	hotBody := source[hot : hot+hotEnd]
+	for _, plain := range []string{"displayPopoverOpen", "audioPopoverOpen", "actionsPopoverOpen", "fullscreenChromePeek", "fullscreenHandleDragging", "sessionClosePromptOpen"} {
+		if strings.Contains(hotBody, plain) {
+			t.Fatalf("hot-path stageOccludedHot must not read plain bool %q (data race):\n%s", plain, hotBody)
+		}
+	}
+	if !strings.Contains(hotBody, "occludedUIPart.Load()") {
+		t.Fatalf("stageOccludedHot must use the UI-refreshed occludedUIPart cache:\n%s", hotBody)
 	}
 
 	ctrl := readRepoSource(t, "cmd", "deskpeer", "session_controller.go")

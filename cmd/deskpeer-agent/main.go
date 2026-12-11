@@ -2871,6 +2871,8 @@ func (s *liveSession) close() {
 		s.stopAudio(audio.SourceSystem)
 		s.stopAudio(audio.SourceMicrophone)
 		s.stopVideo()
+		s.stopScaleApplyTimer()       // PR #114 trailing PLI-storm apply timer
+		s.softwareBitrateGate.stop() // coalesced software bitrate restart timer
 		s.closeGamepads()
 		if s.cancel != nil {
 			s.cancel()
