@@ -30,23 +30,23 @@ func readRepoSource(t *testing.T, parts ...string) string {
 func TestDiagnosticsDrawerDoesNotOccludeVideoStage(t *testing.T) {
 	source := readRepoSource(t, "cmd", "deskpeer", "video_presenter_bridge.go")
 
-	start := strings.Index(source, "func isVideoStageOccluded(")
+	start := strings.Index(source, "func isVideoStageOccludedAtomicOnly(")
 	if start < 0 {
-		t.Fatal("isVideoStageOccluded not found in video_presenter_bridge.go")
+		t.Fatal("isVideoStageOccludedAtomicOnly not found in video_presenter_bridge.go")
 	}
-	end := strings.Index(source[start:], "\n}")
+	end := strings.Index(source[start:], "func (cs *controllerSession) stageOccludedHot(")
 	if end < 0 {
-		t.Fatal("isVideoStageOccluded closing brace not found")
+		t.Fatal("stageOccludedHot not found")
 	}
 	body := source[start : start+end]
 
 	if strings.Contains(body, "diagnosticsOpen") {
-		t.Fatalf("isVideoStageOccluded must not treat the diagnostics drawer as occlusion:\n%s", body)
+		t.Fatalf("occlusion checks must not treat the diagnostics drawer as occlusion:\n%s", body)
 	}
 	// Popovers and the file manager DO cover the stage and must stay gated.
 	for _, want := range []string{"displayPopoverOpen", "audioPopoverOpen", "actionsPopoverOpen", "isFileManagerOpen"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("isVideoStageOccluded lost a real occluder check for %q", want)
+			t.Errorf("occlusion checks lost a real occluder check for %q", want)
 		}
 	}
 }

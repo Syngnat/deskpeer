@@ -113,8 +113,8 @@ type controllerSession struct {
 	videoDrawLastActiveAt      time.Time
 	videoDrawLastPanX          float32
 	videoDrawLastPanY          float32
-	cachedDisplayScale         float64
-	cachedDisplayScaleAt       time.Time
+	cachedDisplayScaleBits     atomic.Int64 // float64 bits of the cached display scale (atomic cache, L-112)
+	cachedDisplayScaleAtUnix   atomic.Int64 // unix nano of the cache write time
 	displayScaleFn             func() float64
 	cachedPanelInfo            capture.DisplayPanelInfo
 	cachedPanelInfoAt          time.Time
@@ -150,6 +150,7 @@ type controllerSession struct {
 	hasTransientDesktopWarning atomic.Bool
 	remoteInputBlockedWarning  atomic.Bool
 	videoPresent               videoPresentState
+	pendingVideoFrameFlag      atomic.Bool // mirrors videoPresent.pending != nil for the lock-free hot path (L-112)
 	n4Cache                    n4SessionViewCache
 	toolbarCache               sessionToolbarCache
 	uiStateVersion             atomic.Uint64
@@ -327,7 +328,7 @@ type controllerSession struct {
 	diagnosticsOpen    atomic.Bool
 	lastRenderScalePct atomic.Int32
 	displayPopoverOpen bool
-	audioPopoverOpen   bool
+	audioPopoverOpen bool
 	actionsPopoverOpen bool
 	sessionToastText   string
 	// sessionToastTextAtomic mirrors sessionToastText (a plain string written on
@@ -347,6 +348,11 @@ type controllerSession struct {
 	// fileMgrPtr mirrors fileMgr (set once by ensureFileManager) so
 	// isFileManagerOpen/isFilesMode need no cs.mu on the video hot path.
 	fileMgrPtr atomic.Pointer[sessionFileManager]
+	// occludedUIPart caches the UI-thread-only plain-bool occlusion verdict
+	// (popovers / fullscreen chrome), refreshed once per UI redraw, so the
+	// per-frame video hot path (videoDisplayLoop goroutine) never reads plain
+	// UI-written bools — that was a data race (round-2 CR).
+	occludedUIPart atomic.Bool
 }
 
 func (a *app) beginStartSession(timeout time.Duration) (uint64, context.Context, context.CancelFunc) {
@@ -1059,7 +1065,7 @@ func (a *app) sessionView(c *ui.Context) {
 		return
 	}
 	cs := a.session
-	if cs != nil && isVideoStageOccluded(cs) {
+	if cs != nil && cs.refreshOccludedUIPartAndCheck() {
 		cs.hideNativePresenter()
 	}
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)

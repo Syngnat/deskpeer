@@ -461,11 +461,19 @@ const (
 	fecSeqJumpResetLimit = 512
 )
 
+// fecPrimaryInlineBytes sizes the inline payload array of fecPrimarySlot. It
+// covers any RTP packet (RTPMTU is 1160) plus margin, so recordPrimary on the
+// hot path is a plain array copy with zero heap allocation (round-2 CR: the
+// old per-slot []byte allocResizedBytes allocated once per ring slot per cycle
+// under r.mu on every received packet).
+const fecPrimaryInlineBytes = 1500
+
 type fecPrimarySlot struct {
-	valid   bool
-	seq     uint16
-	ts      uint32
-	payload []byte
+	valid      bool
+	seq        uint16
+	ts         uint32
+	payload    [fecPrimaryInlineBytes]byte
+	payloadLen int
 }
 
 type fecBlockEntry struct {
@@ -583,7 +591,12 @@ func (r *videoFECReceiver) recordPrimary(pkt *rtp.Packet) {
 	r.mu.Lock()
 	slot := &r.primary[pkt.SequenceNumber%fecPrimaryRingSize]
 	slot.valid, slot.seq, slot.ts = true, pkt.SequenceNumber, pkt.Timestamp
-	copy(allocResizedBytes(&slot.payload, len(pkt.Payload)), pkt.Payload)
+	n := len(pkt.Payload)
+	if n > len(slot.payload) {
+		n = len(slot.payload)
+	}
+	copy(slot.payload[:n], pkt.Payload)
+	slot.payloadLen = n
 	if !r.hasLatestPrimary || int16(pkt.SequenceNumber-r.latestPrimarySeq) > 0 {
 		r.hasLatestPrimary = true
 		r.latestPrimarySeq = pkt.SequenceNumber
@@ -721,7 +734,7 @@ func (r *videoFECReceiver) drainRecoverable() []*rtp.Packet {
 		for c := 0; c < k; c++ {
 			seq := b.baseSeq + uint16(c)
 			if slot := &r.primary[seq%fecPrimaryRingSize]; slot.valid && slot.seq == seq {
-				r.dataBuf[c] = slot.payload
+				r.dataBuf[c] = slot.payload[:slot.payloadLen]
 				presentCount++
 				if blockTS == 0 {
 					blockTS = slot.ts
@@ -762,7 +775,12 @@ func (r *videoFECReceiver) drainRecoverable() []*rtp.Packet {
 			recPayload := append([]byte(nil), r.dataBuf[c]...)
 			slot := &r.primary[seq%fecPrimaryRingSize]
 			slot.valid, slot.seq, slot.ts = true, seq, blockTS
-			copy(allocResizedBytes(&slot.payload, len(recPayload)), recPayload)
+			n := len(recPayload)
+			if n > len(slot.payload) {
+				n = len(slot.payload)
+			}
+			copy(slot.payload[:n], recPayload)
+			slot.payloadLen = n
 			recovered = append(recovered, &rtp.Packet{
 				Header:  rtp.Header{Version: 2, SequenceNumber: seq, Timestamp: blockTS, Marker: c == k-1 && isLastBlock},
 				Payload: recPayload,
@@ -816,7 +834,7 @@ func (r *videoFECReceiver) tryRecoverSeq(seq uint16) (*rtp.Packet, bool) {
 	}
 	for c := 0; c < k; c++ {
 		if slot := &r.primary[(entry.baseSeq+uint16(c))%fecPrimaryRingSize]; slot.valid && slot.seq == entry.baseSeq+uint16(c) {
-			r.dataBuf[c] = slot.payload
+			r.dataBuf[c] = slot.payload[:slot.payloadLen]
 			if blockTS == 0 {
 				blockTS = slot.ts
 			}
@@ -835,7 +853,12 @@ func (r *videoFECReceiver) tryRecoverSeq(seq uint16) (*rtp.Packet, bool) {
 	recPayload := append([]byte(nil), r.dataBuf[targetIdx]...)
 	slot := &r.primary[seq%fecPrimaryRingSize]
 	slot.valid, slot.seq, slot.ts = true, seq, blockTS
-	copy(allocResizedBytes(&slot.payload, len(recPayload)), recPayload)
+	n := len(recPayload)
+	if n > len(slot.payload) {
+		n = len(slot.payload)
+	}
+	copy(slot.payload[:n], recPayload)
+	slot.payloadLen = n
 	isLastBlock := (entry.reserved&fecFlagLastBlock) != 0 || (entry.reserved == 0 && k < videostream.MaxFECDataShards)
 	return &rtp.Packet{
 		Header:  rtp.Header{Version: 2, SequenceNumber: seq, Timestamp: blockTS, Marker: targetIdx == k-1 && isLastBlock},

@@ -124,10 +124,11 @@ func (cs *controllerSession) nativePresentPathAvailable() bool {
 	return ready
 }
 
-func isVideoStageOccluded(cs *controllerSession) bool {
+// isVideoStageOccludedAtomicOnly holds every occlusion check whose reads are
+// all atomics — safe from the video hot-path goroutine (videoDisplayLoop).
+func isVideoStageOccludedAtomicOnly(cs *controllerSession) bool {
 	if cs == nil || cs.closed.Load() || cs.ended.Load() || !cs.isActiveTab() ||
 		!cs.firstFrameReady.Load() || cs.isNonDesktopMode() || cs.isFileManagerOpen() ||
-		cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen ||
 		cs.fileDragOver.Load() || cs.fileTransferVisible.Load() ||
 		strings.TrimSpace(cs.sessionToastSnapshot()) != "" {
 		return true
@@ -142,7 +143,56 @@ func isVideoStageOccluded(cs *controllerSession) bool {
 	if _, warn := cs.activeRemoteWarning(); warn != "" {
 		return true
 	}
+	return false
+}
+
+// occlusionUIPart reads the plain bools written only on the MyGo UI thread
+// (popover bindings and fullscreen chrome state). UI thread only.
+func occlusionUIPart(cs *controllerSession) bool {
+	if cs == nil {
+		return false
+	}
+	if cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen {
+		return true
+	}
 	return cs.app != nil && (cs.app.fullscreenChromePeek || cs.app.fullscreenHandleDragging || cs.app.sessionClosePromptOpen)
+}
+
+// isVideoStageOccluded is the full verdict. UI thread only (reads plain bools).
+func isVideoStageOccluded(cs *controllerSession) bool {
+	return isVideoStageOccludedAtomicOnly(cs) || occlusionUIPart(cs)
+}
+
+// stageOccludedHot is the per-frame hot-path verdict used off the UI thread:
+// atomic occlusion checks are evaluated live, the plain-bool part comes from
+// occludedUIPart (refreshed once per UI redraw, so at most one frame stale and
+// self-correcting because popover/fullscreen changes trigger redraws).
+func (cs *controllerSession) stageOccludedHot() bool {
+	if cs == nil {
+		return true
+	}
+	if isVideoStageOccludedAtomicOnly(cs) {
+		return true
+	}
+	return cs.occludedUIPart.Load()
+}
+
+// refreshOccludedUIPart must be called on the UI thread once per redraw.
+func (cs *controllerSession) refreshOccludedUIPart() {
+	if cs == nil {
+		return
+	}
+	cs.occludedUIPart.Store(occlusionUIPart(cs))
+}
+
+// refreshOccludedUIPartAndCheck refreshes the cached UI-bool occlusion verdict
+// (UI thread only) and returns the full verdict. UI draw path uses this.
+func (cs *controllerSession) refreshOccludedUIPartAndCheck() bool {
+	if cs == nil {
+		return true
+	}
+	cs.refreshOccludedUIPart()
+	return isVideoStageOccluded(cs)
 }
 
 func mapDisplayScaleMode(fitMode int) display.ScaleMode {
@@ -250,7 +300,7 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 		return false
 	}
 
-	occluded := isVideoStageOccluded(cs)
+	occluded := cs.stageOccludedHot() // hot path: atomic checks + UI-cached verdict
 	b.mu.Lock()
 	p := b.presenter
 	if occluded || p == nil || b.unavailable.Load() {
@@ -294,7 +344,7 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 // child HWND swapchain) from videoDisplayLoop, bypassing sessionWin.Invalidate()
 // and a full MyGo UI main-thread rebuild + extra VSync hop on every frame.
 func (cs *controllerSession) tryPresentNativeFastPath(frame *decodedVideoFrame, nextStatus string) bool {
-	if cs == nil || frame == nil || !cs.isActiveTab() || !cs.firstFrameReady.Load() || isVideoStageOccluded(cs) {
+	if cs == nil || frame == nil || !cs.isActiveTab() || !cs.firstFrameReady.Load() || cs.stageOccludedHot() {
 		return false
 	}
 	surf, ok := frame.nativeSurface.(media.DecodedSurface)
@@ -329,7 +379,7 @@ func (cs *controllerSession) tryPresentNativeFastPath(frame *decodedVideoFrame, 
 	}
 
 	b.mu.Lock()
-	stillActive := b.presenter == p && b.visible && !b.needsPresent && !isVideoStageOccluded(cs)
+	stillActive := b.presenter == p && b.visible && !b.needsPresent && !cs.stageOccludedHot()
 	if stillActive {
 		b.bitmapSynced = false
 		b.presentedFrame = frame
@@ -378,7 +428,7 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 	physH := max(1, int(math.Round(float64(r.H)*dpr)))
 
 	b := &cs.presenterBridge
-	if isVideoStageOccluded(cs) {
+	if cs.refreshOccludedUIPartAndCheck() {
 		b.mu.Lock()
 		p := b.presenter
 		if p != nil && b.visible {
@@ -461,7 +511,7 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 		}
 	}
 	cs.videoPresent.mu.Unlock()
-	if !hasNative || presentErr != nil || b.unavailable.Load() || isVideoStageOccluded(cs) {
+	if !hasNative || presentErr != nil || b.unavailable.Load() || cs.refreshOccludedUIPartAndCheck() {
 		b.mu.Lock()
 		if (b.visible || madeVisible) && b.presenter == p {
 			b.visible = false

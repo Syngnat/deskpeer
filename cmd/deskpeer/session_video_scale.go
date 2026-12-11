@@ -128,12 +128,13 @@ func (cs *controllerSession) displayScaleFactor() float64 {
 		}
 	}
 	now := time.Now()
-	cs.mu.Lock()
-	cached := cs.cachedDisplayScale
-	cachedAt := cs.cachedDisplayScaleAt
-	cs.mu.Unlock()
-	if cached > 0 && now.Sub(cachedAt) < displayScaleCacheTTL {
-		return cached
+	cachedBits := cs.cachedDisplayScaleBits.Load()
+	cachedAtUnix := cs.cachedDisplayScaleAtUnix.Load()
+	if cachedBits != 0 && cachedAtUnix != 0 {
+		cached := math.Float64frombits(uint64(cachedBits))
+		if cached > 0 && now.Sub(time.Unix(0, cachedAtUnix)) < displayScaleCacheTTL {
+			return cached
+		}
 	}
 	scale := 1.0
 	if cs.app != nil {
@@ -148,10 +149,8 @@ func (cs *controllerSession) displayScaleFactor() float64 {
 	if scale < 0.5 || scale > 4.0 {
 		scale = 1.0
 	}
-	cs.mu.Lock()
-	cs.cachedDisplayScale = scale
-	cs.cachedDisplayScaleAt = now
-	cs.mu.Unlock()
+	cs.cachedDisplayScaleBits.Store(int64(math.Float64bits(scale)))
+	cs.cachedDisplayScaleAtUnix.Store(now.UnixNano())
 	return scale
 }
 
