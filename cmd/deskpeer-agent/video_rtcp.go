@@ -418,15 +418,58 @@ func (s *liveSession) flushSoftwareBitrateReconfigure() {
 	if s == nil {
 		return
 	}
-	if applyNow, _ := s.softwareBitrateGate.admit(time.Now(), rtcpSoftwareBitrateRestartCooldown); !applyNow {
-		// Another restart already landed; it carries the same scale this flush
-		// would have applied, so there is nothing left to do.
+	applyNow, wait := s.softwareBitrateGate.admit(time.Now(), rtcpSoftwareBitrateRestartCooldown)
+	if !applyNow {
+		// L-104 trailing-merge: a suppressed scale change must never be dropped.
+		// Another restart landed inside this window but may have read the scale
+		// before the latest CAS, so re-arm for the cooldown deadline instead of
+		// assuming the pending restart already carries it.
+		s.softwareBitrateGate.schedule(wait, s.flushSoftwareBitrateReconfigure)
 		return
 	}
 	if s.agent != nil {
 		s.agent.log.Info("applying coalesced software bitrate reconfigure", "scale", int(s.videoBitrateScale.Load()))
 	}
 	s.requestVideoReconfigure()
+}
+
+// scheduleSoftwareBitrateApply arms a one-shot trailing reconfigure that applies
+// the current videoBitrateScale when the PLI-storm skip window expires.
+//
+// Why it exists: a software encoder can only change bitrate by restarting, and
+// requestKeyframe deliberately skips that restart inside
+// rtcpSoftwareKeyframeRestartCooldown to stop restart storms. Without this
+// trailing apply the stepped-down scale is only stored in videoBitrateScale and
+// never requested, so the running FFmpeg keeps flooding the congested path at the
+// old bitrate and the PLI storm that caused the step-down never ends. Field
+// evidence 2026-12-11: P2P Direct VP8 at 24.88 Mbps, PLI storm every ~8.75s,
+// controller 0 fps, while the same pair over TURN ran smooth at 24.88 Mbps.
+// L-104: a suppressed change must still be flushed when the cooldown expires.
+func (s *liveSession) scheduleSoftwareBitrateApply(wait time.Duration) {
+	if s == nil || wait <= 0 {
+		return
+	}
+	deadline := time.Now().Add(wait)
+	s.scaleApplyMu.Lock()
+	defer s.scaleApplyMu.Unlock()
+	if s.scaleApplyTimer != nil {
+		if !s.scaleApplyAt.Before(deadline) {
+			// An earlier storm armed a later deadline; when it fires it reads
+			// the latest scale, so it already covers this step-down.
+			return
+		}
+		s.scaleApplyTimer.Stop()
+	}
+	s.scaleApplyAt = deadline
+	s.scaleApplyTimer = time.AfterFunc(wait, func() {
+		s.scaleApplyMu.Lock()
+		s.scaleApplyTimer = nil
+		s.scaleApplyAt = time.Time{}
+		s.scaleApplyMu.Unlock()
+		// At fire time the skip window has expired; route through the 12s
+		// software restart gate so the restart itself stays coalesced.
+		s.requestBitrateChangeReconfigure()
+	})
 }
 
 // softwareBitrateRestartGate paces software-encoder FFmpeg restarts triggered by
@@ -542,11 +585,16 @@ const (
 	// uplinks with back-to-back 200-500 KB keyframes (which caused continuous
 	// UDP drops and 120fps collapse when set to 500ms).
 	rtcpNativeForceIDRCooldown = 2 * time.Second
-	// Software encoders restart to emit a keyframe; if a restart cannot stop the
-	// PLI storm, more restarts only deepen the freeze. Only one restart per
-	// window is allowed before the stream waits for its periodic GOP instead.
-	rtcpSoftwareKeyframeRestartCooldown = 20 * time.Second
 )
+
+// rtcpSoftwareKeyframeRestartCooldown is a var, not a const, because tests
+// shrink the window to assert both sides of it (skip inside the window vs.
+// restart after it).
+//
+// Software encoders restart to emit a keyframe; if a restart cannot stop the
+// PLI storm, more restarts only deepen the freeze. Only one restart per
+// window is allowed before the stream waits for its periodic GOP instead.
+var rtcpSoftwareKeyframeRestartCooldown = 20 * time.Second
 
 // rtcpSoftwareBitrateRestartCooldown bounds how often an ABR scale change may
 // restart a software encoder. It is a var, not a const, because tests assert
@@ -711,6 +759,13 @@ func (s *liveSession) requestKeyframe() {
 					"since_last_restart", sinceSoftwareRestart.Round(time.Millisecond),
 				)
 			}
+			// The scale step-down above was stored in videoBitrateScale but a
+			// software encoder only picks it up on restart, and this branch
+			// deliberately skips the restart. Arm the trailing apply so the
+			// downgrade lands when the skip window expires instead of never
+			// (L-104); otherwise the agent keeps flooding at the old bitrate
+			// and the storm loops forever at 0 fps.
+			s.scheduleSoftwareBitrateApply(rtcpSoftwareKeyframeRestartCooldown - sinceSoftwareRestart)
 			return
 		}
 

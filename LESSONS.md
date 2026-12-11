@@ -1110,3 +1110,14 @@
 - **证据**：2026-12-11 PR（`feat/low-latency-pipeline`）：`session_low_latency_test.go` 断言低延迟 14 ms RTT 下重排超时 ≤25 ms、且两种模式下 34.3/39.26 ms 抖动场景必须仍 >108.6 ms；`TestReorderTimeoutColdStartFloorSurvivesLowLatency` 锁定 140 ms 冷启动地板与 relay 分支不受预设影响；`TestPlayoutHalfIntervalPresentIsOptIn` 锁定半间隔上屏仅在预设下生效且不得清空 pending；`TestRawFramePacerDamageDrivenReleasesFreshFramesImmediately` 锁定 interval/3 下限与默认闸门不变。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：先加计时再调参；把“省下的毫秒”写成与场景绑定的可证伪断言；默认路径保持字节级不变，用一枚预设开关同时切换 P1/P2/P3，避免半新半旧地混合时序策略。
+
+### L-111 PLI 风暴里"跳过重启"的降档必须尾缘补发，且等关键帧期间重排窗口要放宽、gap 不得重复挑 PLI
+
+- **规则**：
+  1. `cmd/deskpeer-agent/video_rtcp.go` 的 `requestKeyframe` 在 `rtcpSoftwareKeyframeRestartCooldown`（20s）内跳过软件编码器重启时，**必须**调用 `scheduleSoftwareBitrateApply` 在跳过窗口到期处武装一次尾缘 reconfigure，让已 CAS 成功的 `videoBitrateScale` 真正落到编码器上；软件路径的 `flushSoftwareBitrateReconfigure` 在闸门忙时必须重新武装而不是丢弃（L-104 尾部合并）。软件编码器只能靠重启改码率，"只写 scale 不发 reconfigure" 等于降档永不生效。
+  2. `cmd/deskpeer/session_video_rtp.go` 两条接收环路（`feedVideoRTPStream` / `runVideoRTPIngestStream`）在 `assembler.waitingForKeyframe()` 为真时，重排超时必须放宽到 `videoReorderTimeoutWhileStalled`（P2P：`clamp(3*rtt + max(100ms, 3*jitter), 150ms, 400ms)`；relay 上限 400ms），让拥塞路径上排队迟到的 NACK 重传/FEC 恢复包仍能拼完整帧关键帧 AU，而不是 gap 一 flush 就整帧关键帧作废。
+  3. gap 驱动的 PLI 只在**进入** waitingForKeyframe 的跃变（或解码队列溢出）时触发（`shouldRequestPLIOnGap`），已经处于等待态时不再因重复 gap 补发 PLI——2s 周期看门狗 PLI 已覆盖恢复；否则每次 gap 都挑 PLI 会喂饱 Agent 的 3-in-8s 风暴检测器，形成"丢关键帧 → PLI → 重启/降档 → 更大关键帧 → 再丢"的正反馈。
+- **原因**：2026-12-11 现场：Windows 控制 macOS（v0.1.10），P2P Direct srflx 对（RTT 36.9ms / jitter 10.34ms / loss 0.04%），VP8 1080p60，入站 25.04 Mbps 但 Video FPS 恒 0；同一对端走 TURN 24.88 Mbps 却 2 分钟零 PLI 丝滑。Agent 日志显示切回 P2P 后 PLI 风暴每 ~8.75s 一次（= 8s 窗口 + 8s 恢复退避），且 `video_rtcp.go` 跳过重启的分支直接 return、已算好的降档从不落地，编码器持续以 24.88 Mbps 猛灌整形上行 → 关键帧尾包被 shaper 打掉 → 控制端 reorder gap 把整帧关键帧 AU 丢弃（`pushBatch` gap 分支清空 framePackets 并置 dropUntilKeyframe）→ `decodedFPS=0` → 2s 后 `renderedFPS` 清零 → 顶栏 0 fps；诊断里"健康"的 arrive→decode 6.1ms 是 `markArrive` 在早退前打点留下的残值（单值 `Video FPS:` 分支只在 decodedFPS==0 打印）。TURN 免疫是因为 relay 路径有 94% 线速天花板 + ≤2x 整形 + 窄节点关 FEC + NACK 重传可丢弃。
+- **证据**：2026-12-11 用户诊断报告（会话 `85904af6...`）+ macmini `managed-agent.log`（TURN 会话 `5195b12b...` 零 PLI 对照）。可证伪回归：`TestPLIStormSkipStillAppliesScaleAfterCooldown` 与 `TestFlushSoftwareBitrateReconfigureNeverDropsSuppressedScale` 在 base `44765e8` 上 FAIL（3s 超时：降档从未被请求/被丢弃），修复后 PASS；控制端守卫 `TestVideoReorderTimeoutWhileStalledWidensWindow`、`TestShouldRequestPLIOnGapOnlyOnTransitionIntoWaiting`、`TestRTPFrameAssemblerGapLatchFeedsPLISuppression`（`cmd/deskpeer/session_video_pli_gap_test.go`）。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：任何"限流跳过"的分支都要问一句"被抑制的状态什么时候、靠什么机制补发"（L-104）；改重排/PLI 行为必须同时覆盖"已处于 waitingForKeyframe"的稳态，而不是只看健康路径；P2P 大码率下关键帧 AU 的存活是 0 fps 的分水岭，诊断报告里 decodedFPS==0 的单值 FPS 行就是"一帧都没进解码器"的铁证。

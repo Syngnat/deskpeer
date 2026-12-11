@@ -744,7 +744,7 @@ func (cs *controllerSession) feedVideoRTPStream(
 	}
 	reorderTimeout := func() time.Duration {
 		coldStart := !cs.firstFrameReady.Load() && !cs.startedAt.IsZero() && time.Since(cs.startedAt) < videoWANColdStartWindow
-		return videoReorderTimeoutForPathMode(
+		timeout := videoReorderTimeoutForPathMode(
 			cs.videoRelayActive.Load(),
 			cs.wanDirectActive.Load(),
 			coldStart,
@@ -752,6 +752,17 @@ func (cs *controllerSession) feedVideoRTPStream(
 			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
 			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
 		)
+		if assembler.waitingForKeyframe() {
+			// Already stalled waiting for a keyframe: widen the reorder window so
+			// late NACK/FEC-recovered packets can still complete the in-progress
+			// keyframe AU instead of the gap flush killing it (0 fps lock).
+			return max(timeout, videoReorderTimeoutWhileStalled(
+				cs.videoRelayActive.Load(),
+				time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
+				time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
+			))
+		}
+		return timeout
 	}
 	syncTimer := func() {
 		timeout := reorderTimeout()
@@ -813,7 +824,7 @@ func (cs *controllerSession) feedVideoRTPStream(
 		queueOverflowed = false
 		ok := assembler.pushBatch(batch, gap, writeFrame)
 		counters.waitingForKeyframe.Store(assembler.waitingForKeyframe())
-		if gap || queueOverflowed || (!wasWaiting && assembler.waitingForKeyframe()) {
+		if shouldRequestPLIOnGap(wasWaiting, assembler.waitingForKeyframe(), queueOverflowed) {
 			if requestPLI != nil {
 				requestPLI()
 			}
@@ -1037,6 +1048,43 @@ func videoReorderTimeoutForNetworkMode(relay, lowLatency bool, rtt, jitter time.
 		capTimeout = min(250*time.Millisecond+2*jitter, 360*time.Millisecond)
 	}
 	return min(max(dynamic, 50*time.Millisecond), capTimeout)
+}
+
+// videoReorderTimeoutWhileStalled is the reorder window used while the frame
+// assembler is already stuck waiting for a keyframe. On a congested path the
+// NACK retransmits and FEC recovery of a large keyframe queue behind the flood
+// and often land later than the healthy-path window; flushing the gap early then
+// discards the whole in-progress keyframe AU and locks the session at 0 fps
+// until the next keyframe (20s periodic GOP). While stalled, the periodic PLI
+// watchdog ticker keeps running independently of this window, so waiting longer
+// never delays recovery — it only gives late packets a chance to complete the AU.
+// Field evidence 2026-12-11: P2P Direct srflx pair, RTT 36.9ms / jitter 10.34ms,
+// reorder window ~114ms, keyframe AU killed by a single late packet -> 0 fps with
+// a PLI storm every ~8.75s, while TURN at the same bitrate was smooth.
+func videoReorderTimeoutWhileStalled(relay bool, rtt, jitter time.Duration) time.Duration {
+	if rtt < 0 {
+		rtt = 0
+	}
+	if jitter < 0 {
+		jitter = 0
+	}
+	headroom := max(100*time.Millisecond, 3*jitter)
+	if relay {
+		return min(max(2*rtt+headroom, 200*time.Millisecond), 400*time.Millisecond)
+	}
+	return min(max(3*rtt+headroom, 150*time.Millisecond), 400*time.Millisecond)
+}
+
+// shouldRequestPLIOnGap decides whether a gap/queue-overflow observed while
+// assembling frames should fire an immediate PLI. While the assembler is
+// already waiting for a keyframe, the 2s periodic PLI watchdog already keeps
+// the agent recovering, so extra gap-driven PLIs only feed the agent's 3-in-8s
+// PLI-storm detector and deepen the restart/step-down loop (field 2026-12-11:
+// storm every ~8.75s). PLI is therefore fired on the transition INTO waiting
+// (or on decoder-queue overflow, which is a different stall signal), not on
+// every repeated gap while already waiting.
+func shouldRequestPLIOnGap(wasWaiting, nowWaiting, queueOverflowed bool) bool {
+	return queueOverflowed || (!wasWaiting && nowWaiting)
 }
 
 func decoderThreads() int {
@@ -1715,7 +1763,7 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 	}
 	reorderTimeout := func() time.Duration {
 		coldStart := !cs.firstFrameReady.Load() && !cs.startedAt.IsZero() && time.Since(cs.startedAt) < videoWANColdStartWindow
-		return videoReorderTimeoutForPathMode(
+		timeout := videoReorderTimeoutForPathMode(
 			cs.videoRelayActive.Load(),
 			cs.wanDirectActive.Load(),
 			coldStart,
@@ -1723,6 +1771,17 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
 			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
 		)
+		if assembler.waitingForKeyframe() {
+			// Already stalled waiting for a keyframe: widen the reorder window so
+			// late NACK/FEC-recovered packets can still complete the in-progress
+			// keyframe AU instead of the gap flush killing it (0 fps lock).
+			return max(timeout, videoReorderTimeoutWhileStalled(
+				cs.videoRelayActive.Load(),
+				time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
+				time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
+			))
+		}
+		return timeout
 	}
 	syncTimer := func() {
 		timeout := reorderTimeout()
@@ -1811,7 +1870,7 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 		droppedRecoverable = false
 		ok := assembler.pushBatch(batch, gap, writeFrame)
 		counters.waitingForKeyframe.Store(assembler.waitingForKeyframe())
-		if (gap || droppedRecoverable || (!wasWaiting && assembler.waitingForKeyframe())) && requestPLI != nil {
+		if requestPLI != nil && shouldRequestPLIOnGap(wasWaiting, assembler.waitingForKeyframe(), droppedRecoverable) {
 			requestPLI()
 		}
 		return ok
