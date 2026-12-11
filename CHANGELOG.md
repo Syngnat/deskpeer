@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.11
+
+### 中文
+
+- **修复**：修复 P2P 直连高码率下画面卡死在 0 FPS 的问题：单个关键帧丢包会触发持续的关键帧请求风暴，最终画面完全冻结；现在等待关键帧时给迟到补包更宽的重排窗口，码率降档也会真正生效。
+- **优化**：远程呈现路径去掉了每帧的额外内存分配与锁竞争，高刷屏下操控更跟手、卡顿更少。
+- **优化**：重连与首次连接不再被串行网络探测拖住，断线重连后出画面更快。
+
+#### 技术细节
+
+- PR #114：PLI 风暴跳过重启的分支在冷却到期时补发编码器重配置，让码率降档真正落地（尾部合并，L-104）；控制端等待关键帧时放宽重排窗口，gap 只在进入等待态时触发一次 PLI。新增 L-111。
+- PR #115：分段计时改固定环形缓冲（稳态零分配）；遮挡判定热路径只读原子镜像；wire pacer 在 P2P 无限速路径零锁零分配，限速路径定时器进池复用；包池批量回收；拥塞时只丢可合并的纯鼠标移动。新增 L-112。
+- PR #116：遮挡判定拆为原子实时部分 + UI 线程每帧刷新的缓存，消除视频协程读 UI 字段的数据竞争；FEC 接收环与 Y4M 解析改为零分配；pending 与缩放缓存改原子镜像；会话关闭停掉所有延迟定时器；NAT 探测与信令并发。新增 L-113。
+
+### English
+
+- **Fixed**: Fixed the remote screen freezing at 0 FPS on high-bitrate P2P links after a lost keyframe packet; keyframe recovery and storm bitrate downgrades now work.
+- **Improved**: Removed per-frame allocations and lock contention from the video present path, so control feels smoother on high-refresh-rate displays.
+- **Improved**: Reconnects and first connections are no longer blocked by a serial network probe, so the picture appears faster after a reconnect.
+
+#### Technical Details
+
+- PR #114: the PLI-storm skip branch schedules a trailing encoder reconfigure when the cooldown expires so the computed bitrate downgrade is applied (trailing merge, L-104); the controller widens its reorder window while waiting for a keyframe and fires a gap PLI only on entering the waiting state. Added L-111.
+- PR #115: stage timing uses a fixed ring buffer (zero steady-state allocations); the occlusion hot path reads only atomic mirrors; the wire pacer is lock-free on uncapped P2P and reuses pooled sleep timers with an atomic max-seq CAS on capped paths; the packet pool gained batched acquire/release; congested input drops only coalescable bare pointer moves. Added L-112.
+- PR #116: the occlusion verdict is split into a live all-atomic part plus a per-redraw UI-thread cache, removing a data race where the video goroutine read UI-written booleans; FEC ring and Y4M parsing are zero-alloc; pending and display-scale caches are atomic; session close stops all pending timers; the NAT probe runs concurrently with signaling. Added L-113.
+
+
+
 ## 0.1.10
 
 ### 中文
