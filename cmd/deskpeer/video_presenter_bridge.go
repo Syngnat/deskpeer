@@ -128,8 +128,8 @@ func isVideoStageOccluded(cs *controllerSession) bool {
 	if cs == nil || cs.closed.Load() || cs.ended.Load() || !cs.isActiveTab() ||
 		!cs.firstFrameReady.Load() || cs.isNonDesktopMode() || cs.isFileManagerOpen() ||
 		cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen ||
-		cs.fileDragOver.Load() || cs.fileTransferSnapshot().visible ||
-		strings.TrimSpace(cs.sessionToastText) != "" {
+		cs.fileDragOver.Load() || cs.fileTransferVisible.Load() ||
+		strings.TrimSpace(cs.sessionToastSnapshot()) != "" {
 		return true
 	}
 	// NOTE: the diagnostics drawer is deliberately NOT an occluder. It is a

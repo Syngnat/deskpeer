@@ -330,6 +330,13 @@ type controllerSession struct {
 	audioPopoverOpen   bool
 	actionsPopoverOpen bool
 	sessionToastText   string
+	// sessionToastTextAtomic mirrors sessionToastText (a plain string written on
+	// the UI thread) so lock-free hot-path readers such as isVideoStageOccluded
+	// never race the UI thread or take cs.mu per frame.
+	sessionToastTextAtomic atomic.Value // stores string
+	// fileTransferVisible mirrors fileTransfer.visible (guarded by
+	// fileTransfer.mu) for the per-frame isVideoStageOccluded hot path.
+	fileTransferVisible atomic.Bool
 	sessionToastTone   badgeTone
 	sessionToastSeq    uint64
 	fileTransfer       sessionFileTransferState
@@ -337,6 +344,9 @@ type controllerSession struct {
 	presenterBridge    presenterBridgeState
 	relMouse           relativeMouseState
 	gamepad            gamepadSessionState
+	// fileMgrPtr mirrors fileMgr (set once by ensureFileManager) so
+	// isFileManagerOpen/isFilesMode need no cs.mu on the video hot path.
+	fileMgrPtr atomic.Pointer[sessionFileManager]
 }
 
 func (a *app) beginStartSession(timeout time.Duration) (uint64, context.Context, context.CancelFunc) {
@@ -1500,10 +1510,27 @@ func (cs *controllerSession) expireRemoteWarningIfNeeded() {
 	cs.mu.Unlock()
 }
 
+// sessionToastSnapshot returns the current session toast text without taking
+// cs.mu (the writer runs on the UI thread; the atomic mirror keeps this race-free
+// on the per-frame video hot path).
+func (cs *controllerSession) sessionToastSnapshot() string {
+	if cs == nil {
+		return ""
+	}
+	if v, ok := cs.sessionToastTextAtomic.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
 func (cs *controllerSession) activeRemoteWarning() (protocol.ErrorCode, string) {
 	if cs == nil {
 		return "", ""
 	}
+	// Hot path (called from isVideoStageOccluded several times per frame): once
+	// the warning subsystem is bound, a false hasRemoteWarningAtomic means there
+	// is no warning and we return without touching cs.mu — the session-wide
+	// mutex the MyGo UI thread also needs.
 	if cs.remoteWarningBound.Load() && !cs.hasRemoteWarningAtomic.Load() {
 		return "", ""
 	}

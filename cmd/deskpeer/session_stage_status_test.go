@@ -133,7 +133,9 @@ func TestBuildSessionStageStatusUsesModeSpecificCopyForNonDesktopSessions(t *tes
 		{
 			name: "files",
 			makeSession: func() *controllerSession {
-				return &controllerSession{targetName: "Work-PC", fileMgr: newSessionFileManager(true)}
+				cs := &controllerSession{targetName: "Work-PC", fileMgr: newSessionFileManager(true)}
+				cs.fileMgrPtr.Store(cs.fileMgr) // atomic mirror read by the hot path (L-112)
+				return cs
 			},
 			wantKeyword:  "file",
 			wantTitleCon: "Connecting file transfer channel…",
