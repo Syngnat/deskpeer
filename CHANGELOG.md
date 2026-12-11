@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.10
+
+### 中文
+
+- **修复**：修复打开诊断抽屉就掉到 0 FPS 的问题。抽屉是视频舞台的兄弟节点、并不遮挡画面，却被当成遮挡而关闭了 GPU 直通，帧改走约 26 ms 的 UI 线程上传路径。
+- **新增**：诊断抽屉新增「链路分段耗时」，按帧显示到达→解码、解码→排队、排队→上屏三段的均值与 p95，可直接定位卡顿发生在哪一环。
+- **新增**：显示设置新增「低延迟优先」开关（默认关闭），开启后画面一变就立即送编码器、缩短乱序等待、队列过半帧即刻上屏。
+
+#### 技术细节
+
+- `isVideoStageOccluded` 移除 `diagnosticsOpen`；新增 `nativePresentPathAvailable` 与 `UIThreadOnly` 标注，避免把回退路径的数据当成健康基线。
+- 新增 `videoPipelineTimings`（EMA + 60 样本 p95），打点于 `writeFrame` / `queueVideoFrame` / `stageVideoFrame` / `commitPendingVideoFrame`。
+- 协议新增 `video.settings.low_latency`；P1 采集 `interval/3` 下限、P2 健康 P2P 重排 `1.2*rtt+max(6ms,3*jitter)`、P3 播放半间隔上屏，默认路径保持不变。
+
+### English
+
+- **Fixed**: Fixed 0 FPS when the diagnostics drawer opened. The drawer does not cover the video stage, yet it was treated as occlusion and disabled GPU direct present, falling back to a ~26 ms UI-thread upload path.
+- **Added**: The diagnostics drawer now shows per-stage pipeline latency (arrive to decode, decode to stage, stage to display) as mean and p95, so a stall can be located to one hop.
+- **Added**: A "Latency priority" toggle in display settings (off by default) that sends frames as soon as they change, shortens the reorder wait, and presents queued frames at half an interval.
+
+#### Technical notes
+
+- `isVideoStageOccluded` no longer treats the diagnostics drawer as an occluder; `nativePresentPathAvailable` and `UIThreadOnly` label fallback samples so they are never read as the healthy baseline.
+- `videoPipelineTimings` (EMA plus a 60-sample p95) is marked in `writeFrame`, `queueVideoFrame`, `stageVideoFrame`, and `commitPendingVideoFrame`.
+- The wire adds `video.settings.low_latency`; P1 capture gates on `interval/3`, P2 uses `1.2*rtt+max(6ms,3*jitter)` on healthy P2P, and P3 presents at half an interval. Default behavior is unchanged.
+
 ## 0.1.9
 
 ### 中文
