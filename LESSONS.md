@@ -1254,3 +1254,11 @@
 - **Seen**：1×（2026-12-12）
 - **正确做法**：COM vtable 调用按文档依赖顺序来，新增调用要查"被调方要求先决条件"；闪退先拿 crash log 区分 Go panic（crashlog 有堆栈）与系统级 AV（看事件查看器）；临时规避可用 `DESKPEER_DISPLAY_NATIVE=0` 强制 CPU 呈现路径。
 
+### L-127 "画面还在但输入全死了"要有看门狗 + 防 panic：RTP 视频与 SCTP 输入通道相互独立，通道楔死/崩溃只表现为"能看不能控"
+
+- **规则**：(1) 控制端必须有 input 通道看门狗：媒体已连通时，若输入 DataChannel 不是 open 超过 10s、或 `BufferedAmount()` 超过 8MiB 持续 10s（SCTP 发送缓冲楔死，可靠通道的 `Send` 会永久阻塞排空循环），记录日志并自动重建一次会话（新 WebRTC 会话=全新通道），状态提示"输入通道异常，正在重连"。(2) 被控端 input 队列 worker 的事件处理必须包 recover：inject panic（如 macOS 辅助功能权限中途被撤）不得杀死 worker，否则该会话所有输入永久静默而视频继续。(3) 只有裸鼠标移动可在拥塞时丢弃（L-064 释放事件不可丢）。
+- **原因**：2026-12-12 现场：Windows 控制 macOS 中途突然无法操作、"像没有权限"，重连远程控制也不行；画面仍在流畅。根因方向：`inputSendLoop` 里 `DataChannel.Send` 在 SCTP 缓冲满后永久阻塞（只有裸 move 在 64KiB 阈值被丢弃），整个有序输入排空循环卡死；或 agent 侧 input 队列 worker 因 inject panic 退出。视频走 RTP 与输入通道相互独立，所以画面不受影响。
+- **证据**：`cmd/deskpeer/session_pointer.go` 的 `sendInputOnChannel`/`inputSendLoop` 阻塞路径；`cmd/deskpeer-agent/input_queue.go` 的 `run` 循环无 recover。修复后守卫：`TestInputChannelWatchdogExitsOnDone` / `TestInputChannelWatchdogNoMediaNoRetry`。
+- **Seen**：1×（2026-12-12）
+- **正确做法**："媒体活着"不等于"控制活着"——对每条 DataChannel 都要有独立看门狗（状态+BufferedAmount），且任何长驻 worker 的回调都要 recover+log；用户侧表现为"能看不能控"时优先查输入通道而不是权限。
+

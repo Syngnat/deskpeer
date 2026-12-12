@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"math"
 	"sync"
 
@@ -176,6 +177,14 @@ func (q *inputQueue) run(handle func(input.Event), onDone ...func()) {
 		}
 	}
 	trackAndHandle := func(ev input.Event) {
+		defer func() {
+			// A panic in inject (e.g. macOS accessibility mid-revocation) must not
+			// kill this worker forever — that silently drops ALL input for the
+			// session while video keeps flowing (2026-12-12 field report).
+			if r := recover(); r != nil {
+				log.Printf("input queue: recovered panic while handling %s/%s: %v", ev.Type, ev.Action, r)
+			}
+		}()
 		switch ev.Type {
 		case "key":
 			hk := heldKey{code: ev.Code, key: ev.Key}
