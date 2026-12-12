@@ -219,16 +219,27 @@ func (p *windowsPresenter) videoProcessorBlitLocked(srcTexPtr uintptr, backBuf *
 	bgBlack := [4]float32{0, 0, 0, 1}
 
 	// Color spaces: the decoded NV12/AYUV frames are BT.709 limited-range (what
-	// the host encoders emit); the swapchain back buffer is BT.709 full-range
-	// RGB. Without these, the VideoProcessor defaults to BT.601 and the whole
+	// the host encoders emit); the swapchain back buffer is full-range RGB.
+	// Without these, the VideoProcessor defaults to BT.601 and the whole
 	// picture renders grey/dark (2026-12-12 field report: AV1/HEVC/H.264 grey,
 	// VP9/VP8 fine because they took the CPU path with correct metadata).
 	// ID3D11VideoContext vtable: [15]=VideoProcessorSetOutputColorSpace,
 	// [28]=VideoProcessorSetStreamColorSpace (both stable d3d11.h ABI).
+	// Guard the slots: a zero/invalid slot means the interface is not what we
+	// think it is — bail out instead of calling a bad pointer.
+	if p.videoCtx == nil || p.videoCtx.vtbl == nil || p.videoCtx.vtbl[28] == 0 || p.videoCtx.vtbl[15] == 0 || p.vproc == nil {
+		return fmt.Errorf("video context/processor not ready for color space setup")
+	}
 	inSpace := d3d11VideoProcessorColorSpace{Usage: bt709LimitedYCbCrInput}
-	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[28], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 1, uintptr(unsafe.Pointer(&inSpace)))
+	hr, _, _ = syscall.SyscallN(p.videoCtx.vtbl[28], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 1, uintptr(unsafe.Pointer(&inSpace)))
+	if !hresultOK(hr) {
+		return fmt.Errorf("VideoProcessorSetStreamColorSpace failed: 0x%08x", uint32(hr))
+	}
 	outSpace := d3d11VideoProcessorColorSpace{Usage: bt709FullRGBOutput}
-	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[15], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 1, uintptr(unsafe.Pointer(&outSpace)))
+	hr, _, _ = syscall.SyscallN(p.videoCtx.vtbl[15], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 1, uintptr(unsafe.Pointer(&outSpace)))
+	if !hresultOK(hr) {
+		return fmt.Errorf("VideoProcessorSetOutputColorSpace failed: 0x%08x", uint32(hr))
+	}
 
 	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[13], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 1, uintptr(unsafe.Pointer(&targetRect)))
 	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[14], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, uintptr(unsafe.Pointer(&bgBlack[0])))
