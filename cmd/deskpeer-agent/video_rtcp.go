@@ -463,7 +463,16 @@ func (s *liveSession) armKeyframeRescue() {
 		if s.agent != nil {
 			s.agent.log.Warn("keyframe rescue: restarting software encoder because the controller is still waiting for a keyframe")
 		}
-		s.requestVideoReconfigure()
+		// The PLI stream is the only signal that the controller is still
+		// waiting; if it stopped, the periodic GOP already recovered it and a
+		// restart would only add an unnecessary keyframe burst.
+		if lastPLI := s.lastKeyframeRequest.Load(); lastPLI > 0 && time.Since(time.Unix(0, lastPLI)) > 1500*time.Millisecond {
+			return
+		}
+		// Must be urgent: a plain reconfigure with an unchanged encoder
+		// fingerprint is a no-op (video_rtp_common.go fingerprint dedup), which
+		// would leave the controller at 0 fps until the 20s cooldown ends.
+		s.requestUrgentVideoReconfigure()
 	})
 }
 

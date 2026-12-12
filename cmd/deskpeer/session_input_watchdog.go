@@ -2,6 +2,7 @@ package main
 
 import (
 	"log"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -27,23 +28,45 @@ const (
 // 2026-12-12 field report "什么设置都没反应，也输入不了，只能看到画面".
 //
 // Three detectors feed one recovery: fresh WebRTC session.
-//  1. the Input channel is not open while media flows;
-//  2. the Input channel's SCTP send buffer stays wedged;
-//  3. the Control channel stops answering pings (catches a half-dead
-//     association where ReadyState still reads open).
+//  1. the Control channel stops answering pings (catches a half-dead
+//     association where ReadyState still reads open);
+//  2. the Input channel is not open while media flows;
+//  3. a channel's SCTP send buffer stays wedged.
 //
-// Unlike the first one-shot version, recovery is retried up to
-// watchdogMaxRetries times with backoff, because a reconnect can land on a
-// network path that dies again minutes later.
+// The ping deadline only applies once the peer has answered at least one ping:
+// older agents (0.1.15 and earlier) do not know ControlPing and would otherwise
+// be treated as dead. Recovery is retried up to watchdogMaxRetries times with
+// backoff, because a reconnect can land on a path that dies again.
 func runInputChannelWatchdog(cs *controllerSession) {
 	if cs == nil {
 		return
 	}
 	var deadSince, congestedSince time.Time
 	lastPing := time.Time{}
+	var pingInFlight atomic.Bool
 	retries := 0
 	lastRetry := time.Time{}
-	cs.lastControlPongUnixNano.Store(time.Now().UnixNano())
+	pingCh := make(chan string, 1)
+	pingDone := make(chan struct{})
+	defer close(pingDone)
+	// One dedicated sender: a wedged Send must not freeze the watchdog and
+	// must not spawn a goroutine per tick.
+	go func() {
+		for {
+			select {
+			case <-pingDone:
+				return
+			case nonce := <-pingCh:
+				control := cs.channels.Control
+				if control == nil {
+					pingInFlight.Store(false)
+					continue
+				}
+				_ = session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlPing, Message: nonce})
+				pingInFlight.Store(false)
+			}
+		}
+	}()
 	ticker := time.NewTicker(watchdogTick)
 	defer ticker.Stop()
 	retry := func(reason string) {
@@ -75,6 +98,34 @@ func runInputChannelWatchdog(cs *controllerSession) {
 			continue
 		}
 		now := time.Now()
+
+		// Control channel first: its health must be checked even when the
+		// Input channel is already dead (the two failures are independent).
+		if control := cs.channels.Control; control != nil && control.ReadyState() == webrtc.DataChannelStateOpen {
+			if buffered := control.BufferedAmount(); buffered > inputCongestedBytes {
+				log.Printf("session %s control channel congested: buffered=%d bytes", cs.id, buffered)
+				retry("control channel congested (SCTP buffer wedged)")
+				continue
+			}
+			if lastPing.IsZero() || now.Sub(lastPing) >= watchdogTick {
+				lastPing = now
+				if !pingInFlight.Swap(true) {
+					select {
+					case pingCh <- now.Format(time.RFC3339Nano):
+					default:
+						pingInFlight.Store(false)
+					}
+				}
+				// pongAt == 0 means the peer never answered a ping: pre-0.1.16
+				// agents silently ignore ControlPing, so do not treat them as
+				// dead here (they keep working for input/drag).
+				if pongAt := cs.lastControlPongUnixNano.Load(); pongAt > 0 && now.Sub(time.Unix(0, pongAt)) >= controlPongDeadAfter {
+					log.Printf("session %s control channel silent for %s despite media", cs.id, now.Sub(time.Unix(0, pongAt)).Round(time.Second))
+					retry("control channel unresponsive (no pong)")
+				}
+			}
+		}
+
 		ch := cs.inputDataChannel()
 		if ch == nil || ch.ReadyState() != webrtc.DataChannelStateOpen {
 			if deadSince.IsZero() {
@@ -101,25 +152,6 @@ func runInputChannelWatchdog(cs *controllerSession) {
 			}
 		} else {
 			congestedSince = time.Time{}
-		}
-		if cs.channels.Control != nil && cs.channels.Control.ReadyState() == webrtc.DataChannelStateOpen {
-			if controlBuffered := cs.channels.Control.BufferedAmount(); controlBuffered > inputCongestedBytes {
-				log.Printf("session %s control channel congested: buffered=%d bytes", cs.id, controlBuffered)
-				retry("control channel congested (SCTP buffer wedged)")
-				continue
-			}
-			if lastPing.IsZero() || now.Sub(lastPing) >= watchdogTick {
-				lastPing = now
-				pongAt := cs.lastControlPongUnixNano.Load()
-				// Ping in the background: a wedged Send must not freeze the watchdog.
-				go func(control *webrtc.DataChannel, nonce string) {
-					_ = session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlPing, Message: nonce})
-				}(cs.channels.Control, now.Format(time.RFC3339Nano))
-				if pongAt > 0 && now.Sub(time.Unix(0, pongAt)) >= controlPongDeadAfter {
-					log.Printf("session %s control channel silent for %s despite media", cs.id, now.Sub(time.Unix(0, pongAt)).Round(time.Second))
-					retry("control channel unresponsive (no pong)")
-				}
-			}
 		}
 	}
 }

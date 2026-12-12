@@ -1286,3 +1286,19 @@
 - **证据**：`cmd/deskpeer-agent/video_rtcp.go` 的 `requestKeyframe`（`skipSoftwareRestart` 分支原仅 `scheduleSoftwareBitrateApply`）；`rtcpSoftwareKeyframeRestartCooldown = 20s`、`rtcpPLIStormThreshold = 3/8s`、GOP 20s（`video_policy.go:647`）。守卫测试：`cmd/deskpeer-agent/video_rtcp_rescue_test.go` 的 `TestPLIStormSkipArmsKeyframeRescue`（旧代码在此测试下超时：cooldown 内风暴后 2s 内没有任何重启信号）。
 - **Seen**：1×（2026-12-12）
 - **正确做法**：任何"等待关键帧"的状态都必须有有界的关键帧产出路径——不能只做码率控制；"重启代价高"不等于"可以 0fps 等 20 秒"；救援定时器要单飞、可停、随会话关闭清理。
+
+### L-131 单条 DataChannel 消息必须远小于 SCTP 接收窗口（全 association 共享）：剪贴板 8MiB 单消息在 pion 默认 1MiB rwnd 下会永久楔死 Input+Control，视频 RTP 照常
+
+- **规则**：(1) `internal/session/peer.go` 必须显式 `settingEngine.SetSCTPMaxReceiveBufferSize(...)`，且窗口至少大于"允许的最大单条消息"（当前 16MiB ≥ 剪贴板 8MiB）；(2) 任何 `dc.Send(...)` 的单条载荷上限必须 ≪ 接收窗口：剪贴板后续必须改分片（≤48–64KiB，参照 FS 通道 `MaxFSFrameBytes` 与文件 60KiB 分片），禁止整张图/整段富文本一条消息发出；(3) 发送侧要有 `BufferedAmount` 背压，不能只靠 OS 剪贴板大小限制。
+- **原因**：2026-12-12 现场：Windows 控制 macOS 用一会儿后键鼠全失效、切换编码/分辨率全部无反应，画面流畅；重连后数秒复发。代码推导：pion SCTP 默认 `initialRecvBufSize = 1MiB` 且 `getMyReceiverWindowCredit()` 对**整条 association 的所有流**求和；剪贴板 `MaxBytes = 8<<20` 以**一条消息**发送；接收端 rwnd→0 后新 DATA 被直接丢弃，未完成消息永不释放 → Input/Control 两条流的后续数据全部堆在发送端 pendingQueue，`ReadyState` 仍是 open、`Send` 不报错、Input/Control 的 `BufferedAmount` 只有几 KB（8MiB 拥塞阈值永不触发），T3-rtx "will not fail by design" 永不关闭。重连后剪贴板 hash 清零会立刻重发同一张大图 → "重连也一样"。
+- **证据**：`internal/clipboard/clipboard.go`（MaxBytes 8MiB）；`cmd/deskpeer/session_clipboard.go` 与 `cmd/deskpeer-agent/clipboard_policy.go` 的单条 `Send`；`internal/session/frame.go`（整帧到齐才可解码）；`internal/session/peer.go` 原先只设 MaxMessageSize/RTOMax；pion `sctp@v1.12.1/association.go`（initialRecvBufSize、rwnd 求和、信用为 0 丢弃 DATA、T3-rtx 不失败）与 `stream.go`（只有 complete 才 Signal）。修复：peer.go 设 16MiB 接收窗口；剪贴板分片列为后续 P0。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：把 SCTP 当"有界消息总线"设计：单消息上限与接收窗口一起定义、一起评审；任何大对象走分片/文件通道；"Send 不报错"不能作为"投递成功"的证据，跨流健康必须靠应用层心跳。
+
+### L-132 输入闸门（暂停/本机抢占/权限）关闭时必须放行 up 并释放 held 状态；相对鼠标注入后要刷新本机抢占基线
+
+- **规则**：(1) `handleInputChannelMessage` 与 `dispatchQueuedInput` 对 `Action=="up"` 永远放行（释放事件不可被闸门拦截，L-064 的延伸）；(2) 闸门 true→false 迁移时执行一次 `releaseHeldInputState()`（`injector.Reset()` + `releaseGamepads()`），清掉 macOS/Windows 注入器与 target app 双方残留的修饰键/按键/拖拽状态；闸门状态用 `inputGateOpen atomic.Bool` 去重，避免每个事件都 Reset；(3) `injectRelativeMouse` 成功后必须像普通事件一样刷新 `lastCursorX/Y`（`localPriority` 开启时），否则注入造成的真实光标位移会被下一轮 `localPreemptActive()` 判成"本机操作"，把包括键盘在内的所有输入封锁 1.5s，形成正反馈。
+- **原因**：2026-12-12 现场"输入用一会儿就卡住、只能看画面"：远端按住 Ctrl/Cmd 时宿主鼠标动一下或权限/暂停切换，up 事件在闸门处被静默丢弃；injector 是 agent 全局对象，`Reset()` 只在会话 worker 退出时调用 → 修饰键跨会话残留，之后每个按键都变成 Ctrl+X/Cmd+X，重连也不恢复；相对鼠标模式下每次注入移动也会触发本机抢占，持续移动近乎永久封锁输入。
+- **证据**：`cmd/deskpeer-agent/input_gamepad.go` 原 `dispatchQueuedInput` 闸门早退（无 up 例外）、`handleInputChannelMessage` 权限早退；`input_queue.go` held 状态只在 `releaseAll()`（worker 退出）释放；`internal/input/input_darwin.go` 的持久 `heldKeys`/`modFlags`；`main.go` 的 `localPreemptActive()` 12px/1500ms。修复后守卫：`TestKeyUpAlwaysDispatchedWhenInputGateCloses`（新增）。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：输入闸门是"安全性"开关，但释放事件是"恢复一致性"的事件，必须无条件通过；任何会抑制输入的瞬态状态都要在进入/退出时对齐注入器与队列的 held 状态；"注入自己的动作"要能被本地优先级检测识别并忽略。

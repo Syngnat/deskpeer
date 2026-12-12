@@ -428,6 +428,10 @@ type liveSession struct {
 	lastCursorX            float64
 	lastCursorY            float64
 	hasLastCursor          bool
+	// inputGateOpen tracks the input gate's last state so closing it (pause,
+	// local preempt, permission change) releases held keys/buttons exactly once
+	// instead of leaving modifiers stuck down (L-131).
+	inputGateOpen atomic.Bool
 	inputQueueOnce         sync.Once
 	inputQueue             *inputQueue
 }
@@ -2646,6 +2650,10 @@ func (s *liveSession) currentMonitor() (capture.Monitor, bool) {
 func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) protocol.VideoSettings {
 	monitor, ok := s.currentMonitor()
 	if !ok {
+		// Without an enumerable monitor the whole settings change is dropped.
+		// Report it instead of leaving the controller's UI claiming a codec or
+		// resolution that never took effect (2026-12-12 field report).
+		s.sendControlError(protocol.ErrorCodeVideo, "no active display is available to apply video settings")
 		return protocol.VideoSettings{}
 	}
 	previous := s.videoSettings.Load()

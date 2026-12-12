@@ -218,6 +218,9 @@ type controllerSession struct {
 	// "waiting for a keyframe" (a real stall) from "desktop unchanged, encoder
 	// quiet" (idle), the two causes behind the recurring 0 fps reports.
 	videoWaitingKeyframe atomic.Bool
+	// videoWaitingKeyframeSince timestamps when the latch rose so a brief
+	// keyframe wait during decoder restart does not flash a red 0 fps.
+	videoWaitingKeyframeSince atomic.Int64
 	renderedFPS                atomic.Int32
 	decodedFPS                 atomic.Int32
 	// videoTimings holds the P0 per-stage inbound latency samples (arrive ->

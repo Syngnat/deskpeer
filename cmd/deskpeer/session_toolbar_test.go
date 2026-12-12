@@ -28,6 +28,7 @@ func TestCompactSessionMetaFormatting(t *testing.T) {
 		videoResolutionIndex: 1, // 1080p
 		pathLabel:            "srflx ↔ prflx",
 	}
+	cs.activeTab.Store(true)
 	if got := compactSessionMeta(cs); got != "1080p · 60fps · P2P" {
 		t.Fatalf("compactSessionMeta(P2P) = %q, want %q", got, "1080p · 60fps · P2P")
 	}
@@ -47,6 +48,7 @@ func TestCompactSessionMetaFormatting(t *testing.T) {
 	// A genuinely stalled stream (waiting for a keyframe) keeps the 0fps signal.
 	cs.firstFrameReady.Store(true)
 	cs.videoWaitingKeyframe.Store(true)
+	cs.videoWaitingKeyframeSince.Store(time.Now().Add(-3 * time.Second).UnixNano())
 	if got := compactSessionMeta(cs); got != "1080p · 0fps · TURN" {
 		t.Fatalf("compactSessionMeta(frozen 0fps) = %q, want %q", got, "1080p · 0fps · TURN")
 	}

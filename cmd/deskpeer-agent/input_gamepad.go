@@ -163,6 +163,18 @@ func (s *liveSession) closeGamepads() {
 	s.gamepads.close()
 }
 
+func (s *liveSession) releaseHeldInputState() {
+	if s == nil {
+		return
+	}
+	if s.agent != nil && s.agent.injector != nil {
+		if resetter, ok := s.agent.injector.(interface{ Reset() }); ok {
+			resetter.Reset()
+		}
+	}
+	s.releaseGamepads()
+}
+
 func (s *liveSession) injectRelativeMouse(event input.Event) {
 	if s == nil || s.agent == nil || s.agent.injector == nil {
 		return
@@ -177,6 +189,19 @@ func (s *liveSession) injectRelativeMouse(event input.Event) {
 	} else {
 		err = s.agent.injector.Inject(event)
 	}
+	if err == nil && s.localPriority.Load() {
+		// Refresh the local-preempt cursor baseline after injecting a relative
+		// move, otherwise the next poll sees this injected movement as a local
+		// one >12px and blocks ALL input for 1.5s (L-131).
+		if cx, cy, ok := input.CurrentCursorPosition(); ok {
+			s.lastCursorTrackAt.Store(time.Now().UnixMilli())
+			s.cursorTrackMu.Lock()
+			s.lastCursorX = cx
+			s.lastCursorY = cy
+			s.hasLastCursor = true
+			s.cursorTrackMu.Unlock()
+		}
+	}
 	if err != nil {
 		s.reportInputError(err)
 	}
@@ -187,7 +212,10 @@ func (s *liveSession) handleInputChannelMessage(data []byte) {
 	if err := json.Unmarshal(data, &event); err != nil {
 		return
 	}
-	if !s.inputPermitted(effectiveInputEventType(event)) {
+	// Release events must always reach the queue: dropping a key/mouse up when
+	// the gate closes leaves the injector's held state stuck (Ctrl stuck down
+	// after a permission/pause transition, surviving reconnects). L-131.
+	if event.Action != "up" && !s.inputPermitted(effectiveInputEventType(event)) {
 		return
 	}
 	if err := event.Validate(); err != nil {
@@ -200,8 +228,18 @@ func (s *liveSession) handleInputChannelMessage(data []byte) {
 }
 
 func (s *liveSession) dispatchQueuedInput(event input.Event) {
-	if !s.inputAllowed(effectiveInputEventType(event)) {
-		return
+	allowed := s.inputAllowed(effectiveInputEventType(event))
+	if !allowed {
+		// The gate closed while keys/buttons may be held: release them once so
+		// the remote keeps no stuck modifiers (L-132).
+		if s.inputGateOpen.Swap(false) {
+			s.releaseHeldInputState()
+		}
+		if event.Action != "up" {
+			return
+		}
+	} else {
+		s.inputGateOpen.Store(true)
 	}
 	if isMouseMoveEvent(event) && event.Relative {
 		s.injectRelativeMouse(event)

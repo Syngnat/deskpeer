@@ -33,6 +33,7 @@ func TestVideoDecodeStalledIgnoresUIOcclusionWhileDecodingContinues(t *testing.T
 	t0 := time.Unix(1_700_000_000, 0)
 	cs := &controllerSession{}
 	cs.firstFrameReady.Store(true)
+	cs.activeTab.Store(true)
 	// UI has not presented for 5s (occluded/minimized/dragged), but decoder delivered a frame 100ms ago.
 	cs.lastRenderedFrameAt.Store(t0.Add(-5 * time.Second).UnixNano())
 	cs.lastDecodedFrameAt.Store(t0.Add(-100 * time.Millisecond).UnixNano())
@@ -55,10 +56,16 @@ func TestVideoDecodeStalledIgnoresUIOcclusionWhileDecodingContinues(t *testing.T
 	if cs.videoDecodeStalled(t0.Add(2100 * time.Millisecond)) {
 		t.Fatal("videoDecodeStalled must be false for an idle desktop with no inbound bytes")
 	}
-	// Waiting for a keyframe is a real stall even before the 2s window.
+	// Waiting for a keyframe is a real stall once it has lasted the grace window.
 	cs.videoWaitingKeyframe.Store(true)
+	cs.videoWaitingKeyframeSince.Store(t0.Add(-3 * time.Second).UnixNano())
 	if !cs.videoDecodeStalled(t0.Add(100 * time.Millisecond)) {
 		t.Fatal("videoDecodeStalled must be true while the assembler waits for a keyframe")
+	}
+	// A fresh keyframe wait is not a stall (decoder restarts do this).
+	cs.videoWaitingKeyframeSince.Store(t0.UnixNano())
+	if cs.videoDecodeStalled(t0.Add(100 * time.Millisecond)) {
+		t.Fatal("a keyframe wait shorter than the grace window must not report a stall")
 	}
 }
 
