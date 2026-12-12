@@ -19,6 +19,9 @@ set -euo pipefail
 REPOS=(deskpeer deskpeer-updates)
 HOST="${DESKPEER_MIRROR_HOST:-Alibaba-ShenZhen}"
 ROOT="${DESKPEER_MIRROR_ROOT:-/srv/deskpeer-mirror/Syngnat}"
+SSH_OPTS="${SSH_OPTS:--o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3}"
+ssh_mirror() { ssh $SSH_OPTS "$HOST" "$@"; }
+rsync_mirror() { rsync -a --partial --inplace -e "ssh $SSH_OPTS" "$@"; }
 
 resolve_tag() {
   if [[ $# -ge 1 && -n "${1:-}" && "$1" != "latest" ]]; then
@@ -45,22 +48,22 @@ for repo in "${REPOS[@]}"; do
   gh release download "$tag" --repo "Syngnat/$repo" --dir "$work/$repo" --clobber
 done
 
-ssh "$HOST" "mkdir -p '$ROOT/deskpeer/releases/download/$tag' '$ROOT/deskpeer-updates/releases/download/$tag' '$ROOT/deskpeer/releases/latest/download' '$ROOT/deskpeer-updates/releases/latest/download'"
+ssh_mirror "mkdir -p '$ROOT/deskpeer/releases/download/$tag' '$ROOT/deskpeer-updates/releases/download/$tag' '$ROOT/deskpeer/releases/latest/download' '$ROOT/deskpeer-updates/releases/latest/download'"
 
 for repo in "${REPOS[@]}"; do
   echo "==> uploading $repo assets"
-  rsync -a --partial --inplace "$work/$repo/" "$HOST:$ROOT/$repo/releases/download/$tag/"
+  rsync_mirror "$work/$repo/" "$HOST:$ROOT/$repo/releases/download/$tag/"
 done
 
 # `releases/latest/download` is what the desktop updater and install scripts hit.
 # Only the rolling metadata is refreshed; versioned assets stay in their tag dir.
 echo "==> refreshing latest pointers"
-rsync -a --partial --inplace \
+rsync_mirror \
   --include 'update-*.json' --include 'SHA256SUMS' --include 'install.sh' --include 'install.ps1' \
   --exclude '*' \
   "$work/deskpeer-updates/" "$HOST:$ROOT/deskpeer-updates/releases/latest/download/"
 
-rsync -a --partial --inplace \
+rsync_mirror \
   --include 'SHA256SUMS' --exclude '*' \
   "$work/deskpeer/" "$HOST:$ROOT/deskpeer/releases/latest/download/"
 
@@ -68,12 +71,12 @@ rsync -a --partial --inplace \
 # keep only the newest KEEP_TAGS releases and drop everything older.
 keep="${DESKPEER_MIRROR_KEEP_TAGS:-2}"
 for repo in "${REPOS[@]}"; do
-  ssh "$HOST" "cd '$ROOT/$repo/releases/download' 2>/dev/null || exit 0
+  ssh_mirror "cd '$ROOT/$repo/releases/download' 2>/dev/null || exit 0
     ls -1dt v* 2>/dev/null | tail -n +$((keep + 1)) | while read -r old; do
       rm -rf -- \"\$old\"
     done"
 done
 
-ssh "$HOST" "chown -R www-data:www-data '$ROOT' && chmod -R a+rX '$ROOT' && du -sh '$ROOT'"
+ssh_mirror "chown -R www-data:www-data '$ROOT' && chmod -R a+rX '$ROOT' && du -sh '$ROOT'"
 echo "==> done: $tag (keeping newest $keep releases)"
 echo "    https://<mirror>/Syngnat/deskpeer-updates/releases/latest/download/update-<os>-<arch>.json"
