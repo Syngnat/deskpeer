@@ -388,7 +388,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.Terminal = cs.terminalSnapshot()
 	st.Agent = cs.agentSnapshot()
 	st.Files = cs.fileManagerSnapshot()
-	st.ViewOnly = !st.Terminal.Active && !st.Agent.Active && !st.Files.Standalone && !access.Mouse && !access.Keyboard
+	st.ViewOnly = !st.Terminal.Active && !st.Agent.Active && !st.Files.Standalone && ((!access.Mouse && !access.Keyboard) || cs.localViewOnly.Load())
 	st.FilesDisabled = !cs.filesAvailable() || !access.Files || st.Agent.Active || st.Terminal.IsShellSession
 	st.KeyboardAllowed = access.Keyboard || st.Terminal.Active || st.Agent.Active
 	if !stage.Visible {
@@ -789,6 +789,12 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		ToggleDiagnostics: func() {
 			if cs != nil {
 				cs.diagnosticsOpen.Store(!cs.diagnosticsOpen.Load())
+				cs.markUIStateDirty()
+			}
+		},
+		ClearLocalViewOnly: func() {
+			if cs != nil && cs.localViewOnly.Swap(false) {
+				cs.status = tr("Input enabled")
 				cs.markUIStateDirty()
 			}
 		},

@@ -4,12 +4,21 @@ package input
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework ApplicationServices -framework CoreGraphics -framework CoreFoundation
+#cgo LDFLAGS: -framework ApplicationServices -framework CoreGraphics -framework CoreFoundation -framework Carbon
 #include <ApplicationServices/ApplicationServices.h>
 #include <CoreGraphics/CoreGraphics.h>
+#include <Carbon/Carbon.h>
 #include <IOKit/hidsystem/IOLLEvent.h>
 #include <dispatch/dispatch.h>
 #include <stdint.h>
+
+// deskpeer_secure_input_enabled reports whether macOS is in secure keyboard
+// entry (password fields, Terminal "Secure Keyboard Entry", 1Password, login
+// windows): the window server then silently drops synthetic key events, so
+// CGEventPost "succeeds" while nothing reaches the target app.
+static int deskpeer_secure_input_enabled(void) {
+	return IsSecureEventInputEnabled() ? 1 : 0;
+}
 
 static CGEventSourceRef deskpeer_event_source(void) {
 	static CGEventSourceRef source = NULL;
@@ -260,8 +269,14 @@ func (d *darwinInjector) Inject(event Event) error {
 		absEv.Action = "move"
 		return d.injectMouse(absEv)
 	case "key":
+		if C.deskpeer_secure_input_enabled() != 0 {
+			return ErrSecureInput
+		}
 		return d.injectDarwinKey(event)
 	case "text":
+		if C.deskpeer_secure_input_enabled() != 0 {
+			return ErrSecureInput
+		}
 		units := utf16.Encode([]rune(event.Text))
 		if len(units) == 0 {
 			return errors.New("text is empty")

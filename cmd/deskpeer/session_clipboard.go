@@ -189,12 +189,11 @@ func (cs *controllerSession) clipboardLoop() {
 			}
 			continue
 		}
-		frame := session.EncodeFrame(byte(kind), data)
 		var sendErr error
 		if cs.clipboardSendFn != nil {
-			sendErr = cs.clipboardSendFn(frame)
+			sendErr = cs.clipboardSendFn(session.EncodeFrame(byte(kind), data))
 		} else {
-			sendErr = cs.channels.Clipboard.Send(frame)
+			sendErr = session.SendBoundedFrame(cs.channels.Clipboard, byte(kind), data)
 		}
 		if sendErr != nil {
 			continue
@@ -212,8 +211,8 @@ func (cs *controllerSession) handleClipboard(data []byte) {
 	if cs == nil || !cs.isActiveTab() || cs.isNonDesktopMode() || cs.isHeadlessMode() || !cs.permissionSnapshot().Clipboard || !cs.clipboardSyncEnabled.Load() {
 		return
 	}
-	rawKind, payload, err := session.DecodeFrame(data)
-	if err != nil {
+	rawKind, payload, ok := cs.clipChunks.Add(data, clipboard.MaxBytes)
+	if !ok {
 		return
 	}
 	kind := clipboard.Kind(rawKind)

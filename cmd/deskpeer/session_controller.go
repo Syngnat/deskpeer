@@ -271,6 +271,7 @@ type controllerSession struct {
 	clipboardOnce        sync.Once
 	clipboardMu          sync.Mutex
 	clipboardHash        [32]byte
+	clipChunks           session.ChunkAssembler
 	clipboardSyncEnabled atomic.Bool
 	clipboardWakeCh      chan struct{}
 	clipboardBackend     clipboard.Backend

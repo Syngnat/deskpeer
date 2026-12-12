@@ -84,6 +84,12 @@ var (
 	ErrUnsupported          = errors.New("input injection is unsupported on this platform")
 	ErrPrivilegeBlocked     = errors.New("SendInput blocked by Windows UIPI (elevated window in foreground; run DeskPeer as administrator to control it)")
 	ErrSecureDesktopBlocked = fmt.Errorf("Windows lock screen or UAC secure desktop requires DeskPeer System Service: %w", ErrPrivilegeBlocked)
+	// ErrSecureInput reports that macOS is in secure keyboard entry mode, where
+	// the window server silently drops synthetic key events (password fields,
+	// Terminal secure entry, 1Password, login windows). CGEventPost has no
+	// return value, so this pre-check is the only way to tell the controller
+	// why typing does nothing.
+	ErrSecureInput = errors.New("remote macOS is in secure keyboard entry; synthetic keys are dropped by the system (click a normal text field to continue)")
 )
 
 func clamp01(v float64) float64 {

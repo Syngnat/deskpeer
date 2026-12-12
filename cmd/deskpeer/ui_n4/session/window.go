@@ -166,7 +166,10 @@ func renderSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.Session
 
 func renderDesktopSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
 	if st.ViewOnly {
-		kit.StatusPill(c, tok, act.Translate("View only"), styles.ToneWarning, true)
+		// Clicking the chip exits a local watch-only session; a permission-based
+		// view-only state remains (clearing the local gate is a no-op).
+		kit.StatusPill(c, tok, act.Translate("View only"), styles.ToneWarning, true).
+			OnClick(act.ClearLocalViewOnly)
 	}
 
 	// Merged live telemetry + diagnostics toggle.

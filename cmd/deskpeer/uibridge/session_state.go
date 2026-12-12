@@ -161,6 +161,9 @@ type SessionActions struct {
 	DismissFileTransfer          func()
 	TriggerFileTransferAction    func()
 	ToggleDiagnostics            func()
+	// ClearLocalViewOnly exits a watch-only session the user started (the
+	// View-only chip is otherwise a dead end: localViewOnly has no other UI).
+	ClearLocalViewOnly            func()
 	CopyDiagnostics              func()
 	ToggleFullscreen             func()
 	ToggleFullscreenChromeHidden func()

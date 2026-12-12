@@ -712,11 +712,15 @@ func (s *liveSession) requestKeyframe() {
 	}
 	if !s.encoderSettled() {
 		// The fresh encoder run is still delivering its first keyframe; a
-		// ForceIDR or restart now would only emit another keyframe burst. Check
-		// settle BEFORE consuming rate-limit tokens so a real PLI right after
-		// settle completes is not suppressed.
+		// ForceIDR or restart now would only emit another keyframe burst.
+		// Remember the request so it is served as soon as the window ends;
+		// dropping it left the first screen blank for the whole settle window
+		// plus the next PLI round (6–11 s).
+		s.pendingKeyframe.Store(true)
 		return
 	}
+	// A PLI that arrived during the settle window is served now.
+	s.pendingKeyframe.Store(false)
 	nowTime := time.Now()
 	nativeActive, nativeTriggered, nativeErr := s.nativeCtrl.tryForceIDRRateLimited(nowTime, rtcpNativeForceIDRCooldown)
 	if nativeActive {

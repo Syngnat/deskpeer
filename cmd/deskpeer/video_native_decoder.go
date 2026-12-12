@@ -160,7 +160,7 @@ func runNativeVideoDecoder(ctx context.Context, cs *controllerSession, track *we
 }
 
 const (
-	nativeDecodeQueueCap     = 4
+	nativeDecodeQueueCap     = 8 // ≈133ms at 60fps: absorb decoder jitter instead of dropping a frame after 4 (≈66ms)
 	nativeDecodeMaxConsecErr = 4
 )
 

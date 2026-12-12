@@ -1302,3 +1302,27 @@
 - **证据**：`cmd/deskpeer-agent/input_gamepad.go` 原 `dispatchQueuedInput` 闸门早退（无 up 例外）、`handleInputChannelMessage` 权限早退；`input_queue.go` held 状态只在 `releaseAll()`（worker 退出）释放；`internal/input/input_darwin.go` 的持久 `heldKeys`/`modFlags`；`main.go` 的 `localPreemptActive()` 12px/1500ms。修复后守卫：`TestKeyUpAlwaysDispatchedWhenInputGateCloses`（新增）。
 - **Seen**：1×（2026-12-12）
 - **正确做法**：输入闸门是"安全性"开关，但释放事件是"恢复一致性"的事件，必须无条件通过；任何会抑制输入的瞬态状态都要在进入/退出时对齐注入器与队列的 held 状态；"注入自己的动作"要能被本地优先级检测识别并忽略。
+
+### L-133 剪贴板必须分片发送（单条 DataChannel 消息 ≤48KiB）；16MiB 接收窗口只是兜底，不是设计上限
+
+- **规则**：任何 >48KiB 的剪贴板载荷必须走 `session.EncodeChunkedFrames`（`[0x80|kind][msgID][total][index][len][chunk]`），接收端用 `session.ChunkAssembler` 按 msgID 组装并受 `clipboard.MaxBytes` 与 15s TTL 约束；发送侧用 `session.SendBoundedFrame` 做 `BufferedAmount` 背压（≤2MiB，5s 超时）。禁用"整张图一条消息"的旧路径。SCTP 接收窗口（`peer.go` 16MiB）只是对端旧版本/异常载荷的兜底。
+- **原因**：0.1.16 已把窗口提到 16MiB 防止 8MiB 单消息楔死（L-131），但设计上仍依赖窗口大小与最大消息一致，一旦有人把剪贴板上限调大或窗口被改小就复发；且单个 8MiB 消息仍会长时间占满共享接收窗口，拖慢 Input/Control。
+- **证据**：`internal/session/chunked.go`（新协议）、`session_clipboard.go` / `agent/clipboard_policy.go` 的收发路径；守卫测试 `internal/session/chunked_test.go`（round-trip、legacy 直通、超限拒绝、TTL 丢弃）。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：把"单条消息上限"写进协议并加守卫；大对象一律分片 + 背压 + 组装上限/TTL；窗口大小只作为防线，不作为接口契约。
+
+### L-134 短抖动不得重置关键帧门闩：IVF 队列溢出只丢 P 帧、原生解码队列按 8 帧起；settle 窗口内的 PLI 要延迟兑现
+
+- **规则**：(1) `enqueueIVFFrame` 溢出只发生在 P 帧（关键帧会驱逐旧队列），调用方不得 `requestKeyframeReset`/PLI，直接丢该帧保住参考链；(2) `nativeDecodeQueueCap` ≥8（60fps ≈133ms）吸收 GPU/分辨率切换抖动，禁止 4 帧（≈66ms）；(3) agent 在 `encoderSettled()` 之前的 PLI 只置 `pendingKeyframe`，settle 结束后由下一次 PLI 立即兑现，不得静默丢弃。
+- **原因**：0fps CR：单次 66ms 抖动即可触发 `errRecoverableFrameDrop → waitingForKeyframe`，软件编码器路径要 3s 救援 + 20s 冷却，4K/AV1 抖动被放大成秒级冻结；首屏关键帧丢失时 settle 窗口丢弃 PLI 又叠加 6–11s 空白。
+- **证据**：`session_video_rtp.go` writeFrame 溢出分支（旧：`queueOverflowed=true; requestKeyframeReset(); requestPLI(); return errIVFQueueOverflow`）、`video_native_decoder.go` 队列上限、`video_rtcp.go` 的 settle 早退。守卫：`video_native_decoder_test.go`（按常量）、agent PLI 测试。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：区分"丢一帧"与"参考链断裂"——只有关键帧缺失才回到等待关键帧；容量常量按帧率/抖动预算设定；任何"暂不处理"的请求要落 pending 并在窗口结束兑现。
+
+### L-135 macOS Secure Input 必须在注入前检测并上报；本地 watch-only 必须可见且可解除
+
+- **规则**：(1) darwin `Inject` 对 key/text 先查 `IsSecureEventInputEnabled()`，命中返回 `input.ErrSecureInput`，agent `classifyInputError` 映射为可读 ControlError（密码框/终端安全输入/1Password 场景），不得让 `CGEventPost` 静默丢弃；(2) `localViewOnly` 必须计入 `SessionState.ViewOnly`，并提供解除入口（View only 胶囊可点击 `ClearLocalViewOnly`），禁止"只置 true 永不置 false"的不可见闸门。
+- **原因**：0.1.16 现场仍无法区分"通道没送到"与"注入被系统拒绝"；macOS 密码框/Terminal secure entry 会静默丢弃合成键事件。另 `localViewOnly` 仅设置点无清除点，UI 的 ViewOnly 只按权限推导，误触后键鼠永久无效且重连继承。
+- **证据**：`internal/input/input_darwin.go`（`deskpeer_secure_input_enabled` + Key/Text 前置检查）、`internal/input/input.go` 的 `ErrSecureInput`、`cmd/deskpeer-agent/main.go` 的 `classifyInputError`；`ui_bridge_session.go` 的 `st.ViewOnly` 与 `ClearLocalViewOnly` 动作、`ui_n4/session/window.go` 胶囊点击。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：无返回值的系统 API（CGEventPost）必须配前置状态探针；所有"静默闸门"都要有可见状态 + 解除路径；错误分类要能落到用户可读的原因上。
