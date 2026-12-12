@@ -1237,3 +1237,11 @@
 - **Seen**：1×（2026-12-12）
 - **正确做法**：信令连接只负责路由控制消息，会话生杀以 WebRTC/ICE 状态为准；服务端对 WS 断开做宽限 + 可区分 reason，客户端对"信令断开"的结束语义 defer 到真实 ICE 失败。正向 defer 路径（peer Connected）需 Windows↔macOS 真机验证。
 
+### L-125 镜像同步上传严禁单流 rsync：GitHub runner 到国内镜像机是高 RTT+高重排路径，单 SSH 流会塌到 KB/s；必须按文件并行多流 + 本机（国内）执行优先
+
+- **规则**：(1) `deploy/mirror/sync-deskpeer-mirror.sh` 上传阶段必须按文件并行（`xargs -P`，默认 8 流）且 `--whole-file --partial --inplace`（可续传），禁止整目录单流 rsync；(2) release.yml / sync-mirror.yml 的 sync-mirror job `timeout-minutes` 至少 60；(3) preferred 执行节点是国内主机（本机跑一次 560MB 约 90 秒完成），runner 仅作兜底；(4) 同步脚本要幂等可重入——`--partial --inplace` 让被取消的 job 续传，重跑不产生垃圾。
+- **原因**：2026-12-12 v0.1.12 镜像同步在 GitHub runner 上连续三次卡住（run 48817043684 卡 17h；run 48924340542 与 48930999918 均 30min timeout 取消于 "uploading deskpeer assets"）。镜像机自身健康（磁盘 40G 用 47%、写入 1.4GB/s、负载 0.03），从国内 Mac 测速上传 59Mbps、rsync 100MB 仅 14s；而 runner 出口（GCP 172.214.32.160）到深圳镜像机 minRTT≈253ms 且 `rcv_ooopack:7905` 大量重排，单条 rsync/SSH TCP 流被拖到 ~20-30KB/s，560MB 永远跑不完 30min。同一脚本在国内主机上 90 秒完成（实测 v0.1.12 镜像从 0.1.11 翻到 0.1.12）。
+- **证据**：镜像机 `ss -tni` 抓包（runner 连接 rtt 260ms、bytes_received 仅 38MB/24min、app_limited）、`du` 观察 v0.1.12 目录 30 分钟只长 172MB、本机 rsync 实测 100MB/14s；本机执行 `bash deploy/mirror/sync-deskpeer-mirror.sh` 后 `update-*.json` 全部翻到 0.1.12 且资产 HTTP 200。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：大文件跨高时延路径同步一律并行多流 + 超时留足；国内可达的目标优先在国内节点执行；任何"上传卡住"先 `ss -tni` 看 RTT/重排/重传确认是网络而非目标盘，再决定并行度或换节点。
+
