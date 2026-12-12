@@ -1242,8 +1242,9 @@
 - **规则**：(1) `deploy/mirror/sync-deskpeer-mirror.sh` 上传阶段必须按文件并行（`xargs -P`，默认 8 流）且 `--whole-file --partial --inplace`（可续传），禁止整目录单流 rsync；(2) release.yml / sync-mirror.yml 的 sync-mirror job `timeout-minutes` 至少 60；(3) preferred 执行节点是国内主机（本机跑一次 560MB 约 90 秒完成），runner 仅作兜底；(4) 同步脚本要幂等可重入——`--partial --inplace` 让被取消的 job 续传，重跑不产生垃圾。
 - **原因**：2026-12-12 v0.1.12 镜像同步在 GitHub runner 上连续三次卡住（run 48817043684 卡 17h；run 48924340542 与 48930999918 均 30min timeout 取消于 "uploading deskpeer assets"）。镜像机自身健康（磁盘 40G 用 47%、写入 1.4GB/s、负载 0.03），从国内 Mac 测速上传 59Mbps、rsync 100MB 仅 14s；而 runner 出口（GCP 172.214.32.160）到深圳镜像机 minRTT≈253ms 且 `rcv_ooopack:7905` 大量重排，单条 rsync/SSH TCP 流被拖到 ~20-30KB/s，560MB 永远跑不完 30min。同一脚本在国内主机上 90 秒完成（实测 v0.1.12 镜像从 0.1.11 翻到 0.1.12）。
 - **证据**：镜像机 `ss -tni` 抓包（runner 连接 rtt 260ms、bytes_received 仅 38MB/24min、app_limited）、`du` 观察 v0.1.12 目录 30 分钟只长 172MB、本机 rsync 实测 100MB/14s；本机执行 `bash deploy/mirror/sync-deskpeer-mirror.sh` 后 `update-*.json` 全部翻到 0.1.12 且资产 HTTP 200。
+- **两跳中转（推荐给 7×24 可达的固定节点，如 zouter HK 15G 盘）**：脚本支持 `DESKPEER_MIRROR_STAGE_HOST`（staging 的 ssh alias，如 Zouter-HK-BGP-Global）+ `DESKPEER_MIRROR_STAGE_DIR`（默认 /root/deskpeer-stage）。设置后先把资产并行推到 staging（runner/本机→HK 低时延，实测 Mac→zouter 100MB/50s），再由 staging 以 `--publish-only` 模式推到镜像（HK→深圳实测 100MB/24s），完成后自动清理 staging。staging 需要：装 rsync、脚本复制到 /root/sync-deskpeer-mirror.sh、ssh config 里有镜像别名（如 Alibaba-ShenZhen = 47.112.134.33:31987 root）且密钥已加入镜像机 authorized_keys；注意 staging 的 /tmp 若是小 tmpfs 会写满报错，一律用 /root 或 /srv 下的目录。实测 2026-12-12 v0.1.13 全量 560MB 走 Mac→zouter HK→深圳镜像约 12 分钟完成，镜像资产 HTTP 200。
 - **Seen**：1×（2026-12-12）
-- **正确做法**：大文件跨高时延路径同步一律并行多流 + 超时留足；国内可达的目标优先在国内节点执行；任何"上传卡住"先 `ss -tni` 看 RTT/重排/重传确认是网络而非目标盘，再决定并行度或换节点。
+- **正确做法**：大文件跨高时延路径同步一律并行多流 + 超时留足；国内可达的目标优先在国内节点执行；不想依赖个人本机时用"中转节点两跳"（上传方→中转 低时延，中转→深圳 低时延）；任何"上传卡住"先 `ss -tni` 看 RTT/重排/重传确认是网络而非目标盘（注意 tmpfs /tmp 写满也会报错），再决定并行度或换节点。
 
 ### L-126 Windows D3D11 VideoProcessor 调用顺序敏感：必须先设置输出/流矩形（vtable 13/14/30/31），再设置色彩空间（15/28），最后 Blt（53）；色彩空间调用前置会让部分显卡驱动在 blit 时访问违规闪退
 
