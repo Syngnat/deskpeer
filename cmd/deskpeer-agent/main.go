@@ -376,6 +376,12 @@ type liveSession struct {
 	pliStormCount          int
 	lastPLIStormAt         time.Time
 	lastSoftwareKeyframeAt time.Time
+	// scaleApplyMu guards scaleApplyTimer/scaleApplyAt, the one-shot trailing
+	// reconfigure that applies a PLI-storm scale step-down when the software
+	// keyframe restart cooldown expires (see scheduleSoftwareBitrateApply).
+	scaleApplyMu   sync.Mutex
+	scaleApplyTimer *time.Timer
+	scaleApplyAt   time.Time
 	// softwareBitrateGate paces software-encoder FFmpeg restarts caused by
 	// ABR scale steps (see rtcpSoftwareBitrateRestartCooldown).
 	softwareBitrateGate    softwareBitrateRestartGate
@@ -2865,6 +2871,8 @@ func (s *liveSession) close() {
 		s.stopAudio(audio.SourceSystem)
 		s.stopAudio(audio.SourceMicrophone)
 		s.stopVideo()
+		s.stopScaleApplyTimer()       // PR #114 trailing PLI-storm apply timer
+		s.softwareBitrateGate.stop() // coalesced software bitrate restart timer
 		s.closeGamepads()
 		if s.cancel != nil {
 			s.cancel()

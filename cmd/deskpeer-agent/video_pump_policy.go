@@ -125,14 +125,21 @@ func (p *rawFramePacer) maxReadTimeoutMs(capMs int) int {
 // after the previous emission so post-repeat fresh frames never burst at <3ms.
 func (p *rawFramePacer) freshReadyAt() time.Time {
 	if p.damageDriven {
-		// P1 low-latency mode: emit as soon as the frame exists, keeping only a
-		// floor of interval/3 so the encoder never receives a sub-millisecond
-		// burst that its rate control cannot smooth.
-		floor := p.lastEmitAt.Add(p.interval / 3)
+		// P1 low-latency mode: skip the 70-88% phase gate so a damaged frame is
+		// not held back, but still cap the rate at ONE target frame interval.
+		//
+		// Using interval/3 here (an earlier version) let a high-refresh display
+		// over-feed the encoder: a 240 Hz panel delivers damage every ~4.17 ms,
+		// which is under the 5.56 ms floor at 60 fps, so the pump pushed ~180 fps
+		// into an encoder asked for 60. The encoder fell behind, its output
+		// dropped to ~10 fps and the rate controller collapsed the bitrate,
+		// which read as "fps keeps dropping and text got blurry". The tolerance
+		// matches keepaliveDue's slack so VSync jitter never costs a whole frame.
 		if p.lastEmitAt.IsZero() {
 			return time.Time{}
 		}
-		return floor
+		slack := min(2*time.Millisecond, p.interval/8)
+		return p.lastEmitAt.Add(p.interval - slack)
 	}
 	ready := p.minReadyAt()
 	if !p.lastEmitAt.IsZero() {
@@ -151,12 +158,14 @@ func (p *rawFramePacer) waitUntilReady(now time.Time) time.Duration {
 		return 0
 	}
 	if p.damageDriven {
-		// P1: only the interval/3 floor applies, so a damaged frame goes to the
-		// encoder as soon as it exists instead of waiting out a phase gate.
+		// P1: only the one-frame cap from freshReadyAt applies, so a damaged
+		// frame goes to the encoder as soon as it exists instead of waiting out
+		// a phase gate — but never faster than the encoder's target cadence.
 		if p.lastEmitAt.IsZero() {
 			return 0
 		}
-		if rem := p.lastEmitAt.Add(p.interval / 3).Sub(now); rem > 0 {
+		slack := min(2*time.Millisecond, p.interval/8)
+		if rem := p.lastEmitAt.Add(p.interval - slack).Sub(now); rem > 0 {
 			return rem
 		}
 		return 0

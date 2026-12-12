@@ -21,6 +21,10 @@ const (
 	pointerMoveIntervalHighFPS  = 2 * time.Millisecond
 	pointerMoveIntervalFallback = 12 * time.Millisecond
 	pointerBackpressureBytes    = 16 << 10
+	// inputSendBackpressureBytes is the SCTP buffered-amount threshold above which
+	// a pure pointer-move may be skipped instead of letting a blocking reliable
+	// Send stall the whole ordered input drain loop (key/up releases included).
+	inputSendBackpressureBytes = 64 << 10
 	orderedInputQueueSoftCap    = 256
 	orderedInputQueueHardCap    = 1024
 )
@@ -362,12 +366,26 @@ func marshalInputEvent(event input.Event) ([]byte, error) {
 	return json.Marshal(event)
 }
 
+// shouldSkipCongestedMove reports whether a pure pointer move may be dropped
+// because the target DataChannel is congested. Only bare moves qualify — key
+// presses/releases, mouse down/up, wheel and everything else must always be
+// delivered (L-064: never drop release events).
+func shouldSkipCongestedMove(event input.Event, buffered uint64) bool {
+	return event.Type == "mouse" && event.Action == "move" && event.Button == "" &&
+		buffered > inputSendBackpressureBytes
+}
+
 func (cs *controllerSession) sendInputOnChannel(event input.Event, target *webrtc.DataChannel) {
 	if (event.Type == "mouse" || event.Kind == input.KindMouseMove) && event.Seq == 0 {
 		event.Seq = cs.pointerSeq.Add(1)
 	}
 	data, err := marshalInputEvent(event)
 	if err != nil || target == nil {
+		return
+	}
+	// A blocking Send on a congested reliable channel would stall the ordered input
+	// drain loop behind this event; coalescable moves are safe to skip.
+	if shouldSkipCongestedMove(event, target.BufferedAmount()) {
 		return
 	}
 	if err := target.Send(data); err != nil {

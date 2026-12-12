@@ -229,11 +229,13 @@ func TestChallengerDirectDisplayFrame1OcclusionAndMultiTab(t *testing.T) {
 			cs.fileTransfer.mu.Lock()
 			cs.fileTransfer.visible = true
 			cs.fileTransfer.mu.Unlock()
+			cs.fileTransferVisible.Store(true) // atomic mirror read by the per-frame hot path
 		},
 		func() {
 			cs.fileTransfer.mu.Lock()
 			cs.fileTransfer.visible = false
 			cs.fileTransfer.mu.Unlock()
+			cs.fileTransferVisible.Store(false)
 		},
 	)
 	fm := cs.ensureFileManager()
@@ -246,8 +248,8 @@ func TestChallengerDirectDisplayFrame1OcclusionAndMultiTab(t *testing.T) {
 		func() { cs.displayPopoverOpen = false },
 	)
 	checkOcclusionRePresent("toastOverlay",
-		func() { cs.sessionToastText = "Connecting" },
-		func() { cs.sessionToastText = "" },
+		func() { cs.sessionToastText = "Connecting"; cs.sessionToastTextAtomic.Store("Connecting") },
+		func() { cs.sessionToastText = ""; cs.sessionToastTextAtomic.Store("") },
 	)
 
 	// 3. Multi-tab activateSessionTab must hide previous tab's native presenter!

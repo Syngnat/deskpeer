@@ -57,6 +57,7 @@ func (cs *controllerSession) updateFileTransferWithAction(direction, fileID, nam
 	cs.fileTransfer.seq++
 	seq := cs.fileTransfer.seq
 	cs.fileTransfer.visible = true
+	cs.fileTransferVisible.Store(true)
 	cs.fileTransfer.active = active
 	cs.fileTransfer.direction = direction
 	if fileID != "" {
@@ -81,6 +82,9 @@ func (cs *controllerSession) updateFileTransferWithAction(direction, fileID, nam
 				cs.fileTransfer.visible = false
 			}
 			cs.fileTransfer.mu.Unlock()
+			if match {
+				cs.fileTransferVisible.Store(false)
+			}
 			if match && !cs.closed.Load() {
 				cs.updateSessionUI(func() {})
 			}
@@ -178,6 +182,7 @@ func (cs *controllerSession) dismissFileTransferCard() {
 	cs.fileTransfer.actionLabel = ""
 	cs.fileTransfer.onAction = nil
 	cs.fileTransfer.mu.Unlock()
+	cs.fileTransferVisible.Store(false)
 	cs.updateSessionUI(func() {})
 }
 

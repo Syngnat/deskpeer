@@ -215,6 +215,11 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 	cs.localViewOnly.Store(params.viewOnly || a.connectViewOnly)
 	a.connectViewOnly = false
 	cs.connecting.Store(true)
+	// Mirror fileMgr into the atomic pointer so isFileManagerOpen/isFilesMode can
+	// run on the per-frame video hot path without taking cs.mu.
+	if cs.fileMgr != nil {
+		cs.fileMgrPtr.Store(cs.fileMgr)
+	}
 	if cwd := strings.TrimSpace(params.initialCwd); cwd != "" {
 		if cs.term != nil {
 			cs.term.mu.Lock()
@@ -316,6 +321,16 @@ func (a *app) dialSessionTab(
 	if !forceRelay {
 		go natprobe.Default().WarmUp(context.Background(), creds.URLs)
 	}
+	// Round-2 lifecycle fix: overlap the NAT probe with the signaling connect
+	// instead of paying it serially right before NewWithOptions. The result only
+	// feeds the LocalNATType hint, so starting it here and joining later is
+	// behavior-preserving; the 1.2s cap still bounds the join.
+	natProbeCh := make(chan natprobe.Result, 1)
+	if !forceRelay {
+		go func() {
+			natProbeCh <- natprobe.Default().WaitOrCached(ctx, creds.URLs, 1200*time.Millisecond)
+		}()
+	}
 
 	var (
 		muxInbox <-chan protocol.Envelope
@@ -374,7 +389,13 @@ func (a *app) dialSessionTab(
 
 	localNAT := natprobe.Result{Type: natprobe.TypeUnknown}
 	if !forceRelay {
-		localNAT = natprobe.Default().WaitOrCached(ctx, creds.URLs, 1200*time.Millisecond)
+		// Join the overlapped probe started right after ICE credentials were
+		// ready; on ctx cancellation fall through with TypeUnknown, which the old
+		// serial path could also produce on timeout.
+		select {
+		case localNAT = <-natProbeCh:
+		case <-ctx.Done():
+		}
 	}
 	log.Printf("session %s local NAT probe: type=%s step=%d multi_ip=%v", cs.id, localNAT.Type, localNAT.PortStep, localNAT.IsMultiIP())
 	peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly, Logger: slog.Default(), LocalNATType: localNAT.Type})

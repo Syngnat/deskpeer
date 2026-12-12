@@ -1,5 +1,78 @@
 # Changelog
 
+## 0.1.12
+
+### 中文
+
+- **修复**：修复 Windows 控制 macOS 时，AV1 / HEVC / H.264 硬件编码画面整体发灰的问题。GPU 直出路径现在正确标注 BT.709 色彩空间，与 VP9 / VP8 软解路径亮度一致。
+
+#### 技术细节
+
+- PR #119：Windows D3D11 `VideoProcessorBlt` 之前未设置输入/输出色彩空间，VideoProcessor 默认按 BT.601 解码 BT.709 NV12 导致画面发灰；现在 blit 前显式设置 stream 色彩空间为 BT.709 limited、输出为 BT.709 RGB full（vtable 槽位 28/15），并新增源码级守卫测试。
+
+### English
+
+- **Fixed**: Fixed the grey picture when controlling macOS from Windows with AV1 / HEVC / H.264 hardware encoding; the GPU direct path now uses the correct BT.709 color space.
+
+#### Technical Details
+
+- PR #119: the Windows D3D11 `VideoProcessorBlt` path never set input/output color spaces, so the processor assumed BT.601 for BT.709 NV12 input and rendered grey; it now sets the stream color space to BT.709 limited and the output to BT.709 RGB full (vtable slots 28/15) with source-level guard tests.
+
+
+## 0.1.11
+
+### 中文
+
+- **修复**：修复 P2P 直连高码率下画面卡死在 0 FPS 的问题：单个关键帧丢包会触发持续的关键帧请求风暴，最终画面完全冻结；现在等待关键帧时给迟到补包更宽的重排窗口，码率降档也会真正生效。
+- **优化**：远程呈现路径去掉了每帧的额外内存分配与锁竞争，高刷屏下操控更跟手、卡顿更少。
+- **优化**：重连与首次连接不再被串行网络探测拖住，断线重连后出画面更快。
+
+#### 技术细节
+
+- PR #114：PLI 风暴跳过重启的分支在冷却到期时补发编码器重配置，让码率降档真正落地（尾部合并，L-104）；控制端等待关键帧时放宽重排窗口，gap 只在进入等待态时触发一次 PLI。新增 L-111。
+- PR #115：分段计时改固定环形缓冲（稳态零分配）；遮挡判定热路径只读原子镜像；wire pacer 在 P2P 无限速路径零锁零分配，限速路径定时器进池复用；包池批量回收；拥塞时只丢可合并的纯鼠标移动。新增 L-112。
+- PR #116：遮挡判定拆为原子实时部分 + UI 线程每帧刷新的缓存，消除视频协程读 UI 字段的数据竞争；FEC 接收环与 Y4M 解析改为零分配；pending 与缩放缓存改原子镜像；会话关闭停掉所有延迟定时器；NAT 探测与信令并发。新增 L-113。
+
+### English
+
+- **Fixed**: Fixed the remote screen freezing at 0 FPS on high-bitrate P2P links after a lost keyframe packet; keyframe recovery and storm bitrate downgrades now work.
+- **Improved**: Removed per-frame allocations and lock contention from the video present path, so control feels smoother on high-refresh-rate displays.
+- **Improved**: Reconnects and first connections are no longer blocked by a serial network probe, so the picture appears faster after a reconnect.
+
+#### Technical Details
+
+- PR #114: the PLI-storm skip branch schedules a trailing encoder reconfigure when the cooldown expires so the computed bitrate downgrade is applied (trailing merge, L-104); the controller widens its reorder window while waiting for a keyframe and fires a gap PLI only on entering the waiting state. Added L-111.
+- PR #115: stage timing uses a fixed ring buffer (zero steady-state allocations); the occlusion hot path reads only atomic mirrors; the wire pacer is lock-free on uncapped P2P and reuses pooled sleep timers with an atomic max-seq CAS on capped paths; the packet pool gained batched acquire/release; congested input drops only coalescable bare pointer moves. Added L-112.
+- PR #116: the occlusion verdict is split into a live all-atomic part plus a per-redraw UI-thread cache, removing a data race where the video goroutine read UI-written booleans; FEC ring and Y4M parsing are zero-alloc; pending and display-scale caches are atomic; session close stops all pending timers; the NAT probe runs concurrently with signaling. Added L-113.
+
+
+
+## 0.1.10
+
+### 中文
+
+- **修复**：修复打开诊断抽屉就掉到 0 FPS 的问题。抽屉是视频舞台的兄弟节点、并不遮挡画面，却被当成遮挡而关闭了 GPU 直通，帧改走约 26 ms 的 UI 线程上传路径。
+- **新增**：诊断抽屉新增「链路分段耗时」，按帧显示到达→解码、解码→排队、排队→上屏三段的均值与 p95，可直接定位卡顿发生在哪一环。
+- **新增**：显示设置新增「低延迟优先」开关（默认关闭），开启后画面一变就立即送编码器、缩短乱序等待、队列过半帧即刻上屏。
+
+#### 技术细节
+
+- `isVideoStageOccluded` 移除 `diagnosticsOpen`；新增 `nativePresentPathAvailable` 与 `UIThreadOnly` 标注，避免把回退路径的数据当成健康基线。
+- 新增 `videoPipelineTimings`（EMA + 60 样本 p95），打点于 `writeFrame` / `queueVideoFrame` / `stageVideoFrame` / `commitPendingVideoFrame`。
+- 协议新增 `video.settings.low_latency`；P1 采集 `interval/3` 下限、P2 健康 P2P 重排 `1.2*rtt+max(6ms,3*jitter)`、P3 播放半间隔上屏，默认路径保持不变。
+
+### English
+
+- **Fixed**: Fixed 0 FPS when the diagnostics drawer opened. The drawer does not cover the video stage, yet it was treated as occlusion and disabled GPU direct present, falling back to a ~26 ms UI-thread upload path.
+- **Added**: The diagnostics drawer now shows per-stage pipeline latency (arrive to decode, decode to stage, stage to display) as mean and p95, so a stall can be located to one hop.
+- **Added**: A "Latency priority" toggle in display settings (off by default) that sends frames as soon as they change, shortens the reorder wait, and presents queued frames at half an interval.
+
+#### Technical notes
+
+- `isVideoStageOccluded` no longer treats the diagnostics drawer as an occluder; `nativePresentPathAvailable` and `UIThreadOnly` label fallback samples so they are never read as the healthy baseline.
+- `videoPipelineTimings` (EMA plus a 60-sample p95) is marked in `writeFrame`, `queueVideoFrame`, `stageVideoFrame`, and `commitPendingVideoFrame`.
+- The wire adds `video.settings.low_latency`; P1 capture gates on `interval/3`, P2 uses `1.2*rtt+max(6ms,3*jitter)` on healthy P2P, and P3 presents at half an interval. Default behavior is unchanged.
+
 ## 0.1.9
 
 ### 中文

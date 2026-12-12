@@ -1110,7 +1110,8 @@
 - **证据**：2026-12-11 PR（`feat/low-latency-pipeline`）：`session_low_latency_test.go` 断言低延迟 14 ms RTT 下重排超时 ≤25 ms、且两种模式下 34.3/39.26 ms 抖动场景必须仍 >108.6 ms；`TestReorderTimeoutColdStartFloorSurvivesLowLatency` 锁定 140 ms 冷启动地板与 relay 分支不受预设影响；`TestPlayoutHalfIntervalPresentIsOptIn` 锁定半间隔上屏仅在预设下生效且不得清空 pending；`TestRawFramePacerDamageDrivenReleasesFreshFramesImmediately` 锁定 interval/3 下限与默认闸门不变。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：先加计时再调参；把“省下的毫秒”写成与场景绑定的可证伪断言；默认路径保持字节级不变，用一枚预设开关同时切换 P1/P2/P3，避免半新半旧地混合时序策略。
-### L-111 生成器/手写 UI 文件先按 400 行与 150 行门禁拆文件；禁止对整目录执行 `gofmt -w`
+
+### L-114 生成器/手写 UI 文件先按 400 行与 150 行门禁拆文件；禁止对整目录执行 `gofmt -w`
 
 - **规则**：
   1. 新增 UI 代码或生成器逻辑前先做行数预算：单文件 ≤400 行、单函数 ≤150 行。超限时按职责拆文件（例如 `motion_schema.go`、`artifacts.go`），不得靠压缩空行/合并语句规避；移动端 `ui/design`、`UI/Design` 同样受 `internal/repoguard/mobile_design_test.go` 约束。
@@ -1121,7 +1122,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：行数门禁是设计约束而不是事后补丁信号；格式化只作用于“我改过的文件”，提交前先读 `git diff --stat` 再决定 stage。
 
-### L-112 迁移纯图标按钮到共享 `Button` 时必须显式 `IconOnly`；`Label()` 在 legacy 只做无障碍，在共享组件会变成可见文字
+### L-115 迁移纯图标按钮到共享 `Button` 时必须显式 `IconOnly`；`Label()` 在 legacy 只做无障碍，在共享组件会变成可见文字
 
 - **规则**：把 `ui.ButtonBase(...).Label(...)` 的纯图标按钮（密码显隐、搜索清除、toolbar icon 等）迁移到 `theme.Button` 时，必须设 `IconOnly: true`（或传空 label）。像素对照测试要显式覆盖纯图标按钮；当差异只落在图标附近时，先分别渲染“图标本身”和“空按钮”，再对比整按钮，避免把文字渲染误判为几何偏移。
 - **原因**：legacy MyGo `ButtonBase.Label()` 仅作为无障碍标签，不绘制文字；共享 `Button` 为了普通按钮的文案显示，会在 label 非空时插入 `ui.Text`。迁移时只传了 `ButtonOpts.Icon`，导致密码框的“Show password”和搜索框的“Clear search”被画进 28×28/22×22 的按钮里，图标被挤偏；表面看起来像 1px 布局差异。
@@ -1129,7 +1130,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：共享组件的 a11y label 与可见文案必须分离；纯图标按钮一律 `IconOnly`，并在迁移清单里把“有图标但无文案”的按钮单独列为一类测试。
 
-### L-113 iOS 新增 Swift 文件后必须先 `xcodegen generate` 再 `xcodebuild`；共享组件命名先全局查重
+### L-116 iOS 新增 Swift 文件后必须先 `xcodegen generate` 再 `xcodebuild`；共享组件命名先全局查重
 
 - **规则**：`ios/DeskPeer.xcodeproj` 由 `ios/project.yml` 生成且被 `.gitignore` 排除，`sources: DeskPeerApp` 会递归收录新文件，但本机旧工程不会自动感知。新增/删除 `ios/DeskPeerApp/**/*.swift` 后，必须先在 `ios/` 执行 `xcodegen generate`，再跑 `xcodebuild`。新增共享组件前先 `rg` 确认没有同名类型，组件名要体现共享层职责（如 `DeskPeerSlider`、`DeskPeerFieldChrome`），避免与既有主题包装重名。
 - **原因**：本轮新增 `DeskPeerSlider.swift` 时沿用旧工程直接构建会漏编译；更早的新增 `DeskPeerFieldChrome` 还曾与 `DeskPeerComponents.swift` 中已有的 12T `DeskPeerFieldBox` 重名，触发 `invalid redeclaration`。仅靠 `swiftc -parse` 和 Xcode 文件浏览无法发现这两类问题。
@@ -1137,7 +1138,7 @@
 - **Seen**：2×（2026-12-11）
 - **正确做法**：iOS 设计层改动后固定执行 `xcodegen generate` → `xcodebuild`；共享组件命名先 `rg` 全目录；不要手改生成且未跟踪的 `project.pbxproj`。
 
-### L-114 删除 kit 包装函数前必须全仓搜索三端引用，包含根 Activity/App 入口与 sheet/预览
+### L-117 删除 kit 包装函数前必须全仓搜索三端引用，包含根 Activity/App 入口与 sheet/预览
 
 - **规则**：删除任何 `N4HeroCard` 一类 kit 包装前，先用 `rg` 对**整个仓库**（不只 `screens/` 目录）搜索符号；至少覆盖根入口（Android `MainActivity`、iOS `DeskPeerApp.swift`）、弹窗/Sheet、预览与测试。编译验证必须放在删除包装之后立即执行，不能等全部页面替换完再跑。
 - **原因**：本轮删除 `N4HeroCard`/`N4RaisedCard` 时，只按 `n4/screens` 盘点调用点，漏掉 `MainActivity.kt` 的锁屏卡片；Android 编译立即报 `Unresolved reference 'N4HeroCard'`。若先改完 iOS 再统一编译，问题会被掩盖到批次末尾，增加回滚面。
@@ -1145,7 +1146,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：包装删除按「全仓 `rg` 清单 → 逐处替换 → 立即编译」闭环；入口级文件（Activity/App/Scene）固定加入检查清单。
 
-### L-115 同一类型的 `private` 静态辅助函数只能按文件共存；扩成 internal 会与别处同名函数冲突
+### L-118 同一类型的 `private` 静态辅助函数只能按文件共存；扩成 internal 会与别处同名函数冲突
 
 - **规则**：Swift 里同一个类型的多个扩展可以各自持有同名 `private static func`（文件级可见）；但把其中一个改成 internal 后会与其它文件里的同名 `private` 函数形成 `invalid redeclaration`。把配方构造拆到新文件时，不要为了复用把原文件里的 `pick` 扩大可见性，而应在拆出的文件里放一个独立命名的 `n4Pick`，或把辅助函数改成 `fileprivate` 并复制最小实现。
 - **原因**：第七批把 N4 控件配方从 `ThemeStyleN4.swift` 拆到 `ThemeStyleN4Controls.swift` 时，为复用 `pick` 把原方法从 `private` 改成 internal，随后 `ThemeStyleMinimal.swift` 里的同名私有方法立刻报重声明；`private` 的“同类型不同文件可同名”特性让这个问题在拆分前完全不可见。
@@ -1153,7 +1154,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：类型扩展拆文件时先给新文件里的辅助函数取专属前缀；不要跨文件扩大 `private` 工具函数的可见性来“省一个函数”。
 
-### L-116 主题包装改直调共享组件时，先对齐 init 参数顺序；多行调用不能用行级替换
+### L-119 主题包装改直调共享组件时，先对齐 init 参数顺序；多行调用不能用行级替换
 
 - **规则**：把 `PaperPanel(highlighted:padding:)` 一类包装替换成共享组件前，先确认共享组件自定义 `init` 的参数顺序能接受原调用点的标签顺序；否则要么调整 `init`，要么逐处重排调用参数。跨文件批量替换必须用括号平衡脚本或逐处编辑，`perl -pi` 的行级替换无法改写 `PrimaryActionButton(\n title: ...)` 这类多行调用。
 - **原因**：第九批把 `PaperPanel(highlighted: true, padding: 16)` 机械替换为 `DeskPeerCard(highlighted: true, padding: 16)`，而 `DeskPeerCard.init` 当时声明为 `padding` 在 `highlighted` 之前，Swift 要求实参顺序与形参一致，直接报 `argument 'padding' must precede argument 'highlighted'`。
@@ -1161,7 +1162,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：迁移前用 `rg 'Wrapper\\('` 盘点单行/多行调用形态；共享组件 init 优先兼容原包装的常用标签顺序；按钮/字段等多行调用用括号平衡脚本或逐处编辑，并在替换后立即编译。
 
-### L-117 批量改写包装调用时，参数名要按“目标组件”映射，不能沿用包装自己的字段名
+### L-120 批量改写包装调用时，参数名要按“目标组件”映射，不能沿用包装自己的字段名
 
 - **规则**：把主题包装批量替换为共享组件时，先为每个包装列出「包装参数 → 目标参数」映射表，再写改写脚本；不同包装即使语义相同，目标参数名也可能不同（如 `N4PrimaryButton(text=)` → 共享 `Button(label=)`，而 `N4SectionLabel(text=)` → 共享 `SectionLabel(text=)`）。脚本跑完后必须先看一遍 `git diff` 或对目标参数名做一次 `rg` 校验，再编译。
 - **原因**：本轮用一个通用改写器把 `text` 统一改成 `label`，结果 6 个 `N4SectionLabel` 站点生成 `DesignSectionLabel(label = ...)`，共享 `SectionLabel` 的形参却是 `text`，会在编译期报错；同时 `N4StatusPill(fg=/bg=)` 这类下一批目标也与 `StatusPill(foregroundColor=/backgroundColor=)` 不同，沿用旧名同样会错。
@@ -1169,7 +1170,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：改写脚本以每个包装单独的参数映射函数实现；替换后固定执行 `rg '<目标组件>\(' -A3` 抽查参数名，并立即编译；不要用一个全局字段改名函数覆盖所有包装。
 
-### L-118 包装里“由可选参数是否为空决定行为”的语义，直调共享组件时必须显式还原
+### L-121 包装里“由可选参数是否为空决定行为”的语义，直调共享组件时必须显式还原
 
 - **规则**：迁移包装到共享组件前，除了核对默认值与几何，还要逐个检查包装中由 `param != null`、`param.isNotEmpty()` 等推导出的行为开关。共享组件不会继承这层推导，必须在调用点显式传参；本批 `N4StatusPill` 的 `dot = dotColor != null` 就是典型，迁移后无 `dotColor` 的 30 个站点必须补 `dot = false`，否则会多出默认圆点。
 - **原因**：`N4StatusPill` 只在调用方传入 `dotColor` 时显示圆点；共享 `StatusPill` 的 `dot` 默认是 `true`，圆点颜色会回退到主题 tone。若只映射 `fg/bg/dotColor` 三个具名参数，大多数站点的视觉会从“无圆点胶囊”变成“带圆点胶囊”，而编译器不会提示。
@@ -1177,7 +1178,7 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：改写脚本按包装实现列出「派生行为」清单，并在目标调用中显式写出（如 `dot = dotColor != null` 或对无颜色站点写 `dot = false`）；替换后统计关键参数的站点数与原包装语义对齐。
 
-### L-119 包装与共享组件的位置参数顺序不同时，批量直调必须先转成具名参数
+### L-122 包装与共享组件的位置参数顺序不同时，批量直调必须先转成具名参数
 
 - **规则**：把包装调用批量改成共享组件直调前，除了映射参数名，还要找出所有**位置参数**调用。包装与共享组件的形参顺序往往不同（`N4TextField(value, onValueChange, label, ...)` 对 `Field(value, onChange, theme, ...)`），直接改函数名会让第 3 个位置实参静默绑定到 `theme`，编译器只会报类型不匹配，甚至可能被同名类型掩盖。改写脚本应统一把位置参数转成具名参数后再编译。
 - **原因**：本轮 `N4TextField(editor.username, { ... }, stringResource(...), enabled = !saving)` 若只替换函数名，`label` 表达式会落到共享 `Field` 的 `theme: ThemeStyle` 上；同时 `enabled` 是包装的入参、共享组件是 `disabled`，两个陷阱叠加。
@@ -1185,10 +1186,46 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：改写器按「包装签名 → 目标签名」逐参数映射，位置参数一律补标签；替换后 `rg '<目标组件>\(' -A2` 抽查，并立即编译。
 
-### L-120 无窗口的 headless UI 测试里，弹层最大高度回退值必须小于测试窗口，否则滚动视口被窗口裁剪、最后几行永远滚不到
+### L-123 无窗口的 headless UI 测试里，弹层最大高度回退值必须小于测试窗口，否则滚动视口被窗口裁剪、最后几行永远滚不到
 
 - **规则**：依赖真实窗口尺寸计算弹层高度的函数（如 `displayPopoverMaxHeight`）在没有窗口的 headless 测试中必须回退到“按最小真实窗口计算”的保守值（当前按 600 高减去同款 104 预留），不要回退到与测试器高度相同的数值。可滚动弹层内的目标控件测试仍按 L-096 先滚动再点击。
 - **原因**：`ui.NewTester(a.sessionView, 960, 600)` 没有真实窗口，`displayPopoverMaxHeight` 走 600 回退；弹层被窗口裁剪后，Scroll 视口按裁剪后的剩余高度计算，`contentH` 只比视口多几像素，最后一行（Sharp Text）落在视口外且无法滚动到，测试报 “outside the window”。真实窗口路径的 600−104 不会触发该裁剪。
 - **证据**：2026-12-11 合入上游 main 后 `TestSessionToolbarPopoversAndCompactLayout` 失败：`"Sharp Text (4:4:4)" is at (300.49023, 617.21814), outside the window`；回退值改为 `600-104` 后，测试先 `Scroll(300, 350, 0, 600)` 再点击即通过。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：headless 弹层高度回退与真实最小窗口保持同一公式；测试按 L-096 先滚动后点击；真实窗口尺寸可用时仍以实测值为准。
+### L-111 PLI 风暴里"跳过重启"的降档必须尾缘补发，且等关键帧期间重排窗口要放宽、gap 不得重复挑 PLI
+
+- **规则**：
+  1. `cmd/deskpeer-agent/video_rtcp.go` 的 `requestKeyframe` 在 `rtcpSoftwareKeyframeRestartCooldown`（20s）内跳过软件编码器重启时，**必须**调用 `scheduleSoftwareBitrateApply` 在跳过窗口到期处武装一次尾缘 reconfigure，让已 CAS 成功的 `videoBitrateScale` 真正落到编码器上；软件路径的 `flushSoftwareBitrateReconfigure` 在闸门忙时必须重新武装而不是丢弃（L-104 尾部合并）。软件编码器只能靠重启改码率，"只写 scale 不发 reconfigure" 等于降档永不生效。
+  2. `cmd/deskpeer/session_video_rtp.go` 两条接收环路（`feedVideoRTPStream` / `runVideoRTPIngestStream`）在 `assembler.waitingForKeyframe()` 为真时，重排超时必须放宽到 `videoReorderTimeoutWhileStalled`（P2P：`clamp(3*rtt + max(100ms, 3*jitter), 150ms, 400ms)`；relay 上限 400ms），让拥塞路径上排队迟到的 NACK 重传/FEC 恢复包仍能拼完整帧关键帧 AU，而不是 gap 一 flush 就整帧关键帧作废。
+  3. gap 驱动的 PLI 只在**进入** waitingForKeyframe 的跃变（或解码队列溢出）时触发（`shouldRequestPLIOnGap`），已经处于等待态时不再因重复 gap 补发 PLI——2s 周期看门狗 PLI 已覆盖恢复；否则每次 gap 都挑 PLI 会喂饱 Agent 的 3-in-8s 风暴检测器，形成"丢关键帧 → PLI → 重启/降档 → 更大关键帧 → 再丢"的正反馈。
+- **原因**：2026-12-11 现场：Windows 控制 macOS（v0.1.10），P2P Direct srflx 对（RTT 36.9ms / jitter 10.34ms / loss 0.04%），VP8 1080p60，入站 25.04 Mbps 但 Video FPS 恒 0；同一对端走 TURN 24.88 Mbps 却 2 分钟零 PLI 丝滑。Agent 日志显示切回 P2P 后 PLI 风暴每 ~8.75s 一次（= 8s 窗口 + 8s 恢复退避），且 `video_rtcp.go` 跳过重启的分支直接 return、已算好的降档从不落地，编码器持续以 24.88 Mbps 猛灌整形上行 → 关键帧尾包被 shaper 打掉 → 控制端 reorder gap 把整帧关键帧 AU 丢弃（`pushBatch` gap 分支清空 framePackets 并置 dropUntilKeyframe）→ `decodedFPS=0` → 2s 后 `renderedFPS` 清零 → 顶栏 0 fps；诊断里"健康"的 arrive→decode 6.1ms 是 `markArrive` 在早退前打点留下的残值（单值 `Video FPS:` 分支只在 decodedFPS==0 打印）。TURN 免疫是因为 relay 路径有 94% 线速天花板 + ≤2x 整形 + 窄节点关 FEC + NACK 重传可丢弃。
+- **证据**：2026-12-11 用户诊断报告（会话 `85904af6...`）+ macmini `managed-agent.log`（TURN 会话 `5195b12b...` 零 PLI 对照）。可证伪回归：`TestPLIStormSkipStillAppliesScaleAfterCooldown` 与 `TestFlushSoftwareBitrateReconfigureNeverDropsSuppressedScale` 在 base `44765e8` 上 FAIL（3s 超时：降档从未被请求/被丢弃），修复后 PASS；控制端守卫 `TestVideoReorderTimeoutWhileStalledWidensWindow`、`TestShouldRequestPLIOnGapOnlyOnTransitionIntoWaiting`、`TestRTPFrameAssemblerGapLatchFeedsPLISuppression`（`cmd/deskpeer/session_video_pli_gap_test.go`）。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：任何"限流跳过"的分支都要问一句"被抑制的状态什么时候、靠什么机制补发"（L-104）；改重排/PLI 行为必须同时覆盖"已处于 waitingForKeyframe"的稳态，而不是只看健康路径；P2P 大码率下关键帧 AU 的存活是 0 fps 的分水岭，诊断报告里 decodedFPS==0 的单值 FPS 行就是"一帧都没进解码器"的铁证。
+
+### L-112 远控每帧热路径必须零分配、热路径锁只配原子镜像；阻塞发送要按事件可丢性分流
+
+- **规则**：
+  1. 视频接收/呈帧热路径上的每帧采样存储必须用固定环形缓冲（零分配稳态），禁止 append+reslice（会每 N 帧重分配一次且持锁）；`isVideoStageOccluded` 这类每帧调用 2-3 次的判定必须只读 atomic 镜像（`fileTransferVisible`、`sessionToastTextAtomic`、`hasRemoteWarningAtomic`、`fileMgrPtr`），不得为读一个布尔值而拿 `cs.mu` / `fileTransfer.mu`；UI 线程写的普通字段必须同步写 atomic 镜像供热路径读。
+  2. `internal/session/wire_pacer.go` 的 P2P 快路径（rateBps<=0）必须在重传判定之前直接放行——每包一次无意义的互斥锁在 9000 包/秒关键帧突发时就是可测的锁竞争；重传判定用 atomic maxSeq（CAS 环）替代互斥锁；限速路径的每包睡眠定时器必须进 sync.Pool 复用而不是每包 NewTimer。
+  3. `videostream.PacketPool` 要提供批量接口：`AcquireN` 单锁批量取、`(*PacketPool).ReleaseAll` 单锁批量还，每帧回收路径禁止逐包拿锁。
+  4. 有序输入通道的可靠 `Send` 在 SCTP 缓冲拥塞时会阻塞整个排空循环（连带拖住 key/up 释放事件）：拥塞时只允许丢弃"纯 mouse move"（可合并），其余事件一律照发（`shouldSkipCongestedMove`，阈值 64 KiB，L-064 释放事件不可丢）。
+- **原因**：2026-12-11 第 1 轮远控性能 CR 发现：514b0a4 新增的三段分段计时每帧各 append+reslice 一次数组且持锁；`isVideoStageOccluded` 每帧 2-3 次拿 `cs.mu`（与 MyGo UI 主线程同一把锁）+ `fileTransfer.mu` 结构体拷贝 + `TrimSpace`；wire pacer 在 P2P 无限速路径上仍为每包判定重传而拿 seqMu，限速路径每包 NewTimer；PacketPool 逐包 Acquire/Release 跨 goroutine 锁；`sendInputOnChannel` 在 16 KiB 以上背压时同步阻塞 Send 可能拖住整个 ordered 队列。以上在 60-120fps × 5-30 包/帧下叠加成可感知的 UI 线程停顿与发送抖动。
+- **证据**：2026-12-11 round-1 CR 三份报告（controller / agent send / transport）；守卫测试 `TestTimingRingSteadyStateZeroAlloc`（AllocsPerRun==0）、`TestIsVideoStageOccludedHotPath`（清洁路径 AllocsPerRun==0 且行为不变）、`TestIsVideoStageOccludedUsesAtomicMirrors`（源码级断言热路径只读 atomic）、`TestVideoWirePacerP2PFastPathZeroAlloc`（P2P 每包零分配且逆序 seq 也不分类）、`TestVideoWirePacerCappedRetransmissionStillClassified`（atomic maxSeq 保持 RFC3550 回绕分类）、`TestPacketPoolBatchAcquireReleaseAll`、`TestShouldSkipCongestedMove`。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：新增每帧执行的代码前先问"它分配吗、拿几次锁、在哪个线程上"；布尔/枚举状态优先 atomic 镜像，结构体快照留给非热路径；计时器进池；批量操作用批量接口；阻塞 IO 按事件可丢性分流并写守卫测试（AllocsPerRun==0 是最便宜的回归网）。
+
+### L-113 第 2 轮热路径/生命周期：跨线程读 UI 字段是数据竞争，遮挡判定要拆成"原子实时读 + UI 线程缓存"；关闭路径必须停掉所有定时器；流水线解析用零分配读
+
+- **规则**：
+  1. 视频热路径 goroutine（videoDisplayLoop / present hooks）**禁止直接读**由 MyGo UI 线程写入的 plain bool/string 字段（popover 开关、fullscreen chrome、toast 文本等）——那是数据竞争，且一次误判会把整帧从 GPU 直通踢到 26ms 的 UI 上传路径。做法：原子部分（fileDragOver/fileTransferVisible/toast/warning/fileMgr 指针等）实时读；plain-bool 部分由 UI 线程在每次重绘时算好写入 `occludedUIPart` 缓存，热路径读缓存（最多一帧陈旧，弹层变化本身触发重绘，会自纠正）。`ui.PopoverBase` 需要 `*bool` 的绑定字段保持 plain，不要为了热路径把它们改成 atomic 再反哺代理。
+  2. 会话/代理关闭路径（`liveSession.close`、`stopManagedAgentAndWait`）必须 stop 掉所有可能延迟触发的定时器（PR #114 的 `scaleApplyTimer`、`softwareBitrateRestartGate.timer`、managed reconcile retry），否则定时器会在 teardown 后调用已释放的会话（post-close hazard + 高达 20s 的闭包滞留）。
+  3. 每帧的流水线解析（Y4M 头扫描）用 `bufio.ReadSlice`（返回内部缓冲视图，零分配）而不是 `ReadString`+TrimSpace；FEC 接收环的主包存储用固定内联数组（`[1500]byte`，覆盖 RTPMTU 1160），recordPrimary 每包零分配。
+  4. 首帧/重连延迟：NAT 探测（只喂 LocalNATType hint）必须与信令连接并发、在 NewWithOptions 前 join，不要串行卡住拨号；`WaitOrCached` 的后台探测 goroutine 写缓冲 channel 不泄漏。
+  5. `hasPendingVideoFrame` 这类每帧多次调用的 pending 判定用 atomic 镜像（`pendingVideoFrameFlag`，在 videoPresent.mu 临界区内同步写），不要每帧拿 videoPresent.mu；`displayScaleFactor` 的缓存改为 atomic（bits + unixnano），慢路径才查屏幕。
+- **原因**：2026-12-11 第 2 轮 CR：`isVideoStageOccluded` 被 videoDisplayLoop goroutine 每帧调用 2-3 次，直接读 6 个 UI 线程写的 plain bool（-race 可证）；FEC recordPrimary 每包 alloc+copy+持锁；Y4M 每帧 ReadString 分配；PR #114 的两个定时器在 close 后仍可能触发；NAT 探测串行 1.2s 拖住每次重连的首帧。
+- **证据**：round-2 三份 CR 报告（lifecycle/leaks、decode/present、mobile 跨端）；守卫测试 `TestFECReceiverRecordPrimaryZeroAlloc`（AllocsPerRun==0）、`TestIsVideoStageOccludedUsesAtomicMirrors`（源码级断言 stageOccludedHot 不读 plain bool、原子路径只读镜像）、`TestIsVideoStageOccludedHotPath`、`TestLiveSessionCloseStopsPendingBitrateTimers`、occlusion 行为测试（-race）。附注：`TestHeadlessSessionTerminalSkipsVideoCodecFailureAndRendersBothUIs` 在大集合 -race 下的 isActiveTab 竞争在 origin/main 同样复现，属既有问题，不在本轮引入。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：跨线程共享的"判定输入"一律 atomic 或 UI 线程缓存；关闭路径枚举所有 AfterFunc/NewTimer 并 stop；解析热路径用 ReadSlice/内联数组；守卫用 AllocsPerRun==0 与源码级断言。
+

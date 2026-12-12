@@ -1,0 +1,68 @@
+# Standalone download-mirror sync, manually triggered after a release (or when
+# release.yml's sync-mirror job gets stuck). Reuses the same script as
+# release.yml's sync-mirror job so both paths stay identical.
+#
+# Usage:
+#   gh workflow run sync-mirror.yml --ref main            # sync newest published release
+#   gh workflow run sync-mirror.yml --ref main -f tag=v0.1.11
+#
+# release.yml's verify job refuses to re-run an already-published tag, so a stuck
+# sync-mirror job inside a release run cannot be recovered by re-running the whole
+# release; this workflow is the recovery path.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to mirror (empty = newest published non-draft release in Syngnat/deskpeer-updates)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  sync-mirror:
+    name: Sync download mirror
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+      MIRROR_SSH_HOST: ${{ secrets.MIRROR_SSH_HOST }}
+      MIRROR_SSH_PORT: ${{ secrets.MIRROR_SSH_PORT }}
+      MIRROR_SSH_USER: ${{ secrets.MIRROR_SSH_USER }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Configure mirror SSH
+        id: mirror-ssh
+        env:
+          MIRROR_SSH_KEY: ${{ secrets.MIRROR_SSH_KEY }}
+          MIRROR_SSH_KNOWN_HOSTS: ${{ secrets.MIRROR_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MIRROR_SSH_HOST:-}" ]; then
+            echo "::warning::MIRROR_SSH_HOST is not configured; skipping mirror sync."
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$MIRROR_SSH_KEY" > ~/.ssh/id_mirror
+          chmod 600 ~/.ssh/id_mirror
+          cat > ~/.ssh/config <<EOF
+          Host deskpeer-mirror
+            HostName $MIRROR_SSH_HOST
+            Port ${MIRROR_SSH_PORT:-22}
+            User ${MIRROR_SSH_USER:-root}
+            IdentityFile ~/.ssh/id_mirror
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            UserKnownHostsFile ~/.ssh/known_hosts
+            ConnectTimeout 15
+            ServerAliveInterval 30
+            ServerAliveCountMax 3
+          EOF
+          printf '%s\n' "$MIRROR_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Sync release assets to mirror
+        if: steps.mirror-ssh.outputs.skip != '1'
+        env:
+          DESKPEER_MIRROR_HOST: deskpeer-mirror
+        run: bash deploy/mirror/sync-deskpeer-mirror.sh "${{ inputs.tag }}"

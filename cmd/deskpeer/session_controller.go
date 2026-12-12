@@ -113,8 +113,8 @@ type controllerSession struct {
 	videoDrawLastActiveAt      time.Time
 	videoDrawLastPanX          float32
 	videoDrawLastPanY          float32
-	cachedDisplayScale         float64
-	cachedDisplayScaleAt       time.Time
+	cachedDisplayScaleBits     atomic.Int64 // float64 bits of the cached display scale (atomic cache, L-112)
+	cachedDisplayScaleAtUnix   atomic.Int64 // unix nano of the cache write time
 	displayScaleFn             func() float64
 	cachedPanelInfo            capture.DisplayPanelInfo
 	cachedPanelInfoAt          time.Time
@@ -150,6 +150,7 @@ type controllerSession struct {
 	hasTransientDesktopWarning atomic.Bool
 	remoteInputBlockedWarning  atomic.Bool
 	videoPresent               videoPresentState
+	pendingVideoFrameFlag      atomic.Bool // mirrors videoPresent.pending != nil for the lock-free hot path (L-112)
 	n4Cache                    n4SessionViewCache
 	toolbarCache               sessionToolbarCache
 	uiStateVersion             atomic.Uint64
@@ -327,9 +328,16 @@ type controllerSession struct {
 	diagnosticsOpen    atomic.Bool
 	lastRenderScalePct atomic.Int32
 	displayPopoverOpen bool
-	audioPopoverOpen   bool
+	audioPopoverOpen bool
 	actionsPopoverOpen bool
 	sessionToastText   string
+	// sessionToastTextAtomic mirrors sessionToastText (a plain string written on
+	// the UI thread) so lock-free hot-path readers such as isVideoStageOccluded
+	// never race the UI thread or take cs.mu per frame.
+	sessionToastTextAtomic atomic.Value // stores string
+	// fileTransferVisible mirrors fileTransfer.visible (guarded by
+	// fileTransfer.mu) for the per-frame isVideoStageOccluded hot path.
+	fileTransferVisible atomic.Bool
 	sessionToastTone   badgeTone
 	sessionToastSeq    uint64
 	fileTransfer       sessionFileTransferState
@@ -337,6 +345,14 @@ type controllerSession struct {
 	presenterBridge    presenterBridgeState
 	relMouse           relativeMouseState
 	gamepad            gamepadSessionState
+	// fileMgrPtr mirrors fileMgr (set once by ensureFileManager) so
+	// isFileManagerOpen/isFilesMode need no cs.mu on the video hot path.
+	fileMgrPtr atomic.Pointer[sessionFileManager]
+	// occludedUIPart caches the UI-thread-only plain-bool occlusion verdict
+	// (popovers / fullscreen chrome), refreshed once per UI redraw, so the
+	// per-frame video hot path (videoDisplayLoop goroutine) never reads plain
+	// UI-written bools — that was a data race (round-2 CR).
+	occludedUIPart atomic.Bool
 }
 
 func (a *app) beginStartSession(timeout time.Duration) (uint64, context.Context, context.CancelFunc) {
@@ -1049,7 +1065,7 @@ func (a *app) sessionView(c *ui.Context) {
 		return
 	}
 	cs := a.session
-	if cs != nil && isVideoStageOccluded(cs) {
+	if cs != nil && cs.refreshOccludedUIPartAndCheck() {
 		cs.hideNativePresenter()
 	}
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
@@ -1500,10 +1516,27 @@ func (cs *controllerSession) expireRemoteWarningIfNeeded() {
 	cs.mu.Unlock()
 }
 
+// sessionToastSnapshot returns the current session toast text without taking
+// cs.mu (the writer runs on the UI thread; the atomic mirror keeps this race-free
+// on the per-frame video hot path).
+func (cs *controllerSession) sessionToastSnapshot() string {
+	if cs == nil {
+		return ""
+	}
+	if v, ok := cs.sessionToastTextAtomic.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
 func (cs *controllerSession) activeRemoteWarning() (protocol.ErrorCode, string) {
 	if cs == nil {
 		return "", ""
 	}
+	// Hot path (called from isVideoStageOccluded several times per frame): once
+	// the warning subsystem is bound, a false hasRemoteWarningAtomic means there
+	// is no warning and we return without touching cs.mu — the session-wide
+	// mutex the MyGo UI thread also needs.
 	if cs.remoteWarningBound.Load() && !cs.hasRemoteWarningAtomic.Load() {
 		return "", ""
 	}

@@ -148,7 +148,7 @@ func TestSessionToolbarPopoversAndCompactLayout(t *testing.T) {
 	cs.firstFrameReady.Store(true)
 	a.session = cs
 
-	tt := ui.NewTester(a.sessionView, 960, 600)
+	tt := ui.NewTester(a.sessionView, 960, 760)
 
 	// 1. Default state: secondary controls are collapsed inside popovers, leaving maximum stage height.
 	if cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen {
@@ -300,7 +300,7 @@ func TestSessionToolbarClampsOutOfBoundsCodecIndexWhenChoicesShrink(t *testing.T
 	cs.firstFrameReady.Store(true)
 	a.session = cs
 
-	tt := ui.NewTester(a.sessionView, 960, 600)
+	tt := ui.NewTester(a.sessionView, 960, 760)
 	if err := tt.Click("Display settings"); err != nil {
 		t.Fatalf("click Display settings with OOB videoCodecIndex: %v", err)
 	}
