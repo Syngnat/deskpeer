@@ -430,6 +430,7 @@ func (cs *controllerSession) bindChannels() {
 	})
 	cs.bindAtomicInputChannels()
 	cs.remoteWarningBound.Store(true)
+	go runInputChannelWatchdog(cs)
 	cs.filesReadyBound.Store(true)
 	cs.channels.Input.OnOpen(func() {
 		cs.setInputReady(true)
