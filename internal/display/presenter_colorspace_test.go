@@ -32,12 +32,16 @@ func TestWindowsVideoProcessorSetsColorSpaces(t *testing.T) {
 }
 
 // The packed color-space constants must match the D3D11_VIDEO_PROCESSOR_COLOR_SPACE
-// bitfield layout: Usage:1, RGBRange:1, YCbCrMatrix:1, YCbCr_xvYCC:1, NominalRange:2.
+// bitfield layout (LSB first): Usage:1 (bit0), RGB_Range:1 (bit1, 0=full/1=studio),
+// YCbCr_Matrix:1 (bit2, 0=BT.601/1=BT.709), YCbCr_xvYCC:1 (bit3),
+// Nominal_Range:2 (bits4-5, 0=16_235 / 1=0_255 / 2=mixed).
 func TestVideoProcessorColorSpaceBitLayout(t *testing.T) {
-	if bt709LimitedYCbCrInput != 1<<2|1<<4 {
-		t.Fatalf("bt709LimitedYCbCrInput = %#x, want YCbCrMatrix=1 + NominalRange=normal(1<<4)", bt709LimitedYCbCrInput)
+	// NV12 input from the host encoders is BT.709 limited: matrix bit set, nominal range 16_235 (0).
+	if bt709LimitedYCbCrInput != 1<<2 {
+		t.Fatalf("bt709LimitedYCbCrInput = %#x, want YCbCr_Matrix=1 (BT.709) + Nominal_Range=0 (16_235) => 0x4", bt709LimitedYCbCrInput)
 	}
-	if bt709FullRGBOutput != 1<<1|2<<4 {
-		t.Fatalf("bt709FullRGBOutput = %#x, want RGBRange=1 + NominalRange=full(2<<4)", bt709FullRGBOutput)
+	// BGRA8 back buffer is full-range RGB: RGB_Range=0 (full), Nominal_Range=1 (0_255).
+	if bt709FullRGBOutput != 1<<4 {
+		t.Fatalf("bt709FullRGBOutput = %#x, want RGB_Range=0 (full) + Nominal_Range=1 (0_255) => 0x10", bt709FullRGBOutput)
 	}
 }
