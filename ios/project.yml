@@ -29,8 +29,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: top.syngnat.deskpeer.ios
         INFOPLIST_FILE: DeskPeerApp/Resources/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: "0.1.16"
-        CURRENT_PROJECT_VERSION: "116"
+        MARKETING_VERSION: "0.1.17"
+        CURRENT_PROJECT_VERSION: "117"
         SWIFT_VERSION: "5.0"
         SUPPORTS_MACCATALYST: NO
         TARGETED_DEVICE_FAMILY: "1,2"

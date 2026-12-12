@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.17
+
+### 中文
+
+- **修复**：剪贴板改为分片传输（大幅图片不再拖慢输入）、macOS 密码框等安全输入场景给出明确提示、解码抖动不再触发整段卡顿、仅观看模式可一键退出。
+
+#### 技术细节
+
+- PR #133：新增 `internal/session/chunked.go`，>48KiB 剪贴板载荷按 `[0x80|kind][msgID][total][index][len][chunk]` 分帧，接收端按 msgID 组装（8MiB 上限 + 15s TTL），发送端 2MiB 背压/5s 超时；16MiB SCTP 窗口降为兜底（L-133）。darwin `Inject` 对 key/text 先查 `IsSecureEventInputEnabled()`，命中返回 `ErrSecureInput` 并上报可读 ControlError（L-135）。`nativeDecodeQueueCap` 4→8；IVF 队列溢出只丢 P 帧不再重置关键帧门闩（L-134）。`encoderSettled()` 前的 PLI 记入 `pendingKeyframe` 并在 settle 结束后兑现（L-134）。`SessionState.ViewOnly` 计入 `localViewOnly`，View only 胶囊可点击 `ClearLocalViewOnly` 恢复输入（L-135）。
+
+### English
+
+- **Fixed**: clipboard payloads are chunked (large screenshots no longer stall input), macOS secure-input blocks are reported, short decoder jitter no longer freezes the stream, and view-only can be exited with one click.
+
+#### Technical Details
+
+- PR #133: new `internal/session/chunked.go` splits >48KiB clipboard payloads into `[0x80|kind][msgID][total][index][len][chunk]` frames reassembled by msgID (8MiB cap, 15s TTL) with 2MiB send backpressure; the 16MiB SCTP window is now only a backstop (L-133). darwin `Inject` checks `IsSecureEventInputEnabled()` for key/text and reports `ErrSecureInput` (L-135). `nativeDecodeQueueCap` 4→8 and IVF queue overflow drops only P-frames without resetting the keyframe latch (L-134). A PLI received during `encoderSettled()` is stored in `pendingKeyframe` and served after settle (L-134). `SessionState.ViewOnly` includes `localViewOnly`, and the View only chip clears it on click (L-135).
+
 ## 0.1.16
 
 ### 中文
