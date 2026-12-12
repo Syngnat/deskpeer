@@ -382,6 +382,12 @@ type liveSession struct {
 	scaleApplyMu   sync.Mutex
 	scaleApplyTimer *time.Timer
 	scaleApplyAt   time.Time
+	// keyframeRescueMu guards keyframeRescueTimer: when the PLI-storm cooldown
+	// suppresses a software encoder restart, the controller keeps decoding
+	// nothing (0 fps) until the cooldown ends. The rescue fires one restart
+	// after a short delay so a keyframe arrives promptly instead.
+	keyframeRescueMu    sync.Mutex
+	keyframeRescueTimer *time.Timer
 	// softwareBitrateGate paces software-encoder FFmpeg restarts caused by
 	// ABR scale steps (see rtcpSoftwareBitrateRestartCooldown).
 	softwareBitrateGate    softwareBitrateRestartGate
@@ -2891,6 +2897,7 @@ func (s *liveSession) close() {
 		s.stopAudio(audio.SourceMicrophone)
 		s.stopVideo()
 		s.stopScaleApplyTimer()       // PR #114 trailing PLI-storm apply timer
+		s.stopKeyframeRescueTimer()   // PLI-storm keyframe rescue restart timer
 		s.softwareBitrateGate.stop() // coalesced software bitrate restart timer
 		s.closeGamepads()
 		if s.cancel != nil {

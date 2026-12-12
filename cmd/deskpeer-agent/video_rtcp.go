@@ -433,6 +433,54 @@ func (s *liveSession) flushSoftwareBitrateReconfigure() {
 	s.requestVideoReconfigure()
 }
 
+var rtcpSoftwareKeyframeRescueDelay = 3 * time.Second
+
+// armKeyframeRescue restarts the software encoder after a short delay when a
+// PLI-storm cooldown suppressed the restart: the controller is waiting for a
+// keyframe and every extra second is 0 fps. Only one rescue is armed at a
+// time; a storm that arrives while one is pending is covered by it.
+func (s *liveSession) armKeyframeRescue() {
+	if s == nil {
+		return
+	}
+	s.keyframeRescueMu.Lock()
+	defer s.keyframeRescueMu.Unlock()
+	if s.keyframeRescueTimer != nil {
+		return
+	}
+	s.keyframeRescueTimer = time.AfterFunc(rtcpSoftwareKeyframeRescueDelay, func() {
+		s.keyframeRescueMu.Lock()
+		s.keyframeRescueTimer = nil
+		s.keyframeRescueMu.Unlock()
+		select {
+		case <-s.done:
+			return
+		default:
+		}
+		if s.currentVideoCodec() == "" {
+			return
+		}
+		if s.agent != nil {
+			s.agent.log.Warn("keyframe rescue: restarting software encoder because the controller is still waiting for a keyframe")
+		}
+		s.requestVideoReconfigure()
+	})
+}
+
+// stopKeyframeRescueTimer disarms a pending rescue, called from close so the
+// timer cannot restart a torn-down session.
+func (s *liveSession) stopKeyframeRescueTimer() {
+	if s == nil {
+		return
+	}
+	s.keyframeRescueMu.Lock()
+	defer s.keyframeRescueMu.Unlock()
+	if s.keyframeRescueTimer != nil {
+		s.keyframeRescueTimer.Stop()
+		s.keyframeRescueTimer = nil
+	}
+}
+
 // stopScaleApplyTimer disarms the pending PLI-storm trailing apply timer.
 // Called from liveSession.close: after teardown the timer closure must not run
 // requestBitrateChangeReconfigure into a dead session.
@@ -797,6 +845,11 @@ func (s *liveSession) requestKeyframe() {
 			// (L-104); otherwise the agent keeps flooding at the old bitrate
 			// and the storm loops forever at 0 fps.
 			s.scheduleSoftwareBitrateApply(rtcpSoftwareKeyframeRestartCooldown - sinceSoftwareRestart)
+			// The bitrate step-down only lands at the cooldown's tail, which can be
+			// 20s away while the controller decodes nothing (0 fps). Arm a short
+			// rescue restart so a keyframe arrives within ~3s; if the link is still
+			// hostile the next storm steps the bitrate down again.
+			s.armKeyframeRescue()
 			return
 		}
 

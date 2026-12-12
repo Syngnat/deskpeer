@@ -1278,3 +1278,11 @@
 - **证据**：旧 `cmd/deskpeer/session_input_watchdog.go`（仅 Input、`retried` 一次性）；`cmd/deskpeer/session_controller.go` 的 `sendVideoSettings()` 走 `session.SendControl` 且错误被 `_ =` 吞掉；agent `handleControl` 无 recover。修复后：`session_input_watchdog.go` 三检测器（Input 未开/Input 拥塞/Control 无 pong）+ 3 次退避重连；`internal/protocol` 新增 `ControlPing`/`ControlPong`；agent 回 pong 并 recover。守卫测试：`TestInputChannelWatchdogExitsOnDone`、`TestInputChannelWatchdogNoMediaNoRetry`。
 - **Seen**：1×（2026-12-12）
 - **正确做法**：跨传输的健康判定必须"应用层心跳 + 多发重试"；任何"设置无反应"先查控制通道是否还活着，而不是怀疑 UI/编码器；重连类自愈逻辑要写成可重复触发而非一次性开关。
+
+### L-130 软件编码器（VP9/VP8/AV1）在 PLI 风暴冷却期内必须有关键帧救援重启：只排降档不产关键帧会让控制器 0fps 长达 20 秒
+
+- **规则**：`requestKeyframe` 的 `skipSoftwareRestart` 分支除了把降档排到冷却尾缘（L-104/L-111）之外，必须再武装一次短延迟（默认 3s）的"关键帧救援"重启（`armKeyframeRescue`）：软件编码器唯一能产出关键帧的途径是重启编码管线，控制器在等待关键帧时每一秒都是 0fps，不能等 20s 冷却到期。救援重启同时只允许一个（有 pending 时不重复武装），会话 close 时必须 stop（`stopKeyframeRescueTimer`），避免对已拆会话重启。原生编码器路径仍走 `tryForceIDRRateLimited`（2s 冷却），不受影响。
+- **原因**：2026-12-12 现场：Windows 控制 macOS 间歇性 0fps（用户多次报告"还是会出现 0fps"）。代码推导：软件编码器收到 PLI 只有 `burstCount>=3 && recovery backoff 过了` 才进入风暴处理；若距上次软件关键帧重启 < `rtcpSoftwareKeyframeRestartCooldown`(20s)，走 `skipSoftwareRestart` 只 CAS 降档并 `return`，**不产生关键帧**；控制器 `waitingForKeyframe` 期间 PLI 每 1050ms 重试，但关键帧最坏要等 20s 冷却结束或 20s 自然 GOP，期间解码器零输出（顶栏 0fps）。
+- **证据**：`cmd/deskpeer-agent/video_rtcp.go` 的 `requestKeyframe`（`skipSoftwareRestart` 分支原仅 `scheduleSoftwareBitrateApply`）；`rtcpSoftwareKeyframeRestartCooldown = 20s`、`rtcpPLIStormThreshold = 3/8s`、GOP 20s（`video_policy.go:647`）。守卫测试：`cmd/deskpeer-agent/video_rtcp_rescue_test.go` 的 `TestPLIStormSkipArmsKeyframeRescue`（旧代码在此测试下超时：cooldown 内风暴后 2s 内没有任何重启信号）。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：任何"等待关键帧"的状态都必须有有界的关键帧产出路径——不能只做码率控制；"重启代价高"不等于"可以 0fps 等 20 秒"；救援定时器要单飞、可停、随会话关闭清理。
