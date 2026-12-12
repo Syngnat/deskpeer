@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.14
+
+### 中文
+
+- **修复**：修复 Windows 控制 macOS 时选择 AV1 编码会闪退的问题——D3D11 VideoProcessor 的调用顺序调整为先设置输出/流矩形、再设置色彩空间、最后执行 Blit，避免部分显卡驱动在该路径上访问违规。
+
+#### 技术细节
+
+- PR #126：`videoProcessorBlitLocked` 内 vtable 调用顺序固定为 13(输出目标矩形) → 14(输出背景色) → 30(流源矩形) → 31(流目标矩形) → 28(流色彩空间) → 15(输出色彩空间) → 53(Blt)；槽位判零守卫与 HRESULT 检查保留，失败走 CPU 回退；经验条目 L-126。临时规避：环境变量 `DESKPEER_DISPLAY_NATIVE=0`。
+
+### English
+
+- **Fixed**: fixed a crash on Windows when controlling macOS with AV1 selected — D3D11 VideoProcessor calls are now ordered rects first, then color spaces, then Blt, avoiding an access violation in some GPU drivers.
+
+#### Technical Details
+
+- PR #126: `videoProcessorBlitLocked` vtable call order is now 13 (output target rect) → 14 (output background) → 30 (stream source rect) → 31 (stream dest rect) → 28 (stream color space) → 15 (output color space) → 53 (Blt); null-slot guards and HRESULT checks kept, failures fall back to the CPU path; lesson L-126. Workaround if still crashing: set `DESKPEER_DISPLAY_NATIVE=0`.
+
 ## 0.1.13
 
 ### 中文
