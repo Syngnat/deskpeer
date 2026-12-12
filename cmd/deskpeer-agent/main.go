@@ -2022,6 +2022,14 @@ func (s *liveSession) handleControl(data []byte) {
 		}
 	case protocol.ControlVideo:
 		if message.Video != nil {
+			// A dropped settings change must be user-visible: without an
+			// enumerable display the controller would otherwise keep showing a
+			// codec/resolution that never applied (2026-12-12 field report).
+			// Only explicit requests report here; internal startup paths stay quiet.
+			if _, ok := s.currentMonitor(); !ok {
+				s.sendControlError(protocol.ErrorCodeDesktopUnavailable, "no active display is available to apply video settings")
+				return
+			}
 			s.applyVideoSettings(message.Video)
 			s.startOnce.Do(s.startVideo)
 		}
@@ -2650,10 +2658,6 @@ func (s *liveSession) currentMonitor() (capture.Monitor, bool) {
 func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) protocol.VideoSettings {
 	monitor, ok := s.currentMonitor()
 	if !ok {
-		// Without an enumerable monitor the whole settings change is dropped.
-		// Report it instead of leaving the controller's UI claiming a codec or
-		// resolution that never took effect (2026-12-12 field report).
-		s.sendControlError(protocol.ErrorCodeVideo, "no active display is available to apply video settings")
 		return protocol.VideoSettings{}
 	}
 	previous := s.videoSettings.Load()
