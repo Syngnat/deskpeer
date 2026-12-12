@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.15
+
+### 中文
+
+- **修复**：修复「画面还在但键盘鼠标输入全部失效」的问题——输入通道新增看门狗，10 秒内未就绪或持续阻塞时自动重连一次。
+
+#### 技术细节
+
+- PR #129：controller 新增 `runInputChannelWatchdog`（`cmd/deskpeer/session_input_watchdog.go`，`bindChannels` 启动），监控 input DataChannel 10 秒未打开或 `BufferedAmount` 超过 8MiB 持续 10 秒且媒体正常时，自动重试会话一次；agent `input_queue.go` 工作循环加 recover，防止单次 panic 中断队列；新增 `session_input_watchdog_test.go`；经验条目 L-127。
+
+### English
+
+- **Fixed**: fixed lost keyboard and mouse input while video keeps playing — an input-channel watchdog now reconnects the session once when the channel stalls for 10 seconds.
+
+#### Technical Details
+
+- PR #129: controller `runInputChannelWatchdog` (`cmd/deskpeer/session_input_watchdog.go`, started from `bindChannels`) retries the session once when the input DataChannel is not open for 10s or `BufferedAmount` stays above 8MiB for 10s while media is healthy; agent `input_queue.go` run loop now recovers from panics; added `session_input_watchdog_test.go`; lesson L-127.
+
 ## 0.1.14
 
 ### 中文
