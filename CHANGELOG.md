@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.12
+
+### 中文
+
+- **修复**：修复 Windows 控制 macOS 时，AV1 / HEVC / H.264 硬件编码画面整体发灰的问题。GPU 直出路径现在正确标注 BT.709 色彩空间，与 VP9 / VP8 软解路径亮度一致。
+
+#### 技术细节
+
+- PR #119：Windows D3D11 `VideoProcessorBlt` 之前未设置输入/输出色彩空间，VideoProcessor 默认按 BT.601 解码 BT.709 NV12 导致画面发灰；现在 blit 前显式设置 stream 色彩空间为 BT.709 limited、输出为 BT.709 RGB full（vtable 槽位 28/15），并新增源码级守卫测试。
+
+### English
+
+- **Fixed**: Fixed the grey picture when controlling macOS from Windows with AV1 / HEVC / H.264 hardware encoding; the GPU direct path now uses the correct BT.709 color space.
+
+#### Technical Details
+
+- PR #119: the Windows D3D11 `VideoProcessorBlt` path never set input/output color spaces, so the processor assumed BT.601 for BT.709 NV12 input and rendered grey; it now sets the stream color space to BT.709 limited and the output to BT.709 RGB full (vtable slots 28/15) with source-level guard tests.
+
+
 ## 0.1.11
 
 ### 中文
