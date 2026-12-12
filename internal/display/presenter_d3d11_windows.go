@@ -223,10 +223,24 @@ func (p *windowsPresenter) videoProcessorBlitLocked(srcTexPtr uintptr, backBuf *
 	// Without these, the VideoProcessor defaults to BT.601 and the whole
 	// picture renders grey/dark (2026-12-12 field report: AV1/HEVC/H.264 grey,
 	// VP9/VP8 fine because they took the CPU path with correct metadata).
-	// ID3D11VideoContext vtable: [15]=VideoProcessorSetOutputColorSpace,
-	// [28]=VideoProcessorSetStreamColorSpace (both stable d3d11.h ABI).
-	// Guard the slots: a zero/invalid slot means the interface is not what we
-	// think it is — bail out instead of calling a bad pointer.
+	// ID3D11VideoContext vtable slots (stable d3d11.h ABI): [13]=VideoProcessorSetOutputTargetRect,
+	// [14]=VideoProcessorSetOutputBackgroundColor, [30]=VideoProcessorSetStreamSourceRect,
+	// [31]=VideoProcessorSetStreamDestRect, [53]=VideoProcessorBlt,
+	// [15]=VideoProcessorSetOutputColorSpace, [28]=VideoProcessorSetStreamColorSpace.
+	// Order matters: configure the output/stream rects FIRST, then the color spaces —
+	// calling SetStreamColorSpace(Enable=1) before the stream has a source rect makes some
+	// drivers access-violate (2026-12-12 field report: AV1 zero-copy blit crashed on Windows
+	// only when the native presenter was visible, i.e. exactly this path).
+	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[13], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 1, uintptr(unsafe.Pointer(&targetRect)))
+	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[14], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, uintptr(unsafe.Pointer(&bgBlack[0])))
+	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[30], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 1, uintptr(unsafe.Pointer(&sRect)))
+	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[31], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 1, uintptr(unsafe.Pointer(&dRect)))
+
+	// Color spaces: the decoded NV12/AYUV frames are BT.709 limited-range (what
+	// the host encoders emit); the swapchain back buffer is full-range RGB.
+	// Without these, the VideoProcessor defaults to BT.601 and the whole
+	// picture renders grey/dark. Guard the slots: a zero/invalid slot means the
+	// interface is not what we think it is — bail out instead of calling a bad pointer.
 	if p.videoCtx == nil || p.videoCtx.vtbl == nil || p.videoCtx.vtbl[28] == 0 || p.videoCtx.vtbl[15] == 0 || p.vproc == nil {
 		return fmt.Errorf("video context/processor not ready for color space setup")
 	}
@@ -240,11 +254,6 @@ func (p *windowsPresenter) videoProcessorBlitLocked(srcTexPtr uintptr, backBuf *
 	if !hresultOK(hr) {
 		return fmt.Errorf("VideoProcessorSetOutputColorSpace failed: 0x%08x", uint32(hr))
 	}
-
-	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[13], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 1, uintptr(unsafe.Pointer(&targetRect)))
-	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[14], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, uintptr(unsafe.Pointer(&bgBlack[0])))
-	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[30], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 1, uintptr(unsafe.Pointer(&sRect)))
-	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[31], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 1, uintptr(unsafe.Pointer(&dRect)))
 
 	stream := d3d11VideoProcessorStream{Enable: 1, PInputSurface: uintptr(unsafe.Pointer(inView))}
 	hr, _, _ = syscall.SyscallN(p.videoCtx.vtbl[53], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), uintptr(unsafe.Pointer(outView)), 0, 1, uintptr(unsafe.Pointer(&stream)))
