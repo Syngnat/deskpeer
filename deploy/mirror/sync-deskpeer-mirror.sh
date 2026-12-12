@@ -51,8 +51,14 @@ done
 ssh_mirror "mkdir -p '$ROOT/deskpeer/releases/download/$tag' '$ROOT/deskpeer-updates/releases/download/$tag' '$ROOT/deskpeer/releases/latest/download' '$ROOT/deskpeer-updates/releases/latest/download'"
 
 for repo in "${REPOS[@]}"; do
-  echo "==> uploading $repo assets"
-  rsync_mirror "$work/$repo/" "$HOST:$ROOT/$repo/releases/download/$tag/"
+  echo "==> uploading $repo assets (x${DESKPEER_MIRROR_PARALLEL:-8} parallel streams)"
+  # One rsync per file in parallel: a single SSH/rsync stream across a high-RTT,
+  # high-loss path (GitHub-hosted runner -> mainland China, ~250ms RTT with heavy
+  # reordering) collapses to KB/s and never finishes inside the job timeout;
+  # N parallel streams multiply the effective throughput. --partial --inplace keeps
+  # resumability across retries.
+  parallel="${DESKPEER_MIRROR_PARALLEL:-8}"
+  ( cd "$work/$repo" && ls -1 ) | xargs -P "$parallel" -I{} rsync -a --partial --inplace --whole-file -e "ssh $SSH_OPTS" "$work/$repo/{}" "$HOST:$ROOT/$repo/releases/download/$tag/{}"
 done
 
 # `releases/latest/download` is what the desktop updater and install scripts hit.
