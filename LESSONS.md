@@ -1245,3 +1245,11 @@
 - **Seen**：1×（2026-12-12）
 - **正确做法**：大文件跨高时延路径同步一律并行多流 + 超时留足；国内可达的目标优先在国内节点执行；任何"上传卡住"先 `ss -tni` 看 RTT/重排/重传确认是网络而非目标盘，再决定并行度或换节点。
 
+### L-126 Windows D3D11 VideoProcessor 调用顺序敏感：必须先设置输出/流矩形（vtable 13/14/30/31），再设置色彩空间（15/28），最后 Blt（53）；色彩空间调用前置会让部分显卡驱动在 blit 时访问违规闪退
+
+- **规则**：`videoProcessorBlitLocked` 内 ID3D11VideoContext 的调用顺序固定为：SetOutputTargetRect(13) → SetOutputBackgroundColor(14) → SetStreamSourceRect(30) → SetStreamDestRect(31) → SetStreamColorSpace(28, Enable=1) → SetOutputColorSpace(15, Enable=1) → VideoProcessorBlt(53)。色彩空间两调用严禁放在矩形调用之前；vtable 槽位必须先判零再调用（防御坏指针），返回值 HRESULT 必须检查，失败返回 error 走上层 CPU 回退，不得忽略。
+- **原因**：2026-12-12 现场：v0.1.12 在 `videoProcessorBlitLocked` 里把 `vtbl[28]/vtbl[15]` 放在矩形调用之前，Windows 控制 macOS 选 AV1（硬解零拷贝 GPU 纹理走该 blit 路径）且原生 presenter 可见时闪退；打开诊断/弹层时 presenter 隐藏走 CPU 路径不闪退，切到 VP9（软解走 CPU 路径）不闪退——与"仅 GPU blit 路径崩溃"完全吻合。v0.1.11 无这两处调用时同路径不崩（只是画面发灰）。疑似部分驱动在 stream 尚无 source rect 时响应 SetStreamColorSpace(Enable=1) 导致 AV。
+- **证据**：`git diff v0.1.11 v0.1.13 -- internal/display/presenter_d3d11_windows.go` 显示该文件唯一增量就是这两处调用；现场现象"AV1 闪退 / 诊断打开不闪退 / VP9 不闪退"与零拷贝 GPU 路径的开关条件一一对应。最终定论需 Windows 真机 crash log（`%APPDATA%\DeskPeer\deskpeer-crash.log` 的 Go panic 堆栈，或事件查看器的 AV 故障模块）。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：COM vtable 调用按文档依赖顺序来，新增调用要查"被调方要求先决条件"；闪退先拿 crash log 区分 Go panic（crashlog 有堆栈）与系统级 AV（看事件查看器）；临时规避可用 `DESKPEER_DISPLAY_NATIVE=0` 强制 CPU 呈现路径。
+
