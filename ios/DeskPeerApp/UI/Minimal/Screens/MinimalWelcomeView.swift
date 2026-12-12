@@ -77,19 +77,19 @@ struct MinimalWelcomeView: View {
                     .foregroundStyle(p.textMuted)
                     .padding(.top, 5)
 
-                MinimalCard(padding: 18) {
+                DeskPeerCard(padding: 18, radius: 16) {
                     HStack(spacing: 6) {
-                        MinimalChip(text: L10n.t("登录"), selected: modeIndex == 0) {
+                        DeskPeerChip(label: L10n.t("登录"), selected: modeIndex == 0) {
                             modeIndex = 0
                             localError = nil
                         }
-                        MinimalChip(text: L10n.t("注册账号"), selected: modeIndex == 1) {
+                        DeskPeerChip(label: L10n.t("注册账号"), selected: modeIndex == 1) {
                             modeIndex = 1
                             localError = nil
                         }
                     }
 
-                    MinimalFieldBox(focused: focusedField == .email) {
+                    DeskPeerFieldChrome(focused: focusedField == .email) {
                         TextField(L10n.t("邮箱"), text: $email)
                             .textInputAutocapitalization(.never)
                             .keyboardType(.emailAddress)
@@ -99,7 +99,7 @@ struct MinimalWelcomeView: View {
                     }
                     .padding(.top, 14)
 
-                    MinimalFieldBox(focused: focusedField == .password) {
+                    DeskPeerFieldChrome(focused: focusedField == .password) {
                         HStack(spacing: 8) {
                             Group {
                                 if showPassword {
@@ -128,7 +128,7 @@ struct MinimalWelcomeView: View {
                             .font(.system(size: 12))
                             .foregroundStyle(p.textMuted)
                             .padding(.top, 6)
-                        MinimalFieldBox(focused: focusedField == .confirm) {
+                        DeskPeerFieldChrome(focused: focusedField == .confirm) {
                             SecureField(L10n.t("确认密码"), text: $confirm)
                                 .focused($focusedField, equals: .confirm)
                                 .onChange(of: confirm) { _ in localError = nil }
@@ -143,12 +143,11 @@ struct MinimalWelcomeView: View {
                             .padding(.top, 10)
                     }
 
-                    MinimalPillButton(
-                        title: modeIndex == 0 ? L10n.t("登录") : L10n.t("创建账号"),
-                        filled: true,
-                        disabled: vm.isBusy,
+                    DeskPeerButton(
+                        label: modeIndex == 0 ? L10n.t("登录") : L10n.t("创建账号"),
                         loading: vm.isBusy,
-                        expands: true
+                        disabled: vm.isBusy,
+                        fullWidth: true
                     ) {
                         submit()
                     }
@@ -156,7 +155,7 @@ struct MinimalWelcomeView: View {
                 }
                 .padding(.top, 18)
 
-                MinimalCard(padding: 16) {
+                DeskPeerCard(padding: 16, radius: 16) {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(L10n.t("有远控码？"))
@@ -202,16 +201,16 @@ struct MinimalWelcomeView: View {
             Text(L10n.t("留空使用默认官方节点，或填写你的自建 HTTPS 端点。"))
                 .font(.system(size: 12))
                 .foregroundStyle(p.textSecondary)
-            MinimalFieldBox(focused: true) {
+            DeskPeerFieldChrome(focused: true) {
                 TextField("https://signal.example.com:8443", text: $serverInput)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             }
             HStack(spacing: 8) {
-                MinimalPillButton(title: L10n.t("测速"), filled: false) {
+                DeskPeerButton(label: L10n.t("测速"), variant: .secondary) {
                     Task { await vm.pingServer(manual: true) }
                 }
-                MinimalPillButton(title: L10n.t("保存"), filled: true) {
+                DeskPeerButton(label: L10n.t("保存")) {
                     Task {
                         await vm.updateServerURL(serverInput)
                         showServerSheet = false

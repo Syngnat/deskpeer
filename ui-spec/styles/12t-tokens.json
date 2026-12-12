@@ -1,0 +1,149 @@
+{
+  "schemaVersion": 2,
+  "presetId": "12t",
+  "nameZh": "12T 曜石紫",
+  "nameEn": "12T Obsidian Plum",
+  "material": "flat",
+  "colors": {
+    "canvasBg": { "light": "#F6F2F9", "dark": "#141117" },
+    "surface": { "light": "#FFFFFF", "dark": "#1D1821" },
+    "surfaceAlt": { "light": "#EDE6F3", "dark": "#241E29" },
+    "surfaceHover": { "light": "#E5DCF0", "dark": "#2C2533" },
+    "border": { "light": "#DFD6E8", "dark": "#322938", "highContrastLight": "#C9BCD6", "highContrastDark": "#4A3D55" },
+    "controlBorder": { "light": "#7A6C88", "dark": "#7E6F8E", "highContrastLight": "#5A4B68", "highContrastDark": "#A998B8" },
+    "textPrimary": { "light": "#141117", "dark": "#F6EFFA", "highContrastLight": "#000000", "highContrastDark": "#FFFFFF" },
+    "textSecondary": { "light": "#5A4E66", "dark": "#A498B0", "highContrastLight": "#3A2F44", "highContrastDark": "#D8CBE4" },
+    "textMuted": { "light": "#6E627C", "dark": "#8C7FA0", "highContrastLight": "#4A3D55", "highContrastDark": "#C2B4CE" },
+    "textOnPrimary": { "light": "#FFFFFF", "dark": "#141117" },
+    "accent": { "light": "#4F46E5", "dark": "#F0A66D" },
+    "accentSoft": { "light": "#E7E8FF", "dark": "#2F211B" },
+    "accentBorder": { "light": "#C2C5FA", "dark": "#6B4429" },
+    "accentText": { "light": "#FFFFFF", "dark": "#141117" },
+    "danger": { "light": "#B4233C", "dark": "#FB7185" },
+    "dangerSoft": { "light": "#FCE8EC", "dark": "#381922" },
+    "success": { "light": "#047857", "dark": "#34D399" },
+    "successSoft": { "light": "#E1F5EE", "dark": "#142E27" },
+    "warning": { "light": "#8A5600", "dark": "#FBBF24" },
+    "warningSoft": { "light": "#F5E9D3", "dark": "#352814" },
+    "focusRingSolid": { "light": "#4338CA", "dark": "#F0A66D", "highContrastLight": "#312E81", "highContrastDark": "#FFD7B0" },
+    "divider": { "light": "#DFD6E8", "dark": "#322938", "highContrastLight": "#C9BCD6", "highContrastDark": "#4A3D55" },
+    "stageBg": { "light": "#F6F2F9", "dark": "#0D0B10" },
+    "stageSurface": { "light": "#FFFFFF", "dark": "#1D1821" },
+    "stageBorder": { "light": "#D6CBE2", "dark": "#322938" },
+    "stageText": { "light": "#141117", "dark": "#F6EFFA" },
+    "stageMuted": { "light": "#5A4E66", "dark": "#A498B0" },
+    "stageAccent": { "light": "#4F46E5", "dark": "#F0A66D" },
+    "stageAccentText": { "light": "#FFFFFF", "dark": "#141117" },
+    "videoCanvasBg": { "light": "#0D0B10", "dark": "#0D0B10" },
+    "keycap": { "light": "#EDE6F3", "dark": "#241E29" },
+    "primaryFill": { "light": "#4F46E5", "dark": "#F0A66D" },
+    "switchKnobOff": { "light": "#FFFFFF", "dark": "#8C7FA0" }
+  },
+  "typography": {
+    "sansFamily": "",
+    "monoFamily": "monospace",
+    "styles": {
+      "title": { "size": 20, "weight": 600, "lineHeight": 26 },
+      "body": { "size": 14, "weight": 400, "lineHeight": 20 },
+      "label": { "size": 13, "weight": 500, "lineHeight": 18 },
+      "caption": { "size": 12, "weight": 400, "lineHeight": 16 },
+      "mono": { "size": 12, "weight": 400, "lineHeight": 16 }
+    }
+  },
+  "radii": {
+    "xs": 6,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 20,
+    "pill": 999
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "xxl": 32
+  },
+  "flatSurfaces": {
+    "primary": {
+      "light": { "fill": "#4F46E5", "hoverFill": "#4338CA", "pressedFill": "#3730A3", "border": "#4F46E5", "content": "#FFFFFF" },
+      "dark": { "fill": "#F0A66D", "hoverFill": "#E89555", "pressedFill": "#D98A4F", "border": "#F0A66D", "content": "#141117" },
+      "borderWidth": 0,
+      "radius": "sm"
+    },
+    "keycap": {
+      "light": { "fill": "#EDE6F3", "hoverFill": "#E5DCF0", "pressedFill": "#DFD5EA", "border": "#DFD6E8", "content": "#141117" },
+      "dark": { "fill": "#241E29", "hoverFill": "#2C2533", "pressedFill": "#352C3D", "border": "#322938", "content": "#F6EFFA" },
+      "borderWidth": 1,
+      "radius": "sm"
+    },
+    "secondary": {
+      "light": { "fill": "#FFFFFF", "hoverFill": "#E7DFF0", "pressedFill": "#DFD5EA", "border": "#DFD6E8", "content": "#141117" },
+      "dark": { "fill": "#241E29", "hoverFill": "#2C2533", "pressedFill": "#352C3D", "border": "#322938", "content": "#F6EFFA" },
+      "borderWidth": 1,
+      "radius": "sm"
+    },
+    "ghost": {
+      "light": { "fill": "", "hoverFill": "#E5DCF0", "pressedFill": "#DFD5EA", "border": "", "content": "#141117" },
+      "dark": { "fill": "", "hoverFill": "#2C2533", "pressedFill": "#352C3D", "border": "", "content": "#F6EFFA" },
+      "borderWidth": 0,
+      "radius": "sm"
+    },
+    "danger": {
+      "light": { "fill": "#FCE8EC", "hoverFill": "#F9D8DF", "border": "#F3C3CD", "content": "#B4233C" },
+      "dark": { "fill": "#381922", "hoverFill": "#47202B", "border": "#5A2834", "content": "#FB7185" },
+      "borderWidth": 1,
+      "radius": "sm"
+    },
+    "dangerSolid": {
+      "light": { "fill": "#B4233C", "hoverFill": "#9F1C33", "pressedFill": "#8A1229", "border": "#B4233C", "content": "#FFFFFF" },
+      "dark": { "fill": "#FB7185", "hoverFill": "#F45B73", "pressedFill": "#E8556C", "border": "#FB7185", "content": "#141117" },
+      "borderWidth": 0,
+      "radius": "sm"
+    },
+    "card": {
+      "light": { "fill": "#FFFFFF", "hoverFill": "#FBF9FD", "border": "#DFD6E8", "content": "#141117" },
+      "dark": { "fill": "#1D1821", "hoverFill": "#241E29", "border": "#322938", "content": "#F6EFFA" },
+      "borderWidth": 1,
+      "radius": "lg"
+    },
+    "hero": {
+      "light": { "fill": "#FFFFFF", "hoverFill": "#FFFFFF", "border": "#DFD6E8", "content": "#141117" },
+      "dark": { "fill": "#1D1821", "hoverFill": "#241E29", "border": "#322938", "content": "#F6EFFA" },
+      "borderWidth": 1,
+      "radius": "xl"
+    },
+    "listRow": {
+      "light": { "fill": "#F6F2F9", "hoverFill": "#EFE9F6", "border": "#DFD6E8", "content": "#141117" },
+      "dark": { "fill": "#1D1821", "hoverFill": "#241E29", "border": "#322938", "content": "#F6EFFA" },
+      "borderWidth": 0,
+      "radius": "sm"
+    },
+    "groove": {
+      "light": { "fill": "#EDE6F3", "hoverFill": "#EDE6F3", "border": "#DFD6E8", "content": "#141117" },
+      "dark": { "fill": "#241E29", "hoverFill": "#241E29", "border": "#322938", "content": "#F6EFFA" },
+      "borderWidth": 1,
+      "radius": "sm"
+    },
+    "thumb": {
+      "light": { "fill": "#FFFFFF", "hoverFill": "#FFFFFF", "border": "#DFD6E8", "content": "#141117" },
+      "dark": { "fill": "#2C2533", "hoverFill": "#2C2533", "border": "#322938", "content": "#F6EFFA" },
+      "borderWidth": 1,
+      "radius": "sm"
+    },
+    "stage": {
+      "light": { "fill": "#F6F2F9", "hoverFill": "#F6F2F9", "border": "#D6CBE2", "content": "#141117" },
+      "dark": { "fill": "#0D0B10", "hoverFill": "#0D0B10", "border": "#322938", "content": "#F6EFFA" },
+      "borderWidth": 1,
+      "radius": "md"
+    },
+    "modal": {
+      "light": { "fill": "#FFFFFF", "hoverFill": "#FFFFFF", "border": "#DFD6E8", "content": "#141117" },
+      "dark": { "fill": "#1D1821", "hoverFill": "#241E29", "border": "#322938", "content": "#F6EFFA" },
+      "borderWidth": 1,
+      "radius": "lg"
+    }
+  }
+}

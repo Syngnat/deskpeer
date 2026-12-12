@@ -53,9 +53,9 @@ struct HomeView: View {
                 BrandLockup(compact: true)
                 Spacer()
                 if let rtt = vm.signalRTTMs {
-                    StatusPill(text: ApiClient.formatRttBadge(rttMs: rtt, edgePop: vm.signalEdgePop), color: p.success)
+                    DeskPeerStatusPill(label: ApiClient.formatRttBadge(rttMs: rtt, edgePop: vm.signalEdgePop), tint: p.success)
                 } else {
-                    StatusPill(text: L10n.t("未连接"), color: p.textMuted)
+                    DeskPeerStatusPill(label: L10n.t("未连接"), tint: p.textMuted)
                 }
                 if vm.user != nil {
                     Button {
@@ -116,7 +116,7 @@ struct HomeView: View {
 
                     // Highlighted QuickCodePanel matching Android
                     Button(action: onOpenGuest) {
-                        PaperPanel(highlighted: true, padding: 0) {
+                        DeskPeerCard(highlighted: true, padding: 0) {
                             HStack(spacing: 11) {
                                 ZStack {
                                     RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -150,12 +150,14 @@ struct HomeView: View {
                     Spacer().frame(height: 16)
 
                     // Search field + Filter chips
-                    DeskPeerFieldBox(label: L10n.t("搜索设备名、分组或 9 位设备码…")) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(p.textMuted)
-                        TextField(L10n.t("搜索设备名、分组或 9 位设备码…"), text: $query)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                    DeskPeerFieldChrome(label: L10n.t("搜索设备名、分组或 9 位设备码…")) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(p.textMuted)
+                            TextField(L10n.t("搜索设备名、分组或 9 位设备码…"), text: $query)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
                     }
 
                     Spacer().frame(height: 10)
@@ -182,7 +184,7 @@ struct HomeView: View {
                     Spacer().frame(height: 14)
 
                     HStack {
-                        SectionLabel(text: L10n.t("我的设备"))
+                        DeskPeerSectionLabel(text: L10n.t("我的设备"))
                         Spacer()
                         if !filteredDevices.isEmpty {
                             Text("\(filteredDevices.count)")
@@ -194,7 +196,7 @@ struct HomeView: View {
                     Spacer().frame(height: 8)
 
                     if filteredDevices.isEmpty {
-                        PaperPanel(padding: 22) {
+                        DeskPeerCard(padding: 22) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .fill(p.accentSoft)
@@ -213,7 +215,7 @@ struct HomeView: View {
                                 .foregroundStyle(p.textSecondary)
                         }
                     } else {
-                        PaperPanel(padding: 0) {
+                        DeskPeerCard(padding: 0) {
                             ForEach(Array(filteredDevices.enumerated()), id: \.element.id) { index, device in
                                 deviceRow(device)
                                 if index < filteredDevices.count - 1 {
@@ -412,7 +414,7 @@ private struct ConnectionSheetView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                SectionLabel(text: L10n.t("会话模式"))
+                DeskPeerSectionLabel(text: L10n.t("会话模式"))
                 Text(L10n.f("连接 “%@”", device.name))
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(p.textPrimary)
@@ -439,7 +441,7 @@ private struct ConnectionSheetView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
 
-                    PrimaryActionButton(title: L10n.t("远程唤醒电脑"), icon: "power") {
+                    DeskPeerButton(label: L10n.t("远程唤醒电脑"), variant: .primary, icon: "power") {
                         onWake(device)
                     }
                 } else {
@@ -504,7 +506,7 @@ private struct ConnectionSheetView: View {
                 .opacity(device.online ? 1 : 0.5)
 
                 if pinMode && device.online {
-                    DeskPeerFieldBox(label: L10n.t("无人值守 PIN"), error: pinError) {
+                    DeskPeerFieldChrome(label: L10n.t("无人值守 PIN"), error: pinError) {
                         SecureField(L10n.t("6 位数字 PIN"), text: $pinInput)
                             .keyboardType(.numberPad)
                             .onChange(of: pinInput) { newVal in
@@ -519,7 +521,7 @@ private struct ConnectionSheetView: View {
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
 
-                    PrimaryActionButton(title: L10n.t("使用 PIN 直连")) {
+                    DeskPeerButton(label: L10n.t("使用 PIN 直连"), variant: .primary) {
                         if pinInput.count != 6 {
                             pinError = L10n.t("无人值守 PIN 必须为 6 位数字。")
                         } else {

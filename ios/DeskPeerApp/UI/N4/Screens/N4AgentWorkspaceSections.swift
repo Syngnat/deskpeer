@@ -15,7 +15,7 @@ struct N4AgentDiscoveredWorkspacesSection: View {
     var body: some View {
         if !visibleWorkspaces.isEmpty {
             VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
-                N4SectionLabel(text: L10n.t("发现的本机工作区"))
+                DeskPeerSectionLabel(text: L10n.t("发现的本机工作区"))
                 ForEach(visibleWorkspaces) { ws in
                     workspaceRow(ws)
                 }
@@ -128,7 +128,7 @@ struct N4AgentAllowedWorkspaceSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
-            N4SectionLabel(text: L10n.t("允许的工作目录"))
+            DeskPeerSectionLabel(text: L10n.t("允许的工作目录"))
             if st.allowedRoots.isEmpty {
                 Text(L10n.t("被控端尚未配置允许的工作目录。"))
                     .font(.system(size: N4TokensGen.textSm))
@@ -278,7 +278,7 @@ struct N4AgentHistorySection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
             HStack {
-                N4SectionLabel(text: L10n.t("最近会话"))
+                DeskPeerSectionLabel(text: L10n.t("最近会话"))
                 Spacer()
                 Button {
                     agentStore.newConversation()

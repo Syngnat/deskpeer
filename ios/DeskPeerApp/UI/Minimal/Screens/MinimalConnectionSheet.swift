@@ -63,7 +63,7 @@ struct MinimalConnectionSheet: View {
                     spacing: 8
                 ) {
                     ForEach(modes, id: \.kind) { mode in
-                        MinimalChip(text: mode.title, selected: sessionKind == mode.kind) {
+                        DeskPeerChip(label: mode.title, selected: sessionKind == mode.kind) {
                             sessionKind = mode.kind
                         }
                     }
@@ -77,11 +77,12 @@ struct MinimalConnectionSheet: View {
                     hintRow(icon: "terminal", text: L10n.t("零画面远程命令行通道，支持切换主机 Shell 环境并收发剪贴板。"))
                 }
 
-                MinimalCard(padding: 14, background: p.surfaceAlt, borderColor: p.border) {
-                    MinimalToggleRow(
+                DeskPeerCard(variant: .inset, padding: 14, radius: 16) {
+                    DeskPeerToggleRow(
+                        isOn: $forceTurn,
                         title: L10n.t("强制使用 TURN 中继"),
                         subtitle: L10n.t("默认 P2P 直连，复杂网络下可开启手动中继。"),
-                        isOn: $forceTurn
+                        variant: .native
                     )
                 }
 
@@ -89,7 +90,7 @@ struct MinimalConnectionSheet: View {
                     Text(L10n.t("无人值守 PIN（可选 6 位数字）"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(p.textSecondary)
-                    MinimalFieldBox(focused: pinFocused) {
+                    DeskPeerFieldChrome(focused: pinFocused) {
                         SecureField(L10n.t("留空直接免确认连接同账号设备"), text: $pin)
                             .keyboardType(.numberPad)
                             .focused($pinFocused)
@@ -106,21 +107,20 @@ struct MinimalConnectionSheet: View {
                 }
 
                 if canWakeOffline {
-                    MinimalPillButton(
-                        title: L10n.t("远程唤醒电脑"),
+                    DeskPeerButton(
+                        label: L10n.t("远程唤醒电脑"),
+                        variant: .secondary,
                         icon: "power",
-                        filled: false,
-                        expands: true,
+                        fullWidth: true,
                         action: onWake
                     )
                 }
 
-                MinimalPillButton(
-                    title: connectTitle,
+                DeskPeerButton(
+                    label: connectTitle,
                     icon: connectIcon,
-                    filled: true,
                     disabled: !device.online,
-                    expands: true
+                    fullWidth: true
                 ) {
                     if !pin.isEmpty && pin.count != 6 {
                         pinError = true

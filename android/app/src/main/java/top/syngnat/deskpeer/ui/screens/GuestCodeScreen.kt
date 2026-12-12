@@ -65,14 +65,14 @@ import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
-import top.syngnat.deskpeer.ui.components.DeskPeerTextField
-import top.syngnat.deskpeer.ui.components.PaperBackground
-import top.syngnat.deskpeer.ui.components.PaperPanel
-import top.syngnat.deskpeer.ui.components.PrimaryActionButton
-import top.syngnat.deskpeer.ui.components.SectionLabel
-import top.syngnat.deskpeer.ui.components.StatusPill
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 
 // GuestCodeScreen implements A03 (Controller-only 12T 3x3 optical code display + native numeric inputs + TURN + Recent Dial History).
 @Composable
@@ -99,7 +99,7 @@ fun GuestCodeScreen(
     var showPin by rememberSaveable { mutableStateOf(false) }
     var permissionMode by rememberSaveable { mutableIntStateOf(0) } // 0=Full, 1=View, 2=Files
 
-    PaperBackground(applyBottomInsets = applyBottomInsets) {
+    DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -110,9 +110,9 @@ fun GuestCodeScreen(
         ) {
             Spacer(Modifier.height(6.dp))
             TopBackBar(title = "", onBack = onBack, trailing = {
-                StatusPill(
+                DesignStatusPill(
                     text = stringResource(if (connectMode == 0) R.string.guest_eyebrow else R.string.guest_eyebrow_unattended),
-                    color = p.accent,
+                    tint = p.accent,
                 )
             })
             Text(stringResource(R.string.guest_title), color = p.textPrimary, style = MaterialTheme.typography.displayMedium)
@@ -121,7 +121,11 @@ fun GuestCodeScreen(
             Spacer(Modifier.height(16.dp))
 
             // Mode Switch + 3x3 Segmented 9-digit Optical Display + Native Numeric Inputs
-            PaperPanel(padding = 16.dp, highlighted = true) {
+            DesignCard(
+                padding = 16.dp,
+                fill = p.surfaceAlt,
+                borderColor = p.accentBorder,
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -184,11 +188,11 @@ fun GuestCodeScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                DeskPeerTextField(
+                DesignField(
                     value = digits,
-                    onValueChange = { raw -> digits = RemoteCodeFormatter.normalize(raw) },
+                    onChange = { raw -> digits = RemoteCodeFormatter.normalize(raw) },
                     label = stringResource(if (connectMode == 0) R.string.label_remote_code else R.string.label_permanent_device_code),
-                    enabled = !uiState.busy,
+                    disabled = uiState.busy,
                     modifier = Modifier
                         .testTag("remote_code_field")
                         .focusRequester(codeFocusRequester),
@@ -223,11 +227,11 @@ fun GuestCodeScreen(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.height(6.dp))
-                    DeskPeerTextField(
+                    DesignField(
                         value = unattendedPin,
-                        onValueChange = { raw -> unattendedPin = raw.filter(Char::isDigit).take(6) },
+                        onChange = { raw -> unattendedPin = raw.filter(Char::isDigit).take(6) },
                         label = stringResource(R.string.guest_pin_label),
-                        enabled = !uiState.busy,
+                        disabled = uiState.busy,
                         modifier = Modifier
                             .testTag("guest_pin_field")
                             .focusRequester(pinFocusRequester),
@@ -355,14 +359,14 @@ fun GuestCodeScreen(
                     connectMode == 1 -> R.string.button_connect_unattended
                     else -> R.string.button_connect_manual
                 }
-                PrimaryActionButton(
+                DesignButton(
                     modifier = Modifier.testTag("connect_now"),
-                    text = stringResource(connectButtonRes),
+                    label = stringResource(connectButtonRes),
                     onClick = {
                         keyboardController?.hide()
                         onConnect(digits, permissionMode, if (connectMode == 1) unattendedPin else "", connectMode == 1, sessionKind)
                     },
-                    enabled = !uiState.busy && digits.length == 9 && (connectMode == 0 || unattendedPin.length == 6),
+                    disabled = !(!uiState.busy && digits.length == 9 && (connectMode == 0 || unattendedPin.length == 6)),
                     loading = uiState.busy,
                     icon = when {
                         isFiles -> Icons.Outlined.FolderCopy
@@ -374,7 +378,7 @@ fun GuestCodeScreen(
 
             if (uiState.recentGuestCodes.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
-                SectionLabel(stringResource(R.string.recent_codes_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+                DesignSectionLabel(stringResource(R.string.recent_codes_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

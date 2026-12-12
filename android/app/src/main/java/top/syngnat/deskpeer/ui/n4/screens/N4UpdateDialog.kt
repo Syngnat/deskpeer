@@ -43,12 +43,12 @@ import top.syngnat.deskpeer.core.update.AvailableUpdate
 import top.syngnat.deskpeer.core.update.UpdateErrorGuide
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.core.update.classifyUpdateError
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import kotlin.math.roundToInt
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 fun N4UpdateDialog(
@@ -160,7 +160,12 @@ private fun N4UpdateDialogHeader(
             Text(text = versionLine, color = n4.textMuted, fontSize = N4TokensGen.TextXs)
         }
         if (hasError) {
-            N4StatusPill(stringResource(R.string.update_error_badge), n4.danger, n4.dangerSoft)
+            DesignStatusPill(
+                text = stringResource(R.string.update_error_badge),
+                foregroundColor = n4.danger,
+                backgroundColor = n4.dangerSoft,
+                dot = false,
+            )
         }
     }
 }
@@ -280,10 +285,11 @@ private fun N4UpdateDialogBody(
                 verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
             ) {
                 Text(stringResource(R.string.update_permission), color = n4.danger, fontSize = N4TokensGen.TextXs)
-                N4SecondaryButton(
-                    text = stringResource(R.string.update_open_settings),
-                    icon = Icons.Outlined.Settings,
+                DesignButton(
+                    label = stringResource(R.string.update_open_settings),
                     onClick = onOpenInstallSettings,
+                    icon = Icons.Outlined.Settings,
+                    variant = DesignButtonVariant.Secondary,
                 )
             }
         }
@@ -306,10 +312,11 @@ private fun N4UpdateDialogFooter(
     onOpenReleases: () -> Unit,
 ) {
     if (errorGuide != null && errorGuide.showGitHubDownload && !state.downloading) {
-        N4SecondaryButton(
-            text = stringResource(R.string.update_download_github),
-            icon = Icons.AutoMirrored.Outlined.OpenInNew,
+        DesignButton(
+            label = stringResource(R.string.update_download_github),
             onClick = onOpenReleases,
+            icon = Icons.AutoMirrored.Outlined.OpenInNew,
+            variant = DesignButtonVariant.Secondary,
         )
         Spacer(Modifier.height(N4TokensGen.SpaceS2))
     }
@@ -318,44 +325,49 @@ private fun N4UpdateDialogFooter(
         horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
     ) {
         if (state.downloading) {
-            N4SecondaryButton(
-                text = stringResource(R.string.update_cancel_download),
-                danger = true,
-                modifier = Modifier.weight(1f),
+            DesignButton(
+                label = stringResource(R.string.update_cancel_download),
                 onClick = onCancelDownload,
+                modifier = Modifier.weight(1f),
+                variant = DesignButtonVariant.Danger,
             )
-            N4PrimaryButton(
-                text = stringResource(R.string.update_background_download),
-                icon = Icons.Outlined.Download,
-                modifier = Modifier.weight(1.25f),
+            DesignButton(
+                label = stringResource(R.string.update_background_download),
                 onClick = onDismiss,
+                modifier = Modifier.weight(1.25f),
+                icon = Icons.Outlined.Download,
+                variant = DesignButtonVariant.Primary,
             )
         } else {
-            N4SecondaryButton(
-                text = stringResource(R.string.update_skip),
-                modifier = Modifier.weight(1f),
+            DesignButton(
+                label = stringResource(R.string.update_skip),
                 onClick = onDismiss,
+                modifier = Modifier.weight(1f),
+                variant = DesignButtonVariant.Secondary,
             )
             if (state.downloaded) {
-                N4PrimaryButton(
-                    text = stringResource(R.string.update_install),
-                    icon = Icons.Outlined.Download,
-                    modifier = Modifier.weight(1.35f),
+                DesignButton(
+                    label = stringResource(R.string.update_install),
                     onClick = onInstall,
+                    modifier = Modifier.weight(1.35f),
+                    icon = Icons.Outlined.Download,
+                    variant = DesignButtonVariant.Primary,
                 )
             } else if (errorGuide != null && errorGuide.showRetry) {
-                N4PrimaryButton(
-                    text = stringResource(R.string.update_retry),
-                    icon = Icons.Outlined.Refresh,
-                    modifier = Modifier.weight(1.35f),
+                DesignButton(
+                    label = stringResource(R.string.update_retry),
                     onClick = onDownloadAndInstall,
+                    modifier = Modifier.weight(1.35f),
+                    icon = Icons.Outlined.Refresh,
+                    variant = DesignButtonVariant.Primary,
                 )
             } else if (errorGuide == null) {
-                N4PrimaryButton(
-                    text = stringResource(R.string.update_download_and_install),
-                    icon = Icons.Outlined.Download,
-                    modifier = Modifier.weight(1.35f),
+                DesignButton(
+                    label = stringResource(R.string.update_download_and_install),
                     onClick = onDownloadAndInstall,
+                    modifier = Modifier.weight(1.35f),
+                    icon = Icons.Outlined.Download,
+                    variant = DesignButtonVariant.Primary,
                 )
             }
         }

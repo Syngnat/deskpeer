@@ -60,9 +60,9 @@ import top.syngnat.deskpeer.core.session.AgentInteractionMode
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.core.session.SessionUiState
 import top.syngnat.deskpeer.core.session.shortPathLabel
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 internal fun N4AgentTopBar(
@@ -111,7 +111,12 @@ internal fun N4AgentTopBar(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                N4StatusPill(stringResource(R.string.agent_mode_badge), n4.stageAccent, n4.stageAccent.copy(alpha = 0.16f))
+                DesignStatusPill(
+                    text = stringResource(R.string.agent_mode_badge),
+                    foregroundColor = n4.stageAccent,
+                    backgroundColor = n4.stageAccent.copy(alpha = 0.16f),
+                    dot = false,
+                )
             }
             N4AgentTopIconButton(
                 icon = Icons.Outlined.ViewAgenda,

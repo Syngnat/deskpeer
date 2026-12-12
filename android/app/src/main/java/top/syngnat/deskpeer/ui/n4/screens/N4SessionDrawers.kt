@@ -42,7 +42,8 @@ import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.ui.n4.kit.N4StageAdaptiveDrawer
 import top.syngnat.deskpeer.ui.n4.kit.N4StageChip
-import top.syngnat.deskpeer.ui.n4.kit.N4ToggleSwitch
+import top.syngnat.deskpeer.ui.design.components.ToggleSwitch as DesignToggleSwitch
+import top.syngnat.deskpeer.ui.design.components.ToggleVariant as DesignToggleVariant
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
@@ -269,7 +270,11 @@ fun N4GesturesDrawerContent(
                 Text(stringResource(R.string.show_mouse_buttons_title), color = n4.stageText, fontSize = N4TokensGen.TextSm, fontWeight = FontWeight.Medium)
                 Text(stringResource(R.string.show_mouse_buttons_hint), color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
             }
-            N4ToggleSwitch(checked = showMouseButtons, onCheckedChange = onShowMouseButtonsChange, onStage = true)
+            DesignToggleSwitch(
+                checked = showMouseButtons,
+                onCheckedChange = onShowMouseButtonsChange,
+                variant = DesignToggleVariant.Stage,
+            )
         }
 
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -277,7 +282,11 @@ fun N4GesturesDrawerContent(
                 Text(stringResource(R.string.show_edge_mouse_buttons_title), color = n4.stageText, fontSize = N4TokensGen.TextSm, fontWeight = FontWeight.Medium)
                 Text(stringResource(R.string.show_edge_mouse_buttons_hint), color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
             }
-            N4ToggleSwitch(checked = showEdgeMouseButtons, onCheckedChange = onShowEdgeMouseButtonsChange, onStage = true)
+            DesignToggleSwitch(
+                checked = showEdgeMouseButtons,
+                onCheckedChange = onShowEdgeMouseButtonsChange,
+                variant = DesignToggleVariant.Stage,
+            )
         }
 
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -285,7 +294,11 @@ fun N4GesturesDrawerContent(
                 Text(stringResource(R.string.portrait_deck_title), color = n4.stageText, fontSize = N4TokensGen.TextSm, fontWeight = FontWeight.Medium)
                 Text(stringResource(R.string.portrait_deck_hint), color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
             }
-            N4ToggleSwitch(checked = portraitSplitDeck, onCheckedChange = onPortraitSplitDeckChange, onStage = true)
+            DesignToggleSwitch(
+                checked = portraitSplitDeck,
+                onCheckedChange = onPortraitSplitDeckChange,
+                variant = DesignToggleVariant.Stage,
+            )
         }
 
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -293,7 +306,11 @@ fun N4GesturesDrawerContent(
                 Text(stringResource(R.string.session_auto_rotate_title), color = n4.stageText, fontSize = N4TokensGen.TextSm, fontWeight = FontWeight.Medium)
                 Text(stringResource(R.string.session_auto_rotate_hint), color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
             }
-            N4ToggleSwitch(checked = autoRotate, onCheckedChange = onAutoRotateChange, onStage = true)
+            DesignToggleSwitch(
+                checked = autoRotate,
+                onCheckedChange = onAutoRotateChange,
+                variant = DesignToggleVariant.Stage,
+            )
         }
 
         HorizontalDivider(color = n4.stageBorder)

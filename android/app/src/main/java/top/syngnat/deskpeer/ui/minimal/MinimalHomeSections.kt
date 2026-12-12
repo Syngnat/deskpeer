@@ -51,6 +51,10 @@ import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -74,7 +78,7 @@ internal fun MinimalHero(device: Device, onClick: () -> Unit) {
             tint = p.accent.copy(alpha = 0.16f),
             modifier = Modifier.align(Alignment.CenterEnd).size(116.dp).offset(x = 14.dp),
         )
-        MinimalStatusPill(
+        DesignStatusPill(
             text = when {
                 !controllable -> stringResource(R.string.minimal_controller)
                 device.online -> stringResource(R.string.device_online)
@@ -82,7 +86,9 @@ internal fun MinimalHero(device: Device, onClick: () -> Unit) {
             },
             modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
             dotColor = if (device.online) p.success else p.textMuted,
-            background = p.surface,
+            backgroundColor = p.surface,
+            borderColor = p.border,
+            foregroundColor = p.textPrimary,
         )
         Column(
             Modifier
@@ -132,7 +138,7 @@ internal fun MinimalHero(device: Device, onClick: () -> Unit) {
 @Composable
 internal fun MinimalEmptyHero(onOpenAssist: () -> Unit, onRefresh: () -> Unit) {
     val p = LocalDeskPeerPalette.current
-    MinimalCard(Modifier.fillMaxWidth(), padding = 24.dp) {
+    DesignCard(modifier = Modifier.fillMaxWidth(), padding = 24.dp) {
         Text(
             text = stringResource(R.string.minimal_empty_hero_title),
             color = p.textPrimary,
@@ -148,16 +154,15 @@ internal fun MinimalEmptyHero(onOpenAssist: () -> Unit, onRefresh: () -> Unit) {
         )
         Spacer(Modifier.size(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MinimalPillButton(
-                text = stringResource(R.string.quick_code_title),
+            DesignButton(
+                label = stringResource(R.string.quick_code_title),
                 icon = Icons.Outlined.Link,
-                filled = true,
                 onClick = onOpenAssist,
             )
-            MinimalPillButton(
-                text = stringResource(R.string.action_refresh),
+            DesignButton(
+                label = stringResource(R.string.action_refresh),
+                variant = DesignButtonVariant.Secondary,
                 icon = Icons.Outlined.Refresh,
-                filled = false,
                 onClick = onRefresh,
             )
         }

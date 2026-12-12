@@ -7,99 +7,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
+	"syngnat.top/deskpeer/internal/ui/desktop/kit/theme"
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
-// TextFieldOpts configures an N4 recessed-groove text input.
-type TextFieldOpts struct {
-	Label       string
-	Placeholder string
-	Icon        icons.Name
-	Height      float32
-	Password    bool
-	ShowSecret  *bool
-	MaxLength   int
-	Disabled    bool
-	HasError    bool
-	AutoFocus   bool
-	OnChange    func(string)
-	OnSubmit    func()
-}
-
 // TextField renders a tactile N4 recessed ceramic input well with smooth focus chamfer ring.
 func TextField(c *ui.Context, tok styles.Tokens, value string, opts TextFieldOpts) ui.Element {
-	h := opts.Height
-	if h <= 0 {
-		h = 38
-	}
-	buf := value
-	box := ui.Row(c).
-		WidthPercent(100).
-		Height(h).
-		Padding(0, 10).
-		Gap(8).
-		Radius(styles.RadiusSM).
-		AlignItems(ui.Center)
-	focused := box.FocusWithin()
-	motion.ApplySurfaceTransition(box, false)
-	styles.ApplySurface(box, tok, styles.SurfaceGroove, false, focused)
-	if opts.HasError && !focused {
-		box.Border(2, tok.ColorDanger)
-	}
-	box.Children(func() {
-		if opts.Icon != 0 {
-			icCol := tok.ColorTextMuted
-			if focused {
-				icCol = tok.ColorFocusRingSolid
-			}
-			ui.Icon(c, icons.SVG(opts.Icon)).Size(float32(icons.SizeSM), float32(icons.SizeSM)).TextColor(icCol)
-		}
-		in := ui.TextInputBase(c, &buf).
-			Grow(1).
-			HeightPercent(100).
-			FocusRing(false).
-			FontSize(styles.TextBase).
-			TextColor(tok.ColorTextPrimary).
-			PlaceholderColor(tok.ColorTextMuted).
-			Disabled(opts.Disabled)
-		if opts.Label != "" {
-			in.Label(opts.Label)
-		}
-		if opts.Placeholder != "" {
-			in.Placeholder(opts.Placeholder)
-		}
-		if opts.MaxLength > 0 {
-			in.MaxLength(opts.MaxLength)
-		}
-		if opts.AutoFocus {
-			in.AutoFocus()
-		}
-		if opts.Password && (opts.ShowSecret == nil || !*opts.ShowSecret) {
-			in.Password()
-		}
-		if in.Changed() && opts.OnChange != nil {
-			opts.OnChange(buf)
-		}
-		if in.Submitted() && opts.OnSubmit != nil {
-			opts.OnSubmit()
-		}
-		if opts.Password && opts.ShowSecret != nil {
-			eyeIc := icons.Eye
-			if *opts.ShowSecret {
-				eyeIc = icons.EyeOff
-			}
-			toggle := ui.ButtonBase(c).Label("Toggle visibility").Width(24).Height(24).Radius(styles.RadiusXS).Center().Shrink(0)
-			motion.ApplyCompactPressPose(toggle, toggle.Pressed(), false)
-			toggle.Children(func() {
-				ui.Icon(c, icons.SVG(eyeIc)).Size(float32(icons.SizeSM), float32(icons.SizeSM)).TextColor(tok.ColorTextMuted)
-			})
-			if toggle.Clicked() {
-				*opts.ShowSecret = !*opts.ShowSecret
-			}
-		}
-	})
-	return box
+	return theme.Field(c, styles.N4Theme(tok), value, opts)
 }
 
 // SearchPill renders a compact recessed pill search input with smooth focus ring transition.
@@ -145,117 +60,21 @@ func SearchPill(c *ui.Context, tok styles.Tokens, value, placeholder string, wid
 	return box
 }
 
-func switchKnobOffColor(tok styles.Tokens) ui.Color {
-	if tok.Dark {
-		return tok.ColorTextMuted
-	}
-	return tok.SurfaceActiveThumb.From
-}
-
-func renderSwitchPillVisual(c *ui.Context, tok styles.Tokens, on, hovered, pressed, reduceMotion bool) {
-	pill := ui.Row(c).Width(40).Height(22).Radius(styles.RadiusPill).Padding(3).AlignItems(ui.Center).Shrink(0)
-	motion.ApplySurfaceTransition(pill, reduceMotion)
-	if on {
-		styles.ApplySurface(pill, tok, styles.SurfacePrimary, false, false)
-	} else {
-		styles.ApplySurface(pill, tok, styles.SurfaceGroove, hovered, false)
-	}
-	pill.Children(func() {
-		knob := ui.Box(c).Width(16).Height(16).Radius(styles.RadiusPill)
-		if on {
-			knob.Background(tok.ColorTextOnPrimary)
-		} else {
-			knob.Background(switchKnobOffColor(tok)).Border(1, tok.ColorDivider)
-		}
-		targetX := float32(0)
-		if on {
-			targetX = 18
-		}
-		if reduceMotion {
-			knob.Translate(targetX, 0)
-		} else {
-			knob.AnimatePose(ui.Pose{X: targetX, Scale: 1}, motion.SnappyAnim())
-		}
-	})
-}
-
-// ToggleSwitch renders a spring-animated tactile N4 obsidian/ceramic pill switch.
+// ToggleSwitch renders a spring-animated tactile pill switch.
 func ToggleSwitch(c *ui.Context, tok styles.Tokens, label string, on, disabled, reduceMotion bool, onToggle func(bool)) ui.Element {
-	btn := ui.ButtonBase(c).
-		Label(label).
-		Width(40).
-		Height(22).
-		Radius(styles.RadiusPill).
-		Padding(3).
-		AlignItems(ui.Center).
-		Disabled(disabled).
-		Shrink(0)
-	if disabled {
-		btn.Opacity(motion.DisabledOpacity)
-	} else {
-		motion.ApplySurfaceTransition(btn, reduceMotion)
-	}
-	if on {
-		styles.ApplySurface(btn, tok, styles.SurfacePrimary, false, false)
-	} else {
-		styles.ApplySurface(btn, tok, styles.SurfaceGroove, btn.Hovered() && !disabled, false)
-	}
-	btn.Children(func() {
-		knob := ui.Box(c).Width(16).Height(16).Radius(styles.RadiusPill)
-		if on {
-			knob.Background(tok.ColorTextOnPrimary)
-		} else {
-			knob.Background(switchKnobOffColor(tok)).Border(1, tok.ColorDivider)
-		}
-		targetX := float32(0)
-		if on {
-			targetX = 18
-		}
-		if reduceMotion {
-			knob.Translate(targetX, 0)
-		} else {
-			knob.AnimatePose(ui.Pose{X: targetX, Scale: 1}, motion.SnappyAnim())
-		}
-	})
-	if btn.Clicked() && !disabled && onToggle != nil {
-		onToggle(!on)
-	}
-	return btn
+	return theme.ToggleSwitch(c, styles.N4Theme(tok), label, on, disabled, reduceMotion, onToggle)
 }
 
-// ToggleRow renders a recessed ceramic row with spring-animated pill switch and hover breathing.
+// ToggleRow renders a recessed row with a spring-animated pill switch.
 func ToggleRow(c *ui.Context, tok styles.Tokens, title, subtitle string, on, disabled, reduceMotion bool, onToggle func(bool)) {
-	row := ui.ButtonBase(c).
-		Label(title).
-		WidthPercent(100).
-		Padding(10, 12).
-		Gap(10).
-		Radius(styles.RadiusSM).
-		AlignItems(ui.Center).
-		Disabled(disabled)
-	if disabled {
-		row.Opacity(motion.DisabledOpacity)
-	} else {
-		motion.ApplySurfaceTransition(row, reduceMotion)
-		motion.ApplyTactilePose(row, false, row.Pressed(), reduceMotion)
-	}
-	hovered := row.Hovered() && !disabled
-	surf := styles.SurfaceListRow
-	if on && !disabled {
-		surf = styles.SurfaceThumb
-	}
-	styles.ApplySurface(row, tok, surf, hovered, row.Focused()).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, title).FontSize(styles.TextSM).FontWeight(500).TextColor(tok.ColorTextPrimary).SingleLine()
-			if subtitle != "" {
-				ui.Text(c, subtitle).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).LineHeight(1.35)
-			}
-		})
-		renderSwitchPillVisual(c, tok, on, hovered, row.Pressed() && !disabled, reduceMotion)
+	theme.ToggleRow(c, styles.N4Theme(tok), theme.ToggleRowOpts{
+		Title:        title,
+		Subtitle:     subtitle,
+		On:           on,
+		Disabled:     disabled,
+		ReduceMotion: reduceMotion,
+		OnToggle:     onToggle,
 	})
-	if row.Clicked() && !disabled && onToggle != nil {
-		onToggle(!on)
-	}
 }
 
 // BitrateSlider renders the D04 ceramic bitrate slider with midpoint notch and custom N4 thumb.

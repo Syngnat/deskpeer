@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
+	"syngnat.top/deskpeer/internal/ui/desktop/kit/theme"
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
@@ -97,20 +98,7 @@ func UserAvatarKeycap(c *ui.Context, tok styles.Tokens, email string, reduceMoti
 
 // BottomDock renders the floating bottom utility dock used on D01/D02 (1160px max width).
 func BottomDock(c *ui.Context, tok styles.Tokens, maxWidth float32, fn func()) {
-	if maxWidth <= 0 {
-		maxWidth = 1160
-	}
-	ui.Row(c).WidthPercent(100).Justify(ui.Center).Padding(0, 20, 14, 20).Shrink(0).Children(func() {
-		dock := ui.Row(c).
-			WidthPercent(100).
-			MaxWidth(maxWidth).
-			Height(54).
-			Padding(0, 14).
-			Gap(12).
-			Radius(styles.RadiusLG).
-			AlignItems(ui.Center)
-		styles.ApplySurface(dock, tok, styles.SurfaceRaised, false, false).Children(fn)
-	})
+	theme.BottomBar(c, styles.N4Theme(tok), theme.BottomBarOpts{MaxWidth: maxWidth}, fn)
 }
 
 // SidebarNavItem renders one category row inside the D04/D05 settings sidebar with a sliding matched-geometry thumb.
@@ -125,50 +113,17 @@ func SidebarNavItem(
 	reduceMotion bool,
 	onClick func(),
 ) {
-	btn := ui.ButtonBase(c).
-		Key(label).
-		Label(label).
-		WidthPercent(100).
-		Height(36).
-		Padding(0, 10).
-		Radius(styles.RadiusSM).
-		AlignItems(ui.Center)
-	if active {
-		btn.ZIndex(1)
-	} else {
-		btn.ZIndex(2)
-	}
-	motion.ApplyTactilePose(btn, false, btn.Pressed(), reduceMotion)
-	fg := tok.ColorTextSecondary
-	const weight = 500
-	if active {
-		fg = tok.ColorTextPrimary
-	} else if btn.Hovered() {
-		fg = tok.ColorTextPrimary
-		styles.ApplySurface(btn, tok, styles.SurfaceListRow, true, false)
-	}
-	if btn.Focused() {
-		btn.Border(2, tok.ColorFocusRingSolid)
-	}
-	btn.Children(func() {
-		if active {
-			thumb := ui.Box(c).
-				Key("sidebar-active-thumb").
-				Absolute().Left(0).Top(0).Right(0).Bottom(0).
-				Radius(styles.RadiusSM).
-				PassThrough()
-			styles.ApplySurface(thumb, tok, styles.SurfaceThumb, btn.Hovered(), false)
-			motion.ApplyMatchedThumb(thumb, "settings-sidebar-nav", reduceMotion)
-		}
-		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).ZIndex(1).Children(func() {
-			ui.Icon(c, icons.SVG(ic)).Size(float32(icons.SizeSM), float32(icons.SizeSM)).TextColor(fg)
-			ui.Text(c, label).FontSize(styles.TextSM).FontWeight(weight).TextColor(fg).Grow(1).SingleLine().TruncateMiddle()
-			if badge != "" {
-				StatusPill(c, tok, badge, badgeTone, false)
-			}
-		})
+	theme.MenuRow(c, styles.N4Theme(tok), theme.MenuRowOpts{
+		Key:          label,
+		ThumbKey:     "sidebar-active-thumb",
+		GroupKey:     "settings-sidebar-nav",
+		Icon:         ic,
+		Label:        label,
+		Badge:        badge,
+		BadgeTone:    badgeTone,
+		Active:       active,
+		ReduceMotion: reduceMotion,
+		ShowThumb:    true,
+		OnClick:      onClick,
 	})
-	if btn.Clicked() && onClick != nil {
-		onClick()
-	}
 }

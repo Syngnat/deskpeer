@@ -136,9 +136,7 @@ import top.syngnat.deskpeer.core.session.TouchGestureMath
 import top.syngnat.deskpeer.core.session.VideoCodec
 import kotlin.math.roundToInt
 import top.syngnat.deskpeer.ui.components.EdgeMouseHoldBar
-import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
-import top.syngnat.deskpeer.ui.components.SecondaryActionButton
 import top.syngnat.deskpeer.ui.components.SessionViewportState
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
@@ -147,6 +145,8 @@ import top.syngnat.deskpeer.ui.components.VirtualMouseButtonPad
 import top.syngnat.deskpeer.ui.components.VirtualMouseCursor
 import top.syngnat.deskpeer.ui.n4.screens.N4AgentSessionScreen
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @Composable
 fun SessionScreen(
@@ -1446,20 +1446,20 @@ private fun SessionTerminalOverlay(
             )
             Spacer(Modifier.height(22.dp))
             if (state.phase == SessionPhase.ERROR && state.canRetryWithTurn) {
-                PrimaryActionButton(
-                    text = stringResource(R.string.session_retry_turn),
+                DesignButton(
+                    label = stringResource(R.string.session_retry_turn),
                     onClick = onRetryWithTurn,
                     icon = Icons.Outlined.Refresh,
                 )
                 Spacer(Modifier.height(10.dp))
-                SecondaryActionButton(
-                    text = stringResource(R.string.session_return),
+                DesignButton(variant = DesignButtonVariant.Secondary,
+                    label = stringResource(R.string.session_return),
                     onClick = onExit,
                     icon = Icons.AutoMirrored.Outlined.ArrowBack,
                 )
             } else {
-                PrimaryActionButton(
-                    text = stringResource(R.string.session_return),
+                DesignButton(
+                    label = stringResource(R.string.session_return),
                     onClick = onExit,
                     icon = Icons.AutoMirrored.Outlined.ArrowBack,
                 )

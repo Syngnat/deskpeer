@@ -79,7 +79,7 @@ struct MinimalAssistView: View {
                         .foregroundStyle(p.textMuted)
                 }
 
-                MinimalCard(padding: 18) {
+                DeskPeerCard(padding: 18, radius: 16) {
                     Text(L10n.t("远程伙伴设备"))
                         .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(p.textPrimary)
@@ -89,10 +89,10 @@ struct MinimalAssistView: View {
                         .padding(.top, 6)
 
                     HStack(spacing: 6) {
-                        MinimalChip(text: L10n.t("人工确认"), selected: connectMode == 0) {
+                        DeskPeerChip(label: L10n.t("人工确认"), selected: connectMode == 0) {
                             connectMode = 0
                         }
-                        MinimalChip(text: L10n.t("无人值守"), selected: connectMode == 1) {
+                        DeskPeerChip(label: L10n.t("无人值守"), selected: connectMode == 1) {
                             connectMode = 1
                         }
                     }
@@ -103,7 +103,7 @@ struct MinimalAssistView: View {
                         .foregroundStyle(p.textSecondary)
                         .padding(.top, 12)
 
-                    MinimalFieldBox(focused: focusedField == .code) {
+                    DeskPeerFieldChrome(focused: focusedField == .code) {
                         HStack(spacing: 8) {
                             TextField("000 000 000", text: $digits)
                                 .keyboardType(.numberPad)
@@ -130,7 +130,7 @@ struct MinimalAssistView: View {
                             .font(.system(size: 12))
                             .foregroundStyle(p.textMuted)
                             .padding(.top, 8)
-                        MinimalFieldBox(focused: focusedField == .pin) {
+                        DeskPeerFieldChrome(focused: focusedField == .pin) {
                             HStack(spacing: 8) {
                                 Group {
                                     if showPin {
@@ -165,7 +165,7 @@ struct MinimalAssistView: View {
                         spacing: 8
                     ) {
                         ForEach(modes, id: \.kind) { mode in
-                            MinimalChip(text: mode.title, selected: sessionKind == mode.kind) {
+                            DeskPeerChip(label: mode.title, selected: sessionKind == mode.kind) {
                                 sessionKind = mode.kind
                             }
                         }
@@ -189,13 +189,13 @@ struct MinimalAssistView: View {
                     } else {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                MinimalChip(text: L10n.t("完整控制"), selected: permissionMode == 0, expands: false) {
+                                DeskPeerChip(label: L10n.t("完整控制"), selected: permissionMode == 0, fullWidth: false) {
                                     permissionMode = 0
                                 }
-                                MinimalChip(text: L10n.t("仅观看"), selected: permissionMode == 1, expands: false) {
+                                DeskPeerChip(label: L10n.t("仅观看"), selected: permissionMode == 1, fullWidth: false) {
                                     permissionMode = 1
                                 }
-                                MinimalChip(text: L10n.t("文件传输"), selected: permissionMode == 2, expands: false) {
+                                DeskPeerChip(label: L10n.t("文件传输"), selected: permissionMode == 2, fullWidth: false) {
                                     permissionMode = 2
                                 }
                             }
@@ -203,11 +203,12 @@ struct MinimalAssistView: View {
                         .padding(.top, 10)
                     }
 
-                    MinimalCard(padding: 14, background: p.surfaceAlt, borderColor: p.border) {
-                        MinimalToggleRow(
+                    DeskPeerCard(variant: .inset, padding: 14, radius: 16) {
+                        DeskPeerToggleRow(
+                            isOn: $forceTurn,
                             title: L10n.t("使用 TURN 中继"),
                             subtitle: L10n.t("默认关闭，只走 P2P 直连；打开后新会话会手动走 TURN 中继。"),
-                            isOn: $forceTurn
+                            variant: .native
                         )
                     }
                     .padding(.top, 12)
@@ -219,13 +220,12 @@ struct MinimalAssistView: View {
                             .padding(.top, 10)
                     }
 
-                    MinimalPillButton(
-                        title: connectTitle,
+                    DeskPeerButton(
+                        label: connectTitle,
                         icon: connectIcon,
-                        filled: true,
-                        disabled: !canConnect,
                         loading: vm.isBusy,
-                        expands: true
+                        disabled: !canConnect,
+                        fullWidth: true
                     ) {
                         focusedField = nil
                         Task {

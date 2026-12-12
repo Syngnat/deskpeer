@@ -51,6 +51,10 @@ import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -151,29 +155,49 @@ fun MinimalHomeScreen(
                         maxLines = 1,
                     )
                 }
-                MinimalIconButton(
+                DesignButton(
+                    label = "",
+                    variant = DesignButtonVariant.Secondary,
                     icon = Icons.Outlined.Search,
+                    height = 38.dp,
+                    paddingHorizontal = 10.dp,
+                    paddingVertical = 10.dp,
+                    iconSize = 18.dp,
+                    disabledAlpha = 1f,
+                    iconOnly = true,
                     contentDescription = stringResource(R.string.search_devices_hint),
-                ) {
-                    searching = !searching
-                    if (!searching) {
-                        query = ""
-                    }
-                }
+                    foregroundColor = p.textSecondary,
+                    onClick = {
+                        searching = !searching
+                        if (!searching) {
+                            query = ""
+                        }
+                    },
+                )
                 Spacer(Modifier.size(8.dp))
-                MinimalIconButton(
+                DesignButton(
+                    label = "",
+                    variant = DesignButtonVariant.Secondary,
                     icon = Icons.Outlined.Refresh,
+                    height = 38.dp,
+                    paddingHorizontal = 10.dp,
+                    paddingVertical = 10.dp,
+                    iconSize = 18.dp,
+                    disabledAlpha = 1f,
+                    disabled = uiState.busy,
+                    iconOnly = true,
                     contentDescription = stringResource(R.string.accessibility_refresh),
-                    enabled = !uiState.busy,
-                ) { onRefresh() }
+                    foregroundColor = p.textSecondary,
+                    onClick = { onRefresh() },
+                )
             }
         }
 
         if (searching) {
             item {
-                MinimalTextField(
+                DesignField(
                     value = query,
-                    onValueChange = { query = it },
+                    onChange = { query = it },
                     placeholder = stringResource(R.string.search_devices_hint),
                 )
             }
@@ -216,7 +240,7 @@ fun MinimalHomeScreen(
             }
             if (queryMatches.isEmpty()) {
                 item {
-                    MinimalCard(Modifier.fillMaxWidth(), padding = 22.dp) {
+                    DesignCard(modifier = Modifier.fillMaxWidth(), padding = 22.dp) {
                         Text(
                             text = stringResource(R.string.minimal_no_matches),
                             color = p.textPrimary,

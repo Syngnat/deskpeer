@@ -39,9 +39,9 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.ShellProfile
 import top.syngnat.deskpeer.core.session.SessionUiState
 import top.syngnat.deskpeer.core.session.shortPathLabel
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 internal fun resolveActiveShellLabel(state: SessionUiState, fallback: String): String {
     val activeId = state.terminalShellId.trim()
@@ -146,10 +146,11 @@ internal fun N4ShellPickerSheet(
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                     if (isDefault) {
-                                        N4StatusPill(
+                                        DesignStatusPill(
                                             text = stringResource(R.string.terminal_shell_default_badge),
-                                            fg = n4.success,
-                                            bg = n4.successSoft,
+                                            foregroundColor = n4.success,
+                                            backgroundColor = n4.successSoft,
+                                            dot = false,
                                         )
                                     }
                                 }

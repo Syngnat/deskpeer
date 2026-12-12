@@ -59,6 +59,10 @@ import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.Chip as DesignChip
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -117,7 +121,7 @@ fun MinimalAssistScreen(
         )
         Spacer(Modifier.height(16.dp))
 
-        MinimalCard(Modifier.fillMaxWidth(), padding = 18.dp) {
+        DesignCard(modifier = Modifier.fillMaxWidth(), padding = 18.dp) {
             Text(
                 text = stringResource(R.string.minimal_partner_title),
                 color = p.textPrimary,
@@ -133,7 +137,7 @@ fun MinimalAssistScreen(
             )
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.guest_mode_manual),
                     selected = connectMode == 0,
                     modifier = Modifier.weight(1f),
@@ -141,7 +145,7 @@ fun MinimalAssistScreen(
                     connectMode = 0
                     onClearError()
                 }
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.guest_mode_unattended),
                     selected = connectMode == 1,
                     modifier = Modifier.weight(1f),
@@ -158,11 +162,11 @@ fun MinimalAssistScreen(
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(6.dp))
-            MinimalTextField(
+            DesignField(
                 value = digits,
-                onValueChange = { raw -> digits = RemoteCodeFormatter.normalize(raw) },
+                onChange = { raw -> digits = RemoteCodeFormatter.normalize(raw) },
                 placeholder = "000 000 000",
-                enabled = !uiState.busy,
+                disabled = uiState.busy,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Number,
                     imeAction = if (connectMode == 1) ImeAction.Next else ImeAction.Done,
@@ -189,11 +193,11 @@ fun MinimalAssistScreen(
                     fontSize = 12.sp,
                 )
                 Spacer(Modifier.height(6.dp))
-                MinimalTextField(
+                DesignField(
                     value = unattendedPin,
-                    onValueChange = { raw -> unattendedPin = raw.filter(Char::isDigit).take(6) },
+                    onChange = { raw -> unattendedPin = raw.filter(Char::isDigit).take(6) },
                     placeholder = stringResource(R.string.guest_pin_label),
-                    enabled = !uiState.busy,
+                    disabled = uiState.busy,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.NumberPassword,
                         imeAction = ImeAction.Done,
@@ -225,7 +229,7 @@ fun MinimalAssistScreen(
             )
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_desktop),
                     selected = isDesktop,
                     modifier = Modifier.weight(1f),
@@ -233,7 +237,7 @@ fun MinimalAssistScreen(
                     sessionKind = SessionKind.DESKTOP
                     onClearError()
                 }
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_files),
                     selected = isFiles,
                     modifier = Modifier.weight(1f),
@@ -244,7 +248,7 @@ fun MinimalAssistScreen(
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_agent),
                     selected = isAgentCli,
                     modifier = Modifier.weight(1f),
@@ -252,7 +256,7 @@ fun MinimalAssistScreen(
                     sessionKind = SessionKind.AGENT
                     onClearError()
                 }
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_shell),
                     selected = isRemoteShell,
                     modifier = Modifier.weight(1f),
@@ -296,15 +300,15 @@ fun MinimalAssistScreen(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MinimalChip(
+                    DesignChip(
                         text = stringResource(R.string.perm_mode_full),
                         selected = permissionMode == 0,
                     ) { permissionMode = 0 }
-                    MinimalChip(
+                    DesignChip(
                         text = stringResource(R.string.perm_mode_view),
                         selected = permissionMode == 1,
                     ) { permissionMode = 1 }
-                    MinimalChip(
+                    DesignChip(
                         text = stringResource(R.string.perm_mode_files),
                         selected = permissionMode == 2,
                     ) { permissionMode = 2 }
@@ -338,15 +342,14 @@ fun MinimalAssistScreen(
                 Switch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
             }
             Spacer(Modifier.height(14.dp))
-            MinimalPillButton(
-                text = connectLabel,
+            DesignButton(
+                label = connectLabel,
                 icon = when {
                     isFiles -> Icons.Outlined.FolderCopy
                     !isDesktop -> Icons.Outlined.Terminal
                     else -> Icons.AutoMirrored.Outlined.ArrowForward
                 },
-                filled = true,
-                enabled = canConnect,
+                disabled = !canConnect,
                 loading = uiState.busy,
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 onClick = {

@@ -58,11 +58,11 @@ import top.syngnat.deskpeer.core.model.FsRoot
 import top.syngnat.deskpeer.core.session.TransferDirection
 import top.syngnat.deskpeer.core.session.TransferStatus
 import top.syngnat.deskpeer.core.session.TransferTask
-import top.syngnat.deskpeer.ui.components.DeskPeerTextField
-import top.syngnat.deskpeer.ui.components.PrimaryActionButton
-import top.syngnat.deskpeer.ui.components.SecondaryActionButton
-import top.syngnat.deskpeer.ui.components.StatusPill
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 internal sealed interface ClassicFileDialogState {
     data object None : ClassicFileDialogState
@@ -240,7 +240,7 @@ private fun ClassicTransferTaskRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            StatusPill(text = stringResource(statusRes), color = statusColor)
+            DesignStatusPill(text = stringResource(statusRes), tint = statusColor)
             if (task.isActiveOrQueued) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
@@ -313,18 +313,18 @@ internal fun ClassicFileManagerDialogHost(
                 containerColor = p.surface,
                 title = { Text(stringResource(R.string.files_dialog_new_folder_title), color = p.textPrimary) },
                 text = {
-                    DeskPeerTextField(
+                    DesignField(
                         value = name,
-                        onValueChange = { name = it },
+                        onChange = { name = it },
                         label = stringResource(R.string.files_dialog_folder_name_label),
                     )
                 },
                 confirmButton = {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SecondaryActionButton(stringResource(R.string.files_dialog_cancel), onClick = onDismiss, modifier = Modifier.weight(1f))
-                        PrimaryActionButton(
-                            text = stringResource(R.string.files_dialog_create),
-                            enabled = name.trim().isNotEmpty(),
+                        DesignButton(variant = DesignButtonVariant.Secondary, label = stringResource(R.string.files_dialog_cancel), onClick = onDismiss, modifier = Modifier.weight(1f))
+                        DesignButton(
+                            label = stringResource(R.string.files_dialog_create),
+                            disabled = !(name.trim().isNotEmpty()),
                             onClick = { onCreateFolder(dialog.isRemote, name.trim()); onDismiss() },
                             modifier = Modifier.weight(1f),
                         )
@@ -340,18 +340,18 @@ internal fun ClassicFileManagerDialogHost(
                 containerColor = p.surface,
                 title = { Text(stringResource(R.string.files_dialog_rename_title), color = p.textPrimary) },
                 text = {
-                    DeskPeerTextField(
+                    DesignField(
                         value = name,
-                        onValueChange = { name = it },
+                        onChange = { name = it },
                         label = stringResource(R.string.files_dialog_new_name_label),
                     )
                 },
                 confirmButton = {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SecondaryActionButton(stringResource(R.string.files_dialog_cancel), onClick = onDismiss, modifier = Modifier.weight(1f))
-                        PrimaryActionButton(
-                            text = stringResource(R.string.files_dialog_confirm),
-                            enabled = name.trim().isNotEmpty() && name.trim() != dialog.currentName,
+                        DesignButton(variant = DesignButtonVariant.Secondary, label = stringResource(R.string.files_dialog_cancel), onClick = onDismiss, modifier = Modifier.weight(1f))
+                        DesignButton(
+                            label = stringResource(R.string.files_dialog_confirm),
+                            disabled = !(name.trim().isNotEmpty() && name.trim() != dialog.currentName),
                             onClick = { onRename(dialog.isRemote, dialog.path, name.trim()); onDismiss() },
                             modifier = Modifier.weight(1f),
                         )
@@ -374,9 +374,9 @@ internal fun ClassicFileManagerDialogHost(
                 },
                 confirmButton = {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SecondaryActionButton(stringResource(R.string.files_dialog_cancel), onClick = onDismiss, modifier = Modifier.weight(1f))
-                        PrimaryActionButton(
-                            text = stringResource(R.string.files_dialog_delete_confirm),
+                        DesignButton(variant = DesignButtonVariant.Secondary, label = stringResource(R.string.files_dialog_cancel), onClick = onDismiss, modifier = Modifier.weight(1f))
+                        DesignButton(
+                            label = stringResource(R.string.files_dialog_delete_confirm),
                             onClick = { onConfirmDelete(dialog.isRemote); onDismiss() },
                             modifier = Modifier.weight(1f),
                         )

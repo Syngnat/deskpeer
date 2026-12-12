@@ -50,11 +50,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import top.syngnat.deskpeer.R
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import java.io.ByteArrayOutputStream
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 private data class AnnotatorStroke(
     val points: List<Offset>,
@@ -192,24 +192,27 @@ internal fun N4AgentImageAnnotatorDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                N4SecondaryButton(
-                    text = stringResource(R.string.agent_annotate_undo),
-                    enabled = strokes.isNotEmpty(),
+                DesignButton(
+                    label = stringResource(R.string.agent_annotate_undo),
                     onClick = { if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex) },
+                    disabled = !(strokes.isNotEmpty()),
+                    variant = DesignButtonVariant.Secondary,
                 )
-                N4SecondaryButton(
-                    text = stringResource(R.string.agent_annotate_clear),
-                    enabled = strokes.isNotEmpty(),
+                DesignButton(
+                    label = stringResource(R.string.agent_annotate_clear),
                     onClick = { strokes.clear() },
+                    disabled = !(strokes.isNotEmpty()),
+                    variant = DesignButtonVariant.Secondary,
                 )
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    N4PrimaryButton(
-                        text = stringResource(R.string.agent_annotate_save_attach),
+                    DesignButton(
+                        label = stringResource(R.string.agent_annotate_save_attach),
                         onClick = {
                             val pngBytes = renderAnnotatedPng(bitmap, strokes)
                             val baseName = fileName.substringBeforeLast('.').ifBlank { "annotated" }
                             onConfirmPng("$baseName-annotated.png", pngBytes)
                         },
+                        variant = DesignButtonVariant.Primary,
                     )
                 }
             }

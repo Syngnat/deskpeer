@@ -69,14 +69,12 @@ import top.syngnat.deskpeer.core.update.classifyUpdateError
 import top.syngnat.deskpeer.ui.components.CustomIceCard
 import top.syngnat.deskpeer.ui.components.DecoderModeSelector
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
-import top.syngnat.deskpeer.ui.components.DeskPeerTextField
-import top.syngnat.deskpeer.ui.components.PaperBackground
-import top.syngnat.deskpeer.ui.components.PaperPanel
-import top.syngnat.deskpeer.ui.components.PrimaryActionButton
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
-import top.syngnat.deskpeer.ui.components.SecondaryActionButton
-import top.syngnat.deskpeer.ui.components.SectionLabel
-import top.syngnat.deskpeer.ui.components.StatusPill
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
 import top.syngnat.deskpeer.ui.components.UpdateDialog
 import top.syngnat.deskpeer.ui.components.UpdateErrorGuideCard
@@ -84,6 +82,8 @@ import top.syngnat.deskpeer.ui.components.UpdateProxyCard
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.core.session.DecoderMode
 import kotlin.math.roundToInt
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 // SettingsScreen implements A05: 12T Account Theme Preset Sync, Desktop QR Login Approver, Touch/Security & Updater.
 @Composable
@@ -149,7 +149,7 @@ fun SettingsScreen(
         )
     }
 
-    PaperBackground(applyBottomInsets = applyBottomInsets) {
+    DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
         Column(
             Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).imePadding(),
         ) {
@@ -159,8 +159,8 @@ fun SettingsScreen(
             Spacer(Modifier.height(18.dp))
 
             // 1. Account Identity Card
-            SectionLabel(stringResource(R.string.settings_account), Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 16.dp) {
+            DesignSectionLabel(stringResource(R.string.settings_account), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignCard(padding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(p.accentSoft),
@@ -181,15 +181,15 @@ fun SettingsScreen(
                         Text(roleLabel(uiState.user?.role), color = p.textMuted, style = MaterialTheme.typography.labelMedium)
                     }
                     Spacer(Modifier.size(10.dp))
-                    StatusPill(
+                    DesignStatusPill(
                         text = if (uiState.loggedIn) stringResource(R.string.settings_signed_in) else stringResource(R.string.settings_not_signed_in),
-                        color = if (uiState.loggedIn) p.success else p.textMuted,
+                        tint = if (uiState.loggedIn) p.success else p.textMuted,
                     )
                 }
                 if (!uiState.loggedIn) {
                     Spacer(Modifier.height(12.dp))
-                    PrimaryActionButton(
-                        text = stringResource(R.string.settings_sign_in_cta),
+                    DesignButton(
+                        label = stringResource(R.string.settings_sign_in_cta),
                         onClick = onSignIn,
                         icon = Icons.Outlined.Person,
                     )
@@ -198,8 +198,12 @@ fun SettingsScreen(
 
             // 2. Account Theme & Layout Preset Sync Card
             Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.settings_theme_sync_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 16.dp, highlighted = true) {
+            DesignSectionLabel(stringResource(R.string.settings_theme_sync_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignCard(
+                padding = 16.dp,
+                fill = p.surfaceAlt,
+                borderColor = p.accentBorder,
+            ) {
                 val activePreset = when (prefs.themePreset.trim().lowercase()) {
                     "n4" -> "n4"
                     "minimal" -> "minimal"
@@ -254,8 +258,8 @@ fun SettingsScreen(
             // 3. Desktop QR Login Approver (when signed in)
             if (uiState.loggedIn) {
                 Spacer(Modifier.height(18.dp))
-                SectionLabel(stringResource(R.string.settings_qr_approve_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
-                PaperPanel(padding = 16.dp) {
+                DesignSectionLabel(stringResource(R.string.settings_qr_approve_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+                DesignCard(padding = 16.dp) {
                     Row(verticalAlignment = Alignment.Top) {
                         Icon(
                             Icons.Outlined.QrCodeScanner,
@@ -272,23 +276,23 @@ fun SettingsScreen(
                         )
                     }
                     Spacer(Modifier.height(12.dp))
-                    PrimaryActionButton(
-                        text = stringResource(R.string.settings_qr_scan_cta),
-                        enabled = !uiState.busy,
+                    DesignButton(
+                        label = stringResource(R.string.settings_qr_scan_cta),
+                        disabled = uiState.busy,
                         icon = Icons.Outlined.QrCodeScanner,
                         onClick = { showQrScanner = true },
                     )
                     Spacer(Modifier.height(12.dp))
-                    DeskPeerTextField(
+                    DesignField(
                         value = qrInput,
-                        onValueChange = { qrInput = it },
+                        onChange = { qrInput = it },
                         label = stringResource(R.string.settings_qr_approve_hint),
-                        enabled = !uiState.busy,
+                        disabled = uiState.busy,
                     )
                     Spacer(Modifier.height(10.dp))
-                    SecondaryActionButton(
-                        text = stringResource(R.string.settings_qr_approve_cta),
-                        enabled = !uiState.busy && qrInput.isNotBlank(),
+                    DesignButton(variant = DesignButtonVariant.Secondary,
+                        label = stringResource(R.string.settings_qr_approve_cta),
+                        disabled = !(!uiState.busy && qrInput.isNotBlank()),
                         onClick = {
                             onApproveQrLogin(qrInput) { ok -> if (ok) qrInput = "" }
                         },
@@ -298,8 +302,8 @@ fun SettingsScreen(
 
             // 4. Touch Sensitivity, Haptics & Biometric Security
             Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.settings_touch_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 16.dp) {
+            DesignSectionLabel(stringResource(R.string.settings_touch_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignCard(padding = 16.dp) {
                 var sliderValue by remember(uiState.trackpadSensitivity) { mutableFloatStateOf(uiState.trackpadSensitivity) }
                 Text(
                     stringResource(R.string.settings_trackpad_sensitivity, sliderValue),
@@ -349,8 +353,8 @@ fun SettingsScreen(
 
             // 5. Signaling Server & Latency Ping
             Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.settings_server), Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 16.dp) {
+            DesignSectionLabel(stringResource(R.string.settings_server), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignCard(padding = 16.dp) {
                 Row(verticalAlignment = Alignment.Top) {
                     Icon(
                         Icons.Outlined.Dns,
@@ -363,33 +367,38 @@ fun SettingsScreen(
                     uiState.signalRttMs?.let { rtt ->
                         val pop = uiState.signalEdgePop
                         Spacer(Modifier.size(10.dp))
-                        StatusPill(
+                        DesignStatusPill(
                             text = if (!pop.isNullOrBlank()) {
                                 stringResource(R.string.settings_rtt_ms_pop, rtt, pop)
                             } else {
                                 stringResource(R.string.settings_rtt_ms, rtt)
                             },
-                            color = p.success,
+                            tint = p.success,
                         )
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                DeskPeerTextField(server, { server = it }, stringResource(R.string.label_server_url), enabled = !uiState.busy)
+                DesignField(
+                    value = server,
+                    onChange = { server = it },
+                    label = stringResource(R.string.label_server_url),
+                    disabled = uiState.busy,
+                )
                 Spacer(Modifier.height(12.dp))
                 Row(
                     Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SecondaryActionButton(
-                        text = stringResource(R.string.settings_ping_test),
+                    DesignButton(variant = DesignButtonVariant.Secondary,
+                        label = stringResource(R.string.settings_ping_test),
                         onClick = onPingServer,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
-                    PrimaryActionButton(
-                        text = stringResource(R.string.action_save),
+                    DesignButton(
+                        label = stringResource(R.string.action_save),
                         onClick = { onSaveServer(server) },
-                        enabled = !uiState.busy && ApiClient.editableServerUrl(server) != ApiClient.editableServerUrl(uiState.serverUrl),
+                        disabled = !(!uiState.busy && ApiClient.editableServerUrl(server) != ApiClient.editableServerUrl(uiState.serverUrl)),
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
@@ -397,14 +406,14 @@ fun SettingsScreen(
 
             // 6. Media Decoder
             Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.settings_connection), Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 16.dp) {
+            DesignSectionLabel(stringResource(R.string.settings_connection), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignCard(padding = 16.dp) {
                 DecoderModeSelector(uiState = uiState, onSelect = onSetDecoderMode)
             }
 
             if (uiState.loggedIn) {
                 Spacer(Modifier.height(18.dp))
-                SectionLabel(stringResource(R.string.custom_ice_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+                DesignSectionLabel(stringResource(R.string.custom_ice_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
                 CustomIceCard(
                     customIce = uiState.customIce,
                     saving = uiState.customIceSaving,
@@ -417,8 +426,8 @@ fun SettingsScreen(
 
             // 7. About & Updater
             Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.settings_about), Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 16.dp) {
+            DesignSectionLabel(stringResource(R.string.settings_about), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignCard(padding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     DeskPeerMark(44.dp)
                     Spacer(Modifier.size(12.dp))
@@ -454,7 +463,7 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.update_proxy_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            DesignSectionLabel(stringResource(R.string.update_proxy_title), modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
             UpdateProxyCard(
                 savedConfig = uiState.updateProxy,
                 testing = uiState.updateProxyTesting,
@@ -479,7 +488,7 @@ fun SettingsScreen(
 
             if (uiState.loggedIn) {
                 Spacer(Modifier.height(18.dp))
-                SecondaryActionButton(stringResource(R.string.action_sign_out), onSignOut, icon = Icons.AutoMirrored.Outlined.Logout)
+                DesignButton(variant = DesignButtonVariant.Secondary, label = stringResource(R.string.action_sign_out), onClick = onSignOut, icon = Icons.AutoMirrored.Outlined.Logout)
             }
             Spacer(Modifier.height(38.dp))
         }
@@ -533,7 +542,7 @@ private fun UpdateCard(
     val errorGuide = state.error?.let {
         classifyUpdateError(it, state.errorDetail, hasAvailableRelease = state.available != null)
     }
-    PaperPanel(padding = 16.dp) {
+    DesignCard(padding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(p.accentSoft),
@@ -600,32 +609,32 @@ private fun UpdateCard(
         }
         Spacer(Modifier.height(14.dp))
         when {
-            state.downloaded -> PrimaryActionButton(text = stringResource(R.string.update_install), onClick = onInstall)
-            state.downloading -> SecondaryActionButton(text = stringResource(R.string.update_cancel_download), onClick = onCancelDownload)
+            state.downloaded -> DesignButton(label = stringResource(R.string.update_install), onClick = onInstall)
+            state.downloading -> DesignButton(variant = DesignButtonVariant.Secondary, label = stringResource(R.string.update_cancel_download), onClick = onCancelDownload)
             errorGuide != null && !state.checking -> {
                 if (errorGuide.showRetry) {
-                    PrimaryActionButton(
-                        text = stringResource(R.string.update_retry),
+                    DesignButton(
+                        label = stringResource(R.string.update_retry),
                         icon = Icons.Outlined.Refresh,
                         onClick = if (state.available != null) onDownloadAndInstall else onCheck,
                     )
                     Spacer(Modifier.height(8.dp))
                 }
                 if (errorGuide.showGitHubDownload) {
-                    SecondaryActionButton(
-                        text = stringResource(R.string.update_download_github),
+                    DesignButton(variant = DesignButtonVariant.Secondary,
+                        label = stringResource(R.string.update_download_github),
                         icon = Icons.AutoMirrored.Outlined.OpenInNew,
                         onClick = onOpenReleases,
                     )
                 }
             }
-            state.available != null -> PrimaryActionButton(text = stringResource(R.string.update_view_details), onClick = onOpenDialog)
-            !state.checking -> PrimaryActionButton(text = stringResource(R.string.update_check), onClick = onCheck)
+            state.available != null -> DesignButton(label = stringResource(R.string.update_view_details), onClick = onOpenDialog)
+            !state.checking -> DesignButton(label = stringResource(R.string.update_check), onClick = onCheck)
         }
         if (state.needsInstallPermission) {
             Spacer(Modifier.height(8.dp))
-            SecondaryActionButton(
-                text = stringResource(R.string.update_open_settings),
+            DesignButton(variant = DesignButtonVariant.Secondary,
+                label = stringResource(R.string.update_open_settings),
                 onClick = onOpenInstallSettings,
                 icon = Icons.Outlined.Settings,
             )

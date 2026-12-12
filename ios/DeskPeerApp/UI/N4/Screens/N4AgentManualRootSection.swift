@@ -23,8 +23,8 @@ struct N4AgentManualRootSection: View {
     var body: some View {
         if st.canManageRoots {
             VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
-                N4SectionLabel(text: L10n.t("手动授权目录"))
-                N4FieldBox(label: L10n.t("输入远端目录绝对路径"), focused: pathFocused) {
+                DeskPeerSectionLabel(text: L10n.t("手动授权目录"))
+                DeskPeerFieldChrome(label: L10n.t("输入远端目录绝对路径"), focused: pathFocused) {
                     TextField(L10n.t("例如 /Users/name/repo 或 C:\\work\\repo"), text: $manualPath)
                         .font(.system(size: N4TokensGen.textSm, design: .monospaced))
                         .autocorrectionDisabled(true)

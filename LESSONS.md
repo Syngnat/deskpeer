@@ -1111,6 +1111,88 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：先加计时再调参；把“省下的毫秒”写成与场景绑定的可证伪断言；默认路径保持字节级不变，用一枚预设开关同时切换 P1/P2/P3，避免半新半旧地混合时序策略。
 
+### L-114 生成器/手写 UI 文件先按 400 行与 150 行门禁拆文件；禁止对整目录执行 `gofmt -w`
+
+- **规则**：
+  1. 新增 UI 代码或生成器逻辑前先做行数预算：单文件 ≤400 行、单函数 ≤150 行。超限时按职责拆文件（例如 `motion_schema.go`、`artifacts.go`），不得靠压缩空行/合并语句规避；移动端 `ui/design`、`UI/Design` 同样受 `internal/repoguard/mobile_design_test.go` 约束。
+  2. 只对本次实际改动的 Go 文件执行 `gofmt -w`；严禁 `gofmt -w internal/... cmd/...` 这类整目录格式化。提交前用 `git diff --stat` 检查是否出现无关文件的纯格式 diff，发现后从 `HEAD^` 恢复这些文件再重新提交/amend。
+  3. 设计层守卫扫描源码前先剥离行注释，避免注释里的主题名（如 `N4`）被当作代码引用误报。
+- **原因**：本次主题组件化中，`internal/uispec/schema.go` 增至 466 行、`emit_mobile.go` 增至 413 行，直接被仓库 UI 行数门禁拦下；同时一次 `gofmt -w internal/ui/desktop cmd/deskpeer` 把 43 个未改动文件的字段对齐全部重排，产生巨大噪声 diff，必须 revert 后 amend 才恢复可评审状态。移动端守卫最初未剥离注释，把组件注释中的“N4”误判为跨主题引用。
+- **证据**：2026-12-11 `feat/theme-componentization-all` 分支：`go test ./internal/repoguard` 报 `schema.go: 466 lines exceeds 400-line UI file limit`、`emit_mobile.go: 413 lines`；`gofmt -w` 后 `git diff --stat` 显示 43 个无关文件，恢复并 amend 为 `05f5aea`；`TestMobileDesignLayerIsolation` 在剥离 `//` 注释后通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：行数门禁是设计约束而不是事后补丁信号；格式化只作用于“我改过的文件”，提交前先读 `git diff --stat` 再决定 stage。
+
+### L-115 迁移纯图标按钮到共享 `Button` 时必须显式 `IconOnly`；`Label()` 在 legacy 只做无障碍，在共享组件会变成可见文字
+
+- **规则**：把 `ui.ButtonBase(...).Label(...)` 的纯图标按钮（密码显隐、搜索清除、toolbar icon 等）迁移到 `theme.Button` 时，必须设 `IconOnly: true`（或传空 label）。像素对照测试要显式覆盖纯图标按钮；当差异只落在图标附近时，先分别渲染“图标本身”和“空按钮”，再对比整按钮，避免把文字渲染误判为几何偏移。
+- **原因**：legacy MyGo `ButtonBase.Label()` 仅作为无障碍标签，不绘制文字；共享 `Button` 为了普通按钮的文案显示，会在 label 非空时插入 `ui.Text`。迁移时只传了 `ButtonOpts.Icon`，导致密码框的“Show password”和搜索框的“Clear search”被画进 28×28/22×22 的按钮里，图标被挤偏；表面看起来像 1px 布局差异。
+- **证据**：2026-12-11 `TestFlatLeavesMatchLegacyRendering/password-*` 与 `search-laptop` 分别报 84–189 个像素差异，范围集中在 `[425,34]–[458,46]`；单独渲染图标完全一致、空按钮也仅差 label 文字区域。补 `IconOnly: true` 后全部逐像素通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：共享组件的 a11y label 与可见文案必须分离；纯图标按钮一律 `IconOnly`，并在迁移清单里把“有图标但无文案”的按钮单独列为一类测试。
+
+### L-116 iOS 新增 Swift 文件后必须先 `xcodegen generate` 再 `xcodebuild`；共享组件命名先全局查重
+
+- **规则**：`ios/DeskPeer.xcodeproj` 由 `ios/project.yml` 生成且被 `.gitignore` 排除，`sources: DeskPeerApp` 会递归收录新文件，但本机旧工程不会自动感知。新增/删除 `ios/DeskPeerApp/**/*.swift` 后，必须先在 `ios/` 执行 `xcodegen generate`，再跑 `xcodebuild`。新增共享组件前先 `rg` 确认没有同名类型，组件名要体现共享层职责（如 `DeskPeerSlider`、`DeskPeerFieldChrome`），避免与既有主题包装重名。
+- **原因**：本轮新增 `DeskPeerSlider.swift` 时沿用旧工程直接构建会漏编译；更早的新增 `DeskPeerFieldChrome` 还曾与 `DeskPeerComponents.swift` 中已有的 12T `DeskPeerFieldBox` 重名，触发 `invalid redeclaration`。仅靠 `swiftc -parse` 和 Xcode 文件浏览无法发现这两类问题。
+- **证据**：2026-12-11 N4 开关/输入框/滑块迁移：`invalid redeclaration of 'DeskPeerFieldBox'`；执行 `xcodegen generate` 后 `xcodebuild ... build` 输出 `BUILD SUCCEEDED`。
+- **Seen**：2×（2026-12-11）
+- **正确做法**：iOS 设计层改动后固定执行 `xcodegen generate` → `xcodebuild`；共享组件命名先 `rg` 全目录；不要手改生成且未跟踪的 `project.pbxproj`。
+
+### L-117 删除 kit 包装函数前必须全仓搜索三端引用，包含根 Activity/App 入口与 sheet/预览
+
+- **规则**：删除任何 `N4HeroCard` 一类 kit 包装前，先用 `rg` 对**整个仓库**（不只 `screens/` 目录）搜索符号；至少覆盖根入口（Android `MainActivity`、iOS `DeskPeerApp.swift`）、弹窗/Sheet、预览与测试。编译验证必须放在删除包装之后立即执行，不能等全部页面替换完再跑。
+- **原因**：本轮删除 `N4HeroCard`/`N4RaisedCard` 时，只按 `n4/screens` 盘点调用点，漏掉 `MainActivity.kt` 的锁屏卡片；Android 编译立即报 `Unresolved reference 'N4HeroCard'`。若先改完 iOS 再统一编译，问题会被掩盖到批次末尾，增加回滚面。
+- **证据**：2026-12-11 页面层直调批次：`bash gradlew :app:compileDebugKotlin` 报 `MainActivity.kt:45:39 Unresolved reference 'N4HeroCard'` 与 `115:37`；补齐 `DesignCard` 直调后同一命令 `BUILD SUCCESSFUL`。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：包装删除按「全仓 `rg` 清单 → 逐处替换 → 立即编译」闭环；入口级文件（Activity/App/Scene）固定加入检查清单。
+
+### L-118 同一类型的 `private` 静态辅助函数只能按文件共存；扩成 internal 会与别处同名函数冲突
+
+- **规则**：Swift 里同一个类型的多个扩展可以各自持有同名 `private static func`（文件级可见）；但把其中一个改成 internal 后会与其它文件里的同名 `private` 函数形成 `invalid redeclaration`。把配方构造拆到新文件时，不要为了复用把原文件里的 `pick` 扩大可见性，而应在拆出的文件里放一个独立命名的 `n4Pick`，或把辅助函数改成 `fileprivate` 并复制最小实现。
+- **原因**：第七批把 N4 控件配方从 `ThemeStyleN4.swift` 拆到 `ThemeStyleN4Controls.swift` 时，为复用 `pick` 把原方法从 `private` 改成 internal，随后 `ThemeStyleMinimal.swift` 里的同名私有方法立刻报重声明；`private` 的“同类型不同文件可同名”特性让这个问题在拆分前完全不可见。
+- **证据**：2026-12-11 `xcodebuild` 报 `ThemeStyleMinimal.swift:242:25: error: invalid redeclaration of 'pick'`；改为 `n4Pick` 后 `BUILD SUCCEEDED`，`go test ./internal/repoguard` 通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：类型扩展拆文件时先给新文件里的辅助函数取专属前缀；不要跨文件扩大 `private` 工具函数的可见性来“省一个函数”。
+
+### L-119 主题包装改直调共享组件时，先对齐 init 参数顺序；多行调用不能用行级替换
+
+- **规则**：把 `PaperPanel(highlighted:padding:)` 一类包装替换成共享组件前，先确认共享组件自定义 `init` 的参数顺序能接受原调用点的标签顺序；否则要么调整 `init`，要么逐处重排调用参数。跨文件批量替换必须用括号平衡脚本或逐处编辑，`perl -pi` 的行级替换无法改写 `PrimaryActionButton(\n title: ...)` 这类多行调用。
+- **原因**：第九批把 `PaperPanel(highlighted: true, padding: 16)` 机械替换为 `DeskPeerCard(highlighted: true, padding: 16)`，而 `DeskPeerCard.init` 当时声明为 `padding` 在 `highlighted` 之前，Swift 要求实参顺序与形参一致，直接报 `argument 'padding' must precede argument 'highlighted'`。
+- **证据**：2026-12-11 `xcodebuild` 报 `SettingsView.swift:102:49: error: argument 'padding' must precede argument 'highlighted'`；把 `highlighted` 提到 `DeskPeerCard.init` 的 `padding` 之前后 `BUILD SUCCEEDED`。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：迁移前用 `rg 'Wrapper\\('` 盘点单行/多行调用形态；共享组件 init 优先兼容原包装的常用标签顺序；按钮/字段等多行调用用括号平衡脚本或逐处编辑，并在替换后立即编译。
+
+### L-120 批量改写包装调用时，参数名要按“目标组件”映射，不能沿用包装自己的字段名
+
+- **规则**：把主题包装批量替换为共享组件时，先为每个包装列出「包装参数 → 目标参数」映射表，再写改写脚本；不同包装即使语义相同，目标参数名也可能不同（如 `N4PrimaryButton(text=)` → 共享 `Button(label=)`，而 `N4SectionLabel(text=)` → 共享 `SectionLabel(text=)`）。脚本跑完后必须先看一遍 `git diff` 或对目标参数名做一次 `rg` 校验，再编译。
+- **原因**：本轮用一个通用改写器把 `text` 统一改成 `label`，结果 6 个 `N4SectionLabel` 站点生成 `DesignSectionLabel(label = ...)`，共享 `SectionLabel` 的形参却是 `text`，会在编译期报错；同时 `N4StatusPill(fg=/bg=)` 这类下一批目标也与 `StatusPill(foregroundColor=/backgroundColor=)` 不同，沿用旧名同样会错。
+- **证据**：2026-12-11 Android N4 按钮/分组标题批次，替换后 `rg 'DesignSectionLabel' -A2` 显示 `label = stringResource(R.string.recent_codes_title)`；改为 `text =` 后 `bash gradlew :app:compileDebugKotlin` 通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：改写脚本以每个包装单独的参数映射函数实现；替换后固定执行 `rg '<目标组件>\(' -A3` 抽查参数名，并立即编译；不要用一个全局字段改名函数覆盖所有包装。
+
+### L-121 包装里“由可选参数是否为空决定行为”的语义，直调共享组件时必须显式还原
+
+- **规则**：迁移包装到共享组件前，除了核对默认值与几何，还要逐个检查包装中由 `param != null`、`param.isNotEmpty()` 等推导出的行为开关。共享组件不会继承这层推导，必须在调用点显式传参；本批 `N4StatusPill` 的 `dot = dotColor != null` 就是典型，迁移后无 `dotColor` 的 30 个站点必须补 `dot = false`，否则会多出默认圆点。
+- **原因**：`N4StatusPill` 只在调用方传入 `dotColor` 时显示圆点；共享 `StatusPill` 的 `dot` 默认是 `true`，圆点颜色会回退到主题 tone。若只映射 `fg/bg/dotColor` 三个具名参数，大多数站点的视觉会从“无圆点胶囊”变成“带圆点胶囊”，而编译器不会提示。
+- **证据**：2026-12-11 Android N4 状态胶囊批次，改写后 `dotColor` 仅 3 处、`dot = false` 30 处；33 个调用点与迁移前 `N4StatusPill` 的圆点数量一一对应。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：改写脚本按包装实现列出「派生行为」清单，并在目标调用中显式写出（如 `dot = dotColor != null` 或对无颜色站点写 `dot = false`）；替换后统计关键参数的站点数与原包装语义对齐。
+
+### L-122 包装与共享组件的位置参数顺序不同时，批量直调必须先转成具名参数
+
+- **规则**：把包装调用批量改成共享组件直调前，除了映射参数名，还要找出所有**位置参数**调用。包装与共享组件的形参顺序往往不同（`N4TextField(value, onValueChange, label, ...)` 对 `Field(value, onChange, theme, ...)`），直接改函数名会让第 3 个位置实参静默绑定到 `theme`，编译器只会报类型不匹配，甚至可能被同名类型掩盖。改写脚本应统一把位置参数转成具名参数后再编译。
+- **原因**：本轮 `N4TextField(editor.username, { ... }, stringResource(...), enabled = !saving)` 若只替换函数名，`label` 表达式会落到共享 `Field` 的 `theme: ThemeStyle` 上；同时 `enabled` 是包装的入参、共享组件是 `disabled`，两个陷阱叠加。
+- **证据**：2026-12-11 Android N4 输入框批次，改写脚本把该调用转为 `DesignField(value = ..., onChange = ..., label = ..., disabled = saving)`；`bash gradlew :app:compileDebugKotlin` 一次通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：改写器按「包装签名 → 目标签名」逐参数映射，位置参数一律补标签；替换后 `rg '<目标组件>\(' -A2` 抽查，并立即编译。
+
+### L-123 无窗口的 headless UI 测试里，弹层最大高度回退值必须小于测试窗口，否则滚动视口被窗口裁剪、最后几行永远滚不到
+
+- **规则**：依赖真实窗口尺寸计算弹层高度的函数（如 `displayPopoverMaxHeight`）在没有窗口的 headless 测试中必须回退到“按最小真实窗口计算”的保守值（当前按 600 高减去同款 104 预留），不要回退到与测试器高度相同的数值。可滚动弹层内的目标控件测试仍按 L-096 先滚动再点击。
+- **原因**：`ui.NewTester(a.sessionView, 960, 600)` 没有真实窗口，`displayPopoverMaxHeight` 走 600 回退；弹层被窗口裁剪后，Scroll 视口按裁剪后的剩余高度计算，`contentH` 只比视口多几像素，最后一行（Sharp Text）落在视口外且无法滚动到，测试报 “outside the window”。真实窗口路径的 600−104 不会触发该裁剪。
+- **证据**：2026-12-11 合入上游 main 后 `TestSessionToolbarPopoversAndCompactLayout` 失败：`"Sharp Text (4:4:4)" is at (300.49023, 617.21814), outside the window`；回退值改为 `600-104` 后，测试先 `Scroll(300, 350, 0, 600)` 再点击即通过。
+- **Seen**：1×（2026-12-11）
+- **正确做法**：headless 弹层高度回退与真实最小窗口保持同一公式；测试按 L-096 先滚动后点击；真实窗口尺寸可用时仍以实测值为准。
 ### L-111 PLI 风暴里"跳过重启"的降档必须尾缘补发，且等关键帧期间重排窗口要放宽、gap 不得重复挑 PLI
 
 - **规则**：
@@ -1146,3 +1228,4 @@
 - **证据**：round-2 三份 CR 报告（lifecycle/leaks、decode/present、mobile 跨端）；守卫测试 `TestFECReceiverRecordPrimaryZeroAlloc`（AllocsPerRun==0）、`TestIsVideoStageOccludedUsesAtomicMirrors`（源码级断言 stageOccludedHot 不读 plain bool、原子路径只读镜像）、`TestIsVideoStageOccludedHotPath`、`TestLiveSessionCloseStopsPendingBitrateTimers`、occlusion 行为测试（-race）。附注：`TestHeadlessSessionTerminalSkipsVideoCodecFailureAndRendersBothUIs` 在大集合 -race 下的 isActiveTab 竞争在 origin/main 同样复现，属既有问题，不在本轮引入。
 - **Seen**：1×（2026-12-11）
 - **正确做法**：跨线程共享的"判定输入"一律 atomic 或 UI 线程缓存；关闭路径枚举所有 AfterFunc/NewTimer 并 stop；解析热路径用 ReadSlice/内联数组；守卫用 AllocsPerRun==0 与源码级断言。
+

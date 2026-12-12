@@ -87,15 +87,16 @@ struct N4UpdateErrorCard: View {
             }
 
             VStack(spacing: N4TokensGen.spaceS2) {
-                N4PrimaryButton(
-                    title: L10n.t("重试"),
+                DeskPeerButton(
+                    label: L10n.t("重试"),
                     icon: "arrow.clockwise",
                     loading: retrying,
                     disabled: retrying,
                     action: onRetry
                 )
-                N4SecondaryButton(
-                    title: L10n.t("前往 GitHub 手动下载"),
+                DeskPeerButton(
+                    label: L10n.t("前往 GitHub 手动下载"),
+                    variant: .secondary,
                     icon: "safari"
                 ) {
                     openURL(guide.manualDownloadURL)

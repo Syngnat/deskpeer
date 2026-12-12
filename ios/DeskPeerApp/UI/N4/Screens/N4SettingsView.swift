@@ -22,7 +22,7 @@ struct N4SettingsView: View {
                     .foregroundStyle(n4.textPrimary)
 
                 // 1. Account
-                N4HeroCard(padding: N4TokensGen.spaceS4) {
+                DeskPeerCard(variant: .hero, padding: N4TokensGen.spaceS4) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(vm.user?.email ?? L10n.t("访客会话"))
@@ -34,33 +34,36 @@ struct N4SettingsView: View {
                                 .foregroundStyle(n4.textMuted)
                         }
                         Spacer()
-                        N4StatusPill(
-                            text: vm.user != nil ? L10n.t("已登录") : L10n.t("未登录"),
-                            fg: vm.user != nil ? n4.success : n4.textMuted,
-                            bg: vm.user != nil ? n4.successSoft : n4.grooveStart
+                        DeskPeerStatusPill(
+                            label: vm.user != nil ? L10n.t("已登录") : L10n.t("未登录"),
+                            showDot: false,
+                            foreground: vm.user != nil ? n4.success : n4.textMuted,
+                            background: vm.user != nil ? n4.successSoft : n4.grooveStart
                         )
                     }
                     if vm.user == nil {
                         Spacer().frame(height: N4TokensGen.spaceS3)
-                        N4PrimaryButton(title: L10n.t("登录 / 注册账号"), action: onOpenSignIn)
+                        DeskPeerButton(label: L10n.t("登录 / 注册账号"), action: onOpenSignIn)
                     }
                 }
 
                 // 2. Theme & ColorMode Sync
-                N4RaisedCard(padding: N4TokensGen.spaceS4) {
-                    N4SectionLabel(text: L10n.t("主题与外观模式（账号同步）"))
+                DeskPeerCard(padding: N4TokensGen.spaceS4) {
+                    DeskPeerSectionLabel(text: L10n.t("主题与外观模式（账号同步）"))
                     let presets = ["n4", "12t", "minimal"]
-                    N4SegmentedRow(
-                        items: [L10n.t("N4 瓷感"), "12T", L10n.t("极简")],
-                        selectedIndex: presets.firstIndex(of: vm.themePreset.lowercased()) ?? 1
+                    DeskPeerSegmented(
+                        items: [L10n.t("N4 瓷感"), "12T", L10n.t("极简")]
+                            .map { DeskPeerSegmentItem($0) },
+                        selected: presets.firstIndex(of: vm.themePreset.lowercased()) ?? 1
                     ) { idx in
                         Task { await vm.setThemePreset(presets[idx]) }
                     }
                     Spacer().frame(height: N4TokensGen.spaceS2)
                     let modes = ["light", "dark", "system"]
-                    N4SegmentedRow(
-                        items: [L10n.t("浅色"), L10n.t("深色"), L10n.t("跟随系统")],
-                        selectedIndex: modes.firstIndex(of: vm.colorMode.lowercased()) ?? 0
+                    DeskPeerSegmented(
+                        items: [L10n.t("浅色"), L10n.t("深色"), L10n.t("跟随系统")]
+                            .map { DeskPeerSegmentItem($0) },
+                        selected: modes.firstIndex(of: vm.colorMode.lowercased()) ?? 0
                     ) { idx in
                         Task { await vm.setColorMode(modes[idx]) }
                     }
@@ -69,15 +72,16 @@ struct N4SettingsView: View {
                 N4LanguageSection()
 
                 // 3. Pointer, Codec & Connection
-                N4RaisedCard(padding: N4TokensGen.spaceS4) {
-                    N4SectionLabel(text: L10n.t("控制与画质默认项"))
+                DeskPeerCard(padding: N4TokensGen.spaceS4) {
+                    DeskPeerSectionLabel(text: L10n.t("控制与画质默认项"))
                     Text(L10n.t("默认指针模式"))
                         .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                         .foregroundStyle(n4.textSecondary)
                     Spacer().frame(height: 6)
-                    N4SegmentedRow(
-                        items: [L10n.t("虚拟鼠标"), L10n.t("直接触控")],
-                        selectedIndex: vm.defaultPointerMode == "virtual_mouse" ? 0 : 1
+                    DeskPeerSegmented(
+                        items: [L10n.t("虚拟鼠标"), L10n.t("直接触控")]
+                            .map { DeskPeerSegmentItem($0) },
+                        selected: vm.defaultPointerMode == "virtual_mouse" ? 0 : 1
                     ) { idx in
                         vm.setDefaultPointerMode(idx == 0 ? "virtual_mouse" : "direct_touch")
                     }
@@ -92,7 +96,7 @@ struct N4SettingsView: View {
                             .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
                             .foregroundStyle(n4.textSecondary)
                     }
-                    N4Slider(
+                    DeskPeerSlider(
                         value: Binding(get: { vm.trackpadSensitivity }, set: { vm.setTrackpadSensitivity($0) }),
                         range: 0.5...2.5,
                         midValue: 1.0
@@ -128,9 +132,9 @@ struct N4SettingsView: View {
                     let decoderModes = vm.decoderModeChoices
                     let disabledDecoderIndices: Set<Int> = vm.hardwareDecodeCodecs.isEmpty ? [0] : []
                     let effectiveDecoderMode: DecoderMode = (vm.decoderMode == .software || vm.hardwareDecodeCodecs.isEmpty) ? .software : .hardware
-                    N4SegmentedRow(
-                        items: decoderModes.map(decoderModeLabel),
-                        selectedIndex: decoderModes.firstIndex(of: effectiveDecoderMode) ?? 0,
+                    DeskPeerSegmented(
+                        items: decoderModes.map(decoderModeLabel).map { DeskPeerSegmentItem($0) },
+                        selected: decoderModes.firstIndex(of: effectiveDecoderMode) ?? 0,
                         disabledIndices: disabledDecoderIndices
                     ) { idx in
                         vm.setDecoderMode(decoderModes[idx])
@@ -141,9 +145,11 @@ struct N4SettingsView: View {
                             .foregroundStyle(n4.textMuted)
                     }
                     Spacer().frame(height: N4TokensGen.spaceS2)
-                    N4ToggleRow(
+                    DeskPeerToggleRow(
+                        isOn: Binding(get: { vm.hapticFeedback }, set: { vm.setHapticFeedback($0) }),
                         title: L10n.t("触感振动反馈"),
-                        isOn: Binding(get: { vm.hapticFeedback }, set: { vm.setHapticFeedback($0) })
+                        variant: .plain,
+                        accessibilityValueText: vm.hapticFeedback ? L10n.t("开") : L10n.t("关")
                     )
                 }
 
@@ -154,20 +160,20 @@ struct N4SettingsView: View {
 
                 // 4. Desktop QR Approval
                 if vm.user != nil {
-                    N4RaisedCard(padding: N4TokensGen.spaceS4) {
-                        N4SectionLabel(text: L10n.t("桌面端扫码授权登录"))
-                        N4PrimaryButton(title: L10n.t("扫一扫授权登录"), icon: "qrcode.viewfinder", disabled: vm.isBusy) {
+                    DeskPeerCard(padding: N4TokensGen.spaceS4) {
+                        DeskPeerSectionLabel(text: L10n.t("桌面端扫码授权登录"))
+                        DeskPeerButton(label: L10n.t("扫一扫授权登录"), icon: "qrcode.viewfinder", disabled: vm.isBusy) {
                             showQrSheet = true
                         }
                         Spacer().frame(height: N4TokensGen.spaceS2)
-                        N4FieldBox(label: L10n.t("或粘贴授权链接 / ID"), focused: focusedField == .qr) {
+                        DeskPeerFieldChrome(label: L10n.t("或粘贴授权链接 / ID"), focused: focusedField == .qr) {
                             TextField("deskpeer://qr-approve?id=…", text: $qrInput)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .focused($focusedField, equals: .qr)
                         }
                         Spacer().frame(height: N4TokensGen.spaceS2)
-                        N4SecondaryButton(title: L10n.t("批准桌面端登录"), disabled: vm.isBusy || qrInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                        DeskPeerButton(label: L10n.t("批准桌面端登录"), variant: .secondary, disabled: vm.isBusy || qrInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                             let payload = qrInput
                             Task {
                                 await vm.approveQr(codeOrUri: payload)
@@ -183,9 +189,9 @@ struct N4SettingsView: View {
                 N4UpdateProxyCard()
 
                 // 6. Server & Updates
-                N4RaisedCard(padding: N4TokensGen.spaceS4) {
-                    N4SectionLabel(text: L10n.t("信令服务器与更新"))
-                    N4FieldBox(label: L10n.t("服务器地址"), focused: focusedField == .server) {
+                DeskPeerCard(padding: N4TokensGen.spaceS4) {
+                    DeskPeerSectionLabel(text: L10n.t("信令服务器与更新"))
+                    DeskPeerFieldChrome(label: L10n.t("服务器地址"), focused: focusedField == .server) {
                         TextField(L10n.t("默认官方节点"), text: $serverInput)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -193,10 +199,10 @@ struct N4SettingsView: View {
                     }
                     Spacer().frame(height: N4TokensGen.spaceS2)
                     HStack(spacing: N4TokensGen.spaceS2) {
-                        N4SecondaryButton(title: L10n.t("测速")) {
+                        DeskPeerButton(label: L10n.t("测速"), variant: .secondary) {
                             Task { await vm.pingServer(manual: true) }
                         }
-                        N4PrimaryButton(title: L10n.t("保存")) {
+                        DeskPeerButton(label: L10n.t("保存")) {
                             Task { await vm.updateServerURL(serverInput) }
                         }
                     }
@@ -218,8 +224,9 @@ struct N4SettingsView: View {
                         Spacer().frame(height: N4TokensGen.spaceS2)
                     }
                     if vm.updateState.available != nil || vm.updateState.errorGuide == nil {
-                        N4SecondaryButton(
-                            title: vm.updateState.available != nil ? L10n.t("查看新版本并安装") : (vm.updateState.checking ? L10n.t("检查更新中…") : L10n.t("检查更新")),
+                        DeskPeerButton(
+                            label: vm.updateState.available != nil ? L10n.t("查看新版本并安装") : (vm.updateState.checking ? L10n.t("检查更新中…") : L10n.t("检查更新")),
+                            variant: .secondary,
                             icon: "arrow.down.circle",
                             disabled: vm.updateState.checking
                         ) {
@@ -248,7 +255,7 @@ struct N4SettingsView: View {
                 }
 
                 if vm.user != nil {
-                    N4SecondaryButton(title: L10n.t("退出登录"), icon: "rectangle.portrait.and.arrow.right", danger: true) {
+                    DeskPeerButton(label: L10n.t("退出登录"), variant: .danger, icon: "rectangle.portrait.and.arrow.right") {
                         Task {
                             await vm.signOut()
                             onSignedOut()

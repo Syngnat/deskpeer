@@ -65,14 +65,13 @@ import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.ui.components.BrandLockup
-import top.syngnat.deskpeer.ui.components.DeskPeerTextField
-import top.syngnat.deskpeer.ui.components.FieldError
-import top.syngnat.deskpeer.ui.components.PaperBackground
-import top.syngnat.deskpeer.ui.components.PaperPanel
-import top.syngnat.deskpeer.ui.components.PrimaryActionButton
-import top.syngnat.deskpeer.ui.components.SecondaryActionButton
-import top.syngnat.deskpeer.ui.components.StatusPill
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 private enum class AuthMode { LOGIN, REGISTER }
 
@@ -123,7 +122,7 @@ fun WelcomeScreen(
         if (mode == AuthMode.LOGIN) onLogin(email.trim(), password) else onRegister(email.trim(), password)
     }
 
-    PaperBackground(applyBottomInsets = applyBottomInsets) {
+    DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -145,32 +144,32 @@ fun WelcomeScreen(
                 )
             }
             Spacer(Modifier.height(22.dp))
-            StatusPill(text = stringResource(R.string.welcome_eyebrow), color = p.accent)
+            DesignStatusPill(text = stringResource(R.string.welcome_eyebrow), tint = p.accent)
             Spacer(Modifier.height(10.dp))
             Text(stringResource(R.string.welcome_title), color = p.textPrimary, style = MaterialTheme.typography.displayMedium)
             Spacer(Modifier.height(6.dp))
             Text(stringResource(R.string.welcome_subtitle), color = p.textSecondary, style = MaterialTheme.typography.bodyLarge)
             Spacer(Modifier.height(18.dp))
 
-            PaperPanel(padding = 18.dp) {
+            DesignCard(padding = 18.dp) {
                 AuthModeSwitch(mode, onChange = { mode = it; errors = FormErrors() })
                 Spacer(Modifier.height(18.dp))
-                DeskPeerTextField(
+                DesignField(
                     value = email,
-                    onValueChange = { email = it; if (errors.email != null) errors = errors.copy(email = null) },
+                    onChange = { email = it; if (errors.email != null) errors = errors.copy(email = null) },
                     label = stringResource(R.string.label_email),
-                    enabled = !uiState.busy,
-                    isError = errors.email != null,
+                    disabled = uiState.busy,
+                    hasError = errors.email != null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                    error = errors.email?.let { authErrorText(it) },
                 )
-                FieldError(errors.email?.let { authErrorText(it) })
                 Spacer(Modifier.height(12.dp))
-                DeskPeerTextField(
+                DesignField(
                     value = password,
-                    onValueChange = { password = it; if (errors.password != null) errors = errors.copy(password = null) },
+                    onChange = { password = it; if (errors.password != null) errors = errors.copy(password = null) },
                     label = stringResource(R.string.label_password),
-                    enabled = !uiState.busy,
-                    isError = errors.password != null,
+                    disabled = uiState.busy,
+                    hasError = errors.password != null,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
                         imeAction = if (mode == AuthMode.REGISTER) ImeAction.Next else ImeAction.Done,
@@ -185,34 +184,34 @@ fun WelcomeScreen(
                             )
                         }
                     },
+                    error = errors.password?.let { authErrorText(it) },
                 )
-                FieldError(errors.password?.let { authErrorText(it) })
                 if (mode == AuthMode.REGISTER) {
                     Spacer(Modifier.height(8.dp))
                     Text(stringResource(R.string.helper_password), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(12.dp))
-                    DeskPeerTextField(
+                    DesignField(
                         value = confirm,
-                        onValueChange = { confirm = it; if (errors.confirm != null) errors = errors.copy(confirm = null) },
+                        onChange = { confirm = it; if (errors.confirm != null) errors = errors.copy(confirm = null) },
                         label = stringResource(R.string.label_confirm_password),
-                        enabled = !uiState.busy,
-                        isError = errors.confirm != null,
+                        disabled = uiState.busy,
+                        hasError = errors.confirm != null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        error = errors.confirm?.let { authErrorText(it) },
                     )
-                    FieldError(errors.confirm?.let { authErrorText(it) })
                 }
                 Spacer(Modifier.height(18.dp))
-                PrimaryActionButton(
-                    text = stringResource(if (mode == AuthMode.LOGIN) R.string.button_sign_in else R.string.button_create_account),
+                DesignButton(
+                    label = stringResource(if (mode == AuthMode.LOGIN) R.string.button_sign_in else R.string.button_create_account),
                     onClick = ::submit,
-                    enabled = !uiState.busy,
+                    disabled = uiState.busy,
                     loading = uiState.busy,
                 )
             }
 
             Spacer(Modifier.height(14.dp))
-            PaperPanel(
+            DesignCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(enabled = !uiState.busy, onClick = onGuest),
@@ -352,19 +351,19 @@ internal fun ServerConnectionSheet(
             Spacer(Modifier.height(16.dp))
             Text(stringResource(R.string.server_sheet_body), color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(18.dp))
-            DeskPeerTextField(
+            DesignField(
                 value = server,
-                onValueChange = {
+                onChange = {
                     server = it
                     if (error != null) error = null
                 },
                 modifier = Modifier.testTag("server_url_field"),
                 label = stringResource(R.string.label_server_url),
-                enabled = !busy,
-                isError = error != null,
+                disabled = busy,
+                hasError = error != null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                error = error,
             )
-            FieldError(error)
             Spacer(Modifier.height(8.dp))
             Text(stringResource(R.string.server_sheet_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
             if (BuildConfig.IS_DEV) {
@@ -372,15 +371,15 @@ internal fun ServerConnectionSheet(
                 Text(stringResource(R.string.server_sheet_dev_hint), color = p.accent, style = MaterialTheme.typography.bodyMedium)
             }
             Spacer(Modifier.height(18.dp))
-            PrimaryActionButton(
+            DesignButton(
                 modifier = Modifier.testTag("server_save"),
-                text = stringResource(R.string.server_sheet_save),
+                label = stringResource(R.string.server_sheet_save),
                 onClick = ::submit,
-                enabled = !busy,
+                disabled = busy,
             )
             Spacer(Modifier.height(8.dp))
-            SecondaryActionButton(
-                text = stringResource(R.string.action_cancel),
+            DesignButton(variant = DesignButtonVariant.Secondary,
+                label = stringResource(R.string.action_cancel),
                 onClick = onDismiss,
             )
             Spacer(Modifier.height(30.dp))

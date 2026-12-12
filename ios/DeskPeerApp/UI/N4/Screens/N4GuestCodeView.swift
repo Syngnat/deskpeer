@@ -43,18 +43,22 @@ struct N4GuestCodeView: View {
                         .font(.system(size: N4TokensGen.textLg, weight: .bold))
                         .foregroundStyle(n4.textPrimary)
                     Spacer()
-                    N4StatusPill(
-                        text: connectMode == 0 ? "REMOTE CODE" : "PERMANENT CODE",
-                        fg: n4.textPrimary,
-                        bg: n4.keycapStart
+                    DeskPeerStatusPill(
+                        label: connectMode == 0 ? "REMOTE CODE" : "PERMANENT CODE",
+                        showDot: false,
+                        foreground: n4.textPrimary,
+                        background: n4.keycapStart
                     )
                 }
                 Text(connectMode == 0 ? L10n.t("输入对方的 9 位临时远控码或固定设备码，对方确认后即可接入。") : L10n.t("输入对方的 9 位固定设备码与 6 位无人值守 PIN 直接连接。"))
                     .font(.system(size: N4TokensGen.textSm))
                     .foregroundStyle(n4.textSecondary)
 
-                N4HeroCard(padding: N4TokensGen.spaceS4) {
-                    N4SegmentedRow(items: [L10n.t("人工确认"), L10n.t("无人值守 PIN")], selectedIndex: connectMode) { idx in
+                DeskPeerCard(variant: .hero, padding: N4TokensGen.spaceS4) {
+                    DeskPeerSegmented(
+                        items: [L10n.t("人工确认"), L10n.t("无人值守 PIN")].map { DeskPeerSegmentItem($0) },
+                        selected: connectMode
+                    ) { idx in
                         withAnimation(N4Motion.soft(reduced: reducedMotion)) {
                             connectMode = idx
                         }
@@ -64,7 +68,7 @@ struct N4GuestCodeView: View {
                     codeSlotsRow
                     Spacer().frame(height: N4TokensGen.spaceS3)
 
-                    N4FieldBox(label: connectMode == 0 ? L10n.t("目标 9 位远控码") : L10n.t("目标 9 位固定设备码"), focused: focusedField == .code) {
+                    DeskPeerFieldChrome(label: connectMode == 0 ? L10n.t("目标 9 位远控码") : L10n.t("目标 9 位固定设备码"), focused: focusedField == .code) {
                         TextField("000-000-000", text: $digits)
                             .keyboardType(.numberPad)
                             .focused($focusedField, equals: .code)
@@ -75,12 +79,12 @@ struct N4GuestCodeView: View {
                     Spacer().frame(height: N4TokensGen.spaceS2)
 
                     HStack(spacing: N4TokensGen.spaceS2) {
-                        N4SecondaryButton(title: L10n.t("粘贴"), icon: "doc.on.clipboard") {
+                        DeskPeerButton(label: L10n.t("粘贴"), variant: .secondary, icon: "doc.on.clipboard") {
                             let raw = UIPasteboard.general.string ?? ""
                             let clean = RemoteCodeFormatter.normalize(raw)
                             if !clean.isEmpty { digits = clean }
                         }
-                        N4SecondaryButton(title: L10n.t("清空"), icon: "xmark.circle", disabled: digits.isEmpty && unattendedPin.isEmpty) {
+                        DeskPeerButton(label: L10n.t("清空"), variant: .secondary, icon: "xmark.circle", disabled: digits.isEmpty && unattendedPin.isEmpty) {
                             digits = ""
                             unattendedPin = ""
                         }
@@ -89,7 +93,7 @@ struct N4GuestCodeView: View {
                     if connectMode == 1 {
                         VStack(spacing: 0) {
                             Spacer().frame(height: N4TokensGen.spaceS3)
-                            N4FieldBox(label: L10n.t("6 位无人值守 PIN"), focused: focusedField == .pin) {
+                            DeskPeerFieldChrome(label: L10n.t("6 位无人值守 PIN"), focused: focusedField == .pin) {
                                 HStack {
                                     if showPin {
                                         TextField(L10n.t("6 位数字 PIN"), text: $unattendedPin)
@@ -119,7 +123,10 @@ struct N4GuestCodeView: View {
 
                     if sessionKind == .desktop {
                         Spacer().frame(height: N4TokensGen.spaceS2)
-                        N4SegmentedRow(items: [L10n.t("完整控制"), L10n.t("仅观看"), L10n.t("文件传输")], selectedIndex: permissionMode) { permissionMode = $0 }
+                        DeskPeerSegmented(
+                            items: [L10n.t("完整控制"), L10n.t("仅观看"), L10n.t("文件传输")].map { DeskPeerSegmentItem($0) },
+                            selected: permissionMode
+                        ) { permissionMode = $0 }
                     } else if sessionKind == .files {
                         Spacer().frame(height: N4TokensGen.spaceS2)
                         Text(L10n.t("零画面纯加密文件通道，支持双向浏览、文件夹上传下载与实时传输队列。"))
@@ -138,7 +145,12 @@ struct N4GuestCodeView: View {
                     }
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    N4ToggleRow(title: L10n.t("强制使用 TURN 中继"), isOn: $forceTurn)
+                    DeskPeerToggleRow(
+                        isOn: $forceTurn,
+                        title: L10n.t("强制使用 TURN 中继"),
+                        variant: .plain,
+                        accessibilityValueText: forceTurn ? L10n.t("开") : L10n.t("关")
+                    )
 
                     if let err = vm.errorMessage, !err.isEmpty {
                         Spacer().frame(height: N4TokensGen.spaceS2)
@@ -171,8 +183,8 @@ struct N4GuestCodeView: View {
                         case .agent, .shell: return "terminal"
                         }
                     }()
-                    N4PrimaryButton(
-                        title: primaryTitle,
+                    DeskPeerButton(
+                        label: primaryTitle,
                         icon: primaryIcon,
                         loading: vm.isBusy,
                         disabled: !canConnect
@@ -192,8 +204,8 @@ struct N4GuestCodeView: View {
                 }
 
                 if !vm.recentCodes.isEmpty {
-                    N4RaisedCard(padding: N4TokensGen.spaceS4) {
-                        N4SectionLabel(text: L10n.t("最近拨号记录"))
+                    DeskPeerCard(padding: N4TokensGen.spaceS4) {
+                        DeskPeerSectionLabel(text: L10n.t("最近拨号记录"))
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: N4TokensGen.spaceS2) {
                                 ForEach(vm.recentCodes, id: \.self) { recent in

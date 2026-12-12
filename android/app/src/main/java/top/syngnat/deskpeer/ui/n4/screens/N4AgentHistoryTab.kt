@@ -35,12 +35,13 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentDescriptor
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.session.shortPathLabel
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import java.text.DateFormat
 import java.util.Date
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 internal fun N4HistoryListTab(
@@ -53,10 +54,11 @@ internal fun N4HistoryListTab(
 ) {
     val n4 = LocalN4Palette.current
     Column(verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-        N4SecondaryButton(
-            text = stringResource(R.string.agent_new_chat),
-            icon = Icons.Outlined.AddComment,
+        DesignButton(
+            label = stringResource(R.string.agent_new_chat),
             onClick = onNewChat,
+            icon = Icons.Outlined.AddComment,
+            variant = DesignButtonVariant.Secondary,
         )
         if (history.isEmpty()) {
             Box(
@@ -118,17 +120,19 @@ internal fun N4HistoryListTab(
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             if (isNative) {
-                                N4StatusPill(
+                                DesignStatusPill(
                                     text = stringResource(R.string.agent_history_source_native),
-                                    fg = n4.focusRing,
-                                    bg = n4.grooveStart,
+                                    foregroundColor = n4.focusRing,
+                                    backgroundColor = n4.grooveStart,
+                                    dot = false,
                                 )
                             }
                             if (isActive) {
-                                N4StatusPill(
+                                DesignStatusPill(
                                     text = stringResource(R.string.agent_history_active_badge),
-                                    fg = n4.success,
-                                    bg = n4.successSoft,
+                                    foregroundColor = n4.success,
+                                    backgroundColor = n4.successSoft,
+                                    dot = false,
                                 )
                             }
                         }

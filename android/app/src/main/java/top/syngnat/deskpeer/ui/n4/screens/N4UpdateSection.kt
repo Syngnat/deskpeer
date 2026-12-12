@@ -36,16 +36,16 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.update.UpdateErrorGuide
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.core.update.classifyUpdateError
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SectionLabel
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import kotlin.math.roundToInt
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 fun N4UpdateSection(
@@ -85,15 +85,23 @@ fun N4UpdateSection(
         else -> null
     }
 
-    N4RaisedCard(modifier = modifier, padding = N4TokensGen.SpaceS4) {
+    DesignCard(modifier = modifier, padding = N4TokensGen.SpaceS4, gap = 0.dp) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            N4SectionLabel(stringResource(R.string.update_title), modifier = Modifier.weight(1f))
+            DesignSectionLabel(
+                text = stringResource(R.string.update_title),
+                modifier = Modifier.weight(1f),
+            )
             if (statusPill != null) {
-                N4StatusPill(text = statusPill.first, fg = statusPill.second, bg = statusPill.third)
+                DesignStatusPill(
+                    text = statusPill.first,
+                    foregroundColor = statusPill.second,
+                    backgroundColor = statusPill.third,
+                    dot = false,
+                )
             }
         }
         val subtitle = if (updateState.available != null && updateState.available.size > 0L) {
@@ -138,10 +146,11 @@ fun N4UpdateSection(
                 verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
             ) {
                 Text(stringResource(R.string.update_permission), color = n4.danger, fontSize = N4TokensGen.TextXs)
-                N4SecondaryButton(
-                    text = stringResource(R.string.update_open_settings),
-                    icon = Icons.Outlined.Settings,
+                DesignButton(
+                    label = stringResource(R.string.update_open_settings),
                     onClick = onOpenInstallSettings,
+                    icon = Icons.Outlined.Settings,
+                    variant = DesignButtonVariant.Secondary,
                 )
             }
         }
@@ -186,48 +195,53 @@ private fun N4UpdateActionButtons(
     ) {
         when {
             updateState.downloaded -> {
-                N4PrimaryButton(
-                    text = stringResource(R.string.update_install),
-                    icon = Icons.Outlined.Download,
+                DesignButton(
+                    label = stringResource(R.string.update_install),
                     onClick = onInstallUpdate,
+                    icon = Icons.Outlined.Download,
+                    variant = DesignButtonVariant.Primary,
                 )
             }
             updateState.downloading -> {
-                N4SecondaryButton(
-                    text = stringResource(R.string.update_cancel_download),
-                    danger = true,
+                DesignButton(
+                    label = stringResource(R.string.update_cancel_download),
                     onClick = onCancelUpdateDownload,
+                    variant = DesignButtonVariant.Danger,
                 )
             }
             errorGuide != null && !updateState.checking -> {
                 if (errorGuide.showRetry) {
-                    N4PrimaryButton(
-                        text = stringResource(R.string.update_retry),
-                        icon = Icons.Outlined.Refresh,
+                    DesignButton(
+                        label = stringResource(R.string.update_retry),
                         onClick = if (updateState.available != null) onDownloadAndInstallUpdate else onCheckUpdate,
+                        icon = Icons.Outlined.Refresh,
+                        variant = DesignButtonVariant.Primary,
                     )
                 }
                 if (errorGuide.showGitHubDownload) {
-                    N4SecondaryButton(
-                        text = stringResource(R.string.update_download_github),
-                        icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                    DesignButton(
+                        label = stringResource(R.string.update_download_github),
                         onClick = onOpenReleases,
+                        icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                        variant = DesignButtonVariant.Secondary,
                     )
                 }
             }
             updateState.available != null -> {
-                N4PrimaryButton(
-                    text = stringResource(R.string.update_view_details),
-                    icon = Icons.Outlined.Download,
+                DesignButton(
+                    label = stringResource(R.string.update_view_details),
                     onClick = onOpenUpdateDialog,
+                    icon = Icons.Outlined.Download,
+                    variant = DesignButtonVariant.Primary,
                 )
             }
             else -> {
-                N4SecondaryButton(
-                    text = stringResource(if (updateState.checking) R.string.update_checking else R.string.update_check),
-                    icon = Icons.Outlined.Download,
-                    enabled = !updateState.checking,
+                DesignButton(
+                    label = stringResource(if (updateState.checking) R.string.update_checking else R.string.update_check),
                     onClick = onCheckUpdate,
+                    disabled = updateState.checking,
+                    icon = Icons.Outlined.Download,
+                    variant = DesignButtonVariant.Secondary,
                 )
             }
         }

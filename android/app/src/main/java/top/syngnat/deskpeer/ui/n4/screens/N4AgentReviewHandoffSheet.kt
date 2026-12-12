@@ -40,11 +40,13 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentReviewFinding
 import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.session.AgentSessionState
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,10 +87,10 @@ internal fun N4AgentReviewHandoffSheet(
                 fontSize = N4TokensGen.TextLg,
                 fontWeight = FontWeight.Bold,
             )
-            N4SegmentedRow(
+            DesignSegmented(
                 items = listOf(
-                    stringResource(R.string.agent_collab_tab_handoff),
-                    stringResource(R.string.agent_collab_tab_review),
+                    SegmentItem(label = stringResource(R.string.agent_collab_tab_handoff)),
+                    SegmentItem(label = stringResource(R.string.agent_collab_tab_review)),
                 ),
                 selectedIndex = activeTab,
                 onSelect = { activeTab = it },
@@ -125,14 +127,15 @@ internal fun N4AgentReviewHandoffSheet(
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 3,
                 )
-                N4PrimaryButton(
-                    text = stringResource(R.string.agent_handoff_submit),
-                    enabled = targetAgentId.isNotBlank() && !state.handoffLoading,
+                DesignButton(
+                    label = stringResource(R.string.agent_handoff_submit),
                     onClick = {
                         onHandoff(targetAgentId, handoffNote.ifBlank { null })
                         onDismiss()
                     },
                     modifier = Modifier.fillMaxWidth(),
+                    disabled = !(targetAgentId.isNotBlank() && !state.handoffLoading),
+                    variant = DesignButtonVariant.Primary,
                 )
             } else {
                 Text(stringResource(R.string.agent_review_reviewer_label), color = n4.textMuted, fontSize = N4TokensGen.TextXs)
@@ -172,11 +175,12 @@ internal fun N4AgentReviewHandoffSheet(
                     modifier = Modifier.fillMaxWidth(),
                     maxLines = 2,
                 )
-                N4PrimaryButton(
-                    text = stringResource(if (state.reviewLoading) R.string.agent_review_running else R.string.agent_review_run),
-                    enabled = !state.reviewLoading,
+                DesignButton(
+                    label = stringResource(if (state.reviewLoading) R.string.agent_review_running else R.string.agent_review_run),
                     onClick = { onCrossReview(reviewerId.ifBlank { null }, reviewPrompt.ifBlank { null }) },
                     modifier = Modifier.fillMaxWidth(),
+                    disabled = state.reviewLoading,
+                    variant = DesignButtonVariant.Primary,
                 )
                 if (state.reviewLoading) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -249,7 +253,12 @@ private fun N4ReviewFindingsSection(
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        N4StatusPill(finding.severity.ifBlank { Wire.AGENT_REVIEW_SEVERITY_MEDIUM }, sevColor, sevColor.copy(alpha = 0.16f))
+                        DesignStatusPill(
+                            text = finding.severity.ifBlank { Wire.AGENT_REVIEW_SEVERITY_MEDIUM },
+                            foregroundColor = sevColor,
+                            backgroundColor = sevColor.copy(alpha = 0.16f),
+                            dot = false,
+                        )
                         Text(finding.title, color = n4.stageText, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.SemiBold)
                     }
                     if (finding.file.isNotBlank()) {
@@ -272,10 +281,11 @@ private fun N4ReviewFindingsSection(
         }
     }
     val checkedItems = findings.filter { it.id in selectedIds }
-    N4PrimaryButton(
-        text = stringResource(R.string.agent_review_fix_selected, checkedItems.size),
-        enabled = checkedItems.isNotEmpty(),
+    DesignButton(
+        label = stringResource(R.string.agent_review_fix_selected, checkedItems.size),
         onClick = { onFixSelected(checkedItems) },
         modifier = Modifier.fillMaxWidth(),
+        disabled = !(checkedItems.isNotEmpty()),
+        variant = DesignButtonVariant.Primary,
     )
 }

@@ -41,9 +41,9 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentGitDiff
 import top.syngnat.deskpeer.core.model.AgentGitFileDiff
 import top.syngnat.deskpeer.core.session.AgentSessionState
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -211,7 +211,12 @@ private fun N4AgentDiffFileCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            N4StatusPill(file.status.ifBlank { "M" }, statusColor, statusColor.copy(alpha = 0.16f))
+            DesignStatusPill(
+                text = file.status.ifBlank { "M" },
+                foregroundColor = statusColor,
+                backgroundColor = statusColor.copy(alpha = 0.16f),
+                dot = false,
+            )
             Text(
                 text = file.path,
                 color = n4.stageAccent,

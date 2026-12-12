@@ -44,9 +44,9 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentDiscoveredWorkspace
 import top.syngnat.deskpeer.core.session.shortPathLabel
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 internal fun N4ManualAddRootCard(
@@ -227,13 +227,19 @@ internal fun N4DiscoveredWorkspaceRow(
             if (workspace.agentIds.isNotEmpty() || workspace.sessionCount > 0) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (workspace.agentIds.isNotEmpty()) {
-                        N4StatusPill(workspace.agentIds.joinToString(", "), n4.textSecondary, n4.grooveStart)
+                        DesignStatusPill(
+                            text = workspace.agentIds.joinToString(", "),
+                            foregroundColor = n4.textSecondary,
+                            backgroundColor = n4.grooveStart,
+                            dot = false,
+                        )
                     }
                     if (workspace.sessionCount > 0) {
-                        N4StatusPill(
-                            stringResource(R.string.agent_workspace_sessions_count, workspace.sessionCount),
-                            n4.textSecondary,
-                            n4.grooveStart,
+                        DesignStatusPill(
+                            text = stringResource(R.string.agent_workspace_sessions_count, workspace.sessionCount),
+                            foregroundColor = n4.textSecondary,
+                            backgroundColor = n4.grooveStart,
+                            dot = false,
                         )
                     }
                 }

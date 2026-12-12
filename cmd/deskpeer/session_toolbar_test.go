@@ -247,6 +247,9 @@ func TestSessionToolbarPopoversAndCompactLayout(t *testing.T) {
 		t.Fatal("expected displayPopoverOpen=true before Escape")
 	}
 	t.Setenv("DESKPEER_UI_PREFS_PATH", filepath.Join(t.TempDir(), "prefs.json"))
+	// The Display popover is scrollable; at 960x600 the last row can sit fully
+	// below the fold, so scroll like a user before clicking (L-096).
+	tt.Scroll(300, 350, 0, 600)
 	if err := tt.Click("Sharp Text (4:4:4)"); err != nil {
 		t.Fatalf("click Sharp Text (4:4:4): %v", err)
 	}

@@ -39,9 +39,9 @@ import top.syngnat.deskpeer.core.model.TurnNodeInfo
 import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
 import top.syngnat.deskpeer.core.session.buildDisplayTurnNodes
 import top.syngnat.deskpeer.core.session.normalizeTurnHost
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 fun N4TurnNodeSelector(
@@ -100,9 +100,19 @@ fun N4TurnNodeSelector(
                 modifier = Modifier.weight(1f),
             )
             if (turnProbeBusy) {
-                N4StatusPill(text = stringResource(R.string.turn_node_probing), fg = mutedColor, bg = neutralBg)
+                DesignStatusPill(
+                    text = stringResource(R.string.turn_node_probing),
+                    foregroundColor = mutedColor,
+                    backgroundColor = neutralBg,
+                    dot = false,
+                )
             } else if (activeLabel.isNotEmpty()) {
-                N4StatusPill(text = activeLabel, fg = accentColor, bg = okBg)
+                DesignStatusPill(
+                    text = activeLabel,
+                    foregroundColor = accentColor,
+                    backgroundColor = okBg,
+                    dot = false,
+                )
             }
             Box(
                 modifier = Modifier
@@ -257,7 +267,12 @@ private fun N4TurnNodeRow(
         }
         if (!badgeText.isNullOrBlank()) {
             Spacer(Modifier.width(N4TokensGen.SpaceS2))
-            N4StatusPill(text = badgeText, fg = badgeFg, bg = badgeBg)
+            DesignStatusPill(
+                text = badgeText,
+                foregroundColor = badgeFg,
+                backgroundColor = badgeBg,
+                dot = false,
+            )
         }
         if (selected) {
             Spacer(Modifier.width(N4TokensGen.SpaceS2))

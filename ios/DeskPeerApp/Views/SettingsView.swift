@@ -56,9 +56,9 @@ struct SettingsView: View {
 
                 // 1. Account Identity Card
                 Spacer().frame(height: 18)
-                SectionLabel(text: "账号")
+                DeskPeerSectionLabel(text: "账号")
                 Spacer().frame(height: 8)
-                PaperPanel(padding: 16) {
+                DeskPeerCard(padding: 16) {
                     HStack(spacing: 12) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -80,15 +80,15 @@ struct SettingsView: View {
                                 .foregroundStyle(p.textMuted)
                         }
                         Spacer()
-                        StatusPill(
-                            text: vm.user != nil ? "已登录" : "未登录",
-                            color: vm.user != nil ? p.success : p.textMuted
+                        DeskPeerStatusPill(
+                            label: vm.user != nil ? "已登录" : "未登录",
+                            tint: vm.user != nil ? p.success : p.textMuted
                         )
                     }
                     if vm.user == nil, let onOpenSignIn {
                         Spacer().frame(height: 12)
-                        PrimaryActionButton(
-                            title: "登录 / 创建账号",
+                        DeskPeerButton(
+                            label: "登录 / 创建账号", variant: .primary,
                             icon: "person.crop.circle",
                             action: onOpenSignIn
                         )
@@ -97,9 +97,9 @@ struct SettingsView: View {
 
                 // 2. Account Theme & Layout Preset Sync Card
                 Spacer().frame(height: 18)
-                SectionLabel(text: "主题与布局预设（跟随账号同步）")
+                DeskPeerSectionLabel(text: "主题与布局预设（跟随账号同步）")
                 Spacer().frame(height: 8)
-                PaperPanel(highlighted: true, padding: 16) {
+                DeskPeerCard(highlighted: true, padding: 16) {
                     HStack(spacing: 8) {
                         Image(systemName: "paintpalette")
                             .foregroundStyle(p.accent)
@@ -114,25 +114,25 @@ struct SettingsView: View {
                         .foregroundStyle(p.textMuted)
                     Spacer().frame(height: 12)
                     HStack(spacing: 8) {
-                        OptionPillChip(label: "N4 瓷感", selected: vm.themePreset == "n4") {
+                        DeskPeerChip(label: "N4 瓷感", selected: vm.themePreset == "n4", style: .filled) {
                             Task { await vm.setThemePreset("n4") }
                         }
-                        OptionPillChip(label: "12T", selected: vm.themePreset == "12t") {
+                        DeskPeerChip(label: "12T", selected: vm.themePreset == "12t", style: .filled) {
                             Task { await vm.setThemePreset("12t") }
                         }
-                        OptionPillChip(label: L10n.t("极简"), selected: vm.themePreset == "minimal") {
+                        DeskPeerChip(label: L10n.t("极简"), selected: vm.themePreset == "minimal", style: .filled) {
                             Task { await vm.setThemePreset("minimal") }
                         }
                     }
                     Spacer().frame(height: 10)
                     HStack(spacing: 8) {
-                        OptionPillChip(label: "深色", selected: vm.colorMode == "dark") {
+                        DeskPeerChip(label: "深色", selected: vm.colorMode == "dark", style: .filled) {
                             Task { await vm.setColorMode("dark") }
                         }
-                        OptionPillChip(label: "浅色", selected: vm.colorMode == "light") {
+                        DeskPeerChip(label: "浅色", selected: vm.colorMode == "light", style: .filled) {
                             Task { await vm.setColorMode("light") }
                         }
-                        OptionPillChip(label: "跟随系统", selected: vm.colorMode == "system") {
+                        DeskPeerChip(label: "跟随系统", selected: vm.colorMode == "system", style: .filled) {
                             Task { await vm.setColorMode("system") }
                         }
                     }
@@ -141,9 +141,9 @@ struct SettingsView: View {
                 // 3. Desktop QR Login Approver
                 if vm.user != nil {
                     Spacer().frame(height: 18)
-                    SectionLabel(text: "桌面端扫码授权登录")
+                    DeskPeerSectionLabel(text: "桌面端扫码授权登录")
                     Spacer().frame(height: 8)
-                    PaperPanel(padding: 16) {
+                    DeskPeerCard(padding: 16) {
                         HStack(alignment: .top, spacing: 9) {
                             Image(systemName: "qrcode.viewfinder")
                                 .foregroundStyle(p.accent)
@@ -153,22 +153,22 @@ struct SettingsView: View {
                                 .foregroundStyle(p.textMuted)
                         }
                         Spacer().frame(height: 12)
-                        PrimaryActionButton(
-                            title: "扫一扫授权登录",
+                        DeskPeerButton(
+                            label: "扫一扫授权登录", variant: .primary,
                             icon: "qrcode.viewfinder",
                             disabled: vm.isBusy
                         ) {
                             showQrSheet = true
                         }
                         Spacer().frame(height: 12)
-                        DeskPeerFieldBox(label: "授权链接或 ID") {
+                        DeskPeerFieldChrome(label: "授权链接或 ID") {
                             TextField("deskpeer://qr-approve?id=...", text: $qrInput)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
                         Spacer().frame(height: 10)
-                        SecondaryActionButton(
-                            title: "批准桌面端登录",
+                        DeskPeerButton(
+                            label: "批准桌面端登录", variant: .secondary,
                             disabled: vm.isBusy || qrInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         ) {
                             let target = qrInput
@@ -184,9 +184,9 @@ struct SettingsView: View {
 
                 // 4. Touch Sensitivity & Haptics
                 Spacer().frame(height: 18)
-                SectionLabel(text: "触控板与交互体验")
+                DeskPeerSectionLabel(text: "触控板与交互体验")
                 Spacer().frame(height: 8)
-                PaperPanel(padding: 16) {
+                DeskPeerCard(padding: 16) {
                     Text(String(format: "触控板灵敏度（%.1fx）", sensitivitySlider))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(p.textPrimary)
@@ -224,9 +224,9 @@ struct SettingsView: View {
 
                 // 5. Signaling Server & RTT Ping
                 Spacer().frame(height: 18)
-                SectionLabel(text: "服务器")
+                DeskPeerSectionLabel(text: "服务器")
                 Spacer().frame(height: 8)
-                PaperPanel(padding: 16) {
+                DeskPeerCard(padding: 16) {
                     HStack(alignment: .top, spacing: 9) {
                         Image(systemName: "server.rack")
                             .foregroundStyle(p.accent)
@@ -236,11 +236,11 @@ struct SettingsView: View {
                             .foregroundStyle(p.textMuted)
                         Spacer()
                         if let rtt = vm.signalRTTMs {
-                            StatusPill(text: ApiClient.formatRttBadge(rttMs: rtt, edgePop: vm.signalEdgePop), color: p.success)
+                            DeskPeerStatusPill(label: ApiClient.formatRttBadge(rttMs: rtt, edgePop: vm.signalEdgePop), tint: p.success)
                         }
                     }
                     Spacer().frame(height: 12)
-                    DeskPeerFieldBox(label: "服务器地址") {
+                    DeskPeerFieldChrome(label: "服务器地址") {
                         TextField("留空使用默认服务器", text: $serverInput)
                             .textInputAutocapitalization(.never)
                             .keyboardType(.URL)
@@ -248,11 +248,11 @@ struct SettingsView: View {
                     }
                     Spacer().frame(height: 12)
                     HStack(spacing: 8) {
-                        SecondaryActionButton(title: "测速", disabled: vm.isBusy) {
+                        DeskPeerButton(label: "测速", variant: .secondary, disabled: vm.isBusy) {
                             Task { await vm.pingServer(manual: true) }
                         }
-                        PrimaryActionButton(
-                            title: "保存",
+                        DeskPeerButton(
+                            label: "保存", variant: .primary,
                             disabled: vm.isBusy || ApiClient.editableServerURL(serverInput) == ApiClient.editableServerURL(vm.serverURL)
                         ) {
                             Task { await vm.updateServerURL(serverInput) }
@@ -262,9 +262,9 @@ struct SettingsView: View {
 
                 // 6. Media & P2P/TURN Transport Policy
                 Spacer().frame(height: 18)
-                SectionLabel(text: "连接方式")
+                DeskPeerSectionLabel(text: "连接方式")
                 Spacer().frame(height: 8)
-                PaperPanel(padding: 16) {
+                DeskPeerCard(padding: 16) {
                     Text("解码方式")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(p.textPrimary)
@@ -275,13 +275,14 @@ struct SettingsView: View {
                     HStack(spacing: 8) {
                         ForEach(vm.decoderModeChoices, id: \.rawValue) { mode in
                             let isDisabled = (mode == .hardware && vm.hardwareDecodeCodecs.isEmpty)
-                            OptionPillChip(label: decoderModeLabel(mode), selected: vm.decoderMode == mode && !isDisabled) {
-                                if !isDisabled {
-                                    vm.setDecoderMode(mode)
-                                }
+                            DeskPeerChip(
+                                label: decoderModeLabel(mode),
+                                selected: vm.decoderMode == mode && !isDisabled,
+                                style: .filled,
+                                disabled: isDisabled
+                            ) {
+                                vm.setDecoderMode(mode)
                             }
-                            .disabled(isDisabled)
-                            .opacity(isDisabled ? 0.45 : 1)
                         }
                     }
                     if vm.hardwareDecodeCodecs.isEmpty {
@@ -295,16 +296,16 @@ struct SettingsView: View {
                 // 6b. Account-Scoped Custom STUN/TURN Relay
                 if vm.user != nil {
                     Spacer().frame(height: 18)
-                    SectionLabel(text: "自建 STUN / TURN 中继（跟随账号同步）")
+                    DeskPeerSectionLabel(text: "自建 STUN / TURN 中继（跟随账号同步）")
                     Spacer().frame(height: 8)
                     CustomIceSectionView()
                 }
 
                 // 7. About & Security
                 Spacer().frame(height: 18)
-                SectionLabel(text: "关于")
+                DeskPeerSectionLabel(text: "关于")
                 Spacer().frame(height: 8)
-                PaperPanel(padding: 16) {
+                DeskPeerCard(padding: 16) {
                     HStack(spacing: 12) {
                         DeskPeerMark(size: 44)
                         VStack(alignment: .leading, spacing: 3) {
@@ -333,14 +334,14 @@ struct SettingsView: View {
 
                 // 8. In-App Update Check
                 Spacer().frame(height: 18)
-                SectionLabel(text: "更新下载代理")
+                DeskPeerSectionLabel(text: "更新下载代理")
                 Spacer().frame(height: 8)
                 UpdateProxyCard()
 
                 Spacer().frame(height: 18)
-                SectionLabel(text: "应用更新")
+                DeskPeerSectionLabel(text: "应用更新")
                 Spacer().frame(height: 8)
-                PaperPanel(padding: 16) {
+                DeskPeerCard(padding: 16) {
                     HStack(spacing: 12) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -419,19 +420,19 @@ struct SettingsView: View {
 
                     Spacer().frame(height: 14)
                     if vm.updateState.downloading {
-                        SecondaryActionButton(title: "取消下载") {
+                        DeskPeerButton(label: "取消下载", variant: .secondary) {
                             vm.cancelUpdateDownload()
                         }
                     } else if let available = vm.updateState.available {
-                        PrimaryActionButton(
-                            title: vm.updateState.downloadedFileURL != nil ? "查看更新并安装" : "查看新版本 v\(available.version)",
+                        DeskPeerButton(
+                            label: vm.updateState.downloadedFileURL != nil ? "查看更新并安装" : "查看新版本 v\(available.version)", variant: .primary,
                             icon: "arrow.down.circle"
                         ) {
                             vm.openUpdatePrompt()
                         }
                     } else if let guide = vm.updateState.errorGuide {
-                        PrimaryActionButton(
-                            title: vm.updateState.checking ? "正在检查更新…" : L10n.t("重试"),
+                        DeskPeerButton(
+                            label: vm.updateState.checking ? "正在检查更新…" : L10n.t("重试"), variant: .primary,
                             icon: "arrow.clockwise",
                             loading: vm.updateState.checking,
                             disabled: vm.updateState.checking
@@ -439,15 +440,15 @@ struct SettingsView: View {
                             Task { await vm.checkForUpdates() }
                         }
                         Spacer().frame(height: 8)
-                        SecondaryActionButton(
-                            title: L10n.t("前往 GitHub 手动下载"),
+                        DeskPeerButton(
+                            label: L10n.t("前往 GitHub 手动下载"), variant: .secondary,
                             icon: "safari"
                         ) {
                             openURL(guide.manualDownloadURL)
                         }
                     } else {
-                        PrimaryActionButton(
-                            title: vm.updateState.checking ? "正在检查更新…" : "检查更新",
+                        DeskPeerButton(
+                            label: vm.updateState.checking ? "正在检查更新…" : "检查更新", variant: .primary,
                             icon: "arrow.clockwise",
                             loading: vm.updateState.checking,
                             disabled: vm.updateState.checking
@@ -469,7 +470,7 @@ struct SettingsView: View {
 
                 if vm.user != nil {
                     Spacer().frame(height: 18)
-                    SecondaryActionButton(title: "退出登录", icon: "rectangle.portrait.and.arrow.right") {
+                    DeskPeerButton(label: "退出登录", variant: .secondary, icon: "rectangle.portrait.and.arrow.right") {
                         Task {
                             await vm.signOut()
                             onSignedOut?()

@@ -200,7 +200,7 @@ struct N4GesturesDrawerContent: View {
                     .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
                     .foregroundStyle(n4.stageAccent)
             }
-            N4Slider(value: $sensitivity, range: 0.5...2.5, midValue: 1.0, onStage: true)
+            DeskPeerSlider(value: $sensitivity, range: 0.5...2.5, midValue: 1.0, variant: .stage)
                 .onChange(of: sensitivity) { onSensitivityChange($0) }
 
             Rectangle().fill(n4.stageBorder).frame(height: 1)
@@ -223,7 +223,11 @@ struct N4GesturesDrawerContent: View {
                 }
             }
             Spacer()
-            N4ToggleSwitch(isOn: isOn, onStage: true)
+            DeskPeerToggleSwitch(
+                isOn: isOn,
+                variant: .stage,
+                accessibilityValueText: isOn.wrappedValue ? L10n.t("开") : L10n.t("关")
+            )
         }
         .padding(.vertical, 2)
     }

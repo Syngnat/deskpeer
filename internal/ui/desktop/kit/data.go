@@ -6,31 +6,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
+	"syngnat.top/deskpeer/internal/ui/desktop/kit/theme"
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
 // StatusPill renders a compact ceramic status badge with smooth numeric odometer transitions.
 func StatusPill(c *ui.Context, tok styles.Tokens, text string, tone styles.Tone, withDot bool) ui.Element {
-	tp := styles.ResolveTone(tok, tone)
-	el := ui.Row(c).
-		Height(22).
-		Padding(0, 9).
-		Gap(5).
-		Radius(styles.RadiusPill).
-		AlignItems(ui.Center).
-		Background(tp.BG).
-		Border(1, tp.Border).
-		Shrink(0)
-	motion.ApplySurfaceTransition(el, false)
-	el.Children(func() {
-		if withDot {
-			ui.Box(c).Width(6).Height(6).Radius(styles.RadiusPill).Background(tp.Dot).Shrink(0)
-		}
-		txt := ui.Text(c, text).FontSize(styles.TextXS).FontWeight(600).TextColor(tp.FG).SingleLine()
-		motion.ApplyNumericTransition(txt, false)
-	})
-	return el
+	return theme.StatusPill(c, styles.N4Theme(tok), text, tone, withDot)
 }
 
 // DevicePreviewOpts configures the obsidian desktop preview stage inside D01/D02 cards.

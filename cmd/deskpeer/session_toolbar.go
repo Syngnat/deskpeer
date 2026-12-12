@@ -415,7 +415,7 @@ func sessionPopoverToggleRow(c *ui.Context, p palette, title, subtitle, shortcut
 					tText(c, subtitle).FontSize(10.5).LineHeight(1.3).TextColor(p.TextMuted)
 				}
 			})
-			renderLegacyTogglePill(c, p, on, disabled)
+			togglePill(c, p, on, disabled)
 		})
 	})
 	if btn.Clicked() && !disabled && onToggle != nil {
@@ -548,7 +548,7 @@ func sessionCardToggleRow(c *ui.Context, p palette, title, subtitle string, on, 
 					tText(c, subtitle).FontSize(10).LineHeight(1.25).TextColor(p.TextMuted)
 				}
 			})
-			renderLegacyTogglePill(c, p, on, disabled)
+			togglePill(c, p, on, disabled)
 		})
 	})
 	if btn.Clicked() && !disabled && onToggle != nil {
@@ -572,7 +572,11 @@ func sessionSettingInlineRow(c *ui.Context, p palette, label string, buildContro
 }
 
 func (cs *controllerSession) displayPopoverMaxHeight() float32 {
-	maxH := float32(600)
+	// Headless tests have no window to measure: assume the smallest session
+	// window (600 high) and apply the same reserve as the real-window path,
+	// instead of a fallback as tall as the test window, which the window
+	// clamps and leaves the popover's last rows unreachable.
+	maxH := float32(600 - 104)
 	if cs != nil && cs.app != nil {
 		if win := cs.app.sessionWin.Load(); win != nil && !win.IsDestroyed() {
 			if _, wh := win.ContentSize(); wh > 220 {

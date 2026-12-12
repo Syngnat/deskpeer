@@ -29,17 +29,20 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
-import top.syngnat.deskpeer.ui.n4.kit.N4ToggleRow
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
+import top.syngnat.deskpeer.ui.design.components.ToggleRow as DesignToggleRow
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,7 +93,7 @@ fun N4ConnectionPrepSheet(
             }
 
             if (!device.online && device.macAddress.isNotBlank()) {
-                N4RaisedCard(padding = N4TokensGen.SpaceS4) {
+                DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
@@ -108,10 +111,11 @@ fun N4ConnectionPrepSheet(
                         )
                     }
                 }
-                N4PrimaryButton(
-                    text = stringResource(R.string.action_wake_pc),
-                    enabled = true,
+                DesignButton(
+                    label = stringResource(R.string.action_wake_pc),
                     onClick = onWake,
+                    disabled = false,
+                    variant = DesignButtonVariant.Primary,
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS4))
                 return@Column
@@ -136,15 +140,15 @@ fun N4ConnectionPrepSheet(
                 N4SessionKindHintBanner(sessionKind = sessionKind)
             }
 
-            N4TextField(
+            DesignField(
                 value = pin,
-                onValueChange = { next ->
+                onChange = { next ->
                     pin = next.filter(Char::isDigit).take(6)
                     pinError = false
                 },
                 label = stringResource(R.string.label_unattended_pin),
                 placeholder = stringResource(R.string.helper_unattended_pin),
-                isError = pinError,
+                hasError = pinError,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
             )
             if (pinError) {
@@ -163,10 +167,10 @@ fun N4ConnectionPrepSheet(
                         fontSize = N4TokensGen.TextXs,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    N4SegmentedRow(
+                    DesignSegmented(
                         items = listOf(
-                            stringResource(R.string.control_mode_virtual_mouse),
-                            stringResource(R.string.control_mode_direct),
+                            SegmentItem(label = stringResource(R.string.control_mode_virtual_mouse)),
+                            SegmentItem(label = stringResource(R.string.control_mode_direct)),
                         ),
                         selectedIndex = if (defaultPointerMode == "virtual_mouse") 0 else 1,
                         onSelect = { idx -> onSetDefaultPointerMode(if (idx == 0) "virtual_mouse" else "direct_touch") },
@@ -174,7 +178,7 @@ fun N4ConnectionPrepSheet(
                 }
             }
 
-            N4ToggleRow(
+            DesignToggleRow(
                 title = stringResource(R.string.settings_use_turn),
                 subtitle = stringResource(R.string.settings_use_turn_hint),
                 checked = forceTurn,
@@ -191,10 +195,8 @@ fun N4ConnectionPrepSheet(
                 pin.isNotEmpty() -> R.string.connect_unattended
                 else -> R.string.connect_direct
             }
-            N4PrimaryButton(
-                text = stringResource(buttonRes),
-                enabled = device.online,
-                icon = sessionKindSubmitIcon(sessionKind),
+            DesignButton(
+                label = stringResource(buttonRes),
                 onClick = {
                     if (pin.isNotEmpty() && pin.length != 6) {
                         pinError = true
@@ -202,6 +204,9 @@ fun N4ConnectionPrepSheet(
                         onConnect(pin.ifEmpty { null }, sessionKind)
                     }
                 },
+                disabled = !(device.online),
+                icon = sessionKindSubmitIcon(sessionKind),
+                variant = DesignButtonVariant.Primary,
             )
             Spacer(Modifier.height(N4TokensGen.SpaceS4))
         }

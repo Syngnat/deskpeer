@@ -1,6 +1,7 @@
 package top.syngnat.deskpeer.ui.n4.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -58,20 +59,21 @@ import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
-import top.syngnat.deskpeer.ui.n4.kit.N4Background
-import top.syngnat.deskpeer.ui.n4.kit.N4HeroCard
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SectionLabel
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
-import top.syngnat.deskpeer.ui.n4.kit.N4ToggleSwitch
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
+import top.syngnat.deskpeer.ui.design.components.ToggleSwitch as DesignToggleSwitch
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 /**
  * M01-3: Native OS numeric keyboard input + 3x3 ceramic code slots + 1-tap Paste/Clear +
@@ -102,7 +104,7 @@ fun N4GuestCodeScreen(
 
     val canSubmit = digits.length == 9 && (connectMode == 0 || unattendedPin.length == 6) && !uiState.busy
 
-    N4Background(applyBottomInsets = applyBottomInsets) {
+    DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -123,10 +125,11 @@ fun N4GuestCodeScreen(
                     fontSize = N4TokensGen.TextLg,
                     fontWeight = FontWeight.Bold,
                 )
-                N4StatusPill(
+                DesignStatusPill(
                     text = stringResource(if (connectMode == 0) R.string.guest_eyebrow else R.string.guest_eyebrow_unattended),
-                    fg = n4.textPrimary,
-                    bg = n4.keycapStart,
+                    foregroundColor = n4.textPrimary,
+                    backgroundColor = n4.keycapStart,
+                    dot = false,
                 )
             }
             Text(
@@ -135,14 +138,16 @@ fun N4GuestCodeScreen(
                 fontSize = N4TokensGen.TextSm,
             )
 
-            N4HeroCard(
+            DesignCard(
+                variant = DesignCardVariant.Hero,
                 padding = N4TokensGen.SpaceS4,
-                animateSize = true,
+                gap = 0.dp,
+                contentModifier = Modifier.animateContentSize(N4Motion.softSpring(reduced)),
             ) {
-                N4SegmentedRow(
+                DesignSegmented(
                     items = listOf(
-                        stringResource(R.string.guest_mode_manual),
-                        stringResource(R.string.guest_mode_unattended),
+                        SegmentItem(label = stringResource(R.string.guest_mode_manual)),
+                        SegmentItem(label = stringResource(R.string.guest_mode_unattended)),
                     ),
                     selectedIndex = connectMode,
                     onSelect = {
@@ -156,9 +161,9 @@ fun N4GuestCodeScreen(
                 N4CodeSlotRow(digits = digits)
                 Spacer(Modifier.height(N4TokensGen.SpaceS3))
 
-                N4TextField(
+                DesignField(
                     value = digits,
-                    onValueChange = { raw ->
+                    onChange = { raw ->
                         digits = raw.filter(Char::isDigit).take(9)
                         onClearError()
                     },
@@ -180,10 +185,8 @@ fun N4GuestCodeScreen(
 
                 // 1-tap Paste / Clear row
                 Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-                    N4SecondaryButton(
-                        text = stringResource(R.string.action_paste),
-                        icon = Icons.Outlined.ContentPaste,
-                        modifier = Modifier.weight(1f),
+                    DesignButton(
+                        label = stringResource(R.string.action_paste),
                         onClick = {
                             val pasted = clipboard.getText()?.text.orEmpty().filter(Char::isDigit).take(9)
                             if (pasted.isNotEmpty()) {
@@ -191,17 +194,21 @@ fun N4GuestCodeScreen(
                                 onClearError()
                             }
                         },
-                    )
-                    N4SecondaryButton(
-                        text = stringResource(R.string.keypad_clear),
-                        icon = Icons.Outlined.Close,
-                        enabled = digits.isNotEmpty() || unattendedPin.isNotEmpty(),
                         modifier = Modifier.weight(1f),
+                        icon = Icons.Outlined.ContentPaste,
+                        variant = DesignButtonVariant.Secondary,
+                    )
+                    DesignButton(
+                        label = stringResource(R.string.keypad_clear),
                         onClick = {
                             digits = ""
                             unattendedPin = ""
                             onClearError()
                         },
+                        modifier = Modifier.weight(1f),
+                        disabled = !(digits.isNotEmpty() || unattendedPin.isNotEmpty()),
+                        icon = Icons.Outlined.Close,
+                        variant = DesignButtonVariant.Secondary,
                     )
                 }
 
@@ -212,9 +219,9 @@ fun N4GuestCodeScreen(
                 ) {
                     Column {
                         Spacer(Modifier.height(N4TokensGen.SpaceS3))
-                        N4TextField(
+                        DesignField(
                             value = unattendedPin,
-                            onValueChange = { raw ->
+                            onChange = { raw ->
                                 unattendedPin = raw.filter(Char::isDigit).take(6)
                                 onClearError()
                             },
@@ -269,11 +276,11 @@ fun N4GuestCodeScreen(
                 ) {
                     Column {
                         Spacer(Modifier.height(N4TokensGen.SpaceS3))
-                        N4SegmentedRow(
+                        DesignSegmented(
                             items = listOf(
-                                stringResource(R.string.perm_mode_full),
-                                stringResource(R.string.perm_mode_view),
-                                stringResource(R.string.perm_mode_files),
+                                SegmentItem(label = stringResource(R.string.perm_mode_full)),
+                                SegmentItem(label = stringResource(R.string.perm_mode_view)),
+                                SegmentItem(label = stringResource(R.string.perm_mode_files)),
                             ),
                             selectedIndex = permissionMode,
                             onSelect = { permissionMode = it },
@@ -293,7 +300,7 @@ fun N4GuestCodeScreen(
                         fontSize = N4TokensGen.TextBase,
                         fontWeight = FontWeight.Medium,
                     )
-                    N4ToggleSwitch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
+                    DesignToggleSwitch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
                 }
 
                 Spacer(Modifier.height(N4TokensGen.SpaceS3))
@@ -307,21 +314,24 @@ fun N4GuestCodeScreen(
                     connectMode == 1 -> R.string.button_connect_unattended
                     else -> R.string.button_connect_manual
                 }
-                N4PrimaryButton(
-                    text = stringResource(submitLabel),
-                    enabled = canSubmit,
-                    loading = uiState.busy,
-                    icon = sessionKindSubmitIcon(sessionKind),
+                DesignButton(
+                    label = stringResource(submitLabel),
                     onClick = {
                         keyboard?.hide()
                         onConnect(digits, permissionMode, if (connectMode == 1) unattendedPin else "", connectMode == 1, sessionKind)
                     },
+                    disabled = !(canSubmit),
+                    loading = uiState.busy,
+                    icon = sessionKindSubmitIcon(sessionKind),
+                    variant = DesignButtonVariant.Primary,
                 )
             }
 
             if (uiState.recentGuestCodes.isNotEmpty()) {
-                N4RaisedCard(padding = N4TokensGen.SpaceS4) {
-                    N4SectionLabel(stringResource(R.string.recent_codes_title))
+                DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
+                    DesignSectionLabel(
+                        text = stringResource(R.string.recent_codes_title),
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),

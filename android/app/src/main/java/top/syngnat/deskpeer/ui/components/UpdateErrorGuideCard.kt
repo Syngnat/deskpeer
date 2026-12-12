@@ -43,6 +43,8 @@ import kotlinx.coroutines.delay
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.update.UpdateErrorGuide
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 /**
  * Legacy (12T) guided update error diagnostics panel showing localized cause,
@@ -197,8 +199,8 @@ fun UpdateErrorGuideCard(
 
         if (showGitHubButton && guide.showGitHubDownload) {
             Spacer(Modifier.height(2.dp))
-            SecondaryActionButton(
-                text = stringResource(R.string.update_download_github),
+            DesignButton(variant = DesignButtonVariant.Secondary,
+                label = stringResource(R.string.update_download_github),
                 onClick = onOpenReleases,
                 icon = Icons.AutoMirrored.Outlined.OpenInNew,
             )

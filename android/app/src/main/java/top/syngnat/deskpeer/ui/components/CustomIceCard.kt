@@ -61,6 +61,12 @@ import top.syngnat.deskpeer.core.session.formatBandwidthBadge
 import top.syngnat.deskpeer.core.session.normalizeCustomIceMode
 import top.syngnat.deskpeer.core.session.prepareCustomIceSubmit
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 fun CustomIceCard(
@@ -111,7 +117,7 @@ fun CustomIceCard(
         else -> stringResource(R.string.custom_ice_mode_off)
     }
 
-    PaperPanel(modifier = modifier.fillMaxWidth(), padding = 16.dp) {
+    DesignCard(modifier = modifier.fillMaxWidth(), padding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Outlined.Hub, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
             Text(
@@ -122,7 +128,7 @@ fun CustomIceCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            StatusPill(text = savedModeLabel, color = if (savedMode == CustomIceConstants.MODE_OFF) p.textMuted else p.accent)
+            DesignStatusPill(text = savedModeLabel, tint = if (savedMode == CustomIceConstants.MODE_OFF) p.textMuted else p.accent)
         }
         Spacer(Modifier.height(6.dp))
         Text(stringResource(R.string.custom_ice_subtitle), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
@@ -164,7 +170,7 @@ fun CustomIceCard(
 
         if (draftNodes.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
-            SectionLabel(stringResource(R.string.custom_ice_nodes_heading))
+            DesignSectionLabel(stringResource(R.string.custom_ice_nodes_heading))
             Spacer(Modifier.height(6.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 draftNodes.forEach { node ->
@@ -196,11 +202,11 @@ fun CustomIceCard(
         )
 
         Spacer(Modifier.height(12.dp))
-        DeskPeerTextField(
+        DesignField(
             value = stunText,
-            onValueChange = { stunText = it; localErrorRes = null },
+            onChange = { stunText = it; localErrorRes = null },
             label = stringResource(R.string.custom_ice_stun_label),
-            enabled = !saving,
+            disabled = saving,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
         Spacer(Modifier.height(4.dp))
@@ -208,9 +214,9 @@ fun CustomIceCard(
 
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SecondaryActionButton(
-                text = stringResource(R.string.custom_ice_reset),
-                enabled = !saving,
+            DesignButton(variant = DesignButtonVariant.Secondary,
+                label = stringResource(R.string.custom_ice_reset),
+                disabled = saving,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 onClick = {
                     localErrorRes = null
@@ -218,9 +224,9 @@ fun CustomIceCard(
                     onReset()
                 },
             )
-            PrimaryActionButton(
-                text = stringResource(R.string.custom_ice_save_probe),
-                enabled = !saving,
+            DesignButton(
+                label = stringResource(R.string.custom_ice_save_probe),
+                disabled = saving,
                 loading = saving,
                 modifier = Modifier.weight(1.3f).fillMaxHeight(),
                 onClick = {
@@ -271,19 +277,19 @@ private fun LegacyCustomNodeEditor(
             color = p.textPrimary,
             style = MaterialTheme.typography.labelLarge,
         )
-        DeskPeerTextField(
+        DesignField(
             value = editor.address,
-            onValueChange = { onChange(editor.copy(address = it)) },
+            onChange = { onChange(editor.copy(address = it)) },
             label = stringResource(R.string.custom_ice_address_label),
-            enabled = !saving,
+            disabled = saving,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
         Text(stringResource(R.string.custom_ice_address_placeholder), color = p.textMuted, style = MaterialTheme.typography.bodySmall)
-        DeskPeerTextField(
+        DesignField(
             value = editor.label,
-            onValueChange = { onChange(editor.copy(label = it)) },
+            onChange = { onChange(editor.copy(label = it)) },
             label = stringResource(R.string.custom_ice_label_label),
-            enabled = !saving,
+            disabled = saving,
         )
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LegacyOptionChip(stringResource(R.string.custom_ice_auth_secret), editor.authType == CustomIceConstants.AUTH_SECRET, !saving, Modifier.weight(1f).fillMaxHeight()) {
@@ -294,48 +300,48 @@ private fun LegacyCustomNodeEditor(
             }
         }
         if (editor.authType == CustomIceConstants.AUTH_SECRET) {
-            DeskPeerTextField(
+            DesignField(
                 value = editor.secret,
-                onValueChange = { onChange(editor.copy(secret = it)) },
+                onChange = { onChange(editor.copy(secret = it)) },
                 label = stringResource(if (editor.hasSavedSecret) R.string.custom_ice_secret_saved_hint else R.string.custom_ice_secret_label),
-                enabled = !saving,
+                disabled = saving,
                 visualTransformation = secretVisual,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 trailingIcon = eyeIcon,
             )
         } else {
-            DeskPeerTextField(
+            DesignField(
                 value = editor.username,
-                onValueChange = { onChange(editor.copy(username = it)) },
+                onChange = { onChange(editor.copy(username = it)) },
                 label = stringResource(R.string.custom_ice_username_label),
-                enabled = !saving,
+                disabled = saving,
             )
-            DeskPeerTextField(
+            DesignField(
                 value = editor.password,
-                onValueChange = { onChange(editor.copy(password = it)) },
+                onChange = { onChange(editor.copy(password = it)) },
                 label = stringResource(if (editor.hasSavedPassword) R.string.custom_ice_password_saved_hint else R.string.custom_ice_password_label),
-                enabled = !saving,
+                disabled = saving,
                 visualTransformation = secretVisual,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 trailingIcon = eyeIcon,
             )
         }
-        DeskPeerTextField(
+        DesignField(
             value = editor.mbpsText,
-            onValueChange = { onChange(editor.copy(mbpsText = it)) },
+            onChange = { onChange(editor.copy(mbpsText = it)) },
             label = stringResource(R.string.custom_ice_bandwidth_label),
-            enabled = !saving,
+            disabled = saving,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         )
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (editor.isEditing) {
-                SecondaryActionButton(stringResource(R.string.custom_ice_cancel_edit), onCancelEdit, Modifier.weight(1f).fillMaxHeight(), enabled = !saving)
+                DesignButton(variant = DesignButtonVariant.Secondary, label = stringResource(R.string.custom_ice_cancel_edit), onClick = onCancelEdit, modifier = Modifier.weight(1f).fillMaxHeight(), disabled = saving)
             }
-            SecondaryActionButton(
-                text = stringResource(if (editor.isEditing) R.string.custom_ice_update_node else R.string.custom_ice_add_node),
+            DesignButton(variant = DesignButtonVariant.Secondary,
+                label = stringResource(if (editor.isEditing) R.string.custom_ice_update_node else R.string.custom_ice_add_node),
                 onClick = onCommitNode,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
-                enabled = !saving && editor.address.isNotBlank(),
+                disabled = !(!saving && editor.address.isNotBlank()),
                 icon = if (editor.isEditing) Icons.Outlined.Check else Icons.Outlined.Add,
             )
         }

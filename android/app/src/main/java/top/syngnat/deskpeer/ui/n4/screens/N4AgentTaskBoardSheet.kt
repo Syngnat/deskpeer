@@ -40,9 +40,9 @@ import top.syngnat.deskpeer.core.model.AgentTaskSummary
 import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.core.session.shortPathLabel
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -173,7 +173,12 @@ private fun N4AgentTaskRow(
                 fontSize = N4TokensGen.TextXs,
                 fontWeight = FontWeight.SemiBold,
             )
-            N4StatusPill(statusLabel, statusColor, statusColor.copy(alpha = 0.16f))
+            DesignStatusPill(
+                text = statusLabel,
+                foregroundColor = statusColor,
+                backgroundColor = statusColor.copy(alpha = 0.16f),
+                dot = false,
+            )
         }
         if (task.title.isNotBlank()) {
             Text(

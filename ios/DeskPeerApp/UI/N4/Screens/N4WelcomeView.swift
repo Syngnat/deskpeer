@@ -40,10 +40,11 @@ struct N4WelcomeView: View {
                         serverInput = ApiClient.editableServerURL(vm.serverURL)
                         showServerSheet = true
                     } label: {
-                        N4StatusPill(
-                            text: rttLabel,
-                            fg: vm.signalRTTMs != nil ? n4.success : n4.textMuted,
-                            bg: vm.signalRTTMs != nil ? n4.successSoft : n4.grooveStart,
+                        DeskPeerStatusPill(
+                            label: rttLabel,
+                            showDot: true,
+                            foreground: vm.signalRTTMs != nil ? n4.success : n4.textMuted,
+                            background: vm.signalRTTMs != nil ? n4.successSoft : n4.grooveStart,
                             dotColor: vm.signalRTTMs != nil ? n4.successIndicator : n4.textMuted
                         )
                     }
@@ -51,7 +52,7 @@ struct N4WelcomeView: View {
                 }
 
                 // Top-anchored auth card (L-022)
-                N4HeroCard(padding: N4TokensGen.spaceS5) {
+                DeskPeerCard(variant: .hero, padding: N4TokensGen.spaceS5) {
                     Text(modeIndex == 0 ? L10n.t("欢迎回来") : L10n.t("创建账号"))
                         .font(.system(size: N4TokensGen.textXl, weight: .bold))
                         .foregroundStyle(n4.textPrimary)
@@ -61,7 +62,10 @@ struct N4WelcomeView: View {
                         .foregroundStyle(n4.textSecondary)
                     Spacer().frame(height: N4TokensGen.spaceS4)
 
-                    N4SegmentedRow(items: [L10n.t("登录"), L10n.t("注册账号")], selectedIndex: modeIndex) { idx in
+                    DeskPeerSegmented(
+                        items: [L10n.t("登录"), L10n.t("注册账号")].map { DeskPeerSegmentItem($0) },
+                        selected: modeIndex
+                    ) { idx in
                         withAnimation(N4Motion.soft(reduced: reducedMotion)) {
                             modeIndex = idx
                             localError = nil
@@ -70,7 +74,7 @@ struct N4WelcomeView: View {
                     Spacer().frame(height: N4TokensGen.spaceS4)
 
                     VStack(spacing: N4TokensGen.spaceS3) {
-                        N4FieldBox(label: L10n.t("邮箱"), focused: focusedField == .email) {
+                        DeskPeerFieldChrome(label: L10n.t("邮箱"), focused: focusedField == .email) {
                             TextField("name@example.com", text: $email)
                                 .textInputAutocapitalization(.never)
                                 .keyboardType(.emailAddress)
@@ -78,7 +82,7 @@ struct N4WelcomeView: View {
                                 .focused($focusedField, equals: .email)
                         }
 
-                        N4FieldBox(label: L10n.t("密码"), focused: focusedField == .password) {
+                        DeskPeerFieldChrome(label: L10n.t("密码"), focused: focusedField == .password) {
                             HStack {
                                 if showPassword {
                                     TextField(L10n.t("至少 6 位，不含空格"), text: $password)
@@ -100,7 +104,7 @@ struct N4WelcomeView: View {
                         }
 
                         if modeIndex == 1 {
-                            N4FieldBox(label: L10n.t("确认密码"), focused: focusedField == .confirm) {
+                            DeskPeerFieldChrome(label: L10n.t("确认密码"), focused: focusedField == .confirm) {
                                 SecureField(L10n.t("再次输入密码"), text: $confirm)
                                     .focused($focusedField, equals: .confirm)
                             }
@@ -117,8 +121,8 @@ struct N4WelcomeView: View {
                     }
 
                     Spacer().frame(height: N4TokensGen.spaceS4)
-                    N4PrimaryButton(
-                        title: modeIndex == 0 ? L10n.t("登录") : L10n.t("创建账号"),
+                    DeskPeerButton(
+                        label: modeIndex == 0 ? L10n.t("登录") : L10n.t("创建账号"),
                         icon: "arrow.right",
                         loading: vm.isBusy
                     ) {
@@ -126,7 +130,7 @@ struct N4WelcomeView: View {
                     }
                 }
 
-                N4RaisedCard(padding: N4TokensGen.spaceS4) {
+                DeskPeerCard(padding: N4TokensGen.spaceS4) {
                     Text(L10n.t("已有远控码？"))
                         .font(.system(size: N4TokensGen.textMd, weight: .semibold))
                         .foregroundStyle(n4.textPrimary)
@@ -135,7 +139,7 @@ struct N4WelcomeView: View {
                         .font(.system(size: N4TokensGen.textSm))
                         .foregroundStyle(n4.textSecondary)
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    N4SecondaryButton(title: L10n.t("使用远控码连接"), icon: "qrcode.viewfinder", action: onOpenGuest)
+                    DeskPeerButton(label: L10n.t("使用远控码连接"), variant: .secondary, icon: "qrcode.viewfinder", action: onOpenGuest)
                 }
             }
             .padding(.horizontal, N4TokensGen.spaceS4)
@@ -187,16 +191,16 @@ struct N4WelcomeView: View {
             Text(L10n.t("留空使用默认官方节点，或填写你的自建 HTTPS 端点。"))
                 .font(.system(size: N4TokensGen.textSm))
                 .foregroundStyle(n4.textSecondary)
-            N4FieldBox(label: L10n.t("服务器地址"), focused: true) {
+            DeskPeerFieldChrome(label: L10n.t("服务器地址"), focused: true) {
                 TextField("https://signal.example.com:8443", text: $serverInput)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             }
             HStack(spacing: N4TokensGen.spaceS2) {
-                N4SecondaryButton(title: L10n.t("测速")) {
+                DeskPeerButton(label: L10n.t("测速"), variant: .secondary) {
                     Task { await vm.pingServer(manual: true) }
                 }
-                N4PrimaryButton(title: L10n.t("保存")) {
+                DeskPeerButton(label: L10n.t("保存")) {
                     Task {
                         await vm.updateServerURL(serverInput)
                         showServerSheet = false

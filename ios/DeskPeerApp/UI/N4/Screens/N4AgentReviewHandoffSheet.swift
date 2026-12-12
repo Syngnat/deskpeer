@@ -19,7 +19,7 @@ struct N4AgentHandoffSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
-                    N4SectionLabel(text: L10n.t("选择接力 Agent CLI"))
+                    DeskPeerSectionLabel(text: L10n.t("选择接力 Agent CLI"))
                     if candidateAgents.isEmpty {
                         Text(L10n.t("暂无其他可用的对话型 Agent CLI。"))
                             .font(.system(size: N4TokensGen.textSm))
@@ -56,8 +56,8 @@ struct N4AgentHandoffSheet: View {
                         }
                     }
 
-                    N4SectionLabel(text: L10n.t("交接备注（可选）"))
-                    N4FieldBox(label: L10n.t("补充上下文或接力指令"), focused: false) {
+                    DeskPeerSectionLabel(text: L10n.t("交接备注（可选）"))
+                    DeskPeerFieldChrome(label: L10n.t("补充上下文或接力指令"), focused: false) {
                         TextField(L10n.t("例如：请继续排查单测失败并修复…"), text: $noteText, axis: .vertical)
                             .lineLimit(2...5)
                             .font(.system(size: N4TokensGen.textSm))

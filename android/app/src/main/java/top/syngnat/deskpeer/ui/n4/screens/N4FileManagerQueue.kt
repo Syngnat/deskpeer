@@ -50,11 +50,11 @@ import top.syngnat.deskpeer.core.model.FileTransferPaths
 import top.syngnat.deskpeer.core.session.TransferDirection
 import top.syngnat.deskpeer.core.session.TransferStatus
 import top.syngnat.deskpeer.core.session.TransferTask
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 internal fun N4FileTransferQueueBar(
@@ -216,7 +216,12 @@ private fun N4TransferTaskRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            N4StatusPill(text = stringResource(statusLabelRes), fg = statusFg, bg = statusBg)
+            DesignStatusPill(
+                text = stringResource(statusLabelRes),
+                foregroundColor = statusFg,
+                backgroundColor = statusBg,
+                dot = false,
+            )
             if (task.isActiveOrQueued) {
                 Icon(
                     imageVector = Icons.Outlined.Close,

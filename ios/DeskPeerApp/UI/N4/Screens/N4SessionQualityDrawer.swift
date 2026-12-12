@@ -212,12 +212,12 @@ struct N4QualityDrawerContent: View {
                     .lineLimit(1)
             }
             if range.maxMbps > range.minMbps {
-                N4Slider(
+                DeskPeerSlider(
                     value: clampedBinding,
                     range: Double(range.minMbps)...Double(range.maxMbps),
                     midValue: Double(range.autoMbps),
                     step: 1,
-                    onStage: true,
+                    variant: .stage,
                     onEditingFinished: {
                         onBitrateMbps(
                             SessionMediaPolicy.normalizeBitrateCapMbps(Int(bitrateSlider.rounded()), range: range)

@@ -68,7 +68,7 @@ struct WelcomeView: View {
                 .padding(.top, 8)
 
                 Spacer().frame(height: 20)
-                StatusPill(text: "自托管 · P2P 加密", color: p.accent)
+                DeskPeerStatusPill(label: "自托管 · P2P 加密", tint: p.accent)
                 Spacer().frame(height: 10)
                 Text("欢迎回来")
                     .font(.system(size: 26, weight: .semibold))
@@ -80,7 +80,7 @@ struct WelcomeView: View {
                 Spacer().frame(height: 18)
 
                 // Auth Card
-                PaperPanel(padding: 18) {
+                DeskPeerCard(padding: 18) {
                     HStack(spacing: 0) {
                         authModeTab(title: "登录", selected: !isRegister) {
                             isRegister = false
@@ -98,7 +98,7 @@ struct WelcomeView: View {
 
                     Spacer().frame(height: 18)
 
-                    DeskPeerFieldBox(label: "邮箱", error: emailError) {
+                    DeskPeerFieldChrome(label: "邮箱", error: emailError) {
                         TextField("name@example.com", text: $email)
                             .textInputAutocapitalization(.never)
                             .keyboardType(.emailAddress)
@@ -108,25 +108,27 @@ struct WelcomeView: View {
 
                     Spacer().frame(height: 12)
 
-                    DeskPeerFieldBox(label: "密码", error: passwordError) {
-                        Group {
-                            if showPassword {
-                                TextField("输入密码", text: $password)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                            } else {
-                                SecureField("输入密码", text: $password)
+                    DeskPeerFieldChrome(label: "密码", error: passwordError) {
+                        HStack(spacing: 8) {
+                            Group {
+                                if showPassword {
+                                    TextField("输入密码", text: $password)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                } else {
+                                    SecureField("输入密码", text: $password)
+                                }
                             }
+                            .onChange(of: password) { _ in passwordError = nil }
+                            Button {
+                                showPassword.toggle()
+                            } label: {
+                                Image(systemName: showPassword ? "eye.slash" : "eye")
+                                    .foregroundStyle(p.textMuted)
+                                    .frame(width: 32, height: 32)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .onChange(of: password) { _ in passwordError = nil }
-                        Button {
-                            showPassword.toggle()
-                        } label: {
-                            Image(systemName: showPassword ? "eye.slash" : "eye")
-                                .foregroundStyle(p.textMuted)
-                                .frame(width: 32, height: 32)
-                        }
-                        .buttonStyle(.plain)
                     }
 
                     if isRegister {
@@ -135,7 +137,7 @@ struct WelcomeView: View {
                             .font(.caption)
                             .foregroundStyle(p.textMuted)
                         Spacer().frame(height: 12)
-                        DeskPeerFieldBox(label: "确认密码", error: confirmError) {
+                        DeskPeerFieldChrome(label: "确认密码", error: confirmError) {
                             Group {
                                 if showPassword {
                                     TextField("再次输入密码", text: $confirmPassword)
@@ -161,8 +163,8 @@ struct WelcomeView: View {
                     }
 
                     Spacer().frame(height: 18)
-                    PrimaryActionButton(
-                        title: isRegister ? "创建账号" : "登录",
+                    DeskPeerButton(
+                        label: isRegister ? "创建账号" : "登录", variant: .primary,
                         loading: vm.isBusy,
                         disabled: vm.isBusy
                     ) {
@@ -180,7 +182,7 @@ struct WelcomeView: View {
                         showGuestSheet = true
                     }
                 } label: {
-                    PaperPanel(padding: 0) {
+                    DeskPeerCard(padding: 0) {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("有远控码？")
@@ -255,7 +257,7 @@ struct WelcomeView: View {
                         .font(.caption)
                         .foregroundStyle(p.textSecondary)
 
-                    DeskPeerFieldBox(label: "服务器地址") {
+                    DeskPeerFieldChrome(label: "服务器地址") {
                         TextField("留空使用默认服务器", text: $serverInput)
                             .textInputAutocapitalization(.never)
                             .keyboardType(.URL)
@@ -266,7 +268,7 @@ struct WelcomeView: View {
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
 
-                    PrimaryActionButton(title: "保存服务器", disabled: vm.isBusy) {
+                    DeskPeerButton(label: "保存服务器", variant: .primary, disabled: vm.isBusy) {
                         Task {
                             await vm.updateServerURL(serverInput)
                             if vm.errorMessage == nil {
@@ -275,7 +277,7 @@ struct WelcomeView: View {
                         }
                     }
 
-                    SecondaryActionButton(title: "取消") {
+                    DeskPeerButton(label: "取消", variant: .secondary) {
                         showServerSheet = false
                     }
                 }

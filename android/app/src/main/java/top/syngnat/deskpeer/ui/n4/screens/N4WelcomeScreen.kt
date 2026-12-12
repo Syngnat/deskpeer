@@ -2,6 +2,7 @@ package top.syngnat.deskpeer.ui.n4.screens
 
 import android.util.Patterns
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -50,19 +51,20 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.net.ApiClient
-import top.syngnat.deskpeer.ui.n4.kit.N4Background
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
-import top.syngnat.deskpeer.ui.n4.kit.N4HeroCard
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,7 +108,7 @@ fun N4WelcomeScreen(
         return eErr == null && pErr == null && cErr == null
     }
 
-    N4Background(applyBottomInsets = applyBottomInsets) {
+    DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -143,19 +145,21 @@ fun N4WelcomeScreen(
                 val rttText = uiState.signalRttMs?.let {
                     ApiClient.formatRttBadge(it, uiState.signalEdgePop)
                 } ?: stringResource(R.string.signal_offline)
-                N4StatusPill(
+                DesignStatusPill(
                     text = rttText,
-                    fg = if (uiState.signalRttMs != null) n4.success else n4.textMuted,
-                    bg = if (uiState.signalRttMs != null) n4.successSoft else n4.grooveStart,
-                    dotColor = if (uiState.signalRttMs != null) n4.successIndicator else n4.textMuted,
+                    foregroundColor = if (uiState.signalRttMs != null) n4.success else n4.textMuted,
+                    backgroundColor = if (uiState.signalRttMs != null) n4.successSoft else n4.grooveStart,
                     modifier = Modifier.clickable { showServerSheet = true },
+                    dotColor = if (uiState.signalRttMs != null) n4.successIndicator else n4.textMuted,
                 )
             }
 
             // Top-anchored auth card (L-022: switching Login/Register expands smoothly downward without clipping outer shadow)
-            N4HeroCard(
+            DesignCard(
+                variant = DesignCardVariant.Hero,
                 padding = N4TokensGen.SpaceS5,
-                animateSize = true,
+                gap = 0.dp,
+                contentModifier = Modifier.animateContentSize(N4Motion.softSpring(reduced)),
             ) {
                 Text(
                     text = stringResource(R.string.welcome_title),
@@ -171,8 +175,8 @@ fun N4WelcomeScreen(
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS4))
 
-                N4SegmentedRow(
-                    items = listOf(stringResource(R.string.login_tab), stringResource(R.string.register_tab)),
+                DesignSegmented(
+                    items = listOf(SegmentItem(label = stringResource(R.string.login_tab)), SegmentItem(label = stringResource(R.string.register_tab))),
                     selectedIndex = modeIndex,
                     onSelect = {
                         modeIndex = it
@@ -183,12 +187,12 @@ fun N4WelcomeScreen(
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS4))
 
-                N4TextField(
+                DesignField(
                     value = email,
-                    onValueChange = { email = it; emailErr = null },
+                    onChange = { email = it; emailErr = null },
                     label = stringResource(R.string.label_email),
-                    isError = emailErr != null,
-                    enabled = !uiState.busy,
+                    hasError = emailErr != null,
+                    disabled = uiState.busy,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
                     modifier = Modifier.testTag("auth_email"),
                 )
@@ -198,12 +202,12 @@ fun N4WelcomeScreen(
                 }
                 Spacer(Modifier.height(N4TokensGen.SpaceS3))
 
-                N4TextField(
+                DesignField(
                     value = password,
-                    onValueChange = { password = it; passErr = null },
+                    onChange = { password = it; passErr = null },
                     label = stringResource(R.string.label_password),
-                    isError = passErr != null,
-                    enabled = !uiState.busy,
+                    hasError = passErr != null,
+                    disabled = uiState.busy,
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
@@ -232,12 +236,12 @@ fun N4WelcomeScreen(
                 ) {
                     Column {
                         Spacer(Modifier.height(N4TokensGen.SpaceS3))
-                        N4TextField(
+                        DesignField(
                             value = confirm,
-                            onValueChange = { confirm = it; confirmErr = null },
+                            onChange = { confirm = it; confirmErr = null },
                             label = stringResource(R.string.label_confirm_password),
-                            isError = confirmErr != null,
-                            enabled = !uiState.busy,
+                            hasError = confirmErr != null,
+                            disabled = uiState.busy,
                             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                         )
@@ -249,20 +253,21 @@ fun N4WelcomeScreen(
                 }
 
                 Spacer(Modifier.height(N4TokensGen.SpaceS4))
-                N4PrimaryButton(
-                    text = stringResource(if (modeIndex == 0) R.string.button_sign_in else R.string.button_create_account),
-                    loading = uiState.busy,
-                    icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                DesignButton(
+                    label = stringResource(if (modeIndex == 0) R.string.button_sign_in else R.string.button_create_account),
                     onClick = {
                         if (validate()) {
                             if (modeIndex == 0) onLogin(email.trim(), password)
                             else onRegister(email.trim(), password)
                         }
                     },
+                    loading = uiState.busy,
+                    icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                    variant = DesignButtonVariant.Primary,
                 )
             }
 
-            N4RaisedCard(padding = N4TokensGen.SpaceS4) {
+            DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
                 Text(
                     text = stringResource(R.string.guest_cta_title),
                     color = n4.textPrimary,
@@ -276,10 +281,11 @@ fun N4WelcomeScreen(
                     fontSize = N4TokensGen.TextSm,
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS3))
-                N4SecondaryButton(
-                    text = stringResource(R.string.button_use_remote_code),
-                    icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                DesignButton(
+                    label = stringResource(R.string.button_use_remote_code),
                     onClick = onGuest,
+                    icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                    variant = DesignButtonVariant.Secondary,
                 )
             }
 
@@ -331,25 +337,27 @@ fun N4WelcomeScreen(
                     color = n4.textSecondary,
                     fontSize = N4TokensGen.TextSm,
                 )
-                N4TextField(
+                DesignField(
                     value = serverInput,
-                    onValueChange = { serverInput = it },
+                    onChange = { serverInput = it },
                     label = stringResource(R.string.label_server_url),
                     placeholder = stringResource(R.string.default_server_label),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-                    N4SecondaryButton(
-                        text = stringResource(R.string.settings_ping_test),
-                        modifier = Modifier.weight(1f),
+                    DesignButton(
+                        label = stringResource(R.string.settings_ping_test),
                         onClick = onPingServer,
+                        modifier = Modifier.weight(1f),
+                        variant = DesignButtonVariant.Secondary,
                     )
-                    N4PrimaryButton(
-                        text = stringResource(R.string.server_sheet_save),
-                        modifier = Modifier.weight(1.4f),
+                    DesignButton(
+                        label = stringResource(R.string.server_sheet_save),
                         onClick = {
                             onSaveServer(serverInput)
                             showServerSheet = false
                         },
+                        modifier = Modifier.weight(1.4f),
+                        variant = DesignButtonVariant.Primary,
                     )
                 }
                 Spacer(Modifier.height(N4TokensGen.SpaceS4))

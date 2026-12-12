@@ -17,11 +17,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.FsRoot
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 internal sealed interface N4FileDialogState {
     data object None : N4FileDialogState
@@ -71,9 +71,9 @@ internal fun N4FileManagerDialogHost(
                     )
                 },
                 text = {
-                    N4TextField(
+                    DesignField(
                         value = name,
-                        onValueChange = { name = it },
+                        onChange = { name = it },
                         label = stringResource(R.string.files_dialog_folder_name_label),
                         placeholder = stringResource(R.string.files_dialog_folder_name_label),
                     )
@@ -83,19 +83,21 @@ internal fun N4FileManagerDialogHost(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
                     ) {
-                        N4SecondaryButton(
-                            text = stringResource(R.string.files_dialog_cancel),
+                        DesignButton(
+                            label = stringResource(R.string.files_dialog_cancel),
                             onClick = onDismiss,
                             modifier = Modifier.weight(1f),
+                            variant = DesignButtonVariant.Secondary,
                         )
-                        N4PrimaryButton(
-                            text = stringResource(R.string.files_dialog_create),
-                            enabled = name.trim().isNotEmpty(),
+                        DesignButton(
+                            label = stringResource(R.string.files_dialog_create),
                             onClick = {
                                 onCreateFolder(dialog.isRemote, name.trim())
                                 onDismiss()
                             },
                             modifier = Modifier.weight(1f),
+                            disabled = !(name.trim().isNotEmpty()),
+                            variant = DesignButtonVariant.Primary,
                         )
                     }
                 },
@@ -116,9 +118,9 @@ internal fun N4FileManagerDialogHost(
                     )
                 },
                 text = {
-                    N4TextField(
+                    DesignField(
                         value = name,
-                        onValueChange = { name = it },
+                        onChange = { name = it },
                         label = stringResource(R.string.files_dialog_new_name_label),
                         placeholder = dialog.currentName,
                     )
@@ -128,19 +130,21 @@ internal fun N4FileManagerDialogHost(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
                     ) {
-                        N4SecondaryButton(
-                            text = stringResource(R.string.files_dialog_cancel),
+                        DesignButton(
+                            label = stringResource(R.string.files_dialog_cancel),
                             onClick = onDismiss,
                             modifier = Modifier.weight(1f),
+                            variant = DesignButtonVariant.Secondary,
                         )
-                        N4PrimaryButton(
-                            text = stringResource(R.string.files_dialog_confirm),
-                            enabled = name.trim().isNotEmpty() && name.trim() != dialog.currentName,
+                        DesignButton(
+                            label = stringResource(R.string.files_dialog_confirm),
                             onClick = {
                                 onRename(dialog.isRemote, dialog.path, name.trim())
                                 onDismiss()
                             },
                             modifier = Modifier.weight(1f),
+                            disabled = !(name.trim().isNotEmpty() && name.trim() != dialog.currentName),
+                            variant = DesignButtonVariant.Primary,
                         )
                     }
                 },
@@ -173,19 +177,20 @@ internal fun N4FileManagerDialogHost(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
                     ) {
-                        N4SecondaryButton(
-                            text = stringResource(R.string.files_dialog_cancel),
+                        DesignButton(
+                            label = stringResource(R.string.files_dialog_cancel),
                             onClick = onDismiss,
                             modifier = Modifier.weight(1f),
+                            variant = DesignButtonVariant.Secondary,
                         )
-                        N4SecondaryButton(
-                            text = stringResource(R.string.files_dialog_delete_confirm),
-                            danger = true,
+                        DesignButton(
+                            label = stringResource(R.string.files_dialog_delete_confirm),
                             onClick = {
                                 onConfirmDelete(dialog.isRemote)
                                 onDismiss()
                             },
                             modifier = Modifier.weight(1f),
+                            variant = DesignButtonVariant.Danger,
                         )
                     }
                 },

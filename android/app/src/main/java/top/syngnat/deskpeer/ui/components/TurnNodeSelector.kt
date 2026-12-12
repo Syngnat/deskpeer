@@ -39,6 +39,8 @@ import top.syngnat.deskpeer.core.model.TurnNodeInfo
 import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
 import top.syngnat.deskpeer.core.session.buildDisplayTurnNodes
 import top.syngnat.deskpeer.core.session.normalizeTurnHost
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
@@ -85,7 +87,7 @@ fun TurnNodeSelectorSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (inSession) {
-                SectionLabel(stringResource(R.string.turn_node_title), Modifier.weight(1f))
+                DesignSectionLabel(stringResource(R.string.turn_node_title), modifier = Modifier.weight(1f))
             } else {
                 Text(
                     text = stringResource(R.string.turn_node_title),
@@ -97,9 +99,9 @@ fun TurnNodeSelectorSection(
                 )
             }
             if (turnProbeBusy) {
-                StatusPill(text = stringResource(R.string.turn_node_probing), color = mutedColor)
+                DesignStatusPill(text = stringResource(R.string.turn_node_probing), tint = mutedColor)
             } else if (activeNodeLabel.isNotEmpty()) {
-                StatusPill(text = activeNodeLabel, color = accentColor)
+                DesignStatusPill(text = activeNodeLabel, tint = accentColor)
             }
             Box(
                 modifier = Modifier
@@ -253,7 +255,7 @@ private fun LegacyTurnNodeRow(
         }
         if (!badgeText.isNullOrBlank()) {
             Spacer(Modifier.width(8.dp))
-            StatusPill(text = badgeText, color = badgeColor)
+            DesignStatusPill(text = badgeText, tint = badgeColor)
         }
         if (selected) {
             Spacer(Modifier.width(8.dp))

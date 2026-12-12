@@ -40,9 +40,10 @@ import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.core.session.parentDirWithinRoots
 import top.syngnat.deskpeer.core.session.pathsEqual
 import top.syngnat.deskpeer.core.session.shortPathLabel
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @Composable
 internal fun N4WorkspaceBrowserTab(
@@ -283,9 +284,10 @@ internal fun N4WorkspaceBrowserTab(
         }
 
         if (currentDir.isNotBlank()) {
-            N4PrimaryButton(
-                text = stringResource(R.string.agent_workspace_use_this),
+            DesignButton(
+                label = stringResource(R.string.agent_workspace_use_this),
                 onClick = { onUseFolder(currentDir) },
+                variant = DesignButtonVariant.Primary,
             )
         }
     }

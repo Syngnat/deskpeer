@@ -6,6 +6,23 @@ enum AppTab: Hashable {
     case devices
     case guestCode
     case settings
+
+    var navigationID: String {
+        switch self {
+        case .devices: return "devices"
+        case .guestCode: return "guestCode"
+        case .settings: return "settings"
+        }
+    }
+
+    init?(navigationID: String) {
+        switch navigationID {
+        case "devices": self = .devices
+        case "guestCode": self = .guestCode
+        case "settings": self = .settings
+        default: return nil
+        }
+    }
 }
 
 @main
@@ -74,8 +91,31 @@ private struct RootContentView: View {
         N4Palette.resolve(dark: isDarkMode)
     }
 
+    private var themeStyle: DeskPeerThemeStyle {
+        DeskPeerThemeStyle.resolve(preset: vm.themePreset, dark: isDarkMode)
+    }
+
     private var hasActiveSession: Bool {
         vm.activeSessionEngine != nil
+    }
+
+    /// Manual visual-acceptance hook: open the component gallery with
+    /// `--theme-gallery --gallery-preset <12t|n4|minimal> --gallery-dark 0|1`.
+    private var galleryLaunch: (preset: String, dark: Bool, bottom: Bool, middle: Bool)? {
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("--theme-gallery") else { return nil }
+        func value(_ name: String) -> String? {
+            guard let index = args.firstIndex(of: name), args.indices.contains(index + 1) else {
+                return nil
+            }
+            return args[index + 1]
+        }
+        return (
+            preset: value("--gallery-preset") ?? "12t",
+            dark: value("--gallery-dark") == "1",
+            bottom: args.contains("--gallery-bottom"),
+            middle: args.contains("--gallery-middle")
+        )
     }
 
     var body: some View {
@@ -268,8 +308,20 @@ private struct RootContentView: View {
             }
         }
         .animation(N4Motion.snappy(reduced: reducedMotion), value: vm.toastMessage)
+        .overlay {
+            if let gallery = galleryLaunch {
+                ThemeGalleryView(
+                    preset: gallery.preset,
+                    dark: gallery.dark,
+                    scrollToBottom: gallery.bottom,
+                    scrollToMiddle: gallery.middle
+                )
+                .ignoresSafeArea()
+            }
+        }
         .environment(\.deskPeerPalette, p)
         .environment(\.n4Palette, n4)
+        .environment(\.deskPeerThemeStyle, themeStyle)
         .environment(\.locale, L10n.locale)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = hasActiveSession
@@ -295,60 +347,36 @@ private struct RootContentView: View {
 private struct DeskPeerBottomBar: View {
     @Environment(\.deskPeerPalette) private var p
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
-    @Namespace private var tabNamespace
     @Binding var selectedTab: AppTab
     let isLoggedIn: Bool
 
-    var body: some View {
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(p.border)
-                .frame(height: 1)
-            HStack(spacing: 4) {
-                bottomItem(
-                    title: isLoggedIn ? L10n.t("设备") : L10n.t("登录"),
-                    icon: isLoggedIn ? "desktopcomputer" : "person.crop.circle",
-                    tab: .devices
-                )
-                bottomItem(title: L10n.t("远控码"), icon: "qrcode.viewfinder", tab: .guestCode)
-                bottomItem(title: L10n.t("设置"), icon: "gearshape", tab: .settings)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-        }
-        .background(p.surface.ignoresSafeArea(edges: .bottom))
+    private var items: [DeskPeerBarItem] {
+        [
+            DeskPeerBarItem(
+                id: AppTab.devices.navigationID,
+                label: isLoggedIn ? L10n.t("设备") : L10n.t("登录"),
+                icon: isLoggedIn ? "desktopcomputer" : "person.crop.circle"
+            ),
+            DeskPeerBarItem(id: AppTab.guestCode.navigationID, label: L10n.t("远控码"), icon: "qrcode.viewfinder"),
+            DeskPeerBarItem(id: AppTab.settings.navigationID, label: L10n.t("设置"), icon: "gearshape"),
+        ]
     }
 
-    private func bottomItem(title: String, icon: String, tab: AppTab) -> some View {
-        let selected = (selectedTab == tab)
-        return Button {
-            withAnimation(N4Motion.snappy(reduced: reducedMotion)) {
+    var body: some View {
+        DeskPeerBottomBarView(
+            items: items,
+            selected: selectedTab.navigationID,
+            selectionAnimation: N4Motion.snappy(reduced: reducedMotion),
+            pressAnimation: N4Motion.snappy(reduced: reducedMotion)
+        ) { id in
+            if let tab = AppTab(navigationID: id) {
                 selectedTab = tab
             }
-        } label: {
-            VStack(spacing: 3) {
-                ZStack {
-                    Color.clear.frame(width: 24, height: 3)
-                    if selected {
-                        Capsule()
-                            .fill(p.accent)
-                            .frame(width: 24, height: 3)
-                            .matchedGeometryEffect(id: "12tNavIndicator", in: tabNamespace)
-                    }
-                }
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: selected ? .semibold : .regular))
-                Text(title)
-                    .font(.caption2.weight(.medium))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(selected ? p.accent : p.textMuted)
-            .frame(maxWidth: .infinity, minHeight: 46)
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
-            .animation(N4Motion.feedback(reduced: reducedMotion), value: selected)
         }
-        .buttonStyle(Tactile12TButtonStyle())
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .background(
+            // The shared flat bar only paints its content; the shell keeps the
+            // surface under the bottom safe area for the legacy 12T chrome.
+            p.surface.ignoresSafeArea(edges: .bottom)
+        )
     }
 }

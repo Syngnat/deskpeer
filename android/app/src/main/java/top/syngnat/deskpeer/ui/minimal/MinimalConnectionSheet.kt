@@ -46,6 +46,10 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.Chip as DesignChip
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -123,12 +127,12 @@ fun MinimalConnectionSheet(
             )
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_desktop),
                     selected = isDesktop,
                     modifier = Modifier.weight(1f),
                 ) { sessionKind = SessionKind.DESKTOP }
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_files),
                     selected = isFiles,
                     modifier = Modifier.weight(1f),
@@ -136,12 +140,12 @@ fun MinimalConnectionSheet(
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_agent),
                     selected = isAgentCli,
                     modifier = Modifier.weight(1f),
                 ) { sessionKind = SessionKind.AGENT }
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.session_kind_shell),
                     selected = isRemoteShell,
                     modifier = Modifier.weight(1f),
@@ -212,14 +216,14 @@ fun MinimalConnectionSheet(
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(6.dp))
-            MinimalTextField(
+            DesignField(
                 value = pin,
-                onValueChange = { raw ->
+                onChange = { raw ->
                     pin = raw.filter(Char::isDigit).take(6)
                     pinError = false
                 },
                 placeholder = stringResource(R.string.helper_unattended_pin),
-                isError = pinError,
+                hasError = pinError,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
             )
             if (pinError) {
@@ -232,24 +236,23 @@ fun MinimalConnectionSheet(
             }
             if (canWakeOffline) {
                 Spacer(Modifier.height(14.dp))
-                MinimalPillButton(
-                    text = stringResource(R.string.action_wake_pc),
+                DesignButton(
+                    label = stringResource(R.string.action_wake_pc),
+                    variant = DesignButtonVariant.Secondary,
                     icon = Icons.Outlined.Power,
-                    filled = false,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onWake,
                 )
             }
             Spacer(Modifier.height(14.dp))
-            MinimalPillButton(
-                text = connectLabel,
+            DesignButton(
+                label = connectLabel,
                 icon = when {
                     isFiles -> Icons.Outlined.FolderCopy
                     !isDesktop -> Icons.Outlined.Terminal
                     else -> Icons.AutoMirrored.Outlined.ArrowForward
                 },
-                filled = true,
-                enabled = device.online,
+                disabled = !device.online,
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 onClick = {
                     if (pin.isNotEmpty() && pin.length != 6) {

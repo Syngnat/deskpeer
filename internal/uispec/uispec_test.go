@@ -16,20 +16,56 @@ func TestLoadAndEmitAllTargets(t *testing.T) {
 	if bundle.Styles.PresetID != "n4" {
 		t.Fatalf("PresetID = %q, want n4", bundle.Styles.PresetID)
 	}
+	if len(bundle.Flat) != 2 || bundle.Flat[0].PresetID != "12t" || bundle.Flat[1].PresetID != "minimal" {
+		t.Fatalf("flat presets = %v, want 12t + minimal", bundle.Flat)
+	}
 
 	arts, err := BuildArtifacts(bundle, TargetAll)
 	if err != nil {
 		t.Fatalf("BuildArtifacts(TargetAll) failed: %v", err)
 	}
-	if len(arts) != 6 {
-		t.Fatalf("got %d artifacts, want 6 (Go + Android + iOS styles & motion)", len(arts))
+	if len(arts) != 12 {
+		t.Fatalf("got %d artifacts, want 12 (Go + Android + iOS N4 styles/motion, 2 flat Go, 2 flat Kotlin, 2 flat Swift)", len(arts))
 	}
 
-	var sawIdleField, sawKotlinStyles, sawKotlinDock, sawSwiftStyles, sawSwiftDock bool
+	var sawIdleField, sawFlat12T, sawFlatMinimal, sawKotlinStyles, sawKotlinDock, sawSwiftStyles, sawSwiftDock bool
+	var sawKotlinFlat, sawSwiftFlat bool
 	for _, a := range arts {
 		txt := string(a.Content)
 		if strings.HasSuffix(a.RelPath, "tokens_gen.go") && strings.Contains(txt, "SurfaceListRowIdle") {
 			sawIdleField = true
+		}
+		if strings.HasSuffix(a.RelPath, "tokens_12t_gen.go") {
+			for _, sym := range []string{"func TwelveTTheme", "ColorCanvas", "RoleCard", "highContrast"} {
+				if !strings.Contains(txt, sym) {
+					t.Fatalf("tokens_12t_gen.go missing %q", sym)
+				}
+			}
+			sawFlat12T = true
+		}
+		if strings.HasSuffix(a.RelPath, "tokens_minimal_gen.go") {
+			for _, sym := range []string{"func MinimalTheme", "ColorPrimaryFill", "RoleStage"} {
+				if !strings.Contains(txt, sym) {
+					t.Fatalf("tokens_minimal_gen.go missing %q", sym)
+				}
+			}
+			sawFlatMinimal = true
+		}
+		if strings.HasSuffix(a.RelPath, "TwelveTTokensGen.kt") || strings.HasSuffix(a.RelPath, "MinimalTokensGen.kt") {
+			for _, sym := range []string{"package top.syngnat.deskpeer.ui.design.tokens", "LightCanvasBg", "SurfaceCardLightFill", "TextBodyWeight"} {
+				if !strings.Contains(txt, sym) {
+					t.Fatalf("%s missing %q", a.RelPath, sym)
+				}
+			}
+			sawKotlinFlat = true
+		}
+		if strings.HasSuffix(a.RelPath, "TwelveTTokensGen.swift") || strings.HasSuffix(a.RelPath, "MinimalTokensGen.swift") {
+			for _, sym := range []string{"enum ", "lightCanvasBg", "surfaceCardLightFill", "textBodyWeight"} {
+				if !strings.Contains(txt, sym) {
+					t.Fatalf("%s missing %q", a.RelPath, sym)
+				}
+			}
+			sawSwiftFlat = true
 		}
 		if strings.HasSuffix(a.RelPath, "N4TokensGen.kt") {
 			for _, sym := range []string{"HighContrastLightTextPrimary", "SurfaceHeroCardLightStart", "ChamferFocusRingWidth", "BrandGinkgoLightRight"} {
@@ -67,8 +103,28 @@ func TestLoadAndEmitAllTargets(t *testing.T) {
 			sawSwiftDock = true
 		}
 	}
-	if !sawIdleField || !sawKotlinStyles || !sawKotlinDock || !sawSwiftStyles || !sawSwiftDock {
-		t.Fatalf("missing expected platform symbols: goIdle=%v ktStyles=%v ktDock=%v swiftStyles=%v swiftDock=%v", sawIdleField, sawKotlinStyles, sawKotlinDock, sawSwiftStyles, sawSwiftDock)
+	if !sawIdleField || !sawFlat12T || !sawFlatMinimal || !sawKotlinStyles || !sawKotlinDock || !sawSwiftStyles || !sawSwiftDock || !sawKotlinFlat || !sawSwiftFlat {
+		t.Fatalf("missing expected platform symbols: goIdle=%v flat12t=%v flatMinimal=%v ktStyles=%v ktDock=%v swiftStyles=%v swiftDock=%v ktFlat=%v swiftFlat=%v",
+			sawIdleField, sawFlat12T, sawFlatMinimal, sawKotlinStyles, sawKotlinDock, sawSwiftStyles, sawSwiftDock, sawKotlinFlat, sawSwiftFlat)
+	}
+}
+
+func TestFlatPresetsCoverSemanticRoles(t *testing.T) {
+	bundle, err := LoadAndValidate(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("LoadAndValidate failed: %v", err)
+	}
+	for _, s := range bundle.Flat {
+		for _, b := range flatColorBindings {
+			if _, ok := s.Colors[b.key]; !ok {
+				t.Errorf("%s missing colors.%s", s.PresetID, b.key)
+			}
+		}
+		for _, b := range flatSurfaceBindings {
+			if _, ok := s.FlatSurfaces[b.key]; !ok {
+				t.Errorf("%s missing flatSurfaces.%s", s.PresetID, b.key)
+			}
+		}
 	}
 }
 

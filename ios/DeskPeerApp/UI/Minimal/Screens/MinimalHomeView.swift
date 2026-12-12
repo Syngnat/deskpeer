@@ -62,7 +62,7 @@ struct MinimalHomeView: View {
             VStack(alignment: .leading, spacing: 12) {
                 headerRow
                 if searching {
-                    MinimalFieldBox(focused: searchFocused) {
+                    DeskPeerFieldChrome(focused: searchFocused) {
                         HStack(spacing: 8) {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 14, weight: .medium))
@@ -129,7 +129,7 @@ struct MinimalHomeView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
-            MinimalIconButton(icon: "magnifyingglass", label: L10n.t("搜索设备")) {
+            DeskPeerButton(label: "", variant: .icon, icon: "magnifyingglass", fullWidth: false) {
                 searching.toggle()
                 if !searching {
                     query = ""
@@ -138,9 +138,11 @@ struct MinimalHomeView: View {
                     searchFocused = true
                 }
             }
-            MinimalIconButton(icon: "arrow.clockwise", label: L10n.t("刷新")) {
+            .accessibilityLabel(Text(L10n.t("搜索设备")))
+            DeskPeerButton(label: "", variant: .icon, icon: "arrow.clockwise", fullWidth: false) {
                 Task { await vm.refreshDevicesAndPreferences() }
             }
+            .accessibilityLabel(Text(L10n.t("刷新")))
         }
     }
 
@@ -182,8 +184,12 @@ struct MinimalHomeView: View {
         .background(p.accentSoft, in: shape)
         .overlay(shape.stroke(p.accentBorder, lineWidth: 1))
         .overlay(alignment: .topLeading) {
-            MinimalStatusPill(
-                text: statusLabel(device, controllable: controllable),
+            DeskPeerStatusPill(
+                label: statusLabel(device, controllable: controllable),
+                showDot: true,
+                foreground: p.textPrimary,
+                background: p.surface,
+                borderColor: p.border,
                 dotColor: device.online ? p.success : p.textMuted
             )
             .padding(14)
@@ -208,7 +214,7 @@ struct MinimalHomeView: View {
     }
 
     private var emptyHero: some View {
-        MinimalCard(padding: 24) {
+        DeskPeerCard(padding: 24, radius: 16) {
             Text(L10n.t("开始远控"))
                 .font(.system(size: 21, weight: .bold))
                 .foregroundStyle(p.textPrimary)
@@ -218,8 +224,12 @@ struct MinimalHomeView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 6)
             HStack(spacing: 8) {
-                MinimalPillButton(title: L10n.t("输入远控码"), icon: "link", action: onOpenAssist)
-                MinimalPillButton(title: L10n.t("刷新列表"), icon: "arrow.clockwise", filled: false) {
+                DeskPeerButton(label: L10n.t("输入远控码"), icon: "link", action: onOpenAssist)
+                DeskPeerButton(
+                    label: L10n.t("刷新列表"),
+                    variant: .secondary,
+                    icon: "arrow.clockwise"
+                ) {
                     Task { await vm.refreshDevicesAndPreferences() }
                 }
             }
@@ -243,7 +253,7 @@ struct MinimalHomeView: View {
     private var searchResults: some View {
         MinimalSectionHeader(title: L10n.f("搜索结果（%ld）", queryMatches.count))
         if queryMatches.isEmpty {
-            MinimalCard(padding: 22) {
+            DeskPeerCard(padding: 22, radius: 16) {
                 Text(L10n.t("没有匹配的设备"))
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(p.textPrimary)

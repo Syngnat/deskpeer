@@ -967,9 +967,9 @@ private struct SessionPathStatusPill: View {
     @Environment(\.deskPeerPalette) private var p
 
     var body: some View {
-        StatusPill(
-            text: telemetry.pathLabel.isEmpty ? "P2P" : telemetry.pathLabel,
-            color: telemetry.pathLabel.uppercased().contains("TURN") ? p.stageAccent : p.stageText
+        DeskPeerStatusPill(
+            label: telemetry.pathLabel.isEmpty ? "P2P" : telemetry.pathLabel,
+            tint: telemetry.pathLabel.uppercased().contains("TURN") ? p.stageAccent : p.stageText
         )
     }
 }

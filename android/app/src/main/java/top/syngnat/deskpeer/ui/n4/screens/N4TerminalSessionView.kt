@@ -71,9 +71,9 @@ import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionUiState
 import top.syngnat.deskpeer.core.session.TerminalKeys
 import top.syngnat.deskpeer.core.session.TerminalLayoutMath
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 private const val TERMINAL_RESIZE_DEBOUNCE_MS = 140L
 
@@ -309,16 +309,22 @@ private fun N4TerminalTopBar(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    N4StatusPill(
+                    DesignStatusPill(
                         text = stringResource(if (state.shellMode) R.string.terminal_shell_badge else R.string.terminal_mode_badge),
-                        fg = n4.stageAccent,
-                        bg = n4.stageAccent.copy(alpha = 0.16f),
+                        foregroundColor = n4.stageAccent,
+                        backgroundColor = n4.stageAccent.copy(alpha = 0.16f),
+                        dot = false,
                     )
                     val route = buildString {
                         append(state.pathLabel.ifBlank { if (isForceTurn) "TURN" else "P2P" })
                         state.rttMs?.let { append(" · ${it}ms") }
                     }
-                    N4StatusPill(route, n4.stageMuted, n4.stageRaised)
+                    DesignStatusPill(
+                        text = route,
+                        foregroundColor = n4.stageMuted,
+                        backgroundColor = n4.stageRaised,
+                        dot = false,
+                    )
                 }
                 if (state.terminalTitle.isNotBlank() || (!state.shellMode && state.terminalShells.isEmpty())) {
                     Text(

@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import top.syngnat.deskpeer.ui.design.DeskPeerDesignTheme
 
 val LocalDeskPeerPalette = staticCompositionLocalOf { DeskPeer12TDarkPalette }
 
@@ -155,11 +156,13 @@ fun DeskPeerTheme(
     }
     val palette = ThemePresetRegistry.resolve(themePreset, useDark)
     CompositionLocalProvider(LocalDeskPeerPalette provides palette) {
-        MaterialTheme(
-            colorScheme = palette.toColorScheme(),
-            typography = DeskPeerTypography,
-            shapes = DeskPeerShapes,
-            content = content,
-        )
+        DeskPeerDesignTheme(preset = themePreset, dark = useDark) {
+            MaterialTheme(
+                colorScheme = palette.toColorScheme(),
+                typography = DeskPeerTypography,
+                shapes = DeskPeerShapes,
+                content = content,
+            )
+        }
     }
 }

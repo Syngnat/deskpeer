@@ -7,28 +7,50 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 )
 
 var hexColorRe = regexp.MustCompile(`^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$`)
 
 type Bundle struct {
 	Styles StyleSpec
+	Flat   []StyleSpec
 	Motion MotionSpec
 }
 
 type StyleSpec struct {
-	SchemaVersion int                       `json:"schemaVersion"`
-	PresetID      string                    `json:"presetId"`
-	NameZH        string                    `json:"nameZh"`
-	NameEN        string                    `json:"nameEn"`
-	Colors        map[string]ThemedColor    `json:"colors"`
-	Surfaces      map[string]SurfaceGrad    `json:"surfaces"`
-	Chamfers      map[string]ChamferGrad    `json:"chamfers"`
-	Shadows       map[string][]ShadowLayer  `json:"shadows"`
-	Radii         map[string]float32        `json:"radii"`
-	Spacing       map[string]float32        `json:"spacing"`
-	Typography    TypographySpec            `json:"typography"`
-	BrandGinkgo   BrandGinkgoSpec           `json:"brandGinkgo"`
+	SchemaVersion int                      `json:"schemaVersion"`
+	PresetID      string                   `json:"presetId"`
+	NameZH        string                   `json:"nameZh"`
+	NameEN        string                   `json:"nameEn"`
+	Material      string                   `json:"material,omitempty"`
+	Colors        map[string]ThemedColor   `json:"colors"`
+	Surfaces      map[string]SurfaceGrad   `json:"surfaces,omitempty"`
+	FlatSurfaces  map[string]FlatSurface   `json:"flatSurfaces,omitempty"`
+	Chamfers      map[string]ChamferGrad   `json:"chamfers,omitempty"`
+	Shadows       map[string][]ShadowLayer `json:"shadows,omitempty"`
+	Radii         map[string]float32       `json:"radii"`
+	Spacing       map[string]float32       `json:"spacing"`
+	Typography    TypographySpec           `json:"typography"`
+	BrandGinkgo   BrandGinkgoSpec          `json:"brandGinkgo,omitempty"`
+}
+
+type FlatSurface struct {
+	Light       FlatSurfaceColors `json:"light"`
+	Dark        FlatSurfaceColors `json:"dark"`
+	BorderWidth float32           `json:"borderWidth,omitempty"`
+	Radius      string            `json:"radius,omitempty"`
+}
+
+type FlatSurfaceColors struct {
+	Fill          string `json:"fill"`
+	Border        string `json:"border"`
+	Content       string `json:"content,omitempty"`
+	HoverFill     string `json:"hoverFill,omitempty"`
+	HoverBorder   string `json:"hoverBorder,omitempty"`
+	PressedFill   string `json:"pressedFill,omitempty"`
+	PressedBorder string `json:"pressedBorder,omitempty"`
 }
 
 type ThemedColor struct {
@@ -67,135 +89,71 @@ type ShadowLayer struct {
 }
 
 type TypographySpec struct {
-	SansFamily string             `json:"sansFamily"`
-	MonoFamily string             `json:"monoFamily"`
-	Sizes      map[string]float32 `json:"sizes"`
+	SansFamily string                   `json:"sansFamily"`
+	MonoFamily string                   `json:"monoFamily"`
+	Sizes      map[string]float32       `json:"sizes,omitempty"`
+	Styles     map[string]TextStyleSpec `json:"styles,omitempty"`
+}
+
+type TextStyleSpec struct {
+	Size       float32 `json:"size"`
+	Weight     int     `json:"weight"`
+	LineHeight float32 `json:"lineHeight,omitempty"`
 }
 
 type BrandGinkgoSpec struct {
-	ViewBoxSize         int     `json:"viewBoxSize"`
-	RightLobePath       string  `json:"rightLobePath"`
-	LeftLobePath        string  `json:"leftLobePath"`
-	StemX               float32 `json:"stemX"`
-	StemY               float32 `json:"stemY"`
-	StemWidth           float32 `json:"stemWidth"`
-	StemHeight          float32 `json:"stemHeight"`
-	StemRadius          float32 `json:"stemRadius"`
-	LightKeycapRightFill string `json:"lightKeycapRightFill"`
-	LightKeycapLeftFill  string `json:"lightKeycapLeftFill"`
-	LightKeycapStemFill  string `json:"lightKeycapStemFill"`
-	DarkKeycapRightFill  string `json:"darkKeycapRightFill"`
-	DarkKeycapLeftFill   string `json:"darkKeycapLeftFill"`
-	DarkKeycapStemFill   string `json:"darkKeycapStemFill"`
-}
-
-type MotionSpec struct {
-	SchemaVersion int               `json:"schemaVersion"`
-	Shared        SharedMotionSpec  `json:"shared"`
-	Desktop       DesktopMotionSpec `json:"desktop"`
-	Mobile        MobileMotionSpec  `json:"mobile"`
-}
-
-type SharedMotionSpec struct {
-	DurationsMs DurationsSpec         `json:"durationsMs"`
-	Springs     map[string]SpringSpec `json:"springs"`
-	Interaction InteractionSpec       `json:"interaction"`
-}
-
-type DurationsSpec struct {
-	Feedback    int `json:"feedback"`
-	PopIn       int `json:"popIn"`
-	PopOut      int `json:"popOut"`
-	Dialog      int `json:"dialog"`
-	Slide       int `json:"slide"`
-	ReducedFade int `json:"reducedFade"`
-}
-
-type SpringSpec struct {
-	DurationMs int     `json:"durationMs"`
-	Bounce     float64 `json:"bounce"`
-	Stiffness  float64 `json:"stiffness"`
-	Damping    float64 `json:"damping"`
-}
-
-type InteractionSpec struct {
-	PressScale      float32 `json:"pressScale"`
-	DisabledOpacity float32 `json:"disabledOpacity"`
-}
-
-type DesktopMotionSpec struct {
-	FocusedCarousel FocusedCarouselSpec `json:"focusedCarousel"`
-	ToolbarPopover  ToolbarPopoverSpec  `json:"toolbarPopover"`
-	SideDrawer      SideDrawerSpec      `json:"sideDrawer"`
-}
-
-type FocusedCarouselSpec struct {
-	VisibleSlots     int     `json:"visibleSlots"`
-	CenterScale      float32 `json:"centerScale"`
-	WingScale        float32 `json:"wingScale"`
-	RearScale        float32 `json:"rearScale"`
-	CenterWidthPx    float32 `json:"centerWidthPx"`
-	WingWidthPx      float32 `json:"wingWidthPx"`
-	RearWidthPx      float32 `json:"rearWidthPx"`
-	WingOverlapPx    float32 `json:"wingOverlapPx"`
-	RearOverlapPx    float32 `json:"rearOverlapPx"`
-	SpringDurationMs int     `json:"springDurationMs"`
-	SpringBounce     float64 `json:"springBounce"`
-	Stiffness        float64 `json:"stiffness"`
-	Damping          float64 `json:"damping"`
-}
-
-type ToolbarPopoverSpec struct {
-	EnterMs   int     `json:"enterMs"`
-	ExitMs    int     `json:"exitMs"`
-	OffsetYPx float32 `json:"offsetYPx"`
-}
-
-type SideDrawerSpec struct {
-	DiagnosticsWidthPx float32 `json:"diagnosticsWidthPx"`
-	UpdateWidthPx      float32 `json:"updateWidthPx"`
-	DurationMs         int     `json:"durationMs"`
-}
-
-type MobileMotionSpec struct {
-	FloatingDock FloatingDockSpec `json:"floatingDock"`
-	VirtualMouse VirtualMouseSpec `json:"virtualMouse"`
-	SessionHud   SessionHudSpec   `json:"sessionHud"`
-}
-
-type FloatingDockSpec struct {
-	SnapStiffness float64 `json:"snapStiffness"`
-	SnapDamping   float64 `json:"snapDamping"`
-	IdleDelayMs   int     `json:"idleDelayMs"`
-	IdleAlpha     float32 `json:"idleAlpha"`
-	ActiveAlpha   float32 `json:"activeAlpha"`
-	EdgeMarginDp  int     `json:"edgeMarginDp"`
-}
-
-type VirtualMouseSpec struct {
-	ClickRippleMs    int     `json:"clickRippleMs"`
-	ClickRippleScale float32 `json:"clickRippleScale"`
-	PadDragSnapMs    int     `json:"padDragSnapMs"`
-}
-
-type SessionHudSpec struct {
-	TopHudSlideMs       int     `json:"topHudSlideMs"`
-	SideSheetStiffness  float64 `json:"sideSheetStiffness"`
-	SideSheetDamping    float64 `json:"sideSheetDamping"`
-	AutoHideHintDelayMs int     `json:"autoHideHintDelayMs"`
+	ViewBoxSize          int     `json:"viewBoxSize"`
+	RightLobePath        string  `json:"rightLobePath"`
+	LeftLobePath         string  `json:"leftLobePath"`
+	StemX                float32 `json:"stemX"`
+	StemY                float32 `json:"stemY"`
+	StemWidth            float32 `json:"stemWidth"`
+	StemHeight           float32 `json:"stemHeight"`
+	StemRadius           float32 `json:"stemRadius"`
+	LightKeycapRightFill string  `json:"lightKeycapRightFill"`
+	LightKeycapLeftFill  string  `json:"lightKeycapLeftFill"`
+	LightKeycapStemFill  string  `json:"lightKeycapStemFill"`
+	DarkKeycapRightFill  string  `json:"darkKeycapRightFill"`
+	DarkKeycapLeftFill   string  `json:"darkKeycapLeftFill"`
+	DarkKeycapStemFill   string  `json:"darkKeycapStemFill"`
 }
 
 func LoadAndValidate(repoRoot string) (*Bundle, error) {
-	stylePath := filepath.Join(repoRoot, "ui-spec", "styles", "n4-tokens.json")
+	styleDir := filepath.Join(repoRoot, "ui-spec", "styles")
 	motionPath := filepath.Join(repoRoot, "ui-spec", "motion", "motion-tokens.json")
 
-	var styles StyleSpec
-	if err := decodeStrictJSON(stylePath, &styles); err != nil {
-		return nil, err
+	entries, err := os.ReadDir(styleDir)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", styleDir, err)
 	}
-	if err := validateStyles(&styles); err != nil {
-		return nil, fmt.Errorf("n4-tokens.json: %w", err)
+	var bundle Bundle
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, "-tokens.json") {
+			continue
+		}
+		var spec StyleSpec
+		if err := decodeStrictJSON(filepath.Join(styleDir, name), &spec); err != nil {
+			return nil, err
+		}
+		if err := validateStyles(&spec); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if spec.Material == "ceramic" {
+			if bundle.Styles.PresetID != "" {
+				return nil, fmt.Errorf("%s: multiple ceramic presets", name)
+			}
+			bundle.Styles = spec
+			continue
+		}
+		bundle.Flat = append(bundle.Flat, spec)
 	}
+	if bundle.Styles.PresetID == "" {
+		return nil, fmt.Errorf("no ceramic n4 preset found in %s", styleDir)
+	}
+	slices.SortFunc(bundle.Flat, func(a, b StyleSpec) int {
+		return strings.Compare(a.PresetID, b.PresetID)
+	})
 
 	var motion MotionSpec
 	if err := decodeStrictJSON(motionPath, &motion); err != nil {
@@ -204,8 +162,8 @@ func LoadAndValidate(repoRoot string) (*Bundle, error) {
 	if err := validateMotion(&motion); err != nil {
 		return nil, fmt.Errorf("motion-tokens.json: %w", err)
 	}
-
-	return &Bundle{Styles: styles, Motion: motion}, nil
+	bundle.Motion = motion
+	return &bundle, nil
 }
 
 func decodeStrictJSON(path string, dst any) error {
@@ -232,11 +190,20 @@ func checkHex(ctx, val string) error {
 }
 
 func validateStyles(s *StyleSpec) error {
-	if s.SchemaVersion != 1 || s.PresetID == "" {
-		return fmt.Errorf("invalid schemaVersion=%d or empty presetId", s.SchemaVersion)
+	if s.SchemaVersion != 1 && s.SchemaVersion != 2 {
+		return fmt.Errorf("unsupported schemaVersion=%d", s.SchemaVersion)
 	}
-	if len(s.Colors) == 0 || len(s.Surfaces) == 0 || len(s.Chamfers) == 0 {
-		return fmt.Errorf("colors, surfaces, and chamfers must be non-empty")
+	if s.PresetID == "" {
+		return fmt.Errorf("empty presetId")
+	}
+	if s.Material == "" {
+		s.Material = "ceramic"
+	}
+	if s.Material != "ceramic" && s.Material != "flat" {
+		return fmt.Errorf("unknown material %q", s.Material)
+	}
+	if len(s.Colors) == 0 {
+		return fmt.Errorf("colors must be non-empty")
 	}
 	for k, c := range s.Colors {
 		if err := checkHex("colors."+k+".light", c.Light); err != nil {
@@ -255,6 +222,15 @@ func validateStyles(s *StyleSpec) error {
 				return err
 			}
 		}
+	}
+	if err := validateTypography(s); err != nil {
+		return err
+	}
+	if s.Material == "flat" {
+		return validateFlatStyles(s)
+	}
+	if len(s.Surfaces) == 0 || len(s.Chamfers) == 0 {
+		return fmt.Errorf("surfaces and chamfers must be non-empty")
 	}
 	for k, sf := range s.Surfaces {
 		for i := range 2 {
@@ -314,29 +290,57 @@ func validateStyles(s *StyleSpec) error {
 	return nil
 }
 
-func validateMotion(m *MotionSpec) error {
-	if m.SchemaVersion != 1 {
-		return fmt.Errorf("unsupported schemaVersion=%d", m.SchemaVersion)
-	}
-	d := m.Shared.DurationsMs
-	if d.Feedback <= 0 || d.PopIn <= 0 || d.PopOut <= 0 || d.Dialog <= 0 || d.Slide <= 0 || d.ReducedFade <= 0 {
-		return fmt.Errorf("shared durations must all be positive")
-	}
-	for _, req := range []string{"snappy", "soft"} {
-		sp, ok := m.Shared.Springs[req]
-		if !ok || sp.DurationMs <= 0 || sp.Stiffness <= 0 || sp.Damping <= 0 {
-			return fmt.Errorf("shared.springs.%s missing or non-positive", req)
+func validateTypography(s *StyleSpec) error {
+	for k, v := range s.Radii {
+		if v <= 0 {
+			return fmt.Errorf("radii.%s must be positive", k)
 		}
 	}
-	if m.Shared.Interaction.PressScale <= 0 || m.Shared.Interaction.PressScale >= 1 {
-		return fmt.Errorf("pressScale must be in (0, 1)")
+	for k, v := range s.Spacing {
+		if v <= 0 {
+			return fmt.Errorf("spacing.%s must be positive", k)
+		}
 	}
-	fc := m.Desktop.FocusedCarousel
-	if fc.VisibleSlots != 5 || fc.SpringDurationMs <= 0 || fc.CenterScale <= fc.WingScale || fc.WingScale <= fc.RearScale {
-		return fmt.Errorf("desktop.focusedCarousel invalid scale hierarchy or slot count")
+	for k, st := range s.Typography.Styles {
+		if st.Size <= 0 || st.Weight <= 0 {
+			return fmt.Errorf("typography.styles.%s invalid size or weight", k)
+		}
 	}
-	if m.Mobile.FloatingDock.SnapStiffness <= 0 || m.Mobile.FloatingDock.IdleDelayMs <= 0 {
-		return fmt.Errorf("mobile.floatingDock invalid parameters")
+	return nil
+}
+
+func validateFlatStyles(s *StyleSpec) error {
+	if len(s.FlatSurfaces) == 0 {
+		return fmt.Errorf("flatSurfaces must be non-empty for material=flat")
+	}
+	if len(s.Surfaces) != 0 || len(s.Chamfers) != 0 || len(s.Shadows) != 0 {
+		return fmt.Errorf("flat material must not define surfaces, chamfers, or shadows")
+	}
+	for k, sf := range s.FlatSurfaces {
+		for side, c := range map[string]FlatSurfaceColors{"light": sf.Light, "dark": sf.Dark} {
+			ctx := fmt.Sprintf("flatSurfaces.%s.%s", k, side)
+			for name, val := range map[string]string{
+				"fill":          c.Fill,
+				"border":        c.Border,
+				"content":       c.Content,
+				"hoverFill":     c.HoverFill,
+				"hoverBorder":   c.HoverBorder,
+				"pressedFill":   c.PressedFill,
+				"pressedBorder": c.PressedBorder,
+			} {
+				if val != "" {
+					if err := checkHex(ctx+"."+name, val); err != nil {
+						return err
+					}
+				}
+			}
+			if c.Fill == "" && c.HoverFill == "" && c.PressedFill == "" {
+				return fmt.Errorf("%s needs fill, hoverFill, or pressedFill", ctx)
+			}
+		}
+		if sf.BorderWidth < 0 {
+			return fmt.Errorf("flatSurfaces.%s.borderWidth must not be negative", k)
+		}
 	}
 	return nil
 }

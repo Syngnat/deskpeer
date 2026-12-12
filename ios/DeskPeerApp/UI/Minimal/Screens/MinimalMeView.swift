@@ -71,8 +71,10 @@ struct MinimalMeView: View {
     }
 
     private var accountCard: some View {
-        MinimalCard(
+        DeskPeerCard(
             padding: 16,
+            radius: 16,
+            interactive: true,
             onTap: {
                 if loggedIn {
                     showAccountSheet = true
@@ -107,7 +109,7 @@ struct MinimalMeView: View {
     }
 
     private var statsCard: some View {
-        MinimalCard(padding: 16) {
+        DeskPeerCard(padding: 16, radius: 16) {
             HStack(spacing: 0) {
                 stat(value: deviceCount, label: L10n.t("设备"))
                 Rectangle().fill(p.border).frame(width: 1, height: 28)
@@ -214,7 +216,7 @@ struct MinimalMeView: View {
             }
             .padding(.top, 10)
 
-            MinimalPillButton(title: L10n.t("取消"), filled: false, expands: true) {
+            DeskPeerButton(label: L10n.t("取消"), variant: .secondary, fullWidth: true) {
                 showAccountSheet = false
             }
             .padding(.top, 12)

@@ -56,6 +56,10 @@ import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.Chip as DesignChip
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.screens.ServerConnectionSheet
 import top.syngnat.deskpeer.ui.screens.authErrorText
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
@@ -192,9 +196,9 @@ fun MinimalWelcomeScreen(
         )
         Spacer(Modifier.height(18.dp))
 
-        MinimalCard(Modifier.fillMaxWidth(), padding = 18.dp) {
+        DesignCard(modifier = Modifier.fillMaxWidth(), padding = 18.dp) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.login_tab),
                     selected = !registering,
                     modifier = Modifier.weight(1f),
@@ -204,7 +208,7 @@ fun MinimalWelcomeScreen(
                     passwordError = null
                     confirmError = null
                 }
-                MinimalChip(
+                DesignChip(
                     text = stringResource(R.string.register_tab),
                     selected = registering,
                     modifier = Modifier.weight(1f),
@@ -216,15 +220,15 @@ fun MinimalWelcomeScreen(
                 }
             }
             Spacer(Modifier.height(14.dp))
-            MinimalTextField(
+            DesignField(
                 value = email,
-                onValueChange = {
+                onChange = {
                     email = it
                     emailError = null
                 },
                 placeholder = stringResource(R.string.label_email),
-                enabled = !uiState.busy,
-                isError = emailError != null,
+                disabled = uiState.busy,
+                hasError = emailError != null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
             )
             emailError?.let {
@@ -232,15 +236,15 @@ fun MinimalWelcomeScreen(
                 Text(authErrorText(it), color = p.danger, fontSize = 12.sp)
             }
             Spacer(Modifier.height(10.dp))
-            MinimalTextField(
+            DesignField(
                 value = password,
-                onValueChange = {
+                onChange = {
                     password = it
                     passwordError = null
                 },
                 placeholder = stringResource(R.string.label_password),
-                enabled = !uiState.busy,
-                isError = passwordError != null,
+                disabled = uiState.busy,
+                hasError = passwordError != null,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
                     imeAction = if (registering) ImeAction.Next else ImeAction.Done,
@@ -272,15 +276,15 @@ fun MinimalWelcomeScreen(
                     fontSize = 12.sp,
                 )
                 Spacer(Modifier.height(10.dp))
-                MinimalTextField(
+                DesignField(
                     value = confirm,
-                    onValueChange = {
+                    onChange = {
                         confirm = it
                         confirmError = null
                     },
                     placeholder = stringResource(R.string.label_confirm_password),
-                    enabled = !uiState.busy,
-                    isError = confirmError != null,
+                    disabled = uiState.busy,
+                    hasError = confirmError != null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                     visualTransformation = if (showPassword) {
                         VisualTransformation.None
@@ -294,10 +298,9 @@ fun MinimalWelcomeScreen(
                 }
             }
             Spacer(Modifier.height(16.dp))
-            MinimalPillButton(
-                text = stringResource(if (registering) R.string.button_create_account else R.string.button_sign_in),
-                filled = true,
-                enabled = !uiState.busy,
+            DesignButton(
+                label = stringResource(if (registering) R.string.button_create_account else R.string.button_sign_in),
+                disabled = uiState.busy,
                 loading = uiState.busy,
                 modifier = Modifier.fillMaxWidth().height(46.dp),
                 onClick = ::submit,
@@ -305,8 +308,8 @@ fun MinimalWelcomeScreen(
         }
 
         Spacer(Modifier.height(12.dp))
-        MinimalCard(
-            Modifier.fillMaxWidth(),
+        DesignCard(
+            modifier = Modifier.fillMaxWidth(),
             padding = 16.dp,
             onClick = onOpenAssist,
         ) {

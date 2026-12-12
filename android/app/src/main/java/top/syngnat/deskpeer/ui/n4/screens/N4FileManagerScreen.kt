@@ -59,10 +59,11 @@ import kotlinx.coroutines.withContext
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.AndroidLocalFsProvider
 import top.syngnat.deskpeer.core.session.SessionEngine
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 private val DUAL_PANE_MIN_WIDTH = 680.dp
 
@@ -173,16 +174,22 @@ fun N4FileManagerScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            N4StatusPill(
+            DesignStatusPill(
                 text = stringResource(R.string.files_mode_badge),
-                fg = n4.focusRing,
-                bg = n4.thumbStart,
+                foregroundColor = n4.focusRing,
+                backgroundColor = n4.thumbStart,
+                dot = false,
             )
             val routeLabel = buildString {
                 append(sessionState.pathLabel.ifBlank { if (engine.isForceTurn) "TURN" else "P2P" })
                 sessionState.rttMs?.let { append(" · ${it}ms") }
             }
-            N4StatusPill(text = routeLabel, fg = n4.textSecondary, bg = n4.grooveStart)
+            DesignStatusPill(
+                text = routeLabel,
+                foregroundColor = n4.textSecondary,
+                backgroundColor = n4.grooveStart,
+                dot = false,
+            )
             if (!isOverlay) {
                 val disconnectDesc = stringResource(R.string.accessibility_disconnect)
                 val btnShape = RoundedCornerShape(N4TokensGen.RadiusSm)
@@ -288,8 +295,8 @@ fun N4FileManagerScreen(
                             .background(n4.heroStart)
                             .padding(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS2),
                     ) {
-                        N4SegmentedRow(
-                            items = listOf(localTabText, remoteTabText),
+                        DesignSegmented(
+                            items = listOf(SegmentItem(label = localTabText), SegmentItem(label = remoteTabText)),
                             selectedIndex = activeTab,
                             onSelect = { activeTab = it },
                         )

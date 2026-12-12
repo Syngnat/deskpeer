@@ -46,17 +46,18 @@ import top.syngnat.deskpeer.core.session.normalizeCustomIceMode
 import top.syngnat.deskpeer.core.session.prepareCustomIceSubmit
 import top.syngnat.deskpeer.core.session.shouldShowCustomIceActions
 import top.syngnat.deskpeer.core.session.shouldShowCustomIceFields
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SectionLabel
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 @Composable
 fun N4CustomIceSection(
@@ -100,23 +101,27 @@ fun N4CustomIceSection(
     val expandAnim = fadeIn(N4Motion.feedbackTween(reduced)) + expandVertically(N4Motion.softSpring(reduced))
     val collapseAnim = fadeOut(N4Motion.feedbackTween(reduced)) + shrinkVertically(N4Motion.softSpring(reduced))
 
-    N4RaisedCard(modifier = modifier, padding = N4TokensGen.SpaceS4) {
+    DesignCard(modifier = modifier, padding = N4TokensGen.SpaceS4, gap = 0.dp) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            N4SectionLabel(stringResource(R.string.custom_ice_title), modifier = Modifier.weight(1f))
-            N4StatusPill(
+            DesignSectionLabel(
+                text = stringResource(R.string.custom_ice_title),
+                modifier = Modifier.weight(1f),
+            )
+            DesignStatusPill(
                 text = savedModeLabel,
-                fg = if (savedMode == CustomIceConstants.MODE_OFF) n4.textMuted else n4.focusRing,
-                bg = if (savedMode == CustomIceConstants.MODE_OFF) n4.grooveStart else n4.focusRing.copy(alpha = 0.14f),
+                foregroundColor = if (savedMode == CustomIceConstants.MODE_OFF) n4.textMuted else n4.focusRing,
+                backgroundColor = if (savedMode == CustomIceConstants.MODE_OFF) n4.grooveStart else n4.focusRing.copy(alpha = 0.14f),
+                dot = false,
             )
         }
         Text(stringResource(R.string.custom_ice_subtitle), color = n4.textMuted, fontSize = N4TokensGen.TextXs)
         Spacer(Modifier.height(N4TokensGen.SpaceS2))
 
-        N4SegmentedRow(
+        DesignSegmented(
             items = listOf(
-                stringResource(R.string.custom_ice_mode_off),
-                stringResource(R.string.custom_ice_mode_custom_only),
-                stringResource(R.string.custom_ice_mode_merge),
+                SegmentItem(label = stringResource(R.string.custom_ice_mode_off)),
+                SegmentItem(label = stringResource(R.string.custom_ice_mode_custom_only)),
+                SegmentItem(label = stringResource(R.string.custom_ice_mode_merge)),
             ),
             selectedIndex = CUSTOM_ICE_MODE_KEYS.indexOf(mode).coerceAtLeast(0),
             onSelect = { idx ->
@@ -240,12 +245,12 @@ private fun N4CustomIceConfigFields(
         )
 
         Spacer(Modifier.height(N4TokensGen.SpaceS3))
-        N4TextField(
+        DesignField(
             value = stunText,
-            onValueChange = onStunChange,
+            onChange = onStunChange,
             label = stringResource(R.string.custom_ice_stun_label),
             placeholder = stringResource(R.string.custom_ice_stun_placeholder),
-            enabled = !saving,
+            disabled = saving,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
         Spacer(Modifier.height(N4TokensGen.SpaceS1))
@@ -262,19 +267,20 @@ private fun N4CustomIceActionRow(
     Column(modifier = Modifier.fillMaxWidth()) {
         Spacer(Modifier.height(N4TokensGen.SpaceS3))
         Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-            N4SecondaryButton(
-                text = stringResource(R.string.custom_ice_reset),
-                enabled = !saving,
-                danger = true,
-                modifier = Modifier.weight(1f),
+            DesignButton(
+                label = stringResource(R.string.custom_ice_reset),
                 onClick = onReset,
+                modifier = Modifier.weight(1f),
+                disabled = saving,
+                variant = DesignButtonVariant.Danger,
             )
-            N4PrimaryButton(
-                text = stringResource(R.string.custom_ice_save_probe),
-                enabled = !saving,
-                loading = saving,
-                modifier = Modifier.weight(1.4f),
+            DesignButton(
+                label = stringResource(R.string.custom_ice_save_probe),
                 onClick = onSave,
+                modifier = Modifier.weight(1.4f),
+                disabled = saving,
+                loading = saving,
+                variant = DesignButtonVariant.Primary,
             )
         }
     }

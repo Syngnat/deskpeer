@@ -9,11 +9,12 @@ struct N4LanguageSection: View {
     private let options: [AppLanguage] = [.system, .zhHans, .english]
 
     var body: some View {
-        N4RaisedCard(padding: N4TokensGen.spaceS4) {
-            N4SectionLabel(text: L10n.t("界面语言（账号同步）"))
-            N4SegmentedRow(
-                items: [L10n.t("跟随系统"), L10n.t("简体中文"), "English"],
-                selectedIndex: options.firstIndex(of: vm.appLanguage) ?? 0
+        DeskPeerCard(padding: N4TokensGen.spaceS4) {
+            DeskPeerSectionLabel(text: L10n.t("界面语言（账号同步）"))
+            DeskPeerSegmented(
+                items: [L10n.t("跟随系统"), L10n.t("简体中文"), "English"]
+                    .map { DeskPeerSegmentItem($0) },
+                selected: options.firstIndex(of: vm.appLanguage) ?? 0
             ) { idx in
                 guard options.indices.contains(idx) else { return }
                 Task { await vm.setAppLanguage(options[idx]) }

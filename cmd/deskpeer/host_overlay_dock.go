@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/privacycurtain"
+	"syngnat.top/deskpeer/internal/ui/desktop/kit/theme"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
@@ -614,6 +615,49 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 }
 
 func hostOverlayActionButton(c *ui.Context, p palette, label string, active, danger, disabled bool, onClick func()) ui.Element {
+	if p.PresetID == PresetIDN4 {
+		return legacyHostOverlayActionButton(c, p, label, active, danger, disabled, onClick)
+	}
+	fg := p.Text
+	border := p.Border
+	pressed := ui.Color{}
+	if active {
+		fg = p.AccentText
+		border = p.AccentBorder
+	}
+	if danger {
+		fg = p.Danger
+		border = p.DangerBorder
+		pressed = p.SurfacePressed
+	}
+	if c.Preferences().HighContrast {
+		border = p.ControlBorder
+		if active {
+			border = p.AccentBorder
+		} else if danger {
+			border = p.Danger
+		}
+	}
+	return theme.Button(c, p.themeStyle(p.PresetID), tr(label), theme.ButtonTool, theme.ButtonOpts{
+		Height:            36,
+		PadX:              12,
+		Radius:            9,
+		FontSize:          13,
+		FontWeight:        600,
+		Foreground:        fg,
+		PressedBackground: pressed,
+		BorderColor:       border,
+		BorderWidth:       1,
+		Active:            active,
+		Danger:            danger,
+		Disabled:          disabled,
+		NoHoverSurface:    danger,
+		NoPressPose:       true,
+		NoDisabledOpacity: true,
+	}, onClick)
+}
+
+func legacyHostOverlayActionButton(c *ui.Context, p palette, label string, active, danger, disabled bool, onClick func()) ui.Element {
 	translated := tr(label)
 	btn := ui.ButtonBase(c).
 		Label(translated).
@@ -671,6 +715,33 @@ func hostOverlayActionButton(c *ui.Context, p palette, label string, active, dan
 }
 
 func hostOverlayIconButton(c *ui.Context, p palette, icon *ui.SVG, label string, onClick func()) {
+	if p.PresetID == PresetIDN4 {
+		legacyHostOverlayIconButton(c, p, icon, label, onClick)
+		return
+	}
+	border := p.Border
+	if c.Preferences().HighContrast {
+		border = p.ControlBorder
+	}
+	theme.Button(c, p.themeStyle(p.PresetID), tr(label), theme.ButtonTool, theme.ButtonOpts{
+		Height:            32,
+		Width:             32,
+		NoPadding:         true,
+		Radius:            8,
+		IconSVG:           icon,
+		IconSize:          16,
+		IconOnly:          true,
+		Foreground:        p.TextMuted,
+		HoverForeground:   p.Text,
+		BorderColor:       border,
+		BorderWidth:       1,
+		NoHoverPose:       true,
+		NoPressPose:       true,
+		NoDisabledOpacity: true,
+	}, onClick)
+}
+
+func legacyHostOverlayIconButton(c *ui.Context, p palette, icon *ui.SVG, label string, onClick func()) {
 	translated := tr(label)
 	btn := ui.ButtonBase(c).
 		Label(translated).

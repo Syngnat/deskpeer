@@ -62,9 +62,9 @@ import top.syngnat.deskpeer.core.session.AgentAttachmentItem
 import top.syngnat.deskpeer.core.session.AgentSlashCommand
 import top.syngnat.deskpeer.core.session.AgentToolCard
 import top.syngnat.deskpeer.core.session.AgentToolStatus
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 internal fun N4AgentToolCallCard(
@@ -130,7 +130,12 @@ internal fun N4AgentToolCallCard(
                     )
                 }
             }
-            N4StatusPill(badgeLabel, badgeFg, badgeFg.copy(alpha = 0.16f))
+            DesignStatusPill(
+                text = badgeLabel,
+                foregroundColor = badgeFg,
+                backgroundColor = badgeFg.copy(alpha = 0.16f),
+                dot = false,
+            )
             Icon(
                 imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 contentDescription = null,

@@ -67,7 +67,7 @@ import kotlinx.coroutines.withContext
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.AndroidLocalFsProvider
 import top.syngnat.deskpeer.core.session.SessionEngine
-import top.syngnat.deskpeer.ui.components.StatusPill
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 private val CLASSIC_DUAL_PANE_MIN_WIDTH = 680.dp
@@ -172,12 +172,12 @@ fun FileManagerScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            StatusPill(text = stringResource(R.string.files_mode_badge), color = p.accent)
+            DesignStatusPill(text = stringResource(R.string.files_mode_badge), tint = p.accent)
             val routeLabel = buildString {
                 append(sessionState.pathLabel.ifBlank { if (engine.isForceTurn) "TURN" else "P2P" })
                 sessionState.rttMs?.let { append(" · ${it}ms") }
             }
-            StatusPill(text = routeLabel, color = p.textSecondary)
+            DesignStatusPill(text = routeLabel, tint = p.textSecondary)
             if (!isOverlay) {
                 val disconnectDesc = stringResource(R.string.accessibility_disconnect)
                 Box(

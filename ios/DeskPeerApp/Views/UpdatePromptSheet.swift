@@ -56,7 +56,7 @@ struct UpdatePromptSheet: View {
                 }
 
                 Spacer().frame(height: 16)
-                SectionLabel(text: L10n.t("更新内容"))
+                DeskPeerSectionLabel(text: L10n.t("更新内容"))
                 Spacer().frame(height: 8)
 
                 ScrollView {
@@ -132,13 +132,13 @@ struct UpdatePromptSheet: View {
                 Spacer().frame(height: 18)
                 if vm.updateState.downloading {
                     HStack(spacing: 10) {
-                        SecondaryActionButton(title: L10n.t("取消下载")) {
+                        DeskPeerButton(label: L10n.t("取消下载"), variant: .secondary) {
                             vm.cancelUpdateDownload()
                         }
                         .frame(maxWidth: 132)
 
-                        PrimaryActionButton(
-                            title: L10n.t("后台下载"),
+                        DeskPeerButton(
+                            label: L10n.t("后台下载"), variant: .primary,
                             icon: "arrow.down.circle"
                         ) {
                             vm.skipUpdate()
@@ -146,34 +146,34 @@ struct UpdatePromptSheet: View {
                     }
                 } else if let guide = activeErrorGuide {
                     HStack(spacing: 10) {
-                        SecondaryActionButton(title: L10n.t("跳过")) {
+                        DeskPeerButton(label: L10n.t("跳过"), variant: .secondary) {
                             vm.skipUpdate()
                         }
                         .frame(maxWidth: 112)
 
-                        PrimaryActionButton(
-                            title: L10n.t("重试"),
+                        DeskPeerButton(
+                            label: L10n.t("重试"), variant: .primary,
                             icon: "arrow.clockwise"
                         ) {
                             Task { await vm.downloadAndInstallUpdate() }
                         }
                     }
                     Spacer().frame(height: 10)
-                    SecondaryActionButton(
-                        title: L10n.t("前往 GitHub 手动下载"),
+                    DeskPeerButton(
+                        label: L10n.t("前往 GitHub 手动下载"), variant: .secondary,
                         icon: "safari"
                     ) {
                         openURL(guide.manualDownloadURL)
                     }
                 } else {
                     HStack(spacing: 10) {
-                        SecondaryActionButton(title: L10n.t("跳过")) {
+                        DeskPeerButton(label: L10n.t("跳过"), variant: .secondary) {
                             vm.skipUpdate()
                         }
                         .frame(maxWidth: 132)
 
-                        PrimaryActionButton(
-                            title: vm.updateState.downloadedFileURL != nil ? L10n.t("打开安装包") : L10n.t("下载并安装"),
+                        DeskPeerButton(
+                            label: vm.updateState.downloadedFileURL != nil ? L10n.t("打开安装包") : L10n.t("下载并安装"), variant: .primary,
                             icon: "arrow.down.circle"
                         ) {
                             Task { await vm.downloadAndInstallUpdate() }

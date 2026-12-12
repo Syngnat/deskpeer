@@ -23,7 +23,7 @@ struct CustomIceSectionView: View {
     }
 
     var body: some View {
-        PaperPanel(padding: 16) {
+        DeskPeerCard(padding: 16) {
             HStack(alignment: .top, spacing: 9) {
                 Image(systemName: "point.3.connected.trianglepath.dotted")
                     .foregroundStyle(p.accent)
@@ -35,13 +35,13 @@ struct CustomIceSectionView: View {
 
             Spacer().frame(height: 12)
             HStack(spacing: 8) {
-                OptionPillChip(label: "默认", selected: mode == CustomIceRequest.modeOff) {
+                DeskPeerChip(label: "默认", selected: mode == CustomIceRequest.modeOff, style: .filled) {
                     setMode(CustomIceRequest.modeOff)
                 }
-                OptionPillChip(label: "仅用自建", selected: mode == CustomIceRequest.modeCustomOnly) {
+                DeskPeerChip(label: "仅用自建", selected: mode == CustomIceRequest.modeCustomOnly, style: .filled) {
                     setMode(CustomIceRequest.modeCustomOnly)
                 }
-                OptionPillChip(label: "合并自建与官方", selected: mode == CustomIceRequest.modeMerge) {
+                DeskPeerChip(label: "合并自建与官方", selected: mode == CustomIceRequest.modeMerge, style: .filled) {
                     setMode(CustomIceRequest.modeMerge)
                 }
             }
@@ -82,7 +82,7 @@ struct CustomIceSectionView: View {
                 nodeEditorBox
 
                 Spacer().frame(height: 12)
-                DeskPeerFieldBox(label: "自建 STUN 地址（可选，逗号分隔，留空自动推导）") {
+                DeskPeerFieldChrome(label: "自建 STUN 地址（可选，逗号分隔，留空自动推导）") {
                     TextField("stun:203.0.113.50:3478", text: $stunInput)
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
@@ -97,8 +97,8 @@ struct CustomIceSectionView: View {
 
             Spacer().frame(height: 14)
             HStack(spacing: 8) {
-                SecondaryActionButton(
-                    title: "恢复默认",
+                DeskPeerButton(
+                    label: "恢复默认", variant: .secondary,
                     disabled: vm.customIceSaving
                 ) {
                     localError = nil
@@ -106,8 +106,8 @@ struct CustomIceSectionView: View {
                         if await vm.resetCustomIce() { syncFromServer(vm.customIce) }
                     }
                 }
-                PrimaryActionButton(
-                    title: vm.customIceSaving ? "保存并测速中…" : "保存并测速",
+                DeskPeerButton(
+                    label: vm.customIceSaving ? "保存并测速中…" : "保存并测速", variant: .primary,
                     loading: vm.customIceSaving,
                     disabled: vm.customIceSaving
                 ) {
@@ -206,14 +206,14 @@ struct CustomIceSectionView: View {
                 }
             }
 
-            DeskPeerFieldBox(label: "TURN 地址（host[:port] 或逗号分隔 turn:/turns: URL）") {
+            DeskPeerFieldChrome(label: "TURN 地址（host[:port] 或逗号分隔 turn:/turns: URL）") {
                 TextField("203.0.113.50:3478", text: $editor.address)
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
                     .autocorrectionDisabled()
             }
 
-            DeskPeerFieldBox(label: "节点标签（可选）") {
+            DeskPeerFieldChrome(label: "节点标签（可选）") {
                 TextField("如：香港自建 200M", text: $editor.label)
                     .autocorrectionDisabled()
             }
@@ -223,16 +223,18 @@ struct CustomIceSectionView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(p.textSecondary)
                 HStack(spacing: 8) {
-                    OptionPillChip(
+                    DeskPeerChip(
                         label: "Shared Secret",
-                        selected: editor.authType != CustomIceRequest.authTypeStatic
+                        selected: editor.authType != CustomIceRequest.authTypeStatic,
+                        style: .filled
                     ) {
                         editor.authType = CustomIceRequest.authTypeSecret
                         localError = nil
                     }
-                    OptionPillChip(
+                    DeskPeerChip(
                         label: "用户名/密码",
-                        selected: editor.authType == CustomIceRequest.authTypeStatic
+                        selected: editor.authType == CustomIceRequest.authTypeStatic,
+                        style: .filled
                     ) {
                         editor.authType = CustomIceRequest.authTypeStatic
                         localError = nil
@@ -241,32 +243,32 @@ struct CustomIceSectionView: View {
             }
 
             if editor.authType == CustomIceRequest.authTypeStatic {
-                DeskPeerFieldBox(label: "用户名") {
+                DeskPeerFieldChrome(label: "用户名") {
                     TextField("coturn 静态用户名", text: $editor.username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
-                DeskPeerFieldBox(label: "密码") {
+                DeskPeerFieldChrome(label: "密码") {
                     SecureField(editor.canPreservePassword ? "已保存，留空保持不变" : "请输入密码", text: $editor.password)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
             } else {
-                DeskPeerFieldBox(label: "Shared Secret（static-auth-secret）") {
+                DeskPeerFieldChrome(label: "Shared Secret（static-auth-secret）") {
                     SecureField(editor.canPreserveSecret ? "已保存，留空保持不变" : "至少 8 位密钥", text: $editor.secret)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
             }
 
-            DeskPeerFieldBox(label: "单会话带宽上限 Mbps（可选，留空默认）") {
+            DeskPeerFieldChrome(label: "单会话带宽上限 Mbps（可选，留空默认）") {
                 TextField("如：20、200", text: $editor.maxMbps)
                     .keyboardType(.decimalPad)
                     .autocorrectionDisabled()
             }
 
-            SecondaryActionButton(
-                title: editor.isEditing ? "更新该节点" : "添加到节点列表",
+            DeskPeerButton(
+                label: editor.isEditing ? "更新该节点" : "添加到节点列表", variant: .secondary,
                 icon: editor.isEditing ? "checkmark.circle" : "plus.circle",
                 disabled: vm.customIceSaving || !editor.hasAddressInput
             ) {

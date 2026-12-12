@@ -54,7 +54,7 @@ struct UpdateProxyCard: View {
     }
 
     var body: some View {
-        PaperPanel(padding: 16) {
+        DeskPeerCard(padding: 16) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L10n.t("更新下载代理"))
@@ -65,23 +65,23 @@ struct UpdateProxyCard: View {
                         .foregroundStyle(p.textMuted)
                 }
                 Spacer(minLength: 6)
-                StatusPill(
-                    text: savedBadgeText,
-                    color: vm.updateProxy.mode == UpdateProxyConfig.modeManual ? p.accent : p.textMuted
+                DeskPeerStatusPill(
+                    label: savedBadgeText,
+                    tint: vm.updateProxy.mode == UpdateProxyConfig.modeManual ? p.accent : p.textMuted
                 )
             }
 
             Spacer().frame(height: 12)
             HStack(spacing: 8) {
-                OptionPillChip(label: L10n.t("跟随系统"), selected: mode == UpdateProxyConfig.modeSystem) {
+                DeskPeerChip(label: L10n.t("跟随系统"), selected: mode == UpdateProxyConfig.modeSystem, style: .filled) {
                     mode = UpdateProxyConfig.modeSystem
                     vm.saveUpdateProxy(draft())
                 }
-                OptionPillChip(label: L10n.t("直连"), selected: mode == UpdateProxyConfig.modeDirect) {
+                DeskPeerChip(label: L10n.t("直连"), selected: mode == UpdateProxyConfig.modeDirect, style: .filled) {
                     mode = UpdateProxyConfig.modeDirect
                     vm.saveUpdateProxy(draft())
                 }
-                OptionPillChip(label: L10n.t("手动代理"), selected: mode == UpdateProxyConfig.modeManual) {
+                DeskPeerChip(label: L10n.t("手动代理"), selected: mode == UpdateProxyConfig.modeManual, style: .filled) {
                     mode = UpdateProxyConfig.modeManual
                 }
             }
@@ -94,10 +94,10 @@ struct UpdateProxyCard: View {
             if mode == UpdateProxyConfig.modeManual {
                 Spacer().frame(height: 12)
                 HStack(spacing: 8) {
-                    OptionPillChip(label: "HTTP", selected: scheme == UpdateProxyConfig.schemeHTTP) {
+                    DeskPeerChip(label: "HTTP", selected: scheme == UpdateProxyConfig.schemeHTTP, style: .filled) {
                         scheme = UpdateProxyConfig.schemeHTTP
                     }
-                    OptionPillChip(label: "SOCKS5", selected: scheme == UpdateProxyConfig.schemeSOCKS5) {
+                    DeskPeerChip(label: "SOCKS5", selected: scheme == UpdateProxyConfig.schemeSOCKS5, style: .filled) {
                         scheme = UpdateProxyConfig.schemeSOCKS5
                     }
                 }
@@ -154,22 +154,22 @@ struct UpdateProxyCard: View {
 
             Spacer().frame(height: 12)
             HStack(spacing: 8) {
-                SecondaryActionButton(
-                    title: vm.updateProxyTesting ? L10n.t("测试中…") : L10n.t("测试代理"),
+                DeskPeerButton(
+                    label: vm.updateProxyTesting ? L10n.t("测试中…") : L10n.t("测试代理"), variant: .secondary,
                     disabled: vm.updateProxyTesting
                 ) {
                     vm.testUpdateProxy(draft())
                 }
                 if mode == UpdateProxyConfig.modeManual {
-                    PrimaryActionButton(
-                        title: L10n.t("保存代理"),
+                    DeskPeerButton(
+                        label: L10n.t("保存代理"), variant: .primary,
                         disabled: vm.updateProxyTesting
                     ) {
                         vm.saveUpdateProxy(draft())
                     }
                 }
                 if mode != UpdateProxyConfig.modeSystem || vm.updateProxy.mode != UpdateProxyConfig.modeSystem || !address.isEmpty {
-                    SecondaryActionButton(title: L10n.t("恢复默认"), disabled: vm.updateProxyTesting) {
+                    DeskPeerButton(label: L10n.t("恢复默认"), variant: .secondary, disabled: vm.updateProxyTesting) {
                         vm.resetUpdateProxy()
                         loadFromSaved()
                     }

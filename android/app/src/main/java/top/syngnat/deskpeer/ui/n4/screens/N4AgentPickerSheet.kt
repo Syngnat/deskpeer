@@ -48,11 +48,13 @@ import top.syngnat.deskpeer.core.model.AgentDescriptor
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.core.session.pathsEqual
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -121,11 +123,11 @@ fun N4AgentPickerSheet(
                 }
             }
 
-            N4SegmentedRow(
+            DesignSegmented(
                 items = listOf(
-                    stringResource(R.string.agent_picker_tab_agents),
-                    stringResource(R.string.agent_picker_tab_workspace),
-                    stringResource(R.string.agent_picker_tab_history),
+                    SegmentItem(label = stringResource(R.string.agent_picker_tab_agents)),
+                    SegmentItem(label = stringResource(R.string.agent_picker_tab_workspace)),
+                    SegmentItem(label = stringResource(R.string.agent_picker_tab_history)),
                 ),
                 selectedIndex = activeTab,
                 onSelect = { activeTab = it },
@@ -211,11 +213,12 @@ private fun N4AgentListTab(
 ) {
     val n4 = LocalN4Palette.current
     Column(verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-        N4SecondaryButton(
-            text = stringResource(R.string.agent_refresh_catalog),
-            icon = Icons.Outlined.Refresh,
-            enabled = !refreshing,
+        DesignButton(
+            label = stringResource(R.string.agent_refresh_catalog),
             onClick = onRefreshCatalog,
+            disabled = refreshing,
+            icon = Icons.Outlined.Refresh,
+            variant = DesignButtonVariant.Secondary,
         )
         if (agents.isEmpty()) {
             Text(
@@ -295,12 +298,27 @@ private fun N4AgentListTab(
                                     n4.grooveStart,
                                 )
                             }
-                            N4StatusPill(statusText, statusFg, statusBg)
+                            DesignStatusPill(
+                                text = statusText,
+                                foregroundColor = statusFg,
+                                backgroundColor = statusBg,
+                                dot = false,
+                            )
                             if (agent.supportsStream) {
-                                N4StatusPill(stringResource(R.string.agent_badge_stream), n4.textSecondary, n4.grooveStart)
+                                DesignStatusPill(
+                                    text = stringResource(R.string.agent_badge_stream),
+                                    foregroundColor = n4.textSecondary,
+                                    backgroundColor = n4.grooveStart,
+                                    dot = false,
+                                )
                             }
                             if (agent.supportsPty) {
-                                N4StatusPill(stringResource(R.string.agent_badge_pty), n4.textSecondary, n4.grooveStart)
+                                DesignStatusPill(
+                                    text = stringResource(R.string.agent_badge_pty),
+                                    foregroundColor = n4.textSecondary,
+                                    backgroundColor = n4.grooveStart,
+                                    dot = false,
+                                )
                             }
                         }
                         if (!selectable && agent.statusReason.isNotBlank()) {

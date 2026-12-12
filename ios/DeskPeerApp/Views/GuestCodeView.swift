@@ -46,7 +46,7 @@ struct GuestCodeView: View {
                         .buttonStyle(.plain)
                     }
                     Spacer()
-                    StatusPill(text: connectMode == 0 ? L10n.t("远控码连接") : L10n.t("无人值守 PIN"), color: p.accent)
+                    DeskPeerStatusPill(label: connectMode == 0 ? L10n.t("远控码连接") : L10n.t("无人值守 PIN"), tint: p.accent)
                 }
                 .padding(.top, onBack == nil ? 12 : 4)
 
@@ -63,13 +63,13 @@ struct GuestCodeView: View {
                 Spacer().frame(height: 16)
 
                 // Mode Switch + 3x3 Segmented 9-slot Optical Display + Native Numeric Inputs
-                PaperPanel(highlighted: true, padding: 16) {
+                DeskPeerCard(highlighted: true, padding: 16) {
                     HStack(spacing: 8) {
-                        OptionPillChip(label: L10n.t("人工确认"), selected: connectMode == 0, filledAccent: true) {
+                        DeskPeerChip(label: L10n.t("人工确认"), selected: connectMode == 0, style: .filled) {
                             connectMode = 0
                             vm.errorMessage = nil
                         }
-                        OptionPillChip(label: L10n.t("无人值守 PIN"), selected: connectMode == 1, filledAccent: true) {
+                        DeskPeerChip(label: L10n.t("无人值守 PIN"), selected: connectMode == 1, style: .filled) {
                             connectMode = 1
                             vm.errorMessage = nil
                         }
@@ -128,28 +128,30 @@ struct GuestCodeView: View {
 
                     Spacer().frame(height: 10)
 
-                    DeskPeerFieldBox(label: connectMode == 0 ? L10n.t("目标 9 位远控码") : L10n.t("目标 9 位固定设备码")) {
-                        TextField("123 456 789", text: $digits)
-                            .keyboardType(.numberPad)
-                            .focused($focusedField, equals: .code)
-                            .disabled(vm.isBusy)
-                            .onChange(of: digits) { newVal in
-                                let norm = RemoteCodeFormatter.normalize(newVal)
-                                if norm != newVal {
-                                    digits = norm
+                    DeskPeerFieldChrome(label: connectMode == 0 ? L10n.t("目标 9 位远控码") : L10n.t("目标 9 位固定设备码")) {
+                        HStack(spacing: 8) {
+                            TextField("123 456 789", text: $digits)
+                                .keyboardType(.numberPad)
+                                .focused($focusedField, equals: .code)
+                                .disabled(vm.isBusy)
+                                .onChange(of: digits) { newVal in
+                                    let norm = RemoteCodeFormatter.normalize(newVal)
+                                    if norm != newVal {
+                                        digits = norm
+                                    }
                                 }
+                            if !digits.isEmpty {
+                                Button {
+                                    digits = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(p.textMuted)
+                                        .frame(width: 32, height: 32)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(vm.isBusy)
+                                .accessibilityLabel(L10n.t("清空"))
                             }
-                        if !digits.isEmpty {
-                            Button {
-                                digits = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(p.textMuted)
-                                    .frame(width: 32, height: 32)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(vm.isBusy)
-                            .accessibilityLabel(L10n.t("清空"))
                         }
                     }
 
@@ -157,31 +159,33 @@ struct GuestCodeView: View {
                         Spacer().frame(height: 12)
 
                         VStack(alignment: .leading, spacing: 4) {
-                            DeskPeerFieldBox(label: L10n.t("6 位无人值守 PIN")) {
-                                Group {
-                                    if showPin {
-                                        TextField(L10n.t("6 位数字 PIN"), text: $unattendedPin)
-                                    } else {
-                                        SecureField(L10n.t("6 位数字 PIN"), text: $unattendedPin)
+                            DeskPeerFieldChrome(label: L10n.t("6 位无人值守 PIN")) {
+                                HStack(spacing: 8) {
+                                    Group {
+                                        if showPin {
+                                            TextField(L10n.t("6 位数字 PIN"), text: $unattendedPin)
+                                        } else {
+                                            SecureField(L10n.t("6 位数字 PIN"), text: $unattendedPin)
+                                        }
                                     }
-                                }
-                                .keyboardType(.numberPad)
-                                .focused($focusedField, equals: .pin)
-                                .disabled(vm.isBusy)
-                                .onChange(of: unattendedPin) { newVal in
-                                    let filtered = String(newVal.filter { $0 >= "0" && $0 <= "9" }.prefix(6))
-                                    if filtered != newVal {
-                                        unattendedPin = filtered
+                                    .keyboardType(.numberPad)
+                                    .focused($focusedField, equals: .pin)
+                                    .disabled(vm.isBusy)
+                                    .onChange(of: unattendedPin) { newVal in
+                                        let filtered = String(newVal.filter { $0 >= "0" && $0 <= "9" }.prefix(6))
+                                        if filtered != newVal {
+                                            unattendedPin = filtered
+                                        }
                                     }
+                                    Button {
+                                        showPin.toggle()
+                                    } label: {
+                                        Image(systemName: showPin ? "eye.slash" : "eye")
+                                            .foregroundStyle(p.textMuted)
+                                            .frame(width: 32, height: 32)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                Button {
-                                    showPin.toggle()
-                                } label: {
-                                    Image(systemName: showPin ? "eye.slash" : "eye")
-                                        .foregroundStyle(p.textMuted)
-                                        .frame(width: 32, height: 32)
-                                }
-                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -193,9 +197,9 @@ struct GuestCodeView: View {
                     if sessionKind == .desktop {
                         Spacer().frame(height: 10)
                         HStack(spacing: 8) {
-                            OptionPillChip(label: L10n.t("完整控制"), selected: permMode == 0, filledAccent: false) { permMode = 0 }
-                            OptionPillChip(label: L10n.t("仅观看"), selected: permMode == 1, filledAccent: false) { permMode = 1 }
-                            OptionPillChip(label: L10n.t("文件传输"), selected: permMode == 2, filledAccent: false) { permMode = 2 }
+                            DeskPeerChip(label: L10n.t("完整控制"), selected: permMode == 0) { permMode = 0 }
+                            DeskPeerChip(label: L10n.t("仅观看"), selected: permMode == 1) { permMode = 1 }
+                            DeskPeerChip(label: L10n.t("文件传输"), selected: permMode == 2) { permMode = 2 }
                         }
                     } else if sessionKind == .files {
                         Spacer().frame(height: 6)
@@ -272,8 +276,8 @@ struct GuestCodeView: View {
                         case .agent, .shell: return "terminal"
                         }
                     }()
-                    PrimaryActionButton(
-                        title: primaryTitle,
+                    DeskPeerButton(
+                        label: primaryTitle, variant: .primary,
                         icon: primaryIcon,
                         loading: vm.isBusy,
                         disabled: vm.isBusy || digits.count != 9 || (connectMode == 1 && unattendedPin.count != 6)
@@ -294,7 +298,7 @@ struct GuestCodeView: View {
 
                 if !vm.recentCodes.isEmpty {
                     Spacer().frame(height: 16)
-                    SectionLabel(text: L10n.t("最近拨号记录"))
+                    DeskPeerSectionLabel(text: L10n.t("最近拨号记录"))
                     Spacer().frame(height: 8)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {

@@ -83,12 +83,12 @@ import top.syngnat.deskpeer.core.session.SessionQuality
 import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
 import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.core.session.resolveSessionBitrateDisplayState
-import top.syngnat.deskpeer.ui.components.DeskPeerTextField
-import top.syngnat.deskpeer.ui.components.PrimaryActionButton
-import top.syngnat.deskpeer.ui.components.SectionLabel
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.components.SystemImeHost
 import top.syngnat.deskpeer.ui.components.TurnNodeSelectorSection
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 
 @Composable
 fun InlineKeyboardBar(
@@ -295,27 +295,27 @@ fun KeyboardSheet(
             ) {
                 SheetTitle(Icons.Outlined.Keyboard, stringResource(R.string.keyboard_title))
                 Spacer(Modifier.height(16.dp))
-                DeskPeerTextField(
+                DesignField(
                     value = text,
-                    onValueChange = { text = it },
+                    onChange = { text = it },
                     label = stringResource(R.string.keyboard_label),
                     minLines = 3,
                     maxLines = 5,
                 )
                 Spacer(Modifier.height(10.dp))
-                PrimaryActionButton(
-                    text = stringResource(R.string.keyboard_send),
+                DesignButton(
+                    label = stringResource(R.string.keyboard_send),
                     onClick = {
                         engine.sendText(text)
                         text = ""
                     },
-                    enabled = text.isNotEmpty(),
+                    disabled = !(text.isNotEmpty()),
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(stringResource(R.string.keyboard_hint), color = p.stageMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(20.dp))
 
-                SectionLabel(stringResource(R.string.keyboard_modifiers))
+                DesignSectionLabel(stringResource(R.string.keyboard_modifiers))
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     InputMappings.modifierChips(engine.targetPlatform).forEach { (label, name) ->
@@ -327,7 +327,7 @@ fun KeyboardSheet(
                 }
 
                 Spacer(Modifier.height(20.dp))
-                SectionLabel(stringResource(R.string.keyboard_shortcuts))
+                DesignSectionLabel(stringResource(R.string.keyboard_shortcuts))
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     InputMappings.shortcuts(engine.targetPlatform).forEach { shortcut ->
@@ -338,7 +338,7 @@ fun KeyboardSheet(
                 }
 
                 Spacer(Modifier.height(20.dp))
-                SectionLabel(stringResource(R.string.keyboard_special))
+                DesignSectionLabel(stringResource(R.string.keyboard_special))
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -485,7 +485,7 @@ fun QualitySheet(
             ) {
                 SheetTitle(Icons.Outlined.Tune, stringResource(R.string.quality_title))
                 Spacer(Modifier.height(16.dp))
-                SectionLabel(stringResource(R.string.quality_stats_title))
+                DesignSectionLabel(stringResource(R.string.quality_stats_title))
                 Spacer(Modifier.height(8.dp))
                 Column(
                     modifier = Modifier
@@ -525,7 +525,7 @@ fun QualitySheet(
                     }
                 }
                 Spacer(Modifier.height(18.dp))
-                SectionLabel(stringResource(R.string.quality_fps))
+                DesignSectionLabel(stringResource(R.string.quality_fps))
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -537,7 +537,7 @@ fun QualitySheet(
                     SheetChip(stringResource(R.string.quality_120), quality.fps == 120) { onFps(120) }
                 }
                 Spacer(Modifier.height(18.dp))
-                SectionLabel(stringResource(R.string.quality_resolution))
+                DesignSectionLabel(stringResource(R.string.quality_resolution))
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -565,7 +565,7 @@ fun QualitySheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SectionLabel(stringResource(R.string.quality_codec))
+                    DesignSectionLabel(stringResource(R.string.quality_codec))
                     if (activeCodec.isRtp) {
                         Spacer(Modifier.size(8.dp))
                         Box(
@@ -626,7 +626,7 @@ fun QualitySheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SectionLabel(stringResource(R.string.quality_encoder_speed))
+                    DesignSectionLabel(stringResource(R.string.quality_encoder_speed))
                     if (quality.encoderSpeed == EncoderSpeed.AUTO && activeEncoderSpeed != null) {
                         val activeLabel = when (activeEncoderSpeed) {
                             EncoderSpeed.QUALITY -> stringResource(R.string.quality_encoder_speed_quality)
@@ -701,7 +701,7 @@ fun QualitySheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        SectionLabel(stringResource(R.string.quality_bitrate))
+                        DesignSectionLabel(stringResource(R.string.quality_bitrate))
                         bitrateRange.capLabel?.let { capLabel ->
                             Box(
                                 modifier = Modifier
@@ -813,7 +813,7 @@ fun GestureGuideSheet(
             ) {
                 SheetTitle(Icons.Outlined.TouchApp, stringResource(R.string.gestures_title))
                 Spacer(Modifier.height(16.dp))
-                SectionLabel(stringResource(R.string.control_mode_title))
+                DesignSectionLabel(stringResource(R.string.control_mode_title))
                 Spacer(Modifier.height(8.dp))
                 Column(
                     modifier = Modifier

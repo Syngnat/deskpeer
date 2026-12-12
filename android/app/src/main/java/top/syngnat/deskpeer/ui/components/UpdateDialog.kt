@@ -45,6 +45,8 @@ import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.core.update.classifyUpdateError
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import kotlin.math.roundToInt
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @Composable
 fun UpdateDialog(
@@ -238,8 +240,8 @@ fun UpdateDialog(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Spacer(Modifier.height(8.dp))
-                            SecondaryActionButton(
-                                text = stringResource(R.string.update_open_settings),
+                            DesignButton(variant = DesignButtonVariant.Secondary,
+                                label = stringResource(R.string.update_open_settings),
                                 onClick = onOpenInstallSettings,
                                 icon = Icons.Outlined.Settings,
                             )
@@ -262,40 +264,40 @@ fun UpdateDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (state.downloading) {
-                        SecondaryActionButton(
-                            text = stringResource(R.string.update_cancel_download),
+                        DesignButton(variant = DesignButtonVariant.Secondary,
+                            label = stringResource(R.string.update_cancel_download),
                             onClick = onCancelDownload,
                             modifier = Modifier.weight(1f),
                         )
-                        PrimaryActionButton(
-                            text = stringResource(R.string.update_background_download),
+                        DesignButton(
+                            label = stringResource(R.string.update_background_download),
                             onClick = onDismiss,
                             modifier = Modifier.weight(1.25f),
                             icon = Icons.Outlined.Download,
                         )
                     } else {
-                        SecondaryActionButton(
-                            text = stringResource(R.string.update_skip),
+                        DesignButton(variant = DesignButtonVariant.Secondary,
+                            label = stringResource(R.string.update_skip),
                             onClick = onDismiss,
                             modifier = Modifier.weight(1f),
                         )
                         if (state.downloaded) {
-                            PrimaryActionButton(
-                                text = stringResource(R.string.update_install),
+                            DesignButton(
+                                label = stringResource(R.string.update_install),
                                 onClick = onInstall,
                                 modifier = Modifier.weight(1.35f),
                                 icon = Icons.Outlined.Download,
                             )
                         } else if (errorGuide != null && errorGuide.showRetry) {
-                            PrimaryActionButton(
-                                text = stringResource(R.string.update_retry),
+                            DesignButton(
+                                label = stringResource(R.string.update_retry),
                                 onClick = onDownloadAndInstall,
                                 modifier = Modifier.weight(1.35f),
                                 icon = Icons.Outlined.Refresh,
                             )
                         } else if (errorGuide == null) {
-                            PrimaryActionButton(
-                                text = stringResource(R.string.update_download_and_install),
+                            DesignButton(
+                                label = stringResource(R.string.update_download_and_install),
                                 onClick = onDownloadAndInstall,
                                 modifier = Modifier.weight(1.35f),
                                 icon = Icons.Outlined.Download,

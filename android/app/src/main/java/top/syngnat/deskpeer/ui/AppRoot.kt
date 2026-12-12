@@ -20,6 +20,11 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
@@ -42,8 +47,9 @@ import androidx.navigation.compose.rememberNavController
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.ui.components.BootScreen
-import top.syngnat.deskpeer.ui.components.DeskPeerBottomBar
-import top.syngnat.deskpeer.ui.n4.kit.N4BottomBar
+import top.syngnat.deskpeer.ui.design.LocalThemeStyle
+import top.syngnat.deskpeer.ui.design.components.BottomBar as DesignBottomBar
+import top.syngnat.deskpeer.ui.design.components.BottomBarItem
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
@@ -60,9 +66,9 @@ import top.syngnat.deskpeer.ui.screens.WelcomeScreen
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.minimal.ROUTE_MINIMAL_ME
 import top.syngnat.deskpeer.ui.minimal.MinimalAssistScreen
-import top.syngnat.deskpeer.ui.minimal.MinimalBottomBar
 import top.syngnat.deskpeer.ui.minimal.MinimalHomeScreen
 import top.syngnat.deskpeer.ui.minimal.MinimalMeScreen
+import top.syngnat.deskpeer.ui.minimal.MinimalTab
 import top.syngnat.deskpeer.ui.minimal.MinimalWelcomeScreen
 import top.syngnat.deskpeer.ui.minimal.minimalRouteForTab
 import top.syngnat.deskpeer.ui.minimal.minimalTabForRoute
@@ -156,6 +162,7 @@ private fun AppNavigation(
     val useMinimal = rootUiState.accountPreferences.themePreset.equals("minimal", ignoreCase = true)
     val showBottomBar = shouldShowBottomBar(currentRoute) && !(useMinimal && currentRoute == ROUTE_SETTINGS)
     val reducedMotion = rememberN4ReducedMotion()
+    val designTheme = LocalThemeStyle.current
 
     LaunchedEffect(showBottomBar) {
         onBottomBarVisibleChanged(showBottomBar)
@@ -436,37 +443,102 @@ private fun AppNavigation(
         }
         if (showBottomBar) {
             if (useMinimal) {
-                MinimalBottomBar(
-                    selected = minimalTabForRoute(currentRoute),
-                    loggedIn = rootUiState.loggedIn,
-                    onSelect = { tab ->
-                        val dest = minimalRouteForTab(tab, viewModel.isLoggedInSnapshot())
+                DesignBottomBar(
+                    items = listOf(
+                        BottomBarItem(
+                            id = MinimalTab.DEVICES.name,
+                            label = stringResource(R.string.home_greeting),
+                            icon = Icons.Outlined.Devices,
+                        ),
+                        BottomBarItem(
+                            id = MinimalTab.ASSIST.name,
+                            label = stringResource(R.string.minimal_tab_assist),
+                            icon = Icons.Outlined.QrCodeScanner,
+                        ),
+                        BottomBarItem(
+                            id = MinimalTab.ME.name,
+                            label = stringResource(R.string.minimal_tab_me),
+                            icon = Icons.Outlined.Person,
+                        ),
+                    ),
+                    selectedId = minimalTabForRoute(currentRoute).name,
+                    onSelect = { id ->
+                        val dest = minimalRouteForTab(MinimalTab.valueOf(id), viewModel.isLoggedInSnapshot())
                         if (currentRoute != dest) {
                             navigateToRoot(dest)
                         }
                     },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(designTheme.colors.surface)
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)),
                 )
             } else if (useN4) {
-                N4BottomBar(
-                    selected = tabForRoute(currentRoute),
-                    loggedIn = rootUiState.loggedIn,
-                    onSelect = { tab ->
-                        val dest = routeForTab(tab, viewModel.isLoggedInSnapshot())
+                val loggedIn = rootUiState.loggedIn
+                DesignBottomBar(
+                    items = listOf(
+                        BottomBarItem(
+                            id = MobileTab.PRIMARY.name,
+                            label = stringResource(if (loggedIn) R.string.bottom_devices else R.string.bottom_sign_in),
+                            icon = if (loggedIn) Icons.Outlined.Devices else Icons.Outlined.Person,
+                        ),
+                        BottomBarItem(
+                            id = MobileTab.GUEST.name,
+                            label = stringResource(R.string.bottom_code),
+                            icon = Icons.Outlined.QrCodeScanner,
+                        ),
+                        BottomBarItem(
+                            id = MobileTab.SETTINGS.name,
+                            label = stringResource(R.string.bottom_settings),
+                            icon = Icons.Outlined.Settings,
+                        ),
+                    ),
+                    selectedId = tabForRoute(currentRoute).name,
+                    onSelect = { id ->
+                        val dest = routeForTab(MobileTab.valueOf(id), viewModel.isLoggedInSnapshot())
                         if (currentRoute != dest) {
                             navigateToRoot(dest)
                         }
                     },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(designTheme.colors.canvas)
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                        .padding(
+                            horizontal = designTheme.spacing.lg,
+                            vertical = designTheme.spacing.sm,
+                        ),
                 )
             } else {
-                DeskPeerBottomBar(
-                    selected = tabForRoute(currentRoute),
-                    loggedIn = rootUiState.loggedIn,
-                    onSelect = { tab ->
-                        val dest = routeForTab(tab, viewModel.isLoggedInSnapshot())
+                val loggedIn = rootUiState.loggedIn
+                DesignBottomBar(
+                    items = listOf(
+                        BottomBarItem(
+                            id = MobileTab.PRIMARY.name,
+                            label = stringResource(if (loggedIn) R.string.bottom_devices else R.string.bottom_sign_in),
+                            icon = if (loggedIn) Icons.Outlined.Devices else Icons.Outlined.Person,
+                        ),
+                        BottomBarItem(
+                            id = MobileTab.GUEST.name,
+                            label = stringResource(R.string.bottom_code),
+                            icon = Icons.Outlined.QrCodeScanner,
+                        ),
+                        BottomBarItem(
+                            id = MobileTab.SETTINGS.name,
+                            label = stringResource(R.string.bottom_settings),
+                            icon = Icons.Outlined.Settings,
+                        ),
+                    ),
+                    selectedId = tabForRoute(currentRoute).name,
+                    onSelect = { id ->
+                        val dest = routeForTab(MobileTab.valueOf(id), viewModel.isLoggedInSnapshot())
                         if (currentRoute != dest) {
                             navigateToRoot(dest)
                         }
                     },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)),
                 )
             }
         }

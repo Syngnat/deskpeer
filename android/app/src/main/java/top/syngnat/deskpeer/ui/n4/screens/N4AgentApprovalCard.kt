@@ -28,9 +28,9 @@ import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentApprovalRequest
 import top.syngnat.deskpeer.core.model.Wire
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @Composable
 internal fun N4AgentApprovalCard(
@@ -78,7 +78,12 @@ internal fun N4AgentApprovalCard(
                     fontWeight = FontWeight.SemiBold,
                 )
             }
-            N4StatusPill(text = riskLabel, fg = riskColor, bg = riskColor.copy(alpha = 0.16f))
+            DesignStatusPill(
+                text = riskLabel,
+                foregroundColor = riskColor,
+                backgroundColor = riskColor.copy(alpha = 0.16f),
+                dot = false,
+            )
         }
 
         Text(

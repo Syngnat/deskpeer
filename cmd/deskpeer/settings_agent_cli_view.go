@@ -6,12 +6,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
+	"syngnat.top/deskpeer/internal/ui/desktop/kit/theme"
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
-
-func renderLegacyTogglePill(c *ui.Context, p palette, on, disabled bool) {
-	render12TAnimatedTogglePill(c, p, on, disabled)
-}
 
 func compactToggleSwitch(c *ui.Context, p palette, label string, on, disabled bool, onToggle func(bool)) ui.Element {
 	btn := ui.ButtonBase(c).Label(tr(label)).Width(40).Height(22).Radius(999).Center().Disabled(disabled).Shrink(0)
@@ -20,7 +17,7 @@ func compactToggleSwitch(c *ui.Context, p palette, label string, on, disabled bo
 	}
 	apply12TCompactButtonMotion(c, btn, disabled)
 	btn.Children(func() {
-		renderLegacyTogglePill(c, p, on, disabled)
+		togglePill(c, p, on, disabled)
 	})
 	if btn.Clicked() && !disabled && onToggle != nil {
 		onToggle(!on)
@@ -29,44 +26,53 @@ func compactToggleSwitch(c *ui.Context, p palette, label string, on, disabled bo
 }
 
 func compactToggleRowDisabled(c *ui.Context, p palette, title, subtitle string, on *bool, disabled bool, onToggle func(bool)) {
-	btn := ui.ButtonBase(c).
-		Label(tr(title)).
-		WidthPercent(100).
-		Padding(9, 11).
-		Radius(9).
-		Background(p.SurfaceSubtle).
-		Border(1, p.Border).
-		Disabled(disabled)
-	if *on && !disabled {
-		btn.Background(p.AccentSoft).Border(1, p.AccentSoftBorder)
-	} else if !disabled && btn.Hovered() {
-		btn.Background(p.SurfaceHover)
+	if p.PresetID == PresetIDN4 {
+		legacyCompactToggleRowDisabled(c, p, title, subtitle, on, disabled, onToggle)
+		return
 	}
-	if disabled {
-		btn.Opacity(0.55)
+	knobOff := p.CardBG
+	if p.Dark {
+		knobOff = p.TextMuted
 	}
-	apply12TButtonMotion(c, btn, disabled)
-	titleCol := p.Text
-	if disabled {
-		titleCol = p.TextMuted
-	}
-	btn.Children(func() {
-		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-				tText(c, title).FontSize(12).FontWeight(600).TextColor(titleCol)
-				if subtitle != "" {
-					tText(c, subtitle).FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
-				}
-			})
-			renderLegacyTogglePill(c, p, *on, disabled)
-		})
+	theme.ToggleRow(c, p.themeStyle(p.PresetID), theme.ToggleRowOpts{
+		Title:        tr(title),
+		Subtitle:     tr(subtitle),
+		On:           *on,
+		Disabled:     disabled,
+		ReduceMotion: reduceMotion12T(c),
+		OnToggle: func(next bool) {
+			*on = next
+			if onToggle != nil {
+				onToggle(next)
+			}
+		},
+		PadV:               9,
+		PadH:               11,
+		Radius:             9,
+		Background:         p.SurfaceSubtle,
+		ActiveBackground:   p.AccentSoft,
+		HoverBackground:    p.SurfaceHover,
+		BorderColor:        p.Border,
+		ActiveBorderColor:  p.AccentSoftBorder,
+		BorderWidth:        1,
+		TitleFontSize:      12,
+		TitleWeight:        600,
+		TitleColor:         p.Text,
+		DisabledTitleColor: p.TextMuted,
+		SubtitleFontSize:   10.5,
+		SubtitleColor:      p.TextMuted,
+		DisabledOpacity:    0.55,
+		Switch: theme.SwitchPillOpts{
+			OnBackground:  p.Accent,
+			OnBorder:      p.AccentBorder,
+			OffBackground: p.Border,
+			OffBorder:     p.ControlBorder,
+			KnobOn:        p.AccentText,
+			KnobOff:       knobOff,
+			NoKnobBorder:  true,
+			DisabledAsOff: true,
+		},
 	})
-	if btn.Clicked() && !disabled {
-		*on = !*on
-		if onToggle != nil {
-			onToggle(*on)
-		}
-	}
 }
 
 func (a *app) renderLegacyAgentCLISettingsCard(c *ui.Context, p palette) {
@@ -147,7 +153,7 @@ func (a *app) renderLegacyAgentCLISettingsCard(c *ui.Context, p palette) {
 
 func (a *app) renderLegacyAgentCLIRow(c *ui.Context, p palette, s uibridge.AgentCLISettingsState, item uibridge.AgentCLISettingsItem, act uibridge.AgentCLISettingsActions) {
 	editing := s.EditingAgentID == item.ID
-	ui.Column(c).Key("legacy-cfg-"+item.ID).WidthPercent(100).Gap(6).Children(func() {
+	ui.Column(c).Key("legacy-cfg-" + item.ID).WidthPercent(100).Gap(6).Children(func() {
 		ui.Row(c).WidthPercent(100).Padding(7, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {

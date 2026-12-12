@@ -74,6 +74,8 @@ import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 
 @Composable
 fun QrScannerDialog(
@@ -300,13 +302,13 @@ fun QrScannerDialog(
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(18.dp))
-                    PrimaryActionButton(
-                        text = stringResource(R.string.qr_scanner_permission_retry),
+                    DesignButton(
+                        label = stringResource(R.string.qr_scanner_permission_retry),
                         onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                     )
                     Spacer(Modifier.height(10.dp))
-                    SecondaryActionButton(
-                        text = stringResource(R.string.qr_scanner_open_settings),
+                    DesignButton(variant = DesignButtonVariant.Secondary,
+                        label = stringResource(R.string.qr_scanner_open_settings),
                         onClick = {
                             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                                 data = Uri.fromParts("package", context.packageName, null)
@@ -316,8 +318,8 @@ fun QrScannerDialog(
                         },
                     )
                     Spacer(Modifier.height(10.dp))
-                    SecondaryActionButton(
-                        text = stringResource(R.string.qr_scanner_manual_fallback),
+                    DesignButton(variant = DesignButtonVariant.Secondary,
+                        label = stringResource(R.string.qr_scanner_manual_fallback),
                         onClick = onDismiss,
                     )
                 }

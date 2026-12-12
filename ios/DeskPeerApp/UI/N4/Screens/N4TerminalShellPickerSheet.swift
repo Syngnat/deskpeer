@@ -30,7 +30,7 @@ struct N4TerminalShellPickerSheet: View {
                             .foregroundStyle(n4.textMuted)
                             .padding(.vertical, N4TokensGen.spaceS2)
                     } else {
-                        N4SectionLabel(text: L10n.t("选择远程 Shell"))
+                        DeskPeerSectionLabel(text: L10n.t("选择远程 Shell"))
                         ForEach(terminalStore.shells) { profile in
                             shellRow(profile)
                         }

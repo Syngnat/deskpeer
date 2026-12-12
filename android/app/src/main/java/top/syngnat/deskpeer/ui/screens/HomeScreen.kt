@@ -24,10 +24,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Password
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
@@ -72,16 +75,16 @@ import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.MobileTab
 import top.syngnat.deskpeer.ui.components.BrandLockup
-import top.syngnat.deskpeer.ui.components.DeskPeerBottomBar
-import top.syngnat.deskpeer.ui.components.DeskPeerTextField
-import top.syngnat.deskpeer.ui.components.FieldError
-import top.syngnat.deskpeer.ui.components.PaperBackground
-import top.syngnat.deskpeer.ui.components.PaperPanel
-import top.syngnat.deskpeer.ui.components.PrimaryActionButton
+import top.syngnat.deskpeer.ui.design.components.BottomBar as DesignBottomBar
+import top.syngnat.deskpeer.ui.design.components.BottomBarItem
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
+import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
-import top.syngnat.deskpeer.ui.components.SectionLabel
-import top.syngnat.deskpeer.ui.components.StatusPill
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -137,7 +140,7 @@ fun HomeScreen(
         }.sortedWith(compareByDescending<Device> { it.favorite }.thenByDescending { it.online }.thenBy { it.name.lowercase() })
     }
 
-    PaperBackground(applyBottomInsets = applyBottomInsets) {
+    DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -147,18 +150,18 @@ fun HomeScreen(
             val rtt = uiState.signalRttMs
             val pop = uiState.signalEdgePop
             if (rtt != null) {
-                StatusPill(
+                DesignStatusPill(
                     text = if (!pop.isNullOrBlank()) {
                         stringResource(R.string.settings_rtt_ms_pop, rtt, pop)
                     } else {
                         stringResource(R.string.settings_rtt_ms, rtt)
                     },
-                    color = p.success,
+                    tint = p.success,
                 )
             } else {
-                StatusPill(
+                DesignStatusPill(
                     text = stringResource(R.string.signal_offline),
-                    color = p.textMuted,
+                    tint = p.textMuted,
                 )
             }
             Spacer(Modifier.size(4.dp))
@@ -243,9 +246,9 @@ fun HomeScreen(
                 Spacer(Modifier.height(16.dp))
                 QuickCodePanel(onOpenGuest)
                 Spacer(Modifier.height(16.dp))
-                DeskPeerTextField(
+                DesignField(
                     value = searchQuery,
-                    onValueChange = { searchQuery = it },
+                    onChange = { searchQuery = it },
                     label = stringResource(R.string.search_devices_hint),
                 )
                 Spacer(Modifier.height(10.dp))
@@ -259,7 +262,7 @@ fun HomeScreen(
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    SectionLabel(stringResource(R.string.label_computers))
+                    DesignSectionLabel(stringResource(R.string.label_computers))
                     Spacer(Modifier.weight(1f))
                     if (filteredDevices.isNotEmpty()) {
                         Text(
@@ -275,7 +278,7 @@ fun HomeScreen(
                 item { EmptyComputersPanel() }
             } else {
                 item {
-                    PaperPanel(modifier = Modifier.fillMaxWidth(), padding = 0.dp) {
+                    DesignCard(modifier = Modifier.fillMaxWidth(), padding = 0.dp) {
                         filteredDevices.forEachIndexed { index, device ->
                             DeviceRow(
                                 device = device,
@@ -300,17 +303,33 @@ fun HomeScreen(
             item { Spacer(Modifier.height(20.dp)) }
         }
         if (showBottomBar) {
-            DeskPeerBottomBar(
-                selected = MobileTab.PRIMARY,
-                loggedIn = uiState.loggedIn,
-                applyBottomInsets = false,
-                onSelect = { tab ->
-                    when (tab) {
+            DesignBottomBar(
+                items = listOf(
+                    BottomBarItem(
+                        id = MobileTab.PRIMARY.name,
+                        label = stringResource(if (uiState.loggedIn) R.string.bottom_devices else R.string.bottom_sign_in),
+                        icon = if (uiState.loggedIn) Icons.Outlined.Devices else Icons.Outlined.Person,
+                    ),
+                    BottomBarItem(
+                        id = MobileTab.GUEST.name,
+                        label = stringResource(R.string.bottom_code),
+                        icon = Icons.Outlined.QrCodeScanner,
+                    ),
+                    BottomBarItem(
+                        id = MobileTab.SETTINGS.name,
+                        label = stringResource(R.string.bottom_settings),
+                        icon = Icons.Outlined.Settings,
+                    ),
+                ),
+                selectedId = MobileTab.PRIMARY.name,
+                onSelect = { id ->
+                    when (MobileTab.valueOf(id)) {
                         MobileTab.GUEST -> onOpenGuest()
                         MobileTab.SETTINGS -> onOpenSettings()
                         MobileTab.PRIMARY -> Unit
                     }
                 },
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
@@ -361,9 +380,10 @@ private fun FilterChipItem(label: String, selected: Boolean, onClick: () -> Unit
 @Composable
 private fun QuickCodePanel(onClick: () -> Unit) {
     val p = LocalDeskPeerPalette.current
-    PaperPanel(
+    DesignCard(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        highlighted = true,
+        fill = p.surfaceAlt,
+        borderColor = p.accentBorder,
         padding = 0.dp,
     ) {
         Row(
@@ -391,7 +411,7 @@ private fun QuickCodePanel(onClick: () -> Unit) {
 @Composable
 private fun EmptyComputersPanel() {
     val p = LocalDeskPeerPalette.current
-    PaperPanel(modifier = Modifier.fillMaxWidth(), padding = 22.dp) {
+    DesignCard(modifier = Modifier.fillMaxWidth(), padding = 22.dp) {
         Box(
             Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(p.accentSoft),
             contentAlignment = Alignment.Center,
@@ -543,7 +563,7 @@ private fun ConnectionSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp, vertical = 8.dp),
         ) {
-            SectionLabel(stringResource(R.string.connection_sheet_eyebrow), Modifier.padding(bottom = 8.dp))
+            DesignSectionLabel(stringResource(R.string.connection_sheet_eyebrow), modifier = Modifier.padding(bottom = 8.dp))
             Text(
                 stringResource(R.string.connection_sheet_title, device.name),
                 color = p.textPrimary,
@@ -559,7 +579,7 @@ private fun ConnectionSheet(
                 )
             }
             Spacer(Modifier.height(12.dp))
-            SectionLabel(stringResource(R.string.session_kind_label), Modifier.padding(bottom = 6.dp))
+            DesignSectionLabel(stringResource(R.string.session_kind_label), modifier = Modifier.padding(bottom = 6.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -655,9 +675,9 @@ private fun ConnectionSheet(
                 else -> R.string.connect_unattended
             }
             if (!device.online && device.macAddress.isNotBlank()) {
-                PrimaryActionButton(
-                    stringResource(R.string.action_wake_pc),
-                    enabled = true,
+                DesignButton(
+                    label = stringResource(R.string.action_wake_pc),
+                    disabled = false,
                     onClick = onWake,
                 )
                 Spacer(Modifier.height(10.dp))
@@ -684,20 +704,20 @@ private fun ConnectionSheet(
             ) { pinMode = true }
             if (pinMode) {
                 Spacer(Modifier.height(14.dp))
-                DeskPeerTextField(
-                    pin,
-                    { pin = it.filter(Char::isDigit).take(6); pinError = null },
-                    stringResource(R.string.label_unattended_pin),
+                DesignField(
+                    value = pin,
+                    onChange = { pin = it.filter(Char::isDigit).take(6); pinError = null },
+                    label = stringResource(R.string.label_unattended_pin),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    isError = pinError != null,
+                    hasError = pinError != null,
+                    error = pinError?.let { stringResource(R.string.error_pin_length) },
                 )
-                FieldError(pinError?.let { stringResource(R.string.error_pin_length) })
                 Spacer(Modifier.height(8.dp))
                 Text(stringResource(R.string.helper_unattended_pin), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(16.dp))
-                PrimaryActionButton(
-                    stringResource(unattendedConnectRes),
-                    enabled = device.online,
+                DesignButton(
+                    label = stringResource(unattendedConnectRes),
+                    disabled = !(device.online),
                     onClick = {
                         if (pin.length != 6) pinError = "pin_length" else onConnect(device, pin, sessionKind)
                     },

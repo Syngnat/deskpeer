@@ -23,17 +23,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
-import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
-import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
-import top.syngnat.deskpeer.ui.n4.kit.N4SectionLabel
-import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
-import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
-import top.syngnat.deskpeer.ui.n4.kit.N4TextField
+import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
+import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
+import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
+import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
 @Composable
 internal fun N4UpdateProxySection(
@@ -61,21 +63,25 @@ internal fun N4UpdateProxySection(
         password = password,
     )
 
-    N4RaisedCard(padding = N4TokensGen.SpaceS4) {
+    DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
         ) {
-            N4SectionLabel(stringResource(R.string.update_proxy_title), modifier = Modifier.weight(1f))
+            DesignSectionLabel(
+                text = stringResource(R.string.update_proxy_title),
+                modifier = Modifier.weight(1f),
+            )
             val badgeText = when (savedConfig.mode) {
                 UpdateProxyConfig.MODE_DIRECT -> stringResource(R.string.update_proxy_mode_direct)
                 UpdateProxyConfig.MODE_MANUAL -> savedConfig.displaySummary()
                 else -> stringResource(R.string.update_proxy_mode_system)
             }
-            N4StatusPill(
+            DesignStatusPill(
                 text = badgeText,
-                fg = if (savedConfig.mode == UpdateProxyConfig.MODE_MANUAL) n4.focusRing else n4.textMuted,
-                bg = n4.grooveStart,
+                foregroundColor = if (savedConfig.mode == UpdateProxyConfig.MODE_MANUAL) n4.focusRing else n4.textMuted,
+                backgroundColor = n4.grooveStart,
+                dot = false,
             )
         }
         Text(
@@ -90,11 +96,11 @@ internal fun N4UpdateProxySection(
             UpdateProxyConfig.MODE_DIRECT,
             UpdateProxyConfig.MODE_MANUAL,
         )
-        N4SegmentedRow(
+        DesignSegmented(
             items = listOf(
-                stringResource(R.string.update_proxy_mode_system),
-                stringResource(R.string.update_proxy_mode_direct),
-                stringResource(R.string.update_proxy_mode_manual),
+                SegmentItem(label = stringResource(R.string.update_proxy_mode_system)),
+                SegmentItem(label = stringResource(R.string.update_proxy_mode_direct)),
+                SegmentItem(label = stringResource(R.string.update_proxy_mode_manual)),
             ),
             selectedIndex = modeKeys.indexOf(mode).coerceAtLeast(0),
             onSelect = { idx ->
@@ -119,33 +125,33 @@ internal fun N4UpdateProxySection(
         if (mode == UpdateProxyConfig.MODE_MANUAL) {
             Spacer(Modifier.height(N4TokensGen.SpaceS3))
             val schemeKeys = listOf(UpdateProxyConfig.SCHEME_HTTP, UpdateProxyConfig.SCHEME_SOCKS5)
-            N4SegmentedRow(
+            DesignSegmented(
                 items = listOf(
-                    stringResource(R.string.update_proxy_protocol_http),
-                    stringResource(R.string.update_proxy_protocol_socks5),
+                    SegmentItem(label = stringResource(R.string.update_proxy_protocol_http)),
+                    SegmentItem(label = stringResource(R.string.update_proxy_protocol_socks5)),
                 ),
                 selectedIndex = schemeKeys.indexOf(scheme).coerceAtLeast(0),
                 onSelect = { idx -> scheme = schemeKeys[idx] },
             )
             Spacer(Modifier.height(N4TokensGen.SpaceS2))
-            N4TextField(
+            DesignField(
                 value = address,
-                onValueChange = { address = it },
+                onChange = { address = it },
                 label = stringResource(R.string.update_proxy_address_label),
                 placeholder = stringResource(R.string.update_proxy_address_placeholder),
-                isError = !error.isNullOrBlank(),
+                hasError = !error.isNullOrBlank(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
             Spacer(Modifier.height(N4TokensGen.SpaceS2))
-            N4TextField(
+            DesignField(
                 value = username,
-                onValueChange = { username = it },
+                onChange = { username = it },
                 label = stringResource(R.string.update_proxy_username_label),
             )
             Spacer(Modifier.height(N4TokensGen.SpaceS2))
-            N4TextField(
+            DesignField(
                 value = password,
-                onValueChange = { password = it },
+                onChange = { password = it },
                 label = stringResource(R.string.update_proxy_password_label),
                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
@@ -170,26 +176,29 @@ internal fun N4UpdateProxySection(
 
         Spacer(Modifier.height(N4TokensGen.SpaceS3))
         Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-            N4SecondaryButton(
-                text = stringResource(if (testing) R.string.update_proxy_testing else R.string.update_proxy_test),
-                enabled = !testing,
-                modifier = Modifier.weight(1f),
+            DesignButton(
+                label = stringResource(if (testing) R.string.update_proxy_testing else R.string.update_proxy_test),
                 onClick = { onTest(draft()) },
+                modifier = Modifier.weight(1f),
+                disabled = testing,
+                variant = DesignButtonVariant.Secondary,
             )
             if (mode == UpdateProxyConfig.MODE_MANUAL) {
-                N4PrimaryButton(
-                    text = stringResource(R.string.update_proxy_save),
-                    enabled = !testing,
-                    modifier = Modifier.weight(1f),
+                DesignButton(
+                    label = stringResource(R.string.update_proxy_save),
                     onClick = { onSave(draft()) },
+                    modifier = Modifier.weight(1f),
+                    disabled = testing,
+                    variant = DesignButtonVariant.Primary,
                 )
             }
             if (mode != UpdateProxyConfig.MODE_SYSTEM || savedConfig.mode != UpdateProxyConfig.MODE_SYSTEM || address.isNotBlank()) {
-                N4SecondaryButton(
-                    text = stringResource(R.string.update_proxy_reset),
-                    enabled = !testing,
-                    modifier = Modifier.weight(0.8f),
+                DesignButton(
+                    label = stringResource(R.string.update_proxy_reset),
                     onClick = onReset,
+                    modifier = Modifier.weight(0.8f),
+                    disabled = testing,
+                    variant = DesignButtonVariant.Secondary,
                 )
             }
         }

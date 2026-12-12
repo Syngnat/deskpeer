@@ -33,7 +33,7 @@ struct N4HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
                 headerRow
-                N4FieldBox(label: "", focused: searchFocused) {
+                DeskPeerFieldChrome(label: "", focused: searchFocused) {
                     HStack(spacing: N4TokensGen.spaceS2) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 14, weight: .medium))
@@ -44,9 +44,10 @@ struct N4HomeView: View {
                 }
                 let onlineCount = vm.devices.filter { !$0.isWoLRelay && $0.online }.count
                 let favCount = vm.devices.filter(\.favorite).count
-                N4SegmentedRow(
-                    items: [L10n.f("全部 (%ld)", vm.devices.count), L10n.f("在线 (%ld)", onlineCount), L10n.f("常用 (%ld)", favCount)],
-                    selectedIndex: filterTab
+                DeskPeerSegmented(
+                    items: [L10n.f("全部 (%ld)", vm.devices.count), L10n.f("在线 (%ld)", onlineCount), L10n.f("常用 (%ld)", favCount)]
+                        .map { DeskPeerSegmentItem($0) },
+                    selected: filterTab
                 ) { filterTab = $0 }
 
                 if filteredDevices.isEmpty {
@@ -97,10 +98,11 @@ struct N4HomeView: View {
                 .foregroundStyle(n4.textPrimary)
             Spacer()
             let rtt = vm.signalRTTMs.map { ApiClient.formatRttBadge(rttMs: $0, edgePop: vm.signalEdgePop) } ?? L10n.t("未连接")
-            N4StatusPill(
-                text: rtt,
-                fg: vm.signalRTTMs != nil ? n4.success : n4.textMuted,
-                bg: vm.signalRTTMs != nil ? n4.successSoft : n4.grooveStart,
+            DeskPeerStatusPill(
+                label: rtt,
+                showDot: true,
+                foreground: vm.signalRTTMs != nil ? n4.success : n4.textMuted,
+                background: vm.signalRTTMs != nil ? n4.successSoft : n4.grooveStart,
                 dotColor: vm.signalRTTMs != nil ? n4.successIndicator : n4.textMuted
             )
             Button { showQrScanner = true } label: {
@@ -123,7 +125,7 @@ struct N4HomeView: View {
     }
 
     private var emptyStateCard: some View {
-        N4HeroCard(padding: N4TokensGen.spaceS5) {
+        DeskPeerCard(variant: .hero, padding: N4TokensGen.spaceS5) {
             VStack(spacing: N4TokensGen.spaceS2) {
                 Image(systemName: "desktopcomputer")
                     .font(.system(size: 32))
@@ -137,10 +139,10 @@ struct N4HomeView: View {
                     .multilineTextAlignment(.center)
                 Spacer().frame(height: N4TokensGen.spaceS2)
                 HStack(spacing: N4TokensGen.spaceS2) {
-                    N4SecondaryButton(title: L10n.t("刷新列表")) {
+                    DeskPeerButton(label: L10n.t("刷新列表"), variant: .secondary) {
                         Task { await vm.refreshDevicesAndPreferences() }
                     }
-                    N4PrimaryButton(title: L10n.t("输入远控码"), action: onOpenGuest)
+                    DeskPeerButton(label: L10n.t("输入远控码"), action: onOpenGuest)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -148,7 +150,7 @@ struct N4HomeView: View {
     }
 
     private func deviceCard(_ device: Device) -> some View {
-        N4RaisedCard(padding: N4TokensGen.spaceS4) {
+        DeskPeerCard(padding: N4TokensGen.spaceS4) {
             HStack(spacing: N4TokensGen.spaceS3) {
                 let badgeShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
                 let iconName = device.isWoLRelay ? "network" : (device.isMobilePlatform ? "iphone" : "desktopcomputer")
@@ -194,10 +196,11 @@ struct N4HomeView: View {
                         : (device.online ? L10n.t("连接") : (canWake ? L10n.t("唤醒") : L10n.t("离线"))))
                 let pillActive = device.isRemoteControllable && (device.online || canWake)
                 let passiveOnline = !device.isRemoteControllable && device.online
-                N4StatusPill(
-                    text: pillTitle,
-                    fg: pillActive ? n4.textOnPrimary : (passiveOnline ? n4.success : n4.textMuted),
-                    bg: pillActive ? n4.primaryStart : (passiveOnline ? n4.successSoft : n4.grooveStart),
+                DeskPeerStatusPill(
+                    label: pillTitle,
+                    showDot: passiveOnline,
+                    foreground: pillActive ? n4.textOnPrimary : (passiveOnline ? n4.success : n4.textMuted),
+                    background: pillActive ? n4.primaryStart : (passiveOnline ? n4.successSoft : n4.grooveStart),
                     dotColor: passiveOnline ? n4.successIndicator : nil
                 )
             }
@@ -242,7 +245,7 @@ private struct N4ConnectionPrepSheet: View {
 
                 let canWakeOffline = !device.online && !device.macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 if canWakeOffline {
-                    N4RaisedCard(padding: N4TokensGen.spaceS4) {
+                    DeskPeerCard(padding: N4TokensGen.spaceS4) {
                         VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
                             Text(L10n.t("目标电脑当前处于离线状态，可通过已绑定的局域网唤醒网关远程开机。"))
                                 .font(.system(size: N4TokensGen.textSm))
@@ -253,14 +256,14 @@ private struct N4ConnectionPrepSheet: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    N4PrimaryButton(
-                        title: L10n.t("远程唤醒电脑"),
+                    DeskPeerButton(
+                        label: L10n.t("远程唤醒电脑"),
                         icon: "power",
                         disabled: false,
                         action: onWake
                     )
                 } else {
-                N4SectionLabel(text: L10n.t("会话模式"))
+                DeskPeerSectionLabel(text: L10n.t("会话模式"))
                 N4SessionKindPicker(selection: $sessionKind)
 
                 if sessionKind == .files {
@@ -277,7 +280,7 @@ private struct N4ConnectionPrepSheet: View {
                         .foregroundStyle(n4.textSecondary)
                 }
 
-                N4FieldBox(label: L10n.t("无人值守 PIN（可选 6 位数字）"), focused: pinFocused, isError: pinError) {
+                DeskPeerFieldChrome(label: L10n.t("无人值守 PIN（可选 6 位数字）"), focused: pinFocused, isError: pinError) {
                     SecureField(L10n.t("留空直接免确认连接同账号设备"), text: $pin)
                         .keyboardType(.numberPad)
                         .focused($pinFocused)
@@ -293,19 +296,22 @@ private struct N4ConnectionPrepSheet: View {
                 }
 
                 if sessionKind == .desktop {
-                    N4SectionLabel(text: L10n.t("默认指针模式"))
-                    N4SegmentedRow(
-                        items: [L10n.t("虚拟鼠标指针"), L10n.t("屏幕直接触控")],
-                        selectedIndex: vm.defaultPointerMode == "virtual_mouse" ? 0 : 1
+                    DeskPeerSectionLabel(text: L10n.t("默认指针模式"))
+                    DeskPeerSegmented(
+                        items: [L10n.t("虚拟鼠标指针"), L10n.t("屏幕直接触控")]
+                            .map { DeskPeerSegmentItem($0) },
+                        selected: vm.defaultPointerMode == "virtual_mouse" ? 0 : 1
                     ) { idx in
                         vm.setDefaultPointerMode(idx == 0 ? "virtual_mouse" : "direct_touch")
                     }
                 }
 
-                N4ToggleRow(
+                DeskPeerToggleRow(
+                    isOn: $forceTurn,
                     title: L10n.t("强制使用 TURN 中继"),
                     subtitle: L10n.t("默认 P2P 直连，复杂网络下可开启手动中继。"),
-                    isOn: $forceTurn
+                    variant: .plain,
+                    accessibilityValueText: forceTurn ? L10n.t("开") : L10n.t("关")
                 )
 
                 let connectTitle: String = {
@@ -327,8 +333,8 @@ private struct N4ConnectionPrepSheet: View {
                     case .agent, .shell: return "terminal"
                     }
                 }()
-                N4PrimaryButton(
-                    title: connectTitle,
+                DeskPeerButton(
+                    label: connectTitle,
                     icon: connectIcon,
                     disabled: !device.online
                 ) {

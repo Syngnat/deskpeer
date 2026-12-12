@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
+	"syngnat.top/deskpeer/internal/ui/desktop/kit/theme"
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
@@ -91,29 +92,11 @@ func OverlayHost(c *ui.Context, fn func()) {
 // ModalOverlay renders a full-screen N4 backdrop with smooth scrim fade and spring dialog pop-in.
 // Call inside OverlayHost so both Enter and Exit transitions play smoothly.
 func ModalOverlay(c *ui.Context, tok styles.Tokens, label string, dismissOnBackdrop bool, onDismiss func(), body func()) {
-	reduceMotion := c.Preferences().ReduceMotion
-	backdrop := ui.Box(c).
-		Absolute().Left(0).Top(0).Right(0).Bottom(0).
-		Modal().
-		ZIndex(10).
-		Background(styles.BackdropColor(tok))
-	motion.ApplyBackdropTransition(backdrop, "modal-bg:"+label)
-	if dismissOnBackdrop && onDismiss != nil {
-		backdrop.OnClick(onDismiss)
-	}
-
-	dlgWrap := ui.Box(c).
-		Absolute().Left(0).Top(0).Right(0).Bottom(0).
-		Center().
-		ZIndex(11).
-		PassThrough()
-	motion.ApplyModalTransition(dlgWrap, "modal-dlg:"+label, reduceMotion).Children(func() {
-		dlg := ui.Box(c).Role(ui.RoleDialog).Label(label)
-		if dismissOnBackdrop && onDismiss != nil && dlg.OverlayShortcut(0, ui.KeyEscape) {
-			onDismiss()
-		}
-		dlg.Children(body)
-	})
+	theme.Modal(c, styles.N4Theme(tok), theme.ModalOpts{
+		Label:             label,
+		DismissOnBackdrop: dismissOnBackdrop,
+		OnDismiss:         onDismiss,
+	}, body)
 }
 
 // SideDrawerOverlay renders a right-aligned ceramic drawer with right-edge spring slide-in and exit.
@@ -152,17 +135,5 @@ func SideDrawerOverlay(c *ui.Context, tok styles.Tokens, label string, width flo
 // ToastOverlay renders a floating top-center non-blocking N4 ceramic toast pill with elastic drop-in.
 // Call inside OverlayHost so both Enter and Exit transitions play smoothly.
 func ToastOverlay(c *ui.Context, tok styles.Tokens, text string, tone styles.Tone) {
-	if text == "" {
-		return
-	}
-	reduceMotion := c.Preferences().ReduceMotion
-	tp := styles.ResolveTone(tok, tone)
-	wrap := ui.Row(c).Absolute().Left(0).Right(0).Top(64).Justify(ui.Center).ZIndex(40).PassThrough()
-	motion.ApplyToastTransition(wrap, "toast:"+text, reduceMotion).Children(func() {
-		pill := ui.Row(c).Padding(8, 16).Gap(8).Radius(styles.RadiusPill).AlignItems(ui.Center).PassThrough()
-		styles.ApplySurface(pill, tok, styles.SurfaceModal, false, false).Children(func() {
-			ui.Box(c).Width(7).Height(7).Radius(styles.RadiusPill).Background(tp.Dot)
-			ui.Text(c, text).FontSize(styles.TextSM).FontWeight(500).TextColor(tok.ColorTextPrimary).SingleLine()
-		})
-	})
+	theme.Toast(c, styles.N4Theme(tok), text, theme.ToastOpts{Tone: tone})
 }

@@ -23,8 +23,9 @@ var (
 
 // palette defines semantic warm-paper color tokens for DeskPeer's native desktop UI.
 type palette struct {
-	Dark bool
-	Mica bool
+	Dark     bool
+	Mica     bool
+	PresetID string
 
 	OpaqueBG       ui.Color
 	WindowBG       ui.Color
@@ -617,16 +618,21 @@ func (a *app) resolvePalette(c *ui.Context, mica bool) palette {
 		dark = true
 	}
 	hc := c.Preferences().HighContrast
-	if ResolveThemePreset(a.accountPrefs.ThemePreset).ID == PresetIDMinimal {
+	presetID := ResolveThemePreset(a.accountPrefs.ThemePreset).ID
+	var p palette
+	if presetID == PresetIDMinimal {
 		if dark {
-			return minimalDarkPalette(hc, mica)
+			p = minimalDarkPalette(hc, mica)
+		} else {
+			p = minimalLightPalette(hc, mica)
 		}
-		return minimalLightPalette(hc, mica)
+	} else if dark {
+		p = darkPalette(hc, mica)
+	} else {
+		p = lightPalette(hc, mica)
 	}
-	if dark {
-		return darkPalette(hc, mica)
-	}
-	return lightPalette(hc, mica)
+	p.PresetID = presetID
+	return p
 }
 
 func (p palette) uiTheme(prefs ui.Preferences) *ui.Theme {
