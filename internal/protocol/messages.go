@@ -353,6 +353,13 @@ type ICEPayload struct {
 	SDPMLineIndex uint16 `json:"sdp_mline_index,omitempty"`
 }
 
+// SessionEndReasonSignalingDropped is used by the signaling server when it ends a
+// session because the peer's WebSocket disappeared for longer than the orphan grace
+// window. It is NOT an explicit end: P2P media does not flow through the signaling
+// server, so receivers must keep the session while their WebRTC peer connection is
+// still connected and let real ICE failure decide.
+const SessionEndReasonSignalingDropped = "signaling disconnected"
+
 type SessionEndPayload struct {
 	Reason string `json:"reason,omitempty"`
 }

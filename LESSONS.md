@@ -1229,3 +1229,11 @@
 - **Seen**：1×（2026-12-11）
 - **正确做法**：跨线程共享的"判定输入"一律 atomic 或 UI 线程缓存；关闭路径枚举所有 AfterFunc/NewTimer 并 stop；解析热路径用 ReadSlice/内联数组；守卫用 AllocsPerRun==0 与源码级断言。
 
+### L-124 信令 WS 瞬断不得立刻掐掉健康的 P2P 会话；服务端断开要给宽限期，对端收到 "signaling disconnected" 且 WebRTC 仍连通时延迟到真实 ICE 失败
+
+- **规则**：(1) 服务端 `hub.remove`（某设备 WebSocket 断开）不得立即删会话并给对端发 `session.end`，必须进入 orphan 宽限期（`defaultOrphanGrace` = 60s）；宽限内设备重连（`hub.add`）则 revive 会话、取消延迟结束；宽限到期才删除会话并通知对端，且 reason 必须用 `protocol.SessionEndReasonSignalingDropped` 与显式结束区分。(2) `hub.add` 在旧连接仍注册时替换（同设备换连）保持原有"立即清会话"的驱逐语义。(3) Agent 与桌面控制端收到该 reason 的 `session.end` 时，若 WebRTC peer 仍处于 Connected，必须 defer（不拆会话），交给 ICE 的 Failed/Closed 处理真正断开。(4) P2P 媒体不经过信令服务器，信令断开 ≠ 会话结束。
+- **原因**：2026-12-12 用户反馈 Windows 控制 macOS（v0.1.11）几分钟后自动断开；诊断报告（会话 `134bbc0d…`，P2P Direct srflx↔srflx，RTT 12.6ms / loss 0% / 60fps）显示断开瞬间媒体链路完全健康。根因链路：控制端信令 WS 瞬断 → 旧 `hub.remove` 立即删会话并给 agent 发 `session.end "peer disconnected"` → agent `endSession` 立即 `peer.Close()` → DTLS CloseNotify → 控制端 pion 自动 `pc.Close()`（webrtc v4.2.29 `internalOnCloseHandler`）→ `PeerConnectionStateClosed` → 红色"远端连接意外断开"。v0.1.11 未改动 ICE/信令代码，属既有缺陷。
+- **证据**：旧 `internal/server/hub.go` `remove()` 立即 `delete(h.sessions)` + 异步发 `session.end`；守卫测试 `internal/server/hub_grace_test.go`（宽限期内会话保留且不通知、到期删除并以正确 reason 通知、重连 revive、换连仍驱逐、显式 end 取消定时器、同对重注册幂等）、`cmd/deskpeer-agent/session_grace_test.go`、`cmd/deskpeer/session_signaling_grace_test.go`。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：信令连接只负责路由控制消息，会话生杀以 WebRTC/ICE 状态为准；服务端对 WS 断开做宽限 + 可区分 reason，客户端对"信令断开"的结束语义 defer 到真实 ICE 失败。正向 defer 路径（peer Connected）需 Windows↔macOS 真机验证。
+

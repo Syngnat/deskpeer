@@ -914,7 +914,9 @@ func (a *agent) listen(ctx context.Context, ws *client.SignalConn) error {
 						a.log.Error("handle offer", "err", err)
 					}
 				case protocol.TypeSessionEnd:
-					a.endSession(env.SessionID)
+					var endPayload protocol.SessionEndPayload
+					_ = env.DecodePayload(&endPayload)
+					a.endSessionFromSignaling(env.SessionID, strings.TrimSpace(endPayload.Reason))
 				}
 			}
 		}

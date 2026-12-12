@@ -15,6 +15,12 @@ import (
 
 const maxSessionsPerClient = 64
 
+// defaultOrphanGrace is how long a session stays mapped after one side's signaling
+// WebSocket drops before the server ends it and notifies the surviving peer. P2P media
+// does not flow through the signaling server, so a transient WS drop (Wi-Fi power
+// save, NAT blip, reconnect race) must not kill a healthy session.
+const defaultOrphanGrace = 60 * time.Second
+
 type sessionPeers struct {
 	controller string
 	target     string
@@ -48,24 +54,59 @@ type hub struct {
 	clients    map[string]*client
 	sessions   map[string]sessionPeers
 	wolWaiters map[string]*wolWaiter
+	orphans    map[string]*orphanedSession
+	// orphanGrace is how long a dropped connection's sessions survive before the
+	// delayed session.end fires; tests shrink it.
+	orphanGrace time.Duration
+	// notifyOrphanEnd delivers the delayed session.end to the surviving peer;
+	// replaceable in tests.
+	notifyOrphanEnd func(peer *client, sessionID, fromID, reason string)
+}
+
+type orphanedSession struct {
+	sessionID string
+	timer     *time.Timer
 }
 
 func newHub() *hub {
-	return &hub{
-		clients:    make(map[string]*client),
-		sessions:   make(map[string]sessionPeers),
-		wolWaiters: make(map[string]*wolWaiter),
+	h := &hub{
+		clients:     make(map[string]*client),
+		sessions:    make(map[string]sessionPeers),
+		wolWaiters:  make(map[string]*wolWaiter),
+		orphans:     make(map[string]*orphanedSession),
+		orphanGrace: defaultOrphanGrace,
 	}
+	h.notifyOrphanEnd = func(peer *client, sessionID, fromID, reason string) {
+		env, err := protocol.NewEnvelope(protocol.TypeSessionEnd, sessionID, fromID, peer.deviceID, protocol.SessionEndPayload{Reason: reason})
+		if err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = peer.send(ctx, env)
+	}
+	return h
 }
 
 func (h *hub) add(c *client) *client {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	old := h.clients[c.deviceID]
-	if old != nil {
+	if old != nil && old != c {
+		// Same device reconnected while its previous connection was still registered:
+		// keep the historical eviction semantics and drop its sessions immediately.
 		for sessionID, peers := range h.sessions {
 			if peers.controller == c.deviceID || peers.target == c.deviceID {
 				delete(h.sessions, sessionID)
+				h.cancelOrphanLocked(sessionID)
+			}
+		}
+	} else {
+		// The device came back after its WS dropped: revive sessions still inside the
+		// orphan grace window instead of letting the delayed end fire.
+		for sessionID, peers := range h.sessions {
+			if peers.controller == c.deviceID || peers.target == c.deviceID {
+				h.cancelOrphanLocked(sessionID)
 			}
 		}
 	}
@@ -74,47 +115,67 @@ func (h *hub) add(c *client) *client {
 }
 
 func (h *hub) remove(c *client) bool {
-	type orphanedSession struct {
-		sessionID string
-		peer      *client
-	}
-	var orphaned []orphanedSession
 	h.mu.Lock()
-	if current, ok := h.clients[c.deviceID]; ok && current == c {
-		delete(h.clients, c.deviceID)
-		for sessionID, peers := range h.sessions {
-			var otherID string
-			if peers.controller == c.deviceID {
-				otherID = peers.target
-			} else if peers.target == c.deviceID {
-				otherID = peers.controller
-			}
-			if otherID != "" {
-				delete(h.sessions, sessionID)
-				if peerClient := h.clients[otherID]; peerClient != nil && peerClient != c {
-					orphaned = append(orphaned, orphanedSession{sessionID: sessionID, peer: peerClient})
-				}
-			}
-		}
+	if current, ok := h.clients[c.deviceID]; !ok || current != c {
 		h.mu.Unlock()
-		if len(orphaned) > 0 {
-			fromID := c.deviceID
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
-				for _, item := range orphaned {
-					if env, err := protocol.NewEnvelope(protocol.TypeSessionEnd, item.sessionID, fromID, item.peer.deviceID, protocol.SessionEndPayload{
-						Reason: "peer disconnected",
-					}); err == nil {
-						_ = item.peer.send(ctx, env)
-					}
-				}
-			}()
+		return false
+	}
+	delete(h.clients, c.deviceID)
+	// Do not end the sessions immediately: keep them mapped during the orphan grace
+	// window so a transient WS drop does not kill a healthy P2P session. If the device
+	// does not reconnect in time, expireOrphan deletes the session and notifies the peer.
+	for sessionID, peers := range h.sessions {
+		var otherID string
+		if peers.controller == c.deviceID {
+			otherID = peers.target
+		} else if peers.target == c.deviceID {
+			otherID = peers.controller
 		}
-		return true
+		if otherID == "" || otherID == c.deviceID {
+			continue
+		}
+		entry := &orphanedSession{sessionID: sessionID}
+		h.orphans[sessionID] = entry
+		entry.timer = time.AfterFunc(h.orphanGrace, func() { h.expireOrphan(sessionID, c.deviceID) })
 	}
 	h.mu.Unlock()
-	return false
+	return true
+}
+
+// cancelOrphanLocked stops and forgets a pending orphan timer. Caller holds h.mu.
+func (h *hub) cancelOrphanLocked(sessionID string) {
+	if entry, ok := h.orphans[sessionID]; ok {
+		entry.timer.Stop()
+		delete(h.orphans, sessionID)
+	}
+}
+
+// expireOrphan fires when the grace window elapsed without the device reconnecting:
+// it deletes the session and sends the surviving peer a session.end carrying
+// SessionEndReasonSignalingDropped so receivers can tell it apart from an explicit end.
+func (h *hub) expireOrphan(sessionID, fromID string) {
+	h.mu.Lock()
+	if _, ok := h.orphans[sessionID]; !ok {
+		h.mu.Unlock()
+		return
+	}
+	delete(h.orphans, sessionID)
+	peers, ok := h.sessions[sessionID]
+	if !ok {
+		h.mu.Unlock()
+		return
+	}
+	delete(h.sessions, sessionID)
+	peerID := peers.controller
+	if peerID == fromID {
+		peerID = peers.target
+	}
+	peer := h.clients[peerID]
+	notify := h.notifyOrphanEnd
+	h.mu.Unlock()
+	if peer != nil && peerID != "" && peerID != fromID {
+		notify(peer, sessionID, fromID, protocol.SessionEndReasonSignalingDropped)
+	}
 }
 
 func (h *hub) get(deviceID string) (*client, bool) {
@@ -134,6 +195,7 @@ func (h *hub) addSession(sessionID, controller, target string) error {
 		if existing.controller != controller || existing.target != target {
 			return errors.New("session_id is already active for other devices")
 		}
+		h.cancelOrphanLocked(sessionID)
 		return nil
 	}
 	activeForController := 0
@@ -187,6 +249,7 @@ func (h *hub) removeSession(sessionID, requesterDeviceID string) {
 	h.mu.Lock()
 	if peers, ok := h.sessions[sessionID]; ok && (peers.controller == requesterDeviceID || peers.target == requesterDeviceID) {
 		delete(h.sessions, sessionID)
+		h.cancelOrphanLocked(sessionID)
 	}
 	h.mu.Unlock()
 }
@@ -199,6 +262,10 @@ func (h *hub) closeAll() {
 	}
 	h.clients = make(map[string]*client)
 	h.sessions = make(map[string]sessionPeers)
+	for _, entry := range h.orphans {
+		entry.timer.Stop()
+	}
+	h.orphans = make(map[string]*orphanedSession)
 	h.mu.Unlock()
 	for _, c := range clients {
 		c.close(websocket.StatusGoingAway, "server shutting down")

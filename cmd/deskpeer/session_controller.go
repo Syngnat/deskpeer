@@ -2530,6 +2530,18 @@ func (cs *controllerSession) handleSignalEnvelope(env protocol.Envelope) bool {
 		var payload protocol.SessionEndPayload
 		_ = env.DecodePayload(&payload)
 		reason := strings.TrimSpace(payload.Reason)
+		if shouldDeferSignalingDropSessionEnd(reason, cs) {
+			// The server ends sessions whose peer's signaling WS dropped past the
+			// grace window. P2P media does not use the signaling server, so while the
+			// WebRTC peer is still connected we keep the session and let ICE decide.
+			log.Printf("session %s: peer signaling dropped but media still connected; deferring end", cs.id)
+			cs.updateSessionUI(func() {
+				if cs.app.hasSession(cs) && cs.mediaConnected.Load() {
+					cs.status = tr("Signal lost; media may continue")
+				}
+			})
+			return true
+		}
 		notice := tr("The remote device ended the session.")
 		if reason != "" {
 			notice = trf("Remote session ended: %s", formatSignalingError(reason))
