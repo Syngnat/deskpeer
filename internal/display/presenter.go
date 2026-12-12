@@ -19,6 +19,23 @@ const (
 	ScaleModeActual
 )
 
+// d3d11VideoProcessorColorSpace mirrors D3D11_VIDEO_PROCESSOR_COLOR_SPACE, a
+// single 32-bit bitfield (Usage:1, RGBRange:1, YCbCrMatrix:1, YCbCr_xvYCC:1,
+// NominalRange:2, Reserved:26) packed into Usage.
+type d3d11VideoProcessorColorSpace struct {
+	Usage uint32
+}
+
+// bt709LimitedYCbCrInput is the stream (input) color space for NV12/AYUV video
+// produced by the host encoders: BT.709 matrix, limited/studio range. Without
+// setting it, D3D11 VideoProcessor assumes BT.601 and the picture turns
+// grey/green (2026-12-12 field report: AV1/HEVC/H.264 grey via GPU direct path).
+const bt709LimitedYCbCrInput = 1<<2 | 1<<4 // YCbCrMatrix=1 (BT.709), NominalRange=1 (normal/limited)
+
+// bt709FullRGBOutput is the output color space for the BGRA8 swapchain back
+// buffer: BT.709 RGB full range 0-255.
+const bt709FullRGBOutput = 1<<1 | 2<<4 // RGBRange=1 (0-255), NominalRange=2 (full)
+
 func (m ScaleMode) String() string {
 	switch m {
 	case ScaleModeFit:
