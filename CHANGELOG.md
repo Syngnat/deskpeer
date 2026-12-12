@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.1.13
+
+### 中文
+
+- **修复**：修复 Windows 控制 macOS 时会话每隔几分钟被意外断开的问题——信令连接瞬时抖动不再立即结束健康的 P2P 会话（服务端 60 秒宽限期，媒体仍连通时延迟到真实连接失败再断开）。
+- **修复**：修正 Windows GPU 直出路径的色彩空间取值（输入 BT.709 limited、输出全范围 RGB），并加固相关调用，避免部分 Windows 机器远控时闪退。
+- **优化**：全端主题组件化落地：桌面、Android、iOS 共用一套语义主题与共享组件，多主题预置统一由 token 生成。
+- **运维**：下载镜像同步改为并行多流上传并支持断点续传，修复 CI 向国内镜像机同步时卡死超时的问题。
+
+#### 技术细节
+
+- PR #122：信令服务端 `hub.remove` 改为 60s orphan 宽限期（宽限内重连即恢复、到期才以 `SessionEndReasonSignalingDropped` 通知对端）；Agent 与桌面控制端在 WebRTC 仍连通时 defer 该结束信号，交给 ICE 失败处理；守卫测试 `hub_grace_test.go` / `session_grace_test.go` / `session_signaling_grace_test.go`；经验条目 L-124。
+- PR #124：按 d3d11.h 位域修正色彩空间常量（输入 `0x4` = BT.709 + 16_235 limited，输出 `0x10` = RGB 全范围 0_255），`vtbl[28]/vtbl[15]` 增加空槽位守卫和 HRESULT 检查；守卫测试断言位域值。
+- PR #123：镜像同步脚本上传改为 `xargs -P` 按文件并行多流（`--whole-file --partial --inplace` 可续传）；经验条目 L-125。
+- PR #121：主题组件化全端落地（`styles.ThemeStyle` 语义接口、多预置 token、三端共享组件 kit、页面迁移）；双方 LESSONS 编号冲突已合并解决（本侧条目顺延为 L-114..L-123）。
+
+### English
+
+- **Fixed**: sessions no longer drop a few minutes after connecting when the signaling WebSocket blips — the server now allows a 60-second grace window and both ends defer to real ICE failure while the P2P media is still healthy.
+- **Fixed**: corrected the color-space values on the Windows GPU direct-present path (BT.709 limited input, full-range RGB output) and hardened the related calls to avoid crashes when remotely controlling on some Windows machines.
+- **Improved**: theme componentization landed across desktop, Android and iOS — one semantic theme interface plus a shared component kit, with multi-preset tokens generated from a single source.
+- **Ops**: the download-mirror sync now uploads in parallel streams with resume support, fixing CI syncs to the China mirror hanging until timeout.
+
+#### Technical Details
+
+- PR #122: the signaling server's hub now keeps sessions for a 60s orphan grace window on WebSocket drop (reconnect revives; expiry notifies the peer with `SessionEndReasonSignalingDropped`); the agent and desktop controller defer that end signal while WebRTC is still connected and let ICE failure decide; guard tests in `hub_grace_test.go` / `session_grace_test.go` / `session_signaling_grace_test.go`; lesson L-124.
+- PR #124: color-space constants fixed to the d3d11.h bit layout (input `0x4` = BT.709 + 16_235 limited, output `0x10` = full-range RGB 0_255), with null-slot guards and HRESULT checks on the two vtable calls; guard test asserts the bit values.
+- PR #123: mirror sync script uploads per-file in parallel (`xargs -P`) with `--whole-file --partial --inplace` resume; lesson L-125.
+- PR #121: theme componentization across all platforms (`styles.ThemeStyle`, multi-preset tokens, shared component kit on desktop/Android/iOS, page migrations); LESSONS numbering conflict with main resolved by renumbering to L-114..L-123.
+
 ## 0.1.12
 
 ### 中文
