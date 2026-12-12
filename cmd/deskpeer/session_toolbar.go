@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -115,6 +116,11 @@ func compactSessionMeta(cs *controllerSession) string {
 		height = cs.resolutionPresets[cs.videoResolutionIndex].Height
 		if cs.hasMeasuredFPS.Load() {
 			fps = max(0, int(cs.renderedFPS.Load()))
+			if fps == 0 && !cs.videoDecodeStalled(time.Now()) {
+				// Idle desktop (encoder quiet because nothing changed): hide the
+				// counter instead of flashing "0fps", which read as a failure.
+				fps = -1
+			}
 		} else if target := protocol.VideoFPSOptions[cs.videoFPSIndex]; target > 0 {
 			fps = target
 		}

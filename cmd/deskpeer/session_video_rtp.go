@@ -683,6 +683,7 @@ func (cs *controllerSession) feedVideoRTPStream(
 
 	var counters videoFeedCounters
 	counters.waitingForKeyframe.Store(true)
+	cs.videoWaitingKeyframe.Store(true)
 
 	frameQueue := make(chan queuedIVFFrame, videoIVFFrameQueueCap)
 	writerDone := make(chan struct{})
@@ -832,6 +833,7 @@ func (cs *controllerSession) feedVideoRTPStream(
 		queueOverflowed = false
 		ok := assembler.pushBatch(batch, gap, writeFrame)
 		counters.waitingForKeyframe.Store(assembler.waitingForKeyframe())
+		cs.videoWaitingKeyframe.Store(assembler.waitingForKeyframe())
 		if shouldRequestPLIOnGap(wasWaiting, assembler.waitingForKeyframe(), queueOverflowed) {
 			if requestPLI != nil {
 				requestPLI()
@@ -1706,6 +1708,7 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 
 	var counters videoFeedCounters
 	counters.waitingForKeyframe.Store(true)
+	cs.videoWaitingKeyframe.Store(true)
 	watchdogDone := make(chan struct{})
 	go func() {
 		defer close(watchdogDone)
@@ -1878,6 +1881,7 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 		droppedRecoverable = false
 		ok := assembler.pushBatch(batch, gap, writeFrame)
 		counters.waitingForKeyframe.Store(assembler.waitingForKeyframe())
+		cs.videoWaitingKeyframe.Store(assembler.waitingForKeyframe())
 		if requestPLI != nil && shouldRequestPLIOnGap(wasWaiting, assembler.waitingForKeyframe(), droppedRecoverable) {
 			requestPLI()
 		}
@@ -2875,9 +2879,14 @@ func (cs *controllerSession) videoDisplayLoop() {
 			codec := cs.activeVideoCodec
 			cs.mu.Unlock()
 			formatted := formatVideoStreamStatus(codec, frame.rgba != nil, presFPS, decFPS, width, height)
-			if formatted != lastStatus {
-				lastStatus = formatted
-				nextStatus = formatted
+			// An idle desktop (encoder quiet, not stuck) must not overwrite the
+			// last healthy status with "0 fps": keep the previous text until
+			// frames flow again or the stream is genuinely stalled.
+			if presFPS > 0 || cs.videoDecodeStalled(now) {
+				if formatted != lastStatus {
+					lastStatus = formatted
+					nextStatus = formatted
+				}
 			}
 		}
 		if cs.tryPresentNativeFastPath(frame, nextStatus) {

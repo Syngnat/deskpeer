@@ -40,9 +40,25 @@ func TestVideoDecodeStalledIgnoresUIOcclusionWhileDecodingContinues(t *testing.T
 	if cs.videoDecodeStalled(t0) {
 		t.Fatal("videoDecodeStalled must be false while decoder is still delivering frames")
 	}
-	// Genuine stream stall (>= 2s without decoded frames) must report stalled.
+	// Genuine stream stall (>= 2s without decoded frames while the encoder
+	// keeps sending bytes) must report stalled.
+	cs.telemetryMu.Lock()
+	cs.bitrateMbps = 1.0
+	cs.telemetryMu.Unlock()
 	if !cs.videoDecodeStalled(t0.Add(2100 * time.Millisecond)) {
-		t.Fatal("videoDecodeStalled must be true when no frame decoded for >= 2s")
+		t.Fatal("videoDecodeStalled must be true when no frame decoded for >= 2s while bytes still arrive")
+	}
+	// A silent stream (unchanged desktop, encoder quiet) is idle, not stalled.
+	cs.telemetryMu.Lock()
+	cs.bitrateMbps = 0
+	cs.telemetryMu.Unlock()
+	if cs.videoDecodeStalled(t0.Add(2100 * time.Millisecond)) {
+		t.Fatal("videoDecodeStalled must be false for an idle desktop with no inbound bytes")
+	}
+	// Waiting for a keyframe is a real stall even before the 2s window.
+	cs.videoWaitingKeyframe.Store(true)
+	if !cs.videoDecodeStalled(t0.Add(100 * time.Millisecond)) {
+		t.Fatal("videoDecodeStalled must be true while the assembler waits for a keyframe")
 	}
 }
 

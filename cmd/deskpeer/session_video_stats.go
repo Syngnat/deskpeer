@@ -40,6 +40,10 @@ const (
 	// videoDecodeStallZeroAfter is how long no frame may be decoded before
 	// telemetry zeroes both decoded and presented FPS.
 	videoDecodeStallZeroAfter = 2 * time.Second
+	// videoIdleStreamMbps is the inbound bitrate below which a frame-less
+	// stream means "desktop unchanged, encoder quiet" rather than a stall:
+	// at 0.02 Mbps only RTCP/keyframe chatter is flowing.
+	videoIdleStreamMbps = 0.02
 	// videoPresentRearmAfter / videoPresentRearmMax bound how long a staged
 	// frame may wait for the UI draw before the redraw request is re-issued
 	// (exponential backoff while the window stays occluded or held).
@@ -83,16 +87,27 @@ func (cs *controllerSession) noteDecodedFrameArrival(now time.Time) bool {
 }
 
 // videoDecodeStalled reports whether the stream (not merely the UI
-// presentation) has delivered no frame for videoDecodeStallZeroAfter.
+// presentation) is genuinely stuck: the RTP assembler is waiting for a
+// keyframe, or no frame has been decoded for a while while the encoder keeps
+// sending bytes. A silent stream after ~2s is an idle desktop (unchanged
+// screen, encoder sends nothing), which is not a fault and must not surface
+// as "0 fps".
 func (cs *controllerSession) videoDecodeStalled(now time.Time) bool {
 	if cs == nil || !cs.firstFrameReady.Load() {
 		return false
+	}
+	if cs.videoWaitingKeyframe.Load() {
+		return true
 	}
 	last := cs.lastDecodedFrameAt.Load()
 	if last == 0 {
 		last = cs.lastRenderedFrameAt.Load()
 	}
-	return last > 0 && now.Sub(time.Unix(0, last)) >= videoDecodeStallZeroAfter
+	if last == 0 || now.Sub(time.Unix(0, last)) < videoDecodeStallZeroAfter {
+		return false
+	}
+	_, _, mbps := cs.telemetrySnapshot()
+	return mbps >= videoIdleStreamMbps
 }
 
 // pendingVideoFrameAge returns how long the currently staged frame (or the

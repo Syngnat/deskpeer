@@ -214,6 +214,10 @@ type controllerSession struct {
 	renderedFrameCount         atomic.Int64
 	lastRenderedFrameAt        atomic.Int64
 	lastDecodedFrameAt         atomic.Int64 // videoDisplayLoop frame arrival (session_video_stats.go)
+	// videoWaitingKeyframe mirrors the RTP assembler latch so the UI can tell
+	// "waiting for a keyframe" (a real stall) from "desktop unchanged, encoder
+	// quiet" (idle), the two causes behind the recurring 0 fps reports.
+	videoWaitingKeyframe atomic.Bool
 	renderedFPS                atomic.Int32
 	decodedFPS                 atomic.Int32
 	// videoTimings holds the P0 per-stage inbound latency samples (arrive ->
