@@ -317,6 +317,13 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	iceServers := buildICEServers(creds, options)
 	settingEngine := webrtc.SettingEngine{}
 	settingEngine.SetSCTPMaxMessageSize(16 << 20)
+	// SCTP's receive window is shared by every stream of the association and
+	// defaults to 1 MiB in pion; any single message larger than that (the
+	// clipboard allows 8 MiB) wedges rwnd at 0 forever: input and control
+	// streams then go silent while RTP video keeps flowing, with no error and
+	// no closed channel (2026-12-12 field report, L-131). Keep the window well
+	// above the largest single message until the clipboard is chunked.
+	settingEngine.SetSCTPMaxReceiveBufferSize(16 << 20)
 	settingEngine.SetSCTPRTOMax(400 * time.Millisecond)
 	settingEngine.SetRelayAcceptanceMinWait(relayAcceptanceMinWait())
 	// Match the 8192-packet NACK window so up to 100 Mbps 1440p60 keyframes

@@ -214,6 +214,13 @@ type controllerSession struct {
 	renderedFrameCount         atomic.Int64
 	lastRenderedFrameAt        atomic.Int64
 	lastDecodedFrameAt         atomic.Int64 // videoDisplayLoop frame arrival (session_video_stats.go)
+	// videoWaitingKeyframe mirrors the RTP assembler latch so the UI can tell
+	// "waiting for a keyframe" (a real stall) from "desktop unchanged, encoder
+	// quiet" (idle), the two causes behind the recurring 0 fps reports.
+	videoWaitingKeyframe atomic.Bool
+	// videoWaitingKeyframeSince timestamps when the latch rose so a brief
+	// keyframe wait during decoder restart does not flash a red 0 fps.
+	videoWaitingKeyframeSince atomic.Int64
 	renderedFPS                atomic.Int32
 	decodedFPS                 atomic.Int32
 	// videoTimings holds the P0 per-stage inbound latency samples (arrive ->
@@ -309,6 +316,10 @@ type controllerSession struct {
 	scrollTimer       *time.Timer
 	lastScrollSentAt  time.Time
 	lastInputSendErr  atomic.Int64
+	// lastControlPongUnixNano records the last ControlPong received; the input
+	// watchdog pings the Control channel and treats a silent agent (wedged
+	// SCTP) as a failure even when BufferedAmount stays low.
+	lastControlPongUnixNano atomic.Int64
 
 	audioSystemOn  atomic.Bool
 	audioMicOn     atomic.Bool
@@ -758,6 +769,8 @@ func (cs *controllerSession) handleControl(data []byte) {
 		return
 	}
 	switch message.Type {
+	case protocol.ControlPong:
+		cs.lastControlPongUnixNano.Store(time.Now().UnixNano())
 	case protocol.ControlPermissions:
 		if message.Permissions != nil && !cs.isNonDesktopMode() {
 			cs.setPermissions(*message.Permissions)

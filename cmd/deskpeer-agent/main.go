@@ -382,6 +382,12 @@ type liveSession struct {
 	scaleApplyMu   sync.Mutex
 	scaleApplyTimer *time.Timer
 	scaleApplyAt   time.Time
+	// keyframeRescueMu guards keyframeRescueTimer: when the PLI-storm cooldown
+	// suppresses a software encoder restart, the controller keeps decoding
+	// nothing (0 fps) until the cooldown ends. The rescue fires one restart
+	// after a short delay so a keyframe arrives promptly instead.
+	keyframeRescueMu    sync.Mutex
+	keyframeRescueTimer *time.Timer
 	// softwareBitrateGate paces software-encoder FFmpeg restarts caused by
 	// ABR scale steps (see rtcpSoftwareBitrateRestartCooldown).
 	softwareBitrateGate    softwareBitrateRestartGate
@@ -422,6 +428,10 @@ type liveSession struct {
 	lastCursorX            float64
 	lastCursorY            float64
 	hasLastCursor          bool
+	// inputGateOpen tracks the input gate's last state so closing it (pause,
+	// local preempt, permission change) releases held keys/buttons exactly once
+	// instead of leaving modifiers stuck down (L-131).
+	inputGateOpen atomic.Bool
 	inputQueueOnce         sync.Once
 	inputQueue             *inputQueue
 }
@@ -1961,8 +1971,25 @@ func (s *liveSession) sendVideoPolicy() {
 }
 
 func (s *liveSession) handleControl(data []byte) {
+	// A panic while applying a control message used to kill the Control
+	// channel's read loop: every later codec/resolution switch and clipboard
+	// update silently vanished while video kept flowing (2026-12-12 field
+	// report). Recover so the channel stays usable.
+	defer func() {
+		if r := recover(); r != nil {
+			if s.agent != nil && s.agent.log != nil {
+				s.agent.log.Error("recovered panic while handling control message", "panic", r)
+			}
+		}
+	}()
 	message, err := session.DecodeControl(data)
 	if err != nil {
+		return
+	}
+	if message.Type == protocol.ControlPing {
+		if control := s.controlChannel(); control != nil {
+			_ = session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlPong, Message: message.Message})
+		}
 		return
 	}
 	if s.agentOnly || s.shellOnly || s.filesOnly {
@@ -1995,6 +2022,14 @@ func (s *liveSession) handleControl(data []byte) {
 		}
 	case protocol.ControlVideo:
 		if message.Video != nil {
+			// A dropped settings change must be user-visible: without an
+			// enumerable display the controller would otherwise keep showing a
+			// codec/resolution that never applied (2026-12-12 field report).
+			// Only explicit requests report here; internal startup paths stay quiet.
+			if _, ok := s.currentMonitor(); !ok {
+				s.sendControlError(protocol.ErrorCodeDesktopUnavailable, "no active display is available to apply video settings")
+				return
+			}
 			s.applyVideoSettings(message.Video)
 			s.startOnce.Do(s.startVideo)
 		}
@@ -2874,6 +2909,7 @@ func (s *liveSession) close() {
 		s.stopAudio(audio.SourceMicrophone)
 		s.stopVideo()
 		s.stopScaleApplyTimer()       // PR #114 trailing PLI-storm apply timer
+		s.stopKeyframeRescueTimer()   // PLI-storm keyframe rescue restart timer
 		s.softwareBitrateGate.stop() // coalesced software bitrate restart timer
 		s.closeGamepads()
 		if s.cancel != nil {

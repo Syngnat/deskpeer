@@ -1262,3 +1262,43 @@
 - **Seen**：1×（2026-12-12）
 - **正确做法**："媒体活着"不等于"控制活着"——对每条 DataChannel 都要有独立看门狗（状态+BufferedAmount），且任何长驻 worker 的回调都要 recover+log；用户侧表现为"能看不能控"时优先查输入通道而不是权限。
 
+
+### L-128 会话舞台的 IME 候选框位置由 `TextCaret(rect)` 决定：必须把远程指针映射到舞台坐标，写死 (0,0) 会让拼音候选框钉在左上角
+
+- **规则**：MyGo 的 `Element.TextCaret(Rect)` 是"该 element 接管系统输入法"的开关：`rect`（相对 element 盒子）既是输入法 composition/candidate 窗口的位置，也是 `InputText`/`Compose` 事件的来源。远程桌面这类自绘舞台必须每帧传入**当前远程光标在舞台内的映射坐标**（按 fit/fill/actual 三种模式分别映射并 clamp），禁止写死 `ui.Rect{X:0, Y:0, ...}`；同时按键焦点、`InputMethod` 开关与 `TextCaret` 必须成组使用，缺一都会导致候选框位置与键盘行为不一致。
+- **原因**：2026-12-12 用户现场：Windows 控制 macOS 用中文输入法，拼音候选框固定显示在会话窗口左上角而不是输入框/光标处。根因：`cmd/deskpeer/session_video_scale.go` 的 `renderVideoStageImage` 里 `TextCaret(ui.Rect{X:0, Y:0, W:1, H:16})` 写死原点；MyGo `surface.placeIME()` 直接按该 caret 调 `ImmSetCompositionWindow`/`ImmSetCandidateWindow`。
+- **证据**：MyGo v0.10.0 `internal/windows/surface.go:675-686`（caret→IME 窗口位置）、`ui/handler.go:180-186`（TextCaret 语义）；DeskPeer 旧代码写死 (0,0)。修复后守卫测试 `TestComputeIMECaretRectFitFollowsRemotePointer` / `TestComputeIMECaretRectFillAndActual` / `TestComputeIMECaretRectClampsAndFallsBack`。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：自绘舞台接入输入法时，caret 坐标当成"远程光标投影"处理（fit 居中、fill 拉伸、actual 偏移+pan 三套公式与指针映射共用一份逻辑）；写 UI 前先 grep 框架里 IME 窗口位置的真实来源，不要假设默认值合理。
+
+### L-129 单通道看门狗不够：Control 通道需 ping/pong 心跳 + 多发退避重连；`ReadyState=open` 不代表 SCTP 还活着
+
+- **规则**：(1) 控制端看门狗同时监控 Input 与 Control 两条 DataChannel：任一通道未 open 或 `BufferedAmount()` 超阈值持续 10s 都要触发重连；Control 通道另加应用层心跳（controller 每 5s 发 `session.ping`，agent 回 `session.pong`），连续 25s 无 pong 且媒体仍连通即判定 SCTP 半死并重连。(2) 重连不得只允许一次：按 60s 退避最多重试 3 次，因为新会话可能落在几分钟后再次失效的路径上。(3) ping 发送必须放后台 goroutine，楔死的 `Send` 不能冻住看门狗本身。(4) 被控端 `handleControl` 必须 recover+log，任何一条控制消息 panic 都不能杀死 Control 通道的读循环。
+- **原因**：2026-12-12 现场（v0.1.15，会话 `0503a50f…`，P2P srflx，RTT 34.5ms/jitter 39.63ms/loss 0.2%，视频 60fps 正常）：Windows 控制 macOS 用一会儿后键盘鼠标全失效，且切换编码/分辨率等所有设置"没有任何效果"——视频走 RTP 继续，说明 Input 与 Control 两条 SCTP 通道同时失效。旧看门狗只盯 Input 通道且只重试一次，Control 完全没监控；`ReadyState()==open` 的 SCTP 半死（SACK 丢失/对端读循环卡住）不会报 Send 错误，只有应用层心跳能发现。
+- **证据**：旧 `cmd/deskpeer/session_input_watchdog.go`（仅 Input、`retried` 一次性）；`cmd/deskpeer/session_controller.go` 的 `sendVideoSettings()` 走 `session.SendControl` 且错误被 `_ =` 吞掉；agent `handleControl` 无 recover。修复后：`session_input_watchdog.go` 三检测器（Input 未开/Input 拥塞/Control 无 pong）+ 3 次退避重连；`internal/protocol` 新增 `ControlPing`/`ControlPong`；agent 回 pong 并 recover。守卫测试：`TestInputChannelWatchdogExitsOnDone`、`TestInputChannelWatchdogNoMediaNoRetry`。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：跨传输的健康判定必须"应用层心跳 + 多发重试"；任何"设置无反应"先查控制通道是否还活着，而不是怀疑 UI/编码器；重连类自愈逻辑要写成可重复触发而非一次性开关。
+
+### L-130 软件编码器（VP9/VP8/AV1）在 PLI 风暴冷却期内必须有关键帧救援重启：只排降档不产关键帧会让控制器 0fps 长达 20 秒
+
+- **规则**：`requestKeyframe` 的 `skipSoftwareRestart` 分支除了把降档排到冷却尾缘（L-104/L-111）之外，必须再武装一次短延迟（默认 3s）的"关键帧救援"重启（`armKeyframeRescue`）：软件编码器唯一能产出关键帧的途径是重启编码管线，控制器在等待关键帧时每一秒都是 0fps，不能等 20s 冷却到期。救援重启同时只允许一个（有 pending 时不重复武装），会话 close 时必须 stop（`stopKeyframeRescueTimer`），避免对已拆会话重启。原生编码器路径仍走 `tryForceIDRRateLimited`（2s 冷却），不受影响。
+- **原因**：2026-12-12 现场：Windows 控制 macOS 间歇性 0fps（用户多次报告"还是会出现 0fps"）。代码推导：软件编码器收到 PLI 只有 `burstCount>=3 && recovery backoff 过了` 才进入风暴处理；若距上次软件关键帧重启 < `rtcpSoftwareKeyframeRestartCooldown`(20s)，走 `skipSoftwareRestart` 只 CAS 降档并 `return`，**不产生关键帧**；控制器 `waitingForKeyframe` 期间 PLI 每 1050ms 重试，但关键帧最坏要等 20s 冷却结束或 20s 自然 GOP，期间解码器零输出（顶栏 0fps）。
+- **证据**：`cmd/deskpeer-agent/video_rtcp.go` 的 `requestKeyframe`（`skipSoftwareRestart` 分支原仅 `scheduleSoftwareBitrateApply`）；`rtcpSoftwareKeyframeRestartCooldown = 20s`、`rtcpPLIStormThreshold = 3/8s`、GOP 20s（`video_policy.go:647`）。守卫测试：`cmd/deskpeer-agent/video_rtcp_rescue_test.go` 的 `TestPLIStormSkipArmsKeyframeRescue`（旧代码在此测试下超时：cooldown 内风暴后 2s 内没有任何重启信号）。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：任何"等待关键帧"的状态都必须有有界的关键帧产出路径——不能只做码率控制；"重启代价高"不等于"可以 0fps 等 20 秒"；救援定时器要单飞、可停、随会话关闭清理。
+
+### L-131 单条 DataChannel 消息必须远小于 SCTP 接收窗口（全 association 共享）：剪贴板 8MiB 单消息在 pion 默认 1MiB rwnd 下会永久楔死 Input+Control，视频 RTP 照常
+
+- **规则**：(1) `internal/session/peer.go` 必须显式 `settingEngine.SetSCTPMaxReceiveBufferSize(...)`，且窗口至少大于"允许的最大单条消息"（当前 16MiB ≥ 剪贴板 8MiB）；(2) 任何 `dc.Send(...)` 的单条载荷上限必须 ≪ 接收窗口：剪贴板后续必须改分片（≤48–64KiB，参照 FS 通道 `MaxFSFrameBytes` 与文件 60KiB 分片），禁止整张图/整段富文本一条消息发出；(3) 发送侧要有 `BufferedAmount` 背压，不能只靠 OS 剪贴板大小限制。
+- **原因**：2026-12-12 现场：Windows 控制 macOS 用一会儿后键鼠全失效、切换编码/分辨率全部无反应，画面流畅；重连后数秒复发。代码推导：pion SCTP 默认 `initialRecvBufSize = 1MiB` 且 `getMyReceiverWindowCredit()` 对**整条 association 的所有流**求和；剪贴板 `MaxBytes = 8<<20` 以**一条消息**发送；接收端 rwnd→0 后新 DATA 被直接丢弃，未完成消息永不释放 → Input/Control 两条流的后续数据全部堆在发送端 pendingQueue，`ReadyState` 仍是 open、`Send` 不报错、Input/Control 的 `BufferedAmount` 只有几 KB（8MiB 拥塞阈值永不触发），T3-rtx "will not fail by design" 永不关闭。重连后剪贴板 hash 清零会立刻重发同一张大图 → "重连也一样"。
+- **证据**：`internal/clipboard/clipboard.go`（MaxBytes 8MiB）；`cmd/deskpeer/session_clipboard.go` 与 `cmd/deskpeer-agent/clipboard_policy.go` 的单条 `Send`；`internal/session/frame.go`（整帧到齐才可解码）；`internal/session/peer.go` 原先只设 MaxMessageSize/RTOMax；pion `sctp@v1.12.1/association.go`（initialRecvBufSize、rwnd 求和、信用为 0 丢弃 DATA、T3-rtx 不失败）与 `stream.go`（只有 complete 才 Signal）。修复：peer.go 设 16MiB 接收窗口；剪贴板分片列为后续 P0。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：把 SCTP 当"有界消息总线"设计：单消息上限与接收窗口一起定义、一起评审；任何大对象走分片/文件通道；"Send 不报错"不能作为"投递成功"的证据，跨流健康必须靠应用层心跳。
+
+### L-132 输入闸门（暂停/本机抢占/权限）关闭时必须放行 up 并释放 held 状态；相对鼠标注入后要刷新本机抢占基线
+
+- **规则**：(1) `handleInputChannelMessage` 与 `dispatchQueuedInput` 对 `Action=="up"` 永远放行（释放事件不可被闸门拦截，L-064 的延伸）；(2) 闸门 true→false 迁移时执行一次 `releaseHeldInputState()`（`injector.Reset()` + `releaseGamepads()`），清掉 macOS/Windows 注入器与 target app 双方残留的修饰键/按键/拖拽状态；闸门状态用 `inputGateOpen atomic.Bool` 去重，避免每个事件都 Reset；(3) `injectRelativeMouse` 成功后必须像普通事件一样刷新 `lastCursorX/Y`（`localPriority` 开启时），否则注入造成的真实光标位移会被下一轮 `localPreemptActive()` 判成"本机操作"，把包括键盘在内的所有输入封锁 1.5s，形成正反馈。
+- **原因**：2026-12-12 现场"输入用一会儿就卡住、只能看画面"：远端按住 Ctrl/Cmd 时宿主鼠标动一下或权限/暂停切换，up 事件在闸门处被静默丢弃；injector 是 agent 全局对象，`Reset()` 只在会话 worker 退出时调用 → 修饰键跨会话残留，之后每个按键都变成 Ctrl+X/Cmd+X，重连也不恢复；相对鼠标模式下每次注入移动也会触发本机抢占，持续移动近乎永久封锁输入。
+- **证据**：`cmd/deskpeer-agent/input_gamepad.go` 原 `dispatchQueuedInput` 闸门早退（无 up 例外）、`handleInputChannelMessage` 权限早退；`input_queue.go` held 状态只在 `releaseAll()`（worker 退出）释放；`internal/input/input_darwin.go` 的持久 `heldKeys`/`modFlags`；`main.go` 的 `localPreemptActive()` 12px/1500ms。修复后守卫：`TestKeyUpAlwaysDispatchedWhenInputGateCloses`（新增）。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：输入闸门是"安全性"开关，但释放事件是"恢复一致性"的事件，必须无条件通过；任何会抑制输入的瞬态状态都要在进入/退出时对齐注入器与队列的 held 状态；"注入自己的动作"要能被本地优先级检测识别并忽略。

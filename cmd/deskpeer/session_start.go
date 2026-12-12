@@ -463,7 +463,12 @@ func (a *app) dialSessionTab(
 			cs.applyEffectiveAudioMute()
 			a.tabsVersion.Add(1)
 			cs.updateSessionUI(cs.applyConnectedStatus)
+		case webrtc.PeerConnectionStateDisconnected:
+			// Media is not flowing right now; let ICE try to recover instead of
+			// letting the channel watchdog act on a dead link.
+			cs.mediaConnected.Store(false)
 		case webrtc.PeerConnectionStateFailed:
+			cs.mediaConnected.Store(false)
 			if cs.trySilentP2PRetry("peer state failed") {
 				return
 			}
@@ -478,6 +483,7 @@ func (a *app) dialSessionTab(
 			}
 			cs.failActiveSession(message, "Session failed")
 		case webrtc.PeerConnectionStateClosed:
+			cs.mediaConnected.Store(false)
 			cs.endActiveSessionWithNotice(tr("Remote connection closed unexpectedly."), "Connection lost", "Connection lost")
 		}
 	})

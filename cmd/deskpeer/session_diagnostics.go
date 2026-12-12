@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/client"
@@ -228,6 +229,32 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 			b.WriteString(fmt.Sprintf("- **Video FPS**: %d fps\n", presFPS))
 		}
 	}
+	// Stream/control health: separates "static desktop, encoder idle" (no
+	// frames but everything else healthy) from a real stall (frames missing
+	// while channels are wedged), the two very different 0 fps reports.
+	nowReport := time.Now()
+	if lastDec := cs.lastDecodedFrameAt.Load(); lastDec > 0 {
+		age := nowReport.Sub(time.Unix(0, lastDec)).Round(100 * time.Millisecond)
+		state := "flowing"
+		if cs.videoDecodeStalled(nowReport) {
+			state = "stalled"
+		} else if age >= time.Second {
+			state = "idle"
+		}
+		b.WriteString(fmt.Sprintf("- **Video Stream**: %s (last decoded frame %s ago)\n", state, age))
+	}
+	channelState := func(dc *webrtc.DataChannel) string {
+		if dc == nil {
+			return "nil"
+		}
+		return fmt.Sprintf("%s (%d B)", dc.ReadyState(), dc.BufferedAmount())
+	}
+	pongState := "never"
+	if pongAt := cs.lastControlPongUnixNano.Load(); pongAt > 0 {
+		pongState = nowReport.Sub(time.Unix(0, pongAt)).Round(100 * time.Millisecond).String() + " ago"
+	}
+	b.WriteString(fmt.Sprintf("- **Input / Control Channel**: %s / %s; control pong %s\n",
+		channelState(cs.channels.Input), channelState(cs.channels.Control), pongState))
 	// P0: per-stage inbound latency, mean / p95. This is what turns "it feels
 	// laggy" into a specific hop to attack.
 	if timings := cs.videoTimings.snapshot(); timings.Samples > 0 {

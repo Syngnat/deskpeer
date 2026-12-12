@@ -42,6 +42,13 @@ const (
 	ControlFilesMode        ControlType = "files.mode"
 	ControlMouseLock        ControlType = "mouse_lock"
 	ControlLockOnDisconnect ControlType = "session.lock_on_disconnect"
+	// ControlPing/ControlPong keep the Control data channel honest: the
+	// controller pings on a timer and only a live agent answers, so a wedged
+	// SCTP association (video RTP keeps flowing) is detectable even when
+	// DataChannel.Send no longer reports an error (2026-12-12 field report
+	// "setting changes and input all silently dead, picture fine").
+	ControlPing ControlType = "session.ping"
+	ControlPong ControlType = "session.pong"
 	ControlError            ControlType = "error"
 )
 

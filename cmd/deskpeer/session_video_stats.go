@@ -40,6 +40,14 @@ const (
 	// videoDecodeStallZeroAfter is how long no frame may be decoded before
 	// telemetry zeroes both decoded and presented FPS.
 	videoDecodeStallZeroAfter = 2 * time.Second
+	// videoIdleStreamMbps is the inbound bitrate below which a frame-less
+	// stream means "desktop unchanged, encoder quiet" rather than a stall:
+	// at 0.02 Mbps only RTCP/keyframe chatter is flowing.
+	videoIdleStreamMbps = 0.02
+	// videoDecoderSilentStallAfter is the hard bound: a stream that delivered
+	// no frame at all for this long is stalled even with zero inbound bitrate
+	// (a wedged encoder must not be mistaken for an idle desktop).
+	videoDecoderSilentStallAfter = 10 * time.Second
 	// videoPresentRearmAfter / videoPresentRearmMax bound how long a staged
 	// frame may wait for the UI draw before the redraw request is re-issued
 	// (exponential backoff while the window stays occluded or held).
@@ -82,17 +90,63 @@ func (cs *controllerSession) noteDecodedFrameArrival(now time.Time) bool {
 	return now.Sub(time.Unix(0, prev)) >= videoFPSWindowResetGap
 }
 
+// setVideoWaitingKeyframe mirrors the assembler latch and records when it rose
+// so the UI can tell a brief keyframe wait (decoder restart, switch) from a
+// genuine multi-second stall.
+func (cs *controllerSession) setVideoWaitingKeyframe(waiting bool) {
+	if cs == nil {
+		return
+	}
+	if cs.videoWaitingKeyframe.Swap(waiting) == waiting {
+		return
+	}
+	if waiting {
+		cs.videoWaitingKeyframeSince.Store(time.Now().UnixNano())
+		return
+	}
+	cs.videoWaitingKeyframeSince.Store(0)
+}
+
 // videoDecodeStalled reports whether the stream (not merely the UI
-// presentation) has delivered no frame for videoDecodeStallZeroAfter.
+// presentation) is genuinely stuck. Three cases:
+//   - the assembler has been waiting for a keyframe for at least
+//     videoDecodeStallZeroAfter (a short wait during decoder restart is not a
+//     fault);
+//   - no frame for a while while the encoder keeps sending bytes (we fail to
+//     decode);
+//   - no frame at all for videoDecoderSilentStallAfter: a fully silent stream
+//     is indistinguishable from an idle desktop in the bitrate alone, so the
+//     hard bound wins and reports a stall.
+// A background tab is never reported: it is not on screen and its frames are
+// intentionally recycled.
 func (cs *controllerSession) videoDecodeStalled(now time.Time) bool {
 	if cs == nil || !cs.firstFrameReady.Load() {
 		return false
+	}
+	if !cs.isActiveTab() {
+		return false
+	}
+	if cs.videoWaitingKeyframe.Load() {
+		if since := cs.videoWaitingKeyframeSince.Load(); since > 0 && now.Sub(time.Unix(0, since)) >= videoDecodeStallZeroAfter {
+			return true
+		}
 	}
 	last := cs.lastDecodedFrameAt.Load()
 	if last == 0 {
 		last = cs.lastRenderedFrameAt.Load()
 	}
-	return last > 0 && now.Sub(time.Unix(0, last)) >= videoDecodeStallZeroAfter
+	if last == 0 {
+		return false
+	}
+	age := now.Sub(time.Unix(0, last))
+	if age < videoDecodeStallZeroAfter {
+		return false
+	}
+	if age >= videoDecoderSilentStallAfter {
+		return true
+	}
+	_, _, mbps := cs.telemetrySnapshot()
+	return mbps >= videoIdleStreamMbps
 }
 
 // pendingVideoFrameAge returns how long the currently staged frame (or the
