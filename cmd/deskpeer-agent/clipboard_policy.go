@@ -193,7 +193,7 @@ func (s *liveSession) pollClipboardOnce(backend clipboard.Backend, counter clipb
 	if s.agentOnly || s.shellOnly || s.filesOnly || !perms.Clipboard || !s.clipboardEnabled.Load() {
 		return
 	}
-	if err := clipboardCh.Send(session.EncodeFrame(byte(kind), data)); err != nil {
+	if err := session.SendBoundedFrame(clipboardCh, byte(kind), data); err != nil {
 		return
 	}
 	if validSeq && lastChange != nil && hasLastChange != nil {
@@ -208,8 +208,8 @@ func (s *liveSession) handleClipboardWithBackend(data []byte, backend clipboard.
 	if backend == nil || s.agentOnly || s.shellOnly || s.filesOnly || !s.currentPermissions().Clipboard || !s.clipboardEnabled.Load() {
 		return
 	}
-	rawKind, payload, err := session.DecodeFrame(data)
-	if err != nil {
+	rawKind, payload, ok := s.clipChunks.Add(data, clipboard.MaxBytes)
+	if !ok {
 		return
 	}
 	kind := clipboard.Kind(rawKind)

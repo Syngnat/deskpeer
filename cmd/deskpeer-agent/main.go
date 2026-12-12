@@ -323,6 +323,7 @@ type liveSession struct {
 	clipboardOnce       sync.Once
 	clipboardMu         sync.Mutex
 	clipboardHash       [32]byte
+	clipChunks          session.ChunkAssembler
 	clipboardEnabled    atomic.Bool
 	clipboardFileMu     sync.Mutex
 	clipboardFileCancel context.CancelFunc
@@ -393,6 +394,10 @@ type liveSession struct {
 	softwareBitrateGate    softwareBitrateRestartGate
 	videoRTP               atomic.Bool
 	videoFrameSent         atomic.Bool
+	// pendingKeyframe records a PLI that arrived while the fresh encoder was
+	// still inside its settle window; it is served as soon as the window ends
+	// instead of waiting for the controller's next PLI round.
+	pendingKeyframe        atomic.Bool
 	videoFramesSent        atomic.Uint64
 	videoFrameAt           atomic.Int64
 	videoTracks            map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP
@@ -2853,6 +2858,9 @@ func (s *liveSession) reportVideoFailure(err error) {
 }
 
 func classifyInputError(goos string, accessibilityStatus permission.Status, err error) (protocol.ErrorCode, string) {
+	if errors.Is(err, input.ErrSecureInput) {
+		return protocol.ErrorCodeInput, "The remote Mac is in secure keyboard entry (a password field, Terminal secure entry or 1Password has focus), so macOS drops synthetic keys. Click a normal text field on the remote Mac to continue."
+	}
 	if errors.Is(err, input.ErrSASRequiresService) {
 		return protocol.ErrorCodeInputSASService, "Ctrl+Alt+Del requires DeskPeer System Service on the remote PC. Enable DeskPeer System Service in Settings on the remote PC."
 	}

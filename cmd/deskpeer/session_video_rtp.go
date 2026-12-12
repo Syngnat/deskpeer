@@ -819,12 +819,11 @@ func (cs *controllerSession) feedVideoRTPStream(
 		counters.noteFrameSubmitted(time.Now())
 		isKey := isKeyframeFrameWithSeq(codec, framePackets, true)
 		if enqueueIVFFrame(frameQueue, queuedIVFFrame{buf: encoded, isKeyframe: isKey}) {
-			queueOverflowed = true
-			assembler.requestKeyframeReset()
-			if requestPLI != nil {
-				requestPLI()
-			}
-			return errIVFQueueOverflow
+			// Only a P-frame can be dropped here (keyframes evict stale queue
+			// entries). Throwing the whole stream back to waitingForKeyframe for
+			// one stale P-frame turned short 4K/AV1 decoder jitter into a
+			// multi-second freeze; keep the reference chain instead (L-133).
+			return nil
 		}
 		return nil
 	}
