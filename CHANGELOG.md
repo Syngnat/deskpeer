@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.16
+
+### 中文
+
+- **修复**：修复输入与画面同时卡死的多个根因（剪贴板大图掲死数据通道、输入闸门卡键、控制通道半死），并修复静止画面被误报为 0 fps。
+
+#### 技术细节
+
+- PR #131：剪贴板单条消息 8MiB 超过 pion SCTP 默认 1MiB 接收窗口（全 association 共享）会掲死 Input+Control 而视频照常——`peer.go` 显式设置 16MiB 接收窗口（L-131）；输入闸门关闭时 `up` 永远放行并一次性 `releaseHeldInputState`（injector.Reset + releaseGamepads），消除跨会话残留修饰键（L-132）；相对鼠标注入后刷新本机抢占基线；IME `TextCaret` 从写死 (0,0) 改为跟随远程光标（L-128）；Control 通道新增 ping/pong 心跳，25s 无 pong 且收到过 pong 才重连（不误杀旧 agent），重连 60s 退避最多 3 次；软件编码器 PLI 风暴冷却期内 3s 关键帧救援重启（L-130）；0fps 判定区分 idle/stalled（等待关键帧 ≥2s 或真静默 ≥10s 才报 stalled，后台 tab 不报）；诊断报告新增 Video Stream 与通道状态；macOS agent 日志落盘 `~/Library/Logs/DeskPeer/agent.log`。
+
+### English
+
+- **Fixed**: fixed several causes of dead keyboard/mouse while video keeps playing (oversized clipboard payloads wedging SCTP, stuck modifier keys, half-dead control channel) and false 0 fps on static screens.
+
+#### Technical Details
+
+- PR #131: clipboard's 8 MiB single message exceeded pion SCTP's 1 MiB shared receive window, wedging Input+Control while RTP video kept flowing — `peer.go` now sets a 16 MiB receive window (L-131); release events always pass a closing input gate and the held state is reset once (L-132); relative-mouse injection refreshes the local-preempt baseline; IME `TextCaret` follows the remote cursor instead of (0,0) (L-128); Control channel gained ping/pong with a 25 s pong deadline only after a pong was ever seen (old agents are not killed), retrying up to 3 times with 60 s backoff; software-encoder PLI-storm cooldown now arms a 3 s keyframe rescue restart (L-130); 0 fps distinguishes idle from stalled (keyframe wait ≥2 s or silence ≥10 s, background tabs excluded); diagnostics show Video Stream and channel state; macOS agent logs to `~/Library/Logs/DeskPeer/agent.log`.
+
 ## 0.1.15
 
 ### 中文
