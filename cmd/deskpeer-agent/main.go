@@ -1961,8 +1961,25 @@ func (s *liveSession) sendVideoPolicy() {
 }
 
 func (s *liveSession) handleControl(data []byte) {
+	// A panic while applying a control message used to kill the Control
+	// channel's read loop: every later codec/resolution switch and clipboard
+	// update silently vanished while video kept flowing (2026-12-12 field
+	// report). Recover so the channel stays usable.
+	defer func() {
+		if r := recover(); r != nil {
+			if s.agent != nil && s.agent.log != nil {
+				s.agent.log.Error("recovered panic while handling control message", "panic", r)
+			}
+		}
+	}()
 	message, err := session.DecodeControl(data)
 	if err != nil {
+		return
+	}
+	if message.Type == protocol.ControlPing {
+		if control := s.controlChannel(); control != nil {
+			_ = session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlPong, Message: message.Message})
+		}
 		return
 	}
 	if s.agentOnly || s.shellOnly || s.filesOnly {

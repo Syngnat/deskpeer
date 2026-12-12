@@ -481,7 +481,7 @@ func (cs *controllerSession) renderVideoStageImage(c *ui.Context, interactive bo
 		target = target.
 			Focusable().
 			AutoFocus().
-			TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16})
+			TextCaret(cs.imeCaretRect(c))
 		if cs.relMouse.focusScreenPending.Swap(false) {
 			target.Focus(ui.FocusOptions{PreventScroll: true})
 		}

@@ -309,6 +309,10 @@ type controllerSession struct {
 	scrollTimer       *time.Timer
 	lastScrollSentAt  time.Time
 	lastInputSendErr  atomic.Int64
+	// lastControlPongUnixNano records the last ControlPong received; the input
+	// watchdog pings the Control channel and treats a silent agent (wedged
+	// SCTP) as a failure even when BufferedAmount stays low.
+	lastControlPongUnixNano atomic.Int64
 
 	audioSystemOn  atomic.Bool
 	audioMicOn     atomic.Bool
@@ -758,6 +762,8 @@ func (cs *controllerSession) handleControl(data []byte) {
 		return
 	}
 	switch message.Type {
+	case protocol.ControlPong:
+		cs.lastControlPongUnixNano.Store(time.Now().UnixNano())
 	case protocol.ControlPermissions:
 		if message.Permissions != nil && !cs.isNonDesktopMode() {
 			cs.setPermissions(*message.Permissions)

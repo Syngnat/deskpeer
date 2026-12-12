@@ -1262,3 +1262,19 @@
 - **Seen**：1×（2026-12-12）
 - **正确做法**："媒体活着"不等于"控制活着"——对每条 DataChannel 都要有独立看门狗（状态+BufferedAmount），且任何长驻 worker 的回调都要 recover+log；用户侧表现为"能看不能控"时优先查输入通道而不是权限。
 
+
+### L-128 会话舞台的 IME 候选框位置由 `TextCaret(rect)` 决定：必须把远程指针映射到舞台坐标，写死 (0,0) 会让拼音候选框钉在左上角
+
+- **规则**：MyGo 的 `Element.TextCaret(Rect)` 是"该 element 接管系统输入法"的开关：`rect`（相对 element 盒子）既是输入法 composition/candidate 窗口的位置，也是 `InputText`/`Compose` 事件的来源。远程桌面这类自绘舞台必须每帧传入**当前远程光标在舞台内的映射坐标**（按 fit/fill/actual 三种模式分别映射并 clamp），禁止写死 `ui.Rect{X:0, Y:0, ...}`；同时按键焦点、`InputMethod` 开关与 `TextCaret` 必须成组使用，缺一都会导致候选框位置与键盘行为不一致。
+- **原因**：2026-12-12 用户现场：Windows 控制 macOS 用中文输入法，拼音候选框固定显示在会话窗口左上角而不是输入框/光标处。根因：`cmd/deskpeer/session_video_scale.go` 的 `renderVideoStageImage` 里 `TextCaret(ui.Rect{X:0, Y:0, W:1, H:16})` 写死原点；MyGo `surface.placeIME()` 直接按该 caret 调 `ImmSetCompositionWindow`/`ImmSetCandidateWindow`。
+- **证据**：MyGo v0.10.0 `internal/windows/surface.go:675-686`（caret→IME 窗口位置）、`ui/handler.go:180-186`（TextCaret 语义）；DeskPeer 旧代码写死 (0,0)。修复后守卫测试 `TestComputeIMECaretRectFitFollowsRemotePointer` / `TestComputeIMECaretRectFillAndActual` / `TestComputeIMECaretRectClampsAndFallsBack`。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：自绘舞台接入输入法时，caret 坐标当成"远程光标投影"处理（fit 居中、fill 拉伸、actual 偏移+pan 三套公式与指针映射共用一份逻辑）；写 UI 前先 grep 框架里 IME 窗口位置的真实来源，不要假设默认值合理。
+
+### L-129 单通道看门狗不够：Control 通道需 ping/pong 心跳 + 多发退避重连；`ReadyState=open` 不代表 SCTP 还活着
+
+- **规则**：(1) 控制端看门狗同时监控 Input 与 Control 两条 DataChannel：任一通道未 open 或 `BufferedAmount()` 超阈值持续 10s 都要触发重连；Control 通道另加应用层心跳（controller 每 5s 发 `session.ping`，agent 回 `session.pong`），连续 25s 无 pong 且媒体仍连通即判定 SCTP 半死并重连。(2) 重连不得只允许一次：按 60s 退避最多重试 3 次，因为新会话可能落在几分钟后再次失效的路径上。(3) ping 发送必须放后台 goroutine，楔死的 `Send` 不能冻住看门狗本身。(4) 被控端 `handleControl` 必须 recover+log，任何一条控制消息 panic 都不能杀死 Control 通道的读循环。
+- **原因**：2026-12-12 现场（v0.1.15，会话 `0503a50f…`，P2P srflx，RTT 34.5ms/jitter 39.63ms/loss 0.2%，视频 60fps 正常）：Windows 控制 macOS 用一会儿后键盘鼠标全失效，且切换编码/分辨率等所有设置"没有任何效果"——视频走 RTP 继续，说明 Input 与 Control 两条 SCTP 通道同时失效。旧看门狗只盯 Input 通道且只重试一次，Control 完全没监控；`ReadyState()==open` 的 SCTP 半死（SACK 丢失/对端读循环卡住）不会报 Send 错误，只有应用层心跳能发现。
+- **证据**：旧 `cmd/deskpeer/session_input_watchdog.go`（仅 Input、`retried` 一次性）；`cmd/deskpeer/session_controller.go` 的 `sendVideoSettings()` 走 `session.SendControl` 且错误被 `_ =` 吞掉；agent `handleControl` 无 recover。修复后：`session_input_watchdog.go` 三检测器（Input 未开/Input 拥塞/Control 无 pong）+ 3 次退避重连；`internal/protocol` 新增 `ControlPing`/`ControlPong`；agent 回 pong 并 recover。守卫测试：`TestInputChannelWatchdogExitsOnDone`、`TestInputChannelWatchdogNoMediaNoRetry`。
+- **Seen**：1×（2026-12-12）
+- **正确做法**：跨传输的健康判定必须"应用层心跳 + 多发重试"；任何"设置无反应"先查控制通道是否还活着，而不是怀疑 UI/编码器；重连类自愈逻辑要写成可重复触发而非一次性开关。
