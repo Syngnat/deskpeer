@@ -1267,9 +1267,10 @@ jobs:
               "published_at": rel.get("publishedAt") or "",
               "assets": assets,
           }
-          rendered = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
-          if "untagged-" in rendered:
+          urls = [manifest["html_url"], *(a["browser_download_url"] for a in assets)]
+          if any("untagged-" in u for u in urls):
               raise SystemExit("mobile-release.json contains draft untagged- URL")
+          rendered = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
           with open(out_path, "w", encoding="utf-8") as fh:
               fh.write(rendered)
           PY
