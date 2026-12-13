@@ -1424,7 +1424,7 @@
 ### L-145 移动端更新清单禁止读取 Draft Release 的 `untagged-` URL，国内镜像须直连优先且保留双源报错
 
 - **规则**：
-  1. **`.github/workflows/release.yml` 在 `Publish release` 之前生成 `mobile-release.json` 时，必须按规范 tag 自行拼接 `https://github.com/{repo}/releases/download/{tag}/{name}` 与 `https://github.com/{repo}/releases/tag/{tag}`，严禁直接读取草稿 Release API 返回的 `item["url"]` / `rel["url"]`（草稿态为 `.../untagged-<hash>/...`，发布后 404）**，并由脚本自检 `"untagged-" not in rendered` 与 `internal/repoguard/workflow_contract_test.go` 守卫。
+  1. **`.github/workflows/release.yml` 在 `Publish release` 之前生成 `mobile-release.json` 时，必须按规范 tag 自行拼接 `https://github.com/{repo}/releases/download/{tag}/{name}` 与 `https://github.com/{repo}/releases/tag/{tag}`，严禁直接读取草稿 Release API 返回的 `item["url"]` / `rel["url"]`（草稿态为 `.../untagged-<hash>/...`，发布后 404）**，并仅针对 `html_url` 与 `assets[*].browser_download_url` 校验不含 `untagged-`（严禁对包含 `body` 更新日志正文的整段 JSON 做 `"untagged-" in rendered` 子串扫描，否则 `CHANGELOG.md` 提及该词时会误拦发布），配套 `internal/repoguard/workflow_contract_test.go` 守卫。
   2. **Android/iOS 客户端读取 `mobile-release.json` 后须经 `UpdateMirrorPolicy.canonicalizeReleaseUrl` 兜底将历史已发布的 `untagged-<hash>` URL 归一化为 `<tag>`**，确保即使服务端清单含历史脏数据也能正常下载校验。
   3. **国内阿里云深圳镜像 URL 请求须先直连（`Proxy.NO_PROXY` / 直连 `URLSession`）再回退代理客户端（与 `probeSources` 测速一致）**，避免用户开启系统/手动海外代理时测速绿灯而实际更新走代理失败。
   4. **`AUTO` 模式镜像失败回退 GitHub 也失败时，必须拼接并保留 `Mirror: ... | GitHub: ...` 双源错误；`UpdateErrorGuide` 须按 `sourceMode`（`MIRROR` / `AUTO` / `GITHUB`）渲染对应来源的标题、说明与排查建议**，禁止在深圳镜像模式下仍把报错文案硬编码为“连接 GitHub 失败”。

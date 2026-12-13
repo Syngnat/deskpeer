@@ -330,7 +330,8 @@ func TestReleaseWorkflowMobileManifestUsesCanonicalTagURLs(t *testing.T) {
 		`f"https://github.com/{repo}/releases/download/{tag}/{name}"`,
 		`f"https://github.com/{repo}/releases/tag/{tag}"`,
 		`"tag_name": tag`,
-		`if "untagged-" in rendered:`,
+		`urls = [manifest["html_url"], *(a["browser_download_url"] for a in assets)]`,
+		`if any("untagged-" in u for u in urls):`,
 	} {
 		if !strings.Contains(block, want) {
 			t.Fatalf("release.yml mobile-release.json generator missing canonical URL contract %q", want)
@@ -339,9 +340,10 @@ func TestReleaseWorkflowMobileManifestUsesCanonicalTagURLs(t *testing.T) {
 	for _, forbidden := range []string{
 		`item.get("url")`,
 		`rel.get("url")`,
+		`if "untagged-" in rendered:`,
 	} {
 		if strings.Contains(block, forbidden) {
-			t.Fatalf("release.yml mobile-release.json must not copy draft release API URL %q (produces broken untagged-<hash> links)", forbidden)
+			t.Fatalf("release.yml mobile-release.json must not contain %q (draft URL copy or prose-scanning false positive)", forbidden)
 		}
 	}
 }
