@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -223,7 +224,7 @@ func decodeWorkspaceURI(raw string) (string, bool) {
 		if len(pathPart) >= 3 && pathPart[0] == '/' && isASCIIAlpha(pathPart[1]) && pathPart[2] == ':' {
 			pathPart = pathPart[1:]
 		}
-		if runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" && (isWindowsDrivePath(pathPart) || strings.HasPrefix(pathPart, "//")) {
 			pathPart = filepath.FromSlash(pathPart)
 		}
 		s = pathPart
@@ -232,17 +233,21 @@ func decodeWorkspaceURI(raw string) (string, bool) {
 	if s == "" || !isAbsPathAnyOS(s) {
 		return "", false
 	}
+	if runtime.GOOS == "windows" && strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") {
+		return path.Clean(s), true
+	}
 	return filepath.Clean(s), true
 }
 
 func isAbsPathAnyOS(p string) bool {
-	if filepath.IsAbs(p) {
+	if filepath.IsAbs(p) || isWindowsDrivePath(p) {
 		return true
 	}
-	if len(p) >= 3 && isASCIIAlpha(p[0]) && p[1] == ':' && (p[2] == '/' || p[2] == '\\') {
-		return true
-	}
-	return strings.HasPrefix(p, "//") || strings.HasPrefix(p, `\\`)
+	return strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\\`)
+}
+
+func isWindowsDrivePath(p string) bool {
+	return len(p) >= 3 && isASCIIAlpha(p[0]) && p[1] == ':' && (p[2] == '/' || p[2] == '\\')
 }
 
 func isASCIIAlpha(b byte) bool {

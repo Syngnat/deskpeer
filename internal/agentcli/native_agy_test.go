@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -200,11 +199,14 @@ func TestDiscoverNativeAgyCLIAndClientSessionsAndWorkspaces(t *testing.T) {
 }
 
 func TestDecodeWorkspaceURI(t *testing.T) {
-	if got, ok := decodeWorkspaceURI("file:///tmp/my%20workspace"); !ok || (got != "/tmp/my workspace" && runtime.GOOS != "windows") {
+	if got, ok := decodeWorkspaceURI("file:///tmp/my%20workspace"); !ok || got != "/tmp/my workspace" {
 		t.Fatalf("unexpected POSIX URI decode: %q (ok=%v)", got, ok)
 	}
 	if got, ok := decodeWorkspaceURI("file:///C:/Users/dev/my%20app"); !ok || (got != `C:/Users/dev/my app` && got != `C:\Users\dev\my app`) {
 		t.Fatalf("unexpected Windows URI decode: %q (ok=%v)", got, ok)
+	}
+	if got, ok := decodeWorkspaceURI("relative/path"); ok {
+		t.Fatalf("expected relative path to be rejected, got %q", got)
 	}
 }
 
