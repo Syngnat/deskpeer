@@ -140,6 +140,32 @@ func TestMockPresenterLifecycleViewportAndOcclusion(t *testing.T) {
 	}
 }
 
+func TestMockPresenterPrimeSurfaceRendersWhileHidden(t *testing.T) {
+	m := NewMockPresenter()
+	if err := m.Init(0x5678, 1920, 1080, true); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	m.SetVisible(false)
+	gpuSurf := &fakeDecodedSurface{w: 1920, h: 1080, texHandle: 0xBEEF}
+	if err := m.PrimeSurface(context.Background(), gpuSurf); err != nil {
+		t.Fatalf("PrimeSurface while hidden: %v", err)
+	}
+	st := m.Stats()
+	if st.PresentedFrames != 1 || st.ZeroCopyFrames != 1 || st.DroppedFrames != 0 {
+		t.Fatalf("PrimeSurface stats = %+v, want Presented=1 ZeroCopy=1 Dropped=0", st)
+	}
+	if got := m.PrimedWhileHidden(); got != 1 {
+		t.Fatalf("PrimedWhileHidden = %d, want 1", got)
+	}
+	// Regular PresentSurface while still hidden keeps the existing drop-while-hidden contract.
+	if err := m.PresentSurface(context.Background(), gpuSurf); err != nil {
+		t.Fatalf("PresentSurface while hidden: %v", err)
+	}
+	if got := m.Stats().DroppedFrames; got != 1 {
+		t.Fatalf("DroppedFrames after hidden PresentSurface = %d, want 1", got)
+	}
+}
+
 func TestComputeBlitRectsModes(t *testing.T) {
 	// Fit: 1920x1080 into 1000x1000 -> 1000x563 centered vertically.
 	src, dst := computeBlitRects(1920, 1080, 1000, 1000, ScaleModeFit, 0, 0)

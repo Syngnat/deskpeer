@@ -191,6 +191,17 @@ func (p *windowsPresenter) SetVisible(visible bool) {
 }
 
 func (p *windowsPresenter) PresentSurface(ctx context.Context, surface media.DecodedSurface) error {
+	return p.presentSurface(ctx, surface, false)
+}
+
+// PrimeSurface renders surface into the DXGI swapchain even while the child
+// HWND is hidden so the next SetVisible(true) displays the current frame
+// immediately instead of flashing the pre-occlusion back buffer.
+func (p *windowsPresenter) PrimeSurface(ctx context.Context, surface media.DecodedSurface) error {
+	return p.presentSurface(ctx, surface, true)
+}
+
+func (p *windowsPresenter) presentSurface(ctx context.Context, surface media.DecodedSurface, allowHidden bool) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -213,7 +224,7 @@ func (p *windowsPresenter) PresentSurface(ctx context.Context, surface media.Dec
 		p.stats.DroppedFrames++
 		return errors.New("invalid decoded surface dimensions")
 	}
-	if !p.visible {
+	if !p.visible && !allowHidden {
 		p.stats.DroppedFrames++
 		return nil
 	}

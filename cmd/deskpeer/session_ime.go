@@ -16,6 +16,11 @@ const (
 	physicalTextDedupWindow = 80 * time.Millisecond
 )
 
+// imeComposeHoldDuration keeps the MyGo stage active briefly after an IME
+// composition commits so continuous multi-word Chinese/CJK typing does not
+// hide and re-show the native zero-copy child HWND between words (L-146).
+var imeComposeHoldDuration = 2500 * time.Millisecond
+
 // pendingTextKey holds a printable KeyDown that is withheld on macOS until
 // AppKit's interpretKeyEvents: finishes deciding whether the IME consumed it
 // (InputCompose / floating candidate / IME-committed text) or typed raw ASCII.
@@ -72,6 +77,58 @@ func (cs *controllerSession) imeComposeSnapshot() (text string, caret int) {
 	return text, caret
 }
 
+func (cs *controllerSession) stopIMEOccludeHoldTimerLocked() {
+	if cs.imeOccludeHoldTimer != nil {
+		cs.imeOccludeHoldTimer.Stop()
+		cs.imeOccludeHoldTimer = nil
+	}
+}
+
+func (cs *controllerSession) armIMEOccludeHoldLocked() {
+	delay := imeComposeHoldDuration
+	if delay <= 0 {
+		cs.imeOccludeHoldGen++
+		cs.stopIMEOccludeHoldTimerLocked()
+		cs.imeOccludeHoldAtomic.Store(false)
+		return
+	}
+	cs.imeOccludeHoldAtomic.Store(true)
+	cs.imeOccludeHoldGen++
+	gen := cs.imeOccludeHoldGen
+	cs.stopIMEOccludeHoldTimerLocked()
+	cs.imeOccludeHoldTimer = time.AfterFunc(delay, func() {
+		cs.inputMu.Lock()
+		if cs.imeOccludeHoldGen != gen || cs.imeComposing {
+			cs.inputMu.Unlock()
+			return
+		}
+		cs.imeOccludeHoldTimer = nil
+		changed := cs.imeOccludeHoldAtomic.Swap(false)
+		cs.inputMu.Unlock()
+		if changed && !cs.closed.Load() {
+			cs.notifyIMEPreeditChanged()
+		}
+	})
+}
+
+func (cs *controllerSession) clearIMEOccludeHoldLocked() bool {
+	cs.imeOccludeHoldGen++
+	cs.stopIMEOccludeHoldTimerLocked()
+	return cs.imeOccludeHoldAtomic.Swap(false)
+}
+
+func (cs *controllerSession) clearIMEOccludeHold() {
+	if cs == nil {
+		return
+	}
+	cs.inputMu.Lock()
+	changed := cs.clearIMEOccludeHoldLocked()
+	cs.inputMu.Unlock()
+	if changed && !cs.closed.Load() {
+		cs.notifyIMEPreeditChanged()
+	}
+}
+
 func (cs *controllerSession) handleComposeInput(text string, caret int) bool {
 	composing := text != ""
 	cs.inputMu.Lock()
@@ -82,13 +139,17 @@ func (cs *controllerSession) handleComposeInput(text string, caret int) bool {
 	cs.imeComposeText = text
 	if composing {
 		cs.imeComposeCaret = caret
+		cs.imeOccludeHoldGen++
+		cs.stopIMEOccludeHoldTimerLocked()
+		cs.imeOccludeHoldAtomic.Store(true)
 	} else {
 		cs.imeComposeCaret = 0
+		if wasComposing {
+			cs.lastComposeEnded = cs.inputNow()
+			cs.armIMEOccludeHoldLocked()
+		}
 	}
 	cs.imeComposingAtomic.Store(composing)
-	if wasComposing && !composing {
-		cs.lastComposeEnded = cs.inputNow()
-	}
 	cs.inputMu.Unlock()
 	if changed {
 		cs.notifyIMEPreeditChanged()
@@ -115,6 +176,11 @@ func (cs *controllerSession) handleTextInput(text string) bool {
 	if wasComposing {
 		cs.lastComposeEnded = now
 		composeEnded = now
+		cs.armIMEOccludeHoldLocked()
+	} else if cs.imeOccludeHoldAtomic.Load() {
+		// Extend the typing hold across mid-sentence punctuation/ASCII commits
+		// so mixed CJK+English typing never drops out of hold between words.
+		cs.armIMEOccludeHoldLocked()
 	}
 	if cs.shouldDeferTextKeys() {
 		if pending != nil && !wasComposing && !hasNonASCII(text) &&
@@ -219,6 +285,9 @@ func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
 		if textKey && (!hasCommandMods(ev.Mods) || ev.Mods&ui.Super != 0) {
 			cs.lastPhysicalKey = cs.inputNow()
 			cs.lastPhysicalUIKey = textUIKey
+			if !hasCommandMods(ev.Mods) && cs.imeOccludeHoldAtomic.Load() {
+				cs.armIMEOccludeHoldLocked()
+			}
 		}
 	} else {
 		wasHeld := cs.heldKeys[key]

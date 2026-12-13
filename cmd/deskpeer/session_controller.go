@@ -252,6 +252,9 @@ type controllerSession struct {
 	heldMouseButtonsCount    atomic.Int32
 	imeComposing             bool
 	imeComposingAtomic       atomic.Bool
+	imeOccludeHoldAtomic     atomic.Bool
+	imeOccludeHoldTimer      *time.Timer
+	imeOccludeHoldGen        uint64
 	imeComposeText           string
 	imeComposeCaret          int
 	lastComposeEnded         time.Time
@@ -1907,8 +1910,9 @@ func (cs *controllerSession) releaseHeldKeys() {
 	cs.imeComposeText = ""
 	cs.imeComposeCaret = 0
 	cs.imeComposingAtomic.Store(false)
+	wasHeldOcclude := cs.clearIMEOccludeHoldLocked()
 	cs.inputMu.Unlock()
-	if wasComposing {
+	if wasComposing || wasHeldOcclude {
 		cs.notifyIMEPreeditChanged()
 	}
 	for _, k := range keys {
@@ -2833,12 +2837,13 @@ func (cs *controllerSession) releaseAll() {
 	cs.imeComposeText = ""
 	cs.imeComposeCaret = 0
 	cs.imeComposingAtomic.Store(false)
+	wasHeldOcclude := cs.clearIMEOccludeHoldLocked()
 	x, y := cs.lastPointerX, cs.lastPointerY
 	if x == 0 && y == 0 {
 		x, y = 0.5, 0.5
 	}
 	cs.inputMu.Unlock()
-	if wasComposing {
+	if wasComposing || wasHeldOcclude {
 		cs.notifyIMEPreeditChanged()
 	}
 	cs.unlockRelativeMouse()

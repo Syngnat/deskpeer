@@ -61,6 +61,7 @@ func (cs *controllerSession) closeNativeR3() {
 	if cs == nil {
 		return
 	}
+	cs.clearIMEOccludeHold()
 	cs.closeNativePresenter()
 	cs.clearFECReaders()
 	cs.unlockRelativeMouse()
@@ -129,7 +130,8 @@ func (cs *controllerSession) nativePresentPathAvailable() bool {
 func isVideoStageOccludedAtomicOnly(cs *controllerSession) bool {
 	if cs == nil || cs.closed.Load() || cs.ended.Load() || !cs.isActiveTab() ||
 		!cs.firstFrameReady.Load() || cs.isNonDesktopMode() || cs.isFileManagerOpen() ||
-		cs.fileDragOver.Load() || cs.fileTransferVisible.Load() || cs.imeComposingAtomic.Load() ||
+		cs.fileDragOver.Load() || cs.fileTransferVisible.Load() ||
+		cs.imeComposingAtomic.Load() || cs.imeOccludeHoldAtomic.Load() ||
 		strings.TrimSpace(cs.sessionToastSnapshot()) != "" {
 		return true
 	}
@@ -304,6 +306,12 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 	b.mu.Lock()
 	p := b.presenter
 	if occluded || p == nil || b.unavailable.Load() {
+		b.mu.Unlock()
+		// Populate CPU planes FIRST while the native presenter is still visible
+		// so the GPU readback stall never exposes a blank/stale MyGo surface.
+		populateFrameFromDecodedSurface(frame, surf)
+		b.mu.Lock()
+		p = b.presenter
 		if p != nil && b.visible {
 			b.visible = false
 			p.SetVisible(false)
@@ -311,29 +319,46 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 		b.bitmapSynced, b.needsPresent = true, true
 		b.mu.Unlock()
 		cs.setDirectDisplayActive(false)
-		populateFrameFromDecodedSurface(frame, surf)
 		return false
 	}
-	if !b.visible {
-		b.visible = true
-		p.SetVisible(true)
-	}
+	wasVisible := b.visible
 	b.mu.Unlock()
 
-	if err := p.PresentSurface(context.Background(), surf); err != nil {
+	var presentErr error
+	madeVisible := false
+	if !wasVisible {
+		if pp, ok := p.(display.PrimeablePresenter); ok {
+			presentErr = pp.PrimeSurface(context.Background(), surf)
+			if presentErr == nil {
+				p.SetVisible(true)
+				madeVisible = true
+			}
+		} else {
+			p.SetVisible(true)
+			madeVisible = true
+			presentErr = p.PresentSurface(context.Background(), surf)
+		}
+	} else {
+		presentErr = p.PresentSurface(context.Background(), surf)
+	}
+	if presentErr != nil {
+		populateFrameFromDecodedSurface(frame, surf)
 		b.mu.Lock()
-		if b.visible && b.presenter == p {
+		if (b.visible || madeVisible) && b.presenter == p {
 			b.visible = false
 			p.SetVisible(false)
 		}
 		b.bitmapSynced, b.needsPresent = true, true
 		b.mu.Unlock()
 		cs.setDirectDisplayActive(false)
-		populateFrameFromDecodedSurface(frame, surf)
 		return false
 	}
 	b.mu.Lock()
-	b.bitmapSynced, b.needsPresent, b.presentedFrame = false, false, frame
+	if b.presenter != p {
+		b.mu.Unlock()
+		return false
+	}
+	b.visible, b.bitmapSynced, b.needsPresent, b.presentedFrame = true, false, false, frame
 	b.mu.Unlock()
 	cs.setDirectDisplayActive(true)
 	return true
@@ -431,17 +456,23 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 	if cs.refreshOccludedUIPartAndCheck() {
 		b.mu.Lock()
 		p := b.presenter
+		needSync := p != nil && !b.bitmapSynced
+		b.mu.Unlock()
+		if needSync {
+			// Sync the latest presented GPU surface into cs.bitmap BEFORE hiding
+			// the native presenter HWND so MyGo paints a fresh frame immediately
+			// instead of flashing blank/stale during GPU readback.
+			cs.syncPresentedSurfaceToBitmap()
+		}
+		b.mu.Lock()
+		p = b.presenter
 		if p != nil && b.visible {
 			b.visible = false
 			p.SetVisible(false)
 		}
-		needSync := p != nil && !b.bitmapSynced
 		b.bitmapSynced, b.needsPresent = true, true
 		b.mu.Unlock()
 		cs.setDirectDisplayActive(false)
-		if needSync {
-			cs.syncPresentedSurfaceToBitmap()
-		}
 		return false
 	}
 
@@ -503,10 +534,21 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 	madeVisible := false
 	if hasNative && (needPresent || pres != lastPresented) {
 		if !wasVisible {
-			p.SetVisible(true)
-			madeVisible = true
+			if pp, ok := p.(display.PrimeablePresenter); ok {
+				presentErr = pp.PrimeSurface(context.Background(), surf)
+				if presentErr == nil {
+					p.SetVisible(true)
+					madeVisible = true
+				}
+			} else {
+				p.SetVisible(true)
+				madeVisible = true
+				presentErr = p.PresentSurface(context.Background(), surf)
+			}
+		} else {
+			presentErr = p.PresentSurface(context.Background(), surf)
 		}
-		if presentErr = p.PresentSurface(context.Background(), surf); presentErr != nil {
+		if presentErr != nil {
 			populateFrameFromDecodedSurface(pres, surf)
 		}
 	}

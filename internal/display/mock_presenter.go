@@ -22,10 +22,12 @@ type MockPresenter struct {
 	lastW       int
 	lastH       int
 	stats       PresenterStats
-	stageHoleX  int
-	stageHoleY  int
-	stageHoleW  int
-	stageHoleH  int
+	stageHoleX        int
+	stageHoleY        int
+	stageHoleW        int
+	stageHoleH        int
+	primedWhileHidden uint64
+	visibilityToggles uint64
 }
 
 // NewMockPresenter returns a deterministic VideoPresenter for testing.
@@ -82,8 +84,26 @@ func (m *MockPresenter) SetVisible(visible bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.closed {
+		if m.visible != visible {
+			m.visibilityToggles++
+		}
 		m.visible = visible
 	}
+}
+
+// PrimedWhileHidden reports how many times PrimeSurface rendered into the
+// backing surface while hidden before SetVisible(true).
+func (m *MockPresenter) PrimedWhileHidden() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.primedWhileHidden
+}
+
+// VisibilityToggles reports how many times SetVisible actually changed state.
+func (m *MockPresenter) VisibilityToggles() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.visibilityToggles
 }
 
 // SetStageHole records the capsule cut-out requested by the session chrome.
@@ -104,6 +124,14 @@ func (m *MockPresenter) StageHole() (x, y, w, h int) {
 }
 
 func (m *MockPresenter) PresentSurface(ctx context.Context, surface media.DecodedSurface) error {
+	return m.presentSurface(ctx, surface, false)
+}
+
+func (m *MockPresenter) PrimeSurface(ctx context.Context, surface media.DecodedSurface) error {
+	return m.presentSurface(ctx, surface, true)
+}
+
+func (m *MockPresenter) presentSurface(ctx context.Context, surface media.DecodedSurface, allowHidden bool) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -126,9 +154,12 @@ func (m *MockPresenter) PresentSurface(ctx context.Context, surface media.Decode
 		m.stats.DroppedFrames++
 		return errors.New("invalid decoded surface dimensions")
 	}
-	if !m.visible {
+	if !m.visible && !allowHidden {
 		m.stats.DroppedFrames++
 		return nil
+	}
+	if !m.visible && allowHidden {
+		m.primedWhileHidden++
 	}
 	m.lastW = w
 	m.lastH = h
