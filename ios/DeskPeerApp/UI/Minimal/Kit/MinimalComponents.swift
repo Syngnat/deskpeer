@@ -102,11 +102,13 @@ func minimalDeviceMetaText(_ device: Device) -> String {
         if device.role.lowercased() == "controller" { return L10n.t("控制器") }
         return device.online ? L10n.t("在线") : L10n.t("离线")
     }()
+    let verPart = device.appVersion.isEmpty ? "" : " · v\(device.appVersion)"
     let code = RemoteCodeFormatter.format(device.deviceCode)
-    return code.isEmpty ? "\(platform) · \(status)" : "\(platform) · \(status) · \(code)"
+    return code.isEmpty ? "\(platform)\(verPart) · \(status)" : "\(platform)\(verPart) · \(status) · \(code)"
 }
 
 struct MinimalDeviceRow: View {
+    @EnvironmentObject private var vm: AppViewModel
     @Environment(\.deskPeerPalette) private var p
     let device: Device
     let onTap: () -> Void
@@ -132,6 +134,7 @@ struct MinimalDeviceRow: View {
                     .font(.system(size: 12))
                     .foregroundStyle(p.textMuted)
                     .lineLimit(1)
+                DeviceUpdateStatusPill(device: device, latestHostVersion: vm.latestKnownHostVersion)
             }
             Spacer(minLength: 0)
 

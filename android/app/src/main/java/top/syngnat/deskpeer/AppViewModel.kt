@@ -31,6 +31,7 @@ import top.syngnat.deskpeer.core.model.CustomIceRequest
 import top.syngnat.deskpeer.core.model.CustomIceResponse
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.DevicePatch
+import top.syngnat.deskpeer.core.model.DeviceUpdateStatus
 import top.syngnat.deskpeer.core.model.IceCredentials
 import top.syngnat.deskpeer.core.model.Permissions
 import top.syngnat.deskpeer.core.model.PresencePayload
@@ -68,6 +69,10 @@ import top.syngnat.deskpeer.core.update.UpdateProxyConfig
 import top.syngnat.deskpeer.core.update.UpdateSourceMode
 import top.syngnat.deskpeer.core.update.UpdateSourceProbeSummary
 import top.syngnat.deskpeer.core.update.UpdateUiState
+import top.syngnat.deskpeer.core.update.isRemoteHostOutdated
+import top.syngnat.deskpeer.core.update.maxHostVersion
+import top.syngnat.deskpeer.core.update.normalizeHostVersion
+import top.syngnat.deskpeer.core.update.summarizeRemoteUpdateFleet
 import top.syngnat.deskpeer.service.SessionForegroundService
 import top.syngnat.deskpeer.service.SessionServiceBus
 import org.webrtc.HardwareVideoDecodeCapabilities
@@ -115,6 +120,9 @@ data class AppUiState(
     val updateSourceProbing: Boolean = false,
     val updateSourceProbe: UpdateSourceProbeSummary? = null,
     val updateMirrorConfigured: Boolean = BuildConfig.DESKPEER_MIRROR_BASE.isNotBlank(),
+    val latestKnownHostVersion: String = normalizeHostVersion(BuildConfig.VERSION_NAME),
+    val remoteUpdateAllBusy: Boolean = false,
+    val remoteUpdateDeviceBusyIds: Set<String> = emptySet(),
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -235,6 +243,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 pendingGuestPin = null
                 sessionEngine?.close()
                 SessionForegroundService.stop(app)
+            }
+        }
+        viewModelScope.launch {
+            container.update.state.collect { st ->
+                val latest = maxHostVersion(BuildConfig.VERSION_NAME, st.available?.version.orEmpty())
+                if (latest.isNotEmpty() && latest != _uiState.value.latestKnownHostVersion) {
+                    updateUi { it.copy(latestKnownHostVersion = latest) }
+                }
             }
         }
         pingSignaling()
@@ -1402,6 +1418,129 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun triggerRemoteDeviceUpdate(device: Device) {
+        val snapshot = _uiState.value
+        if (!snapshot.loggedIn || device.id.isBlank() || device.id in snapshot.remoteUpdateDeviceBusyIds) return
+        val targetVer = snapshot.latestKnownHostVersion
+        updateUi { it.copy(remoteUpdateDeviceBusyIds = it.remoteUpdateDeviceBusyIds + device.id) }
+        viewModelScope.launch {
+            runCatching { api.triggerDeviceUpdate(device.id, targetVer) }
+                .onSuccess { res ->
+                    val nowSec = Wire.nowSeconds()
+                    updateUi { st ->
+                        val nextBusy = st.remoteUpdateDeviceBusyIds - device.id
+                        if (!res.accepted) {
+                            st.copy(
+                                remoteUpdateDeviceBusyIds = nextBusy,
+                                notice = remoteUpdateSkipReasonMessage(res.reason),
+                            )
+                        } else {
+                            val nextDevices = st.devices.map { d ->
+                                if (d.id == device.id) {
+                                    d.copy(
+                                        updateStatus = DeviceUpdateStatus(
+                                            requestId = res.requestId,
+                                            deviceId = device.id,
+                                            phase = "queued",
+                                            currentVersion = d.appVersion,
+                                            targetVersion = targetVer,
+                                            updatedAt = nowSec,
+                                        ),
+                                    )
+                                } else {
+                                    d
+                                }
+                            }
+                            st.copy(
+                                devices = nextDevices,
+                                remoteUpdateDeviceBusyIds = nextBusy,
+                                notice = app.getString(R.string.remote_update_sent_single),
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    updateUi {
+                        it.copy(
+                            remoteUpdateDeviceBusyIds = it.remoteUpdateDeviceBusyIds - device.id,
+                            error = app.getString(R.string.remote_update_failed_single, humanError(err)),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun triggerRemoteUpdateAll() {
+        val snapshot = _uiState.value
+        if (!snapshot.loggedIn || snapshot.remoteUpdateAllBusy) return
+        val summary = summarizeRemoteUpdateFleet(snapshot.devices, snapshot.latestKnownHostVersion)
+        if (summary.updatableOnlineCount == 0) {
+            val msg = if (summary.updatingCount > 0) {
+                app.getString(R.string.remote_update_already_updating_all)
+            } else {
+                app.getString(R.string.remote_update_none_available)
+            }
+            updateUi { it.copy(notice = msg) }
+            return
+        }
+        val targetVer = summary.targetVersion
+        updateUi { it.copy(remoteUpdateAllBusy = true) }
+        viewModelScope.launch {
+            runCatching { api.triggerUpdateAllDevices(targetVer) }
+                .onSuccess { resp ->
+                    val acceptedIds = resp.results.filter { it.accepted }.map { it.deviceId }.toSet()
+                    val nowSec = Wire.nowSeconds()
+                    val noticeMsg = when {
+                        resp.dispatched > 0 && resp.skipped > 0 ->
+                            app.getString(R.string.remote_update_started_all_with_skipped, resp.dispatched, resp.skipped)
+                        resp.dispatched > 0 ->
+                            app.getString(R.string.remote_update_started_all, resp.dispatched)
+                        else ->
+                            app.getString(R.string.remote_update_none_available)
+                    }
+                    updateUi { st ->
+                        val nextDevices = st.devices.map { d ->
+                            if (d.id in acceptedIds) {
+                                d.copy(
+                                    updateStatus = DeviceUpdateStatus(
+                                        requestId = resp.requestId,
+                                        deviceId = d.id,
+                                        phase = "queued",
+                                        currentVersion = d.appVersion,
+                                        targetVersion = targetVer,
+                                        updatedAt = nowSec,
+                                    ),
+                                )
+                            } else {
+                                d
+                            }
+                        }
+                        st.copy(
+                            devices = nextDevices,
+                            remoteUpdateAllBusy = false,
+                            notice = noticeMsg,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    updateUi {
+                        it.copy(
+                            remoteUpdateAllBusy = false,
+                            error = app.getString(R.string.remote_update_failed_all, humanError(err)),
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun remoteUpdateSkipReasonMessage(reason: String): String = when (reason.trim().lowercase()) {
+        "offline" -> app.getString(R.string.remote_update_reason_offline)
+        "unsupported" -> app.getString(R.string.remote_update_reason_unsupported)
+        "up_to_date" -> app.getString(R.string.remote_update_reason_up_to_date)
+        "already_updating" -> app.getString(R.string.remote_update_reason_already_updating)
+        else -> app.getString(R.string.remote_update_reason_generic)
+    }
+
     fun approveQrLogin(qrIdOrUri: String, onDone: (Boolean) -> Unit = {}) {
         if (!_uiState.value.loggedIn || qrIdOrUri.isBlank()) {
             onDone(false)
@@ -1535,6 +1674,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             ClientHelloPayload(
                                 platform = "android",
                                 deviceName = controllerName(),
+                                appVersion = normalizeHostVersion(BuildConfig.VERSION_NAME),
                                 capabilities = listOf("preferences-sync", "presence"),
                             ),
                         ),
@@ -1586,19 +1726,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }.getOrNull() ?: return
                 if (presence.deviceId.isNotBlank()) {
                     var found = false
+                    var upgradedNotice: String? = null
                     updateUi { st ->
                         val updated = Device.filterVisibleDevices(
                             st.devices.map { d ->
                                 if (d.id == presence.deviceId) {
                                     found = true
-                                    d.copy(online = presence.online)
+                                    val prevVersion = d.appVersion
+                                    val nextVersion = presence.appVersion.trim().ifBlank { d.appVersion }
+                                    val nextCapable = if (presence.online) presence.remoteUpdateCapable else false
+                                    val prevStatus = d.updateStatus
+                                    val nextStatus = when {
+                                        !presence.online -> prevStatus
+                                        prevStatus != null && (prevStatus.phase == "restarting" || !isRemoteHostOutdated(nextVersion, st.latestKnownHostVersion)) -> {
+                                            if (nextVersion.isNotBlank() && nextVersion != prevVersion) {
+                                                upgradedNotice = app.getString(R.string.remote_update_completed_notice, d.name, nextVersion)
+                                            }
+                                            null
+                                        }
+                                        else -> prevStatus
+                                    }
+                                    d.copy(
+                                        online = presence.online,
+                                        appVersion = nextVersion,
+                                        remoteUpdateCapable = nextCapable,
+                                        updateStatus = nextStatus,
+                                    )
                                 } else {
                                     d
                                 }
                             },
                             api.currentControllerId(),
                         )
-                        st.copy(devices = updated)
+                        st.copy(devices = updated, notice = upgradedNotice ?: st.notice)
                     }
                     if (!found && presence.online) {
                         viewModelScope.launch {
@@ -1607,6 +1767,40 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     }
+                }
+            }
+            Wire.TYPE_DEVICE_UPDATE_STATUS -> {
+                val elem = envelope.payload ?: return
+                val status = runCatching {
+                    Wire.json.decodeFromJsonElement<DeviceUpdateStatus>(elem)
+                }.getOrNull() ?: return
+                val devId = status.deviceId.trim().ifBlank { envelope.deviceId.orEmpty().trim() }
+                if (devId.isEmpty()) return
+                val normalized = status.copy(deviceId = devId)
+                updateUi { st ->
+                    var devName = devId
+                    val nextDevices = st.devices.map { d ->
+                        if (d.id == devId) {
+                            devName = d.name.ifBlank { devId }
+                            val nextVer = normalized.currentVersion.trim().ifBlank { d.appVersion }
+                            d.copy(appVersion = nextVer, updateStatus = normalized)
+                        } else {
+                            d
+                        }
+                    }
+                    val nextNotice = when (normalized.phase.trim().lowercase()) {
+                        "skipped" -> app.getString(R.string.remote_update_skipped_session_notice, devName)
+                        else -> st.notice
+                    }
+                    val nextError = when (normalized.phase.trim().lowercase()) {
+                        "failed" -> app.getString(
+                            R.string.remote_update_host_failed_notice,
+                            devName,
+                            normalized.error.trim().ifBlank { app.getString(R.string.remote_update_phase_failed) },
+                        )
+                        else -> st.error
+                    }
+                    st.copy(devices = nextDevices, notice = nextNotice, error = nextError)
                 }
             }
         }

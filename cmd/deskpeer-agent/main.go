@@ -22,6 +22,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/agentcli"
 	"syngnat.top/deskpeer/internal/audio"
+	"syngnat.top/deskpeer/internal/buildinfo"
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
@@ -42,6 +43,7 @@ import (
 	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/terminal"
 	"syngnat.top/deskpeer/internal/unattended"
+	"syngnat.top/deskpeer/internal/updatecache"
 	"syngnat.top/deskpeer/internal/videostream"
 	"syngnat.top/deskpeer/internal/winlock"
 	"syngnat.top/deskpeer/internal/wol"
@@ -111,8 +113,13 @@ type agent struct {
 	wolIface           string
 	wolLimiter         wolRelayRateLimiter
 	detectMACFn        func() string
-	detectMACsFn       func() []wol.DetectedMAC
-	wakeFn             func(wol.WakeOptions) (wol.WakeResult, error)
+	detectMACsFn           func() []wol.DetectedMAC
+	wakeFn                 func(wol.WakeOptions) (wol.WakeResult, error)
+	remoteUpdateBusy       atomic.Bool
+	remoteUpdateDirFn      func() (string, bool)
+	remoteUpdateSourceFn   func() (*updatecache.ResumableSource, string, string)
+	remoteUpdateExitFn     func()
+	remoteUpdateStatusSink func(protocol.DeviceUpdateStatusPayload)
 
 	mu       sync.Mutex
 	current  *liveSession
@@ -826,7 +833,7 @@ func run() error {
 			a.setSignalConn(ws)
 			helloCaps := a.helloCapabilitiesForRun()
 			hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", deviceID, "", protocol.ClientHelloPayload{
-				Platform: runtime.GOOS, DeviceName: deviceName(), Capabilities: helloCaps,
+				Platform: runtime.GOOS, DeviceName: deviceName(), AppVersion: buildinfo.AppVersion(), Capabilities: helloCaps,
 			})
 			if err != nil {
 				return err
@@ -961,6 +968,8 @@ func (a *agent) listen(ctx context.Context, ws *client.SignalConn) error {
 			}
 		case protocol.TypeWoLRequest:
 			go a.handleWoLRequest(env)
+		case protocol.TypeDeviceUpdateRequest:
+			go a.handleRemoteUpdateRequest(ctx, env)
 		case protocol.TypeGrantRequest:
 			go a.handleGrantRequest(env)
 		}

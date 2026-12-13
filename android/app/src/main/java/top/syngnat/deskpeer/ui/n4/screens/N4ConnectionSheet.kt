@@ -48,12 +48,15 @@ import top.syngnat.deskpeer.ui.design.components.SegmentItem
 @Composable
 fun N4ConnectionPrepSheet(
     device: Device,
+    latestHostVersion: String = "",
+    updateBusy: Boolean = false,
     forceTurn: Boolean,
     defaultPointerMode: String,
     onSetForceTurn: (Boolean) -> Unit,
     onSetDefaultPointerMode: (String) -> Unit,
     onDismiss: () -> Unit,
     onWake: () -> Unit = {},
+    onTriggerUpdate: () -> Unit = {},
     onConnect: (pin: String?, sessionKind: String) -> Unit,
 ) {
     val n4 = LocalN4Palette.current
@@ -91,6 +94,12 @@ fun N4ConnectionPrepSheet(
                     fontFamily = FontFamily.Monospace,
                 )
             }
+            N4ConnectionSheetRemoteUpdateCard(
+                device = device,
+                latestHostVersion = latestHostVersion,
+                busy = updateBusy,
+                onTriggerUpdate = onTriggerUpdate,
+            )
 
             if (!device.online && device.macAddress.isNotBlank()) {
                 DesignCard(padding = N4TokensGen.SpaceS4, gap = 0.dp) {

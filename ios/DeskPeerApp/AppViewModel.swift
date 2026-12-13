@@ -381,6 +381,12 @@ final class AppViewModel: ObservableObject {
     @Published var updateState = UpdateUiState()
     @Published var showUpdatePrompt = false
     @Published var downloadedIpaShareItem: DownloadedIpaShareItem?
+    @Published var remoteUpdateAllBusy = false
+    @Published var remoteUpdateDeviceBusyIds: Set<String> = []
+
+    var latestKnownHostVersion: String {
+        RemoteHostUpdatePolicy.maxVersion(currentAppVersion, updateState.available?.version ?? "")
+    }
 
     let store: SecureStoreProtocol
     let api: ApiClient
@@ -976,6 +982,95 @@ final class AppViewModel: ObservableObject {
             }
         } catch {
             showToast(friendlyError(error))
+        }
+    }
+
+    func triggerRemoteDeviceUpdate(_ device: Device) async {
+        guard user != nil, !device.id.isEmpty, !remoteUpdateDeviceBusyIds.contains(device.id) else { return }
+        let targetVer = latestKnownHostVersion
+        remoteUpdateDeviceBusyIds.insert(device.id)
+        defer { remoteUpdateDeviceBusyIds.remove(device.id) }
+        do {
+            let res = try await api.triggerDeviceUpdate(id: device.id, targetVersion: targetVer)
+            if !res.accepted {
+                showToast(remoteUpdateSkipReasonMessage(res.reason))
+                return
+            }
+            let nowSec = Wire.nowSeconds()
+            devices = devices.map { d in
+                guard d.id == device.id else { return d }
+                var copy = d
+                copy.updateStatus = DeviceUpdateStatus(
+                    requestId: res.requestId,
+                    deviceId: d.id,
+                    phase: "queued",
+                    currentVersion: d.appVersion,
+                    targetVersion: targetVer,
+                    updatedAt: nowSec
+                )
+                return copy
+            }
+            showToast(L10n.t("已向被控端发送更新指令。"))
+        } catch {
+            showToast(L10n.f("下发被控端更新失败：%@", friendlyError(error)))
+        }
+    }
+
+    func triggerRemoteUpdateAll() async {
+        guard user != nil, !remoteUpdateAllBusy else { return }
+        let summary = RemoteHostUpdatePolicy.summarize(devices: devices, latestVersion: latestKnownHostVersion)
+        guard summary.updatableOnlineCount > 0 else {
+            if summary.updatingCount > 0 {
+                showToast(L10n.t("目标被控端已在更新中。"))
+            } else {
+                showToast(L10n.t("当前没有可远程一键更新的在线被控端。"))
+            }
+            return
+        }
+        remoteUpdateAllBusy = true
+        defer { remoteUpdateAllBusy = false }
+        let targetVer = summary.targetVersion
+        do {
+            let resp = try await api.triggerUpdateAllDevices(targetVersion: targetVer)
+            let acceptedIds = Set(resp.results.filter(\.accepted).map(\.deviceId))
+            let nowSec = Wire.nowSeconds()
+            devices = devices.map { d in
+                guard acceptedIds.contains(d.id) else { return d }
+                var copy = d
+                copy.updateStatus = DeviceUpdateStatus(
+                    requestId: resp.requestId,
+                    deviceId: d.id,
+                    phase: "queued",
+                    currentVersion: d.appVersion,
+                    targetVersion: targetVer,
+                    updatedAt: nowSec
+                )
+                return copy
+            }
+            if resp.dispatched > 0 && resp.skipped > 0 {
+                showToast(L10n.f("已向 %ld 台被控端下发更新（%ld 台跳过）。", resp.dispatched, resp.skipped))
+            } else if resp.dispatched > 0 {
+                showToast(L10n.f("已向 %ld 台被控端下发更新。", resp.dispatched))
+            } else {
+                showToast(L10n.t("当前没有可远程一键更新的在线被控端。"))
+            }
+        } catch {
+            showToast(L10n.f("批量更新被控端失败：%@", friendlyError(error)))
+        }
+    }
+
+    private func remoteUpdateSkipReasonMessage(_ reason: String) -> String {
+        switch reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "offline":
+            return L10n.t("目标被控端当前离线。")
+        case "unsupported":
+            return L10n.t("目标被控端暂不支持远程自动更新，请先在其本机升级一次。")
+        case "up_to_date":
+            return L10n.t("目标被控端已是最新版本。")
+        case "already_updating":
+            return L10n.t("目标被控端正在更新中。")
+        default:
+            return L10n.t("无法在该被控端启动远程更新。")
         }
     }
 
@@ -1944,6 +2039,7 @@ final class AppViewModel: ObservableObject {
                         payloadObject: ClientHelloPayload(
                             platform: "ios",
                             deviceName: UIDevice.current.name,
+                            appVersion: RemoteHostUpdatePolicy.normalizeVersion(self.currentAppVersion),
                             capabilities: ["preferences-sync", "presence"]
                         )
                     )
@@ -2004,11 +2100,28 @@ final class AppViewModel: ObservableObject {
                 return
             }
             var found = false
+            var upgradedNotice: String?
+            let latestVer = latestKnownHostVersion
             var updatedList = devices.map { device -> Device in
                 if device.id == presence.deviceId {
                     found = true
                     var copy = device
+                    let prevVer = copy.appVersion
                     copy.online = presence.online
+                    let trimmedVer = presence.appVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedVer.isEmpty {
+                        copy.appVersion = trimmedVer
+                    }
+                    copy.remoteUpdateCapable = presence.online ? presence.remoteUpdateCapable : false
+                    if presence.online, let prevStatus = copy.updateStatus {
+                        if prevStatus.phase.lowercased() == "restarting"
+                            || !RemoteHostUpdatePolicy.isOutdated(hostVersion: copy.appVersion, latestVersion: latestVer) {
+                            if !copy.appVersion.isEmpty && copy.appVersion != prevVer {
+                                upgradedNotice = L10n.f("%@ 已更新至 v%@", copy.name, copy.appVersion)
+                            }
+                            copy.updateStatus = nil
+                        }
+                    }
                     return copy
                 }
                 return device
@@ -2016,10 +2129,43 @@ final class AppViewModel: ObservableObject {
             if found {
                 updatedList = filterVisibleDevices(updatedList, controllerId: selfControllerId)
                 devices = updatedList
+                if let upgradedNotice {
+                    showToast(upgradedNotice)
+                }
             } else if presence.online {
                 if let list = try? await api.listDevices() {
                     devices = filterVisibleDevices(list, controllerId: selfControllerId)
                 }
+            }
+        case Wire.typeDeviceUpdateStatus:
+            guard var status = try? env.decodePayload(DeviceUpdateStatus.self) else {
+                return
+            }
+            let devId = status.deviceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (env.deviceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                : status.deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !devId.isEmpty else { return }
+            status.deviceId = devId
+            var devName = devId
+            devices = devices.map { d in
+                guard d.id == devId else { return d }
+                devName = d.name.isEmpty ? devId : d.name
+                var copy = d
+                let curVer = status.currentVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !curVer.isEmpty {
+                    copy.appVersion = curVer
+                }
+                copy.updateStatus = status
+                return copy
+            }
+            switch status.phase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "skipped":
+                showToast(L10n.f("%@ 已跳过更新：设备正在远程会话中", devName))
+            case "failed":
+                let detail = status.error.trimmingCharacters(in: .whitespacesAndNewlines)
+                showToast(L10n.f("%@ 更新失败：%@", devName, detail.isEmpty ? L10n.t("更新失败") : detail))
+            default:
+                break
             }
         default:
             break

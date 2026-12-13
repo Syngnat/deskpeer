@@ -45,6 +45,7 @@ func (a *app) minimalDevicesPage(c *ui.Context, p palette) {
 					a.fleetStatusFilter = 2
 				})
 			})
+			a.renderFleetRemoteUpdateBanner(c, p)
 			if len(list) == 0 {
 				if a.fleetStatusFilter == 2 {
 					minimalPageHint(c, p, icons.SVG(icons.Star), "No favorite devices yet",
@@ -142,8 +143,9 @@ func (a *app) minimalDeviceCard(c *ui.Context, p palette, device client.Device) 
 				ui.Text(c, device.Name).FontSize(14).FontWeight(600).TextColor(p.Text).SingleLine().TruncateMiddle()
 				ui.Text(c, minimalDeviceMeta(device)).FontSize(12).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
 				ui.Box(c).Grow(1)
-				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
 					ui.Text(c, minimalDeviceCardHint(device)).FontSize(12).FontWeight(600).TextColor(p.AccentOnSurface).SingleLine()
+					a.renderFleetDeviceUpdatePill(c, p, device)
 					ui.Box(c).Grow(1)
 					ui.Icon(c, icons.SVG(icons.ArrowRight)).Size(13, 13).TextColor(p.TextMuted)
 				})

@@ -68,10 +68,26 @@ type DeviceSummary struct {
 	PreferredCodec     string
 	LastSeenLabel      string
 	Preview            *ui.Bitmap
-	ActiveSessionCount int
-	IsExternal         bool
-	GrantMode          string
-	GrantID            string
+	ActiveSessionCount  int
+	AppVersion          string
+	RemoteUpdateCapable bool
+	Outdated            bool
+	UpdatePhase         string
+	UpdateProgress      int
+	UpdateTargetVersion string
+	UpdateError         string
+	UpdateBusy          bool
+	IsExternal          bool
+	GrantMode           string
+	GrantID             string
+}
+
+type RemoteUpdateFleetSummary struct {
+	TargetVersion        string
+	OutdatedCount        int
+	UpdatableOnlineCount int
+	UpdatingCount        int
+	Busy                 bool
 }
 
 type AddExternalModalState struct {
@@ -200,6 +216,7 @@ type AppState struct {
 
 	Signal            SignalTelemetry
 	Devices           []DeviceSummary
+	RemoteUpdateFleet RemoteUpdateFleetSummary
 	TotalDeviceCount  int
 	OnlineDeviceCount int
 	SelectedDeviceID  string

@@ -218,6 +218,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - `GET /devices`
 - `POST /devices/enroll`
 - `POST /devices/{id}/wake`（同账号跨公网 Wake-on-LAN 中继唤醒，由服务端向同账号在线 `wol_relay` 能力节点转发 `wol.request` 并聚合 `wol.result` 回执）
+- `POST /devices/{id}/update` / `POST /devices/update-all`（仅限设备所属账号本人触发；服务端按在线、具备 `remote_update` 能力、版本落后与未在更新中等条件筛选同账号被控端并经 WS 下发 `device.update.request`，外部授权与访客令牌一律拒绝）
 - `POST /devices/{id}/rotate-token`
 - `POST /sessions`
 - `POST /sessions/{id}/end`
@@ -256,6 +257,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - `signal.ice`
 - `session.end`
 - `wol.request` / `wol.result`（服务端发起的跨公网 Wake-on-LAN 中继唤醒请求与节点回执）
+- `device.update.request` / `device.update.status`（服务端下发的被控端自更新指令与实时阶段进度回执：`queued`/`checking`/`downloading`/`installing`/`restarting`/`up_to_date`/`skipped`/`failed`）
 - `ping` / `pong`
 - `error`
 
@@ -415,6 +417,17 @@ type Frame struct {
   - 内置 `agy`、`codex`、`claude`、`gemini` 与 `custom` 适配器全部采用直接 `argv` 启动（严禁 `sh -c`/`cmd /c`；位置 prompt 参数前加 `--` 防止选项注入；Windows npm `.cmd`/`.bat` 垫片通过 `ResolveWindowsNpmShim` 校验并解包为 PE `node.exe` + 合法 `.js/.mjs/.cjs` 入口），统一将 NDJSON 与纯文本归约为流式事件；支持宿主机 `deskpeer-agent agents` 管理子命令与本机 `agent-cli-sessions.json` 最近会话索引。
   - 进程隔离与降权：Unix 使用独立进程组（`Setpgid` + `-pgid` 级联清理）；Windows 绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object，且以 `NT AUTHORITY\SYSTEM`（`DeskPeerService`）运行时严禁以 `SYSTEM` 探测或运行任何 Agent CLI，必须经 `WTSQueryUserToken` + `CreateEnvironmentBlock` + `CreateProcessAsUser` 降权至当前活动控制台用户（无登录控制台会话时直接拒绝）。
 - **双模式控制端与终端升级（`internal/terminal`）**：控制端建连入口提供「远程桌面 | Agent CLI」切换；默认展示原生对话流 UI（流式正文、代码块复制、可折叠思考与工具卡片、工作目录选择、历史续聊、停止按钮），并可一键携带 `conversation_id` 切换至受限原版 Agent PTY（`terminal.Options.DisableShellFallback: true` 仅直启白名单 Agent 二进制，绝不回退登录 Shell；新增 Windows ConPTY 实现并将三端 VT 终端升级支持备选屏 `?1049h/l` / `?47h/l` / `?1047h/l`、DECSTBM `CSI r`、`CSI L/M/@/P/X/d` 与 `ESC M`）。
+
+### 8.7 被控端版本检测与远程一键更新
+
+控制端在发起远程连接前即可看到名下每台被控端的当前版本与可更新状态，并支持单机更新或一键批量更新全部在线落后被控端（覆盖桌面端 12T / N4 / Minimal、Android N4 / Classic / Minimal 与 iOS N4 / Classic / Minimal）：
+
+- **版本上报与在线能力通告**：被控端在 `client.hello` 携带 `app_version`（与 `mygo.json` 同步并由 `internal/repoguard` 锁步校验），并在具备安全可写自更新条件时通告 `remote_update` 能力；服务端将 `app_version` 持久化至 SQLite `devices.app_version`，通过 `GET /api/v1/devices` 返回 `app_version` / `remote_update_capable` / `update_status`，并经 `presence.update` 与 `device.update.status` 实时推送至同账号在线控制端。
+- **所有权与签名边界**：`POST /api/v1/devices/{id}/update` 与 `POST /api/v1/devices/update-all` 严格校验账号所有权（外部授权设备、访客令牌、客户端自发 `device.update.request` WS 消息一律拒绝）；指令仅携带可选 `target_version` 与 `request_id`，绝不传递下载 URL。被控端仅从官方构建内嵌更新源（遵循本机镜像源与代理配置并支持深圳镜像自动回退 GitHub）拉取 `manifest.json`，并强制使用与 `mygo.json` 锁步一致的 Ed25519 公钥（`internal/updatecache/selfupdate.go` `OfficialUpdatePublicKey`）校验安装包原始 SHA-256 摘要签名与精确字节数，拒绝路径穿越后原子替换安装目录。
+- **双路径执行与活跃会话保护**：
+  - 桌面端 UI 正在运行（macOS `.app` / Windows / Linux 用户态托管）：`deskpeer-agent` 经 `internal/hostsession` 文件 IPC（`desktop-updater.json` / `remote-update-command.json` / `remote-update-status.json`）委托运行中的 `DeskPeer` 桌面端调用 `mygo.Updater` 完成签名下载、安装与安全重启；
+  - Windows `DeskPeerService` 无人值守后台（未打开桌面 UI）：`deskpeer-agent.exe` 在校验安装目录可写后直接执行 `updatecache.CheckSignedManifest` + `InstallSignedArchive` 原子替换并干净退出，由 `deskpeer-service` 既有指纹监控自动拉起新版本；
+  - 若被控端正处于活跃远控会话中，收到远程更新请求时安全返回 `phase: "skipped"`，绝不强行踢断正在进行的控制会话。
 
 ## 9. 安全模型
 

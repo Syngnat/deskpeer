@@ -4687,4 +4687,70 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(info?.sha256, sha)
     }
 
+    func testRemoteHostUpdatePolicyAndWireDecoding() throws {
+        XCTAssertEqual(RemoteHostUpdatePolicy.normalizeVersion("v0.1.18"), "0.1.18")
+        XCTAssertEqual(RemoteHostUpdatePolicy.normalizeVersion("dev"), "")
+        XCTAssertEqual(RemoteHostUpdatePolicy.maxVersion("0.1.18", "v0.1.19"), "0.1.19")
+        XCTAssertTrue(RemoteHostUpdatePolicy.isOutdated(hostVersion: "", latestVersion: "0.1.18"))
+        XCTAssertTrue(RemoteHostUpdatePolicy.isOutdated(hostVersion: "0.1.16", latestVersion: "0.1.18"))
+        XCTAssertFalse(RemoteHostUpdatePolicy.isOutdated(hostVersion: "0.1.18", latestVersion: "0.1.18"))
+
+        let devices: [Device] = [
+            Device(id: "win-1", name: "WinHost", platform: "windows", online: true, appVersion: "0.1.15", remoteUpdateCapable: true),
+            Device(
+                id: "mac-updating",
+                name: "MacHost",
+                platform: "darwin",
+                online: true,
+                appVersion: "0.1.16",
+                remoteUpdateCapable: true,
+                updateStatus: DeviceUpdateStatus(deviceId: "mac-updating", phase: "downloading", progress: 55)
+            ),
+            Device(id: "linux-off", name: "LinuxOff", platform: "linux", online: false, appVersion: "0.1.14"),
+            Device(id: "win-legacy", name: "LegacyWin", platform: "windows", online: true, appVersion: "0.1.12", remoteUpdateCapable: false),
+            Device(id: "mac-latest", name: "LatestMac", platform: "darwin", online: true, appVersion: "0.1.18", remoteUpdateCapable: true),
+            Device(id: "ext-1", name: "ExternalPC", platform: "windows", online: true, appVersion: "0.1.10", remoteUpdateCapable: true, accessScope: "external"),
+            Device(id: "wol-1", name: "Router", platform: "linux", role: "wol_relay", online: true, appVersion: "0.1.10"),
+        ]
+        let summary = RemoteHostUpdatePolicy.summarize(devices: devices, latestVersion: "0.1.18")
+        XCTAssertEqual(summary.targetVersion, "0.1.18")
+        XCTAssertEqual(summary.outdatedCount, 4)
+        XCTAssertEqual(summary.updatableOnlineCount, 1)
+        XCTAssertEqual(summary.updatingCount, 1)
+
+        let rawDevice = Data("""
+        {
+          "id": "dev-1",
+          "name": "Studio Mac",
+          "platform": "darwin",
+          "role": "target",
+          "online": true,
+          "app_version": "0.1.16",
+          "remote_update_capable": true,
+          "update_status": {
+            "request_id": "req-1",
+            "device_id": "dev-1",
+            "phase": "downloading",
+            "current_version": "0.1.16",
+            "target_version": "0.1.18",
+            "progress": 64,
+            "updated_at": 1700000000
+          }
+        }
+        """.utf8)
+        let decoded = try Wire.decoder.decode(Device.self, from: rawDevice)
+        XCTAssertEqual(decoded.appVersion, "0.1.16")
+        XCTAssertTrue(decoded.remoteUpdateCapable)
+        XCTAssertEqual(decoded.updateStatus?.phase, "downloading")
+        XCTAssertEqual(decoded.updateStatus?.progress, 64)
+        XCTAssertEqual(decoded.updateStatus?.isInFlight, true)
+
+        let rawPresence = Data("""
+        {"device_id":"dev-1","online":true,"app_version":"0.1.18","remote_update_capable":true}
+        """.utf8)
+        let presence = try Wire.decoder.decode(PresencePayload.self, from: rawPresence)
+        XCTAssertEqual(presence.appVersion, "0.1.18")
+        XCTAssertTrue(presence.remoteUpdateCapable)
+    }
+
 }

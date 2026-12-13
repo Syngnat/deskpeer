@@ -94,6 +94,9 @@ func (a *agent) agentHelloCapabilities(base []string) []string {
 	if wolRelayEnabled() {
 		caps = appendCapabilityUnique(caps, protocol.CapabilityWoLRelay)
 	}
+	if a != nil && a.canRemoteSelfUpdate() {
+		caps = appendCapabilityUnique(caps, protocol.CapabilityRemoteUpdate)
+	}
 	if hostSupportsRemoteShell() {
 		caps = appendCapabilityUnique(caps, protocol.CapabilityShell)
 	}

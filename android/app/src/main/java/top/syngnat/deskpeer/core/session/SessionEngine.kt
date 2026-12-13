@@ -574,6 +574,7 @@ class SessionEngine(
                         ClientHelloPayload(
                             platform = "android",
                             deviceName = if (guest) "DeskPeer Android Guest" else controllerName,
+                            appVersion = top.syngnat.deskpeer.core.update.normalizeHostVersion(top.syngnat.deskpeer.BuildConfig.VERSION_NAME),
                             capabilities = InputMappings.keyboardCapabilities,
                         ),
                     ),

@@ -1062,4 +1062,47 @@
     <string name="minimal_sign_in_subtitle">登录后自动同步你的电脑，或直接使用 9 位远控码协助他人。</string>
     <string name="minimal_default_server">默认服务器</string>
     <string name="minimal_empty_hero_title">开始远控</string>
+
+    <!-- Remote host self-update -->
+    <string name="remote_update_banner_title_version">发现 %1$d 台被控端有新版本（可更新至 v%2$s）</string>
+    <string name="remote_update_banner_title">发现 %1$d 台被控端有新版本</string>
+    <string name="remote_update_banner_updating_title">正在更新 %1$d 台被控端…</string>
+    <string name="remote_update_banner_sub_mixed">%1$d 台更新中 · %2$d 台在线支持一键更新</string>
+    <string name="remote_update_banner_sub_reconnecting">被控端完成签名校验并安装后会自动重启重连。</string>
+    <string name="remote_update_banner_sub_partial">当前 %1$d 台在线可直接更新；离线或包管理器安装的设备可稍后升级。</string>
+    <string name="remote_update_banner_sub_all_ready">全部待更新被控端均在线，可直接发起签名校验一键更新。</string>
+    <string name="remote_update_action_all">一键更新全部 (%1$d)</string>
+    <string name="remote_update_action_sending">正在下发…</string>
+    <string name="remote_update_action_single">更新被控端</string>
+    <string name="remote_update_action_single_version">更新至 v%1$s</string>
+    <string name="remote_update_pill_available">可更新</string>
+    <string name="remote_update_pill_outdated">有新版本</string>
+    <string name="remote_update_pill_updating_count">正在更新 (%1$d)</string>
+    <string name="remote_update_phase_queued">排队中…</string>
+    <string name="remote_update_phase_checking">检查更新…</string>
+    <string name="remote_update_phase_downloading">下载中…</string>
+    <string name="remote_update_phase_downloading_pct">更新中 %1$d%%</string>
+    <string name="remote_update_phase_installing">安装中…</string>
+    <string name="remote_update_phase_restarting">重启中…</string>
+    <string name="remote_update_phase_up_to_date">已是最新</string>
+    <string name="remote_update_phase_skipped">会话中已跳过</string>
+    <string name="remote_update_phase_failed">更新失败</string>
+    <string name="remote_update_host_version_label">被控端版本</string>
+    <string name="remote_update_host_version_legacy">旧版</string>
+    <string name="remote_update_needs_local_hint">该被控端暂不支持远程一键更新，请先在其本机升级一次。</string>
+    <string name="remote_update_sent_single">已向被控端发送更新指令。</string>
+    <string name="remote_update_failed_single">下发被控端更新失败：%1$s</string>
+    <string name="remote_update_already_updating_all">目标被控端已在更新中。</string>
+    <string name="remote_update_none_available">当前没有可远程一键更新的在线被控端。</string>
+    <string name="remote_update_started_all_with_skipped">已向 %1$d 台被控端下发更新（%2$d 台跳过）。</string>
+    <string name="remote_update_started_all">已向 %1$d 台被控端下发更新。</string>
+    <string name="remote_update_failed_all">批量更新被控端失败：%1$s</string>
+    <string name="remote_update_completed_notice">%1$s 已更新至 v%2$s</string>
+    <string name="remote_update_skipped_session_notice">%1$s 已跳过更新：设备正在远程会话中</string>
+    <string name="remote_update_host_failed_notice">%1$s 更新失败：%2$s</string>
+    <string name="remote_update_reason_offline">目标被控端当前离线。</string>
+    <string name="remote_update_reason_unsupported">目标被控端暂不支持远程自动更新，请先在其本机升级一次。</string>
+    <string name="remote_update_reason_up_to_date">目标被控端已是最新版本。</string>
+    <string name="remote_update_reason_already_updating">目标被控端正在更新中。</string>
+    <string name="remote_update_reason_generic">无法在该被控端启动远程更新。</string>
 </resources>

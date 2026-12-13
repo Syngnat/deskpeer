@@ -69,6 +69,7 @@ type Device struct {
 	LastIP         string
 	PreferredCodec string
 	Tags           string
+	AppVersion     string
 	CreatedAt      time.Time
 	LastSeenAt     *time.Time
 }
@@ -206,6 +207,7 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 			last_ip TEXT NOT NULL DEFAULT '',
 			preferred_codec TEXT NOT NULL DEFAULT '',
 			tags TEXT NOT NULL DEFAULT '',
+			app_version TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL,
 			last_seen_at INTEGER
 		)`,
@@ -358,6 +360,7 @@ func (s *Store) ensureDeviceMetadataColumns(ctx context.Context) error {
 		{"last_ip", `ALTER TABLE devices ADD COLUMN last_ip TEXT NOT NULL DEFAULT ''`},
 		{"preferred_codec", `ALTER TABLE devices ADD COLUMN preferred_codec TEXT NOT NULL DEFAULT ''`},
 		{"tags", `ALTER TABLE devices ADD COLUMN tags TEXT NOT NULL DEFAULT ''`},
+		{"app_version", `ALTER TABLE devices ADD COLUMN app_version TEXT NOT NULL DEFAULT ''`},
 	}
 	for _, m := range migrations {
 		if !cols[m.col] {
@@ -830,7 +833,7 @@ func (s *Store) CreateDevice(ctx context.Context, userID, name, platform, public
 	return Device{}, errors.New("create device: could not allocate unique device code")
 }
 
-const deviceSelectColumns = `id,user_id,name,platform,public_key,role,device_code,group_name,favorite,auth_policy,mac_address,mac_candidates,last_ip,preferred_codec,tags,created_at,last_seen_at`
+const deviceSelectColumns = `id,user_id,name,platform,public_key,role,device_code,group_name,favorite,auth_policy,mac_address,mac_candidates,last_ip,preferred_codec,tags,app_version,created_at,last_seen_at`
 
 func (s *Store) ListDevices(ctx context.Context, userID string) ([]Device, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+deviceSelectColumns+`
@@ -962,6 +965,15 @@ func (s *Store) UpdateDeviceMetadata(ctx context.Context, userID, deviceID strin
 
 func (s *Store) TouchDevice(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE devices SET last_seen_at = ? WHERE id = ?`, time.Now().UTC().Unix(), id)
+	return err
+}
+
+func (s *Store) UpdateDeviceAppVersion(ctx context.Context, id, appVersion string) error {
+	appVersion = strings.TrimSpace(appVersion)
+	if id == "" || appVersion == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE devices SET app_version = ? WHERE id = ?`, appVersion, id)
 	return err
 }
 
@@ -1201,7 +1213,7 @@ func scanDevice(row scanner) (Device, error) {
 	if err := row.Scan(
 		&device.ID, &device.UserID, &device.Name, &device.Platform, &device.PublicKey, &device.Role, &device.DeviceCode,
 		&device.GroupName, &fav, &device.AuthPolicy, &device.MACAddress, &macCandidatesRaw, &device.LastIP, &device.PreferredCodec, &device.Tags,
-		&createdAt, &lastSeenAt,
+		&device.AppVersion, &createdAt, &lastSeenAt,
 	); err != nil {
 		return Device{}, err
 	}

@@ -131,10 +131,20 @@ func TestMinimalFFmpegSVTAV1SmokeContracts(t *testing.T) {
 func TestReleaseVersionSyncContract(t *testing.T) {
 	var mygoCfg struct {
 		Version string `json:"version"`
+		Updates struct {
+			PublicKey string `json:"publicKey"`
+		} `json:"updates"`
 	}
 	mygoRaw := readRepoFile(t, "mygo.json")
 	if err := json.Unmarshal([]byte(mygoRaw), &mygoCfg); err != nil {
 		t.Fatalf("parse mygo.json: %v", err)
+	}
+	if mygoCfg.Updates.PublicKey != "" {
+		selfUpdateGo := readRepoFile(t, "internal", "updatecache", "selfupdate.go")
+		wantKey := `const OfficialUpdatePublicKey = "` + mygoCfg.Updates.PublicKey + `"`
+		if !strings.Contains(selfUpdateGo, wantKey) {
+			t.Fatalf("internal/updatecache/selfupdate.go missing %q", wantKey)
+		}
 	}
 	semverRe := regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 	if !semverRe.MatchString(mygoCfg.Version) {
@@ -163,6 +173,11 @@ func TestReleaseVersionSyncContract(t *testing.T) {
 	wantServerVer := `const Version = "` + mygoCfg.Version + `"`
 	if !strings.Contains(serverGo, wantServerVer) {
 		t.Fatalf("internal/server/server.go missing %q", wantServerVer)
+	}
+
+	buildinfoGo := readRepoFile(t, "internal", "buildinfo", "version.go")
+	if !strings.Contains(buildinfoGo, wantServerVer) {
+		t.Fatalf("internal/buildinfo/version.go missing %q", wantServerVer)
 	}
 
 	iosProj := readRepoFile(t, "ios", "project.yml")

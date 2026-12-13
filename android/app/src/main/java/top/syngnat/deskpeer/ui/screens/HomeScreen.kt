@@ -80,7 +80,10 @@ import top.syngnat.deskpeer.ui.design.components.BottomBarItem
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
+import top.syngnat.deskpeer.ui.components.ConnectionSheetRemoteUpdateCard
+import top.syngnat.deskpeer.ui.components.DeviceUpdateStatusPill
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
+import top.syngnat.deskpeer.ui.components.RemoteUpdateFleetBanner
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
@@ -98,6 +101,8 @@ fun HomeScreen(
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
     onShowNotice: (String) -> Unit = {},
     onWakeDevice: (Device) -> Unit = {},
+    onUpdateDevice: (Device) -> Unit = {},
+    onUpdateAllDevices: () -> Unit = {},
     onConnect: (Device, String?, String) -> Unit,
     showBottomBar: Boolean = true,
     applyBottomInsets: Boolean = true,
@@ -105,7 +110,8 @@ fun HomeScreen(
     val p = LocalDeskPeerPalette.current
     val unsupportedMobileNotice = stringResource(R.string.mobile_remote_control_unsupported)
     val wolGatewayNotice = stringResource(R.string.wol_gateway_notice)
-    var selectedDevice by remember { mutableStateOf<Device?>(null) }
+    var selectedDeviceId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedDevice = selectedDeviceId?.let { id -> uiState.devices.firstOrNull { it.id == id } }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var filterTab by rememberSaveable { mutableIntStateOf(0) } // 0=All, 1=Online, 2=Favorites
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
@@ -245,6 +251,11 @@ fun HomeScreen(
                 )
                 Spacer(Modifier.height(16.dp))
                 QuickCodePanel(onOpenGuest)
+                RemoteUpdateFleetBanner(
+                    uiState = uiState,
+                    onUpdateAll = onUpdateAllDevices,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
                 Spacer(Modifier.height(16.dp))
                 DesignField(
                     value = searchQuery,
@@ -282,12 +293,13 @@ fun HomeScreen(
                         filteredDevices.forEachIndexed { index, device ->
                             DeviceRow(
                                 device = device,
+                                latestHostVersion = uiState.latestKnownHostVersion,
                                 onToggleFavorite = { onToggleFavorite(device) },
                                 onClick = {
                                     if (device.isWoLRelay) {
                                         onShowNotice(wolGatewayNotice)
                                     } else if (device.isRemoteControllable) {
-                                        selectedDevice = device
+                                        selectedDeviceId = device.id
                                     } else {
                                         onShowNotice(unsupportedMobileNotice)
                                     }
@@ -337,16 +349,19 @@ fun HomeScreen(
     selectedDevice?.let { device ->
         ConnectionSheet(
             device = device,
+            latestHostVersion = uiState.latestKnownHostVersion,
+            updateBusy = device.id in uiState.remoteUpdateDeviceBusyIds,
             forceTurn = uiState.forceTurn,
             onSetForceTurn = onSetForceTurn,
             sheetState = sheetState,
-            onDismiss = { selectedDevice = null },
+            onDismiss = { selectedDeviceId = null },
             onWake = {
-                selectedDevice = null
+                selectedDeviceId = null
                 onWakeDevice(device)
             },
+            onTriggerUpdate = { onUpdateDevice(device) },
             onConnect = { selected, pin, sessionKind ->
-                selectedDevice = null
+                selectedDeviceId = null
                 onConnect(selected, pin, sessionKind)
             },
         )
@@ -426,7 +441,7 @@ private fun EmptyComputersPanel() {
 }
 
 @Composable
-private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () -> Unit) {
+private fun DeviceRow(device: Device, latestHostVersion: String, onToggleFavorite: () -> Unit, onClick: () -> Unit) {
     val p = LocalDeskPeerPalette.current
     val online = device.online
     val controllable = device.isRemoteControllable
@@ -499,13 +514,16 @@ private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () 
                 )
                 val fp = device.fingerprintShort()
                 val fpDisplay = if (fp == "UNVERIFIED") fp else fp.take(9)
+                val verPart = device.appVersion.takeIf { it.isNotBlank() }?.let { " · v$it" }.orEmpty()
                 val metaSuffix = when {
                     device.isWoLRelay -> " · ${stringResource(R.string.wol_gateway_label)}"
-                    controllable -> " · $platform · $fpDisplay"
+                    controllable -> " · $platform$verPart · $fpDisplay"
                     else -> " · $platform · ${stringResource(R.string.mobile_remote_control_unsupported)}"
                 }
                 Text(metaSuffix, color = p.textMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            Spacer(Modifier.height(4.dp))
+            DeviceUpdateStatusPill(device = device, latestHostVersion = latestHostVersion)
         }
         IconButton(onClick = onToggleFavorite, modifier = Modifier.size(48.dp)) {
             Icon(
@@ -527,11 +545,14 @@ private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () 
 @Composable
 private fun ConnectionSheet(
     device: Device,
+    latestHostVersion: String,
+    updateBusy: Boolean,
     forceTurn: Boolean,
     onSetForceTurn: (Boolean) -> Unit,
     sheetState: SheetState,
     onDismiss: () -> Unit,
     onWake: () -> Unit = {},
+    onTriggerUpdate: () -> Unit = {},
     onConnect: (Device, String?, String) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
@@ -578,6 +599,13 @@ private fun ConnectionSheet(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+            Spacer(Modifier.height(10.dp))
+            ConnectionSheetRemoteUpdateCard(
+                device = device,
+                latestHostVersion = latestHostVersion,
+                busy = updateBusy,
+                onTriggerUpdate = onTriggerUpdate,
+            )
             Spacer(Modifier.height(12.dp))
             DesignSectionLabel(stringResource(R.string.session_kind_label), modifier = Modifier.padding(bottom = 6.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

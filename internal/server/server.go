@@ -52,6 +52,7 @@ type Server struct {
 	qrApproveLimiter        *attemptLimiter
 	agentSessionLimiter     *attemptLimiter
 	wolLimiter              *attemptLimiter
+	remoteUpdateLimiter     *attemptLimiter
 	trustedProxies          []netip.Prefix
 	cfProxies               []netip.Prefix
 }
@@ -88,6 +89,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		qrApproveLimiter:        newAttemptLimiter(qrAuthApproveLimit, qrAuthApproveWindow),
 		agentSessionLimiter:     newAttemptLimiter(agentSessionAttemptLimit, agentSessionAttemptWindow),
 		wolLimiter:              newAttemptLimiter(wolAttemptLimit, wolAttemptWindow),
+		remoteUpdateLimiter:     newAttemptLimiter(remoteUpdateAttemptLimit, remoteUpdateAttemptWindow),
 		trustedProxies:          parseTrustedProxyPrefixes(cfg.TrustedProxies, logger),
 		cfProxies:               buildCloudflareProxyPrefixes(cfg.TrustCloudflareProxy),
 	}
@@ -263,6 +265,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PATCH /api/v1/devices/{id}", s.requireUser(http.HandlerFunc(s.handleUpdateDevice)))
 	mux.Handle("DELETE /api/v1/devices/{id}", s.requireUser(http.HandlerFunc(s.handleDeleteDevice)))
 	mux.Handle("POST /api/v1/devices/{id}/wake", s.requireUser(http.HandlerFunc(s.handleWakeDevice)))
+	mux.Handle("POST /api/v1/devices/update-all", s.requireUser(http.HandlerFunc(s.handleUpdateAllDevices)))
+	mux.Handle("POST /api/v1/devices/{id}/update", s.requireUser(http.HandlerFunc(s.handleUpdateDeviceRemote)))
 	mux.Handle("GET /api/v1/ice", s.requireUser(http.HandlerFunc(s.handleICE)))
 	mux.Handle("GET /api/v1/ice/custom", s.requireUser(http.HandlerFunc(s.handleGetCustomICE)))
 	mux.Handle("PUT /api/v1/ice/custom", s.requireUser(http.HandlerFunc(s.handleUpdateCustomICE)))

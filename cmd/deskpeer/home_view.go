@@ -179,7 +179,7 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 							if liveList := a.sessionsForDevice(d.ID); len(liveList) > 0 {
 								useTURN = liveList[0].forceRelay
 							}
-							row := workbenchDeviceCard(c, p, d, isSel, useTURN, a.signalRTTMs)
+							row := a.workbenchDeviceCard(c, p, d, isSel, useTURN, a.signalRTTMs)
 							if row.Hovered() {
 								hoveredNow = d.ID
 							}
@@ -224,6 +224,7 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 				errorBanner(c, p, "", a.err)
 				ui.Box(c).Height(8)
 			}
+			a.renderWorkbenchRemoteUpdateBanner(c, p)
 			if !hasSelected {
 				ui.Column(c).Fill().Center().Padding(12).Children(func() {
 					if len(allRemote) == 0 {
@@ -302,7 +303,7 @@ func (a *app) workbenchMobileStage(c *ui.Context, p palette, device client.Devic
 		})
 }
 
-func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selected, useTURN bool, rttMs int) ui.Element {
+func (a *app) workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selected, useTURN bool, rttMs int) ui.Element {
 	bg := p.SidebarBG
 	barColor := ui.Transparent
 	hovered := false
@@ -394,6 +395,7 @@ func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selecte
 							meta += " · " + tr("Online")
 						}
 						ui.Text(c, meta).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1)
+						a.renderWorkbenchDeviceUpdateBadge(c, p, device)
 						if strings.TrimSpace(device.GroupName) != "" {
 							ui.Text(c, strings.TrimSpace(device.GroupName)).FontSize(9.5).TextColor(p.TextMuted).SingleLine().MaxWidth(78)
 						}
@@ -457,6 +459,9 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 						}
 					})
 					sub := devicePlatformLabel(device.Platform)
+					if strings.TrimSpace(device.AppVersion) != "" {
+						sub += " · v" + strings.TrimSpace(device.AppVersion)
+					}
 					if strings.TrimSpace(device.LastIP) != "" {
 						sub += " · " + device.LastIP
 					}
@@ -465,6 +470,7 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 
 				ui.Box(c).Width(1).Height(20).Background(p.Border).Margin(0, 2)
 				pillBadge(c, p, codecBadge+" 120fps", badgeNeutral)
+				a.renderWorkbenchStageUpdateAction(c, p, device)
 				if live && sessionRTTMs > 0 {
 					pillBadge(c, p, fmt.Sprintf("%d ms", sessionRTTMs), badgeAccent)
 				}

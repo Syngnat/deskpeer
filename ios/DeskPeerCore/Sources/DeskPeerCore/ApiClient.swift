@@ -227,6 +227,26 @@ public actor ApiClient {
         )
     }
 
+    public func triggerDeviceUpdate(id: String, targetVersion: String = "") async throws -> RemoteUpdateDeviceResult {
+        let encodedId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        return try await request(
+            method: "POST",
+            path: "/api/v1/devices/\(encodedId)/update",
+            body: RemoteUpdateDeviceRequest(targetVersion: targetVersion.trimmingCharacters(in: .whitespacesAndNewlines)),
+            authenticated: true
+        )
+    }
+
+    public func triggerUpdateAllDevices(targetVersion: String = "") async throws -> RemoteUpdateAllResponse {
+        try await request(
+            method: "POST",
+            path: "/api/v1/devices/update-all",
+            body: RemoteUpdateAllRequest(targetVersion: targetVersion.trimmingCharacters(in: .whitespacesAndNewlines)),
+            authenticated: true
+        )
+    }
+
     public func ice() async throws -> IceCredentials {
         try await request(
             method: "GET",

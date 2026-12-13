@@ -74,13 +74,16 @@ fun N4HomeScreen(
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit,
     onShowNotice: (String) -> Unit,
     onWakeDevice: (Device) -> Unit = {},
+    onUpdateDevice: (Device) -> Unit = {},
+    onUpdateAllDevices: () -> Unit = {},
     onConnect: (Device, String?, String) -> Unit,
     applyBottomInsets: Boolean = false,
 ) {
     val n4 = LocalN4Palette.current
     val unsupportedMobileNotice = stringResource(R.string.mobile_remote_control_unsupported)
     val wolGatewayNotice = stringResource(R.string.wol_gateway_notice)
-    var selectedDevice by remember { mutableStateOf<Device?>(null) }
+    var selectedDeviceId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedDevice = selectedDeviceId?.let { id -> uiState.devices.firstOrNull { it.id == id } }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var filterTab by rememberSaveable { mutableIntStateOf(0) }
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
@@ -132,6 +135,9 @@ fun N4HomeScreen(
                         trackColor = n4.grooveStart,
                     )
                 }
+            }
+            item {
+                N4RemoteUpdateFleetBanner(uiState = uiState, onUpdateAll = onUpdateAllDevices)
             }
             item {
                 DesignField(
@@ -200,6 +206,7 @@ fun N4HomeScreen(
                 items(filteredDevices, key = { it.id }) { device ->
                     N4DeviceRowCard(
                         device = device,
+                        latestHostVersion = uiState.latestKnownHostVersion,
                         onToggleFavorite = { onToggleFavorite(device) },
                         onSelect = {
                             if (device.isWoLRelay) {
@@ -207,7 +214,7 @@ fun N4HomeScreen(
                             } else if (!device.isRemoteControllable) {
                                 onShowNotice(unsupportedMobileNotice)
                             } else {
-                                selectedDevice = device
+                                selectedDeviceId = device.id
                             }
                         },
                     )
@@ -219,17 +226,20 @@ fun N4HomeScreen(
     selectedDevice?.let { device ->
         N4ConnectionPrepSheet(
             device = device,
+            latestHostVersion = uiState.latestKnownHostVersion,
+            updateBusy = device.id in uiState.remoteUpdateDeviceBusyIds,
             forceTurn = uiState.forceTurn,
             defaultPointerMode = uiState.defaultPointerMode,
             onSetForceTurn = onSetForceTurn,
             onSetDefaultPointerMode = onSetDefaultPointerMode,
-            onDismiss = { selectedDevice = null },
+            onDismiss = { selectedDeviceId = null },
             onWake = {
-                selectedDevice = null
+                selectedDeviceId = null
                 onWakeDevice(device)
             },
+            onTriggerUpdate = { onUpdateDevice(device) },
             onConnect = { pin, sessionKind ->
-                selectedDevice = null
+                selectedDeviceId = null
                 onConnect(device, pin, sessionKind)
             },
         )
@@ -285,6 +295,7 @@ private fun N4HomeHeader(
 @Composable
 private fun N4DeviceRowCard(
     device: Device,
+    latestHostVersion: String,
     onToggleFavorite: () -> Unit,
     onSelect: () -> Unit,
 ) {
@@ -333,10 +344,11 @@ private fun N4DeviceRowCard(
                     )
                 }
                 val formattedCode = RemoteCodeFormatter.format(device.deviceCode)
+                val verPart = device.appVersion.takeIf { it.isNotBlank() }?.let { " · v$it" }.orEmpty()
                 val subtitle = when {
                     device.isWoLRelay -> "${device.platform.uppercase()} · ${stringResource(R.string.wol_gateway_label)}"
-                    formattedCode.isNotBlank() -> "${device.platform.uppercase()} · $formattedCode"
-                    else -> device.platform.uppercase()
+                    formattedCode.isNotBlank() -> "${device.platform.uppercase()}$verPart · $formattedCode"
+                    else -> "${device.platform.uppercase()}$verPart"
                 }
                 Text(
                     text = subtitle,
@@ -346,6 +358,7 @@ private fun N4DeviceRowCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                N4DeviceUpdateBadge(device = device, latestHostVersion = latestHostVersion)
             }
             IconButton(onClick = onToggleFavorite) {
                 Icon(

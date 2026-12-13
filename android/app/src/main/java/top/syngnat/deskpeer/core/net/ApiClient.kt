@@ -28,6 +28,10 @@ import top.syngnat.deskpeer.core.model.CustomIceResponse
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.DeviceListResponse
 import top.syngnat.deskpeer.core.model.DevicePatch
+import top.syngnat.deskpeer.core.model.RemoteUpdateAllRequest
+import top.syngnat.deskpeer.core.model.RemoteUpdateAllResponse
+import top.syngnat.deskpeer.core.model.RemoteUpdateDeviceRequest
+import top.syngnat.deskpeer.core.model.RemoteUpdateDeviceResult
 import top.syngnat.deskpeer.core.model.WakeDeviceRequest
 import top.syngnat.deskpeer.core.model.WakeDeviceResponse
 import top.syngnat.deskpeer.core.model.GuestJoinResponse
@@ -380,6 +384,25 @@ class ApiClient(private val secureStore: SecureStore) {
             method = "POST",
             path = "/api/v1/devices/$encodedId/wake",
             body = body,
+            authenticated = true,
+        )
+    }
+
+    suspend fun triggerDeviceUpdate(id: String, targetVersion: String = ""): RemoteUpdateDeviceResult {
+        val encodedId = java.net.URLEncoder.encode(id.trim(), "UTF-8")
+        return request(
+            method = "POST",
+            path = "/api/v1/devices/$encodedId/update",
+            body = RemoteUpdateDeviceRequest(targetVersion = targetVersion.trim()),
+            authenticated = true,
+        )
+    }
+
+    suspend fun triggerUpdateAllDevices(targetVersion: String = ""): RemoteUpdateAllResponse {
+        return request(
+            method = "POST",
+            path = "/api/v1/devices/update-all",
+            body = RemoteUpdateAllRequest(targetVersion = targetVersion.trim()),
             authenticated = true,
         )
     }

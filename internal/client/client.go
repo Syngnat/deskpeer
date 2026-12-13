@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 type Client struct {
@@ -59,9 +61,12 @@ type Device struct {
 	MACAddress     string               `json:"mac_address,omitempty"`
 	MACCandidates  []DeviceMACCandidate `json:"mac_candidates,omitempty"`
 	LastIP         string               `json:"last_ip,omitempty"`
-	PreferredCodec string               `json:"preferred_codec,omitempty"`
-	Tags           string               `json:"tags,omitempty"`
-	AccessScope    string               `json:"access_scope,omitempty"`
+	PreferredCodec      string                              `json:"preferred_codec,omitempty"`
+	Tags                string                              `json:"tags,omitempty"`
+	AppVersion          string                              `json:"app_version,omitempty"`
+	RemoteUpdateCapable bool                                `json:"remote_update_capable,omitempty"`
+	UpdateStatus        *protocol.DeviceUpdateStatusPayload `json:"update_status,omitempty"`
+	AccessScope         string                              `json:"access_scope,omitempty"`
 	GrantMode      string               `json:"grant_mode,omitempty"`
 	GrantID        string               `json:"grant_id,omitempty"`
 	Online         bool                 `json:"online"`
@@ -566,6 +571,48 @@ func (c *Client) WakeDevice(ctx context.Context, id string, req WakeDeviceReques
 	}
 	var resp WakeDeviceResponse
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/devices/"+url.PathEscape(id)+"/wake", c.AccessToken(), req, &resp)
+	return resp, err
+}
+
+type RemoteUpdateDeviceRequest struct {
+	TargetVersion string `json:"target_version,omitempty"`
+}
+
+type RemoteUpdateDeviceResult struct {
+	RequestID      string `json:"request_id,omitempty"`
+	DeviceID       string `json:"device_id"`
+	DeviceName     string `json:"device_name,omitempty"`
+	CurrentVersion string `json:"current_version,omitempty"`
+	Accepted       bool   `json:"accepted"`
+	Reason         string `json:"reason,omitempty"`
+}
+
+type RemoteUpdateAllRequest struct {
+	TargetVersion   string   `json:"target_version,omitempty"`
+	ExcludeDeviceID string   `json:"exclude_device_id,omitempty"`
+	DeviceIDs       []string `json:"device_ids,omitempty"`
+}
+
+type RemoteUpdateAllResponse struct {
+	RequestID  string                     `json:"request_id"`
+	Dispatched int                        `json:"dispatched"`
+	Skipped    int                        `json:"skipped"`
+	Results    []RemoteUpdateDeviceResult `json:"results"`
+}
+
+func (c *Client) TriggerDeviceUpdate(ctx context.Context, id string, req RemoteUpdateDeviceRequest) (RemoteUpdateDeviceResult, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return RemoteUpdateDeviceResult{}, errors.New("device id is required")
+	}
+	var resp RemoteUpdateDeviceResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/devices/"+url.PathEscape(id)+"/update", c.AccessToken(), req, &resp)
+	return resp, err
+}
+
+func (c *Client) TriggerUpdateAllDevices(ctx context.Context, req RemoteUpdateAllRequest) (RemoteUpdateAllResponse, error) {
+	var resp RemoteUpdateAllResponse
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/devices/update-all", c.AccessToken(), req, &resp)
 	return resp, err
 }
 

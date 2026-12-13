@@ -300,6 +300,13 @@ type app struct {
 	devicePreviews         map[string]devicePreviewState
 	updates                updateState
 	availableUpdateVersion string
+	remoteUpdateAllBusy    bool
+	remoteUpdateSingleBusy map[string]bool
+	remoteHostUpdateMu     sync.Mutex
+	remoteHostUpdateReqID  string
+	remoteHostUpdateBusy   atomic.Bool
+	remoteHostCheckFn      func(context.Context) (*mygo.Update, error)
+	remoteHostRestartFn    func()
 	macPermissions         permission.Report
 	macPermissionsErr      string
 	macPermissionsBusy     bool

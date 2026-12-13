@@ -33,7 +33,13 @@ func (a *app) watchHostSession() {
 	lastActive := false
 	var lastState hostsession.State
 	lastTick := time.Now().Unix()
+	var lastUpdaterHeartbeat time.Time
 	for !a.quitting.Load() {
+		if lastUpdaterHeartbeat.IsZero() || time.Since(lastUpdaterHeartbeat) >= 5*time.Second {
+			a.publishDesktopUpdaterState()
+			lastUpdaterHeartbeat = time.Now()
+		}
+		a.pollRemoteHostUpdateCommand()
 		state, err := hostsession.LoadState(hostsession.StatePath())
 		active := err == nil && state.Live(time.Now())
 		if !active {

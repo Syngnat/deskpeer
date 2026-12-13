@@ -17,6 +17,9 @@ import (
 // directly on the N4 ceramic canvas plus its floating BottomDock.
 func Render(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act uibridge.Actions, reduceMotion bool) {
 	ui.Column(c).WidthPercent(100).Grow(1).MinHeight(0).Children(func() {
+		if len(st.Devices) > 0 {
+			renderRemoteUpdateBanner(c, tok, st, act, reduceMotion)
+		}
 		modeKey := fmt.Sprintf("devices-mode-%d-%v", st.DevicesMode, len(st.Devices) == 0)
 		body := ui.Column(c).WidthPercent(100).Grow(1).MinHeight(0)
 		motion.ApplyPageTransition(body, modeKey, reduceMotion).Children(func() {
