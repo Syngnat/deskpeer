@@ -110,30 +110,46 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 				Primary:   mc.Primary,
 			})
 		}
+		var upPhase, upTarget, upErr string
+		var upProgress int
+		if d.UpdateStatus != nil {
+			upPhase = d.UpdateStatus.Phase
+			upProgress = d.UpdateStatus.Progress
+			upTarget = d.UpdateStatus.TargetVersion
+			upErr = d.UpdateStatus.Error
+		}
 		summaries = append(summaries, uibridge.DeviceSummary{
-			ID:                 d.ID,
-			Name:               d.Name,
-			Platform:           d.Platform,
-			DeviceCode:         formatRemoteCode(d.DeviceCode),
-			Fingerprint:        d.Fingerprint(),
-			Online:             d.Online,
-			Controllable:       isRemoteControllableDevice(d),
-			IsLocal:            a.isLocalDevice(d),
-			IsWoLRelay:         isWoLRelayDevice(d),
-			Selected:           d.ID == a.selected,
-			Favorite:           d.Favorite,
-			Group:              d.GroupName,
-			AuthPolicy:         d.AuthPolicy,
-			WakeMAC:            d.MACAddress,
-			MACCandidates:      macCands,
-			LastIP:             d.LastIP,
-			PreferredCodec:     d.PreferredCodec,
-			LastSeenLabel:      lastSeen,
-			Preview:            preview,
-			ActiveSessionCount: a.sessionCountForDevice(d.ID),
-			IsExternal:         d.IsExternal(),
-			GrantMode:          d.GrantMode,
-			GrantID:            d.GrantID,
+			ID:                  d.ID,
+			Name:                d.Name,
+			Platform:            d.Platform,
+			DeviceCode:          formatRemoteCode(d.DeviceCode),
+			Fingerprint:         d.Fingerprint(),
+			Online:              d.Online,
+			Controllable:        isRemoteControllableDevice(d),
+			IsLocal:             a.isLocalDevice(d),
+			IsWoLRelay:          isWoLRelayDevice(d),
+			Selected:            d.ID == a.selected,
+			Favorite:            d.Favorite,
+			Group:               d.GroupName,
+			AuthPolicy:          d.AuthPolicy,
+			WakeMAC:             d.MACAddress,
+			MACCandidates:       macCands,
+			LastIP:              d.LastIP,
+			PreferredCodec:      d.PreferredCodec,
+			LastSeenLabel:       lastSeen,
+			Preview:             preview,
+			ActiveSessionCount:  a.sessionCountForDevice(d.ID),
+			AppVersion:          d.AppVersion,
+			RemoteUpdateCapable: d.RemoteUpdateCapable,
+			Outdated:            a.isRemoteHostOutdated(d),
+			UpdatePhase:         upPhase,
+			UpdateProgress:      upProgress,
+			UpdateTargetVersion: upTarget,
+			UpdateError:         upErr,
+			UpdateBusy:          a.isRemoteDeviceUpdateBusy(d.ID),
+			IsExternal:          d.IsExternal(),
+			GrantMode:           d.GrantMode,
+			GrantID:             d.GrantID,
 		})
 	}
 
@@ -187,6 +203,7 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 			ForceTURN:      a.transportMode == 1,
 		},
 		Devices:           summaries,
+		RemoteUpdateFleet: a.remoteUpdateFleetSummary(),
 		TotalDeviceCount:  totalCnt,
 		OnlineDeviceCount: onlineCnt,
 		SelectedDeviceID:  a.selected,
@@ -497,6 +514,8 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 				}
 			}
 		},
+		UpdateRemoteDevice:     a.triggerSingleRemoteUpdate,
+		UpdateAllRemoteDevices: a.triggerAllRemoteUpdates,
 		ToggleFavoriteDevice: func(id string) {
 			for _, d := range a.devices {
 				if d.ID == id {

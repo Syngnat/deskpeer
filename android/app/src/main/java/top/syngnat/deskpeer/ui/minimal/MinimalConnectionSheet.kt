@@ -47,6 +47,7 @@ import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
+import top.syngnat.deskpeer.ui.components.ConnectionSheetRemoteUpdateCard
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.Chip as DesignChip
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
@@ -56,10 +57,13 @@ import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 @Composable
 fun MinimalConnectionSheet(
     device: Device,
+    latestHostVersion: String = "",
+    updateBusy: Boolean = false,
     forceTurn: Boolean,
     onSetForceTurn: (Boolean) -> Unit,
     onDismiss: () -> Unit,
     onWake: () -> Unit,
+    onTriggerUpdate: () -> Unit = {},
     onConnect: (Device, String?, String) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
@@ -118,7 +122,14 @@ fun MinimalConnectionSheet(
                     fontFamily = FontFamily.Monospace,
                 )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
+            ConnectionSheetRemoteUpdateCard(
+                device = device,
+                latestHostVersion = latestHostVersion,
+                busy = updateBusy,
+                onTriggerUpdate = onTriggerUpdate,
+            )
+            Spacer(Modifier.height(14.dp))
             Text(
                 text = stringResource(R.string.session_kind_label),
                 color = p.textSecondary,

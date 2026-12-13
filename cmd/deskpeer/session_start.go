@@ -11,6 +11,7 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
+	"syngnat.top/deskpeer/internal/buildinfo"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/natprobe"
 	"syngnat.top/deskpeer/internal/protocol"
@@ -365,6 +366,7 @@ func (a *app) dialSessionTab(
 		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", localID, "", protocol.ClientHelloPayload{
 			Platform:     runtime.GOOS,
 			DeviceName:   "DeskPeer Controller",
+			AppVersion:   buildinfo.NormalizeVersion(appVersion()),
 			Capabilities: []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"},
 		})
 		if err != nil || ws.Send(ctx, hello) != nil {

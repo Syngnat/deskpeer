@@ -3155,6 +3155,7 @@ struct DeskPeerCoreVerify {
 
         try verifyAgentCliFixes()
         try await verifyUpdateMirrorPolicy()
+        try verifyRemoteHostUpdate()
 
         print("DeskPeerCoreVerify: all checks passed")
     }
@@ -4354,5 +4355,70 @@ struct DeskPeerCoreVerify {
         expect(traced.contains(where: { $0.contains("api.github.com") }), "AUTO checkForUpdate fell back to GitHub API")
         expect(traced.contains(where: { $0.contains("203.0.113.10") && $0.contains(".ipa") }), "AUTO downloadIpa tried Shenzhen mirror first")
         expect(traced.contains(where: { $0.contains("github.com/Syngnat/deskpeer") && $0.contains(".ipa") }), "AUTO downloadIpa fell back to GitHub asset")
+    }
+
+    static func verifyRemoteHostUpdate() throws {
+        expect(RemoteHostUpdatePolicy.normalizeVersion("v0.1.18") == "0.1.18", "normalizeVersion strips v prefix")
+        expect(RemoteHostUpdatePolicy.normalizeVersion("dev") == "", "normalizeVersion rejects non-semver")
+        expect(RemoteHostUpdatePolicy.maxVersion("0.1.18", "v0.1.19") == "0.1.19", "maxVersion selects higher version")
+        expect(RemoteHostUpdatePolicy.isOutdated(hostVersion: "", latestVersion: "0.1.18"), "empty host version is outdated")
+        expect(RemoteHostUpdatePolicy.isOutdated(hostVersion: "0.1.16", latestVersion: "0.1.18"), "older host version is outdated")
+        expect(!RemoteHostUpdatePolicy.isOutdated(hostVersion: "0.1.18", latestVersion: "0.1.18"), "equal host version is up to date")
+
+        let devices: [Device] = [
+            Device(id: "win-1", name: "WinHost", platform: "windows", online: true, appVersion: "0.1.15", remoteUpdateCapable: true),
+            Device(
+                id: "mac-updating",
+                name: "MacHost",
+                platform: "darwin",
+                online: true,
+                appVersion: "0.1.16",
+                remoteUpdateCapable: true,
+                updateStatus: DeviceUpdateStatus(deviceId: "mac-updating", phase: "downloading", progress: 55)
+            ),
+            Device(id: "linux-off", name: "LinuxOff", platform: "linux", online: false, appVersion: "0.1.14"),
+            Device(id: "win-legacy", name: "LegacyWin", platform: "windows", online: true, appVersion: "0.1.12", remoteUpdateCapable: false),
+            Device(id: "mac-latest", name: "LatestMac", platform: "darwin", online: true, appVersion: "0.1.18", remoteUpdateCapable: true),
+            Device(id: "ext-1", name: "ExternalPC", platform: "windows", online: true, appVersion: "0.1.10", remoteUpdateCapable: true, accessScope: "external"),
+            Device(id: "wol-1", name: "Router", platform: "linux", role: "wol_relay", online: true, appVersion: "0.1.10"),
+        ]
+        let summary = RemoteHostUpdatePolicy.summarize(devices: devices, latestVersion: "0.1.18")
+        expect(summary.targetVersion == "0.1.18", "summary targetVersion")
+        expect(summary.outdatedCount == 4, "summary outdatedCount")
+        expect(summary.updatableOnlineCount == 1, "summary updatableOnlineCount")
+        expect(summary.updatingCount == 1, "summary updatingCount")
+
+        let rawDevice = Data("""
+        {
+          "id": "dev-1",
+          "name": "Studio Mac",
+          "platform": "darwin",
+          "role": "target",
+          "online": true,
+          "app_version": "0.1.16",
+          "remote_update_capable": true,
+          "update_status": {
+            "request_id": "req-1",
+            "device_id": "dev-1",
+            "phase": "downloading",
+            "current_version": "0.1.16",
+            "target_version": "0.1.18",
+            "progress": 64,
+            "updated_at": 1700000000
+          }
+        }
+        """.utf8)
+        let decoded = try Wire.decoder.decode(Device.self, from: rawDevice)
+        expect(decoded.appVersion == "0.1.16", "decoded Device appVersion")
+        expect(decoded.remoteUpdateCapable, "decoded Device remoteUpdateCapable")
+        expect(decoded.updateStatus?.phase == "downloading", "decoded Device updateStatus phase")
+        expect(decoded.updateStatus?.progress == 64, "decoded Device updateStatus progress")
+        expect(decoded.updateStatus?.isInFlight == true, "decoded Device updateStatus isInFlight")
+
+        let rawPresence = Data("""
+        {"device_id":"dev-1","online":true,"app_version":"0.1.18","remote_update_capable":true}
+        """.utf8)
+        let presence = try Wire.decoder.decode(PresencePayload.self, from: rawPresence)
+        expect(presence.appVersion == "0.1.18" && presence.remoteUpdateCapable, "decoded PresencePayload update fields")
     }
 }

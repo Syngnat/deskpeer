@@ -74,12 +74,18 @@ func renderListView(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act 
 											}
 										})
 										sub := fmt.Sprintf("%s · %s", displayPlatform(d.Platform), d.LastSeenLabel)
+										if d.AppVersion != "" {
+											sub = fmt.Sprintf("v%s · %s", d.AppVersion, sub)
+										}
 										if d.DeviceCode != "" {
 											sub = fmt.Sprintf("%s · %s", d.DeviceCode, sub)
 										}
 										ui.Text(c, sub).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
 									})
 
+									if upLbl, upTone, showUp := deviceUpdatePillVisual(d, act); showUp {
+										kit.StatusPill(c, tok, upLbl, upTone, isUpdatePhaseInFlight(d.UpdatePhase))
+									}
 									tone := styles.ToneNeutral
 									lbl := act.Translate("Offline")
 									if d.ActiveSessionCount > 0 {
@@ -183,9 +189,11 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 			kit.Divider(c, tok)
 			ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
 				inspectorField(c, tok, act.Translate("Group"), nonEmpty(dev.Group, act.Translate("Default")))
-				inspectorField(c, tok, act.Translate("MAC / WOL"), nonEmpty(dev.WakeMAC, "—"))
+				inspectorField(c, tok, act.Translate("Version"), formatDeviceVersionField(dev, act))
 			})
 		})
+
+		renderInspectorRemoteUpdateStrip(c, tok, st, dev, act, reduceMotion)
 
 		ui.Box(c).Grow(1)
 

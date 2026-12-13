@@ -147,7 +147,9 @@ struct HomeView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Spacer().frame(height: 16)
+                    Spacer().frame(height: 12)
+                    RemoteUpdateFleetBanner()
+                    Spacer().frame(height: 12)
 
                     // Search field + Filter chips
                     DeskPeerFieldChrome(label: L10n.t("搜索设备名、分组或 9 位设备码…")) {
@@ -329,11 +331,13 @@ struct HomeView: View {
                     Text(statusText)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(online ? p.success : (canWake ? p.accent : p.textMuted))
-                    Text(device.isWoLRelay ? "· \(platformLabel)" : (controllable ? "· \(platformLabel) · \(fpDisplay)" : "· \(platformLabel) · \(L10n.t("不可用"))"))
+                    let verPart = device.appVersion.isEmpty ? "" : " · v\(device.appVersion)"
+                    Text(device.isWoLRelay ? "· \(platformLabel)" : (controllable ? "· \(platformLabel)\(verPart) · \(fpDisplay)" : "· \(platformLabel) · \(L10n.t("不可用"))"))
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
                         .lineLimit(1)
                 }
+                DeviceUpdateStatusPill(device: device, latestHostVersion: vm.latestKnownHostVersion)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -424,6 +428,7 @@ private struct ConnectionSheetView: View {
                         .font(.caption.monospaced())
                         .foregroundStyle(p.textSecondary)
                 }
+                ConnectionSheetRemoteUpdateCard(deviceId: device.id, fallbackDevice: device)
 
                 let canWakeOffline = !device.online && !device.macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 if canWakeOffline {

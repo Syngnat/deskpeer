@@ -20,6 +20,7 @@ func (a *app) minimalHomePage(c *ui.Context, p palette) {
 	scroll.Children(func() {
 		ui.Row(c).WidthPercent(100).Justify(ui.Center).Children(func() {
 			ui.Column(c).WidthPercent(100).MaxWidth(1120).Padding(2, 32, 32, 32).Children(func() {
+				a.renderMinimalRemoteUpdateBanner(c, p)
 				a.minimalHero(c, p, selected, ok)
 				if ok {
 					ui.Box(c).Height(14)
@@ -174,6 +175,7 @@ func (a *app) minimalHeroCTA(c *ui.Context, p palette, device client.Device) {
 		return
 	}
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+		a.renderMinimalHeroUpdateAction(c, p, device)
 		if !device.Online && strings.TrimSpace(device.MACAddress) != "" {
 			minimalPillButton(c, p, "Wake", icons.SVG(icons.Power), false, false, func() {
 				a.wakeSingleDevice(device)
@@ -225,11 +227,17 @@ func minimalHeroMeta(device client.Device) string {
 	if platform := devicePlatformLabel(device.Platform); platform != "" {
 		parts = append(parts, platform)
 	}
+	if v := strings.TrimSpace(device.AppVersion); v != "" {
+		parts = append(parts, "v"+v)
+	}
 	return strings.Join(parts, " · ")
 }
 
 func minimalDeviceMeta(device client.Device) string {
 	parts := []string{devicePlatformLabel(device.Platform), minimalOnlineLabel(device)}
+	if v := strings.TrimSpace(device.AppVersion); v != "" {
+		parts = append(parts, "v"+v)
+	}
 	if code := guestCodeDigits(device.DeviceCode); len(code) == 9 {
 		parts = append(parts, formatRemoteCode(code))
 	}

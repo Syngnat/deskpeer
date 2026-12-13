@@ -40,6 +40,7 @@ const (
 	CapabilityMultiSession = "multi_session"
 	CapabilityVideoPause   = "video_pause"
 	CapabilityWoLRelay     = "wol_relay"
+	CapabilityRemoteUpdate = "remote_update"
 )
 
 func HasCapability(caps []string, want string) bool {
@@ -110,8 +111,10 @@ const (
 	TypeWoLResult         Type = "wol.result"
 	TypeGrantRequest      Type = "grant.request"
 	TypeGrantDecision     Type = "grant.decision"
-	TypeGrantResult       Type = "grant.result"
-	TypePing              Type = "ping"
+	TypeGrantResult         Type = "grant.result"
+	TypeDeviceUpdateRequest Type = "device.update.request"
+	TypeDeviceUpdateStatus  Type = "device.update.status"
+	TypePing                Type = "ping"
 	TypePong              Type = "pong"
 	TypeError             Type = "error"
 )
@@ -134,8 +137,10 @@ var validTypes = map[Type]struct{}{
 	TypeWoLResult:         {},
 	TypeGrantRequest:      {},
 	TypeGrantDecision:     {},
-	TypeGrantResult:       {},
-	TypePing:              {},
+	TypeGrantResult:         {},
+	TypeDeviceUpdateRequest: {},
+	TypeDeviceUpdateStatus:  {},
+	TypePing:                {},
 	TypePong:              {},
 	TypeError:             {},
 }
@@ -219,12 +224,15 @@ type ErrorPayload struct {
 type ClientHelloPayload struct {
 	Platform     string   `json:"platform"`
 	DeviceName   string   `json:"device_name"`
+	AppVersion   string   `json:"app_version,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 type PresencePayload struct {
-	DeviceID string `json:"device_id"`
-	Online   bool   `json:"online"`
+	DeviceID            string `json:"device_id"`
+	Online              bool   `json:"online"`
+	AppVersion          string `json:"app_version,omitempty"`
+	RemoteUpdateCapable bool   `json:"remote_update_capable,omitempty"`
 }
 
 type PreferencesUpdatePayload struct {

@@ -35,6 +35,7 @@ type client struct {
 	deviceID     string
 	deviceName   string
 	deviceRole   string
+	appVersion   string
 	capabilities []string
 	writeMu      sync.Mutex
 }
@@ -49,12 +50,15 @@ type wolWaiter struct {
 	ch       chan wolRelayReply
 }
 
+const remoteUpdateStatusTTL = 15 * time.Minute
+
 type hub struct {
-	mu         sync.RWMutex
-	clients    map[string]*client
-	sessions   map[string]sessionPeers
-	wolWaiters map[string]*wolWaiter
-	orphans    map[string]*orphanedSession
+	mu             sync.RWMutex
+	clients        map[string]*client
+	sessions       map[string]sessionPeers
+	wolWaiters     map[string]*wolWaiter
+	orphans        map[string]*orphanedSession
+	updateStatuses map[string]protocol.DeviceUpdateStatusPayload
 	// orphanGrace is how long a dropped connection's sessions survive before the
 	// delayed session.end fires; tests shrink it.
 	orphanGrace time.Duration
@@ -70,11 +74,12 @@ type orphanedSession struct {
 
 func newHub() *hub {
 	h := &hub{
-		clients:     make(map[string]*client),
-		sessions:    make(map[string]sessionPeers),
-		wolWaiters:  make(map[string]*wolWaiter),
-		orphans:     make(map[string]*orphanedSession),
-		orphanGrace: defaultOrphanGrace,
+		clients:        make(map[string]*client),
+		sessions:       make(map[string]sessionPeers),
+		wolWaiters:     make(map[string]*wolWaiter),
+		orphans:        make(map[string]*orphanedSession),
+		updateStatuses: make(map[string]protocol.DeviceUpdateStatusPayload),
+		orphanGrace:    defaultOrphanGrace,
 	}
 	h.notifyOrphanEnd = func(peer *client, sessionID, fromID, reason string) {
 		env, err := protocol.NewEnvelope(protocol.TypeSessionEnd, sessionID, fromID, peer.deviceID, protocol.SessionEndPayload{Reason: reason})
@@ -301,6 +306,70 @@ func (h *hub) onlineWoLRelays(userID, excludeDeviceID string) []*client {
 		out = append(out, c)
 	}
 	return out
+}
+
+func (h *hub) onlineUpdateTargets(userID, excludeDeviceID string) []*client {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]*client, 0)
+	for _, c := range h.clients {
+		if c.guest != nil || c.share != nil || c.user.ID != userID {
+			continue
+		}
+		if c.deviceID == "" || c.deviceID == excludeDeviceID {
+			continue
+		}
+		if c.deviceRole != store.DeviceRoleTarget {
+			continue
+		}
+		if !protocol.HasCapability(c.capabilities, protocol.CapabilityRemoteUpdate) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func (h *hub) setUpdateStatus(deviceID string, status protocol.DeviceUpdateStatusPayload) {
+	if deviceID == "" {
+		return
+	}
+	if status.UpdatedAt <= 0 {
+		status.UpdatedAt = time.Now().UTC().Unix()
+	}
+	status.DeviceID = deviceID
+	h.mu.Lock()
+	if h.updateStatuses == nil {
+		h.updateStatuses = make(map[string]protocol.DeviceUpdateStatusPayload)
+	}
+	h.updateStatuses[deviceID] = status
+	h.mu.Unlock()
+}
+
+func (h *hub) getUpdateStatus(deviceID string) (protocol.DeviceUpdateStatusPayload, bool) {
+	if deviceID == "" {
+		return protocol.DeviceUpdateStatusPayload{}, false
+	}
+	h.mu.RLock()
+	st, ok := h.updateStatuses[deviceID]
+	h.mu.RUnlock()
+	if !ok {
+		return protocol.DeviceUpdateStatusPayload{}, false
+	}
+	if st.UpdatedAt > 0 && time.Since(time.Unix(st.UpdatedAt, 0)) > remoteUpdateStatusTTL {
+		h.clearUpdateStatus(deviceID)
+		return protocol.DeviceUpdateStatusPayload{}, false
+	}
+	return st, true
+}
+
+func (h *hub) clearUpdateStatus(deviceID string) {
+	if deviceID == "" {
+		return
+	}
+	h.mu.Lock()
+	delete(h.updateStatuses, deviceID)
+	h.mu.Unlock()
 }
 
 func (h *hub) registerWoLWaiter(requestID string, expectedDeviceIDs []string) (<-chan wolRelayReply, func()) {

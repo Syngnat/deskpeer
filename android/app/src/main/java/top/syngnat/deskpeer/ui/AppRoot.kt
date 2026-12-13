@@ -244,6 +244,8 @@ private fun AppNavigation(
                         onSetForceTurn = viewModel::setForceTurn,
                         onShowNotice = viewModel::showNotice,
                         onWakeDevice = viewModel::wakeDevice,
+                        onUpdateDevice = viewModel::triggerRemoteDeviceUpdate,
+                        onUpdateAllDevices = viewModel::triggerRemoteUpdateAll,
                         onConnect = { device, pin, sessionKind ->
                             viewModel.connectDevice(device, pin, sessionKind) { navController.navigate(ROUTE_SESSION) { launchSingleTop = true } }
                         },
@@ -259,6 +261,8 @@ private fun AppNavigation(
                         onApproveQrLogin = viewModel::approveQrLogin,
                         onShowNotice = viewModel::showNotice,
                         onWakeDevice = viewModel::wakeDevice,
+                        onUpdateDevice = viewModel::triggerRemoteDeviceUpdate,
+                        onUpdateAllDevices = viewModel::triggerRemoteUpdateAll,
                         onConnect = { device, pin, sessionKind ->
                             viewModel.connectDevice(device, pin, sessionKind) { navController.navigate(ROUTE_SESSION) { launchSingleTop = true } }
                         },
@@ -275,6 +279,8 @@ private fun AppNavigation(
                         onApproveQrLogin = viewModel::approveQrLogin,
                         onShowNotice = viewModel::showNotice,
                         onWakeDevice = viewModel::wakeDevice,
+                        onUpdateDevice = viewModel::triggerRemoteDeviceUpdate,
+                        onUpdateAllDevices = viewModel::triggerRemoteUpdateAll,
                         onConnect = { device, pin, sessionKind ->
                             viewModel.connectDevice(device, pin, sessionKind) { navController.navigate(ROUTE_SESSION) { launchSingleTop = true } }
                         },

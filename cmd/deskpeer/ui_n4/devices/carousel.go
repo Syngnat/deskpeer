@@ -91,8 +91,14 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 					} else if dev.Group != "" {
 						kit.StatusPill(c, tok, dev.Group, styles.ToneNeutral, false)
 					}
+					if upLbl, upTone, showUp := deviceUpdatePillVisual(dev, act); showUp {
+						kit.StatusPill(c, tok, upLbl, upTone, isUpdatePhaseInFlight(dev.UpdatePhase))
+					}
 				})
 				meta := dev.LastSeenLabel
+				if dev.AppVersion != "" {
+					meta = fmt.Sprintf("v%s · %s", dev.AppVersion, meta)
+				}
 				if dev.DeviceCode != "" {
 					meta = fmt.Sprintf("%s · %s", dev.DeviceCode, meta)
 				}
@@ -117,6 +123,7 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 		})
 
 		if !dev.IsLocal && dev.Controllable {
+			renderInspectorRemoteUpdateStrip(c, tok, st, dev, act, reduceMotion)
 			kit.SegmentedGroove(c, tok, sessionModeItems(act), st.Connect.SessionKind, true, false, reduceMotion, act.SetSessionKind)
 		}
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"syngnat.top/deskpeer/internal/buildinfo"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/store"
 )
@@ -140,6 +141,8 @@ func (s *Server) handleWSMessage(ctx context.Context, c *client, env protocol.En
 		return s.forwardPresence(ctx, c, env)
 	case protocol.TypeWoLResult:
 		return s.handleWoLResult(ctx, c, env)
+	case protocol.TypeDeviceUpdateStatus:
+		return s.handleDeviceUpdateStatus(ctx, c, env)
 	case protocol.TypeGrantDecision:
 		return s.handleWSGrantDecision(ctx, c, env)
 	case protocol.TypeAuthResume:
@@ -176,6 +179,11 @@ func (s *Server) handleHello(ctx context.Context, c *client, env protocol.Envelo
 	c.deviceID = device.ID
 	c.deviceName = device.Name
 	c.deviceRole = device.Role
+	if ver := buildinfo.NormalizeVersion(payload.AppVersion); ver != "" {
+		c.appVersion = ver
+	} else if device.AppVersion != "" {
+		c.appVersion = device.AppVersion
+	}
 	if len(payload.Capabilities) > 0 {
 		caps := make([]string, len(payload.Capabilities))
 		copy(caps, payload.Capabilities)
@@ -188,8 +196,19 @@ func (s *Server) handleHello(ctx context.Context, c *client, env protocol.Envelo
 	if err := s.store.TouchDevice(ctx, device.ID); err != nil {
 		s.log.Warn("touch device", "device_id", device.ID, "err", err)
 	}
+	if ver := buildinfo.NormalizeVersion(payload.AppVersion); ver != "" && ver != device.AppVersion {
+		if err := s.store.UpdateDeviceAppVersion(ctx, device.ID, ver); err != nil {
+			s.log.Warn("update device app_version", "device_id", device.ID, "err", err)
+		}
+	}
+	if st, ok := s.hub.getUpdateStatus(device.ID); ok {
+		if st.Phase == protocol.RemoteUpdatePhaseRestarting ||
+			(c.appVersion != "" && st.TargetVersion != "" && buildinfo.CompareVersions(c.appVersion, st.TargetVersion) >= 0) {
+			s.hub.clearUpdateStatus(device.ID)
+		}
+	}
 	s.broadcastPresence(ctx, c.user.ID, device.ID, true)
-	s.log.Info("device online", "device_id", device.ID, "platform", payload.Platform, "user_id", c.user.ID)
+	s.log.Info("device online", "device_id", device.ID, "platform", payload.Platform, "app_version", c.appVersion, "user_id", c.user.ID)
 	return nil
 }
 
@@ -439,10 +458,18 @@ func (s *Server) broadcastPresence(ctx context.Context, userID, deviceID string,
 	if userID == "" {
 		return
 	}
-	env, err := protocol.NewEnvelope(protocol.TypePresenceUpdate, "", deviceID, "", protocol.PresencePayload{
+	presence := protocol.PresencePayload{
 		DeviceID: deviceID,
 		Online:   online,
-	})
+	}
+	if online {
+		if peer, ok := s.hub.get(deviceID); ok && peer.guest == nil && peer.share == nil {
+			presence.AppVersion = peer.appVersion
+			presence.RemoteUpdateCapable = peer.deviceRole == store.DeviceRoleTarget &&
+				protocol.HasCapability(peer.capabilities, protocol.CapabilityRemoteUpdate)
+		}
+	}
+	env, err := protocol.NewEnvelope(protocol.TypePresenceUpdate, "", deviceID, "", presence)
 	if err != nil {
 		return
 	}

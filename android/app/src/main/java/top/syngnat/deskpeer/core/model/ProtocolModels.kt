@@ -37,6 +37,8 @@ object Wire {
     const val TYPE_SESSION_END = "session.end"
     const val TYPE_PRESENCE_UPDATE = "presence.update"
     const val TYPE_PREFERENCES_UPDATE = "preferences.update"
+    const val TYPE_DEVICE_UPDATE_REQUEST = "device.update.request"
+    const val TYPE_DEVICE_UPDATE_STATUS = "device.update.status"
     const val TYPE_PING = "ping"
     const val TYPE_PONG = "pong"
     const val TYPE_ERROR = "error"
@@ -52,6 +54,7 @@ object Wire {
     const val CAPABILITY_AGENT_CLI = "agent_cli"
     const val CAPABILITY_SHELL = "shell"
     const val CAPABILITY_FILES = "files"
+    const val CAPABILITY_REMOTE_UPDATE = "remote_update"
 
     const val CHANNEL_CONTROL = "control"
     const val CHANNEL_INPUT = "input"
@@ -248,6 +251,21 @@ data class DeviceMACCandidate(
 )
 
 @Serializable
+data class DeviceUpdateStatus(
+    @SerialName("request_id") val requestId: String = "",
+    @SerialName("device_id") val deviceId: String = "",
+    val phase: String = "",
+    @SerialName("current_version") val currentVersion: String = "",
+    @SerialName("target_version") val targetVersion: String = "",
+    val progress: Int = 0,
+    val error: String = "",
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+) {
+    val isInFlight: Boolean
+        get() = phase.trim().lowercase() in setOf("queued", "checking", "downloading", "installing", "restarting")
+}
+
+@Serializable
 data class Device(
     val id: String,
     val name: String,
@@ -266,6 +284,10 @@ data class Device(
     @SerialName("last_ip") val lastIp: String = "",
     @SerialName("preferred_codec") val preferredCodec: String = "auto",
     val tags: String = "",
+    @SerialName("app_version") val appVersion: String = "",
+    @SerialName("remote_update_capable") val remoteUpdateCapable: Boolean = false,
+    @SerialName("update_status") val updateStatus: DeviceUpdateStatus? = null,
+    @SerialName("access_scope") val accessScope: String = "",
 ) {
     fun fingerprintShort(): String {
         val raw = publicKey?.trim().orEmpty()
@@ -283,6 +305,12 @@ data class Device(
 
     val isRemoteControllable: Boolean
         get() = !role.trim().equals("controller", ignoreCase = true) && !isWoLRelay && !isMobilePlatform
+
+    val isExternal: Boolean
+        get() = accessScope.trim().equals("external", ignoreCase = true)
+
+    val isOwnedRemoteUpdateTarget: Boolean
+        get() = isRemoteControllable && !isExternal
 
     fun isVisibleInDeviceList(selfControllerId: String?): Boolean {
         if (!selfControllerId.isNullOrBlank() && id == selfControllerId) {
@@ -399,6 +427,38 @@ data class PreferencesResponse(
 data class PresencePayload(
     @SerialName("device_id") val deviceId: String = "",
     val online: Boolean = false,
+    @SerialName("app_version") val appVersion: String = "",
+    @SerialName("remote_update_capable") val remoteUpdateCapable: Boolean = false,
+)
+
+@Serializable
+data class RemoteUpdateDeviceRequest(
+    @SerialName("target_version") val targetVersion: String = "",
+)
+
+@Serializable
+data class RemoteUpdateDeviceResult(
+    @SerialName("request_id") val requestId: String = "",
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("device_name") val deviceName: String = "",
+    @SerialName("current_version") val currentVersion: String = "",
+    val accepted: Boolean = false,
+    val reason: String = "",
+)
+
+@Serializable
+data class RemoteUpdateAllRequest(
+    @SerialName("target_version") val targetVersion: String = "",
+    @SerialName("exclude_device_id") val excludeDeviceId: String = "",
+    @SerialName("device_ids") val deviceIds: List<String> = emptyList(),
+)
+
+@Serializable
+data class RemoteUpdateAllResponse(
+    @SerialName("request_id") val requestId: String = "",
+    val dispatched: Int = 0,
+    val skipped: Int = 0,
+    val results: List<RemoteUpdateDeviceResult> = emptyList(),
 )
 
 @Serializable
@@ -550,6 +610,7 @@ data class CreateDeviceRequest(
 data class ClientHelloPayload(
     val platform: String,
     @SerialName("device_name") val deviceName: String,
+    @SerialName("app_version") val appVersion: String = "",
     val capabilities: List<String>,
 )
 

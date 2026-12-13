@@ -427,6 +427,7 @@ func (a *app) quitUIFromTray() {
 
 func (a *app) beginQuit() {
 	a.quitting.Store(true)
+	a.clearDesktopUpdaterState()
 	a.destroyTray()
 	a.destroyHostSessionOverlay()
 	a.quitApplication()

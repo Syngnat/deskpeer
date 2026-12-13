@@ -1245,6 +1245,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 payloadObject: ClientHelloPayload(
                     platform: "ios",
                     deviceName: guest ? "DeskPeer iOS Guest" : controllerName,
+                    appVersion: RemoteHostUpdatePolicy.normalizeVersion(
+                        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? ""
+                    ),
                     capabilities: InputMappings.keyboardCapabilities
                 )
             )

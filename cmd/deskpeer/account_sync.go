@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"syngnat.top/deskpeer/internal/autostart"
+	"syngnat.top/deskpeer/internal/buildinfo"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/netlink"
 	"syngnat.top/deskpeer/internal/protocol"
@@ -584,7 +585,20 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 			for i := range a.devices {
 				if a.devices[i].ID == p.DeviceID {
 					a.devices[i].Online = p.Online
-					if !p.Online {
+					if p.Online {
+						if ver := buildinfo.NormalizeVersion(p.AppVersion); ver != "" {
+							a.devices[i].AppVersion = ver
+						}
+						a.devices[i].RemoteUpdateCapable = p.RemoteUpdateCapable
+						if st := a.devices[i].UpdateStatus; st != nil {
+							if st.Phase == protocol.RemoteUpdatePhaseRestarting ||
+								(a.devices[i].AppVersion != "" && st.TargetVersion != "" && buildinfo.CompareVersions(a.devices[i].AppVersion, st.TargetVersion) >= 0) {
+								a.devices[i].UpdateStatus = nil
+								a.showToast(trf("%s updated to v%s", a.devices[i].Name, a.devices[i].AppVersion), badgeSuccess)
+							}
+						}
+					} else {
+						a.devices[i].RemoteUpdateCapable = false
 						a.devices[i].LastSeenAt = time.Now().UTC().Format(time.RFC3339)
 					}
 					found = true
@@ -594,6 +608,31 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 			a.ensureNonLocalSelection()
 			if !found && p.Online {
 				a.requestDeviceRefresh()
+			}
+		})
+	case protocol.TypeDeviceUpdateStatus:
+		var st protocol.DeviceUpdateStatusPayload
+		if err := env.DecodePayload(&st); err != nil {
+			return
+		}
+		if strings.TrimSpace(st.DeviceID) == "" {
+			return
+		}
+		a.update(func() {
+			for i := range a.devices {
+				if a.devices[i].ID == st.DeviceID {
+					cp := st
+					a.devices[i].UpdateStatus = &cp
+					if ver := buildinfo.NormalizeVersion(st.CurrentVersion); ver != "" {
+						a.devices[i].AppVersion = ver
+					}
+					if st.Phase == protocol.RemoteUpdatePhaseFailed && strings.TrimSpace(st.Error) != "" {
+						a.showToast(trf("%s update failed: %s", a.devices[i].Name, st.Error), badgeDanger)
+					} else if st.Phase == protocol.RemoteUpdatePhaseSkipped {
+						a.showToast(trf("%s skipped update: device is in an active session", a.devices[i].Name), badgeAccent)
+					}
+					break
+				}
 			}
 		})
 	}

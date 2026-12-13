@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 
 	"syngnat.top/deskpeer/internal/auth"
+	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/store"
 )
 
@@ -515,9 +516,12 @@ type deviceJSON struct {
 	MACAddress     string               `json:"mac_address,omitempty"`
 	MACCandidates  []store.MACCandidate `json:"mac_candidates,omitempty"`
 	LastIP         string               `json:"last_ip,omitempty"`
-	PreferredCodec string               `json:"preferred_codec,omitempty"`
-	Tags           string               `json:"tags,omitempty"`
-	AccessScope    string               `json:"access_scope,omitempty"`
+	PreferredCodec      string                              `json:"preferred_codec,omitempty"`
+	Tags                string                              `json:"tags,omitempty"`
+	AppVersion          string                              `json:"app_version,omitempty"`
+	RemoteUpdateCapable bool                                `json:"remote_update_capable,omitempty"`
+	UpdateStatus        *protocol.DeviceUpdateStatusPayload `json:"update_status,omitempty"`
+	AccessScope         string                              `json:"access_scope,omitempty"`
 	GrantMode      string               `json:"grant_mode,omitempty"`
 	GrantID        string               `json:"grant_id,omitempty"`
 	Online         bool                 `json:"online"`
@@ -541,6 +545,7 @@ func toDeviceJSON(device store.Device) deviceJSON {
 		LastIP:         device.LastIP,
 		PreferredCodec: device.PreferredCodec,
 		Tags:           device.Tags,
+		AppVersion:     device.AppVersion,
 		CreatedAt:      device.CreatedAt.UTC().Format(time.RFC3339),
 	}
 	if device.LastSeenAt != nil {
@@ -725,9 +730,7 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	out := make([]deviceJSON, 0, len(devices))
 	for _, device := range devices {
 		item := toDeviceJSON(device)
-		if _, online := s.hub.get(device.ID); online {
-			item.Online = true
-		}
+		s.enrichOwnedDeviceRuntime(&item)
 		out = append(out, item)
 	}
 	if grants, gErr := s.store.ListExternalGrantsForController(r.Context(), user.ID); gErr == nil {
@@ -816,9 +819,7 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item := toDeviceJSON(device)
-	if _, online := s.hub.get(device.ID); online {
-		item.Online = true
-	}
+	s.enrichOwnedDeviceRuntime(&item)
 	writeJSON(w, http.StatusOK, item)
 }
 

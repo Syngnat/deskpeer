@@ -49,8 +49,10 @@ type Actions struct {
 	SetUnattendedMode    func(bool)
 	SetUnattendedPIN     func(string)
 	SetShowUnattendedPIN func(bool)
-	WakeDevice           func(deviceID string)
-	ToggleFavoriteDevice func(deviceID string)
+	WakeDevice             func(deviceID string)
+	UpdateRemoteDevice     func(deviceID string)
+	UpdateAllRemoteDevices func()
+	ToggleFavoriteDevice   func(deviceID string)
 	CopyDeviceCode       func(code string)
 	RequestDeleteDevice  func(deviceID string)
 	CancelDeleteDevice   func()
@@ -240,6 +242,12 @@ func (a *Actions) fillDeviceDefaults() {
 	}
 	if a.WakeDevice == nil {
 		a.WakeDevice = func(string) {}
+	}
+	if a.UpdateRemoteDevice == nil {
+		a.UpdateRemoteDevice = func(string) {}
+	}
+	if a.UpdateAllRemoteDevices == nil {
+		a.UpdateAllRemoteDevices = func() {}
 	}
 	if a.ToggleFavoriteDevice == nil {
 		a.ToggleFavoriteDevice = func(string) {}

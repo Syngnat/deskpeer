@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"syngnat.top/deskpeer/internal/buildinfo"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -326,6 +327,7 @@ func (m *accountSignalMux) runLoop(ctx context.Context, gen uint64, deviceID str
 		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", deviceID, "", protocol.ClientHelloPayload{
 			Platform:     runtime.GOOS,
 			DeviceName:   localHostName() + " (controller)",
+			AppVersion:   buildinfo.NormalizeVersion(appVersion()),
 			Capabilities: caps,
 		})
 		if err != nil || ws.Send(ctx, hello) != nil {

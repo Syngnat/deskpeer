@@ -75,6 +75,7 @@ struct MinimalHomeView: View {
                     }
                 }
                 if !searching {
+                    RemoteUpdateFleetBanner()
                     heroSection
                     quickTools
                 }

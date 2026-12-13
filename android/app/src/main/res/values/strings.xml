@@ -1062,4 +1062,47 @@
     <string name="minimal_sign_in_subtitle">Sign in to sync your computers, or use a 9-digit remote code to help someone.</string>
     <string name="minimal_default_server">Default server</string>
     <string name="minimal_empty_hero_title">Start remote control</string>
+
+    <!-- Remote host self-update -->
+    <string name="remote_update_banner_title_version">%1$d target hosts have a newer version (v%2$s)</string>
+    <string name="remote_update_banner_title">%1$d target hosts have a newer version</string>
+    <string name="remote_update_banner_updating_title">Updating %1$d target hosts…</string>
+    <string name="remote_update_banner_sub_mixed">%1$d updating · %2$d online ready for one-click update</string>
+    <string name="remote_update_banner_sub_reconnecting">Hosts will reconnect automatically after applying the verified update.</string>
+    <string name="remote_update_banner_sub_partial">%1$d online ready now; offline or package-managed hosts can update later.</string>
+    <string name="remote_update_banner_sub_all_ready">All outdated hosts are online and ready for signed one-click update.</string>
+    <string name="remote_update_action_all">Update all (%1$d)</string>
+    <string name="remote_update_action_sending">Sending…</string>
+    <string name="remote_update_action_single">Update host</string>
+    <string name="remote_update_action_single_version">Update to v%1$s</string>
+    <string name="remote_update_pill_available">Update available</string>
+    <string name="remote_update_pill_outdated">Outdated</string>
+    <string name="remote_update_pill_updating_count">Updating (%1$d)</string>
+    <string name="remote_update_phase_queued">Queued…</string>
+    <string name="remote_update_phase_checking">Checking…</string>
+    <string name="remote_update_phase_downloading">Downloading…</string>
+    <string name="remote_update_phase_downloading_pct">Updating %1$d%%</string>
+    <string name="remote_update_phase_installing">Installing…</string>
+    <string name="remote_update_phase_restarting">Restarting…</string>
+    <string name="remote_update_phase_up_to_date">Up to date</string>
+    <string name="remote_update_phase_skipped">Busy (in session)</string>
+    <string name="remote_update_phase_failed">Update failed</string>
+    <string name="remote_update_host_version_label">Host version</string>
+    <string name="remote_update_host_version_legacy">Legacy</string>
+    <string name="remote_update_needs_local_hint">Needs one local update before remote one-click update is available.</string>
+    <string name="remote_update_sent_single">Update command sent to target host.</string>
+    <string name="remote_update_failed_single">Failed to trigger host update: %1$s</string>
+    <string name="remote_update_already_updating_all">Target hosts are already updating.</string>
+    <string name="remote_update_none_available">No online target hosts available for remote update.</string>
+    <string name="remote_update_started_all_with_skipped">Update started on %1$d hosts (%2$d skipped).</string>
+    <string name="remote_update_started_all">Update started on %1$d hosts.</string>
+    <string name="remote_update_failed_all">Failed to update target hosts: %1$s</string>
+    <string name="remote_update_completed_notice">%1$s updated to v%2$s</string>
+    <string name="remote_update_skipped_session_notice">%1$s skipped update: device is in an active session</string>
+    <string name="remote_update_host_failed_notice">%1$s update failed: %2$s</string>
+    <string name="remote_update_reason_offline">Target host is offline.</string>
+    <string name="remote_update_reason_unsupported">Target host does not support remote auto-update yet (please update it locally once).</string>
+    <string name="remote_update_reason_up_to_date">Target host is already up to date.</string>
+    <string name="remote_update_reason_already_updating">Target host is already updating.</string>
+    <string name="remote_update_reason_generic">Unable to start remote update on this host.</string>
 </resources>

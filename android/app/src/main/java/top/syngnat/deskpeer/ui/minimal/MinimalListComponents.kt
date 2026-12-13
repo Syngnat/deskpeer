@@ -78,14 +78,16 @@ internal fun minimalDeviceMeta(device: Device): String {
         device.online -> stringResource(R.string.device_online)
         else -> stringResource(R.string.device_offline)
     }
+    val verPart = device.appVersion.takeIf { it.isNotBlank() }?.let { " · v$it" }.orEmpty()
     val code = RemoteCodeFormatter.format(device.deviceCode)
-    return if (code.isBlank()) "$platform · $status" else "$platform · $status · $code"
+    return if (code.isBlank()) "$platform$verPart · $status" else "$platform$verPart · $status · $code"
 }
 
 @Composable
 fun MinimalDeviceRow(
     device: Device,
     modifier: Modifier = Modifier,
+    latestHostVersion: String = "",
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
 ) {
@@ -131,6 +133,10 @@ fun MinimalDeviceRow(
                 fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+            top.syngnat.deskpeer.ui.components.DeviceUpdateStatusPill(
+                device = device,
+                latestHostVersion = latestHostVersion,
             )
         }
         Box(

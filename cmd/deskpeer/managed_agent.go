@@ -430,6 +430,7 @@ func (a *app) scheduleFastWindowsServiceReconcile() {
 }
 
 func (a *app) startManagedAgent() {
+	a.publishDesktopUpdaterState()
 	a.startManagedAgentWithReplaceMode("stale")
 }
 

@@ -1378,3 +1378,13 @@
 - **证据**：新增回归测试 `cmd/deskpeer/session_ime_caret_test.go`（`TestIMEPreeditOverlayRendersAndOccludesZeroCopyPresenter`）、`internal/updatecache/source_probe_test.go`、`cmd/deskpeer/update_source_mode_test.go`（断言 12T/N4 无 `tcping` 字样）、Android `UpdateSourceConfigTest.kt` 与 iOS `DeskPeerCoreVerify`/`DeskPeerCoreTests.swift`（覆盖单对象 `mobile-release.json` 解析、TCP 探测及 `AUTO` 502 自动回退 GitHub）。
 - **Seen**：1×（2026-12-13）
 - **正确做法**：所有需要覆盖在视频画面上的交互浮层（包括 IME 预编辑）必须同步接入 `isVideoStageOccludedAtomicOnly`；凡依赖 GitHub Releases API 的移动端更新链路接入静态镜像时，必须配套静态清单发布与 `draft: false` 契约校验。
+
+### L-141 被控端远程一键更新严禁透传 URL、必验 Ed25519 签名并保护活跃会话，且桌面端 `a.update` 单测须模拟异步队列避免 `showToast` 嵌套死锁
+
+- **规则**：
+  1. **零 URL 透传 + Ed25519 公钥锁步守卫**：远程更新指令（`device.update.request` 与 `POST /api/v1/devices/{id}/update` / `/update-all`）仅限同账号自有设备触发且绝不携带下载 URL；`internal/buildinfo/version.go`（`Version`）与 `internal/updatecache/selfupdate.go`（`OfficialUpdatePublicKey`）必须由 `internal/repoguard`（`TestReleaseVersionSyncContract`）与 `mygo.json` 锁步校验；若被控端正有活跃远控会话须返回 `skipped` 而非断开操作者；桌面端拉起托管 Agent 前必须先落盘 `DesktopUpdaterState` 心跳并在退出时清理，避免 Agent 首连 `client.hello` 漏报 `remote_update` 能力。
+  2. **桌面端单测注入 `a.updateFn` 严禁直接持非重入互斥锁执行回调**：生产环境 `a.win.Update(fn)` 是异步投递至 UI 事件循环的，因此 `a.update(func() { ... a.showToast(...) })` 内的嵌套 `a.update` 不会阻塞；单测若用 `mu.Lock(); defer mu.Unlock(); fn()` 包装 `a.updateFn` 必在触发 `showToast` 时自死锁，应改用带缓冲 channel（`uiCh <- fn` + `drainUI()`）模拟真实事件队列。
+- **原因**：2026-12-13 实现跨端被控端远程一键更新时，遵循安全边界要求将签名公钥与版本纳入 `repoguard` 契约；并在 `TestRemoteUpdateTriggerAllAndLiveStatusSync` 编写过程中踩到非重入 `uiMu` 导致 `triggerAllRemoteUpdates -> a.update -> showToast -> a.update` 死锁。
+- **证据**：`internal/repoguard/workflow_contract_test.go`（`TestReleaseVersionSyncContract`）、`internal/updatecache/selfupdate_test.go`、`internal/server/remote_update_test.go`、`cmd/deskpeer-agent/remote_update_test.go`、`cmd/deskpeer/remote_update_host_test.go`、`cmd/deskpeer/remote_update_ui_test.go`、Android `RemoteHostUpdateTest.kt`、iOS `DeskPeerCoreVerify`/`DeskPeerCoreTests.swift`。
+- **Seen**：1×（2026-12-13）
+- **正确做法**：凡涉及桌面端异步回写 UI 的测试统一使用 channel 队列（`uiCh` + `drainUI`）并退出前设 `a.quitting.Store(true)`；凡涉及自动发版升级链的新常量均写入 `TestReleaseVersionSyncContract` 锁步守护。

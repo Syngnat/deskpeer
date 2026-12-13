@@ -51,6 +51,7 @@ import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
+import top.syngnat.deskpeer.ui.components.RemoteUpdateFleetBanner
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
@@ -67,6 +68,8 @@ fun MinimalHomeScreen(
     onSetForceTurn: (Boolean) -> Unit,
     onShowNotice: (String) -> Unit,
     onWakeDevice: (Device) -> Unit,
+    onUpdateDevice: (Device) -> Unit = {},
+    onUpdateAllDevices: () -> Unit = {},
     onConnect: (Device, String?, String) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
@@ -78,7 +81,8 @@ fun MinimalHomeScreen(
     var favoritesCollapsed by rememberSaveable { mutableStateOf(false) }
     var onlineCollapsed by rememberSaveable { mutableStateOf(false) }
     var offlineCollapsed by rememberSaveable { mutableStateOf(false) }
-    var selectedDevice by remember { mutableStateOf<Device?>(null) }
+    var selectedDeviceId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedDevice = selectedDeviceId?.let { id -> uiState.devices.firstOrNull { it.id == id } }
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
 
     if (showQrScanner) {
@@ -125,7 +129,7 @@ fun MinimalHomeScreen(
     fun openDevice(device: Device) {
         when {
             device.isWoLRelay -> onShowNotice(wolGatewayNotice)
-            device.isRemoteControllable -> selectedDevice = device
+            device.isRemoteControllable -> selectedDeviceId = device.id
             else -> onShowNotice(unsupportedMobileNotice)
         }
     }
@@ -205,6 +209,9 @@ fun MinimalHomeScreen(
 
         if (!searching) {
             item {
+                RemoteUpdateFleetBanner(uiState = uiState, onUpdateAll = onUpdateAllDevices)
+            }
+            item {
                 if (heroDevice == null) {
                     MinimalEmptyHero(onOpenAssist = onOpenAssist, onRefresh = onRefresh)
                 } else {
@@ -259,6 +266,7 @@ fun MinimalHomeScreen(
                 items(queryMatches, key = { "search-${it.id}" }) { device ->
                     MinimalDeviceRow(
                         device = device,
+                        latestHostVersion = uiState.latestKnownHostVersion,
                         onClick = { openDevice(device) },
                         onToggleFavorite = { onToggleFavorite(device) },
                     )
@@ -280,6 +288,7 @@ fun MinimalHomeScreen(
                     items(favoriteDevices, key = { "fav-${it.id}" }) { device ->
                         MinimalDeviceRow(
                             device = device,
+                            latestHostVersion = uiState.latestKnownHostVersion,
                             onClick = { openDevice(device) },
                             onToggleFavorite = { onToggleFavorite(device) },
                         )
@@ -299,6 +308,7 @@ fun MinimalHomeScreen(
                     items(onlineDevices, key = { "online-${it.id}" }) { device ->
                         MinimalDeviceRow(
                             device = device,
+                            latestHostVersion = uiState.latestKnownHostVersion,
                             onClick = { openDevice(device) },
                             onToggleFavorite = { onToggleFavorite(device) },
                         )
@@ -318,6 +328,7 @@ fun MinimalHomeScreen(
                     items(offlineDevices, key = { "offline-${it.id}" }) { device ->
                         MinimalDeviceRow(
                             device = device,
+                            latestHostVersion = uiState.latestKnownHostVersion,
                             onClick = { openDevice(device) },
                             onToggleFavorite = { onToggleFavorite(device) },
                         )
@@ -330,15 +341,18 @@ fun MinimalHomeScreen(
     selectedDevice?.let { device ->
         MinimalConnectionSheet(
             device = device,
+            latestHostVersion = uiState.latestKnownHostVersion,
+            updateBusy = device.id in uiState.remoteUpdateDeviceBusyIds,
             forceTurn = uiState.forceTurn,
             onSetForceTurn = onSetForceTurn,
-            onDismiss = { selectedDevice = null },
+            onDismiss = { selectedDeviceId = null },
             onWake = {
-                selectedDevice = null
+                selectedDeviceId = null
                 onWakeDevice(device)
             },
+            onTriggerUpdate = { onUpdateDevice(device) },
             onConnect = { target, pin, sessionKind ->
-                selectedDevice = null
+                selectedDeviceId = null
                 onConnect(target, pin, sessionKind)
             },
         )

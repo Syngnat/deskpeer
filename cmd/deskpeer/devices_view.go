@@ -214,6 +214,7 @@ func (a *app) fleetMatrixView(c *ui.Context, p palette) {
 						if a.err != "" && a.err != a.sessionAuthErr {
 							errorBanner(c, p, "", a.err)
 						}
+						a.renderFleetRemoteUpdateBanner(c, p)
 						if len(gridDevices) == 0 {
 							if len(allRemote) == 0 {
 								deviceEmptyCard(c, a, p)
@@ -296,6 +297,9 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 						}
 					})
 					sub := devicePlatformLabel(device.Platform)
+					if strings.TrimSpace(device.AppVersion) != "" {
+						sub += " · v" + strings.TrimSpace(device.AppVersion)
+					}
 					if strings.TrimSpace(device.GroupName) != "" {
 						sub += " · " + strings.TrimSpace(device.GroupName)
 					} else if strings.TrimSpace(device.LastIP) != "" {
@@ -364,6 +368,7 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 					policy = "trusted"
 				}
 				pillBadge(c, p, strings.ToUpper(policy), badgeNeutral)
+				a.renderFleetDeviceUpdatePill(c, p, device)
 				ui.Box(c).Grow(1)
 				if !isRemoteControllableDevice(device) {
 					lbl := "Mobile device"
@@ -425,6 +430,7 @@ func fleetListRow(c *ui.Context, a *app, p palette, device client.Device, select
 			}
 			ui.Text(c, groupStr).FontSize(11).TextColor(p.TextMuted).Width(90).SingleLine().TruncateMiddle()
 			ui.Text(c, "Ed25519 "+device.Fingerprint()).FontSize(11).TextColor(p.Amethyst).Grow(1).SingleLine().TruncateMiddle()
+			a.renderFleetDeviceUpdatePill(c, p, device)
 			deviceOnlineStatus(c, p, device.Online)
 			if !isRemoteControllableDevice(device) {
 				lbl := "Mobile device"
@@ -531,6 +537,7 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 							inspectorMeta(c, p, "Transport", tr("DTLS-SRTP · E2EE"))
 						}
 						inspectorMeta(c, p, "Device ID", shortID(device.ID))
+						inspectorMeta(c, p, "Version", formatFleetVersionMeta(device))
 						if !isWoLRelayDevice(device) {
 							macVal := strings.TrimSpace(device.MACAddress)
 							if macVal == "" {
@@ -571,6 +578,7 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 						a.wakeSingleDevice(device)
 					}).WidthPercent(100).Height(32)
 				}
+				a.renderFleetInspectorRemoteUpdateAction(c, p, device)
 				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 					secondaryButton(c, p, "Copy Device ID", copySVG, false, func() {
 						a.copyDeviceID(device.ID)

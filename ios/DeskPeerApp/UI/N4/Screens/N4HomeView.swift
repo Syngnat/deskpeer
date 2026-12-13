@@ -33,6 +33,7 @@ struct N4HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
                 headerRow
+                N4RemoteUpdateFleetBanner()
                 DeskPeerFieldChrome(label: "", focused: searchFocused) {
                     HStack(spacing: N4TokensGen.spaceS2) {
                         Image(systemName: "magnifyingglass")
@@ -173,10 +174,12 @@ struct N4HomeView: View {
                     }
                     let formatted = RemoteCodeFormatter.format(device.deviceCode)
                     let codeLabel = formatted.isEmpty ? L10n.t("已绑定") : formatted
-                    Text("\(device.platform.uppercased()) · \(codeLabel)")
+                    let verPart = device.appVersion.isEmpty ? "" : " · v\(device.appVersion)"
+                    Text("\(device.platform.uppercased())\(verPart) · \(codeLabel)")
                         .font(.system(size: N4TokensGen.textXs, design: .monospaced))
                         .foregroundStyle(n4.textMuted)
                         .lineLimit(1)
+                    N4DeviceUpdateBadge(device: device, latestHostVersion: vm.latestKnownHostVersion)
                 }
                 Spacer()
                 Button {
@@ -242,6 +245,7 @@ private struct N4ConnectionPrepSheet: View {
                         .font(.system(size: N4TokensGen.textSm, design: .monospaced))
                         .foregroundStyle(n4.textSecondary)
                 }
+                N4ConnectionSheetRemoteUpdateCard(deviceId: device.id, fallbackDevice: device)
 
                 let canWakeOffline = !device.online && !device.macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 if canWakeOffline {

@@ -53,6 +53,7 @@ struct MinimalConnectionSheet: View {
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(p.textMuted)
                 }
+                ConnectionSheetRemoteUpdateCard(deviceId: device.id, fallbackDevice: device)
 
                 Text(L10n.t("会话模式"))
                     .font(.system(size: 12, weight: .semibold))

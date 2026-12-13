@@ -15,6 +15,8 @@ public enum Wire {
     public static let typeSessionEnd = "session.end"
     public static let typePresenceUpdate = "presence.update"
     public static let typePreferencesUpdate = "preferences.update"
+    public static let typeDeviceUpdateRequest = "device.update.request"
+    public static let typeDeviceUpdateStatus = "device.update.status"
     public static let typePing = "ping"
     public static let typePong = "pong"
     public static let typeError = "error"
@@ -30,6 +32,7 @@ public enum Wire {
     public static let capabilityAgentCLI = "agent_cli"
     public static let capabilityShell = "shell"
     public static let capabilityFiles = "files"
+    public static let capabilityRemoteUpdate = "remote_update"
 
     public static let terminalMsgShells = "shells"
     public static let terminalMsgSetDefault = "set_default"
@@ -304,6 +307,67 @@ public struct DeviceMACCandidate: Codable, Equatable, Sendable {
     }
 }
 
+public struct DeviceUpdateStatus: Codable, Equatable, Sendable {
+    public var requestId: String
+    public var deviceId: String
+    public var phase: String
+    public var currentVersion: String
+    public var targetVersion: String
+    public var progress: Int
+    public var error: String
+    public var updatedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case phase, progress, error
+        case requestId = "request_id"
+        case deviceId = "device_id"
+        case currentVersion = "current_version"
+        case targetVersion = "target_version"
+        case updatedAt = "updated_at"
+    }
+
+    public init(
+        requestId: String = "",
+        deviceId: String = "",
+        phase: String = "",
+        currentVersion: String = "",
+        targetVersion: String = "",
+        progress: Int = 0,
+        error: String = "",
+        updatedAt: Int64 = 0
+    ) {
+        self.requestId = requestId
+        self.deviceId = deviceId
+        self.phase = phase
+        self.currentVersion = currentVersion
+        self.targetVersion = targetVersion
+        self.progress = progress
+        self.error = error
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try c.decodeIfPresent(String.self, forKey: .requestId) ?? ""
+        deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId) ?? ""
+        phase = try c.decodeIfPresent(String.self, forKey: .phase) ?? ""
+        currentVersion = try c.decodeIfPresent(String.self, forKey: .currentVersion) ?? ""
+        targetVersion = try c.decodeIfPresent(String.self, forKey: .targetVersion) ?? ""
+        progress = try c.decodeIfPresent(Int.self, forKey: .progress) ?? 0
+        error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+        updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
+    }
+
+    public var isInFlight: Bool {
+        switch phase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "queued", "checking", "downloading", "installing", "restarting":
+            return true
+        default:
+            return false
+        }
+    }
+}
+
 public struct Device: Codable, Identifiable, Equatable, Sendable {
     public var id: String
     public var name: String
@@ -322,6 +386,10 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
     public var preferredCodec: String
     public var tags: String
     public var deviceCode: String
+    public var appVersion: String
+    public var remoteUpdateCapable: Bool
+    public var updateStatus: DeviceUpdateStatus?
+    public var accessScope: String
 
     enum CodingKeys: String, CodingKey {
         case id, name, platform, role, online, favorite, tags
@@ -335,6 +403,10 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         case lastIp = "last_ip"
         case preferredCodec = "preferred_codec"
         case deviceCode = "device_code"
+        case appVersion = "app_version"
+        case remoteUpdateCapable = "remote_update_capable"
+        case updateStatus = "update_status"
+        case accessScope = "access_scope"
     }
 
     public init(
@@ -354,7 +426,11 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         lastIp: String = "",
         preferredCodec: String = "auto",
         tags: String = "",
-        deviceCode: String = ""
+        deviceCode: String = "",
+        appVersion: String = "",
+        remoteUpdateCapable: Bool = false,
+        updateStatus: DeviceUpdateStatus? = nil,
+        accessScope: String = ""
     ) {
         self.id = id
         self.name = name
@@ -373,6 +449,10 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         self.preferredCodec = preferredCodec
         self.tags = tags
         self.deviceCode = deviceCode
+        self.appVersion = appVersion
+        self.remoteUpdateCapable = remoteUpdateCapable
+        self.updateStatus = updateStatus
+        self.accessScope = accessScope
     }
 
     public init(from decoder: Decoder) throws {
@@ -394,6 +474,10 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         preferredCodec = try c.decodeIfPresent(String.self, forKey: .preferredCodec) ?? "auto"
         tags = try c.decodeIfPresent(String.self, forKey: .tags) ?? ""
         deviceCode = try c.decodeIfPresent(String.self, forKey: .deviceCode) ?? ""
+        appVersion = try c.decodeIfPresent(String.self, forKey: .appVersion) ?? ""
+        remoteUpdateCapable = try c.decodeIfPresent(Bool.self, forKey: .remoteUpdateCapable) ?? false
+        updateStatus = try c.decodeIfPresent(DeviceUpdateStatus.self, forKey: .updateStatus)
+        accessScope = try c.decodeIfPresent(String.self, forKey: .accessScope) ?? ""
     }
 
     public func fingerprintShort() -> String {
@@ -415,6 +499,14 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
 
     public var isRemoteControllable: Bool {
         role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "controller" && !isWoLRelay && !isMobilePlatform
+    }
+
+    public var isExternal: Bool {
+        accessScope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "external"
+    }
+
+    public var isOwnedRemoteUpdateTarget: Bool {
+        isRemoteControllable && !isExternal
     }
 
     public func isVisibleInDeviceList(selfControllerId: String?) -> Bool {
@@ -689,21 +781,134 @@ public struct WakeDeviceResponse: Codable, Equatable, Sendable {
 public struct PresencePayload: Codable, Sendable {
     public var deviceId: String
     public var online: Bool
+    public var appVersion: String
+    public var remoteUpdateCapable: Bool
 
     enum CodingKeys: String, CodingKey {
         case deviceId = "device_id"
         case online
+        case appVersion = "app_version"
+        case remoteUpdateCapable = "remote_update_capable"
     }
 
-    public init(deviceId: String, online: Bool) {
+    public init(
+        deviceId: String,
+        online: Bool,
+        appVersion: String = "",
+        remoteUpdateCapable: Bool = false
+    ) {
         self.deviceId = deviceId
         self.online = online
+        self.appVersion = appVersion
+        self.remoteUpdateCapable = remoteUpdateCapable
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId) ?? ""
         online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        appVersion = try c.decodeIfPresent(String.self, forKey: .appVersion) ?? ""
+        remoteUpdateCapable = try c.decodeIfPresent(Bool.self, forKey: .remoteUpdateCapable) ?? false
+    }
+}
+
+public struct RemoteUpdateDeviceRequest: Codable, Sendable {
+    public var targetVersion: String
+
+    enum CodingKeys: String, CodingKey {
+        case targetVersion = "target_version"
+    }
+
+    public init(targetVersion: String = "") {
+        self.targetVersion = targetVersion
+    }
+}
+
+public struct RemoteUpdateDeviceResult: Codable, Equatable, Sendable {
+    public var requestId: String
+    public var deviceId: String
+    public var deviceName: String
+    public var currentVersion: String
+    public var accepted: Bool
+    public var reason: String
+
+    enum CodingKeys: String, CodingKey {
+        case accepted, reason
+        case requestId = "request_id"
+        case deviceId = "device_id"
+        case deviceName = "device_name"
+        case currentVersion = "current_version"
+    }
+
+    public init(
+        requestId: String = "",
+        deviceId: String = "",
+        deviceName: String = "",
+        currentVersion: String = "",
+        accepted: Bool = false,
+        reason: String = ""
+    ) {
+        self.requestId = requestId
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.currentVersion = currentVersion
+        self.accepted = accepted
+        self.reason = reason
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try c.decodeIfPresent(String.self, forKey: .requestId) ?? ""
+        deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId) ?? ""
+        deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? ""
+        currentVersion = try c.decodeIfPresent(String.self, forKey: .currentVersion) ?? ""
+        accepted = try c.decodeIfPresent(Bool.self, forKey: .accepted) ?? false
+        reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+    }
+}
+
+public struct RemoteUpdateAllRequest: Codable, Sendable {
+    public var targetVersion: String
+    public var excludeDeviceId: String
+    public var deviceIds: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case targetVersion = "target_version"
+        case excludeDeviceId = "exclude_device_id"
+        case deviceIds = "device_ids"
+    }
+
+    public init(targetVersion: String = "", excludeDeviceId: String = "", deviceIds: [String] = []) {
+        self.targetVersion = targetVersion
+        self.excludeDeviceId = excludeDeviceId
+        self.deviceIds = deviceIds
+    }
+}
+
+public struct RemoteUpdateAllResponse: Codable, Equatable, Sendable {
+    public var requestId: String
+    public var dispatched: Int
+    public var skipped: Int
+    public var results: [RemoteUpdateDeviceResult]
+
+    enum CodingKeys: String, CodingKey {
+        case dispatched, skipped, results
+        case requestId = "request_id"
+    }
+
+    public init(requestId: String = "", dispatched: Int = 0, skipped: Int = 0, results: [RemoteUpdateDeviceResult] = []) {
+        self.requestId = requestId
+        self.dispatched = dispatched
+        self.skipped = skipped
+        self.results = results
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try c.decodeIfPresent(String.self, forKey: .requestId) ?? ""
+        dispatched = try c.decodeIfPresent(Int.self, forKey: .dispatched) ?? 0
+        skipped = try c.decodeIfPresent(Int.self, forKey: .skipped) ?? 0
+        results = try c.decodeIfPresent([RemoteUpdateDeviceResult].self, forKey: .results) ?? []
     }
 }
 
@@ -1076,16 +1281,19 @@ public struct CreateDeviceRequest: Codable, Sendable {
 public struct ClientHelloPayload: Codable, Sendable {
     public var platform: String
     public var deviceName: String
+    public var appVersion: String
     public var capabilities: [String]
 
     enum CodingKeys: String, CodingKey {
         case platform, capabilities
         case deviceName = "device_name"
+        case appVersion = "app_version"
     }
 
-    public init(platform: String, deviceName: String, capabilities: [String]) {
+    public init(platform: String, deviceName: String, appVersion: String = "", capabilities: [String]) {
         self.platform = platform
         self.deviceName = deviceName
+        self.appVersion = appVersion
         self.capabilities = capabilities
     }
 }
