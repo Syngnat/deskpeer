@@ -1,0 +1,236 @@
+import Darwin
+import Foundation
+
+public enum UpdateSourceMode: String, Codable, CaseIterable, Sendable {
+    case auto
+    case mirror
+    case github
+
+    public static func fromWire(_ raw: String?) -> UpdateSourceMode {
+        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "mirror":
+            return .mirror
+        case "github":
+            return .github
+        default:
+            return .auto
+        }
+    }
+}
+
+public struct UpdateSourceProbeResult: Equatable, Sendable {
+    public let configured: Bool
+    public let reachable: Bool
+    public let rttMs: Int?
+    public let error: String?
+
+    public init(configured: Bool, reachable: Bool, rttMs: Int? = nil, error: String? = nil) {
+        self.configured = configured
+        self.reachable = reachable
+        self.rttMs = rttMs
+        self.error = error
+    }
+}
+
+public struct UpdateSourceProbeSummary: Equatable, Sendable {
+    public let mirror: UpdateSourceProbeResult
+    public let github: UpdateSourceProbeResult
+
+    public init(mirror: UpdateSourceProbeResult, github: UpdateSourceProbeResult) {
+        self.mirror = mirror
+        self.github = github
+    }
+}
+
+public enum UpdateMirrorPolicy {
+    public static let githubProbeHost = "github.com"
+    public static let githubProbePort: UInt16 = 443
+    public static let defaultProbeTimeoutMs = 3000
+
+    public static func normalizeMirrorBase(_ raw: String?) -> String {
+        var s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasSuffix("/") {
+            s.removeLast()
+        }
+        return s
+    }
+
+    /// Rewrites a DeskPeer GitHub Releases URL onto the configured mirror host
+    /// while preserving the exact path layout. Non-DeskPeer URLs return nil.
+    public static func mirrorURL(for rawURL: URL, mirrorBase: String) -> URL? {
+        let base = normalizeMirrorBase(mirrorBase)
+        guard !base.isEmpty,
+              rawURL.scheme?.lowercased() == "https",
+              rawURL.host?.lowercased() == "github.com" else {
+            return nil
+        }
+        let path = rawURL.path
+        let segments = path.split(separator: "/", omittingEmptySubsequences: true)
+        guard segments.count >= 4,
+              segments[0].lowercased() == "syngnat",
+              (segments[1].lowercased() == "deskpeer" || segments[1].lowercased() == "deskpeer-updates"),
+              segments[2] == "releases" else {
+            return nil
+        }
+        return URL(string: base + path)
+    }
+
+    public static func mobileManifestURL(repo: String, mirrorBase: String) -> URL? {
+        let base = normalizeMirrorBase(mirrorBase)
+        let cleanRepo = repo.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard !base.isEmpty, !cleanRepo.isEmpty else { return nil }
+        return URL(string: "\(base)/\(cleanRepo)/releases/latest/download/mobile-release.json")
+    }
+
+    /// Returns download URLs to attempt in priority order for `rawURL` under `mode`.
+    /// - `.auto`: Shenzhen mirror first (when configured), then GitHub fallback.
+    /// - `.mirror`: Shenzhen mirror only (empty when mirrorBase is unconfigured).
+    /// - `.github`: GitHub only.
+    public static func assetDownloadCandidates(
+        for rawURL: URL,
+        mirrorBase: String,
+        mode: UpdateSourceMode
+    ) -> [URL] {
+        switch mode {
+        case .github:
+            return [rawURL]
+        case .mirror:
+            if let mirrored = mirrorURL(for: rawURL, mirrorBase: mirrorBase) {
+                return [mirrored]
+            }
+            return []
+        case .auto:
+            if let mirrored = mirrorURL(for: rawURL, mirrorBase: mirrorBase), mirrored != rawURL {
+                return [mirrored, rawURL]
+            }
+            return [rawURL]
+        }
+    }
+
+    public static func parseDialHostPort(_ mirrorBase: String) -> (host: String, port: UInt16)? {
+        let base = normalizeMirrorBase(mirrorBase)
+        guard !base.isEmpty,
+              let comps = URLComponents(string: base),
+              let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !host.isEmpty else {
+            return nil
+        }
+        let port: UInt16
+        if let explicit = comps.port, explicit > 0 && explicit <= 65535 {
+            port = UInt16(explicit)
+        } else if comps.scheme?.lowercased() == "http" {
+            port = 80
+        } else {
+            port = 443
+        }
+        return (host, port)
+    }
+
+    public static func probeSources(
+        mirrorBase: String,
+        timeoutMs: Int = defaultProbeTimeoutMs,
+        tcpDial: (@Sendable (String, UInt16, Int) throws -> Int)? = nil
+    ) async -> UpdateSourceProbeSummary {
+        let dialer: @Sendable (String, UInt16, Int) throws -> Int = tcpDial ?? { host, port, ms in
+            try Self.defaultTCPConnectRTTMs(host: host, port: port, timeoutMs: ms)
+        }
+        let mirrorEndpoint = parseDialHostPort(mirrorBase)
+        async let mirrorRes: UpdateSourceProbeResult = Task.detached(priority: .utility) {
+            guard let endpoint = mirrorEndpoint else {
+                return UpdateSourceProbeResult(configured: false, reachable: false)
+            }
+            return probeSingle(host: endpoint.host, port: endpoint.port, timeoutMs: timeoutMs, dialer: dialer)
+        }.value
+        async let githubRes: UpdateSourceProbeResult = Task.detached(priority: .utility) {
+            probeSingle(host: githubProbeHost, port: githubProbePort, timeoutMs: timeoutMs, dialer: dialer)
+        }.value
+        return await UpdateSourceProbeSummary(mirror: mirrorRes, github: githubRes)
+    }
+
+    private static func probeSingle(
+        host: String,
+        port: UInt16,
+        timeoutMs: Int,
+        dialer: @Sendable (String, UInt16, Int) throws -> Int
+    ) -> UpdateSourceProbeResult {
+        do {
+            let rtt = max(1, try dialer(host, port, timeoutMs))
+            return UpdateSourceProbeResult(configured: true, reachable: true, rttMs: rtt)
+        } catch {
+            return UpdateSourceProbeResult(configured: true, reachable: false, error: error.localizedDescription)
+        }
+    }
+
+    private enum TCPProbeError: LocalizedError {
+        case dnsFailed
+        case socketFailed
+        case timedOut
+        case connectFailed(Int32)
+
+        var errorDescription: String? {
+            switch self {
+            case .dnsFailed: return "DNS lookup failed"
+            case .socketFailed: return "Socket creation failed"
+            case .timedOut: return "Connection timed out"
+            case .connectFailed(let code): return String(cString: strerror(code))
+            }
+        }
+    }
+
+    private static func defaultTCPConnectRTTMs(host: String, port: UInt16, timeoutMs: Int) throws -> Int {
+        var hints = addrinfo()
+        hints.ai_socktype = SOCK_STREAM
+        hints.ai_family = AF_UNSPEC
+        var res: UnsafeMutablePointer<addrinfo>?
+        let portStr = String(port)
+        let rc = getaddrinfo(host, portStr, &hints, &res)
+        guard rc == 0, let head = res else {
+            throw TCPProbeError.dnsFailed
+        }
+        defer { freeaddrinfo(head) }
+
+        var lastError: Error = TCPProbeError.timedOut
+        var cur: UnsafeMutablePointer<addrinfo>? = head
+        while let entry = cur {
+            let info = entry.pointee
+            cur = info.ai_next
+            let fd = Darwin.socket(info.ai_family, info.ai_socktype, info.ai_protocol)
+            if fd < 0 {
+                lastError = TCPProbeError.socketFailed
+                continue
+            }
+            defer { Darwin.close(fd) }
+
+            let flags = fcntl(fd, F_GETFL, 0)
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+            let started = Date()
+            let connRC = Darwin.connect(fd, info.ai_addr, info.ai_addrlen)
+            if connRC == 0 {
+                let elapsed = Int((Date().timeIntervalSince(started) * 1000.0).rounded())
+                return max(1, elapsed)
+            }
+            if errno != EINPROGRESS {
+                lastError = TCPProbeError.connectFailed(errno)
+                continue
+            }
+
+            var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            let pollRC = Darwin.poll(&pfd, 1, Int32(max(100, timeoutMs)))
+            if pollRC <= 0 {
+                lastError = TCPProbeError.timedOut
+                continue
+            }
+
+            var soErr: Int32 = 0
+            var soLen = socklen_t(MemoryLayout<Int32>.size)
+            if getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &soLen) != 0 || soErr != 0 {
+                lastError = TCPProbeError.connectFailed(soErr != 0 ? soErr : errno)
+                continue
+            }
+            let elapsed = Int((Date().timeIntervalSince(started) * 1000.0).rounded())
+            return max(1, elapsed)
+        }
+        throw lastError
+    }
+}

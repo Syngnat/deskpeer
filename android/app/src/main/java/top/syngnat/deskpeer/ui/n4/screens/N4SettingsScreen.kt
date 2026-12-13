@@ -36,6 +36,7 @@ import top.syngnat.deskpeer.core.model.CustomIceRequest
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.session.DecoderMode
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
+import top.syngnat.deskpeer.core.update.UpdateSourceMode
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
@@ -74,6 +75,8 @@ fun N4SettingsScreen(
     onSaveUpdateProxy: (UpdateProxyConfig) -> Unit = {},
     onTestUpdateProxy: (UpdateProxyConfig) -> Unit = {},
     onResetUpdateProxy: () -> Unit = {},
+    onSetUpdateSourceMode: (UpdateSourceMode) -> Unit = {},
+    onProbeUpdateSources: (Boolean) -> Unit = {},
     onUpdatePreferences: (AccountPreferences) -> Unit,
     onUpdateTouchSettings: (Float, Boolean, Boolean) -> Unit,
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit,
@@ -352,6 +355,12 @@ fun N4SettingsScreen(
                 testing = uiState.updateProxyTesting,
                 error = uiState.updateProxyError,
                 notice = uiState.updateProxyNotice,
+                sourceMode = uiState.updateSourceMode,
+                sourceProbing = uiState.updateSourceProbing,
+                sourceProbe = uiState.updateSourceProbe,
+                mirrorConfigured = uiState.updateMirrorConfigured,
+                onSelectSourceMode = onSetUpdateSourceMode,
+                onProbeSources = onProbeUpdateSources,
                 onSave = onSaveUpdateProxy,
                 onTest = onTestUpdateProxy,
                 onReset = onResetUpdateProxy,

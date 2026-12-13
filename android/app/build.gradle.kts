@@ -41,6 +41,8 @@ android {
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://43.139.148.5\"")
         buildConfigField("String", "UPDATE_REPO", "\"Syngnat/deskpeer\"")
         buildConfigField("String", "ANDROID_VERSION_NAME", "\"${versionName}\"")
+        val mirrorBase = (System.getenv("DESKPEER_MIRROR_BASE") ?: "").trim().trimEnd('/').replace("\"", "")
+        buildConfigField("String", "DESKPEER_MIRROR_BASE", "\"${mirrorBase}\"")
         manifestPlaceholders["appLabel"] = "DeskPeer"
     }
 

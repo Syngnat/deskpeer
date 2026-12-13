@@ -657,7 +657,6 @@
 "请输入代理地址（例如 127.0.0.1:7890）" = "Enter a proxy address (e.g. 127.0.0.1:7890)";
 "代理地址格式必须为 主机:端口（端口 1–65535）" = "Proxy address must be host:port (port 1–65535)";
 "不支持的代理协议" = "Unsupported proxy protocol";
-"更新下载代理" = "Update download proxy";
 "仅用于检查更新与下载安装包，不影响信令与远控连接。" = "Used only for update checks and installer downloads; signaling and remote sessions stay direct.";
 "直连" = "Direct";
 "手动代理" = "Manual";
@@ -876,3 +875,17 @@
 "默认启用硬件解码；对于本机芯片暂不支持硬解的编码格式将自动使用软件解码。" = "Hardware decoding is enabled by default; codecs without hardware decode on this device use software decoding automatically.";
 "本机未检测到可用的 VideoToolbox 硬件解码器，当前使用软件解码。" = "No VideoToolbox hardware decoder was detected on this device; using software decoding.";
 "置灰的编码格式表示本机或远端被控设备暂不支持该硬件/编码能力。" = "Grayed-out codecs are not supported by this device or the remote host's hardware.";
+"更新下载源与代理" = "Update Source & Proxy";
+"下载镜像源" = "Download Source";
+"重新测速" = "Retest";
+"自动（推荐）" = "Auto (Recommended)";
+"优先阿里云深圳镜像，异常时自动回退 GitHub" = "Prefer AliCloud Shenzhen Mirror, fallback to GitHub on error";
+"阿里云深圳镜像" = "AliCloud Shenzhen Mirror";
+"国内高速直连节点" = "Fast domestic mirror node";
+"当前构建未内置镜像地址" = "Mirror endpoint not configured in this build";
+"GitHub 官方源" = "GitHub Official";
+"首选 · %d ms" = "Preferred · %d ms";
+"回退 · %d ms" = "Fallback · %d ms";
+"不可达" = "Unreachable";
+"未配置" = "Not configured";
+"未配置阿里云深圳镜像源。" = "AliCloud Shenzhen Mirror is not configured.";

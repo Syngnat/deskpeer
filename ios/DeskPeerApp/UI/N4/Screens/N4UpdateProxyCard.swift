@@ -69,7 +69,7 @@ struct N4UpdateProxyCard: View {
     var body: some View {
         DeskPeerCard(padding: N4TokensGen.spaceS4) {
             HStack(spacing: 8) {
-                DeskPeerSectionLabel(text: L10n.t("更新下载代理"))
+                DeskPeerSectionLabel(text: L10n.t("更新下载源与代理"))
                 Spacer(minLength: 6)
                 DeskPeerStatusPill(
                     label: savedBadgeText,
@@ -81,6 +81,9 @@ struct N4UpdateProxyCard: View {
             Text(L10n.t("仅用于检查更新与下载安装包，不影响信令与远控连接。"))
                 .font(.system(size: N4TokensGen.textXs))
                 .foregroundStyle(n4.textMuted)
+            Spacer().frame(height: N4TokensGen.spaceS3)
+
+            N4UpdateSourceBlock()
             Spacer().frame(height: N4TokensGen.spaceS3)
 
             DeskPeerSegmented(

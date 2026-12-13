@@ -65,6 +65,8 @@ import top.syngnat.deskpeer.core.session.probeTurnNodes
 import top.syngnat.deskpeer.core.session.resolveActiveTurnMaxKbps
 import top.syngnat.deskpeer.core.session.toChromeState
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
+import top.syngnat.deskpeer.core.update.UpdateSourceMode
+import top.syngnat.deskpeer.core.update.UpdateSourceProbeSummary
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.service.SessionForegroundService
 import top.syngnat.deskpeer.service.SessionServiceBus
@@ -109,6 +111,10 @@ data class AppUiState(
     val updateProxyTesting: Boolean = false,
     val updateProxyError: String? = null,
     val updateProxyNotice: String? = null,
+    val updateSourceMode: UpdateSourceMode = UpdateSourceMode.AUTO,
+    val updateSourceProbing: Boolean = false,
+    val updateSourceProbe: UpdateSourceProbeSummary? = null,
+    val updateMirrorConfigured: Boolean = BuildConfig.DESKPEER_MIRROR_BASE.isNotBlank(),
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -147,6 +153,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             defaultPointerMode = secureStore.defaultPointerMode,
             preferredTurnNode = secureStore.preferredTurnNode,
             updateProxy = secureStore.loadUpdateProxy(),
+            updateSourceMode = secureStore.loadUpdateSourceMode(),
+            updateMirrorConfigured = container.update.isMirrorConfigured(),
         ),
     )
     val uiState: StateFlow<AppUiState> = _uiState
@@ -930,6 +938,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var updateProxyTestJob: Job? = null
+    private var updateSourceProbeJob: Job? = null
+
+    fun setUpdateSourceMode(mode: UpdateSourceMode) {
+        secureStore.saveUpdateSourceMode(mode)
+        container.update.applyUpdateSourceMode(mode)
+        updateUi { it.copy(updateSourceMode = mode) }
+    }
+
+    fun probeUpdateSources(force: Boolean = false) {
+        val snap = _uiState.value
+        if (!force && (snap.updateSourceProbing || snap.updateSourceProbe != null)) {
+            return
+        }
+        updateSourceProbeJob?.cancel()
+        updateSourceProbeJob = viewModelScope.launch {
+            updateUi { it.copy(updateSourceProbing = true) }
+            val result = container.update.probeUpdateSources()
+            updateUi {
+                it.copy(
+                    updateSourceProbing = false,
+                    updateSourceProbe = result,
+                    updateMirrorConfigured = result.mirror.configured || container.update.isMirrorConfigured(),
+                )
+            }
+        }
+    }
 
     fun saveUpdateProxy(config: UpdateProxyConfig) {
         val norm = config.normalized()

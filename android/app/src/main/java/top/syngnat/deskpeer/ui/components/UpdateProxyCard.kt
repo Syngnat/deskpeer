@@ -38,6 +38,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
+import top.syngnat.deskpeer.core.update.UpdateSourceMode
+import top.syngnat.deskpeer.core.update.UpdateSourceProbeSummary
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
@@ -51,6 +53,12 @@ fun UpdateProxyCard(
     testing: Boolean,
     error: String?,
     notice: String?,
+    sourceMode: UpdateSourceMode = UpdateSourceMode.AUTO,
+    sourceProbing: Boolean = false,
+    sourceProbe: UpdateSourceProbeSummary? = null,
+    mirrorConfigured: Boolean = false,
+    onSelectSourceMode: (UpdateSourceMode) -> Unit = {},
+    onProbeSources: (Boolean) -> Unit = {},
     onSave: (UpdateProxyConfig) -> Unit,
     onTest: (UpdateProxyConfig) -> Unit,
     onReset: () -> Unit,
@@ -90,6 +98,15 @@ fun UpdateProxyCard(
             )
         }
 
+        Spacer(Modifier.height(12.dp))
+        UpdateSourceBlock(
+            selectedMode = sourceMode,
+            probing = sourceProbing,
+            probe = sourceProbe,
+            mirrorConfigured = mirrorConfigured,
+            onSelectMode = onSelectSourceMode,
+            onProbe = onProbeSources,
+        )
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ProxyModeChip(

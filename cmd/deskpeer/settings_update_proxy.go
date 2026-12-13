@@ -8,22 +8,32 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
+	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 	"syngnat.top/deskpeer/internal/updatecache"
 )
 
 type updateProxyUIState struct {
-	initialized  bool
-	mode         int // 0=system, 1=direct, 2=manual
-	scheme       int // 0=http, 1=https, 2=socks5
-	address      string
-	username     string
-	password     string
-	showPassword bool
-	testing      bool
-	testSeq      uint64
-	status       string
-	err          string
+	initialized      bool
+	mode             int // 0=system, 1=direct, 2=manual
+	scheme           int // 0=http, 1=https, 2=socks5
+	address          string
+	username         string
+	password         string
+	showPassword     bool
+	testing          bool
+	testSeq          uint64
+	status           string
+	err              string
+	sourceProbing    bool
+	sourceProbed     bool
+	sourceProbeSeq   uint64
+	mirrorConfigured bool
+	mirrorReachable  bool
+	mirrorRTTMs      int
+	githubReachable  bool
+	githubRTTMs      int
+	probeSourcesFn   func(context.Context) updatecache.SourceProbeSummary
 }
 
 func updateProxyModeToIdx(mode string) int {
@@ -210,28 +220,79 @@ func (a *app) testUpdateProxyAsync() {
 	}()
 }
 
+func (a *app) probeUpdateSourcesAsync(force bool) {
+	st := a.ensureUpdateProxyUIState()
+	if !force && (st.sourceProbing || st.sourceProbed) {
+		return
+	}
+	if !force && a.win == nil && st.probeSourcesFn == nil {
+		return
+	}
+	st.sourceProbing = true
+	st.sourceProbeSeq++
+	seq := st.sourceProbeSeq
+	probeFn := st.probeSourcesFn
+	if probeFn == nil {
+		probeFn = func(ctx context.Context) updatecache.SourceProbeSummary {
+			return updatecache.ProbeSources(ctx, "")
+		}
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		res := probeFn(ctx)
+		a.update(func() {
+			cur := a.ensureUpdateProxyUIState()
+			if cur.sourceProbeSeq != seq {
+				return
+			}
+			cur.sourceProbing = false
+			cur.sourceProbed = true
+			cur.mirrorConfigured = res.Mirror.Configured
+			cur.mirrorReachable = res.Mirror.Reachable
+			cur.mirrorRTTMs = 0
+			if res.Mirror.Reachable {
+				cur.mirrorRTTMs = max(1, int(res.Mirror.RTT.Milliseconds()))
+			}
+			cur.githubReachable = res.GitHub.Reachable
+			cur.githubRTTMs = 0
+			if res.GitHub.Reachable {
+				cur.githubRTTMs = max(1, int(res.GitHub.RTT.Milliseconds()))
+			}
+		})
+	}()
+}
+
 func (a *app) buildBridgeUpdateProxyState() uibridge.UpdateProxyState {
 	st := a.ensureUpdateProxyUIState()
 	saved := a.localPrefs.UpdateProxy.Normalize()
 	return uibridge.UpdateProxyState{
-		SourceMode:   updateSourceModeToIdx(a.localPrefs.UpdateSource),
-		Mode:         st.mode,
-		SavedMode:    updateProxyModeToIdx(saved.Mode),
-		Scheme:       st.scheme,
-		Address:      st.address,
-		Username:     st.username,
-		Password:     st.password,
-		ShowPassword: st.showPassword,
-		Testing:      st.testing,
-		Status:       st.status,
-		Error:        st.err,
-		Summary:      saved.DisplaySummary(),
+		SourceMode:       updateSourceModeToIdx(a.localPrefs.UpdateSource),
+		SourceProbing:    st.sourceProbing,
+		SourceProbed:     st.sourceProbed,
+		MirrorConfigured: st.mirrorConfigured || updatecache.DefaultMirrorBase() != "",
+		MirrorReachable:  st.mirrorReachable,
+		MirrorRTTMs:      st.mirrorRTTMs,
+		GitHubReachable:  st.githubReachable,
+		GitHubRTTMs:      st.githubRTTMs,
+		Mode:             st.mode,
+		SavedMode:        updateProxyModeToIdx(saved.Mode),
+		Scheme:           st.scheme,
+		Address:          st.address,
+		Username:         st.username,
+		Password:         st.password,
+		ShowPassword:     st.showPassword,
+		Testing:          st.testing,
+		Status:           st.status,
+		Error:            st.err,
+		Summary:          saved.DisplaySummary(),
 	}
 }
 
 func (a *app) buildBridgeUpdateProxyActions() uibridge.UpdateProxyActions {
 	return uibridge.UpdateProxyActions{
 		SetSourceMode: func(idx int) { a.setUpdateSourceMode(updateSourceIdxToMode(idx)) },
+		ProbeSources:  func() { a.probeUpdateSourcesAsync(true) },
 		SetMode:       a.setUpdateProxyMode,
 		SetScheme: func(idx int) {
 			st := a.ensureUpdateProxyUIState()
@@ -266,11 +327,156 @@ func (a *app) buildBridgeUpdateProxyActions() uibridge.UpdateProxyActions {
 	}
 }
 
+func rttBadgeTone(ms int) badgeTone {
+	switch {
+	case ms <= 0:
+		return badgeDanger
+	case ms < 120:
+		return badgeSuccess
+	case ms < 300:
+		return badgeAccent
+	default:
+		return badgeDanger
+	}
+}
+
+func renderLegacyUpdateSourceRow(
+	c *ui.Context,
+	p palette,
+	title, subtitle, rttText string,
+	rttTone badgeTone,
+	selected bool,
+	onClick func(),
+) {
+	rowBG := p.CardBG
+	borderCol := p.Border
+	if selected {
+		rowBG = p.AccentSoft
+		borderCol = p.AccentBorder
+	}
+	btn := ui.ButtonBase(c).
+		Label(title).
+		WidthPercent(100).
+		Padding(9, 12).
+		Radius(9).
+		Background(rowBG).
+		Border(1, borderCol).
+		Gap(10).
+		AlignItems(ui.Center)
+	if !selected && btn.Hovered() {
+		btn.Background(p.FlatButtonHoverBG)
+	}
+	btn.Children(func() {
+		radio := ui.Box(c).Width(16).Height(16).Radius(8).Center().Shrink(0)
+		if selected {
+			radio.Background(p.Accent).Children(func() {
+				ui.Icon(c, icons.SVG(icons.Check)).Size(10, 10).TextColor(p.AccentText)
+			})
+		} else {
+			radio.Border(1.5, p.Border)
+		}
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(p.Text).SingleLine()
+			ui.Text(c, subtitle).FontSize(10.5).LineHeight(1.3).TextColor(p.TextMuted)
+		})
+		if rttText != "" {
+			pillBadge(c, p, rttText, rttTone)
+		}
+	})
+	if btn.Clicked() && onClick != nil {
+		onClick()
+	}
+}
+
+func (a *app) renderLegacyUpdateSourceSelector(c *ui.Context, p palette, st *updateProxyUIState) {
+	srcIdx := updateSourceModeToIdx(a.localPrefs.UpdateSource)
+	mirrorCfg := st.mirrorConfigured || updatecache.DefaultMirrorBase() != ""
+
+	autoPill, autoTone := tr("Shenzhen first"), badgeNeutral
+	mirrorPill, mirrorTone := "", badgeNeutral
+	ghPill, ghTone := "", badgeNeutral
+	switch {
+	case st.sourceProbing:
+		autoPill, mirrorPill, ghPill = tr("Testing…"), tr("Testing…"), tr("Testing…")
+	case st.sourceProbed:
+		if !mirrorCfg {
+			mirrorPill, mirrorTone = tr("Not configured"), badgeNeutral
+		} else if st.mirrorReachable {
+			mirrorPill, mirrorTone = trf("%d ms", st.mirrorRTTMs), rttBadgeTone(st.mirrorRTTMs)
+		} else {
+			mirrorPill, mirrorTone = tr("Unreachable"), badgeDanger
+		}
+		if st.githubReachable {
+			ghPill, ghTone = trf("%d ms", st.githubRTTMs), rttBadgeTone(st.githubRTTMs)
+		} else {
+			ghPill, ghTone = tr("Unreachable"), badgeDanger
+		}
+		switch {
+		case mirrorCfg && st.mirrorReachable:
+			autoPill, autoTone = trf("Preferred · %d ms", st.mirrorRTTMs), rttBadgeTone(st.mirrorRTTMs)
+		case st.githubReachable:
+			autoPill, autoTone = trf("Fallback · %d ms", st.githubRTTMs), badgeAccent
+		default:
+			autoPill, autoTone = tr("Unreachable"), badgeDanger
+		}
+	}
+
+	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+		tText(c, "Download source").FontSize(11.5).FontWeight(600).TextColor(p.TextMuted)
+		ui.Box(c).Grow(1)
+		retestLbl := "Re-test"
+		if st.sourceProbing {
+			retestLbl = "Testing…"
+		}
+		secondaryButton(c, p, retestLbl, refreshSVG, st.sourceProbing, func() {
+			a.probeUpdateSourcesAsync(true)
+		}).Height(26)
+	})
+
+	ui.Column(c).WidthPercent(100).Padding(6, 6).Gap(6).Radius(11).Background(p.TopBarBG).Border(1, p.Border).Children(func() {
+		renderLegacyUpdateSourceRow(
+			c, p,
+			tr("Auto (Recommended)"),
+			tr("Prefer AliCloud Shenzhen mirror; automatically fall back to GitHub when unreachable."),
+			autoPill, autoTone,
+			srcIdx == 0,
+			func() { a.setUpdateSourceMode(updatecache.SourceAuto) },
+		)
+		renderLegacyUpdateSourceRow(
+			c, p,
+			tr("AliCloud Shenzhen Mirror"),
+			tr("Direct acceleration in mainland China for installers and manifests."),
+			mirrorPill, mirrorTone,
+			srcIdx == 1,
+			func() { a.setUpdateSourceMode(updatecache.SourceMirror) },
+		)
+		renderLegacyUpdateSourceRow(
+			c, p,
+			tr("GitHub Official"),
+			tr("github.com · Global origin, works with the proxy below."),
+			ghPill, ghTone,
+			srcIdx == 2,
+			func() { a.setUpdateSourceMode(updatecache.SourceGitHub) },
+		)
+	})
+}
+
 func (a *app) renderLegacyUpdateProxySection(c *ui.Context, p palette) {
 	st := a.ensureUpdateProxyUIState()
 	saved := a.localPrefs.UpdateProxy.Normalize()
+	srcIdx := updateSourceModeToIdx(a.localPrefs.UpdateSource)
+	mirrorCfg := st.mirrorConfigured || updatecache.DefaultMirrorBase() != ""
 
 	elevatedCard(c, p, 16, 18, 12, func() {
+		activeSrcLbl := tr("Active: Shenzhen Mirror")
+		activeSrcTone := badgeSuccess
+		if srcIdx == 2 || (srcIdx == 0 && st.sourceProbed && (!mirrorCfg || !st.mirrorReachable)) {
+			activeSrcLbl = tr("Active: GitHub")
+			activeSrcTone = badgeNeutral
+			if st.sourceProbed && st.githubReachable {
+				activeSrcTone = rttBadgeTone(st.githubRTTMs)
+			}
+		}
 		badgeLbl := tr("Follow system")
 		badgeTone := badgeNeutral
 		switch saved.Mode {
@@ -283,20 +489,17 @@ func (a *app) renderLegacyUpdateProxySection(c *ui.Context, p palette) {
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
 			tText(c, "Update Download Proxy").FontSize(13).FontWeight(700).TextColor(p.Text)
 			ui.Box(c).Grow(1)
+			pillBadge(c, p, activeSrcLbl, activeSrcTone)
 			pillBadge(c, p, badgeLbl, badgeTone)
 		})
 		tText(c, "Used only for update checks and installer downloads; signaling and remote sessions stay direct.").
 			FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
 
-		// Download source (mirror first, GitHub fallback) sits above the proxy
-		// controls: it decides where assets come from, the proxy only decides how
-		// the connection leaves this machine.
-		srcIdx := updateSourceModeToIdx(a.localPrefs.UpdateSource)
-		if craftedSegmented(c, p, &srcIdx, tr("Download source"), tr("Auto (mirror first)"), tr("Mirror"), "GitHub") {
-			a.setUpdateSourceMode(updateSourceIdxToMode(srcIdx))
-		}
-		tText(c, "Updates download from the AliCloud ShenZhen mirror first; GitHub is the automatic fallback when the mirror is unreachable or missing an asset.").
-			FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
+		// Download source (Proposal B selectable rows with live latency) sits
+		// above proxy controls: source chooses the origin, proxy chooses egress.
+		a.renderLegacyUpdateSourceSelector(c, p, st)
+
+		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
 		modeIdx := st.mode
 		if craftedSegmentedFull(c, p, &modeIdx, tr("Update proxy mode"), "Follow system", "Direct (no proxy)", "Manual proxy") {

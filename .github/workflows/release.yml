@@ -1176,7 +1176,7 @@ jobs:
 
           mkdir -p release-assets
           for asset in "${uploaded[@]}"; do
-            if [ "$asset" = "SHA256SUMS" ]; then
+            if [ "$asset" = "SHA256SUMS" ] || [ "$asset" = "mobile-release.json" ]; then
               continue
             fi
             gh release download "$tag" --pattern "$asset" --dir release-assets --clobber
@@ -1220,6 +1220,54 @@ jobs:
             } > "$RUNNER_TEMP/release-body.md"
             gh release edit "$tag" --notes-file "$RUNNER_TEMP/release-body.md"
           fi
+
+          gh release view "$tag" --json tagName,name,body,url,publishedAt,assets > "$RUNNER_TEMP/main-release-view.json"
+          python3 - "$RUNNER_TEMP/main-release-view.json" "release-assets/SHA256SUMS" "$GITHUB_REPOSITORY" "$tag" "release-assets/mobile-release.json" <<'PY'
+          import json
+          import sys
+
+          view_path, sums_path, repo, tag, out_path = sys.argv[1:6]
+          with open(view_path, "r", encoding="utf-8") as fh:
+              rel = json.load(fh)
+
+          checksums = {}
+          with open(sums_path, "r", encoding="utf-8") as fh:
+              for line in fh:
+                  parts = line.strip().split(None, 1)
+                  if len(parts) == 2:
+                      checksums[parts[1].lstrip("*")] = parts[0].lower()
+
+          assets = []
+          for item in rel.get("assets") or []:
+              name = item.get("name") or ""
+              if not name or name == "mobile-release.json":
+                  continue
+              url = item.get("url") or f"https://github.com/{repo}/releases/download/{tag}/{name}"
+              entry = {
+                  "name": name,
+                  "browser_download_url": url,
+                  "size": int(item.get("size") or 0),
+              }
+              digest = checksums.get(name)
+              if digest:
+                  entry["digest"] = f"sha256:{digest}"
+              assets.append(entry)
+
+          manifest = {
+              "tag_name": rel.get("tagName") or tag,
+              "name": rel.get("name") or tag,
+              "body": rel.get("body") or "",
+              "html_url": rel.get("url") or f"https://github.com/{repo}/releases/tag/{tag}",
+              "draft": False,
+              "prerelease": False,
+              "published_at": rel.get("publishedAt") or "",
+              "assets": assets,
+          }
+          with open(out_path, "w", encoding="utf-8") as fh:
+              json.dump(manifest, fh, ensure_ascii=False, indent=2)
+              fh.write("\n")
+          PY
+          gh release upload "$tag" release-assets/mobile-release.json --clobber
 
           mkdir -p updates-assets
           mapfile -t updates_uploaded_initial < <(

@@ -13,6 +13,7 @@ import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.User
 import top.syngnat.deskpeer.core.session.normalizeTurnHost
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
+import top.syngnat.deskpeer.core.update.UpdateSourceMode
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -178,6 +179,14 @@ class SecureStore(context: Context) {
         put(KEY_UPDATE_PROXY, json.encodeToString(config.normalized()))
     }
 
+    fun loadUpdateSourceMode(): UpdateSourceMode {
+        return UpdateSourceMode.fromWire(plainPrefs.getString(KEY_UPDATE_SOURCE_MODE, null))
+    }
+
+    fun saveUpdateSourceMode(mode: UpdateSourceMode) {
+        plainPrefs.edit { putString(KEY_UPDATE_SOURCE_MODE, mode.wireValue) }
+    }
+
     private fun put(key: String, value: String) {
         val encrypted = encrypt(value)
         prefs.edit { putString(key, encrypted) }
@@ -240,6 +249,7 @@ class SecureStore(context: Context) {
         private const val KEY_CONTROLLER_ID = "controller_device_id"
         private const val KEY_IDENTITY = "identity"
         private const val KEY_UPDATE_PROXY = "update_proxy_v1"
+        private const val KEY_UPDATE_SOURCE_MODE = "update_source_mode_v1"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_LAST_EMAIL = "last_email"
         private const val KEY_ACCOUNT_PREFS = "account_prefs_v1"

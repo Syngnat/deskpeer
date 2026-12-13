@@ -67,7 +67,7 @@ publish_assets() {
     "$work/deskpeer-updates/" "$HOST:$ROOT/deskpeer-updates/releases/latest/download/"
 
   rsync_mirror \
-    --include 'SHA256SUMS' --exclude '*' \
+    --include 'SHA256SUMS' --include 'mobile-release.json' --exclude '*' \
     "$work/deskpeer/" "$HOST:$ROOT/deskpeer/releases/latest/download/"
 
   # The mirror host is a 40 GB box that GoNavi already uses as a CDN origin, so

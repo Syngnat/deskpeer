@@ -251,6 +251,9 @@ type controllerSession struct {
 	heldButtons              map[string]bool
 	heldMouseButtonsCount    atomic.Int32
 	imeComposing             bool
+	imeComposingAtomic       atomic.Bool
+	imeComposeText           string
+	imeComposeCaret          int
 	lastComposeEnded         time.Time
 	lastPhysicalKey          time.Time
 	lastPhysicalUIKey        ui.Key
@@ -1730,7 +1733,7 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		cs.flushScroll()
 		return cs.handleKey(ev)
 	case ui.InputCompose:
-		return cs.handleComposeInput(ev.Text)
+		return cs.handleComposeInput(ev.Text, ev.Caret)
 	case ui.InputText:
 		return cs.handleTextInput(ev.Text)
 	case ui.InputCommand:
@@ -1899,7 +1902,15 @@ func (cs *controllerSession) releaseHeldKeys() {
 	cs.heldKeys = make(map[heldKey]bool)
 	cs.textKeys = make(map[uint32]bool)
 	cs.pendingTextKey = nil
+	wasComposing := cs.imeComposing || cs.imeComposeText != ""
+	cs.imeComposing = false
+	cs.imeComposeText = ""
+	cs.imeComposeCaret = 0
+	cs.imeComposingAtomic.Store(false)
 	cs.inputMu.Unlock()
+	if wasComposing {
+		cs.notifyIMEPreeditChanged()
+	}
 	for _, k := range keys {
 		cs.sendInput(input.Event{Type: "key", Action: "up", Code: k.Code, Key: k.Key})
 	}
@@ -2817,12 +2828,19 @@ func (cs *controllerSession) releaseAll() {
 	cs.heldMouseButtonsCount.Store(0)
 	cs.textKeys = make(map[uint32]bool)
 	cs.pendingTextKey = nil
+	wasComposing := cs.imeComposing || cs.imeComposeText != ""
 	cs.imeComposing = false
+	cs.imeComposeText = ""
+	cs.imeComposeCaret = 0
+	cs.imeComposingAtomic.Store(false)
 	x, y := cs.lastPointerX, cs.lastPointerY
 	if x == 0 && y == 0 {
 		x, y = 0.5, 0.5
 	}
 	cs.inputMu.Unlock()
+	if wasComposing {
+		cs.notifyIMEPreeditChanged()
+	}
 	cs.unlockRelativeMouse()
 	cs.cancelPendingPointerMove()
 	for _, k := range keys {

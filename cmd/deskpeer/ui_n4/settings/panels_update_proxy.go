@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -12,11 +13,130 @@ import (
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
+func n4UpdateSourceRTTTone(ms int) styles.Tone {
+	switch {
+	case ms <= 0:
+		return styles.ToneDanger
+	case ms < 120:
+		return styles.ToneSuccess
+	case ms < 300:
+		return styles.ToneWarning
+	default:
+		return styles.ToneDanger
+	}
+}
+
+func renderN4UpdateSourceSelector(c *ui.Context, tok styles.Tokens, up uibridge.UpdateProxyState, uAct uibridge.UpdateProxyActions, act uibridge.Actions, reduceMotion bool) {
+	autoPill, autoTone, autoDot := act.Translate("Shenzhen first"), styles.ToneNeutral, false
+	mirrorPill, mirrorTone, mirrorDot := "", styles.ToneNeutral, false
+	ghPill, ghTone, ghDot := "", styles.ToneNeutral, false
+
+	switch {
+	case up.SourceProbing:
+		testing := act.Translate("Testing…")
+		autoPill, mirrorPill, ghPill = testing, testing, testing
+	case up.SourceProbed:
+		if !up.MirrorConfigured {
+			mirrorPill = act.Translate("Not configured")
+		} else if up.MirrorReachable {
+			mirrorPill = fmt.Sprintf("%d ms", up.MirrorRTTMs)
+			mirrorTone, mirrorDot = n4UpdateSourceRTTTone(up.MirrorRTTMs), true
+		} else {
+			mirrorPill, mirrorTone, mirrorDot = act.Translate("Unreachable"), styles.ToneDanger, true
+		}
+		if up.GitHubReachable {
+			ghPill = fmt.Sprintf("%d ms", up.GitHubRTTMs)
+			ghTone, ghDot = n4UpdateSourceRTTTone(up.GitHubRTTMs), true
+		} else {
+			ghPill, ghTone, ghDot = act.Translate("Unreachable"), styles.ToneDanger, true
+		}
+		switch {
+		case up.MirrorConfigured && up.MirrorReachable:
+			autoPill = fmt.Sprintf(act.Translate("Preferred · %d ms"), up.MirrorRTTMs)
+			autoTone, autoDot = n4UpdateSourceRTTTone(up.MirrorRTTMs), true
+		case up.GitHubReachable:
+			autoPill = fmt.Sprintf(act.Translate("Fallback · %d ms"), up.GitHubRTTMs)
+			autoTone, autoDot = styles.ToneWarning, true
+		default:
+			autoPill, autoTone, autoDot = act.Translate("Unreachable"), styles.ToneDanger, true
+		}
+	}
+
+	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+		ui.Text(c, act.Translate("Download source")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary)
+		ui.Box(c).Grow(1)
+		retestLbl := act.Translate("Re-test")
+		if up.SourceProbing {
+			retestLbl = act.Translate("Testing…")
+		}
+		kit.KeycapButton(c, tok, retestLbl, kit.ButtonOpts{
+			Icon:         icons.Refresh,
+			Height:       26,
+			Disabled:     up.SourceProbing,
+			ReduceMotion: reduceMotion,
+		}, uAct.ProbeSources)
+	})
+
+	renderRow := func(idx int, title, subtitle, pill string, tone styles.Tone, withDot bool) {
+		selected := up.SourceMode == idx
+		kit.ListRow(c, tok, title, selected, func() { uAct.SetSourceMode(idx) }, func() {
+			radio := ui.Box(c).Width(16).Height(16).Radius(styles.RadiusPill).Center().Shrink(0)
+			if selected {
+				radio.Background(tok.ColorFocusRingSolid).Children(func() {
+					ui.Icon(c, icons.SVG(icons.Check)).Size(10, 10).TextColor(tok.ColorTextOnPrimary)
+				})
+			} else {
+				radio.Border(1.5, tok.ColorDivider)
+			}
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, title).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
+				ui.Text(c, subtitle).FontSize(styles.TextXS).LineHeight(1.35).TextColor(tok.ColorTextMuted)
+			})
+			if pill != "" {
+				kit.StatusPill(c, tok, pill, tone, withDot)
+			}
+		})
+	}
+
+	kit.Groove(c, tok, 8, 8, 6, styles.RadiusMD, func() {
+		renderRow(
+			0,
+			act.Translate("Auto (Recommended)"),
+			act.Translate("Prefer AliCloud Shenzhen mirror; automatically fall back to GitHub when unreachable."),
+			autoPill, autoTone, autoDot,
+		)
+		renderRow(
+			1,
+			act.Translate("AliCloud Shenzhen Mirror"),
+			act.Translate("Direct acceleration in mainland China for installers and manifests."),
+			mirrorPill, mirrorTone, mirrorDot,
+		)
+		renderRow(
+			2,
+			act.Translate("GitHub Official"),
+			act.Translate("github.com · Global origin, works with the proxy below."),
+			ghPill, ghTone, ghDot,
+		)
+	})
+}
+
 func renderUpdateProxyCard(c *ui.Context, tok styles.Tokens, s uibridge.SettingsState, act uibridge.Actions, reduceMotion bool) {
 	up := s.UpdateProxy
 	uAct := act.Settings.UpdateProxy
 
 	kit.Card(c, tok, 20, 22, 12, func() {
+		activeSrc := act.Translate("Active: Shenzhen Mirror")
+		activeSrcTone := styles.ToneSuccess
+		activeSrcDot := true
+		if up.SourceMode == 2 || (up.SourceMode == 0 && up.SourceProbed && (!up.MirrorConfigured || !up.MirrorReachable)) {
+			activeSrc = act.Translate("Active: GitHub")
+			activeSrcTone = styles.ToneNeutral
+			activeSrcDot = up.SourceProbed && up.GitHubReachable
+			if activeSrcDot {
+				activeSrcTone = n4UpdateSourceRTTTone(up.GitHubRTTMs)
+			}
+		}
+
 		badge := act.Translate("Follow system")
 		badgeTone := styles.ToneNeutral
 		if up.SavedMode == 1 {
@@ -30,21 +150,15 @@ func renderUpdateProxyCard(c *ui.Context, tok styles.Tokens, s uibridge.Settings
 			act.Translate("Update Download Proxy"),
 			act.Translate("Used only for update checks and installer downloads; signaling and remote sessions stay direct."),
 			func() {
-				kit.StatusPill(c, tok, badge, badgeTone, up.SavedMode == 2)
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					kit.StatusPill(c, tok, activeSrc, activeSrcTone, activeSrcDot)
+					kit.StatusPill(c, tok, badge, badgeTone, up.SavedMode == 2)
+				})
 			},
 		)
 
-		// Download source first: it picks the origin (Alibaba ShenZhen mirror with
-		// GitHub fallback), while the proxy below only decides how the connection
-		// leaves this machine.
-		ui.Text(c, act.Translate("Download source")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary)
-		kit.SegmentedGroove(c, tok, []kit.SegmentItem{
-			{Label: act.Translate("Auto (mirror first)")},
-			{Label: act.Translate("Mirror")},
-			{Label: "GitHub"},
-		}, up.SourceMode, true, true, reduceMotion, uAct.SetSourceMode)
-		ui.Text(c, act.Translate("Updates download from the AliCloud ShenZhen mirror first; GitHub is the automatic fallback when the mirror is unreachable or missing an asset.")).
-			FontSize(styles.TextXS).LineHeight(1.35).TextColor(tok.ColorTextMuted)
+		renderN4UpdateSourceSelector(c, tok, up, uAct, act, reduceMotion)
+		kit.Divider(c, tok)
 
 		kit.SegmentedGroove(c, tok, []kit.SegmentItem{
 			{Label: act.Translate("Follow system")},
