@@ -1388,3 +1388,11 @@
 - **证据**：`internal/repoguard/workflow_contract_test.go`（`TestReleaseVersionSyncContract`）、`internal/updatecache/selfupdate_test.go`、`internal/server/remote_update_test.go`、`cmd/deskpeer-agent/remote_update_test.go`、`cmd/deskpeer/remote_update_host_test.go`、`cmd/deskpeer/remote_update_ui_test.go`、Android `RemoteHostUpdateTest.kt`、iOS `DeskPeerCoreVerify`/`DeskPeerCoreTests.swift`。
 - **Seen**：1×（2026-12-13）
 - **正确做法**：凡涉及桌面端异步回写 UI 的测试统一使用 channel 队列（`uiCh` + `drainUI`）并退出前设 `a.quitting.Store(true)`；凡涉及自动发版升级链的新常量均写入 `TestReleaseVersionSyncContract` 锁步守护。
+
+### L-142 macOS `IsSecureEventInputEnabled()` 仅防窃听不拦 `CGEventPost`（修正 L-135）：严禁提前拦截锁屏/密码框按键，且安全输入下移动端文本应转为真实 `CGKeyCode`
+
+- **规则**：`internal/input/input_darwin.go` 严禁在 `IsSecureEventInputEnabled()` 为真时提前返回 `ErrSecureInput` 跳过 `CGEventPost(kCGHIDEventTap, ...)`：物理按键（`Type: "key"`）必须照常经 `injectDarwinKey` 投递；移动端软键盘发来的 `Type: "text"` 在安全输入激活期间（如 macOS 锁屏 `loginwindow` 与 `NSSecureTextField` 密码框）须经 `injectDarwinSecureText` 将可打印 US-ASCII 字符翻译为真实硬件 `CGKeyCode` + Shift 事件投递（非 ASCII 字符仍回退 `CGEventKeyboardSetUnicodeString`），避免 `virtualKey=0` Unicode 事件被锁屏界面忽略。协议错误码 `ErrorCodeInputSecureInput` 与控制端提示保持向后兼容旧版被控端。
+- **原因**：2026-12-13 用户实机反馈（Windows 与手机控制 macOS 锁屏界面）：`v0.1.17` 按 L-135 在 `Inject` 前置拦截 `IsSecureEventInputEnabled()` 后，误把锁屏密码框当作“系统会静默丢弃”而直接拦截不发 `CGEventPost`，反导致桌面与手机控制端完全无法输入密码解锁 Mac。
+- **证据**：`internal/input/input_darwin.go`（移除 `key`/`text` 提前返回 `ErrSecureInput`，新增 `injectDarwinSecureText`）、`internal/input/macos_keys.go`（`asciiRuneToMacKeycode`）、`internal/input/input_darwin_test.go`（`TestDarwinSecureInputPostsKeysAndSynthesizesASCIIForLockScreen` 验证安全输入下物理按键与 `"Ab1!中"` 软键盘文本均真实投递且不返回 `ErrSecureInput`）。
+- **Seen**：1×（2026-12-13）
+- **正确做法**：macOS `EnableSecureEventInput()` 的真实语义是阻止其他进程经 `CGEventTapCreate` 读取/嗅探按键，而非一律拒绝已获辅助功能权限进程的 `CGEventPost`；凡涉及锁屏/密码框输入路径必须在测试中同时覆盖桌面物理键与移动端 `text` 事件。
