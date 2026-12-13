@@ -60,6 +60,7 @@ public struct AppUpdateChecker: Sendable {
 
     let repo: String
     let urlSession: URLSession
+    let mirrorURLSession: URLSession?
     let proxyCredential: URLCredential?
     let mirrorBase: String
     let sourceMode: UpdateSourceMode
@@ -67,15 +68,28 @@ public struct AppUpdateChecker: Sendable {
     public init(
         repo: String = AppUpdateChecker.defaultRepo,
         urlSession: URLSession = .shared,
+        mirrorURLSession: URLSession? = nil,
         proxyCredential: URLCredential? = nil,
         mirrorBase: String = "",
         sourceMode: UpdateSourceMode = .auto
     ) {
         self.repo = repo
         self.urlSession = urlSession
+        self.mirrorURLSession = mirrorURLSession
         self.proxyCredential = proxyCredential
         self.mirrorBase = UpdateMirrorPolicy.normalizeMirrorBase(mirrorBase)
         self.sourceMode = sourceMode
+    }
+
+    func withSession(_ session: URLSession, proxyCredential: URLCredential?) -> AppUpdateChecker {
+        AppUpdateChecker(
+            repo: repo,
+            urlSession: session,
+            mirrorURLSession: nil,
+            proxyCredential: proxyCredential,
+            mirrorBase: mirrorBase,
+            sourceMode: sourceMode
+        )
     }
 
     public static func testProxy(
@@ -469,17 +483,21 @@ public struct AppUpdateChecker: Sendable {
             return nil
         }
 
-        let releaseUrl = latest.release.htmlUrl.flatMap { URL(string: $0) }
+        let canonicalIpaUrl = UpdateMirrorPolicy.canonicalizeReleaseURL(latest.ipaUrl, tagName: latest.release.tagName)
+        let releaseUrl = latest.release.htmlUrl
+            .flatMap { URL(string: $0) }
+            .map { UpdateMirrorPolicy.canonicalizeReleaseURL($0, tagName: latest.release.tagName) }
         let digest = extractSha256(from: latest.ipa.digest)
         let sumsUrl = (latest.release.assets ?? [])
             .first(where: { $0.name == "SHA256SUMS" })
             .flatMap { URL(string: $0.browserDownloadUrl) }
+            .map { UpdateMirrorPolicy.canonicalizeReleaseURL($0, tagName: latest.release.tagName) }
 
         let info = AppReleaseInfo(
             version: latest.version,
             tag: latest.release.tagName,
             ipaName: latest.ipa.name,
-            ipaUrl: latest.ipaUrl,
+            ipaUrl: canonicalIpaUrl,
             releaseUrl: releaseUrl,
             size: latest.ipa.size ?? 0,
             sha256: digest,
@@ -502,13 +520,18 @@ public struct AppUpdateChecker: Sendable {
         return normalizedValidSha256(hex)
     }
 
-    private func dataWithRetry(for request: URLRequest, maxAttempts: Int = 3) async throws -> (Data, URLResponse) {
+    private func dataWithRetry(
+        for request: URLRequest,
+        session: URLSession? = nil,
+        maxAttempts: Int = 3
+    ) async throws -> (Data, URLResponse) {
+        let activeSession = session ?? urlSession
         let backoffsMs: [UInt64] = [400, 1000]
         var lastError: Error?
         for attempt in 0..<max(1, maxAttempts) {
             try Task.checkCancellation()
             do {
-                let (data, response) = try await urlSession.data(for: request)
+                let (data, response) = try await activeSession.data(for: request)
                 if let http = response as? HTTPURLResponse,
                    (http.statusCode == 408 || http.statusCode == 429 || (500...599).contains(http.statusCode)),
                    attempt + 1 < maxAttempts {
@@ -531,6 +554,31 @@ public struct AppUpdateChecker: Sendable {
         throw lastError ?? URLError(.cannotConnectToHost)
     }
 
+    /// For domestic Shenzhen mirror URLs, try the direct `mirrorURLSession` first
+    /// (matching `UpdateMirrorPolicy.probeSources` so overseas/system proxies do not
+    /// break domestic mirror IP access), falling back to `urlSession` if direct fails.
+    private func dataForCandidateURL(
+        for request: URLRequest,
+        url: URL,
+        maxAttempts: Int
+    ) async throws -> (Data, URLResponse) {
+        if let directSession = mirrorURLSession,
+           UpdateMirrorPolicy.isMirrorURL(url, mirrorBase: mirrorBase) {
+            do {
+                return try await dataWithRetry(for: request, session: directSession, maxAttempts: maxAttempts)
+            } catch {
+                if Self.isCancellationError(error) { throw error }
+                do {
+                    return try await dataWithRetry(for: request, session: urlSession, maxAttempts: 1)
+                } catch {
+                    if Self.isCancellationError(error) { throw error }
+                    throw error
+                }
+            }
+        }
+        return try await dataWithRetry(for: request, session: urlSession, maxAttempts: maxAttempts)
+    }
+
     private func fetchManifestData(
         url: URL,
         isGitHubAPI: Bool,
@@ -549,7 +597,7 @@ public struct AppUpdateChecker: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await dataWithRetry(for: req, maxAttempts: maxAttempts)
+            (data, response) = try await dataForCandidateURL(for: req, url: url, maxAttempts: maxAttempts)
         } catch {
             if Self.isCancellationError(error) { throw error }
             throw AppUpdateError.network(CoreL10n.f("无法连接更新服务器：%@", UpdateErrorGuide.formatRawError(error)))
@@ -616,15 +664,22 @@ public struct AppUpdateChecker: Sendable {
                         locale: locale,
                         maxAttempts: 2
                     )
-                } catch {
-                    if Self.isCancellationError(error) { throw error }
-                    candidate = try await resolveCandidateFromManifest(
-                        url: githubURL,
-                        isGitHubAPI: true,
-                        currentVersion: currentVersion,
-                        locale: locale,
-                        maxAttempts: 3
-                    )
+                } catch let mirrorErr {
+                    if Self.isCancellationError(mirrorErr) { throw mirrorErr }
+                    do {
+                        candidate = try await resolveCandidateFromManifest(
+                            url: githubURL,
+                            isGitHubAPI: true,
+                            currentVersion: currentVersion,
+                            locale: locale,
+                            maxAttempts: 3
+                        )
+                    } catch let ghErr {
+                        if Self.isCancellationError(ghErr) { throw ghErr }
+                        let mDetail = UpdateErrorGuide.formatRawError(mirrorErr)
+                        let gDetail = UpdateErrorGuide.formatRawError(ghErr)
+                        throw AppUpdateError.network("Mirror: \(mDetail) | GitHub: \(gDetail)")
+                    }
                 }
             } else {
                 candidate = try await resolveCandidateFromManifest(
@@ -684,27 +739,37 @@ public struct AppUpdateChecker: Sendable {
             throw AppUpdateError.network(CoreL10n.t("未配置阿里云深圳镜像源。"))
         }
         var lastError: Error = AppUpdateError.checksumMismatch
+        var candidateErrors: [String] = []
         for (idx, candidateURL) in candidates.enumerated() {
             var req = URLRequest(url: candidateURL)
             req.timeoutInterval = 15
             req.setValue("DeskPeer-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
             let attempts = idx + 1 < candidates.count ? 2 : 3
+            let label = UpdateMirrorPolicy.isMirrorURL(candidateURL, mirrorBase: mirrorBase) ? "Mirror" : "GitHub"
             do {
-                let (data, response) = try await dataWithRetry(for: req, maxAttempts: attempts)
+                let (data, response) = try await dataForCandidateURL(for: req, url: candidateURL, maxAttempts: attempts)
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    lastError = AppUpdateError.network(CoreL10n.f("获取更新校验和失败（HTTP %ld）。", http.statusCode))
+                    let err = AppUpdateError.network(CoreL10n.f("获取更新校验和失败（HTTP %ld）。", http.statusCode))
+                    lastError = err
+                    candidateErrors.append("\(label): \(UpdateErrorGuide.formatRawError(err))")
                     continue
                 }
                 guard let text = String(data: data, encoding: .utf8),
                       let parsed = Self.parseSha256Sums(text, assetName: assetName) else {
                     lastError = AppUpdateError.checksumMismatch
+                    candidateErrors.append("\(label): checksum mismatch")
                     continue
                 }
                 return parsed
             } catch {
                 if Self.isCancellationError(error) { throw error }
-                lastError = AppUpdateError.network(CoreL10n.f("获取更新校验和失败：%@", UpdateErrorGuide.formatRawError(error)))
+                let err = AppUpdateError.network(CoreL10n.f("获取更新校验和失败：%@", UpdateErrorGuide.formatRawError(error)))
+                lastError = err
+                candidateErrors.append("\(label): \(UpdateErrorGuide.formatRawError(error))")
             }
+        }
+        if candidateErrors.count > 1 {
+            throw AppUpdateError.network(candidateErrors.joined(separator: " | "))
         }
         throw lastError
     }

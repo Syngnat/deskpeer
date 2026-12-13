@@ -270,3 +270,189 @@ func TestPendingKeyframeEarlyTimerWakeupRearmsInsteadOfDropping(t *testing.T) {
 		t.Fatal("pendingKeyframe should be cleared after re-armed ForceIDR fired")
 	}
 }
+
+// TestKeyframeRescueDisarmedOnEncoderRestartAndGenerationBump guards the
+// 2026-12-13 0 fps restart-storm regression: an armed software keyframeRescue
+// timer MUST be disarmed when the encoder restarts via requestUrgentVideoReconfigure,
+// requestVideoReconfigure, or when videoEncoderRunGen advances, so a stale timer
+// can never kill the newly started encoder 500ms later.
+func TestKeyframeRescueDisarmedOnEncoderRestartAndGenerationBump(t *testing.T) {
+	if rtcpKeyframeRescuePLIMaxAge >= rtcpSoftwareKeyframeRescueDelay {
+		t.Fatalf("rtcpKeyframeRescuePLIMaxAge (%s) must be strictly less than rtcpSoftwareKeyframeRescueDelay (%s) so an isolated recovered PLI never false-fires on timer jitter",
+			rtcpKeyframeRescuePLIMaxAge, rtcpSoftwareKeyframeRescueDelay)
+	}
+
+	prevRescue := rtcpSoftwareKeyframeRescueDelay
+	rtcpSoftwareKeyframeRescueDelay = 45 * time.Millisecond
+	t.Cleanup(func() { rtcpSoftwareKeyframeRescueDelay = prevRescue })
+
+	// Case 1: requestUrgentVideoReconfigure (e.g. PLI storm restart) disarms an armed rescue timer.
+	s1 := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		videoChanged: make(chan struct{}, 8),
+	}
+	t.Cleanup(s1.stopKeyframeRescueTimer)
+	s1.setVideoCodec(protocol.VideoCodecVP8)
+	s1.lastKeyframeRequest.Store(time.Now().UnixNano())
+	s1.armKeyframeRescue()
+
+	// Simulate encoder restart triggered before rescue fires.
+	s1.requestUrgentVideoReconfigure()
+	select {
+	case <-s1.videoChanged:
+	case <-time.After(time.Second):
+		t.Fatal("expected requestUrgentVideoReconfigure signal")
+	}
+	select {
+	case <-s1.videoChanged:
+		t.Fatal("stale keyframe rescue fired a second restart after requestUrgentVideoReconfigure")
+	case <-time.After(110 * time.Millisecond):
+	}
+
+	// Case 2: videoEncoderRunGen advancing (e.g. new rtpVideoLoop run started while callback was in flight)
+	// aborts the rescue callback even without an explicit stop.
+	s2 := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		videoChanged: make(chan struct{}, 8),
+	}
+	t.Cleanup(s2.stopKeyframeRescueTimer)
+	s2.setVideoCodec(protocol.VideoCodecVP8)
+	s2.lastKeyframeRequest.Store(time.Now().UnixNano())
+	s2.armKeyframeRescue()
+	s2.videoEncoderRunGen.Add(1)
+	select {
+	case <-s2.videoChanged:
+		t.Fatal("stale keyframe rescue fired after videoEncoderRunGen incremented")
+	case <-time.After(110 * time.Millisecond):
+	}
+
+	// Case 3: when rescue legitimately fires, it records lastSoftwareKeyframeAt/lastPLIRecovery
+	// and resets pliBurstCount so an immediate follow-up PLI does not double-restart.
+	s3 := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		videoChanged: make(chan struct{}, 8),
+	}
+	t.Cleanup(s3.stopKeyframeRescueTimer)
+	s3.setVideoCodec(protocol.VideoCodecVP8)
+	s3.lastKeyframeRequest.Store(time.Now().UnixNano())
+	s3.pliMu.Lock()
+	s3.pliBurstCount = 2
+	s3.pliWindowStart = time.Now()
+	s3.pliMu.Unlock()
+
+	s3.armKeyframeRescue()
+	select {
+	case <-s3.videoChanged:
+	case <-time.After(time.Second):
+		t.Fatal("legitimate keyframe rescue did not fire")
+	}
+	s3.pliMu.Lock()
+	gotKeyframeAt := s3.lastSoftwareKeyframeAt
+	gotRecoveryAt := s3.lastPLIRecovery
+	gotBurst := s3.pliBurstCount
+	s3.pliMu.Unlock()
+	if gotKeyframeAt.IsZero() || gotRecoveryAt.IsZero() {
+		t.Fatalf("rescue did not record cooldown timestamps: lastSoftwareKeyframeAt=%v lastPLIRecovery=%v", gotKeyframeAt, gotRecoveryAt)
+	}
+	if gotBurst != 0 {
+		t.Fatalf("rescue did not reset pliBurstCount: got %d, want 0", gotBurst)
+	}
+}
+
+// TestZeroLossP2PPLIStormRespectsBitrateFloor guards against repeated 0%-loss
+// PLI storms crushing P2P 1080p60 bitrate down to <1 Mbps (which destroys text
+// sharpness and triggers VP8 VBV starvation), while still letting real RTCP
+// packet loss step below the floor.
+func TestZeroLossP2PPLIStormRespectsBitrateFloor(t *testing.T) {
+	videoCodecSupportMu.Lock()
+	prevLoaded := videoCodecSupportLoaded
+	prevData := videoCodecSupportData
+	prevNeg := videoCodecSupportNegUntil
+	videoCodecSupportLoaded = true
+	videoCodecSupportNegUntil = time.Time{}
+	videoCodecSupportData = videoCodecSupport{
+		codecs:   []protocol.VideoCodec{protocol.VideoCodecVP8},
+		encoders: map[protocol.VideoCodec]string{protocol.VideoCodecVP8: "libvpx"},
+		encoderCandidates: map[protocol.VideoCodec][]string{
+			protocol.VideoCodecVP8: {"libvpx"},
+		},
+	}
+	videoCodecSupportMu.Unlock()
+	t.Cleanup(func() {
+		videoCodecSupportMu.Lock()
+		videoCodecSupportLoaded = prevLoaded
+		videoCodecSupportData = prevData
+		videoCodecSupportNegUntil = prevNeg
+		videoCodecSupportMu.Unlock()
+	})
+
+	s := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		videoChanged: make(chan struct{}, 16),
+	}
+	t.Cleanup(s.stopKeyframeRescueTimer)
+	s.setVideoCodec(protocol.VideoCodecVP8)
+	s.videoBitrateScale.Store(100)
+	s.videoFrameSent.Store(true)
+	s.videoFrameAt.Store(time.Now().Add(-10 * time.Second).UnixNano())
+	s.videoSettings.Store(&protocol.VideoSettings{
+		Width:          1920,
+		Height:         1080,
+		FPS:            60,
+		Codec:          protocol.VideoCodecVP8,
+		MaxBitrateKbps: 100_000,
+	})
+	// Record 0% RTCP loss on direct P2P.
+	s.adjustVideoBitrate(0)
+	baseBps := s.currentBaseBitrateBps()
+	if baseBps <= rtcpNoLossP2PPLIFloorBps {
+		t.Fatalf("unexpected baseBps=%d <= floor=%d", baseBps, rtcpNoLossP2PPLIFloorBps)
+	}
+
+	// Simulate 12 consecutive zero-loss PLI storms through the full requestKeyframe path.
+	triggerStorm := func() {
+		s.pliMu.Lock()
+		s.lastPLIRecovery = time.Now().Add(-(rtcpPLIStormRecoveryBackoff + time.Second))
+		s.lastSoftwareKeyframeAt = time.Time{}
+		s.pliMu.Unlock()
+		for j := 0; j < rtcpPLIStormThreshold; j++ {
+			s.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+			s.requestKeyframe()
+		}
+		for {
+			select {
+			case <-s.videoChanged:
+				continue
+			default:
+			}
+			break
+		}
+	}
+
+	for i := 0; i < 12; i++ {
+		s.lastBitrateChange.Store(0)
+		triggerStorm()
+	}
+	scaleAfterZeroLoss := int(s.videoBitrateScale.Load())
+	effectiveAfterZeroLoss := scaledVideoBitrate(baseBps, scaleAfterZeroLoss)
+	if effectiveAfterZeroLoss < rtcpNoLossP2PPLIFloorBps {
+		t.Fatalf("zero-loss P2P PLI storms crushed bitrate to %d bps (scale=%d%%), want >= %d bps",
+			effectiveAfterZeroLoss, scaleAfterZeroLoss, rtcpNoLossP2PPLIFloorBps)
+	}
+
+	// Now inject genuine 15% RTCP loss: ABR MUST still be allowed to step below 5 Mbps.
+	s.bitrateMu.Lock()
+	s.lastLossPct = 15
+	s.lastLossAt = time.Now()
+	s.bitrateMu.Unlock()
+	for i := 0; i < 10; i++ {
+		s.lastBitrateChange.Store(0)
+		triggerStorm()
+	}
+	scaleAfterRealLoss := int(s.videoBitrateScale.Load())
+	effectiveAfterRealLoss := scaledVideoBitrate(baseBps, scaleAfterRealLoss)
+	if effectiveAfterRealLoss >= rtcpNoLossP2PPLIFloorBps {
+		t.Fatalf("genuine 15%% RTCP loss was blocked by zero-loss floor: got %d bps (scale=%d%%), want < %d bps",
+			effectiveAfterRealLoss, scaleAfterRealLoss, rtcpNoLossP2PPLIFloorBps)
+	}
+}

@@ -13,10 +13,84 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+type d3d11StagingCache struct {
+	mu     sync.Mutex
+	closed bool
+	tex    *comObject
+	w      uint32
+	h      uint32
+	fmt    uint32
+}
+
+// withStaging reuses a single D3D11_USAGE_STAGING texture across CPUPlanes()
+// readbacks (e.g. while IME composition occludes the zero-copy child HWND),
+// avoiding per-frame CreateTexture2D/Release GPU driver stalls. If the cache is
+// nil or already closed (decoder torn down while a surface is still presented),
+// it falls back to a one-shot staging texture on device.
+func (c *d3d11StagingCache) withStaging(device *comObject, w, h, fmt uint32, fn func(stg *comObject) bool) bool {
+	stgDesc := d3d11Texture2DDesc{
+		Width:          w,
+		Height:         h,
+		MipLevels:      1,
+		ArraySize:      1,
+		Format:         fmt,
+		SampleDesc:     dxgiSampleDesc{Count: 1},
+		Usage:          d3d11UsageStaging,
+		BindFlags:      0,
+		CPUAccessFlags: d3d11CPUAccessRead,
+		MiscFlags:      0,
+	}
+	if c == nil {
+		stg, err := createD3D11Texture2D(device, &stgDesc)
+		if err != nil {
+			return false
+		}
+		defer comRelease(stg)
+		return fn(stg)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		stg, err := createD3D11Texture2D(device, &stgDesc)
+		if err != nil {
+			return false
+		}
+		defer comRelease(stg)
+		return fn(stg)
+	}
+	if c.tex == nil || c.w != w || c.h != h || c.fmt != fmt {
+		stg, err := createD3D11Texture2D(device, &stgDesc)
+		if err != nil {
+			return false
+		}
+		comRelease(c.tex)
+		c.tex = stg
+		c.w = w
+		c.h = h
+		c.fmt = fmt
+	}
+	return fn(c.tex)
+}
+
+func (c *d3d11StagingCache) close() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.closed = true
+	comRelease(c.tex)
+	c.tex = nil
+	c.w = 0
+	c.h = 0
+	c.fmt = 0
+	c.mu.Unlock()
+}
+
 type d3d11DecodedSurface struct {
 	mu        sync.Mutex
 	tex       *comObject // Dedicated ArraySize=1 ID3D11Texture2D copied from decoder DPB subresource
 	onRelease func()
+	staging   *d3d11StagingCache
 	device    *comObject
 	devCtx    *comObject
 	width     int
@@ -58,68 +132,59 @@ func (s *d3d11DecodedSurface) CPUPlanes() ([][]byte, []int, bool) {
 	if desc.Width == 0 || desc.Height == 0 {
 		return nil, nil, false
 	}
-	stgDesc := d3d11Texture2DDesc{
-		Width:          desc.Width,
-		Height:         desc.Height,
-		MipLevels:      1,
-		ArraySize:      1,
-		Format:         desc.Format,
-		SampleDesc:     dxgiSampleDesc{Count: 1},
-		Usage:          d3d11UsageStaging,
-		BindFlags:      0,
-		CPUAccessFlags: d3d11CPUAccessRead,
-		MiscFlags:      0,
-	}
-	stg, err := createD3D11Texture2D(s.device, &stgDesc)
-	if err != nil {
-		return nil, nil, false
-	}
-	defer comRelease(stg)
-
-	// ID3D11DeviceContext::CopySubresourceRegion is slot 46.
-	_, _, _ = syscall.SyscallN(
-		s.devCtx.vtbl[46],
-		uintptr(unsafe.Pointer(s.devCtx)),
-		uintptr(unsafe.Pointer(stg)), 0, 0, 0, 0,
-		uintptr(unsafe.Pointer(s.tex)), 0, 0,
-	)
-	var mapped d3d11MappedSubresource
-	hr, _, _ := syscall.SyscallN(s.devCtx.vtbl[14], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(stg)), 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&mapped)))
-	if !hresultOK(hr) || mapped.PData == nil {
-		return nil, nil, false
-	}
-	defer syscall.SyscallN(s.devCtx.vtbl[15], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(stg)), 0)
-
-	w := int(desc.Width)
-	h := int(desc.Height)
-	pitch := int(mapped.RowPitch)
-	if desc.Format == dxgiFormatNV12 {
-		if pitch < w {
-			return nil, nil, false
+	var planes [][]byte
+	var strides []int
+	ok := s.staging.withStaging(s.device, desc.Width, desc.Height, desc.Format, func(stg *comObject) bool {
+		// ID3D11DeviceContext::CopySubresourceRegion is slot 46.
+		_, _, _ = syscall.SyscallN(
+			s.devCtx.vtbl[46],
+			uintptr(unsafe.Pointer(s.devCtx)),
+			uintptr(unsafe.Pointer(stg)), 0, 0, 0, 0,
+			uintptr(unsafe.Pointer(s.tex)), 0, 0,
+		)
+		var mapped d3d11MappedSubresource
+		hr, _, _ := syscall.SyscallN(s.devCtx.vtbl[14], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(stg)), 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&mapped)))
+		if !hresultOK(hr) || mapped.PData == nil {
+			return false
 		}
-		uvH := (h + 1) / 2
-		yBuf := make([]byte, w*h)
-		uvBuf := make([]byte, w*uvH)
-		src := unsafe.Slice((*byte)(mapped.PData), pitch*(h+uvH))
+		defer syscall.SyscallN(s.devCtx.vtbl[15], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(stg)), 0)
+
+		w := int(desc.Width)
+		h := int(desc.Height)
+		pitch := int(mapped.RowPitch)
+		if desc.Format == dxgiFormatNV12 {
+			if pitch < w {
+				return false
+			}
+			uvH := (h + 1) / 2
+			yBuf := make([]byte, w*h)
+			uvBuf := make([]byte, w*uvH)
+			src := unsafe.Slice((*byte)(mapped.PData), pitch*(h+uvH))
+			for y := 0; y < h; y++ {
+				copy(yBuf[y*w:(y+1)*w], src[y*pitch:y*pitch+w])
+			}
+			for y := 0; y < uvH; y++ {
+				off := (h + y) * pitch
+				copy(uvBuf[y*w:(y+1)*w], src[off:off+w])
+			}
+			planes = [][]byte{yBuf, uvBuf}
+			strides = []int{w, w}
+			return true
+		}
+		rowBytes := w * 4
+		if pitch < rowBytes {
+			return false
+		}
+		buf := make([]byte, rowBytes*h)
+		src := unsafe.Slice((*byte)(mapped.PData), pitch*h)
 		for y := 0; y < h; y++ {
-			copy(yBuf[y*w:(y+1)*w], src[y*pitch:y*pitch+w])
+			copy(buf[y*rowBytes:(y+1)*rowBytes], src[y*pitch:y*pitch+rowBytes])
 		}
-		for y := 0; y < uvH; y++ {
-			off := (h + y) * pitch
-			copy(uvBuf[y*w:(y+1)*w], src[off:off+w])
-		}
-		return [][]byte{yBuf, uvBuf}, []int{w, w}, true
-	}
-	rowBytes := w * 4
-	if pitch < rowBytes {
-		return nil, nil, false
-	}
-	buf := make([]byte, rowBytes*h)
-	src := unsafe.Slice((*byte)(mapped.PData), pitch*h)
-	for y := 0; y < h; y++ {
-		copy(buf[y*rowBytes:(y+1)*rowBytes], src[y*pitch:y*pitch+rowBytes])
-	}
-	return [][]byte{buf}, []int{rowBytes}, true
+		planes = [][]byte{buf}
+		strides = []int{rowBytes}
+		return true
+	})
+	return planes, strides, ok
 }
 
 func (s *d3d11DecodedSurface) Release() {
@@ -133,6 +198,7 @@ func (s *d3d11DecodedSurface) Release() {
 	device := s.device
 	s.tex = nil
 	s.onRelease = nil
+	s.staging = nil
 	s.devCtx = nil
 	s.device = nil
 	s.mu.Unlock()
@@ -157,6 +223,7 @@ type d3d11VADecoder struct {
 	outAllocated bool
 	outBufSize   uint32
 	outPool      decodedSlotPool[*comObject]
+	staging      d3d11StagingCache
 	closed       bool
 }
 
@@ -668,6 +735,7 @@ func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Durat
 	return &d3d11DecodedSurface{
 		tex:       ownedTex,
 		onRelease: onRelease,
+		staging:   &d.staging,
 		device:    d.device,
 		devCtx:    d.devCtx,
 		width:     int(desc.Width),
@@ -769,6 +837,7 @@ func (d *d3d11VADecoder) releaseLocalState() {
 		_, _, _ = syscall.SyscallN(d.mft.vtbl[23], uintptr(unsafe.Pointer(d.mft)), mftMsgSetD3DManager, 0)
 	}
 	d.outPool.clear(comRelease)
+	d.staging.close()
 	d.asyncDrv.Close()
 	d.mft = nil
 	d.devMgr = nil
@@ -784,6 +853,7 @@ func (d *d3d11VADecoder) Close() error {
 	}
 	d.closed = true
 	d.outPool.clear(comRelease)
+	d.staging.close()
 	d.asyncDrv.Close()
 	comRelease(d.mft)
 	d.mft = nil

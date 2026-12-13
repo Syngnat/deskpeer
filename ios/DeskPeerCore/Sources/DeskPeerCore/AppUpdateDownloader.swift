@@ -645,8 +645,9 @@ extension AppUpdateChecker {
         chunkSizeBytes: Int64 = AppUpdateChecker.defaultParallelChunkSizeBytes,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
+        let canonicalIpaURL = UpdateMirrorPolicy.canonicalizeReleaseURL(release.ipaUrl, tagName: release.tag)
         let candidates = UpdateMirrorPolicy.assetDownloadCandidates(
-            for: release.ipaUrl,
+            for: canonicalIpaURL,
             mirrorBase: mirrorBase,
             mode: sourceMode
         )
@@ -654,6 +655,7 @@ extension AppUpdateChecker {
             throw AppUpdateError.downloadFailed(CoreL10n.t("未配置阿里云深圳镜像源。"))
         }
         var lastError: Error = AppUpdateError.downloadFailed(CoreL10n.t("下载安装包失败。"))
+        var candidateErrors: [String] = []
         for (idx, candidateURL) in candidates.enumerated() {
             let hasFallback = idx + 1 < candidates.count
             if idx > 0 {
@@ -669,27 +671,49 @@ extension AppUpdateChecker {
                 sha256: release.sha256,
                 releaseNotes: release.releaseNotes
             )
-            do {
-                return try await downloadIpaSingleURL(
-                    candidateRelease,
-                    updatesDirectory: updatesDirectory,
-                    maxAutoRetries: hasFallback ? min(maxAutoRetries, 1) : maxAutoRetries,
-                    retryBackoffMs: retryBackoffMs,
-                    maxBytes: maxBytes,
-                    concurrency: concurrency,
-                    parallelThresholdBytes: parallelThresholdBytes,
-                    chunkSizeBytes: chunkSizeBytes,
-                    onProgress: onProgress
-                )
-            } catch {
-                if Self.isCancellationError(error) {
-                    throw error
-                }
-                lastError = error
-                if !hasFallback {
-                    throw error
+            let isMirror = UpdateMirrorPolicy.isMirrorURL(candidateURL, mirrorBase: mirrorBase)
+            let label = isMirror ? "Mirror" : "GitHub"
+            let runners: [AppUpdateChecker]
+            if isMirror, let directSession = mirrorURLSession {
+                runners = [self.withSession(directSession, proxyCredential: nil), self]
+            } else {
+                runners = [self]
+            }
+            var candidateErr: Error?
+            for (rIdx, runner) in runners.enumerated() {
+                let runnerRetries = (hasFallback || rIdx + 1 < runners.count) ? min(maxAutoRetries, 1) : maxAutoRetries
+                do {
+                    return try await runner.downloadIpaSingleURL(
+                        candidateRelease,
+                        updatesDirectory: updatesDirectory,
+                        maxAutoRetries: runnerRetries,
+                        retryBackoffMs: retryBackoffMs,
+                        maxBytes: maxBytes,
+                        concurrency: concurrency,
+                        parallelThresholdBytes: parallelThresholdBytes,
+                        chunkSizeBytes: chunkSizeBytes,
+                        onProgress: onProgress
+                    )
+                } catch {
+                    if Self.isCancellationError(error) {
+                        throw error
+                    }
+                    candidateErr = error
                 }
             }
+            if let err = candidateErr {
+                lastError = err
+                candidateErrors.append("\(label): \(UpdateErrorGuide.formatRawError(err))")
+                if !hasFallback {
+                    if candidateErrors.count > 1 {
+                        throw AppUpdateError.downloadFailed(candidateErrors.joined(separator: " | "))
+                    }
+                    throw err
+                }
+            }
+        }
+        if candidateErrors.count > 1 {
+            throw AppUpdateError.downloadFailed(candidateErrors.joined(separator: " | "))
         }
         throw lastError
     }

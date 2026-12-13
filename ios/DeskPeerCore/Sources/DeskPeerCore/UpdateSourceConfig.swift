@@ -55,6 +55,54 @@ public enum UpdateMirrorPolicy {
         return s
     }
 
+    /// Rewrites draft `untagged-<hash>` GitHub release URLs into canonical
+    /// `/releases/download/<tag>/<asset>` or `/releases/tag/<tag>` URLs so
+    /// both the Shenzhen mirror and GitHub resolve them reliably.
+    public static func canonicalizeReleaseURL(_ rawURL: URL, tagName: String) -> URL {
+        let cleanTag = tagName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTag.isEmpty,
+              !cleanTag.hasPrefix("untagged-"),
+              !cleanTag.contains("/"),
+              !cleanTag.contains(".."),
+              rawURL.scheme?.lowercased() == "https",
+              rawURL.host?.lowercased() == "github.com" else {
+            return rawURL
+        }
+        let segments = rawURL.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard segments.count >= 5,
+              segments[0].lowercased() == "syngnat",
+              (segments[1].lowercased() == "deskpeer" || segments[1].lowercased() == "deskpeer-updates"),
+              segments[2] == "releases" else {
+            return rawURL
+        }
+        if segments[3] == "download", segments[4].hasPrefix("untagged-") {
+            let tail = segments.dropFirst(5).joined(separator: "/")
+            return URL(string: "https://github.com/\(segments[0])/\(segments[1])/releases/download/\(cleanTag)/\(tail)") ?? rawURL
+        }
+        if segments[3] == "tag", segments[4].hasPrefix("untagged-") {
+            return URL(string: "https://github.com/\(segments[0])/\(segments[1])/releases/tag/\(cleanTag)") ?? rawURL
+        }
+        return rawURL
+    }
+
+    /// Reports whether `url` targets the configured domestic mirror host.
+    public static func isMirrorURL(_ url: URL, mirrorBase: String) -> Bool {
+        let base = normalizeMirrorBase(mirrorBase)
+        guard !base.isEmpty,
+              let baseURL = URL(string: base),
+              let targetHost = url.host?.lowercased(),
+              let baseHost = baseURL.host?.lowercased(),
+              let targetScheme = url.scheme?.lowercased(),
+              let baseScheme = baseURL.scheme?.lowercased(),
+              targetScheme == baseScheme,
+              targetHost == baseHost else {
+            return false
+        }
+        let targetPort = url.port ?? (targetScheme == "http" ? 80 : 443)
+        let basePort = baseURL.port ?? (baseScheme == "http" ? 80 : 443)
+        return targetPort == basePort
+    }
+
     /// Rewrites a DeskPeer GitHub Releases URL onto the configured mirror host
     /// while preserving the exact path layout. Non-DeskPeer URLs return nil.
     public static func mirrorURL(for rawURL: URL, mirrorBase: String) -> URL? {

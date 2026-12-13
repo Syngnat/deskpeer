@@ -62,7 +62,7 @@ fun N4UpdateSection(
     val n4 = LocalN4Palette.current
     val reduced = rememberN4ReducedMotion()
     val errorGuide = updateState.error?.let {
-        classifyUpdateError(it, updateState.errorDetail, hasAvailableRelease = updateState.available != null)
+        classifyUpdateError(it, updateState.errorDetail, hasAvailableRelease = updateState.available != null, sourceMode = updateState.sourceMode)
     }
     val expandAnim = fadeIn(N4Motion.feedbackTween(reduced)) + expandVertically(N4Motion.softSpring(reduced))
     val collapseAnim = fadeOut(N4Motion.feedbackTween(reduced)) + shrinkVertically(N4Motion.softSpring(reduced))

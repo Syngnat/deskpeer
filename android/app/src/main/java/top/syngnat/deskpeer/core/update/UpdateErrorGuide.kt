@@ -32,7 +32,7 @@ data class UpdateErrorGuide(
 )
 
 private val HTTP_ERROR_CODE_REGEX = Regex(
-    """(?:\bhttp\s*(403|429|5\d{2})\b|(?:request failed|status|code)\s*[:=]\s*(403|429|5\d{2})\b)""",
+    """(?:\bhttp\s*(403|429|5\d{2})\b|(?:request failed|manifest failed|status|code)\s*[:=]\s*(403|429|5\d{2})\b)""",
     RegexOption.IGNORE_CASE,
 )
 
@@ -94,10 +94,11 @@ fun classifyUpdateError(
     error: UpdateError,
     rawDetail: String? = null,
     hasAvailableRelease: Boolean = false,
+    sourceMode: UpdateSourceMode = UpdateSourceMode.GITHUB,
 ): UpdateErrorGuide {
     val detail = rawDetail?.trim().orEmpty()
     val category = detectUpdateErrorCategory(error, detail)
-    return guideForCategory(category, detail, hasAvailableRelease)
+    return guideForCategory(category, detail, hasAvailableRelease, sourceMode)
 }
 
 internal fun detectUpdateErrorCategory(
@@ -136,6 +137,7 @@ private fun guideForCategory(
     category: UpdateErrorCategory,
     detail: String,
     hasAvailableRelease: Boolean,
+    sourceMode: UpdateSourceMode,
 ): UpdateErrorGuide = when (category) {
     UpdateErrorCategory.DEV_BUILD -> UpdateErrorGuide(
         category = category,
@@ -150,10 +152,24 @@ private fun guideForCategory(
 
     UpdateErrorCategory.TIMEOUT -> UpdateErrorGuide(
         category = category,
-        titleRes = R.string.update_err_timeout_title,
-        summaryRes = R.string.update_err_timeout_summary,
+        titleRes = when (sourceMode) {
+            UpdateSourceMode.MIRROR -> R.string.update_err_mirror_timeout_title
+            UpdateSourceMode.AUTO -> R.string.update_err_auto_timeout_title
+            UpdateSourceMode.GITHUB -> R.string.update_err_timeout_title
+        },
+        summaryRes = when (sourceMode) {
+            UpdateSourceMode.MIRROR -> R.string.update_err_mirror_timeout_summary
+            UpdateSourceMode.AUTO -> R.string.update_err_auto_timeout_summary
+            UpdateSourceMode.GITHUB -> R.string.update_err_timeout_summary
+        },
         stepResIds = listOf(
-            if (hasAvailableRelease) R.string.update_err_timeout_step_1_resume else R.string.update_err_timeout_step_1_check,
+            if (sourceMode == UpdateSourceMode.MIRROR) {
+                R.string.update_err_mirror_step_switch_source
+            } else if (hasAvailableRelease) {
+                R.string.update_err_timeout_step_1_resume
+            } else {
+                R.string.update_err_timeout_step_1_check
+            },
             R.string.update_err_step_github_manual,
         ),
         technicalDetail = detail,
@@ -174,10 +190,18 @@ private fun guideForCategory(
 
     UpdateErrorCategory.DNS_OFFLINE -> UpdateErrorGuide(
         category = category,
-        titleRes = R.string.update_err_dns_title,
-        summaryRes = R.string.update_err_dns_summary,
+        titleRes = when (sourceMode) {
+            UpdateSourceMode.MIRROR -> R.string.update_err_mirror_dns_title
+            UpdateSourceMode.AUTO -> R.string.update_err_auto_dns_title
+            UpdateSourceMode.GITHUB -> R.string.update_err_dns_title
+        },
+        summaryRes = when (sourceMode) {
+            UpdateSourceMode.MIRROR -> R.string.update_err_mirror_dns_summary
+            UpdateSourceMode.AUTO -> R.string.update_err_auto_dns_summary
+            UpdateSourceMode.GITHUB -> R.string.update_err_dns_summary
+        },
         stepResIds = listOf(
-            R.string.update_err_dns_step_1,
+            if (sourceMode == UpdateSourceMode.MIRROR) R.string.update_err_mirror_step_switch_source else R.string.update_err_dns_step_1,
             R.string.update_err_step_github_manual,
         ),
         technicalDetail = detail,
@@ -187,7 +211,11 @@ private fun guideForCategory(
     UpdateErrorCategory.TLS_CERT -> UpdateErrorGuide(
         category = category,
         titleRes = R.string.update_err_tls_title,
-        summaryRes = R.string.update_err_tls_summary,
+        summaryRes = when (sourceMode) {
+            UpdateSourceMode.MIRROR -> R.string.update_err_mirror_tls_summary
+            UpdateSourceMode.AUTO -> R.string.update_err_auto_tls_summary
+            UpdateSourceMode.GITHUB -> R.string.update_err_tls_summary
+        },
         stepResIds = listOf(
             R.string.update_err_tls_step_1,
             R.string.update_err_tls_step_2,
@@ -198,14 +226,28 @@ private fun guideForCategory(
 
     UpdateErrorCategory.CONNECTION_RESET -> UpdateErrorGuide(
         category = category,
-        titleRes = R.string.update_err_reset_title,
+        titleRes = when (sourceMode) {
+            UpdateSourceMode.MIRROR -> R.string.update_err_mirror_reset_title
+            UpdateSourceMode.AUTO -> R.string.update_err_auto_reset_title
+            UpdateSourceMode.GITHUB -> R.string.update_err_reset_title
+        },
         summaryRes = if (hasAvailableRelease) {
             R.string.update_err_reset_summary_download
         } else {
-            R.string.update_err_reset_summary_check
+            when (sourceMode) {
+                UpdateSourceMode.MIRROR -> R.string.update_err_mirror_reset_summary_check
+                UpdateSourceMode.AUTO -> R.string.update_err_auto_reset_summary_check
+                UpdateSourceMode.GITHUB -> R.string.update_err_reset_summary_check
+            }
         },
         stepResIds = listOf(
-            if (hasAvailableRelease) R.string.update_err_reset_step_1_resume else R.string.update_err_timeout_step_1_check,
+            if (sourceMode == UpdateSourceMode.MIRROR && !hasAvailableRelease) {
+                R.string.update_err_mirror_step_switch_source
+            } else if (hasAvailableRelease) {
+                R.string.update_err_reset_step_1_resume
+            } else {
+                R.string.update_err_timeout_step_1_check
+            },
             R.string.update_err_step_github_manual,
         ),
         technicalDetail = detail,
@@ -214,10 +256,18 @@ private fun guideForCategory(
 
     UpdateErrorCategory.RATE_LIMIT_HTTP -> UpdateErrorGuide(
         category = category,
-        titleRes = R.string.update_err_http_title,
-        summaryRes = R.string.update_err_http_summary,
+        titleRes = when (sourceMode) {
+            UpdateSourceMode.MIRROR -> R.string.update_err_mirror_http_title
+            UpdateSourceMode.AUTO -> R.string.update_err_auto_http_title
+            UpdateSourceMode.GITHUB -> R.string.update_err_http_title
+        },
+        summaryRes = when (sourceMode) {
+            UpdateSourceMode.MIRROR -> R.string.update_err_mirror_http_summary
+            UpdateSourceMode.AUTO -> R.string.update_err_auto_http_summary
+            UpdateSourceMode.GITHUB -> R.string.update_err_http_summary
+        },
         stepResIds = listOf(
-            R.string.update_err_http_step_1,
+            if (sourceMode == UpdateSourceMode.MIRROR) R.string.update_err_mirror_step_switch_source else R.string.update_err_http_step_1,
             R.string.update_err_step_github_manual,
         ),
         technicalDetail = detail,

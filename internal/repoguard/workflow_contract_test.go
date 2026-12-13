@@ -312,3 +312,36 @@ func TestMacOSFFmpegCrossSymbolCheckAvoidsPipefailSIGPIPE(t *testing.T) {
 		t.Fatal("cross-compiled FFmpeg symbol check must read nm output through a here-string")
 	}
 }
+
+func TestReleaseWorkflowMobileManifestUsesCanonicalTagURLs(t *testing.T) {
+	wf := readRepoFile(t, ".github", "workflows", "release.yml")
+	marker := `"release-assets/mobile-release.json"`
+	idx := strings.Index(wf, marker)
+	if idx < 0 {
+		t.Fatalf("release.yml missing %s generator block", marker)
+	}
+	end := strings.Index(wf[idx:], `gh release upload "$tag" release-assets/mobile-release.json`)
+	if end < 0 {
+		t.Fatal("release.yml missing mobile-release.json upload after generator block")
+	}
+	block := wf[idx : idx+end]
+
+	for _, want := range []string{
+		`f"https://github.com/{repo}/releases/download/{tag}/{name}"`,
+		`f"https://github.com/{repo}/releases/tag/{tag}"`,
+		`"tag_name": tag`,
+		`if "untagged-" in rendered:`,
+	} {
+		if !strings.Contains(block, want) {
+			t.Fatalf("release.yml mobile-release.json generator missing canonical URL contract %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		`item.get("url")`,
+		`rel.get("url")`,
+	} {
+		if strings.Contains(block, forbidden) {
+			t.Fatalf("release.yml mobile-release.json must not copy draft release API URL %q (produces broken untagged-<hash> links)", forbidden)
+		}
+	}
+}

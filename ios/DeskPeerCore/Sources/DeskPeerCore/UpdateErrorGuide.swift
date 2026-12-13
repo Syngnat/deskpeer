@@ -66,7 +66,8 @@ public struct UpdateErrorGuide: Equatable, Sendable {
     public static func classify(
         error: Error,
         hasRelease: Bool = false,
-        releaseURL: URL? = nil
+        releaseURL: URL? = nil,
+        sourceMode: UpdateSourceMode = .github
     ) -> UpdateErrorGuide {
         let detail = formatRawError(error)
         if let updateError = error as? AppUpdateError {
@@ -77,10 +78,11 @@ public struct UpdateErrorGuide: Equatable, Sendable {
                     technicalDetail: detail,
                     hasRelease: hasRelease,
                     releaseURL: releaseURL,
-                    rawHint: detail
+                    rawHint: detail,
+                    sourceMode: sourceMode
                 )
             case .network, .downloadFailed:
-                return classify(rawMessage: detail, hasRelease: hasRelease, releaseURL: releaseURL)
+                return classify(rawMessage: detail, hasRelease: hasRelease, releaseURL: releaseURL, sourceMode: sourceMode)
             }
         }
         if let directCategory = classifyNSErrorChain(error as NSError) {
@@ -89,16 +91,18 @@ public struct UpdateErrorGuide: Equatable, Sendable {
                 technicalDetail: detail,
                 hasRelease: hasRelease,
                 releaseURL: releaseURL,
-                rawHint: detail
+                rawHint: detail,
+                sourceMode: sourceMode
             )
         }
-        return classify(rawMessage: detail, hasRelease: hasRelease, releaseURL: releaseURL)
+        return classify(rawMessage: detail, hasRelease: hasRelease, releaseURL: releaseURL, sourceMode: sourceMode)
     }
 
     public static func classify(
         rawMessage: String,
         hasRelease: Bool = false,
-        releaseURL: URL? = nil
+        releaseURL: URL? = nil,
+        sourceMode: UpdateSourceMode = .github
     ) -> UpdateErrorGuide {
         let trimmed = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         let category = detectCategory(from: trimmed)
@@ -107,7 +111,8 @@ public struct UpdateErrorGuide: Equatable, Sendable {
             technicalDetail: trimmed,
             hasRelease: hasRelease,
             releaseURL: releaseURL,
-            rawHint: trimmed
+            rawHint: trimmed,
+            sourceMode: sourceMode
         )
     }
 
@@ -298,23 +303,40 @@ public struct UpdateErrorGuide: Equatable, Sendable {
         technicalDetail: String,
         hasRelease: Bool,
         releaseURL: URL?,
-        rawHint: String
+        rawHint: String,
+        sourceMode: UpdateSourceMode = .github
     ) -> UpdateErrorGuide {
         let manualURL = releaseURL ?? AppUpdateChecker.defaultReleasesURL
         let resumeHint = matchesLocalized(rawHint, key: CoreL10n.key("下载已中断，点击可断点续传。")) ||
             rawHint.lowercased().contains("resume")
         let canResume = hasRelease && (category == .connectionReset || category == .timeout || resumeHint)
+        let mirrorSwitchStep = CoreL10n.t("可在设置中将下载源切换为“自动（镜像优先）”或“GitHub”，再点击“重试”。")
 
         switch category {
         case .timeout:
+            let title: String
+            let summary: String
+            switch sourceMode {
+            case .mirror:
+                title = CoreL10n.t("连接阿里云深圳镜像超时")
+                summary = CoreL10n.t("阿里云深圳镜像长时间未响应，可能是当前网络波动或节点临时不可达。")
+            case .auto:
+                title = CoreL10n.t("连接更新服务器超时")
+                summary = CoreL10n.t("优先尝试阿里云深圳镜像及自动回退 GitHub 均响应超时，可展开下方技术详情查看双源失败原因。")
+            case .github:
+                title = CoreL10n.t("连接 GitHub 超时")
+                summary = CoreL10n.t("直连 GitHub 服务器响应超时，常见于当前网络访问 GitHub 不稳定或代理超时。")
+            }
             return UpdateErrorGuide(
                 category: .timeout,
-                title: CoreL10n.t("连接 GitHub 超时"),
-                summary: CoreL10n.t("直连 GitHub 服务器响应超时，常见于当前网络访问 GitHub 不稳定或代理超时。"),
+                title: title,
+                summary: summary,
                 steps: [
-                    canResume
-                        ? CoreL10n.t("检查网络、Wi-Fi 或 VPN/代理连接后点击“重试”，支持从已下载进度断点续传。")
-                        : CoreL10n.t("切换稳定网络或调整 VPN/代理后，点击“重试”重新检查更新。"),
+                    sourceMode == .mirror
+                        ? mirrorSwitchStep
+                        : (canResume
+                            ? CoreL10n.t("检查网络、Wi-Fi 或 VPN/代理连接后点击“重试”，支持从已下载进度断点续传。")
+                            : CoreL10n.t("切换稳定网络或调整 VPN/代理后，点击“重试”重新检查更新。")),
                     CoreL10n.t("或点击“前往 GitHub 手动下载”，在 Safari 中下载最新 .ipa 安装包并覆盖安装（登录与设置会保留）。"),
                 ],
                 technicalDetail: technicalDetail,
@@ -337,12 +359,27 @@ public struct UpdateErrorGuide: Equatable, Sendable {
             )
 
         case .dns:
+            let title: String
+            let summary: String
+            switch sourceMode {
+            case .mirror:
+                title = CoreL10n.t("无法连接阿里云深圳镜像")
+                summary = CoreL10n.t("当前网络无法连接到阿里云深圳镜像节点，可能是网络受限或代理配置异常。")
+            case .auto:
+                title = CoreL10n.t("无法连接更新服务器")
+                summary = CoreL10n.t("当前网络未能连接到阿里云深圳镜像与 GitHub，常见于 DNS 异常、公共 Wi-Fi 未认证或代理异常。")
+            case .github:
+                title = CoreL10n.t("无法解析 GitHub 域名")
+                summary = CoreL10n.t("当前网络的 DNS 未能解析 GitHub 地址，常见于局域网 DNS 异常、公共 Wi-Fi 未认证或代理配置异常。")
+            }
             return UpdateErrorGuide(
                 category: .dns,
-                title: CoreL10n.t("无法解析 GitHub 域名"),
-                summary: CoreL10n.t("当前网络的 DNS 未能解析 GitHub 地址，常见于局域网 DNS 异常、公共 Wi-Fi 未认证或代理配置异常。"),
+                title: title,
+                summary: summary,
                 steps: [
-                    CoreL10n.t("切换蜂窝数据或其他 Wi-Fi，或检查系统 DNS 与 VPN/代理配置后点击“重试”。"),
+                    sourceMode == .mirror
+                        ? mirrorSwitchStep
+                        : CoreL10n.t("切换蜂窝数据或其他 Wi-Fi，或检查系统 DNS 与 VPN/代理配置后点击“重试”。"),
                     CoreL10n.t("或点击“前往 GitHub 手动下载”，在 Safari 中打开 GitHub Releases 下载最新 .ipa。"),
                 ],
                 technicalDetail: technicalDetail,
@@ -351,10 +388,19 @@ public struct UpdateErrorGuide: Equatable, Sendable {
             )
 
         case .tlsCertificate:
+            let summary: String
+            switch sourceMode {
+            case .mirror:
+                summary = CoreL10n.t("与阿里云深圳镜像建立 TLS 加密连接时证书校验未通过，常见于设备时间不准、公共 Wi-Fi 劫持或抓包代理。")
+            case .auto:
+                summary = CoreL10n.t("与更新服务器建立 TLS 加密连接时证书校验未通过，常见于设备时间不准、公共 Wi-Fi 劫持或抓包代理。")
+            case .github:
+                summary = CoreL10n.t("与 GitHub 建立 TLS 加密连接时证书校验未通过，常见于设备时间不准、公共 Wi-Fi 劫持或抓包代理。")
+            }
             return UpdateErrorGuide(
                 category: .tlsCertificate,
                 title: CoreL10n.t("HTTPS 安全证书校验失败"),
-                summary: CoreL10n.t("与 GitHub 建立 TLS 加密连接时证书校验未通过，常见于设备时间不准、公共 Wi-Fi 劫持或抓包代理。"),
+                summary: summary,
                 steps: [
                     CoreL10n.t("前往系统“设置 → 通用 → 日期与时间”开启自动设置，并关闭异常代理或公共 Wi-Fi 劫持后点击“重试”。"),
                     CoreL10n.t("若仍受当前网络限制，请切换蜂窝网络后点击“前往 GitHub 手动下载”。"),
@@ -365,16 +411,31 @@ public struct UpdateErrorGuide: Equatable, Sendable {
             )
 
         case .connectionReset:
+            let title: String
+            let checkSummary: String
+            switch sourceMode {
+            case .mirror:
+                title = CoreL10n.t("与阿里云深圳镜像的连接意外中断")
+                checkSummary = CoreL10n.t("与阿里云深圳镜像通信时连接被中断或拒绝，通常由网络波动或节点临时异常导致。")
+            case .auto:
+                title = CoreL10n.t("与更新服务器的连接意外中断")
+                checkSummary = CoreL10n.t("尝试阿里云深圳镜像与回退 GitHub 时连接均被中断，可展开下方技术详情查看具体原因。")
+            case .github:
+                title = CoreL10n.t("与 GitHub 的连接意外中断")
+                checkSummary = CoreL10n.t("与 GitHub 服务器通信时连接被中断或拒绝，通常由网络波动或代理断流导致。")
+            }
             return UpdateErrorGuide(
                 category: .connectionReset,
-                title: CoreL10n.t("与 GitHub 的连接意外中断"),
+                title: title,
                 summary: canResume
                     ? CoreL10n.t("下载传输中途被网络断开或重置，已下载的分段缓存已保留，可继续断点续传。")
-                    : CoreL10n.t("与 GitHub 服务器通信时连接被中断或拒绝，通常由网络波动或代理断流导致。"),
+                    : checkSummary,
                 steps: [
-                    canResume
-                        ? CoreL10n.t("点击“重试”继续断点续传；若反复中断，请切换更稳定的 Wi-Fi 或 VPN/代理。")
-                        : CoreL10n.t("确认网络或 VPN/代理稳定后点击“重试”。"),
+                    sourceMode == .mirror && !canResume
+                        ? mirrorSwitchStep
+                        : (canResume
+                            ? CoreL10n.t("点击“重试”继续断点续传；若反复中断，请切换更稳定的 Wi-Fi 或 VPN/代理。")
+                            : CoreL10n.t("确认网络或 VPN/代理稳定后点击“重试”。")),
                     CoreL10n.t("或点击“前往 GitHub 手动下载”，在 Safari 中下载 .ipa 安装包并安装。"),
                 ],
                 technicalDetail: technicalDetail,
@@ -383,12 +444,27 @@ public struct UpdateErrorGuide: Equatable, Sendable {
             )
 
         case .httpRateLimitOrServer:
+            let title: String
+            let summary: String
+            switch sourceMode {
+            case .mirror:
+                title = CoreL10n.t("阿里云深圳镜像暂不可用或同步中")
+                summary = CoreL10n.t("阿里云深圳镜像返回了 HTTP 异常，或最新版本的安装包仍在同步中。")
+            case .auto:
+                title = CoreL10n.t("更新服务器暂不可用或触发限流")
+                summary = CoreL10n.t("阿里云深圳镜像与 GitHub 均返回了 HTTP 异常或限流，可稍后重试或展开下方技术详情查看。")
+            case .github:
+                title = CoreL10n.t("GitHub 服务暂不可用或触发限流")
+                summary = CoreL10n.t("GitHub 接口或下载节点返回了限流（403/429）或服务端临时错误（5xx），常见于共享代理 IP 请求频繁或 GitHub 波动。")
+            }
             return UpdateErrorGuide(
                 category: .httpRateLimitOrServer,
-                title: CoreL10n.t("GitHub 服务暂不可用或触发限流"),
-                summary: CoreL10n.t("GitHub 接口或下载节点返回了限流（403/429）或服务端临时错误（5xx），常见于共享代理 IP 请求频繁或 GitHub 波动。"),
+                title: title,
+                summary: summary,
                 steps: [
-                    CoreL10n.t("稍候 1–2 分钟或切换其他出口节点后点击“重试”。"),
+                    sourceMode == .mirror
+                        ? mirrorSwitchStep
+                        : CoreL10n.t("稍候 1–2 分钟或切换其他出口节点后点击“重试”。"),
                     CoreL10n.t("或点击“前往 GitHub 手动下载”，在 Safari 中直接打开 Releases 页面下载 .ipa。"),
                 ],
                 technicalDetail: technicalDetail,

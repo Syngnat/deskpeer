@@ -106,6 +106,10 @@ const (
 	rtcpPLIHighBitrateThresholdBps = 24_000_000
 	rtcpPLILossConfirmMinPct       = 5
 	rtcpPLILossConfirmWindow       = 10 * time.Second
+	// rtcpNoLossP2PPLIFloorBps prevents 0%-RTCP-loss PLI storms from crushing a
+	// direct P2P stream below 5 Mbps into blurry sub-1 Mbps quality and
+	// narrow-TURN VBV modes; genuine RTCP loss (>= 5%) still steps down freely.
+	rtcpNoLossP2PPLIFloorBps = 5_000_000
 )
 
 // rtcpEncoderSettleWindow ignores loss reports and PLIs right after each
@@ -438,9 +442,10 @@ func (s *liveSession) flushSoftwareBitrateReconfigure() {
 var (
 	rtcpSoftwareKeyframeRescueDelay = 3 * time.Second
 	// rtcpKeyframeRescuePLIMaxAge must be wider than the desktop controller's
-	// 2s periodic PLI ticker plus WAN jitter; 1500ms previously aborted rescues
-	// right between consecutive controller PLIs.
-	rtcpKeyframeRescuePLIMaxAge = 3 * time.Second
+	// 2s periodic PLI ticker plus WAN jitter, yet strictly narrower than the 3s
+	// rescue delay so an isolated PLI that already recovered never false-fires
+	// on OS timer jitter.
+	rtcpKeyframeRescuePLIMaxAge = 2750 * time.Millisecond
 )
 
 // armKeyframeRescue restarts the software encoder after a short delay when a
@@ -456,6 +461,7 @@ func (s *liveSession) armKeyframeRescue() {
 	if s.keyframeRescueTimer != nil {
 		return
 	}
+	armedGen := s.videoEncoderRunGen.Load()
 	s.keyframeRescueTimer = time.AfterFunc(rtcpSoftwareKeyframeRescueDelay, func() {
 		s.keyframeRescueMu.Lock()
 		s.keyframeRescueTimer = nil
@@ -468,6 +474,12 @@ func (s *liveSession) armKeyframeRescue() {
 		if s.currentVideoCodec() == "" {
 			return
 		}
+		// If any encoder restart (PLI storm, trailing ABR apply, settings or
+		// codec switch) already ran since arming, this rescue is stale and must
+		// NOT kill the fresh encoder 500ms after startup.
+		if s.videoEncoderRunGen.Load() != armedGen {
+			return
+		}
 		// The PLI stream is the only signal that the controller is still
 		// waiting; if it stopped, the periodic GOP already recovered it and a
 		// restart would only add an unnecessary keyframe burst. Check before
@@ -475,6 +487,13 @@ func (s *liveSession) armKeyframeRescue() {
 		if lastPLI := s.lastKeyframeRequest.Load(); lastPLI > 0 && time.Since(time.Unix(0, lastPLI)) > rtcpKeyframeRescuePLIMaxAge {
 			return
 		}
+		now := time.Now()
+		s.pliMu.Lock()
+		s.lastSoftwareKeyframeAt = now
+		s.lastPLIRecovery = now
+		s.pliBurstCount = 0
+		s.pliWindowStart = time.Time{}
+		s.pliMu.Unlock()
 		if s.agent != nil {
 			s.agent.log.Warn("keyframe rescue: restarting software encoder because the controller is still waiting for a keyframe")
 		}
@@ -909,7 +928,12 @@ func (s *liveSession) requestKeyframe() {
 			if highBitrate {
 				stepNum = rtcpPLIStormHighStepNum
 			}
-			next = max(minScale, min(current-1, current*stepNum/rtcpPLIStormStepDen))
+			floorScale := minScale
+			if !recentLoss && !s.relayTransport.Load() && baseBps > rtcpNoLossP2PPLIFloorBps {
+				noLossFloor := (rtcpNoLossP2PPLIFloorBps*100 + baseBps - 1) / baseBps
+				floorScale = max(floorScale, min(100, noLossFloor))
+			}
+			next = max(floorScale, min(current-1, current*stepNum/rtcpPLIStormStepDen))
 			reason = "stepping down video bitrate scale after repeated PLI storms"
 		}
 		if next < current && (baseBps <= 0 || scaledVideoBitrate(baseBps, next) != scaledVideoBitrate(baseBps, current)) &&

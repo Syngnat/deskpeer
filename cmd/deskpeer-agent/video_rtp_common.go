@@ -197,9 +197,16 @@ func fecMinParityForFrame(isKeyframe bool, packetCount int, lossRate float64, re
 	if packetCount <= 0 {
 		return 0
 	}
-	// On a clean zero-loss link with no recent PLI storms, let AdaptiveFECParams
-	// emit a single lightweight XOR shard on keyframes instead of bursting 4 RS
-	// shards per block into P2P queues.
+	// Large keyframes (> 100 packets / > 120 KB) occur at most once per 20s GOP
+	// and are the primary 0 fps cliff on cross-ISP P2P bursts where 1 XOR shard
+	// cannot recover 2 consecutive tail-dropped packets. Small keyframes on a
+	// clean link keep lightweight 1-shard XOR (minParity = 0).
+	if isKeyframe && packetCount > rtpLargeFramePackets {
+		if lossRate >= fecHighLossThreshold {
+			return 3
+		}
+		return 2
+	}
 	if lossRate <= fecActiveLossThreshold && recentPLIStorms == 0 {
 		return 0
 	}
@@ -898,9 +905,11 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		// Each encoder run starts a fresh RTCP settle window: loss reports and
 		// PLIs that describe the previous process (or this run's first
 		// keyframe) must not immediately trigger another restart.
+		s.videoEncoderRunGen.Add(1)
 		s.videoFrameAt.Store(0)
 		s.pendingKeyframe.Store(false)
 		s.stopPendingKeyframeTimer()
+		s.stopKeyframeRescueTimer()
 		s.resetPLIBurstState()
 		var activePipeWriter atomic.Pointer[asyncRawPipeWriter]
 		captureCtx := withRawFrameObserver(procCtx, s.observeCapturedBGRAFrame)

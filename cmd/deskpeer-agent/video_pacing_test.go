@@ -657,6 +657,9 @@ func TestWritePooledFrameWithBlockHookInterleavesPerBlockFECAndKeyframeRS(t *tes
 	if got := fecMinParityForFrame(true, 40, 0, 0); got != 0 {
 		t.Fatalf("clean zero-loss keyframe minParity = %d, want 0 (lightweight XOR)", got)
 	}
+	if got := fecMinParityForFrame(true, 180, 0, 0); got != 2 {
+		t.Fatalf("large zero-loss keyframe (>100 pkts) minParity = %d, want 2 (survive 2-pkt cross-ISP burst)", got)
+	}
 	if got := fecMinParityForFrame(true, 200, 0.01, 0); got != 2 {
 		t.Fatalf("lossy keyframe minParity = %d, want 2", got)
 	}

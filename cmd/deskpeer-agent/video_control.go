@@ -327,6 +327,7 @@ func (s *liveSession) requestVideoReconfigure() {
 	if s.videoChanged == nil {
 		return
 	}
+	s.stopKeyframeRescueTimer()
 	select {
 	case s.videoChanged <- struct{}{}:
 	default:
@@ -346,6 +347,7 @@ func (s *liveSession) requestUrgentVideoReconfigure() {
 	if s.requestKeyframeInPlace("urgent reconfigure") {
 		return
 	}
+	s.stopKeyframeRescueTimer()
 	s.urgentVideoRestart.Store(true)
 	if s.videoChanged == nil {
 		return
@@ -601,10 +603,12 @@ func (s *liveSession) setVideoCodec(codec protocol.VideoCodec) {
 }
 
 func (s *liveSession) resetVideoCodecStreamState() {
+	s.videoEncoderRunGen.Add(1)
 	s.videoFrameSent.Store(false)
 	s.videoFrameAt.Store(0)
 	s.pendingKeyframe.Store(false)
 	s.stopPendingKeyframeTimer()
+	s.stopKeyframeRescueTimer()
 	s.videoMidStreamStalls.Store(0)
 	s.disableNativeEncoder.Store(false)
 	s.resetPLIBurstState()

@@ -234,4 +234,49 @@ class UpdateErrorGuideTest {
             buildUpdateReleasesUrl("", repo = "Syngnat/deskpeer"),
         )
     }
+
+    @Test
+    fun classifiesSourceAwareMirrorAndAutoErrorsWithoutBlamingGitHubOnly() {
+        val mirrorTimeout = classifyUpdateError(
+            error = UpdateError.NETWORK,
+            rawDetail = "SocketTimeoutException: connect timed out",
+            hasAvailableRelease = false,
+            sourceMode = UpdateSourceMode.MIRROR,
+        )
+        assertEquals(UpdateErrorCategory.TIMEOUT, mirrorTimeout.category)
+        assertEquals(R.string.update_err_mirror_timeout_title, mirrorTimeout.titleRes)
+        assertEquals(R.string.update_err_mirror_timeout_summary, mirrorTimeout.summaryRes)
+        assertEquals(
+            listOf(R.string.update_err_mirror_step_switch_source, R.string.update_err_step_github_manual),
+            mirrorTimeout.stepResIds,
+        )
+
+        val autoTimeout = classifyUpdateError(
+            error = UpdateError.NETWORK,
+            rawDetail = "Mirror: HTTP 404 | GitHub: SocketTimeoutException: connect timed out",
+            hasAvailableRelease = false,
+            sourceMode = UpdateSourceMode.AUTO,
+        )
+        assertEquals(UpdateErrorCategory.TIMEOUT, autoTimeout.category)
+        assertEquals(R.string.update_err_auto_timeout_title, autoTimeout.titleRes)
+        assertEquals(R.string.update_err_auto_timeout_summary, autoTimeout.summaryRes)
+
+        val mirrorHttp = classifyUpdateError(
+            error = UpdateError.NETWORK,
+            rawDetail = "IOException: Mirror release manifest failed: 502",
+            sourceMode = UpdateSourceMode.MIRROR,
+        )
+        assertEquals(UpdateErrorCategory.RATE_LIMIT_HTTP, mirrorHttp.category)
+        assertEquals(R.string.update_err_mirror_http_title, mirrorHttp.titleRes)
+        assertEquals(R.string.update_err_mirror_http_summary, mirrorHttp.summaryRes)
+
+        val autoHttp = classifyUpdateError(
+            error = UpdateError.NETWORK,
+            rawDetail = "Mirror: HTTP 502 | GitHub: HTTP 403",
+            sourceMode = UpdateSourceMode.AUTO,
+        )
+        assertEquals(UpdateErrorCategory.RATE_LIMIT_HTTP, autoHttp.category)
+        assertEquals(R.string.update_err_auto_http_title, autoHttp.titleRes)
+        assertEquals(R.string.update_err_auto_http_summary, autoHttp.summaryRes)
+    }
 }
