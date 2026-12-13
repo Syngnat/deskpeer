@@ -12,6 +12,9 @@
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="MIT License" />
     </a>
+    <a href="https://awesomemygo.dev/apps/deskpeer">
+      <img src="https://awesomemygo.dev/badge.svg" alt="Listed on Awesome MyGo" height="20" />
+    </a>
   </p>
   <p><a href="README.md">English</a> | <strong>简体中文</strong></p>
 </div>
