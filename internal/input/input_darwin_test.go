@@ -3,7 +3,6 @@
 package input
 
 import (
-	"errors"
 	"image"
 	"sync/atomic"
 	"testing"
@@ -238,7 +237,7 @@ func TestDarwinVirtualBoundsEmptyRefreshBacksOff5s(t *testing.T) {
 	}
 }
 
-func TestDarwinSecureInputBlocksKeyDownAndTextButReleasesHeldKeysOnKeyUp(t *testing.T) {
+func TestDarwinSecureInputPostsKeysAndSynthesizesASCIIForLockScreen(t *testing.T) {
 	secure := false
 	type postedKey struct {
 		code  uint16
@@ -247,6 +246,7 @@ func TestDarwinSecureInputBlocksKeyDownAndTextButReleasesHeldKeysOnKeyUp(t *test
 		flags uint64
 	}
 	var posted []postedKey
+	var postedUnicode [][]uint16
 
 	inj := &darwinInjector{
 		lastClickBtn:  -1,
@@ -254,6 +254,9 @@ func TestDarwinSecureInputBlocksKeyDownAndTextButReleasesHeldKeysOnKeyUp(t *test
 		secureInputFn: func() bool { return secure },
 		postKeyFn: func(code uint16, down, isMod bool, flags uint64) {
 			posted = append(posted, postedKey{code: code, down: down, isMod: isMod, flags: flags})
+		},
+		postUnicodeFn: func(units []uint16) {
+			postedUnicode = append(postedUnicode, units)
 		},
 	}
 
@@ -265,29 +268,75 @@ func TestDarwinSecureInputBlocksKeyDownAndTextButReleasesHeldKeysOnKeyUp(t *test
 		t.Fatalf("expected cmd held before secure input, heldKeys=%v modFlags=0x%x", inj.heldKeys, inj.modFlags)
 	}
 
-	// Secure Input activates (e.g. user focused a password field).
+	// Secure Input activates (e.g. macOS lock screen loginwindow or password box).
 	secure = true
 
-	// New key-down and text events must fail with ErrSecureInput and not mutate heldKeys.
-	if err := inj.Inject(Event{Type: "key", Action: "down", Key: "a"}); !errors.Is(err, ErrSecureInput) {
-		t.Fatalf("key 'a' down under secure input = %v, want ErrSecureInput", err)
-	}
-	if err := inj.Inject(Event{Type: "text", Text: "secret"}); !errors.Is(err, ErrSecureInput) {
-		t.Fatalf("text under secure input = %v, want ErrSecureInput", err)
-	}
-	if len(posted) != 1 {
-		t.Fatalf("posted count after blocked events = %d, want 1", len(posted))
-	}
-
-	// Releasing the previously held Left Command while Secure Input is still active
-	// MUST succeed and clear heldKeys + modFlags so modifiers do not stick.
+	// Releasing Left Command clears heldKeys + modFlags cleanly.
 	if err := inj.Inject(Event{Type: "key", Action: "up", Key: "cmd"}); err != nil {
 		t.Fatalf("cmd up under secure input = %v, want nil", err)
 	}
 	if len(inj.heldKeys) != 0 || inj.modFlags != 0 {
 		t.Fatalf("held state after MetaLeft up under secure input = (held=%v, flags=0x%x), want empty/0", inj.heldKeys, inj.modFlags)
 	}
-	if len(posted) != 2 || posted[1].down || posted[1].code != 55 || posted[1].flags != 0 {
-		t.Fatalf("posted[1] = %+v, want MetaLeft key-up with flags=0", posted)
+
+	// Physical keystrokes MUST still be posted to CGEventPost so desktop
+	// controllers can unlock the macOS lock screen and type into password fields.
+	if err := inj.Inject(Event{Type: "key", Action: "down", Key: "a"}); err != nil {
+		t.Fatalf("key 'a' down under secure input = %v, want nil", err)
+	}
+	if err := inj.Inject(Event{Type: "key", Action: "up", Key: "a"}); err != nil {
+		t.Fatalf("key 'a' up under secure input = %v, want nil", err)
+	}
+	if len(posted) != 4 || posted[2].code != 0 || !posted[2].down || posted[3].code != 0 || posted[3].down {
+		t.Fatalf("expected physical 'a' down/up posted under secure input, got %+v", posted)
+	}
+
+	// Mobile/text password injection under Secure Input translates printable
+	// US-ASCII characters into real hardware CGKeyCode (+ Shift) events while
+	// preserving Unicode fallback for non-ASCII characters.
+	posted = nil
+	if err := inj.Inject(Event{Type: "text", Text: "Ab1!中"}); err != nil {
+		t.Fatalf("text under secure input = %v, want nil", err)
+	}
+	shiftMask := darwinModifierFlagForKeycode(56)
+	wantKeys := []postedKey{
+		// 'A': Shift down -> 'a' (0) down/up -> Shift up
+		{code: 56, down: true, isMod: true, flags: shiftMask},
+		{code: 0, down: true, isMod: false, flags: shiftMask},
+		{code: 0, down: false, isMod: false, flags: shiftMask},
+		{code: 56, down: false, isMod: true, flags: 0},
+		// 'b': 11 down/up
+		{code: 11, down: true, isMod: false, flags: 0},
+		{code: 11, down: false, isMod: false, flags: 0},
+		// '1': 18 down/up
+		{code: 18, down: true, isMod: false, flags: 0},
+		{code: 18, down: false, isMod: false, flags: 0},
+		// '!': Shift down -> '1' (18) down/up -> Shift up
+		{code: 56, down: true, isMod: true, flags: shiftMask},
+		{code: 18, down: true, isMod: false, flags: shiftMask},
+		{code: 18, down: false, isMod: false, flags: shiftMask},
+		{code: 56, down: false, isMod: true, flags: 0},
+	}
+	if len(posted) != len(wantKeys) {
+		t.Fatalf("secure text key sequence len = %d, want %d; got %+v", len(posted), len(wantKeys), posted)
+	}
+	for i := range wantKeys {
+		if posted[i] != wantKeys[i] {
+			t.Fatalf("secure text key[%d] = %+v, want %+v", i, posted[i], wantKeys[i])
+		}
+	}
+	if len(postedUnicode) != 1 || len(postedUnicode[0]) != 1 || postedUnicode[0][0] != uint16('中') {
+		t.Fatalf("expected non-ASCII rune '中' via postUnicode, got %+v", postedUnicode)
+	}
+
+	// Normal (non-secure) text continues to use postUnicode directly.
+	secure = false
+	posted = nil
+	postedUnicode = nil
+	if err := inj.Inject(Event{Type: "text", Text: "hello"}); err != nil {
+		t.Fatalf("normal text = %v, want nil", err)
+	}
+	if len(posted) != 0 || len(postedUnicode) != 1 {
+		t.Fatalf("normal text should use postUnicode directly; keys=%+v unicode=%+v", posted, postedUnicode)
 	}
 }

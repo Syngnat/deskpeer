@@ -12,10 +12,12 @@ package input
 #include <dispatch/dispatch.h>
 #include <stdint.h>
 
-// deskpeer_secure_input_enabled reports whether macOS is in secure keyboard
-// entry (password fields, Terminal "Secure Keyboard Entry", 1Password, login
-// windows): the window server then silently drops synthetic key events, so
-// CGEventPost "succeeds" while nothing reaches the target app.
+// deskpeer_secure_input_enabled reports whether macOS has Secure Event Input
+// active (lock screen loginwindow, NSSecureTextField password boxes, Terminal
+// "Secure Keyboard Entry", 1Password). Secure Event Input blocks other apps
+// from reading/sniffing keystrokes via event taps, NOT CGEventPost from an
+// Accessibility-trusted process — so DeskPeer MUST still post keystrokes (and
+// translate ASCII text events into hardware CGKeyCodes for lock-screen login).
 static int deskpeer_secure_input_enabled(void) {
 	return IsSecureEventInputEnabled() ? 1 : 0;
 }
@@ -244,6 +246,7 @@ type darwinInjector struct {
 	fetchBounds      func() image.Rectangle
 	secureInputFn    func() bool
 	postKeyFn        func(code uint16, down, isMod bool, flags uint64)
+	postUnicodeFn    func(units []uint16)
 	trustedUntil     time.Time
 }
 
@@ -262,6 +265,18 @@ func (d *darwinInjector) postKey(code uint16, down, isMod bool, flags uint64) {
 		return
 	}
 	C.deskpeer_post_key(C.uint16_t(code), C.int(boolInt(down)), C.int(boolInt(isMod)), C.uint64_t(flags))
+}
+
+func (d *darwinInjector) postUnicode(units []uint16) {
+	if len(units) == 0 {
+		return
+	}
+	if d.postUnicodeFn != nil {
+		cp := append([]uint16(nil), units...)
+		d.postUnicodeFn(cp)
+		return
+	}
+	C.deskpeer_post_unicode((*C.uint16_t)(unsafe.Pointer(&units[0])), C.int(len(units)))
 }
 
 func (d *darwinInjector) Inject(event Event) error {
@@ -286,23 +301,21 @@ func (d *darwinInjector) Inject(event Event) error {
 		absEv.Action = "move"
 		return d.injectMouse(absEv)
 	case "key":
-		// Always allow key-up events through even while macOS Secure Input is
-		// active so heldKeys and modFlags clear cleanly instead of leaking
-		// stuck modifiers across Secure Input exit or session reconnects.
-		if event.Action != "up" && d.isSecureInputEnabled() {
-			return ErrSecureInput
-		}
+		// Never short-circuit on IsSecureEventInputEnabled(): macOS lock screen
+		// (loginwindow) and password fields enable Secure Event Input to stop
+		// keyloggers from sniffing keystrokes, while still accepting CGEventPost
+		// from an Accessibility-trusted process.
 		return d.injectDarwinKey(event)
 	case "text":
-		if d.isSecureInputEnabled() {
-			return ErrSecureInput
-		}
 		units := utf16.Encode([]rune(event.Text))
 		if len(units) == 0 {
 			return errors.New("text is empty")
 		}
+		if d.isSecureInputEnabled() {
+			return d.injectDarwinSecureText(event.Text)
+		}
 		for _, chunk := range chunkUTF16(units, darwinMaxUnicodeUnit) {
-			C.deskpeer_post_unicode((*C.uint16_t)(unsafe.Pointer(&chunk[0])), C.int(len(chunk)))
+			d.postUnicode(chunk)
 		}
 		return nil
 	default:
@@ -695,6 +708,53 @@ func (d *darwinInjector) injectDarwinKey(event Event) error {
 	flags := d.modFlags
 	d.mu.Unlock()
 	d.postKey(code, down, isMod, flags)
+	return nil
+}
+
+// injectDarwinSecureText delivers text events while macOS Secure Event Input is
+// active (e.g. mobile keyboard typing a lock-screen or NSSecureTextField
+// password). Printable US-ASCII characters are posted as real hardware
+// CGKeyCode (+ Shift) events so loginwindow accepts them reliably, while any
+// non-ASCII characters still fall back to CGEventKeyboardSetUnicodeString.
+func (d *darwinInjector) injectDarwinSecureText(text string) error {
+	runes := []rune(text)
+	if len(runes) == 0 {
+		return errors.New("text is empty")
+	}
+	var pendingUnicode []rune
+	flushUnicode := func() {
+		if len(pendingUnicode) == 0 {
+			return
+		}
+		units := utf16.Encode(pendingUnicode)
+		for _, chunk := range chunkUTF16(units, darwinMaxUnicodeUnit) {
+			d.postUnicode(chunk)
+		}
+		pendingUnicode = pendingUnicode[:0]
+	}
+	shiftMask := darwinModifierFlagForKeycode(56)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r == '\r' && i+1 < len(runes) && runes[i+1] == '\n' {
+			i++
+		}
+		code, needShift, ok := asciiRuneToMacKeycode(r)
+		if !ok {
+			pendingUnicode = append(pendingUnicode, r)
+			continue
+		}
+		flushUnicode()
+		if needShift {
+			d.postKey(56, true, true, shiftMask)
+			d.postKey(code, true, false, shiftMask)
+			d.postKey(code, false, false, shiftMask)
+			d.postKey(56, false, true, 0)
+		} else {
+			d.postKey(code, true, false, 0)
+			d.postKey(code, false, false, 0)
+		}
+	}
+	flushUnicode()
 	return nil
 }
 

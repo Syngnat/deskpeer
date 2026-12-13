@@ -58,3 +58,95 @@ func keyNameToMacKeycode(key string) (uint16, bool) {
 	keycode, ok := punctuation[r]
 	return keycode, ok
 }
+
+// asciiRuneToMacKeycode maps printable US-ASCII characters (plus Tab/Return)
+// to their macOS virtual keycode and Shift state. Used when injecting text
+// events (e.g. mobile soft keyboard passwords) while macOS Secure Event Input
+// is active on the lock screen or NSSecureTextField, where real CGKeyCode
+// events are far more reliable than CGEventKeyboardSetUnicodeString(keycode=0).
+func asciiRuneToMacKeycode(r rune) (keycode uint16, needShift bool, ok bool) {
+	switch {
+	case r >= 'a' && r <= 'z':
+		return hidMacKeycodes[0x04+uint32(r-'a')], false, true
+	case r >= 'A' && r <= 'Z':
+		return hidMacKeycodes[0x04+uint32(r-'A')], true, true
+	case r >= '1' && r <= '9':
+		return hidMacKeycodes[0x1e+uint32(r-'1')], false, true
+	case r == '0':
+		return 29, false, true
+	}
+	switch r {
+	case ' ':
+		return 49, false, true
+	case '\t':
+		return 48, false, true
+	case '\n', '\r':
+		return 36, false, true
+	case '-':
+		return 27, false, true
+	case '=':
+		return 24, false, true
+	case '[':
+		return 33, false, true
+	case ']':
+		return 30, false, true
+	case '\\':
+		return 42, false, true
+	case ';':
+		return 41, false, true
+	case '\'':
+		return 39, false, true
+	case '`':
+		return 50, false, true
+	case ',':
+		return 43, false, true
+	case '.':
+		return 47, false, true
+	case '/':
+		return 44, false, true
+	case '!':
+		return 18, true, true
+	case '@':
+		return 19, true, true
+	case '#':
+		return 20, true, true
+	case '$':
+		return 21, true, true
+	case '%':
+		return 23, true, true
+	case '^':
+		return 22, true, true
+	case '&':
+		return 26, true, true
+	case '*':
+		return 28, true, true
+	case '(':
+		return 25, true, true
+	case ')':
+		return 29, true, true
+	case '_':
+		return 27, true, true
+	case '+':
+		return 24, true, true
+	case '{':
+		return 33, true, true
+	case '}':
+		return 30, true, true
+	case '|':
+		return 42, true, true
+	case ':':
+		return 41, true, true
+	case '"':
+		return 39, true, true
+	case '~':
+		return 50, true, true
+	case '<':
+		return 43, true, true
+	case '>':
+		return 47, true, true
+	case '?':
+		return 44, true, true
+	default:
+		return 0, false, false
+	}
+}
