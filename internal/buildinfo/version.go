@@ -8,7 +8,7 @@ import (
 // Version is the current DeskPeer release version shared by the Go binaries
 // (deskpeer-agent, deskpeer-server, etc.) and kept in lockstep with mygo.json
 // by TestReleaseVersionSyncContract.
-const Version = "0.1.21"
+const Version = "0.1.22"
 
 // versionOverride can be set via -ldflags "-X syngnat.top/deskpeer/internal/buildinfo.versionOverride=..."
 // or in tests.
