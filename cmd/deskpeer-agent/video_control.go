@@ -603,6 +603,8 @@ func (s *liveSession) setVideoCodec(codec protocol.VideoCodec) {
 func (s *liveSession) resetVideoCodecStreamState() {
 	s.videoFrameSent.Store(false)
 	s.videoFrameAt.Store(0)
+	s.pendingKeyframe.Store(false)
+	s.stopPendingKeyframeTimer()
 	s.videoMidStreamStalls.Store(0)
 	s.disableNativeEncoder.Store(false)
 	s.resetPLIBurstState()

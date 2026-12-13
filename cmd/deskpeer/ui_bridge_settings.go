@@ -201,8 +201,8 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			a.localPrefs.SharpText444 = on
 			_ = saveLocalPrefs(a.localPrefs)
 			for _, s := range a.activeSessionList() {
-				if s != nil && !s.isNonDesktopMode() && s.sharpText444 != on {
-					s.sharpText444 = on
+				if s != nil && !s.isNonDesktopMode() && s.sharpText444Enabled() != on {
+					s.setSharpText444(on)
 					go s.sendVideoSettings()
 				}
 			}

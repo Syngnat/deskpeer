@@ -3,6 +3,7 @@
 package input
 
 import (
+	"errors"
 	"image"
 	"sync/atomic"
 	"testing"
@@ -234,5 +235,59 @@ func TestDarwinVirtualBoundsEmptyRefreshBacksOff5s(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("fetchBounds calls during 5s backoff = %d, want 2 (no polling storm)", calls.Load())
+	}
+}
+
+func TestDarwinSecureInputBlocksKeyDownAndTextButReleasesHeldKeysOnKeyUp(t *testing.T) {
+	secure := false
+	type postedKey struct {
+		code  uint16
+		down  bool
+		isMod bool
+		flags uint64
+	}
+	var posted []postedKey
+
+	inj := &darwinInjector{
+		lastClickBtn:  -1,
+		trustedUntil:  time.Now().Add(time.Minute),
+		secureInputFn: func() bool { return secure },
+		postKeyFn: func(code uint16, down, isMod bool, flags uint64) {
+			posted = append(posted, postedKey{code: code, down: down, isMod: isMod, flags: flags})
+		},
+	}
+
+	// Press Left Command before Secure Input becomes active.
+	if err := inj.Inject(Event{Type: "key", Action: "down", Key: "cmd"}); err != nil {
+		t.Fatalf("cmd down before secure input failed: %v", err)
+	}
+	if inj.modFlags == 0 || !inj.heldKeys[55] {
+		t.Fatalf("expected cmd held before secure input, heldKeys=%v modFlags=0x%x", inj.heldKeys, inj.modFlags)
+	}
+
+	// Secure Input activates (e.g. user focused a password field).
+	secure = true
+
+	// New key-down and text events must fail with ErrSecureInput and not mutate heldKeys.
+	if err := inj.Inject(Event{Type: "key", Action: "down", Key: "a"}); !errors.Is(err, ErrSecureInput) {
+		t.Fatalf("key 'a' down under secure input = %v, want ErrSecureInput", err)
+	}
+	if err := inj.Inject(Event{Type: "text", Text: "secret"}); !errors.Is(err, ErrSecureInput) {
+		t.Fatalf("text under secure input = %v, want ErrSecureInput", err)
+	}
+	if len(posted) != 1 {
+		t.Fatalf("posted count after blocked events = %d, want 1", len(posted))
+	}
+
+	// Releasing the previously held Left Command while Secure Input is still active
+	// MUST succeed and clear heldKeys + modFlags so modifiers do not stick.
+	if err := inj.Inject(Event{Type: "key", Action: "up", Key: "cmd"}); err != nil {
+		t.Fatalf("cmd up under secure input = %v, want nil", err)
+	}
+	if len(inj.heldKeys) != 0 || inj.modFlags != 0 {
+		t.Fatalf("held state after MetaLeft up under secure input = (held=%v, flags=0x%x), want empty/0", inj.heldKeys, inj.modFlags)
+	}
+	if len(posted) != 2 || posted[1].down || posted[1].code != 55 || posted[1].flags != 0 {
+		t.Fatalf("posted[1] = %+v, want MetaLeft key-up with flags=0", posted)
 	}
 }

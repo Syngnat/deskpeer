@@ -27,6 +27,11 @@ class RemoteErrorTextTest {
             remoteErrorStringRes(ERROR_CODE_INPUT_SECURE_DESKTOP),
         )
         assertEquals(
+            R.string.session_error_input_secure_input,
+            remoteErrorStringRes(ERROR_CODE_INPUT_SECURE_INPUT),
+        )
+        assertFalse(isFatalRemoteError(ERROR_CODE_INPUT_SECURE_INPUT, "secure keyboard entry"))
+        assertEquals(
             R.string.session_error_input_secure_desktop,
             remoteErrorStringRes(
                 "input_privilege_required",

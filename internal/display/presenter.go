@@ -30,15 +30,16 @@ type d3d11VideoProcessorColorSpace struct {
 // produced by the host encoders: BT.709 matrix, limited/studio range. Without
 // setting it, D3D11 VideoProcessor assumes BT.601 and the picture turns
 // grey/green (2026-12-12 field report: AV1/HEVC/H.264 grey via GPU direct path).
-// Bit layout of D3D11_VIDEO_PROCESSOR_COLOR_SPACE (LSB first):
+// Bit layout of D3D11_VIDEO_PROCESSOR_COLOR_SPACE (d3d11.h, LSB first):
 // Usage:1 (bit0), RGB_Range:1 (bit1, 0=full 0-255 / 1=studio 16-235),
 // YCbCr_Matrix:1 (bit2, 0=BT.601 / 1=BT.709), YCbCr_xvYCC:1 (bit3),
-// Nominal_Range:2 (bits4-5, 0=16_235 / 1=0_255 / 2=mixed).
-const bt709LimitedYCbCrInput = 1 << 2 // YCbCr_Matrix=1 (BT.709), Nominal_Range=0 (16_235 limited)
+// Nominal_Range:2 (bits4-5, D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE:
+// 0=UNDEFINED / 1=16_235 / 2=0_255).
+const bt709LimitedYCbCrInput = (1 << 2) | (1 << 4) // YCbCr_Matrix=1 (BT.709), Nominal_Range=1 (16_235 limited)
 
 // bt709FullRGBOutput is the output color space for the BGRA8 swapchain back
-// buffer: full-range RGB 0-255 (RGB_Range=0, Nominal_Range=1).
-const bt709FullRGBOutput = 1 << 4 // RGB_Range=0 (full 0-255), Nominal_Range=1 (0_255)
+// buffer: full-range RGB 0-255 (RGB_Range=0, Nominal_Range=2).
+const bt709FullRGBOutput = 2 << 4 // RGB_Range=0 (full 0-255), Nominal_Range=2 (0_255)
 
 func (m ScaleMode) String() string {
 	switch m {

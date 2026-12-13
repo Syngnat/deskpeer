@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -15,9 +16,154 @@ const (
 	mftEnumFlagLocalMFT uint32 = 0x00000010
 	mftEnumFlagSort     uint32 = 0x00000040
 
+	// MFT_OUTPUT_STREAM_INFO_FLAGS (mftransform.h):
+	// When either flag is set, passing pSample = NULL to ProcessOutput lets the
+	// MFT allocate its own output samples (required for D3D11VA hardware MFTs to
+	// return IMFDXGIBuffer GPU textures instead of writing CPU memory).
+	mftOutputStreamProvidesSamples   uint32 = 0x00000100
+	mftOutputStreamCanProvideSamples uint32 = 0x00000200
+
 	d3d11CreateBgraSupport  uintptr = 0x0020
 	d3d11CreateVideoSupport uintptr = 0x0800
 )
+
+// mftOutputStreamSelfAllocates reports whether the MFT can/must allocate its
+// own ProcessOutput samples (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES |
+// MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES). Checking only 0x100 caused hardware
+// D3D11VA decoders advertising 0x200 to receive caller-allocated CPU buffers
+// instead of returning IMFDXGIBuffer GPU textures (0 fps).
+func mftOutputStreamSelfAllocates(flags uint32) bool {
+	return (flags & (mftOutputStreamProvidesSamples | mftOutputStreamCanProvideSamples)) != 0
+}
+
+type mftOutputStep struct {
+	surface       DecodedSurface
+	streamChanged bool
+	more          bool
+}
+
+const (
+	maxAsyncMFTStreamChangeRetries = 4
+	maxAsyncMFTDrainSteps          = 16
+)
+
+// drainAsyncMFTUntilComplete repeatedly consumes METransformHaveOutput events
+// after MFT_MESSAGE_COMMAND_DRAIN until METransformDrainComplete or timeout.
+// waitDrain receives hasSurface so callers can allow a generous cold-GPU wait
+// before the first frame arrives and a short follow-up wait afterward.
+func drainAsyncMFTUntilComplete(
+	waitDrain func(hasSurface bool) (ready bool, drainComplete bool, err error),
+	drainOne func() ([]DecodedSurface, error),
+) ([]DecodedSurface, error) {
+	var out []DecodedSurface
+	for step := 0; step < maxAsyncMFTDrainSteps; step++ {
+		ready, done, err := waitDrain(len(out) > 0)
+		if err != nil {
+			releaseDecodedSurfacesList(out)
+			return nil, err
+		}
+		if done || !ready {
+			return out, nil
+		}
+		surfs, derr := drainOne()
+		if derr != nil {
+			releaseDecodedSurfacesList(out)
+			return nil, derr
+		}
+		out = append(out, surfs...)
+	}
+	return out, nil
+}
+
+// drainAsyncMFTOutputStep consumes one async METransformHaveOutput token,
+// handling MF_E_TRANSFORM_STREAM_CHANGE cleanly for both MFT variants:
+//   - MFTs that expect an immediate follow-up ProcessOutput call after
+//     SetOutputType without emitting a second METransformHaveOutput event;
+//   - Strict async MFTs that emit a second METransformHaveOutput event (or
+//     return NEED_MORE_INPUT / E_UNEXPECTED until that event arrives).
+func drainAsyncMFTOutputStep(
+	processOne func(allowBenignUnexpected bool) (mftOutputStep, error),
+	tryConsumeHaveOutput func() (bool, error),
+	waitHaveOutput func() (bool, error),
+) ([]DecodedSurface, error) {
+	var out []DecodedSurface
+	step, err := processOne(false)
+	if err != nil {
+		return nil, err
+	}
+	if step.surface != nil {
+		out = append(out, step.surface)
+	}
+	if !step.streamChanged {
+		return out, nil
+	}
+	for retries := 0; retries < maxAsyncMFTStreamChangeRetries && step.streamChanged; retries++ {
+		if tryConsumeHaveOutput != nil {
+			ready, cerr := tryConsumeHaveOutput()
+			if cerr != nil {
+				releaseDecodedSurfacesList(out)
+				return nil, cerr
+			}
+			if ready {
+				step, err = processOne(false)
+				if err != nil {
+					releaseDecodedSurfacesList(out)
+					return nil, err
+				}
+				if step.surface != nil {
+					out = append(out, step.surface)
+				}
+				continue
+			}
+		}
+		// Some hardware MFTs hold the decoded IDR frame ready right after
+		// SetOutputType without firing a second METransformHaveOutput event.
+		step, err = processOne(true)
+		if err != nil {
+			releaseDecodedSurfacesList(out)
+			return nil, err
+		}
+		if step.surface != nil {
+			out = append(out, step.surface)
+			break
+		}
+		if step.streamChanged {
+			continue
+		}
+		// Strict async MFT had no immediate sample (returned NEED_MORE_INPUT or
+		// E_UNEXPECTED): wait briefly for a follow-up METransformHaveOutput.
+		if waitHaveOutput != nil {
+			ready, werr := waitHaveOutput()
+			if werr != nil {
+				releaseDecodedSurfacesList(out)
+				return nil, werr
+			}
+			if ready {
+				step, err = processOne(false)
+				if err != nil {
+					releaseDecodedSurfacesList(out)
+					return nil, err
+				}
+				if step.surface != nil {
+					out = append(out, step.surface)
+				}
+				if step.streamChanged {
+					continue
+				}
+			}
+		}
+		break
+	}
+	return out, nil
+}
+
+func releaseDecodedSurfacesList(surfaces []DecodedSurface) {
+	for _, s := range surfaces {
+		if s != nil {
+			s.Release()
+		}
+	}
+}
 
 type mfGUIDSpec struct {
 	Data1 uint32
@@ -40,6 +186,8 @@ var (
 	mftCategoryVideoEncoderSpec = mfGUIDSpec{Data1: 0xf79eac7d, Data2: 0xe545, Data3: 0x4387, Data4: [8]byte{0xbd, 0xee, 0xd6, 0x47, 0xd7, 0xbd, 0xe4, 0x2a}}
 	// Windows SDK mfapi.h: MFT_CATEGORY_VIDEO_DECODER {d6c02d4b-6833-45b4-971a-05a4b04bab91}
 	mftCategoryVideoDecoderSpec = mfGUIDSpec{Data1: 0xd6c02d4b, Data2: 0x6833, Data3: 0x45b4, Data4: [8]byte{0x97, 0x1a, 0x05, 0xa4, 0xb0, 0x4b, 0xab, 0x91}}
+	// Windows SDK mfapi.h: MFT_TRANSFORM_CLSID_Attribute {6821c42b-65a4-4e82-99bc-9a88205ecd0c}
+	mftTransformCLSIDAttrSpec = mfGUIDSpec{Data1: 0x6821c42b, Data2: 0x65a4, Data3: 0x4e82, Data4: [8]byte{0x99, 0xbc, 0x9a, 0x88, 0x20, 0x5e, 0xcd, 0x0c}}
 	// Windows SDK codecapi.h: CODECAPI_AVEncCommonMaxBitRate {9651eae4-39b9-4ebf-85ef-d7f444ec7465}
 	codecAPIMaxBitRateSpec = mfGUIDSpec{Data1: 0x9651eae4, Data2: 0x39b9, Data3: 0x4ebf, Data4: [8]byte{0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65}}
 	// Windows SDK codecapi.h: CODECAPI_AVLowLatencyMode {9c27891a-ed7a-40e1-88e8-b22727a024ee}
@@ -702,4 +850,279 @@ func (p *decodedSlotPool[T]) clear(release func(T)) {
 	p.h = 0
 	p.fmt = 0
 	p.next = 0
+}
+
+// mfDecoderCLSIDPolicy tracks smoke-verified preferred MFT CLSIDs and
+// smoke-failed rejected MFT CLSIDs per (codec, chroma444) so probe fallback
+// across multi-MFT Windows 11 machines remembers which hardware MFT works and
+// live NewVideoDecoder skips broken MFTs without activating them.
+type mfDecoderCLSIDPolicy struct {
+	mu               sync.Mutex
+	preferred        map[probeKey]string
+	preferUnfiltered map[probeKey]bool
+	rejected         map[probeKey]map[string]bool
+}
+
+func newMFDecoderCLSIDPolicy() *mfDecoderCLSIDPolicy {
+	return &mfDecoderCLSIDPolicy{
+		preferred:        make(map[probeKey]string),
+		preferUnfiltered: make(map[probeKey]bool),
+		rejected:         make(map[probeKey]map[string]bool),
+	}
+}
+
+var d3d11VADecoderCLSIDPolicy = newMFDecoderCLSIDPolicy()
+
+func normalizeMFTCLSID(clsid string) string {
+	return strings.ToLower(strings.TrimSpace(clsid))
+}
+
+func (p *mfDecoderCLSIDPolicy) recordPreferred(codec Codec, chroma444 bool, clsid string) {
+	p.recordPreferredPass(codec, chroma444, clsid, false)
+}
+
+func (p *mfDecoderCLSIDPolicy) recordPreferredPass(codec Codec, chroma444 bool, clsid string, unfiltered bool) {
+	if p == nil {
+		return
+	}
+	id := normalizeMFTCLSID(clsid)
+	if id == "" {
+		return
+	}
+	key := probeKey{codec: codec, chroma444: chroma444}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.preferred == nil {
+		p.preferred = make(map[probeKey]string)
+	}
+	if p.preferUnfiltered == nil {
+		p.preferUnfiltered = make(map[probeKey]bool)
+	}
+	p.preferred[key] = id
+	p.preferUnfiltered[key] = unfiltered
+	if rej := p.rejected[key]; rej != nil {
+		delete(rej, id)
+	}
+}
+
+func (p *mfDecoderCLSIDPolicy) recordRejected(codec Codec, chroma444 bool, clsid string) {
+	if p == nil {
+		return
+	}
+	id := normalizeMFTCLSID(clsid)
+	if id == "" {
+		return
+	}
+	key := probeKey{codec: codec, chroma444: chroma444}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.rejected == nil {
+		p.rejected = make(map[probeKey]map[string]bool)
+	}
+	if p.rejected[key] == nil {
+		p.rejected[key] = make(map[string]bool)
+	}
+	p.rejected[key][id] = true
+	if p.preferred[key] == id {
+		delete(p.preferred, key)
+		delete(p.preferUnfiltered, key)
+	}
+}
+
+func (p *mfDecoderCLSIDPolicy) preferredCLSID(codec Codec, chroma444 bool) string {
+	if p == nil {
+		return ""
+	}
+	key := probeKey{codec: codec, chroma444: chroma444}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.preferred[key]
+}
+
+func (p *mfDecoderCLSIDPolicy) shouldPreferUnfiltered(codec Codec, chroma444 bool) bool {
+	if p == nil {
+		return false
+	}
+	key := probeKey{codec: codec, chroma444: chroma444}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.preferUnfiltered[key] && p.preferred[key] != ""
+}
+
+func (p *mfDecoderCLSIDPolicy) isRejected(codec Codec, chroma444 bool, clsid string) bool {
+	if p == nil {
+		return false
+	}
+	id := normalizeMFTCLSID(clsid)
+	if id == "" {
+		return false
+	}
+	key := probeKey{codec: codec, chroma444: chroma444}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.rejected[key][id]
+}
+
+// orderCandidateIndices partitions enumerated candidate indices using cached
+// CLSID policy: smoke-rejected CLSIDs are placed in skipped (never activated),
+// the smoke-verified preferred CLSID is placed first in order, and remaining
+// candidates preserve original enumeration order. Empty CLSIDs are never
+// matched or skipped.
+func (p *mfDecoderCLSIDPolicy) orderCandidateIndices(codec Codec, chroma444 bool, clsids []string) (order []int, skipped []int) {
+	if len(clsids) == 0 {
+		return nil, nil
+	}
+	var pref string
+	var rej map[string]bool
+	if p != nil {
+		key := probeKey{codec: codec, chroma444: chroma444}
+		p.mu.Lock()
+		pref = p.preferred[key]
+		if len(p.rejected[key]) > 0 {
+			rej = make(map[string]bool, len(p.rejected[key]))
+			for k, v := range p.rejected[key] {
+				if v {
+					rej[k] = true
+				}
+			}
+		}
+		p.mu.Unlock()
+	}
+	var prefIdxs []int
+	var otherIdxs []int
+	for i, raw := range clsids {
+		id := normalizeMFTCLSID(raw)
+		if id != "" && rej[id] {
+			skipped = append(skipped, i)
+			continue
+		}
+		if id != "" && pref != "" && id == pref {
+			prefIdxs = append(prefIdxs, i)
+			continue
+		}
+		otherIdxs = append(otherIdxs, i)
+	}
+	order = make([]int, 0, len(prefIdxs)+len(otherIdxs))
+	order = append(order, prefIdxs...)
+	order = append(order, otherIdxs...)
+	return order, skipped
+}
+
+// tryMFTCandidatesWithCLSIDPolicy orders enumerated candidates by cached
+// preferred/rejected CLSIDs before lazily activating at most one candidate at a
+// time. On failure, release is called for the activated candidate and iteration
+// advances to the next candidate.
+func tryMFTCandidatesWithCLSIDPolicy[C any, T any](
+	policy *mfDecoderCLSIDPolicy,
+	codec Codec,
+	chroma444 bool,
+	clsids []string,
+	activate func(idx int) (C, error),
+	attempt func(idx int, clsid string, cand C) (T, error),
+	release func(idx int, cand C),
+) (T, error) {
+	var zero T
+	if len(clsids) == 0 {
+		return zero, fmt.Errorf("%w: no MFT candidates enumerated", ErrNativeUnavailable)
+	}
+	order, skipped := policy.orderCandidateIndices(codec, chroma444, clsids)
+	var errs []string
+	for _, idx := range skipped {
+		errs = append(errs, fmt.Sprintf("mft[%d](%s): skipped smoke-failed CLSID", idx, normalizeMFTCLSID(clsids[idx])))
+	}
+	for _, idx := range order {
+		clsid := normalizeMFTCLSID(clsids[idx])
+		cand, aerr := activate(idx)
+		if aerr != nil {
+			errs = append(errs, fmt.Sprintf("mft[%d]: %v", idx, aerr))
+			continue
+		}
+		res, err := attempt(idx, clsid, cand)
+		if err == nil {
+			return res, nil
+		}
+		if release != nil {
+			release(idx, cand)
+		}
+		errs = append(errs, fmt.Sprintf("mft[%d]: %v", idx, err))
+	}
+	return zero, fmt.Errorf("%w: all %d MFT candidate(s) failed (%s)", ErrNativeUnavailable, len(clsids), strings.Join(errs, "; "))
+}
+
+// runMFTDecoderCandidateWithPolicy initializes a single candidate and, when
+// validate is non-nil (probe mode), runs smoke validation before accepting it.
+// On validation failure, clsid is recorded as rejected and cleanupLocal frees
+// ONLY candidate-local state (never shared D3D11 device/context/manager).
+func runMFTDecoderCandidateWithPolicy[T any](
+	policy *mfDecoderCLSIDPolicy,
+	codec Codec,
+	chroma444 bool,
+	clsid string,
+	setup func() (T, error),
+	validate func(T) error,
+	cleanupLocal func(T),
+) (T, error) {
+	return runMFTDecoderCandidateForPass(policy, codec, chroma444, clsid, false, setup, validate, cleanupLocal)
+}
+
+func runMFTDecoderCandidateForPass[T any](
+	policy *mfDecoderCLSIDPolicy,
+	codec Codec,
+	chroma444 bool,
+	clsid string,
+	unfiltered bool,
+	setup func() (T, error),
+	validate func(T) error,
+	cleanupLocal func(T),
+) (T, error) {
+	var zero T
+	cand, err := setup()
+	if err != nil {
+		return zero, err
+	}
+	if validate != nil {
+		if verr := validate(cand); verr != nil {
+			policy.recordRejected(codec, chroma444, clsid)
+			if cleanupLocal != nil {
+				cleanupLocal(cand)
+			}
+			return zero, verr
+		}
+		policy.recordPreferredPass(codec, chroma444, clsid, unfiltered)
+	}
+	return cand, nil
+}
+
+// tryMFTDecoderPasses runs the output-prefiltered enumeration pass first and
+// falls back to the unfiltered pass when tryUnfiltered is non-nil. When
+// preferUnfiltered is true (the smoke-verified winner was discovered only in
+// the unfiltered pass), the unfiltered pass runs first so an unidentifiable
+// candidate in the prefiltered pass cannot preempt the verified winner.
+func tryMFTDecoderPasses[T any](
+	preferUnfiltered bool,
+	tryPrefiltered func() (T, error),
+	tryUnfiltered func() (T, error),
+) (T, error) {
+	if preferUnfiltered && tryUnfiltered != nil {
+		dec, err := tryUnfiltered()
+		if err == nil || tryPrefiltered == nil {
+			return dec, err
+		}
+		dec2, err2 := tryPrefiltered()
+		if err2 == nil {
+			return dec2, nil
+		}
+		var zero T
+		return zero, fmt.Errorf("%w (unfiltered: %v; prefiltered: %v)", ErrNativeUnavailable, err, err2)
+	}
+	dec, err := tryPrefiltered()
+	if err == nil || tryUnfiltered == nil {
+		return dec, err
+	}
+	dec2, err2 := tryUnfiltered()
+	if err2 == nil {
+		return dec2, nil
+	}
+	var zero T
+	return zero, fmt.Errorf("%w (prefiltered: %v; fallback: %v)", ErrNativeUnavailable, err, err2)
 }

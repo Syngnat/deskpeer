@@ -195,7 +195,7 @@ func (e *mftD3D11Encoder) configureTypesAndParams(inSub, outSub windows.GUID) er
 	// IMFTransform::GetOutputStreamInfo is slot 7.
 	hr, _, _ = syscall.SyscallN(e.mft.vtbl[7], uintptr(unsafe.Pointer(e.mft)), 0, uintptr(unsafe.Pointer(&outInfo)))
 	if hresultOK(hr) {
-		e.outAllocated = (outInfo.Flags & 0x100) != 0 // MFT_OUTPUT_STREAM_PROVIDES_SAMPLES
+		e.outAllocated = mftOutputStreamSelfAllocates(outInfo.Flags)
 		e.outBufSize = outInfo.Size
 		if e.outBufSize == 0 {
 			e.outBufSize = 1 << 20

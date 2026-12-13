@@ -2125,6 +2125,11 @@ final class DeskPeerCoreTests: XCTestCase {
             RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSecureDesktop, message: "lock screen"),
             RemoteSessionPolicy.secureDesktopRequiresServiceWarningText
         )
+        XCTAssertFalse(RemoteSessionPolicy.isFatalRemoteError(code: RemoteSessionPolicy.errorCodeInputSecureInput, message: "secure keyboard entry"))
+        XCTAssertEqual(
+            RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSecureInput, message: "secure keyboard entry"),
+            RemoteSessionPolicy.secureInputWarningText
+        )
         XCTAssertEqual(
             RemoteSessionPolicy.localizedRemoteError(code: "input_privilege_required", message: "Remote PC is on the Windows lock screen or UAC prompt."),
             RemoteSessionPolicy.secureDesktopRequiresServiceWarningText

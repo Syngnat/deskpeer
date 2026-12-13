@@ -39,11 +39,11 @@ type VideoSettings struct {
 	Codec             VideoCodec `json:"codec,omitempty"`
 	MaxBitrateKbps    int        `json:"max_bitrate_kbps,omitempty"`
 	ChromaSubsampling string     `json:"chroma_subsampling,omitempty"`
-	HideRemoteCursor      bool       `json:"hide_remote_cursor,omitempty"`
+	HideRemoteCursor  bool       `json:"hide_remote_cursor,omitempty"`
 	// ForceHideRemoteCursor asks the agent to hide the remote OS cursor from
 	// video capture even on host platforms without cursor-shape sync (e.g.
 	// mobile Virtual Mouse mode, which renders its own local pointer overlay).
-	ForceHideRemoteCursor bool       `json:"force_hide_remote_cursor,omitempty"`
+	ForceHideRemoteCursor bool `json:"force_hide_remote_cursor,omitempty"`
 	// EncoderSpeed is the controller's requested software-encoder speed level
 	// ("" / "auto", "quality", "balanced", "fast"). Omitted means auto.
 	EncoderSpeed string `json:"encoder_speed,omitempty"`
@@ -51,11 +51,8 @@ type VideoSettings struct {
 	// actually used ("quality", "balanced", "fast"); omitted for encoders
 	// without speed levels.
 	EncoderSpeedActive string `json:"encoder_speed_active,omitempty"`
-	// LowLatency asks the agent for the aggressive latency profile (P1-P3 of
-	// the latency plan): damage-driven capture with only an interval/3 floor,
-	// a healthy-P2P reorder timeout of max(25ms, 1.2*rtt+3*jitter), and a
-	// playout queue that presents once half an interval has elapsed. Omitted
-	// keeps today's balanced behavior, so older peers are unaffected.
+	// LowLatency is deprecated and retained only for wire backward compatibility
+	// with older peers. Current controllers do not send it and agents ignore it.
 	LowLatency bool `json:"low_latency,omitempty"`
 }
 

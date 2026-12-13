@@ -160,7 +160,31 @@ type d3d11VADecoder struct {
 	closed       bool
 }
 
+func init() {
+	platformVideoDecoderProbeFn = probeD3D11VADecoder
+}
+
+func probeD3D11VADecoder(cfg DecoderConfig) (string, error) {
+	norm, err := normalizeDecoderConfig(cfg)
+	if err != nil {
+		return "", err
+	}
+	dec, err := newD3D11VADecoderWithPolicy(norm, d3d11VADecoderCLSIDPolicy, func(cand VideoDecoder) error {
+		return smokeTestNativeDecoder(cand, norm.Codec, norm.Chroma444)
+	})
+	if err != nil || dec == nil {
+		return "", err
+	}
+	backend := dec.Backend()
+	_ = dec.Close()
+	return backend, nil
+}
+
 func newD3D11VADecoder(cfg DecoderConfig) (VideoDecoder, error) {
+	return newD3D11VADecoderWithPolicy(cfg, d3d11VADecoderCLSIDPolicy, nil)
+}
+
+func newD3D11VADecoderWithPolicy(cfg DecoderConfig, policy *mfDecoderCLSIDPolicy, validate func(VideoDecoder) error) (VideoDecoder, error) {
 	subtype, ok := mfCodecSubtype(cfg.Codec)
 	if !ok {
 		return nil, ErrNativeUnavailable
@@ -180,7 +204,8 @@ func newD3D11VADecoder(cfg DecoderConfig) (VideoDecoder, error) {
 
 	// Create the shared D3D11 video device and DXGI device manager once, then
 	// try every enumerated matching MFT (sync built-in DXVA, async vendor HW,
-	// and Store-packaged local extensions) until one initializes end-to-end.
+	// and Store-packaged local extensions) until one initializes (and passes
+	// smoke decode when probing) end-to-end.
 	if err := ensureMFStarted(); err != nil {
 		return nil, err
 	}
@@ -205,43 +230,71 @@ func newD3D11VADecoder(cfg DecoderConfig) (VideoDecoder, error) {
 	}
 
 	flags := d3d11VADecoderEnumFlags()
-	attemptCandidate := func(mft *comObject) (VideoDecoder, error) {
-		if !mftIsD3D11Aware(mft) {
-			return nil, fmt.Errorf("MF_SA_D3D11_AWARE=0")
+	attemptCandidateForPass := func(unfiltered bool) func(clsid string, mft *comObject) (VideoDecoder, error) {
+		return func(clsid string, mft *comObject) (VideoDecoder, error) {
+			return runMFTDecoderCandidateForPass(
+				policy,
+				cfg.Codec,
+				cfg.Chroma444,
+				clsid,
+				unfiltered,
+				func() (VideoDecoder, error) {
+					if !mftIsD3D11Aware(mft) {
+						return nil, fmt.Errorf("MF_SA_D3D11_AWARE=0")
+					}
+					asyncDrv, aerr := initAsyncMFT(mft)
+					if aerr != nil {
+						return nil, aerr
+					}
+					d3dHR, _, _ := syscall.SyscallN(mft.vtbl[23], uintptr(unsafe.Pointer(mft)), mftMsgSetD3DManager, uintptr(unsafe.Pointer(devMgr)))
+					if !hresultOK(d3dHR) {
+						asyncDrv.Close()
+						return nil, fmt.Errorf("D3D11VA SET_D3D_MANAGER failed: 0x%08x", uint32(d3dHR))
+					}
+					cand := &d3d11VADecoder{
+						cfg:        cfg,
+						device:     device,
+						devCtx:     devCtx,
+						devMgr:     devMgr,
+						resetToken: resetToken,
+						mft:        mft,
+						asyncDrv:   asyncDrv,
+						outFmt:     outFmt,
+					}
+					if cerr := cand.configureTypes(subtype, outSub); cerr != nil {
+						cand.releaseLocalState()
+						return nil, cerr
+					}
+					return cand, nil
+				},
+				validate,
+				func(dec VideoDecoder) {
+					// CRITICAL COM ownership: release ONLY candidate-local state
+					// (outPool + asyncDrv). NEVER call dec.Close() here because
+					// device/devCtx/devMgr are shared across candidates and
+					// tryEnumeratedMFTsWithCLSIDPolicy releases & shuts down mft.
+					if d, ok := dec.(*d3d11VADecoder); ok {
+						d.releaseLocalState()
+					}
+				},
+			)
 		}
-		asyncDrv, aerr := initAsyncMFT(mft)
-		if aerr != nil {
-			return nil, aerr
-		}
-		d3dHR, _, _ := syscall.SyscallN(mft.vtbl[23], uintptr(unsafe.Pointer(mft)), mftMsgSetD3DManager, uintptr(unsafe.Pointer(devMgr)))
-		if !hresultOK(d3dHR) {
-			asyncDrv.Close()
-			return nil, fmt.Errorf("D3D11VA SET_D3D_MANAGER failed: 0x%08x", uint32(d3dHR))
-		}
-		cand := &d3d11VADecoder{
-			cfg:        cfg,
-			device:     device,
-			devCtx:     devCtx,
-			devMgr:     devMgr,
-			resetToken: resetToken,
-			mft:        mft,
-			asyncDrv:   asyncDrv,
-			outFmt:     outFmt,
-		}
-		if cerr := cand.configureTypes(subtype, outSub); cerr != nil {
-			asyncDrv.Close()
-			return nil, cerr
-		}
-		return cand, nil
 	}
-	dec, err := tryEnumeratedMFTs(mftCatVideoDecoder, flags, &inInfo, outInfoPtr, attemptCandidate)
-	if err != nil && outInfoPtr != nil {
+	var tryUnfiltered func() (VideoDecoder, error)
+	if outInfoPtr != nil {
 		// Some Store-packaged or vendor MFTs omit output subtypes in MFTEnumEx
 		// registry metadata and only expose NV12 dynamically after SetInputType.
-		if dec2, err2 := tryEnumeratedMFTs(mftCatVideoDecoder, flags, &inInfo, nil, attemptCandidate); err2 == nil {
-			dec, err = dec2, nil
+		tryUnfiltered = func() (VideoDecoder, error) {
+			return tryEnumeratedMFTsWithCLSIDPolicy(mftCatVideoDecoder, flags, &inInfo, nil, policy, cfg.Codec, cfg.Chroma444, attemptCandidateForPass(true))
 		}
 	}
+	dec, err := tryMFTDecoderPasses(
+		outInfoPtr != nil && policy.shouldPreferUnfiltered(cfg.Codec, cfg.Chroma444),
+		func() (VideoDecoder, error) {
+			return tryEnumeratedMFTsWithCLSIDPolicy(mftCatVideoDecoder, flags, &inInfo, outInfoPtr, policy, cfg.Codec, cfg.Chroma444, attemptCandidateForPass(outInfoPtr == nil))
+		},
+		tryUnfiltered,
+	)
 	if err != nil {
 		comRelease(devMgr)
 		comRelease(devCtx)
@@ -309,7 +362,7 @@ func (d *d3d11VADecoder) selectOutputType(preferred windows.GUID) error {
 				var outInfo mftOutputStreamInfo
 				hr2, _, _ := syscall.SyscallN(d.mft.vtbl[7], uintptr(unsafe.Pointer(d.mft)), 0, uintptr(unsafe.Pointer(&outInfo)))
 				if hresultOK(hr2) {
-					d.outAllocated = (outInfo.Flags & 0x100) != 0
+					d.outAllocated = mftOutputStreamSelfAllocates(outInfo.Flags)
 					d.outBufSize = outInfo.Size
 				}
 				return nil
@@ -383,13 +436,11 @@ func (d *d3d11VADecoder) Decode(ctx context.Context, accessUnit []byte, pts time
 	var out []DecodedSurface
 	onStreamChange := func() error { return d.selectOutputType(outSub) }
 	if err := d.asyncDrv.waitNeedInput(ctx, 100*time.Millisecond, func() error {
-		surf, _, perr := d.processOneOutputLocked(pts, outSub)
+		surfs, perr := d.drainOneAsyncOutputLocked(ctx, pts, outSub, onStreamChange, false)
 		if perr != nil {
 			return perr
 		}
-		if surf != nil {
-			out = append(out, surf)
-		}
+		out = append(out, surfs...)
 		return nil
 	}, onStreamChange); err != nil {
 		releaseDecodedSurfaces(out)
@@ -410,6 +461,30 @@ func (d *d3d11VADecoder) Decode(ctx context.Context, accessUnit []byte, pts time
 	return append(out, more...), nil
 }
 
+func (d *d3d11VADecoder) drainOneAsyncOutputLocked(
+	ctx context.Context,
+	pts time.Duration,
+	outSub windows.GUID,
+	onStreamChange func() error,
+	allowWaitFollowUp bool,
+) ([]DecodedSurface, error) {
+	var waitFn func() (bool, error)
+	if allowWaitFollowUp {
+		waitFn = func() (bool, error) {
+			return d.asyncDrv.waitHaveOutput(ctx, 20*time.Millisecond, onStreamChange)
+		}
+	}
+	return drainAsyncMFTOutputStep(
+		func(allowBenignUnexpected bool) (mftOutputStep, error) {
+			return d.processOneOutputLocked(pts, outSub, allowBenignUnexpected)
+		},
+		func() (bool, error) {
+			return d.asyncDrv.tryConsumeHaveOutput(onStreamChange)
+		},
+		waitFn,
+	)
+}
+
 func (d *d3d11VADecoder) drainDecodedOutputsLocked(ctx context.Context, pts time.Duration) ([]DecodedSurface, error) {
 	var out []DecodedSurface
 	outSub := d.preferredOutSub()
@@ -421,14 +496,12 @@ func (d *d3d11VADecoder) drainDecodedOutputsLocked(ctx context.Context, pts time
 			return nil, err
 		}
 		for ready {
-			surf, _, err := d.processOneOutputLocked(pts, outSub)
+			surfs, err := d.drainOneAsyncOutputLocked(ctx, pts, outSub, onStreamChange, true)
 			if err != nil {
 				releaseDecodedSurfaces(out)
 				return nil, err
 			}
-			if surf != nil {
-				out = append(out, surf)
-			}
+			out = append(out, surfs...)
 			ready, err = d.asyncDrv.tryConsumeHaveOutput(onStreamChange)
 			if err != nil {
 				releaseDecodedSurfaces(out)
@@ -439,34 +512,34 @@ func (d *d3d11VADecoder) drainDecodedOutputsLocked(ctx context.Context, pts time
 	}
 
 	for {
-		surf, more, err := d.processOneOutputLocked(pts, outSub)
+		step, err := d.processOneOutputLocked(pts, outSub, false)
 		if err != nil {
 			releaseDecodedSurfaces(out)
 			return nil, err
 		}
-		if surf != nil {
-			out = append(out, surf)
+		if step.surface != nil {
+			out = append(out, step.surface)
 		}
-		if !more {
+		if !step.more {
 			break
 		}
 	}
 	return out, nil
 }
 
-func (d *d3d11VADecoder) processOneOutputLocked(pts time.Duration, outSub windows.GUID) (DecodedSurface, bool, error) {
+func (d *d3d11VADecoder) processOneOutputLocked(pts time.Duration, outSub windows.GUID, allowBenignUnexpected bool) (mftOutputStep, error) {
 	var outSample *comObject
 	if !d.outAllocated {
 		hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&outSample)))
 		if !hresultOK(hr) || outSample == nil {
-			return nil, false, fmt.Errorf("MFCreateSample(out) failed: 0x%08x", uint32(hr))
+			return mftOutputStep{}, fmt.Errorf("MFCreateSample(out) failed: 0x%08x", uint32(hr))
 		}
 		var outBuf *comObject
 		bufSize := max(d.outBufSize, 1<<20)
 		hr, _, _ = procMFCreateMemoryBuffer.Call(uintptr(bufSize), uintptr(unsafe.Pointer(&outBuf)))
 		if !hresultOK(hr) || outBuf == nil {
 			comRelease(outSample)
-			return nil, false, fmt.Errorf("MFCreateMemoryBuffer(out) failed: 0x%08x", uint32(hr))
+			return mftOutputStep{}, fmt.Errorf("MFCreateMemoryBuffer(out) failed: 0x%08x", uint32(hr))
 		}
 		_, _, _ = syscall.SyscallN(outSample.vtbl[42], uintptr(unsafe.Pointer(outSample)), uintptr(unsafe.Pointer(outBuf)))
 		comRelease(outBuf)
@@ -478,38 +551,45 @@ func (d *d3d11VADecoder) processOneOutputLocked(pts time.Duration, outSub window
 	if uint32(hr) == mfErrTransformStreamChg {
 		comRelease(outSample)
 		if err := d.selectOutputType(outSub); err != nil {
-			return nil, false, err
+			return mftOutputStep{}, err
 		}
-		return nil, true, nil
+		return mftOutputStep{streamChanged: true, more: true}, nil
 	}
-	if uint32(hr) == mfErrTransformNeedMore {
+	if uint32(hr) == mfErrTransformNeedMore || (allowBenignUnexpected && uint32(hr) == mfErrUnexpected) {
 		comRelease(outSample)
-		return nil, false, nil
+		return mftOutputStep{}, nil
 	}
 	if !hresultOK(hr) {
 		comRelease(outSample)
-		return nil, false, fmt.Errorf("D3D11VA ProcessOutput failed: 0x%08x", uint32(hr))
+		return mftOutputStep{}, fmt.Errorf("D3D11VA ProcessOutput failed: 0x%08x", uint32(hr))
 	}
 	used := outData.Sample
 	if used == nil {
-		return nil, false, nil
+		comRelease(outSample)
+		return mftOutputStep{}, nil
 	}
-	surf := d.extractTextureSurface(used, pts)
+	surf, err := d.extractTextureSurface(used, pts)
 	comRelease(used)
-	return surf, true, nil
+	if outSample != nil && outSample != used {
+		comRelease(outSample)
+	}
+	if err != nil {
+		return mftOutputStep{}, err
+	}
+	return mftOutputStep{surface: surf, more: true}, nil
 }
 
-func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Duration) DecodedSurface {
+func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Duration) (DecodedSurface, error) {
 	var buf *comObject
 	hr, _, _ := syscall.SyscallN(sample.vtbl[40], uintptr(unsafe.Pointer(sample)), 0, uintptr(unsafe.Pointer(&buf)))
 	if !hresultOK(hr) || buf == nil {
-		return nil
+		return nil, fmt.Errorf("D3D11VA output sample GetBufferByIndex failed: 0x%08x", uint32(hr))
 	}
 	defer comRelease(buf)
 
 	dxgiBuf, qhr := comQueryInterface(buf, &iidIMFDXGIBuffer)
 	if !hresultOK(qhr) || dxgiBuf == nil {
-		return nil
+		return nil, fmt.Errorf("D3D11VA output sample missing IMFDXGIBuffer (hr=0x%08x)", uint32(qhr))
 	}
 	defer comRelease(dxgiBuf)
 
@@ -517,7 +597,7 @@ func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Durat
 	// IMFDXGIBuffer::GetResource is slot 3; GetSubresourceIndex is slot 4.
 	hr, _, _ = syscall.SyscallN(dxgiBuf.vtbl[3], uintptr(unsafe.Pointer(dxgiBuf)), uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&tex)))
 	if !hresultOK(hr) || tex == nil {
-		return nil
+		return nil, fmt.Errorf("D3D11VA IMFDXGIBuffer::GetResource failed: 0x%08x", uint32(hr))
 	}
 	defer comRelease(tex)
 
@@ -527,7 +607,7 @@ func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Durat
 	var desc d3d11Texture2DDesc
 	_, _, _ = syscall.SyscallN(tex.vtbl[10], uintptr(unsafe.Pointer(tex)), uintptr(unsafe.Pointer(&desc)))
 	if desc.Width == 0 || desc.Height == 0 {
-		return nil
+		return nil, fmt.Errorf("D3D11VA decoded texture has invalid dimensions %dx%d", desc.Width, desc.Height)
 	}
 
 	// Copy the single decoded slice into a pooled ArraySize=1 texture so the
@@ -572,7 +652,7 @@ func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Durat
 		var err error
 		ownedTex, err = createDecodedTex()
 		if err != nil {
-			return nil
+			return nil, fmt.Errorf("D3D11VA decoded texture copy allocation failed: %w", err)
 		}
 	}
 	_, _, _ = syscall.SyscallN(
@@ -594,7 +674,7 @@ func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Durat
 		height:    int(desc.Height),
 		format:    d.outFmt,
 		pts:       pts,
-	}
+	}, nil
 }
 
 func releaseDecodedSurfaces(surfaces []DecodedSurface) {
@@ -605,6 +685,58 @@ func releaseDecodedSurfaces(surfaces []DecodedSurface) {
 	}
 }
 
+// Drain sends MFT_MESSAGE_COMMAND_DRAIN and collects any decoded frames still
+// buffered inside the MFT DPB or async GPU pipeline (critical for single-frame
+// ProbeNativeDecoder smoke tests where cold GPU init exceeds the 1ms live-stream
+// NeedInput grace window or the MFT buffers frames until drain).
+func (d *d3d11VADecoder) Drain(ctx context.Context) ([]DecodedSurface, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed || d.mft == nil {
+		return nil, errDecoderClosed
+	}
+
+	_, _, _ = syscall.SyscallN(d.mft.vtbl[23], uintptr(unsafe.Pointer(d.mft)), mftMsgCommandDrain, 0)
+	outSub := d.preferredOutSub()
+	onStreamChange := func() error { return d.selectOutputType(outSub) }
+
+	if d.asyncDrv.async {
+		return drainAsyncMFTUntilComplete(
+			func(hasSurface bool) (bool, bool, error) {
+				wait := 500 * time.Millisecond
+				if hasSurface {
+					wait = 20 * time.Millisecond
+				}
+				return d.asyncDrv.waitDrainHaveOutput(ctx, wait, onStreamChange)
+			},
+			func() ([]DecodedSurface, error) {
+				return d.drainOneAsyncOutputLocked(ctx, 0, outSub, onStreamChange, true)
+			},
+		)
+	}
+
+	var out []DecodedSurface
+	for stepIdx := 0; stepIdx < maxAsyncMFTDrainSteps; stepIdx++ {
+		step, err := d.processOneOutputLocked(0, outSub, false)
+		if err != nil {
+			releaseDecodedSurfaces(out)
+			return nil, err
+		}
+		if step.surface != nil {
+			out = append(out, step.surface)
+		}
+		if !step.more {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (d *d3d11VADecoder) Reset() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -613,7 +745,35 @@ func (d *d3d11VADecoder) Reset() error {
 	}
 	_, _, _ = syscall.SyscallN(d.mft.vtbl[23], uintptr(unsafe.Pointer(d.mft)), mftMsgCommandFlush, 0)
 	d.asyncDrv.Reset()
+	if d.asyncDrv.async {
+		// Async MFTs require NOTIFY_START_OF_STREAM after COMMAND_FLUSH to
+		// resume emitting METransformNeedInput events.
+		_, _, _ = syscall.SyscallN(d.mft.vtbl[23], uintptr(unsafe.Pointer(d.mft)), mftMsgNotifyStartOfStrm, 0)
+	}
 	return nil
+}
+
+// releaseLocalState releases ONLY candidate-local state (pooled textures and
+// async event generator) and detaches the candidate MFT from the shared DXGI
+// device manager without releasing shared device/context/manager or mft
+// (tryEnumeratedMFTsWithCLSIDPolicy releases and shuts down mft).
+func (d *d3d11VADecoder) releaseLocalState() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.closed = true
+	if d.mft != nil && d.mft.vtbl != nil && d.mft.vtbl[23] != 0 {
+		_, _, _ = syscall.SyscallN(d.mft.vtbl[23], uintptr(unsafe.Pointer(d.mft)), mftMsgCommandFlush, 0)
+		_, _, _ = syscall.SyscallN(d.mft.vtbl[23], uintptr(unsafe.Pointer(d.mft)), mftMsgSetD3DManager, 0)
+	}
+	d.outPool.clear(comRelease)
+	d.asyncDrv.Close()
+	d.mft = nil
+	d.devMgr = nil
+	d.devCtx = nil
+	d.device = nil
 }
 
 func (d *d3d11VADecoder) Close() error {

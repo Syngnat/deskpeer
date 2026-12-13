@@ -899,12 +899,11 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		// PLIs that describe the previous process (or this run's first
 		// keyframe) must not immediately trigger another restart.
 		s.videoFrameAt.Store(0)
+		s.pendingKeyframe.Store(false)
+		s.stopPendingKeyframeTimer()
 		s.resetPLIBurstState()
 		var activePipeWriter atomic.Pointer[asyncRawPipeWriter]
-		// P1/P4: the low-latency preset flows down as a context value so every
-		// capture backend keeps its signature and the balanced path is untouched.
-		captureCtx := withLowLatencyCapture(procCtx, settings.LowLatency)
-		captureCtx = withRawFrameObserver(captureCtx, s.observeCapturedBGRAFrame)
+		captureCtx := withRawFrameObserver(procCtx, s.observeCapturedBGRAFrame)
 		captureCtx = withVideoCaptureCache(captureCtx, &s.captureCache)
 		captureCtx = withRawPipeWriterObserver(captureCtx, func(w *asyncRawPipeWriter) {
 			activePipeWriter.Store(w)
@@ -920,7 +919,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		// Always publish the cursor shape (see the Route B comment): mobile
 		// controllers depend on it to open their IME on a remote text field.
 		go s.runCursorShapeSync(procCtx)
-		s.agent.log.Info("video encoder started", "codec", codec, "encoder", encoder, "encoder_speed", encoderSpeed, "capture", captureBackend, "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "refresh_hz", monitor.RefreshRate, "monitor", monitor.ID, "bitrate", pacingBps, "relay", relay, "file_active", fileActive, "chroma444", chroma444, "low_latency", settings.LowLatency, "desktop", proc.Desktop())
+		s.agent.log.Info("video encoder started", "codec", codec, "encoder", encoder, "encoder_speed", encoderSpeed, "capture", captureBackend, "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "refresh_hz", monitor.RefreshRate, "monitor", monitor.ID, "bitrate", pacingBps, "relay", relay, "file_active", fileActive, "chroma444", chroma444, "desktop", proc.Desktop())
 
 		var firstFrameSeen atomic.Bool
 		var firstFrameTimedOut atomic.Bool

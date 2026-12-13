@@ -10,7 +10,6 @@ struct N4QualityDrawerContent: View {
     let onFps: (Int) -> Void
     let onResolution: (ResolutionPreset) -> Void
     let onCodec: (VideoCodec) -> Void
-    let onEncoderSpeed: (EncoderSpeed) -> Void
     let onBitrateMbps: (Int) -> Void
     let onRetryWithTurn: () -> Void
     var onDismiss: () -> Void = {}
@@ -81,8 +80,6 @@ struct N4QualityDrawerContent: View {
                     .foregroundStyle(n4.stageMuted)
             }
 
-            encoderSpeedSection
-
             bitrateSection
 
             if !vm.displayTurnNodes.isEmpty || isTurnPath {
@@ -137,32 +134,6 @@ struct N4QualityDrawerContent: View {
         let normActive = TurnNodeSelector.normalizeHost(vm.activeTurnHost)
         guard !normActive.isEmpty else { return telemetry.pathLabel }
         return "\(telemetry.pathLabel) · \(vm.turnNodeDisplayName(normActive))"
-    }
-
-    private var encoderSpeedSection: some View {
-        VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
-            HStack {
-                Text(L10n.t("编码速度"))
-                    .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                    .foregroundStyle(n4.stageMuted)
-                Spacer()
-                if chrome.encoderSpeed == .auto, let active = chrome.activeEncoderSpeed {
-                    Text(L10n.f("自动 · %@", active.label))
-                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                        .foregroundStyle(n4.stageAccent)
-                }
-            }
-            HStack(spacing: N4TokensGen.spaceS2) {
-                ForEach(EncoderSpeed.allCases, id: \.rawValue) { speed in
-                    N4StageChip(label: speed.label, selected: chrome.encoderSpeed == speed) {
-                        onEncoderSpeed(speed)
-                    }
-                }
-            }
-            Text(L10n.t("自动按被控端 CPU 性能选择，编码跟不上时自动降档。"))
-                .font(.system(size: N4TokensGen.textXs))
-                .foregroundStyle(n4.stageMuted)
-        }
     }
 
     private var bitrateRange: SessionBitrateRange {

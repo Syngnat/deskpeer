@@ -194,6 +194,10 @@ func TestClassifyInputErrorSeparatesSecureDesktopFromUIPI(t *testing.T) {
 	if uipiCode != protocol.ErrorCodeInputPrivilege || !strings.Contains(uipiMsg, "UIPI") {
 		t.Fatalf("UIPI classification = (%q, %q), want %q", uipiCode, uipiMsg, protocol.ErrorCodeInputPrivilege)
 	}
+	secureInputCode, secureInputMsg := classifyInputError("darwin", permission.StatusGranted, input.ErrSecureInput)
+	if secureInputCode != protocol.ErrorCodeInputSecureInput || !strings.Contains(secureInputMsg, "secure keyboard entry") {
+		t.Fatalf("secure input classification = (%q, %q), want %q", secureInputCode, secureInputMsg, protocol.ErrorCodeInputSecureInput)
+	}
 }
 
 func TestDXGIStartTransientErrorDoesNotFallBackToGdigrab(t *testing.T) {

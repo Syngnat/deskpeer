@@ -27,6 +27,7 @@ import (
 	"github.com/pion/rtp/codecs/av1/obu"
 	"github.com/pion/webrtc/v4"
 
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
@@ -118,17 +119,33 @@ func (cs *controllerSession) maybeStartVideoDecoder() {
 
 func (cs *controllerSession) syncVideoDecoderLocked() {
 	for {
-		eval := cs.evaluateActiveDecoderState()
 		cs.mu.Lock()
 		closed := cs.closed.Load()
 		fallback := cs.videoFallbackPending.Load()
 		codec := cs.activeVideoCodec
-		transport := cs.videoTransport
 		width, height := cs.videoSettings.Width, cs.videoSettings.Height
-		chroma444 := cs.videoChroma444Active.Load()
-		outW, outH := cs.desiredDecoderOutputSizeLocked(width, height)
 		track := cs.videoTracks[codec]
 		running := cs.videoDecoderStarted
+		cs.mu.Unlock()
+
+		if closed || fallback || cs.bgVideoPaused.Load() || codec == protocol.VideoCodecAuto || track == nil || width <= 0 || height <= 0 {
+			if running {
+				cs.stopVideoDecoderLocked()
+			}
+			return
+		}
+
+		eval := cs.evaluateActiveDecoderState()
+		cs.mu.Lock()
+		closed = cs.closed.Load()
+		fallback = cs.videoFallbackPending.Load()
+		codec = cs.activeVideoCodec
+		transport := cs.videoTransport
+		width, height = cs.videoSettings.Width, cs.videoSettings.Height
+		chroma444 := cs.videoChroma444Active.Load()
+		outW, outH := cs.desiredDecoderOutputSizeLocked(width, height)
+		track = cs.videoTracks[codec]
+		running = cs.videoDecoderStarted
 		matches := running &&
 			cs.videoDecoderCodec == codec &&
 			cs.videoDecoderMode == eval.EffectiveMode &&
@@ -159,22 +176,10 @@ func (cs *controllerSession) syncVideoDecoderLocked() {
 	}
 }
 
-func (cs *controllerSession) startVideoDecoderLocked() {
-	cs.mu.Lock()
-	codec := cs.activeVideoCodec
-	track := cs.videoTracks[codec]
-	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.bgVideoPaused.Load() || cs.videoDecoderStarted || track == nil || codec == protocol.VideoCodecAuto || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
-		cs.mu.Unlock()
-		return
-	}
-	userMode := normalizeDesktopDecoderMode(cs.decoderMode)
-	blocked := cs.hardwareDecodeBlocked[codec] || cs.isNativeDecodeBlocked(codec)
-	chroma444 := cs.videoChroma444Active.Load()
-	cs.mu.Unlock()
-
+func resolveDesktopDecoderForStart(userMode string, codec protocol.VideoCodec, chroma444, blocked bool) desktopDecoderEval {
 	hardwareDevice := ""
 	hardwareAvailable := false
-	if userMode != desktopDecoderModeSoftware && !blocked {
+	if !blocked && (userMode != desktopDecoderModeSoftware || isRouteBNativeOnlyCodec(codec)) {
 		switch {
 		case codec == protocol.VideoCodecHEVC && chroma444:
 			hardwareDevice, hardwareAvailable = desktopHEVC444DecodeDevice()
@@ -188,8 +193,24 @@ func (cs *controllerSession) startVideoDecoderLocked() {
 			}
 		}
 	}
-	eval := evaluateDesktopDecoderForCodec(userMode, codec, chroma444, blocked, hardwareDevice, hardwareAvailable)
-	hardwareDevice = eval.HardwareDevice
+	return evaluateDesktopDecoderForCodec(userMode, codec, chroma444, blocked, hardwareDevice, hardwareAvailable)
+}
+
+func (cs *controllerSession) startVideoDecoderLocked() {
+	cs.mu.Lock()
+	codec := cs.activeVideoCodec
+	track := cs.videoTracks[codec]
+	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.bgVideoPaused.Load() || cs.videoDecoderStarted || track == nil || codec == protocol.VideoCodecAuto || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
+		cs.mu.Unlock()
+		return
+	}
+	userMode := normalizeDesktopDecoderMode(cs.decoderMode)
+	blocked := cs.hardwareDecodeBlocked[codec] || cs.isNativeDecodeBlocked(codec)
+	chroma444 := cs.videoChroma444Active.Load()
+	cs.mu.Unlock()
+
+	eval := resolveDesktopDecoderForStart(userMode, codec, chroma444, blocked)
+	hardwareDevice := eval.HardwareDevice
 	allowStart := eval.AllowStart
 	effectiveMode := eval.EffectiveMode
 
@@ -200,10 +221,11 @@ func (cs *controllerSession) startVideoDecoderLocked() {
 		return
 	}
 	if !allowStart {
+		generation := cs.videoDecoderGeneration
 		cs.mu.Unlock()
 		if isRouteBNativeOnlyCodec(codec) {
 			cs.markNativeDecodeBlocked(codec)
-			cs.triggerNativeOnlyCodecFallback(cs.videoDecoderGeneration, codec, eval.Hint)
+			cs.triggerNativeOnlyCodecFallback(generation, codec, eval.Hint)
 			return
 		}
 		cs.switchHardwareModeToAuto(eval.Hint, false)
@@ -272,6 +294,7 @@ func (cs *controllerSession) stopVideoDecoderLocked() {
 	cs.videoDecoderOutHeight = 0
 	cs.videoDecoderChroma444 = false
 	cs.mu.Unlock()
+	cs.setVideoWaitingKeyframe(false)
 	if cancel != nil {
 		cancel()
 	}
@@ -568,6 +591,7 @@ func (cs *controllerSession) triggerNativeOnlyCodecFallback(generation uint64, c
 	}
 	cs.hardwareDecodeBlocked[codec] = true
 	cs.mu.Unlock()
+	cs.markNativeDecodeBlocked(codec)
 
 	if cs.videoFallbackPending.CompareAndSwap(false, true) {
 		target := protocol.NextVideoFallback(codec, cs.availableRoyaltyFreeFallbackCodecs())
@@ -577,6 +601,18 @@ func (cs *controllerSession) triggerNativeOnlyCodecFallback(generation uint64, c
 			return
 		}
 		cs.setVideoStatus(fmt.Sprintf(tr("%s decoder failed; switching to %s"), strings.ToUpper(string(codec)), strings.ToUpper(string(target))))
+		if cs.app != nil {
+			cs.updateSessionUI(func() {
+				if normalizePreferredVideoCodec(protocol.VideoCodec(cs.app.accountPrefs.DefaultCodec)) == codec {
+					targetName := string(target)
+					cs.app.settingsCodecIdx = codecIndex(targetName)
+					cs.app.accountPrefs.DefaultCodec = targetName
+					cs.app.persistSettingsChange(func(next *client.AccountPreferences) {
+						next.DefaultCodec = targetName
+					})
+				}
+			})
+		}
 		go cs.requestAgentVideoFallback(detail, codec, target)
 	}
 }
@@ -683,7 +719,7 @@ func (cs *controllerSession) feedVideoRTPStream(
 
 	var counters videoFeedCounters
 	counters.waitingForKeyframe.Store(true)
-	cs.videoWaitingKeyframe.Store(true)
+	cs.setVideoWaitingKeyframe(true)
 
 	frameQueue := make(chan queuedIVFFrame, videoIVFFrameQueueCap)
 	writerDone := make(chan struct{})
@@ -753,11 +789,10 @@ func (cs *controllerSession) feedVideoRTPStream(
 	}
 	reorderTimeout := func() time.Duration {
 		coldStart := !cs.firstFrameReady.Load() && !cs.startedAt.IsZero() && time.Since(cs.startedAt) < videoWANColdStartWindow
-		timeout := videoReorderTimeoutForPathMode(
+		timeout := videoReorderTimeoutForPathColdStart(
 			cs.videoRelayActive.Load(),
 			cs.wanDirectActive.Load(),
 			coldStart,
-			cs.lowLatencyEnabled(),
 			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
 			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
 		)
@@ -819,11 +854,13 @@ func (cs *controllerSession) feedVideoRTPStream(
 		counters.noteFrameSubmitted(time.Now())
 		isKey := isKeyframeFrameWithSeq(codec, framePackets, true)
 		if enqueueIVFFrame(frameQueue, queuedIVFFrame{buf: encoded, isKeyframe: isKey}) {
-			// Only a P-frame can be dropped here (keyframes evict stale queue
-			// entries). Throwing the whole stream back to waitingForKeyframe for
-			// one stale P-frame turned short 4K/AV1 decoder jitter into a
-			// multi-second freeze; keep the reference chain instead (L-133).
-			return nil
+			// Dropping a non-keyframe breaks the decoder's inter-frame reference
+			// chain (videoIVFFrameQueueCap=60 already absorbs ~1s of jitter).
+			// Reset the assembler to waitingForKeyframe and ask for one PLI
+			// without tearing down the decoder so subsequent P-frames do not
+			// decode garbage or freeze on broken references.
+			queueOverflowed = true
+			return errIVFQueueOverflow
 		}
 		return nil
 	}
@@ -832,7 +869,7 @@ func (cs *controllerSession) feedVideoRTPStream(
 		queueOverflowed = false
 		ok := assembler.pushBatch(batch, gap, writeFrame)
 		counters.waitingForKeyframe.Store(assembler.waitingForKeyframe())
-		cs.videoWaitingKeyframe.Store(assembler.waitingForKeyframe())
+		cs.setVideoWaitingKeyframe(assembler.waitingForKeyframe())
 		if shouldRequestPLIOnGap(wasWaiting, assembler.waitingForKeyframe(), queueOverflowed) {
 			if requestPLI != nil {
 				requestPLI()
@@ -991,34 +1028,17 @@ func videoReorderTimeoutForPath(relay, wanDirect bool, rtt, jitter time.Duration
 // 0 fps until the next PLI; once the first frame is on screen the normal
 // dynamic timeout (which already grows with jitter) takes over.
 func videoReorderTimeoutForPathColdStart(relay, wanDirect, coldStart bool, rtt, jitter time.Duration) time.Duration {
-	return videoReorderTimeoutForPathMode(relay, wanDirect, coldStart, false, rtt, jitter)
-}
-
-// videoReorderTimeoutForPathMode threads the session's low-latency preset through
-// the cold-start floor: the 140 ms WAN first-frame floor always wins, because a
-// timing-out Frame 0 keyframe is exactly the failure it exists to prevent.
-func videoReorderTimeoutForPathMode(relay, wanDirect, coldStart, lowLatency bool, rtt, jitter time.Duration) time.Duration {
 	if !relay && wanDirect && coldStart {
 		const wanColdStartFloor = 140 * time.Millisecond
 		if rtt <= 0 && jitter <= 0 {
 			return wanColdStartFloor
 		}
-		return max(wanColdStartFloor, videoReorderTimeoutForNetworkMode(relay, lowLatency, rtt, jitter))
+		return max(wanColdStartFloor, videoReorderTimeoutForNetwork(relay, rtt, jitter))
 	}
-	return videoReorderTimeoutForNetworkMode(relay, lowLatency, rtt, jitter)
+	return videoReorderTimeoutForNetwork(relay, rtt, jitter)
 }
 
 func videoReorderTimeoutForNetwork(relay bool, rtt, jitter time.Duration) time.Duration {
-	return videoReorderTimeoutForNetworkMode(relay, false, rtt, jitter)
-}
-
-// videoReorderTimeoutForNetworkMode is the P2-aware form. lowLatency shrinks the
-// P2P RTT term and the fixed floor for a healthy direct path (a 14 ms RTT path
-// used to wait 68 ms for one lost packet even though NACK lands in 1.2-1.5 RTT).
-// The jitter term still scales 3x in both modes: the field case of 34.3 ms RTT +
-// 39.26 ms jitter must stay above the 108.6 ms that once discarded NACK
-// recoveries and locked sessions at 0-1 fps.
-func videoReorderTimeoutForNetworkMode(relay, lowLatency bool, rtt, jitter time.Duration) time.Duration {
 	base := videoReorderTimeout(relay)
 	if rtt < 0 {
 		rtt = 0
@@ -1037,18 +1057,6 @@ func videoReorderTimeoutForNetworkMode(relay, lowLatency bool, rtt, jitter time.
 			capTimeout = min(350*time.Millisecond+2*jitter, 400*time.Millisecond)
 		}
 		return max(base, min(dynamic, capTimeout))
-	}
-	if lowLatency {
-		// NACK recovery on a direct path lands within ~1.2-1.5 RTT. 1.2*rtt covers
-		// the retransmit itself; the jitter term is what absorbs reordering, so the
-		// fixed floor is small (6 ms) instead of the balanced 40 ms.
-		headroom := max(6*time.Millisecond, 3*jitter)
-		dynamic := 6*rtt/5 + headroom
-		capTimeout := 250 * time.Millisecond
-		if jitter > 0 {
-			capTimeout = min(250*time.Millisecond+2*jitter, 360*time.Millisecond)
-		}
-		return min(max(dynamic, 20*time.Millisecond), capTimeout)
 	}
 	headroom := max(40*time.Millisecond, 3*jitter)
 	dynamic := 2*rtt + headroom
@@ -1707,7 +1715,7 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 
 	var counters videoFeedCounters
 	counters.waitingForKeyframe.Store(true)
-	cs.videoWaitingKeyframe.Store(true)
+	cs.setVideoWaitingKeyframe(true)
 	watchdogDone := make(chan struct{})
 	go func() {
 		defer close(watchdogDone)
@@ -1773,11 +1781,10 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 	}
 	reorderTimeout := func() time.Duration {
 		coldStart := !cs.firstFrameReady.Load() && !cs.startedAt.IsZero() && time.Since(cs.startedAt) < videoWANColdStartWindow
-		timeout := videoReorderTimeoutForPathMode(
+		timeout := videoReorderTimeoutForPathColdStart(
 			cs.videoRelayActive.Load(),
 			cs.wanDirectActive.Load(),
 			coldStart,
-			cs.lowLatencyEnabled(),
 			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
 			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
 		)
@@ -1880,7 +1887,7 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 		droppedRecoverable = false
 		ok := assembler.pushBatch(batch, gap, writeFrame)
 		counters.waitingForKeyframe.Store(assembler.waitingForKeyframe())
-		cs.videoWaitingKeyframe.Store(assembler.waitingForKeyframe())
+		cs.setVideoWaitingKeyframe(assembler.waitingForKeyframe())
 		if requestPLI != nil && shouldRequestPLIOnGap(wasWaiting, assembler.waitingForKeyframe(), droppedRecoverable) {
 			requestPLI()
 		}
@@ -2796,7 +2803,6 @@ func (cs *controllerSession) videoDisplayLoop() {
 	lastStatus := ""
 	frameConsumed := cs.videoPresent.consumedCh()
 	var pacer videoPlayoutPacer
-	pacer.lowLatency = cs.lowLatencyEnabled()
 	var rearm videoPresentRearm
 	var paceTimer *time.Timer
 	var paceC <-chan time.Time
@@ -3050,11 +3056,11 @@ func (cs *controllerSession) handleVideoDecoderFailure(generation uint64, detail
 
 func (cs *controllerSession) availableVideoCodecs() []protocol.VideoCodec {
 	cs.mu.Lock()
-	choices := cs.videoCodecChoices
+	negotiated := cs.effectiveNegotiatedCodecsLocked()
 	cs.mu.Unlock()
-	out := make([]protocol.VideoCodec, 0, len(choices))
-	for _, codec := range choices {
-		if codec != protocol.VideoCodecAuto {
+	out := make([]protocol.VideoCodec, 0, len(negotiated))
+	for _, codec := range negotiated {
+		if codec != protocol.VideoCodecAuto && !cs.isNativeDecodeBlocked(codec) {
 			out = append(out, codec)
 		}
 	}

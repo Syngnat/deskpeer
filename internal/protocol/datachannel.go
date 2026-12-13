@@ -27,29 +27,29 @@ const (
 	ControlClipboardFilesReady   ControlType = "clipboard.files.ready"
 	ControlClipboardFilesPull    ControlType = "clipboard.files.pull"
 	ControlAudioSystem           ControlType = "audio.system"
-	ControlAudioMic       ControlType = "audio.mic"
-	ControlPermissions    ControlType = "permissions"
-	ControlVideo          ControlType = "video.settings"
-	ControlVideoStatus    ControlType = "video.status"
-	ControlVideoFallback  ControlType = "video.fallback"
-	ControlVideoStop      ControlType = "video.stop"
-	ControlVideoPause     ControlType = "video.pause"
-	ControlCursor         ControlType = "cursor.shape"
-	ControlFileProgress   ControlType = "file.progress"
-	ControlSystemAction   ControlType = "system.action"
-	ControlTerminalMode   ControlType = "terminal.mode"
-	ControlAgentMode      ControlType = "agent.mode"
-	ControlFilesMode        ControlType = "files.mode"
-	ControlMouseLock        ControlType = "mouse_lock"
-	ControlLockOnDisconnect ControlType = "session.lock_on_disconnect"
+	ControlAudioMic              ControlType = "audio.mic"
+	ControlPermissions           ControlType = "permissions"
+	ControlVideo                 ControlType = "video.settings"
+	ControlVideoStatus           ControlType = "video.status"
+	ControlVideoFallback         ControlType = "video.fallback"
+	ControlVideoStop             ControlType = "video.stop"
+	ControlVideoPause            ControlType = "video.pause"
+	ControlCursor                ControlType = "cursor.shape"
+	ControlFileProgress          ControlType = "file.progress"
+	ControlSystemAction          ControlType = "system.action"
+	ControlTerminalMode          ControlType = "terminal.mode"
+	ControlAgentMode             ControlType = "agent.mode"
+	ControlFilesMode             ControlType = "files.mode"
+	ControlMouseLock             ControlType = "mouse_lock"
+	ControlLockOnDisconnect      ControlType = "session.lock_on_disconnect"
 	// ControlPing/ControlPong keep the Control data channel honest: the
 	// controller pings on a timer and only a live agent answers, so a wedged
 	// SCTP association (video RTP keeps flowing) is detectable even when
 	// DataChannel.Send no longer reports an error (2026-12-12 field report
 	// "setting changes and input all silently dead, picture fine").
-	ControlPing ControlType = "session.ping"
-	ControlPong ControlType = "session.pong"
-	ControlError            ControlType = "error"
+	ControlPing  ControlType = "session.ping"
+	ControlPong  ControlType = "session.pong"
+	ControlError ControlType = "error"
 )
 
 const (
@@ -82,9 +82,14 @@ const (
 	// capture interruption (e.g. Windows UAC prompt, lock screen, or
 	// Ctrl+Alt+Del secure desktop switch). Controllers must keep the session
 	// alive and auto-clear the warning once video frames resume.
-	ErrorCodeDesktopUnavailable      ErrorCode = "desktop_unavailable"
-	ErrorCodeInput                   ErrorCode = "input_failed"
-	ErrorCodeInputPrivilege          ErrorCode = "input_privilege_required"
+	ErrorCodeDesktopUnavailable ErrorCode = "desktop_unavailable"
+	ErrorCodeInput              ErrorCode = "input_failed"
+	ErrorCodeInputPrivilege     ErrorCode = "input_privilege_required"
+	// ErrorCodeInputSecureInput reports that macOS Secure Event Input is active
+	// (e.g. a password field, Touch ID prompt, or terminal Secure Keyboard Entry),
+	// so synthesized key presses and text input are blocked by the OS until the
+	// remote host leaves that field.
+	ErrorCodeInputSecureInput ErrorCode = "input_secure_input"
 	// ErrorCodeInputSecureDesktop reports that input injection was blocked by a
 	// Windows lock screen or UAC secure desktop because the remote agent is not
 	// running under DeskPeer System Service (LocalSystem).

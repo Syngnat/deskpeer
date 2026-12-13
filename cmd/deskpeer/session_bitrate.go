@@ -22,13 +22,29 @@ func (cs *controllerSession) applyVideoCodecChoice(idx int) {
 	}
 	chosen := codecs[idx]
 	cs.mu.Lock()
+	prevChoices := append([]protocol.VideoCodec(nil), cs.videoCodecChoices...)
+	prevIdx := cs.videoCodecIndex
+	prevPref := cs.preferredVideoCodec
 	cs.videoCodecChoices = allDesktopUIVideoCodecs()
 	cs.videoCodecIndex = idx
 	cs.preferredVideoCodec = chosen
+	hasControl := cs.channels.Control != nil || cs.mediaConnected.Load()
 	cs.mu.Unlock()
+	if hasControl {
+		if err := cs.sendVideoSettingsErr(); err != nil {
+			cs.mu.Lock()
+			cs.videoCodecChoices = prevChoices
+			cs.videoCodecIndex = prevIdx
+			cs.preferredVideoCodec = prevPref
+			cs.mu.Unlock()
+			msg := tr("Control channel not ready; setting not sent.")
+			cs.status = msg
+			cs.showSessionToast(msg, badgeDanger)
+			return
+		}
+	}
 	label := codecDisplayLabel(chosen)
 	cs.status = tr("Codec: ") + label
-	cs.sendVideoSettings()
 	if cs.app != nil {
 		codecName := string(chosen)
 		cs.app.settingsCodecIdx = codecIndex(codecName)
@@ -37,6 +53,47 @@ func (cs *controllerSession) applyVideoCodecChoice(idx int) {
 			next.DefaultCodec = codecName
 		})
 	}
+}
+
+func (cs *controllerSession) applyVideoResolutionChoice(idx int) {
+	if cs == nil || idx < 0 || idx >= len(cs.resolutionPresets) || cs.videoResolutionIndex == idx {
+		return
+	}
+	prevIdx := cs.videoResolutionIndex
+	cs.videoResolutionIndex = idx
+	hasControl := cs.controlDataChannel() != nil || cs.mediaConnected.Load()
+	if hasControl {
+		if err := cs.sendVideoSettingsErr(); err != nil {
+			cs.videoResolutionIndex = prevIdx
+			msg := tr("Control channel not ready; setting not sent.")
+			cs.status = msg
+			cs.showSessionToast(msg, badgeDanger)
+			return
+		}
+	}
+	cs.status = fmt.Sprintf(tr("Resolution: %s"), cs.resolutionPresets[idx].Name)
+}
+
+func (cs *controllerSession) applyVideoFPSChoice(idx int) {
+	if cs == nil {
+		return
+	}
+	if idx < 0 || idx >= len(protocol.VideoFPSOptions) {
+		idx = protocol.FPSIndex(60)
+	}
+	prevIdx := cs.videoFPSIndex
+	cs.videoFPSIndex = idx
+	hasControl := cs.controlDataChannel() != nil || cs.mediaConnected.Load()
+	if hasControl {
+		if err := cs.sendVideoSettingsErr(); err != nil {
+			cs.videoFPSIndex = prevIdx
+			msg := tr("Control channel not ready; setting not sent.")
+			cs.status = msg
+			cs.showSessionToast(msg, badgeDanger)
+			return
+		}
+	}
+	cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[cs.videoFPSIndex])
 }
 
 const tightTURNRelayCapKbps = 6000
@@ -203,35 +260,52 @@ func (cs *controllerSession) applyBitrateCapMbps(mbps int) {
 	cs.bitrateSliderDirty = false
 	a.bitrateSliderDirty = false
 	lowBWRelay := relayCapKbps > 0 && relayCapKbps <= desktopBitrateMinMbps*1000
+
+	prevRelayCap := cs.relayBitrateCapMbps
+	prevSettingsBitrate := a.settingsBitrateMbps
+	prevPrefCap := a.accountPrefs.BitrateCapMbps
+
+	var nextStatus string
+	var persistVal int
+	shouldPersist := !lowBWRelay
 	if mbps <= 0 {
 		cs.relayBitrateCapMbps = 0
 		a.settingsBitrateMbps = autoMbps
 		if !lowBWRelay {
 			a.accountPrefs.BitrateCapMbps = 0
 		}
-		cs.status = trf("Bitrate: Auto (%d Mbps)", autoMbps)
-		cs.sendVideoSettings()
-		if !lowBWRelay {
-			a.persistSettingsChange(func(next *client.AccountPreferences) {
-				next.BitrateCapMbps = 0
-			})
+		nextStatus = trf("Bitrate: Auto (%d Mbps)", autoMbps)
+		persistVal = 0
+	} else {
+		clamped := clampInt(mbps, minMbps, maxMbps)
+		a.settingsBitrateMbps = clamped
+		if lowBWRelay {
+			cs.relayBitrateCapMbps = clamped
+		} else {
+			a.accountPrefs.BitrateCapMbps = clamped
 		}
-		return
+		nextStatus = trf("Bitrate: %d Mbps", clamped)
+		persistVal = clamped
 	}
-	clamped := clampInt(mbps, minMbps, maxMbps)
-	a.settingsBitrateMbps = clamped
-	if lowBWRelay {
-		cs.relayBitrateCapMbps = clamped
-		cs.status = trf("Bitrate: %d Mbps", clamped)
-		cs.sendVideoSettings()
-		return
+
+	hasControl := cs.controlDataChannel() != nil || cs.mediaConnected.Load()
+	if hasControl {
+		if err := cs.sendVideoSettingsErr(); err != nil {
+			cs.relayBitrateCapMbps = prevRelayCap
+			a.settingsBitrateMbps = prevSettingsBitrate
+			a.accountPrefs.BitrateCapMbps = prevPrefCap
+			msg := tr("Control channel not ready; setting not sent.")
+			cs.status = msg
+			cs.showSessionToast(msg, badgeDanger)
+			return
+		}
 	}
-	a.accountPrefs.BitrateCapMbps = clamped
-	cs.status = trf("Bitrate: %d Mbps", clamped)
-	cs.sendVideoSettings()
-	a.persistSettingsChange(func(next *client.AccountPreferences) {
-		next.BitrateCapMbps = clamped
-	})
+	cs.status = nextStatus
+	if shouldPersist {
+		a.persistSettingsChange(func(next *client.AccountPreferences) {
+			next.BitrateCapMbps = persistVal
+		})
+	}
 }
 
 func (cs *controllerSession) bitrateDisplaySnapshot() (curMbps, minMbps, maxMbps, midMbps int, isAuto bool, linkLabel string) {

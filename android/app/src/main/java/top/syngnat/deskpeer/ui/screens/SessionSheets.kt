@@ -73,7 +73,6 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.MonitorInfo
 import top.syngnat.deskpeer.core.model.TurnNodeInfo
-import top.syngnat.deskpeer.core.session.EncoderSpeed
 import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.LiveInputAction
 import top.syngnat.deskpeer.core.session.PointerControlMode
@@ -439,7 +438,6 @@ fun QualitySheet(
     quality: SessionQuality,
     availableCodecs: List<VideoCodec>,
     activeCodec: VideoCodec = quality.codec,
-    activeEncoderSpeed: EncoderSpeed? = null,
     fps: Int? = null,
     frameWidth: Int? = null,
     frameHeight: Int? = null,
@@ -460,7 +458,6 @@ fun QualitySheet(
     onFps: (Int) -> Unit,
     onResolution: (ResolutionPreset) -> Unit,
     onCodec: (VideoCodec) -> Unit,
-    onEncoderSpeed: (EncoderSpeed) -> Unit = {},
     onBitrateMbps: (Int) -> Unit = {},
     onSelectTurnNode: (String) -> Unit = {},
     onRefreshTurnNodes: () -> Unit = {},
@@ -620,62 +617,6 @@ fun QualitySheet(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                Spacer(Modifier.height(18.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DesignSectionLabel(stringResource(R.string.quality_encoder_speed))
-                    if (quality.encoderSpeed == EncoderSpeed.AUTO && activeEncoderSpeed != null) {
-                        val activeLabel = when (activeEncoderSpeed) {
-                            EncoderSpeed.QUALITY -> stringResource(R.string.quality_encoder_speed_quality)
-                            EncoderSpeed.BALANCED -> stringResource(R.string.quality_encoder_speed_balanced)
-                            EncoderSpeed.FAST -> stringResource(R.string.quality_encoder_speed_fast)
-                            EncoderSpeed.AUTO -> stringResource(R.string.quality_encoder_speed_auto)
-                        }
-                        Spacer(Modifier.size(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(sp.accentSoft)
-                                .border(1.dp, sp.accentBorder, CircleShape)
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.quality_encoder_speed_auto_active, activeLabel),
-                                color = sp.stageAccent,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SheetChip(stringResource(R.string.quality_encoder_speed_auto), quality.encoderSpeed == EncoderSpeed.AUTO) {
-                        onEncoderSpeed(EncoderSpeed.AUTO)
-                    }
-                    SheetChip(stringResource(R.string.quality_encoder_speed_quality), quality.encoderSpeed == EncoderSpeed.QUALITY) {
-                        onEncoderSpeed(EncoderSpeed.QUALITY)
-                    }
-                    SheetChip(stringResource(R.string.quality_encoder_speed_balanced), quality.encoderSpeed == EncoderSpeed.BALANCED) {
-                        onEncoderSpeed(EncoderSpeed.BALANCED)
-                    }
-                    SheetChip(stringResource(R.string.quality_encoder_speed_fast), quality.encoderSpeed == EncoderSpeed.FAST) {
-                        onEncoderSpeed(EncoderSpeed.FAST)
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = stringResource(R.string.quality_encoder_speed_hint),
-                    color = sp.stageMuted,
-                    style = MaterialTheme.typography.bodySmall,
-                )
                 Spacer(Modifier.height(18.dp))
                 val isTurnSession = isForceTurn || pathLabel.equals("TURN", ignoreCase = true)
                 val bitrateDisplay = resolveSessionBitrateDisplayState(

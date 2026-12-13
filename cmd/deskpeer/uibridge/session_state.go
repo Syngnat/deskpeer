@@ -46,6 +46,7 @@ type SessionState struct {
 	Connected                bool
 	HasVideoFrame            bool
 	ViewOnly                 bool
+	LocalViewOnly            bool
 	FilesDisabled            bool
 	KeyboardAllowed          bool
 	UIPIWarningText          string
@@ -61,11 +62,6 @@ type SessionState struct {
 	CodecTooltips            []string
 	CodecHint                string
 	SelectedCodecIdx         int
-	EncoderSpeedOptions      []string
-	EncoderSpeedDisabled     bool
-	EncoderSpeedHint         string
-	SelectedEncoderSpeedIdx  int
-	ActiveEncoderSpeedLabel  string
 	DecoderOptions           []string
 	DecoderDisabled          []bool
 	DecoderTooltips          []string
@@ -124,46 +120,45 @@ type SessionState struct {
 }
 
 type SessionActions struct {
-	Tr                           func(string) string
-	TogglePopover                func(name string)
-	ClosePopovers                func()
-	SelectMonitor                func(index int)
-	SetFitMode                   func(mode int)
-	SnapWindowToAspect           func()
-	SetQualityPreset             func(preset int)
-	SetFPSIdx                    func(index int)
-	SetResolutionIdx             func(index int)
-	SetCodec                     func(codec string)
-	SetCodecIdx                  func(index int)
-	SetEncoderSpeedIdx           func(index int)
-	SetDecoderIdx                func(index int)
-	SelectTURNNode               func(host string)
-	RefreshTURNNodes             func()
-	ChangeBitrate                func(mbps int)
-	CommitBitrate                func(mbps int)
-	ResetBitrateAuto             func()
-	RefreshLinkSpeed             func()
-	ToggleSharpText444           func(bool)
-	ToggleAudio                  func(bool)
-	ToggleMic                    func(bool)
-	ToggleClipboardSync          func(bool)
-	ToggleSwapCmdCtrl            func(bool)
-	ToggleLockOnDisconnect       func(bool)
-	RequestAddGuestDevice        func()
-	TogglePrivacy                func(bool)
-	ToggleRelativeMouse          func(bool)
-	ToggleGamepad                func(bool)
-	SendShowAllWindows           func()
-	SendShowDesktop              func()
-	SendCtrlAltDel               func()
-	SendLockScreen               func()
-	SendFile                     func()
-	DismissFileTransfer          func()
-	TriggerFileTransferAction    func()
-	ToggleDiagnostics            func()
+	Tr                        func(string) string
+	TogglePopover             func(name string)
+	ClosePopovers             func()
+	SelectMonitor             func(index int)
+	SetFitMode                func(mode int)
+	SnapWindowToAspect        func()
+	SetQualityPreset          func(preset int)
+	SetFPSIdx                 func(index int)
+	SetResolutionIdx          func(index int)
+	SetCodec                  func(codec string)
+	SetCodecIdx               func(index int)
+	SetDecoderIdx             func(index int)
+	SelectTURNNode            func(host string)
+	RefreshTURNNodes          func()
+	ChangeBitrate             func(mbps int)
+	CommitBitrate             func(mbps int)
+	ResetBitrateAuto          func()
+	RefreshLinkSpeed          func()
+	ToggleSharpText444        func(bool)
+	ToggleAudio               func(bool)
+	ToggleMic                 func(bool)
+	ToggleClipboardSync       func(bool)
+	ToggleSwapCmdCtrl         func(bool)
+	ToggleLockOnDisconnect    func(bool)
+	RequestAddGuestDevice     func()
+	TogglePrivacy             func(bool)
+	ToggleRelativeMouse       func(bool)
+	ToggleGamepad             func(bool)
+	SendShowAllWindows        func()
+	SendShowDesktop           func()
+	SendCtrlAltDel            func()
+	SendLockScreen            func()
+	SendFile                  func()
+	DismissFileTransfer       func()
+	TriggerFileTransferAction func()
+	ToggleDiagnostics         func()
 	// ClearLocalViewOnly exits a watch-only session the user started (the
 	// View-only chip is otherwise a dead end: localViewOnly has no other UI).
-	ClearLocalViewOnly            func()
+	ClearLocalViewOnly           func()
 	CopyDiagnostics              func()
 	ToggleFullscreen             func()
 	ToggleFullscreenChromeHidden func()
@@ -219,9 +214,6 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.SetCodecIdx == nil {
 		out.SetCodecIdx = func(int) {}
-	}
-	if out.SetEncoderSpeedIdx == nil {
-		out.SetEncoderSpeedIdx = func(int) {}
 	}
 	if out.SetDecoderIdx == nil {
 		out.SetDecoderIdx = func(int) {}
@@ -297,6 +289,9 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.ToggleDiagnostics == nil {
 		out.ToggleDiagnostics = func() {}
+	}
+	if out.ClearLocalViewOnly == nil {
+		out.ClearLocalViewOnly = func() {}
 	}
 	if out.CopyDiagnostics == nil {
 		out.CopyDiagnostics = func() {}

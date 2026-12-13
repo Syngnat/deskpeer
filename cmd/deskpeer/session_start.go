@@ -22,6 +22,8 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 	if a == nil {
 		return
 	}
+	wantViewOnly := params.viewOnly || a.connectViewOnly
+	a.connectViewOnly = false
 	guestMode := params.forceGuestMode || a.guestMode
 	clearPendingGuest := func() {
 		if !params.forceGuestMode && a.guestMode {
@@ -205,15 +207,12 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 		actualPanX: 0.5, actualPanY: 0.5,
 		textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool),
 		lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444,
-		encoderSpeed:    protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed),
-		lowLatency:      a.localPrefs.LowLatency,
 		swapCmdCtrl:     resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform),
 		clipboardWakeCh: make(chan struct{}, 1), done: make(chan struct{}),
 		systemPlayer: sysPlayer, micPlayer: micPlayer, previewOwner: previewOwner,
 		decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
 	}
-	cs.localViewOnly.Store(params.viewOnly || a.connectViewOnly)
-	a.connectViewOnly = false
+	cs.localViewOnly.Store(wantViewOnly)
 	cs.connecting.Store(true)
 	// Mirror fileMgr into the atomic pointer so isFileManagerOpen/isFilesMode can
 	// run on the per-frame video hot path without taking cs.mu.

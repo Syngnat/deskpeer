@@ -51,14 +51,14 @@ func computeIMECaretRect(bounds ui.Rect, nx, ny float32, fitMode, srcW, srcH int
 // TextCaret so IME candidate windows follow the remote caret.
 func (cs *controllerSession) imeCaretRect(c *ui.Context) ui.Rect {
 	fallback := ui.Rect{X: 0, Y: 0, W: 1, H: imeCaretHeight}
-	if cs == nil || c == nil || cs.bitmap == nil {
+	if cs == nil || c == nil {
 		return fallback
 	}
 	bounds := cs.screen.Bounds(c)
 	if bounds.W <= 0 || bounds.H <= 0 {
 		return fallback
 	}
-	srcW, srcH := cs.bitmap.Size()
+	srcW, srcH := cs.remoteFrameSize()
 	cs.inputMu.Lock()
 	nx, ny := float32(cs.lastPointerX), float32(cs.lastPointerY)
 	cs.inputMu.Unlock()

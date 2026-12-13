@@ -242,10 +242,27 @@ type darwinInjector struct {
 	boundsAt         time.Time
 	boundsRefreshing bool
 	fetchBounds      func() image.Rectangle
+	secureInputFn    func() bool
+	postKeyFn        func(code uint16, down, isMod bool, flags uint64)
 	trustedUntil     time.Time
 }
 
 func newPlatformInjector() Injector { return &darwinInjector{lastClickBtn: -1} }
+
+func (d *darwinInjector) isSecureInputEnabled() bool {
+	if d.secureInputFn != nil {
+		return d.secureInputFn()
+	}
+	return C.deskpeer_secure_input_enabled() != 0
+}
+
+func (d *darwinInjector) postKey(code uint16, down, isMod bool, flags uint64) {
+	if d.postKeyFn != nil {
+		d.postKeyFn(code, down, isMod, flags)
+		return
+	}
+	C.deskpeer_post_key(C.uint16_t(code), C.int(boolInt(down)), C.int(boolInt(isMod)), C.uint64_t(flags))
+}
 
 func (d *darwinInjector) Inject(event Event) error {
 	if err := Validate(event); err != nil {
@@ -269,12 +286,15 @@ func (d *darwinInjector) Inject(event Event) error {
 		absEv.Action = "move"
 		return d.injectMouse(absEv)
 	case "key":
-		if C.deskpeer_secure_input_enabled() != 0 {
+		// Always allow key-up events through even while macOS Secure Input is
+		// active so heldKeys and modFlags clear cleanly instead of leaking
+		// stuck modifiers across Secure Input exit or session reconnects.
+		if event.Action != "up" && d.isSecureInputEnabled() {
 			return ErrSecureInput
 		}
 		return d.injectDarwinKey(event)
 	case "text":
-		if C.deskpeer_secure_input_enabled() != 0 {
+		if d.isSecureInputEnabled() {
 			return ErrSecureInput
 		}
 		units := utf16.Encode([]rune(event.Text))
@@ -674,7 +694,7 @@ func (d *darwinInjector) injectDarwinKey(event Event) error {
 	d.modFlags = darwinModifierFlagsForHeldKeys(d.heldKeys)
 	flags := d.modFlags
 	d.mu.Unlock()
-	C.deskpeer_post_key(C.uint16_t(code), C.int(boolInt(down)), C.int(boolInt(isMod)), C.uint64_t(flags))
+	d.postKey(code, down, isMod, flags)
 	return nil
 }
 

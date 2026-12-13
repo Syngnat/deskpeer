@@ -406,7 +406,6 @@
 "终端已连接，输入命令开始操作。" = "Terminal connected. Enter a command to begin.";
 "终端进程已退出（退出码 %ld）" = "Terminal exited (exit code %ld)";
 "终端输入队列繁忙，请稍候再试。" = "Terminal input queue is busy. Please try again shortly.";
-"编码速度" = "Encoder speed";
 "编码 Agent 消息失败。" = "Failed to encode Agent message.";
 "编辑" = "Edit";
 "编辑中" = "Editing";
@@ -414,10 +413,8 @@
 "网络请求失败，请检查网络后重试。" = "Network request failed. Check your connection and try again.";
 "网络连接暂时中断，正在等待自动恢复…" = "Network connection interrupted, waiting to recover…";
 "自动" = "Auto";
-"自动 · %@" = "Auto · %@";
 "自动使用默认官方 STUN / TURN 中继，无需填写任何配置。" = "Uses official server STUN / TURN relays automatically. No fields required.";
 "自动按延迟选择最快可用 TURN 服务器，也可手动指定中继节点。" = "Auto picks the lowest-latency reachable TURN server. Choose a node manually to pin relay traffic.";
-"自动按被控端 CPU 性能选择，编码跟不上时自动降档。" = "Auto picks by the remote computer's CPU and steps down if encoding can't keep up.";
 "自动选择（最低延迟）" = "Auto (lowest latency)";
 "自动（%ld Mbps）" = "Auto (%ld Mbps)";
 "自建" = "Custom";
@@ -501,6 +498,7 @@
 "远程终端通道未就绪，请稍候重试。" = "Remote terminal channel is not ready yet. Please try again shortly.";
 "远端桌面视频暂时不可用（正在重新配置采集或处于安全桌面），正在等待恢复…" = "Remote desktop video is temporarily unavailable (reconfiguring capture or on a secure desktop); waiting to resume…";
 "远端电脑正处于 Windows 锁屏或 UAC 弹窗界面，请在被控端「设置」中启用 DeskPeer 系统服务。" = "Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC.";
+"远端 Mac 正处于安全输入模式（如密码框、终端安全键盘输入或 1Password），macOS 会拦截模拟按键。请点击远端普通输入框后继续。" = "The remote Mac is in secure keyboard entry (a password field, Terminal secure entry or 1Password has focus), so macOS drops synthetic keys. Click a normal text field on the remote Mac to continue.";
 "远端返回的单帧数据过大，已拦截该消息。" = "Remote frame exceeded the maximum allowed size and was dropped.";
 "连接" = "Connect";
 "连接 Agent CLI" = "Connect Agent CLI";

@@ -14,7 +14,6 @@ struct N4SessionView: View {
     let onSensitivityChange: (Double) -> Void
     let onHapticsChange: (Bool) -> Void
     let onCodecChange: (VideoCodec) -> Void
-    let onEncoderSpeedChange: (EncoderSpeed) -> Void
     let onBitrateChange: (Int) -> Void
     let onEscalate: (SessionKind, String?) -> Void
     let onRetryWithTurn: () -> Void
@@ -50,13 +49,13 @@ struct N4SessionView: View {
         engine: WebRTCSessionEngine, chromeStore: SessionChromeStore, agentStore: SessionAgentStore, terminalStore: SessionTerminalStore, fileStore: SessionFileManagerStore, telemetry: SessionTelemetryStore,
         initialPointerMode: String, initialSensitivity: Double, initialHaptics: Bool,
         onSensitivityChange: @escaping (Double) -> Void, onHapticsChange: @escaping (Bool) -> Void,
-        onCodecChange: @escaping (VideoCodec) -> Void = { _ in }, onEncoderSpeedChange: @escaping (EncoderSpeed) -> Void = { _ in },
+        onCodecChange: @escaping (VideoCodec) -> Void = { _ in },
         onBitrateChange: @escaping (Int) -> Void = { _ in }, onEscalate: @escaping (SessionKind, String?) -> Void = { _, _ in }, onRetryWithTurn: @escaping () -> Void, onDisconnect: @escaping () -> Void
     ) {
         self.engine = engine; self.chromeStore = chromeStore; self.agentStore = agentStore
         self.terminalStore = terminalStore; self.fileStore = fileStore; self.telemetry = telemetry
         self.onSensitivityChange = onSensitivityChange; self.onHapticsChange = onHapticsChange
-        self.onCodecChange = onCodecChange; self.onEncoderSpeedChange = onEncoderSpeedChange
+        self.onCodecChange = onCodecChange
         self.onBitrateChange = onBitrateChange; self.onEscalate = onEscalate; self.onRetryWithTurn = onRetryWithTurn; self.onDisconnect = onDisconnect
         self._pointerMode = State(initialValue: initialPointerMode == "virtual_mouse" ? .virtualMouse : .directTouch)
         self._sensitivity = State(initialValue: initialSensitivity)
@@ -131,7 +130,6 @@ struct N4SessionView: View {
                     onSelectMonitor: { id in engine.switchMonitor(id); viewportStore.resetZoom(); activeDrawer = .none },
                     onFps: { engine.selectFps($0) }, onResolution: { engine.selectResolution($0) },
                     onCodec: { codec in engine.selectCodec(codec); onCodecChange(codec) },
-                    onEncoderSpeed: { speed in engine.selectEncoderSpeed(speed); onEncoderSpeedChange(speed) },
                     onBitrateMbps: { mbps in engine.selectBitrateCapMbps(mbps); onBitrateChange(mbps) },
                     onRetryWithTurn: { activeDrawer = .none; onRetryWithTurn() },
                     onSensitivityChange: onSensitivityChange, onHapticsChange: onHapticsChange

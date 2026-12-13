@@ -255,13 +255,6 @@
     <string name="quality_bitrate_auto">Auto</string>
     <string name="quality_bitrate_auto_value">Auto (%1$d Mbps)</string>
     <string name="quality_bitrate_mbps">%1$d Mbps</string>
-    <string name="quality_encoder_speed">Encoder speed</string>
-    <string name="quality_encoder_speed_auto">Auto</string>
-    <string name="quality_encoder_speed_quality">Quality</string>
-    <string name="quality_encoder_speed_balanced">Balanced</string>
-    <string name="quality_encoder_speed_fast">Smooth</string>
-    <string name="quality_encoder_speed_auto_active">Auto · %1$s</string>
-    <string name="quality_encoder_speed_hint">Auto picks by the remote computer\'s CPU and steps down if encoding can\'t keep up.</string>
     <string name="quality_codec_active">Active: %1$s</string>
     <string name="quality_codec_auto">Auto (AV1/VP9/VP8)</string>
     <string name="quality_codec_vp9">VP9</string>
@@ -358,6 +351,7 @@
     <string name="session_error_input_failed">The remote computer could not inject input. Check input or Accessibility permissions for DeskPeer (or elevate DeskPeer as administrator on Windows) and try again.</string>
     <string name="session_error_input_privilege">Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window.</string>
     <string name="session_error_input_secure_desktop">Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC.</string>
+    <string name="session_error_input_secure_input">The remote Mac is in secure keyboard entry (a password field, Terminal secure entry or 1Password has focus), so macOS drops synthetic keys. Click a normal text field on the remote Mac to continue.</string>
     <string name="session_error_sas_requires_service">Ctrl+Alt+Del was not sent: the remote Windows PC must run DeskPeer System Service. On the remote PC, open DeskPeer Settings and click Enable System Service.</string>
     <string name="session_error_desktop_unavailable">Remote desktop video is temporarily unavailable while capture reconfigures or the secure desktop is active. Waiting to resume…</string>
     <string name="session_error_audio_capture_failed">Audio capture failed on the target computer.</string>

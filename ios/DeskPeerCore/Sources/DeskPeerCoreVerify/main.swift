@@ -2434,6 +2434,8 @@ struct DeskPeerCoreVerify {
             expect(RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeDesktopUnavailable, message: transientMsg) == RemoteSessionPolicy.desktopUnavailableWarningText, "desktop_unavailable localized")
             expect(RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSASService, message: "service required") == RemoteSessionPolicy.sasRequiresServiceWarningText, "SAS error localized")
             expect(RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSecureDesktop, message: "lock screen") == RemoteSessionPolicy.secureDesktopRequiresServiceWarningText, "secure desktop error localized")
+            expect(!RemoteSessionPolicy.isFatalRemoteError(code: RemoteSessionPolicy.errorCodeInputSecureInput, message: "secure keyboard entry"), "secure input error is non-fatal")
+            expect(RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSecureInput, message: "secure keyboard entry") == RemoteSessionPolicy.secureInputWarningText, "secure input error localized")
             expect(RemoteSessionPolicy.localizedRemoteError(code: "input_privilege_required", message: "Remote PC is on the Windows lock screen or UAC prompt.") == RemoteSessionPolicy.secureDesktopRequiresServiceWarningText, "legacy lock screen input_privilege_required localized")
 
             let display2Primary = [

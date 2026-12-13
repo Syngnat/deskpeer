@@ -33,7 +33,6 @@ struct N4SessionDrawerHost: View {
     let onFps: (Int) -> Void
     let onResolution: (ResolutionPreset) -> Void
     let onCodec: (VideoCodec) -> Void
-    let onEncoderSpeed: (EncoderSpeed) -> Void
     let onBitrateMbps: (Int) -> Void
     let onRetryWithTurn: () -> Void
     let onSensitivityChange: (Double) -> Void
@@ -60,7 +59,6 @@ struct N4SessionDrawerHost: View {
                     onFps: onFps,
                     onResolution: onResolution,
                     onCodec: onCodec,
-                    onEncoderSpeed: onEncoderSpeed,
                     onBitrateMbps: onBitrateMbps,
                     onRetryWithTurn: onRetryWithTurn,
                     onDismiss: { activeDrawer = .none }

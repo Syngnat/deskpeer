@@ -59,7 +59,7 @@ type n4SessionCacheKey struct {
 	selectedMon            int
 	videoFPSIdx            int
 	videoResIdx            int
-	encoderSpeed           string
+	localViewOnly          bool
 	turnProbeBusy          bool
 	preferredTURN          string
 	tabsVersion            uint64
@@ -180,7 +180,7 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		clipboardSync:          cs.clipboardSyncEnabled.Load(),
 		relayActive:            cs.videoRelayActive.Load(),
 		chroma444:              cs.videoChroma444Active.Load(),
-		sharpText444:           cs.sharpText444,
+		sharpText444:           cs.sharpText444Enabled(),
 		swapCmdCtrl:            cs.swapCmdCtrl,
 		lockOnDisconnect:       cs.lockOnDisconnect.Load(),
 		renderedFPS:            cs.renderedFPS.Load(),
@@ -195,7 +195,7 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		selectedMon:            cs.selectedMonitor,
 		videoFPSIdx:            cs.videoFPSIndex,
 		videoResIdx:            cs.videoResolutionIndex,
-		encoderSpeed:           cs.encoderSpeed,
+		localViewOnly:          cs.localViewOnly.Load(),
 		turnProbeBusy:          a.turnProbeBusy,
 		preferredTURN:          a.preferredTURNNode(),
 		fileDragOver:           cs.fileDragOver.Load(),
@@ -388,7 +388,8 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.Terminal = cs.terminalSnapshot()
 	st.Agent = cs.agentSnapshot()
 	st.Files = cs.fileManagerSnapshot()
-	st.ViewOnly = !st.Terminal.Active && !st.Agent.Active && !st.Files.Standalone && ((!access.Mouse && !access.Keyboard) || cs.localViewOnly.Load())
+	st.LocalViewOnly = !st.Terminal.Active && !st.Agent.Active && !st.Files.Standalone && cs.localViewOnly.Load()
+	st.ViewOnly = !st.Terminal.Active && !st.Agent.Active && !st.Files.Standalone && ((!access.Mouse && !access.Keyboard) || st.LocalViewOnly)
 	st.FilesDisabled = !cs.filesAvailable() || !access.Files || st.Agent.Active || st.Terminal.IsShellSession
 	st.KeyboardAllowed = access.Keyboard || st.Terminal.Active || st.Agent.Active
 	if !stage.Visible {
@@ -481,12 +482,6 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 		st.SharpText444 = sharpOn
 		st.SharpTextDisabled = sharpDisabled
 		st.SharpTextSubtitle = sharpSub
-	}
-	st.EncoderSpeedOptions = desktopEncoderSpeedOptionLabels()
-	st.SelectedEncoderSpeedIdx = desktopEncoderSpeedIndex(cs.encoderSpeed)
-	st.EncoderSpeedDisabled, st.EncoderSpeedHint = cs.encoderSpeedUIState()
-	if !st.EncoderSpeedDisabled && cs.encoderSpeed == "" {
-		st.ActiveEncoderSpeedLabel = cs.activeEncoderSpeedLabel()
 	}
 	st.Fullscreen = sessionWindowFullscreen(a, cs)
 	st.FullscreenChromeHidden, st.FullscreenChromePeek = a.fullscreenChromeEffectiveState(cs, stage.Visible, st.Fullscreen)
@@ -612,9 +607,7 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				return
 			}
 			if preset >= 0 && preset < len(cs.resolutionPresets) {
-				cs.videoResolutionIndex = preset
-				cs.status = fmt.Sprintf(tr("Resolution: %s"), cs.resolutionPresets[preset].Name)
-				cs.sendVideoSettings()
+				cs.applyVideoResolutionChoice(preset)
 				cs.markUIStateDirty()
 			}
 		},
@@ -622,31 +615,19 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			if cs == nil || idx < 0 || idx >= len(protocol.VideoFPSOptions) {
 				return
 			}
-			cs.videoFPSIndex = idx
-			cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[idx])
-			cs.sendVideoSettings()
+			cs.applyVideoFPSChoice(idx)
 			cs.markUIStateDirty()
 		},
 		SetResolutionIdx: func(idx int) {
 			if cs == nil || idx < 0 || idx >= len(cs.resolutionPresets) {
 				return
 			}
-			if cs.videoResolutionIndex != idx {
-				cs.videoResolutionIndex = idx
-				cs.status = fmt.Sprintf(tr("Resolution: %s"), cs.resolutionPresets[idx].Name)
-				cs.sendVideoSettings()
-				cs.markUIStateDirty()
-			}
+			cs.applyVideoResolutionChoice(idx)
+			cs.markUIStateDirty()
 		},
 		SetCodecIdx: func(idx int) {
 			if cs != nil {
 				cs.applyVideoCodecChoice(idx)
-				cs.markUIStateDirty()
-			}
-		},
-		SetEncoderSpeedIdx: func(idx int) {
-			if cs != nil {
-				cs.applyEncoderSpeedChoice(idx)
 				cs.markUIStateDirty()
 			}
 		},
@@ -793,9 +774,8 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			}
 		},
 		ClearLocalViewOnly: func() {
-			if cs != nil && cs.localViewOnly.Swap(false) {
-				cs.status = tr("Input enabled")
-				cs.markUIStateDirty()
+			if cs != nil {
+				cs.clearLocalViewOnly()
 			}
 		},
 		CopyDiagnostics: func() {

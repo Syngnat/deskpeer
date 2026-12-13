@@ -35,7 +35,6 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.TurnNodeInfo
-import top.syngnat.deskpeer.core.session.EncoderSpeed
 import top.syngnat.deskpeer.core.session.ResolutionPreset
 import top.syngnat.deskpeer.core.session.SessionQuality
 import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
@@ -53,7 +52,6 @@ fun N4QualityDrawerContent(
     quality: SessionQuality,
     availableCodecs: List<VideoCodec>,
     activeCodec: VideoCodec,
-    activeEncoderSpeed: EncoderSpeed? = null,
     fps: Int?,
     frameWidth: Int?,
     frameHeight: Int?,
@@ -74,7 +72,6 @@ fun N4QualityDrawerContent(
     onFps: (Int) -> Unit,
     onResolution: (ResolutionPreset) -> Unit,
     onCodec: (VideoCodec) -> Unit,
-    onEncoderSpeed: (EncoderSpeed) -> Unit = {},
     onBitrateMbps: (Int) -> Unit,
     onSelectTurnNode: (String) -> Unit = {},
     onRefreshTurnNodes: () -> Unit = {},
@@ -159,12 +156,6 @@ fun N4QualityDrawerContent(
             )
         }
 
-        N4EncoderSpeedBlock(
-            selected = quality.encoderSpeed,
-            active = activeEncoderSpeed,
-            onEncoderSpeed = onEncoderSpeed,
-        )
-
         val isTurnSession = isForceTurn || pathLabel.equals("TURN", ignoreCase = true)
         N4BitrateControlBlock(
             bitrateCapMbps = quality.maxBitrateMbps,
@@ -204,39 +195,6 @@ fun N4QualityDrawerContent(
             Text(stringResource(R.string.session_switch_turn), color = n4.stageAccent, fontSize = N4TokensGen.TextSm, fontWeight = FontWeight.SemiBold)
         }
     }
-}
-
-@Composable
-private fun N4EncoderSpeedBlock(
-    selected: EncoderSpeed,
-    active: EncoderSpeed?,
-    onEncoderSpeed: (EncoderSpeed) -> Unit,
-) {
-    val n4 = LocalN4Palette.current
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.quality_encoder_speed), color = n4.stageMuted, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.SemiBold)
-        if (selected == EncoderSpeed.AUTO && active != null) {
-            val activeLabel = when (active) {
-                EncoderSpeed.QUALITY -> stringResource(R.string.quality_encoder_speed_quality)
-                EncoderSpeed.BALANCED -> stringResource(R.string.quality_encoder_speed_balanced)
-                EncoderSpeed.FAST -> stringResource(R.string.quality_encoder_speed_fast)
-                EncoderSpeed.AUTO -> stringResource(R.string.quality_encoder_speed_auto)
-            }
-            Text(
-                stringResource(R.string.quality_encoder_speed_auto_active, activeLabel),
-                color = n4.stageAccent,
-                fontSize = N4TokensGen.TextXs,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-        N4StageChip(stringResource(R.string.quality_encoder_speed_auto), selected == EncoderSpeed.AUTO, { onEncoderSpeed(EncoderSpeed.AUTO) }, Modifier.weight(1f))
-        N4StageChip(stringResource(R.string.quality_encoder_speed_quality), selected == EncoderSpeed.QUALITY, { onEncoderSpeed(EncoderSpeed.QUALITY) }, Modifier.weight(1f))
-        N4StageChip(stringResource(R.string.quality_encoder_speed_balanced), selected == EncoderSpeed.BALANCED, { onEncoderSpeed(EncoderSpeed.BALANCED) }, Modifier.weight(1f))
-        N4StageChip(stringResource(R.string.quality_encoder_speed_fast), selected == EncoderSpeed.FAST, { onEncoderSpeed(EncoderSpeed.FAST) }, Modifier.weight(1f))
-    }
-    Text(stringResource(R.string.quality_encoder_speed_hint), color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
 }
 
 @Composable

@@ -95,7 +95,6 @@ fun N4SessionDrawerHost(
                     quality = live.quality,
                     availableCodecs = live.negotiatedVideoCodecs,
                     activeCodec = live.videoCodec,
-                    activeEncoderSpeed = live.activeEncoderSpeed,
                     fps = live.fps,
                     frameWidth = live.frameWidth,
                     frameHeight = live.frameHeight,
@@ -121,7 +120,6 @@ fun N4SessionDrawerHost(
                             viewModel.uiState.value.accountPreferences.copy(defaultCodec = codec.wireValue),
                         )
                     },
-                    onEncoderSpeed = { speed -> viewModel.setEncoderSpeed(speed) },
                     onBitrateMbps = { mbps -> viewModel.setSessionBitrateCapMbps(mbps) },
                     onSelectTurnNode = { host ->
                         onDismiss()
