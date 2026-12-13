@@ -666,6 +666,12 @@
     <string name="agent_workspace_select">Select</string>
     <string name="agent_workspace_sessions_count">%1$d sessions</string>
     <string name="agent_history_source_native">Native</string>
+    <string name="agent_history_source_cli">CLI</string>
+    <string name="agent_history_source_client">Client</string>
+    <string name="agent_history_scope_current">Current workspace (%1$d)</string>
+    <string name="agent_history_scope_all">All workspaces (%1$d)</string>
+    <string name="agent_history_filter_all">All</string>
+    <string name="agent_history_show_all_workspaces">Show all workspaces (%1$d)</string>
     <string name="agent_history_active_badge">Active</string>
     <string name="agent_open_history_desc">Conversation history</string>
     <string name="agent_open_agents_desc">Switch Agent</string>

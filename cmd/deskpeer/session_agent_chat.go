@@ -215,10 +215,7 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 	as.mu.Unlock()
 
 	if requestHistory {
-		_ = cs.sendAgentMsg(protocol.AgentMessage{
-			Type:      protocol.AgentMsgHistoryList,
-			RequestID: protocol.NewID(),
-		})
+		cs.requestAgentHistoryForCurrent()
 	}
 	if throttle {
 		cs.scheduleAgentUIRefresh()
@@ -446,6 +443,8 @@ func (cs *controllerSession) selectAgent(agentID string) {
 	if changed {
 		cancelRunID = as.discardActiveRunLocked()
 		as.conversationID = ""
+		as.historyOrigin = ""
+		as.historyQuery = ""
 		as.errText = ""
 	}
 	if !desc.SupportsStream && desc.SupportsPty {
@@ -462,11 +461,16 @@ func (cs *controllerSession) selectAgent(agentID string) {
 		}
 	} else if changed && as.viewMode == 1 {
 		reopenPTY = true
+	} else if changed && as.ptyOpenSent.Load() {
+		closePTY = true
 	}
 	as.mu.Unlock()
 
 	if cancelRunID != "" {
 		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
+	}
+	if changed {
+		cs.requestAgentHistoryForCurrent()
 	}
 	if closePTY {
 		cs.closeAgentPTY()
@@ -501,8 +505,7 @@ func (cs *controllerSession) setAgentDraft(val string) {
 
 func (cs *controllerSession) submitAgentDraft(text string) bool {
 	trimmed := strings.TrimSpace(text)
-	switch strings.ToLower(trimmed) {
-	case "/diff", "/test", "/undo", "/status", "/screenshot", "/review", "/handoff":
+	if uibridge.IsDeskPeerSlashShortcut(trimmed) {
 		cs.selectAgentSlashCommand(trimmed)
 		return true
 	}

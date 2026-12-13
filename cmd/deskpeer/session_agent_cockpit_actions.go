@@ -161,15 +161,34 @@ func (cs *controllerSession) closeAgentFilePreview() {
 	cs.updateSessionUI(func() {})
 }
 
+func selectedAgentSlashCommandsLocked(as *sessionAgentState) []uibridge.AgentSlashCommand {
+	if as == nil {
+		return nil
+	}
+	desc := findAgentDescriptor(as.agents, as.selectedAgentID)
+	if desc == nil || len(desc.SlashCommands) == 0 {
+		return nil
+	}
+	out := make([]uibridge.AgentSlashCommand, 0, len(desc.SlashCommands))
+	for _, sc := range desc.SlashCommands {
+		out = append(out, uibridge.AgentSlashCommand{
+			Command:     sc.Command,
+			Description: sc.Description,
+			Scope:       "cli",
+		})
+	}
+	return out
+}
+
 func (cs *controllerSession) updateAgentComposerMenus(draft string) {
 	as := cs.ensureAgentState()
 	if as == nil {
 		return
 	}
-	slashCmds := uibridge.FilterSlashCommands(draft, tr)
 	atQuery, atActive := uibridge.ExtractAtQuery(draft)
 
 	as.mu.Lock()
+	slashCmds := uibridge.FilterSlashCommandsFor(draft, selectedAgentSlashCommandsLocked(as), tr)
 	ck := as.ensureCockpitLocked()
 	ck.slashMenuOpen = len(slashCmds) > 0
 	ck.atMenuOpen = atActive
@@ -197,10 +216,42 @@ func (cs *controllerSession) updateAgentComposerMenus(draft string) {
 	}
 }
 
-func (cs *controllerSession) selectAgentSlashCommand(cmd string) {
-	c := strings.ToLower(strings.TrimSpace(cmd))
-	cs.setAgentDraft("")
+func (cs *controllerSession) dismissAgentComposerMenus() {
 	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	changed := ck.slashMenuOpen || ck.atMenuOpen
+	ck.slashMenuOpen = false
+	ck.atMenuOpen = false
+	as.mu.Unlock()
+	if changed {
+		cs.updateSessionUI(func() {})
+	}
+}
+
+func (cs *controllerSession) selectAgentSlashCommand(cmd string) {
+	trimmed := strings.TrimSpace(cmd)
+	c := strings.ToLower(trimmed)
+	as := cs.ensureAgentState()
+	if !uibridge.IsDeskPeerSlashShortcut(c) {
+		if as != nil && trimmed != "" {
+			if !strings.HasPrefix(trimmed, "/") {
+				trimmed = "/" + trimmed
+			}
+			as.mu.Lock()
+			as.draft = trimmed + " "
+			ck := as.ensureCockpitLocked()
+			ck.slashMenuOpen = false
+			as.composerFocusPending = true
+			as.mu.Unlock()
+			cs.updateSessionUI(func() {})
+		}
+		return
+	}
+	cs.setAgentDraft("")
 	if as != nil {
 		as.mu.Lock()
 		as.ensureCockpitLocked().slashMenuOpen = false
@@ -234,6 +285,7 @@ func (cs *controllerSession) selectAgentAtFile(path string) {
 	ck := as.ensureCockpitLocked()
 	ck.atMenuOpen = false
 	ck.atQuery = ""
+	as.composerFocusPending = true
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
 }

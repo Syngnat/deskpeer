@@ -144,7 +144,7 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 		limit = MaxHistoryItems
 	}
 	filterAgent := strings.ToLower(strings.TrimSpace(agentID))
-	res := scanNativeHome(home, false, true)
+	res := scanNativeHomeForAgent(home, filterAgent, false, true)
 	if len(res.sessions) == 0 {
 		return nil
 	}
@@ -166,15 +166,24 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 		item.Cwd = realCwd
 		item.Title = sanitizeHistoryTitle(item.Title)
 		item.Source = HistorySourceNative
+		item.Origin = normalizeHistoryOrigin(item.Origin, HistoryOriginCLI)
 		k := item.AgentID + "\x00" + item.ConversationID
 		if prev, ok := dedup[k]; ok {
 			if item.UpdatedAt > prev.UpdatedAt {
 				if item.Title == "" {
 					item.Title = prev.Title
 				}
+				if item.Origin == "" {
+					item.Origin = prev.Origin
+				}
 				dedup[k] = item
-			} else if prev.Title == "" && item.Title != "" {
-				prev.Title = item.Title
+			} else {
+				if prev.Title == "" && item.Title != "" {
+					prev.Title = item.Title
+				}
+				if prev.Origin == "" && item.Origin != "" {
+					prev.Origin = item.Origin
+				}
 				dedup[k] = prev
 			}
 		} else {
@@ -187,7 +196,9 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 		out = append(out, item)
 	}
 	sortHistoryItems(out)
-	if len(out) > limit {
+	if filterAgent == "" {
+		out = capHistoryBalanced(out, limit)
+	} else if len(out) > limit {
 		out = out[:limit]
 	}
 	if len(out) == 0 {
@@ -197,12 +208,22 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 }
 
 func scanNativeHome(home string, wantWorkspaces, wantSessions bool) *nativeDiscoveryResult {
+	return scanNativeHomeForAgent(home, "", wantWorkspaces, wantSessions)
+}
+
+func scanNativeHomeForAgent(home, filterAgent string, wantWorkspaces, wantSessions bool) *nativeDiscoveryResult {
 	res := newNativeDiscoveryResult()
+	agent := strings.ToLower(strings.TrimSpace(filterAgent))
+	scanAll := wantWorkspaces || agent == ""
 	if err := withConsoleUserImpersonation(func() error {
-		scanClaudeMetadata(home, res, wantWorkspaces, wantSessions)
-		scanCodexMetadata(home, res, wantWorkspaces, wantSessions)
-		if wantWorkspaces {
-			scanAntigravityGeminiWorkspaces(home, res)
+		if scanAll || agent == KindClaude {
+			scanClaudeMetadata(home, res, wantWorkspaces, wantSessions)
+		}
+		if scanAll || agent == KindCodex {
+			scanCodexMetadata(home, res, wantWorkspaces, wantSessions)
+		}
+		if scanAll || agent == KindAgy {
+			scanAntigravityMetadata(home, res, wantWorkspaces, wantSessions)
 		}
 		return nil
 	}); err != nil {
@@ -283,6 +304,7 @@ func scanClaudeMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces,
 				Title:          s.title,
 				UpdatedAt:      s.updatedAt,
 				Source:         HistorySourceNative,
+				Origin:         HistoryOriginCLI,
 			})
 		}
 	}

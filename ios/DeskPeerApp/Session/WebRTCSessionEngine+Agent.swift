@@ -89,10 +89,13 @@ extension WebRTCSessionEngine {
     public func requestAgentHistory() {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
+            let aid = self.state.agentState.selectedAgentId.trimmingCharacters(in: .whitespacesAndNewlines)
             _ = self.sendAgentMessage(
                 AgentMessage(
                     type: AgentMessage.typeHistoryList,
-                    requestId: Wire.newId()
+                    requestId: Wire.newId(),
+                    agentId: aid.isEmpty ? nil : aid,
+                    limit: 100
                 )
             )
         }
@@ -123,6 +126,11 @@ extension WebRTCSessionEngine {
             } else if nextAgentState.interactionMode == .pty &&
                 (previousMode != .pty || previousAgent != nextAgentState.selectedAgentId) {
                 self.reopenAgentPtyOnMain()
+            } else if previousAgent != nextAgentState.selectedAgentId {
+                self.closeAgentPtyChannelOnMain()
+            }
+            if previousAgent != nextAgentState.selectedAgentId {
+                self.requestAgentHistory()
             }
         }
     }
@@ -143,8 +151,14 @@ extension WebRTCSessionEngine {
             next.agentState = nextAgentState
             self.state = next
 
-            if nextAgentState.interactionMode == .pty && !AgentPathHelper.pathsEqual(previousCwd, nextAgentState.selectedCwd) {
-                self.reopenAgentPtyOnMain()
+            let cwdChanged = !AgentPathHelper.pathsEqual(previousCwd, nextAgentState.selectedCwd)
+            if cwdChanged {
+                if nextAgentState.interactionMode == .pty {
+                    self.reopenAgentPtyOnMain()
+                } else {
+                    self.closeAgentPtyChannelOnMain()
+                }
+                self.requestAgentHistory()
             }
         }
     }
@@ -495,28 +509,44 @@ extension WebRTCSessionEngine {
             }
 
             if mode == .pty {
-                if let activeRun = current.activeRunId, !activeRun.isEmpty {
-                    _ = self.sendAgentMessage(AgentMessage(type: AgentMessage.typeCancel, requestId: Wire.newId(), runId: activeRun))
+                let canReuse = self.withStateLock {
+                    (self.agentPtyOpenSent || self.agentPtyOpening || self.agentPtyReady) &&
+                        !current.ptyExited &&
+                        self.agentPtyOpenedAgentId == current.selectedAgentId &&
+                        AgentPathHelper.pathsEqual(self.agentPtyOpenedCwd, current.selectedCwd) &&
+                        (self.agentPtyOpenedConvId == current.conversationId || self.agentPtyOpenedConvId.isEmpty)
                 }
                 var next = self.state
-                next.agentState = AgentStreamReducer.discardActiveRun(state: current, error: nil)
                 next.agentState.interactionMode = .pty
                 next.agentState.errorBanner = nil
                 self.state = next
-                self.reopenAgentPtyOnMain()
+                if !canReuse {
+                    self.reopenAgentPtyOnMain()
+                }
             } else {
-                self.closeAgentPtyChannelOnMain()
+                // Keep live PTY alive in background across view switches.
                 var next = self.state
                 next.agentState.interactionMode = .chat
-                next.agentState.ptyReady = false
-                next.agentState.ptyExited = false
-                next.agentState.ptyExitCode = nil
-                next.agentState.ptyError = nil
-                next.agentState.ptyLines = []
-                next.agentState.ptyTitle = ""
                 next.agentState.errorBanner = nil
                 self.state = next
             }
+        }
+    }
+
+    public func exitAgentPty() {
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            self.closeAgentPtyChannelOnMain()
+            var next = self.state
+            if next.agentState.canUseChat {
+                next.agentState.interactionMode = .chat
+            }
+            next.agentState.ptyReady = false
+            next.agentState.ptyExited = true
+            next.agentState.ptyExitCode = 0
+            next.agentState.ptyError = nil
+            next.agentState.errorBanner = nil
+            self.state = next
         }
     }
 
@@ -541,10 +571,10 @@ extension WebRTCSessionEngine {
             var next = self.state
             next.agentState = AgentStreamReducer.openHistory(state: next.agentState, item: item)
             self.state = next
-            if previousMode == .pty && next.agentState.interactionMode == .chat {
-                self.closeAgentPtyChannelOnMain()
-            } else if next.agentState.interactionMode == .pty {
+            if next.agentState.interactionMode == .pty {
                 self.reopenAgentPtyOnMain()
+            } else {
+                self.closeAgentPtyChannelOnMain()
             }
         }
     }
@@ -561,6 +591,8 @@ extension WebRTCSessionEngine {
             self.state = next
             if next.agentState.interactionMode == .pty {
                 self.reopenAgentPtyOnMain()
+            } else {
+                self.closeAgentPtyChannelOnMain()
             }
         }
     }
@@ -990,6 +1022,9 @@ extension WebRTCSessionEngine {
             agentPtyOpening = false
             agentPtyReady = false
             agentPtyActiveRequestId = nil
+            agentPtyOpenedAgentId = ""
+            agentPtyOpenedCwd = ""
+            agentPtyOpenedConvId = ""
             agentPtyPendingReady = false
             agentPtyPublishScheduled = false
             agentPtyResizeWorkItem?.cancel()
@@ -1043,6 +1078,9 @@ extension WebRTCSessionEngine {
             agentPtyOpening = true
             agentPtyReady = false
             agentPtyActiveRequestId = reqId
+            agentPtyOpenedAgentId = current.selectedAgentId
+            agentPtyOpenedCwd = cwd
+            agentPtyOpenedConvId = current.conversationId
             return (ch, agentPtyCols, agentPtyRows, gen)
         }
         agentTerminalScreen.reset()

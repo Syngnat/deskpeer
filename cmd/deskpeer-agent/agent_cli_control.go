@@ -46,6 +46,27 @@ func (a *agent) agentHistoryStore() *agentcli.HistoryStore {
 	return agentcli.NewHistoryStore(histPath)
 }
 
+func (a *agent) populateCatalogSlashCommands(cat *protocol.AgentCatalog) {
+	if cat == nil {
+		return
+	}
+	homeOverride := ""
+	if a != nil {
+		homeOverride = strings.TrimSpace(a.agentNativeHome)
+	}
+	for i := range cat.Agents {
+		kind := strings.TrimSpace(cat.Agents[i].Kind)
+		if kind == "" {
+			kind = strings.TrimSpace(cat.Agents[i].ID)
+		}
+		if homeOverride != "" {
+			cat.Agents[i].SlashCommands = agentcli.DiscoverSlashCommandsForHome(homeOverride, kind)
+		} else {
+			cat.Agents[i].SlashCommands = agentcli.DiscoverSlashCommands(kind)
+		}
+	}
+}
+
 func resolveAddRootHomeFor(
 	goos string,
 	homeOverride string,

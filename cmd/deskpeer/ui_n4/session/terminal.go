@@ -29,8 +29,10 @@ func renderTerminalStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 
 		uibridge.ApplyAutoScroll(term.Scroll, term.ScrollFollow, false)
 		caretRect := uibridge.ComputeTerminalCaretRect(term.CurRow, term.CurCol, term.Scroll, 12, 12, styles.TextSM, 1.45)
-		termScroll := ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(12).Radius(styles.RadiusMD).
+		termScroll := ui.Scroll(c).Key("n4-term-scroll").WidthPercent(100).Grow(1).MinHeight(0).Padding(12).Radius(styles.RadiusMD).
 			Background(tok.ColorStageSurface).Border(1, tok.ColorStageBorder).
+			KeepScrollbars(true).
+			ScrollbarStyle(styles.ScrollbarStyle(tok, true)).
 			Cursor(ui.CursorText).
 			Focusable().
 			TextCaret(caretRect).
@@ -50,7 +52,7 @@ func renderTerminalStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 				}
 			}).
 			HandleInput(func(ev ui.InputEvent) bool {
-				if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerUp {
+				if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerUp || ev.Kind == ui.InputScroll {
 					if ev.Kind == ui.InputPointerDown && term.Handle != nil {
 						term.Handle.Focus(c)
 					}
@@ -79,8 +81,8 @@ func renderTerminalStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 			}
 		})
 
-		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.End).Shrink(0).Children(func() {
-			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+		ui.Row(c).Key("n4-term-input-row").WidthPercent(100).Gap(8).AlignItems(ui.End).Shrink(0).Children(func() {
+			ui.Box(c).Key("n4-term-input-box").Grow(1).MinWidth(0).Children(func() {
 				kit.CommandTextArea(c, tok, term.Draft, kit.CommandTextAreaOpts{
 					Placeholder: act.Translate("Type command and press Enter…"),
 					Font:        styles.TerminalFontFamily,

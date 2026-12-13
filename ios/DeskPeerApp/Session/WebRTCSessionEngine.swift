@@ -162,6 +162,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     var agentPtyOpening: Bool = false
     var agentPtyReady: Bool = false
     var agentPtyActiveRequestId: String? = nil
+    var agentPtyOpenedAgentId: String = ""
+    var agentPtyOpenedCwd: String = ""
+    var agentPtyOpenedConvId: String = ""
     var agentPtyHasMeasuredViewport: Bool = false
     var agentPtyCols: Int = 80
     var agentPtyRows: Int = 28

@@ -23,12 +23,25 @@ var terminalClipboardRead = func() (clipboard.Kind, []byte, error) {
 }
 
 func windowedTerminalSnapshot(scr *terminal.Screen) (styled []terminal.StyledLine, plain []string, curRow, curCol int, title string) {
+	styled, plain, curRow, curCol, _, _, _, title = windowedTerminalSnapshotMeta(scr)
+	return styled, plain, curRow, curCol, title
+}
+
+func windowedTerminalSnapshotMeta(scr *terminal.Screen) (
+	styled []terminal.StyledLine,
+	plain []string,
+	curRow, curCol int,
+	visibleScrollback, cols, rows int,
+	title string,
+) {
 	if scr == nil {
-		return nil, nil, 0, 0, ""
+		return nil, nil, 0, 0, 0, 0, 0, ""
 	}
-	styled, plain, curRow, curCol, _, _, title = scr.StyledSnapshot()
+	scrollbackLen := scr.ScrollbackLen()
+	styled, plain, curRow, curCol, cols, rows, title = scr.StyledSnapshot()
+	drop := 0
 	if len(plain) > maxTerminalDisplayLines {
-		drop := len(plain) - maxTerminalDisplayLines
+		drop = len(plain) - maxTerminalDisplayLines
 		plain = plain[drop:]
 		if drop <= len(styled) {
 			styled = styled[drop:]
@@ -38,7 +51,250 @@ func windowedTerminalSnapshot(scr *terminal.Screen) (styled []terminal.StyledLin
 			curRow = 0
 		}
 	}
-	return styled, plain, curRow, curCol, title
+	visibleScrollback = scrollbackLen - drop
+	if visibleScrollback < 0 {
+		visibleScrollback = 0
+	}
+	return styled, plain, curRow, curCol, visibleScrollback, cols, rows, title
+}
+
+type terminalMouseController struct {
+	mu         sync.Mutex
+	downButton int // -1 = none, 0=left, 1=middle, 2=right
+	lastCol    int
+	lastRow    int
+	wheelAccum float32
+}
+
+func (m *terminalMouseController) reset() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.downButton = -1
+	m.lastCol = 0
+	m.lastRow = 0
+	m.wheelAccum = 0
+	m.mu.Unlock()
+}
+
+func mapMyGoPointerButtonToXterm(btn int) (int, bool) {
+	switch btn {
+	case 0:
+		return 0, true // left
+	case 2:
+		return 1, true // middle
+	case 1:
+		return 2, true // right
+	default:
+		return -1, false
+	}
+}
+
+func mapMyGoModsToXterm(mods ui.Modifiers) terminal.MouseModifiers {
+	var out terminal.MouseModifiers
+	if mods&ui.Shift != 0 {
+		out |= terminal.MouseModShift
+	}
+	if mods&ui.Alt != 0 {
+		out |= terminal.MouseModMeta
+	}
+	if mods&ui.Ctrl != 0 {
+		out |= terminal.MouseModCtrl
+	}
+	return out
+}
+
+func (m *terminalMouseController) consumeWheelTicks(dy float32, precise bool) int {
+	if dy == 0 {
+		return 0
+	}
+	const trackpadStep float32 = 24
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !precise {
+		m.wheelAccum = 0
+		if dy > 0 {
+			return 1
+		}
+		return -1
+	}
+	// Reset accumulation when direction flips for responsive trackpad feel.
+	if (m.wheelAccum > 0 && dy < 0) || (m.wheelAccum < 0 && dy > 0) {
+		m.wheelAccum = 0
+	}
+	m.wheelAccum += dy
+	ticks := int(m.wheelAccum / trackpadStep)
+	if ticks != 0 {
+		m.wheelAccum -= float32(ticks) * trackpadStep
+	}
+	if ticks > 5 {
+		ticks = 5
+	} else if ticks < -5 {
+		ticks = -5
+	}
+	return ticks
+}
+
+func (m *terminalMouseController) handleEvent(
+	ev ui.InputEvent,
+	scr *terminal.Screen,
+	scroll *ui.ScrollState,
+	sel *terminalSelectionController,
+	padX, padY, fontSize, lineHeight float32,
+	visibleScrollback, gridCols, gridRows int,
+	sendBytes func([]byte),
+) bool {
+	if m == nil || scr == nil || sendBytes == nil {
+		return false
+	}
+	mode := scr.MouseMode()
+	sgr := scr.SGRMouse()
+	altScreen := scr.AltScreen()
+	shiftBypass := ev.Mods&ui.Shift != 0
+
+	if ev.Kind == ui.InputScroll {
+		if ev.DY == 0 || shiftBypass {
+			return false
+		}
+		if mode != terminal.MouseModeNone && mode != terminal.MouseModeX10 {
+			col1, row1, ok := uibridge.TerminalViewportCellFromPoint(ev.X, ev.Y, scroll, padX, padY, fontSize, lineHeight, visibleScrollback, gridCols, gridRows)
+			if !ok {
+				if !altScreen {
+					return false
+				}
+				col1, row1 = 1, 1
+			}
+			ticks := m.consumeWheelTicks(ev.DY, ev.Precise)
+			if ticks == 0 {
+				return true
+			}
+			kind := terminal.MouseWheelDown
+			count := ticks
+			if ticks < 0 {
+				kind = terminal.MouseWheelUp
+				count = -ticks
+			}
+			xMods := mapMyGoModsToXterm(ev.Mods)
+			var payload []byte
+			for i := 0; i < count; i++ {
+				payload = append(payload, terminal.EncodeMouseEvent(mode, sgr, kind, 0, col1, row1, xMods)...)
+			}
+			if len(payload) > 0 {
+				sendBytes(payload)
+			}
+			return true
+		}
+		if altScreen {
+			ticks := m.consumeWheelTicks(ev.DY, ev.Precise)
+			if ticks == 0 {
+				return true
+			}
+			keyName := "down"
+			count := ticks
+			if ticks < 0 {
+				keyName = "up"
+				count = -ticks
+			}
+			if !ev.Precise {
+				count *= 3
+			}
+			if seq, ok := lookupTerminalSpecialKeySeq(keyName, scr.ApplicationCursorKeys()); ok {
+				var payload []byte
+				for i := 0; i < count; i++ {
+					payload = append(payload, seq...)
+				}
+				sendBytes(payload)
+			}
+			return true
+		}
+		return false
+	}
+
+	if mode == terminal.MouseModeNone {
+		m.reset()
+		return false
+	}
+
+	m.mu.Lock()
+	activeDown := m.downButton
+	lastCol, lastRow := m.lastCol, m.lastRow
+	m.mu.Unlock()
+
+	switch ev.Kind {
+	case ui.InputPointerDown:
+		if shiftBypass {
+			return false
+		}
+		xBtn, okBtn := mapMyGoPointerButtonToXterm(ev.Button)
+		if !okBtn {
+			return false
+		}
+		col1, row1, ok := uibridge.TerminalViewportCellFromPoint(ev.X, ev.Y, scroll, padX, padY, fontSize, lineHeight, visibleScrollback, gridCols, gridRows)
+		if !ok {
+			return false
+		}
+		if sel != nil {
+			sel.clear()
+		}
+		m.mu.Lock()
+		m.downButton = xBtn
+		m.lastCol = col1
+		m.lastRow = row1
+		m.mu.Unlock()
+		if seq := terminal.EncodeMouseEvent(mode, sgr, terminal.MousePress, xBtn, col1, row1, mapMyGoModsToXterm(ev.Mods)); len(seq) > 0 {
+			sendBytes(seq)
+		}
+		return true
+
+	case ui.InputPointerMove:
+		if activeDown < 0 && (mode != terminal.MouseModeAny || shiftBypass) {
+			return false
+		}
+		if activeDown >= 0 && mode != terminal.MouseModeButton && mode != terminal.MouseModeAny {
+			return true
+		}
+		col1, row1, ok := uibridge.TerminalViewportCellFromPoint(ev.X, ev.Y, scroll, padX, padY, fontSize, lineHeight, visibleScrollback, gridCols, gridRows)
+		if !ok {
+			return activeDown >= 0
+		}
+		if col1 == lastCol && row1 == lastRow {
+			return activeDown >= 0
+		}
+		m.mu.Lock()
+		m.lastCol = col1
+		m.lastRow = row1
+		m.mu.Unlock()
+		if seq := terminal.EncodeMouseEvent(mode, sgr, terminal.MouseMove, activeDown, col1, row1, mapMyGoModsToXterm(ev.Mods)); len(seq) > 0 {
+			sendBytes(seq)
+		}
+		return activeDown >= 0
+
+	case ui.InputPointerUp:
+		if activeDown < 0 {
+			return false
+		}
+		m.mu.Lock()
+		btn := m.downButton
+		m.downButton = -1
+		fallbackCol, fallbackRow := m.lastCol, m.lastRow
+		m.mu.Unlock()
+		col1, row1, ok := uibridge.TerminalViewportCellFromPoint(ev.X, ev.Y, scroll, padX, padY, fontSize, lineHeight, visibleScrollback, gridCols, gridRows)
+		if !ok {
+			col1, row1 = fallbackCol, fallbackRow
+			if col1 < 1 {
+				col1 = 1
+			}
+			if row1 < 1 {
+				row1 = 1
+			}
+		}
+		if seq := terminal.EncodeMouseEvent(mode, sgr, terminal.MouseRelease, btn, col1, row1, mapMyGoModsToXterm(ev.Mods)); len(seq) > 0 {
+			sendBytes(seq)
+		}
+		return true
+	}
+	return false
 }
 
 type terminalSelectionController struct {
@@ -264,7 +520,13 @@ func (cs *controllerSession) handleTerminalPointer(ev ui.InputEvent, padX, padY,
 	if ts == nil {
 		return false
 	}
-	_, lines, _, _, _ := windowedTerminalSnapshot(ts.screen)
+	_, lines, _, _, visScrollback, cols, rows, _ := windowedTerminalSnapshotMeta(ts.screen)
+	ts.mu.Lock()
+	active := ts.ready.Load() && !ts.exited
+	ts.mu.Unlock()
+	if active && ts.mouse.handleEvent(ev, ts.screen, &ts.scroll, &ts.selection, padX, padY, fontSize, lineHeight, visScrollback, cols, rows, cs.sendTerminalBytes) {
+		return true
+	}
 	return ts.selection.handlePointer(ev, &ts.scroll, padX, padY, fontSize, lineHeight, lines)
 }
 
@@ -283,7 +545,13 @@ func (cs *controllerSession) handleAgentPtyPointer(ev ui.InputEvent, padX, padY,
 	if as == nil {
 		return false
 	}
-	_, lines, _, _, _ := windowedTerminalSnapshot(as.ptyScreen)
+	_, lines, _, _, visScrollback, cols, rows, _ := windowedTerminalSnapshotMeta(as.ptyScreen)
+	as.mu.Lock()
+	active := as.ptyReady && !as.ptyExited
+	as.mu.Unlock()
+	if active && as.ptyMouse.handleEvent(ev, as.ptyScreen, &as.ptyScroll, &as.ptySelection, padX, padY, fontSize, lineHeight, visScrollback, cols, rows, cs.sendAgentPtyBytes) {
+		return true
+	}
 	return as.ptySelection.handlePointer(ev, &as.ptyScroll, padX, padY, fontSize, lineHeight, lines)
 }
 

@@ -1396,3 +1396,15 @@
 - **证据**：`internal/input/input_darwin.go`（移除 `key`/`text` 提前返回 `ErrSecureInput`，新增 `injectDarwinSecureText`）、`internal/input/macos_keys.go`（`asciiRuneToMacKeycode`）、`internal/input/input_darwin_test.go`（`TestDarwinSecureInputPostsKeysAndSynthesizesASCIIForLockScreen` 验证安全输入下物理按键与 `"Ab1!中"` 软键盘文本均真实投递且不返回 `ErrSecureInput`）。
 - **Seen**：1×（2026-12-13）
 - **正确做法**：macOS `EnableSecureEventInput()` 的真实语义是阻止其他进程经 `CGEventTapCreate` 读取/嗅探按键，而非一律拒绝已获辅助功能权限进程的 `CGEventPost`；凡涉及锁屏/密码框输入路径必须在测试中同时覆盖桌面物理键与移动端 `text` 事件。
+
+### L-143 远程 Agent CLI 焦点稳定性、常显滚动条、非破坏式双视图切换与 `agy` 双来源历史发现
+
+- **规则**：
+  1. **MyGo 条件渲染兄弟节点出现在 `TextAreaBase`/`TextInputBase` 之前时，必须为输入框外层容器及所有前置条件横幅/弹层显式绑定稳定 `.Key(...)`**：MyGo 对未加 `.Key` 的节点按父容器子索引生成位置 ID；一旦输入 `/`、`@` 或附件/状态横幅展开改变输入框之前的子节点数量，输入框 ID 立即漂移导致同帧 Pass 1 清零 `rt.focused`（表现成“输入一个字即失焦”）。注意 `.Key` 不可直接挂在 `TextAreaBase` 本身（MyGo `element.go` 规定 widget 构造已初始化状态，须挂在外层 `ui.Box(c).Key(...)` 上）。
+  2. **对话流与原生 PTY 之间切换严禁取消进行中的流式任务或关闭活跃 PTY 进程**：`switchAgentViewMode` / `switchAgentInteractionMode` 只切换视图并在匹配 `(agentID, cwd, conversationID)` 时直接复用后台活着的 PTY 与终端画面缓冲；仅当用户显式点击「退出终端」（`exitAgentPTY`）、重启终端、新对话、切换 Agent/工作区或恢复其他历史会话时才关闭旧 PTY。
+  3. **滚动容器在对话流、PTY 与选工作区/历史抽屉内必须开启 `.KeepScrollbars(true)` 并配置显式高对比度 `ScrollbarStyle`，且 PTY 须支持 VT/xterm 鼠标追踪（`?9`/`?1000`/`?1002`/`?1003`/`?1006` SGR）与备用屏滚轮回退**：普通模式下交由 MyGo `ui.Scroll` 滚回卷；TUI 开启鼠标追踪时将点击/拖拽/滚轮编码发送至 PTY（按住 `Shift` 保留本地框选复制）；备用屏无鼠标追踪时将滚轮转为上下方向键。
+  4. **`agy`（Antigravity）历史会话同时包含 CLI（`source = CORTEX_TRAJECTORY_SOURCE_CLI`）与桌面客户端（IDE）两类记录，统一以只读 SQLite 读取 `~/.gemini/antigravity/conversation_summaries.db`**，标题按 `title -> preview -> raw_summary protobuf field 1` 降级，历史抽屉严格按当前选中的 Agent 过滤（支持「当前工作区 / 全部工作区」与 `CLI / 客户端` 筛选徽章），并在 `/` 补全菜单合并宿主 CLI 斜杠命令与 DeskPeer 快捷指令。
+- **原因**：2026-12-13 用户实机反馈远程 Agent CLI 六大痛点：选 `agy` 工作区后历史只见 `codex`/`claude` 而不见 `agy` 的 CLI/客户端会话；对话流↔原生切换把进行中会话退掉重来；无法在对话流用 CLI `/` 命令；输入一个字即失焦；对话流和原生均无滚动条无法滚动；原生 TUI 无法点击思考块等交互元素。
+- **证据**：`internal/agentcli/native_agy_test.go`、`internal/terminal/mouse_test.go`、`cmd/deskpeer/agent_cli_ux_fixes_test.go`（覆盖 N4 与 12T 逐字输入及 `/` 弹层不失焦、双视图非破坏式切换与显式退出、SGR/X10 鼠标与滚轮及 Shift 框选、`agy` CLI/客户端历史过滤与工作区优先排序）、Android `AgentStreamReducerTest.kt`、iOS `N4AgentHistorySection.swift`。
+- **Seen**：1×（2026-12-13）
+- **正确做法**：任何带动态前置弹层/横幅的 MyGo 输入区均须先给外层 `Box` 钉死 `.Key` 并用 `ui.NewTester` 逐字断言 `tt.Focused(...)`；所有高频滚动视口均显式 `.KeepScrollbars(true)` + 主题化 `ScrollbarStyle`。

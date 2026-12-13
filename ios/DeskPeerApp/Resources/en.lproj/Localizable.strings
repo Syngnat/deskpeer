@@ -294,7 +294,6 @@
 "未识别为 DeskPeer 登录授权二维码" = "Not a valid DeskPeer sign-in QR code";
 "未连接" = "Offline";
 "未选择工作目录" = "No workspace selected";
-"本机" = "Native";
 "本机身份密钥为空或已损坏，重启 DeskPeer 即可自动重建；如仍异常，请退出账号后重新登录。" = "This device's identity key is missing or corrupted. Restart DeskPeer to regenerate it, or sign out and sign in again.";
 "查看新版本并安装" = "View & install update";
 "查看状态" = "View status";
@@ -930,3 +929,8 @@
 "%@ 已更新至 v%@" = "%@ updated to v%@";
 "%@ 已跳过更新：设备正在远程会话中" = "%@ skipped update: device is in an active session";
 "%@ 更新失败：%@" = "%@ update failed: %@";
+"当前工作区 (%ld)" = "Current workspace (%ld)";
+"全部工作区 (%ld)" = "All workspaces (%ld)";
+"客户端 (%ld)" = "Client (%ld)";
+"客户端" = "Client";
+"查看全部工作区 (%ld)" = "Show all workspaces (%ld)";

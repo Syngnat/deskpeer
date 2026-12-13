@@ -120,7 +120,35 @@ func UITheme(t Tokens, prefs ui.Preferences) *ui.Theme {
 	th.Focus = t.ColorFocusRingSolid
 	th.Radius = RadiusMD
 	th.Spacing = SpaceS1
+	th.ScrollbarStyle = ScrollbarStyle(t, false)
 	return th
+}
+
+// ScrollbarStyle returns a high-contrast, always-discoverable scrollbar style
+// tuned either for ceramic light/dark content surfaces or dark terminal stages.
+func ScrollbarStyle(t Tokens, darkSurface bool) ui.ScrollbarStyle {
+	if darkSurface {
+		return ui.ScrollbarStyle{
+			TrackWidth: 10,
+			ThumbWidth: 6,
+			Radius:     3,
+			MinLength:  28,
+			Track:      t.ColorStageBorder.Alpha(0.32),
+			Thumb:      t.ColorStageMuted.Alpha(0.58),
+			Hover:      t.ColorStageText.Alpha(0.78),
+			Active:     t.ColorStageAccent,
+		}
+	}
+	return ui.ScrollbarStyle{
+		TrackWidth: 10,
+		ThumbWidth: 6,
+		Radius:     3,
+		MinLength:  28,
+		Track:      t.ColorDivider.Alpha(0.32),
+		Thumb:      t.ColorTextMuted.Alpha(0.48),
+		Hover:      t.ColorTextSecondary.Alpha(0.74),
+		Active:     t.ColorFocusRingSolid,
+	}
 }
 
 func ApplyShadows(el ui.Element, layers []ShadowToken) ui.Element {

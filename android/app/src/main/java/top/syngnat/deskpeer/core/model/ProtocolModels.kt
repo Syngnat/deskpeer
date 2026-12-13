@@ -806,7 +806,16 @@ data class AgentHistoryItem(
     val title: String = "",
     @SerialName("updated_at") val updatedAt: Long = 0L,
     @SerialName("source") val source: String = "",
-)
+    @SerialName("origin") val origin: String = "",
+) {
+    val effectiveOrigin: String
+        get() = when (origin.trim().lowercase()) {
+            "cli" -> "cli"
+            "client" -> "client"
+            "deskpeer" -> "deskpeer"
+            else -> if (source.equals("native", ignoreCase = true)) "cli" else "deskpeer"
+        }
+}
 
 @Serializable
 data class AgentGitDiffHunk(

@@ -9,35 +9,76 @@ import (
 
 var fileRefRegexp = regexp.MustCompile(`(?:^|[\s(\["'\x60])([A-Za-z0-9_.\-/\\]+?\.[A-Za-z0-9]{1,8})(?::([1-9][0-9]{0,5}))?(?:$|[\s)\]"'\x60,:.;!?])`)
 
-// BuiltinAgentSlashCommands returns the supported composer slash commands.
+// BuiltinAgentSlashCommands returns the supported DeskPeer cockpit slash shortcuts.
 func BuiltinAgentSlashCommands(tr func(string) string) []AgentSlashCommand {
 	if tr == nil {
 		tr = func(s string) string { return s }
 	}
 	return []AgentSlashCommand{
-		{Command: "/diff", Description: tr("Inspect workspace Git diff")},
-		{Command: "/test", Description: tr("Run project tests in workspace")},
-		{Command: "/undo", Description: tr("Rollback the latest turn checkpoint")},
-		{Command: "/status", Description: tr("Refresh workspace & task status")},
-		{Command: "/screenshot", Description: tr("Capture host screen snapshot")},
-		{Command: "/review", Description: tr("Cross-review current diff with another Agent")},
-		{Command: "/handoff", Description: tr("Hand off task context to another Agent")},
+		{Command: "/diff", Description: tr("Inspect workspace Git diff"), Scope: "deskpeer"},
+		{Command: "/test", Description: tr("Run project tests in workspace"), Scope: "deskpeer"},
+		{Command: "/undo", Description: tr("Rollback the latest turn checkpoint"), Scope: "deskpeer"},
+		{Command: "/status", Description: tr("Refresh workspace & task status"), Scope: "deskpeer"},
+		{Command: "/screenshot", Description: tr("Capture host screen snapshot"), Scope: "deskpeer"},
+		{Command: "/review", Description: tr("Cross-review current diff with another Agent"), Scope: "deskpeer"},
+		{Command: "/handoff", Description: tr("Hand off task context to another Agent"), Scope: "deskpeer"},
 	}
 }
 
-// FilterSlashCommands returns matching slash commands when draft starts with '/' on a single token.
+// IsDeskPeerSlashShortcut reports whether cmd is one of DeskPeer's built-in
+// local cockpit actions (as opposed to a CLI slash command forwarded to the Agent).
+func IsDeskPeerSlashShortcut(cmd string) bool {
+	switch strings.ToLower(strings.TrimSpace(cmd)) {
+	case "/diff", "/test", "/undo", "/status", "/screenshot", "/review", "/handoff":
+		return true
+	default:
+		return false
+	}
+}
+
+// FilterSlashCommands returns matching DeskPeer slash commands when draft starts with '/' on a single token.
 func FilterSlashCommands(draft string, tr func(string) string) []AgentSlashCommand {
+	return FilterSlashCommandsFor(draft, nil, tr)
+}
+
+// FilterSlashCommandsFor returns matching host CLI slash commands merged with
+// DeskPeer shortcuts when draft starts with '/' on a single token.
+func FilterSlashCommandsFor(draft string, cliCommands []AgentSlashCommand, tr func(string) string) []AgentSlashCommand {
 	trimmed := strings.TrimLeft(draft, " \t")
 	if !strings.HasPrefix(trimmed, "/") || strings.ContainsAny(trimmed, " \t\n\r") {
 		return nil
 	}
 	prefix := strings.ToLower(trimmed)
-	all := BuiltinAgentSlashCommands(tr)
-	out := make([]AgentSlashCommand, 0, len(all))
-	for _, cmd := range all {
-		if strings.HasPrefix(cmd.Command, prefix) {
-			out = append(out, cmd)
+	desk := BuiltinAgentSlashCommands(tr)
+	out := make([]AgentSlashCommand, 0, len(cliCommands)+len(desk))
+	seen := make(map[string]struct{}, len(cliCommands)+len(desk))
+	addIfMatch := func(cmd AgentSlashCommand) {
+		norm := strings.TrimSpace(cmd.Command)
+		if norm == "" {
+			return
 		}
+		if !strings.HasPrefix(norm, "/") {
+			norm = "/" + norm
+		}
+		key := strings.ToLower(norm)
+		if !strings.HasPrefix(key, prefix) {
+			return
+		}
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		cmd.Command = norm
+		out = append(out, cmd)
+	}
+	for _, cmd := range cliCommands {
+		if cmd.Scope == "" {
+			cmd.Scope = "cli"
+		}
+		addIfMatch(cmd)
+	}
+	for _, cmd := range desk {
+		addIfMatch(cmd)
 	}
 	return out
 }

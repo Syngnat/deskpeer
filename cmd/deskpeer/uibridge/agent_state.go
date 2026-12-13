@@ -19,6 +19,7 @@ type AgentOption struct {
 	SupportsPty    bool
 	Modes          []string
 	DefaultMode    string
+	SlashCommands  []AgentSlashCommand
 }
 
 // Selectable reports whether this agent can currently be invoked on the host.
@@ -41,6 +42,7 @@ type AgentHistoryOption struct {
 	Title          string
 	UpdatedLabel   string
 	Source         string // "deskpeer" or "native"
+	Origin         string // "deskpeer", "cli", or "client"
 }
 
 // AgentToolCardState describes a single tool call inside an assistant turn.
@@ -121,20 +123,28 @@ type AgentSessionState struct {
 	CurrentCwd           string
 	BrowseDir            string
 	DirEntries           []AgentDirItem
-	DirPickerOpen        bool
-	HistoryOpen          bool
-	ConversationID       string
-	RecentSessions       []AgentHistoryOption
-	Messages             []AgentChatMessageState
-	PendingAttachments   []AgentAttachmentState
-	Draft                string
-	Running              bool
-	StatusBanner         string
-	ErrorText            string
-	Cockpit              AgentCockpitState
+	DirPickerOpen          bool
+	WorkspaceQuery         string
+	HistoryOpen            bool
+	HistoryScope           int    // 0=current workspace, 1=all workspaces
+	HistoryOrigin          string // ""=all, "cli", "client"
+	HistoryQuery           string
+	ConversationID         string
+	RecentSessions         []AgentHistoryOption
+	Messages               []AgentChatMessageState
+	PendingAttachments     []AgentAttachmentState
+	Draft                  string
+	ComposerHandle         *ui.Handle
+	ComposerFocusRequested bool
+	Running                bool
+	StatusBanner           string
+	ErrorText              string
+	Cockpit                AgentCockpitState
 
 	// Constrained Agent PTY mode state
+	PtyAlive          bool
 	PtyReady          bool
+	PtyMouseTracking  bool
 	PtyTitle          string
 	PtyLines          []string
 	PtyStyledLines    []terminal.StyledLine
@@ -162,16 +172,21 @@ type AgentSessionActions struct {
 	SelectMode       func(mode string)
 	SwitchViewMode   func(mode int) // 0=chat, 1=pty
 	RefreshCatalog   func()
-	ToggleDirPicker  func()
-	SelectCwd        func(path string)
-	BrowseSubdir     func(path string)
-	AuthorizeRoot    func(path string)
-	ChangeRemoteRoot func(string)
-	ToggleHistory    func()
-	SelectHistory    func(agentID, conversationID string)
-	NewChat          func()
-	ChangeDraft      func(string)
-	SendPrompt       func()
+	ToggleDirPicker      func()
+	ChangeWorkspaceQuery func(string)
+	SelectCwd            func(path string)
+	BrowseSubdir         func(path string)
+	AuthorizeRoot        func(path string)
+	ChangeRemoteRoot     func(string)
+	ToggleHistory        func()
+	SetHistoryScope      func(int)
+	SetHistoryOrigin     func(string)
+	ChangeHistoryQuery   func(string)
+	SelectHistory        func(agentID, conversationID string)
+	NewChat              func()
+	ChangeDraft          func(string)
+	DismissComposerMenus func()
+	SendPrompt           func()
 	SubmitDraft      func(text string) bool
 	CancelRun        func()
 	ToggleToolCard      func(msgID, toolID string)
@@ -193,6 +208,7 @@ type AgentSessionActions struct {
 	SelectAllPty     func()
 	ClearPty         func()
 	RestartPty       func()
+	ExitPty          func()
 	Cockpit          AgentCockpitActions
 }
 
@@ -213,6 +229,9 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	if out.ToggleDirPicker == nil {
 		out.ToggleDirPicker = func() {}
 	}
+	if out.ChangeWorkspaceQuery == nil {
+		out.ChangeWorkspaceQuery = func(string) {}
+	}
 	if out.SelectCwd == nil {
 		out.SelectCwd = func(string) {}
 	}
@@ -228,6 +247,15 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	if out.ToggleHistory == nil {
 		out.ToggleHistory = func() {}
 	}
+	if out.SetHistoryScope == nil {
+		out.SetHistoryScope = func(int) {}
+	}
+	if out.SetHistoryOrigin == nil {
+		out.SetHistoryOrigin = func(string) {}
+	}
+	if out.ChangeHistoryQuery == nil {
+		out.ChangeHistoryQuery = func(string) {}
+	}
 	if out.SelectHistory == nil {
 		out.SelectHistory = func(string, string) {}
 	}
@@ -236,6 +264,9 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	}
 	if out.ChangeDraft == nil {
 		out.ChangeDraft = func(string) {}
+	}
+	if out.DismissComposerMenus == nil {
+		out.DismissComposerMenus = func() {}
 	}
 	if out.SendPrompt == nil {
 		out.SendPrompt = func() {}
@@ -306,6 +337,9 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	}
 	if out.RestartPty == nil {
 		out.RestartPty = func() {}
+	}
+	if out.ExitPty == nil {
+		out.ExitPty = func() {}
 	}
 	out.Cockpit = out.Cockpit.Safe()
 	return out
