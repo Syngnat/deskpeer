@@ -50,6 +50,13 @@ fi
 cp -R "${APP_PATH}" "${OUT_DIR}/Payload/DeskPeer.app"
 rm -rf "${OUT_DIR}/Payload/DeskPeer.app/_CodeSignature"
 
+MIRROR_BASE_TRIMMED="$(printf '%s' "${DESKPEER_MIRROR_BASE:-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s#/*$##')"
+if [ -n "${MIRROR_BASE_TRIMMED}" ]; then
+  APP_INFO_PLIST="${OUT_DIR}/Payload/DeskPeer.app/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :DeskPeerMirrorBase ${MIRROR_BASE_TRIMMED}" "${APP_INFO_PLIST}" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :DeskPeerMirrorBase string ${MIRROR_BASE_TRIMMED}" "${APP_INFO_PLIST}"
+fi
+
 IPA_PATH="${OUT_DIR}/deskpeer-ios-${VERSION}-unsigned.ipa"
 rm -f "${IPA_PATH}"
 (cd "${OUT_DIR}" && zip -qry "${IPA_PATH}" Payload)

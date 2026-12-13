@@ -1368,3 +1368,13 @@
 - **证据**：`internal/protocol/video.go`、`cmd/deskpeer/session_cr_fixes_test.go`（`TestControlMonitorsPreservesResolutionOnSameMonitorRefresh`、`TestZeroCopyRemoteFrameSizeSecureInputWarningAndLocalViewOnlyUX`）、`internal/session/chunked_test.go`（`TestEncodeChunkedFramesAssignsMonotonicUniqueMsgIDs`、`TestChunkAssemblerRejectsDuplicateAndOutOfOrderChunks`）。
 - **Seen**：1×（2026-12-13）
 - **正确做法**：新增面向用户的设置开关前必须验证其端到端贯通（含 `Normalize*`、热切换、`SendControl` 报错反馈）与真实可感知效果；后端已自动管理的底层旋钮不暴露给用户制造困惑。
+
+### L-140 远控视频舞台的本地 IME 拼音预编辑串须由控制端自绘且让位零拷贝子图层；移动端更新镜像不得把裸 IP 写入源码，且须用静态 `mobile-release.json`（`draft: false`）与自动回退
+
+- **规则**：
+  1. **远控视频舞台不是原生文本控件，必须自绘 `ui.InputCompose` 拼音预编辑浮条并纳入零拷贝遮挡判定**：OS 输入法候选框跟随 `imeCaretRect` 锚定到远端输入框后，系统并不会在 `ui.Custom` 视频舞台上代绘未上屏拼音串；桌面端（`cmd/deskpeer/session_ime.go`、`session_ime_caret.go`、`session_video_scale.go`）必须记录 `imeComposeText`/`imeComposeCaret`/`imeComposingAtomic`，将 `imeComposingAtomic.Load()` 纳入零拷贝热路径无分配遮挡判定 `isVideoStageOccludedAtomicOnly`（令 Windows D3D11 / macOS Metal 子图层在组字期间回退至同步位图底层），并在 `renderVideoStageImage` 中紧贴 `imeCaretRect` 上方绘制带光标竖线的预编辑胶囊（兼容 12T 与 N4 浅深主题）。
+  2. **三端更新镜像源保持一致的构建期注入、静态清单与零技术词 UI 约束**：Android（`BuildConfig.DESKPEER_MIRROR_BASE`）与 iOS（`build-unsigned-ipa.sh` 构建期 `PlistBuddy` 写入 `Info.plist` `DeskPeerMirrorBase`）严禁在公开源码或测试中提交真实镜像 IP（测试统一用 RFC 5737 `203.0.113.10`）；`release.yml` `publish` 作业必须在发布正文定稿后生成静态 `mobile-release.json`（显式写入 `"draft": false, "prerelease": false`，防止因发布前仍处于 draft 态被移动端过滤），并由 `sync-deskpeer-mirror.sh` 同步至 `deskpeer/releases/latest/download/mobile-release.json`；桌面与移动端统一采用方案 B 三行节点列表（自动推荐/阿里云深圳镜像/GitHub 官方源），底层经 TCP 握手测得实时延迟但 UI 文案**禁止出现 `TCPing` 技术术语**，默认 `AUTO` 优先深圳镜像并在清单、校验和或安装包任一步骤失败时自动回退 GitHub。
+- **原因**：2026-12-13 用户反馈：（1）拼音候选框已贴近输入框但看不到已敲的字母拼音；（2）Android/iOS 缺少更新镜像源选择与自动回退，且希望客户端与手机端均可见节点延迟（选用方案 B 且不显示 `TCPing`）。
+- **证据**：新增回归测试 `cmd/deskpeer/session_ime_caret_test.go`（`TestIMEPreeditOverlayRendersAndOccludesZeroCopyPresenter`）、`internal/updatecache/source_probe_test.go`、`cmd/deskpeer/update_source_mode_test.go`（断言 12T/N4 无 `tcping` 字样）、Android `UpdateSourceConfigTest.kt` 与 iOS `DeskPeerCoreVerify`/`DeskPeerCoreTests.swift`（覆盖单对象 `mobile-release.json` 解析、TCP 探测及 `AUTO` 502 自动回退 GitHub）。
+- **Seen**：1×（2026-12-13）
+- **正确做法**：所有需要覆盖在视频画面上的交互浮层（包括 IME 预编辑）必须同步接入 `isVideoStageOccludedAtomicOnly`；凡依赖 GitHub Releases API 的移动端更新链路接入静态镜像时，必须配套静态清单发布与 `draft: false` 契约校验。

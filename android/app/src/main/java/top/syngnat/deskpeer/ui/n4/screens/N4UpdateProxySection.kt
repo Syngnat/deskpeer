@@ -26,6 +26,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
+import top.syngnat.deskpeer.core.update.UpdateSourceMode
+import top.syngnat.deskpeer.core.update.UpdateSourceProbeSummary
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -43,6 +45,12 @@ internal fun N4UpdateProxySection(
     testing: Boolean,
     error: String?,
     notice: String?,
+    sourceMode: UpdateSourceMode = UpdateSourceMode.AUTO,
+    sourceProbing: Boolean = false,
+    sourceProbe: UpdateSourceProbeSummary? = null,
+    mirrorConfigured: Boolean = false,
+    onSelectSourceMode: (UpdateSourceMode) -> Unit = {},
+    onProbeSources: (Boolean) -> Unit = {},
     onSave: (UpdateProxyConfig) -> Unit,
     onTest: (UpdateProxyConfig) -> Unit,
     onReset: () -> Unit,
@@ -88,6 +96,16 @@ internal fun N4UpdateProxySection(
             text = stringResource(R.string.update_proxy_subtitle),
             color = n4.textMuted,
             fontSize = N4TokensGen.TextXs,
+        )
+        Spacer(Modifier.height(N4TokensGen.SpaceS3))
+
+        N4UpdateSourceBlock(
+            selectedMode = sourceMode,
+            probing = sourceProbing,
+            probe = sourceProbe,
+            mirrorConfigured = mirrorConfigured,
+            onSelectMode = onSelectSourceMode,
+            onProbe = onProbeSources,
         )
         Spacer(Modifier.height(N4TokensGen.SpaceS3))
 

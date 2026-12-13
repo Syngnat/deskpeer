@@ -47,6 +47,8 @@ public protocol SecureStoreProtocol: Sendable {
     func setDefaultPointerMode(_ mode: String)
     func loadUpdateProxy() -> UpdateProxyConfig
     func saveUpdateProxy(_ config: UpdateProxyConfig)
+    func loadUpdateSourceMode() -> UpdateSourceMode
+    func saveUpdateSourceMode(_ mode: UpdateSourceMode)
 }
 
 public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable {
@@ -67,6 +69,7 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
     private var hapticValue: Bool = true
     private var defaultPointerModeValue: String = "direct_touch"
     private var updateProxyValue: UpdateProxyConfig = .default
+    private var updateSourceModeValue: UpdateSourceMode = .auto
 
     public init(identity: GeneratedIdentity? = nil) {
         self.identityValue = identity
@@ -244,6 +247,16 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
         lock.lock(); defer { lock.unlock() }
         updateProxyValue = config.normalized()
     }
+
+    public func loadUpdateSourceMode() -> UpdateSourceMode {
+        lock.lock(); defer { lock.unlock() }
+        return updateSourceModeValue
+    }
+
+    public func saveUpdateSourceMode(_ mode: UpdateSourceMode) {
+        lock.lock(); defer { lock.unlock() }
+        updateSourceModeValue = mode
+    }
 }
 
 public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable {
@@ -265,6 +278,7 @@ public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable
         static let trackpadSensitivity = "deskpeer.trackpad_sensitivity"
         static let hapticFeedback = "deskpeer.haptic_feedback"
         static let defaultPointerMode = "deskpeer.default_pointer_mode"
+        static let updateSourceMode = "deskpeer.update_source_mode"
         static let sessionAccount = "session.v1"
         static let identityAccount = "identity.v1"
     }
@@ -446,6 +460,14 @@ public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable
         if let data = try? JSONEncoder().encode(norm) {
             writeKeychain(account: "update_proxy_v1", data: data)
         }
+    }
+
+    public func loadUpdateSourceMode() -> UpdateSourceMode {
+        UpdateSourceMode.fromWire(defaults.string(forKey: Keys.updateSourceMode))
+    }
+
+    public func saveUpdateSourceMode(_ mode: UpdateSourceMode) {
+        defaults.set(mode.rawValue, forKey: Keys.updateSourceMode)
     }
 
     private func readKeychain(account: String) -> Data? {

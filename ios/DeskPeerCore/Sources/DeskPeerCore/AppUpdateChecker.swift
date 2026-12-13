@@ -61,15 +61,21 @@ public struct AppUpdateChecker: Sendable {
     let repo: String
     let urlSession: URLSession
     let proxyCredential: URLCredential?
+    let mirrorBase: String
+    let sourceMode: UpdateSourceMode
 
     public init(
         repo: String = AppUpdateChecker.defaultRepo,
         urlSession: URLSession = .shared,
-        proxyCredential: URLCredential? = nil
+        proxyCredential: URLCredential? = nil,
+        mirrorBase: String = "",
+        sourceMode: UpdateSourceMode = .auto
     ) {
         self.repo = repo
         self.urlSession = urlSession
         self.proxyCredential = proxyCredential
+        self.mirrorBase = UpdateMirrorPolicy.normalizeMirrorBase(mirrorBase)
+        self.sourceMode = sourceMode
     }
 
     public static func testProxy(
@@ -435,7 +441,12 @@ public struct AppUpdateChecker: Sendable {
         currentVersion: String,
         locale: String = AppUpdateChecker.currentLocaleIdentifier()
     ) throws -> ReleaseCandidate? {
-        let releases = try JSONDecoder().decode([GitHubRelease].self, from: data)
+        let releases: [GitHubRelease]
+        if let list = try? JSONDecoder().decode([GitHubRelease].self, from: data) {
+            releases = list
+        } else {
+            releases = [try JSONDecoder().decode(GitHubRelease.self, from: data)]
+        }
         let eligible: [(release: GitHubRelease, version: String, ipa: GitHubAsset, ipaUrl: URL)] = releases.compactMap { release in
             guard !(release.draft ?? false),
                   !(release.prerelease ?? false),
@@ -520,31 +531,113 @@ public struct AppUpdateChecker: Sendable {
         throw lastError ?? URLError(.cannotConnectToHost)
     }
 
-    public func checkForUpdate(
+    private func fetchManifestData(
+        url: URL,
+        isGitHubAPI: Bool,
         currentVersion: String,
-        locale: String = AppUpdateChecker.currentLocaleIdentifier()
-    ) async throws -> AppReleaseInfo? {
-        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=30") else {
-            throw AppUpdateError.network(CoreL10n.t("更新源地址无效。"))
-        }
+        maxAttempts: Int = 3
+    ) async throws -> Data {
         var req = URLRequest(url: url)
-        req.timeoutInterval = 20
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        req.timeoutInterval = isGitHubAPI ? 20 : 12
         req.setValue("DeskPeer-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-
+        if isGitHubAPI {
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            req.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        } else {
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+        }
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await dataWithRetry(for: req)
+            (data, response) = try await dataWithRetry(for: req, maxAttempts: maxAttempts)
         } catch {
+            if Self.isCancellationError(error) { throw error }
             throw AppUpdateError.network(CoreL10n.f("无法连接更新服务器：%@", UpdateErrorGuide.formatRawError(error)))
         }
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw AppUpdateError.network(CoreL10n.f("检查更新失败（HTTP %ld）。", http.statusCode))
         }
+        return data
+    }
 
-        guard let candidate = try Self.selectLatestReleaseCandidate(from: data, currentVersion: currentVersion, locale: locale) else {
+    private func resolveCandidateFromManifest(
+        url: URL,
+        isGitHubAPI: Bool,
+        currentVersion: String,
+        locale: String,
+        maxAttempts: Int = 3
+    ) async throws -> ReleaseCandidate? {
+        let data = try await fetchManifestData(
+            url: url,
+            isGitHubAPI: isGitHubAPI,
+            currentVersion: currentVersion,
+            maxAttempts: maxAttempts
+        )
+        return try Self.selectLatestReleaseCandidate(from: data, currentVersion: currentVersion, locale: locale)
+    }
+
+    public func checkForUpdate(
+        currentVersion: String,
+        locale: String = AppUpdateChecker.currentLocaleIdentifier()
+    ) async throws -> AppReleaseInfo? {
+        guard let githubURL = URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=30") else {
+            throw AppUpdateError.network(CoreL10n.t("更新源地址无效。"))
+        }
+        let mirrorURL = UpdateMirrorPolicy.mobileManifestURL(repo: repo, mirrorBase: mirrorBase)
+
+        let candidate: ReleaseCandidate?
+        switch sourceMode {
+        case .mirror:
+            guard let mirrorURL else {
+                throw AppUpdateError.network(CoreL10n.t("未配置阿里云深圳镜像源。"))
+            }
+            candidate = try await resolveCandidateFromManifest(
+                url: mirrorURL,
+                isGitHubAPI: false,
+                currentVersion: currentVersion,
+                locale: locale,
+                maxAttempts: 2
+            )
+        case .github:
+            candidate = try await resolveCandidateFromManifest(
+                url: githubURL,
+                isGitHubAPI: true,
+                currentVersion: currentVersion,
+                locale: locale,
+                maxAttempts: 3
+            )
+        case .auto:
+            if let mirrorURL {
+                do {
+                    candidate = try await resolveCandidateFromManifest(
+                        url: mirrorURL,
+                        isGitHubAPI: false,
+                        currentVersion: currentVersion,
+                        locale: locale,
+                        maxAttempts: 2
+                    )
+                } catch {
+                    if Self.isCancellationError(error) { throw error }
+                    candidate = try await resolveCandidateFromManifest(
+                        url: githubURL,
+                        isGitHubAPI: true,
+                        currentVersion: currentVersion,
+                        locale: locale,
+                        maxAttempts: 3
+                    )
+                }
+            } else {
+                candidate = try await resolveCandidateFromManifest(
+                    url: githubURL,
+                    isGitHubAPI: true,
+                    currentVersion: currentVersion,
+                    locale: locale,
+                    maxAttempts: 3
+                )
+            }
+        }
+
+        guard let candidate else {
             return nil
         }
 
@@ -582,24 +675,38 @@ public struct AppUpdateChecker: Sendable {
     }
 
     private func fetchChecksum(url: URL, assetName: String, currentVersion: String) async throws -> String {
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 15
-        req.setValue("DeskPeer-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await dataWithRetry(for: req)
-        } catch {
-            throw AppUpdateError.network(CoreL10n.f("获取更新校验和失败：%@", UpdateErrorGuide.formatRawError(error)))
+        let candidates = UpdateMirrorPolicy.assetDownloadCandidates(
+            for: url,
+            mirrorBase: mirrorBase,
+            mode: sourceMode
+        )
+        if candidates.isEmpty {
+            throw AppUpdateError.network(CoreL10n.t("未配置阿里云深圳镜像源。"))
         }
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw AppUpdateError.network(CoreL10n.f("获取更新校验和失败（HTTP %ld）。", http.statusCode))
+        var lastError: Error = AppUpdateError.checksumMismatch
+        for (idx, candidateURL) in candidates.enumerated() {
+            var req = URLRequest(url: candidateURL)
+            req.timeoutInterval = 15
+            req.setValue("DeskPeer-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+            let attempts = idx + 1 < candidates.count ? 2 : 3
+            do {
+                let (data, response) = try await dataWithRetry(for: req, maxAttempts: attempts)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    lastError = AppUpdateError.network(CoreL10n.f("获取更新校验和失败（HTTP %ld）。", http.statusCode))
+                    continue
+                }
+                guard let text = String(data: data, encoding: .utf8),
+                      let parsed = Self.parseSha256Sums(text, assetName: assetName) else {
+                    lastError = AppUpdateError.checksumMismatch
+                    continue
+                }
+                return parsed
+            } catch {
+                if Self.isCancellationError(error) { throw error }
+                lastError = AppUpdateError.network(CoreL10n.f("获取更新校验和失败：%@", UpdateErrorGuide.formatRawError(error)))
+            }
         }
-        guard let text = String(data: data, encoding: .utf8),
-              let parsed = Self.parseSha256Sums(text, assetName: assetName) else {
-            throw AppUpdateError.checksumMismatch
-        }
-        return parsed
+        throw lastError
     }
 
     private struct GitHubRelease: Decodable {

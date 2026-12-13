@@ -57,7 +57,7 @@ struct UpdateProxyCard: View {
         DeskPeerCard(padding: 16) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.t("更新下载代理"))
+                    Text(L10n.t("更新下载源与代理"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(p.textPrimary)
                     Text(L10n.t("仅用于检查更新与下载安装包，不影响信令与远控连接。"))
@@ -71,6 +71,8 @@ struct UpdateProxyCard: View {
                 )
             }
 
+            Spacer().frame(height: 12)
+            UpdateSourceBlock()
             Spacer().frame(height: 12)
             HStack(spacing: 8) {
                 DeskPeerChip(label: L10n.t("跟随系统"), selected: mode == UpdateProxyConfig.modeSystem, style: .filled) {

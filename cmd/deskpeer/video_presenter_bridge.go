@@ -129,7 +129,7 @@ func (cs *controllerSession) nativePresentPathAvailable() bool {
 func isVideoStageOccludedAtomicOnly(cs *controllerSession) bool {
 	if cs == nil || cs.closed.Load() || cs.ended.Load() || !cs.isActiveTab() ||
 		!cs.firstFrameReady.Load() || cs.isNonDesktopMode() || cs.isFileManagerOpen() ||
-		cs.fileDragOver.Load() || cs.fileTransferVisible.Load() ||
+		cs.fileDragOver.Load() || cs.fileTransferVisible.Load() || cs.imeComposingAtomic.Load() ||
 		strings.TrimSpace(cs.sessionToastSnapshot()) != "" {
 		return true
 	}

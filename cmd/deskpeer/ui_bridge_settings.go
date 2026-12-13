@@ -164,6 +164,7 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			if a.settingsCategory == 3 {
 				a.refreshTURNNodesAsync(false)
 				a.loadCustomICEAsync(false)
+				a.probeUpdateSourcesAsync(false)
 			} else if a.settingsCategory == 4 {
 				a.loadAgentCLISettings()
 				a.refreshHostShellOptions()

@@ -15,6 +15,12 @@ import (
 // SourceGitHub, so a plain `go build` from a fresh clone still updates.
 var mirrorBaseDefault string
 
+// DefaultMirrorBase returns the build-time configured download mirror base URL
+// (empty when built without DESKPEER_MIRROR_BASE).
+func DefaultMirrorBase() string {
+	return strings.TrimRight(strings.TrimSpace(mirrorBaseDefault), "/")
+}
+
 // Update source preference values persisted in client preferences.
 const (
 	// SourceAuto tries the mirror first and falls back to GitHub. Default.

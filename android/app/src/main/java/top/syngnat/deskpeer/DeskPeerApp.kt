@@ -16,7 +16,7 @@ class AppContainer(context: Application) {
     val secureStore = SecureStore(context)
     val api = ApiClient(secureStore)
     val identity = IdentityManager(secureStore)
-    val update = UpdateManager(context, secureStore.loadUpdateProxy())
+    val update = UpdateManager(context, secureStore.loadUpdateProxy(), secureStore.loadUpdateSourceMode())
 }
 
 class DeskPeerApp : Application() {

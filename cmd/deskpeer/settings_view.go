@@ -156,6 +156,7 @@ func (a *app) settingsSidebar(c *ui.Context, p palette, activeCat int, fp string
 							a.settingsCategory = settingsCatNetwork
 							a.recordingShortcutID = ""
 							a.shortcutEditErr = ""
+							a.probeUpdateSourcesAsync(false)
 						})
 						settingsNavItem(c, p, shieldSVG, "Security & Host", secMeta, secTone, activeCat == settingsCatSecurity, func() {
 							a.settingsCategory = settingsCatSecurity

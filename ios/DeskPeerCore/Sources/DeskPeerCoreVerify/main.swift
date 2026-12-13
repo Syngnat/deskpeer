@@ -3154,6 +3154,7 @@ struct DeskPeerCoreVerify {
         }
 
         try verifyAgentCliFixes()
+        try await verifyUpdateMirrorPolicy()
 
         print("DeskPeerCoreVerify: all checks passed")
     }
@@ -4240,5 +4241,118 @@ struct DeskPeerCoreVerify {
         for code in ["not_git_repo", "file_not_found", "checkpoint_not_found", "task_limit", "no_reviewer_available"] {
             expect(AgentErrorText.localized(code: code, fallback: "RAW") != "RAW", "Cockpit error code \(code) localized")
         }
+    }
+
+    private static func verifyUpdateMirrorPolicy() async throws {
+        // Update mirror policy, probe, SecureStore persistence, and auto mirror->GitHub fallback
+        expect(UpdateSourceMode.fromWire(nil) == .auto, "UpdateSourceMode defaults to .auto")
+        expect(UpdateSourceMode.fromWire("MIRROR") == .mirror, "UpdateSourceMode parses mirror")
+        expect(UpdateSourceMode.fromWire("github") == .github, "UpdateSourceMode parses github")
+        let mirrorBase = "http://203.0.113.10:8080/mirror/"
+        let ghIpaURL = URL(string: "https://github.com/Syngnat/deskpeer/releases/download/v0.1.19/deskpeer-ios-0.1.19-unsigned.ipa")!
+        let rewritten = UpdateMirrorPolicy.mirrorURL(for: ghIpaURL, mirrorBase: mirrorBase)
+        expect(
+            rewritten?.absoluteString == "http://203.0.113.10:8080/mirror/Syngnat/deskpeer/releases/download/v0.1.19/deskpeer-ios-0.1.19-unsigned.ipa",
+            "UpdateMirrorPolicy rewrites DeskPeer GitHub asset URL"
+        )
+        expect(
+            UpdateMirrorPolicy.mirrorURL(for: URL(string: "https://example.com/Syngnat/deskpeer/releases/download/v1/a.ipa")!, mirrorBase: mirrorBase) == nil,
+            "UpdateMirrorPolicy rejects non-GitHub URL"
+        )
+        expect(
+            UpdateMirrorPolicy.mobileManifestURL(repo: "Syngnat/deskpeer", mirrorBase: mirrorBase)?.absoluteString == "http://203.0.113.10:8080/mirror/Syngnat/deskpeer/releases/latest/download/mobile-release.json",
+            "UpdateMirrorPolicy builds mobile-release.json mirror URL"
+        )
+        let autoCandidates = UpdateMirrorPolicy.assetDownloadCandidates(for: ghIpaURL, mirrorBase: mirrorBase, mode: .auto)
+        expect(autoCandidates.count == 2 && autoCandidates[0] == rewritten && autoCandidates[1] == ghIpaURL, "Auto candidates try mirror then GitHub")
+        expect(UpdateMirrorPolicy.assetDownloadCandidates(for: ghIpaURL, mirrorBase: "", mode: .mirror).isEmpty, "Mirror mode yields empty when mirrorBase unset")
+        expect(UpdateMirrorPolicy.assetDownloadCandidates(for: ghIpaURL, mirrorBase: mirrorBase, mode: .github) == [ghIpaURL], "GitHub mode pins GitHub")
+        let parsedEndpoint = UpdateMirrorPolicy.parseDialHostPort(mirrorBase)
+        expect(parsedEndpoint?.host == "203.0.113.10" && parsedEndpoint?.port == 8080, "parseDialHostPort parses host and port")
+
+        let probeSummary = await UpdateMirrorPolicy.probeSources(mirrorBase: mirrorBase) { host, _, _ in
+            if host == "203.0.113.10" { return 24 }
+            return 145
+        }
+        expect(probeSummary.mirror.configured && probeSummary.mirror.reachable && probeSummary.mirror.rttMs == 24, "probeSources measures mirror RTT")
+        expect(probeSummary.github.configured && probeSummary.github.reachable && probeSummary.github.rttMs == 145, "probeSources measures GitHub RTT")
+
+        let modeStore = InMemorySecureStore()
+        expect(modeStore.loadUpdateSourceMode() == .auto, "SecureStore update source mode defaults to .auto")
+        modeStore.saveUpdateSourceMode(.mirror)
+        expect(modeStore.loadUpdateSourceMode() == .mirror, "SecureStore persists update source mode")
+
+        let mirrorSampleBytes = Data(repeating: 0x5A, count: 4096)
+        let mirrorSampleSha = SHA256.hash(data: mirrorSampleBytes).map { String(format: "%02x", $0) }.joined()
+        let singleManifest = Data("""
+        {"tag_name":"v0.1.19","draft":false,"prerelease":false,"body":"## 中文\\n- 修复更新源","assets":[
+          {"name":"deskpeer-ios-0.1.19-unsigned.ipa","browser_download_url":"https://github.com/Syngnat/deskpeer/releases/download/v0.1.19/deskpeer-ios-0.1.19-unsigned.ipa","size":123,"digest":"sha256:\(mirrorSampleSha)"}
+        ]}
+        """.utf8)
+        let singleRel = try AppUpdateChecker.selectLatestIosRelease(from: singleManifest, currentVersion: "0.1.18", locale: "zh-CN")
+        expect(singleRel?.version == "0.1.19" && singleRel?.sha256 == mirrorSampleSha, "selectLatestIosRelease decodes single-object mobile-release.json")
+
+        // Verify AUTO mode tries mirror first then falls back to GitHub on HTTP 502 (both checkForUpdate and downloadIpa)
+        final class MirrorFallbackStubURLProtocol: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var handler: (@Sendable (URLRequest, MirrorFallbackStubURLProtocol, URLProtocolClient) -> Void)?
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                guard let client, let h = Self.handler else { return }
+                h(request, self, client)
+            }
+            override func stopLoading() {}
+        }
+        final class FallbackTraceBox: @unchecked Sendable {
+            let lock = NSLock()
+            var urls: [String] = []
+            func append(_ s: String) {
+                lock.lock()
+                urls.append(s)
+                lock.unlock()
+            }
+            func snapshot() -> [String] {
+                lock.lock(); defer { lock.unlock() }
+                return urls
+            }
+        }
+        let fbTrace = FallbackTraceBox()
+        MirrorFallbackStubURLProtocol.handler = { req, proto, client in
+            let urlStr = req.url!.absoluteString
+            fbTrace.append(urlStr)
+            if req.url?.host == "203.0.113.10" {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 502, httpVersion: "HTTP/1.1", headerFields: nil)!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocolDidFinishLoading(proto)
+                return
+            }
+            if urlStr.contains("api.github.com") {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: Data("[\(String(decoding: singleManifest, as: UTF8.self))]".utf8))
+                client.urlProtocolDidFinishLoading(proto)
+                return
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "\(mirrorSampleBytes.count)"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: mirrorSampleBytes)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let fbConfig = URLSessionConfiguration.ephemeral
+        fbConfig.protocolClasses = [MirrorFallbackStubURLProtocol.self]
+        let fbSession = URLSession(configuration: fbConfig)
+        let autoChecker = AppUpdateChecker(repo: "Syngnat/deskpeer", urlSession: fbSession, mirrorBase: mirrorBase, sourceMode: .auto)
+        let fbRel = try await autoChecker.checkForUpdate(currentVersion: "0.1.18", locale: "zh-CN")
+        expect(fbRel?.version == "0.1.19", "checkForUpdate falls back to GitHub when mirror fails in AUTO mode")
+        let fbDir = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-fb-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: fbDir) }
+        let fbRelSized = AppReleaseInfo(version: "0.1.19", tag: "v0.1.19", ipaName: "deskpeer-ios-0.1.19-unsigned.ipa", ipaUrl: ghIpaURL, size: Int64(mirrorSampleBytes.count), sha256: mirrorSampleSha)
+        let fbFile = try await autoChecker.downloadIpa(fbRelSized, updatesDirectory: fbDir, maxAutoRetries: 0, retryBackoffMs: []) { _ in }
+        expect(try Data(contentsOf: fbFile) == mirrorSampleBytes, "downloadIpa falls back to GitHub when mirror returns 502 in AUTO mode")
+        let traced = fbTrace.snapshot()
+        expect(traced.contains(where: { $0.contains("203.0.113.10") && $0.contains("mobile-release.json") }), "AUTO checkForUpdate tried Shenzhen mirror first")
+        expect(traced.contains(where: { $0.contains("api.github.com") }), "AUTO checkForUpdate fell back to GitHub API")
+        expect(traced.contains(where: { $0.contains("203.0.113.10") && $0.contains(".ipa") }), "AUTO downloadIpa tried Shenzhen mirror first")
+        expect(traced.contains(where: { $0.contains("github.com/Syngnat/deskpeer") && $0.contains(".ipa") }), "AUTO downloadIpa fell back to GitHub asset")
     }
 }

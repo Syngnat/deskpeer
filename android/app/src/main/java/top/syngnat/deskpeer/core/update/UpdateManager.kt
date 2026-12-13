@@ -77,10 +77,14 @@ data class UpdateUiState(
 class UpdateManager(
     context: Context,
     initialProxy: UpdateProxyConfig = UpdateProxyConfig(),
+    initialSourceMode: UpdateSourceMode = UpdateSourceMode.AUTO,
+    private val mirrorBase: String = BuildConfig.DESKPEER_MIRROR_BASE,
 ) {
     private val appContext = context.applicationContext
     @Volatile
     private var proxyConfig: UpdateProxyConfig = initialProxy.normalized()
+    @Volatile
+    private var sourceMode: UpdateSourceMode = initialSourceMode
     @Volatile
     private var client: OkHttpClient = buildMetadataClient(proxyConfig)
 
@@ -120,6 +124,14 @@ class UpdateManager(
         runCatching { oldMeta.connectionPool.evictAll() }
         runCatching { oldDl.connectionPool.evictAll() }
     }
+
+    fun applyUpdateSourceMode(mode: UpdateSourceMode) {
+        sourceMode = mode
+    }
+
+    fun isMirrorConfigured(): Boolean = UpdateMirrorPolicy.normalizeMirrorBase(mirrorBase).isNotEmpty()
+
+    suspend fun probeUpdateSources(): UpdateSourceProbeSummary = UpdateMirrorPolicy.probeSources(mirrorBase)
 
     suspend fun testProxy(config: UpdateProxyConfig, testUrl: String? = null): Result<Long> = withContext(Dispatchers.IO) {
         val norm = config.normalized()
@@ -563,51 +575,109 @@ class UpdateManager(
         throw lastError ?: IOException("Update request failed")
     }
 
+    private fun fetchMirrorRelease(): GitHubRelease? {
+        val manifestUrl = UpdateMirrorPolicy.mobileManifestUrl(BuildConfig.UPDATE_REPO, mirrorBase)
+            ?: throw IOException("Mirror is not configured in this build")
+        val request = Request.Builder()
+            .url(manifestUrl)
+            .header("Accept", "application/json")
+            .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("Mirror release manifest failed: ${response.code}")
+            val body = response.body?.string() ?: throw IOException("empty mirror release manifest")
+            val trimmed = body.trim()
+            val releases = if (trimmed.startsWith("[")) {
+                json.decodeFromString<List<GitHubRelease>>(trimmed)
+            } else {
+                listOf(json.decodeFromString<GitHubRelease>(trimmed))
+            }
+            return releases
+                .filter {
+                    !it.draft &&
+                        !it.prerelease &&
+                        it.tagName.startsWith("v") &&
+                        it.assets.any { asset -> asset.name.endsWith("-universal.apk") }
+                }
+                .sortedWith { left, right -> compareUpdateVersions(left.version(), right.version()) }
+                .lastOrNull()
+        }
+    }
+
+    private fun fetchGitHubRelease(): GitHubRelease? {
+        val request = Request.Builder()
+            .url("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases?per_page=30")
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("GitHub release request failed: ${response.code}")
+            val body = response.body?.string() ?: throw IOException("empty release response")
+            return json.decodeFromString<List<GitHubRelease>>(body)
+                .filter {
+                    !it.draft &&
+                        !it.prerelease &&
+                        it.tagName.startsWith("v") &&
+                        it.assets.any { asset -> asset.name.endsWith("-universal.apk") }
+                }
+                .sortedWith { left, right -> compareUpdateVersions(left.version(), right.version()) }
+                .lastOrNull()
+        }
+    }
+
     private suspend fun latestRelease(): GitHubRelease? = withContext(Dispatchers.IO) {
-        executeWithRetry {
-            val request = Request.Builder()
-                .url("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases?per_page=30")
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
-                .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw IOException("GitHub release request failed: ${response.code}")
-                val body = response.body?.string() ?: throw IOException("empty release response")
-                json.decodeFromString<List<GitHubRelease>>(body)
-                    .filter {
-                        !it.draft &&
-                            !it.prerelease &&
-                            it.tagName.startsWith("v") &&
-                            it.assets.any { asset -> asset.name.endsWith("-universal.apk") }
+        when (sourceMode) {
+            UpdateSourceMode.GITHUB -> executeWithRetry { fetchGitHubRelease() }
+            UpdateSourceMode.MIRROR -> executeWithRetry { fetchMirrorRelease() }
+            UpdateSourceMode.AUTO -> {
+                if (isMirrorConfigured()) {
+                    val mirrored = runCatching { fetchMirrorRelease() }.getOrNull()
+                    if (mirrored != null) {
+                        return@withContext mirrored
                     }
-                    .sortedWith { left, right -> compareUpdateVersions(left.version(), right.version()) }
-                    .lastOrNull()
+                }
+                executeWithRetry { fetchGitHubRelease() }
             }
         }
     }
 
     private suspend fun fetchChecksum(url: String, apkName: String): String = withContext(Dispatchers.IO) {
-        executeWithRetry {
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
-                .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw IOException("checksum request failed: ${response.code}")
-                val text = response.body?.string() ?: throw IOException("empty checksum response")
-                val checksum = text.lineSequence()
-                    .map { it.trim().split(Regex("\\s+"), limit = 2) }
-                    .firstOrNull { it.size == 2 && it[1].trimStart('*') == apkName }
-                    ?.first()
-                    ?.lowercase(Locale.US)
-                    ?: throw UpdateException(UpdateError.CHECKSUM, "checksum entry missing")
-                if (!SHA256_REGEX.matches(checksum)) {
-                    throw UpdateException(UpdateError.CHECKSUM, "invalid checksum format")
+        val candidates = UpdateMirrorPolicy.assetDownloadCandidates(url, mirrorBase, sourceMode)
+        if (candidates.isEmpty()) {
+            throw IOException("Mirror is not configured in this build")
+        }
+        var lastError: Throwable? = null
+        for ((idx, candidateUrl) in candidates.withIndex()) {
+            val attempts = if (idx + 1 < candidates.size) 1 else 3
+            try {
+                return@withContext executeWithRetry(maxAttempts = attempts) {
+                    val request = Request.Builder()
+                        .url(candidateUrl)
+                        .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
+                        .build()
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) throw IOException("checksum request failed: ${response.code}")
+                        val text = response.body?.string() ?: throw IOException("empty checksum response")
+                        val checksum = text.lineSequence()
+                            .map { it.trim().split(Regex("\\s+"), limit = 2) }
+                            .firstOrNull { it.size == 2 && it[1].trimStart('*') == apkName }
+                            ?.first()
+                            ?.lowercase(Locale.US)
+                            ?: throw UpdateException(UpdateError.CHECKSUM, "checksum entry missing")
+                        if (!SHA256_REGEX.matches(checksum)) {
+                            throw UpdateException(UpdateError.CHECKSUM, "invalid checksum format")
+                        }
+                        checksum
+                    }
                 }
-                checksum
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                lastError = t
             }
         }
+        throw lastError ?: IOException("checksum request failed")
     }
 
     private suspend fun downloadAndVerifyApk(update: AvailableUpdate, cancelFlag: AtomicBoolean): File {
@@ -642,35 +712,61 @@ class UpdateManager(
         }
 
         var lastProgress = -1
+        val candidates = UpdateMirrorPolicy.assetDownloadCandidates(update.apkUrl, mirrorBase, sourceMode)
+        if (candidates.isEmpty()) {
+            throw UpdateException(UpdateError.NETWORK, "Mirror is not configured in this build")
+        }
         try {
-            ResumableFileDownloader.download(
-                client = downloadClient,
-                url = update.apkUrl,
-                sha256 = update.sha256,
-                expectedSize = update.size,
-                userAgent = "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}",
-                partFile = temp,
-                metaFile = metaFile,
-                isCancelled = { cancelFlag.get() },
-                onCallStarted = { call ->
-                    coordinator.registerCall(cancelFlag, call)
-                },
-                onCallFinished = { call ->
-                    coordinator.unregisterCall(cancelFlag, call)
-                },
-                onProgress = { received, total ->
-                    if (total > 0L) {
-                        val progress = (received.toFloat() / total).coerceIn(0f, 1f)
-                        val bucket = (progress * 100).toInt()
-                        if (bucket != lastProgress) {
-                            lastProgress = bucket
-                            stateFlow.update { it.copy(downloadProgress = progress) }
-                            UpdateDownloadService.updateProgress(appContext, update.version, bucket)
-                        }
+            var lastErr: Throwable? = null
+            var downloaded = false
+            for ((idx, candidateUrl) in candidates.withIndex()) {
+                try {
+                    ResumableFileDownloader.download(
+                        client = downloadClient,
+                        url = candidateUrl,
+                        sha256 = update.sha256,
+                        expectedSize = update.size,
+                        userAgent = "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}",
+                        partFile = temp,
+                        metaFile = metaFile,
+                        isCancelled = { cancelFlag.get() },
+                        onCallStarted = { call ->
+                            coordinator.registerCall(cancelFlag, call)
+                        },
+                        onCallFinished = { call ->
+                            coordinator.unregisterCall(cancelFlag, call)
+                        },
+                        onProgress = { received, total ->
+                            if (total > 0L) {
+                                val progress = (received.toFloat() / total).coerceIn(0f, 1f)
+                                val bucket = (progress * 100).toInt()
+                                if (bucket != lastProgress) {
+                                    lastProgress = bucket
+                                    stateFlow.update { it.copy(downloadProgress = progress) }
+                                    UpdateDownloadService.updateProgress(appContext, update.version, bucket)
+                                }
+                            }
+                        },
+                    )
+                    verifyApk(temp, update)
+                    downloaded = true
+                    break
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    lastErr = t
+                    if (idx + 1 < candidates.size) {
+                        // Mirror attempt failed; clear partial file from mirror URL and fall back cleanly to GitHub.
+                        ResumableFileDownloader.clearPartFiles(temp, metaFile)
+                        lastProgress = -1
+                        continue
                     }
-                },
-            )
-            verifyApk(temp, update)
+                    throw t
+                }
+            }
+            if (!downloaded) {
+                throw lastErr ?: IOException("APK download failed")
+            }
             if (!temp.renameTo(target)) {
                 temp.copyTo(target, overwrite = true)
                 temp.delete()

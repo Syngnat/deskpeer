@@ -64,6 +64,7 @@ import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.CustomIceRequest
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.update.UpdateProxyConfig
+import top.syngnat.deskpeer.core.update.UpdateSourceMode
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.core.update.classifyUpdateError
 import top.syngnat.deskpeer.ui.components.CustomIceCard
@@ -100,6 +101,8 @@ fun SettingsScreen(
     onSaveUpdateProxy: (UpdateProxyConfig) -> Unit = {},
     onTestUpdateProxy: (UpdateProxyConfig) -> Unit = {},
     onResetUpdateProxy: () -> Unit = {},
+    onSetUpdateSourceMode: (UpdateSourceMode) -> Unit = {},
+    onProbeUpdateSources: (Boolean) -> Unit = {},
     onUpdatePreferences: (AccountPreferences) -> Unit = {},
     onUpdateTouchSettings: (Float, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
@@ -469,6 +472,12 @@ fun SettingsScreen(
                 testing = uiState.updateProxyTesting,
                 error = uiState.updateProxyError,
                 notice = uiState.updateProxyNotice,
+                sourceMode = uiState.updateSourceMode,
+                sourceProbing = uiState.updateSourceProbing,
+                sourceProbe = uiState.updateSourceProbe,
+                mirrorConfigured = uiState.updateMirrorConfigured,
+                onSelectSourceMode = onSetUpdateSourceMode,
+                onProbeSources = onProbeUpdateSources,
                 onSave = onSaveUpdateProxy,
                 onTest = onTestUpdateProxy,
                 onReset = onResetUpdateProxy,

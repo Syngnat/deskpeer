@@ -46,3 +46,63 @@ func TestComputeIMECaretRectClampsAndFallsBack(t *testing.T) {
 		t.Fatalf("clamped caret = (%v,%v), want inside [0,99]", r.X, r.Y)
 	}
 }
+
+func TestIMEPreeditSplitPositionAndLifecycle(t *testing.T) {
+	before, after := splitIMEPreeditText("zai'xian", 3)
+	if before != "zai" || after != "'xian" {
+		t.Fatalf("splitIMEPreeditText mid = (%q,%q), want (zai,'xian)", before, after)
+	}
+	before, after = splitIMEPreeditText("在线gengxin", 2)
+	if before != "在线" || after != "gengxin" {
+		t.Fatalf("splitIMEPreeditText rune-safe = (%q,%q), want (在线,gengxin)", before, after)
+	}
+	before, after = splitIMEPreeditText("nihao", -1)
+	if before != "nihao" || after != "" {
+		t.Fatalf("splitIMEPreeditText negative caret = (%q,%q), want (nihao,'')", before, after)
+	}
+
+	bounds := ui.Rect{W: 1000, H: 700}
+	// Normal caret: preedit pill sits directly above the caret (above candidate box).
+	left, top := computeIMEPreeditPosition(bounds, ui.Rect{X: 300, Y: 400, W: 1, H: 16}, 120, 30)
+	if top >= 400 || left < 8 || left+120 > 1000 {
+		t.Fatalf("normal preedit pos = (%v,%v), want above y=400 and inside stage", left, top)
+	}
+	// Near top edge: flips below caret so it is not clipped off-screen.
+	_, topNearEdge := computeIMEPreeditPosition(bounds, ui.Rect{X: 200, Y: 10, W: 1, H: 16}, 120, 30)
+	if topNearEdge < 26 {
+		t.Fatalf("top-edge preedit top = %v, want flipped below caret (>=26)", topNearEdge)
+	}
+	// Near right edge: clamps horizontally inside bounds.
+	leftNearRight, _ := computeIMEPreeditPosition(bounds, ui.Rect{X: 990, Y: 300, W: 1, H: 16}, 140, 30)
+	if leftNearRight+140 > bounds.W {
+		t.Fatalf("right-edge preedit left = %v overflows stage width %v", leftNearRight, bounds.W)
+	}
+
+	// End-to-end compose -> snapshot + occlusion -> commit clears both.
+	cs, _, _ := newTestIMESession(t, false)
+	cs.firstFrameReady.Store(true)
+	if isVideoStageOccluded(cs) {
+		t.Fatal("idle session should not be occluded")
+	}
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputCompose, Text: "zaixian", Caret: 4})
+	gotText, gotCaret := cs.imeComposeSnapshot()
+	if gotText != "zaixian" || gotCaret != 4 {
+		t.Fatalf("imeComposeSnapshot = (%q,%d), want (zaixian,4)", gotText, gotCaret)
+	}
+	if !isVideoStageOccluded(cs) {
+		t.Fatal("active IME composition must occlude native presenter so preedit overlay renders on top")
+	}
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputText, Text: "在线"})
+	if text, _ := cs.imeComposeSnapshot(); text != "" {
+		t.Fatalf("imeComposeSnapshot after commit = %q, want empty", text)
+	}
+	if isVideoStageOccluded(cs) {
+		t.Fatal("committing IME text must clear occlusion")
+	}
+	// Focus loss / releaseHeldKeys must also clear stale preedit text.
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputCompose, Text: "pinyin", Caret: 6})
+	cs.releaseHeldKeys()
+	if text, _ := cs.imeComposeSnapshot(); text != "" {
+		t.Fatalf("imeComposeSnapshot after releaseHeldKeys = %q, want empty", text)
+	}
+}

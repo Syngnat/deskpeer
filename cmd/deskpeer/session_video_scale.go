@@ -491,5 +491,6 @@ func (cs *controllerSession) renderVideoStageImage(c *ui.Context, interactive bo
 		target.HandleInput(func(ev ui.InputEvent) bool {
 			return cs.handleInput(c, ev)
 		})
+		cs.renderIMEPreeditOverlay(c)
 	}
 }

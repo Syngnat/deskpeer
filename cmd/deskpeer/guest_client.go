@@ -54,7 +54,9 @@ func (a *app) selectNav(nav int) {
 		a.refreshAutostartStatusAsync()
 		a.loadAgentCLISettings()
 		a.refreshHostShellOptions()
-		if a.settingsCategory == settingsCatSecurity {
+		if a.settingsCategory == settingsCatNetwork {
+			a.probeUpdateSourcesAsync(false)
+		} else if a.settingsCategory == settingsCatSecurity {
 			a.detectAgentCLIsAsync(false)
 		}
 	}

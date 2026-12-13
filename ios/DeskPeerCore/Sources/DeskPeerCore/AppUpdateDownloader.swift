@@ -645,6 +645,66 @@ extension AppUpdateChecker {
         chunkSizeBytes: Int64 = AppUpdateChecker.defaultParallelChunkSizeBytes,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
+        let candidates = UpdateMirrorPolicy.assetDownloadCandidates(
+            for: release.ipaUrl,
+            mirrorBase: mirrorBase,
+            mode: sourceMode
+        )
+        if candidates.isEmpty {
+            throw AppUpdateError.downloadFailed(CoreL10n.t("未配置阿里云深圳镜像源。"))
+        }
+        var lastError: Error = AppUpdateError.downloadFailed(CoreL10n.t("下载安装包失败。"))
+        for (idx, candidateURL) in candidates.enumerated() {
+            let hasFallback = idx + 1 < candidates.count
+            if idx > 0 {
+                onProgress(0.0)
+            }
+            let candidateRelease = AppReleaseInfo(
+                version: release.version,
+                tag: release.tag,
+                ipaName: release.ipaName,
+                ipaUrl: candidateURL,
+                releaseUrl: release.releaseUrl,
+                size: release.size,
+                sha256: release.sha256,
+                releaseNotes: release.releaseNotes
+            )
+            do {
+                return try await downloadIpaSingleURL(
+                    candidateRelease,
+                    updatesDirectory: updatesDirectory,
+                    maxAutoRetries: hasFallback ? min(maxAutoRetries, 1) : maxAutoRetries,
+                    retryBackoffMs: retryBackoffMs,
+                    maxBytes: maxBytes,
+                    concurrency: concurrency,
+                    parallelThresholdBytes: parallelThresholdBytes,
+                    chunkSizeBytes: chunkSizeBytes,
+                    onProgress: onProgress
+                )
+            } catch {
+                if Self.isCancellationError(error) {
+                    throw error
+                }
+                lastError = error
+                if !hasFallback {
+                    throw error
+                }
+            }
+        }
+        throw lastError
+    }
+
+    private func downloadIpaSingleURL(
+        _ release: AppReleaseInfo,
+        updatesDirectory: URL?,
+        maxAutoRetries: Int,
+        retryBackoffMs: [UInt64],
+        maxBytes: Int64,
+        concurrency: Int,
+        parallelThresholdBytes: Int64,
+        chunkSizeBytes: Int64,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
         // Fail closed: never download or accept an IPA without a valid 64-hex SHA-256 checksum.
         guard let expectedSha256 = Self.normalizedValidSha256(release.sha256) else {
             throw AppUpdateError.checksumMismatch

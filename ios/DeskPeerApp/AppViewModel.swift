@@ -369,6 +369,9 @@ final class AppViewModel: ObservableObject {
     @Published var updateProxyTesting: Bool = false
     @Published var updateProxyError: String? = nil
     @Published var updateProxyNotice: String? = nil
+    @Published var updateSourceMode: UpdateSourceMode
+    @Published var updateSourceProbing: Bool = false
+    @Published var updateSourceProbe: UpdateSourceProbeSummary? = nil
     @Published var trackpadSensitivity: Double
     @Published var hapticFeedback: Bool
     @Published var defaultPointerMode: String
@@ -407,13 +410,17 @@ final class AppViewModel: ObservableObject {
     var isTerminalSession: Bool {
         !isAgentSession && !isFilesSession && (isShellSession || isHeadlessSession)
     }
-    private let updateChecker = AppUpdateChecker()
     private let networkPathObserver = NetworkPathObserver()
 
     private static let turnProbeCacheTTL: TimeInterval = 45.0
     private var turnProbedAtUptime: TimeInterval = 0
     private var turnProbeTask: Task<Void, Never>?
     private var turnProbeGeneration: UInt64 = 0
+
+    private static let updateSourceProbeCacheTTL: TimeInterval = 30.0
+    private var updateSourceProbedAtUptime: TimeInterval = 0
+    private var updateSourceProbeTask: Task<Void, Never>?
+    private var updateSourceProbeGeneration: UInt64 = 0
 
     private var refreshTask: Task<Void, Never>?
     private var accountSyncTask: Task<Void, Never>?
@@ -446,6 +453,7 @@ final class AppViewModel: ObservableObject {
         self.defaultTurn = store.defaultTurn()
         self.preferredTurnNode = store.preferredTurnNode()
         self.updateProxy = store.loadUpdateProxy()
+        self.updateSourceMode = store.loadUpdateSourceMode()
         self.trackpadSensitivity = store.trackpadSensitivity()
         self.hapticFeedback = store.hapticFeedback()
         self.defaultPointerMode = store.defaultPointerMode()
@@ -461,6 +469,7 @@ final class AppViewModel: ObservableObject {
         networkPathObserver.start { [weak self] in
             Task { @MainActor [weak self] in
                 self?.turnProbedAtUptime = 0
+                self?.updateSourceProbedAtUptime = 0
             }
         }
     }
@@ -486,6 +495,47 @@ final class AppViewModel: ObservableObject {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.43"
     }
 
+    var updateMirrorBase: String {
+        UpdateMirrorPolicy.normalizeMirrorBase(
+            Bundle.main.object(forInfoDictionaryKey: "DeskPeerMirrorBase") as? String
+        )
+    }
+
+    var updateMirrorConfigured: Bool {
+        !updateMirrorBase.isEmpty
+    }
+
+    func setUpdateSourceMode(_ mode: UpdateSourceMode) {
+        guard updateSourceMode != mode else { return }
+        store.saveUpdateSourceMode(mode)
+        updateSourceMode = mode
+    }
+
+    func probeUpdateSources(force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force,
+           updateSourceProbe != nil,
+           updateSourceProbedAtUptime > 0,
+           now - updateSourceProbedAtUptime < Self.updateSourceProbeCacheTTL {
+            return
+        }
+        updateSourceProbeTask?.cancel()
+        updateSourceProbeGeneration &+= 1
+        let gen = updateSourceProbeGeneration
+        let mirrorBase = updateMirrorBase
+        updateSourceProbing = true
+        updateSourceProbeTask = Task { [weak self] in
+            let summary = await UpdateMirrorPolicy.probeSources(mirrorBase: mirrorBase)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.updateSourceProbeGeneration == gen else { return }
+                self.updateSourceProbe = summary
+                self.updateSourceProbing = false
+                self.updateSourceProbedAtUptime = ProcessInfo.processInfo.systemUptime
+            }
+        }
+    }
+
     func checkForUpdates() async {
         guard !updateState.checking && !updateState.downloading else { return }
         updateState.checking = true
@@ -500,12 +550,23 @@ final class AppViewModel: ObservableObject {
         do {
             let release: AppReleaseInfo?
             let proxy = updateProxy.normalized()
+            let mirrorBase = updateMirrorBase
+            let sourceMode = updateSourceMode
             if proxy.mode == UpdateProxyConfig.modeSystem {
-                release = try await updateChecker.checkForUpdate(currentVersion: currentAppVersion)
+                let checker = AppUpdateChecker(
+                    mirrorBase: mirrorBase,
+                    sourceMode: sourceMode
+                )
+                release = try await checker.checkForUpdate(currentVersion: currentAppVersion)
             } else {
                 let session = proxy.makeURLSession(timeoutForRequest: 20, timeoutForResource: 45)
                 defer { session.finishTasksAndInvalidate() }
-                let proxiedChecker = AppUpdateChecker(urlSession: session, proxyCredential: proxy.proxyCredential)
+                let proxiedChecker = AppUpdateChecker(
+                    urlSession: session,
+                    proxyCredential: proxy.proxyCredential,
+                    mirrorBase: mirrorBase,
+                    sourceMode: sourceMode
+                )
                 release = try await proxiedChecker.checkForUpdate(currentVersion: currentAppVersion)
             }
             updateState.checking = false
@@ -557,15 +618,35 @@ final class AppViewModel: ObservableObject {
         updateState.errorMessage = nil
         updateState.errorGuide = nil
         let proxy = updateProxy.normalized()
-        if proxy.mode == UpdateProxyConfig.modeSystem {
+        let mirrorBase = updateMirrorBase
+        let sourceMode = updateSourceMode
+        let useMirrorPipeline = sourceMode == .mirror || (sourceMode == .auto && !mirrorBase.isEmpty)
+        if proxy.mode == UpdateProxyConfig.modeSystem && !useMirrorPipeline {
             BackgroundIpaDownloader.shared.startDownload(release: release)
             return
         }
         directUpdateDownloadTask?.cancel()
         directUpdateDownloadTask = Task { [weak self] in
-            let session = proxy.makeURLSession(timeoutForRequest: 25, timeoutForResource: 600)
-            defer { session.finishTasksAndInvalidate() }
-            let checker = AppUpdateChecker(urlSession: session, proxyCredential: proxy.proxyCredential)
+            let checker: AppUpdateChecker
+            var ownedSession: URLSession?
+            if proxy.mode == UpdateProxyConfig.modeSystem {
+                checker = AppUpdateChecker(
+                    urlSession: .shared,
+                    proxyCredential: nil,
+                    mirrorBase: mirrorBase,
+                    sourceMode: sourceMode
+                )
+            } else {
+                let session = proxy.makeURLSession(timeoutForRequest: 25, timeoutForResource: 600)
+                ownedSession = session
+                checker = AppUpdateChecker(
+                    urlSession: session,
+                    proxyCredential: proxy.proxyCredential,
+                    mirrorBase: mirrorBase,
+                    sourceMode: sourceMode
+                )
+            }
+            defer { ownedSession?.finishTasksAndInvalidate() }
             do {
                 let fileURL = try await checker.downloadIpa(release) { [weak self] progress in
                     Task { @MainActor [weak self] in

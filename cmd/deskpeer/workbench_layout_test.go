@@ -380,9 +380,14 @@ func TestUpdateProxySettingsRenderedInBoth12TAndN4(t *testing.T) {
 			a.settingsCategory = settingsCatNetwork
 
 			tt := ui.NewTesterWith(a.view, 1280, 1400, opts)
-			for _, want := range []string{"更新下载代理", "跟随系统", "直连", "手动代理", "测试代理"} {
+			for _, want := range []string{"更新下载源与代理", "自动（推荐）", "阿里云深圳镜像", "GitHub 官方源", "重新测速", "跟随系统", "直连", "手动代理", "测试代理"} {
 				if !tt.HasText(want) {
 					t.Fatalf("%s network settings missing %q; texts=%v", tc.name, want, tt.Texts())
+				}
+			}
+			for _, txt := range tt.Texts() {
+				if strings.Contains(strings.ToLower(txt), "tcping") {
+					t.Fatalf("%s network settings must not display TCPing copy, found %q", tc.name, txt)
 				}
 			}
 			if err := tt.Click("直连"); err != nil {
@@ -554,7 +559,7 @@ func TestSettingsNetworkOmitsRedundantTURNToggleAndNodeSelectorIn12TAndN4(t *tes
 			a.turnNodes = []client.TURNNode{{Host: "43.139.148.5", Label: "广州 1 (4M)"}}
 
 			tt := ui.NewTesterWith(a.view, 1280, 1400, opts)
-			for _, want := range []string{"信令服务器", "自定义 STUN / TURN 中继", "更新下载代理"} {
+			for _, want := range []string{"信令服务器", "自定义 STUN / TURN 中继", "更新下载源与代理"} {
 				if !tt.HasText(want) {
 					t.Fatalf("%s network settings missing %q; texts=%v", tc.name, want, tt.Texts())
 				}

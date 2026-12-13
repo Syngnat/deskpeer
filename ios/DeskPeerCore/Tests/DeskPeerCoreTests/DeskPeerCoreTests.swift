@@ -4626,4 +4626,65 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertTrue(art.toAttachmentItem().ready)
     }
 
+    func testUpdateSourceModeMirrorPolicyAndProbe() async throws {
+        XCTAssertEqual(UpdateSourceMode.fromWire(nil), .auto)
+        XCTAssertEqual(UpdateSourceMode.fromWire("mirror"), .mirror)
+        XCTAssertEqual(UpdateSourceMode.fromWire("GITHUB"), .github)
+        XCTAssertEqual(UpdateSourceMode.fromWire("unknown"), .auto)
+
+        let mirrorBase = "http://203.0.113.10:8080/mirror/"
+        let ghURL = URL(string: "https://github.com/Syngnat/deskpeer/releases/download/v0.1.19/deskpeer-ios-0.1.19-unsigned.ipa")!
+        let mirrored = UpdateMirrorPolicy.mirrorURL(for: ghURL, mirrorBase: mirrorBase)
+        XCTAssertEqual(
+            mirrored?.absoluteString,
+            "http://203.0.113.10:8080/mirror/Syngnat/deskpeer/releases/download/v0.1.19/deskpeer-ios-0.1.19-unsigned.ipa"
+        )
+        XCTAssertNil(UpdateMirrorPolicy.mirrorURL(for: URL(string: "https://example.com/Syngnat/deskpeer/releases/download/v1/a.ipa")!, mirrorBase: mirrorBase))
+        XCTAssertEqual(
+            UpdateMirrorPolicy.mobileManifestURL(repo: "Syngnat/deskpeer", mirrorBase: mirrorBase)?.absoluteString,
+            "http://203.0.113.10:8080/mirror/Syngnat/deskpeer/releases/latest/download/mobile-release.json"
+        )
+        XCTAssertEqual(
+            UpdateMirrorPolicy.assetDownloadCandidates(for: ghURL, mirrorBase: mirrorBase, mode: .auto),
+            [mirrored!, ghURL]
+        )
+        XCTAssertEqual(
+            UpdateMirrorPolicy.assetDownloadCandidates(for: ghURL, mirrorBase: "", mode: .mirror),
+            []
+        )
+        XCTAssertEqual(
+            UpdateMirrorPolicy.assetDownloadCandidates(for: ghURL, mirrorBase: mirrorBase, mode: .github),
+            [ghURL]
+        )
+
+        let ep = UpdateMirrorPolicy.parseDialHostPort(mirrorBase)
+        XCTAssertEqual(ep?.host, "203.0.113.10")
+        XCTAssertEqual(ep?.port, 8080)
+
+        let summary = await UpdateMirrorPolicy.probeSources(mirrorBase: mirrorBase) { host, _, _ in
+            host == "203.0.113.10" ? 21 : 138
+        }
+        XCTAssertTrue(summary.mirror.configured)
+        XCTAssertTrue(summary.mirror.reachable)
+        XCTAssertEqual(summary.mirror.rttMs, 21)
+        XCTAssertTrue(summary.github.configured)
+        XCTAssertTrue(summary.github.reachable)
+        XCTAssertEqual(summary.github.rttMs, 138)
+
+        let store = InMemorySecureStore()
+        XCTAssertEqual(store.loadUpdateSourceMode(), .auto)
+        store.saveUpdateSourceMode(.github)
+        XCTAssertEqual(store.loadUpdateSourceMode(), .github)
+
+        let sha = String(repeating: "a", count: 64)
+        let manifest = Data("""
+        {"tag_name":"v0.1.19","draft":false,"prerelease":false,"assets":[
+          {"name":"deskpeer-ios-0.1.19-unsigned.ipa","browser_download_url":"\(ghURL.absoluteString)","size":10,"digest":"sha256:\(sha)"}
+        ]}
+        """.utf8)
+        let info = try AppUpdateChecker.selectLatestIosRelease(from: manifest, currentVersion: "0.1.18", locale: "en-US")
+        XCTAssertEqual(info?.version, "0.1.19")
+        XCTAssertEqual(info?.sha256, sha)
+    }
+
 }

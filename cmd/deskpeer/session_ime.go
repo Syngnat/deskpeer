@@ -49,16 +49,50 @@ func (cs *controllerSession) clearPendingTextKey() {
 	cs.inputMu.Unlock()
 }
 
-func (cs *controllerSession) handleComposeInput(text string) bool {
+func (cs *controllerSession) notifyIMEPreeditChanged() {
+	if cs == nil {
+		return
+	}
+	cs.markUIStateDirty()
+	if cs.app != nil {
+		if win := cs.app.sessionWin.Load(); win != nil {
+			win.Invalidate()
+		}
+	}
+}
+
+func (cs *controllerSession) imeComposeSnapshot() (text string, caret int) {
+	if cs == nil || !cs.imeComposingAtomic.Load() {
+		return "", 0
+	}
+	cs.inputMu.Lock()
+	text = cs.imeComposeText
+	caret = cs.imeComposeCaret
+	cs.inputMu.Unlock()
+	return text, caret
+}
+
+func (cs *controllerSession) handleComposeInput(text string, caret int) bool {
 	composing := text != ""
 	cs.inputMu.Lock()
 	cs.pendingTextKey = nil
 	wasComposing := cs.imeComposing
+	changed := cs.imeComposeText != text || cs.imeComposeCaret != caret || wasComposing != composing
 	cs.imeComposing = composing
+	cs.imeComposeText = text
+	if composing {
+		cs.imeComposeCaret = caret
+	} else {
+		cs.imeComposeCaret = 0
+	}
+	cs.imeComposingAtomic.Store(composing)
 	if wasComposing && !composing {
 		cs.lastComposeEnded = cs.inputNow()
 	}
 	cs.inputMu.Unlock()
+	if changed {
+		cs.notifyIMEPreeditChanged()
+	}
 	return true
 }
 
@@ -75,6 +109,9 @@ func (cs *controllerSession) handleTextInput(text string) bool {
 	pending := cs.pendingTextKey
 	cs.pendingTextKey = nil
 	cs.imeComposing = false
+	cs.imeComposeText = ""
+	cs.imeComposeCaret = 0
+	cs.imeComposingAtomic.Store(false)
 	if wasComposing {
 		cs.lastComposeEnded = now
 		composeEnded = now
@@ -94,10 +131,16 @@ func (cs *controllerSession) handleTextInput(text string) bool {
 			return true
 		}
 		cs.inputMu.Unlock()
+		if wasComposing {
+			cs.notifyIMEPreeditChanged()
+		}
 		cs.sendInput(input.Event{Type: "text", Text: text})
 		return true
 	}
 	cs.inputMu.Unlock()
+	if wasComposing {
+		cs.notifyIMEPreeditChanged()
+	}
 
 	recentPhysical := !physicalAt.IsZero() && now.Sub(physicalAt) <= physicalTextDedupWindow
 	recentCompose := !composeEnded.IsZero() && now.Sub(composeEnded) <= postComposeDedupWindow
