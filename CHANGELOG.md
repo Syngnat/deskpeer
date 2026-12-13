@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.19
+
+### 中文
+
+- **新增**：支持在连接前查看名下每台被控端版本号与可更新状态，并提供单机更新与「一键更新全部」按钮，支持实时查看下载安装进度并在重启后自动重连。
+- **新增**：桌面端、Android 与 iOS 统一上线更新下载源切换（自动推荐 / 阿里云深圳镜像 / GitHub 官方源），实时显示各节点延迟并在镜像异常时自动回退 GitHub。
+- **修复**：修复桌面端远程控制时拼音输入法看不到已输入字母的问题，在远端输入框上方自绘实时拼音预编辑浮条。
+
+#### 技术细节
+
+- 被控端版本检测与远程一键更新（L-141）：新增 `internal/buildinfo/version.go`（与 `mygo.json`、`internal/server/server.go`、`android`、`ios` 及 `updatecache.OfficialUpdatePublicKey` 共同由 `internal/repoguard` 锁步校验）；`client.hello` 上报 `app_version` 与 `remote_update` 能力并持久化至 SQLite `devices.app_version`；服务端新增仅限账号本人触发且严禁透传 URL 的 `POST /api/v1/devices/{id}/update` 与 `/update-all` 及 `device.update.request`/`device.update.status` WS 协议；被控端强制校验 Ed25519 签名、精确大小与路径安全，支持桌面运行态经 `hostsession` IPC 委托 `mygo.Updater` 与 Windows `DeskPeerService` 无人值守原地原子升级，并自动跳过活跃远控会话；桌面端（12T/N4/Minimal）、Android（N4/经典/Minimal）与 iOS（N4/经典/Minimal）同步接入一键更新横幅、单机更新入口与实时进度胶囊。
+- 远控 IME 预编辑与三端镜像测速（L-140）：桌面端在 `session_ime.go`/`session_video_scale.go` 记录 `ui.InputCompose` 拼音预编辑串并纳入 `isVideoStageOccludedAtomicOnly` 让位零拷贝子图层、在 `imeCaretRect` 上方自绘预编辑浮条；桌面/Android/iOS 统一方案 B 更新源节点列表与 TCP 延迟探测，`release.yml` 同步发布 `draft: false` 静态 `mobile-release.json` 至阿里云深圳镜像并在校验/下载失败时自动回退 GitHub。
+
+### English
+
+- **Added**: view every target host's current version and update availability before connecting, with single-host update and one-click "Update all" across Desktop, Android, and iOS plus live progress and automatic reconnect.
+- **Added**: unified update download source switcher (Auto / AliCloud Shenzhen Mirror / GitHub Official) with live node latency across Desktop, Android, and iOS and automatic fallback to GitHub.
+- **Fixed**: fixed invisible pinyin composition text during remote control by rendering a live IME preedit overlay above the remote input caret on Desktop.
+
+#### Technical Details
+
+- Remote host version tracking & one-click self-update (L-141): added `internal/buildinfo/version.go` (lockstep-enforced by `internal/repoguard` alongside `mygo.json`, `internal/server/server.go`, Android, iOS, and `updatecache.OfficialUpdatePublicKey`); `client.hello` reports `app_version` and `remote_update` capability, persisted to SQLite `devices.app_version`; added owner-only, URL-free `POST /api/v1/devices/{id}/update` and `/update-all` plus `device.update.request`/`device.update.status` WS progress events; target hosts enforce Ed25519 signature, exact byte size, and path-safe atomic installation across running Desktop (`hostsession` IPC → `mygo.Updater`) and unattended Windows `DeskPeerService` while safely skipping active sessions; wired across Desktop (12T/N4/Minimal), Android (N4/Classic/Minimal), and iOS (N4/Classic/Minimal).
+- Remote IME preedit & cross-platform mirror RTT (L-140): captured `ui.InputCompose` preedit state on Desktop, wired `imeComposingAtomic` into `isVideoStageOccludedAtomicOnly` for zero-copy presenters, and rendered a caret-anchored preedit pill; shipped Proposal B update source list with TCP latency probes and automatic Shenzhen-mirror → GitHub fallback backed by static `draft: false` `mobile-release.json`.
+
 ## 0.1.18
 
 ### 中文
