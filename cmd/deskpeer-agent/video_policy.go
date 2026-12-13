@@ -458,7 +458,23 @@ func vpxBufsize(bitrate int) int {
 	return max(bitrate/2, 500_000)
 }
 
+func shouldEnableVP8DropThreshold(bitrate, fps int) bool {
+	if bitrate <= 0 || bitrate > narrowTurnEncoderBitrateCeiling || bitrate < 2_000_000 {
+		return false
+	}
+	// Below ~65 kbits/frame (e.g. 1080p60 at <= 3.9 Mbps or stepped-down
+	// 746 Kbps), libvpx -drop-threshold 20 with a 250ms VBV drops 29%-93% of
+	// frames after complex desktop keyframes and starves the controller into
+	// 0 fps watchdog PLI storms. Keep strict frame-dropping only for narrow-TURN
+	// 30fps streams with sufficient per-frame VBV headroom.
+	return bitrate/max(fps, 1) >= 65_000
+}
+
 func vpxBufsizeForEncoder(encoder string, bitrate int) int {
+	return vpxBufsizeForEncoderWithFPS(encoder, bitrate, 30)
+}
+
+func vpxBufsizeForEncoderWithFPS(encoder string, bitrate, fps int) int {
 	switch encoder {
 	case "av1_nvenc", "av1_qsv", "av1_mf", "av1_amf", "av1_vaapi":
 		if bitrate <= narrowTurnEncoderBitrateCeiling {
@@ -473,8 +489,10 @@ func vpxBufsizeForEncoder(encoder string, bitrate int) int {
 			// drag motion into narrow-TURN rtpSendQueue.
 			return max(bitrate/8, 250_000)
 		case "libvpx":
-			// 250ms VBV keeps VP8 -drop-threshold 20 smooth while bounding bursts.
-			return max(bitrate/4, 250_000)
+			if shouldEnableVP8DropThreshold(bitrate, fps) {
+				// 250ms VBV keeps VP8 -drop-threshold 20 smooth while bounding bursts.
+				return max(bitrate/4, 250_000)
+			}
 		}
 	}
 	return vpxBufsize(bitrate)
@@ -717,9 +735,9 @@ func videoEncoderArgsWithDimensions(codec protocol.VideoCodec, encoder string, w
 			"-auto-alt-ref", "0",
 			"-static-thresh", "1",
 		)
-		if bitrate <= narrowTurnEncoderBitrateCeiling {
-			// Enforce strict CBR on narrow-TURN 60 fps scrolling so VP8 never
-			// overshoots 2x-3x into rtpStreamPacer.
+		if shouldEnableVP8DropThreshold(bitrate, fps) {
+			// Enforce strict CBR on narrow-TURN 30 fps scrolling without starving
+			// 60 fps or sub-2 Mbps streams into 4 fps encoder drops.
 			args = append(args, "-drop-threshold", "20")
 		}
 	case "libsvtav1":
@@ -809,13 +827,13 @@ func videoEncoderArgsWithDimensions(codec protocol.VideoCodec, encoder string, w
 			"-b:v", rateStr,
 			"-minrate", rateStr,
 			"-maxrate", rateStr,
-			"-bufsize", strconv.Itoa(vpxBufsizeForEncoder(encoder, bitrate)),
+			"-bufsize", strconv.Itoa(vpxBufsizeForEncoderWithFPS(encoder, bitrate, fps)),
 		)
 	case cappedCBR:
 		args = append(args,
 			"-b:v", rateStr,
 			"-maxrate", rateStr,
-			"-bufsize", strconv.Itoa(vpxBufsizeForEncoder(encoder, bitrate)),
+			"-bufsize", strconv.Itoa(vpxBufsizeForEncoderWithFPS(encoder, bitrate, fps)),
 		)
 	default:
 		maxRate := bitrate * 6 / 5

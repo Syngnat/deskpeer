@@ -558,8 +558,13 @@ final class AppViewModel: ObservableObject {
             let proxy = updateProxy.normalized()
             let mirrorBase = updateMirrorBase
             let sourceMode = updateSourceMode
+            let directMirrorSession: URLSession? = (proxy.mode != UpdateProxyConfig.modeDirect && !mirrorBase.isEmpty)
+                ? UpdateProxyConfig(mode: UpdateProxyConfig.modeDirect).makeURLSession(timeoutForRequest: 15, timeoutForResource: 30)
+                : nil
+            defer { directMirrorSession?.finishTasksAndInvalidate() }
             if proxy.mode == UpdateProxyConfig.modeSystem {
                 let checker = AppUpdateChecker(
+                    mirrorURLSession: directMirrorSession,
                     mirrorBase: mirrorBase,
                     sourceMode: sourceMode
                 )
@@ -569,6 +574,7 @@ final class AppViewModel: ObservableObject {
                 defer { session.finishTasksAndInvalidate() }
                 let proxiedChecker = AppUpdateChecker(
                     urlSession: session,
+                    mirrorURLSession: directMirrorSession,
                     proxyCredential: proxy.proxyCredential,
                     mirrorBase: mirrorBase,
                     sourceMode: sourceMode
@@ -584,7 +590,12 @@ final class AppViewModel: ObservableObject {
                 showToast(L10n.t("当前已是最新版本"))
             }
         } catch {
-            let guide = UpdateErrorGuide.classify(error: error, hasRelease: false, releaseURL: nil)
+            let guide = UpdateErrorGuide.classify(
+                error: error,
+                hasRelease: false,
+                releaseURL: nil,
+                sourceMode: updateSourceMode
+            )
             updateState.checking = false
             updateState.checked = true
             updateState.errorGuide = guide
@@ -635,9 +646,14 @@ final class AppViewModel: ObservableObject {
         directUpdateDownloadTask = Task { [weak self] in
             let checker: AppUpdateChecker
             var ownedSession: URLSession?
+            let directMirrorSession: URLSession? = (proxy.mode != UpdateProxyConfig.modeDirect && !mirrorBase.isEmpty)
+                ? UpdateProxyConfig(mode: UpdateProxyConfig.modeDirect).makeURLSession(timeoutForRequest: 25, timeoutForResource: 600)
+                : nil
+            defer { directMirrorSession?.finishTasksAndInvalidate() }
             if proxy.mode == UpdateProxyConfig.modeSystem {
                 checker = AppUpdateChecker(
                     urlSession: .shared,
+                    mirrorURLSession: directMirrorSession,
                     proxyCredential: nil,
                     mirrorBase: mirrorBase,
                     sourceMode: sourceMode
@@ -647,6 +663,7 @@ final class AppViewModel: ObservableObject {
                 ownedSession = session
                 checker = AppUpdateChecker(
                     urlSession: session,
+                    mirrorURLSession: directMirrorSession,
                     proxyCredential: proxy.proxyCredential,
                     mirrorBase: mirrorBase,
                     sourceMode: sourceMode
@@ -778,7 +795,8 @@ final class AppViewModel: ObservableObject {
             let guide = UpdateErrorGuide.classify(
                 rawMessage: message,
                 hasRelease: updateState.available != nil,
-                releaseURL: updateState.available?.releaseUrl
+                releaseURL: updateState.available?.releaseUrl,
+                sourceMode: updateSourceMode
             )
             updateState.downloading = false
             updateState.downloadProgress = 0

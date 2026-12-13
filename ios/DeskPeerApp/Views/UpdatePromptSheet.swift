@@ -26,7 +26,12 @@ struct UpdatePromptSheet: View {
             return guide
         }
         if let err = vm.updateState.errorMessage, !err.isEmpty {
-            return UpdateErrorGuide.classify(rawMessage: err, hasRelease: true, releaseURL: release.releaseUrl)
+            return UpdateErrorGuide.classify(
+                rawMessage: err,
+                hasRelease: true,
+                releaseURL: release.releaseUrl,
+                sourceMode: vm.updateSourceMode
+            )
         }
         return nil
     }

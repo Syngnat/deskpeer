@@ -72,6 +72,7 @@ data class UpdateUiState(
     val needsInstallPermission: Boolean = false,
     val error: UpdateError? = null,
     val errorDetail: String? = null,
+    val sourceMode: UpdateSourceMode = UpdateSourceMode.AUTO,
 )
 
 class UpdateManager(
@@ -87,12 +88,14 @@ class UpdateManager(
     private var sourceMode: UpdateSourceMode = initialSourceMode
     @Volatile
     private var client: OkHttpClient = buildMetadataClient(proxyConfig)
+    private val directClient: OkHttpClient = buildMetadataClient(UpdateProxyConfig(mode = UpdateProxyConfig.MODE_DIRECT))
 
     // Dedicated HTTP/1.1 multi-connection client for parallel APK Range workers so
     // each segment uses an independent TCP flow instead of sharing one HTTP/2 window,
     // with a 20s read/stall timeout instead of hanging for 120s on dead sockets.
     @Volatile
     private var downloadClient: OkHttpClient = buildDownloadClient(proxyConfig)
+    private val directDownloadClient: OkHttpClient = buildDownloadClient(UpdateProxyConfig(mode = UpdateProxyConfig.MODE_DIRECT))
 
     private fun buildMetadataClient(config: UpdateProxyConfig): OkHttpClient {
         val builder = OkHttpClient.Builder()
@@ -127,6 +130,7 @@ class UpdateManager(
 
     fun applyUpdateSourceMode(mode: UpdateSourceMode) {
         sourceMode = mode
+        stateFlow.update { it.copy(sourceMode = mode) }
     }
 
     fun isMirrorConfigured(): Boolean = UpdateMirrorPolicy.normalizeMirrorBase(mirrorBase).isNotEmpty()
@@ -182,7 +186,7 @@ class UpdateManager(
     }
     private val json = Json { ignoreUnknownKeys = true }
     private val currentVersion = BuildConfig.ANDROID_VERSION_NAME.substringBefore('-')
-    private val stateFlow = MutableStateFlow(UpdateUiState(currentVersion = currentVersion))
+    private val stateFlow = MutableStateFlow(UpdateUiState(currentVersion = currentVersion, sourceMode = initialSourceMode))
     private val operationMutex = Mutex()
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val coordinator = UpdateDownloadCoordinator(appScope, operationMutex)
@@ -209,6 +213,7 @@ class UpdateManager(
                 needsInstallPermission = false,
                 error = null,
                 errorDetail = null,
+                sourceMode = sourceMode,
             )
         }
         downloadedFile = null
@@ -234,11 +239,13 @@ class UpdateManager(
                 throw UpdateException(UpdateError.NO_RELEASE, "Release APK name is unsafe")
             }
             val apk = release.assets.first { it.name == apkName }
+            val canonicalApkUrl = UpdateMirrorPolicy.canonicalizeReleaseUrl(apk.downloadUrl, release.tagName)
+            val canonicalReleaseUrl = UpdateMirrorPolicy.canonicalizeReleaseUrl(release.htmlUrl, release.tagName)
             val checksum = apk.digest?.removePrefix("sha256:")?.lowercase(Locale.US)
                 ?.takeIf { SHA256_REGEX.matches(it) }
                 ?: release.assets
                     .firstOrNull { it.name == "SHA256SUMS" || it.name == "android-SHA256SUMS" }
-                    ?.let { fetchChecksum(it.downloadUrl, apk.name) }
+                    ?.let { fetchChecksum(UpdateMirrorPolicy.canonicalizeReleaseUrl(it.downloadUrl, release.tagName), apk.name) }
                 ?: throw UpdateException(UpdateError.CHECKSUM, "Release has no checksum")
             stateFlow.update {
                 it.copy(
@@ -249,11 +256,11 @@ class UpdateManager(
                         version = version,
                         tag = release.tagName,
                         apkName = apk.name,
-                        apkUrl = apk.downloadUrl,
+                        apkUrl = canonicalApkUrl,
                         size = apk.size,
                         sha256 = checksum,
                         releaseNotes = formatReleaseNotes(release.body, currentAppLocaleTag()),
-                        releaseUrl = release.htmlUrl,
+                        releaseUrl = canonicalReleaseUrl,
                     ),
                 )
             }
@@ -415,6 +422,7 @@ class UpdateManager(
                 needsInstallPermission = false,
                 error = null,
                 errorDetail = null,
+                sourceMode = sourceMode,
             )
         }
         return try {
@@ -575,6 +583,34 @@ class UpdateManager(
         throw lastError ?: IOException("Update request failed")
     }
 
+    /**
+     * For domestic Shenzhen mirror URLs, attempt a direct connection first (matching
+     * UpdateMirrorPolicy.probeSources so system/manual overseas proxies do not break
+     * domestic IP access), falling back to the configured proxy client if direct fails.
+     */
+    private fun <T> executeMetadataForUrl(url: String, block: (OkHttpClient) -> T): T {
+        if (UpdateMirrorPolicy.isMirrorUrl(url, mirrorBase) && proxyConfig.mode != UpdateProxyConfig.MODE_DIRECT) {
+            return try {
+                block(directClient)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (u: UpdateException) {
+                throw u
+            } catch (directErr: IOException) {
+                try {
+                    block(client)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (u: UpdateException) {
+                    throw u
+                } catch (_: IOException) {
+                    throw directErr
+                }
+            }
+        }
+        return block(client)
+    }
+
     private fun fetchMirrorRelease(): GitHubRelease? {
         val manifestUrl = UpdateMirrorPolicy.mobileManifestUrl(BuildConfig.UPDATE_REPO, mirrorBase)
             ?: throw IOException("Mirror is not configured in this build")
@@ -583,24 +619,26 @@ class UpdateManager(
             .header("Accept", "application/json")
             .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
             .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("Mirror release manifest failed: ${response.code}")
-            val body = response.body?.string() ?: throw IOException("empty mirror release manifest")
-            val trimmed = body.trim()
-            val releases = if (trimmed.startsWith("[")) {
-                json.decodeFromString<List<GitHubRelease>>(trimmed)
-            } else {
-                listOf(json.decodeFromString<GitHubRelease>(trimmed))
-            }
-            return releases
-                .filter {
-                    !it.draft &&
-                        !it.prerelease &&
-                        it.tagName.startsWith("v") &&
-                        it.assets.any { asset -> asset.name.endsWith("-universal.apk") }
+        return executeMetadataForUrl(manifestUrl) { httpClient ->
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("Mirror release manifest failed: ${response.code}")
+                val body = response.body?.string() ?: throw IOException("empty mirror release manifest")
+                val trimmed = body.trim()
+                val releases = if (trimmed.startsWith("[")) {
+                    json.decodeFromString<List<GitHubRelease>>(trimmed)
+                } else {
+                    listOf(json.decodeFromString<GitHubRelease>(trimmed))
                 }
-                .sortedWith { left, right -> compareUpdateVersions(left.version(), right.version()) }
-                .lastOrNull()
+                releases
+                    .filter {
+                        !it.draft &&
+                            !it.prerelease &&
+                            it.tagName.startsWith("v") &&
+                            it.assets.any { asset -> asset.name.endsWith("-universal.apk") }
+                    }
+                    .sortedWith { left, right -> compareUpdateVersions(left.version(), right.version()) }
+                    .lastOrNull()
+            }
         }
     }
 
@@ -629,15 +667,33 @@ class UpdateManager(
     private suspend fun latestRelease(): GitHubRelease? = withContext(Dispatchers.IO) {
         when (sourceMode) {
             UpdateSourceMode.GITHUB -> executeWithRetry { fetchGitHubRelease() }
-            UpdateSourceMode.MIRROR -> executeWithRetry { fetchMirrorRelease() }
+            UpdateSourceMode.MIRROR -> executeWithRetry(maxAttempts = 2) { fetchMirrorRelease() }
             UpdateSourceMode.AUTO -> {
+                var mirrorError: Throwable? = null
                 if (isMirrorConfigured()) {
-                    val mirrored = runCatching { fetchMirrorRelease() }.getOrNull()
-                    if (mirrored != null) {
-                        return@withContext mirrored
+                    try {
+                        val mirrored = executeWithRetry(maxAttempts = 2) { fetchMirrorRelease() }
+                        if (mirrored != null) {
+                            return@withContext mirrored
+                        }
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        mirrorError = t
                     }
                 }
-                executeWithRetry { fetchGitHubRelease() }
+                try {
+                    executeWithRetry { fetchGitHubRelease() }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (ghErr: Throwable) {
+                    if (mirrorError != null) {
+                        val mMsg = formatUpdateErrorDetail(mirrorError)
+                        val gMsg = formatUpdateErrorDetail(ghErr)
+                        throw IOException("Mirror: $mMsg | GitHub: $gMsg", ghErr)
+                    }
+                    throw ghErr
+                }
             }
         }
     }
@@ -648,34 +704,42 @@ class UpdateManager(
             throw IOException("Mirror is not configured in this build")
         }
         var lastError: Throwable? = null
+        val candidateErrors = mutableListOf<String>()
         for ((idx, candidateUrl) in candidates.withIndex()) {
-            val attempts = if (idx + 1 < candidates.size) 1 else 3
+            val attempts = if (idx + 1 < candidates.size) 2 else 3
             try {
                 return@withContext executeWithRetry(maxAttempts = attempts) {
                     val request = Request.Builder()
                         .url(candidateUrl)
                         .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
                         .build()
-                    client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) throw IOException("checksum request failed: ${response.code}")
-                        val text = response.body?.string() ?: throw IOException("empty checksum response")
-                        val checksum = text.lineSequence()
-                            .map { it.trim().split(Regex("\\s+"), limit = 2) }
-                            .firstOrNull { it.size == 2 && it[1].trimStart('*') == apkName }
-                            ?.first()
-                            ?.lowercase(Locale.US)
-                            ?: throw UpdateException(UpdateError.CHECKSUM, "checksum entry missing")
-                        if (!SHA256_REGEX.matches(checksum)) {
-                            throw UpdateException(UpdateError.CHECKSUM, "invalid checksum format")
+                    executeMetadataForUrl(candidateUrl) { httpClient ->
+                        httpClient.newCall(request).execute().use { response ->
+                            if (!response.isSuccessful) throw IOException("checksum request failed: ${response.code}")
+                            val text = response.body?.string() ?: throw IOException("empty checksum response")
+                            val checksum = text.lineSequence()
+                                .map { it.trim().split(Regex("\\s+"), limit = 2) }
+                                .firstOrNull { it.size == 2 && it[1].trimStart('*') == apkName }
+                                ?.first()
+                                ?.lowercase(Locale.US)
+                                ?: throw UpdateException(UpdateError.CHECKSUM, "checksum entry missing")
+                            if (!SHA256_REGEX.matches(checksum)) {
+                                throw UpdateException(UpdateError.CHECKSUM, "invalid checksum format")
+                            }
+                            checksum
                         }
-                        checksum
                     }
                 }
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
                 lastError = t
+                val label = if (UpdateMirrorPolicy.isMirrorUrl(candidateUrl, mirrorBase)) "Mirror" else "GitHub"
+                candidateErrors += "$label: ${formatUpdateErrorDetail(t)}"
             }
+        }
+        if (candidateErrors.size > 1) {
+            throw IOException(candidateErrors.joinToString(" | "), lastError)
         }
         throw lastError ?: IOException("checksum request failed")
     }
@@ -712,56 +776,79 @@ class UpdateManager(
         }
 
         var lastProgress = -1
-        val candidates = UpdateMirrorPolicy.assetDownloadCandidates(update.apkUrl, mirrorBase, sourceMode)
+        val canonicalApkUrl = UpdateMirrorPolicy.canonicalizeReleaseUrl(update.apkUrl, update.tag)
+        val candidates = UpdateMirrorPolicy.assetDownloadCandidates(canonicalApkUrl, mirrorBase, sourceMode)
         if (candidates.isEmpty()) {
             throw UpdateException(UpdateError.NETWORK, "Mirror is not configured in this build")
         }
         try {
             var lastErr: Throwable? = null
+            val candidateErrors = mutableListOf<String>()
             var downloaded = false
             for ((idx, candidateUrl) in candidates.withIndex()) {
-                try {
-                    ResumableFileDownloader.download(
-                        client = downloadClient,
-                        url = candidateUrl,
-                        sha256 = update.sha256,
-                        expectedSize = update.size,
-                        userAgent = "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}",
-                        partFile = temp,
-                        metaFile = metaFile,
-                        isCancelled = { cancelFlag.get() },
-                        onCallStarted = { call ->
-                            coordinator.registerCall(cancelFlag, call)
-                        },
-                        onCallFinished = { call ->
-                            coordinator.unregisterCall(cancelFlag, call)
-                        },
-                        onProgress = { received, total ->
-                            if (total > 0L) {
-                                val progress = (received.toFloat() / total).coerceIn(0f, 1f)
-                                val bucket = (progress * 100).toInt()
-                                if (bucket != lastProgress) {
-                                    lastProgress = bucket
-                                    stateFlow.update { it.copy(downloadProgress = progress) }
-                                    UpdateDownloadService.updateProgress(appContext, update.version, bucket)
+                val isMirror = UpdateMirrorPolicy.isMirrorUrl(candidateUrl, mirrorBase)
+                val clientsToTry = if (isMirror && proxyConfig.mode != UpdateProxyConfig.MODE_DIRECT) {
+                    listOf(directDownloadClient, downloadClient)
+                } else {
+                    listOf(downloadClient)
+                }
+                var candidateErr: Throwable? = null
+                for (activeDlClient in clientsToTry) {
+                    try {
+                        ResumableFileDownloader.download(
+                            client = activeDlClient,
+                            url = candidateUrl,
+                            sha256 = update.sha256,
+                            expectedSize = update.size,
+                            userAgent = "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}",
+                            partFile = temp,
+                            metaFile = metaFile,
+                            isCancelled = { cancelFlag.get() },
+                            onCallStarted = { call ->
+                                coordinator.registerCall(cancelFlag, call)
+                            },
+                            onCallFinished = { call ->
+                                coordinator.unregisterCall(cancelFlag, call)
+                            },
+                            onProgress = { received, total ->
+                                if (total > 0L) {
+                                    val progress = (received.toFloat() / total).coerceIn(0f, 1f)
+                                    val bucket = (progress * 100).toInt()
+                                    if (bucket != lastProgress) {
+                                        lastProgress = bucket
+                                        stateFlow.update { it.copy(downloadProgress = progress) }
+                                        UpdateDownloadService.updateProgress(appContext, update.version, bucket)
+                                    }
                                 }
-                            }
-                        },
-                    )
-                    verifyApk(temp, update)
-                    downloaded = true
+                            },
+                        )
+                        verifyApk(temp, update)
+                        downloaded = true
+                        candidateErr = null
+                        break
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        candidateErr = t
+                    }
+                }
+                if (downloaded) {
                     break
-                } catch (c: CancellationException) {
-                    throw c
-                } catch (t: Throwable) {
-                    lastErr = t
+                }
+                if (candidateErr != null) {
+                    lastErr = candidateErr
+                    val label = if (isMirror) "Mirror" else "GitHub"
+                    candidateErrors += "$label: ${formatUpdateErrorDetail(candidateErr)}"
                     if (idx + 1 < candidates.size) {
                         // Mirror attempt failed; clear partial file from mirror URL and fall back cleanly to GitHub.
                         ResumableFileDownloader.clearPartFiles(temp, metaFile)
                         lastProgress = -1
                         continue
                     }
-                    throw t
+                    if (candidateErrors.size > 1) {
+                        throw IOException(candidateErrors.joinToString(" | "), candidateErr)
+                    }
+                    throw candidateErr
                 }
             }
             if (!downloaded) {

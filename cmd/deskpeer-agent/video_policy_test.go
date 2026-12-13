@@ -1097,3 +1097,34 @@ func TestExplicitAV1RequestKeepsAV1OnlyWhenSustainable(t *testing.T) {
 		t.Fatalf("explicit VP9 request = %s, want vp9", got)
 	}
 }
+
+func TestVP8DropThresholdOmittedFor60FPSAndLowBitrateToPreventVBVStarvation(t *testing.T) {
+	// Narrow TURN 30fps @ 2.8 Mbps keeps -drop-threshold 20 and 250ms VBV.
+	turn30 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 2_800_000, 30), " ")
+	if !strings.Contains(turn30, "-drop-threshold 20") || !strings.Contains(turn30, "-bufsize 700000") {
+		t.Fatalf("VP8 2.8M@30fps should retain narrow TURN drop-threshold/250ms VBV: %s", turn30)
+	}
+
+	// Low-bitrate 60fps (e.g. post-ABR 746K or 3.73M @ 60fps) and <2M @ 30fps must
+	// omit -drop-threshold and use 500ms VBV so libvpx does not drop 29-93% of frames
+	// during typing/cursor motion.
+	cases := []struct {
+		name        string
+		bitrate     int
+		fps         int
+		wantBufsize string
+	}{
+		{"746K_60fps", 746_496, 60, "-bufsize 500000"},
+		{"3.73M_60fps", 3_732_480, 60, "-bufsize 1866240"},
+		{"1.4M_30fps", 1_400_000, 30, "-bufsize 700000"},
+	}
+	for _, tc := range cases {
+		args := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", tc.bitrate, tc.fps), " ")
+		if strings.Contains(args, "-drop-threshold") {
+			t.Fatalf("%s unexpectedly enabled -drop-threshold: %s", tc.name, args)
+		}
+		if !strings.Contains(args, tc.wantBufsize) {
+			t.Fatalf("%s missing 500ms %s: %s", tc.name, tc.wantBufsize, args)
+		}
+	}
+}

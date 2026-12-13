@@ -4355,6 +4355,109 @@ struct DeskPeerCoreVerify {
         expect(traced.contains(where: { $0.contains("api.github.com") }), "AUTO checkForUpdate fell back to GitHub API")
         expect(traced.contains(where: { $0.contains("203.0.113.10") && $0.contains(".ipa") }), "AUTO downloadIpa tried Shenzhen mirror first")
         expect(traced.contains(where: { $0.contains("github.com/Syngnat/deskpeer") && $0.contains(".ipa") }), "AUTO downloadIpa fell back to GitHub asset")
+
+        // Verify draft untagged-<hash> release URLs are canonicalized to the release tag.
+        let untaggedIpa = URL(string: "https://github.com/Syngnat/deskpeer/releases/download/untagged-1f6f0ed42ca79b4a0568/deskpeer-ios-0.1.20-unsigned.ipa")!
+        let untaggedTag = URL(string: "https://github.com/Syngnat/deskpeer/releases/tag/untagged-1f6f0ed42ca79b4a0568")!
+        expect(
+            UpdateMirrorPolicy.canonicalizeReleaseURL(untaggedIpa, tagName: "v0.1.20").absoluteString ==
+                "https://github.com/Syngnat/deskpeer/releases/download/v0.1.20/deskpeer-ios-0.1.20-unsigned.ipa",
+            "canonicalizeReleaseURL rewrites untagged asset URL to tag"
+        )
+        expect(
+            UpdateMirrorPolicy.canonicalizeReleaseURL(untaggedTag, tagName: "v0.1.20").absoluteString ==
+                "https://github.com/Syngnat/deskpeer/releases/tag/v0.1.20",
+            "canonicalizeReleaseURL rewrites untagged tag URL to tag"
+        )
+        expect(
+            UpdateMirrorPolicy.isMirrorURL(URL(string: "http://203.0.113.10:8080/mirror/Syngnat/deskpeer/releases/latest/download/mobile-release.json")!, mirrorBase: mirrorBase),
+            "isMirrorURL matches mirror origin"
+        )
+        expect(!UpdateMirrorPolicy.isMirrorURL(ghIpaURL, mirrorBase: mirrorBase), "isMirrorURL rejects GitHub URL")
+        let untaggedManifest = Data("""
+        {"tag_name":"v0.1.20","html_url":"\(untaggedTag.absoluteString)","draft":false,"prerelease":false,"assets":[
+          {"name":"deskpeer-ios-0.1.20-unsigned.ipa","browser_download_url":"\(untaggedIpa.absoluteString)","size":123,"digest":"sha256:\(mirrorSampleSha)"}
+        ]}
+        """.utf8)
+        let canonRel = try AppUpdateChecker.selectLatestIosRelease(from: untaggedManifest, currentVersion: "0.1.19", locale: "zh-CN")
+        expect(
+            canonRel?.ipaUrl.absoluteString == "https://github.com/Syngnat/deskpeer/releases/download/v0.1.20/deskpeer-ios-0.1.20-unsigned.ipa",
+            "selectLatestIosRelease canonicalizes untagged ipaUrl"
+        )
+        expect(
+            canonRel?.releaseUrl?.absoluteString == "https://github.com/Syngnat/deskpeer/releases/tag/v0.1.20",
+            "selectLatestIosRelease canonicalizes untagged releaseUrl"
+        )
+
+        // Verify direct mirrorURLSession runs before proxied urlSession for mirror requests,
+        // and AUTO mode preserves both Mirror and GitHub errors when both fail.
+        final class DirectMirrorStubURLProtocol: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var handler: (@Sendable (URLRequest, DirectMirrorStubURLProtocol, URLProtocolClient) -> Void)?
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                guard let client, let h = Self.handler else { return }
+                h(request, self, client)
+            }
+            override func stopLoading() {}
+        }
+        let sessionTrace = FallbackTraceBox()
+        DirectMirrorStubURLProtocol.handler = { req, proto, client in
+            sessionTrace.append("direct:\(req.url!.absoluteString)")
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: singleManifest)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        MirrorFallbackStubURLProtocol.handler = { req, proto, client in
+            sessionTrace.append("proxy:\(req.url!.absoluteString)")
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 502, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let directConfig = URLSessionConfiguration.ephemeral
+        directConfig.protocolClasses = [DirectMirrorStubURLProtocol.self]
+        let directSession = URLSession(configuration: directConfig)
+        let dualChecker = AppUpdateChecker(
+            repo: "Syngnat/deskpeer",
+            urlSession: fbSession,
+            mirrorURLSession: directSession,
+            mirrorBase: mirrorBase,
+            sourceMode: .auto
+        )
+        let directRel = try await dualChecker.checkForUpdate(currentVersion: "0.1.18", locale: "zh-CN")
+        expect(directRel?.version == "0.1.19", "mirrorURLSession succeeded directly without touching broken proxy session")
+        expect(sessionTrace.snapshot().allSatisfy { $0.hasPrefix("direct:") }, "domestic mirror used direct mirrorURLSession first")
+
+        // When both mirror and GitHub fail in AUTO mode, combined error preserves both causes.
+        DirectMirrorStubURLProtocol.handler = { req, proto, client in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        var combinedErrText = ""
+        do {
+            _ = try await dualChecker.checkForUpdate(currentVersion: "0.1.18", locale: "zh-CN")
+        } catch {
+            combinedErrText = error.localizedDescription
+        }
+        expect(
+            combinedErrText.contains("Mirror:") && combinedErrText.contains("GitHub:"),
+            "AUTO mode preserves both Mirror and GitHub errors when both fail (got: \(combinedErrText))"
+        )
+
+        // Verify source-aware UpdateErrorGuide avoids blaming GitHub only for mirror/auto modes.
+        let mirrorGuide = UpdateErrorGuide.classify(error: URLError(.timedOut), hasRelease: false, sourceMode: .mirror)
+        expect(
+            !mirrorGuide.title.contains("GitHub"),
+            "MIRROR timeout title should not blame GitHub (got: \(mirrorGuide.title))"
+        )
+        let autoGuide = UpdateErrorGuide.classify(error: URLError(.timedOut), hasRelease: false, sourceMode: .auto)
+        expect(
+            !autoGuide.title.contains("GitHub") &&
+                (autoGuide.summary.contains("镜像") || autoGuide.summary.lowercased().contains("mirror")),
+            "AUTO timeout guide should avoid blaming GitHub alone and explain mirror+GitHub fallback (got title=\(autoGuide.title), summary=\(autoGuide.summary))"
+        )
     }
 
     static func verifyRemoteHostUpdate() throws {

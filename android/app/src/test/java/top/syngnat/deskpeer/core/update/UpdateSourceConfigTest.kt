@@ -86,4 +86,33 @@ class UpdateSourceConfigTest {
         assertTrue(fallback.github.reachable)
         assertEquals(142, fallback.github.rttMs)
     }
+
+    @Test
+    fun `canonicalizeReleaseUrl rewrites draft untagged URLs and detects mirror URLs`() {
+        val draftAsset = "https://github.com/Syngnat/deskpeer/releases/download/untagged-1f6f0ed42ca79b4a0568/deskpeer-android-0.1.20-universal.apk"
+        assertEquals(
+            "https://github.com/Syngnat/deskpeer/releases/download/v0.1.20/deskpeer-android-0.1.20-universal.apk",
+            UpdateMirrorPolicy.canonicalizeReleaseUrl(draftAsset, "v0.1.20"),
+        )
+        val draftTag = "https://github.com/Syngnat/deskpeer/releases/tag/untagged-1f6f0ed42ca79b4a0568"
+        assertEquals(
+            "https://github.com/Syngnat/deskpeer/releases/tag/v0.1.20",
+            UpdateMirrorPolicy.canonicalizeReleaseUrl(draftTag, "v0.1.20"),
+        )
+        // Canonical URLs and invalid/untagged tag names stay untouched.
+        assertEquals(apkUrl, UpdateMirrorPolicy.canonicalizeReleaseUrl(apkUrl, "v0.1.18"))
+        assertEquals(draftAsset, UpdateMirrorPolicy.canonicalizeReleaseUrl(draftAsset, "untagged-abc"))
+        assertEquals(draftAsset, UpdateMirrorPolicy.canonicalizeReleaseUrl(draftAsset, "../v0.1.20"))
+
+        assertTrue(
+            UpdateMirrorPolicy.isMirrorUrl(
+                "https://203.0.113.10:8443/Syngnat/deskpeer/releases/latest/download/mobile-release.json",
+                mirrorBase,
+            ),
+        )
+        assertFalse(UpdateMirrorPolicy.isMirrorUrl(apkUrl, mirrorBase))
+        assertFalse(UpdateMirrorPolicy.isMirrorUrl("http://203.0.113.10:8443/Syngnat/deskpeer/a.apk", mirrorBase))
+        assertFalse(UpdateMirrorPolicy.isMirrorUrl("https://203.0.113.10:9443/Syngnat/deskpeer/a.apk", mirrorBase))
+        assertFalse(UpdateMirrorPolicy.isMirrorUrl("https://203.0.113.10:8443/a.apk", ""))
+    }
 }

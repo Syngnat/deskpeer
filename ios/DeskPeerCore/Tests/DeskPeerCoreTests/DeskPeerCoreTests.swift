@@ -4685,6 +4685,33 @@ final class DeskPeerCoreTests: XCTestCase {
         let info = try AppUpdateChecker.selectLatestIosRelease(from: manifest, currentVersion: "0.1.18", locale: "en-US")
         XCTAssertEqual(info?.version, "0.1.19")
         XCTAssertEqual(info?.sha256, sha)
+
+        let untaggedIpa = URL(string: "https://github.com/Syngnat/deskpeer/releases/download/untagged-1f6f0ed42ca79b4a0568/deskpeer-ios-0.1.20-unsigned.ipa")!
+        let untaggedTag = URL(string: "https://github.com/Syngnat/deskpeer/releases/tag/untagged-1f6f0ed42ca79b4a0568")!
+        XCTAssertEqual(
+            UpdateMirrorPolicy.canonicalizeReleaseURL(untaggedIpa, tagName: "v0.1.20").absoluteString,
+            "https://github.com/Syngnat/deskpeer/releases/download/v0.1.20/deskpeer-ios-0.1.20-unsigned.ipa"
+        )
+        XCTAssertEqual(
+            UpdateMirrorPolicy.canonicalizeReleaseURL(untaggedTag, tagName: "v0.1.20").absoluteString,
+            "https://github.com/Syngnat/deskpeer/releases/tag/v0.1.20"
+        )
+        XCTAssertTrue(UpdateMirrorPolicy.isMirrorURL(mirrored!, mirrorBase: mirrorBase))
+        XCTAssertFalse(UpdateMirrorPolicy.isMirrorURL(ghURL, mirrorBase: mirrorBase))
+
+        let untaggedManifest = Data("""
+        {"tag_name":"v0.1.20","html_url":"\(untaggedTag.absoluteString)","draft":false,"prerelease":false,"assets":[
+          {"name":"deskpeer-ios-0.1.20-unsigned.ipa","browser_download_url":"\(untaggedIpa.absoluteString)","size":10,"digest":"sha256:\(sha)"}
+        ]}
+        """.utf8)
+        let canonInfo = try AppUpdateChecker.selectLatestIosRelease(from: untaggedManifest, currentVersion: "0.1.19", locale: "en-US")
+        XCTAssertEqual(canonInfo?.ipaUrl.absoluteString, "https://github.com/Syngnat/deskpeer/releases/download/v0.1.20/deskpeer-ios-0.1.20-unsigned.ipa")
+        XCTAssertEqual(canonInfo?.releaseUrl?.absoluteString, "https://github.com/Syngnat/deskpeer/releases/tag/v0.1.20")
+
+        let mirrorErr = UpdateErrorGuide.classify(error: URLError(.timedOut), hasRelease: false, sourceMode: .mirror)
+        XCTAssertFalse(mirrorErr.title.contains("GitHub"))
+        let autoErr = UpdateErrorGuide.classify(error: URLError(.timedOut), hasRelease: false, sourceMode: .auto)
+        XCTAssertNotEqual(autoErr.title, UpdateErrorGuide.classify(error: URLError(.timedOut), hasRelease: false, sourceMode: .github).title)
     }
 
     func testRemoteHostUpdatePolicyAndWireDecoding() throws {

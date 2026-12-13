@@ -72,7 +72,7 @@ fun UpdateDialog(
         stringResource(R.string.update_version_transition, state.currentVersion, available.version)
     }
     val errorGuide = state.error?.let {
-        classifyUpdateError(it, state.errorDetail, hasAvailableRelease = true)
+        classifyUpdateError(it, state.errorDetail, hasAvailableRelease = true, sourceMode = state.sourceMode)
     }
 
     Dialog(

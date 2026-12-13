@@ -43,6 +43,60 @@ object UpdateMirrorPolicy {
     fun normalizeMirrorBase(raw: String?): String = raw.orEmpty().trim().trimEnd('/')
 
     /**
+     * Rewrites legacy draft `untagged-<hash>` release URLs emitted before a GitHub
+     * release is published into canonical `/releases/download/<tag>/<asset>` or
+     * `/releases/tag/<tag>` URLs so both the Shenzhen mirror and GitHub resolve them.
+     */
+    fun canonicalizeReleaseUrl(rawUrl: String, tagName: String): String {
+        val clean = rawUrl.trim()
+        val cleanTag = tagName.trim()
+        if (clean.isEmpty() || cleanTag.isEmpty() || cleanTag.startsWith("untagged-") ||
+            cleanTag.contains('/') || cleanTag.contains("..")
+        ) {
+            return clean
+        }
+        val uri = runCatching { URI(clean) }.getOrNull() ?: return clean
+        if (!uri.scheme.equals("https", ignoreCase = true) || !uri.host.equals("github.com", ignoreCase = true)) {
+            return clean
+        }
+        val segments = uri.rawPath.orEmpty().trimStart('/').split('/')
+        if (segments.size < 4 || !segments[0].equals("Syngnat", ignoreCase = true)) {
+            return clean
+        }
+        val repo = segments[1].lowercase()
+        if ((repo != "deskpeer" && repo != "deskpeer-updates") || segments[2] != "releases") {
+            return clean
+        }
+        return when {
+            segments.size >= 5 && segments[3] == "download" && segments[4].startsWith("untagged-") -> {
+                val tail = segments.drop(5).joinToString("/")
+                "https://github.com/${segments[0]}/${segments[1]}/releases/download/$cleanTag/$tail"
+            }
+            segments.size >= 5 && segments[3] == "tag" && segments[4].startsWith("untagged-") -> {
+                "https://github.com/${segments[0]}/${segments[1]}/releases/tag/$cleanTag"
+            }
+            else -> clean
+        }
+    }
+
+    /**
+     * Reports whether [rawUrl] targets the configured domestic mirror host.
+     */
+    fun isMirrorUrl(rawUrl: String, mirrorBase: String): Boolean {
+        val base = normalizeMirrorBase(mirrorBase)
+        if (base.isEmpty()) return false
+        val targetUri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
+        val baseUri = runCatching { URI(base) }.getOrNull() ?: return false
+        val targetHost = targetUri.host ?: return false
+        val baseHost = baseUri.host ?: return false
+        if (!targetUri.scheme.equals(baseUri.scheme, ignoreCase = true)) return false
+        if (!targetHost.equals(baseHost, ignoreCase = true)) return false
+        val targetPort = if (targetUri.port in 1..65535) targetUri.port else if (targetUri.scheme.equals("http", ignoreCase = true)) 80 else 443
+        val basePort = if (baseUri.port in 1..65535) baseUri.port else if (baseUri.scheme.equals("http", ignoreCase = true)) 80 else 443
+        return targetPort == basePort
+    }
+
+    /**
      * Rewrites a DeskPeer GitHub Releases download URL onto the configured mirror host
      * while preserving the exact path layout. Non-DeskPeer URLs return null.
      */

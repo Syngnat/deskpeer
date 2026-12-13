@@ -1408,3 +1408,27 @@
 - **证据**：`internal/agentcli/native_agy_test.go`、`internal/terminal/mouse_test.go`、`cmd/deskpeer/agent_cli_ux_fixes_test.go`（覆盖 N4 与 12T 逐字输入及 `/` 弹层不失焦、双视图非破坏式切换与显式退出、SGR/X10 鼠标与滚轮及 Shift 框选、`agy` CLI/客户端历史过滤与工作区优先排序）、Android `AgentStreamReducerTest.kt`、iOS `N4AgentHistorySection.swift`。
 - **Seen**：1×（2026-12-13）
 - **正确做法**：任何带动态前置弹层/横幅的 MyGo 输入区均须先给外层 `Box` 钉死 `.Key` 并用 `ui.NewTester` 逐字断言 `tt.Focused(...)`；所有高频滚动视口均显式 `.KeepScrollbars(true)` + 主题化 `ScrollbarStyle`。
+
+### L-144 软件编码器 `keyframeRescue` 重启连环杀、零丢包 PLI 码率崩塌与 `libvpx -drop-threshold` 饿死 60fps
+
+- **规则**：
+  1. **任何编码器重启入口（`requestVideoReconfigure`、`requestUrgentVideoReconfigure`、`resetVideoCodecStreamState`、`rtpVideoLoop` / `nativeVideoLoop` 新一轮启动）都必须停止并代际隔离 `keyframeRescueTimer`**：通过 `videoEncoderRunGen atomic.Uint64` 拦截旧定时器迟到回调，防止 PLI #1 挂起的 3s rescue 在 PLI 风暴或 `scheduleSoftwareBitrateApply` 重启新编码器 500ms 后把新编码器“二次击杀”（实机日志 80 分钟内触发 357 次重启）；同时 `rtcpKeyframeRescuePLIMaxAge`（2750ms）必须严格小于 `rtcpSoftwareKeyframeRescueDelay`（3s），且 rescue 真正触发重启时须回写 `lastSoftwareKeyframeAt`/`lastPLIRecovery` 并清零 `pliBurstCount`。
+  2. **直连 P2P 零丢包（`!recentLoss && !relay`）下的 PLI 风暴降码率必须受 `rtcpNoLossP2PPLIFloorBps`（5 Mbps）保底，且大于 `rtpLargeFramePackets`（100 包）的关键帧即使 0% 丢包也默认附带 2 个 RS 校验分片**：防止跨运营商偶发 2 包突发丢失引发无丢包 PLI 连锁把 1080p60 24.88 Mbps 压到 746 Kbps（画质雪崩）；真实 RTCP 丢包（≥5%）仍可自由降至保底以下。
+  3. **`libvpx`（VP8）仅在窄带 TURN 30fps 且码率充足（`2 Mbps ≤ bitrate ≤ 3 Mbps` 且 `bitrate/fps ≥ 65 Kbps/frame`）时启用 `-drop-threshold 20` 与 250ms VBV**：60fps 或 `< 2 Mbps` 时必须省略 `-drop-threshold` 并使用 500ms VBV（实测内嵌 `ffmpeg` 在 `746K@60fps + drop-threshold 20` 下丢弃 93% 帧仅输出 4.2 FPS，移除后稳定 60.0 FPS 零停顿）。
+  4. **Windows D3D11VA 在 IME 预编辑让位（L-140）走 `CPUPlanes()` 回读路径时，必须在解码器实例上复用单个 `D3D11_USAGE_STAGING` 纹理（`d3d11StagingCache`）**：禁止每帧重建并释放 1080p/4K GPU staging 纹理，避免打字期间 GPU stall 诱发 0 FPS。
+- **原因**：2026-12-13 用户升级 `v0.1.20` 后实机反馈“更新后时不时 0FPS 卡着不动、画质下降、一打字就 0FPS、一动不动也掉 0FPS”。抓查本机 `managed-agent.log` 确认 80 分钟内 357 次 `loss_percent=0` 编码器重启（`keyframeRescue` 二次杀重启 + PLI 风暴把 `scale` 从 100 压到 3 / 746 Kbps + `libvpx -drop-threshold 20` 丢 93% 帧），以及 Windows IME 组合态逐帧新建 D3D11 staging 纹理。
+- **证据**：`cmd/deskpeer-agent/video_rtcp_rescue_test.go`（`TestKeyframeRescueDisarmedOnEncoderRestartAndGenerationBump`、`TestZeroLossP2PPLIStormRespectsBitrateFloor`）、`cmd/deskpeer-agent/video_policy_test.go`（`TestVP8DropThresholdOmittedFor60FPSAndLowBitrateToPreventVBVStarvation`）、`cmd/deskpeer-agent/video_pacing_test.go`、`internal/media/decoder_d3d11va_windows.go`（`d3d11StagingCache`）。
+- **Seen**：1×（2026-12-13）
+- **正确做法**：凡是带延迟回调的恢复定时器都必须绑定运行代际并在所有主动重建路径主动 disarm；凡是修改编码器 VBV / drop-threshold 参数都必须用仓内实际随包 `ffmpeg` 在降码率后的低码率高帧率场景实测输出帧率。
+
+### L-145 移动端更新清单禁止读取 Draft Release 的 `untagged-` URL，国内镜像须直连优先且保留双源报错
+
+- **规则**：
+  1. **`.github/workflows/release.yml` 在 `Publish release` 之前生成 `mobile-release.json` 时，必须按规范 tag 自行拼接 `https://github.com/{repo}/releases/download/{tag}/{name}` 与 `https://github.com/{repo}/releases/tag/{tag}`，严禁直接读取草稿 Release API 返回的 `item["url"]` / `rel["url"]`（草稿态为 `.../untagged-<hash>/...`，发布后 404）**，并由脚本自检 `"untagged-" not in rendered` 与 `internal/repoguard/workflow_contract_test.go` 守卫。
+  2. **Android/iOS 客户端读取 `mobile-release.json` 后须经 `UpdateMirrorPolicy.canonicalizeReleaseUrl` 兜底将历史已发布的 `untagged-<hash>` URL 归一化为 `<tag>`**，确保即使服务端清单含历史脏数据也能正常下载校验。
+  3. **国内阿里云深圳镜像 URL 请求须先直连（`Proxy.NO_PROXY` / 直连 `URLSession`）再回退代理客户端（与 `probeSources` 测速一致）**，避免用户开启系统/手动海外代理时测速绿灯而实际更新走代理失败。
+  4. **`AUTO` 模式镜像失败回退 GitHub 也失败时，必须拼接并保留 `Mirror: ... | GitHub: ...` 双源错误；`UpdateErrorGuide` 须按 `sourceMode`（`MIRROR` / `AUTO` / `GITHUB`）渲染对应来源的标题、说明与排查建议**，禁止在深圳镜像模式下仍把报错文案硬编码为“连接 GitHub 失败”。
+- **原因**：2026-12-13 用户反馈移动端选自动使用深圳镜像源检查更新却失败并提示 GitHub 错误。实测线上 `v0.1.20` 镜像清单发现所有资产下载链接均为 `untagged-1f6f0ed42ca79b4a0568`（404），同时移动端实际请求走代理而非直连、`AUTO` 静默吞掉镜像报错、且 `UpdateErrorGuide` 硬编码 GitHub 文案。
+- **证据**：`.github/workflows/release.yml`、`internal/repoguard/workflow_contract_test.go`（`TestReleaseWorkflowMobileManifestUsesCanonicalTagURLs`）、Android `UpdateSourceConfigTest.kt` / `UpdateErrorGuideTest.kt`、iOS `DeskPeerCoreVerify` / `DeskPeerCoreTests.swift`。
+- **Seen**：1×（2026-12-13）
+- **正确做法**：凡是在 Draft Release 阶段生成的静态清单，所有对外 URL 均从确定性 `tag` 与文件名构造并增加反 `untagged-` 断言；镜像测速与实际请求使用一致的直连优先策略，双源回退严禁吞掉主源根因。

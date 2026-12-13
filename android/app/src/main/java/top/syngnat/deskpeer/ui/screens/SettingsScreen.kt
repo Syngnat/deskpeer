@@ -549,7 +549,7 @@ private fun UpdateCard(
 ) {
     val p = LocalDeskPeerPalette.current
     val errorGuide = state.error?.let {
-        classifyUpdateError(it, state.errorDetail, hasAvailableRelease = state.available != null)
+        classifyUpdateError(it, state.errorDetail, hasAvailableRelease = state.available != null, sourceMode = state.sourceMode)
     }
     DesignCard(padding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.21
+
+### 中文
+
+- **修复**：修复远程控制期间即使画面静止也频繁重启编码器并跌至 0 FPS、码率骤降导致画质发糊的问题。
+- **修复**：修复 Windows 控制端在使用输入法打字期间因逐帧重建显存中转纹理引发的卡顿与掉帧问题。
+- **修复**：修复 Android 与 iOS 选择自动使用阿里云深圳镜像源检查或下载更新时仍报错失败的问题，开启海外代理时也能优先直连国内镜像。
+- **优化**：移动端更新报错提示现按所选更新源准确区分深圳镜像、双源回退与 GitHub，并在双源均失败时同时保留两端诊断信息。
+
+#### 技术细节
+
+- 远控 0 FPS 风暴与画质保底（L-144）：在 `cmd/deskpeer-agent/` 为编码器运行实例引入 `videoEncoderRunGen` 代际号，在 `requestVideoReconfigure`/`requestUrgentVideoReconfigure`/`resetVideoCodecStreamState` 与 `rtpVideoLoop`/`nativeVideoLoop` 入口主动 disarm `keyframeRescueTimer`，根治旧 rescue 定时器在 500ms 后二次击杀新编码器的问题；收紧 `rtcpKeyframeRescuePLIMaxAge` 至 `2750ms` 并在 rescue 触发时刷新冷却与 `pliBurstCount`；为直连 P2P 零丢包 PLI 降码率新增 `rtcpNoLossP2PPLIFloorBps`（5 Mbps）保底，并为 >100 包关键帧默认附带 2 个 RS 校验分片；`libvpx` 仅在窄带 TURN 30fps（2–3 Mbps）启用 `-drop-threshold 20` 与 250ms VBV，60fps 或低码率改用 500ms VBV 且不丢帧；Windows `internal/media/decoder_d3d11va_windows.go` 新增 `d3d11StagingCache` 在 IME 组合态复用单个 `D3D11_USAGE_STAGING` 纹理。
+- 移动端深圳镜像更新修复（L-145）：修复 `.github/workflows/release.yml` 在草稿态生成 `mobile-release.json` 时误写 `untagged-<hash>` 临时链接的问题，改为基于 `tag` 确定性合成规范 URL 并由 `internal/repoguard/workflow_contract_test.go` 守卫；Android/iOS 客户端新增 `canonicalizeReleaseUrl` 兜底归一化历史脏链接、国内镜像请求先直连再回退代理、`AUTO` 双源失败保留 `Mirror: ... | GitHub: ...` 组合诊断并让 `UpdateErrorGuide` 按 `sourceMode` 展示对应文案。
+
+### English
+
+- **Fixed**: fixed remote desktop sessions repeatedly restarting the encoder, stalling at 0 FPS even on static screens, and collapsing bitrate and sharpness.
+- **Fixed**: fixed frame drops and stalls while typing with an IME on Windows controllers by reusing GPU staging textures during composition overlay rendering.
+- **Fixed**: fixed Android and iOS update checks and downloads failing even when Auto (Shenzhen Mirror) was selected, including connecting directly to the domestic mirror when an overseas proxy is active.
+- **Improved**: mobile update error diagnostics now accurately reflect Shenzhen Mirror, Auto dual-source fallback, and GitHub modes, preserving both failure reasons when fallback fails.
+
+#### Technical Details
+
+- Remote desktop 0 FPS storm & bitrate floor (L-144): added `videoEncoderRunGen` generation fencing in `cmd/deskpeer-agent/` and disarmed `keyframeRescueTimer` across `requestVideoReconfigure`, `requestUrgentVideoReconfigure`, `resetVideoCodecStreamState`, `rtpVideoLoop`, and `nativeVideoLoop`; tightened `rtcpKeyframeRescuePLIMaxAge` to `2750ms` and updated rescue cooldown timestamps; added `rtcpNoLossP2PPLIFloorBps` (5 Mbps) floor for zero-loss direct P2P PLI storms plus 2 RS parity shards for >100-packet keyframes; restricted `libvpx -drop-threshold 20` and 250ms VBV to narrow 30fps TURN (2–3 Mbps) while keeping 60fps and low-bitrate VP8 drop-free with 500ms VBV; added thread-safe `d3d11StagingCache` reuse in `internal/media/decoder_d3d11va_windows.go` for IME composition CPU readback.
+- Mobile Shenzhen mirror update fix (L-145): fixed `.github/workflows/release.yml` to synthesize canonical tag URLs for `mobile-release.json` (guarded against `untagged-` in workflow script and `internal/repoguard/workflow_contract_test.go`); added `canonicalizeReleaseUrl` fallback on Android and iOS, direct-first with proxy-fallback routing for domestic mirror requests, combined `Mirror: ... | GitHub: ...` error reporting in `AUTO` mode, and `sourceMode`-aware `UpdateErrorGuide` messaging.
+
 ## 0.1.20
 
 ### 中文

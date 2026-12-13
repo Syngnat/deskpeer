@@ -396,6 +396,7 @@ type liveSession struct {
 	// after a short delay so a keyframe arrives promptly instead.
 	keyframeRescueMu    sync.Mutex
 	keyframeRescueTimer *time.Timer
+	videoEncoderRunGen  atomic.Uint64
 	// softwareBitrateGate paces software-encoder FFmpeg restarts caused by
 	// ABR scale steps (see rtcpSoftwareBitrateRestartCooldown).
 	softwareBitrateGate softwareBitrateRestartGate
