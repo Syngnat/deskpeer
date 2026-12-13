@@ -25,12 +25,6 @@ type videoPlayoutPacer struct {
 	buf             [videoPlayoutQueueCap]*decodedVideoFrame
 	count           int
 	lastPresentedAt time.Time
-	// lowLatency (P3 / "低延迟优先" preset) presents a queued head once half a
-	// frame interval has elapsed instead of waiting for the 75% burst pace, so
-	// continuous motion stops carrying a stable extra 0-1 frame of display lag.
-	// Default false keeps the tested steady-cadence behavior for every session
-	// that has not opted in.
-	lowLatency bool
 }
 
 func playoutFrameInterval(targetFPS int) time.Duration {
@@ -82,15 +76,6 @@ func (p *videoPlayoutPacer) nextAction(now time.Time, targetFPS int, hasPending 
 	}
 	interval := playoutFrameInterval(targetFPS)
 	if p.lastPresentedAt.IsZero() || now.Sub(p.lastPresentedAt) >= videoPlayoutIdleMultiples*interval {
-		return true, 0
-	}
-	// P3: with 2 frames queued the old code held the head until 75% of the frame
-	// interval had elapsed, so continuous motion carried a stable extra 0-1
-	// frame of display lag. Once more than half an interval has passed and the
-	// consumer has drained videoPresent.pending, show the head now: the next
-	// frame still cannot arrive before the following VSync, so this removes lag
-	// without breaking the VSync cadence it protects. Opt-in only.
-	if p.lowLatency && p.count >= videoPlayoutQueueCap && !hasPending && now.Sub(p.lastPresentedAt) > interval/2 {
 		return true, 0
 	}
 	pace := interval * time.Duration(videoPlayoutBurstPacePct) / 100

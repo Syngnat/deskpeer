@@ -13,7 +13,6 @@ import (
 	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/input"
-	"syngnat.top/deskpeer/internal/protocol"
 )
 
 const (
@@ -25,8 +24,8 @@ const (
 	// a pure pointer-move may be skipped instead of letting a blocking reliable
 	// Send stall the whole ordered input drain loop (key/up releases included).
 	inputSendBackpressureBytes = 64 << 10
-	orderedInputQueueSoftCap    = 256
-	orderedInputQueueHardCap    = 1024
+	orderedInputQueueSoftCap   = 256
+	orderedInputQueueHardCap   = 1024
 )
 
 type dragPointerState struct {
@@ -763,7 +762,7 @@ func (cs *controllerSession) activePointerCursor() (ui.Cursor, bool) {
 		return 0, false
 	}
 	if cs.remoteInputBlockedWarning.Load() {
-		if code, msg := cs.activeRemoteWarning(); msg != "" && (code == protocol.ErrorCodeInputPrivilege || code == protocol.ErrorCodeInputSecureDesktop || code == protocol.ErrorCodeAccessibilityPermission) {
+		if code, msg := cs.activeRemoteWarning(); msg != "" && isInputBlockedWarningCode(code) {
 			return 0, false
 		}
 	}

@@ -992,8 +992,6 @@ private struct SessionQualitySheetHost: View {
             bitrateCapMbps: state.bitrateCapMbps,
             relayBitrateCapMbps: state.relayBitrateCapMbps,
             activeTurnMaxKbps: vm.resolvedActiveTurnMaxKbps(fallback: state.activeTurnMaxKbps),
-            selectedEncoderSpeed: state.encoderSpeed,
-            activeEncoderSpeed: state.activeEncoderSpeed,
             pathLabel: telemetry.pathLabel,
             rttMs: telemetry.rttMs,
             width: state.frameWidth,
@@ -1018,10 +1016,6 @@ private struct SessionQualitySheetHost: View {
             onSelectCodec: { codec in
                 engine.selectCodec(codec)
                 Task { await vm.setPreferredCodec(codec.wireValue) }
-            },
-            onSelectEncoderSpeed: { speed in
-                engine.selectEncoderSpeed(speed)
-                vm.setEncoderSpeed(speed)
             },
             onSelectBitrateMbps: { mbps in
                 engine.selectBitrateCapMbps(mbps)

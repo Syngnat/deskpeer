@@ -106,13 +106,15 @@ const (
 	rtcpPLIHighBitrateThresholdBps = 24_000_000
 	rtcpPLILossConfirmMinPct       = 5
 	rtcpPLILossConfirmWindow       = 10 * time.Second
-	// rtcpEncoderSettleWindow ignores loss reports and PLIs right after each
-	// encoder (re)start. Receiver reports lag by ~1 s and describe the previous
-	// process; the controller also PLIs while it waits for the first keyframe.
-	// Field logs showed every session declaring a "PLI storm" 2.3–2.9 s after
-	// the encoder started, restarting it and halving the bitrate.
-	rtcpEncoderSettleWindow = 3 * time.Second
 )
+
+// rtcpEncoderSettleWindow ignores loss reports and PLIs right after each
+// encoder (re)start. Receiver reports lag by ~1 s and describe the previous
+// process; the controller also PLIs while it waits for the first keyframe.
+// Field logs showed every session declaring a "PLI storm" 2.3–2.9 s after
+// the encoder started, restarting it and halving the bitrate.
+// It is a var so tests can exercise settle-expiry flush without sleeping 3s.
+var rtcpEncoderSettleWindow = 3 * time.Second
 
 func (s *liveSession) resetAdaptiveBitrateCeiling() {
 	if s == nil {
@@ -433,7 +435,13 @@ func (s *liveSession) flushSoftwareBitrateReconfigure() {
 	s.requestVideoReconfigure()
 }
 
-var rtcpSoftwareKeyframeRescueDelay = 3 * time.Second
+var (
+	rtcpSoftwareKeyframeRescueDelay = 3 * time.Second
+	// rtcpKeyframeRescuePLIMaxAge must be wider than the desktop controller's
+	// 2s periodic PLI ticker plus WAN jitter; 1500ms previously aborted rescues
+	// right between consecutive controller PLIs.
+	rtcpKeyframeRescuePLIMaxAge = 3 * time.Second
+)
 
 // armKeyframeRescue restarts the software encoder after a short delay when a
 // PLI-storm cooldown suppressed the restart: the controller is waiting for a
@@ -460,20 +468,92 @@ func (s *liveSession) armKeyframeRescue() {
 		if s.currentVideoCodec() == "" {
 			return
 		}
-		if s.agent != nil {
-			s.agent.log.Warn("keyframe rescue: restarting software encoder because the controller is still waiting for a keyframe")
-		}
 		// The PLI stream is the only signal that the controller is still
 		// waiting; if it stopped, the periodic GOP already recovered it and a
-		// restart would only add an unnecessary keyframe burst.
-		if lastPLI := s.lastKeyframeRequest.Load(); lastPLI > 0 && time.Since(time.Unix(0, lastPLI)) > 1500*time.Millisecond {
+		// restart would only add an unnecessary keyframe burst. Check before
+		// logging so skipped rescues never emit misleading warnings.
+		if lastPLI := s.lastKeyframeRequest.Load(); lastPLI > 0 && time.Since(time.Unix(0, lastPLI)) > rtcpKeyframeRescuePLIMaxAge {
 			return
+		}
+		if s.agent != nil {
+			s.agent.log.Warn("keyframe rescue: restarting software encoder because the controller is still waiting for a keyframe")
 		}
 		// Must be urgent: a plain reconfigure with an unchanged encoder
 		// fingerprint is a no-op (video_rtp_common.go fingerprint dedup), which
 		// would leave the controller at 0 fps until the 20s cooldown ends.
 		s.requestUrgentVideoReconfigure()
 	})
+}
+
+// armPendingKeyframeFlush schedules a one-shot native ForceIDR right when the
+// encoder settle window expires so a PLI that arrived during startup is served
+// promptly instead of waiting for another controller PLI cycle.
+func (s *liveSession) armPendingKeyframeFlush(wait time.Duration) {
+	if s == nil {
+		return
+	}
+	if wait < 0 {
+		wait = 0
+	}
+	s.pendingKeyframeMu.Lock()
+	defer s.pendingKeyframeMu.Unlock()
+	if s.pendingKeyframeTimer != nil {
+		return
+	}
+	s.pendingKeyframeTimer = time.AfterFunc(wait, func() {
+		s.pendingKeyframeMu.Lock()
+		s.pendingKeyframeTimer = nil
+		s.pendingKeyframeMu.Unlock()
+		select {
+		case <-s.done:
+			return
+		default:
+		}
+		if !s.pendingKeyframe.Load() {
+			return
+		}
+		// Check settle status BEFORE consuming pendingKeyframe: OS timer jitter
+		// can wake slightly early; re-arm instead of dropping the deferred PLI.
+		if !s.encoderSettled() {
+			if firstFrameAt := s.videoFrameAt.Load(); firstFrameAt != 0 && s.nativeCtrl.hasActive() {
+				rem := rtcpEncoderSettleWindow - time.Since(time.Unix(0, firstFrameAt))
+				if rem < time.Millisecond {
+					rem = time.Millisecond
+				}
+				s.armPendingKeyframeFlush(rem)
+			}
+			return
+		}
+		if !s.pendingKeyframe.Swap(false) {
+			return
+		}
+		nativeActive, nativeTriggered, nativeErr := s.nativeCtrl.tryForceIDRRateLimited(time.Now(), rtcpNativeForceIDRCooldown)
+		if nativeActive && nativeTriggered && s.agent != nil {
+			s.agent.log.Debug(
+				"native video encoder ForceIDR triggered for deferred settle-window PLI",
+				"codec", s.currentVideoCodec(),
+			)
+		} else if nativeActive && nativeErr != nil && s.agent != nil {
+			s.agent.log.Debug(
+				"deferred native video encoder ForceIDR failed",
+				"codec", s.currentVideoCodec(),
+				"err", nativeErr,
+			)
+		}
+	})
+}
+
+// stopPendingKeyframeTimer disarms a pending settle-window PLI flush timer.
+func (s *liveSession) stopPendingKeyframeTimer() {
+	if s == nil {
+		return
+	}
+	s.pendingKeyframeMu.Lock()
+	defer s.pendingKeyframeMu.Unlock()
+	if s.pendingKeyframeTimer != nil {
+		s.pendingKeyframeTimer.Stop()
+		s.pendingKeyframeTimer = nil
+	}
 }
 
 // stopKeyframeRescueTimer disarms a pending rescue, called from close so the
@@ -716,11 +796,22 @@ func (s *liveSession) requestKeyframe() {
 		// Remember the request so it is served as soon as the window ends;
 		// dropping it left the first screen blank for the whole settle window
 		// plus the next PLI round (6–11 s).
-		s.pendingKeyframe.Store(true)
-		return
+		if firstFrameAt := s.videoFrameAt.Load(); firstFrameAt != 0 && s.nativeCtrl.hasActive() {
+			if rem := rtcpEncoderSettleWindow - time.Since(time.Unix(0, firstFrameAt)); rem > 0 {
+				s.pendingKeyframe.Store(true)
+				s.armPendingKeyframeFlush(rem + 2*time.Millisecond)
+				return
+			}
+			// Settle window just expired between encoderSettled() and now;
+			// fall through and serve this PLI immediately.
+		} else {
+			s.pendingKeyframe.Store(true)
+			return
+		}
 	}
 	// A PLI that arrived during the settle window is served now.
-	s.pendingKeyframe.Store(false)
+	wasPending := s.pendingKeyframe.Swap(false)
+	s.stopPendingKeyframeTimer()
 	nowTime := time.Now()
 	nativeActive, nativeTriggered, nativeErr := s.nativeCtrl.tryForceIDRRateLimited(nowTime, rtcpNativeForceIDRCooldown)
 	if nativeActive {
@@ -876,6 +967,13 @@ func (s *liveSession) requestKeyframe() {
 		}
 		s.requestUrgentVideoReconfigure()
 		return
+	}
+	if wasPending && !nativeActive && s.currentVideoCodec() != "" {
+		// A software encoder absorbed an earlier PLI during the settle window
+		// and the controller is still requesting keyframes now that the window
+		// ended; arm rescue so a dropped initial keyframe heals without waiting
+		// for 3 full settled PLIs or a 20s periodic GOP.
+		s.armKeyframeRescue()
 	}
 	if s.agent != nil {
 		s.agent.log.Debug(

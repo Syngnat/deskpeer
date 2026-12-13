@@ -1709,9 +1709,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             ?.takeIf { it != VideoCodec.AUTO }
             ?: VideoCodec.AV1
         val maxBitrateKbps = _uiState.value.accountPreferences.bitrateCapMbps.let { if (it > 0) it * 1000 else 0 }
-        val initialEncoderSpeed = top.syngnat.deskpeer.core.session.EncoderSpeed.fromWire(
-            preferences.getString(top.syngnat.deskpeer.core.session.EncoderSpeed.PREF_KEY, null),
-        )
+        // Manual encoder speed UI was removed (L-139); always start in AUTO so
+        // users upgrading from older builds are never stuck on a hidden preset.
+        val initialEncoderSpeed = top.syngnat.deskpeer.core.session.EncoderSpeed.AUTO
         val turnSnapshot = _uiState.value
         val effectiveForceTurn = forceTurnOverride ?: turnSnapshot.forceTurn
         val initialTurnMaxKbps = if (effectiveForceTurn) {

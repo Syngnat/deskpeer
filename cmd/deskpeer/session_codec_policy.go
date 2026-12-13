@@ -118,6 +118,22 @@ func (cs *controllerSession) effectiveNegotiatedCodecsLocked() []protocol.VideoC
 	return out
 }
 
+func (cs *controllerSession) selectBestUsableNegotiatedCodec(preferred protocol.VideoCodec, negotiated []protocol.VideoCodec) protocol.VideoCodec {
+	if len(negotiated) == 0 {
+		return normalizePreferredVideoCodec(preferred)
+	}
+	var unblocked []protocol.VideoCodec
+	for _, c := range negotiated {
+		if !cs.isNativeDecodeBlocked(c) {
+			unblocked = append(unblocked, c)
+		}
+	}
+	if len(unblocked) > 0 {
+		return selectBestNegotiatedCodec(preferred, unblocked)
+	}
+	return selectBestNegotiatedCodec(preferred, negotiated)
+}
+
 func (cs *controllerSession) effectiveSelectedOrActiveCodec() protocol.VideoCodec {
 	if cs == nil {
 		return protocol.VideoCodecAV1
@@ -137,7 +153,7 @@ func (cs *controllerSession) effectiveSelectedOrActiveCodec() protocol.VideoCode
 		target = choices[idx]
 	}
 	if len(negotiated) > 0 && (!protocol.VideoCodecSupported(target, negotiated) || cs.isNativeDecodeBlocked(target)) {
-		target = selectBestNegotiatedCodec(target, negotiated)
+		target = cs.selectBestUsableNegotiatedCodec(target, negotiated)
 	}
 	return target
 }
@@ -193,11 +209,11 @@ func (cs *controllerSession) codecUnavailableReason(codec protocol.VideoCodec, n
 		}
 		return trf("The remote host does not support %s encoding.", label)
 	}
-	// The current SDP only negotiates the active track; a codec both sides
-	// support is still switchable because ControlVideo reconfigures the host
-	// encoder and triggers a fresh offer. Do not disable it just because it is
-	// not in the current negotiated list (L-095: keep the option actionable).
-	return ""
+	// DeskPeer negotiates one RTP track per mutually supported codec during the
+	// initial SDP Offer/Answer and does not perform mid-session SDP renegotiation.
+	// Any codec absent from the negotiated set has no RTP track and cannot be
+	// switched to live, so keep it disabled with a clear explanation.
+	return trf("%s is not available in this session.", label)
 }
 
 func (cs *controllerSession) codecUIState() (options []sessionChoiceOption, codecs []protocol.VideoCodec, selectedIdx int, hint string) {
@@ -221,7 +237,7 @@ func (cs *controllerSession) codecUIState() (options []sessionChoiceOption, code
 		target = rawChoices[curIdx]
 	}
 	if len(negotiated) > 0 && (!protocol.VideoCodecSupported(target, negotiated) || cs.isNativeDecodeBlocked(target)) {
-		target = selectBestNegotiatedCodec(target, negotiated)
+		target = cs.selectBestUsableNegotiatedCodec(target, negotiated)
 	}
 	selectedIdx = uiVideoCodecIndex(target)
 
@@ -258,6 +274,27 @@ func (cs *controllerSession) codecUIState() (options []sessionChoiceOption, code
 	return options, codecs, selectedIdx, hint
 }
 
+func (cs *controllerSession) sharpText444Enabled() bool {
+	if cs == nil {
+		return false
+	}
+	cs.mu.Lock()
+	on := cs.sharpText444
+	cs.mu.Unlock()
+	return on
+}
+
+func (cs *controllerSession) setSharpText444(on bool) (prev bool) {
+	if cs == nil {
+		return false
+	}
+	cs.mu.Lock()
+	prev = cs.sharpText444
+	cs.sharpText444 = on
+	cs.mu.Unlock()
+	return prev
+}
+
 func (cs *controllerSession) sharpText444UIState() (on bool, disabled bool, subtitle string) {
 	if cs == nil {
 		return false, true, ""
@@ -269,18 +306,19 @@ func (cs *controllerSession) sharpText444UIState() (on bool, disabled bool, subt
 	remoteCaps := cs.remoteVideoCapsSnapshot()
 	remoteHEVC444 := remoteCaps != nil && remoteCaps.HEVC444
 	localHEVC444 := desktopSupportsHEVC444()
+	enabled := cs.sharpText444Enabled()
 
 	switch codec {
 	case protocol.VideoCodecHEVC:
 		if localHEVC444 && remoteHEVC444 {
-			return cs.sharpText444, false, tr("Hardware-accelerated HEVC 4:4:4 full-chroma for crisp text.")
+			return enabled, false, tr("Hardware-accelerated HEVC 4:4:4 full-chroma for crisp text.")
 		}
 		if !localHEVC444 {
 			return false, true, tr("This GPU does not support HEVC 4:4:4 hardware decoding; switch codec to VP9 to use 4:4:4.")
 		}
 		return false, true, tr("The remote host does not support HEVC 4:4:4 hardware encoding; switch codec to VP9 to use 4:4:4.")
 	case protocol.VideoCodecVP9:
-		return cs.sharpText444, false, tr("Full-chroma VP9 4:4:4 for crisp text (software codec; 4:2:0 recommended for 4K).")
+		return enabled, false, tr("Full-chroma VP9 4:4:4 for crisp text (software codec; 4:2:0 recommended for 4K).")
 	default:
 		label := codecDisplayLabel(codec)
 		if localHEVC444 && remoteHEVC444 {
@@ -288,15 +326,4 @@ func (cs *controllerSession) sharpText444UIState() (on bool, disabled bool, subt
 		}
 		return false, true, trf("%s uses 4:2:0 chroma; switch codec to VP9 to enable 4:4:4 Sharp Text.", label)
 	}
-}
-
-func (cs *controllerSession) encoderSpeedUIState() (disabled bool, hint string) {
-	if cs == nil {
-		return false, ""
-	}
-	codec := cs.effectiveSelectedOrActiveCodec()
-	if codec == protocol.VideoCodecHEVC || codec == protocol.VideoCodecH264 {
-		return true, trf("%s uses a fixed low-latency GPU hardware encoder preset on the remote host.", codecDisplayLabel(codec))
-	}
-	return false, tr("Auto picks by the remote computer's CPU and steps down if encoding can't keep up.")
 }

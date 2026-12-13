@@ -1326,3 +1326,45 @@
 - **证据**：`internal/input/input_darwin.go`（`deskpeer_secure_input_enabled` + Key/Text 前置检查）、`internal/input/input.go` 的 `ErrSecureInput`、`cmd/deskpeer-agent/main.go` 的 `classifyInputError`；`ui_bridge_session.go` 的 `st.ViewOnly` 与 `ClearLocalViewOnly` 动作、`ui_n4/session/window.go` 胶囊点击。
 - **Seen**：1×（2026-12-12）
 - **正确做法**：无返回值的系统 API（CGEventPost）必须配前置状态探针；所有"静默闸门"都要有可见状态 + 解除路径；错误分类要能落到用户可读的原因上。
+
+### L-136 Windows D3D11 VideoProcessor 色彩空间接口无 `Enable` 参数且返回 `void`，且 D3D11VA MFT 须识别 `0x200`、处理异步 `STREAM_CHANGE` 并以真 1 帧解码校验 `ProbeNativeDecoder`
+
+- **规则**：
+  1. **严禁手抄未核对的 COM vtable 签名与位域枚举**：`ID3D11VideoContext::VideoProcessorSetStreamColorSpace`（`vtbl[28]`）仅接受 4 参 `(this, vproc, streamIndex, &colorSpace)`，`VideoProcessorSetOutputColorSpace`（`vtbl[15]`）仅接受 3 参 `(this, vproc, &colorSpace)`，二者均无 `BOOL Enable` 参数且返回 `void`（不得把 `SyscallN` 的垃圾 `RAX` 当作 `HRESULT` 判错）；`D3D11_VIDEO_PROCESSOR_COLOR_SPACE.Nominal_Range` 按 Windows SDK `D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE` 枚举为 `0=UNDEFINED, 1=16_235, 2=0_255`（`bt709LimitedYCbCrInput = 0x14`、`bt709FullRGBOutput = 0x20`）。此为 L-126 中传递字面量 `1` 作为 `pColorSpace` 指针引发访问违规（AV）与随机 blit 失败/0 FPS 的真正根因。
+  2. **Windows D3D11VA 编解码 MFT 必须同时识别 `MFT_OUTPUT_STREAM_PROVIDES_SAMPLES (0x100)` 与 `MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES (0x200)`，异步输出须在 `MF_E_TRANSFORM_STREAM_CHANGE` 后继续排空，且禁止静默吞掉非 DXGI 输出**：`internal/media/mf_policy.go` 统一经 `mftOutputStreamSelfAllocates(flags)` 判定自管输出样本；异步解码循环经 `drainAsyncMFTOutputStep` 处理格式变更并防止首帧 IDR 滞留；`extractTextureSurface` 缺少 `IMFDXGIBuffer` 时必须显式返回错误而非静默 `(nil, nil)` 丢帧。
+  3. **`ProbeNativeDecoder` 必须解码真实单帧零重排 IDR（并在缓冲/冷启动时调用 `MFT_MESSAGE_COMMAND_DRAIN`）校验可用 GPU 纹理输出，且 Software 解码模式下原生专用编码（HEVC/H.264）仍须探测硬解**：`internal/media/fallback.go` 在 `ProbeNativeDecoder` 中用内嵌零重排（`has_b_frames=0`）单帧码流执行 `smokeTestNativeDecoder`（断言 `w > 0 && h > 0 && TextureHandle() != 0`，对异步冷启动或 DPB 缓冲的 D3D11VA MFT 追加 `Drain(ctx)` 防止假阴性），彻底杜绝不支持的 HEVC 在 UI 中显示可点击、点击后立刻回弹 AV1 并变灰的假阳性；`d3d11VADecoder.Reset()` 在 `COMMAND_FLUSH` 后补发 `NOTIFY_START_OF_STREAM` 防止异步 MFT 恢复后 `METransformNeedInput` 超时；同时 `cmd/deskpeer/session_video_rtp.go` 的 `resolveDesktopDecoderForStart` 在 `decoderMode == Software` 下仍为 `isRouteBNativeOnlyCodec(HEVC/H.264)` 探测原生硬解，且 `session_codec_policy.go` 禁止把未协商进入 SDP 轨道的编码标成可点击（DeskPeer 无会话中 SDP 重协商）。
+- **原因**：2026-12-13 深度 CR（Windows 11 控 macOS，v0.1.17 反馈 0 FPS、切编码切分辨率无反应、AV1 切 HEVC 马上回弹且 HEVC 变灰）：上述 COM ABI/位域错误、MFT `0x200` 漏判与异步 `STREAM_CHANGE` 漏排、`ProbeNativeDecoder` 仅建/关不解码、以及 `startVideoDecoderLocked` 在 Software 模式下跳过 HEVC 硬解探测，共同导致 HEVC 假可用→切入即失败回弹 AV1→变灰，且有效硬解路径在 blit/输出阶段丢帧 0 FPS。
+- **证据**：Microsoft `d3d11.h` 签名核对 + AST 守卫测试 `TestD3D11VideoProcessorColorSpaceABISignature`、`TestD3D11VideoProcessorColorSpaceBitfields`（`internal/display/presenter_colorspace_test.go`）、`TestMFTOutputStreamSelfAllocatesAcceptsProvidesAndCanProvide`、`TestDrainAsyncMFTOutputStepHandlesStreamChangeAndImmediateRetry`、`TestSmokeTestNativeDecoderValidatesNonEmptyDXGISurface`（`internal/media/mf_decoder_policy_test.go`，含 macOS VideoToolbox 真实单帧 HEVC/H.264/HEVC 4:4:4 冒烟解码）、`TestSoftwareDecoderModeStillAllowsNativeOnlyHEVCProbe`、`TestCodecPolicyDisablesUnnegotiatedAndRevertsFailedDefaultCodec`（`cmd/deskpeer/session_cr_fixes_test.go`）。
+- **Seen**：1×（2026-12-13）
+- **正确做法**：凡通过 `SyscallN` 调 COM vtable 必写 AST/签名测试核对槽位、参数个数与返回值类型；硬件解码能力探测一律带最小真实 1 帧 IDR 冒烟解码，不支持的编码在协商前即过滤置灰。
+
+### L-137 丢弃 P 帧必然破坏帧间参考链（修正 L-134），且延迟键帧请求与看门狗计时器必须真正接线并避免虚假日志
+
+- **规则**：
+  1. **修正 L-134 的 IVF 溢出分支**：`videoIVFFrameQueueCap = 60`（60fps 下已可吸收 1s 抖动），一旦队列仍满而丢弃非关键帧（P 帧），VP8/VP9/AV1 的后续 P 帧参考链必然断裂；`cmd/deskpeer/session_video_rtp.go` 必须置 `queueOverflowed = true` 并返回 `errIVFQueueOverflow`，使 `pushBatch` 复位 `waitingForKeyframe`、更新 `setVideoWaitingKeyframe` 时间戳并触发单次限流 PLI（不拆毁解码器）。
+  2. **所有 `videoWaitingKeyframe` 写入必须经 `setVideoWaitingKeyframe`**：禁止直接 `cs.videoWaitingKeyframe.Store(...)` 绕过 `videoWaitingKeyframeSince` 记时，否则 `videoDecodeStalled` 对等待关键帧的停滞判定永远失明。
+  3. **Agent 的 `pendingKeyframe` 必须在 settle 结束时真实消费，且 `armKeyframeRescue` 须先验新鲜度再打告警**：原生硬编在 `rtcpEncoderSettleWindow` 结束时通过可停定时器（`armPendingKeyframeFlush` / `stopPendingKeyframeTimer`）自动触发 `tryForceIDRRateLimited`；软件编码器在首次 settled PLI 消费 `pendingKeyframe` 时武装 `armKeyframeRescue`；`armKeyframeRescue` 将 PLI 新鲜度阈值放宽至 `rtcpKeyframeRescuePLIMaxAge = 3s`（大于桌面端 2s 周期 PLI + 公网抖动），并在 `Warn` 日志之前校验新鲜度。
+- **原因**：2026-12-13 CR 发现 PR #131/#133 留下三处死代码与时序错位：`writeFrame` 吞掉 `enqueueIVFFrame` 溢出使 `queueOverflowed` 死掉并把坏参考链灌给解码器；`setVideoWaitingKeyframe` 全仓 0 调用；`pendingKeyframe` 全仓只写不读；`armKeyframeRescue` 的 1500ms 截断比 2000ms 周期 PLI 更紧且先打日志后早退。
+- **证据**：`cmd/deskpeer/session_cr_fixes_test.go`（`TestFeedVideoRTPStreamIVFOverflowResetsKeyframeWaitAndRequestsPLI` 驱动真实 `feedVideoRTPStream`）、`cmd/deskpeer-agent/video_rtcp_rescue_test.go`（`TestPendingKeyframeFlushesNativeForceIDROnSettleExpiry`、`TestPendingKeyframeArmsSoftwareRescueOnFirstSettledPLI`、`TestKeyframeRescueChecksStalePLIBeforeLoggingAndAllows2sPeriodicPLI`）。
+- **Seen**：1×（2026-12-13）
+- **正确做法**：新增状态字段或辅助函数后立即 grep 确认读写成对；任何涉及 PLI 节拍的阈值必须显式参照控制端 2s 周期 PLI 与 WAN 抖动上界。
+
+### L-138 输入失灵防线补齐：看门狗重连必走 UI 主线程、macOS Secure Input 放行 KeyUp 并独立错误码、节流快甩鼠标防误抢占、零拷贝输入改读 `remoteFrameSize()`
+
+- **规则**：
+  1. **输入看门狗重连必须切入 `updateSessionUI` 且覆盖 Control 未打开/首包即死**：`cmd/deskpeer/session_input_watchdog.go` 严禁在后台协程直接调 `reconnectSessionTab`；同时监控 `Control` 通道非 Open（≥10s）、`SendControl` 阻塞（≥10s）及首包即静默（`pongAt==0 && lastControlRecvUnixNano==0` 持续 25s，仍兼容会发常规控制消息的旧版 0.1.15 Agent）。
+  2. **macOS `ErrSecureInput` 必须放行 `Action == "up"` 清理 `heldKeys`/`modFlags`，并使用三端对齐的专用错误码 `protocol.ErrorCodeInputSecureInput`**：防止进入密码框前按住的修饰键永久卡死并跨重连残留；控制端 `isInputBlockedWarningCode` 包含 `ErrorCodeInputSecureInput`，自动恢复本机光标并提示用户。
+  3. **Agent 50ms 光标追踪节流必须标脏 `cursorTrackStale`，避免把己方快速甩鼠误判为本机抢占**：`dispatchQueuedInput` 节流跳过 `CurrentCursorPosition()` 时置 `cursorTrackStale = true`，`localPreemptActive()` 首次采样时仅刷新基线不触发 1.5s 全局输入冻结。
+  4. **零拷贝路线 B 下的鼠标坐标映射与 IME 候选框必须读 `cs.remoteFrameSize()`，且 `localViewOnly` 在 12T/N4 均可见可一键退出、失败启动不得泄漏 `connectViewOnly`**：`normalizedBounds` 与 `imeCaretRect` 严禁直接读可能为空的 `cs.bitmap.Size()`；`startSessionInTab` 入口即消费并清零 `a.connectViewOnly`；12T 与 N4 均对 `localViewOnly` 渲染可点击退出按钮（同时按 L-091 保留手动重连的 watch-only 继承）。
+- **原因**：2026-12-13 CR 针对“有权限用着突然没法输入，重连也不行”定位到上述五条相互叠加的隐蔽链路。
+- **证据**：`internal/input/input_darwin_test.go`（`TestDarwinSecureInputBlocksKeyDownAndTextButReleasesHeldKeysOnKeyUp`）、`cmd/deskpeer-agent/input_preempt_test.go`（`TestThrottledRemoteMouseFlickDoesNotTriggerFalseLocalPreemption`）、`cmd/deskpeer/session_input_watchdog_test.go`、`cmd/deskpeer/session_cr_fixes_test.go`（`TestZeroCopyRemoteFrameSizeSecureInputWarningAndLocalViewOnlyUX`）、Android `RemoteErrorTextTest`、iOS `DeskPeerCoreVerify`。
+- **Seen**：1×（2026-12-13）
+- **正确做法**：所有坐标映射统一读 `remoteFrameSize()`；所有输入拦截错误码走三端对齐（L-002）；所有会修改 UI/窗口状态的后台自愈一律派发到主线程。
+
+### L-139 无实际效果或端到端断线的调优开关必须及时下线，禁止在 UI 保留“点了毫无反应”的空壳选项
+
+- **规则**：桌面端与移动端移除无实效的「低延迟优先」（`LowLatency`：`NormalizeVideoSettings` 从未拷贝导致 Agent 永远为 `false`、`ControlSelectMonitor` 丢弃、热切换不生效）与「编码速度」（`EncoderSpeed`：硬件编码 HEVC/H.264/HW AV1 恒固定低延迟档位，软件 VP9 4:4:4 1080p60 下 Balanced/Fast/Auto 同落 `-cpu-used 8`，且 Agent 后端已具备自动选档与吞吐降级能力）UI 控件，并在 Android/iOS 会话启动时固定使用 `AUTO` 避免老版本持久化值卡死用户，仅在协议层保留 `omitempty` 字段向后兼容旧版对端；同步修复 `ControlMonitors` 同屏刷新误把已选分辨率重置回 0、`sendVideoSettings` 静默吞错（分辨率/帧率/编码统一失败回滚并提示）、以及 `internal/session/chunked.go` 时间戳 `msgID` 冲突、截断分片头与未校验分片 `index` 的问题。
+- **原因**：2026-12-13 用户实机反馈“切换编码切换分辨率无反应；编码速度和低延迟优先是不是没任何作用，如果没作用就删掉，反正我点击之后就是没任何作用的”。核查代码证实 `LowLatency` 端到端断线、`EncoderSpeed` 在主流硬件/VP9 路径无感且后端已自动管理。
+- **证据**：`internal/protocol/video.go`、`cmd/deskpeer/session_cr_fixes_test.go`（`TestControlMonitorsPreservesResolutionOnSameMonitorRefresh`、`TestZeroCopyRemoteFrameSizeSecureInputWarningAndLocalViewOnlyUX`）、`internal/session/chunked_test.go`（`TestEncodeChunkedFramesAssignsMonotonicUniqueMsgIDs`、`TestChunkAssemblerRejectsDuplicateAndOutOfOrderChunks`）。
+- **Seen**：1×（2026-12-13）
+- **正确做法**：新增面向用户的设置开关前必须验证其端到端贯通（含 `Normalize*`、热切换、`SendControl` 报错反馈）与真实可感知效果；后端已自动管理的底层旋钮不暴露给用户制造困惑。

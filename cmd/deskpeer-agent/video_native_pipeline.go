@@ -210,6 +210,8 @@ func (s *liveSession) runNativeMediaVideoRun(
 	captureBackend := src.Backend()
 	s.setActiveCaptureBackend(captureBackend)
 	s.videoFrameAt.Store(0)
+	s.pendingKeyframe.Store(false)
+	s.stopPendingKeyframeTimer()
 	s.resetPLIBurstState()
 
 	var pendingPacerBps atomic.Int64

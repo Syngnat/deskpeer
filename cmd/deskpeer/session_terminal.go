@@ -257,7 +257,9 @@ func (cs *controllerSession) setupOfferVideoCodecs(agentCodecs []protocol.VideoC
 	if cs.isHeadlessMode() || cs.isAgentMode() || cs.isShellMode() || cs.isFilesMode() {
 		return true
 	}
+	cs.mu.Lock()
 	cs.agentVideoCodecs = append([]protocol.VideoCodec(nil), agentCodecs...)
+	cs.mu.Unlock()
 	negotiated := protocol.VideoCodecNegotiationOrder(desktopVideoCodecs(), agentCodecs)
 	if len(negotiated) > 0 {
 		added := make([]protocol.VideoCodec, 0, len(negotiated))

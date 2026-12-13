@@ -255,13 +255,6 @@
     <string name="quality_bitrate_auto">自动</string>
     <string name="quality_bitrate_auto_value">自动（%1$d Mbps）</string>
     <string name="quality_bitrate_mbps">%1$d Mbps</string>
-    <string name="quality_encoder_speed">编码速度</string>
-    <string name="quality_encoder_speed_auto">自动</string>
-    <string name="quality_encoder_speed_quality">清晰优先</string>
-    <string name="quality_encoder_speed_balanced">均衡</string>
-    <string name="quality_encoder_speed_fast">流畅优先</string>
-    <string name="quality_encoder_speed_auto_active">自动 · %1$s</string>
-    <string name="quality_encoder_speed_hint">自动按被控端 CPU 性能选择，编码跟不上时自动降档。</string>
     <string name="quality_codec_active">当前生效：%1$s</string>
     <string name="quality_codec_auto">自动（AV1/VP9/VP8）</string>
     <string name="quality_codec_vp9">VP9</string>
@@ -358,6 +351,7 @@
     <string name="session_error_input_failed">远端电脑无法注入远程输入，请检查 DeskPeer 的输入或“辅助功能”权限（若远端为 Windows 管理员窗口请以管理员身份运行 DeskPeer）后重试。</string>
     <string name="session_error_input_privilege">远端当前聚焦于 Windows 管理员窗口，受系统 UIPI 隔离限制无法注入键鼠。请在被控端以管理员身份运行 DeskPeer，或切换到普通窗口。</string>
     <string name="session_error_input_secure_desktop">远端电脑正处于 Windows 锁屏或 UAC 弹窗界面，请在被控端「设置」中启用 DeskPeer 系统服务。</string>
+    <string name="session_error_input_secure_input">远端 Mac 正处于安全输入模式（如密码框、终端安全键盘输入或 1Password），macOS 会拦截模拟按键。请点击远端普通输入框后继续。</string>
     <string name="session_error_sas_requires_service">Ctrl+Alt+Del 未发送：需要被控端以 DeskPeer 系统服务运行。请在被控 Windows 电脑的 DeskPeer 设置中点击“启用系统服务”。</string>
     <string name="session_error_desktop_unavailable">远端桌面视频暂时不可用（正在重新配置采集或处于安全桌面），正在等待恢复…</string>
     <string name="session_error_audio_capture_failed">目标电脑采集音频失败。</string>

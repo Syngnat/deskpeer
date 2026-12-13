@@ -221,21 +221,16 @@ type controllerSession struct {
 	// videoWaitingKeyframeSince timestamps when the latch rose so a brief
 	// keyframe wait during decoder restart does not flash a red 0 fps.
 	videoWaitingKeyframeSince atomic.Int64
-	renderedFPS                atomic.Int32
-	decodedFPS                 atomic.Int32
+	renderedFPS               atomic.Int32
+	decodedFPS                atomic.Int32
 	// videoTimings holds the P0 per-stage inbound latency samples (arrive ->
 	// decode -> stage -> display). Nil-safe: every mark* method tolerates nil so
 	// tests that build a bare controllerSession keep working.
-	videoTimings     videoPipelineTimings
-	hasMeasuredFPS   atomic.Bool
-	telemetryVersion atomic.Uint64
-	showLocalCursor  bool
-	sharpText444     bool
-	encoderSpeed     string
-	// lowLatency is the user's "低延迟优先" preset (P1-P3 of the latency plan).
-	// It is persisted locally, sent on the wire as VideoSettings.LowLatency, and
-	// only ever adds latency savings; the balanced default stays unchanged.
-	lowLatency               bool
+	videoTimings             videoPipelineTimings
+	hasMeasuredFPS           atomic.Bool
+	telemetryVersion         atomic.Uint64
+	showLocalCursor          bool
+	sharpText444             bool
 	decoderMode              string
 	remoteCursorHidden       bool
 	remoteCursorShape        string
@@ -321,6 +316,8 @@ type controllerSession struct {
 	// watchdog pings the Control channel and treats a silent agent (wedged
 	// SCTP) as a failure even when BufferedAmount stays low.
 	lastControlPongUnixNano atomic.Int64
+	lastControlRecvUnixNano atomic.Int64
+	watchdogReconnectFn     func(reason string) // optional test hook invoked inside updateSessionUI
 
 	audioSystemOn  atomic.Bool
 	audioMicOn     atomic.Bool
@@ -340,7 +337,7 @@ type controllerSession struct {
 	diagnosticsOpen    atomic.Bool
 	lastRenderScalePct atomic.Int32
 	displayPopoverOpen bool
-	audioPopoverOpen bool
+	audioPopoverOpen   bool
 	actionsPopoverOpen bool
 	sessionToastText   string
 	// sessionToastTextAtomic mirrors sessionToastText (a plain string written on
@@ -350,13 +347,13 @@ type controllerSession struct {
 	// fileTransferVisible mirrors fileTransfer.visible (guarded by
 	// fileTransfer.mu) for the per-frame isVideoStageOccluded hot path.
 	fileTransferVisible atomic.Bool
-	sessionToastTone   badgeTone
-	sessionToastSeq    uint64
-	fileTransfer       sessionFileTransferState
-	nativeMedia        nativeMediaState
-	presenterBridge    presenterBridgeState
-	relMouse           relativeMouseState
-	gamepad            gamepadSessionState
+	sessionToastTone    badgeTone
+	sessionToastSeq     uint64
+	fileTransfer        sessionFileTransferState
+	nativeMedia         nativeMediaState
+	presenterBridge     presenterBridgeState
+	relMouse            relativeMouseState
+	gamepad             gamepadSessionState
 	// fileMgrPtr mirrors fileMgr (set once by ensureFileManager) so
 	// isFileManagerOpen/isFilesMode need no cs.mu on the video hot path.
 	fileMgrPtr atomic.Pointer[sessionFileManager]
@@ -769,6 +766,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 	if err != nil {
 		return
 	}
+	cs.lastControlRecvUnixNano.Store(time.Now().UnixNano())
 	switch message.Type {
 	case protocol.ControlPong:
 		cs.lastControlPongUnixNano.Store(time.Now().UnixNano())
@@ -780,6 +778,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 		cs.updateSessionUI(func() {})
 	case protocol.ControlMonitors:
 		cs.updateSessionUI(func() {
+			prevSelected := cs.selectedMonitor
 			cs.monitors = message.Monitors
 			selected, requestSelect := resolveSessionMonitor(cs.monitors, cs.selectedMonitor, message.MonitorID)
 			cs.selectedMonitor = selected
@@ -787,7 +786,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 				_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlSelectMonitor, MonitorID: selected})
 			}
 			if monitor, ok := cs.selectedMonitorInfo(); ok {
-				cs.applyMonitorDefaults(monitor)
+				cs.applyMonitorDefaultsPreservingResolution(monitor, prevSelected == selected && len(cs.resolutionPresets) > 0)
 				cs.sendVideoSettings()
 				if settings, ok := cs.currentVideoSettings(); ok {
 					cs.status = fmt.Sprintf(tr("%d fps · %dx%d"), settings.FPS, settings.Width, settings.Height)
@@ -835,14 +834,22 @@ func (cs *controllerSession) handleControl(data []byte) {
 		cs.remoteCursorBound.Store(true)
 		cs.syncVideoStatusCapabilities(message.VideoCaps)
 		codecsChanged := false
+		var droppedNegotiated []protocol.VideoCodec
+		var nextNegotiated []protocol.VideoCodec
 		if len(message.Codecs) > 0 {
 			cs.agentVideoCodecs = append([]protocol.VideoCodec(nil), message.Codecs...)
 			negotiated := protocol.VideoCodecNegotiationOrder(desktopVideoCodecs(), message.Codecs)
 			if len(negotiated) > 0 {
+				for _, prev := range cs.negotiatedVideoCodecs {
+					if !protocol.VideoCodecSupported(prev, negotiated) {
+						droppedNegotiated = append(droppedNegotiated, prev)
+					}
+				}
 				if !slices.Equal(cs.negotiatedVideoCodecs, negotiated) {
 					cs.negotiatedVideoCodecs = negotiated
 					codecsChanged = true
 				}
+				nextNegotiated = append([]protocol.VideoCodec(nil), cs.negotiatedVideoCodecs...)
 				nextChoices := allDesktopUIVideoCodecs()
 				if !slices.Equal(cs.videoCodecChoices, nextChoices) {
 					cs.videoCodecChoices = nextChoices
@@ -870,10 +877,21 @@ func (cs *controllerSession) handleControl(data []byte) {
 		}
 		if message.Video != nil || codecsChanged || prevRemoteCursorHidden != nextRemoteCursorHidden {
 			cs.updateSessionUI(func() {
-				if oldCodec != "" && oldCodec != protocol.VideoCodecAuto && oldCodec != activeCodec {
+				if oldCodec != "" && oldCodec != protocol.VideoCodecAuto && activeCodec != "" && activeCodec != protocol.VideoCodecAuto && oldCodec != activeCodec {
 					cs.adoptActiveVideoCodec(activeCodec)
 				} else if codecsChanged {
 					cs.reconcileVideoCodecIndex(activeCodec)
+				}
+				if len(droppedNegotiated) > 0 && cs.app != nil && activeCodec != "" && activeCodec != protocol.VideoCodecAuto && protocol.VideoCodecSupported(activeCodec, nextNegotiated) {
+					savedCodec := normalizePreferredVideoCodec(protocol.VideoCodec(cs.app.accountPrefs.DefaultCodec))
+					if protocol.VideoCodecSupported(savedCodec, droppedNegotiated) && !protocol.VideoCodecSupported(savedCodec, nextNegotiated) {
+						targetName := string(activeCodec)
+						cs.app.settingsCodecIdx = codecIndex(targetName)
+						cs.app.accountPrefs.DefaultCodec = targetName
+						cs.app.persistSettingsChange(func(next *client.AccountPreferences) {
+							next.DefaultCodec = targetName
+						})
+					}
 				}
 				if message.Video != nil && activeCodec != protocol.VideoCodecAuto {
 					cs.status = fmt.Sprintf("%s stream: %d fps · %dx%d", strings.ToUpper(string(activeCodec)), message.Video.FPS, message.Video.Width, message.Video.Height)
@@ -1197,19 +1215,46 @@ func (cs *controllerSession) selectedMonitorInfo() (protocol.MonitorInfo, bool) 
 }
 
 func (cs *controllerSession) applyMonitorDefaults(monitor protocol.MonitorInfo) {
+	cs.applyMonitorDefaultsPreservingResolution(monitor, false)
+}
+
+func (cs *controllerSession) applyMonitorDefaultsPreservingResolution(monitor protocol.MonitorInfo, preserveResolution bool) {
 	if cs.videoFPSIndex < 0 || cs.videoFPSIndex >= len(protocol.VideoFPSOptions) {
 		cs.videoFPSIndex = protocol.FPSIndex(protocol.DefaultFPS(monitor.RefreshRate))
 		if cs.videoFPSIndex < 0 {
 			cs.videoFPSIndex = protocol.FPSIndex(60)
 		}
 	}
+	var prevW, prevH int
+	if preserveResolution && cs.videoResolutionIndex >= 0 && cs.videoResolutionIndex < len(cs.resolutionPresets) {
+		prevW = cs.resolutionPresets[cs.videoResolutionIndex].Width
+		prevH = cs.resolutionPresets[cs.videoResolutionIndex].Height
+	}
 	cs.resolutionPresets = protocol.ResolutionPresets(monitor.Width, monitor.Height)
 	cs.videoResolutionIndex = 0
+	if prevW > 0 && prevH > 0 {
+		for i, preset := range cs.resolutionPresets {
+			if preset.Width == prevW && preset.Height == prevH {
+				cs.videoResolutionIndex = i
+				break
+			}
+		}
+	}
 }
 
 func (cs *controllerSession) effectiveSharpText444() bool {
-	on, disabled, _ := cs.sharpText444UIState()
-	return on && !disabled
+	if cs == nil || cs.sharpTextDisabledForRelay() || !cs.sharpText444Enabled() {
+		return false
+	}
+	switch cs.effectiveSelectedOrActiveCodec() {
+	case protocol.VideoCodecHEVC:
+		remoteCaps := cs.remoteVideoCapsSnapshot()
+		return desktopSupportsHEVC444() && remoteCaps != nil && remoteCaps.HEVC444
+	case protocol.VideoCodecVP9:
+		return true
+	default:
+		return false
+	}
 }
 
 func clampFPSForLocalDisplay(fps, hz int) int {
@@ -1254,8 +1299,6 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 		MaxBitrateKbps:    maxBitrateKbps,
 		ChromaSubsampling: chroma,
 		HideRemoteCursor:  !cs.showLocalCursor,
-		EncoderSpeed:      protocol.NormalizeEncoderSpeed(cs.encoderSpeed),
-		LowLatency:        cs.lowLatency,
 	}, true
 }
 
@@ -1293,31 +1336,55 @@ func (cs *controllerSession) currentVideoCodecPreference() protocol.VideoCodec {
 }
 
 func (cs *controllerSession) adoptActiveVideoCodec(codec protocol.VideoCodec) {
+	if cs == nil {
+		return
+	}
 	norm := normalizePreferredVideoCodec(codec)
-	choices := cs.videoCodecChoicesSnapshot()
-	for index, choice := range choices {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	cs.preferredVideoCodec = norm
+	for index, choice := range cs.videoCodecChoices {
 		if choice == norm {
-			cs.preferredVideoCodec = norm
-			cs.setVideoCodecIndex(index)
+			cs.videoCodecIndex = clampSegmentedIndex(index, len(cs.videoCodecChoices))
 			return
 		}
 	}
-	cs.preferredVideoCodec = norm
-	cs.setVideoCodecIndex(uiVideoCodecIndex(norm))
+	cs.videoCodecIndex = clampSegmentedIndex(uiVideoCodecIndex(norm), len(cs.videoCodecChoices))
 }
 
 func (cs *controllerSession) sendVideoSettings() {
-	if cs == nil || cs.channels.Control == nil {
-		return
+	_ = cs.sendVideoSettingsErr()
+}
+
+func (cs *controllerSession) sendVideoSettingsErr() error {
+	if cs == nil {
+		return nil
+	}
+	control := cs.controlDataChannel()
+	if control == nil {
+		if cs.mediaConnected.Load() {
+			return errors.New("control channel is not open")
+		}
+		return nil
+	}
+	if state := control.ReadyState(); state != webrtc.DataChannelStateOpen {
+		if state == webrtc.DataChannelStateConnecting && !cs.mediaConnected.Load() {
+			return nil
+		}
+		return fmt.Errorf("control channel not open (state=%s)", state)
 	}
 	settings, ok := cs.currentVideoSettings()
 	if !ok {
-		return
+		return nil
 	}
 	// The UI keeps the user's 120 fps selection, but the encoder only needs to
 	// produce what this display can present; requesting more overruns the
 	// decoder stdin queue and stalls the stream.
 	settings.FPS = clampFPSForLocalDisplay(settings.FPS, localDisplayRefreshHz())
+	if err := session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlVideo, Video: &settings}); err != nil {
+		log.Printf("session %s send video settings failed: %v", cs.id, err)
+		return err
+	}
 	if settings.FPS > 0 {
 		cs.targetVideoFPSAtomic.Store(int32(settings.FPS))
 	}
@@ -1325,7 +1392,7 @@ func (cs *controllerSession) sendVideoSettings() {
 		cs.remoteVideoWidth.Store(int32(settings.Width))
 		cs.remoteVideoHeight.Store(int32(settings.Height))
 	}
-	_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlVideo, Video: &settings})
+	return nil
 }
 
 func (cs *controllerSession) currentScrollCoalesceInterval() time.Duration {
@@ -1457,8 +1524,17 @@ func (cs *controllerSession) updateSessionUI(fn func()) {
 	fn()
 }
 
+func isInputBlockedWarningCode(code protocol.ErrorCode) bool {
+	return code == protocol.ErrorCodeInputPrivilege ||
+		code == protocol.ErrorCodeInputSecureDesktop ||
+		code == protocol.ErrorCodeInputSecureInput ||
+		code == protocol.ErrorCodeAccessibilityPermission
+}
+
 func localizeRemoteError(code protocol.ErrorCode, message string) string {
 	switch code {
+	case protocol.ErrorCodeInputSecureInput:
+		return tr("The remote Mac is in secure keyboard entry (a password field, Terminal secure entry or 1Password has focus), so macOS drops synthetic keys. Click a normal text field on the remote Mac to continue.")
 	case protocol.ErrorCodeInputSecureDesktop:
 		return tr("Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC.")
 	case protocol.ErrorCodeInputPrivilege:
@@ -1487,7 +1563,7 @@ func (cs *controllerSession) setRemoteWarning(code protocol.ErrorCode, message s
 		cs.remoteWarningUntil = time.Time{}
 	}
 	cs.hasTransientDesktopWarning.Store(code == protocol.ErrorCodeDesktopUnavailable)
-	cs.remoteInputBlockedWarning.Store(code == protocol.ErrorCodeInputPrivilege || code == protocol.ErrorCodeInputSecureDesktop || code == protocol.ErrorCodeAccessibilityPermission)
+	cs.remoteInputBlockedWarning.Store(isInputBlockedWarningCode(code))
 	cs.hasRemoteWarningAtomic.Store(true)
 	cs.remoteWarningBound.Store(true)
 	cs.mu.Unlock()
@@ -1584,17 +1660,28 @@ func (cs *controllerSession) toggleSharpText444() {
 	if disabled {
 		return
 	}
-	cs.sharpText444 = !on
+	next := !on
+	prev := cs.setSharpText444(next)
+	hasControl := cs.controlDataChannel() != nil || cs.mediaConnected.Load()
+	if hasControl {
+		if err := cs.sendVideoSettingsErr(); err != nil {
+			cs.setSharpText444(prev)
+			msg := tr("Control channel not ready; setting not sent.")
+			cs.status = msg
+			cs.showSessionToast(msg, badgeDanger)
+			cs.updateSessionUI(func() {})
+			return
+		}
+	}
 	if cs.app != nil {
-		cs.app.localPrefs.SharpText444 = cs.sharpText444
+		cs.app.localPrefs.SharpText444 = next
 		_ = saveLocalPrefs(cs.app.localPrefs)
 	}
-	if cs.sharpText444 {
+	if next {
 		cs.status = tr("Sharp Text (4:4:4): On")
 	} else {
 		cs.status = tr("Sharp Text (4:4:4): Off")
 	}
-	cs.sendVideoSettings()
 	cs.updateSessionUI(func() {})
 }
 
@@ -1997,11 +2084,11 @@ func (cs *controllerSession) normalized(c *ui.Context, localX, localY float32) (
 }
 
 func (cs *controllerSession) normalizedBounds(c *ui.Context, localX, localY float32) (float64, float64, bool, bool) {
-	if cs.bitmap == nil {
+	if cs == nil {
 		return 0, 0, false, false
 	}
 	bounds := cs.screen.Bounds(c)
-	w, h := cs.bitmap.Size()
+	w, h := cs.remoteFrameSize()
 	if bounds.W <= 0 || bounds.H <= 0 || w <= 0 || h <= 0 {
 		return 0, 0, false, false
 	}

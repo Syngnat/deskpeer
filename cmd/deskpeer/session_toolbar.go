@@ -664,11 +664,7 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 									labels[idx] = preset.Name
 								}
 								sessionChoiceBar(c, p, labels, clampSegmentedIndex(cs.videoResolutionIndex, len(labels)), "", func(presetIdx int) {
-									if cs.videoResolutionIndex != presetIdx {
-										cs.videoResolutionIndex = presetIdx
-										cs.status = fmt.Sprintf(tr("Resolution: %s"), cs.resolutionPresets[presetIdx].Name)
-										cs.sendVideoSettings()
-									}
+									cs.applyVideoResolutionChoice(presetIdx)
 								})
 							} else {
 								ui.Row(c).Grow(1).MinWidth(0).Wrap().Gap(4).Children(func() {
@@ -676,11 +672,7 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 										presetIdx := idx
 										active := presetIdx == cs.videoResolutionIndex
 										sessionToolButton(c, p, preset.Name, active, false, false, func() {
-											if cs.videoResolutionIndex != presetIdx {
-												cs.videoResolutionIndex = presetIdx
-												cs.status = fmt.Sprintf(tr("Resolution: %s"), preset.Name)
-												cs.sendVideoSettings()
-											}
+											cs.applyVideoResolutionChoice(presetIdx)
 										}).Height(24)
 									}
 								})
@@ -697,12 +689,7 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 								cs.videoFPSIndex,
 								cs.fpsControlTooltip(),
 								func(idx int) {
-									if idx < 0 || idx >= len(protocol.VideoFPSOptions) {
-										idx = protocol.FPSIndex(60)
-									}
-									cs.videoFPSIndex = idx
-									cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[cs.videoFPSIndex])
-									cs.sendVideoSettings()
+									cs.applyVideoFPSChoice(idx)
 								},
 							)
 						})
@@ -725,13 +712,10 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 							}
 						}
 						cs.renderSessionDecoderSection(c, p)
-						cs.renderSessionEncoderSpeedSection(c, p)
 					})
 
 					sessionSettingCard(c, p, func() {
 						cs.renderSessionBitrateSection(c, p)
-						ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-						cs.renderSessionLowLatencySection(c, p)
 						ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 						sharpOn, sharpDisabled, sharpSub := cs.sharpText444UIState()
 						sessionCardToggleRow(
@@ -875,6 +859,16 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 	})
 }
 
+func (cs *controllerSession) clearLocalViewOnly() bool {
+	if cs == nil || !cs.localViewOnly.Swap(false) {
+		return false
+	}
+	cs.status = tr("Input enabled")
+	cs.showSessionToast(tr("Input enabled"), badgeSuccess)
+	cs.markUIStateDirty()
+	return true
+}
+
 func (a *app) render12TSessionControls(c *ui.Context, p palette, cs *controllerSession, stageStatus sessionStageStatus, inFloatingCapsule bool) {
 	scPrefs, filesTip, diagTip, disconnectTip := a.cachedToolbarShortcuts(cs)
 	if cs != nil {
@@ -910,7 +904,12 @@ func (a *app) render12TSessionControls(c *ui.Context, p palette, cs *controllerS
 			sysOn := cs.audioSystemOn.Load()
 			micOn := cs.audioMicOn.Load()
 
-			if !access.Mouse && !access.Keyboard {
+			if cs.localViewOnly.Load() {
+				sessionCompactPillButton(
+					c, p, nil, "View only", "View only", false, true, false, false,
+					func() { cs.clearLocalViewOnly() },
+				).Tooltip(tr("View-only mode is active. Click to enable mouse & keyboard control."))
+			} else if !access.Mouse && !access.Keyboard {
 				pillBadge(c, p, "View only", badgeNeutral)
 			}
 
@@ -1096,21 +1095,39 @@ func (cs *controllerSession) setVideoCodecIndex(index int) {
 }
 
 func (cs *controllerSession) reconcileVideoCodecIndex(activeCodec protocol.VideoCodec) {
-	choices := cs.videoCodecChoicesSnapshot()
-	if len(choices) == 0 {
-		cs.setVideoCodecIndex(0)
+	if cs == nil {
 		return
 	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	choices := cs.videoCodecChoices
+	if len(choices) == 0 {
+		cs.videoCodecIndex = 0
+		return
+	}
+	negotiated := cs.effectiveNegotiatedCodecsLocked()
+	isUsable := func(c protocol.VideoCodec) bool {
+		if c == "" || c == protocol.VideoCodecAuto || !slices.Contains(choices, c) {
+			return false
+		}
+		if len(negotiated) > 0 && (!protocol.VideoCodecSupported(c, negotiated) || cs.isNativeDecodeBlocked(c)) {
+			return false
+		}
+		return true
+	}
 	target := normalizePreferredVideoCodec(cs.preferredVideoCodec)
-	if activeCodec != "" && activeCodec != protocol.VideoCodecAuto {
-		if !slices.Contains(choices, target) && slices.Contains(choices, activeCodec) {
+	if !isUsable(target) {
+		switch {
+		case isUsable(activeCodec):
 			target = activeCodec
+		case len(negotiated) > 0:
+			target = cs.selectBestUsableNegotiatedCodec(target, negotiated)
 		}
 	}
 	for index, choice := range choices {
 		if choice == target {
 			cs.preferredVideoCodec = target
-			cs.setVideoCodecIndex(index)
+			cs.videoCodecIndex = clampSegmentedIndex(index, len(choices))
 			return
 		}
 	}
@@ -1118,7 +1135,7 @@ func (cs *controllerSession) reconcileVideoCodecIndex(activeCodec protocol.Video
 		for index, choice := range choices {
 			if choice == activeCodec {
 				cs.preferredVideoCodec = activeCodec
-				cs.setVideoCodecIndex(index)
+				cs.videoCodecIndex = clampSegmentedIndex(index, len(choices))
 				return
 			}
 		}
@@ -1126,9 +1143,9 @@ func (cs *controllerSession) reconcileVideoCodecIndex(activeCodec protocol.Video
 	for index, choice := range choices {
 		if choice != "" && choice != protocol.VideoCodecAuto {
 			cs.preferredVideoCodec = choice
-			cs.setVideoCodecIndex(index)
+			cs.videoCodecIndex = clampSegmentedIndex(index, len(choices))
 			return
 		}
 	}
-	cs.setVideoCodecIndex(0)
+	cs.videoCodecIndex = 0
 }

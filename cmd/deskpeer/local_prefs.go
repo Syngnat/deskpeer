@@ -41,8 +41,6 @@ type LocalUIPrefs struct {
 	AutoLockOnDisconnect bool                      `json:"auto_lock_on_disconnect"`
 	CloseBehavior        string                    `json:"close_behavior,omitempty"`
 	SharpText444         bool                      `json:"sharp_text_444,omitempty"`
-	EncoderSpeed         string                    `json:"encoder_speed,omitempty"`
-	LowLatency           bool                      `json:"low_latency,omitempty"`
 	DecoderMode          string                    `json:"decoder_mode,omitempty"`
 	PreferredTURNNode    string                    `json:"preferred_turn_node,omitempty"`
 	UpdateProxy          updatecache.ProxyConfig   `json:"update_proxy,omitempty"`
@@ -214,7 +212,6 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 	}
 	p.Shortcuts = normalizeShortcutPrefs(p.Shortcuts)
 	p.CloseBehavior = normalizeCloseBehaviorPref(p.CloseBehavior)
-	p.EncoderSpeed = protocol.NormalizeEncoderSpeed(p.EncoderSpeed)
 	p.DecoderMode = normalizeDesktopDecoderMode(p.DecoderMode)
 	p.PreferredTURNNode = protocol.NormalizeTURNHost(p.PreferredTURNNode)
 	return p

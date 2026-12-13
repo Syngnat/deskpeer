@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -103,9 +104,14 @@ type probeResult struct {
 }
 
 var (
-	probeMu          sync.Mutex
-	encProbeCache    = make(map[probeKey]probeResult)
-	decProbeCache    = make(map[probeKey]probeResult)
+	probeMu       sync.Mutex
+	encProbeCache = make(map[probeKey]probeResult)
+	decProbeCache = make(map[probeKey]probeResult)
+
+	// platformVideoDecoderProbeFn, when set by a platform backend (e.g. Windows
+	// D3D11VA multi-MFT probing), validates candidates inside enumeration so
+	// broken MFTs can be skipped in favor of working GPU MFTs.
+	platformVideoDecoderProbeFn func(cfg DecoderConfig) (backend string, err error)
 )
 
 // ProbeNativeEncoder probes whether an OS/GPU native hardware VideoEncoder is
@@ -146,6 +152,81 @@ func ProbeNativeEncoder(codec Codec, chroma444 bool) (backend string, ok bool) {
 	return res.backend, res.ok
 }
 
+type drainableVideoDecoder interface {
+	Drain(ctx context.Context) ([]DecodedSurface, error)
+}
+
+func validateSmokeDecodedSurfaces(surfaces []DecodedSurface) (valid bool, err error) {
+	if len(surfaces) == 0 {
+		return false, nil
+	}
+	for _, s := range surfaces {
+		if s == nil {
+			continue
+		}
+		w, h := s.Size()
+		tex := s.TextureHandle()
+		if w > 0 && h > 0 && tex != 0 {
+			valid = true
+		}
+		s.Release()
+	}
+	if valid {
+		return true, nil
+	}
+	return false, fmt.Errorf("smoke decode returned surface without hardware TextureHandle")
+}
+
+// smokeTestNativeDecoder decodes a single embedded 256x256 keyframe sample and
+// verifies that the native hardware decoder produces a valid GPU-backed surface
+// (TextureHandle != 0). When a decoder buffers frames or incurs cold-GPU
+// initialization latency (e.g. Windows D3D11VA async MFTs where NeedInput cuts
+// live Decode wait to 1ms), it follows up with Drain(ctx) (MFT_MESSAGE_COMMAND_DRAIN)
+// before declaring the decoder unavailable so working hardware decoders do not
+// suffer false negatives.
+func smokeTestNativeDecoder(dec VideoDecoder, codec Codec, chroma444 bool) error {
+	if dec == nil {
+		return fmt.Errorf("%w: nil decoder", ErrNativeUnavailable)
+	}
+	sample := probeDecodeSample(codec, chroma444)
+	if len(sample) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	const maxAttempts = 3
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		pts := time.Duration(attempt) * 16667 * time.Microsecond
+		surfaces, err := dec.Decode(ctx, sample, pts, true)
+		if err != nil {
+			releaseDecodedSurfacesList(surfaces)
+			return fmt.Errorf("smoke decode failed: %w", err)
+		}
+		valid, verr := validateSmokeDecodedSurfaces(surfaces)
+		if verr != nil {
+			return verr
+		}
+		if valid {
+			return nil
+		}
+	}
+	if drainable, ok := dec.(drainableVideoDecoder); ok {
+		drained, derr := drainable.Drain(ctx)
+		if derr != nil {
+			releaseDecodedSurfacesList(drained)
+			return fmt.Errorf("smoke decode drain failed: %w", derr)
+		}
+		valid, verr := validateSmokeDecodedSurfaces(drained)
+		if verr != nil {
+			return verr
+		}
+		if valid {
+			return nil
+		}
+	}
+	return fmt.Errorf("smoke decode produced 0 surfaces after %d keyframe attempt(s)", maxAttempts)
+}
+
 // ProbeNativeDecoder probes whether an OS/GPU native hardware VideoDecoder is
 // available for (codec, chroma444) without falling back to FFmpeg.
 func ProbeNativeDecoder(codec Codec, chroma444 bool) (backend string, ok bool) {
@@ -160,17 +241,34 @@ func ProbeNativeDecoder(codec Codec, chroma444 bool) (backend string, ok bool) {
 	}
 	probeMu.Unlock()
 
-	dec, err := NewVideoDecoder(DecoderConfig{
+	cfg := DecoderConfig{
 		Codec:      codec,
 		Width:      256,
 		Height:     256,
 		Chroma444:  chroma444,
 		LowLatency: true,
-	})
+	}
 	var res probeResult
-	if err == nil && dec != nil {
-		res = probeResult{backend: dec.Backend(), ok: true}
-		_ = dec.Close()
+	var err error
+	if platformVideoDecoderProbeFn != nil {
+		var backend string
+		backend, err = platformVideoDecoderProbeFn(cfg)
+		if err == nil && backend != "" {
+			res = probeResult{backend: backend, ok: true}
+		}
+	} else {
+		var dec VideoDecoder
+		dec, err = NewVideoDecoder(cfg)
+		if err == nil && dec != nil {
+			if smokeErr := smokeTestNativeDecoder(dec, codec, chroma444); smokeErr != nil {
+				err = smokeErr
+			} else {
+				res = probeResult{backend: dec.Backend(), ok: true}
+			}
+			_ = dec.Close()
+		}
+	}
+	if res.ok {
 		slog.Info("native video decoder probe succeeded", "codec", codec, "chroma444", chroma444, "backend", res.backend)
 	} else {
 		slog.Info("native video decoder probe unavailable", "codec", codec, "chroma444", chroma444, "err", err)

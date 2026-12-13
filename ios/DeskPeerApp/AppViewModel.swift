@@ -440,7 +440,9 @@ final class AppViewModel: ObservableObject {
         self.colorMode = store.colorMode(defaultMode: "system")
         let rawCodec = store.preferredCodec(defaultCodec: "av1").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         self.preferredCodec = (rawCodec.isEmpty || rawCodec == "auto") ? "av1" : rawCodec
-        self.encoderSpeed = EncoderSpeed.fromWire(store.encoderSpeed())
+        // Manual encoder speed UI was removed (L-139); always keep .auto so
+        // users upgrading from older builds are never stuck on a hidden preset.
+        self.encoderSpeed = .auto
         self.defaultTurn = store.defaultTurn()
         self.preferredTurnNode = store.preferredTurnNode()
         self.updateProxy = store.loadUpdateProxy()

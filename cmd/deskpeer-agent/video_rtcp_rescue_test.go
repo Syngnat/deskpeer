@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,5 +110,163 @@ func TestPLIStormSkipArmsKeyframeRescue(t *testing.T) {
 	case <-s.videoChanged:
 	case <-time.After(2 * time.Second):
 		t.Fatal("keyframe rescue never restarted the software encoder: controller stays at 0 fps until the 20s cooldown ends")
+	}
+}
+
+func TestPendingKeyframeFlushesNativeForceIDROnSettleExpiry(t *testing.T) {
+	prevSettle := rtcpEncoderSettleWindow
+	rtcpEncoderSettleWindow = 60 * time.Millisecond
+	t.Cleanup(func() { rtcpEncoderSettleWindow = prevSettle })
+
+	s := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		videoChanged: make(chan struct{}, 4),
+	}
+	t.Cleanup(s.stopPendingKeyframeTimer)
+	s.setVideoCodec(protocol.VideoCodecHEVC)
+	enc := &fakeNativePLIEncoder{}
+	s.nativeCtrl.setActive(enc, videoEncoderFingerprint{codec: protocol.VideoCodecHEVC, width: 1920, height: 1080, fps: 60}, 120, nil)
+
+	s.videoFrameSent.Store(true)
+	s.videoFrameAt.Store(time.Now().UnixNano())
+
+	// PLI arrives inside settle window: must defer rather than firing immediately.
+	s.requestKeyframe()
+	if got := enc.forceIDRCount.Load(); got != 0 {
+		t.Fatalf("ForceIDR fired during settle window: count=%d, want 0", got)
+	}
+	if !s.pendingKeyframe.Load() {
+		t.Fatal("expected pendingKeyframe=true while unsettled")
+	}
+
+	// Once settle expires, the deferred timer MUST fire ForceIDR automatically
+	// without waiting for another controller PLI tick.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if enc.forceIDRCount.Load() == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := enc.forceIDRCount.Load(); got != 1 {
+		t.Fatalf("ForceIDR count after settle expiry = %d, want 1", got)
+	}
+	if s.pendingKeyframe.Load() {
+		t.Fatal("pendingKeyframe should be cleared after deferred flush")
+	}
+}
+
+func TestPendingKeyframeArmsSoftwareRescueOnFirstSettledPLI(t *testing.T) {
+	prevRescue := rtcpSoftwareKeyframeRescueDelay
+	rtcpSoftwareKeyframeRescueDelay = 40 * time.Millisecond
+	t.Cleanup(func() { rtcpSoftwareKeyframeRescueDelay = prevRescue })
+
+	s := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		videoChanged: make(chan struct{}, 4),
+	}
+	t.Cleanup(s.stopKeyframeRescueTimer)
+	t.Cleanup(s.stopPendingKeyframeTimer)
+	s.setVideoCodec(protocol.VideoCodecAV1)
+	s.videoFrameSent.Store(true)
+	s.videoFrameAt.Store(time.Now().Add(-500 * time.Millisecond).UnixNano())
+
+	// Unsettled PLI sets pendingKeyframe.
+	s.requestKeyframe()
+	if !s.pendingKeyframe.Load() {
+		t.Fatal("expected pendingKeyframe=true during settle window")
+	}
+
+	// First settled PLI consumes pendingKeyframe and arms rescue without waiting
+	// for 3 settled PLIs, while keeping pliBurstCount == 1.
+	s.videoFrameAt.Store(time.Now().Add(-5 * time.Second).UnixNano())
+	s.requestKeyframe()
+	if s.pendingKeyframe.Load() {
+		t.Fatal("expected pendingKeyframe cleared on first settled PLI")
+	}
+	select {
+	case <-s.videoChanged:
+	case <-time.After(time.Second):
+		t.Fatal("software rescue did not fire after consuming settle-window pendingKeyframe")
+	}
+}
+
+func TestKeyframeRescueChecksStalePLIBeforeLoggingAndAllows2sPeriodicPLI(t *testing.T) {
+	prevRescue := rtcpSoftwareKeyframeRescueDelay
+	rtcpSoftwareKeyframeRescueDelay = 25 * time.Millisecond
+	t.Cleanup(func() { rtcpSoftwareKeyframeRescueDelay = prevRescue })
+
+	// 1) Stale PLI (> rtcpKeyframeRescuePLIMaxAge) must skip WITHOUT logging a warning.
+	var staleBuf bytes.Buffer
+	sStale := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(&staleBuf, nil))},
+		videoChanged: make(chan struct{}, 4),
+	}
+	t.Cleanup(sStale.stopKeyframeRescueTimer)
+	sStale.setVideoCodec(protocol.VideoCodecVP9)
+	sStale.lastKeyframeRequest.Store(time.Now().Add(-(rtcpKeyframeRescuePLIMaxAge + time.Second)).UnixNano())
+	sStale.armKeyframeRescue()
+	select {
+	case <-sStale.videoChanged:
+		t.Fatal("stale PLI unexpectedly triggered keyframe rescue restart")
+	case <-time.After(80 * time.Millisecond):
+	}
+	if strings.Contains(staleBuf.String(), "keyframe rescue") {
+		t.Fatalf("stale PLI logged misleading rescue warning: %s", staleBuf.String())
+	}
+
+	// 2) A 2-second-old PLI (desktop periodic PLI cadence) must still qualify for rescue.
+	var freshBuf bytes.Buffer
+	sFresh := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(&freshBuf, nil))},
+		videoChanged: make(chan struct{}, 4),
+	}
+	t.Cleanup(sFresh.stopKeyframeRescueTimer)
+	sFresh.setVideoCodec(protocol.VideoCodecVP9)
+	sFresh.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+	sFresh.armKeyframeRescue()
+	select {
+	case <-sFresh.videoChanged:
+	case <-time.After(time.Second):
+		t.Fatal("2s-old periodic PLI was wrongly skipped by keyframe rescue cutoff")
+	}
+	if !strings.Contains(freshBuf.String(), "keyframe rescue") {
+		t.Fatalf("expected rescue warning when restart actually ran, got: %s", freshBuf.String())
+	}
+}
+
+func TestPendingKeyframeEarlyTimerWakeupRearmsInsteadOfDropping(t *testing.T) {
+	prevSettle := rtcpEncoderSettleWindow
+	rtcpEncoderSettleWindow = 60 * time.Millisecond
+	t.Cleanup(func() { rtcpEncoderSettleWindow = prevSettle })
+
+	s := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		videoChanged: make(chan struct{}, 4),
+	}
+	t.Cleanup(s.stopPendingKeyframeTimer)
+	s.setVideoCodec(protocol.VideoCodecHEVC)
+	enc := &fakeNativePLIEncoder{}
+	s.nativeCtrl.setActive(enc, videoEncoderFingerprint{codec: protocol.VideoCodecHEVC, width: 1920, height: 1080, fps: 60}, 120, nil)
+
+	s.videoFrameSent.Store(true)
+	s.videoFrameAt.Store(time.Now().UnixNano())
+	s.pendingKeyframe.Store(true)
+
+	// Simulate an OS timer waking 40ms too early (after only 15ms of the 60ms settle window).
+	s.armPendingKeyframeFlush(15 * time.Millisecond)
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if enc.forceIDRCount.Load() == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := enc.forceIDRCount.Load(); got != 1 {
+		t.Fatalf("ForceIDR count after early timer wakeup = %d, want 1 (re-armed until settled)", got)
+	}
+	if s.pendingKeyframe.Load() {
+		t.Fatal("pendingKeyframe should be cleared after re-armed ForceIDR fired")
 	}
 }

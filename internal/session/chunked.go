@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -32,6 +33,7 @@ const (
 var (
 	ErrChunkedFrameInvalid = errors.New("chunked frame is invalid")
 	ErrChunkedPayloadLarge = errors.New("chunked payload exceeds the maximum size")
+	nextChunkMsgID         atomic.Uint64
 )
 
 // EncodeChunkedFrames splits payload into frames of at most MaxChunkPayload.
@@ -41,7 +43,7 @@ func EncodeChunkedFrames(kind byte, payload []byte) [][]byte {
 		return [][]byte{EncodeFrame(kind, payload)}
 	}
 	total := (len(payload) + MaxChunkPayload - 1) / MaxChunkPayload
-	msgID := uint64(time.Now().UnixNano())
+	msgID := nextChunkMsgID.Add(1)
 	frames := make([][]byte, 0, total)
 	for index := 0; index < total; index++ {
 		start := index * MaxChunkPayload
@@ -62,8 +64,11 @@ func EncodeChunkedFrames(kind byte, payload []byte) [][]byte {
 // DecodeChunkHeader parses a chunked frame. ok is false for legacy single
 // frames (the caller should use DecodeFrame).
 func DecodeChunkHeader(frame []byte) (kind byte, msgID uint64, total, index uint32, chunk []byte, ok bool, err error) {
-	if len(frame) < chunkHeaderSize || frame[0]&ChunkedKindFlag == 0 {
+	if len(frame) == 0 || frame[0]&ChunkedKindFlag == 0 {
 		return 0, 0, 0, 0, nil, false, nil
+	}
+	if len(frame) < chunkHeaderSize {
+		return 0, 0, 0, 0, nil, true, ErrChunkedFrameInvalid
 	}
 	kind = frame[0] &^ ChunkedKindFlag
 	msgID = binary.BigEndian.Uint64(frame[1:9])
@@ -132,10 +137,13 @@ func (a *ChunkAssembler) nowFn() time.Time {
 // Add consumes one frame. done=false means the message is still incomplete (or
 // the frame was an invalid chunk and must be dropped).
 func (a *ChunkAssembler) Add(frame []byte, maxSize int) (kind byte, payload []byte, done bool) {
-	chunkKind, msgID, total, _, chunk, chunked, err := DecodeChunkHeader(frame)
+	chunkKind, msgID, total, index, chunk, chunked, err := DecodeChunkHeader(frame)
 	if !chunked {
 		rawKind, rawPayload, decodeErr := DecodeFrame(frame)
 		if decodeErr != nil {
+			return 0, nil, false
+		}
+		if maxSize > 0 && len(rawPayload) > maxSize {
 			return 0, nil, false
 		}
 		return rawKind, rawPayload, true
@@ -162,10 +170,13 @@ func (a *ChunkAssembler) Add(frame []byte, maxSize int) (kind byte, payload []by
 	}
 	msg := a.active[msgID]
 	if msg == nil {
+		if index != 0 {
+			return 0, nil, false
+		}
 		msg = &chunkAssembly{kind: chunkKind, total: total, at: now}
 		a.active[msgID] = msg
 	}
-	if msg.kind != chunkKind || msg.total != total {
+	if msg.kind != chunkKind || msg.total != total || index != msg.received {
 		delete(a.active, msgID)
 		return 0, nil, false
 	}

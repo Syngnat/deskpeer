@@ -380,9 +380,9 @@ type liveSession struct {
 	// scaleApplyMu guards scaleApplyTimer/scaleApplyAt, the one-shot trailing
 	// reconfigure that applies a PLI-storm scale step-down when the software
 	// keyframe restart cooldown expires (see scheduleSoftwareBitrateApply).
-	scaleApplyMu   sync.Mutex
+	scaleApplyMu    sync.Mutex
 	scaleApplyTimer *time.Timer
-	scaleApplyAt   time.Time
+	scaleApplyAt    time.Time
 	// keyframeRescueMu guards keyframeRescueTimer: when the PLI-storm cooldown
 	// suppresses a software encoder restart, the controller keeps decoding
 	// nothing (0 fps) until the cooldown ends. The rescue fires one restart
@@ -391,13 +391,15 @@ type liveSession struct {
 	keyframeRescueTimer *time.Timer
 	// softwareBitrateGate paces software-encoder FFmpeg restarts caused by
 	// ABR scale steps (see rtcpSoftwareBitrateRestartCooldown).
-	softwareBitrateGate    softwareBitrateRestartGate
-	videoRTP               atomic.Bool
-	videoFrameSent         atomic.Bool
+	softwareBitrateGate softwareBitrateRestartGate
+	videoRTP            atomic.Bool
+	videoFrameSent      atomic.Bool
 	// pendingKeyframe records a PLI that arrived while the fresh encoder was
 	// still inside its settle window; it is served as soon as the window ends
 	// instead of waiting for the controller's next PLI round.
 	pendingKeyframe        atomic.Bool
+	pendingKeyframeMu      sync.Mutex
+	pendingKeyframeTimer   *time.Timer
 	videoFramesSent        atomic.Uint64
 	videoFrameAt           atomic.Int64
 	videoTracks            map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP
@@ -429,6 +431,8 @@ type liveSession struct {
 	localPreemptUntil      atomic.Int64
 	lastRemoteMouseAt      atomic.Int64
 	lastCursorTrackAt      atomic.Int64
+	cursorTrackStale       atomic.Bool
+	cursorPosFn            func() (float64, float64, bool)
 	cursorTrackMu          sync.Mutex
 	lastCursorX            float64
 	lastCursorY            float64
@@ -436,9 +440,9 @@ type liveSession struct {
 	// inputGateOpen tracks the input gate's last state so closing it (pause,
 	// local preempt, permission change) releases held keys/buttons exactly once
 	// instead of leaving modifiers stuck down (L-131).
-	inputGateOpen atomic.Bool
-	inputQueueOnce         sync.Once
-	inputQueue             *inputQueue
+	inputGateOpen  atomic.Bool
+	inputQueueOnce sync.Once
+	inputQueue     *inputQueue
 }
 
 func main() {
@@ -1856,6 +1860,13 @@ func (s *liveSession) addHostAudit(kind, summary string) {
 	}
 }
 
+func (s *liveSession) currentCursorPosition() (float64, float64, bool) {
+	if s != nil && s.cursorPosFn != nil {
+		return s.cursorPosFn()
+	}
+	return input.CurrentCursorPosition()
+}
+
 func (s *liveSession) localPreemptActive() bool {
 	if !s.localPriority.Load() {
 		return false
@@ -1867,9 +1878,10 @@ func (s *liveSession) localPreemptActive() bool {
 	// If local OS cursor moved independently while no remote mouse injection was active recently,
 	// yield control to the local operator for 1500ms.
 	if nowMs-s.lastRemoteMouseAt.Load() > 150 {
-		if cx, cy, ok := input.CurrentCursorPosition(); ok {
+		if cx, cy, ok := s.currentCursorPosition(); ok {
+			stale := s.cursorTrackStale.Swap(false)
 			s.cursorTrackMu.Lock()
-			moved := s.hasLastCursor && (math.Abs(cx-s.lastCursorX) > 12 || math.Abs(cy-s.lastCursorY) > 12)
+			moved := !stale && s.hasLastCursor && (math.Abs(cx-s.lastCursorX) > 12 || math.Abs(cy-s.lastCursorY) > 12)
 			s.lastCursorX = cx
 			s.lastCursorY = cy
 			s.hasLastCursor = true
@@ -2859,7 +2871,7 @@ func (s *liveSession) reportVideoFailure(err error) {
 
 func classifyInputError(goos string, accessibilityStatus permission.Status, err error) (protocol.ErrorCode, string) {
 	if errors.Is(err, input.ErrSecureInput) {
-		return protocol.ErrorCodeInput, "The remote Mac is in secure keyboard entry (a password field, Terminal secure entry or 1Password has focus), so macOS drops synthetic keys. Click a normal text field on the remote Mac to continue."
+		return protocol.ErrorCodeInputSecureInput, "The remote Mac is in secure keyboard entry (a password field, Terminal secure entry or 1Password has focus), so macOS drops synthetic keys. Click a normal text field on the remote Mac to continue."
 	}
 	if errors.Is(err, input.ErrSASRequiresService) {
 		return protocol.ErrorCodeInputSASService, "Ctrl+Alt+Del requires DeskPeer System Service on the remote PC. Enable DeskPeer System Service in Settings on the remote PC."
@@ -2916,8 +2928,9 @@ func (s *liveSession) close() {
 		s.stopAudio(audio.SourceSystem)
 		s.stopAudio(audio.SourceMicrophone)
 		s.stopVideo()
-		s.stopScaleApplyTimer()       // PR #114 trailing PLI-storm apply timer
-		s.stopKeyframeRescueTimer()   // PLI-storm keyframe rescue restart timer
+		s.stopScaleApplyTimer()      // PR #114 trailing PLI-storm apply timer
+		s.stopKeyframeRescueTimer()  // PLI-storm keyframe rescue restart timer
+		s.stopPendingKeyframeTimer() // settle-window deferred PLI flush timer
 		s.softwareBitrateGate.stop() // coalesced software bitrate restart timer
 		s.closeGamepads()
 		if s.cancel != nil {

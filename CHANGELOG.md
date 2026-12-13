@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.18
+
+### 中文
+
+- **修复**：修复 Windows 远控硬解渲染 0 FPS 与帧队列溢出后画面卡死，切换编码或分辨率时不再静默无反应。
+- **修复**：硬件不支持或未协商的编码直接显示为不可点击，避免点击后立刻回弹并变灰。
+- **修复**：修复使用中突然无法输入（含安全输入卡键、快甩鼠标误抢占、通道静默与仅观看状态无出口）。
+- **优化**：桌面端与移动端移除无实际效果的「低延迟优先」与「编码速度」设置项，由后台自动策略接管。
+
+#### 技术细节
+
+- Windows 渲染与硬解（L-136）：修复 `presenter_d3d11_windows.go` 中 `VideoProcessorSetStreamColorSpace`/`VideoProcessorSetOutputColorSpace` COM 参数签名与 `void` 返回值误判，以及 `presenter.go` 的 `Nominal_Range` 位域；D3D11VA MFT 补齐 `0x200` 标志识别、异步 `STREAM_CHANGE` 排空、`Drain(ctx)`、`Reset()` 后 `NOTIFY_START_OF_STREAM` 与非 DXGI 显式报错；`ProbeNativeDecoder` 改用零重排单帧 IDR 冒烟解码并支持 Windows 多 MFT 回退及 CLSID 缓存。
+- 关键帧与编码切换（L-137）：恢复 `session_video_rtp.go` IVF 溢出关键帧等待复位与限流 PLI，全量接线 `setVideoWaitingKeyframe` 与 Agent `pendingKeyframe` 延迟 `ForceIDR`/rescue；`Software` 解码模式仍允许 HEVC/H.264 硬解探测；`session_codec_policy.go` 禁用未协商编码并避免高亮已阻塞编码；所有视频设置发送失败均回滚并弹危险提示，同屏 `ControlMonitors` 保留所选分辨率，修复 `preferredVideoCodec`/`agentVideoCodecs`/`sharpText444` 锁竞争与回退 `DefaultCodec` 同步。
+- 输入稳定性与清理（L-138、L-139）：输入看门狗重连改走 UI 主线程并补齐 `Control` 非 Open/发送阻塞/首包静默检测；macOS `ErrSecureInput` 放行 `KeyUp` 清理修饰键并新增三端对齐 `input_secure_input` 错误码；Agent 节流光标追踪增 `cursorTrackStale` 防误抢占；零拷贝坐标/IME 改读 `remoteFrameSize()`；12T/N4 均支持一键退出 `localViewOnly`；移除桌面与移动端「低延迟优先」「编码速度」UI（协议保留 `omitempty` 兼容）；加固 `internal/session/chunked.go` 单调 `msgID`/截断头/乱序校验。
+
+### English
+
+- **Fixed**: resolved Windows hardware rendering 0 FPS stalls, frame queue overflow freezes, and unresponsive codec or resolution switches.
+- **Fixed**: unsupported or unnegotiated video codecs now appear disabled upfront instead of reverting and graying out after being clicked.
+- **Fixed**: resolved mid-session input loss caused by secure-input stuck keys, false local mouse preemption, silent control channels, and hidden view-only state.
+- **Improved**: removed ineffective Low Latency and Encoder Speed toggles across desktop and mobile UI in favor of automatic backend tuning.
+
+#### Technical Details
+
+- Windows D3D11 & D3D11VA (L-136): fixed `VideoProcessorSetStreamColorSpace`/`VideoProcessorSetOutputColorSpace` COM signatures and void return handling in `presenter_d3d11_windows.go`, plus `Nominal_Range` bitfields in `presenter.go`; handled `MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES (0x200)`, async `STREAM_CHANGE` retries, `Drain(ctx)`, `NOTIFY_START_OF_STREAM` after `Reset()`, and explicit non-DXGI surface errors; `ProbeNativeDecoder` now runs a real zero-reorder single-frame IDR smoke decode with multi-MFT fallback and verified CLSID caching.
+- Keyframe recovery & codec/setting switching (L-137): restored IVF overflow keyframe reset + throttled PLI, wired `setVideoWaitingKeyframe` and Agent `pendingKeyframe` settle-expiry `ForceIDR`/rescue; allowed native-only HEVC/H.264 probe under `Software` mode; disabled unnegotiated codecs and prevented selecting blocked codecs; rolled back failed `sendVideoSettingsErr()` across codec/resolution/FPS/bitrate/4:4:4 with toast feedback; preserved resolution on same-monitor `ControlMonitors` refresh; fixed `preferredVideoCodec`/`agentVideoCodecs`/`sharpText444` locking and fallback `DefaultCodec` rollback.
+- Input resilience & UI cleanup (L-138, L-139): dispatched input watchdog reconnects onto the UI thread and added Control non-Open/send-blocked/silent-from-start detection; allowed `KeyUp` under macOS Secure Input with cross-platform `input_secure_input` warnings; added `cursorTrackStale` against false local preemption; switched zero-copy pointer/IME mapping to `remoteFrameSize()`; exposed clickable `localViewOnly` exit in both 12T and N4; removed Low Latency and Encoder Speed UI controls across Desktop/Android/iOS (keeping wire `omitempty` compatibility); hardened `internal/session/chunked.go` monotonic `msgID`, truncated headers, and chunk ordering checks.
+
 ## 0.1.17
 
 ### 中文

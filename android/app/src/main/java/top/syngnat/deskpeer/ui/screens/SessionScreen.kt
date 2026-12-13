@@ -710,7 +710,6 @@ fun SessionScreen(
             quality = liveState.quality,
             availableCodecs = liveState.negotiatedVideoCodecs,
             activeCodec = liveState.videoCodec,
-            activeEncoderSpeed = liveState.activeEncoderSpeed,
             fps = liveState.fps,
             frameWidth = liveState.frameWidth,
             frameHeight = liveState.frameHeight,
@@ -736,7 +735,6 @@ fun SessionScreen(
                     viewModel.uiState.value.accountPreferences.copy(defaultCodec = codec.wireValue),
                 )
             },
-            onEncoderSpeed = { speed -> viewModel.setEncoderSpeed(speed) },
             onBitrateMbps = { mbps -> viewModel.setSessionBitrateCapMbps(mbps) },
             onSelectTurnNode = { host ->
                 showQuality = false

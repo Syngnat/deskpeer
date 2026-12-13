@@ -140,8 +140,6 @@ func renderDisplayPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 		renderSessionDecoderSection(c, tok, st, act, reduceMotion)
 	}
 
-	renderSessionEncoderSpeedSection(c, tok, st, act, reduceMotion)
-
 	renderSessionBitrateGroove(c, tok, st, act, reduceMotion)
 
 	sharpSub := st.SharpTextSubtitle

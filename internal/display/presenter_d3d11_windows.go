@@ -175,7 +175,7 @@ func (p *windowsPresenter) presentTextureLocked(srcTexPtr uintptr, srcW, srcH in
 			uintptr(unsafe.Pointer(&box)),
 		)
 	} else {
-		if err := p.videoProcessorBlitLocked(srcTexPtr, backBuf, srcW, srcH, srcRect, dstRect); err != nil {
+		if err := p.videoProcessorBlitLocked(srcTexPtr, backBuf, srcDesc.Format, srcW, srcH, srcRect, dstRect); err != nil {
 			return err
 		}
 	}
@@ -193,7 +193,7 @@ func (p *windowsPresenter) clearBackBufferBlackLocked(backBuf *comObject) {
 	_, _, _ = syscall.SyscallN(p.devCtx.vtbl[50], uintptr(unsafe.Pointer(p.devCtx)), uintptr(unsafe.Pointer(rtv)), uintptr(unsafe.Pointer(&black[0])))
 }
 
-func (p *windowsPresenter) videoProcessorBlitLocked(srcTexPtr uintptr, backBuf *comObject, srcW, srcH int, srcRect, dstRect rectI) error {
+func (p *windowsPresenter) videoProcessorBlitLocked(srcTexPtr uintptr, backBuf *comObject, srcFmt uint32, srcW, srcH int, srcRect, dstRect rectI) error {
 	if err := p.ensureVideoProcessorLocked(srcW, srcH, p.bufW, p.bufH); err != nil {
 		return err
 	}
@@ -236,24 +236,24 @@ func (p *windowsPresenter) videoProcessorBlitLocked(srcTexPtr uintptr, backBuf *
 	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[30], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 1, uintptr(unsafe.Pointer(&sRect)))
 	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[31], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 1, uintptr(unsafe.Pointer(&dRect)))
 
-	// Color spaces: the decoded NV12/AYUV frames are BT.709 limited-range (what
-	// the host encoders emit); the swapchain back buffer is full-range RGB.
-	// Without these, the VideoProcessor defaults to BT.601 and the whole
-	// picture renders grey/dark. Guard the slots: a zero/invalid slot means the
-	// interface is not what we think it is — bail out instead of calling a bad pointer.
+	// Color spaces: decoded NV12/AYUV frames are BT.709 limited-range while the
+	// swapchain back buffer (and BGRA upload textures) are full-range RGB.
+	// Guard the slots before invoking the void COM methods:
+	//   void VideoProcessorSetStreamColorSpace(ID3D11VideoProcessor*, UINT StreamIndex, const D3D11_VIDEO_PROCESSOR_COLOR_SPACE*) [vtbl 28]
+	//   void VideoProcessorSetOutputColorSpace(ID3D11VideoProcessor*, const D3D11_VIDEO_PROCESSOR_COLOR_SPACE*) [vtbl 15]
+	// Neither method takes a BOOL Enable argument nor returns an HRESULT —
+	// passing Enable=1 previously passed address 0x1 as pColorSpace (AV crash)
+	// and checked uninitialized RAX as HRESULT (spurious blit failure / 0 fps).
 	if p.videoCtx == nil || p.videoCtx.vtbl == nil || p.videoCtx.vtbl[28] == 0 || p.videoCtx.vtbl[15] == 0 || p.vproc == nil {
 		return fmt.Errorf("video context/processor not ready for color space setup")
 	}
 	inSpace := d3d11VideoProcessorColorSpace{Usage: bt709LimitedYCbCrInput}
-	hr, _, _ = syscall.SyscallN(p.videoCtx.vtbl[28], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 1, uintptr(unsafe.Pointer(&inSpace)))
-	if !hresultOK(hr) {
-		return fmt.Errorf("VideoProcessorSetStreamColorSpace failed: 0x%08x", uint32(hr))
+	if srcFmt == dxgiFormatBGRA8UNorm {
+		inSpace.Usage = bt709FullRGBOutput
 	}
+	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[28], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, uintptr(unsafe.Pointer(&inSpace)))
 	outSpace := d3d11VideoProcessorColorSpace{Usage: bt709FullRGBOutput}
-	hr, _, _ = syscall.SyscallN(p.videoCtx.vtbl[15], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 1, uintptr(unsafe.Pointer(&outSpace)))
-	if !hresultOK(hr) {
-		return fmt.Errorf("VideoProcessorSetOutputColorSpace failed: 0x%08x", uint32(hr))
-	}
+	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[15], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), uintptr(unsafe.Pointer(&outSpace)))
 
 	stream := d3d11VideoProcessorStream{Enable: 1, PInputSurface: uintptr(unsafe.Pointer(inView))}
 	hr, _, _ = syscall.SyscallN(p.videoCtx.vtbl[53], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), uintptr(unsafe.Pointer(outView)), 0, 1, uintptr(unsafe.Pointer(&stream)))

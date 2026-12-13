@@ -51,35 +51,6 @@ func renderSessionDecoderSection(c *ui.Context, tok styles.Tokens, st uibridge.S
 	})
 }
 
-func renderSessionEncoderSpeedSection(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
-	if len(st.EncoderSpeedOptions) == 0 {
-		return
-	}
-	ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Text(c, act.Translate("Encoder speed")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary)
-			ui.Box(c).Grow(1)
-			if !st.EncoderSpeedDisabled && st.SelectedEncoderSpeedIdx == 0 && st.ActiveEncoderSpeedLabel != "" {
-				kit.StatusPill(c, tok, act.Translate("Auto")+" · "+st.ActiveEncoderSpeedLabel, styles.ToneNeutral, false)
-			}
-		})
-		items := make([]kit.SegmentItem, len(st.EncoderSpeedOptions))
-		for i, name := range st.EncoderSpeedOptions {
-			items[i] = kit.SegmentItem{
-				Label:    name,
-				Disabled: st.EncoderSpeedDisabled,
-				Tooltip:  st.EncoderSpeedHint,
-			}
-		}
-		kit.SegmentedGroove(c, tok, items, st.SelectedEncoderSpeedIdx, true, false, reduceMotion, act.SetEncoderSpeedIdx)
-		// Only explain a state the user cannot act on; the default auto hint stays
-		// in the tooltip so the popover does not read as a wall of gray text.
-		if st.EncoderSpeedDisabled && st.EncoderSpeedHint != "" {
-			ui.Text(c, st.EncoderSpeedHint).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).LineHeight(1.35)
-		}
-	})
-}
-
 func renderSessionTURNNodeSection(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
 	if len(st.TURNNodes) == 0 && !st.ForceRelay {
 		return

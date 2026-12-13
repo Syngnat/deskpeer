@@ -10,8 +10,6 @@ struct SessionQualitySheet: View {
     let bitrateCapMbps: Int
     var relayBitrateCapMbps: Int = 0
     var activeTurnMaxKbps: Int = 0
-    let selectedEncoderSpeed: EncoderSpeed
-    let activeEncoderSpeed: EncoderSpeed?
     let pathLabel: String
     let rttMs: Int?
     let width: Int?
@@ -30,7 +28,6 @@ struct SessionQualitySheet: View {
     let onSelectFps: (Int) -> Void
     let onSelectResolution: (ResolutionPreset) -> Void
     let onSelectCodec: (VideoCodec) -> Void
-    let onSelectEncoderSpeed: (EncoderSpeed) -> Void
     let onSelectBitrateMbps: (Int) -> Void
     let onRetryWithTurn: () -> Void
     var onSelectTurnNode: (String) -> Void = { _ in }
@@ -150,8 +147,6 @@ struct SessionQualitySheet: View {
                                 .foregroundColor(p.stageMuted)
                         }
 
-                        encoderSpeedSection
-
                         bitrateSection
 
                         if !turnNodes.isEmpty || isTurnPath {
@@ -206,33 +201,6 @@ struct SessionQualitySheet: View {
         }
         .onChange(of: effectiveSelectedBitrateMbps) { _ in syncBitrateSlider() }
         .onChange(of: bitrateRange) { _ in syncBitrateSlider() }
-    }
-
-    private var encoderSpeedSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                sectionHeading("编码速度")
-                Spacer()
-                if selectedEncoderSpeed == .auto, let active = activeEncoderSpeed {
-                    Text("自动 · \(active.label)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(p.stageAccent)
-                }
-            }
-            HStack(spacing: 8) {
-                ForEach(EncoderSpeed.allCases, id: \.rawValue) { speed in
-                    choiceChip(
-                        title: speed.label,
-                        selected: selectedEncoderSpeed == speed
-                    ) {
-                        onSelectEncoderSpeed(speed)
-                    }
-                }
-            }
-            Text("自动按被控端 CPU 性能选择，编码跟不上时自动降档。")
-                .font(.caption)
-                .foregroundColor(p.stageMuted)
-        }
     }
 
     private var bitrateRange: SessionBitrateRange {

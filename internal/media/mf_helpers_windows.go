@@ -19,12 +19,14 @@ const (
 	coinitMultithreaded uintptr = 0x0
 
 	mftMsgCommandFlush      uintptr = 0x00000000
+	mftMsgCommandDrain      uintptr = 0x00000001
 	mftMsgSetD3DManager     uintptr = 0x00000002
 	mftMsgNotifyBeginStream uintptr = 0x10000000
 	mftMsgNotifyStartOfStrm uintptr = 0x10000003
 	mfErrTransformNeedMore  uint32  = 0xc00d6d72
 	mfErrTransformStreamChg uint32  = 0xc00d6d61
 	mfErrNoEventsAvailable  uint32  = 0xc00d3e80
+	mfErrUnexpected         uint32  = 0x8000ffff
 
 	mfEventFlagNoWait            uintptr = 1
 	meStreamFormatChanged        uint32  = 212
@@ -60,6 +62,7 @@ var (
 	iidIMF2DBuffer            = windows.GUID{Data1: 0x7dc9d5f9, Data2: 0x9ed9, Data3: 0x44ec, Data4: [8]byte{0x9b, 0xbf, 0x06, 0x00, 0xbb, 0x58, 0x9f, 0xbb}}
 	mftCatVideoEncoder        = mftCategoryVideoEncoderSpec.windowsGUID()
 	mftCatVideoDecoder        = mftCategoryVideoDecoderSpec.windowsGUID()
+	mftTransformCLSIDAttr     = mftTransformCLSIDAttrSpec.windowsGUID()
 	mfMediaTypeVideo          = windows.GUID{Data1: 0x73646976, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	mfVideoFormatNV12         = windows.GUID{Data1: 0x3231564e, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	mfVideoFormatAYUV         = windows.GUID{Data1: 0x56555941, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
@@ -179,6 +182,27 @@ func mfGetAttributeUINT32(attr *comObject, key *windows.GUID) (uint32, bool) {
 	return val, true
 }
 
+func mfGetAttributeGUID(attr *comObject, key *windows.GUID) (windows.GUID, bool) {
+	if attr == nil || attr.vtbl == nil || attr.vtbl[10] == 0 {
+		return windows.GUID{}, false
+	}
+	var val windows.GUID
+	// IMFAttributes::GetGUID is slot 10.
+	hr, _, _ := syscall.SyscallN(attr.vtbl[10], uintptr(unsafe.Pointer(attr)), uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(&val)))
+	if !hresultOK(hr) {
+		return windows.GUID{}, false
+	}
+	return val, true
+}
+
+func mfActivateCLSID(act *comObject) string {
+	g, ok := mfGetAttributeGUID(act, &mftTransformCLSIDAttr)
+	if !ok || g == (windows.GUID{}) {
+		return ""
+	}
+	return mfGUIDSpec{Data1: g.Data1, Data2: g.Data2, Data3: g.Data3, Data4: g.Data4}.String()
+}
+
 func mfSetAttributeGUID(attr *comObject, key *windows.GUID, val *windows.GUID) error {
 	hr, _, _ := syscall.SyscallN(attr.vtbl[24], uintptr(unsafe.Pointer(attr)), uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(val)))
 	if !hresultOK(hr) {
@@ -270,6 +294,9 @@ func tryEnumeratedMFTsPreferred[T any](
 	var count uint32
 	hr := callMFTEnumEx(category, flags, inType, outType, &activatesPtr, &count)
 	if !hresultOK(hr) || count == 0 || activatesPtr == nil {
+		if activatesPtr != nil {
+			_, _, _ = procCoTaskMemFree.Call(uintptr(activatesPtr))
+		}
 		return zero, fmt.Errorf("%w: MFTEnumEx returned 0 candidates (flags=0x%x hr=0x%08x)", ErrNativeUnavailable, flags, uint32(hr))
 	}
 	activates := unsafe.Slice((**comObject)(activatesPtr), count)
@@ -296,6 +323,76 @@ func tryEnumeratedMFTsPreferred[T any](
 		},
 		func(_ int, mft *comObject) (T, error) {
 			return attempt(mft)
+		},
+		func(i int, mft *comObject) {
+			comRelease(mft)
+			shutdownMFActivate(activates[i])
+		},
+	)
+}
+
+// tryEnumeratedMFTsWithCLSIDPolicy enumerates MFTs, reads each IMFActivate's
+// MFT_TRANSFORM_CLSID_Attribute before activation, skips smoke-rejected CLSIDs,
+// prioritizes any smoke-verified preferred CLSID, and lazily activates at most
+// one candidate at a time. When attempt returns an error, the activated MFT is
+// released and shut down before advancing to the next candidate.
+func tryEnumeratedMFTsWithCLSIDPolicy[T any](
+	category windows.GUID,
+	flags uint32,
+	inType, outType *mftRegisterTypeInfo,
+	policy *mfDecoderCLSIDPolicy,
+	codec Codec,
+	chroma444 bool,
+	attempt func(clsid string, mft *comObject) (T, error),
+) (T, error) {
+	var zero T
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	if err := ensureMFStarted(); err != nil {
+		return zero, err
+	}
+	var activatesPtr unsafe.Pointer
+	var count uint32
+	hr := callMFTEnumEx(category, flags, inType, outType, &activatesPtr, &count)
+	if !hresultOK(hr) || count == 0 || activatesPtr == nil {
+		if activatesPtr != nil {
+			_, _, _ = procCoTaskMemFree.Call(uintptr(activatesPtr))
+		}
+		return zero, fmt.Errorf("%w: MFTEnumEx returned 0 candidates (flags=0x%x hr=0x%08x)", ErrNativeUnavailable, flags, uint32(hr))
+	}
+	activates := unsafe.Slice((**comObject)(activatesPtr), count)
+	defer func() {
+		for _, act := range activates {
+			comRelease(act)
+		}
+		_, _, _ = procCoTaskMemFree.Call(uintptr(activatesPtr))
+	}()
+
+	clsids := make([]string, len(activates))
+	for i, act := range activates {
+		clsids[i] = mfActivateCLSID(act)
+	}
+
+	return tryMFTCandidatesWithCLSIDPolicy(
+		policy,
+		codec,
+		chroma444,
+		clsids,
+		func(i int) (*comObject, error) {
+			act := activates[i]
+			if act == nil || act.vtbl == nil {
+				return nil, fmt.Errorf("nil IMFActivate")
+			}
+			var mft *comObject
+			actHR, _, _ := syscall.SyscallN(act.vtbl[33], uintptr(unsafe.Pointer(act)), uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&mft)))
+			if !hresultOK(actHR) || mft == nil {
+				return nil, fmt.Errorf("ActivateObject failed: 0x%08x", uint32(actHR))
+			}
+			return mft, nil
+		},
+		func(_ int, clsid string, mft *comObject) (T, error) {
+			return attempt(clsid, mft)
 		},
 		func(i int, mft *comObject) {
 			comRelease(mft)

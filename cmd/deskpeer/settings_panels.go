@@ -77,8 +77,8 @@ func (a *app) settingsMediaPanel(c *ui.Context, p palette) {
 			a.localPrefs.SharpText444 = v
 			_ = saveLocalPrefs(a.localPrefs)
 			for _, s := range a.activeSessionList() {
-				if s != nil && !s.isNonDesktopMode() && s.sharpText444 != v {
-					s.sharpText444 = v
+				if s != nil && !s.isNonDesktopMode() && s.sharpText444Enabled() != v {
+					s.setSharpText444(v)
 					go s.sendVideoSettings()
 				}
 			}

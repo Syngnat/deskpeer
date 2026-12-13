@@ -193,13 +193,16 @@ func (s *liveSession) injectRelativeMouse(event input.Event) {
 		// Refresh the local-preempt cursor baseline after injecting a relative
 		// move, otherwise the next poll sees this injected movement as a local
 		// one >12px and blocks ALL input for 1.5s (L-131).
-		if cx, cy, ok := input.CurrentCursorPosition(); ok {
+		if cx, cy, ok := s.currentCursorPosition(); ok {
 			s.lastCursorTrackAt.Store(time.Now().UnixMilli())
+			s.cursorTrackStale.Store(false)
 			s.cursorTrackMu.Lock()
 			s.lastCursorX = cx
 			s.lastCursorY = cy
 			s.hasLastCursor = true
 			s.cursorTrackMu.Unlock()
+		} else {
+			s.cursorTrackStale.Store(true)
 		}
 	}
 	if err != nil {
@@ -263,14 +266,23 @@ func (s *liveSession) dispatchQueuedInput(event input.Event) {
 		nowMs := time.Now().UnixMilli()
 		prevTrackMs := s.lastCursorTrackAt.Load()
 		if mapped.Action != "move" || nowMs-prevTrackMs >= 50 {
-			if cx, cy, ok := input.CurrentCursorPosition(); ok {
+			if cx, cy, ok := s.currentCursorPosition(); ok {
 				s.lastCursorTrackAt.Store(nowMs)
+				s.cursorTrackStale.Store(false)
 				s.cursorTrackMu.Lock()
 				s.lastCursorX = cx
 				s.lastCursorY = cy
 				s.hasLastCursor = true
 				s.cursorTrackMu.Unlock()
+			} else {
+				s.cursorTrackStale.Store(true)
 			}
+		} else {
+			// A throttled remote mouse move changed the OS cursor without
+			// updating lastCursorX/Y; mark the baseline stale so
+			// localPreemptActive re-syncs once instead of misreading our own
+			// fast mouse flick as local operator movement (1.5s input freeze).
+			s.cursorTrackStale.Store(true)
 		}
 	}
 }

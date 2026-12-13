@@ -208,6 +208,58 @@ func (d *mfAsyncDriver) waitHaveOutput(ctx context.Context, timeout time.Duratio
 	}
 }
 
+// waitDrainHaveOutput polls for METransformHaveOutput or METransformDrainComplete
+// after MFT_MESSAGE_COMMAND_DRAIN. Unlike waitHaveOutput during live streaming,
+// stale METransformNeedInput events do NOT shorten the deadline so cold-start
+// GPU initialization (10-150ms) has time to emit the drained frame.
+func (d *mfAsyncDriver) waitDrainHaveOutput(ctx context.Context, timeout time.Duration, onStreamChange func() error) (ready bool, drainComplete bool, err error) {
+	if !d.async {
+		return true, false, nil
+	}
+	if d.pendingHaveOut > 0 {
+		d.pendingHaveOut--
+		return true, false, nil
+	}
+	deadline := time.Now().Add(timeout)
+	for polls := 0; ; polls++ {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return false, false, err
+			}
+		}
+		evType, ok, err := d.pollEventNoWait()
+		if err != nil {
+			return false, false, err
+		}
+		if ok {
+			polls = 0
+			switch evType {
+			case meTransformHaveOutput:
+				return true, false, nil
+			case meTransformDrainComplete:
+				return false, true, nil
+			case meTransformNeedInput:
+				d.pendingNeedInput++
+			case meTransformInputStreamChange, meStreamFormatChanged:
+				if onStreamChange != nil {
+					if err := onStreamChange(); err != nil {
+						return false, false, err
+					}
+				}
+			}
+			continue
+		}
+		if time.Now().After(deadline) {
+			return false, false, nil
+		}
+		if wait := mfAsyncPollBackoff(polls); wait <= 0 {
+			runtime.Gosched()
+		} else {
+			time.Sleep(wait)
+		}
+	}
+}
+
 // tryConsumeHaveOutput checks non-blockingly if another METransformHaveOutput is already queued.
 func (d *mfAsyncDriver) tryConsumeHaveOutput(onStreamChange func() error) (bool, error) {
 	if !d.async {
