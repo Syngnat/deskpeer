@@ -34,6 +34,7 @@ type sessionTerminalState struct {
 	screen           *terminal.Screen
 	ptyInput         ptyInputEncoder
 	selection        terminalSelectionController
+	mouse            terminalMouseController
 	handle           ui.Handle
 	focusPending     bool
 	scroll           ui.ScrollState
@@ -67,6 +68,7 @@ type sessionTerminalState struct {
 func newSessionTerminalState() *sessionTerminalState {
 	return &sessionTerminalState{
 		screen: terminal.NewScreen(protocol.TerminalDefaultCols, protocol.TerminalDefaultRows),
+		mouse:  terminalMouseController{downButton: -1},
 	}
 }
 
@@ -1121,14 +1123,14 @@ func (cs *controllerSession) renderLegacyTerminalStage(c *ui.Context, p palette)
 				}
 			}).
 			HandleInput(func(ev ui.InputEvent) bool {
-				if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerUp {
+				if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerUp || ev.Kind == ui.InputScroll {
 					if ev.Kind == ui.InputPointerDown && st.Handle != nil {
 						st.Handle.Focus(c)
 					}
 					return cs.handleTerminalPointer(ev, 10, 10, 12.5, 1.4)
 				}
 				return cs.handleTerminalInput(ev)
-			})
+			}).KeepScrollbars(true).ScrollbarStyle(p.scrollbarStyle(true))
 		if st.Handle != nil {
 			termScroll.Bind(st.Handle)
 		}

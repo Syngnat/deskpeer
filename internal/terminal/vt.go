@@ -67,6 +67,8 @@ type Screen struct {
 	altScreen        bool
 	appCursorKeys    bool
 	bracketedPaste   bool
+	mouseMode        MouseTrackingMode
+	mouseSGR         bool
 	mainBuf          *savedScreenBuffer
 	title            string
 	state            vtState
@@ -100,6 +102,8 @@ func (s *Screen) resetGrid() {
 	s.altScreen = false
 	s.appCursorKeys = false
 	s.bracketedPaste = false
+	s.mouseMode = MouseModeNone
+	s.mouseSGR = false
 	s.mainBuf = nil
 }
 
@@ -185,6 +189,38 @@ func (s *Screen) BracketedPaste() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.bracketedPaste
+}
+
+// MouseMode returns the currently active VT/xterm mouse tracking mode (?9/?1000/?1002/?1003).
+func (s *Screen) MouseMode() MouseTrackingMode {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mouseMode
+}
+
+// SGRMouse reports whether SGR extended mouse coordinates (?1006) are enabled.
+func (s *Screen) SGRMouse() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mouseSGR
+}
+
+// GridSize returns the active terminal viewport dimensions in columns and rows.
+func (s *Screen) GridSize() (cols, rows int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cols, s.rows
+}
+
+// ScrollbackLen returns the number of scrollback lines preceding the live viewport
+// in Snapshot/StyledSnapshot (0 while in alternate screen buffer).
+func (s *Screen) ScrollbackLen() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.altScreen {
+		return 0
+	}
+	return len(s.scrollback)
 }
 
 func (s *Screen) Write(raw []byte) {
@@ -469,6 +505,32 @@ func (s *Screen) dispatchDECPrivateMode(rawParams string, cmd rune) {
 		switch mode {
 		case 1:
 			s.appCursorKeys = enable
+		case 9:
+			if enable {
+				s.mouseMode = MouseModeX10
+			} else if s.mouseMode == MouseModeX10 {
+				s.mouseMode = MouseModeNone
+			}
+		case 1000:
+			if enable {
+				s.mouseMode = MouseModeNormal
+			} else if s.mouseMode == MouseModeNormal {
+				s.mouseMode = MouseModeNone
+			}
+		case 1002:
+			if enable {
+				s.mouseMode = MouseModeButton
+			} else if s.mouseMode == MouseModeButton {
+				s.mouseMode = MouseModeNone
+			}
+		case 1003:
+			if enable {
+				s.mouseMode = MouseModeAny
+			} else if s.mouseMode == MouseModeAny {
+				s.mouseMode = MouseModeNone
+			}
+		case 1006:
+			s.mouseSGR = enable
 		case 2004:
 			s.bracketedPaste = enable
 		case 1049:

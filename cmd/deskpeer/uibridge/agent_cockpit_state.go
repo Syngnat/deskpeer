@@ -147,10 +147,11 @@ type AgentReviewState struct {
 	Findings          []AgentReviewFindingState
 }
 
-// AgentSlashCommand describes a built-in composer / slash command.
+// AgentSlashCommand describes a built-in DeskPeer or host CLI / slash command.
 type AgentSlashCommand struct {
 	Command     string
 	Description string
+	Scope       string // "cli" or "deskpeer"
 }
 
 // AgentFilePathRef represents a clickable file:line reference extracted from text.

@@ -476,23 +476,10 @@ object AgentStreamReducer {
     ): AgentSessionState {
         if (mode == AgentInteractionMode.CHAT && !state.supportsStream) return state
         if (mode == AgentInteractionMode.PTY && !state.supportsPty) return state
-        return if (mode == AgentInteractionMode.PTY) {
-            state.copy(
-                interactionMode = mode,
-                ptyOpening = false,
-                ptyReady = false,
-                ptyExited = false,
-                ptyExitCode = null,
-                error = null,
-            )
-        } else {
-            state.copy(
-                interactionMode = mode,
-                ptyOpening = false,
-                ptyReady = false,
-                error = null,
-            )
-        }
+        return state.copy(
+            interactionMode = mode,
+            error = null,
+        )
     }
 
     fun onCancelRequested(state: AgentSessionState): AgentSessionState =

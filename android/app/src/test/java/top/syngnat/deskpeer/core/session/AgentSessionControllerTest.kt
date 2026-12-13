@@ -761,4 +761,74 @@ class AgentSessionControllerTest {
             assertFalse("policy revocation '$code' must block PTY input", controller.sendAgentPtyText("x\r"))
         }
     }
+
+    @Test fun switchAgentModePreservesRunningStreamAndLivePtyUntilExplicitExit() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude, codex),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                    ),
+                ),
+            ),
+        )
+
+        // Start a streaming turn in Chat mode, then switch to PTY and back:
+        // neither active stream nor live PTY may be killed across view switches.
+        assertTrue(controller.sendAgentPrompt("keep streaming"))
+        val activeRun = controller.state.value.activeRunId
+        assertTrue(!activeRun.isNullOrBlank())
+
+        controller.switchAgentMode(AgentInteractionMode.PTY)
+        assertFalse("switching to PTY must not cancel running stream", sent.any { it.type == Wire.AGENT_MSG_CANCEL })
+        assertEquals(activeRun, controller.state.value.activeRunId)
+        val open1 = sent.last { it.type == Wire.AGENT_MSG_PTY_OPEN }
+        controller.handleRawMessage(encode(AgentMessage(type = Wire.AGENT_MSG_PTY_READY, requestId = open1.requestId, cols = 80, rows = 28)))
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_PTY_OUTPUT,
+                    requestId = open1.requestId,
+                    data = AgentMessage.encodePtyData("live-pty-screen".toByteArray(Charsets.UTF_8)),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.ptyReady)
+
+        // Toggle back to Chat: PTY must stay alive (no pty_close), stream stays running, history requested for selected agent.
+        sent.clear()
+        controller.switchAgentMode(AgentInteractionMode.CHAT)
+        assertFalse("switching back to Chat must not close PTY", sent.any { it.type == Wire.AGENT_MSG_PTY_CLOSE })
+        assertTrue(controller.state.value.ptyReady)
+        assertEquals(activeRun, controller.state.value.activeRunId)
+        val histReq = sent.lastOrNull { it.type == Wire.AGENT_MSG_HISTORY_LIST }
+        assertEquals("claude", histReq?.agentId)
+
+        // Toggle back to PTY: reuses existing live PTY without sending a second pty_open!
+        sent.clear()
+        controller.switchAgentMode(AgentInteractionMode.PTY)
+        assertFalse("returning to PTY must reuse live process", sent.any { it.type == Wire.AGENT_MSG_PTY_OPEN })
+        assertTrue(controller.state.value.ptyLines.any { it.contains("live-pty-screen") })
+
+        // Explicit exitAgentPty() closes the PTY and returns to Chat.
+        sent.clear()
+        controller.exitAgentPty()
+        assertTrue("explicit exit must send pty_close", sent.any { it.type == Wire.AGENT_MSG_PTY_CLOSE })
+        assertEquals(AgentInteractionMode.CHAT, controller.state.value.interactionMode)
+        assertFalse(controller.state.value.ptyReady)
+    }
 }

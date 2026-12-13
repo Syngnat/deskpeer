@@ -53,7 +53,15 @@ internal fun N4WorkspaceBrowserTab(
     onAddRoot: (String) -> Unit,
 ) {
     val n4 = LocalN4Palette.current
-    val visibleDiscovered = state.discoveredWorkspaces.filter { it.allowed || state.canManageRoots }
+    val visibleDiscovered = state.discoveredWorkspaces
+        .filter { it.allowed || state.canManageRoots }
+        .sortedWith(
+            compareByDescending<top.syngnat.deskpeer.core.model.AgentDiscoveredWorkspace> { ws ->
+                state.selectedAgentId.isNotBlank() && ws.agentIds.any { it.equals(state.selectedAgentId, ignoreCase = true) }
+            }.thenByDescending { it.allowed }
+                .thenByDescending { it.lastUsedAt }
+                .thenByDescending { it.sessionCount },
+        )
     val hasRoots = state.allowedRoots.isNotEmpty()
     val currentDir = if (hasRoots) {
         state.browsingDir.ifBlank { state.selectedCwd.ifBlank { state.allowedRoots.first() } }

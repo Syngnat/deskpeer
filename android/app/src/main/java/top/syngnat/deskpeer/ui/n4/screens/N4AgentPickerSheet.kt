@@ -186,6 +186,7 @@ fun N4AgentPickerSheet(
                     history = state.history,
                     agents = state.agents,
                     selectedAgentId = state.selectedAgentId,
+                    selectedCwd = state.selectedCwd,
                     activeConversationId = state.conversationId,
                     onNewChat = {
                         onNewConversation()

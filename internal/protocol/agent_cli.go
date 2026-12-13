@@ -180,19 +180,26 @@ func IsValidAgentEventKind(kind string) bool {
 	return ok
 }
 
+// AgentSlashCommandInfo describes one CLI-provided or skill-backed slash command.
+type AgentSlashCommandInfo struct {
+	Command     string `json:"command"`
+	Description string `json:"description,omitempty"`
+}
+
 // AgentDescriptor describes one whitelisted Agent CLI installed on the host.
 type AgentDescriptor struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	Kind           string   `json:"kind,omitempty"`
-	Version        string   `json:"version,omitempty"`
-	Available      bool     `json:"available"`
-	Disabled       bool     `json:"disabled,omitempty"`
-	StatusReason   string   `json:"status_reason,omitempty"`
-	SupportsStream bool     `json:"supports_stream"`
-	SupportsPty    bool     `json:"supports_pty"`
-	Modes          []string `json:"modes,omitempty"`
-	DefaultMode    string   `json:"default_mode,omitempty"`
+	ID             string                  `json:"id"`
+	Name           string                  `json:"name"`
+	Kind           string                  `json:"kind,omitempty"`
+	Version        string                  `json:"version,omitempty"`
+	Available      bool                    `json:"available"`
+	Disabled       bool                    `json:"disabled,omitempty"`
+	StatusReason   string                  `json:"status_reason,omitempty"`
+	SupportsStream bool                    `json:"supports_stream"`
+	SupportsPty    bool                    `json:"supports_pty"`
+	Modes          []string                `json:"modes,omitempty"`
+	DefaultMode    string                  `json:"default_mode,omitempty"`
+	SlashCommands  []AgentSlashCommandInfo `json:"slash_commands,omitempty"`
 }
 
 // AgentDiscoveredWorkspace describes an existing local workspace directory
@@ -230,6 +237,7 @@ type AgentDirEntry struct {
 
 // AgentHistoryItem records one resumable host-local Agent CLI conversation.
 // UpdatedAt is a Unix timestamp in seconds.
+// Origin distinguishes where the conversation originated ("deskpeer", "cli", "client").
 type AgentHistoryItem struct {
 	AgentID        string `json:"agent_id"`
 	Cwd            string `json:"cwd"`
@@ -237,6 +245,7 @@ type AgentHistoryItem struct {
 	Title          string `json:"title,omitempty"`
 	UpdatedAt      int64  `json:"updated_at,omitempty"`
 	Source         string `json:"source,omitempty"`
+	Origin         string `json:"origin,omitempty"`
 }
 
 // AgentStreamEvent normalizes streaming NDJSON and plain-text output from

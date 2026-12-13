@@ -18,7 +18,7 @@ func (cs *controllerSession) cockpitSnapshotLocked(as *sessionAgentState) uibrid
 		AtQuery:          ck.atQuery,
 		AtLoading:        ck.atLoading,
 		SlashMenuOpen:    ck.slashMenuOpen,
-		SlashCommands:    uibridge.FilterSlashCommands(as.draft, tr),
+		SlashCommands:    uibridge.FilterSlashCommandsFor(as.draft, selectedAgentSlashCommandsLocked(as), tr),
 		TasksOpen:        ck.tasksOpen,
 		TasksLoading:     ck.tasksLoading,
 		ActiveTaskID:     ck.activeTaskID,

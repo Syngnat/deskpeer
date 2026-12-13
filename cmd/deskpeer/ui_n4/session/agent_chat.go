@@ -18,21 +18,25 @@ func renderAgentChatStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 	opt, hasOpt := activeAgentOption(ag)
 
 	ui.Column(c).Fill().Background(tok.ColorCanvasBG).Padding(12, 16, 14, 16).Gap(10).Children(func() {
-		renderAgentCockpitStrip(c, tok, ag, act, reduceMotion)
+		ui.Box(c).Key("n4-agent-cockpit-strip").WidthPercent(100).Shrink(0).Children(func() {
+			renderAgentCockpitStrip(c, tok, ag, act, reduceMotion)
+		})
 
 		if ag.CatalogLoaded && !hasSelectableAgent(ag.Agents) {
-			kit.Banner(c, tok, icons.Alert,
-				act.Translate("No enabled Agent CLIs available"),
-				formatUnavailableAgentsSummary(ag.Agents, act.Translate),
-				styles.ToneWarning,
-				func() {
-					kit.KeycapButton(c, tok, act.Translate("Refresh"), kit.ButtonOpts{
-						Icon:         icons.Refresh,
-						Height:       28,
-						ReduceMotion: reduceMotion,
-					}, aAct.RefreshCatalog)
-				},
-			)
+			ui.Box(c).Key("n4-agent-unavail-banner").WidthPercent(100).Shrink(0).Children(func() {
+				kit.Banner(c, tok, icons.Alert,
+					act.Translate("No enabled Agent CLIs available"),
+					formatUnavailableAgentsSummary(ag.Agents, act.Translate),
+					styles.ToneWarning,
+					func() {
+						kit.KeycapButton(c, tok, act.Translate("Refresh"), kit.ButtonOpts{
+							Icon:         icons.Refresh,
+							Height:       28,
+							ReduceMotion: reduceMotion,
+						}, aAct.RefreshCatalog)
+					},
+				)
+			})
 		}
 
 		if ag.CatalogLoaded && len(ag.AllowedRoots) == 0 {
@@ -42,31 +46,39 @@ func renderAgentChatStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 				emptyDesc = act.Translate("Authorize a discovered workspace or add one in DeskPeer Settings on the remote host.")
 				emptyBtn = act.Translate("Authorize workspace")
 			}
-			kit.Banner(c, tok, icons.Alert,
-				act.Translate("No allowed directories on host"),
-				emptyDesc,
-				styles.ToneWarning,
-				func() {
-					kit.KeycapButton(c, tok, emptyBtn, kit.ButtonOpts{
-						Icon:         icons.Folder,
-						Height:       28,
-						ReduceMotion: reduceMotion,
-					}, aAct.ToggleDirPicker)
-				},
-			)
+			ui.Box(c).Key("n4-agent-noroots-banner").WidthPercent(100).Shrink(0).Children(func() {
+				kit.Banner(c, tok, icons.Alert,
+					act.Translate("No allowed directories on host"),
+					emptyDesc,
+					styles.ToneWarning,
+					func() {
+						kit.KeycapButton(c, tok, emptyBtn, kit.ButtonOpts{
+							Icon:         icons.Folder,
+							Height:       28,
+							ReduceMotion: reduceMotion,
+						}, aAct.ToggleDirPicker)
+					},
+				)
+			})
 		}
 
 		if ag.ErrorText != "" {
-			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI error"), ag.ErrorText, styles.ToneDanger, func() {
-				kit.IconKeycap(c, tok, icons.Close, act.Translate("Close"), 24, true, false, reduceMotion, aAct.DismissError)
+			ui.Box(c).Key("n4-agent-status-banner").WidthPercent(100).Shrink(0).Children(func() {
+				kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI error"), ag.ErrorText, styles.ToneDanger, func() {
+					kit.IconKeycap(c, tok, icons.Close, act.Translate("Close"), 24, true, false, reduceMotion, aAct.DismissError)
+				})
 			})
 		} else if ag.StatusBanner != "" {
-			kit.Banner(c, tok, icons.Info, act.Translate("Status"), ag.StatusBanner, styles.ToneNeutral, nil)
+			ui.Box(c).Key("n4-agent-status-banner").WidthPercent(100).Shrink(0).Children(func() {
+				kit.Banner(c, tok, icons.Info, act.Translate("Status"), ag.StatusBanner, styles.ToneNeutral, nil)
+			})
 		}
 
-		// Scrollable chat timeline with bottom-pinned auto-scroll
+		// Scrollable chat timeline with visible themed scrollbar and bottom-pinned auto-scroll
 		uibridge.ApplyAutoScroll(ag.ChatScroll, ag.ChatScrollFollow, ag.ChatForceToBottom)
-		chatScroll := ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0)
+		chatScroll := ui.Scroll(c).Key("n4-agent-chat-scroll").WidthPercent(100).Grow(1).MinHeight(0).
+			KeepScrollbars(true).
+			ScrollbarStyle(styles.ScrollbarStyle(tok, false))
 		if ag.ChatScroll != nil {
 			chatScroll.TrackScroll(ag.ChatScroll)
 		}
@@ -262,111 +274,5 @@ func renderAgentEmptyReplyNotice(
 				Icon: icons.Refresh, Height: 26, ReduceMotion: reduceMotion,
 			}, func() { act.Agent.RetryMessage(msg.ID) })
 		})
-	})
-}
-
-func renderAgentComposer(
-	c *ui.Context,
-	tok styles.Tokens,
-	ag uibridge.AgentSessionState,
-	opt uibridge.AgentOption,
-	hasOpt bool,
-	act uibridge.SessionActions,
-	reduceMotion bool,
-) {
-	aAct := act.Agent
-	agentReadyToSend := (!hasOpt || opt.Selectable()) && ag.SelectedAgentID != "" && ag.CurrentCwd != ""
-	hasReadyAtt, hasUploadingAtt := hasReadyOrUploadingAttachments(ag.PendingAttachments)
-	draft := ag.Draft
-
-	ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Shrink(0).Children(func() {
-		kit.Card(c, tok, 12, 14, 8, func() {
-			renderAgentSnapshotBanner(c, tok, ag.Cockpit.LatestSnapshot, act, reduceMotion)
-			renderAgentSlashMenu(c, tok, ag.Cockpit, act, reduceMotion)
-			renderAgentAtMenu(c, tok, ag.Cockpit, act, reduceMotion)
-			renderAgentPendingAttachmentsStrip(c, tok, ag.PendingAttachments, act, reduceMotion)
-
-			box := ui.Box(c).WidthPercent(100).Padding(8, 12).Radius(styles.RadiusMD)
-			styles.ApplySurface(box, tok, styles.SurfaceGroove, false, box.FocusWithin()).Children(func() {
-				ta := ui.TextAreaBase(c, &draft).
-					Label(act.Translate("Prompt")).
-					Placeholder(act.Translate("Ask the remote Agent CLI… (/ for commands, @ for files)")).
-					Lines(2, 5).
-					WidthPercent(100).
-					FocusRing(false).
-					FontSize(styles.TextBase).
-					TextColor(tok.ColorTextPrimary).
-					PlaceholderColor(tok.ColorTextMuted).
-					OnTextKey(func(k ui.TextKey) bool {
-						if k.Key != ui.KeyEnter {
-							return false
-						}
-						if k.Mods != 0 && k.Mods != ui.Ctrl && k.Mods != ui.Super {
-							return false
-						}
-						if ag.Running || !agentReadyToSend || hasUploadingAtt || (strings.TrimSpace(k.Text()) == "" && !hasReadyAtt) {
-							return true
-						}
-						if aAct.SubmitDraft(k.Text()) {
-							k.SetText("")
-						}
-						return true
-					})
-				if ta.Changed() {
-					aAct.ChangeDraft(draft)
-				}
-			})
-
-			ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-				if hasOpt && len(opt.Modes) > 0 {
-					ui.Text(c, act.Translate("Agent mode")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted)
-					for _, m := range opt.Modes {
-						modeVal := m
-						modeLabel := uibridge.FormatAgentModeLabel(modeVal, act.Translate)
-						active := ag.SelectedMode == modeVal
-						btnKey := "agent-mode-" + modeVal
-						if active {
-							kit.PrimaryButton(c, tok, modeLabel, kit.ButtonOpts{Key: btnKey, Height: 26, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
-								aAct.SelectMode(modeVal)
-							})
-						} else {
-							kit.KeycapButton(c, tok, modeLabel, kit.ButtonOpts{Key: btnKey, Height: 26, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
-								aAct.SelectMode(modeVal)
-							})
-						}
-					}
-				}
-				ui.Box(c).Grow(1).MinWidth(4)
-				renderAgentComposerCockpitTools(c, tok, ag, agentReadyToSend, act, reduceMotion)
-				kit.KeycapButton(c, tok, act.Translate("Attach"), kit.ButtonOpts{
-					Icon:         icons.FileUpload,
-					Height:       26,
-					Radius:       styles.RadiusPill,
-					Disabled:     !agentReadyToSend || ag.Running,
-					ReduceMotion: reduceMotion,
-				}, aAct.PickAttachments)
-				kit.KeycapButton(c, tok, act.Translate("Paste image"), kit.ButtonOpts{
-					Icon:         icons.Clipboard,
-					Height:       26,
-					Radius:       styles.RadiusPill,
-					Disabled:     !agentReadyToSend || ag.Running,
-					ReduceMotion: reduceMotion,
-				}, aAct.PasteClipboardImage)
-				if ag.Running {
-					kit.DangerButton(c, tok, act.Translate("Stop"), true, kit.ButtonOpts{
-						Height:       30,
-						ReduceMotion: reduceMotion,
-					}, aAct.CancelRun)
-				} else {
-					canSend := (strings.TrimSpace(draft) != "" || hasReadyAtt) && !hasUploadingAtt && agentReadyToSend
-					kit.PrimaryButton(c, tok, act.Translate("Send"), kit.ButtonOpts{
-						Icon:         icons.ArrowRight,
-						Height:       30,
-						Disabled:     !canSend,
-						ReduceMotion: reduceMotion,
-					}, aAct.SendPrompt)
-				}
-			})
-		}).Width(920).MaxWidthPercent(100)
 	})
 }

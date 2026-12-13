@@ -664,5 +664,31 @@ func (p palette) uiTheme(prefs ui.Preferences) *ui.Theme {
 	t.Focus = p.AccentOnSurface
 	t.Radius = 8
 	t.Spacing = 4
+	t.ScrollbarStyle = p.scrollbarStyle(false)
 	return t
+}
+
+func (p palette) scrollbarStyle(darkSurface bool) ui.ScrollbarStyle {
+	if darkSurface {
+		return ui.ScrollbarStyle{
+			TrackWidth: 10,
+			ThumbWidth: 6,
+			Radius:     3,
+			MinLength:  28,
+			Track:      ui.RGBA(148, 163, 184, 0.16),
+			Thumb:      ui.RGBA(148, 163, 184, 0.52),
+			Hover:      ui.RGBA(226, 232, 240, 0.78),
+			Active:     p.Accent,
+		}
+	}
+	return ui.ScrollbarStyle{
+		TrackWidth: 10,
+		ThumbWidth: 6,
+		Radius:     3,
+		MinLength:  28,
+		Track:      p.Border.Alpha(0.35),
+		Thumb:      p.TextMuted.Alpha(0.48),
+		Hover:      p.Text.Alpha(0.68),
+		Active:     p.Accent,
+	}
 }

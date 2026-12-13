@@ -9,7 +9,17 @@ struct N4AgentDiscoveredWorkspacesSection: View {
     private var st: AgentSessionState { agentStore.state }
 
     private var visibleWorkspaces: [AgentDiscoveredWorkspace] {
-        st.discoveredWorkspaces.filter { $0.allowed || st.canManageRoots }
+        let aid = st.selectedAgentId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return st.discoveredWorkspaces
+            .filter { $0.allowed || st.canManageRoots }
+            .sorted { a, b in
+                let aMatch = !aid.isEmpty && a.agentIds.contains { $0.lowercased() == aid }
+                let bMatch = !aid.isEmpty && b.agentIds.contains { $0.lowercased() == aid }
+                if aMatch != bMatch { return aMatch }
+                if a.allowed != b.allowed { return a.allowed }
+                if a.lastUsedAt != b.lastUsedAt { return a.lastUsedAt > b.lastUsedAt }
+                return a.sessionCount > b.sessionCount
+            }
     }
 
     var body: some View {
@@ -265,110 +275,5 @@ struct N4AgentAllowedWorkspaceSection: View {
         .padding(.horizontal, N4TokensGen.spaceS3)
         .background(n4.raisedGradient, in: shape)
         .overlay(shape.stroke(AgentPathHelper.pathsEqual(st.selectedCwd, entry.path) ? n4.focusRing : n4.divider, lineWidth: 1))
-    }
-}
-
-struct N4AgentHistorySection: View {
-    @Environment(\.n4Palette) private var n4
-    @ObservedObject var agentStore: SessionAgentStore
-    let onSelected: () -> Void
-
-    private var st: AgentSessionState { agentStore.state }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
-            HStack {
-                DeskPeerSectionLabel(text: L10n.t("最近会话"))
-                Spacer()
-                Button {
-                    agentStore.newConversation()
-                    onSelected()
-                } label: {
-                    Text(L10n.t("新对话"))
-                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                        .foregroundStyle(n4.focusRing)
-                }
-                .buttonStyle(.plain)
-                Button {
-                    agentStore.requestHistory()
-                } label: {
-                    Text(L10n.t("刷新历史"))
-                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                        .foregroundStyle(n4.focusRing)
-                }
-                .buttonStyle(.plain)
-            }
-            if st.recentSessions.isEmpty {
-                Text(L10n.t("暂无历史会话"))
-                    .font(.system(size: N4TokensGen.textSm))
-                    .foregroundStyle(n4.textMuted)
-            } else {
-                ForEach(st.recentSessions) { item in
-                    historyRow(item)
-                }
-            }
-        }
-    }
-
-    private func historyRow(_ item: AgentHistoryItem) -> some View {
-        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
-        let isActive = (!st.conversationId.isEmpty && st.conversationId == item.conversationId)
-        let unavailable: Bool = {
-            let aid = item.agentId.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !aid.isEmpty, !st.agents.isEmpty else { return false }
-            guard let agent = st.agents.first(where: { $0.id == aid }) else { return true }
-            return !agent.isSelectable
-        }()
-        let sourceBadge: String? = {
-            switch item.source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "native": return L10n.t("本机")
-            case "deskpeer": return "DeskPeer"
-            default: return nil
-            }
-        }()
-
-        return Button {
-            agentStore.openHistory(item)
-            if !unavailable {
-                onSelected()
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(item.title.isEmpty ? item.conversationId : item.title)
-                        .font(.system(size: N4TokensGen.textSm, weight: .semibold))
-                        .foregroundStyle(n4.textPrimary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if isActive {
-                        Text(L10n.t("当前"))
-                            .font(.system(size: N4TokensGen.textXs, weight: .bold))
-                            .foregroundStyle(n4.success)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(n4.successSoft, in: Capsule())
-                    }
-                    if let badge = sourceBadge {
-                        Text(badge)
-                            .font(.system(size: N4TokensGen.textXs, weight: .medium))
-                            .foregroundStyle(n4.textSecondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(n4.grooveStart, in: Capsule())
-                    }
-                }
-                Text("\(item.agentId) · \(item.cwd)")
-                    .font(.system(size: N4TokensGen.textXs, design: .monospaced))
-                    .foregroundStyle(n4.textMuted)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            .padding(N4TokensGen.spaceS3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(n4.raisedGradient, in: shape)
-            .overlay(shape.stroke(isActive ? n4.focusRing : n4.divider, lineWidth: isActive ? 1.5 : 1))
-            .opacity(unavailable ? 0.6 : 1.0)
-        }
-        .buttonStyle(.plain)
     }
 }

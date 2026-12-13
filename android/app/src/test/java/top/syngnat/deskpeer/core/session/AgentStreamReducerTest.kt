@@ -351,6 +351,12 @@ class AgentStreamReducerTest {
         assertEquals(listOf("agy> ready"), controller.state.value.ptyLines)
 
         controller.switchAgentMode(AgentInteractionMode.CHAT)
+        assertTrue(sentFrames.none { it.type == Wire.AGENT_MSG_PTY_CLOSE })
+        controller.switchAgentMode(AgentInteractionMode.PTY)
+        assertEquals(1, sentFrames.count { it.type == Wire.AGENT_MSG_PTY_OPEN })
+        assertEquals(listOf("agy> ready"), controller.state.value.ptyLines)
+
+        controller.exitAgentPty()
         assertTrue(sentFrames.any { it.type == Wire.AGENT_MSG_PTY_CLOSE })
     }
 

@@ -666,6 +666,12 @@
     <string name="agent_workspace_select">选择</string>
     <string name="agent_workspace_sessions_count">%1$d 条会话</string>
     <string name="agent_history_source_native">本地记录</string>
+    <string name="agent_history_source_cli">CLI</string>
+    <string name="agent_history_source_client">客户端</string>
+    <string name="agent_history_scope_current">当前工作区 (%1$d)</string>
+    <string name="agent_history_scope_all">全部工作区 (%1$d)</string>
+    <string name="agent_history_filter_all">全部</string>
+    <string name="agent_history_show_all_workspaces">查看全部工作区 (%1$d)</string>
     <string name="agent_history_active_badge">当前</string>
     <string name="agent_open_history_desc">历史会话</string>
     <string name="agent_open_agents_desc">切换 Agent</string>

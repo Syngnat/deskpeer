@@ -534,17 +534,21 @@ func (s *liveSession) sendAgentCatalog(requestID string, forceRefresh bool) {
 	var history []protocol.AgentHistoryItem
 	var discovered []protocol.AgentDiscoveredWorkspace
 	if !s.isExternalGuest() {
-		history = s.agent.agentHistoryStore().ListWithNative(policy, "", agentcli.MaxHistoryItems)
+		history = s.agent.agentHistoryStore().ListWithNative(policy, "", agentcli.MaxCatalogHistoryItems)
 		discovered = s.agent.discoverNativeWorkspaces(policy)
 	}
 	canManage := s.canManageAgentRoots()
 	catalog := agentcli.BuildCatalogWithWorkspaces(policy, detected, history, discovered, canManage, canManage)
+	if !s.isExternalGuest() {
+		s.agent.populateCatalogSlashCommands(&catalog)
+	}
 	catalog.DefaultApprovalPolicy = protocol.AgentApprovalPolicyBalanced
 	catalog.SupportsSnapshot = !s.isExternalGuest() && !envFlag("DESKPEER_DISABLE_SNAPSHOT")
 	catalog.SupportsTasks = true
 	if !s.isExternalGuest() {
 		catalog.ActiveTasks = s.agent.ensureAgentTaskManager().ListForSession(s.id, false)
 	}
+	fitAgentCatalogToFrame(&catalog, requestID)
 	s.agentMu.Lock()
 	if requestID == "" && seq < s.agentCatalogSentSeq {
 		s.agentMu.Unlock()
@@ -621,13 +625,62 @@ func (s *liveSession) handleAgentHistoryList(msg protocol.AgentMessage) {
 		})
 		return
 	}
-	filtered := s.agent.agentHistoryStore().ListWithNative(policy, msg.AgentID, agentcli.MaxHistoryItems)
+	limit := agentcli.MaxCatalogHistoryItems
+	if strings.TrimSpace(msg.AgentID) != "" {
+		limit = agentcli.MaxHistoryPerAgent
+	}
+	filtered := s.agent.agentHistoryStore().ListWithNativeFiltered(policy, msg.AgentID, msg.Cwd, limit)
+	filtered = fitAgentHistoryToFrame(filtered, msg.RequestID, msg.AgentID, msg.Cwd)
 	s.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgHistory,
 		RequestID: msg.RequestID,
 		AgentID:   msg.AgentID,
+		Cwd:       msg.Cwd,
 		Sessions:  filtered,
 	})
+}
+
+func fitAgentCatalogToFrame(catalog *protocol.AgentCatalog, requestID string) {
+	if catalog == nil {
+		return
+	}
+	msg := protocol.AgentMessage{
+		Type:      protocol.AgentMsgCatalog,
+		RequestID: requestID,
+		Catalog:   catalog,
+	}
+	for len(catalog.RecentSessions) > 0 {
+		if _, err := protocol.MarshalAgentMessage(msg); err == nil {
+			return
+		}
+		nextLen := len(catalog.RecentSessions) * 3 / 4
+		if nextLen == len(catalog.RecentSessions) {
+			nextLen--
+		}
+		catalog.RecentSessions = catalog.RecentSessions[:nextLen]
+	}
+}
+
+func fitAgentHistoryToFrame(items []protocol.AgentHistoryItem, requestID, agentID, cwd string) []protocol.AgentHistoryItem {
+	out := items
+	for len(out) > 0 {
+		msg := protocol.AgentMessage{
+			Type:      protocol.AgentMsgHistory,
+			RequestID: requestID,
+			AgentID:   agentID,
+			Cwd:       cwd,
+			Sessions:  out,
+		}
+		if _, err := protocol.MarshalAgentMessage(msg); err == nil {
+			return out
+		}
+		nextLen := len(out) * 3 / 4
+		if nextLen == len(out) {
+			nextLen--
+		}
+		out = out[:nextLen]
+	}
+	return out
 }
 
 func (s *liveSession) resolveAgentAndCwd(agentID, rawCwd string) (agentcli.Policy, agentcli.DetectedAgent, string, error) {

@@ -88,6 +88,7 @@ func scanCodexMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, 
 				Title:          meta.title,
 				UpdatedAt:      meta.updatedAt,
 				Source:         HistorySourceNative,
+				Origin:         HistoryOriginCLI,
 			})
 		}
 	}
@@ -369,6 +370,7 @@ func scanCodexSessionHeaders(
 				Title:          title,
 				UpdatedAt:      ts,
 				Source:         HistorySourceNative,
+				Origin:         HistoryOriginCLI,
 			})
 		}
 	}

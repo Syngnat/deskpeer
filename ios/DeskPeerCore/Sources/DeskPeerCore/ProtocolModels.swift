@@ -2362,11 +2362,22 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
     public var title: String
     public var updatedAt: Int64
     public var source: String
+    public var origin: String
 
     public var id: String { "\(agentId)|\(cwd)|\(conversationId)" }
 
+    public var effectiveOrigin: String {
+        switch origin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "cli": return "cli"
+        case "client": return "client"
+        case "deskpeer": return "deskpeer"
+        default:
+            return source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "native" ? "cli" : "deskpeer"
+        }
+    }
+
     enum CodingKeys: String, CodingKey {
-        case cwd, title, source
+        case cwd, title, source, origin
         case agentId = "agent_id"
         case conversationId = "conversation_id"
         case updatedAt = "updated_at"
@@ -2378,7 +2389,8 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
         conversationId: String,
         title: String = "",
         updatedAt: Int64 = 0,
-        source: String = ""
+        source: String = "",
+        origin: String = ""
     ) {
         self.agentId = agentId
         self.cwd = cwd
@@ -2386,6 +2398,7 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
         self.title = title
         self.updatedAt = updatedAt
         self.source = source
+        self.origin = origin
     }
 
     public init(from decoder: Decoder) throws {
@@ -2396,6 +2409,7 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
         source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        origin = try c.decodeIfPresent(String.self, forKey: .origin) ?? ""
     }
 }
 

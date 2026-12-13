@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.1.20
+
+### 中文
+
+- **优化**：远程 Agent 历史会话严格按所选 Agent 过滤，并同时支持发现 agy CLI 与客户端历史会话，工作区与历史面板新增搜索与多维筛选。
+- **修复**：修复对话流与原生终端来回切换时中断正在进行会话的问题，切换视图期间保留活跃对话与终端进程，并新增显式「退出终端」按钮。
+- **新增**：对话流自动发现并补全被控端 CLI 斜杠命令，支持按 Tab 补全并直接发送执行。
+- **修复**：修复对话流输入一个字符后失焦的问题，并修正补全命令后的光标位置。
+- **优化**：为对话流、原生终端、远程终端及工作区/历史/命令弹层补齐高对比度常驻滚动条。
+- **新增**：原生终端支持 TUI 鼠标点击、拖拽与滚轮交互（如点击展开思考内容），按住 Shift 拖选可强制本地复制选中。
+
+#### 技术细节
+
+- 远程 Agent 历史与斜杠命令发现（L-143）：新增 `internal/agentcli/native_agy.go` 只读读取 `~/.gemini/antigravity/conversation_summaries.db` 发现 `agy` CLI（`origin="cli"`）与客户端（`origin="client"`）会话及工作区；`ListWithNativeFiltered` 与 `handleAgentHistoryList` 按 `agent_id` 过滤并均衡截断；新增 `internal/agentcli/slash_commands.go` 发现内置与自定义 CLI `/` 命令并随 catalog 下发。
+- 会话保活、焦点修复与滚动条（L-143）：桌面端 N4（`cmd/deskpeer/ui_n4/session/agent_composer.go` / `agent_workspace_modal.go` / `agent_history_drawer.go`）、12T（`session_agent_view.go` / `session_agent_cockpit_12t.go`）、Android（`AgentSessionController.kt` / `N4AgentHistoryTab.kt` / `N4AgentWorkspaceTab.kt`）与 iOS（`WebRTCSessionEngine+Agent.swift` / `N4AgentHistorySection.swift` / `N4AgentWorkspaceSections.swift`）同步实现非破坏性视图切换与显式 `exitAgentPTY`；为 MyGo `TextAreaBase` 外层容器及全部动态兄弟节点添加稳定 `.Key(...)` 根治输入失焦，补全后调用 `SetTextSelection(end, end)`；在主题与列表/终端视口全面启用 `KeepScrollbars(true)` 与高对比度 `ScrollbarStyle`。
+- VT TUI 鼠标追踪（L-143）：新增 `internal/terminal/mouse.go` 与 `vt.go` 解析 `?9`/`?1000`/`?1002`/`?1003`/`?1006` SGR/X10 鼠标模式，`cmd/deskpeer/uibridge/terminal_mouse.go` 与 `session_terminal_selection.go` 将鼠标点击/拖拽/滚轮转发至远端 PTY（Alt-Screen 无鼠标模式时滚轮转上下方向键，按 `Shift` 强制本地选区）。
+
+### English
+
+- **Improved**: remote Agent history now strictly filters by the selected Agent and discovers both agy CLI and desktop client sessions, with workspace and source filters plus search.
+- **Fixed**: switching between Chat Stream and Raw CLI Terminal now preserves active turns and live terminal sessions, with an explicit Exit Terminal control.
+- **Added**: Chat Stream now discovers and completes host CLI slash commands with Tab completion and direct execution.
+- **Fixed**: fixed the Chat Stream input losing focus after typing one character and fixed caret placement after command completion.
+- **Improved**: added permanently visible high-contrast scrollbars across Chat Stream, Raw CLI Terminal, Remote Shell, and Agent picker/history overlays.
+- **Added**: added terminal TUI mouse click, drag, and wheel interaction so interactive CLI panels can be clicked directly (hold Shift to force local text selection).
+
+#### Technical Details
+
+- Agent history & CLI slash discovery (L-143): added read-only SQLite scanner `internal/agentcli/native_agy.go` for `~/.gemini/antigravity/conversation_summaries.db` (`cli` + `client` origins and cross-OS workspace URIs); filtered and balanced host history responses by `agent_id`; added `internal/agentcli/slash_commands.go` to surface built-in and custom CLI `/` commands in the catalog.
+- Non-destructive mode switching, focus stability & scrollbars (L-143): aligned Desktop (N4 + 12T), Android, and iOS to keep running stream turns and live PTY sessions across view toggles until explicit `exitAgentPTY`/context change; added stable `.Key(...)` wrappers on dynamic siblings and the MyGo composer container plus `SetTextSelection(end, end)` after slash completion; enabled `KeepScrollbars(true)` and themed `ScrollbarStyle` across dark/light scrollable surfaces.
+- Terminal TUI mouse forwarding (L-143): added DEC mouse mode tracking (`?9`/`?1000`/`?1002`/`?1003`/`?1006`) in `internal/terminal/mouse.go` and `vt.go`, wired pointer/wheel/Shift-override handling in `cmd/deskpeer/uibridge/terminal_mouse.go` and `session_terminal_selection.go`.
+
 ## 0.1.19
 
 ### 中文

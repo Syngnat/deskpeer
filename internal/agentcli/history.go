@@ -17,11 +17,29 @@ import (
 )
 
 const (
-	MaxHistoryItems       = 50
-	maxHistoryTitleRunes  = 120
-	HistorySourceDeskPeer = "deskpeer"
-	HistorySourceNative   = "native"
+	MaxHistoryItems        = 50
+	MaxHistoryPerAgent     = 80
+	MaxCatalogHistoryItems = 100
+	maxHistoryTitleRunes   = 120
+	HistorySourceDeskPeer  = "deskpeer"
+	HistorySourceNative    = "native"
+	HistoryOriginDeskPeer  = "deskpeer"
+	HistoryOriginCLI       = "cli"
+	HistoryOriginClient    = "client"
 )
+
+func normalizeHistoryOrigin(raw, fallback string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case HistoryOriginCLI:
+		return HistoryOriginCLI
+	case HistoryOriginClient:
+		return HistoryOriginClient
+	case HistoryOriginDeskPeer:
+		return HistoryOriginDeskPeer
+	default:
+		return fallback
+	}
+}
 
 type historyFile struct {
 	Version int                         `json:"version"`
@@ -255,10 +273,16 @@ func (s *HistoryStore) Record(item protocol.AgentHistoryItem) ([]protocol.AgentH
 }
 
 // ListWithNative merges DeskPeer's agent-cli-sessions.json with native Claude
-// Code and Codex sessions strictly filtered to policy.AllowedRoots,
-// deduplicated by (agent_id, conversation_id), sorted by UpdatedAt desc, and
-// tagged with Source ("deskpeer" or "native").
+// Code, Codex, and Antigravity (CLI + Client) sessions strictly filtered to
+// policy.AllowedRoots, deduplicated by (agent_id, conversation_id), sorted by
+// UpdatedAt desc, and tagged with Source and Origin.
 func (s *HistoryStore) ListWithNative(policy Policy, agentID string, limit int) []protocol.AgentHistoryItem {
+	return s.ListWithNativeFiltered(policy, agentID, "", limit)
+}
+
+// ListWithNativeFiltered merges DeskPeer history with native sessions,
+// optionally restricting results to agentID and/or cwd (equal to or under cwd).
+func (s *HistoryStore) ListWithNativeFiltered(policy Policy, agentID, cwd string, limit int) []protocol.AgentHistoryItem {
 	home := ""
 	if s != nil {
 		home = s.home
@@ -266,7 +290,7 @@ func (s *HistoryStore) ListWithNative(policy Policy, agentID string, limit int) 
 	if home == "" {
 		home = effectiveUserHomeDir()
 	}
-	return ListHistoryWithNativeForHome(s.resolvedPath(), home, policy, agentID, limit)
+	return ListHistoryWithNativeFilteredForHome(s.resolvedPath(), home, policy, agentID, cwd, limit)
 }
 
 // ListHistoryWithNative merges DeskPeer history at historyPath with native
@@ -279,6 +303,12 @@ func ListHistoryWithNative(historyPath string, policy Policy, agentID string, li
 // ListHistoryWithNativeForHome is the deterministic home-directory variant of
 // ListHistoryWithNative.
 func ListHistoryWithNativeForHome(historyPath, home string, policy Policy, agentID string, limit int) []protocol.AgentHistoryItem {
+	return ListHistoryWithNativeFilteredForHome(historyPath, home, policy, agentID, "", limit)
+}
+
+// ListHistoryWithNativeFilteredForHome is the deterministic home-directory
+// variant supporting optional agentID and cwd filters.
+func ListHistoryWithNativeFilteredForHome(historyPath, home string, policy Policy, agentID, cwd string, limit int) []protocol.AgentHistoryItem {
 	if len(policy.AllowedRoots) == 0 {
 		return nil
 	}
@@ -286,6 +316,21 @@ func ListHistoryWithNativeForHome(historyPath, home string, policy Policy, agent
 		limit = MaxHistoryItems
 	}
 	filterAgent := strings.ToLower(strings.TrimSpace(agentID))
+	var filterCwd string
+	if trimmedCwd := strings.TrimSpace(cwd); trimmedCwd != "" {
+		if validated, err := ValidateWorkspaceDir(trimmedCwd, policy.AllowedRoots); err == nil {
+			filterCwd = validated
+		} else {
+			return nil
+		}
+	}
+
+	matchesCwd := func(itemCwd string) bool {
+		if filterCwd == "" {
+			return true
+		}
+		return isPathWithinRoot(filterCwd, itemCwd)
+	}
 
 	merged := make(map[string]protocol.AgentHistoryItem)
 	if strings.TrimSpace(historyPath) != "" {
@@ -303,9 +348,13 @@ func ListHistoryWithNativeForHome(historyPath, home string, policy Policy, agent
 				if err != nil {
 					continue
 				}
+				if !matchesCwd(realCwd) {
+					continue
+				}
 				item.Cwd = realCwd
 				item.Title = sanitizeHistoryTitle(item.Title)
 				item.Source = HistorySourceDeskPeer
+				item.Origin = normalizeHistoryOrigin(item.Origin, HistoryOriginDeskPeer)
 				k := item.AgentID + "\x00" + item.ConversationID
 				if prev, exists := merged[k]; !exists || item.UpdatedAt > prev.UpdatedAt {
 					if exists && item.Title == "" {
@@ -317,21 +366,29 @@ func ListHistoryWithNativeForHome(historyPath, home string, policy Policy, agent
 		}
 	}
 
-	nativeItems := DiscoverNativeSessions(home, policy, filterAgent, max(limit*2, MaxHistoryItems))
+	nativeLimit := max(limit*3, MaxCatalogHistoryItems*2)
+	nativeItems := DiscoverNativeSessions(home, policy, filterAgent, nativeLimit)
 	for _, item := range nativeItems {
+		if !matchesCwd(item.Cwd) {
+			continue
+		}
 		k := item.AgentID + "\x00" + item.ConversationID
 		if prev, exists := merged[k]; exists {
-			// Keep DeskPeer attribution while adopting newer timestamp or missing title.
+			// Keep DeskPeer attribution while adopting newer timestamp, missing title, or native CLI/Client origin.
 			if item.UpdatedAt > prev.UpdatedAt {
 				prev.UpdatedAt = item.UpdatedAt
 			}
 			if prev.Title == "" && item.Title != "" {
 				prev.Title = item.Title
 			}
+			if item.Origin == HistoryOriginCLI || item.Origin == HistoryOriginClient {
+				prev.Origin = item.Origin
+			}
 			merged[k] = prev
 			continue
 		}
 		item.Source = HistorySourceNative
+		item.Origin = normalizeHistoryOrigin(item.Origin, HistoryOriginCLI)
 		merged[k] = item
 	}
 
@@ -343,9 +400,50 @@ func ListHistoryWithNativeForHome(historyPath, home string, policy Policy, agent
 		out = append(out, item)
 	}
 	sortHistoryItems(out)
-	if len(out) > limit {
+	if filterAgent == "" {
+		out = capHistoryBalanced(out, limit)
+	} else if len(out) > limit {
 		out = out[:limit]
 	}
+	return out
+}
+
+// capHistoryBalanced prevents one chatty agent (e.g. 50 recent Codex sessions)
+// from crowding out all history for other installed agents when returning an
+// unfiltered catalog list.
+func capHistoryBalanced(sorted []protocol.AgentHistoryItem, limit int) []protocol.AgentHistoryItem {
+	if limit <= 0 || len(sorted) <= limit {
+		return sorted
+	}
+	byAgent := make(map[string][]protocol.AgentHistoryItem)
+	var agentOrder []string
+	for _, item := range sorted {
+		if _, seen := byAgent[item.AgentID]; !seen {
+			agentOrder = append(agentOrder, item.AgentID)
+		}
+		byAgent[item.AgentID] = append(byAgent[item.AgentID], item)
+	}
+	if len(agentOrder) <= 1 {
+		return sorted[:limit]
+	}
+	out := make([]protocol.AgentHistoryItem, 0, limit)
+	for round := 0; len(out) < limit; round++ {
+		added := false
+		for _, aid := range agentOrder {
+			list := byAgent[aid]
+			if round < len(list) {
+				out = append(out, list[round])
+				added = true
+				if len(out) >= limit {
+					break
+				}
+			}
+		}
+		if !added {
+			break
+		}
+	}
+	sortHistoryItems(out)
 	return out
 }
 

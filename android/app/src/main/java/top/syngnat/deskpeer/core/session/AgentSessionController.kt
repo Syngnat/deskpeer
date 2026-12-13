@@ -45,6 +45,9 @@ internal class AgentSessionController(
     private var ptyOpening = false
     private var ptyReady = false
     private var activePtyRequestId: String? = null
+    private var ptyOpenedAgentId: String = ""
+    private var ptyOpenedCwd: String = ""
+    private var ptyOpenedConvId: String = ""
     private var ptyGeneration = 0L
     private var ptyPublishScheduledGen = -1L
 
@@ -117,6 +120,9 @@ internal class AgentSessionController(
             ptyOpening = false
             ptyReady = false
             activePtyRequestId = null
+            ptyOpenedAgentId = ""
+            ptyOpenedCwd = ""
+            ptyOpenedConvId = ""
             ptyGeneration++
             ptyPublishScheduledGen = -1L
             catalogRequested = false
@@ -571,6 +577,9 @@ internal class AgentSessionController(
         if (shouldResetPty) {
             resetAndClosePtyState()
         }
+        if (changed) {
+            refreshHistory()
+        }
         if (next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
             val needOpen = synchronized(lock) { !ptyOpenActive }
             if (needOpen) {
@@ -598,11 +607,15 @@ internal class AgentSessionController(
             cancelPendingUploadsOnHost(prev.pendingAttachments)
         }
         val next = stateFlow.updateAndGet { AgentStreamReducer.onSelectWorkspace(it, trimmed) }
-        if (changed && (next.interactionMode == AgentInteractionMode.PTY || synchronized(lock) { ptyOpenActive } || prev.ptyExited)) {
+        val shouldResetPty = changed && (next.interactionMode == AgentInteractionMode.PTY || synchronized(lock) { ptyOpenActive } || prev.ptyExited)
+        if (shouldResetPty) {
             resetAndClosePtyState()
-            if (next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
-                openPtyInternal(next)
-            }
+        }
+        if (changed) {
+            refreshHistory()
+        }
+        if (shouldResetPty && next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
+            openPtyInternal(next)
         }
     }
 
@@ -641,10 +654,13 @@ internal class AgentSessionController(
 
     fun refreshHistory() {
         if (isClosed() || !isChannelOpen()) return
+        val cur = stateFlow.value
         sendMessage(
             AgentMessage(
                 type = Wire.AGENT_MSG_HISTORY_LIST,
                 requestId = Wire.newId(),
+                agentId = cur.selectedAgentId.ifBlank { null },
+                limit = 100,
             ),
         )
     }
@@ -935,23 +951,52 @@ internal class AgentSessionController(
         }
 
         if (mode == AgentInteractionMode.PTY) {
-            if (prev.isRunning) {
-                cancelAgentRun()
+            val canReuse = synchronized(lock) {
+                ptyOpenActive &&
+                    !prev.ptyExited &&
+                    ptyOpenedAgentId == prev.selectedAgentId &&
+                    pathsEqual(ptyOpenedCwd, prev.selectedCwd) &&
+                    (ptyOpenedConvId == prev.conversationId || ptyOpenedConvId.isBlank())
             }
-            terminalScreen.reset()
-            val next = stateFlow.updateAndGet {
-                AgentStreamReducer.onSwitchInteractionMode(it, mode).copy(
-                    ptyLines = emptyList(),
-                    ptyTitle = "",
-                )
-            }
-            if (next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
-                openPtyInternal(next)
+            if (canReuse) {
+                stateFlow.update { AgentStreamReducer.onSwitchInteractionMode(it, mode) }
+            } else {
+                closePtyInternal()
+                terminalScreen.reset()
+                val next = stateFlow.updateAndGet {
+                    AgentStreamReducer.onSwitchInteractionMode(it, mode).copy(
+                        ptyLines = emptyList(),
+                        ptyTitle = "",
+                        ptyOpening = false,
+                        ptyReady = false,
+                        ptyExited = false,
+                        ptyExitCode = null,
+                    )
+                }
+                if (next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
+                    openPtyInternal(next)
+                }
             }
         } else {
-            closePtyInternal()
+            // Preserve live PTY across view toggles; only explicit exit/restart/context switches close it.
             stateFlow.update { AgentStreamReducer.onSwitchInteractionMode(it, mode) }
             refreshHistory()
+        }
+    }
+
+    fun exitAgentPty() {
+        if (isClosed()) return
+        closePtyInternal()
+        stateFlow.update { cur ->
+            val nextMode = if (cur.supportsStream) AgentInteractionMode.CHAT else cur.interactionMode
+            cur.copy(
+                interactionMode = nextMode,
+                ptyOpening = false,
+                ptyReady = false,
+                ptyExited = true,
+                ptyExitCode = 0,
+                error = null,
+            )
         }
     }
 
@@ -1096,6 +1141,9 @@ internal class AgentSessionController(
             ptyOpening = false
             ptyReady = false
             activePtyRequestId = null
+            ptyOpenedAgentId = ""
+            ptyOpenedCwd = ""
+            ptyOpenedConvId = ""
             ptyGeneration++
             ptyPublishScheduledGen = -1L
             active
@@ -1544,6 +1592,9 @@ internal class AgentSessionController(
             ptyOpening = true
             ptyReady = false
             activePtyRequestId = reqId
+            ptyOpenedAgentId = selected.id
+            ptyOpenedCwd = cur.selectedCwd
+            ptyOpenedConvId = cur.conversationId
             ptyOpenedCols = ptyCols
             ptyOpenedRows = ptyRows
             ptyGeneration++
@@ -1593,6 +1644,9 @@ internal class AgentSessionController(
             ptyOpening = false
             ptyReady = false
             activePtyRequestId = null
+            ptyOpenedAgentId = ""
+            ptyOpenedCwd = ""
+            ptyOpenedConvId = ""
             ptyGeneration++
             ptyPublishScheduledGen = -1L
             active

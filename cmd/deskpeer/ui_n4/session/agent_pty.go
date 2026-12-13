@@ -22,9 +22,15 @@ func renderAgentPTYStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 
 		uibridge.ApplyAutoScroll(ag.PtyScroll, ag.PtyScrollFollow, false)
 		caretRect := uibridge.ComputeTerminalCaretRect(ag.PtyCurRow, ag.PtyCurCol, ag.PtyScroll, 12, 12, styles.TextSM, 1.45)
-		ptyScroll := ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(12).Radius(styles.RadiusMD).
+		ptyCursor := ui.CursorText
+		if ag.PtyMouseTracking {
+			ptyCursor = ui.CursorPointer
+		}
+		ptyScroll := ui.Scroll(c).Key("n4-agent-pty-scroll").WidthPercent(100).Grow(1).MinHeight(0).Padding(12).Radius(styles.RadiusMD).
 			Background(tok.ColorStageSurface).Border(1, tok.ColorStageBorder).
-			Cursor(ui.CursorText).
+			KeepScrollbars(true).
+			ScrollbarStyle(styles.ScrollbarStyle(tok, true)).
+			Cursor(ptyCursor).
 			Focusable().
 			TextCaret(caretRect).
 			ContextMenu(func(m *ui.Menu) {
@@ -43,7 +49,7 @@ func renderAgentPTYStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 				}
 			}).
 			HandleInput(func(ev ui.InputEvent) bool {
-				if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerUp {
+				if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputPointerMove || ev.Kind == ui.InputPointerUp || ev.Kind == ui.InputScroll {
 					if ev.Kind == ui.InputPointerDown && ag.PtyHandle != nil {
 						ag.PtyHandle.Focus(c)
 					}
@@ -72,8 +78,8 @@ func renderAgentPTYStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 			}
 		})
 
-		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.End).Shrink(0).Children(func() {
-			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+		ui.Row(c).Key("n4-agent-pty-input-row").WidthPercent(100).Gap(8).AlignItems(ui.End).Shrink(0).Children(func() {
+			ui.Box(c).Key("n4-agent-pty-input-box").Grow(1).MinWidth(0).Children(func() {
 				kit.CommandTextArea(c, tok, ag.PtyDraft, kit.CommandTextAreaOpts{
 					Placeholder: act.Translate("Send input to Agent CLI…"),
 					Font:        styles.TerminalFontFamily,
@@ -119,6 +125,10 @@ func renderAgentPTYHeaderBar(
 			tone = styles.ToneWarning
 		}
 		kit.StatusPill(c, tok, badge, tone, ag.PtyReady && !ag.PtyExited)
+		if ag.PtyMouseTracking && ag.PtyReady && !ag.PtyExited {
+			kit.StatusPill(c, tok, act.Translate("TUI Mouse"), styles.ToneAccent, true).
+				Tooltip(act.Translate("Interactive TUI mode — click or scroll directly; hold Shift to select text."))
+		}
 
 		if ag.PtyTitle != "" {
 			ui.Text(c, ag.PtyTitle).FontSize(styles.TextXS).TextColor(tok.ColorStageMuted).SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
@@ -130,6 +140,13 @@ func renderAgentPTYHeaderBar(
 
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 			kit.KeycapButton(c, tok, act.Translate("Restart Agent"), kit.ButtonOpts{Height: 26, ReduceMotion: reduceMotion}, aAct.RestartPty)
+			if ag.PtyAlive {
+				kit.DangerButton(c, tok, act.Translate("Exit Terminal"), false, kit.ButtonOpts{
+					Key:          "n4-pty-exit-btn",
+					Height:       26,
+					ReduceMotion: reduceMotion,
+				}, aAct.ExitPty)
+			}
 			if !hasOpt || opt.SupportsStream {
 				kit.PrimaryButton(c, tok, act.Translate("Back to Chat"), kit.ButtonOpts{Height: 26, ReduceMotion: reduceMotion}, func() {
 					aAct.SwitchViewMode(0)

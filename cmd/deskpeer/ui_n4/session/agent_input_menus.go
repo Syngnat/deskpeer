@@ -62,6 +62,16 @@ func renderAgentCockpitStrip(
 
 		ui.Box(c).Grow(1).MinWidth(4)
 
+		if ag.PtyAlive && ag.ViewMode == 0 {
+			kit.KeycapButton(c, tok, act.Translate("Terminal running"), kit.ButtonOpts{
+				Key:          "n4-bg-pty-pill",
+				Icon:         icons.Terminal,
+				Height:       26,
+				Radius:       styles.RadiusPill,
+				ReduceMotion: reduceMotion,
+			}, func() { act.Agent.SwitchViewMode(1) })
+		}
+
 		if ck.CanEscalate {
 			kit.KeycapButton(c, tok, act.Translate("Desktop"), kit.ButtonOpts{
 				Icon: icons.Monitor, Tooltip: act.Translate("Open Desktop View"), Height: 26, ReduceMotion: reduceMotion,
@@ -113,18 +123,30 @@ func renderAgentSlashMenu(
 	}
 	cAct := act.Agent.Cockpit
 	kit.Groove(c, tok, 8, 10, 4, styles.RadiusSM, func() {
-		ui.Text(c, act.Translate("Commands")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted)
-		for _, item := range ck.SlashCommands {
-			cmd := item
-			ui.Box(c).Key("slash-" + cmd.Command).WidthPercent(100).Children(func() {
-				kit.ListRow(c, tok, cmd.Command, false, func() {
-					cAct.SelectSlashCommand(cmd.Command)
-				}, func() {
-					ui.Text(c, cmd.Command).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary)
-					ui.Text(c, cmd.Description).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).Grow(1).SingleLine().TruncateMiddle()
-				})
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Text(c, act.Translate("Commands")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted).Grow(1)
+			ui.Text(c, act.Translate("Tab to complete · Esc to dismiss")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
+		})
+		ui.Scroll(c).WidthPercent(100).MaxHeight(200).KeepScrollbars(true).ScrollbarStyle(styles.ScrollbarStyle(tok, false)).Children(func() {
+			ui.Column(c).WidthPercent(100).Gap(3).Children(func() {
+				for _, item := range ck.SlashCommands {
+					cmd := item
+					ui.Box(c).Key("slash-" + cmd.Command).WidthPercent(100).Children(func() {
+						kit.ListRow(c, tok, cmd.Command, false, func() {
+							cAct.SelectSlashCommand(cmd.Command)
+						}, func() {
+							ui.Text(c, cmd.Command).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary)
+							ui.Text(c, cmd.Description).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).Grow(1).SingleLine().TruncateMiddle()
+							if cmd.Scope == "cli" {
+								kit.StatusPill(c, tok, "CLI", styles.ToneAccent, false)
+							} else {
+								kit.StatusPill(c, tok, "DeskPeer", styles.ToneNeutral, false)
+							}
+						})
+					})
+				}
 			})
-		}
+		})
 	})
 	_ = reduceMotion
 }
@@ -151,7 +173,7 @@ func renderAgentAtMenu(
 			ui.Text(c, act.Translate("No matching files in workspace.")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
 			return
 		}
-		ui.Scroll(c).WidthPercent(100).MaxHeight(150).Children(func() {
+		ui.Scroll(c).WidthPercent(100).MaxHeight(150).KeepScrollbars(true).ScrollbarStyle(styles.ScrollbarStyle(tok, false)).Children(func() {
 			ui.Column(c).WidthPercent(100).Gap(3).Children(func() {
 				for _, m := range ck.AtMatches {
 					match := m

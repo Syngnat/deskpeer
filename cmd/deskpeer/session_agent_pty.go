@@ -20,7 +20,7 @@ func (cs *controllerSession) switchAgentViewMode(nextMode int) {
 	if nextMode != 1 {
 		nextMode = 0
 	}
-	var cancelRunID string
+	var needStartPTY bool
 	as.mu.Lock()
 	if as.viewMode == nextMode {
 		as.mu.Unlock()
@@ -39,21 +39,27 @@ func (cs *controllerSession) switchAgentViewMode(nextMode int) {
 		cs.updateSessionUI(func() {})
 		return
 	}
-	if nextMode == 1 {
-		cancelRunID = as.discardActiveRunLocked()
-	}
+	// Preserve any running stream turn and live PTY across view toggles;
+	// only start or restart PTY when none is running or context changed.
 	as.viewMode = nextMode
 	as.errText = ""
+	if nextMode == 1 {
+		sameContext := as.ptyAgentID == as.selectedAgentID &&
+			as.ptyCwd == as.currentCwd &&
+			(as.ptyConversationID == as.conversationID || as.ptyConversationID == "")
+		if as.ptyOpenSent.Load() && !as.ptyExited && sameContext {
+			as.ptyFocusPending = true
+		} else {
+			needStartPTY = true
+		}
+	} else {
+		as.composerFocusPending = true
+	}
 	as.mu.Unlock()
 
-	if cancelRunID != "" {
-		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
-	}
-	if nextMode == 1 {
+	if needStartPTY {
 		cs.restartAgentPTY()
 		return
-	} else {
-		cs.closeAgentPTY()
 	}
 	cs.updateSessionUI(func() {})
 }
@@ -100,6 +106,9 @@ func (cs *controllerSession) openAgentPTY() {
 	as.ptyExitCode = 0
 	as.ptyError = ""
 	as.ptyActiveRequestID = reqID
+	as.ptyAgentID = agentID
+	as.ptyCwd = cwd
+	as.ptyConversationID = convID
 	as.ptySentCols = cols
 	as.ptySentRows = rows
 	if as.ptyResizeTimer != nil {
@@ -121,6 +130,9 @@ func (cs *controllerSession) openAgentPTY() {
 		as.mu.Lock()
 		as.ptyError = err.Error()
 		as.ptyActiveRequestID = ""
+		as.ptyAgentID = ""
+		as.ptyCwd = ""
+		as.ptyConversationID = ""
 		as.mu.Unlock()
 	}
 }
@@ -137,11 +149,38 @@ func (cs *controllerSession) closeAgentPTY() {
 	}
 	as.ptyReady = false
 	as.ptyActiveRequestID = ""
+	as.ptyAgentID = ""
+	as.ptyCwd = ""
+	as.ptyConversationID = ""
 	as.mu.Unlock()
+	as.ptyMouse.reset()
 	if !as.ptyOpenSent.Swap(false) {
 		return
 	}
 	_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgPtyClose})
+}
+
+// exitAgentPTY explicitly terminates the active Agent PTY session at user request
+// and returns to Chat Stream view when the selected agent supports streaming.
+func (cs *controllerSession) exitAgentPTY() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	cs.closeAgentPTY()
+	as.ptySelection.clear()
+	as.mu.Lock()
+	as.ptyExited = true
+	as.ptyExitCode = 0
+	as.ptyError = ""
+	as.ptyReady = false
+	desc := findAgentDescriptor(as.agents, as.selectedAgentID)
+	if desc == nil || desc.SupportsStream {
+		as.viewMode = 0
+		as.composerFocusPending = true
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
 }
 
 func (cs *controllerSession) restartAgentPTY() {
@@ -367,6 +406,14 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 
 	agents := make([]uibridge.AgentOption, 0, len(as.agents))
 	for _, a := range as.agents {
+		slashCmds := make([]uibridge.AgentSlashCommand, 0, len(a.SlashCommands))
+		for _, sc := range a.SlashCommands {
+			slashCmds = append(slashCmds, uibridge.AgentSlashCommand{
+				Command:     sc.Command,
+				Description: sc.Description,
+				Scope:       "cli",
+			})
+		}
 		agents = append(agents, uibridge.AgentOption{
 			ID:             a.ID,
 			Name:           a.Name,
@@ -379,6 +426,7 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			SupportsPty:    a.SupportsPty,
 			Modes:          append([]string(nil), a.Modes...),
 			DefaultMode:    a.DefaultMode,
+			SlashCommands:  slashCmds,
 		})
 	}
 	discovered := make([]uibridge.AgentDiscoveredWorkspaceOption, 0, len(as.discoveredWorkspaces))
@@ -412,6 +460,7 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			Title:          h.Title,
 			UpdatedLabel:   lbl,
 			Source:         h.Source,
+			Origin:         h.Origin,
 		})
 	}
 	msgs := make([]uibridge.AgentChatMessageState, 0, len(as.messages))
@@ -479,11 +528,16 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 	}
 	chatFollow := false
 	chatForce := false
+	composerFocusReq := false
 	if as.viewMode == 0 {
 		chatFollow = as.chatScrollSeq != as.chatScrollAppliedSeq
 		as.chatScrollAppliedSeq = as.chatScrollSeq
 		chatForce = as.chatForceScrollBottom
 		as.chatForceScrollBottom = false
+		if as.composerFocusPending && !as.dirPickerOpen && !as.historyOpen {
+			composerFocusReq = true
+			as.composerFocusPending = false
+		}
 	}
 	ptyFollow := false
 	ptyFocusReq := false
@@ -495,34 +549,44 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			as.ptyFocusPending = false
 		}
 	}
+	ptyAlive := as.ptyOpenSent.Load() && !as.ptyExited
+	ptyMouseTracking := as.ptyScreen != nil && as.ptyScreen.MouseMode() != terminal.MouseModeNone
 	return uibridge.AgentSessionState{
-		Active:               true,
-		Ready:                as.ready.Load(),
-		CatalogLoaded:        as.catalogLoaded,
-		ViewMode:             as.viewMode,
-		Agents:               agents,
-		SelectedAgentID:      as.selectedAgentID,
-		SelectedMode:         as.selectedMode,
-		AllowedRoots:         append([]string(nil), as.allowedRoots...),
-		DiscoveredWorkspaces: discovered,
-		CanManageRoots:       as.canManageRoots,
-		RemoteRootDraft:      as.remoteRootDraft,
-		CurrentCwd:           as.currentCwd,
-		BrowseDir:            as.browseDir,
-		DirEntries:           dirs,
-		DirPickerOpen:        as.dirPickerOpen,
-		HistoryOpen:          as.historyOpen,
-		ConversationID:       as.conversationID,
-		RecentSessions:       hist,
-		Messages:             msgs,
-		PendingAttachments:   pendingAtts,
-		Draft:                as.draft,
-		Running:              as.activeRunID != "",
-		StatusBanner:         as.statusBanner,
-		ErrorText:            as.errText,
-		Cockpit:              cs.cockpitSnapshotLocked(as),
-		PtyReady:             as.ptyReady,
-		PtyTitle:             ptyTitle,
+		Active:                 true,
+		Ready:                  as.ready.Load(),
+		CatalogLoaded:          as.catalogLoaded,
+		ViewMode:               as.viewMode,
+		Agents:                 agents,
+		SelectedAgentID:        as.selectedAgentID,
+		SelectedMode:           as.selectedMode,
+		AllowedRoots:           append([]string(nil), as.allowedRoots...),
+		DiscoveredWorkspaces:   discovered,
+		CanManageRoots:         as.canManageRoots,
+		RemoteRootDraft:        as.remoteRootDraft,
+		CurrentCwd:             as.currentCwd,
+		BrowseDir:              as.browseDir,
+		DirEntries:             dirs,
+		DirPickerOpen:          as.dirPickerOpen,
+		WorkspaceQuery:         as.workspaceQuery,
+		HistoryOpen:            as.historyOpen,
+		HistoryScope:           as.historyScope,
+		HistoryOrigin:          as.historyOrigin,
+		HistoryQuery:           as.historyQuery,
+		ConversationID:         as.conversationID,
+		RecentSessions:         hist,
+		Messages:               msgs,
+		PendingAttachments:     pendingAtts,
+		Draft:                  as.draft,
+		ComposerHandle:         &as.composerHandle,
+		ComposerFocusRequested: composerFocusReq,
+		Running:                as.activeRunID != "",
+		StatusBanner:           as.statusBanner,
+		ErrorText:              as.errText,
+		Cockpit:                cs.cockpitSnapshotLocked(as),
+		PtyAlive:               ptyAlive,
+		PtyReady:               as.ptyReady,
+		PtyMouseTracking:       ptyMouseTracking,
+		PtyTitle:               ptyTitle,
 		PtyLines:             ptyLines,
 		PtyStyledLines:       ptyStyledLines,
 		PtySelection:         ptySel,
@@ -548,16 +612,21 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		SelectMode:      func(m string) { cs.selectAgentMode(m) },
 		SwitchViewMode:  func(m int) { cs.switchAgentViewMode(m) },
 		RefreshCatalog:  func() { cs.refreshAgentCatalog() },
-		ToggleDirPicker:  func() { cs.toggleAgentDirPicker() },
-		SelectCwd:        func(p string) { cs.selectAgentCwd(p) },
-		BrowseSubdir:     func(p string) { cs.browseAgentSubdirs(p) },
-		AuthorizeRoot:    func(p string) { cs.authorizeAgentRoot(p) },
-		ChangeRemoteRoot: func(v string) { cs.setAgentRemoteRootDraft(v) },
-		ToggleHistory:    func() { cs.toggleAgentHistory() },
-		SelectHistory:    func(agentID, id string) { cs.selectAgentHistoryFor(agentID, id) },
-		NewChat:          func() { cs.startNewAgentChat() },
-		ChangeDraft:      func(v string) { cs.setAgentDraft(v) },
-		SendPrompt:       func() { cs.sendAgentPrompt() },
+		ToggleDirPicker:      func() { cs.toggleAgentDirPicker() },
+		ChangeWorkspaceQuery: func(v string) { cs.setAgentWorkspaceQuery(v) },
+		SelectCwd:            func(p string) { cs.selectAgentCwd(p) },
+		BrowseSubdir:         func(p string) { cs.browseAgentSubdirs(p) },
+		AuthorizeRoot:        func(p string) { cs.authorizeAgentRoot(p) },
+		ChangeRemoteRoot:     func(v string) { cs.setAgentRemoteRootDraft(v) },
+		ToggleHistory:        func() { cs.toggleAgentHistory() },
+		SetHistoryScope:      func(s int) { cs.setAgentHistoryScope(s) },
+		SetHistoryOrigin:     func(o string) { cs.setAgentHistoryOrigin(o) },
+		ChangeHistoryQuery:   func(v string) { cs.setAgentHistoryQuery(v) },
+		SelectHistory:        func(agentID, id string) { cs.selectAgentHistoryFor(agentID, id) },
+		NewChat:              func() { cs.startNewAgentChat() },
+		ChangeDraft:          func(v string) { cs.setAgentDraft(v) },
+		DismissComposerMenus: func() { cs.dismissAgentComposerMenus() },
+		SendPrompt:           func() { cs.sendAgentPrompt() },
 		SubmitDraft:      func(v string) bool { return cs.submitAgentDraft(v) },
 		CancelRun:        func() { cs.cancelAgentRun() },
 		ToggleToolCard:      func(mid, tid string) { cs.toggleAgentToolCard(mid, tid) },
@@ -579,6 +648,7 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		SelectAllPty:     func() { cs.selectAllAgentPtyOutput() },
 		ClearPty:         func() { cs.clearAgentPtyScreen() },
 		RestartPty:       func() { cs.restartAgentPTY() },
+		ExitPty:          func() { cs.exitAgentPTY() },
 		Cockpit:          a.buildAgentCockpitActions(cs),
 	}
 }
@@ -654,6 +724,7 @@ func (cs *controllerSession) selectAgentCwd(path string) {
 	}
 	var cancelRunID string
 	var reopenPTY bool
+	var closePTY bool
 	as.mu.Lock()
 	trimmed := strings.TrimSpace(path)
 	changed := as.currentCwd != trimmed
@@ -666,12 +737,22 @@ func (cs *controllerSession) selectAgentCwd(path string) {
 		cancelRunID = as.discardActiveRunLocked()
 		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
 		as.conversationID = ""
-		reopenPTY = as.viewMode == 1
+		if as.viewMode == 1 {
+			reopenPTY = true
+		} else if as.ptyOpenSent.Load() {
+			closePTY = true
+		}
 	}
 	as.mu.Unlock()
 	cs.sendCancelUploads(cancelUploads)
 	if cancelRunID != "" {
 		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
+	}
+	if changed {
+		cs.requestAgentHistoryForCurrent()
+	}
+	if closePTY {
+		cs.closeAgentPTY()
 	}
 	if reopenPTY {
 		cs.restartAgentPTY()
@@ -774,6 +855,74 @@ func matchAuthorizedRoot(pending string, prevRoots, nextRoots []string) string {
 	return ""
 }
 
+func (cs *controllerSession) requestAgentHistoryForCurrent() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	reqID := protocol.NewID()
+	as.mu.Lock()
+	agentID := strings.TrimSpace(as.selectedAgentID)
+	as.historyReqID = reqID
+	as.historyReqAgentID = agentID
+	as.mu.Unlock()
+	_ = cs.sendAgentMsg(protocol.AgentMessage{
+		Type:      protocol.AgentMsgHistoryList,
+		RequestID: reqID,
+		AgentID:   agentID,
+		Limit:     100,
+	})
+}
+
+func (cs *controllerSession) setAgentHistoryScope(scope int) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	if scope != 1 {
+		scope = 0
+	}
+	as.mu.Lock()
+	as.historyScope = scope
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) setAgentHistoryOrigin(origin string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	norm := strings.ToLower(strings.TrimSpace(origin))
+	if norm != "cli" && norm != "client" && norm != "deskpeer" {
+		norm = ""
+	}
+	as.mu.Lock()
+	as.historyOrigin = norm
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) setAgentHistoryQuery(val string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.historyQuery = val
+	as.mu.Unlock()
+}
+
+func (cs *controllerSession) setAgentWorkspaceQuery(val string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.workspaceQuery = val
+	as.mu.Unlock()
+}
+
 func (cs *controllerSession) toggleAgentHistory() {
 	as := cs.ensureAgentState()
 	if as == nil {
@@ -788,10 +937,7 @@ func (cs *controllerSession) toggleAgentHistory() {
 	}
 	as.mu.Unlock()
 	if open {
-		_ = cs.sendAgentMsg(protocol.AgentMessage{
-			Type:      protocol.AgentMsgHistoryList,
-			RequestID: protocol.NewID(),
-		})
+		cs.requestAgentHistoryForCurrent()
 	}
 	cs.updateSessionUI(func() {})
 }
@@ -886,6 +1032,9 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 		} else if as.viewMode == 1 {
 			reopenPTY = true
 		}
+		if !reopenPTY && !closePTY && as.ptyOpenSent.Load() {
+			closePTY = true
+		}
 		as.conversationID = h.ConversationID
 		title := strings.TrimSpace(h.Title)
 		if title == "" {
@@ -924,6 +1073,7 @@ func (cs *controllerSession) startNewAgentChat() {
 	cancelUploads := cs.clearAgentPendingAttachmentsLocked()
 	as.discardVisibleRunsLocked()
 	inPTY := as.viewMode == 1
+	closeBgPTY := !inPTY && as.ptyOpenSent.Load()
 	as.conversationID = ""
 	as.messages = nil
 	as.statusBanner = ""
@@ -933,6 +1083,9 @@ func (cs *controllerSession) startNewAgentChat() {
 	cs.sendCancelUploads(cancelUploads)
 	if cancelRunID != "" {
 		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
+	}
+	if closeBgPTY {
+		cs.closeAgentPTY()
 	}
 	if inPTY {
 		cs.restartAgentPTY()

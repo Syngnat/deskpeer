@@ -159,8 +159,9 @@ func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 			Tooltip(act.Translate("Refresh catalog"))
 
 		histTip := act.Translate("History")
-		if len(ag.RecentSessions) > 0 {
-			histTip = fmt.Sprintf("%s (%d)", histTip, len(ag.RecentSessions))
+		histCount := uibridge.FilterAgentHistory(ag.RecentSessions, ag.SelectedAgentID, ag.CurrentCwd, true, "", "").AllCount
+		if histCount > 0 {
+			histTip = fmt.Sprintf("%s (%d)", histTip, histCount)
 		}
 		kit.IconKeycap(c, tok, icons.Clock, act.Translate("History"), 30, false, ag.HistoryOpen, reduceMotion, aAct.ToggleHistory).
 			Tooltip(histTip)

@@ -95,7 +95,13 @@ type sessionAgentState struct {
 	dirReqID             string
 	dirEntries           []protocol.AgentDirEntry
 	dirPickerOpen        bool
+	workspaceQuery       string
 	historyOpen          bool
+	historyScope         int    // 0=current workspace, 1=all workspaces
+	historyOrigin        string // ""=all, "cli", "client"
+	historyQuery         string
+	historyReqID         string
+	historyReqAgentID    string
 	conversationID       string
 	recentSessions       []protocol.AgentHistoryItem
 	messages             []*agentChatMessage
@@ -105,6 +111,8 @@ type sessionAgentState struct {
 	discardedRuns        map[string]struct{}
 	discardedOrder       []string
 	draft                string
+	composerHandle       ui.Handle
+	composerFocusPending bool
 	statusBanner         string
 	errText              string
 	msgSeq               int
@@ -112,6 +120,7 @@ type sessionAgentState struct {
 	ptyScreen          *terminal.Screen
 	ptyInput           ptyInputEncoder
 	ptySelection       terminalSelectionController
+	ptyMouse           terminalMouseController
 	ptyHandle          ui.Handle
 	ptyFocusPending    bool
 	ptyReady           bool
@@ -120,6 +129,9 @@ type sessionAgentState struct {
 	ptyError           string
 	ptyDraft           string
 	ptyActiveRequestID string
+	ptyAgentID         string
+	ptyCwd             string
+	ptyConversationID  string
 	ptyDesiredCols     int
 	ptyDesiredRows     int
 	ptySentCols        int
@@ -143,6 +155,7 @@ type sessionAgentState struct {
 func newSessionAgentState() *sessionAgentState {
 	return &sessionAgentState{
 		ptyScreen:     terminal.NewScreen(protocol.TerminalDefaultCols, protocol.TerminalDefaultRows),
+		ptyMouse:      terminalMouseController{downButton: -1},
 		discardedRuns: make(map[string]struct{}),
 		cockpit:       newAgentCockpitState(),
 	}
@@ -617,7 +630,27 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 		cs.updateSessionUI(func() {})
 	case protocol.AgentMsgHistory:
 		as.mu.Lock()
-		as.recentSessions = append([]protocol.AgentHistoryItem(nil), msg.Sessions...)
+		if msg.RequestID != "" && as.historyReqID != "" && msg.RequestID != as.historyReqID {
+			as.mu.Unlock()
+			return
+		}
+		reqAgent := strings.ToLower(strings.TrimSpace(as.historyReqAgentID))
+		if msg.RequestID != "" && msg.RequestID == as.historyReqID {
+			as.historyReqID = ""
+			as.historyReqAgentID = ""
+		}
+		if reqAgent == "" {
+			as.recentSessions = append([]protocol.AgentHistoryItem(nil), msg.Sessions...)
+		} else {
+			merged := make([]protocol.AgentHistoryItem, 0, len(as.recentSessions)+len(msg.Sessions))
+			for _, existing := range as.recentSessions {
+				if !strings.EqualFold(strings.TrimSpace(existing.AgentID), reqAgent) {
+					merged = append(merged, existing)
+				}
+			}
+			merged = append(merged, msg.Sessions...)
+			as.recentSessions = merged
+		}
 		as.mu.Unlock()
 		cs.updateSessionUI(func() {})
 	case protocol.AgentMsgEvent:
@@ -691,8 +724,12 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 			as.ptyResizeTimer.Stop()
 			as.ptyResizeTimer = nil
 		}
+		as.ptyAgentID = ""
+		as.ptyCwd = ""
+		as.ptyConversationID = ""
 		as.ptyScrollSeq++
 		as.mu.Unlock()
+		as.ptyMouse.reset()
 		as.ptyOpenSent.Store(false)
 		as.ptyScreen.Write([]byte(fmt.Sprintf("\r\n[%s: %d]\r\n", tr("Agent exited"), msg.ExitCode)))
 		cs.updateSessionUI(func() {})
@@ -828,6 +865,8 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 			closePTY = true
 		} else if as.viewMode == 1 && (agentChanged || cwdChanged) {
 			reopenPTY = true
+		} else if (agentChanged || cwdChanged) && as.ptyOpenSent.Load() {
+			closePTY = true
 		}
 	} else if as.viewMode == 1 || as.ptyOpenSent.Load() || as.ptyReady {
 		closePTY = true
@@ -926,7 +965,7 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 		as.pendingAuthorizeCwd = ""
 		as.pendingAuthorizeReqID = ""
 	}
-	if as.viewMode == 1 && targetRunID == "" {
+	if (as.viewMode == 1 || (reqID != "" && reqID == as.ptyActiveRequestID)) && targetRunID == "" {
 		errCode := strings.ToLower(strings.TrimSpace(msg.ErrorCode))
 		isTransient := isTransientAgentPtyErrorCode(errCode)
 		isFatal := (reqID != "" && reqID == as.ptyActiveRequestID && !as.ptyReady) ||
@@ -936,7 +975,11 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 			as.ptyError = errText
 			as.ptyReady = false
 			as.ptyActiveRequestID = ""
+			as.ptyAgentID = ""
+			as.ptyCwd = ""
+			as.ptyConversationID = ""
 			as.ptyOpenSent.Store(false)
+			as.ptyMouse.reset()
 			if as.ptyResizeTimer != nil {
 				as.ptyResizeTimer.Stop()
 				as.ptyResizeTimer = nil
