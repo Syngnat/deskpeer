@@ -108,6 +108,14 @@ type StageHolePresenter interface {
 	SetStageHole(x, y, w, h int)
 }
 
+// PrimeablePresenter is implemented by native presenters that can render a
+// decoded surface into their backing swapchain/layer while hidden so the
+// subsequent SetVisible(true) reveals a fresh frame without flashing a stale
+// pre-occlusion buffer.
+type PrimeablePresenter interface {
+	PrimeSurface(ctx context.Context, surface media.DecodedSurface) error
+}
+
 // IsNativeDisabled reports whether direct-to-display native presentation is
 // disabled via DESKPEER_DISPLAY_NATIVE=0.
 func IsNativeDisabled() bool {

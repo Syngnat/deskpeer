@@ -1432,3 +1432,22 @@
 - **证据**：`.github/workflows/release.yml`、`internal/repoguard/workflow_contract_test.go`（`TestReleaseWorkflowMobileManifestUsesCanonicalTagURLs`）、Android `UpdateSourceConfigTest.kt` / `UpdateErrorGuideTest.kt`、iOS `DeskPeerCoreVerify` / `DeskPeerCoreTests.swift`。
 - **Seen**：1×（2026-12-13）
 - **正确做法**：凡是在 Draft Release 阶段生成的静态清单，所有对外 URL 均从确定性 `tag` 与文件名构造并增加反 `untagged-` 断言；镜像测速与实际请求使用一致的直连优先策略，双源回退严禁吞掉主源根因。
+
+### L-146 零拷贝原生视频子窗在 IME 连续打字期间必须带滞回保持窗口，且隐藏前先同步位图、恢复前先 `PrimeSurface`
+
+- **规则**：
+  1. **IME 拼音组合结束（`InputText` / 空 `InputCompose`）时立即隐藏预编辑浮条，但原生子窗让位须保持短暂滞回窗口（`imeComposeHoldDuration = 2.5s`，使用纯 `atomic.Bool` 的 `imeOccludeHoldAtomic` 保持 `isVideoStageOccluded` 零分配热路径）**：连续输入多词中文或中英混输时严禁每上屏一个词就反复 `SetVisible(true)` / `SetVisible(false)` 开关 Windows D3D11 子 HWND；仅在停止输入超过滞回窗口或失焦/`releaseHeldKeys`/关会话时才恢复零拷贝子窗。
+  2. **从零拷贝切回 MyGo 遮挡态时，必须先完成 `populateFrameFromDecodedSurface` / `syncPresentedSurfaceToBitmap` 再调用 `SetVisible(false)`**：避免 3–8ms GPU 回读期间子 HWND 已消失而暴露黑屏/陈旧帧。
+  3. **从遮挡态恢复零拷贝显示时，必须先调用 `PrimeablePresenter.PrimeSurface` 将当前最新帧写入隐藏态 SwapChain/Layer，成功后再调用 `SetVisible(true)`**：彻底消除 `SetVisible(true)` 先把打字前陈旧 DXGI Front Buffer 亮出来造成闪屏的缺陷。
+- **原因**：2026-12-14 用户升级 `v0.1.21` 在 Windows AV1（D3D11VA + D3D11 子 HWND 零拷贝）控制 Mac 时反馈“现在打字画面一闪一闪的”。排查确认每次中文上屏/起打都 1–3 Hz 反复开关子 HWND，且隐藏前未先同步位图、显示前未先 `PrimeSurface` 刷新后台缓冲。
+- **证据**：`internal/display/presenter.go`（`PrimeablePresenter`）、`internal/display/presenter_windows.go`、`internal/display/presenter_darwin.go`、`cmd/deskpeer/session_ime.go`、`cmd/deskpeer/video_presenter_bridge.go`、`cmd/deskpeer/session_ime_caret_test.go`（`TestIMEContinuousTypingAvoidsPresenterToggleAndPrimesBeforeShow`）、`internal/display/presenter_test.go`（`TestMockPresenterPrimeSurfaceRendersWhileHidden`）。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：所有高频间歇性遮挡（如 IME 连续输入）均须加原子滞回窗口，且所有原生视频层显示/隐藏切换必须遵循“隐藏前先回填下层、显示前先 Prime 当前帧”的原子视觉顺序。
+
+### L-147 Android `ApiClient` 新增请求体 DTO 必须同步注册 `serializeRequestBody` 并配单测覆盖
+
+- **规则**：Android `core/net/ApiClient.kt` 采用显式 `when (body)` 分发 `serializeRequestBody`，任何新增 `POST`/`PUT`/`PATCH` 请求模型（如 `RemoteUpdateDeviceRequest`、`RemoteUpdateAllRequest`）都必须同步加入 `serializeRequestBody` 并在 `RemoteUpdateApiSerializationTest.kt` 中覆盖序列化与反序列化测试；严禁只写接口方法与纯策略单测而遗漏 `ApiClient` 序列化入口。
+- **原因**：2026-12-14 用户反馈“移动端一键更新别的设备会一直失败”。排查证实 `v0.1.19` 上线远程一键更新时在 `ApiClient.kt` 新增了 `triggerDeviceUpdate` 与 `triggerUpdateAllDevices`，却漏把 `RemoteUpdateDeviceRequest` 与 `RemoteUpdateAllRequest` 加入 `serializeBody`，导致每次点击都在发包前抛出 `IllegalStateException: unsupported request body type`。
+- **证据**：`android/app/src/main/java/top/syngnat/deskpeer/core/net/ApiClient.kt`、`android/app/src/test/java/top/syngnat/deskpeer/core/net/RemoteUpdateApiSerializationTest.kt`。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：新增 Android `ApiClient` 接口时必须同时跑过真实序列化路径测试，验证所有请求体类型均可无异常编码为预期 JSON 字段。

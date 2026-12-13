@@ -63,11 +63,7 @@ data class HealthPingResult(
 )
 
 class ApiClient(private val secureStore: SecureStore) {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        explicitNulls = false
-    }
+    private val json = defaultJson
     private val mediaType = "application/json; charset=utf-8".toMediaType()
     private val refreshMutex = Mutex()
 
@@ -549,22 +545,7 @@ class ApiClient(private val secureStore: SecureStore) {
         return http.newCall(requestBuilder.build()).execute()
     }
 
-    private fun serializeBody(body: Any): String = when (body) {
-        is CreateDeviceRequest -> json.encodeToString(CreateDeviceRequest.serializer(), body)
-        is CustomIceRequest -> json.encodeToString(CustomIceRequest.serializer(), body)
-        is AccountPreferences -> json.encodeToString(AccountPreferences.serializer(), body)
-        is UpdatePreferencesRequest -> json.encodeToString(UpdatePreferencesRequest.serializer(), body)
-        is DevicePatch -> json.encodeToString(DevicePatch.serializer(), body)
-        is WakeDeviceRequest -> json.encodeToString(WakeDeviceRequest.serializer(), body)
-        is Map<*, *> -> buildJsonObject {
-            body.forEach { (key, value) ->
-                if (key is String && value != null) {
-                    put(key, JsonPrimitive(value.toString()))
-                }
-            }
-        }.toString()
-        else -> error("unsupported request body type ${body::class.java.name}")
-    }
+    private fun serializeBody(body: Any): String = serializeRequestBody(json, body)
     private fun parseError(status: Int, text: String): ApiException {
         return runCatching {
             val element = json.parseToJsonElement(text)
@@ -580,6 +561,31 @@ class ApiClient(private val secureStore: SecureStore) {
 
     companion object {
         private val QR_ID_REGEX = Regex("^[A-Za-z0-9._-]{4,128}$")
+
+        internal val defaultJson = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+            explicitNulls = false
+        }
+
+        internal fun serializeRequestBody(json: Json, body: Any): String = when (body) {
+            is CreateDeviceRequest -> json.encodeToString(CreateDeviceRequest.serializer(), body)
+            is CustomIceRequest -> json.encodeToString(CustomIceRequest.serializer(), body)
+            is AccountPreferences -> json.encodeToString(AccountPreferences.serializer(), body)
+            is UpdatePreferencesRequest -> json.encodeToString(UpdatePreferencesRequest.serializer(), body)
+            is DevicePatch -> json.encodeToString(DevicePatch.serializer(), body)
+            is WakeDeviceRequest -> json.encodeToString(WakeDeviceRequest.serializer(), body)
+            is RemoteUpdateDeviceRequest -> json.encodeToString(RemoteUpdateDeviceRequest.serializer(), body)
+            is RemoteUpdateAllRequest -> json.encodeToString(RemoteUpdateAllRequest.serializer(), body)
+            is Map<*, *> -> buildJsonObject {
+                body.forEach { (key, value) ->
+                    if (key is String && value != null) {
+                        put(key, JsonPrimitive(value.toString()))
+                    }
+                }
+            }.toString()
+            else -> error("unsupported request body type ${body::class.java.name}")
+        }
 
         fun parseCloudflareRayPop(cfRay: String?): String? {
             val trimmed = cfRay?.trim().orEmpty()

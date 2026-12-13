@@ -2,8 +2,12 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/internal/display"
+	"syngnat.top/deskpeer/internal/media"
 )
 
 func TestComputeIMECaretRectFitFollowsRemotePointer(t *testing.T) {
@@ -78,8 +82,14 @@ func TestIMEPreeditSplitPositionAndLifecycle(t *testing.T) {
 		t.Fatalf("right-edge preedit left = %v overflows stage width %v", leftNearRight, bounds.W)
 	}
 
-	// End-to-end compose -> snapshot + occlusion -> commit clears both.
+	// End-to-end compose -> snapshot + occlusion -> commit clears preedit pill
+	// immediately while holding occlusion across rapid word transitions (L-146).
+	prevHold := imeComposeHoldDuration
+	imeComposeHoldDuration = 35 * time.Millisecond
+	t.Cleanup(func() { imeComposeHoldDuration = prevHold })
+
 	cs, _, _ := newTestIMESession(t, false)
+	t.Cleanup(cs.clearIMEOccludeHold)
 	cs.firstFrameReady.Store(true)
 	if isVideoStageOccluded(cs) {
 		t.Fatal("idle session should not be occluded")
@@ -96,13 +106,185 @@ func TestIMEPreeditSplitPositionAndLifecycle(t *testing.T) {
 	if text, _ := cs.imeComposeSnapshot(); text != "" {
 		t.Fatalf("imeComposeSnapshot after commit = %q, want empty", text)
 	}
-	if isVideoStageOccluded(cs) {
-		t.Fatal("committing IME text must clear occlusion")
+	if !isVideoStageOccluded(cs) {
+		t.Fatal("IME commit must hold occlusion across brief word gaps to prevent HWND hide/show flicker")
 	}
-	// Focus loss / releaseHeldKeys must also clear stale preedit text.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && isVideoStageOccluded(cs) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if isVideoStageOccluded(cs) {
+		t.Fatal("IME occlusion hold must clear automatically once typing pauses")
+	}
+	// Focus loss / releaseHeldKeys must immediately clear both preedit text and hold.
 	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputCompose, Text: "pinyin", Caret: 6})
 	cs.releaseHeldKeys()
 	if text, _ := cs.imeComposeSnapshot(); text != "" {
 		t.Fatalf("imeComposeSnapshot after releaseHeldKeys = %q, want empty", text)
 	}
+	if isVideoStageOccluded(cs) {
+		t.Fatal("releaseHeldKeys must clear IME occlusion hold immediately")
+	}
+}
+
+// TestIMEContinuousTypingAvoidsPresenterToggleAndPrimesBeforeShow guards the
+// 2026-12-14 field report ("更新了最新版了，现在打字画面一闪一闪的"):
+//  1. Syncs bitmap from GPU surface BEFORE calling SetVisible(false).
+//  2. Typing multiple consecutive Chinese words + mid-sentence ASCII keeps the
+//     native child HWND stably hidden with ZERO hide/show toggles between words.
+//  3. After typing pauses, PrimeSurface renders the live frame into the hidden
+//     swapchain BEFORE SetVisible(true) so no stale pre-typing buffer flashes.
+func TestIMEContinuousTypingAvoidsPresenterToggleAndPrimesBeforeShow(t *testing.T) {
+	prevHold := imeComposeHoldDuration
+	imeComposeHoldDuration = 250 * time.Millisecond
+	t.Cleanup(func() { imeComposeHoldDuration = prevHold })
+
+	mockP := display.NewMockPresenter()
+	prevFactory := newVideoPresenterFn
+	newVideoPresenterFn = func() display.VideoPresenter { return mockP }
+	t.Cleanup(func() { newVideoPresenterFn = prevFactory })
+
+	a := &app{}
+	cs, _, _ := newTestIMESession(t, false)
+	cs.app = a
+	cs.id = "ime-flicker-test"
+	cs.done = make(chan struct{})
+	t.Cleanup(cs.clearIMEOccludeHold)
+	a.session = cs
+	a.activeSessionID = cs.id
+	a.sessions = []*controllerSession{cs}
+	cs.activeTab.Store(true)
+	cs.firstFrameReady.Store(true)
+	cs.initNativePresenterBridge()
+	cs.videoPresent.invalidateFn = func() {}
+	cs.presenterBridge.mu.Lock()
+	cs.presenterBridge.presenter = mockP
+	cs.presenterBridge.initAttempted = true
+	cs.presenterBridge.visible = false
+	cs.presenterBridge.needsPresent = true
+	cs.presenterBridge.mu.Unlock()
+	if err := mockP.Init(0xCAFE, 1920, 1080, true); err != nil {
+		t.Fatalf("mockP.Init: %v", err)
+	}
+	mockP.SetVisible(false)
+
+	stageRect := ui.Rect{X: 0, Y: 0, W: 960, H: 540}
+	// Verify CPUPlanes() runs while presenter is STILL visible on the initial
+	// visible -> occluded transition (prevents blank/stale MyGo flash).
+	var cpuPlanesSawVisible bool
+	var cpuPlanesChecked bool
+	makeSurf := func(id uintptr, checkOrder bool) *decodedVideoFrame {
+		var surf media.DecodedSurface = &mockDecodedSurfaceStub{w: 1920, h: 1080, handle: id}
+		if checkOrder {
+			surf = &orderCheckDecodedSurface{
+				mockDecodedSurfaceStub: &mockDecodedSurfaceStub{w: 1920, h: 1080, handle: id},
+				onCPUPlanes: func() {
+					if !cpuPlanesChecked {
+						cpuPlanesChecked = true
+						cpuPlanesSawVisible = mockP.Visible()
+					}
+				},
+			}
+		}
+		return &decodedVideoFrame{
+			nativeSurface: surf,
+			sourceWidth:   1920,
+			sourceHeight:  1080,
+		}
+	}
+
+	// Idle frame: primes while hidden and then shows presenter cleanly.
+	cs.stageVideoFrame(makeSurf(0x1001, false), "", nil)
+	cs.commitPendingVideoFrame()
+	if !cs.nativeStageDrawHook(stageRect, stageRect, 1920, 1080, 2.0, sessionFitContain, 0.5, 0.5) {
+		t.Fatal("expected idle frame to use native presenter")
+	}
+	if !mockP.Visible() {
+		t.Fatal("expected presenter visible on idle frame")
+	}
+	if mockP.PrimedWhileHidden() != 1 {
+		t.Fatalf("initial show PrimedWhileHidden = %d, want 1 (must prime before SetVisible(true))", mockP.PrimedWhileHidden())
+	}
+	togglesBeforeTyping := mockP.VisibilityToggles()
+
+	// Simulate typing 5 consecutive Chinese words with fresh frames arriving at each step.
+	words := []struct{ pinyin, hanzi string }{
+		{"gengxin", "更新"},
+		{"le", "了"},
+		{"zuixin", "最新"},
+		{"ban", "版"},
+		{"dazi", "打字"},
+	}
+	for i, w := range words {
+		cs.handleInput(nil, ui.InputEvent{Kind: ui.InputCompose, Text: w.pinyin, Caret: len(w.pinyin)})
+		cs.stageVideoFrame(makeSurf(uintptr(0x2000+i*2), i == 0), "", nil)
+		cs.commitPendingVideoFrame()
+		if cs.nativeStageDrawHook(stageRect, stageRect, 1920, 1080, 2.0, sessionFitContain, 0.5, 0.5) {
+			t.Fatalf("word %d compose: presenter must stay occluded", i)
+		}
+		if mockP.Visible() {
+			t.Fatalf("word %d compose: presenter unexpectedly visible", i)
+		}
+		if i == 0 && (!cpuPlanesChecked || !cpuPlanesSawVisible) {
+			t.Fatalf("word 0 compose: CPUPlanes must run BEFORE SetVisible(false) (checked=%v sawVisible=%v)", cpuPlanesChecked, cpuPlanesSawVisible)
+		}
+
+		// Commit word: preedit disappears immediately, but presenter MUST NOT toggle visible.
+		cs.handleInput(nil, ui.InputEvent{Kind: ui.InputText, Text: w.hanzi})
+		if txt, _ := cs.imeComposeSnapshot(); txt != "" {
+			t.Fatalf("word %d commit: stale preedit %q", i, txt)
+		}
+		cs.stageVideoFrame(makeSurf(uintptr(0x2001+i*2), false), "", nil)
+		cs.commitPendingVideoFrame()
+		if cs.nativeStageDrawHook(stageRect, stageRect, 1920, 1080, 2.0, sessionFitContain, 0.5, 0.5) {
+			t.Fatalf("word %d commit: presenter toggled back on between words (causes typing flicker)", i)
+		}
+		if mockP.Visible() {
+			t.Fatalf("word %d commit: presenter unexpectedly visible during typing hold", i)
+		}
+	}
+
+	// Only ONE visibility toggle (visible -> hidden on word 0) across all 5 words!
+	if got := mockP.VisibilityToggles() - togglesBeforeTyping; got != 1 {
+		t.Fatalf("visibility toggles across 5 typed words = %d, want exactly 1 (zero word-to-word flicker)", got)
+	}
+
+	// Once typing pauses past imeComposeHoldDuration, presenter primes the latest
+	// frame while hidden and THEN restores visibility without dropping a frame.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && isVideoStageOccluded(cs) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if isVideoStageOccluded(cs) {
+		t.Fatal("IME hold did not expire after typing pause")
+	}
+	beforePrime := mockP.PrimedWhileHidden()
+	beforeDrops := mockP.Stats().DroppedFrames
+	cs.stageVideoFrame(makeSurf(0x3001, false), "", nil)
+	cs.commitPendingVideoFrame()
+	if !cs.nativeStageDrawHook(stageRect, stageRect, 1920, 1080, 2.0, sessionFitContain, 0.5, 0.5) {
+		t.Fatal("expected native presenter to resume after typing hold expired")
+	}
+	if !mockP.Visible() {
+		t.Fatal("expected presenter visible after typing hold expired")
+	}
+	if mockP.PrimedWhileHidden() != beforePrime+1 {
+		t.Fatalf("resume after IME hold PrimedWhileHidden = %d -> %d, want +1 (must prime fresh frame before showing)",
+			beforePrime, mockP.PrimedWhileHidden())
+	}
+	if mockP.Stats().DroppedFrames != beforeDrops {
+		t.Fatalf("resume after IME hold dropped frames: %d -> %d", beforeDrops, mockP.Stats().DroppedFrames)
+	}
+}
+
+type orderCheckDecodedSurface struct {
+	*mockDecodedSurfaceStub
+	onCPUPlanes func()
+}
+
+func (s *orderCheckDecodedSurface) CPUPlanes() ([][]byte, []int, bool) {
+	if s.onCPUPlanes != nil {
+		s.onCPUPlanes()
+	}
+	return s.mockDecodedSurfaceStub.CPUPlanes()
 }

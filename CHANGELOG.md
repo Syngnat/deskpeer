@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.22
+
+### 中文
+
+- **修复**：修复 Windows 控制端在硬件解码零拷贝模式下连续打字时画面一闪一闪的问题，打字上屏与停顿切换全程平滑不闪烁。
+- **修复**：修复移动端点击单机更新或一键更新全部被控端设备时一直失败的问题。
+
+#### 技术细节
+
+- 远控打字防闪烁与零拷贝原子切换（L-146）：在 `internal/display/presenter.go` 新增 `PrimeablePresenter.PrimeSurface` 并由 `presenter_windows.go`、`presenter_darwin.go` 与 `mock_presenter.go` 实现，恢复零拷贝显示前先将当前最新帧写入隐藏态 SwapChain/Layer 再调用 `SetVisible(true)`；在 `cmd/deskpeer/video_presenter_bridge.go` 将隐藏前的 GPU 表面位图同步（`populateFrameFromDecodedSurface` / `syncPresentedSurfaceToBitmap`）提前至 `SetVisible(false)` 之前执行；在 `cmd/deskpeer/session_ime.go` 新增零分配原子滞回保持窗口 `imeComposeHoldDuration`（2.5s），上屏立即隐藏预编辑浮条但避免词与词之间反复开关 Win32 D3D11 子 HWND。
+- 移动端远程更新请求序列化修复（L-147）：在 `android/app/src/main/java/top/syngnat/deskpeer/core/net/ApiClient.kt` 的 `serializeRequestBody` 补齐 `RemoteUpdateDeviceRequest` 与 `RemoteUpdateAllRequest` 分支，修复点击单机或批量更新被控端前抛出 `unsupported request body type` 的问题，并新增 `RemoteUpdateApiSerializationTest.kt` 覆盖全部请求体 DTO 序列化。
+
+### English
+
+- **Fixed**: fixed screen flickering while typing continuously on Windows controllers using zero-copy hardware decoding, keeping transitions smooth during and after composition.
+- **Fixed**: fixed one-click single-device and fleet-wide remote host updates always failing on Android.
+
+#### Technical Details
+
+- Typing flicker elimination & atomic native presenter transitions (L-146): added `PrimeablePresenter.PrimeSurface` in `internal/display/presenter.go` (implemented by `presenter_windows.go`, `presenter_darwin.go`, and `mock_presenter.go`) so hidden swapchains/layers receive the live frame before `SetVisible(true)`; moved `populateFrameFromDecodedSurface` / `syncPresentedSurfaceToBitmap` strictly ahead of `SetVisible(false)` in `cmd/deskpeer/video_presenter_bridge.go`; added a lock-free atomic `imeComposeHoldDuration` (2.5s) typing hysteresis window in `cmd/deskpeer/session_ime.go` so multi-word IME input clears the preedit pill immediately without toggling the Win32 D3D11 child HWND between words.
+- Android remote-update request serialization fix (L-147): added `RemoteUpdateDeviceRequest` and `RemoteUpdateAllRequest` to `ApiClient.serializeRequestBody` in `android/app/src/main/java/top/syngnat/deskpeer/core/net/ApiClient.kt`, fixing the immediate `unsupported request body type` error on single and batch remote host updates, covered by `RemoteUpdateApiSerializationTest.kt`.
+
 ## 0.1.21
 
 ### 中文
