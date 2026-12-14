@@ -94,6 +94,16 @@ func (a *agent) windowsServiceInstallDir() (string, bool) {
 	return dir, true
 }
 
+func cleanAgentUpdateLeftoversAsync() {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	var dummy agent
+	if dir, ok := dummy.windowsServiceInstallDir(); ok {
+		updatecache.CleanStagingLeftoversAsync(dir)
+	}
+}
+
 // canRemoteSelfUpdate reports whether this host can safely execute an
 // Ed25519-verified remote self-update right now (either via the running
 // DeskPeer desktop app or unattended Windows DeskPeerService install dir).

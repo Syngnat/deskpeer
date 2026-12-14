@@ -44,6 +44,7 @@ type updateState struct {
 	showTechnicalNotes bool
 	phase              updatePhase
 	release            *mygo.Update
+	signedManifest     *updatecache.SignedManifest
 	errorText          string
 
 	downloaded  int64
@@ -143,6 +144,7 @@ func (a *app) startUpdateChecks() {
 	}
 	a.ensureUpdateSource()
 	go func() {
+		cleanDesktopUpdateLeftoversAsync()
 		if canMoveMacAppToApplications() {
 			a.update(func() {
 				if !a.hostApprovalOpen {
@@ -150,7 +152,7 @@ func (a *app) startUpdateChecks() {
 				}
 			})
 		}
-		if !mygo.Updater.Enabled() {
+		if !a.desktopUpdaterEnabled() {
 			return
 		}
 		time.Sleep(10 * time.Second)
@@ -200,37 +202,45 @@ func (a *app) checkForUpdates(show bool) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		release, err := mygo.Updater.Check(ctx)
+		release, manifest, err := a.checkDesktopUpdate(ctx)
 		a.updates.checkInFlight.Store(false)
 		a.update(func() {
 			if !proceed || a.updates.phase == updateDownloading || a.updates.phase == updateInstalling || a.updates.phase == updateReady {
 				return
 			}
-			a.applyUpdateCheck(release, err)
+			a.applyUpdateCheckWithManifest(release, manifest, err)
 		})
 	}()
 }
 
 func (a *app) applyUpdateCheck(release *mygo.Update, err error) {
+	a.applyUpdateCheckWithManifest(release, nil, err)
+}
+
+func (a *app) applyUpdateCheckWithManifest(release *mygo.Update, manifest *updatecache.SignedManifest, err error) {
 	switch {
 	case errors.Is(err, mygo.ErrUpdatesDisabled):
 		a.updates.phase = updateDisabled
 		a.updates.release = nil
+		a.updates.signedManifest = nil
 		a.updates.errorText = disabledUpdateMessage(currentInstallIssue())
 		a.availableUpdateVersion = ""
 	case err != nil:
 		a.updates.phase = updateError
 		a.updates.release = nil
+		a.updates.signedManifest = nil
 		a.updates.errorText = err.Error()
 		a.availableUpdateVersion = ""
 	case release == nil:
 		a.updates.phase = updateUpToDate
 		a.updates.release = nil
+		a.updates.signedManifest = nil
 		a.updates.errorText = ""
 		a.availableUpdateVersion = ""
 	default:
 		a.updates.phase = updateAvailable
 		a.updates.release = release
+		a.updates.signedManifest = manifest
 		a.updates.errorText = ""
 		a.availableUpdateVersion = "v" + strings.TrimPrefix(strings.TrimSpace(release.Version), "v")
 	}
@@ -280,6 +290,7 @@ func (a *app) downloadUpdate() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	release := a.updates.release
+	manifest := a.updates.signedManifest
 	a.updates.downloadSeq++
 	seq := a.updates.downloadSeq
 	a.updates.activeSeq.Store(seq)
@@ -294,13 +305,6 @@ func (a *app) downloadUpdate() {
 	a.updates.lastBytes = 0
 	a.updates.cancel = cancel
 
-	installFn := a.updates.installRelease
-	if installFn == nil {
-		installFn = func(ctx context.Context, rel *mygo.Update, onProgress func(downloaded, total int64)) error {
-			return rel.Install(ctx, onProgress)
-		}
-	}
-
 	go func() {
 		a.updates.installMu.Lock()
 		defer a.updates.installMu.Unlock()
@@ -310,7 +314,7 @@ func (a *app) downloadUpdate() {
 			return
 		}
 
-		err := installFn(ctx, release, func(downloaded, total int64) {
+		err := a.installDesktopUpdate(ctx, release, manifest, func(downloaded, total int64) {
 			a.dispatchUpdateUI(func() { a.recordUpdateProgress(seq, downloaded, total) })
 		})
 		userCanceled := ctx.Err() != nil

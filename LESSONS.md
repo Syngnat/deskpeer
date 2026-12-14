@@ -1514,3 +1514,10 @@
 - **Seen**：1×（2026-12-14）
 - **正确做法**：凡跨客户端/CLI 双存储目录的外部 Agent 历史续接，必须先核实真实二进制的数据目录隔离机制，并在控制端同步完成 PTY 启动上下文校验与对话流历史消息回填。
 
+### L-154 Windows/Linux 自动更新严禁在安装目录父目录创建随机暂存目录，必须固定落盘在 `<installDir>/.update-staging` 内
+
+- **规则**：Windows 与 Linux 端桌面应用手动更新（`cmd/deskpeer/update_controller.go`）、桌面端远程一键更新（`cmd/deskpeer/remote_update_host.go`）以及 Windows 服务无头自更新（`cmd/deskpeer-agent/remote_update.go`），必须统一经由 `internal/updatecache.InstallSignedArchive` 在固定目录 `<installDir>/.update-staging/`（`update.tar.gz`、`app/`、`old/`）内完成验签、解压与原子替换，严禁在 `filepath.Dir(installDir)` 下通过 `os.MkdirTemp` 创建 `.DeskPeer.update-<rand>` 或 `.deskpeer-remote-update-<rand>` 等随机兄弟目录；`CanWriteInstallDir` 也仅探测安装目录自身；仅 macOS 保留 `mygo.Updater` 用于 `.app` 整包退出后替换与 `relaunchUpdated`。
+- **原因**：2026-12-14 用户反馈并附杀软拦截截图显示 `D:\Program_Files\.DeskPeer.update-3309204806\app\DeskPeer.exe` 与 `deskpeer-agent.exe` 每次更新都被杀软干掉，即便将安装目录 `D:\Program_Files\DeskPeer\` 或单次更新路径加入白名单，下次更新目录仍会变化导致信任失效。排查证实：（1）上游 `mygo.Updater`（`updater.go:271`）跨平台统一调用 `os.MkdirTemp(filepath.Dir(target), "."+name+".update-")`，将新二进制解压到安装目录外的随机兄弟路径；（2）`internal/updatecache/selfupdate.go:121` 沿用了 `os.MkdirTemp(filepath.Dir(targetDir), ".deskpeer-remote-update-")` 的同类模式。
+- **证据**：2026-12-14 用户实机杀软拦截截图、`internal/updatecache/selfupdate.go`、`internal/updatecache/selfupdate_test.go`（`TestCanWriteInstallDirDoesNotRequireWritableParent`、`TestInstallSignedArchiveStagesInsideFixedSubdirAndNeverTouchesParent`、`TestCleanStagingLeftoversRespectsActiveMarkerAndCleansOldFiles`、`TestInstallSignedArchiveRejectsReservedStagingEntry`）、`cmd/deskpeer/desktop_updater.go`、`cmd/deskpeer/desktop_updater_test.go`（`TestDesktopInDirUpdaterInstallsIntoFixedStagingDirWithoutTouchingParent`、`TestDesktopRemoteHostUpdateUsesInDirStagingOnWindows`）。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：Windows/Linux 所有自更新路径统一在 `<installDir>/.update-staging/{app,old}` 内完成暂存、`.mygo-files` 清理与 Windows `retryRename` 原子替换，确保杀软对安装目录的信任规则跨版本永久生效，并在重启后通过带 `.in-progress` 保护的 `CleanStagingLeftoversAsync` 回收被旧进程短暂锁住的旧二进制。

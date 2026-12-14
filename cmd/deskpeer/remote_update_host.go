@@ -22,7 +22,7 @@ func (a *app) desktopSelfUpdateEnabled() bool {
 	if a.remoteHostCheckFn != nil {
 		return true
 	}
-	return mygo.Updater.Enabled()
+	return a.desktopUpdaterEnabled()
 }
 
 func (a *app) publishDesktopUpdaterState() {
@@ -104,14 +104,17 @@ func (a *app) executeRemoteHostUpdate(cmd hostsession.RemoteUpdateCommand) {
 	a.writeRemoteHostUpdateStatus(cmd.RequestID, protocol.RemoteUpdatePhaseChecking, cmd.TargetVersion, 0, "")
 	a.ensureUpdateSource()
 
-	checkFn := a.remoteHostCheckFn
-	if checkFn == nil {
-		checkFn = func(ctx context.Context) (*mygo.Update, error) {
-			return mygo.Updater.Check(ctx)
-		}
-	}
 	checkCtx, cancelCheck := context.WithTimeout(context.Background(), 45*time.Second)
-	release, err := checkFn(checkCtx)
+	var (
+		release  *mygo.Update
+		manifest *updatecache.SignedManifest
+		err      error
+	)
+	if a.remoteHostCheckFn != nil {
+		release, err = a.remoteHostCheckFn(checkCtx)
+	} else {
+		release, manifest, err = a.checkDesktopUpdate(checkCtx)
+	}
 	cancelCheck()
 	if err != nil {
 		msg := err.Error()
@@ -129,19 +132,12 @@ func (a *app) executeRemoteHostUpdate(cmd hostsession.RemoteUpdateCommand) {
 	targetVer := buildinfo.NormalizeVersion(release.Version)
 	a.writeRemoteHostUpdateStatus(cmd.RequestID, protocol.RemoteUpdatePhaseDownloading, targetVer, 0, "")
 
-	installFn := a.updates.installRelease
-	if installFn == nil {
-		installFn = func(ctx context.Context, rel *mygo.Update, onProgress func(downloaded, total int64)) error {
-			return rel.Install(ctx, onProgress)
-		}
-	}
-
 	a.updates.installMu.Lock()
 	a.updates.busyPhase.Store(true)
 	installCtx, cancelInstall := context.WithTimeout(context.Background(), 10*time.Minute)
 	lastPct := -1
 	lastEmit := time.Time{}
-	installErr := installFn(installCtx, release, func(downloaded, total int64) {
+	installErr := a.installDesktopUpdate(installCtx, release, manifest, func(downloaded, total int64) {
 		if total <= 0 {
 			return
 		}
@@ -181,6 +177,7 @@ func (a *app) executeRemoteHostUpdate(cmd hostsession.RemoteUpdateCommand) {
 
 	a.dispatchUpdateUI(func() {
 		a.updates.release = release
+		a.updates.signedManifest = manifest
 		a.updates.phase = updateReady
 		a.updates.busyPhase.Store(true)
 		a.availableUpdateVersion = "v" + targetVer
