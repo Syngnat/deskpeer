@@ -7,24 +7,32 @@
 - **新增**：Windows 安装程序首次安装时自动安装并启动后台系统服务与虚拟显示器驱动，开箱支持锁屏、UAC 画面与合盖远程控制。
 - **修复**：修复 Windows 笔记本合盖或关闭显示器后虽显示在线却无法连接或断流的问题，自动启用虚拟显示器维持画面并在断连后恢复。
 - **修复**：修复 Windows 11 开机自启时桌面弹出黑色终端窗口的问题。
+- **修复**：修复 macOS 控制 Windows 时在硬件编码（HEVC / H.264 / AV1）下画面发白过曝的问题，还原准确色彩与亮度。
+- **修复**：修复会话中切换到 VP9 后无法切回 AV1、HEVC 或 H.264 的问题。
 - **优化**：为 Windows 后台受控端与无人值守服务补齐完整的软件厂商、产品版本、应用图标与标准权限清单信息，使文件属性与主程序保持一致并减少安全软件误报。
 
 #### 技术细节
 
 - Windows 辅助程序 PE 资源嵌入与 GUI 子系统（L-148 / L-149）：在 `cmd/deskpeer-buildprep/winres.go` 实现零依赖纯 Go COFF `.rsrc` 资源生成器，并在 `cmd/deskpeer-buildprep/main.go` 为 `windows/amd64` 与 `windows/arm64` 构建的 `deskpeer-agent.exe` 与 `deskpeer-service.exe` 注入 `deskpeer_winres_windows_<goarch>.syso`（双语 `VS_VERSION_INFO`、16–256px 图标、`asInvoker` + `PerMonitorV2` 清单）与 `-H=windowsgui` 子系统标志，根治 Windows 11 开机自启弹 Windows Terminal 黑框及安装期闪黑框，由 `cmd/deskpeer-buildprep/winres_test.go`（`debug/pe`）与 `.github/workflows/release.yml`（`Verify Windows PE metadata`）双校验。
 - Windows 安装一站式服务与虚拟屏驱动及合盖自动兜底（L-150）：新增 `cmd/deskpeer-service/setup_install_windows.go`（`setup-install` / `setup-uninstall`）与 `packaging/windows/installer.nsh` 单次 UAC 自动完成防火墙规则、`DeskPeerService` 与 `DeskPeerIddDriver` 安装；`sessionRunner` 对安装期空 `{}` 占位配置静默待命直至首次登录；新增 `internal/vdd/vdd_headless_windows.go`（`HeadlessSession`）与 `cmd/deskpeer-agent/headless_vdd.go`，在 0 显示器、连续无新帧瞬态采集失败或 DXGI 首帧超时时自动挂载虚拟显示器并在断连后恢复物理拓扑。
+- Windows 原生采集色彩空间与 macOS 显示色彩修复（L-151）：在 `internal/media/capture_d3d11_windows.go` 显式关闭 `VideoProcessorSetStreamAutoProcessingMode`（`vtbl[37]=0`）并同时配置 `ID3D11VideoContext` / `ID3D11VideoContext1` 全范围 RGB 输入（`0–255`）与 BT.709 受限范围输出（`16–235` / `DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709`），在 `encoder_d3d11_mft_windows.go` 与 `encoder_nvenc_windows.go` 写入 BT.709 Limited VUI/MediaType 元数据，并在 macOS `darwin_vt_decode_cgo.m` 遵循 `kCMFormatDescriptionExtension_FullRangeVideo`、`presenter_darwin_cgo.m` 显式设置 `CAMetalLayer.colorspace = kCGColorSpaceSRGB`。
+- VP9 切回 AV1 / HEVC / H.264 修复（L-152）：在 `cmd/deskpeer-agent/video_rtp_common.go` 进入 `runNativeMediaVideoRun` 前先调用 `releaseCachedVideoCapture` 释放 VP9 留在 `captureCache` 中的 `DXGIDisplayStream` / `SCStream` 防止重复 `DuplicateOutput` 冲突；在 `cmd/deskpeer/video_native_decoder.go` 切回已用轨时重置共享 FEC 接收环与轨道序号状态，并在首帧遇陈旧包解码失败时先 Reset+PLI 恢复而非一错永久拉黑；在 `cmd/deskpeer/session_controller.go` 改按目标编码计算 `ChromaSubsampling`。
 
 ### English
 
 - **New**: the Windows installer now automatically sets up the background system service and virtual display driver on first install for out-of-the-box lock-screen and headless access.
 - **Fixed**: fixed closed-lid or monitor-off Windows laptops failing to stream while online by automatically attaching a virtual display and restoring displays on disconnect.
 - **Fixed**: fixed Windows 11 popping up a black Windows Terminal console window on boot when autostart is enabled.
+- **Fixed**: fixed overexposed and washed-out highlights when controlling Windows from macOS using hardware encoding (HEVC, H.264, or AV1).
+- **Fixed**: fixed sessions becoming unable to switch back to AV1, HEVC, or H.264 after switching to VP9.
 - **Improved**: added complete publisher, version, icon, and standard manifest metadata to Windows background helpers so their properties match DeskPeer and reduce antivirus false positives.
 
 #### Technical Details
 
 - Windows helper PE resources & GUI subsystem (L-148 / L-149): implemented a zero-dependency pure-Go COFF `.rsrc` generator in `cmd/deskpeer-buildprep/winres.go` and wired `withWindowsResources` plus `-H=windowsgui` into `buildAgent` and `buildWindowsService` in `cmd/deskpeer-buildprep/main.go` for `windows/amd64` and `windows/arm64` (dual-locale `VS_VERSION_INFO`, 16–256px icons, `asInvoker` + `PerMonitorV2` manifest, and `IMAGE_SUBSYSTEM_WINDOWS_GUI` preventing Windows 11 Terminal boot/install popups), verified via `debug/pe` in `cmd/deskpeer-buildprep/winres_test.go` and native `(Get-Item ...).VersionInfo` in `.github/workflows/release.yml`.
 - One-shot Windows service/VDD setup & closed-lid auto-VDD recovery (L-150): added `setup-install` / `setup-uninstall` in `cmd/deskpeer-service/setup_install_windows.go` wired into `packaging/windows/installer.nsh` (single elevated UAC configuring firewall rules, `DeskPeerService`, and `DeskPeerIddDriver`), made `sessionRunner` idle quietly on empty `{}` placeholder configs until first sign-in, and added `vdd.HeadlessSession` + `headlessVDDController` in `cmd/deskpeer-agent` to auto-attach a virtual monitor on zero-monitor / stalled DXGI / first-frame timeout and cleanly restore physical topology on disconnect.
+- Windows native capture color pipeline & macOS presentation color management (L-151): disabled D3D11 `VideoProcessorSetStreamAutoProcessingMode` (`vtbl[37]=0`) and set explicit full-range RGB -> BT.709 limited-range YCbCr color spaces on both `ID3D11VideoContext` (`vtbl[28]`/`vtbl[15]`) and `ID3D11VideoContext1` (`vtbl[74]`/`vtbl[70]`) in `internal/media/capture_d3d11_windows.go`, tagged BT.709 limited metadata in `encoder_d3d11_mft_windows.go` (with safe fallback) and `encoder_nvenc_windows.go`, honored `kCMFormatDescriptionExtension_FullRangeVideo` in `darwin_vt_decode_cgo.m`, and set `CAMetalLayer.colorspace = kCGColorSpaceSRGB` in `presenter_darwin_cgo.m`.
+- VP9-to-AV1/HEVC/H.264 codec switch-back fix (L-152): released warm FFmpeg capture cache (`captureCache`) before entering `runNativeMediaVideoRun` in `cmd/deskpeer-agent/video_rtp_common.go` to eliminate Windows `IDXGIOutputDuplication` collisions, reset shared FEC receiver + cached track sequence state on RTP track switch-back and let `nativeDecodeWorker` recover from a stale first AU via Reset+PLI in `cmd/deskpeer/video_native_decoder.go`, and evaluated `effectiveSharpText444ForCodec` against the target codec in `cmd/deskpeer/session_controller.go`.
 
 ## 0.1.22
 

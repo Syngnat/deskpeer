@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image"
 	"io"
 	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/media"
@@ -582,5 +585,57 @@ func TestRunNativeMediaVideoRunDoesNotDisableNativeOnLockedEncoderStartFailure(t
 	encErr := s.runNativeMediaVideoRun(context.Background(), protocol.VideoCodecH264, capture.Monitor{}, 1280, 720, 60, 4_000_000, false, false, false, 0, videoEncoderFingerprint{}, nil, nil)
 	if !errors.Is(encErr, errVideoCaptureTransient) || s.disableNativeEncoder.Load() {
 		t.Fatalf("locked encoder start returned (%v, disableNative=%v), want errVideoCaptureTransient and disableNative=false", encErr, s.disableNativeEncoder.Load())
+	}
+}
+
+func TestRTPVideoLoopReleasesCaptureCacheBeforeNativeMediaEncode(t *testing.T) {
+	origProbe := probeNativeVideoEncoderFn
+	origOpen := openNativeVideoCaptureSourceFn
+	origRelease := releaseCachedVideoCaptureFn
+	t.Cleanup(func() {
+		probeNativeVideoEncoderFn = origProbe
+		openNativeVideoCaptureSourceFn = origOpen
+		releaseCachedVideoCaptureFn = origRelease
+	})
+
+	var events []string
+	var cacheReleased atomic.Bool
+	releaseCachedVideoCaptureFn = func(s *liveSession) {
+		events = append(events, "release_cache")
+		cacheReleased.Store(true)
+		s.releaseCachedVideoCapture()
+	}
+	probeNativeVideoEncoderFn = func(media.Codec, bool) (string, bool) {
+		return "fake-native", true
+	}
+	openNativeVideoCaptureSourceFn = func(context.Context, capture.Monitor, int, int, int, bool, bool) (nativeVideoCaptureSource, error) {
+		events = append(events, "open_native_capture")
+		if !cacheReleased.Load() {
+			return nil, errors.New("DXGI_ERROR_NOT_CURRENTLY_AVAILABLE: captureCache still holds open duplication")
+		}
+		return nil, context.Canceled
+	}
+
+	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
+		MimeType:  webrtc.MimeTypeH265,
+		ClockRate: 90000,
+	}, "video-hevc", "deskpeer")
+	if err != nil {
+		t.Fatalf("NewTrackLocalStaticRTP: %v", err)
+	}
+	s := newMonitorTestSession([]capture.Monitor{
+		{ID: 0, Bounds: image.Rect(0, 0, 1920, 1080), RefreshRate: 60, Primary: true},
+	})
+	s.videoTracks = map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP{protocol.VideoCodecHEVC: track}
+	s.videoPacketizers = map[protocol.VideoCodec]*videostream.Packetizer{}
+	s.setVideoCodec(protocol.VideoCodecHEVC)
+	s.videoSettings.Store(&protocol.VideoSettings{Width: 1920, Height: 1080, FPS: 60, Codec: protocol.VideoCodecHEVC})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_ = s.rtpVideoLoop(ctx, protocol.VideoCodecHEVC)
+
+	if len(events) < 2 || events[0] != "release_cache" || events[1] != "open_native_capture" {
+		t.Fatalf("event order = %v, want [release_cache open_native_capture] (warm VP9 DXGI/SCK cache must close before native HEVC/H.264 capture opens)", events)
 	}
 }

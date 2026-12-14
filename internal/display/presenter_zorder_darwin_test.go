@@ -18,6 +18,7 @@ var (
 	darwinMaskProbeNoHole            bool
 	darwinMaskProbeWithHole          bool
 	darwinMaskProbeAfterClear        bool
+	darwinLayerColorspaceIsSRGB      bool
 )
 
 func TestMain(m *testing.M) {
@@ -31,7 +32,8 @@ func TestMain(m *testing.M) {
 		darwinLayerProbeHiddenAfterShow,
 		darwinMaskProbeNoHole,
 		darwinMaskProbeWithHole,
-		darwinMaskProbeAfterClear = probeDarwinPresenterLayerZOrderForTest()
+		darwinMaskProbeAfterClear,
+		darwinLayerColorspaceIsSRGB = probeDarwinPresenterLayerZOrderForTest()
 	darwinLayerProbeRan = true
 	os.Exit(m.Run())
 }
@@ -65,5 +67,8 @@ func TestDarwinPresenterMetalLayerZOrderAboveSurfaceSubview(t *testing.T) {
 	}
 	if darwinMaskProbeAfterClear {
 		t.Fatal("CAMetalLayer.mask not detached after clearing the stage hole")
+	}
+	if !darwinLayerColorspaceIsSRGB {
+		t.Fatal("CAMetalLayer.colorspace is not kCGColorSpaceSRGB; Display P3/XDR panels would misrender BT.709/sRGB video")
 	}
 }

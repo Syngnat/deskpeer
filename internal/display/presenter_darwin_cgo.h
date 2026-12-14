@@ -39,10 +39,11 @@ int deskpeer_display_present_bgra(
 void deskpeer_display_destroy(void *handle);
 
 // Test-only probe executed on the main thread to verify real CAMetalLayer
-// attachment, zPosition above a sibling surface subview, and stage-hole mask
-// lifecycle (detached with no hole, attached with a hole, detached on clear).
+// attachment, zPosition above a sibling surface subview, sRGB colorspace, and
+// stage-hole mask lifecycle (detached with no hole, attached with a hole,
+// detached on clear).
 int deskpeer_display_probe_layer_zorder_for_test(double *layerZOut, double *surfaceZOut, int *surfaceSublayersOut, int *hiddenAfterShowOut,
-	int *maskNoHoleOut, int *maskWithHoleOut, int *maskAfterClearOut);
+	int *maskNoHoleOut, int *maskWithHoleOut, int *maskAfterClearOut, int *colorspaceIsSRGBOut);
 
 #ifdef __cplusplus
 }

@@ -49,22 +49,23 @@ type D3D11CaptureStream struct {
 	srcWidth  int
 	srcHeight int
 
-	mu           sync.Mutex
-	device       *comObject
-	devCtx       *comObject
-	dupl         *comObject
-	videoDev     *comObject
-	videoCtx     *comObject
-	vpEnum       *comObject
-	vp           *comObject
-	bgraTex      *comObject
-	bgraInView   *comObject
+	mu                 sync.Mutex
+	device             *comObject
+	devCtx             *comObject
+	dupl               *comObject
+	videoDev           *comObject
+	videoCtx           *comObject
+	videoCtx1          *comObject
+	vpEnum             *comObject
+	vp                 *comObject
+	bgraTex            *comObject
+	bgraInView         *comObject
 	cursorTex          *comObject
 	cursorView         *comObject
 	probeStaging       *comObject
 	probeStagingUsedAt time.Time
 	outPool            []d3d11CapturePoolSlot
-	poolIdx      int
+	poolIdx            int
 
 	hideCursor bool
 	chroma444  bool
@@ -475,6 +476,9 @@ func (s *D3D11CaptureStream) initVideoProcessorOnWorker() error {
 		return fmt.Errorf("%w: QueryInterface(ID3D11VideoContext) failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
 	}
 	s.videoCtx = vCtx
+	if vCtx1, hr1 := comQueryInterface(vCtx, &iidID3D11VideoCtx1); hresultOK(hr1) && vCtx1 != nil {
+		s.videoCtx1 = vCtx1
+	}
 
 	vpFPS := d3d11VideoProcessorFPS(s.fps)
 	content := d3d11VideoProcessorContentDesc{
@@ -786,6 +790,8 @@ func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (Fra
 		streamCount = 2
 	}
 
+	s.configureCaptureVideoProcessorColorSpaceOnWorker(streamCount)
+
 	// ID3D11VideoContext::VideoProcessorBlt is slot 53.
 	hr, _, _ := syscall.SyscallN(
 		s.videoCtx.vtbl[53],
@@ -815,6 +821,44 @@ func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (Fra
 		pts:       time.Duration(time.Now().UnixNano()),
 		rects:     rects,
 	}, nil
+}
+
+// configureCaptureVideoProcessorColorSpaceOnWorker disables GPU driver video
+// auto-processing (which defaults to TRUE in D3D11 and lets Intel/AMD/NVIDIA
+// dynamic contrast / vivid enhancements overexpose captured desktops) and sets
+// explicit full-range RGB (0..255) input -> BT.709 limited-range (16..235) YCbCr
+// output color spaces on both ID3D11VideoContext and ID3D11VideoContext1.
+//
+// All called methods are void COM methods (no Enable arg on ColorSpace setters;
+// RAX return value is uninitialized and must be ignored).
+func (s *D3D11CaptureStream) configureCaptureVideoProcessorColorSpaceOnWorker(streamCount uintptr) {
+	if s.videoCtx == nil || s.videoCtx.vtbl == nil || s.vp == nil {
+		return
+	}
+	inSpace := d3d11CaptureVideoProcessorColorSpace{Usage: d3d11CaptureFullRGBColorSpace}
+	outSpace := d3d11CaptureVideoProcessorColorSpace{Usage: d3d11CaptureBT709LimitedYCbCrColorSpace}
+	for idx := uintptr(0); idx < streamCount; idx++ {
+		// ID3D11VideoContext::VideoProcessorSetStreamAutoProcessingMode(vp, idx, FALSE) is slot 37.
+		if s.videoCtx.vtbl[37] != 0 {
+			_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[37], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), idx, 0)
+		}
+		// ID3D11VideoContext::VideoProcessorSetStreamColorSpace(vp, idx, &inSpace) is slot 28.
+		if s.videoCtx.vtbl[28] != 0 {
+			_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[28], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), idx, uintptr(unsafe.Pointer(&inSpace)))
+		}
+		// ID3D11VideoContext1::VideoProcessorSetStreamColorSpace1(vp, idx, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) is slot 74.
+		if s.videoCtx1 != nil && s.videoCtx1.vtbl != nil && s.videoCtx1.vtbl[74] != 0 {
+			_, _, _ = syscall.SyscallN(s.videoCtx1.vtbl[74], uintptr(unsafe.Pointer(s.videoCtx1)), uintptr(unsafe.Pointer(s.vp)), idx, uintptr(dxgiColorSpaceRGBFullG22NoneP709))
+		}
+	}
+	// ID3D11VideoContext::VideoProcessorSetOutputColorSpace(vp, &outSpace) is slot 15.
+	if s.videoCtx.vtbl[15] != 0 {
+		_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[15], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), uintptr(unsafe.Pointer(&outSpace)))
+	}
+	// ID3D11VideoContext1::VideoProcessorSetOutputColorSpace1(vp, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709) is slot 70.
+	if s.videoCtx1 != nil && s.videoCtx1.vtbl != nil && s.videoCtx1.vtbl[70] != 0 {
+		_, _, _ = syscall.SyscallN(s.videoCtx1.vtbl[70], uintptr(unsafe.Pointer(s.videoCtx1)), uintptr(unsafe.Pointer(s.vp)), uintptr(dxgiColorSpaceYCbCrStudioG22LeftP709))
+	}
 }
 
 func (s *D3D11CaptureStream) sampleBGRAMostlyBlackOnWorker() (bool, bool) {
@@ -879,6 +923,8 @@ func (s *D3D11CaptureStream) releaseCOMOnWorker() {
 	s.vp = nil
 	comRelease(s.vpEnum)
 	s.vpEnum = nil
+	comRelease(s.videoCtx1)
+	s.videoCtx1 = nil
 	comRelease(s.videoCtx)
 	s.videoCtx = nil
 	comRelease(s.videoDev)

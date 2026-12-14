@@ -1126,3 +1126,57 @@ func tryMFTDecoderPasses[T any](
 	var zero T
 	return zero, fmt.Errorf("%w (prefiltered: %v; fallback: %v)", ErrNativeUnavailable, err, err2)
 }
+
+// d3d11CaptureVideoProcessorColorSpace mirrors D3D11_VIDEO_PROCESSOR_COLOR_SPACE
+// (d3d11.h bitfield: Usage:1, RGB_Range:1, YCbCr_Matrix:1, YCbCr_xvYCC:1,
+// Nominal_Range:2, Reserved:26).
+type d3d11CaptureVideoProcessorColorSpace struct {
+	Usage uint32
+}
+
+const (
+	// d3d11CaptureFullRGBColorSpace declares full-range 0..255 sRGB/BT.709 input
+	// (RGB_Range=0, Nominal_Range=2 [D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255]).
+	d3d11CaptureFullRGBColorSpace uint32 = 2 << 4
+	// d3d11CaptureBT709LimitedYCbCrColorSpace declares BT.709 studio/limited
+	// 16..235 YCbCr output (YCbCr_Matrix=1 [BT.709], Nominal_Range=1 [16_235]).
+	d3d11CaptureBT709LimitedYCbCrColorSpace uint32 = (1 << 2) | (1 << 4)
+
+	// DXGI_COLOR_SPACE_TYPE constants for ID3D11VideoContext1::VideoProcessorSet*ColorSpace1.
+	dxgiColorSpaceRGBFullG22NoneP709     uint32 = 0x00
+	dxgiColorSpaceYCbCrStudioG22LeftP709 uint32 = 0x08
+
+	// Media Foundation color attribute enum values (mfobjects.h).
+	mfVideoTransferMatrixBT709 uint32 = 1 // MFVideoTransferMatrix_BT709
+	mfVideoPrimariesBT709      uint32 = 2 // MFVideoPrimaries_BT709
+	mfVideoTransFunc709        uint32 = 5 // MFVideoTransFunc_709
+	mfNominalRange16_235       uint32 = 2 // MFNominalRange_16_235 (studio/limited)
+)
+
+var (
+	// Verified from Windows SDK / Wine mfapi.h.
+	mfMTYUVMatrixSpec         = mfGUIDSpec{Data1: 0x3e23d450, Data2: 0x2c75, Data3: 0x4d25, Data4: [8]byte{0xa0, 0x0e, 0xb9, 0x16, 0x70, 0xd1, 0x23, 0x27}}
+	mfMTVideoPrimariesSpec    = mfGUIDSpec{Data1: 0xdbfbe4d7, Data2: 0x0740, Data3: 0x4ee0, Data4: [8]byte{0x81, 0x92, 0x85, 0x0a, 0xb0, 0xe2, 0x19, 0x35}}
+	mfMTTransferFunctionSpec  = mfGUIDSpec{Data1: 0x5fb0fce9, Data2: 0xbe5c, Data3: 0x4935, Data4: [8]byte{0xa8, 0x11, 0xec, 0x83, 0x8f, 0x8e, 0xed, 0x93}}
+	mfMTVideoNominalRangeSpec = mfGUIDSpec{Data1: 0xc21b8ee5, Data2: 0xb956, Data3: 0x4071, Data4: [8]byte{0x8d, 0xaf, 0x32, 0x5e, 0xdf, 0x5c, 0xab, 0x11}}
+)
+
+// applyNVENCBT709LimitedVUI writes ITU-T H.264/HEVC Annex E BT.709 limited-range
+// (16..235) VUI metadata into NV_ENC_CONFIG_H264_VUI_PARAMETERS (shared layout
+// with NV_ENC_CONFIG_HEVC_VUI_PARAMETERS) so downstream decoders never misread
+// the color range or matrix as full-range or BT.601.
+func applyNVENCBT709LimitedVUI(vui *[28]uint32) {
+	if vui == nil {
+		return
+	}
+	vui[2] = 1  // videoSignalTypePresentFlag
+	vui[3] = 5  // videoFormat = Unspecified
+	vui[4] = 0  // videoFullRangeFlag = 0 (Limited 16..235)
+	vui[5] = 1  // colourDescriptionPresentFlag
+	vui[6] = 1  // colourPrimaries = BT.709
+	vui[7] = 1  // transferCharacteristics = BT.709
+	vui[8] = 1  // colourMatrix = BT.709
+	vui[9] = 1  // chromaSampleLocationFlag
+	vui[10] = 0 // chromaSampleLocationTop = left/cosited
+	vui[11] = 0 // chromaSampleLocationBot = left/cosited
+}

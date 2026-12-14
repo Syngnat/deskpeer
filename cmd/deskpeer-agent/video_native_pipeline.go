@@ -25,6 +25,7 @@ var (
 	probeNativeVideoEncoderFn       = media.ProbeNativeEncoder
 	openNativeVideoCaptureSourceFn  = openNativeVideoCaptureSource
 	newNativeVideoEncoderFn         = media.NewVideoEncoder
+	releaseCachedVideoCaptureFn     = (*liveSession).releaseCachedVideoCapture
 	nativeMidStreamWatchdogInterval = 500 * time.Millisecond
 	sessionLockedCheckFn            = winlock.IsSessionLocked
 	screenLockedCheckFn             = media.IsScreenLocked

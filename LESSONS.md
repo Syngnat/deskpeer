@@ -1480,3 +1480,25 @@
 - **证据**：`cmd/deskpeer-service/setup_install_windows.go`、`cmd/deskpeer-service/runner.go`（`TestSessionRunnerIdlesOnPlaceholderConfigUntilPopulated`）、`packaging/windows/installer.nsh`、`internal/repoguard/windows_installer_test.go`、`internal/vdd/vdd_headless_windows.go`、`cmd/deskpeer-agent/headless_vdd.go`、`cmd/deskpeer-agent/headless_vdd_test.go`。
 - **Seen**：1×（2026-12-14）
 - **正确做法**：Windows 安装即开箱具备系统服务（锁屏/UAC/开机保活）与虚拟显示器驱动；合盖或无头主机连接与中途合盖均自动走虚拟屏兜底并在断连后干净恢复物理显示拓扑。
+
+### L-151 Windows D3D11 采集 `VideoProcessor` 必须关闭 `AutoProcessingMode` 并显式设置 Full RGB→BT.709 Limited 色彩空间，且编码器与 macOS 渲染层对齐 VUI/sRGB
+
+- **规则**：
+  1. `internal/media/capture_d3d11_windows.go` 的 `D3D11CaptureStream` 在每次 `VideoProcessorBlt` 前（先设 rects 再设 color space），必须对每个活动流调用 `VideoProcessorSetStreamAutoProcessingMode(vp, idx, FALSE)`（`vtbl[37]`，D3D11 默认为 `TRUE`，允许 Intel/AMD/NVIDIA 驱动叠加动态对比度/鲜艳增亮导致画面过曝），并同时通过 `ID3D11VideoContext`（`vtbl[28]` Full RGB `0x20` / `vtbl[15]` BT.709 Limited `0x14`）与 `ID3D11VideoContext1`（`vtbl[74]` `DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709=0x00` / `vtbl[70]` `DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709=0x08`）显式声明全范围 RGB 输入与 BT.709 受限范围（16–235）输出。
+  2. `encoder_d3d11_mft_windows.go` 与 `encoder_nvenc_windows.go` 必须写入 BT.709 Limited Range 色彩元数据（MFT `SetOutputType`/`SetInputType` 携带 `MF_MT_YUV_MATRIX=1`、`MF_MT_VIDEO_PRIMARIES=2`、`MF_MT_TRANSFER_FUNCTION=5`、`MF_MT_VIDEO_NOMINAL_RANGE=2` 且被厂商 MFT 拒绝时安全回退；NVENC 写入 `H264VUIParameters`/`HevcVUIParameters`）。
+  3. macOS `darwin_vt_decode_cgo.m` 须按 `kCMFormatDescriptionExtension_FullRangeVideo` 选择 `420f`/`420v` 防止 full-range 码流在 Metal 着色器被二次拉伸；`presenter_darwin_cgo.m` 须显式设置 `CAMetalLayer.colorspace = kCGColorSpaceSRGB`。
+- **原因**：2026-12-14 用户反馈非 HDR Windows 被 Mac 控制时画面过曝，切到 FFmpeg VP9 后立即恢复正常。排查证实 Windows 原生零拷贝采集路径（HEVC/H.264）完全未调用 `VideoProcessorSetStreamAutoProcessingMode(FALSE)` 与 `VideoProcessorSet*ColorSpace(1)`，且 MFT/NVENC 未写 VUI 范围标签，导致驱动视频增亮/全范围 YUV 被 macOS 按 16–235 再次拉伸造成亮部削顶过曝。
+- **证据**：`internal/media/capture_d3d11_windows.go`、`internal/media/mf_policy.go`、`internal/media/encoder_d3d11_mft_windows.go`、`internal/media/encoder_nvenc_windows.go`、`internal/media/darwin_vt_decode_cgo.m`、`internal/display/presenter_darwin_cgo.m`、`internal/media/capture_colorspace_test.go`（AST 校验全部 COM vtable 槽位、参数个数与 void 返回忽略）及 `internal/display/presenter_zorder_darwin_test.go`（实测 `CAMetalLayer.colorspace == kCGColorSpaceSRGB`）。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：所有 D3D11 `VideoProcessor` RGB↔YUV 路径一律显式关闭 `AutoProcessingMode` 并同步配置双版本（v0 + v1）色彩空间、编码 VUI 与显示层 sRGB 色彩管理，辅以跨平台 AST ABI 守卫。
+
+### L-152 从 VP9/FFmpeg 切回原生硬编（HEVC/H.264/AV1）前必须释放 `captureCache`，切回已用 RTP 轨须重置 FEC 环并允许首帧陈旧包 PLI 自愈
+
+- **规则**：
+  1. `cmd/deskpeer-agent/video_rtp_common.go` 在进入 `runNativeMediaVideoRun` 之前，必须先调用 `releaseCachedVideoCapture` 释放 FFmpeg 管线（如 VP9）缓存在 `s.captureCache` 中的常驻 `DXGIDisplayStream` / `SCStream`，防止 Windows `D3D11CaptureStream` 再次 `IDXGIOutput1::DuplicateOutput` 时与同进程旧句柄碰撞失败而永远无法从 VP9 切回 HEVC/H.264/AV1。
+  2. `cmd/deskpeer/video_native_decoder.go` 的 `wrapRTPReaderWithFEC` 在切换到不同 `TrackRemote`（如 `HEVC → VP9 → HEVC`）时，既要保持同轨闭包复用不重复包装，也必须重置共享 `videoFECReceiver` 与该轨缓存的序号/丢包状态；`nativeDecodeWorker` 在 `decodedFrames == 0` 遇到非 `ErrNativeUnavailable` 的首帧解码错误（如旧轨残留半帧）时必须先 `Reset()` + `requestPLI()` 并在连续 `nativeDecodeMaxConsecErr` 次失败后才触发 `onStartupBlock` 永久拉黑。
+  3. `cmd/deskpeer/session_controller.go` 的 `currentVideoSettings()` 必须按目标编码 `effectiveSharpText444ForCodec(codecPref)` 计算 `ChromaSubsampling`，禁止在从 VP9 4:4:4 切回 H.264/AV1/非444-HEVC 时沿用旧 `activeVideoCodec` 继续发送 `444`。
+- **原因**：2026-12-14 用户反馈切到 VP9 后无法再切回 AV1、HEVC 或 H.264。排查确认：（1）VP9 留在 `captureCache` 中的 `DXGIDisplayStream` 未关闭，切回原生管线（HEVC/H.264 或无 AV1 硬编主机上由 AV1 映射的 HEVC）时与 `D3D11CaptureStream` 争抢同一显示器 `DuplicateOutput`；（2）控制端切回既有 `TrackRemote` 时 `wrapRTPReaderWithFEC` 命中缓存跳过了 `rx.reset()` 且首帧任一陈旧包错误就永久拉黑编码；（3）`currentVideoSettings` 仍读旧 `activeVideoCodec` 计算 4:4:4。
+- **证据**：`cmd/deskpeer-agent/video_rtp_common.go`、`cmd/deskpeer-agent/video_native_pipeline_test.go`（`TestRTPVideoLoopReleasesCaptureCacheBeforeNativeMediaEncode`）、`cmd/deskpeer/video_native_decoder.go`、`cmd/deskpeer/session_controller.go`、`cmd/deskpeer/video_native_decoder_test.go`（`TestWrapRTPReaderWithFECResetsStateOnTrackSwitchBack`、`TestNativeDecodeWorkerRecoversFromStaleFirstAUOnSwitchBack`、`TestCurrentVideoSettingsUsesTargetCodecForSharpText444`）。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：凡跨管线（FFmpeg ↔ 原生 GPU）切换采集源必先显式释放另一管线的温缓存句柄；跨 RTP 轨切回必清共享 FEC 环与轨状态，且用目标偏好而非旧活动态构造待下发的控制配置。
