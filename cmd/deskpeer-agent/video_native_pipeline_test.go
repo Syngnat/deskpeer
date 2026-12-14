@@ -623,12 +623,11 @@ func TestRTPVideoLoopReleasesCaptureCacheBeforeNativeMediaEncode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTrackLocalStaticRTP: %v", err)
 	}
-	s := &liveSession{
-		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
-		videoChanged: make(chan struct{}, 2),
-		videoTracks:  map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP{protocol.VideoCodecHEVC: track},
-		monitors:     []capture.Monitor{{ID: 0, Bounds: image.Rect(0, 0, 1920, 1080), RefreshRate: 60, Primary: true}},
-	}
+	s := newMonitorTestSession([]capture.Monitor{
+		{ID: 0, Bounds: image.Rect(0, 0, 1920, 1080), RefreshRate: 60, Primary: true},
+	})
+	s.videoTracks = map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP{protocol.VideoCodecHEVC: track}
+	s.videoPacketizers = map[protocol.VideoCodec]*videostream.Packetizer{}
 	s.setVideoCodec(protocol.VideoCodecHEVC)
 	s.videoSettings.Store(&protocol.VideoSettings{Width: 1920, Height: 1080, FPS: 60, Codec: protocol.VideoCodecHEVC})
 
