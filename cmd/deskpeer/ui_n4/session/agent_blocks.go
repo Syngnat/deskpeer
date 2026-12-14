@@ -18,114 +18,130 @@ func renderThinkingBlock(c *ui.Context, tok styles.Tokens, msg uibridge.AgentCha
 	if msg.ThinkingExpanded {
 		ic = icons.ChevronDown
 	}
-	btn := ui.ButtonBase(c).
-		Key("think-btn-"+msg.ID).
-		Label(act.Translate("Thinking")).
-		WidthPercent(100).
-		Padding(7, 10).
-		Gap(6).
-		Radius(styles.RadiusSM).
-		AlignItems(ui.Center)
-	styles.ApplySurface(btn, tok, styles.SurfaceGroove, btn.Hovered(), btn.Focused()).Children(func() {
-		ui.Icon(c, icons.SVG(ic)).Size(14, 14).TextColor(tok.ColorTextMuted)
-		ui.Text(c, act.Translate("Thinking")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary).Grow(1)
+	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+		btn := ui.ButtonBase(c).
+			Key("think-btn-"+msg.ID).
+			Label(act.Translate("Thinking")).
+			Padding(3, 6, 3, 2).
+			Gap(5).
+			Radius(styles.RadiusXS).
+			AlignItems(ui.Center)
+		if btn.Hovered() {
+			btn.Background(tok.ColorCanvasBG)
+		}
+		btn.Children(func() {
+			ui.Text(c, act.Translate("Thinking")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted)
+			ui.Icon(c, icons.SVG(ic)).Size(12, 12).TextColor(tok.ColorTextMuted)
+		})
+		if btn.Clicked() {
+			act.Agent.ToggleThinking(msg.ID)
+		}
 	})
-	if btn.Clicked() {
-		act.Agent.ToggleThinking(msg.ID)
-	}
 	if msg.ThinkingExpanded {
-		wrap := ui.Box(c).WidthPercent(100)
+		wrap := ui.Column(c).WidthPercent(100).Padding(4, 4, 8, 16).Gap(8)
 		motion.ApplyCollapseTransition(wrap, "think-body-"+msg.ID, reduceMotion).Children(func() {
-			kit.Groove(c, tok, 10, 12, 4, styles.RadiusSM, func() {
-				ui.Text(c, msg.Thinking).FontSize(styles.TextXS).LineHeight(1.45).TextColor(tok.ColorTextSecondary).Selectable()
-			})
+			for _, para := range uibridge.SplitThinkingParagraphs(msg.Thinking) {
+				ui.Text(c, para).FontSize(styles.TextSM).LineHeight(1.55).TextColor(tok.ColorTextSecondary).Selectable()
+			}
 		})
 	}
 }
 
-func renderAgentToolCard(c *ui.Context, tok styles.Tokens, msgID string, tc uibridge.AgentToolCardState, act uibridge.SessionActions, reduceMotion bool) {
-	tone := styles.ToneAccent
+func renderAgentToolCard(c *ui.Context, tok styles.Tokens, cwd, msgID string, tc uibridge.AgentToolCardState, act uibridge.SessionActions, reduceMotion bool) {
 	statusLbl := act.Translate("Running")
 	switch tc.Status {
 	case "success":
-		tone = styles.ToneSuccess
 		statusLbl = act.Translate("Done")
 	case "error":
-		tone = styles.ToneDanger
 		statusLbl = act.Translate("Error")
 	}
 	chev := icons.ChevronRight
 	if tc.Expanded {
 		chev = icons.ChevronDown
 	}
-	ui.Column(c).Key("tool-"+msgID+"-"+tc.ID).WidthPercent(100).Gap(6).Children(func() {
-		hdr := ui.ButtonBase(c).
-			Label(tc.Name).
-			WidthPercent(100).
-			Padding(8, 10).
-			Gap(8).
-			Radius(styles.RadiusSM).
-			AlignItems(ui.Center)
-		styles.ApplySurface(hdr, tok, styles.SurfaceGroove, hdr.Hovered(), hdr.Focused()).Children(func() {
-			kit.StatusPill(c, tok, statusLbl, tone, tc.Status == "running")
-			ui.Text(c, tc.Name).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
-			if tc.Summary != "" {
-				ui.Text(c, tc.Summary).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).Grow(1).SingleLine().TruncateMiddle()
-			} else {
-				ui.Box(c).Grow(1)
+	verb, detail := uibridge.FormatAgentToolActivityHeader(tc, act.Translate)
+	tooltip := uibridge.AgentToolTooltip(tc)
+	expandable := strings.TrimSpace(tc.Output) != ""
+	fileTarget := ""
+	if !expandable {
+		fileTarget = uibridge.ExtractToolFilePath(tc, cwd)
+	}
+
+	ui.Column(c).Key("tool-" + msgID + "-" + tc.ID).WidthPercent(100).Gap(4).Children(func() {
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+			if !expandable && fileTarget == "" {
+				ui.Row(c).MaxWidthPercent(100).Padding(3, 6, 3, 2).Gap(6).AlignItems(ui.Center).Tooltip(tooltip).Children(func() {
+					if tc.Status == "running" {
+						ui.Box(c).Width(6).Height(6).Radius(3).Background(tok.ColorFocusRingSolid).Shrink(0)
+					} else if tc.Status == "error" {
+						ui.Box(c).Width(6).Height(6).Radius(3).Background(tok.ColorDanger).Shrink(0)
+					}
+					ui.Text(c, verb).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted).SingleLine().Shrink(0)
+					if detail != "" {
+						ui.Text(c, detail).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle().MinWidth(0)
+					}
+					if tc.Status == "error" {
+						ui.Text(c, "· "+statusLbl).FontSize(styles.TextXS).TextColor(tok.ColorDanger).SingleLine().Shrink(0)
+					}
+				})
+				return
 			}
-			ui.Icon(c, icons.SVG(chev)).Size(14, 14).TextColor(tok.ColorTextMuted)
-		})
-		if hdr.Clicked() {
-			act.Agent.ToggleToolCard(msgID, tc.ID)
-		}
-		if tc.Expanded {
-			outWrap := ui.Box(c).WidthPercent(100)
-			motion.ApplyCollapseTransition(outWrap, "tool-out-"+msgID+"-"+tc.ID, reduceMotion).Children(func() {
-				if strings.TrimSpace(tc.Output) != "" {
-					kit.Groove(c, tok, 10, 12, 6, styles.RadiusSM, func() {
-						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, act.Translate("Tool output")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted).Grow(1)
-							kit.KeycapButton(c, tok, act.Translate("Copy"), kit.ButtonOpts{Height: 22, ReduceMotion: reduceMotion}, func() {
-								act.Agent.CopyText(tc.Output)
-							})
-						})
-						ui.Text(c, tc.Output).Font(styles.FontMono).FontSize(styles.TextXS).LineHeight(1.4).TextColor(tok.ColorTextPrimary).Selectable()
-					})
-				} else {
-					kit.Groove(c, tok, 8, 10, 0, styles.RadiusSM, func() {
-						ui.Text(c, act.Translate("No output")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
-					})
+			hdr := ui.ButtonBase(c).
+				Label(tc.Name).
+				Tooltip(tooltip).
+				MaxWidthPercent(100).
+				Padding(3, 6, 3, 2).
+				Gap(6).
+				Radius(styles.RadiusXS).
+				AlignItems(ui.Center)
+			if hdr.Hovered() {
+				hdr.Background(tok.ColorCanvasBG)
+			}
+			hdr.Children(func() {
+				if tc.Status == "running" {
+					ui.Box(c).Width(6).Height(6).Radius(3).Background(tok.ColorFocusRingSolid).Shrink(0)
+				} else if tc.Status == "error" {
+					ui.Box(c).Width(6).Height(6).Radius(3).Background(tok.ColorDanger).Shrink(0)
 				}
+				ui.Text(c, verb).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted).SingleLine().Shrink(0)
+				if detail != "" {
+					ui.Text(c, detail).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle().MinWidth(0)
+				}
+				if tc.Status == "error" {
+					ui.Text(c, "· "+statusLbl).FontSize(styles.TextXS).TextColor(tok.ColorDanger).SingleLine().Shrink(0)
+				}
+				if expandable {
+					ui.Icon(c, icons.SVG(chev)).Size(11, 11).TextColor(tok.ColorTextMuted).Shrink(0)
+				}
+			})
+			if hdr.Clicked() {
+				if expandable {
+					act.Agent.ToggleToolCard(msgID, tc.ID)
+				} else if fileTarget != "" {
+					act.Agent.Cockpit.OpenFilePreview(fileTarget, 1)
+				}
+			}
+		})
+		if expandable && tc.Expanded {
+			outWrap := ui.Box(c).WidthPercent(100).Padding(2, 0, 4, 16)
+			motion.ApplyCollapseTransition(outWrap, "tool-out-"+msgID+"-"+tc.ID, reduceMotion).Children(func() {
+				bodyText := strings.TrimSpace(tc.Output)
+				ui.Column(c).WidthPercent(100).Padding(8, 12).Gap(6).Radius(styles.RadiusSM).Background(tok.ColorCanvasBG).Children(func() {
+					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, act.Translate("Tool output")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted).Grow(1)
+						kit.IconKeycap(c, tok, icons.Copy, act.Translate("Copy"), 22, true, false, reduceMotion, func() {
+							act.Agent.CopyText(bodyText)
+						})
+					})
+					ui.Text(c, bodyText).Font(styles.FontMono).FontSize(styles.TextXS).LineHeight(1.45).TextColor(tok.ColorTextSecondary).Selectable()
+				})
 			})
 		}
 	})
 }
 
 func renderAgentTextSegments(c *ui.Context, tok styles.Tokens, text string, act uibridge.SessionActions, reduceMotion bool) {
-	segs := uibridge.SplitMarkdownCodeBlocks(text)
-	ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
-		for _, seg := range segs {
-			s := seg
-			if !s.IsCode {
-				ui.Text(c, s.Body).FontSize(styles.TextBase).LineHeight(1.5).TextColor(tok.ColorTextPrimary).Selectable()
-				continue
-			}
-			kit.Groove(c, tok, 10, 12, 6, styles.RadiusSM, func() {
-				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-					lang := s.Lang
-					if lang == "" {
-						lang = "code"
-					}
-					ui.Text(c, lang).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted).Grow(1)
-					kit.KeycapButton(c, tok, act.Translate("Copy"), kit.ButtonOpts{Height: 22, ReduceMotion: reduceMotion}, func() {
-						act.Agent.CopyText(s.Body)
-					})
-				})
-				ui.Text(c, s.Body).Font(styles.FontMono).FontSize(styles.TextSM).LineHeight(1.45).TextColor(tok.ColorTextPrimary).Selectable()
-			})
-		}
-	})
+	renderAgentMarkdownContent(c, tok, text, act, reduceMotion)
 }
 
 func formatAgentTurnFooter(msg uibridge.AgentChatMessageState, act uibridge.SessionActions) string {

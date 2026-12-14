@@ -19,8 +19,10 @@ func FormatAgentModeLabel(mode string, translate func(string) string) string {
 		return tr("Workspace Write")
 	case "read-only":
 		return tr("Read-only")
-	case "approve-for-me", "full-auto":
+	case "approve-for-me", "full-auto", "always-approve":
 		return tr("Auto Approve")
+	case "sandbox":
+		return tr("Sandbox")
 	case "acceptEdits", "accept-edits":
 		return tr("Accept Edits")
 	case "auto":

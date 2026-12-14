@@ -34,13 +34,31 @@ type workspaceAccum struct {
 }
 
 type nativeDiscoveryResult struct {
-	workspaces map[string]*workspaceAccum
-	sessions   []protocol.AgentHistoryItem
+	workspaces     map[string]*workspaceAccum
+	sessions       []protocol.AgentHistoryItem
+	explicitTitles map[string]string
 }
 
 func newNativeDiscoveryResult() *nativeDiscoveryResult {
 	return &nativeDiscoveryResult{
-		workspaces: make(map[string]*workspaceAccum),
+		workspaces:     make(map[string]*workspaceAccum),
+		explicitTitles: make(map[string]string),
+	}
+}
+
+func (r *nativeDiscoveryResult) setExplicitTitle(agentID, convID, title string) {
+	aid := strings.ToLower(strings.TrimSpace(agentID))
+	cid := strings.TrimSpace(convID)
+	t := sanitizeHistoryTitle(title)
+	if aid == "" || cid == "" || t == "" || strings.EqualFold(t, "(untitled)") {
+		return
+	}
+	if r.explicitTitles == nil {
+		r.explicitTitles = make(map[string]string)
+	}
+	k := aid + "\x00" + cid
+	if _, exists := r.explicitTitles[k]; !exists {
+		r.explicitTitles[k] = t
 	}
 }
 
@@ -168,6 +186,9 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 		item.Source = HistorySourceNative
 		item.Origin = normalizeHistoryOrigin(item.Origin, HistoryOriginCLI)
 		k := item.AgentID + "\x00" + item.ConversationID
+		if exp := res.explicitTitles[k]; exp != "" {
+			item.Title = exp
+		}
 		if prev, ok := dedup[k]; ok {
 			if item.UpdatedAt > prev.UpdatedAt {
 				if item.Title == "" {
@@ -185,6 +206,11 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 					prev.Origin = item.Origin
 				}
 				dedup[k] = prev
+			}
+			if exp := res.explicitTitles[k]; exp != "" {
+				cur := dedup[k]
+				cur.Title = exp
+				dedup[k] = cur
 			}
 		} else {
 			dedup[k] = item
@@ -224,6 +250,12 @@ func scanNativeHomeForAgent(home, filterAgent string, wantWorkspaces, wantSessio
 		}
 		if scanAll || agent == KindAgy {
 			scanAntigravityMetadata(home, res, wantWorkspaces, wantSessions)
+		}
+		if scanAll || agent == KindGrok {
+			scanGrokMetadata(home, res, wantWorkspaces, wantSessions)
+		}
+		if scanAll || agent == KindDeepSeek {
+			scanDeepSeekMetadata(home, res, wantWorkspaces, wantSessions)
 		}
 		return nil
 	}); err != nil {

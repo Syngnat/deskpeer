@@ -166,6 +166,10 @@ func (p *StreamParser) ParseLineWithMeta(rawLine string, truncated bool) []proto
 		return p.trackParsedEvents(p.parseGemini(obj))
 	case KindAgy:
 		return p.trackParsedEvents(p.parseAgy(obj))
+	case KindDeepSeek:
+		return p.trackParsedEvents(p.parseDeepSeek(obj, line))
+	case KindGrok:
+		return p.trackParsedEvents(p.parseGrok(obj, line))
 	default:
 		return p.trackParsedEvents(p.parseGenericJSON(obj, line))
 	}

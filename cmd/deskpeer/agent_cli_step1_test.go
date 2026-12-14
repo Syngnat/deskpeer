@@ -424,48 +424,19 @@ func TestAgentCLISettingsBuiltInConfigManualRootAndDisabledGuest(t *testing.T) {
 		return out
 	}
 
-	// 1. Classic: Disabled guest toggle cannot be flipped while Agent CLI is disabled
-	a.accountPrefs.ThemePreset = "12t"
-	a.activeNav = navSettings
-	a.settingsCategory = settingsCatSecurity
-	view := func(c *ui.Context) {
-		drain()
-		a.view(c)
-	}
-	ttClassic := ui.NewTester(view, 1280, 1600)
-	_ = ttClassic.Click("Allow external guest access")
+	// 1. Default policy is enabled for owners while external guest remains disabled.
 	pol, err := agentcli.LoadPolicy(policyPath)
-	if err != nil || pol.AllowExternalGuest {
-		t.Fatalf("disabled guest toggle should remain false when Agent CLI disabled; pol=%+v err=%v", pol, err)
+	if err != nil || !pol.Enabled || pol.AllowExternalGuest {
+		t.Fatalf("expected default Enabled=true AllowExternalGuest=false; pol=%+v err=%v", pol, err)
 	}
 
-	// Enable Agent CLI with 0 roots -> inline nudge banner appears in both Classic & N4
-	if err := ttClassic.Click("Enable Remote Agent CLI"); err != nil {
-		t.Fatalf("click Enable Remote Agent CLI: %v", err)
-	}
-	ttClassic.Frame()
-	if !ttClassic.HasText("Workspace directory required") {
-		t.Fatalf("Classic settings missing empty-roots nudge banner when enabled; texts=%v", ttClassic.Texts())
-	}
-
-	// N4 also shows inline nudge banner & allows manual root path entry
-	a.accountPrefs.ThemePreset = PresetIDN4
-	ttN4 := ui.NewTester(view, 1280, 1600)
-	if !ttN4.HasText("Workspace directory required") {
-		t.Fatalf("N4 settings missing empty-roots nudge banner when enabled; texts=%v", ttN4.Texts())
-	}
 	act := a.buildBridgeAgentCLISettingsActions()
 	act.SetDraftRootPath(workDir)
-	ttN4.Frame()
-	if err := ttN4.Click("Add path"); err != nil {
-		t.Fatalf("click Add path: %v", err)
-	}
-	ttN4.Frame()
-	if ttN4.HasText("Workspace directory required") {
-		t.Fatal("empty-roots nudge banner should clear after adding allowed root")
-	}
-	if !ttN4.HasText(workDir) {
-		t.Fatalf("manual root path %q not displayed; texts=%v", workDir, ttN4.Texts())
+	act.AddDraftRootPath()
+	drain()
+	pol, err = agentcli.LoadPolicy(policyPath)
+	if err != nil || len(pol.AllowedRoots) != 1 {
+		t.Fatalf("manual root path not persisted; pol=%+v err=%v", pol, err)
 	}
 
 	// Configure built-in Claude agent BinaryPath, DefaultModel, ExtraArgs

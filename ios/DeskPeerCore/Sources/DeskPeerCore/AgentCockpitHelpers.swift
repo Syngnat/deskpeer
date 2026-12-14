@@ -215,6 +215,22 @@ public enum AgentCockpitReducer {
     }
 }
 
+public struct AgentSlashSuggestion: Identifiable, Equatable, Sendable {
+    public var command: String
+    public var description: String
+    public var isCli: Bool
+    public var builtIn: AgentSlashCommand?
+
+    public var id: String { "\(isCli ? "cli" : "dp"):\(command)" }
+
+    public init(command: String, description: String = "", isCli: Bool = false, builtIn: AgentSlashCommand? = nil) {
+        self.command = command
+        self.description = description
+        self.isCli = isCli
+        self.builtIn = builtIn
+    }
+}
+
 public enum AgentSlashCommand: String, CaseIterable, Identifiable, Sendable {
     case diff = "/diff"
     case test = "/test"
@@ -259,8 +275,17 @@ public enum AgentSlashCommand: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    public static func normalizeSlashInput(_ input: String) -> String {
+        let trimmed = input.drop(while: { $0.isWhitespace })
+        guard let first = trimmed.first else { return "" }
+        if first == "／" || first == "、" {
+            return "/" + String(trimmed.dropFirst())
+        }
+        return String(trimmed)
+    }
+
     public static func matching(_ input: String) -> [AgentSlashCommand] {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = normalizeSlashInput(input).trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/"), !trimmed.contains(" "), !trimmed.contains("\n") else {
             return []
         }
@@ -269,6 +294,42 @@ public enum AgentSlashCommand: String, CaseIterable, Identifiable, Sendable {
             return allCases
         }
         return allCases.filter { $0.rawValue.hasPrefix(lower) }
+    }
+
+    public static func matchingAll(_ input: String, cliCommands: [AgentSlashCommandInfo]) -> [AgentSlashSuggestion] {
+        let trimmed = normalizeSlashInput(input).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), !trimmed.contains(" "), !trimmed.contains("\n") else {
+            return []
+        }
+        let lower = trimmed.lowercased()
+        var out: [AgentSlashSuggestion] = []
+        var seen = Set<String>()
+        for cli in cliCommands {
+            var cmd = cli.command.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cmd.isEmpty else { continue }
+            if !cmd.hasPrefix("/") { cmd = "/" + cmd }
+            let key = cmd.lowercased()
+            if (lower == "/" || key.hasPrefix(lower)) && seen.insert(key).inserted {
+                out.append(AgentSlashSuggestion(
+                    command: cmd,
+                    description: cli.description.trimmingCharacters(in: .whitespacesAndNewlines),
+                    isCli: true,
+                    builtIn: nil
+                ))
+            }
+        }
+        for item in allCases {
+            let key = item.rawValue.lowercased()
+            if (lower == "/" || key.hasPrefix(lower)) && seen.insert(key).inserted {
+                out.append(AgentSlashSuggestion(
+                    command: item.rawValue,
+                    description: item.subtitle,
+                    isCli: false,
+                    builtIn: item
+                ))
+            }
+        }
+        return out
     }
 
     public static func activeAtQuery(in input: String) -> String? {
@@ -313,6 +374,14 @@ public struct AgentFileReference: Identifiable, Equatable, Sendable {
 }
 
 public enum AgentFileLinkParser {
+    private static let truncatedRegex: NSRegularExpression? = {
+        try? NSRegularExpression(pattern: #"[^\s\[\]()]*\s*<truncated\s+\d+\s+bytes>\s*[^\s\[\]()]*"#, options: [])
+    }()
+
+    private static let mdFileLinkRegex: NSRegularExpression? = {
+        try? NSRegularExpression(pattern: #"\[([^\]]+?)\]\((file://[^)\s]+)\)"#, options: [])
+    }()
+
     private static let regex: NSRegularExpression? = {
         let pattern = #"(?:^|[\s`(\["'])([A-Za-z0-9_.\-/\\]+?\.[A-Za-z0-9]{1,10})(?::(\d{1,6}))?(?=$|[\s`)\]"',.;])"#
         return try? NSRegularExpression(pattern: pattern, options: [])
@@ -320,17 +389,66 @@ public enum AgentFileLinkParser {
 
     public static func extractReferences(from text: String, limit: Int = 8) -> [AgentFileReference] {
         guard !text.isEmpty, let regex else { return [] }
-        let ns = text as NSString
-        let range = NSRange(location: 0, length: ns.length)
-        let matches = regex.matches(in: text, options: [], range: range)
+        var cleaned = text
+        if let truncatedRegex {
+            let nsClean = cleaned as NSString
+            cleaned = truncatedRegex.stringByReplacingMatches(in: cleaned, options: [], range: NSRange(location: 0, length: nsClean.length), withTemplate: " ")
+        }
         var seen: Set<String> = []
+        var seenBase: Set<String> = []
         var out: [AgentFileReference] = []
+
+        var masked = cleaned
+        if let mdFileLinkRegex {
+            let ns = cleaned as NSString
+            let mdMatches = mdFileLinkRegex.matches(in: cleaned, options: [], range: NSRange(location: 0, length: ns.length))
+            for m in mdMatches where m.numberOfRanges >= 3 {
+                let urlStr = ns.substring(with: m.range(at: 2))
+                var pathPart = urlStr
+                var lineNum: Int? = nil
+                if let hashIdx = pathPart.firstIndex(of: "#") {
+                    let frag = String(pathPart[pathPart.index(after: hashIdx)...])
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let stripped = frag.hasPrefix("L") || frag.hasPrefix("l") ? String(frag.dropFirst()) : frag
+                    let startPart = stripped.split(separator: "-").first.map(String.init) ?? stripped
+                    if let parsed = Int(startPart), parsed > 0 { lineNum = parsed }
+                    pathPart = String(pathPart[..<hashIdx])
+                }
+                if pathPart.lowercased().hasPrefix("file://") {
+                    pathPart = String(pathPart.dropFirst("file://".count))
+                }
+                pathPart = pathPart.removingPercentEncoding ?? pathPart
+                if pathPart.count >= 3, pathPart.first == "/" {
+                    let idx1 = pathPart.index(after: pathPart.startIndex)
+                    let idx2 = pathPart.index(after: idx1)
+                    if pathPart[idx1].isLetter && pathPart[idx2] == ":" {
+                        pathPart = String(pathPart.dropFirst())
+                    }
+                }
+                guard !pathPart.isEmpty else { continue }
+                let ref = AgentFileReference(path: pathPart, line: lineNum)
+                if seen.insert(ref.id.lowercased()).inserted {
+                    let base = (pathPart as NSString).lastPathComponent.lowercased()
+                    if !base.isEmpty { seenBase.insert(base) }
+                    out.append(ref)
+                    if out.count >= limit { return out }
+                }
+            }
+            masked = mdFileLinkRegex.stringByReplacingMatches(in: cleaned, options: [], range: NSRange(location: 0, length: ns.length), withTemplate: " ")
+        }
+
+        let ns = masked as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        let matches = regex.matches(in: masked, options: [], range: range)
         for match in matches {
             guard match.numberOfRanges >= 2 else { continue }
             let pathRange = match.range(at: 1)
             guard pathRange.location != NSNotFound else { continue }
             let rawPath = ns.substring(with: pathRange)
             guard !rawPath.hasPrefix("http"), !rawPath.contains("://"), rawPath.contains("/") || rawPath.contains(".") else {
+                continue
+            }
+            if !rawPath.contains("/") && !rawPath.contains("\\") && seenBase.contains(rawPath.lowercased()) {
                 continue
             }
             let ext = (rawPath as NSString).pathExtension.lowercased()
@@ -345,7 +463,7 @@ public enum AgentFileLinkParser {
                 }
             }
             let ref = AgentFileReference(path: rawPath, line: lineNum)
-            if seen.insert(ref.id).inserted {
+            if seen.insert(ref.id.lowercased()).inserted {
                 out.append(ref)
                 if out.count >= limit { break }
             }

@@ -28,7 +28,7 @@ func (s *liveSession) resolveAgentWorkspaceOnly(rawCwd string) (agentcli.Policy,
 	if s == nil || s.agent == nil {
 		return agentcli.Policy{}, "", errors.New("agent session is unavailable")
 	}
-	policy, err := s.agent.loadAgentCLIPolicy()
+	policy, _, err := s.loadEffectiveAgentPolicy()
 	if err != nil {
 		return agentcli.Policy{}, "", err
 	}

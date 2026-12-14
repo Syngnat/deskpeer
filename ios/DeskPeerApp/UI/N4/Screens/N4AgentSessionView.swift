@@ -17,11 +17,13 @@ struct N4AgentSessionView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject var dictation = N4AgentVoiceDictationController()
     @State var promptText: String = ""
+    @State var showWorkspaceHub: Bool = false
     @State var showWorkspaceSheet: Bool = false
     @State var showDiffSheet: Bool = false
     @State var showTaskBoardSheet: Bool = false
     @State var showHandoffSheet: Bool = false
     @State var showCrossReviewSheet: Bool = false
+    @State var showModelSheet: Bool = false
     @State var previewFileTarget: AgentFileReference? = nil
     @State var pendingAnnotation: N4AgentPendingImageAnnotation? = nil
     @State var autoFollowBottom: Bool = true
@@ -68,21 +70,43 @@ struct N4AgentSessionView: View {
         ZStack {
             n4.stageBg.ignoresSafeArea()
             if snapshot.phase == .connected {
+                if showWorkspaceHub && agentState.catalogLoaded && !agentState.agents.isEmpty {
+                    N4AgentWorkspaceHubView(
+                        agentStore: agentStore,
+                        onOpenConversation: { item in
+                            agentStore.openHistory(item)
+                            showWorkspaceHub = false
+                        },
+                        onNewChatInProject: { group in
+                            if group.allowed {
+                                agentStore.selectWorkspace(group.path)
+                                agentStore.newConversation()
+                                showWorkspaceHub = false
+                            } else if agentState.canManageRoots {
+                                agentStore.addRoot(group.path)
+                            }
+                        },
+                        onOpenDirBrowser: openWorkspacePicker,
+                        onBackToChat: { showWorkspaceHub = false },
+                        onDisconnect: onDisconnect
+                    )
+                } else {
                 VStack(spacing: 0) {
                     N4AgentTopBar(
-                        telemetry: telemetry,
-                        targetName: snapshot.targetName,
                         agentState: agentState,
                         activeAgentTitle: activeAgentTitle,
-                        activeWorkspaceShort: activeWorkspaceShort,
                         hasWorkspace: hasWorkspace,
-                        onOpenPicker: openWorkspacePicker,
+                        onBackToWorkspaces: {
+                            showWorkspaceHub = true
+                            agentStore.requestHistory()
+                        },
                         onSwitchMode: { agentStore.switchMode($0) },
                         onNewConversation: { agentStore.newConversation() },
                         onOpenTaskBoard: { showTaskBoardSheet = true },
                         onOpenDiff: { showDiffSheet = true },
                         onOpenReview: { showCrossReviewSheet = true },
                         onOpenHandoff: { showHandoffSheet = true },
+                        onSelectApprovalPolicy: { agentStore.setApprovalPolicy($0) },
                         onEscalate: { kind in
                             onEscalate(kind, agentState.selectedCwd.isEmpty ? nil : agentState.selectedCwd)
                         },
@@ -104,7 +128,8 @@ struct N4AgentSessionView: View {
                         N4AgentPtyView(
                             agentStore: agentStore,
                             activeAgentName: activeAgentTitle,
-                            workspaceLabel: activeWorkspaceShort
+                            workspaceLabel: activeWorkspaceShort,
+                            onOpenModelSheet: { showModelSheet = true }
                         )
                     } else {
                         chatTimeline
@@ -113,7 +138,7 @@ struct N4AgentSessionView: View {
                             photoItems: $pickedPhotoItems,
                             modes: agentState.selectedAgent?.modes ?? [],
                             selectedMode: agentState.selectedMode,
-                            approvalPolicy: agentState.approvalPolicy,
+                            agentState: agentState,
                             pendingAttachments: agentState.pendingAttachments,
                             searchFilesResults: agentState.searchFilesResults,
                             isSearchingFiles: agentState.isSearchingFiles,
@@ -125,10 +150,16 @@ struct N4AgentSessionView: View {
                             canSendPrompt: agentState.canSendPrompt,
                             hasReadyAttachments: agentState.hasReadyAttachments,
                             onSelectMode: { agentStore.selectModeOption($0) },
-                            onSelectApprovalPolicy: { agentStore.setApprovalPolicy($0) },
+                            onOpenModelSheet: { showModelSheet = true },
                             onOpenFileImporter: { showFileImporter = true },
                             onRemoveAttachment: { agentStore.removeAttachment($0) },
-                            onSelectSlashCommand: { handleSlashCommand($0) },
+                            onSelectSlashSuggestion: { item in
+                                if let builtIn = item.builtIn {
+                                    handleSlashCommand(builtIn)
+                                } else {
+                                    promptText = "\(item.command) "
+                                }
+                            },
                             onSelectAtFile: { file in
                                 promptText = AgentSlashCommand.replacingActiveAtQuery(in: promptText, with: file.path)
                             },
@@ -142,6 +173,7 @@ struct N4AgentSessionView: View {
                             onCancel: { agentStore.cancelRun() }
                         )
                     }
+                }
                 }
             } else {
                 N4SessionLifecycleOverlay(
@@ -177,6 +209,10 @@ struct N4AgentSessionView: View {
         }
         .sheet(isPresented: $showCrossReviewSheet) {
             N4AgentCrossReviewSheet(agentStore: agentStore)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showModelSheet) {
+            N4AgentModelEffortSheet(agentStore: agentStore)
                 .presentationDetents([.medium, .large])
         }
         .sheet(item: $pendingAnnotation) { pending in
@@ -340,7 +376,8 @@ struct N4AgentSessionView: View {
 
     private func submitPrompt() {
         dictation.stop()
-        let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = AgentSlashCommand.normalizeSlashInput(promptText)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if let cmd = AgentSlashCommand(rawValue: trimmed.lowercased()), !agentState.hasReadyAttachments {
             handleSlashCommand(cmd)
             return

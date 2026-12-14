@@ -286,7 +286,6 @@ func (a *app) settingsSecurityPanel(c *ui.Context, p palette, fp, autoStatus str
 	})
 
 	a.incomingExternalGrantsCard(c, p)
-	a.renderLegacyAgentCLISettingsCard(c, p)
 	a.renderLegacyHostShellSettingsCard(c, p)
 }
 

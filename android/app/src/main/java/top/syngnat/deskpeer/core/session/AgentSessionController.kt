@@ -625,6 +625,16 @@ internal class AgentSessionController(
         stateFlow.update { AgentStreamReducer.onSelectAgentMode(it, mode) }
     }
 
+    fun selectAgentModel(model: String) {
+        if (isClosed()) return
+        stateFlow.update { AgentStreamReducer.onSelectAgentModel(it, model) }
+    }
+
+    fun selectAgentEffort(effort: String) {
+        if (isClosed()) return
+        stateFlow.update { AgentStreamReducer.onSelectAgentEffort(it, effort) }
+    }
+
     fun selectAgentWorkspace(cwd: String) {
         if (isClosed()) return
         val prev = stateFlow.value
@@ -904,6 +914,8 @@ internal class AgentSessionController(
             prompt = trimmed,
             conversationId = cur.conversationId.ifEmpty { null },
             mode = cur.selectedMode.ifEmpty { null },
+            model = cur.selectedModel.ifEmpty { null },
+            reasoningEffort = cur.selectedEffort.ifEmpty { null },
             approvalPolicy = cur.approvalPolicy.ifEmpty { null },
             attachmentIds = attachmentIds.takeIf { it.isNotEmpty() },
         )
@@ -1664,6 +1676,8 @@ internal class AgentSessionController(
                 ptyReady = false,
                 ptyExited = false,
                 ptyExitCode = null,
+                ptyModel = cur.selectedModel,
+                ptyEffort = cur.selectedEffort,
                 error = null,
             )
         }
@@ -1675,6 +1689,8 @@ internal class AgentSessionController(
                 cwd = cur.selectedCwd,
                 conversationId = cur.conversationId.ifEmpty { null },
                 mode = cur.selectedMode.ifEmpty { null },
+                model = cur.selectedModel.ifEmpty { null },
+                reasoningEffort = cur.selectedEffort.ifEmpty { null },
                 cols = cols,
                 rows = rows,
             ),

@@ -32,7 +32,7 @@ public enum SignalErrorFormatter {
         }
         if lower.contains("remote agent cli mode is not enabled") ||
             lower.contains("agent cli mode is disabled") {
-            return CoreL10n.t("目标设备尚未开启远程 Agent CLI 模式，请在电脑端“设置 → 安全与托管”中开启后重试。")
+            return CoreL10n.t("目标设备已关闭远程 Agent CLI 模式或无权访问，请检查账号登录或宿主机策略后重试。")
         }
         if lower.contains("external guest access to agent cli is disabled") ||
             lower.contains("external guest agent cli access is disabled") {

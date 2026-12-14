@@ -1,0 +1,193 @@
+package top.syngnat.deskpeer.core.session
+
+import top.syngnat.deskpeer.core.model.AgentHistoryItem
+
+data class AgentProjectGroup(
+    val path: String,
+    val name: String,
+    val allowed: Boolean,
+    val isCurrent: Boolean,
+    val lastUsedAt: Long,
+    val sessionCount: Int,
+    val sessions: List<AgentHistoryItem>,
+)
+
+fun buildAgentProjectTree(
+    state: AgentSessionState,
+    originFilter: String = "",
+    query: String = "",
+): List<AgentProjectGroup> {
+    val agentId = state.selectedAgentId.trim().lowercase()
+    val origin = originFilter.trim().lowercase()
+    val needle = query.trim().lowercase()
+
+    class Accum(
+        val path: String,
+        val name: String,
+        var allowed: Boolean,
+        val isCurrent: Boolean,
+        var lastUsedAt: Long,
+        var sessionCount: Int,
+        var matchSelf: Boolean,
+    ) {
+        val sessions = mutableListOf<AgentHistoryItem>()
+        val seenIds = HashSet<String>()
+    }
+
+    val byKey = LinkedHashMap<String, Accum>()
+    fun ensure(
+        rawPath: String,
+        allowed: Boolean,
+        lastUsedAt: Long,
+        sessionCount: Int,
+        matchesAgent: Boolean,
+    ): Accum? {
+        val trimmed = rawPath.trim()
+        if (trimmed.isEmpty()) return null
+        val key = normalizeProjectPathKey(trimmed)
+        if (key.isEmpty()) return null
+        val existing = byKey[key]
+        if (existing != null) {
+            if (allowed) existing.allowed = true
+            if (lastUsedAt > existing.lastUsedAt) existing.lastUsedAt = lastUsedAt
+            if (sessionCount > existing.sessionCount) existing.sessionCount = sessionCount
+            if (matchesAgent) existing.matchSelf = true
+            return existing
+        }
+        val label = shortPathLabel(trimmed).ifBlank { trimmed }
+        val created = Accum(
+            path = trimmed,
+            name = label,
+            allowed = allowed,
+            isCurrent = pathsEqual(trimmed, state.selectedCwd),
+            lastUsedAt = lastUsedAt,
+            sessionCount = sessionCount,
+            matchSelf = matchesAgent,
+        )
+        byKey[key] = created
+        return created
+    }
+
+    state.discoveredWorkspaces.forEach { ws ->
+        if (!ws.allowed && !state.canManageRoots) return@forEach
+        val match = agentId.isEmpty() || ws.agentIds.any { it.trim().equals(agentId, ignoreCase = true) }
+        ensure(ws.path, ws.allowed, ws.lastUsedAt, ws.sessionCount, match)
+    }
+    if (state.selectedCwd.isNotBlank()) {
+        ensure(state.selectedCwd, allowed = true, lastUsedAt = 0L, sessionCount = 0, matchesAgent = true)
+    }
+    state.allowedRoots.forEach { root ->
+        ensure(root, allowed = true, lastUsedAt = 0L, sessionCount = 0, matchesAgent = false)
+    }
+
+    state.history.forEach { item ->
+        val hAgent = item.agentId.trim().lowercase()
+        if (agentId.isNotEmpty() && hAgent.isNotEmpty() && hAgent != agentId) return@forEach
+        if (origin.isNotEmpty()) {
+            val itemOrigin = normalizeHistoryOrigin(item.origin, item.source)
+            if (itemOrigin != origin) return@forEach
+        }
+        val cwd = item.cwd.trim().ifBlank { state.selectedCwd.trim() }
+        val acc = ensure(cwd, allowed = true, lastUsedAt = item.updatedAt, sessionCount = 0, matchesAgent = true)
+            ?: return@forEach
+        val cid = item.conversationId.trim()
+        if (cid.isEmpty() || !acc.seenIds.add(cid)) return@forEach
+        acc.sessions += item
+        if (item.updatedAt > acc.lastUsedAt) acc.lastUsedAt = item.updatedAt
+    }
+
+    val allAccums = byKey.values.toList()
+    val hasChildWorkspaces = allAccums.any { it.sessions.isNotEmpty() || it.sessionCount > 0 }
+    val allPaths = allAccums.map { it.path }
+
+    return allAccums.mapNotNull { acc ->
+        val sortedSessions = acc.sessions.sortedByDescending { it.updatedAt }
+        val count = maxOf(sortedSessions.size, acc.sessionCount)
+        if (hasChildWorkspaces && !acc.isCurrent && sortedSessions.isEmpty() && count == 0 && !acc.matchSelf && needle.isEmpty()) {
+            if (hasAnyChildProjectPath(acc.path, allPaths)) return@mapNotNull null
+        }
+        val filteredSessions = if (needle.isEmpty()) {
+            sortedSessions
+        } else {
+            val nameMatch = acc.name.lowercase().contains(needle) || acc.path.lowercase().contains(needle)
+            if (nameMatch) {
+                sortedSessions
+            } else {
+                val matched = sortedSessions.filter {
+                    it.title.lowercase().contains(needle) || it.conversationId.lowercase().contains(needle)
+                }
+                if (matched.isEmpty()) return@mapNotNull null
+                matched
+            }
+        }
+        AgentProjectGroup(
+            path = acc.path,
+            name = acc.name,
+            allowed = acc.allowed,
+            isCurrent = acc.isCurrent,
+            lastUsedAt = acc.lastUsedAt,
+            sessionCount = count,
+            sessions = filteredSessions,
+        )
+    }.sortedWith(
+        compareByDescending<AgentProjectGroup> { it.isCurrent }
+            .thenByDescending { it.sessions.isNotEmpty() }
+            .thenByDescending { it.lastUsedAt }
+            .thenByDescending { it.sessionCount }
+            .thenBy { it.name.lowercase() },
+    )
+}
+
+fun currentAgentConversationTitle(state: AgentSessionState): String {
+    val cid = state.conversationId.trim()
+    if (cid.isNotEmpty()) {
+        val found = state.history.firstOrNull { it.conversationId == cid && it.title.isNotBlank() }
+        if (found != null) return found.title.trim()
+    }
+    val firstUser = state.messages.firstOrNull { it.role == AgentMessageRole.USER && it.text.isNotBlank() }
+    if (firstUser != null) {
+        val single = firstUser.text.replace('\n', ' ').trim()
+        return if (single.length > 42) single.take(42) + "…" else single
+    }
+    return shortPathLabel(state.selectedCwd)
+}
+
+fun formatRelativeAge(unixSec: Long, nowSec: Long = System.currentTimeMillis() / 1000L): String {
+    if (unixSec <= 0L) return ""
+    val diff = (nowSec - unixSec).coerceAtLeast(0L)
+    return when {
+        diff < 60L -> "now"
+        diff < 3600L -> "${diff / 60L}m"
+        diff < 86400L -> "${diff / 3600L}h"
+        diff < 86400L * 30L -> "${diff / 86400L}d"
+        else -> "${diff / (86400L * 7L)}w"
+    }
+}
+
+private fun normalizeHistoryOrigin(origin: String, source: String): String {
+    val o = origin.trim().lowercase()
+    if (o == "cli" || o == "client" || o == "deskpeer") return o
+    return if (source.equals("deskpeer", ignoreCase = true)) "deskpeer" else "cli"
+}
+
+private fun normalizeProjectPathKey(path: String): String {
+    var s = path.trim()
+    val win = s.length >= 2 && s[1] == ':' || s.contains('\\')
+    if (win) s = s.replace('/', '\\')
+    while (s.length > 1 && (s.endsWith('/') || s.endsWith('\\'))) {
+        if (win && s.length == 3 && s[1] == ':') break
+        s = s.dropLast(1)
+    }
+    return if (win) s.lowercase() else s
+}
+
+private fun hasAnyChildProjectPath(parentPath: String, allPaths: List<String>): Boolean {
+    val pKey = normalizeProjectPathKey(parentPath)
+    if (pKey.isEmpty()) return false
+    val sep = if (pKey.contains('\\') || (pKey.length >= 2 && pKey[1] == ':')) "\\" else "/"
+    val prefix = if (pKey.endsWith(sep)) pKey else pKey + sep
+    return allPaths.any { candidate ->
+        val k = normalizeProjectPathKey(candidate)
+        k.isNotEmpty() && k != pKey && k.startsWith(prefix)
+    }
+}

@@ -229,3 +229,78 @@ func TestLoadConversationTranscriptClaudeAndCodexFilterNoiseAndRespectBudget(t *
 		t.Fatalf("packed history_messages failed wire bound: err=%v len=%d", err, len(wire))
 	}
 }
+
+func TestLoadConversationTranscriptRestoresToolOutputs(t *testing.T) {
+	home := t.TempDir()
+	proj := filepath.Join(home, "repo")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	policy := Policy{AllowedRoots: []string{proj}}
+
+	// 1. Antigravity transcript: GENERIC rows populate preceding PLANNER_RESPONSE tool_calls outputs.
+	agyConv := "conv-agy-tool-out"
+	agyLog := filepath.Join(home, ".gemini", "antigravity", "brain", agyConv, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(agyLog), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyLines := []string{
+		`{"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>\ncheck git\n</USER_REQUEST>","created_at":"2026-12-14T12:00:00Z"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","thinking":"Inspecting repo status.","tool_calls":[{"name":"update_focus","args":{"focus":"\"checking\""}},{"name":"run_command","args":{"CommandLine":"\"git status -s\""}},{"name":"read_file","args":{"Path":"\"d:\\\\Work\\\\CodeRepos\\\\GoNavi\\\\row_diff.go\""}}],"created_at":"2026-12-14T12:00:01Z"}`,
+		`{"step_index":2,"type":"GENERIC","status":"DONE","content":"OK","created_at":"2026-12-14T12:00:02Z"}`,
+		`{"step_index":3,"type":"GENERIC","status":"DONE","content":"M main.go\n?? new.go","created_at":"2026-12-14T12:00:03Z"}`,
+		`{"step_index":4,"type":"GENERIC","status":"DONE","content":"package sync","created_at":"2026-12-14T12:00:04Z"}`,
+		`{"step_index":5,"type":"PLANNER_RESPONSE","content":"Done [Foo.tsx\n<truncated 100 bytes>\nor.tsx)","truncated_fields":["content"],"created_at":"2026-12-14T12:00:05Z"}`,
+	}
+	if err := os.WriteFile(agyLog, []byte(strings.Join(agyLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agyFullLog := filepath.Join(filepath.Dir(agyLog), "transcript_full.jsonl")
+	agyFullLines := []string{
+		`{"step_index":5,"type":"PLANNER_RESPONSE","content":"Done checking [Foo.tsx](file:///d:/Work/CodeRepos/GoNavi/src/Foo.tsx).","created_at":"2026-12-14T12:00:05Z"}`,
+	}
+	if err := os.WriteFile(agyFullLog, []byte(strings.Join(agyFullLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := LoadConversationTranscriptForHome(home, policy, KindAgy, proj, agyConv, 40, DefaultHistoryTranscriptMaxBytes)
+	if err != nil {
+		t.Fatalf("load agy transcript: %v", err)
+	}
+	if len(res.Messages) != 2 || len(res.Messages[1].Tools) != 2 {
+		t.Fatalf("expected update_focus skipped and 2 visible tools kept, got %+v", res.Messages)
+	}
+	if res.Messages[1].Tools[0].Name != "run_command" || res.Messages[1].Tools[0].Summary != "git status -s" || !strings.Contains(res.Messages[1].Tools[0].Output, "M main.go") {
+		t.Fatalf("expected unquoted run_command with aligned GENERIC output, got %+v", res.Messages[1].Tools[0])
+	}
+	if res.Messages[1].Tools[1].Name != "read_file" || res.Messages[1].Tools[1].Summary != `d:\Work\CodeRepos\GoNavi\row_diff.go` || !strings.Contains(res.Messages[1].Tools[1].Output, "package sync") {
+		t.Fatalf("expected unquoted read_file path and output, got %+v", res.Messages[1].Tools[1])
+	}
+	if !strings.Contains(res.Messages[1].Text, "file:///d:/Work/CodeRepos/GoNavi/src/Foo.tsx") || strings.Contains(res.Messages[1].Text, "<truncated") {
+		t.Fatalf("expected full untruncated assistant text recovered from transcript_full.jsonl, got %q", res.Messages[1].Text)
+	}
+
+	// 2. Codex transcript: function_call_output attaches to matching call_id.
+	codexConv := "conv-codex-tool-out"
+	cwdJSON, _ := json.Marshal(proj)
+	codexFile := filepath.Join(home, ".codex", "sessions", "2026", "12", "14", "rollout-"+codexConv+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(codexFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexLines := []string{
+		`{"type":"session_meta","timestamp":"2026-12-14T12:00:00Z","payload":{"id":"` + codexConv + `","cwd":` + string(cwdJSON) + `}}`,
+		`{"type":"response_item","timestamp":"2026-12-14T12:00:01Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"run tests"}]}}`,
+		`{"type":"response_item","timestamp":"2026-12-14T12:00:02Z","payload":{"type":"function_call","call_id":"call_1","name":"shell","arguments":"{\"command\":\"go test ./...\"}"}}`,
+		`{"type":"response_item","timestamp":"2026-12-14T12:00:03Z","payload":{"type":"function_call_output","call_id":"call_1","output":"PASS\nok all packages"}}`,
+		`{"type":"response_item","timestamp":"2026-12-14T12:00:04Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"All green."}]}}`,
+	}
+	if err := os.WriteFile(codexFile, []byte(strings.Join(codexLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	xRes, err := LoadConversationTranscriptForHome(home, policy, KindCodex, proj, codexConv, 40, DefaultHistoryTranscriptMaxBytes)
+	if err != nil {
+		t.Fatalf("load codex transcript: %v", err)
+	}
+	if len(xRes.Messages) != 2 || len(xRes.Messages[1].Tools) != 1 || !strings.Contains(xRes.Messages[1].Tools[0].Output, "PASS") {
+		t.Fatalf("expected codex function_call_output restored, got %+v", xRes.Messages)
+	}
+}

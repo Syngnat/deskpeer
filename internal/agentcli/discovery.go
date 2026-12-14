@@ -62,6 +62,22 @@ var builtInSpecs = []builtInSpec{
 		DefaultMode:    "acceptEdits",
 	},
 	{
+		ID:             KindDeepSeek,
+		Name:           "DeepSeek Harness",
+		BinaryName:     "dsh",
+		SupportsStream: true,
+		SupportsPTY:    true,
+	},
+	{
+		ID:             KindGrok,
+		Name:           "Grok Build",
+		BinaryName:     "grok",
+		SupportsStream: true,
+		SupportsPTY:    true,
+		Modes:          []string{"acceptEdits", "auto", "plan", "always-approve", "sandbox", "default"},
+		DefaultMode:    "acceptEdits",
+	},
+	{
 		ID:             KindGemini,
 		Name:           "Gemini CLI",
 		BinaryName:     "gemini",
@@ -73,26 +89,30 @@ var builtInSpecs = []builtInSpec{
 // DetectedAgent describes a built-in or custom Agent CLI resolved against the
 // local host environment and Policy.
 type DetectedAgent struct {
-	ID               string   `json:"id"`
-	Name             string   `json:"name"`
-	Kind             string   `json:"kind"`
-	BinaryPath       string   `json:"binary_path,omitempty"`
-	Version          string   `json:"version,omitempty"`
-	Available        bool     `json:"available"`
-	Enabled          bool     `json:"enabled"`
-	StatusReason     string   `json:"status_reason,omitempty"`
-	DisabledByPolicy bool     `json:"-"`
-	SupportsStream   bool     `json:"supports_stream"`
-	SupportsPTY      bool     `json:"supports_pty"`
-	Modes            []string `json:"modes,omitempty"`
-	DefaultMode      string   `json:"default_mode,omitempty"`
-	DefaultModel     string   `json:"default_model,omitempty"`
-	Custom           bool     `json:"custom,omitempty"`
-	CustomMode       string   `json:"custom_mode,omitempty"`
-	PromptArgs       []string        `json:"prompt_args,omitempty"`
-	PTYArgs          []string        `json:"pty_args,omitempty"`
-	ExtraArgs        []string        `json:"extra_args,omitempty"`
-	Capabilities     CLICapabilities `json:"-"`
+	ID                  string                      `json:"id"`
+	Name                string                      `json:"name"`
+	Kind                string                      `json:"kind"`
+	BinaryPath          string                      `json:"binary_path,omitempty"`
+	Version             string                      `json:"version,omitempty"`
+	Available           bool                        `json:"available"`
+	Enabled             bool                        `json:"enabled"`
+	StatusReason        string                      `json:"status_reason,omitempty"`
+	DisabledByPolicy    bool                        `json:"-"`
+	SupportsStream      bool                        `json:"supports_stream"`
+	SupportsPTY         bool                        `json:"supports_pty"`
+	Modes               []string                    `json:"modes,omitempty"`
+	DefaultMode         string                      `json:"default_mode,omitempty"`
+	Models              []protocol.AgentModelOption `json:"models,omitempty"`
+	DefaultModel        string                      `json:"default_model,omitempty"`
+	ReasoningEfforts    []string                    `json:"reasoning_efforts,omitempty"`
+	DefaultEffort       string                      `json:"default_effort,omitempty"`
+	ModelEffortVariants map[string]string           `json:"-"`
+	Custom              bool                        `json:"custom,omitempty"`
+	CustomMode          string                      `json:"custom_mode,omitempty"`
+	PromptArgs          []string                    `json:"prompt_args,omitempty"`
+	PTYArgs             []string                    `json:"pty_args,omitempty"`
+	ExtraArgs           []string                    `json:"extra_args,omitempty"`
+	Capabilities        CLICapabilities             `json:"-"`
 }
 
 // ToDescriptor converts a DetectedAgent into the wire protocol descriptor sent
@@ -107,18 +127,30 @@ func (d DetectedAgent) ToDescriptor() protocol.AgentDescriptor {
 			reason = "Not found in PATH"
 		}
 	}
+	var modelsCopy []protocol.AgentModelOption
+	if len(d.Models) > 0 {
+		modelsCopy = make([]protocol.AgentModelOption, len(d.Models))
+		for i, m := range d.Models {
+			m.SupportedEfforts = append([]string(nil), m.SupportedEfforts...)
+			modelsCopy[i] = m
+		}
+	}
 	return protocol.AgentDescriptor{
-		ID:             d.ID,
-		Name:           d.Name,
-		Kind:           d.Kind,
-		Version:        d.Version,
-		Available:      d.Available,
-		Disabled:       disabled,
-		StatusReason:   reason,
-		SupportsStream: d.SupportsStream,
-		SupportsPty:    d.SupportsPTY,
-		Modes:          append([]string(nil), d.Modes...),
-		DefaultMode:    d.DefaultMode,
+		ID:               d.ID,
+		Name:             d.Name,
+		Kind:             d.Kind,
+		Version:          d.Version,
+		Available:        d.Available,
+		Disabled:         disabled,
+		StatusReason:     reason,
+		SupportsStream:   d.SupportsStream,
+		SupportsPty:      d.SupportsPTY,
+		Modes:            append([]string(nil), d.Modes...),
+		DefaultMode:      d.DefaultMode,
+		Models:           modelsCopy,
+		DefaultModel:     d.DefaultModel,
+		ReasoningEfforts: append([]string(nil), d.ReasoningEfforts...),
+		DefaultEffort:    d.DefaultEffort,
 	}
 }
 
@@ -151,6 +183,7 @@ func ClearDetectionCache() {
 	discoveryInFlight = nil
 	discoveryCacheMu.Unlock()
 	ClearCapabilitiesCache()
+	ClearModelsCache()
 }
 
 // InvalidateDetectCache invalidates the cached agent detection result so the
@@ -720,6 +753,22 @@ func cloneDetectedAgents(in []DetectedAgent) []DetectedAgent {
 	out := make([]DetectedAgent, len(in))
 	for i, a := range in {
 		a.Modes = append([]string(nil), a.Modes...)
+		if len(a.Models) > 0 {
+			modelsCopy := make([]protocol.AgentModelOption, len(a.Models))
+			for j, m := range a.Models {
+				m.SupportedEfforts = append([]string(nil), m.SupportedEfforts...)
+				modelsCopy[j] = m
+			}
+			a.Models = modelsCopy
+		}
+		a.ReasoningEfforts = append([]string(nil), a.ReasoningEfforts...)
+		if len(a.ModelEffortVariants) > 0 {
+			variantsCopy := make(map[string]string, len(a.ModelEffortVariants))
+			for k, v := range a.ModelEffortVariants {
+				variantsCopy[k] = v
+			}
+			a.ModelEffortVariants = variantsCopy
+		}
 		a.PromptArgs = append([]string(nil), a.PromptArgs...)
 		a.PTYArgs = append([]string(nil), a.PTYArgs...)
 		a.ExtraArgs = append([]string(nil), a.ExtraArgs...)

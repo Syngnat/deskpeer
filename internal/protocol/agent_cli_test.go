@@ -55,6 +55,17 @@ func TestAgentMessageCatalogAndStreamRoundTrip(t *testing.T) {
 							SupportsPty:    true,
 							Modes:          []string{"accept-edits", "plan", "auto"},
 							DefaultMode:    "accept-edits",
+							Models: []AgentModelOption{
+								{
+									ID:               "gemini-4-neon",
+									Label:            "Gemini 4 Neon",
+									SupportedEfforts: []string{"low", "medium", "high", "xhigh"},
+									DefaultEffort:    "high",
+								},
+							},
+							DefaultModel:     "gemini-4-neon",
+							ReasoningEfforts: []string{"none", "low", "medium", "high", "xhigh", "max"},
+							DefaultEffort:    "high",
 						},
 						{
 							ID:             "codex",
@@ -108,15 +119,16 @@ func TestAgentMessageCatalogAndStreamRoundTrip(t *testing.T) {
 		{
 			name: "run",
 			msg: AgentMessage{
-				Type:           AgentMsgRun,
-				RequestID:      "req-run",
-				RunID:          "run-1",
-				AgentID:        "codex",
-				Cwd:            "/Users/alice/Workspace/deskpeer",
-				Prompt:         "list tests",
-				ConversationID: "conv-123",
-				Mode:           "plan",
-				Model:          "o4-mini",
+				Type:            AgentMsgRun,
+				RequestID:       "req-run",
+				RunID:           "run-1",
+				AgentID:         "codex",
+				Cwd:             "/Users/alice/Workspace/deskpeer",
+				Prompt:          "list tests",
+				ConversationID:  "conv-123",
+				Mode:            "plan",
+				Model:           "o4-mini",
+				ReasoningEffort: "high",
 			},
 		},
 		{

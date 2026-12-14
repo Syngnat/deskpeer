@@ -374,11 +374,11 @@ func ListHistoryWithNativeFilteredForHome(historyPath, home string, policy Polic
 		}
 		k := item.AgentID + "\x00" + item.ConversationID
 		if prev, exists := merged[k]; exists {
-			// Keep DeskPeer attribution while adopting newer timestamp, missing title, or native CLI/Client origin.
+			// Keep DeskPeer attribution while adopting newer timestamp, real native title, or native CLI/Client origin.
 			if item.UpdatedAt > prev.UpdatedAt {
 				prev.UpdatedAt = item.UpdatedAt
 			}
-			if prev.Title == "" && item.Title != "" {
+			if item.Title != "" && !strings.EqualFold(item.Title, "(untitled)") {
 				prev.Title = item.Title
 			}
 			if item.Origin == HistoryOriginCLI || item.Origin == HistoryOriginClient {

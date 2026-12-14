@@ -33,6 +33,7 @@ Thumbs.db
 /resources/windows-amd64/ffmpeg/
 /resources/windows-arm64/ffmpeg/
 /android/.gradle/
+/android/.kotlin/
 /android/build/
 /android/app/build/
 /android/local.properties

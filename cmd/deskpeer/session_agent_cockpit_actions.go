@@ -116,6 +116,10 @@ func (cs *controllerSession) openAgentFilePreview(path string, line int) {
 	if as == nil || strings.TrimSpace(path) == "" {
 		return
 	}
+	parsedPath, parsedLine := uibridge.ParseFileURLOrPath(path)
+	if line <= 0 && parsedLine > 0 {
+		line = parsedLine
+	}
 	reqID := protocol.NewID()
 	startLine := 1
 	if line > 20 {
@@ -123,12 +127,20 @@ func (cs *controllerSession) openAgentFilePreview(path string, line int) {
 	}
 	as.mu.Lock()
 	cwd := strings.TrimSpace(as.currentCwd)
+	relPath := uibridge.RelativizeWorkspacePath(cwd, parsedPath)
+	if relPath == "" {
+		relPath = strings.TrimSpace(path)
+	}
 	ck := as.ensureCockpitLocked()
 	ck.filePreviewOpen = true
 	ck.filePreviewLoading = true
 	ck.filePreviewErr = ""
 	ck.filePreviewReqID = reqID
-	ck.filePreview = &protocol.AgentFilePreview{Path: strings.TrimSpace(path)}
+	ck.filePreviewPath = relPath
+	ck.filePreviewLine = line
+	ck.filePreviewResolveReqID = ""
+	ck.filePreviewResolvedOnce = false
+	ck.filePreview = &protocol.AgentFilePreview{Path: relPath}
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
 
@@ -136,7 +148,7 @@ func (cs *controllerSession) openAgentFilePreview(path string, line int) {
 		Type:      protocol.AgentMsgReadFile,
 		RequestID: reqID,
 		Cwd:       cwd,
-		Path:      strings.TrimSpace(path),
+		Path:      relPath,
 		StartLine: startLine,
 		MaxLines:  200,
 	}); err != nil {
@@ -223,9 +235,12 @@ func (cs *controllerSession) dismissAgentComposerMenus() {
 	}
 	as.mu.Lock()
 	ck := as.ensureCockpitLocked()
-	changed := ck.slashMenuOpen || ck.atMenuOpen
+	changed := ck.slashMenuOpen || ck.atMenuOpen || as.modelPickerOpen || as.effortPickerOpen
 	ck.slashMenuOpen = false
 	ck.atMenuOpen = false
+	as.modelPickerOpen = false
+	as.modelQuery = ""
+	as.effortPickerOpen = false
 	as.mu.Unlock()
 	if changed {
 		cs.updateSessionUI(func() {})
@@ -755,6 +770,14 @@ func (cs *controllerSession) handoffToAgent(targetAgentID, note string) {
 }
 
 func (cs *controllerSession) runAgentCrossReview(reviewerAgentID string) {
+	cs.startAgentCrossReview(reviewerAgentID, true)
+}
+
+func (cs *controllerSession) runAgentCrossReviewInline(reviewerAgentID string) {
+	cs.startAgentCrossReview(reviewerAgentID, false)
+}
+
+func (cs *controllerSession) startAgentCrossReview(reviewerAgentID string, openDrawer bool) {
 	as := cs.ensureAgentState()
 	if as == nil {
 		return
@@ -762,7 +785,9 @@ func (cs *controllerSession) runAgentCrossReview(reviewerAgentID string) {
 	reqID := protocol.NewID()
 	as.mu.Lock()
 	ck := as.ensureCockpitLocked()
-	ck.reviewOpen = true
+	if openDrawer {
+		ck.reviewOpen = true
+	}
 	ck.reviewLoading = true
 	ck.reviewErr = ""
 	ck.reviewReqID = reqID

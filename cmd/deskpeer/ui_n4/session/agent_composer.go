@@ -27,7 +27,7 @@ func renderAgentComposer(
 	draft := ag.Draft
 
 	ui.Column(c).Key("n4-agent-composer-root").WidthPercent(100).AlignItems(ui.Center).Shrink(0).Children(func() {
-		kit.Card(c, tok, 12, 14, 8, func() {
+		kit.Card(c, tok, 10, 12, 8, func() {
 			if ag.Cockpit.LatestSnapshot != nil {
 				ui.Box(c).Key("n4-agent-snap-banner").WidthPercent(100).Children(func() {
 					renderAgentSnapshotBanner(c, tok, ag.Cockpit.LatestSnapshot, act, reduceMotion)
@@ -41,6 +41,16 @@ func renderAgentComposer(
 			if ag.Cockpit.AtMenuOpen {
 				ui.Box(c).Key("n4-agent-at-menu").WidthPercent(100).Children(func() {
 					renderAgentAtMenu(c, tok, ag.Cockpit, act, reduceMotion)
+				})
+			}
+			if ag.ModelPickerOpen {
+				ui.Box(c).Key("n4-agent-model-picker").WidthPercent(100).Children(func() {
+					renderAgentModelPickerPanel(c, tok, ag, opt, hasOpt, act, reduceMotion)
+				})
+			}
+			if ag.EffortPickerOpen {
+				ui.Box(c).Key("n4-agent-effort-picker").WidthPercent(100).Children(func() {
+					renderAgentEffortPickerPanel(c, tok, ag, opt, hasOpt, act, reduceMotion)
 				})
 			}
 			if len(ag.PendingAttachments) > 0 {
@@ -63,7 +73,7 @@ func renderAgentComposer(
 					TextColor(tok.ColorTextPrimary).
 					PlaceholderColor(tok.ColorTextMuted).
 					OnTextKey(func(k ui.TextKey) bool {
-						if k.Key == ui.KeyEscape && (ag.Cockpit.SlashMenuOpen || ag.Cockpit.AtMenuOpen) {
+						if k.Key == ui.KeyEscape && (ag.Cockpit.SlashMenuOpen || ag.Cockpit.AtMenuOpen || ag.ModelPickerOpen || ag.EffortPickerOpen) {
 							aAct.DismissComposerMenus()
 							return true
 						}
@@ -105,56 +115,108 @@ func renderAgentComposer(
 				}
 			})
 
-			ui.Row(c).Key("n4-agent-composer-actions").WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-				if hasOpt && len(opt.Modes) > 0 {
-					ui.Text(c, act.Translate("Agent mode")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted)
-					for _, m := range opt.Modes {
-						modeVal := m
-						modeLabel := uibridge.FormatAgentModeLabel(modeVal, act.Translate)
-						active := ag.SelectedMode == modeVal
-						btnKey := "agent-mode-" + modeVal
-						if active {
-							kit.PrimaryButton(c, tok, modeLabel, kit.ButtonOpts{Key: btnKey, Height: 26, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
-								aAct.SelectMode(modeVal)
-							})
-						} else {
-							kit.KeycapButton(c, tok, modeLabel, kit.ButtonOpts{Key: btnKey, Height: 26, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
-								aAct.SelectMode(modeVal)
-							})
-						}
-					}
-				}
-				ui.Box(c).Grow(1).MinWidth(4)
-				renderAgentComposerCockpitTools(c, tok, ag, agentReadyToSend, act, reduceMotion)
-				kit.KeycapButton(c, tok, act.Translate("Attach"), kit.ButtonOpts{
-					Icon:         icons.FileUpload,
-					Height:       26,
-					Radius:       styles.RadiusPill,
-					Disabled:     !agentReadyToSend || ag.Running,
-					ReduceMotion: reduceMotion,
-				}, aAct.PickAttachments)
-				kit.KeycapButton(c, tok, act.Translate("Paste image"), kit.ButtonOpts{
-					Icon:         icons.Clipboard,
-					Height:       26,
-					Radius:       styles.RadiusPill,
-					Disabled:     !agentReadyToSend || ag.Running,
-					ReduceMotion: reduceMotion,
-				}, aAct.PasteClipboardImage)
-				if ag.Running {
-					kit.DangerButton(c, tok, act.Translate("Stop"), true, kit.ButtonOpts{
-						Height:       30,
-						ReduceMotion: reduceMotion,
-					}, aAct.CancelRun)
-				} else {
-					canSend := (strings.TrimSpace(draft) != "" || hasReadyAtt) && !hasUploadingAtt && agentReadyToSend
-					kit.PrimaryButton(c, tok, act.Translate("Send"), kit.ButtonOpts{
-						Icon:         icons.ArrowRight,
-						Height:       30,
-						Disabled:     !canSend,
-						ReduceMotion: reduceMotion,
-					}, aAct.SendPrompt)
-				}
-			})
-		}).Width(920).MaxWidthPercent(100)
+			renderAgentComposerFooterRow(c, tok, ag, opt, hasOpt, draft, agentReadyToSend, hasReadyAtt, hasUploadingAtt, act, reduceMotion)
+		}).Width(840).MaxWidthPercent(100)
 	})
+}
+
+func renderAgentComposerFooterRow(
+	c *ui.Context,
+	tok styles.Tokens,
+	ag uibridge.AgentSessionState,
+	opt uibridge.AgentOption,
+	hasOpt bool,
+	draft string,
+	agentReadyToSend, hasReadyAtt, hasUploadingAtt bool,
+	act uibridge.SessionActions,
+	reduceMotion bool,
+) {
+	aAct := act.Agent
+	attachDisabled := !agentReadyToSend || ag.Running
+	ui.Row(c).Key("n4-agent-composer-actions").WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+		renderAgentComposerIconAction(c, tok, "agent-attach-btn", icons.FileUpload, act.Translate("Attach"), attachDisabled, reduceMotion, aAct.PickAttachments)
+		renderAgentComposerIconAction(c, tok, "agent-paste-btn", icons.Clipboard, act.Translate("Paste image"), attachDisabled, reduceMotion, aAct.PasteClipboardImage)
+		renderAgentComposerCockpitTools(c, tok, ag, agentReadyToSend, act, reduceMotion)
+
+		if hasOpt && (ag.SelectedAgentID != "" || len(opt.Modes) > 0) {
+			kit.VerticalDivider(c, tok, 16)
+			renderAgentModelEffortChips(c, tok, ag, opt, hasOpt, act, reduceMotion, true)
+			if len(opt.Modes) > 0 {
+				renderAgentComposerModeMenu(c, tok, ag, opt, act)
+			}
+		}
+
+		ui.Box(c).Grow(1).MinWidth(4)
+		if ag.Running {
+			kit.DangerButton(c, tok, act.Translate("Stop"), true, kit.ButtonOpts{
+				Height:       28,
+				ReduceMotion: reduceMotion,
+			}, aAct.CancelRun)
+		} else {
+			canSend := (strings.TrimSpace(draft) != "" || hasReadyAtt) && !hasUploadingAtt && agentReadyToSend
+			kit.PrimaryButton(c, tok, act.Translate("Send"), kit.ButtonOpts{
+				Icon:         icons.ArrowRight,
+				Height:       28,
+				Disabled:     !canSend,
+				ReduceMotion: reduceMotion,
+			}, aAct.SendPrompt)
+		}
+	})
+}
+
+func renderAgentComposerIconAction(
+	c *ui.Context,
+	tok styles.Tokens,
+	key string,
+	ic icons.Name,
+	label string,
+	disabled bool,
+	reduceMotion bool,
+	onClick func(),
+) {
+	btn := kit.IconKeycap(c, tok, ic, label, 26, true, false, reduceMotion, func() {
+		if !disabled && onClick != nil {
+			onClick()
+		}
+	}).Key(key).Tooltip(label)
+	if disabled {
+		btn.Disabled(true).Opacity(0.45)
+	}
+}
+
+func renderAgentComposerModeMenu(
+	c *ui.Context,
+	tok styles.Tokens,
+	ag uibridge.AgentSessionState,
+	opt uibridge.AgentOption,
+	act uibridge.SessionActions,
+) {
+	activeMode := ag.SelectedMode
+	if activeMode == "" && len(opt.Modes) > 0 {
+		activeMode = opt.Modes[0]
+	}
+	modeLabel := uibridge.FormatAgentModeLabel(activeMode, act.Translate)
+	btn := ui.ButtonBase(c).
+		Key("agent-mode-menu").
+		Label(act.Translate("Agent mode")+": "+modeLabel).
+		Tooltip(act.Translate("Agent mode")).
+		Height(26).
+		Padding(0, 9).
+		Gap(4).
+		Radius(styles.RadiusPill).
+		AlignItems(ui.Center).
+		Shrink(0)
+	styles.ApplySurface(btn, tok, styles.SurfaceKeycap, btn.Hovered(), btn.Focused()).Children(func() {
+		ui.Text(c, modeLabel).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
+		ui.Icon(c, icons.SVG(icons.ChevronDown)).Size(12, 12).TextColor(tok.ColorTextMuted).Shrink(0)
+	})
+	btn.PopoverMenuButton(func(m *ui.Menu) {
+		for _, mv := range opt.Modes {
+			modeVal := mv
+			lbl := uibridge.FormatAgentModeLabel(modeVal, act.Translate)
+			if m.Item(lbl).Radio(ag.SelectedMode == modeVal).Chosen() {
+				act.Agent.SelectMode(modeVal)
+			}
+		}
+	}, ui.PopoverMenuButtonOptions{At: ui.AnchorTopStart, Self: ui.AnchorBottomStart})
 }

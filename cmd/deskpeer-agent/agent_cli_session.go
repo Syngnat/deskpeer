@@ -519,17 +519,17 @@ func (s *liveSession) sendAgentCatalog(requestID string, forceRefresh bool) {
 		return
 	}
 	seq := s.agentCatalogSeq.Add(1)
-	policy, err := s.agent.loadAgentCLIPolicy()
+	rawPolicy, err := s.agent.loadAgentCLIPolicy()
 	if err != nil {
 		s.sendAgentError(requestID, "", "", "policy_error", err.Error())
 		return
 	}
-	if !policy.Enabled {
+	if !rawPolicy.Enabled {
 		s.stopActiveAgentWorkload()
 		s.sendAgentError(requestID, "", "", "disabled", "Remote Agent CLI mode is disabled on this device.")
 		return
 	}
-	if s.isExternalGuest() && !policy.AllowExternalGuest {
+	if s.isExternalGuest() && !rawPolicy.AllowExternalGuest {
 		s.stopActiveAgentWorkload()
 		s.sendAgentError(requestID, "", "", "disabled", "External guest access to Agent CLI is disabled on this device.")
 		return
@@ -537,17 +537,26 @@ func (s *liveSession) sendAgentCatalog(requestID string, forceRefresh bool) {
 	if forceRefresh {
 		agentcli.InvalidateDetectCache()
 	}
-	ctx, cancel := context.WithTimeout(s.sessionContext(), 5*time.Second)
-	detected := s.agent.detectAgentCLIs(ctx, policy, forceRefresh)
-	cancel()
-	var history []protocol.AgentHistoryItem
-	var discovered []protocol.AgentDiscoveredWorkspace
-	if !s.isExternalGuest() {
-		history = s.agent.agentHistoryStore().ListWithNative(policy, "", agentcli.MaxCatalogHistoryItems)
-		discovered = s.agent.discoverNativeWorkspaces(policy)
+	policy, discovered, err := s.loadEffectiveAgentPolicyWithRefresh(forceRefresh)
+	if err != nil {
+		s.sendAgentError(requestID, "", "", "policy_error", err.Error())
+		return
 	}
 	canManage := s.canManageAgentRoots()
+	ctx, cancel := context.WithTimeout(s.sessionContext(), 6*time.Second)
+	detected := s.agent.detectAgentCLIs(ctx, policy, forceRefresh)
+	if !s.isExternalGuest() && s.agent.agentDetectFn == nil {
+		agentcli.PopulateDetectedAgentModels(ctx, detected, s.agent.agentNativeHome)
+	}
+	cancel()
+	var history []protocol.AgentHistoryItem
+	if !s.isExternalGuest() {
+		history = s.agent.agentHistoryStore().ListWithNative(policy, "", agentcli.MaxCatalogHistoryItems)
+	}
 	catalog := agentcli.BuildCatalogWithWorkspaces(policy, detected, history, discovered, canManage, canManage)
+	if len(rawPolicy.AllowedRoots) == 0 && len(catalog.DiscoveredWorkspaces) > 0 && catalog.DiscoveredWorkspaces[0].Allowed {
+		catalog.DefaultCwd = catalog.DiscoveredWorkspaces[0].Path
+	}
 	if !s.isExternalGuest() {
 		s.agent.populateCatalogSlashCommands(&catalog)
 	}
@@ -578,7 +587,7 @@ func (s *liveSession) handleAgentListDirs(msg protocol.AgentMessage) {
 	if s.isAgentClosed() {
 		return
 	}
-	policy, err := s.agent.loadAgentCLIPolicy()
+	policy, _, err := s.loadEffectiveAgentPolicy()
 	if err != nil {
 		s.sendAgentError(msg.RequestID, "", "", "policy_error", err.Error())
 		return
@@ -610,7 +619,7 @@ func (s *liveSession) handleAgentHistoryList(msg protocol.AgentMessage) {
 	if s.isAgentClosed() {
 		return
 	}
-	policy, err := s.agent.loadAgentCLIPolicy()
+	policy, _, err := s.loadEffectiveAgentPolicy()
 	if err != nil {
 		s.sendAgentError(msg.RequestID, "", "", "policy_error", err.Error())
 		return
@@ -731,7 +740,7 @@ func fitAgentHistoryToFrame(items []protocol.AgentHistoryItem, requestID, agentI
 }
 
 func (s *liveSession) resolveAgentAndCwd(agentID, rawCwd string) (agentcli.Policy, agentcli.DetectedAgent, string, error) {
-	policy, err := s.agent.loadAgentCLIPolicy()
+	policy, _, err := s.loadEffectiveAgentPolicy()
 	if err != nil {
 		return agentcli.Policy{}, agentcli.DetectedAgent{}, "", err
 	}
@@ -914,9 +923,12 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			s.recordGuestConvID(convID)
 			return
 		}
-		historyTitle := strings.TrimSpace(msg.Prompt)
-		if historyTitle == "" && len(stagedAttachments) > 0 {
-			historyTitle = "📎 " + stagedAttachments[0].Name
+		historyTitle := ""
+		if strings.TrimSpace(msg.ConversationID) == "" {
+			historyTitle = strings.TrimSpace(msg.Prompt)
+			if historyTitle == "" && len(stagedAttachments) > 0 {
+				historyTitle = "📎 " + stagedAttachments[0].Name
+			}
 		}
 		_, _ = agentcli.RecordHistory(historyPath, protocol.AgentHistoryItem{
 			AgentID:        resolvedAgent.ID,
@@ -958,13 +970,17 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 	}()
 
 	if adapter, aErr := agentcli.AdapterFor(resolvedAgent); aErr == nil && adapter.SupportsStream() {
+		if (strings.TrimSpace(msg.Model) != "" || strings.TrimSpace(msg.ReasoningEffort) != "") && s.agent.agentDetectFn == nil {
+			agentcli.EnsureAgentModels(runCtx, &resolvedAgent, s.agent.agentNativeHome)
+		}
 		if _, _, bErr := adapter.BuildStreamCmd(resolvedAgent, agentcli.CommandRequest{
-			Cwd:            realCwd,
-			Prompt:         msg.Prompt,
-			ConversationID: msg.ConversationID,
-			Mode:           msg.Mode,
-			Model:          msg.Model,
-			Attachments:    stagedAttachments,
+			Cwd:             realCwd,
+			Prompt:          msg.Prompt,
+			ConversationID:  msg.ConversationID,
+			Mode:            msg.Mode,
+			Model:           msg.Model,
+			ReasoningEffort: msg.ReasoningEffort,
+			Attachments:     stagedAttachments,
 		}); bErr == nil {
 			s.agentMu.Lock()
 			s.agentPtySeq++
@@ -990,16 +1006,17 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 	taskRunner := agentcli.NewRunner()
 	defer taskRunner.Close()
 	res, err := taskRunner.RunStream(taskCtx, agentcli.StreamRunRequest{
-		RunID:          runID,
-		Agent:          resolvedAgent,
-		Cwd:            realCwd,
-		AllowedRoots:   policy.AllowedRoots,
-		HomeDir:        s.agent.agentNativeHome,
-		Prompt:         msg.Prompt,
-		ConversationID: msg.ConversationID,
-		Mode:           msg.Mode,
-		Model:          msg.Model,
-		Attachments:    stagedAttachments,
+		RunID:           runID,
+		Agent:           resolvedAgent,
+		Cwd:             realCwd,
+		AllowedRoots:    policy.AllowedRoots,
+		HomeDir:         s.agent.agentNativeHome,
+		Prompt:          msg.Prompt,
+		ConversationID:  msg.ConversationID,
+		Mode:            msg.Mode,
+		Model:           msg.Model,
+		ReasoningEffort: msg.ReasoningEffort,
+		Attachments:     stagedAttachments,
 		OnPTYClosed: func() {
 			s.agentMu.Lock()
 			s.agentPtySeq++

@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.AgentSessionState
+import top.syngnat.deskpeer.core.session.AgentSlashCommand
 import top.syngnat.deskpeer.core.session.TerminalKeys
 import top.syngnat.deskpeer.core.session.TerminalLayoutMath
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -59,6 +60,7 @@ internal fun N4AgentPtyPane(
     agentState: AgentSessionState,
     onBackToChat: () -> Unit,
     onOpenWorkspacePicker: () -> Unit,
+    onOpenModelSheet: () -> Unit,
     onSendText: (String) -> Boolean,
     onSendBytes: (ByteArray) -> Boolean,
     onResize: (Int, Int) -> Unit,
@@ -113,47 +115,79 @@ internal fun N4AgentPtyPane(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        if (agentState.supportsStream || agentState.ptyTitle.isNotBlank()) {
+        val modelChipLabel = formatSelectedAgentModelChipLabel(agentState.selectedAgent, agentState.selectedModel)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(n4.stageSurface)
+                .padding(horizontal = N4TokensGen.SpaceS3, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (agentState.supportsStream) {
+                val backShape = RoundedCornerShape(N4TokensGen.RadiusSm)
+                Row(
+                    modifier = Modifier
+                        .clip(backShape)
+                        .background(n4.stageAccent.copy(alpha = 0.16f), backShape)
+                        .border(1.dp, n4.stageAccent.copy(alpha = 0.6f), backShape)
+                        .clickable(role = Role.Button, onClick = onBackToChat)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null, tint = n4.stageAccent, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = stringResource(R.string.agent_pty_back_to_chat),
+                        color = n4.stageAccent,
+                        fontSize = N4TokensGen.TextXs,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            if (agentState.selectedAgent != null) {
+                N4TerminalKeyChip(
+                    label = modelChipLabel,
+                    accent = agentState.selectedModel.isNotBlank() || agentState.selectedEffort.isNotBlank(),
+                    onClick = onOpenModelSheet,
+                )
+            }
+            if (agentState.ptyTitle.isNotBlank()) {
+                Text(
+                    text = agentState.ptyTitle,
+                    color = n4.stageMuted,
+                    fontSize = N4TokensGen.TextXs,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
+        if (agentState.ptyModelOrEffortChanged) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(n4.stageSurface)
+                    .background(n4.stageAccent.copy(alpha = 0.14f))
                     .padding(horizontal = N4TokensGen.SpaceS3, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (agentState.supportsStream) {
-                    val backShape = RoundedCornerShape(N4TokensGen.RadiusSm)
-                    Row(
-                        modifier = Modifier
-                            .clip(backShape)
-                            .background(n4.stageAccent.copy(alpha = 0.16f), backShape)
-                            .border(1.dp, n4.stageAccent.copy(alpha = 0.6f), backShape)
-                            .clickable(role = Role.Button, onClick = onBackToChat)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null, tint = n4.stageAccent, modifier = Modifier.size(14.dp))
-                        Text(
-                            text = stringResource(R.string.agent_pty_back_to_chat),
-                            color = n4.stageAccent,
-                            fontSize = N4TokensGen.TextXs,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-                if (agentState.ptyTitle.isNotBlank()) {
-                    Text(
-                        text = agentState.ptyTitle,
-                        color = n4.stageMuted,
-                        fontSize = N4TokensGen.TextXs,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                Text(
+                    text = stringResource(R.string.agent_pty_restart_to_apply_model),
+                    color = n4.stageText,
+                    fontSize = N4TokensGen.TextXs,
+                    modifier = Modifier.weight(1f),
+                )
+                N4TerminalKeyChip(
+                    label = stringResource(R.string.agent_pty_restart),
+                    accent = true,
+                    onClick = {
+                        followOutput = true
+                        onRestart()
+                    },
+                )
             }
             HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
         }
@@ -316,6 +350,16 @@ internal fun N4AgentPtyPane(
                 onRestart()
             },
         )
+        val ptySlashMatches = remember(command, agentState.selectedAgent) {
+            AgentSlashCommand.matchingAll(command, agentState.selectedAgent?.slashCommands.orEmpty())
+                .filter { it.isCli }
+        }
+        if (ptySlashMatches.isNotEmpty() && inputEnabled) {
+            N4AgentSlashCommandMenu(
+                commands = ptySlashMatches,
+                onSelect = { item -> command = "${item.command} " },
+            )
+        }
         N4TerminalCommandInputBar(
             command = command,
             enabled = inputEnabled,

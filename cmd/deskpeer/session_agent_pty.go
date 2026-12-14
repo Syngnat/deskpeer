@@ -79,6 +79,8 @@ func (cs *controllerSession) openAgentPTY() {
 	cwd := as.currentCwd
 	convID := as.conversationID
 	mode := as.selectedMode
+	model := as.currentSelectedModelLocked()
+	effort := as.currentSelectedEffortLocked()
 	sendFn := as.sendFn
 	cols := as.ptyDesiredCols
 	rows := as.ptyDesiredRows
@@ -109,6 +111,8 @@ func (cs *controllerSession) openAgentPTY() {
 	as.ptyAgentID = agentID
 	as.ptyCwd = cwd
 	as.ptyConversationID = convID
+	as.ptyModel = model
+	as.ptyEffort = effort
 	as.ptySentCols = cols
 	as.ptySentRows = rows
 	if as.ptyResizeTimer != nil {
@@ -117,14 +121,16 @@ func (cs *controllerSession) openAgentPTY() {
 	}
 	as.mu.Unlock()
 	if err := cs.sendAgentMsg(protocol.AgentMessage{
-		Type:           protocol.AgentMsgPtyOpen,
-		RequestID:      reqID,
-		AgentID:        agentID,
-		Cwd:            cwd,
-		ConversationID: convID,
-		Mode:           mode,
-		Cols:           cols,
-		Rows:           rows,
+		Type:            protocol.AgentMsgPtyOpen,
+		RequestID:       reqID,
+		AgentID:         agentID,
+		Cwd:             cwd,
+		ConversationID:  convID,
+		Mode:            mode,
+		Model:           model,
+		ReasoningEffort: effort,
+		Cols:            cols,
+		Rows:            rows,
 	}); err != nil {
 		as.ptyOpenSent.Store(false)
 		as.mu.Lock()
@@ -133,6 +139,8 @@ func (cs *controllerSession) openAgentPTY() {
 		as.ptyAgentID = ""
 		as.ptyCwd = ""
 		as.ptyConversationID = ""
+		as.ptyModel = ""
+		as.ptyEffort = ""
 		as.mu.Unlock()
 	}
 }
@@ -152,6 +160,8 @@ func (cs *controllerSession) closeAgentPTY() {
 	as.ptyAgentID = ""
 	as.ptyCwd = ""
 	as.ptyConversationID = ""
+	as.ptyModel = ""
+	as.ptyEffort = ""
 	as.mu.Unlock()
 	as.ptyMouse.reset()
 	if !as.ptyOpenSent.Swap(false) {
@@ -414,19 +424,33 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 				Scope:       "cli",
 			})
 		}
+		models := make([]uibridge.AgentModelOption, 0, len(a.Models))
+		for _, m := range a.Models {
+			models = append(models, uibridge.AgentModelOption{
+				ID:               m.ID,
+				Label:            m.Label,
+				Description:      m.Description,
+				SupportedEfforts: append([]string(nil), m.SupportedEfforts...),
+				DefaultEffort:    m.DefaultEffort,
+			})
+		}
 		agents = append(agents, uibridge.AgentOption{
-			ID:             a.ID,
-			Name:           a.Name,
-			Kind:           a.Kind,
-			Version:        a.Version,
-			Available:      a.Available,
-			Disabled:       a.Disabled,
-			StatusReason:   a.StatusReason,
-			SupportsStream: a.SupportsStream,
-			SupportsPty:    a.SupportsPty,
-			Modes:          append([]string(nil), a.Modes...),
-			DefaultMode:    a.DefaultMode,
-			SlashCommands:  slashCmds,
+			ID:               a.ID,
+			Name:             a.Name,
+			Kind:             a.Kind,
+			Version:          a.Version,
+			Available:        a.Available,
+			Disabled:         a.Disabled,
+			StatusReason:     a.StatusReason,
+			SupportsStream:   a.SupportsStream,
+			SupportsPty:      a.SupportsPty,
+			Modes:            append([]string(nil), a.Modes...),
+			DefaultMode:      a.DefaultMode,
+			Models:           models,
+			DefaultModel:     a.DefaultModel,
+			ReasoningEfforts: append([]string(nil), a.ReasoningEfforts...),
+			DefaultEffort:    a.DefaultEffort,
+			SlashCommands:    slashCmds,
 		})
 	}
 	discovered := make([]uibridge.AgentDiscoveredWorkspaceOption, 0, len(as.discoveredWorkspaces))
@@ -458,6 +482,7 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			Cwd:            h.Cwd,
 			ConversationID: h.ConversationID,
 			Title:          h.Title,
+			UpdatedAt:      h.UpdatedAt,
 			UpdatedLabel:   lbl,
 			Source:         h.Source,
 			Origin:         h.Origin,
@@ -534,7 +559,7 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		as.chatScrollAppliedSeq = as.chatScrollSeq
 		chatForce = as.chatForceScrollBottom
 		as.chatForceScrollBottom = false
-		if as.composerFocusPending && !as.dirPickerOpen && !as.historyOpen {
+		if as.composerFocusPending && !as.dirPickerOpen && !as.historyOpen && !as.modelPickerOpen && !as.effortPickerOpen {
 			composerFocusReq = true
 			as.composerFocusPending = false
 		}
@@ -544,9 +569,36 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 	if as.viewMode == 1 && as.ptyReady {
 		ptyFollow = as.ptyScrollSeq != as.ptyScrollAppliedSeq
 		as.ptyScrollAppliedSeq = as.ptyScrollSeq
-		if as.ptyFocusPending && !as.dirPickerOpen && !as.historyOpen {
+		if as.ptyFocusPending && !as.dirPickerOpen && !as.historyOpen && !as.modelPickerOpen && !as.effortPickerOpen {
 			ptyFocusReq = true
 			as.ptyFocusPending = false
+		}
+	}
+	collapsedCopy := make(map[string]bool, len(as.sidebarCollapsed))
+	for k, v := range as.sidebarCollapsed {
+		if v {
+			collapsedCopy[k] = true
+		}
+	}
+	showAllCopy := make(map[string]bool, len(as.sidebarShowAll))
+	for k, v := range as.sidebarShowAll {
+		if v {
+			showAllCopy[k] = true
+		}
+	}
+	scrollToMsgID := as.scrollToMessageID
+	as.scrollToMessageID = ""
+	activeTimelineMsgID := as.activeTimelineMsgID
+	sbWidth := as.sidebarWidth
+	if sbWidth <= 0 && cs.app != nil {
+		sbWidth = cs.app.agentSidebarWidth()
+	}
+	sbWidth = uibridge.ClampAgentSidebarWidth(sbWidth)
+	var overviewExpandedCopy map[string]bool
+	if len(as.overviewExpanded) > 0 {
+		overviewExpandedCopy = make(map[string]bool, len(as.overviewExpanded))
+		for k, v := range as.overviewExpanded {
+			overviewExpandedCopy[k] = v
 		}
 	}
 	ptyAlive := as.ptyOpenSent.Load() && !as.ptyExited
@@ -559,6 +611,11 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		Agents:                 agents,
 		SelectedAgentID:        as.selectedAgentID,
 		SelectedMode:           as.selectedMode,
+		SelectedModel:          as.currentSelectedModelLocked(),
+		SelectedEffort:         as.currentSelectedEffortLocked(),
+		ModelPickerOpen:        as.modelPickerOpen,
+		ModelQuery:             as.modelQuery,
+		EffortPickerOpen:       as.effortPickerOpen,
 		AllowedRoots:           append([]string(nil), as.allowedRoots...),
 		DiscoveredWorkspaces:   discovered,
 		CanManageRoots:         as.canManageRoots,
@@ -568,6 +625,14 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		DirEntries:             dirs,
 		DirPickerOpen:          as.dirPickerOpen,
 		WorkspaceQuery:         as.workspaceQuery,
+		SidebarOpen:            as.sidebarOpen,
+		SidebarWidth:           sbWidth,
+		OverviewOpen:           as.overviewOpen,
+		OverviewExpanded:       overviewExpandedCopy,
+		SidebarAddRootOpen:     as.sidebarAddRootOpen,
+		SidebarQuery:           as.sidebarQuery,
+		SidebarCollapsedGroups: collapsedCopy,
+		SidebarExpandedAll:     showAllCopy,
 		HistoryOpen:            as.historyOpen,
 		HistoryScope:           as.historyScope,
 		HistoryOrigin:          as.historyOrigin,
@@ -586,6 +651,8 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		PtyAlive:               ptyAlive,
 		PtyReady:               as.ptyReady,
 		PtyMouseTracking:       ptyMouseTracking,
+		PtyModel:               as.ptyModel,
+		PtyEffort:              as.ptyEffort,
 		PtyTitle:               ptyTitle,
 		PtyLines:               ptyLines,
 		PtyStyledLines:         ptyStyledLines,
@@ -603,44 +670,61 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		ChatScrollFollow:       chatFollow,
 		PtyScrollFollow:        ptyFollow,
 		ChatForceToBottom:      chatForce,
+		ScrollToMessageID:      scrollToMsgID,
+		ActiveTimelineMsgID:    activeTimelineMsgID,
 	}
 }
 
 func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSessionActions {
 	return uibridge.AgentSessionActions{
-		SelectAgent:          func(id string) { cs.selectAgent(id) },
-		SelectMode:           func(m string) { cs.selectAgentMode(m) },
-		SwitchViewMode:       func(m int) { cs.switchAgentViewMode(m) },
-		RefreshCatalog:       func() { cs.refreshAgentCatalog() },
-		ToggleDirPicker:      func() { cs.toggleAgentDirPicker() },
-		ChangeWorkspaceQuery: func(v string) { cs.setAgentWorkspaceQuery(v) },
-		SelectCwd:            func(p string) { cs.selectAgentCwd(p) },
-		BrowseSubdir:         func(p string) { cs.browseAgentSubdirs(p) },
-		AuthorizeRoot:        func(p string) { cs.authorizeAgentRoot(p) },
-		ChangeRemoteRoot:     func(v string) { cs.setAgentRemoteRootDraft(v) },
-		ToggleHistory:        func() { cs.toggleAgentHistory() },
-		SetHistoryScope:      func(s int) { cs.setAgentHistoryScope(s) },
-		SetHistoryOrigin:     func(o string) { cs.setAgentHistoryOrigin(o) },
-		ChangeHistoryQuery:   func(v string) { cs.setAgentHistoryQuery(v) },
-		SelectHistory:        func(agentID, id string) { cs.selectAgentHistoryFor(agentID, id) },
-		NewChat:              func() { cs.startNewAgentChat() },
-		ChangeDraft:          func(v string) { cs.setAgentDraft(v) },
-		DismissComposerMenus: func() { cs.dismissAgentComposerMenus() },
-		SendPrompt:           func() { cs.sendAgentPrompt() },
-		SubmitDraft:          func(v string) bool { return cs.submitAgentDraft(v) },
-		CancelRun:            func() { cs.cancelAgentRun() },
-		ToggleToolCard:       func(mid, tid string) { cs.toggleAgentToolCard(mid, tid) },
-		ToggleThinking:       func(mid string) { cs.toggleAgentThinking(mid) },
-		CopyText:             func(txt string) { cs.copyAgentText(txt) },
-		PickAttachments:      func() { cs.chooseAgentAttachments() },
-		PasteClipboardImage:  func() { cs.pasteAgentClipboardImage() },
-		RemoveAttachment:     func(id string) { cs.removeAgentAttachment(id) },
-		RetryMessage:         func(mid string) { cs.retryAgentMessage(mid) },
-		DismissError:         func() { cs.dismissAgentError() },
-		ChangePtyDraft:       func(v string) { cs.setAgentPtyDraft(v) },
-		SubmitPtyDraft:       func() { cs.submitAgentPtyDraft() },
-		SendPtyKey:           func(k string) { cs.sendAgentPtySpecialKey(k) },
-		HandlePtyInput:       func(ev ui.InputEvent) bool { return cs.handleAgentPtyInput(ev) },
+		SelectAgent:           func(id string) { cs.selectAgent(id) },
+		SelectMode:            func(m string) { cs.selectAgentMode(m) },
+		SelectModel:           func(m string) { cs.selectAgentModel(m) },
+		SelectEffort:          func(e string) { cs.selectAgentEffort(e) },
+		ToggleModelPicker:     func() { cs.toggleAgentModelPicker() },
+		ChangeModelQuery:      func(q string) { cs.setAgentModelQuery(q) },
+		ToggleEffortPicker:    func() { cs.toggleAgentEffortPicker() },
+		SwitchViewMode:        func(m int) { cs.switchAgentViewMode(m) },
+		RefreshCatalog:        func() { cs.refreshAgentCatalog() },
+		ToggleDirPicker:       func() { cs.toggleAgentDirPicker() },
+		ChangeWorkspaceQuery:  func(v string) { cs.setAgentWorkspaceQuery(v) },
+		ToggleSidebar:         func() { cs.toggleAgentSidebar() },
+		ResizeSidebar:         func(w float32) { cs.setAgentSidebarWidth(w) },
+		ToggleOverview:        func() { cs.toggleAgentOverview() },
+		ToggleOverviewSection: func(sec string) { cs.toggleAgentOverviewSection(sec) },
+		ScrollToMessage:       func(id string) { cs.scrollToAgentMessage(id) },
+		ToggleSidebarGroup:    func(p string) { cs.toggleAgentSidebarGroup(p) },
+		ToggleSidebarShowAll:  func(p string) { cs.toggleAgentSidebarShowAll(p) },
+		ToggleSidebarAddRoot:  func() { cs.toggleAgentSidebarAddRoot() },
+		ChangeSidebarQuery:    func(v string) { cs.setAgentSidebarQuery(v) },
+		NewChatInWorkspace:    func(p string) { cs.startNewAgentChatInWorkspace(p) },
+		SelectCwd:             func(p string) { cs.selectAgentCwd(p) },
+		BrowseSubdir:          func(p string) { cs.browseAgentSubdirs(p) },
+		AuthorizeRoot:         func(p string) { cs.authorizeAgentRoot(p) },
+		ChangeRemoteRoot:      func(v string) { cs.setAgentRemoteRootDraft(v) },
+		ToggleHistory:         func() { cs.toggleAgentHistory() },
+		SetHistoryScope:       func(s int) { cs.setAgentHistoryScope(s) },
+		SetHistoryOrigin:      func(o string) { cs.setAgentHistoryOrigin(o) },
+		ChangeHistoryQuery:    func(v string) { cs.setAgentHistoryQuery(v) },
+		SelectHistory:         func(agentID, id string) { cs.selectAgentHistoryFor(agentID, id) },
+		NewChat:               func() { cs.startNewAgentChat() },
+		ChangeDraft:           func(v string) { cs.setAgentDraft(v) },
+		DismissComposerMenus:  func() { cs.dismissAgentComposerMenus() },
+		SendPrompt:            func() { cs.sendAgentPrompt() },
+		SubmitDraft:           func(v string) bool { return cs.submitAgentDraft(v) },
+		CancelRun:             func() { cs.cancelAgentRun() },
+		ToggleToolCard:        func(mid, tid string) { cs.toggleAgentToolCard(mid, tid) },
+		ToggleThinking:        func(mid string) { cs.toggleAgentThinking(mid) },
+		CopyText:              func(txt string) { cs.copyAgentText(txt) },
+		PickAttachments:       func() { cs.chooseAgentAttachments() },
+		PasteClipboardImage:   func() { cs.pasteAgentClipboardImage() },
+		RemoveAttachment:      func(id string) { cs.removeAgentAttachment(id) },
+		RetryMessage:          func(mid string) { cs.retryAgentMessage(mid) },
+		DismissError:          func() { cs.dismissAgentError() },
+		ChangePtyDraft:        func(v string) { cs.setAgentPtyDraft(v) },
+		SubmitPtyDraft:        func() { cs.submitAgentPtyDraft() },
+		SendPtyKey:            func(k string) { cs.sendAgentPtySpecialKey(k) },
+		HandlePtyInput:        func(ev ui.InputEvent) bool { return cs.handleAgentPtyInput(ev) },
 		HandlePtyPointer: func(ev ui.InputEvent, padX, padY, fontSize, lineHeight float32) bool {
 			return cs.handleAgentPtyPointer(ev, padX, padY, fontSize, lineHeight)
 		},

@@ -17,7 +17,17 @@ func renderAgentPTYStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 
 	ui.Column(c).Fill().Padding(14).Gap(8).Background(tok.ColorStageBG).Children(func() {
 		renderAgentPTYHeaderBar(c, tok, ag, opt, hasOpt, act, aAct, reduceMotion)
-		renderAgentPTYKeysBar(c, tok, ptyInputDisabled, act, aAct, reduceMotion)
+		renderAgentPTYKeysBar(c, tok, ag, opt, hasOpt, ptyInputDisabled, act, aAct, reduceMotion)
+		if ag.ModelPickerOpen {
+			ui.Box(c).Key("n4-agent-pty-model-picker").WidthPercent(100).Shrink(0).Children(func() {
+				renderAgentModelPickerPanel(c, tok, ag, opt, hasOpt, act, reduceMotion)
+			})
+		}
+		if ag.EffortPickerOpen {
+			ui.Box(c).Key("n4-agent-pty-effort-picker").WidthPercent(100).Shrink(0).Children(func() {
+				renderAgentEffortPickerPanel(c, tok, ag, opt, hasOpt, act, reduceMotion)
+			})
+		}
 		renderAgentPTYBanners(c, tok, ag, act, aAct, reduceMotion)
 
 		uibridge.ApplyAutoScroll(ag.PtyScroll, ag.PtyScrollFollow, false)
@@ -159,6 +169,9 @@ func renderAgentPTYHeaderBar(
 func renderAgentPTYKeysBar(
 	c *ui.Context,
 	tok styles.Tokens,
+	ag uibridge.AgentSessionState,
+	opt uibridge.AgentOption,
+	hasOpt bool,
 	ptyInputDisabled bool,
 	act uibridge.SessionActions,
 	aAct uibridge.AgentSessionActions,
@@ -166,6 +179,10 @@ func renderAgentPTYKeysBar(
 ) {
 	ui.ScrollHorizontal(c).WidthPercent(100).Height(30).Shrink(0).Scrollbars(false).Children(func() {
 		ui.Row(c).Gap(5).AlignItems(ui.Center).Height(30).Children(func() {
+			if hasOpt && ag.SelectedAgentID != "" {
+				renderAgentModelEffortChips(c, tok, ag, opt, hasOpt, act, reduceMotion, false)
+				kit.VerticalDivider(c, tok, 16)
+			}
 			for _, item := range []struct{ label, key string }{
 				{"Esc", "esc"}, {"Tab", "tab"}, {"Shift+Tab", "shift+tab"},
 				{"Ctrl+C", "ctrl+c"}, {"Ctrl+D", "ctrl+d"}, {"⌫", "backspace"},
@@ -235,6 +252,20 @@ func renderAgentPTYBanners(
 					Height:       28,
 					ReduceMotion: reduceMotion,
 				}, aAct.ToggleDirPicker)
+			},
+		)
+	}
+
+	if ag.PtyAlive && (ag.SelectedModel != ag.PtyModel || ag.SelectedEffort != ag.PtyEffort) {
+		kit.Banner(c, tok, icons.Info,
+			act.Translate("Model or reasoning effort updated"),
+			act.Translate("Restart the Agent terminal to launch with the new model or reasoning effort."),
+			styles.ToneAccent,
+			func() {
+				kit.PrimaryButton(c, tok, act.Translate("Restart Agent"), kit.ButtonOpts{
+					Height:       26,
+					ReduceMotion: reduceMotion,
+				}, aAct.RestartPty)
 			},
 		)
 	}

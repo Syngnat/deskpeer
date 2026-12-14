@@ -3158,6 +3158,9 @@ struct DeskPeerCoreVerify {
         try verifyRemoteHostUpdate()
         try verifyPasswordAuthModelsAndErrors()
         try verifyAgentHistoryMessagesRestore()
+        try verifyAgentModelEffortAndSlashCommands()
+        verifyAgentMarkdownParser()
+        verifyAgentProjectTree()
 
         print("DeskPeerCoreVerify: all checks passed")
     }
@@ -4635,5 +4638,168 @@ struct DeskPeerCoreVerify {
             errorCode: "invalid_message"
         ))
         expect(oldHost.pendingHistoryLoadRequestId == nil && oldHost.errorBanner == nil, "history_load invalid_message from older host fails silently")
+    }
+
+    static func verifyAgentModelEffortAndSlashCommands() throws {
+        let raw = Data("""
+        {
+          "type": "catalog",
+          "catalog": {
+            "default_agent_id": "codex",
+            "default_cwd": "/work",
+            "allowed_roots": ["/work"],
+            "agents": [
+              {
+                "id": "codex",
+                "name": "Codex CLI",
+                "kind": "codex",
+                "available": true,
+                "supports_stream": true,
+                "supports_pty": true,
+                "default_model": "gpt-5.4",
+                "reasoning_efforts": ["low", "medium", "high", "xhigh"],
+                "default_effort": "medium",
+                "models": [
+                  {"id": "gpt-5.4", "label": "GPT-5.4", "supported_efforts": ["low", "medium", "high", "xhigh"], "default_effort": "medium"},
+                  {"id": "gpt-5.4-mini", "label": "GPT-5.4 Mini", "supported_efforts": ["low", "medium"], "default_effort": "low"}
+                ],
+                "slash_commands": [
+                  {"command": "/plan", "description": "Plan mode"}
+                ]
+              },
+              {
+                "id": "claude",
+                "name": "Claude Code",
+                "kind": "claude",
+                "available": true,
+                "supports_stream": true,
+                "supports_pty": true
+              }
+            ]
+          }
+        }
+        """.utf8)
+        let msg = try Wire.decoder.decode(AgentMessage.self, from: raw)
+        var st = AgentStreamReducer.reduce(state: AgentSessionState(), message: msg)
+        expect(st.selectedAgent?.models.count == 2 && st.selectedAgent?.slashCommands.count == 1, "AgentDescriptor decodes models, efforts, and slash_commands")
+
+        st = AgentStreamReducer.selectModel(state: st, model: "gpt-5.4")
+        st = AgentStreamReducer.selectEffort(state: st, effort: "xhigh")
+        expect(st.selectedModel == "gpt-5.4" && st.selectedEffort == "xhigh", "selectModel and selectEffort update per-agent state")
+
+        st = AgentStreamReducer.selectModel(state: st, model: "gpt-5.4-mini")
+        expect(st.selectedModel == "gpt-5.4-mini" && st.selectedEffort == "", "selectModel clamps unsupported reasoning effort")
+
+        st = AgentStreamReducer.selectAgent(state: st, agentId: "claude")
+        expect(st.selectedModel == "", "per-agent model state is isolated across agents")
+        st = AgentStreamReducer.selectAgent(state: st, agentId: "codex")
+        expect(st.selectedModel == "gpt-5.4-mini", "returning to agent restores its selected model")
+
+        let runWire = try Wire.encoder.encode(AgentMessage(type: AgentMessage.typeRun, model: "gpt-5.4", reasoningEffort: "xhigh"))
+        let runDecoded = try Wire.decoder.decode(AgentMessage.self, from: runWire)
+        expect(runDecoded.model == "gpt-5.4" && runDecoded.reasoningEffort == "xhigh", "AgentMessage round-trips reasoning_effort")
+
+        let matches = AgentSlashCommand.matchingAll("／", cliCommands: st.selectedAgent?.slashCommands ?? [])
+        expect(matches.contains(where: { $0.command == "/plan" && $0.isCli }) && matches.contains(where: { $0.command == "/diff" && !$0.isCli }), "matchingAll handles full-width Chinese slash and merges CLI commands")
+        let filtered = AgentSlashCommand.matchingAll("／pl", cliCommands: st.selectedAgent?.slashCommands ?? [])
+        expect(filtered.map(\.command) == ["/plan"], "matchingAll filters CLI slash commands with full-width slash")
+    }
+
+    static func verifyAgentMarkdownParser() {
+        let sample = """
+        ---
+
+        ### 修复方案建议
+
+        无需改动 `release.sh` 和 `.env`，只需统一调整。
+
+        1. **方案 A（推荐，保持统一格式 `YYYY-MM-DD_HH-MM-SS-startup.log`） **
+          - 归档时间戳改为取**被归档文件最后一条日志的写入时间**（跟踪 `lastWriteTime`）。
+            - 跨天切割 → `2026-12-11_23-59-59-startup.log`
+        - [x] 完成 `snake_case_name` 校验与 ~~旧逻辑~~ 清理，详见 [文档](https://example.com)
+
+        > 引用说明：保持 *向后兼容*
+
+        | 方案 | 命名示例 |
+        | --- | :---: |
+        | **A** | `startup.log` |
+
+        ```swift
+        print("ok")
+        ```
+        """
+        let blocks = AgentMarkdownParser.parseBlocks(sample)
+        expect(blocks.count == 10, "AgentMarkdownParser parses 10 GFM blocks")
+        expect(blocks[0] == .horizontalRule, "HR parsed")
+        expect(blocks[1] == .heading(level: 3, text: "修复方案建议"), "H3 parsed")
+        if case let .orderedItem(_, marker, text) = blocks[3] {
+            expect(marker == "1.", "ordered marker parsed")
+            let spans = AgentMarkdownParser.parseInline(text)
+            expect(spans.contains(where: { $0.bold && !$0.code && $0.text.contains("方案 A") }), "bold text parsed even with space before closing **")
+            expect(spans.contains(where: { $0.bold && $0.code && $0.text == "YYYY-MM-DD_HH-MM-SS-startup.log" }), "nested inline code inside bold")
+            expect(!spans.contains(where: { $0.text.contains("**") }), "no raw ** left")
+        } else {
+            expect(false, "expected ordered item at index 3")
+        }
+        if case let .bulletItem(indent, text) = blocks[4] {
+            expect(indent == 1, "nested bullet indent level 1")
+            let spans = AgentMarkdownParser.parseInline(text)
+            expect(spans.contains(where: { $0.bold && $0.text == "被归档文件最后一条日志的写入时间" }), "CJK-adjacent bold parsed")
+        } else {
+            expect(false, "expected bullet item at index 4")
+        }
+        if case let .taskItem(_, checked, text) = blocks[6] {
+            expect(checked, "checked task parsed")
+            let spans = AgentMarkdownParser.parseInline(text)
+            expect(spans.contains(where: { $0.code && $0.text == "snake_case_name" && !$0.italic }), "snake_case code preserved")
+            expect(spans.contains(where: { $0.strike && $0.text == "旧逻辑" }), "strikethrough parsed")
+            expect(spans.contains(where: { $0.linkURL == "https://example.com" && $0.text == "文档" }), "link parsed")
+        } else {
+            expect(false, "expected task item at index 6")
+        }
+        if case let .table(headers, aligns, rows) = blocks[8] {
+            expect(headers == ["方案", "命名示例"] && aligns == ["left", "center"] && rows.count == 1, "GFM table parsed")
+        } else {
+            expect(false, "expected table at index 8")
+        }
+        expect(blocks[9] == .codeBlock(language: "swift", code: "print(\"ok\")"), "fenced code block parsed")
+        let plainSnake = AgentMarkdownParser.parseInline("check my_var_name and *em*")
+        expect(plainSnake.contains(where: { !$0.italic && $0.text.contains("my_var_name") }) && plainSnake.contains(where: { $0.italic && $0.text == "em" }), "plain snake_case stays unitalicized")
+    }
+
+    static func verifyAgentProjectTree() {
+        let st = AgentSessionState(
+            catalogLoaded: true,
+            allowedRoots: ["/Users/alice", "/Users/alice/work/deskpeer"],
+            discoveredWorkspaces: [
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/deskpeer", agentIds: ["agy"], allowed: true, sessionCount: 2, lastUsedAt: 200),
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/gonavi", agentIds: ["agy"], allowed: true, sessionCount: 1, lastUsedAt: 300),
+            ],
+            canManageRoots: true,
+            recentSessions: [
+                AgentHistoryItem(agentId: "agy", cwd: "/Users/alice/work/deskpeer", conversationId: "c1", title: "Continue Open Code Session", updatedAt: 500, source: "native", origin: "client"),
+                AgentHistoryItem(agentId: "agy", cwd: "/Users/alice/work/deskpeer", conversationId: "c2", title: "CLI Debug Run", updatedAt: 450, source: "native", origin: "cli"),
+                AgentHistoryItem(agentId: "agy", cwd: "/Users/alice/work/gonavi", conversationId: "c3", title: "GoNavi Issue", updatedAt: 600, source: "native", origin: "client"),
+                AgentHistoryItem(agentId: "codex", cwd: "/Users/alice/work/other", conversationId: "c4", title: "Codex Session", updatedAt: 700, source: "native", origin: "cli"),
+            ],
+            selectedAgentId: "agy",
+            selectedCwd: "/Users/alice/work/deskpeer",
+            conversationId: "c1"
+        )
+        let groups = AgentProjectTreeBuilder.build(state: st)
+        expect(groups.count == 2, "AgentProjectTreeBuilder hides umbrella home root and filters by selected agent")
+        expect(groups[0].name == "deskpeer" && groups[0].isCurrent && groups[0].sessions.map(\.conversationId) == ["c1", "c2"], "current project pinned first with sorted sessions")
+        expect(groups[1].name == "gonavi" && groups[1].sessions.map(\.conversationId) == ["c3"], "second project grouped cleanly")
+
+        let cliOnly = AgentProjectTreeBuilder.build(state: st, originFilter: "cli")
+        expect(cliOnly.first?.sessions.map(\.conversationId) == ["c2"], "originFilter cli keeps only CLI sessions")
+
+        let searched = AgentProjectTreeBuilder.build(state: st, query: "GoNavi")
+        expect(searched.count == 1 && searched[0].name == "gonavi", "query filters projects and sessions")
+
+        expect(AgentProjectTreeBuilder.currentConversationTitle(state: st) == "Continue Open Code Session", "currentConversationTitle resolves active history title")
+        expect(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 100_000 - 30, nowSec: 100_000) == "now", "relative age now")
+        expect(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 100_000 - 7200, nowSec: 100_000) == "2h", "relative age hours")
+        expect(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 1000000 - 86400 * 3, nowSec: 1000000) == "3d", "relative age days")
     }
 }

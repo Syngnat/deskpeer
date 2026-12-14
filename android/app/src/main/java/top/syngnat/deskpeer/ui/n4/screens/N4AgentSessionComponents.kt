@@ -44,11 +44,9 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentArtifact
 import top.syngnat.deskpeer.core.session.AgentArtifactDownload
 import top.syngnat.deskpeer.core.session.AgentChatMessage
-import top.syngnat.deskpeer.core.session.AgentContentBlock
 import top.syngnat.deskpeer.core.session.AgentMessageRole
 import top.syngnat.deskpeer.core.session.extractWorkspaceFileRefs
 import top.syngnat.deskpeer.core.session.groupAgentTools
-import top.syngnat.deskpeer.core.session.parseAgentMarkdownBlocks
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
@@ -152,7 +150,6 @@ private fun N4AgentAssistantCard(
 ) {
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(N4TokensGen.RadiusLg)
-    val blocks = remember(message.text) { parseAgentMarkdownBlocks(message.text) }
     val toolGroups = remember(message.tools) { groupAgentTools(message.tools) }
     val fileRefs = remember(message.text, message.tools) {
         extractWorkspaceFileRefs(message.text + "\n" + message.tools.joinToString("\n") { it.summary })
@@ -238,27 +235,11 @@ private fun N4AgentAssistantCard(
             )
         }
 
-        if (blocks.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-                blocks.forEach { block ->
-                    when (block) {
-                        is AgentContentBlock.Prose -> SelectionContainer {
-                            Text(
-                                text = block.text,
-                                color = n4.stageText,
-                                fontSize = N4TokensGen.TextBase,
-                                lineHeight = 21.sp,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        is AgentContentBlock.Code -> N4AgentCodeBlockView(
-                            language = block.language,
-                            code = block.code,
-                            onCopy = { onCopyText(block.code) },
-                        )
-                    }
-                }
-            }
+        if (message.text.isNotBlank()) {
+            N4AgentMarkdownView(
+                markdown = message.text,
+                onCopyText = onCopyText,
+            )
         }
 
         if (fileRefs.isNotEmpty()) {

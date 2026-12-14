@@ -202,7 +202,7 @@ func TestSMTPSenderSTARTTLSAndBilingualTemplates(t *testing.T) {
 	if mailFrom != "<noreply@syngnat.top>" || rcptTo != "<alice@example.com>" {
 		t.Fatalf("unexpected envelope: from=%q to=%q", mailFrom, rcptTo)
 	}
-	for _, want := range []string{"482913", "Message-ID:", "Date:", "Content-Type: multipart/alternative", "text/plain", "text/html", "DeskPeer"} {
+	for _, want := range []string{"482913", "Message-ID:", "Date:", "Content-Type: multipart/alternative", "multipart/related", "text/plain", "text/html", "image/png", "Content-ID: <" + deskpeerLogoCID + ">", "DeskPeer"} {
 		if !strings.Contains(data, want) {
 			t.Fatalf("email body missing %q:\n%s", want, data)
 		}
@@ -241,7 +241,7 @@ func TestSMTPSenderSTARTTLSAndBilingualTemplates(t *testing.T) {
 				t.Fatalf("html template contains XSS-filter-sensitive token %q:\n%s", forbidden, htmlDoc)
 			}
 		}
-		for _, required := range []string{`role="presentation"`, `bgcolor="#283044"`, `background-color:#283044`, `bgcolor="#f2f3ff"`, `background-color:#f2f3ff`, `bgcolor="#ffffff"`} {
+		for _, required := range []string{`role="presentation"`, `bgcolor="#283044"`, `background-color:#283044`, `bgcolor="#f2f3ff"`, `background-color:#f2f3ff`, `bgcolor="#ffffff"`, `src="cid:` + deskpeerLogoCID + `"`} {
 			if !strings.Contains(htmlDoc, required) {
 				t.Fatalf("html template missing mail-safe fallback %q:\n%s", required, htmlDoc)
 			}
@@ -293,6 +293,7 @@ func decodeMultipartEmail(t *testing.T, raw string) (plainOut, htmlOut string) {
 	if err != nil || mediaType != "multipart/alternative" {
 		t.Fatalf("unexpected Content-Type %q (err=%v)", msg.Header.Get("Content-Type"), err)
 	}
+	var sawInlineLogo bool
 	mr := multipart.NewReader(msg.Body, params["boundary"])
 	for {
 		part, err := mr.NextPart()
@@ -302,6 +303,52 @@ func decodeMultipartEmail(t *testing.T, raw string) (plainOut, htmlOut string) {
 		if err != nil {
 			t.Fatalf("NextPart: %v", err)
 		}
+		ct := strings.ToLower(part.Header.Get("Content-Type"))
+		if strings.HasPrefix(ct, "multipart/related") {
+			_, relParams, pErr := mime.ParseMediaType(part.Header.Get("Content-Type"))
+			if pErr != nil {
+				t.Fatalf("ParseMediaType(related): %v", pErr)
+			}
+			relReader := multipart.NewReader(part, relParams["boundary"])
+			for {
+				sub, sErr := relReader.NextPart()
+				if sErr == io.EOF {
+					break
+				}
+				if sErr != nil {
+					t.Fatalf("related NextPart: %v", sErr)
+				}
+				subCT := strings.ToLower(sub.Header.Get("Content-Type"))
+				switch {
+				case strings.HasPrefix(subCT, "text/html"):
+					var r io.Reader = sub
+					if strings.EqualFold(sub.Header.Get("Content-Transfer-Encoding"), "quoted-printable") {
+						r = quotedprintable.NewReader(sub)
+					}
+					body, rErr := io.ReadAll(r)
+					if rErr != nil {
+						t.Fatalf("read html part: %v", rErr)
+					}
+					htmlOut = string(body)
+				case strings.HasPrefix(subCT, "image/png"):
+					b64Raw, rErr := io.ReadAll(sub)
+					if rErr != nil {
+						t.Fatalf("read logo part: %v", rErr)
+					}
+					pngBytes, dErr := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(string(b64Raw)), ""))
+					if dErr != nil {
+						t.Fatalf("decode logo base64: %v", dErr)
+					}
+					if len(pngBytes) < 8 || string(pngBytes[:8]) != "\x89PNG\r\n\x1a\n" {
+						t.Fatalf("inline logo is not valid PNG (%d bytes)", len(pngBytes))
+					}
+					if sub.Header.Get("Content-ID") == "<"+deskpeerLogoCID+">" {
+						sawInlineLogo = true
+					}
+				}
+			}
+			continue
+		}
 		var reader io.Reader = part
 		if strings.EqualFold(part.Header.Get("Content-Transfer-Encoding"), "quoted-printable") {
 			reader = quotedprintable.NewReader(part)
@@ -310,12 +357,14 @@ func decodeMultipartEmail(t *testing.T, raw string) (plainOut, htmlOut string) {
 		if err != nil {
 			t.Fatalf("read part: %v", err)
 		}
-		ct := strings.ToLower(part.Header.Get("Content-Type"))
 		if strings.HasPrefix(ct, "text/plain") {
 			plainOut = string(body)
 		} else if strings.HasPrefix(ct, "text/html") {
 			htmlOut = string(body)
 		}
+	}
+	if !sawInlineLogo {
+		t.Fatalf("expected inline PNG logo part with Content-ID <%s>", deskpeerLogoCID)
 	}
 	return plainOut, htmlOut
 }

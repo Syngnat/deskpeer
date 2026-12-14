@@ -190,20 +190,33 @@ type AgentSlashCommandInfo struct {
 	Description string `json:"description,omitempty"`
 }
 
+// AgentModelOption describes one selectable model exposed by a host Agent CLI.
+type AgentModelOption struct {
+	ID               string   `json:"id"`
+	Label            string   `json:"label,omitempty"`
+	Description      string   `json:"description,omitempty"`
+	SupportedEfforts []string `json:"supported_efforts,omitempty"`
+	DefaultEffort    string   `json:"default_effort,omitempty"`
+}
+
 // AgentDescriptor describes one whitelisted Agent CLI installed on the host.
 type AgentDescriptor struct {
-	ID             string                  `json:"id"`
-	Name           string                  `json:"name"`
-	Kind           string                  `json:"kind,omitempty"`
-	Version        string                  `json:"version,omitempty"`
-	Available      bool                    `json:"available"`
-	Disabled       bool                    `json:"disabled,omitempty"`
-	StatusReason   string                  `json:"status_reason,omitempty"`
-	SupportsStream bool                    `json:"supports_stream"`
-	SupportsPty    bool                    `json:"supports_pty"`
-	Modes          []string                `json:"modes,omitempty"`
-	DefaultMode    string                  `json:"default_mode,omitempty"`
-	SlashCommands  []AgentSlashCommandInfo `json:"slash_commands,omitempty"`
+	ID               string                  `json:"id"`
+	Name             string                  `json:"name"`
+	Kind             string                  `json:"kind,omitempty"`
+	Version          string                  `json:"version,omitempty"`
+	Available        bool                    `json:"available"`
+	Disabled         bool                    `json:"disabled,omitempty"`
+	StatusReason     string                  `json:"status_reason,omitempty"`
+	SupportsStream   bool                    `json:"supports_stream"`
+	SupportsPty      bool                    `json:"supports_pty"`
+	Modes            []string                `json:"modes,omitempty"`
+	DefaultMode      string                  `json:"default_mode,omitempty"`
+	Models           []AgentModelOption      `json:"models,omitempty"`
+	DefaultModel     string                  `json:"default_model,omitempty"`
+	ReasoningEfforts []string                `json:"reasoning_efforts,omitempty"`
+	DefaultEffort    string                  `json:"default_effort,omitempty"`
+	SlashCommands    []AgentSlashCommandInfo `json:"slash_commands,omitempty"`
 }
 
 // AgentDiscoveredWorkspace describes an existing local workspace directory
@@ -257,6 +270,7 @@ type AgentHistoryItem struct {
 type AgentHistoryToolItem struct {
 	Name    string `json:"name"`
 	Summary string `json:"summary,omitempty"`
+	Output  string `json:"output,omitempty"`
 	Status  string `json:"status,omitempty"` // "success" or "error"
 }
 
@@ -313,68 +327,69 @@ type AgentAttachment struct {
 // AgentMessage is exchanged over the reliable, ordered "agent" WebRTC
 // DataChannel during remote Agent CLI sessions.
 type AgentMessage struct {
-	Type           string                `json:"type"`
-	RequestID      string                `json:"request_id,omitempty"`
-	RunID          string                `json:"run_id,omitempty"`
-	AgentID        string                `json:"agent_id,omitempty"`
-	Cwd            string                `json:"cwd,omitempty"`
-	Prompt         string                `json:"prompt,omitempty"`
-	ConversationID string                `json:"conversation_id,omitempty"`
-	Mode           string                `json:"mode,omitempty"`
-	Model          string                `json:"model,omitempty"`
-	Refresh        bool                  `json:"refresh,omitempty"`
-	Catalog        *AgentCatalog         `json:"catalog,omitempty"`
-	Dirs           []AgentDirEntry       `json:"dirs,omitempty"`
-	Event          *AgentStreamEvent     `json:"event,omitempty"`
-	Sessions       []AgentHistoryItem    `json:"sessions,omitempty"`
-	Messages       []AgentHistoryMessage `json:"messages,omitempty"`
-	HasMore        bool                  `json:"has_more,omitempty"`
-	TotalMessages  int                   `json:"total_messages,omitempty"`
-	Data           string                `json:"data,omitempty"`
-	Cols           int                   `json:"cols,omitempty"`
-	Rows           int                   `json:"rows,omitempty"`
-	ExitCode       int                   `json:"exit_code,omitempty"`
-	UploadID       string                `json:"upload_id,omitempty"`
-	FileName       string                `json:"file_name,omitempty"`
-	MimeType       string                `json:"mime_type,omitempty"`
-	Size           int64                 `json:"size,omitempty"`
-	Offset         int64                 `json:"offset,omitempty"`
-	Sha256         string                `json:"sha256,omitempty"`
-	Attachment     *AgentAttachment      `json:"attachment,omitempty"`
-	AttachmentIDs  []string              `json:"attachment_ids,omitempty"`
-	TaskID         string                `json:"task_id,omitempty"`
-	Seq            int64                 `json:"seq,omitempty"`
-	SinceSeq       int64                 `json:"since_seq,omitempty"`
-	Replay         bool                  `json:"replay,omitempty"`
-	Path           string                `json:"path,omitempty"`
-	Query          string                `json:"query,omitempty"`
-	StartLine      int                   `json:"start_line,omitempty"`
-	MaxLines       int                   `json:"max_lines,omitempty"`
-	Limit          int                   `json:"limit,omitempty"`
-	MonitorID      int                   `json:"monitor_id,omitempty"`
-	MaxWidth       int                   `json:"max_width,omitempty"`
-	CheckpointID   string                `json:"checkpoint_id,omitempty"`
-	ApprovalPolicy string                `json:"approval_policy,omitempty"`
-	ApprovalID     string                `json:"approval_id,omitempty"`
-	Decision       string                `json:"decision,omitempty"`
-	ArtifactID     string                `json:"artifact_id,omitempty"`
-	SourceTaskID   string                `json:"source_task_id,omitempty"`
-	SourceAgentID  string                `json:"source_agent_id,omitempty"`
-	OK             bool                  `json:"ok,omitempty"`
-	Message        string                `json:"message,omitempty"`
-	Truncated      bool                  `json:"truncated,omitempty"`
-	LastSeq        int64                 `json:"last_seq,omitempty"`
-	GitDiff        *AgentGitDiff         `json:"git_diff,omitempty"`
-	FilePreview    *AgentFilePreview     `json:"file_preview,omitempty"`
-	Files          []AgentFileMatch      `json:"files,omitempty"`
-	Artifact       *AgentArtifact        `json:"artifact,omitempty"`
-	Tasks          []AgentTaskSummary    `json:"tasks,omitempty"`
-	Task           *AgentTaskSummary     `json:"task,omitempty"`
-	Review         *AgentReviewResult    `json:"review,omitempty"`
-	RestoredFiles  []string              `json:"restored_files,omitempty"`
-	RemovedFiles   []string              `json:"removed_files,omitempty"`
-	Error          string                `json:"error,omitempty"`
-	ErrorCode      string                `json:"error_code,omitempty"`
+	Type            string                `json:"type"`
+	RequestID       string                `json:"request_id,omitempty"`
+	RunID           string                `json:"run_id,omitempty"`
+	AgentID         string                `json:"agent_id,omitempty"`
+	Cwd             string                `json:"cwd,omitempty"`
+	Prompt          string                `json:"prompt,omitempty"`
+	ConversationID  string                `json:"conversation_id,omitempty"`
+	Mode            string                `json:"mode,omitempty"`
+	Model           string                `json:"model,omitempty"`
+	ReasoningEffort string                `json:"reasoning_effort,omitempty"`
+	Refresh         bool                  `json:"refresh,omitempty"`
+	Catalog         *AgentCatalog         `json:"catalog,omitempty"`
+	Dirs            []AgentDirEntry       `json:"dirs,omitempty"`
+	Event           *AgentStreamEvent     `json:"event,omitempty"`
+	Sessions        []AgentHistoryItem    `json:"sessions,omitempty"`
+	Messages        []AgentHistoryMessage `json:"messages,omitempty"`
+	HasMore         bool                  `json:"has_more,omitempty"`
+	TotalMessages   int                   `json:"total_messages,omitempty"`
+	Data            string                `json:"data,omitempty"`
+	Cols            int                   `json:"cols,omitempty"`
+	Rows            int                   `json:"rows,omitempty"`
+	ExitCode        int                   `json:"exit_code,omitempty"`
+	UploadID        string                `json:"upload_id,omitempty"`
+	FileName        string                `json:"file_name,omitempty"`
+	MimeType        string                `json:"mime_type,omitempty"`
+	Size            int64                 `json:"size,omitempty"`
+	Offset          int64                 `json:"offset,omitempty"`
+	Sha256          string                `json:"sha256,omitempty"`
+	Attachment      *AgentAttachment      `json:"attachment,omitempty"`
+	AttachmentIDs   []string              `json:"attachment_ids,omitempty"`
+	TaskID          string                `json:"task_id,omitempty"`
+	Seq             int64                 `json:"seq,omitempty"`
+	SinceSeq        int64                 `json:"since_seq,omitempty"`
+	Replay          bool                  `json:"replay,omitempty"`
+	Path            string                `json:"path,omitempty"`
+	Query           string                `json:"query,omitempty"`
+	StartLine       int                   `json:"start_line,omitempty"`
+	MaxLines        int                   `json:"max_lines,omitempty"`
+	Limit           int                   `json:"limit,omitempty"`
+	MonitorID       int                   `json:"monitor_id,omitempty"`
+	MaxWidth        int                   `json:"max_width,omitempty"`
+	CheckpointID    string                `json:"checkpoint_id,omitempty"`
+	ApprovalPolicy  string                `json:"approval_policy,omitempty"`
+	ApprovalID      string                `json:"approval_id,omitempty"`
+	Decision        string                `json:"decision,omitempty"`
+	ArtifactID      string                `json:"artifact_id,omitempty"`
+	SourceTaskID    string                `json:"source_task_id,omitempty"`
+	SourceAgentID   string                `json:"source_agent_id,omitempty"`
+	OK              bool                  `json:"ok,omitempty"`
+	Message         string                `json:"message,omitempty"`
+	Truncated       bool                  `json:"truncated,omitempty"`
+	LastSeq         int64                 `json:"last_seq,omitempty"`
+	GitDiff         *AgentGitDiff         `json:"git_diff,omitempty"`
+	FilePreview     *AgentFilePreview     `json:"file_preview,omitempty"`
+	Files           []AgentFileMatch      `json:"files,omitempty"`
+	Artifact        *AgentArtifact        `json:"artifact,omitempty"`
+	Tasks           []AgentTaskSummary    `json:"tasks,omitempty"`
+	Task            *AgentTaskSummary     `json:"task,omitempty"`
+	Review          *AgentReviewResult    `json:"review,omitempty"`
+	RestoredFiles   []string              `json:"restored_files,omitempty"`
+	RemovedFiles    []string              `json:"removed_files,omitempty"`
+	Error           string                `json:"error,omitempty"`
+	ErrorCode       string                `json:"error_code,omitempty"`
 }
 
 // EncodeAgentUploadData encodes raw attachment chunk bytes into base64 for
@@ -441,6 +456,7 @@ func ValidateAgentMessage(msg AgentMessage) error {
 	}
 	if len(msg.RequestID) > 256 || len(msg.RunID) > 256 || len(msg.AgentID) > 256 ||
 		len(msg.ConversationID) > 256 || len(msg.Mode) > 128 || len(msg.Model) > 256 ||
+		len(msg.ReasoningEffort) > 64 ||
 		len(msg.UploadID) > 256 || len(msg.FileName) > 512 || len(msg.MimeType) > 128 ||
 		len(msg.Sha256) > 128 || len(msg.ErrorCode) > 128 ||
 		len(msg.TaskID) > 256 || len(msg.CheckpointID) > 256 || len(msg.ApprovalPolicy) > 64 ||

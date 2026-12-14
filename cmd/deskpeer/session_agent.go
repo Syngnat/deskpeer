@@ -84,6 +84,11 @@ type sessionAgentState struct {
 	agents                []protocol.AgentDescriptor
 	selectedAgentID       string
 	selectedMode          string
+	selectedModelByAgent  map[string]string
+	selectedEffortByAgent map[string]string
+	modelPickerOpen       bool
+	modelQuery            string
+	effortPickerOpen      bool
 	allowedRoots          []string
 	discoveredWorkspaces  []protocol.AgentDiscoveredWorkspace
 	canManageRoots        bool
@@ -96,6 +101,14 @@ type sessionAgentState struct {
 	dirEntries            []protocol.AgentDirEntry
 	dirPickerOpen         bool
 	workspaceQuery        string
+	sidebarOpen           bool
+	sidebarWidth          float32
+	overviewOpen          bool
+	overviewExpanded      map[string]bool
+	sidebarAddRootOpen    bool
+	sidebarQuery          string
+	sidebarCollapsed      map[string]bool
+	sidebarShowAll        map[string]bool
 	historyOpen           bool
 	historyScope          int    // 0=current workspace, 1=all workspaces
 	historyOrigin         string // ""=all, "cli", "client"
@@ -135,6 +148,8 @@ type sessionAgentState struct {
 	ptyAgentID         string
 	ptyCwd             string
 	ptyConversationID  string
+	ptyModel           string
+	ptyEffort          string
 	ptyDesiredCols     int
 	ptyDesiredRows     int
 	ptySentCols        int
@@ -147,6 +162,8 @@ type sessionAgentState struct {
 	chatScrollSeq         uint64
 	chatScrollAppliedSeq  uint64
 	chatForceScrollBottom bool
+	scrollToMessageID     string
+	activeTimelineMsgID   string
 	ptyScrollSeq          uint64
 	ptyScrollAppliedSeq   uint64
 
@@ -157,10 +174,16 @@ type sessionAgentState struct {
 
 func newSessionAgentState() *sessionAgentState {
 	return &sessionAgentState{
-		ptyScreen:     terminal.NewScreen(protocol.TerminalDefaultCols, protocol.TerminalDefaultRows),
-		ptyMouse:      terminalMouseController{downButton: -1},
-		discardedRuns: make(map[string]struct{}),
-		cockpit:       newAgentCockpitState(),
+		ptyScreen:             terminal.NewScreen(protocol.TerminalDefaultCols, protocol.TerminalDefaultRows),
+		ptyMouse:              terminalMouseController{downButton: -1},
+		discardedRuns:         make(map[string]struct{}),
+		selectedModelByAgent:  make(map[string]string),
+		selectedEffortByAgent: make(map[string]string),
+		sidebarOpen:           true,
+		overviewOpen:          true,
+		sidebarCollapsed:      make(map[string]bool),
+		sidebarShowAll:        make(map[string]bool),
+		cockpit:               newAgentCockpitState(),
 	}
 }
 
@@ -732,6 +755,8 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 		as.ptyAgentID = ""
 		as.ptyCwd = ""
 		as.ptyConversationID = ""
+		as.ptyModel = ""
+		as.ptyEffort = ""
 		as.ptyScrollSeq++
 		as.mu.Unlock()
 		as.ptyMouse.reset()
@@ -972,9 +997,12 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 			as.activeRunID = ""
 		}
 	}
+	var cockpitFollowup *protocol.AgentMessage
 	if !matchedRunMsg {
-		if cs.handleAgentCockpitErrorLocked(msg) {
+		handled, followup := cs.handleAgentCockpitErrorLocked(msg)
+		if handled {
 			matchedRunMsg = true
+			cockpitFollowup = followup
 		}
 	}
 	if !matchedRunMsg {
@@ -998,6 +1026,8 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 			as.ptyAgentID = ""
 			as.ptyCwd = ""
 			as.ptyConversationID = ""
+			as.ptyModel = ""
+			as.ptyEffort = ""
 			as.ptyOpenSent.Store(false)
 			as.ptyMouse.reset()
 			if as.ptyResizeTimer != nil {
@@ -1009,6 +1039,18 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 		}
 	}
 	as.mu.Unlock()
+	if cockpitFollowup != nil {
+		if err := cs.sendAgentMsg(*cockpitFollowup); err != nil {
+			as.mu.Lock()
+			ck := as.ensureCockpitLocked()
+			if ck.filePreviewResolveReqID == cockpitFollowup.RequestID {
+				ck.filePreviewResolveReqID = ""
+				ck.filePreviewLoading = false
+				ck.filePreviewErr = err.Error()
+			}
+			as.mu.Unlock()
+		}
+	}
 	as.ready.Store(true)
 	cs.updateSessionUI(func() {})
 }

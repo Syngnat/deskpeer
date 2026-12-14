@@ -183,9 +183,10 @@ func legacyAgentIconOnlyButton(
 }
 
 func (cs *controllerSession) renderLegacyAgentHeaderCard(c *ui.Context, p palette, st uibridge.AgentSessionState) {
-	ui.Column(c).WidthPercent(100).Radius(12).Background(p.CardBG).Border(1, p.Border).Clip().Shrink(0).Children(func() {
-		// Row 1: Agent switcher + Workspace selector + Mode segmented + History / New Chat
+	ui.Column(c).WidthPercent(100).Background(p.CardBG).Shrink(0).Children(func() {
+		// Flush AGY-style top bar: Sidebar toggle + Agent switcher + Workspace selector + Mode segmented + Overview toggle
 		ui.Row(c).WidthPercent(100).Height(44).Padding(0, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+			legacyAgentIconOnlyButton(c, p, icons.ListInspector, tr("Toggle sidebar"), st.SidebarOpen, false, 28, cs.toggleAgentSidebar)
 			var selectable []uibridge.AgentOption
 			var unavailable []uibridge.AgentOption
 			for _, item := range st.Agents {
@@ -229,14 +230,16 @@ func (cs *controllerSession) renderLegacyAgentHeaderCard(c *ui.Context, p palett
 				})
 			})
 
-			ui.Box(c).Width(1).Height(18).Background(p.Border).Shrink(0)
+			if st.ViewMode == 1 {
+				ui.Box(c).Width(1).Height(18).Background(p.Border).Shrink(0)
 
-			cwdVariant := agentBtnSubtle
-			if st.DirPickerOpen {
-				cwdVariant = agentBtnSoftAccent
+				cwdVariant := agentBtnSubtle
+				if st.DirPickerOpen {
+					cwdVariant = agentBtnSoftAccent
+				}
+				legacyAgentIconButton(c, p, icons.Folder, formatAgentCwdShort(st.CurrentCwd), cwdVariant, false, 28, cs.toggleAgentDirPicker).
+					Tooltip(nonEmptyString(st.CurrentCwd, tr("Select workspace")))
 			}
-			legacyAgentIconButton(c, p, icons.Folder, formatAgentCwdShort(st.CurrentCwd), cwdVariant, false, 28, cs.toggleAgentDirPicker).
-				Tooltip(nonEmptyString(st.CurrentCwd, tr("Select workspace")))
 			legacyAgentIconOnlyButton(c, p, icons.Refresh, tr("Refresh catalog"), false, false, 28, cs.refreshAgentCatalog)
 
 			ui.Box(c).Grow(1).MinWidth(8)
@@ -246,23 +249,23 @@ func (cs *controllerSession) renderLegacyAgentHeaderCard(c *ui.Context, p palett
 				cs.switchAgentViewMode(modeIdx)
 			}
 
-			histVariant := agentBtnGhost
-			if st.HistoryOpen {
-				histVariant = agentBtnSoftAccent
+			if st.ViewMode == 1 {
+				histVariant := agentBtnGhost
+				if st.HistoryOpen {
+					histVariant = agentBtnSoftAccent
+				}
+				histLbl := tr("History")
+				histCount := uibridge.FilterAgentHistory(st.RecentSessions, st.SelectedAgentID, st.CurrentCwd, true, "", "").AllCount
+				if histCount > 0 {
+					histLbl = fmt.Sprintf("%s (%d)", histLbl, histCount)
+				}
+				legacyAgentIconButton(c, p, icons.Clock, histLbl, histVariant, false, 28, cs.toggleAgentHistory)
+				legacyAgentIconButton(c, p, icons.Plus, tr("New Chat"), agentBtnSubtle, false, 28, cs.startNewAgentChat)
+			} else {
+				legacyAgentIconOnlyButton(c, p, icons.PanelRight, tr("Toggle overview"), st.OverviewOpen, false, 28, cs.toggleAgentOverview)
 			}
-			histLbl := tr("History")
-			histCount := uibridge.FilterAgentHistory(st.RecentSessions, st.SelectedAgentID, st.CurrentCwd, true, "", "").AllCount
-			if histCount > 0 {
-				histLbl = fmt.Sprintf("%s (%d)", histLbl, histCount)
-			}
-			legacyAgentIconButton(c, p, icons.Clock, histLbl, histVariant, false, 28, cs.toggleAgentHistory)
-			legacyAgentIconButton(c, p, icons.Plus, tr("New Chat"), agentBtnSubtle, false, 28, cs.startNewAgentChat)
 		})
-
-		if st.ViewMode == 0 {
-			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-			cs.renderLegacyAgentCockpitBar(c, p, st)
-		}
+		ui.Box(c).WidthPercent(100).Height(1).Background(p.Border)
 	})
 }
 
@@ -277,149 +280,6 @@ func legacyAgentOptionReason(item uibridge.AgentOption) string {
 		return tr("Not found in PATH")
 	}
 	return ""
-}
-
-func (cs *controllerSession) renderLegacyAgentCockpitBar(c *ui.Context, p palette, st uibridge.AgentSessionState) {
-	ck := st.Cockpit
-	tasksLbl := tr("Tasks")
-	if len(ck.Tasks) > 0 {
-		tasksLbl = fmt.Sprintf("%s (%d)", tasksLbl, len(ck.Tasks))
-	}
-	diffLbl := tr("Diff")
-	if ck.Diff.TotalFiles > 0 {
-		diffLbl = fmt.Sprintf("%s (%d)", diffLbl, ck.Diff.TotalFiles)
-	}
-	policyLbl := uibridge.FormatApprovalPolicyLabel(ck.ApprovalPolicy, tr)
-	nextPolicy := "safe_auto"
-	switch ck.ApprovalPolicy {
-	case "safe_auto":
-		nextPolicy = "strict"
-	case "strict":
-		nextPolicy = "balanced"
-	}
-
-	ui.Row(c).WidthPercent(100).Height(38).Padding(0, 12).Gap(4).AlignItems(ui.Center).Background(p.SurfaceSubtle).Shrink(0).Children(func() {
-		tasksVar := agentBtnGhost
-		if ck.TasksOpen {
-			tasksVar = agentBtnSoftAccent
-		}
-		legacyAgentIconButton(c, p, icons.ListChecks, tasksLbl, tasksVar, false, 26, cs.toggleAgentTasksDrawer)
-
-		diffVar := agentBtnGhost
-		if ck.Diff.Open {
-			diffVar = agentBtnSoftAccent
-		}
-		legacyAgentIconButton(c, p, icons.GitDiff, diffLbl, diffVar, st.CurrentCwd == "", 26, cs.openAgentDiffDrawer)
-
-		reviewVar := agentBtnGhost
-		if ck.Review.Open {
-			reviewVar = agentBtnSoftAccent
-		}
-		legacyAgentIconButton(c, p, icons.Shield, tr("Cross-Review"), reviewVar, st.CurrentCwd == "", 26, func() {
-			cs.runAgentCrossReview("")
-		})
-
-		handoffVar := agentBtnGhost
-		if ck.HandoffOpen {
-			handoffVar = agentBtnSoftAccent
-		}
-		legacyAgentIconButton(c, p, icons.ArrowLeftRight, tr("Handoff"), handoffVar, false, 26, cs.openAgentHandoffModal)
-
-		ui.Box(c).Width(1).Height(16).Background(p.Border).Shrink(0)
-
-		policyVar := agentBtnGhost
-		if ck.ApprovalPolicy == "strict" {
-			policyVar = agentBtnSoftAccent
-		}
-		legacyAgentIconButton(c, p, icons.Shield, tr("Safety")+": "+policyLbl, policyVar, false, 26, func() {
-			cs.selectApprovalPolicy(nextPolicy)
-		})
-
-		if st.PtyAlive && st.ViewMode == 0 {
-			legacyAgentIconButton(c, p, icons.Terminal, tr("Terminal running"), agentBtnSoftAccent, false, 26, func() {
-				cs.switchAgentViewMode(1)
-			})
-		}
-
-		if ck.CanEscalate {
-			ui.Box(c).Grow(1).MinWidth(8)
-			legacyAgentIconButton(c, p, icons.Monitor, tr("Desktop"), agentBtnGhost, false, 26, func() {
-				cs.escalateAgentSession("desktop")
-			}).Tooltip(tr("Open Desktop View"))
-			legacyAgentIconButton(c, p, icons.Folder, tr("Files"), agentBtnGhost, false, 26, func() {
-				cs.escalateAgentSession("files")
-			}).Tooltip(tr("Browse Workspace Files"))
-			legacyAgentIconButton(c, p, icons.Terminal, tr("Shell"), agentBtnGhost, false, 26, func() {
-				cs.escalateAgentSession("shell")
-			}).Tooltip(tr("Open Shell in Workspace"))
-		}
-	})
-}
-
-func (cs *controllerSession) renderLegacyAgentWelcomeHero(c *ui.Context, p palette, st uibridge.AgentSessionState) {
-	var opt uibridge.AgentOption
-	var hasOpt bool
-	for _, item := range st.Agents {
-		if item.ID == st.SelectedAgentID {
-			opt = item
-			hasOpt = true
-			break
-		}
-	}
-	title := tr("Remote Agent CLI")
-	if hasOpt && opt.Selectable() && st.CurrentCwd != "" {
-		title = fmt.Sprintf("%s · %s", opt.Name, tr("Ready"))
-	} else if hasOpt && opt.Name != "" {
-		title = opt.Name
-	}
-	canRun := (!hasOpt || opt.Selectable()) && st.SelectedAgentID != "" && st.CurrentCwd != "" && !st.Running
-
-	ui.Column(c).WidthPercent(100).Padding(48, 16, 24, 16).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Width(560).MaxWidthPercent(100).Padding(24, 26).Gap(14).Radius(14).
-			Background(p.CardBG).Border(1, p.Border).Shadow(0, 4, 16, 0, p.CardShadow).Children(func() {
-			ui.Row(c).WidthPercent(100).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Width(40).Height(40).Radius(11).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Center().Shrink(0).Children(func() {
-					ui.Icon(c, icons.SVG(icons.Cpu)).Size(20, 20).TextColor(p.AccentOnSurface)
-				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					ui.Text(c, title).FontSize(16).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle()
-					ui.Text(c, tr("Send a prompt to inspect code, edit files, or run tasks inside the allowed workspace. No screen video or free shell is active.")).
-						FontSize(12).LineHeight(1.45).TextColor(p.TextMuted)
-				})
-			})
-
-			if strings.TrimSpace(st.CurrentCwd) != "" {
-				btn := ui.ButtonBase(c).Label(st.CurrentCwd).WidthPercent(100).Padding(8, 12).Gap(8).Radius(9).AlignItems(ui.Center).
-					Background(p.SurfaceSubtle).Border(1, p.Border)
-				if btn.Hovered() {
-					btn.Background(p.SurfaceHover)
-				}
-				btn.Children(func() {
-					ui.Icon(c, icons.SVG(icons.Folder)).Size(14, 14).TextColor(p.TextMuted)
-					ui.Text(c, st.CurrentCwd).Font("monospace").FontSize(12).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
-					ui.Icon(c, icons.SVG(icons.ChevronDown)).Size(14, 14).TextColor(p.TextMuted)
-				})
-				if btn.Clicked() {
-					cs.toggleAgentDirPicker()
-				}
-			}
-
-			ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
-				ui.Text(c, tr("Quick prompts")).FontSize(12).FontWeight(600).TextColor(p.TextMuted)
-				ui.Row(c).WidthPercent(100).Gap(8).Wrap().Children(func() {
-					legacyAgentIconButton(c, p, icons.GitDiff, tr("Inspect Git changes"), agentBtnSubtle, !canRun, 30, func() {
-						cs.openAgentDiffDrawer()
-					})
-					legacyAgentIconButton(c, p, icons.Terminal, tr("Run project tests"), agentBtnSubtle, !canRun, 30, func() {
-						cs.submitAgentDraft("/test")
-					})
-					legacyAgentIconButton(c, p, icons.FileCode, tr("Summarize this project"), agentBtnSubtle, !canRun, 30, func() {
-						cs.submitAgentDraft(tr("Please summarize the current project structure and recent changes."))
-					})
-				})
-			})
-		})
-	})
 }
 
 func (cs *controllerSession) renderLegacyAgentEmptyReplyNotice(c *ui.Context, p palette, st uibridge.AgentSessionState, m uibridge.AgentChatMessageState) {
@@ -451,55 +311,57 @@ func (cs *controllerSession) renderLegacyAgentEmptyReplyNotice(c *ui.Context, p 
 	})
 }
 
-func (cs *controllerSession) renderLegacyAgentGroupedTools(c *ui.Context, p palette, m uibridge.AgentChatMessageState) {
-	if len(m.Tools) == 0 {
+func (cs *controllerSession) renderLegacyAgentGroupedTools(c *ui.Context, p palette, cwd string, m uibridge.AgentChatMessageState) {
+	visible := uibridge.FilterVisibleAgentTools(m.Tools)
+	if len(visible) == 0 {
 		return
 	}
-	if len(m.Tools) == 1 {
-		cs.renderLegacyAgentToolCard(c, p, m.ID, m.Tools[0])
+	if len(visible) == 1 {
+		cs.renderLegacyAgentToolCard(c, p, cwd, m.ID, visible[0])
 		return
 	}
-	summary := uibridge.SummarizeToolsHeader(m.Tools, tr)
+	summary := uibridge.FormatAgentActivitySummary(m, tr)
 	chev := icons.ChevronRight
 	if m.ToolsExpanded {
 		chev = icons.ChevronDown
 	}
-	btn := ui.ButtonBase(c).
-		Key("legacy-toolgrp-"+m.ID).
-		Label(summary).
-		WidthPercent(100).
-		Padding(7, 10).
-		Gap(8).
-		Radius(8).
-		AlignItems(ui.Center).
-		Background(p.SurfaceSubtle).
-		Border(1, p.Border)
-	if btn.Hovered() {
-		btn.Background(p.SurfaceHover)
-	}
-	btn.Children(func() {
-		ui.Icon(c, icons.SVG(icons.Terminal)).Size(14, 14).TextColor(p.TextMuted)
-		ui.Text(c, summary).FontSize(12).FontWeight(600).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
-		ui.Icon(c, icons.SVG(chev)).Size(14, 14).TextColor(p.TextMuted)
-	})
-	if btn.Clicked() {
-		cs.toggleAgentToolsGroup(m.ID)
-	}
-	if m.ToolsExpanded {
-		for _, tool := range m.Tools {
-			cs.renderLegacyAgentToolCard(c, p, m.ID, tool)
+	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+		btn := ui.ButtonBase(c).
+			Key("legacy-toolgrp-"+m.ID).
+			Label(summary).
+			MaxWidthPercent(100).
+			Padding(3, 6, 3, 2).
+			Gap(5).
+			Radius(6).
+			AlignItems(ui.Center)
+		if btn.Hovered() {
+			btn.Background(p.SurfaceHover)
 		}
+		btn.Children(func() {
+			ui.Text(c, summary).FontSize(12).FontWeight(500).TextColor(p.TextMuted).SingleLine().TruncateMiddle().MinWidth(0)
+			ui.Icon(c, icons.SVG(chev)).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
+		})
+		if btn.Clicked() {
+			cs.toggleAgentToolsGroup(m.ID)
+		}
+	})
+	if m.ToolsExpanded {
+		ui.Column(c).WidthPercent(100).Padding(2, 0, 6, 14).Gap(3).Children(func() {
+			for _, tool := range visible {
+				cs.renderLegacyAgentToolCard(c, p, cwd, m.ID, tool)
+			}
+		})
 	}
 }
 
-func (cs *controllerSession) renderLegacyAgentMessageExtras(c *ui.Context, p palette, m uibridge.AgentChatMessageState) {
-	if refs := uibridge.ExtractFileRefs(m.Text); len(refs) > 0 {
+func (cs *controllerSession) renderLegacyAgentMessageExtras(c *ui.Context, p palette, cwd string, m uibridge.AgentChatMessageState) {
+	if refs := uibridge.ExtractFileRefsWithContext(m.Text, cwd, m.Tools); len(refs) > 0 {
 		ui.Row(c).WidthPercent(100).Gap(6).Wrap().Children(func() {
 			for _, ref := range refs {
 				r := ref
 				legacyAgentIconButton(c, p, icons.FileCode, r.Label, agentBtnSubtle, false, 24, func() {
 					cs.openAgentFilePreview(r.Path, r.Line)
-				})
+				}).Tooltip(r.Path)
 			}
 		})
 	}
@@ -611,7 +473,7 @@ func (cs *controllerSession) renderLegacyAgentComposerExtras(c *ui.Context, p pa
 				ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
 					for _, cmd := range ck.SlashCommands {
 						item := cmd
-						ui.Row(c).Key("legacy-slash-"+item.Command).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).Key("legacy-slash-" + item.Command).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
 							legacyAgentIconButton(c, p, 0, item.Command, agentBtnSoftAccent, false, 24, func() { cs.selectAgentSlashCommand(item.Command) })
 							ui.Text(c, item.Description).FontSize(12).TextColor(p.TextMuted).Grow(1).SingleLine().TruncateMiddle()
 							if item.Scope == "cli" {
@@ -636,7 +498,7 @@ func (cs *controllerSession) renderLegacyAgentComposerExtras(c *ui.Context, p pa
 				ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
 					for _, m := range ck.AtMatches {
 						match := m
-						ui.Row(c).Key("legacy-at-"+match.Path).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Row(c).Key("legacy-at-" + match.Path).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 							ui.Icon(c, icons.SVG(icons.FileCode)).Size(13, 13).TextColor(p.TextMuted)
 							ui.Text(c, match.Path).Font("monospace").FontSize(12).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
 							legacyAgentIconButton(c, p, 0, tr("Select"), agentBtnSubtle, false, 24, func() { cs.selectAgentAtFile(match.Path) })

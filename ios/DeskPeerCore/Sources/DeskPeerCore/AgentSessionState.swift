@@ -124,8 +124,10 @@ public enum AgentAttachmentHelper {
 public enum AgentModeLabel {
     public static func localized(for mode: String) -> String {
         switch mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "approve-for-me", "full-auto":
+        case "approve-for-me", "full-auto", "always-approve":
             return CoreL10n.t("自动审批")
+        case "sandbox":
+            return CoreL10n.t("沙盒隔离")
         case "accept-edits", "acceptedits":
             return CoreL10n.t("自动应用编辑")
         case "auto":
@@ -146,6 +148,33 @@ public enum AgentModeLabel {
             return CoreL10n.t("无审批 (YOLO)")
         default:
             return mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+}
+
+public enum AgentEffortLabel {
+    public static func localized(for effort: String) -> String {
+        switch effort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "":
+            return CoreL10n.t("默认")
+        case "none":
+            return CoreL10n.t("关闭")
+        case "minimal":
+            return CoreL10n.t("极低")
+        case "low":
+            return CoreL10n.t("低")
+        case "medium":
+            return CoreL10n.t("中")
+        case "high":
+            return CoreL10n.t("高")
+        case "xhigh":
+            return CoreL10n.t("超高")
+        case "max":
+            return CoreL10n.t("最高")
+        case "ultra":
+            return CoreL10n.t("极致")
+        default:
+            return effort.trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 }
@@ -288,7 +317,7 @@ public enum AgentErrorText {
         case "policy_error":
             return CoreL10n.t("无法加载目标设备的 Agent CLI 策略配置，请检查电脑端配置后重试。")
         case "agent_not_enabled":
-            return CoreL10n.t("目标设备尚未开启远程 Agent CLI 模式，请在电脑端“设置 → 安全与托管”中开启后重试。")
+            return CoreL10n.t("目标设备已关闭远程 Agent CLI 模式或无权访问，请检查账号登录或宿主机策略后重试。")
         case "invalid_message":
             return CoreL10n.t("消息格式无效，请升级两侧 DeskPeer 后重试。")
         case "pty_resize_failed":
@@ -346,6 +375,8 @@ public struct AgentSessionState: Equatable, Sendable {
     public var selectedAgentId: String
     public var selectedCwd: String
     public var selectedMode: String
+    public var selectedModelByAgent: [String: String]
+    public var selectedEffortByAgent: [String: String]
     public var conversationId: String
     public var interactionMode: AgentInteractionMode
     public var dirsByPath: [String: [AgentDirEntry]]
@@ -369,6 +400,8 @@ public struct AgentSessionState: Equatable, Sendable {
     public var ptyError: String?
     public var ptyLines: [String]
     public var ptyTitle: String
+    public var ptyModel: String
+    public var ptyEffort: String
     public var statusBanner: String?
     public var errorBanner: String?
     public var approvalPolicy: String
@@ -405,6 +438,8 @@ public struct AgentSessionState: Equatable, Sendable {
         selectedAgentId: String = "",
         selectedCwd: String = "",
         selectedMode: String = "",
+        selectedModelByAgent: [String: String] = [:],
+        selectedEffortByAgent: [String: String] = [:],
         conversationId: String = "",
         interactionMode: AgentInteractionMode = .chat,
         dirsByPath: [String: [AgentDirEntry]] = [:],
@@ -424,6 +459,8 @@ public struct AgentSessionState: Equatable, Sendable {
         ptyError: String? = nil,
         ptyLines: [String] = [],
         ptyTitle: String = "",
+        ptyModel: String = "",
+        ptyEffort: String = "",
         statusBanner: String? = nil,
         errorBanner: String? = nil,
         pendingListDirsRequestId: String? = nil,
@@ -461,6 +498,8 @@ public struct AgentSessionState: Equatable, Sendable {
         self.selectedAgentId = selectedAgentId
         self.selectedCwd = selectedCwd
         self.selectedMode = selectedMode
+        self.selectedModelByAgent = selectedModelByAgent
+        self.selectedEffortByAgent = selectedEffortByAgent
         self.conversationId = conversationId
         self.interactionMode = interactionMode
         self.dirsByPath = dirsByPath
@@ -484,6 +523,8 @@ public struct AgentSessionState: Equatable, Sendable {
         self.ptyError = ptyError
         self.ptyLines = ptyLines
         self.ptyTitle = ptyTitle
+        self.ptyModel = ptyModel
+        self.ptyEffort = ptyEffort
         self.statusBanner = statusBanner
         self.errorBanner = errorBanner
         self.approvalPolicy = AgentCockpitPolicy.normalizeApprovalPolicy(approvalPolicy)
@@ -515,6 +556,26 @@ public struct AgentSessionState: Equatable, Sendable {
 
     public var selectedAgent: AgentDescriptor? {
         agents.first { $0.id == selectedAgentId }
+    }
+
+    public var selectedModel: String {
+        selectedModelByAgent[selectedAgentId] ?? ""
+    }
+
+    public var selectedEffort: String {
+        selectedEffortByAgent[selectedAgentId] ?? ""
+    }
+
+    public var effectiveReasoningEfforts: [String] {
+        selectedAgent?.effectiveEfforts(for: selectedModel).0 ?? []
+    }
+
+    public var effectiveDefaultEffort: String {
+        selectedAgent?.effectiveEfforts(for: selectedModel).1 ?? ""
+    }
+
+    public var ptyModelOrEffortChanged: Bool {
+        ptyReady && !ptyExited && (selectedModel != ptyModel || selectedEffort != ptyEffort)
     }
 
     public var hasSelectableAgent: Bool {
@@ -682,6 +743,7 @@ public enum AgentStreamReducer {
                         id: "ht-\(idx)-\(tIdx)",
                         name: name.isEmpty ? "tool" : name,
                         summary: t.summary.trimmingCharacters(in: .whitespacesAndNewlines),
+                        output: t.output.trimmingCharacters(in: .whitespacesAndNewlines),
                         status: status
                     )
                 } : []
@@ -1018,6 +1080,49 @@ public enum AgentStreamReducer {
     public static func selectMode(state: AgentSessionState, mode: String) -> AgentSessionState {
         var next = state
         next.selectedMode = mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        return next
+    }
+
+    private static func clampEffort(for agent: AgentDescriptor?, model: String, effort: String) -> String {
+        let norm = effort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !norm.isEmpty, let agent else { return norm }
+        let supported = agent.effectiveEfforts(for: model).0
+        guard !supported.isEmpty else { return "" }
+        return supported.first(where: { $0.caseInsensitiveCompare(norm) == .orderedSame })?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+    }
+
+    public static func selectModel(state: AgentSessionState, model: String) -> AgentSessionState {
+        var next = state
+        let aid = next.selectedAgentId
+        guard !aid.isEmpty else { return next }
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            next.selectedModelByAgent.removeValue(forKey: aid)
+        } else {
+            next.selectedModelByAgent[aid] = trimmed
+        }
+        let curEff = next.selectedEffortByAgent[aid] ?? ""
+        let clamped = clampEffort(for: next.selectedAgent, model: trimmed, effort: curEff)
+        if clamped.isEmpty {
+            next.selectedEffortByAgent.removeValue(forKey: aid)
+        } else {
+            next.selectedEffortByAgent[aid] = clamped
+        }
+        return next
+    }
+
+    public static func selectEffort(state: AgentSessionState, effort: String) -> AgentSessionState {
+        var next = state
+        let aid = next.selectedAgentId
+        guard !aid.isEmpty else { return next }
+        let clamped = clampEffort(for: next.selectedAgent, model: next.selectedModel, effort: effort)
+        if clamped.isEmpty {
+            next.selectedEffortByAgent.removeValue(forKey: aid)
+        } else {
+            next.selectedEffortByAgent[aid] = clamped
+        }
         return next
     }
 

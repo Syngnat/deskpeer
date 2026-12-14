@@ -6,6 +6,7 @@ struct N4AgentPtyView: View {
     @ObservedObject var agentStore: SessionAgentStore
     let activeAgentName: String
     let workspaceLabel: String
+    let onOpenModelSheet: () -> Void
 
     @Environment(\.n4Palette) private var n4
     @State private var inputText: String = ""
@@ -35,8 +36,29 @@ struct N4AgentPtyView: View {
             subHeaderBar
             ptyBanner
             terminalCanvas
+            ptySlashSuggestions
             softKeyStrip
             commandBar
+        }
+    }
+
+    @ViewBuilder
+    private var ptySlashSuggestions: some View {
+        let matches = AgentSlashCommand.matchingAll(inputText, cliCommands: st.selectedAgent?.slashCommands ?? [])
+            .filter { $0.isCli }
+        if !matches.isEmpty && !inputDisabled {
+            N4AgentSlashAtMenus(
+                promptText: inputText,
+                cliSlashCommands: st.selectedAgent?.slashCommands ?? [],
+                fileMatches: [],
+                isSearchingFiles: false,
+                onSelectSlash: { item in
+                    inputText = "\(item.command) "
+                },
+                onSelectFileMatch: { _ in }
+            )
+            .padding(.horizontal, N4TokensGen.spaceS3)
+            .padding(.bottom, 4)
         }
     }
 
@@ -49,6 +71,15 @@ struct N4AgentPtyView: View {
 
             Spacer(minLength: 4)
 
+            if st.selectedAgent != nil {
+                let modelChip = N4AgentModelLabelHelper.chipLabel(agent: st.selectedAgent, selectedModel: st.selectedModel)
+                actionChip(
+                    icon: "cpu",
+                    label: modelChip,
+                    tint: (!st.selectedModel.isEmpty || !st.selectedEffort.isEmpty) ? n4.stageAccent : n4.stageText,
+                    action: onOpenModelSheet
+                )
+            }
             if st.canUseChat {
                 actionChip(icon: "bubble.left.and.bubble.right", label: L10n.t("返回对话"), tint: n4.stageAccent) {
                     agentStore.switchMode(.chat)
@@ -71,6 +102,16 @@ struct N4AgentPtyView: View {
 
     @ViewBuilder
     private var ptyBanner: some View {
+        if st.ptyModelOrEffortChanged {
+            ptyBannerRow(
+                icon: "cpu",
+                text: L10n.t("模型或推理强度已变更，重启终端即可生效。"),
+                tint: n4.stageAccent,
+                actionTitle: L10n.t("重启")
+            ) {
+                agentStore.restartPty()
+            }
+        }
         if let err = st.ptyError, !err.isEmpty {
             ptyBannerRow(icon: "exclamationmark.triangle.fill", text: err, tint: n4.stageDanger, actionTitle: L10n.t("重试")) {
                 agentStore.restartPty()

@@ -27,6 +27,8 @@ internal fun N4AgentCockpitSheets(
     showCollab: Boolean,
     collabInitialTab: Int,
     onDismissCollab: () -> Unit,
+    showModelSheet: Boolean,
+    onDismissModelSheet: () -> Unit,
     annotateTarget: N4AnnotateTarget?,
     onDismissAnnotate: () -> Unit,
     onCopyText: (String) -> Unit,
@@ -98,6 +100,15 @@ internal fun N4AgentCockpitSheets(
                 viewModel.readAgentWorkspaceFile(path, startLine = line, maxLines = 200)
             },
             onDismiss = onDismissCollab,
+        )
+    }
+
+    if (showModelSheet) {
+        N4AgentModelEffortSheet(
+            state = agentState,
+            onSelectModel = viewModel::selectAgentModel,
+            onSelectEffort = viewModel::selectAgentEffort,
+            onDismiss = onDismissModelSheet,
         )
     }
 

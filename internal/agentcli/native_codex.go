@@ -74,6 +74,7 @@ func scanCodexMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, 
 	}
 
 	seenFromFiles := make(map[string]bool)
+	scanCodexStateSQLite(codexDir, seenFromFiles, res, wantWorkspaces, wantSessions)
 	scanCodexSessionHeaders(filepath.Join(codexDir, "sessions"), indexByID, seenFromFiles, res, wantWorkspaces, wantSessions)
 
 	if wantSessions {
@@ -280,7 +281,7 @@ func scanCodexSessionHeaders(
 	}
 
 	for _, f := range files {
-		var id, cwd string
+		var id, cwd, sourceRaw string
 		var roots []string
 		var ts int64
 		scanBoundedHeadLines(f.path, maxNativeSessionFileBytes, 12, func(line []byte) bool {
@@ -294,6 +295,7 @@ func scanCodexSessionHeaders(
 					ID                    string          `json:"id"`
 					SessionID             string          `json:"session_id"`
 					Cwd                   string          `json:"cwd"`
+					Source                json.RawMessage `json:"source"`
 					Timestamp             json.RawMessage `json:"timestamp"`
 					RuntimeWorkspaceRoots []string        `json:"runtime_workspace_roots"`
 				} `json:"payload"`
@@ -308,6 +310,14 @@ func scanCodexSessionHeaders(
 					id = v
 				} else if v := strings.TrimSpace(env.Payload.SessionID); v != "" {
 					id = v
+				}
+				if rawSrc := bytes.TrimSpace(env.Payload.Source); len(rawSrc) > 0 {
+					var strSrc string
+					if err := json.Unmarshal(rawSrc, &strSrc); err == nil {
+						sourceRaw = strings.TrimSpace(strSrc)
+					} else {
+						sourceRaw = string(rawSrc)
+					}
 				}
 			} else if id == "" {
 				if v := strings.TrimSpace(env.Payload.SessionID); v != "" {
@@ -336,6 +346,12 @@ func scanCodexSessionHeaders(
 			return id == "" || cwd == ""
 		})
 		if id == "" && cwd == "" && len(roots) == 0 {
+			continue
+		}
+		if isCodexSubagentSource(sourceRaw) {
+			continue
+		}
+		if id != "" && seenFromFiles[id] {
 			continue
 		}
 		if f.mtime > ts {
@@ -370,7 +386,7 @@ func scanCodexSessionHeaders(
 				Title:          title,
 				UpdatedAt:      ts,
 				Source:         HistorySourceNative,
-				Origin:         HistoryOriginCLI,
+				Origin:         classifyCodexOrigin(sourceRaw),
 			})
 		}
 	}

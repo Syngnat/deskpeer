@@ -22,12 +22,24 @@ const (
 // releases (for example Codex CLI 0.174+ replacing --full-auto with
 // --approve-for-me).
 type CLICapabilities struct {
-	Probed             bool `json:"probed,omitempty"`
-	CodexApproveForMe  bool `json:"codex_approve_for_me,omitempty"`
-	CodexFullAuto      bool `json:"codex_full_auto,omitempty"`
-	CodexImageFlag     bool `json:"codex_image_flag,omitempty"`
-	ClaudeAutoMode     bool `json:"claude_auto_mode,omitempty"`
-	GeminiApprovalMode bool `json:"gemini_approval_mode,omitempty"`
+	Probed                    bool `json:"probed,omitempty"`
+	AgyEffortFlag             bool `json:"agy_effort_flag,omitempty"`
+	CodexApproveForMe         bool `json:"codex_approve_for_me,omitempty"`
+	CodexFullAuto             bool `json:"codex_full_auto,omitempty"`
+	CodexImageFlag            bool `json:"codex_image_flag,omitempty"`
+	ClaudeAutoMode            bool `json:"claude_auto_mode,omitempty"`
+	ClaudeEffortFlag          bool `json:"claude_effort_flag,omitempty"`
+	GeminiApprovalMode        bool `json:"gemini_approval_mode,omitempty"`
+	DeepSeekJSONFlag          bool `json:"deepseek_json_flag,omitempty"`
+	DeepSeekResumeFlag        bool `json:"deepseek_resume_flag,omitempty"`
+	DeepSeekModelFlag         bool `json:"deepseek_model_flag,omitempty"`
+	DeepSeekEffortFlag        bool `json:"deepseek_effort_flag,omitempty"`
+	DeepSeekTUIProfile        bool `json:"deepseek_tui_profile,omitempty"`
+	GrokStreamingJSON         bool `json:"grok_streaming_json,omitempty"`
+	GrokStreamingMessagesJSON bool `json:"grok_streaming_messages_json,omitempty"`
+	GrokPermissionMode        bool `json:"grok_permission_mode,omitempty"`
+	GrokAlwaysApprove         bool `json:"grok_always_approve,omitempty"`
+	GrokEffortFlag            bool `json:"grok_effort_flag,omitempty"`
 }
 
 type helpCacheKey struct {
@@ -53,11 +65,14 @@ func ClearCapabilitiesCache() {
 func ParseCLICapabilitiesFromHelp(kind, helpText string) CLICapabilities {
 	caps := CLICapabilities{Probed: true}
 	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case KindAgy:
+		caps.AgyEffortFlag = strings.Contains(helpText, "--effort")
 	case KindCodex:
 		caps.CodexApproveForMe = strings.Contains(helpText, "--approve-for-me")
 		caps.CodexFullAuto = strings.Contains(helpText, "--full-auto")
 		caps.CodexImageFlag = strings.Contains(helpText, "--image")
 	case KindClaude:
+		caps.ClaudeEffortFlag = strings.Contains(helpText, "--effort")
 		if idx := strings.Index(helpText, "--permission-mode"); idx >= 0 {
 			window := helpText[idx:]
 			if len(window) > 400 {
@@ -67,6 +82,19 @@ func ParseCLICapabilitiesFromHelp(kind, helpText string) CLICapabilities {
 		}
 	case KindGemini:
 		caps.GeminiApprovalMode = strings.Contains(helpText, "--approval-mode")
+	case KindDeepSeek:
+		caps.DeepSeekJSONFlag = strings.Contains(helpText, "--json")
+		caps.DeepSeekResumeFlag = strings.Contains(helpText, "--resume")
+		caps.DeepSeekModelFlag = strings.Contains(helpText, "--model")
+		caps.DeepSeekEffortFlag = strings.Contains(helpText, "--effort") || strings.Contains(helpText, "--reasoning-effort")
+		lower := strings.ToLower(helpText)
+		caps.DeepSeekTUIProfile = strings.Contains(lower, "tui")
+	case KindGrok:
+		caps.GrokStreamingJSON = strings.Contains(helpText, "streaming-json") || strings.Contains(helpText, "stream-json")
+		caps.GrokStreamingMessagesJSON = strings.Contains(helpText, "streaming-messages-json")
+		caps.GrokPermissionMode = strings.Contains(helpText, "--permission-mode")
+		caps.GrokAlwaysApprove = strings.Contains(helpText, "--always-approve") || strings.Contains(helpText, "--yolo")
+		caps.GrokEffortFlag = strings.Contains(helpText, "--effort")
 	}
 	return caps
 }
@@ -115,7 +143,9 @@ func helpArgsForKind(kind string) []string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case KindCodex:
 		return []string{"exec", "--help"}
-	case KindClaude, KindGemini:
+	case KindDeepSeek:
+		return []string{"--profile", "headless", "--help"}
+	case KindAgy, KindClaude, KindGrok, KindGemini:
 		return []string{"--help"}
 	default:
 		return nil
@@ -200,10 +230,21 @@ func probeBinaryHelpWithPolicy(
 }
 
 func ensureAgentCapabilities(ctx context.Context, agent *DetectedAgent) {
+	ensureAgentCapabilitiesForRequest(ctx, agent, "")
+}
+
+func ensureAgentCapabilitiesForRequest(ctx context.Context, agent *DetectedAgent, reasoningEffort string) {
 	if agent == nil || agent.Capabilities.Probed {
 		return
 	}
-	if !isBuiltInKind(strings.ToLower(strings.TrimSpace(agent.Kind))) {
+	kind := strings.ToLower(strings.TrimSpace(agent.Kind))
+	if !isBuiltInKind(kind) {
+		return
+	}
+	// Agy only needs --help probing when the caller explicitly requests a
+	// reasoning effort level (to confirm --effort support without spawning an
+	// extra subprocess on every default stream/PTY run).
+	if kind == KindAgy && strings.TrimSpace(reasoningEffort) == "" {
 		return
 	}
 	if strings.TrimSpace(agent.BinaryPath) == "" {

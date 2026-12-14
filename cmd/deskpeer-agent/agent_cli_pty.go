@@ -172,15 +172,16 @@ func (s *liveSession) execAgentPtyOpen(op agentPtyOp) {
 	}
 	cols, rows := protocol.ClampTerminalSize(msg.Cols, msg.Rows)
 	ptySess, err := runner.OpenPTY(agentcli.PTYOpenRequest{
-		Agent:          resolvedAgent,
-		Cwd:            realCwd,
-		AllowedRoots:   policy.AllowedRoots,
-		HomeDir:        s.agent.agentNativeHome,
-		ConversationID: msg.ConversationID,
-		Mode:           msg.Mode,
-		Model:          msg.Model,
-		Cols:           cols,
-		Rows:           rows,
+		Agent:           resolvedAgent,
+		Cwd:             realCwd,
+		AllowedRoots:    policy.AllowedRoots,
+		HomeDir:         s.agent.agentNativeHome,
+		ConversationID:  msg.ConversationID,
+		Mode:            msg.Mode,
+		Model:           msg.Model,
+		ReasoningEffort: msg.ReasoningEffort,
+		Cols:            cols,
+		Rows:            rows,
 	})
 	if err != nil {
 		s.sendAgentError(msg.RequestID, "", resolvedAgent.ID, agentCLIErrorCode(err), err.Error())

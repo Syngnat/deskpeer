@@ -2,7 +2,7 @@
   "name": "DeskPeer",
   "slug": "deskpeer",
   "identifier": "top.syngnat.deskpeer",
-  "version": "0.1.24",
+  "version": "0.1.25",
   "publisher": "Syngnat",
   "copyright": "© 2026 Syngnat",
   "main": "./cmd/deskpeer",
@@ -17,6 +17,7 @@
   },
   "out": "build",
   "macos": {
+    "icon": "packaging/macos/AppIcon.icns",
     "dmgTitle": "DeskPeer",
     "minimumSystemVersion": "13.0",
     "infoPlist": {

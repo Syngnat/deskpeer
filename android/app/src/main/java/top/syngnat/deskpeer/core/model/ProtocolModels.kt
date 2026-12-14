@@ -825,6 +825,21 @@ data class Permissions(
 }
 
 @Serializable
+data class AgentModelOption(
+    val id: String = "",
+    val label: String = "",
+    val description: String = "",
+    @SerialName("supported_efforts") val supportedEfforts: List<String> = emptyList(),
+    @SerialName("default_effort") val defaultEffort: String = "",
+)
+
+@Serializable
+data class AgentSlashCommandInfo(
+    val command: String = "",
+    val description: String = "",
+)
+
+@Serializable
 data class AgentDescriptor(
     val id: String = "",
     val name: String = "",
@@ -837,9 +852,75 @@ data class AgentDescriptor(
     @SerialName("supports_pty") val supportsPty: Boolean = false,
     val modes: List<String> = emptyList(),
     @SerialName("default_mode") val defaultMode: String = "",
+    val models: List<AgentModelOption> = emptyList(),
+    @SerialName("default_model") val defaultModel: String = "",
+    @SerialName("reasoning_efforts") val reasoningEfforts: List<String> = emptyList(),
+    @SerialName("default_effort") val defaultEffort: String = "",
+    @SerialName("slash_commands") val slashCommands: List<AgentSlashCommandInfo> = emptyList(),
 ) {
     val isSelectable: Boolean
         get() = available && !disabled
+
+    val effectiveModels: List<AgentModelOption>
+        get() {
+            if (models.isNotEmpty()) return models
+            val k = kind.trim().lowercase().ifEmpty { id.trim().lowercase() }
+            return when (k) {
+                "agy", "antigravity" -> listOf(
+                    AgentModelOption("gemini-4-neon", "Gemini 4 Neon", supportedEfforts = listOf("low", "medium", "high", "xhigh"), defaultEffort = "high"),
+                    AgentModelOption("gemini-4-carbon", "Gemini 4 Carbon", supportedEfforts = listOf("low", "medium", "high"), defaultEffort = "medium"),
+                    AgentModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen", supportedEfforts = listOf("low", "medium", "high", "xhigh"), defaultEffort = "high"),
+                    AgentModelOption("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+                    AgentModelOption("claude-opus-5-5", "Claude Opus 5.5", supportedEfforts = listOf("low", "medium", "high"), defaultEffort = "medium"),
+                    AgentModelOption("claude-sonnet-5-5", "Claude Sonnet 5.5", supportedEfforts = listOf("low", "medium", "high"), defaultEffort = "medium"),
+                )
+                "codex" -> listOf(
+                    AgentModelOption("gpt-5.4", "GPT-5.4", supportedEfforts = listOf("low", "medium", "high", "xhigh"), defaultEffort = "medium"),
+                    AgentModelOption("gpt-5.3-codex", "GPT-5.3 Codex", supportedEfforts = listOf("low", "medium", "high", "xhigh"), defaultEffort = "medium"),
+                    AgentModelOption("gpt-5.2-codex", "GPT-5.2 Codex", supportedEfforts = listOf("low", "medium", "high", "xhigh"), defaultEffort = "medium"),
+                )
+                "claude" -> listOf(
+                    AgentModelOption("sonnet", "Claude Sonnet", supportedEfforts = listOf("low", "medium", "high", "max"), defaultEffort = "medium"),
+                    AgentModelOption("opus", "Claude Opus", supportedEfforts = listOf("low", "medium", "high", "max"), defaultEffort = "high"),
+                    AgentModelOption("haiku", "Claude Haiku", supportedEfforts = listOf("low", "medium", "high"), defaultEffort = "medium"),
+                )
+                "deepseek", "dsh" -> listOf(
+                    AgentModelOption("deepseek-reasoner", "DeepSeek Reasoner", supportedEfforts = listOf("none", "low", "medium", "high", "max"), defaultEffort = "high"),
+                    AgentModelOption("deepseek-chat", "DeepSeek Chat", supportedEfforts = listOf("none", "low", "medium", "high"), defaultEffort = "medium"),
+                    AgentModelOption("deepseek-v4", "DeepSeek V4", supportedEfforts = listOf("none", "low", "medium", "high", "max"), defaultEffort = "high"),
+                )
+                "grok" -> listOf(
+                    AgentModelOption("grok-4.7", "Grok 4.7"),
+                    AgentModelOption("grok-4.6", "Grok 4.6"),
+                    AgentModelOption("grok-4.5", "Grok 4.5"),
+                    AgentModelOption("grok-4.20-reasoning", "Grok 4.20 Reasoning"),
+                    AgentModelOption("grok-code-fast-1", "Grok Code Fast"),
+                )
+                "gemini" -> listOf(
+                    AgentModelOption("gemini-2.5-pro", "Gemini 2.5 Pro"),
+                    AgentModelOption("gemini-2.5-flash", "Gemini 2.5 Flash"),
+                )
+                else -> emptyList()
+            }
+        }
+
+    fun effectiveEffortsFor(modelId: String): Pair<List<String>, String> {
+        val list = effectiveModels
+        val target = modelId.trim().ifEmpty { defaultModel.trim() }
+        var efforts = reasoningEfforts
+        if (efforts.isEmpty() && models.isEmpty()) {
+            efforts = list.firstOrNull { it.supportedEfforts.isNotEmpty() }?.supportedEfforts.orEmpty()
+        }
+        var defEff = defaultEffort.trim()
+        if (target.isNotEmpty()) {
+            val match = list.firstOrNull { it.id.equals(target, ignoreCase = true) }
+            if (match != null) {
+                efforts = if (match.supportedEfforts.isNotEmpty()) match.supportedEfforts else if (models.isEmpty()) emptyList() else efforts
+                if (match.defaultEffort.isNotBlank()) defEff = match.defaultEffort.trim()
+            }
+        }
+        return efforts to defEff
+    }
 }
 
 @Serializable
@@ -1064,6 +1145,7 @@ data class AgentAttachment(
 data class AgentHistoryToolItem(
     val name: String = "",
     val summary: String = "",
+    val output: String = "",
     val status: String = "",
 )
 
@@ -1088,6 +1170,7 @@ data class AgentMessage(
     @SerialName("conversation_id") val conversationId: String? = null,
     val mode: String? = null,
     val model: String? = null,
+    @SerialName("reasoning_effort") val reasoningEffort: String? = null,
     val catalog: AgentCatalog? = null,
     val dirs: List<AgentDirEntry>? = null,
     val event: AgentStreamEvent? = null,

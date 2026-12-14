@@ -111,8 +111,29 @@ func TestAgentSessionRequestPolicyEnforcement(t *testing.T) {
 		return a, serverConn, closeSrv
 	}
 
-	t.Run("disabled_policy_rejects_and_omits_capability", func(t *testing.T) {
+	t.Run("default_missing_policy_is_enabled_and_advertises_capability", func(t *testing.T) {
 		_ = os.Remove(policyPath)
+		a, _, closeSrv := newTestAgent(t, mockDetectAvailable)
+		defer closeSrv()
+
+		caps := a.agentHelloCapabilities([]string{"screen"})
+		hasCap := false
+		for _, c := range caps {
+			if c == protocol.CapabilityAgentCLI {
+				hasCap = true
+			}
+		}
+		if !hasCap {
+			t.Fatalf("hello caps should advertise agent_cli by default: %v", caps)
+		}
+	})
+
+	t.Run("disabled_policy_rejects_and_omits_capability", func(t *testing.T) {
+		p := agentcli.DefaultPolicy()
+		p.Enabled = false
+		if err := agentcli.SavePolicy(policyPath, p); err != nil {
+			t.Fatal(err)
+		}
 		a, srvConn, closeSrv := newTestAgent(t, mockDetectAvailable)
 		defer closeSrv()
 

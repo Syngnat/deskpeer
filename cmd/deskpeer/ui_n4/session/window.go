@@ -37,8 +37,9 @@ func RenderWindow(
 			renderAlertBanners(c, tok, st, act, reduceMotion)
 		}
 
+		borderlessAgent := st.Agent.Active && st.Agent.ViewMode == 0
 		stageRow := ui.Row(c).WidthPercent(100).Grow(1).MinHeight(0).Gap(12)
-		if !st.FullscreenChromeHidden {
+		if !st.FullscreenChromeHidden && !borderlessAgent {
 			if st.Agent.Active {
 				stageRow = stageRow.Padding(0, 12, 12, 12)
 			} else {
@@ -48,19 +49,25 @@ func RenderWindow(
 		stageRow.Children(func() {
 			// Live Video, Headless CLI Terminal, Dual-Pane File Manager, or Remote Agent CLI Stage Container
 			stageBG := tok.ColorStageBG
-			if (st.Agent.Active && st.Agent.ViewMode == 0) || st.Files.Open {
+			if borderlessAgent {
+				stageBG = tok.SurfaceRaisedCard.From
+			} else if st.Files.Open {
 				stageBG = tok.ColorCanvasBG
 			}
 			stageRadius := styles.RadiusLG
-			if st.FullscreenChromeHidden {
+			if st.FullscreenChromeHidden || borderlessAgent {
 				stageRadius = 0
 			}
 			stage := ui.Box(c).Key("n4-stage-" + st.Tabs.ActiveID).Grow(1).MinWidth(0).HeightPercent(100).Radius(stageRadius).Background(stageBG).Clip()
-			stageKind := styles.SurfaceStage
-			if (st.Agent.Active && st.Agent.ViewMode == 0) || st.Files.Open {
-				stageKind = styles.SurfaceGroove
+			stageHost := stage
+			if !borderlessAgent {
+				stageKind := styles.SurfaceStage
+				if st.Files.Open {
+					stageKind = styles.SurfaceGroove
+				}
+				stageHost = styles.ApplySurface(stage, tok, stageKind, false, false)
 			}
-			styles.ApplySurface(stage, tok, stageKind, false, false).Children(func() {
+			stageHost.Children(func() {
 				if st.EndOverlay.Visible {
 					renderSessionEndOverlay(c, tok, st, act, reduceMotion)
 				} else if st.Agent.Active {
@@ -336,29 +343,6 @@ func renderDiagnosticsDrawer(c *ui.Context, tok styles.Tokens, d uibridge.Sessio
 				ReduceMotion: reduceMotion,
 			}, act.CopyDiagnostics)
 		}).Fill()
-	})
-}
-
-func renderFileTransferCard(c *ui.Context, tok styles.Tokens, ft uibridge.FileTransferCardState, act uibridge.SessionActions, reduceMotion bool) {
-	pct := 0.0
-	if ft.TotalBytes > 0 {
-		pct = float64(ft.SentBytes) / float64(ft.TotalBytes)
-	} else if !ft.Active {
-		pct = 1.0
-	}
-	ui.Box(c).Absolute().Right(14).Bottom(14).Width(330).Children(func() {
-		card := ui.Column(c).WidthPercent(100).Padding(12, 14).Gap(8).Radius(styles.RadiusLG)
-		styles.ApplySurface(card, tok, styles.SurfaceModal, false, false)
-		motion.ApplyModalTransition(card, "file-transfer-card", reduceMotion).Children(func() {
-			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icons.SVG(icons.FileUpload)).Size(14, 14).TextColor(tok.ColorTextPrimary)
-				ui.Text(c, ft.FileName).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
-				kit.IconKeycap(c, tok, icons.Close, act.Translate("Dismiss"), 24, true, false, reduceMotion, act.DismissFileTransfer)
-			})
-			kit.ProgressBar(c, tok, pct, mapToastTone(ft.Tone))
-			ui.Text(c, ft.Detail).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
-			renderFileTransferCardAction(c, tok, ft, act, reduceMotion)
-		})
 	})
 }
 

@@ -9,20 +9,49 @@ import (
 	"testing"
 )
 
-func TestDefaultPolicyFailClosed(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "missing-policy.json")
+func TestDefaultPolicyEnabledForOwnersGuestFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "missing-policy.json")
 	p, err := LoadPolicy(path)
 	if err != nil {
 		t.Fatalf("LoadPolicy missing: %v", err)
 	}
-	if p.Enabled {
-		t.Fatal("default policy must be disabled")
+	if !p.Enabled {
+		t.Fatal("default policy must be enabled for same-account owners")
 	}
 	if p.AllowExternalGuest {
 		t.Fatal("default policy must disallow external guests")
 	}
 	if len(p.AllowedRoots) != 0 {
-		t.Fatalf("default policy must not expose any allowed roots, got %v", p.AllowedRoots)
+		t.Fatalf("default raw policy should have empty explicit roots, got %v", p.AllowedRoots)
+	}
+
+	// Legacy v1 disabled file auto-upgrades to enabled.
+	v1Path := filepath.Join(dir, "legacy-v1.json")
+	if err := os.WriteFile(v1Path, []byte(`{"version":1,"enabled":false,"allow_external_guest":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := LoadPolicy(v1Path)
+	if err != nil {
+		t.Fatalf("LoadPolicy legacy v1: %v", err)
+	}
+	if !upgraded.Enabled {
+		t.Fatal("legacy v1 policy should auto-upgrade Enabled to true")
+	}
+
+	// Explicit v2 disable saved via SavePolicy remains disabled.
+	v2Path := filepath.Join(dir, "explicit-v2-disabled.json")
+	explicitOff := DefaultPolicy()
+	explicitOff.Enabled = false
+	if err := SavePolicy(v2Path, explicitOff); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadPolicy(v2Path)
+	if err != nil {
+		t.Fatalf("LoadPolicy v2 disabled: %v", err)
+	}
+	if reloaded.Enabled {
+		t.Fatal("explicit v2 disabled policy must stay disabled on reload")
 	}
 }
 

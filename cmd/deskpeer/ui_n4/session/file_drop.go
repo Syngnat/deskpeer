@@ -6,6 +6,7 @@ import (
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 	"syngnat.top/deskpeer/internal/ui/desktop/kit"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
@@ -39,6 +40,30 @@ func renderVideoFileDropOverlay(c *ui.Context, tok styles.Tokens, allowed bool, 
 				ui.Text(c, subtitle).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).PassThrough()
 			})
 		})
+}
+
+// renderFileTransferCard renders the persistent N4 Ceramic file transfer card.
+func renderFileTransferCard(c *ui.Context, tok styles.Tokens, ft uibridge.FileTransferCardState, act uibridge.SessionActions, reduceMotion bool) {
+	pct := 0.0
+	if ft.TotalBytes > 0 {
+		pct = float64(ft.SentBytes) / float64(ft.TotalBytes)
+	} else if !ft.Active {
+		pct = 1.0
+	}
+	ui.Box(c).Absolute().Right(14).Bottom(14).Width(330).Children(func() {
+		card := ui.Column(c).WidthPercent(100).Padding(12, 14).Gap(8).Radius(styles.RadiusLG)
+		styles.ApplySurface(card, tok, styles.SurfaceModal, false, false)
+		motion.ApplyModalTransition(card, "file-transfer-card", reduceMotion).Children(func() {
+			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icons.SVG(icons.FileUpload)).Size(14, 14).TextColor(tok.ColorTextPrimary)
+				ui.Text(c, ft.FileName).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
+				kit.IconKeycap(c, tok, icons.Close, act.Translate("Dismiss"), 24, true, false, reduceMotion, act.DismissFileTransfer)
+			})
+			kit.ProgressBar(c, tok, pct, mapToastTone(ft.Tone))
+			ui.Text(c, ft.Detail).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
+			renderFileTransferCardAction(c, tok, ft, act, reduceMotion)
+		})
+	})
 }
 
 // renderFileTransferCardAction renders the optional action button (e.g. Cancel

@@ -982,6 +982,8 @@ class SessionEngine(
 
     fun selectAgent(agentId: String) = agentController.selectAgent(agentId)
     fun selectAgentMode(mode: String) = agentController.selectAgentMode(mode)
+    fun selectAgentModel(model: String) = agentController.selectAgentModel(model)
+    fun selectAgentEffort(effort: String) = agentController.selectAgentEffort(effort)
     fun selectAgentWorkspace(cwd: String) = agentController.selectAgentWorkspace(cwd)
     fun listAgentDirs(cwd: String) = agentController.listAgentDirs(cwd)
     fun refreshAgentCatalog(): Boolean = agentController.refreshCatalog()
