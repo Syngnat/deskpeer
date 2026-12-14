@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.syngnat.deskpeer.core.model.AuthCapabilitiesResponse
 import top.syngnat.deskpeer.core.model.ChangePasswordBody
 import top.syngnat.deskpeer.core.model.ChangePasswordResponse
 import top.syngnat.deskpeer.core.model.PasswordResetConfirmBody
@@ -43,10 +44,23 @@ class PasswordAuthApiTest {
         )
         assertTrue(changeBody.contains("\"current_password\":\"old-password-123\""))
         assertTrue(changeBody.contains("\"new_password\":\"new-password-456\""))
+
+        val registerBody = ApiClient.serializeRequestBody(
+            json,
+            linkedMapOf("email" to "bob@example.com", "password" to "secret-123", "code" to "654321"),
+        )
+        assertTrue(registerBody.contains("\"email\":\"bob@example.com\""))
+        assertTrue(registerBody.contains("\"code\":\"654321\""))
     }
 
     @Test
     fun decodesPasswordResetAndChangeResponses() {
+        val caps = json.decodeFromString<AuthCapabilitiesResponse>(
+            """{"password_reset_enabled":true,"register_email_verification_required":true,"registration_open":true}""",
+        )
+        assertTrue(caps.passwordResetEnabled)
+        assertTrue(caps.registerEmailVerificationRequired)
+        assertTrue(caps.registrationOpen)
         val resetResp = json.decodeFromString<PasswordResetRequestResponse>(
             """{"ok":true,"cooldown_sec":60,"expires_in_sec":600}""",
         )

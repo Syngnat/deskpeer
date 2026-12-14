@@ -23,12 +23,18 @@ const (
 	passwordResetCodeTTL          = 10 * time.Minute
 	passwordResetCooldown         = 60 * time.Second
 	passwordResetMaxAttempts      = 5
-	passwordResetIPAttemptLimit   = 10
+	passwordResetIPAttemptLimit   = 5
 	passwordResetIPWindow         = 15 * time.Minute
-	passwordResetAcctLimit        = 5
+	passwordResetAcctLimit        = 3
 	passwordResetAcctWindow       = 30 * time.Minute
-	passwordResetConfirmIPLimit   = 15
-	passwordResetConfirmAcctLimit = 10
+	emailCodeAcctDailyLimit       = 5
+	emailCodeIPDailyLimit         = 12
+	emailCodeDailyWindow          = 24 * time.Hour
+	emailCodeGlobalHourlyLimit    = 30
+	emailCodeGlobalHourlyWindow   = time.Hour
+	emailCodeGlobalDailyLimit     = 120
+	passwordResetConfirmIPLimit   = 10
+	passwordResetConfirmAcctLimit = 8
 	passwordResetConfirmWindow    = 15 * time.Minute
 	changePasswordAttemptLimit    = 10
 	changePasswordAttemptWindow   = 15 * time.Minute
@@ -99,10 +105,75 @@ func (s *Server) verifyPasswordResetCode(codeID, storedHash, candidateCode strin
 }
 
 func (s *Server) handleAuthCapabilities(w http.ResponseWriter, _ *http.Request) {
+	mailEnabled := s.currentMailer() != nil
 	writeJSON(w, http.StatusOK, map[string]any{
-		"password_reset_enabled": s.currentMailer() != nil,
-		"registration_open":      s.cfg.RegistrationOpen,
+		"password_reset_enabled":               mailEnabled,
+		"register_email_verification_required": mailEnabled,
+		"registration_open":                    s.cfg.RegistrationOpen,
 	})
+}
+
+func (s *Server) allowOutboundEmailIP(w http.ResponseWriter, r *http.Request) bool {
+	ip := s.rateLimitIP(r)
+	if !s.passwordResetIPLimiter.Allow(ip) {
+		writeRateLimited(w, passwordResetIPWindow, "too many verification email requests; try again later")
+		return false
+	}
+	if !s.emailCodeIPDailyLimiter.Allow(ip) {
+		writeRateLimited(w, time.Hour, "daily verification email limit reached for this network; try again later")
+		return false
+	}
+	return true
+}
+
+// allowOutboundEmailGlobal enforces server-wide hourly and persistent 24-hour
+// outbound SMTP caps immediately before issuing an actual email, so rejected or
+// single-IP abusive traffic cannot exhaust the global quota for legitimate users.
+func (s *Server) allowOutboundEmailGlobal(w http.ResponseWriter, r *http.Request) bool {
+	if count, err := s.store.CountRecentOutboundCodesGlobal(r.Context(), time.Now().UTC().Add(-emailCodeDailyWindow)); err == nil && count >= emailCodeGlobalDailyLimit {
+		writeRateLimited(w, time.Hour, "verification email service daily limit reached; try again later")
+		return false
+	}
+	if !s.emailCodeGlobalHourlyLimiter.Allow("global") {
+		writeRateLimited(w, 10*time.Minute, "verification email service is busy; try again shortly")
+		return false
+	}
+	return true
+}
+
+func (s *Server) writeEmailCooldownIfActive(w http.ResponseWriter, lastAt time.Time, exists bool) bool {
+	if !exists {
+		return false
+	}
+	elapsed := time.Since(lastAt)
+	if elapsed >= passwordResetCooldown {
+		return false
+	}
+	retryAfter := int((passwordResetCooldown - elapsed + time.Second - 1) / time.Second)
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	writeJSON(w, http.StatusTooManyRequests, map[string]any{
+		"error": map[string]any{
+			"code":    "cooldown_active",
+			"message": fmt.Sprintf("please wait %d seconds before requesting another verification code", retryAfter),
+		},
+		"retry_after_sec": retryAfter,
+	})
+	return true
+}
+
+func (s *Server) allowOutboundEmailForRecipient(w http.ResponseWriter, r *http.Request, email string) bool {
+	if !s.passwordResetAccountLimiter.Allow(email) {
+		writeRateLimited(w, passwordResetAcctWindow, "too many verification email requests for this email; try again later")
+		return false
+	}
+	if count, err := s.store.CountRecentOutboundCodesForEmail(r.Context(), email, time.Now().UTC().Add(-emailCodeDailyWindow)); err == nil && count >= emailCodeAcctDailyLimit {
+		writeRateLimited(w, time.Hour, "daily verification email limit reached for this email; try again later")
+		return false
+	}
+	return true
 }
 
 func (s *Server) handlePasswordResetRequest(w http.ResponseWriter, r *http.Request) {
@@ -111,8 +182,7 @@ func (s *Server) handlePasswordResetRequest(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusServiceUnavailable, "email_not_configured", "password reset email is not configured on this server")
 		return
 	}
-	if !s.passwordResetIPLimiter.Allow(s.rateLimitIP(r)) {
-		writeRateLimited(w, passwordResetIPWindow, "too many password reset requests; try again later")
+	if !s.allowOutboundEmailIP(w, r) {
 		return
 	}
 	var req passwordResetRequestBody
@@ -125,27 +195,13 @@ func (s *Server) handlePasswordResetRequest(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid_email", "enter a valid email address")
 		return
 	}
-	if !s.passwordResetAccountLimiter.Allow(email) {
-		writeRateLimited(w, passwordResetAcctWindow, "too many password reset requests for this account; try again later")
-		return
-	}
-	if lastAt, exists, err := s.store.LatestPasswordResetCreatedAt(r.Context(), email); err == nil && exists {
-		elapsed := time.Since(lastAt)
-		if elapsed < passwordResetCooldown {
-			retryAfter := int((passwordResetCooldown - elapsed + time.Second - 1) / time.Second)
-			if retryAfter < 1 {
-				retryAfter = 1
-			}
-			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{
-				"error": map[string]any{
-					"code":    "cooldown_active",
-					"message": fmt.Sprintf("please wait %d seconds before requesting another verification code", retryAfter),
-				},
-				"retry_after_sec": retryAfter,
-			})
+	if lastAt, exists, err := s.store.LatestPasswordResetCreatedAt(r.Context(), email); err == nil {
+		if s.writeEmailCooldownIfActive(w, lastAt, exists) {
 			return
 		}
+	}
+	if !s.allowOutboundEmailForRecipient(w, r, email) {
+		return
 	}
 
 	user, err := s.store.GetUserByEmail(r.Context(), email)
@@ -168,6 +224,9 @@ func (s *Server) handlePasswordResetRequest(w http.ResponseWriter, r *http.Reque
 			"cooldown_sec":   int(passwordResetCooldown / time.Second),
 			"expires_in_sec": int(passwordResetCodeTTL / time.Second),
 		})
+		return
+	}
+	if !s.allowOutboundEmailGlobal(w, r) {
 		return
 	}
 

@@ -27,6 +27,14 @@ func (m *desktopMockMailer) SendPasswordResetCode(_ context.Context, toEmail, co
 	return nil
 }
 
+func (m *desktopMockMailer) SendRegistrationCode(_ context.Context, toEmail, code, _ string, _ time.Duration) error {
+	m.mu.Lock()
+	m.to = toEmail
+	m.code = code
+	m.mu.Unlock()
+	return nil
+}
+
 func (m *desktopMockMailer) last() (string, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -59,9 +67,25 @@ func TestDesktopPasswordResetAndChangePasswordIntegration(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	c := client.New(ts.URL)
-	user, err := c.Register(context.Background(), "desktop-pw@example.com", "init-pass-1")
+	caps, err := c.AuthCapabilities(context.Background())
+	if err != nil || !caps.PasswordResetEnabled || !caps.RegisterEmailVerificationRequired {
+		t.Fatalf("AuthCapabilities = (%+v, %v), want both email flags true", caps, err)
+	}
+	// 0. Registration requires 6-digit email verification code when SMTP is enabled.
+	if _, err := c.Register(context.Background(), "desktop-pw@example.com", "init-pass-1"); err == nil {
+		t.Fatal("expected Register without verification code to fail when SMTP mailer is configured")
+	}
+	regRes, err := c.RequestRegistrationCode(context.Background(), "desktop-pw@example.com", "zh-Hans")
+	if err != nil || !regRes.OK || regRes.CooldownSec <= 0 {
+		t.Fatalf("RequestRegistrationCode = (%+v, %v)", regRes, err)
+	}
+	regTo, regCode := mm.last()
+	if regTo != "desktop-pw@example.com" || len(regCode) != 6 {
+		t.Fatalf("captured registration email = (%q, %q)", regTo, regCode)
+	}
+	user, err := c.RegisterWithCode(context.Background(), "desktop-pw@example.com", "init-pass-1", regCode)
 	if err != nil {
-		t.Fatalf("Register: %v", err)
+		t.Fatalf("RegisterWithCode: %v", err)
 	}
 
 	// 1. Logged-in ChangePassword rotates tokens on client and updates password.

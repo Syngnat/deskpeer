@@ -93,6 +93,7 @@ func (a *app) minimalGuestAuth(c *ui.Context, p palette) {
 						minimalChoiceChip(c, p, "Create account", registering, func() {
 							a.authMode = authModeRegister
 							a.err = ""
+							a.refreshAuthCapabilitiesAsync()
 						})
 					})
 
@@ -140,11 +141,14 @@ func (a *app) minimalGuestAuth(c *ui.Context, p palette) {
 							HasError:    a.err != "",
 							OnSubmit:    a.submitAuth,
 						})
+						a.registerCodeFieldMinimal(c, p)
 					}
 					if a.err != "" {
 						ui.Text(c, a.err).FontSize(12).TextColor(p.Danger)
 					} else if a.authNotice != "" && !registering {
 						ui.Text(c, a.authNotice).FontSize(12).TextColor(p.Success)
+					} else if a.authRegCodeInfo != "" && registering {
+						ui.Text(c, a.authRegCodeInfo).FontSize(12).TextColor(p.Success)
 					}
 					if !registering {
 						ui.Row(c).WidthPercent(100).Justify(ui.End).Children(func() {

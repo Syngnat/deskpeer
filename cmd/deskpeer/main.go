@@ -113,16 +113,23 @@ type app struct {
 	authNotice           string
 	status               string
 
-	authResetOpen          bool
-	authResetCode          string
-	authResetNewPassword   string
-	authResetConfirm       string
-	authResetSending       bool
-	authResetBusy          bool
-	authResetCooldownUntil time.Time
-	authResetCooldownSeq   uint64
-	authResetErr           string
-	authResetInfo          string
+	authResetOpen            bool
+	authResetCode            string
+	authResetNewPassword     string
+	authResetConfirm         string
+	authResetSending         bool
+	authResetBusy            bool
+	authResetCooldownUntil   time.Time
+	authResetCooldownSeq     uint64
+	authResetErr             string
+	authResetInfo            string
+	authRegCode              string
+	authRegCodeSending       bool
+	authRegCodeInfo          string
+	authRegCodeCooldownUntil time.Time
+	authRegCodeCooldownSeq   uint64
+	authRegCodeOptional      bool
+	authCapsLoadedURL        string
 
 	changePwCurrent string
 	changePwNew     string
@@ -584,6 +591,11 @@ func (a *app) signUp() {
 		a.err = tr("Passwords do not match.")
 		return
 	}
+	regCode := normalizeDigitsOnly(a.authRegCode, 6)
+	if !a.authRegCodeOptional && len(regCode) != 6 {
+		a.err = tr("Enter the 6-digit verification code from your email.")
+		return
+	}
 
 	password := a.password
 	a.busy = true
@@ -592,7 +604,7 @@ func (a *app) signUp() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		user, err := a.client.Register(ctx, email, password)
+		user, err := a.client.RegisterWithCode(ctx, email, password, regCode)
 		if err != nil {
 			a.update(func() {
 				a.busy = false
@@ -601,6 +613,10 @@ func (a *app) signUp() {
 			})
 			return
 		}
+		a.update(func() {
+			a.authRegCode = ""
+			a.authRegCodeInfo = ""
+		})
 		a.finishInteractiveAuth(ctx, user)
 	}()
 }
@@ -1235,13 +1251,15 @@ func readableError(err error) string {
 		case "rate_limited":
 			return tr("Too many attempts. Please wait before trying again.")
 		case "email_not_configured":
-			return tr("Password reset email is not configured on this server.")
+			return tr("Email verification is not configured on this server.")
 		case "cooldown_active":
 			return tr("Please wait before requesting another verification code.")
 		case "email_send_failed":
 			return tr("Could not send verification email. Please try again later.")
-		case "invalid_reset_code":
+		case "invalid_reset_code", "invalid_verification_code":
 			return tr("Verification code is invalid or expired.")
+		case "verification_code_required":
+			return tr("Enter the 6-digit verification code from your email.")
 		case "invalid_current_password":
 			return tr("Current password is incorrect.")
 		case "same_password":
@@ -1250,6 +1268,9 @@ func readableError(err error) string {
 			return tr("Remote code is invalid or expired.")
 		case "device_not_available":
 			return tr("The remote PC is not available for sharing.")
+		}
+		if httpErr.Status == 404 && strings.Contains(strings.ToLower(httpErr.Message), "404 page not found") {
+			return tr("This server version does not support email verification codes yet. Please update the signaling server.")
 		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {

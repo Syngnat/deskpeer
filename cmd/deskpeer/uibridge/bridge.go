@@ -121,8 +121,13 @@ type AuthState struct {
 	Mode                 AuthTab
 	Email                string
 	Password             string
-	ConfirmPassword      string
-	ShowPassword         bool
+	ConfirmPassword         string
+	RegisterCode            string
+	RegisterCodeSending     bool
+	RegisterCodeCooldownSec int
+	RegisterCodeInfo        string
+	RegisterCodeRequired    bool
+	ShowPassword            bool
 	Busy                 bool
 	ErrorText            string
 	NoticeText           string

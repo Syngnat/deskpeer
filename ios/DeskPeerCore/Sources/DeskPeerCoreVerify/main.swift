@@ -4542,6 +4542,14 @@ struct DeskPeerCoreVerify {
         expect(changeStr.contains("\"current_password\":\"old-password\""), "ChangePasswordBody encodes current_password")
         expect(changeStr.contains("\"new_password\":\"new-password\""), "ChangePasswordBody encodes new_password")
 
+        let caps = try Wire.decoder.decode(
+            AuthCapabilitiesResponse.self,
+            from: Data("""
+            {"password_reset_enabled":true,"register_email_verification_required":true,"registration_open":true}
+            """.utf8)
+        )
+        expect(caps.passwordResetEnabled && caps.registerEmailVerificationRequired && caps.registrationOpen, "AuthCapabilitiesResponse decodes fields")
+
         let resetResp = try Wire.decoder.decode(
             PasswordResetRequestResponse.self,
             from: Data("""

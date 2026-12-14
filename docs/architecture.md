@@ -206,9 +206,10 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 所有接口前缀 `/api/v1`，JSON，TLS 1.2+：
 
 - `POST /auth/login`
-- `POST /auth/register`
-- `GET /auth/capabilities`（返回是否启用邮箱找回密码 `password_reset_enabled` 及注册开关 `registration_open`）
-- `POST /auth/password-reset/request`（按 IP + 账号限流与 60 秒冷却发送 6 位邮箱验证码，未知邮箱返回同结构防枚举）
+- `POST /auth/register/request-code`（开启注册且配置 SMTP 时，按共享 5 层发信限流向未注册非一次性邮箱发送 6 位注册验证码，60 秒冷却、10 分钟有效）
+- `POST /auth/register`（配置 SMTP 时强制校验并原子核销 6 位注册邮箱验证码后建号；未配置 SMTP 时允许直接注册）
+- `GET /auth/capabilities`（返回是否启用邮箱找回密码 `password_reset_enabled`、是否开启注册邮箱验证码 `register_email_verification_required` 及注册开关 `registration_open`）
+- `POST /auth/password-reset/request`（与注册发码共享全局/IP/单邮箱多层频率限制与 60 秒持久化冷却发送 6 位邮箱验证码，未知邮箱返回同结构防枚举）
 - `POST /auth/password-reset/confirm`（校验 6 位验证码与新密码，更新 Argon2id 哈希并吊销该账号全部历史令牌）
 - `POST /auth/change-password`（已登录 Bearer 鉴权，校验当前密码后更新密码、吊销旧令牌并向当前设备返回轮换后的新令牌对）
 - `POST /auth/refresh`

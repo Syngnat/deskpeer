@@ -101,6 +101,9 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 							} else if a.qrAuthStart.QRID == "" && !a.qrAuthBusy {
 								a.startQRAuthFlow()
 							}
+							if a.authMode == authModeRegister {
+								a.refreshAuthCapabilitiesAsync()
+							}
 						}
 
 						if a.err != "" && !qrMode && !a.authResetOpen {
@@ -118,6 +121,14 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 								ui.Row(c).WidthPercent(100).Padding(9, 12).Radius(8).Background(p.SuccessSoft).Border(1, p.Success).Gap(8).AlignItems(ui.Center).Children(func() {
 									ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(p.Success).Shrink(0)
 									ui.Text(c, a.authNotice).FontSize(11).TextColor(p.Text).Grow(1)
+								})
+							})
+						} else if a.authRegCodeInfo != "" && !qrMode && registering && !a.authResetOpen {
+							infoWrap := ui.Column(c).WidthPercent(100)
+							motion.ApplyCollapseTransition(infoWrap, "12t-auth-reg-info", rm).Children(func() {
+								ui.Row(c).WidthPercent(100).Padding(9, 12).Radius(8).Background(p.SuccessSoft).Border(1, p.Success).Gap(8).AlignItems(ui.Center).Children(func() {
+									ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(p.Success).Shrink(0)
+									ui.Text(c, a.authRegCodeInfo).FontSize(11).LineHeight(1.4).TextColor(p.Text).Grow(1)
 								})
 							})
 						}
@@ -199,6 +210,7 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 											})
 										})
 									})
+									a.registerCodeField12T(c, p, rm)
 								}
 							})
 

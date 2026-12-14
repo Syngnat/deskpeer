@@ -207,7 +207,8 @@ private fun AppNavigation(
                     MinimalWelcomeScreen(
                         uiState = uiState,
                         onLogin = { email, password -> viewModel.login(email, password, onSuccess = ::goHome) },
-                        onRegister = { email, password -> viewModel.register(email, password, onSuccess = ::goHome) },
+                        onRegister = { email, password, code -> viewModel.register(email, password, code, onSuccess = ::goHome) },
+                        onSendRegisterCode = viewModel::sendRegistrationCode,
                         onOpenAssist = { navigateToRoot(ROUTE_GUEST) },
                         onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
                         onPingServer = { viewModel.pingSignaling(manual = true) },
@@ -217,7 +218,8 @@ private fun AppNavigation(
                     N4WelcomeScreen(
                         uiState = uiState,
                         onLogin = { email, password -> viewModel.login(email, password, onSuccess = ::goHome) },
-                        onRegister = { email, password -> viewModel.register(email, password, onSuccess = ::goHome) },
+                        onRegister = { email, password, code -> viewModel.register(email, password, code, onSuccess = ::goHome) },
+                        onSendRegisterCode = viewModel::sendRegistrationCode,
                         onGuest = { navigateToRoot(ROUTE_GUEST) },
                         onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
                         onPingServer = { viewModel.pingSignaling(manual = true) },
@@ -228,7 +230,8 @@ private fun AppNavigation(
                     WelcomeScreen(
                         uiState = uiState,
                         onLogin = { email, password -> viewModel.login(email, password, onSuccess = ::goHome) },
-                        onRegister = { email, password -> viewModel.register(email, password, onSuccess = ::goHome) },
+                        onRegister = { email, password, code -> viewModel.register(email, password, code, onSuccess = ::goHome) },
+                        onSendRegisterCode = viewModel::sendRegistrationCode,
                         onGuest = { navigateToRoot(ROUTE_GUEST) },
                         onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
                         onPingServer = { viewModel.pingSignaling(manual = true) },

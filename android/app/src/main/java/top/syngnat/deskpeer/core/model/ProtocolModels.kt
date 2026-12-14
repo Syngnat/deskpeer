@@ -517,6 +517,13 @@ data class AuthResponse(
 )
 
 @Serializable
+data class AuthCapabilitiesResponse(
+    @SerialName("password_reset_enabled") val passwordResetEnabled: Boolean = false,
+    @SerialName("register_email_verification_required") val registerEmailVerificationRequired: Boolean = false,
+    @SerialName("registration_open") val registrationOpen: Boolean = true,
+)
+
+@Serializable
 data class PasswordResetRequestBody(
     val email: String,
     val locale: String = "",

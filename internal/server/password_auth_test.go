@@ -11,6 +11,7 @@ import (
 )
 
 type capturedResetEmail struct {
+	Kind   string
 	To     string
 	Code   string
 	Locale string
@@ -29,7 +30,17 @@ func (f *fakeResetMailer) SendPasswordResetCode(_ context.Context, toEmail, code
 	if f.failErr != nil {
 		return f.failErr
 	}
-	f.sent = append(f.sent, capturedResetEmail{To: toEmail, Code: code, Locale: locale, TTL: ttl})
+	f.sent = append(f.sent, capturedResetEmail{Kind: "reset", To: toEmail, Code: code, Locale: locale, TTL: ttl})
+	return nil
+}
+
+func (f *fakeResetMailer) SendRegistrationCode(_ context.Context, toEmail, code, locale string, ttl time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failErr != nil {
+		return f.failErr
+	}
+	f.sent = append(f.sent, capturedResetEmail{Kind: "register", To: toEmail, Code: code, Locale: locale, TTL: ttl})
 	return nil
 }
 
@@ -96,10 +107,22 @@ func TestPasswordResetFullFlowCooldownAttemptsAndTokenRevocation(t *testing.T) {
 		t.Fatalf("sent %d emails for unknown user, want 0", fm.count())
 	}
 
-	// 4. Register user and capture pre-reset tokens.
+	// 4. Register user with email verification code and capture pre-reset tokens.
+	st, body = env.request(http.MethodPost, "/api/v1/auth/register/request-code", "", registerCodeRequestBody{
+		Email:  "reset-user@example.com",
+		Locale: "zh-Hans",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("register/request-code = %d (%s)", st, body)
+	}
+	regSent, ok := fm.latest()
+	if !ok || regSent.Kind != "register" || len(regSent.Code) != 6 {
+		t.Fatalf("unexpected registration email: %+v (ok=%v)", regSent, ok)
+	}
 	st, body = env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
 		Email:    "reset-user@example.com",
 		Password: "old-password-123",
+		Code:     regSent.Code,
 	})
 	if st != http.StatusCreated {
 		t.Fatalf("register = %d (%s)", st, body)
@@ -209,8 +232,6 @@ func TestPasswordResetFullFlowCooldownAttemptsAndTokenRevocation(t *testing.T) {
 
 func TestPasswordResetLocksCodeAfterFiveFailedAttempts(t *testing.T) {
 	env := newTestEnv(t)
-	fm := &fakeResetMailer{}
-	env.server.SetMailer(fm)
 
 	if st, _ := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
 		Email:    "lockout@example.com",
@@ -218,6 +239,8 @@ func TestPasswordResetLocksCodeAfterFiveFailedAttempts(t *testing.T) {
 	}); st != http.StatusCreated {
 		t.Fatalf("register = %d", st)
 	}
+	fm := &fakeResetMailer{}
+	env.server.SetMailer(fm)
 	if st, _ := env.request(http.MethodPost, "/api/v1/auth/password-reset/request", "", passwordResetRequestBody{
 		Email: "lockout@example.com",
 	}); st != http.StatusOK {

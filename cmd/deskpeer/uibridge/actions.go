@@ -31,6 +31,8 @@ type Actions struct {
 	SetAuthEmail            func(string)
 	SetAuthPassword         func(string)
 	SetAuthConfirmPassword  func(string)
+	SetRegisterCode         func(string)
+	SendRegistrationCode    func()
 	SetAuthShowPassword     func(bool)
 	SubmitAuth              func()
 	OpenPasswordReset       func()

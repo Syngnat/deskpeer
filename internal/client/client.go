@@ -388,15 +388,24 @@ func (c *Client) Login(ctx context.Context, email, password string) (User, error
 }
 
 func (c *Client) Register(ctx context.Context, email, password string) (User, error) {
+	return c.RegisterWithCode(ctx, email, password, "")
+}
+
+func (c *Client) RegisterWithCode(ctx context.Context, email, password, code string) (User, error) {
 	var response struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
 		ExpiresIn    int64  `json:"expires_in"`
 		User         User   `json:"user"`
 	}
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email": email, "password": password,
-	}, &response)
+	payload := map[string]string{
+		"email":    email,
+		"password": password,
+	}
+	if trimmed := strings.TrimSpace(code); trimmed != "" {
+		payload["code"] = trimmed
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/register", "", payload, &response)
 	if err != nil {
 		return User{}, err
 	}
@@ -405,10 +414,36 @@ func (c *Client) Register(ctx context.Context, email, password string) (User, er
 	return response.User, nil
 }
 
+type AuthCapabilities struct {
+	PasswordResetEnabled              bool `json:"password_reset_enabled"`
+	RegisterEmailVerificationRequired bool `json:"register_email_verification_required"`
+	RegistrationOpen                  bool `json:"registration_open"`
+}
+
+func (c *Client) AuthCapabilities(ctx context.Context) (AuthCapabilities, error) {
+	var response AuthCapabilities
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/auth/capabilities", "", nil, &response); err != nil {
+		return AuthCapabilities{}, err
+	}
+	return response, nil
+}
+
 type PasswordResetRequestResult struct {
 	OK           bool `json:"ok"`
 	CooldownSec  int  `json:"cooldown_sec"`
 	ExpiresInSec int  `json:"expires_in_sec"`
+}
+
+func (c *Client) RequestRegistrationCode(ctx context.Context, email, locale string) (PasswordResetRequestResult, error) {
+	var response PasswordResetRequestResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/register/request-code", "", map[string]string{
+		"email":  email,
+		"locale": locale,
+	}, &response)
+	if err != nil {
+		return PasswordResetRequestResult{}, err
+	}
+	return response, nil
 }
 
 func (c *Client) RequestPasswordReset(ctx context.Context, email, locale string) (PasswordResetRequestResult, error) {

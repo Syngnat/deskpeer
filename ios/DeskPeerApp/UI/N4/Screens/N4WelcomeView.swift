@@ -11,6 +11,7 @@ struct N4WelcomeView: View {
     @State private var email = ""
     @State private var password = ""
     @State private var confirm = ""
+    @State private var verifyCode = ""
     @State private var showPassword = false
     @State private var localError: String?
     @State private var showServerSheet = false
@@ -125,6 +126,12 @@ struct N4WelcomeView: View {
                                     .focused($focusedField, equals: .confirm)
                             }
                             .transition(.move(edge: .top).combined(with: .opacity))
+                            if vm.registerCodeRequired {
+                                RegistrationCodeFieldRow(code: $verifyCode) {
+                                    sendRegisterCode()
+                                }
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                            }
                         }
                     }
                     .animation(N4Motion.soft(reduced: reducedMotion), value: modeIndex)
@@ -175,6 +182,16 @@ struct N4WelcomeView: View {
         }
     }
 
+    private func sendRegisterCode() {
+        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains("@"), trimmed.contains(".") else {
+            localError = L10n.t("请输入有效的邮箱地址。")
+            return
+        }
+        localError = nil
+        Task { await vm.sendRegistrationCode(email: trimmed) }
+    }
+
     private func submit() {
         let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.contains("@"), trimmed.contains(".") else {
@@ -198,9 +215,14 @@ struct N4WelcomeView: View {
                 localError = L10n.t("两次输入的密码不一致。")
                 return
             }
+            if vm.registerCodeRequired && verifyCode.count != 6 {
+                localError = L10n.t("请输入完整的 6 位数字验证码。")
+                return
+            }
         }
         localError = nil
-        Task { await vm.signIn(email: trimmed, password: password, isRegister: modeIndex == 1) }
+        let code = (modeIndex == 1 && vm.registerCodeRequired) ? verifyCode : ""
+        Task { await vm.signIn(email: trimmed, password: password, isRegister: modeIndex == 1, code: code) }
     }
 
     private var serverConfigSheet: some View {

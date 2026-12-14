@@ -144,11 +144,42 @@ public actor ApiClient {
         return resp.user
     }
 
-    public func register(email: String, password: String) async throws -> User {
+    public func fetchAuthCapabilities() async throws -> AuthCapabilitiesResponse {
+        try await request(
+            method: "GET",
+            path: "/api/v1/auth/capabilities",
+            body: EmptyBody?.none,
+            authenticated: false,
+            allowRefresh: false
+        )
+    }
+
+    public func requestRegistrationCode(email: String, locale: String) async throws -> PasswordResetRequestResponse {
+        try await request(
+            method: "POST",
+            path: "/api/v1/auth/register/request-code",
+            body: PasswordResetRequestBody(
+                email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+                locale: locale.trimmingCharacters(in: .whitespacesAndNewlines)
+            ),
+            authenticated: false,
+            allowRefresh: false
+        )
+    }
+
+    public func register(email: String, password: String, code: String = "") async throws -> User {
+        var payload: [String: String] = [
+            "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
+            "password": password,
+        ]
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedCode.isEmpty {
+            payload["code"] = trimmedCode
+        }
         let resp: AuthResponse = try await request(
             method: "POST",
             path: "/api/v1/auth/register",
-            body: ["email": email.trimmingCharacters(in: .whitespacesAndNewlines), "password": password],
+            body: payload,
             authenticated: false
         )
         applyAuth(resp)

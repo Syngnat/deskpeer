@@ -19,9 +19,10 @@ import (
 	"time"
 )
 
-// Sender dispatches transactional account emails (such as password reset verification codes).
+// Sender dispatches transactional account emails (such as registration and password reset verification codes).
 type Sender interface {
 	SendPasswordResetCode(ctx context.Context, toEmail, code, locale string, ttl time.Duration) error
+	SendRegistrationCode(ctx context.Context, toEmail, code, locale string, ttl time.Duration) error
 }
 
 // SMTPConfig holds outbound SMTP submission settings.
@@ -100,7 +101,22 @@ func randomHex(nBytes int) string {
 	return hex.EncodeToString(buf)
 }
 
+type verificationEmailKind uint8
+
+const (
+	verificationEmailPasswordReset verificationEmailKind = iota
+	verificationEmailRegister
+)
+
 func buildPasswordResetMessage(fromHeader, fromDomain, toEmail, code, locale string, ttl time.Duration, now time.Time) ([]byte, error) {
+	return buildVerificationMessage(verificationEmailPasswordReset, fromHeader, fromDomain, toEmail, code, locale, ttl, now)
+}
+
+func buildRegistrationMessage(fromHeader, fromDomain, toEmail, code, locale string, ttl time.Duration, now time.Time) ([]byte, error) {
+	return buildVerificationMessage(verificationEmailRegister, fromHeader, fromDomain, toEmail, code, locale, ttl, now)
+}
+
+func buildVerificationMessage(kind verificationEmailKind, fromHeader, fromDomain, toEmail, code, locale string, ttl time.Duration, now time.Time) ([]byte, error) {
 	toEmail = strings.TrimSpace(toEmail)
 	code = strings.TrimSpace(code)
 	if toEmail == "" || hasHeaderBreak(toEmail) || hasHeaderBreak(code) || hasHeaderBreak(fromHeader) {
@@ -117,7 +133,53 @@ func buildPasswordResetMessage(fromHeader, fromDomain, toEmail, code, locale str
 
 	var subject, plainBody, htmlBody string
 	requestedAt := now.UTC().Format("2006-01-02 15:04 UTC")
-	if isChineseLocale(locale) {
+	zh := isChineseLocale(locale)
+	switch {
+	case kind == verificationEmailRegister && zh:
+		subject = fmt.Sprintf("DeskPeer 注册验证码：%s", code)
+		plainBody = fmt.Sprintf(
+			"您好，\r\n\r\n感谢注册 DeskPeer！您正在使用邮箱 %s 创建新账号，本次一次性验证码为：%s\r\n\r\n验证码 %d 分钟内有效，仅限单次使用。DeskPeer 工作人员绝不会向您索要此验证码。如非本人操作，请直接忽略此邮件，不会创建任何账号。\r\n\r\n请求时间：%s\r\n此邮件由 DeskPeer 服务自动发送，请勿直接回复。\r\n",
+			parsedTo.Address, code, minutes, requestedAt,
+		)
+		htmlBody = buildPasswordResetHTML(passwordResetHTMLParams{
+			Lang:          "zh-CN",
+			Badge:         "注册验证",
+			Title:         "验证您的邮箱地址",
+			Subtitle:      "完成 DeskPeer 新账号注册 · 一次性验证码",
+			Intro:         "感谢注册 DeskPeer！请将下方 6 位验证码填入桌面端或移动端注册页面，完成账号创建：",
+			CodeEyebrow:   "VERIFICATION CODE · 注册验证码",
+			Code:          code,
+			ValidityNote:  fmt.Sprintf("%d 分钟内有效 · 仅限单次使用", minutes),
+			AccountLabel:  "注册邮箱",
+			AccountValue:  parsedTo.Address,
+			TimeLabel:     "请求时间",
+			TimeValue:     requestedAt,
+			SecurityNote:  "安全提示：DeskPeer 工作人员绝不会向您索要此验证码。如果这不是您本人的注册操作，请直接忽略此邮件，不会创建任何账号。",
+			AutoReplyNote: "此邮件由 DeskPeer 服务自动发送，请勿直接回复。",
+		})
+	case kind == verificationEmailRegister:
+		subject = fmt.Sprintf("Your DeskPeer sign-up code: %s", code)
+		plainBody = fmt.Sprintf(
+			"Hello,\r\n\r\nWelcome to DeskPeer! Use the following 6-digit verification code to verify %s and create your account:\r\n\r\n%s\r\n\r\nThis code expires in %d minutes and can only be used once. DeskPeer staff will never ask for this code. If you did not request to create an account, you can safely ignore this email.\r\n\r\nRequested: %s\r\nSent automatically by DeskPeer. Please do not reply.\r\n",
+			parsedTo.Address, code, minutes, requestedAt,
+		)
+		htmlBody = buildPasswordResetHTML(passwordResetHTMLParams{
+			Lang:          "en",
+			Badge:         "Email Verification",
+			Title:         "Verify your email address",
+			Subtitle:      "Complete your DeskPeer registration · One-time code",
+			Intro:         "Welcome to DeskPeer! Enter the 6-digit verification code below in your desktop or mobile app to create your account:",
+			CodeEyebrow:   "VERIFICATION CODE",
+			Code:          code,
+			ValidityNote:  fmt.Sprintf("Expires in %d minutes · Single use only", minutes),
+			AccountLabel:  "Account",
+			AccountValue:  parsedTo.Address,
+			TimeLabel:     "Requested",
+			TimeValue:     requestedAt,
+			SecurityNote:  "Security notice: DeskPeer will never ask you for this code. If you did not try to create an account, you can safely ignore this email.",
+			AutoReplyNote: "Sent automatically by DeskPeer. Please do not reply.",
+		})
+	case zh:
 		subject = fmt.Sprintf("DeskPeer 密码重置验证码：%s", code)
 		plainBody = fmt.Sprintf(
 			"您好，\r\n\r\n我们收到了重置您 DeskPeer 账号（%s）密码的请求，本次一次性验证码为：%s\r\n\r\n验证码 %d 分钟内有效，仅限单次使用。DeskPeer 工作人员绝不会向您索要此验证码。如非本人操作，请直接忽略此邮件，您的账号密码不会被修改。\r\n\r\n请求时间：%s\r\n此邮件由 DeskPeer 服务自动发送，请勿直接回复。\r\n",
@@ -139,7 +201,7 @@ func buildPasswordResetMessage(fromHeader, fromDomain, toEmail, code, locale str
 			SecurityNote:  "安全提示：DeskPeer 工作人员绝不会向您索要此验证码。如果这不是您本人的操作，请直接忽略此邮件，您的账号密码不会被修改。",
 			AutoReplyNote: "此邮件由 DeskPeer 服务自动发送，请勿直接回复。",
 		})
-	} else {
+	default:
 		subject = fmt.Sprintf("Your DeskPeer password reset code: %s", code)
 		plainBody = fmt.Sprintf(
 			"Hello,\r\n\r\nWe received a request to reset the password for your DeskPeer account (%s). Use the following 6-digit verification code:\r\n\r\n%s\r\n\r\nThis code expires in %d minutes and can only be used once. DeskPeer staff will never ask for this code. If you did not request a password reset, you can safely ignore this email and your password will remain unchanged.\r\n\r\nRequested: %s\r\nSent automatically by DeskPeer. Please do not reply.\r\n",
@@ -289,12 +351,24 @@ func writeQuotedPrintable(dst *bytes.Buffer, content string) error {
 	return w.Close()
 }
 
-// SendPasswordResetCode transmits a single-use verification code email over TLS SMTP.
+// SendPasswordResetCode transmits a single-use password reset verification code email over TLS SMTP.
 func (s *SMTPSender) SendPasswordResetCode(ctx context.Context, toEmail, code, locale string, ttl time.Duration) error {
 	if s == nil {
 		return errors.New("smtp sender is nil")
 	}
 	rawMsg, err := buildPasswordResetMessage(s.fromHeader, s.fromDomain, toEmail, code, locale, ttl, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	return s.sendRaw(ctx, strings.TrimSpace(toEmail), rawMsg)
+}
+
+// SendRegistrationCode transmits a single-use account registration verification code email over TLS SMTP.
+func (s *SMTPSender) SendRegistrationCode(ctx context.Context, toEmail, code, locale string, ttl time.Duration) error {
+	if s == nil {
+		return errors.New("smtp sender is nil")
+	}
+	rawMsg, err := buildRegistrationMessage(s.fromHeader, s.fromDomain, toEmail, code, locale, ttl, time.Now().UTC())
 	if err != nil {
 		return err
 	}

@@ -251,6 +251,36 @@ func TestSMTPSenderSTARTTLSAndBilingualTemplates(t *testing.T) {
 	if err := sender.SendPasswordResetCode(context.Background(), "bad@example.com\r\nBcc: evil@example.com", "123456", "en", 10*time.Minute); err == nil {
 		t.Fatal("expected CR/LF recipient header injection to be rejected")
 	}
+
+	// Registration verification email (zh-Hans and en-US)
+	if err := sender.SendRegistrationCode(context.Background(), "newuser@example.com", "654321", "zh-Hans", 10*time.Minute); err != nil {
+		t.Fatalf("SendRegistrationCode(zh): %v", err)
+	}
+	srv.mu.Lock()
+	regZhRaw := srv.data
+	srv.mu.Unlock()
+	regZhPlain, regZhHTML := decodeMultipartEmail(t, regZhRaw)
+	if !strings.Contains(regZhPlain, "654321") || !strings.Contains(regZhHTML, "654321") || !strings.Contains(regZhHTML, "验证您的邮箱地址") || !strings.Contains(regZhHTML, "newuser@example.com") {
+		t.Fatalf("zh registration template missing expected text:\nplain=%s\nhtml=%s", regZhPlain, regZhHTML)
+	}
+	if err := sender.SendRegistrationCode(context.Background(), "newuser@example.com", "778899", "en-US", 10*time.Minute); err != nil {
+		t.Fatalf("SendRegistrationCode(en): %v", err)
+	}
+	srv.mu.Lock()
+	regEnRaw := srv.data
+	srv.mu.Unlock()
+	regEnPlain, regEnHTML := decodeMultipartEmail(t, regEnRaw)
+	if !strings.Contains(regEnPlain, "778899") || !strings.Contains(regEnHTML, "778899") || !strings.Contains(regEnHTML, "Verify your email address") {
+		t.Fatalf("en registration template missing expected text:\nplain=%s\nhtml=%s", regEnPlain, regEnHTML)
+	}
+	for _, htmlDoc := range []string{regZhHTML, regEnHTML} {
+		lower := strings.ToLower(htmlDoc)
+		for _, forbidden := range []string{"<script", "<style", "<iframe", "<svg", "background:", "url(", "javascript:"} {
+			if strings.Contains(lower, forbidden) {
+				t.Fatalf("registration html template contains forbidden token %q", forbidden)
+			}
+		}
+	}
 }
 
 func decodeMultipartEmail(t *testing.T, raw string) (plainOut, htmlOut string) {

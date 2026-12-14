@@ -28,6 +28,7 @@ type loginRequest struct {
 type registerRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+	Code     string `json:"code,omitempty"`
 }
 
 type refreshRequest struct {
@@ -183,6 +184,24 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "weak_password", err.Error())
 		return
 	}
+	requireEmailVerify := s.currentMailer() != nil
+	var verifiedCode string
+	if requireEmailVerify {
+		if !s.registerConfirmAcctLimiter.Allow(email) {
+			writeRateLimited(w, passwordResetConfirmWindow, "too many verification attempts for this email; try again later")
+			return
+		}
+		if strings.TrimSpace(req.Code) == "" {
+			writeError(w, http.StatusBadRequest, "verification_code_required", "enter the 6-digit verification code sent to your email")
+			return
+		}
+		code, ok := normalizeResetCode(req.Code)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid_verification_code", "enter the 6-digit verification code")
+			return
+		}
+		verifiedCode = code
+	}
 	if !s.acquireArgon(r.Context()) {
 		writeError(w, http.StatusServiceUnavailable, "server_busy", "authentication service is busy; try again")
 		return
@@ -193,8 +212,19 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "weak_password", err.Error())
 		return
 	}
-	user, err := s.store.CreateUser(r.Context(), email, hash, "user")
+	var user store.User
+	if requireEmailVerify {
+		user, err = s.store.ConsumeRegistrationCodeAndCreateUser(r.Context(), email, hash, "user", func(codeID, storedHash string) bool {
+			return s.verifyEmailVerificationCode(store.EmailVerifyPurposeRegister, codeID, storedHash, verifiedCode)
+		})
+	} else {
+		user, err = s.store.CreateUser(r.Context(), email, hash, "user")
+	}
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidVerificationCode) {
+			writeError(w, http.StatusBadRequest, "invalid_verification_code", "verification code is invalid or expired")
+			return
+		}
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "email_taken", "email is already registered")
 			return

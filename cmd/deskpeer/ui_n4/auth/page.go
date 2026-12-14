@@ -157,6 +157,11 @@ func renderPasswordBody(c *ui.Context, tok styles.Tokens, a uibridge.AuthState, 
 		motion.ApplyCollapseTransition(noticeWrap, "auth-notice", reduceMotion).Children(func() {
 			kit.Banner(c, tok, icons.Check, a.NoticeText, "", styles.ToneSuccess, nil)
 		})
+	} else if a.ErrorText == "" && a.RegisterCodeInfo != "" && registering {
+		infoWrap := ui.Column(c).WidthPercent(100)
+		motion.ApplyCollapseTransition(infoWrap, "auth-reg-info", reduceMotion).Children(func() {
+			kit.Banner(c, tok, icons.Check, act.Translate("Verification code sent"), a.RegisterCodeInfo, styles.ToneSuccess, nil)
+		})
 	}
 
 	fields := ui.Column(c).Key("auth-fields").WidthPercent(100).Gap(10)
@@ -248,6 +253,7 @@ func renderPasswordFields(c *ui.Context, tok styles.Tokens, a uibridge.AuthState
 				OnSubmit:    act.SubmitAuth,
 			})
 		})
+		renderRegisterCodeField(c, tok, a, act, hasErr, reduceMotion)
 	}
 	if showPwd != a.ShowPassword {
 		act.SetAuthShowPassword(showPwd)

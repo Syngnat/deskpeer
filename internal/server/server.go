@@ -58,6 +58,9 @@ type Server struct {
 	passwordResetAccountLimiter     *attemptLimiter
 	passwordResetConfirmIPLimiter   *attemptLimiter
 	passwordResetConfirmAcctLimiter *attemptLimiter
+	emailCodeIPDailyLimiter         *attemptLimiter
+	emailCodeGlobalHourlyLimiter    *attemptLimiter
+	registerConfirmAcctLimiter      *attemptLimiter
 	changePasswordLimiter           *attemptLimiter
 	mailerMu                        sync.RWMutex
 	mailer                          mailer.Sender
@@ -102,6 +105,9 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		passwordResetAccountLimiter:     newAttemptLimiter(passwordResetAcctLimit, passwordResetAcctWindow),
 		passwordResetConfirmIPLimiter:   newAttemptLimiter(passwordResetConfirmIPLimit, passwordResetConfirmWindow),
 		passwordResetConfirmAcctLimiter: newAttemptLimiter(passwordResetConfirmAcctLimit, passwordResetConfirmWindow),
+		emailCodeIPDailyLimiter:         newAttemptLimiter(emailCodeIPDailyLimit, emailCodeDailyWindow),
+		emailCodeGlobalHourlyLimiter:    newAttemptLimiter(emailCodeGlobalHourlyLimit, emailCodeGlobalHourlyWindow),
+		registerConfirmAcctLimiter:      newAttemptLimiter(passwordResetConfirmAcctLimit, passwordResetConfirmWindow),
 		changePasswordLimiter:           newAttemptLimiter(changePasswordAttemptLimit, changePasswordAttemptWindow),
 		trustedProxies:                  parseTrustedProxyPrefixes(cfg.TrustedProxies, logger),
 		cfProxies:                       buildCloudflareProxyPrefixes(cfg.TrustCloudflareProxy),
@@ -265,6 +271,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /api/v1/auth/capabilities", s.handleAuthCapabilities)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/v1/auth/register/request-code", s.handleRegisterRequestCode)
 	mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
 	mux.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)

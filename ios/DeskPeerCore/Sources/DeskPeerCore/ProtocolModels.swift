@@ -946,6 +946,35 @@ public struct AuthResponse: Codable, Sendable {
     }
 }
 
+public struct AuthCapabilitiesResponse: Codable, Equatable, Sendable {
+    public var passwordResetEnabled: Bool
+    public var registerEmailVerificationRequired: Bool
+    public var registrationOpen: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case passwordResetEnabled = "password_reset_enabled"
+        case registerEmailVerificationRequired = "register_email_verification_required"
+        case registrationOpen = "registration_open"
+    }
+
+    public init(
+        passwordResetEnabled: Bool = false,
+        registerEmailVerificationRequired: Bool = false,
+        registrationOpen: Bool = true
+    ) {
+        self.passwordResetEnabled = passwordResetEnabled
+        self.registerEmailVerificationRequired = registerEmailVerificationRequired
+        self.registrationOpen = registrationOpen
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        passwordResetEnabled = try c.decodeIfPresent(Bool.self, forKey: .passwordResetEnabled) ?? false
+        registerEmailVerificationRequired = try c.decodeIfPresent(Bool.self, forKey: .registerEmailVerificationRequired) ?? false
+        registrationOpen = try c.decodeIfPresent(Bool.self, forKey: .registrationOpen) ?? true
+    }
+}
+
 public struct PasswordResetRequestBody: Encodable, Equatable, Sendable {
     public var email: String
     public var locale: String

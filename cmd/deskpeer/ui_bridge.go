@@ -311,8 +311,13 @@ func (a *app) buildN4AuthState() uibridge.AuthState {
 		Mode:                 uibridge.AuthTab(a.authMode),
 		Email:                a.email,
 		Password:             a.password,
-		ConfirmPassword:      a.confirmPassword,
-		ShowPassword:         a.showPassword,
+		ConfirmPassword:         a.confirmPassword,
+		RegisterCode:            a.authRegCode,
+		RegisterCodeSending:     a.authRegCodeSending,
+		RegisterCodeCooldownSec: a.registerCodeCooldownRemaining(),
+		RegisterCodeInfo:        a.authRegCodeInfo,
+		RegisterCodeRequired:    !a.authRegCodeOptional,
+		ShowPassword:            a.showPassword,
 		Busy:                 a.busy,
 		ErrorText:            a.err,
 		NoticeText:           a.authNotice,
@@ -462,10 +467,15 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 			} else if a.qrAuthStart.QRID == "" && !a.qrAuthBusy {
 				a.startQRAuthFlow()
 			}
+			if a.authMode == authModeRegister {
+				a.refreshAuthCapabilitiesAsync()
+			}
 		},
 		SetAuthEmail:            func(v string) { a.email = v; a.authResetErr = "" },
 		SetAuthPassword:         func(v string) { a.password = v },
 		SetAuthConfirmPassword:  func(v string) { a.confirmPassword = v },
+		SetRegisterCode:         func(v string) { a.authRegCode = normalizeDigitsOnly(v, 6); a.err = "" },
+		SendRegistrationCode:    a.sendRegistrationCode,
 		SetAuthShowPassword:     func(v bool) { a.showPassword = v },
 		SubmitAuth:              a.submitAuth,
 		OpenPasswordReset:       a.openPasswordReset,

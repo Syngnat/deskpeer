@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.net.ApiClient
+import top.syngnat.deskpeer.ui.components.RegistrationCodeRow
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.CardVariant as DesignCardVariant
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
@@ -71,11 +72,12 @@ import top.syngnat.deskpeer.ui.design.components.SegmentItem
 fun N4WelcomeScreen(
     uiState: AppUiState,
     onLogin: (String, String) -> Unit,
-    onRegister: (String, String) -> Unit,
+    onRegister: (String, String, String) -> Unit,
     onGuest: () -> Unit,
     onSaveServer: (String) -> Unit,
     onPingServer: () -> Unit,
     onForgotPassword: (String) -> Unit = {},
+    onSendRegisterCode: (String) -> Unit = {},
     applyBottomInsets: Boolean = false,
 ) {
     val n4 = LocalN4Palette.current
@@ -84,18 +86,26 @@ fun N4WelcomeScreen(
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var confirm by rememberSaveable { mutableStateOf("") }
+    var verifyCode by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var emailErr by remember { mutableStateOf<Int?>(null) }
     var passErr by remember { mutableStateOf<Int?>(null) }
     var confirmErr by remember { mutableStateOf<Int?>(null) }
+    var codeErr by remember { mutableStateOf<Int?>(null) }
     var showServerSheet by rememberSaveable { mutableStateOf(false) }
 
-    fun validate(): Boolean {
+    fun validateEmail(): Boolean {
         val eErr = when {
             email.isBlank() -> R.string.error_email_required
             !Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches() -> R.string.error_email_invalid
             else -> null
         }
+        emailErr = eErr
+        return eErr == null
+    }
+
+    fun validate(): Boolean {
+        val emailOk = validateEmail()
         val pErr = when {
             password.isEmpty() -> R.string.error_password_required
             modeIndex == 1 && password.any { it.isWhitespace() } -> R.string.error_password_spaces
@@ -103,10 +113,11 @@ fun N4WelcomeScreen(
             else -> null
         }
         val cErr = if (modeIndex == 1 && confirm != password) R.string.error_password_mismatch else null
-        emailErr = eErr
+        val vErr = if (modeIndex == 1 && uiState.registerCodeRequired && verifyCode.length != 6) R.string.error_reset_code_length else null
         passErr = pErr
         confirmErr = cErr
-        return eErr == null && pErr == null && cErr == null
+        codeErr = vErr
+        return emailOk && pErr == null && cErr == null && vErr == null
     }
 
     DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
@@ -180,10 +191,7 @@ fun N4WelcomeScreen(
                     items = listOf(SegmentItem(label = stringResource(R.string.login_tab)), SegmentItem(label = stringResource(R.string.register_tab))),
                     selectedIndex = modeIndex,
                     onSelect = {
-                        modeIndex = it
-                        emailErr = null
-                        passErr = null
-                        confirmErr = null
+                        modeIndex = it; emailErr = null; passErr = null; confirmErr = null; codeErr = null
                     },
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS4))
@@ -261,6 +269,16 @@ fun N4WelcomeScreen(
                             Spacer(Modifier.height(4.dp))
                             Text(stringResource(err), color = n4.danger, fontSize = N4TokensGen.TextXs)
                         }
+                        if (uiState.registerCodeRequired) {
+                            Spacer(Modifier.height(N4TokensGen.SpaceS3))
+                            RegistrationCodeRow(
+                                code = verifyCode, onCodeChange = { verifyCode = it; codeErr = null },
+                                sending = uiState.registerCodeSending, cooldownSec = uiState.registerCodeCooldownSec,
+                                busy = uiState.busy, errorText = codeErr?.let { stringResource(it) },
+                                noticeText = uiState.registerCodeNotice,
+                                onSendCode = { if (validateEmail()) onSendRegisterCode(email.trim()) },
+                            )
+                        }
                     }
                 }
 
@@ -270,7 +288,7 @@ fun N4WelcomeScreen(
                     onClick = {
                         if (validate()) {
                             if (modeIndex == 0) onLogin(email.trim(), password)
-                            else onRegister(email.trim(), password)
+                            else onRegister(email.trim(), password, if (uiState.registerCodeRequired) verifyCode else "")
                         }
                     },
                     loading = uiState.busy,

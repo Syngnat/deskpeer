@@ -121,3 +121,37 @@ func renderResetPasswordBody(c *ui.Context, tok styles.Tokens, a uibridge.AuthSt
 		}, act.ClosePasswordReset)
 	})
 }
+
+func renderRegisterCodeField(c *ui.Context, tok styles.Tokens, a uibridge.AuthState, act uibridge.Actions, hasErr, reduceMotion bool) {
+	if !a.RegisterCodeRequired {
+		return
+	}
+	regCode := ui.Column(c).WidthPercent(100).Gap(5)
+	motion.ApplyCollapseTransition(regCode, "auth-reg-code", reduceMotion).Children(func() {
+		ui.Text(c, act.Translate("Verification code")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextSecondary)
+		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+			kit.TextField(c, tok, a.RegisterCode, kit.TextFieldOpts{
+				Label:       act.Translate("Verification code"),
+				Placeholder: act.Translate("6-digit code"),
+				Icon:        icons.Key,
+				Height:      40,
+				MaxLength:   6,
+				HasError:    hasErr,
+				OnChange:    act.SetRegisterCode,
+				OnSubmit:    act.SubmitAuth,
+			}).Grow(1)
+			sendLbl := act.Translate("Send code")
+			if a.RegisterCodeSending {
+				sendLbl = act.Translate("Sending…")
+			} else if a.RegisterCodeCooldownSec > 0 {
+				sendLbl = fmt.Sprintf(act.Translate("Resend (%ds)"), a.RegisterCodeCooldownSec)
+			}
+			kit.KeycapButton(c, tok, sendLbl, kit.ButtonOpts{
+				Icon:         icons.Mail,
+				Height:       40,
+				Disabled:     a.RegisterCodeSending || a.Busy || a.RegisterCodeCooldownSec > 0,
+				ReduceMotion: reduceMotion,
+			}, act.SendRegistrationCode)
+		})
+	})
+}

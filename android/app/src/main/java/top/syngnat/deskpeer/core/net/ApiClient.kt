@@ -20,6 +20,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.core.model.AccountPreferences
+import top.syngnat.deskpeer.core.model.AuthCapabilitiesResponse
 import top.syngnat.deskpeer.core.model.AuthResponse
 import top.syngnat.deskpeer.core.model.ChangePasswordBody
 import top.syngnat.deskpeer.core.model.ChangePasswordResponse
@@ -157,11 +158,38 @@ class ApiClient(private val secureStore: SecureStore) {
         return response.user
     }
 
-    suspend fun register(email: String, password: String): User {
+    suspend fun fetchAuthCapabilities(): AuthCapabilitiesResponse {
+        return request(
+            method = "GET",
+            path = "/api/v1/auth/capabilities",
+            authenticated = false,
+            allowRefresh = false,
+        )
+    }
+
+    suspend fun requestRegistrationCode(email: String, locale: String): PasswordResetRequestResponse {
+        return request(
+            method = "POST",
+            path = "/api/v1/auth/register/request-code",
+            body = PasswordResetRequestBody(email = email.trim(), locale = locale.trim()),
+            authenticated = false,
+            allowRefresh = false,
+        )
+    }
+
+    suspend fun register(email: String, password: String, code: String = ""): User {
+        val payload = linkedMapOf(
+            "email" to email.trim(),
+            "password" to password,
+        )
+        val trimmedCode = code.trim()
+        if (trimmedCode.isNotEmpty()) {
+            payload["code"] = trimmedCode
+        }
         val response = request<AuthResponse>(
             method = "POST",
             path = "/api/v1/auth/register",
-            body = mapOf("email" to email.trim(), "password" to password),
+            body = payload,
             authenticated = false,
         )
         applyAuth(response)

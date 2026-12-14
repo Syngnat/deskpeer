@@ -4795,6 +4795,16 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertTrue(changeStr.contains("\"current_password\":\"old-password\""))
         XCTAssertTrue(changeStr.contains("\"new_password\":\"new-password\""))
 
+        let caps = try Wire.decoder.decode(
+            AuthCapabilitiesResponse.self,
+            from: Data("""
+            {"password_reset_enabled":true,"register_email_verification_required":true,"registration_open":true}
+            """.utf8)
+        )
+        XCTAssertTrue(caps.passwordResetEnabled)
+        XCTAssertTrue(caps.registerEmailVerificationRequired)
+        XCTAssertTrue(caps.registrationOpen)
+
         let resetResp = try Wire.decoder.decode(
             PasswordResetRequestResponse.self,
             from: Data("""
