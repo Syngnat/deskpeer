@@ -756,6 +756,7 @@ var zhHansMessages = map[string]string{
 	"Ctrl+Alt+Del requires DeskPeer System Service on the remote PC. Enable DeskPeer System Service in Settings on the remote PC.": "Ctrl+Alt+Del 未发送：需要被控端以 DeskPeer 系统服务运行，请在被控 Windows 电脑的 DeskPeer「设置」中启用系统服务。",
 	"Remote desktop is temporarily unavailable (UAC or lock screen). Waiting to resume...":                                         "远端桌面暂时不可用（UAC 或锁屏界面），正在等待恢复…",
 	"Remote desktop video is temporarily unavailable while capture reconfigures. Waiting to resume...":                             "远端桌面视频暂时不可用（正在重新配置采集），正在等待恢复…",
+	"No active display detected (laptop lid closed or monitor off). Open the lid, or enable DeskPeer System Service and Virtual Display Driver in Settings on the remote PC.": "未检测到可用显示器（笔记本可能已合盖或显示器已关闭）。请打开屏幕，或在被控端设置中开启 DeskPeer 系统服务与虚拟显示器驱动。",
 	"deskpeer-service.exe is missing from the DeskPeer package":                                                                    "安装包中缺少 deskpeer-service.exe，无法启用系统服务。",
 	"Input Monitoring":                         "输入监控",
 	"Full Disk Access":                         "完全磁盘访问权限",

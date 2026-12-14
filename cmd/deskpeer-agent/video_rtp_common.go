@@ -823,7 +823,12 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		}
 		monitor, ok := s.currentMonitor()
 		if !ok {
-			return errors.New("no monitor is available for RTP capture")
+			if activated, vddErr := s.tryActivateHeadlessVDD("no_monitor"); activated {
+				return errVideoReconfigure
+			} else if vddErr != nil && !errors.Is(vddErr, errHeadlessVDDCooldown) && s.agent != nil && s.agent.log != nil {
+				s.agent.log.Warn("headless virtual display unavailable for zero-monitor host", "err", vddErr)
+			}
+			return fmt.Errorf("%w: %w", errVideoCaptureTransient, errNoMonitorAvailable)
 		}
 		settings := s.currentVideoSettings()
 		relay := s.relayTransport.Load()
@@ -1068,6 +1073,11 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			}
 			isTransient := errors.Is(err, errVideoCaptureTransient) || errors.Is(err, capture.ErrDXGIAccessLost) || errors.Is(waitErr, capture.ErrDXGIAccessLost) || isTransientNativePipelineError(err) || isTransientCaptureStderr(stderrText)
 			if firstFrameTimedOut.Load() {
+				if isNativeCaptureBackend(captureBackend) {
+					if activated, _ := s.tryActivateHeadlessVDD("first_frame_timeout"); activated {
+						return errVideoReconfigure
+					}
+				}
 				sessionLocked := winlock.IsSessionLocked()
 				if isTransient || sessionLocked {
 					return fmt.Errorf("%w: %s encoder produced no frames within %s; %s", errVideoCaptureTransient, codec, firstFrameTimeout, stderrText)

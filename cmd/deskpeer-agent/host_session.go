@@ -245,6 +245,13 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 			s.publishHostPresence()
 			return
 		}
+		if a.isHeadlessVDDActive() && usesVDD {
+			s.privacyCurtain.Store(true)
+			a.curtainOpMu.Unlock()
+			s.addHostAudit("curtain", "当前已处于虚拟显示器模式（物理屏已断开），隐私黑屏生效")
+			s.publishHostPresence()
+			return
+		}
 		a.curtainMu.Lock()
 		ctrl := a.curtain
 		a.curtainMu.Unlock()
@@ -479,6 +486,7 @@ func (a *agent) closePrivacyCurtain() {
 	if a == nil {
 		return
 	}
+	a.disableHeadlessVDD()
 	a.disablePrivacyCurtain()
 	a.waitPrivacyCurtainIdle(3 * time.Second)
 	a.curtainMu.Lock()
@@ -624,6 +632,7 @@ func (a *agent) sessionClosed(s *liveSession) {
 	wasStarted := s.hostStartedAt.Load() > 0
 	remainingDesktop, remainingAny, nextPrimary := a.unregisterLiveSession(s)
 	if !remainingDesktop && (isDesktopLiveSession(s) || !remainingAny) {
+		a.disableHeadlessVDD()
 		a.disablePrivacyCurtain()
 	}
 	if a.hostStatePath != "" {

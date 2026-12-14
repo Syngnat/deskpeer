@@ -52,6 +52,10 @@ var (
 	// ErrPrivilegeRequired indicates creating/controlling the virtual display
 	// adapter requires Administrator or LocalSystem (DeskPeer System Service).
 	ErrPrivilegeRequired = errors.New("DeskPeer System Service (LocalSystem) or Administrator privileges are required for virtual display mode")
+
+	// ErrAlreadyVirtual indicates DeskPeer's virtual display is already the only
+	// active monitor (for example, privacy curtain or an earlier headless session).
+	ErrAlreadyVirtual = errors.New("DeskPeer virtual display is already active")
 )
 
 // Mode describes one virtual monitor resolution and refresh rate.

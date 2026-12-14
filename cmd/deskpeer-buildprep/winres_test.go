@@ -185,6 +185,13 @@ func verifyLinkedPE(t *testing.T, exePath string, wantMachine uint16, cfg buildC
 	if f.Machine != wantMachine {
 		t.Fatalf("%s Machine = 0x%x, want 0x%x", exePath, f.Machine, wantMachine)
 	}
+	opt64, ok := f.OptionalHeader.(*pe.OptionalHeader64)
+	if !ok {
+		t.Fatalf("%s expected PE32+ OptionalHeader64, got %T", exePath, f.OptionalHeader)
+	}
+	if opt64.Subsystem != pe.IMAGE_SUBSYSTEM_WINDOWS_GUI {
+		t.Fatalf("%s PE Subsystem = %d, want %d (IMAGE_SUBSYSTEM_WINDOWS_GUI to prevent Windows 11 terminal popups on boot/install)", exePath, opt64.Subsystem, pe.IMAGE_SUBSYSTEM_WINDOWS_GUI)
+	}
 
 	resources := extractPEResources(t, f, exePath)
 

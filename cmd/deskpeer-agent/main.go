@@ -54,65 +54,66 @@ const defaultServerURL = "https://43.139.148.5"
 const videoSettingsStartFallback = 3 * time.Second
 
 type agent struct {
-	client             *client.Client
-	identityMu         sync.RWMutex
-	identity           *identity.Identity
-	ws                 atomic.Pointer[client.SignalConn]
-	injector           input.Injector
-	log                *slog.Logger
-	forceRelay         bool
-	gate               *unattended.Gate
-	statePath          string
-	hostStatePath      string
-	hostCommandPath    string
-	hostPolicyPath     string
-	hostPolicyMu       sync.Mutex
-	agentPolicyPath    string
-	agentHistoryPath   string
-	agentNativeHome    string
-	agentPolicyMu      sync.Mutex
-	agentTaskMu        sync.Mutex
-	agentTasks         *agentTaskManager
-	agentBgCtx         context.Context
-	agentBgCancel      context.CancelFunc
-	agentDetectFn      func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
-	snapshotCaptureFn  func() capture.Backend
-	shellDiscoverFn    func(defaultShellID string) []protocol.ShellProfile
-	terminalStartFn    func(cols, rows int, shellPath string, shellArgs []string) (*terminal.Session, error)
-	curtainOpMu        sync.Mutex
-	curtainInFlight    sync.WaitGroup
-	curtainMu          sync.Mutex
-	curtain            privacycurtain.Controller
-	lockScreen         func() error
-	prompter           consent.Prompter
-	ensureAuth         func(context.Context) error
-	refreshAuth        func(context.Context, bool) error
-	offerMu            sync.Mutex
-	approvalMu         sync.Mutex
-	approvalBusy       bool
-	approvalSession    string
-	approvalCancel     context.CancelFunc
-	pending            map[string]*pendingApproval
-	autoUnlockTrusted  map[string]string
-	icePrefetchMu      sync.Mutex
-	icePrefetch        map[string]*icePrefetch
-	transportMu        sync.Mutex
-	transports         map[string]string
-	turnHosts          map[string]string
-	peerNATs           map[string]peerNATHint
-	peerKeysMu         sync.RWMutex
-	peerKeys           map[string]string
-	peerVideoCaps      map[string]*protocol.VideoCodecCapabilities
-	peerRequestedCodec map[string]protocol.VideoCodec
-	trustedMu          sync.RWMutex
-	trustedControllers map[string]bool
-	hostStateMu        sync.Mutex
-	guestCodeMu        sync.Mutex
-	guestCodePath      string
-	unattendedSem      chan struct{}
-	wolIface           string
-	wolLimiter         wolRelayRateLimiter
-	detectMACFn        func() string
+	client                 *client.Client
+	identityMu             sync.RWMutex
+	identity               *identity.Identity
+	ws                     atomic.Pointer[client.SignalConn]
+	injector               input.Injector
+	log                    *slog.Logger
+	forceRelay             bool
+	gate                   *unattended.Gate
+	statePath              string
+	hostStatePath          string
+	hostCommandPath        string
+	hostPolicyPath         string
+	hostPolicyMu           sync.Mutex
+	agentPolicyPath        string
+	agentHistoryPath       string
+	agentNativeHome        string
+	agentPolicyMu          sync.Mutex
+	agentTaskMu            sync.Mutex
+	agentTasks             *agentTaskManager
+	agentBgCtx             context.Context
+	agentBgCancel          context.CancelFunc
+	agentDetectFn          func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
+	snapshotCaptureFn      func() capture.Backend
+	shellDiscoverFn        func(defaultShellID string) []protocol.ShellProfile
+	terminalStartFn        func(cols, rows int, shellPath string, shellArgs []string) (*terminal.Session, error)
+	curtainOpMu            sync.Mutex
+	curtainInFlight        sync.WaitGroup
+	curtainMu              sync.Mutex
+	curtain                privacycurtain.Controller
+	headlessVDD            headlessVDDController
+	lockScreen             func() error
+	prompter               consent.Prompter
+	ensureAuth             func(context.Context) error
+	refreshAuth            func(context.Context, bool) error
+	offerMu                sync.Mutex
+	approvalMu             sync.Mutex
+	approvalBusy           bool
+	approvalSession        string
+	approvalCancel         context.CancelFunc
+	pending                map[string]*pendingApproval
+	autoUnlockTrusted      map[string]string
+	icePrefetchMu          sync.Mutex
+	icePrefetch            map[string]*icePrefetch
+	transportMu            sync.Mutex
+	transports             map[string]string
+	turnHosts              map[string]string
+	peerNATs               map[string]peerNATHint
+	peerKeysMu             sync.RWMutex
+	peerKeys               map[string]string
+	peerVideoCaps          map[string]*protocol.VideoCodecCapabilities
+	peerRequestedCodec     map[string]protocol.VideoCodec
+	trustedMu              sync.RWMutex
+	trustedControllers     map[string]bool
+	hostStateMu            sync.Mutex
+	guestCodeMu            sync.Mutex
+	guestCodePath          string
+	unattendedSem          chan struct{}
+	wolIface               string
+	wolLimiter             wolRelayRateLimiter
+	detectMACFn            func() string
 	detectMACsFn           func() []wol.DetectedMAC
 	wakeFn                 func(wol.WakeOptions) (wol.WakeResult, error)
 	remoteUpdateBusy       atomic.Bool

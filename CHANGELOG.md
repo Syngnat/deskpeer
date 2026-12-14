@@ -4,21 +4,27 @@
 
 ### 中文
 
+- **新增**：Windows 安装程序首次安装时自动安装并启动后台系统服务与虚拟显示器驱动，开箱支持锁屏、UAC 画面与合盖远程控制。
+- **修复**：修复 Windows 笔记本合盖或关闭显示器后虽显示在线却无法连接或断流的问题，自动启用虚拟显示器维持画面并在断连后恢复。
+- **修复**：修复 Windows 11 开机自启时桌面弹出黑色终端窗口的问题。
 - **优化**：为 Windows 后台受控端与无人值守服务补齐完整的软件厂商、产品版本、应用图标与标准权限清单信息，使文件属性与主程序保持一致并减少安全软件误报。
 
 #### 技术细节
 
-- Windows 辅助程序 PE 资源嵌入（L-148）：在 `cmd/deskpeer-buildprep/winres.go` 实现零依赖纯 Go COFF `.rsrc` 资源生成器，并在 `cmd/deskpeer-buildprep/main.go` 为 `windows/amd64` 与 `windows/arm64` 构建的 `deskpeer-agent.exe` 与 `deskpeer-service.exe` 临时注入 `deskpeer_winres_windows_<goarch>.syso`（构建后 `defer` 清理并在 `.gitignore` 忽略），完整嵌入 `VS_VERSION_INFO`（`040904b0` en-US + `080404b0` zh-CN 双语言表与 `VarFileInfo\Translation`）、`resources/icon.png` 7 档图标（16–256px `RT_GROUP_ICON` / `RT_ICON`）及标准 `asInvoker` + `PerMonitorV2` + Windows 10/11 兼容 `RT_MANIFEST`。
-- 自动化校验与发布门禁：新增 `cmd/deskpeer-buildprep/winres_test.go`（`TestBuildWindowsHelpersEmbedsPEResources`）通过 `debug/pe` 解析跨平台链接产物 `.rsrc` 树端到端断言全部 PE 元数据与图标；在 `.github/workflows/ci.yml` 纳入 `./cmd/deskpeer-buildprep` 测试与 `vet`，并在 `.github/workflows/release.yml` 新增 Windows 原生 `(Get-Item ...).VersionInfo` 校验步骤 `Verify Windows PE metadata`。
+- Windows 辅助程序 PE 资源嵌入与 GUI 子系统（L-148 / L-149）：在 `cmd/deskpeer-buildprep/winres.go` 实现零依赖纯 Go COFF `.rsrc` 资源生成器，并在 `cmd/deskpeer-buildprep/main.go` 为 `windows/amd64` 与 `windows/arm64` 构建的 `deskpeer-agent.exe` 与 `deskpeer-service.exe` 注入 `deskpeer_winres_windows_<goarch>.syso`（双语 `VS_VERSION_INFO`、16–256px 图标、`asInvoker` + `PerMonitorV2` 清单）与 `-H=windowsgui` 子系统标志，根治 Windows 11 开机自启弹 Windows Terminal 黑框及安装期闪黑框，由 `cmd/deskpeer-buildprep/winres_test.go`（`debug/pe`）与 `.github/workflows/release.yml`（`Verify Windows PE metadata`）双校验。
+- Windows 安装一站式服务与虚拟屏驱动及合盖自动兜底（L-150）：新增 `cmd/deskpeer-service/setup_install_windows.go`（`setup-install` / `setup-uninstall`）与 `packaging/windows/installer.nsh` 单次 UAC 自动完成防火墙规则、`DeskPeerService` 与 `DeskPeerIddDriver` 安装；`sessionRunner` 对安装期空 `{}` 占位配置静默待命直至首次登录；新增 `internal/vdd/vdd_headless_windows.go`（`HeadlessSession`）与 `cmd/deskpeer-agent/headless_vdd.go`，在 0 显示器、连续无新帧瞬态采集失败或 DXGI 首帧超时时自动挂载虚拟显示器并在断连后恢复物理拓扑。
 
 ### English
 
+- **New**: the Windows installer now automatically sets up the background system service and virtual display driver on first install for out-of-the-box lock-screen and headless access.
+- **Fixed**: fixed closed-lid or monitor-off Windows laptops failing to stream while online by automatically attaching a virtual display and restoring displays on disconnect.
+- **Fixed**: fixed Windows 11 popping up a black Windows Terminal console window on boot when autostart is enabled.
 - **Improved**: added complete publisher, version, icon, and standard manifest metadata to Windows background helpers so their properties match DeskPeer and reduce antivirus false positives.
 
 #### Technical Details
 
-- Windows helper PE resource embedding (L-148): implemented a zero-dependency pure-Go COFF `.rsrc` generator in `cmd/deskpeer-buildprep/winres.go` and wired `withWindowsResources` into `buildAgent` and `buildWindowsService` in `cmd/deskpeer-buildprep/main.go` for `windows/amd64` and `windows/arm64`, temporarily materializing `deskpeer_winres_windows_<goarch>.syso` (cleaned up on `defer` and git-ignored) with dual-locale `VS_VERSION_INFO` (`040904b0` / `080404b0`), 7-size `resources/icon.png` icons (16–256px), and an `asInvoker` + `PerMonitorV2` + Windows 10/11 compatibility manifest.
-- Automated verification & release gates: added end-to-end `debug/pe` cross-compile tests in `cmd/deskpeer-buildprep/winres_test.go`, added `./cmd/deskpeer-buildprep` to `.github/workflows/ci.yml`, and added a native Windows `(Get-Item ...).VersionInfo` check (`Verify Windows PE metadata`) to `.github/workflows/release.yml`.
+- Windows helper PE resources & GUI subsystem (L-148 / L-149): implemented a zero-dependency pure-Go COFF `.rsrc` generator in `cmd/deskpeer-buildprep/winres.go` and wired `withWindowsResources` plus `-H=windowsgui` into `buildAgent` and `buildWindowsService` in `cmd/deskpeer-buildprep/main.go` for `windows/amd64` and `windows/arm64` (dual-locale `VS_VERSION_INFO`, 16–256px icons, `asInvoker` + `PerMonitorV2` manifest, and `IMAGE_SUBSYSTEM_WINDOWS_GUI` preventing Windows 11 Terminal boot/install popups), verified via `debug/pe` in `cmd/deskpeer-buildprep/winres_test.go` and native `(Get-Item ...).VersionInfo` in `.github/workflows/release.yml`.
+- One-shot Windows service/VDD setup & closed-lid auto-VDD recovery (L-150): added `setup-install` / `setup-uninstall` in `cmd/deskpeer-service/setup_install_windows.go` wired into `packaging/windows/installer.nsh` (single elevated UAC configuring firewall rules, `DeskPeerService`, and `DeskPeerIddDriver`), made `sessionRunner` idle quietly on empty `{}` placeholder configs until first sign-in, and added `vdd.HeadlessSession` + `headlessVDDController` in `cmd/deskpeer-agent` to auto-attach a virtual monitor on zero-monitor / stalled DXGI / first-frame timeout and cleanly restore physical topology on disconnect.
 
 ## 0.1.22
 

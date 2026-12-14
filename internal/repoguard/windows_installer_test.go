@@ -292,7 +292,12 @@ func TestWindowsInstallerStopsServiceWithPollingAndConditionallyRestarts(t *test
 	runServiceFlow := func(t *testing.T, queryResponses []struct {
 		code string
 		out  string
-	}) (wasRunning string, cmds []string, sleeps int) {
+	}, opts struct {
+		silent          bool
+		elevated        bool
+		runasFails      bool
+		serviceExeExist bool
+	}) (wasRunning string, cmds []string, shellWaits []string, sleeps int) {
 		t.Helper()
 		stopExpanded := stopBody
 		if len(stopParams) >= 1 {
@@ -359,6 +364,7 @@ func TestWindowsInstallerStopsServiceWithPollingAndConditionallyRestarts(t *test
 		var stack []string
 		queryIdx := 0
 		steps := 0
+		errFlag := false
 		for ip := 0; ip < len(instrs); {
 			steps++
 			if steps > 500000 {
@@ -437,6 +443,47 @@ func TestWindowsInstallerStopsServiceWithPollingAndConditionallyRestarts(t *test
 				ip++
 			case "Goto":
 				ip = resolveJump(ip, ins.args[1])
+			case "IfFileExists":
+				targetPath := expandVars(ins.args[1])
+				exists := opts.serviceExeExist && strings.HasSuffix(strings.ToLower(targetPath), `deskpeer-service.exe`)
+				if exists {
+					ip = resolveJump(ip, ins.args[2])
+				} else if len(ins.args) >= 4 {
+					ip = resolveJump(ip, ins.args[3])
+				} else {
+					ip++
+				}
+			case "IfSilent":
+				if opts.silent {
+					ip = resolveJump(ip, ins.args[1])
+				} else if len(ins.args) >= 3 {
+					ip = resolveJump(ip, ins.args[2])
+				} else {
+					ip++
+				}
+			case "ClearErrors":
+				errFlag = false
+				ip++
+			case "IfErrors":
+				if errFlag {
+					ip = resolveJump(ip, ins.args[1])
+				} else if len(ins.args) >= 3 {
+					ip = resolveJump(ip, ins.args[2])
+				} else {
+					ip++
+				}
+			case "ExecShellWait":
+				verb := expandVars(ins.args[1])
+				exe := expandVars(ins.args[2])
+				params := ""
+				if len(ins.args) >= 4 {
+					params = expandVars(ins.args[3])
+				}
+				shellWaits = append(shellWaits, strings.TrimSpace(verb+" "+exe+" "+params))
+				if opts.runasFails {
+					errFlag = true
+				}
+				ip++
 			case "Sleep":
 				if ins.args[1] != "500" {
 					t.Fatalf("expected 500ms sleep step, got %q", ins.raw)
@@ -447,7 +494,8 @@ func TestWindowsInstallerStopsServiceWithPollingAndConditionallyRestarts(t *test
 				cmd := expandVars(ins.args[1])
 				cmds = append(cmds, cmd)
 				code, out := "0", ""
-				if cmd == "sc.exe query DeskPeerService" {
+				switch {
+				case cmd == "sc.exe query DeskPeerService":
 					if queryIdx < len(queryResponses) {
 						code = queryResponses[queryIdx].code
 						out = queryResponses[queryIdx].out
@@ -455,6 +503,11 @@ func TestWindowsInstallerStopsServiceWithPollingAndConditionallyRestarts(t *test
 					} else if len(queryResponses) > 0 {
 						last := queryResponses[len(queryResponses)-1]
 						code, out = last.code, last.out
+					}
+				case strings.Contains(cmd, "setup-install") || cmd == "sc.exe stop DeskPeerService":
+					if !opts.elevated {
+						code = "5"
+						out = "Access is denied"
 					}
 				}
 				// nsExec::ExecToStack pushes output first, then exit code on top of stack.
@@ -469,7 +522,7 @@ func TestWindowsInstallerStopsServiceWithPollingAndConditionallyRestarts(t *test
 		if len(stack) != 0 {
 			t.Fatalf("unbalanced stack after service flow: %v", stack)
 		}
-		return regs["$DeskPeerServiceWasRunning"], cmds, sleeps
+		return regs["$DeskPeerServiceWasRunning"], cmds, shellWaits, sleeps
 	}
 
 	containsCmd := func(cmds []string, target string) bool {
@@ -481,10 +534,12 @@ func TestWindowsInstallerStopsServiceWithPollingAndConditionallyRestarts(t *test
 		return false
 	}
 
-	t.Run("not_installed_does_not_stop_or_start", func(t *testing.T) {
-		wasRunning, cmds, sleeps := runServiceFlow(t, []struct{ code, out string }{
+	t.Run("fresh_non_elevated_install_runs_elevated_setup_install", func(t *testing.T) {
+		wasRunning, cmds, shellWaits, sleeps := runServiceFlow(t, []struct{ code, out string }{
 			{code: "1060", out: "The specified service does not exist"},
-		})
+		}, struct {
+			silent, elevated, runasFails, serviceExeExist bool
+		}{serviceExeExist: true})
 		if wasRunning != "0" {
 			t.Fatalf("wasRunning = %q, want 0", wasRunning)
 		}
@@ -492,58 +547,87 @@ func TestWindowsInstallerStopsServiceWithPollingAndConditionallyRestarts(t *test
 			t.Fatalf("sleeps = %d, want 0", sleeps)
 		}
 		if containsCmd(cmds, "sc.exe stop DeskPeerService") || containsCmd(cmds, "sc.exe start DeskPeerService") {
-			t.Fatalf("unexpected service stop/start when service not installed: %v", cmds)
+			t.Fatalf("unexpected raw sc.exe stop/start on fresh install: %v", cmds)
+		}
+		if !containsCmd(shellWaits, `runas C:\DeskPeer\deskpeer-service.exe setup-install`) {
+			t.Fatalf("expected elevated setup-install via runas on fresh user install, got shellWaits=%v cmds=%v", shellWaits, cmds)
 		}
 	})
 
-	t.Run("stopped_service_stays_stopped_after_install", func(t *testing.T) {
-		wasRunning, cmds, sleeps := runServiceFlow(t, []struct{ code, out string }{
-			{code: "0", out: "SERVICE_NAME: DeskPeerService\r\n        STATE              : 1  STOPPED\r\n"},
-		})
+	t.Run("fresh_elevated_install_runs_setup_install_without_uac", func(t *testing.T) {
+		wasRunning, cmds, shellWaits, _ := runServiceFlow(t, []struct{ code, out string }{
+			{code: "1060", out: "The specified service does not exist"},
+		}, struct {
+			silent, elevated, runasFails, serviceExeExist bool
+		}{elevated: true, serviceExeExist: true})
 		if wasRunning != "0" {
 			t.Fatalf("wasRunning = %q, want 0", wasRunning)
 		}
-		if sleeps != 0 {
-			t.Fatalf("sleeps = %d, want 0", sleeps)
+		if !containsCmd(cmds, `"C:\DeskPeer\deskpeer-service.exe" setup-install`) {
+			t.Fatalf("expected direct setup-install when elevated, got cmds=%v", cmds)
 		}
-		if containsCmd(cmds, "sc.exe stop DeskPeerService") || containsCmd(cmds, "sc.exe start DeskPeerService") {
-			t.Fatalf("stopped service should not be stopped or restarted: %v", cmds)
+		if len(shellWaits) != 0 {
+			t.Fatalf("unexpected runas UAC prompt when already elevated: %v", shellWaits)
 		}
 	})
 
-	t.Run("running_service_polls_until_stopped_and_restarts", func(t *testing.T) {
-		wasRunning, cmds, sleeps := runServiceFlow(t, []struct{ code, out string }{
+	t.Run("silent_non_elevated_install_does_not_block_on_uac", func(t *testing.T) {
+		_, _, shellWaits, _ := runServiceFlow(t, []struct{ code, out string }{
+			{code: "1060", out: "The specified service does not exist"},
+		}, struct {
+			silent, elevated, runasFails, serviceExeExist bool
+		}{silent: true, serviceExeExist: true})
+		if len(shellWaits) != 0 {
+			t.Fatalf("silent install must not invoke runas UAC prompt, got %v", shellWaits)
+		}
+	})
+
+	t.Run("running_service_polls_until_stopped_and_runs_setup_install", func(t *testing.T) {
+		wasRunning, cmds, shellWaits, sleeps := runServiceFlow(t, []struct{ code, out string }{
 			{code: "0", out: "STATE : 4  RUNNING\r\n"},
 			{code: "0", out: "STATE : 3  STOP_PENDING\r\n"},
 			{code: "0", out: "STATE : 3  STOP_PENDING\r\n"},
 			{code: "0", out: "STATE : 1  STOPPED\r\n"},
-		})
+		}, struct {
+			silent, elevated, runasFails, serviceExeExist bool
+		}{elevated: true, serviceExeExist: true})
 		if wasRunning != "1" {
 			t.Fatalf("wasRunning = %q, want 1", wasRunning)
 		}
 		if sleeps != 2 {
 			t.Fatalf("sleeps = %d, want 2", sleeps)
 		}
-		if !containsCmd(cmds, "sc.exe stop DeskPeerService") || !containsCmd(cmds, "sc.exe start DeskPeerService") {
-			t.Fatalf("running service must be stopped and restarted: %v", cmds)
+		if !containsCmd(cmds, "sc.exe stop DeskPeerService") || !containsCmd(cmds, `"C:\DeskPeer\deskpeer-service.exe" setup-install`) {
+			t.Fatalf("running service must be stopped and reinstalled via setup-install: %v", cmds)
+		}
+		if len(shellWaits) != 0 {
+			t.Fatalf("unexpected runas prompt when elevated: %v", shellWaits)
 		}
 	})
 
-	t.Run("stuck_service_respects_10s_bounded_poll", func(t *testing.T) {
-		wasRunning, cmds, sleeps := runServiceFlow(t, []struct{ code, out string }{
+	t.Run("stuck_service_respects_10s_bounded_poll_and_fallback_start_on_uac_cancel", func(t *testing.T) {
+		wasRunning, cmds, shellWaits, sleeps := runServiceFlow(t, []struct{ code, out string }{
 			{code: "0", out: "STATE : 4  RUNNING\r\n"},
 			{code: "0", out: "STATE : 3  STOP_PENDING\r\n"},
-		})
+		}, struct {
+			silent, elevated, runasFails, serviceExeExist bool
+		}{runasFails: true, serviceExeExist: true})
 		if wasRunning != "1" {
 			t.Fatalf("wasRunning = %q, want 1", wasRunning)
 		}
 		if sleeps != 20 {
 			t.Fatalf("sleeps = %d, want 20 (10s bound)", sleeps)
 		}
+		if !containsCmd(shellWaits, `runas C:\DeskPeer\deskpeer-service.exe stop`) || !containsCmd(shellWaits, `runas C:\DeskPeer\deskpeer-service.exe setup-install`) {
+			t.Fatalf("expected runas stop and setup-install when non-elevated: %v", shellWaits)
+		}
 		if !containsCmd(cmds, "sc.exe start DeskPeerService") {
-			t.Fatalf("expected sc.exe start after install when service was running: %v", cmds)
+			t.Fatalf("expected fallback sc.exe start after UAC decline when service was running: %v", cmds)
 		}
 	})
+	if !strings.Contains(customUnInstallBody, `setup-uninstall`) {
+		t.Fatalf("customUnInstall must invoke deskpeer-service.exe setup-uninstall:\n%s", customUnInstallBody)
+	}
 }
 
 func TestWindowsInstallerFollowsSystemLanguage(t *testing.T) {

@@ -78,3 +78,37 @@ func TestParseServiceArgsRejectsInvalidOwnerSID(t *testing.T) {
 		t.Fatalf("parseServiceArgs rejected valid AzureAD SID: cfg=%#v err=%v", cfg, err)
 	}
 }
+
+func TestResolveSetupInstallArgs(t *testing.T) {
+	svcArgs, skipVDD, err := resolveSetupInstallArgs(nil, `C:\DeskPeer\deskpeer-agent.exe`, `C:\ProgramData\DeskPeer\service-agent.json`)
+	if err != nil {
+		t.Fatalf("resolveSetupInstallArgs defaults: %v", err)
+	}
+	if skipVDD {
+		t.Fatal("expected skipVDD=false by default")
+	}
+	want := []string{"--agent", `C:\DeskPeer\deskpeer-agent.exe`, "--config", `C:\ProgramData\DeskPeer\service-agent.json`}
+	if len(svcArgs) != len(want) {
+		t.Fatalf("svcArgs = %v, want %v", svcArgs, want)
+	}
+	for i := range want {
+		if svcArgs[i] != want[i] {
+			t.Fatalf("svcArgs[%d] = %q, want %q", i, svcArgs[i], want[i])
+		}
+	}
+
+	svcArgs, skipVDD, err = resolveSetupInstallArgs([]string{"--skip-vdd", "--owner-sid", "S-1-5-21-1-2-3-1001"}, `C:\A\agent.exe`, `C:\C\cfg.json`)
+	if err != nil {
+		t.Fatalf("resolveSetupInstallArgs flags: %v", err)
+	}
+	if !skipVDD {
+		t.Fatal("expected skipVDD=true")
+	}
+	if len(svcArgs) != 6 || svcArgs[4] != "--owner-sid" || svcArgs[5] != "S-1-5-21-1-2-3-1001" {
+		t.Fatalf("unexpected svcArgs: %v", svcArgs)
+	}
+
+	if _, _, err := resolveSetupInstallArgs([]string{"--bogus"}, `C:\A\agent.exe`, `C:\C\cfg.json`); err == nil {
+		t.Fatal("expected error for unknown setup-install flag")
+	}
+}

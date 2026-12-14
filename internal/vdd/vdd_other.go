@@ -31,3 +31,14 @@ func InstallDriver(string) error {
 func UninstallDriver() error {
 	return ErrUnsupported
 }
+
+// HeadlessSession is a no-op stub on non-Windows platforms.
+type HeadlessSession struct{}
+
+// StartHeadlessSession returns ErrUnsupported on non-Windows platforms.
+func StartHeadlessSession(Mode) (*HeadlessSession, error) {
+	return nil, ErrUnsupported
+}
+
+// Stop is a no-op on non-Windows platforms.
+func (*HeadlessSession) Stop() {}

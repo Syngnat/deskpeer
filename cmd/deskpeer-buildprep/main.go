@@ -340,7 +340,11 @@ func buildAgent(goos, goarch string) error {
 		return fmt.Errorf("create agent resource directory: %w", err)
 	}
 	runBuild := func() error {
-		command := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", output, "./cmd/deskpeer-agent")
+		ldflags := "-s -w"
+		if goos == "windows" {
+			ldflags = "-s -w -H=windowsgui"
+		}
+		command := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", output, "./cmd/deskpeer-agent")
 		command.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
 		command.Stdout = os.Stdout
 		command.Stderr = os.Stderr
@@ -374,7 +378,7 @@ func buildWindowsService(goarch string) error {
 		return err
 	}
 	err = withWindowsResources(filepath.Join("cmd", "deskpeer-service"), goarch, serviceWinresSpec(config), func() error {
-		command := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", output, "./cmd/deskpeer-service")
+		command := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -H=windowsgui", "-o", output, "./cmd/deskpeer-service")
 		command.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+goarch, "CGO_ENABLED=0")
 		command.Stdout = os.Stdout
 		command.Stderr = os.Stderr

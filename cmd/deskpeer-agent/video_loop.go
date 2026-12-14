@@ -97,9 +97,22 @@ func (s *liveSession) videoLoop(ctx context.Context) {
 			if shouldWakeDisplayOnTransientRetry(transientAttempts) {
 				go wakeDisplayForCaptureFn()
 			}
+			if transientAttempts == headlessTransientTriggerThreshold-1 {
+				s.invalidateMonitorCache()
+			}
+			if transientAttempts >= headlessTransientTriggerThreshold {
+				if activated, vddErr := s.tryActivateHeadlessVDD("transient_capture_stalled"); activated {
+					transientSince = time.Time{}
+					transientWarned = false
+					transientAttempts = 0
+					continue
+				} else if vddErr != nil && !errors.Is(vddErr, errHeadlessVDDCooldown) && s.agent != nil && s.agent.log != nil {
+					s.agent.log.Debug("headless virtual display retry skipped", "err", vddErr)
+				}
+			}
 			if !transientWarned && time.Since(transientSince) >= 3*time.Second {
 				transientWarned = true
-				code, msg := transientCaptureWarningError()
+				code, msg := transientCaptureWarningForError(err)
 				s.sendControlError(code, msg)
 			}
 			timer := time.NewTimer(transientCaptureRetryDelay(transientAttempts))

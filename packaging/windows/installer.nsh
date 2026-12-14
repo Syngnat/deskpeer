@@ -107,6 +107,11 @@ svc_do_stop_${ID}:
   nsExec::ExecToStack 'sc.exe stop DeskPeerService'
   Pop $0
   Pop $1
+  StrCmp $0 "0" svc_wait_init_${ID} 0
+  IfSilent svc_wait_init_${ID} 0
+  IfFileExists "$INSTDIR\deskpeer-service.exe" 0 svc_wait_init_${ID}
+  ExecShellWait "runas" "$INSTDIR\deskpeer-service.exe" "stop" SW_HIDE
+svc_wait_init_${ID}:
   StrCpy $3 20
 svc_wait_${ID}:
   nsExec::ExecToStack 'sc.exe query DeskPeerService'
@@ -155,11 +160,21 @@ FunctionEnd
   nsExec::ExecToStack 'netsh advfirewall firewall add rule name="DeskPeer Agent" dir=in action=allow program="$INSTDIR\deskpeer-agent.exe" enable=yes profile=any'
   Pop $0
   Pop $0
-  StrCmp $DeskPeerServiceWasRunning "1" 0 skip_deskpeer_service_start
+  IfFileExists "$INSTDIR\deskpeer-service.exe" 0 fallback_service_start
+  nsExec::ExecToStack '"$INSTDIR\deskpeer-service.exe" setup-install'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" done_service_setup 0
+  IfSilent fallback_service_start 0
+  ClearErrors
+  ExecShellWait "runas" "$INSTDIR\deskpeer-service.exe" "setup-install" SW_HIDE
+  IfErrors fallback_service_start done_service_setup
+fallback_service_start:
+  StrCmp $DeskPeerServiceWasRunning "1" 0 done_service_setup
   nsExec::ExecToStack 'sc.exe start DeskPeerService'
   Pop $0
   Pop $0
-skip_deskpeer_service_start:
+done_service_setup:
 !macroend
 
 !macro customUnInstall
@@ -170,13 +185,23 @@ skip_deskpeer_service_start:
   nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer Agent"'
   Pop $0
   Pop $0
+  IfFileExists "$INSTDIR\deskpeer-service.exe" 0 fallback_service_uninstall
+  nsExec::ExecToStack '"$INSTDIR\deskpeer-service.exe" setup-uninstall'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" done_service_uninstall 0
+  IfSilent fallback_service_uninstall 0
+  ClearErrors
+  ExecShellWait "runas" "$INSTDIR\deskpeer-service.exe" "setup-uninstall" SW_HIDE
+  IfErrors fallback_service_uninstall done_service_uninstall
+fallback_service_uninstall:
   nsExec::ExecToStack 'sc.exe delete DeskPeerService'
   Pop $0
   Pop $0
-  IfFileExists "$INSTDIR\deskpeer-service.exe" 0 skip_vdd_uninstall
+  IfFileExists "$INSTDIR\deskpeer-service.exe" 0 done_service_uninstall
   nsExec::ExecToStack '"$INSTDIR\deskpeer-service.exe" vdd-uninstall'
   Pop $0
   Pop $0
-skip_vdd_uninstall:
+done_service_uninstall:
   Delete "$SMPROGRAMS\Uninstall DeskPeer.lnk"
 !macroend
