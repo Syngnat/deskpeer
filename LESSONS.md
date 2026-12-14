@@ -1461,3 +1461,22 @@
 - **证据**：`cmd/deskpeer-buildprep/winres.go`、`cmd/deskpeer-buildprep/main.go`、`cmd/deskpeer-buildprep/winres_test.go`（`TestBuildWindowsHelpersEmbedsPEResources`）、`.github/workflows/ci.yml`、`.github/workflows/release.yml`（`Verify Windows PE metadata`）。
 - **Seen**：1×（2026-12-14）
 - **正确做法**：凡随桌面安装包分发或由主程序释放运行的 Windows 辅助 `.exe`，均须在构建期自动嵌入完整正规 PE 身份资源并通过自动化 PE 结构校验，确保文件属性与主程序一致、来源身份透明清晰。
+
+### L-149 Windows 后台辅助程序（`deskpeer-agent.exe`、`deskpeer-service.exe`）必须使用 `-H=windowsgui` 子系统编译，防止 Windows 11 开机或安装期弹出 Windows Terminal 黑框
+
+- **规则**：`cmd/deskpeer-buildprep/main.go` 编译 Windows 目标的 `deskpeer-agent.exe` 与 `deskpeer-service.exe` 时必须传入 `-ldflags "-s -w -H=windowsgui"`，使 PE 可选头子系统为 `IMAGE_SUBSYSTEM_WINDOWS_GUI`（`2`），并由 `cmd/deskpeer-buildprep/winres_test.go` 用 `debug/pe` 强制断言。
+- **原因**：2026-12-14 用户反馈 Windows 11 开机后桌面自动弹出 Windows Terminal 窗口打印 `deskpeer-agent.exe` 实时日志。排查证实 `internal/autostart/autostart_windows.go` 将 `deskpeer-agent.exe` 写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，而 `deskpeer-agent.exe` 此前使用默认控制台子系统（`CUI`），Windows 11 资源管理器启动 `Run` 项时会自动为其拉起默认终端（Windows Terminal）；同时 `installer.nsh` 以 `ExecShellWait "runas"` 拉起 `CUI` 版 `deskpeer-service.exe` 也会闪黑框。
+- **证据**：`cmd/deskpeer-buildprep/main.go`、`cmd/deskpeer-buildprep/winres_test.go`（`IMAGE_SUBSYSTEM_WINDOWS_GUI` 断言）。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：所有面向终端用户后台常驻或开机/安装自启的 Windows 辅助二进制一律使用 `-H=windowsgui`（管道重定向日志与 SCM 服务均不受影响），绝不以默认控制台子系统分发。
+
+### L-150 Windows 安装器必须一站式自动安装 `DeskPeerService` 与虚拟显示器驱动，且合盖/无物理屏主机必须自动拉起 `vdd.HeadlessSession` 兜底
+
+- **规则**：
+  1. `packaging/windows/installer.nsh`（基于 MyGo 的 `RequestExecutionLevel user` 模板）在 `customInstall` 须先直接尝试 `deskpeer-service.exe setup-install`（已提权时零 UAC），失败且非静默 `/S` 时通过单次 `ExecShellWait "runas" ... setup-install SW_HIDE` 在一次 UAC 内原子完成：防火墙规则 + 安装启动 `DeskPeerService` + 安装 `DeskPeerIddDriver`；`sessionRunner` 遇到安装期生成的空 `{}` 占位配置须静默待命直到用户登录写入真实配置。
+  2. `internal/vdd/vdd_headless_windows.go` 提供无物理屏与合盖场景专用的 `StartHeadlessSession`/`Stop`（不写 `SDC_SAVE_TO_DATABASE`、绑定 `SWDeviceLifetimeHandle`、断连自动恢复拓扑并拔除虚拟屏）。
+  3. `cmd/deskpeer-agent` 在 0 显示器（`currentMonitor()` 为空）、连续 3 次无新帧瞬态采集失败或 DXGI 首帧超时时自动触发 `headlessVDDController.Ensure` 挂载虚拟屏（带代际号并发取消保护与冷却防抖，且与隐私黑屏互斥协同）；若驱动未装则回退为可恢复 `errVideoCaptureTransient` 与明确引导提示，严禁 5ms 耗尽编码回退永久杀死视频流。
+- **原因**：2026-12-14 用户反馈：（1）新用户首次装完 Windows 版还得手动去设置里安装系统服务；（2）Windows 笔记本合盖后 DeskPeer 显示在线但连不上，必须先连 UU 远程（挂载虚拟屏）才能连上，且 UU 远程一关立刻断。
+- **证据**：`cmd/deskpeer-service/setup_install_windows.go`、`cmd/deskpeer-service/runner.go`（`TestSessionRunnerIdlesOnPlaceholderConfigUntilPopulated`）、`packaging/windows/installer.nsh`、`internal/repoguard/windows_installer_test.go`、`internal/vdd/vdd_headless_windows.go`、`cmd/deskpeer-agent/headless_vdd.go`、`cmd/deskpeer-agent/headless_vdd_test.go`。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：Windows 安装即开箱具备系统服务（锁屏/UAC/开机保活）与虚拟显示器驱动；合盖或无头主机连接与中途合盖均自动走虚拟屏兜底并在断连后干净恢复物理显示拓扑。

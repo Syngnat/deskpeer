@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -69,6 +71,26 @@ func fileFingerprint(path string) string {
 	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
 }
 
+// isPlaceholderServiceConfig reports whether path contains the empty "{}"
+// placeholder written by `deskpeer-service install` / `setup-install` before
+// the user signs in to DeskPeer. Staying idle on an empty placeholder prevents
+// rapid restart/error spam prior to first sign-in while still waking immediately
+// once DeskPeer writes account or share-only settings.
+func isPlaceholderServiceConfig(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return false
+	}
+	return len(raw) == 0
+}
+
 func (r *sessionRunner) Run(ctx context.Context) {
 	if r.pollInterval <= 0 {
 		r.pollInterval = 750 * time.Millisecond
@@ -120,6 +142,7 @@ func (r *sessionRunner) Run(ctx context.Context) {
 	launchedSessionFP := ""
 	lastServiceFP := ""
 	selfRestartUnavailableLogged := false
+	placeholderIdleLogged := false
 	stopChild := func() {
 		if child == nil {
 			return
@@ -268,6 +291,19 @@ func (r *sessionRunner) Run(ctx context.Context) {
 				}
 			}
 		}
+
+		if r.configPath != "" && isPlaceholderServiceConfig(r.configPath) {
+			stopChild()
+			rapidFailures = 0
+			authExpiredFailures = 0
+			retryAt = time.Time{}
+			if !placeholderIdleLogged {
+				logger.Info("service config is empty placeholder; waiting for DeskPeer sign-in", "config", r.configPath)
+				placeholderIdleLogged = true
+			}
+			return false
+		}
+		placeholderIdleLogged = false
 
 		sid, ok, err := r.source.ActiveSession()
 		if err != nil {

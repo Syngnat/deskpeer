@@ -93,3 +93,54 @@ func parseServiceArgsRaw(args []string) (serviceConfig, error) {
 func buildAgentCommand(cfg serviceConfig) (string, error) {
 	return autostart.BuildCommand(cfg.AgentPath, cfg.ConfigPath)
 }
+
+func resolveSetupInstallArgs(args []string, defaultAgent, defaultConfig string) (serviceArgs []string, skipVDD bool, err error) {
+	var agentPath, configPath, ownerSID string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--agent" || arg == "-agent":
+			if i+1 >= len(args) {
+				return nil, false, errors.New("--agent requires a path")
+			}
+			agentPath = args[i+1]
+			i++
+		case strings.HasPrefix(arg, "--agent="):
+			agentPath = strings.TrimPrefix(arg, "--agent=")
+		case arg == "--config" || arg == "-config":
+			if i+1 >= len(args) {
+				return nil, false, errors.New("--config requires a path")
+			}
+			configPath = args[i+1]
+			i++
+		case strings.HasPrefix(arg, "--config="):
+			configPath = strings.TrimPrefix(arg, "--config=")
+		case arg == "--owner-sid":
+			if i+1 >= len(args) {
+				return nil, false, errors.New("--owner-sid requires a SID")
+			}
+			ownerSID = args[i+1]
+			i++
+		case strings.HasPrefix(arg, "--owner-sid="):
+			ownerSID = strings.TrimPrefix(arg, "--owner-sid=")
+		case arg == "--skip-vdd":
+			skipVDD = true
+		default:
+			return nil, false, fmt.Errorf("unknown setup-install argument %q", arg)
+		}
+	}
+	if strings.TrimSpace(agentPath) == "" {
+		agentPath = strings.TrimSpace(defaultAgent)
+	}
+	if strings.TrimSpace(configPath) == "" {
+		configPath = strings.TrimSpace(defaultConfig)
+	}
+	if agentPath == "" || configPath == "" {
+		return nil, false, errors.New("--agent and --config are required")
+	}
+	serviceArgs = []string{"--agent", agentPath, "--config", configPath}
+	if strings.TrimSpace(ownerSID) != "" {
+		serviceArgs = append(serviceArgs, "--owner-sid", strings.TrimSpace(ownerSID))
+	}
+	return serviceArgs, skipVDD, nil
+}

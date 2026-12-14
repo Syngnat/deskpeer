@@ -342,6 +342,9 @@ func (s *liveSession) runNativeMediaVideoRun(
 				return fmt.Errorf("%w: native %s capture locked before first frame: %v", errVideoCaptureTransient, codec, runErr)
 			}
 			if firstFrameTimedOut.Load() {
+				if activated, _ := s.tryActivateHeadlessVDD("native_first_frame_timeout"); activated {
+					return errVideoReconfigure
+				}
 				return fmt.Errorf("%w: native %s encoder timed out before first frame", errNativePipelineFallback, codec)
 			}
 			s.disableNativeEncoder.Store(true)

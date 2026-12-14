@@ -913,3 +913,43 @@ func TestSessionRunnerDefaultPollWakesWithinOneSecondOnSessionChange(t *testing.
 		t.Fatalf("wake latency = %v, want <= 1s", elapsed)
 	}
 }
+
+func TestSessionRunnerIdlesOnPlaceholderConfigUntilPopulated(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "service-agent.json")
+	if err := os.WriteFile(cfgPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	src := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 4)}
+	r := &sessionRunner{
+		source:       src,
+		launcher:     launcher,
+		log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval: 15 * time.Millisecond,
+		restartDelay: 20 * time.Millisecond,
+		configPath:   cfgPath,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	// Must remain peacefully idle while service-agent.json is the empty "{}" placeholder.
+	select {
+	case sid := <-launcher.launches:
+		t.Fatalf("unexpected agent launch on empty placeholder config (session %d)", sid)
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	// Once DeskPeer signs in and populates service-agent.json, runner launches immediately.
+	writeTestFileAtomic(t, cfgPath, []byte(`{"url":"https://43.139.148.5","env":{"DESKPEER_SESSION_PATH":"C:\\ProgramData\\DeskPeer\\service-session.json"}}`))
+	waitLaunch(t, launcher.launches, 1)
+}

@@ -26,7 +26,7 @@ const serviceName = "DeskPeerService"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: deskpeer-service check|install|uninstall|stop|status|run|vdd-install|vdd-uninstall|vdd-status [--agent <path> --config <path>]")
+		fmt.Fprintln(os.Stderr, "usage: deskpeer-service check|install|uninstall|stop|status|run|setup-install|setup-uninstall|vdd-install|vdd-uninstall|vdd-status [--agent <path> --config <path>]")
 		os.Exit(2)
 	}
 	var err error
@@ -35,6 +35,10 @@ func main() {
 		err = installService(os.Args[2:])
 	case "uninstall":
 		err = uninstallService()
+	case "setup-install":
+		err = setupInstall(os.Args[2:])
+	case "setup-uninstall":
+		err = setupUninstall()
 	case "stop":
 		err = stopService()
 	case "status":
