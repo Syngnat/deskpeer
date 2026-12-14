@@ -2,7 +2,7 @@
   "name": "DeskPeer",
   "slug": "deskpeer",
   "identifier": "top.syngnat.deskpeer",
-  "version": "0.1.25",
+  "version": "0.1.26",
   "publisher": "Syngnat",
   "copyright": "© 2026 Syngnat",
   "main": "./cmd/deskpeer",

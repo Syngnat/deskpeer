@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.26
+
+### 中文
+
+- **修复**：根治 Windows 控制 macOS 等跨端场景下反复掉 0 FPS、帧率剧烈波动及关闭显示弹窗后画面停滞的问题。
+- **修复**：修复 Windows 硬件直出画质发糊以及打开/关闭显示弹窗清晰度反差的问题，直出清晰度与缩放文字锐利度现已对齐。
+- **修复**：修复公网直连与弱网下因突发码率过大或微量丢包导致持续掉帧、反复重启编码器及码率锁死的问题。
+- **优化**：完善远程会话诊断报告，新增硬件直出状态、解码器异常统计与关键帧等待原因，便于快速定位网络或渲染瓶颈。
+
+#### 技术细节
+
+- 消除重启序号空洞与原生解码队列自毁循环（R1 / L-160）：`cmd/deskpeer-agent/video_rtp_common.go` 改为在 `runPooledPacerLoop` 实际写入 `track.WriteRTP` 前原位写入每编码器单调 `wireSeq.next(codec)`（避免 `procCtx` 取消丢弃 `rtpSendQueue` 留下永久序号空洞），`internal/session/wire_pacer.go` 在 `ResetVideoWirePacer` 时放行已获序号的非重传主包；控制端 `cmd/deskpeer/video_native_decoder.go` 将 `nativeDecodeQueueCap` 扩至 `60` 并新增自包含关键帧低延迟追赶跳过（`nativeDecodeKeyframeCatchupDepth = 4`），防止 150–400ms 停滞重排或正常 NACK 突发在第 9 帧溢出触发无限 PLI 重启。
+- Windows D3D11VA 与原生直出并发隔离、清晰度着色器与可见视口裁剪（R2 / R3 / L-160）：`internal/media/mf_helpers_windows.go` 与 `decoder_d3d11va_windows.go` 新增 OS 线程绑定引用计数 `mfDXGIDeviceGuard`（`lockMu` + `runtime.LockOSThread` 守住 `IMFDXGIDeviceManager::LockDevice` 线程亲和性），查询 `IMFTransform::GetOutputCurrentType`（`vtbl[18]`）读取显示光圈与色彩元数据（裁剪 `1920x1088` 等 16/32/64px 对齐填充行并保持奇数可见宽 NV12 偶 UV 步长）；`internal/display/presenter_d3d11_shader_windows.go` 新增 Windows D3D11 3D 16-tap Catmull-Rom + 抗振铃 CAS 着色器（NV12 优先 `0x28` 零额外显存拷贝、回退路径关闭 `VideoProcessorSetStreamAutoProcessingMode(FALSE)`），`WS_CHILD` 交换链改为 `BufferCount=3` 禁用 `ALLOW_TEARING` 与未等待 `WAITABLE_OBJECT`，`Close`/`rebindToDeviceLocked` 实现三段无重叠设备锁；`cmd/deskpeer/video_presenter_bridge.go` 用 `pinPresentedFrame`/`keepBuffer` 移出 UI 锁区并修复 `SetViewport` 后静态桌面重绘。
+- 宿主 RTCP 冷却、浮点丢包、WAN Pacing 与 AV1 屏幕内容清晰度（R4 / R5 / L-160）：`cmd/deskpeer-agent/video_rtcp.go` 修复 `skipSoftwareRestart`/`wasPending`/`armKeyframeRescue` 绕过 20s 冷却与地板码率空转重配，保留精确浮点丢包率激活小包 P 帧 FEC 并阻断风暴中误升码率（孤立单包 `fractionLost==1` 缓降计数不锁底），`video_pacing.go` 动态收敛 `srflx`/`prflx` WAN 突发并实时同步晚到 ICE，`video_encoder_speed.go` 引入 `preset 8 + scm=2 + tile-columns=2` 中间档；控制端原生 `runVideoRTPIngestStream` 恢复期强制校验 AV1 `OBU_SEQUENCE_HEADER`，修复 `waitEpoch` 卡顿计时、顶栏 `0 fps` 恢复重绘、N4/12T 先同步位图再隐藏直出及诊断字段补齐。
+
+### English
+
+- **Fixed**: fixed recurring 0 FPS freezes, unstable frame rates, and playback stalling after closing the Display popover when controlling macOS from Windows.
+- **Fixed**: fixed blurry Windows native direct display and the sharpness drop when closing the Display popover, bringing crisp text scaling parity across direct and fallback rendering.
+- **Fixed**: fixed WAN direct burst spikes and minor packet loss triggering repeated encoder restarts or locking sessions at low bitrate.
+- **Improved**: expanded Session Diagnostics with direct display status, decoder counters, presenter stats, and keyframe wait reasons for faster troubleshooting.
+
+#### Technical Details
+
+- Eliminated RTP sequence gaps and native decode queue overflow loops (R1 / L-160): assigned contiguous per-codec wire sequence numbers right before `track.WriteRTP` in `cmd/deskpeer-agent/video_rtp_common.go` (and flushed already-sequenced primary packets on `ResetVideoWirePacer` in `internal/session/wire_pacer.go`), and increased `nativeDecodeQueueCap` to `60` with `ParamSetMissing`-aware keyframe backlog catch-up in `cmd/deskpeer/video_native_decoder.go`.
+- Windows D3D11VA / presenter lock isolation, Catmull-Rom + CAS shader, and visible aperture cropping (R2 / R3 / L-160): added OS-thread-pinned `mfDXGIDeviceGuard` (`IMFDXGIDeviceManager::LockDevice`) with retained presenter locking across `SetViewport`, zero-copy/CPU present, `Close`, and non-overlapping 3-phase `rebindToDeviceLocked`; queried `IMFTransform::GetOutputCurrentType` (`vtbl[18]`) for 16/32/64px display aperture cropping (`1920x1088 -> 1920x1080`), even odd-width NV12 UV strides, and color metadata; implemented a D3D11 3D 16-tap Catmull-Rom + anti-ringing CAS pixel shader (`presenter_d3d11_shader_windows.go`, `0x28` NV12 SRV-direct bind flags, `AutoProcessingMode(FALSE)` fallback, `BufferCount=3` child swapchain without tearing/unwaited waitable object); refactored `nativeStageDrawHook` pinning (`keepBuffer`), `vpApplied` re-presents, and N4/12T bitmap-before-hide sync.
+- Host RTCP cooldown, fractional loss, WAN pacing, and viewer AV1 recovery & diagnostics (R4 / R5 / L-160): enforced 20s software keyframe cooldown across `skipSoftwareRestart`, `wasPending`, and `armKeyframeRescue`, eliminated no-op floor bitrate applies, used exact `float64(fractionLost)/256.0` for small P-frame FEC and mid-storm ABR upscale gating (with gentle decay on isolated `fractionLost==1`), dynamically synced `wanDirectTransport` pacing caps, added `preset 8 + scm=2 + tile-columns=2` SVT-AV1 step-down (`wireEncoderSpeedActive`), enforced AV1 `OBU_SEQUENCE_HEADER` on native hardware recovery, and fixed `waitEpoch` stall timing, top-bar `0 fps` repaint, and diagnostics fields.
+
 ## 0.1.25
 
 ### 中文
