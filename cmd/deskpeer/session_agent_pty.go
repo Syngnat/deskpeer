@@ -46,7 +46,7 @@ func (cs *controllerSession) switchAgentViewMode(nextMode int) {
 	if nextMode == 1 {
 		sameContext := as.ptyAgentID == as.selectedAgentID &&
 			as.ptyCwd == as.currentCwd &&
-			(as.ptyConversationID == as.conversationID || as.ptyConversationID == "")
+			as.ptyConversationID == as.conversationID
 		if as.ptyOpenSent.Load() && !as.ptyExited && sameContext {
 			as.ptyFocusPending = true
 		} else {
@@ -587,31 +587,31 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		PtyReady:               as.ptyReady,
 		PtyMouseTracking:       ptyMouseTracking,
 		PtyTitle:               ptyTitle,
-		PtyLines:             ptyLines,
-		PtyStyledLines:       ptyStyledLines,
-		PtySelection:         ptySel,
-		PtyCurRow:            curRow,
-		PtyCurCol:            curCol,
-		PtyDraft:             as.ptyDraft,
-		PtyExited:            as.ptyExited,
-		PtyExitCode:          as.ptyExitCode,
-		PtyError:             as.ptyError,
-		PtyHandle:            &as.ptyHandle,
-		PtyFocusRequested:    ptyFocusReq,
-		ChatScroll:           &as.chatScroll,
-		PtyScroll:            &as.ptyScroll,
-		ChatScrollFollow:     chatFollow,
-		PtyScrollFollow:      ptyFollow,
-		ChatForceToBottom:    chatForce,
+		PtyLines:               ptyLines,
+		PtyStyledLines:         ptyStyledLines,
+		PtySelection:           ptySel,
+		PtyCurRow:              curRow,
+		PtyCurCol:              curCol,
+		PtyDraft:               as.ptyDraft,
+		PtyExited:              as.ptyExited,
+		PtyExitCode:            as.ptyExitCode,
+		PtyError:               as.ptyError,
+		PtyHandle:              &as.ptyHandle,
+		PtyFocusRequested:      ptyFocusReq,
+		ChatScroll:             &as.chatScroll,
+		PtyScroll:              &as.ptyScroll,
+		ChatScrollFollow:       chatFollow,
+		PtyScrollFollow:        ptyFollow,
+		ChatForceToBottom:      chatForce,
 	}
 }
 
 func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSessionActions {
 	return uibridge.AgentSessionActions{
-		SelectAgent:     func(id string) { cs.selectAgent(id) },
-		SelectMode:      func(m string) { cs.selectAgentMode(m) },
-		SwitchViewMode:  func(m int) { cs.switchAgentViewMode(m) },
-		RefreshCatalog:  func() { cs.refreshAgentCatalog() },
+		SelectAgent:          func(id string) { cs.selectAgent(id) },
+		SelectMode:           func(m string) { cs.selectAgentMode(m) },
+		SwitchViewMode:       func(m int) { cs.switchAgentViewMode(m) },
+		RefreshCatalog:       func() { cs.refreshAgentCatalog() },
 		ToggleDirPicker:      func() { cs.toggleAgentDirPicker() },
 		ChangeWorkspaceQuery: func(v string) { cs.setAgentWorkspaceQuery(v) },
 		SelectCwd:            func(p string) { cs.selectAgentCwd(p) },
@@ -627,29 +627,31 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		ChangeDraft:          func(v string) { cs.setAgentDraft(v) },
 		DismissComposerMenus: func() { cs.dismissAgentComposerMenus() },
 		SendPrompt:           func() { cs.sendAgentPrompt() },
-		SubmitDraft:      func(v string) bool { return cs.submitAgentDraft(v) },
-		CancelRun:        func() { cs.cancelAgentRun() },
-		ToggleToolCard:      func(mid, tid string) { cs.toggleAgentToolCard(mid, tid) },
-		ToggleThinking:      func(mid string) { cs.toggleAgentThinking(mid) },
-		CopyText:            func(txt string) { cs.copyAgentText(txt) },
-		PickAttachments:     func() { cs.chooseAgentAttachments() },
-		PasteClipboardImage: func() { cs.pasteAgentClipboardImage() },
-		RemoveAttachment:    func(id string) { cs.removeAgentAttachment(id) },
-		RetryMessage:        func(mid string) { cs.retryAgentMessage(mid) },
-		DismissError:        func() { cs.dismissAgentError() },
-		ChangePtyDraft:      func(v string) { cs.setAgentPtyDraft(v) },
-		SubmitPtyDraft:   func() { cs.submitAgentPtyDraft() },
-		SendPtyKey:       func(k string) { cs.sendAgentPtySpecialKey(k) },
-		HandlePtyInput:   func(ev ui.InputEvent) bool { return cs.handleAgentPtyInput(ev) },
-		HandlePtyPointer: func(ev ui.InputEvent, padX, padY, fontSize, lineHeight float32) bool { return cs.handleAgentPtyPointer(ev, padX, padY, fontSize, lineHeight) },
-		ResizePty:        func(cols, rows int) { cs.updateAgentPtyViewport(cols, rows) },
-		PastePty:         func() { cs.pasteToAgentPty() },
-		CopyPtyOutput:    func() { cs.copyAgentPtyOutput() },
-		SelectAllPty:     func() { cs.selectAllAgentPtyOutput() },
-		ClearPty:         func() { cs.clearAgentPtyScreen() },
-		RestartPty:       func() { cs.restartAgentPTY() },
-		ExitPty:          func() { cs.exitAgentPTY() },
-		Cockpit:          a.buildAgentCockpitActions(cs),
+		SubmitDraft:          func(v string) bool { return cs.submitAgentDraft(v) },
+		CancelRun:            func() { cs.cancelAgentRun() },
+		ToggleToolCard:       func(mid, tid string) { cs.toggleAgentToolCard(mid, tid) },
+		ToggleThinking:       func(mid string) { cs.toggleAgentThinking(mid) },
+		CopyText:             func(txt string) { cs.copyAgentText(txt) },
+		PickAttachments:      func() { cs.chooseAgentAttachments() },
+		PasteClipboardImage:  func() { cs.pasteAgentClipboardImage() },
+		RemoveAttachment:     func(id string) { cs.removeAgentAttachment(id) },
+		RetryMessage:         func(mid string) { cs.retryAgentMessage(mid) },
+		DismissError:         func() { cs.dismissAgentError() },
+		ChangePtyDraft:       func(v string) { cs.setAgentPtyDraft(v) },
+		SubmitPtyDraft:       func() { cs.submitAgentPtyDraft() },
+		SendPtyKey:           func(k string) { cs.sendAgentPtySpecialKey(k) },
+		HandlePtyInput:       func(ev ui.InputEvent) bool { return cs.handleAgentPtyInput(ev) },
+		HandlePtyPointer: func(ev ui.InputEvent, padX, padY, fontSize, lineHeight float32) bool {
+			return cs.handleAgentPtyPointer(ev, padX, padY, fontSize, lineHeight)
+		},
+		ResizePty:     func(cols, rows int) { cs.updateAgentPtyViewport(cols, rows) },
+		PastePty:      func() { cs.pasteToAgentPty() },
+		CopyPtyOutput: func() { cs.copyAgentPtyOutput() },
+		SelectAllPty:  func() { cs.selectAllAgentPtyOutput() },
+		ClearPty:      func() { cs.clearAgentPtyScreen() },
+		RestartPty:    func() { cs.restartAgentPTY() },
+		ExitPty:       func() { cs.exitAgentPTY() },
+		Cockpit:       a.buildAgentCockpitActions(cs),
 	}
 }
 
@@ -737,6 +739,9 @@ func (cs *controllerSession) selectAgentCwd(path string) {
 		cancelRunID = as.discardActiveRunLocked()
 		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
 		as.conversationID = ""
+		as.historyLoadReqID = ""
+		as.historyLoading = false
+		as.historyHasMore = false
 		if as.viewMode == 1 {
 			reopenPTY = true
 		} else if as.ptyOpenSent.Load() {
@@ -956,6 +961,10 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 	var cancelUploads []string
 	var reopenPTY bool
 	var closePTY bool
+	var loadReqID string
+	var loadAgentID string
+	var loadCwd string
+	var loadConvID string
 	as.mu.Lock()
 	for _, h := range as.recentSessions {
 		if h.ConversationID != convID {
@@ -1040,6 +1049,13 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 		if title == "" {
 			title = h.ConversationID
 		}
+		loadReqID = protocol.NewID()
+		loadAgentID = as.selectedAgentID
+		loadCwd = as.currentCwd
+		loadConvID = h.ConversationID
+		as.historyLoadReqID = loadReqID
+		as.historyLoading = true
+		as.historyHasMore = false
 		as.messages = nil
 		as.errText = ""
 		as.statusBanner = trf("Resuming session: %s", title)
@@ -1050,6 +1066,23 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 	cs.sendCancelUploads(cancelUploads)
 	if cancelRunID != "" {
 		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
+	}
+	if loadConvID != "" {
+		if err := cs.sendAgentMsg(protocol.AgentMessage{
+			Type:           protocol.AgentMsgHistoryLoad,
+			RequestID:      loadReqID,
+			AgentID:        loadAgentID,
+			Cwd:            loadCwd,
+			ConversationID: loadConvID,
+			Limit:          40,
+		}); err != nil {
+			as.mu.Lock()
+			if as.historyLoadReqID == loadReqID {
+				as.historyLoadReqID = ""
+				as.historyLoading = false
+			}
+			as.mu.Unlock()
+		}
 	}
 	if closePTY {
 		cs.closeAgentPTY()
@@ -1075,6 +1108,9 @@ func (cs *controllerSession) startNewAgentChat() {
 	inPTY := as.viewMode == 1
 	closeBgPTY := !inPTY && as.ptyOpenSent.Load()
 	as.conversationID = ""
+	as.historyLoadReqID = ""
+	as.historyLoading = false
+	as.historyHasMore = false
 	as.messages = nil
 	as.statusBanner = ""
 	as.errText = ""

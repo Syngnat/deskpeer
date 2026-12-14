@@ -1502,3 +1502,15 @@
 - **证据**：`cmd/deskpeer-agent/video_rtp_common.go`、`cmd/deskpeer-agent/video_native_pipeline_test.go`（`TestRTPVideoLoopReleasesCaptureCacheBeforeNativeMediaEncode`）、`cmd/deskpeer/video_native_decoder.go`、`cmd/deskpeer/session_controller.go`、`cmd/deskpeer/video_native_decoder_test.go`（`TestWrapRTPReaderWithFECResetsStateOnTrackSwitchBack`、`TestNativeDecodeWorkerRecoversFromStaleFirstAUOnSwitchBack`、`TestCurrentVideoSettingsUsesTargetCodecForSharpText444`）。
 - **Seen**：1×（2026-12-14）
 - **正确做法**：凡跨管线（FFmpeg ↔ 原生 GPU）切换采集源必先显式释放另一管线的温缓存句柄；跨 RTP 轨切回必清共享 FEC 环与轨状态，且用目标偏好而非旧活动态构造待下发的控制配置。
+
+### L-153 续接 Antigravity 客户端历史会话前必须将轨迹库安全导入隔离 CLI 目录，且全端对话流须经 `history_load` 恢复历史消息、PTY 复用须精确比对 `conversationID`
+
+- **规则**：
+  1. **Antigravity 双目录发现与安全导入**：`internal/agentcli/native_agy.go` 必须同时扫描 `~/.gemini/antigravity-cli/conversation_summaries.db` 与 `~/.gemini/antigravity/conversation_summaries.db`，结合 `source`、`app_data_dir` 与 CLI `conversations/<id>.db` 存在性区分 `cli` / `client` 来源；在 `Runner.RunStream` 与 `Runner.OpenPTY` 启动 `agy --conversation <id>` 前，必须通过 `EnsureAgyConversationImported`（先只读 `VACUUM INTO` 快照，失败时仅拷贝 `.db` + `-wal` 折叠校验；绝不锁写源客户端库、绝不覆盖已有 CLI 会话）将仅存在于 `~/.gemini/antigravity/` 的客户端轨迹库与 `brain/<id>` 导入 `~/.gemini/antigravity-cli/`。
+  2. **跨端对话流历史回填（`history_load` / `history_messages`）**：选中历史会话时，Desktop / Android / iOS 必须发起 `history_load` 请求（兼容旧版被控端返回 `invalid_message` 时静默降级、按 `request_id` 与 `conversation_id` 防乱序覆盖），被控端经 `LoadConversationTranscript`（覆盖 Antigravity CLI/Client、Claude Code 与 Codex，严格校验访客隔离与 `AllowedRoots` 且单帧封顶 `< 56 KiB`、`splitAgentMessageToFit` 超长时丢最旧保留最新）返回最近历史对话并回填消息列表。
+  3. **跨视图切换 PTY 复用必须精确校验 `conversationID`**：Desktop（`session_agent_pty.go`）、Android（`AgentSessionController.kt`）与 iOS（`WebRTCSessionEngine+Agent.swift`）判断复用后台 PTY 时必须比较 `ptyConversationID == conversationID`，禁止写 `|| ptyConversationID == ""`，避免在空 PTY 打开后再产生或续接会话 ID 时切回 PTY 仍滞留空终端。
+- **原因**：2026-12-14 用户反馈在远程 Agent CLI（`Antigravity CLI 1.5.26`）中选择历史会话「Pull Code And Install Deskpeer」点继续后界面仅显示空白新提示符、未恢复任何聊天记录。实机日志追踪证实：（1）`agy` CLI 使用独立数据目录 `~/.gemini/antigravity-cli/`，对仅在 `~/.gemini/antigravity/` 的桌面客户端会话 `LoadTrajectory` 报 `not found` 并静默退回空白会话；（2）`native_agy.go` 仅扫客户端库未扫 `antigravity-cli` 库且忽略 `app_data_dir`；（3）三端对话流续接历史时直接清空消息列表且无 `history_load` 协议；（4）三端 PTY 切回复用条件带 `|| ptyConversationID == ""`。
+- **证据**：实机 `agy --log-file` 复现与导入验证、`internal/agentcli/native_agy_import.go`、`internal/agentcli/history_transcript.go`、`internal/agentcli/native_agy_test.go`（`TestDiscoverNativeAgyScansBothCLIDBAndClientDBWithAppDataDir`、`TestEnsureAgyConversationImportedClonesLiveWALClientDBWithoutOverwritingCLI`）、`internal/agentcli/history_transcript_test.go`、`cmd/deskpeer-agent/agent_cli_history_load_test.go`、`cmd/deskpeer/agent_cli_ux_fixes_test.go`（`TestAgentSelectHistoryLoadsTranscriptAndRestoresMessagesInN4And12T`、`TestAgentSwitchToPTYRestartsWhenConversationIDBecomesNonEmpty`）、Android `AgentSessionControllerTest.kt` 与 iOS `DeskPeerCoreTests.swift` / `DeskPeerCoreVerify`。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：凡跨客户端/CLI 双存储目录的外部 Agent 历史续接，必须先核实真实二进制的数据目录隔离机制，并在控制端同步完成 PTY 启动上下文校验与对话流历史消息回填。
+

@@ -443,6 +443,9 @@ func (cs *controllerSession) selectAgent(agentID string) {
 	if changed {
 		cancelRunID = as.discardActiveRunLocked()
 		as.conversationID = ""
+		as.historyLoadReqID = ""
+		as.historyLoading = false
+		as.historyHasMore = false
 		as.historyOrigin = ""
 		as.historyQuery = ""
 		as.errText = ""
@@ -612,6 +615,8 @@ func (cs *controllerSession) sendAgentPromptWith(
 	ck.activeTaskID = runID
 	as.errText = ""
 	as.statusBanner = ""
+	as.historyLoadReqID = ""
+	as.historyLoading = false
 	as.activeRunID = runID
 	as.msgSeq++
 	as.messages = append(as.messages, &agentChatMessage{
@@ -727,6 +732,102 @@ func (cs *controllerSession) toggleAgentThinking(msgID string) {
 		if m.id == msgID {
 			m.thinkingExpanded = !m.thinkingExpanded
 			break
+		}
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessage) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	reqID := strings.TrimSpace(msg.RequestID)
+	convID := strings.TrimSpace(msg.ConversationID)
+
+	as.mu.Lock()
+	if reqID != "" && as.historyLoadReqID != "" && reqID != as.historyLoadReqID {
+		as.mu.Unlock()
+		return
+	}
+	if convID != "" && as.conversationID != "" && convID != as.conversationID {
+		as.mu.Unlock()
+		return
+	}
+	if reqID == "" || reqID == as.historyLoadReqID {
+		as.historyLoadReqID = ""
+		as.historyLoading = false
+	}
+	// Do not overwrite messages if the user has already started sending in this conversation.
+	if len(as.messages) > 0 || as.activeRunID != "" {
+		as.mu.Unlock()
+		return
+	}
+	agentID, agentName := as.currentAgentIdentityLocked()
+	if aid := strings.TrimSpace(msg.AgentID); aid != "" {
+		agentID = aid
+		if desc := findAgentDescriptor(as.agents, aid); desc != nil && strings.TrimSpace(desc.Name) != "" {
+			agentName = strings.TrimSpace(desc.Name)
+		} else if agentName == "" {
+			agentName = aid
+		}
+	}
+
+	restored := make([]*agentChatMessage, 0, len(msg.Messages))
+	for _, hm := range msg.Messages {
+		role := strings.ToLower(strings.TrimSpace(hm.Role))
+		if role != "user" {
+			role = "assistant"
+		}
+		text := strings.TrimSpace(hm.Text)
+		thinking := strings.TrimSpace(hm.Thinking)
+		if text == "" && thinking == "" && len(hm.Tools) == 0 {
+			continue
+		}
+		as.msgSeq++
+		m := &agentChatMessage{
+			id:        fmt.Sprintf("hist-%d", as.msgSeq),
+			role:      role,
+			agentID:   agentID,
+			agentName: agentName,
+			text:      text,
+			thinking:  thinking,
+			model:     strings.TrimSpace(hm.Model),
+			streaming: false,
+		}
+		if role == "assistant" {
+			for idx, ht := range hm.Tools {
+				status := strings.ToLower(strings.TrimSpace(ht.Status))
+				if status != "error" {
+					status = "success"
+				}
+				tc := &agentChatTool{
+					id:      fmt.Sprintf("ht-%d-%d", as.msgSeq, idx+1),
+					name:    strings.TrimSpace(ht.Name),
+					summary: strings.TrimSpace(ht.Summary),
+					status:  status,
+				}
+				if tc.name == "" {
+					tc.name = "tool"
+				}
+				m.tools = append(m.tools, tc)
+				m.blocks = append(m.blocks, agentMessageBlock{kind: "tool", toolID: tc.id})
+			}
+			if text != "" {
+				m.blocks = append(m.blocks, agentMessageBlock{kind: "text", text: text})
+			}
+		}
+		restored = append(restored, m)
+	}
+
+	as.messages = restored
+	as.historyHasMore = msg.HasMore
+	if len(restored) > 0 {
+		as.chatScrollSeq++
+		as.chatForceScrollBottom = true
+		if msg.HasMore {
+			as.statusBanner = trf("Showing latest %d messages from history", len(restored))
 		}
 	}
 	as.mu.Unlock()

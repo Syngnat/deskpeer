@@ -409,6 +409,15 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 			defer s.releaseAgentReqSlot()
 			s.handleAgentHistoryList(msg)
 		}()
+	case protocol.AgentMsgHistoryLoad:
+		if !s.tryAcquireAgentReqSlot() {
+			s.sendAgentError(msg.RequestID, "", msg.AgentID, "too_many_requests", "too many concurrent agent requests")
+			return
+		}
+		go func() {
+			defer s.releaseAgentReqSlot()
+			s.handleAgentHistoryLoad(msg)
+		}()
 	case protocol.AgentMsgRun:
 		runID := strings.TrimSpace(msg.RunID)
 		if runID == "" {
@@ -637,6 +646,44 @@ func (s *liveSession) handleAgentHistoryList(msg protocol.AgentMessage) {
 		AgentID:   msg.AgentID,
 		Cwd:       msg.Cwd,
 		Sessions:  filtered,
+	})
+}
+
+func (s *liveSession) handleAgentHistoryLoad(msg protocol.AgentMessage) {
+	if s.isAgentClosed() {
+		return
+	}
+	if err := s.validateGuestConversationResume(msg.ConversationID); err != nil {
+		s.sendAgentError(msg.RequestID, "", msg.AgentID, "conversation_not_allowed", err.Error())
+		return
+	}
+	policy, resolvedAgent, realCwd, err := s.resolveAgentAndCwd(msg.AgentID, msg.Cwd)
+	if err != nil {
+		s.sendAgentError(msg.RequestID, "", msg.AgentID, agentCLIErrorCode(err), err.Error())
+		return
+	}
+	limit := msg.Limit
+	if limit <= 0 || limit > agentcli.DefaultHistoryTranscriptMaxMessages {
+		limit = agentcli.DefaultHistoryTranscriptMaxMessages
+	}
+	agentKind := strings.TrimSpace(resolvedAgent.Kind)
+	if agentKind == "" {
+		agentKind = resolvedAgent.ID
+	}
+	res, err := s.agent.loadAgentConversationTranscript(policy, agentKind, realCwd, msg.ConversationID, limit)
+	if err != nil {
+		s.sendAgentError(msg.RequestID, "", resolvedAgent.ID, agentCLIErrorCode(err), err.Error())
+		return
+	}
+	s.sendAgentMsg(protocol.AgentMessage{
+		Type:           protocol.AgentMsgHistoryMessages,
+		RequestID:      msg.RequestID,
+		AgentID:        resolvedAgent.ID,
+		Cwd:            realCwd,
+		ConversationID: strings.TrimSpace(msg.ConversationID),
+		Messages:       res.Messages,
+		HasMore:        res.HasMore,
+		TotalMessages:  res.TotalMessages,
 	})
 }
 
@@ -947,6 +994,7 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		Agent:          resolvedAgent,
 		Cwd:            realCwd,
 		AllowedRoots:   policy.AllowedRoots,
+		HomeDir:        s.agent.agentNativeHome,
 		Prompt:         msg.Prompt,
 		ConversationID: msg.ConversationID,
 		Mode:           msg.Mode,

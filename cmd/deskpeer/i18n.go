@@ -1557,6 +1557,7 @@ var zhHansMessages = map[string]string{
 	"This Agent CLI only supports Raw CLI Terminal mode.": "该 Agent CLI 仅支持原版 CLI 终端模式。",
 	"This Agent CLI only supports Chat Stream mode.":      "该 Agent CLI 仅支持对话流模式。",
 	"Resuming session: %s":                                "正在续接会话：%s",
+	"Showing latest %d messages from history":             "已恢复最近 %d 条历史消息（更早记录已折叠）",
 	"Agent CLI only — no screen sharing or free shell.":   "仅限 Agent CLI —— 无屏幕共享，无自由 Shell。",
 	"Up":        "上一级",
 	"No output": "无输出",

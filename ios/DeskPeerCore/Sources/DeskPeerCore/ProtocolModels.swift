@@ -946,6 +946,110 @@ public struct AuthResponse: Codable, Sendable {
     }
 }
 
+public struct PasswordResetRequestBody: Encodable, Equatable, Sendable {
+    public var email: String
+    public var locale: String
+
+    public init(email: String, locale: String = "") {
+        self.email = email
+        self.locale = locale
+    }
+}
+
+public struct PasswordResetRequestResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var cooldownSec: Int
+    public var expiresInSec: Int
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case cooldownSec = "cooldown_sec"
+        case expiresInSec = "expires_in_sec"
+    }
+
+    public init(ok: Bool = true, cooldownSec: Int = 60, expiresInSec: Int = 600) {
+        self.ok = ok
+        self.cooldownSec = cooldownSec
+        self.expiresInSec = expiresInSec
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+        cooldownSec = try c.decodeIfPresent(Int.self, forKey: .cooldownSec) ?? 60
+        expiresInSec = try c.decodeIfPresent(Int.self, forKey: .expiresInSec) ?? 600
+    }
+}
+
+public struct PasswordResetConfirmBody: Encodable, Equatable, Sendable {
+    public var email: String
+    public var code: String
+    public var newPassword: String
+
+    enum CodingKeys: String, CodingKey {
+        case email, code
+        case newPassword = "new_password"
+    }
+
+    public init(email: String, code: String, newPassword: String) {
+        self.email = email
+        self.code = code
+        self.newPassword = newPassword
+    }
+}
+
+public struct ChangePasswordBody: Encodable, Equatable, Sendable {
+    public var currentPassword: String
+    public var newPassword: String
+
+    enum CodingKeys: String, CodingKey {
+        case currentPassword = "current_password"
+        case newPassword = "new_password"
+    }
+
+    public init(currentPassword: String, newPassword: String) {
+        self.currentPassword = currentPassword
+        self.newPassword = newPassword
+    }
+}
+
+public struct ChangePasswordResponse: Codable, Sendable {
+    public var ok: Bool
+    public var accessToken: String
+    public var refreshToken: String
+    public var tokenType: String?
+    public var expiresIn: Int64
+    public var user: User
+
+    enum CodingKeys: String, CodingKey {
+        case ok, user
+        case accessToken = "access_token"
+        case refreshToken = "refresh_token"
+        case tokenType = "token_type"
+        case expiresIn = "expires_in"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+        accessToken = try c.decode(String.self, forKey: .accessToken)
+        refreshToken = try c.decode(String.self, forKey: .refreshToken)
+        tokenType = try c.decodeIfPresent(String.self, forKey: .tokenType)
+        expiresIn = try c.decode(Int64.self, forKey: .expiresIn)
+        user = try c.decode(User.self, forKey: .user)
+    }
+
+    public func toAuthResponse() -> AuthResponse {
+        AuthResponse(
+            accessToken: accessToken,
+            refreshToken: refreshToken,
+            tokenType: tokenType,
+            expiresIn: expiresIn,
+            user: user
+        )
+    }
+}
+
 public struct DeviceListResponse: Codable, Sendable {
     public var devices: [Device]
 
@@ -2413,6 +2517,60 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+public struct AgentHistoryToolItem: Codable, Equatable, Sendable {
+    public var name: String
+    public var summary: String
+    public var status: String
+
+    public init(name: String, summary: String = "", status: String = "") {
+        self.name = name
+        self.summary = summary
+        self.status = status
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+    }
+}
+
+public struct AgentHistoryMessage: Codable, Equatable, Sendable {
+    public var role: String
+    public var text: String
+    public var thinking: String
+    public var model: String
+    public var timestamp: Int64
+    public var tools: [AgentHistoryToolItem]
+
+    public init(
+        role: String,
+        text: String = "",
+        thinking: String = "",
+        model: String = "",
+        timestamp: Int64 = 0,
+        tools: [AgentHistoryToolItem] = []
+    ) {
+        self.role = role
+        self.text = text
+        self.thinking = thinking
+        self.model = model
+        self.timestamp = timestamp
+        self.tools = tools
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        thinking = try c.decodeIfPresent(String.self, forKey: .thinking) ?? ""
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        timestamp = try c.decodeIfPresent(Int64.self, forKey: .timestamp) ?? 0
+        tools = try c.decodeIfPresent([AgentHistoryToolItem].self, forKey: .tools) ?? []
+    }
+}
+
 public struct AgentCatalog: Codable, Equatable, Sendable {
     public var agents: [AgentDescriptor]
     public var allowedRoots: [String]
@@ -2666,6 +2824,8 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public static let typeEvent = "event"
     public static let typeHistoryList = "history_list"
     public static let typeHistory = "history"
+    public static let typeHistoryLoad = "history_load"
+    public static let typeHistoryMessages = "history_messages"
     public static let typePtyOpen = "pty_open"
     public static let typePtyReady = "pty_ready"
     public static let typePtyInput = "pty_input"
@@ -2721,6 +2881,9 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public var dirs: [AgentDirEntry]?
     public var event: AgentStreamEvent?
     public var sessions: [AgentHistoryItem]?
+    public var messages: [AgentHistoryMessage]?
+    public var hasMore: Bool?
+    public var totalMessages: Int?
     public var data: String?
     public var cols: Int?
     public var rows: Int?
@@ -2768,7 +2931,9 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public var errorCode: String?
 
     enum CodingKeys: String, CodingKey {
-        case type, cwd, prompt, mode, model, refresh, catalog, dirs, event, sessions, data, cols, rows, size, offset, sha256, attachment, replay, path, query, limit, decision, ok, message, truncated, files, artifact, tasks, task, review, error
+        case type, cwd, prompt, mode, model, refresh, catalog, dirs, event, sessions, messages, data, cols, rows, size, offset, sha256, attachment, replay, path, query, limit, decision, ok, message, truncated, files, artifact, tasks, task, review, error
+        case hasMore = "has_more"
+        case totalMessages = "total_messages"
         case requestId = "request_id"
         case runId = "run_id"
         case agentId = "agent_id"
@@ -2814,6 +2979,9 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         dirs: [AgentDirEntry]? = nil,
         event: AgentStreamEvent? = nil,
         sessions: [AgentHistoryItem]? = nil,
+        messages: [AgentHistoryMessage]? = nil,
+        hasMore: Bool? = nil,
+        totalMessages: Int? = nil,
         data: String? = nil,
         cols: Int? = nil,
         rows: Int? = nil,
@@ -2874,6 +3042,9 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         self.dirs = dirs
         self.event = event
         self.sessions = sessions
+        self.messages = messages
+        self.hasMore = hasMore
+        self.totalMessages = totalMessages
         self.data = data
         self.cols = cols
         self.rows = rows
@@ -2937,6 +3108,9 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         dirs = try c.decodeIfPresent([AgentDirEntry].self, forKey: .dirs)
         event = try c.decodeIfPresent(AgentStreamEvent.self, forKey: .event)
         sessions = try c.decodeIfPresent([AgentHistoryItem].self, forKey: .sessions)
+        messages = try c.decodeIfPresent([AgentHistoryMessage].self, forKey: .messages)
+        hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore)
+        totalMessages = try c.decodeIfPresent(Int.self, forKey: .totalMessages)
         data = try c.decodeIfPresent(String.self, forKey: .data)
         cols = try c.decodeIfPresent(Int.self, forKey: .cols)
         rows = try c.decodeIfPresent(Int.self, forKey: .rows)

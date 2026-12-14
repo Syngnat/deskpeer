@@ -36,6 +36,7 @@ type StreamRunRequest struct {
 	Agent          DetectedAgent
 	Cwd            string
 	AllowedRoots   []string
+	HomeDir        string
 	Prompt         string
 	ConversationID string
 	Mode           string
@@ -61,6 +62,7 @@ type PTYOpenRequest struct {
 	Agent          DetectedAgent
 	Cwd            string
 	AllowedRoots   []string
+	HomeDir        string
 	ConversationID string
 	Mode           string
 	Model          string
@@ -132,6 +134,9 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 	execBin, execArgs, err := resolveLaunchTarget(runtime.GOOS, absBin, args, candidateSearchDirs())
 	if err != nil {
 		return StreamRunResult{}, err
+	}
+	if strings.EqualFold(req.Agent.Kind, KindAgy) && strings.TrimSpace(req.ConversationID) != "" {
+		_ = ensureAgyConversationImportedForActiveUser(req.HomeDir, req.ConversationID)
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -418,6 +423,9 @@ func (r *Runner) OpenPTY(req PTYOpenRequest) (*terminal.Session, error) {
 	execBin, execArgs, err := resolveLaunchTarget(runtime.GOOS, absBin, args, candidateSearchDirs())
 	if err != nil {
 		return nil, err
+	}
+	if strings.EqualFold(req.Agent.Kind, KindAgy) && strings.TrimSpace(req.ConversationID) != "" {
+		_ = ensureAgyConversationImportedForActiveUser(req.HomeDir, req.ConversationID)
 	}
 
 	// Serialize start/transition so a concurrent RunStream cannot interleave

@@ -555,3 +555,74 @@ func TestAgentAttachmentUploadMessagesRoundTripAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentHistoryLoadMessagesRoundTripAndValidation(t *testing.T) {
+	valid := []AgentMessage{
+		{
+			Type:           AgentMsgHistoryLoad,
+			RequestID:      "req-hl-1",
+			AgentID:        "agy",
+			Cwd:            "/work/deskpeer",
+			ConversationID: "b659fc32-debe-49d6-8224-c9370d6d9068",
+			Limit:          40,
+		},
+		{
+			Type:           AgentMsgHistoryMessages,
+			RequestID:      "req-hl-1",
+			AgentID:        "agy",
+			Cwd:            "/work/deskpeer",
+			ConversationID: "b659fc32-debe-49d6-8224-c9370d6d9068",
+			HasMore:        true,
+			TotalMessages:  12,
+			Messages: []AgentHistoryMessage{
+				{
+					Role:      "user",
+					Text:      "Pull code and install deskpeer",
+					Timestamp: 1797221900,
+				},
+				{
+					Role:      "assistant",
+					Text:      "Pulled latest main and installed DeskPeer.",
+					Thinking:  "Checking git status first.",
+					Model:     "gemini-4",
+					Timestamp: 1797221950,
+					Tools: []AgentHistoryToolItem{
+						{Name: "run_command", Summary: "git pull", Status: "success"},
+					},
+				},
+			},
+		},
+	}
+
+	for _, msg := range valid {
+		wire, err := MarshalAgentMessage(msg)
+		if err != nil {
+			t.Fatalf("MarshalAgentMessage(%s) failed: %v", msg.Type, err)
+		}
+		got, err := UnmarshalAgentMessage(wire)
+		if err != nil {
+			t.Fatalf("UnmarshalAgentMessage(%s) failed: %v", msg.Type, err)
+		}
+		if got.Type != msg.Type || got.ConversationID != msg.ConversationID {
+			t.Fatalf("round-trip mismatch: got %+v, want %+v", got, msg)
+		}
+		if msg.Type == AgentMsgHistoryMessages {
+			if len(got.Messages) != 2 || !got.HasMore || got.TotalMessages != 12 {
+				t.Fatalf("history_messages fields mismatch: %+v", got)
+			}
+			if len(got.Messages[1].Tools) != 1 || got.Messages[1].Tools[0].Name != "run_command" {
+				t.Fatalf("history tool mismatch: %+v", got.Messages[1].Tools)
+			}
+		}
+	}
+
+	invalid := []AgentMessage{
+		{Type: AgentMsgHistoryLoad, RequestID: "missing-conv"},
+		{Type: AgentMsgHistoryMessages, TotalMessages: -1},
+	}
+	for i, msg := range invalid {
+		if err := ValidateAgentMessage(msg); err == nil {
+			t.Fatalf("invalid history_load case %d unexpectedly passed validation", i)
+		}
+	}
+}

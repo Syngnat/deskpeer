@@ -104,6 +104,8 @@ object Wire {
     const val AGENT_MSG_EVENT = "event"
     const val AGENT_MSG_HISTORY_LIST = "history_list"
     const val AGENT_MSG_HISTORY = "history"
+    const val AGENT_MSG_HISTORY_LOAD = "history_load"
+    const val AGENT_MSG_HISTORY_MESSAGES = "history_messages"
     const val AGENT_MSG_PTY_OPEN = "pty_open"
     const val AGENT_MSG_PTY_READY = "pty_ready"
     const val AGENT_MSG_PTY_INPUT = "pty_input"
@@ -513,6 +515,50 @@ data class AuthResponse(
     @SerialName("expires_in") val expiresIn: Long,
     val user: User,
 )
+
+@Serializable
+data class PasswordResetRequestBody(
+    val email: String,
+    val locale: String = "",
+)
+
+@Serializable
+data class PasswordResetRequestResponse(
+    val ok: Boolean = true,
+    @SerialName("cooldown_sec") val cooldownSec: Int = 60,
+    @SerialName("expires_in_sec") val expiresInSec: Int = 600,
+)
+
+@Serializable
+data class PasswordResetConfirmBody(
+    val email: String,
+    val code: String,
+    @SerialName("new_password") val newPassword: String,
+)
+
+@Serializable
+data class ChangePasswordBody(
+    @SerialName("current_password") val currentPassword: String,
+    @SerialName("new_password") val newPassword: String,
+)
+
+@Serializable
+data class ChangePasswordResponse(
+    val ok: Boolean = true,
+    @SerialName("access_token") val accessToken: String,
+    @SerialName("refresh_token") val refreshToken: String,
+    @SerialName("token_type") val tokenType: String = "Bearer",
+    @SerialName("expires_in") val expiresIn: Long,
+    val user: User,
+) {
+    fun toAuthResponse() = AuthResponse(
+        accessToken = accessToken,
+        refreshToken = refreshToken,
+        tokenType = tokenType,
+        expiresIn = expiresIn,
+        user = user,
+    )
+}
 
 @Serializable
 data class DeviceListResponse(val devices: List<Device> = emptyList())
@@ -1008,6 +1054,23 @@ data class AgentAttachment(
 )
 
 @Serializable
+data class AgentHistoryToolItem(
+    val name: String = "",
+    val summary: String = "",
+    val status: String = "",
+)
+
+@Serializable
+data class AgentHistoryMessage(
+    val role: String = "",
+    val text: String = "",
+    val thinking: String = "",
+    val model: String = "",
+    val timestamp: Long = 0L,
+    val tools: List<AgentHistoryToolItem> = emptyList(),
+)
+
+@Serializable
 data class AgentMessage(
     val type: String,
     @SerialName("request_id") val requestId: String? = null,
@@ -1022,6 +1085,9 @@ data class AgentMessage(
     val dirs: List<AgentDirEntry>? = null,
     val event: AgentStreamEvent? = null,
     val sessions: List<AgentHistoryItem>? = null,
+    val messages: List<AgentHistoryMessage>? = null,
+    @SerialName("has_more") val hasMore: Boolean? = null,
+    @SerialName("total_messages") val totalMessages: Int? = null,
     val data: String? = null,
     val cols: Int? = null,
     val rows: Int? = null,

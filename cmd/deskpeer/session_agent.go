@@ -77,45 +77,48 @@ type sessionAgentState struct {
 	ptyOpenSent    atomic.Bool
 	refreshPending atomic.Bool
 
-	mu                   sync.Mutex
-	catalogLoaded        bool
-	catalogFallbackTimer *time.Timer
-	viewMode             int // 0=chat stream, 1=raw CLI PTY
-	agents               []protocol.AgentDescriptor
-	selectedAgentID      string
-	selectedMode         string
-	allowedRoots         []string
-	discoveredWorkspaces []protocol.AgentDiscoveredWorkspace
-	canManageRoots       bool
-	remoteRootDraft      string
-	pendingAuthorizeCwd  string
+	mu                    sync.Mutex
+	catalogLoaded         bool
+	catalogFallbackTimer  *time.Timer
+	viewMode              int // 0=chat stream, 1=raw CLI PTY
+	agents                []protocol.AgentDescriptor
+	selectedAgentID       string
+	selectedMode          string
+	allowedRoots          []string
+	discoveredWorkspaces  []protocol.AgentDiscoveredWorkspace
+	canManageRoots        bool
+	remoteRootDraft       string
+	pendingAuthorizeCwd   string
 	pendingAuthorizeReqID string
-	currentCwd           string
-	browseDir            string
-	dirReqID             string
-	dirEntries           []protocol.AgentDirEntry
-	dirPickerOpen        bool
-	workspaceQuery       string
-	historyOpen          bool
-	historyScope         int    // 0=current workspace, 1=all workspaces
-	historyOrigin        string // ""=all, "cli", "client"
-	historyQuery         string
-	historyReqID         string
-	historyReqAgentID    string
-	conversationID       string
-	recentSessions       []protocol.AgentHistoryItem
-	messages             []*agentChatMessage
-	pendingAttachments   []*agentPendingAttachment
-	pickAttachmentsFn    func() ([]string, error)
-	activeRunID          string
-	discardedRuns        map[string]struct{}
-	discardedOrder       []string
-	draft                string
-	composerHandle       ui.Handle
-	composerFocusPending bool
-	statusBanner         string
-	errText              string
-	msgSeq               int
+	currentCwd            string
+	browseDir             string
+	dirReqID              string
+	dirEntries            []protocol.AgentDirEntry
+	dirPickerOpen         bool
+	workspaceQuery        string
+	historyOpen           bool
+	historyScope          int    // 0=current workspace, 1=all workspaces
+	historyOrigin         string // ""=all, "cli", "client"
+	historyQuery          string
+	historyReqID          string
+	historyReqAgentID     string
+	historyLoadReqID      string
+	historyLoading        bool
+	historyHasMore        bool
+	conversationID        string
+	recentSessions        []protocol.AgentHistoryItem
+	messages              []*agentChatMessage
+	pendingAttachments    []*agentPendingAttachment
+	pickAttachmentsFn     func() ([]string, error)
+	activeRunID           string
+	discardedRuns         map[string]struct{}
+	discardedOrder        []string
+	draft                 string
+	composerHandle        ui.Handle
+	composerFocusPending  bool
+	statusBanner          string
+	errText               string
+	msgSeq                int
 
 	ptyScreen          *terminal.Screen
 	ptyInput           ptyInputEncoder
@@ -653,6 +656,8 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 		}
 		as.mu.Unlock()
 		cs.updateSessionUI(func() {})
+	case protocol.AgentMsgHistoryMessages:
+		cs.handleAgentHistoryMessages(msg)
 	case protocol.AgentMsgEvent:
 		cs.handleAgentStreamEventWithMeta(msg.TaskID, msg.RunID, msg.Seq, msg.Event)
 	case protocol.AgentMsgPtyReady:
@@ -847,6 +852,9 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	if agentChanged || cwdChanged || lostSelection {
 		cancelRunID = as.discardActiveRunLocked()
 		as.conversationID = ""
+		as.historyLoadReqID = ""
+		as.historyLoading = false
+		as.historyHasMore = false
 	}
 	if cwdChanged || len(as.allowedRoots) == 0 {
 		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
@@ -928,6 +936,18 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 	as.mu.Lock()
 	if targetRunID != "" && as.isRunDiscardedLocked(targetRunID) {
 		as.mu.Unlock()
+		return
+	}
+	if reqID != "" && as.historyLoadReqID != "" && reqID == as.historyLoadReqID {
+		as.historyLoadReqID = ""
+		as.historyLoading = false
+		if strings.EqualFold(strings.TrimSpace(msg.ErrorCode), "invalid_message") {
+			// Older remote hosts do not recognize history_load yet; keep resume banner intact silently.
+			as.mu.Unlock()
+			return
+		}
+		as.mu.Unlock()
+		cs.updateSessionUI(func() {})
 		return
 	}
 	if uploadID := strings.TrimSpace(msg.UploadID); uploadID != "" {

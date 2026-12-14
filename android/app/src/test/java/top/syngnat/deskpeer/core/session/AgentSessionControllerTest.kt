@@ -12,6 +12,8 @@ import top.syngnat.deskpeer.core.model.AgentCatalog
 import top.syngnat.deskpeer.core.model.AgentDescriptor
 import top.syngnat.deskpeer.core.model.AgentDirEntry
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
+import top.syngnat.deskpeer.core.model.AgentHistoryMessage
+import top.syngnat.deskpeer.core.model.AgentHistoryToolItem
 import top.syngnat.deskpeer.core.model.AgentMessage
 import top.syngnat.deskpeer.core.model.AgentStreamEvent
 import top.syngnat.deskpeer.core.model.Wire
@@ -830,5 +832,106 @@ class AgentSessionControllerTest {
         assertTrue("explicit exit must send pty_close", sent.any { it.type == Wire.AGENT_MSG_PTY_CLOSE })
         assertEquals(AgentInteractionMode.CHAT, controller.state.value.interactionMode)
         assertFalse(controller.state.value.ptyReady)
+    }
+
+    @Test fun openAgentConversationLoadsHistoryTranscriptAndRestartsPtyOnConvChange() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { raw ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(raw, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, _ -> },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                    ),
+                ),
+            ),
+        )
+
+        // Open blank PTY first, then return to Chat.
+        controller.switchAgentMode(AgentInteractionMode.PTY)
+        val firstOpen = sent.last { it.type == Wire.AGENT_MSG_PTY_OPEN }
+        controller.handleRawMessage(encode(AgentMessage(type = Wire.AGENT_MSG_PTY_READY, requestId = firstOpen.requestId, cols = 80, rows = 28)))
+        controller.switchAgentMode(AgentInteractionMode.CHAT)
+
+        // Open a history conversation -> sends history_load and restores messages when history_messages arrives.
+        sent.clear()
+        assertTrue(
+            controller.openAgentConversation(
+                AgentHistoryItem(
+                    agentId = "claude",
+                    cwd = "/work",
+                    conversationId = "conv-hist-42",
+                    title = "Pull Code And Install Deskpeer",
+                    source = "native",
+                    origin = "client",
+                ),
+            ),
+        )
+        val loadReq = sent.lastOrNull { it.type == Wire.AGENT_MSG_HISTORY_LOAD }
+        assertNotNull(loadReq)
+        assertEquals("conv-hist-42", loadReq!!.conversationId)
+
+        // Mismatched requestId is ignored.
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    requestId = "stale-req",
+                    agentId = "claude",
+                    conversationId = "conv-hist-42",
+                    messages = listOf(AgentHistoryMessage(role = "user", text = "stale")),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.messages.isEmpty())
+
+        // Matching history_messages populates chat timeline.
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    requestId = loadReq.requestId,
+                    agentId = "claude",
+                    conversationId = "conv-hist-42",
+                    hasMore = false,
+                    totalMessages = 2,
+                    messages = listOf(
+                        AgentHistoryMessage(role = "user", text = "Pull code and build"),
+                        AgentHistoryMessage(
+                            role = "assistant",
+                            text = "Done building DeskPeer.",
+                            thinking = "Inspecting workspace.",
+                            model = "claude-sonnet",
+                            tools = listOf(AgentHistoryToolItem(name = "bash", summary = "git pull", status = "success")),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(2, controller.state.value.messages.size)
+        assertEquals(AgentMessageRole.USER, controller.state.value.messages[0].role)
+        assertEquals("Pull code and build", controller.state.value.messages[0].text)
+        assertEquals(AgentMessageRole.ASSISTANT, controller.state.value.messages[1].role)
+        assertEquals("Done building DeskPeer.", controller.state.value.messages[1].text)
+        assertEquals(1, controller.state.value.messages[1].tools.size)
+
+        // Switch to PTY -> must open with conversationId = conv-hist-42.
+        sent.clear()
+        controller.switchAgentMode(AgentInteractionMode.PTY)
+        val ptyOpen = sent.lastOrNull { it.type == Wire.AGENT_MSG_PTY_OPEN }
+        assertNotNull(ptyOpen)
+        assertEquals("conv-hist-42", ptyOpen!!.conversationId)
     }
 }

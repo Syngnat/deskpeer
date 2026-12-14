@@ -54,6 +54,7 @@ internal class AgentSessionController(
     private var catalogRequested = false
     private var pendingCatalogRequestId: String? = null
     private var pendingListDirsRequestId: String? = null
+    private var pendingHistoryLoadRequestId: String? = null
     private var pendingAddRootRequestId: String? = null
     private var pendingAddRootPath: String? = null
     private val cancelledUploadIds = HashSet<String>()
@@ -128,6 +129,7 @@ internal class AgentSessionController(
             catalogRequested = false
             pendingCatalogRequestId = null
             pendingListDirsRequestId = null
+            pendingHistoryLoadRequestId = null
             pendingAddRootRequestId = null
             pendingAddRootPath = null
             lastSnapshotRequestId = null
@@ -450,6 +452,24 @@ internal class AgentSessionController(
                     AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
                 }
             }
+            Wire.AGENT_MSG_HISTORY_MESSAGES -> {
+                val accepted = synchronized(lock) {
+                    val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
+                    val expectedReq = pendingHistoryLoadRequestId
+                    if (expectedReq != null && incomingReq != null && incomingReq != expectedReq) {
+                        false
+                    } else {
+                        if (expectedReq != null && (incomingReq == null || incomingReq == expectedReq)) {
+                            pendingHistoryLoadRequestId = null
+                        }
+                        true
+                    }
+                }
+                if (!accepted) return
+                stateFlow.update {
+                    AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
+                }
+            }
             Wire.AGENT_MSG_EVENT -> {
                 val prev = stateFlow.value
                 val incomingRunId = msg.runId?.takeIf { it.isNotBlank() }
@@ -470,6 +490,16 @@ internal class AgentSessionController(
             Wire.AGENT_MSG_ARTIFACT_CHUNK -> handleArtifactChunk(msg)
             Wire.AGENT_MSG_ARTIFACT_DONE -> handleArtifactDone(msg)
             Wire.AGENT_MSG_ERROR -> {
+                val swallowedHistoryLoadError = synchronized(lock) {
+                    val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
+                    if (incomingReq != null && incomingReq == pendingHistoryLoadRequestId) {
+                        pendingHistoryLoadRequestId = null
+                        msg.errorCode.equals("invalid_message", ignoreCase = true)
+                    } else {
+                        false
+                    }
+                }
+                if (swallowedHistoryLoadError) return
                 val match = synchronized(lock) {
                     val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
                     val isRunLess = msg.runId.isNullOrBlank()
@@ -578,6 +608,7 @@ internal class AgentSessionController(
             resetAndClosePtyState()
         }
         if (changed) {
+            synchronized(lock) { pendingHistoryLoadRequestId = null }
             refreshHistory()
         }
         if (next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
@@ -604,6 +635,7 @@ internal class AgentSessionController(
             cancelAgentRun()
         }
         if (changed) {
+            synchronized(lock) { pendingHistoryLoadRequestId = null }
             cancelPendingUploadsOnHost(prev.pendingAttachments)
         }
         val next = stateFlow.updateAndGet { AgentStreamReducer.onSelectWorkspace(it, trimmed) }
@@ -612,6 +644,7 @@ internal class AgentSessionController(
             resetAndClosePtyState()
         }
         if (changed) {
+            synchronized(lock) { pendingHistoryLoadRequestId = null }
             refreshHistory()
         }
         if (shouldResetPty && next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
@@ -883,6 +916,7 @@ internal class AgentSessionController(
             stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
             return false
         }
+        synchronized(lock) { pendingHistoryLoadRequestId = null }
         stateFlow.update {
             AgentStreamReducer.onPromptSubmitted(
                 state = it,
@@ -956,7 +990,7 @@ internal class AgentSessionController(
                     !prev.ptyExited &&
                     ptyOpenedAgentId == prev.selectedAgentId &&
                     pathsEqual(ptyOpenedCwd, prev.selectedCwd) &&
-                    (ptyOpenedConvId == prev.conversationId || ptyOpenedConvId.isBlank())
+                    ptyOpenedConvId == prev.conversationId
             }
             if (canReuse) {
                 stateFlow.update { AgentStreamReducer.onSwitchInteractionMode(it, mode) }
@@ -1030,6 +1064,28 @@ internal class AgentSessionController(
                 ptyExitCode = null,
             )
         }
+        val convId = next.conversationId.trim()
+        if (convId.isNotEmpty() && isChannelOpen()) {
+            val reqId = Wire.newId()
+            synchronized(lock) { pendingHistoryLoadRequestId = reqId }
+            val sent = sendMessage(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_LOAD,
+                    requestId = reqId,
+                    agentId = next.selectedAgentId.ifBlank { null },
+                    cwd = next.selectedCwd.ifBlank { null },
+                    conversationId = convId,
+                    limit = 40,
+                ),
+            )
+            if (!sent) {
+                synchronized(lock) {
+                    if (pendingHistoryLoadRequestId == reqId) pendingHistoryLoadRequestId = null
+                }
+            }
+        } else {
+            synchronized(lock) { pendingHistoryLoadRequestId = null }
+        }
         if (next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
             openPtyInternal(next)
         }
@@ -1038,6 +1094,7 @@ internal class AgentSessionController(
 
     fun newAgentConversation() {
         if (isClosed()) return
+        synchronized(lock) { pendingHistoryLoadRequestId = null }
         if (stateFlow.value.isRunning) {
             cancelAgentRun()
         }

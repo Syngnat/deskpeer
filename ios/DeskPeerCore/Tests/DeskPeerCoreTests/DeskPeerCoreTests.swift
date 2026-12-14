@@ -4849,4 +4849,62 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertNil(wrongCur.retryAfterSec)
     }
 
+    func testAgentHistoryMessagesDecodeAndRestoreReducer() throws {
+        let raw = Data("""
+        {
+          "type": "history_messages",
+          "request_id": "req-hl-9",
+          "agent_id": "agy",
+          "conversation_id": "conv-agy-1",
+          "has_more": true,
+          "total_messages": 6,
+          "messages": [
+            {"role": "user", "text": "Pull code and install DeskPeer"},
+            {"role": "assistant", "text": "Installed cleanly.", "thinking": "Checked repo", "model": "gemini-4", "tools": [{"name": "run_command", "summary": "git pull"}]}
+          ]
+        }
+        """.utf8)
+        let msg = try Wire.decoder.decode(AgentMessage.self, from: raw)
+        XCTAssertEqual(msg.type, AgentMessage.typeHistoryMessages)
+        XCTAssertEqual(msg.hasMore, true)
+        XCTAssertEqual(msg.totalMessages, 6)
+        XCTAssertEqual(msg.messages?.count, 2)
+        XCTAssertEqual(msg.messages?[1].tools.first?.name, "run_command")
+
+        let agy = AgentDescriptor(id: "agy", name: "Antigravity CLI", kind: "agy", available: true, supportsStream: true, supportsPty: true)
+        var st = AgentSessionState(agents: [agy], allowedRoots: ["/work"], selectedAgentId: "agy", selectedCwd: "/work")
+        st = AgentStreamReducer.openHistory(state: st, item: AgentHistoryItem(agentId: "agy", cwd: "/work", conversationId: "conv-agy-1", title: "Pull Code"))
+        st.pendingHistoryLoadRequestId = "req-hl-9"
+
+        // Stale request id is ignored.
+        let stale = AgentStreamReducer.reduce(state: st, message: AgentMessage(
+            type: AgentMessage.typeHistoryMessages,
+            requestId: "other-req",
+            conversationId: "conv-agy-1",
+            messages: [AgentHistoryMessage(role: "user", text: "stale")]
+        ))
+        XCTAssertTrue(stale.messages.isEmpty)
+
+        // Matching response restores user + assistant messages.
+        let restored = AgentStreamReducer.reduce(state: st, message: msg)
+        XCTAssertNil(restored.pendingHistoryLoadRequestId)
+        XCTAssertEqual(restored.messages.count, 2)
+        XCTAssertEqual(restored.messages[0].role, .user)
+        XCTAssertEqual(restored.messages[0].text, "Pull code and install DeskPeer")
+        XCTAssertEqual(restored.messages[1].role, .assistant)
+        XCTAssertEqual(restored.messages[1].text, "Installed cleanly.")
+        XCTAssertEqual(restored.messages[1].tools.count, 1)
+
+        // Older host returning invalid_message for pending history_load is ignored silently.
+        var oldHost = st
+        oldHost = AgentStreamReducer.reduce(state: oldHost, message: AgentMessage(
+            type: AgentMessage.typeError,
+            requestId: "req-hl-9",
+            error: "unknown agent message type",
+            errorCode: "invalid_message"
+        ))
+        XCTAssertNil(oldHost.pendingHistoryLoadRequestId)
+        XCTAssertNil(oldHost.errorBanner)
+    }
+
 }

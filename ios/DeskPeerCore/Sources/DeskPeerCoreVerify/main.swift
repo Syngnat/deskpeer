@@ -3157,6 +3157,7 @@ struct DeskPeerCoreVerify {
         try await verifyUpdateMirrorPolicy()
         try verifyRemoteHostUpdate()
         try verifyPasswordAuthModelsAndErrors()
+        try verifyAgentHistoryMessagesRestore()
 
         print("DeskPeerCoreVerify: all checks passed")
     }
@@ -4585,4 +4586,46 @@ struct DeskPeerCoreVerify {
         expect(wrongCur.status == 401 && wrongCur.code == "invalid_current_password" && wrongCur.retryAfterSec == nil, "parseApiError parses invalid_current_password")
     }
 
+    static func verifyAgentHistoryMessagesRestore() throws {
+        let raw = Data("""
+        {
+          "type": "history_messages",
+          "request_id": "req-hl-9",
+          "agent_id": "agy",
+          "conversation_id": "conv-agy-1",
+          "has_more": true,
+          "total_messages": 6,
+          "messages": [
+            {"role": "user", "text": "Pull code and install DeskPeer"},
+            {"role": "assistant", "text": "Installed cleanly.", "thinking": "Checked repo", "model": "gemini-4", "tools": [{"name": "run_command", "summary": "git pull"}]}
+          ]
+        }
+        """.utf8)
+        let msg = try Wire.decoder.decode(AgentMessage.self, from: raw)
+        expect(msg.type == AgentMessage.typeHistoryMessages && msg.messages?.count == 2 && msg.hasMore == true && msg.totalMessages == 6, "AgentMessage decodes history_messages with omitempty defaults")
+
+        let agy = AgentDescriptor(id: "agy", name: "Antigravity CLI", kind: "agy", available: true, supportsStream: true, supportsPty: true)
+        var st = AgentSessionState(agents: [agy], allowedRoots: ["/work"], selectedAgentId: "agy", selectedCwd: "/work")
+        st = AgentStreamReducer.openHistory(state: st, item: AgentHistoryItem(agentId: "agy", cwd: "/work", conversationId: "conv-agy-1", title: "Pull Code"))
+        st.pendingHistoryLoadRequestId = "req-hl-9"
+
+        let stale = AgentStreamReducer.reduce(state: st, message: AgentMessage(
+            type: AgentMessage.typeHistoryMessages,
+            requestId: "other-req",
+            conversationId: "conv-agy-1",
+            messages: [AgentHistoryMessage(role: "user", text: "stale")]
+        ))
+        expect(stale.messages.isEmpty, "history_messages ignores stale request_id")
+
+        let restored = AgentStreamReducer.reduce(state: st, message: msg)
+        expect(restored.pendingHistoryLoadRequestId == nil && restored.messages.count == 2 && restored.messages[0].text == "Pull code and install DeskPeer" && restored.messages[1].tools.count == 1, "history_messages restores user and assistant messages")
+
+        let oldHost = AgentStreamReducer.reduce(state: st, message: AgentMessage(
+            type: AgentMessage.typeError,
+            requestId: "req-hl-9",
+            error: "unknown agent message type",
+            errorCode: "invalid_message"
+        ))
+        expect(oldHost.pendingHistoryLoadRequestId == nil && oldHost.errorBanner == nil, "history_load invalid_message from older host fails silently")
+    }
 }
