@@ -299,6 +299,7 @@ exit 0
 	}
 	ag := &agent{
 		agentPolicyPath: policyPath,
+		agentNativeHome: filepath.Join(base, "empty-home"),
 		agentDetectFn: func(_ context.Context, _ agentcli.Policy) []agentcli.DetectedAgent {
 			return []agentcli.DetectedAgent{{
 				ID: agentcli.KindAgy, Name: "Mock Agy", Kind: agentcli.KindAgy,
@@ -428,6 +429,7 @@ func TestAgentRunCancelBeforeSpawnRace(t *testing.T) {
 	var releaseOnce sync.Once
 	ag := &agent{
 		agentPolicyPath: policyPath,
+		agentNativeHome: filepath.Join(base, "empty-home"),
 		agentDetectFn: func(_ context.Context, _ agentcli.Policy) []agentcli.DetectedAgent {
 			if blockNextDetect.Load() {
 				select {
@@ -518,6 +520,7 @@ done
 	}
 	ag := &agent{
 		agentPolicyPath: policyPath,
+		agentNativeHome: filepath.Join(base, "empty-home"),
 		agentDetectFn: func(_ context.Context, p agentcli.Policy) []agentcli.DetectedAgent {
 			enabled := true
 			if cfg, ok := p.FindAgentConfig(agentcli.KindAgy); ok {
@@ -658,6 +661,7 @@ func TestAgentDetectSingleflightCoalescesConcurrentConnectScans(t *testing.T) {
 
 	ag := &agent{
 		agentPolicyPath: policyPath,
+		agentNativeHome: filepath.Join(dir, "empty-home"),
 		log:             slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
@@ -829,9 +833,23 @@ func TestAgentCatalogDiscoveredWorkspacesSecurityAddRootAndNativeHistory(t *test
 		}
 	})
 
-	// 3. Trusted same-account owner sees native workspaces (allowed + unallowed), native history
-	//    strictly within AllowedRoots, and can authorize a new root via add_root.
+	// 3. Trusted same-account owner automatically has access to home + all discovered
+	//    native workspaces and native history with zero manual pre-authorization, and
+	//    can dynamically add external directories outside home via add_root.
 	t.Run("trusted_owner_sees_native_workspaces_history_and_can_add_root", func(t *testing.T) {
+		extraOutside := filepath.Join(base, "extra-outside-repo")
+		if err := os.MkdirAll(extraOutside, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		realExtra, err := filepath.EvalSymlinks(extraOutside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		extraLink := filepath.Join(base, "extra-outside-link")
+		if err := os.Symlink(extraOutside, extraLink); err != nil {
+			t.Fatal(err)
+		}
+
 		_, dc, ch, cleanup := newAgentLoopbackPair(t, ag, "ctrl-owner", true)
 		defer cleanup()
 
@@ -843,27 +861,25 @@ func TestAgentCatalogDiscoveredWorkspacesSecurityAddRootAndNativeHistory(t *test
 			t.Fatal("trusted owner should receive CanManageRoots=true")
 		}
 		if len(catMsg.Catalog.DiscoveredWorkspaces) != 2 {
-			t.Fatalf("trusted owner discovered workspaces = %+v, want 2 (allowed + unallowed)", catMsg.Catalog.DiscoveredWorkspaces)
+			t.Fatalf("trusted owner discovered workspaces = %+v, want 2", catMsg.Catalog.DiscoveredWorkspaces)
 		}
-		if !catMsg.Catalog.DiscoveredWorkspaces[0].Allowed || catMsg.Catalog.DiscoveredWorkspaces[0].Path != realAllowed {
-			t.Fatalf("first workspace should be allowed %s, got %+v", realAllowed, catMsg.Catalog.DiscoveredWorkspaces[0])
+		for _, ws := range catMsg.Catalog.DiscoveredWorkspaces {
+			if !ws.Allowed {
+				t.Fatalf("trusted owner discovered workspace %s should be allowed by default: %+v", ws.Path, ws)
+			}
 		}
-		if catMsg.Catalog.DiscoveredWorkspaces[1].Allowed || catMsg.Catalog.DiscoveredWorkspaces[1].Path != realSecret {
-			t.Fatalf("second workspace should be unallowed %s, got %+v", realSecret, catMsg.Catalog.DiscoveredWorkspaces[1])
-		}
-		// RecentSessions must contain native session in allowedProj only.
-		if len(catMsg.Catalog.RecentSessions) != 1 || catMsg.Catalog.RecentSessions[0].ConversationID != "native-allowed-1" || catMsg.Catalog.RecentSessions[0].Source != agentcli.HistorySourceNative {
-			t.Fatalf("initial recent_sessions = %+v, want only native-allowed-1 (source=native)", catMsg.Catalog.RecentSessions)
+		// RecentSessions includes both native sessions under fakeHome immediately.
+		if len(catMsg.Catalog.RecentSessions) != 2 {
+			t.Fatalf("initial recent_sessions = %+v, want both native sessions", catMsg.Catalog.RecentSessions)
 		}
 
-		// history_list also returns native Claude sessions strictly inside AllowedRoots.
+		// history_list returns both native Claude sessions immediately for trusted owners.
 		sendAgentWire(t, dc, protocol.AgentMessage{
 			Type: protocol.AgentMsgHistoryList, RequestID: "hist-native-1",
 		})
 		histMsg := recvAgentWire(t, ch)
-		if histMsg.Type != protocol.AgentMsgHistory || len(histMsg.Sessions) != 1 ||
-			histMsg.Sessions[0].ConversationID != "native-allowed-1" || histMsg.Sessions[0].Source != agentcli.HistorySourceNative {
-			t.Fatalf("history_list = %+v, want native-allowed-1", histMsg)
+		if histMsg.Type != protocol.AgentMsgHistory || len(histMsg.Sessions) != 2 {
+			t.Fatalf("history_list = %+v, want 2 native sessions", histMsg)
 		}
 
 		// Reject non-directory path for add_root.
@@ -875,24 +891,22 @@ func TestAgentCatalogDiscoveredWorkspacesSecurityAddRootAndNativeHistory(t *test
 			t.Fatalf("add_root on regular file = %+v, want invalid_workspace", fileErr)
 		}
 
-		// Authorize symlink pointing to secretProj: resolves symlink, persists policy, echoes RequestID with fresh catalog!
+		// Add symlink pointing to external repo outside fakeHome: resolves symlink, persists policy, echoes RequestID with fresh catalog!
 		sendAgentWire(t, dc, protocol.AgentMessage{
-			Type: protocol.AgentMsgAddRoot, RequestID: "owner-add-ok", Cwd: symlinkToSecret,
+			Type: protocol.AgentMsgAddRoot, RequestID: "owner-add-ok", Cwd: extraLink,
 		})
 		freshCat := recvAgentWire(t, ch)
 		if freshCat.Type != protocol.AgentMsgCatalog || freshCat.RequestID != "owner-add-ok" || freshCat.Catalog == nil {
 			t.Fatalf("add_root reply = %+v, want fresh catalog echoing request_id", freshCat)
 		}
-		if len(freshCat.Catalog.AllowedRoots) != 2 {
-			t.Fatalf("AllowedRoots after add_root = %+v, want 2 roots", freshCat.Catalog.AllowedRoots)
-		}
-		for _, ws := range freshCat.Catalog.DiscoveredWorkspaces {
-			if ws.Path == realSecret && !ws.Allowed {
-				t.Fatalf("newly added workspace %s should now have Allowed=true", realSecret)
+		var sawExtraRoot bool
+		for _, r := range freshCat.Catalog.AllowedRoots {
+			if r == realExtra {
+				sawExtraRoot = true
 			}
 		}
-		if len(freshCat.Catalog.RecentSessions) != 2 {
-			t.Fatalf("recent_sessions after add_root = %+v, want both native sessions", freshCat.Catalog.RecentSessions)
+		if !sawExtraRoot {
+			t.Fatalf("AllowedRoots after add_root = %+v, want %s included", freshCat.Catalog.AllowedRoots, realExtra)
 		}
 
 		// Disabling policy mid-session blocks subsequent add_root with forbidden.

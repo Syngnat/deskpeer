@@ -159,6 +159,8 @@ func extraSearchDirsFor(goos, homeDir, localAppData, appData string) []string {
 				filepath.Join(home, ".antigravity", "bin"),
 				filepath.Join(home, ".antigravity", "antigravity", "bin"),
 				filepath.Join(home, ".gemini", "antigravity", "bin"),
+				filepath.Join(home, ".grok", "bin"),
+				filepath.Join(home, ".dsh", "bin"),
 				filepath.Join(home, ".fnm", "aliases", "default"),
 				filepath.Join(home, ".pnpm"),
 				filepath.Join(home, ".cargo", "bin"),
@@ -188,6 +190,8 @@ func extraSearchDirsFor(goos, homeDir, localAppData, appData string) []string {
 			filepath.Join(home, ".antigravity", "bin"),
 			filepath.Join(home, ".antigravity", "antigravity", "bin"),
 			filepath.Join(home, ".gemini", "antigravity", "bin"),
+			filepath.Join(home, ".grok", "bin"),
+			filepath.Join(home, ".dsh", "bin"),
 		)
 		if goos == "darwin" {
 			dirs = append(dirs,

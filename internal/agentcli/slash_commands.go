@@ -71,6 +71,12 @@ func DiscoverSlashCommandsForHome(home, kind string) []protocol.AgentSlashComman
 			discovered = append(discovered, scanMarkdownSlashDir(filepath.Join(home, ".codex", "commands"), "/")...)
 		case KindGemini:
 			discovered = append(discovered, scanMarkdownSlashDir(filepath.Join(home, ".gemini", "commands"), "/")...)
+		case KindDeepSeek:
+			if dshHome := deepSeekHomeDir(home); dshHome != "" {
+				discovered = append(discovered, scanMarkdownSlashDir(filepath.Join(dshHome, "commands"), "/")...)
+			}
+		case KindGrok:
+			discovered = append(discovered, scanMarkdownSlashDir(filepath.Join(home, ".grok", "commands"), "/")...)
 		}
 		return nil
 	})
@@ -118,6 +124,26 @@ func builtinSlashCommands(kind string) []protocol.AgentSlashCommandInfo {
 			{Command: "/approvals", Description: "Configure approval policy"},
 			{Command: "/review", Description: "Review changes in the workspace"},
 			{Command: "/status", Description: "Show current session status"},
+		}
+	case KindDeepSeek:
+		return []protocol.AgentSlashCommandInfo{
+			{Command: "/help", Description: "Show DeepSeek Harness commands"},
+			{Command: "/model", Description: "Inspect or switch DeepSeek model"},
+			{Command: "/resume", Description: "Resume a previous harness session"},
+			{Command: "/compact", Description: "Compact conversation context"},
+			{Command: "/clear", Description: "Clear current conversation"},
+		}
+	case KindGrok:
+		return []protocol.AgentSlashCommandInfo{
+			{Command: "/help", Description: "Show Grok Build commands"},
+			{Command: "/model", Description: "Switch active Grok model"},
+			{Command: "/plan", Description: "Toggle Plan mode before editing"},
+			{Command: "/dashboard", Description: "Open Agent Dashboard for subagents"},
+			{Command: "/sessions", Description: "Browse or resume local Grok sessions"},
+			{Command: "/always-approve", Description: "Toggle automatic tool approval"},
+			{Command: "/import-claude", Description: "Import Claude Code settings and MCPs"},
+			{Command: "/minimal", Description: "Switch to minimal TUI presentation"},
+			{Command: "/fullscreen", Description: "Switch to fullscreen TUI presentation"},
 		}
 	case KindGemini:
 		return []protocol.AgentSlashCommandInfo{

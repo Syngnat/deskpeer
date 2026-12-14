@@ -71,6 +71,9 @@ type agent struct {
 	agentHistoryPath       string
 	agentNativeHome        string
 	agentPolicyMu          sync.Mutex
+	agentWorkspacesMu      sync.Mutex
+	agentWorkspacesAt      time.Time
+	agentWorkspaces        []protocol.AgentDiscoveredWorkspace
 	agentTaskMu            sync.Mutex
 	agentTasks             *agentTaskManager
 	agentBgCtx             context.Context

@@ -340,15 +340,17 @@ func (s *liveSession) executeManagedTaskRun(
 	var pendingTurnDone *protocol.AgentStreamEvent
 
 	res, err := runner.RunStream(taskCtx, agentcli.StreamRunRequest{
-		RunID:          runID,
-		Agent:          resolvedAgent,
-		Cwd:            realCwd,
-		AllowedRoots:   policy.AllowedRoots,
-		Prompt:         msg.Prompt,
-		ConversationID: msg.ConversationID,
-		Mode:           msg.Mode,
-		Model:          msg.Model,
-		Attachments:    stagedAttachments,
+		RunID:           runID,
+		Agent:           resolvedAgent,
+		Cwd:             realCwd,
+		AllowedRoots:    policy.AllowedRoots,
+		HomeDir:         s.agent.agentNativeHome,
+		Prompt:          msg.Prompt,
+		ConversationID:  msg.ConversationID,
+		Mode:            msg.Mode,
+		Model:           msg.Model,
+		ReasoningEffort: msg.ReasoningEffort,
+		Attachments:     stagedAttachments,
 		OnEvent: func(ev protocol.AgentStreamEvent) {
 			if ev.Kind == protocol.AgentEventTurnDone {
 				evCopy := ev
@@ -383,11 +385,15 @@ func (s *liveSession) executeManagedTaskRun(
 	}
 
 	if res.ConversationID != "" && (res.ConfirmedConversationID || (!res.Cancelled && res.ExitCode == 0)) && !s.isExternalGuest() {
+		historyTitle := ""
+		if strings.TrimSpace(msg.ConversationID) == "" {
+			historyTitle = fmt.Sprintf("%s", truncateTaskTitle(msg.Prompt, 80))
+		}
 		_, _ = agentcli.RecordHistory(s.agent.effectiveAgentHistoryPath(), protocol.AgentHistoryItem{
 			AgentID:        resolvedAgent.ID,
 			Cwd:            realCwd,
 			ConversationID: res.ConversationID,
-			Title:          fmt.Sprintf("%s", truncateTaskTitle(msg.Prompt, 80)),
+			Title:          historyTitle,
 			UpdatedAt:      time.Now().UTC().Unix(),
 		})
 	}

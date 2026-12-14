@@ -12,12 +12,13 @@ import (
 // whitelisted Agent CLI. All fields are validated and passed as discrete argv
 // elements — NEVER through a shell (sh -c / cmd /c).
 type CommandRequest struct {
-	Cwd            string
-	Prompt         string
-	ConversationID string
-	Mode           string
-	Model          string
-	Attachments    []StagedAttachment
+	Cwd             string
+	Prompt          string
+	ConversationID  string
+	Mode            string
+	Model           string
+	ReasoningEffort string
+	Attachments     []StagedAttachment
 }
 
 // Adapter builds direct exec argv slices for one Agent CLI kind without ever
@@ -39,6 +40,10 @@ func AdapterFor(agent DetectedAgent) (Adapter, error) {
 		return codexAdapter{}, nil
 	case KindClaude:
 		return claudeAdapter{}, nil
+	case KindDeepSeek:
+		return deepSeekAdapter{}, nil
+	case KindGrok:
+		return grokAdapter{}, nil
 	case KindGemini:
 		return geminiAdapter{}, nil
 	case KindCustom:
@@ -259,7 +264,12 @@ func (agyAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (strin
 	if strings.TrimSpace(modelStr) == "" {
 		modelStr = agent.DefaultModel
 	}
-	model, err := validateSafeToken("model", modelStr, 128)
+	effort, err := ValidateReasoningEffort(KindAgy, req.ReasoningEffort)
+	if err != nil {
+		return "", nil, err
+	}
+	resolvedModel, resolvedEffort := ResolveAgyModelAndEffort(agent, modelStr, effort)
+	model, err := validateSafeToken("model", resolvedModel, 128)
 	if err != nil {
 		return "", nil, err
 	}
@@ -276,6 +286,9 @@ func (agyAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (strin
 	}
 	if model != "" {
 		args = append(args, "--model", model)
+	}
+	if resolvedEffort != "" && (!agent.Capabilities.Probed || agent.Capabilities.AgyEffortFlag) {
+		args = append(args, "--effort", resolvedEffort)
 	}
 	args = append(args, extra...)
 	return bin, args, nil
@@ -302,7 +315,12 @@ func (agyAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (string, 
 	if strings.TrimSpace(modelStr) == "" {
 		modelStr = agent.DefaultModel
 	}
-	model, err := validateSafeToken("model", modelStr, 128)
+	effort, err := ValidateReasoningEffort(KindAgy, req.ReasoningEffort)
+	if err != nil {
+		return "", nil, err
+	}
+	resolvedModel, resolvedEffort := ResolveAgyModelAndEffort(agent, modelStr, effort)
+	model, err := validateSafeToken("model", resolvedModel, 128)
 	if err != nil {
 		return "", nil, err
 	}
@@ -319,6 +337,9 @@ func (agyAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (string, 
 	}
 	if model != "" {
 		args = append(args, "--model", model)
+	}
+	if resolvedEffort != "" && (!agent.Capabilities.Probed || agent.Capabilities.AgyEffortFlag) {
+		args = append(args, "--effort", resolvedEffort)
 	}
 	args = append(args, extra...)
 	return bin, args, nil
@@ -366,6 +387,10 @@ func (codexAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (str
 	if err != nil {
 		return "", nil, err
 	}
+	effort, err := ValidateReasoningEffort(KindCodex, req.ReasoningEffort)
+	if err != nil {
+		return "", nil, err
+	}
 	extra, err := validateExtraArgs(agent.ExtraArgs)
 	if err != nil {
 		return "", nil, err
@@ -374,6 +399,9 @@ func (codexAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (str
 	args = append(args, codexModeArgsFor(mode, agent.Capabilities)...)
 	if model != "" {
 		args = append(args, "-m", model)
+	}
+	if effort != "" {
+		args = append(args, "-c", "model_reasoning_effort="+effort)
 	}
 	args = append(args, extra...)
 	imagePaths := ImageAttachmentPaths(req.Attachments)
@@ -423,6 +451,10 @@ func (codexAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (string
 	if err != nil {
 		return "", nil, err
 	}
+	effort, err := ValidateReasoningEffort(KindCodex, req.ReasoningEffort)
+	if err != nil {
+		return "", nil, err
+	}
 	extra, err := validateExtraArgs(agent.ExtraArgs)
 	if err != nil {
 		return "", nil, err
@@ -431,6 +463,9 @@ func (codexAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (string
 	args = append(args, codexModeArgsFor(mode, agent.Capabilities)...)
 	if model != "" {
 		args = append(args, "-m", model)
+	}
+	if effort != "" {
+		args = append(args, "-c", "model_reasoning_effort="+effort)
 	}
 	args = append(args, extra...)
 	if convID != "" {
@@ -477,6 +512,10 @@ func (claudeAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (st
 	if err != nil {
 		return "", nil, err
 	}
+	effort, err := ValidateReasoningEffort(KindClaude, req.ReasoningEffort)
+	if err != nil {
+		return "", nil, err
+	}
 	extra, err := validateExtraArgs(agent.ExtraArgs)
 	if err != nil {
 		return "", nil, err
@@ -490,6 +529,9 @@ func (claudeAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (st
 	}
 	if model != "" {
 		args = append(args, "--model", model)
+	}
+	if effort != "" && (!agent.Capabilities.Probed || agent.Capabilities.ClaudeEffortFlag) {
+		args = append(args, "--effort", effort)
 	}
 	args = append(args, extra...)
 	args = append(args, "--", prompt)
@@ -521,6 +563,10 @@ func (claudeAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (strin
 	if err != nil {
 		return "", nil, err
 	}
+	effort, err := ValidateReasoningEffort(KindClaude, req.ReasoningEffort)
+	if err != nil {
+		return "", nil, err
+	}
 	extra, err := validateExtraArgs(agent.ExtraArgs)
 	if err != nil {
 		return "", nil, err
@@ -534,6 +580,9 @@ func (claudeAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (strin
 	}
 	if model != "" {
 		args = append(args, "--model", model)
+	}
+	if effort != "" && (!agent.Capabilities.Probed || agent.Capabilities.ClaudeEffortFlag) {
+		args = append(args, "--effort", effort)
 	}
 	args = append(args, extra...)
 	return bin, args, nil

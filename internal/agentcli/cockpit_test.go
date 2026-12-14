@@ -290,3 +290,31 @@ func TestGitDiffAndReviewResultStrictlyUnder56KiB(t *testing.T) {
 		t.Fatalf("review_result size %d >= 56 KiB", len(wire))
 	}
 }
+
+func TestReadWorkspaceFilePreviewResolvesBareBasenameInsideWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		realDir = dir
+	}
+	nested := filepath.Join(realDir, "frontend", "src", "studio", "DataSyncStudioApprovalModal.tsx")
+	if err := os.MkdirAll(filepath.Dir(nested), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nested, []byte("export const Modal = () => null;\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	preview, err := ReadWorkspaceFilePreview(realDir, "DataSyncStudioApprovalModal.tsx", 1, 50)
+	if err != nil {
+		t.Fatalf("expected bare basename to resolve nested workspace file, got err=%v", err)
+	}
+	if preview.Path != "frontend/src/studio/DataSyncStudioApprovalModal.tsx" || !strings.Contains(preview.Content, "export const Modal") {
+		t.Fatalf("unexpected resolved preview: %+v", preview)
+	}
+
+	// Path traversal must remain rejected.
+	if _, err := ReadWorkspaceFilePreview(realDir, "../escape.txt", 1, 50); err == nil {
+		t.Fatal("expected traversal path to be rejected")
+	}
+}

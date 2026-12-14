@@ -90,6 +90,7 @@ func scanAntigravityConversationDB(home, dbPath string, res *nativeDiscoveryResu
 		ts := parseSQLiteTimestamp(rawTime)
 		origin := classifyAntigravityOrigin(home, convID, source, appDataDir)
 		cleanTitle := sanitizeHistoryTitle(title)
+		explicitTitle := cleanTitle != ""
 		if cleanTitle == "" {
 			cleanTitle = sanitizeHistoryTitle(preview)
 		}
@@ -98,11 +99,15 @@ func scanAntigravityConversationDB(home, dbPath string, res *nativeDiscoveryResu
 				rawSummary = rawSummary[:maxAntigravitySummaryBlob]
 			}
 			cleanTitle = sanitizeHistoryTitle(extractProtobufField1String(rawSummary))
+			explicitTitle = cleanTitle != ""
 		}
 
 		dirs := decodeAntigravityWorkspaceURIs(wsURIs)
 		if len(dirs) == 0 {
 			continue
+		}
+		if wantSessions && explicitTitle && !strings.EqualFold(cleanTitle, "(untitled)") {
+			res.setExplicitTitle(KindAgy, convID, cleanTitle)
 		}
 		seenDirs := make(map[string]struct{}, len(dirs))
 		for _, dir := range dirs {

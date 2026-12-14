@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	agentMaxConcurrentUploads   = 4
-	agentMaxStagedFilesPerSess  = 24
-	agentMaxStagedBytesPerSess  = 64 * 1024 * 1024
+	agentMaxConcurrentUploads  = 4
+	agentMaxStagedFilesPerSess = 24
+	agentMaxStagedBytesPerSess = 64 * 1024 * 1024
 )
 
 type activeAgentUpload struct {
@@ -43,10 +43,10 @@ type stagedAgentUpload struct {
 }
 
 type agentUploadStore struct {
-	mu         sync.Mutex
-	inFlight   map[string]*activeAgentUpload
-	staged     map[string]stagedAgentUpload
-	totalBytes int64
+	mu          sync.Mutex
+	inFlight    map[string]*activeAgentUpload
+	staged      map[string]stagedAgentUpload
+	totalBytes  int64
 	dirsTouched map[string]struct{}
 }
 
@@ -92,7 +92,7 @@ func (s *liveSession) handleAgentUploadStart(msg protocol.AgentMessage) {
 		return
 	}
 	uploadID := strings.TrimSpace(msg.UploadID)
-	policy, err := s.agent.loadAgentCLIPolicy()
+	policy, _, err := s.loadEffectiveAgentPolicy()
 	if err != nil {
 		s.sendAgentUploadError(msg.RequestID, uploadID, "policy_error", err.Error())
 		return

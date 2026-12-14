@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -21,6 +22,7 @@ const (
 	maxTranscriptMsgThinkBytes  = 1536
 	maxTranscriptToolsPerMsg    = 12
 	maxTranscriptToolSumBytes   = 140
+	maxTranscriptToolOutBytes   = 1024
 	maxTranscriptCodexScanFiles = 120
 )
 
@@ -83,13 +85,21 @@ func LoadConversationTranscriptForHome(
 			rawMsgs, fileTruncated = loadClaudeTranscript(home, policy, safeID)
 		case KindCodex:
 			rawMsgs, fileTruncated = loadCodexTranscript(home, policy, safeID)
+		case KindGrok:
+			rawMsgs, fileTruncated = loadGrokTranscript(home, policy, safeID)
+		case KindDeepSeek:
+			rawMsgs, fileTruncated = loadDeepSeekTranscript(home, policy, safeID)
 		default:
-			// Custom or unrecognized agent: try Antigravity/Claude/Codex fallback if matching ID exists.
+			// Custom or unrecognized agent: try built-in stores if matching ID exists.
 			if msgs, trunc := loadAgyTranscript(home, policy, safeID); len(msgs) > 0 {
 				rawMsgs, fileTruncated = msgs, trunc
 			} else if msgs, trunc := loadClaudeTranscript(home, policy, safeID); len(msgs) > 0 {
 				rawMsgs, fileTruncated = msgs, trunc
 			} else if msgs, trunc := loadCodexTranscript(home, policy, safeID); len(msgs) > 0 {
+				rawMsgs, fileTruncated = msgs, trunc
+			} else if msgs, trunc := loadGrokTranscript(home, policy, safeID); len(msgs) > 0 {
+				rawMsgs, fileTruncated = msgs, trunc
+			} else if msgs, trunc := loadDeepSeekTranscript(home, policy, safeID); len(msgs) > 0 {
 				rawMsgs, fileTruncated = msgs, trunc
 			}
 		}
@@ -136,7 +146,19 @@ func loadAgyTranscript(home string, policy Policy, convID string) ([]protocol.Ag
 
 	var msgs []protocol.AgentHistoryMessage
 	var curAssistant *protocol.AgentHistoryMessage
+	var pendingToolIdx []int
+	var fullContentByStep map[int]string
+	fullLoaded := false
+	lookupFullContent := func(stepIdx int) string {
+		if !fullLoaded {
+			fullLoaded = true
+			fullPath := filepath.Join(filepath.Dir(bestPath), "transcript_full.jsonl")
+			fullContentByStep = loadAgyFullContentByStep(fullPath)
+		}
+		return fullContentByStep[stepIdx]
+	}
 	flushAssistant := func() {
+		pendingToolIdx = nil
 		if curAssistant == nil {
 			return
 		}
@@ -153,13 +175,16 @@ func loadAgyTranscript(home string, policy Policy, convID string) ([]protocol.Ag
 			return
 		}
 		var row struct {
-			Type      string          `json:"type"`
-			Source    string          `json:"source"`
-			CreatedAt json.RawMessage `json:"created_at"`
-			Model     string          `json:"model"`
-			Content   string          `json:"content"`
-			Thinking  string          `json:"thinking"`
-			ToolCalls []struct {
+			StepIndex       int             `json:"step_index"`
+			Type            string          `json:"type"`
+			Source          string          `json:"source"`
+			Status          string          `json:"status"`
+			CreatedAt       json.RawMessage `json:"created_at"`
+			Model           string          `json:"model"`
+			Content         string          `json:"content"`
+			Thinking        string          `json:"thinking"`
+			TruncatedFields []string        `json:"truncated_fields"`
+			ToolCalls       []struct {
 				Name string         `json:"name"`
 				Args map[string]any `json:"args"`
 			} `json:"tool_calls"`
@@ -182,6 +207,11 @@ func loadAgyTranscript(home string, policy Policy, convID string) ([]protocol.Ag
 			})
 		case "PLANNER_RESPONSE":
 			content := strings.TrimSpace(row.Content)
+			if content != "" && (hasTruncatedField(row.TruncatedFields, "content") || strings.Contains(content, "<truncated ")) {
+				if full := strings.TrimSpace(lookupFullContent(row.StepIndex)); full != "" {
+					content = full
+				}
+			}
 			thinking := strings.TrimSpace(row.Thinking)
 			if content == "" && thinking == "" && len(row.ToolCalls) == 0 {
 				return
@@ -198,12 +228,15 @@ func loadAgyTranscript(home string, policy Policy, convID string) ([]protocol.Ag
 			if thinking != "" {
 				curAssistant.Thinking = appendTranscriptSection(curAssistant.Thinking, thinking, "\n\n", maxTranscriptMsgThinkBytes)
 			}
+			pendingToolIdx = pendingToolIdx[:0]
 			for _, tc := range row.ToolCalls {
-				if len(curAssistant.Tools) >= maxTranscriptToolsPerMsg {
-					break
-				}
 				name := strings.TrimSpace(tc.Name)
-				if name == "" {
+				if name == "" || isInternalAgyMetaTool(name) {
+					pendingToolIdx = append(pendingToolIdx, -1)
+					continue
+				}
+				if len(curAssistant.Tools) >= maxTranscriptToolsPerMsg {
+					pendingToolIdx = append(pendingToolIdx, -1)
 					continue
 				}
 				curAssistant.Tools = append(curAssistant.Tools, protocol.AgentHistoryToolItem{
@@ -211,14 +244,77 @@ func loadAgyTranscript(home string, policy Policy, convID string) ([]protocol.Ag
 					Summary: summarizeToolArgsMap(tc.Args),
 					Status:  "success",
 				})
+				pendingToolIdx = append(pendingToolIdx, len(curAssistant.Tools)-1)
 			}
 			if content != "" {
 				curAssistant.Text = appendTranscriptSection(curAssistant.Text, content, "\n\n", maxTranscriptMsgTextBytes*2)
+			}
+		case "GENERIC":
+			if curAssistant == nil || len(pendingToolIdx) == 0 {
+				return
+			}
+			idx := pendingToolIdx[0]
+			pendingToolIdx = pendingToolIdx[1:]
+			if idx < 0 || idx >= len(curAssistant.Tools) {
+				return
+			}
+			if out := cleanHistoryToolOutput(row.Content); out != "" {
+				curAssistant.Tools[idx].Output = truncateUTF8Transcript(out, maxTranscriptToolOutBytes)
+			}
+			if strings.EqualFold(strings.TrimSpace(row.Status), "ERROR") {
+				curAssistant.Tools[idx].Status = "error"
 			}
 		}
 	})
 	flushAssistant()
 	return msgs, fileTruncated
+}
+
+func isInternalAgyMetaTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "update_focus", "update_steps":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasTruncatedField(fields []string, target string) bool {
+	for _, f := range fields {
+		if strings.EqualFold(strings.TrimSpace(f), target) {
+			return true
+		}
+	}
+	return false
+}
+
+func loadAgyFullContentByStep(fullPath string) map[int]string {
+	info, err := os.Lstat(fullPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	data, _, err := readBoundedTailWithFlag(fullPath, maxTranscriptTailBytes)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	out := make(map[int]string)
+	scanLinesSkippingOversized(data, maxTranscriptScanLineBytes, func(line []byte) {
+		if len(line) == 0 || line[0] != '{' {
+			return
+		}
+		var row struct {
+			StepIndex int    `json:"step_index"`
+			Type      string `json:"type"`
+			Content   string `json:"content"`
+		}
+		if err := json.Unmarshal(line, &row); err != nil {
+			return
+		}
+		if strings.EqualFold(strings.TrimSpace(row.Type), "PLANNER_RESPONSE") && strings.TrimSpace(row.Content) != "" {
+			out[row.StepIndex] = row.Content
+		}
+	})
+	return out
 }
 
 // agySessionAllowedByPolicy checks whether convID is listed in Antigravity's
@@ -331,7 +427,9 @@ func loadClaudeTranscript(home string, policy Policy, convID string) ([]protocol
 
 	var msgs []protocol.AgentHistoryMessage
 	var curAssistant *protocol.AgentHistoryMessage
+	toolIdxByID := make(map[string]int)
 	flushAssistant := func() {
+		clear(toolIdxByID)
 		if curAssistant == nil {
 			return
 		}
@@ -369,6 +467,9 @@ func loadClaudeTranscript(home string, policy Policy, convID string) ([]protocol
 
 		switch role {
 		case "user":
+			if curAssistant != nil && len(toolIdxByID) > 0 {
+				applyClaudeToolResults(row.Message.Content, curAssistant, toolIdxByID)
+			}
 			text := extractClaudeUserMessageText(row.Message.Content)
 			if text == "" {
 				return
@@ -380,7 +481,7 @@ func loadClaudeTranscript(home string, policy Policy, convID string) ([]protocol
 				Timestamp: ts,
 			})
 		case "assistant":
-			text, thinking, tools := extractClaudeAssistantContent(row.Message.Content)
+			text, thinking, tools, toolIDs := extractClaudeAssistantContent(row.Message.Content)
 			if text == "" && thinking == "" && len(tools) == 0 {
 				return
 			}
@@ -396,11 +497,14 @@ func loadClaudeTranscript(home string, policy Policy, convID string) ([]protocol
 			if thinking != "" {
 				curAssistant.Thinking = appendTranscriptSection(curAssistant.Thinking, thinking, "\n\n", maxTranscriptMsgThinkBytes)
 			}
-			for _, tc := range tools {
+			for i, tc := range tools {
 				if len(curAssistant.Tools) >= maxTranscriptToolsPerMsg {
 					break
 				}
 				curAssistant.Tools = append(curAssistant.Tools, tc)
+				if i < len(toolIDs) && toolIDs[i] != "" {
+					toolIdxByID[toolIDs[i]] = len(curAssistant.Tools) - 1
+				}
 			}
 			if text != "" {
 				curAssistant.Text = appendTranscriptSection(curAssistant.Text, text, "\n\n", maxTranscriptMsgTextBytes*2)
@@ -469,34 +573,36 @@ func extractClaudeUserMessageText(raw json.RawMessage) string {
 	return strings.TrimSpace(strings.Join(parts, "\n"))
 }
 
-func extractClaudeAssistantContent(raw json.RawMessage) (string, string, []protocol.AgentHistoryToolItem) {
+func extractClaudeAssistantContent(raw json.RawMessage) (string, string, []protocol.AgentHistoryToolItem, []string) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
-		return "", "", nil
+		return "", "", nil, nil
 	}
 	if trimmed[0] == '"' {
 		var s string
 		if err := json.Unmarshal(raw, &s); err == nil {
-			return strings.TrimSpace(s), "", nil
+			return strings.TrimSpace(s), "", nil, nil
 		}
-		return "", "", nil
+		return "", "", nil, nil
 	}
 	if trimmed[0] != '[' {
-		return "", "", nil
+		return "", "", nil, nil
 	}
 	var blocks []struct {
 		Type     string         `json:"type"`
+		ID       string         `json:"id"`
 		Text     string         `json:"text"`
 		Thinking string         `json:"thinking"`
 		Name     string         `json:"name"`
 		Input    map[string]any `json:"input"`
 	}
 	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return "", "", nil
+		return "", "", nil, nil
 	}
 	var textParts []string
 	var thinkParts []string
 	var tools []protocol.AgentHistoryToolItem
+	var toolIDs []string
 	for _, b := range blocks {
 		switch strings.ToLower(strings.TrimSpace(b.Type)) {
 		case "text":
@@ -514,30 +620,91 @@ func extractClaudeAssistantContent(raw json.RawMessage) (string, string, []proto
 					Summary: summarizeToolArgsMap(b.Input),
 					Status:  "success",
 				})
+				toolIDs = append(toolIDs, strings.TrimSpace(b.ID))
 			}
 		}
 	}
 	return strings.TrimSpace(strings.Join(textParts, "\n\n")),
 		strings.TrimSpace(strings.Join(thinkParts, "\n\n")),
-		tools
+		tools,
+		toolIDs
+}
+
+func applyClaudeToolResults(raw json.RawMessage, cur *protocol.AgentHistoryMessage, toolIdxByID map[string]int) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed[0] != '[' {
+		return
+	}
+	var blocks []struct {
+		Type      string          `json:"type"`
+		ToolUseID string          `json:"tool_use_id"`
+		IsError   bool            `json:"is_error"`
+		Content   json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return
+	}
+	for _, b := range blocks {
+		if !strings.EqualFold(strings.TrimSpace(b.Type), "tool_result") {
+			continue
+		}
+		idx, ok := toolIdxByID[strings.TrimSpace(b.ToolUseID)]
+		if !ok || idx < 0 || idx >= len(cur.Tools) {
+			continue
+		}
+		if b.IsError {
+			cur.Tools[idx].Status = "error"
+		}
+		var out string
+		cStr := strings.TrimSpace(string(b.Content))
+		if len(cStr) > 0 && cStr[0] == '"' {
+			_ = json.Unmarshal(b.Content, &out)
+		} else if len(cStr) > 0 && cStr[0] == '[' {
+			var parts []struct {
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(b.Content, &parts) == nil {
+				var buf []string
+				for _, p := range parts {
+					if t := strings.TrimSpace(p.Text); t != "" {
+						buf = append(buf, t)
+					}
+				}
+				out = strings.Join(buf, "\n")
+			}
+		}
+		if cleaned := cleanHistoryToolOutput(out); cleaned != "" {
+			cur.Tools[idx].Output = truncateUTF8Transcript(cleaned, maxTranscriptToolOutBytes)
+		}
+	}
+}
+
+func cleanHistoryToolOutput(raw string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	if s == "" || strings.EqualFold(s, "ok") {
+		return ""
+	}
+	return s
 }
 
 func loadCodexTranscript(home string, policy Policy, convID string) ([]protocol.AgentHistoryMessage, bool) {
 	sessionsDir := filepath.Join(home, ".codex", "sessions")
 	filePath := findCodexSessionFile(sessionsDir, policy, convID)
 	if filePath == "" {
-		return nil, false
+		return loadCodexSQLiteTranscript(home, policy, convID)
 	}
 
 	data, fileTruncated, err := readBoundedTailWithFlag(filePath, maxTranscriptTailBytes)
 	if err != nil || len(data) == 0 {
-		return nil, false
+		return loadCodexSQLiteTranscript(home, policy, convID)
 	}
 
 	var msgs []protocol.AgentHistoryMessage
 	var fallbackMsgs []protocol.AgentHistoryMessage
 	var curAssistant *protocol.AgentHistoryMessage
+	codexToolByCallID := make(map[string]int)
 	flushAssistant := func() {
+		clear(codexToolByCallID)
 		if curAssistant == nil {
 			return
 		}
@@ -559,8 +726,10 @@ func loadCodexTranscript(home string, policy Policy, convID string) ([]protocol.
 			Payload   struct {
 				Type      string          `json:"type"`
 				Role      string          `json:"role"`
+				CallID    string          `json:"call_id"`
 				Name      string          `json:"name"`
 				Arguments string          `json:"arguments"`
+				Output    string          `json:"output"`
 				Message   string          `json:"message"`
 				Content   json.RawMessage `json:"content"`
 				Summary   json.RawMessage `json:"summary"`
@@ -635,6 +804,24 @@ func loadCodexTranscript(home string, policy Policy, convID string) ([]protocol.
 					Summary: summarizeToolArgsJSON(env.Payload.Arguments),
 					Status:  "success",
 				})
+				if cid := strings.TrimSpace(env.Payload.CallID); cid != "" {
+					codexToolByCallID[cid] = len(curAssistant.Tools) - 1
+				}
+			}
+		case "function_call_output":
+			if curAssistant == nil || len(curAssistant.Tools) == 0 {
+				return
+			}
+			idx := len(curAssistant.Tools) - 1
+			if cid := strings.TrimSpace(env.Payload.CallID); cid != "" {
+				if mapped, ok := codexToolByCallID[cid]; ok {
+					idx = mapped
+				}
+			}
+			if idx >= 0 && idx < len(curAssistant.Tools) {
+				if out := cleanHistoryToolOutput(env.Payload.Output); out != "" {
+					curAssistant.Tools[idx].Output = truncateUTF8Transcript(out, maxTranscriptToolOutBytes)
+				}
 			}
 		case "reasoning":
 			txt := extractCodexReasoningSummary(env.Payload.Summary)
@@ -653,6 +840,9 @@ func loadCodexTranscript(home string, policy Policy, convID string) ([]protocol.
 	flushAssistant()
 	if len(msgs) == 0 && len(fallbackMsgs) > 0 {
 		return fallbackMsgs, fileTruncated
+	}
+	if len(msgs) == 0 {
+		return loadCodexSQLiteTranscript(home, policy, convID)
 	}
 	return msgs, fileTruncated
 }
@@ -797,8 +987,28 @@ func extractCodexMessageContent(raw json.RawMessage, isUser bool) string {
 
 func extractCodexReasoningSummary(raw json.RawMessage) string {
 	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" || trimmed[0] != '[' {
+	if trimmed == "" || trimmed == "null" {
 		return ""
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			return strings.TrimSpace(s)
+		}
+		return ""
+	}
+	if trimmed[0] != '[' {
+		return ""
+	}
+	var strItems []string
+	if err := json.Unmarshal(raw, &strItems); err == nil {
+		var parts []string
+		for _, s := range strItems {
+			if t := strings.TrimSpace(s); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		return strings.TrimSpace(strings.Join(parts, "\n"))
 	}
 	var items []struct {
 		Text string `json:"text"`
@@ -869,19 +1079,58 @@ func summarizeToolArgsMap(args map[string]any) string {
 	}
 	for _, key := range []string{
 		"CommandLine", "command", "cmd",
-		"Path", "TargetFile", "AbsolutePath", "file_path", "path",
-		"Query", "query", "pattern", "Description", "Role", "url",
+		"Path", "TargetFile", "AbsolutePath", "file_path", "path", "file", "filename", "target",
+		"Query", "query", "pattern", "Description", "Role", "url", "workdir",
 	} {
-		if val, ok := args[key]; ok {
-			if s, ok := val.(string); ok {
-				s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
-				if s != "" {
-					return truncateUTF8Transcript(s, maxTranscriptToolSumBytes)
-				}
-			}
+		val, ok := args[key]
+		if !ok || val == nil {
+			continue
+		}
+		if s := extractToolArgValueString(val); s != "" {
+			return truncateUTF8Transcript(s, maxTranscriptToolSumBytes)
 		}
 	}
 	return ""
+}
+
+func extractToolArgValueString(val any) string {
+	switch v := val.(type) {
+	case string:
+		s := unquoteTranscriptToolArg(v)
+		return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, elem := range v {
+			if es, ok := elem.(string); ok {
+				if t := strings.TrimSpace(unquoteTranscriptToolArg(es)); t != "" {
+					parts = append(parts, t)
+				}
+			}
+		}
+		// Unwrap Codex shell wrapper ["bash", "-lc", "<cmd>"] into "<cmd>".
+		if len(parts) >= 3 && (parts[0] == "bash" || parts[0] == "sh" || parts[0] == "zsh" || strings.HasSuffix(parts[0], "/bash") || strings.HasSuffix(parts[0], "/sh")) &&
+			(parts[1] == "-lc" || parts[1] == "-c") {
+			return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(parts[2], "\r", " "), "\n", " "))
+		}
+		if len(parts) > 0 {
+			return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(strings.Join(parts, " "), "\r", " "), "\n", " "))
+		}
+	}
+	return ""
+}
+
+func unquoteTranscriptToolArg(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		if uq, err := strconv.Unquote(s); err == nil {
+			return uq
+		}
+		inner := s[1 : len(s)-1]
+		inner = strings.ReplaceAll(inner, `\\`, `\`)
+		inner = strings.ReplaceAll(inner, `\"`, `"`)
+		return inner
+	}
+	return s
 }
 
 func appendTranscriptSection(base, addition, sep string, maxBytes int) string {
@@ -949,6 +1198,7 @@ func packTranscriptMessages(
 		}
 		for j := range m.Tools {
 			m.Tools[j].Summary = truncateUTF8Transcript(strings.TrimSpace(m.Tools[j].Summary), maxTranscriptToolSumBytes)
+			m.Tools[j].Output = truncateUTF8Transcript(strings.TrimSpace(m.Tools[j].Output), maxTranscriptToolOutBytes)
 		}
 		wire, err := json.Marshal(m)
 		if err != nil {

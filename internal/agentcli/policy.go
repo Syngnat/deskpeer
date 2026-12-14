@@ -16,16 +16,18 @@ import (
 )
 
 const (
-	PolicyVersion  = 1
+	PolicyVersion  = 2
 	MaxListSubdirs = 200
 )
 
 const (
-	KindAgy    = "agy"
-	KindCodex  = "codex"
-	KindClaude = "claude"
-	KindGemini = "gemini"
-	KindCustom = "custom"
+	KindAgy      = "agy"
+	KindCodex    = "codex"
+	KindClaude   = "claude"
+	KindDeepSeek = "deepseek"
+	KindGrok     = "grok"
+	KindGemini   = "gemini"
+	KindCustom   = "custom"
 )
 
 const (
@@ -69,12 +71,15 @@ type Policy struct {
 	UpdatedAt          int64         `json:"updated_at,omitempty"`
 }
 
-// DefaultPolicy returns the fail-closed default policy: disabled, no external
-// guest access, and empty allowed roots (explicit opt-in only).
+// DefaultPolicy returns the default host policy: enabled out-of-the-box for
+// trusted same-account owners (all installed built-in CLIs auto-enabled; owner
+// sessions automatically cover $HOME and discovered workspaces while extra
+// directories can be added directly inside the Remote Agent UI), and
+// fail-closed for external guests.
 func DefaultPolicy() Policy {
 	return Policy{
 		Version:            PolicyVersion,
-		Enabled:            false,
+		Enabled:            true,
 		AllowExternalGuest: false,
 		AllowedRoots:       nil,
 		Agents:             nil,
@@ -157,6 +162,13 @@ func LoadPolicy(path string) (Policy, error) {
 	var policy Policy
 	if err := json.Unmarshal(data, &policy); err != nil {
 		return Policy{}, fmt.Errorf("decode agent cli policy: %w", err)
+	}
+	// Legacy v1 policy files defaulted to Enabled: false before the host
+	// Settings toggle was removed. Auto-enable legacy v1 policies so upgraded
+	// hosts work immediately without a settings switch, while preserving
+	// explicit v2+ CLI disables (`deskpeer-agent agents disable`).
+	if policy.Version < PolicyVersion && !policy.Enabled {
+		policy.Enabled = true
 	}
 	return normalizePolicy(policy), nil
 }
@@ -248,7 +260,7 @@ func normalizePolicy(p Policy) Policy {
 
 func isBuiltInKind(kind string) bool {
 	switch kind {
-	case KindAgy, KindCodex, KindClaude, KindGemini:
+	case KindAgy, KindCodex, KindClaude, KindDeepSeek, KindGrok, KindGemini:
 		return true
 	default:
 		return false
@@ -328,6 +340,10 @@ func (p *Policy) UpsertAgentOverride(cfg AgentConfig) error {
 			mode, err = validateCodexMode(mode)
 		case KindGemini:
 			mode, err = validateGeminiMode(mode)
+		case KindDeepSeek:
+			mode, err = validateDeepSeekMode(mode)
+		case KindGrok:
+			mode, err = validateGrokMode(mode)
 		default:
 			mode, err = validateSafeToken("default_mode", mode, 128)
 		}
@@ -555,6 +571,64 @@ func (p *Policy) RemoveAllowedRoot(dir string) bool {
 		p.AllowedRoots = out
 	}
 	return removed
+}
+
+// EffectiveUserHomeDir returns the active user's home directory, resolving the
+// active console user on Windows LocalSystem services.
+func EffectiveUserHomeDir() string {
+	return effectiveUserHomeDir()
+}
+
+// ExpandOwnerPolicyForHome enriches policy.AllowedRoots for trusted
+// same-account owner sessions so remote Agent CLI works out-of-the-box without
+// manual pre-authorization in Settings. Explicit roots come first, followed by
+// the active user's home directory and any discovered native workspaces not
+// already covered by an existing root (e.g. repos on D:\ on Windows).
+// External guests and untrusted sessions MUST NOT call this helper.
+func ExpandOwnerPolicyForHome(policy Policy, home string, discovered []protocol.AgentDiscoveredWorkspace) Policy {
+	out := policy
+	roots := make([]string, 0, len(policy.AllowedRoots)+len(discovered)+1)
+	seen := make(map[string]struct{}, len(policy.AllowedRoots)+len(discovered)+1)
+	appendRoot := func(raw string) {
+		canon, ok := canonicalExistingDir(raw)
+		if !ok {
+			return
+		}
+		key := pathDedupKey(canon)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		roots = append(roots, canon)
+	}
+	for _, r := range policy.AllowedRoots {
+		appendRoot(r)
+	}
+	appendIfUncovered := func(raw string) {
+		canon, ok := canonicalExistingDir(raw)
+		if !ok {
+			return
+		}
+		if len(roots) > 0 {
+			if _, err := ValidateWorkspaceDir(canon, roots); err == nil {
+				return
+			}
+		}
+		appendRoot(canon)
+	}
+	_ = withConsoleUserImpersonation(func() error {
+		if strings.TrimSpace(home) != "" {
+			appendIfUncovered(home)
+		}
+		for _, ws := range discovered {
+			appendIfUncovered(ws.Path)
+		}
+		return nil
+	})
+	if len(roots) > 0 {
+		out.AllowedRoots = roots
+	}
+	return out
 }
 
 // ValidateWorkspaceDir verifies that cwd is an existing directory contained

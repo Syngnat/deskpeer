@@ -29,20 +29,20 @@ var (
 )
 
 var skippedSearchDirs = map[string]bool{
-	".git":                 true,
-	"node_modules":         true,
+	".git":                  true,
+	"node_modules":          true,
 	".deskpeer-attachments": true,
-	"dist":                 true,
-	"build":                true,
-	"target":               true,
-	".gradle":              true,
-	".build":               true,
-	"DerivedData":          true,
-	"__pycache__":          true,
-	".venv":                true,
-	"venv":                 true,
-	".next":                true,
-	".nuxt":                true,
+	"dist":                  true,
+	"build":                 true,
+	"target":                true,
+	".gradle":               true,
+	".build":                true,
+	"DerivedData":           true,
+	"__pycache__":           true,
+	".venv":                 true,
+	"venv":                  true,
+	".next":                 true,
+	".nuxt":                 true,
 }
 
 // ResolveWorkspaceFile validates that rawRelPath resolves strictly inside
@@ -129,8 +129,24 @@ func ResolveWorkspaceFile(realCwd, rawRelPath string) (absPath, relSlash string,
 
 // ReadWorkspaceFilePreview reads a bounded line range of a UTF-8/text file
 // inside realCwd, rejecting binaries, symlinks, and oversized payloads.
+// When rawRelPath is a bare filename not present at workspace root, it safely
+// resolves an exact basename match inside realCwd (re-validated via
+// ResolveWorkspaceFile so symlink/reparse containment is always enforced).
 func ReadWorkspaceFilePreview(realCwd, rawRelPath string, startLine, maxLines int) (protocol.AgentFilePreview, error) {
 	absPath, relSlash, err := ResolveWorkspaceFile(realCwd, rawRelPath)
+	if errors.Is(err, ErrFileNotFound) {
+		trimmed := strings.TrimSpace(rawRelPath)
+		if trimmed != "" && !strings.ContainsAny(trimmed, `/\`) && trimmed != "." && trimmed != ".." {
+			if matches, sErr := SearchWorkspaceFiles(realCwd, trimmed, 20); sErr == nil {
+				for _, m := range matches {
+					if strings.EqualFold(filepath.Base(m.Path), trimmed) {
+						absPath, relSlash, err = ResolveWorkspaceFile(realCwd, m.Path)
+						break
+					}
+				}
+			}
+		}
+	}
 	if err != nil {
 		return protocol.AgentFilePreview{}, err
 	}

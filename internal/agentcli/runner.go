@@ -32,17 +32,18 @@ var (
 
 // StreamRunRequest configures a single non-interactive streaming Agent CLI run.
 type StreamRunRequest struct {
-	RunID          string
-	Agent          DetectedAgent
-	Cwd            string
-	AllowedRoots   []string
-	HomeDir        string
-	Prompt         string
-	ConversationID string
-	Mode           string
-	Model          string
-	Attachments    []StagedAttachment
-	OnEvent        func(protocol.AgentStreamEvent)
+	RunID           string
+	Agent           DetectedAgent
+	Cwd             string
+	AllowedRoots    []string
+	HomeDir         string
+	Prompt          string
+	ConversationID  string
+	Mode            string
+	Model           string
+	ReasoningEffort string
+	Attachments     []StagedAttachment
+	OnEvent         func(protocol.AgentStreamEvent)
 	// OnPTYClosed, when non-nil, is invoked right as RunStream tears down an
 	// active restricted PTY after pre-flight validation succeeds.
 	OnPTYClosed func()
@@ -59,15 +60,16 @@ type StreamRunResult struct {
 
 // PTYOpenRequest configures a restricted PTY launch for a whitelisted Agent CLI.
 type PTYOpenRequest struct {
-	Agent          DetectedAgent
-	Cwd            string
-	AllowedRoots   []string
-	HomeDir        string
-	ConversationID string
-	Mode           string
-	Model          string
-	Cols           int
-	Rows           int
+	Agent           DetectedAgent
+	Cwd             string
+	AllowedRoots    []string
+	HomeDir         string
+	ConversationID  string
+	Mode            string
+	Model           string
+	ReasoningEffort string
+	Cols            int
+	Rows            int
 }
 
 type streamProcess interface {
@@ -119,14 +121,18 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 	if !adapter.SupportsStream() {
 		return StreamRunResult{}, ErrStreamNotSupported
 	}
-	ensureAgentCapabilities(ctx, &req.Agent)
+	ensureAgentCapabilitiesForRequest(ctx, &req.Agent, req.ReasoningEffort)
+	if strings.TrimSpace(req.Model) != "" || strings.TrimSpace(req.ReasoningEffort) != "" {
+		EnsureAgentModels(ctx, &req.Agent, req.HomeDir)
+	}
 	absBin, args, err := adapter.BuildStreamCmd(req.Agent, CommandRequest{
-		Cwd:            realCwd,
-		Prompt:         req.Prompt,
-		ConversationID: req.ConversationID,
-		Mode:           req.Mode,
-		Model:          req.Model,
-		Attachments:    req.Attachments,
+		Cwd:             realCwd,
+		Prompt:          req.Prompt,
+		ConversationID:  req.ConversationID,
+		Mode:            req.Mode,
+		Model:           req.Model,
+		ReasoningEffort: req.ReasoningEffort,
+		Attachments:     req.Attachments,
 	})
 	if err != nil {
 		return StreamRunResult{}, err
@@ -410,12 +416,16 @@ func (r *Runner) OpenPTY(req PTYOpenRequest) (*terminal.Session, error) {
 	if !adapter.SupportsPTY() {
 		return nil, ErrPTYNotSupported
 	}
-	ensureAgentCapabilities(context.Background(), &req.Agent)
+	ensureAgentCapabilitiesForRequest(context.Background(), &req.Agent, req.ReasoningEffort)
+	if strings.TrimSpace(req.Model) != "" || strings.TrimSpace(req.ReasoningEffort) != "" {
+		EnsureAgentModels(context.Background(), &req.Agent, req.HomeDir)
+	}
 	absBin, args, err := adapter.BuildPTYCmd(req.Agent, CommandRequest{
-		Cwd:            realCwd,
-		ConversationID: req.ConversationID,
-		Mode:           req.Mode,
-		Model:          req.Model,
+		Cwd:             realCwd,
+		ConversationID:  req.ConversationID,
+		Mode:            req.Mode,
+		Model:           req.Model,
+		ReasoningEffort: req.ReasoningEffort,
 	})
 	if err != nil {
 		return nil, err

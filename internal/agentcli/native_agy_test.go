@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	_ "modernc.org/sqlite"
+
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 func encodeTestProtoStringField1(s string) []byte {
@@ -396,5 +398,67 @@ func TestEnsureAgyConversationImportedClonesLiveWALClientDBWithoutOverwritingCLI
 	// Source Client DB must remain completely intact and writable.
 	if _, err := srcDB.Exec(`INSERT INTO steps (step_index, body) VALUES (3, 'client-still-writable')`); err != nil {
 		t.Fatalf("source client db should remain intact and writable: %v", err)
+	}
+}
+
+func TestResumedAgySessionPreservesOriginalTitleOverFollowUpPromptAndPreview(t *testing.T) {
+	home := t.TempDir()
+	allowedRoot := filepath.Join(home, "workspaces")
+	proj := filepath.Join(allowedRoot, "GoNavi")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	convID := "conv-preserve-title-1"
+	uri := `["` + makeFileURIForTest(proj) + `"]`
+
+	// Client DB has original explicit title at earlier timestamp.
+	clientDBPath := createSyntheticAgySummariesDB(t, home)
+	clientDB, err := sql.Open("sqlite", clientDBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientDB.Close()
+	if _, err := clientDB.Exec(`INSERT INTO conversation_summaries (conversation_id, title, preview, last_modified_time, workspace_uris, nesting_depth, killed, source) VALUES (?, ?, ?, ?, ?, 0, 0, '')`,
+		convID, "GoNavi 代理与延迟测试异常", "", "2026-12-14 08:00:00+00:00", uri); err != nil {
+		t.Fatal(err)
+	}
+
+	// CLI DB has newer timestamp after resumed follow-up prompt, with empty title and preview="CI 好了吗".
+	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(cliDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cliDB, err := sql.Open("sqlite", filepath.Join(cliDir, "conversation_summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cliDB.Close()
+	if _, err := cliDB.Exec(`CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, last_modified_time DATETIME, workspace_uris TEXT, nesting_depth INTEGER DEFAULT 0, killed INTEGER DEFAULT 0, source TEXT DEFAULT '', app_data_dir TEXT DEFAULT '', raw_summary BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cliDB.Exec(`INSERT INTO conversation_summaries (conversation_id, title, preview, last_modified_time, workspace_uris, nesting_depth, killed, source, app_data_dir) VALUES (?, ?, ?, ?, ?, 0, 0, '', 'antigravity-cli')`,
+		convID, "", "CI 好了吗", "2026-12-14 10:00:00+00:00", uri); err != nil {
+		t.Fatal(err)
+	}
+
+	// DeskPeer history file even contains an older corrupted follow-up prompt title.
+	histPath := filepath.Join(home, "agent-cli-sessions.json")
+	if _, err := RecordHistory(histPath, protocol.AgentHistoryItem{
+		AgentID:        KindAgy,
+		Cwd:            proj,
+		ConversationID: convID,
+		Title:          "CI 好了吗",
+		UpdatedAt:      1797242600,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	policy := Policy{AllowedRoots: []string{allowedRoot}}
+	items := ListHistoryWithNativeFilteredForHome(histPath, home, policy, KindAgy, proj, 20)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 merged session, got %+v", items)
+	}
+	if items[0].Title != "GoNavi 代理与延迟测试异常" {
+		t.Fatalf("expected original explicit title preserved, got %q", items[0].Title)
 	}
 }

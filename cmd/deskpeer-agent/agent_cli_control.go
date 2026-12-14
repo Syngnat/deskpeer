@@ -31,6 +31,101 @@ func (s *liveSession) canManageAgentRoots() bool {
 	return s != nil && s.trusted && !s.isExternalGuest()
 }
 
+func (a *agent) effectiveAgentNativeHome() string {
+	if a != nil && strings.TrimSpace(a.agentNativeHome) != "" {
+		return strings.TrimSpace(a.agentNativeHome)
+	}
+	return agentcli.EffectiveUserHomeDir()
+}
+
+const agentWorkspacesCacheTTL = 30 * time.Second
+
+func (a *agent) invalidateAgentWorkspacesCache() {
+	if a == nil {
+		return
+	}
+	a.agentWorkspacesMu.Lock()
+	a.agentWorkspacesAt = time.Time{}
+	a.agentWorkspaces = nil
+	a.agentWorkspacesMu.Unlock()
+}
+
+func cloneDiscoveredWorkspaces(src []protocol.AgentDiscoveredWorkspace) []protocol.AgentDiscoveredWorkspace {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]protocol.AgentDiscoveredWorkspace, len(src))
+	for i, ws := range src {
+		cp := ws
+		cp.AgentIDs = append([]string(nil), ws.AgentIDs...)
+		out[i] = cp
+	}
+	return out
+}
+
+func (a *agent) discoverNativeWorkspacesCached(policy agentcli.Policy, forceRefresh bool) []protocol.AgentDiscoveredWorkspace {
+	if a == nil {
+		return nil
+	}
+	if !forceRefresh {
+		a.agentWorkspacesMu.Lock()
+		fresh := !a.agentWorkspacesAt.IsZero() && time.Since(a.agentWorkspacesAt) < agentWorkspacesCacheTTL
+		cached := cloneDiscoveredWorkspaces(a.agentWorkspaces)
+		a.agentWorkspacesMu.Unlock()
+		if fresh {
+			return cached
+		}
+	}
+	found := a.discoverNativeWorkspaces(policy)
+	a.agentWorkspacesMu.Lock()
+	a.agentWorkspaces = cloneDiscoveredWorkspaces(found)
+	a.agentWorkspacesAt = time.Now()
+	a.agentWorkspacesMu.Unlock()
+	return found
+}
+
+// loadEffectiveAgentPolicy loads host policy and, for trusted same-account
+// owner sessions, automatically expands AllowedRoots to include the user's
+// home directory and discovered native workspaces so Remote Agent works with
+// zero manual pre-authorization in Settings. Guests and untrusted sessions
+// receive the raw fail-closed policy untouched.
+func (s *liveSession) loadEffectiveAgentPolicy() (agentcli.Policy, []protocol.AgentDiscoveredWorkspace, error) {
+	return s.loadEffectiveAgentPolicyWithRefresh(false)
+}
+
+func (s *liveSession) loadEffectiveAgentPolicyWithRefresh(forceRefresh bool) (agentcli.Policy, []protocol.AgentDiscoveredWorkspace, error) {
+	if s == nil || s.agent == nil {
+		return agentcli.Policy{}, nil, errors.New("agent session is unavailable")
+	}
+	rawPolicy, err := s.agent.loadAgentCLIPolicy()
+	if err != nil {
+		return agentcli.Policy{}, nil, err
+	}
+	if s.isExternalGuest() {
+		return rawPolicy, nil, nil
+	}
+	discovered := s.agent.discoverNativeWorkspacesCached(rawPolicy, forceRefresh)
+	if !s.canManageAgentRoots() {
+		for i := range discovered {
+			discovered[i].Allowed = false
+			if len(rawPolicy.AllowedRoots) > 0 {
+				if _, vErr := agentcli.ValidateWorkspaceDir(discovered[i].Path, rawPolicy.AllowedRoots); vErr == nil {
+					discovered[i].Allowed = true
+				}
+			}
+		}
+		return rawPolicy, discovered, nil
+	}
+	effective := agentcli.ExpandOwnerPolicyForHome(rawPolicy, s.agent.effectiveAgentNativeHome(), discovered)
+	for i := range discovered {
+		discovered[i].Allowed = false
+		if _, vErr := agentcli.ValidateWorkspaceDir(discovered[i].Path, effective.AllowedRoots); vErr == nil {
+			discovered[i].Allowed = true
+		}
+	}
+	return effective, discovered, nil
+}
+
 func (a *agent) discoverNativeWorkspaces(policy agentcli.Policy) []protocol.AgentDiscoveredWorkspace {
 	if a != nil && strings.TrimSpace(a.agentNativeHome) != "" {
 		return agentcli.DiscoverNativeWorkspacesForHome(a.agentNativeHome, policy)
@@ -294,6 +389,7 @@ func (s *liveSession) handleAgentAddRoot(msg protocol.AgentMessage) {
 	}
 
 	agentcli.InvalidateDetectCache()
+	s.agent.invalidateAgentWorkspacesCache()
 	s.addHostAudit("agent", fmt.Sprintf("已添加 Agent CLI 允许目录：%s", addedRoot))
 	s.publishHostPresence()
 	s.sendAgentCatalog(msg.RequestID, true)
@@ -532,7 +628,7 @@ func (s *liveSession) evaluateAgentPolicyStillAllowed(agentID, cwd string) (code
 	if s == nil || s.agent == nil {
 		return "policy_error", "Agent session is unavailable.", false
 	}
-	policy, err := s.agent.loadAgentCLIPolicy()
+	policy, _, err := s.loadEffectiveAgentPolicy()
 	if err != nil {
 		return "policy_error", err.Error(), false
 	}
