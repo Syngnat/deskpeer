@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.23
+
+### 中文
+
+- **优化**：为 Windows 后台受控端与无人值守服务补齐完整的软件厂商、产品版本、应用图标与标准权限清单信息，使文件属性与主程序保持一致并减少安全软件误报。
+
+#### 技术细节
+
+- Windows 辅助程序 PE 资源嵌入（L-148）：在 `cmd/deskpeer-buildprep/winres.go` 实现零依赖纯 Go COFF `.rsrc` 资源生成器，并在 `cmd/deskpeer-buildprep/main.go` 为 `windows/amd64` 与 `windows/arm64` 构建的 `deskpeer-agent.exe` 与 `deskpeer-service.exe` 临时注入 `deskpeer_winres_windows_<goarch>.syso`（构建后 `defer` 清理并在 `.gitignore` 忽略），完整嵌入 `VS_VERSION_INFO`（`040904b0` en-US + `080404b0` zh-CN 双语言表与 `VarFileInfo\Translation`）、`resources/icon.png` 7 档图标（16–256px `RT_GROUP_ICON` / `RT_ICON`）及标准 `asInvoker` + `PerMonitorV2` + Windows 10/11 兼容 `RT_MANIFEST`。
+- 自动化校验与发布门禁：新增 `cmd/deskpeer-buildprep/winres_test.go`（`TestBuildWindowsHelpersEmbedsPEResources`）通过 `debug/pe` 解析跨平台链接产物 `.rsrc` 树端到端断言全部 PE 元数据与图标；在 `.github/workflows/ci.yml` 纳入 `./cmd/deskpeer-buildprep` 测试与 `vet`，并在 `.github/workflows/release.yml` 新增 Windows 原生 `(Get-Item ...).VersionInfo` 校验步骤 `Verify Windows PE metadata`。
+
+### English
+
+- **Improved**: added complete publisher, version, icon, and standard manifest metadata to Windows background helpers so their properties match DeskPeer and reduce antivirus false positives.
+
+#### Technical Details
+
+- Windows helper PE resource embedding (L-148): implemented a zero-dependency pure-Go COFF `.rsrc` generator in `cmd/deskpeer-buildprep/winres.go` and wired `withWindowsResources` into `buildAgent` and `buildWindowsService` in `cmd/deskpeer-buildprep/main.go` for `windows/amd64` and `windows/arm64`, temporarily materializing `deskpeer_winres_windows_<goarch>.syso` (cleaned up on `defer` and git-ignored) with dual-locale `VS_VERSION_INFO` (`040904b0` / `080404b0`), 7-size `resources/icon.png` icons (16–256px), and an `asInvoker` + `PerMonitorV2` + Windows 10/11 compatibility manifest.
+- Automated verification & release gates: added end-to-end `debug/pe` cross-compile tests in `cmd/deskpeer-buildprep/winres_test.go`, added `./cmd/deskpeer-buildprep` to `.github/workflows/ci.yml`, and added a native Windows `(Get-Item ...).VersionInfo` check (`Verify Windows PE metadata`) to `.github/workflows/release.yml`.
+
 ## 0.1.22
 
 ### 中文

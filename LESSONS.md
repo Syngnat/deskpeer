@@ -1451,3 +1451,13 @@
 - **证据**：`android/app/src/main/java/top/syngnat/deskpeer/core/net/ApiClient.kt`、`android/app/src/test/java/top/syngnat/deskpeer/core/net/RemoteUpdateApiSerializationTest.kt`。
 - **Seen**：1×（2026-12-14）
 - **正确做法**：新增 Android `ApiClient` 接口时必须同时跑过真实序列化路径测试，验证所有请求体类型均可无异常编码为预期 JSON 字段。
+
+### L-148 Windows 辅助可执行文件（`deskpeer-agent.exe`、`deskpeer-service.exe`）必须嵌入正规 PE 资源（`.syso`）并由 `debug/pe` 与发布门禁双校验
+
+- **规则**：
+  1. `cmd/deskpeer-buildprep` 构建 Windows `deskpeer-agent.exe` 与 `deskpeer-service.exe`（`amd64` / `arm64`）时，必须通过纯 Go COFF 资源生成器临时写入 `deskpeer_winres_windows_<goarch>.syso`（`defer` 清理并加入 `.gitignore`），嵌入与 `DeskPeer.exe` 一致的 `VS_VERSION_INFO`（`ProductName`、`CompanyName`、`FileDescription` 中英文双表、`FileVersion`、`ProductVersion`、`InternalName`、`OriginalFilename`、`LegalCopyright`）、`resources/icon.png` 多尺寸图标（`RT_GROUP_ICON` + `RT_ICON` 16–256px）及标准 `asInvoker` + `PerMonitorV2` + Windows 10/11 兼容 `RT_MANIFEST`。
+  2. 必须通过 `cmd/deskpeer-buildprep/winres_test.go` 在 `amd64` / `arm64` 真实跨平台 `go build` 后用标准库 `debug/pe` 解析 `.rsrc` 树端到端验证上述资源，并在 `.github/workflows/ci.yml` 与 `.github/workflows/release.yml`（Windows runner 原生 `(Get-Item ...).VersionInfo`）持续守卫。
+- **原因**：2026-12-14 用户反馈 Windows 端火绒安全在更新落盘阶段对 `deskpeer-agent.exe` 触发 `Backdoor/Agent.oi` 误报。排查发现主程序 `DeskPeer.exe` 由 MyGo 自动嵌入了完整 PE 版本信息、图标与清单，但同目录的辅助二进制 `deskpeer-agent.exe` 与 `deskpeer-service.exe` 仅用裸 `go build -ldflags "-s -w"` 编译，完全缺失 `.rsrc` 元数据、产品/公司属性、图标与 `asInvoker` 清单。
+- **证据**：`cmd/deskpeer-buildprep/winres.go`、`cmd/deskpeer-buildprep/main.go`、`cmd/deskpeer-buildprep/winres_test.go`（`TestBuildWindowsHelpersEmbedsPEResources`）、`.github/workflows/ci.yml`、`.github/workflows/release.yml`（`Verify Windows PE metadata`）。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：凡随桌面安装包分发或由主程序释放运行的 Windows 辅助 `.exe`，均须在构建期自动嵌入完整正规 PE 身份资源并通过自动化 PE 结构校验，确保文件属性与主程序一致、来源身份透明清晰。
