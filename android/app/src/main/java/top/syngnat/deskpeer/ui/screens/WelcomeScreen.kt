@@ -89,6 +89,7 @@ fun WelcomeScreen(
     onGuest: () -> Unit,
     onSaveServer: (String) -> Unit = {},
     onPingServer: () -> Unit = {},
+    onForgotPassword: (String) -> Unit = {},
     applyBottomInsets: Boolean = true,
 ) {
     val p = LocalDeskPeerPalette.current
@@ -186,6 +187,18 @@ fun WelcomeScreen(
                     },
                     error = errors.password?.let { authErrorText(it) },
                 )
+                if (mode == AuthMode.LOGIN) {
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.End) {
+                        Text(
+                            text = stringResource(R.string.forgot_password_action),
+                            color = p.accent,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier
+                                .clickable(enabled = !uiState.busy) { onForgotPassword(email.trim()) }
+                                .padding(vertical = 4.dp),
+                        )
+                    }
+                }
                 if (mode == AuthMode.REGISTER) {
                     Spacer(Modifier.height(8.dp))
                     Text(stringResource(R.string.helper_password), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)

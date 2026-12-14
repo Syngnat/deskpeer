@@ -72,6 +72,7 @@ fun MinimalWelcomeScreen(
     onOpenAssist: () -> Unit,
     onSaveServer: (String) -> Unit,
     onPingServer: () -> Unit,
+    onForgotPassword: (String) -> Unit = {},
 ) {
     val p = LocalDeskPeerPalette.current
     var mode by rememberSaveable { mutableIntStateOf(0) }
@@ -267,6 +268,19 @@ fun MinimalWelcomeScreen(
             passwordError?.let {
                 Spacer(Modifier.height(4.dp))
                 Text(authErrorText(it), color = p.danger, fontSize = 12.sp)
+            }
+            if (!registering) {
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.End) {
+                    Text(
+                        text = stringResource(R.string.forgot_password_action),
+                        color = p.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clickable(enabled = !uiState.busy) { onForgotPassword(email.trim()) }
+                            .padding(vertical = 4.dp),
+                    )
+                }
             }
             if (registering) {
                 Spacer(Modifier.height(6.dp))

@@ -13,6 +13,7 @@ struct MinimalWelcomeView: View {
     @State private var showPassword = false
     @State private var localError: String?
     @State private var showServerSheet = false
+    @State private var showForgotPassword = false
     @State private var serverInput = ""
     @FocusState private var focusedField: Field?
 
@@ -123,6 +124,22 @@ struct MinimalWelcomeView: View {
                     }
                     .padding(.top, 10)
 
+                    if modeIndex == 0 {
+                        HStack {
+                            Spacer()
+                            Button {
+                                showForgotPassword = true
+                            } label: {
+                                Text(L10n.t("忘记密码？"))
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(p.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(vm.isBusy)
+                        }
+                        .padding(.top, 8)
+                    }
+
                     if modeIndex == 1 {
                         Text(L10n.t("密码至少 6 个字符，不能包含空格。"))
                             .font(.system(size: 12))
@@ -190,6 +207,11 @@ struct MinimalWelcomeView: View {
         .sheet(isPresented: $showServerSheet) {
             serverSheet
                 .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showForgotPassword) {
+            ForgotPasswordSheet(initialEmail: email.trimmingCharacters(in: .whitespacesAndNewlines))
+                .environmentObject(vm)
+                .environment(\.deskPeerPalette, p)
         }
     }
 

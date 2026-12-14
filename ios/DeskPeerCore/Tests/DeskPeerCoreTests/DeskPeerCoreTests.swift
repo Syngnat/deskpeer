@@ -4780,4 +4780,73 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertTrue(presence.remoteUpdateCapable)
     }
 
+    func testPasswordAuthModelsAndErrors() throws {
+        let reqData = try Wire.encoder.encode(PasswordResetRequestBody(email: "alice@example.com", locale: "zh-Hans"))
+        let reqStr = String(decoding: reqData, as: UTF8.self)
+        XCTAssertTrue(reqStr.contains("\"email\":\"alice@example.com\""))
+        XCTAssertTrue(reqStr.contains("\"locale\":\"zh-Hans\""))
+
+        let confirmData = try Wire.encoder.encode(PasswordResetConfirmBody(email: "alice@example.com", code: "482910", newPassword: "new-password-123"))
+        let confirmStr = String(decoding: confirmData, as: UTF8.self)
+        XCTAssertTrue(confirmStr.contains("\"new_password\":\"new-password-123\""))
+
+        let changeData = try Wire.encoder.encode(ChangePasswordBody(currentPassword: "old-password", newPassword: "new-password"))
+        let changeStr = String(decoding: changeData, as: UTF8.self)
+        XCTAssertTrue(changeStr.contains("\"current_password\":\"old-password\""))
+        XCTAssertTrue(changeStr.contains("\"new_password\":\"new-password\""))
+
+        let resetResp = try Wire.decoder.decode(
+            PasswordResetRequestResponse.self,
+            from: Data("""
+            {"ok":true,"cooldown_sec":60,"expires_in_sec":600}
+            """.utf8)
+        )
+        XCTAssertTrue(resetResp.ok)
+        XCTAssertEqual(resetResp.cooldownSec, 60)
+        XCTAssertEqual(resetResp.expiresInSec, 600)
+
+        let changeResp = try Wire.decoder.decode(
+            ChangePasswordResponse.self,
+            from: Data("""
+            {"ok":true,"access_token":"acc-new","refresh_token":"ref-new","token_type":"Bearer","expires_in":900,"user":{"id":"u1","email":"alice@example.com","role":"user"}}
+            """.utf8)
+        )
+        let auth = changeResp.toAuthResponse()
+        XCTAssertEqual(auth.accessToken, "acc-new")
+        XCTAssertEqual(auth.refreshToken, "ref-new")
+        XCTAssertEqual(auth.expiresIn, 900)
+        XCTAssertEqual(auth.user.email, "alice@example.com")
+
+        let coolErr = ApiClient.parseApiError(
+            status: 429,
+            data: Data("""
+            {"error":{"code":"cooldown_active","message":"please wait 42 seconds"},"retry_after_sec":42}
+            """.utf8),
+            retryAfterHeader: "40"
+        )
+        XCTAssertEqual(coolErr.status, 429)
+        XCTAssertEqual(coolErr.code, "cooldown_active")
+        XCTAssertEqual(coolErr.retryAfterSec, 42)
+
+        let headerOnlyErr = ApiClient.parseApiError(
+            status: 429,
+            data: Data("""
+            {"error":{"code":"cooldown_active","message":"please wait"}}
+            """.utf8),
+            retryAfterHeader: "35"
+        )
+        XCTAssertEqual(headerOnlyErr.code, "cooldown_active")
+        XCTAssertEqual(headerOnlyErr.retryAfterSec, 35)
+
+        let wrongCur = ApiClient.parseApiError(
+            status: 401,
+            data: Data("""
+            {"error":{"code":"invalid_current_password","message":"current password is incorrect"}}
+            """.utf8)
+        )
+        XCTAssertEqual(wrongCur.status, 401)
+        XCTAssertEqual(wrongCur.code, "invalid_current_password")
+        XCTAssertNil(wrongCur.retryAfterSec)
+    }
+
 }

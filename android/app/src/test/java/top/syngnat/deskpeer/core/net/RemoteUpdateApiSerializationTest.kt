@@ -4,9 +4,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.syngnat.deskpeer.core.model.AccountPreferences
+import top.syngnat.deskpeer.core.model.ChangePasswordBody
 import top.syngnat.deskpeer.core.model.CreateDeviceRequest
 import top.syngnat.deskpeer.core.model.CustomIceRequest
 import top.syngnat.deskpeer.core.model.DevicePatch
+import top.syngnat.deskpeer.core.model.PasswordResetConfirmBody
+import top.syngnat.deskpeer.core.model.PasswordResetRequestBody
 import top.syngnat.deskpeer.core.model.RemoteUpdateAllRequest
 import top.syngnat.deskpeer.core.model.RemoteUpdateAllResponse
 import top.syngnat.deskpeer.core.model.RemoteUpdateDeviceRequest
@@ -68,6 +71,9 @@ class RemoteUpdateApiSerializationTest {
             WakeDeviceRequest(macAddress = "AA:BB:CC:DD:EE:FF"),
             RemoteUpdateDeviceRequest(targetVersion = "0.1.22"),
             RemoteUpdateAllRequest(targetVersion = "0.1.22"),
+            PasswordResetRequestBody(email = "user@example.com", locale = "zh-Hans"),
+            PasswordResetConfirmBody(email = "user@example.com", code = "123456", newPassword = "newpassword"),
+            ChangePasswordBody(currentPassword = "oldpassword", newPassword = "newpassword"),
             mapOf("code" to "123456"),
         )
         for (body in allBodies) {

@@ -75,6 +75,7 @@ fun N4WelcomeScreen(
     onGuest: () -> Unit,
     onSaveServer: (String) -> Unit,
     onPingServer: () -> Unit,
+    onForgotPassword: (String) -> Unit = {},
     applyBottomInsets: Boolean = false,
 ) {
     val n4 = LocalN4Palette.current
@@ -227,6 +228,17 @@ fun N4WelcomeScreen(
                 passErr?.let { err ->
                     Spacer(Modifier.height(4.dp))
                     Text(stringResource(err), color = n4.danger, fontSize = N4TokensGen.TextXs)
+                }
+                if (modeIndex == 0) {
+                    Row(Modifier.fillMaxWidth().padding(top = N4TokensGen.SpaceS1), horizontalArrangement = Arrangement.End) {
+                        Text(
+                            text = stringResource(R.string.forgot_password_action),
+                            color = n4.focusRing,
+                            fontSize = N4TokensGen.TextXs,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.clickable(enabled = !uiState.busy) { onForgotPassword(email.trim()) }.padding(vertical = 4.dp),
+                        )
+                    }
                 }
 
                 AnimatedVisibility(

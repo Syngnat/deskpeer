@@ -3156,6 +3156,7 @@ struct DeskPeerCoreVerify {
         try verifyAgentCliFixes()
         try await verifyUpdateMirrorPolicy()
         try verifyRemoteHostUpdate()
+        try verifyPasswordAuthModelsAndErrors()
 
         print("DeskPeerCoreVerify: all checks passed")
     }
@@ -4524,4 +4525,64 @@ struct DeskPeerCoreVerify {
         let presence = try Wire.decoder.decode(PresencePayload.self, from: rawPresence)
         expect(presence.appVersion == "0.1.18" && presence.remoteUpdateCapable, "decoded PresencePayload update fields")
     }
+
+    static func verifyPasswordAuthModelsAndErrors() throws {
+        let reqData = try Wire.encoder.encode(PasswordResetRequestBody(email: "alice@example.com", locale: "zh-Hans"))
+        let reqStr = String(decoding: reqData, as: UTF8.self)
+        expect(reqStr.contains("\"email\":\"alice@example.com\""), "PasswordResetRequestBody encodes email")
+        expect(reqStr.contains("\"locale\":\"zh-Hans\""), "PasswordResetRequestBody encodes locale")
+
+        let confirmData = try Wire.encoder.encode(PasswordResetConfirmBody(email: "alice@example.com", code: "482910", newPassword: "new-password-123"))
+        let confirmStr = String(decoding: confirmData, as: UTF8.self)
+        expect(confirmStr.contains("\"new_password\":\"new-password-123\""), "PasswordResetConfirmBody encodes new_password")
+
+        let changeData = try Wire.encoder.encode(ChangePasswordBody(currentPassword: "old-password", newPassword: "new-password"))
+        let changeStr = String(decoding: changeData, as: UTF8.self)
+        expect(changeStr.contains("\"current_password\":\"old-password\""), "ChangePasswordBody encodes current_password")
+        expect(changeStr.contains("\"new_password\":\"new-password\""), "ChangePasswordBody encodes new_password")
+
+        let resetResp = try Wire.decoder.decode(
+            PasswordResetRequestResponse.self,
+            from: Data("""
+            {"ok":true,"cooldown_sec":60,"expires_in_sec":600}
+            """.utf8)
+        )
+        expect(resetResp.ok && resetResp.cooldownSec == 60 && resetResp.expiresInSec == 600, "PasswordResetRequestResponse decodes fields")
+
+        let changeResp = try Wire.decoder.decode(
+            ChangePasswordResponse.self,
+            from: Data("""
+            {"ok":true,"access_token":"acc-new","refresh_token":"ref-new","token_type":"Bearer","expires_in":900,"user":{"id":"u1","email":"alice@example.com","role":"user"}}
+            """.utf8)
+        )
+        let auth = changeResp.toAuthResponse()
+        expect(auth.accessToken == "acc-new" && auth.refreshToken == "ref-new" && auth.expiresIn == 900 && auth.user.email == "alice@example.com", "ChangePasswordResponse converts to AuthResponse")
+
+        let coolErr = ApiClient.parseApiError(
+            status: 429,
+            data: Data("""
+            {"error":{"code":"cooldown_active","message":"please wait 42 seconds"},"retry_after_sec":42}
+            """.utf8),
+            retryAfterHeader: "40"
+        )
+        expect(coolErr.status == 429 && coolErr.code == "cooldown_active" && coolErr.retryAfterSec == 42, "parseApiError extracts retry_after_sec")
+
+        let headerOnlyErr = ApiClient.parseApiError(
+            status: 429,
+            data: Data("""
+            {"error":{"code":"cooldown_active","message":"please wait"}}
+            """.utf8),
+            retryAfterHeader: "35"
+        )
+        expect(headerOnlyErr.code == "cooldown_active" && headerOnlyErr.retryAfterSec == 35, "parseApiError falls back to Retry-After header")
+
+        let wrongCur = ApiClient.parseApiError(
+            status: 401,
+            data: Data("""
+            {"error":{"code":"invalid_current_password","message":"current password is incorrect"}}
+            """.utf8)
+        )
+        expect(wrongCur.status == 401 && wrongCur.code == "invalid_current_password" && wrongCur.retryAfterSec == nil, "parseApiError parses invalid_current_password")
+    }
+
 }

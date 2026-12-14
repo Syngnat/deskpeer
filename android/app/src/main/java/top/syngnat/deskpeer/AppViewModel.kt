@@ -123,6 +123,16 @@ data class AppUiState(
     val latestKnownHostVersion: String = normalizeHostVersion(BuildConfig.VERSION_NAME),
     val remoteUpdateAllBusy: Boolean = false,
     val remoteUpdateDeviceBusyIds: Set<String> = emptySet(),
+    val passwordResetOpen: Boolean = false,
+    val passwordResetInitialEmail: String = "",
+    val passwordResetSending: Boolean = false,
+    val passwordResetSubmitting: Boolean = false,
+    val passwordResetCooldownSec: Int = 0,
+    val passwordResetError: String? = null,
+    val passwordResetNotice: String? = null,
+    val changePasswordOpen: Boolean = false,
+    val changePasswordBusy: Boolean = false,
+    val changePasswordError: String? = null,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -236,6 +246,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var lastTurnProbedAtMs: Long = 0L
     private var customIceJob: Job? = null
+    private var passwordResetCooldownJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -334,6 +345,157 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 updateUi { it.copy(error = humanError(error)) }
             } finally {
                 updateUi { it.copy(busy = false) }
+            }
+        }
+    }
+
+    private fun emailLocaleTag(): String {
+        val resolved = AppLanguage.resolvedLocale(_uiState.value.accountPreferences.language)
+        return if (resolved.language.equals("zh", ignoreCase = true)) AppLanguage.ZH_HANS else AppLanguage.EN
+    }
+
+    private fun startPasswordResetCooldown(seconds: Int) {
+        val clamped = seconds.coerceAtLeast(1)
+        passwordResetCooldownJob?.cancel()
+        updateUi { it.copy(passwordResetCooldownSec = clamped) }
+        passwordResetCooldownJob = viewModelScope.launch {
+            var remaining = clamped
+            while (remaining > 0) {
+                delay(1_000L)
+                remaining -= 1
+                updateUi { it.copy(passwordResetCooldownSec = remaining) }
+            }
+        }
+    }
+
+    fun openPasswordReset(initialEmail: String = "") {
+        updateUi {
+            it.copy(
+                passwordResetOpen = true,
+                passwordResetInitialEmail = initialEmail.trim(),
+                passwordResetError = null,
+                passwordResetNotice = null,
+            )
+        }
+    }
+
+    fun closePasswordReset() {
+        updateUi {
+            it.copy(
+                passwordResetOpen = false,
+                passwordResetError = null,
+                passwordResetNotice = null,
+            )
+        }
+    }
+
+    fun sendPasswordResetCode(email: String) {
+        val snap = _uiState.value
+        if (snap.passwordResetSending || snap.passwordResetCooldownSec > 0) return
+        viewModelScope.launch {
+            updateUi { it.copy(passwordResetSending = true, passwordResetError = null, passwordResetNotice = null) }
+            try {
+                val resp = api.requestPasswordReset(email, emailLocaleTag())
+                val cooldown = resp.cooldownSec.takeIf { it > 0 } ?: 60
+                startPasswordResetCooldown(cooldown)
+                updateUi {
+                    it.copy(
+                        passwordResetSending = false,
+                        passwordResetError = null,
+                        passwordResetNotice = app.getString(R.string.reset_password_code_sent),
+                    )
+                }
+            } catch (error: Throwable) {
+                if (error is ApiException && error.code == "cooldown_active" && (error.retryAfterSec ?: 0) > 0) {
+                    startPasswordResetCooldown(error.retryAfterSec!!)
+                }
+                updateUi {
+                    it.copy(
+                        passwordResetSending = false,
+                        passwordResetError = humanError(error),
+                        passwordResetNotice = null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun confirmPasswordReset(email: String, code: String, newPassword: String) {
+        if (_uiState.value.passwordResetSubmitting) return
+        viewModelScope.launch {
+            updateUi { it.copy(passwordResetSubmitting = true, passwordResetError = null) }
+            try {
+                api.confirmPasswordReset(email, code, newPassword)
+                passwordResetCooldownJob?.cancel()
+                passwordResetCooldownJob = null
+                updateUi {
+                    it.copy(
+                        passwordResetOpen = false,
+                        passwordResetSubmitting = false,
+                        passwordResetCooldownSec = 0,
+                        passwordResetError = null,
+                        passwordResetNotice = null,
+                        notice = app.getString(R.string.reset_password_success),
+                    )
+                }
+            } catch (error: Throwable) {
+                updateUi {
+                    it.copy(
+                        passwordResetSubmitting = false,
+                        passwordResetError = humanError(error),
+                    )
+                }
+            }
+        }
+    }
+
+    fun openChangePassword() {
+        if (!_uiState.value.loggedIn) return
+        updateUi {
+            it.copy(
+                changePasswordOpen = true,
+                changePasswordError = null,
+            )
+        }
+    }
+
+    fun closeChangePassword() {
+        updateUi {
+            it.copy(
+                changePasswordOpen = false,
+                changePasswordError = null,
+            )
+        }
+    }
+
+    fun submitChangePassword(currentPassword: String, newPassword: String) {
+        val snap = _uiState.value
+        if (!snap.loggedIn || snap.changePasswordBusy) return
+        viewModelScope.launch {
+            updateUi { it.copy(changePasswordBusy = true, changePasswordError = null) }
+            try {
+                val updatedUser = api.changePassword(currentPassword, newPassword)
+                runCatching { accountSyncSocket?.close() }
+                accountSyncSocket = null
+                if (_uiState.value.loggedIn && sessionEngine == null) {
+                    startAccountSyncLoop()
+                }
+                updateUi {
+                    it.copy(
+                        user = updatedUser,
+                        changePasswordOpen = false,
+                        changePasswordBusy = false,
+                        changePasswordError = null,
+                        notice = app.getString(R.string.change_password_success),
+                    )
+                }
+            } catch (error: Throwable) {
+                updateUi {
+                    it.copy(
+                        changePasswordBusy = false,
+                        changePasswordError = humanError(error),
+                    )
+                }
             }
         }
     }
@@ -1179,6 +1341,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     customIceSaving = false,
                     customIceError = null,
                     customIceNotice = null,
+                    changePasswordOpen = false,
+                    changePasswordBusy = false,
+                    changePasswordError = null,
                 )
             }
             onDone()
@@ -1255,6 +1420,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     customIceSaving = false,
                     customIceError = null,
                     customIceNotice = null,
+                    changePasswordOpen = false,
+                    changePasswordBusy = false,
+                    changePasswordError = null,
                 )
             }
             pingSignaling(manual = true)
@@ -2099,6 +2267,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 "rate_limited" -> app.getString(R.string.error_rate_limited)
                 "qr_expired", "qr_not_found" -> app.getString(R.string.error_qr_expired)
                 "missing_mac_address" -> app.getString(R.string.error_missing_mac_address)
+                "email_not_configured" -> app.getString(R.string.error_email_not_configured)
+                "cooldown_active" -> error.retryAfterSec?.takeIf { it > 0 }?.let { sec ->
+                    app.getString(R.string.error_cooldown_active, sec)
+                } ?: app.getString(R.string.error_cooldown_active_generic)
+                "email_send_failed" -> app.getString(R.string.error_email_send_failed)
+                "invalid_reset_code" -> app.getString(R.string.error_invalid_reset_code)
+                "invalid_current_password" -> app.getString(R.string.error_invalid_current_password)
+                "same_password" -> app.getString(R.string.error_same_password)
+                "invalid_email" -> app.getString(R.string.error_email_invalid)
                 else -> if (error.status == 404) {
                     app.getString(R.string.error_wake_unsupported_server)
                 } else {
@@ -2153,6 +2330,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         deviceRefreshJob?.cancel()
         turnProbeJob?.cancel()
         customIceJob?.cancel()
+        passwordResetCooldownJob?.cancel()
         sessionEngine?.close()
         SessionForegroundService.stop(app)
         super.onCleared()

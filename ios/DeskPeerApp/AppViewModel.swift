@@ -383,6 +383,13 @@ final class AppViewModel: ObservableObject {
     @Published var downloadedIpaShareItem: DownloadedIpaShareItem?
     @Published var remoteUpdateAllBusy = false
     @Published var remoteUpdateDeviceBusyIds: Set<String> = []
+    @Published var passwordResetSending = false
+    @Published var passwordResetSubmitting = false
+    @Published var passwordResetCooldownSec = 0
+    @Published var passwordResetError: String? = nil
+    @Published var passwordResetNotice: String? = nil
+    @Published var changePasswordBusy = false
+    @Published var changePasswordError: String? = nil
 
     var latestKnownHostVersion: String {
         RemoteHostUpdatePolicy.maxVersion(currentAppVersion, updateState.available?.version ?? "")
@@ -441,6 +448,7 @@ final class AppViewModel: ObservableObject {
     private var pendingInstallFileURL: URL?
     private var updateProxyTestTask: Task<Void, Never>?
     private var directUpdateDownloadTask: Task<Void, Never>?
+    private var passwordResetCooldownTask: Task<Void, Never>?
     private var lastSignalPingUptime: TimeInterval = 0
 
     init(store: SecureStoreProtocol = KeychainSecureStore()) {
@@ -481,6 +489,7 @@ final class AppViewModel: ObservableObject {
     }
 
     deinit {
+        passwordResetCooldownTask?.cancel()
         networkPathObserver.stop()
     }
 
@@ -934,6 +943,93 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func resetPasswordSheetFeedback() {
+        passwordResetError = nil
+        passwordResetNotice = nil
+    }
+
+    private func startPasswordResetCooldown(_ seconds: Int) {
+        let clamped = max(1, seconds)
+        passwordResetCooldownTask?.cancel()
+        passwordResetCooldownSec = clamped
+        passwordResetCooldownTask = Task { @MainActor [weak self] in
+            var remaining = clamped
+            while remaining > 0 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { return }
+                remaining -= 1
+                self?.passwordResetCooldownSec = remaining
+            }
+        }
+    }
+
+    func sendPasswordResetCode(email: String) async {
+        guard !passwordResetSending, passwordResetCooldownSec <= 0 else { return }
+        passwordResetSending = true
+        passwordResetError = nil
+        passwordResetNotice = nil
+        defer { passwordResetSending = false }
+        do {
+            let locale = L10n.usesChinese ? "zh-Hans" : "en"
+            let resp = try await api.requestPasswordReset(email: email, locale: locale)
+            let cooldown = resp.cooldownSec > 0 ? resp.cooldownSec : 60
+            startPasswordResetCooldown(cooldown)
+            passwordResetNotice = L10n.t("如果该邮箱已注册，6 位验证码已发送至你的邮箱（10 分钟内有效）。")
+        } catch let apiError as ApiException {
+            if apiError.code == "cooldown_active", let retrySec = apiError.retryAfterSec, retrySec > 0 {
+                startPasswordResetCooldown(retrySec)
+            }
+            passwordResetError = friendlyError(apiError)
+        } catch {
+            passwordResetError = friendlyError(error)
+        }
+    }
+
+    @discardableResult
+    func confirmPasswordReset(email: String, code: String, newPassword: String) async -> Bool {
+        guard !passwordResetSubmitting else { return false }
+        passwordResetSubmitting = true
+        passwordResetError = nil
+        defer { passwordResetSubmitting = false }
+        do {
+            try await api.confirmPasswordReset(email: email, code: code, newPassword: newPassword)
+            passwordResetCooldownTask?.cancel()
+            passwordResetCooldownTask = nil
+            passwordResetCooldownSec = 0
+            passwordResetNotice = nil
+            showToast(L10n.t("密码已重置，请使用新密码登录。"))
+            return true
+        } catch {
+            passwordResetError = friendlyError(error)
+            return false
+        }
+    }
+
+    func clearChangePasswordError() {
+        changePasswordError = nil
+    }
+
+    @discardableResult
+    func submitChangePassword(currentPassword: String, newPassword: String) async -> Bool {
+        guard user != nil, !changePasswordBusy else { return false }
+        changePasswordBusy = true
+        changePasswordError = nil
+        defer { changePasswordBusy = false }
+        do {
+            let updatedUser = try await api.changePassword(currentPassword: currentPassword, newPassword: newPassword)
+            self.user = updatedUser
+            stopAccountSyncLoop()
+            if activeSessionEngine == nil {
+                startAccountSyncLoop()
+            }
+            showToast(L10n.t("密码已更新，其他设备的会话已自动退出。"))
+            return true
+        } catch {
+            changePasswordError = friendlyError(error)
+            return false
+        }
+    }
+
     func signOut() async {
         stopAutoRefresh()
         stopAccountSyncLoop()
@@ -945,6 +1041,8 @@ final class AppViewModel: ObservableObject {
         lastAccountPrefs = AccountPreferences()
         resetTurnNodeCache()
         resetCustomIceState()
+        changePasswordBusy = false
+        changePasswordError = nil
         showToast(L10n.t("已退出账号"))
     }
 
@@ -2215,6 +2313,23 @@ final class AppViewModel: ObservableObject {
                 return L10n.t("操作过于频繁，请稍后再试。")
             case "qr_expired", "qr_not_found":
                 return L10n.t("登录二维码已过期或无效，请刷新后重试。")
+            case "email_not_configured":
+                return L10n.t("当前服务器尚未配置邮件服务，暂不支持邮箱找回密码。")
+            case "cooldown_active":
+                if let sec = apiError.retryAfterSec, sec > 0 {
+                    return L10n.f("操作过于频繁，请 %ld 秒后再重新获取验证码。", sec)
+                }
+                return L10n.t("请稍候再重新获取验证码。")
+            case "email_send_failed":
+                return L10n.t("验证码邮件发送失败，请稍后重试。")
+            case "invalid_reset_code":
+                return L10n.t("验证码无效或已过期，请核对或重新获取。")
+            case "invalid_current_password":
+                return L10n.t("当前密码不正确。")
+            case "same_password":
+                return L10n.t("新密码不能与当前密码相同。")
+            case "invalid_email":
+                return L10n.t("请输入有效的邮箱地址。")
             default:
                 break
             }

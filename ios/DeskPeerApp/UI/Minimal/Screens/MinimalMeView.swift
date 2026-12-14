@@ -11,6 +11,8 @@ struct MinimalMeView: View {
     @State private var showAccountSheet = false
     @State private var showQrScanner = false
     @State private var showSettings = false
+    @State private var showChangePassword = false
+    @State private var pendingChangePassword = false
 
     private var loggedIn: Bool { vm.user != nil }
     private var deviceCount: Int { vm.devices.count }
@@ -44,9 +46,19 @@ struct MinimalMeView: View {
             .padding(.bottom, 26)
         }
         .background(p.bg.ignoresSafeArea())
-        .sheet(isPresented: $showAccountSheet) {
+        .sheet(isPresented: $showAccountSheet, onDismiss: {
+            if pendingChangePassword {
+                pendingChangePassword = false
+                showChangePassword = true
+            }
+        }) {
             accountSheet
                 .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showChangePassword) {
+            ChangePasswordSheet()
+                .environmentObject(vm)
+                .environment(\.deskPeerPalette, p)
         }
         .sheet(isPresented: $showQrScanner) {
             QrScannerSheet { payload in
@@ -138,6 +150,9 @@ struct MinimalMeView: View {
                 menuRow(icon: "qrcode.viewfinder", label: L10n.t("扫码登录确认"), showDivider: false) {
                     showQrScanner = true
                 }
+                menuRow(icon: "key.horizontal", label: L10n.t("修改密码"), showDivider: true) {
+                    showChangePassword = true
+                }
             }
             menuRow(icon: "link", label: L10n.t("远程协助"), showDivider: loggedIn) {
                 onOpenAssist()
@@ -206,6 +221,12 @@ struct MinimalMeView: View {
                 Task { await vm.refreshDevicesAndPreferences() }
             }
             .padding(.top, 18)
+
+            sheetButton(icon: "key.horizontal", label: L10n.t("修改密码"), foreground: p.accent, background: p.surfaceAlt) {
+                pendingChangePassword = true
+                showAccountSheet = false
+            }
+            .padding(.top, 10)
 
             sheetButton(icon: "rectangle.portrait.and.arrow.right", label: L10n.t("退出登录"), foreground: p.danger, background: p.dangerSoft) {
                 showAccountSheet = false

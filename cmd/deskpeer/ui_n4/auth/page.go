@@ -38,14 +38,18 @@ func Render(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act uibridge
 					})
 
 					// Sign in and Create account share one keyed body so the shared
-					// fields keep their identity; only the QR panel swaps content.
+					// fields keep their identity; only QR and Reset swap content.
 					bodyKind := "password"
-					if a.Mode == uibridge.AuthTabQR {
+					if a.ResetOpen {
+						bodyKind = "reset"
+					} else if a.Mode == uibridge.AuthTabQR {
 						bodyKind = "qr"
 					}
 					authBody := ui.Column(c).WidthPercent(100).Gap(12)
 					motion.ApplyContentSwap(authBody, bodyKind, reduceMotion).Children(func() {
-						if a.Mode == uibridge.AuthTabQR {
+						if a.ResetOpen {
+							renderResetPasswordBody(c, tok, a, act, reduceMotion)
+						} else if a.Mode == uibridge.AuthTabQR {
 							renderQRBody(c, tok, a, act, reduceMotion)
 						} else {
 							renderPasswordBody(c, tok, a, act, reduceMotion)
@@ -72,7 +76,10 @@ func renderHeader(c *ui.Context, tok styles.Tokens, a uibridge.AuthState, act ui
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			title := act.Translate("Sign in to DeskPeer")
 			sub := act.Translate("Direct encrypted access to all your trusted devices.")
-			if a.Mode == uibridge.AuthTabRegister {
+			if a.ResetOpen {
+				title = act.Translate("Reset your DeskPeer password")
+				sub = act.Translate("Verify your account email with a 6-digit code to set a new password.")
+			} else if a.Mode == uibridge.AuthTabRegister {
 				title = act.Translate("Create your DeskPeer account")
 				sub = act.Translate("Sync your devices, theme preset, and security policy.")
 			} else if a.Mode == uibridge.AuthTabQR {
@@ -145,6 +152,12 @@ func renderPasswordBody(c *ui.Context, tok styles.Tokens, a uibridge.AuthState, 
 		errTitle = act.Translate("Unable to create account")
 	}
 	renderAuthError(c, tok, "auth-error", errTitle, a.ErrorText, reduceMotion)
+	if a.ErrorText == "" && a.NoticeText != "" && !registering {
+		noticeWrap := ui.Column(c).WidthPercent(100)
+		motion.ApplyCollapseTransition(noticeWrap, "auth-notice", reduceMotion).Children(func() {
+			kit.Banner(c, tok, icons.Check, a.NoticeText, "", styles.ToneSuccess, nil)
+		})
+	}
 
 	fields := ui.Column(c).Key("auth-fields").WidthPercent(100).Gap(10)
 	motion.ApplyLayoutFollow(fields, reduceMotion).Children(func() {
@@ -188,7 +201,18 @@ func renderPasswordFields(c *ui.Context, tok styles.Tokens, a uibridge.AuthState
 
 	showPwd := a.ShowPassword
 	ui.Column(c).Key("auth-password").WidthPercent(100).Gap(5).Children(func() {
-		ui.Text(c, act.Translate("Password")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextSecondary)
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, act.Translate("Password")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextSecondary).Grow(1)
+			if !registering {
+				forgotBtn := ui.ButtonBase(c).Label(act.Translate("Forgot password?")).Radius(styles.RadiusSM).Padding(0, 4)
+				forgotBtn.Children(func() {
+					ui.Text(c, act.Translate("Forgot password?")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextSecondary)
+				})
+				if forgotBtn.Clicked() {
+					act.OpenPasswordReset()
+				}
+			}
+		})
 		kit.TextField(c, tok, a.Password, kit.TextFieldOpts{
 			Label:       act.Translate("Password"),
 			Placeholder: act.Translate("Enter your password"),

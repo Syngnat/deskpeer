@@ -275,6 +275,9 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 	if err := s.ensureUserPreferencesColumns(ctx); err != nil {
 		return err
 	}
+	if err := s.ensurePasswordResetTable(ctx); err != nil {
+		return err
+	}
 	if err := s.deduplicateMobileControllers(ctx); err != nil {
 		return err
 	}
@@ -1161,6 +1164,13 @@ func (s *Store) PruneExpired(ctx context.Context, now time.Time) (int64, error) 
 	res, err := s.db.ExecContext(ctx, `DELETE FROM auth_tokens WHERE expires_at <= ?`, now.Unix())
 	if err != nil {
 		return 0, err
+	}
+	if n, err := res.RowsAffected(); err == nil {
+		total += n
+	}
+	res, err = s.db.ExecContext(ctx, `DELETE FROM password_reset_codes WHERE expires_at <= ? OR (used_at IS NOT NULL AND created_at <= ?)`, now.Add(-time.Hour).Unix(), now.Add(-time.Hour).Unix())
+	if err != nil {
+		return total, err
 	}
 	if n, err := res.RowsAffected(); err == nil {
 		total += n

@@ -47,6 +47,8 @@ import androidx.navigation.compose.rememberNavController
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.ui.components.BootScreen
+import top.syngnat.deskpeer.ui.components.ChangePasswordSheet
+import top.syngnat.deskpeer.ui.components.ForgotPasswordSheet
 import top.syngnat.deskpeer.ui.design.LocalThemeStyle
 import top.syngnat.deskpeer.ui.design.components.BottomBar as DesignBottomBar
 import top.syngnat.deskpeer.ui.design.components.BottomBarItem
@@ -209,6 +211,7 @@ private fun AppNavigation(
                         onOpenAssist = { navigateToRoot(ROUTE_GUEST) },
                         onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
                         onPingServer = { viewModel.pingSignaling(manual = true) },
+                        onForgotPassword = viewModel::openPasswordReset,
                     )
                 } else if (useN4) {
                     N4WelcomeScreen(
@@ -218,6 +221,7 @@ private fun AppNavigation(
                         onGuest = { navigateToRoot(ROUTE_GUEST) },
                         onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
                         onPingServer = { viewModel.pingSignaling(manual = true) },
+                        onForgotPassword = viewModel::openPasswordReset,
                         applyBottomInsets = false,
                     )
                 } else {
@@ -228,6 +232,7 @@ private fun AppNavigation(
                         onGuest = { navigateToRoot(ROUTE_GUEST) },
                         onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
                         onPingServer = { viewModel.pingSignaling(manual = true) },
+                        onForgotPassword = viewModel::openPasswordReset,
                         applyBottomInsets = false,
                     )
                 }
@@ -348,6 +353,7 @@ private fun AppNavigation(
                     onSignOut = { viewModel.logout { goWelcome() } },
                     onApproveQrLogin = viewModel::approveQrLogin,
                     onShowNotice = viewModel::showNotice,
+                    onChangePassword = viewModel::openChangePassword,
                 )
             }
             composable(ROUTE_SETTINGS) {
@@ -382,6 +388,7 @@ private fun AppNavigation(
                         onPingServer = { viewModel.pingSignaling(manual = true) },
                         onSignIn = { navigateToRoot(routeForTab(MobileTab.PRIMARY, viewModel.isLoggedInSnapshot())) },
                         onSignOut = { viewModel.logout { goWelcome() } },
+                        onChangePassword = viewModel::openChangePassword,
                         onCheckUpdate = viewModel::checkForUpdates,
                         onDownloadUpdate = viewModel::downloadUpdate,
                         onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
@@ -415,6 +422,7 @@ private fun AppNavigation(
                         onPingServer = { viewModel.pingSignaling(manual = true) },
                         onSignIn = { navigateToRoot(routeForTab(MobileTab.PRIMARY, viewModel.isLoggedInSnapshot())) },
                         onSignOut = { viewModel.logout { goWelcome() } },
+                        onChangePassword = viewModel::openChangePassword,
                         updateState = updateState,
                         onCheckUpdate = viewModel::checkForUpdates,
                         onDownloadUpdate = viewModel::downloadUpdate,
@@ -552,5 +560,26 @@ private fun AppNavigation(
                 )
             }
         }
+    }
+    if (rootUiState.passwordResetOpen) {
+        ForgotPasswordSheet(
+            initialEmail = rootUiState.passwordResetInitialEmail,
+            sendingCode = rootUiState.passwordResetSending,
+            submitting = rootUiState.passwordResetSubmitting,
+            cooldownSec = rootUiState.passwordResetCooldownSec,
+            error = rootUiState.passwordResetError,
+            notice = rootUiState.passwordResetNotice,
+            onSendCode = viewModel::sendPasswordResetCode,
+            onConfirmReset = viewModel::confirmPasswordReset,
+            onDismiss = viewModel::closePasswordReset,
+        )
+    }
+    if (rootUiState.changePasswordOpen && rootUiState.loggedIn) {
+        ChangePasswordSheet(
+            busy = rootUiState.changePasswordBusy,
+            error = rootUiState.changePasswordError,
+            onSubmit = viewModel::submitChangePassword,
+            onDismiss = viewModel::closeChangePassword,
+        )
     }
 }

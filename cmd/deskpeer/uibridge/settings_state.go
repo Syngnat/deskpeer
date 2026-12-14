@@ -67,6 +67,14 @@ type SettingsState struct {
 	ReleaseChannel    string
 
 	// Security & Host
+	AccountEmail            string
+	ChangePwCurrent         string
+	ChangePwNew             string
+	ChangePwConfirm         string
+	ShowChangePw            bool
+	ChangePwBusy            bool
+	ChangePwError           string
+	ChangePwSuccess         string
 	UnattendedEnabled       bool
 	UnattendedAllowExternal bool
 	UnattendedPINInput      string
@@ -129,6 +137,11 @@ type SettingsActions struct {
 	CustomICE                 CustomICEActions
 	UpdateProxy               UpdateProxyActions
 	SetCloseBehavior          func(int)
+	SetChangePwCurrent        func(string)
+	SetChangePwNew            func(string)
+	SetChangePwConfirm        func(string)
+	SetShowChangePw           func(bool)
+	SubmitChangePassword      func()
 	SetUnattendedPINInput     func(string)
 	SetShowUnattendedPIN      func(bool)
 	SaveUnattendedPIN         func()
@@ -220,6 +233,7 @@ func (a SettingsActions) safe() SettingsActions {
 	if out.SetCloseBehavior == nil {
 		out.SetCloseBehavior = func(int) {}
 	}
+	out.fillAccountPasswordDefaults()
 	if out.SetUnattendedPINInput == nil {
 		out.SetUnattendedPINInput = func(string) {}
 	}
@@ -293,4 +307,22 @@ func (a SettingsActions) safe() SettingsActions {
 	out.UpdateProxy = out.UpdateProxy.safe()
 	out.AgentCLI = out.AgentCLI.safe()
 	return out
+}
+
+func (a *SettingsActions) fillAccountPasswordDefaults() {
+	if a.SetChangePwCurrent == nil {
+		a.SetChangePwCurrent = func(string) {}
+	}
+	if a.SetChangePwNew == nil {
+		a.SetChangePwNew = func(string) {}
+	}
+	if a.SetChangePwConfirm == nil {
+		a.SetChangePwConfirm = func(string) {}
+	}
+	if a.SetShowChangePw == nil {
+		a.SetShowChangePw = func(bool) {}
+	}
+	if a.SubmitChangePassword == nil {
+		a.SubmitChangePassword = func() {}
+	}
 }

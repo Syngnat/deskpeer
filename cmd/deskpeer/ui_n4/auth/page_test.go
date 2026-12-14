@@ -29,7 +29,17 @@ func newAuthHarness(t *testing.T, reduceMotion bool) *authHarness {
 	st.Auth.Email = "user@example.com"
 	tok := styles.Resolve(false, false)
 	act := uibridge.Actions{
-		SetAuthMode: func(m uibridge.AuthTab) { st.Auth.Mode = m },
+		SetAuthMode: func(m uibridge.AuthTab) {
+			st.Auth.Mode = m
+			st.Auth.ResetOpen = false
+		},
+		OpenPasswordReset: func() {
+			st.Auth.ResetOpen = true
+		},
+		ClosePasswordReset: func() {
+			st.Auth.ResetOpen = false
+			st.Auth.Mode = uibridge.AuthTabSignIn
+		},
 	}.Safe()
 	view := func(c *ui.Context) {
 		ui.Themed(c, styles.UITheme(tok, c.Preferences())).Fill().Background(tok.ColorCanvasBG).Children(func() {
@@ -99,4 +109,31 @@ func TestAuthModeSwitchKeepsCardAndSharedFieldsStill(t *testing.T) {
 
 func TestAuthModeSwitchKeepsAnchorsWithReduceMotion(t *testing.T) {
 	testAuthModeSwitchKeepsAnchors(t, true)
+}
+
+func TestAuthForgotPasswordFlowKeepsCardAnchorStable(t *testing.T) {
+	h := newAuthHarness(t, true)
+	segment := h.y("Sign in")
+
+	if err := h.tt.Click("Forgot password?"); err != nil {
+		t.Fatalf("click Forgot password?: %v", err)
+	}
+	if !h.st.Auth.ResetOpen {
+		t.Fatal("expected ResetOpen=true after clicking Forgot password?")
+	}
+	h.tt.Advance(500 * time.Millisecond)
+	if got := h.y("Sign in"); got < segment-anchorTolerance || got > segment+anchorTolerance {
+		t.Fatalf("opening password reset moved Sign in anchor from y=%.1f to y=%.1f", segment, got)
+	}
+	for _, want := range []string{"Verification code", "Send code", "New password", "Confirm new password", "Reset password", "Back to sign in"} {
+		if !h.tt.HasText(want) {
+			t.Fatalf("reset password view missing %q; texts=%v", want, h.tt.Texts())
+		}
+	}
+	if err := h.tt.Click("Back to sign in"); err != nil {
+		t.Fatalf("click Back to sign in: %v", err)
+	}
+	if h.st.Auth.ResetOpen {
+		t.Fatal("expected ResetOpen=false after clicking Back to sign in")
+	}
 }

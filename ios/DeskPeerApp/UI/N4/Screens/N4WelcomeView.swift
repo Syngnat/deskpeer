@@ -14,6 +14,7 @@ struct N4WelcomeView: View {
     @State private var showPassword = false
     @State private var localError: String?
     @State private var showServerSheet = false
+    @State private var showForgotPassword = false
     @State private var serverInput = ""
     @FocusState private var focusedField: Field?
 
@@ -103,6 +104,21 @@ struct N4WelcomeView: View {
                             }
                         }
 
+                        if modeIndex == 0 {
+                            HStack {
+                                Spacer()
+                                Button {
+                                    showForgotPassword = true
+                                } label: {
+                                    Text(L10n.t("忘记密码？"))
+                                        .font(.system(size: N4TokensGen.textXs, weight: .medium))
+                                        .foregroundStyle(n4.focusRing)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(vm.isBusy)
+                            }
+                        }
+
                         if modeIndex == 1 {
                             DeskPeerFieldChrome(label: L10n.t("确认密码"), focused: focusedField == .confirm) {
                                 SecureField(L10n.t("再次输入密码"), text: $confirm)
@@ -152,6 +168,10 @@ struct N4WelcomeView: View {
         .sheet(isPresented: $showServerSheet) {
             serverConfigSheet
                 .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showForgotPassword) {
+            ForgotPasswordSheet(initialEmail: email.trimmingCharacters(in: .whitespacesAndNewlines))
+                .environmentObject(vm)
         }
     }
 

@@ -5,67 +5,74 @@ type Actions struct {
 	Tr func(string) string
 
 	// Global navigation & theme
-	SelectTab          func(TopTab)
-	SetDevicesViewMode func(DevicesViewMode)
-	SelectThemePreset  func(presetID string)
-	SetAppearanceMode  func(mode int)
-	SetLanguageIdx       func(idx int)
-	SignOut              func()
-	ConfirmCloseBehavior func(minimizeToTray bool)
-	DismissClosePrompt   func()
-	FocusSessions        func()
-	OpenOnboarding       func()
-	DismissOnboarding    func()
-	OpenAddExternal      func()
-	CloseAddExternal     func()
-	SetAddExternalCode   func(string)
-	SetAddExternalAlias  func(string)
-	SetAddExternalPIN    func(string)
-	SetAddExternalShowPIN func(bool)
-	SubmitAddExternal    func()
-	RequestPostGuestAdd  func()
+	SelectTab              func(TopTab)
+	SetDevicesViewMode     func(DevicesViewMode)
+	SelectThemePreset      func(presetID string)
+	SetAppearanceMode      func(mode int)
+	SetLanguageIdx         func(idx int)
+	SignOut                func()
+	ConfirmCloseBehavior   func(minimizeToTray bool)
+	DismissClosePrompt     func()
+	FocusSessions          func()
+	OpenOnboarding         func()
+	DismissOnboarding      func()
+	OpenAddExternal        func()
+	CloseAddExternal       func()
+	SetAddExternalCode     func(string)
+	SetAddExternalAlias    func(string)
+	SetAddExternalPIN      func(string)
+	SetAddExternalShowPIN  func(bool)
+	SubmitAddExternal      func()
+	RequestPostGuestAdd    func()
 	DismissPostGuestPrompt func()
 
 	// Auth (D06)
-	SetAuthMode            func(AuthTab)
-	SetAuthEmail           func(string)
-	SetAuthPassword        func(string)
-	SetAuthConfirmPassword func(string)
-	SetAuthShowPassword    func(bool)
-	SubmitAuth             func()
-	RefreshQRAuth          func()
-	CopyQRURL              func()
-	OpenMacPermissions     func()
+	SetAuthMode             func(AuthTab)
+	SetAuthEmail            func(string)
+	SetAuthPassword         func(string)
+	SetAuthConfirmPassword  func(string)
+	SetAuthShowPassword     func(bool)
+	SubmitAuth              func()
+	OpenPasswordReset       func()
+	ClosePasswordReset      func()
+	SetResetCode            func(string)
+	SetResetNewPassword     func(string)
+	SetResetConfirmPassword func(string)
+	SendPasswordResetCode   func()
+	SubmitPasswordReset     func()
+	RefreshQRAuth           func()
+	CopyQRURL               func()
+	OpenMacPermissions      func()
 
 	// Devices (D01 / D02 / D11)
-	SelectDevice         func(deviceID string)
-	ConnectDevice        func(deviceID string)
-	SetSessionKind       func(int)
-	SetForceTURN         func(bool)
-	RefreshDevices       func()
-	SetDeviceQuery       func(string)
-	SetStatusFilter      func(int)
-	ToggleSortByName     func()
-	SetUnattendedMode    func(bool)
-	SetUnattendedPIN     func(string)
-	SetShowUnattendedPIN func(bool)
+	SelectDevice           func(deviceID string)
+	ConnectDevice          func(deviceID string)
+	SetSessionKind         func(int)
+	SetForceTURN           func(bool)
+	RefreshDevices         func()
+	SetDeviceQuery         func(string)
+	SetStatusFilter        func(int)
+	ToggleSortByName       func()
+	SetUnattendedMode      func(bool)
+	SetUnattendedPIN       func(string)
+	SetShowUnattendedPIN   func(bool)
 	WakeDevice             func(deviceID string)
 	UpdateRemoteDevice     func(deviceID string)
 	UpdateAllRemoteDevices func()
 	ToggleFavoriteDevice   func(deviceID string)
-	CopyDeviceCode       func(code string)
-	RequestDeleteDevice  func(deviceID string)
-	CancelDeleteDevice   func()
-	ConfirmDeleteDevice  func(deviceID string)
-	StartEditInspector   func(deviceID string)
-	CancelEditInspector  func()
-	SetInspectorName     func(string)
-	SetInspectorGroup    func(string)
-	SetInspectorMAC      func(string)
-	SetInspectorMACMode  func(int)
-	SetInspectorPolicy   func(string)
-	SetInspectorCodec    func(string)
-	SaveInspector        func(deviceID string)
+	CopyDeviceCode         func(code string)
+	RequestDeleteDevice    func(deviceID string)
+	CancelDeleteDevice     func()
+	ConfirmDeleteDevice    func(deviceID string)
+	StartEditInspector     func(deviceID string)
+	CancelEditInspector    func()
+	SetInspectorName       func(string)
+	SetInspectorGroup      func(string)
+	SetInspectorMAC        func(string)
+	SetInspectorMACMode    func(int)
+	SetInspectorPolicy     func(string)
+	SetInspectorCodec      func(string)
+	SaveInspector          func(deviceID string)
 
 	// Remote Code (D03)
 	CopyFixedCode        func()
@@ -194,6 +201,27 @@ func (a *Actions) fillAuthDefaults() {
 	}
 	if a.SubmitAuth == nil {
 		a.SubmitAuth = func() {}
+	}
+	if a.OpenPasswordReset == nil {
+		a.OpenPasswordReset = func() {}
+	}
+	if a.ClosePasswordReset == nil {
+		a.ClosePasswordReset = func() {}
+	}
+	if a.SetResetCode == nil {
+		a.SetResetCode = func(string) {}
+	}
+	if a.SetResetNewPassword == nil {
+		a.SetResetNewPassword = func(string) {}
+	}
+	if a.SetResetConfirmPassword == nil {
+		a.SetResetConfirmPassword = func(string) {}
+	}
+	if a.SendPasswordResetCode == nil {
+		a.SendPasswordResetCode = func() {}
+	}
+	if a.SubmitPasswordReset == nil {
+		a.SubmitPasswordReset = func() {}
 	}
 	if a.RefreshQRAuth == nil {
 		a.RefreshQRAuth = func() {}

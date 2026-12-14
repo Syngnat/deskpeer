@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
@@ -70,6 +71,7 @@ fun MinimalMeScreen(
     onSignOut: () -> Unit,
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit,
     onShowNotice: (String) -> Unit,
+    onChangePassword: () -> Unit = {},
 ) {
     val p = LocalDeskPeerPalette.current
     var showAccountSheet by rememberSaveable { mutableStateOf(false) }
@@ -180,6 +182,11 @@ fun MinimalMeScreen(
                     icon = Icons.Outlined.QrCodeScanner,
                     label = stringResource(R.string.minimal_scan_qr_login),
                 ) { showQrScanner = true }
+                MinimalMenuRow(
+                    icon = Icons.Outlined.Password,
+                    label = stringResource(R.string.change_password_title),
+                    showDivider = true,
+                ) { onChangePassword() }
                 first = false
             }
             MinimalMenuRow(
@@ -220,6 +227,10 @@ fun MinimalMeScreen(
             onRefresh = {
                 showAccountSheet = false
                 onRefreshDevices()
+            },
+            onChangePassword = {
+                showAccountSheet = false
+                onChangePassword()
             },
             onSignOut = {
                 showAccountSheet = false
@@ -284,6 +295,7 @@ private fun MinimalAccountSheet(
     email: String,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
+    onChangePassword: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
@@ -336,6 +348,26 @@ private fun MinimalAccountSheet(
                 Icon(Icons.Outlined.Refresh, contentDescription = null, tint = p.accent, modifier = Modifier.size(19.dp))
                 Text(
                     text = stringResource(R.string.action_refresh),
+                    color = p.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(p.surfaceAlt)
+                    .clickable(onClick = onChangePassword)
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Outlined.Password, contentDescription = null, tint = p.accent, modifier = Modifier.size(19.dp))
+                Text(
+                    text = stringResource(R.string.change_password_title),
                     color = p.textPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,

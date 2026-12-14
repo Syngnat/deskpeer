@@ -182,6 +182,7 @@ func renderSecurityPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 	if s.IsWindows {
 		renderWindowsServiceCard(c, tok, s, act, reduceMotion)
 	}
+	renderAccountPasswordCard(c, tok, st, act, reduceMotion)
 }
 
 func renderWindowsServiceCard(c *ui.Context, tok styles.Tokens, s uibridge.SettingsState, act uibridge.Actions, reduceMotion bool) {

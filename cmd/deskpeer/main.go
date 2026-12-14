@@ -71,12 +71,12 @@ type app struct {
 	localUnattendedEnabled       bool
 	localUnattendedAllowExternal bool
 
-	appearance       int
-	languageIdx      int
-	activeNav        int
-	deviceQuery      string
-	deviceSortByName bool
-	expandedDeviceID   string
+	appearance              int
+	languageIdx             int
+	activeNav               int
+	deviceQuery             string
+	deviceSortByName        bool
+	expandedDeviceID        string
 	connectMode             int
 	connectSessionKind      int // 0=desktop, 1=agent, 2=shell, 3=files (Devices / Workbench)
 	quickConnectSessionKind int // 0=desktop, 1=agent, 2=shell, 3=files (Remote Code / Guest dial)
@@ -85,8 +85,8 @@ type app struct {
 	presetOverrideActive bool
 	minimal              minimalUIState
 
-	pendingShellID          string
-	transportMode           int
+	pendingShellID       string
+	transportMode        int
 	closeBehavior        int
 	closeToTray          bool
 	closeBehaviorChosen  bool
@@ -102,35 +102,55 @@ type app struct {
 	destroyHostOverlayFn func()
 	showHostOverlayFn    func()
 
-	email           string
-	password        string
-	confirmPassword string
-	authMode        int
-	showPassword    bool
+	email                string
+	password             string
+	confirmPassword      string
+	authMode             int
+	showPassword         bool
 	busy                 bool
 	pendingDeviceRefresh bool
 	err                  string
-	status          string
+	authNotice           string
+	status               string
+
+	authResetOpen          bool
+	authResetCode          string
+	authResetNewPassword   string
+	authResetConfirm       string
+	authResetSending       bool
+	authResetBusy          bool
+	authResetCooldownUntil time.Time
+	authResetCooldownSeq   uint64
+	authResetErr           string
+	authResetInfo          string
+
+	changePwCurrent string
+	changePwNew     string
+	changePwConfirm string
+	showChangePw    bool
+	changePwBusy    bool
+	changePwErr     string
+	changePwSuccess string
 
 	localAgent localAgentState
 	managed    managedAgentState
 
-	guestMode                bool
-	guestLocalID             string
-	guestClient              *client.Client
-	guestTarget              client.Device
-	guestCodeInput           string
-	guestCodeSelection       textInputSelection
-	guestUnattendedPIN       string
-	showGuestUnattendedPIN   bool
-	guestSessionPIN          string
-	guestJoinAllowUnattended bool
-	guestConnectSeq          uint64
-	guestShare               guestcode.State
-	guestCodeCopied          string
-	guestCodeCopySeq         uint64
-	fixedCodeCopied          string
-	fixedCodeCopySeq         uint64
+	guestMode                  bool
+	guestLocalID               string
+	guestClient                *client.Client
+	guestTarget                client.Device
+	guestCodeInput             string
+	guestCodeSelection         textInputSelection
+	guestUnattendedPIN         string
+	showGuestUnattendedPIN     bool
+	guestSessionPIN            string
+	guestJoinAllowUnattended   bool
+	guestConnectSeq            uint64
+	guestShare                 guestcode.State
+	guestCodeCopied            string
+	guestCodeCopySeq           uint64
+	fixedCodeCopied            string
+	fixedCodeCopySeq           uint64
 	hostSession                hostsession.State
 	hostSessionActive          bool
 	hostSessionDisconnecting   bool
@@ -144,49 +164,49 @@ type app struct {
 	hostDockAnchor             hostOverlayAnchor
 	hostDockAnchorSet          bool
 	lastNotifiedHostFileID     string
-	hostApproval             hostsession.ApprovalState
-	hostApprovalOpen         bool
-	hostApprovalSubmitting   bool
-	hostApprovalError        string
-	hostApprovalPermissions  protocol.Permissions
-	hostApprovalTrust        bool
+	hostApproval               hostsession.ApprovalState
+	hostApprovalOpen           bool
+	hostApprovalSubmitting     bool
+	hostApprovalError          string
+	hostApprovalPermissions    protocol.Permissions
+	hostApprovalTrust          bool
 
 	// 12T Theme, Account Sync & Workbench State
-	localPrefs             LocalUIPrefs
-	accountPrefs           client.AccountPreferences
-	availablePresets       []client.ThemePresetDescriptor
-	accountSyncMu          sync.Mutex
-	signalMux              *accountSignalMux
-	prefsSaveMu            sync.Mutex
-	prefsSaveSeq           uint64
-	signalRTTMs            int
-	signalEdgePOP          string
-	signalOnline           bool
-	signalingPinged        atomic.Bool
-	lastSignalPingAt       atomic.Int64
-	turnNodesMu            sync.RWMutex
-	customICE              *customICEState
-	updateProxy            *updateProxyUIState
-	agentCLI               *agentCLISettingsState
-	turnNodes              []client.TURNNode
-	turnProbes             map[string]client.TURNProbeResult
-	turnProbedAt           time.Time
-	turnProbeBusy          bool
-	turnActiveHost         string
-	serverURLInput         string
-	releaseChannel         string
-	autostartMu            sync.RWMutex
-	autostartLoaded        bool
-	autostartStatus        string
-	autostartErr           error
-	guestPolicyLoaded      bool
-	guestPolicy            guestcode.SharePolicy
-	confirmDeleteDeviceID  string
-	fleetScroll            ui.ScrollState
-	hoveredDeviceID        string
-	fleetGroupFilter       string
-	fleetStatusFilter      int // 0=all, 1=online, 2=favorite
-	fleetListView          bool
+	localPrefs                 LocalUIPrefs
+	accountPrefs               client.AccountPreferences
+	availablePresets           []client.ThemePresetDescriptor
+	accountSyncMu              sync.Mutex
+	signalMux                  *accountSignalMux
+	prefsSaveMu                sync.Mutex
+	prefsSaveSeq               uint64
+	signalRTTMs                int
+	signalEdgePOP              string
+	signalOnline               bool
+	signalingPinged            atomic.Bool
+	lastSignalPingAt           atomic.Int64
+	turnNodesMu                sync.RWMutex
+	customICE                  *customICEState
+	updateProxy                *updateProxyUIState
+	agentCLI                   *agentCLISettingsState
+	turnNodes                  []client.TURNNode
+	turnProbes                 map[string]client.TURNProbeResult
+	turnProbedAt               time.Time
+	turnProbeBusy              bool
+	turnActiveHost             string
+	serverURLInput             string
+	releaseChannel             string
+	autostartMu                sync.RWMutex
+	autostartLoaded            bool
+	autostartStatus            string
+	autostartErr               error
+	guestPolicyLoaded          bool
+	guestPolicy                guestcode.SharePolicy
+	confirmDeleteDeviceID      string
+	fleetScroll                ui.ScrollState
+	hoveredDeviceID            string
+	fleetGroupFilter           string
+	fleetStatusFilter          int // 0=all, 1=online, 2=favorite
+	fleetListView              bool
 	fleetInspectorName         string
 	fleetInspectorGroup        string
 	fleetInspectorMAC          string
@@ -201,117 +221,117 @@ type app struct {
 	fleetInspectorSyncedPolicy string
 	fleetInspectorSyncedCodec  string
 	fleetInspectorSaving       bool
-	searchFocusRequested   bool
-	inlineDialInput        string
-	inlineDialSelection    textInputSelection
-	pinPopoverOpen         bool
-	preConnectChannels     DefaultDataChannels
-	selectedMonitorIdx     int
-	quickConnectMode       int // 0=manual approval, 1=unattended PIN
-	quickPermissionMode    int // 0=full, 1=view, 2=files
-	qrAuthStart            client.QRAuthStart
-	qrAuthBusy             bool
-	qrAuthErr              string
-	qrAuthPollingCancel    context.CancelFunc
-	showMacPermissions     bool
-	settingsCategory       int
-	settingsCodecIdx       int
-	settingsBitrateMbps    int
-	recordingShortcutID    string
-	shortcutEditErr        string
-	localLinkMu            sync.RWMutex
-	localLink              netlink.LinkInfo
-	localLinkLoaded        bool
-	bitrateSliderDirty     bool
-	hostShieldExpanded     bool
-	hostPrivacyCurtain     bool
-	hostAutoUnlock         bool
-	hostDefaultShell       string
-	hostShells             []protocol.ShellProfile
-	unlockPassword         string
-	showUnlockPassword     bool
-	unlockCredConfigured   bool
-	unlockCredErr          string
-	winServiceStatus       winlock.ServiceStatus
-	winServiceBusy         bool
-	winServiceStopBusy     atomic.Bool
-	winServiceReconciling  atomic.Bool
-	winServiceSyncOpMu     sync.Mutex
-	winServiceSyncMu       sync.Mutex
-	winServiceSyncErr      string
-	winServiceAuthExpired  bool
-	devicesLoaded          bool
-	hostHealthSince        time.Time
-	hostHealthGuideOpen    bool
-	hostHealthDismissedFor localHostHealthReason
-	hostHealthBusy         bool
-	winVDDStatus           vdd.Status
-	winVDDBusy             bool
-	macInstallPromptOpen   bool
-	macInstallBusy         bool
-	macInstallError        string
-	onboardingOpen         bool
-	workbenchOptionsOpen   bool
-	loginAdvancedOpen      bool
-	addExternalModalOpen   bool
-	addExternalCode        string
-	addExternalAlias       string
-	addExternalPIN         string
-	addExternalShowPIN     bool
-	addExternalBusy        bool
-	addExternalErr         string
-	grantRequestBusy       bool
-	postGuestPrompt        *postGuestAddPrompt
-	incomingGrants         []client.DeviceGrantInfo
-	incomingGrantsBusy     bool
-	incomingGrantsLoaded   bool
-	toastText              string
-	toastTone              badgeTone
-	toastSeq               uint64
+	searchFocusRequested       bool
+	inlineDialInput            string
+	inlineDialSelection        textInputSelection
+	pinPopoverOpen             bool
+	preConnectChannels         DefaultDataChannels
+	selectedMonitorIdx         int
+	quickConnectMode           int // 0=manual approval, 1=unattended PIN
+	quickPermissionMode        int // 0=full, 1=view, 2=files
+	qrAuthStart                client.QRAuthStart
+	qrAuthBusy                 bool
+	qrAuthErr                  string
+	qrAuthPollingCancel        context.CancelFunc
+	showMacPermissions         bool
+	settingsCategory           int
+	settingsCodecIdx           int
+	settingsBitrateMbps        int
+	recordingShortcutID        string
+	shortcutEditErr            string
+	localLinkMu                sync.RWMutex
+	localLink                  netlink.LinkInfo
+	localLinkLoaded            bool
+	bitrateSliderDirty         bool
+	hostShieldExpanded         bool
+	hostPrivacyCurtain         bool
+	hostAutoUnlock             bool
+	hostDefaultShell           string
+	hostShells                 []protocol.ShellProfile
+	unlockPassword             string
+	showUnlockPassword         bool
+	unlockCredConfigured       bool
+	unlockCredErr              string
+	winServiceStatus           winlock.ServiceStatus
+	winServiceBusy             bool
+	winServiceStopBusy         atomic.Bool
+	winServiceReconciling      atomic.Bool
+	winServiceSyncOpMu         sync.Mutex
+	winServiceSyncMu           sync.Mutex
+	winServiceSyncErr          string
+	winServiceAuthExpired      bool
+	devicesLoaded              bool
+	hostHealthSince            time.Time
+	hostHealthGuideOpen        bool
+	hostHealthDismissedFor     localHostHealthReason
+	hostHealthBusy             bool
+	winVDDStatus               vdd.Status
+	winVDDBusy                 bool
+	macInstallPromptOpen       bool
+	macInstallBusy             bool
+	macInstallError            string
+	onboardingOpen             bool
+	workbenchOptionsOpen       bool
+	loginAdvancedOpen          bool
+	addExternalModalOpen       bool
+	addExternalCode            string
+	addExternalAlias           string
+	addExternalPIN             string
+	addExternalShowPIN         bool
+	addExternalBusy            bool
+	addExternalErr             string
+	grantRequestBusy           bool
+	postGuestPrompt            *postGuestAddPrompt
+	incomingGrants             []client.DeviceGrantInfo
+	incomingGrantsBusy         bool
+	incomingGrantsLoaded       bool
+	toastText                  string
+	toastTone                  badgeTone
+	toastSeq                   uint64
 
-	win                    *mygo.Window
-	startMu                sync.Mutex
-	startSeq               uint64
-	startCancel            context.CancelFunc
-	session                *controllerSession
-	sessions               []*controllerSession
-	activeSessionID        string
-	tabsVersion            atomic.Uint64
-	sessionWinFocused      atomic.Bool
-	sessionClosePromptOpen bool
+	win                       *mygo.Window
+	startMu                   sync.Mutex
+	startSeq                  uint64
+	startCancel               context.CancelFunc
+	session                   *controllerSession
+	sessions                  []*controllerSession
+	activeSessionID           string
+	tabsVersion               atomic.Uint64
+	sessionWinFocused         atomic.Bool
+	sessionClosePromptOpen    bool
 	fullscreenChromeHidden    bool
-	fullscreenChromePeek bool
+	fullscreenChromePeek      bool
 	fullscreenChromeWasFS     bool
 	fullscreenChromePinned    bool
 	fullscreenHandleEdge      uint8
 	fullscreenHandlePosInit   bool
 	fullscreenHandlePos       float32
-	fullscreenHandleDragging bool
+	fullscreenHandleDragging  bool
 	fullscreenHandleDragMoved bool
 	fullscreenHandleDragDist  float32
 	fullscreenHandleDragX     float32
 	fullscreenHandleDragY     float32
-	tabStripScroll         ui.ScrollState
-	peerCapsMu             sync.RWMutex
-	peerCaps               map[string][]string
-	winKeyHookMu           sync.Mutex
-	appWinKeyHook          *winKeyHook
-	sessionWin             atomic.Pointer[mygo.Window]
-	devicePreviews         map[string]devicePreviewState
-	updates                updateState
-	availableUpdateVersion string
-	remoteUpdateAllBusy    bool
-	remoteUpdateSingleBusy map[string]bool
-	remoteHostUpdateMu     sync.Mutex
-	remoteHostUpdateReqID  string
-	remoteHostUpdateBusy   atomic.Bool
-	remoteHostCheckFn      func(context.Context) (*mygo.Update, error)
-	remoteHostRestartFn    func()
-	macPermissions         permission.Report
-	macPermissionsErr      string
-	macPermissionsBusy     bool
-	macPermissionsLoaded   bool
-	macLaunchHost          string
+	tabStripScroll            ui.ScrollState
+	peerCapsMu                sync.RWMutex
+	peerCaps                  map[string][]string
+	winKeyHookMu              sync.Mutex
+	appWinKeyHook             *winKeyHook
+	sessionWin                atomic.Pointer[mygo.Window]
+	devicePreviews            map[string]devicePreviewState
+	updates                   updateState
+	availableUpdateVersion    string
+	remoteUpdateAllBusy       bool
+	remoteUpdateSingleBusy    map[string]bool
+	remoteHostUpdateMu        sync.Mutex
+	remoteHostUpdateReqID     string
+	remoteHostUpdateBusy      atomic.Bool
+	remoteHostCheckFn         func(context.Context) (*mygo.Update, error)
+	remoteHostRestartFn       func()
+	macPermissions            permission.Report
+	macPermissionsErr         string
+	macPermissionsBusy        bool
+	macPermissionsLoaded      bool
+	macLaunchHost             string
 }
 
 func main() {
@@ -1171,6 +1191,7 @@ func currentVersion() string {
 	}
 	return version
 }
+
 var (
 	errorURLPattern     = regexp.MustCompile(`(?i)\b(?:https?|wss?)://[^\s"']+`)
 	errorDialTCPPattern = regexp.MustCompile(`(?i)\bdial tcp\s+\[?[0-9a-f.:]+\]?(?::\d+)?`)
@@ -1213,6 +1234,18 @@ func readableError(err error) string {
 			return tr("Registration is currently disabled.")
 		case "rate_limited":
 			return tr("Too many attempts. Please wait before trying again.")
+		case "email_not_configured":
+			return tr("Password reset email is not configured on this server.")
+		case "cooldown_active":
+			return tr("Please wait before requesting another verification code.")
+		case "email_send_failed":
+			return tr("Could not send verification email. Please try again later.")
+		case "invalid_reset_code":
+			return tr("Verification code is invalid or expired.")
+		case "invalid_current_password":
+			return tr("Current password is incorrect.")
+		case "same_password":
+			return tr("New password must be different from your current password.")
 		case "invalid_guest_code":
 			return tr("Remote code is invalid or expired.")
 		case "device_not_available":

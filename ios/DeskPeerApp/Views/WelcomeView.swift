@@ -17,6 +17,7 @@ struct WelcomeView: View {
     @State private var confirmError: String?
     @State private var showServerSheet = false
     @State private var showGuestSheet = false
+    @State private var showForgotPassword = false
     @State private var serverInput = ""
 
     private var serverHostDisplay: String {
@@ -131,6 +132,22 @@ struct WelcomeView: View {
                         }
                     }
 
+                    if !isRegister {
+                        HStack {
+                            Spacer()
+                            Button {
+                                showForgotPassword = true
+                            } label: {
+                                Text(L10n.t("忘记密码？"))
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(p.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(vm.isBusy)
+                        }
+                        .padding(.top, 8)
+                    }
+
                     if isRegister {
                         Spacer().frame(height: 8)
                         Text("至少 6 个字符，不能包含空格")
@@ -228,6 +245,11 @@ struct WelcomeView: View {
         }
         .sheet(isPresented: $showServerSheet) {
             serverSheet
+        }
+        .sheet(isPresented: $showForgotPassword) {
+            ForgotPasswordSheet(initialEmail: email.trimmingCharacters(in: .whitespacesAndNewlines))
+                .environmentObject(vm)
+                .environment(\.deskPeerPalette, p)
         }
     }
 

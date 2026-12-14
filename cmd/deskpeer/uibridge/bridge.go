@@ -49,25 +49,25 @@ type DeviceMACCandidate struct {
 }
 
 type DeviceSummary struct {
-	ID                 string
-	Name               string
-	Platform           string
-	DeviceCode         string
-	Fingerprint        string
-	Online             bool
-	Controllable       bool
-	IsLocal            bool
-	IsWoLRelay         bool
-	Selected           bool
-	Favorite           bool
-	Group              string
-	AuthPolicy         string
-	WakeMAC            string
-	MACCandidates      []DeviceMACCandidate
-	LastIP             string
-	PreferredCodec     string
-	LastSeenLabel      string
-	Preview            *ui.Bitmap
+	ID                  string
+	Name                string
+	Platform            string
+	DeviceCode          string
+	Fingerprint         string
+	Online              bool
+	Controllable        bool
+	IsLocal             bool
+	IsWoLRelay          bool
+	Selected            bool
+	Favorite            bool
+	Group               string
+	AuthPolicy          string
+	WakeMAC             string
+	MACCandidates       []DeviceMACCandidate
+	LastIP              string
+	PreferredCodec      string
+	LastSeenLabel       string
+	Preview             *ui.Bitmap
 	ActiveSessionCount  int
 	AppVersion          string
 	RemoteUpdateCapable bool
@@ -118,21 +118,31 @@ type IncomingGrantItem struct {
 }
 
 type AuthState struct {
-	Mode            AuthTab
-	Email           string
-	Password        string
-	ConfirmPassword string
-	ShowPassword    bool
-	Busy            bool
-	ErrorText       string
-	QRURL           string
-	QRCode          string
-	QRMatrix        [][]bool
-	QRBusy          bool
-	QRError         string
-	QRExpireLabel   string
-	QRScanned       bool
-	ShowMacPermsBtn bool
+	Mode                 AuthTab
+	Email                string
+	Password             string
+	ConfirmPassword      string
+	ShowPassword         bool
+	Busy                 bool
+	ErrorText            string
+	NoticeText           string
+	ResetOpen            bool
+	ResetCode            string
+	ResetNewPassword     string
+	ResetConfirmPassword string
+	ResetSendingCode     bool
+	ResetBusy            bool
+	ResetCooldownSec     int
+	ResetError           string
+	ResetInfo            string
+	QRURL                string
+	QRCode               string
+	QRMatrix             [][]bool
+	QRBusy               bool
+	QRError              string
+	QRExpireLabel        string
+	QRScanned            bool
+	ShowMacPermsBtn      bool
 }
 
 type LocalShareSummary struct {
@@ -224,12 +234,12 @@ type AppState struct {
 	StatusFilter      int // 0=all, 1=online, 2=favorite
 	Connect           DeviceConnectState
 
-	LocalShare LocalShareSummary
-	RemoteDial RemoteDialState
-	Settings        SettingsState
-	Host            HostState
-	HostHealth      HostHealthState
-	Update          UpdateState
+	LocalShare          LocalShareSummary
+	RemoteDial          RemoteDialState
+	Settings            SettingsState
+	Host                HostState
+	HostHealth          HostHealthState
+	Update              UpdateState
 	MacInstall          MacInstallState
 	OnboardingOpen      bool
 	AddExternal         AddExternalModalState

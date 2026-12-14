@@ -402,4 +402,5 @@ func (a *app) settingsWindowsServiceSection(c *ui.Context, p palette) {
 			})
 		}
 	})
+	a.settingsChangePasswordCard12T(c, p)
 }

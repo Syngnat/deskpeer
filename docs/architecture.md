@@ -77,6 +77,7 @@ Go 单进程控制面，部署在腾讯云广州 `43.139.148.5`：
 - `:8443/tcp` 提供 REST API 和 WebSocket。
 - SQLite WAL 数据库，默认存放于 `/var/lib/deskpeer/deskpeer.db`。
 - 账号密码使用 Argon2id；访问令牌使用短期 JWT，刷新令牌只存哈希。
+- 支持可选自建出站 SMTP（`DESKPEER_SMTP_HOST`/`PORT`/`USERNAME`/`PASSWORD`/`FROM`，`internal/mailer`，强制 TLS 1.2+ STARTTLS/SMTPS，无外部依赖）用于邮箱 6 位验证码重置密码（防账号枚举、60 秒冷却、10 分钟有效、5 次错误锁定、HMAC-SHA256 摘要存储并在重置成功后吊销全部历史令牌），以及已登录状态下的修改密码（校验当前密码后吊销其他设备会话并为当前设备轮换新令牌）。
 - 登录和注册在读取凭据前按来源 IP 限流（登录 20 次/5 分钟，注册 10 次/30 分钟）；注册时拒绝已知一次性邮箱域名；邮箱和密码长度在哈希与查询前校验；SQLite 查询全部使用参数绑定，不拼接用户输入。
 - 设备使用 Ed25519 身份密钥；设备注册时绑定用户。设备记录区分 `controller` 与 `target`：控制端身份在登录后静默注册并从所有客户端设备列表隐藏；被控端 Agent 启动时自动注册 `target` 设备，UI 只显示本机 Agent 状态，不再要求手动“注册本机”。
 - 生成 coturn 的短期 HMAC 凭证，不向客户端下发长期 TURN 密码。
@@ -206,6 +207,10 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 - `POST /auth/login`
 - `POST /auth/register`
+- `GET /auth/capabilities`（返回是否启用邮箱找回密码 `password_reset_enabled` 及注册开关 `registration_open`）
+- `POST /auth/password-reset/request`（按 IP + 账号限流与 60 秒冷却发送 6 位邮箱验证码，未知邮箱返回同结构防枚举）
+- `POST /auth/password-reset/confirm`（校验 6 位验证码与新密码，更新 Argon2id 哈希并吊销该账号全部历史令牌）
+- `POST /auth/change-password`（已登录 Bearer 鉴权，校验当前密码后更新密码、吊销旧令牌并向当前设备返回轮换后的新令牌对）
 - `POST /auth/refresh`
 - `POST /auth/agent-session`（Bearer 鉴权，为同机 `DeskPeerService` 独立签发 `access_token` / `refresh_token`，避免与桌面端共享单次旋转刷新令牌）
 - `POST /auth/logout`
