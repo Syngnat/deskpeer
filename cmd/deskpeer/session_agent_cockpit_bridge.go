@@ -155,6 +155,7 @@ func (a *app) buildAgentCockpitActions(cs *controllerSession) uibridge.AgentCock
 		ChangeHandoffNote:      func(n string) { cs.setAgentHandoffNote(n) },
 		SubmitHandoff:          func(aid, n string) { cs.handoffToAgent(aid, n) },
 		OpenCrossReview:        func(aid string) { cs.runAgentCrossReview(aid) },
+		RunCrossReviewInline:   func(aid string) { cs.runAgentCrossReviewInline(aid) },
 		CloseCrossReview:       func() { cs.closeAgentCrossReview() },
 		ToggleReviewFinding:    func(fid string) { cs.toggleReviewFinding(fid) },
 		FixSelectedFindings:    func() { cs.fixSelectedReviewFindings() },

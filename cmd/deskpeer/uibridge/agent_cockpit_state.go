@@ -217,6 +217,7 @@ type AgentCockpitActions struct {
 	ChangeHandoffNote      func(note string)
 	SubmitHandoff          func(targetAgentID, note string)
 	OpenCrossReview        func(reviewerAgentID string)
+	RunCrossReviewInline   func(reviewerAgentID string)
 	CloseCrossReview       func()
 	ToggleReviewFinding    func(findingID string)
 	FixSelectedFindings    func()
@@ -309,6 +310,9 @@ func (a AgentCockpitActions) Safe() AgentCockpitActions {
 	}
 	if out.OpenCrossReview == nil {
 		out.OpenCrossReview = func(string) {}
+	}
+	if out.RunCrossReviewInline == nil {
+		out.RunCrossReviewInline = func(string) {}
 	}
 	if out.CloseCrossReview == nil {
 		out.CloseCrossReview = func() {}

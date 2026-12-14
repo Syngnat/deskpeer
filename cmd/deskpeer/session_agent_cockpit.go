@@ -22,12 +22,12 @@ type agentCockpitState struct {
 	approvalPolicy        string
 	approvalPolicyUserSet bool
 	supportsSnapshot      bool
-	supportsTasks    bool
-	snapshotLoading  bool
-	snapshotReqID    string
-	latestSnapshot   *uibridge.AgentArtifactState
-	previewArtifactID string
-	artifactsByID    map[string]*agentArtifactDownload
+	supportsTasks         bool
+	snapshotLoading       bool
+	snapshotReqID         string
+	latestSnapshot        *uibridge.AgentArtifactState
+	previewArtifactID     string
+	artifactsByID         map[string]*agentArtifactDownload
 
 	diffOpen    bool
 	diffLoading bool
@@ -35,11 +35,15 @@ type agentCockpitState struct {
 	diffReqID   string
 	diff        *protocol.AgentGitDiff
 
-	filePreviewOpen    bool
-	filePreviewLoading bool
-	filePreviewErr     string
-	filePreviewReqID   string
-	filePreview        *protocol.AgentFilePreview
+	filePreviewOpen         bool
+	filePreviewLoading      bool
+	filePreviewErr          string
+	filePreviewReqID        string
+	filePreviewPath         string
+	filePreviewLine         int
+	filePreviewResolveReqID string
+	filePreviewResolvedOnce bool
+	filePreview             *protocol.AgentFilePreview
 
 	atMenuOpen   bool
 	atQuery      string
@@ -185,8 +189,50 @@ func (cs *controllerSession) handleFilePreviewResult(msg protocol.AgentMessage) 
 
 func (cs *controllerSession) handleSearchFilesResult(msg protocol.AgentMessage) {
 	as := cs.ensureAgentState()
+	var retryRead *protocol.AgentMessage
 	as.mu.Lock()
 	ck := as.ensureCockpitLocked()
+	if msg.RequestID != "" && ck.filePreviewResolveReqID != "" && msg.RequestID == ck.filePreviewResolveReqID {
+		ck.filePreviewResolveReqID = ""
+		target := strings.TrimSpace(ck.filePreviewPath)
+		resolved := pickExactBasenameFileMatch(msg.Files, target)
+		if resolved != "" {
+			reqID := protocol.NewID()
+			startLine := 1
+			if ck.filePreviewLine > 20 {
+				startLine = ck.filePreviewLine - 20
+			}
+			ck.filePreviewReqID = reqID
+			ck.filePreviewPath = resolved
+			ck.filePreviewLoading = true
+			ck.filePreviewErr = ""
+			ck.filePreview = &protocol.AgentFilePreview{Path: resolved}
+			cwd := strings.TrimSpace(as.currentCwd)
+			retryRead = &protocol.AgentMessage{
+				Type:      protocol.AgentMsgReadFile,
+				RequestID: reqID,
+				Cwd:       cwd,
+				Path:      resolved,
+				StartLine: startLine,
+				MaxLines:  200,
+			}
+		} else {
+			ck.filePreviewLoading = false
+			ck.filePreviewErr = tr("File not found in workspace.")
+		}
+		as.mu.Unlock()
+		if retryRead != nil {
+			if err := cs.sendAgentMsg(*retryRead); err != nil {
+				as.mu.Lock()
+				ck2 := as.ensureCockpitLocked()
+				ck2.filePreviewLoading = false
+				ck2.filePreviewErr = err.Error()
+				as.mu.Unlock()
+			}
+		}
+		cs.updateSessionUI(func() {})
+		return
+	}
 	if msg.RequestID != "" && ck.atReqID != "" && msg.RequestID != ck.atReqID {
 		as.mu.Unlock()
 		return
@@ -195,6 +241,27 @@ func (cs *controllerSession) handleSearchFilesResult(msg protocol.AgentMessage) 
 	ck.atMatches = append([]protocol.AgentFileMatch(nil), msg.Files...)
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
+}
+
+func pickExactBasenameFileMatch(files []protocol.AgentFileMatch, target string) string {
+	want := strings.TrimSpace(target)
+	if want == "" {
+		return ""
+	}
+	best := ""
+	for _, f := range files {
+		p := strings.TrimSpace(f.Path)
+		if p == "" {
+			continue
+		}
+		base := uibridge.ShortPathLabel(p)
+		if strings.EqualFold(base, want) {
+			if best == "" || len(p) < len(best) {
+				best = p
+			}
+		}
+	}
+	return best
 }
 
 func (cs *controllerSession) handleArtifactMeta(msg protocol.AgentMessage) {
@@ -511,10 +578,10 @@ func upsertTaskLocked(ck *agentCockpitState, item protocol.AgentTaskSummary) {
 	ck.tasks = append([]protocol.AgentTaskSummary{item}, ck.tasks...)
 }
 
-func (cs *controllerSession) handleAgentCockpitErrorLocked(msg protocol.AgentMessage) bool {
+func (cs *controllerSession) handleAgentCockpitErrorLocked(msg protocol.AgentMessage) (bool, *protocol.AgentMessage) {
 	as := cs.agent
 	if as == nil {
-		return false
+		return false, nil
 	}
 	ck := as.ensureCockpitLocked()
 	errText := localizeCockpitError(msg.ErrorCode, msg.Error)
@@ -523,24 +590,50 @@ func (cs *controllerSession) handleAgentCockpitErrorLocked(msg protocol.AgentMes
 		case ck.diffReqID:
 			ck.diffLoading = false
 			ck.diffErr = errText
-			return true
+			return true, nil
 		case ck.filePreviewReqID:
+			code := strings.ToLower(strings.TrimSpace(msg.ErrorCode))
+			target := strings.TrimSpace(ck.filePreviewPath)
+			cwd := strings.TrimSpace(as.currentCwd)
+			if (code == "file_not_found" || strings.Contains(strings.ToLower(msg.Error), "not found")) &&
+				!ck.filePreviewResolvedOnce &&
+				cwd != "" &&
+				target != "" &&
+				!strings.ContainsAny(target, `/\`) {
+				resolveReqID := protocol.NewID()
+				ck.filePreviewResolvedOnce = true
+				ck.filePreviewResolveReqID = resolveReqID
+				ck.filePreviewLoading = true
+				ck.filePreviewErr = ""
+				return true, &protocol.AgentMessage{
+					Type:      protocol.AgentMsgSearchFiles,
+					RequestID: resolveReqID,
+					Cwd:       cwd,
+					Query:     target,
+					Limit:     20,
+				}
+			}
 			ck.filePreviewLoading = false
 			ck.filePreviewErr = errText
-			return true
+			return true, nil
+		case ck.filePreviewResolveReqID:
+			ck.filePreviewResolveReqID = ""
+			ck.filePreviewLoading = false
+			ck.filePreviewErr = tr("File not found in workspace.")
+			return true, nil
 		case ck.atReqID:
 			ck.atLoading = false
-			return true
+			return true, nil
 		case ck.snapshotReqID:
 			ck.snapshotLoading = false
-			return false
+			return false, nil
 		case ck.reviewReqID:
 			ck.reviewLoading = false
 			ck.reviewErr = errText
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func localizeCockpitError(code, fallback string) string {

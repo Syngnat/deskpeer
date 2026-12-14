@@ -186,6 +186,10 @@ type app struct {
 	signalMux                  *accountSignalMux
 	prefsSaveMu                sync.Mutex
 	prefsSaveSeq               uint64
+	sidebarWidthMu             sync.Mutex
+	sidebarWidthTimer          *time.Timer
+	sidebarWidthPending        bool
+	sidebarWidthSnap           LocalUIPrefs
 	signalRTTMs                int
 	signalEdgePOP              string
 	signalOnline               bool
@@ -1154,6 +1158,7 @@ func formatTimestamp(raw string) string {
 func (a *app) shutdown() {
 	a.quitting.Store(true)
 	a.shutdownOnce.Do(func() {
+		a.flushPendingSidebarWidth()
 		a.closeAllSessions()
 		a.stopAccountSync()
 		a.cancelQRPolling()

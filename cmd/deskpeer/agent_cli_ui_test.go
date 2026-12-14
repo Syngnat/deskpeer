@@ -129,7 +129,7 @@ func TestAgentCLIHostSettingsCardClassicAndN4(t *testing.T) {
 		return []string{workDir}, nil
 	}
 
-	// 1. N4 Security Panel with Agent CLI Card (tall viewport so entire panel is clickable)
+	// 1. N4 Security Panel must NOT show the removed Remote Agent CLI configuration card.
 	a.accountPrefs.ThemePreset = PresetIDN4
 	a.activeNav = navSettings
 	a.settingsCategory = settingsCatSecurity
@@ -138,87 +138,41 @@ func TestAgentCLIHostSettingsCardClassicAndN4(t *testing.T) {
 		a.view(c)
 	}
 	ttN4 := ui.NewTester(view, 1280, 1500)
-	for _, want := range []string{"Remote Agent CLI", "Antigravity CLI", "v1.4.2", "OpenAI Codex CLI", "No workspace directories added yet"} {
-		if !ttN4.HasText(want) {
-			t.Fatalf("N4 settings missing %q; texts=%v", want, ttN4.Texts())
+	for _, forbidden := range []string{"Remote Agent CLI", "Enable Remote Agent CLI"} {
+		if ttN4.HasText(forbidden) {
+			t.Fatalf("N4 Security & Host settings must not render %q; texts=%v", forbidden, ttN4.Texts())
 		}
 	}
 
-	if err := ttN4.Click("Enable Remote Agent CLI"); err != nil {
-		t.Fatalf("click Enable Remote Agent CLI: %v", err)
-	}
-	pol, err := agentcli.LoadPolicy(policyPath)
-	if err != nil || !pol.Enabled {
-		t.Fatalf("expected policy Enabled=true on disk, got pol=%+v err=%v", pol, err)
-	}
-
-	if err := ttN4.Click("Allow external guest access"); err != nil {
-		t.Fatalf("click Allow external guest access: %v", err)
-	}
-	pol, err = agentcli.LoadPolicy(policyPath)
-	if err != nil || !pol.AllowExternalGuest {
-		t.Fatalf("expected policy AllowExternalGuest=true on disk, got pol=%+v err=%v", pol, err)
-	}
-
-	// Pick allowed directory via injected native picker hook
-	if err := ttN4.Click("Add directory"); err != nil {
-		t.Fatalf("click Add directory: %v", err)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		drain()
-		ttN4.Frame()
-		if ttN4.HasText(workDir) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !ttN4.HasText(workDir) {
-		t.Fatalf("expected added allowed root %q in N4 card", workDir)
-	}
-
-	// Open inline Add custom CLI form and add a custom CLI
-	if err := ttN4.Click("Add custom CLI"); err != nil {
-		t.Fatalf("click Add custom CLI: %v", err)
-	}
-	ttN4.Advance(350 * time.Millisecond)
-	if !ttN4.HasText("Add custom Agent CLI") {
-		t.Fatal("expected inline Add custom Agent CLI form to open")
-	}
-	a.buildBridgeAgentCLISettingsActions().SetDraftName("Local Helper")
-	a.buildBridgeAgentCLISettingsActions().SetDraftBinary(customBin)
-	ttN4.Frame()
-	if err := ttN4.Click("Add CLI"); err != nil {
-		t.Fatalf("click Add CLI: %v", err)
-	}
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		drain()
-		ttN4.Frame()
-		if ttN4.HasText("Local Helper") {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !ttN4.HasText("Local Helper") {
-		t.Fatalf("expected custom CLI 'Local Helper' after adding; texts=%v", ttN4.Texts())
-	}
-
-	// 2. Classic 12T Security Panel renders & toggles the same policy cleanly
+	// 2. Classic 12T Security Panel also omits Remote Agent CLI configuration card.
 	a.accountPrefs.ThemePreset = "12t"
 	a.appearance = appearanceDark
 	ttClassic := ui.NewTester(view, 1280, 1600)
-	for _, want := range []string{"Remote Agent CLI", "Antigravity CLI", "Allowed Workspace Directories", workDir} {
-		if !ttClassic.HasText(want) {
-			t.Fatalf("Classic settings missing %q", want)
+	for _, forbidden := range []string{"Remote Agent CLI", "Enable Remote Agent CLI"} {
+		if ttClassic.HasText(forbidden) {
+			t.Fatalf("12T Security & Host settings must not render %q; texts=%v", forbidden, ttClassic.Texts())
 		}
 	}
-	if err := ttClassic.Click("Enable Remote Agent CLI"); err != nil {
-		t.Fatalf("click Enable Remote Agent CLI in Classic: %v", err)
+
+	// 3. Underlying host policy defaults to enabled and still supports programmatic mutation.
+	pol, err := agentcli.LoadPolicy(policyPath)
+	if err != nil || !pol.Enabled {
+		t.Fatalf("expected default policy Enabled=true, got pol=%+v err=%v", pol, err)
 	}
+	act := a.buildBridgeAgentCLISettingsActions()
+	act.SetAllowExternalGuest(true)
+	act.SetDraftRootPath(workDir)
+	act.AddDraftRootPath()
+	act.SetDraftName("Local Helper")
+	act.SetDraftBinary(customBin)
+	act.AddCustomAgent()
+	drain()
 	pol, err = agentcli.LoadPolicy(policyPath)
-	if err != nil || pol.Enabled {
-		t.Fatalf("expected Classic toggle to disable policy, got pol=%+v err=%v", pol, err)
+	if err != nil || !pol.AllowExternalGuest || len(pol.AllowedRoots) != 1 {
+		t.Fatalf("expected persisted policy updates, got pol=%+v err=%v", pol, err)
+	}
+	if _, ok := pol.FindAgentConfig("local-helper"); !ok {
+		t.Fatalf("expected custom CLI 'local-helper' persisted in policy, got %+v", pol.Agents)
 	}
 }
 
@@ -399,7 +353,7 @@ func TestAgentSessionStreamingChatToolCardAndModeSwitchLayoutStability(t *testin
 	}
 	tt := ui.NewTester(viewN4, 1280, 800)
 
-	for _, want := range []string{"Studio MacBook Pro", "Antigravity CLI", "Chat Stream", "Raw CLI Terminal", "read_file", "Done", "gemini-2.5-pro"} {
+	for _, want := range []string{"Studio MacBook Pro", "Antigravity CLI", "Chat Stream", "Raw CLI Terminal", "read_file", "Analyzed", "gemini-2.5-pro"} {
 		if !tt.HasText(want) {
 			t.Fatalf("N4 agent chat missing %q; texts=%v", want, tt.Texts())
 		}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/updatecache"
@@ -48,6 +49,7 @@ type LocalUIPrefs struct {
 	DefaultChannels      DefaultDataChannels       `json:"default_channels"`
 	Shortcuts            ShortcutPrefs             `json:"shortcuts,omitempty"`
 	OnboardingDismissed  bool                      `json:"onboarding_dismissed,omitempty"`
+	AgentSidebarWidth    int                       `json:"agent_sidebar_width,omitempty"`
 }
 
 func defaultLocalUIPrefs() LocalUIPrefs {
@@ -214,6 +216,9 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 	p.CloseBehavior = normalizeCloseBehaviorPref(p.CloseBehavior)
 	p.DecoderMode = normalizeDesktopDecoderMode(p.DecoderMode)
 	p.PreferredTURNNode = protocol.NormalizeTURNHost(p.PreferredTURNNode)
+	if p.AgentSidebarWidth != 0 {
+		p.AgentSidebarWidth = int(uibridge.ClampAgentSidebarWidth(float32(p.AgentSidebarWidth)))
+	}
 	return p
 }
 

@@ -448,6 +448,9 @@ func (cs *controllerSession) selectAgent(agentID string) {
 		as.historyHasMore = false
 		as.historyOrigin = ""
 		as.historyQuery = ""
+		as.modelPickerOpen = false
+		as.modelQuery = ""
+		as.effortPickerOpen = false
 		as.errText = ""
 	}
 	if !desc.SupportsStream && desc.SupportsPty {
@@ -491,6 +494,167 @@ func (cs *controllerSession) selectAgentMode(mode string) {
 	}
 	as.mu.Lock()
 	as.selectedMode = strings.TrimSpace(mode)
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (as *sessionAgentState) currentSelectedModelLocked() string {
+	if as == nil || as.selectedModelByAgent == nil {
+		return ""
+	}
+	return strings.TrimSpace(as.selectedModelByAgent[as.selectedAgentID])
+}
+
+func (as *sessionAgentState) currentSelectedEffortLocked() string {
+	if as == nil || as.selectedEffortByAgent == nil {
+		return ""
+	}
+	return strings.TrimSpace(as.selectedEffortByAgent[as.selectedAgentID])
+}
+
+func clampAgentEffortForDescriptor(desc *protocol.AgentDescriptor, model, effort string) string {
+	norm := strings.ToLower(strings.TrimSpace(effort))
+	if norm == "" || desc == nil {
+		return norm
+	}
+	supported := desc.ReasoningEfforts
+	targetModel := strings.TrimSpace(model)
+	if targetModel == "" {
+		targetModel = strings.TrimSpace(desc.DefaultModel)
+	}
+	if targetModel != "" {
+		for _, m := range desc.Models {
+			if strings.EqualFold(strings.TrimSpace(m.ID), targetModel) {
+				if len(m.SupportedEfforts) > 0 {
+					supported = m.SupportedEfforts
+				}
+				break
+			}
+		}
+	}
+	if len(supported) == 0 && len(desc.Models) == 0 && len(desc.ReasoningEfforts) == 0 {
+		opt := uibridge.AgentOption{
+			ID:           desc.ID,
+			Kind:         desc.Kind,
+			DefaultModel: desc.DefaultModel,
+		}
+		supported, _ = uibridge.EffectiveAgentModelEfforts(opt, model)
+	}
+	if len(supported) == 0 {
+		return ""
+	}
+	for _, s := range supported {
+		if strings.EqualFold(strings.TrimSpace(s), norm) {
+			return strings.ToLower(strings.TrimSpace(s))
+		}
+	}
+	return ""
+}
+
+func (cs *controllerSession) selectAgentModel(model string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(model)
+	as.mu.Lock()
+	if as.selectedAgentID != "" {
+		if as.selectedModelByAgent == nil {
+			as.selectedModelByAgent = make(map[string]string)
+		}
+		if as.selectedEffortByAgent == nil {
+			as.selectedEffortByAgent = make(map[string]string)
+		}
+		as.selectedModelByAgent[as.selectedAgentID] = trimmed
+		desc := findAgentDescriptor(as.agents, as.selectedAgentID)
+		as.selectedEffortByAgent[as.selectedAgentID] = clampAgentEffortForDescriptor(
+			desc,
+			trimmed,
+			as.selectedEffortByAgent[as.selectedAgentID],
+		)
+	}
+	as.modelPickerOpen = false
+	as.modelQuery = ""
+	if as.viewMode == 0 {
+		as.composerFocusPending = true
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) selectAgentEffort(effort string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	norm := strings.ToLower(strings.TrimSpace(effort))
+	as.mu.Lock()
+	if as.selectedAgentID != "" {
+		if as.selectedEffortByAgent == nil {
+			as.selectedEffortByAgent = make(map[string]string)
+		}
+		desc := findAgentDescriptor(as.agents, as.selectedAgentID)
+		if norm != "" && desc != nil {
+			norm = clampAgentEffortForDescriptor(desc, as.currentSelectedModelLocked(), norm)
+		}
+		as.selectedEffortByAgent[as.selectedAgentID] = norm
+	}
+	as.effortPickerOpen = false
+	if as.viewMode == 0 {
+		as.composerFocusPending = true
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) toggleAgentModelPicker() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.modelPickerOpen = !as.modelPickerOpen
+	if as.modelPickerOpen {
+		as.effortPickerOpen = false
+		as.dirPickerOpen = false
+		as.historyOpen = false
+		ck := as.ensureCockpitLocked()
+		ck.slashMenuOpen = false
+		ck.atMenuOpen = false
+	} else {
+		as.modelQuery = ""
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) setAgentModelQuery(q string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.modelQuery = q
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) toggleAgentEffortPicker() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.effortPickerOpen = !as.effortPickerOpen
+	if as.effortPickerOpen {
+		as.modelPickerOpen = false
+		as.modelQuery = ""
+		as.dirPickerOpen = false
+		as.historyOpen = false
+		ck := as.ensureCockpitLocked()
+		ck.slashMenuOpen = false
+		ck.atMenuOpen = false
+	}
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
 }
@@ -575,21 +739,25 @@ func (cs *controllerSession) sendAgentPromptWith(
 	cwd := as.currentCwd
 	convID := as.conversationID
 	mode := as.selectedMode
+	model := as.currentSelectedModelLocked()
+	effort := as.currentSelectedEffortLocked()
 	policy := as.ensureCockpitLocked().approvalPolicy
 	sendFn := as.sendFn
 	as.mu.Unlock()
 
 	msg := protocol.AgentMessage{
-		Type:           protocol.AgentMsgRun,
-		RunID:          runID,
-		TaskID:         runID,
-		AgentID:        agentID,
-		Cwd:            cwd,
-		Prompt:         prompt,
-		ConversationID: convID,
-		Mode:           mode,
-		ApprovalPolicy: policy,
-		AttachmentIDs:  readyIDs,
+		Type:            protocol.AgentMsgRun,
+		RunID:           runID,
+		TaskID:          runID,
+		AgentID:         agentID,
+		Cwd:             cwd,
+		Prompt:          prompt,
+		ConversationID:  convID,
+		Mode:            mode,
+		Model:           model,
+		ReasoningEffort: effort,
+		ApprovalPolicy:  policy,
+		AttachmentIDs:   readyIDs,
 	}
 	wire, err := cs.validateAgentMsgWire(msg, sendFn)
 	if err != nil {
@@ -612,6 +780,9 @@ func (cs *controllerSession) sendAgentPromptWith(
 	ck := as.ensureCockpitLocked()
 	ck.slashMenuOpen = false
 	ck.atMenuOpen = false
+	as.modelPickerOpen = false
+	as.modelQuery = ""
+	as.effortPickerOpen = false
 	ck.activeTaskID = runID
 	as.errText = ""
 	as.statusBanner = ""
@@ -806,6 +977,7 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 					id:      fmt.Sprintf("ht-%d-%d", as.msgSeq, idx+1),
 					name:    strings.TrimSpace(ht.Name),
 					summary: strings.TrimSpace(ht.Summary),
+					output:  strings.TrimSpace(ht.Output),
 					status:  status,
 				}
 				if tc.name == "" {
@@ -826,9 +998,6 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 	if len(restored) > 0 {
 		as.chatScrollSeq++
 		as.chatForceScrollBottom = true
-		if msg.HasMore {
-			as.statusBanner = trf("Showing latest %d messages from history", len(restored))
-		}
 	}
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})

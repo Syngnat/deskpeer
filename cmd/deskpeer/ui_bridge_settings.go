@@ -174,9 +174,7 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 				a.loadCustomICEAsync(false)
 				a.probeUpdateSourcesAsync(false)
 			} else if a.settingsCategory == 4 {
-				a.loadAgentCLISettings()
 				a.refreshHostShellOptions()
-				a.detectAgentCLIsAsync(false)
 				a.loadIncomingGrantsAsync()
 			}
 		},

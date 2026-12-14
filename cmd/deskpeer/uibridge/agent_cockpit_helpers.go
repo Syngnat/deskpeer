@@ -2,12 +2,8 @@ package uibridge
 
 import (
 	"fmt"
-	"regexp"
-	"strconv"
 	"strings"
 )
-
-var fileRefRegexp = regexp.MustCompile(`(?:^|[\s(\["'\x60])([A-Za-z0-9_.\-/\\]+?\.[A-Za-z0-9]{1,8})(?::([1-9][0-9]{0,5}))?(?:$|[\s)\]"'\x60,:.;!?])`)
 
 // BuiltinAgentSlashCommands returns the supported DeskPeer cockpit slash shortcuts.
 func BuiltinAgentSlashCommands(tr func(string) string) []AgentSlashCommand {
@@ -119,93 +115,18 @@ func ApplyAtCompletion(draft, filePath string) string {
 	return draft[:idx+1] + "@" + clean + " "
 }
 
-var knownFileRefExts = map[string]bool{
-	"go": true, "mod": true, "sum": true,
-	"kt": true, "kts": true, "java": true, "xml": true, "gradle": true,
-	"swift": true, "m": true, "mm": true, "h": true, "c": true, "cc": true, "cpp": true, "hpp": true,
-	"ts": true, "tsx": true, "js": true, "jsx": true, "mjs": true, "cjs": true, "vue": true, "svelte": true,
-	"py": true, "rb": true, "rs": true, "php": true, "cs": true, "dart": true, "lua": true, "zig": true,
-	"sh": true, "bash": true, "zsh": true, "ps1": true, "bat": true, "cmd": true, "nsh": true,
-	"json": true, "jsonc": true, "yaml": true, "yml": true, "toml": true, "ini": true, "cfg": true, "conf": true, "plist": true, "strings": true,
-	"md": true, "mdx": true, "txt": true, "rst": true, "csv": true, "sql": true, "graphql": true, "proto": true,
-	"html": true, "htm": true, "css": true, "scss": true, "less": true, "svg": true,
-	"png": true, "jpg": true, "jpeg": true, "webp": true, "gif": true, "pdf": true, "log": true, "lock": true, "env": true,
-}
-
-func looksLikeWorkspaceFilePath(p string) bool {
-	if p == "" || strings.HasPrefix(p, "http") || strings.Contains(p, "://") {
-		return false
-	}
-	if strings.HasPrefix(p, ".") && !strings.ContainsAny(p, `/\`) {
-		return false
-	}
-	dot := strings.LastIndexByte(p, '.')
-	if dot <= 0 || dot >= len(p)-1 {
-		return false
-	}
-	ext := p[dot+1:]
-	if strings.ContainsAny(ext, `/\`) {
-		return false
-	}
-	// Reject camelCase/PascalCase struct field identifiers like p.StageBG or ui.Box.
-	if ext != strings.ToLower(ext) {
-		return false
-	}
-	if knownFileRefExts[ext] {
-		return true
-	}
-	return strings.ContainsAny(p, `/\`) && len(ext) <= 6
-}
-
-// ExtractFileRefs scans text for workspace-like file or file:line references.
-func ExtractFileRefs(text string) []AgentFilePathRef {
-	if strings.TrimSpace(text) == "" {
-		return nil
-	}
-	matches := fileRefRegexp.FindAllStringSubmatch(text, 16)
-	if len(matches) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(matches))
-	out := make([]AgentFilePathRef, 0, len(matches))
-	for _, m := range matches {
-		if len(m) < 2 {
-			continue
-		}
-		p := strings.TrimSpace(m[1])
-		if !looksLikeWorkspaceFilePath(p) {
-			continue
-		}
-		line := 0
-		if len(m) >= 3 && m[2] != "" {
-			if n, err := strconv.Atoi(m[2]); err == nil && n > 0 {
-				line = n
-			}
-		}
-		label := p
-		if line > 0 {
-			label = fmt.Sprintf("%s:%d", p, line)
-		}
-		if _, ok := seen[label]; ok {
-			continue
-		}
-		seen[label] = struct{}{}
-		out = append(out, AgentFilePathRef{Path: p, Line: line, Label: label})
-	}
-	return out
-}
-
 // SummarizeToolsHeader builds a concise grouped tool summary for collapsible action streams.
 func SummarizeToolsHeader(tools []AgentToolCardState, tr func(string) string) string {
 	if tr == nil {
 		tr = func(s string) string { return s }
 	}
-	if len(tools) == 0 {
+	visible := FilterVisibleAgentTools(tools)
+	if len(visible) == 0 {
 		return ""
 	}
 	running := 0
 	failed := 0
-	for _, tc := range tools {
+	for _, tc := range visible {
 		switch tc.Status {
 		case "running":
 			running++
@@ -214,16 +135,93 @@ func SummarizeToolsHeader(tools []AgentToolCardState, tr func(string) string) st
 		}
 	}
 	if running > 0 {
-		last := tools[len(tools)-1]
-		if strings.TrimSpace(last.Summary) != "" {
-			return fmt.Sprintf("%s · %s", fmt.Sprintf(tr("%d actions"), len(tools)), last.Summary)
+		last := visible[len(visible)-1]
+		if clean := CleanAgentToolSummary(last.Summary); clean != "" {
+			return fmt.Sprintf("%s · %s", fmt.Sprintf(tr("%d actions"), len(visible)), clean)
 		}
-		return fmt.Sprintf(tr("Running %s (%d actions)"), last.Name, len(tools))
+		return fmt.Sprintf(tr("Running %s (%d actions)"), last.Name, len(visible))
 	}
 	if failed > 0 {
-		return fmt.Sprintf(tr("%d actions (%d failed)"), len(tools), failed)
+		return fmt.Sprintf(tr("%d actions (%d failed)"), len(visible), failed)
 	}
-	return fmt.Sprintf(tr("%d actions completed"), len(tools))
+	return fmt.Sprintf(tr("%d actions completed"), len(visible))
+}
+
+// SplitThinkingParagraphs splits raw model thinking text into trimmed paragraphs
+// for airy AGY-style indented prose rendering.
+func SplitThinkingParagraphs(raw string) []string {
+	norm := strings.ReplaceAll(strings.TrimSpace(raw), "\r\n", "\n")
+	if norm == "" {
+		return nil
+	}
+	parts := strings.Split(norm, "\n\n")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	if len(out) == 0 {
+		return []string{norm}
+	}
+	return out
+}
+
+// FormatAgentToolActivityHeader formats a quiet AGY-style step line ("Analyzed models.go",
+// "Ran git status", etc.) while keeping the original tool name readable when unknown.
+func FormatAgentToolActivityHeader(tc AgentToolCardState, tr func(string) string) (string, string) {
+	if tr == nil {
+		tr = func(s string) string { return s }
+	}
+	name := strings.TrimSpace(tc.Name)
+	lower := strings.ToLower(name)
+	summary := CleanAgentToolSummary(tc.Summary)
+	switch lower {
+	case "read", "read_file", "view_file", "view_file_outline", "view_code_item", "open_file":
+		if summary != "" {
+			if short := ShortPathLabel(summary); short != "" {
+				return tr("Analyzed"), short
+			}
+			return tr("Analyzed"), summary
+		}
+	case "edit", "edit_file", "write", "write_file", "replace_file_content", "multi_replace_file_content",
+		"multiedit", "notebookedit", "file_change", "apply_patch", "str_replace_editor":
+		if summary != "" {
+			if short := ShortPathLabel(summary); short != "" {
+				return tr("Edited"), short
+			}
+			return tr("Edited"), summary
+		}
+	case "bash", "shell", "run_command", "exec", "execute",
+		"command_execution", "exec_command", "shell_command", "local_shell":
+		if summary != "" {
+			return tr("Ran"), summary
+		}
+	case "grep", "grep_search", "search", "find_by_name", "glob", "list_dir",
+		"ls", "list_files", "web_search", "websearch", "webfetch", "fetch":
+		if summary != "" {
+			return tr("Searched"), summary
+		}
+	}
+	return name, summary
+}
+
+// FormatAgentActivitySummary builds a concise AGY-style summary line combining
+// optional turn duration and step count ("Worked for 25s · 12 actions completed").
+func FormatAgentActivitySummary(msg AgentChatMessageState, tr func(string) string) string {
+	if tr == nil {
+		tr = func(s string) string { return s }
+	}
+	toolsSummary := SummarizeToolsHeader(msg.Tools, tr)
+	if !msg.Streaming && msg.DurationMs >= 1000 {
+		secs := int((msg.DurationMs + 500) / 1000)
+		dur := fmt.Sprintf(tr("Worked for %ds"), secs)
+		if toolsSummary != "" {
+			return dur + " · " + toolsSummary
+		}
+		return dur
+	}
+	return toolsSummary
 }
 
 // FormatApprovalPolicyLabel returns a localized label for an approval policy key.

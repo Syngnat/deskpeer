@@ -148,6 +148,38 @@ func TestAgentCockpitHelpersAndMenus(t *testing.T) {
 		t.Fatalf("unexpected first ref: %+v", refs[0])
 	}
 
+	// Markdown file:// links + tool-path matching + <truncated ...> fragment filtering
+	ctxRefs := uibridge.ExtractFileRefsWithContext(
+		"Fixed [DataSyncStudioApprovalModal.tsx](file:///d:/Work/CodeRepos/GoNavi/frontend/src/components/DataSyncStudioApprovalModal.tsx#L18-L25) and `row_diff.go` plus broken [DataSyncStudioExecutionView.tsx\n<truncated 1704 bytes>\nor.tsx).",
+		`D:\Work\CodeRepos\GoNavi`,
+		[]uibridge.AgentToolCardState{
+			{Name: "read_file", Summary: `"d:\\Work\\CodeRepos\\GoNavi\\internal\\sync\\row_diff.go"`},
+		},
+	)
+	if len(ctxRefs) != 2 {
+		t.Fatalf("expected 2 clean context refs (filtering truncated or.tsx), got %+v", ctxRefs)
+	}
+	if ctxRefs[0].Path != "frontend/src/components/DataSyncStudioApprovalModal.tsx" || ctxRefs[0].Line != 18 || ctxRefs[0].Label != "DataSyncStudioApprovalModal.tsx:18" {
+		t.Fatalf("unexpected markdown file:// ref: %+v", ctxRefs[0])
+	}
+	if ctxRefs[1].Path != "internal/sync/row_diff.go" || ctxRefs[1].Label != "row_diff.go" {
+		t.Fatalf("expected bare row_diff.go resolved from tool summary, got %+v", ctxRefs[1])
+	}
+	if got := uibridge.CleanAgentToolSummary(`"d:\\Work\\CodeRepos\\GoNavi\\internal\\sync\\row_diff.go"`); got != `d:\Work\CodeRepos\GoNavi\internal\sync\row_diff.go` {
+		t.Fatalf("unexpected CleanAgentToolSummary: %q", got)
+	}
+	verb, detail := uibridge.FormatAgentToolActivityHeader(uibridge.AgentToolCardState{
+		Name: "read_file", Summary: `"d:\\Work\\CodeRepos\\GoNavi\\internal\\sync\\row_diff.go"`,
+	}, nil)
+	if verb != "Analyzed" || detail != "row_diff.go" {
+		t.Fatalf("expected concise AGY file label, got verb=%q detail=%q", verb, detail)
+	}
+	if vis := uibridge.FilterVisibleAgentTools([]uibridge.AgentToolCardState{
+		{Name: "update_focus"}, {Name: "run_command", Summary: "git status"}, {Name: "update_steps"},
+	}); len(vis) != 1 || vis[0].Name != "run_command" {
+		t.Fatalf("expected internal meta-tools filtered, got %+v", vis)
+	}
+
 	cmds := uibridge.FilterSlashCommands("/di", nil)
 	if len(cmds) != 1 || cmds[0].Command != "/diff" {
 		t.Fatalf("expected /diff slash match, got %+v", cmds)
@@ -160,6 +192,85 @@ func TestAgentCockpitHelpersAndMenus(t *testing.T) {
 	completed := uibridge.ApplyAtCompletion("inspect @session_ag", "cmd/deskpeer/session_agent.go")
 	if completed != "inspect @cmd/deskpeer/session_agent.go " {
 		t.Fatalf("unexpected @ completion: %q", completed)
+	}
+}
+
+func TestAgentFilePreviewBareBasenameAutoResolvesViaSearchFilesOnLegacyHost(t *testing.T) {
+	_, cs, drain, sent, mu := newTestCockpitSession(t, "en", appearanceLight)
+
+	// Simulate clicking a bare basename chip against a v0.1.24 host that rejects root read.
+	cs.openAgentFilePreview("DataSyncStudioApprovalModal.tsx", 12)
+	drain()
+
+	mu.Lock()
+	if len(*sent) == 0 || (*sent)[len(*sent)-1].Type != protocol.AgentMsgReadFile {
+		mu.Unlock()
+		t.Fatalf("expected initial read_file request, got %+v", *sent)
+	}
+	firstReq := (*sent)[len(*sent)-1]
+	mu.Unlock()
+
+	errWire, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+		Type:      protocol.AgentMsgError,
+		RequestID: firstReq.RequestID,
+		ErrorCode: "file_not_found",
+		Error:     "workspace file not found",
+	})
+	cs.handleAgentMessage(errWire)
+	drain()
+
+	// Controller must automatically send search_files instead of showing an immediate error.
+	mu.Lock()
+	var searchReq *protocol.AgentMessage
+	for i := range *sent {
+		if (*sent)[i].Type == protocol.AgentMsgSearchFiles {
+			searchReq = &(*sent)[i]
+		}
+	}
+	mu.Unlock()
+	if searchReq == nil || searchReq.Query != "DataSyncStudioApprovalModal.tsx" {
+		t.Fatalf("expected fallback search_files query for bare basename, got %+v", *sent)
+	}
+	if snap := cs.agentSnapshot().Cockpit.FilePreview; !snap.Loading || snap.ErrorText != "" {
+		t.Fatalf("expected file preview to remain loading while resolving basename, got %+v", snap)
+	}
+
+	// Host replies with nested workspace path -> controller must re-issue read_file with resolved path!
+	searchResWire, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+		Type:      protocol.AgentMsgSearchFilesResult,
+		RequestID: searchReq.RequestID,
+		Files: []protocol.AgentFileMatch{
+			{Path: "frontend/src/components/data-sync/studio/DataSyncStudioApprovalModal.tsx", Name: "DataSyncStudioApprovalModal.tsx"},
+		},
+	})
+	cs.handleAgentMessage(searchResWire)
+	drain()
+
+	mu.Lock()
+	last := (*sent)[len(*sent)-1]
+	mu.Unlock()
+	if last.Type != protocol.AgentMsgReadFile || last.Path != "frontend/src/components/data-sync/studio/DataSyncStudioApprovalModal.tsx" {
+		t.Fatalf("expected resolved read_file request, got %+v", last)
+	}
+
+	// Host returns preview -> modal displays content cleanly!
+	previewWire, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+		Type:      protocol.AgentMsgFilePreview,
+		RequestID: last.RequestID,
+		FilePreview: &protocol.AgentFilePreview{
+			Path:       last.Path,
+			Content:    "export function DataSyncStudioApprovalModal() {}",
+			StartLine:  1,
+			EndLine:    1,
+			TotalLines: 1,
+		},
+	})
+	cs.handleAgentMessage(previewWire)
+	drain()
+
+	fp := cs.agentSnapshot().Cockpit.FilePreview
+	if fp.Loading || fp.ErrorText != "" || !strings.Contains(fp.Content, "DataSyncStudioApprovalModal") {
+		t.Fatalf("expected resolved file preview content, got %+v", fp)
 	}
 }
 
@@ -588,8 +699,11 @@ func TestAgentCockpitVisualThemeHarmonyAndEmptyReplyFallback(t *testing.T) {
 			if ttEmpty.HasText("隐私屏") {
 				t.Fatalf("%s rendered mistranslated '隐私屏'; texts=%v", tc.name, ttEmpty.Texts())
 			}
-			if !ttEmpty.HasText("审批: 均衡") {
-				t.Fatalf("%s missing '审批: 均衡'; texts=%v", tc.name, ttEmpty.Texts())
+			if !ttEmpty.HasText("自动接受修改") {
+				t.Fatalf("%s missing composer mode '自动接受修改'; texts=%v", tc.name, ttEmpty.Texts())
+			}
+			if ttEmpty.HasText("审批: 均衡") {
+				t.Fatalf("%s must not render duplicate Overview '审批: 均衡'; texts=%v", tc.name, ttEmpty.Texts())
 			}
 			if !ttEmpty.HasText("其余 3 个不可用") {
 				t.Fatalf("%s expected collapsed unavailable agents pill; texts=%v", tc.name, ttEmpty.Texts())

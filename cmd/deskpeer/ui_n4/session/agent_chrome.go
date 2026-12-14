@@ -58,7 +58,7 @@ func formatUnavailableAgentsSummary(agents []uibridge.AgentOption, tr func(strin
 		}
 	}
 	if len(parts) == 0 {
-		return tr("Enable at least one detected Agent CLI in DeskPeer Settings on the remote host, then click Refresh.")
+		return tr("Install at least one supported Agent CLI (Antigravity, Codex, Claude Code, DeepSeek Harness, Grok Build, or Gemini CLI) on the remote host, then click Refresh.")
 	}
 	return strings.Join(parts, " · ")
 }
@@ -80,6 +80,9 @@ func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 	aAct := act.Agent
 
 	ui.Row(c).WidthPercent(100).Height(46).Padding(0, 14, 0, 14).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+		kit.IconKeycap(c, tok, icons.ListInspector, act.Translate("Toggle sidebar"), 30, false, ag.SidebarOpen, reduceMotion, aAct.ToggleSidebar).
+			Tooltip(act.Translate("Toggle sidebar"))
+
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).DragWindow().Children(func() {
 			mark := ui.Column(c).Width(28).Height(28).Radius(styles.RadiusXS).Center()
 			styles.ApplySurface(mark, tok, styles.SurfacePrimary, false, false).Children(func() {
@@ -87,7 +90,8 @@ func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 			})
 			ui.Column(c).Gap(1).Children(func() {
 				ui.Text(c, st.DeviceName).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
-				ui.Text(c, act.Translate("Remote Agent CLI")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine()
+				convTitle := uibridge.CurrentConversationTitle(ag, act.Translate("Remote Agent CLI"))
+				ui.Text(c, convTitle).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle().MaxWidth(220)
 			})
 		})
 
@@ -144,29 +148,33 @@ func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 			})
 		}
 
-		cwdLabel := uibridge.ShortPathLabel(ag.CurrentCwd)
-		if cwdLabel == "" {
-			cwdLabel = act.Translate("Select workspace")
+		if ag.ViewMode == 1 {
+			cwdLabel := uibridge.ShortPathLabel(ag.CurrentCwd)
+			if cwdLabel == "" {
+				cwdLabel = act.Translate("Select workspace")
+			}
+			kit.KeycapButton(c, tok, cwdLabel, kit.ButtonOpts{
+				Icon:         icons.Folder,
+				TrailingIcon: icons.ChevronDown,
+				Height:       30,
+				ReduceMotion: reduceMotion,
+			}, aAct.ToggleDirPicker)
 		}
-		kit.KeycapButton(c, tok, cwdLabel, kit.ButtonOpts{
-			Icon:         icons.Folder,
-			TrailingIcon: icons.ChevronDown,
-			Height:       30,
-			ReduceMotion: reduceMotion,
-		}, aAct.ToggleDirPicker)
 
 		kit.IconKeycap(c, tok, icons.Refresh, act.Translate("Refresh catalog"), 30, false, false, reduceMotion, aAct.RefreshCatalog).
 			Tooltip(act.Translate("Refresh catalog"))
 
-		histTip := act.Translate("History")
-		histCount := uibridge.FilterAgentHistory(ag.RecentSessions, ag.SelectedAgentID, ag.CurrentCwd, true, "", "").AllCount
-		if histCount > 0 {
-			histTip = fmt.Sprintf("%s (%d)", histTip, histCount)
+		if ag.ViewMode == 1 {
+			histTip := act.Translate("History")
+			histCount := uibridge.FilterAgentHistory(ag.RecentSessions, ag.SelectedAgentID, ag.CurrentCwd, true, "", "").AllCount
+			if histCount > 0 {
+				histTip = fmt.Sprintf("%s (%d)", histTip, histCount)
+			}
+			kit.IconKeycap(c, tok, icons.Clock, act.Translate("History"), 30, false, ag.HistoryOpen, reduceMotion, aAct.ToggleHistory).
+				Tooltip(histTip)
+			kit.IconKeycap(c, tok, icons.Plus, act.Translate("New Chat"), 30, false, false, reduceMotion, aAct.NewChat).
+				Tooltip(act.Translate("New Chat"))
 		}
-		kit.IconKeycap(c, tok, icons.Clock, act.Translate("History"), 30, false, ag.HistoryOpen, reduceMotion, aAct.ToggleHistory).
-			Tooltip(histTip)
-		kit.IconKeycap(c, tok, icons.Plus, act.Translate("New Chat"), 30, false, false, reduceMotion, aAct.NewChat).
-			Tooltip(act.Translate("New Chat"))
 
 		ui.Box(c).Grow(1).MinWidth(0).HeightPercent(100).DragWindow()
 
@@ -174,6 +182,11 @@ func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 			{Label: act.Translate("Chat Stream")},
 			{Label: act.Translate("Raw CLI Terminal")},
 		}, ag.ViewMode, false, true, reduceMotion, aAct.SwitchViewMode)
+
+		if ag.ViewMode == 0 {
+			kit.IconKeycap(c, tok, icons.PanelRight, act.Translate("Toggle overview"), 30, false, ag.OverviewOpen, reduceMotion, aAct.ToggleOverview).
+				Tooltip(act.Translate("Toggle overview"))
+		}
 
 		rttLabel := st.Diagnostics.PathLabel
 		if rttLabel == "" {
@@ -193,4 +206,7 @@ func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 			ReduceMotion: reduceMotion,
 		}, act.Disconnect)
 	})
+	if ag.ViewMode == 0 {
+		ui.Box(c).WidthPercent(100).Height(1).Background(tok.ColorDivider).Shrink(0)
+	}
 }

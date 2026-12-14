@@ -6,20 +6,33 @@ import (
 	"syngnat.top/deskpeer/internal/terminal"
 )
 
+// AgentModelOption describes one host-selectable model for an Agent CLI.
+type AgentModelOption struct {
+	ID               string
+	Label            string
+	Description      string
+	SupportedEfforts []string
+	DefaultEffort    string
+}
+
 // AgentOption describes one whitelisted remote Agent CLI selectable in a session.
 type AgentOption struct {
-	ID             string
-	Name           string
-	Kind           string
-	Version        string
-	Available      bool
-	Disabled       bool
-	StatusReason   string
-	SupportsStream bool
-	SupportsPty    bool
-	Modes          []string
-	DefaultMode    string
-	SlashCommands  []AgentSlashCommand
+	ID               string
+	Name             string
+	Kind             string
+	Version          string
+	Available        bool
+	Disabled         bool
+	StatusReason     string
+	SupportsStream   bool
+	SupportsPty      bool
+	Modes            []string
+	DefaultMode      string
+	Models           []AgentModelOption
+	DefaultModel     string
+	ReasoningEfforts []string
+	DefaultEffort    string
+	SlashCommands    []AgentSlashCommand
 }
 
 // Selectable reports whether this agent can currently be invoked on the host.
@@ -40,6 +53,7 @@ type AgentHistoryOption struct {
 	Cwd            string
 	ConversationID string
 	Title          string
+	UpdatedAt      int64
 	UpdatedLabel   string
 	Source         string // "deskpeer" or "native"
 	Origin         string // "deskpeer", "cli", or "client"
@@ -109,22 +123,35 @@ type AgentChatMessageState struct {
 
 // AgentSessionState carries the read-only snapshot for a dual-mode Remote Agent CLI session.
 type AgentSessionState struct {
-	Active               bool
-	Ready                bool
-	CatalogLoaded        bool
-	ViewMode             int // 0=chat stream, 1=raw CLI PTY
-	Agents               []AgentOption
-	SelectedAgentID      string
-	SelectedMode         string
-	AllowedRoots         []string
-	DiscoveredWorkspaces []AgentDiscoveredWorkspaceOption
-	CanManageRoots       bool
-	RemoteRootDraft      string
-	CurrentCwd           string
-	BrowseDir            string
-	DirEntries           []AgentDirItem
+	Active                 bool
+	Ready                  bool
+	CatalogLoaded          bool
+	ViewMode               int // 0=chat stream, 1=raw CLI PTY
+	Agents                 []AgentOption
+	SelectedAgentID        string
+	SelectedMode           string
+	SelectedModel          string
+	SelectedEffort         string
+	ModelPickerOpen        bool
+	ModelQuery             string
+	EffortPickerOpen       bool
+	AllowedRoots           []string
+	DiscoveredWorkspaces   []AgentDiscoveredWorkspaceOption
+	CanManageRoots         bool
+	RemoteRootDraft        string
+	CurrentCwd             string
+	BrowseDir              string
+	DirEntries             []AgentDirItem
 	DirPickerOpen          bool
 	WorkspaceQuery         string
+	SidebarOpen            bool
+	SidebarWidth           float32
+	OverviewOpen           bool
+	OverviewExpanded       map[string]bool
+	SidebarAddRootOpen     bool
+	SidebarQuery           string
+	SidebarCollapsedGroups map[string]bool
+	SidebarExpandedAll     map[string]bool
 	HistoryOpen            bool
 	HistoryScope           int    // 0=current workspace, 1=all workspaces
 	HistoryOrigin          string // ""=all, "cli", "client"
@@ -145,6 +172,8 @@ type AgentSessionState struct {
 	PtyAlive          bool
 	PtyReady          bool
 	PtyMouseTracking  bool
+	PtyModel          string
+	PtyEffort         string
 	PtyTitle          string
 	PtyLines          []string
 	PtyStyledLines    []terminal.StyledLine
@@ -159,188 +188,72 @@ type AgentSessionState struct {
 	PtyFocusRequested bool
 
 	// UI-thread scroll tracking hooks (managed by sessionAgentState)
-	ChatScroll        *ui.ScrollState
-	PtyScroll         *ui.ScrollState
-	ChatScrollFollow  bool
-	PtyScrollFollow   bool
-	ChatForceToBottom bool
+	ChatScroll          *ui.ScrollState
+	PtyScroll           *ui.ScrollState
+	ChatScrollFollow    bool
+	PtyScrollFollow     bool
+	ChatForceToBottom   bool
+	ScrollToMessageID   string
+	ActiveTimelineMsgID string
 }
 
 // AgentSessionActions exposes nil-safe callbacks for the dual-mode Agent CLI session UI.
 type AgentSessionActions struct {
-	SelectAgent      func(agentID string)
-	SelectMode       func(mode string)
-	SwitchViewMode   func(mode int) // 0=chat, 1=pty
-	RefreshCatalog   func()
-	ToggleDirPicker      func()
-	ChangeWorkspaceQuery func(string)
-	SelectCwd            func(path string)
-	BrowseSubdir         func(path string)
-	AuthorizeRoot        func(path string)
-	ChangeRemoteRoot     func(string)
-	ToggleHistory        func()
-	SetHistoryScope      func(int)
-	SetHistoryOrigin     func(string)
-	ChangeHistoryQuery   func(string)
-	SelectHistory        func(agentID, conversationID string)
-	NewChat              func()
-	ChangeDraft          func(string)
-	DismissComposerMenus func()
-	SendPrompt           func()
-	SubmitDraft      func(text string) bool
-	CancelRun        func()
-	ToggleToolCard      func(msgID, toolID string)
-	ToggleThinking      func(msgID string)
-	CopyText            func(text string)
-	PickAttachments     func()
-	PasteClipboardImage func()
-	RemoveAttachment    func(id string)
-	RetryMessage        func(msgID string)
-	DismissError        func()
-	ChangePtyDraft      func(string)
-	SubmitPtyDraft   func()
-	SendPtyKey       func(key string)
-	HandlePtyInput   func(ev ui.InputEvent) bool
-	HandlePtyPointer func(ev ui.InputEvent, padX, padY, fontSize, lineHeight float32) bool
-	ResizePty        func(cols, rows int)
-	PastePty         func()
-	CopyPtyOutput    func()
-	SelectAllPty     func()
-	ClearPty         func()
-	RestartPty       func()
-	ExitPty          func()
-	Cockpit          AgentCockpitActions
-}
-
-func (a AgentSessionActions) Safe() AgentSessionActions {
-	out := a
-	if out.SelectAgent == nil {
-		out.SelectAgent = func(string) {}
-	}
-	if out.SelectMode == nil {
-		out.SelectMode = func(string) {}
-	}
-	if out.SwitchViewMode == nil {
-		out.SwitchViewMode = func(int) {}
-	}
-	if out.RefreshCatalog == nil {
-		out.RefreshCatalog = func() {}
-	}
-	if out.ToggleDirPicker == nil {
-		out.ToggleDirPicker = func() {}
-	}
-	if out.ChangeWorkspaceQuery == nil {
-		out.ChangeWorkspaceQuery = func(string) {}
-	}
-	if out.SelectCwd == nil {
-		out.SelectCwd = func(string) {}
-	}
-	if out.BrowseSubdir == nil {
-		out.BrowseSubdir = func(string) {}
-	}
-	if out.AuthorizeRoot == nil {
-		out.AuthorizeRoot = func(string) {}
-	}
-	if out.ChangeRemoteRoot == nil {
-		out.ChangeRemoteRoot = func(string) {}
-	}
-	if out.ToggleHistory == nil {
-		out.ToggleHistory = func() {}
-	}
-	if out.SetHistoryScope == nil {
-		out.SetHistoryScope = func(int) {}
-	}
-	if out.SetHistoryOrigin == nil {
-		out.SetHistoryOrigin = func(string) {}
-	}
-	if out.ChangeHistoryQuery == nil {
-		out.ChangeHistoryQuery = func(string) {}
-	}
-	if out.SelectHistory == nil {
-		out.SelectHistory = func(string, string) {}
-	}
-	if out.NewChat == nil {
-		out.NewChat = func() {}
-	}
-	if out.ChangeDraft == nil {
-		out.ChangeDraft = func(string) {}
-	}
-	if out.DismissComposerMenus == nil {
-		out.DismissComposerMenus = func() {}
-	}
-	if out.SendPrompt == nil {
-		out.SendPrompt = func() {}
-	}
-	if out.SubmitDraft == nil {
-		out.SubmitDraft = func(text string) bool {
-			out.ChangeDraft(text)
-			out.SendPrompt()
-			return true
-		}
-	}
-	if out.CancelRun == nil {
-		out.CancelRun = func() {}
-	}
-	if out.ToggleToolCard == nil {
-		out.ToggleToolCard = func(string, string) {}
-	}
-	if out.ToggleThinking == nil {
-		out.ToggleThinking = func(string) {}
-	}
-	if out.CopyText == nil {
-		out.CopyText = func(string) {}
-	}
-	if out.PickAttachments == nil {
-		out.PickAttachments = func() {}
-	}
-	if out.PasteClipboardImage == nil {
-		out.PasteClipboardImage = func() {}
-	}
-	if out.RemoveAttachment == nil {
-		out.RemoveAttachment = func(string) {}
-	}
-	if out.RetryMessage == nil {
-		out.RetryMessage = func(string) {}
-	}
-	if out.DismissError == nil {
-		out.DismissError = func() {}
-	}
-	if out.ChangePtyDraft == nil {
-		out.ChangePtyDraft = func(string) {}
-	}
-	if out.SubmitPtyDraft == nil {
-		out.SubmitPtyDraft = func() {}
-	}
-	if out.SendPtyKey == nil {
-		out.SendPtyKey = func(string) {}
-	}
-	if out.HandlePtyInput == nil {
-		out.HandlePtyInput = func(ui.InputEvent) bool { return false }
-	}
-	if out.HandlePtyPointer == nil {
-		out.HandlePtyPointer = func(ui.InputEvent, float32, float32, float32, float32) bool { return false }
-	}
-	if out.ResizePty == nil {
-		out.ResizePty = func(int, int) {}
-	}
-	if out.PastePty == nil {
-		out.PastePty = func() {}
-	}
-	if out.CopyPtyOutput == nil {
-		out.CopyPtyOutput = func() {}
-	}
-	if out.SelectAllPty == nil {
-		out.SelectAllPty = func() {}
-	}
-	if out.ClearPty == nil {
-		out.ClearPty = func() {}
-	}
-	if out.RestartPty == nil {
-		out.RestartPty = func() {}
-	}
-	if out.ExitPty == nil {
-		out.ExitPty = func() {}
-	}
-	out.Cockpit = out.Cockpit.Safe()
-	return out
+	SelectAgent           func(agentID string)
+	SelectMode            func(mode string)
+	SelectModel           func(model string)
+	SelectEffort          func(effort string)
+	ToggleModelPicker     func()
+	ChangeModelQuery      func(query string)
+	ToggleEffortPicker    func()
+	SwitchViewMode        func(mode int) // 0=chat, 1=pty
+	RefreshCatalog        func()
+	ToggleDirPicker       func()
+	ChangeWorkspaceQuery  func(string)
+	ToggleSidebar         func()
+	ResizeSidebar         func(width float32)
+	ToggleOverview        func()
+	ToggleOverviewSection func(section string)
+	ScrollToMessage       func(msgID string)
+	ToggleSidebarGroup    func(path string)
+	ToggleSidebarShowAll  func(path string)
+	ToggleSidebarAddRoot  func()
+	ChangeSidebarQuery    func(string)
+	NewChatInWorkspace    func(cwd string)
+	SelectCwd             func(path string)
+	BrowseSubdir          func(path string)
+	AuthorizeRoot         func(path string)
+	ChangeRemoteRoot      func(string)
+	ToggleHistory         func()
+	SetHistoryScope       func(int)
+	SetHistoryOrigin      func(string)
+	ChangeHistoryQuery    func(string)
+	SelectHistory         func(agentID, conversationID string)
+	NewChat               func()
+	ChangeDraft           func(string)
+	DismissComposerMenus  func()
+	SendPrompt            func()
+	SubmitDraft           func(text string) bool
+	CancelRun             func()
+	ToggleToolCard        func(msgID, toolID string)
+	ToggleThinking        func(msgID string)
+	CopyText              func(text string)
+	PickAttachments       func()
+	PasteClipboardImage   func()
+	RemoveAttachment      func(id string)
+	RetryMessage          func(msgID string)
+	DismissError          func()
+	ChangePtyDraft        func(string)
+	SubmitPtyDraft        func()
+	SendPtyKey            func(key string)
+	HandlePtyInput        func(ev ui.InputEvent) bool
+	HandlePtyPointer      func(ev ui.InputEvent, padX, padY, fontSize, lineHeight float32) bool
+	ResizePty             func(cols, rows int)
+	PastePty              func()
+	CopyPtyOutput         func()
+	SelectAllPty          func()
+	ClearPty              func()
+	RestartPty            func()
+	ExitPty               func()
+	Cockpit               AgentCockpitActions
 }

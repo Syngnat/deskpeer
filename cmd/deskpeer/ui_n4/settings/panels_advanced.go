@@ -176,7 +176,6 @@ func renderSecurityPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 	})
 
 	renderIncomingGrantsCard(c, tok, s, act, reduceMotion)
-	renderAgentCLICard(c, tok, s, act, reduceMotion)
 	renderRemoteShellCard(c, tok, s, act, reduceMotion)
 
 	if s.IsWindows {

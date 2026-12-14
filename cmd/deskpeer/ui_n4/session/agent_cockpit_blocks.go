@@ -16,43 +16,49 @@ import (
 func renderAgentGroupedTools(
 	c *ui.Context,
 	tok styles.Tokens,
+	cwd string,
 	msg uibridge.AgentChatMessageState,
 	act uibridge.SessionActions,
 	reduceMotion bool,
 ) {
-	if len(msg.Tools) == 0 {
+	visible := uibridge.FilterVisibleAgentTools(msg.Tools)
+	if len(visible) == 0 {
 		return
 	}
-	if len(msg.Tools) == 1 {
-		renderAgentToolCard(c, tok, msg.ID, msg.Tools[0], act, reduceMotion)
+	if len(visible) == 1 {
+		renderAgentToolCard(c, tok, cwd, msg.ID, visible[0], act, reduceMotion)
 		return
 	}
-	summary := uibridge.SummarizeToolsHeader(msg.Tools, act.Translate)
+	summary := uibridge.FormatAgentActivitySummary(msg, act.Translate)
 	chev := icons.ChevronRight
 	if msg.ToolsExpanded {
 		chev = icons.ChevronDown
 	}
-	btn := ui.ButtonBase(c).
-		Key("toolgrp-" + msg.ID).
-		Label(summary).
-		WidthPercent(100).
-		Padding(8, 10).
-		Gap(8).
-		Radius(styles.RadiusSM).
-		AlignItems(ui.Center)
-	styles.ApplySurface(btn, tok, styles.SurfaceGroove, btn.Hovered(), btn.Focused()).Children(func() {
-		ui.Icon(c, icons.SVG(icons.Terminal)).Size(14, 14).TextColor(tok.ColorTextSecondary)
-		ui.Text(c, summary).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
-		ui.Icon(c, icons.SVG(chev)).Size(14, 14).TextColor(tok.ColorTextMuted)
+	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+		btn := ui.ButtonBase(c).
+			Key("toolgrp-"+msg.ID).
+			Label(summary).
+			MaxWidthPercent(100).
+			Padding(3, 6, 3, 2).
+			Gap(5).
+			Radius(styles.RadiusXS).
+			AlignItems(ui.Center)
+		if btn.Hovered() {
+			btn.Background(tok.ColorCanvasBG)
+		}
+		btn.Children(func() {
+			ui.Text(c, summary).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle().MinWidth(0)
+			ui.Icon(c, icons.SVG(chev)).Size(12, 12).TextColor(tok.ColorTextMuted).Shrink(0)
+		})
+		if btn.Clicked() {
+			act.Agent.Cockpit.ToggleToolsGroup(msg.ID)
+		}
 	})
-	if btn.Clicked() {
-		act.Agent.Cockpit.ToggleToolsGroup(msg.ID)
-	}
 	if msg.ToolsExpanded {
-		wrap := ui.Column(c).WidthPercent(100).Gap(6)
+		wrap := ui.Column(c).WidthPercent(100).Padding(2, 0, 6, 14).Gap(3)
 		motion.ApplyCollapseTransition(wrap, "toolgrp-body-"+msg.ID, reduceMotion).Children(func() {
-			for _, tc := range msg.Tools {
-				renderAgentToolCard(c, tok, msg.ID, tc, act, reduceMotion)
+			for _, tc := range visible {
+				renderAgentToolCard(c, tok, cwd, msg.ID, tc, act, reduceMotion)
 			}
 		})
 	}
@@ -61,12 +67,12 @@ func renderAgentGroupedTools(
 func renderAgentFileRefsStrip(
 	c *ui.Context,
 	tok styles.Tokens,
-	msgID string,
-	text string,
+	cwd string,
+	msg uibridge.AgentChatMessageState,
 	act uibridge.SessionActions,
 	reduceMotion bool,
 ) {
-	refs := uibridge.ExtractFileRefs(text)
+	refs := uibridge.ExtractFileRefsWithContext(msg.Text, cwd, msg.Tools)
 	if len(refs) == 0 {
 		return
 	}
@@ -74,7 +80,8 @@ func renderAgentFileRefsStrip(
 		for _, ref := range refs {
 			r := ref
 			kit.KeycapButton(c, tok, r.Label, kit.ButtonOpts{
-				Key:          "fref-" + msgID + "-" + r.Label,
+				Key:          "fref-" + msg.ID + "-" + r.Path + "-" + r.Label,
+				Tooltip:      r.Path,
 				Icon:         icons.FileCode,
 				Height:       24,
 				Radius:       styles.RadiusPill,

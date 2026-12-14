@@ -2781,6 +2781,9 @@ func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
 }
 
 func (cs *controllerSession) close() {
+	if cs.app != nil {
+		cs.app.flushPendingSidebarWidth()
+	}
 	cs.cancelClipboardFiles()
 	cs.fileMu.Lock()
 	cs.fileClosed = true
