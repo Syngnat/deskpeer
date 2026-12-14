@@ -339,19 +339,26 @@ func buildAgent(goos, goarch string) error {
 	if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
 		return fmt.Errorf("create agent resource directory: %w", err)
 	}
-	cgo := "0"
-	if goos == "darwin" {
-		if os.Getenv("CGO_ENABLED") == "0" {
-			return errors.New("the macOS Agent needs CGO for ScreenCaptureKit and CGEvent; unset CGO_ENABLED or set it to 1")
+	runBuild := func() error {
+		command := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", output, "./cmd/deskpeer-agent")
+		command.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")
+		command.Stdout = os.Stdout
+		command.Stderr = os.Stderr
+		if err := command.Run(); err != nil {
+			return fmt.Errorf("build DeskPeer Agent for %s/%s: %w", goos, goarch, err)
 		}
-		cgo = "1"
+		return nil
 	}
-	command := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", output, "./cmd/deskpeer-agent")
-	command.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED="+cgo)
-	command.Stdout = os.Stdout
-	command.Stderr = os.Stderr
-	if err := command.Run(); err != nil {
-		return fmt.Errorf("build DeskPeer Agent for %s/%s: %w", goos, goarch, err)
+	if goos == "windows" {
+		config, err := projectBuildConfig()
+		if err != nil {
+			return err
+		}
+		if err := withWindowsResources(filepath.Join("cmd", "deskpeer-agent"), goarch, agentWinresSpec(config), runBuild); err != nil {
+			return err
+		}
+	} else if err := runBuild(); err != nil {
+		return err
 	}
 	fmt.Println("DeskPeer Agent ready:", output)
 	return nil
@@ -362,12 +369,22 @@ func buildWindowsService(goarch string) error {
 	if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
 		return fmt.Errorf("create service resource directory: %w", err)
 	}
-	command := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", output, "./cmd/deskpeer-service")
-	command.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+goarch, "CGO_ENABLED=0")
-	command.Stdout = os.Stdout
-	command.Stderr = os.Stderr
-	if err := command.Run(); err != nil {
-		return fmt.Errorf("build DeskPeer Service for windows/%s: %w", goarch, err)
+	config, err := projectBuildConfig()
+	if err != nil {
+		return err
+	}
+	err = withWindowsResources(filepath.Join("cmd", "deskpeer-service"), goarch, serviceWinresSpec(config), func() error {
+		command := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", output, "./cmd/deskpeer-service")
+		command.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+goarch, "CGO_ENABLED=0")
+		command.Stdout = os.Stdout
+		command.Stderr = os.Stderr
+		if err := command.Run(); err != nil {
+			return fmt.Errorf("build DeskPeer Service for windows/%s: %w", goarch, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	fmt.Println("DeskPeer Service ready:", output)
 	return nil
@@ -440,8 +457,13 @@ func projectVersion() (string, error) {
 }
 
 type buildConfig struct {
-	Version string `json:"version"`
-	MacOS   struct {
+	Name       string `json:"name"`
+	Identifier string `json:"identifier"`
+	Version    string `json:"version"`
+	Publisher  string `json:"publisher"`
+	Copyright  string `json:"copyright"`
+	Icon       string `json:"icon"`
+	MacOS      struct {
 		MinimumSystemVersion string `json:"minimumSystemVersion"`
 	} `json:"macos"`
 }

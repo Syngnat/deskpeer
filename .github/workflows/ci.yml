@@ -174,9 +174,9 @@ jobs:
           go-version: '1.27.3'
       - run: go mod download
       - name: test non-UI packages
-        run: go test ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+        run: go test ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service ./cmd/deskpeer-buildprep
       - name: vet non-UI packages
-        run: go vet ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+        run: go vet ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service ./cmd/deskpeer-buildprep
       - name: test desktop UI package
         if: runner.os == 'Windows'
         # Explicit -timeout: a wedged MyGo UI/cgo test must fail with a stack dump

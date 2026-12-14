@@ -419,6 +419,39 @@ jobs:
             "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -filters | grep -E " hwdownload "
             "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -muxers | grep -E " rawvideo "
           done
+      - name: Verify Windows PE metadata
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = @(
+            @{ File = 'DeskPeer.exe';         Desc = 'DeskPeer' },
+            @{ File = 'deskpeer-agent.exe';   Desc = 'DeskPeer Remote Desktop Agent' },
+            @{ File = 'deskpeer-service.exe'; Desc = 'DeskPeer Unattended Access Service' }
+          )
+          foreach ($arch in @('amd64', 'arm64')) {
+            foreach ($item in $expected) {
+              $path = Join-Path "build/windows-$arch" $item.File
+              $vi = (Get-Item -LiteralPath $path).VersionInfo
+              if ($vi.ProductName -ne 'DeskPeer') {
+                throw "$path ProductName = '$($vi.ProductName)', want 'DeskPeer'"
+              }
+              if ($vi.CompanyName -ne 'Syngnat') {
+                throw "$path CompanyName = '$($vi.CompanyName)', want 'Syngnat'"
+              }
+              if ($vi.FileVersion -ne $env:VERSION) {
+                throw "$path FileVersion = '$($vi.FileVersion)', want '$($env:VERSION)'"
+              }
+              if ($vi.OriginalFilename -ne $item.File) {
+                throw "$path OriginalFilename = '$($vi.OriginalFilename)', want '$($item.File)'"
+              }
+              if ($vi.FileDescription -ne $item.Desc) {
+                throw "$path FileDescription = '$($vi.FileDescription)', want '$($item.Desc)'"
+              }
+              Write-Host "PE OK [$arch] $($item.File): Product=$($vi.ProductName) Company=$($vi.CompanyName) Version=$($vi.FileVersion) Desc=$($vi.FileDescription)"
+            }
+          }
       - name: Upload Windows update assets to updates repository
         shell: bash
         env:
