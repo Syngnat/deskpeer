@@ -93,16 +93,58 @@ type d3d11DecodedSurface struct {
 	staging   *d3d11StagingCache
 	device    *comObject
 	devCtx    *comObject
+	devGuard  *mfDXGIDeviceGuard
 	width     int
 	height    int
 	format    PixelFormat
+	fullRange bool
+	bt601     bool
 	pts       time.Duration
 }
 
-func (s *d3d11DecodedSurface) Size() (int, int)         { return s.width, s.height }
-func (s *d3d11DecodedSurface) Format() PixelFormat      { return s.format }
-func (s *d3d11DecodedSurface) Timestamp() time.Duration { return s.pts }
-func (s *d3d11DecodedSurface) DirtyRects() []DirtyRect  { return nil }
+func (s *d3d11DecodedSurface) Size() (int, int)            { return s.width, s.height }
+func (s *d3d11DecodedSurface) Format() PixelFormat         { return s.format }
+func (s *d3d11DecodedSurface) Timestamp() time.Duration    { return s.pts }
+func (s *d3d11DecodedSurface) DirtyRects() []DirtyRect     { return nil }
+func (s *d3d11DecodedSurface) ColorMetadata() (bool, bool) { return s.fullRange, s.bt601 }
+
+// LockDXGIDevice acquires the shared IMFDXGIDeviceManager lock so zero-copy
+// presenters on the same D3D11 device never race MF's D3D11VA decode engine.
+func (s *d3d11DecodedSurface) LockDXGIDevice() (func(), bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.mu.Lock()
+	guard := s.devGuard
+	if guard != nil {
+		guard.addRef()
+	}
+	s.mu.Unlock()
+	if guard == nil {
+		return nil, false
+	}
+	unlock, ok := guard.lock()
+	guard.release()
+	return unlock, ok
+}
+
+// RetainDXGIDeviceLocker returns a lightweight ref-counted DXGIDeviceLocker
+// handle bound to the shared MF DXGI device (without pinning the frame texture)
+// so presenters can also guard SetViewport/ResizeBuffers/CPU fallback uploads.
+func (s *d3d11DecodedSurface) RetainDXGIDeviceLocker() (DXGIDeviceLocker, func()) {
+	if s == nil {
+		return nil, nil
+	}
+	s.mu.Lock()
+	guard := s.devGuard
+	if guard == nil {
+		s.mu.Unlock()
+		return nil, nil
+	}
+	locker, release := guard.retainLocker()
+	s.mu.Unlock()
+	return locker, release
+}
 
 func (s *d3d11DecodedSurface) NativeHandle() uintptr {
 	if s == nil {
@@ -132,6 +174,17 @@ func (s *d3d11DecodedSurface) CPUPlanes() ([][]byte, []int, bool) {
 	if desc.Width == 0 || desc.Height == 0 {
 		return nil, nil, false
 	}
+	visW := s.width
+	visH := s.height
+	if visW <= 0 || visW > int(desc.Width) {
+		visW = int(desc.Width)
+	}
+	if visH <= 0 || visH > int(desc.Height) {
+		visH = int(desc.Height)
+	}
+	if unlock, locked := s.devGuard.lock(); locked {
+		defer unlock()
+	}
 	var planes [][]byte
 	var strides []int
 	ok := s.staging.withStaging(s.device, desc.Width, desc.Height, desc.Format, func(stg *comObject) bool {
@@ -149,35 +202,32 @@ func (s *d3d11DecodedSurface) CPUPlanes() ([][]byte, []int, bool) {
 		}
 		defer syscall.SyscallN(s.devCtx.vtbl[15], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(stg)), 0)
 
-		w := int(desc.Width)
-		h := int(desc.Height)
+		texH := int(desc.Height)
 		pitch := int(mapped.RowPitch)
 		if desc.Format == dxgiFormatNV12 {
-			if pitch < w {
+			visUVStride := 2 * ((visW + 1) / 2)
+			if pitch < visW || pitch < visUVStride {
 				return false
 			}
-			uvH := (h + 1) / 2
-			yBuf := make([]byte, w*h)
-			uvBuf := make([]byte, w*uvH)
-			src := unsafe.Slice((*byte)(mapped.PData), pitch*(h+uvH))
-			for y := 0; y < h; y++ {
-				copy(yBuf[y*w:(y+1)*w], src[y*pitch:y*pitch+w])
-			}
-			for y := 0; y < uvH; y++ {
-				off := (h + y) * pitch
-				copy(uvBuf[y*w:(y+1)*w], src[off:off+w])
+			texUVH := (texH + 1) / 2
+			visUVH := (visH + 1) / 2
+			yBuf := make([]byte, visW*visH)
+			uvBuf := make([]byte, visUVStride*visUVH)
+			src := unsafe.Slice((*byte)(mapped.PData), pitch*(texH+texUVH))
+			if !copyNV12VisibleFromMapped(yBuf, uvBuf, src, pitch, texH, visW, visH) {
+				return false
 			}
 			planes = [][]byte{yBuf, uvBuf}
-			strides = []int{w, w}
+			strides = []int{visW, visUVStride}
 			return true
 		}
-		rowBytes := w * 4
+		rowBytes := visW * 4
 		if pitch < rowBytes {
 			return false
 		}
-		buf := make([]byte, rowBytes*h)
-		src := unsafe.Slice((*byte)(mapped.PData), pitch*h)
-		for y := 0; y < h; y++ {
+		buf := make([]byte, rowBytes*visH)
+		src := unsafe.Slice((*byte)(mapped.PData), pitch*texH)
+		for y := 0; y < visH; y++ {
 			copy(buf[y*rowBytes:(y+1)*rowBytes], src[y*pitch:y*pitch+rowBytes])
 		}
 		planes = [][]byte{buf}
@@ -196,35 +246,45 @@ func (s *d3d11DecodedSurface) Release() {
 	onRelease := s.onRelease
 	devCtx := s.devCtx
 	device := s.device
+	devGuard := s.devGuard
 	s.tex = nil
 	s.onRelease = nil
 	s.staging = nil
 	s.devCtx = nil
 	s.device = nil
+	s.devGuard = nil
 	s.mu.Unlock()
 	comRelease(tex)
 	if onRelease != nil {
 		onRelease()
 	}
+	devGuard.release()
 	comRelease(devCtx)
 	comRelease(device)
 }
 
 type d3d11VADecoder struct {
-	mu           sync.Mutex
-	cfg          DecoderConfig
-	device       *comObject
-	devCtx       *comObject
-	devMgr       *comObject
-	resetToken   uint32
-	mft          *comObject
-	asyncDrv     mfAsyncDriver
-	outFmt       PixelFormat
-	outAllocated bool
-	outBufSize   uint32
-	outPool      decodedSlotPool[*comObject]
-	staging      d3d11StagingCache
-	closed       bool
+	mu             sync.Mutex
+	cfg            DecoderConfig
+	device         *comObject
+	devCtx         *comObject
+	devMgr         *comObject
+	devGuard       *mfDXGIDeviceGuard
+	resetToken     uint32
+	mft            *comObject
+	asyncDrv       mfAsyncDriver
+	outFmt         PixelFormat
+	outAllocated   bool
+	outBufSize     uint32
+	minAperture    *mfVideoArea
+	geoAperture    *mfVideoArea
+	mfFrameW       int
+	mfFrameH       int
+	colorFullRange bool
+	colorBT601     bool
+	outPool        decodedSlotPool[*comObject]
+	staging        d3d11StagingCache
+	closed         bool
 }
 
 func init() {
@@ -295,6 +355,7 @@ func newD3D11VADecoderWithPolicy(cfg DecoderConfig, policy *mfDecoderCLSIDPolicy
 		comRelease(device)
 		return nil, fmt.Errorf("%w: ResetDevice failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
 	}
+	devGuard := newMFDXGIDeviceGuard(devMgr)
 
 	flags := d3d11VADecoderEnumFlags()
 	attemptCandidateForPass := func(unfiltered bool) func(clsid string, mft *comObject) (VideoDecoder, error) {
@@ -323,6 +384,7 @@ func newD3D11VADecoderWithPolicy(cfg DecoderConfig, policy *mfDecoderCLSIDPolicy
 						device:     device,
 						devCtx:     devCtx,
 						devMgr:     devMgr,
+						devGuard:   devGuard,
 						resetToken: resetToken,
 						mft:        mft,
 						asyncDrv:   asyncDrv,
@@ -338,7 +400,7 @@ func newD3D11VADecoderWithPolicy(cfg DecoderConfig, policy *mfDecoderCLSIDPolicy
 				func(dec VideoDecoder) {
 					// CRITICAL COM ownership: release ONLY candidate-local state
 					// (outPool + asyncDrv). NEVER call dec.Close() here because
-					// device/devCtx/devMgr are shared across candidates and
+					// device/devCtx/devMgr/devGuard are shared across candidates and
 					// tryEnumeratedMFTsWithCLSIDPolicy releases & shuts down mft.
 					if d, ok := dec.(*d3d11VADecoder); ok {
 						d.releaseLocalState()
@@ -363,6 +425,7 @@ func newD3D11VADecoderWithPolicy(cfg DecoderConfig, policy *mfDecoderCLSIDPolicy
 		tryUnfiltered,
 	)
 	if err != nil {
+		devGuard.release()
 		comRelease(devMgr)
 		comRelease(devCtx)
 		comRelease(device)
@@ -424,8 +487,61 @@ func (d *d3d11VADecoder) selectOutputType(preferred windows.GUID) error {
 		_, _, _ = syscall.SyscallN(mt.vtbl[10], uintptr(unsafe.Pointer(mt)), uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&sub)))
 		if sub == preferred {
 			hr, _, _ = syscall.SyscallN(d.mft.vtbl[16], uintptr(unsafe.Pointer(d.mft)), 0, uintptr(unsafe.Pointer(mt)), 0)
-			comRelease(mt)
 			if hresultOK(hr) {
+				// Query display aperture metadata from IMFTransform::GetOutputCurrentType
+				// (vtbl[18], where AV1/HEVC MFTs finalize bitstream apertures) with
+				// fallback to the accepted available type mt so 1920x1088 macroblock-
+				// aligned textures report their true 1920x1080 visible aperture.
+				d.minAperture = nil
+				d.geoAperture = nil
+				d.mfFrameW = 0
+				d.mfFrameH = 0
+				d.colorFullRange = false
+				d.colorBT601 = false
+				var gotMatrix, gotRange bool
+				var curMT *comObject
+				if d.mft.vtbl[18] != 0 {
+					hrCur, _, _ := syscall.SyscallN(d.mft.vtbl[18], uintptr(unsafe.Pointer(d.mft)), 0, uintptr(unsafe.Pointer(&curMT)))
+					if !hresultOK(hrCur) {
+						comRelease(curMT)
+						curMT = nil
+					}
+				}
+				for _, srcMT := range []*comObject{curMT, mt} {
+					if srcMT == nil {
+						continue
+					}
+					if d.minAperture == nil {
+						if area, ok := mfGetAttributeVideoArea(srcMT, &mfMTMinimumDisplayAperture); ok {
+							d.minAperture = area
+						}
+					}
+					if d.geoAperture == nil {
+						if area, ok := mfGetAttributeVideoArea(srcMT, &mfMTGeometricAperture); ok {
+							d.geoAperture = area
+						}
+					}
+					if d.mfFrameW == 0 || d.mfFrameH == 0 {
+						if fw, fh, ok := mfGetAttributeUINT64(srcMT, &mfMTFrameSize); ok && fw > 0 && fh > 0 {
+							d.mfFrameW = int(fw)
+							d.mfFrameH = int(fh)
+						}
+					}
+					if !gotMatrix {
+						if mat, ok := mfGetAttributeUINT32(srcMT, &mfMTYUVMatrix); ok && mat != 0 {
+							gotMatrix = true
+							d.colorBT601 = mat == mfVideoTransferMatrixBT601
+						}
+					}
+					if !gotRange {
+						if rng, ok := mfGetAttributeUINT32(srcMT, &mfMTVideoNominalRange); ok && rng != 0 {
+							gotRange = true
+							d.colorFullRange = rng == mfNominalRange0_255
+						}
+					}
+				}
+				comRelease(curMT)
+				comRelease(mt)
 				var outInfo mftOutputStreamInfo
 				hr2, _, _ := syscall.SyscallN(d.mft.vtbl[7], uintptr(unsafe.Pointer(d.mft)), 0, uintptr(unsafe.Pointer(&outInfo)))
 				if hresultOK(hr2) {
@@ -434,6 +550,7 @@ func (d *d3d11VADecoder) selectOutputType(preferred windows.GUID) error {
 				}
 				return nil
 			}
+			comRelease(mt)
 			lastSetHR = hr
 			continue
 		}
@@ -722,25 +839,41 @@ func (d *d3d11VADecoder) extractTextureSurface(sample *comObject, pts time.Durat
 			return nil, fmt.Errorf("D3D11VA decoded texture copy allocation failed: %w", err)
 		}
 	}
-	_, _, _ = syscall.SyscallN(
-		d.devCtx.vtbl[46],
-		uintptr(unsafe.Pointer(d.devCtx)),
-		uintptr(unsafe.Pointer(ownedTex)), 0, 0, 0, 0,
-		uintptr(unsafe.Pointer(tex)), uintptr(subIdx), 0,
-	)
-	flushD3D11Context(d.devCtx)
+	if unlock, locked := d.devGuard.lock(); locked {
+		_, _, _ = syscall.SyscallN(
+			d.devCtx.vtbl[46],
+			uintptr(unsafe.Pointer(d.devCtx)),
+			uintptr(unsafe.Pointer(ownedTex)), 0, 0, 0, 0,
+			uintptr(unsafe.Pointer(tex)), uintptr(subIdx), 0,
+		)
+		flushD3D11Context(d.devCtx)
+		unlock()
+	} else {
+		_, _, _ = syscall.SyscallN(
+			d.devCtx.vtbl[46],
+			uintptr(unsafe.Pointer(d.devCtx)),
+			uintptr(unsafe.Pointer(ownedTex)), 0, 0, 0, 0,
+			uintptr(unsafe.Pointer(tex)), uintptr(subIdx), 0,
+		)
+		flushD3D11Context(d.devCtx)
+	}
 
+	visW, visH := resolveMFDisplayAperture(d.minAperture, d.geoAperture, d.mfFrameW, d.mfFrameH, d.cfg.Width, d.cfg.Height, int(desc.Width), int(desc.Height))
 	comAddRef(d.device)
 	comAddRef(d.devCtx)
+	d.devGuard.addRef()
 	return &d3d11DecodedSurface{
 		tex:       ownedTex,
 		onRelease: onRelease,
 		staging:   &d.staging,
 		device:    d.device,
 		devCtx:    d.devCtx,
-		width:     int(desc.Width),
-		height:    int(desc.Height),
+		devGuard:  d.devGuard,
+		width:     visW,
+		height:    visH,
 		format:    d.outFmt,
+		fullRange: d.colorFullRange,
+		bt601:     d.colorBT601,
 		pts:       pts,
 	}, nil
 }
@@ -840,6 +973,7 @@ func (d *d3d11VADecoder) releaseLocalState() {
 	d.staging.close()
 	d.asyncDrv.Close()
 	d.mft = nil
+	d.devGuard = nil
 	d.devMgr = nil
 	d.devCtx = nil
 	d.device = nil
@@ -857,6 +991,8 @@ func (d *d3d11VADecoder) Close() error {
 	d.asyncDrv.Close()
 	comRelease(d.mft)
 	d.mft = nil
+	d.devGuard.release()
+	d.devGuard = nil
 	comRelease(d.devMgr)
 	d.devMgr = nil
 	comRelease(d.devCtx)

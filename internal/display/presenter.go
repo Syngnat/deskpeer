@@ -62,6 +62,7 @@ type PresenterStats struct {
 	FallbackFrames  uint64
 	DroppedFrames   uint64
 	VRREnabled      bool
+	LastError       string
 }
 
 var (

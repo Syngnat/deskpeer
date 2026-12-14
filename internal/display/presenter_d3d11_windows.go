@@ -5,6 +5,7 @@ package display
 import (
 	"fmt"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -47,7 +48,7 @@ func (p *windowsPresenter) presentRGBALocked(pixels []byte, stride, w, h int) er
 	return p.presentBGRALocked(buf, w*4, w, h)
 }
 
-func (p *windowsPresenter) presentAYUVCPULocked(pixels []byte, stride, w, h int) error {
+func (p *windowsPresenter) presentAYUVCPULocked(pixels []byte, stride, w, h int, fullRange, bt601 bool) error {
 	if err := validateBGRAFrame(pixels, stride, w, h); err != nil {
 		return fmt.Errorf("invalid AYUV frame: %w", err)
 	}
@@ -63,10 +64,10 @@ func (p *windowsPresenter) presentAYUVCPULocked(pixels []byte, stride, w, h int)
 		uintptr(uint32(stride)),
 		uintptr(uint32(stride*h)),
 	)
-	return p.presentTextureLocked(uintptr(unsafe.Pointer(p.uploadTex)), w, h)
+	return p.presentTextureWithColorLocked(uintptr(unsafe.Pointer(p.uploadTex)), w, h, fullRange, bt601)
 }
 
-func (p *windowsPresenter) presentY444CPULocked(yPlane []byte, yStride int, uPlane []byte, uStride int, vPlane []byte, vStride int, w, h int) error {
+func (p *windowsPresenter) presentY444CPULocked(yPlane []byte, yStride int, uPlane []byte, uStride int, vPlane []byte, vStride int, w, h int, fullRange, bt601 bool) error {
 	if w <= 0 || h <= 0 || yStride < w || uStride < w || vStride < w {
 		return fmt.Errorf("invalid Y444 dimensions/strides")
 	}
@@ -91,10 +92,10 @@ func (p *windowsPresenter) presentY444CPULocked(yPlane []byte, yStride int, uPla
 			dstRow[off+3] = 255
 		}
 	}
-	return p.presentAYUVCPULocked(buf, w*4, w, h)
+	return p.presentAYUVCPULocked(buf, w*4, w, h, fullRange, bt601)
 }
 
-func (p *windowsPresenter) presentNV12CPULocked(yPlane []byte, yStride int, uvPlane []byte, uvStride int, w, h int) error {
+func (p *windowsPresenter) presentNV12CPULocked(yPlane []byte, yStride int, uvPlane []byte, uvStride int, w, h int, fullRange, bt601 bool) error {
 	if w <= 0 || h <= 0 || yStride < w || uvStride < w {
 		return fmt.Errorf("invalid NV12 dimensions/strides")
 	}
@@ -110,7 +111,7 @@ func (p *windowsPresenter) presentNV12CPULocked(yPlane []byte, yStride int, uvPl
 	}
 	// ID3D11DeviceContext::CopyResource is slot 47.
 	_, _, _ = syscall.SyscallN(p.devCtx.vtbl[47], uintptr(unsafe.Pointer(p.devCtx)), uintptr(unsafe.Pointer(p.uploadTex)), uintptr(unsafe.Pointer(p.nv12StgTex)))
-	return p.presentTextureLocked(uintptr(unsafe.Pointer(p.uploadTex)), w, h)
+	return p.presentTextureWithColorLocked(uintptr(unsafe.Pointer(p.uploadTex)), w, h, fullRange, bt601)
 }
 
 func (p *windowsPresenter) writeNV12StagingLocked(yPlane []byte, yStride int, uvPlane []byte, uvStride int, w, h, uvH int) error {
@@ -140,6 +141,10 @@ func (p *windowsPresenter) writeNV12StagingLocked(yPlane []byte, yStride int, uv
 }
 
 func (p *windowsPresenter) presentTextureLocked(srcTexPtr uintptr, srcW, srcH int) error {
+	return p.presentTextureWithColorLocked(srcTexPtr, srcW, srcH, false, false)
+}
+
+func (p *windowsPresenter) presentTextureWithColorLocked(srcTexPtr uintptr, srcW, srcH int, fullRange, bt601 bool) error {
 	if p.swapChain == nil || p.device == nil || p.devCtx == nil {
 		return ErrPresenterNotInitialized
 	}
@@ -174,9 +179,16 @@ func (p *windowsPresenter) presentTextureLocked(srcTexPtr uintptr, srcW, srcH in
 			srcTexPtr, 0,
 			uintptr(unsafe.Pointer(&box)),
 		)
-	} else {
-		if err := p.videoProcessorBlitLocked(srcTexPtr, backBuf, srcDesc.Format, srcW, srcH, srcRect, dstRect); err != nil {
-			return err
+	} else if err := p.shaderBlitLocked(srcTexPtr, backBuf, srcDesc, srcW, srcH, srcRect, dstRect, fullRange, bt601); err != nil {
+		// Log unexpected shader fallback on NV12/BGRA/RGBA (AYUV intentionally uses VideoProcessorBlt).
+		if srcDesc.Format == dxgiFormatNV12 || srcDesc.Format == dxgiFormatBGRA8UNorm || srcDesc.Format == dxgiFormatRGBA8UNorm {
+			p.recordShaderFallbackLocked(err)
+		}
+		// Fallback to VideoProcessorBlt (used for AYUV 4:4:4 or if D3DCompile is unavailable).
+		texW := max(int(srcDesc.Width), srcW)
+		texH := max(int(srcDesc.Height), srcH)
+		if vpErr := p.videoProcessorBlitLocked(srcTexPtr, backBuf, srcDesc.Format, texW, texH, srcRect, dstRect, fullRange, bt601); vpErr != nil {
+			return fmt.Errorf("shader (%v) + videoProcessor (%w)", err, vpErr)
 		}
 	}
 	return p.presentSwapChainLocked()
@@ -193,7 +205,7 @@ func (p *windowsPresenter) clearBackBufferBlackLocked(backBuf *comObject) {
 	_, _, _ = syscall.SyscallN(p.devCtx.vtbl[50], uintptr(unsafe.Pointer(p.devCtx)), uintptr(unsafe.Pointer(rtv)), uintptr(unsafe.Pointer(&black[0])))
 }
 
-func (p *windowsPresenter) videoProcessorBlitLocked(srcTexPtr uintptr, backBuf *comObject, srcFmt uint32, srcW, srcH int, srcRect, dstRect rectI) error {
+func (p *windowsPresenter) videoProcessorBlitLocked(srcTexPtr uintptr, backBuf *comObject, srcFmt uint32, srcW, srcH int, srcRect, dstRect rectI, fullRange, bt601 bool) error {
 	if err := p.ensureVideoProcessorLocked(srcW, srcH, p.bufW, p.bufH); err != nil {
 		return err
 	}
@@ -235,6 +247,11 @@ func (p *windowsPresenter) videoProcessorBlitLocked(srcTexPtr uintptr, backBuf *
 	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[14], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, uintptr(unsafe.Pointer(&bgBlack[0])))
 	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[30], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 1, uintptr(unsafe.Pointer(&sRect)))
 	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[31], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 1, uintptr(unsafe.Pointer(&dRect)))
+	// Disable driver auto-processing (noise reduction / edge softening) on desktop text:
+	// void VideoProcessorSetStreamAutoProcessingMode(ID3D11VideoProcessor*, UINT StreamIndex, BOOL Enable) [vtbl 37].
+	if p.videoCtx.vtbl[37] != 0 {
+		_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[37], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, 0)
+	}
 
 	// Color spaces: decoded NV12/AYUV frames are BT.709 limited-range while the
 	// swapchain back buffer (and BGRA upload textures) are full-range RGB.
@@ -248,8 +265,18 @@ func (p *windowsPresenter) videoProcessorBlitLocked(srcTexPtr uintptr, backBuf *
 		return fmt.Errorf("video context/processor not ready for color space setup")
 	}
 	inSpace := d3d11VideoProcessorColorSpace{Usage: bt709LimitedYCbCrInput}
-	if srcFmt == dxgiFormatBGRA8UNorm {
+	if srcFmt == dxgiFormatBGRA8UNorm || srcFmt == dxgiFormatRGBA8UNorm {
 		inSpace.Usage = bt709FullRGBOutput
+	} else if fullRange || bt601 {
+		var matrixBit uint32 = 1 << 2 // BT.709
+		if bt601 {
+			matrixBit = 0 // BT.601
+		}
+		var rangeBits uint32 = 1 << 4 // 16_235 limited
+		if fullRange {
+			rangeBits = 2 << 4 // 0_255 full
+		}
+		inSpace.Usage = matrixBit | rangeBits
 	}
 	_, _, _ = syscall.SyscallN(p.videoCtx.vtbl[28], uintptr(unsafe.Pointer(p.videoCtx)), uintptr(unsafe.Pointer(p.vproc)), 0, uintptr(unsafe.Pointer(&inSpace)))
 	outSpace := d3d11VideoProcessorColorSpace{Usage: bt709FullRGBOutput}
@@ -277,14 +304,18 @@ func windowsPresentSyncParams(vrr, tearingSupported bool) (syncInterval, flags u
 
 func (p *windowsPresenter) presentSwapChainLocked() error {
 	syncInterval, flags := windowsPresentSyncParams(p.vrr, p.tearingSupported)
+	start := time.Now()
 	hr, _, _ := syscall.SyscallN(
 		p.swapChain.vtbl[8],
 		uintptr(unsafe.Pointer(p.swapChain)),
 		uintptr(syncInterval),
 		uintptr(flags),
 	)
+	p.recordSlowLocked("Present", time.Since(start))
 	if !hresultOK(hr) {
-		return fmt.Errorf("IDXGISwapChain::Present failed: 0x%08x", uint32(hr))
+		err := fmt.Errorf("IDXGISwapChain::Present(sync=%d,flags=0x%x) failed: 0x%08x", syncInterval, flags, uint32(hr))
+		p.recordErrLocked("Present", err)
+		return err
 	}
 	return nil
 }
@@ -299,7 +330,7 @@ func d3d11UploadTextureBindFlagsOrder(fmtCode uint32) []uint32 {
 	case dxgiFormatAYUV:
 		return []uint32{d3d11BindRenderTarget, 0}
 	case dxgiFormatNV12:
-		return []uint32{d3d11BindRenderTarget, d3d11BindRenderTarget | d3d11BindShaderRes, 0}
+		return []uint32{d3d11BindRenderTarget | d3d11BindShaderRes, d3d11BindRenderTarget, 0}
 	default:
 		return []uint32{d3d11BindRenderTarget | d3d11BindShaderRes, d3d11BindRenderTarget, 0}
 	}
@@ -424,6 +455,7 @@ func (p *windowsPresenter) ensureVideoProcessorLocked(inW, inH, outW, outH int) 
 
 func (p *windowsPresenter) releaseDeviceResourcesLocked() {
 	p.initialized = false
+	p.shader.release()
 	comRelease(p.nv12StgTex)
 	p.nv12StgTex = nil
 	comRelease(p.uploadTex)
@@ -444,4 +476,5 @@ func (p *windowsPresenter) releaseDeviceResourcesLocked() {
 	p.devCtx = nil
 	comRelease(p.device)
 	p.device = nil
+	p.clearDevLockerLocked()
 }

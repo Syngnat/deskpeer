@@ -194,7 +194,105 @@ var (
 	codecAPILowLatencyModeSpec = mfGUIDSpec{Data1: 0x9c27891a, Data2: 0xed7a, Data3: 0x40e1, Data4: [8]byte{0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}}
 	// Windows SDK codecapi.h: CODECAPI_AVEncMPVDefaultBPictureCount {8d390aac-dc5c-4200-b57f-814d04babab2}
 	codecAPIDefaultBPictureCountSpec = mfGUIDSpec{Data1: 0x8d390aac, Data2: 0xdc5c, Data3: 0x4200, Data4: [8]byte{0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2}}
+	// Windows SDK mfapi.h: MF_MT_MINIMUM_DISPLAY_APERTURE {d7388766-18fe-48c6-a177-ee894867c8c4}
+	mfMTMinimumDisplayApertureSpec = mfGUIDSpec{Data1: 0xd7388766, Data2: 0x18fe, Data3: 0x48c6, Data4: [8]byte{0xa1, 0x77, 0xee, 0x89, 0x48, 0x67, 0xc8, 0xc4}}
+	// Windows SDK mfapi.h: MF_MT_GEOMETRIC_APERTURE {66758743-7e5f-400d-980a-aa8596c85696}
+	mfMTGeometricApertureSpec = mfGUIDSpec{Data1: 0x66758743, Data2: 0x7e5f, Data3: 0x400d, Data4: [8]byte{0x98, 0x0a, 0xaa, 0x85, 0x96, 0xc8, 0x56, 0x96}}
+	// Windows SDK d3d11.h: IID_ID3D11Device {db6f6ddb-ac77-4e88-8253-819df9bbf140}
+	iidID3D11DeviceSpec = mfGUIDSpec{Data1: 0xdb6f6ddb, Data2: 0xac77, Data3: 0x4e88, Data4: [8]byte{0x82, 0x53, 0x81, 0x9d, 0xf9, 0xbb, 0xf1, 0x40}}
 )
+
+const (
+	// MF_E_DXGI_NEW_VIDEO_DEVICE / DXVA2_E_NEW_VIDEO_DEVICE (mferror.h / dxva2api.h).
+	mfErrDXGINewVideoDevice uint32 = 0x80041001
+)
+
+// mfVideoArea mirrors MFVideoArea (16 bytes, mfobjects.h):
+//
+//	struct MFOffset { WORD fract; short value; };
+//	struct MFVideoArea { MFOffset OffsetX; MFOffset OffsetY; SIZE Area; };
+type mfVideoArea struct {
+	OffsetXFract uint16
+	OffsetXValue int16
+	OffsetYFract uint16
+	OffsetYValue int16
+	AreaCX       int32
+	AreaCY       int32
+}
+
+// resolveMFDisplayAperture determines the visible frame dimensions from Media
+// Foundation output media-type metadata so hardware-aligned AV1/HEVC textures
+// (e.g. 1920x1088 macroblock-aligned NV12 for a 1920x1080 stream) report and
+// crop to their true 1920x1080 visible aperture instead of squashing 1088 rows
+// into a 16:9 viewport or ping-ponging 1080 <-> 1088 against ControlVideoStatus.
+func resolveMFDisplayAperture(minAperture, geoAperture *mfVideoArea, mfFrameW, mfFrameH, cfgW, cfgH, texW, texH int) (visW, visH int) {
+	switch {
+	case minAperture != nil && minAperture.AreaCX > 0 && minAperture.AreaCY > 0:
+		visW, visH = int(minAperture.AreaCX), int(minAperture.AreaCY)
+	case geoAperture != nil && geoAperture.AreaCX > 0 && geoAperture.AreaCY > 0:
+		visW, visH = int(geoAperture.AreaCX), int(geoAperture.AreaCY)
+	case mfFrameW > 0 && mfFrameH > 0:
+		visW, visH = mfFrameW, mfFrameH
+		// Some AV1/HEVC MFTs omit both aperture attributes and report macroblock-
+		// or CTU/superblock-padded MF_MT_FRAME_SIZE (e.g. 1920x1088, 2560x1472,
+		// 1280x768, 1408x768). Fall back to configured dimensions when the delta
+		// is pure 16/32/64-pixel codec alignment padding (< 64 px).
+		if cfgW > 0 && cfgH > 0 && cfgW <= visW && cfgH <= visH &&
+			(visW != cfgW || visH != cfgH) &&
+			(visW == cfgW || (visW-cfgW < 64 && visW%16 == 0)) &&
+			(visH == cfgH || (visH-cfgH < 64 && visH%16 == 0)) {
+			visW, visH = cfgW, cfgH
+		}
+	case cfgW > 0 && cfgH > 0 &&
+		(texW <= 0 || (cfgW <= texW && (texW == cfgW || (texW-cfgW < 64 && texW%16 == 0)))) &&
+		(texH <= 0 || (cfgH <= texH && (texH == cfgH || (texH-cfgH < 64 && texH%16 == 0)))):
+		visW, visH = cfgW, cfgH
+	default:
+		visW, visH = texW, texH
+	}
+	if texW > 0 && visW > texW {
+		visW = texW
+	}
+	if texH > 0 && visH > texH {
+		visH = texH
+	}
+	if visW <= 0 {
+		visW = texW
+	}
+	if visH <= 0 {
+		visH = texH
+	}
+	return visW, visH
+}
+
+// copyNV12VisibleFromMapped extracts the visible (visW x visH) Y and UV planes
+// from a mapped NV12 staging texture whose GPU height is texH (e.g. texH=1088,
+// visH=1080). Critically:
+//   - the NV12 UV plane begins at byte offset texH*pitch (NOT visH*pitch);
+//   - each UV row holds interleaved (Cb, Cr) pairs, so its visible byte width is
+//     visUVStride = 2*((visW+1)/2), keeping even stride even for odd visW.
+func copyNV12VisibleFromMapped(dstY, dstUV, src []byte, pitch, texH, visW, visH int) bool {
+	visUVStride := 2 * ((visW + 1) / 2)
+	if visW <= 0 || visH <= 0 || texH < visH || pitch < visW || pitch < visUVStride {
+		return false
+	}
+	visUVH := (visH + 1) / 2
+	texUVH := (texH + 1) / 2
+	if len(dstY) < visW*visH || len(dstUV) < visUVStride*visUVH {
+		return false
+	}
+	if len(src) < pitch*(texH+visUVH) || texUVH < visUVH {
+		return false
+	}
+	for y := 0; y < visH; y++ {
+		copy(dstY[y*visW:(y+1)*visW], src[y*pitch:y*pitch+visW])
+	}
+	for y := 0; y < visUVH; y++ {
+		off := (texH + y) * pitch
+		copy(dstUV[y*visUVStride:(y+1)*visUVStride], src[off:off+visUVStride])
+	}
+	return true
+}
 
 // d3d11DecodedTextureBindFlagsOrder returns the ordered D3D11 BindFlags to try
 // when allocating a standalone ArraySize=1 decoded frame texture for
@@ -218,7 +316,11 @@ func d3d11DecodedTextureBindFlagsOrder(dxgiFormat uint32) []uint32 {
 	case dxgiFmtAYUV:
 		return []uint32{bindRT, 0}
 	case dxgiFmtNV12:
-		return []uint32{bindRT, bindRT | bindShader, 0}
+		// Try RENDER_TARGET|SHADER_RESOURCE first so windowsPresenter's 3D
+		// Catmull-Rom + CAS shader can bind R8_UNORM + R8G8_UNORM SRVs directly
+		// with zero extra VRAM copy while remaining VideoProcessor-compatible;
+		// fall back to RENDER_TARGET alone on drivers that reject NV12 SRVs.
+		return []uint32{bindRT | bindShader, bindRT, 0}
 	default:
 		return []uint32{bindRT | bindShader, bindRT, 0}
 	}
@@ -1148,8 +1250,10 @@ const (
 
 	// Media Foundation color attribute enum values (mfobjects.h).
 	mfVideoTransferMatrixBT709 uint32 = 1 // MFVideoTransferMatrix_BT709
+	mfVideoTransferMatrixBT601 uint32 = 2 // MFVideoTransferMatrix_BT601
 	mfVideoPrimariesBT709      uint32 = 2 // MFVideoPrimaries_BT709
 	mfVideoTransFunc709        uint32 = 5 // MFVideoTransFunc_709
+	mfNominalRange0_255        uint32 = 1 // MFNominalRange_0_255 (full)
 	mfNominalRange16_235       uint32 = 2 // MFNominalRange_16_235 (studio/limited)
 )
 
