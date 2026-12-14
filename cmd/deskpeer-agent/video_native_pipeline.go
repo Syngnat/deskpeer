@@ -291,12 +291,12 @@ func (s *liveSession) runNativeMediaVideoRun(
 	recycleCh := make(chan []*videostream.PooledPacket, qCap+2)
 	done := make(chan error, 2)
 	s.syncPeerVideoWireRateCap()
-	streamPacer := newRTPStreamPacer(pacingBps, relayCapKbps, fps, relay)
+	streamPacer := newRTPStreamPacerForTransport(pacingBps, relayCapKbps, fps, relay, s.wanDirectTransport.Load())
 
 	pacerDone := make(chan struct{})
 	go func() {
 		defer close(pacerDone)
-		s.runPooledPacerLoop(procCtx, streamPacer, pool, rtpSendQueue, recycleCh, &pendingPacerBps, relay, relayCapKbps, fps, track, done)
+		s.runPooledPacerLoop(procCtx, codec, streamPacer, pool, rtpSendQueue, recycleCh, &pendingPacerBps, relay, relayCapKbps, fps, track, done)
 	}()
 
 	workerDone := make(chan struct{})

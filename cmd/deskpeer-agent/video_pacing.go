@@ -77,6 +77,16 @@ const (
 	// oversized keyframe crosses frameDeadline so tail packets drain smoothly
 	// instead of dumping at line rate into home router uplinks.
 	rtpCatchupMaxRateBps = 40_000_000
+	// rtpP2PMaxBurstPacingBps / rtpP2PLargeFrameMaxPacingBps prevent high-bitrate
+	// targets (e.g. 25-37 Mbps) from multiplying 3x into 75-110 Mbps bursts, while
+	// WAN direct (srflx/prflx) sessions further moderate startup and large-frame
+	// bursts so residential WAN uplinks are not hammered at 50-75 Mbps.
+	rtpP2PMaxBurstPacingBps      = 48_000_000
+	rtpP2PLargeFrameMaxPacingBps = 48_000_000
+	rtpWANMaxBurstPacingBps      = 36_000_000
+	rtpWANLargeFrameMaxPacingBps = 24_000_000
+	rtpP2PStartupCalmFrames      = 3
+	rtpWANStartupMaxRateBps      = 32_000_000
 )
 
 // rtpStreamPacer is a stateful inter-frame leaky-bucket wire pacer. Unlike
@@ -84,8 +94,11 @@ const (
 // pacing on <= 4-packet frames, and ignored SRTP/TURN/UDP/IP wire overhead),
 // rtpStreamPacer bounds continuous wire rate across consecutive frames.
 type rtpStreamPacer struct {
+	targetBps            int
 	rateBps              int
 	largeFrameRateBps    int
+	startupFramesLeft    int
+	wanDirect            bool
 	burstWindow          time.Duration
 	maxBacklog           time.Duration
 	largeFrameMaxBacklog time.Duration
@@ -116,15 +129,39 @@ func rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps int, relay bool) int {
 		}
 		return rate
 	}
-	return max(rtpMinPacingBps, targetBps*rtpP2PPacingFactorNum/rtpP2PPacingFactorDen)
+	rate := max(rtpMinPacingBps, targetBps*rtpP2PPacingFactorNum/rtpP2PPacingFactorDen)
+	if rate > rtpP2PMaxBurstPacingBps {
+		rate = max(rtpP2PMaxBurstPacingBps, targetBps*3/2)
+	}
+	return rate
 }
 
 func newRTPStreamPacer(targetBps, relayNodeMaxKbps, fps int, relay bool) *rtpStreamPacer {
+	return newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps, relay, false)
+}
+
+func newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps int, relay, wanDirect bool) *rtpStreamPacer {
 	tightRelay := isTightRelayPacingForCap(relayNodeMaxKbps, relay)
 	rateBps := rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps, relay)
 	largeRateBps := rateBps
+	startupFrames := 0
 	if !relay {
-		largeRateBps = min(rateBps, max(rtpMinPacingBps, targetBps*rtpP2PLargeFramePacingFactorNum/rtpP2PLargeFramePacingFactorDen))
+		largeCandidate := max(rtpMinPacingBps, targetBps*rtpP2PLargeFramePacingFactorNum/rtpP2PLargeFramePacingFactorDen)
+		if largeCandidate > rtpP2PLargeFrameMaxPacingBps {
+			largeCandidate = max(rtpP2PLargeFrameMaxPacingBps, targetBps*5/4)
+		}
+		if wanDirect {
+			wanBurstCap := max(rtpWANMaxBurstPacingBps, targetBps*3/2)
+			if rateBps > wanBurstCap {
+				rateBps = wanBurstCap
+			}
+			wanLargeCap := max(rtpWANLargeFrameMaxPacingBps, targetBps*5/4)
+			if largeCandidate > wanLargeCap {
+				largeCandidate = wanLargeCap
+			}
+			startupFrames = rtpP2PStartupCalmFrames
+		}
+		largeRateBps = min(rateBps, largeCandidate)
 	}
 	burstPkts := rtpPacingBurstPackets
 	if tightRelay {
@@ -134,8 +171,11 @@ func newRTPStreamPacer(targetBps, relayNodeMaxKbps, fps int, relay bool) *rtpStr
 	burstWindow := time.Duration(int64(burstBytes) * 8 * int64(time.Second) / int64(rateBps))
 	maxBacklog := rtpFrameSendWindowCap(fps, tightRelay)
 	return &rtpStreamPacer{
+		targetBps:            targetBps,
 		rateBps:              rateBps,
 		largeFrameRateBps:    largeRateBps,
+		startupFramesLeft:    startupFrames,
+		wanDirect:            wanDirect && !relay,
 		burstWindow:          burstWindow,
 		maxBacklog:           maxBacklog,
 		largeFrameMaxBacklog: max(maxBacklog, rtpRelayFrameSendWindowCap),
@@ -179,16 +219,20 @@ func (p *rtpStreamPacer) selectFrameRateBps(now time.Time, packets []*rtp.Packet
 	if p == nil {
 		return 0
 	}
-	if p.largeFrameRateBps <= 0 || p.largeFrameRateBps >= p.rateBps {
-		return p.rateBps
-	}
 	if !now.Before(p.debtEnd) {
 		p.largeBurstActive = false
 	}
-	if isLargeRTPFrame(packets) {
+	if !p.tightRelay && isLargeRTPFrame(packets) {
 		p.largeBurstActive = true
 	}
-	if p.largeBurstActive {
+	if p.startupFramesLeft > 0 {
+		p.startupFramesLeft--
+		if p.largeFrameRateBps > 0 {
+			return min(p.largeFrameRateBps, rtpWANStartupMaxRateBps)
+		}
+		return min(p.rateBps, rtpWANStartupMaxRateBps)
+	}
+	if p.largeBurstActive && p.largeFrameRateBps > 0 && p.largeFrameRateBps < p.rateBps {
 		return p.largeFrameRateBps
 	}
 	return p.rateBps

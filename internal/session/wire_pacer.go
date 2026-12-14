@@ -342,6 +342,13 @@ func (p *videoWirePacerInterceptor) BindLocalStream(info *interceptor.StreamInfo
 		wireBytes := header.MarshalSize() + len(payload) + videoWirePacerOverheadBytes
 		drop, err := p.limiter.waitWithPolicy(wireBytes, retransmit)
 		if err != nil {
+			// A non-retransmission primary packet already has an assigned wire
+			// sequence number and is cached in Pion's NACK responder. On a
+			// ResetVideoWirePacer() restart, flush that single primary packet
+			// instead of silently dropping it and leaving a 1-packet sequence gap.
+			if !retransmit && errors.Is(err, errVideoWirePacerReset) {
+				return writer.Write(header, payload, attributes)
+			}
 			return 0, err
 		}
 		if drop {

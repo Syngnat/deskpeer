@@ -381,3 +381,54 @@ func TestVideoWirePacerRTXSSRCDoesNotPoisonPrimaryMaxSeq(t *testing.T) {
 		t.Fatalf("writtenPrimary len = %d (%v), want 16 (100..110 + 5 post-RTX primary packets)", len(writtenPrimary), writtenPrimary)
 	}
 }
+
+func TestVideoWirePacerInterceptorFlushesPrimaryPacketOnReset(t *testing.T) {
+	limiter := newVideoWireRateLimiter()
+	defer limiter.Close()
+	limiter.SetRateBps(1_000_000)
+
+	ic, err := (videoWirePacerFactory{limiter: limiter}).NewInterceptor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var flushed []uint16
+	writer := ic.BindLocalStream(&interceptor.StreamInfo{
+		MimeType: "video/AV1",
+		SSRC:     0x11223344,
+	}, interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
+		mu.Lock()
+		flushed = append(flushed, header.SequenceNumber)
+		mu.Unlock()
+		return len(payload), nil
+	}))
+
+	// Pre-fill debt so the next primary packet sleeps inside waitWithPolicy.
+	now := time.Now()
+	for i := 0; i < 12; i++ {
+		_, _, _, _ = limiter.schedule(now, 1200)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := writer.Write(&rtp.Header{Version: 2, SSRC: 0x11223344, SequenceNumber: 42}, make([]byte, 1200), nil)
+		errCh <- err
+	}()
+	time.Sleep(10 * time.Millisecond)
+	limiter.Reset()
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("primary packet Write after Reset returned err=%v, want nil (flushed to avoid 1-pkt seq gap)", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("primary packet Write did not unblock on Reset")
+	}
+	mu.Lock()
+	got := append([]uint16(nil), flushed...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != 42 {
+		t.Fatalf("flushed primary seqs = %v, want [42]", got)
+	}
+}

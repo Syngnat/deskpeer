@@ -18,6 +18,48 @@ import (
 // host CPU can sustain it.
 var encoderSpeedOrder = []string{protocol.EncoderSpeedQuality, protocol.EncoderSpeedBalanced, protocol.EncoderSpeedFast}
 
+// encoderSpeedBalancedSCM is an internal intermediate auto-step-down tier for
+// libsvtav1 at >= 60 fps: preset 8 with scm=2 and tile-columns=2. Because
+// bundled SVT-AV1 v4.3.0 disables screen-content tools internally at preset >= 9,
+// staying on preset 8 while widening tile-columns from 1 to 2 adds horizontal
+// multi-thread encode throughput while genuinely preserving screen-content
+// clarity before falling back to preset 11 + scm=0 (or VP9 in Auto codec mode).
+const encoderSpeedBalancedSCM = "balanced-scm"
+
+// wireEncoderSpeedActive maps internal speed tiers to public protocol speed
+// tokens before publishing ControlVideoStatus so Android/iOS clients never see
+// unknown values.
+func wireEncoderSpeedActive(speed string) string {
+	if speed == encoderSpeedBalancedSCM {
+		return protocol.EncoderSpeedBalanced
+	}
+	return speed
+}
+
+func maxEncoderSpeedDowngradesForEncoder(encoder string) int {
+	if encoder == "libsvtav1" {
+		return maxEncoderSpeedDowngrades + 1
+	}
+	return maxEncoderSpeedDowngrades
+}
+
+func resolveSVTAV1AutoSpeedForHost(requested string, width, height, fps, downgrades, cpus int, arch string, chroma444 bool) string {
+	if speed := protocol.NormalizeEncoderSpeed(requested); speed != "" {
+		return speed
+	}
+	startSpeed := autoEncoderSpeedForChroma(width, height, fps, cpus, arch, chroma444)
+	if isMotionGamingMode(chroma444, fps) && startSpeed == protocol.EncoderSpeedQuality {
+		svtOrder := []string{
+			protocol.EncoderSpeedQuality,
+			encoderSpeedBalancedSCM,
+			protocol.EncoderSpeedBalanced,
+			protocol.EncoderSpeedFast,
+		}
+		return svtOrder[min(len(svtOrder)-1, max(downgrades, 0))]
+	}
+	return resolveEncoderSpeedForHostWithChroma(requested, width, height, fps, downgrades, cpus, arch, chroma444)
+}
+
 func encoderHasSpeedLevels(encoder string) bool {
 	switch encoder {
 	case "libsvtav1", "libvpx-vp9", "libvpx":
@@ -192,10 +234,16 @@ func autoVideoCodecForHostWithEncoders(
 }
 
 func svtAV1PresetForSpeed(speed string) int {
+	if speed == encoderSpeedBalancedSCM {
+		return 8
+	}
 	return 8 + encoderSpeedIndex(speed)
 }
 
 func svtAV1PresetForSpeedAndFPS(speed string, fps int) int {
+	if speed == encoderSpeedBalancedSCM {
+		return 8
+	}
 	if fps >= 60 {
 		switch encoderSpeedIndex(speed) {
 		case 0:
@@ -318,12 +366,19 @@ func rewriteSVTAV1EncoderSpeed(out []string, speed string, fps int, motionGaming
 		preset = svtAV1PresetForSpeedAndFPS(speed, fps)
 	}
 	useMotionParams := motionGaming && preset >= 11
+	keepSCMWithTiles := speed == encoderSpeedBalancedSCM
 	for i := 0; i+1 < len(out); i++ {
 		switch out[i] {
 		case "-preset":
 			out[i+1] = strconv.Itoa(preset)
 		case "-svtav1-params":
-			out[i+1] = rewriteSVTAV1MotionParams(out[i+1], useMotionParams)
+			if keepSCMWithTiles {
+				params := strings.ReplaceAll(out[i+1], "scm=0", "scm=2")
+				params = strings.ReplaceAll(params, "tile-columns=1", "tile-columns=2")
+				out[i+1] = params
+			} else {
+				out[i+1] = rewriteSVTAV1MotionParams(out[i+1], useMotionParams)
+			}
 		}
 	}
 	return out
@@ -340,6 +395,9 @@ func (s *liveSession) activeEncoderSpeedWithChroma(encoder string, settings prot
 	downgrades := 0
 	if s != nil {
 		downgrades = int(s.encoderSpeedDowngrades.Load())
+	}
+	if encoder == "libsvtav1" {
+		return resolveSVTAV1AutoSpeedForHost(settings.EncoderSpeed, width, height, fps, downgrades, runtime.NumCPU(), runtime.GOARCH, chroma444)
 	}
 	return resolveEncoderSpeedForHostWithChroma(settings.EncoderSpeed, width, height, fps, downgrades, runtime.NumCPU(), runtime.GOARCH, chroma444)
 }
@@ -383,6 +441,9 @@ func canAutoStepDownEncoderSpeedForBackend(requested, encoder, activeSpeed, capt
 	}
 	if activeSpeed == "" || activeSpeed == protocol.EncoderSpeedFast {
 		return false
+	}
+	if activeSpeed == encoderSpeedBalancedSCM && encoder == "libsvtav1" {
+		return true
 	}
 	idx := encoderSpeedIndex(activeSpeed)
 	if idx+1 >= len(encoderSpeedOrder) {

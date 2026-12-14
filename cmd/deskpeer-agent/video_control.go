@@ -803,6 +803,9 @@ func (s *liveSession) applySelectedCandidatePair(localTyp webrtc.ICECandidateTyp
 	}
 
 	relay = localTyp == webrtc.ICECandidateTypeRelay || remoteTyp == webrtc.ICECandidateTypeRelay
+	wanDirect := !relay && (localTyp == webrtc.ICECandidateTypeSrflx || localTyp == webrtc.ICECandidateTypePrflx ||
+		remoteTyp == webrtc.ICECandidateTypeSrflx || remoteTyp == webrtc.ICECandidateTypePrflx)
+	s.wanDirectTransport.Store(wanDirect)
 	relayChanged := s.relayTransport.Swap(relay) != relay
 	capChanged := false
 	relayCapKbps = int(s.relayMaxBitrateKbps.Load())
