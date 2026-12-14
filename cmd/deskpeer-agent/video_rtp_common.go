@@ -883,6 +883,12 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		}
 
 		if shouldTryNativeMediaEncode(codec, activeFP.allowNative) {
+			// Release any warm FFmpeg capture stream (Windows DXGIDisplayStream /
+			// macOS SCStream) left in captureCache by VP9/VP8/AV1 before native
+			// capture opens a new IDXGIOutputDuplication / SCStream on the same
+			// display; otherwise Windows DuplicateOutput collides and blocks
+			// switching back from VP9 to HEVC/H.264/AV1.
+			releaseCachedVideoCaptureFn(s)
 			nativeErr := s.runNativeMediaVideoRun(ctx, codec, monitor, width, height, fps, pacingBps, chroma444, hideCursor, relay, relayCapKbps, activeFP, track, packetizer)
 			if !errors.Is(nativeErr, errNativePipelineFallback) {
 				return nativeErr

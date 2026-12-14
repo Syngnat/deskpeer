@@ -16,15 +16,15 @@ const (
 	d3dDriverTypeHardware uintptr = 1
 	d3d11SDKVersion       uintptr = 7
 
-	d3d11UsageDefault      uint32 = 0
-	d3d11UsageStaging      uint32 = 3
-	d3d11BindShaderRes     uint32 = 0x8
-	d3d11BindRenderTarget  uint32 = 0x20
-	d3d11CPUAccessRead     uint32 = 0x20000
-	d3d11CPUAccessWrite    uint32 = 0x10000
-	d3d11MapRead         uintptr = 1
-	d3d11MapWrite        uintptr = 2
-	d3d11MapWriteDiscard uintptr = 4
+	d3d11UsageDefault     uint32  = 0
+	d3d11UsageStaging     uint32  = 3
+	d3d11BindShaderRes    uint32  = 0x8
+	d3d11BindRenderTarget uint32  = 0x20
+	d3d11CPUAccessRead    uint32  = 0x20000
+	d3d11CPUAccessWrite   uint32  = 0x10000
+	d3d11MapRead          uintptr = 1
+	d3d11MapWrite         uintptr = 2
+	d3d11MapWriteDiscard  uintptr = 4
 
 	dxgiFormatBGRA8UNorm     uint32 = 87
 	dxgiFormatBGRA8UNormSRGB uint32 = 91
@@ -46,16 +46,16 @@ const (
 )
 
 var (
-	modD3D11               = windows.NewLazySystemDLL("d3d11.dll")
-	procD3D11CreateDevice  = modD3D11.NewProc("D3D11CreateDevice")
-	modDXGI                = windows.NewLazySystemDLL("dxgi.dll")
-	procCreateDXGIFactory1 = modDXGI.NewProc("CreateDXGIFactory1")
-	modUser32              = windows.NewLazySystemDLL("user32.dll")
-	procGetThreadDesktop   = modUser32.NewProc("GetThreadDesktop")
-	procOpenInputDesktop   = modUser32.NewProc("OpenInputDesktop")
-	procSetThreadDesktop   = modUser32.NewProc("SetThreadDesktop")
-	procCloseDesktop       = modUser32.NewProc("CloseDesktop")
-	procGetUserObjInfoW    = modUser32.NewProc("GetUserObjectInformationW")
+	modD3D11                = windows.NewLazySystemDLL("d3d11.dll")
+	procD3D11CreateDevice   = modD3D11.NewProc("D3D11CreateDevice")
+	modDXGI                 = windows.NewLazySystemDLL("dxgi.dll")
+	procCreateDXGIFactory1  = modDXGI.NewProc("CreateDXGIFactory1")
+	modUser32               = windows.NewLazySystemDLL("user32.dll")
+	procGetThreadDesktop    = modUser32.NewProc("GetThreadDesktop")
+	procOpenInputDesktop    = modUser32.NewProc("OpenInputDesktop")
+	procSetThreadDesktop    = modUser32.NewProc("SetThreadDesktop")
+	procCloseDesktop        = modUser32.NewProc("CloseDesktop")
+	procGetUserObjInfoW     = modUser32.NewProc("GetUserObjectInformationW")
 	procGetDC               = modUser32.NewProc("GetDC")
 	procReleaseDC           = modUser32.NewProc("ReleaseDC")
 	procEnumDisplayMonitors = modUser32.NewProc("EnumDisplayMonitors")
@@ -67,13 +67,14 @@ var (
 	modShcore               = windows.NewLazySystemDLL("shcore.dll")
 	procGetDpiForMonitor    = modShcore.NewProc("GetDpiForMonitor")
 
-	iidIDXGIFactory1    = windows.GUID{Data1: 0x770aae78, Data2: 0xf26f, Data3: 0x4dba, Data4: [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
-	iidIDXGIDevice      = windows.GUID{Data1: 0x54ec77fa, Data2: 0x1377, Data3: 0x44e6, Data4: [8]byte{0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}}
-	iidIDXGIOutput1     = windows.GUID{Data1: 0x00cddea8, Data2: 0x939b, Data3: 0x4b83, Data4: [8]byte{0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc}}
-	iidID3D11Texture2D  = windows.GUID{Data1: 0x6f15aaf2, Data2: 0xd208, Data3: 0x4e89, Data4: [8]byte{0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}}
+	iidIDXGIFactory1     = windows.GUID{Data1: 0x770aae78, Data2: 0xf26f, Data3: 0x4dba, Data4: [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
+	iidIDXGIDevice       = windows.GUID{Data1: 0x54ec77fa, Data2: 0x1377, Data3: 0x44e6, Data4: [8]byte{0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}}
+	iidIDXGIOutput1      = windows.GUID{Data1: 0x00cddea8, Data2: 0x939b, Data3: 0x4b83, Data4: [8]byte{0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc}}
+	iidID3D11Texture2D   = windows.GUID{Data1: 0x6f15aaf2, Data2: 0xd208, Data3: 0x4e89, Data4: [8]byte{0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}}
 	iidID3D11Multithread = windows.GUID{Data1: 0x9b7e4e00, Data2: 0x342c, Data3: 0x4106, Data4: [8]byte{0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0}}
 	iidID3D11VideoDevice = windows.GUID{Data1: 0x10ec4d5b, Data2: 0x975a, Data3: 0x4689, Data4: [8]byte{0xb9, 0xe4, 0xd0, 0xaa, 0xc3, 0x0f, 0xe3, 0x33}}
-	iidID3D11VideoCtx   = windows.GUID{Data1: 0x61f21c45, Data2: 0x3c0e, Data3: 0x4a74, Data4: [8]byte{0x9c, 0xea, 0x67, 0x10, 0x0d, 0x9a, 0xd5, 0xe4}}
+	iidID3D11VideoCtx    = windows.GUID{Data1: 0x61f21c45, Data2: 0x3c0e, Data3: 0x4a74, Data4: [8]byte{0x9c, 0xea, 0x67, 0x10, 0x0d, 0x9a, 0xd5, 0xe4}}
+	iidID3D11VideoCtx1   = windows.GUID{Data1: 0xa7f026da, Data2: 0xa5f8, Data3: 0x4487, Data4: [8]byte{0xa5, 0x64, 0x15, 0xe3, 0x43, 0x57, 0x65, 0x1e}}
 )
 
 type comObject struct {

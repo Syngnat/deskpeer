@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/protocol"
@@ -344,5 +346,124 @@ func TestRunVideoRTPIngestStreamRecoverableAccessUnitDropResetsAssemblerAndReque
 	}
 	if pliCount.Load() < 2 {
 		t.Fatalf("PLI count = %d, want >= 2 (initial + recoverable drop)", pliCount.Load())
+	}
+}
+
+func TestNativeDecodeWorkerRecoversFromStaleFirstAUOnSwitchBack(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var decodedFrames atomic.Int64
+	var pliCount atomic.Int32
+	var startupBlocked atomic.Bool
+	recovered := make(chan struct{}, 1)
+
+	dec := &fakeVideoDecoder{
+		decodeFn: func(_ context.Context, data []byte, _ time.Duration, _ bool) ([]media.DecodedSurface, error) {
+			// First AU is a stale/truncated frame sitting on a previously-used RTP
+			// track right after switching back from VP9 -> HEVC; second IDR succeeds.
+			if len(data) > 0 && data[0] == 1 {
+				return nil, errors.New("VTDecompressionSessionDecodeFrame status=-12909")
+			}
+			return []media.DecodedSurface{&fakeDecodedSurface{id: int(data[0])}}, nil
+		},
+	}
+
+	w := newNativeDecodeWorker(nativeDecodeWorkerConfig{
+		dec:            dec,
+		nativeOnly:     true,
+		decodedFrames:  &decodedFrames,
+		requestPLI:     func() { pliCount.Add(1) },
+		onStartupBlock: func() { startupBlocked.Store(true) },
+		cancelIngest:   cancel,
+		onSurface: func(surf media.DecodedSurface) {
+			surf.Release()
+			select {
+			case recovered <- struct{}{}:
+			default:
+			}
+		},
+	})
+	w.Start(ctx)
+	defer w.Close()
+
+	if err := w.Enqueue(VideoAccessUnit{Data: []byte{1}, IsKeyframe: true}); err != nil {
+		t.Fatalf("enqueue stale first AU: %v", err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for dec.resets.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if startupBlocked.Load() {
+		t.Fatal("single stale first-AU error permanently triggered onStartupBlock instead of resetting + requesting PLI")
+	}
+	if err := w.FatalErr(); err != nil {
+		t.Fatalf("single stale first-AU error aborted worker: %v", err)
+	}
+	if err := w.Enqueue(VideoAccessUnit{Data: []byte{2}, IsKeyframe: true}); err != nil {
+		t.Fatalf("enqueue recovery IDR: %v", err)
+	}
+	select {
+	case <-recovered:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for recovery IDR after stale first AU")
+	}
+	if decodedFrames.Load() != 1 || pliCount.Load() < 1 || startupBlocked.Load() {
+		t.Fatalf("post-recovery state: decoded=%d pli=%d blocked=%v, want decoded=1 pli>=1 blocked=false",
+			decodedFrames.Load(), pliCount.Load(), startupBlocked.Load())
+	}
+}
+
+func TestWrapRTPReaderWithFECResetsStateOnTrackSwitchBack(t *testing.T) {
+	cs := &controllerSession{id: "test-fec-switchback"}
+	cs.nativeMedia.fecEnabled.Store(true)
+	trackHEVC := &webrtc.TrackRemote{}
+	trackVP9 := &webrtc.TrackRemote{}
+
+	rHEVC1 := cs.wrapRTPReaderWithFEC(trackHEVC)
+	rx := cs.ensureFECReceiver()
+	rx.recordPrimary(&rtp.Packet{Header: rtp.Header{SequenceNumber: 100, Timestamp: 9000}, Payload: []byte{1, 2, 3}})
+	if !rx.isPresent(100) {
+		t.Fatal("expected primary seq 100 recorded before switching to VP9")
+	}
+
+	// Switch to VP9 and record a VP9 primary packet into the shared FEC receiver.
+	_ = cs.wrapRTPReaderWithFEC(trackVP9)
+	rx.recordPrimary(&rtp.Packet{Header: rtp.Header{SequenceNumber: 200, Timestamp: 18000}, Payload: []byte{4, 5, 6}})
+	if !rx.isPresent(200) {
+		t.Fatal("expected VP9 primary seq 200 recorded before switching back to HEVC")
+	}
+
+	// Switching back to HEVC must return the same closure (no double-wrapping) AND
+	// clear the stale VP9 packets from the shared FEC receiver.
+	rHEVC2 := cs.wrapRTPReaderWithFEC(trackHEVC)
+	if reflect.ValueOf(rHEVC1).Pointer() != reflect.ValueOf(rHEVC2).Pointer() {
+		t.Fatal("wrapRTPReaderWithFEC returned a different closure for the same track")
+	}
+	if rx.isPresent(200) {
+		t.Fatal("wrapRTPReaderWithFEC did not reset shared FEC receiver when switching back from VP9 to HEVC")
+	}
+}
+
+func TestCurrentVideoSettingsUsesTargetCodecForSharpText444(t *testing.T) {
+	cs := &controllerSession{
+		videoFPSIndex:        protocol.FPSIndex(60),
+		videoResolutionIndex: 0,
+		resolutionPresets:    []protocol.ResolutionPreset{{Name: "1080p", Width: 1920, Height: 1080}},
+		activeVideoCodec:     protocol.VideoCodecVP9,
+		preferredVideoCodec:  protocol.VideoCodecH264,
+		videoCodecChoices:    allDesktopUIVideoCodecs(),
+		videoCodecIndex:      uiVideoCodecIndex(protocol.VideoCodecH264),
+		sharpText444:         true,
+	}
+	settings, ok := cs.currentVideoSettings()
+	if !ok {
+		t.Fatal("currentVideoSettings() returned ok=false")
+	}
+	if settings.Codec != protocol.VideoCodecH264 {
+		t.Fatalf("settings.Codec = %q, want h264", settings.Codec)
+	}
+	if settings.ChromaSubsampling != "" {
+		t.Fatalf("settings.ChromaSubsampling = %q while switching from VP9 4:4:4 to H.264, want empty", settings.ChromaSubsampling)
 	}
 }

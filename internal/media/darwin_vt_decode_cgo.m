@@ -205,7 +205,17 @@ static OSStatus deskpeer_vt_ensure_session(DeskPeerVTDecoder *dec, CMFormatDescr
 	CFDictionarySetValue(decSpec, kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder, kCFBooleanTrue);
 
 	CFMutableDictionaryRef dstAttrs = CFDictionaryCreateMutable(kCFAllocatorDefault, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-	OSType outFmt = dec->chroma444 ? kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+	BOOL fullRange = NO;
+	CFTypeRef fullRangeExt = CMFormatDescriptionGetExtension(fmtDesc, kCMFormatDescriptionExtension_FullRangeVideo);
+	if (fullRangeExt != NULL && CFGetTypeID(fullRangeExt) == CFBooleanGetTypeID()) {
+		fullRange = CFBooleanGetValue((CFBooleanRef)fullRangeExt);
+	}
+	OSType outFmt;
+	if (dec->chroma444) {
+		outFmt = fullRange ? kCVPixelFormatType_444YpCbCr8BiPlanarFullRange : kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange;
+	} else {
+		outFmt = fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+	}
 	CFNumberRef fmtNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &outFmt);
 	CFDictionaryRef ioProps = CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 	CFDictionarySetValue(dstAttrs, kCVPixelBufferPixelFormatTypeKey, fmtNum);

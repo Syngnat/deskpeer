@@ -20,15 +20,21 @@ var errNativeStartupFallback = errors.New("native decoder startup fallback to ff
 
 func init() { SetNativeVideoDecoderRunner(runNativeVideoDecoder) }
 
+type fecReaderEntry struct {
+	fn    func() (*rtp.Packet, error)
+	reset func()
+}
+
 type nativeMediaState struct {
-	mu         sync.Mutex
-	backend    string
-	blocked    map[protocol.VideoCodec]bool
-	remoteCaps *protocol.VideoCodecCapabilities
-	fecEnabled atomic.Bool
-	fecOnce    sync.Once
-	fecRx      *videoFECReceiver
-	fecReaders map[*webrtc.TrackRemote]func() (*rtp.Packet, error)
+	mu           sync.Mutex
+	backend      string
+	blocked      map[protocol.VideoCodec]bool
+	remoteCaps   *protocol.VideoCodecCapabilities
+	fecEnabled   atomic.Bool
+	fecOnce      sync.Once
+	fecRx        *videoFECReceiver
+	fecReaders   map[*webrtc.TrackRemote]fecReaderEntry
+	lastFECTrack *webrtc.TrackRemote
 }
 
 func isRouteBNativeOnlyCodec(codec protocol.VideoCodec) bool {
@@ -406,8 +412,12 @@ func (w *nativeDecodeWorker) run(ctx context.Context) {
 					surf.Release()
 				}
 			}
-			if w.cfg.decodedFrames.Load() == 0 {
-				if w.cfg.onStartupBlock != nil {
+			// Hard decoder unavailability fails immediately; transient decode errors
+			// (including a stale/partial AU sitting in a previously-used RTP track
+			// right after switching back from VP9 to HEVC/H.264) reset + request a
+			// fresh PLI keyframe and only escalate after nativeDecodeMaxConsecErr.
+			if errors.Is(decErr, media.ErrNativeUnavailable) {
+				if w.cfg.decodedFrames.Load() == 0 && w.cfg.onStartupBlock != nil {
 					w.cfg.onStartupBlock()
 				}
 				if w.cfg.nativeOnly {
@@ -431,6 +441,15 @@ func (w *nativeDecodeWorker) run(ctx context.Context) {
 				w.cfg.requestPLI()
 			}
 			if consecErrors >= nativeDecodeMaxConsecErr {
+				if w.cfg.decodedFrames.Load() == 0 {
+					if w.cfg.onStartupBlock != nil {
+						w.cfg.onStartupBlock()
+					}
+					if !w.cfg.nativeOnly {
+						w.fail(errNativeStartupFallback)
+						return
+					}
+				}
 				w.fail(decErr)
 				return
 			}
@@ -867,6 +886,11 @@ func (r *videoFECReceiver) tryRecoverSeq(seq uint16) (*rtp.Packet, bool) {
 }
 
 func wrapPacketReaderWithFEC(rx *videoFECReceiver, fecEnabled func() bool, readRTP func() (*rtp.Packet, error)) func() (*rtp.Packet, error) {
+	fn, _ := wrapPacketReaderWithFECReset(rx, fecEnabled, readRTP)
+	return fn
+}
+
+func wrapPacketReaderWithFECReset(rx *videoFECReceiver, fecEnabled func() bool, readRTP func() (*rtp.Packet, error)) (func() (*rtp.Packet, error), func()) {
 	var (
 		mu          sync.Mutex
 		hasExpected bool
@@ -874,7 +898,15 @@ func wrapPacketReaderWithFEC(rx *videoFECReceiver, fecEnabled func() bool, readR
 		pending     []*rtp.Packet
 		missing     []uint16
 	)
-	return func() (*rtp.Packet, error) {
+	resetFn := func() {
+		mu.Lock()
+		hasExpected = false
+		expectedSeq = 0
+		pending = pending[:0]
+		missing = missing[:0]
+		mu.Unlock()
+	}
+	readFn := func() (*rtp.Packet, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if len(pending) > 0 {
@@ -948,21 +980,32 @@ func wrapPacketReaderWithFEC(rx *videoFECReceiver, fecEnabled func() bool, readR
 		}
 		return pkt, nil
 	}
+	return readFn, resetFn
 }
 
 func (cs *controllerSession) wrapRTPReaderWithFEC(track *webrtc.TrackRemote) func() (*rtp.Packet, error) {
 	if track == nil {
 		return nil
 	}
+	rx := cs.ensureFECReceiver()
 	if cs != nil {
 		cs.nativeMedia.mu.Lock()
-		if existing := cs.nativeMedia.fecReaders[track]; existing != nil {
+		switchedTrack := cs.nativeMedia.lastFECTrack != track
+		if existing, ok := cs.nativeMedia.fecReaders[track]; ok && existing.fn != nil {
+			cs.nativeMedia.lastFECTrack = track
 			cs.nativeMedia.mu.Unlock()
-			return existing
+			if switchedTrack {
+				if existing.reset != nil {
+					existing.reset()
+				}
+				if rx != nil {
+					rx.reset()
+				}
+			}
+			return existing.fn
 		}
 		cs.nativeMedia.mu.Unlock()
 	}
-	rx := cs.ensureFECReceiver()
 	if rx != nil {
 		rx.reset()
 	}
@@ -970,22 +1013,33 @@ func (cs *controllerSession) wrapRTPReaderWithFEC(track *webrtc.TrackRemote) fun
 	if cs != nil {
 		fecEnabled = cs.nativeMedia.fecEnabled.Load
 	}
-	fn := wrapPacketReaderWithFEC(rx, fecEnabled, func() (*rtp.Packet, error) {
+	fn, resetFn := wrapPacketReaderWithFECReset(rx, fecEnabled, func() (*rtp.Packet, error) {
 		pkt, _, err := track.ReadRTP()
 		return pkt, err
 	})
 	if cs != nil {
 		cs.nativeMedia.mu.Lock()
 		if cs.nativeMedia.fecReaders == nil {
-			cs.nativeMedia.fecReaders = make(map[*webrtc.TrackRemote]func() (*rtp.Packet, error))
+			cs.nativeMedia.fecReaders = make(map[*webrtc.TrackRemote]fecReaderEntry)
 		} else if len(cs.nativeMedia.fecReaders) >= 8 {
 			clear(cs.nativeMedia.fecReaders)
 		}
-		if existing := cs.nativeMedia.fecReaders[track]; existing != nil {
+		if existing, ok := cs.nativeMedia.fecReaders[track]; ok && existing.fn != nil {
+			switchedTrack := cs.nativeMedia.lastFECTrack != track
+			cs.nativeMedia.lastFECTrack = track
 			cs.nativeMedia.mu.Unlock()
-			return existing
+			if switchedTrack {
+				if existing.reset != nil {
+					existing.reset()
+				}
+				if rx != nil {
+					rx.reset()
+				}
+			}
+			return existing.fn
 		}
-		cs.nativeMedia.fecReaders[track] = fn
+		cs.nativeMedia.fecReaders[track] = fecReaderEntry{fn: fn, reset: resetFn}
+		cs.nativeMedia.lastFECTrack = track
 		cs.nativeMedia.mu.Unlock()
 	}
 	return fn

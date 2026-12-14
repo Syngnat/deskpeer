@@ -1249,10 +1249,36 @@ func (cs *controllerSession) applyMonitorDefaultsPreservingResolution(monitor pr
 }
 
 func (cs *controllerSession) effectiveSharpText444() bool {
+	if cs == nil {
+		return false
+	}
+	return cs.effectiveSharpText444ForCodec(cs.effectiveSelectedOrActiveCodec())
+}
+
+func (cs *controllerSession) targetCodecForVideoSettings(codecPref protocol.VideoCodec) protocol.VideoCodec {
+	if cs == nil {
+		return normalizePreferredVideoCodec(codecPref)
+	}
+	cs.mu.Lock()
+	idx := cs.videoCodecIndex
+	choices := append([]protocol.VideoCodec(nil), cs.videoCodecChoices...)
+	negotiated := cs.effectiveNegotiatedCodecsLocked()
+	cs.mu.Unlock()
+	target := normalizePreferredVideoCodec(codecPref)
+	if idx >= 0 && idx < len(choices) && choices[idx] != "" && choices[idx] != protocol.VideoCodecAuto {
+		target = choices[idx]
+	}
+	if len(negotiated) > 0 && (!protocol.VideoCodecSupported(target, negotiated) || cs.isNativeDecodeBlocked(target)) {
+		target = cs.selectBestUsableNegotiatedCodec(target, negotiated)
+	}
+	return target
+}
+
+func (cs *controllerSession) effectiveSharpText444ForCodec(codec protocol.VideoCodec) bool {
 	if cs == nil || cs.sharpTextDisabledForRelay() || !cs.sharpText444Enabled() {
 		return false
 	}
-	switch cs.effectiveSelectedOrActiveCodec() {
+	switch protocol.NormalizeVideoCodec(codec) {
 	case protocol.VideoCodecHEVC:
 		remoteCaps := cs.remoteVideoCapsSnapshot()
 		return desktopSupportsHEVC444() && remoteCaps != nil && remoteCaps.HEVC444
@@ -1294,7 +1320,7 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 	maxBitrateKbps := cs.effectiveSessionMaxBitrateKbps()
 	codecPref := cs.currentVideoCodecPreference()
 	chroma := ""
-	if cs.effectiveSharpText444() {
+	if cs.effectiveSharpText444ForCodec(cs.targetCodecForVideoSettings(codecPref)) {
 		chroma = protocol.ChromaSubsampling444
 	}
 	return protocol.VideoSettings{

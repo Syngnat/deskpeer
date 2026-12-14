@@ -139,43 +139,78 @@ func (e *mftD3D11Encoder) configureTypesAndParams(inSub, outSub windows.GUID) er
 	// or lookahead buffers during media type negotiation.
 	e.applyLowLatencyEncoderHints()
 
-	var outType *comObject
-	hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&outType)))
-	if !hresultOK(hr) || outType == nil {
-		return fmt.Errorf("%w: MFCreateMediaType(out) failed", ErrNativeUnavailable)
+	buildOutType := func(withColor bool) (*comObject, error) {
+		var mt *comObject
+		hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&mt)))
+		if !hresultOK(hr) || mt == nil {
+			return nil, fmt.Errorf("%w: MFCreateMediaType(out) failed", ErrNativeUnavailable)
+		}
+		_ = mfSetAttributeGUID(mt, &mfMTMajorType, &mfMediaTypeVideo)
+		_ = mfSetAttributeGUID(mt, &mfMTSubtype, &outSub)
+		_ = mfSetAttributeUINT32(mt, &mfMTAvgBitrate, uint32(e.cfg.BitrateBps))
+		_ = mfSetAttributeUINT64(mt, &mfMTFrameSize, uint32(e.cfg.Width), uint32(e.cfg.Height))
+		_ = mfSetAttributeUINT64(mt, &mfMTFrameRate, uint32(e.cfg.FPS), 1)
+		_ = mfSetAttributeUINT32(mt, &mfMTInterlaceMode, 2) // MFVideoInterlace_Progressive
+		if withColor {
+			applyMFBT709LimitedColorAttrs(mt)
+		}
+		return mt, nil
 	}
-	defer comRelease(outType)
 
-	_ = mfSetAttributeGUID(outType, &mfMTMajorType, &mfMediaTypeVideo)
-	_ = mfSetAttributeGUID(outType, &mfMTSubtype, &outSub)
-	_ = mfSetAttributeUINT32(outType, &mfMTAvgBitrate, uint32(e.cfg.BitrateBps))
-	_ = mfSetAttributeUINT64(outType, &mfMTFrameSize, uint32(e.cfg.Width), uint32(e.cfg.Height))
-	_ = mfSetAttributeUINT64(outType, &mfMTFrameRate, uint32(e.cfg.FPS), 1)
-	_ = mfSetAttributeUINT32(outType, &mfMTInterlaceMode, 2) // MFVideoInterlace_Progressive
-
+	outType, err := buildOutType(true)
+	if err != nil {
+		return err
+	}
 	// IMFTransform::SetOutputType is slot 16.
-	hr, _, _ = syscall.SyscallN(e.mft.vtbl[16], uintptr(unsafe.Pointer(e.mft)), 0, uintptr(unsafe.Pointer(outType)), 0)
+	hr, _, _ := syscall.SyscallN(e.mft.vtbl[16], uintptr(unsafe.Pointer(e.mft)), 0, uintptr(unsafe.Pointer(outType)), 0)
+	comRelease(outType)
 	if !hresultOK(hr) {
-		return fmt.Errorf("%w: MFT SetOutputType failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
+		// Some vendor MFTs reject optional color attributes on SetOutputType; retry cleanly without them.
+		fallbackOut, ferr := buildOutType(false)
+		if ferr != nil {
+			return ferr
+		}
+		hr, _, _ = syscall.SyscallN(e.mft.vtbl[16], uintptr(unsafe.Pointer(e.mft)), 0, uintptr(unsafe.Pointer(fallbackOut)), 0)
+		comRelease(fallbackOut)
+		if !hresultOK(hr) {
+			return fmt.Errorf("%w: MFT SetOutputType failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
+		}
 	}
 
-	var inType *comObject
-	hr, _, _ = procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&inType)))
-	if !hresultOK(hr) || inType == nil {
-		return fmt.Errorf("%w: MFCreateMediaType(in) failed", ErrNativeUnavailable)
+	buildInType := func(withColor bool) (*comObject, error) {
+		var mt *comObject
+		hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&mt)))
+		if !hresultOK(hr) || mt == nil {
+			return nil, fmt.Errorf("%w: MFCreateMediaType(in) failed", ErrNativeUnavailable)
+		}
+		_ = mfSetAttributeGUID(mt, &mfMTMajorType, &mfMediaTypeVideo)
+		_ = mfSetAttributeGUID(mt, &mfMTSubtype, &inSub)
+		_ = mfSetAttributeUINT64(mt, &mfMTFrameSize, uint32(e.cfg.Width), uint32(e.cfg.Height))
+		_ = mfSetAttributeUINT64(mt, &mfMTFrameRate, uint32(e.cfg.FPS), 1)
+		_ = mfSetAttributeUINT32(mt, &mfMTInterlaceMode, 2)
+		if withColor {
+			applyMFBT709LimitedColorAttrs(mt)
+		}
+		return mt, nil
 	}
-	defer comRelease(inType)
 
-	_ = mfSetAttributeGUID(inType, &mfMTMajorType, &mfMediaTypeVideo)
-	_ = mfSetAttributeGUID(inType, &mfMTSubtype, &inSub)
-	_ = mfSetAttributeUINT64(inType, &mfMTFrameSize, uint32(e.cfg.Width), uint32(e.cfg.Height))
-	_ = mfSetAttributeUINT64(inType, &mfMTFrameRate, uint32(e.cfg.FPS), 1)
-	_ = mfSetAttributeUINT32(inType, &mfMTInterlaceMode, 2)
-
+	inType, err := buildInType(true)
+	if err != nil {
+		return err
+	}
 	// IMFTransform::SetInputType is slot 15.
 	hr, _, _ = syscall.SyscallN(e.mft.vtbl[15], uintptr(unsafe.Pointer(e.mft)), 0, uintptr(unsafe.Pointer(inType)), 0)
+	comRelease(inType)
 	if !hresultOK(hr) {
-		return fmt.Errorf("%w: MFT SetInputType failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
+		fallbackIn, ferr := buildInType(false)
+		if ferr != nil {
+			return ferr
+		}
+		hr, _, _ = syscall.SyscallN(e.mft.vtbl[15], uintptr(unsafe.Pointer(e.mft)), 0, uintptr(unsafe.Pointer(fallbackIn)), 0)
+		comRelease(fallbackIn)
+		if !hresultOK(hr) {
+			return fmt.Errorf("%w: MFT SetInputType failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
+		}
 	}
 
 	if e.codecAPI != nil {

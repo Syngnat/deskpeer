@@ -25,19 +25,19 @@ type nvencRegEntry struct {
 }
 
 type nvencEncoder struct {
-	mu           sync.Mutex
-	cfg          EncoderConfig
-	apiVer       uint32
-	fns          nvEncFunctionList
-	encoder      uintptr
-	bitstream    uintptr
-	device       *comObject
-	devCtx       *comObject
-	uploader     d3d11CPUUploader
-	initParams   nvEncInitializeParams
-	encConfig    nvEncConfig
-	regCache     map[uintptr]nvencRegEntry
-	roiMap       []int8
+	mu                   sync.Mutex
+	cfg                  EncoderConfig
+	apiVer               uint32
+	fns                  nvEncFunctionList
+	encoder              uintptr
+	bitstream            uintptr
+	device               *comObject
+	devCtx               *comObject
+	uploader             d3d11CPUUploader
+	initParams           nvEncInitializeParams
+	encConfig            nvEncConfig
+	regCache             map[uintptr]nvencRegEntry
+	roiMap               []int8
 	frameIdx             uint32
 	forceIDR             atomic.Bool
 	intraPeriod          atomic.Int32
@@ -235,6 +235,7 @@ func (e *nvencEncoder) applyCodecSpecificConfig() {
 		}
 		// H264 bitfields: enableIntraRefresh = bit 10, repeatSPSPPS = bit 12.
 		h264.BitfieldFlags |= 1 << 12
+		applyNVENCBT709LimitedVUI(&h264.H264VUIParameters)
 		if period > 0 {
 			h264.BitfieldFlags |= 1 << 10
 			h264.IntraRefreshPeriod = period
@@ -252,6 +253,7 @@ func (e *nvencEncoder) applyCodecSpecificConfig() {
 			hevc.BitfieldFlags |= 1 << 9
 		}
 		hevc.BitfieldFlags |= 1 << 7
+		applyNVENCBT709LimitedVUI(&hevc.HevcVUIParameters)
 		if period > 0 {
 			hevc.BitfieldFlags |= 1 << 8
 			hevc.IntraRefreshPeriod = period

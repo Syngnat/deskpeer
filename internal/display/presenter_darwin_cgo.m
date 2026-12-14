@@ -288,6 +288,11 @@ void *deskpeer_display_create(uintptr_t nativeHandle, int w, int h, int vrr, int
 			CAMetalLayer *layer = [CAMetalLayer layer];
 			layer.device = p.device;
 			layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+			CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+			if (srgb != NULL) {
+				layer.colorspace = srgb;
+				CGColorSpaceRelease(srgb);
+			}
 			layer.framebufferOnly = YES;
 			layer.presentsWithTransaction = NO;
 			layer.opaque = YES;
@@ -564,7 +569,7 @@ void deskpeer_display_destroy(void *handle) {
 }
 
 int deskpeer_display_probe_layer_zorder_for_test(double *layerZOut, double *surfaceZOut, int *surfaceSublayersOut, int *hiddenAfterShowOut,
-	int *maskNoHoleOut, int *maskWithHoleOut, int *maskAfterClearOut) {
+	int *maskNoHoleOut, int *maskWithHoleOut, int *maskAfterClearOut, int *colorspaceIsSRGBOut) {
 	if (![NSThread isMainThread]) {
 		return -100;
 	}
@@ -602,6 +607,10 @@ int deskpeer_display_probe_layer_zorder_for_test(double *layerZOut, double *surf
 		if (maskWithHoleOut) *maskWithHoleOut = found.mask != nil ? 1 : 0;
 		deskpeer_display_set_stage_hole(handle, 0, 0, 0, 0);
 		if (maskAfterClearOut) *maskAfterClearOut = found.mask != nil ? 1 : 0;
+		if (colorspaceIsSRGBOut) {
+			CFStringRef csName = found.colorspace != NULL ? CGColorSpaceGetName(found.colorspace) : NULL;
+			*colorspaceIsSRGBOut = (csName != NULL && CFEqual(csName, kCGColorSpaceSRGB)) ? 1 : 0;
+		}
 
 		deskpeer_display_destroy(handle);
 		return 0;

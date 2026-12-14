@@ -212,6 +212,7 @@ func (cs *controllerSession) clearFECReaders() {
 	}
 	cs.nativeMedia.mu.Lock()
 	clear(cs.nativeMedia.fecReaders)
+	cs.nativeMedia.lastFECTrack = nil
 	rx := cs.nativeMedia.fecRx
 	cs.nativeMedia.mu.Unlock()
 	if rx != nil {

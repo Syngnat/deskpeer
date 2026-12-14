@@ -324,10 +324,10 @@ func metalSharpenStrength(srcW, srcH, dstW, dstH int) float32 {
 	return 0.15
 }
 
-func probeDarwinPresenterLayerZOrderForTest() (rc int, layerZ, surfaceZ float64, surfaceSublayers int, hiddenAfterShow, maskNoHole, maskWithHole, maskAfterClear bool) {
+func probeDarwinPresenterLayerZOrderForTest() (rc int, layerZ, surfaceZ float64, surfaceSublayers int, hiddenAfterShow, maskNoHole, maskWithHole, maskAfterClear, colorspaceIsSRGB bool) {
 	var cLayerZ, cSurfaceZ C.double
-	var cSurfSubs, cHidden, cMaskNoHole, cMaskWithHole, cMaskAfterClear C.int
-	rc = int(C.deskpeer_display_probe_layer_zorder_for_test(&cLayerZ, &cSurfaceZ, &cSurfSubs, &cHidden, &cMaskNoHole, &cMaskWithHole, &cMaskAfterClear))
+	var cSurfSubs, cHidden, cMaskNoHole, cMaskWithHole, cMaskAfterClear, cSRGB C.int
+	rc = int(C.deskpeer_display_probe_layer_zorder_for_test(&cLayerZ, &cSurfaceZ, &cSurfSubs, &cHidden, &cMaskNoHole, &cMaskWithHole, &cMaskAfterClear, &cSRGB))
 	return rc, float64(cLayerZ), float64(cSurfaceZ), int(cSurfSubs), cHidden != 0,
-		cMaskNoHole != 0, cMaskWithHole != 0, cMaskAfterClear != 0
+		cMaskNoHole != 0, cMaskWithHole != 0, cMaskAfterClear != 0, cSRGB != 0
 }
