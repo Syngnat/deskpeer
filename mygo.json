@@ -17,6 +17,7 @@
   },
   "out": "build",
   "macos": {
+    "icon": "packaging/macos/AppIcon.icns",
     "dmgTitle": "DeskPeer",
     "minimumSystemVersion": "13.0",
     "infoPlist": {

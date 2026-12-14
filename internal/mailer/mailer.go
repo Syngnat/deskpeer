@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -18,6 +20,11 @@ import (
 	"strings"
 	"time"
 )
+
+const deskpeerLogoCID = "deskpeer-logo@syngnat.top"
+
+//go:embed deskpeer_logo.png
+var deskpeerLogoPNG []byte
 
 // Sender dispatches transactional account emails (such as registration and password reset verification codes).
 type Sender interface {
@@ -225,7 +232,8 @@ func buildVerificationMessage(kind verificationEmailKind, fromHeader, fromDomain
 		})
 	}
 
-	boundary := "dp-alt-" + randomHex(12)
+	altBoundary := "dp-alt-" + randomHex(12)
+	relBoundary := "dp-rel-" + randomHex(12)
 	msgID := fmt.Sprintf("<%s@%s>", randomHex(16), fromDomain)
 
 	var buf bytes.Buffer
@@ -236,10 +244,10 @@ func buildVerificationMessage(kind verificationEmailKind, fromHeader, fromDomain
 	fmt.Fprintf(&buf, "Message-ID: %s\r\n", msgID)
 	fmt.Fprintf(&buf, "MIME-Version: 1.0\r\n")
 	fmt.Fprintf(&buf, "Auto-Submitted: auto-generated\r\n")
-	fmt.Fprintf(&buf, "Content-Type: multipart/alternative; boundary=%q\r\n", boundary)
+	fmt.Fprintf(&buf, "Content-Type: multipart/alternative; boundary=%q\r\n", altBoundary)
 	fmt.Fprintf(&buf, "\r\n")
 
-	fmt.Fprintf(&buf, "--%s\r\n", boundary)
+	fmt.Fprintf(&buf, "--%s\r\n", altBoundary)
 	fmt.Fprintf(&buf, "Content-Type: text/plain; charset=UTF-8\r\n")
 	fmt.Fprintf(&buf, "Content-Transfer-Encoding: quoted-printable\r\n\r\n")
 	if err := writeQuotedPrintable(&buf, plainBody); err != nil {
@@ -249,7 +257,10 @@ func buildVerificationMessage(kind verificationEmailKind, fromHeader, fromDomain
 		buf.WriteString("\r\n")
 	}
 
-	fmt.Fprintf(&buf, "--%s\r\n", boundary)
+	fmt.Fprintf(&buf, "--%s\r\n", altBoundary)
+	fmt.Fprintf(&buf, "Content-Type: multipart/related; boundary=%q; type=\"text/html\"\r\n\r\n", relBoundary)
+
+	fmt.Fprintf(&buf, "--%s\r\n", relBoundary)
 	fmt.Fprintf(&buf, "Content-Type: text/html; charset=UTF-8\r\n")
 	fmt.Fprintf(&buf, "Content-Transfer-Encoding: quoted-printable\r\n\r\n")
 	if err := writeQuotedPrintable(&buf, htmlBody); err != nil {
@@ -258,7 +269,17 @@ func buildVerificationMessage(kind verificationEmailKind, fromHeader, fromDomain
 	if !bytes.HasSuffix(buf.Bytes(), []byte("\r\n")) {
 		buf.WriteString("\r\n")
 	}
-	fmt.Fprintf(&buf, "--%s--\r\n", boundary)
+
+	if len(deskpeerLogoPNG) > 0 {
+		fmt.Fprintf(&buf, "--%s\r\n", relBoundary)
+		fmt.Fprintf(&buf, "Content-Type: image/png; name=\"deskpeer-logo.png\"\r\n")
+		fmt.Fprintf(&buf, "Content-Transfer-Encoding: base64\r\n")
+		fmt.Fprintf(&buf, "Content-ID: <%s>\r\n", deskpeerLogoCID)
+		fmt.Fprintf(&buf, "Content-Disposition: inline; filename=\"deskpeer-logo.png\"\r\n\r\n")
+		writeWrappedBase64(&buf, deskpeerLogoPNG)
+	}
+	fmt.Fprintf(&buf, "--%s--\r\n", relBoundary)
+	fmt.Fprintf(&buf, "--%s--\r\n", altBoundary)
 
 	return buf.Bytes(), nil
 }
@@ -302,7 +323,7 @@ func buildPasswordResetHTML(p passwordResetHTMLParams) string {
 	fmt.Fprintf(&b, "<table role=\"presentation\" width=\"100%%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%%;border-collapse:collapse;\"><tr>\r\n")
 	fmt.Fprintf(&b, "<td align=\"left\" valign=\"middle\" style=\"font-family:%s;\">\r\n", fontStack)
 	fmt.Fprintf(&b, "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"border-collapse:collapse;\"><tr>\r\n")
-	fmt.Fprintf(&b, "<td align=\"center\" valign=\"middle\" width=\"26\" height=\"26\" bgcolor=\"#2563eb\" style=\"width:26px;height:26px;background-color:#2563eb;border-radius:6px;font-family:%s;font-size:14px;font-weight:700;line-height:26px;color:#ffffff;text-align:center;\">D</td>\r\n", fontStack)
+	fmt.Fprintf(&b, "<td align=\"center\" valign=\"middle\" width=\"28\" height=\"28\" style=\"width:28px;height:28px;line-height:0;\"><img src=\"cid:%s\" width=\"28\" height=\"28\" alt=\"DeskPeer\" style=\"display:block;width:28px;height:28px;border-radius:7px;border:0;\" /></td>\r\n", deskpeerLogoCID)
 	fmt.Fprintf(&b, "<td style=\"padding-left:10px;font-family:%s;font-size:17px;font-weight:700;letter-spacing:-0.2px;color:#eef0ff;\">DeskPeer</td>\r\n", fontStack)
 	fmt.Fprintf(&b, "</tr></table>\r\n</td>\r\n")
 	fmt.Fprintf(&b, "<td align=\"right\" valign=\"middle\">\r\n")
@@ -349,6 +370,20 @@ func writeQuotedPrintable(dst *bytes.Buffer, content string) error {
 		return err
 	}
 	return w.Close()
+}
+
+func writeWrappedBase64(dst *bytes.Buffer, raw []byte) {
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	const lineLen = 76
+	for len(encoded) > lineLen {
+		dst.WriteString(encoded[:lineLen])
+		dst.WriteString("\r\n")
+		encoded = encoded[lineLen:]
+	}
+	if len(encoded) > 0 {
+		dst.WriteString(encoded)
+		dst.WriteString("\r\n")
+	}
 }
 
 // SendPasswordResetCode transmits a single-use password reset verification code email over TLS SMTP.
