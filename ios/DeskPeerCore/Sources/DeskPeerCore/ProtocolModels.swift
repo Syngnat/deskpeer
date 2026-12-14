@@ -2357,6 +2357,61 @@ public enum AgentPolicy {
     }
 }
 
+public struct AgentModelOption: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var label: String
+    public var description: String
+    public var supportedEfforts: [String]
+    public var defaultEffort: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, label, description
+        case supportedEfforts = "supported_efforts"
+        case defaultEffort = "default_effort"
+    }
+
+    public init(
+        id: String = "",
+        label: String = "",
+        description: String = "",
+        supportedEfforts: [String] = [],
+        defaultEffort: String = ""
+    ) {
+        self.id = id
+        self.label = label
+        self.description = description
+        self.supportedEfforts = supportedEfforts
+        self.defaultEffort = defaultEffort
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        supportedEfforts = try c.decodeIfPresent([String].self, forKey: .supportedEfforts) ?? []
+        defaultEffort = try c.decodeIfPresent(String.self, forKey: .defaultEffort) ?? ""
+    }
+}
+
+public struct AgentSlashCommandInfo: Codable, Identifiable, Equatable, Sendable {
+    public var command: String
+    public var description: String
+
+    public var id: String { command }
+
+    public init(command: String = "", description: String = "") {
+        self.command = command
+        self.description = description
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        command = try c.decodeIfPresent(String.self, forKey: .command) ?? ""
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+    }
+}
+
 public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
     public var id: String
     public var name: String
@@ -2369,15 +2424,99 @@ public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
     public var supportsPty: Bool
     public var modes: [String]
     public var defaultMode: String
+    public var models: [AgentModelOption]
+    public var defaultModel: String
+    public var reasoningEfforts: [String]
+    public var defaultEffort: String
+    public var slashCommands: [AgentSlashCommandInfo]
 
     public var isSelectable: Bool { available && !disabled }
 
+    public var effectiveModels: [AgentModelOption] {
+        if !models.isEmpty { return models }
+        let k = (kind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? id : kind)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        switch k {
+        case "agy", "antigravity":
+            return [
+                AgentModelOption(id: "gemini-4-neon", label: "Gemini 4 Neon", supportedEfforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high"),
+                AgentModelOption(id: "gemini-4-carbon", label: "Gemini 4 Carbon", supportedEfforts: ["low", "medium", "high"], defaultEffort: "medium"),
+                AgentModelOption(id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", supportedEfforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high"),
+                AgentModelOption(id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)"),
+                AgentModelOption(id: "claude-opus-5-5", label: "Claude Opus 5.5", supportedEfforts: ["low", "medium", "high"], defaultEffort: "medium"),
+                AgentModelOption(id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", supportedEfforts: ["low", "medium", "high"], defaultEffort: "medium"),
+            ]
+        case "codex":
+            return [
+                AgentModelOption(id: "gpt-5.4", label: "GPT-5.4", supportedEfforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium"),
+                AgentModelOption(id: "gpt-5.3-codex", label: "GPT-5.3 Codex", supportedEfforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium"),
+                AgentModelOption(id: "gpt-5.2-codex", label: "GPT-5.2 Codex", supportedEfforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium"),
+            ]
+        case "claude":
+            return [
+                AgentModelOption(id: "sonnet", label: "Claude Sonnet", supportedEfforts: ["low", "medium", "high", "max"], defaultEffort: "medium"),
+                AgentModelOption(id: "opus", label: "Claude Opus", supportedEfforts: ["low", "medium", "high", "max"], defaultEffort: "high"),
+                AgentModelOption(id: "haiku", label: "Claude Haiku", supportedEfforts: ["low", "medium", "high"], defaultEffort: "medium"),
+            ]
+        case "deepseek", "dsh":
+            return [
+                AgentModelOption(id: "deepseek-reasoner", label: "DeepSeek Reasoner", supportedEfforts: ["none", "low", "medium", "high", "max"], defaultEffort: "high"),
+                AgentModelOption(id: "deepseek-chat", label: "DeepSeek Chat", supportedEfforts: ["none", "low", "medium", "high"], defaultEffort: "medium"),
+                AgentModelOption(id: "deepseek-v4", label: "DeepSeek V4", supportedEfforts: ["none", "low", "medium", "high", "max"], defaultEffort: "high"),
+            ]
+        case "grok":
+            return [
+                AgentModelOption(id: "grok-4.7", label: "Grok 4.7"),
+                AgentModelOption(id: "grok-4.6", label: "Grok 4.6"),
+                AgentModelOption(id: "grok-4.5", label: "Grok 4.5"),
+                AgentModelOption(id: "grok-4.20-reasoning", label: "Grok 4.20 Reasoning"),
+                AgentModelOption(id: "grok-code-fast-1", label: "Grok Code Fast"),
+            ]
+        case "gemini":
+            return [
+                AgentModelOption(id: "gemini-2.5-pro", label: "Gemini 2.5 Pro"),
+                AgentModelOption(id: "gemini-2.5-flash", label: "Gemini 2.5 Flash"),
+            ]
+        default:
+            return []
+        }
+    }
+
+    public func effectiveEfforts(for modelId: String) -> ([String], String) {
+        let list = effectiveModels
+        let trimmed = modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = trimmed.isEmpty ? defaultModel.trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+        var efforts = reasoningEfforts
+        if efforts.isEmpty && models.isEmpty {
+            efforts = list.first(where: { !$0.supportedEfforts.isEmpty })?.supportedEfforts ?? []
+        }
+        var defEff = defaultEffort.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !target.isEmpty,
+           let match = list.first(where: { $0.id.caseInsensitiveCompare(target) == .orderedSame }) {
+            if !match.supportedEfforts.isEmpty {
+                efforts = match.supportedEfforts
+            } else if models.isEmpty {
+                efforts = []
+            }
+            let mDef = match.defaultEffort.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !mDef.isEmpty {
+                defEff = mDef
+            }
+        }
+        return (efforts, defEff)
+    }
+
     enum CodingKeys: String, CodingKey {
-        case id, name, kind, version, available, disabled, modes
+        case id, name, kind, version, available, disabled, modes, models
         case statusReason = "status_reason"
         case supportsStream = "supports_stream"
         case supportsPty = "supports_pty"
         case defaultMode = "default_mode"
+        case defaultModel = "default_model"
+        case reasoningEfforts = "reasoning_efforts"
+        case defaultEffort = "default_effort"
+        case slashCommands = "slash_commands"
     }
 
     public init(
@@ -2391,7 +2530,12 @@ public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
         supportsStream: Bool = false,
         supportsPty: Bool = false,
         modes: [String] = [],
-        defaultMode: String = ""
+        defaultMode: String = "",
+        models: [AgentModelOption] = [],
+        defaultModel: String = "",
+        reasoningEfforts: [String] = [],
+        defaultEffort: String = "",
+        slashCommands: [AgentSlashCommandInfo] = []
     ) {
         self.id = id
         self.name = name
@@ -2404,6 +2548,11 @@ public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
         self.supportsPty = supportsPty
         self.modes = modes
         self.defaultMode = defaultMode
+        self.models = models
+        self.defaultModel = defaultModel
+        self.reasoningEfforts = reasoningEfforts
+        self.defaultEffort = defaultEffort
+        self.slashCommands = slashCommands
     }
 
     public init(from decoder: Decoder) throws {
@@ -2419,6 +2568,11 @@ public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
         supportsPty = try c.decodeIfPresent(Bool.self, forKey: .supportsPty) ?? false
         modes = try c.decodeIfPresent([String].self, forKey: .modes) ?? []
         defaultMode = try c.decodeIfPresent(String.self, forKey: .defaultMode) ?? ""
+        models = try c.decodeIfPresent([AgentModelOption].self, forKey: .models) ?? []
+        defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel) ?? ""
+        reasoningEfforts = try c.decodeIfPresent([String].self, forKey: .reasoningEfforts) ?? []
+        defaultEffort = try c.decodeIfPresent(String.self, forKey: .defaultEffort) ?? ""
+        slashCommands = try c.decodeIfPresent([AgentSlashCommandInfo].self, forKey: .slashCommands) ?? []
     }
 }
 
@@ -2549,11 +2703,13 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
 public struct AgentHistoryToolItem: Codable, Equatable, Sendable {
     public var name: String
     public var summary: String
+    public var output: String
     public var status: String
 
-    public init(name: String, summary: String = "", status: String = "") {
+    public init(name: String, summary: String = "", output: String = "", status: String = "") {
         self.name = name
         self.summary = summary
+        self.output = output
         self.status = status
     }
 
@@ -2561,6 +2717,7 @@ public struct AgentHistoryToolItem: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        output = try c.decodeIfPresent(String.self, forKey: .output) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
     }
 }
@@ -2905,6 +3062,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public var conversationId: String?
     public var mode: String?
     public var model: String?
+    public var reasoningEffort: String?
     public var refresh: Bool?
     public var catalog: AgentCatalog?
     public var dirs: [AgentDirEntry]?
@@ -2961,6 +3119,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case type, cwd, prompt, mode, model, refresh, catalog, dirs, event, sessions, messages, data, cols, rows, size, offset, sha256, attachment, replay, path, query, limit, decision, ok, message, truncated, files, artifact, tasks, task, review, error
+        case reasoningEffort = "reasoning_effort"
         case hasMore = "has_more"
         case totalMessages = "total_messages"
         case requestId = "request_id"
@@ -3003,6 +3162,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         conversationId: String? = nil,
         mode: String? = nil,
         model: String? = nil,
+        reasoningEffort: String? = nil,
         refresh: Bool? = nil,
         catalog: AgentCatalog? = nil,
         dirs: [AgentDirEntry]? = nil,
@@ -3066,6 +3226,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         self.conversationId = conversationId
         self.mode = mode
         self.model = model
+        self.reasoningEffort = reasoningEffort
         self.refresh = refresh
         self.catalog = catalog
         self.dirs = dirs
@@ -3132,6 +3293,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         conversationId = try c.decodeIfPresent(String.self, forKey: .conversationId)
         mode = try c.decodeIfPresent(String.self, forKey: .mode)
         model = try c.decodeIfPresent(String.self, forKey: .model)
+        reasoningEffort = try c.decodeIfPresent(String.self, forKey: .reasoningEffort)
         refresh = try c.decodeIfPresent(Bool.self, forKey: .refresh)
         catalog = try c.decodeIfPresent(AgentCatalog.self, forKey: .catalog)
         dirs = try c.decodeIfPresent([AgentDirEntry].self, forKey: .dirs)

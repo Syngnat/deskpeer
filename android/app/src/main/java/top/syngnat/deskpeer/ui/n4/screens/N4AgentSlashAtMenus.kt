@@ -31,17 +31,19 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentFileMatch
 import top.syngnat.deskpeer.core.session.AgentSlashCommand
+import top.syngnat.deskpeer.core.session.AgentSlashSuggestion
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
 @Composable
 internal fun N4AgentSlashCommandMenu(
-    commands: List<AgentSlashCommand>,
-    onSelect: (AgentSlashCommand) -> Unit,
+    commands: List<AgentSlashSuggestion>,
+    onSelect: (AgentSlashSuggestion) -> Unit,
 ) {
     if (commands.isEmpty()) return
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
+    val badgeShape = RoundedCornerShape(N4TokensGen.RadiusPill)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -50,30 +52,46 @@ internal fun N4AgentSlashCommandMenu(
             .border(1.dp, n4.stageBorder, shape)
             .padding(vertical = 4.dp),
     ) {
-        commands.forEach { cmd ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button) { onSelect(cmd) }
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = cmd.command,
-                    color = n4.stageAccent,
-                    fontSize = N4TokensGen.TextXs,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = stringResource(slashCommandDescRes(cmd)),
-                    color = n4.stageMuted,
-                    fontSize = N4TokensGen.TextXs,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp)) {
+            items(commands, key = { "${if (it.isCli) "cli" else "dp"}:${it.command}" }) { item ->
+                val desc = item.builtIn?.let { stringResource(slashCommandDescRes(it)) }
+                    ?: item.description
+                val badgeBg = if (item.isCli) n4.stageAccent.copy(alpha = 0.16f) else n4.stageSurface
+                val badgeFg = if (item.isCli) n4.stageAccent else n4.stageMuted
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button) { onSelect(item) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = item.command,
+                        color = n4.stageAccent,
+                        fontSize = N4TokensGen.TextXs,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = desc,
+                        color = n4.stageMuted,
+                        fontSize = N4TokensGen.TextXs,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = if (item.isCli) "CLI" else "DeskPeer",
+                        color = badgeFg,
+                        fontSize = N4TokensGen.TextXs,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(badgeShape)
+                            .background(badgeBg, badgeShape)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
     }
@@ -154,16 +172,17 @@ internal fun N4AgentAtFileMenu(
 }
 
 internal fun extractActiveAtQuery(prompt: String): String? {
-    val lastAt = prompt.lastIndexOf('@')
-    if (lastAt < 0) return null
-    if (lastAt > 0 && !prompt[lastAt - 1].isWhitespace()) return null
-    val tail = prompt.substring(lastAt + 1)
+    if (prompt.isEmpty()) return null
+    val idx = prompt.lastIndexOf('@')
+    if (idx < 0) return null
+    if (idx > 0 && !prompt[idx - 1].isWhitespace()) return null
+    val tail = prompt.substring(idx + 1)
     if (tail.any { it.isWhitespace() }) return null
     return tail
 }
 
-internal fun applyAtFileSelection(prompt: String, path: String): String {
-    val lastAt = prompt.lastIndexOf('@')
-    if (lastAt < 0) return "$prompt@$path "
-    return prompt.substring(0, lastAt) + "@$path "
+internal fun applyAtFileSelection(prompt: String, filePath: String): String {
+    val idx = prompt.lastIndexOf('@')
+    if (idx < 0) return "@$filePath "
+    return prompt.substring(0, idx) + "@$filePath "
 }

@@ -4917,4 +4917,156 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertNil(oldHost.errorBanner)
     }
 
+    func testAgentModelEffortAndSlashCommands() throws {
+        let raw = Data("""
+        {
+          "type": "catalog",
+          "catalog": {
+            "default_agent_id": "codex",
+            "default_cwd": "/work",
+            "allowed_roots": ["/work"],
+            "agents": [
+              {
+                "id": "codex",
+                "name": "Codex CLI",
+                "kind": "codex",
+                "available": true,
+                "supports_stream": true,
+                "supports_pty": true,
+                "default_model": "gpt-5.4",
+                "reasoning_efforts": ["low", "medium", "high", "xhigh"],
+                "default_effort": "medium",
+                "models": [
+                  {"id": "gpt-5.4", "label": "GPT-5.4", "supported_efforts": ["low", "medium", "high", "xhigh"], "default_effort": "medium"},
+                  {"id": "gpt-5.4-mini", "label": "GPT-5.4 Mini", "supported_efforts": ["low", "medium"], "default_effort": "low"}
+                ],
+                "slash_commands": [
+                  {"command": "/plan", "description": "Plan mode"}
+                ]
+              },
+              {
+                "id": "claude",
+                "name": "Claude Code",
+                "kind": "claude",
+                "available": true,
+                "supports_stream": true,
+                "supports_pty": true
+              }
+            ]
+          }
+        }
+        """.utf8)
+        let msg = try Wire.decoder.decode(AgentMessage.self, from: raw)
+        var st = AgentStreamReducer.reduce(state: AgentSessionState(), message: msg)
+        XCTAssertEqual(st.selectedAgent?.models.count, 2)
+        XCTAssertEqual(st.selectedAgent?.slashCommands.count, 1)
+
+        st = AgentStreamReducer.selectModel(state: st, model: "gpt-5.4")
+        st = AgentStreamReducer.selectEffort(state: st, effort: "xhigh")
+        XCTAssertEqual(st.selectedModel, "gpt-5.4")
+        XCTAssertEqual(st.selectedEffort, "xhigh")
+
+        st = AgentStreamReducer.selectModel(state: st, model: "gpt-5.4-mini")
+        XCTAssertEqual(st.selectedModel, "gpt-5.4-mini")
+        XCTAssertEqual(st.selectedEffort, "")
+
+        st = AgentStreamReducer.selectAgent(state: st, agentId: "claude")
+        XCTAssertEqual(st.selectedModel, "")
+        st = AgentStreamReducer.selectAgent(state: st, agentId: "codex")
+        XCTAssertEqual(st.selectedModel, "gpt-5.4-mini")
+
+        let runWire = try Wire.encoder.encode(AgentMessage(type: AgentMessage.typeRun, model: "gpt-5.4", reasoningEffort: "xhigh"))
+        let runDecoded = try Wire.decoder.decode(AgentMessage.self, from: runWire)
+        XCTAssertEqual(runDecoded.model, "gpt-5.4")
+        XCTAssertEqual(runDecoded.reasoningEffort, "xhigh")
+
+        let matches = AgentSlashCommand.matchingAll("／", cliCommands: st.selectedAgent?.slashCommands ?? [])
+        XCTAssertTrue(matches.contains(where: { $0.command == "/plan" && $0.isCli }))
+        XCTAssertTrue(matches.contains(where: { $0.command == "/diff" && !$0.isCli }))
+        let filtered = AgentSlashCommand.matchingAll("／pl", cliCommands: st.selectedAgent?.slashCommands ?? [])
+        XCTAssertEqual(filtered.map(\.command), ["/plan"])
+    }
+
+    func testAgentMarkdownParser() {
+        let sample = """
+        ---
+
+        ### 修复方案建议
+
+        1. **方案 A（推荐，保持统一格式 `YYYY-MM-DD_HH-MM-SS-startup.log`） **
+          - 归档时间戳改为取**被归档文件最后一条日志的写入时间**（跟踪 `lastWriteTime`）。
+        - [x] 完成 `snake_case_name` 校验与 ~~旧逻辑~~ 清理，详见 [文档](https://example.com)
+
+        > 引用说明：保持 *向后兼容*
+
+        | 方案 | 命名示例 |
+        | --- | :---: |
+        | **A** | `startup.log` |
+
+        ```swift
+        print("ok")
+        ```
+        """
+        let blocks = AgentMarkdownParser.parseBlocks(sample)
+        XCTAssertEqual(blocks.count, 8)
+        XCTAssertEqual(blocks[0], .horizontalRule)
+        XCTAssertEqual(blocks[1], .heading(level: 3, text: "修复方案建议"))
+        if case let .orderedItem(_, marker, text) = blocks[2] {
+            XCTAssertEqual(marker, "1.")
+            let spans = AgentMarkdownParser.parseInline(text)
+            XCTAssertTrue(spans.contains(where: { $0.bold && $0.code && $0.text == "YYYY-MM-DD_HH-MM-SS-startup.log" }))
+            XCTAssertFalse(spans.contains(where: { $0.text.contains("**") }))
+        } else {
+            XCTFail("expected ordered item")
+        }
+        if case let .taskItem(_, checked, text) = blocks[4] {
+            XCTAssertTrue(checked)
+            let spans = AgentMarkdownParser.parseInline(text)
+            XCTAssertTrue(spans.contains(where: { $0.strike && $0.text == "旧逻辑" }))
+            XCTAssertTrue(spans.contains(where: { $0.linkURL == "https://example.com" && $0.text == "文档" }))
+        } else {
+            XCTFail("expected task item")
+        }
+        XCTAssertEqual(blocks[7], .codeBlock(language: "swift", code: "print(\"ok\")"))
+    }
+
+    func testAgentProjectTree() {
+        let st = AgentSessionState(
+            catalogLoaded: true,
+            allowedRoots: ["/Users/alice", "/Users/alice/work/deskpeer"],
+            discoveredWorkspaces: [
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/deskpeer", agentIds: ["agy"], allowed: true, sessionCount: 2, lastUsedAt: 200),
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/gonavi", agentIds: ["agy"], allowed: true, sessionCount: 1, lastUsedAt: 300),
+            ],
+            canManageRoots: true,
+            recentSessions: [
+                AgentHistoryItem(agentId: "agy", cwd: "/Users/alice/work/deskpeer", conversationId: "c1", title: "Continue Open Code Session", updatedAt: 500, source: "native", origin: "client"),
+                AgentHistoryItem(agentId: "agy", cwd: "/Users/alice/work/deskpeer", conversationId: "c2", title: "CLI Debug Run", updatedAt: 450, source: "native", origin: "cli"),
+                AgentHistoryItem(agentId: "agy", cwd: "/Users/alice/work/gonavi", conversationId: "c3", title: "GoNavi Issue", updatedAt: 600, source: "native", origin: "client"),
+                AgentHistoryItem(agentId: "codex", cwd: "/Users/alice/work/other", conversationId: "c4", title: "Codex Session", updatedAt: 700, source: "native", origin: "cli"),
+            ],
+            selectedAgentId: "agy",
+            selectedCwd: "/Users/alice/work/deskpeer",
+            conversationId: "c1"
+        )
+        let groups = AgentProjectTreeBuilder.build(state: st)
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertEqual(groups[0].name, "deskpeer")
+        XCTAssertTrue(groups[0].isCurrent)
+        XCTAssertEqual(groups[0].sessions.map(\.conversationId), ["c1", "c2"])
+        XCTAssertEqual(groups[1].name, "gonavi")
+        XCTAssertEqual(groups[1].sessions.map(\.conversationId), ["c3"])
+
+        let cliOnly = AgentProjectTreeBuilder.build(state: st, originFilter: "cli")
+        XCTAssertEqual(cliOnly.first?.sessions.map(\.conversationId), ["c2"])
+
+        let searched = AgentProjectTreeBuilder.build(state: st, query: "GoNavi")
+        XCTAssertEqual(searched.map(\.name), ["gonavi"])
+
+        XCTAssertEqual(AgentProjectTreeBuilder.currentConversationTitle(state: st), "Continue Open Code Session")
+        XCTAssertEqual(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 100_000 - 30, nowSec: 100_000), "now")
+        XCTAssertEqual(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 100_000 - 7200, nowSec: 100_000), "2h")
+        XCTAssertEqual(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 1_000_000 - 86_400 * 3, nowSec: 1_000_000), "3d")
+    }
+
 }

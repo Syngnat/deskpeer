@@ -83,6 +83,8 @@ data class AgentSessionSnapshot(
     val selectedAgentId: String = "",
     val selectedCwd: String = "",
     val selectedMode: String = "",
+    val selectedModelByAgent: Map<String, String> = emptyMap(),
+    val selectedEffortByAgent: Map<String, String> = emptyMap(),
     val conversationId: String = "",
     val messages: List<AgentChatMessage> = emptyList(),
     val interactionMode: AgentInteractionMode = AgentInteractionMode.CHAT,
@@ -108,6 +110,8 @@ data class AgentSessionState(
     val selectedAgentId: String = "",
     val selectedCwd: String = "",
     val selectedMode: String = "",
+    val selectedModelByAgent: Map<String, String> = emptyMap(),
+    val selectedEffortByAgent: Map<String, String> = emptyMap(),
     val conversationId: String = "",
     val interactionMode: AgentInteractionMode = AgentInteractionMode.CHAT,
     val messages: List<AgentChatMessage> = emptyList(),
@@ -122,6 +126,8 @@ data class AgentSessionState(
     val ptyExitCode: Int? = null,
     val ptyLines: List<String> = emptyList(),
     val ptyTitle: String = "",
+    val ptyModel: String = "",
+    val ptyEffort: String = "",
     val ptyAppCursorKeys: Boolean = false,
     val approvalPolicy: String = Wire.AGENT_APPROVAL_POLICY_BALANCED,
     val supportsSnapshot: Boolean = false,
@@ -148,6 +154,21 @@ data class AgentSessionState(
 ) {
     val selectedAgent: AgentDescriptor?
         get() = agents.firstOrNull { it.id == selectedAgentId }
+
+    val selectedModel: String
+        get() = selectedModelByAgent[selectedAgentId].orEmpty()
+
+    val selectedEffort: String
+        get() = selectedEffortByAgent[selectedAgentId].orEmpty()
+
+    val effectiveReasoningEfforts: List<String>
+        get() = selectedAgent?.effectiveEffortsFor(selectedModel)?.first.orEmpty()
+
+    val effectiveDefaultEffort: String
+        get() = selectedAgent?.effectiveEffortsFor(selectedModel)?.second.orEmpty()
+
+    val ptyModelOrEffortChanged: Boolean
+        get() = ptyReady && !ptyExited && (selectedModel != ptyModel || selectedEffort != ptyEffort)
 
     val hasSelectableAgent: Boolean
         get() = selectedAgent?.isSelectable == true
@@ -213,6 +234,8 @@ object AgentStreamReducer {
             selectedCwd = snapshot.selectedCwd,
             browsingDir = snapshot.selectedCwd,
             selectedMode = snapshot.selectedMode,
+            selectedModelByAgent = snapshot.selectedModelByAgent,
+            selectedEffortByAgent = snapshot.selectedEffortByAgent,
             conversationId = snapshot.conversationId,
             messages = settledMessages,
             interactionMode = snapshot.interactionMode,
@@ -226,6 +249,8 @@ object AgentStreamReducer {
         selectedAgentId = state.selectedAgentId,
         selectedCwd = state.selectedCwd,
         selectedMode = state.selectedMode,
+        selectedModelByAgent = state.selectedModelByAgent,
+        selectedEffortByAgent = state.selectedEffortByAgent,
         conversationId = state.conversationId,
         messages = state.messages,
         interactionMode = state.interactionMode,
@@ -390,6 +415,43 @@ object AgentStreamReducer {
 
     fun onSelectAgentMode(state: AgentSessionState, mode: String): AgentSessionState =
         state.copy(selectedMode = mode.trim())
+
+    private fun clampEffortForDescriptor(
+        descriptor: AgentDescriptor?,
+        model: String,
+        effort: String,
+    ): String {
+        val norm = effort.trim().lowercase()
+        if (norm.isEmpty() || descriptor == null) return norm
+        val supported = descriptor.effectiveEffortsFor(model).first
+        if (supported.isEmpty()) return ""
+        return supported.firstOrNull { it.equals(norm, ignoreCase = true) }?.trim()?.lowercase().orEmpty()
+    }
+
+    fun onSelectAgentModel(state: AgentSessionState, model: String): AgentSessionState {
+        val agentId = state.selectedAgentId
+        if (agentId.isBlank()) return state
+        val trimmed = model.trim()
+        val nextModels = state.selectedModelByAgent.toMutableMap()
+        if (trimmed.isEmpty()) nextModels.remove(agentId) else nextModels[agentId] = trimmed
+        val curEffort = state.selectedEffortByAgent[agentId].orEmpty()
+        val clampedEffort = clampEffortForDescriptor(state.selectedAgent, trimmed, curEffort)
+        val nextEfforts = state.selectedEffortByAgent.toMutableMap()
+        if (clampedEffort.isEmpty()) nextEfforts.remove(agentId) else nextEfforts[agentId] = clampedEffort
+        return state.copy(
+            selectedModelByAgent = nextModels,
+            selectedEffortByAgent = nextEfforts,
+        )
+    }
+
+    fun onSelectAgentEffort(state: AgentSessionState, effort: String): AgentSessionState {
+        val agentId = state.selectedAgentId
+        if (agentId.isBlank()) return state
+        val clamped = clampEffortForDescriptor(state.selectedAgent, state.selectedModel, effort)
+        val nextEfforts = state.selectedEffortByAgent.toMutableMap()
+        if (clamped.isEmpty()) nextEfforts.remove(agentId) else nextEfforts[agentId] = clamped
+        return state.copy(selectedEffortByAgent = nextEfforts)
+    }
 
     fun onSelectWorkspace(state: AgentSessionState, cwd: String): AgentSessionState {
         val trimmed = cwd.trim()
@@ -971,6 +1033,7 @@ object AgentStreamReducer {
                         id = "ht-$idx-$tIdx",
                         name = t.name.trim().ifEmpty { "tool" },
                         summary = t.summary.trim(),
+                        output = t.output.trim(),
                         status = status,
                     )
                 }

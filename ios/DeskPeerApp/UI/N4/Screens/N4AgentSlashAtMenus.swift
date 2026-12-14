@@ -4,13 +4,14 @@ import SwiftUI
 struct N4AgentSlashAtMenus: View {
     @Environment(\.n4Palette) private var n4
     let promptText: String
+    let cliSlashCommands: [AgentSlashCommandInfo]
     let fileMatches: [AgentFileMatch]
     let isSearchingFiles: Bool
-    let onSelectSlash: (AgentSlashCommand) -> Void
+    let onSelectSlash: (AgentSlashSuggestion) -> Void
     let onSelectFileMatch: (AgentFileMatch) -> Void
 
     var body: some View {
-        let slashCommands = AgentSlashCommand.matching(promptText)
+        let slashCommands = AgentSlashCommand.matchingAll(promptText, cliCommands: cliSlashCommands)
         let atQuery = AgentSlashCommand.activeAtQuery(in: promptText)
 
         if !slashCommands.isEmpty {
@@ -20,34 +21,43 @@ struct N4AgentSlashAtMenus: View {
         }
     }
 
-    private func slashMenu(commands: [AgentSlashCommand]) -> some View {
+    private func slashMenu(commands: [AgentSlashSuggestion]) -> some View {
         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
-        return VStack(alignment: .leading, spacing: 2) {
-            ForEach(commands) { cmd in
-                Button {
-                    onSelectSlash(cmd)
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: cmd.iconName)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(n4.stageAccent)
-                            .frame(width: 20)
-                        Text(cmd.title)
-                            .font(.system(size: N4TokensGen.textXs, weight: .bold, design: .monospaced))
-                            .foregroundStyle(n4.stageText)
-                        Text(cmd.subtitle)
-                            .font(.system(size: N4TokensGen.textXs))
-                            .foregroundStyle(n4.stageMuted)
-                            .lineLimit(1)
-                        Spacer()
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(commands) { cmd in
+                    Button {
+                        onSelectSlash(cmd)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: cmd.builtIn?.iconName ?? "terminal")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(n4.stageAccent)
+                                .frame(width: 20)
+                            Text(cmd.command)
+                                .font(.system(size: N4TokensGen.textXs, weight: .bold, design: .monospaced))
+                                .foregroundStyle(n4.stageText)
+                            Text(cmd.description)
+                                .font(.system(size: N4TokensGen.textXs))
+                                .foregroundStyle(n4.stageMuted)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(cmd.isCli ? "CLI" : "DeskPeer")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(cmd.isCli ? n4.stageAccent : n4.stageMuted)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(cmd.isCli ? n4.stageAccent.opacity(0.16) : n4.stageSurface, in: Capsule())
+                        }
+                        .padding(.horizontal, N4TokensGen.spaceS2)
+                        .padding(.vertical, 7)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, N4TokensGen.spaceS2)
-                    .padding(.vertical, 7)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
+        .frame(maxHeight: 200)
         .padding(4)
         .background(n4.stageRaised, in: shape)
         .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
@@ -158,7 +168,7 @@ struct N4AgentChatEmptyState: View {
                     }
                 }
             } else if !agentState.hasSelectableAgent {
-                Text(L10n.t("被控端暂未启用可用的 Agent CLI，请在电脑端“设置 → 安全与托管”开启并添加允许目录。"))
+                Text(L10n.t("被控端暂未检测到可用的 Agent CLI，请确认已安装 CLI 或点击刷新重试。"))
                     .font(.system(size: N4TokensGen.textSm))
                     .foregroundStyle(n4.stageMuted)
                 HStack(spacing: N4TokensGen.spaceS2) {

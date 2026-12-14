@@ -213,6 +213,8 @@ final class SessionAgentStore: ObservableObject {
     func selectAgent(_ agentId: String) { engine?.selectAgent(agentId) }
     func selectWorkspace(_ cwd: String) { engine?.selectAgentWorkspace(cwd) }
     func selectModeOption(_ mode: String) { engine?.selectAgentModeOption(mode) }
+    func selectModel(_ model: String) { engine?.selectAgentModel(model) }
+    func selectEffort(_ effort: String) { engine?.selectAgentEffort(effort) }
     func listDirs(cwd: String) { engine?.listAgentDirs(cwd: cwd) }
     func requestHistory() { engine?.requestAgentHistory() }
     @discardableResult

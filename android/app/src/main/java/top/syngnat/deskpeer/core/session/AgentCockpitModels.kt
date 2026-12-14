@@ -3,6 +3,7 @@ package top.syngnat.deskpeer.core.session
 import top.syngnat.deskpeer.core.model.AgentArtifact
 import top.syngnat.deskpeer.core.model.AgentAttachment
 import top.syngnat.deskpeer.core.model.AgentReviewFinding
+import top.syngnat.deskpeer.core.model.AgentSlashCommandInfo
 import top.syngnat.deskpeer.core.model.Wire
 
 data class AgentArtifactDownload(
@@ -32,6 +33,13 @@ data class AgentArtifactDownload(
     }
 }
 
+data class AgentSlashSuggestion(
+    val command: String,
+    val description: String = "",
+    val isCli: Boolean = false,
+    val builtIn: AgentSlashCommand? = null,
+)
+
 enum class AgentSlashCommand(
     val command: String,
     val isLocalAction: Boolean,
@@ -46,11 +54,58 @@ enum class AgentSlashCommand(
     ;
 
     companion object {
+        fun normalizeSlashInput(prefix: String): String {
+            val trimmed = prefix.trimStart()
+            if (trimmed.isEmpty()) return ""
+            return when (trimmed[0]) {
+                '／', '、' -> "/" + trimmed.substring(1)
+                else -> trimmed
+            }
+        }
+
         fun matching(prefix: String): List<AgentSlashCommand> {
-            val clean = prefix.trim().lowercase()
-            if (!clean.startsWith("/")) return emptyList()
-            val token = clean.substringBefore(' ')
-            return entries.filter { it.command.startsWith(token) }
+            val clean = normalizeSlashInput(prefix).lowercase()
+            if (!clean.startsWith("/") || clean.contains('\n')) return emptyList()
+            if (clean.contains(' ')) return emptyList()
+            return entries.filter { it.command.startsWith(clean) }
+        }
+
+        fun matchingAll(
+            prefix: String,
+            cliCommands: List<AgentSlashCommandInfo>,
+        ): List<AgentSlashSuggestion> {
+            val clean = normalizeSlashInput(prefix).lowercase()
+            if (!clean.startsWith("/") || clean.contains('\n')) return emptyList()
+            if (clean.contains(' ')) return emptyList()
+
+            val out = ArrayList<AgentSlashSuggestion>(cliCommands.size + entries.size)
+            val seen = HashSet<String>()
+            for (cli in cliCommands) {
+                var cmd = cli.command.trim()
+                if (cmd.isEmpty()) continue
+                if (!cmd.startsWith("/")) cmd = "/$cmd"
+                val key = cmd.lowercase()
+                if (key.startsWith(clean) && seen.add(key)) {
+                    out += AgentSlashSuggestion(
+                        command = cmd,
+                        description = cli.description.trim(),
+                        isCli = true,
+                        builtIn = null,
+                    )
+                }
+            }
+            for (item in entries) {
+                val key = item.command.lowercase()
+                if (key.startsWith(clean) && seen.add(key)) {
+                    out += AgentSlashSuggestion(
+                        command = item.command,
+                        description = "",
+                        isCli = false,
+                        builtIn = item,
+                    )
+                }
+            }
+            return out
         }
     }
 }
@@ -125,21 +180,61 @@ data class AgentFileRef(
     val line: Int = 1,
 )
 
+private val MD_FILE_LINK_REGEX = Regex(
+    """\[([^\]]+?)\]\((file://[^)\s]+)\)""",
+)
+
+private val TRUNCATED_MARKER_REGEX = Regex(
+    """[^\s\[\]()]*\s*<truncated\s+\d+\s+bytes>\s*[^\s\[\]()]*""",
+)
+
 private val FILE_REF_REGEX = Regex(
     """(?:^|[\s(`"'\[])([A-Za-z0-9_.\-/\\]+?\.[A-Za-z0-9]{1,10})(?::(\d{1,6}))?(?=$|[\s)`"',.\]:;])""",
 )
 
 fun extractWorkspaceFileRefs(text: String): List<AgentFileRef> {
     if (text.isBlank()) return emptyList()
+    val cleaned = TRUNCATED_MARKER_REGEX.replace(text, " ")
     val seen = LinkedHashSet<String>()
+    val seenBase = HashSet<String>()
     val out = mutableListOf<AgentFileRef>()
-    for (match in FILE_REF_REGEX.findAll(text)) {
+
+    val masked = MD_FILE_LINK_REGEX.replace(cleaned) { match ->
+        val rawLabel = match.groupValues[1].trim().trim('`')
+        var urlPart = match.groupValues[2].trim()
+        var line = 1
+        val hashIdx = urlPart.indexOf('#')
+        if (hashIdx >= 0) {
+            val frag = urlPart.substring(hashIdx + 1).trim().removePrefix("L").removePrefix("l")
+            val first = frag.substringBefore('-').toIntOrNull()
+            if (first != null && first > 0) line = first
+            urlPart = urlPart.substring(0, hashIdx)
+        }
+        var decoded = urlPart.removePrefix("file://").replace("%20", " ")
+        if (decoded.length >= 3 && decoded[0] == '/' && decoded[1].isLetter() && decoded[2] == ':') {
+            decoded = decoded.substring(1)
+        }
+        if (decoded.isNotBlank() && out.size < 12) {
+            val base = decoded.substringAfterLast('/').substringAfterLast('\\')
+            val display = if (rawLabel.isNotBlank() && !rawLabel.contains(' ')) rawLabel else base
+            val raw = if (line > 1 && !display.contains(':')) "$display:$line" else display
+            val key = "${decoded.lowercase()}:$line"
+            if (seen.add(key)) {
+                seenBase += base.lowercase()
+                out += AgentFileRef(raw = raw, path = decoded, line = line)
+            }
+        }
+        " "
+    }
+
+    for (match in FILE_REF_REGEX.findAll(masked)) {
         val path = match.groupValues[1].trim()
         if (path.startsWith("http://") || path.startsWith("https://") || path.startsWith("v0.")) continue
         if (!path.contains('/') && !path.contains('\\') && path.count { it == '.' } != 1) continue
+        if (!path.contains('/') && !path.contains('\\') && seenBase.contains(path.lowercase())) continue
         val line = match.groupValues[2].toIntOrNull()?.coerceAtLeast(1) ?: 1
         val raw = if (match.groupValues[2].isNotEmpty()) "$path:$line" else path
-        if (seen.add(raw)) {
+        if (seen.add("${path.lowercase()}:$line")) {
             out += AgentFileRef(raw = raw, path = path, line = line)
         }
         if (out.size >= 12) break

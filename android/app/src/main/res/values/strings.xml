@@ -608,13 +608,10 @@
     <string name="session_kind_agent_hint">No video stream · whitelisted AI Agents &amp; directories only</string>
     <string name="connect_agent_cli">Open Agent CLI</string>
     <string name="connect_agent_cli_unattended">Open Agent CLI with PIN</string>
-    <string name="agent_mode_badge">Agent</string>
-    <string name="agent_tab_chat">Chat</string>
-    <string name="agent_tab_terminal">Terminal</string>
     <string name="agent_select_agent">Select Agent</string>
     <string name="agent_select_workspace">Select workspace</string>
     <string name="agent_no_agents_title">No Agent CLI enabled</string>
-    <string name="agent_no_agents_body">Enable at least one whitelisted Agent CLI and allowed directory in the host computer\'s DeskPeer Settings.</string>
+    <string name="agent_no_agents_body">Install at least one supported Agent CLI (Antigravity, Codex, Claude Code, or Gemini CLI) on the host computer, then tap Refresh.</string>
     <string name="agent_loading_catalog">Loading host Agent catalog…</string>
     <string name="agent_empty_chat_title">Ready to run %1$s</string>
     <string name="agent_empty_chat_body">Messages run directly in %1$s over end-to-end encrypted DataChannel.</string>
@@ -692,8 +689,6 @@
     <string name="agent_history_filter_all">All</string>
     <string name="agent_history_show_all_workspaces">Show all workspaces (%1$d)</string>
     <string name="agent_history_active_badge">Active</string>
-    <string name="agent_open_history_desc">Conversation history</string>
-    <string name="agent_open_agents_desc">Switch Agent</string>
     <string name="agent_open_workspace_desc">Switch workspace</string>
     <string name="agent_error_workspace_required">Select an allowed workspace directory first.</string>
     <string name="agent_error_agent_unavailable">This Agent CLI is disabled or unavailable on the host.</string>
@@ -717,9 +712,20 @@
     <string name="agent_error_code_invalid_message">The host rejected a malformed Agent CLI request.</string>
     <string name="agent_error_code_pty_resize_failed">Failed to resize the remote Agent terminal.</string>
     <string name="agent_error_code_invalid_pty_input">Invalid terminal input payload was rejected by the host.</string>
-    <string name="agent_workspace_add_root_title">Authorize remote directory</string>
+    <string name="agent_workspace_add_root_title">Add workspace directory</string>
     <string name="agent_workspace_add_root_placeholder">Remote path (e.g. /Users/you/repo or C:\\Code\\app)</string>
-    <string name="agent_workspace_no_roots_manage_hint">No allowed directories yet. Enter a remote path above or authorize a detected workspace below.</string>
+    <string name="agent_workspace_no_roots_manage_hint">No workspace directories yet. Enter a remote path above to add one.</string>
+    <string name="agent_projects_heading">Projects</string>
+    <string name="agent_add_workspace_desc">Add workspace directory</string>
+    <string name="agent_back_to_workspaces_desc">Back to projects</string>
+    <string name="agent_search_projects_placeholder">Search projects &amp; conversations…</string>
+    <string name="agent_show_more">Show more</string>
+    <string name="agent_show_less">Show less</string>
+    <string name="agent_new_chat_in_project_desc">New conversation in workspace</string>
+    <string name="agent_more_actions_desc">More actions</string>
+    <string name="agent_toggle_terminal_desc">Toggle CLI terminal</string>
+    <string name="agent_workspace_empty_hub">No workspaces yet. Tap + above to add a folder on the host.</string>
+    <string name="agent_return_to_chat">Back to current chat</string>
     <string name="agent_pty_workspace_required_hint">Select or authorize a workspace directory before starting the interactive Agent terminal.</string>
     <string name="agent_pty_not_started">Interactive terminal is not running.</string>
     <string name="agent_attach_button">Attach images or files</string>
@@ -738,6 +744,7 @@
     <string name="agent_mode_dont_ask">Don\'t Ask</string>
     <string name="agent_mode_auto_edit">Auto Edit</string>
     <string name="agent_mode_yolo">YOLO (No Approval)</string>
+    <string name="agent_mode_sandbox">Sandbox</string>
     <string name="agent_error_attachment_too_large">Attachment exceeds the 20 MB limit.</string>
     <string name="agent_error_attachment_limit">You can attach up to 8 files per message.</string>
     <string name="agent_error_attachments_uploading">Wait for attachments to finish uploading before sending.</string>
@@ -991,7 +998,29 @@
 
     <string name="agent_voice_hold_desc">Voice input</string>
     <string name="agent_voice_listening">Listening… tap to stop</string>
-    <string name="agent_voice_unavailable">Voice recognition is unavailable on this device</string>
+    <string name="agent_voice_unavailable">No system speech service found. You can use the microphone key on your keyboard instead.</string>
+    <string name="agent_voice_permission_denied">Microphone permission is required for voice input</string>
+
+    <string name="agent_slash_trigger_label">Commands</string>
+    <string name="agent_model_effort_sheet_title">Model &amp; Reasoning Effort</string>
+    <string name="agent_effort_section_title">Reasoning Effort</string>
+    <string name="agent_model_default_short">Default Model</string>
+    <string name="agent_cli_default">CLI Default</string>
+    <string name="agent_model_default_hint">Follow remote CLI default configuration</string>
+    <string name="agent_model_default_hint_with_id">Follow remote CLI default (%1$s)</string>
+    <string name="agent_model_search_placeholder">Search models or enter custom ID…</string>
+    <string name="agent_model_apply_custom">Use</string>
+    <string name="agent_effort_default">Default</string>
+    <string name="agent_effort_default_with_val">Default (%1$s)</string>
+    <string name="agent_effort_off">Off</string>
+    <string name="agent_effort_minimal">Minimal</string>
+    <string name="agent_effort_low">Low</string>
+    <string name="agent_effort_medium">Medium</string>
+    <string name="agent_effort_high">High</string>
+    <string name="agent_effort_xhigh">Extra High</string>
+    <string name="agent_effort_max">Max</string>
+    <string name="agent_effort_ultra">Ultra</string>
+    <string name="agent_pty_restart_to_apply_model">Model or effort changed. Restart terminal to apply.</string>
 
     <string name="agent_snapshot_button">Peek Host</string>
     <string name="agent_snapshot_title">Host Screen Snapshot</string>
@@ -1051,7 +1080,6 @@
     <string name="agent_review_empty">No findings reported.</string>
     <string name="agent_review_fix_selected">Fix Selected (%1$d)</string>
 
-    <string name="agent_escalate_desc">Switch session mode</string>
     <string name="agent_escalate_desktop">Desktop View</string>
     <string name="agent_escalate_files">Workspace Files</string>
     <string name="agent_escalate_shell">Same-Cwd Shell</string>

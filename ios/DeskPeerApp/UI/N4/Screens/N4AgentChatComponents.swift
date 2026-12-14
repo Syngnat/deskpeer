@@ -48,7 +48,6 @@ struct N4AgentMessageRow: View {
 
     private var assistantBlock: some View {
         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusLg, style: .continuous)
-        let segments = AgentMarkdownSplitter.split(message.text)
 
         return VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
             if !message.agentName.isEmpty || message.isStreaming || !message.model.isEmpty || !message.statusText.isEmpty {
@@ -94,22 +93,8 @@ struct N4AgentMessageRow: View {
                 }
             }
 
-            if !segments.isEmpty {
-                VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
-                    ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                        switch segment {
-                        case .text(let prose):
-                            Text(prose)
-                                .font(.system(size: N4TokensGen.textBase))
-                                .foregroundStyle(n4.stageText)
-                                .lineSpacing(3)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        case .code(let lang, let code):
-                            N4AgentCodeBlockCard(language: lang, code: code)
-                        }
-                    }
-                }
+            if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                N4AgentMarkdownView(markdown: message.text)
             }
 
             let fileRefs = message.isStreaming ? [] : AgentFileLinkParser.extractReferences(from: message.text)

@@ -934,4 +934,94 @@ class AgentSessionControllerTest {
         assertNotNull(ptyOpen)
         assertEquals("conv-hist-42", ptyOpen!!.conversationId)
     }
+
+    @Test fun modelAndReasoningEffortSelectionClampsAndSendsInRunAndPty() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { raw ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(raw, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, _ -> },
+        )
+        val codexDesc = AgentDescriptor(
+            id = "codex",
+            name = "Codex CLI",
+            kind = "codex",
+            available = true,
+            supportsStream = true,
+            supportsPty = true,
+            defaultModel = "gpt-5.4",
+            reasoningEfforts = listOf("low", "medium", "high", "xhigh"),
+            defaultEffort = "medium",
+            models = listOf(
+                top.syngnat.deskpeer.core.model.AgentModelOption(
+                    id = "gpt-5.4",
+                    label = "GPT-5.4",
+                    supportedEfforts = listOf("low", "medium", "high", "xhigh"),
+                    defaultEffort = "medium",
+                ),
+                top.syngnat.deskpeer.core.model.AgentModelOption(
+                    id = "gpt-5.4-mini",
+                    label = "GPT-5.4 Mini",
+                    supportedEfforts = listOf("low", "medium"),
+                    defaultEffort = "low",
+                ),
+            ),
+            slashCommands = listOf(
+                top.syngnat.deskpeer.core.model.AgentSlashCommandInfo(command = "/plan", description = "Enter planning mode"),
+            ),
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(codexDesc, claude),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "codex",
+                        defaultCwd = "/work",
+                    ),
+                ),
+            ),
+        )
+
+        controller.selectAgentModel("gpt-5.4")
+        controller.selectAgentEffort("xhigh")
+        assertEquals("gpt-5.4", controller.state.value.selectedModel)
+        assertEquals("xhigh", controller.state.value.selectedEffort)
+
+        assertTrue(controller.sendAgentPrompt("check model flag"))
+        val runMsg = sent.lastOrNull { it.type == Wire.AGENT_MSG_RUN }
+        assertNotNull(runMsg)
+        assertEquals("gpt-5.4", runMsg!!.model)
+        assertEquals("xhigh", runMsg.reasoningEffort)
+
+        sent.clear()
+        controller.switchAgentMode(AgentInteractionMode.PTY)
+        val ptyOpen = sent.lastOrNull { it.type == Wire.AGENT_MSG_PTY_OPEN }
+        assertNotNull(ptyOpen)
+        assertEquals("gpt-5.4", ptyOpen!!.model)
+        assertEquals("xhigh", ptyOpen.reasoningEffort)
+
+        // Switching to narrower model clamps unsupported xhigh effort.
+        controller.selectAgentModel("gpt-5.4-mini")
+        assertEquals("gpt-5.4-mini", controller.state.value.selectedModel)
+        assertEquals("", controller.state.value.selectedEffort)
+
+        // Switching to another agent isolates model/effort per agent.
+        controller.selectAgent("claude")
+        assertEquals("", controller.state.value.selectedModel)
+        controller.selectAgent("codex")
+        assertEquals("gpt-5.4-mini", controller.state.value.selectedModel)
+
+        // Slash matching supports Chinese full-width slash '／' and merges CLI commands.
+        val fullWidthMatches = AgentSlashCommand.matchingAll("／", codexDesc.slashCommands)
+        assertTrue(fullWidthMatches.any { it.command == "/plan" && it.isCli })
+        assertTrue(fullWidthMatches.any { it.command == "/diff" && !it.isCli })
+        val planOnly = AgentSlashCommand.matchingAll("／pl", codexDesc.slashCommands)
+        assertEquals(listOf("/plan"), planOnly.map { it.command })
+    }
 }

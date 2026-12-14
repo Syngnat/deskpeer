@@ -57,7 +57,8 @@ import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
 @Composable
 internal fun formatAgentModeLabel(mode: String): String = when (mode.trim().lowercase()) {
-    "approve-for-me", "full-auto" -> stringResource(R.string.agent_mode_auto_approve)
+    "approve-for-me", "full-auto", "always-approve" -> stringResource(R.string.agent_mode_auto_approve)
+    "sandbox" -> stringResource(R.string.agent_mode_sandbox)
     "accept-edits", "acceptedits" -> stringResource(R.string.agent_mode_accept_edits)
     "auto" -> stringResource(R.string.agent_mode_auto)
     "plan" -> stringResource(R.string.agent_mode_plan)

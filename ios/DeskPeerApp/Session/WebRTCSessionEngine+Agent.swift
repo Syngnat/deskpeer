@@ -172,6 +172,24 @@ extension WebRTCSessionEngine {
         }
     }
 
+    public func selectAgentModel(_ model: String) {
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            var next = self.state
+            next.agentState = AgentStreamReducer.selectModel(state: next.agentState, model: model)
+            self.state = next
+        }
+    }
+
+    public func selectAgentEffort(_ effort: String) {
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            var next = self.state
+            next.agentState = AgentStreamReducer.selectEffort(state: next.agentState, effort: effort)
+            self.state = next
+        }
+    }
+
     @MainActor
     public func reportAgentAttachmentError(_ message: String) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -326,6 +344,8 @@ extension WebRTCSessionEngine {
             prompt: prompt,
             conversationId: current.conversationId.isEmpty ? nil : current.conversationId,
             mode: current.selectedMode.isEmpty ? nil : current.selectedMode,
+            model: current.selectedModel.isEmpty ? nil : current.selectedModel,
+            reasoningEffort: current.selectedEffort.isEmpty ? nil : current.selectedEffort,
             attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds,
             taskId: taskId,
             approvalPolicy: current.approvalPolicy
@@ -1105,6 +1125,8 @@ extension WebRTCSessionEngine {
         next.agentState.ptyGeneration = nextGen
         next.agentState.ptyLines = []
         next.agentState.ptyTitle = ""
+        next.agentState.ptyModel = current.selectedModel
+        next.agentState.ptyEffort = current.selectedEffort
         next.agentState.ptyReady = false
         next.agentState.ptyExited = false
         next.agentState.ptyExitCode = nil
@@ -1125,6 +1147,8 @@ extension WebRTCSessionEngine {
             cwd: cwd,
             conversationId: current.conversationId.isEmpty ? nil : current.conversationId,
             mode: current.selectedMode.isEmpty ? nil : current.selectedMode,
+            model: current.selectedModel.isEmpty ? nil : current.selectedModel,
+            reasoningEffort: current.selectedEffort.isEmpty ? nil : current.selectedEffort,
             cols: cols,
             rows: rows
         )

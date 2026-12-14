@@ -784,6 +784,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionEngine?.selectAgentMode(mode)
     }
 
+    fun selectAgentModel(model: String) {
+        sessionEngine?.selectAgentModel(model)
+    }
+
+    fun selectAgentEffort(effort: String) {
+        sessionEngine?.selectAgentEffort(effort)
+    }
+
     fun selectAgentWorkspace(cwd: String) {
         sessionEngine?.selectAgentWorkspace(cwd)
     }
