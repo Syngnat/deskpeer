@@ -95,12 +95,17 @@ func (cs *controllerSession) telemetryLoop() {
 				prevRoundedRTT = curRoundedRTT
 			}
 			if statusText != "" {
+				cs.statusStallOverwritten.Store(true)
+				cs.markUIStateDirty()
 				cs.updateSessionUI(func() {
 					if cs.app != nil && cs.app.hasSession(cs) {
 						cs.status = statusText
 					}
 				})
 			} else if cs.isActiveTab() && (open || fpsChanged || rttChanged) {
+				if fpsChanged {
+					cs.statusStallOverwritten.Store(true)
+				}
 				cs.updateSessionUI(func() {})
 			}
 		}
@@ -210,6 +215,34 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	b.WriteString(fmt.Sprintf("- **Remote Ed25519 Fingerprint**: `%s`\n", fp))
 	b.WriteString(fmt.Sprintf("- **Transport**: %s\n", mode))
 	b.WriteString(fmt.Sprintf("- **Active Codec**: `%s`\n", codecLabel))
+	qOverflows, decErrs, lastDecErr := cs.nativeDecodeStats()
+	if decErrs > 0 || qOverflows > 0 || lastDecErr != "" {
+		decLine := fmt.Sprintf("- **Decoder**: `%s` (queueOverflow=%d, decErr=%d", cs.decoderModeDiagnostic(), qOverflows, decErrs)
+		if lastDecErr != "" {
+			decLine += fmt.Sprintf(", lastErr=%q", lastDecErr)
+		}
+		b.WriteString(decLine + ")\n")
+	} else {
+		b.WriteString(fmt.Sprintf("- **Decoder**: `%s`\n", cs.decoderModeDiagnostic()))
+	}
+	presStats, hasPresenter := cs.presenterStatsSnapshot()
+	directLabel := "inactive"
+	if cs.directDisplayActive() {
+		directLabel = "active"
+	}
+	if hasPresenter && presStats.Backend != "" {
+		b.WriteString(fmt.Sprintf("- **Direct Display**: %s (`%s`)\n", directLabel, presStats.Backend))
+	} else {
+		b.WriteString(fmt.Sprintf("- **Direct Display**: %s\n", directLabel))
+	}
+	if hasPresenter {
+		pLine := fmt.Sprintf("- **Presenter Stats**: presented=%d, zeroCopy=%d, fallback=%d, dropped=%d",
+			presStats.PresentedFrames, presStats.ZeroCopyFrames, presStats.FallbackFrames, presStats.DroppedFrames)
+		if presStats.LastError != "" {
+			pLine += fmt.Sprintf(" (lastErr=%q)", presStats.LastError)
+		}
+		b.WriteString(pLine + "\n")
+	}
 	if w, h := cs.remoteFrameSize(); w > 0 && h > 0 {
 		if targetFPS := int(cs.targetVideoFPSAtomic.Load()); targetFPS > 0 {
 			b.WriteString(fmt.Sprintf("- **Stream Resolution**: `%dx%d @ %d fps`\n", w, h, targetFPS))
@@ -243,6 +276,28 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 		}
 		b.WriteString(fmt.Sprintf("- **Video Stream**: %s (last decoded frame %s ago)\n", state, age))
 	}
+	waitKF := cs.videoWaitingKeyframe.Load()
+	waitReason := cs.videoWaitingKeyframeReasonSnapshot()
+	if waitKF {
+		waitDur := ""
+		if since := cs.videoWaitingKeyframeSince.Load(); since > 0 {
+			waitDur = nowReport.Sub(time.Unix(0, since)).Round(100 * time.Millisecond).String()
+		}
+		switch {
+		case waitReason != "" && waitDur != "":
+			b.WriteString(fmt.Sprintf("- **Waiting Keyframe**: true (reason=%s, waiting %s)\n", waitReason, waitDur))
+		case waitReason != "":
+			b.WriteString(fmt.Sprintf("- **Waiting Keyframe**: true (reason=%s)\n", waitReason))
+		case waitDur != "":
+			b.WriteString(fmt.Sprintf("- **Waiting Keyframe**: true (waiting %s)\n", waitDur))
+		default:
+			b.WriteString("- **Waiting Keyframe**: true\n")
+		}
+	} else if waitReason != "" {
+		b.WriteString(fmt.Sprintf("- **Waiting Keyframe**: false (lastReason=%s)\n", waitReason))
+	} else {
+		b.WriteString("- **Waiting Keyframe**: false\n")
+	}
 	channelState := func(dc *webrtc.DataChannel) string {
 		if dc == nil {
 			return "nil"
@@ -251,7 +306,7 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	}
 	pongState := "never"
 	if pongAt := cs.lastControlPongUnixNano.Load(); pongAt > 0 {
-		pongState = nowReport.Sub(time.Unix(0, pongAt)).Round(100 * time.Millisecond).String() + " ago"
+		pongState = nowReport.Sub(time.Unix(0, pongAt)).Round(100*time.Millisecond).String() + " ago"
 	}
 	b.WriteString(fmt.Sprintf("- **Input / Control Channel**: %s / %s; control pong %s\n",
 		channelState(cs.channels.Input), channelState(cs.channels.Control), pongState))
@@ -481,11 +536,11 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 						inspectorMeta(c, p, "Decode → stage", formatPipelineTiming(timings.StageMs, timings.StageP95Ms))
 						inspectorMeta(c, p, "Stage → display", formatPipelineTiming(timings.DisplayMs, timings.DisplayP95Ms))
 						inspectorMeta(c, p, "Frame → display", formatPipelineTiming(timings.FrameToDisplayMs, timings.FrameToDisplayP95Ms))
-						// The drawer itself counts as stage occlusion, which disables the GPU
-						// direct-present path. Say so, or the reader compares fallback numbers
-						// against the smooth session they just left and blames the network.
+						// Note: the diagnostics drawer is a sibling of the video stage
+						// and does not occlude it; UIThreadOnly means GPU direct
+						// display has not handled any timing samples yet.
 						if timings.UIThreadOnly {
-							ui.Text(c, tr("Measured on the UI-thread fallback path (this drawer occludes the video stage); the GPU direct path is faster.")).
+							ui.Text(c, tr("Measured on the UI-thread fallback path; GPU direct display is currently inactive.")).
 								FontSize(10).LineHeight(1.35).TextColor(p.Warning)
 						}
 					})

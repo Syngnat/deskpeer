@@ -26,15 +26,28 @@ type fecReaderEntry struct {
 }
 
 type nativeMediaState struct {
-	mu           sync.Mutex
-	backend      string
-	blocked      map[protocol.VideoCodec]bool
-	remoteCaps   *protocol.VideoCodecCapabilities
-	fecEnabled   atomic.Bool
-	fecOnce      sync.Once
-	fecRx        *videoFECReceiver
-	fecReaders   map[*webrtc.TrackRemote]fecReaderEntry
-	lastFECTrack *webrtc.TrackRemote
+	mu             sync.Mutex
+	backend        string
+	blocked        map[protocol.VideoCodec]bool
+	remoteCaps     *protocol.VideoCodecCapabilities
+	fecEnabled     atomic.Bool
+	fecOnce        sync.Once
+	fecRx          *videoFECReceiver
+	fecReaders     map[*webrtc.TrackRemote]fecReaderEntry
+	lastFECTrack   *webrtc.TrackRemote
+	queueOverflows atomic.Uint64
+	decodeErrors   atomic.Uint64
+	lastDecodeErr  atomic.Value // stores string
+}
+
+func (cs *controllerSession) nativeDecodeStats() (queueOverflows, decodeErrors uint64, lastErr string) {
+	if cs == nil {
+		return 0, 0, ""
+	}
+	if v, ok := cs.nativeMedia.lastDecodeErr.Load().(string); ok {
+		lastErr = v
+	}
+	return cs.nativeMedia.queueOverflows.Load(), cs.nativeMedia.decodeErrors.Load(), lastErr
 }
 
 func isRouteBNativeOnlyCodec(codec protocol.VideoCodec) bool {
@@ -113,6 +126,9 @@ func runNativeVideoDecoder(ctx context.Context, cs *controllerSession, track *we
 	defer decodeCancel()
 
 	var decodedFrames atomic.Int64
+	cs.nativeMedia.queueOverflows.Store(0)
+	cs.nativeMedia.decodeErrors.Store(0)
+	cs.nativeMedia.lastDecodeErr.Store("")
 	worker := newNativeDecodeWorker(nativeDecodeWorkerConfig{
 		dec:           dec,
 		nativeOnly:    nativeOnly,
@@ -120,6 +136,15 @@ func runNativeVideoDecoder(ctx context.Context, cs *controllerSession, track *we
 		requestPLI:    func() { cs.requestVideoKeyframe(track) },
 		onStartupBlock: func() {
 			cs.markNativeDecodeBlocked(codec)
+		},
+		onQueueOverflow: func() {
+			cs.nativeMedia.queueOverflows.Add(1)
+		},
+		onDecodeError: func(err error) {
+			cs.nativeMedia.decodeErrors.Add(1)
+			if err != nil {
+				cs.nativeMedia.lastDecodeErr.Store(err.Error())
+			}
 		},
 		cancelIngest: decodeCancel,
 		onSurface: func(surf media.DecodedSurface) {
@@ -166,18 +191,26 @@ func runNativeVideoDecoder(ctx context.Context, cs *controllerSession, track *we
 }
 
 const (
-	nativeDecodeQueueCap     = 8 // ≈133ms at 60fps: absorb decoder jitter instead of dropping a frame after 4 (≈66ms)
-	nativeDecodeMaxConsecErr = 4
+	// nativeDecodeQueueCap matches videoIVFFrameQueueCap (60 frames = 1s at 60fps
+	// / 500ms at 120fps) so worst-case stalled or NACK/jitter reorder bursts
+	// (150-400ms = 9-48 frames) never overflow the queue and trigger
+	// errRecoverableFrameDrop / requestKeyframeReset / spurious PLI storms.
+	// Steady-state hardware decode takes <1ms/frame so normal queue depth stays 0-1.
+	nativeDecodeQueueCap             = 60
+	nativeDecodeKeyframeCatchupDepth = 4
+	nativeDecodeMaxConsecErr         = 4
 )
 
 type nativeDecodeWorkerConfig struct {
-	dec            media.VideoDecoder
-	nativeOnly     bool
-	decodedFrames  *atomic.Int64
-	requestPLI     func()
-	onStartupBlock func()
-	cancelIngest   context.CancelFunc
-	onSurface      func(media.DecodedSurface)
+	dec             media.VideoDecoder
+	nativeOnly      bool
+	decodedFrames   *atomic.Int64
+	requestPLI      func()
+	onStartupBlock  func()
+	onQueueOverflow func()
+	onDecodeError   func(error)
+	cancelIngest    context.CancelFunc
+	onSurface       func(media.DecodedSurface)
 }
 
 // nativeDecodeWorker decouples blocking hardware dec.Decode calls from the RTP
@@ -326,6 +359,9 @@ func (w *nativeDecodeWorker) Enqueue(au VideoAccessUnit) error {
 		return context.Canceled
 	}
 	if len(w.queue) >= nativeDecodeQueueCap {
+		if w.cfg.onQueueOverflow != nil {
+			w.cfg.onQueueOverflow()
+		}
 		if !au.IsKeyframe {
 			w.mu.Unlock()
 			if au.Release != nil {
@@ -333,6 +369,21 @@ func (w *nativeDecodeWorker) Enqueue(au VideoAccessUnit) error {
 			}
 			return errRecoverableFrameDrop
 		}
+		for i := range w.queue {
+			if w.queue[i].Release != nil {
+				w.queue[i].Release()
+			}
+			w.queue[i] = VideoAccessUnit{}
+		}
+		w.queue = append(w.queue[:0], au)
+		w.signalLocked()
+		w.mu.Unlock()
+		return nil
+	}
+	// Low-latency keyframe catch-up: when a fresh self-contained keyframe arrives
+	// behind a backlog of stale queued frames, jump straight to the keyframe
+	// without triggering overflow or spurious PLIs.
+	if au.IsKeyframe && !au.ParamSetMissing && len(w.queue) >= nativeDecodeKeyframeCatchupDepth {
 		for i := range w.queue {
 			if w.queue[i].Release != nil {
 				w.queue[i].Release()
@@ -407,6 +458,9 @@ func (w *nativeDecodeWorker) run(ctx context.Context) {
 			return
 		}
 		if decErr != nil {
+			if w.cfg.onDecodeError != nil {
+				w.cfg.onDecodeError(decErr)
+			}
 			for _, surf := range surfaces {
 				if surf != nil {
 					surf.Release()

@@ -113,9 +113,7 @@ func (cs *controllerSession) markUIStateDirty() {
 
 func (a *app) renderN4SessionView(c *ui.Context) {
 	cs := a.session
-	if cs != nil && isVideoStageOccluded(cs) {
-		cs.hideNativePresenter()
-	}
+	cs.handleOccludedPresenterBeforeHide()
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
 	isFS := sessionWindowFullscreen(a, cs)
 	hidden, peek := a.fullscreenChromeEffectiveState(cs, stageStatus.Visible, isFS)

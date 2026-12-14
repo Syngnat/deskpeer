@@ -817,7 +817,7 @@ var zhHansMessages = map[string]string{
 	"Decode → stage":                  "解码 → 排队",
 	"Stage → display":                 "排队 → 上屏",
 	"Frame → display":                 "整帧 → 上屏",
-	"Measured on the UI-thread fallback path (this drawer occludes the video stage); the GPU direct path is faster.": "当前走的是 UI 线程回退路径（诊断抽屉本身会遮挡视频舞台）；GPU 直通路径更快。",
+	"Measured on the UI-thread fallback path; GPU direct display is currently inactive.": "当前走的是 UI 线程回退路径；GPU 直通显示当前未激活。",
 	"Full Control":           "完整控制",
 	"Files Only":             "仅文件传输",
 	"Recent Dial History":    "最近拨号记录",

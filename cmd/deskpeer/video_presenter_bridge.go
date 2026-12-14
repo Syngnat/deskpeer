@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"image"
+	"log"
 	"math"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ type presenterBridgeState struct {
 	presentedFrame *decodedVideoFrame
 	lastVP         display.ViewportState
 	hasVP          bool
+	lastVPErrLogAt time.Time
 	holeActive     bool
 	holeX          int
 	holeY          int
@@ -103,6 +105,42 @@ func (cs *controllerSession) hideNativePresenter() {
 			p.SetVisible(false)
 		}
 	}
+}
+
+// handleOccludedPresenterBeforeHide refreshes the UI-thread occlusion cache and
+// copies the latest presented GPU surface into cs.bitmap BEFORE hiding the
+// native presenter HWND/layer. Both N4 (renderN4SessionView) and 12T
+// (sessionView) call this so opening a popover never hides the native presenter
+// before MyGo's fallback bitmap is synced.
+func (cs *controllerSession) handleOccludedPresenterBeforeHide() {
+	if cs == nil || !cs.refreshOccludedUIPartAndCheck() {
+		return
+	}
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	needSync := b.presenter != nil && !b.bitmapSynced
+	b.mu.Unlock()
+	if needSync {
+		cs.syncPresentedSurfaceToBitmap()
+		b.mu.Lock()
+		b.bitmapSynced = true
+		b.mu.Unlock()
+	}
+	cs.hideNativePresenter()
+}
+
+func (cs *controllerSession) presenterStatsSnapshot() (display.PresenterStats, bool) {
+	if cs == nil {
+		return display.PresenterStats{}, false
+	}
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	p := b.presenter
+	b.mu.Unlock()
+	if p == nil {
+		return display.PresenterStats{}, false
+	}
+	return p.Stats(), true
 }
 
 // nativePresentPathAvailable reports whether the GPU direct-present path could
@@ -291,13 +329,15 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 	surf, ok := frame.nativeSurface.(media.DecodedSurface)
 	if !ok || surf == nil {
 		b.mu.Lock()
-		p := b.presenter
-		if p != nil && b.visible {
+		p, hide := b.presenter, b.visible
+		if p != nil && hide {
 			b.visible = false
-			p.SetVisible(false)
 		}
 		b.bitmapSynced, b.needsPresent = true, true
 		b.mu.Unlock()
+		if p != nil && hide {
+			p.SetVisible(false)
+		}
 		cs.setDirectDisplayActive(false)
 		return false
 	}
@@ -312,12 +352,15 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 		populateFrameFromDecodedSurface(frame, surf)
 		b.mu.Lock()
 		p = b.presenter
-		if p != nil && b.visible {
+		hide := p != nil && b.visible
+		if hide {
 			b.visible = false
-			p.SetVisible(false)
 		}
 		b.bitmapSynced, b.needsPresent = true, true
 		b.mu.Unlock()
+		if hide {
+			p.SetVisible(false)
+		}
 		cs.setDirectDisplayActive(false)
 		return false
 	}
@@ -344,12 +387,15 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 	if presentErr != nil {
 		populateFrameFromDecodedSurface(frame, surf)
 		b.mu.Lock()
-		if (b.visible || madeVisible) && b.presenter == p {
+		hide := (b.visible || madeVisible) && b.presenter == p
+		if hide {
 			b.visible = false
-			p.SetVisible(false)
 		}
 		b.bitmapSynced, b.needsPresent = true, true
 		b.mu.Unlock()
+		if hide {
+			p.SetVisible(false)
+		}
 		cs.setDirectDisplayActive(false)
 		return false
 	}
@@ -399,9 +445,11 @@ func (cs *controllerSession) tryPresentNativeFastPath(frame *decodedVideoFrame, 
 		return false
 	}
 
+	stageAt := time.Now()
 	if err := p.PresentSurface(context.Background(), surf); err != nil {
 		return false
 	}
+	displayAt := time.Now()
 
 	b.mu.Lock()
 	stillActive := b.presenter == p && b.visible && !b.needsPresent && !cs.stageOccludedHot()
@@ -413,21 +461,40 @@ func (cs *controllerSession) tryPresentNativeFastPath(frame *decodedVideoFrame, 
 	if !stillActive {
 		return false
 	}
+	// Record direct-present timings only after confirming direct presentation
+	// won the race against occlusion, avoiding double-counting with stageVideoFrame.
+	cs.videoTimings.markStage(stageAt)
+	cs.videoTimings.setFastPathProbe(true)
+	cs.videoTimings.markDisplay(displayAt)
 
 	cs.videoPresent.mu.Lock()
-	prev := cs.videoPresent.presented
+	if old := cs.videoPresent.presented; old != nil && (old.rgba != nil || old.image != nil) {
+		// Fast path does not overwrite cs.bitmap, so keep old's CPU buffer
+		// out of cs.videoFree while cs.bitmap may still alias it.
+		old.keepBuffer = true
+	}
+	prev := cs.retirePresentedFrameLocked(cs.videoPresent.presented)
 	cs.videoPresent.presented = frame
 	cs.videoPresent.mu.Unlock()
-	if prev != nil && !cs.captureOwnedFramePreview(prev) {
-		cs.recycleVideoBuffer(prev)
+	if prev != nil {
+		if prev.keepBuffer {
+			if prev.onRecycle != nil {
+				fn := prev.onRecycle
+				prev.onRecycle = nil
+				fn()
+			}
+		} else if !cs.captureOwnedFramePreview(prev) {
+			cs.recycleVideoBuffer(prev)
+		}
 	}
 	cs.renderedFrameCount.Add(1)
-	cs.lastRenderedFrameAt.Store(time.Now().UnixNano())
+	cs.lastRenderedFrameAt.Store(displayAt.UnixNano())
 	if cs.hasTransientDesktopWarning.Load() {
 		cs.clearTransientDesktopWarningIfActive()
 	}
 	cs.setDirectDisplayActive(true)
 	if nextStatus != "" {
+		cs.markUIStateDirty()
 		cs.updateSessionUI(func() {
 			if cs.app != nil && cs.app.hasSession(cs) {
 				cs.status = nextStatus
@@ -466,12 +533,15 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 		}
 		b.mu.Lock()
 		p = b.presenter
-		if p != nil && b.visible {
+		hide := p != nil && b.visible
+		if hide {
 			b.visible = false
-			p.SetVisible(false)
 		}
 		b.bitmapSynced, b.needsPresent = true, true
 		b.mu.Unlock()
+		if hide {
+			p.SetVisible(false)
+		}
 		cs.setDirectDisplayActive(false)
 		return false
 	}
@@ -490,12 +560,16 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 	cs.videoPresent.mu.Unlock()
 	if !hasNativeCheck {
 		b.mu.Lock()
-		if p := b.presenter; p != nil && b.visible {
+		p := b.presenter
+		hide := p != nil && b.visible
+		if hide {
 			b.visible = false
-			p.SetVisible(false)
 		}
 		b.needsPresent = true
 		b.mu.Unlock()
+		if hide {
+			p.SetVisible(false)
+		}
 		cs.setDirectDisplayActive(false)
 		return false
 	}
@@ -513,18 +587,36 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 		Mode: mapDisplayScaleMode(fitMode), PanX: float64(panX), PanY: float64(panY),
 	}
 	vpChanged := !b.hasVP || b.lastVP != vp
-	if vpChanged {
-		b.lastVP, b.hasVP = vp, true
-	}
 	wasVisible := b.visible
 	needPresent, lastPresented := !wasVisible || b.needsPresent, b.presentedFrame
 	b.mu.Unlock()
 
+	vpApplied := false
 	if vpChanged {
-		_ = p.SetViewport(vp.X, vp.Y, vp.W, vp.H, vp.Mode, vp.PanX, vp.PanY)
+		if vpErr := p.SetViewport(vp.X, vp.Y, vp.W, vp.H, vp.Mode, vp.PanX, vp.PanY); vpErr == nil {
+			vpApplied = true
+			b.mu.Lock()
+			if b.presenter == p {
+				b.lastVP, b.hasVP = vp, true
+			}
+			b.mu.Unlock()
+		} else {
+			b.mu.Lock()
+			now := time.Now()
+			if now.Sub(b.lastVPErrLogAt) >= 2*time.Second {
+				b.lastVPErrLogAt = now
+				log.Printf("session %s native presenter SetViewport(%dx%d) failed: %v", cs.id, vp.W, vp.H, vpErr)
+			}
+			b.mu.Unlock()
+		}
 	}
-	cs.videoPresent.mu.Lock()
-	pres := cs.videoPresent.presented
+	// Pin the currently presented frame briefly under cs.videoPresent.mu, then
+	// perform all D3D/HWND work (PrimeSurface/PresentSurface/SetVisible) OUTSIDE
+	// cs.videoPresent.mu so videoDisplayLoop is never blocked during popover close.
+	pres := cs.pinPresentedFrame()
+	if pres != nil {
+		defer cs.unpinPresentedFrame(pres)
+	}
 	var surf media.DecodedSurface
 	var hasNative bool
 	if pres != nil && pres.nativeSurface != nil {
@@ -532,7 +624,9 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 	}
 	var presentErr error
 	madeVisible := false
-	if hasNative && (needPresent || pres != lastPresented) {
+	// Re-present whenever SetViewport succeeded (Windows ResizeBuffers clears
+	// swapchain back buffers), visibility transitioned, or a new frame arrived.
+	if hasNative && (needPresent || vpApplied || pres != lastPresented) {
 		if !wasVisible {
 			if pp, ok := p.(display.PrimeablePresenter); ok {
 				presentErr = pp.PrimeSurface(context.Background(), surf)
@@ -548,20 +642,30 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 		} else {
 			presentErr = p.PresentSurface(context.Background(), surf)
 		}
-		if presentErr != nil {
-			populateFrameFromDecodedSurface(pres, surf)
+		if presentErr != nil && populateFrameFromDecodedSurface(pres, surf) && cs.bitmap != nil {
+			if pres.rgba != nil {
+				cs.bitmap.Update(pres.rgba)
+				cs.bitmapIsYUV.Store(false)
+				cs.bitmapFrameGen.Add(1)
+			} else if pres.image != nil {
+				cs.bitmap.UpdateYUV(pres.image)
+				cs.bitmapIsYUV.Store(true)
+				cs.bitmapFrameGen.Add(1)
+			}
 		}
 	}
-	cs.videoPresent.mu.Unlock()
 	if !hasNative || presentErr != nil || b.unavailable.Load() || cs.refreshOccludedUIPartAndCheck() {
 		b.mu.Lock()
-		if (b.visible || madeVisible) && b.presenter == p {
+		hide := (b.visible || madeVisible) && b.presenter == p
+		if hide {
 			b.visible = false
-			p.SetVisible(false)
 		}
 		b.needsPresent = true
 		b.bitmapSynced = b.bitmapSynced || presentErr != nil
 		b.mu.Unlock()
+		if hide {
+			p.SetVisible(false)
+		}
 		cs.setDirectDisplayActive(false)
 		return false
 	}
@@ -583,12 +687,11 @@ func (cs *controllerSession) syncPresentedSurfaceToBitmap() {
 	if cs == nil || cs.bitmap == nil {
 		return
 	}
-	cs.videoPresent.mu.Lock()
-	defer cs.videoPresent.mu.Unlock()
-	frame := cs.videoPresent.presented
+	frame := cs.pinPresentedFrame()
 	if frame == nil {
 		return
 	}
+	defer cs.unpinPresentedFrame(frame)
 	if surf, ok := frame.nativeSurface.(media.DecodedSurface); ok && surf != nil {
 		populateFrameFromDecodedSurface(frame, surf)
 	}
@@ -651,7 +754,6 @@ func populateFrameFromDecodedSurface(df *decodedVideoFrame, surf media.DecodedSu
 			return false
 		}
 		df.rgba = &image.RGBA{Pix: buf, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
-		df.buffer = buf
 		df.sourceWidth, df.sourceHeight = w, h
 		return true
 	case media.PixelFormatAYUV:
@@ -663,14 +765,12 @@ func populateFrameFromDecodedSurface(df *decodedVideoFrame, surf media.DecodedSu
 			return false
 		}
 		df.rgba = &image.RGBA{Pix: buf, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
-		df.buffer = buf
 		df.sourceWidth, df.sourceHeight = w, h
 		return true
 	case media.PixelFormatRGBA, media.PixelFormatBGRA:
 		buf := make([]byte, w*h*4)
 		copyStridedRGBA(buf, planes[0], strides[0], w, h, surf.Format() == media.PixelFormatBGRA)
 		df.rgba = &image.RGBA{Pix: buf, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
-		df.buffer = buf
 		df.sourceWidth, df.sourceHeight = w, h
 		return true
 	default:

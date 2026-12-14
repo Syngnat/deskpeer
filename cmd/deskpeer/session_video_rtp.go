@@ -345,10 +345,11 @@ func currentNativeVideoDecoderRunner() VideoDecoderRunner {
 // VideoAccessUnit represents one reordered, depacketized frame ready for
 // native VideoDecoder consumption.
 type VideoAccessUnit struct {
-	Data       []byte
-	PTS        time.Duration
-	IsKeyframe bool
-	Release    func()
+	Data            []byte
+	PTS             time.Duration
+	IsKeyframe      bool
+	ParamSetMissing bool // keyframe lacks inline SPS/PPS/VPS/seq-hdr; do not evict prior queued param-set frames
+	Release         func()
 }
 
 func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context.CancelFunc, track *webrtc.TrackRemote, codec protocol.VideoCodec, width, height, outWidth, outHeight int, chroma444 bool, hardwareDevice string, generation uint64, done chan struct{}) {
@@ -767,6 +768,7 @@ func (cs *controllerSession) feedVideoRTPStream(
 
 	reorderer := newRTPReorderer()
 	assembler := newRTPFrameAssembler(codec)
+	cs.syncVideoWaitingKeyframe(true, assembler.waitEpoch, assembler.lastWaitReason)
 	if requestPLI != nil {
 		requestPLI()
 	}
@@ -869,7 +871,7 @@ func (cs *controllerSession) feedVideoRTPStream(
 		queueOverflowed = false
 		ok := assembler.pushBatch(batch, gap, writeFrame)
 		counters.waitingForKeyframe.Store(assembler.waitingForKeyframe())
-		cs.setVideoWaitingKeyframe(assembler.waitingForKeyframe())
+		cs.syncVideoWaitingKeyframe(assembler.waitingForKeyframe(), assembler.waitEpoch, assembler.lastWaitReason)
 		if shouldRequestPLIOnGap(wasWaiting, assembler.waitingForKeyframe(), queueOverflowed) {
 			if requestPLI != nil {
 				requestPLI()
@@ -1302,11 +1304,14 @@ func hardwareOutputFormat(device string) string {
 }
 
 type rtpFrameAssembler struct {
-	codec               protocol.VideoCodec
-	dropUntilMarker     bool
-	dropUntilKeyframe   bool
-	seenInitialKeyframe bool
-	framePackets        []*rtp.Packet
+	codec                         protocol.VideoCodec
+	dropUntilMarker               bool
+	dropUntilKeyframe             bool
+	seenInitialKeyframe           bool
+	requireAV1SeqHeaderOnRecovery bool
+	waitEpoch                     uint64
+	lastWaitReason                string
+	framePackets                  []*rtp.Packet
 }
 
 func newRTPFrameAssembler(codec protocol.VideoCodec) *rtpFrameAssembler {
@@ -1314,6 +1319,14 @@ func newRTPFrameAssembler(codec protocol.VideoCodec) *rtpFrameAssembler {
 		codec:             codec,
 		dropUntilMarker:   true,
 		dropUntilKeyframe: true,
+		waitEpoch:         1,
+		lastWaitReason:    "init",
+	}
+}
+
+func (a *rtpFrameAssembler) setRequireAV1SeqHeaderOnRecovery(require bool) {
+	if a != nil {
+		a.requireAV1SeqHeaderOnRecovery = require
 	}
 }
 
@@ -1321,8 +1334,22 @@ func (a *rtpFrameAssembler) waitingForKeyframe() bool {
 	return a.dropUntilKeyframe
 }
 
-func (a *rtpFrameAssembler) requestKeyframeReset() {
+func (a *rtpFrameAssembler) enterKeyframeWait(reason string, forceNewEpoch bool) {
+	if !a.dropUntilKeyframe || forceNewEpoch {
+		a.waitEpoch++
+	}
 	a.dropUntilKeyframe = true
+	if reason != "" {
+		a.lastWaitReason = reason
+	}
+}
+
+func (a *rtpFrameAssembler) requestKeyframeReset() {
+	a.requestKeyframeResetWithReason("decode_reset")
+}
+
+func (a *rtpFrameAssembler) requestKeyframeResetWithReason(reason string) {
+	a.enterKeyframeWait(reason, true)
 	a.dropUntilMarker = false
 	a.framePackets = a.framePackets[:0]
 }
@@ -1330,7 +1357,7 @@ func (a *rtpFrameAssembler) requestKeyframeReset() {
 func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame func([]*rtp.Packet) error) bool {
 	if gap {
 		a.dropUntilMarker = true
-		a.dropUntilKeyframe = true
+		a.enterKeyframeWait("rtp_gap", false)
 		a.framePackets = a.framePackets[:0]
 	}
 	var lastSeq uint16
@@ -1344,7 +1371,7 @@ func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame 
 		hasLastSeq = true
 		if midBatchGap {
 			a.framePackets = a.framePackets[:0]
-			a.dropUntilKeyframe = true
+			a.enterKeyframeWait("mid_batch_gap", false)
 			a.dropUntilMarker = true
 		}
 		if a.dropUntilMarker {
@@ -1365,7 +1392,7 @@ func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame 
 			// restart). Never concatenate it with the next frame; discard and wait
 			// for a complete keyframe.
 			a.framePackets = a.framePackets[:0]
-			a.dropUntilKeyframe = true
+			a.enterKeyframeWait("truncated_frame", false)
 			if !isFrameStart(a.codec, packet) {
 				if !packet.Marker {
 					a.dropUntilMarker = true
@@ -1378,7 +1405,8 @@ func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame 
 			continue
 		}
 		if a.dropUntilKeyframe {
-			if !isKeyframeFrameWithSeq(a.codec, a.framePackets, a.seenInitialKeyframe) {
+			allowAV1FrameHeader := a.seenInitialKeyframe && !(a.codec == protocol.VideoCodecAV1 && a.requireAV1SeqHeaderOnRecovery)
+			if !isKeyframeFrameWithSeq(a.codec, a.framePackets, allowAV1FrameHeader) {
 				a.framePackets = a.framePackets[:0]
 				continue
 			}
@@ -1386,8 +1414,12 @@ func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame 
 			a.seenInitialKeyframe = true
 		}
 		if err := writeFrame(a.framePackets); err != nil {
-			if errors.Is(err, errIVFQueueOverflow) || errors.Is(err, errRecoverableFrameDrop) {
-				a.requestKeyframeReset()
+			if errors.Is(err, errIVFQueueOverflow) {
+				a.requestKeyframeResetWithReason("queue_overflow")
+				continue
+			}
+			if errors.Is(err, errRecoverableFrameDrop) {
+				a.requestKeyframeResetWithReason("recoverable_drop")
 				continue
 			}
 			return false
@@ -1742,6 +1774,11 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 
 	reorderer := newRTPReorderer()
 	assembler := newRTPFrameAssembler(codec)
+	// Native hardware AV1 decoders (e.g. Windows Media Foundation D3D11VA MFT)
+	// require OBU_SEQUENCE_HEADER (N=1) on recovery after a gap/reset; accepting
+	// a headerless Packet-2-only OBU_FRAME stalls hardware decode.
+	assembler.setRequireAV1SeqHeaderOnRecovery(true)
+	cs.syncVideoWaitingKeyframe(true, assembler.waitEpoch, assembler.lastWaitReason)
 	if requestPLI != nil {
 		requestPLI()
 	}
@@ -1838,7 +1875,8 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 		}
 		// P0: a whole access unit is complete and about to enter the decoder.
 		cs.videoTimings.markArrive(time.Now())
-		isKey := isKeyframeFrameWithSeq(codec, framePackets, true)
+		isKey := isKeyframeFrameWithSeq(codec, framePackets, codec != protocol.VideoCodecAV1)
+		paramSetMissing := isKey && !isKeyframeFrameWithSeq(codec, framePackets, false)
 		if !seenKeyframe && !isKey {
 			return nil
 		}
@@ -1860,9 +1898,10 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 		pts := nextPTS(framePackets[0].Timestamp)
 		var releaseOnce sync.Once
 		au := VideoAccessUnit{
-			Data:       *bp,
-			PTS:        pts,
-			IsKeyframe: isKey,
+			Data:            *bp,
+			PTS:             pts,
+			IsKeyframe:      isKey,
+			ParamSetMissing: paramSetMissing,
 			Release: func() {
 				releaseOnce.Do(func() {
 					releaseIVFFrameBuf(bp)
@@ -1887,7 +1926,7 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 		droppedRecoverable = false
 		ok := assembler.pushBatch(batch, gap, writeFrame)
 		counters.waitingForKeyframe.Store(assembler.waitingForKeyframe())
-		cs.setVideoWaitingKeyframe(assembler.waitingForKeyframe())
+		cs.syncVideoWaitingKeyframe(assembler.waitingForKeyframe(), assembler.waitEpoch, assembler.lastWaitReason)
 		if requestPLI != nil && shouldRequestPLIOnGap(wasWaiting, assembler.waitingForKeyframe(), droppedRecoverable) {
 			requestPLI()
 		}
@@ -2130,6 +2169,9 @@ type decodedVideoFrame struct {
 	onRecycle     func() // optional release callback when frame is dropped or retired
 	sourceWidth   int
 	sourceHeight  int
+	inUse         int  // active presenter/UI pins while videoPresent.mu is released (guarded by videoPresent.mu)
+	retired       bool // marked for recycle once inUse reaches 0 (guarded by videoPresent.mu)
+	keepBuffer    bool // cs.bitmap may still alias rgba/image slices; only invoke onRecycle, never return buffer to videoFree
 }
 
 type videoPresentState struct {
@@ -2666,13 +2708,68 @@ func (cs *controllerSession) requestCursorRedraw() {
 	cs.requestVideoRedraw(sessionWin)
 }
 
+func (cs *controllerSession) pinPresentedFrame() *decodedVideoFrame {
+	if cs == nil {
+		return nil
+	}
+	cs.videoPresent.mu.Lock()
+	f := cs.videoPresent.presented
+	if f != nil {
+		f.inUse++
+	}
+	cs.videoPresent.mu.Unlock()
+	return f
+}
+
+func (cs *controllerSession) unpinPresentedFrame(f *decodedVideoFrame) {
+	if cs == nil || f == nil {
+		return
+	}
+	cs.videoPresent.mu.Lock()
+	if f.inUse > 0 {
+		f.inUse--
+	}
+	shouldRecycle := f.inUse == 0 && f.retired
+	keepBuf := f.keepBuffer
+	cs.videoPresent.mu.Unlock()
+	if !shouldRecycle {
+		return
+	}
+	if keepBuf {
+		if f.onRecycle != nil {
+			fn := f.onRecycle
+			f.onRecycle = nil
+			fn()
+		}
+		return
+	}
+	if !cs.captureOwnedFramePreview(f) {
+		cs.recycleVideoBuffer(f)
+	}
+}
+
+func (cs *controllerSession) retirePresentedFrameLocked(prev *decodedVideoFrame) *decodedVideoFrame {
+	if prev == nil {
+		return nil
+	}
+	if prev.inUse > 0 {
+		prev.retired = true
+		return nil
+	}
+	return prev
+}
+
 func (cs *controllerSession) clearVideoPresentFrames() {
 	if cs == nil {
 		return
 	}
 	cs.videoPresent.mu.Lock()
 	pending := cs.videoPresent.pending
-	presented := cs.videoPresent.presented
+	if cs.videoPresent.presented != nil {
+		// cs.bitmap may still alias the presented CPU slices after clearing.
+		cs.videoPresent.presented.keepBuffer = true
+	}
+	presented := cs.retirePresentedFrameLocked(cs.videoPresent.presented)
 	cs.videoPresent.pending = nil
 	cs.pendingVideoFrameFlag.Store(false)
 	cs.videoPresent.pendingSince = time.Time{}
@@ -2715,10 +2812,14 @@ func (cs *controllerSession) commitPendingVideoFrame() bool {
 	nativePresent := cs.videoPresent.nativePresentHook
 	var prev *decodedVideoFrame
 	if frame != nil {
-		prev = cs.videoPresent.presented
+		prev = cs.retirePresentedFrameLocked(cs.videoPresent.presented)
+		frame.inUse++
 		cs.videoPresent.presented = frame
 	}
 	cs.videoPresent.mu.Unlock()
+	if frame != nil {
+		defer cs.unpinPresentedFrame(frame)
+	}
 
 	// P0: the UI thread is taking this frame; close the stage -> display hop so the
 	// drawer can report what the user actually waited through. Record whether the
@@ -2856,6 +2957,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 			return
 		}
 		var nextStatus string
+		fpsChanged := false
 		elapsed := now.Sub(lastReport)
 		curRendered := cs.renderedFrameCount.Load()
 		renderedDelta := int(curRendered - prevRendered)
@@ -2869,6 +2971,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 			prevPublishedFPS := cs.renderedFPS.Swap(int32(presFPS))
 			prevMeasured := cs.hasMeasuredFPS.Swap(true)
 			if !prevMeasured || prevPublishedFPS != int32(presFPS) {
+				fpsChanged = true
 				cs.markUIStateDirty()
 			}
 			cs.expireRemoteWarningIfNeeded()
@@ -2888,6 +2991,12 @@ func (cs *controllerSession) videoDisplayLoop() {
 			// last healthy status with "0 fps": keep the previous text until
 			// frames flow again or the stream is genuinely stalled.
 			if presFPS > 0 || cs.videoDecodeStalled(now) {
+				if cs.statusStallOverwritten.Swap(false) {
+					// telemetryLoop overwrote cs.status with "0 fps" during a
+					// stall; clear lastStatus so recovery forces a UI repaint
+					// even when tryPresentNativeFastPath bypasses stageVideoFrame.
+					lastStatus = ""
+				}
 				if formatted != lastStatus {
 					lastStatus = formatted
 					nextStatus = formatted
@@ -2895,6 +3004,9 @@ func (cs *controllerSession) videoDisplayLoop() {
 			}
 		}
 		if cs.tryPresentNativeFastPath(frame, nextStatus) {
+			if nextStatus == "" && fpsChanged {
+				cs.updateSessionUI(func() {})
+			}
 			return
 		}
 		cs.stageVideoFrame(frame, nextStatus, sessionWin)
