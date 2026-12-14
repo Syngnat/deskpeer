@@ -11,9 +11,11 @@ struct N4WelcomeView: View {
     @State private var email = ""
     @State private var password = ""
     @State private var confirm = ""
+    @State private var verifyCode = ""
     @State private var showPassword = false
     @State private var localError: String?
     @State private var showServerSheet = false
+    @State private var showForgotPassword = false
     @State private var serverInput = ""
     @FocusState private var focusedField: Field?
 
@@ -103,12 +105,33 @@ struct N4WelcomeView: View {
                             }
                         }
 
+                        if modeIndex == 0 {
+                            HStack {
+                                Spacer()
+                                Button {
+                                    showForgotPassword = true
+                                } label: {
+                                    Text(L10n.t("忘记密码？"))
+                                        .font(.system(size: N4TokensGen.textXs, weight: .medium))
+                                        .foregroundStyle(n4.focusRing)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(vm.isBusy)
+                            }
+                        }
+
                         if modeIndex == 1 {
                             DeskPeerFieldChrome(label: L10n.t("确认密码"), focused: focusedField == .confirm) {
                                 SecureField(L10n.t("再次输入密码"), text: $confirm)
                                     .focused($focusedField, equals: .confirm)
                             }
                             .transition(.move(edge: .top).combined(with: .opacity))
+                            if vm.registerCodeRequired {
+                                RegistrationCodeFieldRow(code: $verifyCode) {
+                                    sendRegisterCode()
+                                }
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                            }
                         }
                     }
                     .animation(N4Motion.soft(reduced: reducedMotion), value: modeIndex)
@@ -153,6 +176,20 @@ struct N4WelcomeView: View {
             serverConfigSheet
                 .presentationDetents([.medium])
         }
+        .sheet(isPresented: $showForgotPassword) {
+            ForgotPasswordSheet(initialEmail: email.trimmingCharacters(in: .whitespacesAndNewlines))
+                .environmentObject(vm)
+        }
+    }
+
+    private func sendRegisterCode() {
+        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains("@"), trimmed.contains(".") else {
+            localError = L10n.t("请输入有效的邮箱地址。")
+            return
+        }
+        localError = nil
+        Task { await vm.sendRegistrationCode(email: trimmed) }
     }
 
     private func submit() {
@@ -178,9 +215,14 @@ struct N4WelcomeView: View {
                 localError = L10n.t("两次输入的密码不一致。")
                 return
             }
+            if vm.registerCodeRequired && verifyCode.count != 6 {
+                localError = L10n.t("请输入完整的 6 位数字验证码。")
+                return
+            }
         }
         localError = nil
-        Task { await vm.signIn(email: trimmed, password: password, isRegister: modeIndex == 1) }
+        let code = (modeIndex == 1 && vm.registerCodeRequired) ? verifyCode : ""
+        Task { await vm.signIn(email: trimmed, password: password, isRegister: modeIndex == 1, code: code) }
     }
 
     private var serverConfigSheet: some View {

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.24
+
+### 中文
+
+- **新增**：桌面端、Android 与 iOS 全面支持注册账号邮箱验证码校验、忘记密码邮箱验证码重置，以及已登录状态下的安全修改密码功能。
+- **优化**：全新设计邮箱验证码安全邮件模板，兼容主流邮箱客户端并强化防拦截与一键复制体验，同时为发信接口加入多层共享频率限制（全局/IP/单邮箱 60 秒冷却与 24 小时持久化配额）。
+- **修复**：修复远程 Agent 选择历史会话续接后聊天记录空白的问题，现可自动识别并恢复 Antigravity、Claude Code 与 Codex 的历史对话。
+- **修复**：修复 Windows 与 Linux 自动更新每次在父目录生成随机路径导致杀毒软件反复拦截的问题，现将更新目录永久固定在安装目录内。
+
+#### 技术细节
+
+- 邮箱验证码注册、重置密码与已登录修改密码：新增零外部依赖自建出站 SMTP 客户端 `internal/mailer`（强制 TLS 1.2+ STARTTLS/SMTPS、`quoted-printable` 与纯表格 XSS 过滤安全双段页眉模板）、SQLite 一次性验证码存储 `internal/store/password_reset.go` 与 `internal/store/email_verification.go`（HMAC-SHA256 摘要、60s 持久化冷却、10min 有效期、5 次错误锁定与原子化核销建号）、服务端接口 `GET /auth/capabilities`、`POST /auth/register/request-code`、`POST /auth/register`（启用 SMTP 时强制核验 6 位验证码，未配置 SMTP 的自建控制面保持向后兼容）、`POST /auth/password-reset/request`、`POST /auth/password-reset/confirm`、`POST /auth/change-password`；注册与重置密码共享 5 层出站发信限流（先单 IP 5 次/15 分钟 + 12 次/24 小时防刷，再单邮箱 60 秒持久化冷却 + 3 次/30 分钟 + 5 封/24 小时持久化上限，实际发信前校验全局 30 封/小时 + 120 封/24 小时 SQLite 持久化总上限），并同步补齐桌面端（N4/12T/极简）、Android 与 iOS 全套界面与单测。
+- 远程 Agent 历史会话续接与跨端历史恢复（L-153）：`internal/agentcli/native_agy.go` 与 `native_agy_import.go` 改为双库扫描 Antigravity CLI 与桌面客户端库并在续接前通过只读 `VACUUM INTO`/WAL 折叠安全导入隔离 CLI 目录；在 `internal/protocol/agent_cli.go` 新增 `history_load`/`history_messages` 协议并由 `internal/agentcli/history_transcript.go` 与三端（桌面/Android/iOS）完成历史对话回填；修复三端 PTY 复用判断为精确比对 `ptyConversationID == conversationID`。
+- Windows / Linux 更新暂存目录固定化（L-154）：改造 `internal/updatecache/selfupdate.go` 与新增 `cmd/deskpeer/desktop_updater.go`，将 Windows/Linux 桌面手动更新、远程一键更新与 Windows 服务无头更新全部收敛至 `<installDir>/.update-staging/{app,old}`，兼容 `.mygo-files` 清理与 Windows 占用重试，不再写入父目录或生成随机目录名，启动时通过带 `.in-progress` 保护的 `CleanStagingLeftoversAsync` 回收旧二进制；macOS 保持 `mygo.Updater` 用于 `.app` 整包替换。
+
+### English
+
+- **New**: added email verification code checks for account registration, email OTP password reset, and logged-in password change across Desktop, Android, and iOS.
+- **Improved**: redesigned verification emails with a clean two-tone security layout compatible with major email clients, and added multi-tier rate limiting (cooldowns plus hourly/daily caps).
+- **Fixed**: fixed resuming a remote Agent history session showing a blank conversation; Antigravity, Claude Code, and Codex history messages now restore cleanly across all platforms.
+- **Fixed**: fixed Windows and Linux auto-updates creating a new randomized directory next to the install folder on every update, keeping update staging fixed inside the install folder so antivirus exclusions persist.
+
+#### Technical Details
+
+- Email OTP registration, password reset & authenticated password change: added zero-dependency TLS 1.2+ SMTP client `internal/mailer` (STARTTLS/SMTPS, `quoted-printable`, table-based XSS-filter-safe two-tone security template), SQLite OTP stores `internal/store/password_reset.go` and `internal/store/email_verification.go` (HMAC-SHA256 digest, persistent 60s cooldown, 10m TTL, 5-attempt lockout, atomic registration consumption), and server endpoints `/auth/capabilities`, `/auth/register/request-code`, `/auth/register` (enforces 6-digit OTP when SMTP is configured while preserving direct registration for SMTP-less self-hosted deployments), `/auth/password-reset/request`, `/auth/password-reset/confirm`, and `/auth/change-password`; registration and password reset share 5-layer outbound mail throttling (5/15m + 12/24h per IP checked first, 60s persistent cooldown + 3/30m + persistent 5/24h per email, and 30/h + persistent 120/24h global actual-send caps), across Desktop (N4/12T/Minimal), Android, and iOS.
+- Remote Agent history restoration (L-153): updated `internal/agentcli/native_agy.go` and `native_agy_import.go` to scan both Antigravity CLI and client DBs and safely import client trajectories via read-only `VACUUM INTO` / WAL folding before `agy --conversation`; added `history_load` / `history_messages` framing (`< 56 KiB`) across host, Desktop, Android, and iOS; tightened PTY reuse to exact `ptyConversationID == conversationID`.
+- Fixed in-directory update staging on Windows & Linux (L-154): refactored `internal/updatecache/selfupdate.go` and added `cmd/deskpeer/desktop_updater.go` so all Windows/Linux manual, remote-desktop, and headless-service updates stage inside `<installDir>/.update-staging/{app,old}` with `.mygo-files` pruning, Windows sharing-violation rename retries, and `.in-progress`-guarded startup cleanup, while keeping macOS `.app` bundle replacement on `mygo.Updater`.
+
 ## 0.1.23
 
 ### 中文

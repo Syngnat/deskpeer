@@ -90,6 +90,10 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 				ui.Column(c).WidthPercent(100).MaxWidth(448).Gap(12).Children(func() {
 					authCard := elevatedCard(c, p, 22, 24, 13, func() {
 						if craftedSegmentedFull(c, p, &a.authMode, tr("Account access"), "Sign in", "Create account", "Mobile QR Login") {
+							a.authResetOpen = false
+							a.authResetErr = ""
+							a.authResetInfo = ""
+							a.authNotice = ""
 							a.err = ""
 							a.qrAuthErr = ""
 							if a.authMode != authModeQR {
@@ -97,9 +101,12 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 							} else if a.qrAuthStart.QRID == "" && !a.qrAuthBusy {
 								a.startQRAuthFlow()
 							}
+							if a.authMode == authModeRegister {
+								a.refreshAuthCapabilitiesAsync()
+							}
 						}
 
-						if a.err != "" && !qrMode {
+						if a.err != "" && !qrMode && !a.authResetOpen {
 							errTitle := "Unable to sign in"
 							if registering {
 								errTitle = "Unable to create account"
@@ -108,14 +115,36 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 							motion.ApplyCollapseTransition(errWrap, "12t-auth-err", rm).Children(func() {
 								errorBanner(c, p, errTitle, a.err)
 							})
+						} else if a.authNotice != "" && !qrMode && !registering && !a.authResetOpen {
+							noticeWrap := ui.Column(c).WidthPercent(100)
+							motion.ApplyCollapseTransition(noticeWrap, "12t-auth-notice", rm).Children(func() {
+								ui.Row(c).WidthPercent(100).Padding(9, 12).Radius(8).Background(p.SuccessSoft).Border(1, p.Success).Gap(8).AlignItems(ui.Center).Children(func() {
+									ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(p.Success).Shrink(0)
+									ui.Text(c, a.authNotice).FontSize(11).TextColor(p.Text).Grow(1)
+								})
+							})
+						} else if a.authRegCodeInfo != "" && !qrMode && registering && !a.authResetOpen {
+							infoWrap := ui.Column(c).WidthPercent(100)
+							motion.ApplyCollapseTransition(infoWrap, "12t-auth-reg-info", rm).Children(func() {
+								ui.Row(c).WidthPercent(100).Padding(9, 12).Radius(8).Background(p.SuccessSoft).Border(1, p.Success).Gap(8).AlignItems(ui.Center).Children(func() {
+									ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(p.Success).Shrink(0)
+									ui.Text(c, a.authRegCodeInfo).FontSize(11).LineHeight(1.4).TextColor(p.Text).Grow(1)
+								})
+							})
 						}
 
 						bodyKind := "credentials"
-						if qrMode {
+						if a.authResetOpen {
+							bodyKind = "reset"
+						} else if qrMode {
 							bodyKind = "qr"
 						}
 						authBody := ui.Column(c).WidthPercent(100).Gap(13)
 						motion.ApplyContentSwap(authBody, "12t-auth-body:"+bodyKind, rm).Children(func() {
+							if a.authResetOpen {
+								a.resetPasswordContent12T(c, p, rm)
+								return
+							}
 							if qrMode {
 								a.qrLoginTabContent(c, p)
 								return
@@ -136,7 +165,19 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 									})
 								})
 
-								tField(c, "Password", func() {
+								ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
+									ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+										tText(c, "Password").FontSize(11).FontWeight(600).TextColor(p.TextMuted).Grow(1)
+										if !registering {
+											fbtn := ui.ButtonBase(c).Label(tr("Forgot password?")).Radius(4).Padding(0, 4)
+											fbtn.Children(func() {
+												tText(c, "Forgot password?").FontSize(11).FontWeight(600).TextColor(p.Accent)
+											})
+											if fbtn.Clicked() {
+												a.openPasswordReset()
+											}
+										}
+									})
 									passwordInputField(c, p, &a.password, passwordInputOptions{
 										Label:       "Password",
 										Placeholder: "Enter your password",
@@ -169,6 +210,7 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 											})
 										})
 									})
+									a.registerCodeField12T(c, p, rm)
 								}
 							})
 

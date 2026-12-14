@@ -10,6 +10,7 @@ struct N4SettingsView: View {
     @State private var serverInput = ""
     @State private var qrInput = ""
     @State private var showQrSheet = false
+    @State private var showChangePassword = false
     @FocusState private var focusedField: Field?
 
     private enum Field { case qr, server }
@@ -44,6 +45,11 @@ struct N4SettingsView: View {
                     if vm.user == nil {
                         Spacer().frame(height: N4TokensGen.spaceS3)
                         DeskPeerButton(label: L10n.t("登录 / 注册账号"), action: onOpenSignIn)
+                    } else {
+                        Spacer().frame(height: N4TokensGen.spaceS3)
+                        DeskPeerButton(label: L10n.t("修改密码"), variant: .secondary, icon: "key.horizontal") {
+                            showChangePassword = true
+                        }
                     }
                 }
 
@@ -285,6 +291,10 @@ struct N4SettingsView: View {
             if let release = vm.updateState.available {
                 UpdatePromptSheet(release: release)
             }
+        }
+        .sheet(isPresented: $showChangePassword) {
+            ChangePasswordSheet()
+                .environmentObject(vm)
         }
     }
 }

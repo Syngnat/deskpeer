@@ -36,7 +36,7 @@ class ScreenVisualTest {
                 WelcomeScreen(
                     uiState = AppUiState(booting = false, serverUrl = "https://signal.syngnat.top:8443"),
                     onLogin = { _, _ -> },
-                    onRegister = { _, _ -> },
+                    onRegister = { _, _, _ -> },
                     onGuest = {},
                 )
             }
@@ -51,7 +51,7 @@ class ScreenVisualTest {
                 WelcomeScreen(
                     uiState = AppUiState(booting = false, serverUrl = "https://signal.syngnat.top:8443"),
                     onLogin = { _, _ -> },
-                    onRegister = { _, _ -> },
+                    onRegister = { _, _, _ -> },
                     onGuest = {},
                     onSaveServer = {},
                 )

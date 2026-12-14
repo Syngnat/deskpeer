@@ -543,6 +543,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "deskpeer-agent: unknown command %q\n", args[0])
 		os.Exit(2)
 	}
+	cleanAgentUpdateLeftoversAsync()
 	if err := run(); err != nil {
 		writeAgentExitError(err)
 		if errors.Is(err, errAgentAlreadyRunning) {

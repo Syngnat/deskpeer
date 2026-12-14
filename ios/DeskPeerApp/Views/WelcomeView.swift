@@ -11,12 +11,15 @@ struct WelcomeView: View {
     @State private var email = ""
     @State private var password = ""
     @State private var confirmPassword = ""
+    @State private var verifyCode = ""
     @State private var showPassword = false
     @State private var emailError: String?
     @State private var passwordError: String?
     @State private var confirmError: String?
+    @State private var codeError: String?
     @State private var showServerSheet = false
     @State private var showGuestSheet = false
+    @State private var showForgotPassword = false
     @State private var serverInput = ""
 
     private var serverHostDisplay: String {
@@ -131,6 +134,22 @@ struct WelcomeView: View {
                         }
                     }
 
+                    if !isRegister {
+                        HStack {
+                            Spacer()
+                            Button {
+                                showForgotPassword = true
+                            } label: {
+                                Text(L10n.t("忘记密码？"))
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(p.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(vm.isBusy)
+                        }
+                        .padding(.top, 8)
+                    }
+
                     if isRegister {
                         Spacer().frame(height: 8)
                         Text("至少 6 个字符，不能包含空格")
@@ -148,6 +167,13 @@ struct WelcomeView: View {
                                 }
                             }
                             .onChange(of: confirmPassword) { _ in confirmError = nil }
+                        }
+                        if vm.registerCodeRequired {
+                            Spacer().frame(height: 12)
+                            RegistrationCodeFieldRow(code: $verifyCode, error: codeError) {
+                                sendRegisterCode()
+                            }
+                            .onChange(of: verifyCode) { _ in codeError = nil }
                         }
                     }
 
@@ -229,6 +255,11 @@ struct WelcomeView: View {
         .sheet(isPresented: $showServerSheet) {
             serverSheet
         }
+        .sheet(isPresented: $showForgotPassword) {
+            ForgotPasswordSheet(initialEmail: email.trimmingCharacters(in: .whitespacesAndNewlines))
+                .environmentObject(vm)
+                .environment(\.deskPeerPalette, p)
+        }
     }
 
     private var serverSheet: some View {
@@ -306,6 +337,14 @@ struct WelcomeView: View {
         emailError = nil
         passwordError = nil
         confirmError = nil
+        codeError = nil
+    }
+
+    private func sendRegisterCode() {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        emailError = trimmedEmail.isEmpty ? "请输入邮箱。" : (!trimmedEmail.contains("@") ? "请输入有效邮箱。" : nil)
+        guard emailError == nil else { return }
+        Task { await vm.sendRegistrationCode(email: trimmedEmail) }
     }
 
     private func submit() {
@@ -321,7 +360,9 @@ struct WelcomeView: View {
             passwordError = nil
         }
         confirmError = (isRegister && confirmPassword != password) ? "两次密码不一致。" : nil
-        guard emailError == nil, passwordError == nil, confirmError == nil else { return }
-        Task { await vm.signIn(email: trimmedEmail, password: password, isRegister: isRegister) }
+        codeError = (isRegister && vm.registerCodeRequired && verifyCode.count != 6) ? L10n.t("请输入完整的 6 位数字验证码。") : nil
+        guard emailError == nil, passwordError == nil, confirmError == nil, codeError == nil else { return }
+        let code = (isRegister && vm.registerCodeRequired) ? verifyCode : ""
+        Task { await vm.signIn(email: trimmedEmail, password: password, isRegister: isRegister, code: code) }
     }
 }

@@ -514,7 +514,7 @@ extension WebRTCSessionEngine {
                         !current.ptyExited &&
                         self.agentPtyOpenedAgentId == current.selectedAgentId &&
                         AgentPathHelper.pathsEqual(self.agentPtyOpenedCwd, current.selectedCwd) &&
-                        (self.agentPtyOpenedConvId == current.conversationId || self.agentPtyOpenedConvId.isEmpty)
+                        self.agentPtyOpenedConvId == current.conversationId
                 }
                 var next = self.state
                 next.agentState.interactionMode = .pty
@@ -570,7 +570,24 @@ extension WebRTCSessionEngine {
             self.cancelPendingAgentUploadsOnHost(self.state.agentState.pendingAttachments)
             var next = self.state
             next.agentState = AgentStreamReducer.openHistory(state: next.agentState, item: item)
+            let convId = next.agentState.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+            var historyLoadMsg: AgentMessage?
+            if !convId.isEmpty {
+                let reqId = Wire.newId()
+                next.agentState.pendingHistoryLoadRequestId = reqId
+                historyLoadMsg = AgentMessage(
+                    type: AgentMessage.typeHistoryLoad,
+                    requestId: reqId,
+                    agentId: next.agentState.selectedAgentId.isEmpty ? nil : next.agentState.selectedAgentId,
+                    cwd: next.agentState.selectedCwd.isEmpty ? nil : next.agentState.selectedCwd,
+                    conversationId: convId,
+                    limit: 40
+                )
+            }
             self.state = next
+            if let historyLoadMsg {
+                _ = self.sendAgentMessage(historyLoadMsg)
+            }
             if next.agentState.interactionMode == .pty {
                 self.reopenAgentPtyOnMain()
             } else {

@@ -20,7 +20,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.core.model.AccountPreferences
+import top.syngnat.deskpeer.core.model.AuthCapabilitiesResponse
 import top.syngnat.deskpeer.core.model.AuthResponse
+import top.syngnat.deskpeer.core.model.ChangePasswordBody
+import top.syngnat.deskpeer.core.model.ChangePasswordResponse
 import top.syngnat.deskpeer.core.model.CreateDeviceRequest
 import top.syngnat.deskpeer.core.model.CustomIceConstants
 import top.syngnat.deskpeer.core.model.CustomIceRequest
@@ -28,6 +31,9 @@ import top.syngnat.deskpeer.core.model.CustomIceResponse
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.DeviceListResponse
 import top.syngnat.deskpeer.core.model.DevicePatch
+import top.syngnat.deskpeer.core.model.PasswordResetConfirmBody
+import top.syngnat.deskpeer.core.model.PasswordResetRequestBody
+import top.syngnat.deskpeer.core.model.PasswordResetRequestResponse
 import top.syngnat.deskpeer.core.model.RemoteUpdateAllRequest
 import top.syngnat.deskpeer.core.model.RemoteUpdateAllResponse
 import top.syngnat.deskpeer.core.model.RemoteUpdateDeviceRequest
@@ -49,6 +55,7 @@ class ApiException(
     val status: Int,
     val code: String,
     override val message: String,
+    val retryAfterSec: Int? = null,
 ) : IOException(message)
 
 data class GuestSession(
@@ -151,14 +158,80 @@ class ApiClient(private val secureStore: SecureStore) {
         return response.user
     }
 
-    suspend fun register(email: String, password: String): User {
+    suspend fun fetchAuthCapabilities(): AuthCapabilitiesResponse {
+        return request(
+            method = "GET",
+            path = "/api/v1/auth/capabilities",
+            authenticated = false,
+            allowRefresh = false,
+        )
+    }
+
+    suspend fun requestRegistrationCode(email: String, locale: String): PasswordResetRequestResponse {
+        return request(
+            method = "POST",
+            path = "/api/v1/auth/register/request-code",
+            body = PasswordResetRequestBody(email = email.trim(), locale = locale.trim()),
+            authenticated = false,
+            allowRefresh = false,
+        )
+    }
+
+    suspend fun register(email: String, password: String, code: String = ""): User {
+        val payload = linkedMapOf(
+            "email" to email.trim(),
+            "password" to password,
+        )
+        val trimmedCode = code.trim()
+        if (trimmedCode.isNotEmpty()) {
+            payload["code"] = trimmedCode
+        }
         val response = request<AuthResponse>(
             method = "POST",
             path = "/api/v1/auth/register",
-            body = mapOf("email" to email.trim(), "password" to password),
+            body = payload,
             authenticated = false,
         )
         applyAuth(response)
+        secureStore.setLastEmail(response.user.email)
+        return response.user
+    }
+
+    suspend fun requestPasswordReset(email: String, locale: String): PasswordResetRequestResponse {
+        return request(
+            method = "POST",
+            path = "/api/v1/auth/password-reset/request",
+            body = PasswordResetRequestBody(email = email.trim(), locale = locale.trim()),
+            authenticated = false,
+            allowRefresh = false,
+        )
+    }
+
+    suspend fun confirmPasswordReset(email: String, code: String, newPassword: String) {
+        request<Unit>(
+            method = "POST",
+            path = "/api/v1/auth/password-reset/confirm",
+            body = PasswordResetConfirmBody(
+                email = email.trim(),
+                code = code.trim(),
+                newPassword = newPassword,
+            ),
+            authenticated = false,
+            allowRefresh = false,
+        )
+    }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String): User {
+        val response = request<ChangePasswordResponse>(
+            method = "POST",
+            path = "/api/v1/auth/change-password",
+            body = ChangePasswordBody(
+                currentPassword = currentPassword,
+                newPassword = newPassword,
+            ),
+            authenticated = true,
+        )
+        applyAuth(response.toAuthResponse())
         secureStore.setLastEmail(response.user.email)
         return response.user
     }
@@ -495,27 +568,30 @@ class ApiClient(private val secureStore: SecureStore) {
                 else -> accessToken
             }
             val response = executeRaw(method, path, body, token)
-            if (response.code == 401 && authenticated && guest == null && allowRefresh && !refreshed) {
-                response.close()
-                refreshed = true
-                refreshMutex.withLock {
-                    if (accessToken == token || !hasFreshAccessToken()) refreshLocked()
-                }
-                continue
-            }
-            val result: T = response.use {
-                val text = it.body?.string().orEmpty()
-                if (!it.isSuccessful) {
-                    throw parseError(it.code, text)
-                }
-                when {
-                    T::class == Unit::class -> {
-                        @Suppress("UNCHECKED_CAST")
-                        Unit as T
+            val statusCode = response.code
+            val retryAfterHeader = response.header("Retry-After")
+            val text = response.use { it.body?.string().orEmpty() }
+            if (statusCode == 401 && authenticated && guest == null && allowRefresh && !refreshed) {
+                val parsed = parseError(statusCode, text, retryAfterHeader)
+                if (parsed.code != "invalid_current_password") {
+                    refreshed = true
+                    refreshMutex.withLock {
+                        if (accessToken == token || !hasFreshAccessToken()) refreshLocked()
                     }
-                    text.isBlank() -> throw ApiException(it.code, "empty_response", "The server returned an empty response")
-                    else -> json.decodeFromString<T>(text)
+                    continue
                 }
+                throw parsed
+            }
+            if (statusCode !in 200..299) {
+                throw parseError(statusCode, text, retryAfterHeader)
+            }
+            val result: T = when {
+                T::class == Unit::class -> {
+                    @Suppress("UNCHECKED_CAST")
+                    Unit as T
+                }
+                text.isBlank() -> throw ApiException(statusCode, "empty_response", "The server returned an empty response")
+                else -> json.decodeFromString<T>(text)
             }
             return@withContext result
         }
@@ -546,18 +622,8 @@ class ApiClient(private val secureStore: SecureStore) {
     }
 
     private fun serializeBody(body: Any): String = serializeRequestBody(json, body)
-    private fun parseError(status: Int, text: String): ApiException {
-        return runCatching {
-            val element = json.parseToJsonElement(text)
-            val obj = element as? kotlinx.serialization.json.JsonObject
-            val err = obj?.get("error") as? kotlinx.serialization.json.JsonObject
-            val code = (err?.get("code") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
-            val message = (err?.get("message") as? kotlinx.serialization.json.JsonPrimitive)?.content
-            ApiException(status, code, message ?: "Request failed")
-        }.getOrElse {
-            ApiException(status, "http_$status", text.ifBlank { "Request failed with HTTP $status" })
-        }
-    }
+    private fun parseError(status: Int, text: String, retryAfterHeader: String? = null): ApiException =
+        parseApiError(json, status, text, retryAfterHeader)
 
     companion object {
         private val QR_ID_REGEX = Regex("^[A-Za-z0-9._-]{4,128}$")
@@ -566,6 +632,26 @@ class ApiClient(private val secureStore: SecureStore) {
             ignoreUnknownKeys = true
             encodeDefaults = true
             explicitNulls = false
+        }
+
+        internal fun parseApiError(
+            json: Json,
+            status: Int,
+            text: String,
+            retryAfterHeader: String? = null,
+        ): ApiException {
+            val headerRetry = retryAfterHeader?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+            return runCatching {
+                val element = json.parseToJsonElement(text)
+                val obj = element as? kotlinx.serialization.json.JsonObject
+                val err = obj?.get("error") as? kotlinx.serialization.json.JsonObject
+                val code = (err?.get("code") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                val message = (err?.get("message") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                val bodyRetry = (obj?.get("retry_after_sec") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()?.takeIf { it > 0 }
+                ApiException(status, code, message ?: "Request failed", bodyRetry ?: headerRetry)
+            }.getOrElse {
+                ApiException(status, "http_$status", text.ifBlank { "Request failed with HTTP $status" }, headerRetry)
+            }
         }
 
         internal fun serializeRequestBody(json: Json, body: Any): String = when (body) {
@@ -577,6 +663,9 @@ class ApiClient(private val secureStore: SecureStore) {
             is WakeDeviceRequest -> json.encodeToString(WakeDeviceRequest.serializer(), body)
             is RemoteUpdateDeviceRequest -> json.encodeToString(RemoteUpdateDeviceRequest.serializer(), body)
             is RemoteUpdateAllRequest -> json.encodeToString(RemoteUpdateAllRequest.serializer(), body)
+            is PasswordResetRequestBody -> json.encodeToString(PasswordResetRequestBody.serializer(), body)
+            is PasswordResetConfirmBody -> json.encodeToString(PasswordResetConfirmBody.serializer(), body)
+            is ChangePasswordBody -> json.encodeToString(ChangePasswordBody.serializer(), body)
             is Map<*, *> -> buildJsonObject {
                 body.forEach { (key, value) ->
                     if (key is String && value != null) {

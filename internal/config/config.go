@@ -12,34 +12,41 @@ import (
 )
 
 type Config struct {
-	Dev                  bool
-	Listen               string
-	DatabasePath         string
-	PublicURL            string
-	TLSCert              string
-	TLSKey               string
-	TURNSecret           string
-	DataKey              string
-	STUNURLs             []string
-	STUNListenAddrs      []string
-	STUNAltListen        string
-	TURNURLs             []string
-	TURNLabels           map[string]string
-	TURNMaxKbps          map[string]int
-	TCPRelayMux          bool
-	TCPRelayListen       string
-	TCPRelayTLSCert      string
-	TCPRelayTLSKey       string
-	TCPRelayPublicIP     string
-	TCPRelayMaxKbps      int
-	TCPRelayRealm        string
-	AccessTTL            time.Duration
-	RefreshTTL           time.Duration
-	EnrollmentTTL        time.Duration
-	TURNTTL              time.Duration
-	RegistrationOpen     bool
-	TrustCloudflareProxy bool
-	TrustedProxies       []string
+	Dev                    bool
+	Listen                 string
+	DatabasePath           string
+	PublicURL              string
+	TLSCert                string
+	TLSKey                 string
+	TURNSecret             string
+	DataKey                string
+	STUNURLs               []string
+	STUNListenAddrs        []string
+	STUNAltListen          string
+	TURNURLs               []string
+	TURNLabels             map[string]string
+	TURNMaxKbps            map[string]int
+	TCPRelayMux            bool
+	TCPRelayListen         string
+	TCPRelayTLSCert        string
+	TCPRelayTLSKey         string
+	TCPRelayPublicIP       string
+	TCPRelayMaxKbps        int
+	TCPRelayRealm          string
+	AccessTTL              time.Duration
+	RefreshTTL             time.Duration
+	EnrollmentTTL          time.Duration
+	TURNTTL                time.Duration
+	RegistrationOpen       bool
+	TrustCloudflareProxy   bool
+	TrustedProxies         []string
+	SMTPHost               string
+	SMTPPort               int
+	SMTPUsername           string
+	SMTPPassword           string
+	SMTPFrom               string
+	SMTPTimeout            time.Duration
+	SMTPInsecureSkipVerify bool
 }
 
 type RelayConfig struct {
@@ -59,36 +66,61 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	smtpPort, err := envNonNegativeInt("DESKPEER_SMTP_PORT", 587)
+	if err != nil {
+		return Config{}, err
+	}
 	turnURLsEnvSet := strings.TrimSpace(os.Getenv("DESKPEER_TURN_URLS")) != ""
 	cfg := Config{
-		Dev:                  envBool("DESKPEER_DEV", false),
-		Listen:               envString("DESKPEER_LISTEN", "127.0.0.1:8080"),
-		DatabasePath:         envString("DESKPEER_DB", "./data/deskpeer.db"),
-		PublicURL:            strings.TrimRight(envString("DESKPEER_PUBLIC_URL", ""), "/"),
-		TLSCert:              envString("DESKPEER_TLS_CERT", ""),
-		TLSKey:               envString("DESKPEER_TLS_KEY", ""),
-		TURNSecret:           envString("DESKPEER_TURN_SECRET", ""),
-		DataKey:              envString("DESKPEER_DATA_KEY", ""),
-		STUNURLs:             splitList(envString("DESKPEER_STUN_URLS", "stun:stun.syngnat.top:3478")),
-		STUNListenAddrs:      splitList(envString("DESKPEER_STUN_LISTEN", "")),
-		STUNAltListen:        envString("DESKPEER_STUN_ALT_LISTEN", ""),
-		TURNURLs:             splitList(envString("DESKPEER_TURN_URLS", "turn:turn.syngnat.top:3478?transport=udp,turn:turn.syngnat.top:3478?transport=tcp,turns:turn.syngnat.top:5349?transport=tcp")),
-		TURNLabels:           parseTURNLabels(envString("DESKPEER_TURN_LABELS", "")),
-		TURNMaxKbps:          parseTURNMaxKbps(envString("DESKPEER_TURN_MAX_KBPS", "")),
-		TCPRelayMux:          envBool("DESKPEER_TCP_RELAY_MUX", false),
-		TCPRelayListen:       envString("DESKPEER_TCP_RELAY_LISTEN", ""),
-		TCPRelayTLSCert:      envString("DESKPEER_TCP_RELAY_TLS_CERT", ""),
-		TCPRelayTLSKey:       envString("DESKPEER_TCP_RELAY_TLS_KEY", ""),
-		TCPRelayPublicIP:     envString("DESKPEER_TCP_RELAY_PUBLIC_IP", ""),
-		TCPRelayMaxKbps:      tcpRelayMaxKbps,
-		TCPRelayRealm:        envString("DESKPEER_TCP_RELAY_REALM", "deskpeer"),
-		AccessTTL:            envDuration("DESKPEER_ACCESS_TTL", 15*time.Minute),
-		RefreshTTL:           envDuration("DESKPEER_REFRESH_TTL", 30*24*time.Hour),
-		EnrollmentTTL:        envDuration("DESKPEER_ENROLLMENT_TTL", 10*time.Minute),
-		TURNTTL:              envDuration("DESKPEER_TURN_TTL", 12*time.Hour),
-		RegistrationOpen:     envBool("DESKPEER_REGISTRATION_OPEN", true),
-		TrustCloudflareProxy: envBool("DESKPEER_TRUST_CF_PROXY", false),
-		TrustedProxies:       splitList(envString("DESKPEER_TRUSTED_PROXIES", "")),
+		Dev:                    envBool("DESKPEER_DEV", false),
+		Listen:                 envString("DESKPEER_LISTEN", "127.0.0.1:8080"),
+		DatabasePath:           envString("DESKPEER_DB", "./data/deskpeer.db"),
+		PublicURL:              strings.TrimRight(envString("DESKPEER_PUBLIC_URL", ""), "/"),
+		TLSCert:                envString("DESKPEER_TLS_CERT", ""),
+		TLSKey:                 envString("DESKPEER_TLS_KEY", ""),
+		TURNSecret:             envString("DESKPEER_TURN_SECRET", ""),
+		DataKey:                envString("DESKPEER_DATA_KEY", ""),
+		STUNURLs:               splitList(envString("DESKPEER_STUN_URLS", "stun:stun.syngnat.top:3478")),
+		STUNListenAddrs:        splitList(envString("DESKPEER_STUN_LISTEN", "")),
+		STUNAltListen:          envString("DESKPEER_STUN_ALT_LISTEN", ""),
+		TURNURLs:               splitList(envString("DESKPEER_TURN_URLS", "turn:turn.syngnat.top:3478?transport=udp,turn:turn.syngnat.top:3478?transport=tcp,turns:turn.syngnat.top:5349?transport=tcp")),
+		TURNLabels:             parseTURNLabels(envString("DESKPEER_TURN_LABELS", "")),
+		TURNMaxKbps:            parseTURNMaxKbps(envString("DESKPEER_TURN_MAX_KBPS", "")),
+		TCPRelayMux:            envBool("DESKPEER_TCP_RELAY_MUX", false),
+		TCPRelayListen:         envString("DESKPEER_TCP_RELAY_LISTEN", ""),
+		TCPRelayTLSCert:        envString("DESKPEER_TCP_RELAY_TLS_CERT", ""),
+		TCPRelayTLSKey:         envString("DESKPEER_TCP_RELAY_TLS_KEY", ""),
+		TCPRelayPublicIP:       envString("DESKPEER_TCP_RELAY_PUBLIC_IP", ""),
+		TCPRelayMaxKbps:        tcpRelayMaxKbps,
+		TCPRelayRealm:          envString("DESKPEER_TCP_RELAY_REALM", "deskpeer"),
+		AccessTTL:              envDuration("DESKPEER_ACCESS_TTL", 15*time.Minute),
+		RefreshTTL:             envDuration("DESKPEER_REFRESH_TTL", 30*24*time.Hour),
+		EnrollmentTTL:          envDuration("DESKPEER_ENROLLMENT_TTL", 10*time.Minute),
+		TURNTTL:                envDuration("DESKPEER_TURN_TTL", 12*time.Hour),
+		RegistrationOpen:       envBool("DESKPEER_REGISTRATION_OPEN", true),
+		TrustCloudflareProxy:   envBool("DESKPEER_TRUST_CF_PROXY", false),
+		TrustedProxies:         splitList(envString("DESKPEER_TRUSTED_PROXIES", "")),
+		SMTPHost:               strings.TrimSpace(envString("DESKPEER_SMTP_HOST", "")),
+		SMTPPort:               smtpPort,
+		SMTPUsername:           strings.TrimSpace(envString("DESKPEER_SMTP_USERNAME", "")),
+		SMTPPassword:           envString("DESKPEER_SMTP_PASSWORD", ""),
+		SMTPFrom:               strings.TrimSpace(envString("DESKPEER_SMTP_FROM", "")),
+		SMTPTimeout:            envDuration("DESKPEER_SMTP_TIMEOUT", 15*time.Second),
+		SMTPInsecureSkipVerify: envBool("DESKPEER_SMTP_INSECURE_SKIP_VERIFY", false),
+	}
+	if cfg.SMTPHost != "" {
+		if cfg.SMTPPort <= 0 || cfg.SMTPPort > 65535 {
+			return Config{}, errors.New("DESKPEER_SMTP_PORT must be between 1 and 65535")
+		}
+		if cfg.SMTPFrom == "" {
+			cfg.SMTPFrom = cfg.SMTPUsername
+		}
+		if cfg.SMTPFrom == "" {
+			return Config{}, errors.New("DESKPEER_SMTP_FROM (or DESKPEER_SMTP_USERNAME) is required when DESKPEER_SMTP_HOST is set")
+		}
+		if cfg.SMTPTimeout <= 0 {
+			cfg.SMTPTimeout = 15 * time.Second
+		}
 	}
 	if cfg.PublicURL == "" {
 		if cfg.TLSCert != "" {
@@ -161,6 +193,10 @@ func LoadRelay() (RelayConfig, error) {
 
 func (c Config) TLSConfigured() bool {
 	return c.TLSCert != "" && c.TLSKey != ""
+}
+
+func (c Config) SMTPConfigured() bool {
+	return strings.TrimSpace(c.SMTPHost) != "" && strings.TrimSpace(c.SMTPFrom) != ""
 }
 
 func (c Config) TCPRelayTLSConfigured() bool {

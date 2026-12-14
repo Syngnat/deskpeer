@@ -77,6 +77,7 @@ Go 单进程控制面，部署在腾讯云广州 `43.139.148.5`：
 - `:8443/tcp` 提供 REST API 和 WebSocket。
 - SQLite WAL 数据库，默认存放于 `/var/lib/deskpeer/deskpeer.db`。
 - 账号密码使用 Argon2id；访问令牌使用短期 JWT，刷新令牌只存哈希。
+- 支持可选自建出站 SMTP（`DESKPEER_SMTP_HOST`/`PORT`/`USERNAME`/`PASSWORD`/`FROM`，`internal/mailer`，强制 TLS 1.2+ STARTTLS/SMTPS，无外部依赖）用于邮箱 6 位验证码重置密码（防账号枚举、60 秒冷却、10 分钟有效、5 次错误锁定、HMAC-SHA256 摘要存储并在重置成功后吊销全部历史令牌），以及已登录状态下的修改密码（校验当前密码后吊销其他设备会话并为当前设备轮换新令牌）。
 - 登录和注册在读取凭据前按来源 IP 限流（登录 20 次/5 分钟，注册 10 次/30 分钟）；注册时拒绝已知一次性邮箱域名；邮箱和密码长度在哈希与查询前校验；SQLite 查询全部使用参数绑定，不拼接用户输入。
 - 设备使用 Ed25519 身份密钥；设备注册时绑定用户。设备记录区分 `controller` 与 `target`：控制端身份在登录后静默注册并从所有客户端设备列表隐藏；被控端 Agent 启动时自动注册 `target` 设备，UI 只显示本机 Agent 状态，不再要求手动“注册本机”。
 - 生成 coturn 的短期 HMAC 凭证，不向客户端下发长期 TURN 密码。
@@ -205,7 +206,12 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 所有接口前缀 `/api/v1`，JSON，TLS 1.2+：
 
 - `POST /auth/login`
-- `POST /auth/register`
+- `POST /auth/register/request-code`（开启注册且配置 SMTP 时，按共享 5 层发信限流向未注册非一次性邮箱发送 6 位注册验证码，60 秒冷却、10 分钟有效）
+- `POST /auth/register`（配置 SMTP 时强制校验并原子核销 6 位注册邮箱验证码后建号；未配置 SMTP 时允许直接注册）
+- `GET /auth/capabilities`（返回是否启用邮箱找回密码 `password_reset_enabled`、是否开启注册邮箱验证码 `register_email_verification_required` 及注册开关 `registration_open`）
+- `POST /auth/password-reset/request`（与注册发码共享全局/IP/单邮箱多层频率限制与 60 秒持久化冷却发送 6 位邮箱验证码，未知邮箱返回同结构防枚举）
+- `POST /auth/password-reset/confirm`（校验 6 位验证码与新密码，更新 Argon2id 哈希并吊销该账号全部历史令牌）
+- `POST /auth/change-password`（已登录 Bearer 鉴权，校验当前密码后更新密码、吊销旧令牌并向当前设备返回轮换后的新令牌对）
 - `POST /auth/refresh`
 - `POST /auth/agent-session`（Bearer 鉴权，为同机 `DeskPeerService` 独立签发 `access_token` / `refresh_token`，避免与桌面端共享单次旋转刷新令牌）
 - `POST /auth/logout`
@@ -411,10 +417,10 @@ type Frame struct {
 无视频流、严格白名单隔离的远程 AI Agent CLI 会话（`session_kind = "agent"`），覆盖 macOS / Linux / Windows 被控端以及 Desktop（Classic 12T + N4）、Android（N4）与 iOS（N4）控制端：
 
 - **信令与权限锁定**：控制端在 `session.request` 携带 `session_kind: "agent"`，`deskpeer-server` 在 `prepareAndValidateSessionRequest` 中以原始 JSON map 仅覆写服务端鉴权后的 `controller_*` 字段、原样保留 `session_kind` 及未来扩展字段（**遵循 `L-012`**：发版时须先部署包含该改动的 `deskpeer-server`，否则旧版服务端重序列化会剥离 `session_kind`）；开启了本地策略的被控端在 `client.hello` 通告 `agent_cli` 能力，并以 `Headless: true`、`session_kind: "agent"` 及最小权限集 `Permissions.AgentCLI`（`AgentOnlyPermissions()`）接受。进入 `agentOnly` 会话后，双方跳过全部 RTP 视频轨与首帧 watchdog，被控端跳过隐私黑屏与 Windows 锁屏自动解锁，并在通道层硬拒绝 `input`、`pointer`、`clipboard`、`files`、`audio-*` 与自由登录 Shell `terminal`。
-- **线缆协议（`DataChannelAgent = "agent"`）**：定义于 `internal/protocol/agent_cli.go`（与 Android `ProtocolModels.kt`、iOS `ProtocolModels.swift` 对齐，单帧严格 `≤ 58 KiB < 64 KiB`、PTY 原始块 `≤ 42 KiB` Base64），覆盖 `catalog`、`list_dirs`/`dirs`、`run`/`cancel`/`event`（9 类统一 `AgentStreamEvent`）、`history_list`/`history` 以及受限 `pty_open`/`pty_ready`/`pty_input`/`pty_output`/`pty_resize`/`pty_close`/`pty_exit`。
+- **线缆协议（`DataChannelAgent = "agent"`）**：定义于 `internal/protocol/agent_cli.go`（与 Android `ProtocolModels.kt`、iOS `ProtocolModels.swift` 对齐，单帧严格 `≤ 58 KiB < 64 KiB`、PTY 原始块 `≤ 42 KiB` Base64），覆盖 `catalog`、`list_dirs`/`dirs`、`run`/`cancel`/`event`（9 类统一 `AgentStreamEvent`）、`history_list`/`history`、`history_load`/`history_messages`（按权限隔离与单帧预算恢复 Antigravity / Claude Code / Codex 历史对话记录）以及受限 `pty_open`/`pty_ready`/`pty_input`/`pty_output`/`pty_resize`/`pty_close`/`pty_exit`。
 - **被控端引擎与安全边界（`internal/agentcli` + `cmd/deskpeer-agent/agent_cli_session.go`）**：
   - 本地策略 `agent-cli-policy.json` 默认 fail-closed（`Enabled: false`、`AllowExternalGuest: false`、`AllowedRoots` 为空绝不静默暴露 `$HOME`/`/`）；`ValidateWorkspaceDir` 对根与目标均做 `filepath.Clean` + `filepath.EvalSymlinks` 校验，阻断 `..` 与软链接逃逸。
-  - 内置 `agy`、`codex`、`claude`、`gemini` 与 `custom` 适配器全部采用直接 `argv` 启动（严禁 `sh -c`/`cmd /c`；位置 prompt 参数前加 `--` 防止选项注入；Windows npm `.cmd`/`.bat` 垫片通过 `ResolveWindowsNpmShim` 校验并解包为 PE `node.exe` + 合法 `.js/.mjs/.cjs` 入口），统一将 NDJSON 与纯文本归约为流式事件；支持宿主机 `deskpeer-agent agents` 管理子命令与本机 `agent-cli-sessions.json` 最近会话索引。
+  - 内置 `agy`、`codex`、`claude`、`gemini` 与 `custom` 适配器全部采用直接 `argv` 启动（严禁 `sh -c`/`cmd /c`；位置 prompt 参数前加 `--` 防止选项注入；Windows npm `.cmd`/`.bat` 垫片通过 `ResolveWindowsNpmShim` 校验并解包为 PE `node.exe` + 合法 `.js/.mjs/.cjs` 入口），统一将 NDJSON 与纯文本归约为流式事件；支持宿主机 `deskpeer-agent agents` 管理子命令与本机 `agent-cli-sessions.json` 最近会话索引；针对 Antigravity 双数据目录隔离机制（桌面客户端 `~/.gemini/antigravity/` 与 CLI `~/.gemini/antigravity-cli/`），在发现阶段合并双库元数据并在续接客户端会话前自动执行只读 WAL 快照安全导入（绝不覆盖已有 CLI 会话）。
   - 进程隔离与降权：Unix 使用独立进程组（`Setpgid` + `-pgid` 级联清理）；Windows 绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object，且以 `NT AUTHORITY\SYSTEM`（`DeskPeerService`）运行时严禁以 `SYSTEM` 探测或运行任何 Agent CLI，必须经 `WTSQueryUserToken` + `CreateEnvironmentBlock` + `CreateProcessAsUser` 降权至当前活动控制台用户（无登录控制台会话时直接拒绝）。
 - **双模式控制端与终端升级（`internal/terminal`）**：控制端建连入口提供「远程桌面 | Agent CLI」切换；默认展示原生对话流 UI（流式正文、代码块复制、可折叠思考与工具卡片、工作目录选择、历史续聊、停止按钮），并可一键携带 `conversation_id` 切换至受限原版 Agent PTY（`terminal.Options.DisableShellFallback: true` 仅直启白名单 Agent 二进制，绝不回退登录 Shell；新增 Windows ConPTY 实现并将三端 VT 终端升级支持备选屏 `?1049h/l` / `?47h/l` / `?1047h/l`、DECSTBM `CSI r`、`CSI L/M/@/P/X/d` 与 `ESC M`）。
 

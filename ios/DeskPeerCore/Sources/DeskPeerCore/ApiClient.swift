@@ -4,11 +4,13 @@ public struct ApiException: Error, LocalizedError, Equatable, Sendable {
     public let status: Int
     public let code: String
     public let message: String
+    public let retryAfterSec: Int?
 
-    public init(status: Int, code: String, message: String) {
+    public init(status: Int, code: String, message: String, retryAfterSec: Int? = nil) {
         self.status = status
         self.code = code
         self.message = message
+        self.retryAfterSec = retryAfterSec
     }
 
     public var errorDescription: String? {
@@ -142,14 +144,84 @@ public actor ApiClient {
         return resp.user
     }
 
-    public func register(email: String, password: String) async throws -> User {
+    public func fetchAuthCapabilities() async throws -> AuthCapabilitiesResponse {
+        try await request(
+            method: "GET",
+            path: "/api/v1/auth/capabilities",
+            body: EmptyBody?.none,
+            authenticated: false,
+            allowRefresh: false
+        )
+    }
+
+    public func requestRegistrationCode(email: String, locale: String) async throws -> PasswordResetRequestResponse {
+        try await request(
+            method: "POST",
+            path: "/api/v1/auth/register/request-code",
+            body: PasswordResetRequestBody(
+                email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+                locale: locale.trimmingCharacters(in: .whitespacesAndNewlines)
+            ),
+            authenticated: false,
+            allowRefresh: false
+        )
+    }
+
+    public func register(email: String, password: String, code: String = "") async throws -> User {
+        var payload: [String: String] = [
+            "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
+            "password": password,
+        ]
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedCode.isEmpty {
+            payload["code"] = trimmedCode
+        }
         let resp: AuthResponse = try await request(
             method: "POST",
             path: "/api/v1/auth/register",
-            body: ["email": email.trimmingCharacters(in: .whitespacesAndNewlines), "password": password],
+            body: payload,
             authenticated: false
         )
         applyAuth(resp)
+        secureStore.setLastEmail(resp.user.email)
+        return resp.user
+    }
+
+    public func requestPasswordReset(email: String, locale: String) async throws -> PasswordResetRequestResponse {
+        try await request(
+            method: "POST",
+            path: "/api/v1/auth/password-reset/request",
+            body: PasswordResetRequestBody(
+                email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+                locale: locale.trimmingCharacters(in: .whitespacesAndNewlines)
+            ),
+            authenticated: false,
+            allowRefresh: false
+        )
+    }
+
+    public func confirmPasswordReset(email: String, code: String, newPassword: String) async throws {
+        let _: EmptyResponse = try await request(
+            method: "POST",
+            path: "/api/v1/auth/password-reset/confirm",
+            body: PasswordResetConfirmBody(
+                email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+                code: code.trimmingCharacters(in: .whitespacesAndNewlines),
+                newPassword: newPassword
+            ),
+            authenticated: false,
+            allowRefresh: false
+        )
+    }
+
+    public func changePassword(currentPassword: String, newPassword: String) async throws -> User {
+        let resp: ChangePasswordResponse = try await request(
+            method: "POST",
+            path: "/api/v1/auth/change-password",
+            body: ChangePasswordBody(currentPassword: currentPassword, newPassword: newPassword),
+            authenticated: true
+        )
+        applyAuth(resp.toAuthResponse())
         secureStore.setLastEmail(resp.user.email)
         return resp.user
     }
@@ -670,13 +742,18 @@ public actor ApiClient {
             guard let http = urlResp as? HTTPURLResponse else {
                 throw ApiException(status: 0, code: "network_error", message: "Invalid HTTP response")
             }
+            let retryAfterHeader = http.value(forHTTPHeaderField: "Retry-After")
             if http.statusCode == 401 && authenticated && guest == nil && allowRefresh && !refreshed {
-                refreshed = true
-                _ = try await refreshLocked()
-                continue
+                let parsed = Self.parseApiError(status: http.statusCode, data: data, retryAfterHeader: retryAfterHeader)
+                if parsed.code != "invalid_current_password" {
+                    refreshed = true
+                    _ = try await refreshLocked()
+                    continue
+                }
+                throw parsed
             }
             guard (200...299).contains(http.statusCode) else {
-                throw parseError(status: http.statusCode, data: data)
+                throw Self.parseApiError(status: http.statusCode, data: data, retryAfterHeader: retryAfterHeader)
             }
             if Resp.self == EmptyResponse.self {
                 return EmptyResponse() as! Resp
@@ -685,17 +762,30 @@ public actor ApiClient {
         }
     }
 
-    private func parseError(status: Int, data: Data) -> ApiException {
+    private func parseError(status: Int, data: Data, retryAfterHeader: String? = nil) -> ApiException {
+        Self.parseApiError(status: status, data: data, retryAfterHeader: retryAfterHeader)
+    }
+
+    public static func parseApiError(status: Int, data: Data, retryAfterHeader: String? = nil) -> ApiException {
+        let headerRetry: Int? = {
+            guard let raw = retryAfterHeader?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let val = Int(raw), val > 0 else {
+                return nil
+            }
+            return val
+        }()
         if let decoded = try? Wire.decoder.decode(ServerErrorWrapper.self, from: data) {
+            let bodyRetry = decoded.retryAfterSec.flatMap { $0 > 0 ? $0 : nil }
+            let retrySec = bodyRetry ?? headerRetry
             if let err = decoded.error {
-                return ApiException(status: status, code: err.code ?? "http_\(status)", message: err.message)
+                return ApiException(status: status, code: err.code ?? "http_\(status)", message: err.message, retryAfterSec: retrySec)
             }
             if let msg = decoded.message, !msg.isEmpty {
-                return ApiException(status: status, code: decoded.code ?? "http_\(status)", message: msg)
+                return ApiException(status: status, code: decoded.code ?? "http_\(status)", message: msg, retryAfterSec: retrySec)
             }
         }
         let fallback = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return ApiException(status: status, code: "http_\(status)", message: fallback.isEmpty ? "HTTP \(status)" : fallback)
+        return ApiException(status: status, code: "http_\(status)", message: fallback.isEmpty ? "HTTP \(status)" : fallback, retryAfterSec: headerRetry)
     }
 
     private func nowMs() -> Int64 {
@@ -709,4 +799,10 @@ private struct ServerErrorWrapper: Decodable {
     let error: ErrorPayload?
     let code: String?
     let message: String?
+    let retryAfterSec: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case error, code, message
+        case retryAfterSec = "retry_after_sec"
+    }
 }

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
@@ -109,6 +110,7 @@ fun SettingsScreen(
     onPingServer: () -> Unit = {},
     onSignIn: () -> Unit = {},
     onSignOut: () -> Unit,
+    onChangePassword: () -> Unit = {},
     updateState: UpdateUiState = UpdateUiState(currentVersion = BuildConfig.ANDROID_VERSION_NAME),
     onCheckUpdate: () -> Unit = {},
     onDownloadUpdate: () -> Unit = {},
@@ -195,6 +197,14 @@ fun SettingsScreen(
                         label = stringResource(R.string.settings_sign_in_cta),
                         onClick = onSignIn,
                         icon = Icons.Outlined.Person,
+                    )
+                } else {
+                    Spacer(Modifier.height(12.dp))
+                    DesignButton(
+                        label = stringResource(R.string.change_password_title),
+                        onClick = onChangePassword,
+                        icon = Icons.Outlined.Password,
+                        variant = DesignButtonVariant.Secondary,
                     )
                 }
             }

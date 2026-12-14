@@ -49,29 +49,29 @@ type DeviceMACCandidate struct {
 }
 
 type Device struct {
-	ID             string               `json:"id"`
-	Name           string               `json:"name"`
-	Platform       string               `json:"platform"`
-	PublicKey      string               `json:"public_key,omitempty"`
-	Role           string               `json:"role"`
-	DeviceCode     string               `json:"device_code,omitempty"`
-	GroupName      string               `json:"group_name,omitempty"`
-	Favorite       bool                 `json:"favorite,omitempty"`
-	AuthPolicy     string               `json:"auth_policy,omitempty"`
-	MACAddress     string               `json:"mac_address,omitempty"`
-	MACCandidates  []DeviceMACCandidate `json:"mac_candidates,omitempty"`
-	LastIP         string               `json:"last_ip,omitempty"`
+	ID                  string                              `json:"id"`
+	Name                string                              `json:"name"`
+	Platform            string                              `json:"platform"`
+	PublicKey           string                              `json:"public_key,omitempty"`
+	Role                string                              `json:"role"`
+	DeviceCode          string                              `json:"device_code,omitempty"`
+	GroupName           string                              `json:"group_name,omitempty"`
+	Favorite            bool                                `json:"favorite,omitempty"`
+	AuthPolicy          string                              `json:"auth_policy,omitempty"`
+	MACAddress          string                              `json:"mac_address,omitempty"`
+	MACCandidates       []DeviceMACCandidate                `json:"mac_candidates,omitempty"`
+	LastIP              string                              `json:"last_ip,omitempty"`
 	PreferredCodec      string                              `json:"preferred_codec,omitempty"`
 	Tags                string                              `json:"tags,omitempty"`
 	AppVersion          string                              `json:"app_version,omitempty"`
 	RemoteUpdateCapable bool                                `json:"remote_update_capable,omitempty"`
 	UpdateStatus        *protocol.DeviceUpdateStatusPayload `json:"update_status,omitempty"`
 	AccessScope         string                              `json:"access_scope,omitempty"`
-	GrantMode      string               `json:"grant_mode,omitempty"`
-	GrantID        string               `json:"grant_id,omitempty"`
-	Online         bool                 `json:"online"`
-	CreatedAt      string               `json:"created_at"`
-	LastSeenAt     string               `json:"last_seen_at,omitempty"`
+	GrantMode           string                              `json:"grant_mode,omitempty"`
+	GrantID             string                              `json:"grant_id,omitempty"`
+	Online              bool                                `json:"online"`
+	CreatedAt           string                              `json:"created_at"`
+	LastSeenAt          string                              `json:"last_seen_at,omitempty"`
 }
 
 // Fingerprint returns an abbreviated SHA-256 hex digest of PublicKey formatted in 4-hex blocks.
@@ -388,20 +388,102 @@ func (c *Client) Login(ctx context.Context, email, password string) (User, error
 }
 
 func (c *Client) Register(ctx context.Context, email, password string) (User, error) {
+	return c.RegisterWithCode(ctx, email, password, "")
+}
+
+func (c *Client) RegisterWithCode(ctx context.Context, email, password, code string) (User, error) {
 	var response struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
 		ExpiresIn    int64  `json:"expires_in"`
 		User         User   `json:"user"`
 	}
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
-		"email": email, "password": password,
-	}, &response)
+	payload := map[string]string{
+		"email":    email,
+		"password": password,
+	}
+	if trimmed := strings.TrimSpace(code); trimmed != "" {
+		payload["code"] = trimmed
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/register", "", payload, &response)
 	if err != nil {
 		return User{}, err
 	}
 	c.clearSignalMode()
 	c.setAuthTokens(response.AccessToken, response.RefreshToken, response.ExpiresIn)
+	return response.User, nil
+}
+
+type AuthCapabilities struct {
+	PasswordResetEnabled              bool `json:"password_reset_enabled"`
+	RegisterEmailVerificationRequired bool `json:"register_email_verification_required"`
+	RegistrationOpen                  bool `json:"registration_open"`
+}
+
+func (c *Client) AuthCapabilities(ctx context.Context) (AuthCapabilities, error) {
+	var response AuthCapabilities
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/auth/capabilities", "", nil, &response); err != nil {
+		return AuthCapabilities{}, err
+	}
+	return response, nil
+}
+
+type PasswordResetRequestResult struct {
+	OK           bool `json:"ok"`
+	CooldownSec  int  `json:"cooldown_sec"`
+	ExpiresInSec int  `json:"expires_in_sec"`
+}
+
+func (c *Client) RequestRegistrationCode(ctx context.Context, email, locale string) (PasswordResetRequestResult, error) {
+	var response PasswordResetRequestResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/register/request-code", "", map[string]string{
+		"email":  email,
+		"locale": locale,
+	}, &response)
+	if err != nil {
+		return PasswordResetRequestResult{}, err
+	}
+	return response, nil
+}
+
+func (c *Client) RequestPasswordReset(ctx context.Context, email, locale string) (PasswordResetRequestResult, error) {
+	var response PasswordResetRequestResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/password-reset/request", "", map[string]string{
+		"email":  email,
+		"locale": locale,
+	}, &response)
+	if err != nil {
+		return PasswordResetRequestResult{}, err
+	}
+	return response, nil
+}
+
+func (c *Client) ConfirmPasswordReset(ctx context.Context, email, code, newPassword string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/auth/password-reset/confirm", "", map[string]string{
+		"email":        email,
+		"code":         code,
+		"new_password": newPassword,
+	}, nil)
+}
+
+func (c *Client) ChangePassword(ctx context.Context, currentPassword, newPassword string) (User, error) {
+	var response struct {
+		OK           bool   `json:"ok"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
+		User         User   `json:"user"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/change-password", c.AccessToken(), map[string]string{
+		"current_password": currentPassword,
+		"new_password":     newPassword,
+	}, &response)
+	if err != nil {
+		return User{}, err
+	}
+	if response.AccessToken != "" && response.RefreshToken != "" {
+		c.setAuthTokens(response.AccessToken, response.RefreshToken, response.ExpiresIn)
+	}
 	return response.User, nil
 }
 func (c *Client) setAuthTokens(access, refresh string, expiresIn int64) {

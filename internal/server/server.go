@@ -13,48 +13,59 @@ import (
 	"time"
 
 	"syngnat.top/deskpeer/internal/config"
+	"syngnat.top/deskpeer/internal/mailer"
 	"syngnat.top/deskpeer/internal/store"
 )
 
-const Version = "0.1.23"
+const Version = "0.1.24"
 
 type userContextKey struct{}
 
 type Server struct {
-	cfg                     config.Config
-	store                   *store.Store
-	log                     *slog.Logger
-	hub                     *hub
-	lifecycleCtx            context.Context
-	lifecycleCancel         context.CancelFunc
-	shutdownMu              sync.Mutex
-	closing                 bool
-	wsWG                    sync.WaitGroup
-	argonSem                chan struct{}
-	dummyHashOnce           sync.Once
-	dummyPasswordHash       string
-	loginLimiter            *attemptLimiter
-	loginAccountLimiter     *attemptLimiter
-	registerLimiter         *attemptLimiter
-	iceLimiter              *attemptLimiter
-	codeLimiter             *attemptLimiter
-	guests                  *guestRegistry
-	guestJoinLimiter        *attemptLimiter
-	unattendedIPLimiter     *attemptLimiter
-	unattendedTargetLimiter *attemptLimiter
-	shares                  *shareRegistry
-	shareRegisterLimiter    *attemptLimiter
-	grants                  *grantRegistry
-	grantRequestLimiter     *attemptLimiter
-	qrAuth                  *qrAuthRegistry
-	qrStartLimiter          *attemptLimiter
-	qrPollLimiter           *attemptLimiter
-	qrApproveLimiter        *attemptLimiter
-	agentSessionLimiter     *attemptLimiter
-	wolLimiter              *attemptLimiter
-	remoteUpdateLimiter     *attemptLimiter
-	trustedProxies          []netip.Prefix
-	cfProxies               []netip.Prefix
+	cfg                             config.Config
+	store                           *store.Store
+	log                             *slog.Logger
+	hub                             *hub
+	lifecycleCtx                    context.Context
+	lifecycleCancel                 context.CancelFunc
+	shutdownMu                      sync.Mutex
+	closing                         bool
+	wsWG                            sync.WaitGroup
+	argonSem                        chan struct{}
+	dummyHashOnce                   sync.Once
+	dummyPasswordHash               string
+	loginLimiter                    *attemptLimiter
+	loginAccountLimiter             *attemptLimiter
+	registerLimiter                 *attemptLimiter
+	iceLimiter                      *attemptLimiter
+	codeLimiter                     *attemptLimiter
+	guests                          *guestRegistry
+	guestJoinLimiter                *attemptLimiter
+	unattendedIPLimiter             *attemptLimiter
+	unattendedTargetLimiter         *attemptLimiter
+	shares                          *shareRegistry
+	shareRegisterLimiter            *attemptLimiter
+	grants                          *grantRegistry
+	grantRequestLimiter             *attemptLimiter
+	qrAuth                          *qrAuthRegistry
+	qrStartLimiter                  *attemptLimiter
+	qrPollLimiter                   *attemptLimiter
+	qrApproveLimiter                *attemptLimiter
+	agentSessionLimiter             *attemptLimiter
+	wolLimiter                      *attemptLimiter
+	remoteUpdateLimiter             *attemptLimiter
+	passwordResetIPLimiter          *attemptLimiter
+	passwordResetAccountLimiter     *attemptLimiter
+	passwordResetConfirmIPLimiter   *attemptLimiter
+	passwordResetConfirmAcctLimiter *attemptLimiter
+	emailCodeIPDailyLimiter         *attemptLimiter
+	emailCodeGlobalHourlyLimiter    *attemptLimiter
+	registerConfirmAcctLimiter      *attemptLimiter
+	changePasswordLimiter           *attemptLimiter
+	mailerMu                        sync.RWMutex
+	mailer                          mailer.Sender
+	trustedProxies                  []netip.Prefix
+	cfProxies                       []netip.Prefix
 }
 
 func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
@@ -63,35 +74,60 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:                     cfg,
-		store:                   st,
-		log:                     logger,
-		hub:                     newHub(),
-		lifecycleCtx:            ctx,
-		lifecycleCancel:         cancel,
-		argonSem:                make(chan struct{}, 4),
-		loginLimiter:            newAttemptLimiter(loginAttemptLimit, loginAttemptWindow),
-		loginAccountLimiter:     newAttemptLimiter(loginAccountAttemptLimit, loginAccountAttemptWindow),
-		registerLimiter:         newAttemptLimiter(registerAttemptLimit, registerAttemptWindow),
-		iceLimiter:              newAttemptLimiter(iceAttemptLimit, iceAttemptWindow),
-		codeLimiter:             newAttemptLimiter(codeAttemptLimit, codeAttemptWindow),
-		guests:                  newGuestRegistry(),
-		guestJoinLimiter:        newAttemptLimiter(guestJoinAttempt, guestJoinWindow),
-		unattendedIPLimiter:     newAttemptLimiter(unattendedIPAttemptLimit, unattendedAttemptWindow),
-		unattendedTargetLimiter: newAttemptLimiter(unattendedTargetAttemptLimit, unattendedAttemptWindow),
-		shares:                  newShareRegistry(),
-		shareRegisterLimiter:    newAttemptLimiter(shareRegisterAttempt, shareRegisterWindow),
-		grants:                  newGrantRegistry(),
-		grantRequestLimiter:     newAttemptLimiter(grantRequestAttemptLimit, grantRequestWindow),
-		qrAuth:                  newQRAuthRegistry(),
-		qrStartLimiter:          newAttemptLimiter(qrAuthStartLimit, qrAuthStartWindow),
-		qrPollLimiter:           newAttemptLimiter(qrAuthPollLimit, qrAuthPollWindow),
-		qrApproveLimiter:        newAttemptLimiter(qrAuthApproveLimit, qrAuthApproveWindow),
-		agentSessionLimiter:     newAttemptLimiter(agentSessionAttemptLimit, agentSessionAttemptWindow),
-		wolLimiter:              newAttemptLimiter(wolAttemptLimit, wolAttemptWindow),
-		remoteUpdateLimiter:     newAttemptLimiter(remoteUpdateAttemptLimit, remoteUpdateAttemptWindow),
-		trustedProxies:          parseTrustedProxyPrefixes(cfg.TrustedProxies, logger),
-		cfProxies:               buildCloudflareProxyPrefixes(cfg.TrustCloudflareProxy),
+		cfg:                             cfg,
+		store:                           st,
+		log:                             logger,
+		hub:                             newHub(),
+		lifecycleCtx:                    ctx,
+		lifecycleCancel:                 cancel,
+		argonSem:                        make(chan struct{}, 4),
+		loginLimiter:                    newAttemptLimiter(loginAttemptLimit, loginAttemptWindow),
+		loginAccountLimiter:             newAttemptLimiter(loginAccountAttemptLimit, loginAccountAttemptWindow),
+		registerLimiter:                 newAttemptLimiter(registerAttemptLimit, registerAttemptWindow),
+		iceLimiter:                      newAttemptLimiter(iceAttemptLimit, iceAttemptWindow),
+		codeLimiter:                     newAttemptLimiter(codeAttemptLimit, codeAttemptWindow),
+		guests:                          newGuestRegistry(),
+		guestJoinLimiter:                newAttemptLimiter(guestJoinAttempt, guestJoinWindow),
+		unattendedIPLimiter:             newAttemptLimiter(unattendedIPAttemptLimit, unattendedAttemptWindow),
+		unattendedTargetLimiter:         newAttemptLimiter(unattendedTargetAttemptLimit, unattendedAttemptWindow),
+		shares:                          newShareRegistry(),
+		shareRegisterLimiter:            newAttemptLimiter(shareRegisterAttempt, shareRegisterWindow),
+		grants:                          newGrantRegistry(),
+		grantRequestLimiter:             newAttemptLimiter(grantRequestAttemptLimit, grantRequestWindow),
+		qrAuth:                          newQRAuthRegistry(),
+		qrStartLimiter:                  newAttemptLimiter(qrAuthStartLimit, qrAuthStartWindow),
+		qrPollLimiter:                   newAttemptLimiter(qrAuthPollLimit, qrAuthPollWindow),
+		qrApproveLimiter:                newAttemptLimiter(qrAuthApproveLimit, qrAuthApproveWindow),
+		agentSessionLimiter:             newAttemptLimiter(agentSessionAttemptLimit, agentSessionAttemptWindow),
+		wolLimiter:                      newAttemptLimiter(wolAttemptLimit, wolAttemptWindow),
+		remoteUpdateLimiter:             newAttemptLimiter(remoteUpdateAttemptLimit, remoteUpdateAttemptWindow),
+		passwordResetIPLimiter:          newAttemptLimiter(passwordResetIPAttemptLimit, passwordResetIPWindow),
+		passwordResetAccountLimiter:     newAttemptLimiter(passwordResetAcctLimit, passwordResetAcctWindow),
+		passwordResetConfirmIPLimiter:   newAttemptLimiter(passwordResetConfirmIPLimit, passwordResetConfirmWindow),
+		passwordResetConfirmAcctLimiter: newAttemptLimiter(passwordResetConfirmAcctLimit, passwordResetConfirmWindow),
+		emailCodeIPDailyLimiter:         newAttemptLimiter(emailCodeIPDailyLimit, emailCodeDailyWindow),
+		emailCodeGlobalHourlyLimiter:    newAttemptLimiter(emailCodeGlobalHourlyLimit, emailCodeGlobalHourlyWindow),
+		registerConfirmAcctLimiter:      newAttemptLimiter(passwordResetConfirmAcctLimit, passwordResetConfirmWindow),
+		changePasswordLimiter:           newAttemptLimiter(changePasswordAttemptLimit, changePasswordAttemptWindow),
+		trustedProxies:                  parseTrustedProxyPrefixes(cfg.TrustedProxies, logger),
+		cfProxies:                       buildCloudflareProxyPrefixes(cfg.TrustCloudflareProxy),
+	}
+	if cfg.SMTPConfigured() {
+		sender, err := mailer.NewSMTPSender(mailer.SMTPConfig{
+			Host:               cfg.SMTPHost,
+			Port:               cfg.SMTPPort,
+			Username:           cfg.SMTPUsername,
+			Password:           cfg.SMTPPassword,
+			From:               cfg.SMTPFrom,
+			Timeout:            cfg.SMTPTimeout,
+			InsecureSkipVerify: cfg.SMTPInsecureSkipVerify,
+		})
+		if err != nil {
+			logger.Error("invalid SMTP configuration; password reset email disabled", "err", err)
+		} else {
+			s.mailer = sender
+			logger.Info("outbound SMTP mailer enabled", "host", cfg.SMTPHost, "port", cfg.SMTPPort)
+		}
 	}
 	s.startPruneLoop()
 	return s
@@ -233,10 +269,15 @@ func extractTURNURLHost(raw string) string {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/auth/capabilities", s.handleAuthCapabilities)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/v1/auth/register/request-code", s.handleRegisterRequestCode)
 	mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
 	mux.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
+	mux.HandleFunc("POST /api/v1/auth/password-reset/request", s.handlePasswordResetRequest)
+	mux.HandleFunc("POST /api/v1/auth/password-reset/confirm", s.handlePasswordResetConfirm)
+	mux.Handle("POST /api/v1/auth/change-password", s.requireUser(http.HandlerFunc(s.handleChangePassword)))
 	mux.Handle("POST /api/v1/auth/agent-session", s.requireUser(http.HandlerFunc(s.handleAgentSession)))
 	mux.HandleFunc("POST /api/v1/auth/qr/start", s.handleQRAuthStart)
 	mux.HandleFunc("POST /api/v1/auth/qr/{id}/poll", s.handleQRAuthPoll)

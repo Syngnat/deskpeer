@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"syngnat.top/deskpeer/internal/updatecache"
 )
 
 func currentInstallIssue() macInstallIssue {
@@ -20,7 +21,7 @@ func currentInstallIssue() macInstallIssue {
 	if real, err := filepath.EvalSymlinks(exe); err == nil && strings.TrimSpace(real) != "" {
 		exe = real
 	}
-	return classifyMacInstallPath(runtime.GOOS, exe, mygo.IsDev(), dirIsWritable(filepath.Dir(exe)))
+	return classifyMacInstallPath(runtime.GOOS, exe, mygo.IsDev(), updatecache.CanWriteInstallDir(filepath.Dir(exe)))
 }
 
 func canMoveMacAppToApplications() bool {

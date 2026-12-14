@@ -77,6 +77,10 @@ func (a *app) minimalGuestAuth(c *ui.Context, p palette) {
 			ui.Box(c).Absolute().Left(0).Top(0).Right(0).Height(44).DragWindow()
 			ui.Column(c).WidthPercent(100).MaxWidth(430).Gap(12).Children(func() {
 				minimalCard(c, p, 24, 26, 14, func() {
+					if a.authResetOpen {
+						a.minimalResetPasswordCard(c, p)
+						return
+					}
 					ui.Text(c, tr("Sign in to DeskPeer")).FontSize(24).FontWeight(700).TextColor(p.Text)
 					ui.Text(c, tr("Sign in to sync your own computers, or use a 9-digit remote code without creating an account.")).
 						FontSize(12).LineHeight(1.5).TextColor(p.TextMuted)
@@ -89,6 +93,7 @@ func (a *app) minimalGuestAuth(c *ui.Context, p palette) {
 						minimalChoiceChip(c, p, "Create account", registering, func() {
 							a.authMode = authModeRegister
 							a.err = ""
+							a.refreshAuthCapabilitiesAsync()
 						})
 					})
 
@@ -136,9 +141,19 @@ func (a *app) minimalGuestAuth(c *ui.Context, p palette) {
 							HasError:    a.err != "",
 							OnSubmit:    a.submitAuth,
 						})
+						a.registerCodeFieldMinimal(c, p)
 					}
 					if a.err != "" {
 						ui.Text(c, a.err).FontSize(12).TextColor(p.Danger)
+					} else if a.authNotice != "" && !registering {
+						ui.Text(c, a.authNotice).FontSize(12).TextColor(p.Success)
+					} else if a.authRegCodeInfo != "" && registering {
+						ui.Text(c, a.authRegCodeInfo).FontSize(12).TextColor(p.Success)
+					}
+					if !registering {
+						ui.Row(c).WidthPercent(100).Justify(ui.End).Children(func() {
+							minimalTextButton(c, p, "Forgot password?", a.openPasswordReset)
+						})
 					}
 
 					submitLabel := "Sign in"

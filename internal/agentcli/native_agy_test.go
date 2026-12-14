@@ -235,3 +235,166 @@ func TestDiscoverSlashCommandsForHome(t *testing.T) {
 		t.Fatalf("expected discovered custom command /deploy-check, got %+v", seen)
 	}
 }
+
+func TestDiscoverNativeAgyScansBothCLIDBAndClientDBWithAppDataDir(t *testing.T) {
+	home := t.TempDir()
+	allowedRoot := filepath.Join(home, "workspaces")
+	proj := filepath.Join(allowedRoot, "deskpeer")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatalf("mkdir proj: %v", err)
+	}
+
+	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(cliDir, 0o755); err != nil {
+		t.Fatalf("mkdir agy-cli dir: %v", err)
+	}
+	cliDBPath := filepath.Join(cliDir, "conversation_summaries.db")
+	cliDB, err := sql.Open("sqlite", cliDBPath)
+	if err != nil {
+		t.Fatalf("open cli summaries db: %v", err)
+	}
+	defer cliDB.Close()
+
+	const schema = `
+CREATE TABLE conversation_summaries (
+	conversation_id TEXT PRIMARY KEY,
+	title TEXT,
+	preview TEXT,
+	last_modified_time DATETIME,
+	workspace_uris TEXT,
+	nesting_depth INTEGER DEFAULT 0,
+	killed INTEGER DEFAULT 0,
+	source TEXT DEFAULT '',
+	app_data_dir TEXT DEFAULT '',
+	raw_summary BLOB
+);`
+	if _, err := cliDB.Exec(schema); err != nil {
+		t.Fatalf("create cli table: %v", err)
+	}
+	uri := `["` + makeFileURIForTest(proj) + `"]`
+	insert := `INSERT INTO conversation_summaries
+		(conversation_id, title, preview, last_modified_time, workspace_uris, nesting_depth, killed, source, app_data_dir, raw_summary)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	// Modern agy CLI writes empty source and app_data_dir='antigravity-cli',
+	// while mirrored client summaries have empty source and app_data_dir='antigravity'.
+	if _, err := cliDB.Exec(insert, "cli-native-1", "CLI Only Session", "", "2026-12-14 10:00:00+00:00", uri, 0, 0, "", "antigravity-cli", nil); err != nil {
+		t.Fatalf("insert cli-native-1: %v", err)
+	}
+	if _, err := cliDB.Exec(insert, "client-mirrored-1", "Pull Code And Install Deskpeer", "", "2026-12-14 09:00:00+00:00", uri, 0, 0, "", "antigravity", nil); err != nil {
+		t.Fatalf("insert client-mirrored-1: %v", err)
+	}
+
+	policy := Policy{AllowedRoots: []string{allowedRoot}}
+	items := ListHistoryWithNativeFilteredForHome("", home, policy, KindAgy, proj, 50)
+	if len(items) != 2 {
+		t.Fatalf("expected 2 agy sessions from antigravity-cli DB, got %d: %+v", len(items), items)
+	}
+	origins := make(map[string]string, len(items))
+	for _, it := range items {
+		origins[it.ConversationID] = it.Origin
+	}
+	if origins["cli-native-1"] != HistoryOriginCLI {
+		t.Fatalf("expected cli-native-1 origin=%q, got %q", HistoryOriginCLI, origins["cli-native-1"])
+	}
+	if origins["client-mirrored-1"] != HistoryOriginClient {
+		t.Fatalf("expected client-mirrored-1 origin=%q, got %q", HistoryOriginClient, origins["client-mirrored-1"])
+	}
+}
+
+func TestEnsureAgyConversationImportedClonesLiveWALClientDBWithoutOverwritingCLI(t *testing.T) {
+	home := t.TempDir()
+	convID := "b659fc32-debe-49d6-8224-c9370d6d9068"
+
+	// Reject path traversal IDs.
+	for _, bad := range []string{"../evil", "a/b", `a\b`, "-flag"} {
+		if err := EnsureAgyConversationImported(home, bad); err == nil {
+			t.Fatalf("expected invalid convID %q to be rejected", bad)
+		}
+	}
+
+	clientConvDir := filepath.Join(home, ".gemini", "antigravity", "conversations")
+	clientBrainLogDir := filepath.Join(home, ".gemini", "antigravity", "brain", convID, ".system_generated", "logs")
+	clientAnnDir := filepath.Join(home, ".gemini", "antigravity", "annotations")
+	for _, d := range []string{clientConvDir, clientBrainLogDir, clientAnnDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	// Create a live WAL-mode SQLite Client DB with uncheckpointed WAL rows while held open.
+	srcDBPath := filepath.Join(clientConvDir, convID+".db")
+	srcDB, err := sql.Open("sqlite", srcDBPath)
+	if err != nil {
+		t.Fatalf("open src db: %v", err)
+	}
+	defer srcDB.Close()
+	if _, err := srcDB.Exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;`); err != nil {
+		t.Fatalf("enable WAL: %v", err)
+	}
+	if _, err := srcDB.Exec(`CREATE TABLE steps (step_index INTEGER PRIMARY KEY, body TEXT);`); err != nil {
+		t.Fatalf("create steps: %v", err)
+	}
+	if _, err := srcDB.Exec(`INSERT INTO steps (step_index, body) VALUES (0, 'client-turn-1'), (1, 'client-turn-2');`); err != nil {
+		t.Fatalf("insert steps: %v", err)
+	}
+
+	transcriptPath := filepath.Join(clientBrainLogDir, "transcript.jsonl")
+	wantTranscript := "{\"type\":\"USER_INPUT\",\"content\":\"<USER_REQUEST>\\nhello\\n</USER_REQUEST>\"}\n"
+	if err := os.WriteFile(transcriptPath, []byte(wantTranscript), 0o600); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+	annPath := filepath.Join(clientAnnDir, convID+".pbtxt")
+	if err := os.WriteFile(annPath, []byte("last_user_view_time: 123\n"), 0o600); err != nil {
+		t.Fatalf("write annotation: %v", err)
+	}
+
+	// Perform import while srcDB is STILL open with live WAL frames.
+	if err := EnsureAgyConversationImported(home, convID); err != nil {
+		t.Fatalf("EnsureAgyConversationImported failed: %v", err)
+	}
+
+	dstDBPath := filepath.Join(home, ".gemini", "antigravity-cli", "conversations", convID+".db")
+	dstDB, err := sql.Open("sqlite", dstDBPath)
+	if err != nil {
+		t.Fatalf("open imported dst db: %v", err)
+	}
+	defer dstDB.Close()
+
+	var count int
+	if err := dstDB.QueryRow(`SELECT COUNT(*) FROM steps`).Scan(&count); err != nil {
+		t.Fatalf("query imported steps: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("expected 2 WAL-committed steps in imported CLI db, got %d", count)
+	}
+
+	// Verify brain transcript and annotation were copied.
+	dstTranscriptPath := filepath.Join(home, ".gemini", "antigravity-cli", "brain", convID, ".system_generated", "logs", "transcript.jsonl")
+	gotTranscript, err := os.ReadFile(dstTranscriptPath)
+	if err != nil || string(gotTranscript) != wantTranscript {
+		t.Fatalf("imported transcript mismatch: err=%v got=%q", err, string(gotTranscript))
+	}
+	dstAnnPath := filepath.Join(home, ".gemini", "antigravity-cli", "annotations", convID+".pbtxt")
+	if _, err := os.Stat(dstAnnPath); err != nil {
+		t.Fatalf("expected imported annotation at %s: %v", dstAnnPath, err)
+	}
+
+	// Add a newer CLI turn to dstDB, then re-run import: must NOT overwrite CLI DB!
+	if _, err := dstDB.Exec(`INSERT INTO steps (step_index, body) VALUES (2, 'cli-new-turn')`); err != nil {
+		t.Fatalf("insert cli turn: %v", err)
+	}
+	if err := EnsureAgyConversationImported(home, convID); err != nil {
+		t.Fatalf("second EnsureAgyConversationImported failed: %v", err)
+	}
+	if err := dstDB.QueryRow(`SELECT COUNT(*) FROM steps`).Scan(&count); err != nil {
+		t.Fatalf("requery imported steps: %v", err)
+	}
+	if count != 3 {
+		t.Fatalf("expected existing CLI db to preserve 3 steps without overwrite, got %d", count)
+	}
+
+	// Source Client DB must remain completely intact and writable.
+	if _, err := srcDB.Exec(`INSERT INTO steps (step_index, body) VALUES (3, 'client-still-writable')`); err != nil {
+		t.Fatalf("source client db should remain intact and writable: %v", err)
+	}
+}

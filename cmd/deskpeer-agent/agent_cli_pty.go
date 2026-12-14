@@ -175,6 +175,7 @@ func (s *liveSession) execAgentPtyOpen(op agentPtyOp) {
 		Agent:          resolvedAgent,
 		Cwd:            realCwd,
 		AllowedRoots:   policy.AllowedRoots,
+		HomeDir:        s.agent.agentNativeHome,
 		ConversationID: msg.ConversationID,
 		Mode:           msg.Mode,
 		Model:          msg.Model,

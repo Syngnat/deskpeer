@@ -352,6 +352,7 @@ public struct AgentSessionState: Equatable, Sendable {
     public var browsingDir: String
     public var isLoadingDirs: Bool
     public var pendingListDirsRequestId: String?
+    public var pendingHistoryLoadRequestId: String?
     public var isRefreshingCatalog: Bool
     public var addingRootPath: String?
     public var pendingAddRootRequestId: String?
@@ -426,6 +427,7 @@ public struct AgentSessionState: Equatable, Sendable {
         statusBanner: String? = nil,
         errorBanner: String? = nil,
         pendingListDirsRequestId: String? = nil,
+        pendingHistoryLoadRequestId: String? = nil,
         approvalPolicy: String = AgentCockpitPolicy.approvalPolicyBalanced,
         supportsSnapshot: Bool = false,
         supportsTasks: Bool = false,
@@ -465,6 +467,7 @@ public struct AgentSessionState: Equatable, Sendable {
         self.browsingDir = browsingDir
         self.isLoadingDirs = isLoadingDirs
         self.pendingListDirsRequestId = pendingListDirsRequestId
+        self.pendingHistoryLoadRequestId = pendingHistoryLoadRequestId
         self.isRefreshingCatalog = isRefreshingCatalog
         self.addingRootPath = addingRootPath
         self.pendingAddRootRequestId = pendingAddRootRequestId
@@ -636,6 +639,7 @@ public enum AgentStreamReducer {
             }
             next.isLoadingDirs = false
             next.pendingListDirsRequestId = nil
+        next.pendingHistoryLoadRequestId = nil
             let dirKey = (message.cwd?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? next.browsingDir
             if !dirKey.isEmpty {
                 let normKey = AgentPathHelper.normalizedKey(dirKey)
@@ -647,6 +651,57 @@ public enum AgentStreamReducer {
 
         case AgentMessage.typeHistory:
             next.recentSessions = message.sessions ?? []
+
+        case AgentMessage.typeHistoryMessages:
+            let msgReqId = message.requestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if let pending = next.pendingHistoryLoadRequestId, !pending.isEmpty, !msgReqId.isEmpty, pending != msgReqId {
+                return next
+            }
+            if msgReqId.isEmpty || msgReqId == next.pendingHistoryLoadRequestId {
+                next.pendingHistoryLoadRequestId = nil
+            }
+            let incomingConv = message.conversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !incomingConv.isEmpty && !next.conversationId.isEmpty && incomingConv != next.conversationId {
+                return next
+            }
+            if !next.messages.isEmpty || next.isRunning {
+                return next
+            }
+            let aid = message.agentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedAgentId = (aid?.isEmpty == false) ? aid! : next.selectedAgentId
+            let resolvedAgentName = resolvedAgentDisplayName(in: next, agentId: resolvedAgentId)
+            var restored: [AgentChatMessage] = []
+            for (idx, hm) in (message.messages ?? []).enumerated() {
+                let role: AgentMessageRole = hm.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "user" ? .user : .assistant
+                let text = hm.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let thinking = hm.thinking.trimmingCharacters(in: .whitespacesAndNewlines)
+                let tools: [AgentToolItem] = role == .assistant ? hm.tools.enumerated().map { tIdx, t in
+                    let status: AgentToolStatus = t.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "error" ? .failed : .succeeded
+                    let name = t.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return AgentToolItem(
+                        id: "ht-\(idx)-\(tIdx)",
+                        name: name.isEmpty ? "tool" : name,
+                        summary: t.summary.trimmingCharacters(in: .whitespacesAndNewlines),
+                        status: status
+                    )
+                } : []
+                if text.isEmpty && thinking.isEmpty && tools.isEmpty {
+                    continue
+                }
+                restored.append(AgentChatMessage(
+                    id: "hist-\(idx + 1)",
+                    role: role,
+                    text: text,
+                    thinking: thinking,
+                    tools: tools,
+                    model: hm.model.trimmingCharacters(in: .whitespacesAndNewlines),
+                    isStreaming: false,
+                    agentId: role == .assistant ? resolvedAgentId : "",
+                    agentName: role == .assistant ? resolvedAgentName : ""
+                ))
+            }
+            next.messages = restored
+            next.errorBanner = nil
 
         case AgentMessage.typeEvent:
             if let ev = message.event {
@@ -692,6 +747,15 @@ public enum AgentStreamReducer {
             if rawRunId.isEmpty && !msgReqId.isEmpty && next.staleListDirsRequestIds.contains(msgReqId) {
                 return next
             }
+            if rawRunId.isEmpty && !msgReqId.isEmpty,
+               let pendingHist = next.pendingHistoryLoadRequestId,
+               pendingHist == msgReqId {
+                next.pendingHistoryLoadRequestId = nil
+                let code = message.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                if code == "invalid_message" {
+                    return next
+                }
+            }
             let resolved = AgentErrorText.localized(code: message.errorCode, fallback: message.error)
             let matchedListDirsError: Bool
             if rawRunId.isEmpty && !msgReqId.isEmpty {
@@ -699,6 +763,7 @@ public enum AgentStreamReducer {
                     if pending == msgReqId {
                         next.isLoadingDirs = false
                         next.pendingListDirsRequestId = nil
+        next.pendingHistoryLoadRequestId = nil
                         matchedListDirsError = true
                     } else {
                         matchedListDirsError = false
@@ -710,6 +775,7 @@ public enum AgentStreamReducer {
             } else if rawRunId.isEmpty {
                 next.isLoadingDirs = false
                 next.pendingListDirsRequestId = nil
+        next.pendingHistoryLoadRequestId = nil
                 matchedListDirsError = false
             } else {
                 matchedListDirsError = false
@@ -853,6 +919,7 @@ public enum AgentStreamReducer {
             next.pendingAttachments = []
         }
         next.activeRunId = runId
+        next.pendingHistoryLoadRequestId = nil
         next.errorBanner = nil
         next.statusBanner = nil
         return next
@@ -875,6 +942,7 @@ public enum AgentStreamReducer {
         next.dirsByPath = [:]
         next.isLoadingDirs = false
         next.pendingListDirsRequestId = nil
+        next.pendingHistoryLoadRequestId = nil
         next.staleListDirsRequestIds.removeAll()
         next.isRefreshingCatalog = false
         next.addingRootPath = nil
@@ -925,6 +993,7 @@ public enum AgentStreamReducer {
         if changed {
             discardActiveRunInPlace(&next, messageError: nil)
             next.conversationId = ""
+            next.pendingHistoryLoadRequestId = nil
             next.errorBanner = nil
         }
         return next
@@ -939,6 +1008,7 @@ public enum AgentStreamReducer {
             next.selectedCwd = trimmed
             next.browsingDir = trimmed
             next.conversationId = ""
+            next.pendingHistoryLoadRequestId = nil
             next.pendingAttachments = []
             next.errorBanner = nil
         }
@@ -991,6 +1061,7 @@ public enum AgentStreamReducer {
             next.browsingDir = item.cwd
         }
         next.conversationId = item.conversationId
+        next.pendingHistoryLoadRequestId = nil
         next.messages = []
         next.pendingAttachments = []
         next.activeRunId = nil
@@ -1006,6 +1077,7 @@ public enum AgentStreamReducer {
             recordDiscardedRunId(msg.runId, in: &next)
         }
         next.conversationId = ""
+        next.pendingHistoryLoadRequestId = nil
         next.messages = []
         next.pendingAttachments = []
         next.activeRunId = nil

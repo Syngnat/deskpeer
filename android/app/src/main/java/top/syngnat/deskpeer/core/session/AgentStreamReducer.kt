@@ -257,6 +257,7 @@ object AgentStreamReducer {
             Wire.AGENT_MSG_HISTORY -> state.copy(
                 history = message.sessions.orEmpty(),
             )
+            Wire.AGENT_MSG_HISTORY_MESSAGES -> reduceHistoryMessages(state, message)
             Wire.AGENT_MSG_EVENT -> reduceEvent(state, message, defaultErrorMessage)
             Wire.AGENT_MSG_PTY_READY -> state.copy(
                 ptyOpening = false,
@@ -935,6 +936,63 @@ object AgentStreamReducer {
             }
             else -> state.copy(conversationId = nextConvId, activeTaskId = nextTaskId, lastTaskSeq = nextTaskSeq)
         }
+    }
+
+    private fun reduceHistoryMessages(
+        state: AgentSessionState,
+        message: AgentMessage,
+    ): AgentSessionState {
+        val incomingConv = message.conversationId?.trim().orEmpty()
+        if (incomingConv.isNotEmpty() && state.conversationId.isNotEmpty() && incomingConv != state.conversationId) {
+            return state
+        }
+        if (state.messages.isNotEmpty() || state.isRunning) {
+            return state
+        }
+        val fallbackAgentId = message.agentId?.takeIf { it.isNotBlank() } ?: state.selectedAgentId
+        val fallbackAgentName = state.agents.firstOrNull { it.id == fallbackAgentId }?.name?.ifBlank { fallbackAgentId }
+            ?: fallbackAgentId
+        val restored = message.messages.orEmpty().mapIndexedNotNull { idx, hm ->
+            val role = if (hm.role.trim().equals("user", ignoreCase = true)) {
+                AgentMessageRole.USER
+            } else {
+                AgentMessageRole.ASSISTANT
+            }
+            val text = hm.text.trim()
+            val thinking = hm.thinking.trim()
+            val tools = if (role == AgentMessageRole.ASSISTANT) {
+                hm.tools.mapIndexed { tIdx, t ->
+                    val status = if (t.status.trim().equals("error", ignoreCase = true)) {
+                        AgentToolStatus.ERROR
+                    } else {
+                        AgentToolStatus.DONE
+                    }
+                    AgentToolCard(
+                        id = "ht-$idx-$tIdx",
+                        name = t.name.trim().ifEmpty { "tool" },
+                        summary = t.summary.trim(),
+                        status = status,
+                    )
+                }
+            } else {
+                emptyList()
+            }
+            if (text.isEmpty() && thinking.isEmpty() && tools.isEmpty()) {
+                return@mapIndexedNotNull null
+            }
+            AgentChatMessage(
+                id = "hist-${idx + 1}",
+                role = role,
+                agentId = if (role == AgentMessageRole.ASSISTANT) fallbackAgentId else "",
+                agentName = if (role == AgentMessageRole.ASSISTANT) fallbackAgentName else "",
+                text = text,
+                thinking = thinking,
+                tools = tools,
+                model = hm.model.trim(),
+                streaming = false,
+            )
+        }
+        return state.copy(messages = restored, error = null)
     }
 
     private fun reduceError(

@@ -174,6 +174,40 @@ func splitAgentMessageToFit(msg protocol.AgentMessage, maxBytes int) [][]byte {
 				return [][]byte{wire}
 			}
 		}
+	case protocol.AgentMsgHistoryMessages:
+		trimmed := msg
+		// Drop oldest messages from the front first so the most recent turns stay visible.
+		for len(trimmed.Messages) > 1 {
+			drop := len(trimmed.Messages) / 2
+			if drop < 1 {
+				drop = 1
+			}
+			trimmed.Messages = trimmed.Messages[drop:]
+			trimmed.HasMore = true
+			if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+				return [][]byte{wire}
+			}
+		}
+		if len(trimmed.Messages) == 1 {
+			last := trimmed.Messages[0]
+			last.Thinking = ""
+			last.Tools = nil
+			capBytes := maxBytes / 2
+			for capBytes >= 128 {
+				last.Text = truncateUTF8String(trimmed.Messages[0].Text, capBytes)
+				trimmed.Messages = []protocol.AgentHistoryMessage{last}
+				trimmed.HasMore = true
+				if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+					return [][]byte{wire}
+				}
+				capBytes /= 2
+			}
+			trimmed.Messages = nil
+			trimmed.HasMore = true
+			if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+				return [][]byte{wire}
+			}
+		}
 	case protocol.AgentMsgCatalog:
 		if msg.Catalog != nil {
 			catCopy := *msg.Catalog

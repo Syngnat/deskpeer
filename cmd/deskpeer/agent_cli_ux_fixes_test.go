@@ -411,3 +411,120 @@ func TestAgentHistoryAndWorkspaceFilteringBySelectedAgent(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentSelectHistoryLoadsTranscriptAndRestoresMessagesInN4And12T(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		preset string
+	}{
+		{name: "N4", preset: PresetIDN4},
+		{name: "12T", preset: PresetID12T},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, cs, sent := setupAgentUXFixture(t, tc.preset)
+
+			cs.selectAgentHistoryFor("agy", "agy-cli-1")
+
+			var loadReq *protocol.AgentMessage
+			for i := range *sent {
+				if (*sent)[i].Type == protocol.AgentMsgHistoryLoad {
+					loadReq = &(*sent)[i]
+				}
+			}
+			if loadReq == nil || loadReq.ConversationID != "agy-cli-1" || loadReq.AgentID != "agy" {
+				t.Fatalf("expected AgentMsgHistoryLoad for agy-cli-1, got sent=%+v", *sent)
+			}
+
+			// Stale response for a different request_id must be ignored.
+			staleWire, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+				Type:           protocol.AgentMsgHistoryMessages,
+				RequestID:      "wrong-req-id",
+				AgentID:        "agy",
+				ConversationID: "agy-cli-1",
+				Messages: []protocol.AgentHistoryMessage{
+					{Role: "user", Text: "stale message should not appear"},
+				},
+			})
+			cs.handleAgentMessage(staleWire)
+			if len(cs.agentSnapshot().Messages) != 0 {
+				t.Fatalf("expected stale history_messages to be ignored, got %+v", cs.agentSnapshot().Messages)
+			}
+
+			// Matching history_messages restores user & assistant turns with thinking and tools.
+			okWire, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+				Type:           protocol.AgentMsgHistoryMessages,
+				RequestID:      loadReq.RequestID,
+				AgentID:        "agy",
+				ConversationID: "agy-cli-1",
+				HasMore:        true,
+				TotalMessages:  10,
+				Messages: []protocol.AgentHistoryMessage{
+					{Role: "user", Text: "Pull code and install DeskPeer"},
+					{
+						Role:     "assistant",
+						Text:     "DeskPeer is updated and installed.",
+						Thinking: "Checked git status first.",
+						Model:    "gemini-4",
+						Tools:    []protocol.AgentHistoryToolItem{{Name: "run_command", Summary: "git pull", Status: "success"}},
+					},
+				},
+			})
+			cs.handleAgentMessage(okWire)
+
+			snap := cs.agentSnapshot()
+			if len(snap.Messages) != 2 {
+				t.Fatalf("expected 2 restored chat messages, got %d: %+v", len(snap.Messages), snap.Messages)
+			}
+			if snap.Messages[0].Role != "user" || snap.Messages[0].Text != "Pull code and install DeskPeer" {
+				t.Fatalf("unexpected restored user message: %+v", snap.Messages[0])
+			}
+			if snap.Messages[1].Role != "assistant" || snap.Messages[1].Text != "DeskPeer is updated and installed." || len(snap.Messages[1].Tools) != 1 {
+				t.Fatalf("unexpected restored assistant message: %+v", snap.Messages[1])
+			}
+
+			tt := ui.NewTester(a.sessionView, 1280, 820)
+			tt.Frame()
+			if !tt.HasText("Pull code and install DeskPeer") || !tt.HasText("DeskPeer is updated and installed.") {
+				t.Fatalf("expected restored history messages rendered in %s chat view; texts=%v", tc.name, tt.Texts())
+			}
+		})
+	}
+}
+
+func TestAgentSwitchToPTYRestartsWhenConversationIDBecomesNonEmpty(t *testing.T) {
+	_, cs, sent := setupAgentUXFixture(t, PresetIDN4)
+
+	// Open an initial blank PTY (ptyConversationID == "").
+	cs.switchAgentViewMode(1)
+	var firstOpenReq string
+	for _, m := range *sent {
+		if m.Type == protocol.AgentMsgPtyOpen {
+			firstOpenReq = m.RequestID
+		}
+	}
+	readyWire, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+		Type: protocol.AgentMsgPtyReady, RequestID: firstOpenReq, Cols: 80, Rows: 24,
+	})
+	cs.handleAgentMessage(readyWire)
+
+	// Switch to Chat Stream and receive a real conversation ID from a run.
+	cs.switchAgentViewMode(0)
+	cs.agent.mu.Lock()
+	cs.agent.conversationID = "conv-after-chat-turn"
+	cs.agent.mu.Unlock()
+
+	// Switching back to PTY must NOT reuse the blank PTY; it must reopen with conversationID!
+	cs.switchAgentViewMode(1)
+	var opens []protocol.AgentMessage
+	for _, m := range *sent {
+		if m.Type == protocol.AgentMsgPtyOpen {
+			opens = append(opens, m)
+		}
+	}
+	if len(opens) != 2 {
+		t.Fatalf("expected 2 AgentMsgPtyOpen calls after conversationID changed from blank to non-empty, got %d", len(opens))
+	}
+	if opens[1].ConversationID != "conv-after-chat-turn" {
+		t.Fatalf("expected second pty_open to carry conversationID=%q, got %q", "conv-after-chat-turn", opens[1].ConversationID)
+	}
+}

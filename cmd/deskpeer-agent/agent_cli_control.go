@@ -46,6 +46,32 @@ func (a *agent) agentHistoryStore() *agentcli.HistoryStore {
 	return agentcli.NewHistoryStore(histPath)
 }
 
+func (a *agent) loadAgentConversationTranscript(
+	policy agentcli.Policy,
+	agentKind, cwd, convID string,
+	limit int,
+) (agentcli.TranscriptResult, error) {
+	if a != nil && strings.TrimSpace(a.agentNativeHome) != "" {
+		return agentcli.LoadConversationTranscriptForHome(
+			a.agentNativeHome,
+			policy,
+			agentKind,
+			cwd,
+			convID,
+			limit,
+			agentcli.DefaultHistoryTranscriptMaxBytes,
+		)
+	}
+	return agentcli.LoadConversationTranscript(
+		policy,
+		agentKind,
+		cwd,
+		convID,
+		limit,
+		agentcli.DefaultHistoryTranscriptMaxBytes,
+	)
+}
+
 func (a *agent) populateCatalogSlashCommands(cat *protocol.AgentCatalog) {
 	if cat == nil {
 		return

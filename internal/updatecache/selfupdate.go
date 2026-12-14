@@ -11,11 +11,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"syngnat.top/deskpeer/internal/buildinfo"
@@ -25,7 +30,29 @@ import (
 // DeskPeer desktop update archives (verified against mygo.json by repoguard).
 const OfficialUpdatePublicKey = "WHjMvUlIhFLTJbl4mw8T1xfrPN+Dsn6EEVnc9fMxD2w="
 
-const maxSignedManifestBytes = 1 << 20 // 1 MiB
+// StagingDirName is the fixed, deterministic subdirectory created inside the
+// DeskPeer install directory when staging updates on Windows and Linux.
+// Keeping staging inside targetDir with a constant name ensures antivirus
+// folder exclusions for the install directory cover every update automatically
+// without creating randomized sibling directories outside the install folder.
+const StagingDirName = ".update-staging"
+
+const (
+	maxSignedManifestBytes = 1 << 20 // 1 MiB
+	mygoFileListName       = ".mygo-files"
+	stagingArchiveName     = "update.tar.gz"
+	stagingAppSubdir       = "app"
+	stagingOldSubdir       = "old"
+	stagingActiveMarker    = ".in-progress"
+	stagingActiveStaleAge  = 15 * time.Minute
+)
+
+var (
+	targetInstallLocks sync.Map // cleaned targetDir -> *sync.Mutex
+	// testHookAfterExtract is an optional test-only observer invoked after
+	// archive extraction and before atomic entry swap.
+	testHookAfterExtract func(stageDir, unpackedDir string)
+)
 
 // SignedManifest matches mygo's update-<os>-<arch>.json manifest format.
 type SignedManifest struct {
@@ -37,8 +64,18 @@ type SignedManifest struct {
 	Signature string `json:"signature"`
 }
 
-// CanWriteInstallDir probes whether targetDir and its parent directory are writable
-// so self-update can stage and atomically swap files next to targetDir.
+// StagingDir returns the fixed staging directory path inside targetDir.
+func StagingDir(targetDir string) string {
+	targetDir = strings.TrimSpace(targetDir)
+	if targetDir == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(targetDir), StagingDirName)
+}
+
+// CanWriteInstallDir probes whether targetDir itself is writable so self-update
+// can stage inside targetDir/.update-staging and atomically swap entries without
+// ever needing write access to targetDir's parent directory.
 func CanWriteInstallDir(targetDir string) bool {
 	targetDir = strings.TrimSpace(targetDir)
 	if targetDir == "" {
@@ -48,13 +85,13 @@ func CanWriteInstallDir(targetDir string) bool {
 	if err != nil || !info.IsDir() {
 		return false
 	}
-	for _, dir := range []string{targetDir, filepath.Dir(targetDir)} {
-		probe, err := os.MkdirTemp(dir, ".deskpeer-update-probe-")
-		if err != nil {
-			return false
-		}
-		_ = os.Remove(probe)
+	probePath := filepath.Join(targetDir, ".deskpeer-write-probe-"+strconv.Itoa(os.Getpid()))
+	f, err := os.OpenFile(probePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return false
 	}
+	_ = f.Close()
+	_ = os.Remove(probePath)
 	return true
 }
 
@@ -88,7 +125,8 @@ func CheckSignedManifest(ctx context.Context, src *ResumableSource, currentVersi
 
 // InstallSignedArchive downloads manifest.URL via src, verifies exact byte length
 // and Ed25519 signature over its SHA-256 digest using pubKeyB64, extracts the
-// tar.gz archive safely, and atomically swaps its entries into targetDir.
+// tar.gz archive safely into the fixed targetDir/.update-staging/app directory,
+// and atomically swaps its entries into targetDir.
 func InstallSignedArchive(
 	ctx context.Context,
 	src *ResumableSource,
@@ -118,25 +156,178 @@ func InstallSignedArchive(
 	if targetDir == "" || targetDir == "." {
 		return errors.New("target install directory is required")
 	}
-	work, err := os.MkdirTemp(filepath.Dir(targetDir), ".deskpeer-remote-update-")
-	if err != nil {
-		return fmt.Errorf("create staging directory next to install dir: %w", err)
-	}
-	defer os.RemoveAll(work)
 
-	archivePath := filepath.Join(work, "update.tar.gz")
+	unlock := lockTargetInstallDir(targetDir)
+	defer unlock()
+
+	stageDir, unpackedDir, oldDir, err := prepareStagingDir(targetDir)
+	if err != nil {
+		return fmt.Errorf("prepare staging directory inside install dir: %w", err)
+	}
+	archivePath := filepath.Join(stageDir, stagingArchiveName)
+	defer cleanupAfterInstall(stageDir, archivePath, unpackedDir, oldDir)
+
 	if err := downloadAndVerifySignedArchive(ctx, src, manifest.URL, manifest.Size, pub, sigBytes, archivePath, onProgress); err != nil {
 		return err
 	}
-
-	unpacked := filepath.Join(work, "app")
-	if err := extractSignedTarGz(archivePath, unpacked); err != nil {
+	if err := extractSignedTarGz(archivePath, unpackedDir); err != nil {
 		return fmt.Errorf("extract update archive: %w", err)
 	}
-	if err := swapDirectoryEntries(unpacked, targetDir); err != nil {
+	if hook := testHookAfterExtract; hook != nil {
+		hook(stageDir, unpackedDir)
+	}
+	runningExe, _ := os.Executable()
+	if err := swapDirectoryEntries(unpackedDir, targetDir, oldDir, runningExe); err != nil {
 		return fmt.Errorf("apply update files: %w", err)
 	}
 	return nil
+}
+
+// CleanStagingLeftovers removes old swapped-aside binaries inside
+// targetDir/.update-staging/old and legacy targetDir/.*.old-* files left behind
+// while the previous version was still running on Windows. It never removes an
+// active in-flight download or unpacked app directory. It returns true when all
+// leftover files are gone (or none existed).
+func CleanStagingLeftovers(targetDir string) bool {
+	targetDir = strings.TrimSpace(targetDir)
+	if targetDir == "" {
+		return true
+	}
+	targetDir = filepath.Clean(targetDir)
+	allClean := true
+
+	// Clean legacy top-level .*.old-* leftovers from earlier MyGo / selfupdate versions.
+	if olds, err := filepath.Glob(filepath.Join(targetDir, ".*.old-*")); err == nil {
+		for _, p := range olds {
+			if err := os.RemoveAll(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				allClean = false
+			}
+		}
+	}
+
+	stageDir := StagingDir(targetDir)
+	markerPath := filepath.Join(stageDir, stagingActiveMarker)
+	if info, err := os.Stat(markerPath); err == nil {
+		if time.Since(info.ModTime()) < stagingActiveStaleAge {
+			// Another process is actively staging/swapping an update; do not touch
+			// old/ (needed for rollback) or app/.
+			return false
+		}
+		_ = os.Remove(markerPath)
+	}
+	oldDir := filepath.Join(stageDir, stagingOldSubdir)
+	if entries, err := os.ReadDir(oldDir); err == nil {
+		for _, e := range entries {
+			p := filepath.Join(oldDir, e.Name())
+			if err := os.RemoveAll(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				allClean = false
+			}
+		}
+		_ = os.Remove(oldDir)
+	}
+	// Only remove stageDir when completely empty so we never interfere with an
+	// in-flight update staging update.tar.gz or app/.
+	_ = os.Remove(stageDir)
+	return allClean
+}
+
+// CleanStagingLeftoversAsync cleans update leftovers on startup in the
+// background, briefly retrying when the just-exited previous process has not
+// finished releasing its executable handle on Windows yet.
+func CleanStagingLeftoversAsync(targetDir string) {
+	targetDir = strings.TrimSpace(targetDir)
+	if targetDir == "" {
+		return
+	}
+	go func() {
+		if CleanStagingLeftovers(targetDir) {
+			return
+		}
+		for _, delay := range []time.Duration{400 * time.Millisecond, 1200 * time.Millisecond, 3 * time.Second} {
+			time.Sleep(delay)
+			if CleanStagingLeftovers(targetDir) {
+				return
+			}
+		}
+	}()
+}
+
+func lockTargetInstallDir(targetDir string) func() {
+	key := filepath.Clean(targetDir)
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(key)
+	}
+	v, _ := targetInstallLocks.LoadOrStore(key, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+func prepareStagingDir(targetDir string) (stageDir, unpackedDir, oldDir string, err error) {
+	stageDir = StagingDir(targetDir)
+	if info, lerr := os.Lstat(stageDir); lerr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			if rerr := os.Remove(stageDir); rerr != nil {
+				return "", "", "", rerr
+			}
+		}
+	}
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		return "", "", "", err
+	}
+	markerPath := filepath.Join(stageDir, stagingActiveMarker)
+	_ = os.WriteFile(markerPath, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	archivePath := filepath.Join(stageDir, stagingArchiveName)
+	if err := retryInUse(func() error {
+		err := os.Remove(archivePath)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}); err != nil {
+		return "", "", "", err
+	}
+	unpackedDir = filepath.Join(stageDir, stagingAppSubdir)
+	if err := retryInUse(func() error { return os.RemoveAll(unpackedDir) }); err != nil {
+		return "", "", "", err
+	}
+	if err := os.MkdirAll(unpackedDir, 0o755); err != nil {
+		return "", "", "", err
+	}
+	oldDir = filepath.Join(stageDir, stagingOldSubdir)
+	if info, lerr := os.Lstat(oldDir); lerr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			_ = os.Remove(oldDir)
+		} else if entries, rerr := os.ReadDir(oldDir); rerr == nil {
+			// Best-effort sweep of prior old binaries; still-running binaries stay locked until restart.
+			for _, e := range entries {
+				_ = os.RemoveAll(filepath.Join(oldDir, e.Name()))
+			}
+		}
+	}
+	if err := os.MkdirAll(oldDir, 0o755); err != nil {
+		return "", "", "", err
+	}
+	return stageDir, unpackedDir, oldDir, nil
+}
+
+func cleanupAfterInstall(stageDir, archivePath, unpackedDir, oldDir string) {
+	_ = retryInUse(func() error {
+		err := os.Remove(archivePath)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	})
+	_ = retryInUse(func() error { return os.RemoveAll(unpackedDir) })
+	if entries, err := os.ReadDir(oldDir); err == nil {
+		for _, e := range entries {
+			_ = os.RemoveAll(filepath.Join(oldDir, e.Name()))
+		}
+	}
+	_ = os.Remove(filepath.Join(stageDir, stagingActiveMarker))
+	_ = os.Remove(oldDir)
+	_ = os.Remove(stageDir)
 }
 
 func downloadAndVerifySignedArchive(
@@ -237,6 +428,13 @@ func extractSignedTarGz(archivePath, destDir string) error {
 		if strings.HasPrefix(cleanName, "/") || cleanName == ".." || strings.HasPrefix(cleanName, "../") {
 			return fmt.Errorf("unsafe archive entry %q", hdr.Name)
 		}
+		topSeg := cleanName
+		if idx := strings.IndexByte(topSeg, '/'); idx >= 0 {
+			topSeg = topSeg[:idx]
+		}
+		if sameEntryName(topSeg, StagingDirName) {
+			return fmt.Errorf("reserved staging entry in archive %q", hdr.Name)
+		}
 		target := filepath.Join(cleanRoot, filepath.FromSlash(cleanName))
 		rel, err := filepath.Rel(cleanRoot, target)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
@@ -263,13 +461,16 @@ func extractSignedTarGz(archivePath, destDir string) error {
 			if mode == 0 {
 				mode = 0o644
 			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode|0o200)
 			if err != nil {
 				return err
 			}
 			if _, err := io.Copy(out, io.LimitReader(tr, hdr.Size)); err != nil {
 				_ = out.Close()
 				return err
+			}
+			if runtime.GOOS != "windows" {
+				_ = out.Chmod(mode)
 			}
 			if err := out.Close(); err != nil {
 				return err
@@ -302,40 +503,79 @@ func extractSignedTarGz(archivePath, destDir string) error {
 	return nil
 }
 
-func swapDirectoryEntries(srcDir, targetDir string) error {
+func swapDirectoryEntries(srcDir, targetDir, oldDir, runningExe string) error {
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
 		return err
 	}
-	if len(entries) == 0 {
+	var names []string
+	ours := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		name := e.Name()
+		if name == mygoFileListName || sameEntryName(name, StagingDirName) {
+			continue
+		}
+		names = append(names, name)
+		ours[name] = true
+	}
+	if len(names) == 0 {
 		return errors.New("extracted update is empty")
 	}
+
 	suffix := ".old-" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	var moved, placed [][2]string
 	undo := func() {
 		for i := len(placed) - 1; i >= 0; i-- {
-			if os.Rename(placed[i][1], placed[i][0]) != nil {
+			if retryRename(placed[i][1], placed[i][0]) != nil {
 				_ = os.RemoveAll(placed[i][1])
 			}
 		}
 		for i := len(moved) - 1; i >= 0; i-- {
-			_ = os.Rename(moved[i][1], moved[i][0])
+			_ = retryRename(moved[i][1], moved[i][0])
+		}
+	}
+	moveAside := func(dst string) error {
+		aside := filepath.Join(oldDir, filepath.Base(dst)+suffix)
+		if err := retryRename(dst, aside); err != nil {
+			return err
+		}
+		moved = append(moved, [2]string{dst, aside})
+		return nil
+	}
+
+	// Remove entries installed by the previous version (tracked in .mygo-files)
+	// that the new archive no longer includes, preserving unmanaged user files,
+	// the running executable, and .update-staging itself.
+	running := runningEntryName(targetDir, runningExe)
+	var left []string
+	for _, name := range readInstalledFileList(targetDir) {
+		if ours[name] || sameEntryName(name, running) || sameEntryName(name, StagingDirName) || name == mygoFileListName {
+			continue
+		}
+		dst := filepath.Join(targetDir, name)
+		if _, err := os.Lstat(dst); err != nil {
+			continue
+		}
+		if err := moveAside(dst); err != nil {
+			left = append(left, name)
 		}
 	}
 
-	for _, e := range entries {
-		name := e.Name()
+	if err := writeInstalledFileList(srcDir, append(append([]string(nil), names...), left...)); err != nil {
+		undo()
+		return fmt.Errorf("write %s: %w", mygoFileListName, err)
+	}
+
+	for _, name := range append(append([]string(nil), names...), mygoFileListName) {
 		src := filepath.Join(srcDir, name)
 		dst := filepath.Join(targetDir, name)
 		if _, err := os.Lstat(dst); err == nil {
-			aside := filepath.Join(targetDir, "."+name+suffix)
-			if err := os.Rename(dst, aside); err != nil {
+			if err := moveAside(dst); err != nil {
 				undo()
 				return fmt.Errorf("move aside %s: %w", name, err)
 			}
-			moved = append(moved, [2]string{dst, aside})
 		}
-		if err := os.Rename(src, dst); err != nil {
+		if err := retryRename(src, dst); err != nil {
 			undo()
 			return fmt.Errorf("place %s: %w", name, err)
 		}
@@ -345,4 +585,87 @@ func swapDirectoryEntries(srcDir, targetDir string) error {
 		_ = os.RemoveAll(m[1])
 	}
 	return nil
+}
+
+func readInstalledFileList(targetDir string) []string {
+	raw, err := os.ReadFile(filepath.Join(targetDir, mygoFileListName))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		n := strings.TrimRight(line, "\r\n")
+		if validFileListEntry(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func writeInstalledFileList(dir string, entries []string) error {
+	var names []string
+	for _, e := range entries {
+		if validFileListEntry(e) && !sameEntryName(e, StagingDirName) {
+			names = append(names, e)
+		}
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	var b strings.Builder
+	for _, n := range names {
+		b.WriteString(n)
+		b.WriteByte('\n')
+	}
+	return os.WriteFile(filepath.Join(dir, mygoFileListName), []byte(b.String()), 0o644)
+}
+
+func validFileListEntry(name string) bool {
+	return name != "" && name != "." && name != ".." && name != mygoFileListName &&
+		!strings.ContainsAny(name, "/\\\x00\r\n")
+}
+
+func runningEntryName(targetDir, exe string) string {
+	exe = strings.TrimSpace(exe)
+	if exe == "" {
+		return ""
+	}
+	dir := targetDir
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	if !sameEntryName(filepath.Clean(filepath.Dir(exe)), filepath.Clean(dir)) {
+		return ""
+	}
+	return filepath.Base(exe)
+}
+
+func sameEntryName(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func retryRename(from, to string) error {
+	return retryInUse(func() error { return os.Rename(from, to) })
+}
+
+// retryInUse retries transient Windows ERROR_SHARING_VIOLATION (32) and
+// ERROR_ACCESS_DENIED (5) errors briefly while antivirus scanners or indexers
+// inspect freshly unpacked files.
+func retryInUse(fn func() error) error {
+	for i := 1; ; i++ {
+		err := fn()
+		if err == nil || i >= 10 || runtime.GOOS != "windows" ||
+			(!errors.Is(err, syscall.Errno(32)) && !errors.Is(err, syscall.Errno(5))) {
+			return err
+		}
+		time.Sleep(time.Duration(i) * 100 * time.Millisecond)
+	}
 }

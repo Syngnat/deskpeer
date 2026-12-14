@@ -238,12 +238,12 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 			Busy:             a.busy,
 			ErrorText:        a.err,
 		},
-		Settings:        a.buildN4SettingsState(),
-		Host:            a.buildN4HostState(),
-		HostHealth:      a.buildN4HostHealthState(),
-		Update:          a.buildN4UpdateState(),
-		MacInstall:          a.buildN4MacInstallState(),
-		OnboardingOpen:      a.onboardingOpen,
+		Settings:       a.buildN4SettingsState(),
+		Host:           a.buildN4HostState(),
+		HostHealth:     a.buildN4HostHealthState(),
+		Update:         a.buildN4UpdateState(),
+		MacInstall:     a.buildN4MacInstallState(),
+		OnboardingOpen: a.onboardingOpen,
 		AddExternal: uibridge.AddExternalModalState{
 			Open:      a.addExternalModalOpen,
 			Code:      a.addExternalCode,
@@ -253,8 +253,8 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 			Busy:      a.addExternalBusy,
 			ErrorText: a.addExternalErr,
 		},
-		PostGuestPrompt: a.buildPostGuestPromptState(),
-		ClosePromptOpen: a.closePromptOpen,
+		PostGuestPrompt:     a.buildPostGuestPromptState(),
+		ClosePromptOpen:     a.closePromptOpen,
 		ActiveSessionsCount: a.totalSessionCount(),
 
 		Busy:       a.busy,
@@ -308,20 +308,35 @@ func (a *app) buildN4AuthState() uibridge.AuthState {
 		}
 	}
 	return uibridge.AuthState{
-		Mode:            uibridge.AuthTab(a.authMode),
-		Email:           a.email,
-		Password:        a.password,
-		ConfirmPassword: a.confirmPassword,
-		ShowPassword:    a.showPassword,
-		Busy:            a.busy,
-		ErrorText:       a.err,
-		QRURL:           qrURL,
-		QRCode:          a.qrAuthStart.QRID,
-		QRMatrix:        matrix,
-		QRBusy:          a.qrAuthBusy,
-		QRError:         a.qrAuthErr,
-		QRExpireLabel:   expireLbl,
-		ShowMacPermsBtn: runtime.GOOS == "darwin",
+		Mode:                 uibridge.AuthTab(a.authMode),
+		Email:                a.email,
+		Password:             a.password,
+		ConfirmPassword:         a.confirmPassword,
+		RegisterCode:            a.authRegCode,
+		RegisterCodeSending:     a.authRegCodeSending,
+		RegisterCodeCooldownSec: a.registerCodeCooldownRemaining(),
+		RegisterCodeInfo:        a.authRegCodeInfo,
+		RegisterCodeRequired:    !a.authRegCodeOptional,
+		ShowPassword:            a.showPassword,
+		Busy:                 a.busy,
+		ErrorText:            a.err,
+		NoticeText:           a.authNotice,
+		ResetOpen:            a.authResetOpen,
+		ResetCode:            a.authResetCode,
+		ResetNewPassword:     a.authResetNewPassword,
+		ResetConfirmPassword: a.authResetConfirm,
+		ResetSendingCode:     a.authResetSending,
+		ResetBusy:            a.authResetBusy,
+		ResetCooldownSec:     a.passwordResetCooldownRemaining(),
+		ResetError:           a.authResetErr,
+		ResetInfo:            a.authResetInfo,
+		QRURL:                qrURL,
+		QRCode:               a.qrAuthStart.QRID,
+		QRMatrix:             matrix,
+		QRBusy:               a.qrAuthBusy,
+		QRError:              a.qrAuthErr,
+		QRExpireLabel:        expireLbl,
+		ShowMacPermsBtn:      runtime.GOOS == "darwin",
 	}
 }
 
@@ -418,19 +433,19 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 				a.localPrefs.Language = langStr
 			})
 		},
-		SignOut:              a.signOut,
-		ConfirmCloseBehavior: a.confirmFirstCloseBehavior,
-		FocusSessions:        a.focusSessionWindow,
-		DismissClosePrompt:   func() { a.closePromptOpen = false },
-		OpenOnboarding:       a.openOnboardingGuide,
-		DismissOnboarding:    a.dismissOnboardingGuide,
-		OpenAddExternal:      a.openAddExternalModal,
-		CloseAddExternal:     a.closeAddExternalModal,
-		SetAddExternalCode:   func(v string) { a.addExternalCode = v; a.addExternalErr = "" },
-		SetAddExternalAlias:  func(v string) { a.addExternalAlias = v },
-		SetAddExternalPIN:    func(v string) { a.addExternalPIN = v; a.addExternalErr = "" },
+		SignOut:               a.signOut,
+		ConfirmCloseBehavior:  a.confirmFirstCloseBehavior,
+		FocusSessions:         a.focusSessionWindow,
+		DismissClosePrompt:    func() { a.closePromptOpen = false },
+		OpenOnboarding:        a.openOnboardingGuide,
+		DismissOnboarding:     a.dismissOnboardingGuide,
+		OpenAddExternal:       a.openAddExternalModal,
+		CloseAddExternal:      a.closeAddExternalModal,
+		SetAddExternalCode:    func(v string) { a.addExternalCode = v; a.addExternalErr = "" },
+		SetAddExternalAlias:   func(v string) { a.addExternalAlias = v },
+		SetAddExternalPIN:     func(v string) { a.addExternalPIN = v; a.addExternalErr = "" },
 		SetAddExternalShowPIN: func(v bool) { a.addExternalShowPIN = v },
-		SubmitAddExternal:    a.submitAddExternalDevice,
+		SubmitAddExternal:     a.submitAddExternalDevice,
 		RequestPostGuestAdd: func() {
 			if a.postGuestPrompt != nil {
 				a.requestAddExternalGrant(a.postGuestPrompt.TargetID, a.postGuestPrompt.TargetName, a.postGuestPrompt.GuestToken, nil)
@@ -441,20 +456,36 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 		// Auth (D06)
 		SetAuthMode: func(mode uibridge.AuthTab) {
 			a.authMode = int(mode)
+			a.authResetOpen = false
+			a.authResetErr = ""
+			a.authResetInfo = ""
 			a.err = ""
+			a.authNotice = ""
 			a.qrAuthErr = ""
 			if a.authMode != authModeQR {
 				a.cancelQRPolling()
 			} else if a.qrAuthStart.QRID == "" && !a.qrAuthBusy {
 				a.startQRAuthFlow()
 			}
+			if a.authMode == authModeRegister {
+				a.refreshAuthCapabilitiesAsync()
+			}
 		},
-		SetAuthEmail:           func(v string) { a.email = v },
-		SetAuthPassword:        func(v string) { a.password = v },
-		SetAuthConfirmPassword: func(v string) { a.confirmPassword = v },
-		SetAuthShowPassword:    func(v bool) { a.showPassword = v },
-		SubmitAuth:             a.submitAuth,
-		RefreshQRAuth:          a.startQRAuthFlow,
+		SetAuthEmail:            func(v string) { a.email = v; a.authResetErr = "" },
+		SetAuthPassword:         func(v string) { a.password = v },
+		SetAuthConfirmPassword:  func(v string) { a.confirmPassword = v },
+		SetRegisterCode:         func(v string) { a.authRegCode = normalizeDigitsOnly(v, 6); a.err = "" },
+		SendRegistrationCode:    a.sendRegistrationCode,
+		SetAuthShowPassword:     func(v bool) { a.showPassword = v },
+		SubmitAuth:              a.submitAuth,
+		OpenPasswordReset:       a.openPasswordReset,
+		ClosePasswordReset:      a.closePasswordReset,
+		SetResetCode:            func(v string) { a.authResetCode = normalizeDigitsOnly(v, 6); a.authResetErr = "" },
+		SetResetNewPassword:     func(v string) { a.authResetNewPassword = v; a.authResetErr = "" },
+		SetResetConfirmPassword: func(v string) { a.authResetConfirm = v; a.authResetErr = "" },
+		SendPasswordResetCode:   a.sendPasswordResetCode,
+		SubmitPasswordReset:     a.submitPasswordReset,
+		RefreshQRAuth:           a.startQRAuthFlow,
 		CopyQRURL: func() {
 			if a.qrAuthStart.QRID != "" {
 				_ = clipboard.New().Write(clipboard.KindText, []byte("deskpeer://qr-approve?id="+a.qrAuthStart.QRID))
@@ -558,8 +589,8 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 			}
 			a.fleetInspectorMACMode = mode
 		},
-		SetInspectorPolicy:  func(v string) { a.fleetInspectorPolicy = v },
-		SetInspectorCodec:   func(v string) { a.fleetInspectorCodec = v },
+		SetInspectorPolicy: func(v string) { a.fleetInspectorPolicy = v },
+		SetInspectorCodec:  func(v string) { a.fleetInspectorCodec = v },
 		SaveInspector: func(id string) {
 			if a.fleetInspectorEditing != "" && a.fleetInspectorEditing != id {
 				return
@@ -588,7 +619,7 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 			a.showToast(tr("Rotating temporary share code…"), badgeAccent)
 		},
 		SetSharePermission: a.setN4SharePermission,
-		SetDialMode: func(m int) { a.quickConnectMode = m },
+		SetDialMode:        func(m int) { a.quickConnectMode = m },
 		SetDialSessionKind: func(kind int) {
 			if kind < 0 || kind > 3 {
 				kind = 0

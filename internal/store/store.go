@@ -275,6 +275,12 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 	if err := s.ensureUserPreferencesColumns(ctx); err != nil {
 		return err
 	}
+	if err := s.ensurePasswordResetTable(ctx); err != nil {
+		return err
+	}
+	if err := s.ensureEmailVerificationTable(ctx); err != nil {
+		return err
+	}
 	if err := s.deduplicateMobileControllers(ctx); err != nil {
 		return err
 	}
@@ -1161,6 +1167,22 @@ func (s *Store) PruneExpired(ctx context.Context, now time.Time) (int64, error) 
 	res, err := s.db.ExecContext(ctx, `DELETE FROM auth_tokens WHERE expires_at <= ?`, now.Unix())
 	if err != nil {
 		return 0, err
+	}
+	if n, err := res.RowsAffected(); err == nil {
+		total += n
+	}
+	// Retain OTP rows for 24h so persistent per-email daily outbound quotas survive restarts.
+	otpCutoff := now.Add(-24 * time.Hour).Unix()
+	res, err = s.db.ExecContext(ctx, `DELETE FROM password_reset_codes WHERE created_at <= ?`, otpCutoff)
+	if err != nil {
+		return total, err
+	}
+	if n, err := res.RowsAffected(); err == nil {
+		total += n
+	}
+	res, err = s.db.ExecContext(ctx, `DELETE FROM email_verification_codes WHERE created_at <= ?`, otpCutoff)
+	if err != nil {
+		return total, err
 	}
 	if n, err := res.RowsAffected(); err == nil {
 		total += n

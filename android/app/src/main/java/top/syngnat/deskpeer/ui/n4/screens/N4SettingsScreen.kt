@@ -54,12 +54,7 @@ import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
 import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
-/**
- * M01-4 & M07-2: N4 Ceramic Light / Dark Settings screen.
- * Includes themePreset (N4 / 12T) + colorMode sync, defaultPointerMode,
- * trackpad sensitivity, TURN, decoder mode, biometric lock,
- * Desktop QR login approval, server RTT/URL, and in-app APK updater.
- */
+/** N4 Ceramic Light/Dark Settings screen: theme/language sync, touch/decoder, QR login, server, updater, password. */
 @Composable
 fun N4SettingsScreen(
     uiState: AppUiState,
@@ -83,6 +78,7 @@ fun N4SettingsScreen(
     onPingServer: () -> Unit,
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
+    onChangePassword: () -> Unit = {},
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onDownloadAndInstallUpdate: () -> Unit,
@@ -176,11 +172,10 @@ fun N4SettingsScreen(
                 }
                 if (!uiState.loggedIn) {
                     Spacer(Modifier.height(N4TokensGen.SpaceS3))
-                    DesignButton(
-                        label = stringResource(R.string.settings_sign_in_cta),
-                        onClick = onSignIn,
-                        variant = DesignButtonVariant.Primary,
-                    )
+                    DesignButton(label = stringResource(R.string.settings_sign_in_cta), onClick = onSignIn, variant = DesignButtonVariant.Primary)
+                } else {
+                    Spacer(Modifier.height(N4TokensGen.SpaceS3))
+                    DesignButton(label = stringResource(R.string.change_password_title), onClick = onChangePassword, variant = DesignButtonVariant.Secondary)
                 }
             }
 

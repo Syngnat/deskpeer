@@ -16,6 +16,7 @@ var iosLocalizedSharedFiles = []string{
 	"AppViewModel.swift",
 	"DeskPeerApp.swift",
 	"Session/WebRTCSessionEngine.swift",
+	"Views/PasswordAuthSheets.swift",
 	"Views/QrScannerSheet.swift",
 	"Views/UpdatePromptSheet.swift",
 }

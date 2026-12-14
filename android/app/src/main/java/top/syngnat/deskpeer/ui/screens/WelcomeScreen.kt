@@ -65,6 +65,7 @@ import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.ui.components.BrandLockup
+import top.syngnat.deskpeer.ui.components.RegistrationCodeRow
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.ScreenBackground as DesignScreenBackground
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
@@ -79,16 +80,19 @@ private data class FormErrors(
     val email: String? = null,
     val password: String? = null,
     val confirm: String? = null,
+    val code: String? = null,
 )
 
 @Composable
 fun WelcomeScreen(
     uiState: AppUiState,
     onLogin: (String, String) -> Unit,
-    onRegister: (String, String) -> Unit,
+    onRegister: (String, String, String) -> Unit,
     onGuest: () -> Unit,
     onSaveServer: (String) -> Unit = {},
     onPingServer: () -> Unit = {},
+    onForgotPassword: (String) -> Unit = {},
+    onSendRegisterCode: (String) -> Unit = {},
     applyBottomInsets: Boolean = true,
 ) {
     val p = LocalDeskPeerPalette.current
@@ -96,16 +100,23 @@ fun WelcomeScreen(
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var confirm by rememberSaveable { mutableStateOf("") }
+    var verifyCode by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var errors by remember { mutableStateOf(FormErrors()) }
     var showServerSheet by rememberSaveable { mutableStateOf(false) }
 
-    fun validate(): Boolean {
+    fun validateEmail(): Boolean {
         val emailError = when {
             email.isBlank() -> "email_required"
             !Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches() -> "email_invalid"
             else -> null
         }
+        errors = errors.copy(email = emailError)
+        return emailError == null
+    }
+
+    fun validate(): Boolean {
+        val emailOk = validateEmail()
         val passwordError = when {
             password.isEmpty() -> "password_required"
             mode == AuthMode.REGISTER && password.any { it.isWhitespace() } -> "password_spaces"
@@ -113,13 +124,18 @@ fun WelcomeScreen(
             else -> null
         }
         val confirmError = if (mode == AuthMode.REGISTER && confirm != password) "password_mismatch" else null
-        errors = FormErrors(emailError, passwordError, confirmError)
-        return emailError == null && passwordError == null && confirmError == null
+        val codeError = if (mode == AuthMode.REGISTER && uiState.registerCodeRequired && verifyCode.length != 6) "code_length" else null
+        errors = errors.copy(password = passwordError, confirm = confirmError, code = codeError)
+        return emailOk && passwordError == null && confirmError == null && codeError == null
     }
 
     fun submit() {
         if (!validate()) return
-        if (mode == AuthMode.LOGIN) onLogin(email.trim(), password) else onRegister(email.trim(), password)
+        if (mode == AuthMode.LOGIN) {
+            onLogin(email.trim(), password)
+        } else {
+            onRegister(email.trim(), password, if (uiState.registerCodeRequired) verifyCode else "")
+        }
     }
 
     DesignScreenBackground(applyBottomInsets = applyBottomInsets) {
@@ -186,6 +202,18 @@ fun WelcomeScreen(
                     },
                     error = errors.password?.let { authErrorText(it) },
                 )
+                if (mode == AuthMode.LOGIN) {
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.End) {
+                        Text(
+                            text = stringResource(R.string.forgot_password_action),
+                            color = p.accent,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier
+                                .clickable(enabled = !uiState.busy) { onForgotPassword(email.trim()) }
+                                .padding(vertical = 4.dp),
+                        )
+                    }
+                }
                 if (mode == AuthMode.REGISTER) {
                     Spacer(Modifier.height(8.dp))
                     Text(stringResource(R.string.helper_password), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
@@ -196,10 +224,26 @@ fun WelcomeScreen(
                         label = stringResource(R.string.label_confirm_password),
                         disabled = uiState.busy,
                         hasError = errors.confirm != null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = if (uiState.registerCodeRequired) ImeAction.Next else ImeAction.Done,
+                        ),
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         error = errors.confirm?.let { authErrorText(it) },
                     )
+                    if (uiState.registerCodeRequired) {
+                        Spacer(Modifier.height(12.dp))
+                        RegistrationCodeRow(
+                            code = verifyCode,
+                            onCodeChange = { verifyCode = it; if (errors.code != null) errors = errors.copy(code = null) },
+                            sending = uiState.registerCodeSending,
+                            cooldownSec = uiState.registerCodeCooldownSec,
+                            busy = uiState.busy,
+                            errorText = errors.code?.let { authErrorText(it) },
+                            noticeText = uiState.registerCodeNotice,
+                            onSendCode = { if (validateEmail()) onSendRegisterCode(email.trim()) },
+                        )
+                    }
                 }
                 Spacer(Modifier.height(18.dp))
                 DesignButton(
@@ -441,5 +485,6 @@ internal fun authErrorText(key: String): String = when (key) {
     "password_short" -> stringResource(R.string.error_password_short)
     "password_spaces" -> stringResource(R.string.error_password_spaces)
     "password_mismatch" -> stringResource(R.string.error_password_mismatch)
+    "code_length" -> stringResource(R.string.error_reset_code_length)
     else -> key
 }

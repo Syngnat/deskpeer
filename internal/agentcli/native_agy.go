@@ -24,18 +24,20 @@ const (
 )
 
 // scanAntigravityMetadata scans Antigravity (agy) local metadata under home:
-// both CLI sessions (source = CORTEX_TRAJECTORY_SOURCE_CLI) and Antigravity
-// Desktop/IDE Client sessions stored in ~/.gemini/antigravity/conversation_summaries.db,
+// both CLI sessions (~/.gemini/antigravity-cli/conversation_summaries.db) and
+// Antigravity Desktop/IDE Client sessions (~/.gemini/antigravity/conversation_summaries.db),
 // plus legacy JSON workspace manifests when wantWorkspaces is true.
 func scanAntigravityMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, wantSessions bool) {
 	if wantWorkspaces {
 		scanAntigravityGeminiWorkspaces(home, res)
 	}
-	dbPath := filepath.Join(home, ".gemini", "antigravity", "conversation_summaries.db")
-	scanAntigravityConversationDB(dbPath, res, wantWorkspaces, wantSessions)
+	for _, sub := range []string{"antigravity-cli", "antigravity"} {
+		dbPath := filepath.Join(home, ".gemini", sub, "conversation_summaries.db")
+		scanAntigravityConversationDB(home, dbPath, res, wantWorkspaces, wantSessions)
+	}
 }
 
-func scanAntigravityConversationDB(dbPath string, res *nativeDiscoveryResult, wantWorkspaces, wantSessions bool) {
+func scanAntigravityConversationDB(home, dbPath string, res *nativeDiscoveryResult, wantWorkspaces, wantSessions bool) {
 	info, err := os.Stat(dbPath)
 	if err != nil || info.IsDir() {
 		return
@@ -47,7 +49,12 @@ func scanAntigravityConversationDB(dbPath string, res *nativeDiscoveryResult, wa
 	}
 	defer db.Close()
 
-	rows, err := db.Query(`
+	appDataDirExpr := `''`
+	if sqliteTableHasColumn(db, "conversation_summaries", "app_data_dir") {
+		appDataDirExpr = `COALESCE(app_data_dir, '')`
+	}
+
+	query := `
 		SELECT
 			conversation_id,
 			COALESCE(title, ''),
@@ -55,23 +62,25 @@ func scanAntigravityConversationDB(dbPath string, res *nativeDiscoveryResult, wa
 			last_modified_time,
 			COALESCE(workspace_uris, ''),
 			COALESCE(source, ''),
+			` + appDataDirExpr + `,
 			raw_summary
 		FROM conversation_summaries
 		WHERE COALESCE(nesting_depth, 0) = 0
 		  AND COALESCE(killed, 0) = 0
 		ORDER BY last_modified_time DESC
 		LIMIT ?
-	`, maxAntigravitySummaryRows)
+	`
+	rows, err := db.Query(query, maxAntigravitySummaryRows)
 	if err != nil {
 		return
 	}
 	defer rows.Close()
 
 	for rows.Next() {
-		var convID, title, preview, wsURIs, source string
+		var convID, title, preview, wsURIs, source, appDataDir string
 		var rawTime any
 		var rawSummary []byte
-		if err := rows.Scan(&convID, &title, &preview, &rawTime, &wsURIs, &source, &rawSummary); err != nil {
+		if err := rows.Scan(&convID, &title, &preview, &rawTime, &wsURIs, &source, &appDataDir, &rawSummary); err != nil {
 			continue
 		}
 		convID = strings.TrimSpace(convID)
@@ -79,7 +88,7 @@ func scanAntigravityConversationDB(dbPath string, res *nativeDiscoveryResult, wa
 			continue
 		}
 		ts := parseSQLiteTimestamp(rawTime)
-		origin := classifyAntigravityOrigin(source)
+		origin := classifyAntigravityOrigin(home, convID, source, appDataDir)
 		cleanTitle := sanitizeHistoryTitle(title)
 		if cleanTitle == "" {
 			cleanTitle = sanitizeHistoryTitle(preview)
@@ -118,6 +127,28 @@ func scanAntigravityConversationDB(dbPath string, res *nativeDiscoveryResult, wa
 			}
 		}
 	}
+}
+
+func sqliteTableHasColumn(db *sql.DB, tableName, colName string) bool {
+	rows, err := db.Query("PRAGMA table_info(" + tableName + ")")
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(name), colName) {
+			return true
+		}
+	}
+	return false
 }
 
 func openReadOnlySQLite(dbPath string) (*sql.DB, error) {
@@ -164,12 +195,39 @@ func sqliteReadOnlyDSN(dbPath string, immutable bool) string {
 	return u.String()
 }
 
-func classifyAntigravityOrigin(source string) string {
+func classifyAntigravityOrigin(home, convID, source, appDataDir string) string {
 	upper := strings.ToUpper(strings.TrimSpace(source))
 	if upper == "CORTEX_TRAJECTORY_SOURCE_CLI" || strings.Contains(upper, "_CLI") || upper == "CLI" {
 		return HistoryOriginCLI
 	}
+	appDir := strings.ToLower(strings.TrimSpace(appDataDir))
+	if appDir == "antigravity-cli" {
+		return HistoryOriginCLI
+	}
+	if appDir == "antigravity" {
+		return HistoryOriginClient
+	}
+	if agyCLIStoreHasConversation(home, convID) {
+		return HistoryOriginCLI
+	}
 	return HistoryOriginClient
+}
+
+func agyCLIStoreHasConversation(home, convID string) bool {
+	if strings.TrimSpace(home) == "" {
+		return false
+	}
+	safeID, err := validateSafeConversationFilename(convID)
+	if err != nil {
+		return false
+	}
+	convDir := filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
+	for _, ext := range []string{".db", ".pb"} {
+		if info, err := os.Stat(filepath.Join(convDir, safeID+ext)); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 func decodeAntigravityWorkspaceURIs(raw string) []string {

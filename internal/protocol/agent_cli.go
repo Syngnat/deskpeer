@@ -36,22 +36,24 @@ const (
 )
 
 const (
-	AgentMsgCatalog      = "catalog"
-	AgentMsgListDirs     = "list_dirs"
-	AgentMsgDirs         = "dirs"
-	AgentMsgAddRoot      = "add_root"
-	AgentMsgRun          = "run"
-	AgentMsgCancel       = "cancel"
-	AgentMsgEvent        = "event"
-	AgentMsgHistoryList  = "history_list"
-	AgentMsgHistory      = "history"
-	AgentMsgPtyOpen      = "pty_open"
-	AgentMsgPtyReady     = "pty_ready"
-	AgentMsgPtyInput     = "pty_input"
-	AgentMsgPtyOutput    = "pty_output"
-	AgentMsgPtyResize    = "pty_resize"
-	AgentMsgPtyClose     = "pty_close"
-	AgentMsgPtyExit      = "pty_exit"
+	AgentMsgCatalog            = "catalog"
+	AgentMsgListDirs           = "list_dirs"
+	AgentMsgDirs               = "dirs"
+	AgentMsgAddRoot            = "add_root"
+	AgentMsgRun                = "run"
+	AgentMsgCancel             = "cancel"
+	AgentMsgEvent              = "event"
+	AgentMsgHistoryList        = "history_list"
+	AgentMsgHistory            = "history"
+	AgentMsgHistoryLoad        = "history_load"
+	AgentMsgHistoryMessages    = "history_messages"
+	AgentMsgPtyOpen            = "pty_open"
+	AgentMsgPtyReady           = "pty_ready"
+	AgentMsgPtyInput           = "pty_input"
+	AgentMsgPtyOutput          = "pty_output"
+	AgentMsgPtyResize          = "pty_resize"
+	AgentMsgPtyClose           = "pty_close"
+	AgentMsgPtyExit            = "pty_exit"
 	AgentMsgUploadStart        = "upload_start"
 	AgentMsgUploadChunk        = "upload_chunk"
 	AgentMsgUploadFinish       = "upload_finish"
@@ -111,6 +113,8 @@ var validAgentMessageTypes = map[string]struct{}{
 	AgentMsgEvent:              {},
 	AgentMsgHistoryList:        {},
 	AgentMsgHistory:            {},
+	AgentMsgHistoryLoad:        {},
+	AgentMsgHistoryMessages:    {},
 	AgentMsgPtyOpen:            {},
 	AgentMsgPtyReady:           {},
 	AgentMsgPtyInput:           {},
@@ -215,10 +219,10 @@ type AgentDiscoveredWorkspace struct {
 // AgentCatalog summarizes the host's enabled Agent CLIs, allowed workspace roots,
 // defaults, recent local sessions, and discovered native workspaces.
 type AgentCatalog struct {
-	Agents               []AgentDescriptor          `json:"agents,omitempty"`
-	AllowedRoots         []string                   `json:"allowed_roots,omitempty"`
-	DefaultAgentID       string                     `json:"default_agent_id,omitempty"`
-	DefaultCwd           string                     `json:"default_cwd,omitempty"`
+	Agents                []AgentDescriptor          `json:"agents,omitempty"`
+	AllowedRoots          []string                   `json:"allowed_roots,omitempty"`
+	DefaultAgentID        string                     `json:"default_agent_id,omitempty"`
+	DefaultCwd            string                     `json:"default_cwd,omitempty"`
 	RecentSessions        []AgentHistoryItem         `json:"recent_sessions,omitempty"`
 	DiscoveredWorkspaces  []AgentDiscoveredWorkspace `json:"discovered_workspaces,omitempty"`
 	CanManageRoots        bool                       `json:"can_manage_roots,omitempty"`
@@ -248,20 +252,39 @@ type AgentHistoryItem struct {
 	Origin         string `json:"origin,omitempty"`
 }
 
+// AgentHistoryToolItem summarizes one completed tool invocation restored from
+// a host-local historical Agent CLI conversation transcript.
+type AgentHistoryToolItem struct {
+	Name    string `json:"name"`
+	Summary string `json:"summary,omitempty"`
+	Status  string `json:"status,omitempty"` // "success" or "error"
+}
+
+// AgentHistoryMessage represents one restored user or assistant message turn
+// loaded from a host-local Agent CLI conversation transcript.
+type AgentHistoryMessage struct {
+	Role      string                 `json:"role"` // "user" or "assistant"
+	Text      string                 `json:"text,omitempty"`
+	Thinking  string                 `json:"thinking,omitempty"`
+	Model     string                 `json:"model,omitempty"`
+	Timestamp int64                  `json:"timestamp,omitempty"`
+	Tools     []AgentHistoryToolItem `json:"tools,omitempty"`
+}
+
 // AgentStreamEvent normalizes streaming NDJSON and plain-text output from
 // heterogeneous Agent CLIs into a single cross-platform event contract.
 type AgentStreamEvent struct {
-	Kind           string `json:"kind"`
-	Text           string `json:"text,omitempty"`
-	ConversationID string `json:"conversation_id,omitempty"`
-	Model          string `json:"model,omitempty"`
-	ToolID         string `json:"tool_id,omitempty"`
-	ToolName       string `json:"tool_name,omitempty"`
-	ToolSummary    string `json:"tool_summary,omitempty"`
-	ToolOutput     string `json:"tool_output,omitempty"`
-	ToolSuccess    *bool  `json:"tool_success,omitempty"`
-	Status         string `json:"status,omitempty"`
-	DurationMs     int64  `json:"duration_ms,omitempty"`
+	Kind           string                `json:"kind"`
+	Text           string                `json:"text,omitempty"`
+	ConversationID string                `json:"conversation_id,omitempty"`
+	Model          string                `json:"model,omitempty"`
+	ToolID         string                `json:"tool_id,omitempty"`
+	ToolName       string                `json:"tool_name,omitempty"`
+	ToolSummary    string                `json:"tool_summary,omitempty"`
+	ToolOutput     string                `json:"tool_output,omitempty"`
+	ToolSuccess    *bool                 `json:"tool_success,omitempty"`
+	Status         string                `json:"status,omitempty"`
+	DurationMs     int64                 `json:"duration_ms,omitempty"`
 	InputTokens    int                   `json:"input_tokens,omitempty"`
 	OutputTokens   int                   `json:"output_tokens,omitempty"`
 	ExitCode       int                   `json:"exit_code,omitempty"`
@@ -290,65 +313,68 @@ type AgentAttachment struct {
 // AgentMessage is exchanged over the reliable, ordered "agent" WebRTC
 // DataChannel during remote Agent CLI sessions.
 type AgentMessage struct {
-	Type           string             `json:"type"`
-	RequestID      string             `json:"request_id,omitempty"`
-	RunID          string             `json:"run_id,omitempty"`
-	AgentID        string             `json:"agent_id,omitempty"`
-	Cwd            string             `json:"cwd,omitempty"`
-	Prompt         string             `json:"prompt,omitempty"`
-	ConversationID string             `json:"conversation_id,omitempty"`
-	Mode           string             `json:"mode,omitempty"`
-	Model          string             `json:"model,omitempty"`
-	Refresh        bool               `json:"refresh,omitempty"`
-	Catalog        *AgentCatalog      `json:"catalog,omitempty"`
-	Dirs           []AgentDirEntry    `json:"dirs,omitempty"`
-	Event          *AgentStreamEvent  `json:"event,omitempty"`
-	Sessions       []AgentHistoryItem `json:"sessions,omitempty"`
-	Data           string             `json:"data,omitempty"`
-	Cols           int                `json:"cols,omitempty"`
-	Rows           int                `json:"rows,omitempty"`
-	ExitCode       int                `json:"exit_code,omitempty"`
-	UploadID       string             `json:"upload_id,omitempty"`
-	FileName       string             `json:"file_name,omitempty"`
-	MimeType       string             `json:"mime_type,omitempty"`
-	Size           int64              `json:"size,omitempty"`
-	Offset         int64              `json:"offset,omitempty"`
-	Sha256         string             `json:"sha256,omitempty"`
-	Attachment     *AgentAttachment   `json:"attachment,omitempty"`
-	AttachmentIDs  []string           `json:"attachment_ids,omitempty"`
-	TaskID         string             `json:"task_id,omitempty"`
-	Seq            int64              `json:"seq,omitempty"`
-	SinceSeq       int64              `json:"since_seq,omitempty"`
-	Replay         bool               `json:"replay,omitempty"`
-	Path           string             `json:"path,omitempty"`
-	Query          string             `json:"query,omitempty"`
-	StartLine      int                `json:"start_line,omitempty"`
-	MaxLines       int                `json:"max_lines,omitempty"`
-	Limit          int                `json:"limit,omitempty"`
-	MonitorID      int                `json:"monitor_id,omitempty"`
-	MaxWidth       int                `json:"max_width,omitempty"`
-	CheckpointID   string             `json:"checkpoint_id,omitempty"`
-	ApprovalPolicy string             `json:"approval_policy,omitempty"`
-	ApprovalID     string             `json:"approval_id,omitempty"`
-	Decision       string             `json:"decision,omitempty"`
-	ArtifactID     string             `json:"artifact_id,omitempty"`
-	SourceTaskID   string             `json:"source_task_id,omitempty"`
-	SourceAgentID  string             `json:"source_agent_id,omitempty"`
-	OK             bool               `json:"ok,omitempty"`
-	Message        string             `json:"message,omitempty"`
-	Truncated      bool               `json:"truncated,omitempty"`
-	LastSeq        int64              `json:"last_seq,omitempty"`
-	GitDiff        *AgentGitDiff      `json:"git_diff,omitempty"`
-	FilePreview    *AgentFilePreview  `json:"file_preview,omitempty"`
-	Files          []AgentFileMatch   `json:"files,omitempty"`
-	Artifact       *AgentArtifact     `json:"artifact,omitempty"`
-	Tasks          []AgentTaskSummary `json:"tasks,omitempty"`
-	Task           *AgentTaskSummary  `json:"task,omitempty"`
-	Review         *AgentReviewResult `json:"review,omitempty"`
-	RestoredFiles  []string           `json:"restored_files,omitempty"`
-	RemovedFiles   []string           `json:"removed_files,omitempty"`
-	Error          string             `json:"error,omitempty"`
-	ErrorCode      string             `json:"error_code,omitempty"`
+	Type           string                `json:"type"`
+	RequestID      string                `json:"request_id,omitempty"`
+	RunID          string                `json:"run_id,omitempty"`
+	AgentID        string                `json:"agent_id,omitempty"`
+	Cwd            string                `json:"cwd,omitempty"`
+	Prompt         string                `json:"prompt,omitempty"`
+	ConversationID string                `json:"conversation_id,omitempty"`
+	Mode           string                `json:"mode,omitempty"`
+	Model          string                `json:"model,omitempty"`
+	Refresh        bool                  `json:"refresh,omitempty"`
+	Catalog        *AgentCatalog         `json:"catalog,omitempty"`
+	Dirs           []AgentDirEntry       `json:"dirs,omitempty"`
+	Event          *AgentStreamEvent     `json:"event,omitempty"`
+	Sessions       []AgentHistoryItem    `json:"sessions,omitempty"`
+	Messages       []AgentHistoryMessage `json:"messages,omitempty"`
+	HasMore        bool                  `json:"has_more,omitempty"`
+	TotalMessages  int                   `json:"total_messages,omitempty"`
+	Data           string                `json:"data,omitempty"`
+	Cols           int                   `json:"cols,omitempty"`
+	Rows           int                   `json:"rows,omitempty"`
+	ExitCode       int                   `json:"exit_code,omitempty"`
+	UploadID       string                `json:"upload_id,omitempty"`
+	FileName       string                `json:"file_name,omitempty"`
+	MimeType       string                `json:"mime_type,omitempty"`
+	Size           int64                 `json:"size,omitempty"`
+	Offset         int64                 `json:"offset,omitempty"`
+	Sha256         string                `json:"sha256,omitempty"`
+	Attachment     *AgentAttachment      `json:"attachment,omitempty"`
+	AttachmentIDs  []string              `json:"attachment_ids,omitempty"`
+	TaskID         string                `json:"task_id,omitempty"`
+	Seq            int64                 `json:"seq,omitempty"`
+	SinceSeq       int64                 `json:"since_seq,omitempty"`
+	Replay         bool                  `json:"replay,omitempty"`
+	Path           string                `json:"path,omitempty"`
+	Query          string                `json:"query,omitempty"`
+	StartLine      int                   `json:"start_line,omitempty"`
+	MaxLines       int                   `json:"max_lines,omitempty"`
+	Limit          int                   `json:"limit,omitempty"`
+	MonitorID      int                   `json:"monitor_id,omitempty"`
+	MaxWidth       int                   `json:"max_width,omitempty"`
+	CheckpointID   string                `json:"checkpoint_id,omitempty"`
+	ApprovalPolicy string                `json:"approval_policy,omitempty"`
+	ApprovalID     string                `json:"approval_id,omitempty"`
+	Decision       string                `json:"decision,omitempty"`
+	ArtifactID     string                `json:"artifact_id,omitempty"`
+	SourceTaskID   string                `json:"source_task_id,omitempty"`
+	SourceAgentID  string                `json:"source_agent_id,omitempty"`
+	OK             bool                  `json:"ok,omitempty"`
+	Message        string                `json:"message,omitempty"`
+	Truncated      bool                  `json:"truncated,omitempty"`
+	LastSeq        int64                 `json:"last_seq,omitempty"`
+	GitDiff        *AgentGitDiff         `json:"git_diff,omitempty"`
+	FilePreview    *AgentFilePreview     `json:"file_preview,omitempty"`
+	Files          []AgentFileMatch      `json:"files,omitempty"`
+	Artifact       *AgentArtifact        `json:"artifact,omitempty"`
+	Tasks          []AgentTaskSummary    `json:"tasks,omitempty"`
+	Task           *AgentTaskSummary     `json:"task,omitempty"`
+	Review         *AgentReviewResult    `json:"review,omitempty"`
+	RestoredFiles  []string              `json:"restored_files,omitempty"`
+	RemovedFiles   []string              `json:"removed_files,omitempty"`
+	Error          string                `json:"error,omitempty"`
+	ErrorCode      string                `json:"error_code,omitempty"`
 }
 
 // EncodeAgentUploadData encodes raw attachment chunk bytes into base64 for
@@ -432,7 +458,7 @@ func ValidateAgentMessage(msg AgentMessage) error {
 		return errors.New("agent pty dimensions must be non-negative")
 	}
 	if msg.Size < 0 || msg.Offset < 0 || msg.Seq < 0 || msg.SinceSeq < 0 || msg.LastSeq < 0 ||
-		msg.StartLine < 0 || msg.MaxLines < 0 || msg.Limit < 0 || msg.MonitorID < 0 || msg.MaxWidth < 0 {
+		msg.StartLine < 0 || msg.MaxLines < 0 || msg.Limit < 0 || msg.MonitorID < 0 || msg.MaxWidth < 0 || msg.TotalMessages < 0 {
 		return errors.New("agent message numeric bounds must be non-negative")
 	}
 	if len(msg.AttachmentIDs) > AgentMaxAttachmentsPerRun {
@@ -448,6 +474,10 @@ func ValidateAgentMessage(msg AgentMessage) error {
 	case AgentMsgAddRoot:
 		if msg.Cwd == "" {
 			return errors.New("agent add_root requires cwd")
+		}
+	case AgentMsgHistoryLoad:
+		if msg.ConversationID == "" {
+			return errors.New("agent history_load requires conversation_id")
 		}
 	case AgentMsgRun:
 		if msg.AgentID == "" {

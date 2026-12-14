@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var serverInput = ""
     @State private var qrInput = ""
     @State private var showQrSheet = false
+    @State private var showChangePassword = false
     @State private var sensitivitySlider: Double = 1.0
 
     private var versionString: String {
@@ -92,6 +93,14 @@ struct SettingsView: View {
                             icon: "person.crop.circle",
                             action: onOpenSignIn
                         )
+                    } else if vm.user != nil {
+                        Spacer().frame(height: 12)
+                        DeskPeerButton(
+                            label: L10n.t("修改密码"), variant: .secondary,
+                            icon: "key.horizontal"
+                        ) {
+                            showChangePassword = true
+                        }
                     }
                 }
 
@@ -501,6 +510,11 @@ struct SettingsView: View {
                 Task { await vm.approveQr(codeOrUri: payload) }
             }
             .environment(\.deskPeerPalette, p)
+        }
+        .sheet(isPresented: $showChangePassword) {
+            ChangePasswordSheet()
+                .environmentObject(vm)
+                .environment(\.deskPeerPalette, p)
         }
     }
 

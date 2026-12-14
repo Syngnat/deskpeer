@@ -56,6 +56,7 @@ import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
+import top.syngnat.deskpeer.ui.components.RegistrationCodeRow
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.Card as DesignCard
 import top.syngnat.deskpeer.ui.design.components.Chip as DesignChip
@@ -68,29 +69,39 @@ import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 fun MinimalWelcomeScreen(
     uiState: AppUiState,
     onLogin: (String, String) -> Unit,
-    onRegister: (String, String) -> Unit,
+    onRegister: (String, String, String) -> Unit,
     onOpenAssist: () -> Unit,
     onSaveServer: (String) -> Unit,
     onPingServer: () -> Unit,
+    onForgotPassword: (String) -> Unit = {},
+    onSendRegisterCode: (String) -> Unit = {},
 ) {
     val p = LocalDeskPeerPalette.current
     var mode by rememberSaveable { mutableIntStateOf(0) }
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var confirm by rememberSaveable { mutableStateOf("") }
+    var verifyCode by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var emailError by remember { mutableStateOf<String?>(null) }
     var passwordError by remember { mutableStateOf<String?>(null) }
     var confirmError by remember { mutableStateOf<String?>(null) }
+    var codeError by remember { mutableStateOf<String?>(null) }
     var showServerSheet by rememberSaveable { mutableStateOf(false) }
     val registering = mode == 1
 
-    fun submit() {
+    fun validateEmail(): Boolean {
         val emailKey = when {
             email.isBlank() -> "email_required"
             !Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches() -> "email_invalid"
             else -> null
         }
+        emailError = emailKey
+        return emailKey == null
+    }
+
+    fun submit() {
+        val emailOk = validateEmail()
         val passwordKey = when {
             password.isEmpty() -> "password_required"
             registering && password.any { it.isWhitespace() } -> "password_spaces"
@@ -98,12 +109,13 @@ fun MinimalWelcomeScreen(
             else -> null
         }
         val confirmKey = if (registering && confirm != password) "password_mismatch" else null
-        emailError = emailKey
+        val codeKey = if (registering && uiState.registerCodeRequired && verifyCode.length != 6) "code_length" else null
         passwordError = passwordKey
         confirmError = confirmKey
-        if (emailKey == null && passwordKey == null && confirmKey == null) {
+        codeError = codeKey
+        if (emailOk && passwordKey == null && confirmKey == null && codeKey == null) {
             if (registering) {
-                onRegister(email.trim(), password)
+                onRegister(email.trim(), password, if (uiState.registerCodeRequired) verifyCode else "")
             } else {
                 onLogin(email.trim(), password)
             }
@@ -207,6 +219,7 @@ fun MinimalWelcomeScreen(
                     emailError = null
                     passwordError = null
                     confirmError = null
+                    codeError = null
                 }
                 DesignChip(
                     text = stringResource(R.string.register_tab),
@@ -217,6 +230,7 @@ fun MinimalWelcomeScreen(
                     emailError = null
                     passwordError = null
                     confirmError = null
+                    codeError = null
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -268,6 +282,19 @@ fun MinimalWelcomeScreen(
                 Spacer(Modifier.height(4.dp))
                 Text(authErrorText(it), color = p.danger, fontSize = 12.sp)
             }
+            if (!registering) {
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.End) {
+                    Text(
+                        text = stringResource(R.string.forgot_password_action),
+                        color = p.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clickable(enabled = !uiState.busy) { onForgotPassword(email.trim()) }
+                            .padding(vertical = 4.dp),
+                    )
+                }
+            }
             if (registering) {
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -295,6 +322,23 @@ fun MinimalWelcomeScreen(
                 confirmError?.let {
                     Spacer(Modifier.height(4.dp))
                     Text(authErrorText(it), color = p.danger, fontSize = 12.sp)
+                }
+                if (uiState.registerCodeRequired) {
+                    Spacer(Modifier.height(10.dp))
+                    RegistrationCodeRow(
+                        code = verifyCode,
+                        onCodeChange = {
+                            verifyCode = it
+                            codeError = null
+                        },
+                        sending = uiState.registerCodeSending,
+                        cooldownSec = uiState.registerCodeCooldownSec,
+                        busy = uiState.busy,
+                        errorText = codeError?.let { authErrorText(it) },
+                        noticeText = uiState.registerCodeNotice,
+                        onSendCode = { if (validateEmail()) onSendRegisterCode(email.trim()) },
+                        placeholderOnly = true,
+                    )
                 }
             }
             Spacer(Modifier.height(16.dp))
