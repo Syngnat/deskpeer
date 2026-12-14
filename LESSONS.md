@@ -1521,3 +1521,56 @@
 - **证据**：2026-12-14 用户实机杀软拦截截图、`internal/updatecache/selfupdate.go`、`internal/updatecache/selfupdate_test.go`（`TestCanWriteInstallDirDoesNotRequireWritableParent`、`TestInstallSignedArchiveStagesInsideFixedSubdirAndNeverTouchesParent`、`TestCleanStagingLeftoversRespectsActiveMarkerAndCleansOldFiles`、`TestInstallSignedArchiveRejectsReservedStagingEntry`）、`cmd/deskpeer/desktop_updater.go`、`cmd/deskpeer/desktop_updater_test.go`（`TestDesktopInDirUpdaterInstallsIntoFixedStagingDirWithoutTouchingParent`、`TestDesktopRemoteHostUpdateUsesInDirStagingOnWindows`）。
 - **Seen**：1×（2026-12-14）
 - **正确做法**：Windows/Linux 所有自更新路径统一在 `<installDir>/.update-staging/{app,old}` 内完成暂存、`.mygo-files` 清理与 Windows `retryRename` 原子替换，确保杀软对安装目录的信任规则跨版本永久生效，并在重启后通过带 `.in-progress` 保护的 `CleanStagingLeftoversAsync` 回收被旧进程短暂锁住的旧二进制。
+
+### L-155 Codex 桌面客户端历史与迁移会话存储在 `~/.codex/state_<N>.sqlite` 与 `thread_history_<N>.sqlite`，严禁仅扫描 `.jsonl` rollout 文件
+
+- **规则**：
+  1. `internal/agentcli/native_codex_sqlite.go` 发现 Codex 历史会话时必须先以只读模式扫描最高版本的 `~/.codex/state_<N>.sqlite`（`threads` 表），再以 `~/.codex/sessions/*.jsonl` 补齐；严格过滤 `archived = 0` 且排除子 Agent 线程（`source` 以 `{` 开头或含 `subagent`），标题按 `name`（Codex App 自定义重命名）→ `title` → `first_user_message` 优先级回退，并将 `vscode`/`app`/`desktop`/`electron` 归类为 `HistoryOriginClient`（`cli`/`exec` 归类为 `HistoryOriginCLI`）。
+  2. `LoadConversationTranscript` 遇到 Codex `history_mode='paginated'`（已迁移删除 `.jsonl` rollout 文件）的会话时，必须先按 `state_<N>.sqlite` 校验 `policy.AllowedRoots` 边界，再从 `~/.codex/thread_history_<N>.sqlite`（`thread_items` 按 `rollout_ordinal` 排序）还原 `userMessage`/`agentMessage`/`reasoning`（兼容 `summary` 为 `[]string` 与 `[]object`）/`commandExecution`/`fileChange`/`mcpToolCall` 聊天记录。
+  3. 桌面（N4 / 12T / 极简）、Android 与 iOS 的历史会话抽屉只要 `ClientCount > 0` 即自动展示 `全部 / CLI / 客户端` 来源筛选，不再硬编码限定于 `agy`。
+- **原因**：2026-12-14 用户反馈远程 Agent 选择 Codex CLI 时，工作区列表显示某目录有几十个会话，但选中该目录后历史会话里只能看到极少数条目、大部分 Codex App 客户端会话全部丢失。实机排查 `~/.codex/` 证实：Codex App 升级后将绝大多数桌面会话（`source='vscode'`）迁移为 `history_mode='paginated'`，原 `rollout_path` 的 `.jsonl` 已被删除，元数据与自定义标题仅留在 `state_5.sqlite`、消息体仅留在 `thread_history_1.sqlite`；同时旧 `.jsonl` 扫描既扫不到已迁移会话，又把上百个子 Agent 线程算进工作区计数。
+- **证据**：本机 `~/.codex/state_5.sqlite`（586 条线程，其中 312 未归档、64 条 `vscode` 桌面客户端会话、132 条子 Agent 线程）与 `thread_history_1.sqlite` 实测、`internal/agentcli/native_codex_sqlite.go`、`internal/agentcli/native_codex.go`、`internal/agentcli/native_codex_sqlite_test.go`（`TestCodexStateSQLiteDiscoversAppClientThreadsAndLoadsPaginatedTranscript`）。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：所有外部 Agent CLI 的原生历史发现与转录回填必须同步覆盖其 SQLite 状态库、分页历史库与 JSONL 轨迹文件，过滤子 Agent 与归档会话，并用只读 SQLite 快照加 `AllowedRoots` 边界测试锁定。
+
+### L-156 Android 11+ 语音识别必须声明 `<queries>` 与 `SpeechRecognizer` 兜底；移动端 `/` 命令须归一中文全角斜杠并合并宿主机 CLI `slash_commands`
+
+- **规则**：
+  1. **Android 语音输入包可见性与三层兜底**：`android/app/src/main/AndroidManifest.xml` 必须声明 `<uses-permission android:name="android.permission.RECORD_AUDIO" />` 与 `<queries>`（同时包含 `android.speech.action.RECOGNIZE_SPEECH` 与 `android.speech.RecognitionService`）；`N4AgentVoiceInput.kt` 按三层回退：先尝试 `ACTION_RECOGNIZE_SPEECH` Activity，次回退进程内 `SpeechRecognizer`（按需申请 `RECORD_AUDIO`），仅当系统确实无任何语音服务时提示用户改用键盘麦克风并聚焦输入框。iOS `N4AgentVoiceDictation.swift` 必须同时申请 `SFSpeechRecognizer.requestAuthorization` 与 `AVAudioSession.requestRecordPermission`，并在多语言 Locale 间回退解析 `SFSpeechRecognizer`。
+  2. **移动端 `/` 命令兼容中文输入法与宿主机 CLI 命令**：Android（`AgentSlashCommand.matchingAll`）与 iOS（`AgentSlashCommand.matchingAll`）必须反序列化 `AgentDescriptor.slash_commands`、将句首全角 `／`/`、` 归一为 `/`，在对话流与 PTY 底部均可唤起带 `CLI`/`DeskPeer` 角标的可滚动命令菜单，并提供快捷 `/ 命令` 入口芯片。
+- **原因**：2026-12-14 用户反馈移动端远程 Agent 输入框无法唤醒 `/` 命令，且点击语音按钮直接提示「当前设备不支持语音识别」。排查证实：（1）`AndroidManifest.xml` 缺失 `<queries>`，导致 Android 11+ 下 `resolveActivity(ACTION_RECOGNIZE_SPEECH)` 恒返回 `null`、`hasRecognizer` 恒为 `false`；（2）Android/iOS 均未解析 `AgentDescriptor.slash_commands` 且未识别中文输入法输出的 `／`/`、`，导致宿主 CLI 斜杠命令与中文键盘 `/` 完全无法唤起。
+- **证据**：`android/app/src/main/AndroidManifest.xml`、`android/app/src/main/java/top/syngnat/deskpeer/ui/n4/screens/N4AgentVoiceInput.kt`、`android/app/src/main/java/top/syngnat/deskpeer/core/session/AgentCockpitModels.kt`、`android/app/src/test/java/top/syngnat/deskpeer/core/session/AgentSessionControllerTest.kt`、`ios/DeskPeerCore/Sources/DeskPeerCore/AgentCockpitHelpers.swift`、`ios/DeskPeerApp/UI/N4/Screens/N4AgentVoiceDictation.swift`、`ios/DeskPeerCore/Sources/DeskPeerCoreVerify/main.swift`。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：凡 Android 11+ 使用隐式 `Intent` 探测或绑定系统服务必配 `<queries>`，iOS 音频采集必先同时申请录音与语音识别双权限；移动端符号触发菜单必须兼容中文全角标点并提供一键触发芯片。
+
+### L-157 远程 Agent 机主默认免授权展开工作区必须缓存发现结果以防策略热路径卡顿，且三端原生 Markdown 须兼容 AI 常见全角标点后空格闭合加粗
+
+- **规则**：
+  1. **机主默认开放 + 发现工作区缓存 + 访客保持 fail-closed**：`internal/agentcli/policy.go`（`PolicyVersion = 2`）默认对可信同账号机主开启远程 Agent CLI（并自动平滑升级旧 v1 未开启文件），通过 `ExpandOwnerPolicyForHome()` 动态展开 `$HOME` 与本机已发现工作区，同时必须保持 `AllowExternalGuest: false` 且仅在 `s.canManageAgentRoots()` 为真时才展开；`cmd/deskpeer-agent` 中 `loadEffectiveAgentPolicy()` 在策略热路径（如 PTY resize、mid-session revocation 检查）会被高频调用，必须对 `DiscoverNativeWorkspaces` 结果做 TTL 缓存（30s，在 `forceRefresh` 与 `add_root` 时失效），严禁每次策略校验都同步全量扫描 `~/.codex/state_<N>.sqlite` 与 `~/.gemini/`。
+  2. **三端原生 GFM Markdown 渲染（零 WebView）**：Desktop（MyGo `uibridge/agent_markdown*.go` + `ui_n4/session/agent_markdown.go` + `session_agent_markdown_12t.go`）、Android（Compose `AgentMarkdownParser.kt` + `N4AgentMarkdownView.kt`）与 iOS（SwiftUI `AgentMarkdownParser.swift` + `N4AgentMarkdownView.swift`）解析行内 `**...**` 时必须支持：加粗内嵌套行内代码（``**方案 A `log`） **``）、全角标点后紧跟空格再闭合 `**`（真实 LLM 高频输出形态）、中文紧邻加粗，同时保留 `snake_case_name` 不误判为斜体。
+- **原因**：2026-12-14 实现机主默认开放远程 Agent CLI 期间，`TestAgentMidSessionPerAgentAndPerRootRevocation` 因每次 `evaluateAgentPolicyStillAllowed` 同步重扫真实 `~/.codex` SQLite 超时 9.14s；同时用户截图显示 AI 回复包含 ``1. **方案 A（推荐，保持统一格式 `YYYY-MM-DD_HH-MM-SS-startup.log`） **``，传统严格 CommonMark 闭合规则会把带尾随空格的 `**` 留成原始星号。
+- **证据**：`internal/agentcli/policy.go`、`cmd/deskpeer-agent/agent_cli_session.go`（30s `agentWorkspaces` 缓存）、`cmd/deskpeer-agent/agent_cli_hardening_test.go`、`cmd/deskpeer/uibridge/agent_markdown_test.go`、`android/app/src/test/java/top/syngnat/deskpeer/core/session/AgentMarkdownParserTest.kt`、`ios/DeskPeerCore/Sources/DeskPeerCoreVerify/main.swift`。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：策略热路径绝不直接触发磁盘/SQLite 发现扫描；所有跨端 Markdown 解析器用同一组真实 AI 输出样本在 Go / Kotlin / Swift 三端跑通回归单测。
+
+### L-158 macOS `.icns` 必须按 Apple HIG 824/1024 独立留白并与 Windows 满幅 `resources/icon.png` 分离
+
+- **规则**：
+  1. `resources/icon.png`（1024×1024 满幅圆角图）继续服务 Windows 任务栏/安装包图标、Linux 桌面图标、系统托盘与更新弹窗，由 `TestDesktopAppIconFullBleed` 锁定不得缩小留白。
+  2. macOS `.app` 与 DMG 图标必须通过 `mygo.json` 的 `"macos": { "icon": "packaging/macos/AppIcon.icns" }` 提供独立的 Apple Big Sur+ HIG 规范 `.icns`：在 `1024×1024` 透明画布中居中放置 `824×824` 图标本体（四边各留 `100px` 透明边距 + 轻柔底部投影），并放在 `resources/` 之外避免打进 Windows/Linux 安装包。
+  3. 必须在 `internal/repoguard/icon_test.go`（`TestMacOSAppIconHIGPadding`）自动校验 `mygo.json` 的 `macos.icon` 路径、`.icns` `ic10` 块的透明外边距与 `810..840px` 居中本体尺寸。
+- **原因**：2026-12-14 用户反馈并附实机 Dock 截图：未开启 macOS Dock 放大效果时，DeskPeer 图标比相邻的微信企业版、Telegram、飞书、Docker 等原生应用明显大一圈（上下顶出 Dock 齐平线）。根因是 `mygo build` 默认从满幅 `resources/icon.png` 直接转 `.icns`（0px 内缩），导致 macOS Dock 图标线性放大 `1024/824 ≈ 1.24×`（面积大 ~54%）。
+- **证据**：2026-12-14 用户实机 macOS Dock 对比截图、`packaging/macos/AppIcon.icns`（经 `iconutil -c icns` 生成全套 10 尺寸、`ic10` 实测 `x=[100,923] w=824, y=[100,923] h=824`，与 `/Applications/Visual Studio Code.app/Contents/Resources/Code.icns` 逐像素对齐）、`mygo.json`、`internal/repoguard/icon_test.go`（`TestDesktopAppIconFullBleed` + `TestMacOSAppIconHIGPadding`）。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：跨平台应用图标禁止用同一张满幅 PNG 同时喂给 Windows 任务栏与 macOS Dock；Windows/Linux 用满幅 `resources/icon.png`，macOS 用 `packaging/macos/AppIcon.icns` 独立遵循 Apple HIG 824/1024 网格并用 repoguard 锁定双向契约。
+
+### L-159 远程 Agent 历史还原须对齐工具展开态与 `transcript_full.jsonl`、支持裸文件名解析，并严禁续接提示词覆盖原会话标题
+
+- **规则**：
+  1. **工具步骤展开一致性与 Antigravity 转录清洁**：Desktop（N4 `agent_blocks.go` / 12T `session_agent_view.go`）中工具行的展开箭头（`>`）必须严格等价于 `strings.TrimSpace(tc.Output) != ""`，严禁按摘要字符数阈值（如 `len > 64`）制造无输出的伪展开项；Antigravity `transcript.jsonl` 的 `tool_calls[].args` 字符串含嵌套 JSON 转义引号（`"\"d:\\\\Work\\\\...\""`）且含内部状态工具 `update_focus`/`update_steps`，须在主机端 `history_transcript.go` 与控制端 `uibridge` 双向解引号并过滤内部元工具（同时保持 `pendingToolIdx` 与 `GENERIC` 输出行一一对齐）；遇到 `truncated_fields` 含 `"content"` 或 `<truncated N bytes>` 时从同目录 `transcript_full.jsonl` 按 `step_index` 回填完整正文，避免把 Markdown 文件链接拦腰截断出伪片段（如 `or.tsx`）。
+  2. **跨版本可打开的文件引用芯片**：Desktop（`uibridge/agent_file_refs.go`）、Android（`AgentCockpitModels.kt`）与 iOS（`AgentCockpitHelpers.swift`）提取文件芯片时须优先解析 Markdown `[label](file:///...#L10-L20)` 真实路径并相对化到 `cwd`、结合 `msg.Tools` 路径表补全裸文件名并剔除 `<truncated N bytes>` 残片；控制端 `openAgentFilePreview` 在遇旧版主机（如 `v0.1.24`）对裸文件名返回 `file_not_found` 时，自动经 `AgentMsgSearchFiles` 精确匹配 basename 并重试 `AgentMsgReadFile`；主机端 `ReadWorkspaceFilePreview` 亦在 `ErrFileNotFound` 且为裸文件名时于 `realCwd` 内有界检索并经 `ResolveWorkspaceFile` 二次校验符号链接/重解析点边界。
+  3. **续接既有会话严禁覆盖原标题**：`cmd/deskpeer-agent`（`agent_cli_session.go` / `agent_cli_cockpit_tasks.go`）在 `msg.ConversationID != ""` 续接既有会话时，调 `RecordHistory` 必须传空 `Title`；`internal/agentcli/native_agy.go` 与 `native_workspaces.go` 对跨 `antigravity-cli`/`antigravity` 双库去重的同一会话必须保留显式 `title`（不被 `preview`-only 的较新 CLI 记录覆盖），`history.go` 合并 DeskPeer 与原生会话时亦优先保留原生真实标题。
+- **原因**：2026-12-14 用户在 macOS 新版客户端连接 `v0.1.24` Windows 主机实测 AGY 交互布局时连续发现三项真实缺陷：（1）部分工具步骤带 `>` 且展开无输出、部分不带 `>`，源于 `len([]rune(detail)) > 64` 阈值与旧主机无 `Output`；（2）消息底部所有文件芯片点击均报「工作区中未找到该文件。」且出现 `or.tsx` 伪芯片，源于旧正则仅截取裸文件名未解析 Markdown `file://` 链接且 `transcript.jsonl` 截断了长回复；（3）续接「GoNavi 代理与延迟测试异常」发一句「CI 好了吗」后，左侧标题被覆盖成「CI 好了吗」。
+- **证据**：2026-12-14 用户实机三组截图、`cmd/deskpeer/uibridge/agent_file_refs.go`、`cmd/deskpeer/session_agent_cockpit.go`、`internal/agentcli/history_transcript.go`、`internal/agentcli/workspace_files.go`、`internal/agentcli/native_agy.go`、`internal/agentcli/history.go` 及回归测试：`TestAgentCockpitHelpersAndMenus`、`TestAgentFilePreviewBareBasenameAutoResolvesViaSearchFilesOnLegacyHost`、`TestLoadConversationTranscriptRestoresToolOutputs`、`TestReadWorkspaceFilePreviewResolvesBareBasenameInsideWorkspace`、`TestResumedAgySessionPreservesOriginalTitleOverFollowUpPromptAndPreview`。
+- **Seen**：1×（2026-12-14）
+- **正确做法**：凡跨端渲染远程 Agent 历史，必须同时覆盖新旧主机的兼容降级（如旧主机无 `Output`、旧主机未升级裸文件名读取）、严格按真实数据驱动展开态，并让所有元数据归并遵循“显式标题 > 回退摘要 > 续接追问”的优先级。

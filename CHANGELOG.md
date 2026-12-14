@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.1.25
+
+### 中文
+
+- **新增**：远程 Agent 新增 DeepSeek Harness 与 Grok Build 支持，覆盖自动探测、模型与推理强度切换及历史会话续接。
+- **新增**：远程 Agent 全面支持切换模型与调整推理强度，桌面端与移动端均支持快速选择并兼容旧版受控端。
+- **新增**：桌面端、Android 与 iOS 远程 Agent 对话区支持原生 Markdown 富文本渲染（标题、列表、代码块、表格等）。
+- **优化**：桌面端远程 Agent 升级为无边框三栏工作台，支持可拖拽记忆宽度的项目会话树、垂直时间线与可折叠概览面板。
+- **优化**：Android 与 iOS 远程 Agent 升级为工作区中心与精简对话顶栏布局，并支持对机主默认开箱即用。
+- **优化**：验证邮件内嵌真实 DeskPeer 图标；修复 macOS Dock 关闭放大时应用图标偏大的问题。
+- **修复**：补齐 Codex 客户端历史会话，修复工具输出展开、文件预览打开、续接标题被覆盖及移动端斜杠命令与语音输入问题。
+
+#### 技术细节
+
+- 远程 Agent 多 CLI 与模型/推理强度体系：在 `internal/protocol/agent_cli.go` 扩展 `model` / `reasoning_effort` / `models` / `reasoning_efforts` 协议字段；新增 `internal/agentcli/models.go`、`models_deepseek_grok.go`、`adapters_deepseek_grok.go`、`parser_deepseek_grok.go`、`native_deepseek_grok.go` 及跨端兜底目录，统一支持 Antigravity、Claude Code、Codex、DeepSeek Harness（`dsh --profile headless --json`）与 Grok Build（`grok --prompt=... --output-format streaming-json`）；新增 `internal/agentcli/native_codex_sqlite.go` 只读扫描 `~/.codex/state_*.sqlite` 与 `thread_history_*.sqlite` 完整呈现 Codex App 会话并回填聊天记录。
+- 远程 Agent 默认对机主开放与历史/文件预览健壮性（L-155 / L-159）：`internal/agentcli/policy.go` 升级至 `PolicyVersion = 2`（机主默认可用、30s 缓存工作区发现，访客强制拒绝）；`internal/agentcli/history_transcript.go` 解析 Antigravity `TOOL_RESULT` 输出与兄弟 `transcript_full.jsonl` 还原截断回复、保留原会话显式标题不被续接消息覆盖；新增 `cmd/deskpeer/uibridge/agent_file_refs.go` 解析 Markdown `file://` 链接并剔除截断片段，受控端 `ReadWorkspaceFilePreview` 与控制端 `search_files` 双重补全裸文件名预览（兼容旧版主机）。
+- 三端 AGY 风格工作台与原生 Markdown 渲染（L-156 / L-157 / L-158）：桌面端 N4（`cmd/deskpeer/ui_n4/session/`）与 12T（`cmd/deskpeer/session_agent_*_12t.go`）同步实现 `ui.Split` 持久化宽度侧栏（`agent_sidebar_width`）、无边框三栏布局、原地折叠概览面板、时间线圆点导航、级联 `Model · Effort` 菜单与无边框思考/工具流；三端共享纯原生 GFM Markdown 解析器（Go `uibridge/agent_markdown*.go`、Android `AgentMarkdownParser.kt`、iOS `AgentMarkdownParser.swift`）；Android/iOS 补齐全角 `／`/`、` 斜杠命令触发、语音识别权限与多级回退，以及两级工作区中心导航。
+- 品牌视觉与邮件模板：为 `internal/mailer` 通过 RFC 2387 `multipart/related` CID 内嵌真实 `deskpeer_logo.png`；按 Apple HIG（824×824 / 1024×1024 安全画布）生成 `packaging/macos/AppIcon.icns` 并由 `mygo.json`（`macos.icon`）与 `internal/repoguard/icon_test.go`（`TestMacOSAppIconHIGPadding`）守护，保持 Windows/Linux 全幅 `resources/icon.png` 不变。
+
+### English
+
+- **New**: added Remote Agent support for DeepSeek Harness and Grok Build, including auto-discovery, model and reasoning effort switching, and session resumption.
+- **New**: added Model and Reasoning Effort switching for Remote Agent across Desktop, Android, and iOS, with fallback catalogs for older hosts.
+- **New**: added native Markdown rich-text rendering in Remote Agent chat across Desktop, Android, and iOS for headings, lists, code blocks, quotes, and tables.
+- **Improved**: redesigned Desktop Remote Agent into a borderless three-column workspace with a resizable project sidebar, timeline rail, and collapsible Overview panel.
+- **Improved**: upgraded Android and iOS Remote Agent to a two-screen Workspace Hub layout, and enabled Remote Agent out of the box for authenticated device owners.
+- **Improved**: embedded the real DeskPeer logo in verification emails and fixed the macOS Dock icon appearing oversized when Dock magnification is disabled.
+- **Fixed**: restored missing Codex Desktop App sessions, fixed tool expansion, file preview chips, and preserved session titles, plus fixed mobile slash commands and voice input.
+
+#### Technical Details
+
+- Multi-CLI Remote Agent & Model/Effort catalogs: extended `internal/protocol/agent_cli.go` with `model` / `reasoning_effort` / `models` / `reasoning_efforts` fields; added `internal/agentcli/models.go`, `models_deepseek_grok.go`, `adapters_deepseek_grok.go`, `parser_deepseek_grok.go`, and `native_deepseek_grok.go` plus client fallback catalogs supporting Antigravity, Claude Code, Codex, DeepSeek Harness (`dsh --profile headless --json`), and Grok Build (`grok --prompt=... --output-format streaming-json`); added `internal/agentcli/native_codex_sqlite.go` to read `~/.codex/state_*.sqlite` and `thread_history_*.sqlite` for full Codex App history and transcript restoration.
+- Default-open owner policy & transcript/file-ref hardening (L-155 / L-159): upgraded `internal/agentcli/policy.go` to `PolicyVersion = 2` (open for authenticated owners with 30s cached workspace discovery, fail-closed for guests); updated `internal/agentcli/history_transcript.go` to attach tool outputs, recover truncated replies from sibling `transcript_full.jsonl`, and preserve explicit session titles on follow-up turns; added `cmd/deskpeer/uibridge/agent_file_refs.go` plus host/controller bare-basename resolution so file preview chips work on both current and older hosts.
+- Cross-platform AGY workspace & native Markdown (L-156 / L-157 / L-158): implemented persisted `ui.Split` sidebar (`agent_sidebar_width`), borderless canvas, inline collapsible Overview, vertical timeline rail, cascading Model · Effort menu, and borderless Thinking/Tools rendering across both Desktop N4 (`cmd/deskpeer/ui_n4/session/`) and 12T (`cmd/deskpeer/session_agent_*_12t.go`); added zero-WebView GFM Markdown parsers/renderers on Go, Android Compose, and iOS SwiftUI; fixed Android/iOS `/` command triggers, voice dictation fallbacks, and two-view Workspace Hub navigation.
+- Branding & email polish: embedded `internal/mailer/deskpeer_logo.png` via RFC 2387 CID in verification emails; added Apple HIG padded `packaging/macos/AppIcon.icns` (824×824 inside 1024×1024) wired via `mygo.json` (`macos.icon`) and enforced by `TestMacOSAppIconHIGPadding` while preserving full-bleed `resources/icon.png` for Windows/Linux.
+
 ## 0.1.24
 
 ### 中文
