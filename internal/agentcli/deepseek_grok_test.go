@@ -187,7 +187,11 @@ func TestDeepSeekAndGrokModelsDiscoveryHistoryAndTranscript(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(grokDir, "config.toml"), []byte("model = \"grok-4.6\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	encodedProj := url.PathEscape(filepath.ToSlash(proj))
+	// On Windows, ':' is illegal in directory names, so percent-encode it (matching encodeURIComponent).
+	if gotWin, ok := decodeGrokEncodedCwd("C%3A%2FWork%2Fdemo-app"); !ok || !strings.HasPrefix(strings.ToUpper(gotWin), "C:") {
+		t.Fatalf("decodeGrokEncodedCwd windows encoded = (%q, %v)", gotWin, ok)
+	}
+	encodedProj := strings.ReplaceAll(url.PathEscape(filepath.ToSlash(proj)), ":", "%3A")
 	grokSessDir := filepath.Join(grokDir, "sessions", encodedProj, "grok-sess-1")
 	if err := os.MkdirAll(grokSessDir, 0o755); err != nil {
 		t.Fatal(err)

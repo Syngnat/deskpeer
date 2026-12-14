@@ -395,6 +395,12 @@ func readDeepSeekSessionHeader(path string) (cwd, title string, ts int64) {
 		}
 		if cwd == "" {
 			cwd = strings.TrimSpace(nonEmptyStr(row.Cwd, row.Workspace))
+			if cwd != "" {
+				if runtime.GOOS == "windows" && isWindowsDrivePath(cwd) {
+					cwd = filepath.FromSlash(cwd)
+				}
+				cwd = filepath.Clean(cwd)
+			}
 		}
 		if title == "" {
 			title = sanitizeHistoryTitle(nonEmptyStr(row.Title, row.Summary))
