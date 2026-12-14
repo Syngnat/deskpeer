@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -30,6 +32,8 @@ type windowsPresenter struct {
 
 	device           *comObject
 	devCtx           *comObject
+	devLocker        media.DXGIDeviceLocker
+	releaseDevLocker func()
 	factory2         *comObject
 	swapChain        *comObject
 	swapFlags        uint32
@@ -45,6 +49,8 @@ type windowsPresenter struct {
 	vpOutW   int
 	vpOutH   int
 
+	shader d3d11ShaderPipeline
+
 	uploadTex   *comObject
 	uploadFmt   uint32
 	uploadW     int
@@ -54,6 +60,78 @@ type windowsPresenter struct {
 	nv12StgH    int
 	rgbaScratch []byte
 	stats       PresenterStats
+
+	lastErrLogAt        time.Time
+	lastSlowLogAt       time.Time
+	lastShaderWarnLogAt time.Time
+}
+
+var (
+	createPresenterD3D11DeviceFn  = createPresenterD3D11Device
+	inspectRebindD3D11DeviceFn    = inspectRebindD3D11Device
+	createSwapChainForChildHWNDFn = createSwapChainForChildHWND
+)
+
+func (p *windowsPresenter) lockSharedDeviceLocked() func() {
+	if p.devLocker == nil {
+		return func() {}
+	}
+	if unlock, locked := p.devLocker.LockDXGIDevice(); locked && unlock != nil {
+		return unlock
+	}
+	return func() {}
+}
+
+func lockSurfaceDXGIDevice(surface media.DecodedSurface) func() {
+	if locker, ok := surface.(media.DXGIDeviceLocker); ok {
+		if unlock, locked := locker.LockDXGIDevice(); locked && unlock != nil {
+			return unlock
+		}
+	}
+	return func() {}
+}
+
+func (p *windowsPresenter) clearDevLockerLocked() {
+	rel := p.releaseDevLocker
+	p.devLocker = nil
+	p.releaseDevLocker = nil
+	if rel != nil {
+		rel()
+	}
+}
+
+func (p *windowsPresenter) recordShaderFallbackLocked(err error) {
+	if err == nil {
+		return
+	}
+	now := time.Now()
+	if now.Sub(p.lastShaderWarnLogAt) >= 10*time.Second {
+		p.lastShaderWarnLogAt = now
+		log.Printf("windowsPresenter: 3D shader blit fell back to VideoProcessorBlt: %v", err)
+	}
+}
+
+func (p *windowsPresenter) recordErrLocked(op string, err error) {
+	if err == nil {
+		return
+	}
+	p.stats.LastError = fmt.Sprintf("%s: %v", op, err)
+	now := time.Now()
+	if now.Sub(p.lastErrLogAt) >= 2*time.Second {
+		p.lastErrLogAt = now
+		log.Printf("windowsPresenter: %s failed: %v", op, err)
+	}
+}
+
+func (p *windowsPresenter) recordSlowLocked(op string, dur time.Duration) {
+	if dur < 16*time.Millisecond {
+		return
+	}
+	now := time.Now()
+	if now.Sub(p.lastSlowLogAt) >= 2*time.Second {
+		p.lastSlowLogAt = now
+		log.Printf("windowsPresenter: slow %s took %s", op, dur.Round(time.Microsecond))
+	}
 }
 
 func newPlatformPresenter() VideoPresenter {
@@ -103,7 +181,7 @@ func (p *windowsPresenter) Init(nativeHandle uintptr, w, h int, vrr bool) error 
 }
 
 func (p *windowsPresenter) initDefaultDeviceLocked() error {
-	device, devCtx, err := createPresenterD3D11Device()
+	device, devCtx, err := createPresenterD3D11DeviceFn()
 	if err != nil {
 		return err
 	}
@@ -113,7 +191,7 @@ func (p *windowsPresenter) initDefaultDeviceLocked() error {
 		comRelease(device)
 		return err
 	}
-	sc3, scFlags, waitObj, usedTearing, err := createSwapChainForChildHWND(device, factory2, p.childHWND, max(p.bufW, 1), max(p.bufH, 1), tearingOK)
+	sc3, scFlags, waitObj, usedTearing, err := createSwapChainForChildHWNDFn(device, factory2, p.childHWND, max(p.bufW, 1), max(p.bufH, 1), tearingOK)
 	if err != nil {
 		comRelease(factory2)
 		comRelease(devCtx)
@@ -155,22 +233,26 @@ func (p *windowsPresenter) SetViewport(x, y, w, h int, mode ScaleMode, panX, pan
 		p.childWin.SetPos(x, y, w, h)
 	}
 	if (w != p.bufW || h != p.bufH) && p.swapChain != nil {
+		unlockDev := p.lockSharedDeviceLocked()
+		defer unlockDev()
 		if p.devCtx != nil {
 			// ID3D11DeviceContext::Flush is slot 111.
 			_, _, _ = syscall.SyscallN(p.devCtx.vtbl[111], uintptr(unsafe.Pointer(p.devCtx)))
 		}
-		// IDXGISwapChain::ResizeBuffers is slot 13.
+		// IDXGISwapChain::ResizeBuffers is slot 13 (BufferCount=0 preserves existing count).
 		hr, _, _ := syscall.SyscallN(
 			p.swapChain.vtbl[13],
 			uintptr(unsafe.Pointer(p.swapChain)),
-			2,
+			0,
 			uintptr(uint32(w)),
 			uintptr(uint32(h)),
 			uintptr(dxgiFormatBGRA8UNorm),
 			uintptr(p.swapFlags),
 		)
 		if !hresultOK(hr) {
-			return fmt.Errorf("IDXGISwapChain::ResizeBuffers failed: 0x%08x", uint32(hr))
+			err := fmt.Errorf("IDXGISwapChain::ResizeBuffers(%dx%d) failed: 0x%08x", w, h, uint32(hr))
+			p.recordErrLocked("SetViewport", err)
+			return err
 		}
 		p.bufW = w
 		p.bufH = h
@@ -229,13 +311,17 @@ func (p *windowsPresenter) presentSurface(ctx context.Context, surface media.Dec
 		return nil
 	}
 
+	var fullRange, bt601 bool
+	if cms, ok := surface.(media.ColorMetadataSurface); ok {
+		fullRange, bt601 = cms.ColorMetadata()
+	}
+
 	if texPtr := surface.TextureHandle(); texPtr != 0 {
-		if p.tryEnsureSameDeviceLocked(texPtr) {
-			if err := p.presentTextureLocked(texPtr, w, h); err == nil {
-				p.stats.ZeroCopyFrames++
-				p.stats.PresentedFrames++
-				return nil
-			}
+		if p.presentNativeTextureLocked(texPtr, surface, w, h, fullRange, bt601) == nil {
+			p.stats.ZeroCopyFrames++
+			p.stats.PresentedFrames++
+			p.stats.LastError = ""
+			return nil
 		}
 		if !p.initialized || p.swapChain == nil || p.device == nil || p.devCtx == nil {
 			p.stats.DroppedFrames++
@@ -248,6 +334,11 @@ func (p *windowsPresenter) presentSurface(ctx context.Context, surface media.Dec
 		p.stats.DroppedFrames++
 		return errors.New("decoded surface has no usable GPU texture or CPU planes")
 	}
+	// Re-acquire the shared MF DXGI device lock AFTER surface.CPUPlanes() returns
+	// (CPUPlanes acquires the lock internally) so CPU fallback uploads on an
+	// adopted MF device stay serialized with MF D3D11VA decoding.
+	unlockCPUDev := p.lockSharedDeviceLocked()
+	defer unlockCPUDev()
 	switch surface.Format() {
 	case media.PixelFormatBGRA:
 		if err := validateBGRAFrame(planes[0], strides[0], w, h); err != nil {
@@ -268,12 +359,12 @@ func (p *windowsPresenter) presentSurface(ctx context.Context, surface media.Dec
 			p.stats.DroppedFrames++
 			return errors.New("NV12 surface missing UV plane")
 		}
-		if err := p.presentNV12CPULocked(planes[0], strides[0], planes[1], strides[1], w, h); err != nil {
+		if err := p.presentNV12CPULocked(planes[0], strides[0], planes[1], strides[1], w, h, fullRange, bt601); err != nil {
 			p.stats.DroppedFrames++
 			return err
 		}
 	case media.PixelFormatAYUV:
-		if err := p.presentAYUVCPULocked(planes[0], strides[0], w, h); err != nil {
+		if err := p.presentAYUVCPULocked(planes[0], strides[0], w, h, fullRange, bt601); err != nil {
 			p.stats.DroppedFrames++
 			return err
 		}
@@ -282,7 +373,7 @@ func (p *windowsPresenter) presentSurface(ctx context.Context, surface media.Dec
 			p.stats.DroppedFrames++
 			return errors.New("Y444 surface requires 3 planes")
 		}
-		if err := p.presentY444CPULocked(planes[0], strides[0], planes[1], strides[1], planes[2], strides[2], w, h); err != nil {
+		if err := p.presentY444CPULocked(planes[0], strides[0], planes[1], strides[1], planes[2], strides[2], w, h, fullRange, bt601); err != nil {
 			p.stats.DroppedFrames++
 			return err
 		}
@@ -319,6 +410,8 @@ func (p *windowsPresenter) PresentBGRA(ctx context.Context, pixels []byte, strid
 		p.stats.DroppedFrames++
 		return nil
 	}
+	unlockDev := p.lockSharedDeviceLocked()
+	defer unlockDev()
 	if err := p.presentBGRALocked(pixels, stride, w, h); err != nil {
 		p.stats.DroppedFrames++
 		return err
@@ -344,7 +437,16 @@ func (p *windowsPresenter) Close() error {
 	}
 	p.closed = true
 	p.visible = false
-	p.releaseDeviceResourcesLocked()
+	// Serialize D3D11/DXGI resource teardown against concurrent MF D3D11VA
+	// decode/shutdown on the shared MF DXGI device, then release the device
+	// lock before cross-thread child HWND teardown. Safe even though
+	// releaseDeviceResourcesLocked calls clearDevLockerLocked, because
+	// mfDXGIDeviceGuard.lock holds its own guard ref until unlockDev runs.
+	func() {
+		unlockDev := p.lockSharedDeviceLocked()
+		defer unlockDev()
+		p.releaseDeviceResourcesLocked()
+	}()
 	if p.waitableObj != 0 {
 		_ = windows.CloseHandle(windows.Handle(p.waitableObj))
 		p.waitableObj = 0
@@ -357,7 +459,55 @@ func (p *windowsPresenter) Close() error {
 	return nil
 }
 
-func (p *windowsPresenter) tryEnsureSameDeviceLocked(srcTexPtr uintptr) bool {
+func (p *windowsPresenter) presentNativeTextureLocked(
+	texPtr uintptr,
+	surface media.DecodedSurface,
+	w, h int,
+	fullRange, bt601 bool,
+) error {
+	if !p.tryEnsureSameDeviceLocked(texPtr, surface) {
+		texErr := errors.New("unable to bind presenter to decoded texture device")
+		p.recordErrLocked("tryEnsureSameDevice", texErr)
+		return texErr
+	}
+	// p.device now matches texPtr's D3D11 device; acquire the device lock with
+	// defer so it is released before any CPUPlanes() fallback and on panic.
+	var unlockDev func()
+	if _, ok := surface.(media.DXGIDeviceLocker); ok {
+		unlockDev = lockSurfaceDXGIDevice(surface)
+	} else {
+		unlockDev = p.lockSharedDeviceLocked()
+	}
+	defer unlockDev()
+
+	start := time.Now()
+	texErr := p.presentTextureWithColorLocked(texPtr, w, h, fullRange, bt601)
+	p.recordSlowLocked("presentTexture", time.Since(start))
+	if texErr != nil {
+		p.recordErrLocked("presentTexture", texErr)
+	}
+	return texErr
+}
+
+func inspectRebindD3D11Device(newDev *comObject) (newCtx, newFactory2 *comObject, tearingOK bool, err error) {
+	if newDev == nil || newDev.vtbl == nil {
+		return nil, nil, false, errors.New("nil target D3D11 device")
+	}
+	// ID3D11Device::GetImmediateContext is slot 40.
+	_, _, _ = syscall.SyscallN(newDev.vtbl[40], uintptr(unsafe.Pointer(newDev)), uintptr(unsafe.Pointer(&newCtx)))
+	if newCtx == nil {
+		return nil, nil, false, errors.New("GetImmediateContext returned nil")
+	}
+	enableD3D11Multithread(newDev)
+	newFactory2, tearingOK, err = queryDXGIFactory2AndTearing(newDev)
+	if err != nil {
+		comRelease(newCtx)
+		return nil, nil, false, err
+	}
+	return newCtx, newFactory2, tearingOK, nil
+}
+
+func (p *windowsPresenter) tryEnsureSameDeviceLocked(srcTexPtr uintptr, surface media.DecodedSurface) bool {
 	fnGetDevice, ok := readCOMSlot(srcTexPtr, 3)
 	if !ok {
 		return false
@@ -370,46 +520,75 @@ func (p *windowsPresenter) tryEnsureSameDeviceLocked(srcTexPtr uintptr) bool {
 	}
 	defer comRelease(texDev)
 	if texDev == p.device {
+		if p.devLocker == nil {
+			if ret, ok := surface.(media.DXGIDeviceLockerRetainer); ok {
+				p.devLocker, p.releaseDevLocker = ret.RetainDXGIDeviceLocker()
+			}
+		}
 		return true
 	}
-	return p.rebindToDeviceLocked(texDev) == nil
+	return p.rebindToDeviceLocked(texDev, surface) == nil
 }
 
-func (p *windowsPresenter) rebindToDeviceLocked(newDev *comObject) error {
-	var newCtx *comObject
-	// ID3D11Device::GetImmediateContext is slot 40.
-	_, _, _ = syscall.SyscallN(newDev.vtbl[40], uintptr(unsafe.Pointer(newDev)), uintptr(unsafe.Pointer(&newCtx)))
-	if newCtx == nil {
-		return errors.New("GetImmediateContext returned nil")
-	}
-	enableD3D11Multithread(newDev)
-
-	newFactory2, tearingOK, err := queryDXGIFactory2AndTearing(newDev)
+func (p *windowsPresenter) rebindToDeviceLocked(newDev *comObject, surface media.DecodedSurface) error {
+	var newCtx, newFactory2 *comObject
+	var tearingOK bool
+	var err error
+	// Phase 1: inspect newDev under its own shared MF DXGI device lock (if any),
+	// then unlock BEFORE acquiring the previous device's lock so two DXGI device
+	// locks are never held simultaneously (preventing AB-BA or shared-locker
+	// self-deadlock).
+	func() {
+		unlockNew := lockSurfaceDXGIDevice(surface)
+		defer unlockNew()
+		newCtx, newFactory2, tearingOK, err = inspectRebindD3D11DeviceFn(newDev)
+	}()
 	if err != nil {
-		comRelease(newCtx)
 		return err
 	}
 
-	// Release existing swapchain and device-bound objects before binding a new swapchain to childHWND.
-	p.initialized = false
-	p.releaseDeviceResourcesLocked()
+	// Phase 2: serialize old swapchain and device-bound COM teardown under the
+	// previous device's shared MF DXGI device lock before binding a new swapchain
+	// to childHWND. Safe even though releaseDeviceResourcesLocked calls
+	// clearDevLockerLocked, because mfDXGIDeviceGuard.lock holds its own guard
+	// ref until unlockOld runs.
+	func() {
+		unlockOld := p.lockSharedDeviceLocked()
+		defer unlockOld()
+		p.releaseDeviceResourcesLocked()
+	}()
 	if p.waitableObj != 0 {
 		_ = windows.CloseHandle(windows.Handle(p.waitableObj))
 		p.waitableObj = 0
 	}
 
-	sc3, scFlags, waitObj, usedTearing, err := createSwapChainForChildHWND(newDev, newFactory2, p.childHWND, max(p.bufW, 1), max(p.bufH, 1), tearingOK)
+	// Phase 3: bind the new swapchain on newDev under newDev's device lock.
+	var sc3 *comObject
+	var scFlags uint32
+	var waitObj uintptr
+	var usedTearing bool
+	func() {
+		unlockNew := lockSurfaceDXGIDevice(surface)
+		defer unlockNew()
+		sc3, scFlags, waitObj, usedTearing, err = createSwapChainForChildHWNDFn(newDev, newFactory2, p.childHWND, max(p.bufW, 1), max(p.bufH, 1), tearingOK)
+		if err != nil {
+			comRelease(newFactory2)
+			comRelease(newCtx)
+			return
+		}
+		comAddRef(newDev)
+	}()
 	if err != nil {
-		comRelease(newFactory2)
-		comRelease(newCtx)
 		// Recover a fallback device + swapchain so CPU fallback presentation continues working.
 		_ = p.initDefaultDeviceLocked()
 		return err
 	}
 
-	comAddRef(newDev)
 	p.device = newDev
 	p.devCtx = newCtx
+	if ret, ok := surface.(media.DXGIDeviceLockerRetainer); ok {
+		p.devLocker, p.releaseDevLocker = ret.RetainDXGIDeviceLocker()
+	}
 	p.factory2 = newFactory2
 	p.swapChain = sc3
 	p.swapFlags = scFlags

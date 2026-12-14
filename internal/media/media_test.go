@@ -438,8 +438,8 @@ func TestWindowsMediaFoundationGUIDSpecsAndDecodedBindFlags(t *testing.T) {
 	if ayuv := d3d11DecodedTextureBindFlagsOrder(100); len(ayuv) != 2 || ayuv[0] != 0x20 || ayuv[1] != 0 {
 		t.Fatalf("AYUV decoded BindFlags order = %v, want [0x20 0] (RENDER_TARGET required by CreateVideoProcessorInputView)", ayuv)
 	}
-	if nv12 := d3d11DecodedTextureBindFlagsOrder(103); len(nv12) != 3 || nv12[0] != 0x20 || nv12[2] != 0 {
-		t.Fatalf("NV12 decoded BindFlags order = %v, want [0x20 0x28 0] with RENDER_TARGET first", nv12)
+	if nv12 := d3d11DecodedTextureBindFlagsOrder(103); len(nv12) != 3 || nv12[0] != 0x28 || nv12[1] != 0x20 || nv12[2] != 0 {
+		t.Fatalf("NV12 decoded BindFlags order = %v, want [0x28 0x20 0] with RENDER_TARGET|SHADER_RESOURCE first", nv12)
 	}
 	if bgra := d3d11DecodedTextureBindFlagsOrder(87); len(bgra) != 3 || bgra[0] != 0x28 || bgra[1] != 0x20 || bgra[2] != 0 {
 		t.Fatalf("BGRA decoded BindFlags order = %v, want [0x28 0x20 0]", bgra)

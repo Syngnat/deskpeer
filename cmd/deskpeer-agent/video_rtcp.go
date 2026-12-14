@@ -132,6 +132,7 @@ func (s *liveSession) resetAdaptiveBitrateCeiling() {
 	s.ceilingProbePending = false
 	s.ceilingProbeFailures = 0
 	s.lastLossPct = 0
+	s.lastLossRate = 0
 	s.lastLossAt = time.Time{}
 	s.bitrateMu.Unlock()
 	s.pliMu.Lock()
@@ -160,6 +161,15 @@ func (s *liveSession) recentPLIStormCount(now time.Time) int {
 		return 0
 	}
 	return s.pliStormCount
+}
+
+func (s *liveSession) hasActivePLIBurst(now time.Time) bool {
+	if s == nil {
+		return false
+	}
+	s.pliMu.Lock()
+	defer s.pliMu.Unlock()
+	return s.pliBurstCount > 0 && !s.pliWindowStart.IsZero() && now.Sub(s.pliWindowStart) <= rtcpPLIStormWindow
 }
 
 func (s *liveSession) ceilingRelaxWindowLocked() time.Duration {
@@ -252,9 +262,13 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 		return
 	}
 	loss := int(fractionLost) * 100 / 256
+	lossRate := float64(fractionLost) / 256.0
 	baseBps := s.currentBaseBitrateBps()
 	minScale := minVideoBitrateScaleForBase(baseBps)
 	highBitrate := baseBps > 0 && scaledVideoBitrate(baseBps, int(s.videoBitrateScale.Load())) > rtcpHighBitrateThresholdBps
+	nowOuter := time.Now()
+	recentStorms := s.recentPLIStormCount(nowOuter)
+	activePLIBurst := s.hasActivePLIBurst(nowOuter)
 
 	// s.bitrateMu must never be held across requestVideoReconfigure(): that call
 	// can reach tryApplyNativeDynamicBitrate -> syncNativeIntraRefresh ->
@@ -269,6 +283,7 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 
 		nowTime := time.Now()
 		s.lastLossPct = loss
+		s.lastLossRate = lossRate
 		s.lastLossAt = nowTime
 
 		rawCurrent := s.videoBitrateScale.Load()
@@ -319,6 +334,27 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 				return rawCurrent, current, false
 			}
 		} else {
+			// Block ABR upscales during an active PLI burst, repeated PLI storms,
+			// or sustained fractional loss (fractionLost >= 2, ~0.78%, or any loss
+			// after a recent storm). For an isolated single-packet loss
+			// (fractionLost == 1, ~0.39%) on an otherwise clean WAN link (no recent
+			// PLIs/storms), gently decay lowLossStreak by 1 instead of hard-zeroing
+			// so residential WAN links with ~0.1%-0.3% background loss can still
+			// recover from the bitrate floor.
+			if activePLIBurst || recentStorms >= rtcpPLIStormStepDownThreshold || fractionLost >= 2 || (recentStorms > 0 && fractionLost > 0) {
+				if loss <= 2 {
+					s.highLossStreak = 0
+				}
+				s.lowLossStreak = 0
+				return rawCurrent, current, false
+			}
+			if fractionLost == 1 {
+				s.highLossStreak = 0
+				if s.lowLossStreak > 0 {
+					s.lowLossStreak--
+				}
+				return rawCurrent, current, false
+			}
 			ceiling := s.bitrateCeilingScale
 			if ceiling > 0 && ceiling < minScale {
 				ceiling = minScale
@@ -489,6 +525,10 @@ func (s *liveSession) armKeyframeRescue() {
 		}
 		now := time.Now()
 		s.pliMu.Lock()
+		if !s.lastSoftwareKeyframeAt.IsZero() && now.Sub(s.lastSoftwareKeyframeAt) < rtcpSoftwareKeyframeRestartCooldown {
+			s.pliMu.Unlock()
+			return
+		}
 		s.lastSoftwareKeyframeAt = now
 		s.lastPLIRecovery = now
 		s.pliBurstCount = 0
@@ -711,7 +751,8 @@ func (s *liveSession) ceilingSnapshotScale() int {
 // nextVideoBitrateScale is a multiplicative-decrease / multiplicative-increase
 // step (like libwebrtc's loss-based controller): loss >= 10% cuts the scale
 // proportionally to the loss (at most half per step), sustained 5–9% loss
-// trims gently by 10%, and clean links (<= 2% loss) grow by 25%.
+// trims gently by 10%, and low-loss candidates (<= 2% integer loss; further
+// gated in adjustVideoBitrate on zero fractional loss / no PLI storms) grow by 25%.
 func nextVideoBitrateScale(current int, fractionLost uint8) int {
 	if current <= 0 {
 		current = 100
@@ -869,6 +910,7 @@ func (s *liveSession) requestKeyframe() {
 	stormCount := 0
 	skipSoftwareRestart := false
 	sinceSoftwareRestart := time.Duration(0)
+	softwareKeyframeCooldownActive := !s.lastSoftwareKeyframeAt.IsZero() && nowTime.Sub(s.lastSoftwareKeyframeAt) < rtcpSoftwareKeyframeRestartCooldown
 	if shouldRecover {
 		s.pliBurstCount = 0
 		s.pliWindowStart = time.Time{}
@@ -889,7 +931,7 @@ func (s *liveSession) requestKeyframe() {
 			// down forever, which is what produced a permanent 0 fps. The bitrate
 			// step-down below still applies: lowering the keyframe burst is the
 			// remedy that actually ends the loop.
-			if !s.lastSoftwareKeyframeAt.IsZero() && nowTime.Sub(s.lastSoftwareKeyframeAt) < rtcpSoftwareKeyframeRestartCooldown {
+			if softwareKeyframeCooldownActive {
 				skipSoftwareRestart = true
 				sinceSoftwareRestart = nowTime.Sub(s.lastSoftwareKeyframeAt)
 			} else {
@@ -936,8 +978,10 @@ func (s *liveSession) requestKeyframe() {
 			next = max(floorScale, min(current-1, current*stepNum/rtcpPLIStormStepDen))
 			reason = "stepping down video bitrate scale after repeated PLI storms"
 		}
+		scaleChanged := false
 		if next < current && (baseBps <= 0 || scaledVideoBitrate(baseBps, next) != scaledVideoBitrate(baseBps, current)) &&
 			s.videoBitrateScale.CompareAndSwap(rawCurrent, uint32(next)) {
+			scaleChanged = true
 			s.lastBitrateChange.Store(now)
 			s.highLossStreak = 0
 			s.lowLossStreak = 0
@@ -966,18 +1010,14 @@ func (s *liveSession) requestKeyframe() {
 					"since_last_restart", sinceSoftwareRestart.Round(time.Millisecond),
 				)
 			}
-			// The scale step-down above was stored in videoBitrateScale but a
-			// software encoder only picks it up on restart, and this branch
-			// deliberately skips the restart. Arm the trailing apply so the
-			// downgrade lands when the skip window expires instead of never
-			// (L-104); otherwise the agent keeps flooding at the old bitrate
-			// and the storm loops forever at 0 fps.
-			s.scheduleSoftwareBitrateApply(rtcpSoftwareKeyframeRestartCooldown - sinceSoftwareRestart)
-			// The bitrate step-down only lands at the cooldown's tail, which can be
-			// 20s away while the controller decodes nothing (0 fps). Arm a short
-			// rescue restart so a keyframe arrives within ~3s; if the link is still
-			// hostile the next storm steps the bitrate down again.
-			s.armKeyframeRescue()
+			// Only schedule the trailing software bitrate apply when the scale
+			// actually changed from the active bitrate; firing no-op floor
+			// applies burns softwareBitrateGate.last without changing bitrate.
+			// Do NOT unconditionally arm keyframeRescue here, which previously
+			// bypassed rtcpSoftwareKeyframeRestartCooldown (20s) into ~6s loops.
+			if scaleChanged {
+				s.scheduleSoftwareBitrateApply(rtcpSoftwareKeyframeRestartCooldown - sinceSoftwareRestart)
+			}
 			return
 		}
 
@@ -992,11 +1032,12 @@ func (s *liveSession) requestKeyframe() {
 		s.requestUrgentVideoReconfigure()
 		return
 	}
-	if wasPending && !nativeActive && s.currentVideoCodec() != "" {
+	if wasPending && !nativeActive && s.currentVideoCodec() != "" && !softwareKeyframeCooldownActive {
 		// A software encoder absorbed an earlier PLI during the settle window
 		// and the controller is still requesting keyframes now that the window
-		// ended; arm rescue so a dropped initial keyframe heals without waiting
-		// for 3 full settled PLIs or a 20s periodic GOP.
+		// ended; arm rescue ONLY outside rtcpSoftwareKeyframeRestartCooldown so
+		// a dropped initial keyframe heals promptly without turning post-restart
+		// settle PLIs into an infinite 6.2s restart loop.
 		s.armKeyframeRescue()
 	}
 	if s.agent != nil {

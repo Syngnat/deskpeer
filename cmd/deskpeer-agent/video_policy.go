@@ -741,7 +741,10 @@ func videoEncoderArgsWithDimensions(codec protocol.VideoCodec, encoder string, w
 			args = append(args, "-drop-threshold", "20")
 		}
 	case "libsvtav1":
-		motionGaming := isMotionGamingMode(chroma444, fps)
+		// Keep scm=2 (screen-content tools) whenever bitrate is constrained
+		// (<= 4 Mbps narrow TURN or ABR-stepped-down P2P desktop) so desktop
+		// text does not suffer the -8..-12 dB scm=0 sharpness cliff.
+		motionGaming := isMotionGamingMode(chroma444, fps) && bitrate > narrowTurnEncoderBitrateCeiling
 		defaultPreset := "9"
 		if motionGaming {
 			defaultPreset = "11"

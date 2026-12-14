@@ -74,17 +74,20 @@ var (
 	mfTransformAsyncUnlock = windows.GUID{Data1: 0xe5666d6b, Data2: 0x3422, Data3: 0x4eb6, Data4: [8]byte{0xa4, 0x21, 0xda, 0x7d, 0xb1, 0xf8, 0xe2, 0x07}}
 	mfSAD3D11Aware         = windows.GUID{Data1: 0x206b4fc8, Data2: 0xfcf9, Data3: 0x4c51, Data4: [8]byte{0xaf, 0xe3, 0x97, 0x64, 0x36, 0x9e, 0x33, 0xa0}}
 
-	mfMTMajorType         = windows.GUID{Data1: 0x48eba18e, Data2: 0xf8c9, Data3: 0x4687, Data4: [8]byte{0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}}
-	mfMTSubtype           = windows.GUID{Data1: 0xf7e34c9a, Data2: 0x42e8, Data3: 0x4714, Data4: [8]byte{0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5}}
-	mfMTFrameSize         = windows.GUID{Data1: 0x1652c33d, Data2: 0xd6b2, Data3: 0x4012, Data4: [8]byte{0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d}}
-	mfMTFrameRate         = windows.GUID{Data1: 0xc459a2e8, Data2: 0x3d2c, Data3: 0x4e44, Data4: [8]byte{0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0}}
-	mfMTInterlaceMode     = windows.GUID{Data1: 0xe2724bb8, Data2: 0xe676, Data3: 0x4806, Data4: [8]byte{0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd}}
-	mfMTAvgBitrate        = windows.GUID{Data1: 0x20332624, Data2: 0xfb0d, Data3: 0x4d9e, Data4: [8]byte{0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e}}
-	mfLowLatencyAttr      = windows.GUID{Data1: 0x9c27891a, Data2: 0xed7a, Data3: 0x40e1, Data4: [8]byte{0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}}
-	mfMTYUVMatrix         = mfMTYUVMatrixSpec.windowsGUID()
-	mfMTVideoPrimaries    = mfMTVideoPrimariesSpec.windowsGUID()
-	mfMTTransferFunction  = mfMTTransferFunctionSpec.windowsGUID()
-	mfMTVideoNominalRange = mfMTVideoNominalRangeSpec.windowsGUID()
+	mfMTMajorType              = windows.GUID{Data1: 0x48eba18e, Data2: 0xf8c9, Data3: 0x4687, Data4: [8]byte{0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}}
+	mfMTSubtype                = windows.GUID{Data1: 0xf7e34c9a, Data2: 0x42e8, Data3: 0x4714, Data4: [8]byte{0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5}}
+	mfMTFrameSize              = windows.GUID{Data1: 0x1652c33d, Data2: 0xd6b2, Data3: 0x4012, Data4: [8]byte{0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d}}
+	mfMTFrameRate              = windows.GUID{Data1: 0xc459a2e8, Data2: 0x3d2c, Data3: 0x4e44, Data4: [8]byte{0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0}}
+	mfMTInterlaceMode          = windows.GUID{Data1: 0xe2724bb8, Data2: 0xe676, Data3: 0x4806, Data4: [8]byte{0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd}}
+	mfMTAvgBitrate             = windows.GUID{Data1: 0x20332624, Data2: 0xfb0d, Data3: 0x4d9e, Data4: [8]byte{0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e}}
+	mfLowLatencyAttr           = windows.GUID{Data1: 0x9c27891a, Data2: 0xed7a, Data3: 0x40e1, Data4: [8]byte{0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}}
+	mfMTYUVMatrix              = mfMTYUVMatrixSpec.windowsGUID()
+	mfMTVideoPrimaries         = mfMTVideoPrimariesSpec.windowsGUID()
+	mfMTTransferFunction       = mfMTTransferFunctionSpec.windowsGUID()
+	mfMTVideoNominalRange      = mfMTVideoNominalRangeSpec.windowsGUID()
+	mfMTMinimumDisplayAperture = mfMTMinimumDisplayApertureSpec.windowsGUID()
+	mfMTGeometricAperture      = mfMTGeometricApertureSpec.windowsGUID()
+	iidID3D11Device            = iidID3D11DeviceSpec.windowsGUID()
 
 	codecAPIRateControlMode      = windows.GUID{Data1: 0x1c0608e9, Data2: 0x370c, Data3: 0x4710, Data4: [8]byte{0x8a, 0x58, 0xcb, 0x61, 0x81, 0xc4, 0x24, 0x23}}
 	codecAPIMeanBitRate          = windows.GUID{Data1: 0xf7222374, Data2: 0x2144, Data3: 0x4815, Data4: [8]byte{0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52}}
@@ -197,6 +200,261 @@ func mfGetAttributeGUID(attr *comObject, key *windows.GUID) (windows.GUID, bool)
 		return windows.GUID{}, false
 	}
 	return val, true
+}
+
+func mfGetAttributeUINT64(attr *comObject, key *windows.GUID) (hi, lo uint32, ok bool) {
+	if attr == nil || attr.vtbl == nil || attr.vtbl[8] == 0 {
+		return 0, 0, false
+	}
+	var val uint64
+	// IMFAttributes::GetUINT64 is slot 8.
+	hr, _, _ := syscall.SyscallN(attr.vtbl[8], uintptr(unsafe.Pointer(attr)), uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(&val)))
+	if !hresultOK(hr) {
+		return 0, 0, false
+	}
+	return uint32(val >> 32), uint32(val), true
+}
+
+func mfGetAttributeVideoArea(attr *comObject, key *windows.GUID) (*mfVideoArea, bool) {
+	if attr == nil || attr.vtbl == nil || attr.vtbl[15] == 0 {
+		return nil, false
+	}
+	var area mfVideoArea
+	var cb uint32
+	// IMFAttributes::GetBlob is slot 15: GetBlob(REFGUID, UINT8*, UINT32, UINT32*).
+	hr, _, _ := syscall.SyscallN(
+		attr.vtbl[15],
+		uintptr(unsafe.Pointer(attr)),
+		uintptr(unsafe.Pointer(key)),
+		uintptr(unsafe.Pointer(&area)),
+		unsafe.Sizeof(area),
+		uintptr(unsafe.Pointer(&cb)),
+	)
+	if !hresultOK(hr) || uintptr(cb) < unsafe.Sizeof(area) {
+		return nil, false
+	}
+	return &area, true
+}
+
+// mfDXGIDeviceGuard synchronizes access to a D3D11 device registered with
+// IMFDXGIDeviceManager via OpenDeviceHandle/LockDevice/UnlockDevice/CloseDeviceHandle.
+// Ref-counted so live d3d11DecodedSurfaces and zero-copy presenters sharing the
+// MF D3D11 device can safely lock it even if the parent decoder closes first.
+//
+// CRITICAL Go/Win32 invariant: IMFDXGIDeviceManager::LockDevice internally
+// enters an OS-thread-affine CRITICAL_SECTION. lockMu serializes DeskPeer
+// goroutines so two goroutines never share hDevice concurrently (preventing
+// same-OS-thread CRITICAL_SECTION re-entrancy), and runtime.LockOSThread pins
+// the caller to a single OS thread across LockDevice..UnlockDevice so Go
+// scheduler migration can never call UnlockDevice on the wrong OS thread.
+type mfDXGIDeviceGuard struct {
+	lockMu  sync.Mutex
+	mu      sync.Mutex
+	refs    int32
+	devMgr  *comObject
+	hDevice uintptr
+}
+
+// mfDXGIDeviceLockerRef is a lightweight ref-counted DXGIDeviceLocker handle
+// that keeps mfDXGIDeviceGuard alive without holding onto any frame texture.
+type mfDXGIDeviceLockerRef struct {
+	mu    sync.Mutex
+	guard *mfDXGIDeviceGuard
+}
+
+func (r *mfDXGIDeviceLockerRef) LockDXGIDevice() (func(), bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.mu.Lock()
+	guard := r.guard
+	if guard != nil {
+		guard.addRef()
+	}
+	r.mu.Unlock()
+	if guard == nil {
+		return nil, false
+	}
+	unlock, ok := guard.lock()
+	guard.release()
+	return unlock, ok
+}
+
+func (r *mfDXGIDeviceLockerRef) release() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	guard := r.guard
+	r.guard = nil
+	r.mu.Unlock()
+	guard.release()
+}
+
+func newMFDXGIDeviceGuard(devMgr *comObject) *mfDXGIDeviceGuard {
+	if devMgr == nil || devMgr.vtbl == nil {
+		return nil
+	}
+	comAddRef(devMgr)
+	return &mfDXGIDeviceGuard{
+		refs:   1,
+		devMgr: devMgr,
+	}
+}
+
+func (g *mfDXGIDeviceGuard) retainLocker() (DXGIDeviceLocker, func()) {
+	if g == nil {
+		return nil, nil
+	}
+	g.mu.Lock()
+	if g.refs <= 0 {
+		g.mu.Unlock()
+		return nil, nil
+	}
+	g.refs++
+	g.mu.Unlock()
+	ref := &mfDXGIDeviceLockerRef{guard: g}
+	var once sync.Once
+	return ref, func() {
+		once.Do(ref.release)
+	}
+}
+
+func (g *mfDXGIDeviceGuard) addRef() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.refs > 0 {
+		g.refs++
+	}
+	g.mu.Unlock()
+}
+
+func (g *mfDXGIDeviceGuard) release() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.refs <= 0 {
+		g.mu.Unlock()
+		return
+	}
+	g.refs--
+	if g.refs > 0 {
+		g.mu.Unlock()
+		return
+	}
+	devMgr := g.devMgr
+	hDev := g.hDevice
+	g.devMgr = nil
+	g.hDevice = 0
+	g.mu.Unlock()
+	if devMgr != nil && devMgr.vtbl != nil {
+		if hDev != 0 && devMgr.vtbl[3] != 0 {
+			// IMFDXGIDeviceManager::CloseDeviceHandle is slot 3.
+			_, _, _ = syscall.SyscallN(devMgr.vtbl[3], uintptr(unsafe.Pointer(devMgr)), hDev)
+		}
+		comRelease(devMgr)
+	}
+}
+
+// lock acquires the IMFDXGIDeviceManager device lock (blocking until MF's
+// D3D11VA decode engine finishes its current device section) on a thread-locked
+// goroutine and returns an unlock callback that releases the lock, OS thread
+// pin, DeskPeer mutex, COM device ref, and guard ref.
+func (g *mfDXGIDeviceGuard) lock() (func(), bool) {
+	if g == nil {
+		return nil, false
+	}
+	g.lockMu.Lock()
+	g.mu.Lock()
+	if g.refs <= 0 || g.devMgr == nil || g.devMgr.vtbl == nil || g.devMgr.vtbl[5] == 0 || g.devMgr.vtbl[6] == 0 || g.devMgr.vtbl[9] == 0 {
+		g.mu.Unlock()
+		g.lockMu.Unlock()
+		return nil, false
+	}
+	devMgr := g.devMgr
+	if g.hDevice == 0 {
+		// IMFDXGIDeviceManager::OpenDeviceHandle is slot 6.
+		var h uintptr
+		hr, _, _ := syscall.SyscallN(devMgr.vtbl[6], uintptr(unsafe.Pointer(devMgr)), uintptr(unsafe.Pointer(&h)))
+		if !hresultOK(hr) || h == 0 {
+			g.mu.Unlock()
+			g.lockMu.Unlock()
+			return nil, false
+		}
+		g.hDevice = h
+	}
+	hDev := g.hDevice
+	// Keep one extra guard ref across LockDevice..UnlockDevice so Close cannot
+	// tear down devMgr or hDevice while a caller holds the lock.
+	g.refs++
+	g.mu.Unlock()
+
+	// Pin this goroutine to its OS thread before entering MF's CRITICAL_SECTION
+	// so UnlockDevice always executes on the exact same OS thread.
+	runtime.LockOSThread()
+
+	var lockedDev *comObject
+	// IMFDXGIDeviceManager::LockDevice is slot 5:
+	//   LockDevice(HANDLE hDevice, REFIID riid, void **ppUnkDevice, BOOL fBlock)
+	hr, _, _ := syscall.SyscallN(
+		devMgr.vtbl[5],
+		uintptr(unsafe.Pointer(devMgr)),
+		hDev,
+		uintptr(unsafe.Pointer(&iidID3D11Device)),
+		uintptr(unsafe.Pointer(&lockedDev)),
+		1,
+	)
+	if uint32(hr) == mfErrDXGINewVideoDevice {
+		// Handle invalidated by a device reset: reopen once and retry.
+		g.mu.Lock()
+		if g.hDevice == hDev && g.devMgr == devMgr && devMgr.vtbl[3] != 0 {
+			_, _, _ = syscall.SyscallN(devMgr.vtbl[3], uintptr(unsafe.Pointer(devMgr)), hDev)
+			g.hDevice = 0
+			hDev = 0
+			var newH uintptr
+			hrOpen, _, _ := syscall.SyscallN(devMgr.vtbl[6], uintptr(unsafe.Pointer(devMgr)), uintptr(unsafe.Pointer(&newH)))
+			if hresultOK(hrOpen) && newH != 0 {
+				g.hDevice = newH
+				hDev = newH
+			}
+		} else if g.hDevice != hDev {
+			hDev = g.hDevice
+		} else {
+			hDev = 0
+		}
+		g.mu.Unlock()
+		if hDev != 0 {
+			hr, _, _ = syscall.SyscallN(
+				devMgr.vtbl[5],
+				uintptr(unsafe.Pointer(devMgr)),
+				hDev,
+				uintptr(unsafe.Pointer(&iidID3D11Device)),
+				uintptr(unsafe.Pointer(&lockedDev)),
+				1,
+			)
+		}
+	}
+	if !hresultOK(hr) {
+		comRelease(lockedDev)
+		runtime.UnlockOSThread()
+		g.lockMu.Unlock()
+		g.release()
+		return nil, false
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			// IMFDXGIDeviceManager::UnlockDevice is slot 9: UnlockDevice(hDevice, fSaveState=FALSE).
+			_, _, _ = syscall.SyscallN(devMgr.vtbl[9], uintptr(unsafe.Pointer(devMgr)), hDev, 0)
+			comRelease(lockedDev)
+			runtime.UnlockOSThread()
+			g.lockMu.Unlock()
+			g.release()
+		})
+	}, true
 }
 
 func mfActivateCLSID(act *comObject) string {

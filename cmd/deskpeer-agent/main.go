@@ -360,6 +360,7 @@ type liveSession struct {
 	clipPaste              hostClipboardPasteState
 	sendFilesMu            sync.Mutex
 	relayTransport         atomic.Bool
+	wanDirectTransport     atomic.Bool
 	relayTransportDetected atomic.Bool
 	relayMaxBitrateKbps    atomic.Int32
 	transportState         sessionTransportState
@@ -379,6 +380,7 @@ type liveSession struct {
 	ceilingProbePending    bool
 	ceilingProbeFailures   int
 	lastLossPct            int
+	lastLossRate           float64
 	lastLossAt             time.Time
 	lastKeyframeRequest    atomic.Int64
 	pliMu                  sync.Mutex
@@ -417,6 +419,7 @@ type liveSession struct {
 	videoTracks            map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP
 	videoSenders           map[protocol.VideoCodec]*webrtc.RTPSender
 	videoPacketizers       map[protocol.VideoCodec]*videostream.Packetizer
+	wireSeq                videoWireSeqTracker
 	videoCodec             atomic.Value
 	requestedVideoCodec    atomic.Value
 	videoCodecs            []protocol.VideoCodec
@@ -1985,7 +1988,7 @@ func (s *liveSession) sendVideoPolicy() {
 	if s.fileTransferActive() {
 		fps = min(fps, 15)
 	}
-	activeSpeed := s.activeEncoderSpeedWithChroma(encoder, settings, width, height, fps, chroma444)
+	activeSpeed := wireEncoderSpeedActive(s.activeEncoderSpeedWithChroma(encoder, settings, width, height, fps, chroma444))
 	_ = session.SendControl(control, protocol.ControlMessage{
 		Type: protocol.ControlVideoStatus, Transport: transport, Relay: relay, Codec: codec, Codecs: codecs,
 		VideoCaps: s.effectiveLocalVideoCaps(),

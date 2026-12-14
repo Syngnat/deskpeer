@@ -112,6 +112,23 @@ type ColorMetadataSurface interface {
 	ColorMetadata() (fullRange, bt601 bool)
 }
 
+// DXGIDeviceLocker is implemented by GPU surfaces backed by a shared Media
+// Foundation IMFDXGIDeviceManager device. Zero-copy presenters that execute
+// D3D11 immediate-context operations on the decoder's shared device acquire
+// this lock so MF D3D11VA decode and presentation never contend concurrently.
+type DXGIDeviceLocker interface {
+	LockDXGIDevice() (unlock func(), ok bool)
+}
+
+// DXGIDeviceLockerRetainer allows a zero-copy presenter that adopts a surface's
+// shared D3D11 device to retain a lightweight ref-counted handle to the
+// underlying IMFDXGIDeviceManager lock (for SetViewport/ResizeBuffers/CPU
+// fallback uploads) without keeping the frame texture alive.
+type DXGIDeviceLockerRetainer interface {
+	DXGIDeviceLocker
+	RetainDXGIDeviceLocker() (locker DXGIDeviceLocker, release func())
+}
+
 // DecoderConfig configures a native VideoDecoder instance.
 type DecoderConfig struct {
 	Codec         Codec

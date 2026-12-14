@@ -19,9 +19,9 @@ const (
 	d3d11UsageDefault uint32 = 0
 	d3d11UsageStaging uint32 = 3
 
-	d3d11BindShaderRes    uint32 = 0x8
-	d3d11BindRenderTarget uint32 = 0x20
-	d3d11CPUAccessWrite   uint32 = 0x10000
+	d3d11BindShaderRes    uint32  = 0x8
+	d3d11BindRenderTarget uint32  = 0x20
+	d3d11CPUAccessWrite   uint32  = 0x10000
 	d3d11MapWrite         uintptr = 2
 
 	dxgiFormatBGRA8UNorm uint32 = 87
@@ -34,9 +34,9 @@ const (
 	dxgiSwapEffectFlipDiscard   uint32 = 4
 	dxgiAlphaModeUnspecified    uint32 = 0
 
-	dxgiSwapChainFlagWaitableObject uint32 = 0x40
-	dxgiSwapChainFlagAllowTearing   uint32 = 0x800
-	dxgiPresentAllowTearing         uint32 = 0x200
+	dxgiSwapChainFlagWaitableObject uint32  = 0x40
+	dxgiSwapChainFlagAllowTearing   uint32  = 0x800
+	dxgiPresentAllowTearing         uint32  = 0x200
 	dxgiMWANoAltEnter               uintptr = 0x2
 	dxgiFeaturePresentAllowTearing  uintptr = 0
 
@@ -310,20 +310,22 @@ func queryDXGIFactory2AndTearing(device *comObject) (*comObject, bool, error) {
 	return factory2, tearingOK, nil
 }
 
-func createSwapChainForChildHWND(device, factory2 *comObject, hwnd uintptr, w, h int, tearingSupported bool) (sc3 *comObject, flags uint32, waitable uintptr, tearing bool, err error) {
+func createSwapChainForChildHWND(device, factory2 *comObject, hwnd uintptr, w, h int, _ bool) (sc3 *comObject, flags uint32, waitable uintptr, tearing bool, err error) {
 	if device == nil || factory2 == nil || hwnd == 0 {
 		return nil, 0, 0, false, errors.New("nil swapchain dependency")
 	}
+	// DWM-composed WS_CHILD HWNDs cannot enter independent flip / tearing mode,
+	// and an unwaited DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT with
+	// BufferCount=2/MaxLatency=1 stalls Present. Use Flip-Discard with
+	// BufferCount=3 and Flags=0 (Present(0, 0) hands frames cleanly to DWM).
+	pol := d3d11ChildSwapChainPolicy()
 	attempts := []struct {
-		flags   uint32
-		tearing bool
+		bufCount uint32
+		flags    uint32
+		tearing  bool
 	}{
-		{dxgiSwapChainFlagWaitableObject | dxgiSwapChainFlagAllowTearing, true},
-		{dxgiSwapChainFlagWaitableObject, false},
-		{0, false},
-	}
-	if !tearingSupported {
-		attempts = attempts[1:]
+		{pol.BufferCount, pol.Flags, pol.AllowTearing},
+		{2, 0, false},
 	}
 
 	var sc1 *comObject
@@ -337,7 +339,7 @@ func createSwapChainForChildHWND(device, factory2 *comObject, hwnd uintptr, w, h
 			Format:      dxgiFormatBGRA8UNorm,
 			SampleDesc:  dxgiSampleDesc{Count: 1},
 			BufferUsage: dxgiUsageRenderTargetOutput,
-			BufferCount: 2,
+			BufferCount: att.bufCount,
 			Scaling:     dxgiScalingStretch,
 			SwapEffect:  dxgiSwapEffectFlipDiscard,
 			AlphaMode:   dxgiAlphaModeUnspecified,
@@ -374,10 +376,5 @@ func createSwapChainForChildHWND(device, factory2 *comObject, hwnd uintptr, w, h
 	if !hresultOK(hr3) || sc3 == nil {
 		return nil, 0, 0, false, fmt.Errorf("%w: QueryInterface(IDXGISwapChain3) failed: 0x%08x", ErrPresenterUnavailable, uint32(hr3))
 	}
-	if (usedFlags & dxgiSwapChainFlagWaitableObject) != 0 {
-		// IDXGISwapChain2::SetMaximumFrameLatency is slot 31; GetFrameLatencyWaitableObject is slot 33.
-		_, _, _ = syscall.SyscallN(sc3.vtbl[31], uintptr(unsafe.Pointer(sc3)), 1)
-		waitable, _, _ = syscall.SyscallN(sc3.vtbl[33], uintptr(unsafe.Pointer(sc3)))
-	}
-	return sc3, usedFlags, waitable, usedTearing, nil
+	return sc3, usedFlags, 0, usedTearing, nil
 }

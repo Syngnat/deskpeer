@@ -97,6 +97,10 @@ func (cs *controllerSession) setVideoWaitingKeyframe(waiting bool) {
 	if cs == nil {
 		return
 	}
+	if !waiting {
+		cs.videoWaitingKeyframeEpoch.Store(0)
+		cs.videoWaitingKeyframeReason.Store("")
+	}
 	if cs.videoWaitingKeyframe.Swap(waiting) == waiting {
 		return
 	}
@@ -105,6 +109,40 @@ func (cs *controllerSession) setVideoWaitingKeyframe(waiting bool) {
 		return
 	}
 	cs.videoWaitingKeyframeSince.Store(0)
+}
+
+// syncVideoWaitingKeyframe updates the waiting-for-keyframe latch together with
+// the assembler's monotonic waitEpoch and entry reason. When a single pushBatch
+// transitions true -> false -> true (for example recovering a keyframe and then
+// hitting a recoverable drop or later gap in the same batch), waitEpoch advances
+// so videoWaitingKeyframeSince resets to now instead of staying stale and
+// reporting "stalled (last decoded frame 200ms ago)".
+func (cs *controllerSession) syncVideoWaitingKeyframe(waiting bool, waitEpoch uint64, reason string) {
+	if cs == nil {
+		return
+	}
+	if reason != "" {
+		cs.videoWaitingKeyframeReason.Store(reason)
+	}
+	prevWaiting := cs.videoWaitingKeyframe.Swap(waiting)
+	prevEpoch := cs.videoWaitingKeyframeEpoch.Swap(waitEpoch)
+	if waiting {
+		if !prevWaiting || (waitEpoch != 0 && waitEpoch != prevEpoch) || cs.videoWaitingKeyframeSince.Load() == 0 {
+			cs.videoWaitingKeyframeSince.Store(time.Now().UnixNano())
+		}
+		return
+	}
+	cs.videoWaitingKeyframeSince.Store(0)
+}
+
+func (cs *controllerSession) videoWaitingKeyframeReasonSnapshot() string {
+	if cs == nil {
+		return ""
+	}
+	if s, ok := cs.videoWaitingKeyframeReason.Load().(string); ok {
+		return s
+	}
+	return ""
 }
 
 // videoDecodeStalled reports whether the stream (not merely the UI
@@ -117,6 +155,7 @@ func (cs *controllerSession) setVideoWaitingKeyframe(waiting bool) {
 //   - no frame at all for videoDecoderSilentStallAfter: a fully silent stream
 //     is indistinguishable from an idle desktop in the bitrate alone, so the
 //     hard bound wins and reports a stall.
+//
 // A background tab is never reported: it is not on screen and its frames are
 // intentionally recycled.
 func (cs *controllerSession) videoDecodeStalled(now time.Time) bool {

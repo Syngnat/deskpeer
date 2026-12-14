@@ -220,9 +220,12 @@ type controllerSession struct {
 	videoWaitingKeyframe atomic.Bool
 	// videoWaitingKeyframeSince timestamps when the latch rose so a brief
 	// keyframe wait during decoder restart does not flash a red 0 fps.
-	videoWaitingKeyframeSince atomic.Int64
-	renderedFPS               atomic.Int32
-	decodedFPS                atomic.Int32
+	videoWaitingKeyframeSince  atomic.Int64
+	videoWaitingKeyframeEpoch  atomic.Uint64
+	videoWaitingKeyframeReason atomic.Value // stores string
+	statusStallOverwritten     atomic.Bool
+	renderedFPS                atomic.Int32
+	decodedFPS                 atomic.Int32
 	// videoTimings holds the P0 per-stage inbound latency samples (arrive ->
 	// decode -> stage -> display). Nil-safe: every mark* method tolerates nil so
 	// tests that build a bare controllerSession keep working.
@@ -1104,9 +1107,7 @@ func (a *app) sessionView(c *ui.Context) {
 		return
 	}
 	cs := a.session
-	if cs != nil && cs.refreshOccludedUIPartAndCheck() {
-		cs.hideNativePresenter()
-	}
+	cs.handleOccludedPresenterBeforeHide()
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
 	// Follow the active light/dark appearance for tabs, toolbar, popovers, diagnostics,
 	// file transfer, and Agent CLI; only the remote desktop video canvas backdrop stays dark.
