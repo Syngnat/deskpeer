@@ -163,7 +163,8 @@ func (d *mfAsyncDriver) waitHaveOutput(ctx context.Context, timeout time.Duratio
 		d.pendingHaveOut--
 		return true, nil
 	}
-	deadline := time.Now().Add(timeout)
+	effTimeout := mfAsyncHaveOutputWaitTimeout(timeout, d.pendingNeedInput)
+	deadline := time.Now().Add(effTimeout)
 	for polls := 0; ; polls++ {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {

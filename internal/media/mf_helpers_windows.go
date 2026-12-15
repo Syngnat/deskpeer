@@ -96,6 +96,7 @@ var (
 	codecAPIGOPSize              = windows.GUID{Data1: 0x95f31b26, Data2: 0x95a4, Data3: 0x41aa, Data4: [8]byte{0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}}
 	codecAPILowLatencyMode       = codecAPILowLatencyModeSpec.windowsGUID()
 	codecAPIDefaultBPictureCount = codecAPIDefaultBPictureCountSpec.windowsGUID()
+	codecAPIQualityVsSpeed       = codecAPIQualityVsSpeedSpec.windowsGUID()
 )
 
 func (g mfGUIDSpec) windowsGUID() windows.GUID {

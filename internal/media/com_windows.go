@@ -298,14 +298,17 @@ func flushD3D11Context(devCtx *comObject) {
 }
 
 type d3d11CPUUploader struct {
-	ringSize   int
-	texRing    []*comObject
-	ringIdx    int
-	stagingTex *comObject
-	width      int
-	height     int
-	dxgiFmt    uint32
-	scratch    []byte
+	ringSize      int
+	texRing       []*comObject
+	ringIdx       int
+	stagingTex    [2]*comObject
+	stagingIdx    int
+	lastContentID uint64
+	lastTex       *comObject
+	width         int
+	height        int
+	dxgiFmt       uint32
+	scratch       []byte
 }
 
 func (u *d3d11CPUUploader) Close() {
@@ -315,8 +318,13 @@ func (u *d3d11CPUUploader) Close() {
 	}
 	u.texRing = nil
 	u.ringIdx = 0
-	comRelease(u.stagingTex)
-	u.stagingTex = nil
+	for i := range u.stagingTex {
+		comRelease(u.stagingTex[i])
+		u.stagingTex[i] = nil
+	}
+	u.stagingIdx = 0
+	u.lastContentID = 0
+	u.lastTex = nil
 	u.width = 0
 	u.height = 0
 	u.dxgiFmt = 0
@@ -328,7 +336,7 @@ func (u *d3d11CPUUploader) ensureTextures(device *comObject, w, h int, dxgiFmt u
 		needRing = 1
 	}
 	if len(u.texRing) == needRing && u.width == w && u.height == h && u.dxgiFmt == dxgiFmt &&
-		(dxgiFmt != dxgiFormatNV12 || u.stagingTex != nil) {
+		(dxgiFmt != dxgiFormatNV12 || (u.stagingTex[0] != nil && u.stagingTex[1] != nil)) {
 		return nil
 	}
 	u.Close()
@@ -357,6 +365,7 @@ func (u *d3d11CPUUploader) ensureTextures(device *comObject, w, h int, dxgiFmt u
 		}
 		ring = append(ring, tex)
 	}
+	var stgs [2]*comObject
 	if dxgiFmt == dxgiFormatNV12 {
 		stgDesc := d3d11Texture2DDesc{
 			Width:          uint32(w),
@@ -369,30 +378,39 @@ func (u *d3d11CPUUploader) ensureTextures(device *comObject, w, h int, dxgiFmt u
 			BindFlags:      0,
 			CPUAccessFlags: d3d11CPUAccessWrite,
 		}
-		stg, err := createD3D11Texture2D(device, &stgDesc)
-		if err != nil {
-			for _, t := range ring {
-				comRelease(t)
+		for i := range stgs {
+			stg, err := createD3D11Texture2D(device, &stgDesc)
+			if err != nil {
+				for j := 0; j < i; j++ {
+					comRelease(stgs[j])
+				}
+				for _, t := range ring {
+					comRelease(t)
+				}
+				return err
 			}
-			return err
+			stgs[i] = stg
 		}
-		u.stagingTex = stg
 	}
 	u.texRing = ring
 	u.ringIdx = 0
+	u.stagingTex = stgs
+	u.stagingIdx = 0
+	u.lastContentID = 0
+	u.lastTex = nil
 	u.width = w
 	u.height = h
 	u.dxgiFmt = dxgiFmt
 	return nil
 }
 
-func (u *d3d11CPUUploader) writeNV12Staging(devCtx *comObject, yPlane []byte, yStride int, uvPlane []byte, uvStride int, w, h int) error {
+func (u *d3d11CPUUploader) writeNV12Staging(devCtx, staging *comObject, yPlane []byte, yStride int, uvPlane []byte, uvStride int, w, h int) error {
 	var mapped d3d11MappedSubresource
 	// ID3D11DeviceContext::Map is slot 14; Unmap is slot 15.
 	hr, _, _ := syscall.SyscallN(
 		devCtx.vtbl[14],
 		uintptr(unsafe.Pointer(devCtx)),
-		uintptr(unsafe.Pointer(u.stagingTex)),
+		uintptr(unsafe.Pointer(staging)),
 		0,
 		d3d11MapWrite,
 		0,
@@ -401,7 +419,7 @@ func (u *d3d11CPUUploader) writeNV12Staging(devCtx *comObject, yPlane []byte, yS
 	if !hresultOK(hr) {
 		return fmt.Errorf("NV12 staging Map failed: 0x%08x", uint32(hr))
 	}
-	defer syscall.SyscallN(devCtx.vtbl[15], uintptr(unsafe.Pointer(devCtx)), uintptr(unsafe.Pointer(u.stagingTex)), 0)
+	defer syscall.SyscallN(devCtx.vtbl[15], uintptr(unsafe.Pointer(devCtx)), uintptr(unsafe.Pointer(staging)), 0)
 	if mapped.PData == nil {
 		return fmt.Errorf("NV12 staging Map returned nil data")
 	}
@@ -430,30 +448,58 @@ func (u *d3d11CPUUploader) Upload(device, devCtx *comObject, frame FrameSurface)
 	if err := u.ensureTextures(device, w, h, dxgiFmt); err != nil {
 		return nil, err
 	}
+	var contentID uint64
+	if idSurf, hasID := frame.(ContentIdentitySurface); hasID {
+		contentID = idSurf.ContentID()
+	}
+	// Repeat frames of an unchanged desktop carry the same non-zero ContentID:
+	// reuse the already-uploaded GPU texture instead of copying 5-15 MB over
+	// PCIe 60 times per second.
+	if contentID != 0 && contentID == u.lastContentID && u.lastTex != nil {
+		return u.lastTex, nil
+	}
+
 	targetTex := u.texRing[u.ringIdx]
 	u.ringIdx = (u.ringIdx + 1) % len(u.texRing)
 
 	if frame.Format() == PixelFormatNV12 {
 		if len(planes) < 2 || len(strides) < 2 {
+			u.lastContentID = 0
+			u.lastTex = nil
 			return nil, fmt.Errorf("NV12 frame requires 2 planes")
 		}
+		staging := u.stagingTex[u.stagingIdx]
+		u.stagingIdx = (u.stagingIdx + 1) % len(u.stagingTex)
 		// D3D11 silently drops UpdateSubresource on planar DXGI_FORMAT_NV12
-		// DEFAULT textures; upload via a D3D11_USAGE_STAGING texture + CopyResource.
-		if err := u.writeNV12Staging(devCtx, planes[0], strides[0], planes[1], strides[1], w, h); err != nil {
+		// DEFAULT textures; upload via double-buffered D3D11_USAGE_STAGING + CopyResource.
+		if err := u.writeNV12Staging(devCtx, staging, planes[0], strides[0], planes[1], strides[1], w, h); err != nil {
+			u.lastContentID = 0
+			u.lastTex = nil
 			return nil, err
 		}
 		// ID3D11DeviceContext::CopyResource is slot 47.
-		_, _, _ = syscall.SyscallN(devCtx.vtbl[47], uintptr(unsafe.Pointer(devCtx)), uintptr(unsafe.Pointer(targetTex)), uintptr(unsafe.Pointer(u.stagingTex)))
+		_, _, _ = syscall.SyscallN(devCtx.vtbl[47], uintptr(unsafe.Pointer(devCtx)), uintptr(unsafe.Pointer(targetTex)), uintptr(unsafe.Pointer(staging)))
 		flushD3D11Context(devCtx)
+		if contentID != 0 {
+			u.lastContentID = contentID
+			u.lastTex = targetTex
+		} else {
+			u.lastContentID = 0
+			u.lastTex = nil
+		}
 		return targetTex, nil
 	}
 
 	rowBytes := w * 4
 	if strides[0] < rowBytes {
+		u.lastContentID = 0
+		u.lastTex = nil
 		return nil, fmt.Errorf("frame plane stride %d < row bytes %d", strides[0], rowBytes)
 	}
 	total := rowBytes * h
 	if len(planes[0]) < strides[0]*(h-1)+rowBytes {
+		u.lastContentID = 0
+		u.lastTex = nil
 		return nil, fmt.Errorf("frame plane truncated")
 	}
 	// Fast path: tightly-packed BGRA/AYUV uploads straight from caller plane
@@ -475,6 +521,13 @@ func (u *d3d11CPUUploader) Upload(device, devCtx *comObject, frame FrameSurface)
 	// ID3D11DeviceContext::UpdateSubresource is slot 48.
 	_, _, _ = syscall.SyscallN(devCtx.vtbl[48], uintptr(unsafe.Pointer(devCtx)), uintptr(unsafe.Pointer(targetTex)), 0, 0, uintptr(uploadPtr), uintptr(rowBytes), 0)
 	flushD3D11Context(devCtx)
+	if contentID != 0 {
+		u.lastContentID = contentID
+		u.lastTex = targetTex
+	} else {
+		u.lastContentID = 0
+		u.lastTex = nil
+	}
 	return targetTex, nil
 }
 

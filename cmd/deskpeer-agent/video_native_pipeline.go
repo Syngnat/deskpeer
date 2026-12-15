@@ -472,6 +472,48 @@ func (m *nativeFrameMailbox) close() {
 	}
 }
 
+type pacedFrameSurface struct {
+	base       media.FrameSurface
+	pts        time.Duration
+	clearDirty bool
+	contentID  uint64
+}
+
+func (f *pacedFrameSurface) Size() (int, int) {
+	return f.base.Size()
+}
+
+func (f *pacedFrameSurface) Format() media.PixelFormat {
+	return f.base.Format()
+}
+
+func (f *pacedFrameSurface) Timestamp() time.Duration {
+	return f.pts
+}
+
+func (f *pacedFrameSurface) DirtyRects() []media.DirtyRect {
+	if f.clearDirty {
+		return nil
+	}
+	return f.base.DirtyRects()
+}
+
+func (f *pacedFrameSurface) NativeHandle() uintptr {
+	return f.base.NativeHandle()
+}
+
+func (f *pacedFrameSurface) CPUPlanes() ([][]byte, []int, bool) {
+	return f.base.CPUPlanes()
+}
+
+func (f *pacedFrameSurface) ContentID() uint64 {
+	return f.contentID
+}
+
+// Release is intentionally a no-op: runNativeEncodeLoop owns lastSurf and
+// releases it when replaced by a newer captured surface or on loop exit.
+func (f *pacedFrameSurface) Release() {}
+
 func (s *liveSession) runNativeEncodeLoop(
 	ctx context.Context,
 	src nativeVideoCaptureSource,
@@ -540,6 +582,9 @@ func (s *liveSession) runNativeEncodeLoop(
 	var pendingSurf, lastSurf media.FrameSurface
 	var lastCurtainSampleAt time.Time
 	var switchedToCPU bool
+	var emitFrameIdx uint64
+	var lastContentID uint64
+	nominalFPS := max(fps, 1)
 	waitTimer := time.NewTimer(time.Hour)
 	if !waitTimer.Stop() {
 		select {
@@ -634,24 +679,33 @@ func (s *liveSession) runNativeEncodeLoop(
 		}
 
 		isRepeat := pendingSurf == nil
-		var encodeSurf media.FrameSurface
+		var baseSurf media.FrameSurface
 		if pendingSurf != nil {
 			if lastSurf != nil {
 				lastSurf.Release()
 			}
 			lastSurf = pendingSurf
 			pendingSurf = nil
-			encodeSurf = lastSurf
+			lastContentID++
+			baseSurf = lastSurf
 		} else if lastSurf != nil {
-			encodeSurf = lastSurf
+			baseSurf = lastSurf
 		} else {
 			continue
 		}
 
-		if switchedToCPU && encodeSurf.NativeHandle() != 0 {
+		if switchedToCPU && baseSurf.NativeHandle() != 0 {
 			lastSurf.Release()
 			lastSurf = nil
 			continue
+		}
+
+		emitPTS := time.Duration(emitFrameIdx) * time.Second / time.Duration(nominalFPS)
+		encodeSurf := &pacedFrameSurface{
+			base:       baseSurf,
+			pts:        emitPTS,
+			clearDirty: isRepeat,
+			contentID:  lastContentID,
 		}
 
 		s.observeNativeCurtainFrame(ctx, src, encodeSurf, emitNow, &lastCurtainSampleAt)
@@ -674,6 +728,7 @@ func (s *liveSession) runNativeEncodeLoop(
 			}
 			return eerr
 		}
+		emitFrameIdx++
 		if isRepeat {
 			pacer.markEmittedRepeat(emitNow)
 		} else {

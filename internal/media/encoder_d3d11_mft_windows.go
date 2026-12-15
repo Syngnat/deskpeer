@@ -15,22 +15,24 @@ import (
 )
 
 type mftD3D11Encoder struct {
-	mu           sync.Mutex
-	cfg          EncoderConfig
-	device       *comObject
-	devCtx       *comObject
-	devMgr       *comObject
-	resetToken   uint32
-	mft          *comObject
-	asyncDrv     mfAsyncDriver
-	codecAPI     *comObject
-	uploader     d3d11CPUUploader
-	pendingOut   mftOutputQueue
-	outAllocated bool
-	outBufSize   uint32
-	forceIDR     atomic.Bool
-	closedFlag   atomic.Bool
-	closed       bool
+	mu               sync.Mutex
+	cfg              EncoderConfig
+	device           *comObject
+	devCtx           *comObject
+	devMgr           *comObject
+	resetToken       uint32
+	mft              *comObject
+	asyncDrv         mfAsyncDriver
+	codecAPI         *comObject
+	uploader         d3d11CPUUploader
+	pendingOut       mftOutputQueue
+	outAllocated     bool
+	outBufSize       uint32
+	frameIdx         uint64
+	hasEmittedOutput bool
+	forceIDR         atomic.Bool
+	closedFlag       atomic.Bool
+	closed           bool
 }
 
 func newMFTD3D11Encoder(cfg EncoderConfig) (VideoEncoder, error) {
@@ -130,6 +132,7 @@ func (e *mftD3D11Encoder) applyLowLatencyEncoderHints() {
 	if e.codecAPI != nil && e.cfg.LowLatency {
 		_ = codecAPISetBool(e.codecAPI, &codecAPILowLatencyMode, true)
 		_ = codecAPISetUI4(e.codecAPI, &codecAPIDefaultBPictureCount, 0)
+		_ = codecAPISetUI4(e.codecAPI, &codecAPIQualityVsSpeed, 0)
 	}
 }
 
@@ -220,6 +223,7 @@ func (e *mftD3D11Encoder) configureTypesAndParams(inSub, outSub windows.GUID) er
 		if e.cfg.LowLatency {
 			_ = codecAPISetBool(e.codecAPI, &codecAPILowLatencyMode, true)
 			_ = codecAPISetUI4(e.codecAPI, &codecAPIDefaultBPictureCount, 0)
+			_ = codecAPISetUI4(e.codecAPI, &codecAPIQualityVsSpeed, 0)
 		}
 		if e.cfg.IntraRefreshFrames > 0 {
 			_ = codecAPISetUI4(e.codecAPI, &codecAPIGOPSize, uint32(e.cfg.IntraRefreshFrames))
@@ -342,14 +346,15 @@ func (e *mftD3D11Encoder) Encode(ctx context.Context, frame FrameSurface) (Encod
 
 	// IMFSample::AddBuffer (42), SetSampleTime (36), SetSampleDuration (38)
 	_, _, _ = syscall.SyscallN(sample.vtbl[42], uintptr(unsafe.Pointer(sample)), uintptr(unsafe.Pointer(buf)))
-	pts100ns := frame.Timestamp().Nanoseconds() / 100
-	dur100ns := int64(10_000_000 / max(e.cfg.FPS, 1))
+	pts100ns := mfEncoderSampleTime100ns(e.frameIdx, e.cfg.FPS)
+	dur100ns := mfEncoderSampleDuration100ns(e.cfg.FPS)
+	fallbackPTS := time.Duration(pts100ns * 100)
 	_, _, _ = syscall.SyscallN(sample.vtbl[36], uintptr(unsafe.Pointer(sample)), uintptr(pts100ns))
 	_, _, _ = syscall.SyscallN(sample.vtbl[38], uintptr(unsafe.Pointer(sample)), uintptr(dur100ns))
 
 	start := time.Now()
 	if err := e.asyncDrv.waitNeedInput(ctx, 100*time.Millisecond, func() error {
-		b, outPTS, k, derr := e.drainOutputLocked(frame.Timestamp())
+		b, outPTS, k, derr := e.drainOutputLocked(fallbackPTS)
 		if derr != nil {
 			return derr
 		}
@@ -374,11 +379,12 @@ func (e *mftD3D11Encoder) Encode(ctx context.Context, frame FrameSurface) (Encod
 	if !hresultOK(hr) {
 		return EncodedPacket{}, fmt.Errorf("MFT ProcessInput failed: 0x%08x", uint32(hr))
 	}
+	e.frameIdx++
 
 	var haveOut bool
 	var outErr error
 	if e.pendingOut.Len() == 0 {
-		haveOut, outErr = e.asyncDrv.waitHaveOutput(ctx, 50*time.Millisecond, nil)
+		haveOut, outErr = e.asyncDrv.waitHaveOutput(ctx, mfEncoderOutputWaitTimeout(e.cfg.FPS, e.hasEmittedOutput), nil)
 	} else {
 		haveOut, outErr = e.asyncDrv.tryConsumeHaveOutput(nil)
 	}
@@ -386,7 +392,7 @@ func (e *mftD3D11Encoder) Encode(ctx context.Context, frame FrameSurface) (Encod
 		return EncodedPacket{}, outErr
 	}
 	for drained := 0; haveOut && drained < 8; drained++ {
-		b, outPTS, k, derr := e.drainOutputLocked(frame.Timestamp())
+		b, outPTS, k, derr := e.drainOutputLocked(fallbackPTS)
 		if derr != nil {
 			return EncodedPacket{}, derr
 		}
@@ -403,6 +409,7 @@ func (e *mftD3D11Encoder) Encode(ctx context.Context, frame FrameSurface) (Encod
 	}
 
 	if queued, ok := e.pendingOut.Pop(); ok {
+		e.hasEmittedOutput = true
 		return EncodedPacket{
 			Data:           queued.data,
 			PTS:            queued.pts,
@@ -412,7 +419,7 @@ func (e *mftD3D11Encoder) Encode(ctx context.Context, frame FrameSurface) (Encod
 		}, nil
 	}
 	return EncodedPacket{
-		PTS:            frame.Timestamp(),
+		PTS:            fallbackPTS,
 		EncodeDuration: time.Since(start),
 		Release:        func() {},
 	}, nil

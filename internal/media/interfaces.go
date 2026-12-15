@@ -63,6 +63,15 @@ type FrameSurface interface {
 	Release()
 }
 
+// ContentIdentitySurface is optionally implemented by FrameSurface wrappers
+// that tag each newly captured source frame with a unique monotonic token
+// preserved across unchanged keepalive repeats. CPU-to-GPU upload bridges use
+// this token to reuse the already-uploaded GPU texture on repeat frames rather
+// than re-copying multi-megabyte frames over PCIe 60 times per second.
+type ContentIdentitySurface interface {
+	ContentID() uint64
+}
+
 // EncodedPacket holds one encoded Annex-B or OBU access unit produced by a VideoEncoder.
 type EncodedPacket struct {
 	Data           []byte

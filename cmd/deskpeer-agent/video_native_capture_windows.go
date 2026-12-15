@@ -16,16 +16,16 @@ import (
 )
 
 type d3d11NativeCaptureSource struct {
-	mu               sync.Mutex
-	monitor          capture.Monitor
-	dstW             int
-	dstH             int
-	hideCur          bool
-	chroma444        bool
-	preferBGRA444    atomic.Bool
-	stream           *media.D3D11CaptureStream
-	cpuSrc           *dxgiScaledNativeSource
-	switched         atomic.Bool
+	mu            sync.Mutex
+	monitor       capture.Monitor
+	dstW          int
+	dstH          int
+	hideCur       bool
+	chroma444     bool
+	preferBGRA444 atomic.Bool
+	stream        *media.D3D11CaptureStream
+	cpuSrc        *dxgiScaledNativeSource
+	switched      atomic.Bool
 }
 
 func (s *d3d11NativeCaptureSource) SetPreferBGRA444(prefer bool) {
@@ -362,148 +362,4 @@ func openNativeVideoCaptureSource(_ context.Context, monitor capture.Monitor, wi
 		srcBuf:    make([]byte, dxgi.FrameSize()),
 		slotPool:  newCPUFrameSlotPool(4, slotBytes),
 	}, nil
-}
-
-func runParallelScaledRows(dstW, dstH int, alignEven bool, fn func(startY, endY int)) {
-	workers := 1
-	if dstW*dstH >= 1280*720 && dstH >= 16 {
-		workers = 4
-	}
-	if workers == 1 {
-		fn(0, dstH)
-		return
-	}
-	var rowsPerWorker int
-	if alignEven {
-		rowsPerWorker = (dstH/workers + 1) &^ 1
-		if rowsPerWorker < 2 {
-			rowsPerWorker = 2
-		}
-	} else {
-		rowsPerWorker = (dstH + workers - 1) / workers
-	}
-	var wg sync.WaitGroup
-	for y0 := 0; y0 < dstH; y0 += rowsPerWorker {
-		y1 := min(y0+rowsPerWorker, dstH)
-		wg.Add(1)
-		go func(startY, endY int) {
-			defer wg.Done()
-			fn(startY, endY)
-		}(y0, y1)
-	}
-	wg.Wait()
-}
-
-func bgraToNV12Scaled(src []byte, srcW, srcH int, dst []byte, dstW, dstH int) {
-	if dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0 {
-		return
-	}
-	runParallelScaledRows(dstW, dstH, true, func(startY, endY int) {
-		bgraToNV12ScaledRows(src, srcW, srcH, dst, dstW, dstH, startY, endY)
-	})
-}
-
-func bgraToNV12ScaledRows(src []byte, srcW, srcH int, dst []byte, dstW, dstH, startY, endY int) {
-	srcStride := srcW * 4
-	ySize := dstW * dstH
-	yPlane := dst[:ySize]
-	uvPlane := dst[ySize:]
-	for y := startY; y < endY; y++ {
-		sy := y * srcH / dstH
-		sRow := sy * srcStride
-		dRow := y * dstW
-		for x := 0; x < dstW; x++ {
-			sx := x * srcW / dstW
-			off := sRow + sx*4
-			b := int(src[off])
-			g := int(src[off+1])
-			r := int(src[off+2])
-			yVal := ((47*r + 157*g + 16*b + 128) >> 8) + 16
-			if yVal < 16 {
-				yVal = 16
-			} else if yVal > 235 {
-				yVal = 235
-			}
-			yPlane[dRow+x] = byte(yVal)
-			if (y&1) == 0 && (x&1) == 0 {
-				uVal := ((-26*r - 86*g + 112*b + 128) >> 8) + 128
-				vVal := ((112*r - 102*g - 10*b + 128) >> 8) + 128
-				if uVal < 16 {
-					uVal = 16
-				} else if uVal > 240 {
-					uVal = 240
-				}
-				if vVal < 16 {
-					vVal = 16
-				} else if vVal > 240 {
-					vVal = 240
-				}
-				uvOff := (y>>1)*dstW + x
-				uvPlane[uvOff] = byte(uVal)
-				uvPlane[uvOff+1] = byte(vVal)
-			}
-		}
-	}
-}
-
-func scaleBGRAScaled(src []byte, srcW, srcH int, dst []byte, dstW, dstH int) {
-	if dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0 {
-		return
-	}
-	if srcW == dstW && srcH == dstH {
-		copy(dst, src)
-		return
-	}
-	runParallelScaledRows(dstW, dstH, false, func(startY, endY int) {
-		srcStride := srcW * 4
-		dstStride := dstW * 4
-		for y := startY; y < endY; y++ {
-			sy := y * srcH / dstH
-			sRow := sy * srcStride
-			dRow := y * dstStride
-			for x := 0; x < dstW; x++ {
-				sx := x * srcW / dstW
-				sOff := sRow + sx*4
-				dOff := dRow + x*4
-				dst[dOff] = src[sOff]
-				dst[dOff+1] = src[sOff+1]
-				dst[dOff+2] = src[sOff+2]
-				dst[dOff+3] = src[sOff+3]
-			}
-		}
-	})
-}
-
-func bgraToAYUVScaled(src []byte, srcW, srcH int, dst []byte, dstW, dstH int) {
-	if dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0 {
-		return
-	}
-	runParallelScaledRows(dstW, dstH, false, func(startY, endY int) {
-		bgraToAYUVScaledRows(src, srcW, srcH, dst, dstW, dstH, startY, endY)
-	})
-}
-
-func bgraToAYUVScaledRows(src []byte, srcW, srcH int, dst []byte, dstW, dstH, startY, endY int) {
-	srcStride := srcW * 4
-	dstStride := dstW * 4
-	for y := startY; y < endY; y++ {
-		sy := y * srcH / dstH
-		sRow := sy * srcStride
-		dRow := y * dstStride
-		for x := 0; x < dstW; x++ {
-			sx := x * srcW / dstW
-			sOff := sRow + sx*4
-			b := int(src[sOff])
-			g := int(src[sOff+1])
-			r := int(src[sOff+2])
-			yVal := ((47*r + 157*g + 16*b + 128) >> 8) + 16
-			uVal := ((-26*r - 86*g + 112*b + 128) >> 8) + 128
-			vVal := ((112*r - 102*g - 10*b + 128) >> 8) + 128
-			dOff := dRow + x*4
-			dst[dOff] = byte(vVal)
-			dst[dOff+1] = byte(uVal)
-			dst[dOff+2] = byte(yVal)
-			dst[dOff+3] = 255
-		}
-	}
 }

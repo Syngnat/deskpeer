@@ -194,6 +194,8 @@ var (
 	codecAPILowLatencyModeSpec = mfGUIDSpec{Data1: 0x9c27891a, Data2: 0xed7a, Data3: 0x40e1, Data4: [8]byte{0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}}
 	// Windows SDK codecapi.h: CODECAPI_AVEncMPVDefaultBPictureCount {8d390aac-dc5c-4200-b57f-814d04babab2}
 	codecAPIDefaultBPictureCountSpec = mfGUIDSpec{Data1: 0x8d390aac, Data2: 0xdc5c, Data3: 0x4200, Data4: [8]byte{0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2}}
+	// Windows SDK codecapi.h: CODECAPI_AVEncCommonQualityVsSpeed {98332df8-03cd-476b-89fa-3f9e442dec9f}
+	codecAPIQualityVsSpeedSpec = mfGUIDSpec{Data1: 0x98332df8, Data2: 0x03cd, Data3: 0x476b, Data4: [8]byte{0x89, 0xfa, 0x3f, 0x9e, 0x44, 0x2d, 0xec, 0x9f}}
 	// Windows SDK mfapi.h: MF_MT_MINIMUM_DISPLAY_APERTURE {d7388766-18fe-48c6-a177-ee894867c8c4}
 	mfMTMinimumDisplayApertureSpec = mfGUIDSpec{Data1: 0xd7388766, Data2: 0x18fe, Data3: 0x48c6, Data4: [8]byte{0xa1, 0x77, 0xee, 0x89, 0x48, 0x67, 0xc8, 0xc4}}
 	// Windows SDK mfapi.h: MF_MT_GEOMETRIC_APERTURE {66758743-7e5f-400d-980a-aa8596c85696}
@@ -746,6 +748,7 @@ const (
 	mfAsyncPollYieldSpins       = 8
 	mfAsyncPollSleep            = 500 * time.Microsecond
 	mfAsyncNeedInputOutputGrace = time.Millisecond
+	mfAsyncPendingNeedInputWait = 6 * time.Millisecond
 	d3d11DecodedPoolSize        = 8
 
 	dxgiVendorIDNVIDIA    uint32 = 0x10DE
@@ -1283,4 +1286,92 @@ func applyNVENCBT709LimitedVUI(vui *[28]uint32) {
 	vui[9] = 1  // chromaSampleLocationFlag
 	vui[10] = 0 // chromaSampleLocationTop = left/cosited
 	vui[11] = 0 // chromaSampleLocationBot = left/cosited
+}
+
+// monotonicEncoderPTS normalizes raw caller timestamps (which may be 57-year
+// Unix epoch values, duplicated on static-screen repeat frames, or jump across
+// wall-clock adjustments) into a 0-based, strictly increasing timeline aligned
+// with the configured FPS.
+type monotonicEncoderPTS struct {
+	initialized bool
+	lastRaw     time.Duration
+	lastOut     time.Duration
+}
+
+func (m *monotonicEncoderPTS) next(raw time.Duration, fps int) time.Duration {
+	if fps <= 0 {
+		fps = 60
+	}
+	step := time.Second / time.Duration(fps)
+	if step <= 0 {
+		step = time.Millisecond
+	}
+	if !m.initialized {
+		m.initialized = true
+		m.lastRaw = raw
+		m.lastOut = 0
+		return 0
+	}
+	delta := raw - m.lastRaw
+	m.lastRaw = raw
+	if delta <= 0 || delta > 2*time.Second {
+		m.lastOut += step
+		return m.lastOut
+	}
+	m.lastOut += delta
+	return m.lastOut
+}
+
+// mfEncoderSampleTime100ns computes an exact 0-based Media Foundation
+// IMFSample::SetSampleTime value in 100-nanosecond ticks matching
+// MF_MT_FRAME_RATE = {fps, 1}. Hardware MFT rate controllers (Intel QSV,
+// AMD AMF, NVIDIA MF) drop samples or throttle CBR when duplicate or Unix-epoch
+// timestamps are submitted across static-desktop repeat frames.
+func mfEncoderSampleTime100ns(frameIdx uint64, fps int) int64 {
+	if fps <= 0 {
+		fps = 60
+	}
+	return int64(frameIdx) * 10_000_000 / int64(fps)
+}
+
+// mfEncoderSampleDuration100ns returns the Media Foundation sample duration
+// in 100-nanosecond ticks for fps.
+func mfEncoderSampleDuration100ns(fps int) int64 {
+	if fps <= 0 {
+		fps = 60
+	}
+	return 10_000_000 / int64(fps)
+}
+
+// mfAsyncHaveOutputWaitTimeout bounds waitHaveOutput when an async MFT already
+// holds pre-issued METransformNeedInput credits before ProcessInput. Without
+// this cap, a pipelined MFT that buffers or skips a frame while
+// pendingNeedInput > 0 never emits another METransformNeedInput during the wait
+// and stalls for the full 50ms/20ms timeout (~13 fps).
+func mfAsyncHaveOutputWaitTimeout(timeout time.Duration, pendingNeedInput int) time.Duration {
+	if pendingNeedInput > 0 && timeout > mfAsyncPendingNeedInputWait {
+		return mfAsyncPendingNeedInputWait
+	}
+	return timeout
+}
+
+// mfEncoderOutputWaitTimeout chooses the steady-state waitHaveOutput ceiling
+// for mftD3D11Encoder: generous 50ms before the very first output frame (cold
+// GPU/shader startup) and one nominal frame interval clamped to [12ms, 25ms]
+// once flowing so a buffered/skipped sample never stalls multiple frame ticks.
+func mfEncoderOutputWaitTimeout(fps int, hasEmittedOutput bool) time.Duration {
+	if !hasEmittedOutput {
+		return 50 * time.Millisecond
+	}
+	if fps <= 0 {
+		fps = 60
+	}
+	d := time.Second / time.Duration(fps)
+	if d < 12*time.Millisecond {
+		return 12 * time.Millisecond
+	}
+	if d > 25*time.Millisecond {
+		return 25 * time.Millisecond
+	}
+	return d
 }
