@@ -68,6 +68,21 @@ struct N4UpdateProxyCard: View {
 
     var body: some View {
         DeskPeerCard(padding: N4TokensGen.spaceS4) {
+            headerSection
+            N4UpdateSourceBlock()
+            proxyModeSection
+            if mode == UpdateProxyConfig.modeManual {
+                manualProxyFieldsSection
+            }
+            feedbackAndActionsSection
+        }
+        .onAppear { loadFromSaved() }
+        .onChange(of: vm.updateProxy) { _ in loadFromSaved() }
+    }
+
+    @ViewBuilder
+    private var headerSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 DeskPeerSectionLabel(text: L10n.t("更新下载源与代理"))
                 Spacer(minLength: 6)
@@ -82,15 +97,19 @@ struct N4UpdateProxyCard: View {
                 .font(.system(size: N4TokensGen.textXs))
                 .foregroundStyle(n4.textMuted)
             Spacer().frame(height: N4TokensGen.spaceS3)
+        }
+    }
 
-            N4UpdateSourceBlock()
+    @ViewBuilder
+    private var proxyModeSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
             Spacer().frame(height: N4TokensGen.spaceS3)
-
             DeskPeerSegmented(
                 items: [L10n.t("跟随系统"), L10n.t("直连"), L10n.t("手动代理")]
                     .map { DeskPeerSegmentItem($0) },
                 selected: modes.firstIndex(of: mode) ?? 0
             ) { idx in
+                guard modes.indices.contains(idx) else { return }
                 mode = modes[idx]
                 if mode != UpdateProxyConfig.modeManual {
                     vm.saveUpdateProxy(draft())
@@ -100,54 +119,60 @@ struct N4UpdateProxyCard: View {
             Text(modeHintText)
                 .font(.system(size: N4TokensGen.textXs))
                 .foregroundStyle(n4.textSecondary)
+        }
+    }
 
-            if mode == UpdateProxyConfig.modeManual {
-                Spacer().frame(height: N4TokensGen.spaceS3)
-                DeskPeerSegmented(
-                    items: ["HTTP", "SOCKS5"].map { DeskPeerSegmentItem($0) },
-                    selected: schemes.firstIndex(of: scheme) ?? 0
-                ) { idx in
-                    scheme = schemes[idx]
-                }
-                Spacer().frame(height: N4TokensGen.spaceS2)
-                DeskPeerFieldChrome(label: L10n.t("代理地址（主机:端口）"), focused: focusedField == .address) {
-                    TextField("127.0.0.1:7890", text: $address)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .focused($focusedField, equals: .address)
-                }
-                Spacer().frame(height: N4TokensGen.spaceS2)
-                DeskPeerFieldChrome(label: L10n.t("用户名（可选）"), focused: focusedField == .username) {
-                    TextField(L10n.t("用户名（可选）"), text: $username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focusedField, equals: .username)
-                }
-                Spacer().frame(height: N4TokensGen.spaceS2)
-                DeskPeerFieldChrome(label: L10n.t("密码（可选）"), focused: focusedField == .password) {
-                    HStack(spacing: 6) {
-                        Group {
-                            if showPassword {
-                                TextField(L10n.t("密码（可选）"), text: $password)
-                            } else {
-                                SecureField(L10n.t("密码（可选）"), text: $password)
-                            }
+    @ViewBuilder
+    private var manualProxyFieldsSection: some View {
+        VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
+            DeskPeerSegmented(
+                items: ["HTTP", "SOCKS5"].map { DeskPeerSegmentItem($0) },
+                selected: schemes.firstIndex(of: scheme) ?? 0
+            ) { idx in
+                guard schemes.indices.contains(idx) else { return }
+                scheme = schemes[idx]
+            }
+            DeskPeerFieldChrome(label: L10n.t("代理地址（主机:端口）"), focused: focusedField == .address) {
+                TextField("127.0.0.1:7890", text: $address)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .focused($focusedField, equals: .address)
+            }
+            DeskPeerFieldChrome(label: L10n.t("用户名（可选）"), focused: focusedField == .username) {
+                TextField(L10n.t("用户名（可选）"), text: $username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($focusedField, equals: .username)
+            }
+            DeskPeerFieldChrome(label: L10n.t("密码（可选）"), focused: focusedField == .password) {
+                HStack(spacing: 6) {
+                    Group {
+                        if showPassword {
+                            TextField(L10n.t("密码（可选）"), text: $password)
+                        } else {
+                            SecureField(L10n.t("密码（可选）"), text: $password)
                         }
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focusedField, equals: .password)
-                        Button {
-                            showPassword.toggle()
-                        } label: {
-                            Image(systemName: showPassword ? "eye.slash" : "eye")
-                                .foregroundStyle(n4.textMuted)
-                        }
-                        .buttonStyle(.plain)
                     }
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($focusedField, equals: .password)
+                    Button {
+                        showPassword.toggle()
+                    } label: {
+                        Image(systemName: showPassword ? "eye.slash" : "eye")
+                            .foregroundStyle(n4.textMuted)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
+        }
+        .padding(.top, N4TokensGen.spaceS3)
+    }
 
+    @ViewBuilder
+    private var feedbackAndActionsSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
             if let err = vm.updateProxyError, !err.isEmpty {
                 Spacer().frame(height: N4TokensGen.spaceS2)
                 Text(err)
@@ -185,7 +210,5 @@ struct N4UpdateProxyCard: View {
                 }
             }
         }
-        .onAppear { loadFromSaved() }
-        .onChange(of: vm.updateProxy) { _ in loadFromSaved() }
     }
 }

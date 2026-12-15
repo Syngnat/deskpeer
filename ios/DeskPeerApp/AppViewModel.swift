@@ -763,7 +763,7 @@ final class AppViewModel: ObservableObject {
                 await MainActor.run { [weak self] in
                     self?.updateProxyTesting = false
                     self?.updateProxyError = nil
-                    self?.updateProxyNotice = L10n.f("更新服务器连通正常 · %d ms", rttMs)
+                    self?.updateProxyNotice = L10n.f("更新服务器连通正常 · %ld ms", rttMs)
                 }
             } catch is CancellationError {
                 return

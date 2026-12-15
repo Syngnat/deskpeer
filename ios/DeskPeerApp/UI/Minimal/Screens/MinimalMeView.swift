@@ -4,15 +4,29 @@ import SwiftUI
 struct MinimalMeView: View {
     @EnvironmentObject private var vm: AppViewModel
     @Environment(\.deskPeerPalette) private var p
+    @Environment(\.n4Palette) private var n4
+    @Environment(\.deskPeerThemeStyle) private var themeStyle
     let onOpenSignIn: () -> Void
     let onOpenAssist: () -> Void
     let onSignedOut: () -> Void
 
-    @State private var showAccountSheet = false
-    @State private var showQrScanner = false
+    @State private var activeSheet: ActiveSheet?
     @State private var showSettings = false
-    @State private var showChangePassword = false
     @State private var pendingChangePassword = false
+
+    private enum ActiveSheet: Identifiable {
+        case account
+        case changePassword
+        case qrScanner
+
+        var id: String {
+            switch self {
+            case .account: return "account"
+            case .changePassword: return "changePassword"
+            case .qrScanner: return "qrScanner"
+            }
+        }
+    }
 
     private var loggedIn: Bool { vm.user != nil }
     private var deviceCount: Int { vm.devices.count }
@@ -46,23 +60,27 @@ struct MinimalMeView: View {
             .padding(.bottom, 26)
         }
         .background(p.bg.ignoresSafeArea())
-        .sheet(isPresented: $showAccountSheet, onDismiss: {
+        .sheet(item: $activeSheet, onDismiss: {
             if pendingChangePassword {
                 pendingChangePassword = false
-                showChangePassword = true
+                activeSheet = .changePassword
             }
-        }) {
-            accountSheet
-                .presentationDetents([.medium])
-        }
-        .sheet(isPresented: $showChangePassword) {
-            ChangePasswordSheet()
-                .environmentObject(vm)
+        }) { sheet in
+            switch sheet {
+            case .account:
+                accountSheet
+                    .presentationDetents([.medium])
+            case .changePassword:
+                ChangePasswordSheet()
+                    .environmentObject(vm)
+                    .environment(\.deskPeerPalette, p)
+                    .environment(\.deskPeerThemeStyle, themeStyle)
+            case .qrScanner:
+                QrScannerSheet { payload in
+                    Task { await vm.approveQr(codeOrUri: payload) }
+                }
                 .environment(\.deskPeerPalette, p)
-        }
-        .sheet(isPresented: $showQrScanner) {
-            QrScannerSheet { payload in
-                Task { await vm.approveQr(codeOrUri: payload) }
+                .environment(\.deskPeerThemeStyle, themeStyle)
             }
         }
         .fullScreenCover(isPresented: $showSettings) {
@@ -79,6 +97,8 @@ struct MinimalMeView: View {
             )
             .environmentObject(vm)
             .environment(\.deskPeerPalette, p)
+            .environment(\.n4Palette, n4)
+            .environment(\.deskPeerThemeStyle, themeStyle)
         }
     }
 
@@ -89,7 +109,7 @@ struct MinimalMeView: View {
             interactive: true,
             onTap: {
                 if loggedIn {
-                    showAccountSheet = true
+                    activeSheet = .account
                 } else {
                     onOpenSignIn()
                 }
@@ -105,7 +125,7 @@ struct MinimalMeView: View {
                         .truncationMode(.tail)
                     Text(
                         loggedIn
-                            ? L10n.f("已登录 · %d 台设备 · %d 台在线", deviceCount, onlineCount)
+                            ? L10n.f("已登录 · %ld 台设备 · %ld 台在线", deviceCount, onlineCount)
                             : L10n.t("登录后自动同步你的电脑")
                     )
                     .font(.system(size: 12))
@@ -148,10 +168,10 @@ struct MinimalMeView: View {
         VStack(spacing: 0) {
             if loggedIn {
                 menuRow(icon: "qrcode.viewfinder", label: L10n.t("扫码登录确认"), showDivider: false) {
-                    showQrScanner = true
+                    activeSheet = .qrScanner
                 }
                 menuRow(icon: "key.horizontal", label: L10n.t("修改密码"), showDivider: true) {
-                    showChangePassword = true
+                    activeSheet = .changePassword
                 }
             }
             menuRow(icon: "link", label: L10n.t("远程协助"), showDivider: loggedIn) {
@@ -217,19 +237,19 @@ struct MinimalMeView: View {
             .padding(.top, 8)
 
             sheetButton(icon: "arrow.clockwise", label: L10n.t("刷新"), foreground: p.accent, background: p.surfaceAlt) {
-                showAccountSheet = false
+                activeSheet = nil
                 Task { await vm.refreshDevicesAndPreferences() }
             }
             .padding(.top, 18)
 
             sheetButton(icon: "key.horizontal", label: L10n.t("修改密码"), foreground: p.accent, background: p.surfaceAlt) {
                 pendingChangePassword = true
-                showAccountSheet = false
+                activeSheet = nil
             }
             .padding(.top, 10)
 
             sheetButton(icon: "rectangle.portrait.and.arrow.right", label: L10n.t("退出登录"), foreground: p.danger, background: p.dangerSoft) {
-                showAccountSheet = false
+                activeSheet = nil
                 Task {
                     await vm.signOut()
                     onSignedOut()
@@ -238,7 +258,7 @@ struct MinimalMeView: View {
             .padding(.top, 10)
 
             DeskPeerButton(label: L10n.t("取消"), variant: .secondary, fullWidth: true) {
-                showAccountSheet = false
+                activeSheet = nil
             }
             .padding(.top, 12)
 

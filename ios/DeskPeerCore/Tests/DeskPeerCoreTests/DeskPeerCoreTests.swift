@@ -4723,6 +4723,29 @@ final class DeskPeerCoreTests: XCTestCase {
 
         let mirrorErr = UpdateErrorGuide.classify(error: URLError(.timedOut), hasRelease: false, sourceMode: .mirror)
         XCTAssertFalse(mirrorErr.title.contains("GitHub"))
+
+        XCTAssertEqual(UpdateMirrorPolicy.clampedProgress(.nan), 0.0)
+        XCTAssertEqual(UpdateMirrorPolicy.clampedProgress(.infinity), 0.0)
+        XCTAssertEqual(UpdateMirrorPolicy.clampedProgress(-.infinity), 0.0)
+        XCTAssertEqual(UpdateMirrorPolicy.clampedProgress(-0.2), 0.0)
+        XCTAssertEqual(UpdateMirrorPolicy.clampedProgress(1.5), 1.0)
+        XCTAssertEqual(UpdateMirrorPolicy.progressPercent(.nan), 0)
+        XCTAssertEqual(UpdateMirrorPolicy.progressPercent(0.426), 43)
+
+        let posixCodes: [Int32] = [ECONNREFUSED, ETIMEDOUT, ENETUNREACH, EHOSTUNREACH]
+        let descriptions = await withTaskGroup(of: String.self) { group in
+            for i in 0..<24 {
+                let code = posixCodes[i % posixCodes.count]
+                group.addTask { UpdateMirrorPolicy.posixErrorDescription(code) }
+            }
+            var collected: [String] = []
+            for await text in group {
+                collected.append(text)
+            }
+            return collected
+        }
+        XCTAssertEqual(descriptions.count, 24)
+        XCTAssertTrue(descriptions.allSatisfy { !$0.isEmpty })
         let autoErr = UpdateErrorGuide.classify(error: URLError(.timedOut), hasRelease: false, sourceMode: .auto)
         XCTAssertNotEqual(autoErr.title, UpdateErrorGuide.classify(error: URLError(.timedOut), hasRelease: false, sourceMode: .github).title)
     }

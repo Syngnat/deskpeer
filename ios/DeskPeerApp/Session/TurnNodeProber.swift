@@ -7,11 +7,10 @@ import Network
 enum TurnNodeProber {
     static let defaultTimeoutSeconds: TimeInterval = 0.9
     private static let stunMagicCookieBytes: [UInt8] = [0x21, 0x12, 0xA4, 0x42]
-    private static let probeQueue = DispatchQueue(
-        label: "top.syngnat.deskpeer.turn-prober",
-        qos: .userInitiated,
-        attributes: .concurrent
-    )
+
+    private static func makeSerialProbeQueue(kind: String) -> DispatchQueue {
+        DispatchQueue(label: "top.syngnat.deskpeer.turn-prober.\(kind)", qos: .userInitiated)
+    }
 
     static func probeNodes(
         _ nodes: [TurnNodeInfo],
@@ -92,7 +91,7 @@ enum TurnNodeProber {
 
     private static func probeUDPSTUN(host: String, port: UInt16, timeoutSeconds: TimeInterval) async -> Int? {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { return nil }
-        let session = ProbeConnectionSession(queue: probeQueue)
+        let session = ProbeConnectionSession(queue: makeSerialProbeQueue(kind: "udp"))
         return await withTaskCancellationHandler {
             await withCheckedContinuation { cont in
                 session.startUDPSTUN(host: host, port: nwPort, timeoutSeconds: timeoutSeconds, continuation: cont)
@@ -104,7 +103,7 @@ enum TurnNodeProber {
 
     private static func probeTCPHandshake(host: String, port: UInt16, timeoutSeconds: TimeInterval) async -> Int? {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { return nil }
-        let session = ProbeConnectionSession(queue: probeQueue)
+        let session = ProbeConnectionSession(queue: makeSerialProbeQueue(kind: "tcp"))
         return await withTaskCancellationHandler {
             await withCheckedContinuation { cont in
                 session.startTCPHandshake(host: host, port: nwPort, timeoutSeconds: timeoutSeconds, continuation: cont)
@@ -302,8 +301,12 @@ private final class ProbeConnectionSession: @unchecked Sendable {
             return (c, nw, t)
         }
         timer?.cancel()
-        conn?.stateUpdateHandler = nil
-        conn?.cancel()
+        if let conn {
+            queue.async {
+                conn.stateUpdateHandler = nil
+                conn.cancel()
+            }
+        }
         cont?.resume(returning: result)
     }
 

@@ -28,7 +28,7 @@ struct N4UpdateSourceBlock: View {
         guard let probe else { return nil }
         if vm.updateMirrorConfigured, probe.mirror.reachable, let ms = probe.mirror.rttMs {
             return PillVisual(
-                label: L10n.f("首选 · %d ms", ms),
+                label: L10n.f("首选 · %ld ms", ms),
                 foreground: n4.success,
                 background: n4.successSoft,
                 showDot: true
@@ -36,7 +36,7 @@ struct N4UpdateSourceBlock: View {
         }
         if probe.github.reachable, let ms = probe.github.rttMs {
             return PillVisual(
-                label: L10n.f("回退 · %d ms", ms),
+                label: L10n.f("回退 · %ld ms", ms),
                 foreground: n4.warning,
                 background: n4.warningSoft,
                 showDot: true
@@ -133,7 +133,7 @@ struct N4UpdateSourceBlock: View {
             .background(n4.grooveGradient, in: grooveShape)
             .overlay(grooveShape.stroke(n4.chamferGradient(n4.chamferGroove), lineWidth: n4.rimWidth))
         }
-        .onAppear {
+        .task {
             vm.probeUpdateSources(force: false)
         }
     }

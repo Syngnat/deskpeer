@@ -24,10 +24,10 @@ struct UpdateSourceBlock: View {
         }
         guard let probe else { return nil }
         if vm.updateMirrorConfigured, probe.mirror.reachable, let ms = probe.mirror.rttMs {
-            return PillVisual(label: L10n.f("首选 · %d ms", ms), tint: p.success, showDot: true)
+            return PillVisual(label: L10n.f("首选 · %ld ms", ms), tint: p.success, showDot: true)
         }
         if probe.github.reachable, let ms = probe.github.rttMs {
-            return PillVisual(label: L10n.f("回退 · %d ms", ms), tint: p.warning, showDot: true)
+            return PillVisual(label: L10n.f("回退 · %ld ms", ms), tint: p.warning, showDot: true)
         }
         return PillVisual(label: L10n.t("不可达"), tint: p.danger, showDot: true)
     }
@@ -118,7 +118,7 @@ struct UpdateSourceBlock: View {
             .background(p.surfaceAlt, in: grooveShape)
             .overlay(grooveShape.stroke(p.border, lineWidth: 1))
         }
-        .onAppear {
+        .task {
             vm.probeUpdateSources(force: false)
         }
     }
