@@ -39,6 +39,7 @@ type nvencEncoder struct {
 	regCache             map[uintptr]nvencRegEntry
 	roiMap               []int8
 	frameIdx             uint32
+	ptsTracker           monotonicEncoderPTS
 	forceIDR             atomic.Bool
 	intraPeriod          atomic.Int32
 	foreignCaptureDevice bool
@@ -55,7 +56,7 @@ func newNVENCEncoder(cfg EncoderConfig) (VideoEncoder, error) {
 			cfg:                  cfg,
 			device:               device,
 			devCtx:               devCtx,
-			uploader:             d3d11CPUUploader{ringSize: 1},
+			uploader:             d3d11CPUUploader{ringSize: 3},
 			regCache:             make(map[uintptr]nvencRegEntry),
 			foreignCaptureDevice: foreignCapture,
 		}
@@ -378,13 +379,16 @@ func (e *nvencEncoder) Encode(ctx context.Context, frame FrameSurface) (EncodedP
 	if w <= 0 || h <= 0 {
 		w, h = e.cfg.Width, e.cfg.Height
 	}
+	normPTS := e.ptsTracker.next(frame.Timestamp(), e.cfg.FPS)
+	frameDurUs := uint64((time.Second / time.Duration(max(e.cfg.FPS, 1))).Microseconds())
 	pic := nvEncPicParams{
 		Version:         nvEncStructVersionFlagged(e.apiVer, 6),
 		InputWidth:      uint32(w),
 		InputHeight:     uint32(h),
 		InputPitch:      uint32(w),
 		FrameIdx:        e.frameIdx,
-		InputTimeStamp:  uint64(frame.Timestamp().Microseconds()),
+		InputTimeStamp:  uint64(normPTS.Microseconds()),
+		InputDuration:   frameDurUs,
 		InputBuffer:     mapRes.MappedResource,
 		OutputBitstream: e.bitstream,
 		BufferFmt:       bufFmt,
@@ -432,7 +436,7 @@ func (e *nvencEncoder) Encode(ctx context.Context, frame FrameSurface) (EncodedP
 	}
 	return EncodedPacket{
 		Data:           data,
-		PTS:            frame.Timestamp(),
+		PTS:            normPTS,
 		IsKeyframe:     isKey,
 		EncodeDuration: time.Since(start),
 		Release:        func() {},

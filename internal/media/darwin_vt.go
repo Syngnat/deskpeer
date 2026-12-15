@@ -78,6 +78,7 @@ type darwinVTEncoder struct {
 	forceIDR     atomic.Bool
 	intraRefresh atomic.Int32
 	frameCount   uint64
+	ptsTracker   monotonicEncoderPTS
 }
 
 func newPlatformVideoEncoder(cfg EncoderConfig) (VideoEncoder, error) {
@@ -234,6 +235,7 @@ func (e *darwinVTEncoder) Encode(ctx context.Context, frame FrameSurface) (Encod
 	}
 	e.frameCount++
 
+	normPTS := e.ptsTracker.next(frame.Timestamp(), e.cfg.FPS)
 	start := time.Now()
 	var outBuf *C.uint8_t
 	var outLen C.size_t
@@ -248,7 +250,7 @@ func (e *darwinVTEncoder) Encode(ctx context.Context, frame FrameSurface) (Encod
 		p2, s2,
 		C.int(w),
 		C.int(h),
-		C.int64_t(frame.Timestamp().Nanoseconds()),
+		C.int64_t(normPTS.Nanoseconds()),
 		forceIDR,
 		forceLTR,
 		&outBuf,
@@ -268,7 +270,7 @@ func (e *darwinVTEncoder) Encode(ctx context.Context, frame FrameSurface) (Encod
 	}
 	return EncodedPacket{
 		Data:           data,
-		PTS:            frame.Timestamp(),
+		PTS:            normPTS,
 		IsKeyframe:     isKey != 0,
 		EncodeDuration: time.Since(start),
 		Release:        func() {},
