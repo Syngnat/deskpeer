@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"syngnat.top/deskpeer/internal/capture"
+	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -22,11 +23,32 @@ type dxgiWarmStream interface {
 	Close() error
 }
 
+type dxgiNV12WarmStream struct {
+	stream *media.D3D11CaptureStream
+}
+
+func (s *dxgiNV12WarmStream) ReadFrame(out []byte, timeoutMs uint32) (bool, error) {
+	return s.stream.ReadNV12Frame(out, timeoutMs)
+}
+
+func (s *dxgiNV12WarmStream) FrameSize() int {
+	return s.stream.NV12FrameSize()
+}
+
+func (s *dxgiNV12WarmStream) ProtectedContentMaskedOut() bool {
+	return s.stream.ProtectedContentMaskedOut()
+}
+
+func (s *dxgiNV12WarmStream) Close() error {
+	return s.stream.Close()
+}
+
 type cachedDXGIStream struct {
-	stream  dxgiWarmStream
-	width   int
-	height  int
-	desktop string
+	stream      dxgiWarmStream
+	width       int
+	height      int
+	pixelFormat string
+	desktop     string
 }
 
 type sessionVideoCaptureCache struct {
@@ -146,33 +168,88 @@ func startVideoCaptureWithRelayCap(
 ) (captureProcess, string, error) {
 	cache := videoCaptureCacheFromContext(ctx)
 	if allowNativeCapture && shouldUseDXGICapture() {
-		key := warmCaptureKey{
-			monitorID:   monitor.ID,
-			bounds:      monitor.Bounds,
-			width:       monitor.Bounds.Dx(),
-			height:      monitor.Bounds.Dy(),
-			hideCursor:  hideCursor,
-			pixelFormat: "bgra",
-		}
-		entry, seedFrame := cache.getIfMatch(key)
+		var entry *cachedDXGIStream
+		var seedFrame []byte
 		var err error
-		if entry == nil {
-			var stream *capture.DXGIDisplayStream
-			stream, err = capture.StartDXGIDisplayStream(monitor, hideCursor)
-			if err == nil {
-				entry = &cachedDXGIStream{
-					stream:  stream,
-					width:   stream.Width,
-					height:  stream.Height,
-					desktop: stream.Desktop,
-				}
-				if cache != nil {
-					cache.store(key, entry)
+		if shouldUseWindowsDXGINV12Pipe(encoder, chroma444, width, height) {
+			nv12Key := warmCaptureKey{
+				monitorID:   monitor.ID,
+				bounds:      monitor.Bounds,
+				width:       width,
+				height:      height,
+				fps:         fps,
+				hideCursor:  hideCursor,
+				pixelFormat: "nv12",
+			}
+			entry, seedFrame = cache.getIfMatch(nv12Key)
+			if entry == nil {
+				var d3dStream *media.D3D11CaptureStream
+				d3dStream, err = media.StartD3D11CaptureStreamWithOptions(media.D3D11CaptureOptions{
+					DisplayIndex: monitor.ID,
+					Bounds:       monitor.Bounds,
+					OutputWidth:  width,
+					OutputHeight: height,
+					FPS:          fps,
+					HideCursor:   hideCursor,
+					Chroma444:    false,
+				})
+				if err == nil {
+					entry = &cachedDXGIStream{
+						stream:      &dxgiNV12WarmStream{stream: d3dStream},
+						width:       d3dStream.Width,
+						height:      d3dStream.Height,
+						pixelFormat: "nv12",
+						desktop:     d3dStream.Desktop,
+					}
+					if cache != nil {
+						cache.store(nv12Key, entry)
+					}
+				} else if !shouldFallbackFromD3D11NV12StartError(err) {
+					return nil, "", fmt.Errorf("%w: %w", errVideoCaptureTransient, err)
+				} else if logger != nil {
+					logger.Warn("DXGI GPU NV12 capture unavailable; falling back to BGRA DXGI", "err", err)
 				}
 			}
 		}
-		if err == nil && entry != nil {
-			args := applyEncoderSpeed(videoRawStdinArgsWithRelayCap("bgra", entry.width, entry.height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444), encoder, speed)
+		if entry == nil {
+			key := warmCaptureKey{
+				monitorID:   monitor.ID,
+				bounds:      monitor.Bounds,
+				width:       monitor.Bounds.Dx(),
+				height:      monitor.Bounds.Dy(),
+				hideCursor:  hideCursor,
+				pixelFormat: "bgra",
+			}
+			entry, seedFrame = cache.getIfMatch(key)
+			if entry == nil {
+				var stream *capture.DXGIDisplayStream
+				stream, err = capture.StartDXGIDisplayStream(monitor, hideCursor)
+				if err == nil {
+					entry = &cachedDXGIStream{
+						stream:      stream,
+						width:       stream.Width,
+						height:      stream.Height,
+						pixelFormat: "bgra",
+						desktop:     stream.Desktop,
+					}
+					if cache != nil {
+						cache.store(key, entry)
+					}
+				}
+			} else {
+				err = nil
+			}
+		}
+		if entry != nil {
+			pixFmt := entry.pixelFormat
+			if pixFmt == "" {
+				pixFmt = "bgra"
+			}
+			backendName := "dxgi"
+			if pixFmt == "nv12" {
+				backendName = "dxgi-nv12"
+			}
+			args := applyEncoderSpeed(videoRawStdinArgsWithRelayCap(pixFmt, entry.width, entry.height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444), encoder, speed)
 			keepaliveInterval := dxgiKeepaliveInterval(encoder, fps)
 			pumpCtx, pumpCancel := context.WithCancel(ctx)
 			stopFn := func() {
@@ -182,7 +259,7 @@ func startVideoCaptureWithRelayCap(
 				}
 			}
 			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, entry.desktop, func(stdin io.WriteCloser) error {
-				lastFrame, readErr, pumpErr := pumpDXGIFramesWithSeed(pumpCtx, entry.stream, entry.width, entry.height, monitor.RefreshRate, fps, keepaliveInterval, stdin, seedFrame)
+				lastFrame, readErr, pumpErr := pumpDXGIFramesWithSeedFormat(pumpCtx, entry.stream, entry.width, entry.height, pixFmt, monitor.RefreshRate, fps, keepaliveInterval, stdin, seedFrame)
 				if readErr != nil {
 					if cache != nil {
 						cache.invalidate(entry)
@@ -195,7 +272,7 @@ func startVideoCaptureWithRelayCap(
 				return pumpErr
 			}, stopFn)
 			if encErr == nil {
-				return proc, "dxgi", nil
+				return proc, backendName, nil
 			}
 			pumpCancel()
 			if cache == nil {
@@ -227,6 +304,10 @@ func pumpDXGIFrames(ctx context.Context, stream *capture.DXGIDisplayStream, refr
 }
 
 func pumpDXGIFramesWithSeed(ctx context.Context, stream dxgiWarmStream, width, height, refreshHz, fps int, keepaliveInterval time.Duration, stdin io.WriteCloser, seedFrame []byte) (lastFrame []byte, captureErr error, err error) {
+	return pumpDXGIFramesWithSeedFormat(ctx, stream, width, height, "bgra", refreshHz, fps, keepaliveInterval, stdin, seedFrame)
+}
+
+func pumpDXGIFramesWithSeedFormat(ctx context.Context, stream dxgiWarmStream, width, height int, pixelFormat string, refreshHz, fps int, keepaliveInterval time.Duration, stdin io.WriteCloser, seedFrame []byte) (lastFrame []byte, captureErr error, err error) {
 	frameInterval := time.Second / time.Duration(max(fps, 1))
 	if keepaliveInterval <= 0 || keepaliveInterval > frameInterval {
 		keepaliveInterval = frameInterval
@@ -234,6 +315,9 @@ func pumpDXGIFramesWithSeed(ctx context.Context, stream dxgiWarmStream, width, h
 	pacer := newRawFramePacerForRefresh(keepaliveInterval, refreshHz, fps)
 	maxTimeoutMs := pacer.maxReadTimeoutMs(40)
 	observer := rawFrameObserverFromContext(ctx)
+	if pixelFormat == "nv12" {
+		observer = rawNV12FrameObserverFromContext(ctx)
+	}
 
 	writer := newAsyncRawPipeWriter(ctx, stream.FrameSize(), stdin)
 	if len(seedFrame) == stream.FrameSize() {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"image"
 	"io"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"syngnat.top/deskpeer/internal/capture"
+	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -448,5 +450,63 @@ func TestResolveSVTAV1AutoSpeedX86HighResStartsFast(t *testing.T) {
 	svt2KFast := strings.Join(applyEncoderSpeedForMode(svt2K, "libsvtav1", protocol.EncoderSpeedFast, false, 60), " ")
 	if !strings.Contains(svt2KFast, "-preset 12") || !strings.Contains(svt2KFast, "tile-columns=2:tile-rows=2:") {
 		t.Fatalf("svt 2K60 fast args mismatch: %s", svt2KFast)
+	}
+
+	// 2K90+ and 4K60+ software SVT-AV1 Fast unlock preset 13 (+10-24% FPS, identical Y-PSNR)
+	// while 1080p120 stays on preset 12.
+	svt2K90 := videoRawStdinArgs("nv12", 2560, 1440, protocol.VideoCodecAV1, "libsvtav1", 2560, 1440, 90, false, false, 100, 100_000)
+	svt2K90Fast := strings.Join(applyEncoderSpeed(svt2K90, "libsvtav1", protocol.EncoderSpeedFast), " ")
+	if !strings.Contains(svt2K90Fast, "-preset 13") || !strings.Contains(svt2K90Fast, "tile-columns=2:tile-rows=2:") {
+		t.Fatalf("svt 2K90 fast args missing -preset 13: %s", svt2K90Fast)
+	}
+	svt4K60 := videoRawStdinArgs("nv12", 3840, 2160, protocol.VideoCodecAV1, "libsvtav1", 3840, 2160, 60, false, false, 100, 100_000)
+	svt4K60Fast := strings.Join(applyEncoderSpeed(svt4K60, "libsvtav1", protocol.EncoderSpeedFast), " ")
+	if !strings.Contains(svt4K60Fast, "-preset 13") || !strings.Contains(svt4K60Fast, "tile-columns=2:tile-rows=2:") {
+		t.Fatalf("svt 4K60 fast args missing -preset 13: %s", svt4K60Fast)
+	}
+	svt1080p120 := videoRawStdinArgs("nv12", 1920, 1080, protocol.VideoCodecAV1, "libsvtav1", 1920, 1080, 120, false, false, 100, 100_000)
+	svt1080p120Fast := strings.Join(applyEncoderSpeed(svt1080p120, "libsvtav1", protocol.EncoderSpeedFast), " ")
+	if !strings.Contains(svt1080p120Fast, "-preset 12") {
+		t.Fatalf("svt 1080p120 fast args should keep -preset 12: %s", svt1080p120Fast)
+	}
+}
+
+func TestWindowsDXGINV12PipePolicyAndBackendContracts(t *testing.T) {
+	// BT.709 4:2:0 FFmpeg codecs use GPU NV12 pipe; 4:4:4 and BT.601 VP8 stay on BGRA.
+	for _, enc := range []string{"libsvtav1", "libvpx-vp9", "av1_nvenc", "av1_qsv", "av1_amf", "av1_mf"} {
+		if !shouldUseWindowsDXGINV12Pipe(enc, false, 2560, 1440) {
+			t.Errorf("shouldUseWindowsDXGINV12Pipe(%q, false, 2560, 1440) = false, want true", enc)
+		}
+	}
+	if shouldUseWindowsDXGINV12Pipe("libvpx-vp9", true, 2560, 1440) {
+		t.Fatal("chroma444 must stay on BGRA pipe")
+	}
+	if shouldUseWindowsDXGINV12Pipe("libvpx", false, 2560, 1440) {
+		t.Fatal("BT.601 libvpx (VP8) must stay on BGRA pipe")
+	}
+	if shouldUseWindowsDXGINV12Pipe("libsvtav1", false, 1921, 1080) {
+		t.Fatal("odd dimensions must not select NV12 pipe")
+	}
+
+	// Lock-screen/UAC errors must retry transiently; HDR/VideoProcessor errors fall back to BGRA DXGI.
+	if shouldFallbackFromD3D11NV12StartError(errors.Join(media.ErrScreenLocked, errors.New("Winlogon"))) {
+		t.Fatal("ErrScreenLocked must not fall back to BGRA DXGI")
+	}
+	if shouldFallbackFromD3D11NV12StartError(errors.Join(capture.ErrDXGIAccessLost, errors.New("access lost"))) {
+		t.Fatal("ErrDXGIAccessLost must not fall back to BGRA DXGI")
+	}
+	if !shouldFallbackFromD3D11NV12StartError(errors.Join(media.ErrNativeUnavailable, errors.New("unsupported HDR format"))) {
+		t.Fatal("ErrNativeUnavailable should fall back to BGRA DXGI")
+	}
+
+	// dxgi-nv12 must be treated identically to dxgi for privacy curtain, native timeout, and steady-pipe speed step-down.
+	if !captureBackendSupportsPrivacyCurtain("windows", "dxgi-nv12") {
+		t.Fatal("dxgi-nv12 must support Windows privacy curtain")
+	}
+	if !isNativeCaptureBackend("dxgi-nv12") {
+		t.Fatal("dxgi-nv12 must be recognized as native capture backend")
+	}
+	if !canAutoStepDownEncoderSpeedForBackend("", "libsvtav1", protocol.EncoderSpeedQuality, "dxgi-nv12") {
+		t.Fatal("dxgi-nv12 must allow steady-pipe software encoder speed step-down")
 	}
 }

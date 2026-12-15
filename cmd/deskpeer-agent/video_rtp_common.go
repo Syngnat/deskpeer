@@ -66,7 +66,7 @@ func (s *liveSession) disableVideoEncoder(name string) {
 
 func isNativeCaptureBackend(backend string) bool {
 	switch backend {
-	case "dxgi", "sck", "cgdisplay", "wayland-pipewire":
+	case "dxgi", "dxgi-nv12", "sck", "cgdisplay", "wayland-pipewire":
 		return true
 	default:
 		return false
@@ -1024,6 +1024,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		s.resetPLIBurstState()
 		var activePipeWriter atomic.Pointer[asyncRawPipeWriter]
 		captureCtx := withRawFrameObserver(procCtx, s.observeCapturedBGRAFrame)
+		captureCtx = withRawNV12FrameObserver(captureCtx, s.observeCapturedNV12Frame)
 		captureCtx = withVideoCaptureCache(captureCtx, &s.captureCache)
 		captureCtx = withRawPipeWriterObserver(captureCtx, func(w *asyncRawPipeWriter) {
 			activePipeWriter.Store(w)
@@ -1202,7 +1203,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			if err == nil {
 				err = waitErr
 			}
-			isTransient := errors.Is(err, errVideoCaptureTransient) || errors.Is(err, capture.ErrDXGIAccessLost) || errors.Is(waitErr, capture.ErrDXGIAccessLost) || isTransientNativePipelineError(err) || isTransientCaptureStderr(stderrText)
+			isTransient := errors.Is(err, errVideoCaptureTransient) || errors.Is(err, capture.ErrDXGIAccessLost) || errors.Is(waitErr, capture.ErrDXGIAccessLost) || errors.Is(waitErr, media.ErrScreenLocked) || isTransientNativePipelineError(err) || isTransientCaptureStderr(stderrText)
 			if firstFrameTimedOut.Load() {
 				if isNativeCaptureBackend(captureBackend) {
 					if activated, _ := s.tryActivateHeadlessVDD("first_frame_timeout"); activated {

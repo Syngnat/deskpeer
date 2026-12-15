@@ -64,6 +64,8 @@ type D3D11CaptureStream struct {
 	cursorView         *comObject
 	probeStaging       *comObject
 	probeStagingUsedAt time.Time
+	nv12Staging        [2]*comObject
+	nv12StagingIdx     int
 	outPool            []d3d11CapturePoolSlot
 	poolIdx            int
 
@@ -81,6 +83,7 @@ type D3D11CaptureStream struct {
 	hasPointer bool
 
 	reqCh              chan *d3d11ReadReq
+	nv12ReqCh          chan *d3d11NV12ReadReq
 	probeCh            chan *d3d11BlackProbeReq
 	closeCh            chan struct{}
 	workerDone         chan struct{}
@@ -92,6 +95,14 @@ type D3D11CaptureStream struct {
 type d3d11ReadReq struct {
 	timeoutMs uint32
 	surface   FrameSurface
+	err       error
+	done      chan struct{}
+}
+
+type d3d11NV12ReadReq struct {
+	out       []byte
+	timeoutMs uint32
+	got       bool
 	err       error
 	done      chan struct{}
 }
@@ -173,6 +184,7 @@ func StartD3D11CaptureStreamWithOptions(opts D3D11CaptureOptions) (*D3D11Capture
 		chroma444:  opts.Chroma444,
 		fps:        opts.FPS,
 		reqCh:      make(chan *d3d11ReadReq),
+		nv12ReqCh:  make(chan *d3d11NV12ReadReq),
 		probeCh:    make(chan *d3d11BlackProbeReq),
 		closeCh:    make(chan struct{}),
 		workerDone: make(chan struct{}),
@@ -262,6 +274,49 @@ func (s *D3D11CaptureStream) ReadSurface(ctx context.Context, timeoutMs uint32) 
 	return req.surface, req.err
 }
 
+// NV12FrameSize returns the byte size of a tightly packed NV12 frame emitted
+// by ReadNV12Frame, or 0 if this stream is not configured for NV12 output.
+func (s *D3D11CaptureStream) NV12FrameSize() int {
+	if s == nil || s.Format != PixelFormatNV12 {
+		return 0
+	}
+	return nv12FrameByteSize(s.Width, s.Height)
+}
+
+// ReadNV12Frame captures the next DXGI desktop frame, runs GPU BGRA->NV12
+// (BT.709 limited-range) + scaling + cursor compositing via VideoProcessorBlt,
+// and copies the resulting NV12 surface (2.67x smaller than BGRA) into out.
+func (s *D3D11CaptureStream) ReadNV12Frame(out []byte, timeoutMs uint32) (bool, error) {
+	if s == nil || s.closed.Load() {
+		return false, errors.New("D3D11 capture stream closed")
+	}
+	need := s.NV12FrameSize()
+	if need <= 0 {
+		return false, fmt.Errorf("D3D11 capture stream format %v does not support NV12 readback", s.Format)
+	}
+	if len(out) < need {
+		return false, fmt.Errorf("NV12 output buffer too small: %d < %d", len(out), need)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return false, errors.New("D3D11 capture stream closed")
+	}
+	req := &d3d11NV12ReadReq{out: out, timeoutMs: timeoutMs, done: make(chan struct{})}
+	select {
+	case s.nv12ReqCh <- req:
+	case <-s.closeCh:
+		return false, errors.New("D3D11 capture stream closed")
+	}
+	// Always wait for completion so the worker never writes into caller-owned out
+	// after ReadNV12Frame returns.
+	<-req.done
+	if s.closed.Load() {
+		return false, errors.New("D3D11 capture stream closed")
+	}
+	return req.got, req.err
+}
+
 func (s *D3D11CaptureStream) Close() error {
 	if s == nil || !s.closed.CompareAndSwap(false, true) {
 		return nil
@@ -348,6 +403,14 @@ func (s *D3D11CaptureStream) runWorker(opts D3D11CaptureOptions, initDone chan<-
 			}
 			req.surface, req.err = s.captureFrameOnWorker(req.timeoutMs)
 			close(req.done)
+		case nreq := <-s.nv12ReqCh:
+			if s.closed.Load() {
+				nreq.err = errors.New("D3D11 capture stream closed")
+				close(nreq.done)
+				return
+			}
+			nreq.got, nreq.err = s.readNV12FrameOnWorker(nreq.out, nreq.timeoutMs)
+			close(nreq.done)
 		case preq := <-s.probeCh:
 			if !s.closed.Load() {
 				preq.isBlack, preq.ok = s.sampleBGRAMostlyBlackOnWorker()
@@ -900,8 +963,80 @@ func (s *D3D11CaptureStream) sampleBGRAMostlyBlackOnWorker() (bool, bool) {
 	return isBGRAPitchedFrameMostlyBlack(buf, pitch, s.srcWidth, s.srcHeight), true
 }
 
+func (s *D3D11CaptureStream) readNV12FrameOnWorker(out []byte, timeoutMs uint32) (bool, error) {
+	if s.Format != PixelFormatNV12 || s.device == nil || s.devCtx == nil {
+		return false, fmt.Errorf("D3D11 NV12 readback unavailable for format %v", s.Format)
+	}
+	surf, err := s.captureFrameOnWorker(timeoutMs)
+	if err != nil {
+		return false, err
+	}
+	if surf == nil {
+		return false, nil
+	}
+	d3dSurf, ok := surf.(*d3d11FrameSurface)
+	if !ok || d3dSurf.tex == nil {
+		surf.Release()
+		return false, errors.New("D3D11 capture produced nil NV12 surface")
+	}
+	if s.nv12Staging[0] == nil || s.nv12Staging[1] == nil {
+		stgDesc := d3d11Texture2DDesc{
+			Width:          uint32(s.Width),
+			Height:         uint32(s.Height),
+			MipLevels:      1,
+			ArraySize:      1,
+			Format:         dxgiFormatNV12,
+			SampleDesc:     dxgiSampleDesc{Count: 1},
+			Usage:          d3d11UsageStaging,
+			BindFlags:      0,
+			CPUAccessFlags: d3d11CPUAccessRead,
+		}
+		for i := range s.nv12Staging {
+			if s.nv12Staging[i] != nil {
+				continue
+			}
+			stg, serr := createD3D11Texture2D(s.device, &stgDesc)
+			if serr != nil {
+				surf.Release()
+				return false, fmt.Errorf("CreateTexture2D(nv12Staging[%d]) failed: %w", i, serr)
+			}
+			s.nv12Staging[i] = stg
+		}
+	}
+	stg := s.nv12Staging[s.nv12StagingIdx]
+	s.nv12StagingIdx ^= 1
+	// ID3D11DeviceContext::CopyResource is slot 47.
+	_, _, _ = syscall.SyscallN(s.devCtx.vtbl[47], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(stg)), uintptr(unsafe.Pointer(d3dSurf.tex)))
+	// Release the GPU output pool slot immediately now that CopyResource is queued.
+	surf.Release()
+
+	var mapped d3d11MappedSubresource
+	// ID3D11DeviceContext::Map is slot 14; Unmap is slot 15.
+	hr, _, _ := syscall.SyscallN(s.devCtx.vtbl[14], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(stg)), 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&mapped)))
+	if !hresultOK(hr) || mapped.PData == nil {
+		return false, fmt.Errorf("NV12 staging Map(READ) failed: 0x%08x", uint32(hr))
+	}
+	defer syscall.SyscallN(s.devCtx.vtbl[15], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(stg)), 0)
+
+	pitch := int(mapped.RowPitch)
+	uvH := s.Height / 2
+	if pitch < s.Width || uvH <= 0 {
+		return false, fmt.Errorf("invalid NV12 staging pitch %d for %dx%d", pitch, s.Width, s.Height)
+	}
+	src := unsafe.Slice((*byte)(mapped.PData), pitch*(s.Height+uvH))
+	if err := copyNV12FromStaging(out, src, pitch, s.Width, s.Height); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (s *D3D11CaptureStream) releaseCOMOnWorker() {
 	s.deviceHandle.Store(0)
+	for i := range s.nv12Staging {
+		comRelease(s.nv12Staging[i])
+		s.nv12Staging[i] = nil
+	}
+	s.nv12StagingIdx = 0
 	for i := range s.outPool {
 		comRelease(s.outPool[i].outView)
 		s.outPool[i].outView = nil

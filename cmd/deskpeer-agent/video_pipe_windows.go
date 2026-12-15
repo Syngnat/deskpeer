@@ -8,10 +8,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// windowsRawPipeBufferBytes sets an 8 MiB Windows pipe buffer for raw BGRA/NV12
-// FFmpeg stdin streams instead of Go os.Pipe()'s 4 KiB default, eliminating
-// thousands of synchronous context switches per 1440p/4K frame.
-const rawEncoderPipeBufferBytes = 8 * 1024 * 1024
+// rawEncoderPipeBufferBytes sets a 16 MiB Windows pipe buffer for raw NV12/BGRA
+// FFmpeg stdin streams instead of Go os.Pipe()'s 4 KiB default, allowing even
+// 4K NV12 (12.44 MB) and 2K BGRA (14.75 MB) frames to complete in a single
+// non-blocking WriteFile call without stalling the capture/pipe writer thread.
+const rawEncoderPipeBufferBytes = 16 * 1024 * 1024
 
 func newRawEncoderStdinPipe() (*os.File, *os.File, error) {
 	var rHandle, wHandle windows.Handle

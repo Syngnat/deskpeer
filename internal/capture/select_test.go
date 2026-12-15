@@ -133,6 +133,47 @@ func TestIsBGRAFrameMostlyBlack(t *testing.T) {
 	}
 }
 
+func TestIsNV12FrameMostlyBlack(t *testing.T) {
+	const w, h = 64, 64
+	ySize := w * h
+	black := make([]byte, ySize+ySize/2)
+	for i := 0; i < ySize; i++ {
+		black[i] = 16 // BT.709 studio black
+	}
+	for i := ySize; i < len(black); i++ {
+		black[i] = 128
+	}
+	if !IsNV12FrameMostlyBlack(black, w, h) {
+		t.Fatal("expected BT.709 studio-black NV12 frame to be detected as mostly black")
+	}
+
+	// Single bright cursor hit must still count as mostly black.
+	cursorHit := append([]byte(nil), black...)
+	cx, cy := (0*w+w/2)/16, (0*h+h/2)/16
+	cursorHit[cy*w+cx] = 235
+	if !IsNV12FrameMostlyBlack(cursorHit, w, h) {
+		t.Fatal("expected single bright cursor pixel on black NV12 frame to remain mostly black")
+	}
+
+	// Dark-mode taskbar strip (Y=37 ~= RGB 24) must NOT trigger black detection.
+	darkDesktop := append([]byte(nil), black...)
+	for y := h - 6; y < h; y++ {
+		for x := 0; x < w; x++ {
+			darkDesktop[y*w+x] = 37
+		}
+	}
+	if IsNV12FrameMostlyBlack(darkDesktop, w, h) {
+		t.Fatal("dark-mode NV12 desktop with visible taskbar must not trigger black-frame detection")
+	}
+
+	if IsNV12FrameMostlyBlack(make([]byte, 16), w, h) {
+		t.Fatal("short NV12 buffer must return false")
+	}
+	if IsNV12FrameMostlyBlack(nil, 0, 0) {
+		t.Fatal("zero dimensions must return false")
+	}
+}
+
 func TestRefreshRateAtDoesNotFabricate60WhenUnknown(t *testing.T) {
 	if got := refreshRateAt(nil, 0); got != 0 {
 		t.Fatalf("refreshRateAt(nil, 0) = %d, want 0", got)
