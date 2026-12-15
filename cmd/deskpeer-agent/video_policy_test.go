@@ -245,7 +245,7 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		t.Fatalf("VP9 mid-bitrate encoder args mismatch: %s", vp9Mid)
 	}
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")
-	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 600") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=300:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") || strings.Contains(av1, "lp=") {
+	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 150") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rtc=1:rc=2:scm=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=1000:buf-initial-sz=500:buf-optimal-sz=650:undershoot-pct=95:overshoot-pct=15:max-qp=46:max-intra-bitrate-pct=200:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") || strings.Contains(av1, "lp=") {
 		t.Fatalf("AV1 RTC CBR low-delay encoder args = %s", av1)
 	}
 	av1Narrow := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 2_400_000, 30), " ")
@@ -273,7 +273,7 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		t.Fatalf("VP9 120fps encoder args missing 20s keyframe interval (-g 2400): %s", vp9At120)
 	}
 	av1At120 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 120), " ")
-	if !strings.Contains(av1At120, "-g 2400") || !strings.Contains(av1At120, "-preset 11") || !strings.Contains(av1At120, "rtc=1:") || !strings.Contains(av1At120, "scm=0:pred-struct=1:fast-decode=1:tile-columns=2:tile-rows=1:") || !strings.Contains(av1At120, "buf-sz=1000:") || !strings.Contains(av1At120, "fps-num=120:fps-denom=1") {
+	if !strings.Contains(av1At120, "-g 600") || !strings.Contains(av1At120, "-keyint_min 600") || !strings.Contains(av1At120, "-preset 11") || !strings.Contains(av1At120, "rtc=1:") || !strings.Contains(av1At120, "scm=0:pred-struct=1:fast-decode=1:tile-columns=2:tile-rows=1:") || !strings.Contains(av1At120, "buf-sz=1000:") || !strings.Contains(av1At120, "max-intra-bitrate-pct=200:") || !strings.Contains(av1At120, "fps-num=120:fps-denom=1") {
 		t.Fatalf("AV1 120fps Gaming/Motion encoder args mismatch: %s", av1At120)
 	}
 	av1SharpAt120 := strings.Join(videoEncoderArgsWithChroma(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 120, true), " ")
@@ -935,8 +935,9 @@ func TestVideoQualityCeilingSeparatesSoftwareHardwareAndSharpText444(t *testing.
 		}
 	}
 	// CPU libsvtav1 keeps 24.88 Mbps at 1080p60 and caps above 1080p at
-	// 24 Mbps (1440p60) / 36 Mbps (4K60), scaled proportionally with FPS, so
-	// 2K/4K window drags and popups stay crisp without 44-99 Mbps CPU cliffs.
+	// 24 Mbps (1440p60) / 28 Mbps (1440p90) / 32 Mbps (1440p120) / 36 Mbps
+	// (4K60) / 42 Mbps (4K90), scaling sub-linearly above 60 fps so 2K/4K
+	// high-FPS motion stays crisp without 36-48 Mbps WAN keyframe bursts.
 	casesSVT := []struct {
 		name        string
 		w, h, fps   int
@@ -945,8 +946,10 @@ func TestVideoQualityCeilingSeparatesSoftwareHardwareAndSharpText444(t *testing.
 		{"1080p60 100M", 1920, 1080, 60, 24_883_200},
 		{"1440p60 100M", 2560, 1440, 60, 24_000_000},
 		{"1440p30 100M", 2560, 1440, 30, 12_000_000},
-		{"1440p120 100M", 2560, 1440, 120, 48_000_000},
+		{"1440p90 100M", 2560, 1440, 90, 28_000_000},
+		{"1440p120 100M", 2560, 1440, 120, 32_000_000},
 		{"4K60 100M", 3840, 2160, 60, 36_000_000},
+		{"4K90 100M", 3840, 2160, 90, 42_000_000},
 	}
 	for _, tc := range casesSVT {
 		if got := effectiveVideoBitrateForEncoderWithRelayCap(tc.w, tc.h, tc.fps, "libsvtav1", false, false, false, 100, 100_000, 0); got != tc.wantBitrate {

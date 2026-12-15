@@ -233,6 +233,7 @@ func (cs *controllerSession) startVideoDecoderLocked() {
 	}
 	cs.remoteVideoTrack = track
 	cs.videoReceiver = cs.videoReceivers[codec]
+	cs.nativeMedia.av1FFmpegFallback.Store(false)
 	width, height := cs.videoSettings.Width, cs.videoSettings.Height
 	outW, outH := cs.desiredDecoderOutputSizeLocked(width, height)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -293,6 +294,7 @@ func (cs *controllerSession) stopVideoDecoderLocked() {
 	cs.videoDecoderOutWidth = 0
 	cs.videoDecoderOutHeight = 0
 	cs.videoDecoderChroma444 = false
+	cs.nativeMedia.av1FFmpegFallback.Store(false)
 	cs.mu.Unlock()
 	cs.setVideoWaitingKeyframe(false)
 	if cancel != nil {

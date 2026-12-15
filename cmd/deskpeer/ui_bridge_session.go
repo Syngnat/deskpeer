@@ -66,6 +66,8 @@ type n4SessionCacheKey struct {
 	fileDragOver           bool
 	activeTabID            string
 	closeAllPrompt         bool
+	codecPromptOpen        bool
+	codecRecommendHEVC     bool
 	tabEnded               bool
 	viewportPhysW          int32
 	viewportPhysH          int32
@@ -155,6 +157,10 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 	}
 	isFS := sessionWindowFullscreen(a, cs)
 	fsHidden, fsPeek := a.fullscreenChromeEffectiveState(cs, stage.Visible, isFS)
+	var recommendHEVC bool
+	if openPop == 1 {
+		recommendHEVC, _ = cs.codecRecommendationState()
+	}
 	key := n4SessionCacheKey{
 		version:                cs.uiStateVersion.Load(),
 		telemetryVer:           cs.telemetryVersion.Load(),
@@ -200,6 +206,8 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		tabsVersion:            a.tabsVersion.Load(),
 		activeTabID:            a.activeSessionID,
 		closeAllPrompt:         a.sessionClosePromptOpen,
+		codecPromptOpen:        cs.codecPrompt.open,
+		codecRecommendHEVC:     recommendHEVC,
 		tabEnded:               cs.ended.Load(),
 		viewportPhysW:          vpW,
 		viewportPhysH:          vpH,
@@ -416,6 +424,10 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.FECEnabled = cs.nativeMedia.fecEnabled.Load()
 	st.NativeMediaBackend = cs.nativeMediaBackendSnapshot()
 	st.FileDragOver = cs.fileDragOver.Load()
+	st.SoftwareAV1PromptOpen = cs.codecPrompt.open
+	if cs.codecPrompt.open {
+		st.SoftwareAV1PromptDetail = cs.softwareAV1PromptDetail()
+	}
 
 	if st.OpenPopover == "display" {
 		for _, m := range cs.monitors {
@@ -456,6 +468,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 			st.CodecHint = codecHint
 			st.ActiveCodec = st.CodecOptions[st.SelectedCodecIdx]
 		}
+		st.CodecRecommendHEVC, st.CodecRecommendText = cs.codecRecommendationState()
 		decoderOpts, selectedDecoderIdx, decoderHint := cs.decoderUIState()
 		st.DecoderOptions = make([]string, len(decoderOpts))
 		st.DecoderDisabled = make([]bool, len(decoderOpts))
@@ -627,6 +640,16 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			if cs != nil {
 				cs.applyVideoCodecChoice(idx)
 				cs.markUIStateDirty()
+			}
+		},
+		SwitchToHardwareHEVC: func() {
+			if cs != nil {
+				cs.switchToHardwareHEVC()
+			}
+		},
+		DismissSoftwareAV1Prompt: func() {
+			if cs != nil {
+				cs.dismissSoftwareAV1Prompt()
 			}
 		},
 		SetDecoderIdx: func(idx int) {

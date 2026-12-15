@@ -225,12 +225,7 @@ func (cs *controllerSession) setRemoteVideoCaps(caps *protocol.VideoCodecCapabil
 		return
 	}
 	cs.nativeMedia.mu.Lock()
-	if caps == nil {
-		cs.nativeMedia.remoteCaps = nil
-	} else {
-		cp := *caps
-		cs.nativeMedia.remoteCaps = &cp
-	}
+	cs.nativeMedia.remoteCaps = caps.Clone()
 	cs.nativeMedia.mu.Unlock()
 }
 
@@ -240,11 +235,7 @@ func (cs *controllerSession) remoteVideoCapsSnapshot() *protocol.VideoCodecCapab
 	}
 	cs.nativeMedia.mu.Lock()
 	defer cs.nativeMedia.mu.Unlock()
-	if cs.nativeMedia.remoteCaps == nil {
-		return nil
-	}
-	cp := *cs.nativeMedia.remoteCaps
-	return &cp
+	return cs.nativeMedia.remoteCaps.Clone()
 }
 
 func (cs *controllerSession) syncVideoStatusCapabilities(caps *protocol.VideoCodecCapabilities) {

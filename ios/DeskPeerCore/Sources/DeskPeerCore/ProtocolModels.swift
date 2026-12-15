@@ -1543,6 +1543,7 @@ public struct VideoCodecCapabilities: Codable, Equatable, Sendable {
     public var fec: Bool
     public var relativeMouse: Bool
     public var gamepad: Bool
+    public var hardwareEncoders: [String]
 
     enum CodingKeys: String, CodingKey {
         case hevc444 = "hevc_444"
@@ -1550,6 +1551,7 @@ public struct VideoCodecCapabilities: Codable, Equatable, Sendable {
         case fec
         case relativeMouse = "relative_mouse"
         case gamepad
+        case hardwareEncoders = "hardware_encoders"
     }
 
     public init(
@@ -1557,13 +1559,15 @@ public struct VideoCodecCapabilities: Codable, Equatable, Sendable {
         h264High: Bool = false,
         fec: Bool = false,
         relativeMouse: Bool = false,
-        gamepad: Bool = false
+        gamepad: Bool = false,
+        hardwareEncoders: [String] = []
     ) {
         self.hevc444 = hevc444
         self.h264High = h264High
         self.fec = fec
         self.relativeMouse = relativeMouse
         self.gamepad = gamepad
+        self.hardwareEncoders = hardwareEncoders
     }
 
     public init(from decoder: Decoder) throws {
@@ -1573,6 +1577,7 @@ public struct VideoCodecCapabilities: Codable, Equatable, Sendable {
         fec = try c.decodeIfPresent(Bool.self, forKey: .fec) ?? false
         relativeMouse = try c.decodeIfPresent(Bool.self, forKey: .relativeMouse) ?? false
         gamepad = try c.decodeIfPresent(Bool.self, forKey: .gamepad) ?? false
+        hardwareEncoders = try c.decodeIfPresent([String].self, forKey: .hardwareEncoders) ?? []
     }
 }
 

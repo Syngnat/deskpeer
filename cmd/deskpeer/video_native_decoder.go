@@ -35,9 +35,10 @@ type nativeMediaState struct {
 	fecRx          *videoFECReceiver
 	fecReaders     map[*webrtc.TrackRemote]fecReaderEntry
 	lastFECTrack   *webrtc.TrackRemote
-	queueOverflows atomic.Uint64
-	decodeErrors   atomic.Uint64
-	lastDecodeErr  atomic.Value // stores string
+	queueOverflows    atomic.Uint64
+	decodeErrors      atomic.Uint64
+	lastDecodeErr     atomic.Value // stores string
+	av1FFmpegFallback atomic.Bool
 }
 
 func (cs *controllerSession) nativeDecodeStats() (queueOverflows, decodeErrors uint64, lastErr string) {
@@ -116,9 +117,15 @@ func runNativeVideoDecoder(ctx context.Context, cs *controllerSession, track *we
 		if !errors.Is(err, media.ErrNativeUnavailable) {
 			cs.markNativeDecodeBlocked(codec)
 		}
+		if codec == protocol.VideoCodecAV1 {
+			cs.nativeMedia.av1FFmpegFallback.Store(true)
+		}
 		return false, nil
 	}
 	defer dec.Close()
+	if codec == protocol.VideoCodecAV1 {
+		cs.nativeMedia.av1FFmpegFallback.Store(false)
+	}
 	cs.setNativeMediaBackend(dec.Backend())
 	defer cs.setNativeMediaBackend("")
 

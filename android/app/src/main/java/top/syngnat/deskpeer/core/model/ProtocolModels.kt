@@ -675,6 +675,7 @@ data class VideoCodecCapabilities(
     val fec: Boolean = false,
     @SerialName("relative_mouse") val relativeMouse: Boolean = false,
     val gamepad: Boolean = false,
+    @SerialName("hardware_encoders") val hardwareEncoders: List<String> = emptyList(),
 )
 
 @Serializable

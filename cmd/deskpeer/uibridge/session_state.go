@@ -61,6 +61,10 @@ type SessionState struct {
 	CodecDisabled            []bool
 	CodecTooltips            []string
 	CodecHint                string
+	CodecRecommendHEVC       bool
+	CodecRecommendText       string
+	SoftwareAV1PromptOpen    bool
+	SoftwareAV1PromptDetail  string
 	SelectedCodecIdx         int
 	DecoderOptions           []string
 	DecoderDisabled          []bool
@@ -131,6 +135,8 @@ type SessionActions struct {
 	SetResolutionIdx          func(index int)
 	SetCodec                  func(codec string)
 	SetCodecIdx               func(index int)
+	SwitchToHardwareHEVC      func()
+	DismissSoftwareAV1Prompt  func()
 	SetDecoderIdx             func(index int)
 	SelectTURNNode            func(host string)
 	RefreshTURNNodes          func()
@@ -214,6 +220,12 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.SetCodecIdx == nil {
 		out.SetCodecIdx = func(int) {}
+	}
+	if out.SwitchToHardwareHEVC == nil {
+		out.SwitchToHardwareHEVC = func() {}
+	}
+	if out.DismissSoftwareAV1Prompt == nil {
+		out.DismissSoftwareAV1Prompt = func() {}
 	}
 	if out.SetDecoderIdx == nil {
 		out.SetDecoderIdx = func(int) {}

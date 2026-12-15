@@ -225,3 +225,129 @@ func (p *rawFramePacer) markEmittedFrame(now time.Time, isRepeat bool) {
 	}
 	p.lastWasRepeat = isRepeat
 }
+
+// setInterval updates the target emission interval in place (used by
+// adaptivePipeCadence to eliminate irregular raw-pipe frame drops without
+// restarting FFmpeg). Preserves monotonic scheduling from lastEmitAt.
+func (p *rawFramePacer) setInterval(interval time.Duration) {
+	if p == nil || interval <= 0 || p.interval == interval {
+		return
+	}
+	p.interval = interval
+	if p.hasFrame && !p.lastEmitAt.IsZero() {
+		p.nextTick = p.lastEmitAt.Add(interval)
+	}
+}
+
+const (
+	adaptivePipeCadenceWindow      = time.Second
+	adaptivePipeCadenceMinSamples  = 10
+	adaptivePipeCadenceMinDrops    = 4
+	adaptivePipeCadenceDropPct     = 8
+	adaptivePipeCadenceDownWindows = 2
+	adaptivePipeCadenceUpWindows   = 3
+	adaptivePipeCadenceStepFPS     = 5
+	adaptivePipeCadenceFloorFPS    = 30
+)
+
+// adaptivePipeCadence observes asyncRawPipeWriter drop ratios over 1-second
+// windows and smoothly converges the raw capture pacer down toward the
+// sustainable software-encoder drain rate (and back up once clean) without
+// restarting FFmpeg. Eliminates 30%+ irregular pipeDrop judder during high-FPS
+// scrolling on CPU software encoders (L-165).
+type adaptivePipeCadence struct {
+	enabled        bool
+	targetFPS      int
+	minFPS         int
+	currentFPS     int
+	windowStart    time.Time
+	windowEnqueued uint64
+	windowDropped  uint64
+	highDropStreak int
+	cleanStreak    int
+}
+
+func newAdaptivePipeCadence(targetFPS int, enabled bool) adaptivePipeCadence {
+	if targetFPS <= adaptivePipeCadenceFloorFPS || !enabled {
+		return adaptivePipeCadence{targetFPS: targetFPS, currentFPS: targetFPS}
+	}
+	return adaptivePipeCadence{
+		enabled:    true,
+		targetFPS:  targetFPS,
+		minFPS:     adaptivePipeCadenceFloorFPS,
+		currentFPS: targetFPS,
+	}
+}
+
+// observe records the cumulative enqueued/dropped counts from asyncRawPipeWriter
+// and returns (newInterval, true) whenever the capture cadence should step.
+func (c *adaptivePipeCadence) observe(now time.Time, enqueued, dropped uint64) (time.Duration, bool) {
+	if c == nil || !c.enabled || c.targetFPS <= c.minFPS {
+		return 0, false
+	}
+	if c.windowStart.IsZero() {
+		c.windowStart = now
+		c.windowEnqueued = enqueued
+		c.windowDropped = dropped
+		return 0, false
+	}
+	elapsed := now.Sub(c.windowStart)
+	if elapsed < adaptivePipeCadenceWindow {
+		return 0, false
+	}
+	dEnq := uint64(0)
+	if enqueued >= c.windowEnqueued {
+		dEnq = enqueued - c.windowEnqueued
+	}
+	dDrop := uint64(0)
+	if dropped >= c.windowDropped {
+		dDrop = dropped - c.windowDropped
+	}
+	c.windowStart = now
+	c.windowEnqueued = enqueued
+	c.windowDropped = dropped
+	if dEnq < adaptivePipeCadenceMinSamples {
+		return 0, false
+	}
+	if dDrop >= adaptivePipeCadenceMinDrops && dDrop*100 >= dEnq*adaptivePipeCadenceDropPct {
+		c.cleanStreak = 0
+		c.highDropStreak++
+		if c.highDropStreak < adaptivePipeCadenceDownWindows {
+			return 0, false
+		}
+		c.highDropStreak = 0
+		drained := uint64(0)
+		if dEnq > dDrop {
+			drained = dEnq - dDrop
+		}
+		drainFPS := int(float64(drained) / elapsed.Seconds())
+		// Leave ~2 fps headroom and align to 5 fps steps so the pipe drains cleanly.
+		target := ((drainFPS - 2) / adaptivePipeCadenceStepFPS) * adaptivePipeCadenceStepFPS
+		if target > c.currentFPS-adaptivePipeCadenceStepFPS {
+			target = c.currentFPS - adaptivePipeCadenceStepFPS
+		}
+		if target < c.minFPS {
+			target = c.minFPS
+		}
+		if target < c.currentFPS {
+			c.currentFPS = target
+			return time.Second / time.Duration(c.currentFPS), true
+		}
+		return 0, false
+	}
+	if dDrop == 0 {
+		c.highDropStreak = 0
+		if c.currentFPS < c.targetFPS {
+			c.cleanStreak++
+			if c.cleanStreak >= adaptivePipeCadenceUpWindows {
+				c.cleanStreak = 0
+				c.currentFPS = min(c.targetFPS, c.currentFPS+adaptivePipeCadenceStepFPS)
+				return time.Second / time.Duration(c.currentFPS), true
+			}
+		}
+		return 0, false
+	}
+	c.highDropStreak = 0
+	c.cleanStreak = 0
+	return 0, false
+}

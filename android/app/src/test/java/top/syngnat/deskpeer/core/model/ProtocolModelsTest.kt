@@ -647,15 +647,17 @@ class ProtocolModelsTest {
         assertEquals(null, legacyReq.videoCaps)
 
         val richAccept = Wire.json.decodeFromString<SessionAcceptPayload>(
-            """{"accepted":true,"video_codecs":["hevc","av1","h264","vp9"],"video_caps":{"hevc_444":true,"h264_high":true}}""",
+            """{"accepted":true,"video_codecs":["hevc","av1","h264","vp9"],"video_caps":{"hevc_444":true,"h264_high":true,"hardware_encoders":["hevc","h264"]}}""",
         )
         assertEquals(listOf("hevc", "av1", "h264", "vp9"), richAccept.videoCodecs)
         assertEquals(true, richAccept.videoCaps?.hevc444)
         assertEquals(true, richAccept.videoCaps?.h264High)
+        assertEquals(listOf("hevc", "h264"), richAccept.videoCaps?.hardwareEncoders)
 
         val partialCaps = Wire.json.decodeFromString<VideoCodecCapabilities>("""{"hevc_444":true}""")
         assertTrue(partialCaps.hevc444)
         assertFalse(partialCaps.h264High)
+        assertTrue(partialCaps.hardwareEncoders.isEmpty())
 
         val statusWithCaps = Wire.json.decodeFromString<ControlMessage>(
             """{"type":"video.status","transport":"hevc-rtp","codec":"hevc","video_caps":{"hevc_444":true}}""",

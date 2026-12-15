@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/capture"
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 const (
@@ -172,8 +173,38 @@ func (cs *controllerSession) isSoftwareDecodeStreamLocked() bool {
 	return loaded && strings.TrimSpace(hw) == ""
 }
 
+func (cs *controllerSession) isNativeHardwareDecoderLocked() bool {
+	if cs == nil {
+		return false
+	}
+	codec := cs.activeVideoCodec
+	if isRouteBNativeOnlyCodec(codec) {
+		return true
+	}
+	if strings.TrimSpace(cs.nativeMediaBackendSnapshot()) != "" {
+		return true
+	}
+	if codec != protocol.VideoCodecAV1 || cs.videoChroma444Active.Load() ||
+		normalizeDesktopDecoderMode(cs.decoderMode) == desktopDecoderModeSoftware ||
+		cs.isNativeDecodeBlocked(codec) ||
+		cs.nativeMedia.av1FFmpegFallback.Load() {
+		return false
+	}
+	desktopVideoCodecsMu.Lock()
+	nativeAV1 := desktopNativeAV1Decode
+	desktopVideoCodecsMu.Unlock()
+	return nativeAV1
+}
+
 func (cs *controllerSession) desiredDecoderOutputSizeLocked(srcW, srcH int) (int, int) {
 	if srcW <= 0 || srcH <= 0 {
+		return srcW, srcH
+	}
+	// Native OS/GPU decoders (VideoToolbox, D3D11VA, MFT) always decode at full
+	// stream resolution and scale on the GPU during presentation; runNativeVideoDecoder
+	// ignores outW/outH. Returning prescaled targets here caused window resizes and
+	// drawer toggles to tear down and restart native decoders with reason=init (L-165).
+	if cs.isNativeHardwareDecoderLocked() {
 		return srcW, srcH
 	}
 	physW := int(cs.viewportPhysW.Load())

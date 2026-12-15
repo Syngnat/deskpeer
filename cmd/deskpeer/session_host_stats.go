@@ -12,9 +12,13 @@ func (cs *controllerSession) updateHostVideoStats(stats *protocol.HostVideoStats
 	if cs == nil || stats == nil {
 		return
 	}
+	prev := cs.hostVideoStats.Load()
 	cp := *stats
 	cs.hostVideoStats.Store(&cp)
 	cs.hostVideoStatsAt.Store(time.Now().UnixNano())
+	if prev == nil || prev.Encoder != cp.Encoder {
+		cs.markUIStateDirty()
+	}
 }
 
 func (cs *controllerSession) clearHostVideoStats() {

@@ -101,6 +101,7 @@ type controllerSession struct {
 	videoFPSIndex              int
 	videoResolutionIndex       int
 	videoCodecIndex            int
+	codecPrompt                sessionCodecPromptState
 	fitMode                    int
 	fitModeAtomic              atomic.Int32
 	actualPanX                 float32
@@ -1166,7 +1167,7 @@ func (a *app) sessionView(c *ui.Context) {
 					} else {
 						if cs != nil && cs.renderLegacyNonVideoStage(c, p) {
 						} else if cs != nil && cs.bitmap != nil {
-							cs.renderVideoStageImage(c, !stageStatus.Visible && !a.sessionClosePromptOpen)
+							cs.renderVideoStageImage(c, !stageStatus.Visible && !a.sessionClosePromptOpen && !cs.codecPrompt.open)
 							if cs.fileDragOver.Load() {
 								renderLegacyVideoDropOverlay(c, p, cs.canAcceptDroppedFiles())
 							}
@@ -1199,6 +1200,7 @@ func (a *app) sessionView(c *ui.Context) {
 		if cs != nil && !cs.ended.Load() && !cs.isFileManagerOpen() {
 			cs.renderFileTransferCard(c, p)
 		}
+		cs.render12TSoftwareAV1PromptModal(c, p)
 		a.render12TCloseAllTabsModal(c, p)
 	})
 }

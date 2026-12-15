@@ -271,7 +271,7 @@ func startVideoCaptureWithRelayCap(
 				}
 			}
 			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, "", func(stdin io.WriteCloser) error {
-				lastFrame, readErr, pumpErr := pumpDarwinFramesWithSeed(pumpCtx, entry.stream, keepaliveInterval, monitor.RefreshRate, fps, stdin, screenLocked, seedFrame)
+				lastFrame, readErr, pumpErr := pumpDarwinFramesWithAdaptiveCadence(pumpCtx, entry.stream, keepaliveInterval, monitor.RefreshRate, fps, stdin, screenLocked, seedFrame, isSoftwareVideoEncoder(encoder))
 				if readErr != nil {
 					if cache != nil {
 						cache.invalidate(entry)

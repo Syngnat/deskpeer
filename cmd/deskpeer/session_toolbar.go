@@ -710,6 +710,7 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 							if codecHint != "" {
 								ui.Text(c, codecHint).FontSize(10).LineHeight(1.3).TextColor(p.TextMuted)
 							}
+							cs.render12TCodecRecommendRow(c, p)
 						}
 						cs.renderSessionDecoderSection(c, p)
 					})

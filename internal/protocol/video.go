@@ -20,11 +20,33 @@ const (
 )
 
 type VideoCodecCapabilities struct {
-	HEVC444       bool `json:"hevc_444,omitempty"`
-	H264High      bool `json:"h264_high,omitempty"`
-	FEC           bool `json:"fec,omitempty"`
-	RelativeMouse bool `json:"relative_mouse,omitempty"`
-	Gamepad       bool `json:"gamepad,omitempty"`
+	HEVC444          bool         `json:"hevc_444,omitempty"`
+	H264High         bool         `json:"h264_high,omitempty"`
+	FEC              bool         `json:"fec,omitempty"`
+	RelativeMouse    bool         `json:"relative_mouse,omitempty"`
+	Gamepad          bool         `json:"gamepad,omitempty"`
+	HardwareEncoders []VideoCodec `json:"hardware_encoders,omitempty"`
+}
+
+// Clone returns a deep copy of VideoCodecCapabilities so callers can safely
+// store or snapshot slices without shared backing-array races.
+func (c *VideoCodecCapabilities) Clone() *VideoCodecCapabilities {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	if len(c.HardwareEncoders) > 0 {
+		cp.HardwareEncoders = append([]VideoCodec(nil), c.HardwareEncoders...)
+	}
+	return &cp
+}
+
+// HasHardwareEncoder reports whether HardwareEncoders explicitly lists codec.
+func (c *VideoCodecCapabilities) HasHardwareEncoder(codec VideoCodec) bool {
+	if c == nil || len(c.HardwareEncoders) == 0 {
+		return false
+	}
+	return VideoCodecSupported(NormalizeVideoCodec(codec), c.HardwareEncoders)
 }
 
 const (

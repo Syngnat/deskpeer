@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.31
+
+### 中文
+
+- **修复**：根治 P2P 软编 AV1 场景下因 20 秒周期关键帧、36 Mbps 突发尖峰与冷却叠延引发的长时 0 FPS 冻帧，并消除原生硬件解码器在缩放窗口或切换面板时的无谓重建。
+- **优化**：为软件编码原始采集管道新增无重启自适应节奏收敛，持续高负载滚动时平滑降频消除丢帧抖动并在空闲后自动回升，同时消除 ABR 末段 99%→100% 无效重启。
+- **新增**：跨端协议新增宿主机硬件编码器能力上报，桌面端（N4 / 12T / 极简）显示面板标明软/硬编状态并在高负载软编 AV1 下提供一键切换硬件 HEVC 引导。
+
+#### 技术细节
+
+- P2P `libsvtav1` 5 秒周期 GOP、高码率关键帧突发收紧与 RTCP/ABR 修正（L-165）：`cmd/deskpeer-agent/video_policy.go` 在 `bitrate > 4.8 Mbps` 时将 `libsvtav1` GOP 缩短至 5 秒（`150/300/450/600` 对应 `30/60/90/120 fps`，窄 TURN 仍保持 20s `-g 600`），`>= 16 Mbps` 收紧 `max-intra-bitrate-pct=200` 并对 `> 1080p` 且 `fps > 60` 的软编 AV1 采用亚线性码率上限（`1440p90 = 28 Mbps`、`1440p120 = 32 Mbps`、`4K90 = 42 Mbps`）；`cmd/deskpeer-agent/video_rtcp.go` 记录 `pliSkippedDuringCooldown` 避免 20s 冷却结束后再被 8s `lastPLIRecovery` 退避拖延，同时将 `>= 97%` 放松上限直接归并至 `100%` 并抑制软编 `< 4%` 末段微重启。
+- 软件原始管道自适应节奏收敛与原生硬解预缩放隔离（L-165）：`cmd/deskpeer-agent/video_pump_policy.go` 新增 `adaptivePipeCadence` 并接入 Windows DXGI 与 macOS SCK 软件编码泵，在不重启 FFmpeg 的前提下消除持续 `pipeDrop` 抖动；`cmd/deskpeer/session_video_scale.go` 的 `desiredDecoderOutputSizeLocked` 经 `isNativeHardwareDecoderLocked()` 对 H.264 / HEVC 与原生硬解 AV1 恒返回 `(srcW, srcH)`，防止视口缩放触发解码器重建。
+- 三端宿主机硬编能力协议与一键切硬件 HEVC 体验（L-165）：在 Go `internal/protocol/video.go`、Android `ProtocolModels.kt` 与 iOS `ProtocolModels.swift` 为 `VideoCodecCapabilities` 新增 `omitempty` `hardware_encoders` 字段并由 `cmd/deskpeer-agent/approval.go` 填充；桌面端在 `cmd/deskpeer/session_codec_prompt.go`、`ui_n4/session/{popovers_quality,codec_prompt,window}.go` 与 `session_toolbar.go` 为 N4 / 12T / 极简三套主题补充软编提示、显示弹窗一键切换按钮及高负载（`>= 2K@90fps` 或 `>= 4K@60fps`）每会话单次确认弹窗，同步接入 `occlusionUIPart` 与 `canCaptureWinKey`。
+
+### English
+
+- **Fixed**: fixed long 0 FPS stalls on P2P software AV1 and stopped native hardware decoders from restarting on window resize or drawer toggles.
+- **Improved**: added zero-restart adaptive capture pacing for software encoders to smooth sustained scroll drops, and removed redundant 99%→100% ABR restarts.
+- **Added**: surfaced host hardware/software encoder status in Desktop Display settings with one-click Hardware HEVC switching for high-load software AV1.
+
+#### Technical Details
+
+- P2P `libsvtav1` 5s GOP, intra-burst tightening & RTCP/ABR fixes (L-165): shortened `libsvtav1` periodic GOP in `cmd/deskpeer-agent/video_policy.go` to 5s above `narrowTurnEncoderBitrateCeiling` (preserving 20s `-g 600` on narrow TURN), tightened `max-intra-bitrate-pct=200` at `>= 16 Mbps`, and switched `> 1080p` high-FPS software AV1 ceilings to sub-linear scaling (`28 Mbps` at 1440p90, `32 Mbps` at 1440p120, `42 Mbps` at 4K90); updated `cmd/deskpeer-agent/video_rtcp.go` with `pliSkippedDuringCooldown` so post-cooldown recovery is not delayed another 8s, snapped relaxed ceilings `>= 97%` directly to `100%`, and suppressed `< 4%` software ABR micro-restarts.
+- Adaptive software raw-pipe cadence & native decoder prescale guard (L-165): added `adaptivePipeCadence` in `cmd/deskpeer-agent/video_pump_policy.go` wired into Windows DXGI and macOS SCK software pumps to eliminate sustained `pipeDrop` judder without restarting FFmpeg; guarded `desiredDecoderOutputSizeLocked` in `cmd/deskpeer/session_video_scale.go` via `isNativeHardwareDecoderLocked()` so H.264/HEVC and native hardware AV1 never restart on viewport resize or drawer toggles.
+- Cross-platform `hardware_encoders` capability & Desktop Hardware HEVC switch UX (L-165): extended `VideoCodecCapabilities` with `omitempty` `hardware_encoders` across Go (`internal/protocol/video.go`), Android (`ProtocolModels.kt`), and iOS (`ProtocolModels.swift`), populated by `cmd/deskpeer-agent/approval.go`, and added software-encoder tooltips, inline Display popover Hardware HEVC switching, and a once-per-session high-load (`>= 2K@90fps` or `>= 4K@60fps`) confirmation modal across N4, 12T, and Minimal desktop themes with Direct Display occlusion and Windows keyhook parity.
+
 ## 0.1.30
 
 ### 中文
