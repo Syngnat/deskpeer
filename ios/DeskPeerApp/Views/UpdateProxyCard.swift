@@ -55,6 +55,20 @@ struct UpdateProxyCard: View {
 
     var body: some View {
         DeskPeerCard(padding: 16) {
+            headerSection
+            UpdateSourceBlock()
+            proxyModeSection
+            if mode == UpdateProxyConfig.modeManual {
+                manualProxyFieldsSection
+            }
+            feedbackAndActionsSection
+        }
+        .onAppear { loadFromSaved() }
+        .onChange(of: vm.updateProxy) { _ in loadFromSaved() }
+    }
+
+    private var headerSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L10n.t("更新下载源与代理"))
@@ -70,9 +84,12 @@ struct UpdateProxyCard: View {
                     tint: vm.updateProxy.mode == UpdateProxyConfig.modeManual ? p.accent : p.textMuted
                 )
             }
-
             Spacer().frame(height: 12)
-            UpdateSourceBlock()
+        }
+    }
+
+    private var proxyModeSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
             Spacer().frame(height: 12)
             HStack(spacing: 8) {
                 DeskPeerChip(label: L10n.t("跟随系统"), selected: mode == UpdateProxyConfig.modeSystem, style: .filled) {
@@ -87,61 +104,66 @@ struct UpdateProxyCard: View {
                     mode = UpdateProxyConfig.modeManual
                 }
             }
-
             Spacer().frame(height: 8)
             Text(modeHintText)
                 .font(.caption)
                 .foregroundStyle(p.textMuted)
+        }
+    }
 
-            if mode == UpdateProxyConfig.modeManual {
-                Spacer().frame(height: 12)
-                HStack(spacing: 8) {
-                    DeskPeerChip(label: "HTTP", selected: scheme == UpdateProxyConfig.schemeHTTP, style: .filled) {
-                        scheme = UpdateProxyConfig.schemeHTTP
-                    }
-                    DeskPeerChip(label: "SOCKS5", selected: scheme == UpdateProxyConfig.schemeSOCKS5, style: .filled) {
-                        scheme = UpdateProxyConfig.schemeSOCKS5
-                    }
+    private var manualProxyFieldsSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer().frame(height: 12)
+            HStack(spacing: 8) {
+                DeskPeerChip(label: "HTTP", selected: scheme == UpdateProxyConfig.schemeHTTP, style: .filled) {
+                    scheme = UpdateProxyConfig.schemeHTTP
                 }
-                Spacer().frame(height: 10)
-                VStack(spacing: 8) {
-                    TextField("127.0.0.1:7890", text: $address)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .padding(10)
-                        .background(p.surfaceAlt)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    TextField(L10n.t("用户名（可选）"), text: $username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(10)
-                        .background(p.surfaceAlt)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    HStack(spacing: 6) {
-                        Group {
-                            if showPassword {
-                                TextField(L10n.t("密码（可选）"), text: $password)
-                            } else {
-                                SecureField(L10n.t("密码（可选）"), text: $password)
-                            }
-                        }
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        Button {
-                            showPassword.toggle()
-                        } label: {
-                            Image(systemName: showPassword ? "eye.slash" : "eye")
-                                .foregroundStyle(p.textMuted)
-                        }
-                        .buttonStyle(.plain)
-                    }
+                DeskPeerChip(label: "SOCKS5", selected: scheme == UpdateProxyConfig.schemeSOCKS5, style: .filled) {
+                    scheme = UpdateProxyConfig.schemeSOCKS5
+                }
+            }
+            Spacer().frame(height: 10)
+            VStack(spacing: 8) {
+                TextField("127.0.0.1:7890", text: $address)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
                     .padding(10)
                     .background(p.surfaceAlt)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                TextField(L10n.t("用户名（可选）"), text: $username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(10)
+                    .background(p.surfaceAlt)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                HStack(spacing: 6) {
+                    Group {
+                        if showPassword {
+                            TextField(L10n.t("密码（可选）"), text: $password)
+                        } else {
+                            SecureField(L10n.t("密码（可选）"), text: $password)
+                        }
+                    }
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    Button {
+                        showPassword.toggle()
+                    } label: {
+                        Image(systemName: showPassword ? "eye.slash" : "eye")
+                            .foregroundStyle(p.textMuted)
+                    }
+                    .buttonStyle(.plain)
                 }
+                .padding(10)
+                .background(p.surfaceAlt)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
+        }
+    }
 
+    private var feedbackAndActionsSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
             if let err = vm.updateProxyError, !err.isEmpty {
                 Spacer().frame(height: 8)
                 Text(err)
@@ -178,7 +200,5 @@ struct UpdateProxyCard: View {
                 }
             }
         }
-        .onAppear { loadFromSaved() }
-        .onChange(of: vm.updateProxy) { _ in loadFromSaved() }
     }
 }

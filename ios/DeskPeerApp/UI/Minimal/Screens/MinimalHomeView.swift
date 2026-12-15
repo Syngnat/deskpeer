@@ -124,7 +124,7 @@ struct MinimalHomeView: View {
                     .font(.system(size: 26, weight: .bold))
                     .foregroundStyle(p.textPrimary)
                     .lineLimit(1)
-                Text(L10n.f("%d 台在线 · 共 %d 台设备", onlineCount, computers.count))
+                Text(L10n.f("%ld 台在线 · 共 %ld 台设备", onlineCount, computers.count))
                     .font(.system(size: 12))
                     .foregroundStyle(p.textMuted)
                     .lineLimit(1)

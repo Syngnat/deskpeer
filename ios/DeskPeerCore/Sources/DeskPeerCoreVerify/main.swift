@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import DeskPeerCore
 import Foundation
 
@@ -4407,6 +4408,28 @@ struct DeskPeerCoreVerify {
             canonRel?.releaseUrl?.absoluteString == "https://github.com/Syngnat/deskpeer/releases/tag/v0.1.20",
             "selectLatestIosRelease canonicalizes untagged releaseUrl"
         )
+
+        // Verify finite progress clamping & thread-safe POSIX error descriptions (L-166).
+        expect(UpdateMirrorPolicy.clampedProgress(.nan) == 0.0, "clampedProgress handles NaN")
+        expect(UpdateMirrorPolicy.clampedProgress(.infinity) == 0.0, "clampedProgress handles +Inf")
+        expect(UpdateMirrorPolicy.clampedProgress(-.infinity) == 0.0, "clampedProgress handles -Inf")
+        expect(UpdateMirrorPolicy.clampedProgress(-0.25) == 0.0, "clampedProgress clamps negative to 0")
+        expect(UpdateMirrorPolicy.clampedProgress(1.4) == 1.0, "clampedProgress clamps >1 to 1")
+        expect(UpdateMirrorPolicy.progressPercent(.nan) == 0, "progressPercent handles NaN safely")
+        expect(UpdateMirrorPolicy.progressPercent(0.426) == 43, "progressPercent rounds finite progress")
+        let posixCodes: [Int32] = [ECONNREFUSED, ETIMEDOUT, ENETUNREACH, EHOSTUNREACH]
+        let descriptions = await withTaskGroup(of: String.self) { group in
+            for i in 0..<24 {
+                let code = posixCodes[i % posixCodes.count]
+                group.addTask { UpdateMirrorPolicy.posixErrorDescription(code) }
+            }
+            var collected: [String] = []
+            for await text in group {
+                collected.append(text)
+            }
+            return collected
+        }
+        expect(descriptions.count == 24 && descriptions.allSatisfy { !$0.isEmpty }, "concurrent posixErrorDescription returns non-empty descriptions")
 
         // Verify direct mirrorURLSession runs before proxied urlSession for mirror requests,
         // and AUTO mode preserves both Mirror and GitHub errors when both fail.

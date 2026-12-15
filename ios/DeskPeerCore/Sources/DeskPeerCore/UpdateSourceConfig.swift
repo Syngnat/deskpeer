@@ -209,6 +209,26 @@ public enum UpdateMirrorPolicy {
         }
     }
 
+    public static func clampedProgress(_ raw: Double) -> Double {
+        guard raw.isFinite else { return 0.0 }
+        return min(max(raw, 0.0), 1.0)
+    }
+
+    public static func progressPercent(_ raw: Double) -> Int {
+        Int((clampedProgress(raw) * 100.0).rounded())
+    }
+
+    public static func posixErrorDescription(_ code: Int32) -> String {
+        var buffer = [CChar](repeating: 0, count: 128)
+        if strerror_r(code, &buffer, buffer.count) == 0 {
+            let text = String(cString: buffer).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                return text
+            }
+        }
+        return "POSIX error \(code)"
+    }
+
     private enum TCPProbeError: LocalizedError {
         case dnsFailed
         case socketFailed
@@ -220,9 +240,15 @@ public enum UpdateMirrorPolicy {
             case .dnsFailed: return "DNS lookup failed"
             case .socketFailed: return "Socket creation failed"
             case .timedOut: return "Connection timed out"
-            case .connectFailed(let code): return String(cString: strerror(code))
+            case .connectFailed(let code): return UpdateMirrorPolicy.posixErrorDescription(code)
             }
         }
+    }
+
+    private static func elapsedMilliseconds(since startedNs: UInt64) -> Int {
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        guard nowNs > startedNs else { return 1 }
+        return max(1, Int((nowNs - startedNs) / 1_000_000))
     }
 
     private static func defaultTCPConnectRTTMs(host: String, port: UInt16, timeoutMs: Int) throws -> Int {
@@ -242,6 +268,9 @@ public enum UpdateMirrorPolicy {
         while let entry = cur {
             let info = entry.pointee
             cur = info.ai_next
+            guard let addr = info.ai_addr else {
+                continue
+            }
             let fd = Darwin.socket(info.ai_family, info.ai_socktype, info.ai_protocol)
             if fd < 0 {
                 lastError = TCPProbeError.socketFailed
@@ -249,14 +278,18 @@ public enum UpdateMirrorPolicy {
             }
             defer { Darwin.close(fd) }
 
-            let flags = fcntl(fd, F_GETFL, 0)
-            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+            var noSigPipe: Int32 = 1
+            _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
-            let started = Date()
-            let connRC = Darwin.connect(fd, info.ai_addr, info.ai_addrlen)
+            let flags = fcntl(fd, F_GETFL, 0)
+            if flags >= 0 {
+                _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+            }
+
+            let startedNs = DispatchTime.now().uptimeNanoseconds
+            let connRC = Darwin.connect(fd, addr, info.ai_addrlen)
             if connRC == 0 {
-                let elapsed = Int((Date().timeIntervalSince(started) * 1000.0).rounded())
-                return max(1, elapsed)
+                return elapsedMilliseconds(since: startedNs)
             }
             if errno != EINPROGRESS {
                 lastError = TCPProbeError.connectFailed(errno)
@@ -276,8 +309,7 @@ public enum UpdateMirrorPolicy {
                 lastError = TCPProbeError.connectFailed(soErr != 0 ? soErr : errno)
                 continue
             }
-            let elapsed = Int((Date().timeIntervalSince(started) * 1000.0).rounded())
-            return max(1, elapsed)
+            return elapsedMilliseconds(since: startedNs)
         }
         throw lastError
     }

@@ -39,170 +39,188 @@ struct UpdatePromptSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(p.accentSoft)
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 22))
-                            .foregroundStyle(p.accent)
-                    }
-                    .frame(width: 44, height: 44)
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(L10n.f("发现新版本 v%@", release.version))
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(p.textPrimary)
-                        Text(versionSubtitle)
-                            .font(.caption)
-                            .foregroundStyle(p.textMuted)
-                    }
-                    Spacer()
-                }
-
-                Spacer().frame(height: 16)
-                DeskPeerSectionLabel(text: L10n.t("更新内容"))
-                Spacer().frame(height: 8)
-
-                ScrollView {
-                    if release.releaseNotes.isEmpty {
-                        Text(L10n.t("此版本暂无更新说明。"))
-                            .font(.subheadline)
-                            .foregroundStyle(p.textMuted)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(14)
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            let lines = release.releaseNotes
-                                .components(separatedBy: "\n")
-                                .map { $0.trimmingCharacters(in: .whitespaces) }
-                                .filter { !$0.isEmpty }
-                            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                                if line.hasPrefix("• ") {
-                                    let body = String(line.dropFirst(2))
-                                    HStack(alignment: .top, spacing: 8) {
-                                        Circle()
-                                            .fill(p.accent)
-                                            .frame(width: 5, height: 5)
-                                            .padding(.top, 7)
-                                        Text(body)
-                                            .font(.subheadline)
-                                            .foregroundStyle(p.textPrimary)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
-                                } else {
-                                    Text(line)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(p.textPrimary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                    }
-                }
-                .frame(minHeight: 88, maxHeight: activeErrorGuide == nil ? 240 : 150)
-                .background(p.surfaceAlt)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
-
-                Spacer().frame(height: 10)
-                Text(L10n.t("下载完成后将自动打开系统分享/安装菜单，可选择 TrollStore、AltStore、SideStore 或“存储到文件”安装。"))
-                    .font(.caption)
-                    .foregroundStyle(p.textMuted)
-
+                headerRow
+                releaseNotesSection
                 if vm.updateState.downloading {
-                    Spacer().frame(height: 12)
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(L10n.t("正在下载安装包…"))
-                                .font(.caption)
-                                .foregroundStyle(p.textSecondary)
-                            Spacer()
-                            Text("\(Int((vm.updateState.downloadProgress * 100).rounded()))%")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(p.accent)
-                        }
-                        ProgressView(value: vm.updateState.downloadProgress, total: 1.0)
-                            .tint(p.accent)
-                    }
+                    downloadProgressSection
                 }
-
                 if let guide = activeErrorGuide {
                     Spacer().frame(height: 12)
                     guidedErrorBox(guide)
                 }
-
-                Spacer().frame(height: 18)
-                if vm.updateState.downloading {
-                    HStack(spacing: 10) {
-                        DeskPeerButton(label: L10n.t("取消下载"), variant: .secondary) {
-                            vm.cancelUpdateDownload()
-                        }
-                        .frame(maxWidth: 132)
-
-                        DeskPeerButton(
-                            label: L10n.t("后台下载"), variant: .primary,
-                            icon: "arrow.down.circle"
-                        ) {
-                            vm.skipUpdate()
-                        }
-                    }
-                } else if let guide = activeErrorGuide {
-                    HStack(spacing: 10) {
-                        DeskPeerButton(label: L10n.t("跳过"), variant: .secondary) {
-                            vm.skipUpdate()
-                        }
-                        .frame(maxWidth: 112)
-
-                        DeskPeerButton(
-                            label: L10n.t("重试"), variant: .primary,
-                            icon: "arrow.clockwise"
-                        ) {
-                            Task { await vm.downloadAndInstallUpdate() }
-                        }
-                    }
-                    Spacer().frame(height: 10)
-                    DeskPeerButton(
-                        label: L10n.t("前往 GitHub 手动下载"), variant: .secondary,
-                        icon: "safari"
-                    ) {
-                        openURL(guide.manualDownloadURL)
-                    }
-                } else {
-                    HStack(spacing: 10) {
-                        DeskPeerButton(label: L10n.t("跳过"), variant: .secondary) {
-                            vm.skipUpdate()
-                        }
-                        .frame(maxWidth: 132)
-
-                        DeskPeerButton(
-                            label: vm.updateState.downloadedFileURL != nil ? L10n.t("打开安装包") : L10n.t("下载并安装"), variant: .primary,
-                            icon: "arrow.down.circle"
-                        ) {
-                            Task { await vm.downloadAndInstallUpdate() }
-                        }
-                    }
-
-                    if let releaseUrl = release.releaseUrl ?? URL(string: release.ipaUrl.absoluteString) {
-                        Spacer().frame(height: 10)
-                        Button {
-                            openURL(releaseUrl)
-                        } label: {
-                            Text(L10n.t("在浏览器打开下载页"))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(p.accent)
-                                .frame(maxWidth: .infinity, minHeight: 32)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+                actionsSection
             }
             .padding(20)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(p.bg.ignoresSafeArea())
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(p.accentSoft)
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(p.accent)
+            }
+            .frame(width: 44, height: 44)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L10n.f("发现新版本 v%@", release.version))
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(p.textPrimary)
+                Text(versionSubtitle)
+                    .font(.caption)
+                    .foregroundStyle(p.textMuted)
+            }
+            Spacer()
+        }
+    }
+
+    private var releaseNotesSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer().frame(height: 16)
+            DeskPeerSectionLabel(text: L10n.t("更新内容"))
+            Spacer().frame(height: 8)
+
+            ScrollView {
+                if release.releaseNotes.isEmpty {
+                    Text(L10n.t("此版本暂无更新说明。"))
+                        .font(.subheadline)
+                        .foregroundStyle(p.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        let lines = release.releaseNotes
+                            .components(separatedBy: "\n")
+                            .map { $0.trimmingCharacters(in: .whitespaces) }
+                            .filter { !$0.isEmpty }
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                            if line.hasPrefix("• ") {
+                                let body = String(line.dropFirst(2))
+                                HStack(alignment: .top, spacing: 8) {
+                                    Circle()
+                                        .fill(p.accent)
+                                        .frame(width: 5, height: 5)
+                                        .padding(.top, 7)
+                                    Text(body)
+                                        .font(.subheadline)
+                                        .foregroundStyle(p.textPrimary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            } else {
+                                Text(line)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(p.textPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                }
+            }
+            .frame(minHeight: 88, maxHeight: activeErrorGuide == nil ? 240 : 150)
+            .background(p.surfaceAlt)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
+
+            Spacer().frame(height: 10)
+            Text(L10n.t("下载完成后将自动打开系统分享/安装菜单，可选择 TrollStore、AltStore、SideStore 或“存储到文件”安装。"))
+                .font(.caption)
+                .foregroundStyle(p.textMuted)
+        }
+    }
+
+    private var downloadProgressSection: some View {
+        let clamped = UpdateMirrorPolicy.clampedProgress(vm.updateState.downloadProgress)
+        let percent = UpdateMirrorPolicy.progressPercent(vm.updateState.downloadProgress)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(L10n.t("正在下载安装包…"))
+                    .font(.caption)
+                    .foregroundStyle(p.textSecondary)
+                Spacer()
+                Text("\(percent)%")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(p.accent)
+            }
+            ProgressView(value: clamped, total: 1.0)
+                .tint(p.accent)
+        }
+        .padding(.top, 12)
+    }
+
+    private var actionsSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer().frame(height: 18)
+            if vm.updateState.downloading {
+                HStack(spacing: 10) {
+                    DeskPeerButton(label: L10n.t("取消下载"), variant: .secondary) {
+                        vm.cancelUpdateDownload()
+                    }
+                    .frame(maxWidth: 132)
+
+                    DeskPeerButton(
+                        label: L10n.t("后台下载"), variant: .primary,
+                        icon: "arrow.down.circle"
+                    ) {
+                        vm.skipUpdate()
+                    }
+                }
+            } else if let guide = activeErrorGuide {
+                HStack(spacing: 10) {
+                    DeskPeerButton(label: L10n.t("跳过"), variant: .secondary) {
+                        vm.skipUpdate()
+                    }
+                    .frame(maxWidth: 112)
+
+                    DeskPeerButton(
+                        label: L10n.t("重试"), variant: .primary,
+                        icon: "arrow.clockwise"
+                    ) {
+                        Task { await vm.downloadAndInstallUpdate() }
+                    }
+                }
+                Spacer().frame(height: 10)
+                DeskPeerButton(
+                    label: L10n.t("前往 GitHub 手动下载"), variant: .secondary,
+                    icon: "safari"
+                ) {
+                    openURL(guide.manualDownloadURL)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    DeskPeerButton(label: L10n.t("跳过"), variant: .secondary) {
+                        vm.skipUpdate()
+                    }
+                    .frame(maxWidth: 132)
+
+                    DeskPeerButton(
+                        label: vm.updateState.downloadedFileURL != nil ? L10n.t("打开安装包") : L10n.t("下载并安装"), variant: .primary,
+                        icon: "arrow.down.circle"
+                    ) {
+                        Task { await vm.downloadAndInstallUpdate() }
+                    }
+                }
+
+                if let releaseUrl = release.releaseUrl ?? URL(string: release.ipaUrl.absoluteString) {
+                    Spacer().frame(height: 10)
+                    Button {
+                        openURL(releaseUrl)
+                    } label: {
+                        Text(L10n.t("在浏览器打开下载页"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(p.accent)
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     private func guidedErrorBox(_ guide: UpdateErrorGuide) -> some View {

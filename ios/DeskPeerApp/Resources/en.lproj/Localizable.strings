@@ -687,7 +687,7 @@
 "保存代理" = "Save proxy";
 "更新下载代理已保存。" = "Update download proxy saved.";
 "已恢复为跟随系统代理。" = "Reset to follow system proxy.";
-"更新服务器连通正常 · %d ms" = "Update server reachable · %d ms";
+"更新服务器连通正常 · %ld ms" = "Update server reachable · %ld ms";
 "代理测试失败：%@" = "Proxy test failed: %@";
 "唤醒" = "Wake";
 "远程唤醒电脑" = "Wake PC Remotely";
@@ -843,7 +843,7 @@
 
 /* Minimal layout */
 "极简" = "Minimal";
-"%d 台在线 · 共 %d 台设备" = "%d online · %d devices total";
+"%ld 台在线 · 共 %ld 台设备" = "%ld online · %ld devices total";
 "6 位无人值守 PIN 使用目标电脑公钥端到端加密传输，服务端不可解密；此次连接不会获得对方账号权限。" = "The 6-digit unattended PIN is end-to-end encrypted with the target machine's public key; the server cannot decrypt it. This connection does not grant access to the peer's account.";
 "临时远控码每 10 分钟失效且不暴露固定设备码；此次连接不会获得对方账号权限。" = "Temporary remote codes expire every 10 minutes and never expose the permanent device code. This connection does not grant access to the peer's account.";
 "使用 TURN 中继" = "Use TURN relay";
@@ -855,7 +855,7 @@
 "密码至少 6 个字符，不能包含空格。" = "Use at least 6 characters with no spaces.";
 "对方 6 位无人值守 PIN" = "Peer's 6-digit unattended PIN";
 "对方设备码" = "Peer device code";
-"已登录 · %d 台设备 · %d 台在线" = "Signed in · %d devices · %d online";
+"已登录 · %ld 台设备 · %ld 台在线" = "Signed in · %ld devices · %ld online";
 "开始远控" = "Start remote control";
 "我的" = "Me";
 "我的账号" = "My account";
@@ -900,8 +900,8 @@
 "国内高速直连节点" = "Fast domestic mirror node";
 "当前构建未内置镜像地址" = "Mirror endpoint not configured in this build";
 "GitHub 官方源" = "GitHub Official";
-"首选 · %d ms" = "Preferred · %d ms";
-"回退 · %d ms" = "Fallback · %d ms";
+"首选 · %ld ms" = "Preferred · %ld ms";
+"回退 · %ld ms" = "Fallback · %ld ms";
 "不可达" = "Unreachable";
 "未配置" = "Not configured";
 "未配置阿里云深圳镜像源。" = "AliCloud Shenzhen Mirror is not configured.";
