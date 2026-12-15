@@ -135,6 +135,7 @@ type HostVideoStats struct {
 	CaptureFPS    float64 `json:"capture_fps,omitempty"`
 	RepeatFPS     float64 `json:"repeat_fps,omitempty"`
 	EmptyPackets  uint64  `json:"empty_packets,omitempty"`
+	PipeDropped   uint64  `json:"pipe_dropped,omitempty"`
 	EncodeMeanMs  float64 `json:"encode_mean_ms,omitempty"`
 	EncodeP95Ms   float64 `json:"encode_p95_ms,omitempty"`
 	CaptureMeanMs float64 `json:"capture_mean_ms,omitempty"`

@@ -923,16 +923,45 @@ func TestApplySelectedCandidatePairReevaluatesAutoCodecOnTURNResolutionCap(t *te
 }
 
 func TestVideoQualityCeilingSeparatesSoftwareHardwareAndSharpText444(t *testing.T) {
-	// Software encoders (libvpx-vp9, libvpx, libsvtav1, libaom-av1) cap desktop
-	// quality ceiling at 0.20 bpp (1080p60 = 24.88M, 1440p60 = 44.24M) even when
-	// user bitrate_cap_mbps is 100 Mbps.
-	for _, enc := range []string{"libvpx-vp9", "libvpx", "libsvtav1", "libaom-av1"} {
+	// Software encoders (libvpx-vp9, libvpx, libaom-av1) cap desktop quality
+	// ceiling at 0.20 bpp (1080p60 = 24.88M, 1440p60 = 44.24M) even when user
+	// bitrate_cap_mbps is 100 Mbps.
+	for _, enc := range []string{"libvpx-vp9", "libvpx", "libaom-av1"} {
 		if got := effectiveVideoBitrateForEncoderWithRelayCap(1920, 1080, 60, enc, false, false, false, 100, 100_000, 0); got != 24_883_200 {
 			t.Errorf("%s 1080p60 100M cap = %d, want 24883200 (0.20 bpp)", enc, got)
 		}
 		if got := effectiveVideoBitrateForEncoderWithRelayCap(2560, 1440, 60, enc, false, false, false, 100, 100_000, 0); got != 44_236_800 {
 			t.Errorf("%s 1440p60 100M cap = %d, want 44236800 (0.20 bpp)", enc, got)
 		}
+	}
+	// CPU libsvtav1 keeps 24.88 Mbps at 1080p60 and caps above 1080p at
+	// 24 Mbps (1440p60) / 36 Mbps (4K60), scaled proportionally with FPS, so
+	// 2K/4K window drags and popups stay crisp without 44-99 Mbps CPU cliffs.
+	casesSVT := []struct {
+		name        string
+		w, h, fps   int
+		wantBitrate int
+	}{
+		{"1080p60 100M", 1920, 1080, 60, 24_883_200},
+		{"1440p60 100M", 2560, 1440, 60, 24_000_000},
+		{"1440p30 100M", 2560, 1440, 30, 12_000_000},
+		{"1440p120 100M", 2560, 1440, 120, 48_000_000},
+		{"4K60 100M", 3840, 2160, 60, 36_000_000},
+	}
+	for _, tc := range casesSVT {
+		if got := effectiveVideoBitrateForEncoderWithRelayCap(tc.w, tc.h, tc.fps, "libsvtav1", false, false, false, 100, 100_000, 0); got != tc.wantBitrate {
+			t.Errorf("libsvtav1 %s = %d, want %d", tc.name, got, tc.wantBitrate)
+		}
+	}
+	// At >= 2K in Motion/Gaming mode, libsvtav1 enables 4x4 = 16 parallel tiles
+	// (tile-columns=2:tile-rows=2) while 1080p keeps tile-columns=2:tile-rows=1.
+	svt2K := strings.Join(videoEncoderArgsWithDimensions(protocol.VideoCodecAV1, "libsvtav1", 2560, 24_000_000, 60, false), " ")
+	if !strings.Contains(svt2K, "tile-columns=2:tile-rows=2:") {
+		t.Fatalf("libsvtav1 2K60 missing 16-tile grid (tile-columns=2:tile-rows=2): %s", svt2K)
+	}
+	svt1080 := strings.Join(videoEncoderArgsWithDimensions(protocol.VideoCodecAV1, "libsvtav1", 1920, 24_000_000, 60, false), " ")
+	if !strings.Contains(svt1080, "tile-columns=2:tile-rows=1:") {
+		t.Fatalf("libsvtav1 1080p60 should retain tile-columns=2:tile-rows=1: %s", svt1080)
 	}
 
 	// CPU libvpx-vp9 SharpText 4:4:4 caps at <= 24 Mbps (1080p60) and <= 32 Mbps

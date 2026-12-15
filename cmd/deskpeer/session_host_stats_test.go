@@ -52,15 +52,16 @@ func TestHostVideoStatsFormattingAndControlHandling(t *testing.T) {
 		t.Fatalf("diagnosticsMarkdownReport missing Host Encoder line:\n%s", report)
 	}
 
-	// Sparse FFmpeg stats omit serialized/capture latency cleanly.
+	// Sparse FFmpeg stats omit serialized/capture latency cleanly and render pipeDrop when > 0.
 	ffLine := formatHostVideoStatsLine(&protocol.HostVideoStats{
-		Encoder:     "libsvtav1",
+		Encoder:     "libsvtav1/fast",
 		Capture:     "dxgi",
 		TargetFPS:   60,
 		EncodeFPS:   58.2,
-		BitrateKbps: 24883,
+		PipeDropped: 4,
+		BitrateKbps: 24000,
 	}, 10*time.Second)
-	for _, want := range []string{"`libsvtav1` (`dxgi`)", "58.2 fps / 60 target", "target 24.9 Mbps", "(updated 10s ago)"} {
+	for _, want := range []string{"`libsvtav1/fast` (`dxgi`)", "58.2 fps / 60 target (pipeDrop 4)", "target 24.0 Mbps", "(updated 10s ago)"} {
 		if !strings.Contains(ffLine, want) {
 			t.Fatalf("FFmpeg Host Encoder line = %q, missing %q", ffLine, want)
 		}

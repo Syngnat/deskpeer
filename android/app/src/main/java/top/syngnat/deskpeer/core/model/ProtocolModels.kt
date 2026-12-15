@@ -1344,6 +1344,7 @@ data class HostVideoStats(
     @SerialName("capture_fps") val captureFps: Double = 0.0,
     @SerialName("repeat_fps") val repeatFps: Double = 0.0,
     @SerialName("empty_packets") val emptyPackets: Long = 0L,
+    @SerialName("pipe_dropped") val pipeDropped: Long = 0L,
     @SerialName("encode_mean_ms") val encodeMeanMs: Double = 0.0,
     @SerialName("encode_p95_ms") val encodeP95Ms: Double = 0.0,
     @SerialName("capture_mean_ms") val captureMeanMs: Double = 0.0,

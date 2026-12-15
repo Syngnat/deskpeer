@@ -4328,12 +4328,13 @@ final class DeskPeerCoreTests: XCTestCase {
 
         let statsCtrl = try Wire.decoder.decode(
             ControlMessage.self,
-            from: Data(#"{"type":"video.stats","host_video_stats":{"encoder":"nvenc-d3d11","capture":"dxgi-d3d11-zerocopy","serialized":true,"target_fps":60,"encode_fps":60.0,"empty_packets":1}}"#.utf8)
+            from: Data(#"{"type":"video.stats","host_video_stats":{"encoder":"nvenc-d3d11","capture":"dxgi-d3d11-zerocopy","serialized":true,"target_fps":60,"encode_fps":60.0,"empty_packets":1,"pipe_dropped":3}}"#.utf8)
         )
         XCTAssertEqual(statsCtrl.type, ControlMessageType.videoStats)
         XCTAssertEqual(statsCtrl.hostVideoStats?.encoder, "nvenc-d3d11")
         XCTAssertEqual(statsCtrl.hostVideoStats?.serialized, true)
         XCTAssertEqual(statsCtrl.hostVideoStats?.emptyPackets, 1)
+        XCTAssertEqual(statsCtrl.hostVideoStats?.pipeDropped, 3)
         XCTAssertEqual(statsCtrl.hostVideoStats?.captureMeanMs, 0)
     }
 

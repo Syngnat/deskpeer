@@ -218,15 +218,31 @@ func videoQualityCeilingBps(width, height, fps int) int {
 
 // videoQualityCeilingBpsForEncoder separates hardware encoders (0.30 bpp) from
 // CPU software encoders (0.20 bpp: <= 24.9 Mbps @ 1080p60, <= 44.2 Mbps @
-// 1440p60) and CPU libvpx-vp9 SharpText 4:4:4 (<= 24 Mbps @ 1080p60, <= 32 Mbps
-// @ 1440p60, scaled proportionally with FPS). Without this separation, a user's
-// 100 Mbps cap forced 66.4 Mbps strict CBR on CPU 1440p60 VP9 4:4:4, collapsing
-// drag FPS to 20-30 fps and emitting ~940 KB frames.
+// 1440p60), CPU libsvtav1 above 1080p (<= 24 Mbps @ 1440p60, <= 36 Mbps @
+// 4K60, scaled proportionally with FPS so 2K/4K motion bursts do not overload
+// laptop CPUs or saturate WAN pacing), and CPU libvpx-vp9 SharpText 4:4:4
+// (<= 24 Mbps @ 1080p60, <= 32 Mbps @ 1440p60). Without this separation, a
+// user's 100 Mbps cap forced 44.2-99.5 Mbps CBR on CPU 2K/4K SVT-AV1 and
+// 66.4 Mbps on CPU 1440p60 VP9 4:4:4, collapsing drag FPS.
 func videoQualityCeilingBpsForEncoder(width, height, fps int, encoder string, chroma444 bool) int {
 	fps = max(fps, 1)
 	if isSoftwareVideoEncoder(encoder) {
 		ceiling20 := int(int64(width) * int64(height) * int64(fps) * 20 / 100)
 		ceiling := min(maxP2PVideoBitrateBps, max(ceiling20, videoBitrateForFPS(width, height, fps, false, false)))
+		if encoder == "libsvtav1" {
+			pixels := int64(width) * int64(height)
+			var baseAt60 int64
+			switch {
+			case pixels > 2560*1440:
+				baseAt60 = 36_000_000
+			case pixels > 1920*1080:
+				baseAt60 = 24_000_000
+			}
+			if baseAt60 > 0 {
+				capSVT := max(minVideoBitrateBps, int(baseAt60*int64(fps)/60))
+				return min(ceiling, capSVT)
+			}
+		}
 		if chroma444 && encoder == "libvpx-vp9" {
 			pixels := int64(width) * int64(height)
 			baseAt60 := int64(24_000_000)
@@ -491,6 +507,10 @@ func svtAV1Params(bitrate, fps int) string {
 }
 
 func svtAV1ParamsForMode(bitrate, fps int, motionGaming bool) string {
+	return svtAV1ParamsForDimensions(0, bitrate, fps, motionGaming)
+}
+
+func svtAV1ParamsForDimensions(width, bitrate, fps int, motionGaming bool) string {
 	bufSz, bufInit, bufOpt := 1000, 500, 650
 	overshoot := 15
 	maxQP := 46
@@ -512,6 +532,11 @@ func svtAV1ParamsForMode(bitrate, fps int, motionGaming bool) string {
 		scm = 0
 		tileCols = 2
 		tileRows = 1
+		if width >= 2048 {
+			// 4x4 = 16 parallel tiles at >= 2K keeps 12-16 thread CPUs busy
+			// during window drags and popup redraws instead of stalling on 8 tiles.
+			tileRows = 2
+		}
 	}
 	return fmt.Sprintf(
 		"rtc=1:rc=2:scm=%d:pred-struct=1:fast-decode=1:tile-columns=%d:tile-rows=%d:lookahead=0:sharpness=2:buf-sz=%d:buf-initial-sz=%d:buf-optimal-sz=%d:undershoot-pct=95:overshoot-pct=%d:max-qp=%d:max-intra-bitrate-pct=%d:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0:fps-num=%d:fps-denom=1",
@@ -740,7 +765,7 @@ func videoEncoderArgsWithDimensions(codec protocol.VideoCodec, encoder string, w
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-preset", defaultPreset,
-			"-svtav1-params", svtAV1ParamsForMode(bitrate, fps, motionGaming),
+			"-svtav1-params", svtAV1ParamsForDimensions(width, bitrate, fps, motionGaming),
 		)
 	case "libaom-av1":
 		// In FFmpeg libaomenc.c, setting -minrate == -maxrate == -b:v selects

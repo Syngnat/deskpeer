@@ -778,7 +778,7 @@ class ProtocolModelsTest {
 
     @Test fun hostVideoStatsControlMessageDecodesFullAndOmitEmpty() {
         val full = Wire.json.decodeFromString<ControlMessage>(
-            """{"type":"video.stats","host_video_stats":{"encoder":"nvenc-d3d11","capture":"dxgi-d3d11-zerocopy","serialized":true,"target_fps":60,"encode_fps":60.0,"capture_fps":12.5,"repeat_fps":47.5,"empty_packets":1,"encode_mean_ms":1.4,"encode_p95_ms":2.3,"capture_mean_ms":2.1,"bitrate_kbps":66355}}""",
+            """{"type":"video.stats","host_video_stats":{"encoder":"nvenc-d3d11","capture":"dxgi-d3d11-zerocopy","serialized":true,"target_fps":60,"encode_fps":60.0,"capture_fps":12.5,"repeat_fps":47.5,"empty_packets":1,"pipe_dropped":4,"encode_mean_ms":1.4,"encode_p95_ms":2.3,"capture_mean_ms":2.1,"bitrate_kbps":66355}}""",
         )
         assertEquals(Wire.CONTROL_VIDEO_STATS, full.type)
         assertEquals("nvenc-d3d11", full.hostVideoStats?.encoder)
@@ -787,6 +787,7 @@ class ProtocolModelsTest {
         assertEquals(60, full.hostVideoStats?.targetFps)
         assertEquals(60.0, full.hostVideoStats?.encodeFps)
         assertEquals(1L, full.hostVideoStats?.emptyPackets)
+        assertEquals(4L, full.hostVideoStats?.pipeDropped)
         assertEquals(66355, full.hostVideoStats?.bitrateKbps)
 
         val sparse = Wire.json.decodeFromString<ControlMessage>(
@@ -796,6 +797,7 @@ class ProtocolModelsTest {
         assertEquals("", sparse.hostVideoStats?.capture)
         assertEquals(false, sparse.hostVideoStats?.serialized)
         assertEquals(0L, sparse.hostVideoStats?.emptyPackets)
+        assertEquals(0L, sparse.hostVideoStats?.pipeDropped)
         assertEquals(58.2, sparse.hostVideoStats?.encodeFps)
     }
 }

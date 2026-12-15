@@ -14,6 +14,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/videostream"
 )
 
 type fakeDecodedSurface struct {
@@ -465,5 +466,61 @@ func TestCurrentVideoSettingsUsesTargetCodecForSharpText444(t *testing.T) {
 	}
 	if settings.ChromaSubsampling != "" {
 		t.Fatalf("settings.ChromaSubsampling = %q while switching from VP9 4:4:4 to H.264, want empty", settings.ChromaSubsampling)
+	}
+}
+
+func TestAV1RTPPacketizeDepacketizeNativeDecodeRoundTrip(t *testing.T) {
+	backend, ok := media.ProbeNativeDecoder(media.CodecAV1, false)
+	if !ok {
+		t.Skipf("native AV1 hardware decoder unavailable on this host")
+	}
+	if backend == "" {
+		t.Fatal("ProbeNativeDecoder(CodecAV1, false) returned ok=true with empty backend")
+	}
+	// 256x256 AV1 Main Profile 0 8-bit 4:2:0 keyframe (TD + Sequence Header + Frame).
+	av1Sample := []byte{
+		0x12, 0x00, 0x0a, 0x0b, 0x02, 0x00, 0x00, 0x05, 0x5d, 0xff, 0xff, 0xc6, 0xaf, 0x98, 0x04, 0x32,
+		0x14, 0x10, 0x00, 0x8e, 0x80, 0x82, 0x08, 0x10, 0x40, 0x40, 0x00, 0x02, 0x00, 0x83, 0xbd, 0xe9,
+		0xd2, 0x1c, 0x62, 0xe9, 0x43,
+	}
+	pktzr, err := videostream.NewPacketizer(protocol.VideoCodecAV1, 60)
+	if err != nil {
+		t.Fatalf("NewPacketizer(AV1) failed: %v", err)
+	}
+	pkts := pktzr.Packetize(av1Sample)
+	if len(pkts) == 0 {
+		t.Fatal("Packetize(AV1) returned 0 RTP packets")
+	}
+	if !isKeyframeFrameWithSeq(protocol.VideoCodecAV1, pkts, false) {
+		t.Fatal("isKeyframeFrameWithSeq(AV1) failed to detect sequence-header keyframe")
+	}
+	bp, recoverable, err := depacketizeNativeFrameForIngest(protocol.VideoCodecAV1, pkts)
+	if err != nil || recoverable || bp == nil || len(*bp) == 0 {
+		t.Fatalf("depacketizeNativeFrameForIngest(AV1) = (bp=%v, recoverable=%v, err=%v)", bp != nil, recoverable, err)
+	}
+	defer releaseIVFFrameBuf(bp)
+
+	dec, err := media.NewVideoDecoder(media.DecoderConfig{
+		Codec:      media.CodecAV1,
+		Width:      256,
+		Height:     256,
+		LowLatency: true,
+	})
+	if err != nil {
+		t.Fatalf("NewVideoDecoder(AV1) failed: %v", err)
+	}
+	defer dec.Close()
+
+	surfs, err := dec.Decode(context.Background(), *bp, 0, true)
+	if err != nil {
+		t.Fatalf("native AV1 Decode after RTP round-trip failed: %v", err)
+	}
+	if len(surfs) != 1 {
+		t.Fatalf("native AV1 Decode returned %d surfaces, want 1", len(surfs))
+	}
+	defer surfs[0].Release()
+	w, h := surfs[0].Size()
+	if w != 256 || h != 256 || surfs[0].TextureHandle() == 0 {
+		t.Fatalf("decoded AV1 RTP surface = %dx%d tex=%#x, want 256x256 with non-zero GPU TextureHandle", w, h, surfs[0].TextureHandle())
 	}
 }

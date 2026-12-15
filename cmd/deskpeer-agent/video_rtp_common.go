@@ -1093,6 +1093,11 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			defer ticker.Stop()
 			statsWindowAt := time.Now()
 			var statsWindowFrames uint64
+			var statsWindowPipeDrops uint64
+			encoderLabel := encoder
+			if encoderSpeed != "" {
+				encoderLabel = encoder + "/" + wireEncoderSpeedActive(encoderSpeed)
+			}
 			for {
 				select {
 				case <-procCtx.Done():
@@ -1120,11 +1125,15 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 						delta := curFrames - statsWindowFrames
 						statsWindowAt = now
 						statsWindowFrames = curFrames
+						curPipeDrops := activePipeWriter.Load().DroppedFrames()
+						deltaPipeDrops := curPipeDrops - statsWindowPipeDrops
+						statsWindowPipeDrops = curPipeDrops
 						s.sendHostVideoStats(protocol.HostVideoStats{
-							Encoder:     encoder,
+							Encoder:     encoderLabel,
 							Capture:     captureBackend,
 							TargetFPS:   fps,
 							EncodeFPS:   round1(float64(delta) / dt.Seconds()),
+							PipeDropped: deltaPipeDrops,
 							BitrateKbps: pacingBps / 1000,
 						})
 					}
