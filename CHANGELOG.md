@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.30
+
+### 中文
+
+- **优化**：Windows AV1 与 VP9 采集管道切换至 GPU NV12 转换并扩容至 16 MiB 缓冲，大幅降低 2K/4K 高刷滚动时的管道丢帧与卡顿。
+- **优化**：2K 90fps 及以上与 4K 高刷软编 AV1 解锁更高吞吐速度档位，滚动与窗口交互更流畅。
+
+#### 技术细节
+
+- Windows D3D11 GPU `BGRA→NV12` 采集管道与 16 MiB 缓冲（L-164）：在 `internal/media/{capture_d3d11_windows,capture_d3d11_nv12}.go` 新增 `ReadNV12Frame` / `NV12FrameSize`，复用 `ID3D11VideoProcessor::VideoProcessorBlt` 在 GPU 端完成 BT.709 limited `BGRA→NV12` 转换、缩放与光标合成并以双缓冲 NV12 staging 回拷（单帧从 14.75 MB 降至 5.53 MB，降幅 2.67×）；`cmd/deskpeer-agent/video_capture_dxgi_windows.go` 对 BT.709 4:2:0 FFmpeg 管道（`libsvtav1` / `libvpx-vp9` / 硬件 FFmpeg AV1）优先启用 `dxgi-nv12` 并无缝保留 HDR/不兼容驱动回退 BGRA `dxgi` 与 `capture.IsNV12FrameMostlyBlack` 隐私黑屏检测；`cmd/deskpeer-agent/video_pipe_windows.go` 将 Windows 管道缓冲由 8 MiB 扩容至 16 MiB，消除 4K NV12 与 2K BGRA 单帧写入阻塞。
+- 2K90+ / 4K60+ `libsvtav1` `preset 13`（L-164）：在 `cmd/deskpeer-agent/video_encoder_speed.go` 对已开启 `tile-rows=2`（`>= 2K`）且 `fps >= 90` 或 `width >= 3840` 的 `fast` 模式启用 `-preset 13`，实测 2K90 滚动文字 Y-PSNR 持平且额外提升 10%–24% 编码吞吐。
+
+### English
+
+- **Improved**: switched Windows AV1 and VP9 capture pipes to GPU-accelerated NV12 conversion with a 16 MiB pipe buffer, slashing pipe frame drops during 2K/4K high-refresh scrolling.
+- **Improved**: unlocked a faster software AV1 preset tier for 2K 90+ fps and 4K high-refresh streams for smoother scrolling and window motion.
+
+#### Technical Details
+
+- Windows D3D11 GPU `BGRA→NV12` capture pipe & 16 MiB buffer (L-164): added `ReadNV12Frame` / `NV12FrameSize` to `internal/media/{capture_d3d11_windows,capture_d3d11_nv12}.go` reusing `ID3D11VideoProcessor::VideoProcessorBlt` for GPU BT.709 limited `BGRA→NV12` conversion, scaling, and cursor compositing with double-buffered NV12 staging readback (`5.53 MB` vs `14.75 MB` BGRA at 2K, 2.67× smaller); routed BT.709 4:2:0 FFmpeg pipelines in `cmd/deskpeer-agent/video_capture_dxgi_windows.go` through `dxgi-nv12` with automatic BGRA fallback and `capture.IsNV12FrameMostlyBlack` privacy-curtain parity, and raised `rawEncoderPipeBufferBytes` in `cmd/deskpeer-agent/video_pipe_windows.go` from 8 MiB to 16 MiB.
+- 2K90+ / 4K60+ `libsvtav1` `preset 13` (L-164): updated `rewriteSVTAV1EncoderSpeed` in `cmd/deskpeer-agent/video_encoder_speed.go` to select `-preset 13` in `fast` mode for `>= 2K @ >= 90 fps` and `>= 4K @ >= 60 fps` streams (+10–24% throughput at identical Y-PSNR).
+
 ## 0.1.29
 
 ### 中文
