@@ -79,3 +79,38 @@ func IsBGRAFrameMostlyBlack(bgra []byte, width, height int) bool {
 	}
 	return samples > 0 && black >= samples-1
 }
+
+// IsNV12FrameMostlyBlack samples a uniform 16x16 grid across the Y (luma) plane
+// of a tightly packed NV12 frame and reports whether at least 255 of 256 sample
+// points are near black (Y <= 23, matching RGB <= 8 in BT.709 studio range
+// where pure black is Y=16 and dark-mode desktops sit at Y >= 37).
+func IsNV12FrameMostlyBlack(nv12 []byte, width, height int) bool {
+	if width <= 0 || height <= 0 {
+		return false
+	}
+	need := width * height * 3 / 2
+	if need <= 0 || len(nv12) < need {
+		return false
+	}
+	const grid = 16
+	samples := 0
+	black := 0
+	for gy := 0; gy < grid; gy++ {
+		y := (gy*height + height/2) / grid
+		if y >= height {
+			y = height - 1
+		}
+		rowOff := y * width
+		for gx := 0; gx < grid; gx++ {
+			x := (gx*width + width/2) / grid
+			if x >= width {
+				x = width - 1
+			}
+			if nv12[rowOff+x] <= 23 {
+				black++
+			}
+			samples++
+		}
+	}
+	return samples > 0 && black >= samples-1
+}

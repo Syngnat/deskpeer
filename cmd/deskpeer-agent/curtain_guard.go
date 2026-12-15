@@ -8,9 +8,11 @@ import (
 	"time"
 )
 
-type rawFrameObserver func(bgra []byte, width, height int, maskedOut bool)
+type rawFrameObserver func(frame []byte, width, height int, maskedOut bool)
 
 type rawFrameObserverKey struct{}
+
+type rawNV12FrameObserverKey struct{}
 
 func withRawFrameObserver(ctx context.Context, fn rawFrameObserver) context.Context {
 	if ctx == nil || fn == nil {
@@ -24,6 +26,21 @@ func rawFrameObserverFromContext(ctx context.Context) rawFrameObserver {
 		return nil
 	}
 	fn, _ := ctx.Value(rawFrameObserverKey{}).(rawFrameObserver)
+	return fn
+}
+
+func withRawNV12FrameObserver(ctx context.Context, fn rawFrameObserver) context.Context {
+	if ctx == nil || fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, rawNV12FrameObserverKey{}, fn)
+}
+
+func rawNV12FrameObserverFromContext(ctx context.Context) rawFrameObserver {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(rawNV12FrameObserverKey{}).(rawFrameObserver)
 	return fn
 }
 
@@ -44,7 +61,7 @@ func captureBackendSupportsPrivacyCurtainWithMode(goos, backend string, usesVDD 
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(backend)) {
-	case "", "dxgi":
+	case "", "dxgi", "dxgi-nv12":
 		return true
 	default:
 		return false

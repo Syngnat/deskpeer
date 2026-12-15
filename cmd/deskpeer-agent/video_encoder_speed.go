@@ -373,10 +373,38 @@ func applyEncoderSpeedForMode(args []string, encoder, speed string, sharpText444
 	return rewriteSVTAV1EncoderSpeed(out, speed, fps, isMotionGamingMode(sharpText444, fps))
 }
 
+func extractVideoWidthFromArgs(args []string) int {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-video_size" {
+			if wStr, _, ok := strings.Cut(args[i+1], "x"); ok {
+				if w, err := strconv.Atoi(wStr); err == nil && w > 0 {
+					return w
+				}
+			}
+		}
+	}
+	return 0
+}
+
 func rewriteSVTAV1EncoderSpeed(out []string, speed string, fps int, motionGaming bool) []string {
 	preset := svtAV1PresetForSpeed(speed)
 	if motionGaming {
 		preset = svtAV1PresetForSpeedAndFPS(speed, fps)
+	}
+	hasHighResTiles := false
+	for i := 0; i+1 < len(out); i++ {
+		if out[i] == "-svtav1-params" {
+			hasHighResTiles = strings.Contains(out[i+1], "tile-rows=2")
+			break
+		}
+	}
+	if motionGaming && speed == protocol.EncoderSpeedFast && hasHighResTiles {
+		// On high-pixel-rate 2K90+/4K60+ software SVT-AV1 streams, preset 13
+		// matches preset 12 Y-PSNR (46.76 vs 46.57 dB on 2K90 scrolling text)
+		// while delivering +10-24% higher encode FPS.
+		if fps >= 90 || extractVideoWidthFromArgs(out) >= 3840 {
+			preset = 13
+		}
 	}
 	useMotionParams := motionGaming && preset >= 11
 	keepSCMWithTiles := speed == encoderSpeedBalancedSCM
@@ -448,7 +476,7 @@ func canAutoStepDownEncoderSpeedForBackend(requested, encoder, activeSpeed, capt
 	if captureBackend == "wayland-pipewire" {
 		return false
 	}
-	steadyNativePipe := captureBackend == "dxgi" || captureBackend == "sck" || captureBackend == "cgdisplay"
+	steadyNativePipe := captureBackend == "dxgi" || captureBackend == "dxgi-nv12" || captureBackend == "sck" || captureBackend == "cgdisplay"
 	if encoderRateControlUsesWallclock(encoder) && !steadyNativePipe {
 		return false
 	}

@@ -401,6 +401,18 @@ func (s *liveSession) observeCapturedBGRAFrame(bgra []byte, width, height int, m
 	s.observeCapturedBlackState(isBlack, maskedOut)
 }
 
+func (s *liveSession) observeCapturedNV12Frame(nv12 []byte, width, height int, maskedOut bool) {
+	if s == nil {
+		return
+	}
+	curtainActive := s.privacyCurtain.Load()
+	if !s.curtainGuard.shouldSample(curtainActive) {
+		return
+	}
+	isBlack := capture.IsNV12FrameMostlyBlack(nv12, width, height)
+	s.observeCapturedBlackState(isBlack, maskedOut)
+}
+
 func (s *liveSession) observeCapturedBlackState(isBlack, maskedOut bool) {
 	s.observeCapturedBlackStateAt(time.Now(), isBlack, maskedOut)
 }
