@@ -1091,6 +1091,8 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			defer close(watchdogDone)
 			ticker := time.NewTicker(1 * time.Second)
 			defer ticker.Stop()
+			statsWindowAt := time.Now()
+			var statsWindowFrames uint64
 			for {
 				select {
 				case <-procCtx.Done():
@@ -1113,8 +1115,21 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 						}
 						return
 					}
+					curFrames := runFrames.Load()
+					if dt := now.Sub(statsWindowAt); dt >= hostVideoStatsPublishInterval {
+						delta := curFrames - statsWindowFrames
+						statsWindowAt = now
+						statsWindowFrames = curFrames
+						s.sendHostVideoStats(protocol.HostVideoStats{
+							Encoder:     encoder,
+							Capture:     captureBackend,
+							TargetFPS:   fps,
+							EncodeFPS:   round1(float64(delta) / dt.Seconds()),
+							BitrateKbps: pacingBps / 1000,
+						})
+					}
 					totalBlocked := backpressure.total()
-					if monitorThroughput && throughputTracker.observeWithBackpressure(now, runFrames.Load(), totalBlocked) {
+					if monitorThroughput && throughputTracker.observeWithBackpressure(now, curFrames, totalBlocked) {
 						downgrades := s.encoderSpeedDowngrades.Add(1)
 						maxDown := int32(maxEncoderSpeedDowngradesForEncoder(encoder))
 						if downgrades > maxDown {

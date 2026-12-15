@@ -3477,6 +3477,10 @@ struct DeskPeerCoreVerify {
             expect(clipOffer.type == ControlMessageType.clipboardFilesOffer && clipOffer.clipboardOfferId == "off-1" && clipOffer.fileCount == 2 && clipOffer.clipboardFiles?.count == 2 && clipOffer.clipboardFiles?[1].isDir == true && clipOffer.clipboardFiles?[1].size == 0, "ControlMessage decodes clipboard.files.offer with omitempty")
             let clipReady = try Wire.decoder.decode(ControlMessage.self, from: Data(#"{"type":"clipboard.files.ready","clipboard_batch_id":"batch-1","enabled":true}"#.utf8))
             expect(clipReady.type == ControlMessageType.clipboardFilesReady && clipReady.clipboardBatchId == "batch-1" && clipReady.enabled == true, "ControlMessage decodes clipboard.files.ready")
+            let hostStatsFull = try Wire.decoder.decode(ControlMessage.self, from: Data(#"{"type":"video.stats","host_video_stats":{"encoder":"nvenc-d3d11","capture":"dxgi-d3d11-zerocopy","serialized":true,"target_fps":60,"encode_fps":60.0,"capture_fps":12.5,"repeat_fps":47.5,"empty_packets":1,"encode_mean_ms":1.4,"encode_p95_ms":2.3,"capture_mean_ms":2.1,"bitrate_kbps":66355}}"#.utf8))
+            expect(hostStatsFull.type == ControlMessageType.videoStats && hostStatsFull.hostVideoStats?.encoder == "nvenc-d3d11" && hostStatsFull.hostVideoStats?.serialized == true && hostStatsFull.hostVideoStats?.emptyPackets == 1 && hostStatsFull.hostVideoStats?.bitrateKbps == 66355, "ControlMessage decodes full video.stats")
+            let hostStatsSparse = try Wire.decoder.decode(ControlMessage.self, from: Data(#"{"type":"video.stats","host_video_stats":{"encoder":"libsvtav1","encode_fps":58.2}}"#.utf8))
+            expect(hostStatsSparse.hostVideoStats?.encoder == "libsvtav1" && hostStatsSparse.hostVideoStats?.serialized == false && hostStatsSparse.hostVideoStats?.emptyPackets == 0 && hostStatsSparse.hostVideoStats?.capture == "", "ControlMessage decodes sparse video.stats with Go omitempty")
 
             // FSMessage JSON round-trip + Go omitempty minimal decode
             let helloMsg = FSMessage(

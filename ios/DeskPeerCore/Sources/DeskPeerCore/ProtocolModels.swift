@@ -59,6 +59,7 @@ public enum Wire {
     public static let controlClipboardFilesPull = "clipboard.files.pull"
     public static let controlMouseLock = "mouse_lock"
     public static let controlCursorShape = "cursor.shape"
+    public static let controlVideoStats = "video.stats"
     public static let controlLockOnDisconnect = "session.lock_on_disconnect"
     public static let errorCodeAgentCLI = "agent_cli_failed"
     public static let errorCodeFileTransfer = "file_transfer_failed"
@@ -128,6 +129,7 @@ public enum ControlMessageType {
     public static let clipboardFilesReady = Wire.controlClipboardFilesReady
     public static let clipboardFilesPull = Wire.controlClipboardFilesPull
     public static let mouseLock = Wire.controlMouseLock
+    public static let videoStats = Wire.controlVideoStats
 }
 
 public struct Envelope: Codable, Sendable {
@@ -1953,6 +1955,78 @@ public struct ClipboardFileMeta: Codable, Sendable, Equatable {
     }
 }
 
+public struct HostVideoStats: Codable, Sendable, Equatable {
+    public var encoder: String
+    public var capture: String
+    public var serialized: Bool
+    public var targetFps: Int
+    public var encodeFps: Double
+    public var captureFps: Double
+    public var repeatFps: Double
+    public var emptyPackets: UInt64
+    public var encodeMeanMs: Double
+    public var encodeP95Ms: Double
+    public var captureMeanMs: Double
+    public var bitrateKbps: Int
+
+    enum CodingKeys: String, CodingKey {
+        case encoder, capture, serialized
+        case targetFps = "target_fps"
+        case encodeFps = "encode_fps"
+        case captureFps = "capture_fps"
+        case repeatFps = "repeat_fps"
+        case emptyPackets = "empty_packets"
+        case encodeMeanMs = "encode_mean_ms"
+        case encodeP95Ms = "encode_p95_ms"
+        case captureMeanMs = "capture_mean_ms"
+        case bitrateKbps = "bitrate_kbps"
+    }
+
+    public init(
+        encoder: String = "",
+        capture: String = "",
+        serialized: Bool = false,
+        targetFps: Int = 0,
+        encodeFps: Double = 0,
+        captureFps: Double = 0,
+        repeatFps: Double = 0,
+        emptyPackets: UInt64 = 0,
+        encodeMeanMs: Double = 0,
+        encodeP95Ms: Double = 0,
+        captureMeanMs: Double = 0,
+        bitrateKbps: Int = 0
+    ) {
+        self.encoder = encoder
+        self.capture = capture
+        self.serialized = serialized
+        self.targetFps = targetFps
+        self.encodeFps = encodeFps
+        self.captureFps = captureFps
+        self.repeatFps = repeatFps
+        self.emptyPackets = emptyPackets
+        self.encodeMeanMs = encodeMeanMs
+        self.encodeP95Ms = encodeP95Ms
+        self.captureMeanMs = captureMeanMs
+        self.bitrateKbps = bitrateKbps
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        encoder = try c.decodeIfPresent(String.self, forKey: .encoder) ?? ""
+        capture = try c.decodeIfPresent(String.self, forKey: .capture) ?? ""
+        serialized = try c.decodeIfPresent(Bool.self, forKey: .serialized) ?? false
+        targetFps = try c.decodeIfPresent(Int.self, forKey: .targetFps) ?? 0
+        encodeFps = try c.decodeIfPresent(Double.self, forKey: .encodeFps) ?? 0
+        captureFps = try c.decodeIfPresent(Double.self, forKey: .captureFps) ?? 0
+        repeatFps = try c.decodeIfPresent(Double.self, forKey: .repeatFps) ?? 0
+        emptyPackets = try c.decodeIfPresent(UInt64.self, forKey: .emptyPackets) ?? 0
+        encodeMeanMs = try c.decodeIfPresent(Double.self, forKey: .encodeMeanMs) ?? 0
+        encodeP95Ms = try c.decodeIfPresent(Double.self, forKey: .encodeP95Ms) ?? 0
+        captureMeanMs = try c.decodeIfPresent(Double.self, forKey: .captureMeanMs) ?? 0
+        bitrateKbps = try c.decodeIfPresent(Int.self, forKey: .bitrateKbps) ?? 0
+    }
+}
+
 public struct ControlMessage: Codable, Sendable {
     public var type: String
     public var monitors: [MonitorInfo]?
@@ -1961,6 +2035,7 @@ public struct ControlMessage: Codable, Sendable {
     public var locked: Bool?
     public var video: VideoSettings?
     public var videoCaps: VideoCodecCapabilities?
+    public var hostVideoStats: HostVideoStats?
     public var transport: String?
     public var relay: Bool?
     public var codec: String?
@@ -1986,6 +2061,7 @@ public struct ControlMessage: Codable, Sendable {
         case type, monitors, enabled, locked, video, transport, relay, codec, codecs, message, code, sent, total, permissions, action
         case monitorId = "monitor_id"
         case videoCaps = "video_caps"
+        case hostVideoStats = "host_video_stats"
         case fileId = "file_id"
         case fileName = "file_name"
         case filePath = "file_path"
@@ -2021,6 +2097,7 @@ public struct ControlMessage: Codable, Sendable {
         systemActions: [String]? = nil,
         locked: Bool? = nil,
         videoCaps: VideoCodecCapabilities? = nil,
+        hostVideoStats: HostVideoStats? = nil,
         fileCount: Int? = nil,
         clipboardOfferId: String? = nil,
         clipboardBatchId: String? = nil,
@@ -2034,6 +2111,7 @@ public struct ControlMessage: Codable, Sendable {
         self.locked = locked
         self.video = video
         self.videoCaps = videoCaps
+        self.hostVideoStats = hostVideoStats
         self.transport = transport
         self.relay = relay
         self.codec = codec
@@ -2065,6 +2143,7 @@ public struct ControlMessage: Codable, Sendable {
         locked = try c.decodeIfPresent(Bool.self, forKey: .locked)
         video = try c.decodeIfPresent(VideoSettings.self, forKey: .video)
         videoCaps = try c.decodeIfPresent(VideoCodecCapabilities.self, forKey: .videoCaps)
+        hostVideoStats = try c.decodeIfPresent(HostVideoStats.self, forKey: .hostVideoStats)
         transport = try c.decodeIfPresent(String.self, forKey: .transport)
         relay = try c.decodeIfPresent(Bool.self, forKey: .relay)
         codec = try c.decodeIfPresent(String.self, forKey: .codec)

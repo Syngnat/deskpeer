@@ -166,6 +166,8 @@ type controllerSession struct {
 	videoChroma444Active       atomic.Bool
 	measuredRTTMicros          atomic.Int64
 	measuredJitterMicros       atomic.Int64
+	hostVideoStats             atomic.Pointer[protocol.HostVideoStats]
+	hostVideoStatsAt           atomic.Int64
 	videoSettings              protocol.VideoSettings
 	videoDecoderStarted        bool
 	videoDecoderCodec          protocol.VideoCodec
@@ -876,11 +878,13 @@ func (cs *controllerSession) handleControl(data []byte) {
 			cs.videoFallbackPending.Store(false)
 			if oldTransport != message.Transport || oldCodec != activeCodec || oldWidth != newWidth || oldHeight != newHeight {
 				cs.videoDecoderFailures.Store(0)
+				cs.clearHostVideoStats()
 			}
 			go cs.syncVideoDecoder()
 		} else {
 			cs.videoFallbackPending.Store(false)
 			cs.videoDecoderFailures.Store(0)
+			cs.clearHostVideoStats()
 			go cs.stopVideoDecoder()
 			cs.setVideoStatus(tr("Remote RTP video is unavailable."))
 		}
@@ -907,6 +911,8 @@ func (cs *controllerSession) handleControl(data []byte) {
 				}
 			})
 		}
+	case protocol.ControlVideoStats:
+		cs.updateHostVideoStats(message.HostVideoStats)
 	case protocol.ControlCursor:
 		cs.mu.Lock()
 		prevShape := cs.remoteCursorShape

@@ -168,3 +168,46 @@ func TestControlClipboardFilesRoundTrip(t *testing.T) {
 		t.Fatalf("decoded ready = %#v", gotReady)
 	}
 }
+
+func TestControlHostVideoStatsRoundTripAndOmitEmpty(t *testing.T) {
+	full := ControlMessage{
+		Type: ControlVideoStats,
+		HostVideoStats: &HostVideoStats{
+			Encoder:       "nvenc-d3d11",
+			Capture:       "dxgi-d3d11-zerocopy",
+			Serialized:    true,
+			TargetFPS:     60,
+			EncodeFPS:     59.8,
+			CaptureFPS:    12.4,
+			RepeatFPS:     47.4,
+			EmptyPackets:  2,
+			EncodeMeanMs:  1.6,
+			EncodeP95Ms:   2.9,
+			CaptureMeanMs: 2.1,
+			BitrateKbps:   66355,
+		},
+	}
+	raw, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got ControlMessage
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Type != ControlVideoStats || got.HostVideoStats == nil {
+		t.Fatalf("decoded = %#v", got)
+	}
+	if *got.HostVideoStats != *full.HostVideoStats {
+		t.Fatalf("decoded host_video_stats = %#v, want %#v", *got.HostVideoStats, *full.HostVideoStats)
+	}
+
+	// Sparse payload with Go omitempty zero fields omitted must decode cleanly.
+	var sparse ControlMessage
+	if err := json.Unmarshal([]byte(`{"type":"video.stats","host_video_stats":{"encoder":"libsvtav1","capture":"dxgi","encode_fps":58.5}}`), &sparse); err != nil {
+		t.Fatal(err)
+	}
+	if sparse.HostVideoStats == nil || sparse.HostVideoStats.Encoder != "libsvtav1" || sparse.HostVideoStats.Serialized || sparse.HostVideoStats.EmptyPackets != 0 {
+		t.Fatalf("decoded sparse = %#v", sparse)
+	}
+}
