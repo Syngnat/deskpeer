@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.32
+
+### 中文
+
+- **修复**：修复 iOS 端进入设置页面时的闪退隐患，拆分超长页面结构并收敛弹窗呈现逻辑，提升在 iOS 16 及自签设备上的稳定性。
+- **优化**：加固 iOS 设置页中继节点测速与更新镜像源测速的后台并发安全性，避免切换页面时因异步测速或异常进度值触发崩溃。
+
+#### 技术细节
+
+- iOS 设置页视图拆分与单一弹窗收敛（L-166）：将 `SettingsView`（原 39 项平铺 `VStack`）、`N4SettingsView`（16 项卡片）、`N4UpdateProxyCard`（12 项）、`UpdateProxyCard`（11 项）与 `UpdatePromptSheet`（11 项）拆分为独立区块子视图，消除 Xcode 16 面向 `iOS 16.0` 的 `>10` 项参数包 `TupleView` 与多层栈分配；将三套设置页（`SettingsView` / `N4SettingsView` / `MinimalMeView`）的多 `.sheet` 堆叠与内嵌 `.sheet` 统一收敛为顶层单一 `.sheet(item:)` 并显式透传主题环境。
+- 并发网络探测与数值防御（L-166）：`TurnNodeProber` 移除 `attributes: .concurrent` 共享队列，改为每个 `ProbeConnectionSession` 独立串行 `DispatchQueue` 并在该队列串行释放 `NWConnection`；`UpdateMirrorPolicy` 改用线程安全 `strerror_r`、启用 `SO_NOSIGPIPE` 与单调时钟并新增 `clampedProgress`/`progressPercent`；`UpdateSourceBlock` / `N4UpdateSourceBlock` 改用 `.task` 异步触发测速；`L10n.f` 全量将 64 位 `Int` 占位符由 `%d` 修正为 `%ld`；配套新增 `internal/repoguard/ios_availability_test.go` 3 项静态守卫与 `DeskPeerCore` 回归用例。
+
+### English
+
+- **Fixed**: fixed crash hazards when opening Settings on iOS by breaking up oversized view containers and consolidating modal sheets for better stability on iOS 16 and sideloaded devices.
+- **Improved**: hardened background relay and update-mirror probing concurrency and progress clamping on iOS Settings to prevent crashes during tab transitions.
+
+#### Technical Details
+
+- iOS Settings view decomposition & single-sheet consolidation (L-166): refactored `SettingsView` (previously 39 flat children), `N4SettingsView` (16-child card), `N4UpdateProxyCard` (12), `UpdateProxyCard` (11), and `UpdatePromptSheet` (11) into section subviews (`<= 8` direct children per container) to avoid >10-element parameter-pack `TupleView` expansion on `iOS 16.0` deployment targets; consolidated stacked and nested `.sheet` modifiers across `SettingsView`, `N4SettingsView`, and `MinimalMeView` into a single top-level `.sheet(item:)` with explicit palette/theme environment propagation.
+- Concurrent probing & formatting hardening (L-166): replaced `TurnNodeProber`'s `.concurrent` queue with a dedicated serial `DispatchQueue` per `ProbeConnectionSession` and serialized `NWConnection` teardown; replaced `strerror` with thread-safe `strerror_r` plus `SO_NOSIGPIPE`, monotonic RTT timing, and `clampedProgress`/`progressPercent` in `UpdateSourceConfig`; switched `UpdateSourceBlock` / `N4UpdateSourceBlock` to `.task`; standardized `L10n.f` Swift `Int` specifiers from `%d` to `%ld`; added 3 static guards in `internal/repoguard/ios_availability_test.go` and unit tests in `DeskPeerCore`.
+
 ## 0.1.31
 
 ### 中文
