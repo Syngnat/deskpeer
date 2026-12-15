@@ -1964,6 +1964,7 @@ public struct HostVideoStats: Codable, Sendable, Equatable {
     public var captureFps: Double
     public var repeatFps: Double
     public var emptyPackets: UInt64
+    public var pipeDropped: UInt64
     public var encodeMeanMs: Double
     public var encodeP95Ms: Double
     public var captureMeanMs: Double
@@ -1976,6 +1977,7 @@ public struct HostVideoStats: Codable, Sendable, Equatable {
         case captureFps = "capture_fps"
         case repeatFps = "repeat_fps"
         case emptyPackets = "empty_packets"
+        case pipeDropped = "pipe_dropped"
         case encodeMeanMs = "encode_mean_ms"
         case encodeP95Ms = "encode_p95_ms"
         case captureMeanMs = "capture_mean_ms"
@@ -1991,6 +1993,7 @@ public struct HostVideoStats: Codable, Sendable, Equatable {
         captureFps: Double = 0,
         repeatFps: Double = 0,
         emptyPackets: UInt64 = 0,
+        pipeDropped: UInt64 = 0,
         encodeMeanMs: Double = 0,
         encodeP95Ms: Double = 0,
         captureMeanMs: Double = 0,
@@ -2004,6 +2007,7 @@ public struct HostVideoStats: Codable, Sendable, Equatable {
         self.captureFps = captureFps
         self.repeatFps = repeatFps
         self.emptyPackets = emptyPackets
+        self.pipeDropped = pipeDropped
         self.encodeMeanMs = encodeMeanMs
         self.encodeP95Ms = encodeP95Ms
         self.captureMeanMs = captureMeanMs
@@ -2020,6 +2024,7 @@ public struct HostVideoStats: Codable, Sendable, Equatable {
         captureFps = try c.decodeIfPresent(Double.self, forKey: .captureFps) ?? 0
         repeatFps = try c.decodeIfPresent(Double.self, forKey: .repeatFps) ?? 0
         emptyPackets = try c.decodeIfPresent(UInt64.self, forKey: .emptyPackets) ?? 0
+        pipeDropped = try c.decodeIfPresent(UInt64.self, forKey: .pipeDropped) ?? 0
         encodeMeanMs = try c.decodeIfPresent(Double.self, forKey: .encodeMeanMs) ?? 0
         encodeP95Ms = try c.decodeIfPresent(Double.self, forKey: .encodeP95Ms) ?? 0
         captureMeanMs = try c.decodeIfPresent(Double.self, forKey: .captureMeanMs) ?? 0

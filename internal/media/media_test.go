@@ -256,8 +256,11 @@ func TestProbeNativeEncoderAndDecoder(t *testing.T) {
 		if b444, ok444 := ProbeNativeDecoder(CodecH264, true); ok444 || b444 != "" {
 			t.Fatalf("ProbeNativeDecoder(h264, 444) = (%q, %v), want (\"\", false)", b444, ok444)
 		}
-		if av1b, av1ok := ProbeNativeDecoder(CodecAV1, false); av1ok || av1b != "" {
-			t.Fatalf("ProbeNativeDecoder(av1) = (%q, %v), want (\"\", false)", av1b, av1ok)
+		if av1b444, av1ok444 := ProbeNativeDecoder(CodecAV1, true); av1ok444 || av1b444 != "" {
+			t.Fatalf("ProbeNativeDecoder(av1, 444) = (%q, %v), want (\"\", false)", av1b444, av1ok444)
+		}
+		if av1b, av1ok := ProbeNativeDecoder(CodecAV1, false); av1ok && av1b != "videotoolbox" {
+			t.Fatalf("ProbeNativeDecoder(av1) = (%q, %v), want (\"videotoolbox\", true) when HW AV1 decode is supported", av1b, av1ok)
 		}
 		// HEVC 4:4:4 decoder probe must either report real hardware support or fail cleanly.
 		_, _ = ProbeNativeDecoder(CodecHEVC, true)

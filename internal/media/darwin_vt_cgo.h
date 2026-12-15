@@ -77,6 +77,26 @@ int deskpeer_vt_decoder_decode(
 	int *pixFmtOut,
 	int *statusOut
 );
+int deskpeer_vt_decoder_decode_av1(
+	void *handle,
+	const uint8_t *obuSample,
+	size_t obuSampleLen,
+	const uint8_t *av1c,
+	size_t av1cLen,
+	int seqWidth,
+	int seqHeight,
+	int fullRange,
+	int colorPrimaries,
+	int transferCharacteristics,
+	int matrixCoefficients,
+	int64_t ptsNs,
+	int isKeyframe,
+	uintptr_t *pixelBufferOut,
+	int *widthOut,
+	int *heightOut,
+	int *pixFmtOut,
+	int *statusOut
+);
 int deskpeer_vt_decoder_reset(void *handle);
 void deskpeer_vt_decoder_destroy(void *handle);
 

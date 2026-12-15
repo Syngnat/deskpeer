@@ -181,6 +181,7 @@ func TestControlHostVideoStatsRoundTripAndOmitEmpty(t *testing.T) {
 			CaptureFPS:    12.4,
 			RepeatFPS:     47.4,
 			EmptyPackets:  2,
+			PipeDropped:   5,
 			EncodeMeanMs:  1.6,
 			EncodeP95Ms:   2.9,
 			CaptureMeanMs: 2.1,

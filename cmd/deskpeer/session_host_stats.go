@@ -70,7 +70,13 @@ func formatHostVideoStatsLine(stats *protocol.HostVideoStats, age time.Duration)
 			fpsPart += fmt.Sprintf(" / %d target", stats.TargetFPS)
 		}
 		if stats.CaptureFPS > 0 || stats.RepeatFPS > 0 || stats.EmptyPackets > 0 {
-			fpsPart += fmt.Sprintf(" (fresh %.1f / repeat %.1f, empty %d)", stats.CaptureFPS, stats.RepeatFPS, stats.EmptyPackets)
+			fpsPart += fmt.Sprintf(" (fresh %.1f / repeat %.1f, empty %d", stats.CaptureFPS, stats.RepeatFPS, stats.EmptyPackets)
+			if stats.PipeDropped > 0 {
+				fpsPart += fmt.Sprintf(", pipeDrop %d", stats.PipeDropped)
+			}
+			fpsPart += ")"
+		} else if stats.PipeDropped > 0 {
+			fpsPart += fmt.Sprintf(" (pipeDrop %d)", stats.PipeDropped)
 		}
 		parts = append(parts, fpsPart)
 	}

@@ -47,6 +47,18 @@ func resolveSVTAV1AutoSpeedForHost(requested string, width, height, fps, downgra
 	if speed := protocol.NormalizeEncoderSpeed(requested); speed != "" {
 		return speed
 	}
+	effFPS := fps
+	if effFPS <= 0 {
+		effFPS = 60
+	}
+	const ref1080p60 = int64(1920) * 1080 * 60
+	if int64(width)*int64(height)*int64(effFPS) > ref1080p60 && arch != "arm64" && isMotionGamingMode(chroma444, effFPS) {
+		// On x86_64 laptops, explicit 2K60/4K60 software SVT-AV1 starts at
+		// preset 12 (Fast) instead of preset 11 (Balanced) so short 2-4s window
+		// drags or popup redraws do not dip to ~35-40 fps before the 9s
+		// throughput tracker reacts.
+		return protocol.EncoderSpeedFast
+	}
 	startSpeed := autoEncoderSpeedForChroma(width, height, fps, cpus, arch, chroma444)
 	if isMotionGamingMode(chroma444, fps) && startSpeed == protocol.EncoderSpeedQuality {
 		svtOrder := []string{
@@ -276,6 +288,7 @@ func rewriteSVTAV1MotionParams(params string, motion bool) string {
 	}
 	params = strings.ReplaceAll(params, "scm=0", "scm=2")
 	params = strings.ReplaceAll(params, "tile-columns=2", "tile-columns=1")
+	params = strings.ReplaceAll(params, "tile-rows=2", "tile-rows=1")
 	return params
 }
 

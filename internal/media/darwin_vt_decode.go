@@ -221,18 +221,68 @@ func (d *darwinVTDecoder) Decode(ctx context.Context, accessUnit []byte, pts tim
 	}
 	var pb C.uintptr_t
 	var w, h, pixFmt, st C.int
-	rc := C.deskpeer_vt_decoder_decode(
-		d.handle,
-		(*C.uint8_t)(unsafe.Pointer(&accessUnit[0])),
-		C.size_t(len(accessUnit)),
-		C.int64_t(pts.Nanoseconds()),
-		isKey,
-		&pb,
-		&w,
-		&h,
-		&pixFmt,
-		&st,
-	)
+	var rc C.int
+	if d.cfg.Codec == CodecAV1 {
+		seqCfg, hasSeq := ParseAV1SequenceHeader(accessUnit)
+		sample, hasFrame := NormalizeAV1AccessUnitForVT(accessUnit)
+		if !hasSeq && !hasFrame {
+			return nil, nil
+		}
+		var samplePtr *C.uint8_t
+		var sampleLen C.size_t
+		if hasFrame && len(sample) > 0 {
+			samplePtr = (*C.uint8_t)(unsafe.Pointer(&sample[0]))
+			sampleLen = C.size_t(len(sample))
+		}
+		var av1cPtr *C.uint8_t
+		var av1cLen C.size_t
+		var seqW, seqH, fullRange, cp, tc, mc C.int
+		if hasSeq && len(seqCfg.AV1C) >= 4 {
+			av1cPtr = (*C.uint8_t)(unsafe.Pointer(&seqCfg.AV1C[0]))
+			av1cLen = C.size_t(len(seqCfg.AV1C))
+			seqW = C.int(seqCfg.Width)
+			seqH = C.int(seqCfg.Height)
+			if seqCfg.FullRange {
+				fullRange = 1
+			}
+			cp = C.int(seqCfg.ColorPrimaries)
+			tc = C.int(seqCfg.TransferCharacteristics)
+			mc = C.int(seqCfg.MatrixCoefficients)
+		}
+		rc = C.deskpeer_vt_decoder_decode_av1(
+			d.handle,
+			samplePtr,
+			sampleLen,
+			av1cPtr,
+			av1cLen,
+			seqW,
+			seqH,
+			fullRange,
+			cp,
+			tc,
+			mc,
+			C.int64_t(pts.Nanoseconds()),
+			isKey,
+			&pb,
+			&w,
+			&h,
+			&pixFmt,
+			&st,
+		)
+	} else {
+		rc = C.deskpeer_vt_decoder_decode(
+			d.handle,
+			(*C.uint8_t)(unsafe.Pointer(&accessUnit[0])),
+			C.size_t(len(accessUnit)),
+			C.int64_t(pts.Nanoseconds()),
+			isKey,
+			&pb,
+			&w,
+			&h,
+			&pixFmt,
+			&st,
+		)
+	}
 	if rc < 0 {
 		if pb != 0 {
 			C.deskpeer_vt_pixel_buffer_release(pb)

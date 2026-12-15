@@ -154,9 +154,12 @@ func TestDarwinVideoToolboxBackToBackControlsWithoutRestartAndRouteBProbes(t *te
 			t.Fatalf("ProbeNativeEncoder(av1) on darwin = (%q, %v), want (\"\", false)", b, ok)
 		}
 	}
-	if b, ok := ProbeNativeDecoder(CodecAV1, false); ok || b != "" {
+	if b, ok := ProbeNativeDecoder(CodecAV1, false); ok && runtime.GOOS == "darwin" && b != "videotoolbox" {
+		t.Fatalf("ProbeNativeDecoder(av1, false) on darwin = (%q, %v), want videotoolbox when hardware AV1 decode is available", b, ok)
+	}
+	if b, ok := ProbeNativeDecoder(CodecAV1, true); ok || b != "" {
 		if runtime.GOOS == "darwin" {
-			t.Fatalf("ProbeNativeDecoder(av1, false) on darwin = (%q, %v), want (\"\", false)", b, ok)
+			t.Fatalf("ProbeNativeDecoder(av1, true) on darwin = (%q, %v), want (\"\", false)", b, ok)
 		}
 	}
 

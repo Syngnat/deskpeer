@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.29
+
+### 中文
+
+- **优化**：为 macOS Apple Silicon（M3 / M4 及以上）接入原生 VideoToolbox AV1 硬件解码与零拷贝画面直出，大幅降低 2K/4K AV1 延迟与主线程开销。
+- **修复**：修复 2K/4K 下仅使用 AV1 编码时打开弹窗或拖拽窗口掉帧卡顿的问题，优化软编 AV1 并行分块、预设档位与码率上限。
+- **改进**：会话诊断报告新增软件编码档位与宿主管道丢帧指标，便于直观定位高分辨率软编瓶颈。
+
+#### 技术细节
+
+- macOS 原生 VideoToolbox AV1 硬件解码与零拷贝直出（L-163）：新增 `internal/media/av1_obu.go` 解析 `OBU_SEQUENCE_HEADER` 生成 ISO BMFF `av1C` 配置记录并做零分配 OBU 规范化；更新 `internal/media/{darwin_vt_cgo.h,darwin_vt_decode_cgo.m,darwin_vt_decode.go}` 支持 `DESKPEER_VT_CODEC_AV1`（经 `VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)` 自动识别 M3/M4+ 硬件解码，Intel/M1/M2 保持回退 FFmpeg），解码直接产出 `IOSurface` NV12 进入 `metal-cametallayer` 直通（M4 实测 2560×1440 SVT-AV1 解码 `mean=1.05ms / p95=1.47ms`，不再退回 FFmpeg `hwdownload` 与 4K UI 重绘）。
+- 2K/4K `libsvtav1` 运动负载调优（L-163）：`cmd/deskpeer-agent/video_policy.go` 将 `libsvtav1` 超过 1080p 的 CBR 上限收敛至 1440p60 `24 Mbps` / 4K60 `36 Mbps`（按帧率线性缩放），并在 `width >= 2048` 运动模式下启用 `tile-columns=2:tile-rows=2`（16 并行 tile）；`cmd/deskpeer-agent/video_encoder_speed.go` 在 x86_64 宿主超过 1080p60 时默认以 `fast`（preset 12）起步，消除 2–4 秒弹窗与拖拽窗口期间的瞬时掉帧。
+- 宿主 FFmpeg 管道丢帧与编码档位遥测（L-163）：在 Go `internal/protocol/datachannel.go`、Android `ProtocolModels.kt` 与 iOS `ProtocolModels.swift` 为 `HostVideoStats` 新增可选字段 `pipe_dropped`（完整 `omitempty` 兼容）；`cmd/deskpeer-agent/video_rtp_common.go` 上报 `encoder/speed` 与 `asyncRawPipeWriter.DroppedFrames()` 窗口增量，`cmd/deskpeer/session_host_stats.go` 在诊断报告中渲染 `pipeDrop`。
+
+### English
+
+- **Improved**: added native macOS VideoToolbox AV1 hardware decoding with zero-copy GPU direct display on Apple Silicon (M3/M4+), slashing 2K/4K AV1 latency and UI-thread load.
+- **Fixed**: fixed frame drops and stutter when opening popups or dragging windows under 2K/4K AV1 by tuning software AV1 parallel tiles, startup preset, and bitrate ceiling.
+- **Improved**: added software encoder speed tier and host pipe-drop telemetry to Session Diagnostics for clearer high-resolution bottleneck visibility.
+
+#### Technical Details
+
+- macOS native VideoToolbox AV1 hardware decode & direct display (L-163): added pure-Go `internal/media/av1_obu.go` to parse `OBU_SEQUENCE_HEADER` into ISO BMFF `av1C` records with zero-allocation OBU normalization, and wired `DESKPEER_VT_CODEC_AV1` in `internal/media/{darwin_vt_cgo.h,darwin_vt_decode_cgo.m,darwin_vt_decode.go}` (`VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)` gates M3/M4+ hardware while Intel/M1/M2 fall back to FFmpeg), emitting zero-copy `IOSurface` NV12 surfaces to `metal-cametallayer` (measured `mean=1.05ms / p95=1.47ms` on Apple M4 2560×1440 SVT-AV1).
+- 2K/4K `libsvtav1` motion tuning (L-163): capped `libsvtav1` CBR quality ceiling above 1080p in `cmd/deskpeer-agent/video_policy.go` to `24 Mbps` at 1440p60 / `36 Mbps` at 4K60 (FPS-scaled) and enabled `tile-columns=2:tile-rows=2` (16 parallel tiles) at `width >= 2048`; updated `resolveSVTAV1AutoSpeedForHost` in `cmd/deskpeer-agent/video_encoder_speed.go` to start x86_64 hosts above 1080p60 at `fast` (preset 12) so 2–4s popup/drag bursts hold 60 fps.
+- Host FFmpeg speed-tier & pipe-drop telemetry (L-163): added optional `pipe_dropped` to `HostVideoStats` across Go `internal/protocol/datachannel.go`, Android `ProtocolModels.kt`, and iOS `ProtocolModels.swift` with `omitempty` parity tests, reported `encoder/speed` and `asyncRawPipeWriter.DroppedFrames()` deltas in `cmd/deskpeer-agent/video_rtp_common.go`, and formatted `pipeDrop` in `cmd/deskpeer/session_host_stats.go`.
+
 ## 0.1.28
 
 ### 中文

@@ -10,6 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef kCMVideoCodecType_AV1
+#define kCMVideoCodecType_AV1 ((CMVideoCodecType)0x61763031)
+#endif
+
 typedef struct {
 	OSStatus status;
 	CVImageBufferRef image;
@@ -29,6 +33,8 @@ typedef struct {
 	size_t ppsLen;
 	uint8_t *vps;
 	size_t vpsLen;
+	uint8_t *av1c;
+	size_t av1cLen;
 } DeskPeerVTDecoder;
 
 static void deskpeer_vt_decode_cb(
@@ -131,8 +137,13 @@ void *deskpeer_vt_decoder_create(int codec, int width, int height, int chroma444
 		cmCodec = kCMVideoCodecType_H264;
 	} else if (codec == DESKPEER_VT_CODEC_HEVC) {
 		cmCodec = kCMVideoCodecType_HEVC;
+	} else if (codec == DESKPEER_VT_CODEC_AV1) {
+		if (chroma444) {
+			if (statusOut) *statusOut = kVTPropertyNotSupportedErr;
+			return NULL;
+		}
+		cmCodec = kCMVideoCodecType_AV1;
 	} else {
-		// AV1 OBU -> CMSampleBuffer parsing is not wired in this decoder yet.
 		if (statusOut) *statusOut = kVTCouldNotFindVideoDecoderErr;
 		return NULL;
 	}
@@ -252,6 +263,172 @@ static OSStatus deskpeer_vt_ensure_session(DeskPeerVTDecoder *dec, CMFormatDescr
 		dec->session = session;
 	}
 	return st;
+}
+
+static CFStringRef deskpeer_vt_av1_primaries(int cp) {
+	switch (cp) {
+	case 5:
+		return kCMFormatDescriptionColorPrimaries_EBU_3213;
+	case 6:
+		return kCMFormatDescriptionColorPrimaries_SMPTE_C;
+	case 9:
+		return kCMFormatDescriptionColorPrimaries_ITU_R_2020;
+	default:
+		return kCMFormatDescriptionColorPrimaries_ITU_R_709_2;
+	}
+}
+
+static CFStringRef deskpeer_vt_av1_transfer(int tc) {
+	switch (tc) {
+	case 13:
+		return kCMFormatDescriptionTransferFunction_sRGB;
+	case 16:
+		return kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ;
+	case 18:
+		return kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG;
+	default:
+		return kCMFormatDescriptionTransferFunction_ITU_R_709_2;
+	}
+}
+
+static CFStringRef deskpeer_vt_av1_matrix(int mc) {
+	switch (mc) {
+	case 5:
+	case 6:
+		return kCMFormatDescriptionYCbCrMatrix_ITU_R_601_4;
+	case 9:
+		return kCMFormatDescriptionYCbCrMatrix_ITU_R_2020;
+	default:
+		return kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2;
+	}
+}
+
+static OSStatus deskpeer_vt_create_av1_format_desc(
+	const uint8_t *av1c,
+	size_t av1cLen,
+	int width,
+	int height,
+	int fullRange,
+	int cp,
+	int tc,
+	int mc,
+	CMFormatDescriptionRef *fmtOut
+) {
+	if (!av1c || av1cLen < 4 || width <= 0 || height <= 0 || !fmtOut) {
+		return kCMFormatDescriptionError_InvalidParameter;
+	}
+	CFDataRef av1cData = CFDataCreate(kCFAllocatorDefault, av1c, (CFIndex)av1cLen);
+	if (!av1cData) {
+		return kCMFormatDescriptionError_AllocationFailed;
+	}
+	CFMutableDictionaryRef atoms = CFDictionaryCreateMutable(
+		kCFAllocatorDefault, 1,
+		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
+	);
+	CFDictionarySetValue(atoms, CFSTR("av1C"), av1cData);
+	CFRelease(av1cData);
+
+	CFMutableDictionaryRef exts = CFDictionaryCreateMutable(
+		kCFAllocatorDefault, 5,
+		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
+	);
+	CFDictionarySetValue(exts, kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms, atoms);
+	CFDictionarySetValue(exts, kCMFormatDescriptionExtension_FullRangeVideo, fullRange ? kCFBooleanTrue : kCFBooleanFalse);
+	CFDictionarySetValue(exts, kCMFormatDescriptionExtension_ColorPrimaries, deskpeer_vt_av1_primaries(cp));
+	CFDictionarySetValue(exts, kCMFormatDescriptionExtension_TransferFunction, deskpeer_vt_av1_transfer(tc));
+	CFDictionarySetValue(exts, kCMFormatDescriptionExtension_YCbCrMatrix, deskpeer_vt_av1_matrix(mc));
+	CFRelease(atoms);
+
+	OSStatus st = CMVideoFormatDescriptionCreate(
+		kCFAllocatorDefault,
+		kCMVideoCodecType_AV1,
+		(int32_t)width,
+		(int32_t)height,
+		exts,
+		fmtOut
+	);
+	CFRelease(exts);
+	return st;
+}
+
+// deskpeer_vt_decode_owned_block decodes a CFAllocatorDefault-allocated sample
+// buffer and ALWAYS takes ownership of sampleBuf (freeing it on error or via
+// CMBlockBuffer release).
+static int deskpeer_vt_decode_owned_block(
+	DeskPeerVTDecoder *dec,
+	uint8_t *sampleBuf,
+	size_t sampleLen,
+	int64_t ptsNs,
+	uintptr_t *pixelBufferOut,
+	int *widthOut,
+	int *heightOut,
+	int *pixFmtOut,
+	int *statusOut
+) {
+	CMBlockBufferRef block = NULL;
+	OSStatus st = CMBlockBufferCreateWithMemoryBlock(
+		kCFAllocatorDefault,
+		sampleBuf,
+		sampleLen,
+		kCFAllocatorDefault,
+		NULL,
+		0,
+		sampleLen,
+		0,
+		&block
+	);
+	if (st != noErr || !block) {
+		CFAllocatorDeallocate(kCFAllocatorDefault, sampleBuf);
+		if (statusOut) *statusOut = (int)st;
+		return -5;
+	}
+
+	CMSampleBufferRef sample = NULL;
+	CMSampleTimingInfo timing;
+	timing.duration = kCMTimeInvalid;
+	timing.presentationTimeStamp = CMTimeMake(ptsNs, 1000000000);
+	timing.decodeTimeStamp = kCMTimeInvalid;
+	size_t sampleSize = sampleLen;
+	st = CMSampleBufferCreateReady(kCFAllocatorDefault, block, dec->fmtDesc, 1, 1, &timing, 1, &sampleSize, &sample);
+	CFRelease(block);
+	if (st != noErr || !sample) {
+		if (statusOut) *statusOut = (int)st;
+		return -6;
+	}
+
+	DeskPeerVTDecodeJob job;
+	job.status = noErr;
+	job.image = NULL;
+	VTDecodeInfoFlags infoFlags = 0;
+	st = VTDecompressionSessionDecodeFrame(dec->session, sample, 0, &job, &infoFlags);
+	CFRelease(sample);
+	if (st != noErr) {
+		if (job.image) CFRelease(job.image);
+		if (statusOut) *statusOut = (int)st;
+		return -7;
+	}
+	if (job.status != noErr) {
+		if (job.image) CFRelease(job.image);
+		if (statusOut) *statusOut = (int)job.status;
+		return -8;
+	}
+
+	if (job.image != NULL) {
+		CVPixelBufferRef pb = (CVPixelBufferRef)job.image;
+		if (pixelBufferOut) *pixelBufferOut = (uintptr_t)pb;
+		if (widthOut) *widthOut = (int)CVPixelBufferGetWidth(pb);
+		if (heightOut) *heightOut = (int)CVPixelBufferGetHeight(pb);
+		OSType pf = CVPixelBufferGetPixelFormatType(pb);
+		if (pixFmtOut) {
+			if (pf == kCVPixelFormatType_32BGRA) *pixFmtOut = DESKPEER_PIX_BGRA;
+			else if (pf == kCVPixelFormatType_32RGBA) *pixFmtOut = DESKPEER_PIX_RGBA;
+			else if (pf == kCVPixelFormatType_4444AYpCbCr8) *pixFmtOut = DESKPEER_PIX_AYUV;
+			else if (pf == kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange || pf == kCVPixelFormatType_444YpCbCr8BiPlanarFullRange) *pixFmtOut = DESKPEER_PIX_Y444;
+			else *pixFmtOut = DESKPEER_PIX_NV12;
+		}
+		return 1;
+	}
+	return 0;
 }
 
 int deskpeer_vt_decoder_decode(
@@ -394,70 +571,91 @@ int deskpeer_vt_decoder_decode(
 		return 0;
 	}
 
-	CMBlockBufferRef block = NULL;
-	OSStatus st = CMBlockBufferCreateWithMemoryBlock(
-		kCFAllocatorDefault,
-		avccBuf,
-		avccLen,
-		kCFAllocatorDefault,
-		NULL,
-		0,
-		avccLen,
-		0,
-		&block
+	return deskpeer_vt_decode_owned_block(
+		dec, avccBuf, avccLen, ptsNs,
+		pixelBufferOut, widthOut, heightOut, pixFmtOut, statusOut
 	);
-	if (st != noErr || !block) {
-		CFAllocatorDeallocate(kCFAllocatorDefault, avccBuf);
-		if (statusOut) *statusOut = (int)st;
-		return -5;
+}
+
+int deskpeer_vt_decoder_decode_av1(
+	void *handle,
+	const uint8_t *obuSample,
+	size_t obuSampleLen,
+	const uint8_t *av1c,
+	size_t av1cLen,
+	int seqWidth,
+	int seqHeight,
+	int fullRange,
+	int colorPrimaries,
+	int transferCharacteristics,
+	int matrixCoefficients,
+	int64_t ptsNs,
+	int isKeyframe,
+	uintptr_t *pixelBufferOut,
+	int *widthOut,
+	int *heightOut,
+	int *pixFmtOut,
+	int *statusOut
+) {
+	(void)isKeyframe;
+	if (pixelBufferOut) *pixelBufferOut = 0;
+	if (widthOut) *widthOut = 0;
+	if (heightOut) *heightOut = 0;
+	if (pixFmtOut) *pixFmtOut = DESKPEER_PIX_UNKNOWN;
+	if (statusOut) *statusOut = 0;
+
+	DeskPeerVTDecoder *dec = (DeskPeerVTDecoder *)handle;
+	if (!dec || dec->codec != DESKPEER_VT_CODEC_AV1) {
+		if (statusOut) *statusOut = kVTParameterErr;
+		return -1;
 	}
 
-	CMSampleBufferRef sample = NULL;
-	CMSampleTimingInfo timing;
-	timing.duration = kCMTimeInvalid;
-	timing.presentationTimeStamp = CMTimeMake(ptsNs, 1000000000);
-	timing.decodeTimeStamp = kCMTimeInvalid;
-	size_t sampleSize = avccLen;
-	st = CMSampleBufferCreateReady(kCFAllocatorDefault, block, dec->fmtDesc, 1, 1, &timing, 1, &sampleSize, &sample);
-	CFRelease(block);
-	if (st != noErr || !sample) {
-		if (statusOut) *statusOut = (int)st;
-		return -6;
-	}
-
-	DeskPeerVTDecodeJob job;
-	job.status = noErr;
-	job.image = NULL;
-	VTDecodeInfoFlags infoFlags = 0;
-	st = VTDecompressionSessionDecodeFrame(dec->session, sample, 0, &job, &infoFlags);
-	CFRelease(sample);
-	if (st != noErr) {
-		if (job.image) CFRelease(job.image);
-		if (statusOut) *statusOut = (int)st;
-		return -7;
-	}
-	if (job.status != noErr) {
-		if (job.image) CFRelease(job.image);
-		if (statusOut) *statusOut = (int)job.status;
-		return -8;
-	}
-
-	if (job.image != NULL) {
-		CVPixelBufferRef pb = (CVPixelBufferRef)job.image;
-		if (pixelBufferOut) *pixelBufferOut = (uintptr_t)pb;
-		if (widthOut) *widthOut = (int)CVPixelBufferGetWidth(pb);
-		if (heightOut) *heightOut = (int)CVPixelBufferGetHeight(pb);
-		OSType pf = CVPixelBufferGetPixelFormatType(pb);
-		if (pixFmtOut) {
-			if (pf == kCVPixelFormatType_32BGRA) *pixFmtOut = DESKPEER_PIX_BGRA;
-			else if (pf == kCVPixelFormatType_32RGBA) *pixFmtOut = DESKPEER_PIX_RGBA;
-			else if (pf == kCVPixelFormatType_4444AYpCbCr8) *pixFmtOut = DESKPEER_PIX_AYUV;
-			else if (pf == kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange || pf == kCVPixelFormatType_444YpCbCr8BiPlanarFullRange) *pixFmtOut = DESKPEER_PIX_Y444;
-			else *pixFmtOut = DESKPEER_PIX_NV12;
+	int paramChanged = 0;
+	if (av1c != NULL && av1cLen >= 4 && seqWidth > 0 && seqHeight > 0) {
+		if (deskpeer_bytes_changed(dec->av1c, dec->av1cLen, av1c, av1cLen) || dec->fmtDesc == NULL) {
+			CMFormatDescriptionRef newFmt = NULL;
+			OSStatus fmtSt = deskpeer_vt_create_av1_format_desc(
+				av1c, av1cLen,
+				seqWidth, seqHeight, fullRange,
+				colorPrimaries, transferCharacteristics, matrixCoefficients,
+				&newFmt
+			);
+			if (fmtSt != noErr || newFmt == NULL) {
+				if (statusOut) *statusOut = (int)fmtSt;
+				return -4;
+			}
+			deskpeer_replace_buf(&dec->av1c, &dec->av1cLen, av1c, av1cLen);
+			if (!dec->av1c || dec->av1cLen != av1cLen) {
+				CFRelease(newFmt);
+				return -3;
+			}
+			if (dec->fmtDesc) CFRelease(dec->fmtDesc);
+			dec->fmtDesc = newFmt;
+			paramChanged = 1;
 		}
-		return 1;
 	}
-	return 0;
+
+	if ((paramChanged || dec->session == NULL) && dec->fmtDesc != NULL) {
+		OSStatus sesSt = deskpeer_vt_ensure_session(dec, dec->fmtDesc);
+		if (sesSt != noErr) {
+			if (statusOut) *statusOut = (int)sesSt;
+			return -4;
+		}
+	}
+
+	if (dec->session == NULL || dec->fmtDesc == NULL || obuSample == NULL || obuSampleLen == 0) {
+		return 0;
+	}
+
+	uint8_t *sampleBuf = (uint8_t *)CFAllocatorAllocate(kCFAllocatorDefault, (CFIndex)obuSampleLen, 0);
+	if (!sampleBuf) {
+		return -3;
+	}
+	memcpy(sampleBuf, obuSample, obuSampleLen);
+	return deskpeer_vt_decode_owned_block(
+		dec, sampleBuf, obuSampleLen, ptsNs,
+		pixelBufferOut, widthOut, heightOut, pixFmtOut, statusOut
+	);
 }
 
 int deskpeer_vt_decoder_reset(void *handle) {
@@ -476,6 +674,7 @@ int deskpeer_vt_decoder_reset(void *handle) {
 	free(dec->sps); dec->sps = NULL; dec->spsLen = 0;
 	free(dec->pps); dec->pps = NULL; dec->ppsLen = 0;
 	free(dec->vps); dec->vps = NULL; dec->vpsLen = 0;
+	free(dec->av1c); dec->av1c = NULL; dec->av1cLen = 0;
 	return 0;
 }
 

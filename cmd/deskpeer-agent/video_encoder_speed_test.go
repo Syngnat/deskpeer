@@ -415,3 +415,38 @@ func TestShouldSwitchSVTAV1ToVP9OnStepDownPreventsSCMOffPreset9(t *testing.T) {
 		t.Fatal("cannot switch when VP9 is not negotiated")
 	}
 }
+
+func TestResolveSVTAV1AutoSpeedX86HighResStartsFast(t *testing.T) {
+	// Windows/x86_64 16-thread laptop at 2K60 or 4K60 starts SVT-AV1 at Fast
+	// (preset 12) immediately so brief 2-4s window drags/popups hold 60 fps.
+	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 60, 0, 16, "amd64", false); got != protocol.EncoderSpeedFast {
+		t.Fatalf("x86 16c 1440p60 SVT-AV1 auto speed = %q, want fast", got)
+	}
+	if got := resolveSVTAV1AutoSpeedForHost("", 3840, 2160, 60, 0, 16, "amd64", false); got != protocol.EncoderSpeedFast {
+		t.Fatalf("x86 16c 4K60 SVT-AV1 auto speed = %q, want fast", got)
+	}
+	// 1080p60 on x86_64 keeps Quality (preset 8, SCM on), 1440p30 keeps Quality,
+	// arm64 1440p60 keeps Balanced, and explicit manual speed always wins.
+	if got := resolveSVTAV1AutoSpeedForHost("", 1920, 1080, 60, 0, 16, "amd64", false); got != protocol.EncoderSpeedQuality {
+		t.Fatalf("x86 16c 1080p60 SVT-AV1 auto speed = %q, want quality", got)
+	}
+	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 30, 0, 16, "amd64", false); got != protocol.EncoderSpeedQuality {
+		t.Fatalf("x86 16c 1440p30 SVT-AV1 auto speed = %q, want quality", got)
+	}
+	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 60, 0, 10, "arm64", false); got != protocol.EncoderSpeedBalanced {
+		t.Fatalf("arm64 10c 1440p60 SVT-AV1 auto speed = %q, want balanced", got)
+	}
+	if got := resolveSVTAV1AutoSpeedForHost(protocol.EncoderSpeedBalanced, 2560, 1440, 60, 0, 16, "amd64", false); got != protocol.EncoderSpeedBalanced {
+		t.Fatalf("explicit balanced 1440p60 = %q, want balanced", got)
+	}
+	// Switching 2K60 args to explicit Quality restores tile-columns=1:tile-rows=1 + scm=2.
+	svt2K := videoEncoderArgsWithDimensions(protocol.VideoCodecAV1, "libsvtav1", 2560, 24_000_000, 60, false)
+	svt2KQuality := strings.Join(applyEncoderSpeedForMode(svt2K, "libsvtav1", protocol.EncoderSpeedQuality, false, 60), " ")
+	if !strings.Contains(svt2KQuality, "-preset 8") || !strings.Contains(svt2KQuality, "scm=2:") || !strings.Contains(svt2KQuality, "tile-columns=1:tile-rows=1:") {
+		t.Fatalf("svt 2K60 quality override mismatch: %s", svt2KQuality)
+	}
+	svt2KFast := strings.Join(applyEncoderSpeedForMode(svt2K, "libsvtav1", protocol.EncoderSpeedFast, false, 60), " ")
+	if !strings.Contains(svt2KFast, "-preset 12") || !strings.Contains(svt2KFast, "tile-columns=2:tile-rows=2:") {
+		t.Fatalf("svt 2K60 fast args mismatch: %s", svt2KFast)
+	}
+}
