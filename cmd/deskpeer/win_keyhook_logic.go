@@ -253,7 +253,7 @@ func (cs *controllerSession) canCaptureWinKey() bool {
 	if cs.app != nil && cs.app.sessionClosePromptOpen {
 		return false
 	}
-	if cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen {
+	if cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen || cs.codecPrompt.open {
 		return false
 	}
 	if !cs.inputChannelOpen() || !cs.permissionSnapshot().Keyboard {

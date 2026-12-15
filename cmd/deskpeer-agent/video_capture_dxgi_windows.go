@@ -259,7 +259,7 @@ func startVideoCaptureWithRelayCap(
 				}
 			}
 			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, entry.desktop, func(stdin io.WriteCloser) error {
-				lastFrame, readErr, pumpErr := pumpDXGIFramesWithSeedFormat(pumpCtx, entry.stream, entry.width, entry.height, pixFmt, monitor.RefreshRate, fps, keepaliveInterval, stdin, seedFrame)
+				lastFrame, readErr, pumpErr := pumpDXGIFramesWithAdaptiveCadence(pumpCtx, entry.stream, entry.width, entry.height, pixFmt, monitor.RefreshRate, fps, keepaliveInterval, stdin, seedFrame, isSoftwareVideoEncoder(encoder))
 				if readErr != nil {
 					if cache != nil {
 						cache.invalidate(entry)
@@ -308,12 +308,17 @@ func pumpDXGIFramesWithSeed(ctx context.Context, stream dxgiWarmStream, width, h
 }
 
 func pumpDXGIFramesWithSeedFormat(ctx context.Context, stream dxgiWarmStream, width, height int, pixelFormat string, refreshHz, fps int, keepaliveInterval time.Duration, stdin io.WriteCloser, seedFrame []byte) (lastFrame []byte, captureErr error, err error) {
+	return pumpDXGIFramesWithAdaptiveCadence(ctx, stream, width, height, pixelFormat, refreshHz, fps, keepaliveInterval, stdin, seedFrame, false)
+}
+
+func pumpDXGIFramesWithAdaptiveCadence(ctx context.Context, stream dxgiWarmStream, width, height int, pixelFormat string, refreshHz, fps int, keepaliveInterval time.Duration, stdin io.WriteCloser, seedFrame []byte, adaptiveCadence bool) (lastFrame []byte, captureErr error, err error) {
 	frameInterval := time.Second / time.Duration(max(fps, 1))
 	if keepaliveInterval <= 0 || keepaliveInterval > frameInterval {
 		keepaliveInterval = frameInterval
 	}
 	pacer := newRawFramePacerForRefresh(keepaliveInterval, refreshHz, fps)
 	maxTimeoutMs := pacer.maxReadTimeoutMs(40)
+	cadence := newAdaptivePipeCadence(fps, adaptiveCadence)
 	observer := rawFrameObserverFromContext(ctx)
 	if pixelFormat == "nv12" {
 		observer = rawNV12FrameObserverFromContext(ctx)
@@ -407,6 +412,10 @@ func pumpDXGIFramesWithSeedFormat(ctx context.Context, stream dxgiWarmStream, wi
 			}
 			pendingSlot = -1
 			pacer.markEmitted(emitNow)
+			if nextInterval, changed := cadence.observe(emitNow, writer.EnqueuedFrames(), writer.DroppedFrames()); changed {
+				pacer.setInterval(nextInterval)
+				maxTimeoutMs = pacer.maxReadTimeoutMs(40)
+			}
 			continue
 		}
 		lastBuf, repErr := writer.repeatLatest()
@@ -421,6 +430,10 @@ func pumpDXGIFramesWithSeedFormat(ctx context.Context, stream dxgiWarmStream, wi
 				observer(lastBuf, width, height, stream.ProtectedContentMaskedOut())
 			}
 			pacer.markEmittedRepeat(emitNow)
+			if nextInterval, changed := cadence.observe(emitNow, writer.EnqueuedFrames(), writer.DroppedFrames()); changed {
+				pacer.setInterval(nextInterval)
+				maxTimeoutMs = pacer.maxReadTimeoutMs(40)
+			}
 		}
 	}
 	return nil, nil, nil

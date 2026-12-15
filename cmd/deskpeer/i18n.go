@@ -2440,6 +2440,16 @@ var zhHansMessages = map[string]string{
 	"Ran":                       "已运行",
 	"Searched":                  "已搜索",
 	"Worked for %ds":            "用时 %d 秒",
+	"Switch live video stream to %s (remote host hardware encoding).":                                                                                        "将实时视频流切换为 %s（被控端硬件编码）。",
+	"Switch live video stream to %s (remote host CPU software encoding).":                                                                                    "将实时视频流切换为 %s（被控端 CPU 软编）。",
+	"Remote host encodes AV1 on CPU (software), which can drop frames at high resolution or refresh rates. Hardware HEVC is available.":                      "被控端当前以 CPU 软编运行 AV1，高分辨率或高帧率下易掉帧；该设备支持硬件 HEVC。",
+	"Remote host encodes %s on CPU (software). Switch to hardware HEVC for smoother frame rates.":                                                            "被控端当前以 CPU 软编运行 %s；切换至硬件 HEVC 可获得更稳定帧率。",
+	"Switch to hardware HEVC":                                                                                                                                "切换硬件 HEVC",
+	"Switched to hardware HEVC":                                                                                                                              "已切换至硬件 HEVC",
+	"AV1 software encoding at high load":                                                                                                                     "高负载下正在使用 AV1 软件编码",
+	"The remote host does not have a hardware AV1 encoder and is encoding %dx%d @ %d fps on CPU. Switching to hardware HEVC avoids frame drops and high CPU load.": "被控端没有硬件 AV1 编码器，当前正通过 CPU 软编输出 %dx%d @ %d fps，滚动或拖拽时可能掉帧。建议切换至硬件 HEVC 以保持高帧率流畅。",
+	"The remote host does not have a hardware AV1 encoder and is encoding AV1 on CPU. Switching to hardware HEVC avoids frame drops and high CPU load.":     "被控端没有硬件 AV1 编码器，当前正通过 CPU 软编输出 AV1。建议切换至硬件 HEVC 以保持高帧率流畅。",
+	"Keep AV1 software":                                                                                                                                      "继续使用 AV1 软编",
 }
 
 var (

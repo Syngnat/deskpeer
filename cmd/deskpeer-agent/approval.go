@@ -85,14 +85,44 @@ func filterAndMergeHostVideoCodecs(ffmpegCodecs []protocol.VideoCodec, nativeCap
 	return out
 }
 
+func hostHardwareEncoders(codecs []protocol.VideoCodec, nativeCaps nativeMediaCaps, encoders map[protocol.VideoCodec]string) []protocol.VideoCodec {
+	var hw []protocol.VideoCodec
+	for _, c := range codecs {
+		switch protocol.NormalizeVideoCodec(c) {
+		case protocol.VideoCodecHEVC:
+			if nativeCaps.hevc {
+				hw = append(hw, protocol.VideoCodecHEVC)
+			}
+		case protocol.VideoCodecH264:
+			if nativeCaps.h264High {
+				hw = append(hw, protocol.VideoCodecH264)
+			}
+		case protocol.VideoCodecAV1:
+			if isHardwareAV1Encoder(encoders[protocol.VideoCodecAV1]) {
+				hw = append(hw, protocol.VideoCodecAV1)
+			}
+		}
+	}
+	return hw
+}
+
 func (a *agent) hostVideoCaps(codecs []protocol.VideoCodec) *protocol.VideoCodecCapabilities {
 	nativeCaps := probeNativeMediaCapabilities()
+	var encoders map[protocol.VideoCodec]string
+	if protocol.VideoCodecSupported(protocol.VideoCodecAV1, codecs) {
+		encoders = detectVideoCodecSupportWithLogger(a.loggerOrNil()).encoders
+	}
+	return a.hostVideoCapsWithSupport(codecs, nativeCaps, encoders)
+}
+
+func (a *agent) hostVideoCapsWithSupport(codecs []protocol.VideoCodec, nativeCaps nativeMediaCaps, encoders map[protocol.VideoCodec]string) *protocol.VideoCodecCapabilities {
 	return &protocol.VideoCodecCapabilities{
-		HEVC444:       nativeCaps.hevc444 && protocol.VideoCodecSupported(protocol.VideoCodecHEVC, codecs),
-		H264High:      nativeCaps.h264High && protocol.VideoCodecSupported(protocol.VideoCodecH264, codecs),
-		FEC:           true,
-		RelativeMouse: true,
-		Gamepad:       input.GamepadInjectionSupported(),
+		HEVC444:          nativeCaps.hevc444 && protocol.VideoCodecSupported(protocol.VideoCodecHEVC, codecs),
+		H264High:         nativeCaps.h264High && protocol.VideoCodecSupported(protocol.VideoCodecH264, codecs),
+		FEC:              true,
+		RelativeMouse:    true,
+		Gamepad:          input.GamepadInjectionSupported(),
+		HardwareEncoders: hostHardwareEncoders(codecs, nativeCaps, encoders),
 	}
 }
 
@@ -100,12 +130,12 @@ func (a *agent) setSessionPeerVideoCaps(sessionID string, caps *protocol.VideoCo
 	if a == nil || sessionID == "" || caps == nil {
 		return
 	}
-	copyCaps := *caps
+	copyCaps := caps.Clone()
 	a.approvalMu.Lock()
 	if a.peerVideoCaps == nil {
 		a.peerVideoCaps = make(map[string]*protocol.VideoCodecCapabilities)
 	}
-	a.peerVideoCaps[sessionID] = &copyCaps
+	a.peerVideoCaps[sessionID] = copyCaps
 	a.approvalMu.Unlock()
 }
 
@@ -250,7 +280,7 @@ func (ls *liveSession) setupOfferVideoTracks(a *agent, sessionID, offerSDP strin
 		a.log.Warn("video disabled: ffmpeg and native video encoders unavailable", "reason", support.probeErr)
 		return
 	}
-	ls.localVideoCaps = a.hostVideoCaps(supported)
+	ls.localVideoCaps = a.hostVideoCapsWithSupport(supported, nativeCaps, support.encoders)
 	offered, parseErr := session.VideoCodecsFromSDP(offerSDP)
 	if parseErr != nil {
 		a.log.Warn("parse video codecs from offer", "err", parseErr)
@@ -846,7 +876,7 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 		support := detectVideoCodecSupportWithLogger(a.log)
 		nativeCaps := probeNativeMediaCapabilities()
 		codecs = filterAndMergeHostVideoCodecs(support.codecs, nativeCaps)
-		videoCaps = a.hostVideoCaps(codecs)
+		videoCaps = a.hostVideoCapsWithSupport(codecs, nativeCaps, support.encoders)
 		if len(codecs) == 0 && a.log != nil {
 			a.log.Warn("session accepted with no RTP video codecs", "session_id", env.SessionID, "reason", support.probeErr)
 		}

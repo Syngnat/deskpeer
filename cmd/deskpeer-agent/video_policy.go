@@ -218,12 +218,13 @@ func videoQualityCeilingBps(width, height, fps int) int {
 
 // videoQualityCeilingBpsForEncoder separates hardware encoders (0.30 bpp) from
 // CPU software encoders (0.20 bpp: <= 24.9 Mbps @ 1080p60, <= 44.2 Mbps @
-// 1440p60), CPU libsvtav1 above 1080p (<= 24 Mbps @ 1440p60, <= 36 Mbps @
-// 4K60, scaled proportionally with FPS so 2K/4K motion bursts do not overload
-// laptop CPUs or saturate WAN pacing), and CPU libvpx-vp9 SharpText 4:4:4
-// (<= 24 Mbps @ 1080p60, <= 32 Mbps @ 1440p60). Without this separation, a
-// user's 100 Mbps cap forced 44.2-99.5 Mbps CBR on CPU 2K/4K SVT-AV1 and
-// 66.4 Mbps on CPU 1440p60 VP9 4:4:4, collapsing drag FPS.
+// 1440p60), CPU libsvtav1 above 1080p (<= 24 Mbps @ 1440p60, <= 28 Mbps @
+// 1440p90, <= 32 Mbps @ 1440p120, <= 36 Mbps @ 4K60; sub-linear above 60 fps
+// because higher frame rates have smaller inter-frame deltas and linear scaling
+// blasted 36-48 Mbps keyframes into residential WAN uplinks), and CPU
+// libvpx-vp9 SharpText 4:4:4 (<= 24 Mbps @ 1080p60, <= 32 Mbps @ 1440p60).
+// Without this separation, a user's 100 Mbps cap forced 44.2-99.5 Mbps CBR on
+// CPU 2K/4K SVT-AV1 and 66.4 Mbps on CPU 1440p60 VP9 4:4:4, collapsing drag FPS.
 func videoQualityCeilingBpsForEncoder(width, height, fps int, encoder string, chroma444 bool) int {
 	fps = max(fps, 1)
 	if isSoftwareVideoEncoder(encoder) {
@@ -239,7 +240,13 @@ func videoQualityCeilingBpsForEncoder(width, height, fps int, encoder string, ch
 				baseAt60 = 24_000_000
 			}
 			if baseAt60 > 0 {
-				capSVT := max(minVideoBitrateBps, int(baseAt60*int64(fps)/60))
+				var capSVT int
+				if fps <= 60 {
+					capSVT = int(baseAt60 * int64(fps) / 60)
+				} else {
+					capSVT = int(baseAt60 + baseAt60*int64(fps-60)/180)
+				}
+				capSVT = max(minVideoBitrateBps, capSVT)
 				return min(ceiling, capSVT)
 			}
 		}
@@ -524,6 +531,11 @@ func svtAV1ParamsForDimensions(width, bitrate, fps int, motionGaming bool) strin
 		overshoot = 5
 		maxQP = 52
 		maxIntraPct = 300
+	} else if bitrate >= 16_000_000 {
+		// On high-bitrate P2P/wide-TURN streams (>= 16 Mbps), cap intra frames
+		// at 200% instead of 300% so periodic and recovery keyframes do not
+		// spike 72-108 Mbps into residential WAN uplinks (L-165).
+		maxIntraPct = 200
 	}
 	scm := 2
 	tileCols := 1
@@ -826,10 +838,20 @@ func videoEncoderArgsWithDimensions(codec protocol.VideoCodec, encoder string, w
 	}
 	if encoder == "libsvtav1" {
 		svtBitrate := min(bitrate, maxP2PVideoBitrateBps)
+		svtKeyframe := keyframe
+		if bitrate > narrowTurnEncoderBitrateCeiling {
+			// Software SVT-AV1 cannot issue in-place ForceIDR and is gated by a
+			// 20s PLI restart cooldown; a 20s nominal GOP (28s at 64/90 fps) left
+			// controllers frozen at 0 fps for the entire 20s cooldown when a
+			// recovery keyframe missed over WAN. Use a 5s periodic GOP on P2P /
+			// wide TURN while keeping 20s on narrow TURN (<= 4.8 Mbps) to avoid
+			// keyframe breathing (L-165).
+			svtKeyframe = min(max(fps*5, 150), 600)
+		}
 		return append(args,
 			"-b:v", strconv.Itoa(svtBitrate),
-			"-g", strconv.Itoa(keyframe),
-			"-keyint_min", strconv.Itoa(keyframe),
+			"-g", strconv.Itoa(svtKeyframe),
+			"-keyint_min", strconv.Itoa(svtKeyframe),
 			"-bf", "0",
 			"-flush_packets", "1",
 			"-f", "ivf",

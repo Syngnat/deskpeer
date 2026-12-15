@@ -53,6 +53,12 @@ func (cs *controllerSession) applyVideoCodecChoice(idx int) {
 			next.DefaultCodec = codecName
 		})
 	}
+	if chosen == protocol.VideoCodecAV1 {
+		cs.maybeOpenSoftwareAV1Prompt()
+	} else if cs.codecPrompt.open {
+		cs.codecPrompt.open = false
+		cs.markUIStateDirty()
+	}
 }
 
 func (cs *controllerSession) applyVideoResolutionChoice(idx int) {
@@ -72,6 +78,7 @@ func (cs *controllerSession) applyVideoResolutionChoice(idx int) {
 		}
 	}
 	cs.status = fmt.Sprintf(tr("Resolution: %s"), cs.resolutionPresets[idx].Name)
+	cs.maybeOpenSoftwareAV1Prompt()
 }
 
 func (cs *controllerSession) applyVideoFPSChoice(idx int) {
@@ -94,6 +101,7 @@ func (cs *controllerSession) applyVideoFPSChoice(idx int) {
 		}
 	}
 	cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[cs.videoFPSIndex])
+	cs.maybeOpenSoftwareAV1Prompt()
 }
 
 const tightTURNRelayCapKbps = 6000

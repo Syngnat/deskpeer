@@ -82,11 +82,12 @@ func TestVideoCapsOmitEmptyBackwardCompatibility(t *testing.T) {
 
 	// Rich peer includes VideoCaps on SessionRequestPayload, SessionAcceptPayload, and ControlMessage.
 	caps := &VideoCodecCapabilities{
-		HEVC444:       true,
-		H264High:      true,
-		FEC:           true,
-		RelativeMouse: true,
-		Gamepad:       true,
+		HEVC444:          true,
+		H264High:         true,
+		FEC:              true,
+		RelativeMouse:    true,
+		Gamepad:          true,
+		HardwareEncoders: []VideoCodec{VideoCodecHEVC, VideoCodecH264},
 	}
 	accept := SessionAcceptPayload{
 		Accepted:    true,
@@ -97,7 +98,7 @@ func TestVideoCapsOmitEmptyBackwardCompatibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"hevc_444":true`, `"h264_high":true`, `"fec":true`, `"relative_mouse":true`, `"gamepad":true`} {
+	for _, want := range []string{`"hevc_444":true`, `"h264_high":true`, `"fec":true`, `"relative_mouse":true`, `"gamepad":true`, `"hardware_encoders":["hevc","h264"]`} {
 		if !strings.Contains(string(rawAccept), want) {
 			t.Fatalf("SessionAcceptPayload JSON missing %s: %s", want, rawAccept)
 		}
@@ -108,6 +109,21 @@ func TestVideoCapsOmitEmptyBackwardCompatibility(t *testing.T) {
 	}
 	if !reflect.DeepEqual(decodedAccept.VideoCaps, caps) {
 		t.Fatalf("decoded VideoCaps = %+v, want %+v", decodedAccept.VideoCaps, caps)
+	}
+	if !decodedAccept.VideoCaps.HasHardwareEncoder(VideoCodecHEVC) || decodedAccept.VideoCaps.HasHardwareEncoder(VideoCodecAV1) {
+		t.Fatalf("HasHardwareEncoder mismatch on %+v", decodedAccept.VideoCaps)
+	}
+	cloned := decodedAccept.VideoCaps.Clone()
+	cloned.HardwareEncoders[0] = VideoCodecAV1
+	if decodedAccept.VideoCaps.HardwareEncoders[0] != VideoCodecHEVC {
+		t.Fatal("VideoCodecCapabilities.Clone did not deep-copy HardwareEncoders")
+	}
+	var legacyCaps VideoCodecCapabilities
+	if err := json.Unmarshal([]byte(`{"hevc_444":true}`), &legacyCaps); err != nil {
+		t.Fatal(err)
+	}
+	if len(legacyCaps.HardwareEncoders) != 0 || legacyCaps.HasHardwareEncoder(VideoCodecHEVC) {
+		t.Fatalf("legacy caps without hardware_encoders decoded as %+v", legacyCaps)
 	}
 
 	locked := true

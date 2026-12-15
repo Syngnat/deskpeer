@@ -247,7 +247,8 @@ func (cs *controllerSession) codecUIState() (options []sessionChoiceOption, code
 		disabled := reason != ""
 		tip := reason
 		if tip == "" {
-			tip = trf("Switch live video stream to %s.", codecDisplayLabel(c))
+			hw, known := cs.isHostCodecHardwareEncoded(c)
+			tip = formatCodecSoftwareTip(codecDisplayLabel(c), hw, known)
 		}
 		options[i] = sessionChoiceOption{
 			Label:    codecDisplayLabel(c),

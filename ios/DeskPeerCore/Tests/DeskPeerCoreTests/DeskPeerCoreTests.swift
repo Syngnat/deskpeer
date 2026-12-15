@@ -4308,15 +4308,17 @@ final class DeskPeerCoreTests: XCTestCase {
 
         let richAccept = try Wire.decoder.decode(
             SessionAcceptPayload.self,
-            from: Data(#"{"accepted":true,"video_codecs":["hevc","av1","h264"],"video_caps":{"hevc_444":true,"h264_high":true}}"#.utf8)
+            from: Data(#"{"accepted":true,"video_codecs":["hevc","av1","h264"],"video_caps":{"hevc_444":true,"h264_high":true,"hardware_encoders":["hevc","h264"]}}"#.utf8)
         )
         XCTAssertEqual(richAccept.videoCodecs, ["hevc", "av1", "h264"])
         XCTAssertEqual(richAccept.videoCaps?.hevc444, true)
         XCTAssertEqual(richAccept.videoCaps?.h264High, true)
+        XCTAssertEqual(richAccept.videoCaps?.hardwareEncoders, ["hevc", "h264"])
 
         let partialCaps = try Wire.decoder.decode(VideoCodecCapabilities.self, from: Data(#"{"hevc_444":true}"#.utf8))
         XCTAssertTrue(partialCaps.hevc444)
         XCTAssertFalse(partialCaps.h264High)
+        XCTAssertEqual(partialCaps.hardwareEncoders, [])
 
         let ctrl = try Wire.decoder.decode(
             ControlMessage.self,

@@ -388,8 +388,9 @@ type liveSession struct {
 	pliBurstCount          int
 	lastPLIRecovery        time.Time
 	pliStormCount          int
-	lastPLIStormAt         time.Time
-	lastSoftwareKeyframeAt time.Time
+	lastPLIStormAt           time.Time
+	lastSoftwareKeyframeAt   time.Time
+	pliSkippedDuringCooldown bool
 	// scaleApplyMu guards scaleApplyTimer/scaleApplyAt, the one-shot trailing
 	// reconfigure that applies a PLI-storm scale step-down when the software
 	// keyframe restart cooldown expires (see scheduleSoftwareBitrateApply).

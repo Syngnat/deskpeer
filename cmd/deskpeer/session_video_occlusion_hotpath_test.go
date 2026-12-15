@@ -38,7 +38,7 @@ func TestIsVideoStageOccludedUsesAtomicMirrors(t *testing.T) {
 	}
 	hotEnd := strings.Index(source[hot:], "\n}")
 	hotBody := source[hot : hot+hotEnd]
-	for _, plain := range []string{"displayPopoverOpen", "audioPopoverOpen", "actionsPopoverOpen", "fullscreenChromePeek", "fullscreenHandleDragging", "sessionClosePromptOpen"} {
+	for _, plain := range []string{"displayPopoverOpen", "audioPopoverOpen", "actionsPopoverOpen", "codecPrompt", "fullscreenChromePeek", "fullscreenHandleDragging", "sessionClosePromptOpen"} {
 		if strings.Contains(hotBody, plain) {
 			t.Fatalf("hot-path stageOccludedHot must not read plain bool %q (data race):\n%s", plain, hotBody)
 		}

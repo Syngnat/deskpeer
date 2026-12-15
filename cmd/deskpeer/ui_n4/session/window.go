@@ -122,6 +122,7 @@ func RenderWindow(
 		renderOpenPopover(c, tok, st, act, reduceMotion)
 		renderAgentOverlays(c, tok, st, act, reduceMotion)
 		renderFileManagerModals(c, tok, st, act, reduceMotion)
+		renderSoftwareAV1PromptModal(c, tok, st, act, reduceMotion)
 		renderCloseAllTabsModal(c, tok, st, act, reduceMotion)
 		if st.ToastText != "" {
 			kit.ToastOverlay(c, tok, st.ToastText, mapToastTone(st.ToastTone))

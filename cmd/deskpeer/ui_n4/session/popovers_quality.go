@@ -8,6 +8,7 @@ import (
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 	"syngnat.top/deskpeer/internal/ui/desktop/kit"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
@@ -28,6 +29,23 @@ func renderSessionCodecSection(c *ui.Context, tok styles.Tokens, st uibridge.Ses
 		// preference or an option is unavailable; per-option reasons live in tooltips.
 		if st.CodecHint != "" {
 			ui.Text(c, st.CodecHint).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).LineHeight(1.35)
+		}
+		if st.CodecRecommendHEVC && st.CodecRecommendText != "" {
+			recWrap := ui.Column(c).WidthPercent(100)
+			motion.ApplyCollapseTransition(recWrap, "n4-codec-sw-recommend", reduceMotion).Children(func() {
+				kit.Groove(c, tok, 8, 10, 8, styles.RadiusMD, func() {
+					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Start).Children(func() {
+						ui.Icon(c, icons.SVG(icons.Alert)).Size(14, 14).TextColor(styles.ResolveTone(tok, styles.ToneWarning).FG).Shrink(0)
+						ui.Text(c, st.CodecRecommendText).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).LineHeight(1.35).Grow(1).Shrink(1)
+					})
+					kit.PrimaryButton(c, tok, act.Translate("Switch to hardware HEVC"), kit.ButtonOpts{
+						Key:          "n4-codec-switch-hevc",
+						Height:       28,
+						FullWidth:    true,
+						ReduceMotion: reduceMotion,
+					}, act.SwitchToHardwareHEVC)
+				})
+			})
 		}
 	})
 }

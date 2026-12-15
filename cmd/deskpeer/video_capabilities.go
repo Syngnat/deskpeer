@@ -59,6 +59,7 @@ var (
 	desktopHasRawVideo       bool
 	desktopRawVideoAtomic    atomic.Bool
 	desktopRawVideoKnown     atomic.Bool
+	desktopNativeAV1Decode   bool
 	desktopHardwareDevices   map[protocol.VideoCodec]string
 )
 
@@ -185,6 +186,7 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 
 	desktopVideoCodecsList = list
 	desktopHardwareDevices = hardware
+	desktopNativeAV1Decode = hasNativeAV1 && av1NativeBackend != ""
 	desktopVideoCodecsLoaded = true
 	return append([]protocol.VideoCodec(nil), list...)
 }

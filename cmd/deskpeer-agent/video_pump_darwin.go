@@ -53,6 +53,10 @@ func pumpDarwinFramesWithRefresh(ctx context.Context, stream darwinFrameStream, 
 // whether any error came from the capture stream itself (as opposed to FFmpeg
 // stdin closing), and the terminal pump error.
 func pumpDarwinFramesWithSeed(ctx context.Context, stream darwinFrameStream, keepaliveInterval time.Duration, refreshHz, targetFPS int, stdin io.WriteCloser, expectedLocked bool, seedFrame []byte) (lastFrame []byte, captureErr error, err error) {
+	return pumpDarwinFramesWithAdaptiveCadence(ctx, stream, keepaliveInterval, refreshHz, targetFPS, stdin, expectedLocked, seedFrame, false)
+}
+
+func pumpDarwinFramesWithAdaptiveCadence(ctx context.Context, stream darwinFrameStream, keepaliveInterval time.Duration, refreshHz, targetFPS int, stdin io.WriteCloser, expectedLocked bool, seedFrame []byte, adaptiveCadence bool) (lastFrame []byte, captureErr error, err error) {
 	if keepaliveInterval <= 0 {
 		keepaliveInterval = time.Second / 60
 	}
@@ -62,6 +66,7 @@ func pumpDarwinFramesWithSeed(ctx context.Context, stream darwinFrameStream, kee
 	}
 	pacer := newRawFramePacerForRefresh(keepaliveInterval, refreshHz, targetFPS)
 	maxReadTimeoutMs := pacer.maxReadTimeoutMs(100)
+	cadence := newAdaptivePipeCadence(targetFPS, adaptiveCadence)
 	lockMonitor := darwinLockMonitor{lastCheck: time.Now(), locked: expectedLocked, primed: true}
 
 	writer := newAsyncRawPipeWriter(ctx, stream.FrameSize(), stdin)
@@ -156,6 +161,10 @@ func pumpDarwinFramesWithSeed(ctx context.Context, stream darwinFrameStream, kee
 			}
 			pendingSlot = -1
 			pacer.markEmitted(emitNow)
+			if nextInterval, changed := cadence.observe(emitNow, writer.EnqueuedFrames(), writer.DroppedFrames()); changed {
+				pacer.setInterval(nextInterval)
+				maxReadTimeoutMs = pacer.maxReadTimeoutMs(100)
+			}
 			continue
 		}
 		lastBuf, repErr := writer.repeatLatest()
@@ -167,6 +176,10 @@ func pumpDarwinFramesWithSeed(ctx context.Context, stream darwinFrameStream, kee
 		}
 		if lastBuf != nil {
 			pacer.markEmittedRepeat(emitNow)
+			if nextInterval, changed := cadence.observe(emitNow, writer.EnqueuedFrames(), writer.DroppedFrames()); changed {
+				pacer.setInterval(nextInterval)
+				maxReadTimeoutMs = pacer.maxReadTimeoutMs(100)
+			}
 		}
 	}
 	return nil, nil, nil

@@ -101,7 +101,9 @@ const (
 	rtcpBitrateCeilingRelaxMax     = 360 * time.Second
 	rtcpBitrateCeilingDropPct      = 85
 	rtcpBitrateCeilingProbeStep    = 10
+	rtcpCeilingSnapToFullThreshold = 97
 	rtcpMinUpscaleDelta            = 8
+	rtcpSoftwareFinalUpscaleMin    = 4
 	rtcpHighBitrateThresholdBps    = 32_000_000
 	rtcpPLIHighBitrateThresholdBps = 24_000_000
 	rtcpPLILossConfirmMinPct       = 5
@@ -362,6 +364,9 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 			relaxWindow := s.ceilingRelaxWindowLocked()
 			if ceiling > 0 && ceiling < 100 && !s.lastCongestionAt.IsZero() && nowTime.Sub(s.lastCongestionAt) >= relaxWindow {
 				ceiling = min(100, ceiling+rtcpBitrateCeilingProbeStep)
+				if ceiling >= rtcpCeilingSnapToFullThreshold {
+					ceiling = 100
+				}
 			}
 			if ceiling > 0 && next > ceiling {
 				next = ceiling
@@ -371,11 +376,18 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 				return rawCurrent, current, false
 			}
 			// Avoid killing and restarting FFmpeg + capture for tiny upward tweaks
-			// (e.g. +2% near the ceiling); hold steady until a meaningful gain is
-			// available or full recovery (100%) is reached.
-			if next <= current || (next-current < rtcpMinUpscaleDelta && next < 100) {
+			// (e.g. +1-3% like 99->100 near full scale on a software encoder,
+			// where a full FFmpeg restart + keyframe burst hurts far more than a
+			// tiny bitrate gain). Native encoders retune in place via SetBitrate.
+			if next <= current {
 				s.highLossStreak = 0
 				return rawCurrent, current, false
+			}
+			if next-current < rtcpMinUpscaleDelta {
+				if next < 100 || (!s.nativeCtrl.hasActive() && next-current < rtcpSoftwareFinalUpscaleMin) {
+					s.highLossStreak = 0
+					return rawCurrent, current, false
+				}
 			}
 			s.lowLossStreak++
 			s.highLossStreak = 0
@@ -905,12 +917,16 @@ func (s *liveSession) requestKeyframe() {
 		s.pliBurstCount++
 	}
 	burstCount := s.pliBurstCount
-	shouldRecover := burstCount >= stormThreshold &&
-		(s.lastPLIRecovery.IsZero() || nowTime.Sub(s.lastPLIRecovery) >= rtcpPLIStormRecoveryBackoff)
+	softwareKeyframeCooldownActive := !s.lastSoftwareKeyframeAt.IsZero() && nowTime.Sub(s.lastSoftwareKeyframeAt) < rtcpSoftwareKeyframeRestartCooldown
+	backoffElapsed := s.lastPLIRecovery.IsZero() || nowTime.Sub(s.lastPLIRecovery) >= rtcpPLIStormRecoveryBackoff
+	// If an earlier storm restart was suppressed during the 20s software
+	// cooldown, allow the first post-cooldown storm to restart immediately
+	// instead of stretching recovery by another 8s of lastPLIRecovery backoff.
+	cooldownClearedRecovery := !nativeActive && !softwareKeyframeCooldownActive && s.pliSkippedDuringCooldown
+	shouldRecover := burstCount >= stormThreshold && (backoffElapsed || cooldownClearedRecovery)
 	stormCount := 0
 	skipSoftwareRestart := false
 	sinceSoftwareRestart := time.Duration(0)
-	softwareKeyframeCooldownActive := !s.lastSoftwareKeyframeAt.IsZero() && nowTime.Sub(s.lastSoftwareKeyframeAt) < rtcpSoftwareKeyframeRestartCooldown
 	if shouldRecover {
 		s.pliBurstCount = 0
 		s.pliWindowStart = time.Time{}
@@ -933,10 +949,14 @@ func (s *liveSession) requestKeyframe() {
 			// remedy that actually ends the loop.
 			if softwareKeyframeCooldownActive {
 				skipSoftwareRestart = true
+				s.pliSkippedDuringCooldown = true
 				sinceSoftwareRestart = nowTime.Sub(s.lastSoftwareKeyframeAt)
 			} else {
 				s.lastSoftwareKeyframeAt = nowTime
+				s.pliSkippedDuringCooldown = false
 			}
+		} else {
+			s.pliSkippedDuringCooldown = false
 		}
 	}
 	s.pliMu.Unlock()

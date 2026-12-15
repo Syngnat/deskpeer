@@ -348,6 +348,16 @@ struct DeskPeerCoreVerify {
             from: Data(#"{"type":"permissions","permissions":{"screen":true,"mouse":true,"keyboard":true}}"#.utf8)
         )
         expect(legacyPermsMsg.systemActions == nil, "ControlMessage decodes legacy permissions without system_actions")
+        let hwCapsAccept = try Wire.decoder.decode(
+            SessionAcceptPayload.self,
+            from: Data(#"{"accepted":true,"video_codecs":["hevc","av1","h264"],"video_caps":{"hevc_444":true,"h264_high":true,"hardware_encoders":["hevc","h264"]}}"#.utf8)
+        )
+        expect(hwCapsAccept.videoCaps?.hardwareEncoders == ["hevc", "h264"], "VideoCodecCapabilities decodes hardware_encoders")
+        let legacyCapsOnly = try Wire.decoder.decode(
+            VideoCodecCapabilities.self,
+            from: Data(#"{"hevc_444":true}"#.utf8)
+        )
+        expect(legacyCapsOnly.hardwareEncoders.isEmpty, "VideoCodecCapabilities tolerates omitted hardware_encoders")
 
         let urls = ["turn:turn.syngnat.top:3478?transport=udp", "turns:turn.syngnat.top:5349?transport=tcp"]
         expect(VideoCodecNegotiation.selectIceUrls(urls: urls, forceTurn: false) == ["stun:stun.syngnat.top:3478"], "STUN derivation")
