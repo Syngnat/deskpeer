@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.28
+
+### 中文
+
+- **修复**：根治 Windows 原生硬编（H.264 / HEVC）在静止或日常桌面下掉至 ~11 FPS、仅连续拖拽时恢复 60 FPS 的问题，现可在静态与高刷交互桌面下稳定维持满帧率。
+- **改进**：支持在 2K（2560×1440）与 4K（3840×2160）分辨率下手动切换 AV1 编码，自动模式仍保持硬件 HEVC/H.264 优先。
+- **新增**：会话诊断报告新增宿主端编码器实时遥测（后端、采集模式、实际帧率与编码耗时等），并同步完善 Android 与 iOS 协议兼容。
+
+#### 技术细节
+
+- Windows 共享 `ID3D11Device` 采集/编码严格串行化（L-162）：新增 `cmd/deskpeer-agent/video_native_loop_serialized.go` 并在 `cmd/deskpeer-agent/video_native_pipeline.go` 按 `src.DeviceHandle() != 0` 分流——共享 GPU 设备句柄时单协程串行执行 `ReadSurface`、`observeNativeCurtainFrame` 与 `enc.Encode`，彻底消除异步协程 `AcquireNextFrame(21ms)` 空转抢占 `ID3D11Multithread` 临界区造成的 ~11 FPS 崩塌；动态期先等待节拍槽再采集（240Hz 屏每 60fps 槽仅 1 次 `VideoProcessorBlt`），静态期按精确剩余预算等待 `AcquireNextFrame(remMs)`（输入即时唤醒且每槽最多 2 次隐光标空帧重试防高回报率鼠标空转），若首帧 Optimus 跨卡触发 `SwitchToCPU()` 使 `DeviceHandle() == 0` 则无缝移交 2 阶段异步流水线。
+- 2K/4K 显式 AV1 放行（L-162）：更新 `cmd/deskpeer-agent/video_policy.go` 中 `resolveRequestedVideoCodec`，不再将用户显式选择的 2K/4K AV1 强行改写回 HEVC/H.264，交由既有 `libsvtav1` 自适应速度档位（2K60 preset 11 / 4K60 preset 12 + `tile-columns=2`）运行，同时保留 `autoVideoCodecForHost` 在 `Auto` 下的硬件优先策略。
+- 跨端宿主视频遥测与诊断集成（L-162）：`internal/protocol/datachannel.go` 新增轻量控制消息 `video.stats`（`HostVideoStats`），同步更新 Android `ProtocolModels.kt` 与 iOS `ProtocolModels.swift`（完整 `omitempty` 兼容）；`cmd/deskpeer-agent/video_host_stats.go` 与 `cmd/deskpeer/session_host_stats.go` / `session_diagnostics.go` 将宿主实测 FPS、空包与编码耗时直接输出到诊断报告与宿主日志。
+
+### English
+
+- **Fixed**: fixed Windows native H.264/HEVC encoding collapsing to ~11 fps on static desktops while jumping to 60 fps during dragging; both idle and 240 Hz active desktops now hold steady 60 fps.
+- **Improved**: enabled explicit AV1 selection at 2K (2560×1440) and 4K (3840×2160) resolutions while keeping Auto mode hardware-first (HEVC/H.264).
+- **Added**: added live host encoder telemetry (backend, capture mode, actual frame rate, and encode latency) to Session Diagnostics, with Android and iOS protocol parity.
+
+#### Technical Details
+
+- Serialized shared-`ID3D11Device` capture & encode loop (L-162): added `cmd/deskpeer-agent/video_native_loop_serialized.go` and routed `src.DeviceHandle() != 0` through a strictly non-overlapping serialized loop in `cmd/deskpeer-agent/video_native_pipeline.go`, eliminating `ID3D11Multithread` critical-section contention between idle `AcquireNextFrame(21ms)` timeouts and `NvEncMapInputResource`/`NvEncEncodePicture`/`NvEncUnmapInputResource`; active high-Hz motion sleeps `waitUntilReady` before capture (1 GPU blit per emitted slot on 240 Hz displays), static idle waits inside `AcquireNextFrame(remMs)` for instant input wakeups with a 2-retry cap against high-polling-rate suppressed cursor wakes, and Frame-0 `SwitchToCPU()` seamlessly hands off to the 2-stage async pipelined loop.
+- Explicit 2K/4K AV1 selection (L-162): updated `resolveRequestedVideoCodec` in `cmd/deskpeer-agent/video_policy.go` to honor explicit AV1 requests at 2K/4K (using existing `libsvtav1` preset 11/12 + `tile-columns=2` tiers) while preserving hardware-first `autoVideoCodecForHost` selection in `Auto` mode.
+- Cross-platform host video telemetry (L-162): added optional `video.stats` (`HostVideoStats`) control message across Go `internal/protocol/datachannel.go`, Android `ProtocolModels.kt`, and iOS `ProtocolModels.swift` with `omitempty` parity tests, wired periodic host stats publishing in `cmd/deskpeer-agent/video_host_stats.go`, and rendered `- **Host Encoder**` in `cmd/deskpeer/session_diagnostics.go`.
+
 ## 0.1.27
 
 ### 中文

@@ -79,6 +79,7 @@ object Wire {
     const val CONTROL_CLIPBOARD_FILES_PULL = "clipboard.files.pull"
     const val CONTROL_MOUSE_LOCK = "mouse_lock"
     const val CONTROL_CURSOR_SHAPE = "cursor.shape"
+    const val CONTROL_VIDEO_STATS = "video.stats"
     const val CONTROL_LOCK_ON_DISCONNECT = "session.lock_on_disconnect"
     const val ERROR_CODE_AGENT_CLI = "agent_cli_failed"
     const val ERROR_CODE_FILE_TRANSFER = "file_transfer_failed"
@@ -1334,6 +1335,22 @@ data class ClipboardFileMeta(
 )
 
 @Serializable
+data class HostVideoStats(
+    val encoder: String = "",
+    val capture: String = "",
+    val serialized: Boolean = false,
+    @SerialName("target_fps") val targetFps: Int = 0,
+    @SerialName("encode_fps") val encodeFps: Double = 0.0,
+    @SerialName("capture_fps") val captureFps: Double = 0.0,
+    @SerialName("repeat_fps") val repeatFps: Double = 0.0,
+    @SerialName("empty_packets") val emptyPackets: Long = 0L,
+    @SerialName("encode_mean_ms") val encodeMeanMs: Double = 0.0,
+    @SerialName("encode_p95_ms") val encodeP95Ms: Double = 0.0,
+    @SerialName("capture_mean_ms") val captureMeanMs: Double = 0.0,
+    @SerialName("bitrate_kbps") val bitrateKbps: Int = 0,
+)
+
+@Serializable
 data class ControlMessage(
     val type: String,
     val monitors: List<MonitorInfo>? = null,
@@ -1342,6 +1359,7 @@ data class ControlMessage(
     val locked: Boolean? = null,
     val video: VideoSettings? = null,
     @SerialName("video_caps") val videoCaps: VideoCodecCapabilities? = null,
+    @SerialName("host_video_stats") val hostVideoStats: HostVideoStats? = null,
     val transport: String? = null,
     val codec: String? = null,
     val codecs: List<String>? = null,

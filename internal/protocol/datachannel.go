@@ -31,6 +31,7 @@ const (
 	ControlPermissions           ControlType = "permissions"
 	ControlVideo                 ControlType = "video.settings"
 	ControlVideoStatus           ControlType = "video.status"
+	ControlVideoStats            ControlType = "video.stats"
 	ControlVideoFallback         ControlType = "video.fallback"
 	ControlVideoStop             ControlType = "video.stop"
 	ControlVideoPause            ControlType = "video.pause"
@@ -122,6 +123,24 @@ type ClipboardFileMeta struct {
 	IsDir bool   `json:"is_dir,omitempty"`
 }
 
+// HostVideoStats reports live host-side video capture and encoder metrics so
+// Session Diagnostics can distinguish host capture/encode bottlenecks from
+// transport or viewer decode issues without inspecting remote logs.
+type HostVideoStats struct {
+	Encoder       string  `json:"encoder,omitempty"`
+	Capture       string  `json:"capture,omitempty"`
+	Serialized    bool    `json:"serialized,omitempty"`
+	TargetFPS     int     `json:"target_fps,omitempty"`
+	EncodeFPS     float64 `json:"encode_fps,omitempty"`
+	CaptureFPS    float64 `json:"capture_fps,omitempty"`
+	RepeatFPS     float64 `json:"repeat_fps,omitempty"`
+	EmptyPackets  uint64  `json:"empty_packets,omitempty"`
+	EncodeMeanMs  float64 `json:"encode_mean_ms,omitempty"`
+	EncodeP95Ms   float64 `json:"encode_p95_ms,omitempty"`
+	CaptureMeanMs float64 `json:"capture_mean_ms,omitempty"`
+	BitrateKbps   int     `json:"bitrate_kbps,omitempty"`
+}
+
 type ControlMessage struct {
 	Type             ControlType             `json:"type"`
 	Monitors         []MonitorInfo           `json:"monitors,omitempty"`
@@ -130,6 +149,7 @@ type ControlMessage struct {
 	Locked           *bool                   `json:"locked,omitempty"`
 	Video            *VideoSettings          `json:"video,omitempty"`
 	VideoCaps        *VideoCodecCapabilities `json:"video_caps,omitempty"`
+	HostVideoStats   *HostVideoStats         `json:"host_video_stats,omitempty"`
 	Transport        string                  `json:"transport,omitempty"`
 	Relay            bool                    `json:"relay,omitempty"`
 	Codec            VideoCodec              `json:"codec,omitempty"`

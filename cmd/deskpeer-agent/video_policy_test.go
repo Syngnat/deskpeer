@@ -1073,10 +1073,10 @@ func TestExplicitAV1RequestKeepsAV1OnlyWhenSustainable(t *testing.T) {
 
 	hevcAndVP9 := []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecAV1, protocol.VideoCodecVP9}
 
-	// 4K60 + software SVT-AV1 + native HEVC available: run this session on
-	// hardware HEVC while the controller keeps its saved AV1 preference.
-	if got := resolveRequestedVideoCodec(protocol.VideoCodecAV1, hevcAndVP9, "libsvtav1", 3840, 2160, 60, 8, "arm64"); got != protocol.VideoCodecHEVC {
-		t.Fatalf("4K60 explicit AV1 with software SVT-AV1 = %s, want hevc", got)
+	// Explicit 2K/4K AV1 requests must be honored even when AV1 uses software
+	// SVT-AV1 (Auto mode still prefers hardware HEVC via autoVideoCodecForHost).
+	if got := resolveRequestedVideoCodec(protocol.VideoCodecAV1, hevcAndVP9, "libsvtav1", 3840, 2160, 60, 8, "arm64"); got != protocol.VideoCodecAV1 {
+		t.Fatalf("4K60 explicit AV1 with software SVT-AV1 = %s, want av1", got)
 	}
 	// 1080p60 software SVT-AV1 on a strong CPU is sustainable: keep AV1.
 	if got := resolveRequestedVideoCodec(protocol.VideoCodecAV1, hevcAndVP9, "libsvtav1", 1920, 1080, 60, 12, "arm64"); got != protocol.VideoCodecAV1 {
@@ -1095,6 +1095,37 @@ func TestExplicitAV1RequestKeepsAV1OnlyWhenSustainable(t *testing.T) {
 	// Other explicit codec requests are untouched.
 	if got := resolveRequestedVideoCodec(protocol.VideoCodecVP9, royaltyFree, "libsvtav1", 3840, 2160, 60, 8, "arm64"); got != protocol.VideoCodecVP9 {
 		t.Fatalf("explicit VP9 request = %s, want vp9", got)
+	}
+}
+
+func TestExplicitAV1RequestHonoredAt2KAnd4K(t *testing.T) {
+	prevProbe := probeNativeEncoderFn
+	probeNativeEncoderFn = func(codec media.Codec, chroma444 bool) (string, bool) {
+		switch codec {
+		case media.CodecHEVC:
+			return "nvenc-d3d11", true
+		case media.CodecH264:
+			return "nvenc-d3d11", true
+		}
+		return "", false
+	}
+	t.Cleanup(func() { probeNativeEncoderFn = prevProbe })
+
+	codecs := []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecAV1, protocol.VideoCodecH264, protocol.VideoCodecVP9}
+	for _, tc := range []struct {
+		name string
+		w, h int
+	}{
+		{"2K60", 2560, 1440},
+		{"4K60", 3840, 2160},
+	} {
+		if got := resolveRequestedVideoCodec(protocol.VideoCodecAV1, codecs, "libsvtav1", tc.w, tc.h, 60, 16, "amd64"); got != protocol.VideoCodecAV1 {
+			t.Fatalf("%s explicit AV1 with software SVT-AV1 = %s, want av1", tc.name, got)
+		}
+		// Auto mode must still prefer hardware HEVC over software SVT-AV1 at 2K/4K.
+		if got := autoVideoCodecForHost(codecs, "libsvtav1", tc.w, tc.h, 60, 16, "amd64"); got != protocol.VideoCodecHEVC {
+			t.Fatalf("%s Auto codec = %s, want hevc", tc.name, got)
+		}
 	}
 }
 

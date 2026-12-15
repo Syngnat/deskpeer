@@ -217,14 +217,19 @@ func (s *liveSession) runNativeMediaVideoRun(
 	s.stopKeyframeRescueTimer()
 	s.resetPLIBurstState()
 
+	captureMode := nativeCaptureModeName(src)
+	serializedMode := shouldSerializeNativeCaptureAndEncode(src)
+	hostStats := newHostVideoStatsTracker(enc.Backend(), captureMode, serializedMode, fps, pacingBps)
+
 	var pendingPacerBps atomic.Int64
 	s.nativeCtrl.setActive(enc, activeFP, intraRefresh, func(bps int64) {
 		pendingPacerBps.Store(bps)
+		hostStats.SetBitrateBps(bps)
 	})
 	defer s.nativeCtrl.clearActive(enc)
 
 	if s.agent != nil && s.agent.log != nil {
-		s.agent.log.Info("native video encoder started", "codec", codec, "backend", enc.Backend(), "capture", captureBackend, "width", width, "height", height, "fps", fps, "bitrate", pacingBps, "chroma444", chroma444)
+		s.agent.log.Info("native video encoder started", "codec", codec, "backend", enc.Backend(), "capture", captureBackend, "capture_mode", captureMode, "serialized", serializedMode, "width", width, "height", height, "fps", fps, "bitrate", pacingBps, "chroma444", chroma444)
 	}
 	// Always publish the remote OS cursor shape: controllers use it to draw the
 	// local pointer, and mobile controllers additionally raise their own IME when
@@ -260,6 +265,9 @@ func (s *liveSession) runNativeMediaVideoRun(
 		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		runStartedAt := time.Now()
+		lastStatsAt := runStartedAt
+		var lastSlowWarnAt time.Time
 		for {
 			select {
 			case <-procCtx.Done():
@@ -280,6 +288,25 @@ func (s *liveSession) runNativeMediaVideoRun(
 						cancel()
 					}
 					return
+				}
+				if now.Sub(lastStatsAt) >= hostVideoStatsPublishInterval {
+					if snap, ok := hostStats.SnapshotWindow(now); ok {
+						lastStatsAt = now
+						s.sendHostVideoStats(snap)
+						if now.Sub(runStartedAt) >= 4*time.Second &&
+							snap.TargetFPS > 0 && snap.EncodeFPS > 0 &&
+							snap.EncodeFPS < float64(snap.TargetFPS)*0.75 &&
+							(lastSlowWarnAt.IsZero() || now.Sub(lastSlowWarnAt) >= 10*time.Second) {
+							lastSlowWarnAt = now
+							if s.agent != nil && s.agent.log != nil {
+								s.agent.log.Warn("native video encoder below target fps",
+									"codec", codec, "backend", snap.Encoder, "capture", snap.Capture, "serialized", snap.Serialized,
+									"encode_fps", snap.EncodeFPS, "target_fps", snap.TargetFPS,
+									"capture_fps", snap.CaptureFPS, "repeat_fps", snap.RepeatFPS,
+									"empty_packets", snap.EmptyPackets, "encode_mean_ms", snap.EncodeMeanMs, "encode_p95_ms", snap.EncodeP95Ms)
+							}
+						}
+					}
 				}
 			}
 		}
@@ -303,7 +330,7 @@ func (s *liveSession) runNativeMediaVideoRun(
 	go func() {
 		defer close(workerDone)
 		defer close(rtpSendQueue)
-		done <- s.runNativeEncodeLoop(procCtx, src, enc, codec, monitor.RefreshRate, fps, packetizer, pool, rtpSendQueue, recycleCh, &firstFrameSeen, &lastFrameAt, firstFrameTimer)
+		done <- s.runNativeEncodeLoopWithStats(procCtx, src, enc, codec, monitor.RefreshRate, fps, packetizer, pool, rtpSendQueue, recycleCh, &firstFrameSeen, &lastFrameAt, firstFrameTimer, hostStats)
 	}()
 
 	teardown := func() {
@@ -316,6 +343,12 @@ func (s *liveSession) runNativeMediaVideoRun(
 		<-workerDone
 		<-pacerDone
 		<-watchdogDone
+		if summary, emitted := hostStats.TeardownSummary(time.Now()); (emitted > 0 || summary.EmptyPackets > 0) && s.agent != nil && s.agent.log != nil {
+			s.agent.log.Info("native video encoder stats",
+				"codec", codec, "backend", summary.Encoder, "capture", summary.Capture, "serialized", summary.Serialized,
+				"emitted_frames", emitted, "encode_fps", summary.EncodeFPS, "capture_fps", summary.CaptureFPS,
+				"repeat_fps", summary.RepeatFPS, "empty_packets", summary.EmptyPackets, "target_fps", summary.TargetFPS)
+		}
 	}
 
 	classifyExit := func(runErr error) error {
@@ -528,8 +561,73 @@ func (s *liveSession) runNativeEncodeLoop(
 	lastFrameAt *atomic.Int64,
 	firstFrameTimer *time.Timer,
 ) error {
+	return s.runNativeEncodeLoopWithStats(
+		ctx, src, enc, codec, refreshHz, fps,
+		packetizer, pool, rtpSendQueue, recycleCh,
+		firstFrameSeen, lastFrameAt, firstFrameTimer, nil,
+	)
+}
+
+func (s *liveSession) runNativeEncodeLoopWithStats(
+	ctx context.Context,
+	src nativeVideoCaptureSource,
+	enc media.VideoEncoder,
+	codec protocol.VideoCodec,
+	refreshHz, fps int,
+	packetizer *videostream.Packetizer,
+	pool *videostream.PacketPool,
+	rtpSendQueue chan<- pooledFrameBatch,
+	recycleCh <-chan []*videostream.PooledPacket,
+	firstFrameSeen *atomic.Bool,
+	lastFrameAt *atomic.Int64,
+	firstFrameTimer *time.Timer,
+	stats nativeEncodeStatsRecorder,
+) error {
 	pacer := newRawFramePacerForRefresh(rawPipeKeepaliveInterval("", fps), refreshHz, fps)
-	maxTimeoutMs := pacer.maxReadTimeoutMs(40)
+	st := &nativeEncodeLoopState{
+		pacer:        pacer,
+		maxTimeoutMs: pacer.maxReadTimeoutMs(40),
+		nominalFPS:   max(fps, 1),
+		stats:        stats,
+	}
+	defer st.release()
+
+	if shouldSerializeNativeCaptureAndEncode(src) {
+		handoff, err := s.runNativeEncodeLoopSerialized(
+			ctx, src, enc, codec, packetizer, pool, rtpSendQueue, recycleCh,
+			firstFrameSeen, lastFrameAt, firstFrameTimer, st,
+		)
+		if err != nil || !handoff || ctx.Err() != nil {
+			return err
+		}
+	}
+
+	return s.runNativeEncodeLoopPipelined(
+		ctx, src, enc, codec, refreshHz, fps, packetizer, pool, rtpSendQueue, recycleCh,
+		firstFrameSeen, lastFrameAt, firstFrameTimer, st,
+	)
+}
+
+func (s *liveSession) runNativeEncodeLoopPipelined(
+	ctx context.Context,
+	src nativeVideoCaptureSource,
+	enc media.VideoEncoder,
+	codec protocol.VideoCodec,
+	refreshHz, fps int,
+	packetizer *videostream.Packetizer,
+	pool *videostream.PacketPool,
+	rtpSendQueue chan<- pooledFrameBatch,
+	recycleCh <-chan []*videostream.PooledPacket,
+	firstFrameSeen *atomic.Bool,
+	lastFrameAt *atomic.Int64,
+	firstFrameTimer *time.Timer,
+	st *nativeEncodeLoopState,
+) error {
+	if st.stats != nil {
+		st.stats.SetCaptureMode(nativeCaptureModeName(src), false)
+	}
+	pacer := st.pacer
+	maxTimeoutMs := st.maxTimeoutMs
 	decimateCapture, capMinInterval := nativeCaptureDecimationPolicy(refreshHz, fps)
 
 	capCtx, capCancel := context.WithCancel(ctx)
@@ -546,6 +644,7 @@ func (s *liveSession) runNativeEncodeLoop(
 					return
 				}
 			}
+			capStart := time.Now()
 			surf, rerr := src.ReadSurface(capCtx, uint32(maxTimeoutMs))
 			if rerr != nil {
 				if capCtx.Err() != nil {
@@ -564,6 +663,9 @@ func (s *liveSession) runNativeEncodeLoop(
 				return
 			}
 			if surf != nil {
+				if st.stats != nil {
+					st.stats.RecordCapture(time.Since(capStart))
+				}
 				if decimateCapture {
 					now := time.Now()
 					if nextCapAt.IsZero() || now.Sub(nextCapAt) > 2*capMinInterval {
@@ -579,31 +681,8 @@ func (s *liveSession) runNativeEncodeLoop(
 		}
 	}()
 
-	var pendingSurf, lastSurf media.FrameSurface
-	var lastCurtainSampleAt time.Time
-	var switchedToCPU bool
-	var emitFrameIdx uint64
-	var lastContentID uint64
-	nominalFPS := max(fps, 1)
-	waitTimer := time.NewTimer(time.Hour)
-	if !waitTimer.Stop() {
-		select {
-		case <-waitTimer.C:
-		default:
-		}
-	}
-	resetWaitTimer := func(d time.Duration) {
-		if d < 500*time.Microsecond {
-			d = 500 * time.Microsecond
-		}
-		if !waitTimer.Stop() {
-			select {
-			case <-waitTimer.C:
-			default:
-			}
-		}
-		waitTimer.Reset(d)
-	}
+	var pendingSurf media.FrameSurface
+	waitTimer := newStoppedTimer()
 	defer func() {
 		waitTimer.Stop()
 		capCancel()
@@ -611,9 +690,6 @@ func (s *liveSession) runNativeEncodeLoop(
 		<-capDone
 		if pendingSurf != nil {
 			pendingSurf.Release()
-		}
-		if lastSurf != nil {
-			lastSurf.Release()
 		}
 	}()
 
@@ -634,7 +710,7 @@ func (s *liveSession) runNativeEncodeLoop(
 		if pendingSurf != nil {
 			if !pacer.shouldEmit(emitNow, true) {
 				if wait := pacer.waitUntilReady(emitNow); wait > 0 {
-					resetWaitTimer(wait)
+					resetLoopTimer(waitTimer, wait)
 					select {
 					case <-ctx.Done():
 						return nil
@@ -647,7 +723,7 @@ func (s *liveSession) runNativeEncodeLoop(
 				}
 			}
 		} else {
-			if lastSurf == nil {
+			if st.lastSurf == nil {
 				select {
 				case <-ctx.Done():
 					return nil
@@ -658,13 +734,9 @@ func (s *liveSession) runNativeEncodeLoop(
 				continue
 			}
 			if !pacer.shouldEmit(emitNow, false) {
-				deadline := pacer.repeatDeadline()
-				if pacer.lastWasRepeat {
-					slack := min(time.Millisecond, pacer.interval/8)
-					deadline = pacer.nextTick.Add(-slack)
-				}
+				deadline := serializedRepeatDeadline(pacer)
 				if wait := deadline.Sub(emitNow); wait > 0 {
-					resetWaitTimer(wait)
+					resetLoopTimer(waitTimer, wait)
 					select {
 					case <-ctx.Done():
 						return nil
@@ -678,94 +750,19 @@ func (s *liveSession) runNativeEncodeLoop(
 			}
 		}
 
-		isRepeat := pendingSurf == nil
-		var baseSurf media.FrameSurface
-		if pendingSurf != nil {
-			if lastSurf != nil {
-				lastSurf.Release()
-			}
-			lastSurf = pendingSurf
-			pendingSurf = nil
-			lastContentID++
-			baseSurf = lastSurf
-		} else if lastSurf != nil {
-			baseSurf = lastSurf
-		} else {
-			continue
-		}
-
-		if switchedToCPU && baseSurf.NativeHandle() != 0 {
-			lastSurf.Release()
-			lastSurf = nil
-			continue
-		}
-
-		emitPTS := time.Duration(emitFrameIdx) * time.Second / time.Duration(nominalFPS)
-		encodeSurf := &pacedFrameSurface{
-			base:       baseSurf,
-			pts:        emitPTS,
-			clearDirty: isRepeat,
-			contentID:  lastContentID,
-		}
-
-		s.observeNativeCurtainFrame(ctx, src, encodeSurf, emitNow, &lastCurtainSampleAt)
-
-		pkt, eerr := enc.Encode(ctx, encodeSurf)
+		frame := pendingSurf
+		pendingSurf = nil
+		switched, eerr := s.emitNativeFrame(
+			ctx, src, enc, codec, packetizer, pool, rtpSendQueue, recycleCh,
+			firstFrameSeen, lastFrameAt, firstFrameTimer, st, frame, emitNow,
+		)
 		if eerr != nil {
-			if pkt.Release != nil {
-				pkt.Release()
-			}
-			if !firstFrameSeen.Load() && encodeSurf.NativeHandle() != 0 {
-				if switcher, ok := src.(interface{ SwitchToCPU() bool }); ok && switcher.SwitchToCPU() {
-					switchedToCPU = true
-					if stale := mailbox.take(); stale != nil {
-						stale.Release()
-					}
-					lastSurf.Release()
-					lastSurf = nil
-					continue
-				}
-			}
 			return eerr
 		}
-		emitFrameIdx++
-		if isRepeat {
-			pacer.markEmittedRepeat(emitNow)
-		} else {
-			pacer.markEmitted(emitNow)
-		}
-		if len(pkt.Data) == 0 {
-			if pkt.Release != nil {
-				pkt.Release()
+		if switched {
+			if stale := mailbox.take(); stale != nil {
+				stale.Release()
 			}
-			continue
-		}
-
-		now := time.Now()
-		lastFrameAt.Store(now.UnixNano())
-		if firstFrameSeen.CompareAndSwap(false, true) {
-			firstFrameTimer.Stop()
-		}
-
-		var dst []*videostream.PooledPacket
-		select {
-		case dst = <-recycleCh:
-		default:
-		}
-		pkts, perr := packetizer.PacketizeAtInto(codec, pkt.Data, now, videostream.RTPMTU, pool, dst)
-		if pkt.Release != nil {
-			pkt.Release()
-		}
-		if perr != nil || len(pkts) == 0 {
-			videostream.ReleaseAll(pkts)
-			continue
-		}
-		frameID := s.nextFECFrameID()
-		select {
-		case rtpSendQueue <- pooledFrameBatch{packets: pkts, frameID: frameID, isKeyframe: pkt.IsKeyframe}:
-		case <-ctx.Done():
-			videostream.ReleaseAll(pkts)
-			return nil
 		}
 	}
 	return nil

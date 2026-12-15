@@ -353,24 +353,12 @@ func resolveAutoChroma444Codec(videoCodecs []protocol.VideoCodec, hevc444Negotia
 	return protocol.VideoCodecAuto
 }
 
-// resolveRequestedVideoCodec applies the same sustainability policy used by
-// Auto to an explicit AV1 request: keep the user's AV1 preference when AV1 is
-// hardware-encoded or can sustain the stream, but run this session on a
-// hardware-confirmed HEVC/H264 encoder when software SVT-AV1 cannot. Never
-// downgrade AV1 to another software codec (VP9/VP8) just to change the name.
-// The controller keeps its saved AV1 preference; only the active codec for this
-// session changes.
+// resolveRequestedVideoCodec honors explicit user codec requests whenever the
+// host advertises the codec (including 2K and 4K AV1 via software SVT-AV1).
+// Hardware-first fallback over software AV1 still applies to Auto mode via
+// autoVideoCodecForHost.
 func resolveRequestedVideoCodec(requested protocol.VideoCodec, videoCodecs []protocol.VideoCodec, av1Encoder string, width, height, fps, cpus int, arch string) protocol.VideoCodec {
-	if protocol.NormalizeVideoCodec(requested) != protocol.VideoCodecAV1 || !protocol.VideoCodecSupported(protocol.VideoCodecAV1, videoCodecs) {
-		return requested
-	}
-	if av1EncodingSustainable(av1Encoder, width, height, fps, cpus, arch) {
-		return requested
-	}
-	alt := autoVideoCodecForHost(videoCodecs, av1Encoder, width, height, fps, cpus, arch)
-	if alt == protocol.VideoCodecHEVC || alt == protocol.VideoCodecH264 {
-		return alt
-	}
+	_, _, _, _, _, _, _ = videoCodecs, av1Encoder, width, height, fps, cpus, arch
 	return requested
 }
 

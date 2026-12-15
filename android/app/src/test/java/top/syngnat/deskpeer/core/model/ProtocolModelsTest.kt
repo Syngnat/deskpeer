@@ -775,4 +775,27 @@ class ProtocolModelsTest {
         assertEquals("batch-1", ready.clipboardBatchId)
         assertEquals(true, ready.enabled)
     }
+
+    @Test fun hostVideoStatsControlMessageDecodesFullAndOmitEmpty() {
+        val full = Wire.json.decodeFromString<ControlMessage>(
+            """{"type":"video.stats","host_video_stats":{"encoder":"nvenc-d3d11","capture":"dxgi-d3d11-zerocopy","serialized":true,"target_fps":60,"encode_fps":60.0,"capture_fps":12.5,"repeat_fps":47.5,"empty_packets":1,"encode_mean_ms":1.4,"encode_p95_ms":2.3,"capture_mean_ms":2.1,"bitrate_kbps":66355}}""",
+        )
+        assertEquals(Wire.CONTROL_VIDEO_STATS, full.type)
+        assertEquals("nvenc-d3d11", full.hostVideoStats?.encoder)
+        assertEquals("dxgi-d3d11-zerocopy", full.hostVideoStats?.capture)
+        assertEquals(true, full.hostVideoStats?.serialized)
+        assertEquals(60, full.hostVideoStats?.targetFps)
+        assertEquals(60.0, full.hostVideoStats?.encodeFps)
+        assertEquals(1L, full.hostVideoStats?.emptyPackets)
+        assertEquals(66355, full.hostVideoStats?.bitrateKbps)
+
+        val sparse = Wire.json.decodeFromString<ControlMessage>(
+            """{"type":"video.stats","host_video_stats":{"encoder":"libsvtav1","encode_fps":58.2}}""",
+        )
+        assertEquals("libsvtav1", sparse.hostVideoStats?.encoder)
+        assertEquals("", sparse.hostVideoStats?.capture)
+        assertEquals(false, sparse.hostVideoStats?.serialized)
+        assertEquals(0L, sparse.hostVideoStats?.emptyPackets)
+        assertEquals(58.2, sparse.hostVideoStats?.encodeFps)
+    }
 }

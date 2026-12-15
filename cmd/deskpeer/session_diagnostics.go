@@ -215,6 +215,9 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	b.WriteString(fmt.Sprintf("- **Remote Ed25519 Fingerprint**: `%s`\n", fp))
 	b.WriteString(fmt.Sprintf("- **Transport**: %s\n", mode))
 	b.WriteString(fmt.Sprintf("- **Active Codec**: `%s`\n", codecLabel))
+	if hostLine := cs.hostVideoStatsDiagnosticLine(time.Now()); hostLine != "" {
+		b.WriteString(hostLine + "\n")
+	}
 	qOverflows, decErrs, lastDecErr := cs.nativeDecodeStats()
 	if decErrs > 0 || qOverflows > 0 || lastDecErr != "" {
 		decLine := fmt.Sprintf("- **Decoder**: `%s` (queueOverflow=%d, decErr=%d", cs.decoderModeDiagnostic(), qOverflows, decErrs)

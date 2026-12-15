@@ -142,6 +142,19 @@ func (s *d3d11NativeCaptureSource) SampleFrameMostlyBlack(ctx context.Context) (
 }
 
 func (s *d3d11NativeCaptureSource) Backend() string { return "dxgi" }
+func (s *d3d11NativeCaptureSource) CaptureMode() string {
+	s.mu.Lock()
+	cpu := s.cpuSrc
+	stream := s.stream
+	s.mu.Unlock()
+	if cpu != nil {
+		return "dxgi-cpu"
+	}
+	if stream != nil {
+		return "dxgi-d3d11-zerocopy"
+	}
+	return "dxgi"
+}
 func (s *d3d11NativeCaptureSource) Desktop() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -312,6 +325,7 @@ func (s *dxgiScaledNativeSource) SampleFrameMostlyBlack(_ context.Context) (bool
 
 func (s *dxgiScaledNativeSource) DeviceHandle() uintptr { return 0 }
 func (s *dxgiScaledNativeSource) Backend() string       { return "dxgi" }
+func (s *dxgiScaledNativeSource) CaptureMode() string   { return "dxgi-cpu" }
 func (s *dxgiScaledNativeSource) Desktop() string       { return s.stream.Desktop }
 func (s *dxgiScaledNativeSource) Close() error          { return s.stream.Close() }
 
