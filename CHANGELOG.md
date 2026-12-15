@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.27
+
+### 中文
+
+- **修复**：根治 macOS / 跨端控制 Windows 时的原生硬件编码低帧率（如 2K 60fps 跌至 ~13 fps）问题，现可在静止与交互桌面下稳定维持满帧率输出。
+- **优化**：为 Windows 原生 Media Foundation 硬件编码开启低延迟实时速度档位并消除异步队列 50ms 空等，大幅提升 2K/高刷编码吞吐。
+- **优化**：优化 Windows 双显卡（Optimus）CPU 回退路径，对未变帧跳过重复 PCIe 纹理上传并加速 1:1 BGRA→NV12/AYUV 像素转换。
+
+#### 技术细节
+
+- 0 基准单调帧时间戳与重复帧脏区清理（L-161）：`cmd/deskpeer-agent/video_native_pipeline.go` 新增 `pacedFrameSurface`（实现 `media.ContentIdentitySurface`），为每次 `enc.Encode` 提供严格递增的 0 基准帧时间戳、在 `isRepeat == true` 时清空过期 `DirtyRects()`（避免 NVENC QP-delta ROI 图被旧脏区偏置），并在新帧到达时递增 `ContentID()`；`internal/media/darwin_vt.go` 与 `internal/media/encoder_nvenc_windows.go` 接入 `monotonicEncoderPTS` 防御性规范化时间戳并补齐 NVENC `InputDuration`。
+- Windows Media Foundation 异步空等上限与实时速度预设（L-161）：`internal/media/mf_async_windows.go` 的 `waitHaveOutput` 经 `mfAsyncHaveOutputWaitTimeout(timeout, d.pendingNeedInput)` 在入口已有预发 `METransformNeedInput` 令牌时将等待上限收敛至 `6ms`（避免单帧白等 50ms 把 60 fps 压成 ~13 fps）；`internal/media/encoder_d3d11_mft_windows.go` 改用 0 基准 `mfEncoderSampleTime100ns`/`mfEncoderSampleDuration100ns` 严格对齐 `MF_MT_FRAME_RATE`、在 `LowLatency` 下设置 `CODECAPI_AVEncCommonQualityVsSpeed = 0`（`{98332df8-03cd-476b-89fa-3f9e442dec9f}`），并经 `mfEncoderOutputWaitTimeout` 在首帧输出后将稳态等待缩至 `[12ms, 25ms]`。
+- Windows CPU 上传缓存与 1:1 快速像素转换（L-161）：`internal/media/com_windows.go` 的 `d3d11CPUUploader` 对同 `ContentID()` 重复帧直接复用 `lastTex`（零 PCIe 拷贝）并将 NV12 staging 升级为双缓冲 `[2]*comObject`，`nvencEncoder` 上传环扩至 `ringSize: 3`；新增 `cmd/deskpeer-agent/video_pixel_convert.go` 为 1:1 分辨率提供零除法 2×2 分块快路径（`bgraToNV12ExactRows`/`bgraToAYUVExactRows`）与 4–8 线程并行（1440p 单帧转换 ~0.88ms）。
+
+### English
+
+- **Fixed**: fixed low frame rates (~13 fps on 1440p60) when controlling Windows hosts using native hardware encoding, restoring steady 60 fps cadence across both static and active desktops.
+- **Improved**: enabled low-latency real-time speed preset and eliminated 50ms async output stalls in the Windows Media Foundation hardware encoder for higher 1440p/high-refresh throughput.
+- **Improved**: optimized the Windows dual-GPU (Optimus) CPU upload fallback by reusing uploaded GPU textures on unchanged repeat frames and accelerating 1:1 BGRA→NV12/AYUV conversion.
+
+#### Technical Details
+
+- Zero-based monotonic PTS & repeat-frame surface wrapping (L-161): added `media.ContentIdentitySurface` and `pacedFrameSurface` in `cmd/deskpeer-agent/video_native_pipeline.go` to emit strictly increasing 0-based frame timestamps, clear stale `DirtyRects()` on repeat frames (preventing permanent NVENC QP-delta ROI bias), and tag each captured surface with a monotonic `ContentID()`; wired `monotonicEncoderPTS` into `internal/media/darwin_vt.go` and `internal/media/encoder_nvenc_windows.go` (along with NVENC `InputDuration`).
+- Windows Media Foundation async wait cap & real-time speed preset (L-161): bounded `mfAsyncDriver.waitHaveOutput` via `mfAsyncHaveOutputWaitTimeout(timeout, d.pendingNeedInput)` (`6ms` when pre-issued `METransformNeedInput` credits are already pending) and `mfEncoderOutputWaitTimeout` (`[12ms, 25ms]` steady state after first output); switched `mftD3D11Encoder` to 0-based `mfEncoderSampleTime100ns`/`mfEncoderSampleDuration100ns` matching `MF_MT_FRAME_RATE` and set `CODECAPI_AVEncCommonQualityVsSpeed = 0` (`{98332df8-03cd-476b-89fa-3f9e442dec9f}`) in low-latency mode.
+- Windows CPU upload caching & 1:1 fast pixel conversion (L-161): upgraded `d3d11CPUUploader` in `internal/media/com_windows.go` to reuse `lastTex` on unchanged `ContentID()` repeats, double-buffer NV12 staging textures, and bumped NVENC uploader `ringSize` to `3`; extracted `cmd/deskpeer-agent/video_pixel_convert.go` with division-free 2×2 1:1 `bgraToNV12ExactRows`/`bgraToAYUVExactRows` fast paths and 4–8 worker parallelism (~0.88ms per 1440p frame).
+
 ## 0.1.26
 
 ### 中文
