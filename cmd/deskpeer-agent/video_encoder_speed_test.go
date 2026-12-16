@@ -418,14 +418,29 @@ func TestShouldSwitchSVTAV1ToVP9OnStepDownPreventsSCMOffPreset9(t *testing.T) {
 	}
 }
 
-func TestResolveSVTAV1AutoSpeedX86HighResStartsFast(t *testing.T) {
-	// Windows/x86_64 16-thread laptop at 2K60 or 4K60 starts SVT-AV1 at Fast
-	// (preset 12) immediately so brief 2-4s window drags/popups hold 60 fps.
-	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 60, 0, 16, "amd64", false); got != protocol.EncoderSpeedFast {
-		t.Fatalf("x86 16c 1440p60 SVT-AV1 auto speed = %q, want fast", got)
+func TestResolveSVTAV1AutoSpeedHighResStartsBalancedAndFastUsesPreset13(t *testing.T) {
+	// On capable hosts (>= 6 logical CPUs), > 1080p60 software SVT-AV1 starts
+	// at Balanced (preset 11) because SVT-AV1 v4.3.0 RTC preset >= 12 loses
+	// vertical-scroll ME (+16-28% more CPU, -16-41% FPS, +34-70% CBR overrun,
+	// -6.3 to -7.1 dB on scrolling), then steps down to Fast (preset 13) if
+	// sustained non-scroll 3D/video load drops FPS.
+	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 60, 0, 16, "amd64", false); got != protocol.EncoderSpeedBalanced {
+		t.Fatalf("x86 16c 1440p60 SVT-AV1 auto speed = %q, want balanced", got)
 	}
-	if got := resolveSVTAV1AutoSpeedForHost("", 3840, 2160, 60, 0, 16, "amd64", false); got != protocol.EncoderSpeedFast {
-		t.Fatalf("x86 16c 4K60 SVT-AV1 auto speed = %q, want fast", got)
+	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 90, 0, 16, "amd64", false); got != protocol.EncoderSpeedBalanced {
+		t.Fatalf("x86 16c 1440p90 SVT-AV1 auto speed = %q, want balanced", got)
+	}
+	if got := resolveSVTAV1AutoSpeedForHost("", 3840, 2160, 60, 0, 16, "amd64", false); got != protocol.EncoderSpeedBalanced {
+		t.Fatalf("x86 16c 4K60 SVT-AV1 auto speed = %q, want balanced", got)
+	}
+	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 90, 0, 10, "arm64", false); got != protocol.EncoderSpeedBalanced {
+		t.Fatalf("arm64 10c 1440p90 SVT-AV1 auto speed = %q, want balanced", got)
+	}
+	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 60, 1, 16, "amd64", false); got != protocol.EncoderSpeedFast {
+		t.Fatalf("x86 16c 1440p60 after 1 downgrade = %q, want fast", got)
+	}
+	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 60, 0, 4, "amd64", false); got != protocol.EncoderSpeedFast {
+		t.Fatalf("weak 4c 1440p60 SVT-AV1 auto speed = %q, want fast", got)
 	}
 	// 1080p60 on x86_64 keeps Quality (preset 8, SCM on), 1440p30 keeps Quality,
 	// arm64 1440p60 keeps Balanced, and explicit manual speed always wins.
@@ -438,8 +453,8 @@ func TestResolveSVTAV1AutoSpeedX86HighResStartsFast(t *testing.T) {
 	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 60, 0, 10, "arm64", false); got != protocol.EncoderSpeedBalanced {
 		t.Fatalf("arm64 10c 1440p60 SVT-AV1 auto speed = %q, want balanced", got)
 	}
-	if got := resolveSVTAV1AutoSpeedForHost(protocol.EncoderSpeedBalanced, 2560, 1440, 60, 0, 16, "amd64", false); got != protocol.EncoderSpeedBalanced {
-		t.Fatalf("explicit balanced 1440p60 = %q, want balanced", got)
+	if got := resolveSVTAV1AutoSpeedForHost(protocol.EncoderSpeedFast, 2560, 1440, 60, 0, 16, "amd64", false); got != protocol.EncoderSpeedFast {
+		t.Fatalf("explicit fast 1440p60 = %q, want fast", got)
 	}
 	// Switching 2K60 args to explicit Quality restores tile-columns=1:tile-rows=1 + scm=2.
 	svt2K := videoEncoderArgsWithDimensions(protocol.VideoCodecAV1, "libsvtav1", 2560, 24_000_000, 60, false)
@@ -447,24 +462,28 @@ func TestResolveSVTAV1AutoSpeedX86HighResStartsFast(t *testing.T) {
 	if !strings.Contains(svt2KQuality, "-preset 8") || !strings.Contains(svt2KQuality, "scm=2:") || !strings.Contains(svt2KQuality, "tile-columns=1:tile-rows=1:") {
 		t.Fatalf("svt 2K60 quality override mismatch: %s", svt2KQuality)
 	}
+	svt2KBalanced := strings.Join(applyEncoderSpeedForMode(svt2K, "libsvtav1", protocol.EncoderSpeedBalanced, false, 60), " ")
+	if !strings.Contains(svt2KBalanced, "-preset 11") || !strings.Contains(svt2KBalanced, "tile-columns=3:tile-rows=1:") {
+		t.Fatalf("svt 2K60 balanced args mismatch: %s", svt2KBalanced)
+	}
 	svt2KFast := strings.Join(applyEncoderSpeedForMode(svt2K, "libsvtav1", protocol.EncoderSpeedFast, false, 60), " ")
-	if !strings.Contains(svt2KFast, "-preset 12") || !strings.Contains(svt2KFast, "tile-columns=2:tile-rows=2:") {
+	if !strings.Contains(svt2KFast, "-preset 13") || !strings.Contains(svt2KFast, "tile-columns=3:tile-rows=1:") {
 		t.Fatalf("svt 2K60 fast args mismatch: %s", svt2KFast)
 	}
 
-	// 2K90+ and 4K60+ software SVT-AV1 Fast unlock preset 13 (+10-24% FPS, identical Y-PSNR)
-	// while 1080p120 stays on preset 12.
-	svt2K90 := videoRawStdinArgs("nv12", 2560, 1440, protocol.VideoCodecAV1, "libsvtav1", 2560, 1440, 90, false, false, 100, 100_000)
+	// 2K90+ and 4K60+ software SVT-AV1 Fast also use preset 13 + 8x2 tall tiles,
+	// while 1080p120 stays on preset 12 + 4x2 tiles.
+	svt2K90 := videoRawStdinArgs("yuv420p", 2560, 1440, protocol.VideoCodecAV1, "libsvtav1", 2560, 1440, 90, false, false, 100, 100_000)
 	svt2K90Fast := strings.Join(applyEncoderSpeed(svt2K90, "libsvtav1", protocol.EncoderSpeedFast), " ")
-	if !strings.Contains(svt2K90Fast, "-preset 13") || !strings.Contains(svt2K90Fast, "tile-columns=2:tile-rows=2:") {
-		t.Fatalf("svt 2K90 fast args missing -preset 13: %s", svt2K90Fast)
+	if !strings.Contains(svt2K90Fast, "-preset 13") || !strings.Contains(svt2K90Fast, "tile-columns=3:tile-rows=1:") {
+		t.Fatalf("svt 2K90 fast args missing -preset 13 / tile-columns=3:tile-rows=1: %s", svt2K90Fast)
 	}
-	svt4K60 := videoRawStdinArgs("nv12", 3840, 2160, protocol.VideoCodecAV1, "libsvtav1", 3840, 2160, 60, false, false, 100, 100_000)
+	svt4K60 := videoRawStdinArgs("yuv420p", 3840, 2160, protocol.VideoCodecAV1, "libsvtav1", 3840, 2160, 60, false, false, 100, 100_000)
 	svt4K60Fast := strings.Join(applyEncoderSpeed(svt4K60, "libsvtav1", protocol.EncoderSpeedFast), " ")
-	if !strings.Contains(svt4K60Fast, "-preset 13") || !strings.Contains(svt4K60Fast, "tile-columns=2:tile-rows=2:") {
-		t.Fatalf("svt 4K60 fast args missing -preset 13: %s", svt4K60Fast)
+	if !strings.Contains(svt4K60Fast, "-preset 13") || !strings.Contains(svt4K60Fast, "tile-columns=3:tile-rows=1:") {
+		t.Fatalf("svt 4K60 fast args missing -preset 13 / tile-columns=3:tile-rows=1: %s", svt4K60Fast)
 	}
-	svt1080p120 := videoRawStdinArgs("nv12", 1920, 1080, protocol.VideoCodecAV1, "libsvtav1", 1920, 1080, 120, false, false, 100, 100_000)
+	svt1080p120 := videoRawStdinArgs("yuv420p", 1920, 1080, protocol.VideoCodecAV1, "libsvtav1", 1920, 1080, 120, false, false, 100, 100_000)
 	svt1080p120Fast := strings.Join(applyEncoderSpeed(svt1080p120, "libsvtav1", protocol.EncoderSpeedFast), " ")
 	if !strings.Contains(svt1080p120Fast, "-preset 12") {
 		t.Fatalf("svt 1080p120 fast args should keep -preset 12: %s", svt1080p120Fast)

@@ -57,7 +57,6 @@ func videoRawStdinArgsWithRelayCap(
 	}
 	bitrate := effectiveVideoBitrateForEncoderWithRelayCap(width, height, fps, encoder, chroma444, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
 	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
-	vf := videoScaleFilterForEncoder(srcWidth, srcHeight, width, height, inputPixelFormat, targetPixFmt, encoder)
 
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats",
@@ -76,10 +75,28 @@ func videoRawStdinArgsWithRelayCap(
 		"-framerate", strconv.Itoa(max(fps, 1)),
 		"-i", "pipe:0",
 		"-an",
-		"-vf", vf,
-		"-fps_mode", "passthrough",
 	)
+	if videoRawStdinNeedsFilter(srcWidth, srcHeight, width, height, inputPixelFormat, targetPixFmt, encoder) {
+		vf := videoScaleFilterForEncoder(srcWidth, srcHeight, width, height, inputPixelFormat, targetPixFmt, encoder)
+		args = append(args, "-vf", vf)
+	}
+	args = append(args, "-fps_mode", "passthrough")
 	return append(args, videoEncoderArgsWithDimensions(codec, encoder, width, bitrate, fps, chroma444)...)
+}
+
+// videoRawStdinNeedsFilter reports whether FFmpeg needs a -vf filtergraph for
+// raw stdin frames. When capture already outputs the exact target resolution,
+// pixel format, and YCbCr matrix (e.g. dxgi-yuv420p, gdi-yuv420p, or macOS SCK
+// planar yuv420p feeding libsvtav1/libvpx-vp9), omitting -vf eliminates a
+// redundant 5.5 MB/frame filter copy (~1.5-2.0 ms/f CPU on 2K60/90).
+func videoRawStdinNeedsFilter(srcWidth, srcHeight, width, height int, inputPixelFormat, targetPixFmt, encoder string) bool {
+	if srcWidth != width || srcHeight != height || inputPixelFormat != targetPixFmt || isVAAPIEncoder(encoder) {
+		return true
+	}
+	if encoder == "libvpx" && (inputPixelFormat == "yuv420p" || inputPixelFormat == "yuv444p") {
+		return true
+	}
+	return false
 }
 
 // shouldUseRawEncoderFilterThreads enables multi-threaded swscale in FFmpeg

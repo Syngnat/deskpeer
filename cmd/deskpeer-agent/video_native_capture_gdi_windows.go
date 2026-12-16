@@ -510,20 +510,26 @@ func (s *gdiNativeCaptureSource) Close() error {
 // FFmpeg codecs (AV1/VP9) also bypass slow single-threaded gdigrab + swscale
 // when Windows DXGI Desktop Duplication is stalled.
 type gdiNV12WarmStream struct {
-	stream *gdiCaptureStream
-	dstW   int
-	dstH   int
+	stream       *gdiCaptureStream
+	dstW         int
+	dstH         int
+	planarYUV420 bool
 }
 
 func startGDINV12WarmStream(monitor capture.Monitor, width, height int, hideCursor bool) (*gdiNV12WarmStream, error) {
+	return startGDIWarmStreamWithFormat(monitor, width, height, hideCursor, false)
+}
+
+func startGDIWarmStreamWithFormat(monitor capture.Monitor, width, height int, hideCursor, planarYUV420 bool) (*gdiNV12WarmStream, error) {
 	stream, err := startGDICaptureStream(monitor, hideCursor)
 	if err != nil {
 		return nil, err
 	}
 	return &gdiNV12WarmStream{
-		stream: stream,
-		dstW:   width,
-		dstH:   height,
+		stream:       stream,
+		dstW:         width,
+		dstH:         height,
+		planarYUV420: planarYUV420,
 	}, nil
 }
 
@@ -533,6 +539,10 @@ func (s *gdiNV12WarmStream) ReadFrame(out []byte, _ uint32) (bool, error) {
 		return false, fmt.Errorf("GDI NV12 buffer too small: %d < %d", len(out), need)
 	}
 	if err := s.stream.Capture(context.Background(), func(bgra []byte, srcW, srcH int) {
+		if s.planarYUV420 {
+			bgraToYUV420PScaled(bgra, srcW, srcH, out, s.dstW, s.dstH)
+			return
+		}
 		bgraToNV12Scaled(bgra, srcW, srcH, out, s.dstW, s.dstH)
 	}); err != nil {
 		return false, err

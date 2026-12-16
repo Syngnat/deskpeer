@@ -68,6 +68,7 @@ static CGDirectDisplayID deskpeer_sc_display_id(int displayIndex) {
 	BOOL _startDone;
 	BOOL _bgra;
 	BOOL _zeroCopy;
+	BOOL _planarYUV420;
 	uint64_t _seq;
 	int _width;
 	int _height;
@@ -277,10 +278,26 @@ static CGDirectDisplayID deskpeer_sc_display_id(int displayIndex) {
 				for (int row = 0; row < _height; row++) {
 					memcpy(dst + (size_t)row * (size_t)_width, ySrc + (size_t)row * yStride, (size_t)_width);
 				}
-				unsigned char *uvDst = dst + targetYBytes;
 				int halfH = _height / 2;
-				for (int row = 0; row < halfH; row++) {
-					memcpy(uvDst + (size_t)row * (size_t)_width, uvSrc + (size_t)row * uvStride, (size_t)_width);
+				if (_planarYUV420) {
+					int halfW = _width / 2;
+					size_t uvPlaneBytes = (size_t)halfW * (size_t)halfH;
+					unsigned char *uDst = dst + targetYBytes;
+					unsigned char *vDst = uDst + uvPlaneBytes;
+					for (int row = 0; row < halfH; row++) {
+						const uint8_t *srcRow = uvSrc + (size_t)row * uvStride;
+						unsigned char *uRow = uDst + (size_t)row * (size_t)halfW;
+						unsigned char *vRow = vDst + (size_t)row * (size_t)halfW;
+						for (int x = 0; x < halfW; x++) {
+							uRow[x] = srcRow[x * 2];
+							vRow[x] = srcRow[x * 2 + 1];
+						}
+					}
+				} else {
+					unsigned char *uvDst = dst + targetYBytes;
+					for (int row = 0; row < halfH; row++) {
+						memcpy(uvDst + (size_t)row * (size_t)_width, uvSrc + (size_t)row * uvStride, (size_t)_width);
+					}
 				}
 				pthread_mutex_lock(&_mu);
 				if (!_closed && _errorMessage == nil && (!onlyIfEmpty || _seq == 0)) {
@@ -452,18 +469,31 @@ static void deskpeer_sc_seed_from_cgimage(DeskPeerSCStreamRunner *runner, CGImag
 		}
 		int halfH = h / 2;
 		int halfW = w / 2;
+		size_t uvPlaneBytes = (size_t)halfW * (size_t)halfH;
+		uint8_t *uDst = uvDst;
+		uint8_t *vDst = uvDst + uvPlaneBytes;
+		BOOL planarYUV420 = runner->_planarYUV420;
 		for (int y = 0; y < halfH; y++) {
 			const uint8_t *row0 = bgraBuf + (size_t)(y * 2) * bgraStride;
 			const uint8_t *row1 = bgraBuf + (size_t)(y * 2 + 1) * bgraStride;
 			uint8_t *uvRow = uvDst + (size_t)y * (size_t)w;
+			uint8_t *uRow = uDst + (size_t)y * (size_t)halfW;
+			uint8_t *vRow = vDst + (size_t)y * (size_t)halfW;
 			for (int x = 0; x < halfW; x++) {
 				int i0 = x * 8;
 				int i1 = x * 8 + 4;
 				int b = (row0[i0 + 0] + row0[i1 + 0] + row1[i0 + 0] + row1[i1 + 0] + 2) >> 2;
 				int g = (row0[i0 + 1] + row0[i1 + 1] + row1[i0 + 1] + row1[i1 + 1] + 2) >> 2;
 				int r = (row0[i0 + 2] + row0[i1 + 2] + row1[i0 + 2] + row1[i1 + 2] + 2) >> 2;
-				uvRow[x * 2 + 0] = deskpeer_clamp_u8(((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128);
-				uvRow[x * 2 + 1] = deskpeer_clamp_u8(((112 * r - 102 * g - 10 * b + 128) >> 8) + 128);
+				uint8_t uVal = deskpeer_clamp_u8(((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128);
+				uint8_t vVal = deskpeer_clamp_u8(((112 * r - 102 * g - 10 * b + 128) >> 8) + 128);
+				if (planarYUV420) {
+					uRow[x] = uVal;
+					vRow[x] = vVal;
+				} else {
+					uvRow[x * 2 + 0] = uVal;
+					uvRow[x * 2 + 1] = vVal;
+				}
 			}
 		}
 		free(bgraBuf);
@@ -502,7 +532,7 @@ static void deskpeer_sc_seed_from_cgimage(DeskPeerSCStreamRunner *runner, CGImag
 	free(srcBuf);
 }
 
-static void *deskpeer_sc_begin_start(int displayIndex, int width, int height, int64_t minFrameVal, int32_t minFrameScale, int showCursor, int bgra, int bt601, int zeroCopy, int *rcOut, char **errOut) {
+static void *deskpeer_sc_begin_start(int displayIndex, int width, int height, int64_t minFrameVal, int32_t minFrameScale, int showCursor, int bgra, int bt601, int zeroCopy, int planarYUV420, int *rcOut, char **errOut) {
 	if (rcOut != NULL) {
 		*rcOut = -1;
 	}
@@ -523,6 +553,7 @@ static void *deskpeer_sc_begin_start(int displayIndex, int width, int height, in
 			runner->_height = height;
 			runner->_bgra = bgra != 0;
 			runner->_zeroCopy = zeroCopy != 0;
+			runner->_planarYUV420 = (bgra == 0 && zeroCopy == 0 && planarYUV420 != 0);
 			runner->_queue = dispatch_queue_create("top.syngnat.deskpeer.sck", DISPATCH_QUEUE_SERIAL);
 
 			[SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
@@ -1028,17 +1059,24 @@ func sckMinimumFrameInterval(fps int) (int64, int32) {
 // either NV12 (bgra=false) or 32-bit BGRA (bgra=true) frames. When bt601 is
 // true (for VP8), NV12 uses ITU-R BT.601 YCbCr matrix instead of BT.709.
 func StartDisplayStreamWithOptions(ctx context.Context, displayIndex, width, height, fps int, hideCursor, bgra, bt601 bool) (*DisplayStream, error) {
-	return startDisplayStreamInternal(ctx, displayIndex, width, height, fps, hideCursor, bgra, bt601, false)
+	return startDisplayStreamInternal(ctx, displayIndex, width, height, fps, hideCursor, bgra, bt601, false, false)
+}
+
+// StartDisplayStreamPlanarYUV420 opens a ScreenCaptureKit SCStream delivering
+// contiguous BT.709 planar YUV420P (I420) frames (de-interleaved from SCK NV12
+// during the CVPixelBuffer readback) so planar FFmpeg encoders skip swscale.
+func StartDisplayStreamPlanarYUV420(ctx context.Context, displayIndex, width, height, fps int, hideCursor bool) (*DisplayStream, error) {
+	return startDisplayStreamInternal(ctx, displayIndex, width, height, fps, hideCursor, false, false, false, true)
 }
 
 // StartDisplayStreamZeroCopy opens a ScreenCaptureKit SCStream retaining
 // IOSurface-backed CVPixelBufferRef frames directly for zero-copy VideoToolbox
 // hardware encoding without CPU plane memcpy.
 func StartDisplayStreamZeroCopy(ctx context.Context, displayIndex, width, height, fps int, hideCursor, bgra bool) (*DisplayStream, error) {
-	return startDisplayStreamInternal(ctx, displayIndex, width, height, fps, hideCursor, bgra, false, true)
+	return startDisplayStreamInternal(ctx, displayIndex, width, height, fps, hideCursor, bgra, false, true, false)
 }
 
-func startDisplayStreamInternal(ctx context.Context, displayIndex, width, height, fps int, hideCursor, bgra, bt601, zeroCopy bool) (*DisplayStream, error) {
+func startDisplayStreamInternal(ctx context.Context, displayIndex, width, height, fps int, hideCursor, bgra, bt601, zeroCopy, planarYUV420 bool) (*DisplayStream, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1065,6 +1103,10 @@ func startDisplayStreamInternal(ctx context.Context, displayIndex, width, height
 	if zeroCopy {
 		zeroCopyFlag = 1
 	}
+	planarFlag := C.int(0)
+	if planarYUV420 && !bgra && !zeroCopy {
+		planarFlag = 1
+	}
 	var rc C.int
 	var errPtr *C.char
 	handle := C.deskpeer_sc_begin_start(
@@ -1077,6 +1119,7 @@ func startDisplayStreamInternal(ctx context.Context, displayIndex, width, height
 		bgraFlag,
 		bt601Flag,
 		zeroCopyFlag,
+		planarFlag,
 		&rc,
 		&errPtr,
 	)

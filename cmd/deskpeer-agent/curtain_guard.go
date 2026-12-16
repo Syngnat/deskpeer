@@ -61,7 +61,7 @@ func captureBackendSupportsPrivacyCurtainWithMode(goos, backend string, usesVDD 
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(backend)) {
-	case "", "dxgi", "dxgi-nv12":
+	case "", "dxgi", "dxgi-nv12", "dxgi-yuv420p":
 		return true
 	default:
 		return false

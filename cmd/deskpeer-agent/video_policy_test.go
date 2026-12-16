@@ -956,11 +956,12 @@ func TestVideoQualityCeilingSeparatesSoftwareHardwareAndSharpText444(t *testing.
 			t.Errorf("libsvtav1 %s = %d, want %d", tc.name, got, tc.wantBitrate)
 		}
 	}
-	// At >= 2K in Motion/Gaming mode, libsvtav1 enables 4x4 = 16 parallel tiles
-	// (tile-columns=2:tile-rows=2) while 1080p keeps tile-columns=2:tile-rows=1.
+	// At >= 2K in Motion/Gaming mode, libsvtav1 enables 8x2 = 16 tall parallel
+	// tiles (tile-columns=3:tile-rows=1) to cut horizontal tile seams from 3 to 1
+	// during vertical scrolling while 1080p keeps tile-columns=2:tile-rows=1.
 	svt2K := strings.Join(videoEncoderArgsWithDimensions(protocol.VideoCodecAV1, "libsvtav1", 2560, 24_000_000, 60, false), " ")
-	if !strings.Contains(svt2K, "tile-columns=2:tile-rows=2:") {
-		t.Fatalf("libsvtav1 2K60 missing 16-tile grid (tile-columns=2:tile-rows=2): %s", svt2K)
+	if !strings.Contains(svt2K, "tile-columns=3:tile-rows=1:") {
+		t.Fatalf("libsvtav1 2K60 missing 8x2 tall tile grid (tile-columns=3:tile-rows=1): %s", svt2K)
 	}
 	svt1080 := strings.Join(videoEncoderArgsWithDimensions(protocol.VideoCodecAV1, "libsvtav1", 1920, 24_000_000, 60, false), " ")
 	if !strings.Contains(svt1080, "tile-columns=2:tile-rows=1:") {
