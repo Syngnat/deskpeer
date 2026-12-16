@@ -294,6 +294,17 @@ final class DeskPeerCoreTests: XCTestCase {
             ),
             .keyboardFallback
         )
+        XCTAssertTrue(InputMappings.shouldAllowSystemAction(lastTriggeredAt: nil, now: 10.0))
+        XCTAssertFalse(InputMappings.shouldAllowSystemAction(lastTriggeredAt: 10.0, now: 10.2))
+        XCTAssertTrue(InputMappings.shouldAllowSystemAction(lastTriggeredAt: 10.0, now: 10.35))
+        XCTAssertEqual(ScrollHoldPolicy.tapDelta, 120)
+        XCTAssertEqual(ScrollHoldPolicy.repeatDelta(direction: 0, tickIndex: 0), 0)
+        XCTAssertEqual(ScrollHoldPolicy.repeatDelta(direction: 1, tickIndex: 0), 120)
+        XCTAssertEqual(ScrollHoldPolicy.repeatDelta(direction: -1, tickIndex: 5), -120)
+        XCTAssertEqual(ScrollHoldPolicy.repeatDelta(direction: 1, tickIndex: 6), 180)
+        XCTAssertEqual(ScrollHoldPolicy.repeatDelta(direction: -1, tickIndex: 15), -180)
+        XCTAssertEqual(ScrollHoldPolicy.repeatDelta(direction: 1, tickIndex: 16), 240)
+        XCTAssertEqual(ScrollHoldPolicy.repeatDelta(direction: -1, tickIndex: 30), -240)
         let encodedSystemAction = try Wire.encoder.encode(ControlMessage(type: "system.action", action: InputMappings.systemActionShowAllWindows))
         let decodedSystemAction = try Wire.decoder.decode(ControlMessage.self, from: encodedSystemAction)
         XCTAssertEqual(decodedSystemAction.type, "system.action")

@@ -34,6 +34,7 @@ public enum InputMappings {
     public static let keyboardCapabilities = ["screen", "input"]
     public static let systemActionShowAllWindows = "show_all_windows"
     public static let systemActionShowDesktop = "show_desktop"
+    public static let systemActionCooldownSeconds: TimeInterval = 0.35
 
     public enum SystemActionDispatch: Equatable, Sendable {
         case controlChannel
@@ -66,6 +67,15 @@ public enum InputMappings {
             return .controlChannel
         }
         return .keyboardFallback
+    }
+
+    public static func shouldAllowSystemAction(
+        lastTriggeredAt: TimeInterval?,
+        now: TimeInterval,
+        cooldownSeconds: TimeInterval = systemActionCooldownSeconds
+    ) -> Bool {
+        guard let last = lastTriggeredAt else { return true }
+        return now - last + 1e-9 >= cooldownSeconds
     }
 
     public static func systemActionFallbackShortcut(forPlatform platform: String, action: String) -> Shortcut? {
@@ -219,5 +229,29 @@ public enum TextInputHelper {
             }
         }
         return actions
+    }
+}
+
+public enum ScrollHoldPolicy {
+    public static let tapDelta: Int = 120
+    public static let initialDelayMs: UInt64 = 280
+    public static let scrollViewInitialDelayMs: UInt64 = 200
+    public static let repeatIntervalMs: UInt64 = 75
+
+    /// Signed wheel delta for continuous hold tick `tickIndex` (0-based).
+    /// Keeps every tick at >= 120 (Windows WHEEL_DELTA) with smooth 3-step ramp.
+    public static func repeatDelta(direction: Int, tickIndex: Int) -> Int {
+        guard direction != 0 else { return 0 }
+        let sign = direction > 0 ? 1 : -1
+        let clampedTick = max(0, tickIndex)
+        let magnitude: Int
+        if clampedTick < 6 {
+            magnitude = 120
+        } else if clampedTick < 16 {
+            magnitude = 180
+        } else {
+            magnitude = 240
+        }
+        return sign * magnitude
     }
 }

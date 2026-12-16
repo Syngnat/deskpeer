@@ -5,6 +5,7 @@ object InputMappings {
 
     const val SYSTEM_ACTION_SHOW_ALL_WINDOWS = "show_all_windows"
     const val SYSTEM_ACTION_SHOW_DESKTOP = "show_desktop"
+    const val SYSTEM_ACTION_COOLDOWN_MS = 350L
 
     enum class SystemActionDispatch {
         CONTROL_CHANNEL,
@@ -39,6 +40,15 @@ object InputMappings {
         } else {
             SystemActionDispatch.KEYBOARD_FALLBACK
         }
+    }
+
+    fun shouldAllowSystemAction(
+        lastTriggeredAtMs: Long?,
+        nowMs: Long,
+        cooldownMs: Long = SYSTEM_ACTION_COOLDOWN_MS,
+    ): Boolean {
+        val last = lastTriggeredAtMs ?: return true
+        return nowMs - last >= cooldownMs
     }
 
     fun systemActionFallbackShortcut(platform: String, action: String): Shortcut? =

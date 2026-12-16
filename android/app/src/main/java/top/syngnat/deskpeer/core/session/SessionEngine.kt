@@ -283,6 +283,7 @@ class SessionEngine(
 
     @Volatile
     private var lastSasRequestAtMs: Long = 0L
+    private val lastSystemActionAtMs = mutableMapOf<String, Long>()
 
     private val transientDesktopWarningActive = AtomicBoolean(false)
 
@@ -936,6 +937,17 @@ class SessionEngine(
     fun triggerSystemAction(action: String) {
         if (!canKeyboard()) return
         val normalized = action.trim().lowercase()
+        if (normalized.isEmpty()) return
+        val nowMs = SystemClock.elapsedRealtime()
+        val allowed = synchronized(lock) {
+            if (!InputMappings.shouldAllowSystemAction(lastSystemActionAtMs[normalized], nowMs)) {
+                false
+            } else {
+                lastSystemActionAtMs[normalized] = nowMs
+                true
+            }
+        }
+        if (!allowed) return
         val snapshot = stateFlow.value
         if (
             InputMappings.resolveSystemActionDispatch(

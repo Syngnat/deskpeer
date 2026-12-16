@@ -3137,9 +3137,11 @@ func (s *liveSession) ensureInputQueue() *inputQueue {
 	s.inputQueueOnce.Do(func() {
 		q := newInputQueue(s.done)
 		s.inputQueue = q
-		go q.run(s.dispatchQueuedInput, func() {
-			if resetter, ok := s.agent.injector.(input.Resetter); ok {
-				resetter.Reset()
+		go q.runWithSystemAction(s.dispatchQueuedInput, s.dispatchQueuedSystemAction, func() {
+			if s.agent != nil {
+				if resetter, ok := s.agent.injector.(input.Resetter); ok {
+					resetter.Reset()
+				}
 			}
 		})
 	})

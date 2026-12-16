@@ -85,9 +85,29 @@ func injectSystemActionSequence(inject func(Event) error, platform, action strin
 	if !ok {
 		return fmt.Errorf("unsupported system action %q", action)
 	}
+	pressed := make([]Event, 0, len(seq)/2)
 	for _, ev := range seq {
+		if ev.Type == "key" && ev.Action == "down" {
+			// Record before invoking inject: Windows injectKey submits SendInput
+			// prior to checkNonMouseUIPI(), so a failed down event may still have
+			// pressed the modifier in the OS keyboard state.
+			pressed = append(pressed, ev)
+		}
 		if err := inject(ev); err != nil {
+			for i := len(pressed) - 1; i >= 0; i-- {
+				upEv := pressed[i]
+				upEv.Action = "up"
+				_ = inject(upEv)
+			}
 			return err
+		}
+		if ev.Type == "key" && ev.Action == "up" {
+			for i := len(pressed) - 1; i >= 0; i-- {
+				if pressed[i].Key == ev.Key && pressed[i].Code == ev.Code {
+					pressed = append(pressed[:i], pressed[i+1:]...)
+					break
+				}
+			}
 		}
 	}
 	return nil

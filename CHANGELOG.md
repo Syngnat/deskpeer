@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.34
+
+### 中文
+
+- **修复**：修复远程控制中点击「展开所有窗口」时出现卡顿、控制通道短暂停滞或 Windows 组合键粘滞的问题，响应更跟手稳定。
+- **新增**：移动端工具栏上滑/下滑按钮、N4 单手分屏舱滚轮按钮与虚拟鼠标滚轮条现支持长按持续上滑与持续下滑，轻点单步滚动与工具栏横滑体验保持不变。
+
+#### 技术细节
+
+- 系统动作异步派发、iOS 锁序治理与 Windows 原子组合键（L-168）：iOS `WebRTCSessionEngine` 移除 `withStateLock` 内的 `RTCDataChannel.readyState` 同步读取并将 `sendControl`/`triggerSystemAction` 改为串行 `dataChannelSendQueue` 异步投递（新增 `TestIOSWebRTCEngineDoesNotReadReadyStateInsideStateLock` 守卫），双端补充 350ms 同动作防连击冷却；被控端 `cmd/deskpeer-agent/system_action.go` 改为经 `inputQueue.pushSystemAction` 异步串行执行并对待执行重复动作去重，避免阻塞 Pion `control` 通道 `ping`/`pong`；Windows `internal/input/system_action_windows.go` 改为单次 `runOnInputDesktop` 内批量原子 `SendInput`（含 `MapVirtualKeyW` 硬件扫描码），通用 `injectSystemActionSequence` 遇错按逆序补发已按下键的 `up`。
+- 移动端长按连续滚动（L-168）：新增跨端统一 `ScrollHoldPolicy`（轻点 `±120`，长按后每 `75ms` 连发并按 `120 → 180 → 240` 三段加速），Android `SessionScreen.kt` `HudHoldScrollTool` 与 `VirtualMouseOverlay.kt` 经 `awaitEachGesture` 在触发长按前让渡父级 `horizontalScroll`，iOS `SessionView.swift` `HoldRepeatScrollTile`、`VirtualMouseButtonPadLayer` 与 `N4StageComponents.swift` `N4HoldScrollDeckButton` 通过 `ButtonStyle` / 单参数 `.onChange` 在抬指/滑出/禁用/`onDisappear` 强制停止连发，并拆分 `SessionToolRail` 为 `≤ 8` 子项 `Group`（L-166）。
+
+### English
+
+- **Fixed**: fixed stutter, brief control-channel stalls, and stuck modifier keys when tapping Show All Windows during remote sessions.
+- **Added**: added press-and-hold continuous scrolling on mobile scroll up/down buttons, the iOS N4 split deck scroll buttons, and the virtual mouse scroll strip while keeping single-tap scrolling and horizontal rail panning smooth.
+
+#### Technical Details
+
+- Async system-action dispatch, iOS lock-order fix & atomic Windows chord injection (L-168): removed `RTCDataChannel.readyState` reads inside `withStateLock` in iOS `WebRTCSessionEngine` and dispatched `sendControl`/`triggerSystemAction` on a dedicated serial `dataChannelSendQueue` (guarded by `TestIOSWebRTCEngineDoesNotReadReadyStateInsideStateLock`), adding a 350ms per-action cooldown on iOS and Android; routed host `handleSystemAction` asynchronously through `inputQueue.pushSystemAction` with duplicate-pending coalescing so Pion control `ping`/`pong` never blocks; updated Windows `PerformSystemAction` to submit the full key chord with `MapVirtualKeyW` scan codes in a single atomic `SendInput` call and ensured `injectSystemActionSequence` unwinds pressed keys on error.
+- Mobile press-and-hold continuous scroll (L-168): added cross-platform `ScrollHoldPolicy` (`±120` tap, `75ms` repeat interval with `120 -> 180 -> 240` ramp) across Android `SessionScreen.kt` / `VirtualMouseOverlay.kt` (yielding cleanly to parent `horizontalScroll` before hold activates) and iOS `SessionView.swift` / `N4StageComponents.swift` (using iOS 16 single-parameter `.onChange` and `ButtonStyle` with cancellation on release/drag/disable/disappear, plus splitting `SessionToolRail` into `<= 8`-child `Group`s per L-166).
+
 ## 0.1.33
 
 ### 中文

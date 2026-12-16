@@ -299,7 +299,7 @@ func TestChallengerInputQueueRelativeMouseCoalescingAndSaturation(t *testing.T) 
 	q2.push(input.Event{Kind: input.KindMouseMove, Relative: true, DX: 7, DY: -3, Seq: 1})
 	q2.push(input.Event{Type: "key", Action: "down", Key: "w"})
 	q2.push(input.Event{Kind: input.KindMouseMove, Relative: true, DX: 5, DY: 8, Seq: 2})
-	for len(q2.events) < maxQueuedInputEvents {
+	for len(q2.items) < maxQueuedInputEvents {
 		q2.push(input.Event{Type: "key", Action: "down", Key: "a"})
 	}
 	// Overflow 1: drops oldest absolute move (0.1, 0.1), keeping both relative moves intact.

@@ -336,6 +336,23 @@ struct DeskPeerCoreVerify {
             ) == .keyboardFallback,
             "legacy agent falls back to keyboard shortcut"
         )
+        expect(
+            InputMappings.shouldAllowSystemAction(lastTriggeredAt: nil, now: 10.0) &&
+                !InputMappings.shouldAllowSystemAction(lastTriggeredAt: 10.0, now: 10.2) &&
+                InputMappings.shouldAllowSystemAction(lastTriggeredAt: 10.0, now: 10.35),
+            "system action cooldown prevents double-tap animation stalls"
+        )
+        expect(
+            ScrollHoldPolicy.tapDelta == 120 &&
+                ScrollHoldPolicy.repeatDelta(direction: 0, tickIndex: 0) == 0 &&
+                ScrollHoldPolicy.repeatDelta(direction: 1, tickIndex: 0) == 120 &&
+                ScrollHoldPolicy.repeatDelta(direction: -1, tickIndex: 5) == -120 &&
+                ScrollHoldPolicy.repeatDelta(direction: 1, tickIndex: 6) == 180 &&
+                ScrollHoldPolicy.repeatDelta(direction: -1, tickIndex: 15) == -180 &&
+                ScrollHoldPolicy.repeatDelta(direction: 1, tickIndex: 16) == 240 &&
+                ScrollHoldPolicy.repeatDelta(direction: -1, tickIndex: 30) == -240,
+            "ScrollHoldPolicy ramps signed wheel deltas cleanly"
+        )
         let systemActionData = try Wire.encoder.encode(ControlMessage(type: "system.action", action: InputMappings.systemActionShowDesktop))
         let decodedSystemAction = try Wire.decoder.decode(ControlMessage.self, from: systemActionData)
         expect(decodedSystemAction.type == "system.action" && decodedSystemAction.action == InputMappings.systemActionShowDesktop, "ControlMessage roundtrips system.action")
