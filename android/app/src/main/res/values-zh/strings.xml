@@ -199,6 +199,8 @@
     <string name="session_tool_left_click">左键</string>
     <string name="session_tool_right_click">右键</string>
     <string name="session_tool_scroll">滚轮</string>
+    <string name="session_tool_scroll_up">上滑</string>
+    <string name="session_tool_scroll_down">下滑</string>
     <string name="session_tool_keyboard">键盘</string>
     <string name="session_tool_monitor">显示器</string>
     <string name="session_tool_quality">画质</string>

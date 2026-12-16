@@ -348,3 +348,42 @@ func countSwiftBuilderChildren(body string) int {
 	}
 	return count
 }
+
+// TestIOSWebRTCEngineDoesNotReadReadyStateInsideStateLock enforces that
+// WebRTCSessionEngine never reads RTCDataChannel.readyState while holding
+// stateLock. libwebrtc implements readyState via a synchronous blocking hop to
+// signaling_thread, whose delegate callbacks also acquire stateLock (AB-BA stall).
+func TestIOSWebRTCEngineDoesNotReadReadyStateInsideStateLock(t *testing.T) {
+	path := repoPath("ios", "DeskPeerApp", "Session", "WebRTCSessionEngine.swift")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	clean := stripSwiftCommentsAndStrings(strings.ReplaceAll(string(raw), "\r\n", "\n"))
+	lockRe := regexp.MustCompile(`\bwithStateLock\b`)
+	for _, m := range lockRe.FindAllStringIndex(clean, -1) {
+		i := m[1]
+		for i < len(clean) && (clean[i] == ' ' || clean[i] == '\t' || clean[i] == '\n') {
+			i++
+		}
+		// Handle both `withStateLock { ... }` and `withStateLock({ ... })`.
+		if i < len(clean) && clean[i] == '(' {
+			i++
+			for i < len(clean) && (clean[i] == ' ' || clean[i] == '\t' || clean[i] == '\n') {
+				i++
+			}
+		}
+		if i >= len(clean) || clean[i] != '{' {
+			continue
+		}
+		closeIdx := matchBrace(clean, i)
+		if closeIdx < 0 {
+			continue
+		}
+		body := clean[i+1 : closeIdx]
+		if strings.Contains(body, ".readyState") {
+			line := 1 + strings.Count(clean[:m[0]], "\n")
+			t.Errorf("ios/DeskPeerApp/Session/WebRTCSessionEngine.swift:%d reads .readyState inside withStateLock; extract the channel reference out of stateLock first to prevent main-thread/signaling-thread stalls", line)
+		}
+	}
+}

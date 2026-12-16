@@ -518,6 +518,7 @@ var (
 	user32Input                  = syscall.NewLazyDLL("user32.dll")
 	sasDLL                       = syscall.NewLazyDLL("sas.dll")
 	procSendInput                = user32Input.NewProc("SendInput")
+	procMapVirtualKeyW           = user32Input.NewProc("MapVirtualKeyW")
 	procGetForegroundWindow      = user32Input.NewProc("GetForegroundWindow")
 	procGetWindowThreadProcessId = user32Input.NewProc("GetWindowThreadProcessId")
 	procGetWindowRect            = user32Input.NewProc("GetWindowRect")
@@ -790,8 +791,21 @@ func checkMouseUIPI(nx, ny float64) error {
 	return nil
 }
 
+func scanCodeForVK(vk uint16) uint16 {
+	const mapvkVKToVSC = 0
+	sc, _, _ := procMapVirtualKeyW.Call(uintptr(vk), mapvkVKToVSC)
+	return uint16(sc & 0xFF)
+}
+
 func sendInput(ptr unsafe.Pointer, size uintptr) error {
-	sent, _, callErr := procSendInput.Call(1, uintptr(ptr), size)
+	return sendInputBatch(ptr, 1, size)
+}
+
+func sendInputBatch(ptr unsafe.Pointer, count int, size uintptr) error {
+	if count <= 0 {
+		return nil
+	}
+	sent, _, callErr := procSendInput.Call(uintptr(count), uintptr(ptr), size)
 	if sent == 0 {
 		if errno, ok := callErr.(syscall.Errno); ok && errno != 0 {
 			if uint32(errno) == winErrorAccessDenied {

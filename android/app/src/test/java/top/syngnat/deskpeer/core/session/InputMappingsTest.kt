@@ -113,4 +113,22 @@ class InputMappingsTest {
         assertTrue(InputMappings.keyboardQuickShortcuts("windows").has(listOf("ctrl", "alt"), "delete"))
         assertFalse(InputMappings.keyboardQuickShortcuts("linux").any { it.key == "delete" })
     }
+
+    @Test fun systemActionCooldownBlocksAccidentalDoubleTap() {
+        assertTrue(InputMappings.shouldAllowSystemAction(null, 1_000L))
+        assertFalse(InputMappings.shouldAllowSystemAction(1_000L, 1_200L))
+        assertTrue(InputMappings.shouldAllowSystemAction(1_000L, 1_350L))
+    }
+
+    @Test fun scrollHoldPolicyProducesWheelDeltaSafeRampAndSigns() {
+        assertEquals(120, ScrollHoldPolicy.TAP_DELTA)
+        assertEquals(0, ScrollHoldPolicy.repeatDelta(0, 0))
+        assertEquals(120, ScrollHoldPolicy.repeatDelta(1, 0))
+        assertEquals(-120, ScrollHoldPolicy.repeatDelta(-1, 5))
+        assertEquals(180, ScrollHoldPolicy.repeatDelta(1, 6))
+        assertEquals(-180, ScrollHoldPolicy.repeatDelta(-1, 15))
+        assertEquals(240, ScrollHoldPolicy.repeatDelta(1, 16))
+        assertEquals(-240, ScrollHoldPolicy.repeatDelta(-1, 50))
+        assertEquals(120, ScrollHoldPolicy.repeatDelta(1, -3))
+    }
 }

@@ -199,6 +199,8 @@
     <string name="session_tool_left_click">Left</string>
     <string name="session_tool_right_click">Right</string>
     <string name="session_tool_scroll">Scroll</string>
+    <string name="session_tool_scroll_up">Scroll up</string>
+    <string name="session_tool_scroll_down">Scroll down</string>
     <string name="session_tool_keyboard">Keyboard</string>
     <string name="session_tool_monitor">Display</string>
     <string name="session_tool_quality">Quality</string>

@@ -89,3 +89,28 @@ func TestInputQueueNeverDropsReleaseEventsWhenFull(t *testing.T) {
 		t.Fatalf("release events dropped: upKeys=%d upMouse=%d, want 1/1", upKeys, upMouse)
 	}
 }
+
+func TestInputQueueCoalescesDuplicatePendingSystemActions(t *testing.T) {
+	done := make(chan struct{})
+	defer close(done)
+	q := newInputQueue(done)
+
+	q.pushSystemAction("show_all_windows")
+	q.pushSystemAction("show_all_windows")
+	q.pushSystemAction("show_desktop")
+	q.pushSystemAction("show_all_windows")
+
+	var actions []string
+	for {
+		item, ok := q.popItem()
+		if !ok {
+			break
+		}
+		if item.systemAction != "" {
+			actions = append(actions, item.systemAction)
+		}
+	}
+	if len(actions) != 2 || actions[0] != "show_all_windows" || actions[1] != "show_desktop" {
+		t.Fatalf("queued system actions = %#v, want [show_all_windows show_desktop]", actions)
+	}
+}

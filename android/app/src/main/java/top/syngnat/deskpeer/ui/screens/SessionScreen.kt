@@ -17,6 +17,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -80,6 +82,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -90,17 +93,21 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -119,6 +126,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.webrtc.RendererCommon
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
@@ -128,12 +136,14 @@ import top.syngnat.deskpeer.core.session.DockOffset
 import top.syngnat.deskpeer.core.session.FloatingDockMath
 import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.PointerControlMode
+import top.syngnat.deskpeer.core.session.ScrollHoldPolicy
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionOrientation
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.TouchGestureMath
 import top.syngnat.deskpeer.core.session.VideoCodec
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import top.syngnat.deskpeer.ui.components.EdgeMouseHoldBar
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
@@ -617,6 +627,7 @@ fun SessionScreen(
                         pointerMode = pointerMode,
                         isLandscape = effectiveLandscape,
                         rotationLocked = sessionOrientation == SessionOrientation.LOCKED,
+                        hapticEnabled = appUiState.hapticFeedback,
                         onTogglePointerMode = { pointerMode = pointerMode.toggled() },
                         onToggleOrientation = {
                             sessionOrientation = sessionOrientation.toggled(effectiveLandscape)
@@ -630,8 +641,8 @@ fun SessionScreen(
                         onShowDesktop = { engine?.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_DESKTOP) },
                         onLeftClick = { engine?.clickLast("left") },
                         onRightClick = { engine?.clickLast("right") },
-                        onScrollUp = { engine?.wheel(120) },
-                        onScrollDown = { engine?.wheel(-120) },
+                        onScrollUp = { delta -> engine?.wheel(delta) },
+                        onScrollDown = { delta -> engine?.wheel(delta) },
                         onKeyboard = {
                             controlsVisible = false
                             showInlineKeyboard = true
@@ -1172,6 +1183,7 @@ private fun SessionToolRail(
     pointerMode: PointerControlMode,
     isLandscape: Boolean,
     rotationLocked: Boolean,
+    hapticEnabled: Boolean,
     onTogglePointerMode: () -> Unit,
     onToggleOrientation: () -> Unit,
     onToggleRotationLock: () -> Unit,
@@ -1179,8 +1191,8 @@ private fun SessionToolRail(
     onShowDesktop: () -> Unit,
     onLeftClick: () -> Unit,
     onRightClick: () -> Unit,
-    onScrollUp: () -> Unit,
-    onScrollDown: () -> Unit,
+    onScrollUp: (Int) -> Unit,
+    onScrollDown: (Int) -> Unit,
     onKeyboard: () -> Unit,
     onFiles: () -> Unit,
     onMonitor: () -> Unit,
@@ -1242,8 +1254,22 @@ private fun SessionToolRail(
         HudTool(Icons.Outlined.FolderCopy, stringResource(R.string.session_tool_files), enabled = state.permissions.files, onClick = onFiles)
         HudTool(Icons.Outlined.TouchApp, stringResource(R.string.session_tool_left_click), enabled = state.permissions.mouse, onClick = onLeftClick)
         HudTool(Icons.Outlined.Mouse, stringResource(R.string.session_tool_right_click), enabled = state.permissions.mouse, onClick = onRightClick)
-        HudTool(Icons.Outlined.KeyboardArrowUp, null, enabled = state.permissions.mouse, onClick = onScrollUp)
-        HudTool(Icons.Outlined.KeyboardArrowDown, null, enabled = state.permissions.mouse, onClick = onScrollDown)
+        HudHoldScrollTool(
+            icon = Icons.Outlined.KeyboardArrowUp,
+            direction = 1,
+            enabled = state.permissions.mouse,
+            hapticEnabled = hapticEnabled,
+            accessibilityLabel = stringResource(R.string.session_tool_scroll_up),
+            onScrollDelta = onScrollUp,
+        )
+        HudHoldScrollTool(
+            icon = Icons.Outlined.KeyboardArrowDown,
+            direction = -1,
+            enabled = state.permissions.mouse,
+            hapticEnabled = hapticEnabled,
+            accessibilityLabel = stringResource(R.string.session_tool_scroll_down),
+            onScrollDelta = onScrollDown,
+        )
         HudTool(Icons.Outlined.Monitor, stringResource(R.string.session_tool_monitor), enabled = state.monitors.size > 1, onClick = onMonitor)
         HudTool(Icons.Outlined.Tune, stringResource(R.string.session_tool_quality), onClick = onQuality)
         HudTool(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.session_tool_gestures), onClick = onGestures)
@@ -1308,6 +1334,108 @@ private fun HudTool(
             Spacer(Modifier.height(3.dp))
             Text(label, color = color, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
         }
+    }
+}
+
+@Composable
+private fun HudHoldScrollTool(
+    icon: ImageVector,
+    direction: Int,
+    enabled: Boolean,
+    hapticEnabled: Boolean,
+    accessibilityLabel: String,
+    onScrollDelta: (Int) -> Unit,
+) {
+    val p = LocalDeskPeerPalette.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val latestOnScrollDelta by rememberUpdatedState(onScrollDelta)
+    val latestHaptic by rememberUpdatedState(hapticEnabled)
+    var holding by remember { mutableStateOf(false) }
+
+    val color = when {
+        !enabled -> p.stageMuted.copy(alpha = 0.44f)
+        holding -> p.stageAccentText
+        else -> p.stageText
+    }
+    val shape = RoundedCornerShape(15.dp)
+
+    Column(
+        modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 56.dp)
+            .clip(shape)
+            .background(if (holding && enabled) p.stageAccent else p.stageSurface.copy(alpha = 0.95f))
+            .border(1.dp, if (holding && enabled) p.stageAccent else p.stageBorder, shape)
+            .pointerInput(enabled, direction) {
+                if (!enabled) return@pointerInput
+                val exitSlopPx = 24.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startPos = down.position
+                    var movedBeforeHold = false
+                    var holdFired = false
+                    val holdJob = scope.launch {
+                        delay(ScrollHoldPolicy.INITIAL_DELAY_MS)
+                        holdFired = true
+                        holding = true
+                        if (latestHaptic) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        var tick = 0
+                        while (true) {
+                            latestOnScrollDelta(ScrollHoldPolicy.repeatDelta(direction, tick))
+                            tick++
+                            delay(ScrollHoldPolicy.REPEAT_INTERVAL_MS)
+                        }
+                    }
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            if (!holdFired) {
+                                // Yield immediately to parent horizontalScroll if finger moves or parent consumes.
+                                val dist = hypot(change.position.x - startPos.x, change.position.y - startPos.y)
+                                if (change.isConsumed || dist > viewConfiguration.touchSlop) {
+                                    movedBeforeHold = true
+                                    holdJob.cancel()
+                                    break
+                                }
+                            } else {
+                                change.consume()
+                                val outOfBounds =
+                                    change.position.x < -exitSlopPx ||
+                                        change.position.x > size.width + exitSlopPx ||
+                                        change.position.y < -exitSlopPx ||
+                                        change.position.y > size.height + exitSlopPx
+                                if (outOfBounds) {
+                                    holdJob.cancel()
+                                    break
+                                }
+                            }
+                        }
+                    } finally {
+                        holdJob.cancel()
+                        holding = false
+                    }
+                    if (!holdFired && !movedBeforeHold) {
+                        latestOnScrollDelta(direction * ScrollHoldPolicy.TAP_DELTA)
+                    }
+                }
+            }
+            .semantics {
+                role = Role.Button
+                contentDescription = accessibilityLabel
+                if (enabled) {
+                    onClick(label = accessibilityLabel) {
+                        latestOnScrollDelta(direction * ScrollHoldPolicy.TAP_DELTA)
+                        true
+                    }
+                }
+            }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(19.dp))
     }
 }
 

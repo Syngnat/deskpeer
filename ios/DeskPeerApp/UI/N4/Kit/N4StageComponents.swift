@@ -158,12 +158,22 @@ struct N4PortraitSplitDeck: View {
                     if hapticEnabled { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
                     onToggleDragLock()
                 }
-                deckButton(title: L10n.t("滚↑"), active: false, shape: btnShape) {
-                    onScroll(120)
-                }
-                deckButton(title: L10n.t("滚↓"), active: false, shape: btnShape) {
-                    onScroll(-120)
-                }
+                N4HoldScrollDeckButton(
+                    title: L10n.t("滚↑"),
+                    direction: 1,
+                    enabled: canControlMouse,
+                    hapticEnabled: hapticEnabled,
+                    shape: btnShape,
+                    onScrollDelta: onScroll
+                )
+                N4HoldScrollDeckButton(
+                    title: L10n.t("滚↓"),
+                    direction: -1,
+                    enabled: canControlMouse,
+                    hapticEnabled: hapticEnabled,
+                    shape: btnShape,
+                    onScrollDelta: onScroll
+                )
                 deckButton(title: L10n.t("右键"), active: false, shape: btnShape) {
                     if hapticEnabled { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
                     onRightClick()
@@ -188,5 +198,97 @@ struct N4PortraitSplitDeck: View {
         }
         .buttonStyle(.plain)
         .disabled(!canControlMouse)
+    }
+}
+
+private struct N4HoldRepeatButtonStyle: ButtonStyle {
+    let onPressedChanged: (Bool) -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .onChange(of: configuration.isPressed) { pressed in
+                onPressedChanged(pressed)
+            }
+    }
+}
+
+private struct N4HoldScrollDeckButton: View {
+    @Environment(\.n4Palette) private var n4
+    let title: String
+    let direction: Int
+    let enabled: Bool
+    let hapticEnabled: Bool
+    let shape: RoundedRectangle
+    let onScrollDelta: (Int) -> Void
+
+    @State private var holding = false
+    @State private var holdFired = false
+    @State private var lastHoldEndedAt: TimeInterval = 0
+    @State private var holdTask: Task<Void, Never>?
+
+    var body: some View {
+        Button {
+            if holdFired || ProcessInfo.processInfo.systemUptime - lastHoldEndedAt < 0.15 {
+                holdFired = false
+                return
+            }
+            onScrollDelta(direction * ScrollHoldPolicy.tapDelta)
+        } label: {
+            Text(title)
+                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                .foregroundStyle(holding ? n4.stageAccent : n4.stageText)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 42)
+                .background(holding ? n4.stageAccent.opacity(0.18) : n4.stageRaised, in: shape)
+                .overlay(shape.stroke(holding ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+        }
+        .buttonStyle(N4HoldRepeatButtonStyle { pressed in
+            if pressed && enabled {
+                startHold()
+            } else {
+                stopHold()
+            }
+        })
+        .disabled(!enabled)
+        .onChange(of: enabled) { isEnabled in
+            if !isEnabled {
+                stopHold()
+                holdFired = false
+            }
+        }
+        .onDisappear {
+            stopHold()
+            holdFired = false
+        }
+    }
+
+    private func startHold() {
+        holdTask?.cancel()
+        holdFired = false
+        holdTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: ScrollHoldPolicy.initialDelayMs * 1_000_000)
+            guard !Task.isCancelled, enabled else { return }
+            holdFired = true
+            holding = true
+            if hapticEnabled { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+            var tick = 0
+            while !Task.isCancelled && enabled {
+                onScrollDelta(ScrollHoldPolicy.repeatDelta(direction: direction, tickIndex: tick))
+                tick += 1
+                try? await Task.sleep(nanoseconds: ScrollHoldPolicy.repeatIntervalMs * 1_000_000)
+            }
+            holding = false
+        }
+    }
+
+    private func stopHold() {
+        let wasHeld = holding || holdFired
+        holdTask?.cancel()
+        holdTask = nil
+        holding = false
+        holdFired = false
+        if wasHeld {
+            lastHoldEndedAt = ProcessInfo.processInfo.systemUptime
+        }
     }
 }

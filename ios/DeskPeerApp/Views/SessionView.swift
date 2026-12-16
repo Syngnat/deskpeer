@@ -356,6 +356,7 @@ struct SessionView: View {
                         pointerMode: pointerMode,
                         isLandscape: isLandscape,
                         keyboardOpen: keyboardOpen,
+                        hapticEnabled: hapticEnabled,
                         onTogglePointerMode: {
                             triggerHaptic(.medium)
                             pointerMode = pointerMode.toggled()
@@ -396,13 +397,13 @@ struct SessionView: View {
                             triggerHaptic(.medium)
                             engine.clickLast(button: "right")
                         },
-                        onScrollUp: {
+                        onScrollUp: { delta in
                             guard state.permissions.mouse else { return }
-                            engine.wheelLast(delta: 120)
+                            engine.wheelLast(delta: delta)
                         },
-                        onScrollDown: {
+                        onScrollDown: { delta in
                             guard state.permissions.mouse else { return }
-                            engine.wheelLast(delta: -120)
+                            engine.wheelLast(delta: delta)
                         },
                         onShortcut: { shortcut in
                             guard state.permissions.keyboard else { return }
@@ -1150,6 +1151,7 @@ private struct SessionToolRail: View {
     let pointerMode: PointerControlMode
     let isLandscape: Bool
     let keyboardOpen: Bool
+    let hapticEnabled: Bool
     let onTogglePointerMode: () -> Void
     let onToggleOrientation: () -> Void
     let onToggleRotationLock: () -> Void
@@ -1159,8 +1161,8 @@ private struct SessionToolRail: View {
     let onToggleKeyboard: () -> Void
     let onLeftClick: () -> Void
     let onRightClick: () -> Void
-    let onScrollUp: () -> Void
-    let onScrollDown: () -> Void
+    let onScrollUp: (Int) -> Void
+    let onScrollDown: (Int) -> Void
     let onShortcut: (InputMappings.Shortcut) -> Void
     let onOpenFiles: () -> Void
     let onOpenMonitors: () -> Void
@@ -1199,116 +1201,123 @@ private struct SessionToolRail: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    toolTile(
-                        title: pointerMode.isVirtualMouse ? "鼠标指针" : "屏幕触控",
-                        icon: pointerMode.isVirtualMouse ? "cursorarrow" : "hand.point.up.left",
-                        active: pointerMode.isVirtualMouse,
-                        disabled: !state.permissions.mouse,
-                        action: onTogglePointerMode
-                    )
-                    toolTile(
-                        title: "旋转",
-                        icon: "rotate.right",
-                        active: isLandscape,
-                        disabled: false,
-                        accessibilityLabel: "旋转屏幕",
-                        accessibilityValue: isLandscape ? "横屏" : "竖屏",
-                        action: onToggleOrientation
-                    )
-                    toolTile(
-                        title: rotationLocked ? "解除旋转锁定" : "锁定旋转",
-                        icon: rotationLocked ? "lock.rotation" : "lock.open.rotation",
-                        active: rotationLocked,
-                        disabled: false,
-                        accessibilityLabel: rotationLocked ? "解除旋转锁定" : "锁定旋转",
-                        accessibilityValue: rotationLocked ? "已锁定" : "自动旋转",
-                        action: onToggleRotationLock
-                    )
-                    toolTile(
-                        title: "展开所有窗口",
-                        icon: "rectangle.3.group",
-                        active: false,
-                        disabled: !state.permissions.keyboard,
-                        action: onShowAllWindows
-                    )
-                    toolTile(
-                        title: "显示桌面",
-                        icon: "menubar.dock.rectangle",
-                        active: false,
-                        disabled: !state.permissions.keyboard,
-                        action: onShowDesktop
-                    )
-                    toolTile(
-                        title: "键盘",
-                        icon: "keyboard",
-                        active: keyboardOpen,
-                        disabled: !state.permissions.keyboard,
-                        action: onToggleKeyboard
-                    )
-                    toolTile(
-                        title: "左键",
-                        icon: "computermouse",
-                        active: false,
-                        disabled: !state.permissions.mouse,
-                        action: onLeftClick
-                    )
-                    toolTile(
-                        title: "右键",
-                        icon: "contextualmenu.and.cursorarrow",
-                        active: false,
-                        disabled: !state.permissions.mouse,
-                        action: onRightClick
-                    )
-                    toolTile(
-                        title: "上滑",
-                        icon: "arrow.up.circle",
-                        active: false,
-                        disabled: !state.permissions.mouse,
-                        action: onScrollUp
-                    )
-                    toolTile(
-                        title: "下滑",
-                        icon: "arrow.down.circle",
-                        active: false,
-                        disabled: !state.permissions.mouse,
-                        action: onScrollDown
-                    )
-                    toolTile(
-                        title: L10n.t("文件"),
-                        icon: "folder",
-                        active: false,
-                        disabled: !state.permissions.files,
-                        action: onOpenFiles
-                    )
-                    toolTile(
-                        title: "多屏",
-                        icon: "display.2",
-                        active: false,
-                        disabled: false,
-                        action: onOpenMonitors
-                    )
-                    toolTile(
-                        title: "画质",
-                        icon: "sparkles.tv",
-                        active: false,
-                        disabled: false,
-                        action: onOpenQuality
-                    )
-                    toolTile(
-                        title: "手势",
-                        icon: "hand.draw",
-                        active: false,
-                        disabled: false,
-                        action: onOpenGestures
-                    )
-                    toolTile(
-                        title: "断开",
-                        icon: "xmark.circle",
-                        active: false,
-                        disabled: false,
-                        danger: true,
-                        action: onDisconnect
-                    )
+                    // Split into <= 8-child Groups to stay safe under iOS 16 TupleView limits (L-166).
+                    Group {
+                        toolTile(
+                            title: pointerMode.isVirtualMouse ? "鼠标指针" : "屏幕触控",
+                            icon: pointerMode.isVirtualMouse ? "cursorarrow" : "hand.point.up.left",
+                            active: pointerMode.isVirtualMouse,
+                            disabled: !state.permissions.mouse,
+                            action: onTogglePointerMode
+                        )
+                        toolTile(
+                            title: "旋转",
+                            icon: "rotate.right",
+                            active: isLandscape,
+                            disabled: false,
+                            accessibilityLabel: "旋转屏幕",
+                            accessibilityValue: isLandscape ? "横屏" : "竖屏",
+                            action: onToggleOrientation
+                        )
+                        toolTile(
+                            title: rotationLocked ? "解除旋转锁定" : "锁定旋转",
+                            icon: rotationLocked ? "lock.rotation" : "lock.open.rotation",
+                            active: rotationLocked,
+                            disabled: false,
+                            accessibilityLabel: rotationLocked ? "解除旋转锁定" : "锁定旋转",
+                            accessibilityValue: rotationLocked ? "已锁定" : "自动旋转",
+                            action: onToggleRotationLock
+                        )
+                        toolTile(
+                            title: "展开所有窗口",
+                            icon: "rectangle.3.group",
+                            active: false,
+                            disabled: !state.permissions.keyboard,
+                            action: onShowAllWindows
+                        )
+                        toolTile(
+                            title: "显示桌面",
+                            icon: "menubar.dock.rectangle",
+                            active: false,
+                            disabled: !state.permissions.keyboard,
+                            action: onShowDesktop
+                        )
+                        toolTile(
+                            title: "键盘",
+                            icon: "keyboard",
+                            active: keyboardOpen,
+                            disabled: !state.permissions.keyboard,
+                            action: onToggleKeyboard
+                        )
+                        toolTile(
+                            title: "左键",
+                            icon: "computermouse",
+                            active: false,
+                            disabled: !state.permissions.mouse,
+                            action: onLeftClick
+                        )
+                        toolTile(
+                            title: "右键",
+                            icon: "contextualmenu.and.cursorarrow",
+                            active: false,
+                            disabled: !state.permissions.mouse,
+                            action: onRightClick
+                        )
+                    }
+                    Group {
+                        HoldRepeatScrollTile(
+                            title: "上滑",
+                            icon: "arrow.up.circle",
+                            direction: 1,
+                            disabled: !state.permissions.mouse,
+                            hapticEnabled: hapticEnabled,
+                            onScrollDelta: onScrollUp
+                        )
+                        HoldRepeatScrollTile(
+                            title: "下滑",
+                            icon: "arrow.down.circle",
+                            direction: -1,
+                            disabled: !state.permissions.mouse,
+                            hapticEnabled: hapticEnabled,
+                            onScrollDelta: onScrollDown
+                        )
+                        toolTile(
+                            title: L10n.t("文件"),
+                            icon: "folder",
+                            active: false,
+                            disabled: !state.permissions.files,
+                            action: onOpenFiles
+                        )
+                        toolTile(
+                            title: "多屏",
+                            icon: "display.2",
+                            active: false,
+                            disabled: false,
+                            action: onOpenMonitors
+                        )
+                        toolTile(
+                            title: "画质",
+                            icon: "sparkles.tv",
+                            active: false,
+                            disabled: false,
+                            action: onOpenQuality
+                        )
+                        toolTile(
+                            title: "手势",
+                            icon: "hand.draw",
+                            active: false,
+                            disabled: false,
+                            action: onOpenGestures
+                        )
+                        toolTile(
+                            title: "断开",
+                            icon: "xmark.circle",
+                            active: false,
+                            disabled: false,
+                            danger: true,
+                            action: onDisconnect
+                        )
+                    }
                 }
             }
         }
@@ -1366,6 +1375,113 @@ private struct SessionToolRail: View {
         .accessibilityLabel(accessibilityLabel ?? title)
         .accessibilityValue(accessibilityValue ?? "")
         .accessibilityAddTraits(active ? [.isSelected] : [])
+    }
+}
+
+private struct HoldRepeatButtonStyle: ButtonStyle {
+    let onPressedChanged: (Bool) -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .onChange(of: configuration.isPressed) { pressed in
+                onPressedChanged(pressed)
+            }
+    }
+}
+
+private struct HoldRepeatScrollTile: View {
+    let title: String
+    let icon: String
+    let direction: Int
+    let disabled: Bool
+    let hapticEnabled: Bool
+    let onScrollDelta: (Int) -> Void
+
+    @Environment(\.deskPeerPalette) private var p
+    @State private var holding = false
+    @State private var holdFired = false
+    @State private var lastHoldEndedAt: TimeInterval = 0
+    @State private var holdTask: Task<Void, Never>?
+
+    var body: some View {
+        Button {
+            if holdFired || ProcessInfo.processInfo.systemUptime - lastHoldEndedAt < 0.15 {
+                holdFired = false
+                return
+            }
+            onScrollDelta(direction * ScrollHoldPolicy.tapDelta)
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundColor(holding ? p.stageAccentText : p.stageText)
+            .padding(.horizontal, 8)
+            .frame(minWidth: 60, minHeight: 52)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(holding ? p.stageAccent : p.stageRaised)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(holding ? p.stageAccent : p.stageBorder, lineWidth: 1)
+                    )
+            )
+        }
+        .buttonStyle(HoldRepeatButtonStyle { pressed in
+            if pressed && !disabled {
+                startHold()
+            } else {
+                stopHold()
+            }
+        })
+        .disabled(disabled)
+        .opacity(disabled ? 0.42 : 1)
+        .onChange(of: disabled) { isDisabled in
+            if isDisabled {
+                stopHold()
+                holdFired = false
+            }
+        }
+        .onDisappear {
+            stopHold()
+            holdFired = false
+        }
+        .accessibilityLabel(title)
+    }
+
+    private func startHold() {
+        holdTask?.cancel()
+        holdFired = false
+        holdTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: ScrollHoldPolicy.scrollViewInitialDelayMs * 1_000_000)
+            guard !Task.isCancelled, !disabled else { return }
+            holdFired = true
+            holding = true
+            if hapticEnabled {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+            var tick = 0
+            while !Task.isCancelled && !disabled {
+                onScrollDelta(ScrollHoldPolicy.repeatDelta(direction: direction, tickIndex: tick))
+                tick += 1
+                try? await Task.sleep(nanoseconds: ScrollHoldPolicy.repeatIntervalMs * 1_000_000)
+            }
+            holding = false
+        }
+    }
+
+    private func stopHold() {
+        let wasHeld = holding || holdFired
+        holdTask?.cancel()
+        holdTask = nil
+        holding = false
+        holdFired = false
+        if wasHeld {
+            lastHoldEndedAt = ProcessInfo.processInfo.systemUptime
+        }
     }
 }
 
@@ -1929,6 +2045,9 @@ struct VirtualMouseButtonPadLayer: View {
     @State private var scrollLastY: CGFloat?
     @State private var scrollAccumY: Double = 0
     @State private var scrollDragged = false
+    @State private var scrollHoldDirection = 0
+    @State private var scrollHoldFired = false
+    @State private var scrollHoldTask: Task<Void, Never>?
 
     var body: some View {
         GeometryReader { geo in
@@ -2059,7 +2178,7 @@ struct VirtualMouseButtonPadLayer: View {
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.up")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(p.stageMuted)
+                            .foregroundColor(scrollHoldDirection > 0 ? p.stageAccent : p.stageMuted)
                         Spacer(minLength: 0)
                         Capsule()
                             .fill(p.stageBorder)
@@ -2067,17 +2186,17 @@ struct VirtualMouseButtonPadLayer: View {
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(p.stageMuted)
+                            .foregroundColor(scrollHoldDirection < 0 ? p.stageAccent : p.stageMuted)
                         Spacer(minLength: 0)
                     }
                     .frame(width: 46)
                     .frame(maxHeight: .infinity)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(p.stageRaised)
+                            .fill(scrollHoldDirection != 0 ? p.stageAccent.opacity(0.16) : p.stageRaised)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(p.stageBorder, lineWidth: 1)
+                                    .stroke(scrollHoldDirection != 0 ? p.stageAccent : p.stageBorder, lineWidth: 1)
                             )
                     )
                     .contentShape(Rectangle())
@@ -2089,12 +2208,34 @@ struct VirtualMouseButtonPadLayer: View {
                                     scrollLastY = value.location.y
                                     scrollAccumY = 0
                                     scrollDragged = false
+                                    scrollHoldFired = false
+                                    let holdDir = value.startLocation.y < 32 ? 1 : -1
+                                    scrollHoldTask?.cancel()
+                                    scrollHoldTask = Task { @MainActor in
+                                        try? await Task.sleep(nanoseconds: ScrollHoldPolicy.initialDelayMs * 1_000_000)
+                                        guard !Task.isCancelled, !scrollDragged else { return }
+                                        scrollHoldFired = true
+                                        scrollHoldDirection = holdDir
+                                        if hapticEnabled {
+                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        }
+                                        var tick = 0
+                                        while !Task.isCancelled && !scrollDragged {
+                                            onScroll(ScrollHoldPolicy.repeatDelta(direction: holdDir, tickIndex: tick))
+                                            tick += 1
+                                            try? await Task.sleep(nanoseconds: ScrollHoldPolicy.repeatIntervalMs * 1_000_000)
+                                        }
+                                        scrollHoldDirection = 0
+                                    }
                                     return
                                 }
                                 let dy = Double(value.location.y - (scrollLastY ?? value.location.y))
                                 scrollLastY = value.location.y
                                 if abs(value.location.y - (scrollStartY ?? value.location.y)) > 6 {
                                     scrollDragged = true
+                                    scrollHoldTask?.cancel()
+                                    scrollHoldTask = nil
+                                    scrollHoldDirection = 0
                                 }
                                 scrollAccumY += dy
                                 let step = TouchGestureMath.naturalWheelSteps(
@@ -2106,24 +2247,38 @@ struct VirtualMouseButtonPadLayer: View {
                                 scrollAccumY = step.remainderY
                                 if step.deltaY != 0 {
                                     scrollDragged = true
+                                    scrollHoldTask?.cancel()
+                                    scrollHoldTask = nil
+                                    scrollHoldDirection = 0
                                     onScroll(step.deltaY)
                                 }
                             }
                             .onEnded { value in
                                 let startY = scrollStartY ?? value.startLocation.y
                                 let wasDragged = scrollDragged
+                                let wasHeld = scrollHoldFired
+                                scrollHoldTask?.cancel()
+                                scrollHoldTask = nil
+                                scrollHoldDirection = 0
+                                scrollHoldFired = false
                                 scrollStartY = nil
                                 scrollLastY = nil
                                 scrollAccumY = 0
                                 scrollDragged = false
-                                if !wasDragged {
+                                if !wasDragged && !wasHeld {
                                     if hapticEnabled {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     }
-                                    onScroll(startY < 35 ? 120 : -120)
+                                    onScroll(startY < 32 ? ScrollHoldPolicy.tapDelta : -ScrollHoldPolicy.tapDelta)
                                 }
                             }
                     )
+                    .onDisappear {
+                        scrollHoldTask?.cancel()
+                        scrollHoldTask = nil
+                        scrollHoldDirection = 0
+                        scrollHoldFired = false
+                    }
                     .accessibilityLabel("虚拟鼠标滚轮")
 
                     Text("右键")

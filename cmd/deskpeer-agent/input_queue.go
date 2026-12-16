@@ -27,9 +27,14 @@ func clampRelativeDelta(v float64) float64 {
 
 const maxQueuedInputEvents = 256
 
+type queuedInputItem struct {
+	event        input.Event
+	systemAction string
+}
+
 type inputQueue struct {
 	mu     sync.Mutex
-	events []input.Event
+	items  []queuedInputItem
 	notify chan struct{}
 	done   <-chan struct{}
 }
@@ -53,65 +58,94 @@ func (q *inputQueue) push(event input.Event) {
 
 	q.mu.Lock()
 	isMove := isMouseMoveEvent(event)
-	if isMove && len(q.events) > 0 {
-		last := &q.events[len(q.events)-1]
-		if isMouseMoveEvent(*last) && last.Relative == event.Relative {
+	if isMove && len(q.items) > 0 {
+		last := &q.items[len(q.items)-1]
+		if last.systemAction == "" && isMouseMoveEvent(last.event) && last.event.Relative == event.Relative {
 			if event.Relative {
-				last.DX = clampRelativeDelta(last.DX + event.DX)
-				last.DY = clampRelativeDelta(last.DY + event.DY)
-				if event.Seq > last.Seq {
-					last.Seq = event.Seq
+				last.event.DX = clampRelativeDelta(last.event.DX + event.DX)
+				last.event.DY = clampRelativeDelta(last.event.DY + event.DY)
+				if event.Seq > last.event.Seq {
+					last.event.Seq = event.Seq
 				}
 			} else {
-				*last = event
+				last.event = event
 			}
 			q.mu.Unlock()
 			q.signal()
 			return
 		}
 	}
-	if len(q.events) >= maxQueuedInputEvents {
+	if len(q.items) >= maxQueuedInputEvents {
 		if !q.dropOldestMoveLocked() {
 			if isMove && !event.Relative {
 				q.mu.Unlock()
 				return
 			}
 			if !q.dropOldestNonReleaseLocked() && event.Action != "up" {
-				copy(q.events, q.events[1:])
-				q.events[len(q.events)-1] = input.Event{}
-				q.events = q.events[:len(q.events)-1]
+				copy(q.items, q.items[1:])
+				q.items[len(q.items)-1] = queuedInputItem{}
+				q.items = q.items[:len(q.items)-1]
 			}
 		}
 	}
-	q.events = append(q.events, event)
+	q.items = append(q.items, queuedInputItem{event: event})
+	q.mu.Unlock()
+	q.signal()
+}
+
+func (q *inputQueue) pushSystemAction(action string) {
+	if q == nil || action == "" {
+		return
+	}
+	select {
+	case <-q.done:
+		return
+	default:
+	}
+
+	q.mu.Lock()
+	// Coalesce duplicate pending triggers of the same OS system action (e.g. rapid
+	// double-taps on "Show All Windows") so heavy desktop transitions never stack.
+	for i := range q.items {
+		if q.items[i].systemAction == action {
+			q.mu.Unlock()
+			return
+		}
+	}
+	if len(q.items) >= maxQueuedInputEvents {
+		if !q.dropOldestMoveLocked() {
+			q.dropOldestNonReleaseLocked()
+		}
+	}
+	q.items = append(q.items, queuedInputItem{systemAction: action})
 	q.mu.Unlock()
 	q.signal()
 }
 
 func (q *inputQueue) dropOldestMoveLocked() bool {
-	for i := range q.events {
-		if isMouseMoveEvent(q.events[i]) && !q.events[i].Relative {
-			copy(q.events[i:], q.events[i+1:])
-			q.events[len(q.events)-1] = input.Event{}
-			q.events = q.events[:len(q.events)-1]
+	for i := range q.items {
+		if q.items[i].systemAction == "" && isMouseMoveEvent(q.items[i].event) && !q.items[i].event.Relative {
+			copy(q.items[i:], q.items[i+1:])
+			q.items[len(q.items)-1] = queuedInputItem{}
+			q.items = q.items[:len(q.items)-1]
 			return true
 		}
 	}
 	firstRel := -1
-	for i := range q.events {
-		if isMouseMoveEvent(q.events[i]) && q.events[i].Relative {
+	for i := range q.items {
+		if q.items[i].systemAction == "" && isMouseMoveEvent(q.items[i].event) && q.items[i].event.Relative {
 			if firstRel < 0 {
 				firstRel = i
 				continue
 			}
-			q.events[i].DX = clampRelativeDelta(q.events[i].DX + q.events[firstRel].DX)
-			q.events[i].DY = clampRelativeDelta(q.events[i].DY + q.events[firstRel].DY)
-			if q.events[firstRel].Seq > q.events[i].Seq {
-				q.events[i].Seq = q.events[firstRel].Seq
+			q.items[i].event.DX = clampRelativeDelta(q.items[i].event.DX + q.items[firstRel].event.DX)
+			q.items[i].event.DY = clampRelativeDelta(q.items[i].event.DY + q.items[firstRel].event.DY)
+			if q.items[firstRel].event.Seq > q.items[i].event.Seq {
+				q.items[i].event.Seq = q.items[firstRel].event.Seq
 			}
-			copy(q.events[firstRel:], q.events[firstRel+1:])
-			q.events[len(q.events)-1] = input.Event{}
-			q.events = q.events[:len(q.events)-1]
+			copy(q.items[firstRel:], q.items[firstRel+1:])
+			q.items[len(q.items)-1] = queuedInputItem{}
+			q.items = q.items[:len(q.items)-1]
 			return true
 		}
 	}
@@ -119,11 +153,11 @@ func (q *inputQueue) dropOldestMoveLocked() bool {
 }
 
 func (q *inputQueue) dropOldestNonReleaseLocked() bool {
-	for i := range q.events {
-		if q.events[i].Action != "up" {
-			copy(q.events[i:], q.events[i+1:])
-			q.events[len(q.events)-1] = input.Event{}
-			q.events = q.events[:len(q.events)-1]
+	for i := range q.items {
+		if q.items[i].systemAction == "" && q.items[i].event.Action != "up" {
+			copy(q.items[i:], q.items[i+1:])
+			q.items[len(q.items)-1] = queuedInputItem{}
+			q.items = q.items[:len(q.items)-1]
 			return true
 		}
 	}
@@ -131,16 +165,21 @@ func (q *inputQueue) dropOldestNonReleaseLocked() bool {
 }
 
 func (q *inputQueue) pop() (input.Event, bool) {
+	item, ok := q.popItem()
+	return item.event, ok
+}
+
+func (q *inputQueue) popItem() (queuedInputItem, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(q.events) == 0 {
-		return input.Event{}, false
+	if len(q.items) == 0 {
+		return queuedInputItem{}, false
 	}
-	event := q.events[0]
-	copy(q.events, q.events[1:])
-	q.events[len(q.events)-1] = input.Event{}
-	q.events = q.events[:len(q.events)-1]
-	return event, true
+	item := q.items[0]
+	copy(q.items, q.items[1:])
+	q.items[len(q.items)-1] = queuedInputItem{}
+	q.items = q.items[:len(q.items)-1]
+	return item, true
 }
 
 func (q *inputQueue) signal() {
@@ -151,7 +190,11 @@ func (q *inputQueue) signal() {
 }
 
 func (q *inputQueue) run(handle func(input.Event), onDone ...func()) {
-	if q == nil || handle == nil {
+	q.runWithSystemAction(handle, nil, onDone...)
+}
+
+func (q *inputQueue) runWithSystemAction(handle func(input.Event), handleSystemAction func(string), onDone ...func()) {
+	if q == nil || (handle == nil && handleSystemAction == nil) {
 		return
 	}
 	type heldKey struct {
@@ -162,13 +205,15 @@ func (q *inputQueue) run(handle func(input.Event), onDone ...func()) {
 	heldButtons := make(map[string]struct{})
 	lastX, lastY := 0.5, 0.5
 	releaseAll := func() {
-		for k := range heldKeys {
-			handle(input.Event{Type: "key", Action: "up", Code: k.code, Key: k.key})
+		if handle != nil {
+			for k := range heldKeys {
+				handle(input.Event{Type: "key", Action: "up", Code: k.code, Key: k.key})
+			}
+			for b := range heldButtons {
+				handle(input.Event{Type: "mouse", Action: "up", Button: b, X: lastX, Y: lastY})
+			}
 		}
 		clear(heldKeys)
-		for b := range heldButtons {
-			handle(input.Event{Type: "mouse", Action: "up", Button: b, X: lastX, Y: lastY})
-		}
 		clear(heldButtons)
 		for _, fn := range onDone {
 			if fn != nil {
@@ -176,15 +221,29 @@ func (q *inputQueue) run(handle func(input.Event), onDone ...func()) {
 			}
 		}
 	}
-	trackAndHandle := func(ev input.Event) {
+	trackAndHandle := func(item queuedInputItem) {
 		defer func() {
 			// A panic in inject (e.g. macOS accessibility mid-revocation) must not
 			// kill this worker forever — that silently drops ALL input for the
 			// session while video keeps flowing (2026-12-12 field report).
 			if r := recover(); r != nil {
-				log.Printf("input queue: recovered panic while handling %s/%s: %v", ev.Type, ev.Action, r)
+				if item.systemAction != "" {
+					log.Printf("input queue: recovered panic while handling system action %q: %v", item.systemAction, r)
+				} else {
+					log.Printf("input queue: recovered panic while handling %s/%s: %v", item.event.Type, item.event.Action, r)
+				}
 			}
 		}()
+		if item.systemAction != "" {
+			if handleSystemAction != nil {
+				handleSystemAction(item.systemAction)
+			}
+			return
+		}
+		if handle == nil {
+			return
+		}
+		ev := item.event
 		switch ev.Type {
 		case "key":
 			hk := heldKey{code: ev.Code, key: ev.Key}
@@ -215,7 +274,7 @@ func (q *inputQueue) run(handle func(input.Event), onDone ...func()) {
 	defer releaseAll()
 	for {
 		for {
-			event, ok := q.pop()
+			item, ok := q.popItem()
 			if !ok {
 				break
 			}
@@ -224,7 +283,7 @@ func (q *inputQueue) run(handle func(input.Event), onDone ...func()) {
 				return
 			default:
 			}
-			trackAndHandle(event)
+			trackAndHandle(item)
 		}
 		select {
 		case <-q.done:

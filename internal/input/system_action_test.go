@@ -130,3 +130,41 @@ func TestPerformSystemActionDispatch(t *testing.T) {
 		t.Fatalf("recorded actions = %#v, want [%q]", fake.actions, ActionShowAllWindows)
 	}
 }
+
+func TestInjectSystemActionSequenceReleasesModifiersOnMidSequenceError(t *testing.T) {
+	// Simulate Windows injectKey returning ErrPrivilegeBlocked right after
+	// SendInput(VK_LWIN down) already ran: the unwind must emit matching key-up
+	// events so VK_LWIN is never left stuck down.
+	for _, failAt := range []int{0, 1, 2} {
+		var seen []Event
+		calls := 0
+		err := injectSystemActionSequence(func(ev Event) error {
+			seen = append(seen, ev)
+			idx := calls
+			calls++
+			if idx == failAt {
+				return ErrPrivilegeBlocked
+			}
+			return nil
+		}, "windows", ActionShowAllWindows)
+		if !errors.Is(err, ErrPrivilegeBlocked) {
+			t.Fatalf("failAt=%d: err = %v, want ErrPrivilegeBlocked", failAt, err)
+		}
+		downs := make(map[string]int)
+		ups := make(map[string]int)
+		lastAction := make(map[string]string)
+		for _, ev := range seen {
+			if ev.Action == "down" {
+				downs[ev.Key]++
+			} else if ev.Action == "up" {
+				ups[ev.Key]++
+			}
+			lastAction[ev.Key] = ev.Action
+		}
+		for k, d := range downs {
+			if ups[k] < d || lastAction[k] != "up" {
+				t.Fatalf("failAt=%d: key %q stuck (downs=%d ups=%d last=%q); events=%#v", failAt, k, d, ups[k], lastAction[k], seen)
+			}
+		}
+	}
+}

@@ -38,8 +38,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,7 +68,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.session.ScrollHoldPolicy
 import top.syngnat.deskpeer.core.session.TouchGestureMath
 import top.syngnat.deskpeer.core.session.VirtualMouseMath
 import top.syngnat.deskpeer.core.session.VirtualMousePadOffset
@@ -263,8 +268,10 @@ fun VirtualMouseButtonPad(
         }
     }
 
+    val scrollScope = rememberCoroutineScope()
     var leftButtonHeld by remember { mutableStateOf(false) }
     var rightButtonHeld by remember { mutableStateOf(false) }
+    var scrollHoldDirection by remember { mutableIntStateOf(0) }
     var trackpadActive by remember { mutableStateOf(false) }
 
     val latestContainerW by rememberUpdatedState(containerW)
@@ -449,43 +456,66 @@ fun VirtualMouseButtonPad(
                         .width(48.dp)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(13.dp))
-                        .background(p.stageRaised)
-                        .border(1.dp, p.stageBorder, RoundedCornerShape(13.dp))
+                        .background(if (scrollHoldDirection != 0) p.stageAccent.copy(alpha = 0.16f) else p.stageRaised)
+                        .border(1.dp, if (scrollHoldDirection != 0) p.stageAccent else p.stageBorder, RoundedCornerShape(13.dp))
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val startY = down.position.y
+                                val holdDir = if (startY < size.height / 2f) 1 else -1
                                 var lastY = startY
                                 var accumY = 0f
                                 var dragged = false
+                                var holdFired = false
                                 val stepPx = 10.dp.toPx()
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!change.pressed) break
-                                    val dy = change.position.y - lastY
-                                    lastY = change.position.y
-                                    if (abs(change.position.y - startY) > viewConfiguration.touchSlop) {
-                                        dragged = true
-                                    }
-                                    accumY += dy
-                                    val step = TouchGestureMath.naturalWheelSteps(
-                                        accumX = 0f,
-                                        accumY = accumY,
-                                        stepPx = stepPx,
-                                        deltaPerStep = 60,
-                                    )
-                                    accumY = step.remainderY
-                                    if (step.deltaY != 0) {
-                                        dragged = true
-                                        latestOnScroll(step.deltaY)
-                                    }
-                                    change.consume()
-                                }
-                                if (!dragged) {
+                                val holdJob = scrollScope.launch {
+                                    delay(ScrollHoldPolicy.INITIAL_DELAY_MS)
+                                    if (dragged) return@launch
+                                    holdFired = true
+                                    scrollHoldDirection = holdDir
                                     if (latestHaptic) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val delta = if (startY < size.height / 2f) 120 else -120
-                                    latestOnScroll(delta)
+                                    var tick = 0
+                                    while (true) {
+                                        latestOnScroll(ScrollHoldPolicy.repeatDelta(holdDir, tick))
+                                        tick++
+                                        delay(ScrollHoldPolicy.REPEAT_INTERVAL_MS)
+                                    }
+                                }
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) break
+                                        val dy = change.position.y - lastY
+                                        lastY = change.position.y
+                                        if (abs(change.position.y - startY) > viewConfiguration.touchSlop) {
+                                            dragged = true
+                                            holdJob.cancel()
+                                            scrollHoldDirection = 0
+                                        }
+                                        accumY += dy
+                                        val step = TouchGestureMath.naturalWheelSteps(
+                                            accumX = 0f,
+                                            accumY = accumY,
+                                            stepPx = stepPx,
+                                            deltaPerStep = 60,
+                                        )
+                                        accumY = step.remainderY
+                                        if (step.deltaY != 0) {
+                                            dragged = true
+                                            holdJob.cancel()
+                                            scrollHoldDirection = 0
+                                            latestOnScroll(step.deltaY)
+                                        }
+                                        change.consume()
+                                    }
+                                } finally {
+                                    holdJob.cancel()
+                                    scrollHoldDirection = 0
+                                }
+                                if (!dragged && !holdFired) {
+                                    if (latestHaptic) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    latestOnScroll(holdDir * ScrollHoldPolicy.TAP_DELTA)
                                 }
                             }
                         }
@@ -496,7 +526,7 @@ fun VirtualMouseButtonPad(
                     Icon(
                         imageVector = Icons.Outlined.KeyboardArrowUp,
                         contentDescription = null,
-                        tint = p.stageMuted,
+                        tint = if (scrollHoldDirection > 0) p.stageAccent else p.stageMuted,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(
@@ -508,7 +538,7 @@ fun VirtualMouseButtonPad(
                     Icon(
                         imageVector = Icons.Outlined.KeyboardArrowDown,
                         contentDescription = null,
-                        tint = p.stageMuted,
+                        tint = if (scrollHoldDirection < 0) p.stageAccent else p.stageMuted,
                         modifier = Modifier.size(16.dp),
                     )
                 }

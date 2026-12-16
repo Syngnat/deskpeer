@@ -123,6 +123,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private let sessionId = Wire.newId()
     private let stateLock = NSLock()
+    private let dataChannelSendQueue = DispatchQueue(label: "top.syngnat.deskpeer.webrtc.send")
+    private var lastSystemActionAt: [String: TimeInterval] = [:]
     private var signalSocket: SignalSocket?
     private var localDeviceId: String = ""
     private var peerFactory: RTCPeerConnectionFactory?
@@ -391,39 +393,52 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         guard !isClosed() else { return }
         if !backgrounded {
             backgroundCoordinator?.endBackgroundGraceTask()
-            let (action, isAgent, isShellOrHeadless, isFiles, dataChannelOpen) = withStateLock { () -> (ForegroundResumeAction, Bool, Bool, Bool, Bool) in
-                let agentOn = agentModeFlag
-                let termOn = shellModeFlag || headlessMode
-                let filesOn = filesModeFlag
-                let peerConnected = SessionBackgroundPolicy.isPeerConnectedForForeground(
-                    peerConnected: latestPeerState == .connected,
-                    iceConnected: latestIceState == .connected || latestIceState == .completed,
-                    agentMode: agentOn,
-                    agentChannelPresent: agentChannel != nil,
-                    agentChannelOpen: agentChannel?.readyState == .open,
-                    shellOrHeadlessMode: termOn,
-                    terminalChannelPresent: terminalChannel != nil,
-                    terminalChannelOpen: terminalChannel?.readyState == .open,
-                    filesMode: filesOn,
-                    fsChannelPresent: fsChannel != nil,
-                    fsChannelOpen: fsChannel?.readyState == .open,
-                    filesChannelPresent: filesChannel != nil,
-                    filesChannelOpen: filesChannel?.readyState == .open
+            let (
+                isAgent, isShellOrHeadless, isFiles,
+                peerConnectedState, iceConnectedState,
+                agentCh, termCh, fsCh, filesCh
+            ) = withStateLock { () -> (Bool, Bool, Bool, Bool, Bool, RTCDataChannel?, RTCDataChannel?, RTCDataChannel?, RTCDataChannel?) in
+                (
+                    agentModeFlag,
+                    shellModeFlag || headlessMode,
+                    filesModeFlag,
+                    latestPeerState == .connected,
+                    latestIceState == .connected || latestIceState == .completed,
+                    agentChannel,
+                    terminalChannel,
+                    fsChannel,
+                    filesChannel
                 )
-                let resumeAction = backgroundPolicy.onEnterForeground(isPeerConnected: peerConnected)
-                let requiredChannelOpen: Bool = {
-                    if agentOn {
-                        return agentChannel?.readyState == .open
-                    }
-                    if filesOn {
-                        return fsChannel?.readyState == .open && filesChannel?.readyState == .open
-                    }
-                    if termOn {
-                        return terminalChannel?.readyState == .open
-                    }
-                    return true
-                }()
-                return (resumeAction, agentOn, termOn, filesOn, requiredChannelOpen)
+            }
+            // Read RTCDataChannel.readyState strictly outside stateLock: libwebrtc
+            // hops synchronously to its signaling thread, which also acquires stateLock.
+            let agentOpen = agentCh?.readyState == .open
+            let termOpen = termCh?.readyState == .open
+            let fsOpen = fsCh?.readyState == .open
+            let filesOpen = filesCh?.readyState == .open
+            let peerConnected = SessionBackgroundPolicy.isPeerConnectedForForeground(
+                peerConnected: peerConnectedState,
+                iceConnected: iceConnectedState,
+                agentMode: isAgent,
+                agentChannelPresent: agentCh != nil,
+                agentChannelOpen: agentOpen,
+                shellOrHeadlessMode: isShellOrHeadless,
+                terminalChannelPresent: termCh != nil,
+                terminalChannelOpen: termOpen,
+                filesMode: isFiles,
+                fsChannelPresent: fsCh != nil,
+                fsChannelOpen: fsOpen,
+                filesChannelPresent: filesCh != nil,
+                filesChannelOpen: filesOpen
+            )
+            let dataChannelOpen: Bool = {
+                if isAgent { return agentOpen }
+                if isFiles { return fsOpen && filesOpen }
+                if isShellOrHeadless { return termOpen }
+                return true
+            }()
+            let action = withStateLock {
+                backgroundPolicy.onEnterForeground(isPeerConnected: peerConnected)
             }
             let wasBackgrounded = isBackgrounded
             isBackgrounded = false
@@ -700,11 +715,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     public func sendControl(_ message: ControlMessage) {
         let ch = withStateLock { closed ? nil : controlChannel }
-        guard let ch, ch.readyState == .open,
-              let data = try? Wire.encoder.encode(message) else {
+        guard let ch, let data = try? Wire.encoder.encode(message) else {
             return
         }
-        ch.sendData(RTCDataBuffer(data: data, isBinary: false))
+        dataChannelSendQueue.async {
+            guard ch.readyState == .open else { return }
+            ch.sendData(RTCDataBuffer(data: data, isBinary: false))
+        }
     }
 
     private var isNonVideoModeLocked: Bool {
@@ -714,29 +731,58 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     public func triggerSystemAction(_ action: String) {
         guard isInputAllowed(eventType: "key") else { return }
         let normalized = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let allowedByCooldown = withStateLock { () -> Bool in
+            if closed { return false }
+            guard InputMappings.shouldAllowSystemAction(
+                lastTriggeredAt: lastSystemActionAt[normalized],
+                now: now
+            ) else {
+                return false
+            }
+            lastSystemActionAt[normalized] = now
+            return true
+        }
+        guard allowedByCooldown else { return }
+
         let snapshot = state
-        let canSendControl = withStateLock { !closed && controlChannel?.readyState == .open }
-        if InputMappings.resolveSystemActionDispatch(
-            supportedActions: snapshot.supportedSystemActions,
-            controlReady: snapshot.controlReady && canSendControl,
-            action: normalized
-        ) == .controlChannel {
-            sendControl(ControlMessage(type: "system.action", action: normalized))
-            return
-        }
-        guard let fallback = InputMappings.systemActionFallbackShortcut(
-            forPlatform: snapshot.targetPlatform,
-            action: normalized
-        ) else {
-            return
-        }
-        for mod in fallback.modifiers {
-            sendInput(InputEvent(type: "key", action: "down", key: mod))
-        }
-        sendInput(InputEvent(type: "key", action: "down", key: fallback.key))
-        sendInput(InputEvent(type: "key", action: "up", key: fallback.key))
-        for mod in fallback.modifiers.reversed() {
-            sendInput(InputEvent(type: "key", action: "up", key: mod))
+        let controlCh = withStateLock { closed ? nil : controlChannel }
+        let supportedActions = snapshot.supportedSystemActions
+        let snapshotControlReady = snapshot.controlReady
+        let targetPlatform = snapshot.targetPlatform
+        let encodedControl = try? Wire.encoder.encode(ControlMessage(type: "system.action", action: normalized))
+
+        // Dispatch WebRTC readyState inspection and sendData off the main thread
+        // (and strictly outside stateLock) so tapping "Show All Windows" never
+        // blocks UI rendering or risks lock-order inversion with signaling_thread.
+        dataChannelSendQueue.async { [weak self] in
+            guard let self, !self.isClosed() else { return }
+            let controlOpen = (controlCh?.readyState == .open)
+            if InputMappings.resolveSystemActionDispatch(
+                supportedActions: supportedActions,
+                controlReady: snapshotControlReady && controlOpen,
+                action: normalized
+            ) == .controlChannel,
+               let controlCh,
+               let data = encodedControl {
+                controlCh.sendData(RTCDataBuffer(data: data, isBinary: false))
+                return
+            }
+            guard let fallback = InputMappings.systemActionFallbackShortcut(
+                forPlatform: targetPlatform,
+                action: normalized
+            ) else {
+                return
+            }
+            for mod in fallback.modifiers {
+                self.sendInput(InputEvent(type: "key", action: "down", key: mod))
+            }
+            self.sendInput(InputEvent(type: "key", action: "down", key: fallback.key))
+            self.sendInput(InputEvent(type: "key", action: "up", key: fallback.key))
+            for mod in fallback.modifiers.reversed() {
+                self.sendInput(InputEvent(type: "key", action: "up", key: mod))
+            }
         }
     }
 
