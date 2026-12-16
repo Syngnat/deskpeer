@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.33
+
+### 中文
+
+- **修复**：修复 Windows 被控端在系统屏幕复制超时时强行隐藏 HEVC / H.264 硬编并跌落至 30 FPS 的问题，自动切换高速兼容采集以继续保持显卡硬编与 60 FPS 流畅体验。
+- **修复**：修复 Windows 开启隐私黑屏时阻断合盖虚拟显示器自动挂载、静态亮屏唤醒超时，以及切换编码后诊断面板入站码率卡死 0.00 Mbps 的问题。
+
+#### 技术细节
+
+- Windows 原生硬编快速 GDI 采集兜底与 `gdi-nv12` 软件管道（L-167）：新增 `cmd/deskpeer-agent/video_native_capture_gdi_windows.go`（独立输入桌面线程、复用 top-down 32-bit `CreateDIBSection` + 纯 `SRCCOPY` 无 `CAPTUREBLT` 光标同步开销 + 缓存热点零 GDI 句柄泄漏 + 并行 `bgraToNV12ExactRows`/`bgraToAYUVScaled`），在 DXGI `0x887A0027` 首帧超时或不可用像素格式下通过 `errVideoReconfigure` 原地切换 `gdi-cpu` + `nvenc-d3d11`/`mft-d3d11`，绝不再禁用原生硬编或将 `hevc`/`h264` 移出本会话可选列表；同步为 FFmpeg `AV1`/`VP9` 提供 `gdi-nv12` 并行 NV12 管道并保留 `gdigrab` 终极回退。
+- 非 VDD 隐私黑屏解除阻断、真 DWM 唤醒与多轨码率聚合（L-167）：`cmd/deskpeer-agent/headless_vdd.go` 仅在 VDD 隐私模式已接管拓扑（`topologyChanged == true`）时跳过合盖 VDD 挂载并在超时日志输出 `vdd_err` 与 DXGI `adapter`/`output`/`timeouts`/`zeroPresent` 诊断计数；`internal/capture/wake_windows.go` 补充非阻塞 `RedrawWindow` 与 1×1 `alpha=1` 透明无焦点 `STATIC` 分层窗短闪以在静态桌面触发真实 `LastPresentTime != 0` 合成；`internal/session/peer.go` 新增 `selectInboundVideoTelemetry` 汇总全部入站视频轨 `BytesReceived` 并按活跃递增 SSRC 汇报实时抖动与丢包。
+
+### English
+
+- **Fixed**: fixed Windows hosts hiding HEVC/H.264 hardware encoding and dropping to ~30 FPS when Windows screen duplication times out; DeskPeer now switches to fast fallback capture while keeping 60 FPS GPU encoding.
+- **Fixed**: fixed Windows privacy blackout blocking automatic headless virtual display recovery, static-screen wake timeouts, and session diagnostics showing 0.00 Mbps inbound bitrate after a codec switch or fallback.
+
+#### Technical Details
+
+- Fast Windows GDI capture fallback for native HW encoders & `gdi-nv12` pipe (L-167): added `cmd/deskpeer-agent/video_native_capture_gdi_windows.go` (dedicated input-desktop thread, reusable top-down 32-bit `CreateDIBSection`, plain `SRCCOPY` without `CAPTUREBLT` cursor sync overhead, cached cursor hotspot with strict `DeleteObject` cleanup, and parallel `bgraToNV12ExactRows`/`bgraToAYUVScaled`), switching native HEVC/H.264 runs on DXGI first-frame timeout (`0x887A0027`) or unsupported DXGI formats via `errVideoReconfigure` to `gdi-cpu` + `nvenc-d3d11`/`mft-d3d11` without disabling the hardware encoder or pruning `hevc`/`h264` from session codecs; added parallel `gdi-nv12` fallback for FFmpeg `AV1`/`VP9` ahead of `gdigrab`.
+- Unblocked headless VDD under DWM privacy curtain, real DWM present wake & multi-track video telemetry (L-167): updated `cmd/deskpeer-agent/headless_vdd.go` to skip headless VDD only when a VDD-backed privacy curtain owns display topology (`topologyChanged == true`), logged `vdd_err` plus DXGI `adapter`/`output`/`timeouts`/`zeroPresent` diagnostics on timeout, added non-blocking `RedrawWindow` + 1x1 `alpha=1` layered `STATIC` nudge in `internal/capture/wake_windows.go`, and added `selectInboundVideoTelemetry` in `internal/session/peer.go` to sum inbound video `BytesReceived` across tracks and track the actively advancing SSRC for jitter/loss.
+
 ## 0.1.32
 
 ### 中文

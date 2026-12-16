@@ -173,7 +173,12 @@ func (s *liveSession) tryActivateHeadlessVDD(reason string) (bool, error) {
 	if s == nil || s.agent == nil || s.headless || s.agentOnly || s.shellOnly || s.filesOnly {
 		return false, nil
 	}
-	if s.privacyCurtain.Load() {
+	// Only skip headless VDD when a VDD-backed privacy curtain already owns
+	// display topology. A non-VDD DWM overlay curtain (Windows 10 2004+ / Win11
+	// WDA_EXCLUDEFROMCAPTURE) does not own display topology and must NOT block
+	// automatic virtual-display recovery when DXGI times out on a lid-closed or
+	// stalled physical output.
+	if s.privacyCurtain.Load() && s.curtainGuard.topologyChanged.Load() {
 		return false, nil
 	}
 	activated, err := s.agent.headlessVDD.Ensure(s.preferredHeadlessVDDMode(), false)
@@ -182,6 +187,12 @@ func (s *liveSession) tryActivateHeadlessVDD(reason string) (bool, error) {
 	}
 	if !activated {
 		return false, nil
+	}
+	if s.privacyCurtain.Load() {
+		// Headless VDD disconnects physical displays in hardware/CCD, making
+		// the DWM blackout overlay redundant; tear down any DWM overlay cleanly.
+		s.agent.disablePrivacyCurtain()
+		s.curtainGuard.topologyChanged.Store(true)
 	}
 	s.invalidateMonitorCache()
 	s.releaseCachedVideoCapture()

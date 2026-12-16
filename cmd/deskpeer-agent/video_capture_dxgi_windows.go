@@ -43,6 +43,13 @@ func (s *dxgiNV12WarmStream) Close() error {
 	return s.stream.Close()
 }
 
+func (s *dxgiNV12WarmStream) CaptureDiagnostics() string {
+	if s == nil || s.stream == nil {
+		return ""
+	}
+	return s.stream.Diagnostics()
+}
+
 type cachedDXGIStream struct {
 	stream      dxgiWarmStream
 	width       int
@@ -258,7 +265,7 @@ func startVideoCaptureWithRelayCap(
 					_ = entry.stream.Close()
 				}
 			}
-			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, entry.desktop, func(stdin io.WriteCloser) error {
+			proc, encErr := startRawPipeEncoderWithDiag(pumpCtx, ffmpegPath, args, stderr, entry.desktop, func(stdin io.WriteCloser) error {
 				lastFrame, readErr, pumpErr := pumpDXGIFramesWithAdaptiveCadence(pumpCtx, entry.stream, entry.width, entry.height, pixFmt, monitor.RefreshRate, fps, keepaliveInterval, stdin, seedFrame, isSoftwareVideoEncoder(encoder))
 				if readErr != nil {
 					if cache != nil {
@@ -270,7 +277,9 @@ func startVideoCaptureWithRelayCap(
 					cache.saveLastFrame(entry, lastFrame)
 				}
 				return pumpErr
-			}, stopFn)
+			}, stopFn, func() string {
+				return nativeCaptureDiagnostics(entry.stream)
+			})
 			if encErr == nil {
 				return proc, backendName, nil
 			}
@@ -285,6 +294,67 @@ func startVideoCaptureWithRelayCap(
 		}
 		if logger != nil {
 			logger.Warn("DXGI desktop duplication unavailable; falling back to gdigrab", "err", err)
+		}
+	} else if shouldUseWindowsGDINV12Pipe(allowNativeCapture, shouldUseDXGICapture(), encoder, chroma444, width, height) {
+		gdiKey := warmCaptureKey{
+			monitorID:   monitor.ID,
+			bounds:      monitor.Bounds,
+			width:       width,
+			height:      height,
+			hideCursor:  hideCursor,
+			pixelFormat: "gdi-nv12",
+		}
+		entry, seedFrame := cache.getIfMatch(gdiKey)
+		var gdiErr error
+		if entry == nil {
+			var gdiStream *gdiNV12WarmStream
+			gdiStream, gdiErr = startGDINV12WarmStream(monitor, width, height, hideCursor)
+			if gdiErr == nil {
+				entry = &cachedDXGIStream{
+					stream:      gdiStream,
+					width:       width,
+					height:      height,
+					pixelFormat: "nv12",
+					desktop:     gdiStream.Desktop(),
+				}
+				if cache != nil {
+					cache.store(gdiKey, entry)
+				}
+			} else if logger != nil {
+				logger.Warn("GDI parallel NV12 capture unavailable; falling back to gdigrab", "err", gdiErr)
+			}
+		}
+		if entry != nil {
+			args := applyEncoderSpeed(videoRawStdinArgsWithRelayCap("nv12", entry.width, entry.height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444), encoder, speed)
+			keepaliveInterval := dxgiKeepaliveInterval(encoder, fps)
+			pumpCtx, pumpCancel := context.WithCancel(ctx)
+			stopFn := func() {
+				pumpCancel()
+				if cache == nil {
+					_ = entry.stream.Close()
+				}
+			}
+			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, entry.desktop, func(stdin io.WriteCloser) error {
+				lastFrame, readErr, pumpErr := pumpDXGIFramesWithAdaptiveCadence(pumpCtx, entry.stream, entry.width, entry.height, "nv12", monitor.RefreshRate, fps, keepaliveInterval, stdin, seedFrame, isSoftwareVideoEncoder(encoder))
+				if readErr != nil {
+					if cache != nil {
+						cache.invalidate(entry)
+					} else {
+						_ = entry.stream.Close()
+					}
+				} else if cache != nil {
+					cache.saveLastFrame(entry, lastFrame)
+				}
+				return pumpErr
+			}, stopFn)
+			if encErr == nil {
+				return proc, "gdi-nv12", nil
+			}
+			pumpCancel()
+			if cache == nil {
+				_ = entry.stream.Close()
+			}
+			return nil, "", encErr
 		}
 	} else {
 		cache.Release()

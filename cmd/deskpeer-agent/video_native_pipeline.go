@@ -21,15 +21,30 @@ import (
 )
 
 var (
-	errNativePipelineFallback       = errors.New("native media pipeline fallback required")
-	probeNativeVideoEncoderFn       = media.ProbeNativeEncoder
-	openNativeVideoCaptureSourceFn  = openNativeVideoCaptureSource
-	newNativeVideoEncoderFn         = media.NewVideoEncoder
-	releaseCachedVideoCaptureFn     = (*liveSession).releaseCachedVideoCapture
-	nativeMidStreamWatchdogInterval = 500 * time.Millisecond
-	sessionLockedCheckFn            = winlock.IsSessionLocked
-	screenLockedCheckFn             = media.IsScreenLocked
+	errNativePipelineFallback          = errors.New("native media pipeline fallback required")
+	errNativeCaptureUnavailable        = errors.New("native video capture unavailable")
+	probeNativeVideoEncoderFn          = media.ProbeNativeEncoder
+	openNativeVideoCaptureSourceFn     = openNativeVideoCaptureSource
+	openNativeVideoCaptureFallbackFn   = openNativeGDIVideoCaptureSource
+	supportsNativeGDICaptureFallbackFn = supportsNativeGDICaptureFallback
+	newNativeVideoEncoderFn            = media.NewVideoEncoder
+	releaseCachedVideoCaptureFn        = (*liveSession).releaseCachedVideoCapture
+	nativeMidStreamWatchdogInterval    = 500 * time.Millisecond
+	nativeFirstFrameTimeoutFn          = videoFirstFrameTimeoutForBackend
+	sessionLockedCheckFn               = winlock.IsSessionLocked
+	screenLockedCheckFn                = media.IsScreenLocked
 )
+
+type captureDiagnosticsReporter interface {
+	CaptureDiagnostics() string
+}
+
+func nativeCaptureDiagnostics(src any) string {
+	if rep, ok := src.(captureDiagnosticsReporter); ok && rep != nil {
+		return rep.CaptureDiagnostics()
+	}
+	return ""
+}
 
 func isTransientNativePipelineError(err error) bool {
 	if err == nil {
@@ -168,7 +183,28 @@ func (s *liveSession) runNativeMediaVideoRun(
 		return fmt.Errorf("%w: native %s encoder unavailable (chroma444=%v)", errNativePipelineFallback, codec, chroma444)
 	}
 	procCtx, cancel := context.WithCancel(ctx)
-	src, err := openNativeVideoCaptureSourceFn(procCtx, monitor, width, height, fps, chroma444, hideCursor)
+	var src nativeVideoCaptureSource
+	var err error
+	if s.disableNativeCapture.Load() && supportsNativeGDICaptureFallbackFn() {
+		src, err = openNativeVideoCaptureFallbackFn(procCtx, monitor, width, height, fps, chroma444, hideCursor)
+	} else {
+		src, err = openNativeVideoCaptureSourceFn(procCtx, monitor, width, height, fps, chroma444, hideCursor)
+		if err != nil &&
+			errors.Is(err, media.ErrNativeUnavailable) &&
+			!errors.Is(err, errVideoCaptureTransient) &&
+			!isTransientNativePipelineError(err) &&
+			!sessionLockedCheckFn() &&
+			!screenLockedCheckFn() &&
+			supportsNativeGDICaptureFallbackFn() {
+			if fallbackSrc, ferr := openNativeVideoCaptureFallbackFn(procCtx, monitor, width, height, fps, chroma444, hideCursor); ferr == nil {
+				s.disableNativeCapture.Store(true)
+				if s.agent != nil && s.agent.log != nil {
+					s.agent.log.Warn("native DXGI capture open unavailable; using GDI capture with native hardware encoder", "codec", codec, "err", err)
+				}
+				src, err = fallbackSrc, nil
+			}
+		}
+	}
 	if err != nil {
 		cancel()
 		if errors.Is(err, errVideoCaptureTransient) {
@@ -248,7 +284,7 @@ func (s *liveSession) runNativeMediaVideoRun(
 	var firstFrameTimedOut atomic.Bool
 	var midStreamStalled atomic.Bool
 	var lastFrameAt atomic.Int64
-	firstFrameTimeout := videoFirstFrameTimeoutForBackend(codec, captureBackend)
+	firstFrameTimeout := nativeFirstFrameTimeoutFn(codec, captureBackend)
 	firstFrameTimer := time.AfterFunc(firstFrameTimeout, func() {
 		if !firstFrameSeen.Load() {
 			firstFrameTimedOut.Store(true)
@@ -333,6 +369,7 @@ func (s *liveSession) runNativeMediaVideoRun(
 		done <- s.runNativeEncodeLoopWithStats(procCtx, src, enc, codec, monitor.RefreshRate, fps, packetizer, pool, rtpSendQueue, recycleCh, &firstFrameSeen, &lastFrameAt, firstFrameTimer, hostStats)
 	}()
 
+	var captureDiag string
 	teardown := func() {
 		firstFrameTimer.Stop()
 		cancel()
@@ -343,6 +380,7 @@ func (s *liveSession) runNativeMediaVideoRun(
 		<-workerDone
 		<-pacerDone
 		<-watchdogDone
+		captureDiag = nativeCaptureDiagnostics(src)
 		if summary, emitted := hostStats.TeardownSummary(time.Now()); (emitted > 0 || summary.EmptyPackets > 0) && s.agent != nil && s.agent.log != nil {
 			s.agent.log.Info("native video encoder stats",
 				"codec", codec, "backend", summary.Encoder, "capture", summary.Capture, "serialized", summary.Serialized,
@@ -366,6 +404,14 @@ func (s *liveSession) runNativeMediaVideoRun(
 			if sessionLockedCheckFn() || screenLockedCheckFn() {
 				return fmt.Errorf("%w: %v", errVideoCaptureTransient, runErr)
 			}
+			if errors.Is(runErr, errNativeCaptureUnavailable) && isNativeCaptureBackend(captureBackend) && supportsNativeGDICaptureFallbackFn() {
+				s.disableNativeCapture.Store(true)
+				if s.agent != nil && s.agent.log != nil {
+					s.agent.log.Warn("native DXGI capture unsupported; switching native encoder to GDI capture fallback",
+						"codec", codec, "backend", enc.Backend(), "capture", captureBackend, "err", runErr, "capture_diag", captureDiag)
+				}
+				return errVideoReconfigure
+			}
 			if !firstFrameSeen.Load() {
 				s.disableNativeEncoder.Store(true)
 			}
@@ -376,8 +422,26 @@ func (s *liveSession) runNativeMediaVideoRun(
 				return fmt.Errorf("%w: native %s capture locked before first frame: %v", errVideoCaptureTransient, codec, runErr)
 			}
 			if firstFrameTimedOut.Load() {
-				if activated, _ := s.tryActivateHeadlessVDD("native_first_frame_timeout"); activated {
-					return errVideoReconfigure
+				if isNativeCaptureBackend(captureBackend) {
+					if activated, vddErr := s.tryActivateHeadlessVDD("native_first_frame_timeout"); activated {
+						s.disableNativeCapture.Store(false)
+						return errVideoReconfigure
+					} else if vddErr != nil && !errors.Is(vddErr, errHeadlessVDDCooldown) && s.agent != nil && s.agent.log != nil {
+						s.agent.log.Warn("headless virtual display unavailable on native first-frame timeout",
+							"codec", codec, "backend", enc.Backend(), "capture", captureBackend, "vdd_err", vddErr, "capture_diag", captureDiag)
+					}
+					if supportsNativeGDICaptureFallbackFn() {
+						s.disableNativeCapture.Store(true)
+						if s.agent != nil && s.agent.log != nil {
+							s.agent.log.Warn("native DXGI capture timed out before first frame; switching native encoder to GDI capture fallback",
+								"codec", codec, "backend", enc.Backend(), "capture", captureBackend, "capture_diag", captureDiag)
+						}
+						return errVideoReconfigure
+					}
+				}
+				if s.agent != nil && s.agent.log != nil {
+					s.agent.log.Warn("native video encoder timed out before first frame",
+						"codec", codec, "backend", enc.Backend(), "capture", captureBackend, "capture_diag", captureDiag)
 				}
 				return fmt.Errorf("%w: native %s encoder timed out before first frame", errNativePipelineFallback, codec)
 			}
@@ -655,6 +719,7 @@ func (s *liveSession) runNativeEncodeLoopPipelined(
 				}
 				if errors.Is(rerr, media.ErrNativeUnavailable) {
 					s.disableNativeCapture.Store(true)
+					rerr = fmt.Errorf("%w: %w", errNativeCaptureUnavailable, rerr)
 				}
 				select {
 				case capErrCh <- rerr:

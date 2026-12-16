@@ -1205,9 +1205,14 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			}
 			isTransient := errors.Is(err, errVideoCaptureTransient) || errors.Is(err, capture.ErrDXGIAccessLost) || errors.Is(waitErr, capture.ErrDXGIAccessLost) || errors.Is(waitErr, media.ErrScreenLocked) || isTransientNativePipelineError(err) || isTransientCaptureStderr(stderrText)
 			if firstFrameTimedOut.Load() {
+				captureDiag := nativeCaptureDiagnostics(proc)
 				if isNativeCaptureBackend(captureBackend) {
-					if activated, _ := s.tryActivateHeadlessVDD("first_frame_timeout"); activated {
+					if activated, vddErr := s.tryActivateHeadlessVDD("first_frame_timeout"); activated {
 						return errVideoReconfigure
+					} else if vddErr != nil && !errors.Is(vddErr, errHeadlessVDDCooldown) {
+						if logger := s.agent.loggerOrNil(); logger != nil {
+							logger.Warn("headless virtual display unavailable on first-frame timeout", "codec", codec, "backend", captureBackend, "vdd_err", vddErr, "capture_diag", captureDiag)
+						}
 					}
 				}
 				sessionLocked := winlock.IsSessionLocked()
@@ -1216,7 +1221,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 				}
 				if shouldDisableNativeCaptureOnFirstFrameTimeout(captureBackend, isTransient, sessionLocked) && !s.disableNativeCapture.Swap(true) {
 					if logger := s.agent.loggerOrNil(); logger != nil {
-						logger.Warn("native capture timed out before first frame; falling back to legacy capture", "codec", codec, "backend", captureBackend)
+						logger.Warn("native capture timed out before first frame; falling back to legacy capture", "codec", codec, "backend", captureBackend, "capture_diag", captureDiag)
 					}
 					return errVideoReconfigure
 				}

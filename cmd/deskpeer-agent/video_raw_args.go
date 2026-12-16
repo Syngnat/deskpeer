@@ -163,6 +163,7 @@ type rawPipeCaptureProcess struct {
 	stdout   io.ReadCloser
 	stopOnce sync.Once
 	stopFn   func()
+	diagFn   func() string
 	pumpDone chan struct{}
 	pumpErr  error
 	desktop  string
@@ -176,6 +177,19 @@ func startRawPipeEncoder(
 	desktop string,
 	pump func(stdin io.WriteCloser) error,
 	stopFn func(),
+) (captureProcess, error) {
+	return startRawPipeEncoderWithDiag(ctx, ffmpegPath, args, stderr, desktop, pump, stopFn, nil)
+}
+
+func startRawPipeEncoderWithDiag(
+	ctx context.Context,
+	ffmpegPath string,
+	args []string,
+	stderr io.Writer,
+	desktop string,
+	pump func(stdin io.WriteCloser) error,
+	stopFn func(),
+	diagFn func() string,
 ) (captureProcess, error) {
 	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
 	mediaexec.ConfigureProcess(cmd)
@@ -215,6 +229,7 @@ func startRawPipeEncoder(
 		cmd:      cmd,
 		stdout:   stdout,
 		stopFn:   stopFn,
+		diagFn:   diagFn,
 		pumpDone: pumpDone,
 		desktop:  desktop,
 	}
@@ -230,6 +245,12 @@ func startRawPipeEncoder(
 
 func (p *rawPipeCaptureProcess) Stdout() io.ReadCloser { return p.stdout }
 func (p *rawPipeCaptureProcess) Desktop() string       { return p.desktop }
+func (p *rawPipeCaptureProcess) CaptureDiagnostics() string {
+	if p == nil || p.diagFn == nil {
+		return ""
+	}
+	return p.diagFn()
+}
 
 func (p *rawPipeCaptureProcess) Wait() error {
 	p.stopOnce.Do(func() {

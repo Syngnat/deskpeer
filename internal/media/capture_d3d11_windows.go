@@ -46,8 +46,10 @@ type D3D11CaptureStream struct {
 	Format  PixelFormat
 	Desktop string
 
-	srcWidth  int
-	srcHeight int
+	srcWidth    int
+	srcHeight   int
+	adapterName string
+	outputName  string
 
 	mu                 sync.Mutex
 	device             *comObject
@@ -87,9 +89,12 @@ type D3D11CaptureStream struct {
 	probeCh            chan *d3d11BlackProbeReq
 	closeCh            chan struct{}
 	workerDone         chan struct{}
-	closed             atomic.Bool
-	deviceHandle       atomic.Uintptr
-	lastFrameMaskedOut atomic.Bool
+	closed              atomic.Bool
+	deviceHandle        atomic.Uintptr
+	lastFrameMaskedOut  atomic.Bool
+	acquireWaitTimeouts atomic.Uint64
+	acquireZeroPresent  atomic.Uint64
+	acquireEmitted      atomic.Uint64
 }
 
 type d3d11ReadReq struct {
@@ -215,6 +220,17 @@ func (s *D3D11CaptureStream) ProtectedContentMaskedOut() bool {
 		return false
 	}
 	return s.lastFrameMaskedOut.Load()
+}
+
+// Diagnostics returns a concise summary of the bound DXGI adapter/output and
+// AcquireNextFrame outcome counters for first-frame timeout troubleshooting.
+func (s *D3D11CaptureStream) Diagnostics() string {
+	if s == nil {
+		return ""
+	}
+	return fmt.Sprintf("adapter=%q output=%q bounds=%dx%d timeouts=%d zeroPresent=%d emitted=%d",
+		s.adapterName, s.outputName, s.srcWidth, s.srcHeight,
+		s.acquireWaitTimeouts.Load(), s.acquireZeroPresent.Load(), s.acquireEmitted.Load())
 }
 
 // SampleLastFrameMostlyBlack performs an on-demand 16x16 grid black-frame
@@ -432,9 +448,11 @@ func (s *D3D11CaptureStream) initCOMOnWorker(opts D3D11CaptureOptions) error {
 	defer comRelease(factory)
 
 	type outputEntry struct {
-		adapter *comObject
-		output  *comObject
-		bounds  image.Rectangle
+		adapter     *comObject
+		output      *comObject
+		bounds      image.Rectangle
+		adapterName string
+		outputName  string
 	}
 	var entries []outputEntry
 	var adapters []*comObject
@@ -450,11 +468,18 @@ func (s *D3D11CaptureStream) initCOMOnWorker(opts D3D11CaptureOptions) error {
 
 	for aIdx := uint32(0); aIdx < 8; aIdx++ {
 		var adapter *comObject
-		hr, _, _ = syscall.SyscallN(factory.vtbl[7], uintptr(unsafe.Pointer(factory)), uintptr(aIdx), uintptr(unsafe.Pointer(&adapter)))
+		// IDXGIFactory1::EnumAdapters1 is slot 12.
+		hr, _, _ = syscall.SyscallN(factory.vtbl[12], uintptr(unsafe.Pointer(factory)), uintptr(aIdx), uintptr(unsafe.Pointer(&adapter)))
 		if !hresultOK(hr) || adapter == nil {
 			break
 		}
 		adapters = append(adapters, adapter)
+		adapterDescName := ""
+		var adDesc dxgiAdapterDesc1
+		// IDXGIAdapter1::GetDesc1 is slot 10.
+		if dhr, _, _ := syscall.SyscallN(adapter.vtbl[10], uintptr(unsafe.Pointer(adapter)), uintptr(unsafe.Pointer(&adDesc))); hresultOK(dhr) {
+			adapterDescName = windows.UTF16ToString(adDesc.Description[:])
+		}
 		for oIdx := uint32(0); oIdx < 16; oIdx++ {
 			var out *comObject
 			hr, _, _ = syscall.SyscallN(adapter.vtbl[7], uintptr(unsafe.Pointer(adapter)), uintptr(oIdx), uintptr(unsafe.Pointer(&out)))
@@ -473,7 +498,13 @@ func (s *D3D11CaptureStream) initCOMOnWorker(opts D3D11CaptureOptions) error {
 				int(desc.DesktopCoordinates.Right),
 				int(desc.DesktopCoordinates.Bottom),
 			)
-			entries = append(entries, outputEntry{adapter: adapter, output: out, bounds: bounds})
+			entries = append(entries, outputEntry{
+				adapter:     adapter,
+				output:      out,
+				bounds:      bounds,
+				adapterName: adapterDescName,
+				outputName:  windows.UTF16ToString(desc.DeviceName[:]),
+			})
 			candidateBounds = append(candidateBounds, bounds)
 		}
 	}
@@ -488,6 +519,8 @@ func (s *D3D11CaptureStream) initCOMOnWorker(opts D3D11CaptureOptions) error {
 	selAdapter := entries[picked].adapter
 	selOutput := entries[picked].output
 	selBounds := entries[picked].bounds
+	s.adapterName = entries[picked].adapterName
+	s.outputName = entries[picked].outputName
 
 	device, devCtx, err := createD3D11Device(selAdapter)
 	if err != nil {
@@ -636,6 +669,7 @@ func (s *D3D11CaptureStream) captureFrameOnWorker(timeoutMs uint32) (FrameSurfac
 		uintptr(unsafe.Pointer(&desktopRes)),
 	)
 	if uint32(hr) == dxgiErrWaitTimeout {
+		s.acquireWaitTimeouts.Add(1)
 		return nil, nil
 	}
 	if !hresultOK(hr) {
@@ -711,9 +745,14 @@ func (s *D3D11CaptureStream) captureFrameOnWorker(timeoutMs uint32) (FrameSurfac
 		return nil, copyErr
 	}
 	if !s.hasFrame || !shouldEmit {
+		s.acquireZeroPresent.Add(1)
 		return nil, nil
 	}
-	return s.convertBGRAtoOutputOnWorker(rects)
+	surf, err := s.convertBGRAtoOutputOnWorker(rects)
+	if err == nil && surf != nil {
+		s.acquireEmitted.Add(1)
+	}
+	return surf, err
 }
 
 func (s *D3D11CaptureStream) updatePointerTextureOnWorker(needed uint32) {

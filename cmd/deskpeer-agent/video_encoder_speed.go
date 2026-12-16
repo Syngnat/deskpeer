@@ -476,7 +476,7 @@ func canAutoStepDownEncoderSpeedForBackend(requested, encoder, activeSpeed, capt
 	if captureBackend == "wayland-pipewire" {
 		return false
 	}
-	steadyNativePipe := captureBackend == "dxgi" || captureBackend == "dxgi-nv12" || captureBackend == "sck" || captureBackend == "cgdisplay"
+	steadyNativePipe := captureBackend == "dxgi" || captureBackend == "dxgi-nv12" || captureBackend == "gdi-nv12" || captureBackend == "sck" || captureBackend == "cgdisplay"
 	if encoderRateControlUsesWallclock(encoder) && !steadyNativePipe {
 		return false
 	}
