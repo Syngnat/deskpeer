@@ -301,12 +301,14 @@ type Peer struct {
 	wireLimiter *videoWireRateLimiter
 	nackPacer   *nackPacerInterceptor
 
-	cbMu        sync.Mutex
-	iceCandFn   func(*webrtc.ICECandidate)
-	extraCandFn func(webrtc.ICECandidateInit)
-	extraCands  []webrtc.ICECandidateInit
-	connStateFn func(webrtc.PeerConnectionState)
-	iceStateFn  func(webrtc.ICEConnectionState)
+	cbMu                  sync.Mutex
+	iceCandFn             func(*webrtc.ICECandidate)
+	extraCandFn           func(webrtc.ICECandidateInit)
+	extraCands            []webrtc.ICECandidateInit
+	connStateFn           func(webrtc.PeerConnectionState)
+	iceStateFn            func(webrtc.ICEConnectionState)
+	telemetryMu           sync.Mutex
+	prevInboundVideoBytes map[webrtc.SSRC]uint64
 }
 
 func New(creds client.ICECredentials) (*Peer, error) {
@@ -1223,6 +1225,54 @@ type TelemetrySnapshot struct {
 	State           string
 }
 
+// selectInboundVideoTelemetry aggregates all inbound video RTP tracks for a
+// PeerConnection. Because DeskPeer negotiates separate tracks per codec
+// (HEVC/AV1/H.264/VP9/VP8), summing BytesReceived across all video tracks keeps
+// inbound bitrate monotonically accurate immediately after a codec switch or
+// fallback (never stalling at 0.00 Mbps behind a higher-byte inactive track),
+// while Jitter / PacketsLost / PacketsReceived follow the actively advancing SSRC.
+func selectInboundVideoTelemetry(streams []webrtc.InboundRTPStreamStats, prevBytes map[webrtc.SSRC]uint64) (totalBytes uint64, selected webrtc.InboundRTPStreamStats, ok bool) {
+	var (
+		hasAdvancing   bool
+		bestDelta      uint64
+		advancingTrack webrtc.InboundRTPStreamStats
+		fallbackTrack  webrtc.InboundRTPStreamStats
+	)
+	for _, s := range streams {
+		if !strings.EqualFold(s.Kind, "video") {
+			continue
+		}
+		totalBytes += s.BytesReceived
+		if !ok || s.BytesReceived > fallbackTrack.BytesReceived {
+			ok = true
+			fallbackTrack = s
+		}
+		var delta uint64
+		if prevBytes != nil {
+			if prev, seen := prevBytes[s.SSRC]; seen {
+				if s.BytesReceived > prev {
+					delta = s.BytesReceived - prev
+				}
+			} else if s.BytesReceived > 0 {
+				delta = s.BytesReceived
+			}
+			prevBytes[s.SSRC] = s.BytesReceived
+		}
+		if delta > 0 && (!hasAdvancing || delta > bestDelta || (delta == bestDelta && s.BytesReceived > advancingTrack.BytesReceived)) {
+			hasAdvancing = true
+			bestDelta = delta
+			advancingTrack = s
+		}
+	}
+	if !ok {
+		return 0, webrtc.InboundRTPStreamStats{}, false
+	}
+	if hasAdvancing {
+		return totalBytes, advancingTrack, true
+	}
+	return totalBytes, fallbackTrack, true
+}
+
 // CollectTelemetry reads a point-in-time WebRTC StatsReport plus the active ICE candidate pair.
 func (p *Peer) CollectTelemetry() TelemetrySnapshot {
 	var out TelemetrySnapshot
@@ -1232,8 +1282,7 @@ func (p *Peer) CollectTelemetry() TelemetrySnapshot {
 	out.State = p.pc.ConnectionState().String()
 	stats := p.pc.GetStats()
 	var (
-		hasVideoStream  bool
-		bestVideoStream webrtc.InboundRTPStreamStats
+		videoStreams    []webrtc.InboundRTPStreamStats
 		selectedID      string
 		selectedPairRTT float64
 		fallbackRTT     float64
@@ -1257,10 +1306,7 @@ func (p *Peer) CollectTelemetry() TelemetrySnapshot {
 			if !strings.EqualFold(s.Kind, "video") {
 				continue
 			}
-			if !hasVideoStream || s.BytesReceived > bestVideoStream.BytesReceived {
-				hasVideoStream = true
-				bestVideoStream = s
-			}
+			videoStreams = append(videoStreams, s)
 		}
 	}
 	if selectedPairRTT > 0 {
@@ -1271,6 +1317,12 @@ func (p *Peer) CollectTelemetry() TelemetrySnapshot {
 	if out.RTTMs > 0 {
 		p.UpdateRTT(time.Duration(out.RTTMs * float64(time.Millisecond)))
 	}
+	p.telemetryMu.Lock()
+	if p.prevInboundVideoBytes == nil {
+		p.prevInboundVideoBytes = make(map[webrtc.SSRC]uint64, len(videoStreams))
+	}
+	totalVideoBytes, bestVideoStream, hasVideoStream := selectInboundVideoTelemetry(videoStreams, p.prevInboundVideoBytes)
+	p.telemetryMu.Unlock()
 	if hasVideoStream {
 		if bestVideoStream.Jitter > 0 {
 			out.JitterMs = bestVideoStream.Jitter * 1000.0
@@ -1279,7 +1331,7 @@ func (p *Peer) CollectTelemetry() TelemetrySnapshot {
 			out.PacketsLost = uint32(bestVideoStream.PacketsLost)
 		}
 		out.PacketsReceived = bestVideoStream.PacketsReceived
-		out.BytesReceived = bestVideoStream.BytesReceived
+		out.BytesReceived = totalVideoBytes
 	}
 	if selErr == nil && selectedPair != nil {
 		if selectedPair.Local != nil {

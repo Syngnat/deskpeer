@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -223,6 +224,7 @@ func (s *liveSession) readNativeSurfaceTimed(
 		}
 		if errors.Is(err, media.ErrNativeUnavailable) {
 			s.disableNativeCapture.Store(true)
+			err = fmt.Errorf("%w: %w", errNativeCaptureUnavailable, err)
 		}
 		return nil, err
 	}

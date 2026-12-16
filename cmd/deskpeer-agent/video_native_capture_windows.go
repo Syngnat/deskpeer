@@ -155,6 +155,15 @@ func (s *d3d11NativeCaptureSource) CaptureMode() string {
 	}
 	return "dxgi"
 }
+func (s *d3d11NativeCaptureSource) CaptureDiagnostics() string {
+	s.mu.Lock()
+	stream := s.stream
+	s.mu.Unlock()
+	if stream != nil {
+		return stream.Diagnostics()
+	}
+	return ""
+}
 func (s *d3d11NativeCaptureSource) Desktop() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
