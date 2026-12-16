@@ -190,13 +190,8 @@ struct DeskPeerFieldChrome<Content: View>: View {
     }
 
     private var resolvedSurfaceStyle: DeskPeerSurfaceStyle? {
-        guard var base = styleOverride ?? recipe.chromeSurface else { return styleOverride }
-        if hasError {
-            base.border = theme.colors.danger
-            base.borderGradient = []
-            base.borderWidth = max(base.borderWidth, 1)
-        }
-        return base
+        guard let base = styleOverride ?? recipe.chromeSurface else { return styleOverride }
+        return hasError ? base.withErrorBorder(theme.colors.danger) : base
     }
 
     private var labelColor: Color {

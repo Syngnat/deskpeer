@@ -65,8 +65,10 @@ struct SessionQualitySheet: View {
             ZStack {
                 p.stageBlack.ignoresSafeArea()
                 ScrollView {
+                    // Grouped into <= 8-child blocks for iOS 16 TupleView stack safety (L-166, L-169).
                     VStack(alignment: .leading, spacing: 14) {
-                        diagnosticsCard
+                        Group {
+                            diagnosticsCard
 
                         sectionHeading("帧率偏好")
                         LazyVGrid(columns: fpsColumns, spacing: 8) {
@@ -103,8 +105,10 @@ struct SessionQualitySheet: View {
                                 }
                             }
                         }
+                        }
 
-                        sectionHeading("编码格式")
+                        Group {
+                            sectionHeading("编码格式")
                         let activeOrSelected = selectedCodec.isRtp ? selectedCodec : activeCodec
                         VStack(spacing: 8) {
                             ForEach(codecs, id: \.0.rawValue) { codec, label in
@@ -179,6 +183,7 @@ struct SessionQualitySheet: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                        }
                         }
                     }
                     .padding(16)

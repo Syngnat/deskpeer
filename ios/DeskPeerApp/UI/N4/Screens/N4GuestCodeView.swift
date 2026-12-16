@@ -54,8 +54,10 @@ struct N4GuestCodeView: View {
                     .font(.system(size: N4TokensGen.textSm))
                     .foregroundStyle(n4.textSecondary)
 
+                // Grouped into <= 8-child blocks for iOS 16 TupleView stack safety (L-166, L-169).
                 DeskPeerCard(variant: .hero, padding: N4TokensGen.spaceS4) {
-                    DeskPeerSegmented(
+                    Group {
+                        DeskPeerSegmented(
                         items: [L10n.t("人工确认"), L10n.t("无人值守 PIN")].map { DeskPeerSegmentItem($0) },
                         selected: connectMode
                     ) { idx in
@@ -77,8 +79,10 @@ struct N4GuestCodeView: View {
                             }
                     }
                     Spacer().frame(height: N4TokensGen.spaceS2)
+                    }
 
-                    HStack(spacing: N4TokensGen.spaceS2) {
+                    Group {
+                        HStack(spacing: N4TokensGen.spaceS2) {
                         DeskPeerButton(label: L10n.t("粘贴"), variant: .secondary, icon: "doc.on.clipboard") {
                             let raw = UIPasteboard.general.string ?? ""
                             let clean = RemoteCodeFormatter.normalize(raw)
@@ -145,7 +149,10 @@ struct N4GuestCodeView: View {
                     }
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    DeskPeerToggleRow(
+                    }
+
+                    Group {
+                        DeskPeerToggleRow(
                         isOn: $forceTurn,
                         title: L10n.t("强制使用 TURN 中继"),
                         variant: .plain,
@@ -200,6 +207,7 @@ struct N4GuestCodeView: View {
                                 sessionKind: sessionKind
                             )
                         }
+                    }
                     }
                 }
 

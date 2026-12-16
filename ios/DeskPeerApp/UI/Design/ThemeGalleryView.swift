@@ -76,18 +76,23 @@ struct ThemeGalleryView: View {
     }
 
     private var galleryContent: some View {
+        // Grouped into <= 8-child blocks for iOS 16 TupleView stack safety (L-166, L-169).
         VStack(alignment: .leading, spacing: style.spacing.xl) {
-            header
-            colorsSection
-            buttonsSection
-            cardsSection
-            fieldsSection.id("gallery-middle")
-            segmentedSection
-            pillsSection
-            rowsSection
-            barSection
-            overlaysSection
-            Color.clear.frame(height: 1).id("gallery-bottom")
+            Group {
+                header
+                colorsSection
+                buttonsSection
+                cardsSection
+                fieldsSection.id("gallery-middle")
+                segmentedSection
+            }
+            Group {
+                pillsSection
+                rowsSection
+                barSection
+                overlaysSection
+                Color.clear.frame(height: 1).id("gallery-bottom")
+            }
         }
         .padding(style.spacing.lg)
     }

@@ -20,7 +20,8 @@ var (
 	iosInt32PercentDRe    = regexp.MustCompile(`%(?:\d+\$)?[-+ 0#]*\d*d\b`)
 	iosSheetModifierRe    = regexp.MustCompile(`\.sheet\(`)
 	iosStrerrorUnsafeRe   = regexp.MustCompile(`\bstrerror\(`)
-	iosViewBuilderOpenRe  = regexp.MustCompile(`\b(?:VStack|HStack|ZStack|DeskPeerCard|Group)\b`)
+	iosTopBarPlacementRe  = regexp.MustCompile(`\.topBar(?:Leading|Trailing)\b`)
+	iosViewBuilderOpenRe  = regexp.MustCompile(`\b(?:VStack|HStack|ZStack|LazyVStack|LazyHStack|LazyVGrid|DeskPeerCard|Group)\b`)
 	iosControlContinueRe  = regexp.MustCompile(`^(?:else\b|catch\b|\.)`)
 	iosNonChildStmtRe     = regexp.MustCompile(`^(?:let|var|typealias)\b`)
 )
@@ -385,5 +386,96 @@ func TestIOSWebRTCEngineDoesNotReadReadyStateInsideStateLock(t *testing.T) {
 			line := 1 + strings.Count(clean[:m[0]], "\n")
 			t.Errorf("ios/DeskPeerApp/Session/WebRTCSessionEngine.swift:%d reads .readyState inside withStateLock; extract the channel reference out of stateLock first to prevent main-thread/signaling-thread stalls", line)
 		}
+	}
+}
+
+// TestIOSEnvironmentThemeTypesAreReferenceTypes guards against SwiftUI main-thread
+// stack overflow (L-169): SwiftUI's @Environment stores its value inline by value
+// inside every subscribing View struct, so value-type theme/surface structs inflate
+// every leaf component by ~6 KB and explode function stack frames to 55-65 KB.
+func TestIOSEnvironmentThemeTypesAreReferenceTypes(t *testing.T) {
+	checks := []struct {
+		rel      string
+		typeName string
+	}{
+		{"ios/DeskPeerApp/UI/Design/ThemeStyle.swift", "DeskPeerThemeStyle"},
+		{"ios/DeskPeerApp/UI/Design/ThemeStyle.swift", "DeskPeerSurfaceStyle"},
+		{"ios/DeskPeerApp/UI/Design/Components/DeskPeerSlider.swift", "DeskPeerSliderStyle"},
+		{"ios/DeskPeerApp/Theme/DeskPeerTheme.swift", "DeskPeerPalette"},
+		{"ios/DeskPeerApp/UI/N4/Styles/N4Styles.swift", "N4Palette"},
+	}
+
+	for _, c := range checks {
+		src := stripSwiftCommentsAndStrings(strings.ReplaceAll(readRepoFile(t, strings.Split(c.rel, "/")...), "\r\n", "\n"))
+		classRe := regexp.MustCompile(`\bfinal\s+class\s+` + regexp.QuoteMeta(c.typeName) + `\b`)
+		structRe := regexp.MustCompile(`\bstruct\s+` + regexp.QuoteMeta(c.typeName) + `\b`)
+		if structRe.MatchString(src) || !classRe.MatchString(src) {
+			t.Errorf("%s must declare %s as an immutable `final class` (8-byte reference) rather than `struct` so SwiftUI @Environment views do not overflow the 1 MB iOS main-thread stack (L-169)", c.rel, c.typeName)
+		}
+	}
+}
+
+// TestIOSAllViewsAvoidOversizedViewBuilders enforces the <= 10 direct child
+// ViewBuilder contract across all iOS SwiftUI app screens so Xcode 16 never
+// synthesizes oversized parameter-pack TupleViews on the iOS 16 target (L-166, L-169).
+func TestIOSAllViewsAvoidOversizedViewBuilders(t *testing.T) {
+	root := repoPath("ios", "DeskPeerApp")
+	checked := 0
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() || !strings.HasSuffix(path, ".swift") {
+			return walkErr
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		checked++
+		rel, _ := filepath.Rel(repoPath(), path)
+		relSlash := filepath.ToSlash(rel)
+		src := strings.ReplaceAll(string(data), "\r\n", "\n")
+		for _, block := range scanSwiftViewBuilderBlocks(src) {
+			if block.children > 10 {
+				t.Errorf("%s:%d %s block has %d direct child views (limit 10 for iOS 16 deployment target; split into <= 8-child Groups or subviews, L-166/L-169)",
+					relSlash, block.line, block.kind, block.children)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk ios/DeskPeerApp: %v", err)
+	}
+	if checked == 0 {
+		t.Fatal("no iOS app Swift sources were scanned")
+	}
+}
+
+// TestIOSAppUsesIOS16CompatibleToolbarPlacement bans iOS 17+ .topBarLeading /
+// .topBarTrailing placements that emit weak external symbols on iOS 16 (L-169).
+func TestIOSAppUsesIOS16CompatibleToolbarPlacement(t *testing.T) {
+	root := repoPath("ios")
+	checked := 0
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() || !strings.HasSuffix(path, ".swift") {
+			return walkErr
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		checked++
+		src := stripSwiftCommentsAndStrings(strings.ReplaceAll(string(data), "\r\n", "\n"))
+		if loc := iosTopBarPlacementRe.FindStringIndex(src); loc != nil {
+			rel, _ := filepath.Rel(repoPath(), path)
+			line := 1 + strings.Count(src[:loc[0]], "\n")
+			t.Errorf("%s:%d uses iOS 17+ ToolbarItemPlacement .topBarLeading/.topBarTrailing; use .navigationBarLeading/.navigationBarTrailing for iOS 16 compatibility (L-169)",
+				filepath.ToSlash(rel), line)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk ios sources: %v", err)
+	}
+	if checked == 0 {
+		t.Fatal("no iOS Swift sources were scanned")
 	}
 }

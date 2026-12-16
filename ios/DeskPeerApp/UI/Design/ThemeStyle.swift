@@ -152,24 +152,26 @@ enum DeskPeerSurfaceHighlight: Sendable {
 /// One semantic surface. Flat themes use `fill` + `border`; ceramic themes add a
 /// gradient, a chamfered border gradient, specular highlight and drop shadows.
 /// The shared surface renderer switches on this data, never on a preset id.
-struct DeskPeerSurfaceStyle: Sendable {
-    var fill: Color = .clear
-    var gradient: [Color] = []
-    var border: Color = .clear
-    var borderGradient: [Color] = []
-    var borderWidth: CGFloat = 0
+/// Kept as an immutable `final class` (8-byte reference) so SwiftUI views and
+/// recipes do not copy hundreds of bytes of surface style on the 1 MB main-thread stack (L-169).
+final class DeskPeerSurfaceStyle: Sendable {
+    let fill: Color
+    let gradient: [Color]
+    let border: Color
+    let borderGradient: [Color]
+    let borderWidth: CGFloat
     /// Ceramic themes can paint focus with a chamfer gradient instead of the
     /// solid `colors.focusRing` stroke.
-    var focusBorderGradient: [Color] = []
-    var focusBorder: Color? = nil
-    var focusBorderWidth: CGFloat = 2
-    var content: Color
-    var hoverFill: Color?
-    var hoverBorder: Color?
-    var shadow: DeskPeerShadow?
-    var farShadow: DeskPeerShadow?
-    var insetTop: DeskPeerInsetTop?
-    var highlight: DeskPeerSurfaceHighlight?
+    let focusBorderGradient: [Color]
+    let focusBorder: Color?
+    let focusBorderWidth: CGFloat
+    let content: Color
+    let hoverFill: Color?
+    let hoverBorder: Color?
+    let shadow: DeskPeerShadow?
+    let farShadow: DeskPeerShadow?
+    let insetTop: DeskPeerInsetTop?
+    let highlight: DeskPeerSurfaceHighlight?
 
     init(
         fill: Color = .clear,
@@ -204,6 +206,46 @@ struct DeskPeerSurfaceStyle: Sendable {
         self.insetTop = insetTop
         self.highlight = highlight
     }
+
+    func withFocusBorder(_ color: Color, width: CGFloat) -> DeskPeerSurfaceStyle {
+        DeskPeerSurfaceStyle(
+            fill: fill,
+            gradient: gradient,
+            border: border,
+            borderGradient: borderGradient,
+            borderWidth: borderWidth,
+            focusBorderGradient: focusBorderGradient,
+            focusBorder: color,
+            focusBorderWidth: width,
+            content: content,
+            hoverFill: hoverFill,
+            hoverBorder: hoverBorder,
+            shadow: shadow,
+            farShadow: farShadow,
+            insetTop: insetTop,
+            highlight: highlight
+        )
+    }
+
+    func withErrorBorder(_ color: Color) -> DeskPeerSurfaceStyle {
+        DeskPeerSurfaceStyle(
+            fill: fill,
+            gradient: gradient,
+            border: color,
+            borderGradient: [],
+            borderWidth: max(borderWidth, 1),
+            focusBorderGradient: focusBorderGradient,
+            focusBorder: focusBorder,
+            focusBorderWidth: focusBorderWidth,
+            content: content,
+            hoverFill: hoverFill,
+            hoverBorder: hoverBorder,
+            shadow: shadow,
+            farShadow: farShadow,
+            insetTop: insetTop,
+            highlight: highlight
+        )
+    }
 }
 
 struct DeskPeerTonePalette: Sendable {
@@ -216,8 +258,12 @@ struct DeskPeerTonePalette: Sendable {
 // MARK: - Theme style
 
 /// Boundary between shared SwiftUI components and a visual theme. Components
-/// read semantic roles only; themes are resolved once by the root view.
-struct DeskPeerThemeStyle: Sendable {
+/// read semantic roles only; themes are resolved once into cached singletons.
+/// Kept as an immutable `final class` (8-byte reference) because SwiftUI
+/// `@Environment` stores its value inline inside every subscribing `View` struct;
+/// making this a value-type `struct` inflated every leaf view by ~6 KB and caused
+/// 55–65 KB stack frames that overflowed the 1 MB iOS main-thread stack (L-169).
+final class DeskPeerThemeStyle: Sendable {
     let id: String
     let dark: Bool
     let material: DeskPeerMaterialKind
@@ -229,6 +275,32 @@ struct DeskPeerThemeStyle: Sendable {
     let selectedRowSurface: DeskPeerSurfaceStyle
     let tones: [DeskPeerTone: DeskPeerTonePalette]
     let recipes: DeskPeerComponentRecipes
+
+    init(
+        id: String,
+        dark: Bool,
+        material: DeskPeerMaterialKind,
+        colors: DeskPeerThemeColors,
+        text: DeskPeerTextStyles,
+        spacing: DeskPeerSpacing,
+        radii: DeskPeerRadii,
+        surfaces: [DeskPeerSurfaceRole: DeskPeerSurfaceStyle],
+        selectedRowSurface: DeskPeerSurfaceStyle,
+        tones: [DeskPeerTone: DeskPeerTonePalette],
+        recipes: DeskPeerComponentRecipes
+    ) {
+        self.id = id
+        self.dark = dark
+        self.material = material
+        self.colors = colors
+        self.text = text
+        self.spacing = spacing
+        self.radii = radii
+        self.surfaces = surfaces
+        self.selectedRowSurface = selectedRowSurface
+        self.tones = tones
+        self.recipes = recipes
+    }
 
     func surface(_ role: DeskPeerSurfaceRole) -> DeskPeerSurfaceStyle {
         surfaces[role] ?? surfaces[.card] ?? selectedRowSurface

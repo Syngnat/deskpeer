@@ -2,26 +2,68 @@ import SwiftUI
 
 /// Geometry and paint recipe for `DeskPeerSlider`. Themes supply the defaults;
 /// theme kits override colors and shadows to preserve pre-migration palettes.
-struct DeskPeerSliderStyle: Sendable {
-    var height: CGFloat = 34
-    var trackHeight: CGFloat = 6
-    var horizontalPadding: CGFloat = 12
-    var trackFill: Color = .clear
-    var trackGradient: [Color] = []
-    var trackBorder: Color = .clear
-    var trackBorderWidth: CGFloat = 1
-    var activeFill: Color = .clear
-    var activeGradient: [Color] = []
-    var notchColor: Color = .clear
-    var notchWidth: CGFloat = 2
-    var notchHeight: CGFloat = 12
-    var thumbFill: Color = .clear
-    var thumbGradient: [Color] = []
-    var thumbBorder: Color = .clear
-    var thumbBorderWidth: CGFloat = 2
-    var thumbShadow: DeskPeerShadow?
-    var thumbRestDiameter: CGFloat = 18
-    var thumbActiveDiameter: CGFloat = 22
+final class DeskPeerSliderStyle: Sendable {
+    let height: CGFloat
+    let trackHeight: CGFloat
+    let horizontalPadding: CGFloat
+    let trackFill: Color
+    let trackGradient: [Color]
+    let trackBorder: Color
+    let trackBorderWidth: CGFloat
+    let activeFill: Color
+    let activeGradient: [Color]
+    let notchColor: Color
+    let notchWidth: CGFloat
+    let notchHeight: CGFloat
+    let thumbFill: Color
+    let thumbGradient: [Color]
+    let thumbBorder: Color
+    let thumbBorderWidth: CGFloat
+    let thumbShadow: DeskPeerShadow?
+    let thumbRestDiameter: CGFloat
+    let thumbActiveDiameter: CGFloat
+
+    init(
+        height: CGFloat = 34,
+        trackHeight: CGFloat = 6,
+        horizontalPadding: CGFloat = 12,
+        trackFill: Color = .clear,
+        trackGradient: [Color] = [],
+        trackBorder: Color = .clear,
+        trackBorderWidth: CGFloat = 1,
+        activeFill: Color = .clear,
+        activeGradient: [Color] = [],
+        notchColor: Color = .clear,
+        notchWidth: CGFloat = 2,
+        notchHeight: CGFloat = 12,
+        thumbFill: Color = .clear,
+        thumbGradient: [Color] = [],
+        thumbBorder: Color = .clear,
+        thumbBorderWidth: CGFloat = 2,
+        thumbShadow: DeskPeerShadow? = nil,
+        thumbRestDiameter: CGFloat = 18,
+        thumbActiveDiameter: CGFloat = 22
+    ) {
+        self.height = height
+        self.trackHeight = trackHeight
+        self.horizontalPadding = horizontalPadding
+        self.trackFill = trackFill
+        self.trackGradient = trackGradient
+        self.trackBorder = trackBorder
+        self.trackBorderWidth = trackBorderWidth
+        self.activeFill = activeFill
+        self.activeGradient = activeGradient
+        self.notchColor = notchColor
+        self.notchWidth = notchWidth
+        self.notchHeight = notchHeight
+        self.thumbFill = thumbFill
+        self.thumbGradient = thumbGradient
+        self.thumbBorder = thumbBorder
+        self.thumbBorderWidth = thumbBorderWidth
+        self.thumbShadow = thumbShadow
+        self.thumbRestDiameter = thumbRestDiameter
+        self.thumbActiveDiameter = thumbActiveDiameter
+    }
 
     static func themeDefault(_ theme: DeskPeerThemeStyle) -> DeskPeerSliderStyle {
         let groove = theme.surface(.groove)

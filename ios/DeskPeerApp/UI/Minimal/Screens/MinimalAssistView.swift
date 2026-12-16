@@ -79,8 +79,10 @@ struct MinimalAssistView: View {
                         .foregroundStyle(p.textMuted)
                 }
 
+                // Grouped into <= 8-child blocks for iOS 16 TupleView stack safety (L-166, L-169).
                 DeskPeerCard(padding: 18, radius: 16) {
-                    Text(L10n.t("远程伙伴设备"))
+                    Group {
+                        Text(L10n.t("远程伙伴设备"))
                         .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(p.textPrimary)
                     Text(L10n.t("输入对方的 9 位远控码即可发起远程会话。"))
@@ -155,8 +157,10 @@ struct MinimalAssistView: View {
                         }
                         .padding(.top, 6)
                     }
+                    }
 
-                    Text(L10n.t("连接模式"))
+                    Group {
+                        Text(L10n.t("连接模式"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(p.textSecondary)
                         .padding(.top, 14)
@@ -240,6 +244,7 @@ struct MinimalAssistView: View {
                         }
                     }
                     .padding(.top, 14)
+                    }
                 }
 
                 if !vm.recentCodes.isEmpty {

@@ -49,8 +49,10 @@ struct N4AgentMessageRow: View {
     private var assistantBlock: some View {
         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusLg, style: .continuous)
 
+        // Grouped into <= 8-child blocks for iOS 16 TupleView stack safety (L-166, L-169).
         return VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
-            if !message.agentName.isEmpty || message.isStreaming || !message.model.isEmpty || !message.statusText.isEmpty {
+            Group {
+                if !message.agentName.isEmpty || message.isStreaming || !message.model.isEmpty || !message.statusText.isEmpty {
                 HStack(spacing: 6) {
                     if !message.agentName.isEmpty {
                         Text(message.agentName)
@@ -96,8 +98,10 @@ struct N4AgentMessageRow: View {
             if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 N4AgentMarkdownView(markdown: message.text)
             }
+            }
 
-            let fileRefs = message.isStreaming ? [] : AgentFileLinkParser.extractReferences(from: message.text)
+            Group {
+                let fileRefs = message.isStreaming ? [] : AgentFileLinkParser.extractReferences(from: message.text)
             if !fileRefs.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -155,6 +159,7 @@ struct N4AgentMessageRow: View {
 
             if !message.isStreaming && hasMeta {
                 metaFooter
+            }
             }
         }
         .padding(N4TokensGen.spaceS3)

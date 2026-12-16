@@ -32,8 +32,10 @@ struct WelcomeView: View {
 
     var body: some View {
         ScrollView {
+            // Grouped into <= 8-child blocks for iOS 16 TupleView stack safety (L-166, L-169).
             VStack(alignment: .leading, spacing: 0) {
-                // Header: BrandLockup + compact ServerSelector pill
+                Group {
+                    // Header: BrandLockup + compact ServerSelector pill
                 HStack(spacing: 10) {
                     BrandLockup(compact: false)
                     Spacer()
@@ -80,9 +82,12 @@ struct WelcomeView: View {
                 Text("登录后管理你的电脑，或使用远控码临时连接。")
                     .font(.subheadline)
                     .foregroundStyle(p.textSecondary)
-                Spacer().frame(height: 18)
+                }
 
-                // Auth Card
+                Group {
+                    Spacer().frame(height: 18)
+
+                    // Auth Card
                 DeskPeerCard(padding: 18) {
                     HStack(spacing: 0) {
                         authModeTab(title: "登录", selected: !isRegister) {
@@ -231,6 +236,7 @@ struct WelcomeView: View {
                 .disabled(vm.isBusy)
 
                 Spacer().frame(height: 24)
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)

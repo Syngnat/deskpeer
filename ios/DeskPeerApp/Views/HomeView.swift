@@ -103,8 +103,10 @@ struct HomeView: View {
             }
 
             ScrollView {
+                // Grouped into <= 8-child blocks for iOS 16 TupleView stack safety (L-166, L-169).
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(L10n.t("我的设备"))
+                    Group {
+                        Text(L10n.t("我的设备"))
                         .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(p.textPrimary)
                     Spacer().frame(height: 4)
@@ -150,8 +152,10 @@ struct HomeView: View {
                     Spacer().frame(height: 12)
                     RemoteUpdateFleetBanner()
                     Spacer().frame(height: 12)
+                    }
 
-                    // Search field + Filter chips
+                    Group {
+                        // Search field + Filter chips
                     DeskPeerFieldChrome(label: L10n.t("搜索设备名、分组或 9 位设备码…")) {
                         HStack(spacing: 8) {
                             Image(systemName: "magnifyingglass")
@@ -184,8 +188,10 @@ struct HomeView: View {
                     }
 
                     Spacer().frame(height: 14)
+                    }
 
-                    HStack {
+                    Group {
+                        HStack {
                         DeskPeerSectionLabel(text: L10n.t("我的设备"))
                         Spacer()
                         if !filteredDevices.isEmpty {
@@ -230,6 +236,7 @@ struct HomeView: View {
                     }
 
                     Spacer().frame(height: 20)
+                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
