@@ -1796,4 +1796,11 @@
 - **Seen**：1×（2026-12-16）
 - **正确做法**：真实编码器集成测试应显式同步进程启动与输入节奏，不把测试端的管道背压/调度抖动当成编码器丢帧回归；若需验证 Frame #0 不被 `-fflags nobuffer` 丢弃，保持真实生产参数并给足启动与帧间隔余量。
 
+### L-182 采集泵测试不得用毫秒级 `context.WithTimeout` 同时充当取消信号与断言窗口
+
+- **规则**：`pumpDarwinFramesWithSeed`、`pumpDXGIFramesWithSeed` 等采集泵的暖缓存单元测试，必须通过可观测事件（如首次管道 `Write` 完成后的 `onWrite` 回调）显式取消上下文；`context.WithTimeout` 只作为 10s 级防挂死兜底，禁止再用 35–50ms 的真实超时来驱动正常退出。
+- **原因**：采集泵在 `ReadFrame` 返回 `readErr` 后会先判断 `ctx.Err() != nil`，若超时已到便直接返回 `nil, nil, nil`；高负载 CI runner 上 50ms 可能在进入循环或首次 `ReadFrame` 前就到期，导致 `expected capture readErr to be reported` 假失败并阻断 `release.yml` 的 `macos` job。
+- **证据**：2026-12-16 release run `49843067385` attempt 2 的 `macos` job `153605887763`（`Test and vet`）：`video_rtp_darwin_test.go:466: expected capture readErr to be reported`；同测试 run #1/#2 以及 Windows 兄弟测试 `TestDXGIWarmCaptureCacheReusesSeedsAndInvalidates` 仍使用 40ms/35ms 超时。改为写入回调取消后，Windows 版本 `go test -count=50` 稳定通过，darwin 测试完成交叉编译校验。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：让取消发生在目标行为已经完成之后（例如首次写入回调内），并以 `-count=50` 压测验证稳定性；时间超时只做数量级余量保护，不与业务断言共用同一个毫秒窗口。
 

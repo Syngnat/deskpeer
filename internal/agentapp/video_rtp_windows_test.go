@@ -159,10 +159,20 @@ func (f *fakeWarmDXGIStream) Close() error {
 	return nil
 }
 
-type countingDXGIPipe struct{ writes int }
+type countingDXGIPipe struct {
+	writes  int
+	onWrite func(writes int)
+}
 
-func (p *countingDXGIPipe) Write(b []byte) (int, error) { p.writes++; return len(b), nil }
-func (p *countingDXGIPipe) Close() error                { return nil }
+func (p *countingDXGIPipe) Write(b []byte) (int, error) {
+	p.writes++
+	if p.onWrite != nil {
+		p.onWrite(p.writes)
+	}
+	return len(b), nil
+}
+
+func (p *countingDXGIPipe) Close() error { return nil }
 
 func TestDXGIWarmCaptureCacheReusesSeedsAndInvalidates(t *testing.T) {
 	var cache sessionVideoCaptureCache
@@ -178,9 +188,13 @@ func TestDXGIWarmCaptureCacheReusesSeedsAndInvalidates(t *testing.T) {
 	entry := &cachedDXGIStream{stream: s1, width: 4, height: 4, desktop: "Default"}
 	cache.store(key, entry)
 
-	ctx1, cancel1 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	// Cancel deterministically after the first encoded write so slow CI
+	// scheduling cannot expire the context before a frame is pumped.
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel1()
-	lastFrame, readErr, pumpErr := pumpDXGIFramesWithSeed(ctx1, entry.stream, 4, 4, 60, 60, time.Second/60, &countingDXGIPipe{}, nil)
+	sink1 := &countingDXGIPipe{}
+	sink1.onWrite = func(int) { cancel1() }
+	lastFrame, readErr, pumpErr := pumpDXGIFramesWithSeed(ctx1, entry.stream, 4, 4, 60, 60, time.Second/60, sink1, nil)
 	if readErr != nil || pumpErr != nil || len(lastFrame) != 64 {
 		t.Fatalf("run #1 = (len=%d, readErr=%v, pumpErr=%v)", len(lastFrame), readErr, pumpErr)
 	}
@@ -192,15 +206,16 @@ func TestDXGIWarmCaptureCacheReusesSeedsAndInvalidates(t *testing.T) {
 	}
 	s1.static = true
 	sink := &countingDXGIPipe{}
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 35*time.Millisecond)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel2()
+	sink.onWrite = func(int) { cancel2() }
 	_, readErr2, pumpErr2 := pumpDXGIFramesWithSeed(ctx2, hit.stream, 4, 4, 60, 60, time.Second/60, sink, seed)
 	if readErr2 != nil || pumpErr2 != nil || sink.writes == 0 {
 		t.Fatalf("static reattach failed: writes=%d readErr=%v pumpErr=%v", sink.writes, readErr2, pumpErr2)
 	}
 
 	s1.readErr = errors.New("access lost")
-	ctx3, cancel3 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	ctx3, cancel3 := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel3()
 	_, readErr3, _ := pumpDXGIFramesWithSeed(ctx3, hit.stream, 4, 4, 60, 60, time.Second/60, &countingDXGIPipe{}, nil)
 	if readErr3 == nil {
