@@ -282,8 +282,25 @@ func TestInstallSignedArchiveStagesInsideFixedSubdirAndNeverTouchesParent(t *tes
 	if got, _ := os.ReadFile(filepath.Join(installDir, "portable-notes.txt")); string(got) != "keep-user-file" {
 		t.Fatalf("unmanaged user file modified: got %q", string(got))
 	}
-	if _, err := os.Stat(wantStage); !os.IsNotExist(err) {
-		t.Fatalf("expected empty staging dir cleaned after swap, stat err=%v", err)
+	if _, err := os.Stat(filepath.Join(wantStage, stagingAppSubdir)); !os.IsNotExist(err) {
+		t.Fatalf("expected staging app subdir cleaned after swap, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wantStage, stagingActiveMarker)); !os.IsNotExist(err) {
+		t.Fatalf("expected staging active marker cleaned after swap, stat err=%v", err)
+	}
+	if !keepOldExeBackupsUntilRestart {
+		if _, err := os.Stat(wantStage); !os.IsNotExist(err) {
+			t.Fatalf("expected empty staging dir cleaned after swap, stat err=%v", err)
+		}
+	} else {
+		// On Windows, core exe backups stay under .update-staging/old until the
+		// updated process boots and calls CleanStagingLeftovers.
+		if !CleanStagingLeftovers(installDir) {
+			t.Fatalf("CleanStagingLeftovers(installDir) returned false after swap")
+		}
+		if _, err := os.Stat(wantStage); !os.IsNotExist(err) {
+			t.Fatalf("expected staging dir cleaned after CleanStagingLeftovers, stat err=%v", err)
+		}
 	}
 }
 
@@ -295,9 +312,10 @@ func TestCleanStagingLeftoversRespectsActiveMarkerAndCleansOldFiles(t *testing.T
 		t.Fatal(err)
 	}
 	oldBin := filepath.Join(oldDir, "DeskPeer.exe.old-999")
+	liveBin := filepath.Join(installDir, "DeskPeer.exe")
 	legacyOld := filepath.Join(installDir, ".DeskPeer.exe.old-888")
 	marker := filepath.Join(stageDir, stagingActiveMarker)
-	for _, p := range []string{oldBin, legacyOld, marker} {
+	for _, p := range []string{liveBin, oldBin, legacyOld, marker} {
 		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}

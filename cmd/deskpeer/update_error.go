@@ -213,6 +213,7 @@ func isUpdateFilesystemError(lower string) bool {
 		"no space left", "disk full", "not enough space",
 		"access is denied", "permission denied", "being used by another process",
 		"read-only file system", "operation not permitted", "sharing violation", "file is locked",
+		"antivirus", "quarantined", "vanished",
 	)
 }
 

@@ -447,6 +447,17 @@ func (a *app) restartForUpdate() {
 	if a.updates.phase != updateReady {
 		return
 	}
+	if recovered, verr := verifyInstalledDesktopExecutable(); verr != nil {
+		a.updates.phase = updateError
+		a.updates.busyPhase.Store(false)
+		a.updates.errorText = verr.Error()
+		return
+	} else if recovered {
+		a.updates.phase = updateError
+		a.updates.busyPhase.Store(false)
+		a.updates.errorText = "updated DeskPeer executable vanished (likely quarantined by antivirus); restored previous executable — add DeskPeer install folder to antivirus exclusions and retry"
+		return
+	}
 	a.closeSession()
 	a.stopManagedAgentAndWait()
 	mygo.App.Relaunch()

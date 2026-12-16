@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -244,5 +245,49 @@ func TestDesktopRemoteHostUpdateUsesInDirStagingOnWindows(t *testing.T) {
 	}
 	if len(parentEntries) != 1 || parentEntries[0].Name() != "DeskPeer" {
 		t.Fatalf("parentDir entries = %v, want only [DeskPeer]", parentEntries)
+	}
+}
+
+func TestRestartForUpdateRecoversMissingExeInsteadOfRelaunching(t *testing.T) {
+	_, installDir, _ := setupDesktopInDirUpdateFixture(t, "0.1.36", map[string]string{
+		"DeskPeer.exe": "new-desktop-v0.1.36",
+		".mygo-files":  "DeskPeer.exe\n",
+	})
+
+	// Simulate antivirus quarantining the newly placed DeskPeer.exe after the
+	// update finished, while the previous binary backup still lives in .update-staging/old/.
+	oldDir := filepath.Join(installDir, ".update-staging", "old")
+	if err := os.MkdirAll(oldDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "DeskPeer.exe.old-12345"), []byte("previous-working-desktop"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(installDir, "DeskPeer.exe")); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &app{}
+	a.updates.phase = updateReady
+	a.updates.busyPhase.Store(true)
+
+	// Must NOT call mygo.App.Relaunch(); instead recover DeskPeer.exe and surface updateError.
+	a.restartForUpdate()
+
+	if a.updates.phase != updateError {
+		t.Fatalf("phase = %v, want updateError", a.updates.phase)
+	}
+	if a.updates.busyPhase.Load() {
+		t.Fatal("busyPhase should be false after recovery error")
+	}
+	if !strings.Contains(strings.ToLower(a.updates.errorText), "antivirus") {
+		t.Fatalf("errorText = %q, want antivirus guidance", a.updates.errorText)
+	}
+	got, err := os.ReadFile(filepath.Join(installDir, "DeskPeer.exe"))
+	if err != nil {
+		t.Fatalf("DeskPeer.exe was not restored: %v", err)
+	}
+	if string(got) != "previous-working-desktop" {
+		t.Fatalf("restored DeskPeer.exe = %q, want previous-working-desktop", string(got))
 	}
 }

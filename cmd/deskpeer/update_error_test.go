@@ -126,6 +126,15 @@ func TestClassifyUpdateErrorAllCategoriesLocalized(t *testing.T) {
 			wantCanResume: false,
 		},
 		{
+			name:          "filesystem_antivirus_quarantine",
+			rawErr:        `updated DeskPeer executable vanished (likely quarantined by antivirus); restored previous executable`,
+			hasRelease:    true,
+			wantCategory:  updateErrFilesystem,
+			wantTitleEN:   "Unable to save or replace local files",
+			wantTitleZH:   "本地磁盘空间不足或文件权限受限",
+			wantCanResume: false,
+		},
+		{
 			name:          "unknown_fallback",
 			rawErr:        `some completely unexpected updater error`,
 			hasRelease:    false,

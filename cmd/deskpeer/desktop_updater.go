@@ -45,12 +45,28 @@ func desktopInstallDir() (string, error) {
 	}
 	if real, err := filepath.EvalSymlinks(exe); err == nil && strings.TrimSpace(real) != "" {
 		exe = real
+	} else if target, lerr := os.Readlink(exe); lerr == nil && strings.TrimSpace(target) != "" {
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(exe), target)
+		}
+		exe = filepath.Clean(target)
 	}
 	dir := filepath.Dir(exe)
 	if dir == "" || dir == "." {
 		return "", errors.New("unable to determine DeskPeer install directory")
 	}
 	return dir, nil
+}
+
+func verifyInstalledDesktopExecutable() (recovered bool, err error) {
+	if !useInDirDesktopUpdater() {
+		return false, nil
+	}
+	installDir, derr := desktopInstallDir()
+	if derr != nil {
+		return false, derr
+	}
+	return updatecache.VerifyOrRecoverExecutable(installDir, desktopUpdaterStartExeFn())
 }
 
 func (a *app) desktopUpdaterEnabled() bool {
@@ -112,7 +128,7 @@ func (a *app) installDesktopUpdate(
 	if err != nil {
 		return err
 	}
-	if err := updatecache.InstallSignedArchive(ctx, a.ensureUpdateSource(), manifest, desktopUpdaterPubKey, installDir, onProgress); err != nil {
+	if err := updatecache.InstallSignedArchiveWithRunningExe(ctx, a.ensureUpdateSource(), manifest, desktopUpdaterPubKey, installDir, desktopUpdaterStartExeFn(), onProgress); err != nil {
 		return err
 	}
 	if desktopUpdaterGOOS == "linux" {
