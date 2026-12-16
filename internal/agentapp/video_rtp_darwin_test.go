@@ -334,6 +334,7 @@ func (f *fakeDarwinFrameStream) FrameSize() int { return f.frameSize }
 type slowPipeWriter struct {
 	writeDelay time.Duration
 	writes     int
+	onWrite    func(writes int)
 }
 
 func (w *slowPipeWriter) Write(p []byte) (int, error) {
@@ -341,6 +342,9 @@ func (w *slowPipeWriter) Write(p []byte) (int, error) {
 		time.Sleep(w.writeDelay)
 	}
 	w.writes++
+	if w.onWrite != nil {
+		w.onWrite(w.writes)
+	}
 	return len(p), nil
 }
 
@@ -426,9 +430,12 @@ func TestDarwinWarmCaptureCacheReusesSeedsStaticDesktopAndInvalidates(t *testing
 	cache.store(keyA, entryA)
 
 	// Run #1 captures a frame and saves it to the warm cache on clean cancel.
-	ctx1, cancel1 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	// Cancel deterministically after the first encoded write so slow CI
+	// scheduling cannot expire the context before a frame is pumped.
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel1()
 	sink1 := &slowPipeWriter{}
+	sink1.onWrite = func(int) { cancel1() }
 	lastFrame, readErr, pumpErr := pumpDarwinFramesWithSeed(ctx1, entryA.stream, time.Second/60, 60, 60, sink1, capture.ScreenLocked(), nil)
 	if readErr != nil || pumpErr != nil {
 		t.Fatalf("run #1 unexpected errors: readErr=%v pumpErr=%v", readErr, pumpErr)
@@ -446,9 +453,10 @@ func TestDarwinWarmCaptureCacheReusesSeedsStaticDesktopAndInvalidates(t *testing
 
 	// Run #2 on a 100% STATIC desktop emits Frame #0 immediately from seedFrame!
 	streamA.static = true
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 35*time.Millisecond)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel2()
 	sink2 := &slowPipeWriter{}
+	sink2.onWrite = func(int) { cancel2() }
 	_, readErr2, pumpErr2 := pumpDarwinFramesWithSeed(ctx2, hit.stream, time.Second/60, 60, 60, sink2, capture.ScreenLocked(), seed)
 	if readErr2 != nil || pumpErr2 != nil {
 		t.Fatalf("run #2 static reattach errors: readErr=%v pumpErr=%v", readErr2, pumpErr2)
@@ -459,7 +467,7 @@ func TestDarwinWarmCaptureCacheReusesSeedsStaticDesktopAndInvalidates(t *testing
 
 	// Capture read error invalidates and closes the cached stream.
 	streamA.readErr = errors.New("SCK stream stopped")
-	ctx3, cancel3 := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx3, cancel3 := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel3()
 	_, readErr3, _ := pumpDarwinFramesWithSeed(ctx3, hit.stream, time.Second/60, 60, 60, &slowPipeWriter{}, capture.ScreenLocked(), nil)
 	if readErr3 == nil {
