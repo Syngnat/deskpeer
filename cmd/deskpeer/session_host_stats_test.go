@@ -69,4 +69,24 @@ func TestHostVideoStatsFormattingAndControlHandling(t *testing.T) {
 	if strings.Contains(ffLine, "serialized") {
 		t.Fatalf("FFmpeg line unexpectedly contained serialized: %q", ffLine)
 	}
+
+	// Healthy DXGI capture emits no GDI Capture Hint, while GDI fallback modes emit one.
+	if hint := cs.hostCaptureDiagnosticHint(); hint != "" {
+		t.Fatalf("expected empty Capture Hint for dxgi-d3d11-zerocopy, got %q", hint)
+	}
+	for _, capMode := range []string{"gdi", "gdi-cpu", "gdi-nv12", "gdi-yuv420p", "gdigrab"} {
+		if hint := hostCaptureDiagnosticHintForStats(&protocol.HostVideoStats{Capture: capMode}); hint == "" {
+			t.Fatalf("expected non-empty Capture Hint for %q", capMode)
+		}
+	}
+	cs.updateHostVideoStats(&protocol.HostVideoStats{
+		Encoder:    "nvenc-d3d11",
+		Capture:    "gdi-cpu",
+		TargetFPS:  60,
+		EncodeFPS:  28.5,
+		CaptureFPS: 28.5,
+	})
+	if gdiReport := cs.diagnosticsMarkdownReport(); !strings.Contains(gdiReport, "- **Capture Hint**:") {
+		t.Fatalf("diagnosticsMarkdownReport missing Capture Hint for gdi-cpu:\n%s", gdiReport)
+	}
 }

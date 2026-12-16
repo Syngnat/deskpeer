@@ -27,6 +27,44 @@ func parseServiceArgs(args []string) (serviceConfig, error) {
 	return cfg, nil
 }
 
+// resolveLegacyAgentBinaryFallback upgrades a legacy deskpeer-agent.exe path
+// (from pre-v0.1.36 SCM registrations after an online or headless remote update)
+// to the unified sibling DeskPeer.exe binary in the same install directory —
+// even if a stale v0.1.35 deskpeer-agent.exe file still lingers on disk.
+func resolveLegacyAgentBinaryFallback(agentPath, serviceExe string) (resolved string, migrated bool) {
+	agentPath = strings.TrimSpace(agentPath)
+	if agentPath == "" {
+		return "", false
+	}
+	if strings.EqualFold(filepath.Base(agentPath), "deskpeer-agent.exe") {
+		candidates := []string{
+			filepath.Join(filepath.Dir(agentPath), "DeskPeer.exe"),
+		}
+		if svc := strings.TrimSpace(serviceExe); svc != "" {
+			candidates = append(candidates, filepath.Join(filepath.Dir(svc), "DeskPeer.exe"))
+		}
+		for _, cand := range candidates {
+			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+				return cand, true
+			}
+		}
+	}
+	return agentPath, false
+}
+
+func parseServiceArgsWithLegacyFallback(args []string, serviceExe string) (serviceConfig, bool, error) {
+	cfg, err := parseServiceArgsRaw(args)
+	if err != nil {
+		return serviceConfig{}, false, err
+	}
+	resolved, migrated := resolveLegacyAgentBinaryFallback(cfg.AgentPath, serviceExe)
+	cfg.AgentPath = resolved
+	if err := autostart.ValidatePaths(cfg.AgentPath, cfg.ConfigPath); err != nil {
+		return serviceConfig{}, false, err
+	}
+	return cfg, migrated, nil
+}
+
 func parseServiceArgsAllowMissingConfig(args []string) (serviceConfig, error) {
 	cfg, err := parseServiceArgsRaw(args)
 	if err != nil {

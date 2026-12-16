@@ -39,6 +39,12 @@ func RenderLaunchdPlist(executable, configPath, logDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	var progArgs strings.Builder
+	for _, a := range args {
+		progArgs.WriteString("    <string>")
+		progArgs.WriteString(html.EscapeString(a))
+		progArgs.WriteString("</string>\n")
+	}
 	outPath := html.EscapeString(filepath.Join(logDir, "agent.out.log"))
 	errPath := html.EscapeString(filepath.Join(logDir, "agent.err.log"))
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
@@ -48,10 +54,7 @@ func RenderLaunchdPlist(executable, configPath, logDir string) (string, error) {
   <key>Label</key><string>%s</string>
   <key>ProgramArguments</key>
   <array>
-    <string>%s</string>
-    <string>--config</string>
-    <string>%s</string>
-  </array>
+%s  </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>LimitLoadToSessionType</key><string>Aqua</string>
@@ -59,5 +62,5 @@ func RenderLaunchdPlist(executable, configPath, logDir string) (string, error) {
   <key>StandardErrorPath</key><string>%s</string>
 </dict>
 </plist>
-`, LaunchdLabel, html.EscapeString(args[0]), html.EscapeString(args[2]), outPath, errPath), nil
+`, LaunchdLabel, progArgs.String(), outPath, errPath), nil
 }

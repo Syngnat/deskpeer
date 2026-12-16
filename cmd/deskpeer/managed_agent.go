@@ -18,6 +18,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"syngnat.top/deskpeer/internal/autostart"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/permission"
@@ -116,6 +117,16 @@ func managedAgentExecutable() (string, error) {
 	if path := strings.TrimSpace(os.Getenv("DESKPEER_AGENT_EXE")); path != "" {
 		candidates = append(candidates, path)
 	}
+	// On Windows, DeskPeer ships as a unified desktop binary (DeskPeer.exe --agent)
+	// so antivirus tools do not single out a tiny stripped background deskpeer-agent.exe.
+	if runtime.GOOS == "windows" && !appIsDev() {
+		if executable, err := os.Executable(); err == nil && strings.TrimSpace(executable) != "" {
+			if autostart.IsEmbeddedAgentExecutable(executable) {
+				candidates = append(candidates, executable)
+			}
+			candidates = append(candidates, filepath.Join(filepath.Dir(executable), "DeskPeer.exe"))
+		}
+	}
 	if dir, err := mygo.App.Path(mygo.PathResources); err == nil && strings.TrimSpace(dir) != "" {
 		candidates = append(candidates,
 			filepath.Join(dir, "DeskPeerAgent.app", "Contents", "MacOS", "deskpeer-agent"),
@@ -198,7 +209,12 @@ func (a *app) newManagedAgentCommandWithReplaceMode(executable, baseURL string, 
 			launchExecutable = staged
 		}
 	}
-	cmd := exec.Command(launchExecutable)
+	var cmd *exec.Cmd
+	if autostart.IsEmbeddedAgentExecutable(launchExecutable) {
+		cmd = exec.Command(launchExecutable, "--agent")
+	} else {
+		cmd = exec.Command(launchExecutable)
+	}
 	env := []string{
 		"DESKPEER_URL=" + baseURL,
 		"DESKPEER_PARENT_BUNDLE_ID=" + permission.BundleIdentifier(),

@@ -268,7 +268,9 @@ func serviceStatus() error {
 }
 
 func runService(args []string) error {
-	cfg, err := parseServiceArgs(args)
+	exePath, _ := os.Executable()
+	rawCfg, _ := parseServiceArgsRaw(args)
+	cfg, migrated, err := parseServiceArgsWithLegacyFallback(args, exePath)
 	if err != nil {
 		return err
 	}
@@ -279,12 +281,84 @@ func runService(args []string) error {
 		ownerSID = activeConsoleUserSID(windows.WTSGetActiveConsoleSessionId())
 	}
 	healSharedServiceDataDir(logger, resolveServiceDataOwnerSID(cfg.OwnerSID, ownerSID))
-	return svc.Run(serviceName, &serviceHandler{config: cfg, log: logger})
+	retiredLegacy := ""
+	if migrated {
+		retiredLegacy = rawCfg.AgentPath
+	}
+	return svc.Run(serviceName, &serviceHandler{
+		config:            cfg,
+		log:               logger,
+		migratedAgentPath: migrated,
+		retiredLegacyExe:  retiredLegacy,
+	})
+}
+
+func migrateServiceAgentPathInSCM(logger *slog.Logger, cfg serviceConfig, retiredLegacyExe string) {
+	svcExe := resolveInstalledServiceExePath()
+	if strings.TrimSpace(svcExe) == "" {
+		return
+	}
+	cmdLine := fmt.Sprintf(`"%s" run --agent "%s" --config "%s"`, svcExe, cfg.AgentPath, cfg.ConfigPath)
+	if ownerSID := strings.TrimSpace(cfg.OwnerSID); ownerSID != "" && isValidSIDString(ownerSID) {
+		cmdLine += fmt.Sprintf(` --owner-sid "%s"`, ownerSID)
+	}
+	manager, err := mgr.Connect()
+	if err != nil {
+		if logger != nil {
+			logger.Warn("connect SCM for agent path migration failed", "err", err)
+		}
+		return
+	}
+	defer manager.Disconnect()
+	service, err := manager.OpenService(serviceName)
+	if err != nil {
+		if logger != nil {
+			logger.Warn("open service for agent path migration failed", "err", err)
+		}
+		return
+	}
+	defer service.Close()
+	if curCfg, cerr := service.Config(); cerr == nil && strings.EqualFold(strings.TrimSpace(curCfg.BinaryPathName), cmdLine) {
+		if retiredLegacyExe != "" {
+			_ = os.Remove(retiredLegacyExe)
+		}
+		return
+	}
+	binPtr, err := windows.UTF16PtrFromString(cmdLine)
+	if err != nil {
+		return
+	}
+	if err := windows.ChangeServiceConfig(
+		service.Handle,
+		windows.SERVICE_NO_CHANGE,
+		windows.SERVICE_NO_CHANGE,
+		windows.SERVICE_NO_CHANGE,
+		binPtr,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+	); err != nil {
+		if logger != nil {
+			logger.Warn("ChangeServiceConfig to unified DeskPeer.exe failed", "err", err)
+		}
+		return
+	}
+	if logger != nil {
+		logger.Info("updated SCM BinaryPathName to unified DeskPeer.exe", "binary_path", cmdLine)
+	}
+	if retiredLegacyExe != "" && !strings.EqualFold(filepath.Clean(retiredLegacyExe), filepath.Clean(cfg.AgentPath)) {
+		_ = os.Remove(retiredLegacyExe)
+	}
 }
 
 type serviceHandler struct {
-	config serviceConfig
-	log    *slog.Logger
+	config            serviceConfig
+	log               *slog.Logger
+	migratedAgentPath bool
+	retiredLegacyExe  string
 }
 
 func ensureServiceRecoveryActions(service *mgr.Service) error {
@@ -446,6 +520,9 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 		close(finished)
 	}()
 	changes <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	if h.migratedAgentPath {
+		go migrateServiceAgentPathInSCM(h.log, h.config, h.retiredLegacyExe)
+	}
 	stopAndWait := func() {
 		changes <- svc.Status{State: svc.StopPending}
 		cancel()

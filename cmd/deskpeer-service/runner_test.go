@@ -953,3 +953,81 @@ func TestSessionRunnerIdlesOnPlaceholderConfigUntilPopulated(t *testing.T) {
 	writeTestFileAtomic(t, cfgPath, []byte(`{"url":"https://43.139.148.5","env":{"DESKPEER_SESSION_PATH":"C:\\ProgramData\\DeskPeer\\service-session.json"}}`))
 	waitLaunch(t, launcher.launches, 1)
 }
+
+func TestSessionRunnerDefersRestartWhileUpdateStagingActive(t *testing.T) {
+	dir := t.TempDir()
+	svcPath := filepath.Join(dir, "deskpeer-service.exe")
+	agentPath := filepath.Join(dir, "DeskPeer.exe")
+	if err := os.WriteFile(svcPath, []byte("service-v1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agentPath, []byte("agent-v1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 4)}
+	var selfRestartCalls atomic.Int32
+	r := &sessionRunner{
+		source:              source,
+		launcher:            launcher,
+		log:                 slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval:        5 * time.Millisecond,
+		restartDelay:        10 * time.Millisecond,
+		servicePath:         svcPath,
+		agentPath:           agentPath,
+		canSelfRestart:      func() bool { return true },
+		isHostSessionActive: func() bool { return false },
+		onSelfBinaryChanged: func() { selfRestartCalls.Add(1) },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+
+	waitLaunch(t, launcher.launches, 1)
+	child := launcher.last()
+
+	// Simulate an active in-directory update swap by creating .update-staging/.in-progress.
+	stagingDir := filepath.Join(dir, ".update-staging")
+	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(stagingDir, ".in-progress")
+	if err := os.WriteFile(marker, []byte("swapping"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Replace DeskPeer.exe and deskpeer-service.exe while staging marker is active.
+	// Neither agent restart nor service self-restart may fire mid-swap.
+	writeTestFileAtomic(t, agentPath, []byte("agent-v2-longer"))
+	writeTestFileAtomic(t, svcPath, []byte("service-v2-updated"))
+
+	select {
+	case <-finished:
+		t.Fatal("runner self-restarted while .update-staging/.in-progress was active")
+	case sid := <-launcher.launches:
+		t.Fatalf("runner restarted agent (session %d) while .update-staging/.in-progress was active", sid)
+	case <-time.After(80 * time.Millisecond):
+	}
+	if child.killed.Load() || selfRestartCalls.Load() != 0 {
+		t.Fatalf("update process was killed mid-swap: killed=%v selfRestartCalls=%d", child.killed.Load(), selfRestartCalls.Load())
+	}
+
+	// Clearing the staging marker must immediately allow the deferred restart to proceed.
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("runner did not self-restart after .update-staging/.in-progress cleared")
+	}
+	waitKilled(t, child)
+	if got := selfRestartCalls.Load(); got != 1 {
+		t.Fatalf("onSelfBinaryChanged calls = %d, want 1", got)
+	}
+}

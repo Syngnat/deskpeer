@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -15,6 +16,19 @@ var (
 
 const ValueName = "DeskPeer Agent"
 
+// IsEmbeddedAgentExecutable reports whether executable is the main DeskPeer
+// desktop binary running in multi-mode (e.g. DeskPeer.exe) rather than a
+// standalone deskpeer-agent binary, and therefore needs a leading "--agent"
+// argument when launched as a host agent.
+func IsEmbeddedAgentExecutable(executable string) bool {
+	trimmed := strings.TrimSpace(executable)
+	if trimmed == "" {
+		return false
+	}
+	base := strings.ToLower(path.Base(strings.ReplaceAll(trimmed, `\`, "/")))
+	return base == "deskpeer.exe" || base == "deskpeer"
+}
+
 func CommandArgs(executable, configPath string) ([]string, error) {
 	executable = strings.TrimSpace(executable)
 	configPath = strings.TrimSpace(configPath)
@@ -24,6 +38,9 @@ func CommandArgs(executable, configPath string) ([]string, error) {
 	if strings.ContainsAny(executable, "\"") || strings.ContainsAny(configPath, "\"") {
 		return nil, errors.New("paths must not contain double quotes")
 	}
+	if IsEmbeddedAgentExecutable(executable) {
+		return []string{executable, "--agent", "--config", configPath}, nil
+	}
 	return []string{executable, "--config", configPath}, nil
 }
 
@@ -32,7 +49,22 @@ func BuildCommand(executable, configPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if len(args) == 4 && args[1] == "--agent" {
+		return fmt.Sprintf("\"%s\" --agent --config \"%s\"", args[0], args[3]), nil
+	}
 	return fmt.Sprintf("\"%s\" --config \"%s\"", args[0], args[2]), nil
+}
+
+// BuildSubcommand formats a Windows command line invoking an agent subcommand
+// (such as "lock-screen"), automatically prepending "--agent" when executable
+// is the unified DeskPeer desktop binary.
+func BuildSubcommand(executable, subcommand string) string {
+	executable = strings.TrimSpace(executable)
+	subcommand = strings.TrimSpace(subcommand)
+	if IsEmbeddedAgentExecutable(executable) {
+		return fmt.Sprintf("\"%s\" --agent %s", executable, subcommand)
+	}
+	return fmt.Sprintf("\"%s\" %s", executable, subcommand)
 }
 
 func ValidatePaths(executable, configPath string) error {

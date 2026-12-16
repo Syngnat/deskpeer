@@ -151,19 +151,19 @@ func buildLocalHostHealthCopy(reason localHostHealthReason, in localHostHealthIn
 			Steps: []string{
 				"Click \"Start Service\" to start DeskPeerService (administrator approval required).",
 				"If you prefer not to elevate right now, click \"Start Temporarily\" to bring this PC online in standard user mode.",
-				"If the service stops again immediately, check Windows Defender or antivirus quarantine for deskpeer-agent.exe and deskpeer-service.exe.",
+				"If the service stops again immediately, check Windows Defender or antivirus quarantine for DeskPeer.exe and deskpeer-service.exe.",
 			},
 		}
 	case hostHealthWinServiceOffline:
 		return localHostHealth{
 			Title:                "Background host service is offline",
 			Summary:              "DeskPeerService is running, but this PC's host agent is not connected to the server. Other devices cannot see this PC online.",
-			Detail:               "This usually happens after a token refresh mismatch, antivirus blocking deskpeer-agent.exe, or a stale service configuration.",
+			Detail:               "This usually happens after a token refresh mismatch, antivirus blocking DeskPeer.exe, or a stale service configuration.",
 			PrimaryActionLabel:   "Restart Service",
 			SecondaryActionLabel: "Refresh Status",
 			Steps: []string{
 				"Click \"Restart Service\" to re-sync your account session and restart DeskPeerService.",
-				"Check antivirus or firewall rules to make sure deskpeer-agent.exe is allowed to connect outbound.",
+				"Check antivirus or firewall rules to make sure DeskPeer.exe is allowed to connect outbound.",
 				"If it remains offline, click \"Open Log Folder\" and check service-agent.log for the exact error.",
 			},
 		}

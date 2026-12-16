@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"syngnat.top/deskpeer/internal/autostart"
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
@@ -155,8 +156,8 @@ func lockActiveConsoleSessionAsUser() error {
 				// without rundll32.exe signature-mismatch quirks.
 				if exe, err := os.Executable(); err == nil && exe != "" {
 					base := strings.ToLower(filepath.Base(exe))
-					if strings.HasPrefix(base, "deskpeer-agent") {
-						if runErr := runAsConsoleUser(primary, environment, exe, `"`+exe+`" lock-screen`); runErr != nil {
+					if strings.HasPrefix(base, "deskpeer-agent") || autostart.IsEmbeddedAgentExecutable(exe) {
+						if runErr := runAsConsoleUser(primary, environment, exe, autostart.BuildSubcommand(exe, "lock-screen")); runErr != nil {
 							firstErr = fmt.Errorf("agent lock-screen helper (session %d): %w", sessionID, runErr)
 						} else if waitUntilSessionLocked(1500 * time.Millisecond) {
 							return nil

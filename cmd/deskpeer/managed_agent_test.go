@@ -55,6 +55,28 @@ func TestManagedAgentCommandMarksAnonymousShareMode(t *testing.T) {
 	}
 }
 
+func TestManagedAgentCommandPrependsAgentFlagForUnifiedDesktopBinary(t *testing.T) {
+	originalIsDev := appIsDev
+	appIsDev = func() bool { return false }
+	t.Cleanup(func() { appIsDev = originalIsDev })
+
+	a := &app{client: client.New("https://deskpeer.test")}
+	unified, err := a.newManagedAgentCommand(`D:\DeskPeer\DeskPeer.exe`, "https://deskpeer.test", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unified.Args) != 2 || unified.Args[1] != "--agent" {
+		t.Fatalf("unified DeskPeer.exe args = %v, want [DeskPeer.exe --agent]", unified.Args)
+	}
+	legacy, err := a.newManagedAgentCommand(`D:\DeskPeer\deskpeer-agent.exe`, "https://deskpeer.test", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy.Args) != 1 {
+		t.Fatalf("standalone deskpeer-agent.exe args = %v, want single argv[0]", legacy.Args)
+	}
+}
+
 func TestDevelopmentManagedAgentCommandUsesStagedExecutable(t *testing.T) {
 	if !shouldStageManagedAgent() {
 		t.Skip("this platform replaces a running Agent without staging it")

@@ -112,3 +112,50 @@ func TestResolveSetupInstallArgs(t *testing.T) {
 		t.Fatal("expected error for unknown setup-install flag")
 	}
 }
+
+func TestParseServiceArgsWithLegacyFallbackMigratesRetiredAgentExeToDeskPeerExe(t *testing.T) {
+	dir := t.TempDir()
+	desktopExe := filepath.Join(dir, "DeskPeer.exe")
+	serviceExe := filepath.Join(dir, "deskpeer-service.exe")
+	legacyAgent := filepath.Join(dir, "deskpeer-agent.exe")
+	config := filepath.Join(dir, "service-agent.json")
+	for _, p := range []string{desktopExe, serviceExe, config} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate upgrading from v0.1.35 -> v0.1.36: SCM still passes --agent deskpeer-agent.exe
+	// which has been retired, while sibling DeskPeer.exe exists.
+	cfg, migrated, err := parseServiceArgsWithLegacyFallback([]string{"--agent", legacyAgent, "--config", config}, serviceExe)
+	if err != nil {
+		t.Fatalf("parseServiceArgsWithLegacyFallback: %v", err)
+	}
+	if !migrated {
+		t.Fatal("expected migrated=true when falling back from missing deskpeer-agent.exe to DeskPeer.exe")
+	}
+	if cfg.AgentPath != desktopExe {
+		t.Fatalf("AgentPath = %q, want %q", cfg.AgentPath, desktopExe)
+	}
+	cmd, err := buildAgentCommand(cfg)
+	if err != nil {
+		t.Fatalf("buildAgentCommand: %v", err)
+	}
+	wantCmd := `"` + desktopExe + `" --agent --config "` + config + `"`
+	if cmd != wantCmd {
+		t.Fatalf("buildAgentCommand = %q, want %q", cmd, wantCmd)
+	}
+
+	// Even if a stale v0.1.35 deskpeer-agent.exe STILL lingers on disk (e.g. skipped
+	// during headless remote self-update because it was the running binary), we MUST
+	// still migrate to sibling DeskPeer.exe instead of staying stuck on v0.1.35 forever.
+	if err := os.WriteFile(legacyAgent, []byte("stale-v0.1.35"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg2, migrated2, err := parseServiceArgsWithLegacyFallback([]string{"--agent", legacyAgent, "--config", config}, serviceExe)
+	if err != nil {
+		t.Fatalf("parseServiceArgsWithLegacyFallback with stale legacy agent: %v", err)
+	}
+	if !migrated2 || cfg2.AgentPath != desktopExe {
+		t.Fatalf("with stale deskpeer-agent.exe on disk: got (agent=%q, migrated=%v), want (%q, true)", cfg2.AgentPath, migrated2, desktopExe)
+	}
+}

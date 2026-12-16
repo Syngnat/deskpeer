@@ -6,6 +6,8 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -44,9 +46,54 @@ func (a *app) autostartSnapshot() (string, error) {
 	return status, err
 }
 
+func extractAutostartConfigPath(command string) string {
+	// Parse `"...\deskpeer-agent.exe" --config "<path>"` preserving custom paths.
+	idx := strings.Index(strings.ToLower(command), "--config")
+	if idx < 0 {
+		return ""
+	}
+	rest := strings.TrimSpace(command[idx+len("--config"):])
+	rest = strings.TrimPrefix(rest, "=")
+	rest = strings.TrimSpace(rest)
+	if rest == "" {
+		return ""
+	}
+	if rest[0] == '"' {
+		end := strings.IndexByte(rest[1:], '"')
+		if end > 0 {
+			return strings.TrimSpace(rest[1 : 1+end])
+		}
+		return ""
+	}
+	fields := strings.Fields(rest)
+	if len(fields) > 0 {
+		return strings.TrimSpace(fields[0])
+	}
+	return ""
+}
+
 func (a *app) refreshAutostartStatusAsync() {
 	go func() {
 		status, err := autostart.Status()
+		// Silently migrate legacy Windows Run entries that still reference
+		// the retired standalone deskpeer-agent.exe to DeskPeer.exe --agent.
+		if runtime.GOOS == "windows" && err == nil && strings.Contains(strings.ToLower(status), "deskpeer-agent.exe") {
+			if exe, e := managedAgentExecutable(); e == nil && autostart.IsEmbeddedAgentExecutable(exe) {
+				cfgPath := extractAutostartConfigPath(status)
+				if cfgPath == "" {
+					if dir, derr := os.UserConfigDir(); derr == nil {
+						cfgPath = filepath.Join(dir, "DeskPeer", "agent.json")
+					}
+				}
+				if cfgPath != "" {
+					if _, serr := os.Stat(cfgPath); serr == nil {
+						if autostart.Install(exe, cfgPath) == nil {
+							status, err = autostart.Status()
+						}
+					}
+				}
+			}
+		}
 		a.autostartMu.Lock()
 		a.autostartStatus = status
 		a.autostartErr = err
@@ -145,7 +192,7 @@ func (a *app) initLocalUIPrefs(envURL string) {
 	a.languageIdx = languageStringToIdx(lang)
 	setLanguageByIndex(a.languageIdx)
 	a.serverURLInput = editableServerURL(prefs.ServerURL)
-	a.syncHostAutoLockPolicy(prefs.AccountPrefs.AutoLockOnDisconnect)
+	a.syncHostAutoLockPolicy(a.effectiveGlobalAutoLockOnDisconnect())
 	if strings.TrimSpace(envURL) == "" {
 		a.setAPIClient(client.New(effectiveServerURL(prefs.ServerURL)))
 	}
@@ -248,7 +295,13 @@ func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist b
 			log.Printf("save local prefs: %v", err)
 		}
 	}
-	a.syncHostAutoLockPolicy(prefs.AutoLockOnDisconnect)
+	a.syncHostAutoLockPolicy(a.effectiveGlobalAutoLockOnDisconnect())
+	if a.autoLockScope() == autoLockScopeGlobal {
+		a.syncActiveSessionsLockOnDisconnect(prefs.AutoLockOnDisconnect)
+	}
+	if a.win != nil {
+		a.win.Invalidate()
+	}
 }
 
 func preserveLegacyPreferences(incoming client.AccountPreferences, local LocalUIPrefs, available []client.ThemePresetDescriptor) client.AccountPreferences {
@@ -553,6 +606,9 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 			UpdatedAt:             payload.UpdatedAt,
 		}
 		a.update(func() {
+			if a.localPrefs.PendingAccountSync {
+				return
+			}
 			prefs = preserveLegacyPreferences(prefs, a.localPrefs, a.availablePresets)
 			if samePreferencesContent(a.accountPrefs, prefs) {
 				a.accountPrefs.UpdatedAt = prefs.UpdatedAt

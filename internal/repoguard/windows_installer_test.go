@@ -228,12 +228,16 @@ func TestWindowsInstallerConfiguresFirewallRules(t *testing.T) {
 	customUnInstallBody := extractNSISBlock(t, nsh, `!macro customUnInstall`, `!macroend`)
 
 	for _, want := range []string{
+		`Delete "$INSTDIR\deskpeer-agent.exe"`,
 		`netsh advfirewall firewall add rule name="DeskPeer" dir=in action=allow program="$INSTDIR\DeskPeer.exe"`,
-		`netsh advfirewall firewall add rule name="DeskPeer Agent" dir=in action=allow program="$INSTDIR\deskpeer-agent.exe"`,
+		`netsh advfirewall firewall delete rule name="DeskPeer Agent"`,
 	} {
 		if !strings.Contains(customInstallBody, want) {
-			t.Errorf("customInstall missing firewall rule %q", want)
+			t.Errorf("customInstall missing firewall/upgrade cleanup rule %q", want)
 		}
+	}
+	if strings.Contains(customInstallBody, `add rule name="DeskPeer Agent"`) {
+		t.Errorf("customInstall should no longer register retired standalone deskpeer-agent.exe firewall rule")
 	}
 	for _, want := range []string{
 		`netsh advfirewall firewall delete rule name="DeskPeer"`,
@@ -513,7 +517,7 @@ func TestWindowsInstallerStopsServiceWithPollingAndConditionallyRestarts(t *test
 				// nsExec::ExecToStack pushes output first, then exit code on top of stack.
 				stack = append(stack, out, code)
 				ip++
-			case "CreateShortCut":
+			case "CreateShortCut", "Delete":
 				ip++
 			default:
 				t.Fatalf("unsupported NSIS instruction %q", ins.raw)

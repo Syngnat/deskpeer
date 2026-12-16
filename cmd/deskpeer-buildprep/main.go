@@ -117,10 +117,11 @@ func prepareTargets(targets []buildTarget, macOSFFmpegRoot, linuxFFmpegRoot, win
 			}
 			windowsMedia = true
 		}
-		if err := buildAgent(target.goos, target.goarch); err != nil {
-			return err
-		}
 		if target.goos == "windows" {
+			// Windows runs the host agent inside unified DeskPeer.exe (--agent),
+			// eliminating the standalone deskpeer-agent.exe binary that antivirus
+			// heuristics frequently single out. Remove any stale resource copy.
+			_ = os.Remove(agentResourcePath("windows", target.goarch))
 			if err := buildWindowsService(target.goarch); err != nil {
 				return err
 			}
@@ -128,6 +129,10 @@ func prepareTargets(targets []buildTarget, macOSFFmpegRoot, linuxFFmpegRoot, win
 				if err := installWindowsVDD("amd64", windowsVDDArchive, windowsVDDSHA256); err != nil {
 					return err
 				}
+			}
+		} else {
+			if err := buildAgent(target.goos, target.goarch); err != nil {
+				return err
 			}
 		}
 		if target.goos == "darwin" && strings.TrimSpace(macOSFFmpegRoot) != "" {
@@ -378,7 +383,9 @@ func buildWindowsService(goarch string) error {
 		return err
 	}
 	err = withWindowsResources(filepath.Join("cmd", "deskpeer-service"), goarch, serviceWinresSpec(config), func() error {
-		command := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -H=windowsgui", "-o", output, "./cmd/deskpeer-service")
+		// Retain Go symbol table (omit -s -w) on Windows service helper to reduce
+		// stripped-Go heuristic false positives from desktop antivirus engines.
+		command := exec.Command("go", "build", "-trimpath", "-ldflags", "-H=windowsgui", "-o", output, "./cmd/deskpeer-service")
 		command.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+goarch, "CGO_ENABLED=0")
 		command.Stdout = os.Stdout
 		command.Stderr = os.Stderr

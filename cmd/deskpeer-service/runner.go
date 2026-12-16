@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"syngnat.top/deskpeer/internal/updatecache"
 )
 
 const (
@@ -91,6 +93,16 @@ func isPlaceholderServiceConfig(path string) bool {
 	return len(raw) == 0
 }
 
+func isInstallUpdateStagingActive(servicePath, agentPath string) bool {
+	if servicePath != "" && updatecache.IsStagingActive(filepath.Dir(servicePath)) {
+		return true
+	}
+	if agentPath != "" && updatecache.IsStagingActive(filepath.Dir(agentPath)) {
+		return true
+	}
+	return false
+}
+
 func (r *sessionRunner) Run(ctx context.Context) {
 	if r.pollInterval <= 0 {
 		r.pollInterval = 750 * time.Millisecond
@@ -163,13 +175,17 @@ func (r *sessionRunner) Run(ctx context.Context) {
 	}
 
 	tick := func(now time.Time) (shouldExit bool) {
+		stagingActive := isInstallUpdateStagingActive(r.servicePath, r.agentPath)
 		if r.servicePath != "" {
 			svcFP := fileFingerprint(r.servicePath)
 			if svcFP != "" {
 				if lastServiceFP == "" {
 					lastServiceFP = svcFP
 				} else if svcFP != lastServiceFP {
-					if r.canSelfRestart != nil && !r.canSelfRestart() {
+					if stagingActive {
+						// Self-update is still staging/verifying files in this install dir;
+						// wait until .update-staging/.in-progress clears before restarting.
+					} else if r.canSelfRestart != nil && !r.canSelfRestart() {
 						if !selfRestartUnavailableLogged {
 							logger.Warn("service binary changed on disk but SCM recovery auto-restart is unavailable; skipping self-restart", "path", r.servicePath)
 							selfRestartUnavailableLogged = true
@@ -257,17 +273,21 @@ func (r *sessionRunner) Run(ctx context.Context) {
 		if r.agentPath != "" {
 			agentFP := fileFingerprint(r.agentPath)
 			if agentFP != "" && agentFP != lastAgentFP {
-				if r.onSessionChanged != nil {
-					r.onSessionChanged()
+				if lastAgentFP != "" && stagingActive {
+					// Defer agent restart until in-directory update staging finishes.
+				} else {
+					if r.onSessionChanged != nil {
+						r.onSessionChanged()
+					}
+					if lastAgentFP != "" {
+						logger.Info("service agent binary changed; restarting agent")
+						stopChild()
+						rapidFailures = 0
+						authExpiredFailures = 0
+						retryAt = time.Time{}
+					}
+					lastAgentFP = agentFP
 				}
-				if lastAgentFP != "" {
-					logger.Info("service agent binary changed; restarting agent")
-					stopChild()
-					rapidFailures = 0
-					authExpiredFailures = 0
-					retryAt = time.Time{}
-				}
-				lastAgentFP = agentFP
 			}
 		}
 		if sessionPath != "" {

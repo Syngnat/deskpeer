@@ -14,6 +14,9 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"syngnat.top/deskpeer/internal/autostart"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 const createNoWindow = 0x08000000
@@ -110,35 +113,44 @@ func (g *managedProcessGuard) Terminate(cmd *exec.Cmd, _ <-chan struct{}) {
 
 func shouldStageManagedAgent() bool { return true }
 
-func queryWindowsProcessImagePath(pid int) (string, error) {
+func queryWindowsProcessImageAndCmdLine(pid int) (string, string, error) {
 	if pid <= 0 {
-		return "", errors.New("invalid pid")
+		return "", "", errors.New("invalid pid")
 	}
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer windows.CloseHandle(h)
 
 	buf := make([]uint16, 1024)
 	size := uint32(len(buf))
 	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return windows.UTF16ToString(buf[:size]), nil
+	imgPath := windows.UTF16ToString(buf[:size])
+	cmdLine, _ := winlock.QueryProcessCommandLine(h)
+	return imgPath, cmdLine, nil
 }
 
 func verifyOrphanManagedAgentProcess(pid int, expectedExe string) bool {
-	imgPath, err := queryWindowsProcessImagePath(pid)
+	if pid <= 0 || pid == os.Getpid() {
+		return false
+	}
+	imgPath, cmdLine, err := queryWindowsProcessImageAndCmdLine(pid)
 	if err != nil || strings.TrimSpace(imgPath) == "" {
 		return false
 	}
-	if expected := strings.TrimSpace(expectedExe); expected != "" {
-		if strings.EqualFold(filepath.Clean(imgPath), filepath.Clean(expected)) {
-			return true
-		}
+	if strings.EqualFold(filepath.Base(imgPath), "deskpeer-agent.exe") {
+		return true
 	}
-	return strings.EqualFold(filepath.Base(imgPath), "deskpeer-agent.exe")
+	if autostart.IsEmbeddedAgentExecutable(imgPath) {
+		return winlock.IsEmbeddedAgentCommandLine(cmdLine)
+	}
+	if expected := strings.TrimSpace(expectedExe); expected != "" {
+		return strings.EqualFold(filepath.Clean(imgPath), filepath.Clean(expected))
+	}
+	return false
 }
 
 func orphanProcessAlive(pid int) bool {
