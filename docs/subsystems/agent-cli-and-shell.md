@@ -45,6 +45,7 @@
 - **权限与审批隔离**：
   - `agent` 仅授予 `AgentCLI: true`；`shell` 仅授予 `Clipboard: true, Terminal: true`；两者均设 `Headless: true` 且零视频轨。
   - **附件暂存与 CLI 能力自适应**：Agent 附件通过 `agent` DataChannel 的 `upload_start`/`upload_chunk`/`upload_finish`/`upload_ack`/`upload_cancel` 分片传输（`32 KiB` 分片、SHA-256 校验、单文件 ≤ `20 MiB`、每条消息 ≤ 8 个），宿主机在 `WithActiveConsoleUserFS` 与 `RejectReparsePointPath` 下写入 `<realCwd>/.deskpeer-attachments/`；`AgentMsgRun` 仅传 `attachment_ids`，宿主机永不信任客户端路径并校验工作区一致，会话结束自动清理暂存文件。`internal/agentcli` 通过缓存的 `--help` 探测自适应上游 CLI 标志变化（如 `codex-cli 0.174+` 用 `--approve-for-me` 替代已移除的 `--full-auto`），并为支持原生图片的 CLI（如 Codex `-i`）直传图片。
+  - **Codex 客户端内置 CLI 发现**：`internal/agentcli/discovery_paths.go` 在 Windows 读取 HKCU AppModel `Packages` 的 `PackageRootFolder`（LocalSystem/管理员下回退枚举 `ProgramFiles\WindowsApps\OpenAI.Codex_*`），映射客户端内置 `app\resources\codex.exe`，并扫描 `%LOCALAPPDATA%\Programs\Codex\resources`、`%LOCALAPPDATA%\Codex\resources` 与 macOS `~/Applications/Codex.app/Contents/Resources`；仅安装 Codex 桌面客户端时仍会把 `codex` 标为可用，并通过 `state_<N>.sqlite`/`thread_history_<N>.sqlite` 识别 `origin=client` 的客户端会话。
   - 外部访客发起 `shell` 必须经宿主机人工弹窗确认，禁止信任免审批提权，且 `can_manage_shells = false`（不可修改宿主机 `default_shell`）；对 `agent` 与 `shell` 选择「仅查看（`ViewOnly`）」均 fail-closed 拒绝。
 - **Windows `LocalSystem` 安全边界**：
   - 绝不以 `NT AUTHORITY\SYSTEM` 执行 Agent CLI、版本探测或远程 Shell；启动前必须经 `winlock.VerifyActiveConsoleUserSID` 校验活动控制台用户 SID 等于 SCM 可信 `OwnerSID`，再经 `CreateProcessAsUser` + Job Object 降权运行；进程内读写用户目录亦经 `ImpersonateLoggedOnUser` + `RejectReparsePointPath`。

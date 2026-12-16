@@ -16,7 +16,6 @@ import (
 
 const (
 	settingsCatAppearance     = iota // Appearance & Language
-	settingsCatMedia                 // Video & Channels
 	settingsCatShortcuts             // Shortcuts & Keyboard
 	settingsCatNetwork               // Network & Window
 	settingsCatSecurity              // Security & Host
@@ -38,7 +37,6 @@ type settingsCategoryMeta struct {
 
 var settingsCategoryList = []settingsCategoryMeta{
 	{settingsCatAppearance, "Appearance & Language", "Configure account theme preset, color mode, and display language.", settingsSVG},
-	{settingsCatMedia, "Video & Channels", "Configure pre-connect channels and display defaults. Codec and bitrate are adjusted in the session menu.", monitorSVG},
 	{settingsCatShortcuts, "Shortcuts & Keyboard", "Customize remote session hotkeys, cross-OS key mapping, and local interception.", keyboardSVG},
 	{settingsCatNetwork, "Network & Window", "Configure signaling server, custom relay, update proxy, and tray behavior.", serverSVG},
 	{settingsCatSecurity, "Security & Host", "Manage node identity key, unattended PIN, privacy blackout, and startup options.", shieldSVG},
@@ -124,18 +122,6 @@ func (a *app) settingsSidebar(c *ui.Context, p palette, activeCat int, fp string
 						tText(c, "Preferences").FontSize(10).FontWeight(700).TextColor(p.TextMuted).Padding(2, 6)
 						settingsNavItem(c, p, settingsSVG, "Appearance & Language", strings.ToUpper(preset.ID), badgeAccent, activeCat == settingsCatAppearance, func() {
 							a.settingsCategory = settingsCatAppearance
-							a.recordingShortcutID = ""
-							a.shortcutEditErr = ""
-						})
-						chEnabled := 0
-						if a.preConnectChannels.Clipboard {
-							chEnabled++
-						}
-						if a.preConnectChannels.FileTransfer {
-							chEnabled++
-						}
-						settingsNavItem(c, p, monitorSVG, "Video & Channels", fmt.Sprintf("%d/2", chEnabled), badgeNeutral, activeCat == settingsCatMedia, func() {
-							a.settingsCategory = settingsCatMedia
 							a.recordingShortcutID = ""
 							a.shortcutEditErr = ""
 						})
@@ -345,8 +331,6 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, autoBitrateM
 		motion.ApplyPageTransition(bodyScroll, fmt.Sprintf("12t-settings-cat-%d", cat), rm).Children(func() {
 			ui.Column(c).WidthPercent(100).MaxWidth(860).Padding(18, 24, 28, 24).Gap(14).Children(func() {
 				switch cat {
-				case settingsCatMedia:
-					a.settingsMediaPanel(c, p)
 				case settingsCatShortcuts:
 					a.settingsShortcutsPanel(c, p)
 				case settingsCatNetwork:

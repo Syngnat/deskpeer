@@ -27,8 +27,8 @@ func renderSessionTabBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 				})
 			})
 
-			kit.IconKeycap(c, tok, icons.Plus, act.Translate("New tab"), 28, false, false, reduceMotion, act.Tabs.NewTab).
-				Tooltip(act.Translate("Open another remote session"))
+			sessionTooltip(c, tok, act, kit.IconKeycap(c, tok, icons.Plus, act.Translate("New tab"), 28, false, false, reduceMotion, act.Tabs.NewTab),
+				act.Translate("Open another remote session"))
 
 			ui.Box(c).Grow(1).MinWidth(16).HeightPercent(100).DragWindow()
 
@@ -99,12 +99,16 @@ func renderN4SessionTabPill(c *ui.Context, tok styles.Tokens, tab uibridge.Sessi
 					audioTip = act.Translate("Unmute tab")
 				}
 			}
+			audioLabel := audioTip
+			if tab.IsMonitor {
+				audioLabel = fmt.Sprintf("%s %s", audioTip, tab.Title)
+			}
 			audioBtn := ui.ButtonBase(c).
-				Label(audioTip).
-				Tooltip(audioTip).
+				Label(audioLabel).
 				Width(22).Height(22).
 				Radius(styles.RadiusXS).
 				Center().Shrink(0)
+			sessionTooltip(c, tok, act, audioBtn, audioTip)
 			if audioBtn.Hovered() {
 				audioBtn.Background(tok.ColorSuccessSoft)
 			}
@@ -116,13 +120,17 @@ func renderN4SessionTabPill(c *ui.Context, tok styles.Tokens, tab uibridge.Sessi
 			}
 		}
 
-		closeLabel := fmt.Sprintf("%s %s", act.Translate("Close tab"), tab.Title)
+		closeTip := act.Translate("Close tab")
+		if tab.IsMonitor {
+			closeTip = act.Translate("Close session")
+		}
+		closeLabel := fmt.Sprintf("%s %s", closeTip, tab.Title)
 		closeBtn := ui.ButtonBase(c).
 			Label(closeLabel).
-			Tooltip(act.Translate("Close tab")).
 			Width(22).Height(22).
 			Radius(styles.RadiusXS).
 			Center().Shrink(0)
+		sessionTooltip(c, tok, act, closeBtn, closeTip)
 		if closeBtn.Hovered() {
 			closeBtn.Background(tok.ColorDangerSoft)
 		}
@@ -193,7 +201,10 @@ func renderCloseAllTabsModal(c *ui.Context, tok styles.Tokens, st uibridge.Sessi
 	if !st.Tabs.CloseAllPromptOpen {
 		return
 	}
-	count := len(st.Tabs.Items)
+	count := st.Tabs.SessionCount
+	if count <= 0 {
+		count = len(st.Tabs.Items)
+	}
 	kit.ModalOverlay(c, tok, act.Translate("Close all active sessions?"), true, act.Tabs.CancelCloseAll, func() {
 		ui.Box(c).Width(400).MaxWidthPercent(90).Children(func() {
 			kit.HeroCard(c, tok, 22, 22, 14, func() {

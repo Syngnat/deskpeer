@@ -58,7 +58,11 @@ func RenderWindow(
 			if st.FullscreenChromeHidden || borderlessAgent {
 				stageRadius = 0
 			}
-			stage := ui.Box(c).Key("n4-stage-" + st.Tabs.ActiveID).Grow(1).MinWidth(0).HeightPercent(100).Radius(stageRadius).Background(stageBG).Clip()
+			stageKeyID := st.Tabs.ActiveSessionID
+			if stageKeyID == "" {
+				stageKeyID = st.Tabs.ActiveID
+			}
+			stage := ui.Box(c).Key("n4-stage-" + stageKeyID).Grow(1).MinWidth(0).HeightPercent(100).Radius(stageRadius).Background(stageBG).Clip()
 			stageHost := stage
 			if !borderlessAgent {
 				stageKind := styles.SurfaceStage
@@ -154,7 +158,7 @@ func renderSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.Session
 		if st.Fullscreen {
 			fsLabel = act.Translate("Exit fullscreen")
 		}
-		kit.IconKeycap(c, tok, icons.Maximize, fsLabel, 28, false, st.Fullscreen, reduceMotion, act.ToggleFullscreen).Tooltip(fsLabel)
+		sessionTooltip(c, tok, act, kit.IconKeycap(c, tok, icons.Maximize, fsLabel, 28, false, st.Fullscreen, reduceMotion, act.ToggleFullscreen), fsLabel)
 	default:
 		renderDesktopSessionControls(c, tok, st, act, reduceMotion)
 	}
@@ -165,10 +169,10 @@ func renderSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.Session
 	}, act.Disconnect)
 
 	if inFloatingCapsule && st.FullscreenChromeHidden {
-		kit.IconKeycap(c, tok, icons.ChevronUp, act.Translate("Collapse"), 28, false, false, reduceMotion, func() {
+		sessionTooltip(c, tok, act, kit.IconKeycap(c, tok, icons.ChevronUp, act.Translate("Collapse"), 28, false, false, reduceMotion, func() {
 			act.ClosePopovers()
 			act.SetFullscreenChromePeek(false)
-		}).Tooltip(act.Translate("Collapse"))
+		}), act.Translate("Collapse"))
 	}
 }
 
@@ -176,7 +180,7 @@ func renderDesktopSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.
 	if st.ViewOnly {
 		pill := kit.StatusPill(c, tok, act.Translate("View only"), styles.ToneWarning, true)
 		if st.LocalViewOnly {
-			pill.Tooltip(act.Translate("View-only mode is active. Click to enable mouse & keyboard control.")).OnClick(act.ClearLocalViewOnly)
+			sessionTooltip(c, tok, act, pill, act.Translate("View-only mode is active. Click to enable mouse & keyboard control.")).OnClick(act.ClearLocalViewOnly)
 		}
 	}
 
@@ -197,22 +201,20 @@ func renderDesktopSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.
 		if !st.AudioEnabled {
 			audioIc = icons.VolumeOff
 		}
-		kit.IconKeycap(c, tok, audioIc, act.Translate("Audio"), 28, false, st.OpenPopover == "audio", reduceMotion, func() { act.TogglePopover("audio") }).
-			Tooltip(act.Translate("Audio"))
+		sessionTooltip(c, tok, act, kit.IconKeycap(c, tok, audioIc, act.Translate("Audio"), 28, false, st.OpenPopover == "audio", reduceMotion, func() { act.TogglePopover("audio") }),
+			act.Translate("Audio"))
 	}
 
 	if st.Files.ActiveTaskCount > 0 {
-		renderToolbarToggleButton(c, tok, fmt.Sprintf("%d", st.Files.ActiveTaskCount), icons.Folder, 0, st.Files.Open, st.FilesDisabled, reduceMotion, act.Files.ToggleOpen).
-			Label(act.Translate("File Transfer")).
-			Tooltip(act.Translate("File Transfer"))
+		sessionTooltip(c, tok, act, renderToolbarToggleButton(c, tok, fmt.Sprintf("%d", st.Files.ActiveTaskCount), icons.Folder, 0, st.Files.Open, st.FilesDisabled, reduceMotion, act.Files.ToggleOpen).
+			Label(act.Translate("File Transfer")), act.Translate("File Transfer"))
 	} else {
 		filesClick := act.Files.ToggleOpen
 		if st.FilesDisabled {
 			filesClick = nil
 		}
-		filesBtn := kit.IconKeycap(c, tok, icons.Folder, act.Translate("File Transfer"), 28, false, st.Files.Open, reduceMotion, filesClick).
-			Disabled(st.FilesDisabled).
-			Tooltip(act.Translate("File Transfer"))
+		filesBtn := sessionTooltip(c, tok, act, kit.IconKeycap(c, tok, icons.Folder, act.Translate("File Transfer"), 28, false, st.Files.Open, reduceMotion, filesClick).
+			Disabled(st.FilesDisabled), act.Translate("File Transfer"))
 		if st.FilesDisabled {
 			filesBtn.Opacity(motion.DisabledOpacity)
 		}
@@ -222,11 +224,11 @@ func renderDesktopSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.
 
 	if st.Fullscreen && !st.Terminal.Active && !st.Agent.Active && !st.Files.Standalone {
 		if st.FullscreenChromeHidden {
-			kit.IconKeycap(c, tok, icons.ChevronDown, act.Translate("Pin top bar"), 28, false, false, reduceMotion, act.ToggleFullscreenChromeHidden).
-				Tooltip(act.Translate("Pin top bar"))
+			sessionTooltip(c, tok, act, kit.IconKeycap(c, tok, icons.ChevronDown, act.Translate("Pin top bar"), 28, false, false, reduceMotion, act.ToggleFullscreenChromeHidden),
+				act.Translate("Pin top bar"))
 		} else {
-			kit.IconKeycap(c, tok, icons.ChevronUp, act.Translate("Hide top bar"), 28, false, false, reduceMotion, act.ToggleFullscreenChromeHidden).
-				Tooltip(act.Translate("Hide top bar"))
+			sessionTooltip(c, tok, act, kit.IconKeycap(c, tok, icons.ChevronUp, act.Translate("Hide top bar"), 28, false, false, reduceMotion, act.ToggleFullscreenChromeHidden),
+				act.Translate("Hide top bar"))
 		}
 	}
 
@@ -234,7 +236,7 @@ func renderDesktopSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.
 	if st.Fullscreen {
 		fsLabel = act.Translate("Exit fullscreen")
 	}
-	kit.IconKeycap(c, tok, icons.Maximize, fsLabel, 28, false, st.Fullscreen, reduceMotion, act.ToggleFullscreen).Tooltip(fsLabel)
+	sessionTooltip(c, tok, act, kit.IconKeycap(c, tok, icons.Maximize, fsLabel, 28, false, st.Fullscreen, reduceMotion, act.ToggleFullscreen), fsLabel)
 }
 
 func renderToolbarToggleButton(c *ui.Context, tok styles.Tokens, label string, icon, trailing icons.Name, active, disabled, reduceMotion bool, onClick func()) ui.Element {

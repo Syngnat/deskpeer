@@ -24,6 +24,7 @@
 - **PR 快检**：受影响 Go 包单测、`go vet ./...`、`go test ./internal/repoguard`；涉及桌面 UI / Android / iOS 时分别跑 `go test ./cmd/deskpeer`、`./gradlew testDebugUnitTest lintDebug`、`swift test`。
 - **合并门禁**：`CI Gate` 汇总的 `test`（Ubuntu / Windows / macOS）、`cross-build`、`android`（含 `lintDebug` 与 `assembleDebugAndroidTest`）、`ios`（`DeskPeerCore` `swift test` + 无签名 IPA 构建）。
 - **发版门禁**：`Verify CI Gate` + 五处版本同步 + `Syngnat/deskpeer` 与 `Syngnat/deskpeer-updates` 全量资产与 `SHA256SUMS` 校验。
+- **时间断言与 CI 预算**：断言时间窗/节拍的单元测试必须注入虚拟时钟并显式推进时间，禁止用 `time.Sleep` + 紧阈值制造窗口（见 `LESSONS.md` L-108）；仅跨进程、网络或真实采集集成测试允许真实等待，并必须留出数量级余量、采用宽松帧数下限或显式超时预算，避免慢 CI runner 的调度抖动造成假失败。
 - 涉及并发、锁、WebSocket 推送、NAT 打洞、取消或媒体轨切换：受影响 Go 包至少跑 `go test -race`。
 
 ## 4. 平台、端与媒体链路不能互相替代

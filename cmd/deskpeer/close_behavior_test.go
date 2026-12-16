@@ -825,7 +825,7 @@ func TestWindowsTrayQuitWithRunningServiceStopsServiceAndHandlesCancel(t *testin
 		return errors.New("canceled by user")
 	}
 	quitCalls := 0
-	trayCancel := newFakeTray(tr("Quit DeskPeer (stop background service)"))
+	trayCancel := newFakeTray(tr("Quit DeskPeer"))
 	aCancel := &app{
 		closeBehaviorChosen:  true,
 		closeToTray:          true,
@@ -853,27 +853,52 @@ func TestWindowsTrayQuitWithRunningServiceStopsServiceAndHandlesCancel(t *testin
 		svcRunning = false
 		return nil
 	}
-	trayCancel.nextChoice = tr("Quit DeskPeer (stop background service)")
+	trayCancel.nextChoice = tr("Quit DeskPeer")
 	trayCancel.simulateWindowsRightClick()
 	if stopCalls != 2 || quitCalls != 1 || !aCancel.quitting.Load() {
 		t.Fatalf("expected clean quit after service stop: stopCalls=%d quitCalls=%d quitting=%v", stopCalls, quitCalls, aCancel.quitting.Load())
 	}
+}
 
-	// 3. Explicit "Exit UI only (keep background service)" skips stopping service.
-	svcRunning = true
-	quitUI := 0
-	trayUIOnly := newFakeTray(tr("Exit UI only (keep background service)"))
-	aUIOnly := &app{
-		closeBehaviorChosen:  true,
-		closeToTray:          true,
-		tray:                 trayUIOnly,
-		quitAppFn:            func() { quitUI++ },
-		destroyHostOverlayFn: func() {},
-	}
-	aUIOnly.configureTray(trayUIOnly, "windows")
-	trayUIOnly.simulateWindowsRightClick()
-	if stopCalls != 2 || quitUI != 1 || !aUIOnly.quitting.Load() {
-		t.Fatalf("Exit UI only should quit UI without stopping service: stopCalls=%d quitUI=%d quitting=%v", stopCalls, quitUI, aUIOnly.quitting.Load())
+func TestTrayMenuUsesSimpleOpenAndQuitLabels(t *testing.T) {
+	origSvc := isWindowsServiceRunningFn
+	origProc := isWindowsServiceProcessRunningFn
+	t.Cleanup(func() {
+		isWindowsServiceRunningFn = origSvc
+		isWindowsServiceProcessRunningFn = origProc
+	})
+	stubTestLocale(t, "zh")
+
+	for _, svcRunning := range []bool{false, true} {
+		isWindowsServiceRunningFn = func(*app) bool { return svcRunning }
+		isWindowsServiceProcessRunningFn = func(*app) bool { return false }
+
+		a := &app{}
+		menu := a.trayMenu()
+		if menu == nil {
+			t.Fatalf("serviceRunning=%v: expected non-nil tray menu", svcRunning)
+		}
+		hasOpen, hasQuit := false, false
+		for _, item := range menu.Items() {
+			switch item.Label {
+			case "打开 DeskPeer":
+				hasOpen = true
+			case "完全退出":
+				hasQuit = true
+			}
+			if strings.Contains(item.Label, "仅退出") || strings.Contains(item.Label, "后台被控") || strings.Contains(item.Label, "（") {
+				t.Fatalf("serviceRunning=%v: unexpected verbose tray menu label %q", svcRunning, item.Label)
+			}
+		}
+		if !hasOpen || !hasQuit {
+			labels := make([]string, 0, len(menu.Items()))
+			for _, item := range menu.Items() {
+				if item.Label != "" {
+					labels = append(labels, item.Label)
+				}
+			}
+			t.Fatalf("serviceRunning=%v: tray menu labels=%v, want 打开 DeskPeer and 完全退出", svcRunning, labels)
+		}
 	}
 }
 

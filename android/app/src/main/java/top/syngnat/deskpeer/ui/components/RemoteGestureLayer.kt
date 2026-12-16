@@ -32,8 +32,6 @@ fun RemoteGestureLayer(
     hapticEnabled: Boolean = true,
     leftDragLocked: Boolean = false,
     externalMouseButtonHeld: Boolean = false,
-    /** Remote host reported a text/editing cursor, so typing is expected next. */
-    remoteTextCursor: Boolean = false,
     onReleaseDragLock: () -> Unit = {},
     onToggleControls: () -> Unit = {},
     onOpenKeyboard: () -> Unit = {},
@@ -47,7 +45,6 @@ fun RemoteGestureLayer(
     val currentRemoteHeight by rememberUpdatedState(remoteHeight)
     val currentLeftDragLocked by rememberUpdatedState(leftDragLocked)
     val currentExternalMouseHeld by rememberUpdatedState(externalMouseButtonHeld)
-    val currentRemoteTextCursor by rememberUpdatedState(remoteTextCursor)
     val currentOnReleaseDragLock by rememberUpdatedState(onReleaseDragLock)
     val currentOnToggleControls by rememberUpdatedState(onToggleControls)
     val currentOnOpenKeyboard by rememberUpdatedState(onOpenKeyboard)
@@ -391,12 +388,6 @@ fun RemoteGestureLayer(
                         } else {
                             normalize(start)?.let {
                                 engine.clickAt(it.x, it.y)
-                            }
-                            // The click can focus an input on the remote side; when
-                            // the host already reports a text cursor, this tap was
-                            // aimed at a text field and the phone IME should open.
-                            if (currentRemoteTextCursor) {
-                                currentOnOpenKeyboard()
                             }
                         }
                         lastTapUptimeMs = lastUptime

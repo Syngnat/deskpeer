@@ -518,7 +518,7 @@ func (a *app) render12TFullscreenSideCapsule(c *ui.Context, p palette, cs *contr
 				for _, tab := range tabs.Items {
 					tabID := tab.ID
 					sessionSideMenuButton(c, p, icons.SVG(icons.Monitor), tab.Title, tab.Title, nil, tab.Active, false, false, func() {
-						a.activateSessionTab(tabID)
+						a.selectSessionTab(tabID)
 					})
 				}
 			})

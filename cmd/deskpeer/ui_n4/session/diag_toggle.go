@@ -25,9 +25,8 @@ func renderDesktopDiagToggle(c *ui.Context, tok styles.Tokens, label string, st 
 		fg = tok.ColorTextOnPrimary
 	}
 	if rtt == "" {
-		renderToolbarToggleButton(c, tok, label, icons.Activity, 0, active, false, reduceMotion, act.ToggleDiagnostics).
-			Label(act.Translate("Diagnostics")).
-			Tooltip(act.Translate("Diagnostics"))
+		sessionTooltip(c, tok, act, renderToolbarToggleButton(c, tok, label, icons.Activity, 0, active, false, reduceMotion, act.ToggleDiagnostics).
+			Label(act.Translate("Diagnostics")), act.Translate("Diagnostics"))
 		return
 	}
 
@@ -43,7 +42,7 @@ func renderDesktopDiagToggle(c *ui.Context, tok styles.Tokens, label string, st 
 		motion.ApplyTactilePose(btn, btn.Hovered(), btn.Pressed(), reduceMotion)
 		motion.ApplySurfaceTransition(btn, reduceMotion)
 	}
-	btn.Tooltip(act.Translate("Diagnostics"))
+	sessionTooltip(c, tok, act, btn, act.Translate("Diagnostics"))
 	styles.ApplySurface(btn, tok, kind, btn.Hovered() && !active, btn.Focused()).Children(func() {
 		ui.Icon(c, icons.SVG(icons.Activity)).Size(float32(icons.SizeSM), float32(icons.SizeSM)).TextColor(fg)
 		motion.ApplyNumericTransition(ui.Text(c, main).FontSize(styles.TextSM).FontWeight(500).TextColor(fg).SingleLine(), reduceMotion)

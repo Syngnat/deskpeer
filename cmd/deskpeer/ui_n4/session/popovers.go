@@ -121,16 +121,6 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 func renderDisplayPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
 	ui.Text(c, act.Translate("Display & quality")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
 
-	for _, m := range st.Monitors {
-		mon := m
-		kit.ListRow(c, tok, mon.Label, mon.Active, func() { act.SelectMonitor(mon.Index) }, func() {
-			ui.Text(c, mon.Label).FontSize(styles.TextSM).FontWeight(650).TextColor(tok.ColorTextPrimary).Grow(1)
-			if mon.Active {
-				ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(tok.ColorSuccess)
-			}
-		})
-	}
-
 	renderSessionScalingSection(c, tok, st, act, reduceMotion)
 
 	ui.Column(c).WidthPercent(100).Gap(4).Children(func() {

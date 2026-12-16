@@ -85,57 +85,6 @@ func renderAppearancePanel(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 	})
 }
 
-func renderMediaPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act uibridge.Actions, reduceMotion bool) {
-	s := st.Settings
-	kit.Card(c, tok, 20, 22, 14, func() {
-		kit.SectionHeader(c, tok,
-			act.Translate("Session Channels & Display"),
-			act.Translate("Configure default pre-connect channels. Video codec and bitrate cap are adjusted live in the control session Display menu."),
-			nil,
-		)
-
-		kit.ToggleRow(c, tok,
-			act.Translate("Sharp Text (4:4:4)"),
-			act.Translate("Full-chroma 4:4:4 for crisp text on HEVC or VP9."),
-			s.SharpText444, false, reduceMotion, act.Settings.SetSharpText444,
-		)
-
-		ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
-			ui.Text(c, act.Translate("Default pre-connect channels")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextSecondary)
-			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-				ui.Box(c).Grow(1).Children(func() {
-					kit.ToggleRow(c, tok, act.Translate("Clipboard sync"), "", s.AllowClipboard, false, reduceMotion, func(v bool) {
-						act.Settings.SetDefaultChannel("clipboard", v)
-					})
-				})
-				ui.Box(c).Grow(1).Children(func() {
-					kit.ToggleRow(c, tok, act.Translate("File transfer"), "", s.AllowFileTransfer, false, reduceMotion, func(v bool) {
-						act.Settings.SetDefaultChannel("files", v)
-					})
-				})
-			})
-			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-				ui.Box(c).Grow(1).Children(func() {
-					kit.ToggleRow(c, tok, act.Translate("Remote audio"), "", s.AllowAudio, false, reduceMotion, func(v bool) {
-						act.Settings.SetDefaultChannel("audio", v)
-					})
-				})
-				ui.Box(c).Grow(1).Children(func() {
-					kit.ToggleRow(c, tok, act.Translate("Remote input"), "", s.AllowInput, false, reduceMotion, func(v bool) {
-						act.Settings.SetDefaultChannel("input", v)
-					})
-				})
-			})
-		})
-
-		kit.GrooveRow(c, tok, 10, 14, 10, styles.RadiusMD, func() {
-			ui.Box(c).Width(7).Height(7).Radius(styles.RadiusPill).Background(tok.ColorSuccessIndicator).Shrink(0)
-			ui.Text(c, act.Translate("Adjust video codec and bitrate cap directly from the Display menu while controlling a remote device.")).
-				FontSize(styles.TextSM).TextColor(tok.ColorTextSecondary).Grow(1).LineHeight(1.4)
-		})
-	})
-}
-
 func renderNetworkPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act uibridge.Actions, reduceMotion bool) {
 	s := st.Settings
 	kit.Card(c, tok, 20, 22, 14, func() {

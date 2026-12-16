@@ -68,50 +68,6 @@ func (a *app) settingsAppearancePanel(c *ui.Context, p palette) {
 	})
 }
 
-func (a *app) settingsMediaPanel(c *ui.Context, p palette) {
-	// Card A: Sharp Text & Session Video Controls Note
-	elevatedCard(c, p, 16, 18, 12, func() {
-		tText(c, "Session Channels & Display").FontSize(13).FontWeight(700).TextColor(p.Text)
-		sharp444 := a.localPrefs.SharpText444
-		compactToggleRow(c, p, "Sharp Text (4:4:4)", "Full-chroma 4:4:4 for crisp text on HEVC or VP9.", &sharp444, func(v bool) {
-			a.localPrefs.SharpText444 = v
-			_ = saveLocalPrefs(a.localPrefs)
-			for _, s := range a.activeSessionList() {
-				if s != nil && !s.isNonDesktopMode() && s.sharpText444Enabled() != v {
-					s.setSharpText444(v)
-					go s.sendVideoSettings()
-				}
-			}
-		})
-		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-		tText(c, "Adjust video codec and bitrate cap directly from the Display menu while controlling a remote device.").FontSize(11).TextColor(p.TextMuted)
-	})
-
-	// Card B: Pre-connect Channels
-	elevatedCard(c, p, 16, 18, 12, func() {
-		tText(c, "Pre-connect Channels").FontSize(13).FontWeight(700).TextColor(p.Text)
-		prevClip := a.preConnectChannels.Clipboard
-		prevFiles := a.preConnectChannels.FileTransfer
-		ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-			ui.Row(c).Grow(1).MinWidth(0).Padding(8, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
-				tCheckbox(c, &a.preConnectChannels.Clipboard, "Clipboard")
-			})
-			ui.Row(c).Grow(1).MinWidth(0).Padding(8, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
-				tCheckbox(c, &a.preConnectChannels.FileTransfer, "File transfer")
-			})
-		})
-		if a.preConnectChannels.Clipboard != prevClip || a.preConnectChannels.FileTransfer != prevFiles {
-			clipVal := a.preConnectChannels.Clipboard
-			filesVal := a.preConnectChannels.FileTransfer
-			a.persistSettingsChange(func(next *client.AccountPreferences) {
-				next.DefaultAllowClipboard = clipVal
-				next.DefaultAllowFiles = filesVal
-			})
-		}
-		tText(c, "Applied by default to newly opened remote sessions.").FontSize(10).TextColor(p.TextMuted)
-	})
-}
-
 func (a *app) settingsNetworkPanel(c *ui.Context, p palette) {
 	// Card A: Signaling Server
 	elevatedCard(c, p, 16, 18, 12, func() {

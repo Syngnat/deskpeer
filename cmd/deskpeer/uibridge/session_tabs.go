@@ -11,6 +11,9 @@ const (
 
 type SessionTabItem struct {
 	ID                  string
+	SessionID           string
+	MonitorID           int
+	IsMonitor           bool
 	Title               string
 	Kind                string // "desktop", "shell", "agent", "files"
 	Active              bool
@@ -25,6 +28,8 @@ type SessionTabItem struct {
 type SessionTabsState struct {
 	Items              []SessionTabItem
 	ActiveID           string
+	ActiveSessionID    string
+	SessionCount       int
 	CloseAllPromptOpen bool
 }
 

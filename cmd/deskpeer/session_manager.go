@@ -429,6 +429,9 @@ func (a *app) closeSessionTab(id string) {
 		a.closeAllSessions()
 		return
 	}
+	if target, _ := a.resolveSessionTab(id); target != nil {
+		id = target.id
+	}
 	idx := -1
 	var target *controllerSession
 	for i, s := range a.sessions {

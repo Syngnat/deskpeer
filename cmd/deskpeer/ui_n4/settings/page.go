@@ -13,7 +13,7 @@ import (
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
-// Render draws D04–D05: 5-category left ceramic sidebar + symmetric right settings pane.
+// Render draws D04–D05: 4-category left ceramic sidebar + symmetric right settings pane.
 func Render(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act uibridge.Actions, reduceMotion bool) {
 	if st.Settings.ShowMacPermsPage && st.Settings.IsDarwin {
 		renderMacPermissionsPage(c, tok, st, act, reduceMotion)
@@ -57,23 +57,14 @@ func renderSidebar(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act u
 					kit.SidebarNavItem(c, tok, icons.Settings, act.Translate("Appearance & Language"), strings.ToUpper(st.ActivePresetID), styles.ToneAccent, s.Category == 0, reduceMotion, func() {
 						act.Settings.SelectCategory(0)
 					})
-					chEnabled := 0
-					for _, on := range []bool{s.AllowClipboard, s.AllowFileTransfer, s.AllowAudio, s.AllowInput} {
-						if on {
-							chEnabled++
-						}
-					}
-					kit.SidebarNavItem(c, tok, icons.Monitor, act.Translate("Video & Channels"), fmt.Sprintf("%d/4", chEnabled), styles.ToneNeutral, s.Category == 1, reduceMotion, func() {
-						act.Settings.SelectCategory(1)
-					})
 					scBadge := act.Translate("Off")
 					scTone := styles.ToneNeutral
 					if s.ShortcutsEnabled {
 						scBadge = act.Translate("On")
 						scTone = styles.ToneSuccess
 					}
-					kit.SidebarNavItem(c, tok, icons.Keyboard, act.Translate("Shortcuts & Keyboard"), scBadge, scTone, s.Category == 2, reduceMotion, func() {
-						act.Settings.SelectCategory(2)
+					kit.SidebarNavItem(c, tok, icons.Keyboard, act.Translate("Shortcuts & Keyboard"), scBadge, scTone, s.Category == 1, reduceMotion, func() {
+						act.Settings.SelectCategory(1)
 					})
 
 					ui.Text(c, act.Translate("System")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted).Padding(10, 6, 2, 6)
@@ -85,8 +76,8 @@ func renderSidebar(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act u
 					} else if s.DefaultTurn {
 						netBadge = "TURN"
 					}
-					kit.SidebarNavItem(c, tok, icons.Server, act.Translate("Network & Window"), netBadge, netTone, s.Category == 3, reduceMotion, func() {
-						act.Settings.SelectCategory(3)
+					kit.SidebarNavItem(c, tok, icons.Server, act.Translate("Network & Window"), netBadge, netTone, s.Category == 2, reduceMotion, func() {
+						act.Settings.SelectCategory(2)
 					})
 					secBadge := act.Translate("Off")
 					secTone := styles.ToneNeutral
@@ -94,8 +85,8 @@ func renderSidebar(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act u
 						secBadge = act.Translate("PIN")
 						secTone = styles.ToneSuccess
 					}
-					kit.SidebarNavItem(c, tok, icons.Shield, act.Translate("Security & Host"), secBadge, secTone, s.Category == 4, reduceMotion, func() {
-						act.Settings.SelectCategory(4)
+					kit.SidebarNavItem(c, tok, icons.Shield, act.Translate("Security & Host"), secBadge, secTone, s.Category == 3, reduceMotion, func() {
+						act.Settings.SelectCategory(3)
 					})
 				})
 			})
@@ -138,12 +129,10 @@ func renderRightPane(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act
 		motion.ApplyPageTransition(pane, fmt.Sprintf("settings-cat-%d", st.Settings.Category), reduceMotion).Children(func() {
 			switch st.Settings.Category {
 			case 1:
-				renderMediaPanel(c, tok, st, act, reduceMotion)
-			case 2:
 				renderShortcutsPanel(c, tok, st, act, reduceMotion)
-			case 3:
+			case 2:
 				renderNetworkPanel(c, tok, st, act, reduceMotion)
-			case 4:
+			case 3:
 				renderSecurityPanel(c, tok, st, act, reduceMotion)
 			default:
 				renderAppearancePanel(c, tok, st, act, reduceMotion)

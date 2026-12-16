@@ -347,6 +347,13 @@ func (s *lockedDarwinNativeCaptureSource) Backend() string       { return "cgdis
 func (s *lockedDarwinNativeCaptureSource) Desktop() string       { return "" }
 func (s *lockedDarwinNativeCaptureSource) Close() error          { return s.stream.Close() }
 
+// IsPollingCapture marks lock-screen CGDisplayCreateImage snapshots as a
+// self-paced polling source. Like Windows GDI polling, it delivers ~25-30 fps
+// fresh frames and must not be padded to 60 fps with synthetic repeat frames
+// (L-171/L-177); VideoToolbox would otherwise spend most of its encode budget
+// on duplicate frames and delay newly captured ones.
+func (s *lockedDarwinNativeCaptureSource) IsPollingCapture() bool { return true }
+
 func openNativeVideoCaptureSource(ctx context.Context, monitor capture.Monitor, width, height, fps int, chroma444, hideCursor bool) (nativeVideoCaptureSource, error) {
 	if darwinNativeScreenLockedFn() {
 		freshFPS := lockedDarwinCaptureFPS(fps)

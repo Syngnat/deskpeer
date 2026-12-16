@@ -605,48 +605,6 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 
 		ui.Scroll(c).WidthPercent(100).MaxHeight(cs.displayPopoverMaxHeight()).Children(func() {
 			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-				if len(cs.monitors) > 0 {
-					sessionSettingCard(c, p, func() {
-						tText(c, "Screen").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted).SingleLine()
-						ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-							for _, monitor := range cs.monitors {
-								id := monitor.ID
-								active := id == cs.selectedMonitor
-								label := fmt.Sprintf(tr("Display %d"), monitor.ID+1)
-								meta := fmt.Sprintf("%dx%d · %d Hz", monitor.Width, monitor.Height, monitor.RefreshRate)
-								if monitor.Primary {
-									meta += " · " + tr("primary")
-								}
-								btn := ui.ButtonBase(c).
-									Label(fmt.Sprintf("%d · %s", monitor.ID+1, meta)).
-									WidthPercent(100).
-									Padding(6, 9).
-									Radius(7).
-									Background(p.CardBG).
-									Border(1, p.Border)
-								if active {
-									btn.Background(p.AccentSoft).Border(1, p.AccentSoftBorder)
-								} else if btn.Hovered() {
-									btn.Background(p.FlatButtonHoverBG)
-								}
-								btn.Children(func() {
-									ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-										ui.Icon(c, monitorSVG).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-										ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(p.Text).SingleLine().Shrink(0)
-										ui.Text(c, meta).FontSize(10.5).TextColor(p.TextMuted).SingleLine().Grow(1)
-										if active {
-											ui.Icon(c, checkSVG).Size(13, 13).TextColor(p.AccentOnSurface).Shrink(0)
-										}
-									})
-								})
-								if btn.Clicked() {
-									cs.selectMonitor(id)
-								}
-							}
-						})
-					})
-				}
-
 				sessionSettingCard(c, p, func() {
 					sessionSettingInlineRow(c, p, "Scaling", func() {
 						fitIdx := cs.fitMode
@@ -924,22 +882,22 @@ func (a *app) render12TSessionControls(c *ui.Context, p palette, cs *controllerS
 			if isFS {
 				fsLabel = "Exit fullscreen"
 			}
-			sessionCompactPillButton(
+			a.sessionChromeTooltip(c, p, cs, sessionCompactPillButton(
 				c, p, icons.SVG(icons.Maximize), "", fsLabel, false, isFS, false, false,
 				func() {
 					cs.executeSessionShortcut(shortcutToggleFullscreen)
 				},
-			).Tooltip(fullscreenToggleTooltip(scPrefs, isFS))
+			), fullscreenToggleTooltip(scPrefs, isFS))
 		case !cs.isNonDesktopMode():
 			filesReady := cs.filesChannelReady()
 			sysOn := cs.audioSystemOn.Load()
 			micOn := cs.audioMicOn.Load()
 
 			if cs.localViewOnly.Load() {
-				sessionCompactPillButton(
+				a.sessionChromeTooltip(c, p, cs, sessionCompactPillButton(
 					c, p, nil, "View only", "View only", false, true, false, false,
 					func() { cs.clearLocalViewOnly() },
-				).Tooltip(tr("View-only mode is active. Click to enable mouse & keyboard control."))
+				), tr("View-only mode is active. Click to enable mouse & keyboard control."))
 			} else if !access.Mouse && !access.Keyboard {
 				pillBadge(c, p, "View only", badgeNeutral)
 			}
@@ -954,37 +912,37 @@ func (a *app) render12TSessionControls(c *ui.Context, p palette, cs *controllerS
 			} else if inFloatingCapsule {
 				diagLabel = ""
 			}
-			sessionCompactPillButton(
+			a.sessionChromeTooltip(c, p, cs, sessionCompactPillButton(
 				c, p, activitySVG, diagLabel, "Diagnostics / PIN", false, cs.diagnosticsOpen.Load(), false, false,
 				func() {
 					cs.closeAllSessionPopovers()
 					cs.diagnosticsOpen.Store(!cs.diagnosticsOpen.Load())
 				},
-			).Tooltip(diagTip)
+			), diagTip)
 
 			ui.Box(c).Width(1).Height(15).Background(p.Border).Shrink(0)
 
-			displayBtn := sessionCompactPillButton(
+			displayBtn := a.sessionChromeTooltip(c, p, cs, sessionCompactPillButton(
 				c, p, monitorSVG, "Display", "Display settings", true, cs.displayPopoverOpen, false, false,
 				func() {
 					next := !cs.displayPopoverOpen
 					cs.closeAllSessionPopovers()
 					cs.displayPopoverOpen = next
 				},
-			).Tooltip(tr("Display settings"))
+			), tr("Display settings"))
 			ui.PopoverBase(c, displayBtn, &cs.displayPopoverOpen, func(panel ui.Element) {
 				styleSessionPopoverPanel(c, p, panel, displayBtn, "display")
 				cs.renderDisplayPopoverContent(c, p)
 			})
 
-			actionsBtn := sessionCompactPillButton(
+			actionsBtn := a.sessionChromeTooltip(c, p, cs, sessionCompactPillButton(
 				c, p, slidersSVG, "Controls", "Control actions", true, cs.actionsPopoverOpen, false, false,
 				func() {
 					next := !cs.actionsPopoverOpen
 					cs.closeAllSessionPopovers()
 					cs.actionsPopoverOpen = next
 				},
-			).Tooltip(tr("Control actions"))
+			), tr("Control actions"))
 			ui.PopoverBase(c, actionsBtn, &cs.actionsPopoverOpen, func(panel ui.Element) {
 				styleSessionPopoverPanel(c, p, panel, actionsBtn, "actions")
 				cs.renderActionsPopoverContent(c, p, access, scPrefs)
@@ -994,14 +952,14 @@ func (a *app) render12TSessionControls(c *ui.Context, p palette, cs *controllerS
 			if !sysOn && !micOn {
 				audioIcon = icons.SVG(icons.VolumeOff)
 			}
-			soundBtn := sessionCompactPillButton(
+			soundBtn := a.sessionChromeTooltip(c, p, cs, sessionCompactPillButton(
 				c, p, audioIcon, "", "Audio settings", false, cs.audioPopoverOpen, false, false,
 				func() {
 					next := !cs.audioPopoverOpen
 					cs.closeAllSessionPopovers()
 					cs.audioPopoverOpen = next
 				},
-			).Tooltip(tr("Audio settings"))
+			), tr("Audio settings"))
 			ui.PopoverBase(c, soundBtn, &cs.audioPopoverOpen, func(panel ui.Element) {
 				styleSessionPopoverPanel(c, p, panel, soundBtn, "audio")
 				cs.renderAudioPopoverContent(c, p, access, scPrefs, sysOn, micOn)
@@ -1013,47 +971,47 @@ func (a *app) render12TSessionControls(c *ui.Context, p palette, cs *controllerS
 					filesLabel = fmt.Sprintf("%d", active)
 				}
 			}
-			sessionCompactPillButton(
+			a.sessionChromeTooltip(c, p, cs, sessionCompactPillButton(
 				c, p, fileUploadSVG, filesLabel, "File Transfer", false, cs.isFileManagerOpen(), false, !filesReady || !access.Files,
 				func() {
 					cs.closeAllSessionPopovers()
 					cs.toggleFileManager()
 				},
-			).Tooltip(filesTip)
+			), filesTip)
 
 			ui.Box(c).Width(1).Height(15).Background(p.Border).Shrink(0)
 
 			isFS := sessionWindowFullscreen(a, cs)
 			if isFS {
 				if a.fullscreenChromeHidden {
-					sessionCompactPillButton(
+					a.sessionChromeTooltip(c, p, cs, sessionCompactPillButton(
 						c, p, icons.SVG(icons.ChevronDown), "", "Pin top bar", false, false, false, false,
 						func() {
 							a.setFullscreenChromeHidden(cs, false)
 						},
-					).Tooltip(tr("Pin top bar"))
+					), tr("Pin top bar"))
 				} else {
-					sessionCompactPillButton(
+					a.sessionChromeTooltip(c, p, cs, sessionCompactPillButton(
 						c, p, icons.SVG(icons.ChevronUp), "", "Hide top bar", false, false, false, false,
 						func() {
 							a.setFullscreenChromeHidden(cs, true)
 						},
-					).Tooltip(tr("Hide top bar"))
+					), tr("Hide top bar"))
 				}
 			}
 			fsLabel := "Fullscreen"
 			if isFS {
 				fsLabel = "Exit fullscreen"
 			}
-			sessionCompactPillButton(
+			a.sessionChromeTooltip(c, p, cs, sessionCompactPillButton(
 				c, p, icons.SVG(icons.Maximize), "", fsLabel, false, isFS, false, false,
 				func() {
 					cs.executeSessionShortcut(shortcutToggleFullscreen)
 				},
-			).Tooltip(fullscreenToggleTooltip(scPrefs, isFS))
+			), fullscreenToggleTooltip(scPrefs, isFS))
 		}
 	}
-	sessionCompactPillButton(
+	a.sessionChromeTooltip(c, p, cs, sessionCompactPillButton(
 		c, p, nil, "Disconnect", "Disconnect", false, false, true, false,
 		func() {
 			if cs != nil {
@@ -1061,15 +1019,15 @@ func (a *app) render12TSessionControls(c *ui.Context, p palette, cs *controllerS
 			}
 			a.closeSession()
 		},
-	).Tooltip(disconnectTip)
+	), disconnectTip)
 	if inFloatingCapsule && cs != nil && a.fullscreenChromeHidden {
-		sessionCompactPillButton(
+		a.sessionChromeTooltip(c, p, cs, sessionCompactPillButton(
 			c, p, icons.SVG(icons.ChevronUp), "", "Collapse", false, false, false, false,
 			func() {
 				cs.closeAllSessionPopovers()
 				a.setFullscreenChromePeek(cs, false)
 			},
-		).Tooltip(tr("Collapse"))
+		), tr("Collapse"))
 	}
 }
 

@@ -187,7 +187,6 @@ fun N4SessionScreen(
                     hapticEnabled = appUiState.hapticFeedback,
                     leftDragLocked = leftDragLocked,
                     externalMouseButtonHeld = leftEdgeHeld || rightEdgeHeld,
-                    remoteTextCursor = state.remoteCursorShape == "text",
                     onReleaseDragLock = {
                         if (leftDragLocked) {
                             leftDragLocked = false

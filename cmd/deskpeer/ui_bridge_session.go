@@ -117,6 +117,9 @@ func (cs *controllerSession) markUIStateDirty() {
 func (a *app) renderN4SessionView(c *ui.Context) {
 	cs := a.session
 	cs.handleOccludedPresenterBeforeHide()
+	if cs != nil {
+		cs.chromeTooltipVisible = false
+	}
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
 	isFS := sessionWindowFullscreen(a, cs)
 	hidden, peek := a.fullscreenChromeEffectiveState(cs, stageStatus.Visible, isFS)
@@ -131,6 +134,9 @@ func (a *app) renderN4SessionView(c *ui.Context) {
 			cs.renderVideoStageImage(c, !stageStatus.Visible)
 		}
 	})
+	if cs != nil {
+		cs.handleOccludedPresenterBeforeHide()
+	}
 }
 
 func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage sessionStageStatus) uibridge.SessionState {
@@ -433,15 +439,6 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	}
 
 	if st.OpenPopover == "display" {
-		for _, m := range cs.monitors {
-			lbl := fmt.Sprintf("%s %d (%dx%d)", tr("Display"), m.ID+1, m.Width, m.Height)
-			st.Monitors = append(st.Monitors, uibridge.MonitorOption{
-				Index:  m.ID,
-				Label:  lbl,
-				Active: m.ID == cs.selectedMonitor,
-			})
-		}
-
 		fpsIdx := cs.videoFPSIndex
 		if fpsIdx < 0 || fpsIdx >= len(protocol.VideoFPSOptions) {
 			fpsIdx = protocol.FPSIndex(60)
@@ -572,6 +569,11 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActions {
 	return uibridge.SessionActions{
 		Tr: tr,
+		MarkTooltipVisible: func() {
+			if cs != nil {
+				cs.chromeTooltipVisible = true
+			}
+		},
 		TogglePopover: func(name string) {
 			if cs == nil {
 				return
@@ -595,13 +597,6 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		},
 		ClosePopovers: func() {
 			if cs != nil {
-				cs.closeAllSessionPopovers()
-				cs.markUIStateDirty()
-			}
-		},
-		SelectMonitor: func(idx int) {
-			if cs != nil {
-				cs.selectMonitor(idx)
 				cs.closeAllSessionPopovers()
 				cs.markUIStateDirty()
 			}
@@ -1047,14 +1042,10 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		},
 		Agent: a.buildN4AgentSessionActions(cs),
 		Tabs: uibridge.SessionTabActions{
-			SelectTab: a.activateSessionTab,
-			CloseTab:  a.closeSessionTab,
-			ToggleTabAudio: func(id string) {
-				if target := a.sessionByID(id); target != nil {
-					target.toggleTabAudioMute()
-				}
-			},
-			NewTab: a.focusWorkbenchForNewTab,
+			SelectTab:      a.selectSessionTab,
+			CloseTab:       a.closeSessionTab,
+			ToggleTabAudio: a.toggleSessionTabAudio,
+			NewTab:         a.focusWorkbenchForNewTab,
 			ReconnectActive: func() {
 				if cur := a.session; cur != nil {
 					a.reconnectSessionTab(cur, cur.forceRelay)

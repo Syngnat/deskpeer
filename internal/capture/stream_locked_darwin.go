@@ -320,6 +320,11 @@ type LockedDisplayStream struct {
 	closeOnce  sync.Once
 }
 
+type lockedCaptureScheduler struct {
+	now  func() time.Time
+	wait func(time.Duration, <-chan struct{}) bool
+}
+
 // StartLockedDisplayStream probes and starts an asynchronous lock-screen
 // YUV420P frame source.
 func StartLockedDisplayStream(ctx context.Context, displayIndex, width, height, fps int) (*LockedDisplayStream, error) {
@@ -367,6 +372,10 @@ func startLockedDisplayStreamWithCaptureFn(width, height, fps int, missLimit tim
 }
 
 func startLockedDisplayStreamWithFrameSize(width, height, fps, frameSize int, missLimit time.Duration, captureFn lockedFrameCaptureFn) (*LockedDisplayStream, error) {
+	return startLockedDisplayStreamWithScheduler(width, height, fps, frameSize, missLimit, captureFn, lockedCaptureScheduler{})
+}
+
+func startLockedDisplayStreamWithScheduler(width, height, fps, frameSize int, missLimit time.Duration, captureFn lockedFrameCaptureFn, sched lockedCaptureScheduler) (*LockedDisplayStream, error) {
 	w := (max(width, 2) + 1) &^ 1
 	h := (max(height, 2) + 1) &^ 1
 	if fps <= 0 {
@@ -396,23 +405,43 @@ func startLockedDisplayStreamWithFrameSize(width, height, fps, frameSize int, mi
 		stopCh:    make(chan struct{}),
 		doneCh:    make(chan struct{}),
 	}
-	go s.runCaptureLoop()
+	go s.runCaptureLoop(sched)
 	return s, nil
 }
 
-func (s *LockedDisplayStream) runCaptureLoop() {
+func (s *LockedDisplayStream) runCaptureLoop(sched lockedCaptureScheduler) {
 	defer close(s.doneCh)
+	nowFn := sched.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	var firstMiss time.Time
-	nextAt := time.Now().Add(s.interval)
-	for {
-		wait := time.Until(nextAt)
-		if wait > 0 {
-			timer := time.NewTimer(wait)
+	pacer := newLockedCapturePacerForInterval(s.interval)
+	pacer.markCaptured(nowFn())
+	timer := time.NewTimer(time.Hour)
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	defer timer.Stop()
+	waitFn := sched.wait
+	if waitFn == nil {
+		waitFn = func(d time.Duration, stopCh <-chan struct{}) bool {
+			timer.Reset(d)
 			select {
-			case <-s.stopCh:
-				timer.Stop()
-				return
+			case <-stopCh:
+				return false
 			case <-timer.C:
+				return true
+			}
+		}
+	}
+	for {
+		if wait := pacer.waitDuration(nowFn()); wait > 0 {
+			if !waitFn(wait, s.stopCh) {
+				return
 			}
 		} else {
 			select {
@@ -426,9 +455,10 @@ func (s *LockedDisplayStream) runCaptureLoop() {
 		back := 1 - s.front
 		s.mu.Unlock()
 
+		captureStart := nowFn()
 		ok := s.captureFn(s.slots[back])
-		now := time.Now()
-		nextAt = now.Add(s.interval)
+		captureEnd := nowFn()
+		pacer.markCapturedAt(captureStart, captureEnd)
 
 		if ok {
 			firstMiss = time.Time{}
@@ -448,9 +478,9 @@ func (s *LockedDisplayStream) runCaptureLoop() {
 		}
 
 		if firstMiss.IsZero() {
-			firstMiss = now
+			firstMiss = captureEnd
 		}
-		if now.Sub(firstMiss) >= s.missLimit {
+		if captureEnd.Sub(firstMiss) >= s.missLimit {
 			s.mu.Lock()
 			if s.err == nil {
 				s.err = errors.New("locked-screen capture returned no image")

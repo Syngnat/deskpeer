@@ -273,18 +273,6 @@ fun SessionScreen(
         }
     }
 
-    // Raise the controller's own IME as soon as the remote pointer lands on an
-    // editable field, without the user toggling keyboard mode first: the host
-    // pushes the remote cursor shape, so a text cursor means an input is focused
-    // remotely and the phone keyboard is what the user expects to type with.
-    LaunchedEffect(state.remoteCursorShape, state.permissions.keyboard, state.phase) {
-        if (!state.permissions.keyboard || state.phase != SessionPhase.CONNECTED) return@LaunchedEffect
-        if (state.remoteCursorShape == "text" && !showInlineKeyboard) {
-            controlsVisible = false
-            showInlineKeyboard = true
-        }
-    }
-
     LaunchedEffect(pointerMode, showMouseButtons, showInlineKeyboard, state.permissions.mouse, state.phase) {
         val padAvailable = state.phase == SessionPhase.CONNECTED &&
             pointerMode.isVirtualMouse &&
@@ -379,7 +367,6 @@ fun SessionScreen(
                 hapticEnabled = appUiState.hapticFeedback,
                 leftDragLocked = leftDragLocked,
                 externalMouseButtonHeld = leftEdgeHeld || rightEdgeHeld,
-                remoteTextCursor = state.remoteCursorShape == "text",
                 onReleaseDragLock = {
                     if (leftDragLocked) {
                         leftDragLocked = false

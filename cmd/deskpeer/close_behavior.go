@@ -344,20 +344,11 @@ func (a *app) trayMenu() *mygo.Menu {
 			mygo.Separator(),
 		)
 	}
-	if a.isBackgroundServiceRunning() {
-		items = append(items,
-			&mygo.MenuItem{Label: tr("Open DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showMainWindow() }},
-			mygo.Separator(),
-			&mygo.MenuItem{Label: tr("Exit UI only (keep background service)"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quitUIFromTray() }},
-			&mygo.MenuItem{Label: tr("Quit DeskPeer (stop background service)"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quitFromTray() }},
-		)
-	} else {
-		items = append(items,
-			&mygo.MenuItem{Label: tr("Open DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showMainWindow() }},
-			mygo.Separator(),
-			&mygo.MenuItem{Label: tr("Quit DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quitFromTray() }},
-		)
-	}
+	items = append(items,
+		&mygo.MenuItem{Label: tr("Open DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showMainWindow() }},
+		mygo.Separator(),
+		&mygo.MenuItem{Label: tr("Quit DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quitFromTray() }},
+	)
 	return mygo.NewMenu(items)
 }
 
@@ -419,10 +410,6 @@ func (a *app) quitCompletely() {
 		return
 	}
 	runQuitServiceStopFn(a)
-}
-
-func (a *app) quitUIFromTray() {
-	a.beginQuit()
 }
 
 func (a *app) beginQuit() {

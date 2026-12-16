@@ -582,7 +582,7 @@ func TestDumpN4AgentCLIScreenshots(t *testing.T) {
 			TransportLabel: tr("P2P Direct"),
 		},
 		Settings: uibridge.SettingsState{
-			Category:          4,
+			Category:          3,
 			IsDarwin:          true,
 			Fingerprint:       "8749·C571·A02E·9F1B",
 			UnattendedEnabled: true,

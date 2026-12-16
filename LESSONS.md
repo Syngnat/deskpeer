@@ -1089,8 +1089,8 @@
 
 - **规则**：凡是断言“在某时间窗内应/不应触发”的测试（指针拖动 250Hz/120fps 节奏、节流/防抖、重试退避、看门狗），必须通过可注入时钟（`controllerSession.nowFn`、`n4Cache.nowFn` 等既有测试缝）把时间**显式推进**，断言基于确定的虚拟时间；禁止 `time.Sleep(2ms)` + 依赖真实调度间隔落在某个窗口内。新增此类逻辑时同时提供 `nowFn` 注入点。
 - **原因**：`time.Sleep` 只保证“至少睡这么久”，在负载高的 CI runner 上两次调用之间的真实间隔可能远超窗口（例如 60fps 的 8ms 窗口被拖到 8ms 以上），于是“应当仍 pending”变成“已经 flush”，测试随机失败且与代码正确性无关。这类抖动会直接卡住发版门禁。
-- **证据**：2026-12-11 PR #96 run `48691593235` 的 `test (macos-15-intel)`（job `149670540835`）在 `test and vet desktop UI package` 失败：`--- FAIL: TestQueueDragMoveUses250HzCadenceAtHighFPS (0.01s)`，同测试在 2026-12-10 `v0.1.7` 发版 attempt 1 也曾偶发失败；改为 `cs.nowFn` 假时钟后本地 0.03s 稳定通过。
-- **Seen**：2×（2026-12-10, 2026-12-11）
+- **证据**：2026-12-11 PR #96 run `48691593235` 的 `test (macos-15-intel)`（job `149670540835`）在 `test and vet desktop UI package` 失败：`--- FAIL: TestQueueDragMoveUses250HzCadenceAtHighFPS (0.01s)`，同测试在 2026-12-10 `v0.1.7` 发版 attempt 1 也曾偶发失败；改为 `cs.nowFn` 假时钟后本地 0.03s 稳定通过。2026-12-16 PR #161 run `49823459982` 的 `test (macos-15-intel)`（job `153512047107`）又出现同类抖动：`TestLockedDisplayStreamCaptureLoopKeepsTargetCadenceWithSlowCapture` 用 `time.Sleep(600ms)` 只得到 23 帧（阈值 24），`TestRunNativeEncodeLoopSharedD3D11SuppressedNilStormDoesNotSpin` 在 240ms 窗口只得到 6 帧（阈值 10）；前者改为注入 `lockedCaptureScheduler` 虚拟时钟（31 帧确定性通过），后者改为 400ms 宽松进度下限仍保留 anti-spin 比值断言。
+- **Seen**：3×（2026-12-10, 2026-12-11, 2026-12-16）；已晋升至 [`docs/code-standards.md`](docs/code-standards.md) §3
 - **正确做法**：时间相关断言一律“虚拟时间 + 注入时钟”；真实睡眠只用于跨进程/网络集成测试，并且必须留足数量级余量。
 
 ### L-109 CI 里的 `go test` 必须显式 `-timeout`，桌面 UI/cgo 测试挂死时默认 10 分钟也不会打印可诊断堆栈
@@ -1731,5 +1731,69 @@
 - **证据**：2026-12-16 火绒安全日志截图（`Backdoor/Agent.oi`，ID `A159F2C17685750E`，`D:\DeskPeer\deskpeer-agent.exe`，`操作类型: 修改`，`已处理，删除文件`）；实现与测试落于 `internal/agentapp/`、`cmd/deskpeer/{main,managed_agent,managed_agent_windows,managed_agent_test,account_sync}.go`、`internal/autostart/{autostart,render,autostart_test}.go`、`internal/screenlock/lock_windows.go`、`cmd/deskpeer-service/{args,args_test,main_windows,setup_install_windows,control_pipe_windows}.go`、`cmd/deskpeer-buildprep/main.go`、`packaging/windows/installer.nsh`、`internal/repoguard/windows_installer_test.go` 与 `.github/workflows/release.yml`。
 - **Seen**：1×（2026-12-16）
 - **正确做法**：Windows 桌面远控统一走单主程序多模式（`DeskPeer.exe --agent`），辅助服务保留符号表，并在删除历史独立二进制的过渡版本中确保 SCM 服务、开机自启、锁屏子命令与 NSIS 覆盖安装四条路径全部具备自动回退与就地迁移能力。
+
+### L-174 原生视频直出层覆盖 MyGo 自绘浮层：会话顶栏 Tooltip 必须在显示帧隐藏/同步原生 presenter，不能直接依赖默认 `.Tooltip`
+
+- **规则**：Windows D3D11 子 HWND / macOS CAMetalLayer 位于 MyGoSurface 之上，凡与视频舞台重叠的 MyGo 浮层（Tooltip/Popover/Toast/拖拽提示）都必须纳入 `isVideoStageOccluded` / `occludedUIPart` 遮挡判定并在 MyGo 绘制前完成 `syncPresentedSurfaceToBitmap` + `hideNativePresenter`。会话顶栏（12T / N4）的 Tooltip 统一通过 `kit.TooltipWithVisibility`（`sessionChromeTooltip` / `sessionTooltip`）在 `ui.TooltipBase` 回调中把当前帧 `chromeTooltipVisible` 置位；`sessionView` / `renderN4SessionView` 每帧先按上一帧判定刷新遮挡并清零，构建后再次调用 `handleOccludedPresenterBeforeHide`，使 presenter 在绘制 Tooltip 前隐藏、提示消失后恢复。
+- **原因**：2026-12-16 用户反馈“鼠标放上去之后有悬浮提示，但是被画面遮挡住了”——会话顶栏位于窗口最上方，MyGo 默认 Tooltip 因上方无空间翻到按钮下方，正好落入原生视频直出层的矩形区域；MyGo 自绘 Tooltip 在 MyGoSurface 上，而原生 presenter 子 HWND / CAMetalLayer 始终盖在 MyGoSurface 之上，导致提示不可见。
+- **证据**：2026-12-16 用户截图（`macmini.local` 远控窗口顶栏「显示 / 操作」区域）；旧代码在 `TestSessionTopBarTooltipYieldsNativePresenterInAllDesktopThemes` 中 presenter 保持可见而 FAIL；修复后 12T / N4 / 极简三主题均 PASS（`cmd/deskpeer/session_chrome_tooltip_test.go`，另含 `TestSessionTooltipKeepsButtonAccessibleDescription`）。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：会话内新建任何可能覆盖视频区域的 MyGo 浮层都不能直接依赖裸 `.Tooltip`；改用 `kit.TooltipWithVisibility` 或纳入对应遮挡缓存，并保证“先同步位图、后隐藏 presenter、绘制前生效、离开后恢复”。
+
+### L-175 12T 共享几何滑块不得与激活项外层重复绘制同一描边（避免 2px 双层选中效果）
+
+- **规则**：使用 `render12TMatchedThumb` / `motion.ApplyMatchedThumb` 叠加共享几何滑块时，可见的选中背景与描边只能由其中一层负责：若外层激活项已用 `Border(1, token)` 绘制选中描边，则滑块必须传 `hasBorder=false` 只负责背景滑移；若滑块带 `hasBorder=true`，外层激活项必须使用透明占位边框与透明背景并确保滑块几何与外层对齐。禁止外层激活项与滑块使用相同 `Border`/`Radius` 同时绘制可见描边。
+- **原因**：MyGo 子节点的绝对定位以父级 padding box 为基准，外层 `Border(1)` 会内缩内容区 1px；`ad60365f` 给既有带 `AccentBorder` 的 12T 会话标签叠加了同样带 `AccentBorder` 的匹配滑块，导致外层 1px + 滑块 1px 紧邻叠成 2px 深蓝描边，圆角处形成肉眼可见的“双层选中”效果。
+- **证据**：2026-12-16 用户会话标签栏截图（激活标签 `macmini.local` 呈双描边）；像素单测 `Test12TActiveSessionTabRendersSingleAccentBorder` 在旧代码上测得顶部激活描边连续 2px `#3730A3`（FAIL），修复为滑块 `hasBorder=false` 后为 1px（PASS）。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：新增或调整 12T 匹配滑块控件时，明确由外层或滑块单方承担可见描边，并用 `tt.Image()` 像素单测断言直边处描边厚度为 1px。
+
+### L-176 12T 选中标签/芯片必须使用三端统一的 AccentSoft 柔和强调令牌，禁止用深色 AccentBorder 给白底卡片描硬边
+
+- **规则**：12T 会话标签、分段控件、文件管理标签等“选中态胶囊/芯片”必须使用 `AccentSoft` 填充 + `AccentSoftBorder` 1px 柔和描边 + `AccentOnSurface`（或 `Accent`）前景色；高对比度模式下描边改用 `ControlBorder`。`AccentBorder` 仅用于实心 `Accent` 填充按钮/主操作按钮的边框，禁止用于白色或浅色底的选中标签描边。
+- **原因**：桌面 12T 会话标签此前在 `CardBG` 白底上直接使用深色 `AccentBorder`，在浅色主题下形成高对比深蓝硬框（深色主题下为亮桃色硬框），与 12T 其余选中控件及 Android/iOS 12T 的选中标签样式不一致，用户反馈“这个选中效果好奇怪看着”。移动端 12T 的 `accentSoft + accentBorder + accent` 选中胶囊对应桌面端即 `AccentSoft + AccentSoftBorder + AccentOnSurface`。
+- **证据**：2026-12-16 用户会话标签栏修复后截图反馈；对照 Android `FileManagerScreen.kt` `ClassicPaneTabPill`、iOS `DeskPeerSegmented.swift` 与 `ThemeStyleTwelveT.swift` chip recipe（selectedFill `.accentSoft` / selectedBorder `.accentBorder`[#C2C5FA/#6B4429] / selectedForeground `.accent`）；像素单测 `Test12TActiveSessionTabRendersSingleAccentBorder` 断言选中填充为 `AccentSoft` 且描边为 `AccentSoftBorder` 1px。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：桌面 12T 新建或调整选中态胶囊/标签时，先核对移动端 12T 的 `selectedFill / selectedBorder / selectedForeground` 语义映射（`AccentSoft / AccentSoftBorder / AccentOnSurface`），高对比度走 `ControlBorder`，并用离屏截图在 12T/极简浅深四套 palette 下核对观感。
+
+### L-177 macOS 锁屏采集固定延迟调度与未标记 polling capture 会把 30fps 新鲜帧拖成 17.5fps 并补发 42fps 重复帧
+
+- **规则**：`LockedDisplayStream.runCaptureLoop` 必须按“采集开始/计划槽位”推进下一帧截止时间（采集耗时超过 interval 时钳位到 captureEnd 立即续采，长时间落后重锚），禁止在采集结束后再 `Add(interval)`；`lockedDarwinNativeCaptureSource` 必须实现 `IsPollingCapture() bool { return true }`，让原生管线按轮询源处理（连续新鲜帧期间不补 60fps 合成重复帧、仅在 250ms 无新帧时发保活帧），并豁免 polling 源的 “below target fps” 告警。
+- **原因**：2026-12-16 用户 Windows 控 Mac 锁屏卡顿诊断显示 `videotoolbox (cgdisplay) · 60.0 fps / 60 target (fresh 17.5 / repeat 42.0, empty 0)`。`runCaptureLoop` 在 `captureFn` 结束后才 `nextAt = now.Add(interval)`（30fps 的 33.3ms 间隔 + 实际约 23.8ms 的 CGDisplayCreateImage/CGContextDrawImage 耗时 = 57.1ms → 17.5fps）；同时锁屏源缺少 `IsPollingCapture()`，native 管线仍按 60fps damage-driven 源补发约 42fps 真实编码的重复帧，既浪费编码/码率，又把真实 17.5fps 伪装成 60fps 流并延迟新鲜帧处理。
+- **证据**：2026-12-16 用户会话 `0c949f935d8ecfe0da806d837e3b3827` 诊断（fresh 17.5 / repeat 42.0、encode 6.2/10.1ms、capture 12.8ms、presented=4157/dropped=0）+ 代码对照 `internal/capture/stream_locked_darwin.go:403-431`、`internal/agentapp/video_native_capture_darwin.go:288-355`；新增 `TestLockedCapturePacer*`、`TestLockedDisplayStreamCaptureLoopKeepsTargetCadenceWithSlowCapture`、`TestNativeEncoderBelowTargetFPSExemptsPollingCapture` 回归测试。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：新增轮询型采集源必须实现 `IsPollingCapture()`，并按 L-171 的起始时间节拍模型调度；锁屏兼容采集继续保留 30fps 上限（单帧 CGDisplay 快照约 24ms，强行 60fps 只会得到 1/2 VBlank 抖动），真机验收需确认 fresh 接近 30、repeat 接近 0 且解锁切回 SCK 正常。
+
+### L-178 多显示器切换必须直接展开为会话标签栏显示器 Tab，不能继续藏在“显示”弹窗里，且会话计数/关闭语义不得按视觉 Tab 数计算
+
+- **规则**：桌面控制端（12T / N4 / 极简）检测到被控端上报多个显示器时，必须在会话标签栏为每台显示器生成独立标签（单会话仅显示“显示器 N”，多会话才附加设备名前缀），点击标签直接切换同一 `controllerSession` 的 `selectedMonitor`；不得为每块屏幕新建 WebRTC 连接，也不得在会话标签栏与“显示”菜单重复放屏幕切换列表。关闭任一显示器标签必须明确表示关闭整条远程会话（工具提示“关闭会话”），窗口标题、会话入口徽标与“关闭全部会话”弹窗必须按真实会话数 `SessionCount` 计数而非视觉 Tab 数；`ControlMonitors` 更新后必须刷新 `tabsVersion`，N4 舞台 Key 使用 `ActiveSessionID` 避免同会话切屏重建舞台。
+- **原因**：2026-12-16 用户反馈“被控端有多个显示器时不期望点击显示打开菜单去切换屏幕，应该直接新 Tab 标签在那就好了”。屏幕列表藏在“显示”弹窗里操作路径长；若为了显示器 Tab 新建多个 WebRTC 会话，会违反同设备单桌面会话约束并放大带宽/并发消耗；若按 `len(Tabs.Items)` 统计会话，多显示器会让“关闭全部会话”弹窗和窗口标题数量翻倍；若直接使用“设备名 · 显示器 N”作为所有场景的标签标题，单会话下 196px 会话标签会出现“宿主被中间截断”的观感问题。
+- **证据**：2026-12-16 用户 Windows 控 Mac 12T 会话截图（“显示”弹窗红框圈出屏幕列表）；新增回归测试 `TestMultiMonitorDesktopSessionShowsDisplayTabsAcrossThemes`、`TestDisplayPopoverNoLongerRendersMonitorPickerAcrossThemes`、`TestControlMonitorsRefreshesDisplayTabsAndFollowsPrimary`、`TestMultiMonitorTabAudioAndCloseMapToOwningSession`、`TestCloseAllTabsModalCountsSessionsNotDisplayTabs`、`TestSelectingBackgroundDisplayTabActivatesSessionAndDisplay` 与 `TestMultiMonitorDisplayTabsWorkInFullscreenCapsules` 均通过；离屏渲染 12T / N4 / 极简浅深六套截图确认单会话标签宽度与选中态正常。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：把派生显示器 Tab 的 ID 映射、标题规则、选中与关闭/音频映射集中放在独立文件（`cmd/deskpeer/session_monitor_tabs.go`），`buildSessionTabsState` 保持只读投影；新增多显示器 UI 时同时断言视觉 Tab 数、真实会话数、后台会话切屏激活、全屏胶囊点击、关闭标签行为和 `ControlMonitors` 刷新。
+
+### L-179 移动端点击远端输入框不得自动进入键盘模式并弹出 PC 键横条
+
+- **规则**：Android（旧版 `SessionScreen`、N4 `N4SessionScreen` 与 `RemoteGestureLayer`）和 iOS（旧版 `SessionView` 与 N4 `N4SessionView`）只能在用户显式点击键盘按钮或执行显式三指上滑键盘手势时打开 `showInlineKeyboard`/`showKeyboard`/`keyboardOpen`；严禁依据 `remoteCursorShape == "text"` 或单击远端文本光标自动置位键盘模式。键盘模式激活时必须继续提供显式的 IME 桥接与快捷键条，但不得因远端输入框获得焦点而自动出现。
+- **原因**：2026-12-16 用户反馈移动端没有点击键盘模式，直接点击远端输入框时，弹出的输入法同时自动拉起键盘模式（底部“直输 / 密码 / Ctrl / Alt”横条），遮挡画面内容且操作体验很差。
+- **证据**：2026-12-16 用户反馈；旧代码位于 `android/.../ui/screens/SessionScreen.kt`（`LaunchedEffect(state.remoteCursorShape...)` 自动 `showInlineKeyboard = true`）、`android/.../ui/components/RemoteGestureLayer.kt`（单击时 `if (currentRemoteTextCursor) currentOnOpenKeyboard()`）与 `ios/DeskPeerApp/Views/SessionView.swift`（`.onChange(of: state.remoteCursorShape)` 自动 `keyboardOpen = true`）；新增 `TestMobileKeyboardModeOnlyOpensExplicitly` 守卫（旧代码 FAIL、修复后 PASS）。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：远端光标形状只用于提示“可输入”或绘制光标，不得成为打开本端 IME/键盘模式的状态机触发条件；键盘模式入口保持显式按钮/手势，并用 repoguard 同时检查 Android/iOS 旧版与 N4 视图，防止自动弹出回归。
+
+### L-180 仅安装 Codex 桌面客户端时也必须通过客户端内置 CLI 识别 Codex 与客户端会话
+
+- **规则**：`internal/agentcli` 的 Codex 探测不能只查 PATH 与独立 CLI 安装目录。Windows 必须从 HKCU AppModel `Packages` 的 `PackageRootFolder`（普通用户无法枚举 `Program Files\WindowsApps`）定位 `OpenAI.Codex_*` MSIX 包，并在 LocalSystem/管理员可枚举 `ProgramFiles\WindowsApps` 时回退扫描，映射到 `<PackageRoot>\app\resources`（按包版本降序）；同时覆盖 `%LOCALAPPDATA%\Programs\Codex\resources`、`%LOCALAPPDATA%\Codex\resources` 与 macOS `~/Applications/Codex.app/Contents/Resources`。仅安装 Codex 桌面客户端、未单独安装 CLI 时，`Detect` 仍须将 `codex` 标为可用，并继续读取 `~/.codex/state_<N>.sqlite`/`thread_history_<N>.sqlite` 中 `origin=client` 的客户端会话。
+- **原因**：2026-12-16 用户反馈“远程 Agent 模式的时候，如果没有装 CLI、只装了 Codex 客户端，也要能识别，而不是只能识别 CLI 的会话”。Windows Codex 桌面客户端以 MSIX 安装在 `Program Files\WindowsApps\OpenAI.Codex_<version>_...\app\resources\codex.exe`，普通用户无权枚举 `WindowsApps`，该路径也不在持久化 PATH 中，导致 `codex` 被判为未安装，控制端只能选到其他 CLI 而看不到 Codex 客户端会话。
+- **证据**：2026-12-16 本机实测 `codex.exe` 位于 `C:\Program Files\WindowsApps\OpenAI.Codex_26.1212.4238.0_x64__2p2nqsd0c76g0\app\resources\codex.exe`（`--version` 输出 `codex-cli 0.178.0-alpha.5`）；HKCU AppModel `Packages\OpenAI.Codex_26.1212.4238.0_x64__2p2nqsd0c76g0` 含 `PackageRootFolder`；剥离 PATH 中 Codex 目录后 `Detect` 仍返回 `Available=true` 且能力探测成功；新增 `TestCodexAppxResourceDirsOrdersNewestAndSkipsOtherPackages` 与 `TestExtraSearchDirsIncludesCodexClientBundledLocations`。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：跨平台 Agent 探测必须把“独立 CLI”和“桌面客户端内置 CLI”一视同仁地纳入搜索目录，并区分普通用户（注册表 `PackageRootFolder`）与 LocalSystem/管理员（枚举 WindowsApps）两种可访问性；客户端会话与 CLI 会话统一通过 Codex SQLite/rollout 扫描与 `origin` 标签呈现，不能用二进制可用性反向过滤历史。
+
+### L-181 FFmpeg wallclock+VFR 的 Y4M 集成测试必须等待编码器启动并留足帧间隔
+
+- **规则**：使用 `-use_wallclock_as_timestamps 1` 与 `-fps_mode vfr` 的真实 FFmpeg Y4M stdin 集成测试，必须在写入帧前等待编码器进程启动并阻塞在 stdin（当前测试预热 500ms），且相邻帧间隔要显著大于目标帧间隔（当前 100ms）；失败断言必须附带 stderr。
+- **原因**：wallclock 时间戳在 FFmpeg 读取输入包时采样；若 FFmpeg 启动慢，测试写入的多个帧先堆积在 stdin 管道中，随后被连续读入并获得相同/过近时间戳，`-fps_mode vfr` 会为消除重复时间戳丢弃一帧，导致与产品逻辑无关的 `2/3 frames` 假失败。
+- **证据**：2026-12-16 本地 `go test -count=20 -run TestVideoRawAndY4MPipePreserveFrameZero ./internal/agentapp` 出现 7 次失败（另一次 `-count=50` 出现 1 次），stderr 为空；临时诊断在 4 个并发进程下于第 32–87 次迭代复现且输出 IVF PTS 恒为 `[0 1]`，0ms 间隔可立即稳定复现；改为 250ms 启动等待 + 50ms 帧间隔后 4×50 次并发运行通过，随后再放宽到 500ms 启动等待 + 100ms 帧间隔并做 4 路并发重复验证。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：真实编码器集成测试应显式同步进程启动与输入节奏，不把测试端的管道背压/调度抖动当成编码器丢帧回归；若需验证 Frame #0 不被 `-fflags nobuffer` 丢弃，保持真实生产参数并给足启动与帧间隔余量。
 
 
