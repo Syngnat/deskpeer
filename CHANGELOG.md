@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.1.36
+
+### 中文
+
+- **优化**：Windows 端将独立后台代理合并入主程序，安装目录不再包含单独的后台代理可执行文件，大幅降低火绒等杀毒软件误报并减小安装包体积，旧版在线升级与系统服务自动无感迁移。
+- **修复**：修复 Windows 在线更新时因安全软件拦截暂存文件或目录占用导致主程序消失、快捷方式失效的问题，升级前自动校验文件完整性，异常时自动保留或还原旧版本，绝不误删现有安装。
+- **修复**：修复 Windows 回退至兼容采集模式时拖拽窗口卡顿如幻灯片且帧率虚高的问题，显著提升操作跟手度并在会话诊断中明确提示当前采集模式与恢复建议。
+- **新增**：客户端「安全与托管」设置与远程会话工具栏现支持自由切换断开自动锁屏的生效方式（全局生效或每次单独选择），三套桌面主题均同步支持并实时联动。
+
+#### 技术细节
+
+- Windows 单主程序多模式合并与反误报优化（L-173）：将 `cmd/deskpeer-agent` 核心实现抽取至 `internal/agentapp`（保留 `cmd/deskpeer-agent` 薄入口以维持 macOS `DeskPeerAgent.app` 与 Linux 独立代理兼容，并将 `dpi_windows.go` 改为在 `agentapp.Run` 内按需启用），`cmd/deskpeer` 在入口抢先分发 `--agent` 与 `lock-screen` 子模式；Windows 打包不再生成 `deskpeer-agent.exe`（`cmd/deskpeer-buildprep` 同步清理残留并为 `deskpeer-service.exe` 保留符号表以降低剥离符号启发式误报）；`internal/autostart`、`internal/screenlock`、`cmd/deskpeer/managed_agent`、`cmd/deskpeer-service` 与 NSIS 安装脚本全面切换至 `DeskPeer.exe --agent`，并对 `v0.1.35` 在线升级后仍指向旧 `deskpeer-agent.exe` 的 SCM 系统服务与开机自启注册表项实现自动无感迁移。
+
+- Windows 目录内在线自更新 6 层防“自卸载”加固（L-172）：`internal/updatecache/{selfupdate,selfupdate_swap}.go` 新增解压后全量体积 + SHA-256 校验（`verifyExtractedFiles`）、大小写无关且硬保护核心可执行文件的修剪逻辑（`isProtectedInstallEntry`）、目录/资源先行且主程序 `DeskPeer.exe` 最后换位的有序替换（`orderSwapEntries`）、遇 Windows 句柄锁降级递归逐文件覆盖（`swapDirectoryInPlace`）、非破坏性回滚与换位后核心二进制 SHA-256 复验（`verifyPlacedCoreExecutables`），并在 Windows 上保留核心旧版备份至下次启动校验通过后再清理；`CleanStagingLeftovers`、`prepareStagingDir`、桌面端 `restartForUpdate`/`remote_update_host` 与 `deskpeer-agent` 远程更新退出前均接入 `VerifyOrRecoverExecutable` 自动校验与灾难还原。
+- Windows GDI 兼容采集节拍与重复帧队头阻塞修复（L-171）：`gdiCapturePacer.markCapturedAt` 改为锚定采集开始时刻推进下帧截止时间，超预算时零休眠续采；`runNativeEncodeLoopPipelined` 对轮询采集源（`IsPollingCapture() == true`）跳过高刷降频与 60 fps 合成重复帧（仅在空闲超过 `250ms` 保活兜底），`pumpPollingWarmStreamFrames` 去除 `gdi-nv12`/`gdi-yuv420p` 预读空睡并以原始管道丢帧门槛避免把 GDI 采集上限误判为 CPU 编码不足；会话诊断新增 GDI 兼容采集 `Capture Hint`。
+- 断开自动锁屏“全局生效 / 每次单独选”双向切换与 `L-028` 布局稳定修复：`LocalUIPrefs` 新增 `AutoLockScope`（默认 `global`，兼容存量用户行为），在设置页（`12T`、`N4`、`极简`）与远程会话操作弹窗双向联动同步 `AccountPreferences`、`host-policy.json` 及活跃桌面会话，`Control.OnOpen` 改为仅在显式开启时下发 `ControlLockOnDisconnect(true)`（不误覆盖宿主机本地策略），重连保留单次开关态并处理仅观看权限切换；同步修复 N4 `RoleListRow` 选中态 1px→2px 描边跳动（`theme_n4.go`）。
+
+### English
+
+- **Improved**: consolidated the Windows background host agent into the main DeskPeer app binary, shrinking installer size and reducing antivirus false positives while migrating existing services and autostart seamlessly.
+- **Fixed**: prevented Windows in-place updates from removing the app or breaking shortcuts when antivirus quarantines staged files or holds directory locks; updates now verify files and auto-restore the previous build on error.
+- **Fixed**: eliminated slide-show window dragging and inflated FPS readouts when Windows hosts fall back to compatibility capture mode, and added clear capture mode hints to Session Diagnostics.
+- **Added**: added a Global vs. Per-session toggle for auto-lock on disconnect in Desktop Settings and the remote session toolbar across all three desktop themes, with live two-way sync.
+
+#### Technical Details
+
+- Windows unified single-binary multi-mode agent (L-173): extracted `cmd/deskpeer-agent` into `internal/agentapp` (keeping `cmd/deskpeer-agent` as a thin wrapper for macOS `DeskPeerAgent.app` and Linux standalone agent builds, and moving Windows DPI awareness init into `agentapp.Run`), dispatched `DeskPeer.exe --agent` and `lock-screen` before GUI initialization in `cmd/deskpeer/main.go`, stopped shipping standalone `deskpeer-agent.exe` on Windows (and retained Go symbols on `deskpeer-service.exe`), updated `internal/autostart`, `internal/screenlock`, `cmd/deskpeer/managed_agent`, `cmd/deskpeer-service`, NSIS installer, and release CI checks, and added automatic SCM & Run-key migration for existing `v0.1.35` online upgrades.
+
+- Windows self-updater 6-layer anti-uninstall hardening (L-172): added pre-swap size + SHA-256 verification (`verifyExtractedFiles`), case-insensitive core executable protection (`isProtectedInstallEntry`), primary-executable-last swap ordering (`orderSwapEntries`), recursive per-file merge fallback for locked directories (`swapDirectoryInPlace`), non-destructive rollback with post-swap SHA-256 re-verification (`verifyPlacedCoreExecutables`), Windows backup retention until next healthy boot, and pre-restart `VerifyOrRecoverExecutable` recovery across `cmd/deskpeer` and `cmd/deskpeer-agent`.
+- Windows GDI polling cadence & repeat-frame head-of-line blocking fix (L-171): anchored `gdiCapturePacer.markCapturedAt` to capture start time with zero idle penalty on slow 2K/4K `BitBlt`, disabled 60 fps synthetic repeat flooding on `IsPollingCapture()` sources in `runNativeEncodeLoopPipelined` (keeping 250ms idle keepalive), removed `rawFramePacer` pre-read sleep via `pumpPollingWarmStreamFrames`, gated GDI raw-pipe throughput step-down on actual pipe drops, and added GDI `Capture Hint` to diagnostics.
+- Global vs. per-session auto-lock on disconnect & N4 `L-028` border-width fix: added `LocalUIPrefs.AutoLockScope` (`global` default / `session`) with two-way controls in Desktop Settings and Session Actions across `12T`, `N4`, and `Minimal`, preserved host `host-policy.json` on `Control.OnOpen` when controller starts OFF, preserved per-session lock across tab reconnects, guarded view-only (`!Keyboard`) transitions, and kept N4 `RoleListRow` selected borders fixed at 1px (`theme_n4.go`).
+
 ## 0.1.35
 
 ### 中文
