@@ -13,6 +13,7 @@ import (
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/display"
+	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -360,28 +361,91 @@ func TestFullscreenHandleDragTopLeftRightNeverBottomAndSideExpandIn12TAndN4(t *t
 	}
 }
 
-func TestSessionLockOnDisconnectMovedFromSettingsToControlsIn12TAndN4(t *testing.T) {
-	for _, preset := range []string{PresetID12T, PresetIDN4} {
+func TestSessionLockOnDisconnectGlobalAndPerSessionIn12TN4AndMinimal(t *testing.T) {
+	for _, preset := range []string{PresetID12T, PresetIDN4, PresetIDMinimal} {
 		t.Run(preset, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("DESKPEER_UI_PREFS_PATH", filepath.Join(dir, "ui-prefs.json"))
+			policyPath := filepath.Join(dir, "host-policy.json")
+			t.Setenv("DESKPEER_HOST_POLICY_PATH", policyPath)
+
 			fs := false
 			a, cs := newFullscreenChromeTestApp(t, preset, &fs)
+			a.localPrefs.AutoLockScope = autoLockScopeGlobal
 			a.activeNav = navSettings
 			a.settingsCategory = settingsCatSecurity
 
-			// 1. Settings Security & Hosting no longer exposes the global auto-lock toggle.
-			settingsTT := ui.NewTesterWith(a.view, 1180, 760, ui.TesterOptions{
-				Preferences: ui.Preferences{ReduceMotion: true},
-			})
-			if settingsTT.HasText("Auto-lock on disconnect") || settingsTT.HasText("Auto-lock screen on disconnect") {
-				t.Fatalf("%s: Auto-lock on disconnect should be moved out of Settings; texts=%v", preset, settingsTT.Texts())
-			}
-
-			// 2. Session Controls/Actions popover exposes per-session Auto-lock on disconnect (defaults OFF).
 			var sent []protocol.ControlMessage
 			cs.controlSendFn = func(msg protocol.ControlMessage) error {
 				sent = append(sent, msg)
 				return nil
 			}
+
+			// 1. Settings Security & Hosting exposes scope selector + Auto-lock screen on disconnect.
+			settingsTT := ui.NewTesterWith(a.view, 1180, 760, ui.TesterOptions{
+				Preferences: ui.Preferences{ReduceMotion: true},
+			})
+			for _, wantText := range []string{"Auto-lock scope", "Global", "Per session", "Auto-lock screen on disconnect"} {
+				if !settingsTT.HasText(wantText) {
+					t.Fatalf("%s: expected %q in Settings; texts=%v", preset, wantText, settingsTT.Texts())
+				}
+			}
+
+			// Toggle global auto-lock ON in Settings -> updates account pref, host policy, and active session.
+			if err := settingsTT.Click("Auto-lock screen on disconnect"); err != nil {
+				t.Fatalf("%s: toggle Settings Auto-lock ON: %v", preset, err)
+			}
+			if !a.accountPrefs.AutoLockOnDisconnect || !a.effectiveGlobalAutoLockOnDisconnect() {
+				t.Fatalf("%s: expected global AutoLockOnDisconnect=true after Settings toggle", preset)
+			}
+			if !cs.lockOnDisconnect.Load() {
+				t.Fatalf("%s: expected active desktop session to sync lockOnDisconnect=true in global mode", preset)
+			}
+			if len(sent) != 1 || sent[0].Type != protocol.ControlLockOnDisconnect || sent[0].Enabled == nil || !*sent[0].Enabled {
+				t.Fatalf("%s: sent after Settings ON = %+v, want [ControlLockOnDisconnect(true)]", preset, sent)
+			}
+			pol, err := hostsession.LoadPolicy(policyPath)
+			if err != nil || !pol.AutoLockOnDisconnect {
+				t.Fatalf("%s: host policy after global ON = (%+v, %v), want AutoLockOnDisconnect=true", preset, pol, err)
+			}
+
+			// Layout stability (L-028): switching Per session <-> Global in Settings
+			// (which flips the auto-lock toggle between disabled/OFF and enabled/ON)
+			// must not shift sibling rows vertically.
+			siblingLabel := "Host privacy blackout screen"
+			if preset == PresetIDN4 {
+				siblingLabel = "Default privacy blackout curtain"
+			}
+			if err := settingsTT.Click("Per session"); err != nil {
+				t.Fatalf("%s: click Per session in Settings: %v", preset, err)
+			}
+			if a.autoLockScope() != autoLockScopeSession {
+				t.Fatalf("%s: autoLockScope = %q, want %q", preset, a.autoLockScope(), autoLockScopeSession)
+			}
+			sibSession, ok := settingsTT.Find(siblingLabel)
+			if !ok {
+				t.Fatalf("%s: missing sibling label %q in Per session mode", preset, siblingLabel)
+			}
+			pol, err = hostsession.LoadPolicy(policyPath)
+			if err != nil || pol.AutoLockOnDisconnect {
+				t.Fatalf("%s: host policy after Per session = (%+v, %v), want AutoLockOnDisconnect=false", preset, pol, err)
+			}
+			// Switch back to Global from Settings so session popover starts in Global mode.
+			if err := settingsTT.Click("Global"); err != nil {
+				t.Fatalf("%s: click Global in Settings: %v", preset, err)
+			}
+			if !a.effectiveGlobalAutoLockOnDisconnect() {
+				t.Fatalf("%s: switching back to Global should restore effective global ON", preset)
+			}
+			sibGlobal, ok := settingsTT.Find(siblingLabel)
+			if !ok {
+				t.Fatalf("%s: missing sibling label %q in Global mode", preset, siblingLabel)
+			}
+			if sibSession.Y != sibGlobal.Y {
+				t.Fatalf("%s: sibling %q shifted vertically on scope switch: %.1f -> %.1f", preset, siblingLabel, sibSession.Y, sibGlobal.Y)
+			}
+
+			// 2. Session Controls/Actions popover exposes Auto-lock on disconnect + [Global | This session].
 			sessionTT := ui.NewTesterWith(a.sessionView, 1280, 800, ui.TesterOptions{
 				Preferences: ui.Preferences{ReduceMotion: true},
 			})
@@ -392,33 +456,74 @@ func TestSessionLockOnDisconnectMovedFromSettingsToControlsIn12TAndN4(t *testing
 			if err := sessionTT.Click(controlsLabel); err != nil {
 				t.Fatalf("%s: open session controls popover: %v", preset, err)
 			}
-			if !sessionTT.HasText("Auto-lock on disconnect") {
-				t.Fatalf("%s: expected Auto-lock on disconnect inside session controls popover; texts=%v", preset, sessionTT.Texts())
-			}
-			if cs.lockOnDisconnect.Load() {
-				t.Fatalf("%s: expected per-session lockOnDisconnect=false initially", preset)
-			}
-
-			// Toggle ON -> sends ControlLockOnDisconnect(true).
-			if err := sessionTT.Click("Auto-lock on disconnect"); err != nil {
-				t.Fatalf("%s: toggle Auto-lock on disconnect ON: %v", preset, err)
-			}
-			if !cs.lockOnDisconnect.Load() {
-				t.Fatalf("%s: expected lockOnDisconnect=true after toggling ON", preset)
-			}
-			if len(sent) != 1 || sent[0].Type != protocol.ControlLockOnDisconnect || sent[0].Enabled == nil || !*sent[0].Enabled {
-				t.Fatalf("%s: sent control messages after ON = %+v, want [ControlLockOnDisconnect(true)]", preset, sent)
+			for _, wantText := range []string{"Auto-lock on disconnect", "Global", "This session"} {
+				if !sessionTT.HasText(wantText) {
+					t.Fatalf("%s: expected %q inside session controls popover; texts=%v", preset, wantText, sessionTT.Texts())
+				}
 			}
 
-			// Toggle OFF -> sends ControlLockOnDisconnect(false).
+			// Toggle OFF in Global mode inside Session Controls -> turns off both session and global setting.
 			if err := sessionTT.Click("Auto-lock on disconnect"); err != nil {
-				t.Fatalf("%s: toggle Auto-lock on disconnect OFF: %v", preset, err)
+				t.Fatalf("%s: toggle Auto-lock OFF in global mode: %v", preset, err)
 			}
-			if cs.lockOnDisconnect.Load() {
-				t.Fatalf("%s: expected lockOnDisconnect=false after toggling OFF", preset)
+			if cs.lockOnDisconnect.Load() || a.accountPrefs.AutoLockOnDisconnect {
+				t.Fatalf("%s: expected both session and global AutoLockOnDisconnect=false", preset)
 			}
 			if len(sent) != 2 || sent[1].Type != protocol.ControlLockOnDisconnect || sent[1].Enabled == nil || *sent[1].Enabled {
-				t.Fatalf("%s: sent control messages after OFF = %+v, want second ControlLockOnDisconnect(false)", preset, sent)
+				t.Fatalf("%s: sent after global OFF = %+v, want second ControlLockOnDisconnect(false)", preset, sent)
+			}
+
+			// Switch to "This session" inside Session Controls -> toggling ON only affects this session.
+			if err := sessionTT.Click("This session"); err != nil {
+				t.Fatalf("%s: click This session in popover: %v", preset, err)
+			}
+			if a.autoLockScope() != autoLockScopeSession {
+				t.Fatalf("%s: expected scope=session after clicking This session", preset)
+			}
+			if err := sessionTT.Click("Auto-lock on disconnect"); err != nil {
+				t.Fatalf("%s: toggle Auto-lock ON in per-session mode: %v", preset, err)
+			}
+			if !cs.lockOnDisconnect.Load() {
+				t.Fatalf("%s: expected cs.lockOnDisconnect=true in per-session mode", preset)
+			}
+			if a.accountPrefs.AutoLockOnDisconnect || a.effectiveGlobalAutoLockOnDisconnect() {
+				t.Fatalf("%s: per-session toggle must not mutate global AutoLockOnDisconnect", preset)
+			}
+			if len(sent) != 3 || sent[2].Type != protocol.ControlLockOnDisconnect || sent[2].Enabled == nil || !*sent[2].Enabled {
+				t.Fatalf("%s: sent after per-session ON = %+v, want third ControlLockOnDisconnect(true)", preset, sent)
+			}
+
+			// Switching from "This session" (ON) -> "Global" promotes ON to global so it doesn't silently flip off.
+			if err := sessionTT.Click("Global"); err != nil {
+				t.Fatalf("%s: switch back to Global from session popover: %v", preset, err)
+			}
+			if a.autoLockScope() != autoLockScopeGlobal || !a.accountPrefs.AutoLockOnDisconnect || !cs.lockOnDisconnect.Load() {
+				t.Fatalf("%s: expected Global promotion to keep ON globally (scope=%q global=%v session=%v)",
+					preset, a.autoLockScope(), a.accountPrefs.AutoLockOnDisconnect, cs.lockOnDisconnect.Load())
+			}
+
+			// Initial Control.OnOpen sync must NOT send false (preserves host host-policy.json),
+			// and view-only (!Keyboard) permission changes must clear and later re-sync global ON.
+			sent = nil
+			cs.lockOnDisconnect.Store(false)
+			cs.syncInitialLockOnDisconnectControl()
+			if len(sent) != 0 {
+				t.Fatalf("%s: initial sync with lockOnDisconnect=false must not override host policy, got %+v", preset, sent)
+			}
+			cs.lockOnDisconnect.Store(true)
+			cs.syncInitialLockOnDisconnectControl()
+			if len(sent) != 1 || sent[0].Enabled == nil || !*sent[0].Enabled {
+				t.Fatalf("%s: initial sync with lockOnDisconnect=true got %+v, want [true]", preset, sent)
+			}
+			cs.setPermissions(protocol.Permissions{Screen: true, Keyboard: false})
+			if cs.lockOnDisconnect.Load() {
+				t.Fatalf("%s: revoking Keyboard permission must clear lockOnDisconnect", preset)
+			}
+			sent = nil
+			cs.setPermissions(protocol.Permissions{Screen: true, Keyboard: true})
+			if !cs.lockOnDisconnect.Load() || len(sent) != 1 || sent[0].Enabled == nil || !*sent[0].Enabled {
+				t.Fatalf("%s: restoring Keyboard permission under global ON must re-sync lockOnDisconnect=true, got lock=%v sent=%+v",
+					preset, cs.lockOnDisconnect.Load(), sent)
 			}
 		})
 	}

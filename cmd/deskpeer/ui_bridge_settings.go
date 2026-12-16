@@ -130,6 +130,7 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		UnattendedPINInput:      a.settingsPassword,
 		ShowUnattendedPIN:       a.showSettingsPassword,
 		AutoLockOnDisconnect:    a.accountPrefs.AutoLockOnDisconnect,
+		AutoLockScope:           a.autoLockScope(),
 		PrivacyCurtainSupported: privacyCurtainSupported(),
 		PrivacyCurtainNeedsVDD:  privacyCurtainNeedsVDD(),
 		PrivacyCurtainUsesVDD:   privacyCurtainUsesVDD(),
@@ -294,10 +295,10 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 		DisableUnattended:     a.disableUnattended,
 		SetUnattendedExternal: a.setUnattendedAllowExternal,
 		SetAutoLockOnDisconnect: func(on bool) {
-			a.syncHostAutoLockPolicy(on)
-			a.persistSettingsChange(func(next *client.AccountPreferences) {
-				next.AutoLockOnDisconnect = on
-			})
+			a.setGlobalAutoLockOnDisconnect(on, false)
+		},
+		SetAutoLockScope: func(scope string) {
+			a.setAutoLockScope(scope, nil)
 		},
 		SetPrivacyCurtainDefault: a.setPersistentHostPrivacyCurtain,
 		ToggleAutostart:          a.toggleOSAutostart,

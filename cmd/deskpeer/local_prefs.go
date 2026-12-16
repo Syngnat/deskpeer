@@ -13,7 +13,11 @@ import (
 	"syngnat.top/deskpeer/internal/updatecache"
 )
 
-const maxRecentDialCodes = 12
+const (
+	maxRecentDialCodes   = 12
+	autoLockScopeGlobal  = "global"
+	autoLockScopeSession = "session"
+)
 
 // RecentDialEntry records a recently dialed 9-digit guest share code.
 type RecentDialEntry struct {
@@ -40,6 +44,7 @@ type LocalUIPrefs struct {
 	RecentDialCodes      []RecentDialEntry         `json:"recent_dial_codes,omitempty"`
 	ReleaseChannel       string                    `json:"release_channel"`
 	AutoLockOnDisconnect bool                      `json:"auto_lock_on_disconnect"`
+	AutoLockScope        string                    `json:"auto_lock_scope,omitempty"`
 	CloseBehavior        string                    `json:"close_behavior,omitempty"`
 	SharpText444         bool                      `json:"sharp_text_444,omitempty"`
 	DecoderMode          string                    `json:"decoder_mode,omitempty"`
@@ -58,6 +63,7 @@ func defaultLocalUIPrefs() LocalUIPrefs {
 		Language:       "system",
 		AccountPrefs:   client.DefaultAccountPreferences(),
 		ReleaseChannel: "stable",
+		AutoLockScope:  autoLockScopeGlobal,
 		DecoderMode:    desktopDecoderModeAuto,
 		UpdateProxy:    updatecache.DefaultProxyConfig(),
 		DefaultChannels: DefaultDataChannels{
@@ -151,6 +157,15 @@ func saveLocalPrefsToPath(path string, prefs LocalUIPrefs) error {
 	return renameErr
 }
 
+func normalizeAutoLockScope(val string) string {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case autoLockScopeSession:
+		return autoLockScopeSession
+	default:
+		return autoLockScopeGlobal
+	}
+}
+
 func normalizeCloseBehaviorPref(val string) string {
 	switch strings.ToLower(strings.TrimSpace(val)) {
 	case "tray":
@@ -212,6 +227,7 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 	if p.AutoLockOnDisconnect && !p.AccountPrefs.AutoLockOnDisconnect {
 		p.AccountPrefs.AutoLockOnDisconnect = true
 	}
+	p.AutoLockScope = normalizeAutoLockScope(p.AutoLockScope)
 	p.Shortcuts = normalizeShortcutPrefs(p.Shortcuts)
 	p.CloseBehavior = normalizeCloseBehaviorPref(p.CloseBehavior)
 	p.DecoderMode = normalizeDesktopDecoderMode(p.DecoderMode)

@@ -47,6 +47,7 @@ type n4SessionCacheKey struct {
 	sharpText444           bool
 	swapCmdCtrl            bool
 	lockOnDisconnect       bool
+	lockOnDisconnectScope  string
 	renderedFPS            int32
 	hasMeasuredFPS         bool
 	status                 string
@@ -187,6 +188,7 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		sharpText444:           cs.sharpText444Enabled(),
 		swapCmdCtrl:            cs.swapCmdCtrl,
 		lockOnDisconnect:       cs.lockOnDisconnect.Load(),
+		lockOnDisconnectScope:  a.autoLockScope(),
 		renderedFPS:            cs.renderedFPS.Load(),
 		hasMeasuredFPS:         cs.hasMeasuredFPS.Load(),
 		status:                 cs.status,
@@ -417,7 +419,8 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.ClipboardSync = access.Clipboard && cs.clipboardSyncEnabled.Load()
 	st.SwapCmdCtrlVisible = runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl
 	st.SwapCmdCtrl = cs.swapCmdCtrl
-	st.LockOnDisconnect = cs.lockOnDisconnect.Load()
+	st.LockOnDisconnect = access.Keyboard && cs.lockOnDisconnect.Load()
+	st.LockOnDisconnectScope = a.autoLockScope()
 	st.RelativeMouseLocked = cs.isRelativeMouseLocked()
 	st.GamepadPassthrough = cs.isGamepadPassthroughEnabled()
 	st.DirectDisplayActive = cs.directDisplayActive()
@@ -726,6 +729,9 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			if cs != nil {
 				cs.setLockOnDisconnect(on)
 			}
+		},
+		SetLockOnDisconnectScope: func(scope string) {
+			a.setAutoLockScope(scope, cs)
 		},
 		RequestAddGuestDevice: func() {
 			if cs != nil && a.canRequestAddGuestSession(cs) {

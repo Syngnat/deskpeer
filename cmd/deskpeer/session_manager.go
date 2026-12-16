@@ -621,33 +621,36 @@ func (a *app) reconnectSessionTab(cs *controllerSession, forceTURN bool) {
 	guestLocalID := cs.getLocalID()
 	guestAPI := cs.guestClient
 	viewOnly := cs.localViewOnly.Load()
+	prevLockOnDisconnect := cs.lockOnDisconnect.Load()
 
 	a.pendingShellID = shellID
 	if guestMode {
 		a.startSessionInTab(sessionStartParams{
-			attempt:         1,
-			targetOverride:  &targetDev,
-			pinOverride:     pin,
-			unattended:      pin != "",
-			sessionKind:     kind,
-			replaceTabID:    replaceID,
-			forceGuestMode:  true,
-			guestLocalID:    guestLocalID,
-			guestClient:     guestAPI,
-			forceRelayState: forceTURN,
-			viewOnly:        viewOnly,
+			attempt:               1,
+			targetOverride:        &targetDev,
+			pinOverride:           pin,
+			unattended:            pin != "",
+			sessionKind:           kind,
+			replaceTabID:          replaceID,
+			forceGuestMode:        true,
+			guestLocalID:          guestLocalID,
+			guestClient:           guestAPI,
+			forceRelayState:       forceTURN,
+			viewOnly:              viewOnly,
+			initialLockOnDisconnect: &prevLockOnDisconnect,
 		})
 		return
 	}
 	a.startSessionInTab(sessionStartParams{
-		attempt:         1,
-		targetID:        targetID,
-		pinOverride:     pin,
-		unattended:      pin != "",
-		sessionKind:     kind,
-		replaceTabID:    replaceID,
-		forceRelayState: forceTURN,
-		viewOnly:        viewOnly,
+		attempt:                 1,
+		targetID:                targetID,
+		pinOverride:             pin,
+		unattended:              pin != "",
+		sessionKind:             kind,
+		replaceTabID:            replaceID,
+		forceRelayState:         forceTURN,
+		viewOnly:                viewOnly,
+		initialLockOnDisconnect: &prevLockOnDisconnect,
 	})
 }
 
@@ -935,8 +938,9 @@ type sessionStartParams struct {
 	forceGuestMode  bool
 	guestLocalID    string
 	guestClient     *client.Client
-	forceRelayState bool
-	viewOnly        bool
+	forceRelayState         bool
+	viewOnly                bool
+	initialLockOnDisconnect *bool
 }
 
 func logTabEvent(cs *controllerSession, msg string) {
