@@ -146,6 +146,123 @@ func bgraToNV12ScaledRows(src []byte, srcW, srcH int, dst []byte, dstW, dstH, st
 	}
 }
 
+func bgraToYUV420PScaled(src []byte, srcW, srcH int, dst []byte, dstW, dstH int) {
+	if dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0 || (dstW&1) != 0 || (dstH&1) != 0 {
+		return
+	}
+	if srcW == dstW && srcH == dstH {
+		runParallelScaledRows(dstW, dstH, true, func(startY, endY int) {
+			bgraToYUV420PExactRows(src, dst, dstW, dstH, startY, endY)
+		})
+		return
+	}
+	runParallelScaledRows(dstW, dstH, true, func(startY, endY int) {
+		bgraToYUV420PScaledRows(src, srcW, srcH, dst, dstW, dstH, startY, endY)
+	})
+}
+
+func bgraToYUV420PExactRows(src, dst []byte, w, h, startY, endY int) {
+	stride := w * 4
+	ySize := w * h
+	halfW := w >> 1
+	uvPlaneSize := halfW * (h >> 1)
+	if len(src) < stride*h || len(dst) < ySize+2*uvPlaneSize {
+		return
+	}
+	yPlane := dst[:ySize]
+	uPlane := dst[ySize : ySize+uvPlaneSize]
+	vPlane := dst[ySize+uvPlaneSize : ySize+2*uvPlaneSize]
+	for y := startY; y < endY; y += 2 {
+		s0 := src[y*stride : (y+1)*stride]
+		s1 := src[(y+1)*stride : (y+2)*stride]
+		y0 := yPlane[y*w : (y+1)*w]
+		y1 := yPlane[(y+1)*w : (y+2)*w]
+		uRow := uPlane[(y>>1)*halfW : ((y>>1)+1)*halfW]
+		vRow := vPlane[(y>>1)*halfW : ((y>>1)+1)*halfW]
+		_ = uRow[halfW-1]
+		_ = vRow[halfW-1]
+		for x := 0; x < w; x += 2 {
+			sx := x << 2
+			cx := x >> 1
+			_ = s0[sx+6]
+			_ = s1[sx+6]
+			_ = y0[x+1]
+			_ = y1[x+1]
+
+			b0 := int(s0[sx])
+			g0 := int(s0[sx+1])
+			r0 := int(s0[sx+2])
+			y0[x] = byte(((47*r0 + 157*g0 + 16*b0 + 128) >> 8) + 16)
+			uRow[cx] = byte(((-26*r0 - 86*g0 + 112*b0 + 128) >> 8) + 128)
+			vRow[cx] = byte(((112*r0 - 102*g0 - 10*b0 + 128) >> 8) + 128)
+
+			b1 := int(s0[sx+4])
+			g1 := int(s0[sx+5])
+			r1 := int(s0[sx+6])
+			y0[x+1] = byte(((47*r1 + 157*g1 + 16*b1 + 128) >> 8) + 16)
+
+			b2 := int(s1[sx])
+			g2 := int(s1[sx+1])
+			r2 := int(s1[sx+2])
+			y1[x] = byte(((47*r2 + 157*g2 + 16*b2 + 128) >> 8) + 16)
+
+			b3 := int(s1[sx+4])
+			g3 := int(s1[sx+5])
+			r3 := int(s1[sx+6])
+			y1[x+1] = byte(((47*r3 + 157*g3 + 16*b3 + 128) >> 8) + 16)
+		}
+	}
+}
+
+func bgraToYUV420PScaledRows(src []byte, srcW, srcH int, dst []byte, dstW, dstH, startY, endY int) {
+	srcStride := srcW * 4
+	ySize := dstW * dstH
+	halfW := dstW >> 1
+	uvPlaneSize := halfW * (dstH >> 1)
+	if len(dst) < ySize+2*uvPlaneSize {
+		return
+	}
+	yPlane := dst[:ySize]
+	uPlane := dst[ySize : ySize+uvPlaneSize]
+	vPlane := dst[ySize+uvPlaneSize : ySize+2*uvPlaneSize]
+	for y := startY; y < endY; y++ {
+		sy := y * srcH / dstH
+		sRow := sy * srcStride
+		dRow := y * dstW
+		for x := 0; x < dstW; x++ {
+			sx := x * srcW / dstW
+			off := sRow + sx*4
+			b := int(src[off])
+			g := int(src[off+1])
+			r := int(src[off+2])
+			yVal := ((47*r + 157*g + 16*b + 128) >> 8) + 16
+			if yVal < 16 {
+				yVal = 16
+			} else if yVal > 235 {
+				yVal = 235
+			}
+			yPlane[dRow+x] = byte(yVal)
+			if (y&1) == 0 && (x&1) == 0 {
+				uVal := ((-26*r - 86*g + 112*b + 128) >> 8) + 128
+				vVal := ((112*r - 102*g - 10*b + 128) >> 8) + 128
+				if uVal < 16 {
+					uVal = 16
+				} else if uVal > 240 {
+					uVal = 240
+				}
+				if vVal < 16 {
+					vVal = 16
+				} else if vVal > 240 {
+					vVal = 240
+				}
+				uvOff := (y>>1)*halfW + (x >> 1)
+				uPlane[uvOff] = byte(uVal)
+				vPlane[uvOff] = byte(vVal)
+			}
+		}
+	}
+}
+
 func scaleBGRAScaled(src []byte, srcW, srcH int, dst []byte, dstW, dstH int) {
 	if dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0 {
 		return

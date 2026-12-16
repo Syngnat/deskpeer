@@ -20,6 +20,7 @@ var (
 	startDarwinDisplayStream        = capture.StartDisplayStream
 	startDarwinDisplayStreamFormat  = capture.StartDisplayStreamWithFormat
 	startDarwinDisplayStreamOptions = capture.StartDisplayStreamWithOptions
+	startDarwinDisplayStreamPlanar  = capture.StartDisplayStreamPlanarYUV420
 	darwinSCKRetryDelay             = 300 * time.Millisecond
 	darwinSCKRetryElapsedLimit      = 2500 * time.Millisecond
 )
@@ -148,6 +149,10 @@ func shouldRetryDarwinSCKError(err error) bool {
 }
 
 func openDarwinSCKEntry(ctx context.Context, monitorID, width, height, fps int, hideCursor, chroma444, bt601 bool) (*cachedDarwinStream, error) {
+	return openDarwinSCKEntryWithPlanar(ctx, monitorID, width, height, fps, hideCursor, chroma444, bt601, false)
+}
+
+func openDarwinSCKEntryWithPlanar(ctx context.Context, monitorID, width, height, fps int, hideCursor, chroma444, bt601, planarYUV420 bool) (*cachedDarwinStream, error) {
 	var (
 		stream *capture.DisplayStream
 		err    error
@@ -162,6 +167,8 @@ func openDarwinSCKEntry(ctx context.Context, monitorID, width, height, fps int, 
 			stream, err = startDarwinDisplayStreamFormat(ctx, monitorID, width, height, fps, hideCursor, true)
 		} else if bt601 {
 			stream, err = startDarwinDisplayStreamOptions(ctx, monitorID, width, height, fps, hideCursor, false, true)
+		} else if planarYUV420 {
+			stream, err = startDarwinDisplayStreamPlanar(ctx, monitorID, width, height, fps, hideCursor)
 		} else {
 			stream, err = startDarwinDisplayStream(ctx, monitorID, width, height, fps, hideCursor)
 		}
@@ -237,11 +244,9 @@ func startVideoCaptureWithRelayCap(
 		}
 	}
 	if allowNativeCapture && shouldUseScreenCaptureKitStream() {
-		inputPixFmt := "nv12"
-		if chroma444 {
-			inputPixFmt = "bgra"
-		}
+		inputPixFmt := darwinSCKRawPipeFormat(encoder, chroma444)
 		bt601 := !chroma444 && encoder == "libvpx"
+		planarYUV420 := inputPixFmt == "yuv420p"
 		key := warmCaptureKey{
 			monitorID:   monitor.ID,
 			bounds:      monitor.Bounds,
@@ -255,7 +260,7 @@ func startVideoCaptureWithRelayCap(
 		entry, seedFrame := cache.getIfMatch(key)
 		var err error
 		if entry == nil {
-			entry, err = openDarwinSCKEntry(ctx, monitor.ID, width, height, fps, hideCursor, chroma444, bt601)
+			entry, err = openDarwinSCKEntryWithPlanar(ctx, monitor.ID, width, height, fps, hideCursor, chroma444, bt601, planarYUV420)
 			if err == nil && cache != nil {
 				cache.store(key, entry)
 			}

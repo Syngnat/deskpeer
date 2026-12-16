@@ -21,6 +21,37 @@ func shouldUseWindowsDXGINV12Pipe(encoder string, chroma444 bool, width, height 
 	return width >= 2 && height >= 2 && (width&1) == 0 && (height&1) == 0
 }
 
+// windowsDXGIRawPipeFormat selects the raw pixel format written to FFmpeg stdin
+// for Windows D3D11/GDI 4:2:0 pipelines. Encoders that consume planar yuv420p
+// (libsvtav1, libvpx-vp9, libaom-av1, av1_nvenc) receive planar yuv420p
+// directly (de-interleaved during staging readback / parallel GDI conversion)
+// so FFmpeg skips its single-threaded NV12->YUV420P swscale pass completely;
+// NV12 hardware encoders (av1_mf/av1_qsv/av1_amf) keep nv12.
+func windowsDXGIRawPipeFormat(encoder string, chroma444 bool, width, height int) string {
+	if !shouldUseWindowsDXGINV12Pipe(encoder, chroma444, width, height) {
+		return "bgra"
+	}
+	if videoCapturePixelFormatWithChroma(encoder, chroma444) == "yuv420p" {
+		return "yuv420p"
+	}
+	return "nv12"
+}
+
+// darwinSCKRawPipeFormat selects the raw pixel format produced by macOS
+// ScreenCaptureKit for FFmpeg stdin. BT.709 4:2:0 encoders that consume planar
+// yuv420p (libsvtav1, libvpx-vp9) receive planar yuv420p directly to skip
+// FFmpeg's NV12->YUV420P swscale filter pass; 4:4:4 keeps bgra and BT.601 VP8
+// keeps nv12.
+func darwinSCKRawPipeFormat(encoder string, chroma444 bool) string {
+	if chroma444 {
+		return "bgra"
+	}
+	if encoder != "libvpx" && videoCapturePixelFormatWithChroma(encoder, chroma444) == "yuv420p" {
+		return "yuv420p"
+	}
+	return "nv12"
+}
+
 // shouldFallbackFromD3D11NV12StartError reports whether a D3D11CaptureStream
 // open failure should fall back to BGRA DXGIDisplayStream (e.g. HDR 10-bit
 // desktop or driver lacking ID3D11VideoProcessor) rather than treating the

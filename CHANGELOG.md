@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.35
+
+### 中文
+
+- **优化**：大幅提升 2K 与 4K 分辨率下软件 AV1 编码在页面滚动、代码浏览和弹窗拖动时的帧率稳定性与文字清晰度，显著降低编码 CPU 占用并减少码率突发导致的卡顿。
+- **优化**：优化 Windows 与 macOS 被控端的视频采集直通管道，减少编码前的多余格式转换开销，进一步降低软编高帧率场景下的画面抖动与掉帧。
+
+#### 技术细节
+
+- 2K/4K 软编 `libsvtav1` 滚动运动估计断崖修复与 `8×2` 竖长 Tile 优化（L-170）：基于随包 SVT-AV1 v4.3.0 实测，修正 `resolveSVTAV1AutoSpeedForHost` 在 `> 1080p60` 且 `cpus ≥ 6` 主机上直接落入 `Fast`（`preset 12/13`，纵向滚动丢失 ME 导致多耗 16%–41% CPU、CBR 超标 34%–70% 与 `-6.3..-7.4 dB` 模糊）的问题，改为以 `Balanced`（`preset 11`）起步并在持续非滚动过载时自动降至 `Fast`（`≥ 2K` 统一 `preset 13`）；将 `≥ 2K` Motion/Gaming 模式 Tile 拓扑从 `tile-columns=2:tile-rows=2`（4×4）调整为 `tile-columns=3:tile-rows=1`（8×2 竖长 16 Tile，横向边界 3→1，2K60 急滚吞吐 `+17%`、`p95 -20%`、Y-PSNR `+0.23 dB`，通过 VideoToolbox 与 `libdav1d` 2K/4K 校验）。
+- Windows / macOS 直出平面 `yuv420p` 管道与零 `-vf` 直通（L-170）：Windows 新增 `copyYUV420PFromStaging` / `ReadYUV420PFrame`（`dxgi-yuv420p`）与并行 `bgraToYUV420PScaled`（`gdi-yuv420p`），macOS ScreenCaptureKit 新增 `StartDisplayStreamPlanarYUV420`，在读回阶段原地解交错 UV 并通过 `videoRawStdinNeedsFilter` 在同尺寸同格式同矩阵下省略 FFmpeg `-vf`（每帧节省约 `2.0 ms/f` 编码进程 CPU）；保留 `av1_mf`/`av1_qsv`/`av1_amf`、`chroma444` 与 BT.601 `libvpx` 原路径。
+
+### English
+
+- **Improved**: significantly improved software AV1 frame pacing, scroll smoothness, and text sharpness at 2K and 4K resolutions while lowering encoder CPU load and preventing bitrate spikes during scrolling and popup drags.
+- **Improved**: streamlined Windows and macOS capture-to-encoder pipes to avoid redundant pre-encode pixel conversion, further reducing frame drops and judder at high frame rates.
+
+#### Technical Details
+
+- 2K/4K software `libsvtav1` scroll ME cliff fix & `8x2` tall tile grid (L-170): empirical benchmarks on bundled SVT-AV1 v4.3.0 showed RTC `preset >= 12` loses vertical-scroll motion estimation (+16%–41% CPU, +34%–70% CBR overrun, `-6.3..-7.4 dB` Y-PSNR vs `preset 11`); updated `resolveSVTAV1AutoSpeedForHost` to start capable hosts (`cpus >= 6`) at `Balanced` (`preset 11`) for `> 1080p60` with runtime step-down to `Fast` (`preset 13` at `>= 2K`), and switched `>= 2K` Motion/Gaming tiles from `tile-columns=2:tile-rows=2` to `tile-columns=3:tile-rows=1` (16 tall tiles, reducing horizontal tile seams from 3 to 1; verified on macOS VideoToolbox and `libdav1d` at 2K/4K).
+- Direct planar `yuv420p` raw pipes & `-vf` elision (L-170): added `copyYUV420PFromStaging` / `ReadYUV420PFrame` (`dxgi-yuv420p`), parallel `bgraToYUV420PScaled` (`gdi-yuv420p`), macOS ScreenCaptureKit `StartDisplayStreamPlanarYUV420`, and `videoRawStdinNeedsFilter` so planar BT.709 4:2:0 encoders (`libsvtav1`, `libvpx-vp9`, `av1_nvenc`) bypass FFmpeg's single-threaded NV12-to-YUV420P `swscale` pass (~2.0 ms/frame CPU saved) while preserving hardware NV12, 4:4:4, and BT.601 VP8 paths.
+
 ## 0.1.34
 
 ### 中文

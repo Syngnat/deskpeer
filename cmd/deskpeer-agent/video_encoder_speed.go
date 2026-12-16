@@ -52,11 +52,16 @@ func resolveSVTAV1AutoSpeedForHost(requested string, width, height, fps, downgra
 		effFPS = 60
 	}
 	const ref1080p60 = int64(1920) * 1080 * 60
-	if int64(width)*int64(height)*int64(effFPS) > ref1080p60 && arch != "arm64" && isMotionGamingMode(chroma444, effFPS) {
-		// On x86_64 laptops, explicit 2K60/4K60 software SVT-AV1 starts at
-		// preset 12 (Fast) instead of preset 11 (Balanced) so short 2-4s window
-		// drags or popup redraws do not dip to ~35-40 fps before the 9s
-		// throughput tracker reacts.
+	if int64(width)*int64(height)*int64(effFPS) > ref1080p60 && isMotionGamingMode(chroma444, effFPS) {
+		// Bundled SVT-AV1 v4.3.0 RTC mode (rtc=1) loses vertical-scroll motion
+		// estimation at preset >= 12, making 2K60/2K90/4K60 scrolling burn
+		// +16-28% more CPU, lose 16-41% FPS, overshoot CBR by +34-70%, and
+		// drop -6.3 to -7.1 dB Y-PSNR vs preset 11 (Balanced). Start capable
+		// hosts (>= 6 logical CPUs) at Balanced (preset 11) and only step down
+		// to Fast (preset 13) if sustained non-scroll 3D/video load drops FPS.
+		if cpus >= 6 && downgrades <= 0 {
+			return protocol.EncoderSpeedBalanced
+		}
 		return protocol.EncoderSpeedFast
 	}
 	startSpeed := autoEncoderSpeedForChroma(width, height, fps, cpus, arch, chroma444)
@@ -287,6 +292,7 @@ func rewriteSVTAV1MotionParams(params string, motion bool) string {
 		return params
 	}
 	params = strings.ReplaceAll(params, "scm=0", "scm=2")
+	params = strings.ReplaceAll(params, "tile-columns=3", "tile-columns=1")
 	params = strings.ReplaceAll(params, "tile-columns=2", "tile-columns=1")
 	params = strings.ReplaceAll(params, "tile-rows=2", "tile-rows=1")
 	return params
@@ -394,17 +400,15 @@ func rewriteSVTAV1EncoderSpeed(out []string, speed string, fps int, motionGaming
 	hasHighResTiles := false
 	for i := 0; i+1 < len(out); i++ {
 		if out[i] == "-svtav1-params" {
-			hasHighResTiles = strings.Contains(out[i+1], "tile-rows=2")
+			hasHighResTiles = strings.Contains(out[i+1], "tile-columns=3") || strings.Contains(out[i+1], "tile-rows=2")
 			break
 		}
 	}
 	if motionGaming && speed == protocol.EncoderSpeedFast && hasHighResTiles {
-		// On high-pixel-rate 2K90+/4K60+ software SVT-AV1 streams, preset 13
-		// matches preset 12 Y-PSNR (46.76 vs 46.57 dB on 2K90 scrolling text)
-		// while delivering +10-24% higher encode FPS.
-		if fps >= 90 || extractVideoWidthFromArgs(out) >= 3840 {
-			preset = 13
-		}
+		// At >= 2K, Fast mode serves sustained non-scroll 3D/game/video load
+		// where preset 13 strictly outperforms preset 12 (+16% FPS, lower CPU,
+		// virtually identical Y-PSNR).
+		preset = 13
 	}
 	useMotionParams := motionGaming && preset >= 11
 	keepSCMWithTiles := speed == encoderSpeedBalancedSCM
@@ -476,7 +480,7 @@ func canAutoStepDownEncoderSpeedForBackend(requested, encoder, activeSpeed, capt
 	if captureBackend == "wayland-pipewire" {
 		return false
 	}
-	steadyNativePipe := captureBackend == "dxgi" || captureBackend == "dxgi-nv12" || captureBackend == "gdi-nv12" || captureBackend == "sck" || captureBackend == "cgdisplay"
+	steadyNativePipe := captureBackend == "dxgi" || captureBackend == "dxgi-nv12" || captureBackend == "dxgi-yuv420p" || captureBackend == "gdi-nv12" || captureBackend == "gdi-yuv420p" || captureBackend == "sck" || captureBackend == "cgdisplay"
 	if encoderRateControlUsesWallclock(encoder) && !steadyNativePipe {
 		return false
 	}

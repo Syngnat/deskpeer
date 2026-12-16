@@ -105,11 +105,12 @@ type d3d11ReadReq struct {
 }
 
 type d3d11NV12ReadReq struct {
-	out       []byte
-	timeoutMs uint32
-	got       bool
-	err       error
-	done      chan struct{}
+	out          []byte
+	timeoutMs    uint32
+	planarYUV420 bool
+	got          bool
+	err          error
+	done         chan struct{}
 }
 
 type d3d11BlackProbeReq struct {
@@ -303,6 +304,18 @@ func (s *D3D11CaptureStream) NV12FrameSize() int {
 // (BT.709 limited-range) + scaling + cursor compositing via VideoProcessorBlt,
 // and copies the resulting NV12 surface (2.67x smaller than BGRA) into out.
 func (s *D3D11CaptureStream) ReadNV12Frame(out []byte, timeoutMs uint32) (bool, error) {
+	return s.read420Frame(out, timeoutMs, false)
+}
+
+// ReadYUV420PFrame performs the same GPU BGRA->NV12 VideoProcessorBlt capture
+// as ReadNV12Frame and de-interleaves UV directly into planar YUV420P (I420)
+// during staging readback so planar FFmpeg encoders (libsvtav1, libvpx-vp9)
+// skip their single-threaded NV12->YUV420P swscale pass completely.
+func (s *D3D11CaptureStream) ReadYUV420PFrame(out []byte, timeoutMs uint32) (bool, error) {
+	return s.read420Frame(out, timeoutMs, true)
+}
+
+func (s *D3D11CaptureStream) read420Frame(out []byte, timeoutMs uint32, planarYUV420 bool) (bool, error) {
 	if s == nil || s.closed.Load() {
 		return false, errors.New("D3D11 capture stream closed")
 	}
@@ -318,14 +331,14 @@ func (s *D3D11CaptureStream) ReadNV12Frame(out []byte, timeoutMs uint32) (bool, 
 	if s.closed.Load() {
 		return false, errors.New("D3D11 capture stream closed")
 	}
-	req := &d3d11NV12ReadReq{out: out, timeoutMs: timeoutMs, done: make(chan struct{})}
+	req := &d3d11NV12ReadReq{out: out, timeoutMs: timeoutMs, planarYUV420: planarYUV420, done: make(chan struct{})}
 	select {
 	case s.nv12ReqCh <- req:
 	case <-s.closeCh:
 		return false, errors.New("D3D11 capture stream closed")
 	}
 	// Always wait for completion so the worker never writes into caller-owned out
-	// after ReadNV12Frame returns.
+	// after ReadNV12Frame / ReadYUV420PFrame returns.
 	<-req.done
 	if s.closed.Load() {
 		return false, errors.New("D3D11 capture stream closed")
@@ -425,7 +438,7 @@ func (s *D3D11CaptureStream) runWorker(opts D3D11CaptureOptions, initDone chan<-
 				close(nreq.done)
 				return
 			}
-			nreq.got, nreq.err = s.readNV12FrameOnWorker(nreq.out, nreq.timeoutMs)
+			nreq.got, nreq.err = s.readNV12FrameOnWorker(nreq.out, nreq.timeoutMs, nreq.planarYUV420)
 			close(nreq.done)
 		case preq := <-s.probeCh:
 			if !s.closed.Load() {
@@ -1002,7 +1015,7 @@ func (s *D3D11CaptureStream) sampleBGRAMostlyBlackOnWorker() (bool, bool) {
 	return isBGRAPitchedFrameMostlyBlack(buf, pitch, s.srcWidth, s.srcHeight), true
 }
 
-func (s *D3D11CaptureStream) readNV12FrameOnWorker(out []byte, timeoutMs uint32) (bool, error) {
+func (s *D3D11CaptureStream) readNV12FrameOnWorker(out []byte, timeoutMs uint32, planarYUV420 bool) (bool, error) {
 	if s.Format != PixelFormatNV12 || s.device == nil || s.devCtx == nil {
 		return false, fmt.Errorf("D3D11 NV12 readback unavailable for format %v", s.Format)
 	}
@@ -1063,6 +1076,12 @@ func (s *D3D11CaptureStream) readNV12FrameOnWorker(out []byte, timeoutMs uint32)
 		return false, fmt.Errorf("invalid NV12 staging pitch %d for %dx%d", pitch, s.Width, s.Height)
 	}
 	src := unsafe.Slice((*byte)(mapped.PData), pitch*(s.Height+uvH))
+	if planarYUV420 {
+		if err := copyYUV420PFromStaging(out, src, pitch, s.Width, s.Height); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
 	if err := copyNV12FromStaging(out, src, pitch, s.Width, s.Height); err != nil {
 		return false, err
 	}

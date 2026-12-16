@@ -28,6 +28,11 @@ func StartDisplayStreamWithOptions(_ context.Context, _, _, _, _ int, _, _, _ bo
 	return nil, errors.New("ScreenCaptureKit stream requires CGO")
 }
 
+// StartDisplayStreamPlanarYUV420 reports that ScreenCaptureKit streaming requires CGO on macOS.
+func StartDisplayStreamPlanarYUV420(_ context.Context, _, _, _, _ int, _ bool) (*DisplayStream, error) {
+	return nil, errors.New("ScreenCaptureKit stream requires CGO")
+}
+
 // StartDisplayStreamZeroCopy reports that ScreenCaptureKit streaming requires CGO on macOS.
 func StartDisplayStreamZeroCopy(_ context.Context, _, _, _, _ int, _, _ bool) (*DisplayStream, error) {
 	return nil, errors.New("ScreenCaptureKit stream requires CGO")

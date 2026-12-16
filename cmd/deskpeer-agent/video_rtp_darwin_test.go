@@ -151,19 +151,19 @@ func TestAV1CaptureArgsUsePassthroughAndExplicitSVTAV1Rate(t *testing.T) {
 
 func TestStartVideoCaptureRetriesScreenCaptureKitOnceBeforeAvfoundation(t *testing.T) {
 	t.Setenv("DESKPEER_CAPTURE_BACKEND", "")
-	prevStream := startDarwinDisplayStream
+	prevStream := startDarwinDisplayStreamPlanar
 	prevDelay := darwinSCKRetryDelay
 	prevIndex := avfoundationScreenIndex
 	darwinSCKRetryDelay = time.Millisecond
 	avfoundationScreenIndex = func(displayIndex int) int { return displayIndex }
 	defer func() {
-		startDarwinDisplayStream = prevStream
+		startDarwinDisplayStreamPlanar = prevStream
 		darwinSCKRetryDelay = prevDelay
 		avfoundationScreenIndex = prevIndex
 	}()
 
 	attempts := 0
-	startDarwinDisplayStream = func(ctx context.Context, displayIndex, width, height, fps int, hideCursor bool) (*capture.DisplayStream, error) {
+	startDarwinDisplayStreamPlanar = func(ctx context.Context, displayIndex, width, height, fps int, hideCursor bool) (*capture.DisplayStream, error) {
 		attempts++
 		return nil, errors.New("transient SCK error")
 	}
@@ -199,13 +199,13 @@ func TestStartVideoCaptureRetriesScreenCaptureKitOnceBeforeAvfoundation(t *testi
 
 func TestStartVideoCaptureSkipsSCKRetryOnTimeoutAndPermanentErrors(t *testing.T) {
 	t.Setenv("DESKPEER_CAPTURE_BACKEND", "")
-	prevStream := startDarwinDisplayStream
+	prevStream := startDarwinDisplayStreamPlanar
 	prevDelay := darwinSCKRetryDelay
 	prevIndex := avfoundationScreenIndex
 	darwinSCKRetryDelay = time.Millisecond
 	avfoundationScreenIndex = func(displayIndex int) int { return displayIndex }
 	defer func() {
-		startDarwinDisplayStream = prevStream
+		startDarwinDisplayStreamPlanar = prevStream
 		darwinSCKRetryDelay = prevDelay
 		avfoundationScreenIndex = prevIndex
 	}()
@@ -224,7 +224,7 @@ func TestStartVideoCaptureSkipsSCKRetryOnTimeoutAndPermanentErrors(t *testing.T)
 	for _, tc := range permanentErrs {
 		t.Run(tc.name, func(t *testing.T) {
 			attempts := 0
-			startDarwinDisplayStream = func(ctx context.Context, displayIndex, width, height, fps int, hideCursor bool) (*capture.DisplayStream, error) {
+			startDarwinDisplayStreamPlanar = func(ctx context.Context, displayIndex, width, height, fps int, hideCursor bool) (*capture.DisplayStream, error) {
 				attempts++
 				return nil, tc.err
 			}
@@ -260,7 +260,7 @@ func TestStartVideoCaptureSkipsSCKRetryOnTimeoutAndPermanentErrors(t *testing.T)
 	t.Run("context_canceled", func(t *testing.T) {
 		attempts := 0
 		ctx, cancel := context.WithCancel(context.Background())
-		startDarwinDisplayStream = func(ctx context.Context, displayIndex, width, height, fps int, hideCursor bool) (*capture.DisplayStream, error) {
+		startDarwinDisplayStreamPlanar = func(ctx context.Context, displayIndex, width, height, fps int, hideCursor bool) (*capture.DisplayStream, error) {
 			attempts++
 			cancel()
 			return nil, context.Canceled
