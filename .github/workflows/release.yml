@@ -364,13 +364,13 @@ jobs:
           set -euo pipefail
           for arch in amd64 arm64; do
             test -f "build/windows-$arch/DeskPeer.exe"
-            test -f "build/windows-$arch/deskpeer-agent.exe"
+            test ! -e "build/windows-$arch/deskpeer-agent.exe"
             test -f "build/windows-$arch/deskpeer-service.exe"
             test -f "build/windows-$arch/ffmpeg/ffmpeg.exe"
             go version -m "build/windows-$arch/DeskPeer.exe" | grep -F "GOARCH=$arch"
-            go version -m "build/windows-$arch/deskpeer-agent.exe" | grep -F "GOARCH=$arch"
             go version -m "build/windows-$arch/deskpeer-service.exe" | grep -F "GOARCH=$arch"
           done
+          build/windows-amd64/DeskPeer.exe --agent status --json | grep -F '"platform": "windows"'
           for vdd_file in DeskPeerIddDriver.dll DeskPeerIddDriver.inf DeskPeerIddDriver.cat DeskPeerIddDriver.cer LICENSE.MS-PL.txt NOTICE.md; do
             test -f "build/windows-amd64/vdd/$vdd_file"
           done
@@ -397,7 +397,7 @@ jobs:
             contents="$(mktemp)"
             tar -tzf "$archive" >"$contents"
             grep -Fx "DeskPeer.exe" "$contents"
-            grep -Fx "deskpeer-agent.exe" "$contents"
+            ! grep -Fx "deskpeer-agent.exe" "$contents"
             grep -Fx "deskpeer-service.exe" "$contents"
             grep -Fx "ffmpeg/ffmpeg.exe" "$contents"
             if [ "$arch" = "amd64" ]; then
@@ -427,7 +427,6 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $expected = @(
             @{ File = 'DeskPeer.exe';         Desc = 'DeskPeer' },
-            @{ File = 'deskpeer-agent.exe';   Desc = 'DeskPeer Remote Desktop Agent' },
             @{ File = 'deskpeer-service.exe'; Desc = 'DeskPeer Unattended Access Service' }
           )
           foreach ($arch in @('amd64', 'arm64')) {

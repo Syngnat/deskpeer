@@ -218,6 +218,9 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	if hostLine := cs.hostVideoStatsDiagnosticLine(time.Now()); hostLine != "" {
 		b.WriteString(hostLine + "\n")
 	}
+	if capHint := cs.hostCaptureDiagnosticHint(); capHint != "" {
+		b.WriteString(fmt.Sprintf("- **Capture Hint**: %s\n", capHint))
+	}
 	qOverflows, decErrs, lastDecErr := cs.nativeDecodeStats()
 	if decErrs > 0 || qOverflows > 0 || lastDecErr != "" {
 		decLine := fmt.Sprintf("- **Decoder**: `%s` (queueOverflow=%d, decErr=%d", cs.decoderModeDiagnostic(), qOverflows, decErrs)

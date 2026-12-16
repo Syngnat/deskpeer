@@ -80,6 +80,7 @@ type SettingsState struct {
 	UnattendedPINInput      string
 	ShowUnattendedPIN       bool
 	AutoLockOnDisconnect    bool
+	AutoLockScope           string // "global" or "session"
 	PrivacyCurtainSupported bool
 	PrivacyCurtainNeedsVDD  bool
 	PrivacyCurtainUsesVDD   bool
@@ -148,6 +149,7 @@ type SettingsActions struct {
 	DisableUnattended         func()
 	SetUnattendedExternal     func(bool)
 	SetAutoLockOnDisconnect   func(bool)
+	SetAutoLockScope          func(string)
 	SetPrivacyCurtainDefault  func(bool)
 	ToggleAutostart           func(bool)
 	InstallWinService         func()
@@ -251,6 +253,9 @@ func (a SettingsActions) safe() SettingsActions {
 	}
 	if out.SetAutoLockOnDisconnect == nil {
 		out.SetAutoLockOnDisconnect = func(bool) {}
+	}
+	if out.SetAutoLockScope == nil {
+		out.SetAutoLockScope = func(string) {}
 	}
 	if out.SetPrivacyCurtainDefault == nil {
 		out.SetPrivacyCurtainDefault = func(bool) {}

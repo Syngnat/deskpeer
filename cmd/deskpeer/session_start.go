@@ -235,6 +235,11 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 	cs.audioSystemOn.Store(requestedPerms.AudioSystem && !cs.isNonDesktopMode())
 	cs.audioMicOn.Store(false)
 	cs.clipboardSyncEnabled.Store(requestedPerms.Clipboard && !cs.isNonDesktopMode())
+	initLock := a.effectiveGlobalAutoLockOnDisconnect()
+	if params.initialLockOnDisconnect != nil {
+		initLock = *params.initialLockOnDisconnect
+	}
+	cs.lockOnDisconnect.Store(!cs.isNonDesktopMode() && requestedPerms.Keyboard && initLock)
 	cs.permissions = requestedPerms
 	cs.initDesktopBitmap()
 	if !cs.isNonDesktopMode() {

@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"syngnat.top/deskpeer/internal/autostart"
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
@@ -358,7 +359,7 @@ func executeSession0LockConsole(cfg serviceConfig, logger *slog.Logger) (string,
 				agentExe := strings.TrimSpace(cfg.AgentPath)
 				if agentExe != "" {
 					if _, statErr := os.Stat(agentExe); statErr == nil {
-						if err := launchSession0UserLockHelper(primary, env, agentExe, `"`+agentExe+`" lock-screen`); err != nil {
+						if err := launchSession0UserLockHelper(primary, env, agentExe, autostart.BuildSubcommand(agentExe, "lock-screen")); err != nil {
 							errs = append(errs, fmt.Sprintf("agent-helper: %v", err))
 						} else if waitConsoleSessionLocked(sessionID, 1500*time.Millisecond) {
 							logger.Info("Session 0 locked console via deskpeer-agent lock-screen", "session", sessionID)

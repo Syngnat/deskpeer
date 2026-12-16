@@ -175,6 +175,21 @@ func (a *app) executeRemoteHostUpdate(cmd hostsession.RemoteUpdateCommand) {
 	a.purgeUpdateCache()
 	a.updates.installMu.Unlock()
 
+	if recovered, verr := verifyInstalledDesktopExecutable(); verr != nil || recovered {
+		errText := "updated DeskPeer executable vanished (likely quarantined by antivirus); restored previous executable — add DeskPeer install folder to antivirus exclusions and retry"
+		if verr != nil {
+			errText = verr.Error()
+		}
+		a.updates.busyPhase.Store(false)
+		a.dispatchUpdateUI(func() {
+			a.updates.phase = updateError
+			a.updates.busyPhase.Store(false)
+			a.updates.errorText = errText
+		})
+		a.writeRemoteHostUpdateStatus(cmd.RequestID, protocol.RemoteUpdatePhaseFailed, targetVer, 0, errText)
+		return
+	}
+
 	a.dispatchUpdateUI(func() {
 		a.updates.release = release
 		a.updates.signedManifest = manifest
@@ -190,6 +205,20 @@ func (a *app) executeRemoteHostUpdate(cmd hostsession.RemoteUpdateCommand) {
 	}
 	// Give local deskpeer-agent time to relay the final "restarting" status frame over WS.
 	time.Sleep(500 * time.Millisecond)
+	if recovered, verr := verifyInstalledDesktopExecutable(); verr != nil || recovered {
+		errText := "updated DeskPeer executable vanished before restart (likely quarantined by antivirus); restored previous executable — add DeskPeer install folder to antivirus exclusions and retry"
+		if verr != nil {
+			errText = verr.Error()
+		}
+		a.updates.busyPhase.Store(false)
+		a.dispatchUpdateUI(func() {
+			a.updates.phase = updateError
+			a.updates.busyPhase.Store(false)
+			a.updates.errorText = errText
+		})
+		a.writeRemoteHostUpdateStatus(cmd.RequestID, protocol.RemoteUpdatePhaseFailed, targetVer, 0, errText)
+		return
+	}
 	a.dispatchUpdateUI(func() {
 		a.restartForUpdate()
 	})

@@ -99,3 +99,24 @@ func formatHostVideoStatsLine(stats *protocol.HostVideoStats, age time.Duration)
 	}
 	return line
 }
+
+func (cs *controllerSession) hostCaptureDiagnosticHint() string {
+	if cs == nil {
+		return ""
+	}
+	return hostCaptureDiagnosticHintForStats(cs.hostVideoStats.Load())
+}
+
+func hostCaptureDiagnosticHintForStats(stats *protocol.HostVideoStats) string {
+	if stats == nil {
+		return ""
+	}
+	capMode := strings.ToLower(strings.TrimSpace(stats.Capture))
+	if capMode == "" {
+		return ""
+	}
+	if capMode == "gdi" || strings.HasPrefix(capMode, "gdi-") || capMode == "gdigrab" {
+		return tr("Host DXGI GPU capture is unavailable and fell back to GDI CPU compatibility capture (2K/4K real FPS is limited by Windows BitBlt). Reset the display driver (Win+Ctrl+Shift+B), reboot the remote PC, or install the DeskPeer Virtual Display Driver to restore 60+ fps GPU zero-copy.")
+	}
+	return ""
+}

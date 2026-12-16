@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/windows"
@@ -22,7 +23,11 @@ func setupInstall(args []string) error {
 		return fmt.Errorf("resolve executable: %w", err)
 	}
 	installDir := filepath.Dir(exe)
-	defaultAgent := filepath.Join(installDir, "deskpeer-agent.exe")
+	desktopExe := filepath.Join(installDir, "DeskPeer.exe")
+	defaultAgent := desktopExe
+	if _, statErr := os.Stat(desktopExe); statErr != nil {
+		defaultAgent = filepath.Join(installDir, "deskpeer-agent.exe")
+	}
 	defaultConfig := winlock.ServiceConfigPath()
 
 	svcArgs, skipVDD, err := resolveSetupInstallArgs(args, defaultAgent, defaultConfig)
@@ -30,13 +35,16 @@ func setupInstall(args []string) error {
 		return err
 	}
 
-	desktopExe := filepath.Join(installDir, "DeskPeer.exe")
 	if _, statErr := os.Stat(desktopExe); statErr == nil {
 		configureFirewallRule("DeskPeer", desktopExe)
 	}
 	cfg, cfgErr := parseServiceArgsAllowMissingConfig(svcArgs)
 	if cfgErr == nil {
-		configureFirewallRule("DeskPeer Agent", cfg.AgentPath)
+		if strings.EqualFold(filepath.Clean(cfg.AgentPath), filepath.Clean(desktopExe)) {
+			deleteFirewallRule("DeskPeer Agent")
+		} else {
+			configureFirewallRule("DeskPeer Agent", cfg.AgentPath)
+		}
 	}
 
 	if err := installService(svcArgs); err != nil {

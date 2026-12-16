@@ -126,13 +126,31 @@ func CheckSignedManifest(ctx context.Context, src *ResumableSource, currentVersi
 // InstallSignedArchive downloads manifest.URL via src, verifies exact byte length
 // and Ed25519 signature over its SHA-256 digest using pubKeyB64, extracts the
 // tar.gz archive safely into the fixed targetDir/.update-staging/app directory,
-// and atomically swaps its entries into targetDir.
+// verifies extracted file integrity against antivirus removal, and atomically
+// swaps its entries into targetDir.
 func InstallSignedArchive(
 	ctx context.Context,
 	src *ResumableSource,
 	manifest *SignedManifest,
 	pubKeyB64 string,
 	targetDir string,
+	onProgress func(downloaded, total int64),
+) error {
+	runningExe, _ := os.Executable()
+	return InstallSignedArchiveWithRunningExe(ctx, src, manifest, pubKeyB64, targetDir, runningExe, onProgress)
+}
+
+// InstallSignedArchiveWithRunningExe behaves like InstallSignedArchive while
+// accepting the startup executable path explicitly so repeated updates on
+// Windows/Linux still recognize the original install binary name even after a
+// prior swap moved the running executable aside.
+func InstallSignedArchiveWithRunningExe(
+	ctx context.Context,
+	src *ResumableSource,
+	manifest *SignedManifest,
+	pubKeyB64 string,
+	targetDir string,
+	runningExe string,
 	onProgress func(downloaded, total int64),
 ) error {
 	if src == nil || manifest == nil {
@@ -170,17 +188,35 @@ func InstallSignedArchive(
 	if err := downloadAndVerifySignedArchive(ctx, src, manifest.URL, manifest.Size, pub, sigBytes, archivePath, onProgress); err != nil {
 		return err
 	}
-	if err := extractSignedTarGz(archivePath, unpackedDir); err != nil {
+	extracted, err := extractSignedTarGz(archivePath, unpackedDir)
+	if err != nil {
 		return fmt.Errorf("extract update archive: %w", err)
 	}
 	if hook := testHookAfterExtract; hook != nil {
 		hook(stageDir, unpackedDir)
 	}
-	runningExe, _ := os.Executable()
-	if err := swapDirectoryEntries(unpackedDir, targetDir, oldDir, runningExe); err != nil {
+	if err := verifyExtractedFiles(unpackedDir, extracted); err != nil {
+		return err
+	}
+	if err := swapDirectoryEntries(unpackedDir, targetDir, oldDir, runningExe, extracted); err != nil {
 		return fmt.Errorf("apply update files: %w", err)
 	}
 	return nil
+}
+
+// IsStagingActive reports whether an in-directory self-update is actively
+// staging or swapping inside targetDir (indicated by a fresh .in-progress marker).
+func IsStagingActive(targetDir string) bool {
+	targetDir = strings.TrimSpace(targetDir)
+	if targetDir == "" {
+		return false
+	}
+	markerPath := filepath.Join(StagingDir(targetDir), stagingActiveMarker)
+	info, err := os.Stat(markerPath)
+	if err != nil {
+		return false
+	}
+	return time.Since(info.ModTime()) < stagingActiveStaleAge
 }
 
 // CleanStagingLeftovers removes old swapped-aside binaries inside
@@ -218,6 +254,18 @@ func CleanStagingLeftovers(targetDir string) bool {
 	oldDir := filepath.Join(stageDir, stagingOldSubdir)
 	if entries, err := os.ReadDir(oldDir); err == nil {
 		for _, e := range entries {
+			if origName, isCore := oldCoreBackupOrigName(e.Name()); isCore && isProtectedInstallEntry(origName) {
+				livePath := filepath.Join(targetDir, origName)
+				if !isExecutableReadable(livePath) {
+					// If AV removed a protected core executable (e.g. DeskPeer.exe) before
+					// cleanup ran, heal it from backup instead of deleting the only recovery copy.
+					_, _ = VerifyOrRecoverExecutable(targetDir, livePath)
+					if !isExecutableReadable(livePath) {
+						allClean = false
+						continue
+					}
+				}
+			}
 			p := filepath.Join(oldDir, e.Name())
 			if err := os.RemoveAll(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				allClean = false
@@ -299,8 +347,14 @@ func prepareStagingDir(targetDir string) (stageDir, unpackedDir, oldDir string, 
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			_ = os.Remove(oldDir)
 		} else if entries, rerr := os.ReadDir(oldDir); rerr == nil {
-			// Best-effort sweep of prior old binaries; still-running binaries stay locked until restart.
+			// Best-effort sweep of prior old binaries; still-running binaries stay locked until restart,
+			// and backups for any currently missing live core executable are preserved for recovery.
 			for _, e := range entries {
+				if origName, isCore := oldCoreBackupOrigName(e.Name()); isCore && isProtectedInstallEntry(origName) {
+					if !isExecutableReadable(filepath.Join(targetDir, origName)) {
+						continue
+					}
+				}
 				_ = os.RemoveAll(filepath.Join(oldDir, e.Name()))
 			}
 		}
@@ -322,12 +376,24 @@ func cleanupAfterInstall(stageDir, archivePath, unpackedDir, oldDir string) {
 	_ = retryInUse(func() error { return os.RemoveAll(unpackedDir) })
 	if entries, err := os.ReadDir(oldDir); err == nil {
 		for _, e := range entries {
+			if keepOldExeBackupsUntilRestart && isOldCoreBackupName(e.Name()) {
+				continue
+			}
 			_ = os.RemoveAll(filepath.Join(oldDir, e.Name()))
 		}
 	}
 	_ = os.Remove(filepath.Join(stageDir, stagingActiveMarker))
 	_ = os.Remove(oldDir)
 	_ = os.Remove(stageDir)
+}
+
+func isOldCoreBackupName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	idx := strings.Index(lower, ".old-")
+	if idx <= 0 {
+		return false
+	}
+	return isCoreExecutableEntry(lower[:idx])
 }
 
 func downloadAndVerifySignedArchive(
@@ -394,31 +460,32 @@ func downloadAndVerifySignedArchive(
 	return nil
 }
 
-func extractSignedTarGz(archivePath, destDir string) error {
+func extractSignedTarGz(archivePath, destDir string) ([]extractedFileRecord, error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer gz.Close()
 
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return err
+		return nil, err
 	}
 	cleanRoot := filepath.Clean(destDir)
 	tr := tar.NewReader(gz)
 	var totalExtracted int64
+	var records []extractedFileRecord
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		cleanName := path.Clean(strings.ReplaceAll(hdr.Name, "\\", "/"))
 		cleanName = strings.TrimPrefix(cleanName, "./")
@@ -426,36 +493,36 @@ func extractSignedTarGz(archivePath, destDir string) error {
 			continue
 		}
 		if strings.HasPrefix(cleanName, "/") || cleanName == ".." || strings.HasPrefix(cleanName, "../") {
-			return fmt.Errorf("unsafe archive entry %q", hdr.Name)
+			return nil, fmt.Errorf("unsafe archive entry %q", hdr.Name)
 		}
 		topSeg := cleanName
 		if idx := strings.IndexByte(topSeg, '/'); idx >= 0 {
 			topSeg = topSeg[:idx]
 		}
 		if sameEntryName(topSeg, StagingDirName) {
-			return fmt.Errorf("reserved staging entry in archive %q", hdr.Name)
+			return nil, fmt.Errorf("reserved staging entry in archive %q", hdr.Name)
 		}
 		target := filepath.Join(cleanRoot, filepath.FromSlash(cleanName))
 		rel, err := filepath.Rel(cleanRoot, target)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return fmt.Errorf("archive entry escapes target: %q", hdr.Name)
+			return nil, fmt.Errorf("archive entry escapes target: %q", hdr.Name)
 		}
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
+				return nil, err
 			}
 		case tar.TypeReg:
 			if hdr.Size < 0 || hdr.Size > defaultMaxUpdateBytes {
-				return fmt.Errorf("invalid archive entry size for %q", hdr.Name)
+				return nil, fmt.Errorf("invalid archive entry size for %q", hdr.Name)
 			}
 			totalExtracted += hdr.Size
 			if totalExtracted > defaultMaxUpdateBytes*2 {
-				return errors.New("archive expanded size exceeds safety limit")
+				return nil, errors.New("archive expanded size exceeds safety limit")
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
+				return nil, err
 			}
 			mode := os.FileMode(hdr.Mode) & 0o777
 			if mode == 0 {
@@ -463,128 +530,53 @@ func extractSignedTarGz(archivePath, destDir string) error {
 			}
 			out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode|0o200)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			if _, err := io.Copy(out, io.LimitReader(tr, hdr.Size)); err != nil {
+			fileHasher := sha256.New()
+			written, copyErr := io.Copy(io.MultiWriter(out, fileHasher), io.LimitReader(tr, hdr.Size))
+			if copyErr != nil {
 				_ = out.Close()
-				return err
+				return nil, copyErr
 			}
 			if runtime.GOOS != "windows" {
 				_ = out.Chmod(mode)
 			}
 			if err := out.Close(); err != nil {
-				return err
+				return nil, err
 			}
+			var sum [sha256.Size]byte
+			copy(sum[:], fileHasher.Sum(nil))
+			records = append(records, extractedFileRecord{
+				relPath: cleanName,
+				size:    written,
+				sha256:  sum,
+			})
 		case tar.TypeSymlink:
 			link := hdr.Linkname
 			if filepath.IsAbs(link) {
-				return fmt.Errorf("unsafe absolute symlink %q -> %q", hdr.Name, link)
+				return nil, fmt.Errorf("unsafe absolute symlink %q -> %q", hdr.Name, link)
 			}
 			resolved := filepath.Clean(filepath.Join(filepath.Dir(target), filepath.FromSlash(link)))
 			relLink, err := filepath.Rel(cleanRoot, resolved)
 			if err != nil || relLink == ".." || strings.HasPrefix(relLink, ".."+string(os.PathSeparator)) {
-				return fmt.Errorf("symlink escapes root: %q -> %q", hdr.Name, link)
+				return nil, fmt.Errorf("symlink escapes root: %q -> %q", hdr.Name, link)
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
+				return nil, err
 			}
 			_ = os.Remove(target)
 			if err := os.Symlink(link, target); err != nil {
-				return err
+				return nil, err
 			}
 		default:
 			// Ignore PAX headers / metadata entries safely.
 			if hdr.Typeflag == tar.TypeXHeader || hdr.Typeflag == tar.TypeXGlobalHeader {
 				continue
 			}
-			return fmt.Errorf("unsupported tar entry type %d for %q", hdr.Typeflag, hdr.Name)
+			return nil, fmt.Errorf("unsupported tar entry type %d for %q", hdr.Typeflag, hdr.Name)
 		}
 	}
-	return nil
-}
-
-func swapDirectoryEntries(srcDir, targetDir, oldDir, runningExe string) error {
-	entries, err := os.ReadDir(srcDir)
-	if err != nil {
-		return err
-	}
-	var names []string
-	ours := make(map[string]bool, len(entries))
-	for _, e := range entries {
-		name := e.Name()
-		if name == mygoFileListName || sameEntryName(name, StagingDirName) {
-			continue
-		}
-		names = append(names, name)
-		ours[name] = true
-	}
-	if len(names) == 0 {
-		return errors.New("extracted update is empty")
-	}
-
-	suffix := ".old-" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	var moved, placed [][2]string
-	undo := func() {
-		for i := len(placed) - 1; i >= 0; i-- {
-			if retryRename(placed[i][1], placed[i][0]) != nil {
-				_ = os.RemoveAll(placed[i][1])
-			}
-		}
-		for i := len(moved) - 1; i >= 0; i-- {
-			_ = retryRename(moved[i][1], moved[i][0])
-		}
-	}
-	moveAside := func(dst string) error {
-		aside := filepath.Join(oldDir, filepath.Base(dst)+suffix)
-		if err := retryRename(dst, aside); err != nil {
-			return err
-		}
-		moved = append(moved, [2]string{dst, aside})
-		return nil
-	}
-
-	// Remove entries installed by the previous version (tracked in .mygo-files)
-	// that the new archive no longer includes, preserving unmanaged user files,
-	// the running executable, and .update-staging itself.
-	running := runningEntryName(targetDir, runningExe)
-	var left []string
-	for _, name := range readInstalledFileList(targetDir) {
-		if ours[name] || sameEntryName(name, running) || sameEntryName(name, StagingDirName) || name == mygoFileListName {
-			continue
-		}
-		dst := filepath.Join(targetDir, name)
-		if _, err := os.Lstat(dst); err != nil {
-			continue
-		}
-		if err := moveAside(dst); err != nil {
-			left = append(left, name)
-		}
-	}
-
-	if err := writeInstalledFileList(srcDir, append(append([]string(nil), names...), left...)); err != nil {
-		undo()
-		return fmt.Errorf("write %s: %w", mygoFileListName, err)
-	}
-
-	for _, name := range append(append([]string(nil), names...), mygoFileListName) {
-		src := filepath.Join(srcDir, name)
-		dst := filepath.Join(targetDir, name)
-		if _, err := os.Lstat(dst); err == nil {
-			if err := moveAside(dst); err != nil {
-				undo()
-				return fmt.Errorf("move aside %s: %w", name, err)
-			}
-		}
-		if err := retryRename(src, dst); err != nil {
-			undo()
-			return fmt.Errorf("place %s: %w", name, err)
-		}
-		placed = append(placed, [2]string{src, dst})
-	}
-	for _, m := range moved {
-		_ = os.RemoveAll(m[1])
-	}
-	return nil
+	return records, nil
 }
 
 func readInstalledFileList(targetDir string) []string {
@@ -646,7 +638,7 @@ func sameEntryName(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
-	if runtime.GOOS == "windows" {
+	if caseInsensitiveFS {
 		return strings.EqualFold(a, b)
 	}
 	return a == b

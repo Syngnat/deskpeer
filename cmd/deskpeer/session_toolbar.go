@@ -766,8 +766,15 @@ func (cs *controllerSession) renderAudioPopoverContent(c *ui.Context, p palette,
 }
 
 func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palette, access protocol.Permissions, scPrefs ShortcutPrefs) {
+	_, winH := c.Size()
+	maxH := float32(640)
+	if winH > 220 {
+		maxH = min(float32(640), max(float32(320), winH-96))
+	}
 	ui.Column(c).Width(340).Padding(14, 14).Gap(10).Children(func() {
-		tText(c, "Quick actions").FontSize(11).FontWeight(700).TextColor(p.TextMuted)
+		ui.Scroll(c).WidthPercent(100).MaxHeight(maxH).Children(func() {
+			ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
+				tText(c, "Quick actions").FontSize(11).FontWeight(700).TextColor(p.TextMuted)
 		ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
 			allWindowsSub := "View and switch all open remote windows."
 			showDesktopSub := "Minimize open windows to reveal the remote desktop."
@@ -846,16 +853,39 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 				}).WidthPercent(100).Height(32)
 				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 			}
-			lockSub := "Lock the remote screen automatically when this session disconnects."
+			isSessionScope := cs.app != nil && cs.app.autoLockScope() == autoLockScopeSession
+			lockSub := "Global mode: syncs to Settings and all sessions."
 			if !access.Keyboard {
 				lockSub = "Permission off"
+			} else if isSessionScope {
+				lockSub = "This session only: locks remote screen on disconnect."
 			}
 			sessionPopoverToggleRow(
 				c, p, "Auto-lock on disconnect", lockSub,
 				"",
-				cs.lockOnDisconnect.Load(), !access.Keyboard,
+				access.Keyboard && cs.lockOnDisconnect.Load(), !access.Keyboard,
 				cs.toggleLockOnDisconnect,
 			)
+			if cs.app != nil {
+				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+					globalBtn := filterChip(c, p, "Global", !isSessionScope, func() {
+						if access.Keyboard {
+							cs.app.setAutoLockScope(autoLockScopeGlobal, cs)
+						}
+					}).Grow(1)
+					sessionBtn := filterChip(c, p, "This session", isSessionScope, func() {
+						if access.Keyboard {
+							cs.app.setAutoLockScope(autoLockScopeSession, cs)
+						}
+					}).Grow(1)
+					if !access.Keyboard {
+						globalBtn.Disabled(true).Opacity(0.55)
+						sessionBtn.Disabled(true).Opacity(0.55)
+					}
+				})
+			}
+		})
+			})
 		})
 	})
 }

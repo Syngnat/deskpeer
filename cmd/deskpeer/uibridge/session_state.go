@@ -92,6 +92,7 @@ type SessionState struct {
 	SwapCmdCtrlVisible       bool
 	SwapCmdCtrl              bool
 	LockOnDisconnect         bool
+	LockOnDisconnectScope    string // "global" or "session"
 	CanAddGuestDevice        bool
 	AddGuestBusy             bool
 	PrivacyCurtain           bool
@@ -150,6 +151,7 @@ type SessionActions struct {
 	ToggleClipboardSync       func(bool)
 	ToggleSwapCmdCtrl         func(bool)
 	ToggleLockOnDisconnect    func(bool)
+	SetLockOnDisconnectScope  func(string)
 	RequestAddGuestDevice     func()
 	TogglePrivacy             func(bool)
 	ToggleRelativeMouse       func(bool)
@@ -263,75 +265,82 @@ func (a SessionActions) Safe() SessionActions {
 	if out.ToggleSwapCmdCtrl == nil {
 		out.ToggleSwapCmdCtrl = func(bool) {}
 	}
-	if out.ToggleLockOnDisconnect == nil {
-		out.ToggleLockOnDisconnect = func(bool) {}
-	}
-	if out.RequestAddGuestDevice == nil {
-		out.RequestAddGuestDevice = func() {}
-	}
-	if out.TogglePrivacy == nil {
-		out.TogglePrivacy = func(bool) {}
-	}
-	if out.ToggleRelativeMouse == nil {
-		out.ToggleRelativeMouse = func(bool) {}
-	}
-	if out.ToggleGamepad == nil {
-		out.ToggleGamepad = func(bool) {}
-	}
-	if out.SendShowAllWindows == nil {
-		out.SendShowAllWindows = func() {}
-	}
-	if out.SendShowDesktop == nil {
-		out.SendShowDesktop = func() {}
-	}
-	if out.SendCtrlAltDel == nil {
-		out.SendCtrlAltDel = func() {}
-	}
-	if out.SendLockScreen == nil {
-		out.SendLockScreen = func() {}
-	}
-	if out.SendFile == nil {
-		out.SendFile = func() {}
-	}
-	if out.DismissFileTransfer == nil {
-		out.DismissFileTransfer = func() {}
-	}
-	if out.TriggerFileTransferAction == nil {
-		out.TriggerFileTransferAction = func() {}
-	}
-	if out.ToggleDiagnostics == nil {
-		out.ToggleDiagnostics = func() {}
-	}
-	if out.ClearLocalViewOnly == nil {
-		out.ClearLocalViewOnly = func() {}
-	}
-	if out.CopyDiagnostics == nil {
-		out.CopyDiagnostics = func() {}
-	}
-	if out.ToggleFullscreen == nil {
-		out.ToggleFullscreen = func() {}
-	}
-	if out.ToggleFullscreenChromeHidden == nil {
-		out.ToggleFullscreenChromeHidden = func() {}
-	}
-	if out.SetFullscreenChromePeek == nil {
-		out.SetFullscreenChromePeek = func(bool) {}
-	}
-	if out.DragFullscreenHandle == nil {
-		out.DragFullscreenHandle = func(float32, float32, float32, float32) {}
-	}
-	if out.EndFullscreenHandleDrag == nil {
-		out.EndFullscreenHandleDrag = func(float32, float32, bool) bool { return false }
-	}
-	if out.ReconnectTURN == nil {
-		out.ReconnectTURN = func() {}
-	}
-	if out.Disconnect == nil {
-		out.Disconnect = func() {}
-	}
+	out.fillControlActionDefaults()
 	out.Files = out.Files.Safe()
 	out.Terminal = out.Terminal.Safe()
 	out.Agent = out.Agent.Safe()
 	out.Tabs = out.Tabs.Safe()
 	return out
+}
+
+func (a *SessionActions) fillControlActionDefaults() {
+	if a.ToggleLockOnDisconnect == nil {
+		a.ToggleLockOnDisconnect = func(bool) {}
+	}
+	if a.SetLockOnDisconnectScope == nil {
+		a.SetLockOnDisconnectScope = func(string) {}
+	}
+	if a.RequestAddGuestDevice == nil {
+		a.RequestAddGuestDevice = func() {}
+	}
+	if a.TogglePrivacy == nil {
+		a.TogglePrivacy = func(bool) {}
+	}
+	if a.ToggleRelativeMouse == nil {
+		a.ToggleRelativeMouse = func(bool) {}
+	}
+	if a.ToggleGamepad == nil {
+		a.ToggleGamepad = func(bool) {}
+	}
+	if a.SendShowAllWindows == nil {
+		a.SendShowAllWindows = func() {}
+	}
+	if a.SendShowDesktop == nil {
+		a.SendShowDesktop = func() {}
+	}
+	if a.SendCtrlAltDel == nil {
+		a.SendCtrlAltDel = func() {}
+	}
+	if a.SendLockScreen == nil {
+		a.SendLockScreen = func() {}
+	}
+	if a.SendFile == nil {
+		a.SendFile = func() {}
+	}
+	if a.DismissFileTransfer == nil {
+		a.DismissFileTransfer = func() {}
+	}
+	if a.TriggerFileTransferAction == nil {
+		a.TriggerFileTransferAction = func() {}
+	}
+	if a.ToggleDiagnostics == nil {
+		a.ToggleDiagnostics = func() {}
+	}
+	if a.ClearLocalViewOnly == nil {
+		a.ClearLocalViewOnly = func() {}
+	}
+	if a.CopyDiagnostics == nil {
+		a.CopyDiagnostics = func() {}
+	}
+	if a.ToggleFullscreen == nil {
+		a.ToggleFullscreen = func() {}
+	}
+	if a.ToggleFullscreenChromeHidden == nil {
+		a.ToggleFullscreenChromeHidden = func() {}
+	}
+	if a.SetFullscreenChromePeek == nil {
+		a.SetFullscreenChromePeek = func(bool) {}
+	}
+	if a.DragFullscreenHandle == nil {
+		a.DragFullscreenHandle = func(float32, float32, float32, float32) {}
+	}
+	if a.EndFullscreenHandleDrag == nil {
+		a.EndFullscreenHandleDrag = func(float32, float32, bool) bool { return false }
+	}
+	if a.ReconnectTURN == nil {
+		a.ReconnectTURN = func() {}
+	}
+	if a.Disconnect == nil {
+		a.Disconnect = func() {}
+	}
 }

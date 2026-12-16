@@ -260,6 +260,30 @@ func (a *app) settingsSecurityPanel(c *ui.Context, p palette, fp, autoStatus str
 	elevatedCard(c, p, 16, 18, 12, func() {
 		tText(c, "Privacy, Lock & Startup").FontSize(13).FontWeight(700).TextColor(p.Text)
 
+		isSessionScope := a.autoLockScope() == autoLockScopeSession
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Padding(9, 11).Radius(9).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				tText(c, "Auto-lock scope").FontSize(12).FontWeight(650).TextColor(p.Text)
+				tText(c, "Choose whether auto-lock on disconnect applies globally or per session.").FontSize(11).TextColor(p.TextMuted)
+			})
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				filterChip(c, p, "Global", !isSessionScope, func() {
+					a.setAutoLockScope(autoLockScopeGlobal, nil)
+				})
+				filterChip(c, p, "Per session", isSessionScope, func() {
+					a.setAutoLockScope(autoLockScopeSession, nil)
+				})
+			})
+		})
+		autoLockOn := !isSessionScope && a.accountPrefs.AutoLockOnDisconnect
+		autoLockDesc := "Apply to all desktop sessions and local host disconnect."
+		if isSessionScope {
+			autoLockDesc = "Choose per session in the remote Controls menu (off by default)."
+		}
+		compactToggleRowDisabled(c, p, "Auto-lock screen on disconnect", autoLockDesc, &autoLockOn, isSessionScope, func(v bool) {
+			a.setGlobalAutoLockOnDisconnect(v, false)
+		})
+
 		curtainSupported := privacyCurtainSupported()
 		curtainOn := a.hostPrivacyCurtain && curtainSupported
 		curtainDesc := "Cover local screens in pure black while controlled; remote view and input stay normal (Ctrl+Alt+P to exit locally)."

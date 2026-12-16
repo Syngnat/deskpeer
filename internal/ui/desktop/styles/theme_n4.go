@@ -176,11 +176,19 @@ func (t n4Theme) ApplySurface(el ui.Element, role SurfaceRole, state SurfaceStat
 	case RoleHero:
 		return ApplySurface(el, t.tok, SurfaceHero, state.Hovered, state.Focused)
 	case RoleListRow:
+		if state.Selected && !state.Focused {
+			// Keep border width fixed at 1px when selected so toggling rows
+			// never shifts sibling vertical geometry (L-028).
+			return ApplyShadows(
+				el.Background(t.tok.SurfaceActiveThumb.From).Border(1, t.tok.ColorFocusRingSolid),
+				t.tok.ShadowThumbElevation,
+			)
+		}
 		kind := SurfaceListRow
 		if state.Selected {
 			kind = SurfaceThumb
 		}
-		return ApplySurface(el, t.tok, kind, state.Hovered, state.Selected || state.Focused)
+		return ApplySurface(el, t.tok, kind, state.Hovered, state.Focused)
 	case RoleGroove:
 		return ApplySurface(el, t.tok, SurfaceGroove, state.Hovered, state.Focused)
 	case RoleThumb:

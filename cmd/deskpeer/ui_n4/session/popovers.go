@@ -59,11 +59,30 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 								}, act.RequestAddGuestDevice)
 								kit.Divider(c, tok)
 							}
-							lockSub := act.Translate("Lock the remote screen automatically when this session disconnects.")
+							lockScopeIdx := 0
+							if st.LockOnDisconnectScope == "session" {
+								lockScopeIdx = 1
+							}
+							lockSub := act.Translate("Global mode: syncs to Settings and all sessions.")
 							if !st.KeyboardAllowed {
 								lockSub = act.Translate("Permission off")
+							} else if lockScopeIdx == 1 {
+								lockSub = act.Translate("This session only: locks remote screen on disconnect.")
 							}
 							kit.ToggleRow(c, tok, act.Translate("Auto-lock on disconnect"), lockSub, st.LockOnDisconnect, !st.KeyboardAllowed, reduceMotion, act.ToggleLockOnDisconnect)
+							kit.SegmentedGroove(c, tok, []kit.SegmentItem{
+								{Label: act.Translate("Global"), Disabled: !st.KeyboardAllowed},
+								{Label: act.Translate("This session"), Disabled: !st.KeyboardAllowed},
+							}, lockScopeIdx, true, false, reduceMotion, func(idx int) {
+								if !st.KeyboardAllowed {
+									return
+								}
+								if idx == 1 {
+									act.SetLockOnDisconnectScope("session")
+								} else {
+									act.SetLockOnDisconnectScope("global")
+								}
+							})
 							if st.PrivacyAvail {
 								kit.ToggleRow(c, tok, act.Translate("Privacy curtain"), "", st.PrivacyCurtain, false, reduceMotion, act.TogglePrivacy)
 							}

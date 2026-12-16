@@ -22,6 +22,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/gallery"
+	"syngnat.top/deskpeer/internal/agentapp"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/crashlog"
@@ -346,6 +347,16 @@ type app struct {
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "--agent":
+			agentapp.Run(os.Args[2:])
+			return
+		case "lock-screen":
+			agentapp.Run(os.Args[1:])
+			return
+		}
+	}
 	captureCheck := len(os.Args) > 1 && os.Args[1] == "capture-check"
 	if cleanupCrashLog, err := crashlog.Install(crashlog.DefaultPath("DESKPEER_CRASH_LOG_PATH", "deskpeer-crash.log")); err == nil {
 		defer cleanupCrashLog()
@@ -445,6 +456,10 @@ func main() {
 		app.loadAppearancePreference()
 		setLanguageByIndex(app.languageIdx)
 		app.loadClosePreference()
+		if runtime.GOOS == "windows" {
+			// Migrate legacy Windows Run autostart entries off retired deskpeer-agent.exe on boot.
+			app.refreshAutostartStatusAsync()
+		}
 		app.onboardingOpen = !app.localPrefs.OnboardingDismissed
 		app.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:                "DeskPeer",

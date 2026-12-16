@@ -440,7 +440,7 @@ func (cs *controllerSession) bindChannels() {
 	cs.channels.Control.OnOpen(func() {
 		if !cs.isNonDesktopMode() {
 			cs.sendAudioState()
-			cs.syncLockOnDisconnectControl()
+			cs.syncInitialLockOnDisconnectControl()
 		}
 	})
 	cs.channels.AudioSystem.OnMessage(func(msg webrtc.DataChannelMessage) {
@@ -2107,6 +2107,7 @@ func (cs *controllerSession) setPermissions(permissions protocol.Permissions) {
 	permissions = permissions.Normalized()
 	cs.permissionsMu.Lock()
 	hadFiles := cs.permissions.Files
+	hadKeyboard := cs.permissions.Keyboard
 	cs.permissions = permissions
 	cs.permissionsMu.Unlock()
 	if !permissions.AudioSystem {
@@ -2120,6 +2121,12 @@ func (cs *controllerSession) setPermissions(permissions protocol.Permissions) {
 		cs.clipboardSyncEnabled.Store(false)
 		cs.cancelClipboardFiles()
 		cs.cancelIncomingClipboardPaste()
+	}
+	if !permissions.Keyboard {
+		cs.lockOnDisconnect.Store(false)
+	} else if !hadKeyboard && !cs.isNonDesktopMode() && cs.app != nil && cs.app.effectiveGlobalAutoLockOnDisconnect() {
+		cs.lockOnDisconnect.Store(true)
+		cs.syncLockOnDisconnectControl()
 	}
 	if hadFiles && !permissions.Files {
 		cs.cancelClipboardFiles()
