@@ -10,6 +10,8 @@
 - **修复**：修复 12T / 极简会话标签选中时出现双层描边的问题，并统一为更柔和的选中强调样式。
 - **优化**：精简「设置」中的分类，移除“视频与通道”入口；编码、码率、文字锐利等画质选项仍可在远控会话的「显示」菜单中调整。
 - **优化**：精简系统托盘右键菜单为“打开 DeskPeer”和“完全退出”，避免重复且冗长的退出选项。
+- **修复**：移动端直接点击远端输入框时，不再自动弹出键盘模式及其按键横条，只有主动点击键盘按钮或使用三指手势才会进入键盘模式。
+- **修复**：远程 Agent 模式现在可自动识别仅安装了 Codex 桌面客户端的主机并显示其 Codex 会话，无需再单独安装命令行版。
 
 #### 技术细节
 
@@ -19,6 +21,9 @@
 - 12T 会话标签选中态修复（L-175 / L-176）：激活滑块改为 `hasBorder=false`，杜绝外层 1px + 滑块 1px 叠成 2px 双描边；选中填充 / 描边 / 文字改用 `AccentSoft` / `AccentSoftBorder` / `AccentOnSurface`（高对比度使用 `ControlBorder`）。
 - 精简设置与托盘：移除 `settingsCatMedia`、`settingsMediaPanel`、`renderMediaPanel` 及 `SettingsState` / `SettingsActions` 中对应桥接字段；托盘菜单统一为 `Quit DeskPeer`（中文“完全退出”）并移除“仅退出界面（保持后台被控）”路径。
 - 测试与门禁：把 `selectMonitor` 移入独立文件使 `cmd/deskpeer/session_controller.go` 回落到 3280 行上限以下；修正 Windows 服务会话测试的 mock 凭证隔离，避免兄弟会话恢复掩盖桌面刷新失败断言。
+- Codex 客户端识别（L-180）：`internal/agentcli/discovery_paths.go` 在 Windows 通过 HKCU AppModel `Packages` 的 `PackageRootFolder` 读取 Codex MSIX 包根目录，并在 `ProgramFiles\WindowsApps` 可枚举时回退扫描 `OpenAI.Codex_*`，映射客户端内置 `app\resources\codex.exe`（按包版本降序），同时补充 `%LOCALAPPDATA%\Programs\Codex\resources`、`%LOCALAPPDATA%\Codex\resources` 与 macOS `~/Applications/Codex.app/Contents/Resources`；仅安装 Codex 桌面客户端时 `Detect` 仍将 `codex` 标为可用，远程 Agent 模式因此能展示 `state_<N>.sqlite` 中 `origin=client` 的客户端会话。
+- 移动端键盘模式（L-179）：移除 Android 旧版 `SessionScreen` 监听 `remoteCursorShape` 自动置位 `showInlineKeyboard`、Android `RemoteGestureLayer` 单击远端文本光标自动调用 `onOpenKeyboard`、以及 iOS 旧版 `SessionView` 监听 `remoteCursorShape == "text"` 自动置位 `keyboardOpen` 的逻辑；仅保留显式键盘按钮与三指上滑键盘手势，并新增 `internal/repoguard/mobile_keyboard_mode_test.go` 守卫四端视图。
+- CI 测试稳定性（L-108 / L-181）：`TestVideoRawAndY4MPipePreserveFrameZero` 在 FFmpeg 启动后等待 500ms 再写入 Y4M 帧并把帧间隔放宽至 100ms，避免 `-use_wallclock_as_timestamps 1` + `-fps_mode vfr` 因慢启动缓冲合并时间戳丢帧，失败信息附带 stderr；`TestLockedDisplayStreamCaptureLoopKeepsTargetCadenceWithSlowCapture` 改为注入 `lockedCaptureScheduler` 虚拟时钟；`TestRunNativeEncodeLoopSharedD3D11SuppressedNilStormDoesNotSpin` 放宽慢 runner 进度窗口并保留 anti-spin 比值断言；`natPunchIntegrationBudget` 提升至 60s 并在失败时输出超时诊断。
 
 ### English
 
@@ -28,6 +33,8 @@
 - **Fixed**: fixed the double selection outline on active session tabs in 12T and Minimal and unified the highlight with a softer accent style.
 - **Improved**: removed the “Video & Channels” category from Settings; codec, bitrate, and Sharp Text options remain available in the session Display menu.
 - **Improved**: simplified the tray menu to “Open DeskPeer” and “Quit DeskPeer” (Chinese: “打开 DeskPeer” and “完全退出”).
+- **Fixed**: tapping a remote input field on mobile no longer opens keyboard mode or its accessory key strip automatically; use the keyboard button or three-finger gesture explicitly when typing.
+- **Fixed**: Remote Agent mode now detects hosts with only the Codex desktop app installed and shows their Codex sessions without requiring a separate command-line install.
 
 #### Technical Details
 
@@ -37,6 +44,9 @@
 - 12T active-tab styling fix (L-175 / L-176): active matched thumb now uses `hasBorder=false` so outer 1px and thumb 1px borders no longer stack into a 2px double outline; selected fill/border/text use `AccentSoft` / `AccentSoftBorder` / `AccentOnSurface` (or `ControlBorder` in high contrast).
 - Settings and tray simplification: removed `settingsCatMedia`, `settingsMediaPanel`, `renderMediaPanel`, and corresponding `SettingsState` / `SettingsActions` bridge fields; simplified the tray menu to `Quit DeskPeer` (Chinese “完全退出”) and removed the UI-only quit path.
 - Test and guard hygiene: moved `selectMonitor` into its own file so `cmd/deskpeer/session_controller.go` stays under the 3280-line guard; isolated mock service credentials in the Windows service-session test so sibling-session recovery cannot mask the desktop refresh failure assertion.
+- Codex desktop-client detection (L-180): Windows discovery now resolves the bundled `codex.exe` from MSIX package roots via the per-user AppModel repository (`PackageRootFolder`) and falls back to enumerating `WindowsApps\OpenAI.Codex_*` when accessible, alongside `%LOCALAPPDATA%\Programs\Codex\resources`, `%LOCALAPPDATA%\Codex\resources`, and macOS `~/Applications/Codex.app/Contents/Resources`; a client-only install now marks Codex available so `state_<N>.sqlite` client sessions (`origin=client`) appear in Remote Agent mode.
+- Mobile keyboard mode (L-179): removed auto-entry from remote text-cursor state in Android legacy `SessionScreen`, Android `RemoteGestureLayer` tap handling, and iOS legacy `SessionView`; keyboard mode and its PC-key strip now open only via the explicit keyboard button or three-finger gesture, guarded by `internal/repoguard/mobile_keyboard_mode_test.go`.
+- CI test stability (L-108 / L-181): `TestVideoRawAndY4MPipePreserveFrameZero` now waits 500ms for FFmpeg startup and spaces Y4M frames 100ms apart to avoid wallclock/VFR coalescing drops, and includes stderr on failure; the locked-capture cadence test uses an injected virtual clock, the suppressed-nil-storm test allows a generous slow-runner progress floor while keeping its anti-spin ratio check, and `natPunchIntegrationBudget` is raised to 60s with timeout diagnostics.
 
 ## 0.1.36
 

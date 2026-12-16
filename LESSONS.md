@@ -1089,8 +1089,8 @@
 
 - **规则**：凡是断言“在某时间窗内应/不应触发”的测试（指针拖动 250Hz/120fps 节奏、节流/防抖、重试退避、看门狗），必须通过可注入时钟（`controllerSession.nowFn`、`n4Cache.nowFn` 等既有测试缝）把时间**显式推进**，断言基于确定的虚拟时间；禁止 `time.Sleep(2ms)` + 依赖真实调度间隔落在某个窗口内。新增此类逻辑时同时提供 `nowFn` 注入点。
 - **原因**：`time.Sleep` 只保证“至少睡这么久”，在负载高的 CI runner 上两次调用之间的真实间隔可能远超窗口（例如 60fps 的 8ms 窗口被拖到 8ms 以上），于是“应当仍 pending”变成“已经 flush”，测试随机失败且与代码正确性无关。这类抖动会直接卡住发版门禁。
-- **证据**：2026-12-11 PR #96 run `48691593235` 的 `test (macos-15-intel)`（job `149670540835`）在 `test and vet desktop UI package` 失败：`--- FAIL: TestQueueDragMoveUses250HzCadenceAtHighFPS (0.01s)`，同测试在 2026-12-10 `v0.1.7` 发版 attempt 1 也曾偶发失败；改为 `cs.nowFn` 假时钟后本地 0.03s 稳定通过。
-- **Seen**：2×（2026-12-10, 2026-12-11）
+- **证据**：2026-12-11 PR #96 run `48691593235` 的 `test (macos-15-intel)`（job `149670540835`）在 `test and vet desktop UI package` 失败：`--- FAIL: TestQueueDragMoveUses250HzCadenceAtHighFPS (0.01s)`，同测试在 2026-12-10 `v0.1.7` 发版 attempt 1 也曾偶发失败；改为 `cs.nowFn` 假时钟后本地 0.03s 稳定通过。2026-12-16 PR #161 run `49823459982` 的 `test (macos-15-intel)`（job `153512047107`）又出现同类抖动：`TestLockedDisplayStreamCaptureLoopKeepsTargetCadenceWithSlowCapture` 用 `time.Sleep(600ms)` 只得到 23 帧（阈值 24），`TestRunNativeEncodeLoopSharedD3D11SuppressedNilStormDoesNotSpin` 在 240ms 窗口只得到 6 帧（阈值 10）；前者改为注入 `lockedCaptureScheduler` 虚拟时钟（31 帧确定性通过），后者改为 400ms 宽松进度下限仍保留 anti-spin 比值断言。
+- **Seen**：3×（2026-12-10, 2026-12-11, 2026-12-16）；已晋升至 [`docs/code-standards.md`](docs/code-standards.md) §3
 - **正确做法**：时间相关断言一律“虚拟时间 + 注入时钟”；真实睡眠只用于跨进程/网络集成测试，并且必须留足数量级余量。
 
 ### L-109 CI 里的 `go test` 必须显式 `-timeout`，桌面 UI/cgo 测试挂死时默认 10 分钟也不会打印可诊断堆栈
@@ -1771,5 +1771,29 @@
 - **证据**：2026-12-16 用户 Windows 控 Mac 12T 会话截图（“显示”弹窗红框圈出屏幕列表）；新增回归测试 `TestMultiMonitorDesktopSessionShowsDisplayTabsAcrossThemes`、`TestDisplayPopoverNoLongerRendersMonitorPickerAcrossThemes`、`TestControlMonitorsRefreshesDisplayTabsAndFollowsPrimary`、`TestMultiMonitorTabAudioAndCloseMapToOwningSession`、`TestCloseAllTabsModalCountsSessionsNotDisplayTabs`、`TestSelectingBackgroundDisplayTabActivatesSessionAndDisplay` 与 `TestMultiMonitorDisplayTabsWorkInFullscreenCapsules` 均通过；离屏渲染 12T / N4 / 极简浅深六套截图确认单会话标签宽度与选中态正常。
 - **Seen**：1×（2026-12-16）
 - **正确做法**：把派生显示器 Tab 的 ID 映射、标题规则、选中与关闭/音频映射集中放在独立文件（`cmd/deskpeer/session_monitor_tabs.go`），`buildSessionTabsState` 保持只读投影；新增多显示器 UI 时同时断言视觉 Tab 数、真实会话数、后台会话切屏激活、全屏胶囊点击、关闭标签行为和 `ControlMonitors` 刷新。
+
+### L-179 移动端点击远端输入框不得自动进入键盘模式并弹出 PC 键横条
+
+- **规则**：Android（旧版 `SessionScreen`、N4 `N4SessionScreen` 与 `RemoteGestureLayer`）和 iOS（旧版 `SessionView` 与 N4 `N4SessionView`）只能在用户显式点击键盘按钮或执行显式三指上滑键盘手势时打开 `showInlineKeyboard`/`showKeyboard`/`keyboardOpen`；严禁依据 `remoteCursorShape == "text"` 或单击远端文本光标自动置位键盘模式。键盘模式激活时必须继续提供显式的 IME 桥接与快捷键条，但不得因远端输入框获得焦点而自动出现。
+- **原因**：2026-12-16 用户反馈移动端没有点击键盘模式，直接点击远端输入框时，弹出的输入法同时自动拉起键盘模式（底部“直输 / 密码 / Ctrl / Alt”横条），遮挡画面内容且操作体验很差。
+- **证据**：2026-12-16 用户反馈；旧代码位于 `android/.../ui/screens/SessionScreen.kt`（`LaunchedEffect(state.remoteCursorShape...)` 自动 `showInlineKeyboard = true`）、`android/.../ui/components/RemoteGestureLayer.kt`（单击时 `if (currentRemoteTextCursor) currentOnOpenKeyboard()`）与 `ios/DeskPeerApp/Views/SessionView.swift`（`.onChange(of: state.remoteCursorShape)` 自动 `keyboardOpen = true`）；新增 `TestMobileKeyboardModeOnlyOpensExplicitly` 守卫（旧代码 FAIL、修复后 PASS）。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：远端光标形状只用于提示“可输入”或绘制光标，不得成为打开本端 IME/键盘模式的状态机触发条件；键盘模式入口保持显式按钮/手势，并用 repoguard 同时检查 Android/iOS 旧版与 N4 视图，防止自动弹出回归。
+
+### L-180 仅安装 Codex 桌面客户端时也必须通过客户端内置 CLI 识别 Codex 与客户端会话
+
+- **规则**：`internal/agentcli` 的 Codex 探测不能只查 PATH 与独立 CLI 安装目录。Windows 必须从 HKCU AppModel `Packages` 的 `PackageRootFolder`（普通用户无法枚举 `Program Files\WindowsApps`）定位 `OpenAI.Codex_*` MSIX 包，并在 LocalSystem/管理员可枚举 `ProgramFiles\WindowsApps` 时回退扫描，映射到 `<PackageRoot>\app\resources`（按包版本降序）；同时覆盖 `%LOCALAPPDATA%\Programs\Codex\resources`、`%LOCALAPPDATA%\Codex\resources` 与 macOS `~/Applications/Codex.app/Contents/Resources`。仅安装 Codex 桌面客户端、未单独安装 CLI 时，`Detect` 仍须将 `codex` 标为可用，并继续读取 `~/.codex/state_<N>.sqlite`/`thread_history_<N>.sqlite` 中 `origin=client` 的客户端会话。
+- **原因**：2026-12-16 用户反馈“远程 Agent 模式的时候，如果没有装 CLI、只装了 Codex 客户端，也要能识别，而不是只能识别 CLI 的会话”。Windows Codex 桌面客户端以 MSIX 安装在 `Program Files\WindowsApps\OpenAI.Codex_<version>_...\app\resources\codex.exe`，普通用户无权枚举 `WindowsApps`，该路径也不在持久化 PATH 中，导致 `codex` 被判为未安装，控制端只能选到其他 CLI 而看不到 Codex 客户端会话。
+- **证据**：2026-12-16 本机实测 `codex.exe` 位于 `C:\Program Files\WindowsApps\OpenAI.Codex_26.1212.4238.0_x64__2p2nqsd0c76g0\app\resources\codex.exe`（`--version` 输出 `codex-cli 0.178.0-alpha.5`）；HKCU AppModel `Packages\OpenAI.Codex_26.1212.4238.0_x64__2p2nqsd0c76g0` 含 `PackageRootFolder`；剥离 PATH 中 Codex 目录后 `Detect` 仍返回 `Available=true` 且能力探测成功；新增 `TestCodexAppxResourceDirsOrdersNewestAndSkipsOtherPackages` 与 `TestExtraSearchDirsIncludesCodexClientBundledLocations`。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：跨平台 Agent 探测必须把“独立 CLI”和“桌面客户端内置 CLI”一视同仁地纳入搜索目录，并区分普通用户（注册表 `PackageRootFolder`）与 LocalSystem/管理员（枚举 WindowsApps）两种可访问性；客户端会话与 CLI 会话统一通过 Codex SQLite/rollout 扫描与 `origin` 标签呈现，不能用二进制可用性反向过滤历史。
+
+### L-181 FFmpeg wallclock+VFR 的 Y4M 集成测试必须等待编码器启动并留足帧间隔
+
+- **规则**：使用 `-use_wallclock_as_timestamps 1` 与 `-fps_mode vfr` 的真实 FFmpeg Y4M stdin 集成测试，必须在写入帧前等待编码器进程启动并阻塞在 stdin（当前测试预热 500ms），且相邻帧间隔要显著大于目标帧间隔（当前 100ms）；失败断言必须附带 stderr。
+- **原因**：wallclock 时间戳在 FFmpeg 读取输入包时采样；若 FFmpeg 启动慢，测试写入的多个帧先堆积在 stdin 管道中，随后被连续读入并获得相同/过近时间戳，`-fps_mode vfr` 会为消除重复时间戳丢弃一帧，导致与产品逻辑无关的 `2/3 frames` 假失败。
+- **证据**：2026-12-16 本地 `go test -count=20 -run TestVideoRawAndY4MPipePreserveFrameZero ./internal/agentapp` 出现 7 次失败（另一次 `-count=50` 出现 1 次），stderr 为空；临时诊断在 4 个并发进程下于第 32–87 次迭代复现且输出 IVF PTS 恒为 `[0 1]`，0ms 间隔可立即稳定复现；改为 250ms 启动等待 + 50ms 帧间隔后 4×50 次并发运行通过，随后再放宽到 500ms 启动等待 + 100ms 帧间隔并做 4 路并发重复验证。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：真实编码器集成测试应显式同步进程启动与输入节奏，不把测试端的管道背压/调度抖动当成编码器丢帧回归；若需验证 Frame #0 不被 `-fflags nobuffer` 丢弃，保持真实生产参数并给足启动与帧间隔余量。
 
 

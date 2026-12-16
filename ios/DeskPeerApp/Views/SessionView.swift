@@ -109,20 +109,6 @@ struct SessionView: View {
                 .environment(\.deskPeerPalette, p)
             }
         }
-        // Tapping a remote input field makes the host publish a text caret; raise
-        // the phone IME then so the user can type immediately instead of having
-        // to find the keyboard button in the tool rail first. Keep the
-        // single-parameter closure: the two-parameter (old, new) overload is
-        // iOS 17+ and this app deploys to iOS 16 (guarded by
-        // TestIOSAppUsesIOS16CompatibleOnChange).
-        .onChange(of: state.remoteCursorShape) { shape in
-            guard state.permissions.keyboard else { return }
-            if shape == "text" && !keyboardOpen {
-                withAnimation(.easeOut(duration: 0.2)) {
-                    keyboardOpen = true
-                }
-            }
-        }
         .preferredColorScheme(p.dark ? .dark : .light)
         .statusBarHidden(state.phase == .connected && !state.shellMode && !state.headlessMode && !state.filesMode && !controlsVisible && !showFileManager)
         .onAppear {

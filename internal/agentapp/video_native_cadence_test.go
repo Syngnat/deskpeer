@@ -915,7 +915,8 @@ func (s *suppressedNilStormSource) Desktop() string       { return "Default" }
 func (s *suppressedNilStormSource) Close() error          { return nil }
 
 func TestRunNativeEncodeLoopSharedD3D11SuppressedNilStormDoesNotSpin(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Millisecond)
+	const testWindow = 400 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), testWindow)
 	defer cancel()
 
 	src := &suppressedNilStormSource{}
@@ -958,8 +959,11 @@ func TestRunNativeEncodeLoopSharedD3D11SuppressedNilStormDoesNotSpin(t *testing.
 	gotFrames := int(sentCount.Load())
 	reads := int(src.readCalls.Load())
 	t.Logf("suppressed nil storm: sent=%d frames, readCalls=%d", gotFrames, reads)
-	if gotFrames < 10 {
-		t.Fatalf("sent=%d frames in 240ms, want >= 10", gotFrames)
+	// Cadence is covered by pacer unit tests; keep only a generous progress
+	// floor so a loaded macOS CI runner (6 frames / 240ms observed) cannot
+	// fail the anti-spin assertion below.
+	if gotFrames < 4 {
+		t.Fatalf("sent=%d frames in %s, want >= 4", gotFrames, testWindow)
 	}
 	// Each tick must perform at most serializedMaxEarlyNilRetries + 1 polls (3).
 	if reads > gotFrames*(serializedMaxEarlyNilRetries+2)+4 {

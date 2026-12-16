@@ -130,26 +130,52 @@ func TestLockedDisplayStreamCaptureLoopKeepsTargetCadenceWithSlowCapture(t *test
 		captureDelay = 15 * time.Millisecond
 		runFor       = 600 * time.Millisecond
 	)
+	base := time.Unix(1_700_000_000, 0)
+	now := base
 	var calls atomic.Int32
-	stream, err := startLockedDisplayStreamWithCaptureFn(16, 16, fps, 500*time.Millisecond, func(out []byte) bool {
+	captureFn := func(out []byte) bool {
 		n := calls.Add(1)
 		if n > 1 {
-			time.Sleep(captureDelay)
+			now = now.Add(captureDelay)
 		}
 		out[0] = byte(n)
 		return true
-	})
-	if err != nil {
-		t.Fatalf("startLockedDisplayStreamWithCaptureFn: %v", err)
 	}
-	time.Sleep(runFor)
+	stream, err := startLockedDisplayStreamWithScheduler(
+		16, 16, fps, 16*16*3/2, 500*time.Millisecond, captureFn,
+		lockedCaptureScheduler{
+			now: func() time.Time { return now },
+			wait: func(d time.Duration, stopCh <-chan struct{}) bool {
+				select {
+				case <-stopCh:
+					return false
+				default:
+				}
+				if now.Add(d).After(base.Add(runFor)) {
+					return false
+				}
+				now = now.Add(d)
+				return true
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("startLockedDisplayStreamWithScheduler: %v", err)
+	}
+	select {
+	case <-stream.doneCh:
+	case <-time.After(2 * time.Second):
+		_ = stream.Close()
+		t.Fatal("locked capture loop did not finish within virtual run")
+	}
 	_ = stream.Close()
 
-	// With a fixed-rate schedule, 20ms slots + 15ms capture sustain ~30
-	// snapshots in 600ms. The old "sleep interval after capture" loop took
-	// 35ms per frame (~17 snapshots) and fails this threshold.
-	if got := calls.Load(); got < 24 {
-		t.Fatalf("locked capture produced %d snapshots in %s, want >= 24 (~%d fps fresh cadence)", got, runFor, fps)
+	// Fixed 20ms slots let 15ms captures start every 20ms: 31 snapshots
+	// including the initial probe in 600ms of virtual time. The old
+	// "sleep interval after capture" loop took 35ms per frame (~17 snapshots)
+	// and fails this threshold without depending on CI wall-clock jitter.
+	if got := calls.Load(); got < 29 {
+		t.Fatalf("locked capture produced %d snapshots in %s, want >= 29 (fixed-rate ~%d fps cadence)", got, runFor, fps)
 	}
 }
 

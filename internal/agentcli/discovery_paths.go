@@ -137,6 +137,12 @@ func extraSearchDirsFor(goos, homeDir, localAppData, appData string) []string {
 				filepath.Join(la, "Volta", "bin"),
 				filepath.Join(la, "mise", "shims"),
 			)
+			dirs = append(dirs,
+				filepath.Join(la, "Programs", "Codex", "resources"),
+				filepath.Join(la, "Programs", "Codex", "app", "resources"),
+				filepath.Join(la, "Codex", "resources"),
+				filepath.Join(la, "Codex", "app", "resources"),
+			)
 			dirs = append(dirs, latestVersionedSubdirs(filepath.Join(la, "fnm", "node-versions"), "installation")...)
 		}
 		if ad := strings.TrimSpace(appData); ad != "" {
@@ -149,6 +155,7 @@ func extraSearchDirsFor(goos, homeDir, localAppData, appData string) []string {
 		}
 		if pf := strings.TrimSpace(os.Getenv("ProgramFiles")); pf != "" {
 			dirs = append(dirs, filepath.Join(pf, "nodejs"))
+			dirs = append(dirs, windowsCodexAppxResourceDirs(pf)...)
 		}
 		if home != "" {
 			dirs = append(dirs,
@@ -198,6 +205,7 @@ func extraSearchDirsFor(goos, homeDir, localAppData, appData string) []string {
 				filepath.Join(home, "Library", "Application Support", "Antigravity", "bin"),
 				filepath.Join(home, "Library", "pnpm"),
 				filepath.Join(home, "Library", "Application Support", "fnm", "aliases", "default", "bin"),
+				filepath.Join(home, "Applications", "Codex.app", "Contents", "Resources"),
 			)
 			dirs = append(dirs, latestVersionedSubdirs(
 				filepath.Join(home, "Library", "Application Support", "fnm", "node-versions"),

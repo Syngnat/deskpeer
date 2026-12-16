@@ -60,11 +60,12 @@ func (c *countingCloseConn) Close() error {
 // natPunchIntegrationBudget is the ceiling for the simulated Cone <->
 // Symmetric-Random P2P handshake tests below. These drive a real WebRTC stack over
 // a simulated NAT switch, so the budget must absorb CI runner scheduling jitter on
-// top of the punch waves themselves: 5 s flaked repeatedly under load (the
-// 2026-12-11 ubuntu run timed out at exactly 5.00 s with a healthy encoder), so
-// keep a generous headroom. This is an integration budget, not a pacing assertion
-// (LESSONS L-108), so a fixed duration is correct here.
-const natPunchIntegrationBudget = 20 * time.Second
+// top of the punch waves themselves: 5 s timed out on 2026-12-11 ubuntu and 20 s
+// timed out at exactly 20.00 s on 2026-12-16 windows-latest (CI run 49823459982,
+// job 153512047250) while the same case takes ~0.6 s locally. Keep a generous
+// headroom. This is an integration budget, not a pacing assertion (LESSONS
+// L-108), so a fixed duration is correct here.
+const natPunchIntegrationBudget = 60 * time.Second
 
 func runSymmetricRandomVsConePair(
 	t *testing.T,
@@ -269,7 +270,7 @@ func TestHardNATPunchConnectsSymmetricRandomControllerToConeAgent(t *testing.T) 
 			PeerNATType:  protocol.NATTypeSymmetricRandom,
 		}, natPunchIntegrationBudget)
 		if !ok {
-			t.Fatal("expected Symmetric-Random controller <-> Cone agent with birthday punching to connect P2P")
+			t.Fatalf("expected Symmetric-Random controller <-> Cone agent with birthday punching to connect P2P: %s", summary)
 		}
 		if relay {
 			t.Fatalf("expected pure P2P path, got relay (%s)", summary)
@@ -318,7 +319,7 @@ func TestHardNATPunchConnectsConeControllerToSymmetricRandomAgent(t *testing.T) 
 		PeerNATType:  protocol.NATTypeSymmetricRandom,
 	}, natPunchIntegrationBudget)
 	if !ok {
-		t.Fatal("expected Cone controller <-> Symmetric-Random agent with birthday punching to connect P2P")
+		t.Fatalf("expected Cone controller <-> Symmetric-Random agent with birthday punching to connect P2P: %s", summary)
 	}
 	if relay {
 		t.Fatalf("expected pure P2P path, got relay (%s)", summary)

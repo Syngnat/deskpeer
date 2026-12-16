@@ -427,7 +427,7 @@ func TestVideoRawAndY4MPipePreserveFrameZero(t *testing.T) {
 		h           = 180
 		inputFrames = 3
 	)
-	runAndCount := func(name string, args []string, feed func(io.WriteCloser) error) int {
+	runAndCount := func(name string, args []string, feed func(io.WriteCloser) error) (int, string) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -456,11 +456,11 @@ func TestVideoRawAndY4MPipePreserveFrameZero(t *testing.T) {
 		if werr := proc.Wait(); werr != nil {
 			t.Fatalf("%s proc.Wait: %v (stderr=%s)", name, werr, stderr.String())
 		}
-		return count
+		return count, stderr.String()
 	}
 
 	rawArgs := videoRawStdinArgs("bgra", w, h, protocol.VideoCodecVP9, "libvpx-vp9", w, h, 60, false, false, 100, 0)
-	if got := runAndCount("rawvideo", rawArgs, func(stdin io.WriteCloser) error {
+	if got, stderr := runAndCount("rawvideo", rawArgs, func(stdin io.WriteCloser) error {
 		frame := make([]byte, w*h*4)
 		for i := 0; i < inputFrames; i++ {
 			frame[0] = byte(i * 40)
@@ -473,11 +473,17 @@ func TestVideoRawAndY4MPipePreserveFrameZero(t *testing.T) {
 		}
 		return nil
 	}); got != inputFrames {
-		t.Fatalf("rawvideo encoded %d/%d frames (Frame #0 dropped!)", got, inputFrames)
+		t.Fatalf("rawvideo encoded %d/%d frames (Frame #0 dropped!); stderr=%s", got, inputFrames, stderr)
 	}
 
 	y4mArgs := videoY4MStdinArgs(protocol.VideoCodecVP9, "libvpx-vp9", w, h, 60, false, false, 100, 0)
-	if got := runAndCount("yuv4mpegpipe", y4mArgs, func(stdin io.WriteCloser) error {
+	if got, stderr := runAndCount("yuv4mpegpipe", y4mArgs, func(stdin io.WriteCloser) error {
+		// -use_wallclock_as_timestamps samples the clock when FFmpeg reads the
+		// frame. Wait for the encoder process to start and block on stdin, then
+		// space frames well beyond one 60fps interval: otherwise a slow start
+		// buffers frames that are read back-to-back with identical timestamps,
+		// and -fps_mode vfr drops one before encoding.
+		time.Sleep(500 * time.Millisecond)
 		if _, werr := io.WriteString(stdin, fmt.Sprintf("YUV4MPEG2 W%d H%d F60:1 Ip A1:1 C420jpeg\n", w, h)); werr != nil {
 			return werr
 		}
@@ -490,12 +496,10 @@ func TestVideoRawAndY4MPipePreserveFrameZero(t *testing.T) {
 			if _, werr := stdin.Write(frame); werr != nil {
 				return werr
 			}
-			// Y4M VP9 uses -use_wallclock_as_timestamps 1 + -fps_mode vfr, so space
-			// frames by 25ms to avoid identical-microsecond VFR deduplication.
-			time.Sleep(25 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond)
 		}
 		return nil
 	}); got != inputFrames {
-		t.Fatalf("yuv4mpegpipe encoded %d/%d frames (Frame #0 dropped!)", got, inputFrames)
+		t.Fatalf("yuv4mpegpipe encoded %d/%d frames (Frame #0 dropped!); stderr=%s", got, inputFrames, stderr)
 	}
 }

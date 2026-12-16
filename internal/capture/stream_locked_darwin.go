@@ -320,6 +320,11 @@ type LockedDisplayStream struct {
 	closeOnce  sync.Once
 }
 
+type lockedCaptureScheduler struct {
+	now  func() time.Time
+	wait func(time.Duration, <-chan struct{}) bool
+}
+
 // StartLockedDisplayStream probes and starts an asynchronous lock-screen
 // YUV420P frame source.
 func StartLockedDisplayStream(ctx context.Context, displayIndex, width, height, fps int) (*LockedDisplayStream, error) {
@@ -367,6 +372,10 @@ func startLockedDisplayStreamWithCaptureFn(width, height, fps int, missLimit tim
 }
 
 func startLockedDisplayStreamWithFrameSize(width, height, fps, frameSize int, missLimit time.Duration, captureFn lockedFrameCaptureFn) (*LockedDisplayStream, error) {
+	return startLockedDisplayStreamWithScheduler(width, height, fps, frameSize, missLimit, captureFn, lockedCaptureScheduler{})
+}
+
+func startLockedDisplayStreamWithScheduler(width, height, fps, frameSize int, missLimit time.Duration, captureFn lockedFrameCaptureFn, sched lockedCaptureScheduler) (*LockedDisplayStream, error) {
 	w := (max(width, 2) + 1) &^ 1
 	h := (max(height, 2) + 1) &^ 1
 	if fps <= 0 {
@@ -396,15 +405,19 @@ func startLockedDisplayStreamWithFrameSize(width, height, fps, frameSize int, mi
 		stopCh:    make(chan struct{}),
 		doneCh:    make(chan struct{}),
 	}
-	go s.runCaptureLoop()
+	go s.runCaptureLoop(sched)
 	return s, nil
 }
 
-func (s *LockedDisplayStream) runCaptureLoop() {
+func (s *LockedDisplayStream) runCaptureLoop(sched lockedCaptureScheduler) {
 	defer close(s.doneCh)
+	nowFn := sched.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	var firstMiss time.Time
 	pacer := newLockedCapturePacerForInterval(s.interval)
-	pacer.markCaptured(time.Now())
+	pacer.markCaptured(nowFn())
 	timer := time.NewTimer(time.Hour)
 	if !timer.Stop() {
 		select {
@@ -413,13 +426,22 @@ func (s *LockedDisplayStream) runCaptureLoop() {
 		}
 	}
 	defer timer.Stop()
-	for {
-		if wait := pacer.waitDuration(time.Now()); wait > 0 {
-			timer.Reset(wait)
+	waitFn := sched.wait
+	if waitFn == nil {
+		waitFn = func(d time.Duration, stopCh <-chan struct{}) bool {
+			timer.Reset(d)
 			select {
-			case <-s.stopCh:
-				return
+			case <-stopCh:
+				return false
 			case <-timer.C:
+				return true
+			}
+		}
+	}
+	for {
+		if wait := pacer.waitDuration(nowFn()); wait > 0 {
+			if !waitFn(wait, s.stopCh) {
+				return
 			}
 		} else {
 			select {
@@ -433,9 +455,9 @@ func (s *LockedDisplayStream) runCaptureLoop() {
 		back := 1 - s.front
 		s.mu.Unlock()
 
-		captureStart := time.Now()
+		captureStart := nowFn()
 		ok := s.captureFn(s.slots[back])
-		captureEnd := time.Now()
+		captureEnd := nowFn()
 		pacer.markCapturedAt(captureStart, captureEnd)
 
 		if ok {
