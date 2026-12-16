@@ -165,7 +165,7 @@ DESKPEER_DARWIN_SYSTEM_AUDIO_INPUT=2
 ### 锁屏采集
 
 - 默认 `ScreenCaptureKit` 连续流在 macOS 锁定/解锁时可能被系统失效。`DeskPeerAgent.app` 的 `Info.plist` 声明 `NSAppSleepDisabled=true`，远程会话期间通过 `IOPMAssertion`（`PreventUserIdleDisplaySleep` + `PreventUserIdleSystemSleep`）与 `NSProcessInfo`（`NSActivityUserInitiated | NSActivityLatencyCritical`）防止锁屏 App Nap / 定时器合并 / 能效核限频，并在接入桌面会话时主动唤醒息屏显示器。
-- Agent 每 250 ms 检查当前 Quartz 会话的 `CGSSessionScreenIsLocked`；锁屏态自动切到后台异步双缓冲 `CGDisplayCreateImage` + Accelerate `vImage` BT.709 `yuv420p` 采集（最高 30 fps 新鲜帧、通过三缓冲异步管道喂给编码器、永不阻塞读帧与锁屏轮询），解锁后重建 ScreenCaptureKit。
+- Agent 每 250 ms 检查当前 Quartz 会话的 `CGSSessionScreenIsLocked`；锁屏态自动切到后台异步双缓冲 `CGDisplayCreateImage` 采集（按 30 fps 上限与固定帧率节拍调度新鲜帧；原生 VideoToolbox 路径标记为 polling capture，新鲜帧到达即编码、不补 60 fps 合成重复帧，仅在 250 ms 无新帧时发保活帧；FFmpeg 回退路径仍经 Accelerate `vImage` 转为 BT.709 `yuv420p` 并通过三缓冲异步管道按标称帧率补帧；永不阻塞读帧与锁屏轮询），解锁后重建 ScreenCaptureKit。
 - 该回退不安装 root LaunchDaemon，也不需要 Apple 的 `com.apple.developer.persistent-content-capture` entitlement；它仍使用同一套 Screen Recording TCC 授权。
 - 强制旧路径可设置 `DESKPEER_CAPTURE_BACKEND=sck`（始终 ScreenCaptureKit）或 `DESKPEER_CAPTURE_BACKEND=avfoundation`。若锁屏兼容抓帧返回空图，会继续尝试 ScreenCaptureKit/AVFoundation 回退，并把失败留给现有首帧/瞬态恢复逻辑。
 

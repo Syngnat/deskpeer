@@ -106,6 +106,9 @@ func TestOpenNativeVideoCaptureSourceSupportsLockedScreenBGRAAndUnlockTransition
 		if src.Backend() != "cgdisplay" {
 			t.Fatalf("locked native capture backend = %q, want cgdisplay", src.Backend())
 		}
+		if !isPollingCapture(src) {
+			t.Fatal("locked native capture source must report IsPollingCapture()=true to avoid 60fps synthetic repeats")
+		}
 		surf, err := src.ReadSurface(context.Background(), 20)
 		if err != nil || surf == nil {
 			t.Fatalf("ReadSurface(locked) = (%v, %v), want non-nil surface", surf, err)

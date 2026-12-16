@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.1.37
+
+### 中文
+
+- **新增**：被控端有多台显示器时，会话标签栏会直接为每台显示器显示独立标签，点击即可切换画面，不必再打开“显示”菜单；多会话时标签会带设备名区分。
+- **优化**：优化 macOS 锁屏时的画面采集节奏，减少重复帧和卡顿，Windows 控制 Mac 锁屏界面更流畅。
+- **修复**：修复会话顶栏按钮的悬浮提示被视频画面遮挡的问题，提示消失后视频直出会自动恢复。
+- **修复**：修复 12T / 极简会话标签选中时出现双层描边的问题，并统一为更柔和的选中强调样式。
+- **优化**：精简「设置」中的分类，移除“视频与通道”入口；编码、码率、文字锐利等画质选项仍可在远控会话的「显示」菜单中调整。
+- **优化**：精简系统托盘右键菜单为“打开 DeskPeer”和“完全退出”，避免重复且冗长的退出选项。
+
+#### 技术细节
+
+- 多显示器会话标签（L-178）：新增 `cmd/deskpeer/session_monitor_tabs.go`，将同一桌面会话按显示器展开为独立标签并通过 `:display:` ID 映射回所属会话，保持单路 RTP 与单 WebRTC 会话；`ControlMonitors` 与切换显示器刷新 `tabsVersion`，12T / N4 / 极简及全屏胶囊均支持直接点击切屏；移除 12T/N4 显示弹窗中的屏幕选择列表及 `uibridge.SessionState.Monitors` / `SelectMonitor`；`SessionCount` 按真实会话计数，N4 舞台 Key 改为 `ActiveSessionID`。
+- macOS 锁屏采集修复（L-177）：新增 `lockedCapturePacer` 按计划槽位推进 `LockedDisplayStream.runCaptureLoop`，慢帧超预算时零额外休眠续采且不积累突发信用；`lockedDarwinNativeCaptureSource.IsPollingCapture()` 返回 `true`，`nativeEncoderBelowTargetFPS` 豁免 polling 源的低帧率告警，避免 60fps 合成重复帧掩盖 30fps 新鲜帧。
+- 会话顶栏 Tooltip 遮挡修复（L-174）：新增零业务依赖 `kit.TooltipWithVisibility`，在 `ui.TooltipBase` 渲染回调中标记 `chromeTooltipVisible`；12T / N4 顶栏按钮统一接入，`sessionView` / `renderN4SessionView` 绘制前后同步 `occludedUIPart`、同步位图并隐藏/恢复原生 presenter；测试补充 presenter 恢复断言。
+- 12T 会话标签选中态修复（L-175 / L-176）：激活滑块改为 `hasBorder=false`，杜绝外层 1px + 滑块 1px 叠成 2px 双描边；选中填充 / 描边 / 文字改用 `AccentSoft` / `AccentSoftBorder` / `AccentOnSurface`（高对比度使用 `ControlBorder`）。
+- 精简设置与托盘：移除 `settingsCatMedia`、`settingsMediaPanel`、`renderMediaPanel` 及 `SettingsState` / `SettingsActions` 中对应桥接字段；托盘菜单统一为 `Quit DeskPeer`（中文“完全退出”）并移除“仅退出界面（保持后台被控）”路径。
+- 测试与门禁：把 `selectMonitor` 移入独立文件使 `cmd/deskpeer/session_controller.go` 回落到 3280 行上限以下；修正 Windows 服务会话测试的 mock 凭证隔离，避免兄弟会话恢复掩盖桌面刷新失败断言。
+
+### English
+
+- **New**: when the remote host has multiple displays, each display now gets its own session tab for one-click switching instead of using the Display menu; multi-session windows add the device name.
+- **Improved**: improved macOS lock-screen capture pacing to reduce duplicate frames and stutter when controlling a locked Mac from Windows.
+- **Fixed**: fixed session top-bar tooltips being hidden behind the video surface, with native direct display restored after the tooltip disappears.
+- **Fixed**: fixed the double selection outline on active session tabs in 12T and Minimal and unified the highlight with a softer accent style.
+- **Improved**: removed the “Video & Channels” category from Settings; codec, bitrate, and Sharp Text options remain available in the session Display menu.
+- **Improved**: simplified the tray menu to “Open DeskPeer” and “Quit DeskPeer” (Chinese: “打开 DeskPeer” and “完全退出”).
+
+#### Technical Details
+
+- Multi-display session tabs (L-178): added `cmd/deskpeer/session_monitor_tabs.go` to project one desktop session into per-display tabs with `:display:` IDs mapped back to the owning session while keeping a single RTP stream and WebRTC connection; `ControlMonitors` and display switches bump `tabsVersion`; 12T, N4, Minimal, and fullscreen capsules all support direct tab switching; removed the screen picker from 12T/N4 Display popovers and removed `uibridge.SessionState.Monitors` / `SelectMonitor`; `SessionCount` now counts real sessions, and the N4 stage key uses `ActiveSessionID`.
+- macOS lock-screen capture fix (L-177): added `lockedCapturePacer` so `LockedDisplayStream.runCaptureLoop` advances on planned slots, continues immediately after slow captures without accumulating burst credit, and marks `lockedDarwinNativeCaptureSource.IsPollingCapture() == true`; `nativeEncoderBelowTargetFPS` exempts polling sources from below-target warnings so synthetic 60fps repeats no longer mask 30fps fresh frames.
+- Session top-bar tooltip occlusion fix (L-174): added zero-business-import `kit.TooltipWithVisibility` to mark `chromeTooltipVisible` from the `ui.TooltipBase` render callback; all 12T/N4 session top-bar buttons use it, and `sessionView` / `renderN4SessionView` refresh `occludedUIPart`, sync bitmaps, and hide/restore the native presenter around rendering; tests now assert presenter restoration after tooltip dismissal.
+- 12T active-tab styling fix (L-175 / L-176): active matched thumb now uses `hasBorder=false` so outer 1px and thumb 1px borders no longer stack into a 2px double outline; selected fill/border/text use `AccentSoft` / `AccentSoftBorder` / `AccentOnSurface` (or `ControlBorder` in high contrast).
+- Settings and tray simplification: removed `settingsCatMedia`, `settingsMediaPanel`, `renderMediaPanel`, and corresponding `SettingsState` / `SettingsActions` bridge fields; simplified the tray menu to `Quit DeskPeer` (Chinese “完全退出”) and removed the UI-only quit path.
+- Test and guard hygiene: moved `selectMonitor` into its own file so `cmd/deskpeer/session_controller.go` stays under the 3280-line guard; isolated mock service credentials in the Windows service-session test so sibling-session recovery cannot mask the desktop refresh failure assertion.
+
 ## 0.1.36
 
 ### 中文

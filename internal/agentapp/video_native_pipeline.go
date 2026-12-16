@@ -330,8 +330,7 @@ func (s *liveSession) runNativeMediaVideoRun(
 						lastStatsAt = now
 						s.sendHostVideoStats(snap)
 						if now.Sub(runStartedAt) >= 4*time.Second &&
-							snap.TargetFPS > 0 && snap.EncodeFPS > 0 &&
-							snap.EncodeFPS < float64(snap.TargetFPS)*0.75 &&
+							nativeEncoderBelowTargetFPS(src, snap) &&
 							(lastSlowWarnAt.IsZero() || now.Sub(lastSlowWarnAt) >= 10*time.Second) {
 							lastSlowWarnAt = now
 							if s.agent != nil && s.agent.log != nil {

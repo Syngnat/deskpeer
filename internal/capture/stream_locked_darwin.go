@@ -403,14 +403,21 @@ func startLockedDisplayStreamWithFrameSize(width, height, fps, frameSize int, mi
 func (s *LockedDisplayStream) runCaptureLoop() {
 	defer close(s.doneCh)
 	var firstMiss time.Time
-	nextAt := time.Now().Add(s.interval)
+	pacer := newLockedCapturePacerForInterval(s.interval)
+	pacer.markCaptured(time.Now())
+	timer := time.NewTimer(time.Hour)
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	defer timer.Stop()
 	for {
-		wait := time.Until(nextAt)
-		if wait > 0 {
-			timer := time.NewTimer(wait)
+		if wait := pacer.waitDuration(time.Now()); wait > 0 {
+			timer.Reset(wait)
 			select {
 			case <-s.stopCh:
-				timer.Stop()
 				return
 			case <-timer.C:
 			}
@@ -426,9 +433,10 @@ func (s *LockedDisplayStream) runCaptureLoop() {
 		back := 1 - s.front
 		s.mu.Unlock()
 
+		captureStart := time.Now()
 		ok := s.captureFn(s.slots[back])
-		now := time.Now()
-		nextAt = now.Add(s.interval)
+		captureEnd := time.Now()
+		pacer.markCapturedAt(captureStart, captureEnd)
 
 		if ok {
 			firstMiss = time.Time{}
@@ -448,9 +456,9 @@ func (s *LockedDisplayStream) runCaptureLoop() {
 		}
 
 		if firstMiss.IsZero() {
-			firstMiss = now
+			firstMiss = captureEnd
 		}
-		if now.Sub(firstMiss) >= s.missLimit {
+		if captureEnd.Sub(firstMiss) >= s.missLimit {
 			s.mu.Lock()
 			if s.err == nil {
 				s.err = errors.New("locked-screen capture returned no image")

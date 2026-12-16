@@ -124,6 +124,35 @@ func TestLockedDisplayStreamToleratesTransientMissesAndFailsWhenPersistent(t *te
 	}
 }
 
+func TestLockedDisplayStreamCaptureLoopKeepsTargetCadenceWithSlowCapture(t *testing.T) {
+	const (
+		fps          = 50
+		captureDelay = 15 * time.Millisecond
+		runFor       = 600 * time.Millisecond
+	)
+	var calls atomic.Int32
+	stream, err := startLockedDisplayStreamWithCaptureFn(16, 16, fps, 500*time.Millisecond, func(out []byte) bool {
+		n := calls.Add(1)
+		if n > 1 {
+			time.Sleep(captureDelay)
+		}
+		out[0] = byte(n)
+		return true
+	})
+	if err != nil {
+		t.Fatalf("startLockedDisplayStreamWithCaptureFn: %v", err)
+	}
+	time.Sleep(runFor)
+	_ = stream.Close()
+
+	// With a fixed-rate schedule, 20ms slots + 15ms capture sustain ~30
+	// snapshots in 600ms. The old "sleep interval after capture" loop took
+	// 35ms per frame (~17 snapshots) and fails this threshold.
+	if got := calls.Load(); got < 24 {
+		t.Fatalf("locked capture produced %d snapshots in %s, want >= 24 (~%d fps fresh cadence)", got, runFor, fps)
+	}
+}
+
 func TestCaptureLockedYUV420PFrameConvertsViaVImage(t *testing.T) {
 	const w, h = 640, 360
 	bgra := make([]byte, w*h*4)

@@ -351,7 +351,10 @@ type controllerSession struct {
 	displayPopoverOpen bool
 	audioPopoverOpen   bool
 	actionsPopoverOpen bool
-	sessionToastText   string
+	// chromeTooltipVisible marks a MyGo tooltip in the current session view
+	// frame so the native video presenter yields before the tip is painted.
+	chromeTooltipVisible bool
+	sessionToastText     string
 	// sessionToastTextAtomic mirrors sessionToastText (a plain string written on
 	// the UI thread) so lock-free hot-path readers such as isVideoStageOccluded
 	// never race the UI thread or take cs.mu per frame.
@@ -795,7 +798,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 			selected, requestSelect := resolveSessionMonitor(cs.monitors, cs.selectedMonitor, message.MonitorID)
 			cs.selectedMonitor = selected
 			if requestSelect {
-				_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlSelectMonitor, MonitorID: selected})
+				_ = cs.sendControlMsg(protocol.ControlMessage{Type: protocol.ControlSelectMonitor, MonitorID: selected})
 			}
 			if monitor, ok := cs.selectedMonitorInfo(); ok {
 				cs.applyMonitorDefaultsPreservingResolution(monitor, prevSelected == selected && len(cs.resolutionPresets) > 0)
@@ -803,6 +806,9 @@ func (cs *controllerSession) handleControl(data []byte) {
 				if settings, ok := cs.currentVideoSettings(); ok {
 					cs.status = fmt.Sprintf(tr("%d fps · %dx%d"), settings.FPS, settings.Width, settings.Height)
 				}
+			}
+			if cs.app != nil {
+				cs.app.tabsVersion.Add(1)
 			}
 		})
 	case protocol.ControlVideoStatus:
@@ -1115,6 +1121,9 @@ func (a *app) sessionView(c *ui.Context) {
 	}
 	cs := a.session
 	cs.handleOccludedPresenterBeforeHide()
+	if cs != nil {
+		cs.chromeTooltipVisible = false
+	}
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
 	// Follow the active light/dark appearance for tabs, toolbar, popovers, diagnostics,
 	// file transfer, and Agent CLI; only the remote desktop video canvas backdrop stays dark.
@@ -1203,23 +1212,10 @@ func (a *app) sessionView(c *ui.Context) {
 		cs.render12TSoftwareAV1PromptModal(c, p)
 		a.render12TCloseAllTabsModal(c, p)
 	})
-}
-func (cs *controllerSession) selectMonitor(id int) {
-	if cs == nil || cs.channels.Control == nil {
-		return
-	}
-	cs.selectedMonitor = id
-	cs.status = fmt.Sprintf(tr("Switching to display %d"), id+1)
-	_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlSelectMonitor, MonitorID: id})
-	if monitor, ok := cs.selectedMonitorInfo(); ok {
-		cs.applyMonitorDefaults(monitor)
-		cs.sendVideoSettings()
-		if settings, ok := cs.currentVideoSettings(); ok {
-			cs.status = fmt.Sprintf(tr("%d fps · %dx%d"), settings.FPS, settings.Width, settings.Height)
-		}
+	if cs != nil {
+		cs.handleOccludedPresenterBeforeHide()
 	}
 }
-
 func (cs *controllerSession) selectedMonitorInfo() (protocol.MonitorInfo, bool) {
 	for _, monitor := range cs.monitors {
 		if monitor.ID == cs.selectedMonitor {

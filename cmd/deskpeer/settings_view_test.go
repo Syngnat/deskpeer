@@ -62,14 +62,13 @@ func TestNormalizeSettingsCategory(t *testing.T) {
 		want int
 	}{
 		{settingsCatAppearance, settingsCatAppearance},
-		{settingsCatMedia, settingsCatMedia},
 		{settingsCatShortcuts, settingsCatShortcuts},
 		{settingsCatNetwork, settingsCatNetwork},
 		{settingsCatSecurity, settingsCatSecurity},
 		{settingsCatMacPermissions, settingsCatMacPermissions},
 		{-1, settingsCatAppearance},
 		{-99, settingsCatAppearance},
-		{6, settingsCatAppearance},
+		{5, settingsCatAppearance},
 		{99, settingsCatAppearance},
 	} {
 		if got := normalizeSettingsCategory(tc.in); got != tc.want {
@@ -100,6 +99,7 @@ func TestSettingsViewDefaultAndOutOfRangeFallback(t *testing.T) {
 			t.Fatalf("cat=%d: expected 'Appearance & Display Language'", initialCat)
 		}
 		for _, absent := range []string{
+			"Video & Channels",
 			"Session Channels & Display",
 			"Preferred Video Codec",
 			"Bitrate Cap",
@@ -122,18 +122,19 @@ func TestSettingsViewSidebarCategorySwitching(t *testing.T) {
 	a := newSettingsTestApp(appearanceDark)
 	tt := ui.NewTester(a.view, 1280, 800)
 
+	if _, ok := tt.Find("Video & Channels"); ok {
+		t.Fatalf("Video & Channels category should be removed from Settings; texts=%v", tt.Texts())
+	}
+	if tt.HasText("Session Channels & Display") || tt.HasText("Pre-connect Channels") {
+		t.Fatalf("removed Video & Channels settings content should not render; texts=%v", tt.Texts())
+	}
+
 	cases := []struct {
 		navLabel    string
 		wantCat     int
 		wantPresent []string
 		wantAbsent  []string
 	}{
-		{
-			navLabel:    "Video & Channels",
-			wantCat:     settingsCatMedia,
-			wantPresent: []string{"Session Channels & Display", "Pre-connect Channels", "Sharp Text (4:4:4)"},
-			wantAbsent:  []string{"Theme Preset & Account Sync", "Preferred Video Codec", "Bitrate Cap", "Keyboard & Interception Policy", "Signaling Server", "Identity & Unattended Access"},
-		},
 		{
 			navLabel:    "Shortcuts & Keyboard",
 			wantCat:     settingsCatShortcuts,
@@ -200,7 +201,7 @@ func TestSettingsViewRenderPreviews(t *testing.T) {
 	}
 	cats := []int{
 		settingsCatAppearance,
-		settingsCatMedia,
+		settingsCatShortcuts,
 		settingsCatNetwork,
 		settingsCatSecurity,
 	}

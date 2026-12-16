@@ -192,7 +192,7 @@ func occlusionUIPart(cs *controllerSession) bool {
 	if cs == nil {
 		return false
 	}
-	if cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen || cs.codecPrompt.open {
+	if cs.chromeTooltipVisible || cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen || cs.codecPrompt.open {
 		return true
 	}
 	return cs.app != nil && (cs.app.fullscreenChromePeek || cs.app.fullscreenHandleDragging || cs.app.sessionClosePromptOpen)

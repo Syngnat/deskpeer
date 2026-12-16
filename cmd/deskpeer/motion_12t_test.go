@@ -140,24 +140,24 @@ func Test12TNavigationSettingsAndSessionMotionSettleCleanly(t *testing.T) {
 			}
 
 			// 3. Settings sidebar matched-geometry indicator + detail page transition + animated toggle pill
-			if err := tt.Click("Video & Channels"); err != nil {
+			if err := tt.Click("Shortcuts & Keyboard"); err != nil {
 				t.Fatalf("click settings category: %v", err)
 			}
 			for i := 0; i < 20; i++ {
 				tt.Advance(16 * time.Millisecond)
 			}
-			if a.settingsCategory != settingsCatMedia {
-				t.Fatalf("settingsCategory = %d, want settingsCatMedia (%d)", a.settingsCategory, settingsCatMedia)
+			if a.settingsCategory != settingsCatShortcuts {
+				t.Fatalf("settingsCategory = %d, want settingsCatShortcuts (%d)", a.settingsCategory, settingsCatShortcuts)
 			}
-			beforeSharp := a.localPrefs.SharpText444
-			if err := tt.Click("Sharp Text (4:4:4)"); err != nil {
-				t.Fatalf("click sharp text toggle: %v", err)
+			beforeShortcuts := a.shortcutPrefs().IsEnabled()
+			if err := tt.Click("Enable session shortcuts"); err != nil {
+				t.Fatalf("click shortcuts toggle: %v", err)
 			}
 			for i := 0; i < 20; i++ {
 				tt.Advance(16 * time.Millisecond)
 			}
-			if a.localPrefs.SharpText444 == beforeSharp {
-				t.Fatal("expected Sharp text toggle to flip")
+			if a.shortcutPrefs().IsEnabled() == beforeShortcuts {
+				t.Fatal("expected shortcuts toggle to flip")
 			}
 
 			// 4. Session window: diagnostics drawer slide + odometer metrics + display popover
@@ -277,12 +277,12 @@ func Test12TMatchedThumbButtonsRenderVisibleForegroundText(t *testing.T) {
 		}
 	}
 
-	// 2. Settings: active top nav tab ("设置") & active settings sidebar item ("视频与通道").
+	// 2. Settings: active top nav tab ("设置") & active settings sidebar item ("快捷键与键盘").
 	a.activeNav = navSettings
-	a.settingsCategory = settingsCatMedia
+	a.settingsCategory = settingsCatShortcuts
 	ttSettings := ui.NewTesterWith(a.view, 1280, 800, opts)
 	imgSettings := ttSettings.Image()
-	for _, label := range []string{"设置", "视频与通道"} {
+	for _, label := range []string{"设置", "快捷键与键盘"} {
 		r, ok := ttSettings.Find(label)
 		if !ok {
 			t.Fatalf("settings missing %q; texts=%v", label, ttSettings.Texts())

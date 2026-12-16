@@ -321,7 +321,7 @@ func TestN4DevicesHideUnattendedPINAndExposeTransportToggle(t *testing.T) {
 	}
 }
 
-func TestSettingsSharpTextToggleUsesSwitchRowIn12TAndN4(t *testing.T) {
+func TestSettingsRemovesVideoAndChannelsCategoryInAllDesktopThemes(t *testing.T) {
 	t.Setenv("DESKPEER_UI_PREFS_PATH", t.TempDir()+"/ui-prefs.json")
 	opts := ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}}
 	for _, tc := range []struct {
@@ -330,32 +330,34 @@ func TestSettingsSharpTextToggleUsesSwitchRowIn12TAndN4(t *testing.T) {
 	}{
 		{name: "12t", preset: PresetID12T},
 		{name: "n4", preset: PresetIDN4},
+		{name: "minimal", preset: PresetIDMinimal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := newTestWorkbenchApp(t, "zh-Hans")
+			a := newTestWorkbenchApp(t, "en")
 			a.accountPrefs.ThemePreset = tc.preset
 			a.activeNav = navSettings
-			a.settingsCategory = settingsCatMedia
 
 			tt := ui.NewTesterWith(a.view, 1280, 800, opts)
-			rect, ok := tt.Find("文字锐利 (4:4:4)")
-			if !ok {
-				t.Fatalf("%s media settings missing 文字锐利 (4:4:4); texts=%v", tc.name, tt.Texts())
+			for _, gone := range []string{
+				"Video & Channels",
+				"Session Channels & Display",
+				"Pre-connect Channels",
+				"Sharp Text (4:4:4)",
+				"Default pre-connect channels",
+			} {
+				if _, ok := tt.Find(gone); ok {
+					t.Fatalf("%s Settings should not render removed Video & Channels content %q; texts=%v", tc.name, gone, tt.Texts())
+				}
 			}
-			if rect.W < 300 {
-				t.Fatalf("%s expected full-width switch toggle row (W>=300), got rect=%+v", tc.name, rect)
+
+			if err := tt.Click("Shortcuts & Keyboard"); err != nil {
+				t.Fatalf("%s click Shortcuts & Keyboard: %v", tc.name, err)
 			}
-			if err := tt.Click("文字锐利 (4:4:4)"); err != nil {
-				t.Fatalf("%s click Sharp Text toggle: %v", tc.name, err)
+			if a.settingsCategory != settingsCatShortcuts {
+				t.Fatalf("%s settingsCategory after Shortcuts click = %d, want %d", tc.name, a.settingsCategory, settingsCatShortcuts)
 			}
-			if !a.localPrefs.SharpText444 {
-				t.Fatalf("%s expected SharpText444=true after first click", tc.name)
-			}
-			if err := tt.Click("文字锐利 (4:4:4)"); err != nil {
-				t.Fatalf("%s second click Sharp Text toggle: %v", tc.name, err)
-			}
-			if a.localPrefs.SharpText444 {
-				t.Fatalf("%s expected SharpText444=false after second click", tc.name)
+			if !tt.HasText("Toggle Full Screen") {
+				t.Fatalf("%s shortcuts panel should render after category switch; texts=%v", tc.name, tt.Texts())
 			}
 		})
 	}

@@ -28,25 +28,11 @@ type TURNNodeItem struct {
 }
 
 type SettingsState struct {
-	Category         int // 0=Appearance, 1=Media, 2=Shortcuts, 3=Network, 4=Security
+	Category         int // 0=Appearance, 1=Shortcuts, 2=Network, 3=Security
 	ShowMacPermsPage bool
 	IsDarwin         bool
 	IsWindows        bool
 	Fingerprint      string
-
-	// Video & channels
-	CodecIdx          int // 0=AUTO, 1=VP8, 2=VP9, 3=AV1
-	CodecLabel        string
-	BitrateMbps       int
-	MinBitrateMbps    int
-	MaxBitrateMbps    int
-	MidBitrateMbps    int
-	LinkSpeedLabel    string
-	SharpText444      bool
-	AllowClipboard    bool
-	AllowFileTransfer bool
-	AllowAudio        bool
-	AllowInput        bool
 
 	// Shortcuts
 	ShortcutsEnabled    bool
@@ -117,12 +103,6 @@ type SettingsState struct {
 type SettingsActions struct {
 	SelectCategory            func(int)
 	SetShowMacPermsPage       func(bool)
-	SetCodecIdx               func(int)
-	ChangeBitrate             func(int)
-	CommitBitrate             func(int)
-	RefreshLinkSpeed          func()
-	SetSharpText444           func(bool)
-	SetDefaultChannel         func(key string, on bool)
 	SetShortcutsEnabled       func(bool)
 	SetCrossOSMapping         func(int)
 	StartRecordShortcut       func(id string)
@@ -177,24 +157,6 @@ func (a SettingsActions) safe() SettingsActions {
 	}
 	if out.SetShowMacPermsPage == nil {
 		out.SetShowMacPermsPage = func(bool) {}
-	}
-	if out.SetCodecIdx == nil {
-		out.SetCodecIdx = func(int) {}
-	}
-	if out.ChangeBitrate == nil {
-		out.ChangeBitrate = func(int) {}
-	}
-	if out.CommitBitrate == nil {
-		out.CommitBitrate = func(int) {}
-	}
-	if out.RefreshLinkSpeed == nil {
-		out.RefreshLinkSpeed = func() {}
-	}
-	if out.SetSharpText444 == nil {
-		out.SetSharpText444 = func(bool) {}
-	}
-	if out.SetDefaultChannel == nil {
-		out.SetDefaultChannel = func(string, bool) {}
 	}
 	if out.SetShortcutsEnabled == nil {
 		out.SetShortcutsEnabled = func(bool) {}

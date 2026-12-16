@@ -1732,4 +1732,44 @@
 - **Seen**：1×（2026-12-16）
 - **正确做法**：Windows 桌面远控统一走单主程序多模式（`DeskPeer.exe --agent`），辅助服务保留符号表，并在删除历史独立二进制的过渡版本中确保 SCM 服务、开机自启、锁屏子命令与 NSIS 覆盖安装四条路径全部具备自动回退与就地迁移能力。
 
+### L-174 原生视频直出层覆盖 MyGo 自绘浮层：会话顶栏 Tooltip 必须在显示帧隐藏/同步原生 presenter，不能直接依赖默认 `.Tooltip`
+
+- **规则**：Windows D3D11 子 HWND / macOS CAMetalLayer 位于 MyGoSurface 之上，凡与视频舞台重叠的 MyGo 浮层（Tooltip/Popover/Toast/拖拽提示）都必须纳入 `isVideoStageOccluded` / `occludedUIPart` 遮挡判定并在 MyGo 绘制前完成 `syncPresentedSurfaceToBitmap` + `hideNativePresenter`。会话顶栏（12T / N4）的 Tooltip 统一通过 `kit.TooltipWithVisibility`（`sessionChromeTooltip` / `sessionTooltip`）在 `ui.TooltipBase` 回调中把当前帧 `chromeTooltipVisible` 置位；`sessionView` / `renderN4SessionView` 每帧先按上一帧判定刷新遮挡并清零，构建后再次调用 `handleOccludedPresenterBeforeHide`，使 presenter 在绘制 Tooltip 前隐藏、提示消失后恢复。
+- **原因**：2026-12-16 用户反馈“鼠标放上去之后有悬浮提示，但是被画面遮挡住了”——会话顶栏位于窗口最上方，MyGo 默认 Tooltip 因上方无空间翻到按钮下方，正好落入原生视频直出层的矩形区域；MyGo 自绘 Tooltip 在 MyGoSurface 上，而原生 presenter 子 HWND / CAMetalLayer 始终盖在 MyGoSurface 之上，导致提示不可见。
+- **证据**：2026-12-16 用户截图（`macmini.local` 远控窗口顶栏「显示 / 操作」区域）；旧代码在 `TestSessionTopBarTooltipYieldsNativePresenterInAllDesktopThemes` 中 presenter 保持可见而 FAIL；修复后 12T / N4 / 极简三主题均 PASS（`cmd/deskpeer/session_chrome_tooltip_test.go`，另含 `TestSessionTooltipKeepsButtonAccessibleDescription`）。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：会话内新建任何可能覆盖视频区域的 MyGo 浮层都不能直接依赖裸 `.Tooltip`；改用 `kit.TooltipWithVisibility` 或纳入对应遮挡缓存，并保证“先同步位图、后隐藏 presenter、绘制前生效、离开后恢复”。
+
+### L-175 12T 共享几何滑块不得与激活项外层重复绘制同一描边（避免 2px 双层选中效果）
+
+- **规则**：使用 `render12TMatchedThumb` / `motion.ApplyMatchedThumb` 叠加共享几何滑块时，可见的选中背景与描边只能由其中一层负责：若外层激活项已用 `Border(1, token)` 绘制选中描边，则滑块必须传 `hasBorder=false` 只负责背景滑移；若滑块带 `hasBorder=true`，外层激活项必须使用透明占位边框与透明背景并确保滑块几何与外层对齐。禁止外层激活项与滑块使用相同 `Border`/`Radius` 同时绘制可见描边。
+- **原因**：MyGo 子节点的绝对定位以父级 padding box 为基准，外层 `Border(1)` 会内缩内容区 1px；`ad60365f` 给既有带 `AccentBorder` 的 12T 会话标签叠加了同样带 `AccentBorder` 的匹配滑块，导致外层 1px + 滑块 1px 紧邻叠成 2px 深蓝描边，圆角处形成肉眼可见的“双层选中”效果。
+- **证据**：2026-12-16 用户会话标签栏截图（激活标签 `macmini.local` 呈双描边）；像素单测 `Test12TActiveSessionTabRendersSingleAccentBorder` 在旧代码上测得顶部激活描边连续 2px `#3730A3`（FAIL），修复为滑块 `hasBorder=false` 后为 1px（PASS）。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：新增或调整 12T 匹配滑块控件时，明确由外层或滑块单方承担可见描边，并用 `tt.Image()` 像素单测断言直边处描边厚度为 1px。
+
+### L-176 12T 选中标签/芯片必须使用三端统一的 AccentSoft 柔和强调令牌，禁止用深色 AccentBorder 给白底卡片描硬边
+
+- **规则**：12T 会话标签、分段控件、文件管理标签等“选中态胶囊/芯片”必须使用 `AccentSoft` 填充 + `AccentSoftBorder` 1px 柔和描边 + `AccentOnSurface`（或 `Accent`）前景色；高对比度模式下描边改用 `ControlBorder`。`AccentBorder` 仅用于实心 `Accent` 填充按钮/主操作按钮的边框，禁止用于白色或浅色底的选中标签描边。
+- **原因**：桌面 12T 会话标签此前在 `CardBG` 白底上直接使用深色 `AccentBorder`，在浅色主题下形成高对比深蓝硬框（深色主题下为亮桃色硬框），与 12T 其余选中控件及 Android/iOS 12T 的选中标签样式不一致，用户反馈“这个选中效果好奇怪看着”。移动端 12T 的 `accentSoft + accentBorder + accent` 选中胶囊对应桌面端即 `AccentSoft + AccentSoftBorder + AccentOnSurface`。
+- **证据**：2026-12-16 用户会话标签栏修复后截图反馈；对照 Android `FileManagerScreen.kt` `ClassicPaneTabPill`、iOS `DeskPeerSegmented.swift` 与 `ThemeStyleTwelveT.swift` chip recipe（selectedFill `.accentSoft` / selectedBorder `.accentBorder`[#C2C5FA/#6B4429] / selectedForeground `.accent`）；像素单测 `Test12TActiveSessionTabRendersSingleAccentBorder` 断言选中填充为 `AccentSoft` 且描边为 `AccentSoftBorder` 1px。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：桌面 12T 新建或调整选中态胶囊/标签时，先核对移动端 12T 的 `selectedFill / selectedBorder / selectedForeground` 语义映射（`AccentSoft / AccentSoftBorder / AccentOnSurface`），高对比度走 `ControlBorder`，并用离屏截图在 12T/极简浅深四套 palette 下核对观感。
+
+### L-177 macOS 锁屏采集固定延迟调度与未标记 polling capture 会把 30fps 新鲜帧拖成 17.5fps 并补发 42fps 重复帧
+
+- **规则**：`LockedDisplayStream.runCaptureLoop` 必须按“采集开始/计划槽位”推进下一帧截止时间（采集耗时超过 interval 时钳位到 captureEnd 立即续采，长时间落后重锚），禁止在采集结束后再 `Add(interval)`；`lockedDarwinNativeCaptureSource` 必须实现 `IsPollingCapture() bool { return true }`，让原生管线按轮询源处理（连续新鲜帧期间不补 60fps 合成重复帧、仅在 250ms 无新帧时发保活帧），并豁免 polling 源的 “below target fps” 告警。
+- **原因**：2026-12-16 用户 Windows 控 Mac 锁屏卡顿诊断显示 `videotoolbox (cgdisplay) · 60.0 fps / 60 target (fresh 17.5 / repeat 42.0, empty 0)`。`runCaptureLoop` 在 `captureFn` 结束后才 `nextAt = now.Add(interval)`（30fps 的 33.3ms 间隔 + 实际约 23.8ms 的 CGDisplayCreateImage/CGContextDrawImage 耗时 = 57.1ms → 17.5fps）；同时锁屏源缺少 `IsPollingCapture()`，native 管线仍按 60fps damage-driven 源补发约 42fps 真实编码的重复帧，既浪费编码/码率，又把真实 17.5fps 伪装成 60fps 流并延迟新鲜帧处理。
+- **证据**：2026-12-16 用户会话 `0c949f935d8ecfe0da806d837e3b3827` 诊断（fresh 17.5 / repeat 42.0、encode 6.2/10.1ms、capture 12.8ms、presented=4157/dropped=0）+ 代码对照 `internal/capture/stream_locked_darwin.go:403-431`、`internal/agentapp/video_native_capture_darwin.go:288-355`；新增 `TestLockedCapturePacer*`、`TestLockedDisplayStreamCaptureLoopKeepsTargetCadenceWithSlowCapture`、`TestNativeEncoderBelowTargetFPSExemptsPollingCapture` 回归测试。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：新增轮询型采集源必须实现 `IsPollingCapture()`，并按 L-171 的起始时间节拍模型调度；锁屏兼容采集继续保留 30fps 上限（单帧 CGDisplay 快照约 24ms，强行 60fps 只会得到 1/2 VBlank 抖动），真机验收需确认 fresh 接近 30、repeat 接近 0 且解锁切回 SCK 正常。
+
+### L-178 多显示器切换必须直接展开为会话标签栏显示器 Tab，不能继续藏在“显示”弹窗里，且会话计数/关闭语义不得按视觉 Tab 数计算
+
+- **规则**：桌面控制端（12T / N4 / 极简）检测到被控端上报多个显示器时，必须在会话标签栏为每台显示器生成独立标签（单会话仅显示“显示器 N”，多会话才附加设备名前缀），点击标签直接切换同一 `controllerSession` 的 `selectedMonitor`；不得为每块屏幕新建 WebRTC 连接，也不得在会话标签栏与“显示”菜单重复放屏幕切换列表。关闭任一显示器标签必须明确表示关闭整条远程会话（工具提示“关闭会话”），窗口标题、会话入口徽标与“关闭全部会话”弹窗必须按真实会话数 `SessionCount` 计数而非视觉 Tab 数；`ControlMonitors` 更新后必须刷新 `tabsVersion`，N4 舞台 Key 使用 `ActiveSessionID` 避免同会话切屏重建舞台。
+- **原因**：2026-12-16 用户反馈“被控端有多个显示器时不期望点击显示打开菜单去切换屏幕，应该直接新 Tab 标签在那就好了”。屏幕列表藏在“显示”弹窗里操作路径长；若为了显示器 Tab 新建多个 WebRTC 会话，会违反同设备单桌面会话约束并放大带宽/并发消耗；若按 `len(Tabs.Items)` 统计会话，多显示器会让“关闭全部会话”弹窗和窗口标题数量翻倍；若直接使用“设备名 · 显示器 N”作为所有场景的标签标题，单会话下 196px 会话标签会出现“宿主被中间截断”的观感问题。
+- **证据**：2026-12-16 用户 Windows 控 Mac 12T 会话截图（“显示”弹窗红框圈出屏幕列表）；新增回归测试 `TestMultiMonitorDesktopSessionShowsDisplayTabsAcrossThemes`、`TestDisplayPopoverNoLongerRendersMonitorPickerAcrossThemes`、`TestControlMonitorsRefreshesDisplayTabsAndFollowsPrimary`、`TestMultiMonitorTabAudioAndCloseMapToOwningSession`、`TestCloseAllTabsModalCountsSessionsNotDisplayTabs`、`TestSelectingBackgroundDisplayTabActivatesSessionAndDisplay` 与 `TestMultiMonitorDisplayTabsWorkInFullscreenCapsules` 均通过；离屏渲染 12T / N4 / 极简浅深六套截图确认单会话标签宽度与选中态正常。
+- **Seen**：1×（2026-12-16）
+- **正确做法**：把派生显示器 Tab 的 ID 映射、标题规则、选中与关闭/音频映射集中放在独立文件（`cmd/deskpeer/session_monitor_tabs.go`），`buildSessionTabsState` 保持只读投影；新增多显示器 UI 时同时断言视觉 Tab 数、真实会话数、后台会话切屏激活、全屏胶囊点击、关闭标签行为和 `ControlMonitors` 刷新。
+
 

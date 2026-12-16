@@ -423,13 +423,12 @@ func TestN4SettingsOmitsCodecAndBitrateAndSessionDisplayHasBoth(t *testing.T) {
 	a.quitting.Store(true)
 	a.accountPrefs.ThemePreset = PresetIDN4
 	a.activeNav = navSettings
-	a.settingsCategory = settingsCatMedia
 
 	settingsTT := ui.NewTester(a.view, 1280, 800)
-	if !settingsTT.HasText("Session Channels & Display") {
-		t.Fatal("expected N4 Settings media panel heading")
+	if _, ok := settingsTT.Find("Video & Channels"); ok {
+		t.Fatalf("N4 Settings must not render the removed Video & Channels category; texts=%v", settingsTT.Texts())
 	}
-	for _, forbidden := range []string{"Preferred codec", "Bitrate cap"} {
+	for _, forbidden := range []string{"Session Channels & Display", "Pre-connect Channels", "Sharp Text (4:4:4)", "Preferred codec", "Bitrate cap"} {
 		if settingsTT.HasText(forbidden) {
 			t.Fatalf("unexpected %q inside N4 Settings panel; should live in session Display menu", forbidden)
 		}
@@ -458,7 +457,7 @@ func TestN4SettingsOmitsCodecAndBitrateAndSessionDisplayHasBoth(t *testing.T) {
 	a.session = cs
 
 	sessTT := ui.NewTester(a.renderN4SessionView, 1280, 800)
-	for _, want := range []string{"Display & quality", "Codec", "Bitrate cap", "24M", "VP9"} {
+	for _, want := range []string{"Display & quality", "Codec", "Bitrate cap", "24M", "VP9", "Sharp Text (4:4:4)"} {
 		if !sessTT.HasText(want) {
 			t.Fatalf("expected %q in N4 session Display popover", want)
 		}

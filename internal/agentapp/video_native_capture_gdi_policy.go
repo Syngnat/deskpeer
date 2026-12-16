@@ -4,6 +4,8 @@ import (
 	"context"
 	"image"
 	"time"
+
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 // pollingNativeKeepaliveInterval is the low-rate safety keepalive floor used
@@ -23,6 +25,17 @@ func isPollingCapture(src any) bool {
 	}
 	p, ok := src.(pollingCaptureSource)
 	return ok && p.IsPollingCapture()
+}
+
+// nativeEncoderBelowTargetFPS reports whether a sustained encode rate is low
+// enough to warn about. Polling capture sources (Windows GDI fallback, macOS
+// lock-screen snapshots) are self-paced below the nominal target by design and
+// emit only low-rate keepalives when idle, so they must not trip the warning.
+func nativeEncoderBelowTargetFPS(src any, snap protocol.HostVideoStats) bool {
+	if snap.TargetFPS <= 0 || snap.EncodeFPS <= 0 || snap.EncodeFPS >= float64(snap.TargetFPS)*0.75 {
+		return false
+	}
+	return !isPollingCapture(src)
 }
 
 // gdiCapturePacer limits polling GDI BitBlt capture to the target FPS so GDI

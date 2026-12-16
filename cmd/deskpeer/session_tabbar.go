@@ -13,29 +13,49 @@ import (
 
 func (a *app) buildSessionTabsState() uibridge.SessionTabsState {
 	list := a.activeSessionList()
-	items := make([]uibridge.SessionTabItem, 0, len(list))
-	activeID := ""
-	if a.session != nil {
-		activeID = a.session.id
-	}
+	validSessions := make([]*controllerSession, 0, len(list))
 	for _, s := range list {
-		if s == nil {
+		if s != nil {
+			validSessions = append(validSessions, s)
+		}
+	}
+	items := make([]uibridge.SessionTabItem, 0, len(validSessions))
+	activeID := ""
+	activeSessionID := ""
+	sessionCount := len(validSessions)
+	includeHost := sessionCount > 1
+	for _, s := range validSessions {
+		sessionActive := s == a.session
+		sessionTabs := sessionTabItems(s, sessionActive, includeHost)
+		if len(sessionTabs) == 0 {
 			continue
 		}
-		items = append(items, buildSessionTabItem(s, s == a.session))
+		items = append(items, sessionTabs...)
+		if sessionActive {
+			activeSessionID = s.id
+			activeID = sessionTabs[0].ID
+			for _, tab := range sessionTabs {
+				if tab.Active {
+					activeID = tab.ID
+					break
+				}
+			}
+		}
+	}
+	if activeID == "" && len(items) > 0 {
+		activeID = items[0].ID
 	}
 	return uibridge.SessionTabsState{
 		Items:              items,
 		ActiveID:           activeID,
+		ActiveSessionID:    activeSessionID,
+		SessionCount:       sessionCount,
 		CloseAllPromptOpen: a.sessionClosePromptOpen,
 	}
 }
 
 func buildSessionTabItem(cs *controllerSession, active bool) uibridge.SessionTabItem {
-	title := strings.TrimSpace(cs.targetName)
-	if title == "" {
-		title = tr("Remote session")
-	}
+	title := sessionTabHostTitle(cs)
 	kind := cs.sessionKind()
 	status := uibridge.SessionTabConnecting
 	statusLabel := tr("Connecting")
@@ -70,6 +90,8 @@ func buildSessionTabItem(cs *controllerSession, active bool) uibridge.SessionTab
 	}
 	return uibridge.SessionTabItem{
 		ID:                  cs.id,
+		SessionID:           cs.id,
+		MonitorID:           -1,
 		Title:               title,
 		Kind:                kind,
 		Active:              active,
@@ -127,12 +149,12 @@ func (a *app) render12TSessionTabBar(c *ui.Context, p palette, right func()) {
 				})
 				addBtn := ui.ButtonBase(c).
 					Label(tr("New tab")).
-					Tooltip(tr("Open another remote session")).
 					Width(26).Height(26).
 					Radius(7).
 					Background(p.FlatButtonBG).
 					Border(1, p.Border).
 					Center().Shrink(0)
+				a.sessionChromeTooltip(c, p, a.session, addBtn, tr("Open another remote session"))
 				if addBtn.Hovered() {
 					addBtn.Background(p.FlatButtonHoverBG)
 				}
@@ -158,9 +180,12 @@ func (a *app) render12TSessionTabPill(c *ui.Context, p palette, tab uibridge.Ses
 	border := p.Border
 	fg := p.TextMuted
 	if tab.Active {
-		bg = p.CardBG
-		border = p.AccentBorder
-		fg = p.Text
+		bg = p.AccentSoft
+		border = p.AccentSoftBorder
+		if c.Preferences().HighContrast {
+			border = p.ControlBorder
+		}
+		fg = p.AccentOnSurface
 	}
 	dotColor := p.Accent
 	switch tab.Status {
@@ -197,7 +222,7 @@ func (a *app) render12TSessionTabPill(c *ui.Context, p palette, tab uibridge.Ses
 	apply12TSurfaceMotion(c, pill)
 	pill.Children(func() {
 		if tab.Active {
-			render12TMatchedThumb(c, "12t-session-tab-active", 7, p.CardBG, p.AccentBorder, true)
+			render12TMatchedThumb(c, "12t-session-tab-active", 7, p.AccentSoft, p.AccentSoftBorder, false)
 		}
 		ui.Row(c).Fill().Gap(6).AlignItems(ui.Center).ZIndex(1).Children(func() {
 			selectBtn := ui.ButtonBase(c).
@@ -219,7 +244,7 @@ func (a *app) render12TSessionTabPill(c *ui.Context, p palette, tab uibridge.Ses
 				}
 			})
 			if selectBtn.Clicked() {
-				a.activateSessionTab(tabID)
+				a.selectSessionTab(tabID)
 			}
 
 			if tab.HasAudio {
@@ -235,12 +260,16 @@ func (a *app) render12TSessionTabPill(c *ui.Context, p palette, tab uibridge.Ses
 						tip = tr("Unmute tab")
 					}
 				}
+				audioLabel := tip
+				if tab.IsMonitor {
+					audioLabel = fmt.Sprintf("%s %s", tip, tab.Title)
+				}
 				audioBtn := ui.ButtonBase(c).
-					Label(tip).
-					Tooltip(tip).
+					Label(audioLabel).
 					Width(20).Height(20).
 					Radius(5).
 					Center().Shrink(0)
+				a.sessionChromeTooltip(c, p, a.session, audioBtn, tip)
 				if audioBtn.Hovered() {
 					audioBtn.Background(p.FlatButtonHoverBG)
 				}
@@ -249,18 +278,20 @@ func (a *app) render12TSessionTabPill(c *ui.Context, p palette, tab uibridge.Ses
 					ui.Icon(c, audioIcon).Size(11, 11).TextColor(audioColor)
 				})
 				if audioBtn.Clicked() {
-					if target := a.sessionByID(tabID); target != nil {
-						target.toggleTabAudioMute()
-					}
+					a.toggleSessionTabAudio(tabID)
 				}
 			}
 
+			closeTip := tr("Close tab")
+			if tab.IsMonitor {
+				closeTip = tr("Close session")
+			}
 			closeBtn := ui.ButtonBase(c).
-				Label(fmt.Sprintf("%s %s", tr("Close tab"), tab.Title)).
-				Tooltip(tr("Close tab")).
+				Label(fmt.Sprintf("%s %s", closeTip, tab.Title)).
 				Width(20).Height(20).
 				Radius(5).
 				Center().Shrink(0)
+			a.sessionChromeTooltip(c, p, a.session, closeBtn, closeTip)
 			if closeBtn.Hovered() {
 				closeBtn.Background(p.DangerSoft)
 			}

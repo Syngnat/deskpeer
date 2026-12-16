@@ -12,28 +12,12 @@ import (
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
-	"syngnat.top/deskpeer/internal/netlink"
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
 func (a *app) buildN4SettingsState() uibridge.SettingsState {
-	linkInfo := a.localLinkSnapshot()
-	detectedLinkMbps := netlink.ClampLinkMbps(linkInfo.SpeedMbps)
-	maxMbps := a.effectiveMaxBitrateMbps()
-	midMbps := a.effectiveAutoBitrateMbps()
-	curMbps := a.settingsBitrateMbps
-	if !a.bitrateSliderDirty {
-		curMbps = a.effectiveBitrateForPref(a.accountPrefs.BitrateCapMbps)
-	} else {
-		curMbps = clampInt(curMbps, desktopBitrateMinMbps, maxMbps)
-	}
-	linkLbl := trf("Link %s", netlink.FormatSpeed(detectedLinkMbps))
-	if strings.TrimSpace(linkInfo.Interface) != "" {
-		linkLbl += " · " + linkInfo.Interface
-	}
-
 	autoStatus, autoErr := a.autostartSnapshot()
 	autoOn := autoErr == nil && strings.TrimSpace(autoStatus) != ""
 	autoHint := tr("Start DeskPeer automatically when signing into your desktop.")
@@ -87,19 +71,6 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		IsDarwin:         currentSettingsOS() == "darwin",
 		IsWindows:        currentSettingsOS() == "windows",
 		Fingerprint:      a.localFingerprintShort(),
-
-		CodecIdx:          a.settingsCodecIdx,
-		CodecLabel:        strings.ToUpper(codecNameForIdx(a.settingsCodecIdx)),
-		BitrateMbps:       curMbps,
-		MinBitrateMbps:    desktopBitrateMinMbps,
-		MaxBitrateMbps:    maxMbps,
-		MidBitrateMbps:    midMbps,
-		LinkSpeedLabel:    linkLbl,
-		SharpText444:      a.localPrefs.SharpText444,
-		AllowClipboard:    a.preConnectChannels.Clipboard,
-		AllowFileTransfer: a.preConnectChannels.FileTransfer,
-		AllowAudio:        a.preConnectChannels.Audio,
-		AllowInput:        a.preConnectChannels.Input,
 
 		ShortcutsEnabled:    prefs.IsEnabled(),
 		CrossOSMappingMode:  crossIdx,
@@ -170,11 +141,11 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			a.settingsCategory = normalizeSettingsCategory(cat)
 			a.recordingShortcutID = ""
 			a.shortcutEditErr = ""
-			if a.settingsCategory == 3 {
+			if a.settingsCategory == settingsCatNetwork {
 				a.refreshTURNNodesAsync(false)
 				a.loadCustomICEAsync(false)
 				a.probeUpdateSourcesAsync(false)
-			} else if a.settingsCategory == 4 {
+			} else if a.settingsCategory == settingsCatSecurity {
 				a.refreshHostShellOptions()
 				a.loadIncomingGrantsAsync()
 			}
@@ -183,50 +154,6 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			a.showMacPermissions = show
 			if show && !a.macPermissionsLoaded {
 				a.checkMacPermissions(false)
-			}
-		},
-		SetCodecIdx: func(idx int) {
-			a.settingsCodecIdx = idx
-			codecName := codecNameForIdx(idx)
-			a.persistSettingsChange(func(next *client.AccountPreferences) {
-				next.DefaultCodec = codecName
-			})
-		},
-		ChangeBitrate: func(v int) {
-			a.settingsBitrateMbps = v
-			a.bitrateSliderDirty = true
-		},
-		CommitBitrate: func(v int) {
-			clamped := clampInt(v, desktopBitrateMinMbps, a.effectiveMaxBitrateMbps())
-			a.settingsBitrateMbps = clamped
-			a.bitrateSliderDirty = false
-			a.persistSettingsChange(func(next *client.AccountPreferences) {
-				next.BitrateCapMbps = clamped
-			})
-		},
-		RefreshLinkSpeed: a.refreshLocalLinkSpeedAsync,
-		SetSharpText444: func(on bool) {
-			a.localPrefs.SharpText444 = on
-			_ = saveLocalPrefs(a.localPrefs)
-			for _, s := range a.activeSessionList() {
-				if s != nil && !s.isNonDesktopMode() && s.sharpText444Enabled() != on {
-					s.setSharpText444(on)
-					go s.sendVideoSettings()
-				}
-			}
-		},
-		SetDefaultChannel: func(key string, on bool) {
-			switch key {
-			case "clipboard":
-				a.preConnectChannels.Clipboard = on
-				a.persistSettingsChange(func(next *client.AccountPreferences) { next.DefaultAllowClipboard = on })
-			case "files":
-				a.preConnectChannels.FileTransfer = on
-				a.persistSettingsChange(func(next *client.AccountPreferences) { next.DefaultAllowFiles = on })
-			case "audio":
-				a.preConnectChannels.Audio = on
-			case "input":
-				a.preConnectChannels.Input = on
 			}
 		},
 		SetShortcutsEnabled: a.setShortcutsEnabled,

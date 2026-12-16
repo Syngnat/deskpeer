@@ -441,6 +441,12 @@ func TestEnsureWindowsServiceSessionForceRefreshesOn401AndNeverFallsBackToShared
 	// If desktop refresh itself fails while access token is empty, ensure we
 	// return an error and NEVER silently fall back to writing a non-independent
 	// shared session on a modern server.
+	// Invalidate the previously issued service credentials on the mock server so
+	// independent sibling-session recovery cannot mask this desktop failure.
+	srv.mu.Lock()
+	delete(srv.activeAccess, svcSess.AccessToken)
+	delete(srv.activeRefresh, svcSess.RefreshToken)
+	srv.mu.Unlock()
 	_ = sessionstore.Clear(sessionPath())
 	c2 := client.New(srv.srv.URL)
 	c2.SetSession("", "dead-rt", time.Time{})

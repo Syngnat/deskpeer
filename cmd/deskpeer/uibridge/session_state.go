@@ -1,11 +1,5 @@
 package uibridge
 
-type MonitorOption struct {
-	Index  int
-	Label  string
-	Active bool
-}
-
 type FileTransferCardState struct {
 	Visible     bool
 	Active      bool
@@ -97,7 +91,6 @@ type SessionState struct {
 	AddGuestBusy             bool
 	PrivacyCurtain           bool
 	PrivacyAvail             bool
-	Monitors                 []MonitorOption
 	OpenPopover              string // "", "display", "audio", "actions"
 	Fullscreen               bool
 	FullscreenChromeHidden   bool
@@ -126,9 +119,9 @@ type SessionState struct {
 
 type SessionActions struct {
 	Tr                        func(string) string
+	MarkTooltipVisible        func()
 	TogglePopover             func(name string)
 	ClosePopovers             func()
-	SelectMonitor             func(index int)
 	SetFitMode                func(mode int)
 	SnapWindowToAspect        func()
 	SetQualityPreset          func(preset int)
@@ -193,14 +186,14 @@ func (a SessionActions) Safe() SessionActions {
 	if out.Tr == nil {
 		out.Tr = func(s string) string { return s }
 	}
+	if out.MarkTooltipVisible == nil {
+		out.MarkTooltipVisible = func() {}
+	}
 	if out.TogglePopover == nil {
 		out.TogglePopover = func(string) {}
 	}
 	if out.ClosePopovers == nil {
 		out.ClosePopovers = func() {}
-	}
-	if out.SelectMonitor == nil {
-		out.SelectMonitor = func(int) {}
 	}
 	if out.SetFitMode == nil {
 		out.SetFitMode = func(int) {}
