@@ -63,8 +63,10 @@ struct GuestCodeView: View {
                 Spacer().frame(height: 16)
 
                 // Mode Switch + 3x3 Segmented 9-slot Optical Display + Native Numeric Inputs
+                // Grouped into <= 8-child blocks for iOS 16 TupleView stack safety (L-166, L-169).
                 DeskPeerCard(highlighted: true, padding: 16) {
-                    HStack(spacing: 8) {
+                    Group {
+                        HStack(spacing: 8) {
                         DeskPeerChip(label: L10n.t("人工确认"), selected: connectMode == 0, style: .filled) {
                             connectMode = 0
                             vm.errorMessage = nil
@@ -127,8 +129,10 @@ struct GuestCodeView: View {
                     }
 
                     Spacer().frame(height: 10)
+                    }
 
-                    DeskPeerFieldChrome(label: connectMode == 0 ? L10n.t("目标 9 位远控码") : L10n.t("目标 9 位固定设备码")) {
+                    Group {
+                        DeskPeerFieldChrome(label: connectMode == 0 ? L10n.t("目标 9 位远控码") : L10n.t("目标 9 位固定设备码")) {
                         HStack(spacing: 8) {
                             TextField("123 456 789", text: $digits)
                                 .keyboardType(.numberPad)
@@ -219,8 +223,10 @@ struct GuestCodeView: View {
                     }
 
                     Spacer().frame(height: 10)
+                    }
 
-                    HStack(spacing: 12) {
+                    Group {
+                        HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L10n.t("强制使用 TURN 中继"))
                                 .font(.subheadline.weight(.semibold))
@@ -293,6 +299,7 @@ struct GuestCodeView: View {
                                 sessionKind: sessionKind
                             )
                         }
+                    }
                     }
                 }
 

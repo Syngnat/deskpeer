@@ -1,6 +1,8 @@
 import SwiftUI
 
-struct N4Palette: Sendable {
+/// Kept as an immutable `final class` (8-byte reference) so `@Environment(\.n4Palette)`
+/// never embeds 60+ `Color`/gradient properties (~550 B) inline inside every N4 `View` struct (L-169).
+final class N4Palette: Sendable {
     let dark: Bool
     let canvasBg: Color
     let textPrimary: Color
@@ -80,135 +82,89 @@ struct N4Palette: Sendable {
         LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
-    static let light = N4Palette(
-        dark: false,
-        canvasBg: N4TokensGen.lightCanvasBg,
-        textPrimary: N4TokensGen.lightTextPrimary,
-        textSecondary: N4TokensGen.lightTextSecondary,
-        textMuted: N4TokensGen.lightTextMuted,
-        textOnPrimary: N4TokensGen.lightTextOnPrimary,
-        divider: N4TokensGen.lightDivider,
-        focusRing: N4TokensGen.lightFocusRingSolid,
-        success: N4TokensGen.lightSuccess,
-        successIndicator: N4TokensGen.lightSuccessIndicator,
-        successSoft: N4TokensGen.lightSuccessSoft,
-        warning: N4TokensGen.lightWarning,
-        warningSoft: N4TokensGen.lightWarningSoft,
-        danger: N4TokensGen.lightDanger,
-        dangerSoft: N4TokensGen.lightDangerSoft,
-        videoCanvasBg: N4TokensGen.darkStageBg,
-        stageBg: N4TokensGen.lightCanvasBg,
-        stageSurface: N4TokensGen.surfaceHeroCardLightStart,
-        stageRaised: N4TokensGen.surfaceGrooveRecessedLightStart,
-        stageBorder: N4TokensGen.lightDivider,
-        stageText: N4TokensGen.lightTextPrimary,
-        stageMuted: N4TokensGen.lightTextSecondary,
-        stageAccent: N4TokensGen.lightFocusRingSolid,
-        stageAccentText: N4TokensGen.lightTextOnPrimary,
-        stageDanger: N4TokensGen.lightDanger,
-        stageDangerSoft: N4TokensGen.lightDangerSoft,
-        stageWarning: N4TokensGen.lightWarning,
-        stageWarningSoft: N4TokensGen.lightWarningSoft,
-        stageSuccess: N4TokensGen.lightSuccess,
-        heroStart: N4TokensGen.surfaceHeroCardLightStart,
-        heroEnd: N4TokensGen.surfaceHeroCardLightEnd,
-        raisedStart: N4TokensGen.surfaceRaisedCardLightStart,
-        raisedEnd: N4TokensGen.surfaceRaisedCardLightEnd,
-        grooveStart: N4TokensGen.surfaceGrooveRecessedLightStart,
-        grooveEnd: N4TokensGen.surfaceGrooveRecessedLightEnd,
-        keycapStart: N4TokensGen.surfaceKeycapLightLightStart,
-        keycapEnd: N4TokensGen.surfaceKeycapLightLightEnd,
-        thumbStart: N4TokensGen.surfaceActiveThumbLightStart,
-        thumbEnd: N4TokensGen.surfaceActiveThumbLightEnd,
-        primaryStart: N4TokensGen.surfacePrimaryObsidianLightStart,
-        primaryEnd: N4TokensGen.surfacePrimaryObsidianLightEnd,
-        chamferHero: [N4TokensGen.chamferHeroCardLightStart, N4TokensGen.chamferHeroCardLightMid, N4TokensGen.chamferHeroCardLightEnd],
-        chamferRaised: [N4TokensGen.chamferRaisedCardLightStart, N4TokensGen.chamferRaisedCardLightMid, N4TokensGen.chamferRaisedCardLightEnd],
-        chamferGroove: [N4TokensGen.chamferGrooveCutLightStart, N4TokensGen.chamferGrooveCutLightMid, N4TokensGen.chamferGrooveCutLightEnd],
-        chamferKeycap: [N4TokensGen.chamferKeycapLightStart, N4TokensGen.chamferKeycapLightMid, N4TokensGen.chamferKeycapLightEnd],
-        chamferThumb: [N4TokensGen.chamferActiveThumbLightStart, N4TokensGen.chamferActiveThumbLightMid, N4TokensGen.chamferActiveThumbLightEnd],
-        chamferPrimary: [N4TokensGen.chamferDarkMetallicLightStart, N4TokensGen.chamferDarkMetallicLightMid, N4TokensGen.chamferDarkMetallicLightEnd],
-        chamferStage: [N4TokensGen.chamferRaisedCardLightStart, N4TokensGen.chamferRaisedCardLightMid, N4TokensGen.chamferRaisedCardLightEnd],
-        chamferFocus: [N4TokensGen.chamferFocusRingLightStart, N4TokensGen.chamferFocusRingLightMid, N4TokensGen.chamferFocusRingLightEnd],
-        rimWidth: N4TokensGen.chamferRaisedCardWidth,
-        focusWidth: N4TokensGen.chamferFocusRingWidth,
-        heroSpecular: N4TokensGen.shadowHeroElevation1Light,
-        heroDropFar: N4TokensGen.shadowHeroElevation2Light,
-        heroDropNear: N4TokensGen.shadowHeroElevation3Light,
-        cardSpecular: N4TokensGen.shadowCardElevation1Light,
-        cardDrop: N4TokensGen.shadowCardElevation2Light,
-        grooveInsetShadow: N4TokensGen.shadowGrooveInset1Light,
-        thumbSpecular: N4TokensGen.shadowThumbElevation1Light,
-        thumbDrop: N4TokensGen.shadowThumbElevation2Light,
-        ginkgoRight: N4TokensGen.brandGinkgoLightRight,
-        ginkgoLeft: N4TokensGen.brandGinkgoLightLeft,
-        ginkgoStem: N4TokensGen.brandGinkgoLightStem
-    )
+    private init(dark: Bool) {
+        self.dark = dark
+        canvasBg = dark ? N4TokensGen.darkCanvasBg : N4TokensGen.lightCanvasBg
+        textPrimary = dark ? N4TokensGen.darkTextPrimary : N4TokensGen.lightTextPrimary
+        textSecondary = dark ? N4TokensGen.darkTextSecondary : N4TokensGen.lightTextSecondary
+        textMuted = dark ? N4TokensGen.darkTextMuted : N4TokensGen.lightTextMuted
+        textOnPrimary = dark ? N4TokensGen.darkTextOnPrimary : N4TokensGen.lightTextOnPrimary
+        divider = dark ? N4TokensGen.darkDivider : N4TokensGen.lightDivider
+        focusRing = dark ? N4TokensGen.darkFocusRingSolid : N4TokensGen.lightFocusRingSolid
+        success = dark ? N4TokensGen.darkSuccess : N4TokensGen.lightSuccess
+        successIndicator = dark ? N4TokensGen.darkSuccessIndicator : N4TokensGen.lightSuccessIndicator
+        successSoft = dark ? N4TokensGen.darkSuccessSoft : N4TokensGen.lightSuccessSoft
+        warning = dark ? N4TokensGen.darkWarning : N4TokensGen.lightWarning
+        warningSoft = dark ? N4TokensGen.darkWarningSoft : N4TokensGen.lightWarningSoft
+        danger = dark ? N4TokensGen.darkDanger : N4TokensGen.lightDanger
+        dangerSoft = dark ? N4TokensGen.darkDangerSoft : N4TokensGen.lightDangerSoft
+        videoCanvasBg = N4TokensGen.darkStageBg
+        stageBg = dark ? N4TokensGen.darkStageBg : N4TokensGen.lightCanvasBg
+        stageSurface = dark ? N4TokensGen.darkStageSurface : N4TokensGen.surfaceHeroCardLightStart
+        stageRaised = dark ? N4TokensGen.darkStageRaised : N4TokensGen.surfaceGrooveRecessedLightStart
+        stageBorder = dark ? N4TokensGen.darkStageBorder : N4TokensGen.lightDivider
+        stageText = dark ? N4TokensGen.darkStageText : N4TokensGen.lightTextPrimary
+        stageMuted = dark ? N4TokensGen.darkStageMuted : N4TokensGen.lightTextSecondary
+        stageAccent = dark ? N4TokensGen.darkStageAccent : N4TokensGen.lightFocusRingSolid
+        stageAccentText = dark ? N4TokensGen.darkStageBg : N4TokensGen.lightTextOnPrimary
+        stageDanger = dark ? N4TokensGen.darkDanger : N4TokensGen.lightDanger
+        stageDangerSoft = dark ? N4TokensGen.darkDangerSoft : N4TokensGen.lightDangerSoft
+        stageWarning = dark ? N4TokensGen.darkWarning : N4TokensGen.lightWarning
+        stageWarningSoft = dark ? N4TokensGen.darkWarningSoft : N4TokensGen.lightWarningSoft
+        stageSuccess = dark ? N4TokensGen.darkSuccess : N4TokensGen.lightSuccess
+        heroStart = dark ? N4TokensGen.surfaceHeroCardDarkStart : N4TokensGen.surfaceHeroCardLightStart
+        heroEnd = dark ? N4TokensGen.surfaceHeroCardDarkEnd : N4TokensGen.surfaceHeroCardLightEnd
+        raisedStart = dark ? N4TokensGen.surfaceRaisedCardDarkStart : N4TokensGen.surfaceRaisedCardLightStart
+        raisedEnd = dark ? N4TokensGen.surfaceRaisedCardDarkEnd : N4TokensGen.surfaceRaisedCardLightEnd
+        grooveStart = dark ? N4TokensGen.surfaceGrooveRecessedDarkStart : N4TokensGen.surfaceGrooveRecessedLightStart
+        grooveEnd = dark ? N4TokensGen.surfaceGrooveRecessedDarkEnd : N4TokensGen.surfaceGrooveRecessedLightEnd
+        keycapStart = dark ? N4TokensGen.surfaceKeycapLightDarkStart : N4TokensGen.surfaceKeycapLightLightStart
+        keycapEnd = dark ? N4TokensGen.surfaceKeycapLightDarkEnd : N4TokensGen.surfaceKeycapLightLightEnd
+        thumbStart = dark ? N4TokensGen.surfaceActiveThumbDarkStart : N4TokensGen.surfaceActiveThumbLightStart
+        thumbEnd = dark ? N4TokensGen.surfaceActiveThumbDarkEnd : N4TokensGen.surfaceActiveThumbLightEnd
+        primaryStart = dark ? N4TokensGen.surfacePrimaryObsidianDarkStart : N4TokensGen.surfacePrimaryObsidianLightStart
+        primaryEnd = dark ? N4TokensGen.surfacePrimaryObsidianDarkEnd : N4TokensGen.surfacePrimaryObsidianLightEnd
+        chamferHero = dark
+            ? [N4TokensGen.chamferHeroCardDarkStart, N4TokensGen.chamferHeroCardDarkMid, N4TokensGen.chamferHeroCardDarkEnd]
+            : [N4TokensGen.chamferHeroCardLightStart, N4TokensGen.chamferHeroCardLightMid, N4TokensGen.chamferHeroCardLightEnd]
+        chamferRaised = dark
+            ? [N4TokensGen.chamferRaisedCardDarkStart, N4TokensGen.chamferRaisedCardDarkMid, N4TokensGen.chamferRaisedCardDarkEnd]
+            : [N4TokensGen.chamferRaisedCardLightStart, N4TokensGen.chamferRaisedCardLightMid, N4TokensGen.chamferRaisedCardLightEnd]
+        chamferGroove = dark
+            ? [N4TokensGen.chamferGrooveCutDarkStart, N4TokensGen.chamferGrooveCutDarkMid, N4TokensGen.chamferGrooveCutDarkEnd]
+            : [N4TokensGen.chamferGrooveCutLightStart, N4TokensGen.chamferGrooveCutLightMid, N4TokensGen.chamferGrooveCutLightEnd]
+        chamferKeycap = dark
+            ? [N4TokensGen.chamferKeycapDarkStart, N4TokensGen.chamferKeycapDarkMid, N4TokensGen.chamferKeycapDarkEnd]
+            : [N4TokensGen.chamferKeycapLightStart, N4TokensGen.chamferKeycapLightMid, N4TokensGen.chamferKeycapLightEnd]
+        chamferThumb = dark
+            ? [N4TokensGen.chamferActiveThumbDarkStart, N4TokensGen.chamferActiveThumbDarkMid, N4TokensGen.chamferActiveThumbDarkEnd]
+            : [N4TokensGen.chamferActiveThumbLightStart, N4TokensGen.chamferActiveThumbLightMid, N4TokensGen.chamferActiveThumbLightEnd]
+        chamferPrimary = dark
+            ? [N4TokensGen.chamferDarkMetallicDarkStart, N4TokensGen.chamferDarkMetallicDarkMid, N4TokensGen.chamferDarkMetallicDarkEnd]
+            : [N4TokensGen.chamferDarkMetallicLightStart, N4TokensGen.chamferDarkMetallicLightMid, N4TokensGen.chamferDarkMetallicLightEnd]
+        chamferStage = dark
+            ? [N4TokensGen.chamferStageRimDarkStart, N4TokensGen.chamferStageRimDarkMid, N4TokensGen.chamferStageRimDarkEnd]
+            : [N4TokensGen.chamferRaisedCardLightStart, N4TokensGen.chamferRaisedCardLightMid, N4TokensGen.chamferRaisedCardLightEnd]
+        chamferFocus = dark
+            ? [N4TokensGen.chamferFocusRingDarkStart, N4TokensGen.chamferFocusRingDarkMid, N4TokensGen.chamferFocusRingDarkEnd]
+            : [N4TokensGen.chamferFocusRingLightStart, N4TokensGen.chamferFocusRingLightMid, N4TokensGen.chamferFocusRingLightEnd]
+        rimWidth = N4TokensGen.chamferRaisedCardWidth
+        focusWidth = N4TokensGen.chamferFocusRingWidth
+        heroSpecular = dark ? N4TokensGen.shadowHeroElevation1Dark : N4TokensGen.shadowHeroElevation1Light
+        heroDropFar = dark ? N4TokensGen.shadowHeroElevation2Dark : N4TokensGen.shadowHeroElevation2Light
+        heroDropNear = dark ? N4TokensGen.shadowHeroElevation3Dark : N4TokensGen.shadowHeroElevation3Light
+        cardSpecular = dark ? N4TokensGen.shadowCardElevation1Dark : N4TokensGen.shadowCardElevation1Light
+        cardDrop = dark ? N4TokensGen.shadowCardElevation2Dark : N4TokensGen.shadowCardElevation2Light
+        grooveInsetShadow = dark ? N4TokensGen.shadowGrooveInset1Dark : N4TokensGen.shadowGrooveInset1Light
+        thumbSpecular = dark ? N4TokensGen.shadowThumbElevation1Dark : N4TokensGen.shadowThumbElevation1Light
+        thumbDrop = dark ? N4TokensGen.shadowThumbElevation2Dark : N4TokensGen.shadowThumbElevation2Light
+        ginkgoRight = dark ? N4TokensGen.brandGinkgoDarkRight : N4TokensGen.brandGinkgoLightRight
+        ginkgoLeft = dark ? N4TokensGen.brandGinkgoDarkLeft : N4TokensGen.brandGinkgoLightLeft
+        ginkgoStem = dark ? N4TokensGen.brandGinkgoDarkStem : N4TokensGen.brandGinkgoLightStem
+    }
 
-    static let darkPalette = N4Palette(
-        dark: true,
-        canvasBg: N4TokensGen.darkCanvasBg,
-        textPrimary: N4TokensGen.darkTextPrimary,
-        textSecondary: N4TokensGen.darkTextSecondary,
-        textMuted: N4TokensGen.darkTextMuted,
-        textOnPrimary: N4TokensGen.darkTextOnPrimary,
-        divider: N4TokensGen.darkDivider,
-        focusRing: N4TokensGen.darkFocusRingSolid,
-        success: N4TokensGen.darkSuccess,
-        successIndicator: N4TokensGen.darkSuccessIndicator,
-        successSoft: N4TokensGen.darkSuccessSoft,
-        warning: N4TokensGen.darkWarning,
-        warningSoft: N4TokensGen.darkWarningSoft,
-        danger: N4TokensGen.darkDanger,
-        dangerSoft: N4TokensGen.darkDangerSoft,
-        videoCanvasBg: N4TokensGen.darkStageBg,
-        stageBg: N4TokensGen.darkStageBg,
-        stageSurface: N4TokensGen.darkStageSurface,
-        stageRaised: N4TokensGen.darkStageRaised,
-        stageBorder: N4TokensGen.darkStageBorder,
-        stageText: N4TokensGen.darkStageText,
-        stageMuted: N4TokensGen.darkStageMuted,
-        stageAccent: N4TokensGen.darkStageAccent,
-        stageAccentText: N4TokensGen.darkStageBg,
-        stageDanger: N4TokensGen.darkDanger,
-        stageDangerSoft: N4TokensGen.darkDangerSoft,
-        stageWarning: N4TokensGen.darkWarning,
-        stageWarningSoft: N4TokensGen.darkWarningSoft,
-        stageSuccess: N4TokensGen.darkSuccess,
-        heroStart: N4TokensGen.surfaceHeroCardDarkStart,
-        heroEnd: N4TokensGen.surfaceHeroCardDarkEnd,
-        raisedStart: N4TokensGen.surfaceRaisedCardDarkStart,
-        raisedEnd: N4TokensGen.surfaceRaisedCardDarkEnd,
-        grooveStart: N4TokensGen.surfaceGrooveRecessedDarkStart,
-        grooveEnd: N4TokensGen.surfaceGrooveRecessedDarkEnd,
-        keycapStart: N4TokensGen.surfaceKeycapLightDarkStart,
-        keycapEnd: N4TokensGen.surfaceKeycapLightDarkEnd,
-        thumbStart: N4TokensGen.surfaceActiveThumbDarkStart,
-        thumbEnd: N4TokensGen.surfaceActiveThumbDarkEnd,
-        primaryStart: N4TokensGen.surfacePrimaryObsidianDarkStart,
-        primaryEnd: N4TokensGen.surfacePrimaryObsidianDarkEnd,
-        chamferHero: [N4TokensGen.chamferHeroCardDarkStart, N4TokensGen.chamferHeroCardDarkMid, N4TokensGen.chamferHeroCardDarkEnd],
-        chamferRaised: [N4TokensGen.chamferRaisedCardDarkStart, N4TokensGen.chamferRaisedCardDarkMid, N4TokensGen.chamferRaisedCardDarkEnd],
-        chamferGroove: [N4TokensGen.chamferGrooveCutDarkStart, N4TokensGen.chamferGrooveCutDarkMid, N4TokensGen.chamferGrooveCutDarkEnd],
-        chamferKeycap: [N4TokensGen.chamferKeycapDarkStart, N4TokensGen.chamferKeycapDarkMid, N4TokensGen.chamferKeycapDarkEnd],
-        chamferThumb: [N4TokensGen.chamferActiveThumbDarkStart, N4TokensGen.chamferActiveThumbDarkMid, N4TokensGen.chamferActiveThumbDarkEnd],
-        chamferPrimary: [N4TokensGen.chamferDarkMetallicDarkStart, N4TokensGen.chamferDarkMetallicDarkMid, N4TokensGen.chamferDarkMetallicDarkEnd],
-        chamferStage: [N4TokensGen.chamferStageRimDarkStart, N4TokensGen.chamferStageRimDarkMid, N4TokensGen.chamferStageRimDarkEnd],
-        chamferFocus: [N4TokensGen.chamferFocusRingDarkStart, N4TokensGen.chamferFocusRingDarkMid, N4TokensGen.chamferFocusRingDarkEnd],
-        rimWidth: N4TokensGen.chamferRaisedCardWidth,
-        focusWidth: N4TokensGen.chamferFocusRingWidth,
-        heroSpecular: N4TokensGen.shadowHeroElevation1Dark,
-        heroDropFar: N4TokensGen.shadowHeroElevation2Dark,
-        heroDropNear: N4TokensGen.shadowHeroElevation3Dark,
-        cardSpecular: N4TokensGen.shadowCardElevation1Dark,
-        cardDrop: N4TokensGen.shadowCardElevation2Dark,
-        grooveInsetShadow: N4TokensGen.shadowGrooveInset1Dark,
-        thumbSpecular: N4TokensGen.shadowThumbElevation1Dark,
-        thumbDrop: N4TokensGen.shadowThumbElevation2Dark,
-        ginkgoRight: N4TokensGen.brandGinkgoDarkRight,
-        ginkgoLeft: N4TokensGen.brandGinkgoDarkLeft,
-        ginkgoStem: N4TokensGen.brandGinkgoDarkStem
-    )
+    static let light = N4Palette(dark: false)
+    static let darkPalette = N4Palette(dark: true)
 
     static func resolve(dark: Bool) -> N4Palette {
         dark ? darkPalette : light

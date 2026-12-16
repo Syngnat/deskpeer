@@ -4,20 +4,26 @@
 
 ### 中文
 
+- **修复**：修复 iOS 端点击右上角头像、「输入远控码」卡片及底部「远控码」「设置」入口时的主线程栈溢出闪退，并加固全端页面在 iOS 16 设备上的稳定性。
 - **修复**：修复远程控制中点击「展开所有窗口」时出现卡顿、控制通道短暂停滞或 Windows 组合键粘滞的问题，响应更跟手稳定。
 - **新增**：移动端工具栏上滑/下滑按钮、N4 单手分屏舱滚轮按钮与虚拟鼠标滚轮条现支持长按持续上滑与持续下滑，轻点单步滚动与工具栏横滑体验保持不变。
 
 #### 技术细节
+
+- iOS `@Environment` 大值类型主题栈溢出根治与全仓 iOS 16 兼容加固（L-169）：针对 `v0.1.33` IPA ARM64 反汇编暴露的 1,045 处 `≥ 4 KB`（最高 65 KB）`___chkstk_darwin` 栈帧问题，将注入 `@Environment` 或被共享组件持有的 `DeskPeerThemeStyle`（原 ~6 KB 结构体）、`DeskPeerSurfaceStyle`、`DeskPeerSliderStyle`、`DeskPeerPalette` 与 `N4Palette` 全部重构为不可变 `final class: Sendable`（8 字节引用）并按预设缓存 12 组静态单例；同步将全仓 `ios/DeskPeerApp/` 剩余 10 处超 10 子项容器（含 `HomeView` 17 项、`GuestCodeView` 16 项、`N4GuestCodeView` 16 项等）拆分为 `≤ 8` 子项 `Group`，并将 `N4AgentImagePreview.swift` 中引入 iOS 17+ 弱外部符号的 `.topBarTrailing` 替换为 iOS 16 原生 `.navigationBarTrailing`；新增 3 项 `repoguard` 自动化守卫（`TestIOSEnvironmentThemeTypesAreReferenceTypes`、`TestIOSAllViewsAvoidOversizedViewBuilders`、`TestIOSAppUsesIOS16CompatibleToolbarPlacement`）。
 
 - 系统动作异步派发、iOS 锁序治理与 Windows 原子组合键（L-168）：iOS `WebRTCSessionEngine` 移除 `withStateLock` 内的 `RTCDataChannel.readyState` 同步读取并将 `sendControl`/`triggerSystemAction` 改为串行 `dataChannelSendQueue` 异步投递（新增 `TestIOSWebRTCEngineDoesNotReadReadyStateInsideStateLock` 守卫），双端补充 350ms 同动作防连击冷却；被控端 `cmd/deskpeer-agent/system_action.go` 改为经 `inputQueue.pushSystemAction` 异步串行执行并对待执行重复动作去重，避免阻塞 Pion `control` 通道 `ping`/`pong`；Windows `internal/input/system_action_windows.go` 改为单次 `runOnInputDesktop` 内批量原子 `SendInput`（含 `MapVirtualKeyW` 硬件扫描码），通用 `injectSystemActionSequence` 遇错按逆序补发已按下键的 `up`。
 - 移动端长按连续滚动（L-168）：新增跨端统一 `ScrollHoldPolicy`（轻点 `±120`，长按后每 `75ms` 连发并按 `120 → 180 → 240` 三段加速），Android `SessionScreen.kt` `HudHoldScrollTool` 与 `VirtualMouseOverlay.kt` 经 `awaitEachGesture` 在触发长按前让渡父级 `horizontalScroll`，iOS `SessionView.swift` `HoldRepeatScrollTile`、`VirtualMouseButtonPadLayer` 与 `N4StageComponents.swift` `N4HoldScrollDeckButton` 通过 `ButtonStyle` / 单参数 `.onChange` 在抬指/滑出/禁用/`onDisappear` 强制停止连发，并拆分 `SessionToolRail` 为 `≤ 8` 子项 `Group`（L-166）。
 
 ### English
 
+- **Fixed**: fixed iOS main-thread stack-overflow crashes when tapping the header avatar, the Enter Remote Code card, or the Remote Code and Settings bottom tabs, and hardened all screens for iOS 16 stability.
 - **Fixed**: fixed stutter, brief control-channel stalls, and stuck modifier keys when tapping Show All Windows during remote sessions.
 - **Added**: added press-and-hold continuous scrolling on mobile scroll up/down buttons, the iOS N4 split deck scroll buttons, and the virtual mouse scroll strip while keeping single-tap scrolling and horizontal rail panning smooth.
 
 #### Technical Details
+
+- iOS `@Environment` theme stack-overflow fix & app-wide iOS 16 hardening (L-169): converted `DeskPeerThemeStyle` (previously an inline ~6 KB value-type struct that produced 1,045 `>= 4 KB` stack frames up to 65 KB in the shipped `v0.1.33` ARM64 binary), `DeskPeerSurfaceStyle`, `DeskPeerSliderStyle`, `DeskPeerPalette`, and `N4Palette` into immutable `final class: Sendable` 8-byte references backed by cached static singletons; split all 10 remaining `> 10`-child SwiftUI `@ViewBuilder` containers across `ios/DeskPeerApp/` (including `HomeView`, `GuestCodeView`, and `N4GuestCodeView`) into `<= 8`-child `Group`s; replaced iOS 17+ `.topBarTrailing` with `.navigationBarTrailing` in `N4AgentImagePreview.swift`; added `TestIOSEnvironmentThemeTypesAreReferenceTypes`, `TestIOSAllViewsAvoidOversizedViewBuilders`, and `TestIOSAppUsesIOS16CompatibleToolbarPlacement` in `internal/repoguard/ios_availability_test.go`.
 
 - Async system-action dispatch, iOS lock-order fix & atomic Windows chord injection (L-168): removed `RTCDataChannel.readyState` reads inside `withStateLock` in iOS `WebRTCSessionEngine` and dispatched `sendControl`/`triggerSystemAction` on a dedicated serial `dataChannelSendQueue` (guarded by `TestIOSWebRTCEngineDoesNotReadReadyStateInsideStateLock`), adding a 350ms per-action cooldown on iOS and Android; routed host `handleSystemAction` asynchronously through `inputQueue.pushSystemAction` with duplicate-pending coalescing so Pion control `ping`/`pong` never blocks; updated Windows `PerformSystemAction` to submit the full key chord with `MapVirtualKeyW` scan codes in a single atomic `SendInput` call and ensured `injectSystemActionSequence` unwinds pressed keys on error.
 - Mobile press-and-hold continuous scroll (L-168): added cross-platform `ScrollHoldPolicy` (`±120` tap, `75ms` repeat interval with `120 -> 180 -> 240` ramp) across Android `SessionScreen.kt` / `VirtualMouseOverlay.kt` (yielding cleanly to parent `horizontalScroll` before hold activates) and iOS `SessionView.swift` / `N4StageComponents.swift` (using iOS 16 single-parameter `.onChange` and `ButtonStyle` with cancellation on release/drag/disable/disappear, plus splitting `SessionToolRail` into `<= 8`-child `Group`s per L-166).

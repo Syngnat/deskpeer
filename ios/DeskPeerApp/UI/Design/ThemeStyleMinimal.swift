@@ -1,7 +1,21 @@
 import SwiftUI
 
 extension DeskPeerThemeStyle {
+    private static let cachedMinimalLight = makeMinimal(dark: false, highContrast: false)
+    private static let cachedMinimalDark = makeMinimal(dark: true, highContrast: false)
+    private static let cachedMinimalLightHighContrast = makeMinimal(dark: false, highContrast: true)
+    private static let cachedMinimalDarkHighContrast = makeMinimal(dark: true, highContrast: true)
+
     static func minimal(dark: Bool, highContrast: Bool) -> DeskPeerThemeStyle {
+        switch (dark, highContrast) {
+        case (false, false): return cachedMinimalLight
+        case (true, false): return cachedMinimalDark
+        case (false, true): return cachedMinimalLightHighContrast
+        case (true, true): return cachedMinimalDarkHighContrast
+        }
+    }
+
+    private static func makeMinimal(dark: Bool, highContrast: Bool) -> DeskPeerThemeStyle {
         let colors = minimalColors(dark: dark, highContrast: highContrast)
         return DeskPeerThemeStyle(
             id: "minimal",
@@ -233,7 +247,7 @@ extension DeskPeerThemeStyle {
     }
 
     private static func minimalGrooveSurface(dark: Bool, colors: DeskPeerThemeColors) -> DeskPeerSurfaceStyle {
-        var style = DeskPeerThemeTokens.flatRole(
+        DeskPeerThemeTokens.flatRole(
             dark: dark,
             lightFill: MinimalTokensGen.surfaceGrooveLightFill,
             darkFill: MinimalTokensGen.surfaceGrooveDarkFill,
@@ -245,9 +259,7 @@ extension DeskPeerThemeStyle {
             lightHoverFill: MinimalTokensGen.surfaceGrooveLightHoverFill,
             darkHoverFill: MinimalTokensGen.surfaceGrooveDarkHoverFill
         )
-        style.focusBorder = colors.accent
-        style.focusBorderWidth = 1
-        return style
+        .withFocusBorder(colors.accent, width: 1)
     }
 
     private static func minimalRecipes() -> DeskPeerComponentRecipes {

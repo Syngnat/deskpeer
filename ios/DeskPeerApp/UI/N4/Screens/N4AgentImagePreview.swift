@@ -58,7 +58,7 @@ struct N4AgentImageLightboxSheet: View {
             .navigationTitle(item.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button(L10n.t("关闭")) {
                         dismiss()
                     }

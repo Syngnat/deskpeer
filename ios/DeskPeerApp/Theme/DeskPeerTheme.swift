@@ -1,6 +1,8 @@
 import SwiftUI
 
-public struct DeskPeerPalette: Sendable {
+/// Kept as an immutable `final class` (8-byte reference) so `@Environment(\.deskPeerPalette)`
+/// never embeds 35 `Color` values (~320 B) inline inside every SwiftUI `View` struct (L-169).
+public final class DeskPeerPalette: Sendable {
     public let id: String
     public let dark: Bool
     public let bg: Color
@@ -38,6 +40,84 @@ public struct DeskPeerPalette: Sendable {
     public let stageWarningSoft: Color
     public let stageSuccess: Color
     public let videoCanvasBg: Color
+
+    public init(
+        id: String,
+        dark: Bool,
+        bg: Color,
+        surface: Color,
+        surfaceAlt: Color,
+        surfaceHover: Color,
+        border: Color,
+        controlBorder: Color,
+        textPrimary: Color,
+        textSecondary: Color,
+        textMuted: Color,
+        accent: Color,
+        accentSoft: Color,
+        accentBorder: Color,
+        accentText: Color,
+        amethyst: Color,
+        amethystSoft: Color,
+        success: Color,
+        successSoft: Color,
+        warning: Color,
+        warningSoft: Color,
+        danger: Color,
+        dangerSoft: Color,
+        stageBlack: Color,
+        stageSurface: Color,
+        stageRaised: Color,
+        stageBorder: Color,
+        stageText: Color,
+        stageMuted: Color,
+        stageAccent: Color,
+        stageAccentText: Color,
+        stageDanger: Color,
+        stageDangerSoft: Color,
+        stageWarning: Color,
+        stageWarningSoft: Color,
+        stageSuccess: Color,
+        videoCanvasBg: Color
+    ) {
+        self.id = id
+        self.dark = dark
+        self.bg = bg
+        self.surface = surface
+        self.surfaceAlt = surfaceAlt
+        self.surfaceHover = surfaceHover
+        self.border = border
+        self.controlBorder = controlBorder
+        self.textPrimary = textPrimary
+        self.textSecondary = textSecondary
+        self.textMuted = textMuted
+        self.accent = accent
+        self.accentSoft = accentSoft
+        self.accentBorder = accentBorder
+        self.accentText = accentText
+        self.amethyst = amethyst
+        self.amethystSoft = amethystSoft
+        self.success = success
+        self.successSoft = successSoft
+        self.warning = warning
+        self.warningSoft = warningSoft
+        self.danger = danger
+        self.dangerSoft = dangerSoft
+        self.stageBlack = stageBlack
+        self.stageSurface = stageSurface
+        self.stageRaised = stageRaised
+        self.stageBorder = stageBorder
+        self.stageText = stageText
+        self.stageMuted = stageMuted
+        self.stageAccent = stageAccent
+        self.stageAccentText = stageAccentText
+        self.stageDanger = stageDanger
+        self.stageDangerSoft = stageDangerSoft
+        self.stageWarning = stageWarning
+        self.stageWarningSoft = stageWarningSoft
+        self.stageSuccess = stageSuccess
+        self.videoCanvasBg = videoCanvasBg
+    }
 
     public var stageBg: Color { stageBlack }
 

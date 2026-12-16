@@ -17,8 +17,10 @@ struct N4QualityDrawerContent: View {
     @State private var bitrateSlider: Double = 16
 
     var body: some View {
+        // Grouped into <= 8-child blocks for iOS 16 TupleView stack safety (L-166, L-169).
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
-            let cardShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
+            Group {
+                let cardShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
             VStack(alignment: .leading, spacing: 6) {
                 Text(L10n.t("实时媒体诊断"))
                     .font(.system(size: N4TokensGen.textXs, weight: .semibold))
@@ -63,7 +65,10 @@ struct N4QualityDrawerContent: View {
             Text(L10n.t("视频编码格式"))
                 .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                 .foregroundStyle(n4.stageMuted)
-            let codecs: [VideoCodec] = [.av1, .hevc, .h264, .vp9, .vp8]
+            }
+
+            Group {
+                let codecs: [VideoCodec] = [.av1, .hevc, .h264, .vp9, .vp8]
             let selectedCodec: VideoCodec = chrome.selectedCodecPreference.isRtp ? chrome.selectedCodecPreference : chrome.videoCodec
             HStack(spacing: N4TokensGen.spaceS2) {
                 ForEach(codecs, id: \.self) { codec in
@@ -116,6 +121,7 @@ struct N4QualityDrawerContent: View {
                 .overlay(turnShape.stroke(n4.stageAccent, lineWidth: 1))
             }
             .buttonStyle(.plain)
+            }
         }
         .onAppear {
             syncBitrateSlider()

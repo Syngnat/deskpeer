@@ -165,8 +165,10 @@ struct N4GesturesDrawerContent: View {
     let onHapticsChange: (Bool) -> Void
 
     var body: some View {
+        // Grouped into <= 8-child blocks for iOS 16 TupleView stack safety (L-166, L-169).
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
-            Text(L10n.t("指针控制模式"))
+            Group {
+                Text(L10n.t("指针控制模式"))
                 .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                 .foregroundStyle(n4.stageMuted)
             HStack(spacing: N4TokensGen.spaceS2) {
@@ -188,8 +190,10 @@ struct N4GesturesDrawerContent: View {
             )
             stageToggleRow(L10n.t("触感振动反馈"), isOn: $hapticEnabled)
                 .onChange(of: hapticEnabled) { onHapticsChange($0) }
+            }
 
-            HStack {
+            Group {
+                HStack {
                 Text(L10n.t("指针灵敏度"))
                     .font(.system(size: N4TokensGen.textSm, weight: .medium))
                     .foregroundStyle(n4.stageText)
@@ -205,6 +209,7 @@ struct N4GesturesDrawerContent: View {
             guideCard(L10n.t("点击与右键"), L10n.t("单指轻点左键；长按或双指轻点触发右键菜单。"))
             guideCard(L10n.t("滚动与缩放"), L10n.t("双指滑动滚轮；双指捏合最高 4x 缩放，或使用右下角步进器。"))
             guideCard(L10n.t("三指手势"), L10n.t("三指下滑显隐控制舱；三指上滑快速唤起系统输入法。"))
+            }
         }
     }
 

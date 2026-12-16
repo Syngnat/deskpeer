@@ -1,7 +1,21 @@
 import SwiftUI
 
 extension DeskPeerThemeStyle {
+    private static let cachedN4Light = makeN4(dark: false, highContrast: false)
+    private static let cachedN4Dark = makeN4(dark: true, highContrast: false)
+    private static let cachedN4LightHighContrast = makeN4(dark: false, highContrast: true)
+    private static let cachedN4DarkHighContrast = makeN4(dark: true, highContrast: true)
+
     static func n4(dark: Bool, highContrast: Bool) -> DeskPeerThemeStyle {
+        switch (dark, highContrast) {
+        case (false, false): return cachedN4Light
+        case (true, false): return cachedN4Dark
+        case (false, true): return cachedN4LightHighContrast
+        case (true, true): return cachedN4DarkHighContrast
+        }
+    }
+
+    private static func makeN4(dark: Bool, highContrast: Bool) -> DeskPeerThemeStyle {
         let colors = n4Colors(dark: dark, highContrast: highContrast)
         return DeskPeerThemeStyle(
             id: "n4",
