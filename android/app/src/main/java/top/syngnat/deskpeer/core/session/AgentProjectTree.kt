@@ -16,10 +16,13 @@ fun buildAgentProjectTree(
     state: AgentSessionState,
     originFilter: String = "",
     query: String = "",
+    archiveFilter: String = "active",
+    hideEmptyWorkspaces: Boolean = false,
 ): List<AgentProjectGroup> {
     val agentId = state.selectedAgentId.trim().lowercase()
     val origin = originFilter.trim().lowercase()
     val needle = query.trim().lowercase()
+    val archive = normalizeArchiveFilter(archiveFilter)
 
     class Accum(
         val path: String,
@@ -28,19 +31,18 @@ fun buildAgentProjectTree(
         val isCurrent: Boolean,
         var lastUsedAt: Long,
         var sessionCount: Int,
-        var matchSelf: Boolean,
     ) {
         val sessions = mutableListOf<AgentHistoryItem>()
         val seenIds = HashSet<String>()
     }
 
     val byKey = LinkedHashMap<String, Accum>()
+    var hasAgentProjects = false
     fun ensure(
         rawPath: String,
         allowed: Boolean,
         lastUsedAt: Long,
         sessionCount: Int,
-        matchesAgent: Boolean,
     ): Accum? {
         val trimmed = rawPath.trim()
         if (trimmed.isEmpty()) return null
@@ -51,7 +53,6 @@ fun buildAgentProjectTree(
             if (allowed) existing.allowed = true
             if (lastUsedAt > existing.lastUsedAt) existing.lastUsedAt = lastUsedAt
             if (sessionCount > existing.sessionCount) existing.sessionCount = sessionCount
-            if (matchesAgent) existing.matchSelf = true
             return existing
         }
         val label = shortPathLabel(trimmed).ifBlank { trimmed }
@@ -62,38 +63,47 @@ fun buildAgentProjectTree(
             isCurrent = pathsEqual(trimmed, state.selectedCwd),
             lastUsedAt = lastUsedAt,
             sessionCount = sessionCount,
-            matchSelf = matchesAgent,
         )
         byKey[key] = created
         return created
     }
 
-    state.discoveredWorkspaces.forEach { ws ->
-        if (!ws.allowed && !state.canManageRoots) return@forEach
-        val match = agentId.isEmpty() || ws.agentIds.any { it.trim().equals(agentId, ignoreCase = true) }
-        ensure(ws.path, ws.allowed, ws.lastUsedAt, ws.sessionCount, match)
-    }
-    if (state.selectedCwd.isNotBlank()) {
-        ensure(state.selectedCwd, allowed = true, lastUsedAt = 0L, sessionCount = 0, matchesAgent = true)
-    }
-    state.allowedRoots.forEach { root ->
-        ensure(root, allowed = true, lastUsedAt = 0L, sessionCount = 0, matchesAgent = false)
+    if (archive != "archived") {
+        state.discoveredWorkspaces.forEach { ws ->
+            if (!ws.allowed && !state.canManageRoots) return@forEach
+            val match = agentId.isEmpty() || ws.agentIds.isEmpty() ||
+                ws.agentIds.any { it.trim().equals(agentId, ignoreCase = true) }
+            if (agentId.isNotEmpty() && !match) return@forEach
+            if (ensure(ws.path, ws.allowed, ws.lastUsedAt, ws.sessionCount) != null) {
+                hasAgentProjects = true
+            }
+        }
+        if (state.selectedCwd.isNotBlank()) {
+            ensure(state.selectedCwd, allowed = true, lastUsedAt = 0L, sessionCount = 0)
+        }
     }
 
     state.history.forEach { item ->
         val hAgent = item.agentId.trim().lowercase()
         if (agentId.isNotEmpty() && hAgent.isNotEmpty() && hAgent != agentId) return@forEach
+        if (!matchesArchiveFilter(item.archived, archive)) return@forEach
         if (origin.isNotEmpty()) {
             val itemOrigin = normalizeHistoryOrigin(item.origin, item.source)
             if (itemOrigin != origin) return@forEach
         }
         val cwd = item.cwd.trim().ifBlank { state.selectedCwd.trim() }
-        val acc = ensure(cwd, allowed = true, lastUsedAt = item.updatedAt, sessionCount = 0, matchesAgent = true)
+        val acc = ensure(cwd, allowed = true, lastUsedAt = item.updatedAt, sessionCount = 0)
             ?: return@forEach
+        hasAgentProjects = true
         val cid = item.conversationId.trim()
         if (cid.isEmpty() || !acc.seenIds.add(cid)) return@forEach
         acc.sessions += item
         if (item.updatedAt > acc.lastUsedAt) acc.lastUsedAt = item.updatedAt
+    }
+    if (archive != "archived" && !hasAgentProjects && state.discoveredWorkspaces.isEmpty()) {
+        state.allowedRoots.forEach { root ->
+            ensure(root, allowed = true, lastUsedAt = 0L, sessionCount = 0)
+        }
     }
 
     val allAccums = byKey.values.toList()
@@ -103,7 +113,7 @@ fun buildAgentProjectTree(
     return allAccums.mapNotNull { acc ->
         val sortedSessions = acc.sessions.sortedByDescending { it.updatedAt }
         val count = maxOf(sortedSessions.size, acc.sessionCount)
-        if (hasChildWorkspaces && !acc.isCurrent && sortedSessions.isEmpty() && count == 0 && !acc.matchSelf && needle.isEmpty()) {
+        if (hasChildWorkspaces && !acc.isCurrent && sortedSessions.isEmpty() && count == 0 && needle.isEmpty()) {
             if (hasAnyChildProjectPath(acc.path, allPaths)) return@mapNotNull null
         }
         val filteredSessions = if (needle.isEmpty()) {
@@ -119,6 +129,9 @@ fun buildAgentProjectTree(
                 if (matched.isEmpty()) return@mapNotNull null
                 matched
             }
+        }
+        if (hideEmptyWorkspaces && count == 0 && !acc.isCurrent) {
+            return@mapNotNull null
         }
         AgentProjectGroup(
             path = acc.path,
@@ -168,6 +181,18 @@ private fun normalizeHistoryOrigin(origin: String, source: String): String {
     val o = origin.trim().lowercase()
     if (o == "cli" || o == "client" || o == "deskpeer") return o
     return if (source.equals("deskpeer", ignoreCase = true)) "deskpeer" else "cli"
+}
+
+private fun normalizeArchiveFilter(raw: String): String = when (raw.trim().lowercase()) {
+    "archived" -> "archived"
+    "all" -> "all"
+    else -> "active"
+}
+
+private fun matchesArchiveFilter(archived: Boolean, filter: String): Boolean = when (filter) {
+    "archived" -> archived
+    "all" -> true
+    else -> !archived
 }
 
 private fun normalizeProjectPathKey(path: String): String {

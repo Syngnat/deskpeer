@@ -1,7 +1,6 @@
 package session
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -31,8 +30,12 @@ func renderAgentProjectSidebar(
 		ag.RecentSessions,
 		ag.HistoryOrigin,
 		ag.SidebarQuery,
+		uibridge.AgentProjectTreeOptions{
+			ArchiveFilter: ag.ArchiveFilter,
+			HideEmpty:     ag.SidebarHideEmpty,
+		},
 	)
-	histStats := uibridge.FilterAgentHistory(ag.RecentSessions, ag.SelectedAgentID, ag.CurrentCwd, true, "", "")
+	histStats := uibridge.FilterAgentHistory(ag.RecentSessions, ag.SelectedAgentID, ag.CurrentCwd, true, "", "", ag.ArchiveFilter)
 	showOrigin := strings.EqualFold(ag.SelectedAgentID, "agy") ||
 		histStats.ClientCount > 0 ||
 		(histStats.CLICount > 0 && histStats.ClientCount > 0)
@@ -63,6 +66,7 @@ func renderAgentProjectSidebar(
 					Tooltip(act.Translate("Browse workspaces"))
 				kit.IconKeycap(c, tok, icons.Refresh, act.Translate("Refresh catalog"), 24, true, false, reduceMotion, aAct.RefreshCatalog).
 					Tooltip(act.Translate("Refresh catalog"))
+				renderAgentSidebarEmptyToggle(c, tok, ag, act, reduceMotion)
 			})
 
 			if ag.CanManageRoots && ag.SidebarAddRootOpen {
@@ -80,6 +84,8 @@ func renderAgentProjectSidebar(
 				}).WidthPercent(100)
 			})
 
+			renderAgentSidebarFilters(c, tok, ag, histStats, act, reduceMotion)
+
 			if showOrigin {
 				renderAgentSidebarOriginPills(c, tok, ag, histStats, act, reduceMotion)
 			}
@@ -92,6 +98,19 @@ func renderAgentProjectSidebar(
 				Children(func() {
 					ui.Column(c).WidthPercent(100).Gap(6).Padding(2, 14, 8, 0).Children(func() {
 						if len(groups) == 0 {
+							if ag.SidebarHideEmpty || uibridge.NormalizeAgentArchiveFilter(ag.ArchiveFilter) != "active" || strings.TrimSpace(ag.SidebarQuery) != "" {
+								ui.Text(c, act.Translate("No matching workspaces.")).FontSize(styles.TextXS).LineHeight(1.45).TextColor(tok.ColorTextMuted).Padding(8, 4)
+								kit.KeycapButton(c, tok, act.Translate("Reset filters"), kit.ButtonOpts{
+									Key:          "n4-sb-reset-filters",
+									Height:       26,
+									ReduceMotion: reduceMotion,
+								}, func() {
+									aAct.SetSidebarShowEmpty(true)
+									aAct.SetArchiveFilter("active")
+									aAct.ChangeSidebarQuery("")
+								})
+								return
+							}
 							ui.Text(c, act.Translate("No workspaces yet. Click + above to add a folder.")).
 								FontSize(styles.TextXS).LineHeight(1.45).TextColor(tok.ColorTextMuted).Padding(8, 4)
 							return
@@ -143,44 +162,6 @@ func renderAgentSidebarAddRootRow(
 				ReduceMotion: reduceMotion,
 			}, aAct.ToggleSidebarAddRoot)
 		})
-	})
-}
-
-func renderAgentSidebarOriginPills(
-	c *ui.Context,
-	tok styles.Tokens,
-	ag uibridge.AgentSessionState,
-	stats uibridge.AgentHistoryFilterResult,
-	act uibridge.SessionActions,
-	reduceMotion bool,
-) {
-	aAct := act.Agent
-	type pill struct {
-		key   string
-		val   string
-		label string
-	}
-	pills := []pill{
-		{key: "all", val: "", label: act.Translate("All")},
-		{key: "cli", val: "cli", label: fmt.Sprintf("CLI (%d)", stats.CLICount)},
-		{key: "client", val: "client", label: fmt.Sprintf("%s (%d)", act.Translate("Client"), stats.ClientCount)},
-	}
-	ui.Row(c).WidthPercent(100).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-		for _, p := range pills {
-			val := p.val
-			active := strings.EqualFold(ag.HistoryOrigin, val)
-			opts := kit.ButtonOpts{
-				Key:          "n4-sb-orig-" + p.key,
-				Height:       22,
-				Radius:       styles.RadiusPill,
-				ReduceMotion: reduceMotion,
-			}
-			if active {
-				kit.PrimaryButton(c, tok, p.label, opts, func() { aAct.SetHistoryOrigin(val) })
-			} else {
-				kit.KeycapButton(c, tok, p.label, opts, func() { aAct.SetHistoryOrigin(val) })
-			}
-		}
 	})
 }
 
@@ -311,6 +292,10 @@ func renderAgentSidebarSessionRow(
 	if title == "" {
 		title = h.ConversationID
 	}
+	tooltip := title
+	if h.Archived {
+		tooltip = title + " · " + act.Translate("Archived")
+	}
 	age := uibridge.FormatRelativeAge(h.UpdatedAt, nowSec)
 	if age == "" {
 		age = h.UpdatedLabel
@@ -326,7 +311,7 @@ func renderAgentSidebarSessionRow(
 	row := ui.ButtonBase(c).
 		Key("n4-sb-sess-"+h.AgentID+"-"+h.ConversationID).
 		Label(title).
-		Tooltip(title).
+		Tooltip(tooltip).
 		WidthPercent(100).
 		Height(26).
 		Padding(0, 8, 0, 22).
@@ -339,6 +324,9 @@ func renderAgentSidebarSessionRow(
 	}
 	row.Children(func() {
 		ui.Text(c, title).FontSize(styles.TextXS).FontWeight(weight).TextColor(fg).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+		if h.Archived {
+			ui.Icon(c, icons.SVG(icons.FileArchive)).Size(11, 11).TextColor(tok.ColorTextMuted).Shrink(0)
+		}
 		if age != "" {
 			ui.Text(c, age).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).Shrink(0)
 		}

@@ -88,7 +88,7 @@ func TestDiscoverNativeWorkspacesAndHistoryMergeForFakeHome(t *testing.T) {
 	claudeProjTime, _ := time.Parse(time.RFC3339, "2026-12-06T01:00:00Z")
 	_ = os.Chtimes(claudeProjPath, claudeProjTime, claudeProjTime)
 
-	// 4. Codex ~/.codex/config.toml
+	// 4. Codex ~/.codex/config.toml trust registry (must not become projects by itself)
 	codexTOML := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n[projects.%q]\ntrust_level = \"trusted\"\n", wsSharedAllowed, wsDeleted)
 	if err := os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte(codexTOML), 0o600); err != nil {
 		t.Fatal(err)
@@ -258,22 +258,165 @@ func TestDiscoverNativeWorkspacesAndHistoryMergeForFakeHome(t *testing.T) {
 	}
 }
 
-func TestParseTOMLProjectHeaderWindowsAndUnix(t *testing.T) {
-	cases := []struct {
-		line string
-		want string
-		ok   bool
-	}{
-		{`[projects."/Users/alice/workspace/deskpeer"]`, `/Users/alice/workspace/deskpeer`, true},
-		{`[projects."C:\\Users\\Alice\\src\\app"]`, `C:\Users\Alice\src\app`, true},
-		{`[projects.'C:\Users\Alice\src\app']`, `C:\Users\Alice\src\app`, true},
-		{`[model_providers.custom]`, ``, false},
-		{`[projects.""]`, ``, false},
-	}
-	for _, tc := range cases {
-		got, ok := parseTOMLProjectHeader(tc.line)
-		if ok != tc.ok || got != tc.want {
-			t.Errorf("parseTOMLProjectHeader(%q) = (%q, %v), want (%q, %v)", tc.line, got, ok, tc.want, tc.ok)
+func TestDiscoverNativeWorkspacesExcludesTrustRegistryAndInternalPaths(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	realRepo := filepath.Join(home, "work", "real-repo")
+	staleTrust := filepath.Join(home, "work", "old-trust")
+	stateDir := filepath.Join(home, ".codex")
+	scratch := filepath.Join(home, "AppData", "Roaming", "Claude", "scratch-workspaces", "session-1", "scratch-2026-10-08-6dff76")
+	runtimeRoot := filepath.Join(home, "work", "runtime-output")
+	sessionsDir := filepath.Join(home, ".codex", "sessions", "2026", "12", "17")
+	for _, dir := range []string{home, realRepo, staleTrust, stateDir, filepath.Join(home, ".claude"), scratch, runtimeRoot, sessionsDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
 		}
+	}
+	canon := func(p string) string {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Clean(resolved)
+		}
+		return filepath.Clean(p)
+	}
+
+	codexTOML := strings.Join([]string{
+		fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"", realRepo),
+		fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"", staleTrust),
+		fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"", home),
+		fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"", stateDir),
+		fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"", scratch),
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(stateDir, "config.toml"), []byte(codexTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexState, _ := json.Marshal(map[string]any{
+		"local-projects": map[string]any{
+			"p1": map[string]any{
+				"rootPaths": []string{realRepo},
+				"updatedAt": int64(1765000000000),
+			},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(stateDir, ".codex-global-state.json"), codexState, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexSession, _ := json.Marshal(map[string]any{
+		"type":      "session_meta",
+		"timestamp": "2026-12-17T01:00:00Z",
+		"payload": map[string]any{
+			"id":                      "codex-recent-1",
+			"cwd":                     realRepo,
+			"source":                  "cli",
+			"timestamp":               "2026-12-17T01:00:00Z",
+			"runtime_workspace_roots": []string{runtimeRoot},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(sessionsDir, "rollout-1.jsonl"), append(codexSession, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	claudeHistory := strings.Join([]string{
+		fmt.Sprintf(`{"project":%q,"sessionId":"claude-home","display":"Home session","timestamp":1765000100}`, home),
+		fmt.Sprintf(`{"project":%q,"sessionId":"claude-state","display":"State session","timestamp":1765000200}`, stateDir),
+		fmt.Sprintf(`{"project":%q,"sessionId":"claude-scratch","display":"Scratch session","timestamp":1765000300}`, scratch),
+		fmt.Sprintf(`{"project":%q,"sessionId":"claude-real","display":"Real session","timestamp":1765000400}`, realRepo),
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".claude", "history.jsonl"), []byte(claudeHistory), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	policy := Policy{AllowedRoots: []string{home}}
+	workspaces := DiscoverNativeWorkspacesForHome(home, policy)
+	if len(workspaces) != 1 {
+		t.Fatalf("discovered workspaces = %+v, want only real-repo", workspaces)
+	}
+	ws := workspaces[0]
+	if ws.Path != canon(realRepo) {
+		t.Fatalf("workspace path = %q, want %q", ws.Path, canon(realRepo))
+	}
+	if !reflect.DeepEqual(ws.AgentIDs, []string{KindClaude, KindCodex}) || ws.SessionCount != 2 {
+		t.Fatalf("unexpected real workspace metadata: %+v", ws)
+	}
+	for _, ignored := range []string{staleTrust, home, stateDir, scratch, runtimeRoot} {
+		if ws.Path == canon(ignored) {
+			t.Fatalf("ignored path leaked into discovered workspaces: %q", ignored)
+		}
+	}
+
+	sessions := DiscoverNativeSessions(home, policy, "", 50)
+	if len(sessions) != 2 {
+		t.Fatalf("sessions = %+v, want claude-real + codex-recent-1 only", sessions)
+	}
+	for _, item := range sessions {
+		if item.Cwd != canon(realRepo) {
+			t.Fatalf("ignored session cwd leaked: %+v", item)
+		}
+	}
+}
+
+func TestCodexGlobalStateReadsOwnerScopedWorkspaceRoots(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	codexDir := filepath.Join(home, ".codex")
+	repoA := filepath.Join(base, "work", "repo-a")
+	repoB := filepath.Join(base, "work", "repo-b")
+	repoC := filepath.Join(base, "work", "repo-c")
+	repoD := filepath.Join(base, "work", "repo-d")
+	repoE := filepath.Join(base, "work", "repo-e")
+	hintOnly := filepath.Join(base, "work", "thread-hint-only")
+	for _, dir := range []string{home, codexDir, repoA, repoB, repoC, repoD, repoE, hintOnly} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	canon := func(p string) string {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Clean(resolved)
+		}
+		return filepath.Clean(p)
+	}
+
+	state := map[string]any{
+		"electron-saved-workspace-roots":                                 nil,
+		"active-workspace-roots":                                         nil,
+		"electron-owner-value:electron-saved-workspace-roots:signed-out": []string{repoA, repoB},
+		"electron-owner-value:active-workspace-roots:signed-out":         repoC,
+		"electron-owner-value:electron-saved-workspace-roots:acct-2":     []string{repoD},
+		"electron-owner-value:local-projects:signed-out": map[string]any{
+			"proj-1": map[string]any{
+				"rootPaths": []string{repoE},
+				"updatedAt": int64(1765000000000),
+			},
+		},
+		"electron-owner-value:thread-workspace-root-hints:signed-out": map[string]any{
+			"thread-1": hintOnly,
+		},
+		"electron-owner-value:thread-writable-roots:signed-out": map[string]any{
+			"thread-1": []string{hintOnly},
+		},
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexDir, ".codex-global-state.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	workspaces := DiscoverNativeWorkspacesForHome(home, Policy{AllowedRoots: []string{home}})
+	got := make(map[string]bool, len(workspaces))
+	for _, ws := range workspaces {
+		got[ws.Path] = true
+		if ws.Path == canon(hintOnly) {
+			t.Fatalf("thread workspace hint leaked into workspaces: %+v", workspaces)
+		}
+	}
+	for _, want := range []string{repoA, repoB, repoC, repoD, repoE} {
+		if !got[canon(want)] {
+			t.Fatalf("owner-scoped workspace %q missing from %+v", want, workspaces)
+		}
+	}
+	if len(got) != 5 {
+		t.Fatalf("workspace count = %d, want 5: %+v", len(got), workspaces)
 	}
 }

@@ -712,6 +712,7 @@ object AgentStreamReducer {
         } else {
             state.tasks
         }
+        val mergedHistory = mergeCatalogHistory(catalog.recentSessions, state.history)
         return state.copy(
             catalogLoaded = true,
             catalogLoading = false,
@@ -723,7 +724,7 @@ object AgentStreamReducer {
             addingRootPath = null,
             dirs = nextDirs,
             dirsLoadedFor = "",
-            history = catalog.recentSessions,
+            history = mergedHistory,
             selectedAgentId = nextAgentId,
             selectedCwd = nextCwd,
             browsingDir = nextBrowsingDir,

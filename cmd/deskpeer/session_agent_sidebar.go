@@ -20,6 +20,53 @@ func (a *app) agentSidebarWidth() float32 {
 	return uibridge.ClampAgentSidebarWidth(float32(w))
 }
 
+func (a *app) agentSidebarHideEmptyWorkspaces() bool {
+	if a == nil {
+		return false
+	}
+	a.sidebarWidthMu.Lock()
+	hide := a.localPrefs.AgentSidebarHideEmpty
+	a.sidebarWidthMu.Unlock()
+	return hide
+}
+
+func (a *app) agentSidebarArchiveFilter() string {
+	if a == nil {
+		return "active"
+	}
+	a.sidebarWidthMu.Lock()
+	raw := a.localPrefs.AgentSidebarArchiveFilter
+	a.sidebarWidthMu.Unlock()
+	if strings.TrimSpace(raw) == "" {
+		return "active"
+	}
+	return normalizeAgentSidebarArchiveFilter(raw)
+}
+
+func (a *app) persistAgentSidebarFilters(hideEmpty bool, archiveFilter string) {
+	if a == nil {
+		return
+	}
+	norm := normalizeAgentSidebarArchiveFilter(archiveFilter)
+	a.sidebarWidthMu.Lock()
+	changed := a.localPrefs.AgentSidebarHideEmpty != hideEmpty ||
+		normalizeAgentSidebarArchiveFilter(a.localPrefs.AgentSidebarArchiveFilter) != norm
+	a.localPrefs.AgentSidebarHideEmpty = hideEmpty
+	a.localPrefs.AgentSidebarArchiveFilter = norm
+	snap := a.localPrefs
+	if len(snap.RecentDialCodes) > 0 {
+		snap.RecentDialCodes = append([]RecentDialEntry(nil), snap.RecentDialCodes...)
+	}
+	if a.sidebarWidthPending {
+		a.sidebarWidthSnap.AgentSidebarHideEmpty = hideEmpty
+		a.sidebarWidthSnap.AgentSidebarArchiveFilter = norm
+	}
+	a.sidebarWidthMu.Unlock()
+	if changed {
+		_ = saveLocalPrefs(snap)
+	}
+}
+
 func (a *app) persistAgentSidebarWidth(width float32, immediate bool) {
 	if a == nil {
 		return
@@ -91,6 +138,62 @@ func (cs *controllerSession) setAgentSidebarWidthWithMode(width float32, immedia
 	if changed {
 		cs.markUIStateDirty()
 	}
+}
+
+func (cs *controllerSession) loadAgentSidebarPrefsLocked(as *sessionAgentState) {
+	if as == nil || as.sidebarPrefsLoaded {
+		return
+	}
+	if cs.app != nil {
+		as.sidebarHideEmpty = cs.app.agentSidebarHideEmptyWorkspaces()
+		as.archiveFilter = cs.app.agentSidebarArchiveFilter()
+	}
+	if strings.TrimSpace(as.archiveFilter) == "" {
+		as.archiveFilter = "active"
+	}
+	as.sidebarPrefsLoaded = true
+}
+
+func (cs *controllerSession) setAgentSidebarShowEmpty(show bool) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	cs.loadAgentSidebarPrefsLocked(as)
+	hide := !show
+	changed := as.sidebarHideEmpty != hide
+	as.sidebarHideEmpty = hide
+	archive := as.archiveFilter
+	as.mu.Unlock()
+	if changed {
+		if cs.app != nil {
+			cs.app.persistAgentSidebarFilters(hide, archive)
+		}
+		cs.updateSessionUI(func() {})
+	}
+}
+
+func (cs *controllerSession) setAgentArchiveFilter(filter string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	norm := normalizeAgentSidebarArchiveFilter(filter)
+	as.mu.Lock()
+	cs.loadAgentSidebarPrefsLocked(as)
+	changed := as.archiveFilter != norm
+	as.archiveFilter = norm
+	hide := as.sidebarHideEmpty
+	as.mu.Unlock()
+	if !changed {
+		return
+	}
+	if cs.app != nil {
+		cs.app.persistAgentSidebarFilters(hide, norm)
+	}
+	cs.requestAgentHistoryForCurrent()
+	cs.updateSessionUI(func() {})
 }
 
 func (cs *controllerSession) toggleAgentSidebar() {

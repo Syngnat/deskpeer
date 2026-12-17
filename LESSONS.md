@@ -1844,6 +1844,14 @@
 - **Seen**：1×（2026-12-17）
 - **正确做法**：凡是跨公网依赖局域网中继的异步控制指令（如 WoL），必须在协议响应中区分"专用中继节点"与"同账号普通终端"并如实透出离线节点与失败原因，桌面/移动端 UI 均提供明确的唤醒网关选择器与无线 MAC 风险提示，禁止把局部回退广播伪装成远端唤醒成功。
 
+### L-188 Agent 工作区侧栏必须按当前 Agent 隔离，且不得把 Codex 信任表、主目录或 CLI 内部/临时目录识别为项目工作区
+
+- **规则**：Agent CLI 侧栏项目树必须只接纳与当前选中 Agent 匹配的 `discovered_workspaces`（旧宿主缺少 `agent_ids` 时才兼容放行全部）；Codex 活动工作区来自 `state_<N>.sqlite` 活动线程、`sessions/*.jsonl`（含 `.jsonl.zst`）与 `.codex-global-state.json` 的 `local-projects` / `electron-saved-workspace-roots` / `active-workspace-roots`（同时兼容 `electron-owner-value:<key>:<owner>` owner-scoped 变体），`config.toml` 的 `[projects.*]` 仅是历史信任记录，不得当作项目清单导入；原生工作区发现与会话历史必须过滤用户主目录本身、CLI 状态目录（`~/.codex`、`~/.claude`、`~/.gemini`、`~/.grok`、`~/.dsh` 等）与 Claude `scratch-workspaces` 临时目录。只要宿主机返回了 discovered workspaces，侧栏不得再把全局 `allowed_roots` 当作项目文件夹铺开；`allowed_roots` 仅在旧宿主/空目录未返回任何 discovered workspaces 时兜底。Codex 归档会话（SQLite `archived=1` 与 `~/.codex/archived_sessions/*.jsonl`、`*.jsonl.zst`）必须做有界 zstd 解码并标记 `archived=true`，SQLite 活动/归档必须分两路独立限额查询以避免活动线程饿死归档行，且归档会话不得污染活动 discovered workspaces；左侧树默认只看 Active，提供 Active/Archived/All 归档过滤与 Show/Hide empty workspaces 过滤，归档模式下只展示归档会话所在工作区，`Hide empty` 仅隐藏 `SessionCount == 0` 的非当前工作区（不得误隐藏已有会话但明细尚未加载的工作区）。catalog 只携带活动会话，合并原生状态后过滤已归档项，客户端刷新 catalog 时必须保留已缓存的 archived 行，避免归档过滤在 `history_list` 返回前被清空。
+- **原因**：Codex 会为每个曾被信任打开过的目录写入 `config.toml [projects.*]`，长期累积后包含大量已无会话的历史/临时目录；同时 Go / Kotlin / Swift 三端项目树此前只把 `matchesAgent` 用于父目录折叠，却仍把其他 Agent 的 discovered workspaces 与全局允许根全部渲染到当前侧栏，导致选 `agy` 或 Codex 时出现几十个空工作区，而 Antigravity 自身数据库里实际只有两个项目。Codex 的 owner-scoped 根目录与归档 rollout 若未区分活动/归档，还会把历史归档目录重新铺回默认树；Codex 归档 rollout 实际为 `.jsonl.zst` 压缩文件，若只按 `.jsonl` 扫描或恢复会漏掉归档会话，active-first 单查询限额也会在活动线程多时饿死归档行。
+- **证据**：2026-12-17 用户反馈并附截图，要求排查“莫名其妙的都给识别出来了，实际上我 agy 就没有这么多工作目录”，并追加要求“0会话的工作区可以手动设置隐藏或者不隐藏……要能看每个agent归档的去过滤”；本机只读复现 `DiscoverNativeWorkspacesForHome` 返回 48 项（其中约 39 项为 Codex `config.toml` 0 会话信任目录），按 `selectedAgentID=agy` 调用 `BuildAgentProjectTree` 返回 47 个分组；进一步检查本机 `~/.codex` 有 835 个 `archived_sessions/*.jsonl.zst` 文件、SQLite 中 831 条 archived 线程，且 `.codex-global-state.json` 的 saved/active roots 位于 `electron-owner-value:*` 键。
+- **Seen**：1×（2026-12-17）
+- **正确做法**：Go `uibridge.BuildAgentProjectTree`、Android `AgentProjectTree.kt` 与 iOS `AgentProjectTree.swift` 同步按当前 Agent 过滤 discovered workspaces，并仅在 `discovered_workspaces` 为空时才回退铺开 `allowed_roots`；Codex 发现不再读取 `config.toml` 信任表，兼容 owner-scoped roots，并将 `archived` 作为统一历史字段由 SQLite（active/archived 分开限额查询）与 `archived_sessions`（`.jsonl` / `.jsonl.zst` 有界解码，恢复时优先 SQLite transcript）双来源填充；catalog 只带活动会话、合并原生归档状态后过滤，并在客户端刷新时合并保留已缓存的 archived 行，`history_list` 返回活跃/归档并保留配额；工作区、最近会话与 `history_list` 原生会话统一过滤主目录/CLI 状态目录/`scratch-workspaces`；桌面与移动端同步提供 Active/Archived/All 与空工作区过滤（仅隐藏 `SessionCount == 0` 的非当前工作区）并持久化桌面偏好，补充三端回归测试，覆盖跨 Agent 隔离、空 Agent 不泄漏允许根、归档过滤、zstd 归档、SQLite 归档配额与空工作区显隐。
+
 
 
 

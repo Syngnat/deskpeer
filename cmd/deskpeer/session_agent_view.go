@@ -534,6 +534,16 @@ func (cs *controllerSession) renderLegacyAgentHistory(c *ui.Context, p palette, 
 		allWorkspaces,
 		st.HistoryOrigin,
 		st.HistoryQuery,
+		st.ArchiveFilter,
+	)
+	archiveStats := uibridge.FilterAgentHistory(
+		st.RecentSessions,
+		st.SelectedAgentID,
+		st.CurrentCwd,
+		true,
+		"",
+		"",
+		st.ArchiveFilter,
 	)
 
 	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
@@ -554,6 +564,10 @@ func (cs *controllerSession) renderLegacyAgentHistory(c *ui.Context, p palette, 
 		if craftedSegmentedFull(c, p, &scopeIdx, tr("Workspace scope"), curLbl, allLbl) {
 			cs.setAgentHistoryScope(scopeIdx)
 		}
+	}
+
+	if archiveStats.ArchivedCount > 0 || uibridge.NormalizeAgentArchiveFilter(st.ArchiveFilter) != "active" {
+		renderLegacyAgentHistoryArchiveFilter(c, p, st, filtered, cs)
 	}
 
 	showOriginFilters := strings.EqualFold(st.SelectedAgentID, "agy") || filtered.ClientCount > 0
@@ -605,10 +619,11 @@ func (cs *controllerSession) renderLegacyAgentHistory(c *ui.Context, p palette, 
 						})
 						return
 					}
-					if st.HistoryOrigin != "" || strings.TrimSpace(st.HistoryQuery) != "" {
+					if st.HistoryOrigin != "" || strings.TrimSpace(st.HistoryQuery) != "" || uibridge.NormalizeAgentArchiveFilter(st.ArchiveFilter) != "active" {
 						tText(c, "No matching sessions.").FontSize(12.5).TextColor(p.TextMuted)
 						legacyAgentIconButton(c, p, 0, tr("Reset filters"), agentBtnSubtle, false, 26, func() {
 							cs.setAgentHistoryOrigin("")
+							cs.setAgentArchiveFilter("active")
 							cs.setAgentHistoryQuery("")
 							cs.updateSessionUI(func() {})
 						})
@@ -648,6 +663,9 @@ func (cs *controllerSession) renderLegacyAgentHistory(c *ui.Context, p palette, 
 						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 							ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 								ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
+								if h.Archived {
+									pillBadge(c, p, tr("Archived"), badgeNeutral)
+								}
 								pillBadge(c, p, originLbl, originTone)
 							})
 							if meta != "" {

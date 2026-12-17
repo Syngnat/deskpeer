@@ -49,13 +49,23 @@ type AgentProjectGroup struct {
 type projectGroupAccum struct {
 	group     AgentProjectGroup
 	seenConvs map[string]struct{}
-	matchSelf bool
 }
 
-// BuildAgentProjectTree groups workspaces (discovered + explicit roots +
-// workspaces referenced by recent sessions) with their sessions for
-// selectedAgentID, optionally filtered by origin ("", "cli", "client") and
-// search query.
+// AgentProjectTreeOptions controls archive and empty-workspace visibility in
+// the agent project tree. The zero value defaults to active sessions only and
+// showing empty workspaces.
+type AgentProjectTreeOptions struct {
+	ArchiveFilter string // "active" (default), "archived", or "all"
+	HideEmpty     bool
+}
+
+// BuildAgentProjectTree groups workspaces for selectedAgentID (matching
+// discovered workspaces, the current workspace, and workspaces referenced by
+// that agent's recent sessions), optionally filtered by origin ("", "cli",
+// "client"), archive mode, empty-workspace visibility, and search query.
+// Allowed roots are only used as a fallback when the host reported no
+// discovered workspaces at all, so global permission roots never leak as empty
+// project folders into an agent's sidebar.
 func BuildAgentProjectTree(
 	selectedAgentID string,
 	currentCwd string,
@@ -64,9 +74,15 @@ func BuildAgentProjectTree(
 	recentSessions []AgentHistoryOption,
 	originFilter string,
 	query string,
+	options ...AgentProjectTreeOptions,
 ) []AgentProjectGroup {
-	order := collectAgentProjectGroups(selectedAgentID, currentCwd, discovered, allowedRoots, recentSessions, originFilter)
-	return filterAndSortProjectGroups(order, query)
+	opts := AgentProjectTreeOptions{ArchiveFilter: "active"}
+	if len(options) > 0 {
+		opts = options[0]
+	}
+	opts.ArchiveFilter = NormalizeAgentArchiveFilter(opts.ArchiveFilter)
+	order := collectAgentProjectGroups(selectedAgentID, currentCwd, discovered, allowedRoots, recentSessions, originFilter, opts.ArchiveFilter)
+	return filterAndSortProjectGroups(order, query, opts.HideEmpty)
 }
 
 func collectAgentProjectGroups(
@@ -76,13 +92,16 @@ func collectAgentProjectGroups(
 	allowedRoots []string,
 	recentSessions []AgentHistoryOption,
 	originFilter string,
+	archiveFilter string,
 ) []*projectGroupAccum {
 	agentID := strings.ToLower(strings.TrimSpace(selectedAgentID))
 	origin := strings.ToLower(strings.TrimSpace(originFilter))
+	archive := NormalizeAgentArchiveFilter(archiveFilter)
 	byKey := make(map[string]*projectGroupAccum)
 	var order []*projectGroupAccum
+	hasAgentProjects := false
 
-	ensureGroup := func(rawPath string, allowed bool, lastUsed int64, sessCount int, matchesAgent bool) *projectGroupAccum {
+	ensureGroup := func(rawPath string, allowed bool, lastUsed int64, sessCount int) *projectGroupAccum {
 		trimmed := strings.TrimSpace(rawPath)
 		key := pathGroupKey(trimmed)
 		if key == "" {
@@ -97,9 +116,6 @@ func collectAgentProjectGroups(
 			}
 			if sessCount > cur.group.SessionCount {
 				cur.group.SessionCount = sessCount
-			}
-			if matchesAgent {
-				cur.matchSelf = true
 			}
 			return cur
 		}
@@ -117,28 +133,31 @@ func collectAgentProjectGroups(
 				SessionCount: sessCount,
 			},
 			seenConvs: make(map[string]struct{}),
-			matchSelf: matchesAgent,
 		}
 		byKey[key] = entry
 		order = append(order, entry)
 		return entry
 	}
 
-	for _, ws := range discovered {
-		matchesAgent := agentID == ""
-		for _, aid := range ws.AgentIDs {
-			if strings.EqualFold(strings.TrimSpace(aid), agentID) {
-				matchesAgent = true
-				break
+	if archive != "archived" {
+		for _, ws := range discovered {
+			matchesAgent := agentID == "" || len(ws.AgentIDs) == 0
+			for _, aid := range ws.AgentIDs {
+				if strings.EqualFold(strings.TrimSpace(aid), agentID) {
+					matchesAgent = true
+					break
+				}
+			}
+			if agentID != "" && !matchesAgent {
+				continue
+			}
+			if ensureGroup(ws.Path, ws.Allowed, ws.LastUsedAt, ws.SessionCount) != nil {
+				hasAgentProjects = true
 			}
 		}
-		ensureGroup(ws.Path, ws.Allowed, ws.LastUsedAt, ws.SessionCount, matchesAgent)
-	}
-	if strings.TrimSpace(currentCwd) != "" {
-		ensureGroup(currentCwd, true, 0, 0, false)
-	}
-	for _, r := range allowedRoots {
-		ensureGroup(r, true, 0, 0, false)
+		if strings.TrimSpace(currentCwd) != "" {
+			ensureGroup(currentCwd, true, 0, 0)
+		}
 	}
 
 	for _, h := range recentSessions {
@@ -149,14 +168,26 @@ func collectAgentProjectGroups(
 		if origin != "" && NormalizeHistoryOrigin(h.Origin, h.Source) != origin {
 			continue
 		}
+		switch archive {
+		case "archived":
+			if !h.Archived {
+				continue
+			}
+		case "all":
+		default:
+			if h.Archived {
+				continue
+			}
+		}
 		cwd := strings.TrimSpace(h.Cwd)
 		if cwd == "" {
 			cwd = strings.TrimSpace(currentCwd)
 		}
-		acc := ensureGroup(cwd, true, h.UpdatedAt, 0, true)
+		acc := ensureGroup(cwd, true, h.UpdatedAt, 0)
 		if acc == nil {
 			continue
 		}
+		hasAgentProjects = true
 		cid := strings.TrimSpace(h.ConversationID)
 		if cid == "" {
 			continue
@@ -170,10 +201,15 @@ func collectAgentProjectGroups(
 			acc.group.LastUsedAt = h.UpdatedAt
 		}
 	}
+	if archive != "archived" && !hasAgentProjects && len(discovered) == 0 {
+		for _, r := range allowedRoots {
+			ensureGroup(r, true, 0, 0)
+		}
+	}
 	return order
 }
 
-func filterAndSortProjectGroups(order []*projectGroupAccum, query string) []AgentProjectGroup {
+func filterAndSortProjectGroups(order []*projectGroupAccum, query string, hideEmpty bool) []AgentProjectGroup {
 	needle := strings.ToLower(strings.TrimSpace(query))
 	hasChildWorkspace := false
 	allPaths := make([]string, 0, len(order))
@@ -192,7 +228,7 @@ func filterAndSortProjectGroups(order []*projectGroupAccum, query string) []Agen
 		if len(acc.group.Sessions) > acc.group.SessionCount {
 			acc.group.SessionCount = len(acc.group.Sessions)
 		}
-		if hasChildWorkspace && len(acc.group.Sessions) == 0 && acc.group.SessionCount == 0 && !acc.matchSelf && needle == "" {
+		if hasChildWorkspace && len(acc.group.Sessions) == 0 && acc.group.SessionCount == 0 && needle == "" {
 			if hasAnyChildPath(acc.group.Path, allPaths) {
 				continue
 			}
@@ -213,6 +249,9 @@ func filterAndSortProjectGroups(order []*projectGroupAccum, query string) []Agen
 				}
 				acc.group.Sessions = matched
 			}
+		}
+		if hideEmpty && acc.group.SessionCount == 0 && !acc.group.IsCurrent {
+			continue
 		}
 		out = append(out, acc.group)
 	}

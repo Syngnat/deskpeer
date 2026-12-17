@@ -8,6 +8,7 @@ struct N4AgentHistorySection: View {
 
     @State private var scopeAllWorkspaces = false
     @State private var originFilter = ""
+    @State private var archiveFilter = "active"
 
     private var st: AgentSessionState { agentStore.state }
 
@@ -23,21 +24,40 @@ struct N4AgentHistorySection: View {
         return agentSessions.filter { AgentPathHelper.isPath($0.cwd, withinRoot: cwd) }
     }
 
-    private var scopedSessions: [AgentHistoryItem] {
+    private var scopeBaseSessions: [AgentHistoryItem] {
         if !scopeAllWorkspaces && !st.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return workspaceSessions
         }
         return agentSessions
     }
 
+    private func archiveFiltered(_ items: [AgentHistoryItem]) -> [AgentHistoryItem] {
+        switch archiveFilter {
+        case "archived": return items.filter(\.archived)
+        case "all": return items
+        default: return items.filter { !$0.archived }
+        }
+    }
+
+    private var scopedArchiveSessions: [AgentHistoryItem] {
+        archiveFiltered(scopeBaseSessions)
+    }
+
     private var visibleSessions: [AgentHistoryItem] {
-        guard !originFilter.isEmpty else { return scopedSessions }
-        return scopedSessions.filter { $0.effectiveOrigin == originFilter }
+        guard !originFilter.isEmpty else { return scopedArchiveSessions }
+        return scopedArchiveSessions.filter { $0.effectiveOrigin == originFilter }
     }
 
     var body: some View {
-        let cliCount = scopedSessions.filter { $0.effectiveOrigin == "cli" }.count
-        let clientCount = scopedSessions.filter { $0.effectiveOrigin == "client" }.count
+        let scopeBase = scopeBaseSessions
+        let activeCount = scopeBase.filter { !$0.archived }.count
+        let archivedCount = scopeBase.filter(\.archived).count
+        let hasAnyArchived = agentSessions.contains { $0.archived }
+        let hasActiveFilters = archiveFilter != "active" || !originFilter.isEmpty
+        let emptyMessage = hasActiveFilters ? L10n.t("没有匹配的历史会话") : L10n.t("暂无历史会话")
+        let allArchiveSessions = archiveFiltered(agentSessions)
+        let cliCount = scopedArchiveSessions.filter { $0.effectiveOrigin == "cli" }.count
+        let clientCount = scopedArchiveSessions.filter { $0.effectiveOrigin == "client" }.count
         let showOriginFilter = st.selectedAgentId.lowercased() == "agy" || clientCount > 0
 
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
@@ -66,14 +86,22 @@ struct N4AgentHistorySection: View {
             if !st.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 HStack(spacing: 6) {
                     scopePill(
-                        label: L10n.f("当前工作区 (%ld)", workspaceSessions.count),
+                        label: L10n.f("当前工作区 (%ld)", archiveFiltered(workspaceSessions).count),
                         active: !scopeAllWorkspaces
                     ) { scopeAllWorkspaces = false }
                     scopePill(
-                        label: L10n.f("全部工作区 (%ld)", agentSessions.count),
+                        label: L10n.f("全部工作区 (%ld)", allArchiveSessions.count),
                         active: scopeAllWorkspaces
                     ) { scopeAllWorkspaces = true }
                 }
+            }
+
+            if hasAnyArchived || archiveFilter != "active" {
+                N4AgentHistoryArchiveFilterRow(
+                    archiveFilter: archiveFilter,
+                    activeCount: activeCount,
+                    archivedCount: archivedCount
+                ) { archiveFilter = $0 }
             }
 
             if showOriginFilter {
@@ -86,19 +114,33 @@ struct N4AgentHistorySection: View {
 
             if visibleSessions.isEmpty {
                 VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
-                    Text(L10n.t("暂无历史会话"))
+                    Text(emptyMessage)
                         .font(.system(size: N4TokensGen.textSm))
                         .foregroundStyle(n4.textMuted)
-                    if !scopeAllWorkspaces && !st.selectedCwd.isEmpty && !agentSessions.isEmpty {
+                    if !scopeAllWorkspaces && !st.selectedCwd.isEmpty && !allArchiveSessions.isEmpty {
                         Button {
                             scopeAllWorkspaces = true
                         } label: {
-                            Text(L10n.f("查看全部工作区 (%ld)", agentSessions.count))
+                            Text(L10n.f("查看全部工作区 (%ld)", allArchiveSessions.count))
                                 .font(.system(size: N4TokensGen.textXs, weight: .bold))
                                 .foregroundStyle(n4.textOnPrimary)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
                                 .background(n4.primaryStart, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if hasActiveFilters {
+                        Button {
+                            archiveFilter = "active"
+                            originFilter = ""
+                        } label: {
+                            Text(L10n.t("重置筛选"))
+                                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                                .foregroundStyle(n4.focusRing)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(n4.grooveStart, in: Capsule())
                         }
                         .buttonStyle(.plain)
                     }
@@ -111,6 +153,10 @@ struct N4AgentHistorySection: View {
         }
         .onChange(of: st.selectedAgentId) { _ in
             originFilter = ""
+            archiveFilter = "active"
+        }
+        .onAppear {
+            agentStore.requestHistory()
         }
     }
 
@@ -167,6 +213,14 @@ struct N4AgentHistorySection: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(n4.successSoft, in: Capsule())
+                    }
+                    if item.archived {
+                        Text(L10n.t("已归档"))
+                            .font(.system(size: N4TokensGen.textXs, weight: .medium))
+                            .foregroundStyle(n4.focusRing)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(n4.grooveStart, in: Capsule())
                     }
                     Text(badgeLabel)
                         .font(.system(size: N4TokensGen.textXs, weight: .medium))

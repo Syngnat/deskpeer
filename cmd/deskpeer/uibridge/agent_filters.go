@@ -13,6 +13,21 @@ type AgentHistoryFilterResult struct {
 	AllCount       int
 	CLICount       int
 	ClientCount    int
+	ActiveCount    int
+	ArchivedCount  int
+}
+
+// NormalizeAgentArchiveFilter normalizes the left-tree archive filter to
+// "active" (default), "archived", or "all".
+func NormalizeAgentArchiveFilter(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "archived":
+		return "archived"
+	case "all":
+		return "all"
+	default:
+		return "active"
+	}
 }
 
 // NormalizeHistoryOrigin resolves the effective origin ("cli", "client", or "deskpeer")
@@ -70,32 +85,74 @@ func PathsMatchOrSubdir(itemPath, basePath string) bool {
 
 // FilterAgentHistory filters recent sessions strictly by selectedAgentID,
 // computes workspace vs all-workspace counts and CLI vs Client counts,
-// and applies scope, origin, and search-query filters.
+// and applies scope, archive, origin, and search-query filters.
 func FilterAgentHistory(
 	sessions []AgentHistoryOption,
 	selectedAgentID, currentCwd string,
 	allWorkspaces bool,
 	originFilter, query string,
+	archiveFilters ...string,
 ) AgentHistoryFilterResult {
 	agent := strings.ToLower(strings.TrimSpace(selectedAgentID))
 	cwd := strings.TrimSpace(currentCwd)
 	origin := strings.ToLower(strings.TrimSpace(originFilter))
 	needle := strings.ToLower(strings.TrimSpace(query))
+	archiveFilter := "active"
+	if len(archiveFilters) > 0 {
+		archiveFilter = NormalizeAgentArchiveFilter(archiveFilters[0])
+	}
 
 	var res AgentHistoryFilterResult
-	scoped := make([]AgentHistoryOption, 0, len(sessions))
+	agentScoped := make([]AgentHistoryOption, 0, len(sessions))
 	for _, h := range sessions {
 		if agent != "" && !strings.EqualFold(strings.TrimSpace(h.AgentID), agent) {
 			continue
 		}
-		res.AllCount++
+		agentScoped = append(agentScoped, h)
+	}
+
+	archiveAll := make([]AgentHistoryOption, 0, len(agentScoped))
+	for _, h := range agentScoped {
+		switch archiveFilter {
+		case "archived":
+			if !h.Archived {
+				continue
+			}
+		case "all":
+		default:
+			if h.Archived {
+				continue
+			}
+		}
+		archiveAll = append(archiveAll, h)
 		inWorkspace := cwd != "" && PathsMatchOrSubdir(h.Cwd, cwd)
 		if inWorkspace {
 			res.WorkspaceCount++
 		}
+	}
+	res.AllCount = len(archiveAll)
+
+	scoped := make([]AgentHistoryOption, 0, len(archiveAll))
+	for _, h := range archiveAll {
+		inWorkspace := cwd != "" && PathsMatchOrSubdir(h.Cwd, cwd)
 		if !allWorkspaces && cwd != "" && !inWorkspace {
 			continue
 		}
+		scoped = append(scoped, h)
+	}
+
+	for _, h := range agentScoped {
+		inWorkspace := cwd != "" && PathsMatchOrSubdir(h.Cwd, cwd)
+		if !allWorkspaces && cwd != "" && !inWorkspace {
+			continue
+		}
+		if h.Archived {
+			res.ArchivedCount++
+		} else {
+			res.ActiveCount++
+		}
+	}
+	for _, h := range scoped {
 		normOrigin := NormalizeHistoryOrigin(h.Origin, h.Source)
 		switch normOrigin {
 		case "cli":
@@ -103,7 +160,6 @@ func FilterAgentHistory(
 		case "client":
 			res.ClientCount++
 		}
-		scoped = append(scoped, h)
 	}
 
 	res.Items = make([]AgentHistoryOption, 0, len(scoped))

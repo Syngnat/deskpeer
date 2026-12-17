@@ -691,7 +691,15 @@ func loadCodexTranscript(home string, policy Policy, convID string) ([]protocol.
 	sessionsDir := filepath.Join(home, ".codex", "sessions")
 	filePath := findCodexSessionFile(sessionsDir, policy, convID)
 	if filePath == "" {
+		filePath = findCodexSessionFile(filepath.Join(home, ".codex", "archived_sessions"), policy, convID)
+	}
+	if filePath == "" {
 		return loadCodexSQLiteTranscript(home, policy, convID)
+	}
+	if isZstdPath(filePath) {
+		if msgs, truncated := loadCodexSQLiteTranscript(home, policy, convID); len(msgs) > 0 {
+			return msgs, truncated
+		}
 	}
 
 	data, fileTruncated, err := readBoundedTailWithFlag(filePath, maxTranscriptTailBytes)
@@ -868,7 +876,7 @@ func findCodexSessionFile(sessionsDir string, policy Policy, convID string) stri
 			}
 			return nil
 		}
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+		if d.IsDir() || !isCodexSessionFile(d.Name()) {
 			return nil
 		}
 		fi, err := d.Info()
@@ -1166,6 +1174,9 @@ func truncateUTF8Transcript(s string, maxBytes int) string {
 }
 
 func readBoundedTailWithFlag(path string, maxBytes int64) ([]byte, bool, error) {
+	if isZstdPath(path) {
+		return readBoundedZstdTailWithFlag(path, maxBytes)
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, false, err

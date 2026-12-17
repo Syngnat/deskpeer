@@ -189,6 +189,7 @@ fun N4AgentSessionScreen(
                 viewModel.refreshAgentCatalog()
                 viewModel.refreshAgentHistory()
             },
+            onRefreshHistory = { viewModel.refreshAgentHistory() },
             onBackToChat = { showWorkspaceHub = false },
             onExit = onExit,
         )

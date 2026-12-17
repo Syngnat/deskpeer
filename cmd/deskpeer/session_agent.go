@@ -105,6 +105,9 @@ type sessionAgentState struct {
 	workspaceQuery        string
 	sidebarOpen           bool
 	sidebarWidth          float32
+	sidebarHideEmpty      bool
+	sidebarPrefsLoaded    bool
+	archiveFilter         string // "active", "archived", or "all"
 	overviewOpen          bool
 	overviewExpanded      map[string]bool
 	sidebarAddRootOpen    bool
@@ -182,6 +185,7 @@ func newSessionAgentState() *sessionAgentState {
 		selectedModelByAgent:  make(map[string]string),
 		selectedEffortByAgent: make(map[string]string),
 		sidebarOpen:           true,
+		archiveFilter:         "active",
 		overviewOpen:          true,
 		sidebarCollapsed:      make(map[string]bool),
 		sidebarShowAll:        make(map[string]bool),
@@ -658,7 +662,7 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 		cs.updateSessionUI(func() {})
 	case protocol.AgentMsgHistory:
 		as.mu.Lock()
-		if msg.RequestID != "" && as.historyReqID != "" && msg.RequestID != as.historyReqID {
+		if msg.RequestID != "" && (as.historyReqID == "" || msg.RequestID != as.historyReqID) {
 			as.mu.Unlock()
 			return
 		}
@@ -791,6 +795,7 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	reqID = strings.TrimSpace(reqID)
 
 	as.mu.Lock()
+	cs.loadAgentSidebarPrefsLocked(as)
 	if as.catalogFallbackTimer != nil {
 		as.catalogFallbackTimer.Stop()
 		as.catalogFallbackTimer = nil
@@ -806,7 +811,7 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	as.allowedRoots = append([]string(nil), cat.AllowedRoots...)
 	as.discoveredWorkspaces = append([]protocol.AgentDiscoveredWorkspace(nil), cat.DiscoveredWorkspaces...)
 	as.canManageRoots = cat.CanManageRoots
-	as.recentSessions = append([]protocol.AgentHistoryItem(nil), cat.RecentSessions...)
+	as.recentSessions = mergeCatalogRecentSessions(cat.RecentSessions, as.recentSessions)
 	cs.handleAgentCockpitCatalogLocked(cat)
 	as.errText = ""
 	as.statusBanner = ""
@@ -906,6 +911,7 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	} else if as.viewMode == 1 || as.ptyOpenSent.Load() || as.ptyReady {
 		closePTY = true
 	}
+	needArchiveHistory := as.archiveFilter == "archived" || as.archiveFilter == "all"
 	as.mu.Unlock()
 
 	as.ready.Store(true)
@@ -919,6 +925,9 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 		cs.restartAgentPTY()
 	} else if openPTY {
 		cs.openAgentPTY()
+	}
+	if needArchiveHistory {
+		cs.requestAgentHistoryForCurrent()
 	}
 	cs.updateSessionUI(func() {
 		if statusTitle != "" {

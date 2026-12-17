@@ -413,6 +413,7 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 
 	as.mu.Lock()
 	defer as.mu.Unlock()
+	cs.loadAgentSidebarPrefsLocked(as)
 
 	agents := make([]uibridge.AgentOption, 0, len(as.agents))
 	for _, a := range as.agents {
@@ -486,6 +487,7 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			UpdatedLabel:   lbl,
 			Source:         h.Source,
 			Origin:         h.Origin,
+			Archived:       h.Archived,
 		})
 	}
 	msgs := make([]uibridge.AgentChatMessageState, 0, len(as.messages))
@@ -643,6 +645,8 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		WorkspaceQuery:         as.workspaceQuery,
 		SidebarOpen:            as.sidebarOpen,
 		SidebarWidth:           sbWidth,
+		SidebarHideEmpty:       as.sidebarHideEmpty,
+		ArchiveFilter:          as.archiveFilter,
 		OverviewOpen:           as.overviewOpen,
 		OverviewExpanded:       overviewExpandedCopy,
 		SidebarAddRootOpen:     as.sidebarAddRootOpen,
@@ -711,6 +715,7 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		ScrollToMessage:       func(id string) { cs.scrollToAgentMessage(id) },
 		ToggleSidebarGroup:    func(p string) { cs.toggleAgentSidebarGroup(p) },
 		ToggleSidebarShowAll:  func(p string) { cs.toggleAgentSidebarShowAll(p) },
+		SetSidebarShowEmpty:   func(show bool) { cs.setAgentSidebarShowEmpty(show) },
 		ToggleSidebarAddRoot:  func() { cs.toggleAgentSidebarAddRoot() },
 		ChangeSidebarQuery:    func(v string) { cs.setAgentSidebarQuery(v) },
 		NewChatInWorkspace:    func(p string) { cs.startNewAgentChatInWorkspace(p) },
@@ -721,6 +726,7 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		ToggleHistory:         func() { cs.toggleAgentHistory() },
 		SetHistoryScope:       func(s int) { cs.setAgentHistoryScope(s) },
 		SetHistoryOrigin:      func(o string) { cs.setAgentHistoryOrigin(o) },
+		SetArchiveFilter:      func(f string) { cs.setAgentArchiveFilter(f) },
 		ChangeHistoryQuery:    func(v string) { cs.setAgentHistoryQuery(v) },
 		SelectHistory:         func(agentID, id string) { cs.selectAgentHistoryFor(agentID, id) },
 		NewChat:               func() { cs.startNewAgentChat() },

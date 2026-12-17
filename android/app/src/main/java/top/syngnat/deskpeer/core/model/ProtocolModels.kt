@@ -963,6 +963,7 @@ data class AgentHistoryItem(
     @SerialName("updated_at") val updatedAt: Long = 0L,
     @SerialName("source") val source: String = "",
     @SerialName("origin") val origin: String = "",
+    val archived: Boolean = false,
 ) {
     val effectiveOrigin: String
         get() = when (origin.trim().lowercase()) {

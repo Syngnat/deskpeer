@@ -79,3 +79,28 @@ func SegmentedGroove(
 		OnSelect:     onSelect,
 	})
 }
+
+// SegmentedGrooveCompact renders a denser segmented control for narrow
+// sidebars while preserving the same groove/thumb surface language.
+func SegmentedGrooveCompact(
+	c *ui.Context,
+	tok styles.Tokens,
+	items []SegmentItem,
+	activeIdx int,
+	fullWidth bool,
+	pill bool,
+	reduceMotion bool,
+	onSelect func(int),
+) ui.Element {
+	return theme.Segmented(c, styles.N4Theme(tok), items, activeIdx, theme.SegmentedOpts{
+		FullWidth:    fullWidth,
+		Pill:         pill,
+		MinWidthZero: true,
+		ReduceMotion: reduceMotion,
+		PadH:         2,
+		Gap:          2,
+		ItemPadX:     4,
+		FontSize:     styles.TextXS,
+		OnSelect:     onSelect,
+	})
+}

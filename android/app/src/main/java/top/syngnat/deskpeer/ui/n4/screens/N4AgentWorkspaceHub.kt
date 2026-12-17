@@ -71,6 +71,7 @@ internal fun N4AgentWorkspaceHub(
     onAddRoot: (String) -> Unit,
     onOpenDirBrowser: () -> Unit,
     onRefresh: () -> Unit,
+    onRefreshHistory: () -> Unit,
     onBackToChat: () -> Unit,
     onExit: () -> Unit,
 ) {
@@ -80,11 +81,23 @@ internal fun N4AgentWorkspaceHub(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var addRootOpen by rememberSaveable { mutableStateOf(false) }
     var originFilter by rememberSaveable { mutableStateOf("") }
+    var archiveFilter by rememberSaveable { mutableStateOf("active") }
+    var hideEmptyWorkspaces by rememberSaveable { mutableStateOf(false) }
     val expandedAll = remember { mutableStateMapOf<String, Boolean>() }
 
-    val groups = remember(agentState, originFilter, searchQuery) {
-        buildAgentProjectTree(agentState, originFilter = originFilter, query = searchQuery)
+    val groups = remember(agentState, originFilter, searchQuery, archiveFilter, hideEmptyWorkspaces) {
+        buildAgentProjectTree(
+            state = agentState,
+            originFilter = originFilter,
+            query = searchQuery,
+            archiveFilter = archiveFilter,
+            hideEmptyWorkspaces = hideEmptyWorkspaces,
+        )
     }
+    val hasActiveFilters = archiveFilter != "active" ||
+        hideEmptyWorkspaces ||
+        originFilter.isNotBlank() ||
+        searchQuery.isNotBlank()
     val hasClientHistory = remember(agentState.history, agentState.selectedAgentId) {
         agentState.selectedAgentId.equals("agy", ignoreCase = true) ||
             agentState.history.any {
@@ -271,6 +284,20 @@ internal fun N4AgentWorkspaceHub(
                 }
             }
 
+            item(key = "__archive_filter__") {
+                N4AgentArchiveFilterRow(
+                    archiveFilter = archiveFilter,
+                    onSelectArchiveFilter = { next ->
+                        archiveFilter = next
+                        if (!next.equals("active", ignoreCase = true)) {
+                            onRefreshHistory()
+                        }
+                    },
+                    hideEmptyWorkspaces = hideEmptyWorkspaces,
+                    onToggleHideEmpty = { hideEmptyWorkspaces = !hideEmptyWorkspaces },
+                )
+            }
+
             if (hasClientHistory) {
                 item(key = "__origin_filter__") {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -299,11 +326,14 @@ internal fun N4AgentWorkspaceHub(
 
             if (groups.isEmpty()) {
                 item(key = "__empty__") {
-                    Text(
-                        text = stringResource(R.string.agent_workspace_empty_hub),
-                        color = n4.stageMuted,
-                        fontSize = N4TokensGen.TextSm,
-                        modifier = Modifier.padding(vertical = 24.dp),
+                    N4AgentWorkspaceEmptyState(
+                        hasActiveFilters = hasActiveFilters,
+                        onResetFilters = {
+                            archiveFilter = "active"
+                            hideEmptyWorkspaces = false
+                            originFilter = ""
+                            searchQuery = ""
+                        }
                     )
                 }
             } else {

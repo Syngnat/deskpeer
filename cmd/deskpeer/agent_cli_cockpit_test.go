@@ -709,8 +709,9 @@ func TestAgentCockpitVisualThemeHarmonyAndEmptyReplyFallback(t *testing.T) {
 				t.Fatalf("%s expected collapsed unavailable agents pill; texts=%v", tc.name, ttEmpty.Texts())
 			}
 			imgEmpty := ttEmpty.Image()
-			// Sample outer canvas margin below header (x=24, y=260) — must match light/dark canvas, NEVER pitch black in light mode!
-			bgSample := color.NRGBAModel.Convert(imgEmpty.At(24, 260)).(color.NRGBA)
+			// Sample the sidebar's left canvas padding (x=4) below header — avoids
+			// landing on toolbar/filter controls as the sidebar gains new rows.
+			bgSample := color.NRGBAModel.Convert(imgEmpty.At(4, 260)).(color.NRGBA)
 			if tc.wantDark {
 				if bgSample.R > 60 || bgSample.G > 60 || bgSample.B > 70 {
 					t.Fatalf("%s expected dark canvas at (24,260), got %+v", tc.name, bgSample)

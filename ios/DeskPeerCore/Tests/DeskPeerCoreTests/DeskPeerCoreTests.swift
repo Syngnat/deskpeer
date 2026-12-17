@@ -5121,10 +5121,11 @@ final class DeskPeerCoreTests: XCTestCase {
     func testAgentProjectTree() {
         let st = AgentSessionState(
             catalogLoaded: true,
-            allowedRoots: ["/Users/alice", "/Users/alice/work/deskpeer"],
+            allowedRoots: ["/Users/alice", "/Users/alice/work/deskpeer", "/Users/alice/work/cross-agent-root"],
             discoveredWorkspaces: [
                 AgentDiscoveredWorkspace(path: "/Users/alice/work/deskpeer", agentIds: ["agy"], allowed: true, sessionCount: 2, lastUsedAt: 200),
                 AgentDiscoveredWorkspace(path: "/Users/alice/work/gonavi", agentIds: ["agy"], allowed: true, sessionCount: 1, lastUsedAt: 300),
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/other", agentIds: ["codex"], allowed: true, sessionCount: 1, lastUsedAt: 700),
             ],
             canManageRoots: true,
             recentSessions: [
@@ -5144,12 +5145,80 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(groups[0].sessions.map(\.conversationId), ["c1", "c2"])
         XCTAssertEqual(groups[1].name, "gonavi")
         XCTAssertEqual(groups[1].sessions.map(\.conversationId), ["c3"])
+        XCTAssertFalse(groups.contains(where: { $0.name == "other" || $0.name == "cross-agent-root" }))
 
         let cliOnly = AgentProjectTreeBuilder.build(state: st, originFilter: "cli")
         XCTAssertEqual(cliOnly.first?.sessions.map(\.conversationId), ["c2"])
 
         let searched = AgentProjectTreeBuilder.build(state: st, query: "GoNavi")
         XCTAssertEqual(searched.map(\.name), ["gonavi"])
+
+        let emptyAgy = AgentSessionState(
+            catalogLoaded: true,
+            allowedRoots: ["/Users/alice/work/alpha", "/Users/alice/work/beta"],
+            discoveredWorkspaces: [],
+            selectedAgentId: "agy"
+        )
+        XCTAssertEqual(AgentProjectTreeBuilder.build(state: emptyAgy).map(\.name), ["alpha", "beta"])
+
+        let otherAgentOnly = AgentSessionState(
+            catalogLoaded: true,
+            allowedRoots: ["/Users/alice/work/alpha", "/Users/alice/work/beta"],
+            discoveredWorkspaces: [
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/other", agentIds: ["codex"], allowed: true, sessionCount: 1, lastUsedAt: 700),
+            ],
+            selectedAgentId: "agy"
+        )
+        XCTAssertTrue(AgentProjectTreeBuilder.build(state: otherAgentOnly).isEmpty)
+
+        let umbrella = AgentSessionState(
+            catalogLoaded: true,
+            discoveredWorkspaces: [
+                AgentDiscoveredWorkspace(path: "/Users/alice", agentIds: ["claude"], allowed: true, sessionCount: 0, lastUsedAt: 0),
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/deskpeer", agentIds: ["claude"], allowed: true, sessionCount: 1, lastUsedAt: 100),
+            ],
+            selectedAgentId: "claude"
+        )
+        XCTAssertEqual(AgentProjectTreeBuilder.build(state: umbrella).map(\.name), ["deskpeer"])
+
+        let archiveState = AgentSessionState(
+            catalogLoaded: true,
+            allowedRoots: ["/Users/alice/work/active", "/Users/alice/work/empty"],
+            discoveredWorkspaces: [
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/active", agentIds: ["codex"], allowed: true, sessionCount: 1, lastUsedAt: 200),
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/empty", agentIds: ["codex"], allowed: true, sessionCount: 0, lastUsedAt: 0),
+            ],
+            recentSessions: [
+                AgentHistoryItem(agentId: "codex", cwd: "/Users/alice/work/active", conversationId: "active-1", title: "Active", updatedAt: 300),
+                AgentHistoryItem(agentId: "codex", cwd: "/Users/alice/work/old", conversationId: "archived-1", title: "Archived", updatedAt: 250, archived: true),
+            ],
+            selectedAgentId: "codex",
+            selectedCwd: "/Users/alice/work/active"
+        )
+        XCTAssertEqual(AgentProjectTreeBuilder.build(state: archiveState).map(\.name), ["active", "empty"])
+        XCTAssertEqual(AgentProjectTreeBuilder.build(state: archiveState, hideEmptyWorkspaces: true).map(\.name), ["active"])
+        XCTAssertEqual(AgentProjectTreeBuilder.build(state: archiveState, archiveFilter: "archived").map(\.name), ["old"])
+        XCTAssertEqual(
+            Set(AgentProjectTreeBuilder.build(state: archiveState, archiveFilter: "all").map(\.name)),
+            Set(["active", "empty", "old"])
+        )
+        let knownSessionCountState = AgentSessionState(
+            catalogLoaded: true,
+            discoveredWorkspaces: [
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/has-history", agentIds: ["codex"], allowed: true, sessionCount: 3),
+            ],
+            selectedAgentId: "codex"
+        )
+        XCTAssertEqual(
+            AgentProjectTreeBuilder.build(state: knownSessionCountState, hideEmptyWorkspaces: true).map(\.name),
+            ["has-history"]
+        )
+        let mergedCatalog = AgentHistoryMerge.mergeCatalog(
+            [AgentHistoryItem(agentId: "codex", cwd: "/Users/alice/work/active", conversationId: "active-1", title: "Active")],
+            existing: [AgentHistoryItem(agentId: "codex", cwd: "/Users/alice/work/old", conversationId: "archived-1", title: "Archived", archived: true)]
+        )
+        XCTAssertEqual(mergedCatalog.count, 2)
+        XCTAssertTrue(mergedCatalog.contains(where: { $0.archived && $0.conversationId == "archived-1" }))
 
         XCTAssertEqual(AgentProjectTreeBuilder.currentConversationTitle(state: st), "Continue Open Code Session")
         XCTAssertEqual(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 100_000 - 30, nowSec: 100_000), "now")

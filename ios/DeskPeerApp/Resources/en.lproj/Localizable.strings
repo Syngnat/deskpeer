@@ -956,6 +956,13 @@
 "全部工作区 (%ld)" = "All workspaces (%ld)";
 "客户端 (%ld)" = "Client (%ld)";
 "客户端" = "Client";
+"活跃" = "Active";
+"已归档" = "Archived";
+"没有匹配的工作区" = "No matching workspaces.";
+"没有匹配的历史会话" = "No matching sessions.";
+"重置筛选" = "Reset filters";
+"隐藏空工作区" = "Hide empty workspaces";
+"显示空工作区" = "Show empty workspaces";
 "查看全部工作区 (%ld)" = "Show all workspaces (%ld)";
 "忘记密码？" = "Forgot password?";
 "重置密码" = "Reset password";

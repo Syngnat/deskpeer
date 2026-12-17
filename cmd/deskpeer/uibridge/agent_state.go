@@ -57,6 +57,7 @@ type AgentHistoryOption struct {
 	UpdatedLabel   string
 	Source         string // "deskpeer" or "native"
 	Origin         string // "deskpeer", "cli", or "client"
+	Archived       bool
 }
 
 // AgentToolCardState describes a single tool call inside an assistant turn.
@@ -148,6 +149,8 @@ type AgentSessionState struct {
 	WorkspaceQuery         string
 	SidebarOpen            bool
 	SidebarWidth           float32
+	SidebarHideEmpty       bool   // hide zero-session workspaces from the project tree
+	ArchiveFilter          string // "active", "archived", or "all"
 	OverviewOpen           bool
 	OverviewExpanded       map[string]bool
 	SidebarAddRootOpen     bool
@@ -219,6 +222,7 @@ type AgentSessionActions struct {
 	ScrollToMessage       func(msgID string)
 	ToggleSidebarGroup    func(path string)
 	ToggleSidebarShowAll  func(path string)
+	SetSidebarShowEmpty   func(show bool)
 	ToggleSidebarAddRoot  func()
 	ChangeSidebarQuery    func(string)
 	NewChatInWorkspace    func(cwd string)
@@ -229,6 +233,7 @@ type AgentSessionActions struct {
 	ToggleHistory         func()
 	SetHistoryScope       func(int)
 	SetHistoryOrigin      func(string)
+	SetArchiveFilter      func(filter string)
 	ChangeHistoryQuery    func(string)
 	SelectHistory         func(agentID, conversationID string)
 	NewChat               func()
