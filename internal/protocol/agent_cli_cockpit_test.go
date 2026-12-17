@@ -376,3 +376,233 @@ func TestEscalationInitialCwdRoundTrip(t *testing.T) {
 		t.Fatal("expected ValidateTerminalMessage to reject NUL in Cwd")
 	}
 }
+
+func TestAgentInteractiveApprovalOptionsAndQuestionsValidation(t *testing.T) {
+	valid := []AgentMessage{
+		{
+			Type:   AgentMsgEvent,
+			RunID:  "r-int-1",
+			TaskID: "r-int-1",
+			Seq:    1,
+			Event: &AgentStreamEvent{
+				Kind: AgentEventApprovalRequest,
+				Seq:  1,
+				Approval: &AgentApprovalRequest{
+					ID:       "apr-opts-1",
+					Action:   "run_command",
+					ToolName: "run_command",
+					Title:    "Run shell command",
+					Detail:   "sc.exe query DeskPeerService",
+					Risk:     AgentRiskMedium,
+					Options: []AgentApprovalOption{
+						{ID: "opt-1", Label: "Yes, run command", Decision: AgentApprovalAllowOnce},
+						{ID: "opt-2", Label: "Yes, allow in conversation", Decision: AgentApprovalAllowSession},
+						{ID: "opt-3", Label: "Yes, always allow (Persist)", Decision: AgentApprovalAllowAlways},
+						{ID: "opt-4", Label: "No, cancel", Decision: AgentApprovalDeny},
+					},
+				},
+			},
+		},
+		{
+			Type:       AgentMsgApprovalDecision,
+			RequestID:  "req-ap-1",
+			TaskID:     "r-int-1",
+			RunID:      "r-int-1",
+			ApprovalID: "apr-opts-1",
+			Decision:   AgentApprovalAllowAlways,
+			OptionID:   "opt-3",
+		},
+		{
+			Type:   AgentMsgEvent,
+			RunID:  "r-int-1",
+			TaskID: "r-int-1",
+			Seq:    2,
+			Event: &AgentStreamEvent{
+				Kind: AgentEventQuestionRequest,
+				Seq:  2,
+				Question: &AgentQuestionRequest{
+					ID:      "q-1",
+					Title:   "Choose deployment target",
+					Message: "Select target environment",
+					Questions: []AgentQuestionItem{
+						{
+							ID:         "env",
+							Header:     "Target",
+							Question:   "Which environment?",
+							AllowOther: true,
+							Options: []AgentQuestionChoice{
+								{ID: "staging", Label: "Staging", Recommended: true},
+								{ID: "prod", Label: "Production", Description: "Live traffic"},
+							},
+						},
+						{
+							ID:          "checks",
+							Header:      "Checks",
+							Question:    "Run extra checks?",
+							MultiSelect: true,
+							Options: []AgentQuestionChoice{
+								{ID: "lint", Label: "Lint"},
+								{ID: "race", Label: "Race detector"},
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			Type:       AgentMsgQuestionAnswer,
+			RequestID:  "req-q-1",
+			TaskID:     "r-int-1",
+			RunID:      "r-int-1",
+			QuestionID: "q-1",
+			Answers: []AgentQuestionAnswerItem{
+				{QuestionID: "env", Selected: []string{"staging"}},
+				{QuestionID: "checks", Selected: []string{"lint", "race"}, OtherText: "extra"},
+			},
+		},
+		{
+			Type:       AgentMsgQuestionAnswer,
+			RequestID:  "req-q-cancel",
+			TaskID:     "r-int-1",
+			RunID:      "r-int-1",
+			QuestionID: "q-1",
+			Cancelled:  true,
+		},
+		{
+			Type:   AgentMsgEvent,
+			RunID:  "r-int-1",
+			TaskID: "r-int-1",
+			Seq:    3,
+			Event: &AgentStreamEvent{
+				Kind: AgentEventQuestionResolved,
+				Seq:  3,
+				Question: &AgentQuestionRequest{
+					ID:     "q-1",
+					Status: AgentQuestionStatusSubmitted,
+					Answers: []AgentQuestionAnswerItem{
+						{QuestionID: "env", Selected: []string{"staging"}},
+					},
+				},
+			},
+		},
+		{
+			Type:   AgentMsgTaskUpdate,
+			TaskID: "r-int-1",
+			Task: &AgentTaskSummary{
+				TaskID:  "r-int-1",
+				AgentID: "agy",
+				Cwd:     "/repo",
+				Status:  AgentTaskStatusAwaitingInput,
+				PendingQuestion: &AgentQuestionRequest{
+					ID: "q-1",
+					Questions: []AgentQuestionItem{
+						{ID: "env", Question: "Which environment?"},
+					},
+				},
+			},
+		},
+	}
+
+	for i, msg := range valid {
+		raw, err := MarshalAgentMessage(msg)
+		if err != nil {
+			t.Fatalf("case %d (%s) marshal failed: %v", i, msg.Type, err)
+		}
+		got, err := UnmarshalAgentMessage(raw)
+		if err != nil {
+			t.Fatalf("case %d (%s) unmarshal failed: %v", i, msg.Type, err)
+		}
+		if got.Type != msg.Type {
+			t.Fatalf("case %d type mismatch: %q != %q", i, got.Type, msg.Type)
+		}
+	}
+
+	tooManyOpts := make([]AgentApprovalOption, AgentMaxApprovalOptions+1)
+	for i := range tooManyOpts {
+		tooManyOpts[i] = AgentApprovalOption{ID: "o", Label: "L"}
+	}
+	tooManyChoices := make([]AgentQuestionChoice, AgentMaxChoicesPerQuestion+1)
+	for i := range tooManyChoices {
+		tooManyChoices[i] = AgentQuestionChoice{ID: "c", Label: "C"}
+	}
+
+	invalid := []struct {
+		name string
+		msg  AgentMessage
+	}{
+		{
+			name: "too_many_approval_options",
+			msg: AgentMessage{
+				Type: AgentMsgEvent,
+				Event: &AgentStreamEvent{
+					Kind: AgentEventApprovalRequest,
+					Approval: &AgentApprovalRequest{
+						ID: "a1", Action: "shell", Title: "Run", Options: tooManyOpts,
+					},
+				},
+			},
+		},
+		{
+			name: "question_event_nil_payload",
+			msg:  AgentMessage{Type: AgentMsgEvent, Event: &AgentStreamEvent{Kind: AgentEventQuestionRequest}},
+		},
+		{
+			name: "question_event_empty_questions",
+			msg: AgentMessage{
+				Type: AgentMsgEvent,
+				Event: &AgentStreamEvent{
+					Kind:     AgentEventQuestionRequest,
+					Question: &AgentQuestionRequest{ID: "q1"},
+				},
+			},
+		},
+		{
+			name: "question_event_too_many_choices",
+			msg: AgentMessage{
+				Type: AgentMsgEvent,
+				Event: &AgentStreamEvent{
+					Kind: AgentEventQuestionRequest,
+					Question: &AgentQuestionRequest{
+						ID: "q1",
+						Questions: []AgentQuestionItem{
+							{ID: "i1", Question: "Pick?", Options: tooManyChoices},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "question_answer_missing_id",
+			msg:  AgentMessage{Type: AgentMsgQuestionAnswer, Cancelled: true},
+		},
+		{
+			name: "question_answer_empty_non_cancelled",
+			msg:  AgentMessage{Type: AgentMsgQuestionAnswer, QuestionID: "q1"},
+		},
+		{
+			name: "question_answer_missing_item_id",
+			msg: AgentMessage{
+				Type:       AgentMsgQuestionAnswer,
+				QuestionID: "q1",
+				Answers:    []AgentQuestionAnswerItem{{Selected: []string{"a"}}},
+			},
+		},
+		{
+			name: "question_answer_oversized_other",
+			msg: AgentMessage{
+				Type:       AgentMsgQuestionAnswer,
+				QuestionID: "q1",
+				Answers: []AgentQuestionAnswerItem{
+					{QuestionID: "i1", OtherText: strings.Repeat("x", AgentMaxQuestionAnswerRunes+1)},
+				},
+			},
+		},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateAgentMessage(tc.msg); err == nil {
+				t.Fatalf("expected validation error for %s, got nil", tc.name)
+			}
+		})
+	}
+}

@@ -66,7 +66,7 @@ func renderAgentTaskCard(
 	ui.Box(c).Key("task-" + task.TaskID).WidthPercent(100).Children(func() {
 		kit.Card(c, tok, 10, 12, 8, func() {
 			ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-				kit.StatusPill(c, tok, statusLbl, tone, task.Status == "running" || task.Status == "awaiting_approval")
+				kit.StatusPill(c, tok, statusLbl, tone, task.Status == "running" || task.Status == "awaiting_approval" || task.Status == "awaiting_input")
 				ui.Text(c, title).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
 			})
 			meta := nonEmptyString(task.AgentName, task.AgentID)
@@ -83,7 +83,7 @@ func renderAgentTaskCard(
 			}
 
 			ui.Row(c).WidthPercent(100).Gap(6).Justify(ui.End).Children(func() {
-				if task.Status == "running" || task.Status == "awaiting_approval" {
+				if task.Status == "running" || task.Status == "awaiting_approval" || task.Status == "awaiting_input" {
 					kit.DangerButton(c, tok, act.Translate("Cancel"), false, kit.ButtonOpts{
 						Height:       24,
 						ReduceMotion: reduceMotion,

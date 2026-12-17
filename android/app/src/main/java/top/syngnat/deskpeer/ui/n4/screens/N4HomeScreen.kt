@@ -73,7 +73,7 @@ fun N4HomeScreen(
     onSetDefaultPointerMode: (String) -> Unit,
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit,
     onShowNotice: (String) -> Unit,
-    onWakeDevice: (Device) -> Unit = {},
+    onWakeDevice: (Device, String?) -> Unit = { _, _ -> },
     onUpdateDevice: (Device) -> Unit = {},
     onUpdateAllDevices: () -> Unit = {},
     onConnect: (Device, String?, String) -> Unit,
@@ -226,6 +226,7 @@ fun N4HomeScreen(
     selectedDevice?.let { device ->
         N4ConnectionPrepSheet(
             device = device,
+            wolGateways = uiState.devices.filter { it.isWoLRelay },
             latestHostVersion = uiState.latestKnownHostVersion,
             updateBusy = device.id in uiState.remoteUpdateDeviceBusyIds,
             forceTurn = uiState.forceTurn,
@@ -233,9 +234,9 @@ fun N4HomeScreen(
             onSetForceTurn = onSetForceTurn,
             onSetDefaultPointerMode = onSetDefaultPointerMode,
             onDismiss = { selectedDeviceId = null },
-            onWake = {
+            onWake = { relayId ->
                 selectedDeviceId = null
-                onWakeDevice(device)
+                onWakeDevice(device, relayId)
             },
             onTriggerUpdate = { onUpdateDevice(device) },
             onConnect = { pin, sessionKind ->

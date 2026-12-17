@@ -351,6 +351,12 @@ func (s *liveSession) executeManagedTaskRun(
 		Model:           msg.Model,
 		ReasoningEffort: msg.ReasoningEffort,
 		Attachments:     stagedAttachments,
+		OnApproval: func(aCtx context.Context, aprReq protocol.AgentApprovalRequest) (string, string, error) {
+			return task.RequestInteractiveApproval(aCtx, mgr, aprReq)
+		},
+		OnQuestion: func(qCtx context.Context, qReq protocol.AgentQuestionRequest) ([]protocol.AgentQuestionAnswerItem, bool, error) {
+			return task.RequestInteractiveQuestion(qCtx, mgr, qReq)
+		},
 		OnEvent: func(ev protocol.AgentStreamEvent) {
 			if ev.Kind == protocol.AgentEventTurnDone {
 				evCopy := ev

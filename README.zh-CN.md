@@ -66,9 +66,9 @@ DeskPeer 覆盖 **Windows / macOS / Linux（桌面 & 纯 CLI 服务器）/ Andro
 
 | 平台 | 角色 | 产物 | 首次运行说明 |
 |---|---|---|---|
-| **Windows 10/11** | 控制端 & 被控端 | `amd64` / `arm64` `.exe` | 默认装入用户目录（免管理员）；开启 `DeskPeerService` 解锁锁屏/UAC。SmartScreen 提示点「更多信息 → 仍要运行」 |
-| **macOS 13+** | 控制端 & 被控端 | `arm64` / `amd64` `.dmg` | 拖入「应用程序」；首次在「隐私与安全性」点「仍要打开」并授予屏幕录制与辅助功能权限 |
-| **Linux 桌面版** | 控制端 & 被控端 | `amd64` `.deb` / `.rpm` | 支持 X11（`xcbgrab`/XRandR）与 Wayland（Portal/PipeWire） |
+| **Windows 10/11** | 控制端 & 被控端 | `amd64` / `arm64` `.exe` | 单二进制合入（`DeskPeer.exe --agent`）；默认装入用户目录（免管理员）；开启 `DeskPeerService` 解锁锁屏/UAC。SmartScreen 提示点「更多信息 → 仍要运行」 |
+| **macOS 13+** | 控制端 & 被控端 | `arm64` / `amd64` `.dmg` | 单一 `DeskPeer.app`（`DeskPeer --agent`）；拖入「应用程序」，首次在「隐私与安全性」点「仍要打开」并授予屏幕录制与辅助功能权限 |
+| **Linux 桌面版** | 控制端 & 被控端 | `amd64` `.deb` / `.rpm` | 单二进制合入（`deskpeer --agent`）；支持 X11（`xcbgrab`/XRandR）与 Wayland（Portal/PipeWire） |
 | **Linux 无桌面版** | 被控端（CLI + 文件） | `amd64` / `arm64` `deskpeer-agent-*.tar.gz` | 无需桌面环境；解压 `sudo bash install.sh` 后执行 `deskpeer-agent login` 与 `deskpeer-agent`（详见 [Agent 指南](docs/agent.md)） |
 | **OpenWrt / iStoreOS** | 跨公网 WoL 唤醒网关 | `amd64` / `arm64` `deskpeer-agent-*.tar.gz` | 静态编译（`CGO_ENABLED=0`）兼容 musl libc；`sh install-openwrt.sh` 自动跳过 FFmpeg 省 ~30 MB 闪存，配合 `procd` 守护自启 |
 | **Android 8.0+** | 控制端 | `arm64-v8a`（推荐）/ `universal` `.apk` | 硬件加速渲染，允许「安装未知应用」后直接安装 |
@@ -152,14 +152,14 @@ curl -fsSL https://raw.githubusercontent.com/Syngnat/deskpeer/main/deploy/linux-
 
 ```text
 cmd/
-  deskpeer/             桌面端 UI（Legacy + N4）、设备工作台、终端视图与托管 Agent
-  deskpeer-agent/       被控端 Agent：采屏、编码、输入、音频、隐私黑屏与无头 CLI PTY
+  deskpeer/             统一桌面端 UI（Legacy + N4）、设备工作台、终端视图与内置 `--agent` 被控模式
+  deskpeer-agent/       薄命令行入口（封装 `internal/agentapp`），供无桌面 Linux 服务器与 OpenWrt 独立包构建
   deskpeer-server/      自托管信令控制面、账号自定义 ICE 与备用 STUN 服务
   deskpeer-service/     Windows LocalSystem 服务（锁屏 / UAC 安全桌面）
   deskpeer-probe/       无界面媒体链路验收探针
 android/                Android 控制端（Jetpack Compose + WebRTC）
 ios/                    iOS 控制端与 DeskPeerCore Swift 包（SwiftUI + WebRTC + Metal）
-internal/               协议、NAT 探测/打洞、WebRTC、采集、输入、隐私幕布、PTY/VT、repoguard
+internal/               共享被控端核心（`agentapp`）、协议、NAT 探测/打洞、WebRTC、采集、输入、隐私幕布、PTY/VT、repoguard
 deploy/                 Docker Compose（完整版 & 仅 TURN 版）、Linux Agent 安装与 systemd 单元
 docs/                   自部署指南、架构设计、无头 Agent、子系统索引与工程规范
 ui-spec/                跨端 N4 设计 Token 与动效真源

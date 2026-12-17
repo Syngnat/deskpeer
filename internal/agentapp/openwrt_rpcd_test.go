@@ -3,6 +3,7 @@ package agentapp
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -180,5 +181,98 @@ func TestRPCDListAndStatusAndActions(t *testing.T) {
 	}
 	if !reflect.DeepEqual(actions, []string{"stop"}) {
 		t.Fatalf("logout actions = %v, want [stop]", actions)
+	}
+}
+
+func TestRPCDAuthExpiredSaveConfigStartsStoppedAndTestWakeTelemetry(t *testing.T) {
+	cfgDir := t.TempDir()
+	rcDir := t.TempDir()
+	statusPath := filepath.Join(t.TempDir(), "deskpeer-wol.status.json")
+	logPath := filepath.Join(t.TempDir(), "deskpeer-wol.log")
+	t.Setenv("DESKPEER_STATUS_FILE", statusPath)
+
+	if err := sessionstore.SaveSession(filepath.Join(cfgDir, "session.json"), sessionstore.Session{
+		RefreshToken: "ref-tok-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var actions []string
+	env := rpcdEnv{
+		configDir:  cfgDir,
+		logFile:    logPath,
+		statusFile: statusPath,
+		rcDir:      rcDir,
+		isProcUpFn: func() (bool, int) { return false, 0 },
+		runInitFn: func(action string) error {
+			actions = append(actions, action)
+			return nil
+		},
+		wakeFn: func(opts wol.WakeOptions) (wol.WakeResult, error) {
+			return wol.WakeResult{
+				MACAddress: "AA:BB:CC:DD:EE:FF",
+				Method:     "l2+udp",
+				SentUDP:    2,
+				SentL2:     1,
+				Interfaces: []string{"br-lan"},
+				Targets:    []string{"br-lan/192.168.1.255:9", "br-lan/l2:0x0842"},
+				Warnings:   []string{"eth1: network is unreachable"},
+			}, nil
+		},
+	}
+
+	call := func(method, body string) map[string]any {
+		t.Helper()
+		var out bytes.Buffer
+		if err := runRPCDCommandWithEnv(env, []string{"call", method}, strings.NewReader(body), &out); err != nil {
+			t.Fatalf("rpcd call %s: %v", method, err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(out.Bytes(), &m); err != nil {
+			t.Fatalf("decode %s output %q: %v", method, out.String(), err)
+		}
+		return m
+	}
+
+	// 1. Runtime status file auth_expired surfaces cleanly with default URL redacted.
+	writeAgentRuntimeAuthExpired("router-1", errors.New("401 from https://43.139.148.5/api/v1/auth/refresh"))
+	st := call("status", `{}`)
+	if st["auth_expired"] != true || st["online"] != false {
+		t.Fatalf("expected auth_expired=true online=false, got %+v", st)
+	}
+	if lastErr, _ := st["last_error"].(string); strings.Contains(lastErr, "43.139.148.5") || lastErr == "" {
+		t.Fatalf("last_error should be non-empty and redacted, got %q", lastErr)
+	}
+
+	// 2. Log fallback detects permanent auth expiry even without runtime status file.
+	_ = os.Remove(statusPath)
+	if err := os.WriteFile(logPath, []byte("level=ERROR msg=\"wol relay authentication permanently expired; exiting\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stFromLog := call("status", `{}`)
+	if stFromLog["auth_expired"] != true {
+		t.Fatalf("expected auth_expired=true from log fallback, got %+v", stFromLog)
+	}
+
+	// 3. save_config when logged in and service is stopped starts the service.
+	actions = nil
+	saveResp := call("save_config", `{"device_name":"HomeRouter","wol_interface":"br-lan"}`)
+	if saveResp["ok"] != true || saveResp["restarted"] != true {
+		t.Fatalf("expected save_config to start stopped logged-in service, got %+v", saveResp)
+	}
+	if !reflect.DeepEqual(actions, []string{"start"}) {
+		t.Fatalf("save_config actions = %v, want [start]", actions)
+	}
+
+	// 4. test_wake surfaces interfaces, targets, and warnings telemetry.
+	wakeResp := call("test_wake", `{"mac":"aa:bb:cc:dd:ee:ff"}`)
+	if wakeResp["ok"] != true {
+		t.Fatalf("test_wake failed: %+v", wakeResp)
+	}
+	ifaces, _ := wakeResp["interfaces"].([]any)
+	targets, _ := wakeResp["targets"].([]any)
+	warnings, _ := wakeResp["warnings"].([]any)
+	if len(ifaces) != 1 || len(targets) != 2 || len(warnings) != 1 {
+		t.Fatalf("expected interfaces/targets/warnings in test_wake response, got %+v", wakeResp)
 	}
 }

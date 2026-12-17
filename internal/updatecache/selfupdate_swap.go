@@ -49,15 +49,17 @@ func entryKey(name string) string {
 
 // isProtectedInstallEntry reports whether a top-level install entry must never
 // be deleted by obsolete-file (.mygo-files) pruning.
-// Note: Windows consolidated deskpeer-agent.exe into DeskPeer.exe (--agent), so
-// deskpeer-agent.exe is intentionally allowed to be pruned on upgrades while
-// DeskPeer.exe, deskpeer-service.exe, Uninstall.exe, and Unix binaries stay protected.
+// Note: Desktop packages on Windows, macOS, and Linux consolidated deskpeer-agent
+// into the unified DeskPeer executable (--agent), so retired deskpeer-agent /
+// deskpeer-agent.exe entries are intentionally allowed to be pruned on desktop
+// upgrades. Standalone headless Linux deskpeer-agent installs remain protected
+// whenever deskpeer-agent is the running executable via isPrimaryExecutableEntry.
 func isProtectedInstallEntry(name string) bool {
 	if sameEntryName(name, StagingDirName) || name == mygoFileListName {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "deskpeer.exe", "deskpeer-service.exe", "uninstall.exe", "deskpeer", "deskpeer-agent":
+	case "deskpeer.exe", "deskpeer-service.exe", "uninstall.exe", "deskpeer":
 		return true
 	default:
 		return false
@@ -66,7 +68,7 @@ func isProtectedInstallEntry(name string) bool {
 
 func isCoreExecutableEntry(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "deskpeer.exe", "deskpeer-service.exe", "deskpeer", "deskpeer-agent":
+	case "deskpeer.exe", "deskpeer-service.exe", "deskpeer":
 		return true
 	default:
 		return false

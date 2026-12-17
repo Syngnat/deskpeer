@@ -509,10 +509,24 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 				ToolID: blk.toolID,
 			})
 		}
-		var approvalCopy *uibridge.AgentApprovalState
-		if m.approval != nil {
-			cp := *m.approval
-			approvalCopy = &cp
+		approvalCopy := cloneApprovalState(m.approval)
+		var approvalsCopy []uibridge.AgentApprovalState
+		if len(m.approvals) > 0 {
+			approvalsCopy = make([]uibridge.AgentApprovalState, 0, len(m.approvals))
+			for _, ap := range m.approvals {
+				if cp := cloneApprovalState(ap); cp != nil {
+					approvalsCopy = append(approvalsCopy, *cp)
+				}
+			}
+		}
+		var questionsCopy []uibridge.AgentQuestionState
+		if len(m.questions) > 0 {
+			questionsCopy = make([]uibridge.AgentQuestionState, 0, len(m.questions))
+			for _, q := range m.questions {
+				if cp := cloneQuestionState(q); cp != nil {
+					questionsCopy = append(questionsCopy, *cp)
+				}
+			}
 		}
 		var hintCopy *uibridge.AgentEscalateHintState
 		if m.escalateHint != nil {
@@ -543,6 +557,8 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			Additions:        m.additions,
 			Deletions:        m.deletions,
 			Approval:         approvalCopy,
+			Approvals:        approvalsCopy,
+			Questions:        questionsCopy,
 			Artifacts:        append([]uibridge.AgentArtifactState(nil), m.artifacts...),
 			EscalateHint:     hintCopy,
 		})

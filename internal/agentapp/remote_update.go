@@ -428,6 +428,7 @@ func (a *agent) runRemoteUpdateHeadlessSigned(ctx context.Context, req protocol.
 	} else {
 		desktopExe := filepath.Join(installDir, "DeskPeer.exe")
 		winAgentExe := filepath.Join(installDir, "deskpeer-agent.exe")
+		unixDesktopExe := filepath.Join(installDir, "deskpeer")
 		unixExe := filepath.Join(installDir, "deskpeer-agent")
 		if runtime.GOOS == "windows" {
 			if _, serr := os.Stat(desktopExe); serr == nil {
@@ -439,6 +440,8 @@ func (a *agent) runRemoteUpdateHeadlessSigned(ctx context.Context, req protocol.
 			}
 		} else if _, serr := os.Stat(desktopExe); serr == nil {
 			expectedAgentExe = desktopExe
+		} else if _, serr := os.Stat(unixDesktopExe); serr == nil {
+			expectedAgentExe = unixDesktopExe
 		} else if _, serr := os.Stat(winAgentExe); serr == nil {
 			expectedAgentExe = winAgentExe
 		} else if _, serr := os.Stat(unixExe); serr == nil {

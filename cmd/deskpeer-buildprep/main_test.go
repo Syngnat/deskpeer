@@ -171,12 +171,72 @@ func TestInstallDarwinFFmpeg(t *testing.T) {
 	if err := installDarwinFFmpeg("arm64", filepath.Join(root, "ffmpeg-runtime")); err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join("resources", "darwin-arm64", "DeskPeerAgent.app", "Contents", "Resources", "ffmpeg")
+	target := filepath.Join("resources", "darwin-arm64", "ffmpeg")
 	if data, err := os.ReadFile(filepath.Join(target, "ffmpeg")); err != nil || string(data) != "binary" {
 		t.Fatalf("bundled binary = %q, err=%v", data, err)
 	}
 	if data, err := os.ReadFile(filepath.Join(target, "LICENSE.txt")); err != nil || string(data) != "license" {
 		t.Fatalf("bundled license = %q, err=%v", data, err)
+	}
+}
+
+func TestPrepareTargetsCleansStaleDesktopAgentsForMacOSAndLinux(t *testing.T) {
+	root := t.TempDir()
+	original, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(original) })
+
+	// Seed stale standalone agent artifacts that desktop buildprep must remove.
+	staleMacBundle := filepath.Join("resources", "darwin-arm64", "DeskPeerAgent.app", "Contents", "MacOS")
+	if err := os.MkdirAll(staleMacBundle, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleMacBundle, "deskpeer-agent"), []byte("stale-mac"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleLinuxDir := filepath.Join("resources", "linux-amd64")
+	if err := os.MkdirAll(staleLinuxDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staleLinuxDir, "deskpeer-agent"), []byte("stale-linux"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	macFFmpegSrc := filepath.Join(root, "mac-ffmpeg", "arm64")
+	linuxFFmpegSrc := filepath.Join(root, "linux-ffmpeg", "amd64")
+	for _, dir := range []string{macFFmpegSrc, linuxFFmpegSrc} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte("ff"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	targets := []buildTarget{
+		{goos: "darwin", goarch: "arm64"},
+		{goos: "linux", goarch: "amd64"},
+	}
+	if err := prepareTargets(targets, filepath.Join(root, "mac-ffmpeg"), filepath.Join(root, "linux-ffmpeg"), "", "", "", ""); err != nil {
+		t.Fatalf("prepareTargets: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join("resources", "darwin-arm64", "DeskPeerAgent.app")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale DeskPeerAgent.app removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join("resources", "linux-amd64", "deskpeer-agent")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale linux deskpeer-agent removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join("resources", "darwin-arm64", "ffmpeg", "ffmpeg")); err != nil {
+		t.Fatalf("expected macOS FFmpeg directly under resources/darwin-arm64/ffmpeg: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join("resources", "linux-amd64", "ffmpeg", "ffmpeg")); err != nil {
+		t.Fatalf("expected Linux FFmpeg under resources/linux-amd64/ffmpeg: %v", err)
 	}
 }
 

@@ -110,6 +110,15 @@ func shouldReplaceLockHolder(mode string, holder, self instanceLockMeta) bool {
 	}
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case replaceLockModeForce:
+		if !self.IsSystem && holder.IsSystem && !holder.ShareOnly {
+			// Never let a non-system user-mode agent (such as sign-in, mygo dev,
+			// or a secondary DeskPeer binary) preempt a live signed-in LocalSystem
+			// DeskPeerService agent via cooperative .yield or TerminateProcess.
+			// Explicit service uninstall stops DeskPeerService before spawning a
+			// user-mode agent, and signed-out ShareOnly service holders can still
+			// be replaced.
+			return false
+		}
 		return true
 	case replaceLockModeStale:
 		if self.ShareOnly && !holder.ShareOnly {

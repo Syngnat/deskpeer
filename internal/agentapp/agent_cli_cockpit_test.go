@@ -3,12 +3,14 @@ package agentapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -363,5 +365,209 @@ func TestGuestIsolationForCheckpointsAndArtifactsAndOutputCollection(t *testing.
 	gotCP, ok := mgr.checkpoints.Get("cp-owner")
 	if !ok || gotCP.OwnerSessionID != ownerSess.id || gotCP.ExternalGuest {
 		t.Fatalf("unexpected checkpoint ownership metadata: %+v", gotCP)
+	}
+}
+
+func TestAgentInteractiveApprovalOptionAndQuestionDataChannelFlow(t *testing.T) {
+	dir := t.TempDir()
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, ownerSess, _ := newTestCockpitAgentSession(t, realDir, false)
+	mgr := ag.ensureAgentTaskManager()
+
+	task, _, err := mgr.CreateTask(
+		ag.backgroundContext(), "t-interactive-1", "agy", "Antigravity", realDir, "", "Interactive turn", "plan",
+		protocol.AgentApprovalPolicyBalanced, ownerSess.id, false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sentMu sync.Mutex
+	var sentMsgs []protocol.AgentMessage
+	_, _, _ = task.AttachSubscriber(ownerSess.id, 0, true, func(m protocol.AgentMessage) {
+		sentMu.Lock()
+		sentMsgs = append(sentMsgs, m)
+		sentMu.Unlock()
+	})
+	sent := func() []protocol.AgentMessage {
+		sentMu.Lock()
+		defer sentMu.Unlock()
+		return append([]protocol.AgentMessage(nil), sentMsgs...)
+	}
+
+	// 1. Interactive approval with CLI options and allow_always + option_id
+	apReq := protocol.AgentApprovalRequest{
+		ID:       "apr-cli-1",
+		Action:   "run_command",
+		ToolName: "run_command",
+		Title:    "Run shell command",
+		Detail:   "sc.exe query DeskPeerService",
+		Risk:     protocol.AgentRiskMedium,
+		Options: []protocol.AgentApprovalOption{
+			{ID: "opt-1", Label: "Yes, run command", Decision: protocol.AgentApprovalAllowOnce},
+			{ID: "opt-3", Label: "Yes, always allow", Decision: protocol.AgentApprovalAllowAlways},
+		},
+	}
+	apDone := make(chan struct{})
+	var gotDec, gotOpt string
+	var gotApErr error
+	go func() {
+		gotDec, gotOpt, gotApErr = task.RequestInteractiveApproval(context.Background(), mgr, apReq)
+		close(apDone)
+	}()
+
+	taskSnap := func() protocol.AgentTaskSummary {
+		task.mu.Lock()
+		defer task.mu.Unlock()
+		return task.summary
+	}
+
+	// Wait until pending approval is visible in snapshot
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snap := taskSnap()
+		if snap.Status == protocol.AgentTaskStatusAwaitingApproval && snap.PendingApproval != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if snap := taskSnap(); snap.Status != protocol.AgentTaskStatusAwaitingApproval || snap.PendingApproval == nil || len(snap.PendingApproval.Options) != 2 {
+		t.Fatalf("expected awaiting_approval with 2 options, got %+v", snap)
+	}
+
+	ownerSess.handleAgentApprovalDecision(protocol.AgentMessage{
+		Type:       protocol.AgentMsgApprovalDecision,
+		RequestID:  "req-ap-opt",
+		TaskID:     "t-interactive-1",
+		RunID:      "t-interactive-1",
+		ApprovalID: "apr-cli-1",
+		Decision:   protocol.AgentApprovalAllowAlways,
+		OptionID:   "opt-3",
+	})
+	<-apDone
+	if gotApErr != nil || gotDec != protocol.AgentApprovalAllowAlways || gotOpt != "opt-3" {
+		t.Fatalf("RequestInteractiveApproval = (%q, %q, %v)", gotDec, gotOpt, gotApErr)
+	}
+	if snap := taskSnap(); snap.Status != protocol.AgentTaskStatusRunning || snap.PendingApproval != nil {
+		t.Fatalf("expected task running with nil pending approval after resolve, got %+v", snap)
+	}
+
+	// 2. Interactive question with guest isolation + owner submit
+	qReq := protocol.AgentQuestionRequest{
+		ID:    "q-cli-1",
+		Title: "Select target",
+		Questions: []protocol.AgentQuestionItem{
+			{
+				ID:       "env",
+				Header:   "Target",
+				Question: "Which environment?",
+				Options: []protocol.AgentQuestionChoice{
+					{ID: "staging", Label: "Staging", Recommended: true},
+					{ID: "prod", Label: "Prod"},
+				},
+			},
+		},
+	}
+	qDone := make(chan struct{})
+	var gotAns []protocol.AgentQuestionAnswerItem
+	var gotQCancelled bool
+	var gotQErr error
+	go func() {
+		gotAns, gotQCancelled, gotQErr = task.RequestInteractiveQuestion(context.Background(), mgr, qReq)
+		close(qDone)
+	}()
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snap := taskSnap()
+		if snap.Status == protocol.AgentTaskStatusAwaitingInput && snap.PendingQuestion != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if snap := taskSnap(); snap.Status != protocol.AgentTaskStatusAwaitingInput || snap.PendingQuestion == nil || snap.PendingQuestion.ID != "q-cli-1" {
+		t.Fatalf("expected awaiting_input with pending question, got %+v", snap)
+	}
+
+	// External guest session must be rejected from answering owner's question
+	if _, _, err := mgr.ResolveQuestion("q-cli-1", []protocol.AgentQuestionAnswerItem{{QuestionID: "env", Selected: []string{"prod"}}}, false, "sess-guest", true); err == nil {
+		t.Fatal("external guest must not resolve owner's pending question")
+	}
+
+	ownerSess.handleAgentQuestionAnswer(protocol.AgentMessage{
+		Type:       protocol.AgentMsgQuestionAnswer,
+		RequestID:  "req-q-1",
+		TaskID:     "t-interactive-1",
+		RunID:      "t-interactive-1",
+		QuestionID: "q-cli-1",
+		Answers: []protocol.AgentQuestionAnswerItem{
+			{QuestionID: "env", Selected: []string{"staging"}},
+		},
+	})
+	<-qDone
+	if gotQErr != nil || gotQCancelled || len(gotAns) != 1 || gotAns[0].QuestionID != "env" || len(gotAns[0].Selected) != 1 || gotAns[0].Selected[0] != "staging" {
+		t.Fatalf("RequestInteractiveQuestion = (%+v, cancelled=%v, %v)", gotAns, gotQCancelled, gotQErr)
+	}
+	if snap := taskSnap(); snap.Status != protocol.AgentTaskStatusRunning || snap.PendingQuestion != nil {
+		t.Fatalf("expected task running with nil pending question after submit, got %+v", snap)
+	}
+
+	// Verify approval_request, approval_resolved, question_request, question_resolved were emitted over DataChannel
+	var sawApReq, sawApRes, sawQReq, sawQRes bool
+	for _, msg := range sent() {
+		if msg.Type != protocol.AgentMsgEvent || msg.Event == nil {
+			continue
+		}
+		switch msg.Event.Kind {
+		case protocol.AgentEventApprovalRequest:
+			if msg.Event.Approval != nil && len(msg.Event.Approval.Options) == 2 {
+				sawApReq = true
+			}
+		case protocol.AgentEventApprovalResolved:
+			if msg.Event.Approval != nil && msg.Event.Approval.OptionID == "opt-3" && msg.Event.Approval.Decision == protocol.AgentApprovalAllowAlways {
+				sawApRes = true
+			}
+		case protocol.AgentEventQuestionRequest:
+			if msg.Event.Question != nil && msg.Event.Question.ID == "q-cli-1" {
+				sawQReq = true
+			}
+		case protocol.AgentEventQuestionResolved:
+			if msg.Event.Question != nil && msg.Event.Question.Status == protocol.AgentQuestionStatusSubmitted {
+				sawQRes = true
+			}
+		}
+	}
+	if !sawApReq || !sawApRes || !sawQReq || !sawQRes {
+		t.Fatalf("missing interactive events on DataChannel: apReq=%v apRes=%v qReq=%v qRes=%v", sawApReq, sawApRes, sawQReq, sawQRes)
+	}
+
+	// 3. Cancel flow
+	qCancelDone := make(chan error, 1)
+	go func() {
+		_, _, qErr := task.RequestInteractiveQuestion(context.Background(), mgr, protocol.AgentQuestionRequest{
+			ID:        "q-cli-cancel",
+			Questions: []protocol.AgentQuestionItem{{ID: "c1", Question: "Proceed?"}},
+		})
+		qCancelDone <- qErr
+	}()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if snap := taskSnap(); snap.PendingQuestion != nil && snap.PendingQuestion.ID == "q-cli-cancel" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	ownerSess.handleAgentQuestionAnswer(protocol.AgentMessage{
+		Type:       protocol.AgentMsgQuestionAnswer,
+		RequestID:  "req-q-cancel",
+		TaskID:     "t-interactive-1",
+		RunID:      "t-interactive-1",
+		QuestionID: "q-cli-cancel",
+		Cancelled:  true,
+	})
+	if err := <-qCancelDone; !errors.Is(err, agentcli.ErrQuestionCancelled) {
+		t.Fatalf("expected ErrQuestionCancelled, got %v", err)
 	}
 }

@@ -251,7 +251,7 @@ private fun AppNavigation(
                         onToggleFavorite = viewModel::toggleFavoriteDevice,
                         onSetForceTurn = viewModel::setForceTurn,
                         onShowNotice = viewModel::showNotice,
-                        onWakeDevice = viewModel::wakeDevice,
+                        onWakeDevice = { device, relayId -> viewModel.wakeDevice(device, relayId) },
                         onUpdateDevice = viewModel::triggerRemoteDeviceUpdate,
                         onUpdateAllDevices = viewModel::triggerRemoteUpdateAll,
                         onConnect = { device, pin, sessionKind ->
@@ -268,7 +268,7 @@ private fun AppNavigation(
                         onSetDefaultPointerMode = viewModel::setDefaultPointerMode,
                         onApproveQrLogin = viewModel::approveQrLogin,
                         onShowNotice = viewModel::showNotice,
-                        onWakeDevice = viewModel::wakeDevice,
+                        onWakeDevice = { device, relayId -> viewModel.wakeDevice(device, relayId) },
                         onUpdateDevice = viewModel::triggerRemoteDeviceUpdate,
                         onUpdateAllDevices = viewModel::triggerRemoteUpdateAll,
                         onConnect = { device, pin, sessionKind ->
@@ -286,7 +286,7 @@ private fun AppNavigation(
                         onSetForceTurn = viewModel::setForceTurn,
                         onApproveQrLogin = viewModel::approveQrLogin,
                         onShowNotice = viewModel::showNotice,
-                        onWakeDevice = viewModel::wakeDevice,
+                        onWakeDevice = { device, relayId -> viewModel.wakeDevice(device, relayId) },
                         onUpdateDevice = viewModel::triggerRemoteDeviceUpdate,
                         onUpdateAllDevices = viewModel::triggerRemoteUpdateAll,
                         onConnect = { device, pin, sessionKind ->

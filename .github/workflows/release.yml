@@ -710,8 +710,9 @@ jobs:
         run: |
           set -euo pipefail
           for arch in arm64 amd64; do
-            ffmpeg="resources/darwin-$arch/DeskPeerAgent.app/Contents/Resources/ffmpeg/ffmpeg"
+            ffmpeg="resources/darwin-$arch/ffmpeg/ffmpeg"
             test -x "$ffmpeg"
+            test ! -e "resources/darwin-$arch/DeskPeerAgent.app"
             codesign --force --timestamp=none --sign "$MACOS_SIGNING_IDENTITY" "$ffmpeg"
             codesign --verify --strict "$ffmpeg"
           done
@@ -726,10 +727,10 @@ jobs:
             -sign "$MACOS_SIGNING_IDENTITY"
           for arch in arm64 amd64; do
             app="build/darwin-$arch/DeskPeer.app"
-            agent="$app/Contents/Resources/DeskPeerAgent.app"
             test -d "$app"
-            test -d "$agent"
-            ffmpeg="$agent/Contents/Resources/ffmpeg/ffmpeg"
+            test ! -e "$app/Contents/Resources/DeskPeerAgent.app"
+            test ! -e "$app/Contents/Resources/deskpeer-agent"
+            ffmpeg="$app/Contents/Resources/ffmpeg/ffmpeg"
             test -x "$ffmpeg"
             codesign --verify --strict "$ffmpeg"
             codesign --verify --deep --strict --verbose=2 "$app"
@@ -740,13 +741,15 @@ jobs:
               echo "::error::macOS $arch app has a CDHash-only TCC identity."
               exit 1
             fi
+            codesign -d --entitlements - --xml "$app" 2>&1 | grep -F "com.apple.security.device.audio-input"
+            plutil -extract NSAppSleepDisabled raw "$app/Contents/Info.plist" | grep -Fx "true"
+            plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist" | grep -Fx "$VERSION"
             test "$(lipo -archs "$app/Contents/MacOS/DeskPeer")" = "$([ "$arch" = amd64 ] && echo x86_64 || echo arm64)"
-            test "$(lipo -archs "$agent/Contents/MacOS/deskpeer-agent")" = "$([ "$arch" = amd64 ] && echo x86_64 || echo arm64)"
             test "$(lipo -archs "$ffmpeg")" = "$([ "$arch" = amd64 ] && echo x86_64 || echo arm64)"
             vtool -show-build "$app/Contents/MacOS/DeskPeer" | grep -F 'minos 13.0'
-            vtool -show-build "$agent/Contents/MacOS/deskpeer-agent" | grep -F 'minos 13.0'
             host_goarch="$( [ "$(uname -m)" = "x86_64" ] && echo amd64 || echo arm64 )"
             if [ "$arch" = "$host_goarch" ]; then
+              "$app/Contents/MacOS/DeskPeer" --agent status --json | grep -F '"platform": "darwin"'
               "$ffmpeg" -hide_banner -decoders | grep -E ' rawvideo '
               "$ffmpeg" -hide_banner -decoders | grep -E ' libdav1d '
               "$ffmpeg" -hide_banner -decoders | grep -E ' vp8 '
@@ -774,18 +777,29 @@ jobs:
               test "$(wc -c < "$smoke_rgba")" -eq $((320 * 180 * 4 * 2))
               rm -f "$smoke_ivf" "$smoke_nv12" "$smoke_rgba"
             fi
-            plutil -extract CFBundleShortVersionString raw "$agent/Contents/Info.plist" | grep -Fx "$VERSION"
             built_dmg="build/darwin-$arch/deskpeer-${VERSION}-${arch}.dmg"
             test -s "$built_dmg"
             codesign --verify --strict --verbose=2 "$built_dmg"
             mnt="$(mktemp -d)"
             hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mnt" "$built_dmg" >/dev/null
             test -d "$mnt/DeskPeer.app"
+            test ! -e "$mnt/DeskPeer.app/Contents/Resources/DeskPeerAgent.app"
+            test ! -e "$mnt/DeskPeer.app/Contents/Resources/deskpeer-agent"
+            test -x "$mnt/DeskPeer.app/Contents/Resources/ffmpeg/ffmpeg"
             test -L "$mnt/Applications"
             test "$(readlink "$mnt/Applications")" = "/Applications"
             test -f "$mnt/.DS_Store"
             hdiutil detach "$mnt" >/dev/null
             rmdir "$mnt"
+            mac_archive="build/darwin-$arch/deskpeer-${VERSION}-darwin-${arch}.tar.gz"
+            test -s "$mac_archive"
+            mac_contents="$(mktemp)"
+            tar -tzf "$mac_archive" >"$mac_contents"
+            grep -Fq "DeskPeer.app/Contents/MacOS/DeskPeer" "$mac_contents"
+            grep -Fq "DeskPeer.app/Contents/Resources/ffmpeg/ffmpeg" "$mac_contents"
+            ! grep -Fq "DeskPeerAgent.app" "$mac_contents"
+            ! grep -Fq "Contents/Resources/deskpeer-agent" "$mac_contents"
+            rm -f "$mac_contents"
             dmg_target="build/deskpeer-${VERSION}-macos-${arch}.dmg"
             cp "$built_dmg" "$dmg_target"
             test -s "$dmg_target"
@@ -992,11 +1006,11 @@ jobs:
         run: |
           set -euo pipefail
           test -x "build/linux-amd64/deskpeer"
-          test -x "build/linux-amd64/deskpeer-agent"
+          test ! -e "build/linux-amd64/deskpeer-agent"
           ffmpeg="build/linux-amd64/ffmpeg/ffmpeg"
           test -x "$ffmpeg"
           go version -m "build/linux-amd64/deskpeer" | grep -F "GOARCH=amd64"
-          go version -m "build/linux-amd64/deskpeer-agent" | grep -F "GOARCH=amd64"
+          "build/linux-amd64/deskpeer" --agent status --json | grep -F '"platform": "linux"'
           "$ffmpeg" -hide_banner -devices | grep -E "x11grab|xcbgrab"
           "$ffmpeg" -hide_banner -encoders | grep -F "libsvtav1"
           "$ffmpeg" -hide_banner -encoders | grep -F "libvpx-vp9"
@@ -1012,15 +1026,23 @@ jobs:
           "$ffmpeg" -hide_banner -filters | grep -E " hwdownload "
           "$ffmpeg" -hide_banner -muxers | grep -E " ivf "
           "$ffmpeg" -hide_banner -muxers | grep -E " rawvideo "
-          test -s "build/linux-amd64/deskpeer_${VERSION}_amd64.deb"
-          test -s "build/linux-amd64/deskpeer-${VERSION}-1.x86_64.rpm"
+          deb_pkg="build/linux-amd64/deskpeer_${VERSION}_amd64.deb"
+          rpm_pkg="build/linux-amd64/deskpeer-${VERSION}-1.x86_64.rpm"
+          test -s "$deb_pkg"
+          test -s "$rpm_pkg"
+          deb_contents="$(mktemp)"
+          dpkg-deb -c "$deb_pkg" >"$deb_contents"
+          grep -Fq "/deskpeer" "$deb_contents"
+          grep -Fq "/ffmpeg/ffmpeg" "$deb_contents"
+          ! grep -Fq "/deskpeer-agent" "$deb_contents"
+          rm -f "$deb_contents"
           test -s "build/linux-amd64/update-linux-amd64.json"
           archive="build/linux-amd64/deskpeer-${VERSION}-linux-amd64.tar.gz"
           test -s "$archive"
           contents="$(mktemp)"
           tar -tzf "$archive" >"$contents"
           grep -Fx "deskpeer" "$contents"
-          grep -Fx "deskpeer-agent" "$contents"
+          ! grep -Fx "deskpeer-agent" "$contents"
           grep -Fx "ffmpeg/ffmpeg" "$contents"
       - name: Upload Linux update assets to updates repository
         env:

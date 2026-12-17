@@ -1721,16 +1721,16 @@
 - **Seen**：1×（2026-12-16）
 - **正确做法**：凡实现 Windows 原地热替换自更新，必须满足“staging 完整校验通过前绝不动目标目录 → 主程序最后换位 → 换位后未复验通过绝不删备份 → 重启前再做最终存在性校验与自动还原”，且用单测模拟杀软删 staging / 杀软秒删已换位 exe / 子目录句柄占用三类故障场景。
 
-### L-173 Windows 独立无签名 `deskpeer-agent.exe` 易触发国产杀软静态 `Backdoor/Agent.*` 误报，应合并至主程序多模式 `DeskPeer.exe --agent` 并保障 SCM/自启无感迁移
+### L-173 Windows / macOS / Linux 桌面端统一合并受控端进主程序多模式（`DeskPeer --agent`），淘汰桌面独立 `deskpeer-agent` / `DeskPeerAgent.app` 并保障全端自启、权限与进程校验无感迁移
 
 - **规则**：
-  1. **Windows 桌面版不再单独分发 `deskpeer-agent.exe`，统一由 `DeskPeer.exe --agent` 承担受控端角色**：将受控端实现沉淀在 `internal/agentapp`（`cmd/deskpeer-agent` 退化为 6 行薄入口以保持 macOS `DeskPeerAgent.app` 与 Linux 独立代理 100% 兼容），在 `cmd/deskpeer/main.go` 入口首行（`mygo.App` 与单实例锁初始化之前）抢先分发 `--agent` / `lock-screen`；同时严禁在被主程序导入的 `internal/agentapp` 包内使用 `func init()` 抢改进程级状态（如 `dpi_windows.go` 的 `SetProcessDpiAwarenessContext` 必须改为 `agentapp.Run` 内显式调用）。
-  2. **所有拉起受控端或子命令的路径必须通过 `autostart.IsEmbeddedAgentExecutable` 自动补齐 `--agent` 参数**：覆盖 `autostart.BuildCommand` / `CommandArgs` / `BuildSubcommand`、桌面端 `managed_agent.go`、`cmd/deskpeer-service/windows_session.go`、`control_pipe_windows.go` 与 `internal/screenlock/lock_windows.go`（`lock-screen` 子命令切忌漏传 `--agent` 导致误弹 GUI）。
-  3. **在线升级必须保证旧版 SCM 系统服务与开机自启无感迁移，绝不能让远程无人值守主机断联**：`cmd/deskpeer-service` 仍随包保留（并去掉 `-s -w` 保留 Go 符号表降低启发式误报）；`v0.1.35` 在线升级至 `v0.1.36` 删掉 `deskpeer-agent.exe` 后，旧服务检测到 `deskpeer-service.exe` 更新触发 SCM 自重启，新版服务在 `runService` 启动时通过 `parseServiceArgsWithLegacyFallback` 将缺失的 `deskpeer-agent.exe` 自动解析为同目录 `DeskPeer.exe` 并以 `LocalSystem` 权限就地刷新 SCM `BinaryPathName`；桌面端 `refreshAutostartStatusAsync` 同步静默迁移旧 `HKCU\...\Run` 项；NSIS `customInstall` 清理残留 `deskpeer-agent.exe` 与过时防火墙规则。
-- **原因**：2026-12-16 Windows 用户火绒安全日志实录在写入更新文件瞬间由「文件实时监控」静态判定 `D:\DeskPeer\deskpeer-agent.exe` 为 `Backdoor/Agent.oi` 并直接删除文件——根本原因是无签名、`-s -w -H=windowsgui` 去符号表的小体量纯后台 Go 进程将截屏、键鼠注入、ConPTY、DPAPI 与自更新高危 API 高度浓缩，而完整 GUI 主程序 `DeskPeer.exe` 本身未被误杀且已包含绝大多数相同依赖，合并后既稀释特征密度又减少 ~20 MB 安装包体积。
-- **证据**：2026-12-16 火绒安全日志截图（`Backdoor/Agent.oi`，ID `A159F2C17685750E`，`D:\DeskPeer\deskpeer-agent.exe`，`操作类型: 修改`，`已处理，删除文件`）；实现与测试落于 `internal/agentapp/`、`cmd/deskpeer/{main,managed_agent,managed_agent_windows,managed_agent_test,account_sync}.go`、`internal/autostart/{autostart,render,autostart_test}.go`、`internal/screenlock/lock_windows.go`、`cmd/deskpeer-service/{args,args_test,main_windows,setup_install_windows,control_pipe_windows}.go`、`cmd/deskpeer-buildprep/main.go`、`packaging/windows/installer.nsh`、`internal/repoguard/windows_installer_test.go` 与 `.github/workflows/release.yml`。
-- **Seen**：1×（2026-12-16）
-- **正确做法**：Windows 桌面远控统一走单主程序多模式（`DeskPeer.exe --agent`），辅助服务保留符号表，并在删除历史独立二进制的过渡版本中确保 SCM 服务、开机自启、锁屏子命令与 NSIS 覆盖安装四条路径全部具备自动回退与就地迁移能力。
+  1. **三大桌面端（Windows / macOS / Linux 桌面包）不再单独分发 `deskpeer-agent` 或嵌套 `DeskPeerAgent.app`，统一由主程序 `DeskPeer --agent` 承担受控端角色**：受控端核心沉淀在 `internal/agentapp/`（`cmd/deskpeer-agent` 仅保留 6 行薄入口供无界面 Linux 服务器/OpenWrt 独立 tarball 构建）；`cmd/deskpeer/main.go` 入口首行抢先分发 `--agent` / `lock-screen`；严禁在 `internal/agentapp` 内用 `func init()` 抢改进程级状态（Windows `SetProcessDpiAwarenessContext` 与 macOS `NSApplicationActivationPolicyAccessory` 均在 `agentapp.Run` 内显式调用）。
+  2. **macOS 单一 `DeskPeer.app` 必须补齐防重复 Dock 图标、防锁屏 App Nap、麦克风 Entitlement 与 `doctor` 参数前缀**：`agentapp.Run` 在进入 `doctor` / 守护进程前检查 `CGSessionCopyCurrentDictionary() != NULL` 后调用 `[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory]`（等同 `LSUIElement=true` 避免第二个 Dock 图标且不阻塞无 WindowServer 的 CI 冒烟）；`mygo.json` 将 `NSAppSleepDisabled=true` 与 `entitlements: packaging/macos/deskpeer.entitlements.plist`（`com.apple.security.device.audio-input`）直接挂在 `DeskPeer.app` 上；FFmpeg 直接打进 `resources/darwin-<arch>/ffmpeg/`（最终位于 `DeskPeer.app/Contents/Resources/ffmpeg/`）；`cmd/deskpeer/mac_permissions.go` 经 `permissionDoctorCommandArgs` 在嵌入二进制下自动补齐 `--agent` 前缀，`ResetAccess` 同时清理历史 `top.syngnat.deskpeer.agent` TCC 条目。
+  3. **跨平台进程校验严禁误杀 GUI 主程序，升级必须无感迁移旧 SCM / Run / LaunchAgent / systemd 项**：Windows（`NtQueryInformationProcess`）与 Unix（`/proc/<pid>/cmdline` + `ps -o args=` 经 `autostart.MatchesAgentProcessArgv` / `MatchesAgentProcessCommandLine`）在孤儿清理和锁抢占时，若镜像是主程序 `DeskPeer` / `deskpeer` / `DeskPeer Dev` 则**必须**校验存在独立 `--agent` 参数；Windows `deskpeer-service.exe`（去掉 `-s -w`）就地刷新旧 SCM `BinaryPathName`，桌面端 `refreshAutostartStatusAsync` 启动时跨 Windows Run、macOS LaunchAgent plist 与 Linux 桌面 systemd user unit 自动迁移旧配置（Linux 保留独立无界面 `/usr/local/bin/deskpeer-agent` 不越权覆盖），`selfupdate_swap.go` 放行桌面升级清理退役 `deskpeer-agent`（无界面独立 `deskpeer-agent` 自更新仍由 `runningExe` 保护）。
+- **原因**：2026-12-16 Windows 用户火绒安全日志实录静态误杀独立 `deskpeer-agent.exe`（`Backdoor/Agent.oi`）；2026-12-17 维护者进一步明确要求 macOS 与 Linux 桌面端同步合入主程序，消除 `DeskPeerAgent.app` 双 TCC 身份、双二进制体积膨胀与三端架构割裂。
+- **证据**：2026-12-16 火绒安全日志截图（`Backdoor/Agent.oi`，ID `A159F2C17685750E`）与 2026-12-17 macOS `lsappinfo` 实测（`NSApplicationActivationPolicyAccessory` 保持 `type="UIElement"` 零重复 Dock 图标且 `CFBundleIdentifier` 归属单一 `DeskPeer.app`）；实现与测试覆盖 `internal/agentapp/`、`internal/autostart/`、`internal/permission/permission_darwin.go`、`internal/updatecache/selfupdate_swap.go`、`cmd/deskpeer/{main,managed_agent*,mac_permissions*,account_sync,host_health,i18n}.go`、`cmd/deskpeer-service/`、`cmd/deskpeer-buildprep/`、`mygo.json`、`packaging/macos/deskpeer.entitlements.plist`、`Makefile` 与 `.github/workflows/release.yml`。
+- **Seen**：2×（2026-12-16、2026-12-17）
+- **正确做法**：所有桌面端（Win/macOS/Linux）统一走单主程序多模式（`DeskPeer --agent`），无界面 Linux/OpenWrt 服务器继续由独立 `cmd/deskpeer-agent` 薄入口构建；凡新增受控端子命令或孤儿/锁抢占逻辑，均统一经 `internal/autostart` 校验 `--agent` 边界。
 
 ### L-174 原生视频直出层覆盖 MyGo 自绘浮层：会话顶栏 Tooltip 必须在显示帧隐藏/同步原生 presenter，不能直接依赖默认 `.Tooltip`
 
@@ -1803,4 +1803,47 @@
 - **证据**：2026-12-16 release run `49843067385` attempt 2 的 `macos` job `153605887763`（`Test and vet`）：`video_rtp_darwin_test.go:466: expected capture readErr to be reported`；同测试 run #1/#2 以及 Windows 兄弟测试 `TestDXGIWarmCaptureCacheReusesSeedsAndInvalidates` 仍使用 40ms/35ms 超时。改为写入回调取消后，Windows 版本 `go test -count=50` 稳定通过，darwin 测试完成交叉编译校验。
 - **Seen**：1×（2026-12-16）
 - **正确做法**：让取消发生在目标行为已经完成之后（例如首次写入回调内），并以 `-count=50` 压测验证稳定性；时间超时只做数量级余量保护，不与业务断言共用同一个毫秒窗口。
+
+### L-183 Windows ConPTY 创建子进程必须设置 `STARTF_USESTDHANDLES` 且保持三路标准句柄为零，防止继承父进程重定向的 `NUL` 输入导致所有 Shell 立刻 `exit 0`
+
+- **规则**：`internal/terminal/pty_windows.go` 通过 `CreatePseudoConsole` + `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` 启动子进程时，`StartupInfoEx.StartupInfo.Flags` 必须设置 `windows.STARTF_USESTDHANDLES` 且保持 `StdInput`/`StdOutput`/`StdError` 全为 `0`（对齐微软 `microsoft/terminal` `ConptyConnection::_LaunchAttachedClient`）。禁止省略 `STARTF_USESTDHANDLES`，也禁止把 ConPTY 管道端句柄误填入 `StdInput`/`StdOutput`/`StdError`。
+- **原因**：当宿主进程自身标准句柄被重定向到非控制台句柄时（例如桌面端托管的用户态 `managed-agent` 将 `Stdin=nil`→`NUL`、`Stdout=io.Discard`、`Stderr=managed-agent-stderr.log`），Windows `NtCreateUserProcess` 在 `bInheritHandles=false` 且未设置 `STARTF_USESTDHANDLES` 时仍会把父进程的非控制台标准句柄复制到子进程，而 ConPTY 仅关闭控制台类型句柄（`microsoft/terminal#11276`）。结果 `conhost.exe` 刚发出 OSC 0 窗口标题，`pwsh.exe`/`powershell.exe`/`cmd.exe` 就立刻从 `NUL` 读到 EOF 并退出码 `0`，终端只显示 `[终端已退出: 0]`。
+- **证据**：2026-12-17 用户在 `DESKTOP-P68O8P6` 用户态被控进程下连接远程 Shell，PowerShell 7 / Windows PowerShell / CMD 均在发出标题栏 `管理员: ...pwsh.exe` 后立即显示 `[终端已退出: 0]`；对照 `microsoft/terminal/src/cascadia/TerminalConnection/ConptyConnection.cpp:34-36` 与 issue `#11276`；新增跨平台 AST 守卫 `TestWindowsConPTYStartupInfoUsesStartfUseStdHandles` 与 Windows 单测 `TestBuildConPTYStartupInfoSetsStartfUseStdHandlesWithZeroStdHandles`（旧代码 FAIL，修复后 PASS）。
+- **Seen**：1×（2026-12-17）
+- **正确做法**：凡是在 Windows 上以 ConPTY 启动交互终端或 CLI 进程，统一经 `buildConPTYStartupInfo` 构造 `STARTUPINFOEX`，确保服务态（无重定向句柄）与用户态托管进程（重定向至 `NUL`/`io.Discard`/日志文件）行为完全一致。
+
+### L-184 D3D11 `VideoProcessorBlt` 叠加光标流必须将源/目标矩形严格裁剪到纹理边界内（NV12 对齐偶数）并具备 1-stream 回退，防止锁屏/边缘光标触发 `0x80070057` 死循环
+
+- **规则**：`internal/media/capture_d3d11_windows.go` 在 `convertBGRAtoOutputOnWorker` 启用光标流（stream 1）前，必须通过 `clipD3D11CursorRects` 将光标 `DestRect` 严格裁剪到 `[0, dstW]×[0, dstH]`（NV12 输出对齐到偶数边界）并同步按比例裁剪 `SourceRect` 到 `[0, ptrW]×[0, ptrH]`、同时调用 `VideoProcessorSetStreamSourceRect` (`vtbl[30]`) 与 `VideoProcessorSetStreamDestRect` (`vtbl[31]`)；若光标完全越界则跳过 stream 1；若 2-stream `VideoProcessorBlt` 仍失败，必须立即以 `streamCount=1`（仅桌面流）重试，避免因光标合成导致整帧失败。
+- **原因**：此前 `scaleD3D11CursorDestRect` 返回未裁剪坐标，锁屏初始或鼠标贴边/负热点时产生负值或超出 `2560×1440` 的 `DestRect` 且未设置 stream 1 `SourceRect`，NVIDIA D3D11 驱动直接返回 `E_INVALIDARG (0x80070057)`；又因锁屏态首帧前错误被归为 `errVideoCaptureTransient`，导致被控端每 ~900ms 无限重启 DXGI+NVENC 且黑屏无帧，直到鼠标移回屏内才恢复。
+- **证据**：2026-12-17 `DESKTOP-P68O8P6` `managed-agent.log` lines 437–552 连续 30+ 次 `native hevc capture locked before first frame: VideoProcessorBlt failed: 0x80070057`，鼠标移动后 09:05:04 立刻正常产出 166 帧；新增 `clipD3D11CursorRects` 边界/越界/NV12 偶数对齐单测与 `TestWindowsD3D11CaptureCursorRectClippingAndFallbackABI`（旧代码 FAIL，修复后 PASS）。
+- **Seen**：1×（2026-12-17）
+- **正确做法**：任何传入 D3D11 `VideoProcessorSetStreamSourceRect`/`DestRect` 的动态矩形都必须先做纯函数边界裁剪与单测覆盖，并把非必需叠加层（光标）放在可降级为 1-stream 的路径上。
+
+### L-185 禁止非系统用户态进程在 `force` 模式下抢占在线 `LocalSystem` 服务锁，且 `mygo dev` 关闭窗口不得停止本机已安装的生产 `DeskPeerService`
+
+- **规则**：(1) `internal/agentapp/instance_lock.go` 的 `shouldReplaceLockHolder` 在 `replaceLockModeForce` 分支同样必须拦截 `!self.IsSystem && holder.IsSystem && !holder.ShareOnly`（仅允许 `LocalSystem` 自身、已登出 `ShareOnly` 服务或服务卸载停服后接管）；(2) `cmd/deskpeer/close_behavior.go` 的 `isBackgroundServiceRunning()` 在 `appIsDev() && !isWindowsServiceRunningFn(a)` 时必须返回 `false`，防止开发窗口退出时调用 `stopWindowsServiceFn` 静默停掉本机生产 `DeskPeerService`；(3) `cmd/deskpeer-service` 收到 `svc.Stop`/`svc.Shutdown` 与子进程退出时必须在 `service.log` 记录停服与退出码。
+- **原因**：2026-12-16 20:50:18 `DESKTOP-P68O8P6` 以管理员运行 `mygo dev` 时，登录流程调用 `startManagedAgentWithReplaceMode("force")` 通过无保护的 `replaceLockModeForce` 抢占并杀掉了刚升级 v0.1.37 且在线运行的 `LocalSystem` `DeskPeerService` 子进程（`old_pid=18700`）；随后 `DeskPeerService` 在 20:50:23 自动拉回子进程，但在 20:50:29 开发窗口关闭时 `quitCompletely()` 经 `isWindowsServiceProcessRunningFn(a)` 静默停止了生产 `DeskPeerService`（且 `service.log` 无停服日志），导致机器整夜停留在 `is_system=false` 的 dev 托管代理，次日锁屏无法自动解锁且切入 PIN 安全桌面时因 `OpenInputDesktop access denied` 黑屏。
+- **证据**：2026-12-17 现场 `C:\ProgramData\DeskPeer\service.log` lines 5479–5483、`service-agent.log` lines 2165–2194、`managed-agent.log` lines 1–16 与 `deskpeer-agent.lock.meta`（`is_system` 缺失、`exe` 指向 `deskpeer-dev-agent`）；新增/收紧 `TestShouldReplaceLockHolder` 与 `TestDevBuildCloseDoesNotStopInstalledWindowsService`（旧代码 FAIL，修复后 PASS）。
+- **Seen**：1×（2026-12-17）
+- **正确做法**：保护 `LocalSystem` 系统服务优先权的规则必须同时覆盖 `stale` 和 `force` 两种抢锁模式；开发模式 `mygo dev` 不得在安装路径不匹配时操控或停止生产系统服务；SCM 停服和代理异常退出必须有明确日志落盘。
+
+### L-186 Agent CLI 对话流必须通过双向 stdio 协议（ACP / stream-json control / app-server）承载实时工具授权与 AI 多选提问，不可依赖单向非交互 print 模式
+
+- **规则**：Agent CLI 对话流模式在提供交互回调（`OnApproval` / `OnQuestion`）时，必须优先走各 CLI 的原生双向 stdio 协议：(1) Antigravity 走 `agy acp --stdio` 且必须在 `initialize.clientCapabilities` 声明 `elicitation: {form:{}, url:{}}`（否则 CLI 不会向模型暴露 `ask_question`），遇桌面端专属会话 `-32002` 等前置握手/续接错误时自动回退至传统 `agy --prompt`；(2) Claude Code 走 `--input-format stream-json --output-format stream-json --permission-prompt-tool stdio` 并先发送 `control_request.initialize` 以激活 `can_use_tool`（同时承载工具权限与 `AskUserQuestion`）；(3) Codex 走 `codex app-server --stdio`（处理 `item/*/requestApproval` 与 `item/tool/requestUserInput`）。Windows `CreateProcessAsUser` 启动器仅在 `needStdin=true` 时创建管道并清除父写端 `HANDLE_FLAG_INHERIT`、将子读端加入 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`，非交互命令/探针仍保留 `NUL` 标准输入。
+- **原因**：传统单向 `--prompt` / `-p` / `exec` 模式没有返回通道供用户实时答复 CLI 运行中弹出的多选项权限确认（允许本次 / 本会话允许 / 写入配置永久允许 / 拒绝）或 AI 主动发起的 `ask_question` / `AskUserQuestion` / `request_user_input` 选择题，导致对话流里看不到确认卡片而只能切去原版 PTY 终端；同时在 `ApprovalBroker` 中对非 `agent_run` 动作误做粗粒度 `sessionAllow` 自动放行会绕过 CLI 自身细粒度前缀规则。
+- **证据**：2026-12-17 用户反馈远程对话流不展示 CLI 命令多选项授权卡片与 AI 主动多选提问；本机实测 `agy 1.5.32`、`claude 2.1.346`、`codex 0.177.4` 双向协议并新增端到端假子进程测试 `internal/agentcli/interactive_stream_test.go`、宿主机通道测试 `internal/agentapp/agent_cli_cockpit_test.go`、桌面 12T/N4 无头 UI 测试 `cmd/deskpeer/agent_cli_interactive_test.go`、Android `AgentCockpitTest.kt` 与 iOS `DeskPeerCoreVerify` / `DeskPeerCoreTests.swift`。
+- **Seen**：1×（2026-12-17）
+- **正确做法**：新增或升级 Agent CLI 集成时，先实测该 CLI 的双向 JSON-RPC/stdio 能力探测标志（`CLICapabilities`）并统一映射到 `AgentApprovalRequest.Options`（含 `option_id`、`allow_always`）与 `AgentQuestionRequest`（单选 / 多选 / 推荐标识 / 自定义其他输入 / 跳过），确保桌面（12T / N4 / 极简）与移动端（Android / iOS）全端同步可用且在旧版 CLI 上平滑降级。
+
+### L-187 唤醒网关（WoL Relay）必须隔离专用网关与普通主机回显、定期轮转刷新令牌，且发包与网卡探测必须覆盖多端口/接口绑定/物理有线自愈
+
+- **规则**：(1) 常驻 `--wol-relay` 网关（OpenWrt / iStoreOS）必须每 24h 主动强制刷新一次 `refresh_token`（`runWoLRelayAuthKeepaliveLoop`），防止长连 WebSocket 超过 30 天 `RefreshTTL` 后一旦断线即静默永久 401；遇永久 401 或 `SIGTERM` 退出必须立刻落盘运行态并在 LuCI 展示红色过期横幅，且 `openwrt-init.sh` 需显式启用 `DESKPEER_REPLACE_LOCK_MODE=force` 与 `procd_set_param file` 并在缺失 `agent.json` 时仍可拉起；(2) `POST /api/v1/devices/{id}/wake` 必须支持 `X-DeskPeer-Local-Device-ID` 排除发起端本机同机代理（避免旧服务器/新服务器均兼容 `DisallowUnknownFields`），当账号存在在线专用 `wol_relay` 网关时禁止再把唤醒请求扇出到异地普通主机以免"绿色假成功"掩盖真实网关失败，并在响应中显式返回 `relay_role`、`offline_gateways`、`target_mac_wired` 与 `wired_mac_available`；(3) `internal/wol` 必须以 3 轮 × 30ms 间隔发送 UDP `:9` 与 `:7` 定向广播、接口绑定（Linux `SO_BINDTODEVICE` / macOS `IP_BOUND_IF`）的 `255.255.255.255:9/7` 及 L2 广播 + 目标单播（`0x0842`），过滤 `wan`/`pppoe`/软路由代理网卡（`nikki`/`passwall`/`openclash`/`easytier`/`wintun`）并保留局部失败告警；(4) Windows 网卡识别必须通过 `GetAdaptersAddresses` 区分 `IfType` 与硬件描述，剔除 Wi-Fi Direct（`本地连接*`/`Local Area Connection*`）、蓝牙与虚拟 TAP 网卡，保留未插线物理有线网口供用户预选，并在有线网口接入且获 IP 时自动自愈先前上报的虚拟或本机 Wi-Fi MAC（同时永不覆盖用户手工填写的非本机 MAC）。
+- **原因**：用户反馈 Windows 关机后点唤醒完全无反应，CR 暴露出多处叠加失效链路：常驻网关 30 天未轮转 refresh token 导致静默离线、发起端本机 agent 自回显或异地电脑成功广播把真正离线的局域网网关掩盖为绿色成功提示、Windows 绑定了 Wi-Fi 或虚拟网卡 MAC（S5 关机后主板仅响应有线网口）、路由器端仅单发 UDP `:9` 且未绑定接口 `255.255.255.255`/L2 单播以及服务端 `wolReplyTimeout=2.5s` 过短。
+- **证据**：2026-12-17 端到端 WoL 代码审查与全栈修复；新增回归测试覆盖 `internal/wol/wol_test.go`（3 轮间隔发包、`:9`/`:7`、接口绑定与权限降级、WAN/软路由排除、Windows 虚拟/未插线有线识别）、`internal/agentapp/wol_relay_test.go` & `openwrt_rpcd_test.go`（24h 令牌保活与 401 落盘、MAC 自愈与重连刷新、`save_config` 拉起停服服务、`test_wake` 诊断）、`internal/server/wol_test.go`（专用网关优先、自回显排除、离线网关与无线 MAC 诊断）、`cmd/deskpeer/wol_wake_test.go`（12T/N4/Minimal 网关选择与提示）、Android `WakeOutcomePolicyTest.kt` 及 iOS `DeskPeerCoreVerify` / `DeskPeerCoreTests.swift`。
+- **Seen**：1×（2026-12-17）
+- **正确做法**：凡是跨公网依赖局域网中继的异步控制指令（如 WoL），必须在协议响应中区分"专用中继节点"与"同账号普通终端"并如实透出离线节点与失败原因，桌面/移动端 UI 均提供明确的唤醒网关选择器与无线 MAC 风险提示，禁止把局部回退广播伪装成远端唤醒成功。
+
+
+
 

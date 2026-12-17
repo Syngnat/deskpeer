@@ -5,8 +5,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,6 +43,7 @@ import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 import top.syngnat.deskpeer.ui.design.components.ButtonVariant as DesignButtonVariant
+import top.syngnat.deskpeer.ui.design.components.Chip as DesignChip
 import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
 import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
@@ -48,6 +51,7 @@ import top.syngnat.deskpeer.ui.design.components.SegmentItem
 @Composable
 fun N4ConnectionPrepSheet(
     device: Device,
+    wolGateways: List<Device> = emptyList(),
     latestHostVersion: String = "",
     updateBusy: Boolean = false,
     forceTurn: Boolean,
@@ -55,7 +59,7 @@ fun N4ConnectionPrepSheet(
     onSetForceTurn: (Boolean) -> Unit,
     onSetDefaultPointerMode: (String) -> Unit,
     onDismiss: () -> Unit,
-    onWake: () -> Unit = {},
+    onWake: (String?) -> Unit = {},
     onTriggerUpdate: () -> Unit = {},
     onConnect: (pin: String?, sessionKind: String) -> Unit,
 ) {
@@ -63,6 +67,7 @@ fun N4ConnectionPrepSheet(
     var pin by rememberSaveable(device.id) { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
     var sessionKind by rememberSaveable(device.id) { mutableStateOf(SessionKind.DESKTOP) }
+    var selectedRelayId by rememberSaveable(device.id) { mutableStateOf<String?>(null) }
     val isDesktop = sessionKind == SessionKind.DESKTOP
     val isFiles = sessionKind == SessionKind.FILES
     val isAgentCli = sessionKind == SessionKind.AGENT
@@ -118,11 +123,46 @@ fun N4ConnectionPrepSheet(
                             fontSize = N4TokensGen.TextXs,
                             fontFamily = FontFamily.Monospace,
                         )
+                        if (device.isSelectedMacWireless) {
+                            Text(
+                                text = stringResource(R.string.wol_wireless_mac_warning),
+                                color = n4.warning,
+                                fontSize = N4TokensGen.TextXs,
+                            )
+                        }
+                    }
+                }
+                if (wolGateways.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.wol_gateway_picker_label),
+                        color = n4.textSecondary,
+                        fontSize = N4TokensGen.TextXs,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+                    ) {
+                        DesignChip(
+                            text = stringResource(R.string.wol_gateway_auto),
+                            selected = selectedRelayId == null,
+                            onClick = { selectedRelayId = null },
+                        )
+                        wolGateways.forEach { gw ->
+                            val statusLabel = stringResource(if (gw.online) R.string.device_online else R.string.device_offline)
+                            DesignChip(
+                                text = "${gw.name} · $statusLabel",
+                                selected = selectedRelayId == gw.id,
+                                onClick = { selectedRelayId = gw.id },
+                            )
+                        }
                     }
                 }
                 DesignButton(
                     label = stringResource(R.string.action_wake_pc),
-                    onClick = onWake,
+                    onClick = { onWake(selectedRelayId) },
                     disabled = false,
                     variant = DesignButtonVariant.Primary,
                 )

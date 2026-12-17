@@ -499,6 +499,17 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "wol_relay"
     }
 
+    public var isSelectedMacWireless: Bool {
+        let selected = macAddress.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !selected.isEmpty else { return false }
+        for cand in macCandidates {
+            if cand.mac.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == selected {
+                return !cand.wired
+            }
+        }
+        return false
+    }
+
     public var isRemoteControllable: Bool {
         role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "controller" && !isWoLRelay && !isMobilePlatform
     }
@@ -717,6 +728,7 @@ public struct WakeDeviceRequest: Codable, Sendable {
 public struct WakeRelayResult: Codable, Equatable, Sendable {
     public var relayDeviceId: String
     public var relayDeviceName: String
+    public var relayRole: String
     public var ok: Bool
     public var method: String
     public var error: String
@@ -724,14 +736,23 @@ public struct WakeRelayResult: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case relayDeviceId = "relay_device_id"
         case relayDeviceName = "relay_device_name"
+        case relayRole = "relay_role"
         case ok
         case method
         case error
     }
 
-    public init(relayDeviceId: String = "", relayDeviceName: String = "", ok: Bool = false, method: String = "", error: String = "") {
+    public init(
+        relayDeviceId: String = "",
+        relayDeviceName: String = "",
+        relayRole: String = "",
+        ok: Bool = false,
+        method: String = "",
+        error: String = ""
+    ) {
         self.relayDeviceId = relayDeviceId
         self.relayDeviceName = relayDeviceName
+        self.relayRole = relayRole
         self.ok = ok
         self.method = method
         self.error = error
@@ -741,6 +762,7 @@ public struct WakeRelayResult: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         relayDeviceId = try c.decodeIfPresent(String.self, forKey: .relayDeviceId) ?? ""
         relayDeviceName = try c.decodeIfPresent(String.self, forKey: .relayDeviceName) ?? ""
+        relayRole = try c.decodeIfPresent(String.self, forKey: .relayRole) ?? ""
         ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
         method = try c.decodeIfPresent(String.self, forKey: .method) ?? ""
         error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
@@ -753,6 +775,9 @@ public struct WakeDeviceResponse: Codable, Equatable, Sendable {
     public var relaysTried: Int
     public var relaysSucceeded: Int
     public var results: [WakeRelayResult]
+    public var offlineGateways: [String]
+    public var targetMacWired: Bool?
+    public var wiredMacAvailable: String
 
     enum CodingKeys: String, CodingKey {
         case targetDeviceId = "target_device_id"
@@ -760,14 +785,29 @@ public struct WakeDeviceResponse: Codable, Equatable, Sendable {
         case relaysTried = "relays_tried"
         case relaysSucceeded = "relays_succeeded"
         case results
+        case offlineGateways = "offline_gateways"
+        case targetMacWired = "target_mac_wired"
+        case wiredMacAvailable = "wired_mac_available"
     }
 
-    public init(targetDeviceId: String = "", macAddress: String = "", relaysTried: Int = 0, relaysSucceeded: Int = 0, results: [WakeRelayResult] = []) {
+    public init(
+        targetDeviceId: String = "",
+        macAddress: String = "",
+        relaysTried: Int = 0,
+        relaysSucceeded: Int = 0,
+        results: [WakeRelayResult] = [],
+        offlineGateways: [String] = [],
+        targetMacWired: Bool? = nil,
+        wiredMacAvailable: String = ""
+    ) {
         self.targetDeviceId = targetDeviceId
         self.macAddress = macAddress
         self.relaysTried = relaysTried
         self.relaysSucceeded = relaysSucceeded
         self.results = results
+        self.offlineGateways = offlineGateways
+        self.targetMacWired = targetMacWired
+        self.wiredMacAvailable = wiredMacAvailable
     }
 
     public init(from decoder: Decoder) throws {
@@ -777,6 +817,101 @@ public struct WakeDeviceResponse: Codable, Equatable, Sendable {
         relaysTried = try c.decodeIfPresent(Int.self, forKey: .relaysTried) ?? 0
         relaysSucceeded = try c.decodeIfPresent(Int.self, forKey: .relaysSucceeded) ?? 0
         results = try c.decodeIfPresent([WakeRelayResult].self, forKey: .results) ?? []
+        offlineGateways = try c.decodeIfPresent([String].self, forKey: .offlineGateways) ?? []
+        targetMacWired = try c.decodeIfPresent(Bool.self, forKey: .targetMacWired)
+        wiredMacAvailable = try c.decodeIfPresent(String.self, forKey: .wiredMacAvailable) ?? ""
+    }
+}
+
+public struct WakeOutcomeEvaluation: Equatable, Sendable {
+    public var isError: Bool
+    public var succeededVia: String
+    public var failedDetail: String
+    public var offlineGateways: [String]
+    public var noRelaysTried: Bool
+    public var wirelessMacWarning: Bool
+
+    public init(
+        isError: Bool,
+        succeededVia: String = "",
+        failedDetail: String = "",
+        offlineGateways: [String] = [],
+        noRelaysTried: Bool = false,
+        wirelessMacWarning: Bool = false
+    ) {
+        self.isError = isError
+        self.succeededVia = succeededVia
+        self.failedDetail = failedDetail
+        self.offlineGateways = offlineGateways
+        self.noRelaysTried = noRelaysTried
+        self.wirelessMacWarning = wirelessMacWarning
+    }
+}
+
+public enum WakeOutcomePolicy {
+    public static func evaluate(response resp: WakeDeviceResponse, device: Device) -> WakeOutcomeEvaluation {
+        var succeededNames: [String] = []
+        var failedDetails: [String] = []
+        var gatewaySucceeded = false
+        var gatewayFailed = false
+
+        for r in resp.results {
+            let trimmedName = r.relayDeviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = !trimmedName.isEmpty
+                ? trimmedName
+                : (!r.relayDeviceId.isEmpty ? String(r.relayDeviceId.prefix(8)) : "relay")
+            let isGateway = r.relayRole.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "wol_relay"
+            if r.ok {
+                succeededNames.append(name)
+                if isGateway { gatewaySucceeded = true }
+            } else {
+                if isGateway { gatewayFailed = true }
+                let trimmedErr = r.error.trimmingCharacters(in: .whitespacesAndNewlines)
+                failedDetails.append("\(name): \(trimmedErr.isEmpty ? "timeout" : trimmedErr)")
+            }
+        }
+
+        let offlineGws = resp.offlineGateways
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let wirelessWarn = resp.targetMacWired == false || (resp.targetMacWired == nil && device.isSelectedMacWireless)
+
+        if resp.relaysSucceeded > 0 && !(gatewayFailed && !gatewaySucceeded) {
+            let via = succeededNames.isEmpty ? "\(resp.relaysSucceeded)" : succeededNames.joined(separator: ", ")
+            return WakeOutcomeEvaluation(
+                isError: false,
+                succeededVia: via,
+                failedDetail: failedDetails.joined(separator: "; "),
+                offlineGateways: gatewaySucceeded ? [] : offlineGws,
+                wirelessMacWarning: wirelessWarn
+            )
+        }
+        if gatewayFailed && !gatewaySucceeded {
+            let detail = failedDetails.isEmpty ? "timeout" : failedDetails.joined(separator: "; ")
+            return WakeOutcomeEvaluation(
+                isError: true,
+                succeededVia: succeededNames.joined(separator: ", "),
+                failedDetail: detail,
+                offlineGateways: offlineGws,
+                wirelessMacWarning: wirelessWarn
+            )
+        }
+        if resp.relaysTried == 0 {
+            return WakeOutcomeEvaluation(
+                isError: !offlineGws.isEmpty,
+                offlineGateways: offlineGws,
+                noRelaysTried: true,
+                wirelessMacWarning: wirelessWarn
+            )
+        }
+        let fallbackErr = resp.results.first(where: { !$0.error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.error ?? "timeout"
+        let detail = failedDetails.isEmpty ? fallbackErr : failedDetails.joined(separator: "; ")
+        return WakeOutcomeEvaluation(
+            isError: true,
+            failedDetail: detail,
+            offlineGateways: offlineGws,
+            wirelessMacWarning: wirelessWarn
+        )
     }
 }
 
@@ -2925,6 +3060,8 @@ public struct AgentStreamEvent: Codable, Equatable, Sendable {
     public static let kindStatus = "status"
     public static let kindApprovalRequest = "approval_request"
     public static let kindApprovalResolved = "approval_resolved"
+    public static let kindQuestionRequest = "question_request"
+    public static let kindQuestionResolved = "question_resolved"
     public static let kindTurnDone = "turn_done"
     public static let kindError = "error"
 
@@ -2949,11 +3086,12 @@ public struct AgentStreamEvent: Codable, Equatable, Sendable {
     public var additions: Int
     public var deletions: Int
     public var approval: AgentApprovalRequest?
+    public var question: AgentQuestionRequest?
     public var artifacts: [AgentArtifact]
     public var escalateHint: AgentEscalateHint?
 
     enum CodingKeys: String, CodingKey {
-        case kind, text, model, status, error, seq, additions, deletions, approval, artifacts
+        case kind, text, model, status, error, seq, additions, deletions, approval, question, artifacts
         case conversationId = "conversation_id"
         case toolId = "tool_id"
         case toolName = "tool_name"
@@ -2991,6 +3129,7 @@ public struct AgentStreamEvent: Codable, Equatable, Sendable {
         additions: Int = 0,
         deletions: Int = 0,
         approval: AgentApprovalRequest? = nil,
+        question: AgentQuestionRequest? = nil,
         artifacts: [AgentArtifact] = [],
         escalateHint: AgentEscalateHint? = nil
     ) {
@@ -3015,6 +3154,7 @@ public struct AgentStreamEvent: Codable, Equatable, Sendable {
         self.additions = additions
         self.deletions = deletions
         self.approval = approval
+        self.question = question
         self.artifacts = artifacts
         self.escalateHint = escalateHint
     }
@@ -3042,6 +3182,7 @@ public struct AgentStreamEvent: Codable, Equatable, Sendable {
         additions = try c.decodeIfPresent(Int.self, forKey: .additions) ?? 0
         deletions = try c.decodeIfPresent(Int.self, forKey: .deletions) ?? 0
         approval = try c.decodeIfPresent(AgentApprovalRequest.self, forKey: .approval)
+        question = try c.decodeIfPresent(AgentQuestionRequest.self, forKey: .question)
         artifacts = try c.decodeIfPresent([AgentArtifact].self, forKey: .artifacts) ?? []
         escalateHint = try c.decodeIfPresent(AgentEscalateHint.self, forKey: .escalateHint)
     }
@@ -3127,6 +3268,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public static let typeArtifactChunk = "artifact_chunk"
     public static let typeArtifactDone = "artifact_done"
     public static let typeApprovalDecision = "approval_decision"
+    public static let typeQuestionAnswer = "question_answer"
     public static let typeRollbackCheckpoint = "rollback_checkpoint"
     public static let typeRollbackResult = "rollback_result"
     public static let typeTaskList = "task_list"
@@ -3187,6 +3329,10 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public var approvalPolicy: String?
     public var approvalId: String?
     public var decision: String?
+    public var optionId: String?
+    public var questionId: String?
+    public var answers: [AgentQuestionAnswerItem]?
+    public var cancelled: Bool?
     public var artifactId: String?
     public var sourceTaskId: String?
     public var sourceAgentId: String?
@@ -3207,7 +3353,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public var errorCode: String?
 
     enum CodingKeys: String, CodingKey {
-        case type, cwd, prompt, mode, model, refresh, catalog, dirs, event, sessions, messages, data, cols, rows, size, offset, sha256, attachment, replay, path, query, limit, decision, ok, message, truncated, files, artifact, tasks, task, review, error
+        case type, cwd, prompt, mode, model, refresh, catalog, dirs, event, sessions, messages, data, cols, rows, size, offset, sha256, attachment, replay, path, query, limit, decision, answers, cancelled, ok, message, truncated, files, artifact, tasks, task, review, error
         case reasoningEffort = "reasoning_effort"
         case hasMore = "has_more"
         case totalMessages = "total_messages"
@@ -3230,6 +3376,8 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         case checkpointId = "checkpoint_id"
         case approvalPolicy = "approval_policy"
         case approvalId = "approval_id"
+        case optionId = "option_id"
+        case questionId = "question_id"
         case artifactId = "artifact_id"
         case sourceTaskId = "source_task_id"
         case sourceAgentId = "source_agent_id"
@@ -3287,6 +3435,10 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         approvalPolicy: String? = nil,
         approvalId: String? = nil,
         decision: String? = nil,
+        optionId: String? = nil,
+        questionId: String? = nil,
+        answers: [AgentQuestionAnswerItem]? = nil,
+        cancelled: Bool? = nil,
         artifactId: String? = nil,
         sourceTaskId: String? = nil,
         sourceAgentId: String? = nil,
@@ -3351,6 +3503,10 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         self.approvalPolicy = approvalPolicy
         self.approvalId = approvalId
         self.decision = decision
+        self.optionId = optionId
+        self.questionId = questionId
+        self.answers = answers
+        self.cancelled = cancelled
         self.artifactId = artifactId
         self.sourceTaskId = sourceTaskId
         self.sourceAgentId = sourceAgentId
@@ -3418,6 +3574,10 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         approvalPolicy = try c.decodeIfPresent(String.self, forKey: .approvalPolicy)
         approvalId = try c.decodeIfPresent(String.self, forKey: .approvalId)
         decision = try c.decodeIfPresent(String.self, forKey: .decision)
+        optionId = try c.decodeIfPresent(String.self, forKey: .optionId)
+        questionId = try c.decodeIfPresent(String.self, forKey: .questionId)
+        answers = try c.decodeIfPresent([AgentQuestionAnswerItem].self, forKey: .answers)
+        cancelled = try c.decodeIfPresent(Bool.self, forKey: .cancelled)
         artifactId = try c.decodeIfPresent(String.self, forKey: .artifactId)
         sourceTaskId = try c.decodeIfPresent(String.self, forKey: .sourceTaskId)
         sourceAgentId = try c.decodeIfPresent(String.self, forKey: .sourceAgentId)

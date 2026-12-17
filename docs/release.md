@@ -45,7 +45,7 @@ DeskPeer 的 Windows 客户端、macOS 客户端、Android 控制端和可选的
 
 macOS 包使用 GitHub Secret 中的固定自签名证书，不使用 Apple Developer 认证，也暂未 notarize。下载后首次启动可能需要到“系统设置 → 隐私与安全性”选择“仍要打开”。macOS 对未受 Apple 信任的自签名代码可能把 TCC 权限绑定到 CDHash；升级后若权限仍显示已开启但无法采集，在本机权限卡点击一次“请求授权”即可清理旧记录并重新授权。
 
-macOS Release 不允许依赖用户的 Homebrew。CI 在两个原生架构 runner 上构建静态 minimal FFmpeg（libvpx VP8/VP9、AVFoundation、IVF/Y4M），把运行时放进 `DeskPeerAgent.app/Contents/Resources/ffmpeg/`，签名后再由 MyGo 打进主 App 和更新归档。
+macOS Release 不允许依赖用户的 Homebrew。CI 在两个原生架构 runner 上构建静态 minimal FFmpeg（libvpx VP8/VP9、AVFoundation、IVF/Y4M），把运行时直接放进 `resources/darwin-<arch>/ffmpeg/`（最终位于 `DeskPeer.app/Contents/Resources/ffmpeg/`），签名后再由 MyGo 打进主 App 和更新归档；不再生成嵌套的 `DeskPeerAgent.app`。
 
 Windows ARM64 主程序和 Agent 是原生 AArch64；当前随包的 FFmpeg 仍是 x64 minimal runtime，在 Windows 11 ARM64 上通过 x64 模拟运行。如果模拟或 FFmpeg 启动失败，会停止 RTP 视频并显示明确错误，不再回退 JPEG。
 
@@ -141,4 +141,4 @@ Android 不允许普通应用静默覆盖自身。首次安装更新时需要在
 - 主 Release 不包含任何 `.tar.gz`、`update-*.json`、`install.ps1` 或 `install.sh`；更新归档、更新清单和安装脚本全部位于 `Syngnat/deskpeer-updates`。
 - 主 Release 与更新仓库各自的 `SHA256SUMS` 都能与双方远端文件摘要一致。
 - 新构建的 Windows 安装器应保持体积可控；确认 `resources/windows-amd64/ffmpeg` 来自仓库内的 libvpx 运行时，并确认 `ffmpeg -encoders` 包含 `libvpx-vp9`、`libvpx` 和 `wrapped_avframe`，`ffmpeg -muxers` 包含 `ivf`。不要再把完整 FFmpeg 运行时塞进安装包。
-- 新构建的 macOS App 必须在 `DeskPeerAgent.app/Contents/Resources/ffmpeg/ffmpeg` 内含对应架构的已签名 FFmpeg，`lipo -archs` 与 App 一致，并能列出 `libvpx-vp9`、`libvpx VP8`、AVFoundation、IVF 和 `yuv4mpegpipe`。用户机器上不需要安装 Homebrew FFmpeg。
+- 新构建的 macOS App 必须在 `DeskPeer.app/Contents/Resources/ffmpeg/ffmpeg` 内含对应架构的已签名 FFmpeg（且不含已退役的 `DeskPeerAgent.app`），`lipo -archs` 与 App 一致，并能列出 `libvpx-vp9`、`libvpx VP8`、AVFoundation、IVF 和 `yuv4mpegpipe`，同时 `DeskPeer --agent status --json` 返回 `darwin`。用户机器上不需要安装 Homebrew FFmpeg。

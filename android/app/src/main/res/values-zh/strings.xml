@@ -943,7 +943,11 @@
     <string name="notice_wake_sent_relay">已通过中继节点发送唤醒包（%1$s）</string>
     <string name="notice_wake_no_relay">当前账号下没有在线的局域网唤醒节点</string>
     <string name="error_wake_relay_failed">中继节点唤醒失败：%1$s</string>
+    <string name="error_wake_gateway_offline">唤醒网关离线：%1$s</string>
     <string name="wol_offline_wake_hint">目标电脑当前处于离线状态，可通过已绑定的局域网唤醒网关远程开机。</string>
+    <string name="wol_gateway_picker_label">唤醒网关</string>
+    <string name="wol_gateway_auto">自动</string>
+    <string name="wol_wireless_mac_warning">当前为无线网卡 MAC，关机态通常需要改用有线网卡 MAC 才能唤醒。</string>
     <string name="error_missing_mac_address">该设备尚未配置或上报网卡 MAC 地址。</string>
     <string name="error_wake_unsupported_server">当前信令服务器暂不支持跨公网远程唤醒，请升级 deskpeer-server。</string>
 
@@ -1045,7 +1049,16 @@
     <string name="agent_approval_risk_high">高风险</string>
     <string name="agent_approval_allow_once">允许一次</string>
     <string name="agent_approval_allow_session">本会话允许</string>
+    <string name="agent_approval_allow_always">始终允许</string>
     <string name="agent_approval_deny">拒绝</string>
+    <string name="agent_question_title">AI 提问确认</string>
+    <string name="agent_question_single">单选</string>
+    <string name="agent_question_multi">多选</string>
+    <string name="agent_question_recommended">推荐</string>
+    <string name="agent_question_other_placeholder">其他（输入自定义回答…）</string>
+    <string name="agent_question_input_placeholder">输入你的回答…</string>
+    <string name="agent_question_submit">提交回答</string>
+    <string name="agent_question_skip">跳过</string>
     <string name="agent_approval_channel_name">Agent 审批提醒</string>
     <string name="agent_approval_channel_desc">当后台 Agent 任务需要审批确认时发送通知</string>
     <string name="agent_approval_notif_title">%1$s 需要您的审批</string>
@@ -1060,6 +1073,7 @@
     <string name="agent_tasks_empty">暂无后台任务。</string>
     <string name="agent_tasks_status_running">运行中</string>
     <string name="agent_tasks_status_approval">待审批</string>
+    <string name="agent_tasks_status_input">待回复</string>
     <string name="agent_tasks_status_done">已完成</string>
     <string name="agent_tasks_status_done_files">已完成 +%1$d 文件</string>
     <string name="agent_tasks_status_error">出错</string>

@@ -54,6 +54,12 @@ type taskSubscriber struct {
 	sendFn          func(protocol.AgentMessage)
 }
 
+func isAgentTaskActiveStatus(st string) bool {
+	return st == protocol.AgentTaskStatusRunning ||
+		st == protocol.AgentTaskStatusAwaitingApproval ||
+		st == protocol.AgentTaskStatusAwaitingInput
+}
+
 type managedAgentTask struct {
 	mu             sync.Mutex
 	summary        protocol.AgentTaskSummary
@@ -61,6 +67,7 @@ type managedAgentTask struct {
 	externalGuest  bool
 	cancel         context.CancelFunc
 	broker         *agentcli.ApprovalBroker
+	questionBroker *agentcli.QuestionBroker
 	events         []bufferedTaskEvent
 	truncated      bool
 	lastSummaryTxt string
@@ -159,7 +166,7 @@ func (m *agentTaskManager) loadPersisted() {
 		if sum.TaskID == "" {
 			continue
 		}
-		if sum.Status == protocol.AgentTaskStatusRunning || sum.Status == protocol.AgentTaskStatusAwaitingApproval {
+		if isAgentTaskActiveStatus(sum.Status) {
 			sum.Status = protocol.AgentTaskStatusCancelled
 			if sum.Error == "" {
 				sum.Error = "Host restarted while task was in progress."
@@ -167,9 +174,10 @@ func (m *agentTaskManager) loadPersisted() {
 			sum.UpdatedAt = now
 		}
 		m.tasks[sum.TaskID] = &managedAgentTask{
-			summary: sum,
-			broker:  agentcli.NewApprovalBroker(),
-			subs:    make(map[string]taskSubscriber),
+			summary:        sum,
+			broker:         agentcli.NewApprovalBroker(),
+			questionBroker: agentcli.NewQuestionBroker(),
+			subs:           make(map[string]taskSubscriber),
 		}
 	}
 }
@@ -184,6 +192,7 @@ func (m *agentTaskManager) persistLocked() {
 		if !t.externalGuest {
 			sum := t.summary
 			sum.PendingApproval = nil
+			sum.PendingQuestion = nil
 			out = append(out, sum)
 		}
 		t.mu.Unlock()
@@ -253,7 +262,7 @@ func (m *agentTaskManager) CreateTask(
 		t.mu.Lock()
 		st := t.summary.Status
 		t.mu.Unlock()
-		if st == protocol.AgentTaskStatusRunning || st == protocol.AgentTaskStatusAwaitingApproval {
+		if isAgentTaskActiveStatus(st) {
 			runningCount++
 		}
 	}
@@ -297,6 +306,7 @@ func (m *agentTaskManager) CreateTask(
 		externalGuest:  externalGuest,
 		cancel:         cancel,
 		broker:         agentcli.NewApprovalBrokerWithSessionAllow(&allowState.mu, allowState.allow),
+		questionBroker: agentcli.NewQuestionBroker(),
 		subs:           make(map[string]taskSubscriber),
 	}
 	m.tasks[taskID] = t
@@ -312,7 +322,7 @@ func (m *agentTaskManager) evictOldestFinishedLocked() {
 		st := t.summary.Status
 		ts := t.summary.UpdatedAt
 		t.mu.Unlock()
-		if st == protocol.AgentTaskStatusRunning || st == protocol.AgentTaskStatusAwaitingApproval {
+		if isAgentTaskActiveStatus(st) {
 			continue
 		}
 		if oldestID == "" || ts < oldestTS {
@@ -464,6 +474,10 @@ func (m *agentTaskManager) LookupArtifact(artID, realCwd, sessionID string, exte
 }
 
 func (m *agentTaskManager) ResolveApproval(approvalID, decision, sessionID string, externalGuest bool) (protocol.AgentApprovalRequest, *managedAgentTask, error) {
+	return m.ResolveApprovalOption(approvalID, decision, "", sessionID, externalGuest)
+}
+
+func (m *agentTaskManager) ResolveApprovalOption(approvalID, decision, optionID, sessionID string, externalGuest bool) (protocol.AgentApprovalRequest, *managedAgentTask, error) {
 	if m == nil {
 		return protocol.AgentApprovalRequest{}, nil, agentcli.ErrApprovalNotFound
 	}
@@ -481,12 +495,108 @@ func (m *agentTaskManager) ResolveApproval(approvalID, decision, sessionID strin
 		if !visible || broker == nil {
 			continue
 		}
-		req, err := broker.Resolve(approvalID, decision)
+		req, err := broker.ResolveOption(approvalID, decision, optionID)
 		if err == nil {
 			return req, t, nil
 		}
 	}
 	return protocol.AgentApprovalRequest{}, nil, agentcli.ErrApprovalNotFound
+}
+
+func (m *agentTaskManager) ResolveQuestion(
+	questionID string,
+	answers []protocol.AgentQuestionAnswerItem,
+	cancelled bool,
+	sessionID string,
+	externalGuest bool,
+) (protocol.AgentQuestionRequest, *managedAgentTask, error) {
+	if m == nil {
+		return protocol.AgentQuestionRequest{}, nil, agentcli.ErrQuestionNotFound
+	}
+	m.mu.Lock()
+	tasks := make([]*managedAgentTask, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		tasks = append(tasks, t)
+	}
+	m.mu.Unlock()
+	for _, t := range tasks {
+		t.mu.Lock()
+		visible := !externalGuest || (t.externalGuest && t.ownerSessionID == sessionID)
+		qBroker := t.questionBroker
+		t.mu.Unlock()
+		if !visible || qBroker == nil {
+			continue
+		}
+		req, err := qBroker.Resolve(questionID, answers, cancelled)
+		if err == nil {
+			return req, t, nil
+		}
+	}
+	return protocol.AgentQuestionRequest{}, nil, agentcli.ErrQuestionNotFound
+}
+
+func (t *managedAgentTask) RequestInteractiveApproval(
+	ctx context.Context,
+	m *agentTaskManager,
+	aprReq protocol.AgentApprovalRequest,
+) (string, string, error) {
+	t.UpdateStatus(m, protocol.AgentTaskStatusAwaitingApproval, "", &aprReq)
+	var emittedReq protocol.AgentApprovalRequest
+	dec, optID, err := t.broker.RequestWithOption(ctx, aprReq, func(req protocol.AgentApprovalRequest) {
+		emittedReq = req
+		t.UpdateStatus(m, protocol.AgentTaskStatusAwaitingApproval, "", &req)
+		t.EmitEvent(m, protocol.AgentStreamEvent{
+			Kind:     protocol.AgentEventApprovalRequest,
+			Approval: &req,
+		})
+	})
+	if err != nil && (errors.Is(err, agentcli.ErrApprovalTimeout) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		resolved := emittedReq
+		if resolved.ID == "" {
+			resolved = aprReq
+		}
+		resolved.Decision = protocol.AgentApprovalDeny
+		t.EmitEvent(m, protocol.AgentStreamEvent{
+			Kind:     protocol.AgentEventApprovalResolved,
+			Approval: &resolved,
+		})
+		if ctx.Err() == nil {
+			t.UpdateStatus(m, protocol.AgentTaskStatusRunning, "", nil)
+		}
+	}
+	return dec, optID, err
+}
+
+func (t *managedAgentTask) RequestInteractiveQuestion(
+	ctx context.Context,
+	m *agentTaskManager,
+	qReq protocol.AgentQuestionRequest,
+) ([]protocol.AgentQuestionAnswerItem, bool, error) {
+	t.UpdateQuestionStatus(m, protocol.AgentTaskStatusAwaitingInput, &qReq)
+	var emittedReq protocol.AgentQuestionRequest
+	answers, cancelled, err := t.questionBroker.Request(ctx, qReq, func(req protocol.AgentQuestionRequest) {
+		emittedReq = req
+		t.UpdateQuestionStatus(m, protocol.AgentTaskStatusAwaitingInput, &req)
+		t.EmitEvent(m, protocol.AgentStreamEvent{
+			Kind:     protocol.AgentEventQuestionRequest,
+			Question: &req,
+		})
+	})
+	if err != nil && (errors.Is(err, agentcli.ErrQuestionTimeout) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		resolved := emittedReq
+		if resolved.ID == "" {
+			resolved = qReq
+		}
+		resolved.Status = protocol.AgentQuestionStatusCancelled
+		t.EmitEvent(m, protocol.AgentStreamEvent{
+			Kind:     protocol.AgentEventQuestionResolved,
+			Question: &resolved,
+		})
+		if ctx.Err() == nil {
+			t.UpdateStatus(m, protocol.AgentTaskStatusRunning, "", nil)
+		}
+	}
+	return answers, cancelled, err
 }
 
 func (t *managedAgentTask) AttachSubscriber(sessionID string, sinceSeq int64, pushUpdates bool, sendFn func(protocol.AgentMessage)) (protocol.AgentTaskSummary, []bufferedTaskEvent, bool) {
@@ -573,10 +683,24 @@ func (t *managedAgentTask) EmitEvent(m *agentTaskManager, ev protocol.AgentStrea
 }
 
 func (t *managedAgentTask) UpdateStatus(m *agentTaskManager, status, errText string, pending *protocol.AgentApprovalRequest) {
+	t.updateTaskState(m, status, errText, pending, nil)
+}
+
+func (t *managedAgentTask) UpdateQuestionStatus(m *agentTaskManager, status string, pendingQuestion *protocol.AgentQuestionRequest) {
+	t.updateTaskState(m, status, "", nil, pendingQuestion)
+}
+
+func (t *managedAgentTask) updateTaskState(
+	m *agentTaskManager,
+	status, errText string,
+	pending *protocol.AgentApprovalRequest,
+	pendingQuestion *protocol.AgentQuestionRequest,
+) {
 	t.mu.Lock()
 	t.summary.Status = status
 	t.summary.UpdatedAt = time.Now().UTC().Unix()
 	t.summary.PendingApproval = pending
+	t.summary.PendingQuestion = pendingQuestion
 	if errText != "" {
 		t.summary.Error = errText
 		t.lastError = errText

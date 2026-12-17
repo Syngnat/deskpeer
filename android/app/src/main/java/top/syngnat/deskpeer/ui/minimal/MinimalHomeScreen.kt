@@ -67,7 +67,7 @@ fun MinimalHomeScreen(
     onToggleFavorite: (Device) -> Unit,
     onSetForceTurn: (Boolean) -> Unit,
     onShowNotice: (String) -> Unit,
-    onWakeDevice: (Device) -> Unit,
+    onWakeDevice: (Device, String?) -> Unit,
     onUpdateDevice: (Device) -> Unit = {},
     onUpdateAllDevices: () -> Unit = {},
     onConnect: (Device, String?, String) -> Unit,
@@ -341,14 +341,15 @@ fun MinimalHomeScreen(
     selectedDevice?.let { device ->
         MinimalConnectionSheet(
             device = device,
+            wolGateways = uiState.devices.filter { it.isWoLRelay },
             latestHostVersion = uiState.latestKnownHostVersion,
             updateBusy = device.id in uiState.remoteUpdateDeviceBusyIds,
             forceTurn = uiState.forceTurn,
             onSetForceTurn = onSetForceTurn,
             onDismiss = { selectedDeviceId = null },
-            onWake = {
+            onWake = { relayId ->
                 selectedDeviceId = null
-                onWakeDevice(device)
+                onWakeDevice(device, relayId)
             },
             onTriggerUpdate = { onUpdateDevice(device) },
             onConnect = { target, pin, sessionKind ->

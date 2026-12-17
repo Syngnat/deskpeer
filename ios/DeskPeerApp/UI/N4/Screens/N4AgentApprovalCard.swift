@@ -4,7 +4,7 @@ import SwiftUI
 struct N4AgentApprovalCard: View {
     @Environment(\.n4Palette) private var n4
     let approval: AgentApprovalRequest
-    let onDecision: (String) -> Void
+    let onDecision: (String, String?) -> Void
 
     private var riskColor: Color {
         switch approval.risk.lowercased() {
@@ -39,6 +39,14 @@ struct N4AgentApprovalCard: View {
                     .font(.system(size: N4TokensGen.textXs, weight: .bold))
                     .foregroundStyle(n4.stageText)
                 Spacer()
+                if !approval.toolName.isEmpty {
+                    Text(approval.toolName)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(n4.stageMuted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(n4.stageBg, in: Capsule())
+                }
                 Text(riskLabel)
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(riskColor)
@@ -51,7 +59,10 @@ struct N4AgentApprovalCard: View {
                 Text(approval.detail)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(n4.stageMuted)
-                    .lineLimit(4)
+                    .lineLimit(5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(7)
+                    .background(n4.stageBg, in: RoundedRectangle(cornerRadius: N4TokensGen.radiusXs, style: .continuous))
             }
             if !approval.reason.isEmpty {
                 Text(approval.reason)
@@ -60,38 +71,93 @@ struct N4AgentApprovalCard: View {
             }
 
             if approval.decision.isEmpty {
-                HStack(spacing: 6) {
-                    decisionButton(
-                        title: L10n.t("仅本次允许"),
-                        fg: n4.stageAccentText,
-                        bg: n4.stageAccent
-                    ) {
-                        onDecision(AgentCockpitPolicy.approvalAllowOnce)
+                if !approval.options.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(approval.options.enumerated()), id: \.offset) { idx, opt in
+                            optionRow(index: idx + 1, option: opt, isPrimary: idx == 0 && opt.decision.lowercased() != AgentCockpitPolicy.approvalDeny)
+                        }
                     }
-                    decisionButton(
-                        title: L10n.t("本会话放行"),
-                        fg: n4.stageText,
-                        bg: n4.stageRaised
-                    ) {
-                        onDecision(AgentCockpitPolicy.approvalAllowSession)
-                    }
-                    decisionButton(
-                        title: L10n.t("拒绝"),
-                        fg: n4.stageDanger,
-                        bg: n4.stageDanger.opacity(0.16)
-                    ) {
-                        onDecision(AgentCockpitPolicy.approvalDeny)
+                } else {
+                    HStack(spacing: 6) {
+                        decisionButton(title: L10n.t("仅本次允许"), fg: n4.stageAccentText, bg: n4.stageAccent) {
+                            onDecision(AgentCockpitPolicy.approvalAllowOnce, nil)
+                        }
+                        decisionButton(title: L10n.t("本会话放行"), fg: n4.stageText, bg: n4.stageBg) {
+                            onDecision(AgentCockpitPolicy.approvalAllowSession, nil)
+                        }
+                        decisionButton(title: L10n.t("拒绝"), fg: n4.stageDanger, bg: n4.stageDanger.opacity(0.16)) {
+                            onDecision(AgentCockpitPolicy.approvalDeny, nil)
+                        }
                     }
                 }
             } else {
-                Text(resolvedDecisionText(approval.decision))
-                    .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                    .foregroundStyle(approval.decision == AgentCockpitPolicy.approvalDeny ? n4.stageDanger : n4.stageAccent)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(resolvedDecisionText(approval.decision))
+                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                        .foregroundStyle(approval.decision == AgentCockpitPolicy.approvalDeny ? n4.stageDanger : n4.stageAccent)
+                    if let chosen = selectedOptionLabel, !chosen.isEmpty {
+                        Text(chosen)
+                            .font(.system(size: 11))
+                            .foregroundStyle(n4.stageMuted)
+                    }
+                }
             }
         }
         .padding(N4TokensGen.spaceS2)
         .background(n4.stageRaised, in: shape)
-        .overlay(shape.stroke(riskColor.opacity(0.45), lineWidth: 1))
+        .overlay(shape.stroke(approval.decision.isEmpty ? riskColor.opacity(0.45) : n4.stageBorder, lineWidth: 1))
+    }
+
+    private var selectedOptionLabel: String? {
+        guard !approval.optionId.isEmpty else { return nil }
+        return approval.options.first(where: { $0.id == approval.optionId })?.label
+    }
+
+    private func optionRow(index: Int, option: AgentApprovalOption, isPrimary: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
+        let isDeny = option.decision.lowercased() == AgentCockpitPolicy.approvalDeny
+        let accent: Color = isDeny ? n4.stageDanger : (isPrimary ? n4.stageAccent : n4.stageMuted)
+        let bg: Color = isDeny ? n4.stageDanger.opacity(0.08) : n4.stageBg
+        let border: Color = isDeny ? n4.stageDanger.opacity(0.35) : n4.stageBorder
+        let iconName = isDeny ? "xmark" : (isPrimary ? "checkmark" : "shield")
+
+        return Button {
+            let dec = option.decision.isEmpty ? AgentCockpitPolicy.approvalAllowOnce : option.decision
+            onDecision(dec, option.id.isEmpty ? nil : option.id)
+        } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Text("\(index)")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(accent)
+                    .frame(width: 20, height: 20)
+                    .background(n4.stageRaised, in: Circle())
+                    .overlay(Circle().stroke(n4.stageBorder, lineWidth: 1))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(option.label.isEmpty ? fallbackOptionLabel(option.decision, fallback: option.id) : option.label)
+                        .font(.system(size: N4TokensGen.textXs, weight: isPrimary ? .semibold : .medium))
+                        .foregroundStyle(isDeny ? n4.stageDanger : n4.stageText)
+                        .multilineTextAlignment(.leading)
+                    if !option.description.isEmpty {
+                        Text(option.description)
+                            .font(.system(size: 11))
+                            .foregroundStyle(n4.stageMuted)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Image(systemName: iconName)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .padding(.top, 2)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(bg, in: shape)
+            .overlay(shape.stroke(border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 
     private func decisionButton(title: String, fg: Color, bg: Color, action: @escaping () -> Void) -> some View {
@@ -107,12 +173,29 @@ struct N4AgentApprovalCard: View {
         .buttonStyle(.plain)
     }
 
+    private func fallbackOptionLabel(_ decision: String, fallback: String) -> String {
+        switch decision.lowercased() {
+        case AgentCockpitPolicy.approvalAllowOnce:
+            return L10n.t("仅本次允许")
+        case AgentCockpitPolicy.approvalAllowSession:
+            return L10n.t("本会话放行")
+        case AgentCockpitPolicy.approvalAllowAlways:
+            return L10n.t("始终允许")
+        case AgentCockpitPolicy.approvalDeny:
+            return L10n.t("拒绝")
+        default:
+            return fallback
+        }
+    }
+
     private func resolvedDecisionText(_ decision: String) -> String {
         switch decision {
         case AgentCockpitPolicy.approvalAllowOnce:
             return L10n.t("已允许（仅本次）")
         case AgentCockpitPolicy.approvalAllowSession:
             return L10n.t("已允许（本会话）")
+        case AgentCockpitPolicy.approvalAllowAlways:
+            return L10n.t("已始终允许")
         case AgentCockpitPolicy.approvalDeny:
             return L10n.t("已拒绝")
         default:

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"syngnat.top/deskpeer/internal/autostart"
 )
 
 const devManagedAgentDirPrefix = "deskpeer-dev-agent-"
@@ -153,6 +155,9 @@ func macDevAgentResourcePath(repoRoot string) string {
 
 func staleDevMacAgentWarning() string {
 	if runtime.GOOS != "darwin" || !appIsDev() {
+		return ""
+	}
+	if exe, err := managedAgentExecutable(); err == nil && autostart.IsEmbeddedAgentExecutable(exe) {
 		return ""
 	}
 	repoRoot, ok := devAgentRepoRoot()

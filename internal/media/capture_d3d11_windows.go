@@ -893,16 +893,21 @@ func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (Fra
 	}
 	streamCount := uintptr(1)
 	if !s.hideCursor && s.ptrVisible && s.hasPointer && s.cursorView != nil {
-		l, t, r, b := scaleD3D11CursorDestRect(s.ptrX, s.ptrY, s.ptrW, s.ptrH, s.srcWidth, s.srcHeight, s.Width, s.Height)
-		dstRect := d3d11Rect{Left: l, Top: t, Right: r, Bottom: b}
-		// ID3D11VideoContext::VideoProcessorSetStreamDestRect is slot 31.
-		// Stream alpha defaults to 1.0 (avoid passing float32 via integer SyscallN which breaks ARM64 S0 ABI).
-		_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[31], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), 1, 1, uintptr(unsafe.Pointer(&dstRect)))
-		streams[1] = d3d11VideoProcessorStream{
-			Enable:        1,
-			PInputSurface: uintptr(unsafe.Pointer(s.cursorView)),
+		if sl, st, sr, sb, dl, dt, dr, db, ok := clipD3D11CursorRects(
+			s.ptrX, s.ptrY, s.ptrW, s.ptrH, s.srcWidth, s.srcHeight, s.Width, s.Height, s.Format == PixelFormatNV12,
+		); ok {
+			cursorSrcRect := d3d11Rect{Left: sl, Top: st, Right: sr, Bottom: sb}
+			cursorDstRect := d3d11Rect{Left: dl, Top: dt, Right: dr, Bottom: db}
+			// ID3D11VideoContext::VideoProcessorSetStreamSourceRect (30) & SetStreamDestRect (31).
+			// Stream alpha defaults to 1.0 (avoid passing float32 via integer SyscallN which breaks ARM64 S0 ABI).
+			_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[30], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), 1, 1, uintptr(unsafe.Pointer(&cursorSrcRect)))
+			_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[31], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), 1, 1, uintptr(unsafe.Pointer(&cursorDstRect)))
+			streams[1] = d3d11VideoProcessorStream{
+				Enable:        1,
+				PInputSurface: uintptr(unsafe.Pointer(s.cursorView)),
+			}
+			streamCount = 2
 		}
-		streamCount = 2
 	}
 
 	s.configureCaptureVideoProcessorColorSpaceOnWorker(streamCount)
@@ -917,6 +922,19 @@ func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (Fra
 		streamCount,
 		uintptr(unsafe.Pointer(&streams[0])),
 	)
+	if !hresultOK(hr) && streamCount > 1 {
+		// Some GPU drivers/modes reject cursor alpha stream 1 with E_INVALIDARG
+		// (0x80070057). Retry with the desktop stream alone so video never stalls.
+		hr, _, _ = syscall.SyscallN(
+			s.videoCtx.vtbl[53],
+			uintptr(unsafe.Pointer(s.videoCtx)),
+			uintptr(unsafe.Pointer(s.vp)),
+			uintptr(unsafe.Pointer(outView)),
+			0,
+			1,
+			uintptr(unsafe.Pointer(&streams[0])),
+		)
+	}
 	if !hresultOK(hr) {
 		comRelease(outTex)
 		if onRelease != nil {

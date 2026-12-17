@@ -23,6 +23,23 @@ func TestPermissionDoctorArgsDisablePointerProbe(t *testing.T) {
 	}
 }
 
+func TestPermissionDoctorCommandArgsPrependsAgentFlagForUnifiedDesktopBinary(t *testing.T) {
+	path := filepath.Join("tmp", "permission.json")
+	for _, exe := range []string{
+		"/Applications/DeskPeer.app/Contents/MacOS/DeskPeer",
+		"/Applications/DeskPeer Dev.app/Contents/MacOS/DeskPeer Dev",
+	} {
+		got := permissionDoctorCommandArgs(exe, true, path)
+		if len(got) < 2 || got[0] != "--agent" || got[1] != "doctor" {
+			t.Fatalf("permissionDoctorCommandArgs(%q) = %#v, want leading [--agent doctor ...]", exe, got)
+		}
+	}
+	legacy := permissionDoctorCommandArgs("/Applications/DeskPeer.app/Contents/Resources/DeskPeerAgent.app/Contents/MacOS/deskpeer-agent", false, path)
+	if len(legacy) < 1 || legacy[0] != "doctor" {
+		t.Fatalf("legacy permissionDoctorCommandArgs = %#v, want leading [doctor ...]", legacy)
+	}
+}
+
 func TestMacPermissionStatusPrefersActualProbeResult(t *testing.T) {
 	tests := []struct {
 		name   string

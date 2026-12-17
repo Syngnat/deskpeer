@@ -5,8 +5,20 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
+)
+
+const (
+	defaultWakeBurstCount    = 3
+	defaultWakeBurstInterval = 30 * time.Millisecond
+)
+
+var (
+	errInterfaceBindPermission = errors.New("interface socket binding requires elevated privilege")
+	wolSleepFn                 = time.Sleep
 )
 
 // WakeOptions configures a Wake-on-LAN dispatch.
@@ -18,10 +30,13 @@ type WakeOptions struct {
 
 // WakeResult summarizes how a Wake-on-LAN packet was dispatched.
 type WakeResult struct {
-	MACAddress string
-	Method     string // "l2+udp", "udp", or "l2"
-	SentUDP    int
-	SentL2     int
+	MACAddress string   `json:"mac_address"`
+	Method     string   `json:"method"` // "l2+udp", "udp", or "l2"
+	SentUDP    int      `json:"sent_udp"`
+	SentL2     int      `json:"sent_l2"`
+	Interfaces []string `json:"interfaces,omitempty"`
+	Targets    []string `json:"targets,omitempty"`
+	Warnings   []string `json:"warnings,omitempty"`
 }
 
 // NormalizeMAC validates a 6-byte Ethernet MAC address and returns canonical
@@ -67,6 +82,15 @@ func BuildMagicPacket(macAddr string) ([]byte, error) {
 // BuildEthernetMagicFrame wraps a 102-byte Wake-on-LAN magic packet in a
 // 116-byte Layer-2 Ethernet frame (dst ff:ff:ff:ff:ff:ff, EtherType 0x0842).
 func BuildEthernetMagicFrame(srcMAC net.HardwareAddr, magicPacket []byte) ([]byte, error) {
+	return BuildEthernetMagicFrameTo(net.HardwareAddr{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, srcMAC, magicPacket)
+}
+
+// BuildEthernetMagicFrameTo wraps a 102-byte Wake-on-LAN magic packet in a
+// 116-byte Layer-2 Ethernet frame addressed to dstMAC with EtherType 0x0842.
+func BuildEthernetMagicFrameTo(dstMAC, srcMAC net.HardwareAddr, magicPacket []byte) ([]byte, error) {
+	if len(dstMAC) != 6 {
+		return nil, fmt.Errorf("invalid destination MAC length %d", len(dstMAC))
+	}
 	if len(srcMAC) != 6 {
 		return nil, fmt.Errorf("invalid source MAC length %d", len(srcMAC))
 	}
@@ -74,9 +98,7 @@ func BuildEthernetMagicFrame(srcMAC net.HardwareAddr, magicPacket []byte) ([]byt
 		return nil, fmt.Errorf("invalid magic packet length %d", len(magicPacket))
 	}
 	frame := make([]byte, 14+len(magicPacket))
-	for i := 0; i < 6; i++ {
-		frame[i] = 0xFF
-	}
+	copy(frame[0:6], dstMAC)
 	copy(frame[6:12], srcMAC)
 	frame[12] = 0x08
 	frame[13] = 0x42
@@ -85,9 +107,11 @@ func BuildEthernetMagicFrame(srcMAC net.HardwareAddr, magicPacket []byte) ([]byt
 }
 
 // Wake broadcasts a Wake-on-LAN magic packet. When broadcastAddr is empty, it
-// sends directed IPv4 subnet broadcasts on all active broadcast-capable interfaces
-// (avoiding VPN/TUN default-route blackholes) plus best-effort Layer-2 EtherType
-// 0x0842 frames on Linux, with a fallback to 255.255.255.255:9.
+// sends directed IPv4 subnet broadcasts (UDP ports 9 & 7), interface-bound
+// limited broadcasts (255.255.255.255:9/7 when supported) on active LAN
+// interfaces (avoiding VPN/TUN/WAN interfaces), plus best-effort Layer-2
+// EtherType 0x0842 frames (broadcast + target unicast) on Linux, spaced across
+// multiple rounds.
 func Wake(macAddr, broadcastAddr string) error {
 	_, err := WakeWithOptions(WakeOptions{
 		MACAddress:    macAddr,
@@ -156,12 +180,46 @@ func isPrivateLANIPv4(b [4]byte) bool {
 	}
 }
 
+type wakeDispatcher struct {
+	sendUDP       func(iface *net.Interface, localIP net.IP, remoteAddr string, pkt []byte, requireBind bool) (bound bool, err error)
+	sendL2        func(iface net.Interface, targetMAC net.HardwareAddr, pkt []byte) error
+	sleep         func(time.Duration)
+	canBindSocket bool
+}
+
+func defaultWakeDispatcher() wakeDispatcher {
+	return wakeDispatcher{
+		sendUDP:       sendWoLPacketOnInterface,
+		sendL2:        sendL2MagicPacket,
+		sleep:         wolSleepFn,
+		canBindSocket: supportsInterfaceSocketBind,
+	}
+}
+
 // WakeWithOptions dispatches Wake-on-LAN packets using the provided options and
 // reports which transport(s) succeeded.
 func WakeWithOptions(opts WakeOptions) (WakeResult, error) {
+	return wakeWithOptionsAndDispatcher(opts, defaultWakeDispatcher())
+}
+
+func wakeWithOptionsAndDispatcher(opts WakeOptions, disp wakeDispatcher) (WakeResult, error) {
+	if disp.sendUDP == nil {
+		disp.sendUDP = sendWoLPacketOnInterface
+	}
+	if disp.sendL2 == nil {
+		disp.sendL2 = sendL2MagicPacket
+	}
+	if disp.sleep == nil {
+		disp.sleep = wolSleepFn
+	}
+
 	normMAC, err := NormalizeMAC(opts.MACAddress)
 	if err != nil {
 		return WakeResult{}, err
+	}
+	targetHW, err := net.ParseMAC(normMAC)
+	if err != nil || len(targetHW) != 6 {
+		return WakeResult{}, fmt.Errorf("invalid MAC address %q", opts.MACAddress)
 	}
 	pkt, err := BuildMagicPacket(normMAC)
 	if err != nil {
@@ -174,15 +232,43 @@ func WakeWithOptions(opts WakeOptions) (WakeResult, error) {
 	if err != nil {
 		return res, err
 	}
+
+	var errs []error
+	warnSet := map[string]struct{}{}
+	addWarning := func(msg string) {
+		msg = strings.TrimSpace(msg)
+		if msg == "" {
+			return
+		}
+		if _, exists := warnSet[msg]; exists {
+			return
+		}
+		warnSet[msg] = struct{}{}
+		res.Warnings = append(res.Warnings, msg)
+	}
+	addIface := func(name string) {
+		if name != "" && !slices.Contains(res.Interfaces, name) {
+			res.Interfaces = append(res.Interfaces, name)
+		}
+	}
+	addTarget := func(label string) {
+		if label != "" && !slices.Contains(res.Targets, label) {
+			res.Targets = append(res.Targets, label)
+		}
+	}
+
 	if addr != "" {
 		var localIP net.IP
+		var boundIface *net.Interface
 		if ifaceName != "" {
 			ifaces, ierr := wakeTargetInterfaces(ifaceName)
 			if ierr != nil {
 				return res, ierr
 			}
+			ifaceCopy := ifaces[0]
+			boundIface = &ifaceCopy
 			host, _, _ := net.SplitHostPort(addr)
-			targets := directedBroadcastTargetsForInterface(ifaces[0], map[string]struct{}{})
+			targets := directedBroadcastTargetsForInterface(ifaceCopy, map[string]struct{}{})
 			matched := false
 			for _, t := range targets {
 				thost, _, _ := net.SplitHostPort(t.broadcast)
@@ -192,16 +278,49 @@ func WakeWithOptions(opts WakeOptions) (WakeResult, error) {
 					break
 				}
 			}
+			if !matched && host == "255.255.255.255" && disp.canBindSocket {
+				matched = true
+			}
 			if !matched {
 				return res, fmt.Errorf("broadcast_addr %s is not on interface %q", addr, ifaceName)
 			}
 		}
-		if err := sendWoLPacket(localIP, addr, pkt); err != nil {
-			return res, err
+		udpOK := false
+		l2OK := false
+		for round := 0; round < defaultWakeBurstCount; round++ {
+			if round > 0 && disp.sleep != nil {
+				disp.sleep(defaultWakeBurstInterval)
+			}
+			if _, sendErr := disp.sendUDP(boundIface, localIP, addr, pkt, false); sendErr != nil {
+				errs = append(errs, sendErr)
+				addWarning(sendErr.Error())
+			} else {
+				udpOK = true
+			}
+			if boundIface != nil && len(boundIface.HardwareAddr) == 6 {
+				if l2Err := disp.sendL2(*boundIface, targetHW, pkt); l2Err == nil {
+					l2OK = true
+				} else if !errors.Is(l2Err, errL2Unsupported) {
+					errs = append(errs, l2Err)
+					addWarning(l2Err.Error())
+				}
+			}
 		}
-		res.SentUDP = 1
-		res.Method = "udp"
-		return res, nil
+		if udpOK {
+			res.SentUDP = 1
+			if boundIface != nil {
+				addIface(boundIface.Name)
+				addTarget(boundIface.Name + "/" + addr)
+			} else {
+				addTarget(addr)
+			}
+		}
+		if l2OK && boundIface != nil {
+			res.SentL2 = 1
+			addIface(boundIface.Name)
+			addTarget(boundIface.Name + "/l2:0x0842")
+		}
+		return finalizeWakeResult(res, errs)
 	}
 
 	ifaces, err := wakeTargetInterfaces(ifaceName)
@@ -209,33 +328,117 @@ func WakeWithOptions(opts WakeOptions) (WakeResult, error) {
 		return res, err
 	}
 
-	var errs []error
+	type ifacePlan struct {
+		iface   net.Interface
+		targets []broadcastTarget
+	}
 	seenUDP := map[string]struct{}{}
+	plans := make([]ifacePlan, 0, len(ifaces))
 	for _, iface := range ifaces {
-		for _, t := range directedBroadcastTargetsForInterface(iface, seenUDP) {
-			if err := sendWoLPacketBurst(t.localIP, t.broadcast, pkt, 2); err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			res.SentUDP++
+		plans = append(plans, ifacePlan{
+			iface:   iface,
+			targets: directedBroadcastTargetsForInterface(iface, seenUDP),
+		})
+	}
+
+	udpSuccessTargets := map[string]struct{}{}
+	l2SuccessIfaces := map[string]struct{}{}
+	// Track interfaces where socket-to-interface binding failed with permission
+	// denied so we never retry unbound 255.255.255.255 broadcasts onto WAN/TUN.
+	limitedDisallowed := make(map[string]bool, len(plans))
+
+	for round := 0; round < defaultWakeBurstCount; round++ {
+		if round > 0 && disp.sleep != nil {
+			disp.sleep(defaultWakeBurstInterval)
 		}
-		if len(iface.HardwareAddr) == 6 {
-			if err := sendL2MagicPacket(iface, pkt); err == nil {
-				res.SentL2++
-			} else if !errors.Is(err, errL2Unsupported) {
-				errs = append(errs, err)
+		for _, plan := range plans {
+			iface := plan.iface
+			ifaceCopy := iface
+			for _, t := range plan.targets {
+				_, sendErr := disp.sendUDP(&ifaceCopy, t.localIP, t.broadcast, pkt, false)
+				if sendErr != nil {
+					errs = append(errs, sendErr)
+					addWarning(sendErr.Error())
+					continue
+				}
+				key := iface.Name + "/" + t.broadcast
+				udpSuccessTargets[key] = struct{}{}
+				addIface(iface.Name)
+				addTarget(key)
+			}
+
+			// When socket-to-interface binding is available (Linux root / OpenWrt SO_BINDTODEVICE
+			// or macOS IP_BOUND_IF), also send limited broadcast 255.255.255.255:9 and :7 pinned
+			// strictly to this LAN interface. This covers NICs/switches that drop directed subnet
+			// broadcasts and pure-L2/unnumbered explicit bridges without leaking to WAN/TUN.
+			wantLimited := disp.canBindSocket && (len(plan.targets) > 0 || ifaceName != "")
+			if wantLimited && !limitedDisallowed[iface.Name] {
+				var srcIP net.IP
+				if len(plan.targets) > 0 {
+					srcIP = plan.targets[0].localIP
+				}
+				for _, limitedAddr := range []string{"255.255.255.255:9", "255.255.255.255:7"} {
+					bound, sendErr := disp.sendUDP(&ifaceCopy, srcIP, limitedAddr, pkt, true)
+					if sendErr != nil {
+						if errors.Is(sendErr, errInterfaceBindPermission) {
+							limitedDisallowed[iface.Name] = true
+						} else {
+							errs = append(errs, sendErr)
+							// Only surface warning if this interface has no other UDP success.
+							if len(plan.targets) == 0 {
+								addWarning(sendErr.Error())
+							}
+						}
+						break
+					}
+					if bound {
+						key := iface.Name + "/" + limitedAddr
+						udpSuccessTargets[key] = struct{}{}
+						addIface(iface.Name)
+						addTarget(key)
+					}
+				}
+			}
+
+			if len(iface.HardwareAddr) == 6 {
+				if l2Err := disp.sendL2(iface, targetHW, pkt); l2Err == nil {
+					l2SuccessIfaces[iface.Name] = struct{}{}
+					addIface(iface.Name)
+					addTarget(iface.Name + "/l2:0x0842")
+				} else if !errors.Is(l2Err, errL2Unsupported) {
+					errs = append(errs, l2Err)
+					addWarning(l2Err.Error())
+				}
 			}
 		}
 	}
 
-	if res.SentUDP == 0 && strings.TrimSpace(opts.Interface) == "" {
-		if err := sendWoLPacketBurst(nil, "255.255.255.255:9", pkt, 2); err != nil {
-			errs = append(errs, err)
-		} else {
-			res.SentUDP++
+	res.SentUDP = len(udpSuccessTargets)
+	res.SentL2 = len(l2SuccessIfaces)
+
+	if res.SentUDP == 0 && ifaceName == "" {
+		fallbackOK := map[string]struct{}{}
+		for round := 0; round < defaultWakeBurstCount; round++ {
+			if round > 0 && disp.sleep != nil {
+				disp.sleep(defaultWakeBurstInterval)
+			}
+			for _, limitedAddr := range []string{"255.255.255.255:9", "255.255.255.255:7"} {
+				if _, sendErr := disp.sendUDP(nil, nil, limitedAddr, pkt, false); sendErr != nil {
+					errs = append(errs, sendErr)
+					addWarning(sendErr.Error())
+				} else {
+					fallbackOK[limitedAddr] = struct{}{}
+					addTarget(limitedAddr)
+				}
+			}
 		}
+		res.SentUDP = len(fallbackOK)
 	}
 
+	return finalizeWakeResult(res, errs)
+}
+
+func finalizeWakeResult(res WakeResult, errs []error) (WakeResult, error) {
 	switch {
 	case res.SentL2 > 0 && res.SentUDP > 0:
 		res.Method = "l2+udp"
@@ -287,12 +490,36 @@ func wakeTargetInterfaces(ifaceName string) ([]net.Interface, error) {
 	return out, nil
 }
 
+func isWANInterfaceName(lower string) bool {
+	if lower == "wan" || lower == "wan6" {
+		return true
+	}
+	if strings.HasPrefix(lower, "ppp") || strings.HasPrefix(lower, "wan-") || strings.HasPrefix(lower, "wan_") ||
+		strings.HasSuffix(lower, "-wan") || strings.HasSuffix(lower, "_wan") {
+		return true
+	}
+	if strings.HasPrefix(lower, "wan") && len(lower) > 3 {
+		rest := lower[3:]
+		allDigits := true
+		for _, r := range rest {
+			if r < '0' || r > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return true
+		}
+	}
+	return false
+}
+
 func isExcludedWakeInterface(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if lower == "" {
 		return true
 	}
-	if isDockerHashBridge(lower) {
+	if isDockerHashBridge(lower) || isWANInterfaceName(lower) {
 		return true
 	}
 	if lower == "lo" || lower == "lo0" {
@@ -301,7 +528,10 @@ func isExcludedWakeInterface(name string) bool {
 	for _, prefix := range []string{
 		"utun", "tun", "tap", "wg", "tailscale", "zt",
 		"docker", "veth", "virbr", "podman", "cni", "flannel", "kube",
-		"awdl", "llw", "anpi", "clash", "mihomo", "sing", "meta",
+		"awdl", "llw", "anpi", "clash", "openclash", "mihomo", "sing", "meta",
+		"nikki", "passwall", "daed", "v2ray", "xray", "amnezia",
+		"nebula", "easytier", "vnt", "n2n", "flclash", "nekoray",
+		"hiddify", "wintun", "wireguard", "openvpn",
 	} {
 		if strings.HasPrefix(lower, prefix) {
 			return true
@@ -337,15 +567,18 @@ func directedBroadcastTargetsForInterface(iface net.Interface, seen map[string]s
 		for i := 0; i < 4; i++ {
 			bcast[i] = ip4[i] | ^ipNet.Mask[i]
 		}
-		key := ip4.String() + "->" + bcast.String()
-		if _, exists := seen[key]; exists {
-			continue
+		for _, port := range []string{"9", "7"} {
+			target := bcast.String() + ":" + port
+			key := iface.Name + "|" + ip4.String() + "->" + target
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, broadcastTarget{
+				localIP:   ip4,
+				broadcast: target,
+			})
 		}
-		seen[key] = struct{}{}
-		out = append(out, broadcastTarget{
-			localIP:   ip4,
-			broadcast: bcast.String() + ":9",
-		})
 	}
 	return out
 }
@@ -354,23 +587,48 @@ func isVPNFakeIP(ip4 net.IP) bool {
 	return len(ip4) >= 2 && ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19)
 }
 
-func sendWoLPacketBurst(localIP net.IP, remoteAddr string, pkt []byte, count int) error {
-	if count < 1 {
-		count = 1
+func sendWoLPacketOnInterface(iface *net.Interface, localIP net.IP, remoteAddr string, pkt []byte, requireBind bool) (bool, error) {
+	ap, err := netip.ParseAddrPort(remoteAddr)
+	if err != nil || !ap.Addr().Is4() {
+		return false, fmt.Errorf("invalid IPv4 broadcast address %s", remoteAddr)
 	}
-	var lastErr error
-	sent := 0
-	for i := 0; i < count; i++ {
-		if err := sendWoLPacket(localIP, remoteAddr, pkt); err != nil {
-			lastErr = err
-			continue
+	var laddr *net.UDPAddr
+	if localIP != nil {
+		laddr = &net.UDPAddr{IP: localIP}
+	}
+
+	if iface != nil {
+		if ctrl := bindUDPSocketToInterface(*iface); ctrl != nil {
+			dialer := net.Dialer{
+				LocalAddr: laddr,
+				Control:   ctrl,
+			}
+			conn, dialErr := dialer.Dial("udp4", ap.String())
+			if dialErr == nil {
+				defer conn.Close()
+				if _, werr := conn.Write(pkt); werr != nil {
+					return true, fmt.Errorf("send WoL packet (%s on %s): %w", remoteAddr, iface.Name, werr)
+				}
+				return true, nil
+			}
+			if !errors.Is(dialErr, errInterfaceBindPermission) {
+				if requireBind {
+					return false, fmt.Errorf("dial bound WoL socket (%s on %s): %w", remoteAddr, iface.Name, dialErr)
+				}
+			} else if requireBind {
+				return false, errInterfaceBindPermission
+			}
+		} else if requireBind {
+			return false, errInterfaceBindPermission
 		}
-		sent++
+	} else if requireBind {
+		return false, errInterfaceBindPermission
 	}
-	if sent > 0 {
-		return nil
+
+	if err := sendWoLPacket(localIP, remoteAddr, pkt); err != nil {
+		return false, err
 	}
-	return lastErr
+	return false, nil
 }
 
 func sendWoLPacket(localIP net.IP, remoteAddr string, pkt []byte) error {

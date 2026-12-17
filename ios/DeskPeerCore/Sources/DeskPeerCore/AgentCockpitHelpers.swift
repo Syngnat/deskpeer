@@ -112,8 +112,10 @@ public enum AgentCockpitReducer {
                     state.approvalPolicy = AgentCockpitPolicy.normalizeApprovalPolicy(task.approvalPolicy)
                 }
                 state.pendingApproval = task.pendingApproval
+                state.pendingQuestion = task.pendingQuestion
                 if task.status == AgentCockpitPolicy.taskStatusRunning ||
-                    task.status == AgentCockpitPolicy.taskStatusAwaitingApproval {
+                    task.status == AgentCockpitPolicy.taskStatusAwaitingApproval ||
+                    task.status == AgentCockpitPolicy.taskStatusAwaitingInput {
                     let rid = task.runId.isEmpty ? task.taskId : task.runId
                     state.activeRunId = rid
                     state.discardedRunIds.remove(rid)
@@ -135,6 +137,7 @@ public enum AgentCockpitReducer {
                 upsertTask(task, in: &state.tasks)
                 if state.activeTaskId == task.taskId || (state.activeRunId != nil && state.activeRunId == task.runId) {
                     state.pendingApproval = task.pendingApproval
+                    state.pendingQuestion = task.pendingQuestion
                     if task.status == AgentCockpitPolicy.taskStatusDone ||
                         task.status == AgentCockpitPolicy.taskStatusError ||
                         task.status == AgentCockpitPolicy.taskStatusCancelled {

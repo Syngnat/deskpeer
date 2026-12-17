@@ -202,6 +202,7 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
     public var additions: Int
     public var deletions: Int
     public var approval: AgentApprovalRequest?
+    public var question: AgentQuestionRequest?
     public var artifacts: [AgentArtifact]
     public var escalateHint: AgentEscalateHint?
 
@@ -228,6 +229,7 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
         additions: Int = 0,
         deletions: Int = 0,
         approval: AgentApprovalRequest? = nil,
+        question: AgentQuestionRequest? = nil,
         artifacts: [AgentArtifact] = [],
         escalateHint: AgentEscalateHint? = nil
     ) {
@@ -253,6 +255,7 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
         self.additions = additions
         self.deletions = deletions
         self.approval = approval
+        self.question = question
         self.artifacts = artifacts
         self.escalateHint = escalateHint
     }
@@ -426,6 +429,7 @@ public struct AgentSessionState: Equatable, Sendable {
     public var isRunningReview: Bool
     public var reviewError: String?
     public var pendingApproval: AgentApprovalRequest?
+    public var pendingQuestion: AgentQuestionRequest?
     public var cockpitNotice: String?
 
     public init(
@@ -487,6 +491,7 @@ public struct AgentSessionState: Equatable, Sendable {
         isRunningReview: Bool = false,
         reviewError: String? = nil,
         pendingApproval: AgentApprovalRequest? = nil,
+        pendingQuestion: AgentQuestionRequest? = nil,
         cockpitNotice: String? = nil
     ) {
         self.catalogLoaded = catalogLoaded
@@ -549,6 +554,7 @@ public struct AgentSessionState: Equatable, Sendable {
         self.isRunningReview = isRunningReview
         self.reviewError = reviewError
         self.pendingApproval = pendingApproval
+        self.pendingQuestion = pendingQuestion
         self.cockpitNotice = cockpitNotice
     }
 
@@ -1567,6 +1573,20 @@ public enum AgentStreamReducer {
                 state.messages[msgIndex].approval = req
                 if state.pendingApproval?.id == req.id {
                     state.pendingApproval = nil
+                }
+            }
+
+        case AgentStreamEvent.kindQuestionRequest:
+            if let req = ev.question {
+                state.messages[msgIndex].question = req
+                state.pendingQuestion = req
+            }
+
+        case AgentStreamEvent.kindQuestionResolved:
+            if let req = ev.question {
+                state.messages[msgIndex].question = req
+                if state.pendingQuestion?.id == req.id {
+                    state.pendingQuestion = nil
                 }
             }
 

@@ -724,6 +724,24 @@ func TestD3D11AcquireFrameClassificationOutputBoundsAndBlackSampling(t *testing.
 	if l != 960 || top != 540 || r-l != 24 || b-top != 24 {
 		t.Fatalf("scaled cursor rect = (%d,%d,%d,%d), want (960,540,984,564)", l, top, r, b)
 	}
+	// Edge/negative/off-screen cursor clipping must keep source and destination rects
+	// strictly inside bounds (and even-aligned for NV12) so VideoProcessorBlt never
+	// returns E_INVALIDARG (0x80070057).
+	if sl, st, sr, sb, dl, dt, dr, db, ok := clipD3D11CursorRects(-8, 100, 32, 32, 2560, 1440, 2560, 1440, true); !ok ||
+		sl != 8 || st != 0 || sr != 32 || sb != 32 || dl != 0 || dt != 100 || dr != 24 || db != 132 {
+		t.Fatalf("negative-left clip = src(%d,%d,%d,%d) dst(%d,%d,%d,%d) ok=%v", sl, st, sr, sb, dl, dt, dr, db, ok)
+	}
+	if sl, st, sr, sb, dl, dt, dr, db, ok := clipD3D11CursorRects(2555, 1435, 32, 32, 2560, 1440, 2560, 1440, true); !ok ||
+		sl < 0 || sr > 32 || sl >= sr || st < 0 || sb > 32 || st >= sb ||
+		dl < 0 || dr > 2560 || dl >= dr || dt < 0 || db > 1440 || dt >= db ||
+		dl%2 != 0 || dr%2 != 0 || dt%2 != 0 || db%2 != 0 {
+		t.Fatalf("bottom-right NV12 clip invalid: src(%d,%d,%d,%d) dst(%d,%d,%d,%d) ok=%v", sl, st, sr, sb, dl, dt, dr, db, ok)
+	}
+	for _, off := range [][2]int{{2560, 500}, {-32, 500}, {500, 1440}, {500, -32}} {
+		if _, _, _, _, _, _, _, _, ok := clipD3D11CursorRects(off[0], off[1], 32, 32, 2560, 1440, 2560, 1440, true); ok {
+			t.Fatalf("off-screen cursor (%d,%d) must return visible=false", off[0], off[1])
+		}
+	}
 	scaledRects := scaleD3D11DirtyRects([]DirtyRect{{X: 1280, Y: 720, Width: 1280, Height: 720}}, 2560, 1440, 1920, 1080)
 	if len(scaledRects) != 1 || scaledRects[0] != (DirtyRect{X: 960, Y: 540, Width: 960, Height: 540}) {
 		t.Fatalf("scaled dirty rects = %+v", scaledRects)

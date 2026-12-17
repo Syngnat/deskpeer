@@ -962,3 +962,44 @@ func TestStopManagedAgentTerminatesOrphanUserAgentViaLockMetaAndIgnoresSystemLoc
 		t.Fatalf("expected orphaned user-mode lock holder pid=%d to exit on stopManagedAgentAndWait", cmd.Process.Pid)
 	}
 }
+
+func TestDevBuildCloseDoesNotStopInstalledWindowsService(t *testing.T) {
+	origDev := appIsDev
+	origSvc := isWindowsServiceRunningFn
+	origProc := isWindowsServiceProcessRunningFn
+	origStop := stopWindowsServiceFn
+	origRunStop := runQuitServiceStopFn
+	t.Cleanup(func() {
+		appIsDev = origDev
+		isWindowsServiceRunningFn = origSvc
+		isWindowsServiceProcessRunningFn = origProc
+		stopWindowsServiceFn = origStop
+		runQuitServiceStopFn = origRunStop
+	})
+
+	appIsDev = func() bool { return true }
+	isWindowsServiceRunningFn = func(*app) bool { return false }
+	isWindowsServiceProcessRunningFn = func(*app) bool { return true }
+	runQuitServiceStopFn = func(a *app) { a.stopBackgroundServiceAndQuit() }
+
+	stopCalls := 0
+	stopWindowsServiceFn = func(*app) error {
+		stopCalls++
+		return nil
+	}
+	quitCalls := 0
+	a := &app{
+		closeBehaviorChosen:  true,
+		closeToTray:          false,
+		quitAppFn:            func() { quitCalls++ },
+		destroyHostOverlayFn: func() {},
+	}
+	a.quitCompletely()
+
+	if stopCalls != 0 {
+		t.Fatalf("closing a dev build that does not match DeskPeerService must NOT stop production DeskPeerService (stopCalls=%d)", stopCalls)
+	}
+	if quitCalls != 1 || !a.quitting.Load() {
+		t.Fatalf("dev build should still quit cleanly without touching production service (quitCalls=%d quitting=%v)", quitCalls, a.quitting.Load())
+	}
+}

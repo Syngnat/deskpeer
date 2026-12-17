@@ -24,6 +24,7 @@ func (a *agent) installShutdownCleanupForSignals(sigs ...os.Signal) func() {
 				s.close()
 			}
 			a.closePrivacyCurtain()
+			writeAgentRuntimeStatus(false, a.localDeviceID())
 			os.Exit(0)
 		case <-done:
 		}

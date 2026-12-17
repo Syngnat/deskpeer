@@ -8,6 +8,7 @@ import kotlinx.serialization.decodeFromString
 import top.syngnat.deskpeer.core.model.AgentApprovalRequest
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.model.AgentMessage
+import top.syngnat.deskpeer.core.model.AgentQuestionAnswerItem
 import top.syngnat.deskpeer.core.model.AgentReviewFinding
 import top.syngnat.deskpeer.core.model.TerminalMessage
 import top.syngnat.deskpeer.core.model.Wire
@@ -1231,6 +1232,7 @@ internal class AgentSessionController(
         decision: String,
         taskId: String? = null,
         runId: String? = null,
+        optionId: String? = null,
     ): Boolean {
         if (isClosed() || approvalId.isBlank()) return false
         if (!isChannelOpen()) {
@@ -1248,6 +1250,7 @@ internal class AgentSessionController(
                 runId = resolvedRunId,
                 approvalId = approvalId,
                 decision = decision,
+                optionId = optionId?.takeIf { it.isNotBlank() },
             ),
         )
         if (sent) {
@@ -1255,6 +1258,44 @@ internal class AgentSessionController(
                 st.copy(
                     messages = st.messages.map { msg ->
                         if (msg.pendingApproval?.id == approvalId) msg.copy(pendingApproval = null) else msg
+                    },
+                )
+            }
+        }
+        return sent
+    }
+
+    fun sendQuestionAnswer(
+        questionId: String,
+        answers: List<AgentQuestionAnswerItem>,
+        cancelled: Boolean = false,
+        taskId: String? = null,
+        runId: String? = null,
+    ): Boolean {
+        if (isClosed() || questionId.isBlank()) return false
+        if (!isChannelOpen()) {
+            stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+            return false
+        }
+        val cur = stateFlow.value
+        val resolvedTaskId = taskId?.takeIf { it.isNotBlank() } ?: cur.activeTaskId.ifBlank { null }
+        val resolvedRunId = runId?.takeIf { it.isNotBlank() } ?: cur.activeRunId
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_QUESTION_ANSWER,
+                requestId = Wire.newId(),
+                taskId = resolvedTaskId,
+                runId = resolvedRunId,
+                questionId = questionId,
+                answers = if (cancelled) null else answers,
+                cancelled = cancelled,
+            ),
+        )
+        if (sent) {
+            stateFlow.update { st ->
+                st.copy(
+                    messages = st.messages.map { msg ->
+                        if (msg.pendingQuestion?.id == questionId) msg.copy(pendingQuestion = null) else msg
                     },
                 )
             }

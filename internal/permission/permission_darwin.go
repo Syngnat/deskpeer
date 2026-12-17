@@ -306,6 +306,21 @@ func ResetAccess(kind Kind) error {
 	if parent := strings.TrimSpace(os.Getenv("DESKPEER_PARENT_BUNDLE_ID")); parent != "" && parent != ownIdentifier {
 		identifiers = append(identifiers, parent)
 	}
+	// Also clear any legacy DeskPeerAgent.app TCC entry left over from versions
+	// prior to the unified macOS DeskPeer.app (--agent) bundle (harmless when absent).
+	const legacyAgentBundleID = "top.syngnat.deskpeer.agent"
+	if ownIdentifier != legacyAgentBundleID {
+		seen := false
+		for _, id := range identifiers {
+			if id == legacyAgentBundleID {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			identifiers = append(identifiers, legacyAgentBundleID)
+		}
+	}
 	var failures []string
 	var failure error
 	for _, identifier := range identifiers {

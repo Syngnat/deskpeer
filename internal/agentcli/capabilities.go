@@ -24,11 +24,14 @@ const (
 type CLICapabilities struct {
 	Probed                    bool `json:"probed,omitempty"`
 	AgyEffortFlag             bool `json:"agy_effort_flag,omitempty"`
+	AgyACP                    bool `json:"agy_acp,omitempty"`
 	CodexApproveForMe         bool `json:"codex_approve_for_me,omitempty"`
 	CodexFullAuto             bool `json:"codex_full_auto,omitempty"`
 	CodexImageFlag            bool `json:"codex_image_flag,omitempty"`
+	CodexAppServer            bool `json:"codex_app_server,omitempty"`
 	ClaudeAutoMode            bool `json:"claude_auto_mode,omitempty"`
 	ClaudeEffortFlag          bool `json:"claude_effort_flag,omitempty"`
+	ClaudeInteractiveStream   bool `json:"claude_interactive_stream,omitempty"`
 	GeminiApprovalMode        bool `json:"gemini_approval_mode,omitempty"`
 	DeepSeekJSONFlag          bool `json:"deepseek_json_flag,omitempty"`
 	DeepSeekResumeFlag        bool `json:"deepseek_resume_flag,omitempty"`
@@ -67,12 +70,18 @@ func ParseCLICapabilitiesFromHelp(kind, helpText string) CLICapabilities {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case KindAgy:
 		caps.AgyEffortFlag = strings.Contains(helpText, "--effort")
+		caps.AgyACP = strings.Contains(helpText, "Agent Client Protocol") ||
+			strings.Contains(helpText, "\n  acp ") ||
+			strings.Contains(helpText, "\n  acp\t")
 	case KindCodex:
 		caps.CodexApproveForMe = strings.Contains(helpText, "--approve-for-me")
 		caps.CodexFullAuto = strings.Contains(helpText, "--full-auto")
 		caps.CodexImageFlag = strings.Contains(helpText, "--image")
+		caps.CodexAppServer = strings.Contains(helpText, "app-server")
 	case KindClaude:
 		caps.ClaudeEffortFlag = strings.Contains(helpText, "--effort")
+		caps.ClaudeInteractiveStream = strings.Contains(helpText, "--input-format") &&
+			(strings.Contains(helpText, "--permission-prompt-tool") || strings.Contains(helpText, "--permission-prompts"))
 		if idx := strings.Index(helpText, "--permission-mode"); idx >= 0 {
 			window := helpText[idx:]
 			if len(window) > 400 {
@@ -195,6 +204,24 @@ func probeAgentCapabilitiesInDirs(ctx context.Context, kind, binPath string, sea
 		return CLICapabilities{}
 	}
 	caps := ParseCLICapabilitiesFromHelp(kind, helpText)
+	if strings.EqualFold(strings.TrimSpace(kind), KindCodex) && !caps.CodexAppServer {
+		if rootHelp, rootOK := probeBinaryHelpWithPolicy(
+			ctx,
+			goos,
+			binPath,
+			[]string{"--help"},
+			searchDirs,
+			winlock.IsRunningAsSystem(),
+			func(c context.Context, execBin string, execArgs []string) (string, bool) {
+				return probeCommandOutputDirectWithDirs(c, execBin, execArgs, searchDirs, maxHelpProbeBytes)
+			},
+			func(c context.Context, execBin string, execArgs []string) (string, bool) {
+				return probeCommandOutputAsConsoleUser(c, execBin, execArgs, maxHelpProbeBytes)
+			},
+		); rootOK && strings.Contains(rootHelp, "app-server") {
+			caps.CodexAppServer = true
+		}
+	}
 	helpCapsMu.Lock()
 	helpCapsCache[key] = caps
 	helpCapsMu.Unlock()
@@ -230,10 +257,10 @@ func probeBinaryHelpWithPolicy(
 }
 
 func ensureAgentCapabilities(ctx context.Context, agent *DetectedAgent) {
-	ensureAgentCapabilitiesForRequest(ctx, agent, "")
+	ensureAgentCapabilitiesForRequest(ctx, agent, "", false)
 }
 
-func ensureAgentCapabilitiesForRequest(ctx context.Context, agent *DetectedAgent, reasoningEffort string) {
+func ensureAgentCapabilitiesForRequest(ctx context.Context, agent *DetectedAgent, reasoningEffort string, needInteractive bool) {
 	if agent == nil || agent.Capabilities.Probed {
 		return
 	}
@@ -241,10 +268,7 @@ func ensureAgentCapabilitiesForRequest(ctx context.Context, agent *DetectedAgent
 	if !isBuiltInKind(kind) {
 		return
 	}
-	// Agy only needs --help probing when the caller explicitly requests a
-	// reasoning effort level (to confirm --effort support without spawning an
-	// extra subprocess on every default stream/PTY run).
-	if kind == KindAgy && strings.TrimSpace(reasoningEffort) == "" {
+	if kind == KindAgy && strings.TrimSpace(reasoningEffort) == "" && !needInteractive {
 		return
 	}
 	if strings.TrimSpace(agent.BinaryPath) == "" {

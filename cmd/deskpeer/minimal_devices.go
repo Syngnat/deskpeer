@@ -164,6 +164,9 @@ func (a *app) minimalDeviceCard(c *ui.Context, p palette, device client.Device) 
 }
 
 func minimalDeviceCardHint(device client.Device) string {
+	if isWoLRelayDevice(device) {
+		return tr("WoL Gateway")
+	}
 	if isMobilePlatform(device.Platform) {
 		return tr("Controller")
 	}

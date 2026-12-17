@@ -4538,6 +4538,47 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertNil(st.pendingApproval)
         XCTAssertEqual(st.messages.last?.approval?.decision, AgentCockpitPolicy.approvalAllowOnce)
 
+        // Interactive question request & resolved + task_subscribed hydration
+        let qReq = AgentQuestionRequest(
+            id: "q-1",
+            title: "Choose env",
+            questions: [
+                AgentQuestionItem(
+                    id: "env",
+                    header: "Target",
+                    question: "Which environment?",
+                    allowOther: true,
+                    options: [AgentQuestionChoice(id: "staging", label: "Staging", recommended: true)]
+                )
+            ]
+        )
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "r1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindQuestionRequest, seq: 3, question: qReq),
+                taskId: "t1"
+            )
+        )
+        XCTAssertEqual(st.pendingQuestion?.id, "q-1")
+        XCTAssertEqual(st.messages.last?.question?.questions.first?.options.first?.recommended, true)
+
+        var qResolved = qReq
+        qResolved.status = AgentCockpitPolicy.questionStatusSubmitted
+        qResolved.answers = [AgentQuestionAnswerItem(questionId: "env", selected: ["staging"])]
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "r1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindQuestionResolved, seq: 4, question: qResolved),
+                taskId: "t1"
+            )
+        )
+        XCTAssertNil(st.pendingQuestion)
+        XCTAssertEqual(st.messages.last?.question?.status, AgentCockpitPolicy.questionStatusSubmitted)
+
         // Turn done with checkpoint, artifacts, escalate hint
         st = AgentStreamReducer.reduce(
             state: st,
@@ -5114,6 +5155,52 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 100_000 - 30, nowSec: 100_000), "now")
         XCTAssertEqual(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 100_000 - 7200, nowSec: 100_000), "2h")
         XCTAssertEqual(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 1_000_000 - 86_400 * 3, nowSec: 1_000_000), "3d")
+    }
+
+    func testWakeOutcomePolicyAndDiagnosticsDecoding() throws {
+        let full = try Wire.decoder.decode(
+            WakeDeviceResponse.self,
+            from: Data(#"{"target_device_id":"win-1","mac_address":"AC:DE:48:11:22:33","relays_tried":1,"relays_succeeded":1,"results":[{"relay_device_id":"gw-1","relay_device_name":"iStoreOS","relay_role":"wol_relay","ok":true,"method":"l2+udp"}],"offline_gateways":["Lab"],"target_mac_wired":false,"wired_mac_available":"70:85:C2:11:22:33"}"#.utf8)
+        )
+        XCTAssertEqual(full.results.first?.relayRole, "wol_relay")
+        XCTAssertEqual(full.offlineGateways, ["Lab"])
+        XCTAssertEqual(full.targetMacWired, false)
+        XCTAssertEqual(full.wiredMacAvailable, "70:85:C2:11:22:33")
+
+        let wifiPC = Device(
+            id: "win-1",
+            name: "Home-PC",
+            platform: "windows",
+            macAddress: "AC:DE:48:11:22:33",
+            macCandidates: [
+                DeviceMACCandidate(mac: "AC:DE:48:11:22:33", interfaceName: "WLAN", wired: false, primary: true),
+                DeviceMACCandidate(mac: "70:85:C2:11:22:33", interfaceName: "Ethernet", wired: true, primary: false),
+            ]
+        )
+        XCTAssertTrue(wifiPC.isSelectedMacWireless)
+
+        let okEval = WakeOutcomePolicy.evaluate(response: full, device: wifiPC)
+        XCTAssertFalse(okEval.isError)
+        XCTAssertEqual(okEval.succeededVia, "iStoreOS")
+        XCTAssertTrue(okEval.offlineGateways.isEmpty, "succeeded gateway hides secondary offline gateways")
+        XCTAssertTrue(okEval.wirelessMacWarning)
+
+        let gwFailed = WakeOutcomePolicy.evaluate(
+            response: WakeDeviceResponse(
+                targetDeviceId: "win-1",
+                macAddress: "AC:DE:48:11:22:33",
+                relaysTried: 2,
+                relaysSucceeded: 1,
+                results: [
+                    WakeRelayResult(relayDeviceId: "gw-1", relayDeviceName: "iStoreOS", relayRole: "wol_relay", ok: false, error: "timeout"),
+                    WakeRelayResult(relayDeviceId: "peer-1", relayDeviceName: "Mac", relayRole: "target", ok: true, method: "udp"),
+                ]
+            ),
+            device: wifiPC
+        )
+        XCTAssertTrue(gwFailed.isError)
+        XCTAssertTrue(gwFailed.failedDetail.contains("iStoreOS: timeout"))
+        XCTAssertTrue(gwFailed.wirelessMacWarning)
     }
 
 }

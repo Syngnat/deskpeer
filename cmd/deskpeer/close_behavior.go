@@ -374,6 +374,11 @@ func (a *app) isBackgroundServiceRunning() bool {
 	if a == nil {
 		return false
 	}
+	if appIsDev() && !isWindowsServiceRunningFn(a) {
+		// Never let closing a `mygo dev` window stop an unrelated installed
+		// production DeskPeerService.
+		return false
+	}
 	return isWindowsServiceRunningFn(a) || isWindowsServiceProcessRunningFn(a)
 }
 

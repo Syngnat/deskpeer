@@ -77,7 +77,9 @@ struct N4AgentTaskBoardSheet: View {
         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
         let isActive = (st.activeTaskId == task.taskId)
         let color = statusColor(task.status)
-        let isRunningOrPending = (task.status == AgentCockpitPolicy.taskStatusRunning || task.status == AgentCockpitPolicy.taskStatusAwaitingApproval)
+        let isRunningOrPending = (task.status == AgentCockpitPolicy.taskStatusRunning ||
+            task.status == AgentCockpitPolicy.taskStatusAwaitingApproval ||
+            task.status == AgentCockpitPolicy.taskStatusAwaitingInput)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -164,7 +166,7 @@ struct N4AgentTaskBoardSheet: View {
         switch status.lowercased() {
         case AgentCockpitPolicy.taskStatusRunning:
             return n4.focusRing
-        case AgentCockpitPolicy.taskStatusAwaitingApproval:
+        case AgentCockpitPolicy.taskStatusAwaitingApproval, AgentCockpitPolicy.taskStatusAwaitingInput:
             return n4.warning
         case AgentCockpitPolicy.taskStatusDone:
             return n4.success

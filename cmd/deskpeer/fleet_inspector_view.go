@@ -124,6 +124,7 @@ func (a *app) renderFleetInspectorMACSection(c *ui.Context, p palette, device cl
 							a.renderFleetMACCandidateRow(c, p, mc, selected)
 						}
 					})
+					a.renderFleetWirelessMACHint(c, p, device)
 					return
 				}
 
@@ -146,8 +147,90 @@ func (a *app) renderFleetInspectorMACSection(c *ui.Context, p palette, device cl
 					}
 				})
 			})
+			a.renderFleetWakeGatewaySelector(c, p, device)
 		})
 	})
+}
+
+func (a *app) renderFleetWirelessMACHint(c *ui.Context, p palette, device client.Device) {
+	selectedMAC := strings.TrimSpace(a.fleetInspectorMAC)
+	if selectedMAC == "" {
+		return
+	}
+	selectedWireless := false
+	for _, cand := range device.MACCandidates {
+		if strings.EqualFold(strings.TrimSpace(cand.MAC), selectedMAC) {
+			selectedWireless = !cand.Wired
+			break
+		}
+	}
+	if !selectedWireless {
+		return
+	}
+	ui.Column(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Children(func() {
+		ui.Text(c, tr("Wireless MAC may not wake powered-off PCs; switch to Wired NIC")).
+			FontSize(12).TextColor(p.AccentOnSurface).LineHeight(1.35)
+	})
+}
+
+func (a *app) renderFleetWakeGatewaySelector(c *ui.Context, p palette, device client.Device) {
+	gateways := a.wolGatewayDevices()
+	if len(gateways) == 0 {
+		return
+	}
+	selectedRelay := a.preferredWakeRelayFor(device.ID)
+	ui.Column(c).WidthPercent(100).Gap(6).Padding(4, 0, 0, 0).Children(func() {
+		tText(c, "Wake Gateway").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
+		ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+			a.renderFleetWakeGatewayRow(c, p, device.ID, "", tr("Auto (prefer online WoL gateway)"), true, true, selectedRelay == "")
+			for _, gw := range gateways {
+				g := gw
+				a.renderFleetWakeGatewayRow(c, p, device.ID, g.ID, g.Name, false, g.Online, selectedRelay == g.ID)
+			}
+		})
+	})
+}
+
+func (a *app) renderFleetWakeGatewayRow(c *ui.Context, p palette, deviceID, relayID, label string, isAuto, online, selected bool) {
+	bg := p.CardBG
+	border := p.Border
+	if selected {
+		bg = p.AccentSoft
+		border = p.Accent
+	}
+	btn := ui.ButtonBase(c).
+		Label(label).
+		WidthPercent(100).
+		Padding(7, 10).
+		Radius(8).
+		Background(bg).
+		Border(1, border)
+	if !selected && btn.Hovered() {
+		btn.Background(p.SurfaceHover)
+	}
+	apply12TButtonMotion(c, btn, false)
+	btn.Children(func() {
+		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+			dotBG := p.WindowBG
+			dotBorder := p.ControlBorder
+			if selected {
+				dotBG = p.Accent
+				dotBorder = p.Accent
+			}
+			ui.Box(c).Width(10).Height(10).Radius(5).Background(dotBG).Border(1, dotBorder).Shrink(0)
+			ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(p.Text).SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
+			if !isAuto {
+				if online {
+					pillBadge(c, p, tr("Online"), badgeSuccess)
+				} else {
+					pillBadge(c, p, tr("Offline"), badgeNeutral)
+				}
+			}
+		})
+	})
+	if btn.Clicked() {
+		a.setPreferredWakeRelay(deviceID, relayID)
+	}
 }
 
 func (a *app) renderFleetMACCandidateRow(c *ui.Context, p palette, mc client.DeviceMACCandidate, selected bool) {

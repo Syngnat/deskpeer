@@ -456,10 +456,9 @@ func main() {
 		app.loadAppearancePreference()
 		setLanguageByIndex(app.languageIdx)
 		app.loadClosePreference()
-		if runtime.GOOS == "windows" {
-			// Migrate legacy Windows Run autostart entries off retired deskpeer-agent.exe on boot.
-			app.refreshAutostartStatusAsync()
-		}
+		// Migrate legacy Windows Run / macOS LaunchAgent / Linux systemd autostart
+		// entries off retired standalone deskpeer-agent / DeskPeerAgent.app on boot.
+		app.refreshAutostartStatusAsync()
 		app.onboardingOpen = !app.localPrefs.OnboardingDismissed
 		app.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:                "DeskPeer",

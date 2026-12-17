@@ -96,23 +96,20 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		as.statusBanner = txt
 	case protocol.AgentEventApprovalRequest:
 		if ev.Approval != nil {
-			msg.approval = &uibridge.AgentApprovalState{
-				ID:        ev.Approval.ID,
-				TaskID:    tid,
-				RunID:     trimmedRunID,
-				Action:    ev.Approval.Action,
-				Title:     ev.Approval.Title,
-				Detail:    ev.Approval.Detail,
-				Risk:      ev.Approval.Risk,
-				Reason:    ev.Approval.Reason,
-				ExpiresAt: ev.Approval.ExpiresAt,
-				Decision:  ev.Approval.Decision,
-			}
+			upsertMessageApprovalLocked(msg, approvalStateFromProtocol(tid, trimmedRunID, ev.Approval))
 			as.chatScrollSeq++
 		}
 	case protocol.AgentEventApprovalResolved:
-		if ev.Approval != nil && msg.approval != nil && msg.approval.ID == ev.Approval.ID {
-			msg.approval.Decision = ev.Approval.Decision
+		if ev.Approval != nil && resolveMessageApprovalLocked(msg, ev.Approval.ID, ev.Approval.Decision, ev.Approval.OptionID) {
+			as.chatScrollSeq++
+		}
+	case protocol.AgentEventQuestionRequest:
+		if ev.Question != nil {
+			upsertMessageQuestionLocked(msg, questionStateFromProtocol(tid, trimmedRunID, ev.Question))
+			as.chatScrollSeq++
+		}
+	case protocol.AgentEventQuestionResolved:
+		if ev.Question != nil && resolveMessageQuestionLocked(msg, tid, trimmedRunID, ev.Question) {
 			as.chatScrollSeq++
 		}
 	case protocol.AgentEventTurnDone:

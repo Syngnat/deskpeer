@@ -102,9 +102,10 @@ struct MinimalHomeView: View {
         .sheet(item: $selectedDevice) { device in
             MinimalConnectionSheet(
                 device: device,
-                onWake: {
+                wolGateways: devices.filter { $0.isWoLRelay },
+                onWake: { relayDeviceId in
                     selectedDevice = nil
-                    Task { await vm.wakeDevice(device) }
+                    Task { await vm.wakeDevice(device, relayDeviceId: relayDeviceId) }
                 },
                 onConnect: { pin, forceTurn, sessionKind in
                     selectedDevice = nil

@@ -31,10 +31,12 @@ const (
 )
 
 type agentRuntimeStatus struct {
-	PID       int    `json:"pid"`
-	Online    bool   `json:"online"`
-	DeviceID  string `json:"device_id,omitempty"`
-	UpdatedAt int64  `json:"updated_at"`
+	PID         int    `json:"pid"`
+	Online      bool   `json:"online"`
+	AuthExpired bool   `json:"auth_expired,omitempty"`
+	LastError   string `json:"last_error,omitempty"`
+	DeviceID    string `json:"device_id,omitempty"`
+	UpdatedAt   int64  `json:"updated_at"`
 }
 
 type rpcdEnv struct {
@@ -223,15 +225,33 @@ func isOfficialOrLegacyDefaultURL(raw string) bool {
 }
 
 func writeAgentRuntimeStatus(online bool, deviceID string) {
-	path := strings.TrimSpace(os.Getenv("DESKPEER_STATUS_FILE"))
-	if path == "" {
-		return
-	}
-	st := agentRuntimeStatus{
+	writeAgentRuntimeStatusState(agentRuntimeStatus{
 		PID:       os.Getpid(),
 		Online:    online,
 		DeviceID:  deviceID,
 		UpdatedAt: time.Now().Unix(),
+	})
+}
+
+func writeAgentRuntimeAuthExpired(deviceID string, err error) {
+	msg := ""
+	if err != nil {
+		msg = redactDefaultSignalURLs(strings.TrimSpace(err.Error()))
+	}
+	writeAgentRuntimeStatusState(agentRuntimeStatus{
+		PID:         os.Getpid(),
+		Online:      false,
+		AuthExpired: true,
+		LastError:   msg,
+		DeviceID:    deviceID,
+		UpdatedAt:   time.Now().Unix(),
+	})
+}
+
+func writeAgentRuntimeStatusState(st agentRuntimeStatus) {
+	path := strings.TrimSpace(os.Getenv("DESKPEER_STATUS_FILE"))
+	if path == "" {
+		return
 	}
 	data, err := json.Marshal(st)
 	if err != nil {
@@ -278,37 +298,47 @@ func (e rpcdEnv) detectEnabled() bool {
 	return err == nil && len(matches) > 0
 }
 
-func (e rpcdEnv) readRuntimeStatus(running bool, pid int) (online bool, ok bool) {
-	if !running || strings.TrimSpace(e.statusFile) == "" {
-		return false, false
+func (e rpcdEnv) readRuntimeStatus(running bool, pid int) (st agentRuntimeStatus, ok bool) {
+	if strings.TrimSpace(e.statusFile) == "" {
+		return agentRuntimeStatus{}, false
 	}
 	raw, err := os.ReadFile(e.statusFile)
 	if err != nil {
-		return false, false
+		return agentRuntimeStatus{}, false
 	}
-	var st agentRuntimeStatus
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return false, false
+		return agentRuntimeStatus{}, false
+	}
+	if !running {
+		st.Online = false
+		return st, st.AuthExpired
 	}
 	if pid > 0 && st.PID > 0 && st.PID != pid {
-		return false, false
+		if st.AuthExpired {
+			st.Online = false
+			return st, true
+		}
+		return agentRuntimeStatus{}, false
 	}
-	return st.Online, true
+	return st, true
 }
 
-func (e rpcdEnv) parseOnlineStateFromLog(running bool) (online bool, lastEvent string) {
+func (e rpcdEnv) parseOnlineStateFromLog(running bool) (online bool, authExpired bool, lastEvent string) {
 	lines := tailFileLines(e.logFile, 300)
 	if len(lines) == 0 {
-		return false, ""
+		return false, false, ""
 	}
 	lastEvent = lines[len(lines)-1]
-	if !running {
-		return false, lastEvent
-	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := lines[i]
 		if strings.Contains(line, `msg="agent online"`) {
-			return true, line
+			return running, false, line
+		}
+		if strings.Contains(line, `agent authentication permanently expired`) ||
+			strings.Contains(line, `wol relay authentication permanently expired`) ||
+			strings.Contains(line, `invalid_refresh_token`) ||
+			strings.Contains(line, `agent session permanently unauthorized`) {
+			return false, true, line
 		}
 		if strings.Contains(line, `msg="signal disconnected`) ||
 			strings.Contains(line, `msg="signal connection rejected`) ||
@@ -320,24 +350,35 @@ func (e rpcdEnv) parseOnlineStateFromLog(running bool) (online bool, lastEvent s
 			strings.Contains(line, `msg="starting agent"`) ||
 			strings.Contains(line, `msg="shutdown signal received`) ||
 			strings.Contains(line, `msg="agent exited"`) {
-			return false, line
+			return false, false, line
 		}
 	}
-	return false, lastEvent
+	return false, false, lastEvent
 }
 
 func (e rpcdEnv) handleStatus() map[string]any {
 	cfg := e.loadConfigFile()
 	running, pid := e.detectRunning()
 	enabled := e.detectEnabled()
-	online, lastLog := e.parseOnlineStateFromLog(running)
-	if stateOnline, ok := e.readRuntimeStatus(running, pid); ok {
-		online = stateOnline
+	online, authExpired, lastLog := e.parseOnlineStateFromLog(running)
+	lastErr := ""
+	if st, ok := e.readRuntimeStatus(running, pid); ok {
+		online = st.Online
+		if st.AuthExpired {
+			authExpired = true
+			online = false
+		}
+		if strings.TrimSpace(st.LastError) != "" {
+			lastErr = st.LastError
+		}
 	}
 
 	loggedIn := false
 	if sess, err := sessionstore.LoadSession(e.sessionPath()); err == nil && strings.TrimSpace(sess.RefreshToken) != "" {
 		loggedIn = true
+	}
+	if !loggedIn {
+		authExpired = false
 	}
 	deviceID := ""
 	if id, err := identity.Load(e.identityPath()); err == nil {
@@ -363,6 +404,8 @@ func (e rpcdEnv) handleStatus() map[string]any {
 		"enabled":          enabled,
 		"online":           online,
 		"logged_in":        loggedIn,
+		"auth_expired":     authExpired,
+		"last_error":       redactDefaultSignalURLs(lastErr),
 		"device_id":        deviceID,
 		"device_name":      devName,
 		"url":              customURL,
@@ -536,6 +579,11 @@ func (e rpcdEnv) handleSaveConfig(rawParams []byte) map[string]any {
 				return map[string]any{"ok": false, "error": "saved config, but service restart failed: " + err.Error()}
 			}
 			restarted = true
+		} else if sess, err := sessionstore.LoadSession(e.sessionPath()); err == nil && strings.TrimSpace(sess.RefreshToken) != "" {
+			if err := e.runInitAction("start"); err != nil {
+				return map[string]any{"ok": false, "error": "saved config, but service start failed: " + err.Error()}
+			}
+			restarted = true
 		}
 	}
 	return map[string]any{"ok": true, "restarted": restarted}
@@ -612,6 +660,9 @@ func (e rpcdEnv) handleLogin(rawParams []byte) map[string]any {
 	if err := e.saveConfigFile(cfg); err != nil {
 		return map[string]any{"ok": false, "error": "signed in, but failed to save config: " + err.Error()}
 	}
+	if strings.TrimSpace(e.statusFile) != "" {
+		_ = os.Remove(e.statusFile)
+	}
 
 	_ = e.runInitAction("enable")
 	if err := e.runInitAction("restart"); err != nil {
@@ -628,6 +679,9 @@ func (e rpcdEnv) handleLogin(rawParams []byte) map[string]any {
 func (e rpcdEnv) handleLogout() map[string]any {
 	_ = e.runInitAction("stop")
 	_ = os.Remove(e.sessionPath())
+	if strings.TrimSpace(e.statusFile) != "" {
+		_ = os.Remove(e.statusFile)
+	}
 	return map[string]any{"ok": true}
 }
 
@@ -697,12 +751,15 @@ func (e rpcdEnv) handleTestWake(rawParams []byte) map[string]any {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
 	return map[string]any{
-		"ok":       true,
-		"mac":      res.MACAddress,
-		"method":   res.Method,
-		"sent_udp": res.SentUDP,
-		"sent_l2":  res.SentL2,
-		"iface":    iface,
+		"ok":         true,
+		"mac":        res.MACAddress,
+		"method":     res.Method,
+		"sent_udp":   res.SentUDP,
+		"sent_l2":    res.SentL2,
+		"iface":      iface,
+		"interfaces": res.Interfaces,
+		"targets":    res.Targets,
+		"warnings":   res.Warnings,
 	}
 }
 

@@ -73,6 +73,7 @@ const (
 	AgentMsgArtifactChunk      = "artifact_chunk"
 	AgentMsgArtifactDone       = "artifact_done"
 	AgentMsgApprovalDecision   = "approval_decision"
+	AgentMsgQuestionAnswer     = "question_answer"
 	AgentMsgRollbackCheckpoint = "rollback_checkpoint"
 	AgentMsgRollbackResult     = "rollback_result"
 	AgentMsgTaskList           = "task_list"
@@ -99,6 +100,8 @@ const (
 	AgentEventStatus           = "status"
 	AgentEventApprovalRequest  = "approval_request"
 	AgentEventApprovalResolved = "approval_resolved"
+	AgentEventQuestionRequest  = "question_request"
+	AgentEventQuestionResolved = "question_resolved"
 	AgentEventTurnDone         = "turn_done"
 	AgentEventError            = "error"
 )
@@ -141,6 +144,7 @@ var validAgentMessageTypes = map[string]struct{}{
 	AgentMsgArtifactChunk:      {},
 	AgentMsgArtifactDone:       {},
 	AgentMsgApprovalDecision:   {},
+	AgentMsgQuestionAnswer:     {},
 	AgentMsgRollbackCheckpoint: {},
 	AgentMsgRollbackResult:     {},
 	AgentMsgTaskList:           {},
@@ -167,6 +171,8 @@ var validAgentEventKinds = map[string]struct{}{
 	AgentEventStatus:           {},
 	AgentEventApprovalRequest:  {},
 	AgentEventApprovalResolved: {},
+	AgentEventQuestionRequest:  {},
+	AgentEventQuestionResolved: {},
 	AgentEventTurnDone:         {},
 	AgentEventError:            {},
 }
@@ -309,6 +315,7 @@ type AgentStreamEvent struct {
 	Additions      int                   `json:"additions,omitempty"`
 	Deletions      int                   `json:"deletions,omitempty"`
 	Approval       *AgentApprovalRequest `json:"approval,omitempty"`
+	Question       *AgentQuestionRequest `json:"question,omitempty"`
 	Artifacts      []AgentArtifact       `json:"artifacts,omitempty"`
 	EscalateHint   *AgentEscalateHint    `json:"escalate_hint,omitempty"`
 }
@@ -369,10 +376,14 @@ type AgentMessage struct {
 	MonitorID       int                   `json:"monitor_id,omitempty"`
 	MaxWidth        int                   `json:"max_width,omitempty"`
 	CheckpointID    string                `json:"checkpoint_id,omitempty"`
-	ApprovalPolicy  string                `json:"approval_policy,omitempty"`
-	ApprovalID      string                `json:"approval_id,omitempty"`
-	Decision        string                `json:"decision,omitempty"`
-	ArtifactID      string                `json:"artifact_id,omitempty"`
+	ApprovalPolicy  string                    `json:"approval_policy,omitempty"`
+	ApprovalID      string                    `json:"approval_id,omitempty"`
+	Decision        string                    `json:"decision,omitempty"`
+	OptionID        string                    `json:"option_id,omitempty"`
+	QuestionID      string                    `json:"question_id,omitempty"`
+	Answers         []AgentQuestionAnswerItem `json:"answers,omitempty"`
+	Cancelled       bool                      `json:"cancelled,omitempty"`
+	ArtifactID      string                    `json:"artifact_id,omitempty"`
 	SourceTaskID    string                `json:"source_task_id,omitempty"`
 	SourceAgentID   string                `json:"source_agent_id,omitempty"`
 	OK              bool                  `json:"ok,omitempty"`
@@ -460,7 +471,8 @@ func ValidateAgentMessage(msg AgentMessage) error {
 		len(msg.UploadID) > 256 || len(msg.FileName) > 512 || len(msg.MimeType) > 128 ||
 		len(msg.Sha256) > 128 || len(msg.ErrorCode) > 128 ||
 		len(msg.TaskID) > 256 || len(msg.CheckpointID) > 256 || len(msg.ApprovalPolicy) > 64 ||
-		len(msg.ApprovalID) > 256 || len(msg.Decision) > 64 || len(msg.ArtifactID) > 256 ||
+		len(msg.ApprovalID) > 256 || len(msg.Decision) > 64 || len(msg.OptionID) > 128 ||
+		len(msg.QuestionID) > 256 || len(msg.ArtifactID) > 256 ||
 		len(msg.SourceTaskID) > 256 || len(msg.SourceAgentID) > 256 || len(msg.Query) > 512 {
 		return errors.New("agent message identifier exceeds maximum length")
 	}
@@ -517,6 +529,22 @@ func ValidateAgentMessage(msg AgentMessage) error {
 		}
 		if msg.Event.Kind == AgentEventApprovalRequest && (msg.Event.Approval == nil || msg.Event.Approval.ID == "") {
 			return errors.New("agent approval_request event requires approval.id")
+		}
+		if msg.Event.Approval != nil && len(msg.Event.Approval.Options) > AgentMaxApprovalOptions {
+			return fmt.Errorf("agent approval options exceed maximum of %d", AgentMaxApprovalOptions)
+		}
+		if msg.Event.Kind == AgentEventQuestionRequest {
+			if msg.Event.Question == nil || msg.Event.Question.ID == "" {
+				return errors.New("agent question_request event requires question.id")
+			}
+			if len(msg.Event.Question.Questions) == 0 || len(msg.Event.Question.Questions) > AgentMaxQuestionsPerRequest {
+				return fmt.Errorf("agent question_request must contain 1..%d questions", AgentMaxQuestionsPerRequest)
+			}
+			for _, q := range msg.Event.Question.Questions {
+				if len(q.Options) > AgentMaxChoicesPerQuestion {
+					return fmt.Errorf("agent question exceeds maximum of %d choices", AgentMaxChoicesPerQuestion)
+				}
+			}
 		}
 	case AgentMsgPtyOpen:
 		if msg.AgentID == "" {
@@ -588,6 +616,32 @@ func ValidateAgentMessage(msg AgentMessage) error {
 		}
 		if !IsValidAgentApprovalDecision(msg.Decision) {
 			return fmt.Errorf("unknown agent approval decision %q", msg.Decision)
+		}
+	case AgentMsgQuestionAnswer:
+		if msg.QuestionID == "" {
+			return errors.New("agent question_answer requires question_id")
+		}
+		if !msg.Cancelled && len(msg.Answers) == 0 {
+			return errors.New("agent question_answer requires answers unless cancelled")
+		}
+		if len(msg.Answers) > AgentMaxQuestionsPerRequest {
+			return fmt.Errorf("agent question_answer exceeds maximum of %d answers", AgentMaxQuestionsPerRequest)
+		}
+		for _, ans := range msg.Answers {
+			if ans.QuestionID == "" {
+				return errors.New("agent question answer requires question_id")
+			}
+			if len(ans.QuestionID) > 256 || len(ans.OtherText) > AgentMaxQuestionAnswerRunes {
+				return errors.New("agent question answer field exceeds maximum length")
+			}
+			if len(ans.Selected) > AgentMaxChoicesPerQuestion {
+				return fmt.Errorf("agent question answer exceeds maximum of %d selections", AgentMaxChoicesPerQuestion)
+			}
+			for _, sel := range ans.Selected {
+				if len(sel) > 1024 {
+					return errors.New("agent question selection exceeds maximum length")
+				}
+			}
 		}
 	case AgentMsgRollbackCheckpoint:
 		if msg.CheckpointID == "" {

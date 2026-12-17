@@ -66,6 +66,8 @@ type agentChatMessage struct {
 	additions        int
 	deletions        int
 	approval         *uibridge.AgentApprovalState
+	approvals        []*uibridge.AgentApprovalState
+	questions        []*uibridge.AgentQuestionState
 	artifacts        []uibridge.AgentArtifactState
 	escalateHint     *uibridge.AgentEscalateHintState
 }

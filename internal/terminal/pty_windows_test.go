@@ -5,7 +5,31 @@ package terminal
 import (
 	"strings"
 	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
+
+func TestBuildConPTYStartupInfoSetsStartfUseStdHandlesWithZeroStdHandles(t *testing.T) {
+	desktopPtr, err := windows.UTF16PtrFromString(`winsta0\default`)
+	if err != nil {
+		t.Fatalf("UTF16PtrFromString: %v", err)
+	}
+	siEx := buildConPTYStartupInfo(desktopPtr, nil)
+	if siEx.StartupInfo.Cb != uint32(unsafe.Sizeof(siEx)) {
+		t.Fatalf("Cb = %d, want %d", siEx.StartupInfo.Cb, unsafe.Sizeof(siEx))
+	}
+	if siEx.StartupInfo.Flags&windows.STARTF_USESTDHANDLES == 0 {
+		t.Fatalf("Flags = %#x, want STARTF_USESTDHANDLES (%#x) set", siEx.StartupInfo.Flags, windows.STARTF_USESTDHANDLES)
+	}
+	if siEx.StartupInfo.StdInput != 0 || siEx.StartupInfo.StdOutput != 0 || siEx.StartupInfo.StdErr != 0 {
+		t.Fatalf("std handles must remain zeroed for ConPTY, got in=%v out=%v err=%v",
+			siEx.StartupInfo.StdInput, siEx.StartupInfo.StdOutput, siEx.StartupInfo.StdErr)
+	}
+	if siEx.StartupInfo.Desktop != desktopPtr {
+		t.Fatal("Desktop pointer was not preserved on StartupInfoEx")
+	}
+}
 
 func TestBuildWindowsEnvBlockUppercaseOrdinalSortAndDoubleNul(t *testing.T) {
 	utf16Buf, merged := buildWindowsEnvBlock(

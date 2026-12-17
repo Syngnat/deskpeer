@@ -2,7 +2,7 @@
 
 **English** | [简体中文](agent.md)
 
-The DeskPeer desktop client bundles and supervises a managed target Agent (`deskpeer-agent.exe` on Windows, `deskpeer-agent` on macOS/Linux). Everyday desktop users do not need to manage it manually; this guide is for headless setups, the Windows service helper, NAT diagnostics, and operators.
+The DeskPeer desktop client embeds the managed target Agent directly inside the main desktop executable (`DeskPeer.exe --agent` on Windows, `DeskPeer.app/Contents/MacOS/DeskPeer --agent` on macOS, and `deskpeer --agent` on Linux desktop), with no separate `deskpeer-agent` binary or nested `DeskPeerAgent.app` bundle in desktop packages. Everyday desktop users do not need to manage it manually; this guide is for headless Linux/OpenWrt deployments, the Windows service helper, NAT diagnostics, and operators.
 
 ## Managed Agent
 
@@ -168,11 +168,11 @@ Relative paths inside the JSON file resolve relative to the config file director
 Configure or inspect the unattended PIN and external device-code access switch (`allow_external` defaults to `true`):
 
 ```sh
-echo "123456" | deskpeer-agent.exe unattended set
-deskpeer-agent.exe unattended allow-external off   # allow unattended PIN from same-account controllers only
-deskpeer-agent.exe unattended allow-external on    # allow external permanent device code + PIN connections
-deskpeer-agent.exe unattended status               # prints enabled=... allow_external=... updated_at=...
-deskpeer-agent.exe unattended disable
+echo "123456" | DeskPeer.exe --agent unattended set
+DeskPeer.exe --agent unattended allow-external off   # allow unattended PIN from same-account controllers only
+DeskPeer.exe --agent unattended allow-external on    # allow external permanent device code + PIN connections
+DeskPeer.exe --agent unattended status               # prints enabled=... allow_external=... updated_at=...
+DeskPeer.exe --agent unattended disable
 ```
 
 Both `SetPassword` and `Disable` preserve the configured `allow_external` preference.
@@ -180,20 +180,20 @@ Both `SetPassword` and `Disable` preserve the configured `allow_external` prefer
 ### Sign-in autostart (Windows)
 
 ```powershell
-deskpeer-agent.exe autostart install --config "$env:APPDATA\DeskPeer\agent.json"
-deskpeer-agent.exe autostart status
-deskpeer-agent.exe autostart uninstall
+DeskPeer.exe --agent autostart install --config "$env:APPDATA\DeskPeer\agent.json"
+DeskPeer.exe --agent autostart status
+DeskPeer.exe --agent autostart uninstall
 ```
 
 This configures `HKCU Run` for the signed-in user session only; use `DeskPeerService` below for lock-screen and UAC secure-desktop support.
 
 ## Windows Service Helper (`DeskPeerService`)
 
-Requires administrator privileges to install. `deskpeer-service.exe` runs under `LocalSystem`, launches and supervises the Agent inside the active console session (including the Windows lock screen, sign-in desktop, and UAC secure desktop), configures `SoftwareSASGeneration` for `SendSAS` (`Ctrl+Alt+Del`), supports config-change restarts and cross-desktop switching (`winsta0\Winlogon` ↔ `winsta0\Default`), and does not carry media itself.
+Requires administrator privileges to install. `deskpeer-service.exe` runs under `LocalSystem`, launches and supervises `DeskPeer.exe --agent` inside the active console session (including the Windows lock screen, sign-in desktop, and UAC secure desktop), configures `SoftwareSASGeneration` for `SendSAS` (`Ctrl+Alt+Del`), supports config-change restarts and cross-desktop switching (`winsta0\Winlogon` ↔ `winsta0\Default`), and does not carry media itself.
 
 ```powershell
-deskpeer-service.exe check --agent "C:\DeskPeer\deskpeer-agent.exe" --config "$env:APPDATA\DeskPeer\agent.json"
-deskpeer-service.exe install --agent "C:\DeskPeer\deskpeer-agent.exe" --config "$env:APPDATA\DeskPeer\agent.json"
+deskpeer-service.exe check --agent "C:\Program Files\DeskPeer\DeskPeer.exe" --config "$env:APPDATA\DeskPeer\agent.json"
+deskpeer-service.exe install --agent "C:\Program Files\DeskPeer\DeskPeer.exe" --config "$env:APPDATA\DeskPeer\agent.json"
 deskpeer-service.exe status
 deskpeer-service.exe uninstall
 ```

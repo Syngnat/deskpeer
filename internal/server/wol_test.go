@@ -189,3 +189,176 @@ func TestWakeDeviceRelaysOverWebSocketAndEnforcesIsolation(t *testing.T) {
 		t.Fatalf("missing MAC error code = %q (body=%s), want missing_mac_address", errResp.Error.Code, string(body))
 	}
 }
+
+func TestWakeDevicePrioritizesDedicatedGatewaysExcludesSelfAndReportsDiagnostics(t *testing.T) {
+	env := newTestEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	c := dpclient.New(env.http.URL)
+	if _, err := c.Login(ctx, "test@example.com", "correct-horse-battery-staple"); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	// Target PC currently bound to wireless MAC while a wired NIC candidate exists.
+	pc, err := c.CreateDevice(ctx, "Home-WinPC", "windows", "pub-pc-2", store.DeviceRoleTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wifiMAC := "AC:DE:48:11:22:33"
+	cands := []dpclient.DeviceMACCandidate{
+		{MAC: "70:85:C2:11:22:33", Interface: "以太网", IPv4: "192.168.1.10", Wired: true, Primary: false},
+		{MAC: wifiMAC, Interface: "WLAN", IPv4: "192.168.1.20", Wired: false, Primary: true},
+	}
+	if _, err := c.UpdateDevice(ctx, pc.ID, dpclient.DevicePatch{
+		MACAddress:    &wifiMAC,
+		MACCandidates: &cands,
+	}); err != nil {
+		t.Fatalf("update target mac_candidates: %v", err)
+	}
+
+	// Create two dedicated wol_relay gateways (one online, one offline) + one online peer PC.
+	routerOnline, err := c.CreateDevice(ctx, "Router-Online", "linux", "pub-r-on", store.DeviceRoleWoLRelay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CreateDevice(ctx, "Router-Offline", "linux", "pub-r-off", store.DeviceRoleWoLRelay); err != nil {
+		t.Fatal(err)
+	}
+	peerPC, err := c.CreateDevice(ctx, "Mac-Peer", "darwin", "pub-peer", store.DeviceRoleTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	connectRelay := func(dev dpclient.Device) *dpclient.SignalConn {
+		t.Helper()
+		ws, err := c.DialSignal(ctx)
+		if err != nil {
+			t.Fatalf("dial %s: %v", dev.Name, err)
+		}
+		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", dev.ID, "", protocol.ClientHelloPayload{
+			Platform:     dev.Platform,
+			DeviceName:   dev.Name,
+			Capabilities: []string{protocol.CapabilityWoLRelay},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ws.Send(ctx, hello); err != nil {
+			t.Fatalf("hello %s: %v", dev.Name, err)
+		}
+		return ws
+	}
+
+	routerWS := connectRelay(routerOnline)
+	peerWS := connectRelay(peerPC)
+	defer peerWS.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(env.server.hub.onlineWoLRelays(env.user.ID, pc.ID)) >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	peerGotReq := make(chan bool, 1)
+	go func() {
+		for {
+			recv, err := peerWS.Receive(ctx)
+			if err != nil {
+				return
+			}
+			if recv.Type != protocol.TypeWoLRequest {
+				continue
+			}
+			var p protocol.WoLRequestPayload
+			_ = recv.DecodePayload(&p)
+			select {
+			case peerGotReq <- true:
+			default:
+			}
+			reply, _ := protocol.NewEnvelope(protocol.TypeWoLResult, "", peerPC.ID, "", protocol.WoLResultPayload{
+				RequestID:      p.RequestID,
+				TargetDeviceID: p.TargetDeviceID,
+				OK:             true,
+				Method:         "udp",
+			})
+			_ = peerWS.Send(ctx, reply)
+		}
+	}()
+
+	go func() {
+		for {
+			recv, err := routerWS.Receive(ctx)
+			if err != nil {
+				return
+			}
+			if recv.Type != protocol.TypeWoLRequest {
+				continue
+			}
+			var p protocol.WoLRequestPayload
+			_ = recv.DecodePayload(&p)
+			reply, _ := protocol.NewEnvelope(protocol.TypeWoLResult, "", routerOnline.ID, "", protocol.WoLResultPayload{
+				RequestID:      p.RequestID,
+				TargetDeviceID: p.TargetDeviceID,
+				OK:             true,
+				Method:         "l2+udp",
+			})
+			_ = routerWS.Send(ctx, reply)
+			return
+		}
+	}()
+
+	// 1. With an online dedicated wol_relay, server MUST prioritize it over peerPC and report diagnostics.
+	resp, err := c.WakeDeviceWithLocalID(ctx, pc.ID, peerPC.ID, dpclient.WakeDeviceRequest{})
+	if err != nil {
+		t.Fatalf("WakeDeviceWithLocalID: %v", err)
+	}
+	if resp.RelaysTried != 1 || resp.RelaysSucceeded != 1 || len(resp.Results) != 1 {
+		t.Fatalf("expected only dedicated gateway tried, got %+v", resp)
+	}
+	if resp.Results[0].RelayDeviceID != routerOnline.ID || resp.Results[0].RelayRole != store.DeviceRoleWoLRelay {
+		t.Fatalf("expected Router-Online with wol_relay role, got %+v", resp.Results[0])
+	}
+	if len(resp.OfflineGateways) != 1 || resp.OfflineGateways[0] != "Router-Offline" {
+		t.Fatalf("expected OfflineGateways=[Router-Offline], got %v", resp.OfflineGateways)
+	}
+	if resp.TargetMACWired == nil || *resp.TargetMACWired || resp.WiredMACAvailable != "70:85:C2:11:22:33" {
+		t.Fatalf("expected wireless MAC diagnostic with wired alternative, got wired=%v alt=%q", resp.TargetMACWired, resp.WiredMACAvailable)
+	}
+	select {
+	case <-peerGotReq:
+		t.Fatal("unrelated peer PC must NOT be fanned out to while a dedicated wol_relay gateway is online")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// 2. Disconnect dedicated gateway; caller passing X-DeskPeer-Local-Device-ID=peerPC.ID must NOT self-echo.
+	routerWS.Close()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(env.server.hub.onlineWoLRelays(env.user.ID, pc.ID)) == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	selfExcludedResp, err := c.WakeDeviceWithLocalID(ctx, pc.ID, peerPC.ID, dpclient.WakeDeviceRequest{})
+	if err != nil {
+		t.Fatalf("WakeDeviceWithLocalID(self excluded): %v", err)
+	}
+	if selfExcludedResp.RelaysTried != 0 || selfExcludedResp.RelaysSucceeded != 0 {
+		t.Fatalf("expected 0 relays when only caller's own same-machine agent is online, got %+v", selfExcludedResp)
+	}
+	if len(selfExcludedResp.OfflineGateways) != 2 {
+		t.Fatalf("expected both dedicated gateways listed as offline, got %v", selfExcludedResp.OfflineGateways)
+	}
+
+	// 3. Another controller (without peerPC local ID) can still fall back to peerPC.
+	peerFallbackResp, err := c.WakeDeviceWithLocalID(ctx, pc.ID, "other-controller", dpclient.WakeDeviceRequest{})
+	if err != nil {
+		t.Fatalf("WakeDeviceWithLocalID(peer fallback): %v", err)
+	}
+	if peerFallbackResp.RelaysTried != 1 || peerFallbackResp.RelaysSucceeded != 1 || peerFallbackResp.Results[0].RelayRole != store.DeviceRoleTarget {
+		t.Fatalf("expected fallback to peerPC with target role, got %+v", peerFallbackResp)
+	}
+}

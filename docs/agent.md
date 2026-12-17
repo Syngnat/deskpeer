@@ -2,7 +2,7 @@
 
 [English](agent.en.md) | **简体中文**
 
-DeskPeer 的桌面客户端自带托管版被控进程（Windows 为 `deskpeer-agent.exe`，macOS/Linux 为 `deskpeer-agent`）。普通用户日常使用桌面客户端即可，无需手动部署；本文面向无界面部署、Windows 系统服务、网络诊断与运维人员。
+DeskPeer 的桌面客户端已将受控端合并进主程序多模式（Windows 为 `DeskPeer.exe --agent`，macOS 为 `DeskPeer.app/Contents/MacOS/DeskPeer --agent`，Linux 桌面版为 `deskpeer --agent`），不再随桌面安装包分发独立的 `deskpeer-agent` 或 `DeskPeerAgent.app`。普通用户日常使用桌面客户端即可，无需手动部署；本文面向无界面 Linux/OpenWrt 部署、Windows 系统服务、网络诊断与运维人员。
 
 ## 托管 Agent
 
@@ -168,11 +168,11 @@ deskpeer-agent doctor --nat
 可通过子命令配置或查看无人值守 PIN 与外部设备码访问开关（`allow_external` 默认为 `true`）：
 
 ```sh
-echo "123456" | deskpeer-agent.exe unattended set
-deskpeer-agent.exe unattended allow-external off   # 仅允许同账号设备使用无人值守 PIN
-deskpeer-agent.exe unattended allow-external on    # 允许外部固定设备码 + PIN 连接
-deskpeer-agent.exe unattended status               # 输出 enabled=... allow_external=... updated_at=...
-deskpeer-agent.exe unattended disable
+echo "123456" | DeskPeer.exe --agent unattended set
+DeskPeer.exe --agent unattended allow-external off   # 仅允许同账号设备使用无人值守 PIN
+DeskPeer.exe --agent unattended allow-external on    # 允许外部固定设备码 + PIN 连接
+DeskPeer.exe --agent unattended status               # 输出 enabled=... allow_external=... updated_at=...
+DeskPeer.exe --agent unattended disable
 ```
 
 `SetPassword` 与 `Disable` 会保留已配置的 `allow_external` 偏好。
@@ -180,20 +180,20 @@ deskpeer-agent.exe unattended disable
 ### 登录后自启（Windows）
 
 ```powershell
-deskpeer-agent.exe autostart install --config "$env:APPDATA\DeskPeer\agent.json"
-deskpeer-agent.exe autostart status
-deskpeer-agent.exe autostart uninstall
+DeskPeer.exe --agent autostart install --config "$env:APPDATA\DeskPeer\agent.json"
+DeskPeer.exe --agent autostart status
+DeskPeer.exe --agent autostart uninstall
 ```
 
 自启写入 `HKCU Run`，仅覆盖当前用户登录后的桌面会话；需要接管锁屏界面和管理员 UAC 弹窗时，请安装下方的 `DeskPeerService`。
 
 ## Windows 系统服务助手（`DeskPeerService`）
 
-需要管理员权限安装。`deskpeer-service.exe` 以 `LocalSystem` 运行，负责在当前活动控制台会话（包括锁屏、登录桌面和 UAC 安全桌面）中拉起并守护 Agent，支持 `SoftwareSASGeneration`（发送 `Ctrl+Alt+Del` / `SendSAS`）、跨桌面切换（`winsta0\Winlogon` ↔ `winsta0\Default`）与配置热重启；服务本身不承载音视频媒体流。
+需要管理员权限安装。`deskpeer-service.exe` 以 `LocalSystem` 运行，负责在当前活动控制台会话（包括锁屏、登录桌面和 UAC 安全桌面）中拉起并守护 `DeskPeer.exe --agent`，支持 `SoftwareSASGeneration`（发送 `Ctrl+Alt+Del` / `SendSAS`）、跨桌面切换（`winsta0\Winlogon` ↔ `winsta0\Default`）与配置热重启；服务本身不承载音视频媒体流。
 
 ```powershell
-deskpeer-service.exe check --agent "C:\DeskPeer\deskpeer-agent.exe" --config "$env:APPDATA\DeskPeer\agent.json"
-deskpeer-service.exe install --agent "C:\DeskPeer\deskpeer-agent.exe" --config "$env:APPDATA\DeskPeer\agent.json"
+deskpeer-service.exe check --agent "C:\Program Files\DeskPeer\DeskPeer.exe" --config "$env:APPDATA\DeskPeer\agent.json"
+deskpeer-service.exe install --agent "C:\Program Files\DeskPeer\DeskPeer.exe" --config "$env:APPDATA\DeskPeer\agent.json"
 deskpeer-service.exe status
 deskpeer-service.exe uninstall
 ```

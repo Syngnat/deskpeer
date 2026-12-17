@@ -262,9 +262,8 @@ fun N4AgentSessionScreen(
                     agentState = agentState,
                     onCopyText = ::copyToClipboard,
                     onRetryMessage = { viewModel.retryAgentMessage(it) },
-                    onApprovalDecision = { approvalId, decision ->
-                        viewModel.sendAgentApprovalDecision(approvalId, decision)
-                    },
+                    onApprovalDecision = { id, dec, optId -> viewModel.sendAgentApprovalDecision(id, dec, optionId = optId) },
+                    onQuestionAnswer = { qid, ans, cancel -> viewModel.sendAgentQuestionAnswer(qid, ans, cancel) },
                     onUndoCheckpoint = { cpId -> viewModel.rollbackAgentCheckpoint(cpId) },
                     onOpenDiff = {
                         showDiff = true

@@ -1014,9 +1014,9 @@ func (cs *controllerSession) renderLegacyAssistantMessage(c *ui.Context, p palet
 		cs.renderLegacyAgentMessageExtras(c, p, st.CurrentCwd, m)
 		if strings.TrimSpace(m.StatusText) != "" {
 			ui.Text(c, m.StatusText).FontSize(12).TextColor(p.TextMuted)
-		} else if m.Streaming && strings.TrimSpace(m.Text) == "" && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" {
+		} else if m.Streaming && strings.TrimSpace(m.Text) == "" && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" && !uibridge.HasInteractivePrompt(m) {
 			ui.Text(c, tr("Waiting for agent output…")).FontSize(12).TextColor(p.TextMuted)
-		} else if !m.Streaming && strings.TrimSpace(m.Text) == "" && len(m.Tools) == 0 && strings.TrimSpace(m.ErrorText) == "" && m.Approval == nil && len(m.Artifacts) == 0 {
+		} else if !m.Streaming && strings.TrimSpace(m.Text) == "" && len(m.Tools) == 0 && strings.TrimSpace(m.ErrorText) == "" && !uibridge.HasInteractivePrompt(m) && len(m.Artifacts) == 0 {
 			cs.renderLegacyAgentEmptyReplyNotice(c, p, st, m)
 		}
 		if m.ErrorText != "" {

@@ -311,3 +311,165 @@ func TestHandleWoLRequestDispatchesAndRepliesOverWS(t *testing.T) {
 		t.Fatal("timed out waiting for wol.result over WS")
 	}
 }
+
+func TestWoLRelayAuthKeepaliveRotatesAndReportsPermanentExpiry(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	var calls int
+	var expiredErr error
+	expiredCh := make(chan struct{}, 1)
+
+	guard := &agentAuthFailureGuard{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runWoLRelayAuthKeepaliveLoop(
+			ctx,
+			15*time.Millisecond,
+			10*time.Millisecond,
+			func(_ context.Context, force bool) error {
+				if !force {
+					t.Errorf("keepalive must call refreshAuth with force=true")
+				}
+				mu.Lock()
+				calls++
+				c := calls
+				mu.Unlock()
+				if c == 1 {
+					return nil
+				}
+				return &client.HTTPError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "refresh token expired"}
+			},
+			guard,
+			filepath.Join(t.TempDir(), "session.json"),
+			func(err error) {
+				mu.Lock()
+				expiredErr = err
+				mu.Unlock()
+				expiredCh <- struct{}{}
+			},
+			slog.New(slog.NewTextHandler(io.Discard, nil)),
+		)
+	}()
+
+	select {
+	case <-expiredCh:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for keepalive loop to report permanent auth expiry")
+	}
+	<-done
+
+	mu.Lock()
+	defer mu.Unlock()
+	if calls < 4 {
+		t.Fatalf("expected 1 successful rotation + 3 consecutive 401s, got %d calls", calls)
+	}
+	if expiredErr == nil {
+		t.Fatal("expected non-nil auth expired error")
+	}
+}
+
+func TestAutoReportMACSelfHealsVirtualAndStaleWiFiPreservesManual(t *testing.T) {
+	t.Setenv("DESKPEER_WOL_RELAY", "0")
+	t.Setenv("DESKPEER_WOL_MAC", "")
+
+	wiredAndWiFi := []client.DeviceMACCandidate{
+		{MAC: "70:85:C2:11:22:33", Interface: "以太网", IPv4: "192.168.1.10", Wired: true, Primary: true},
+		{MAC: "AC:DE:48:44:55:66", Interface: "WLAN", IPv4: "192.168.1.20", Wired: false, Primary: false},
+	}
+	unpluggedWired := []client.DeviceMACCandidate{
+		{MAC: "70:85:C2:11:22:33", Interface: "以太网", IPv4: "", Wired: true, Primary: true},
+		{MAC: "AC:DE:48:44:55:66", Interface: "WLAN", IPv4: "192.168.1.20", Wired: false, Primary: false},
+	}
+
+	// Virtual OUI auto-heals.
+	if !shouldAutoUpgradeMAC("00:50:56:AA:BB:CC", wiredAndWiFi, "") {
+		t.Fatal("known virtual OUI MAC should auto-upgrade")
+	}
+	// Stale local Wi-Fi MAC auto-upgrades when an active wired NIC with IPv4 is present.
+	if !shouldAutoUpgradeMAC("AC:DE:48:44:55:66", wiredAndWiFi, "") {
+		t.Fatal("stale local Wi-Fi MAC should auto-upgrade to active wired Ethernet")
+	}
+	// Stale local Wi-Fi MAC does NOT auto-upgrade when wired NIC has no IPv4.
+	if shouldAutoUpgradeMAC("AC:DE:48:44:55:66", unpluggedWired, "") {
+		t.Fatal("local Wi-Fi MAC must not auto-upgrade to an unplugged wired NIC without IPv4")
+	}
+	// Manual non-local MAC override is preserved even with active wired NIC.
+	if shouldAutoUpgradeMAC("AA:BB:CC:DD:EE:FF", wiredAndWiFi, "") {
+		t.Fatal("manual user MAC override must not be overwritten")
+	}
+}
+
+func TestRefreshAutoReportMACSkipsUnchangedAndUpdatesOnNewWiredNIC(t *testing.T) {
+	t.Setenv("DESKPEER_WOL_RELAY", "0")
+	t.Setenv("DESKPEER_WOL_MAC", "")
+
+	var mu sync.Mutex
+	var getCalls, patchCalls int
+	currentMAC := "AC:DE:48:44:55:66"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/devices/dev-1":
+			getCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":          "dev-1",
+				"mac_address": currentMAC,
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/devices/dev-1":
+			patchCalls++
+			var body struct {
+				MACAddress *string `json:"mac_address"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.MACAddress != nil {
+				currentMAC = *body.MACAddress
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "dev-1", "mac_address": currentMAC})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	detected := []wol.DetectedMAC{
+		{MAC: "AC:DE:48:44:55:66", Interface: "WLAN", IPv4: "192.168.1.20", Wired: false, Primary: true},
+	}
+	a := &agent{
+		client:       client.New(srv.URL),
+		log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		detectMACsFn: func() []wol.DetectedMAC { return detected },
+	}
+
+	// Initial report records Wi-Fi candidate.
+	a.maybeAutoReportMAC(context.Background(), client.Device{ID: "dev-1", MACAddress: "AC:DE:48:44:55:66"})
+	mu.Lock()
+	initialPatches := patchCalls
+	mu.Unlock()
+
+	// Unchanged candidates on reconnect -> zero HTTP calls.
+	a.refreshAutoReportMAC(context.Background(), "dev-1")
+	mu.Lock()
+	if getCalls != 0 || patchCalls != initialPatches {
+		mu.Unlock()
+		t.Fatalf("expected 0 HTTP calls when NICs unchanged, got get=%d patch=%d", getCalls, patchCalls)
+	}
+	mu.Unlock()
+
+	// Wired NIC plugged in -> reconnect refreshes and upgrades saved Wi-Fi MAC to wired MAC.
+	detected = []wol.DetectedMAC{
+		{MAC: "70:85:C2:11:22:33", Interface: "以太网", IPv4: "192.168.1.10", Wired: true, Primary: true},
+		{MAC: "AC:DE:48:44:55:66", Interface: "WLAN", IPv4: "192.168.1.20", Wired: false, Primary: false},
+	}
+	a.refreshAutoReportMAC(context.Background(), "dev-1")
+	mu.Lock()
+	defer mu.Unlock()
+	if getCalls != 1 || currentMAC != "70:85:C2:11:22:33" {
+		t.Fatalf("expected refresh to upgrade MAC to wired; getCalls=%d currentMAC=%q", getCalls, currentMAC)
+	}
+}

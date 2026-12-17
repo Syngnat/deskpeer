@@ -555,7 +555,13 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 			case svc.Interrogate:
 				changes <- request.CurrentStatus
 			case svc.Stop, svc.Shutdown:
+				if h.log != nil {
+					h.log.Info("service stopping", "cmd", request.Cmd)
+				}
 				stopAndWait()
+				if h.log != nil {
+					h.log.Info("service stopped", "cmd", request.Cmd)
+				}
 				return false, 0
 			}
 		}
