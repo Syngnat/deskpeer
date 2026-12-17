@@ -67,21 +67,6 @@ func TestStripWindowsVerbatimPrefixAndContainment(t *testing.T) {
 		t.Fatal("different drive letter must be rejected")
 	}
 
-	// Codex config.toml verbatim path + Unicode escapes.
-	tomlCases := []struct {
-		line string
-		want string
-	}{
-		{`[projects.'\\?\C:\Users\Alice\repo']`, `C:\Users\Alice\repo`},
-		{`[projects."\\\\?\\C:\\Users\\Alice\\repo"]`, `C:\Users\Alice\repo`},
-		{`[projects."/Users/alice/\u4E2D\u6587/\U0001F680"]`, "/Users/alice/中文/🚀"},
-	}
-	for _, tc := range tomlCases {
-		got, ok := parseTOMLProjectHeader(tc.line)
-		if !ok || got != tc.want {
-			t.Errorf("parseTOMLProjectHeader(%q) = (%q, %v), want (%q, true)", tc.line, got, ok, tc.want)
-		}
-	}
 }
 
 func TestClaudeParserMultiBlockDedupNoDuplicateTextOrThinking(t *testing.T) {

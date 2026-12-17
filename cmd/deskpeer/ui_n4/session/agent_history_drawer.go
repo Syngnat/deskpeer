@@ -28,6 +28,16 @@ func renderAgentHistoryDrawer(c *ui.Context, tok styles.Tokens, ag uibridge.Agen
 		allWorkspaces,
 		ag.HistoryOrigin,
 		ag.HistoryQuery,
+		ag.ArchiveFilter,
+	)
+	archiveStats := uibridge.FilterAgentHistory(
+		ag.RecentSessions,
+		ag.SelectedAgentID,
+		ag.CurrentCwd,
+		true,
+		"",
+		"",
+		ag.ArchiveFilter,
 	)
 
 	kit.SideDrawerOverlay(c, tok, act.Translate("Recent sessions"), 440, aAct.ToggleHistory, func() {
@@ -52,6 +62,10 @@ func renderAgentHistoryDrawer(c *ui.Context, tok styles.Tokens, ag uibridge.Agen
 				{Label: curLabel},
 				{Label: allLabel},
 			}, ag.HistoryScope, true, true, reduceMotion, aAct.SetHistoryScope)
+		}
+
+		if archiveStats.ArchivedCount > 0 || uibridge.NormalizeAgentArchiveFilter(ag.ArchiveFilter) != "active" {
+			renderAgentHistoryArchiveFilter(c, tok, ag, filtered, act, reduceMotion)
 		}
 
 		showOriginFilters := strings.EqualFold(ag.SelectedAgentID, "agy") ||
@@ -154,7 +168,7 @@ func renderAgentHistoryEmpty(
 			}, func() { aAct.SetHistoryScope(1) })
 			return
 		}
-		if ag.HistoryOrigin != "" || strings.TrimSpace(ag.HistoryQuery) != "" {
+		if ag.HistoryOrigin != "" || strings.TrimSpace(ag.HistoryQuery) != "" || uibridge.NormalizeAgentArchiveFilter(ag.ArchiveFilter) != "active" {
 			ui.Text(c, act.Translate("No matching sessions.")).FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
 			kit.KeycapButton(c, tok, act.Translate("Reset filters"), kit.ButtonOpts{
 				Key:          "hist-reset-filters",
@@ -162,6 +176,7 @@ func renderAgentHistoryEmpty(
 				ReduceMotion: reduceMotion,
 			}, func() {
 				aAct.SetHistoryOrigin("")
+				aAct.SetArchiveFilter("active")
 				aAct.ChangeHistoryQuery("")
 			})
 			return
@@ -193,13 +208,16 @@ func renderAgentHistoryRow(
 		originTone = styles.ToneSuccess
 	}
 
-	ui.Box(c).Key("hist-"+h.AgentID+"-"+h.ConversationID).WidthPercent(100).Children(func() {
+	ui.Box(c).Key("hist-" + h.AgentID + "-" + h.ConversationID).WidthPercent(100).Children(func() {
 		kit.ListRow(c, tok, title, active, func() {
 			aAct.SelectHistory(h.AgentID, h.ConversationID)
 		}, func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, title).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
+					if h.Archived {
+						kit.StatusPill(c, tok, act.Translate("Archived"), styles.ToneNeutral, false)
+					}
 					kit.StatusPill(c, tok, originLabel, originTone, false)
 				})
 				meta := uibridge.ShortPathLabel(h.Cwd)

@@ -22,8 +22,12 @@ func (cs *controllerSession) renderLegacyAgentProjectSidebar(c *ui.Context, p pa
 		st.RecentSessions,
 		st.HistoryOrigin,
 		st.SidebarQuery,
+		uibridge.AgentProjectTreeOptions{
+			ArchiveFilter: st.ArchiveFilter,
+			HideEmpty:     st.SidebarHideEmpty,
+		},
 	)
-	histStats := uibridge.FilterAgentHistory(st.RecentSessions, st.SelectedAgentID, st.CurrentCwd, true, "", "")
+	histStats := uibridge.FilterAgentHistory(st.RecentSessions, st.SelectedAgentID, st.CurrentCwd, true, "", "", st.ArchiveFilter)
 	showOrigin := strings.EqualFold(st.SelectedAgentID, "agy") ||
 		histStats.ClientCount > 0 ||
 		(histStats.CLICount > 0 && histStats.ClientCount > 0)
@@ -43,6 +47,16 @@ func (cs *controllerSession) renderLegacyAgentProjectSidebar(c *ui.Context, p pa
 				}
 				legacyAgentIconOnlyButton(c, p, icons.Folder, tr("Browse workspaces"), false, false, 24, cs.toggleAgentDirPicker)
 				legacyAgentIconOnlyButton(c, p, icons.Refresh, tr("Refresh catalog"), false, false, 24, cs.refreshAgentCatalog)
+				showEmpty := !st.SidebarHideEmpty
+				emptyIcon := icons.Eye
+				emptyTip := tr("Hide empty workspaces")
+				if st.SidebarHideEmpty {
+					emptyIcon = icons.EyeOff
+					emptyTip = tr("Show empty workspaces")
+				}
+				legacyAgentIconOnlyButton(c, p, emptyIcon, emptyTip, st.SidebarHideEmpty, false, 24, func() {
+					cs.setAgentSidebarShowEmpty(!showEmpty)
+				})
 			})
 
 			if st.CanManageRoots && st.SidebarAddRootOpen {
@@ -57,6 +71,8 @@ func (cs *controllerSession) renderLegacyAgentProjectSidebar(c *ui.Context, p pa
 					OnChange:    func() { cs.setAgentSidebarQuery(q) },
 				}).WidthPercent(100)
 			})
+
+			renderLegacyAgentSidebarFilters(c, p, st, cs)
 
 			if showOrigin {
 				ui.Row(c).WidthPercent(100).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -86,6 +102,15 @@ func (cs *controllerSession) renderLegacyAgentProjectSidebar(c *ui.Context, p pa
 				Children(func() {
 					ui.Column(c).WidthPercent(100).Gap(6).Padding(2, 14, 8, 0).Children(func() {
 						if len(groups) == 0 {
+							if st.SidebarHideEmpty || uibridge.NormalizeAgentArchiveFilter(st.ArchiveFilter) != "active" || strings.TrimSpace(st.SidebarQuery) != "" {
+								tText(c, "No matching workspaces.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted).Padding(6, 4)
+								legacyAgentIconButton(c, p, 0, tr("Reset filters"), agentBtnSubtle, false, 26, func() {
+									cs.setAgentSidebarShowEmpty(true)
+									cs.setAgentArchiveFilter("active")
+									cs.setAgentSidebarQuery("")
+								})
+								return
+							}
 							tText(c, "No workspaces yet. Click + above to add a folder.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted).Padding(6, 4)
 							return
 						}
@@ -193,6 +218,10 @@ func (cs *controllerSession) renderLegacySidebarProjectGroup(c *ui.Context, p pa
 			if title == "" {
 				title = h.ConversationID
 			}
+			tooltip := title
+			if h.Archived {
+				tooltip = title + " · " + tr("Archived")
+			}
 			age := uibridge.FormatRelativeAge(h.UpdatedAt, nowSec)
 			if age == "" {
 				age = h.UpdatedLabel
@@ -208,13 +237,16 @@ func (cs *controllerSession) renderLegacySidebarProjectGroup(c *ui.Context, p pa
 			row := ui.ButtonBase(c).
 				Key("legacy-sb-sess-"+h.AgentID+"-"+h.ConversationID).
 				Label(title).
-				Tooltip(title).
+				Tooltip(tooltip).
 				WidthPercent(100).Height(25).Padding(0, 8, 0, 22).Gap(6).Radius(6).Background(bg).AlignItems(ui.Center)
 			if !active && row.Hovered() {
 				row.Background(p.SurfaceHover)
 			}
 			row.Children(func() {
 				ui.Text(c, title).FontSize(12).FontWeight(weight).TextColor(rowFG).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+				if h.Archived {
+					ui.Icon(c, icons.SVG(icons.FileArchive)).Size(11, 11).TextColor(p.TextMuted).Shrink(0)
+				}
 				if age != "" {
 					ui.Text(c, age).FontSize(11).TextColor(p.TextMuted).Shrink(0)
 				}

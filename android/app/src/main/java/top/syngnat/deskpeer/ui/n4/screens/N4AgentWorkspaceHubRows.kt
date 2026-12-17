@@ -116,6 +116,14 @@ internal fun N4AgentHubProjectSection(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (item.archived) {
+                    Text(
+                        text = stringResource(R.string.agent_history_filter_archived),
+                        color = n4.stageAccent,
+                        fontSize = N4TokensGen.TextXs,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
                 if (age.isNotEmpty()) {
                     Text(
                         text = age,

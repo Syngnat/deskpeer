@@ -3284,13 +3284,16 @@ struct DeskPeerCoreVerify {
           "default_cwd":"/workspace",
           "discovered_workspaces":[{"path":"/workspace/repo","agent_ids":["claude"],"allowed":true,"session_count":3,"last_used_at":1765001000}],
           "can_manage_roots":true,
-          "recent_sessions":[{"agent_id":"claude","cwd":"/workspace","conversation_id":"c1","title":"Native","source":"native"}]
+          "recent_sessions":[{"agent_id":"claude","cwd":"/workspace","conversation_id":"c1","title":"Native","source":"native","archived":true}]
         }
         """.utf8))
         expect(richCat.canManageRoots, "AgentCatalog decodes can_manage_roots")
         expect(richCat.discoveredWorkspaces.count == 1, "AgentCatalog decodes discovered_workspaces")
         expect(richCat.discoveredWorkspaces[0].sessionCount == 3, "AgentDiscoveredWorkspace decodes session_count")
         expect(richCat.recentSessions[0].source == "native", "AgentHistoryItem decodes source")
+        expect(richCat.recentSessions[0].archived, "AgentHistoryItem decodes archived")
+        let legacyHistory = try Wire.decoder.decode(AgentHistoryItem.self, from: Data(#"{"agent_id":"claude","cwd":"/workspace","conversation_id":"legacy"}"#.utf8))
+        expect(!legacyHistory.archived, "AgentHistoryItem defaults archived=false for legacy hosts")
 
         let refreshWire = try Wire.encoder.encode(AgentMessage(type: AgentMessage.typeCatalog, requestId: "r1", refresh: true))
         let refreshMsg = try Wire.decoder.decode(AgentMessage.self, from: refreshWire)
@@ -4931,10 +4934,11 @@ struct DeskPeerCoreVerify {
     static func verifyAgentProjectTree() {
         let st = AgentSessionState(
             catalogLoaded: true,
-            allowedRoots: ["/Users/alice", "/Users/alice/work/deskpeer"],
+            allowedRoots: ["/Users/alice", "/Users/alice/work/deskpeer", "/Users/alice/work/cross-agent-root"],
             discoveredWorkspaces: [
                 AgentDiscoveredWorkspace(path: "/Users/alice/work/deskpeer", agentIds: ["agy"], allowed: true, sessionCount: 2, lastUsedAt: 200),
                 AgentDiscoveredWorkspace(path: "/Users/alice/work/gonavi", agentIds: ["agy"], allowed: true, sessionCount: 1, lastUsedAt: 300),
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/other", agentIds: ["codex"], allowed: true, sessionCount: 1, lastUsedAt: 700),
             ],
             canManageRoots: true,
             recentSessions: [
@@ -4951,12 +4955,76 @@ struct DeskPeerCoreVerify {
         expect(groups.count == 2, "AgentProjectTreeBuilder hides umbrella home root and filters by selected agent")
         expect(groups[0].name == "deskpeer" && groups[0].isCurrent && groups[0].sessions.map(\.conversationId) == ["c1", "c2"], "current project pinned first with sorted sessions")
         expect(groups[1].name == "gonavi" && groups[1].sessions.map(\.conversationId) == ["c3"], "second project grouped cleanly")
+        expect(!groups.contains(where: { $0.name == "other" || $0.name == "cross-agent-root" }), "selected agent sidebar excludes other agent and global allowed roots")
 
         let cliOnly = AgentProjectTreeBuilder.build(state: st, originFilter: "cli")
         expect(cliOnly.first?.sessions.map(\.conversationId) == ["c2"], "originFilter cli keeps only CLI sessions")
 
         let searched = AgentProjectTreeBuilder.build(state: st, query: "GoNavi")
         expect(searched.count == 1 && searched[0].name == "gonavi", "query filters projects and sessions")
+
+        let emptyAgy = AgentSessionState(
+            catalogLoaded: true,
+            allowedRoots: ["/Users/alice/work/alpha", "/Users/alice/work/beta"],
+            discoveredWorkspaces: [],
+            selectedAgentId: "agy"
+        )
+        expect(AgentProjectTreeBuilder.build(state: emptyAgy).map(\.name) == ["alpha", "beta"], "allowed roots used as fallback when selected agent has no projects")
+
+        let otherAgentOnly = AgentSessionState(
+            catalogLoaded: true,
+            allowedRoots: ["/Users/alice/work/alpha", "/Users/alice/work/beta"],
+            discoveredWorkspaces: [
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/other", agentIds: ["codex"], allowed: true, sessionCount: 1, lastUsedAt: 700),
+            ],
+            selectedAgentId: "agy"
+        )
+        expect(AgentProjectTreeBuilder.build(state: otherAgentOnly).isEmpty, "allowed roots do not leak when another agent has discovered workspaces")
+
+        let umbrella = AgentSessionState(
+            catalogLoaded: true,
+            discoveredWorkspaces: [
+                AgentDiscoveredWorkspace(path: "/Users/alice", agentIds: ["claude"], allowed: true, sessionCount: 0, lastUsedAt: 0),
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/deskpeer", agentIds: ["claude"], allowed: true, sessionCount: 1, lastUsedAt: 100),
+            ],
+            selectedAgentId: "claude"
+        )
+        expect(AgentProjectTreeBuilder.build(state: umbrella).map(\.name) == ["deskpeer"], "empty umbrella parent hidden even when agent matches")
+
+        let archiveState = AgentSessionState(
+            catalogLoaded: true,
+            allowedRoots: ["/Users/alice/work/active", "/Users/alice/work/empty"],
+            discoveredWorkspaces: [
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/active", agentIds: ["codex"], allowed: true, sessionCount: 1, lastUsedAt: 200),
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/empty", agentIds: ["codex"], allowed: true, sessionCount: 0, lastUsedAt: 0),
+            ],
+            recentSessions: [
+                AgentHistoryItem(agentId: "codex", cwd: "/Users/alice/work/active", conversationId: "active-1", title: "Active", updatedAt: 300),
+                AgentHistoryItem(agentId: "codex", cwd: "/Users/alice/work/old", conversationId: "archived-1", title: "Archived", updatedAt: 250, archived: true),
+            ],
+            selectedAgentId: "codex",
+            selectedCwd: "/Users/alice/work/active"
+        )
+        expect(AgentProjectTreeBuilder.build(state: archiveState).map(\.name) == ["active", "empty"], "default tree shows active workspaces and hides archived ones")
+        expect(AgentProjectTreeBuilder.build(state: archiveState, hideEmptyWorkspaces: true).map(\.name) == ["active"], "hideEmptyWorkspaces removes zero-session workspaces")
+        expect(AgentProjectTreeBuilder.build(state: archiveState, archiveFilter: "archived").map(\.name) == ["old"], "archiveFilter archived shows only archived sessions")
+        expect(Set(AgentProjectTreeBuilder.build(state: archiveState, archiveFilter: "all").map(\.name)) == Set(["active", "empty", "old"]), "archiveFilter all merges active, archived, and discovered workspaces")
+        let knownSessionCountState = AgentSessionState(
+            catalogLoaded: true,
+            discoveredWorkspaces: [
+                AgentDiscoveredWorkspace(path: "/Users/alice/work/has-history", agentIds: ["codex"], allowed: true, sessionCount: 3),
+            ],
+            selectedAgentId: "codex"
+        )
+        expect(
+            AgentProjectTreeBuilder.build(state: knownSessionCountState, hideEmptyWorkspaces: true).map(\.name) == ["has-history"],
+            "hideEmptyWorkspaces keeps workspaces with known sessions even when rows are not loaded"
+        )
+        let mergedCatalog = AgentHistoryMerge.mergeCatalog(
+            [AgentHistoryItem(agentId: "codex", cwd: "/Users/alice/work/active", conversationId: "active-1", title: "Active")],
+            existing: [AgentHistoryItem(agentId: "codex", cwd: "/Users/alice/work/old", conversationId: "archived-1", title: "Archived", archived: true)]
+        )
+        expect(mergedCatalog.count == 2 && mergedCatalog.contains(where: { $0.archived && $0.conversationId == "archived-1" }), "catalog merge preserves archived history rows")
 
         expect(AgentProjectTreeBuilder.currentConversationTitle(state: st) == "Continue Open Code Session", "currentConversationTitle resolves active history title")
         expect(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 100_000 - 30, nowSec: 100_000) == "now", "relative age now")

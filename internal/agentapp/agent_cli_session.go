@@ -553,7 +553,7 @@ func (s *liveSession) sendAgentCatalog(requestID string, forceRefresh bool) {
 	cancel()
 	var history []protocol.AgentHistoryItem
 	if !s.isExternalGuest() {
-		history = s.agent.agentHistoryStore().ListWithNative(policy, "", agentcli.MaxCatalogHistoryItems)
+		history = s.agent.agentHistoryStore().ListActiveWithNative(policy, "", agentcli.MaxCatalogHistoryItems)
 	}
 	catalog := agentcli.BuildCatalogWithWorkspaces(policy, detected, history, discovered, canManage, canManage)
 	if len(rawPolicy.AllowedRoots) == 0 && len(catalog.DiscoveredWorkspaces) > 0 && catalog.DiscoveredWorkspaces[0].Allowed {
@@ -736,7 +736,7 @@ func fitAgentHistoryToFrame(items []protocol.AgentHistoryItem, requestID, agentI
 		if nextLen == len(out) {
 			nextLen--
 		}
-		out = out[:nextLen]
+		out = agentcli.CapHistoryPreservingArchive(out, nextLen)
 	}
 	return out
 }

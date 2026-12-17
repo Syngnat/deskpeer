@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.39
+
+### 中文
+
+- **修复**：Agent CLI 左侧项目树现在只显示当前选中 Agent 的工作区，不再把历史目录、主目录或内部临时目录当成项目，解决侧栏出现大量空工作区的问题。
+- **新增**：工作区树新增归档过滤与空工作区显隐开关；可按当前 Agent 单独筛选查看归档会话，也可手动隐藏或恢复零会话工作区。
+- **新增**：支持读取 Codex 归档会话（含压缩记录），可在 DeskPeer 中筛选并打开查看历史对话。
+- **优化**：兼容 Codex 按账号保存的工作区根目录，同时让活动会话优先加载，避免归档会话挤占常用会话列表。
+- **优化**：桌面 12T、N4 与 Android、iOS 的项目树和历史过滤保持一致，并完成中英文界面适配。
+
+#### 技术细节
+
+- Agent 工作区隔离与归档过滤（L-188）：移除 Codex `config.toml [projects.*]` 信任表扫描与 `runtime_workspace_roots` 项目导入，新增 `.codex-global-state.json` owner-scoped roots 解析；原生发现统一过滤用户主目录、CLI 隐藏状态目录与 Claude `scratch-workspaces`；Go `uibridge.BuildAgentProjectTree`、Android `AgentProjectTree.kt`、iOS `AgentProjectTree.swift` 同步按 `selectedAgentID` 隔离 discovered workspaces，并仅在无 discovered workspaces 时回退 `allowed_roots`；`AgentHistoryItem` 三端新增 `archived` 字段，Codex SQLite 按活动/归档两路独立限额查询并与 `archived_sessions/*.jsonl` / `*.jsonl.zst` 有界解码结果合并去重（恢复时优先 SQLite 索引），catalog 走 `ListActiveWithNative` 并在合并原生归档状态后过滤，`history_list` 与 frame 裁剪保留活跃/归档配额；空工作区过滤仅隐藏 `SessionCount == 0` 的非当前工作区；客户端刷新 catalog 时合并保留已缓存归档行，避免归档视图被清空；桌面 `ui-prefs.json` 持久化空工作区与归档过滤偏好，新增三端模型、项目树、UI 与 i18n 回归测试。
+
+### English
+
+- **Fixed**: The Agent CLI project sidebar now scopes workspaces to the selected agent and no longer treats history folders, the home directory, or temporary internal folders as projects, eliminating dozens of empty workspaces.
+- **Added**: Active, Archived, and All filters plus a toggle to show or hide empty workspaces in the project tree; archived conversations can be filtered per agent, and zero-session workspaces can be hidden or restored manually.
+- **Added**: Codex archived conversations (including compressed rollout files) can now be discovered, filtered, and opened in DeskPeer.
+- **Improved**: Codex account-scoped workspace roots are supported, while active conversations load first so archived ones do not crowd out recent work.
+- **Improved**: Desktop 12T/N4 and Android/iOS now share the same project-tree and history filter behavior, with localized controls.
+
+#### Technical Details
+
+- Agent workspace isolation and archive filtering (L-188): removed Codex `config.toml [projects.*]` trust-registry scanning and `runtime_workspace_roots` project imports; added owner-scoped roots parsing in `.codex-global-state.json`; filtered the user home directory, hidden CLI state directories, and Claude `scratch-workspaces` during native discovery; aligned Go `uibridge.BuildAgentProjectTree`, Android `AgentProjectTree.kt`, and iOS `AgentProjectTree.swift` to scope discovered workspaces by `selectedAgentID` and fall back to `allowed_roots` only when no discovered workspaces are reported; added `archived` to `AgentHistoryItem` across Go/Kotlin/Swift; Codex SQLite now queries active and archived rows with separate bounded limits and merges them with bounded decoding of `archived_sessions/*.jsonl` / `*.jsonl.zst` rollouts (preferring SQLite transcripts on restore); catalog uses `ListActiveWithNative` and filters after merging native archive state, while `history_list` and frame fitting preserve balanced active/archived quotas; hide-empty only hides non-current workspaces with `SessionCount == 0`; clients retain cached archived rows across catalog refreshes; desktop persists empty-workspace and archive filters in `ui-prefs.json`; added model, tree, UI, and i18n regression tests across desktop and mobile.
+
 ## 0.1.38
 
 ### 中文

@@ -37,6 +37,7 @@ type nativeDiscoveryResult struct {
 	workspaces     map[string]*workspaceAccum
 	sessions       []protocol.AgentHistoryItem
 	explicitTitles map[string]string
+	home           string
 }
 
 func newNativeDiscoveryResult() *nativeDiscoveryResult {
@@ -65,6 +66,9 @@ func (r *nativeDiscoveryResult) setExplicitTitle(agentID, convID, title string) 
 func (r *nativeDiscoveryResult) addWorkspace(rawPath, agentID, sessionID string, ts int64) {
 	canon, ok := canonicalExistingDir(rawPath)
 	if !ok {
+		return
+	}
+	if isIgnoredNativeWorkspace(r.home, canon) {
 		return
 	}
 	key := pathDedupKey(canon)
@@ -154,6 +158,17 @@ func DiscoverNativeWorkspacesForHome(home string, policy Policy) []protocol.Agen
 // conversations under home, strictly filtering every session to
 // policy.AllowedRoots. Sessions outside AllowedRoots are never returned.
 func DiscoverNativeSessions(home string, policy Policy, agentID string, limit int) []protocol.AgentHistoryItem {
+	return discoverNativeSessions(home, policy, agentID, limit, true)
+}
+
+// DiscoverActiveNativeSessions is the catalog variant of DiscoverNativeSessions
+// that omits archived conversations so the default tree stays focused on active
+// work. Archived rows are fetched on demand through history_list.
+func DiscoverActiveNativeSessions(home string, policy Policy, agentID string, limit int) []protocol.AgentHistoryItem {
+	return discoverNativeSessions(home, policy, agentID, limit, false)
+}
+
+func discoverNativeSessions(home string, policy Policy, agentID string, limit int, includeArchived bool) []protocol.AgentHistoryItem {
 	home = strings.TrimSpace(home)
 	if home == "" || len(policy.AllowedRoots) == 0 {
 		return nil
@@ -162,7 +177,7 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 		limit = MaxHistoryItems
 	}
 	filterAgent := strings.ToLower(strings.TrimSpace(agentID))
-	res := scanNativeHomeForAgent(home, filterAgent, false, true)
+	res := scanNativeHomeForAgent(home, filterAgent, false, true, includeArchived)
 	if len(res.sessions) == 0 {
 		return nil
 	}
@@ -181,6 +196,9 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 		if err != nil {
 			continue
 		}
+		if isIgnoredNativeWorkspace(res.home, realCwd) {
+			continue
+		}
 		item.Cwd = realCwd
 		item.Title = sanitizeHistoryTitle(item.Title)
 		item.Source = HistorySourceNative
@@ -190,6 +208,7 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 			item.Title = exp
 		}
 		if prev, ok := dedup[k]; ok {
+			archived := prev.Archived || item.Archived
 			if item.UpdatedAt > prev.UpdatedAt {
 				if item.Title == "" {
 					item.Title = prev.Title
@@ -197,6 +216,7 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 				if item.Origin == "" {
 					item.Origin = prev.Origin
 				}
+				item.Archived = archived
 				dedup[k] = item
 			} else {
 				if prev.Title == "" && item.Title != "" {
@@ -205,6 +225,7 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 				if prev.Origin == "" && item.Origin != "" {
 					prev.Origin = item.Origin
 				}
+				prev.Archived = archived
 				dedup[k] = prev
 			}
 			if exp := res.explicitTitles[k]; exp != "" {
@@ -225,7 +246,7 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 	if filterAgent == "" {
 		out = capHistoryBalanced(out, limit)
 	} else if len(out) > limit {
-		out = out[:limit]
+		out = CapHistoryPreservingArchive(out, limit)
 	}
 	if len(out) == 0 {
 		return nil
@@ -234,19 +255,23 @@ func DiscoverNativeSessions(home string, policy Policy, agentID string, limit in
 }
 
 func scanNativeHome(home string, wantWorkspaces, wantSessions bool) *nativeDiscoveryResult {
-	return scanNativeHomeForAgent(home, "", wantWorkspaces, wantSessions)
+	return scanNativeHomeForAgent(home, "", wantWorkspaces, wantSessions, wantSessions)
 }
 
-func scanNativeHomeForAgent(home, filterAgent string, wantWorkspaces, wantSessions bool) *nativeDiscoveryResult {
+func scanNativeHomeForAgent(home, filterAgent string, wantWorkspaces, wantSessions, includeArchived bool) *nativeDiscoveryResult {
 	res := newNativeDiscoveryResult()
+	res.home = strings.TrimSpace(home)
 	agent := strings.ToLower(strings.TrimSpace(filterAgent))
 	scanAll := wantWorkspaces || agent == ""
 	if err := withConsoleUserImpersonation(func() error {
+		if canonHome, ok := canonicalExistingDir(home); ok {
+			res.home = canonHome
+		}
 		if scanAll || agent == KindClaude {
 			scanClaudeMetadata(home, res, wantWorkspaces, wantSessions)
 		}
 		if scanAll || agent == KindCodex {
-			scanCodexMetadata(home, res, wantWorkspaces, wantSessions)
+			scanCodexMetadata(home, res, wantWorkspaces, wantSessions, includeArchived)
 		}
 		if scanAll || agent == KindAgy {
 			scanAntigravityMetadata(home, res, wantWorkspaces, wantSessions)
@@ -262,6 +287,60 @@ func scanNativeHomeForAgent(home, filterAgent string, wantWorkspaces, wantSessio
 		return newNativeDiscoveryResult()
 	}
 	return res
+}
+
+var nativeAgentStateDirNames = []string{
+	".codex",
+	".claude",
+	".gemini",
+	".grok",
+	".dsh",
+	".deepseek",
+	".antigravity",
+}
+
+// isIgnoredNativeWorkspace filters non-project locations that Agent CLIs write
+// into metadata: the user's own home directory, hidden CLI state directories,
+// and Claude Desktop scratch workspaces. These are never project workspaces
+// even though they can appear in config, session, or history records. Both
+// inputs are expected to be cleaned absolute paths; callers canonicalize them
+// while already running under console-user impersonation.
+func isIgnoredNativeWorkspace(home, rawPath string) bool {
+	home = strings.TrimSpace(stripWindowsVerbatimPrefix(home))
+	target := strings.TrimSpace(stripWindowsVerbatimPrefix(rawPath))
+	if home == "" || target == "" {
+		return false
+	}
+	if pathDedupKey(home) == pathDedupKey(target) {
+		return true
+	}
+	for _, name := range nativeAgentStateDirNames {
+		if isPathWithinRootForOS(runtime.GOOS, filepath.Join(home, name), target) {
+			return true
+		}
+	}
+	normalized := strings.ReplaceAll(target, `\`, "/")
+	for _, part := range strings.Split(normalized, "/") {
+		if strings.EqualFold(part, "scratch-workspaces") {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalNativeHome(home string) string {
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return ""
+	}
+	resolved := stripWindowsVerbatimPrefix(home)
+	_ = withConsoleUserImpersonation(func() error {
+		if canon, ok := canonicalExistingDir(home); ok {
+			resolved = canon
+		}
+		return nil
+	})
+	return resolved
 }
 
 type claudeNativeSession struct {
@@ -629,7 +708,22 @@ func scanBoundedHeadLines(path string, maxBytes int64, maxLines int, fn func(lin
 		return
 	}
 	defer f.Close()
-	br := bufio.NewReaderSize(io.LimitReader(f, maxBytes), 32*1024)
+	var reader io.Reader = io.LimitReader(f, maxBytes)
+	if isZstdPath(path) {
+		compressedLimit := max(maxBytes, int64(zstdHeaderCompressedBytes))
+		reader = io.LimitReader(f, compressedLimit)
+		dec, err := newZstdReader(reader)
+		if err != nil {
+			return
+		}
+		defer dec.Close()
+		reader = io.LimitReader(dec, maxBytes)
+	}
+	scanBoundedHeadLinesReader(reader, maxLines, fn)
+}
+
+func scanBoundedHeadLinesReader(r io.Reader, maxLines int, fn func(line []byte) bool) {
+	br := bufio.NewReaderSize(r, 32*1024)
 	for i := 0; i < maxLines; i++ {
 		line, err := br.ReadBytes('\n')
 		trimmed := bytes.TrimSpace(line)

@@ -6,9 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -19,13 +17,18 @@ type codexIndexMeta struct {
 	cwd       string
 }
 
-func scanCodexMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, wantSessions bool) {
+func isCodexSessionFile(path string) bool {
+	lower := strings.ToLower(strings.TrimSpace(path))
+	return strings.HasSuffix(lower, ".jsonl") || strings.HasSuffix(lower, ".jsonl.zst")
+}
+
+func scanCodexMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, wantSessions, includeArchived bool) {
 	codexDir := filepath.Join(home, ".codex")
 	if wantWorkspaces {
-		scanCodexConfigTOML(filepath.Join(codexDir, "config.toml"), res)
 		scanCodexGlobalState(filepath.Join(codexDir, ".codex-global-state.json"), res)
 	}
 
+	includeArchived = includeArchived && wantSessions
 	indexByID := make(map[string]codexIndexMeta)
 	if data, err := readBoundedTail(filepath.Join(codexDir, "session_index.jsonl"), maxNativeJSONLFileBytes); err == nil {
 		scanLinesSkippingOversized(data, 512*1024, func(line []byte) {
@@ -67,21 +70,27 @@ func scanCodexMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, 
 				prev.cwd = cwd
 			}
 			indexByID[id] = prev
-			if cwd != "" && wantWorkspaces {
-				res.addWorkspace(cwd, KindCodex, id, ts)
-			}
 		})
 	}
 
 	seenFromFiles := make(map[string]bool)
-	scanCodexStateSQLite(codexDir, seenFromFiles, res, wantWorkspaces, wantSessions)
-	scanCodexSessionHeaders(filepath.Join(codexDir, "sessions"), indexByID, seenFromFiles, res, wantWorkspaces, wantSessions)
+	archivedIDs := make(map[string]bool)
+	scanCodexStateSQLite(codexDir, seenFromFiles, archivedIDs, res, wantWorkspaces, wantSessions, includeArchived)
+	scanCodexSessionHeaders(filepath.Join(codexDir, "sessions"), indexByID, seenFromFiles, archivedIDs, res, wantWorkspaces, wantSessions, false)
+	if includeArchived {
+		scanCodexSessionHeaders(filepath.Join(codexDir, "archived_sessions"), indexByID, seenFromFiles, archivedIDs, res, wantWorkspaces, wantSessions, true)
+	} else if wantSessions || wantWorkspaces {
+		scanCodexSessionHeaders(filepath.Join(codexDir, "archived_sessions"), indexByID, seenFromFiles, archivedIDs, res, false, false, true)
+	}
 
-	if wantSessions {
-		for id, meta := range indexByID {
-			if seenFromFiles[id] || meta.cwd == "" {
-				continue
-			}
+	for id, meta := range indexByID {
+		if seenFromFiles[id] || archivedIDs[id] || meta.cwd == "" {
+			continue
+		}
+		if wantWorkspaces {
+			res.addWorkspace(meta.cwd, KindCodex, id, meta.updatedAt)
+		}
+		if wantSessions {
 			res.sessions = append(res.sessions, protocol.AgentHistoryItem{
 				AgentID:        KindCodex,
 				Cwd:            meta.cwd,
@@ -95,115 +104,14 @@ func scanCodexMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, 
 	}
 }
 
-func scanCodexConfigTOML(path string, res *nativeDiscoveryResult) {
-	data, err := readBoundedHead(path, maxNativeJSONFileBytes)
-	if err != nil || len(data) == 0 {
-		return
-	}
-	scanLinesSkippingOversized(data, 512*1024, func(rawLine []byte) {
-		line := strings.TrimSpace(string(rawLine))
-		if !strings.HasPrefix(line, "[projects.") {
-			return
-		}
-		if projPath, ok := parseTOMLProjectHeader(line); ok {
-			res.addWorkspace(projPath, KindCodex, "", 0)
-		}
-	})
-}
-
-func parseTOMLProjectHeader(line string) (string, bool) {
-	rest := strings.TrimPrefix(line, "[projects.")
-	if len(rest) < 3 {
-		return "", false
-	}
-	quote := rest[0]
-	if quote != '"' && quote != '\'' {
-		return "", false
-	}
-	rest = rest[1:]
-	if quote == '\'' {
-		end := strings.IndexByte(rest, '\'')
-		if end <= 0 {
-			return "", false
-		}
-		out := stripWindowsVerbatimPrefix(rest[:end])
-		return out, out != ""
-	}
-	// Basic quoted TOML string with backslash escapes (including \uXXXX / \UXXXXXXXX).
-	var b strings.Builder
-	for i := 0; i < len(rest); i++ {
-		ch := rest[i]
-		if ch == '\\' {
-			i++
-			if i >= len(rest) {
-				return "", false
-			}
-			switch rest[i] {
-			case '\\', '"':
-				b.WriteByte(rest[i])
-			case 'b':
-				b.WriteByte('\b')
-			case 'f':
-				b.WriteByte('\f')
-			case 'n':
-				b.WriteByte('\n')
-			case 'r':
-				b.WriteByte('\r')
-			case 't':
-				b.WriteByte('\t')
-			case 'u':
-				if i+4 >= len(rest) {
-					return "", false
-				}
-				code, err := strconv.ParseUint(rest[i+1:i+5], 16, 32)
-				if err != nil || !utf8.ValidRune(rune(code)) {
-					return "", false
-				}
-				b.WriteRune(rune(code))
-				i += 4
-			case 'U':
-				if i+8 >= len(rest) {
-					return "", false
-				}
-				code, err := strconv.ParseUint(rest[i+1:i+9], 16, 32)
-				if err != nil || !utf8.ValidRune(rune(code)) {
-					return "", false
-				}
-				b.WriteRune(rune(code))
-				i += 8
-			default:
-				b.WriteByte('\\')
-				b.WriteByte(rest[i])
-			}
-			continue
-		}
-		if ch == '"' {
-			out := stripWindowsVerbatimPrefix(b.String())
-			return out, out != ""
-		}
-		b.WriteByte(ch)
-	}
-	return "", false
-}
-
 func scanCodexGlobalState(path string, res *nativeDiscoveryResult) {
 	data, err := readBoundedHead(path, maxNativeJSONFileBytes)
 	if err != nil || len(data) == 0 {
 		return
 	}
-	var state struct {
-		LocalProjects json.RawMessage `json:"local-projects"`
-		SavedRoots    []string        `json:"electron-saved-workspace-roots"`
-		ActiveRoots   []string        `json:"active-workspace-roots"`
-	}
+	var state map[string]json.RawMessage
 	if err := json.Unmarshal(data, &state); err != nil {
 		return
-	}
-	for _, r := range state.SavedRoots {
-		res.addWorkspace(r, KindCodex, "", 0)
-	}
-	for _, r := range state.ActiveRoots {
-		res.addWorkspace(r, KindCodex, "", 0)
 	}
 	type localProject struct {
 		RootPaths []string        `json:"rootPaths"`
@@ -223,34 +131,84 @@ func scanCodexGlobalState(path string, res *nativeDiscoveryResult) {
 			res.addWorkspace(lp.Path, KindCodex, "", ts)
 		}
 	}
-	rawLP := bytes.TrimSpace(state.LocalProjects)
-	if len(rawLP) == 0 {
-		return
+	addRoots := func(raw json.RawMessage) {
+		for _, root := range decodeCodexRootList(raw) {
+			res.addWorkspace(root, KindCodex, "", 0)
+		}
 	}
-	switch rawLP[0] {
-	case '{':
-		var byID map[string]localProject
-		if err := json.Unmarshal(rawLP, &byID); err == nil {
-			for _, lp := range byID {
-				addProject(lp)
+	addLocalProjects := func(raw json.RawMessage) {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return
+		}
+		switch trimmed[0] {
+		case '{':
+			var byID map[string]localProject
+			if err := json.Unmarshal(trimmed, &byID); err == nil {
+				for _, lp := range byID {
+					addProject(lp)
+				}
 			}
+		case '[':
+			var list []localProject
+			if err := json.Unmarshal(trimmed, &list); err == nil {
+				for _, lp := range list {
+					addProject(lp)
+				}
+			}
+		}
+	}
+
+	for key, raw := range state {
+		switch key {
+		case "local-projects":
+			addLocalProjects(raw)
+		case "electron-saved-workspace-roots", "active-workspace-roots":
+			addRoots(raw)
+			continue
+		}
+		const ownerPrefix = "electron-owner-value:"
+		if !strings.HasPrefix(key, ownerPrefix) {
+			continue
+		}
+		scopedKey := strings.TrimPrefix(key, ownerPrefix)
+		switch {
+		case strings.HasPrefix(scopedKey, "electron-saved-workspace-roots:"),
+			strings.HasPrefix(scopedKey, "active-workspace-roots:"):
+			addRoots(raw)
+		case strings.HasPrefix(scopedKey, "local-projects:"):
+			addLocalProjects(raw)
+		}
+	}
+}
+
+func decodeCodexRootList(raw json.RawMessage) []string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	switch trimmed[0] {
+	case '"':
+		var single string
+		if err := json.Unmarshal(trimmed, &single); err == nil {
+			return []string{single}
 		}
 	case '[':
-		var list []localProject
-		if err := json.Unmarshal(rawLP, &list); err == nil {
-			for _, lp := range list {
-				addProject(lp)
-			}
+		var list []string
+		if err := json.Unmarshal(trimmed, &list); err == nil {
+			return list
 		}
 	}
+	return nil
 }
 
 func scanCodexSessionHeaders(
 	sessionsDir string,
 	indexByID map[string]codexIndexMeta,
 	seenFromFiles map[string]bool,
+	archivedIDs map[string]bool,
 	res *nativeDiscoveryResult,
-	wantWorkspaces, wantSessions bool,
+	wantWorkspaces, wantSessions, archived bool,
 ) {
 	info, err := os.Stat(sessionsDir)
 	if err != nil || !info.IsDir() {
@@ -265,7 +223,7 @@ func scanCodexSessionHeaders(
 		if walkErr != nil {
 			return nil
 		}
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+		if d.IsDir() || !isCodexSessionFile(d.Name()) {
 			return nil
 		}
 		fi, err := d.Info()
@@ -282,7 +240,6 @@ func scanCodexSessionHeaders(
 
 	for _, f := range files {
 		var id, cwd, sourceRaw string
-		var roots []string
 		var ts int64
 		scanBoundedHeadLines(f.path, maxNativeSessionFileBytes, 12, func(line []byte) bool {
 			if len(line) == 0 || line[0] != '{' {
@@ -332,7 +289,6 @@ func scanCodexSessionHeaders(
 				cwd = v
 			}
 			if len(env.Payload.RuntimeWorkspaceRoots) > 0 {
-				roots = append(roots, env.Payload.RuntimeWorkspaceRoots...)
 				if cwd == "" {
 					cwd = strings.TrimSpace(env.Payload.RuntimeWorkspaceRoots[0])
 				}
@@ -345,10 +301,13 @@ func scanCodexSessionHeaders(
 			}
 			return id == "" || cwd == ""
 		})
-		if id == "" && cwd == "" && len(roots) == 0 {
+		if id == "" && cwd == "" {
 			continue
 		}
 		if isCodexSubagentSource(sourceRaw) {
+			if id != "" {
+				seenFromFiles[id] = true
+			}
 			continue
 		}
 		if id != "" && seenFromFiles[id] {
@@ -369,16 +328,34 @@ func scanCodexSessionHeaders(
 				cwd = meta.cwd
 			}
 		}
+		if archived {
+			if id != "" {
+				archivedIDs[id] = true
+				seenFromFiles[id] = true
+			}
+			if wantSessions && id != "" && cwd != "" {
+				res.sessions = append(res.sessions, protocol.AgentHistoryItem{
+					AgentID:        KindCodex,
+					Cwd:            cwd,
+					ConversationID: id,
+					Title:          title,
+					UpdatedAt:      ts,
+					Source:         HistorySourceNative,
+					Origin:         classifyCodexOrigin(sourceRaw),
+					Archived:       true,
+				})
+			}
+			continue
+		}
+		if id != "" {
+			seenFromFiles[id] = true
+		}
 		if wantWorkspaces {
 			if cwd != "" {
 				res.addWorkspace(cwd, KindCodex, id, ts)
 			}
-			for _, r := range roots {
-				res.addWorkspace(r, KindCodex, id, ts)
-			}
 		}
 		if wantSessions && id != "" && cwd != "" {
-			seenFromFiles[id] = true
 			res.sessions = append(res.sessions, protocol.AgentHistoryItem{
 				AgentID:        KindCodex,
 				Cwd:            cwd,

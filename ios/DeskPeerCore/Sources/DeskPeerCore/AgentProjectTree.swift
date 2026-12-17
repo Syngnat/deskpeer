@@ -37,7 +37,6 @@ public enum AgentProjectTreeBuilder {
         let isCurrent: Bool
         var lastUsedAt: Int64
         var sessionCount: Int
-        var matchSelf: Bool
         var sessions: [AgentHistoryItem] = []
         var seenIds: Set<String> = []
 
@@ -47,8 +46,7 @@ public enum AgentProjectTreeBuilder {
             allowed: Bool,
             isCurrent: Bool,
             lastUsedAt: Int64,
-            sessionCount: Int,
-            matchSelf: Bool
+            sessionCount: Int
         ) {
             self.path = path
             self.name = name
@@ -56,29 +54,31 @@ public enum AgentProjectTreeBuilder {
             self.isCurrent = isCurrent
             self.lastUsedAt = lastUsedAt
             self.sessionCount = sessionCount
-            self.matchSelf = matchSelf
         }
     }
 
     public static func build(
         state: AgentSessionState,
         originFilter: String = "",
-        query: String = ""
+        query: String = "",
+        archiveFilter: String = "active",
+        hideEmptyWorkspaces: Bool = false
     ) -> [AgentProjectGroup] {
         let agentId = state.selectedAgentId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let origin = originFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let archive = normalizeArchiveFilter(archiveFilter)
 
         var byKey: [String: Accum] = [:]
         var orderedKeys: [String] = []
+        var hasAgentProjects = false
 
         @discardableResult
         func ensure(
             rawPath: String,
             allowed: Bool,
             lastUsedAt: Int64,
-            sessionCount: Int,
-            matchesAgent: Bool
+            sessionCount: Int
         ) -> Accum? {
             let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
@@ -88,7 +88,6 @@ public enum AgentProjectTreeBuilder {
                 if allowed { existing.allowed = true }
                 if lastUsedAt > existing.lastUsedAt { existing.lastUsedAt = lastUsedAt }
                 if sessionCount > existing.sessionCount { existing.sessionCount = sessionCount }
-                if matchesAgent { existing.matchSelf = true }
                 return existing
             }
             let last = AgentPathHelper.lastComponent(of: trimmed)
@@ -98,38 +97,39 @@ public enum AgentProjectTreeBuilder {
                 allowed: allowed,
                 isCurrent: AgentPathHelper.pathsEqual(trimmed, state.selectedCwd),
                 lastUsedAt: lastUsedAt,
-                sessionCount: sessionCount,
-                matchSelf: matchesAgent
+                sessionCount: sessionCount
             )
             byKey[key] = created
             orderedKeys.append(key)
             return created
         }
 
-        for ws in state.discoveredWorkspaces {
-            if !ws.allowed && !state.canManageRoots { continue }
-            let match = agentId.isEmpty || ws.agentIds.contains {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == agentId
-            }
-            ensure(
-                rawPath: ws.path,
-                allowed: ws.allowed,
-                lastUsedAt: ws.lastUsedAt,
-                sessionCount: ws.sessionCount,
-                matchesAgent: match
-            )
-        }
         let selectedCwd = state.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !selectedCwd.isEmpty {
-            ensure(rawPath: selectedCwd, allowed: true, lastUsedAt: 0, sessionCount: 0, matchesAgent: true)
-        }
-        for root in state.allowedRoots {
-            ensure(rawPath: root, allowed: true, lastUsedAt: 0, sessionCount: 0, matchesAgent: false)
+        if archive != "archived" {
+            for ws in state.discoveredWorkspaces {
+                if !ws.allowed && !state.canManageRoots { continue }
+                let match = agentId.isEmpty || ws.agentIds.isEmpty || ws.agentIds.contains {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == agentId
+                }
+                if !agentId.isEmpty && !match { continue }
+                if ensure(
+                    rawPath: ws.path,
+                    allowed: ws.allowed,
+                    lastUsedAt: ws.lastUsedAt,
+                    sessionCount: ws.sessionCount
+                ) != nil {
+                    hasAgentProjects = true
+                }
+            }
+            if !selectedCwd.isEmpty {
+                ensure(rawPath: selectedCwd, allowed: true, lastUsedAt: 0, sessionCount: 0)
+            }
         }
 
         for item in state.recentSessions {
             let hAgent = item.agentId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if !agentId.isEmpty && !hAgent.isEmpty && hAgent != agentId { continue }
+            if !matchesArchiveFilter(item.archived, archive) { continue }
             if !origin.isEmpty && item.effectiveOrigin != origin { continue }
             let rawCwd = item.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
             let cwd = rawCwd.isEmpty ? selectedCwd : rawCwd
@@ -137,14 +137,19 @@ public enum AgentProjectTreeBuilder {
                 rawPath: cwd,
                 allowed: true,
                 lastUsedAt: item.updatedAt,
-                sessionCount: 0,
-                matchesAgent: true
+                sessionCount: 0
             ) else { continue }
+            hasAgentProjects = true
             let cid = item.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cid.isEmpty, acc.seenIds.insert(cid).inserted else { continue }
             acc.sessions.append(item)
             if item.updatedAt > acc.lastUsedAt {
                 acc.lastUsedAt = item.updatedAt
+            }
+        }
+        if archive != "archived" && !hasAgentProjects && state.discoveredWorkspaces.isEmpty {
+            for root in state.allowedRoots {
+                ensure(rawPath: root, allowed: true, lastUsedAt: 0, sessionCount: 0)
             }
         }
 
@@ -157,7 +162,7 @@ public enum AgentProjectTreeBuilder {
         for acc in allAccums {
             let sortedSessions = acc.sessions.sorted { $0.updatedAt > $1.updatedAt }
             let count = max(sortedSessions.count, acc.sessionCount)
-            if hasChildWorkspaces && !acc.isCurrent && sortedSessions.isEmpty && count == 0 && !acc.matchSelf && needle.isEmpty {
+            if hasChildWorkspaces && !acc.isCurrent && sortedSessions.isEmpty && count == 0 && needle.isEmpty {
                 if hasAnyChildProjectPath(parentPath: acc.path, allPaths: allPaths) {
                     continue
                 }
@@ -176,6 +181,9 @@ public enum AgentProjectTreeBuilder {
                     if matched.isEmpty { continue }
                     filteredSessions = matched
                 }
+            }
+            if hideEmptyWorkspaces && count == 0 && !acc.isCurrent {
+                continue
             }
             groups.append(AgentProjectGroup(
                 path: acc.path,
@@ -233,6 +241,22 @@ public enum AgentProjectTreeBuilder {
         if diff < 86400 { return "\(diff / 3600)h" }
         if diff < 86400 * 30 { return "\(diff / 86400)d" }
         return "\(diff / (86400 * 7))w"
+    }
+
+    private static func normalizeArchiveFilter(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "archived": return "archived"
+        case "all": return "all"
+        default: return "active"
+        }
+    }
+
+    private static func matchesArchiveFilter(_ archived: Bool, _ filter: String) -> Bool {
+        switch filter {
+        case "archived": return archived
+        case "all": return true
+        default: return !archived
+        }
     }
 
     private static func hasAnyChildProjectPath(parentPath: String, allPaths: [String]) -> Bool {

@@ -689,6 +689,13 @@
     <string name="agent_history_scope_current">当前工作区 (%1$d)</string>
     <string name="agent_history_scope_all">全部工作区 (%1$d)</string>
     <string name="agent_history_filter_all">全部</string>
+    <string name="agent_history_filter_active">活跃</string>
+    <string name="agent_history_filter_archived">已归档</string>
+    <string name="agent_history_no_matching">没有匹配的历史会话。</string>
+    <string name="agent_no_matching_workspaces">没有匹配的工作区。</string>
+    <string name="agent_reset_filters">重置筛选</string>
+    <string name="agent_hide_empty_workspaces">隐藏空工作区</string>
+    <string name="agent_show_empty_workspaces">显示空工作区</string>
     <string name="agent_history_show_all_workspaces">查看全部工作区 (%1$d)</string>
     <string name="agent_history_active_badge">当前</string>
     <string name="agent_open_workspace_desc">切换工作目录</string>

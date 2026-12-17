@@ -37,25 +37,27 @@ type DefaultDataChannels struct {
 
 // LocalUIPrefs persists non-secret client preferences alongside the cached account preset.
 type LocalUIPrefs struct {
-	ServerURL            string                    `json:"server_url"`
-	Language             string                    `json:"language"`
-	AccountPrefs         client.AccountPreferences `json:"account_prefs"`
-	PendingAccountSync   bool                      `json:"pending_account_sync,omitempty"`
-	RecentDialCodes      []RecentDialEntry         `json:"recent_dial_codes,omitempty"`
-	ReleaseChannel       string                    `json:"release_channel"`
-	AutoLockOnDisconnect bool                      `json:"auto_lock_on_disconnect"`
-	AutoLockScope        string                    `json:"auto_lock_scope,omitempty"`
-	CloseBehavior        string                    `json:"close_behavior,omitempty"`
-	SharpText444         bool                      `json:"sharp_text_444,omitempty"`
-	DecoderMode          string                    `json:"decoder_mode,omitempty"`
-	PreferredTURNNode    string                    `json:"preferred_turn_node,omitempty"`
-	UpdateProxy          updatecache.ProxyConfig   `json:"update_proxy,omitempty"`
-	UpdateSource         string                    `json:"update_source,omitempty"`
-	DefaultChannels      DefaultDataChannels       `json:"default_channels"`
-	Shortcuts            ShortcutPrefs             `json:"shortcuts,omitempty"`
-	OnboardingDismissed  bool                      `json:"onboarding_dismissed,omitempty"`
-	AgentSidebarWidth    int                       `json:"agent_sidebar_width,omitempty"`
-	PreferredWakeRelays  map[string]string         `json:"preferred_wake_relays,omitempty"`
+	ServerURL                 string                    `json:"server_url"`
+	Language                  string                    `json:"language"`
+	AccountPrefs              client.AccountPreferences `json:"account_prefs"`
+	PendingAccountSync        bool                      `json:"pending_account_sync,omitempty"`
+	RecentDialCodes           []RecentDialEntry         `json:"recent_dial_codes,omitempty"`
+	ReleaseChannel            string                    `json:"release_channel"`
+	AutoLockOnDisconnect      bool                      `json:"auto_lock_on_disconnect"`
+	AutoLockScope             string                    `json:"auto_lock_scope,omitempty"`
+	CloseBehavior             string                    `json:"close_behavior,omitempty"`
+	SharpText444              bool                      `json:"sharp_text_444,omitempty"`
+	DecoderMode               string                    `json:"decoder_mode,omitempty"`
+	PreferredTURNNode         string                    `json:"preferred_turn_node,omitempty"`
+	UpdateProxy               updatecache.ProxyConfig   `json:"update_proxy,omitempty"`
+	UpdateSource              string                    `json:"update_source,omitempty"`
+	DefaultChannels           DefaultDataChannels       `json:"default_channels"`
+	Shortcuts                 ShortcutPrefs             `json:"shortcuts,omitempty"`
+	OnboardingDismissed       bool                      `json:"onboarding_dismissed,omitempty"`
+	AgentSidebarWidth         int                       `json:"agent_sidebar_width,omitempty"`
+	AgentSidebarHideEmpty     bool                      `json:"agent_sidebar_hide_empty,omitempty"`
+	AgentSidebarArchiveFilter string                    `json:"agent_sidebar_archive_filter,omitempty"`
+	PreferredWakeRelays       map[string]string         `json:"preferred_wake_relays,omitempty"`
 }
 
 func defaultLocalUIPrefs() LocalUIPrefs {
@@ -178,6 +180,17 @@ func normalizeCloseBehaviorPref(val string) string {
 	}
 }
 
+func normalizeAgentSidebarArchiveFilter(val string) string {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "archived":
+		return "archived"
+	case "all":
+		return "all"
+	default:
+		return "active"
+	}
+}
+
 func normalizeLangTag(val string) string {
 	switch strings.ToLower(strings.TrimSpace(val)) {
 	case "zh-hans", "zh", "zh-cn":
@@ -235,6 +248,9 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 	p.PreferredTURNNode = protocol.NormalizeTURNHost(p.PreferredTURNNode)
 	if p.AgentSidebarWidth != 0 {
 		p.AgentSidebarWidth = int(uibridge.ClampAgentSidebarWidth(float32(p.AgentSidebarWidth)))
+	}
+	if strings.TrimSpace(p.AgentSidebarArchiveFilter) != "" {
+		p.AgentSidebarArchiveFilter = normalizeAgentSidebarArchiveFilter(p.AgentSidebarArchiveFilter)
 	}
 	if len(p.PreferredWakeRelays) > 0 {
 		cleaned := make(map[string]string, len(p.PreferredWakeRelays))

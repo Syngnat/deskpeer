@@ -689,6 +689,13 @@
     <string name="agent_history_scope_current">Current workspace (%1$d)</string>
     <string name="agent_history_scope_all">All workspaces (%1$d)</string>
     <string name="agent_history_filter_all">All</string>
+    <string name="agent_history_filter_active">Active</string>
+    <string name="agent_history_filter_archived">Archived</string>
+    <string name="agent_history_no_matching">No matching sessions.</string>
+    <string name="agent_no_matching_workspaces">No matching workspaces.</string>
+    <string name="agent_reset_filters">Reset filters</string>
+    <string name="agent_hide_empty_workspaces">Hide empty</string>
+    <string name="agent_show_empty_workspaces">Show empty</string>
     <string name="agent_history_show_all_workspaces">Show all workspaces (%1$d)</string>
     <string name="agent_history_active_badge">Active</string>
     <string name="agent_open_workspace_desc">Switch workspace</string>

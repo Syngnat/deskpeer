@@ -638,3 +638,51 @@ func TestAgentHistoryLoadMessagesRoundTripAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentHistoryItemArchivedJSONCompatibility(t *testing.T) {
+	var legacy AgentHistoryItem
+	if err := json.Unmarshal([]byte(`{"agent_id":"codex","cwd":"/work","conversation_id":"old"}`), &legacy); err != nil {
+		t.Fatalf("decode legacy history item: %v", err)
+	}
+	if legacy.Archived {
+		t.Fatalf("legacy history item defaulted Archived=true: %+v", legacy)
+	}
+
+	archivedWire, err := MarshalAgentMessage(AgentMessage{
+		Type: AgentMsgHistory,
+		Sessions: []AgentHistoryItem{{
+			AgentID:        "codex",
+			Cwd:            "/work",
+			ConversationID: "archived-1",
+			Archived:       true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal archived history: %v", err)
+	}
+	if !strings.Contains(string(archivedWire), `"archived":true`) {
+		t.Fatalf("archived=true missing from wire payload: %s", archivedWire)
+	}
+	decoded, err := UnmarshalAgentMessage(archivedWire)
+	if err != nil {
+		t.Fatalf("unmarshal archived history: %v", err)
+	}
+	if len(decoded.Sessions) != 1 || !decoded.Sessions[0].Archived {
+		t.Fatalf("decoded archived history = %+v", decoded.Sessions)
+	}
+
+	activeWire, err := MarshalAgentMessage(AgentMessage{
+		Type: AgentMsgHistory,
+		Sessions: []AgentHistoryItem{{
+			AgentID:        "codex",
+			Cwd:            "/work",
+			ConversationID: "active-1",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal active history: %v", err)
+	}
+	if strings.Contains(string(activeWire), `"archived"`) {
+		t.Fatalf("archived=false should be omitted from wire payload: %s", activeWire)
+	}
+}

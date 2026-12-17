@@ -269,6 +269,7 @@ type AgentHistoryItem struct {
 	UpdatedAt      int64  `json:"updated_at,omitempty"`
 	Source         string `json:"source,omitempty"`
 	Origin         string `json:"origin,omitempty"`
+	Archived       bool   `json:"archived,omitempty"`
 }
 
 // AgentHistoryToolItem summarizes one completed tool invocation restored from

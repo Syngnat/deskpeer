@@ -2874,6 +2874,7 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
     public var updatedAt: Int64
     public var source: String
     public var origin: String
+    public var archived: Bool
 
     public var id: String { "\(agentId)|\(cwd)|\(conversationId)" }
 
@@ -2888,7 +2889,7 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case cwd, title, source, origin
+        case cwd, title, source, origin, archived
         case agentId = "agent_id"
         case conversationId = "conversation_id"
         case updatedAt = "updated_at"
@@ -2901,7 +2902,8 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
         title: String = "",
         updatedAt: Int64 = 0,
         source: String = "",
-        origin: String = ""
+        origin: String = "",
+        archived: Bool = false
     ) {
         self.agentId = agentId
         self.cwd = cwd
@@ -2910,6 +2912,7 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
         self.updatedAt = updatedAt
         self.source = source
         self.origin = origin
+        self.archived = archived
     }
 
     public init(from decoder: Decoder) throws {
@@ -2921,6 +2924,7 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
         updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
         source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
         origin = try c.decodeIfPresent(String.self, forKey: .origin) ?? ""
+        archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
     }
 }
 

@@ -416,6 +416,201 @@ func TestAgentHistoryAndWorkspaceFilteringBySelectedAgent(t *testing.T) {
 	}
 }
 
+func TestAgentProjectSidebarIsolatesSelectedAgentWorkspaces(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		preset string
+	}{
+		{name: "N4", preset: PresetIDN4},
+		{name: "12T", preset: PresetID12T},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, cs, _ := setupAgentUXFixture(t, tc.preset)
+			tt := ui.NewTester(a.sessionView, 1280, 820)
+			tt.Frame()
+			tt.Advance(250 * time.Millisecond)
+
+			if !tt.HasText("proj-a") || !tt.HasText("proj-b") {
+				t.Fatalf("%s: expected agy workspaces in sidebar, texts=%v", tc.name, tt.Texts())
+			}
+			if tt.HasText("proj-codex") {
+				t.Fatalf("%s: codex-only workspace leaked into agy sidebar, texts=%v", tc.name, tt.Texts())
+			}
+
+			cs.selectAgent("codex")
+			tt.Frame()
+			tt.Advance(250 * time.Millisecond)
+			if !tt.HasText("proj-codex") || !tt.HasText("proj-a") {
+				t.Fatalf("%s: expected codex workspace + codex session workspace, texts=%v", tc.name, tt.Texts())
+			}
+			if tt.HasText("proj-b") {
+				t.Fatalf("%s: agy-only workspace leaked into codex sidebar, texts=%v", tc.name, tt.Texts())
+			}
+		})
+	}
+}
+
+func TestAgentSidebarArchiveAndEmptyWorkspaceFilters(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		preset string
+	}{
+		{name: "N4", preset: PresetIDN4},
+		{name: "12T", preset: PresetID12T},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, cs, sent := setupAgentUXFixture(t, tc.preset)
+			prefsPath := filepath.Join(t.TempDir(), "ui-prefs.json")
+			t.Setenv("DESKPEER_UI_PREFS_PATH", prefsPath)
+			a.localPrefs = loadLocalPrefs()
+
+			cs.agent.mu.Lock()
+			cs.agent.discoveredWorkspaces = append(cs.agent.discoveredWorkspaces, protocol.AgentDiscoveredWorkspace{
+				Path: "/work/proj-empty", AgentIDs: []string{"agy"}, Allowed: true, SessionCount: 0,
+			})
+			cs.agent.recentSessions = append(cs.agent.recentSessions, protocol.AgentHistoryItem{
+				AgentID: "agy", Cwd: "/work/proj-old", ConversationID: "agy-arch-1",
+				Title: "Agy Archived Session", UpdatedAt: 1797160000,
+				Source: "native", Origin: "cli", Archived: true,
+			})
+			cs.agent.mu.Unlock()
+
+			tt := ui.NewTester(a.sessionView, 1280, 820)
+			tt.Frame()
+			tt.Advance(250 * time.Millisecond)
+			if !tt.HasText("proj-empty") {
+				t.Fatalf("%s: zero-session workspace should be visible by default, texts=%v", tc.name, tt.Texts())
+			}
+			if tt.HasText("Agy Archived Session") {
+				t.Fatalf("%s: archived session should be hidden in Active mode, texts=%v", tc.name, tt.Texts())
+			}
+			if !tt.HasText("Active") || !tt.HasText("Archived") || !tt.HasText("All") {
+				t.Fatalf("%s: archive filter controls missing, texts=%v", tc.name, tt.Texts())
+			}
+
+			cs.setAgentSidebarShowEmpty(false)
+			tt.Frame()
+			tt.Advance(100 * time.Millisecond)
+			if tt.HasText("proj-empty") {
+				t.Fatalf("%s: empty workspace still visible after toggling Hide Empty, texts=%v", tc.name, tt.Texts())
+			}
+			if !tt.HasText("proj-a") {
+				t.Fatalf("%s: workspace with sessions disappeared after Hide Empty, texts=%v", tc.name, tt.Texts())
+			}
+			if reloaded := loadLocalPrefsFromPath(prefsPath); !reloaded.AgentSidebarHideEmpty {
+				t.Fatalf("%s: empty-workspace filter was not persisted: %+v", tc.name, reloaded)
+			}
+
+			sentBefore := len(*sent)
+			cs.setAgentArchiveFilter("archived")
+			foundArchivedReq := false
+			for _, m := range (*sent)[sentBefore:] {
+				if m.Type == protocol.AgentMsgHistoryList && m.AgentID == "agy" {
+					foundArchivedReq = true
+					break
+				}
+			}
+			if !foundArchivedReq {
+				t.Fatalf("%s: switching to Archived should fetch full history, sent=%+v", tc.name, *sent)
+			}
+			if reloaded := loadLocalPrefsFromPath(prefsPath); reloaded.AgentSidebarArchiveFilter != "archived" {
+				t.Fatalf("%s: archive filter was not persisted: %+v", tc.name, reloaded)
+			}
+			tt.Frame()
+			tt.Advance(100 * time.Millisecond)
+			if !tt.HasText("Agy Archived Session") {
+				t.Fatalf("%s: archived session missing in Archived mode, texts=%v", tc.name, tt.Texts())
+			}
+			if tt.HasText("Agy CLI Session") || tt.HasText("proj-empty") {
+				t.Fatalf("%s: Archived mode leaked active sessions or discovered-empty workspace, texts=%v", tc.name, tt.Texts())
+			}
+
+			cs.setAgentArchiveFilter("all")
+			cs.setAgentSidebarShowEmpty(true)
+			tt.Frame()
+			tt.Advance(100 * time.Millisecond)
+			if !tt.HasText("Agy Archived Session") || !tt.HasText("Agy CLI Session") || !tt.HasText("proj-empty") {
+				t.Fatalf("%s: All mode with Show Empty should display active, archived, and empty workspace, texts=%v", tc.name, tt.Texts())
+			}
+
+			cs.setAgentArchiveFilter("archived")
+			cs.setAgentSidebarOpen(false)
+			cs.setAgentHistoryScope(1)
+			cs.toggleAgentHistory()
+			tt.Frame()
+			tt.Advance(250 * time.Millisecond)
+			if !tt.HasText("Agy Archived Session") || tt.HasText("Agy CLI Session") {
+				t.Fatalf("%s: history drawer archive filter mismatch, texts=%v", tc.name, tt.Texts())
+			}
+			if got := cs.agentSnapshot(); got.ArchiveFilter != "archived" {
+				t.Fatalf("%s: snapshot ArchiveFilter = %q, want archived", tc.name, got.ArchiveFilter)
+			}
+		})
+	}
+}
+
+func TestAgentHistoryIgnoresLateResponseAfterPendingRequestCompletes(t *testing.T) {
+	_, cs, sent := setupAgentUXFixture(t, PresetIDN4)
+	cs.requestAgentHistoryForCurrent()
+	reqID := ""
+	for i := len(*sent) - 1; i >= 0; i-- {
+		if (*sent)[i].Type == protocol.AgentMsgHistoryList {
+			reqID = (*sent)[i].RequestID
+			break
+		}
+	}
+	if reqID == "" {
+		t.Fatalf("expected a history_list request, sent=%+v", *sent)
+	}
+
+	freshWire, err := protocol.MarshalAgentMessage(protocol.AgentMessage{
+		Type:      protocol.AgentMsgHistory,
+		RequestID: reqID,
+		AgentID:   "agy",
+		Sessions: []protocol.AgentHistoryItem{{
+			AgentID:        "agy",
+			Cwd:            "/work/proj-a",
+			ConversationID: "fresh-agy",
+			Title:          "Fresh Agy",
+			UpdatedAt:      1797160500,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs.handleAgentMessage(freshWire)
+
+	staleWire, err := protocol.MarshalAgentMessage(protocol.AgentMessage{
+		Type:      protocol.AgentMsgHistory,
+		RequestID: "stale-history-req",
+		AgentID:   "codex",
+		Sessions: []protocol.AgentHistoryItem{{
+			AgentID:        "codex",
+			Cwd:            "/work/proj-a",
+			ConversationID: "stale-codex",
+			Title:          "Stale Codex",
+			UpdatedAt:      1797160600,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs.handleAgentMessage(staleWire)
+
+	foundFresh, foundStale := false, false
+	for _, item := range cs.agentSnapshot().RecentSessions {
+		if item.ConversationID == "fresh-agy" {
+			foundFresh = true
+		}
+		if item.ConversationID == "stale-codex" {
+			foundStale = true
+		}
+	}
+	if !foundFresh || foundStale {
+		t.Fatalf("late history response was not ignored: fresh=%v stale=%v sessions=%+v", foundFresh, foundStale, cs.agentSnapshot().RecentSessions)
+	}
+}
+
 func TestAgentSelectHistoryLoadsTranscriptAndRestoresMessagesInN4And12T(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

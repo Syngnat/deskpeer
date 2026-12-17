@@ -79,6 +79,7 @@ internal fun N4HistoryListTab(
     val n4 = LocalN4Palette.current
     var scopeIdx by rememberSaveable(selectedAgentId) { mutableIntStateOf(0) }
     var originFilter by rememberSaveable(selectedAgentId) { mutableStateOf("") }
+    var archiveFilter by rememberSaveable(selectedAgentId) { mutableStateOf("active") }
 
     val agentItems = history.filter { item ->
         selectedAgentId.isBlank() || item.agentId.equals(selectedAgentId, ignoreCase = true)
@@ -88,7 +89,13 @@ internal fun N4HistoryListTab(
     } else {
         agentItems
     }
-    val scoped = if (scopeIdx == 0 && selectedCwd.isNotBlank()) workspaceItems else agentItems
+    val scopeBase = if (scopeIdx == 0 && selectedCwd.isNotBlank()) workspaceItems else agentItems
+    val activeCount = scopeBase.count { !it.archived }
+    val archivedCount = scopeBase.count { it.archived }
+    val hasArchived = agentItems.any { it.archived }
+    val workspaceArchiveItems = filterByArchive(workspaceItems, archiveFilter)
+    val agentArchiveItems = filterByArchive(agentItems, archiveFilter)
+    val scoped = if (scopeIdx == 0 && selectedCwd.isNotBlank()) workspaceArchiveItems else agentArchiveItems
     val cliCount = scoped.count { it.effectiveOrigin == "cli" }
     val clientCount = scoped.count { it.effectiveOrigin == "client" }
     val visibleItems = if (originFilter.isBlank()) {
@@ -107,12 +114,39 @@ internal fun N4HistoryListTab(
         if (selectedCwd.isNotBlank()) {
             DesignSegmented(
                 items = listOf(
-                    SegmentItem(label = stringResource(R.string.agent_history_scope_current, workspaceItems.size)),
-                    SegmentItem(label = stringResource(R.string.agent_history_scope_all, agentItems.size)),
+                    SegmentItem(label = stringResource(R.string.agent_history_scope_current, workspaceArchiveItems.size)),
+                    SegmentItem(label = stringResource(R.string.agent_history_scope_all, agentArchiveItems.size)),
                 ),
                 selectedIndex = scopeIdx,
                 onSelect = { scopeIdx = it },
             )
+        }
+        if (hasArchived || archiveFilter != "active") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val chipShape = RoundedCornerShape(N4TokensGen.RadiusPill)
+                listOf(
+                    "active" to "${stringResource(R.string.agent_history_filter_active)} ($activeCount)",
+                    "archived" to "${stringResource(R.string.agent_history_filter_archived)} ($archivedCount)",
+                    "all" to "${stringResource(R.string.agent_history_filter_all)} (${activeCount + archivedCount})",
+                ).forEach { (key, label) ->
+                    val active = archiveFilter == key
+                    Text(
+                        text = label,
+                        color = if (active) n4.textOnPrimary else n4.textSecondary,
+                        fontSize = N4TokensGen.TextXs,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(chipShape)
+                            .background(if (active) n4.primaryStart else n4.grooveStart, chipShape)
+                            .border(1.dp, if (active) n4.primaryStart else n4.divider, chipShape)
+                            .clickable(role = Role.Button) { archiveFilter = key }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
         }
         if (selectedAgentId.equals("agy", ignoreCase = true) || clientCount > 0) {
             Row(
@@ -147,12 +181,27 @@ internal fun N4HistoryListTab(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
             ) {
-                Text(stringResource(R.string.agent_history_empty), color = n4.textMuted, fontSize = N4TokensGen.TextSm)
-                if (scopeIdx == 0 && selectedCwd.isNotBlank() && agentItems.isNotEmpty()) {
+                val hasActiveFilters = archiveFilter != "active" || originFilter.isNotBlank()
+                Text(
+                    stringResource(if (hasActiveFilters) R.string.agent_history_no_matching else R.string.agent_history_empty),
+                    color = n4.textMuted,
+                    fontSize = N4TokensGen.TextSm,
+                )
+                if (scopeIdx == 0 && selectedCwd.isNotBlank() && agentArchiveItems.isNotEmpty()) {
                     DesignButton(
-                        label = stringResource(R.string.agent_history_show_all_workspaces, agentItems.size),
+                        label = stringResource(R.string.agent_history_show_all_workspaces, agentArchiveItems.size),
                         onClick = { scopeIdx = 1 },
                         variant = DesignButtonVariant.Primary,
+                    )
+                }
+                if (hasActiveFilters) {
+                    DesignButton(
+                        label = stringResource(R.string.agent_reset_filters),
+                        onClick = {
+                            originFilter = ""
+                            archiveFilter = "active"
+                        },
+                        variant = DesignButtonVariant.Secondary,
                     )
                 }
             }
@@ -162,7 +211,7 @@ internal fun N4HistoryListTab(
             modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            items(visibleItems, key = { "${it.agentId}:${it.conversationId}:${it.effectiveOrigin}" }) { item ->
+            items(visibleItems, key = { "${it.agentId}:${it.conversationId}:${it.effectiveOrigin}:${it.archived}" }) { item ->
                 val agentObj = agents.firstOrNull { it.id == item.agentId }
                 val canOpen = if (item.agentId.isNotBlank()) {
                     agentObj?.isSelectable == true
@@ -219,6 +268,14 @@ internal fun N4HistoryListTab(
                                 backgroundColor = originBg,
                                 dot = false,
                             )
+                            if (item.archived) {
+                                DesignStatusPill(
+                                    text = stringResource(R.string.agent_history_filter_archived),
+                                    foregroundColor = n4.textSecondary,
+                                    backgroundColor = n4.grooveStart,
+                                    dot = false,
+                                )
+                            }
                             if (isActive) {
                                 DesignStatusPill(
                                     text = stringResource(R.string.agent_history_active_badge),
@@ -273,4 +330,13 @@ internal fun N4HistoryListTab(
             }
         }
     }
+}
+
+private fun filterByArchive(
+    items: List<AgentHistoryItem>,
+    archiveFilter: String,
+): List<AgentHistoryItem> = when (archiveFilter.trim().lowercase()) {
+    "archived" -> items.filter { it.archived }
+    "all" -> items
+    else -> items.filter { !it.archived }
 }

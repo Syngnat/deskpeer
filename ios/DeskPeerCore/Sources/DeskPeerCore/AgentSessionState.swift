@@ -1290,7 +1290,7 @@ public enum AgentStreamReducer {
         state.allowedRoots = catalog.allowedRoots
         state.discoveredWorkspaces = catalog.discoveredWorkspaces
         state.canManageRoots = catalog.canManageRoots
-        state.recentSessions = catalog.recentSessions
+        state.recentSessions = AgentHistoryMerge.mergeCatalog(catalog.recentSessions, existing: state.recentSessions)
         if (!wasLoaded || state.approvalPolicy.isEmpty) && !catalog.defaultApprovalPolicy.isEmpty {
             state.approvalPolicy = AgentCockpitPolicy.normalizeApprovalPolicy(catalog.defaultApprovalPolicy)
         }

@@ -14,6 +14,8 @@ struct N4AgentWorkspaceHubView: View {
     @State private var searchQuery: String = ""
     @State private var addRootOpen: Bool = false
     @State private var originFilter: String = ""
+    @State private var archiveFilter: String = "active"
+    @State private var hideEmptyWorkspaces: Bool = false
     @State private var expandedGroups: Set<String> = []
 
     private let defaultSessionsPerProject = 5
@@ -44,11 +46,18 @@ struct N4AgentWorkspaceHubView: View {
     }
 
     private var groups: [AgentProjectGroup] {
-        AgentProjectTreeBuilder.build(state: st, originFilter: originFilter, query: searchQuery)
+        AgentProjectTreeBuilder.build(
+            state: st,
+            originFilter: originFilter,
+            query: searchQuery,
+            archiveFilter: archiveFilter,
+            hideEmptyWorkspaces: hideEmptyWorkspaces
+        )
     }
 
     var body: some View {
         let nowSec = Int64(Date().timeIntervalSince1970)
+        let hasActiveFilters = archiveFilter != "active" || hideEmptyWorkspaces || !originFilter.isEmpty || !searchQuery.isEmpty
         VStack(spacing: 0) {
             hubTopBar
             if searchOpen {
@@ -60,14 +69,27 @@ struct N4AgentWorkspaceHubView: View {
                     if st.canManageRoots && addRootOpen {
                         inlineAddRootCard
                     }
+                    N4AgentStageArchiveFilterRow(
+                        archiveFilter: archiveFilter,
+                        hideEmptyWorkspaces: hideEmptyWorkspaces,
+                        onSelect: { next in
+                            archiveFilter = next
+                            if next != "active" {
+                                agentStore.requestHistory()
+                            }
+                        },
+                        onToggleHideEmpty: { hideEmptyWorkspaces.toggle() }
+                    )
                     if hasClientHistory {
                         originFilterRow
                     }
                     if groups.isEmpty {
-                        Text(L10n.t("暂无可用工作区，点击右上角添加目录或刷新。"))
-                            .font(.system(size: N4TokensGen.textSm))
-                            .foregroundStyle(n4.stageMuted)
-                            .padding(.vertical, 24)
+                        N4AgentWorkspaceEmptyState(hasActiveFilters: hasActiveFilters) {
+                            archiveFilter = "active"
+                            hideEmptyWorkspaces = false
+                            originFilter = ""
+                            searchQuery = ""
+                        }
                     } else {
                         ForEach(groups) { group in
                             projectSection(group, nowSec: nowSec)
@@ -295,6 +317,12 @@ struct N4AgentWorkspaceHubView: View {
                             .foregroundStyle(n4.stageText)
                             .lineLimit(1)
                         Spacer(minLength: 4)
+                        if item.archived {
+                            Text(L10n.t("已归档"))
+                                .font(.system(size: N4TokensGen.textXs, weight: .medium))
+                                .foregroundStyle(n4.stageAccent)
+                                .fixedSize()
+                        }
                         if !age.isEmpty {
                             Text(age)
                                 .font(.system(size: N4TokensGen.textXs))

@@ -18,7 +18,7 @@ import (
 
 const (
 	MaxHistoryItems        = 50
-	MaxHistoryPerAgent     = 80
+	MaxHistoryPerAgent     = 240
 	MaxCatalogHistoryItems = 100
 	maxHistoryTitleRunes   = 120
 	HistorySourceDeskPeer  = "deskpeer"
@@ -169,10 +169,14 @@ func RecordHistory(path string, item protocol.AgentHistoryItem) ([]protocol.Agen
 		}
 		updated := make([]protocol.AgentHistoryItem, 0, min(len(items)+1, MaxHistoryItems))
 		var existingTitle string
+		var existingArchived bool
 		for _, prev := range items {
 			if strings.EqualFold(prev.AgentID, item.AgentID) && prev.ConversationID == item.ConversationID {
 				if existingTitle == "" {
 					existingTitle = prev.Title
+				}
+				if prev.Archived {
+					existingArchived = true
 				}
 				continue
 			}
@@ -180,6 +184,9 @@ func RecordHistory(path string, item protocol.AgentHistoryItem) ([]protocol.Agen
 		}
 		if existingTitle != "" {
 			item.Title = existingTitle
+		}
+		if existingArchived {
+			item.Archived = true
 		}
 		next := make([]protocol.AgentHistoryItem, 0, min(len(updated)+1, MaxHistoryItems))
 		next = append(next, item)
@@ -283,6 +290,17 @@ func (s *HistoryStore) ListWithNative(policy Policy, agentID string, limit int) 
 // ListWithNativeFiltered merges DeskPeer history with native sessions,
 // optionally restricting results to agentID and/or cwd (equal to or under cwd).
 func (s *HistoryStore) ListWithNativeFiltered(policy Policy, agentID, cwd string, limit int) []protocol.AgentHistoryItem {
+	return s.listWithNativeFiltered(policy, agentID, cwd, limit, true)
+}
+
+// ListActiveWithNative returns non-archived native sessions for the catalog,
+// keeping the default project tree free of archived history while history_list
+// loads both active and archived rows on demand.
+func (s *HistoryStore) ListActiveWithNative(policy Policy, agentID string, limit int) []protocol.AgentHistoryItem {
+	return s.listWithNativeFiltered(policy, agentID, "", limit, false)
+}
+
+func (s *HistoryStore) listWithNativeFiltered(policy Policy, agentID, cwd string, limit int, includeArchived bool) []protocol.AgentHistoryItem {
 	home := ""
 	if s != nil {
 		home = s.home
@@ -290,7 +308,7 @@ func (s *HistoryStore) ListWithNativeFiltered(policy Policy, agentID, cwd string
 	if home == "" {
 		home = effectiveUserHomeDir()
 	}
-	return ListHistoryWithNativeFilteredForHome(s.resolvedPath(), home, policy, agentID, cwd, limit)
+	return listHistoryWithNativeFilteredForHome(s.resolvedPath(), home, policy, agentID, cwd, limit, includeArchived)
 }
 
 // ListHistoryWithNative merges DeskPeer history at historyPath with native
@@ -309,6 +327,16 @@ func ListHistoryWithNativeForHome(historyPath, home string, policy Policy, agent
 // ListHistoryWithNativeFilteredForHome is the deterministic home-directory
 // variant supporting optional agentID and cwd filters.
 func ListHistoryWithNativeFilteredForHome(historyPath, home string, policy Policy, agentID, cwd string, limit int) []protocol.AgentHistoryItem {
+	return listHistoryWithNativeFilteredForHome(historyPath, home, policy, agentID, cwd, limit, true)
+}
+
+func listHistoryWithNativeFilteredForHome(
+	historyPath, home string,
+	policy Policy,
+	agentID, cwd string,
+	limit int,
+	includeArchived bool,
+) []protocol.AgentHistoryItem {
 	if len(policy.AllowedRoots) == 0 {
 		return nil
 	}
@@ -333,6 +361,7 @@ func ListHistoryWithNativeFilteredForHome(historyPath, home string, policy Polic
 	}
 
 	merged := make(map[string]protocol.AgentHistoryItem)
+	ignoredHome := canonicalNativeHome(home)
 	if strings.TrimSpace(historyPath) != "" {
 		if deskItems, err := LoadHistory(historyPath); err == nil {
 			for _, item := range deskItems {
@@ -341,11 +370,17 @@ func ListHistoryWithNativeFilteredForHome(historyPath, home string, policy Polic
 				if item.AgentID == "" || item.ConversationID == "" {
 					continue
 				}
+				if !includeArchived && item.Archived {
+					continue
+				}
 				if filterAgent != "" && item.AgentID != filterAgent {
 					continue
 				}
 				realCwd, err := ValidateWorkspaceDir(item.Cwd, policy.AllowedRoots)
 				if err != nil {
+					continue
+				}
+				if isIgnoredNativeWorkspace(ignoredHome, realCwd) {
 					continue
 				}
 				if !matchesCwd(realCwd) {
@@ -384,6 +419,7 @@ func ListHistoryWithNativeFilteredForHome(historyPath, home string, policy Polic
 			if item.Origin == HistoryOriginCLI || item.Origin == HistoryOriginClient {
 				prev.Origin = item.Origin
 			}
+			prev.Archived = item.Archived
 			merged[k] = prev
 			continue
 		}
@@ -399,11 +435,86 @@ func ListHistoryWithNativeFilteredForHome(historyPath, home string, policy Polic
 	for _, item := range merged {
 		out = append(out, item)
 	}
+	if !includeArchived {
+		activeOnly := out[:0]
+		for _, item := range out {
+			if !item.Archived {
+				activeOnly = append(activeOnly, item)
+			}
+		}
+		out = activeOnly
+	}
 	sortHistoryItems(out)
 	if filterAgent == "" {
 		out = capHistoryBalanced(out, limit)
 	} else if len(out) > limit {
-		out = out[:limit]
+		out = CapHistoryPreservingArchive(out, limit)
+	}
+	return out
+}
+
+// CapHistoryPreservingArchive caps a recency-sorted history list while keeping
+// room for archived sessions whenever both active and archived rows exist.
+func CapHistoryPreservingArchive(sorted []protocol.AgentHistoryItem, limit int) []protocol.AgentHistoryItem {
+	if limit <= 0 {
+		return nil
+	}
+	if len(sorted) <= limit {
+		return sorted
+	}
+	active := make([]protocol.AgentHistoryItem, 0, len(sorted))
+	archived := make([]protocol.AgentHistoryItem, 0, len(sorted))
+	for _, item := range sorted {
+		if item.Archived {
+			archived = append(archived, item)
+		} else {
+			active = append(active, item)
+		}
+	}
+	if len(active) == 0 || len(archived) == 0 {
+		return append([]protocol.AgentHistoryItem(nil), sorted[:limit]...)
+	}
+	half := limit / 2
+	if half == 0 {
+		return append([]protocol.AgentHistoryItem(nil), sorted[:limit]...)
+	}
+	takeActive := min(len(active), half)
+	takeArchived := min(len(archived), half)
+	if remaining := limit - takeActive - takeArchived; remaining > 0 {
+		takeActive += min(len(active)-takeActive, remaining)
+	}
+	if remaining := limit - takeActive - takeArchived; remaining > 0 {
+		extraArchived := min(len(archived)-takeArchived, remaining)
+		takeArchived += extraArchived
+	}
+	out := make([]protocol.AgentHistoryItem, 0, takeActive+takeArchived)
+	out = append(out, active[:takeActive]...)
+	out = append(out, archived[:takeArchived]...)
+	sortHistoryItems(out)
+	return out
+}
+
+func interleaveHistoryByArchive(items []protocol.AgentHistoryItem) []protocol.AgentHistoryItem {
+	active := make([]protocol.AgentHistoryItem, 0, len(items))
+	archived := make([]protocol.AgentHistoryItem, 0, len(items))
+	for _, item := range items {
+		if item.Archived {
+			archived = append(archived, item)
+		} else {
+			active = append(active, item)
+		}
+	}
+	if len(active) == 0 || len(archived) == 0 {
+		return items
+	}
+	out := make([]protocol.AgentHistoryItem, 0, len(items))
+	for i := 0; i < len(active) || i < len(archived); i++ {
+		if i < len(active) {
+			out = append(out, active[i])
+		}
+		if i < len(archived) {
+			out = append(out, archived[i])
+		}
 	}
 	return out
 }
@@ -424,7 +535,10 @@ func capHistoryBalanced(sorted []protocol.AgentHistoryItem, limit int) []protoco
 		byAgent[item.AgentID] = append(byAgent[item.AgentID], item)
 	}
 	if len(agentOrder) <= 1 {
-		return sorted[:limit]
+		return CapHistoryPreservingArchive(sorted, limit)
+	}
+	for _, aid := range agentOrder {
+		byAgent[aid] = interleaveHistoryByArchive(byAgent[aid])
 	}
 	out := make([]protocol.AgentHistoryItem, 0, limit)
 	for round := 0; len(out) < limit; round++ {

@@ -58,6 +58,9 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	if out.ToggleSidebarShowAll == nil {
 		out.ToggleSidebarShowAll = func(string) {}
 	}
+	if out.SetSidebarShowEmpty == nil {
+		out.SetSidebarShowEmpty = func(bool) {}
+	}
 	if out.ToggleSidebarAddRoot == nil {
 		out.ToggleSidebarAddRoot = func() {}
 	}
@@ -87,6 +90,9 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	}
 	if out.SetHistoryOrigin == nil {
 		out.SetHistoryOrigin = func(string) {}
+	}
+	if out.SetArchiveFilter == nil {
+		out.SetArchiveFilter = func(string) {}
 	}
 	if out.ChangeHistoryQuery == nil {
 		out.ChangeHistoryQuery = func(string) {}

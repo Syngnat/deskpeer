@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	maxCodexStateThreadRows    = 400
+	maxCodexStateThreadRows    = 1200
 	maxCodexSQLiteHistoryItems = 1200
 )
 
@@ -89,8 +89,9 @@ func classifyCodexOrigin(source string) string {
 func scanCodexStateSQLite(
 	codexDir string,
 	seenIDs map[string]bool,
+	archivedIDs map[string]bool,
 	res *nativeDiscoveryResult,
-	wantWorkspaces, wantSessions bool,
+	wantWorkspaces, wantSessions, includeArchived bool,
 ) {
 	dbPath := findLatestCodexSQLite(codexDir, "state_")
 	if dbPath == "" {
@@ -129,69 +130,128 @@ func scanCodexStateSQLite(
 		orderExpr = `CASE WHEN COALESCE(updated_at_ms, 0) > 0 THEN updated_at_ms ELSE COALESCE(updated_at, 0) * 1000 END`
 	}
 	whereParts := []string{`COALESCE(cwd, '') != ''`}
-	if sqliteTableHasColumn(db, "threads", "archived") {
-		whereParts = append(whereParts, `COALESCE(archived, 0) = 0`)
+	hasArchivedColumn := sqliteTableHasColumn(db, "threads", "archived")
+	archivedSelect := `0`
+	if hasArchivedColumn {
+		archivedSelect = `COALESCE(archived, 0)`
 	}
 	if sqliteTableHasColumn(db, "threads", "attached_thread_parent_id") {
 		whereParts = append(whereParts, `COALESCE(attached_thread_parent_id, '') = ''`)
 	}
 
-	query := `
-		SELECT
-			id,
-			COALESCE(cwd, ''),
-			` + nameExpr + `,
-			` + titleExpr + `,
-			` + firstMsgExpr + `,
-			` + sourceExpr + `,
-			` + updatedExpr + `
-		FROM threads
-		WHERE ` + strings.Join(whereParts, " AND ") + `
-		ORDER BY ` + orderExpr + ` DESC
-		LIMIT ?
-	`
-	rows, err := db.Query(query, maxCodexStateThreadRows)
-	if err != nil {
-		return
-	}
-	defer rows.Close()
+	baseWhere := strings.Join(whereParts, " AND ")
+	scanRows := func(archivedClause string, limit int) {
+		query := `
+			SELECT
+				id,
+				COALESCE(cwd, ''),
+				` + nameExpr + `,
+				` + titleExpr + `,
+				` + firstMsgExpr + `,
+				` + sourceExpr + `,
+				` + updatedExpr + `,
+				` + archivedSelect + `
+			FROM threads
+			WHERE ` + baseWhere + archivedClause + `
+			ORDER BY ` + orderExpr + ` DESC
+			LIMIT ?
+		`
+		rows, err := db.Query(query, limit)
+		if err != nil {
+			return
+		}
+		defer rows.Close()
 
-	for rows.Next() {
-		var id, cwd, name, title, firstMsg, source string
-		var rawTS any
-		if err := rows.Scan(&id, &cwd, &name, &title, &firstMsg, &source, &rawTS); err != nil {
-			continue
-		}
-		id = strings.TrimSpace(id)
-		cwd = stripWindowsVerbatimPrefix(strings.TrimSpace(cwd))
-		if id == "" || cwd == "" || isCodexSubagentSource(source) {
-			continue
-		}
-		ts := parseSQLiteTimestamp(rawTS)
-		displayTitle := sanitizeHistoryTitle(name)
-		if displayTitle == "" {
-			displayTitle = sanitizeHistoryTitle(title)
-		}
-		if displayTitle == "" {
-			displayTitle = sanitizeHistoryTitle(firstMsg)
-		}
-		origin := classifyCodexOrigin(source)
-		if wantWorkspaces {
-			res.addWorkspace(cwd, KindCodex, id, ts)
-		}
-		if wantSessions {
+		for rows.Next() {
+			var id, cwd, name, title, firstMsg, source string
+			var rawTS, rawArchived any
+			if err := rows.Scan(&id, &cwd, &name, &title, &firstMsg, &source, &rawTS, &rawArchived); err != nil {
+				continue
+			}
+			id = strings.TrimSpace(id)
+			cwd = stripWindowsVerbatimPrefix(strings.TrimSpace(cwd))
+			if id == "" || cwd == "" {
+				continue
+			}
+			if isCodexSubagentSource(source) {
+				seenIDs[id] = true
+				continue
+			}
+			archived := sqliteBoolValue(rawArchived)
+			if archived {
+				archivedIDs[id] = true
+			}
 			seenIDs[id] = true
-			res.sessions = append(res.sessions, protocol.AgentHistoryItem{
-				AgentID:        KindCodex,
-				Cwd:            cwd,
-				ConversationID: id,
-				Title:          displayTitle,
-				UpdatedAt:      ts,
-				Source:         HistorySourceNative,
-				Origin:         origin,
-			})
+			if archived && !includeArchived {
+				continue
+			}
+			ts := parseSQLiteTimestamp(rawTS)
+			displayTitle := sanitizeHistoryTitle(name)
+			if displayTitle == "" {
+				displayTitle = sanitizeHistoryTitle(title)
+			}
+			if displayTitle == "" {
+				displayTitle = sanitizeHistoryTitle(firstMsg)
+			}
+			origin := classifyCodexOrigin(source)
+			if wantWorkspaces && !archived {
+				res.addWorkspace(cwd, KindCodex, id, ts)
+			}
+			if wantSessions {
+				res.sessions = append(res.sessions, protocol.AgentHistoryItem{
+					AgentID:        KindCodex,
+					Cwd:            cwd,
+					ConversationID: id,
+					Title:          displayTitle,
+					UpdatedAt:      ts,
+					Source:         HistorySourceNative,
+					Origin:         origin,
+					Archived:       archived,
+				})
+			}
 		}
 	}
+	if hasArchivedColumn {
+		scanRows(` AND COALESCE(archived, 0) = 0`, maxCodexStateThreadRows)
+		scanRows(` AND COALESCE(archived, 0) != 0`, maxCodexStateThreadRows)
+	} else {
+		scanRows(``, maxCodexStateThreadRows)
+	}
+}
+
+func sqliteBoolValue(raw any) bool {
+	switch v := raw.(type) {
+	case nil:
+		return false
+	case bool:
+		return v
+	case int64:
+		return v != 0
+	case int:
+		return v != 0
+	case float64:
+		return v != 0
+	case []byte:
+		return parseSQLiteBoolString(string(v))
+	case string:
+		return parseSQLiteBoolString(v)
+	default:
+		return false
+	}
+}
+
+func parseSQLiteBoolString(raw string) bool {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" || s == "0" || s == "false" || s == "no" {
+		return false
+	}
+	if s == "true" || s == "yes" {
+		return true
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return n != 0
+	}
+	return false
 }
 
 func codexSQLiteThreadAllowed(codexDir string, policy Policy, convID string) (allowed bool, found bool) {
