@@ -176,6 +176,15 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 		transportLbl = tr("TURN Manual")
 	}
 
+	var wolGatewayOpts []uibridge.WoLGatewayOption
+	for _, gw := range a.wolGatewayDevices() {
+		wolGatewayOpts = append(wolGatewayOpts, uibridge.WoLGatewayOption{
+			ID:     gw.ID,
+			Name:   gw.Name,
+			Online: gw.Online,
+		})
+	}
+
 	return uibridge.AppState{
 		Locale:         locale,
 		Version:        currentVersion(),
@@ -210,21 +219,23 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 		DeviceQuery:       a.deviceQuery,
 		StatusFilter:      a.fleetStatusFilter,
 		Connect: uibridge.DeviceConnectState{
-			SessionKind:      a.connectSessionKind,
-			UnattendedMode:   a.unattendedConnect,
-			UnattendedPIN:    a.unattendedPassword,
-			ShowPIN:          a.showUnattendedPassword,
-			AuthError:        a.sessionAuthErr,
-			SortByName:       a.deviceSortByName,
-			ConfirmDeleteID:  a.confirmDeleteDeviceID,
-			InspectorEditing: a.fleetInspectorEditing != "" && a.fleetInspectorEditing == a.selected,
-			InspectorSaving:  a.fleetInspectorSaving,
-			InspectorName:    a.fleetInspectorName,
-			InspectorGroup:   a.fleetInspectorGroup,
-			InspectorMAC:     a.fleetInspectorMAC,
-			InspectorMACMode: a.fleetInspectorMACMode,
-			InspectorPolicy:  a.fleetInspectorPolicy,
-			InspectorCodec:   a.fleetInspectorCodec,
+			SessionKind:         a.connectSessionKind,
+			UnattendedMode:      a.unattendedConnect,
+			UnattendedPIN:       a.unattendedPassword,
+			ShowPIN:             a.showUnattendedPassword,
+			AuthError:           a.sessionAuthErr,
+			SortByName:          a.deviceSortByName,
+			ConfirmDeleteID:     a.confirmDeleteDeviceID,
+			InspectorEditing:    a.fleetInspectorEditing != "" && a.fleetInspectorEditing == a.selected,
+			InspectorSaving:     a.fleetInspectorSaving,
+			InspectorName:       a.fleetInspectorName,
+			InspectorGroup:      a.fleetInspectorGroup,
+			InspectorMAC:        a.fleetInspectorMAC,
+			InspectorMACMode:    a.fleetInspectorMACMode,
+			InspectorPolicy:     a.fleetInspectorPolicy,
+			InspectorCodec:      a.fleetInspectorCodec,
+			WoLGateways:         wolGatewayOpts,
+			SelectedWakeRelayID: a.preferredWakeRelayFor(a.selected),
 		},
 
 		LocalShare: a.buildN4LocalShareState(),
@@ -591,6 +602,7 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 		},
 		SetInspectorPolicy: func(v string) { a.fleetInspectorPolicy = v },
 		SetInspectorCodec:  func(v string) { a.fleetInspectorCodec = v },
+		SetWakeRelay:       a.setPreferredWakeRelay,
 		SaveInspector: func(id string) {
 			if a.fleetInspectorEditing != "" && a.fleetInspectorEditing != id {
 				return

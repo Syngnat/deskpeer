@@ -598,6 +598,16 @@ func (c *Client) ListDevices(ctx context.Context) ([]Device, error) {
 	return response.Devices, err
 }
 
+func (c *Client) GetDevice(ctx context.Context, id string) (Device, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return Device{}, errors.New("device id is required")
+	}
+	var device Device
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/devices/"+url.PathEscape(id), c.AccessToken(), nil, &device)
+	return device, err
+}
+
 func (c *Client) CreateDevice(ctx context.Context, name, platform, publicKey, role string) (Device, error) {
 	var device Device
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/devices", c.AccessToken(), map[string]string{
@@ -633,26 +643,38 @@ type WakeDeviceRequest struct {
 type WakeRelayResult struct {
 	RelayDeviceID   string `json:"relay_device_id"`
 	RelayDeviceName string `json:"relay_device_name,omitempty"`
+	RelayRole       string `json:"relay_role,omitempty"`
 	OK              bool   `json:"ok"`
 	Method          string `json:"method,omitempty"`
 	Error           string `json:"error,omitempty"`
 }
 
 type WakeDeviceResponse struct {
-	TargetDeviceID  string            `json:"target_device_id"`
-	MACAddress      string            `json:"mac_address"`
-	RelaysTried     int               `json:"relays_tried"`
-	RelaysSucceeded int               `json:"relays_succeeded"`
-	Results         []WakeRelayResult `json:"results"`
+	TargetDeviceID    string            `json:"target_device_id"`
+	MACAddress        string            `json:"mac_address"`
+	RelaysTried       int               `json:"relays_tried"`
+	RelaysSucceeded   int               `json:"relays_succeeded"`
+	Results           []WakeRelayResult `json:"results"`
+	OfflineGateways   []string          `json:"offline_gateways,omitempty"`
+	TargetMACWired    *bool             `json:"target_mac_wired,omitempty"`
+	WiredMACAvailable string            `json:"wired_mac_available,omitempty"`
 }
 
 func (c *Client) WakeDevice(ctx context.Context, id string, req WakeDeviceRequest) (WakeDeviceResponse, error) {
+	return c.WakeDeviceWithLocalID(ctx, id, "", req)
+}
+
+func (c *Client) WakeDeviceWithLocalID(ctx context.Context, id, localDeviceID string, req WakeDeviceRequest) (WakeDeviceResponse, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return WakeDeviceResponse{}, errors.New("device id is required")
 	}
+	var headers map[string]string
+	if localID := strings.TrimSpace(localDeviceID); localID != "" {
+		headers = map[string]string{"X-DeskPeer-Local-Device-ID": localID}
+	}
 	var resp WakeDeviceResponse
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/devices/"+url.PathEscape(id)+"/wake", c.AccessToken(), req, &resp)
+	err := c.doJSONWithHeaders(ctx, http.MethodPost, "/api/v1/devices/"+url.PathEscape(id)+"/wake", c.AccessToken(), headers, req, &resp)
 	return resp, err
 }
 
@@ -1024,6 +1046,10 @@ func (c *Client) JoinGuest(ctx context.Context, code string) (GuestJoin, error) 
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path, token string, body any, out any) error {
+	return c.doJSONWithHeaders(ctx, method, path, token, nil, body, out)
+}
+
+func (c *Client) doJSONWithHeaders(ctx context.Context, method, path, token string, headers map[string]string, body any, out any) error {
 	var payload []byte
 	if body != nil {
 		var err error
@@ -1051,6 +1077,11 @@ func (c *Client) doJSON(ctx context.Context, method, path, token string, body an
 		}
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		for k, v := range headers {
+			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+				req.Header.Set(k, v)
+			}
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {

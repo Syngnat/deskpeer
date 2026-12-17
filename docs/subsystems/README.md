@@ -10,8 +10,8 @@
 | 控制面与信令服务端 | `internal/server/`、`cmd/deskpeer-server/`、`internal/store/` | [architecture.md](../architecture.md) |
 | 跨端 Wire 协议与安全消息 | `internal/protocol/`、`internal/securemsg/`、`internal/auth/`、`Android ProtocolModels.kt`、`iOS ProtocolModels.swift` | [architecture.md](../architecture.md) |
 | NAT 探测、打洞与 WebRTC 会话 | `internal/natprobe/`、`internal/natmap/`、`internal/session/`、`internal/netlink/` | [architecture.md](../architecture.md) |
-| 被控端 Agent 与系统服务 | `cmd/deskpeer-agent/`、`cmd/deskpeer-service/`、`internal/hostsession/`、`internal/consent/` | [agent.md](../agent.md) |
-| 远程 Agent CLI 沙箱与远程 Shell 终端 | `internal/agentcli/`、`internal/terminal/`、`internal/protocol/{agent_cli,terminal}.go`、`cmd/deskpeer-agent/{agent_cli_session,terminal_session}.go` | [agent-cli-and-shell.md](./agent-cli-and-shell.md) |
+| 被控端 Agent 与系统服务 | `internal/agentapp/`、`cmd/deskpeer-agent/`（无界面 Linux 独立薄入口）、`cmd/deskpeer-service/`、`internal/hostsession/`、`internal/consent/` | [agent.md](../agent.md) |
+| 远程 Agent CLI 沙箱与远程 Shell 终端 | `internal/agentcli/`、`internal/terminal/`、`internal/protocol/{agent_cli,terminal}.go`、`internal/agentapp/{agent_cli_session,terminal_session}.go` | [agent-cli-and-shell.md](./agent-cli-and-shell.md) |
 | 桌面端 MyGo UI 与会话控制 | `cmd/deskpeer/`、`cmd/deskpeer/uibridge/`、`cmd/deskpeer/ui_n4/`、`internal/ui/desktop/`、`internal/client/` | [platforms.md](../platforms.md)、[2026-12-03-ui-standards-and-refactor.md](../plans/2026-12-03-ui-standards-and-refactor.md) |
 | 跨端 UI 令牌真源与架构门禁 | `ui-spec/`、`internal/uispec/`、`tools/gen-ui-spec/`、`internal/repoguard/ui_architecture_test.go` | [ui-spec/README.md](../../ui-spec/README.md)、[ui-spec/motion/README.md](../../ui-spec/motion/README.md) |
 | 音视频采集、精简 FFmpeg 与编解码协商 | `internal/capture/`、`internal/audio/`、`internal/videostream/`、`internal/mediaexec/`、`tools/build-ffmpeg-minimal*` | [architecture.md](../architecture.md) |

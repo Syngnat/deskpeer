@@ -133,6 +133,7 @@ object Wire {
     const val AGENT_MSG_ARTIFACT_CHUNK = "artifact_chunk"
     const val AGENT_MSG_ARTIFACT_DONE = "artifact_done"
     const val AGENT_MSG_APPROVAL_DECISION = "approval_decision"
+    const val AGENT_MSG_QUESTION_ANSWER = "question_answer"
     const val AGENT_MSG_ROLLBACK_CHECKPOINT = "rollback_checkpoint"
     const val AGENT_MSG_ROLLBACK_RESULT = "rollback_result"
     const val AGENT_MSG_TASK_LIST = "task_list"
@@ -157,6 +158,8 @@ object Wire {
     const val AGENT_EVENT_STATUS = "status"
     const val AGENT_EVENT_APPROVAL_REQUEST = "approval_request"
     const val AGENT_EVENT_APPROVAL_RESOLVED = "approval_resolved"
+    const val AGENT_EVENT_QUESTION_REQUEST = "question_request"
+    const val AGENT_EVENT_QUESTION_RESOLVED = "question_resolved"
     const val AGENT_EVENT_TURN_DONE = "turn_done"
     const val AGENT_EVENT_ERROR = "error"
 
@@ -166,7 +169,11 @@ object Wire {
 
     const val AGENT_APPROVAL_ALLOW_ONCE = "allow_once"
     const val AGENT_APPROVAL_ALLOW_SESSION = "allow_session"
+    const val AGENT_APPROVAL_ALLOW_ALWAYS = "allow_always"
     const val AGENT_APPROVAL_DENY = "deny"
+
+    const val AGENT_QUESTION_STATUS_SUBMITTED = "submitted"
+    const val AGENT_QUESTION_STATUS_CANCELLED = "cancelled"
 
     const val AGENT_RISK_LOW = "low"
     const val AGENT_RISK_MEDIUM = "medium"
@@ -174,6 +181,7 @@ object Wire {
 
     const val AGENT_TASK_STATUS_RUNNING = "running"
     const val AGENT_TASK_STATUS_AWAITING_APPROVAL = "awaiting_approval"
+    const val AGENT_TASK_STATUS_AWAITING_INPUT = "awaiting_input"
     const val AGENT_TASK_STATUS_DONE = "done"
     const val AGENT_TASK_STATUS_ERROR = "error"
     const val AGENT_TASK_STATUS_CANCELLED = "cancelled"
@@ -308,6 +316,14 @@ data class Device(
 
     val isRemoteControllable: Boolean
         get() = !role.trim().equals("controller", ignoreCase = true) && !isWoLRelay && !isMobilePlatform
+
+    val isSelectedMacWireless: Boolean
+        get() {
+            val saved = macAddress.trim()
+            if (saved.isEmpty() || macCandidates.isEmpty()) return false
+            val match = macCandidates.firstOrNull { it.mac.trim().equals(saved, ignoreCase = true) }
+            return match != null && !match.wired
+        }
 
     val isExternal: Boolean
         get() = accessScope.trim().equals("external", ignoreCase = true)
@@ -487,6 +503,7 @@ data class WakeDeviceRequest(
 data class WakeRelayResult(
     @SerialName("relay_device_id") val relayDeviceId: String = "",
     @SerialName("relay_device_name") val relayDeviceName: String = "",
+    @SerialName("relay_role") val relayRole: String = "",
     val ok: Boolean = false,
     val method: String = "",
     val error: String = "",
@@ -499,6 +516,9 @@ data class WakeDeviceResponse(
     @SerialName("relays_tried") val relaysTried: Int = 0,
     @SerialName("relays_succeeded") val relaysSucceeded: Int = 0,
     val results: List<WakeRelayResult> = emptyList(),
+    @SerialName("offline_gateways") val offlineGateways: List<String> = emptyList(),
+    @SerialName("target_mac_wired") val targetMacWired: Boolean? = null,
+    @SerialName("wired_mac_available") val wiredMacAvailable: String = "",
 )
 
 @Serializable
@@ -1024,15 +1044,63 @@ data class AgentArtifact(
 )
 
 @Serializable
+data class AgentApprovalOption(
+    val id: String = "",
+    val label: String = "",
+    val description: String = "",
+    val decision: String = "",
+)
+
+@Serializable
 data class AgentApprovalRequest(
     val id: String = "",
     val action: String = "",
+    @SerialName("tool_name") val toolName: String = "",
     val title: String = "",
     val detail: String = "",
     val risk: String = "",
     val reason: String = "",
     @SerialName("expires_at") val expiresAt: Long = 0L,
     val decision: String = "",
+    @SerialName("option_id") val optionId: String = "",
+    val options: List<AgentApprovalOption> = emptyList(),
+)
+
+@Serializable
+data class AgentQuestionChoice(
+    val id: String = "",
+    val label: String = "",
+    val description: String = "",
+    val recommended: Boolean = false,
+)
+
+@Serializable
+data class AgentQuestionItem(
+    val id: String = "",
+    val header: String = "",
+    val question: String = "",
+    @SerialName("multi_select") val multiSelect: Boolean = false,
+    @SerialName("allow_other") val allowOther: Boolean = false,
+    val secret: Boolean = false,
+    val options: List<AgentQuestionChoice> = emptyList(),
+)
+
+@Serializable
+data class AgentQuestionAnswerItem(
+    @SerialName("question_id") val questionId: String = "",
+    val selected: List<String> = emptyList(),
+    @SerialName("other_text") val otherText: String = "",
+)
+
+@Serializable
+data class AgentQuestionRequest(
+    val id: String = "",
+    val title: String = "",
+    val message: String = "",
+    val questions: List<AgentQuestionItem> = emptyList(),
+    @SerialName("expires_at") val expiresAt: Long = 0L,
+    val status: String = "",
+    val answers: List<AgentQuestionAnswerItem> = emptyList(),
 )
 
 @Serializable
@@ -1054,6 +1122,7 @@ data class AgentTaskSummary(
     @SerialName("updated_at") val updatedAt: Long = 0L,
     val error: String = "",
     @SerialName("pending_approval") val pendingApproval: AgentApprovalRequest? = null,
+    @SerialName("pending_question") val pendingQuestion: AgentQuestionRequest? = null,
 )
 
 @Serializable
@@ -1129,6 +1198,7 @@ data class AgentStreamEvent(
     val additions: Int = 0,
     val deletions: Int = 0,
     val approval: AgentApprovalRequest? = null,
+    val question: AgentQuestionRequest? = null,
     val artifacts: List<AgentArtifact> = emptyList(),
     @SerialName("escalate_hint") val escalateHint: AgentEscalateHint? = null,
 )
@@ -1207,6 +1277,10 @@ data class AgentMessage(
     @SerialName("approval_policy") val approvalPolicy: String? = null,
     @SerialName("approval_id") val approvalId: String? = null,
     val decision: String? = null,
+    @SerialName("option_id") val optionId: String? = null,
+    @SerialName("question_id") val questionId: String? = null,
+    val answers: List<AgentQuestionAnswerItem>? = null,
+    val cancelled: Boolean? = null,
     @SerialName("artifact_id") val artifactId: String? = null,
     @SerialName("source_task_id") val sourceTaskId: String? = null,
     @SerialName("source_agent_id") val sourceAgentId: String? = null,

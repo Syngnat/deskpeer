@@ -37,6 +37,7 @@ func renderInspectorEditForm(c *ui.Context, tok styles.Tokens, st uibridge.AppSt
 
 				if !dev.IsWoLRelay {
 					renderN4InspectorMACSection(c, tok, st, dev, act, reduceMotion, save)
+					renderN4InspectorWakeGatewaySection(c, tok, st, dev, act)
 					renderN4InspectorPolicySection(c, tok, st, act, reduceMotion)
 				}
 			})
@@ -82,6 +83,7 @@ func renderN4InspectorMACSection(c *ui.Context, tok styles.Tokens, st uibridge.A
 				renderN4MACCandidateRow(c, tok, mc, selected, act)
 			}
 		})
+		renderN4WirelessMACHint(c, tok, st, dev, act)
 		return
 	}
 
@@ -130,6 +132,57 @@ func renderN4MACCandidateRow(c *ui.Context, tok styles.Tokens, mc uibridge.Devic
 			}
 			ui.Text(c, sub).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
 		})
+	})
+}
+
+func renderN4WirelessMACHint(c *ui.Context, tok styles.Tokens, st uibridge.AppState, dev uibridge.DeviceSummary, act uibridge.Actions) {
+	selectedMAC := strings.TrimSpace(st.Connect.InspectorMAC)
+	if selectedMAC == "" {
+		return
+	}
+	selectedWireless := false
+	for _, cand := range dev.MACCandidates {
+		if strings.EqualFold(strings.TrimSpace(cand.MAC), selectedMAC) {
+			selectedWireless = !cand.Wired
+			break
+		}
+	}
+	if !selectedWireless {
+		return
+	}
+	kit.Groove(c, tok, 8, 10, 4, styles.RadiusSM, func() {
+		ui.Text(c, act.Translate("Wireless MAC may not wake powered-off PCs; switch to Wired NIC")).
+			FontSize(styles.TextXS).TextColor(tok.ColorWarning).LineHeight(1.35)
+	})
+}
+
+func renderN4InspectorWakeGatewaySection(c *ui.Context, tok styles.Tokens, st uibridge.AppState, dev uibridge.DeviceSummary, act uibridge.Actions) {
+	if len(st.Connect.WoLGateways) == 0 {
+		return
+	}
+	ui.Text(c, act.Translate("Wake Gateway")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted)
+	selectedRelay := strings.TrimSpace(st.Connect.SelectedWakeRelayID)
+	ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+		kit.ListRow(c, tok, act.Translate("Auto (prefer online WoL gateway)"), selectedRelay == "", func() {
+			act.SetWakeRelay(dev.ID, "")
+		}, func() {
+			ui.Text(c, act.Translate("Auto (prefer online WoL gateway)")).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine().TruncateMiddle()
+		})
+		for _, gw := range st.Connect.WoLGateways {
+			g := gw
+			kit.ListRow(c, tok, g.Name, selectedRelay == g.ID, func() {
+				act.SetWakeRelay(dev.ID, g.ID)
+			}, func() {
+				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, g.Name).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
+					if g.Online {
+						kit.StatusPill(c, tok, act.Translate("Online"), styles.ToneSuccess, false)
+					} else {
+						kit.StatusPill(c, tok, act.Translate("Offline"), styles.ToneNeutral, false)
+					}
+				})
+			})
+		}
 	})
 }
 

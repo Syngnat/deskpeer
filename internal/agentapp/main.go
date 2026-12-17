@@ -114,11 +114,14 @@ type agent struct {
 	guestCodeMu            sync.Mutex
 	guestCodePath          string
 	unattendedSem          chan struct{}
-	wolIface               string
-	wolLimiter             wolRelayRateLimiter
-	detectMACFn            func() string
-	detectMACsFn           func() []wol.DetectedMAC
-	wakeFn                 func(wol.WakeOptions) (wol.WakeResult, error)
+	wolIface             string
+	wolLimiter           wolRelayRateLimiter
+	wolMACMu             sync.Mutex
+	wolMACReported       bool
+	wolLastMACCandidates []client.DeviceMACCandidate
+	detectMACFn          func() string
+	detectMACsFn         func() []wol.DetectedMAC
+	wakeFn               func(wol.WakeOptions) (wol.WakeResult, error)
 	remoteUpdateBusy       atomic.Bool
 	remoteUpdateDirFn      func() (string, bool)
 	remoteUpdateSourceFn   func() (*updatecache.ResumableSource, string, string)
@@ -499,7 +502,7 @@ func Run(rawArgs []string) {
 		configPath = strings.TrimSpace(os.Getenv("DESKPEER_CONFIG"))
 	}
 	if configPath != "" {
-		allowMissing := len(args) > 0 && args[0] == "login"
+		allowMissing := (len(args) > 0 && args[0] == "login") || isWoLRelayMode()
 		if applyErr := applyAgentConfigPath(configPath, allowMissing); applyErr != nil {
 			fmt.Fprintln(os.Stderr, "deskpeer-agent:", applyErr)
 			os.Exit(1)
@@ -541,6 +544,7 @@ func Run(rawArgs []string) {
 		return
 	}
 	if len(args) > 0 && args[0] == "doctor" {
+		configureAgentBackgroundPolicy()
 		if err := runDoctor(args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
 			os.Exit(1)
@@ -558,6 +562,7 @@ func Run(rawArgs []string) {
 		fmt.Fprintf(os.Stderr, "deskpeer-agent: unknown command %q\n", args[0])
 		os.Exit(2)
 	}
+	configureAgentBackgroundPolicy()
 	cleanAgentUpdateLeftoversAsync()
 	if err := run(); err != nil {
 		writeAgentExitError(err)
@@ -688,6 +693,7 @@ func run() error {
 			cancel()
 			logger.Error("restore session failed", "err", err)
 			if isAgentPermanentAuthError(err) {
+				writeAgentRuntimeAuthExpired("", err)
 				recordServiceAuthExpiredIfSystem(logger, sessionPath, err)
 				return fmt.Errorf("%w: restore agent session: %w", errAgentAuthExit, err)
 			}
@@ -704,6 +710,7 @@ func run() error {
 	if err != nil {
 		logger.Error("authentication failed", "err", err)
 		if isAgentPermanentAuthError(err) {
+			writeAgentRuntimeAuthExpired("", err)
 			recordServiceAuthExpiredIfSystem(logger, sessionPath, err)
 			return fmt.Errorf("%w: authenticate: %w", errAgentAuthExit, err)
 		}
@@ -763,6 +770,7 @@ func run() error {
 	}
 	if err != nil {
 		if isAgentPermanentAuthError(err) {
+			writeAgentRuntimeAuthExpired(deviceID, err)
 			recordServiceAuthExpiredIfSystem(logger, sessionPath, err)
 			return fmt.Errorf("%w: %w", errAgentAuthExit, err)
 		}
@@ -803,6 +811,11 @@ func run() error {
 			}
 			return a.client.CreateGuestCode(ctx, deviceID)
 		}, guestRefresh)
+	} else {
+		go a.runWoLRelayAuthKeepalive(wsCtx, deviceID, refreshAuth, authGuard, sessionPath, func(authErr error) {
+			writeAgentRuntimeAuthExpired(deviceID, authErr)
+			triggerAuthExpiredShutdown()
+		})
 	}
 
 	if shouldWatchInstanceLockYield(winlock.IsRunningAsSystem()) {
@@ -872,12 +885,15 @@ func run() error {
 			if !wolOnly {
 				a.warmUpNATProbeAsync()
 				go a.keepNATProbeWarm(connCtx)
+				go a.refreshAutoReportMAC(connCtx, deviceID)
 			}
 			go a.keepSignalAlive(connCtx, connCancel, ws)
 			return connCtx, connCancel
 		},
 		onDisconnected: func(ws *client.SignalConn, connCancel context.CancelFunc) {
-			writeAgentRuntimeStatus(false, deviceID)
+			if !authExpired.Load() {
+				writeAgentRuntimeStatus(false, deviceID)
+			}
 			a.setSignalConn(nil)
 			if connCancel != nil {
 				connCancel()
@@ -887,7 +903,8 @@ func run() error {
 			}
 		},
 		authGuard: authGuard,
-		onAuthExpired: func(error) {
+		onAuthExpired: func(authErr error) {
+			writeAgentRuntimeAuthExpired(deviceID, authErr)
 			triggerAuthExpiredShutdown()
 		},
 		yieldExitErr: yieldExitErr,

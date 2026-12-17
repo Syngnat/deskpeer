@@ -76,9 +76,10 @@ struct N4HomeView: View {
         .sheet(item: $selectedDevice) { device in
             N4ConnectionPrepSheet(
                 device: device,
-                onWake: {
+                wolGateways: vm.devices.filter { $0.isWoLRelay },
+                onWake: { relayDeviceId in
                     selectedDevice = nil
-                    Task { await vm.wakeDevice(device) }
+                    Task { await vm.wakeDevice(device, relayDeviceId: relayDeviceId) }
                 },
                 onConnect: { pin, forceTurn, sessionKind in
                     selectedDevice = nil
@@ -225,7 +226,8 @@ private struct N4ConnectionPrepSheet: View {
     @EnvironmentObject private var vm: AppViewModel
     @Environment(\.n4Palette) private var n4
     let device: Device
-    let onWake: () -> Void
+    let wolGateways: [Device]
+    let onWake: (_ relayDeviceId: String?) -> Void
     let onConnect: (_ pin: String?, _ forceTurn: Bool, _ sessionKind: SessionKind) -> Void
 
     @State private var sessionKind: SessionKind = .desktop
@@ -249,22 +251,10 @@ private struct N4ConnectionPrepSheet: View {
 
                 let canWakeOffline = !device.online && !device.macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 if canWakeOffline {
-                    DeskPeerCard(padding: N4TokensGen.spaceS4) {
-                        VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
-                            Text(L10n.t("目标电脑当前处于离线状态，可通过已绑定的局域网唤醒网关远程开机。"))
-                                .font(.system(size: N4TokensGen.textSm))
-                                .foregroundStyle(n4.textSecondary)
-                            Text("MAC · \(device.macAddress)")
-                                .font(.system(size: N4TokensGen.textXs, design: .monospaced))
-                                .foregroundStyle(n4.textMuted)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    DeskPeerButton(
-                        label: L10n.t("远程唤醒电脑"),
-                        icon: "power",
-                        disabled: false,
-                        action: onWake
+                    N4OfflineWakeSection(
+                        device: device,
+                        wolGateways: wolGateways,
+                        onWake: onWake
                     )
                 } else {
                 DeskPeerSectionLabel(text: L10n.t("会话模式"))

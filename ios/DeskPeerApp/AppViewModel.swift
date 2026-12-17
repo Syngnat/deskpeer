@@ -239,8 +239,11 @@ final class SessionAgentStore: ObservableObject {
     func restartPty() { engine?.restartAgentPty() }
     func clearError() { engine?.clearAgentError() }
     func setApprovalPolicy(_ policy: String) { engine?.setAgentApprovalPolicy(policy) }
-    func sendApprovalDecision(approvalId: String, decision: String, taskId: String? = nil, runId: String? = nil) {
-        engine?.sendAgentApprovalDecision(approvalId: approvalId, decision: decision, taskId: taskId, runId: runId)
+    func sendApprovalDecision(approvalId: String, decision: String, taskId: String? = nil, runId: String? = nil, optionId: String? = nil) {
+        engine?.sendAgentApprovalDecision(approvalId: approvalId, decision: decision, taskId: taskId, runId: runId, optionId: optionId)
+    }
+    func sendQuestionAnswer(questionId: String, answers: [AgentQuestionAnswerItem], cancelled: Bool = false, taskId: String? = nil, runId: String? = nil) {
+        engine?.sendAgentQuestionAnswer(questionId: questionId, answers: answers, cancelled: cancelled, taskId: taskId, runId: runId)
     }
     func requestGitDiff(path: String? = nil, checkpointId: String? = nil) {
         engine?.requestAgentGitDiff(path: path, checkpointId: checkpointId)
@@ -1152,21 +1155,34 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func wakeDevice(_ device: Device) async {
+    func wakeDevice(_ device: Device, relayDeviceId: String? = nil) async {
         do {
-            let resp = try await api.wakeDevice(id: device.id)
-            if resp.relaysSucceeded > 0 {
-                let names = resp.results.filter(\.ok).map { r -> String in
-                    let trimmed = r.relayDeviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return trimmed.isEmpty ? String(r.relayDeviceId.prefix(8)) : trimmed
+            let trimmedRelay = relayDeviceId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = WakeDeviceRequest(relayDeviceId: (trimmedRelay?.isEmpty == false) ? trimmedRelay : nil)
+            let resp = try await api.wakeDevice(id: device.id, body: body)
+            let eval = WakeOutcomePolicy.evaluate(response: resp, device: device)
+            let suffix = eval.wirelessMacWarning ? " " + L10n.t("提示：当前绑定的是无线网卡 MAC，大部分电脑仅支持有线网口唤醒。") : ""
+            if !eval.isError && !eval.succeededVia.isEmpty {
+                var msg = L10n.f("已通过中继节点发送唤醒包（%@）", eval.succeededVia)
+                if !eval.failedDetail.isEmpty {
+                    msg += " · " + L10n.f("部分失败：%@", eval.failedDetail)
                 }
-                let via = names.isEmpty ? "\(resp.relaysSucceeded)" : names.joined(separator: ", ")
-                showToast(L10n.f("已通过中继节点发送唤醒包（%@）", via))
-            } else if resp.relaysTried == 0 {
-                showToast(L10n.t("当前账号下没有在线的局域网唤醒节点"))
+                if !eval.offlineGateways.isEmpty {
+                    msg += " · " + L10n.f("离线网关：%@", eval.offlineGateways.joined(separator: ", "))
+                }
+                showToast(msg + suffix)
+            } else if eval.noRelaysTried {
+                if !eval.offlineGateways.isEmpty {
+                    showToast(L10n.f("唤醒网关离线：%@（请检查设备供电或登录状态）", eval.offlineGateways.joined(separator: ", ")) + suffix)
+                } else {
+                    showToast(L10n.t("当前账号下没有在线的局域网唤醒节点") + suffix)
+                }
             } else {
-                let detail = resp.results.first(where: { !$0.error.isEmpty })?.error ?? "timeout"
-                showToast(L10n.f("中继节点唤醒失败：%@", detail))
+                var msg = L10n.f("中继节点唤醒失败：%@", eval.failedDetail.isEmpty ? "timeout" : eval.failedDetail)
+                if !eval.offlineGateways.isEmpty {
+                    msg += " · " + L10n.f("离线网关：%@", eval.offlineGateways.joined(separator: ", "))
+                }
+                showToast(msg + suffix)
             }
         } catch {
             showToast(friendlyError(error))

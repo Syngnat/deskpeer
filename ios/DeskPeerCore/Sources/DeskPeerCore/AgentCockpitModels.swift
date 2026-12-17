@@ -13,7 +13,11 @@ public enum AgentCockpitPolicy {
 
     public static let approvalAllowOnce = "allow_once"
     public static let approvalAllowSession = "allow_session"
+    public static let approvalAllowAlways = "allow_always"
     public static let approvalDeny = "deny"
+
+    public static let questionStatusSubmitted = "submitted"
+    public static let questionStatusCancelled = "cancelled"
 
     public static let riskLow = "low"
     public static let riskMedium = "medium"
@@ -21,6 +25,7 @@ public enum AgentCockpitPolicy {
 
     public static let taskStatusRunning = "running"
     public static let taskStatusAwaitingApproval = "awaiting_approval"
+    public static let taskStatusAwaitingInput = "awaiting_input"
     public static let taskStatusDone = "done"
     public static let taskStatusError = "error"
     public static let taskStatusCancelled = "cancelled"
@@ -63,6 +68,8 @@ public enum AgentCockpitPolicy {
             return CoreL10n.t("运行中")
         case taskStatusAwaitingApproval:
             return CoreL10n.t("待审批")
+        case taskStatusAwaitingInput:
+            return CoreL10n.t("待回复")
         case taskStatusDone:
             return CoreL10n.t("已完成")
         case taskStatusError:
@@ -378,51 +385,237 @@ public struct AgentArtifact: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-public struct AgentApprovalRequest: Codable, Identifiable, Equatable, Sendable {
+public struct AgentApprovalOption: Codable, Identifiable, Equatable, Sendable {
     public var id: String
-    public var action: String
-    public var title: String
-    public var detail: String
-    public var risk: String
-    public var reason: String
-    public var expiresAt: Int64
+    public var label: String
+    public var description: String
     public var decision: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, action, title, detail, risk, reason, decision
-        case expiresAt = "expires_at"
-    }
 
     public init(
         id: String = "",
-        action: String = "",
-        title: String = "",
-        detail: String = "",
-        risk: String = AgentCockpitPolicy.riskMedium,
-        reason: String = "",
-        expiresAt: Int64 = 0,
+        label: String = "",
+        description: String = "",
         decision: String = ""
     ) {
         self.id = id
-        self.action = action
-        self.title = title
-        self.detail = detail
-        self.risk = risk
-        self.reason = reason
-        self.expiresAt = expiresAt
+        self.label = label
+        self.description = description
         self.decision = decision
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        decision = try c.decodeIfPresent(String.self, forKey: .decision) ?? ""
+    }
+}
+
+public struct AgentApprovalRequest: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var action: String
+    public var toolName: String
+    public var title: String
+    public var detail: String
+    public var risk: String
+    public var reason: String
+    public var expiresAt: Int64
+    public var decision: String
+    public var optionId: String
+    public var options: [AgentApprovalOption]
+
+    enum CodingKeys: String, CodingKey {
+        case id, action, title, detail, risk, reason, decision, options
+        case toolName = "tool_name"
+        case expiresAt = "expires_at"
+        case optionId = "option_id"
+    }
+
+    public init(
+        id: String = "",
+        action: String = "",
+        toolName: String = "",
+        title: String = "",
+        detail: String = "",
+        risk: String = AgentCockpitPolicy.riskMedium,
+        reason: String = "",
+        expiresAt: Int64 = 0,
+        decision: String = "",
+        optionId: String = "",
+        options: [AgentApprovalOption] = []
+    ) {
+        self.id = id
+        self.action = action
+        self.toolName = toolName
+        self.title = title
+        self.detail = detail
+        self.risk = risk
+        self.reason = reason
+        self.expiresAt = expiresAt
+        self.decision = decision
+        self.optionId = optionId
+        self.options = options
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         action = try c.decodeIfPresent(String.self, forKey: .action) ?? ""
+        toolName = try c.decodeIfPresent(String.self, forKey: .toolName) ?? ""
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
         risk = try c.decodeIfPresent(String.self, forKey: .risk) ?? ""
         reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
         expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt) ?? 0
         decision = try c.decodeIfPresent(String.self, forKey: .decision) ?? ""
+        optionId = try c.decodeIfPresent(String.self, forKey: .optionId) ?? ""
+        options = try c.decodeIfPresent([AgentApprovalOption].self, forKey: .options) ?? []
+    }
+}
+
+public struct AgentQuestionChoice: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var label: String
+    public var description: String
+    public var recommended: Bool
+
+    public init(
+        id: String = "",
+        label: String = "",
+        description: String = "",
+        recommended: Bool = false
+    ) {
+        self.id = id
+        self.label = label
+        self.description = description
+        self.recommended = recommended
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        recommended = try c.decodeIfPresent(Bool.self, forKey: .recommended) ?? false
+    }
+}
+
+public struct AgentQuestionItem: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var header: String
+    public var question: String
+    public var multiSelect: Bool
+    public var allowOther: Bool
+    public var secret: Bool
+    public var options: [AgentQuestionChoice]
+
+    enum CodingKeys: String, CodingKey {
+        case id, header, question, secret, options
+        case multiSelect = "multi_select"
+        case allowOther = "allow_other"
+    }
+
+    public init(
+        id: String = "",
+        header: String = "",
+        question: String = "",
+        multiSelect: Bool = false,
+        allowOther: Bool = false,
+        secret: Bool = false,
+        options: [AgentQuestionChoice] = []
+    ) {
+        self.id = id
+        self.header = header
+        self.question = question
+        self.multiSelect = multiSelect
+        self.allowOther = allowOther
+        self.secret = secret
+        self.options = options
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        header = try c.decodeIfPresent(String.self, forKey: .header) ?? ""
+        question = try c.decodeIfPresent(String.self, forKey: .question) ?? ""
+        multiSelect = try c.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
+        allowOther = try c.decodeIfPresent(Bool.self, forKey: .allowOther) ?? false
+        secret = try c.decodeIfPresent(Bool.self, forKey: .secret) ?? false
+        options = try c.decodeIfPresent([AgentQuestionChoice].self, forKey: .options) ?? []
+    }
+}
+
+public struct AgentQuestionAnswerItem: Codable, Equatable, Sendable {
+    public var questionId: String
+    public var selected: [String]
+    public var otherText: String
+
+    enum CodingKeys: String, CodingKey {
+        case selected
+        case questionId = "question_id"
+        case otherText = "other_text"
+    }
+
+    public init(
+        questionId: String = "",
+        selected: [String] = [],
+        otherText: String = ""
+    ) {
+        self.questionId = questionId
+        self.selected = selected
+        self.otherText = otherText
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        questionId = try c.decodeIfPresent(String.self, forKey: .questionId) ?? ""
+        selected = try c.decodeIfPresent([String].self, forKey: .selected) ?? []
+        otherText = try c.decodeIfPresent(String.self, forKey: .otherText) ?? ""
+    }
+}
+
+public struct AgentQuestionRequest: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var title: String
+    public var message: String
+    public var questions: [AgentQuestionItem]
+    public var expiresAt: Int64
+    public var status: String
+    public var answers: [AgentQuestionAnswerItem]
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, message, questions, status, answers
+        case expiresAt = "expires_at"
+    }
+
+    public init(
+        id: String = "",
+        title: String = "",
+        message: String = "",
+        questions: [AgentQuestionItem] = [],
+        expiresAt: Int64 = 0,
+        status: String = "",
+        answers: [AgentQuestionAnswerItem] = []
+    ) {
+        self.id = id
+        self.title = title
+        self.message = message
+        self.questions = questions
+        self.expiresAt = expiresAt
+        self.status = status
+        self.answers = answers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+        questions = try c.decodeIfPresent([AgentQuestionItem].self, forKey: .questions) ?? []
+        expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt) ?? 0
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        answers = try c.decodeIfPresent([AgentQuestionAnswerItem].self, forKey: .answers) ?? []
     }
 }
 
@@ -444,6 +637,7 @@ public struct AgentTaskSummary: Codable, Identifiable, Equatable, Sendable {
     public var updatedAt: Int64
     public var error: String
     public var pendingApproval: AgentApprovalRequest?
+    public var pendingQuestion: AgentQuestionRequest?
 
     public var id: String { taskId }
 
@@ -461,6 +655,7 @@ public struct AgentTaskSummary: Codable, Identifiable, Equatable, Sendable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case pendingApproval = "pending_approval"
+        case pendingQuestion = "pending_question"
     }
 
     public init(
@@ -480,7 +675,8 @@ public struct AgentTaskSummary: Codable, Identifiable, Equatable, Sendable {
         createdAt: Int64 = 0,
         updatedAt: Int64 = 0,
         error: String = "",
-        pendingApproval: AgentApprovalRequest? = nil
+        pendingApproval: AgentApprovalRequest? = nil,
+        pendingQuestion: AgentQuestionRequest? = nil
     ) {
         self.taskId = taskId
         self.runId = runId
@@ -499,6 +695,7 @@ public struct AgentTaskSummary: Codable, Identifiable, Equatable, Sendable {
         self.updatedAt = updatedAt
         self.error = error
         self.pendingApproval = pendingApproval
+        self.pendingQuestion = pendingQuestion
     }
 
     public init(from decoder: Decoder) throws {
@@ -520,6 +717,7 @@ public struct AgentTaskSummary: Codable, Identifiable, Equatable, Sendable {
         updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
         error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
         pendingApproval = try c.decodeIfPresent(AgentApprovalRequest.self, forKey: .pendingApproval)
+        pendingQuestion = try c.decodeIfPresent(AgentQuestionRequest.self, forKey: .pendingQuestion)
     }
 }
 

@@ -249,6 +249,8 @@ func FormatTaskStatusLabel(status string, changedFiles int, tr func(string) stri
 		return tr("Running"), ToastSuccess
 	case "awaiting_approval":
 		return tr("Needs Approval"), ToastWarning
+	case "awaiting_input":
+		return tr("Needs Input"), ToastWarning
 	case "done":
 		if changedFiles > 0 {
 			return fmt.Sprintf(tr("Done +%d files"), changedFiles), ToastSuccess

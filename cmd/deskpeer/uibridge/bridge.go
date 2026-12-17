@@ -182,22 +182,30 @@ type RemoteDialState struct {
 	RecentTargetLabel string
 }
 
+type WoLGatewayOption struct {
+	ID     string
+	Name   string
+	Online bool
+}
+
 type DeviceConnectState struct {
-	SessionKind      int // 0=desktop, 1=agent
-	UnattendedMode   bool
-	UnattendedPIN    string
-	ShowPIN          bool
-	AuthError        string
-	SortByName       bool
-	ConfirmDeleteID  string
-	InspectorEditing bool
-	InspectorSaving  bool
-	InspectorName    string
-	InspectorGroup   string
-	InspectorMAC     string
-	InspectorMACMode int // 0=auto, 1=manual
-	InspectorPolicy  string
-	InspectorCodec   string
+	SessionKind         int // 0=desktop, 1=agent
+	UnattendedMode      bool
+	UnattendedPIN       string
+	ShowPIN             bool
+	AuthError           string
+	SortByName          bool
+	ConfirmDeleteID     string
+	InspectorEditing    bool
+	InspectorSaving     bool
+	InspectorName       string
+	InspectorGroup      string
+	InspectorMAC        string
+	InspectorMACMode    int // 0=auto, 1=manual
+	InspectorPolicy     string
+	InspectorCodec      string
+	WoLGateways         []WoLGatewayOption
+	SelectedWakeRelayID string
 }
 
 type ToastTone uint8

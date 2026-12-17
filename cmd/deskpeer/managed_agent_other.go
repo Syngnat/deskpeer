@@ -12,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"syngnat.top/deskpeer/internal/autostart"
 )
 
 const (
@@ -154,20 +156,28 @@ func verifyOrphanManagedAgentProcess(pid int, expectedExe string) bool {
 	if !orphanProcessAlive(pid) {
 		return false
 	}
-	out, err := exec.Command("ps", "-p", strconvItoa(pid), "-o", "command=").Output()
+	out, err := exec.Command("ps", "-p", strconvItoa(pid), "-o", "args=").Output()
 	if err != nil {
 		return false
 	}
-	cmdLine := strings.TrimSpace(string(out))
+	return matchesOrphanUnixAgentCommandLine(string(out), expectedExe)
+}
+
+func matchesOrphanUnixAgentCommandLine(cmdLine, expectedExe string) bool {
+	cmdLine = strings.TrimSpace(cmdLine)
 	if cmdLine == "" {
 		return false
 	}
-	if expected := strings.TrimSpace(expectedExe); expected != "" {
+	if autostart.MatchesAgentProcessCommandLine(cmdLine) {
+		return true
+	}
+	// Never match a unified DeskPeer GUI process that lacks "--agent".
+	if expected := strings.TrimSpace(expectedExe); expected != "" && !autostart.IsEmbeddedAgentExecutable(expected) {
 		if strings.Contains(cmdLine, expected) || strings.Contains(cmdLine, filepath.Base(expected)) {
 			return true
 		}
 	}
-	return strings.Contains(cmdLine, "deskpeer-agent")
+	return false
 }
 
 func strconvItoa(v int) string {

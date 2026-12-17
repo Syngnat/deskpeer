@@ -117,14 +117,24 @@ func managedAgentExecutable() (string, error) {
 	if path := strings.TrimSpace(os.Getenv("DESKPEER_AGENT_EXE")); path != "" {
 		candidates = append(candidates, path)
 	}
-	// On Windows, DeskPeer ships as a unified desktop binary (DeskPeer.exe --agent)
-	// so antivirus tools do not single out a tiny stripped background deskpeer-agent.exe.
-	if runtime.GOOS == "windows" && !appIsDev() {
-		if executable, err := os.Executable(); err == nil && strings.TrimSpace(executable) != "" {
-			if autostart.IsEmbeddedAgentExecutable(executable) {
-				candidates = append(candidates, executable)
+	// All desktop platforms (Windows, macOS, Linux) ship DeskPeer as a unified
+	// single binary (DeskPeer --agent) rather than a separate deskpeer-agent
+	// helper binary / DeskPeerAgent.app bundle. Prefer the current DeskPeer
+	// executable whenever it supports embedded --agent mode.
+	if executable, err := os.Executable(); err == nil && strings.TrimSpace(executable) != "" {
+		if autostart.IsEmbeddedAgentExecutable(executable) {
+			candidates = append(candidates, executable)
+		}
+		if !appIsDev() {
+			dir := filepath.Dir(executable)
+			switch runtime.GOOS {
+			case "windows":
+				candidates = append(candidates, filepath.Join(dir, "DeskPeer.exe"))
+			case "darwin":
+				candidates = append(candidates, filepath.Join(dir, "DeskPeer"))
+			case "linux":
+				candidates = append(candidates, filepath.Join(dir, "deskpeer"))
 			}
-			candidates = append(candidates, filepath.Join(filepath.Dir(executable), "DeskPeer.exe"))
 		}
 	}
 	if dir, err := mygo.App.Path(mygo.PathResources); err == nil && strings.TrimSpace(dir) != "" {
@@ -182,7 +192,7 @@ func (a *app) newManagedAgentCommand(executable, baseURL string, shareOnly bool)
 func (a *app) newManagedAgentCommandWithReplaceMode(executable, baseURL string, shareOnly bool, replaceLockMode string) (*exec.Cmd, error) {
 	launchExecutable := executable
 	if appIsDev() {
-		if runtime.GOOS != "darwin" {
+		if runtime.GOOS != "darwin" && !autostart.IsEmbeddedAgentExecutable(launchExecutable) {
 			if repoRoot, ok := devAgentRepoRoot(); ok {
 				stale := executable == ""
 				if !stale {
@@ -504,6 +514,9 @@ func (a *app) startManagedAgentWithReplaceMode(replaceLockMode string) {
 			_ = callSyncWindowsServiceConfig(a, baseURL, false)
 			a.refreshLocalHostHealthAsync()
 		}()
+		if !appIsDev() {
+			a.scheduleFastWindowsServiceReconcile()
+		}
 	}
 	a.managed.mu.Lock()
 	if a.managed.cmd != nil {

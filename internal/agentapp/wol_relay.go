@@ -3,6 +3,7 @@ package agentapp
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -11,6 +12,11 @@ import (
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/wol"
+)
+
+const (
+	wolRelayAuthRefreshInterval = 24 * time.Hour
+	wolRelayAuthRetryInterval   = time.Hour
 )
 
 func extractWoLFlags(args []string) ([]string, bool, string, error) {
@@ -140,11 +146,36 @@ func macCandidatesEqual(a, b []client.DeviceMACCandidate) bool {
 	return true
 }
 
+// shouldAutoUpgradeMAC decides whether maybeAutoReportMAC should update the
+// server's primary MACAddress field without clobbering manual user overrides.
+// It updates when the saved MAC is empty, a dummy/virtual adapter MAC, explicitly
+// overridden via DESKPEER_WOL_MAC, or matches one of this host's own wireless
+// NICs while an active wired Ethernet NIC is now available (S5 WoL requires wired).
+func shouldAutoUpgradeMAC(existing string, candidates []client.DeviceMACCandidate, explicit string) bool {
+	existing = strings.TrimSpace(existing)
+	if existing == "" || wol.IsDummyMAC(existing) || wol.IsKnownVirtualMAC(existing) || strings.TrimSpace(explicit) != "" {
+		return true
+	}
+	if len(candidates) == 0 {
+		return false
+	}
+	primary := candidates[0]
+	if !primary.Wired || strings.TrimSpace(primary.IPv4) == "" {
+		return false
+	}
+	for _, c := range candidates {
+		if strings.EqualFold(c.MAC, existing) {
+			return !c.Wired
+		}
+	}
+	return false
+}
+
 // maybeAutoReportMAC populates the device's auto-detected NIC MAC candidates
 // and default MAC address on the control plane without overwriting a valid
-// user-configured MAC address. It also self-heals known dummy placeholder MACs
-// (such as 02:00:00:00:00:00) and falls back cleanly on older servers that do
-// not yet accept mac_candidates.
+// user-configured MAC address. It self-heals known dummy/virtual MACs and
+// upgrades a stale local Wi-Fi MAC when an active wired Ethernet NIC is ready,
+// falling back cleanly on older servers that do not yet accept mac_candidates.
 func (a *agent) maybeAutoReportMAC(ctx context.Context, dev client.Device) {
 	if a == nil || a.client == nil || dev.ID == "" || isWoLRelayMode() {
 		return
@@ -160,7 +191,7 @@ func (a *agent) maybeAutoReportMAC(ctx context.Context, dev client.Device) {
 	var patch client.DevicePatch
 	wantPatch := false
 
-	needMACUpdate := existing == "" || wol.IsDummyMAC(existing) || explicit != ""
+	needMACUpdate := shouldAutoUpgradeMAC(existing, candidates, explicit)
 	if needMACUpdate && primaryMAC != "" && !strings.EqualFold(existing, primaryMAC) {
 		mac := primaryMAC
 		patch.MACAddress = &mac
@@ -172,6 +203,7 @@ func (a *agent) maybeAutoReportMAC(ctx context.Context, dev client.Device) {
 		wantPatch = true
 	}
 	if !wantPatch {
+		a.recordLastReportedMACCandidates(candidates)
 		return
 	}
 
@@ -183,6 +215,7 @@ func (a *agent) maybeAutoReportMAC(ctx context.Context, dev client.Device) {
 		if patch.MACCandidates != nil && patch.MACAddress != nil && errors.As(err, &httpErr) && httpErr.Status == 400 {
 			fallback := client.DevicePatch{MACAddress: patch.MACAddress}
 			if _, ferr := a.client.UpdateDevice(patchCtx, dev.ID, fallback); ferr == nil {
+				a.recordLastReportedMACCandidates(candidates)
 				if a.log != nil {
 					a.log.Info("auto-reported device MAC address (legacy server fallback)", "device_id", dev.ID, "mac", *patch.MACAddress)
 				}
@@ -194,8 +227,138 @@ func (a *agent) maybeAutoReportMAC(ctx context.Context, dev client.Device) {
 		}
 		return
 	}
+	a.recordLastReportedMACCandidates(candidates)
 	if a.log != nil {
 		a.log.Info("auto-reported device MAC metadata", "device_id", dev.ID, "mac", primaryMAC, "candidates", len(candidates))
+	}
+}
+
+func (a *agent) recordLastReportedMACCandidates(cands []client.DeviceMACCandidate) {
+	if a == nil {
+		return
+	}
+	a.wolMACMu.Lock()
+	a.wolMACReported = true
+	a.wolLastMACCandidates = append([]client.DeviceMACCandidate(nil), cands...)
+	a.wolMACMu.Unlock()
+}
+
+// refreshAutoReportMAC re-checks local NICs on signaling reconnect so late DHCP
+// or newly plugged-in Ethernet cables update the control plane without a restart.
+func (a *agent) refreshAutoReportMAC(ctx context.Context, deviceID string) {
+	if a == nil || a.client == nil || strings.TrimSpace(deviceID) == "" || isWoLRelayMode() {
+		return
+	}
+	candidates := toClientMACCandidates(a.detectMACAddresses())
+	if len(candidates) == 0 {
+		return
+	}
+	a.wolMACMu.Lock()
+	alreadySame := a.wolMACReported && macCandidatesEqual(a.wolLastMACCandidates, candidates)
+	a.wolMACMu.Unlock()
+	if alreadySame {
+		return
+	}
+	if a.ensureAuth != nil {
+		authCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := a.ensureAuth(authCtx)
+		cancel()
+		if err != nil {
+			return
+		}
+	}
+	getCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	dev, err := a.client.GetDevice(getCtx, deviceID)
+	cancel()
+	if err != nil {
+		return
+	}
+	a.maybeAutoReportMAC(ctx, dev)
+}
+
+// runWoLRelayAuthKeepalive periodically rotates the refresh token in --wol-relay
+// mode so an always-on OpenWrt/iStoreOS WoL gateway never expires silently after
+// the 30-day RefreshTTL while staying connected on a long-lived WebSocket.
+func (a *agent) runWoLRelayAuthKeepalive(
+	ctx context.Context,
+	deviceID string,
+	refreshAuth func(context.Context, bool) error,
+	authGuard *agentAuthFailureGuard,
+	sessionPath string,
+	onAuthExpired func(error),
+) {
+	var logger *slog.Logger
+	if a != nil {
+		logger = a.log
+	}
+	runWoLRelayAuthKeepaliveLoop(
+		ctx,
+		wolRelayAuthRefreshInterval,
+		wolRelayAuthRetryInterval,
+		refreshAuth,
+		authGuard,
+		sessionPath,
+		onAuthExpired,
+		logger,
+	)
+}
+
+func runWoLRelayAuthKeepaliveLoop(
+	ctx context.Context,
+	interval time.Duration,
+	retryInterval time.Duration,
+	refreshAuth func(context.Context, bool) error,
+	authGuard *agentAuthFailureGuard,
+	sessionPath string,
+	onAuthExpired func(error),
+	logger *slog.Logger,
+) {
+	if refreshAuth == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = wolRelayAuthRefreshInterval
+	}
+	if retryInterval <= 0 {
+		retryInterval = wolRelayAuthRetryInterval
+	}
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			err := refreshAuth(reqCtx, true)
+			cancel()
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				if logger != nil {
+					logger.Warn("wol relay periodic token refresh failed", "err", err)
+				}
+				if authGuard != nil {
+					if exitNow, count := authGuard.RecordFailure(err, sessionPath); exitNow {
+						if logger != nil {
+							logger.Error("wol relay authentication permanently expired; exiting",
+								"consecutive_401", count, "exit_code", agentExitAuthExpired, "err", err)
+						}
+						if onAuthExpired != nil {
+							onAuthExpired(err)
+						}
+						return
+					}
+				}
+				timer.Reset(retryInterval)
+				continue
+			}
+			if logger != nil {
+				logger.Info("wol relay refresh token rotated")
+			}
+			timer.Reset(interval)
+		}
 	}
 }
 
@@ -286,7 +449,25 @@ func (a *agent) handleWoLRequest(env protocol.Envelope) {
 		reply.OK = true
 		reply.Method = res.Method
 		if a.log != nil {
-			a.log.Info("wol relay dispatched", "request_id", payload.RequestID, "target_id", payload.TargetDeviceID, "target_name", payload.TargetName, "mac", res.MACAddress, "method", res.Method, "iface", a.wolInterface())
+			a.log.Info("wol relay dispatched",
+				"request_id", payload.RequestID,
+				"target_id", payload.TargetDeviceID,
+				"target_name", payload.TargetName,
+				"mac", res.MACAddress,
+				"method", res.Method,
+				"iface", a.wolInterface(),
+				"sent_udp", res.SentUDP,
+				"sent_l2", res.SentL2,
+				"interfaces", strings.Join(res.Interfaces, ","),
+				"targets", strings.Join(res.Targets, ","),
+			)
+			if len(res.Warnings) > 0 {
+				a.log.Warn("wol relay dispatched with partial transport warnings",
+					"request_id", payload.RequestID,
+					"mac", res.MACAddress,
+					"warnings", strings.Join(res.Warnings, "; "),
+				)
+			}
 		}
 	}
 	a.sendWoLResult(reply)

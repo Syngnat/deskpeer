@@ -601,6 +601,77 @@ func scaleD3D11CursorDestRect(px, py, cw, ch, srcW, srcH, dstW, dstH int) (left,
 	return int32(l), int32(t), int32(l + sw), int32(t + sh)
 }
 
+// clipD3D11CursorRects scales and clips cursor stream source/destination rects
+// strictly into [0, cw]x[0, ch] and [0, dstW]x[0, dstH]. Unclamped negative or
+// out-of-bounds cursor DestRects (e.g. lock-screen parked or edge cursors) cause
+// ID3D11VideoContext::VideoProcessorBlt to fail with E_INVALIDARG (0x80070057).
+// When alignEven is true (NV12 4:2:0 output), DestRect edges are aligned to even
+// coordinates within [0, dstW&^1]x[0, dstH&^1].
+func clipD3D11CursorRects(px, py, cw, ch, srcW, srcH, dstW, dstH int, alignEven bool) (srcL, srcT, srcR, srcB, dstL, dstT, dstR, dstB int32, visible bool) {
+	if cw <= 0 || ch <= 0 || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 {
+		return 0, 0, 0, 0, 0, 0, 0, 0, false
+	}
+	rawL32, rawT32, rawR32, rawB32 := scaleD3D11CursorDestRect(px, py, cw, ch, srcW, srcH, dstW, dstH)
+	rawL, rawT, rawR, rawB := int(rawL32), int(rawT32), int(rawR32), int(rawB32)
+	rawW, rawH := rawR-rawL, rawB-rawT
+	if rawW <= 0 || rawH <= 0 {
+		return 0, 0, 0, 0, 0, 0, 0, 0, false
+	}
+
+	maxW, maxH := dstW, dstH
+	if alignEven {
+		maxW = dstW &^ 1
+		maxH = dstH &^ 1
+		if maxW < 2 || maxH < 2 {
+			return 0, 0, 0, 0, 0, 0, 0, 0, false
+		}
+	}
+
+	dl := max(0, rawL)
+	dt := max(0, rawT)
+	dr := min(maxW, rawR)
+	db := min(maxH, rawB)
+	if dl >= dr || dt >= db {
+		return 0, 0, 0, 0, 0, 0, 0, 0, false
+	}
+
+	sl := (dl - rawL) * cw / rawW
+	sr := cw - (rawR-dr)*cw/rawW
+	st := (dt - rawT) * ch / rawH
+	sb := ch - (rawB-db)*ch/rawH
+
+	sl = min(max(0, sl), cw-1)
+	sr = min(cw, max(sl+1, sr))
+	st = min(max(0, st), ch-1)
+	sb = min(ch, max(st+1, sb))
+
+	if alignEven {
+		dl = dl &^ 1
+		dt = dt &^ 1
+		dr = min(maxW, (dr+1)&^1)
+		db = min(maxH, (db+1)&^1)
+		if dr <= dl {
+			if dl >= 2 {
+				dl -= 2
+			} else {
+				dr = min(maxW, dl+2)
+			}
+		}
+		if db <= dt {
+			if dt >= 2 {
+				dt -= 2
+			} else {
+				db = min(maxH, dt+2)
+			}
+		}
+		if dl < 0 || dt < 0 || dr > maxW || db > maxH || dl >= dr || dt >= db {
+			return 0, 0, 0, 0, 0, 0, 0, 0, false
+		}
+	}
+
+	return int32(sl), int32(st), int32(sr), int32(sb), int32(dl), int32(dt), int32(dr), int32(db), true
+}
+
 func scaleD3D11DirtyRects(rects []DirtyRect, srcW, srcH, dstW, dstH int) []DirtyRect {
 	if len(rects) == 0 || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 || (srcW == dstW && srcH == dstH) {
 		return rects

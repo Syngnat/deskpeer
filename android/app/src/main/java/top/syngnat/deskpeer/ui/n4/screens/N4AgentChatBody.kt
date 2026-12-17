@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentArtifact
+import top.syngnat.deskpeer.core.model.AgentQuestionAnswerItem
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
@@ -45,7 +46,8 @@ internal fun N4AgentChatBody(
     agentState: AgentSessionState,
     onCopyText: (String) -> Unit,
     onRetryMessage: (String) -> Unit,
-    onApprovalDecision: (String, String) -> Unit,
+    onApprovalDecision: (String, String, String?) -> Unit,
+    onQuestionAnswer: (String, List<AgentQuestionAnswerItem>, Boolean) -> Unit,
     onUndoCheckpoint: (String) -> Unit,
     onOpenDiff: () -> Unit,
     onOpenFile: (String, Int) -> Unit,
@@ -72,7 +74,7 @@ internal fun N4AgentChatBody(
     }
     val lastMsg = agentState.messages.lastOrNull()
     val lastToolOutLen = lastMsg?.tools?.sumOf { it.output.length } ?: 0
-    val scrollSignal = "${agentState.messages.size}:${lastMsg?.text?.length ?: 0}:${lastMsg?.tools?.size ?: 0}:$lastToolOutLen:${lastMsg?.thinking?.length ?: 0}:${lastMsg?.streaming}"
+    val scrollSignal = "${agentState.messages.size}:${lastMsg?.text?.length ?: 0}:${lastMsg?.tools?.size ?: 0}:$lastToolOutLen:${lastMsg?.thinking?.length ?: 0}:${lastMsg?.pendingApproval?.id}:${lastMsg?.pendingQuestion?.id}:${lastMsg?.streaming}"
     LaunchedEffect(scrollSignal) {
         if (agentState.messages.isNotEmpty() && atBottom && !listState.isScrollInProgress) {
             listState.scrollToItem(agentState.messages.size)
@@ -128,6 +130,7 @@ internal fun N4AgentChatBody(
                 onCopyText = onCopyText,
                 onRetry = { onRetryMessage(msg.id) },
                 onApprovalDecision = onApprovalDecision,
+                onQuestionAnswer = onQuestionAnswer,
                 onUndoCheckpoint = onUndoCheckpoint,
                 onOpenDiff = onOpenDiff,
                 onOpenFile = onOpenFile,

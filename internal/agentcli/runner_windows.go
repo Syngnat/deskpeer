@@ -118,6 +118,7 @@ type windowsUserStreamProcess struct {
 	mu       sync.Mutex
 	proc     windows.Handle
 	job      windows.Handle
+	stdin    *os.File
 	stdout   *os.File
 	stderr   *os.File
 	waitDone chan struct{}
@@ -127,13 +128,25 @@ type windowsUserStreamProcess struct {
 }
 
 func startStreamProcess(absBin string, args []string, cwd string, env []string) (streamProcess, error) {
+	return startStreamProcessWithStdin(absBin, args, cwd, env, false)
+}
+
+func startInteractiveStreamProcess(absBin string, args []string, cwd string, env []string) (streamProcess, error) {
+	return startStreamProcessWithStdin(absBin, args, cwd, env, true)
+}
+
+func startStreamProcessWithStdin(absBin string, args []string, cwd string, env []string, needStdin bool) (streamProcess, error) {
 	if winlock.IsRunningAsSystem() {
-		return startStreamProcessAsConsoleUser(absBin, args, cwd)
+		return startStreamProcessAsConsoleUserWithStdin(absBin, args, cwd, needStdin)
 	}
-	return startStreamProcessCurrentUser(absBin, args, cwd, env)
+	return startStreamProcessCurrentUserWithStdin(absBin, args, cwd, env, needStdin)
 }
 
 func startStreamProcessCurrentUser(absBin string, args []string, cwd string, env []string) (streamProcess, error) {
+	return startStreamProcessCurrentUserWithStdin(absBin, args, cwd, env, false)
+}
+
+func startStreamProcessCurrentUserWithStdin(absBin string, args []string, cwd string, env []string, needStdin bool) (streamProcess, error) {
 	cmd := exec.Command(absBin, args...)
 	cmd.Dir = cwd
 	cmd.Env = env
@@ -141,12 +154,29 @@ func startStreamProcessCurrentUser(absBin string, args []string, cwd string, env
 		HideWindow:    true,
 		CreationFlags: createNoWindowFlag,
 	}
+	var stdinR, stdinW *os.File
+	if needStdin {
+		var err error
+		stdinR, stdinW, err = os.Pipe()
+		if err != nil {
+			return nil, fmt.Errorf("create stdin pipe: %w", err)
+		}
+		cmd.Stdin = stdinR
+	}
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
+		if stdinR != nil {
+			_ = stdinR.Close()
+			_ = stdinW.Close()
+		}
 		return nil, fmt.Errorf("create stdout pipe: %w", err)
 	}
 	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
+		if stdinR != nil {
+			_ = stdinR.Close()
+			_ = stdinW.Close()
+		}
 		_ = stdoutR.Close()
 		_ = stdoutW.Close()
 		return nil, fmt.Errorf("create stderr pipe: %w", err)
@@ -155,6 +185,10 @@ func startStreamProcessCurrentUser(absBin string, args []string, cwd string, env
 	cmd.Stderr = stderrW
 	job, jobErr := createKillOnCloseJob()
 	if err := cmd.Start(); err != nil {
+		if stdinR != nil {
+			_ = stdinR.Close()
+			_ = stdinW.Close()
+		}
 		_ = stdoutR.Close()
 		_ = stdoutW.Close()
 		_ = stderrR.Close()
@@ -163,6 +197,9 @@ func startStreamProcessCurrentUser(absBin string, args []string, cwd string, env
 			_ = windows.CloseHandle(job)
 		}
 		return nil, fmt.Errorf("start agent process: %w", err)
+	}
+	if stdinR != nil {
+		_ = stdinR.Close()
 	}
 	_ = stdoutW.Close()
 	_ = stderrW.Close()
@@ -181,6 +218,7 @@ func startStreamProcessCurrentUser(absBin string, args []string, cwd string, env
 	p := &windowsExecStreamProcess{
 		cmd:      cmd,
 		job:      job,
+		stdin:    stdinW,
 		stdout:   stdoutR,
 		stderr:   stderrR,
 		waitDone: make(chan struct{}),
@@ -193,6 +231,7 @@ type windowsExecStreamProcess struct {
 	mu       sync.Mutex
 	cmd      *exec.Cmd
 	job      windows.Handle
+	stdin    io.WriteCloser
 	stdout   io.ReadCloser
 	stderr   io.ReadCloser
 	waitDone chan struct{}
@@ -226,6 +265,7 @@ func (p *windowsExecStreamProcess) reap() {
 	p.waitErr = err
 }
 
+func (p *windowsExecStreamProcess) Stdin() io.WriteCloser { return p.stdin }
 func (p *windowsExecStreamProcess) Stdout() io.ReadCloser { return p.stdout }
 func (p *windowsExecStreamProcess) Stderr() io.ReadCloser { return p.stderr }
 
@@ -236,6 +276,9 @@ func (p *windowsExecStreamProcess) Wait() (int, error) {
 
 func (p *windowsExecStreamProcess) Terminate() {
 	p.termOnce.Do(func() {
+		if p.stdin != nil {
+			_ = p.stdin.Close()
+		}
 		p.mu.Lock()
 		job := p.job
 		p.job = 0
@@ -252,6 +295,10 @@ func (p *windowsExecStreamProcess) Terminate() {
 }
 
 func startStreamProcessAsConsoleUser(absBin string, args []string, cwd string) (streamProcess, error) {
+	return startStreamProcessAsConsoleUserWithStdin(absBin, args, cwd, false)
+}
+
+func startStreamProcessAsConsoleUserWithStdin(absBin string, args []string, cwd string, needStdin bool) (streamProcess, error) {
 	token, err := acquireActiveConsoleUserToken()
 	if err != nil {
 		return nil, err
@@ -323,16 +370,30 @@ func startStreamProcessAsConsoleUser(absBin string, args []string, cwd string) (
 	}
 	_ = windows.SetHandleInformation(stderrR, windows.HANDLE_FLAG_INHERIT, 0)
 
-	nulPtr, _ := windows.UTF16PtrFromString("NUL")
-	stdinR, err := windows.CreateFile(nulPtr, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, sa, windows.OPEN_EXISTING, 0, 0)
-	if err != nil {
-		windowsProcCreateMu.Unlock()
-		_ = windows.CloseHandle(stdoutR)
-		_ = windows.CloseHandle(stdoutW)
-		_ = windows.CloseHandle(stderrR)
-		_ = windows.CloseHandle(stderrW)
-		_ = windows.CloseHandle(job)
-		return nil, fmt.Errorf("open NUL stdin: %w", err)
+	var stdinR, stdinW windows.Handle
+	if needStdin {
+		if err := windows.CreatePipe(&stdinR, &stdinW, sa, 0); err != nil {
+			windowsProcCreateMu.Unlock()
+			_ = windows.CloseHandle(stdoutR)
+			_ = windows.CloseHandle(stdoutW)
+			_ = windows.CloseHandle(stderrR)
+			_ = windows.CloseHandle(stderrW)
+			_ = windows.CloseHandle(job)
+			return nil, fmt.Errorf("create stdin pipe: %w", err)
+		}
+		_ = windows.SetHandleInformation(stdinW, windows.HANDLE_FLAG_INHERIT, 0)
+	} else {
+		nulPtr, _ := windows.UTF16PtrFromString("NUL")
+		stdinR, err = windows.CreateFile(nulPtr, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, sa, windows.OPEN_EXISTING, 0, 0)
+		if err != nil {
+			windowsProcCreateMu.Unlock()
+			_ = windows.CloseHandle(stdoutR)
+			_ = windows.CloseHandle(stdoutW)
+			_ = windows.CloseHandle(stderrR)
+			_ = windows.CloseHandle(stderrW)
+			_ = windows.CloseHandle(job)
+			return nil, fmt.Errorf("open NUL stdin: %w", err)
+		}
 	}
 
 	closeChildEnds := func() {
@@ -341,6 +402,9 @@ func startStreamProcessAsConsoleUser(absBin string, args []string, cwd string) (
 		_ = windows.CloseHandle(stderrW)
 	}
 	closeParentEnds := func() {
+		if stdinW != 0 {
+			_ = windows.CloseHandle(stdinW)
+		}
 		_ = windows.CloseHandle(stdoutR)
 		_ = windows.CloseHandle(stderrR)
 	}
@@ -443,9 +507,14 @@ func startStreamProcessAsConsoleUser(absBin string, args []string, cwd string) (
 	}
 	_ = windows.CloseHandle(pi.Thread)
 
+	var stdinFile *os.File
+	if stdinW != 0 {
+		stdinFile = os.NewFile(uintptr(stdinW), "agent-stdin")
+	}
 	p := &windowsUserStreamProcess{
 		proc:     pi.Process,
 		job:      job,
+		stdin:    stdinFile,
 		stdout:   os.NewFile(uintptr(stdoutR), "agent-stdout"),
 		stderr:   os.NewFile(uintptr(stderrR), "agent-stderr"),
 		waitDone: make(chan struct{}),
@@ -484,6 +553,12 @@ func (p *windowsUserStreamProcess) reap() {
 	p.exitCode = int(code)
 }
 
+func (p *windowsUserStreamProcess) Stdin() io.WriteCloser {
+	if p.stdin == nil {
+		return nil
+	}
+	return p.stdin
+}
 func (p *windowsUserStreamProcess) Stdout() io.ReadCloser { return p.stdout }
 func (p *windowsUserStreamProcess) Stderr() io.ReadCloser { return p.stderr }
 
@@ -494,6 +569,9 @@ func (p *windowsUserStreamProcess) Wait() (int, error) {
 
 func (p *windowsUserStreamProcess) Terminate() {
 	p.termOnce.Do(func() {
+		if p.stdin != nil {
+			_ = p.stdin.Close()
+		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if p.job != 0 {

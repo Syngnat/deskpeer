@@ -44,6 +44,14 @@ type StreamRunRequest struct {
 	ReasoningEffort string
 	Attachments     []StagedAttachment
 	OnEvent         func(protocol.AgentStreamEvent)
+	// OnApproval, when non-nil, enables bidirectional interactive CLI stream
+	// protocols (agy acp, claude stream-json stdio permission prompt, codex
+	// app-server) so live tool permission requests pause and prompt the user.
+	OnApproval func(ctx context.Context, req protocol.AgentApprovalRequest) (decision, optionID string, err error)
+	// OnQuestion, when non-nil, enables interactive mid-turn AI question /
+	// multiple-choice prompts (agy ask_question elicitation, claude
+	// AskUserQuestion, codex request_user_input) to render in the chat stream.
+	OnQuestion func(ctx context.Context, req protocol.AgentQuestionRequest) (answers []protocol.AgentQuestionAnswerItem, cancelled bool, err error)
 	// OnPTYClosed, when non-nil, is invoked right as RunStream tears down an
 	// active restricted PTY after pre-flight validation succeeds.
 	OnPTYClosed func()
@@ -73,6 +81,7 @@ type PTYOpenRequest struct {
 }
 
 type streamProcess interface {
+	Stdin() io.WriteCloser
 	Stdout() io.ReadCloser
 	Stderr() io.ReadCloser
 	Wait() (int, error)
@@ -121,9 +130,16 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 	if !adapter.SupportsStream() {
 		return StreamRunResult{}, ErrStreamNotSupported
 	}
-	ensureAgentCapabilitiesForRequest(ctx, &req.Agent, req.ReasoningEffort)
+	needInteractive := req.OnApproval != nil || req.OnQuestion != nil
+	ensureAgentCapabilitiesForRequest(ctx, &req.Agent, req.ReasoningEffort, needInteractive)
 	if strings.TrimSpace(req.Model) != "" || strings.TrimSpace(req.ReasoningEffort) != "" {
 		EnsureAgentModels(ctx, &req.Agent, req.HomeDir)
+	}
+	if shouldUseInteractiveStream(req) {
+		res, iErr := r.launchInteractiveStream(ctx, req, realCwd)
+		if !errors.Is(iErr, errInteractiveFallback) {
+			return res, iErr
+		}
 	}
 	absBin, args, err := adapter.BuildStreamCmd(req.Agent, CommandRequest{
 		Cwd:             realCwd,
@@ -416,7 +432,7 @@ func (r *Runner) OpenPTY(req PTYOpenRequest) (*terminal.Session, error) {
 	if !adapter.SupportsPTY() {
 		return nil, ErrPTYNotSupported
 	}
-	ensureAgentCapabilitiesForRequest(context.Background(), &req.Agent, req.ReasoningEffort)
+	ensureAgentCapabilitiesForRequest(context.Background(), &req.Agent, req.ReasoningEffort, false)
 	if strings.TrimSpace(req.Model) != "" || strings.TrimSpace(req.ReasoningEffort) != "" {
 		EnsureAgentModels(context.Background(), &req.Agent, req.HomeDir)
 	}

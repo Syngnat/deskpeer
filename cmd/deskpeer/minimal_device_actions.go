@@ -83,12 +83,14 @@ func (a *app) minimalDeviceMenuRows(c *ui.Context, p palette, device client.Devi
 		a.connectViewOnly = false
 		a.connectWorkbenchDevice(device)
 	})
-	if !controllable {
+	if isWoLRelayDevice(device) {
+		a.minimalDeviceMenuNote(c, p, "WoL Gateway")
+	} else if !controllable {
 		a.minimalDeviceMenuNote(c, p, "Controller")
 	} else if offline {
 		a.minimalDeviceMenuNote(c, p, "Device offline")
 	}
-	if offline && strings.TrimSpace(device.MACAddress) != "" {
+	if !isWoLRelayDevice(device) && offline && strings.TrimSpace(device.MACAddress) != "" {
 		minimalMenuRow(c, p, icons.SVG(icons.Power), "Wake", false, func() {
 			closeMenu()
 			a.wakeSingleDevice(device)

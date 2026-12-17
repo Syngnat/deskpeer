@@ -198,10 +198,7 @@ func Start(opts Options) (*Session, error) {
 		}
 	}
 
-	var siEx windows.StartupInfoEx
-	siEx.StartupInfo.Cb = uint32(unsafe.Sizeof(siEx))
-	siEx.StartupInfo.Desktop = desktopPtr
-	siEx.ProcThreadAttributeList = (*windows.ProcThreadAttributeList)(unsafe.Pointer(&attrBuf[0]))
+	siEx := buildConPTYStartupInfo(desktopPtr, (*windows.ProcThreadAttributeList)(unsafe.Pointer(&attrBuf[0])))
 
 	var pi windows.ProcessInformation
 	creationFlags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_SUSPENDED)
@@ -300,6 +297,22 @@ func Start(opts Options) (*Session, error) {
 		state.terminateAndClose()
 	}
 	return sess, nil
+}
+
+// buildConPTYStartupInfo constructs the STARTUPINFOEX used to spawn a shell or
+// CLI process attached to a Windows ConPTY. Setting STARTF_USESTDHANDLES while
+// leaving StdInput/StdOutput/StdError zeroed prevents NtCreateUserProcess from
+// duplicating the parent's redirected non-console standard handles (such as NUL
+// stdin or io.Discard stdout from managed-agent) into the ConPTY child, which
+// would otherwise cause pwsh/powershell/cmd to read immediate EOF and exit 0
+// (microsoft/terminal#11276, ConptyConnection::_LaunchAttachedClient).
+func buildConPTYStartupInfo(desktopPtr *uint16, attrList *windows.ProcThreadAttributeList) windows.StartupInfoEx {
+	var siEx windows.StartupInfoEx
+	siEx.StartupInfo.Cb = uint32(unsafe.Sizeof(siEx))
+	siEx.StartupInfo.Flags = windows.STARTF_USESTDHANDLES
+	siEx.StartupInfo.Desktop = desktopPtr
+	siEx.ProcThreadAttributeList = attrList
+	return siEx
 }
 
 type conptyState struct {

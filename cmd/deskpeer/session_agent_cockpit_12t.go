@@ -365,43 +365,8 @@ func (cs *controllerSession) renderLegacyAgentMessageExtras(c *ui.Context, p pal
 			}
 		})
 	}
-	if m.Approval != nil {
-		ap := m.Approval
-		tone := badgeAccent
-		bg := p.WarningSoft
-		border := p.WarningBorder
-		if ap.Risk == "high" {
-			tone = badgeDanger
-			bg = p.DangerSoft
-			border = p.DangerBorder
-		}
-		ui.Column(c).Key("legacy-ap-"+ap.ID).WidthPercent(100).Padding(10, 12).Gap(8).Radius(10).Background(bg).Border(1, border).Children(func() {
-			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-				pillBadge(c, p, nonEmptyString(strings.ToUpper(ap.Risk), "SAFETY"), tone)
-				ui.Text(c, ap.Title).FontSize(13).FontWeight(700).TextColor(p.Text).Grow(1)
-			})
-			if strings.TrimSpace(ap.Detail) != "" {
-				ui.Box(c).WidthPercent(100).Padding(6, 10).Radius(6).Background(p.CardBG).Border(1, p.Border).Children(func() {
-					ui.Text(c, ap.Detail).Font("monospace").FontSize(12).TextColor(p.Text).Selectable()
-				})
-			}
-			if ap.Decision == "" {
-				ui.Row(c).Gap(8).Wrap().Children(func() {
-					legacyAgentIconButton(c, p, icons.Check, tr("Approve Once"), agentBtnSolidAccent, false, 28, func() {
-						cs.submitApprovalDecision(ap.TaskID, ap.RunID, ap.ID, "allow_once")
-					})
-					legacyAgentIconButton(c, p, icons.Shield, tr("Allow This Session"), agentBtnSubtle, false, 28, func() {
-						cs.submitApprovalDecision(ap.TaskID, ap.RunID, ap.ID, "allow_session")
-					})
-					legacyAgentIconButton(c, p, icons.Close, tr("Reject"), agentBtnDanger, false, 28, func() {
-						cs.submitApprovalDecision(ap.TaskID, ap.RunID, ap.ID, "deny")
-					})
-				})
-			} else {
-				pillBadge(c, p, ap.Decision, badgeNeutral)
-			}
-		})
-	}
+	cs.renderLegacyAgentApprovalCards(c, p, m)
+	cs.renderLegacyAgentQuestionCards(c, p, m)
 	for _, art := range m.Artifacts {
 		a := art
 		ic := icons.File

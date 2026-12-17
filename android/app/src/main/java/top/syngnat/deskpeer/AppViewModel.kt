@@ -41,11 +41,13 @@ import top.syngnat.deskpeer.core.model.User
 import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.model.payloadOf
 import top.syngnat.deskpeer.core.model.protocolEnvelope
+import top.syngnat.deskpeer.core.model.WakeDeviceRequest
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.net.ApiException
 import top.syngnat.deskpeer.core.net.NatProbe
 import top.syngnat.deskpeer.core.net.SignalEvent
 import top.syngnat.deskpeer.core.net.SignalSocket
+import top.syngnat.deskpeer.core.net.WakeOutcomePolicy
 import top.syngnat.deskpeer.core.session.AgentInteractionMode
 import top.syngnat.deskpeer.core.session.AgentSessionSnapshot
 import top.syngnat.deskpeer.core.session.GuestJoinInputValidation
@@ -832,8 +834,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionEngine?.setAgentApprovalPolicy(policy)
     }
 
-    fun sendAgentApprovalDecision(approvalId: String, decision: String, taskId: String? = null, runId: String? = null): Boolean =
-        sessionEngine?.sendAgentApprovalDecision(approvalId, decision, taskId, runId) ?: false
+    fun sendAgentApprovalDecision(
+        approvalId: String,
+        decision: String,
+        taskId: String? = null,
+        runId: String? = null,
+        optionId: String? = null,
+    ): Boolean = sessionEngine?.sendAgentApprovalDecision(approvalId, decision, taskId, runId, optionId) ?: false
+
+    fun sendAgentQuestionAnswer(
+        questionId: String,
+        answers: List<top.syngnat.deskpeer.core.model.AgentQuestionAnswerItem>,
+        cancelled: Boolean = false,
+        taskId: String? = null,
+        runId: String? = null,
+    ): Boolean = sessionEngine?.sendAgentQuestionAnswer(questionId, answers, cancelled, taskId, runId) ?: false
 
     fun requestAgentGitDiff(path: String? = null, checkpointId: String? = null): Boolean =
         sessionEngine?.requestAgentGitDiff(path, checkpointId) ?: false
@@ -1643,25 +1658,40 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun wakeDevice(device: Device) {
+    fun wakeDevice(device: Device, relayDeviceId: String? = null) {
         if (!_uiState.value.loggedIn) return
+        val req = WakeDeviceRequest(relayDeviceId = relayDeviceId?.trim()?.ifBlank { null })
         viewModelScope.launch {
-            runCatching { api.wakeDevice(device.id) }
+            runCatching { api.wakeDevice(device.id, req) }
                 .onSuccess { resp ->
-                    val relayNames = resp.results.filter { it.ok }.mapNotNull { r ->
-                        r.relayDeviceName.trim().ifBlank { r.relayDeviceId.take(8) }.ifBlank { null }
+                    val eval = WakeOutcomePolicy.evaluate(resp, device)
+                    val wirelessSuffix = if (eval.wirelessMacWarning) {
+                        " · " + app.getString(R.string.wol_wireless_mac_warning)
+                    } else {
+                        ""
                     }
                     when {
-                        resp.relaysSucceeded > 0 -> {
-                            val via = relayNames.joinToString(", ").ifBlank { resp.relaysSucceeded.toString() }
-                            updateUi { it.copy(notice = app.getString(R.string.notice_wake_sent_relay, via)) }
+                        !eval.isError && eval.succeededVia.isNotBlank() -> {
+                            var msg = app.getString(R.string.notice_wake_sent_relay, eval.succeededVia)
+                            if (eval.failedDetail.isNotBlank()) {
+                                msg += " · " + app.getString(R.string.error_wake_relay_failed, eval.failedDetail)
+                            } else if (eval.offlineGateways.isNotEmpty()) {
+                                msg += " · " + app.getString(R.string.error_wake_gateway_offline, eval.offlineGateways.joinToString(", "))
+                            }
+                            updateUi { it.copy(notice = msg + wirelessSuffix) }
                         }
-                        resp.relaysTried == 0 -> {
-                            updateUi { it.copy(notice = app.getString(R.string.notice_wake_no_relay)) }
+                        eval.noRelaysTried && eval.offlineGateways.isNotEmpty() -> {
+                            updateUi {
+                                it.copy(error = app.getString(R.string.error_wake_gateway_offline, eval.offlineGateways.joinToString(", ")) + wirelessSuffix)
+                            }
+                        }
+                        eval.noRelaysTried -> {
+                            updateUi { it.copy(notice = app.getString(R.string.notice_wake_no_relay) + wirelessSuffix) }
                         }
                         else -> {
-                            val detail = resp.results.firstOrNull { it.error.isNotBlank() }?.error ?: ""
-                            updateUi { it.copy(error = app.getString(R.string.error_wake_relay_failed, detail.ifBlank { "timeout" })) }
+                            updateUi {
+                                it.copy(error = app.getString(R.string.error_wake_relay_failed, eval.failedDetail.ifBlank { "timeout" }) + wirelessSuffix)
+                            }
                         }
                     }
                 }

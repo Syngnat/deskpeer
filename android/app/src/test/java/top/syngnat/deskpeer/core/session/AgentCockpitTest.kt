@@ -8,6 +8,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.syngnat.deskpeer.core.model.AgentApprovalOption
 import top.syngnat.deskpeer.core.model.AgentApprovalRequest
 import top.syngnat.deskpeer.core.model.AgentArtifact
 import top.syngnat.deskpeer.core.model.AgentAttachment
@@ -18,6 +19,10 @@ import top.syngnat.deskpeer.core.model.AgentFilePreview
 import top.syngnat.deskpeer.core.model.AgentGitDiff
 import top.syngnat.deskpeer.core.model.AgentGitFileDiff
 import top.syngnat.deskpeer.core.model.AgentMessage
+import top.syngnat.deskpeer.core.model.AgentQuestionAnswerItem
+import top.syngnat.deskpeer.core.model.AgentQuestionChoice
+import top.syngnat.deskpeer.core.model.AgentQuestionItem
+import top.syngnat.deskpeer.core.model.AgentQuestionRequest
 import top.syngnat.deskpeer.core.model.AgentReviewFinding
 import top.syngnat.deskpeer.core.model.AgentReviewResult
 import top.syngnat.deskpeer.core.model.AgentStreamEvent
@@ -435,5 +440,100 @@ class AgentCockpitTest {
         controller.revertGitFile("a.kt")
         controller.handleRawMessage(encode(AgentMessage(type = Wire.AGENT_MSG_GIT_REVERT_RESULT, path = "a.kt", ok = true)))
         assertEquals(beforeRevertCount + 1, sent.count { it.type == Wire.AGENT_MSG_GIT_DIFF })
+    }
+
+    @Test fun interactiveApprovalOptionsAndQuestionsRoundTrip() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = newController(sent)
+        assertTrue(controller.sendAgentPrompt("Run command and confirm"))
+        val runId = sent.last { it.type == Wire.AGENT_MSG_RUN }.runId!!
+
+        val approval = AgentApprovalRequest(
+            id = "ap-opt-1",
+            action = "run_command",
+            toolName = "run_command",
+            title = "Run shell command",
+            detail = "sc.exe query DeskPeerService",
+            risk = Wire.AGENT_RISK_MEDIUM,
+            options = listOf(
+                AgentApprovalOption(id = "opt-1", label = "Yes, run command", decision = Wire.AGENT_APPROVAL_ALLOW_ONCE),
+                AgentApprovalOption(id = "opt-3", label = "Yes, always allow", decision = Wire.AGENT_APPROVAL_ALLOW_ALWAYS),
+            ),
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runId,
+                    taskId = runId,
+                    seq = 1L,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_APPROVAL_REQUEST, seq = 1L, approval = approval),
+                ),
+            ),
+        )
+        assertEquals(2, controller.state.value.messages.last().pendingApproval?.options?.size)
+        assertTrue(controller.sendApprovalDecision("ap-opt-1", Wire.AGENT_APPROVAL_ALLOW_ALWAYS, optionId = "opt-3"))
+        val apSent = sent.last { it.type == Wire.AGENT_MSG_APPROVAL_DECISION }
+        assertEquals(Wire.AGENT_APPROVAL_ALLOW_ALWAYS, apSent.decision)
+        assertEquals("opt-3", apSent.optionId)
+        assertNull(controller.state.value.messages.last().pendingApproval)
+
+        val question = AgentQuestionRequest(
+            id = "q-1",
+            title = "Confirm target",
+            questions = listOf(
+                AgentQuestionItem(
+                    id = "env",
+                    header = "Env",
+                    question = "Which environment?",
+                    allowOther = true,
+                    options = listOf(
+                        AgentQuestionChoice(id = "staging", label = "Staging", recommended = true),
+                        AgentQuestionChoice(id = "prod", label = "Production"),
+                    ),
+                ),
+            ),
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runId,
+                    taskId = runId,
+                    seq = 2L,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_QUESTION_REQUEST, seq = 2L, question = question),
+                ),
+            ),
+        )
+        assertEquals("q-1", controller.state.value.messages.last().pendingQuestion?.id)
+
+        val answers = listOf(AgentQuestionAnswerItem(questionId = "env", selected = listOf("staging")))
+        assertTrue(controller.sendQuestionAnswer("q-1", answers, cancelled = false))
+        val qSent = sent.last { it.type == Wire.AGENT_MSG_QUESTION_ANSWER }
+        assertEquals("q-1", qSent.questionId)
+        assertEquals(false, qSent.cancelled)
+        assertEquals(listOf("staging"), qSent.answers?.first()?.selected)
+        assertNull(controller.state.value.messages.last().pendingQuestion)
+
+        // Task subscribe hydrates PendingQuestion and awaiting_input active run
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_TASK_SUBSCRIBED,
+                    taskId = "t-q",
+                    lastSeq = 5L,
+                    task = AgentTaskSummary(
+                        taskId = "t-q",
+                        runId = "r-q",
+                        agentId = "codex",
+                        cwd = "/repo",
+                        status = Wire.AGENT_TASK_STATUS_AWAITING_INPUT,
+                        pendingQuestion = question.copy(id = "q-replay"),
+                    ),
+                ),
+            ),
+        )
+        assertEquals("r-q", controller.state.value.activeRunId)
+        assertEquals("q-replay", controller.state.value.messages.last().pendingQuestion?.id)
     }
 }

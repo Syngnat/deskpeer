@@ -211,16 +211,17 @@ func renderAgentMessage(
 		}
 
 		renderAgentFileRefsStrip(c, tok, ag.CurrentCwd, msg, act, reduceMotion)
-		renderAgentApprovalCard(c, tok, msg.Approval, act, reduceMotion)
+		renderAgentApprovalCards(c, tok, msg, act, reduceMotion)
+		renderAgentQuestionCards(c, tok, msg, act, reduceMotion)
 		renderAgentArtifactCards(c, tok, msg.Artifacts, act, reduceMotion)
 		renderAgentCheckpointRow(c, tok, msg, act, reduceMotion)
 		renderAgentEscalateHint(c, tok, msg.EscalateHint, act, reduceMotion)
 
 		if strings.TrimSpace(msg.StatusText) != "" {
 			ui.Text(c, msg.StatusText).FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
-		} else if strings.TrimSpace(msg.Text) == "" && msg.Streaming && len(msg.Tools) == 0 && msg.Thinking == "" {
+		} else if strings.TrimSpace(msg.Text) == "" && msg.Streaming && len(msg.Tools) == 0 && msg.Thinking == "" && !uibridge.HasInteractivePrompt(msg) {
 			ui.Text(c, act.Translate("Waiting for agent output…")).FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
-		} else if !msg.Streaming && strings.TrimSpace(msg.Text) == "" && len(msg.Tools) == 0 && strings.TrimSpace(msg.ErrorText) == "" && msg.Approval == nil && len(msg.Artifacts) == 0 {
+		} else if !msg.Streaming && strings.TrimSpace(msg.Text) == "" && len(msg.Tools) == 0 && strings.TrimSpace(msg.ErrorText) == "" && !uibridge.HasInteractivePrompt(msg) && len(msg.Artifacts) == 0 {
 			renderAgentEmptyReplyNotice(c, tok, ag, msg, act, reduceMotion)
 		}
 

@@ -166,3 +166,43 @@ func TestWindowsEncodersAndDarwinDecoderColorMetadataWired(t *testing.T) {
 		t.Fatal("darwin_vt_decode_cgo.m must honor kCMFormatDescriptionExtension_FullRangeVideo so full-range streams are not double-expanded")
 	}
 }
+
+// Regression guard for Windows lock-screen / screen-edge VideoProcessorBlt
+// E_INVALIDARG (0x80070057) loops: cursor overlay stream 1 must clip both its
+// source and destination rectangles strictly inside texture bounds, and if
+// 2-stream VideoProcessorBlt still fails, convertBGRAtoOutputOnWorker must fall
+// back to a 1-stream desktop blit instead of failing the whole frame.
+func TestWindowsD3D11CaptureCursorRectClippingAndFallbackABI(t *testing.T) {
+	srcBytes, err := os.ReadFile("capture_d3d11_windows.go")
+	if err != nil {
+		t.Fatalf("read capture_d3d11_windows.go: %v", err)
+	}
+	src := string(srcBytes)
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "capture_d3d11_windows.go", srcBytes, 0)
+	if err != nil {
+		t.Fatalf("parse capture_d3d11_windows.go: %v", err)
+	}
+
+	var convertFn *ast.FuncDecl
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if ok && fn.Body != nil && fn.Name.Name == "convertBGRAtoOutputOnWorker" {
+			convertFn = fn
+			break
+		}
+	}
+	if convertFn == nil {
+		t.Fatal("convertBGRAtoOutputOnWorker not found in capture_d3d11_windows.go")
+	}
+	convertSrc := src[fset.Position(convertFn.Pos()).Offset:fset.Position(convertFn.End()).Offset]
+	if !strings.Contains(convertSrc, "clipD3D11CursorRects(") {
+		t.Fatal("convertBGRAtoOutputOnWorker must clip cursor rects via clipD3D11CursorRects before VideoProcessorBlt")
+	}
+	if strings.Count(convertSrc, "vtbl[30]") < 2 {
+		t.Fatal("convertBGRAtoOutputOnWorker must call VideoProcessorSetStreamSourceRect (vtbl[30]) for both stream 0 and cursor stream 1")
+	}
+	if strings.Count(convertSrc, "vtbl[53]") < 2 {
+		t.Fatal("convertBGRAtoOutputOnWorker must fall back to a 1-stream VideoProcessorBlt (vtbl[53]) if 2-stream cursor compositing fails")
+	}
+}

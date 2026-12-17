@@ -107,8 +107,13 @@ func EvaluateRunApproval(approvalPolicy, mode, prompt string) (*protocol.AgentAp
 }
 
 type pendingApproval struct {
-	req        protocol.AgentApprovalRequest
-	decisionCh chan string
+	req      protocol.AgentApprovalRequest
+	resultCh chan approvalDecisionResult
+}
+
+type approvalDecisionResult struct {
+	decision string
+	optionID string
 }
 
 // ApprovalBroker coordinates interactive Graded Shield approval requests
@@ -160,19 +165,33 @@ func (b *ApprovalBroker) IsSessionAllowed(req protocol.AgentApprovalRequest) boo
 	return b.sessionAllow[key]
 }
 
-// Request blocks until the user resolves req via Resolve, ctx is cancelled,
-// or the approval timeout expires. onEmit is called immediately after
-// registering the pending approval so the client receives approval_request.
+// Request blocks until the user resolves req via Resolve/ResolveOption, ctx is
+// cancelled, or the approval timeout expires. onEmit is called immediately
+// after registering the pending approval so the client receives approval_request.
 func (b *ApprovalBroker) Request(
 	ctx context.Context,
 	req protocol.AgentApprovalRequest,
 	onEmit func(protocol.AgentApprovalRequest),
 ) (string, error) {
+	dec, _, err := b.RequestWithOption(ctx, req, onEmit)
+	return dec, err
+}
+
+// RequestWithOption behaves like Request and additionally returns the CLI-native
+// option_id selected by the user (when any). For CLI-originated mid-turn tool
+// prompts (action != "agent_run"), DeskPeer does not auto-bypass via its coarse
+// sessionAllow cache so the CLI's own fine-grained rule engine stays authoritative.
+func (b *ApprovalBroker) RequestWithOption(
+	ctx context.Context,
+	req protocol.AgentApprovalRequest,
+	onEmit func(protocol.AgentApprovalRequest),
+) (string, string, error) {
 	if b == nil {
-		return protocol.AgentApprovalAllowOnce, nil
+		return protocol.AgentApprovalAllowOnce, "", nil
 	}
-	if b.IsSessionAllowed(req) {
-		return protocol.AgentApprovalAllowSession, nil
+	useSessionAllow := strings.EqualFold(strings.TrimSpace(req.Action), "agent_run")
+	if useSessionAllow && b.IsSessionAllowed(req) {
+		return protocol.AgentApprovalAllowSession, "", nil
 	}
 	if req.ID == "" {
 		req.ID = protocol.NewID()
@@ -185,9 +204,9 @@ func (b *ApprovalBroker) Request(
 		req.ExpiresAt = time.Now().UTC().Add(timeout).Unix()
 	}
 
-	ch := make(chan string, 1)
+	ch := make(chan approvalDecisionResult, 1)
 	b.mu.Lock()
-	b.pending[req.ID] = &pendingApproval{req: req, decisionCh: ch}
+	b.pending[req.ID] = &pendingApproval{req: req, resultCh: ch}
 	b.mu.Unlock()
 
 	defer func() {
@@ -205,29 +224,36 @@ func (b *ApprovalBroker) Request(
 
 	select {
 	case <-ctx.Done():
-		return protocol.AgentApprovalDeny, ctx.Err()
+		return protocol.AgentApprovalDeny, "", ctx.Err()
 	case <-timer.C:
-		return protocol.AgentApprovalDeny, ErrApprovalTimeout
-	case decision := <-ch:
-		if decision == protocol.AgentApprovalAllowSession {
+		return protocol.AgentApprovalDeny, "", ErrApprovalTimeout
+	case res := <-ch:
+		if useSessionAllow && (res.decision == protocol.AgentApprovalAllowSession || res.decision == protocol.AgentApprovalAllowAlways) {
 			b.sessionAllowMu.Lock()
 			b.sessionAllow[approvalSessionKey(req)] = true
 			b.sessionAllowMu.Unlock()
 		}
-		if decision == protocol.AgentApprovalDeny {
-			return decision, ErrApprovalDenied
+		if res.decision == protocol.AgentApprovalDeny {
+			return res.decision, res.optionID, ErrApprovalDenied
 		}
-		return decision, nil
+		return res.decision, res.optionID, nil
 	}
 }
 
 // Resolve delivers a user decision to a pending approval request.
 func (b *ApprovalBroker) Resolve(approvalID, decision string) (protocol.AgentApprovalRequest, error) {
+	return b.ResolveOption(approvalID, decision, "")
+}
+
+// ResolveOption delivers a user decision and optional CLI option_id to a
+// pending approval request.
+func (b *ApprovalBroker) ResolveOption(approvalID, decision, optionID string) (protocol.AgentApprovalRequest, error) {
 	if b == nil {
 		return protocol.AgentApprovalRequest{}, ErrApprovalNotFound
 	}
 	id := strings.TrimSpace(approvalID)
 	dec := strings.ToLower(strings.TrimSpace(decision))
+	optID := strings.TrimSpace(optionID)
 	if !protocol.IsValidAgentApprovalDecision(dec) {
 		return protocol.AgentApprovalRequest{}, errors.New("invalid approval decision")
 	}
@@ -240,10 +266,19 @@ func (b *ApprovalBroker) Resolve(approvalID, decision string) (protocol.AgentApp
 	if !ok {
 		return protocol.AgentApprovalRequest{}, ErrApprovalNotFound
 	}
+	if optID != "" && len(pa.req.Options) > 0 {
+		for _, opt := range pa.req.Options {
+			if opt.ID == optID && protocol.IsValidAgentApprovalDecision(opt.Decision) {
+				dec = strings.ToLower(strings.TrimSpace(opt.Decision))
+				break
+			}
+		}
+	}
 	req := pa.req
 	req.Decision = dec
+	req.OptionID = optID
 	select {
-	case pa.decisionCh <- dec:
+	case pa.resultCh <- approvalDecisionResult{decision: dec, optionID: optID}:
 	default:
 	}
 	return req, nil

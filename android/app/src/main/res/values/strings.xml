@@ -943,7 +943,11 @@
     <string name="notice_wake_sent_relay">Wake-on-LAN sent via relay (%1$s)</string>
     <string name="notice_wake_no_relay">No online Wake-on-LAN relay node under this account</string>
     <string name="error_wake_relay_failed">Wake-on-LAN relay failed: %1$s</string>
+    <string name="error_wake_gateway_offline">WoL gateway offline: %1$s</string>
     <string name="wol_offline_wake_hint">This PC is currently offline. Wake it remotely through your linked Wake-on-LAN gateway.</string>
+    <string name="wol_gateway_picker_label">Wake Gateway</string>
+    <string name="wol_gateway_auto">Auto</string>
+    <string name="wol_wireless_mac_warning">Saved MAC is wireless; powered-off PCs usually require a wired Ethernet MAC.</string>
     <string name="error_missing_mac_address">No MAC address is configured for this device yet.</string>
     <string name="error_wake_unsupported_server">Your signaling server does not support cross-network Wake-on-LAN yet. Please update deskpeer-server.</string>
 
@@ -1045,7 +1049,16 @@
     <string name="agent_approval_risk_high">High Risk</string>
     <string name="agent_approval_allow_once">Approve Once</string>
     <string name="agent_approval_allow_session">Allow Session</string>
+    <string name="agent_approval_allow_always">Allow Always</string>
     <string name="agent_approval_deny">Reject</string>
+    <string name="agent_question_title">Agent Question</string>
+    <string name="agent_question_single">Single-select</string>
+    <string name="agent_question_multi">Multi-select</string>
+    <string name="agent_question_recommended">Recommended</string>
+    <string name="agent_question_other_placeholder">Other (type custom answer…)</string>
+    <string name="agent_question_input_placeholder">Type your answer…</string>
+    <string name="agent_question_submit">Submit Answer</string>
+    <string name="agent_question_skip">Skip</string>
     <string name="agent_approval_channel_name">Agent Approvals</string>
     <string name="agent_approval_channel_desc">Alerts when a background Agent task requires approval</string>
     <string name="agent_approval_notif_title">%1$s needs approval</string>
@@ -1060,6 +1073,7 @@
     <string name="agent_tasks_empty">No background tasks yet.</string>
     <string name="agent_tasks_status_running">Running</string>
     <string name="agent_tasks_status_approval">Needs Approval</string>
+    <string name="agent_tasks_status_input">Needs Input</string>
     <string name="agent_tasks_status_done">Done</string>
     <string name="agent_tasks_status_done_files">Done +%1$d files</string>
     <string name="agent_tasks_status_error">Error</string>

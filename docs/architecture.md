@@ -317,7 +317,7 @@ AV1/VP9/VP8 轨道在 SDP 中预先协商，但同一时刻只激活一条屏幕
 - P2P 有效帧率最高 120 fps，但始终不超过被采集显示器的刷新率（60Hz 屏上选 90/120 实际按 60 编码；macOS ProMotion 屏用 `CVDisplayLink` 名义刷新率兜底）；源为 4K 时编码前先缩到 1440p/30。TURN 不再硬限 1280×720 分辨率（最高仍遵循 1440p 编码上限），其码率上限、帧率上限（`< 8M` 限 30 fps、`< 16M` 限 60 fps、`≥ 16M` 开放 120 fps）及 Sharp Text 4:4:4（`≥ 12M` 开放）随所选 TURN 节点的 `max_kbps`（`DESKPEER_TURN_MAX_KBPS`，支持 `1000–1000000` kbps）动态调节；未下发时回退默认 3.2 Mbps 上限 / 2.4 Mbps 自动目标（适配 4 Mbps 服务器 `coturn max-bps=400000` 并为协议头与关键帧保留余量，可通过 `DESKPEER_RELAY_MAX_BITRATE_KBPS` 覆盖），200M/1G 等高带宽中继节点可无缝开放至完整 P2P 100 Mbps 上限。P2P 默认码率约为 720p 8 Mbps、1080p 12 Mbps、1440p 16 Mbps；用户「码率上限」只作上限，P2P 与高带宽 TURN 的实际目标均不超过约 0.3 bpp 的质量天花板（1080p60 ≈ 37 Mbps、1440p60 ≈ 66 Mbps）。
 - 软件编码速度档位（`video.settings.encoder_speed`：`""`/`"auto"`、`"quality"`、`"balanced"`、`"fast"`，默认自动；Agent 在 `video.status.video.encoder_speed_active` 回报实际档位）：`libsvtav1` 映射至 `-preset 8/9/10`（8 启用屏幕内容工具、清晰度 +2 dB 且体积省 ~28%），`libvpx-vp9` 映射至 `-cpu-used 7/8/8`，`libvpx` 映射至 `-cpu-used 8/10/12`。自动模式按被控端 CPU 核数/架构、像素率与 4:4:4 负载权重（4:4:4 像素权重 ×2，避免 Apple Silicon 1080p60 4:4:4 卡在 `cpu-used=7` 吞吐边缘）选档，并在恒定帧率软编（含 DXGI / ScreenCaptureKit / CGDisplay 恒定流上的 `libsvtav1`/`libvpx-vp9`/`libvpx`）连续两个 3 秒窗口吞吐低于目标帧率 75% 时自动降档；三端控制会话菜单（Legacy + N4）均提供手动切换并本地持久化。
 - 原生采集分两类：DXGI / ScreenCaptureKit 等 damage-driven 源经三缓冲异步管道 `asyncRawPipeWriter` 喂入编码器，按标称帧间隔补发上一帧，使编码器真实输入帧率等于标称帧率，避免静态/低动态画面码率被摊薄或 FPS 跌落；Windows GDI 与 macOS 锁屏 `CGDisplayCreateImage` 等自限速 polling 源标记 `IsPollingCapture()`，新鲜帧到达即编码、不补 60 fps 合成重复帧，仅在 250 ms 无新帧时发保活帧。
-- macOS 锁定/解锁会使 ScreenCaptureKit 会话失效。`DeskPeerAgent.app` 声明 `NSAppSleepDisabled=true`，远程会话期间持有 `PreventUserIdleDisplaySleep` + `PreventUserIdleSystemSleep` + `NSProcessInfo` `NSActivityUserInitiated | NSActivityLatencyCritical` 防止锁屏 App Nap 与能效核限频，并在桌面会话开始时主动唤醒息屏显示器。Agent 每 250 ms 检查 `CGSSessionScreenIsLocked`，锁屏态自动切到后台异步双缓冲 `CGDisplayCreateImage` 采集（按 30 fps 上限固定节拍调度新鲜帧；原生 VideoToolbox 路径走 polling 模式避免合成重复帧，FFmpeg 回退路径经 Accelerate `vImage` 转为 BT.709 `yuv420p` 并按标称帧率补帧；永不阻塞读帧协程），解锁后重建 ScreenCaptureKit；`DESKPEER_CAPTURE_BACKEND=sck|avfoundation` 可强制旧路径。该路径不依赖 root helper 或 Apple 的 Persistent Content Capture entitlement。
+- macOS 锁定/解锁会使 ScreenCaptureKit 会话失效。`DeskPeer.app` 声明 `NSAppSleepDisabled=true`，统一主程序以 `DeskPeer --agent` 子进程（运行期切换为 `NSApplicationActivationPolicyAccessory` 避免重复 Dock 图标）提供被控端能力，远程会话期间持有 `PreventUserIdleDisplaySleep` + `PreventUserIdleSystemSleep` + `NSProcessInfo` `NSActivityUserInitiated | NSActivityLatencyCritical` 防止锁屏 App Nap 与能效核限频，并在桌面会话开始时主动唤醒息屏显示器。Agent 每 250 ms 检查 `CGSSessionScreenIsLocked`，锁屏态自动切到后台异步双缓冲 `CGDisplayCreateImage` 采集（按 30 fps 上限固定节拍调度新鲜帧；原生 VideoToolbox 路径走 polling 模式避免合成重复帧，FFmpeg 回退路径经 Accelerate `vImage` 转为 BT.709 `yuv420p` 并按标称帧率补帧；永不阻塞读帧协程），解锁后重建 ScreenCaptureKit；`DESKPEER_CAPTURE_BACKEND=sck|avfoundation` 可强制旧路径。该路径不依赖 root helper 或 Apple 的 Persistent Content Capture entitlement。
 - RTP 发包整形（`cmd/deskpeer-agent/video_pacing.go`）：采用跨帧有状态漏桶线上整形器 `rtpStreamPacer`（计入每包 ~56 B 的 IP/UDP/TURN/SRTP 封装头开销）。P2P 及高带宽 TURN（目标码率 > 6 Mbps）按目标码率 2 倍整形（允许 4 包突发）；窄带 TURN（目标码率 ≤ 6 Mbps，如 3M/4M 节点）按 `min(节点上限×94%, 目标码率×118%)` 严格约束连续线上速率（仅允许 2 包突发），跨连续帧持续平滑流量，彻底避免击穿 `coturn max-bps` 令牌桶。
 - 低延迟优先预设（`video.settings.low_latency`，桌面端 `SessionDisplay → Latency priority` 开关、`LocalUIPrefs.LowLatency` 持久化）：一次同时收紧三段，默认关闭时行为与下文完全一致。**(P1) 采集**：`rawFramePacer.damageDriven` 让 damaged 新帧只受 `interval/3` 下限约束，跳过常态 70–88% 相位闸门（低延迟模式下 30 fps 会话由 22–31 ms 缩到约 11 ms）；开关经 `withLowLatencyCapture` 以 context 值下传，所有采集后端保持原签名。**(P2) 重排**：健康 P2P 的兜底超时由 `2*rtt + max(40ms, 3*jitter)`（14 ms RTT 时 68 ms）收紧为 `1.2*rtt + max(6ms, 3*jitter)`（下限 20 ms），抖动项仍按 3 倍放大以保住 34.3 ms RTT + 39.26 ms 抖动下 108.6 ms 会丢弃 NACK 的现场回归；`140 ms` WAN 冷启动地板与 relay 分支不受预设影响。**(P3) 播放**：`videoPlayoutPacer.lowLatency` 在队列满 2 帧、`videoPresent.pending` 已排空且已过半个帧间隔时立即上屏，消除连续运动时稳定多出的 0–1 帧显示滞后。
 - 链路分段耗时（P0，`cmd/deskpeer/session_video_timing.go`）：控制端按帧记录 `到达 → 解码`（access unit 重组完成到解码输出）、`解码 → 排队`、`排队 → 上屏`（`commitPendingVideoFrame`）三段，各保存 EMA 与 60 样本 p95；12T 诊断抽屉以「链路分段耗时（均值 / p95）」卡片展示，并写入 `Copy diagnostics` 报告。分段值是排查“感觉卡”与网络指标正常同时出现时的第一手证据。
@@ -572,7 +572,7 @@ fingerprint
 - Go 1.27.3+（仓库固定使用该版本；系统默认 Go 可能更旧）
 - MyGo CLI
 - Windows：MinGW-w64/MSYS2、NSIS（MyGo 打包）；仓库内最小 FFmpeg 归档由构建命令校验并解压
-- macOS：Xcode 16+；Release CI 用 `tools/build-ffmpeg-minimal-macos.sh` 构建静态 minimal FFmpeg 并嵌入 Agent.app，普通用户不需要安装 FFmpeg
+- macOS：Xcode 16+；Release CI 用 `tools/build-ffmpeg-minimal-macos.sh` 构建静态 minimal FFmpeg 并嵌入 `DeskPeer.app/Contents/Resources/ffmpeg/`，普通用户不需要安装 FFmpeg
 - Ubuntu 24.04：build-essential、FFmpeg、PipeWire、X11/XTest 开发库
 
 桌面端需要 CGO，MyGo 构建时显式设置 `CGO_ENABLED=1`；服务端保持 `CGO_ENABLED=0`，便于交叉编译。
@@ -582,7 +582,7 @@ fingerprint
 - Pion WebRTC：传输、ICE、DTLS、DataChannel、RTP。
 - FFmpeg 8.1 LGPL-2.1-or-later 最小运行时：Windows 使用 shared build，macOS 使用静态链接 libvpx/SVT-AV1/dav1d 的 single binary；包含屏幕采集、libvpx VP8/VP9 编码、libsvtav1 AV1 编码、libdav1d AV1 解码、原生 VP8/VP9 解码和 IVF 容器所需组件。以独立进程运行，运行文件、构建配置和 LGPL 许可证随安装包分发。
 - `cmd/deskpeer-mediaprep`：校验仓库内最小 FFmpeg 归档的 SHA-256，只提取 `ffmpeg.exe`、必要 DLL、许可证与构建说明；常规构建不需要联网或另装 FFmpeg。重新生成方法见 `third_party/ffmpeg/README.md`。
-- `cmd/deskpeer-buildprep -macos-ffmpeg-root`：把对应架构的 macOS minimal FFmpeg 复制进 `DeskPeerAgent.app/Contents/Resources/ffmpeg/`；主程序通过同一嵌套路径查找，确保控制器和 Agent 使用完全相同的媒体运行时。
+- `cmd/deskpeer-buildprep -macos-ffmpeg-root`：把对应架构的 macOS minimal FFmpeg 复制进 `resources/darwin-<arch>/ffmpeg/`（最终打入 `DeskPeer.app/Contents/Resources/ffmpeg/`）；主程序与 `--agent` 子进程共享同一运行时，不再生成独立的嵌套 `DeskPeerAgent.app`。
 - libvpx：VP9/VP8 编码依赖，静态链接进 FFmpeg 运行时。
 - SVT-AV1：AV1 软件编码依赖，静态链接进 FFmpeg 运行时。
 - dav1d：AV1 软件解码依赖，静态链接进 FFmpeg 运行时。
@@ -592,7 +592,7 @@ fingerprint
 
 ### 12.3 发布
 
-- `mygo.json` 的 `buildCommand` 先运行 `cmd/deskpeer-mediaprep` 准备 `resources/windows-amd64/ffmpeg/`，再把 `deskpeer-agent.exe` 构建到 Windows 平台资源目录；安装器随客户端一起分发托管 Agent 和最小 FFmpeg LGPL 运行时。
+- `mygo.json` 的 `buildCommand` 运行 `cmd/deskpeer-buildprep` 准备各桌面端随包 FFmpeg（Windows 额外准备 `deskpeer-service.exe` 与可选 VDD）；Windows / macOS / Linux 桌面客户端均已将受控端合并进主程序（`DeskPeer.exe --agent` / `DeskPeer --agent` / `deskpeer --agent`），不再随桌面包分发独立 `deskpeer-agent` 或 `DeskPeerAgent.app`（仅无界面 Linux 服务器/OpenWrt 独立 tarball 继续由 `cmd/deskpeer-agent` 薄入口构建）。
 - Windows：Authenticode 签名；无证书时只出未签名开发包。
 - macOS：固定自签名证书，暂不 notarize；本机权限卡提供 TCC 失效记录修复。
 - Linux：`.deb` / `.rpm` / tarball；首版不做自动更新。

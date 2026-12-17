@@ -6,12 +6,15 @@ type AgentApprovalState struct {
 	TaskID    string
 	RunID     string
 	Action    string
+	ToolName  string
 	Title     string
 	Detail    string
 	Risk      string // "low", "medium", "high"
 	Reason    string
 	ExpiresAt int64
-	Decision  string // "", "allow_once", "allow_session", "deny"
+	Decision  string // "", "allow_once", "allow_session", "allow_always", "deny"
+	OptionID  string
+	Options   []AgentApprovalOptionState
 }
 
 // AgentArtifactState describes a host snapshot or generated output artifact.
@@ -111,7 +114,7 @@ type AgentTaskState struct {
 	Cwd             string
 	ConversationID  string
 	Title           string
-	Status          string // "running", "awaiting_approval", "done", "error", "cancelled"
+	Status          string // "running", "awaiting_approval", "awaiting_input", "done", "error", "cancelled"
 	Mode            string
 	ApprovalPolicy  string
 	ChangedFiles    int
@@ -120,6 +123,7 @@ type AgentTaskState struct {
 	UpdatedLabel    string
 	ErrorText       string
 	PendingApproval *AgentApprovalState
+	PendingQuestion *AgentQuestionState
 }
 
 // AgentReviewFindingState represents one checkable cross-review finding.
@@ -206,6 +210,11 @@ type AgentCockpitActions struct {
 	SaveArtifactLocal      func(artifactID string)
 	SelectApprovalPolicy   func(policy string)
 	DecideApproval         func(taskID, runID, approvalID, decision string)
+	DecideApprovalOption   func(taskID, runID, approvalID, decision, optionID string)
+	ToggleQuestionChoice   func(questionID, itemID, choiceID string)
+	ChangeQuestionOther    func(questionID, itemID, text string)
+	SubmitQuestion         func(taskID, runID, questionID string)
+	CancelQuestion         func(taskID, runID, questionID string)
 	RollbackCheckpoint     func(checkpointID string)
 	ToggleTasksDrawer      func()
 	RefreshTasks           func()
@@ -277,6 +286,23 @@ func (a AgentCockpitActions) Safe() AgentCockpitActions {
 	}
 	if out.DecideApproval == nil {
 		out.DecideApproval = func(string, string, string, string) {}
+	}
+	if out.DecideApprovalOption == nil {
+		out.DecideApprovalOption = func(tid, rid, aid, dec, _ string) {
+			out.DecideApproval(tid, rid, aid, dec)
+		}
+	}
+	if out.ToggleQuestionChoice == nil {
+		out.ToggleQuestionChoice = func(string, string, string) {}
+	}
+	if out.ChangeQuestionOther == nil {
+		out.ChangeQuestionOther = func(string, string, string) {}
+	}
+	if out.SubmitQuestion == nil {
+		out.SubmitQuestion = func(string, string, string) {}
+	}
+	if out.CancelQuestion == nil {
+		out.CancelQuestion = func(string, string, string) {}
 	}
 	if out.RollbackCheckpoint == nil {
 		out.RollbackCheckpoint = func(string) {}

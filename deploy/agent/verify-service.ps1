@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$AgentPath = 'C:\Program Files\DeskPeer\deskpeer-agent.exe',
+    [string]$AgentPath = 'C:\Program Files\DeskPeer\DeskPeer.exe',
     [string]$ConfigPath = "$env:APPDATA\DeskPeer\agent.json",
     [string]$ServicePath = 'C:\Program Files\DeskPeer\deskpeer-service.exe',
     [switch]$CheckOnly,
@@ -32,7 +32,17 @@ function Invoke-Checked {
 }
 
 function Get-AgentProcesses {
-    return @(Get-Process -Name deskpeer-agent -ErrorAction SilentlyContinue)
+    $matched = @()
+    $procs = Get-CimInstance Win32_Process -Filter "Name='DeskPeer.exe' OR Name='deskpeer-agent.exe'" -ErrorAction SilentlyContinue
+    foreach ($p in $procs) {
+        if ($p.Name -ieq 'deskpeer-agent.exe' -or ($p.CommandLine -match '(^|\s)--agent(\s|$)')) {
+            $gp = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
+            if ($null -ne $gp) {
+                $matched += $gp
+            }
+        }
+    }
+    return @($matched)
 }
 
 function Get-AgentLogPath {
@@ -111,7 +121,13 @@ if ($null -ne $existingService) {
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $runValue = Get-ItemProperty -Path $runKey -Name 'DeskPeer Agent' -ErrorAction SilentlyContinue
 if ($null -ne $runValue) {
-    try { & $AgentPath autostart uninstall 2>$null | Out-Null } catch { }
+    try {
+        if ([IO.Path]::GetFileName($AgentPath) -ieq 'DeskPeer.exe') {
+            & $AgentPath --agent autostart uninstall 2>$null | Out-Null
+        } else {
+            & $AgentPath autostart uninstall 2>$null | Out-Null
+        }
+    } catch { }
 }
 $existing = Get-AgentProcesses
 if ($existing.Count -gt 0) {

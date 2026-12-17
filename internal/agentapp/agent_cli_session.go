@@ -461,6 +461,8 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 		s.handleAgentUploadCancel(msg)
 	case protocol.AgentMsgApprovalDecision:
 		s.handleAgentApprovalDecision(msg)
+	case protocol.AgentMsgQuestionAnswer:
+		s.handleAgentQuestionAnswer(msg)
 	case protocol.AgentMsgTaskCancel:
 		s.handleAgentTaskCancel(msg)
 	case protocol.AgentMsgTaskDelete:
@@ -1036,6 +1038,12 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			if ptyRunner != nil {
 				_ = ptyRunner.ClosePTY()
 			}
+		},
+		OnApproval: func(aCtx context.Context, aprReq protocol.AgentApprovalRequest) (string, string, error) {
+			return task.RequestInteractiveApproval(aCtx, mgr, aprReq)
+		},
+		OnQuestion: func(qCtx context.Context, qReq protocol.AgentQuestionRequest) ([]protocol.AgentQuestionAnswerItem, bool, error) {
+			return task.RequestInteractiveQuestion(qCtx, mgr, qReq)
 		},
 		OnEvent: func(ev protocol.AgentStreamEvent) {
 			if ev.Kind == protocol.AgentEventTurnDone {

@@ -61,7 +61,10 @@ internal object AgentCockpitReducer {
                 ?: task?.taskId?.takeIf { it.isNotBlank() }
                 ?: state.activeTaskId
             val nextSeq = maxOf(state.lastTaskSeq, message.lastSeq ?: 0L, task?.lastSeq ?: 0L)
-            val nextActiveRunId = if (task != null && (task.status == Wire.AGENT_TASK_STATUS_RUNNING || task.status == Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL)) {
+            val nextActiveRunId = if (task != null && (task.status == Wire.AGENT_TASK_STATUS_RUNNING ||
+                    task.status == Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL ||
+                    task.status == Wire.AGENT_TASK_STATUS_AWAITING_INPUT)
+            ) {
                 task.runId.ifBlank { task.taskId }
             } else if (task != null) {
                 if (state.activeRunId == task.runId || state.activeRunId == task.taskId) null else state.activeRunId
@@ -70,12 +73,16 @@ internal object AgentCockpitReducer {
             }
             val nextDiscarded = state.discardedRunIds
                 .minus(listOfNotNull(task?.runId?.takeIf { it.isNotBlank() }, task?.taskId?.takeIf { it.isNotBlank() }, nextActiveTaskId.takeIf { it.isNotBlank() }).toSet())
-            val hydratedMessages = if (task?.pendingApproval != null) {
+            val hydratedMessages = if (task?.pendingApproval != null || task?.pendingQuestion != null) {
                 val targetRun = task.runId.ifBlank { task.taskId }
                 val idx = state.messages.indexOfLast { it.role == AgentMessageRole.ASSISTANT && (it.runId == targetRun || targetRun.isBlank()) }
                 if (idx >= 0) {
                     state.messages.toMutableList().apply {
-                        this[idx] = this[idx].copy(pendingApproval = task.pendingApproval, streaming = true)
+                        this[idx] = this[idx].copy(
+                            pendingApproval = task.pendingApproval ?: this[idx].pendingApproval,
+                            pendingQuestion = task.pendingQuestion ?: this[idx].pendingQuestion,
+                            streaming = true,
+                        )
                     }
                 } else {
                     state.messages + AgentChatMessage(
@@ -85,6 +92,7 @@ internal object AgentCockpitReducer {
                         agentId = task.agentId,
                         agentName = task.agentName.ifBlank { task.agentId },
                         pendingApproval = task.pendingApproval,
+                        pendingQuestion = task.pendingQuestion,
                         streaming = true,
                     )
                 }
@@ -163,7 +171,9 @@ internal object AgentCockpitReducer {
     fun sortTasks(tasks: List<AgentTaskSummary>): List<AgentTaskSummary> =
         tasks.sortedWith(
             compareByDescending<AgentTaskSummary> {
-                it.status == Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL || it.status == Wire.AGENT_TASK_STATUS_RUNNING
+                it.status == Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL ||
+                    it.status == Wire.AGENT_TASK_STATUS_AWAITING_INPUT ||
+                    it.status == Wire.AGENT_TASK_STATUS_RUNNING
             }.thenByDescending { maxOf(it.updatedAt, it.createdAt) },
         )
 }

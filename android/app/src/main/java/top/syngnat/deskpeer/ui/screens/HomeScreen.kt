@@ -100,7 +100,7 @@ fun HomeScreen(
     onSetForceTurn: (Boolean) -> Unit = {},
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
     onShowNotice: (String) -> Unit = {},
-    onWakeDevice: (Device) -> Unit = {},
+    onWakeDevice: (Device, String?) -> Unit = { _, _ -> },
     onUpdateDevice: (Device) -> Unit = {},
     onUpdateAllDevices: () -> Unit = {},
     onConnect: (Device, String?, String) -> Unit,
@@ -347,17 +347,19 @@ fun HomeScreen(
     }
 
     selectedDevice?.let { device ->
+        val wolGateways = uiState.devices.filter { it.isWoLRelay }
         ConnectionSheet(
             device = device,
+            wolGateways = wolGateways,
             latestHostVersion = uiState.latestKnownHostVersion,
             updateBusy = device.id in uiState.remoteUpdateDeviceBusyIds,
             forceTurn = uiState.forceTurn,
             onSetForceTurn = onSetForceTurn,
             sheetState = sheetState,
             onDismiss = { selectedDeviceId = null },
-            onWake = {
+            onWake = { relayDeviceId ->
                 selectedDeviceId = null
-                onWakeDevice(device)
+                onWakeDevice(device, relayDeviceId)
             },
             onTriggerUpdate = { onUpdateDevice(device) },
             onConnect = { selected, pin, sessionKind ->
@@ -545,18 +547,20 @@ private fun DeviceRow(device: Device, latestHostVersion: String, onToggleFavorit
 @Composable
 private fun ConnectionSheet(
     device: Device,
+    wolGateways: List<Device> = emptyList(),
     latestHostVersion: String,
     updateBusy: Boolean,
     forceTurn: Boolean,
     onSetForceTurn: (Boolean) -> Unit,
     sheetState: SheetState,
     onDismiss: () -> Unit,
-    onWake: () -> Unit = {},
+    onWake: (String?) -> Unit = {},
     onTriggerUpdate: () -> Unit = {},
     onConnect: (Device, String?, String) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
     var sessionKind by rememberSaveable(device.id) { mutableStateOf(SessionKind.DESKTOP) }
+    var selectedRelayId by rememberSaveable(device.id) { mutableStateOf<String?>(null) }
     val isDesktop = sessionKind == SessionKind.DESKTOP
     val isFiles = sessionKind == SessionKind.FILES
     val isAgentCli = sessionKind == SessionKind.AGENT
@@ -703,10 +707,45 @@ private fun ConnectionSheet(
                 else -> R.string.connect_unattended
             }
             if (!device.online && device.macAddress.isNotBlank()) {
+                if (device.isSelectedMacWireless) {
+                    Text(
+                        text = stringResource(R.string.wol_wireless_mac_warning),
+                        color = p.warning,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (wolGateways.isNotEmpty()) {
+                    DesignSectionLabel(
+                        stringResource(R.string.wol_gateway_picker_label),
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChipItem(
+                            label = stringResource(R.string.wol_gateway_auto),
+                            selected = selectedRelayId == null,
+                            onClick = { selectedRelayId = null },
+                        )
+                        wolGateways.forEach { gw ->
+                            val statusLabel = stringResource(if (gw.online) R.string.device_online else R.string.device_offline)
+                            FilterChipItem(
+                                label = "${gw.name} · $statusLabel",
+                                selected = selectedRelayId == gw.id,
+                                onClick = { selectedRelayId = gw.id },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
                 DesignButton(
                     label = stringResource(R.string.action_wake_pc),
                     disabled = false,
-                    onClick = onWake,
+                    onClick = { onWake(selectedRelayId) },
                 )
                 Spacer(Modifier.height(10.dp))
             }

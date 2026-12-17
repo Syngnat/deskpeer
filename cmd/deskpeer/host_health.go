@@ -212,7 +212,7 @@ func buildLocalHostHealthCopy(reason localHostHealthReason, in localHostHealthIn
 			ShowMacPerms:         missingMacPerms,
 			Steps: []string{
 				"Click \"Restart Host Agent\" to relaunch the background host process.",
-				"Verify that deskpeer-agent is not blocked by antivirus software or system security settings.",
+				"Verify that DeskPeer is not blocked by antivirus software or system security settings.",
 				"If the problem persists, open the log folder and inspect managed-agent.log or managed-agent-stderr.log.",
 			},
 		}
@@ -220,7 +220,7 @@ func buildLocalHostHealthCopy(reason localHostHealthReason, in localHostHealthIn
 		summary := "This computer's background host agent is not connected to the server, so other devices will see it as offline."
 		steps := []string{
 			"Click \"Restart Host Agent\" to reconnect this computer to the signaling server.",
-			"Confirm your firewall or proxy allows deskpeer-agent to reach the signaling server.",
+			"Confirm your firewall or proxy allows DeskPeer to reach the signaling server.",
 			"If this computer stays offline, open the log folder and inspect managed-agent.log.",
 		}
 		if missingMacPerms {

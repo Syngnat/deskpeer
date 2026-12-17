@@ -383,3 +383,60 @@ func TestCleanStagingLeftoversDoesNotResurrectRetiredWindowsAgentExeAndOrdersSer
 		t.Fatalf("orderSwapEntries = %v: deskpeer-service.exe (idx %d) must swap AFTER DeskPeer.exe (idx %d)", ordered, svcIdx, deskIdx)
 	}
 }
+
+func TestLinuxDesktopUpgradePrunesRetiredAgentWhileStandaloneAgentStaysProtected(t *testing.T) {
+	// 1. Linux desktop upgrade from v0.1.37 (deskpeer + deskpeer-agent) to
+	// v0.1.38 (unified deskpeer only) must cleanly prune retired deskpeer-agent.
+	pubB64, manifest, src := signedUpdateFixture(t, map[string]string{
+		"deskpeer":    "new-linux-desktop-v0.1.38",
+		".mygo-files": "deskpeer\n",
+	})
+	desktopDir := filepath.Join(t.TempDir(), "deskpeer-desktop")
+	if err := os.MkdirAll(desktopDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"deskpeer":       "old-linux-desktop-v0.1.37",
+		"deskpeer-agent": "retired-linux-desktop-agent-v0.1.37",
+		".mygo-files":    "deskpeer\ndeskpeer-agent\n",
+	} {
+		if err := os.WriteFile(filepath.Join(desktopDir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := InstallSignedArchiveWithRunningExe(context.Background(), src, manifest, pubB64, desktopDir, filepath.Join(desktopDir, "deskpeer"), nil); err != nil {
+		t.Fatalf("Linux desktop upgrade failed: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(desktopDir, "deskpeer")); err != nil || string(got) != "new-linux-desktop-v0.1.38" {
+		t.Fatalf("deskpeer = (%q, %v)", string(got), err)
+	}
+	if _, err := os.Stat(filepath.Join(desktopDir, "deskpeer-agent")); !os.IsNotExist(err) {
+		t.Fatalf("expected retired Linux desktop deskpeer-agent to be pruned on upgrade, stat err=%v", err)
+	}
+
+	// 2. Standalone headless Linux deskpeer-agent running itself remains
+	// protected via runningExe even if .mygo-files omits it.
+	pubB64Headless, manifestHeadless, srcHeadless := signedUpdateFixture(t, map[string]string{
+		"icon.png":    "new-icon",
+		".mygo-files": "icon.png\n",
+	})
+	headlessDir := filepath.Join(t.TempDir(), "headless-agent")
+	if err := os.MkdirAll(headlessDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"deskpeer-agent": "keep-standalone-headless-agent",
+		"icon.png":       "old-icon",
+		".mygo-files":    "deskpeer-agent\nicon.png\n",
+	} {
+		if err := os.WriteFile(filepath.Join(headlessDir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := InstallSignedArchiveWithRunningExe(context.Background(), srcHeadless, manifestHeadless, pubB64Headless, headlessDir, filepath.Join(headlessDir, "deskpeer-agent"), nil); err != nil {
+		t.Fatalf("standalone headless agent update failed: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(headlessDir, "deskpeer-agent")); err != nil || string(got) != "keep-standalone-headless-agent" {
+		t.Fatalf("standalone headless deskpeer-agent was unexpectedly pruned: (%q, %v)", string(got), err)
+	}
+}

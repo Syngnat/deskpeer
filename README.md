@@ -66,9 +66,9 @@ Get unified releases from **[GitHub Releases](https://github.com/Syngnat/deskpee
 
 | Platform | Role | Artifacts | First-Run Notes |
 |---|---|---|---|
-| **Windows 10/11** | Controller & Target | `amd64`, `arm64` `.exe` | Per-user install (no admin needed); optional `DeskPeerService` enables lock-screen/UAC control. Click **More info → Run anyway** on SmartScreen |
-| **macOS 13+** | Controller & Target | `arm64`, `amd64` `.dmg` | Drag to Applications; allow in **Privacy & Security → Open Anyway**, then grant Screen Recording & Accessibility |
-| **Linux Desktop** | Controller & Target | `amd64` `.deb`, `.rpm` | X11 (`xcbgrab`/XRandR) & Wayland (Portal/PipeWire) |
+| **Windows 10/11** | Controller & Target | `amd64`, `arm64` `.exe` | Single binary (`DeskPeer.exe --agent`); per-user install (no admin needed); optional `DeskPeerService` enables lock-screen/UAC control. Click **More info → Run anyway** on SmartScreen |
+| **macOS 13+** | Controller & Target | `arm64`, `amd64` `.dmg` | Single `DeskPeer.app` bundle (`DeskPeer --agent`); drag to Applications, allow in **Privacy & Security → Open Anyway**, then grant Screen Recording & Accessibility |
+| **Linux Desktop** | Controller & Target | `amd64` `.deb`, `.rpm` | Single `deskpeer` binary (`deskpeer --agent`); X11 (`xcbgrab`/XRandR) & Wayland (Portal/PipeWire) |
 | **Linux Headless** | Target (CLI + Files) | `amd64`, `arm64` `deskpeer-agent-*.tar.gz` | No GUI required; `sudo bash install.sh` → `deskpeer-agent login` → `deskpeer-agent` (see [Agent Guide](docs/agent.en.md)) |
 | **OpenWrt / iStoreOS** | Cross-Network WoL Gateway | `amd64`, `arm64` `deskpeer-agent-*.tar.gz` | Static `CGO_ENABLED=0` binary (musl-compatible); `sh install-openwrt.sh` skips FFmpeg (~30 MB saved) and installs a `procd` daemon |
 | **Android 8.0+** | Controller | `arm64-v8a` (recommended), `universal` `.apk` | Hardware-accelerated renderer; allow installing unknown apps |
@@ -149,14 +149,14 @@ See the unified **[Self-Hosting & Custom Relay Guide](docs/self-hosting.en.md)**
 
 ```text
 cmd/
-  deskpeer/             Desktop UI (Legacy + N4), workbench, terminal view, managed Agent
-  deskpeer-agent/       Target Agent: capture, encoding, input, audio, privacy curtain, headless PTY
+  deskpeer/             Unified Desktop UI (Legacy + N4), workbench, terminal view & embedded `--agent` host mode
+  deskpeer-agent/       Thin CLI entrypoint wrapping `internal/agentapp` for standalone headless Linux & OpenWrt tarballs
   deskpeer-server/      Self-hosted signaling control plane, per-user custom ICE & alternate STUN
   deskpeer-service/     Windows LocalSystem service for lock-screen & UAC desktop switching
   deskpeer-probe/       Headless media acceptance probe
 android/                Android controller (Jetpack Compose + WebRTC)
 ios/                    iOS controller & DeskPeerCore Swift package (SwiftUI + WebRTC + Metal)
-internal/               Protocol, NAT probe/punch, WebRTC, capture, input, privacy, PTY/VT, repoguard
+internal/               Shared host agent (`agentapp`), protocol, NAT probe/punch, WebRTC, capture, input, privacy, PTY/VT, repoguard
 deploy/                 Docker Compose (full & TURN-only), Linux Agent installer & systemd units
 docs/                   Self-hosting guide, architecture, headless Agent, subsystems, standards
 ui-spec/                Cross-platform N4 design tokens & motion specs

@@ -480,7 +480,7 @@ func (s *liveSession) stopActiveAgentWorkload() {
 	if s.agent != nil {
 		mgr := s.agent.ensureAgentTaskManager()
 		for _, sum := range mgr.ListForSession(s.id, s.isExternalGuest()) {
-			if sum.Status == protocol.AgentTaskStatusRunning || sum.Status == protocol.AgentTaskStatusAwaitingApproval {
+			if isAgentTaskActiveStatus(sum.Status) {
 				_, _ = mgr.CancelTask(sum.TaskID, s.id, s.isExternalGuest())
 			}
 		}
@@ -536,7 +536,7 @@ func (s *liveSession) recordAgentCancelSync(runID string) {
 			_, _ = mgr.CancelTask(trimmed, s.id, s.isExternalGuest())
 		} else {
 			for _, sum := range mgr.ListForSession(s.id, s.isExternalGuest()) {
-				if sum.Status == protocol.AgentTaskStatusRunning || sum.Status == protocol.AgentTaskStatusAwaitingApproval {
+				if isAgentTaskActiveStatus(sum.Status) {
 					_, _ = mgr.CancelTask(sum.TaskID, s.id, s.isExternalGuest())
 				}
 			}

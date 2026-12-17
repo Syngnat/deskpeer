@@ -1019,8 +1019,20 @@ class SessionEngine(
     fun exportAgentSnapshot(): AgentSessionSnapshot? =
         if (agentMode) agentController.exportSnapshot() else null
     fun setAgentApprovalPolicy(policy: String) = agentController.setApprovalPolicy(policy)
-    fun sendAgentApprovalDecision(approvalId: String, decision: String, taskId: String? = null, runId: String? = null): Boolean =
-        agentController.sendApprovalDecision(approvalId, decision, taskId, runId)
+    fun sendAgentApprovalDecision(
+        approvalId: String,
+        decision: String,
+        taskId: String? = null,
+        runId: String? = null,
+        optionId: String? = null,
+    ): Boolean = agentController.sendApprovalDecision(approvalId, decision, taskId, runId, optionId)
+    fun sendAgentQuestionAnswer(
+        questionId: String,
+        answers: List<top.syngnat.deskpeer.core.model.AgentQuestionAnswerItem>,
+        cancelled: Boolean = false,
+        taskId: String? = null,
+        runId: String? = null,
+    ): Boolean = agentController.sendQuestionAnswer(questionId, answers, cancelled, taskId, runId)
     fun requestAgentGitDiff(path: String? = null, checkpointId: String? = null): Boolean =
         agentController.requestGitDiff(path, checkpointId)
     fun revertAgentGitFile(path: String, checkpointId: String? = null): Boolean =

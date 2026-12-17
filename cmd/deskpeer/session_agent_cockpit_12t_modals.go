@@ -203,6 +203,8 @@ func (cs *controllerSession) renderLegacyAgentTasksPanel(c *ui.Context, p palett
 				tone := badgeNeutral
 				if task.Status == "running" {
 					tone = badgeAccent
+				} else if task.Status == "awaiting_approval" || task.Status == "awaiting_input" {
+					tone = badgeAccent
 				} else if task.Status == "done" {
 					tone = badgeSuccess
 				} else if task.Status == "error" {
@@ -214,7 +216,7 @@ func (cs *controllerSession) renderLegacyAgentTasksPanel(c *ui.Context, p palett
 						ui.Text(c, nonEmptyString(task.Title, task.TaskID)).FontSize(13).FontWeight(600).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
 					})
 					ui.Row(c).WidthPercent(100).Gap(6).Justify(ui.End).Children(func() {
-						if task.Status == "running" || task.Status == "awaiting_approval" {
+						if task.Status == "running" || task.Status == "awaiting_approval" || task.Status == "awaiting_input" {
 							legacyAgentIconButton(c, p, icons.Close, tr("Cancel"), agentBtnDanger, false, 24, func() { cs.cancelAgentTask(task.TaskID) })
 						} else {
 							legacyAgentIconButton(c, p, icons.Trash, tr("Remove"), agentBtnSubtle, false, 24, func() { cs.deleteAgentTask(task.TaskID) })

@@ -19,7 +19,7 @@ import (
 
 func main() {
 	rawTargets := flag.String("targets", "native", "native, all architectures of the host OS, or comma-separated GOOS/GOARCH targets")
-	macOSFFmpegRoot := flag.String("macos-ffmpeg-root", strings.TrimSpace(os.Getenv("DESKPEER_MACOS_FFMPEG_ROOT")), "directory containing per-architecture macOS FFmpeg runtimes to embed in DeskPeerAgent.app")
+	macOSFFmpegRoot := flag.String("macos-ffmpeg-root", strings.TrimSpace(os.Getenv("DESKPEER_MACOS_FFMPEG_ROOT")), "directory containing per-architecture macOS FFmpeg runtimes to embed in resources/darwin-<arch>/ffmpeg")
 	linuxFFmpegRoot := flag.String("linux-ffmpeg-root", strings.TrimSpace(os.Getenv("DESKPEER_LINUX_FFMPEG_ROOT")), "directory containing per-architecture Linux FFmpeg runtimes to embed in resources/linux-<arch>/ffmpeg")
 	windowsFFmpegArchive := flag.String("windows-ffmpeg-archive", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_FFMPEG_ARCHIVE")), "optional Windows FFmpeg zip archive passed to deskpeer-mediaprep")
 	windowsFFmpegSHA256 := flag.String("windows-ffmpeg-sha256", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_FFMPEG_SHA256")), "optional SHA-256 checksum for -windows-ffmpeg-archive")
@@ -117,11 +117,15 @@ func prepareTargets(targets []buildTarget, macOSFFmpegRoot, linuxFFmpegRoot, win
 			}
 			windowsMedia = true
 		}
+		// All desktop clients (Windows, macOS, Linux) run the host agent inside the
+		// unified DeskPeer binary (`DeskPeer --agent`), so desktop packages no longer
+		// ship a separate deskpeer-agent binary or nested DeskPeerAgent.app bundle.
+		// Clean up any stale standalone agent artifacts in resources/.
+		_ = os.Remove(agentResourcePath(target.goos, target.goarch))
+		if target.goos == "darwin" {
+			_ = os.RemoveAll(agentBundlePath(target.goarch))
+		}
 		if target.goos == "windows" {
-			// Windows runs the host agent inside unified DeskPeer.exe (--agent),
-			// eliminating the standalone deskpeer-agent.exe binary that antivirus
-			// heuristics frequently single out. Remove any stale resource copy.
-			_ = os.Remove(agentResourcePath("windows", target.goarch))
 			if err := buildWindowsService(target.goarch); err != nil {
 				return err
 			}
@@ -129,10 +133,6 @@ func prepareTargets(targets []buildTarget, macOSFFmpegRoot, linuxFFmpegRoot, win
 				if err := installWindowsVDD("amd64", windowsVDDArchive, windowsVDDSHA256); err != nil {
 					return err
 				}
-			}
-		} else {
-			if err := buildAgent(target.goos, target.goarch); err != nil {
-				return err
 			}
 		}
 		if target.goos == "darwin" && strings.TrimSpace(macOSFFmpegRoot) != "" {
@@ -155,7 +155,7 @@ func prepareTargets(targets []buildTarget, macOSFFmpegRoot, linuxFFmpegRoot, win
 }
 
 func installDarwinFFmpeg(goarch, root string) error {
-	target := filepath.Join(agentBundlePath(goarch), "Contents", "Resources", "ffmpeg")
+	target := filepath.Join("resources", "darwin-"+goarch, "ffmpeg")
 	return installPlatformFFmpeg("macOS", goarch, root, target)
 }
 

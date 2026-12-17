@@ -2,6 +2,7 @@ package top.syngnat.deskpeer.ui.minimal
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,12 +58,13 @@ import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 @Composable
 fun MinimalConnectionSheet(
     device: Device,
+    wolGateways: List<Device> = emptyList(),
     latestHostVersion: String = "",
     updateBusy: Boolean = false,
     forceTurn: Boolean,
     onSetForceTurn: (Boolean) -> Unit,
     onDismiss: () -> Unit,
-    onWake: () -> Unit,
+    onWake: (String?) -> Unit,
     onTriggerUpdate: () -> Unit = {},
     onConnect: (Device, String?, String) -> Unit,
 ) {
@@ -70,6 +72,7 @@ fun MinimalConnectionSheet(
     var sessionKind by rememberSaveable(device.id) { mutableStateOf(SessionKind.DESKTOP) }
     var pin by rememberSaveable(device.id) { mutableStateOf("") }
     var pinError by remember(device.id) { mutableStateOf(false) }
+    var selectedRelayId by rememberSaveable(device.id) { mutableStateOf<String?>(null) }
     val isDesktop = sessionKind == SessionKind.DESKTOP
     val isFiles = sessionKind == SessionKind.FILES
     val isAgentCli = sessionKind == SessionKind.AGENT
@@ -247,12 +250,50 @@ fun MinimalConnectionSheet(
             }
             if (canWakeOffline) {
                 Spacer(Modifier.height(14.dp))
+                if (device.isSelectedMacWireless) {
+                    Text(
+                        text = stringResource(R.string.wol_wireless_mac_warning),
+                        color = p.warning,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (wolGateways.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.wol_gateway_picker_label),
+                        color = p.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DesignChip(
+                            text = stringResource(R.string.wol_gateway_auto),
+                            selected = selectedRelayId == null,
+                            onClick = { selectedRelayId = null },
+                        )
+                        wolGateways.forEach { gw ->
+                            val statusLabel = stringResource(if (gw.online) R.string.device_online else R.string.device_offline)
+                            DesignChip(
+                                text = "${gw.name} · $statusLabel",
+                                selected = selectedRelayId == gw.id,
+                                onClick = { selectedRelayId = gw.id },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
                 DesignButton(
                     label = stringResource(R.string.action_wake_pc),
                     variant = DesignButtonVariant.Secondary,
                     icon = Icons.Outlined.Power,
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = onWake,
+                    onClick = { onWake(selectedRelayId) },
                 )
             }
             Spacer(Modifier.height(14.dp))

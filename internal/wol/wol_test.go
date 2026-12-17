@@ -2,7 +2,10 @@ package wol
 
 import (
 	"bytes"
+	"errors"
 	"net"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -291,5 +294,216 @@ func TestValidateBroadcastAddrSSRFProtection(t *testing.T) {
 		if got, err := ValidateBroadcastAddr(in); err == nil {
 			t.Fatalf("ValidateBroadcastAddr(%q) = %q, expected rejection", in, got)
 		}
+	}
+}
+
+func TestBuildEthernetMagicFrameToUnicast(t *testing.T) {
+	pkt, err := BuildMagicPacket("10:20:30:40:50:60")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := net.HardwareAddr{0x10, 0x20, 0x30, 0x40, 0x50, 0x60}
+	src := net.HardwareAddr{0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02}
+	frame, err := BuildEthernetMagicFrameTo(dst, src, pkt)
+	if err != nil {
+		t.Fatalf("BuildEthernetMagicFrameTo: %v", err)
+	}
+	if !bytes.Equal(frame[0:6], dst) || !bytes.Equal(frame[6:12], src) || frame[12] != 0x08 || frame[13] != 0x42 {
+		t.Fatalf("unexpected unicast L2 header: %x", frame[:14])
+	}
+}
+
+func TestWakeSpacedBurstAndPartialWarnings(t *testing.T) {
+	var sends []string
+	var sleeps []time.Duration
+	round := 0
+	disp := wakeDispatcher{
+		sendUDP: func(iface *net.Interface, localIP net.IP, remoteAddr string, pkt []byte, requireBind bool) (bool, error) {
+			round++
+			sends = append(sends, remoteAddr)
+			if round == 1 {
+				return false, errors.New("temporary buffer full")
+			}
+			return false, nil
+		},
+		sendL2: func(iface net.Interface, targetMAC net.HardwareAddr, pkt []byte) error {
+			return errL2Unsupported
+		},
+		sleep: func(d time.Duration) {
+			sleeps = append(sleeps, d)
+		},
+	}
+
+	res, err := wakeWithOptionsAndDispatcher(WakeOptions{
+		MACAddress:    "AA:BB:CC:DD:EE:FF",
+		BroadcastAddr: "192.168.1.255:9",
+	}, disp)
+	if err != nil {
+		t.Fatalf("wakeWithOptionsAndDispatcher: %v", err)
+	}
+	if len(sends) != defaultWakeBurstCount {
+		t.Fatalf("UDP burst sends = %d, want %d", len(sends), defaultWakeBurstCount)
+	}
+	if len(sleeps) != defaultWakeBurstCount-1 || sleeps[0] != defaultWakeBurstInterval {
+		t.Fatalf("burst sleeps = %v, want %d x %v", sleeps, defaultWakeBurstCount-1, defaultWakeBurstInterval)
+	}
+	if res.SentUDP != 1 || res.Method != "udp" {
+		t.Fatalf("unexpected WakeResult: %+v", res)
+	}
+	if !slices.Contains(res.Targets, "192.168.1.255:9") {
+		t.Fatalf("expected target 192.168.1.255:9 in %v", res.Targets)
+	}
+	if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "temporary buffer full") {
+		t.Fatalf("expected partial failure preserved in Warnings, got %v", res.Warnings)
+	}
+}
+
+func TestWakeInterfaceLimitedBroadcastAndPermissionFallback(t *testing.T) {
+	var seenRemotes []string
+	var requireBindCalls int
+	disp := wakeDispatcher{
+		canBindSocket: true,
+		sendUDP: func(iface *net.Interface, localIP net.IP, remoteAddr string, pkt []byte, requireBind bool) (bool, error) {
+			seenRemotes = append(seenRemotes, remoteAddr)
+			if requireBind {
+				requireBindCalls++
+				return false, errInterfaceBindPermission
+			}
+			return false, nil
+		},
+		sendL2: func(iface net.Interface, targetMAC net.HardwareAddr, pkt []byte) error {
+			return errL2Unsupported
+		},
+		sleep: func(time.Duration) {},
+	}
+
+	// On a host with at least one LAN interface, directed broadcasts succeed on :9 and :7
+	// while errInterfaceBindPermission stops retrying bound 255.255.255.255 without failing.
+	ifaces, err := wakeTargetInterfaces("")
+	if err != nil || len(ifaces) == 0 {
+		t.Skip("no broadcast-capable interface on test host")
+	}
+	var hasDirected bool
+	for _, iface := range ifaces {
+		if len(directedBroadcastTargetsForInterface(iface, map[string]struct{}{})) > 0 {
+			hasDirected = true
+			break
+		}
+	}
+	if !hasDirected {
+		t.Skip("no directed IPv4 broadcast target on test host")
+	}
+
+	res, err := wakeWithOptionsAndDispatcher(WakeOptions{MACAddress: "10:20:30:40:50:60"}, disp)
+	if err != nil {
+		t.Fatalf("wakeWithOptionsAndDispatcher: %v", err)
+	}
+	if res.SentUDP < 2 {
+		t.Fatalf("expected both :9 and :7 directed broadcasts, got SentUDP=%d targets=%v", res.SentUDP, res.Targets)
+	}
+	var sawPort9, sawPort7 bool
+	for _, tgt := range res.Targets {
+		if strings.HasSuffix(tgt, ":9") {
+			sawPort9 = true
+		}
+		if strings.HasSuffix(tgt, ":7") {
+			sawPort7 = true
+		}
+		if strings.Contains(tgt, "255.255.255.255") {
+			t.Fatalf("limited broadcast must NOT be recorded as succeeded when bind permission was denied: %v", res.Targets)
+		}
+	}
+	if !sawPort9 || !sawPort7 {
+		t.Fatalf("expected both port 9 and port 7 targets, got %v", res.Targets)
+	}
+	// Each interface with directed targets should only attempt requireBind once across all 3 rounds.
+	if requireBindCalls > len(ifaces) {
+		t.Fatalf("errInterfaceBindPermission should disable limited broadcast retries per iface; got %d calls for %d ifaces", requireBindCalls, len(ifaces))
+	}
+}
+
+func TestExcludedWakeInterfacesSkipsWANAndSoftRouterProxies(t *testing.T) {
+	for _, skip := range []string{
+		"wan", "wan0", "wan6", "pppoe-wan", "ppp0", "eth0.2-wan",
+		"nikki", "nikki0", "passwall", "openclash", "easytier0", "wintun", "wireguard0",
+	} {
+		if !isExcludedWakeInterface(skip) {
+			t.Errorf("interface %q SHOULD be excluded from WoL broadcast", skip)
+		}
+	}
+	for _, keep := range []string{"br-lan", "lan", "lan0", "eth0", "en0", "Local Area Connection", "以太网"} {
+		if isExcludedWakeInterface(keep) {
+			t.Errorf("interface %q should NOT be excluded from WoL broadcast", keep)
+		}
+	}
+}
+
+func TestDetectMACsSkipsWindowsVirtualAndKeepsUnpluggedWired(t *testing.T) {
+	up := net.FlagUp | net.FlagBroadcast
+	candidates := []interfaceCandidate{
+		{
+			Name:         "本地连接* 1",
+			Description:  "Microsoft Wi-Fi Direct Virtual Adapter",
+			IfType:       ifTypeIEEE80211,
+			Flags:        up,
+			HardwareAddr: net.HardwareAddr{0xAC, 0xDE, 0x48, 0x01, 0x02, 0x03},
+			IPv4s:        []net.IP{net.ParseIP("192.168.137.1")},
+		},
+		{
+			Name:         "Local Area Connection* 2",
+			Description:  "Microsoft Wi-Fi Direct Virtual Adapter #2",
+			IfType:       ifTypeIEEE80211,
+			Flags:        up,
+			HardwareAddr: net.HardwareAddr{0xAC, 0xDE, 0x48, 0x01, 0x02, 0x04},
+		},
+		{
+			Name:         "蓝牙网络连接",
+			Description:  "Bluetooth Device (Personal Area Network)",
+			IfType:       ifTypeEthernet,
+			Flags:        up,
+			HardwareAddr: net.HardwareAddr{0x70, 0x85, 0xC2, 0x00, 0x00, 0x99},
+		},
+		{
+			Name:         "以太网 2",
+			Description:  "TAP-Windows Adapter V9",
+			IfType:       ifTypeEthernet,
+			Flags:        up,
+			HardwareAddr: net.HardwareAddr{0x00, 0xFF, 0x11, 0x22, 0x33, 0x44},
+			IPv4s:        []net.IP{net.ParseIP("10.8.0.2")},
+		},
+		{
+			Name:         "WLAN",
+			Description:  "Intel(R) Wi-Fi 6 AX201 160MHz",
+			IfType:       ifTypeIEEE80211,
+			Flags:        up,
+			HardwareAddr: net.HardwareAddr{0xAC, 0xDE, 0x48, 0xAA, 0xBB, 0xCC},
+			IPv4s:        []net.IP{net.ParseIP("192.168.1.50")},
+		},
+		{
+			Name:           "以太网",
+			Description:    "Realtek PCIe 2.5GbE Family Controller",
+			IfType:         ifTypeEthernet,
+			Flags:          0, // media disconnected / unplugged
+			HardwareAddr:   net.HardwareAddr{0x70, 0x85, 0xC2, 0xDD, 0xEE, 0xFF},
+			AllowDownWired: true,
+		},
+	}
+
+	if !IsKnownVirtualMAC("00:FF:11:22:33:44") || !IsKnownVirtualMAC("00:50:56:AA:BB:CC") {
+		t.Fatal("expected TAP/VMware OUIs flagged by IsKnownVirtualMAC")
+	}
+	if IsKnownVirtualMAC("70:85:C2:DD:EE:FF") {
+		t.Fatal("real physical OUI must not be flagged as virtual")
+	}
+
+	got := selectDetectedMACs(candidates, net.ParseIP("192.168.1.50"))
+	if len(got) != 2 {
+		t.Fatalf("selectDetectedMACs len = %d (%+v), want 2 (active WLAN + unplugged physical wired)", len(got), got)
+	}
+	if got[0].MAC != "AC:DE:48:AA:BB:CC" || !got[0].Primary || got[0].Wired {
+		t.Fatalf("expected active WLAN as primary when wired is unplugged, got %+v", got[0])
+	}
+	if got[1].MAC != "70:85:C2:DD:EE:FF" || got[1].Primary || !got[1].Wired || got[1].Interface != "以太网" {
+		t.Fatalf("expected unplugged physical wired NIC preserved in candidates, got %+v", got[1])
 	}
 }

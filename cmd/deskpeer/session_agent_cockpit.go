@@ -449,7 +449,9 @@ func (cs *controllerSession) handleTaskSubscribed(msg protocol.AgentMessage) {
 		if msg.Task.ConversationID != "" {
 			as.conversationID = msg.Task.ConversationID
 		}
-		if msg.Task.RunID != "" && (msg.Task.Status == protocol.AgentTaskStatusRunning || msg.Task.Status == protocol.AgentTaskStatusAwaitingApproval) {
+		if msg.Task.RunID != "" && (msg.Task.Status == protocol.AgentTaskStatusRunning ||
+			msg.Task.Status == protocol.AgentTaskStatusAwaitingApproval ||
+			msg.Task.Status == protocol.AgentTaskStatusAwaitingInput) {
 			as.activeRunID = msg.Task.RunID
 		} else {
 			as.activeRunID = ""
@@ -457,18 +459,12 @@ func (cs *controllerSession) handleTaskSubscribed(msg protocol.AgentMessage) {
 		if msg.Task.PendingApproval != nil {
 			runID := nonEmptyString(strings.TrimSpace(msg.Task.RunID), msg.Task.TaskID)
 			m := as.ensureAssistantMessageLocked(runID)
-			m.approval = &uibridge.AgentApprovalState{
-				ID:        msg.Task.PendingApproval.ID,
-				TaskID:    msg.Task.TaskID,
-				RunID:     runID,
-				Action:    msg.Task.PendingApproval.Action,
-				Title:     msg.Task.PendingApproval.Title,
-				Detail:    msg.Task.PendingApproval.Detail,
-				Risk:      msg.Task.PendingApproval.Risk,
-				Reason:    msg.Task.PendingApproval.Reason,
-				ExpiresAt: msg.Task.PendingApproval.ExpiresAt,
-				Decision:  msg.Task.PendingApproval.Decision,
-			}
+			upsertMessageApprovalLocked(m, approvalStateFromProtocol(msg.Task.TaskID, runID, msg.Task.PendingApproval))
+		}
+		if msg.Task.PendingQuestion != nil {
+			runID := nonEmptyString(strings.TrimSpace(msg.Task.RunID), msg.Task.TaskID)
+			m := as.ensureAssistantMessageLocked(runID)
+			upsertMessageQuestionLocked(m, questionStateFromProtocol(msg.Task.TaskID, runID, msg.Task.PendingQuestion))
 		}
 	}
 	if msg.LastSeq > 0 && msg.TaskID != "" {

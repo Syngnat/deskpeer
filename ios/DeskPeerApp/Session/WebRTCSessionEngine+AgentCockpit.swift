@@ -17,10 +17,12 @@ extension WebRTCSessionEngine {
         approvalId: String,
         decision: String,
         taskId: String? = nil,
-        runId: String? = nil
+        runId: String? = nil,
+        optionId: String? = nil
     ) {
         let cleanId = approvalId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanId.isEmpty else { return }
+        let cleanOptId = optionId?.trimmingCharacters(in: .whitespacesAndNewlines)
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
             let cur = self.state.agentState
@@ -30,7 +32,8 @@ extension WebRTCSessionEngine {
                 runId: runId ?? cur.activeRunId,
                 taskId: taskId ?? cur.activeTaskId,
                 approvalId: cleanId,
-                decision: decision
+                decision: decision,
+                optionId: (cleanOptId?.isEmpty == false) ? cleanOptId : nil
             )
             if case .failure(let err) = self.sendAgentMessage(msg) {
                 var next = self.state
@@ -42,10 +45,57 @@ extension WebRTCSessionEngine {
             for i in next.agentState.messages.indices {
                 if next.agentState.messages[i].approval?.id == cleanId {
                     next.agentState.messages[i].approval?.decision = decision
+                    if let opt = cleanOptId, !opt.isEmpty {
+                        next.agentState.messages[i].approval?.optionId = opt
+                    }
                 }
             }
             if next.agentState.pendingApproval?.id == cleanId {
                 next.agentState.pendingApproval = nil
+            }
+            self.state = next
+        }
+    }
+
+    public func sendAgentQuestionAnswer(
+        questionId: String,
+        answers: [AgentQuestionAnswerItem],
+        cancelled: Bool = false,
+        taskId: String? = nil,
+        runId: String? = nil
+    ) {
+        let cleanId = questionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return }
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            let cur = self.state.agentState
+            let msg = AgentMessage(
+                type: AgentMessage.typeQuestionAnswer,
+                requestId: Wire.newId(),
+                runId: runId ?? cur.activeRunId,
+                taskId: taskId ?? cur.activeTaskId,
+                questionId: cleanId,
+                answers: cancelled ? nil : answers,
+                cancelled: cancelled
+            )
+            if case .failure(let err) = self.sendAgentMessage(msg) {
+                var next = self.state
+                next.agentState.errorBanner = err.localizedMessage
+                self.state = next
+                return
+            }
+            let status = cancelled ? AgentCockpitPolicy.questionStatusCancelled : AgentCockpitPolicy.questionStatusSubmitted
+            var next = self.state
+            for i in next.agentState.messages.indices {
+                if next.agentState.messages[i].question?.id == cleanId {
+                    next.agentState.messages[i].question?.status = status
+                    if !cancelled {
+                        next.agentState.messages[i].question?.answers = answers
+                    }
+                }
+            }
+            if next.agentState.pendingQuestion?.id == cleanId {
+                next.agentState.pendingQuestion = nil
             }
             self.state = next
         }

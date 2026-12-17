@@ -235,7 +235,11 @@ func (r *sessionRunner) Run(ctx context.Context) {
 						retryAt = now.Add(backoff)
 					}
 				} else {
-					logger.Warn("agent exited; restarting")
+					if hasCode {
+						logger.Warn("agent exited; restarting", "exit_code", code)
+					} else {
+						logger.Warn("agent exited; restarting")
+					}
 					authExpiredFailures = 0
 					backoff := r.restartDelay
 					if !launchedAt.IsZero() && now.Sub(launchedAt) < rapidWindow {

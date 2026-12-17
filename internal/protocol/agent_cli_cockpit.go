@@ -36,7 +36,20 @@ const (
 const (
 	AgentApprovalAllowOnce    = "allow_once"
 	AgentApprovalAllowSession = "allow_session"
+	AgentApprovalAllowAlways  = "allow_always"
 	AgentApprovalDeny         = "deny"
+)
+
+const (
+	AgentQuestionStatusSubmitted = "submitted"
+	AgentQuestionStatusCancelled = "cancelled"
+)
+
+const (
+	AgentMaxQuestionsPerRequest  = 16
+	AgentMaxChoicesPerQuestion   = 32
+	AgentMaxApprovalOptions      = 12
+	AgentMaxQuestionAnswerRunes  = 4096
 )
 
 const (
@@ -48,6 +61,7 @@ const (
 const (
 	AgentTaskStatusRunning          = "running"
 	AgentTaskStatusAwaitingApproval = "awaiting_approval"
+	AgentTaskStatusAwaitingInput    = "awaiting_input"
 	AgentTaskStatusDone             = "done"
 	AgentTaskStatusError            = "error"
 	AgentTaskStatusCancelled        = "cancelled"
@@ -93,7 +107,7 @@ func IsValidAgentApprovalPolicy(raw string) bool {
 // IsValidAgentApprovalDecision reports whether raw is a recognized approval decision.
 func IsValidAgentApprovalDecision(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case AgentApprovalAllowOnce, AgentApprovalAllowSession, AgentApprovalDeny:
+	case AgentApprovalAllowOnce, AgentApprovalAllowSession, AgentApprovalAllowAlways, AgentApprovalDeny:
 		return true
 	default:
 		return false
@@ -105,6 +119,7 @@ func IsValidAgentTaskStatus(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case AgentTaskStatusRunning,
 		AgentTaskStatusAwaitingApproval,
+		AgentTaskStatusAwaitingInput,
 		AgentTaskStatusDone,
 		AgentTaskStatusError,
 		AgentTaskStatusCancelled:
@@ -187,17 +202,70 @@ type AgentArtifact struct {
 	AttachmentID string `json:"attachment_id,omitempty"`
 }
 
-// AgentApprovalRequest describes a high-risk action awaiting user confirmation
-// under the Graded Shield approval policy.
+// AgentApprovalOption describes one CLI-provided selectable permission action
+// (e.g. allow once, allow in conversation, persist allow rule, or reject).
+type AgentApprovalOption struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Decision    string `json:"decision,omitempty"` // allow_once, allow_session, allow_always, deny
+}
+
+// AgentApprovalRequest describes a high-risk action or CLI tool permission
+// request awaiting user confirmation in the chat stream.
 type AgentApprovalRequest struct {
-	ID        string `json:"id"`
-	Action    string `json:"action"`
-	Title     string `json:"title"`
-	Detail    string `json:"detail,omitempty"`
-	Risk      string `json:"risk,omitempty"`
-	Reason    string `json:"reason,omitempty"`
-	ExpiresAt int64  `json:"expires_at,omitempty"`
-	Decision  string `json:"decision,omitempty"`
+	ID        string                `json:"id"`
+	Action    string                `json:"action"`
+	ToolName  string                `json:"tool_name,omitempty"`
+	Title     string                `json:"title"`
+	Detail    string                `json:"detail,omitempty"`
+	Risk      string                `json:"risk,omitempty"`
+	Reason    string                `json:"reason,omitempty"`
+	ExpiresAt int64                 `json:"expires_at,omitempty"`
+	Decision  string                `json:"decision,omitempty"`
+	OptionID  string                `json:"option_id,omitempty"`
+	Options   []AgentApprovalOption `json:"options,omitempty"`
+}
+
+// AgentQuestionChoice describes one selectable choice inside an interactive AI
+// confirmation or multiple-choice question.
+type AgentQuestionChoice struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
+// AgentQuestionItem describes a single prompt/question posed by the Agent CLI
+// during a live turn (e.g. Antigravity ask_question, Claude AskUserQuestion,
+// or Codex request_user_input).
+type AgentQuestionItem struct {
+	ID          string                `json:"id"`
+	Header      string                `json:"header,omitempty"`
+	Question    string                `json:"question"`
+	MultiSelect bool                  `json:"multi_select,omitempty"`
+	AllowOther  bool                  `json:"allow_other,omitempty"`
+	Secret      bool                  `json:"secret,omitempty"`
+	Options     []AgentQuestionChoice `json:"options,omitempty"`
+}
+
+// AgentQuestionAnswerItem carries the user's answer for a single question.
+type AgentQuestionAnswerItem struct {
+	QuestionID string   `json:"question_id"`
+	Selected   []string `json:"selected,omitempty"`
+	OtherText  string   `json:"other_text,omitempty"`
+}
+
+// AgentQuestionRequest describes an interactive multi-choice or user-input
+// request emitted by an Agent CLI mid-turn.
+type AgentQuestionRequest struct {
+	ID        string                    `json:"id"`
+	Title     string                    `json:"title,omitempty"`
+	Message   string                    `json:"message,omitempty"`
+	Questions []AgentQuestionItem       `json:"questions"`
+	ExpiresAt int64                     `json:"expires_at,omitempty"`
+	Status    string                    `json:"status,omitempty"` // "", "submitted", "cancelled"
+	Answers   []AgentQuestionAnswerItem `json:"answers,omitempty"`
 }
 
 // AgentTaskSummary summarizes a host-owned background Agent CLI task for the
@@ -220,6 +288,7 @@ type AgentTaskSummary struct {
 	UpdatedAt       int64                 `json:"updated_at,omitempty"`
 	Error           string                `json:"error,omitempty"`
 	PendingApproval *AgentApprovalRequest `json:"pending_approval,omitempty"`
+	PendingQuestion *AgentQuestionRequest `json:"pending_question,omitempty"`
 }
 
 // AgentReviewFinding represents one structured finding produced by adversarial

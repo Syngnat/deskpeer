@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentArtifact
+import top.syngnat.deskpeer.core.model.AgentQuestionAnswerItem
 import top.syngnat.deskpeer.core.session.AgentArtifactDownload
 import top.syngnat.deskpeer.core.session.AgentChatMessage
 import top.syngnat.deskpeer.core.session.AgentMessageRole
@@ -59,7 +60,8 @@ internal fun N4AgentMessageItem(
     downloadedArtifacts: Map<String, AgentArtifactDownload>,
     onCopyText: (String) -> Unit,
     onRetry: () -> Unit,
-    onApprovalDecision: (String, String) -> Unit,
+    onApprovalDecision: (String, String, String?) -> Unit,
+    onQuestionAnswer: (String, List<AgentQuestionAnswerItem>, Boolean) -> Unit,
     onUndoCheckpoint: (String) -> Unit,
     onOpenDiff: () -> Unit,
     onOpenFile: (String, Int) -> Unit,
@@ -79,6 +81,7 @@ internal fun N4AgentMessageItem(
             onCopyText = onCopyText,
             onRetry = onRetry,
             onApprovalDecision = onApprovalDecision,
+            onQuestionAnswer = onQuestionAnswer,
             onUndoCheckpoint = onUndoCheckpoint,
             onOpenDiff = onOpenDiff,
             onOpenFile = onOpenFile,
@@ -140,7 +143,8 @@ private fun N4AgentAssistantCard(
     downloadedArtifacts: Map<String, AgentArtifactDownload>,
     onCopyText: (String) -> Unit,
     onRetry: () -> Unit,
-    onApprovalDecision: (String, String) -> Unit,
+    onApprovalDecision: (String, String, String?) -> Unit,
+    onQuestionAnswer: (String, List<AgentQuestionAnswerItem>, Boolean) -> Unit,
     onUndoCheckpoint: (String) -> Unit,
     onOpenDiff: () -> Unit,
     onOpenFile: (String, Int) -> Unit,
@@ -231,7 +235,15 @@ private fun N4AgentAssistantCard(
         message.pendingApproval?.let { approval ->
             N4AgentApprovalCard(
                 approval = approval,
-                onDecision = { decision -> onApprovalDecision(approval.id, decision) },
+                onDecision = { decision, optionId -> onApprovalDecision(approval.id, decision, optionId) },
+            )
+        }
+
+        message.pendingQuestion?.let { question ->
+            N4AgentQuestionCard(
+                question = question,
+                onSubmit = { answers -> onQuestionAnswer(question.id, answers, false) },
+                onCancel = { onQuestionAnswer(question.id, emptyList(), true) },
             )
         }
 

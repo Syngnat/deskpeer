@@ -249,9 +249,10 @@ struct HomeView: View {
         .sheet(item: $selectedDevice) { device in
             ConnectionSheetView(
                 device: device,
-                onWake: { target in
+                wolGateways: vm.devices.filter { $0.isWoLRelay },
+                onWake: { target, relayDeviceId in
                     selectedDevice = nil
-                    Task { await vm.wakeDevice(target) }
+                    Task { await vm.wakeDevice(target, relayDeviceId: relayDeviceId) }
                 },
                 onConnect: { selected, pin, useTurn, kind in
                     selectedDevice = nil
@@ -396,7 +397,8 @@ private struct ConnectionSheetView: View {
     @EnvironmentObject private var vm: AppViewModel
 
     let device: Device
-    let onWake: (Device) -> Void
+    let wolGateways: [Device]
+    let onWake: (Device, String?) -> Void
     let onConnect: (Device, String?, Bool, SessionKind) -> Void
 
     @State private var sessionKind: SessionKind = .desktop
@@ -404,6 +406,7 @@ private struct ConnectionSheetView: View {
     @State private var pinInput = ""
     @State private var pinError: String?
     @State private var forceTurn = false
+    @State private var selectedRelayId: String? = nil
 
     private var directConnectTitle: String {
         switch sessionKind {
@@ -446,6 +449,11 @@ private struct ConnectionSheetView: View {
                         Text("MAC · \(device.macAddress)")
                             .font(.caption.monospaced())
                             .foregroundStyle(p.textMuted)
+                        if device.isSelectedMacWireless {
+                            Text(L10n.t("当前绑定的是无线网卡 MAC，大部分电脑关机后仅支持有线网口唤醒。"))
+                                .font(.caption)
+                                .foregroundStyle(p.warning)
+                        }
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -453,8 +461,25 @@ private struct ConnectionSheetView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
 
+                    if !wolGateways.isEmpty {
+                        DeskPeerSectionLabel(text: L10n.t("唤醒网关"))
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                DeskPeerChip(label: L10n.t("自动"), selected: selectedRelayId == nil, fullWidth: false) {
+                                    selectedRelayId = nil
+                                }
+                                ForEach(wolGateways) { gw in
+                                    let status = gw.online ? L10n.t("在线") : L10n.t("离线")
+                                    DeskPeerChip(label: "\(gw.name) · \(status)", selected: selectedRelayId == gw.id, fullWidth: false) {
+                                        selectedRelayId = gw.id
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     DeskPeerButton(label: L10n.t("远程唤醒电脑"), variant: .primary, icon: "power") {
-                        onWake(device)
+                        onWake(device, selectedRelayId)
                     }
                 } else {
                 SessionKindGridPicker(selection: $sessionKind)

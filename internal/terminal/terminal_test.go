@@ -1,6 +1,10 @@
 package terminal
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -668,5 +672,60 @@ func TestFormatCommandAndPasteInputAndBracketedPasteMode(t *testing.T) {
 	scr.Clear()
 	if scr.BracketedPaste() {
 		t.Fatal("Clear() must reset BracketedPaste to false")
+	}
+}
+
+// Regression guard for Windows ConPTY spawned from a parent with redirected
+// stdio (e.g. user-mode managed-agent whose stdin is NUL and stdout is
+// io.Discard). Per microsoft/terminal#11276 and ConptyConnection.cpp,
+// STARTF_USESTDHANDLES with zeroed StdInput/StdOutput/StdError must be set on
+// StartupInfoEx so NtCreateUserProcess does not duplicate the parent's NUL/pipe
+// handles into the shell and cause immediate exit 0.
+func TestWindowsConPTYStartupInfoUsesStartfUseStdHandles(t *testing.T) {
+	srcBytes, err := os.ReadFile("pty_windows.go")
+	if err != nil {
+		t.Fatalf("read pty_windows.go: %v", err)
+	}
+	src := string(srcBytes)
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "pty_windows.go", srcBytes, 0)
+	if err != nil {
+		t.Fatalf("parse pty_windows.go: %v", err)
+	}
+
+	var startFn, builderFn *ast.FuncDecl
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		switch fn.Name.Name {
+		case "Start":
+			startFn = fn
+		case "buildConPTYStartupInfo":
+			builderFn = fn
+		}
+	}
+	if startFn == nil {
+		t.Fatal("Start not found in pty_windows.go")
+	}
+	targetFn := builderFn
+	if targetFn == nil {
+		targetFn = startFn
+	}
+	fnSrc := src[fset.Position(targetFn.Pos()).Offset:fset.Position(targetFn.End()).Offset]
+	if !strings.Contains(fnSrc, "STARTF_USESTDHANDLES") {
+		t.Fatalf("pty_windows.go %s must set windows.STARTF_USESTDHANDLES on StartupInfoEx (leaving StdInput/StdOutput/StdError zeroed) so ConPTY shells do not inherit redirected NUL stdin and exit 0", targetFn.Name.Name)
+	}
+	for _, forbidden := range []string{".StdInput =", ".StdOutput =", ".StdErr ="} {
+		if strings.Contains(fnSrc, forbidden) {
+			t.Fatalf("pty_windows.go %s must leave standard handles zeroed when STARTF_USESTDHANDLES is set for ConPTY; found %q", targetFn.Name.Name, forbidden)
+		}
+	}
+	if builderFn != nil {
+		startSrc := src[fset.Position(startFn.Pos()).Offset:fset.Position(startFn.End()).Offset]
+		if !strings.Contains(startSrc, "buildConPTYStartupInfo(") {
+			t.Fatal("Start must use buildConPTYStartupInfo to construct StartupInfoEx")
+		}
 	}
 }

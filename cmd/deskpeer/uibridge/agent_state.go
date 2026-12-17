@@ -117,6 +117,8 @@ type AgentChatMessageState struct {
 	Additions        int
 	Deletions        int
 	Approval         *AgentApprovalState
+	Approvals        []AgentApprovalState
+	Questions        []AgentQuestionState
 	Artifacts        []AgentArtifactState
 	EscalateHint     *AgentEscalateHintState
 }

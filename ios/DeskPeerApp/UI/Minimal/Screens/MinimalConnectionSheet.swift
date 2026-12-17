@@ -5,13 +5,15 @@ struct MinimalConnectionSheet: View {
     @EnvironmentObject private var vm: AppViewModel
     @Environment(\.deskPeerPalette) private var p
     let device: Device
-    let onWake: () -> Void
+    let wolGateways: [Device]
+    let onWake: (_ relayDeviceId: String?) -> Void
     let onConnect: (_ pin: String?, _ forceTurn: Bool, _ sessionKind: SessionKind) -> Void
 
     @State private var sessionKind: SessionKind = .desktop
     @State private var pin = ""
     @State private var forceTurn = false
     @State private var pinError = false
+    @State private var selectedRelayId: String? = nil
     @FocusState private var pinFocused: Bool
 
     private var canWakeOffline: Bool {
@@ -108,13 +110,39 @@ struct MinimalConnectionSheet: View {
                 }
 
                 if canWakeOffline {
+                    if device.isSelectedMacWireless {
+                        Text(L10n.t("当前绑定的是无线网卡 MAC，大部分电脑关机后仅支持有线网口唤醒。"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.warning)
+                    }
+                    if !wolGateways.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L10n.t("唤醒网关"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.textSecondary)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    DeskPeerChip(label: L10n.t("自动"), selected: selectedRelayId == nil, fullWidth: false) {
+                                        selectedRelayId = nil
+                                    }
+                                    ForEach(wolGateways) { gw in
+                                        let status = gw.online ? L10n.t("在线") : L10n.t("离线")
+                                        DeskPeerChip(label: "\(gw.name) · \(status)", selected: selectedRelayId == gw.id, fullWidth: false) {
+                                            selectedRelayId = gw.id
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     DeskPeerButton(
                         label: L10n.t("远程唤醒电脑"),
                         variant: .secondary,
                         icon: "power",
-                        fullWidth: true,
-                        action: onWake
-                    )
+                        fullWidth: true
+                    ) {
+                        onWake(selectedRelayId)
+                    }
                 }
 
                 DeskPeerButton(

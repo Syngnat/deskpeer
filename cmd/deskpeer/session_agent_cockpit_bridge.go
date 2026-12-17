@@ -95,13 +95,10 @@ func (cs *controllerSession) cockpitSnapshotLocked(as *sessionAgentState) uibrid
 			ts.UpdatedLabel = time.Unix(t.UpdatedAt, 0).Local().Format("15:04:05")
 		}
 		if t.PendingApproval != nil {
-			ts.PendingApproval = &uibridge.AgentApprovalState{
-				ID: t.PendingApproval.ID, TaskID: t.TaskID, RunID: t.RunID,
-				Action: t.PendingApproval.Action, Title: t.PendingApproval.Title,
-				Detail: t.PendingApproval.Detail, Risk: t.PendingApproval.Risk,
-				Reason: t.PendingApproval.Reason, ExpiresAt: t.PendingApproval.ExpiresAt,
-				Decision: t.PendingApproval.Decision,
-			}
+			ts.PendingApproval = approvalStateFromProtocol(t.TaskID, t.RunID, t.PendingApproval)
+		}
+		if t.PendingQuestion != nil {
+			ts.PendingQuestion = questionStateFromProtocol(t.TaskID, t.RunID, t.PendingQuestion)
 		}
 		out.Tasks = append(out.Tasks, ts)
 	}
@@ -144,6 +141,11 @@ func (a *app) buildAgentCockpitActions(cs *controllerSession) uibridge.AgentCock
 		SaveArtifactLocal:      func(id string) { cs.saveArtifactLocal(id) },
 		SelectApprovalPolicy:   func(p string) { cs.selectApprovalPolicy(p) },
 		DecideApproval:         func(tid, rid, aid, dec string) { cs.submitApprovalDecision(tid, rid, aid, dec) },
+		DecideApprovalOption:   func(tid, rid, aid, dec, optID string) { cs.submitApprovalDecisionOption(tid, rid, aid, dec, optID) },
+		ToggleQuestionChoice:   func(qid, iid, cid string) { cs.toggleAgentQuestionChoice(qid, iid, cid) },
+		ChangeQuestionOther:    func(qid, iid, txt string) { cs.setAgentQuestionOtherText(qid, iid, txt) },
+		SubmitQuestion:         func(tid, rid, qid string) { cs.submitAgentQuestionAnswer(tid, rid, qid) },
+		CancelQuestion:         func(tid, rid, qid string) { cs.cancelAgentQuestion(tid, rid, qid) },
 		RollbackCheckpoint:     func(cp string) { cs.rollbackAgentCheckpoint(cp) },
 		ToggleTasksDrawer:      func() { cs.toggleAgentTasksDrawer() },
 		RefreshTasks:           func() { cs.refreshAgentTasks() },

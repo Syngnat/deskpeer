@@ -88,7 +88,10 @@ function buildIfaceOptions(ifaces, selected) {
 function renderStatusBadge(st) {
 	var color = '#888';
 	var text = tr('已停止', 'Stopped');
-	if (st.running && st.online) {
+	if (st.auth_expired) {
+		color = '#dc2626';
+		text = tr('登录已过期（请重新登录）', 'Session expired (sign in again)');
+	} else if (st.running && st.online) {
 		color = '#16a34a';
 		text = tr('在线运行中', 'Online & Running') + (st.pid ? ' (PID ' + st.pid + ')' : '');
 	} else if (st.running) {
@@ -150,7 +153,7 @@ return view.extend({
 			style: 'max-height:280px;overflow:auto;padding:10px 12px;border-radius:6px;font-size:12px;line-height:1.45;white-space:pre-wrap;word-break:break-all;background:rgba(127,127,127,0.12);margin:0;'
 		}, lastLogText || tr('暂无日志。', 'No logs yet.'));
 
-		var showLoginForm = !status.logged_in;
+		var showLoginForm = !status.logged_in || !!status.auth_expired;
 		var actionBusy = false;
 
 		var hasBrLan = (ifaces || []).some(function(it) { return it && it.name === 'br-lan'; });
@@ -331,15 +334,26 @@ return view.extend({
 			if (status && status.ok === false && status.error) {
 				statusErrorBox.textContent = tr('无法读取唤醒网关状态：', 'Failed to query WoL gateway status: ') + status.error;
 				statusErrorBox.style.display = '';
+			} else if (status && status.auth_expired) {
+				var expMsg = tr('唤醒网关登录凭证已过期，无法连接信令服务器。请在下方重新登录 DeskPeer 账号以恢复跨公网唤醒。', 'WoL gateway credentials have expired and cannot connect to signaling. Sign in below to restore remote wake.');
+				if (status.last_error) expMsg += ' (' + status.last_error + ')';
+				statusErrorBox.textContent = expMsg;
+				statusErrorBox.style.display = '';
+				showLoginForm = true;
 			} else {
 				statusErrorBox.style.display = 'none';
 			}
 
+			var acctColor = status.auth_expired ? '#dc2626' : (status.logged_in ? '#16a34a' : '#d97706');
+			var acctText = status.auth_expired
+				? tr('登录已过期（请重新登录）', 'Session expired (sign in again)')
+				: (status.logged_in ? tr('已登录绑定', 'Signed in') : tr('未登录（请先在下方登录）', 'Not signed in'));
+
 			var nodes = E('div', {}, [
 				kvRow(tr('服务状态', 'Service Status'), renderStatusBadge(status)),
 				kvRow(tr('账号状态', 'Account'), E('span', {
-					style: 'font-weight:600;color:' + (status.logged_in ? '#16a34a' : '#d97706') + ';'
-				}, status.logged_in ? tr('已登录绑定', 'Signed in') : tr('未登录（请先在下方登录）', 'Not signed in'))),
+					style: 'font-weight:600;color:' + acctColor + ';'
+				}, acctText)),
 				kvRow(tr('开机自启', 'Autostart'), E('span', {}, status.enabled ? tr('已启用', 'Enabled') : tr('未启用', 'Disabled'))),
 				kvRow(tr('网关名称 / ID', 'Gateway Name / ID'), E('span', {}, (status.device_name || '—') + (status.device_id ? ' (' + status.device_id.slice(0, 8) + ')' : ''))),
 				kvRow(tr('唤醒网口', 'WoL Interface'), E('code', {}, status.wol_interface || tr('自动（全部活跃局域网口）', 'auto'))),
@@ -476,7 +490,15 @@ return view.extend({
 									var msg = tr('唤醒包已发送：', 'Wake packet sent: ') +
 										res.mac + ' · ' + res.method +
 										' (L2:' + (res.sent_l2 || 0) + ' / UDP:' + (res.sent_udp || 0) + ')';
-									wakeResultBox.style.color = '#16a34a';
+									if (res.targets && res.targets.length) {
+										msg += ' [' + res.targets.join(', ') + ']';
+									}
+									if (res.warnings && res.warnings.length) {
+										msg += ' · ' + tr('部分告警：', 'Warnings: ') + res.warnings.join('; ');
+										wakeResultBox.style.color = '#d97706';
+									} else {
+										wakeResultBox.style.color = '#16a34a';
+									}
 									wakeResultBox.textContent = msg;
 									notify(msg, 'info');
 								} else {

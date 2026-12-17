@@ -9,7 +9,8 @@ struct N4AgentMessageRow: View {
     let canRetry: Bool
     let onRetry: () -> Void
     let onOpenFile: (String, Int) -> Void
-    let onApprovalDecision: (String, String) -> Void
+    let onApprovalDecision: (String, String, String?) -> Void
+    let onQuestionAnswer: (String, [AgentQuestionAnswerItem], Bool) -> Void
     let onRollbackCheckpoint: (String) -> Void
     let onOpenDiff: () -> Void
     let onDownloadArtifact: (AgentArtifact) -> Void
@@ -128,9 +129,17 @@ struct N4AgentMessageRow: View {
             }
 
             if let approval = message.approval {
-                N4AgentApprovalCard(approval: approval) { decision in
-                    onApprovalDecision(approval.id, decision)
+                N4AgentApprovalCard(approval: approval) { decision, optionId in
+                    onApprovalDecision(approval.id, decision, optionId)
                 }
+            }
+
+            if let question = message.question {
+                N4AgentQuestionCard(
+                    question: question,
+                    onSubmit: { answers in onQuestionAnswer(question.id, answers, false) },
+                    onCancel: { onQuestionAnswer(question.id, [], true) }
+                )
             }
 
             if !message.artifacts.isEmpty {

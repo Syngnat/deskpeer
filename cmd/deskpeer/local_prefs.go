@@ -55,6 +55,7 @@ type LocalUIPrefs struct {
 	Shortcuts            ShortcutPrefs             `json:"shortcuts,omitempty"`
 	OnboardingDismissed  bool                      `json:"onboarding_dismissed,omitempty"`
 	AgentSidebarWidth    int                       `json:"agent_sidebar_width,omitempty"`
+	PreferredWakeRelays  map[string]string         `json:"preferred_wake_relays,omitempty"`
 }
 
 func defaultLocalUIPrefs() LocalUIPrefs {
@@ -234,6 +235,21 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 	p.PreferredTURNNode = protocol.NormalizeTURNHost(p.PreferredTURNNode)
 	if p.AgentSidebarWidth != 0 {
 		p.AgentSidebarWidth = int(uibridge.ClampAgentSidebarWidth(float32(p.AgentSidebarWidth)))
+	}
+	if len(p.PreferredWakeRelays) > 0 {
+		cleaned := make(map[string]string, len(p.PreferredWakeRelays))
+		for k, v := range p.PreferredWakeRelays {
+			tk := strings.TrimSpace(k)
+			tv := strings.TrimSpace(v)
+			if tk != "" && tv != "" {
+				cleaned[tk] = tv
+			}
+		}
+		if len(cleaned) > 0 {
+			p.PreferredWakeRelays = cleaned
+		} else {
+			p.PreferredWakeRelays = nil
+		}
 	}
 	return p
 }

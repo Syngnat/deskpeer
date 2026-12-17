@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"syngnat.top/deskpeer/internal/autostart"
 	"syngnat.top/deskpeer/internal/permission"
 )
 
@@ -87,7 +88,7 @@ func (a *app) checkMacPermissions(request bool) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		args := permissionDoctorArgs(request, probePath)
+		args := permissionDoctorCommandArgs(executable, request, probePath)
 		command := exec.CommandContext(ctx, executable, args...)
 		command.Env = append(os.Environ(), "DESKPEER_PARENT_BUNDLE_ID="+permission.BundleIdentifier())
 		output, commandErr := command.CombinedOutput()
@@ -135,6 +136,14 @@ func permissionDoctorArgs(request bool, statusPath string) []string {
 	args := []string{"doctor", "--json", "--capture=true", "--input=false", "--write-status", statusPath}
 	if request {
 		args = []string{"doctor", "--request", "--repair", "--json", "--capture=true", "--input=false", "--write-status", statusPath}
+	}
+	return args
+}
+
+func permissionDoctorCommandArgs(executable string, request bool, statusPath string) []string {
+	args := permissionDoctorArgs(request, statusPath)
+	if autostart.IsEmbeddedAgentExecutable(executable) {
+		return append([]string{"--agent"}, args...)
 	}
 	return args
 }

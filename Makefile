@@ -45,13 +45,12 @@ mac-dev:
 	for arch in arm64 amd64; do \
 		app="build/darwin-$$arch/DeskPeer.app"; \
 		if [ ! -d "$$app" ]; then echo "macOS $$arch app bundle was not produced." >&2; exit 1; fi; \
-		for bundle in "$$app" "$$app/Contents/Resources/DeskPeerAgent.app"; do \
-			codesign --verify --strict "$$bundle" >/dev/null; \
-			signature="$$(codesign -dv --verbose=4 "$$bundle" 2>&1)"; \
-			case "$$signature" in *"Authority="*) ;; *) echo "Refusing an unsigned macOS build: $$bundle" >&2; exit 1;; esac; \
-			requirement="$$(codesign -d -r- "$$bundle" 2>&1)"; \
-			case "$$requirement" in *cdhash*) echo "Refusing a macOS build whose TCC identity is CDHash-only: $$bundle" >&2; exit 1;; esac; \
-		done; \
+		if [ -e "$$app/Contents/Resources/DeskPeerAgent.app" ]; then echo "Unexpected retired DeskPeerAgent.app in $$app" >&2; exit 1; fi; \
+		codesign --verify --deep --strict "$$app" >/dev/null; \
+		signature="$$(codesign -dv --verbose=4 "$$app" 2>&1)"; \
+		case "$$signature" in *"Authority="*) ;; *) echo "Refusing an unsigned macOS build: $$app" >&2; exit 1;; esac; \
+		requirement="$$(codesign -d -r- "$$app" 2>&1)"; \
+		case "$$requirement" in *cdhash*) echo "Refusing a macOS build whose TCC identity is CDHash-only: $$app" >&2; exit 1;; esac; \
 	done
 
 mac-dev-open: mac-dev

@@ -132,9 +132,12 @@ private fun N4AgentTaskRow(
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
     val isRunning = task.status == Wire.AGENT_TASK_STATUS_RUNNING ||
-        task.status == Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL
+        task.status == Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL ||
+        task.status == Wire.AGENT_TASK_STATUS_AWAITING_INPUT
     val statusColor = when (task.status) {
-        Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL -> n4.warning
+        Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL,
+        Wire.AGENT_TASK_STATUS_AWAITING_INPUT,
+        -> n4.warning
         Wire.AGENT_TASK_STATUS_RUNNING -> n4.stageAccent
         Wire.AGENT_TASK_STATUS_DONE -> n4.success
         Wire.AGENT_TASK_STATUS_ERROR -> n4.stageDanger
@@ -142,6 +145,7 @@ private fun N4AgentTaskRow(
     }
     val statusLabel = when (task.status) {
         Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL -> stringResource(R.string.agent_tasks_status_approval)
+        Wire.AGENT_TASK_STATUS_AWAITING_INPUT -> stringResource(R.string.agent_tasks_status_input)
         Wire.AGENT_TASK_STATUS_RUNNING -> stringResource(R.string.agent_tasks_status_running)
         Wire.AGENT_TASK_STATUS_DONE -> if (task.changedFiles > 0) {
             stringResource(R.string.agent_tasks_status_done_files, task.changedFiles)

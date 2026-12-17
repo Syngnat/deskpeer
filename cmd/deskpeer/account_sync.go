@@ -72,23 +72,78 @@ func extractAutostartConfigPath(command string) string {
 	return ""
 }
 
+// legacyAutostartMigrationConfig checks whether an installed autostart entry on
+// Windows, macOS, or Linux still points at a retired standalone deskpeer-agent
+// binary (or DeskPeerAgent.app) and returns its config path for seamless
+// migration to the unified DeskPeer desktop binary ("--agent").
+func legacyAutostartMigrationConfig(goos, status, currentExe string) (string, bool) {
+	status = strings.TrimSpace(status)
+	if status == "" {
+		return "", false
+	}
+	switch goos {
+	case "windows":
+		if !strings.Contains(strings.ToLower(status), "deskpeer-agent.exe") {
+			return "", false
+		}
+		return extractAutostartConfigPath(status), true
+	case "darwin":
+		raw, err := os.ReadFile(status)
+		if err != nil {
+			return "", false
+		}
+		text := string(raw)
+		if !strings.Contains(text, "DeskPeerAgent.app") && !strings.Contains(text, "/deskpeer-agent</string>") {
+			return "", false
+		}
+		return autostart.ExtractLaunchdConfigPath(text), true
+	case "linux":
+		raw, err := os.ReadFile(status)
+		if err != nil {
+			return "", false
+		}
+		execStart := autostart.ExtractSystemdExecStart(string(raw))
+		if execStart == "" {
+			return "", false
+		}
+		tokens := autostart.SplitCommandLine(execStart)
+		if len(tokens) == 0 || !strings.EqualFold(filepath.Base(tokens[0]), "deskpeer-agent") {
+			return "", false
+		}
+		// Migrate if the old deskpeer-agent lived in the same desktop install
+		// directory or was already pruned during a desktop upgrade. Leave an
+		// independent standalone headless /usr/local/bin/deskpeer-agent intact.
+		oldExe := tokens[0]
+		sameDir := currentExe != "" && filepath.Clean(filepath.Dir(oldExe)) == filepath.Clean(filepath.Dir(currentExe))
+		_, statErr := os.Stat(oldExe)
+		if !sameDir && !os.IsNotExist(statErr) {
+			return "", false
+		}
+		return extractAutostartConfigPath(execStart), true
+	default:
+		return "", false
+	}
+}
+
 func (a *app) refreshAutostartStatusAsync() {
 	go func() {
 		status, err := autostart.Status()
-		// Silently migrate legacy Windows Run entries that still reference
-		// the retired standalone deskpeer-agent.exe to DeskPeer.exe --agent.
-		if runtime.GOOS == "windows" && err == nil && strings.Contains(strings.ToLower(status), "deskpeer-agent.exe") {
+		// Silently migrate legacy Windows Run / macOS LaunchAgent / Linux
+		// systemd entries off retired standalone deskpeer-agent / DeskPeerAgent.app
+		// to the unified DeskPeer executable ("--agent").
+		if err == nil {
 			if exe, e := managedAgentExecutable(); e == nil && autostart.IsEmbeddedAgentExecutable(exe) {
-				cfgPath := extractAutostartConfigPath(status)
-				if cfgPath == "" {
-					if dir, derr := os.UserConfigDir(); derr == nil {
-						cfgPath = filepath.Join(dir, "DeskPeer", "agent.json")
+				if cfgPath, migrate := legacyAutostartMigrationConfig(runtime.GOOS, status, exe); migrate {
+					if cfgPath == "" {
+						if dir, derr := os.UserConfigDir(); derr == nil {
+							cfgPath = filepath.Join(dir, "DeskPeer", "agent.json")
+						}
 					}
-				}
-				if cfgPath != "" {
-					if _, serr := os.Stat(cfgPath); serr == nil {
-						if autostart.Install(exe, cfgPath) == nil {
-							status, err = autostart.Status()
+					if cfgPath != "" {
+						if _, serr := os.Stat(cfgPath); serr == nil {
+							if autostart.Install(exe, cfgPath) == nil {
+								status, err = autostart.Status()
+							}
 						}
 					}
 				}

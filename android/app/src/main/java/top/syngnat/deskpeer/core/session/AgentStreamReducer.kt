@@ -11,6 +11,7 @@ import top.syngnat.deskpeer.core.model.AgentFilePreview
 import top.syngnat.deskpeer.core.model.AgentGitDiff
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.model.AgentMessage
+import top.syngnat.deskpeer.core.model.AgentQuestionRequest
 import top.syngnat.deskpeer.core.model.AgentReviewResult
 import top.syngnat.deskpeer.core.model.AgentStreamEvent
 import top.syngnat.deskpeer.core.model.AgentTaskSummary
@@ -75,6 +76,7 @@ data class AgentChatMessage(
     val additions: Int = 0,
     val deletions: Int = 0,
     val pendingApproval: AgentApprovalRequest? = null,
+    val pendingQuestion: AgentQuestionRequest? = null,
     val artifacts: List<AgentArtifact> = emptyList(),
     val escalateHint: AgentEscalateHint? = null,
 )
@@ -905,6 +907,39 @@ object AgentStreamReducer {
                     lastTaskSeq = nextTaskSeq,
                 )
             }
+            Wire.AGENT_EVENT_QUESTION_REQUEST -> {
+                val req = event.question
+                val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
+                    msg.copy(
+                        pendingQuestion = req ?: msg.pendingQuestion,
+                        statusText = req?.title?.ifBlank { event.status } ?: event.status,
+                        streaming = true,
+                    )
+                }
+                state.copy(
+                    conversationId = nextConvId,
+                    messages = updated,
+                    activeTaskId = nextTaskId,
+                    lastTaskSeq = nextTaskSeq,
+                )
+            }
+            Wire.AGENT_EVENT_QUESTION_RESOLVED -> {
+                val resolvedId = event.question?.id?.takeIf { it.isNotBlank() }
+                val updated = state.messages.map { msg ->
+                    val curQ = msg.pendingQuestion
+                    if (curQ != null && (resolvedId == null || curQ.id == resolvedId)) {
+                        msg.copy(pendingQuestion = null)
+                    } else {
+                        msg
+                    }
+                }
+                state.copy(
+                    conversationId = nextConvId,
+                    messages = updated,
+                    activeTaskId = nextTaskId,
+                    lastTaskSeq = nextTaskSeq,
+                )
+            }
             Wire.AGENT_EVENT_TURN_DONE -> {
                 val turnError = event.error.takeIf { it.isNotBlank() }
                 val failed = event.exitCode != 0 || turnError != null
@@ -932,6 +967,7 @@ object AgentStreamReducer {
                         additions = if (event.additions > 0) event.additions else msg.additions,
                         deletions = if (event.deletions > 0) event.deletions else msg.deletions,
                         pendingApproval = null,
+                        pendingQuestion = null,
                         artifacts = if (event.artifacts.isNotEmpty()) event.artifacts else msg.artifacts,
                         escalateHint = event.escalateHint ?: msg.escalateHint,
                         error = turnError ?: msg.error,

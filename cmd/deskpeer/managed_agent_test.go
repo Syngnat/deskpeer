@@ -61,19 +61,104 @@ func TestManagedAgentCommandPrependsAgentFlagForUnifiedDesktopBinary(t *testing.
 	t.Cleanup(func() { appIsDev = originalIsDev })
 
 	a := &app{client: client.New("https://deskpeer.test")}
-	unified, err := a.newManagedAgentCommand(`D:\DeskPeer\DeskPeer.exe`, "https://deskpeer.test", false)
-	if err != nil {
+	for _, exe := range []string{
+		`D:\DeskPeer\DeskPeer.exe`,
+		`/Applications/DeskPeer.app/Contents/MacOS/DeskPeer`,
+		`/Applications/DeskPeer Dev.app/Contents/MacOS/DeskPeer Dev`,
+		`/home/user/.local/lib/deskpeer/deskpeer`,
+	} {
+		unified, err := a.newManagedAgentCommand(exe, "https://deskpeer.test", false)
+		if err != nil {
+			t.Fatalf("newManagedAgentCommand(%q): %v", exe, err)
+		}
+		if len(unified.Args) != 2 || unified.Args[1] != "--agent" {
+			t.Fatalf("unified %q args = %v, want [<exe> --agent]", exe, unified.Args)
+		}
+	}
+	for _, exe := range []string{
+		`D:\DeskPeer\deskpeer-agent.exe`,
+		`/Applications/DeskPeer.app/Contents/Resources/DeskPeerAgent.app/Contents/MacOS/deskpeer-agent`,
+		`/usr/local/bin/deskpeer-agent`,
+	} {
+		legacy, err := a.newManagedAgentCommand(exe, "https://deskpeer.test", false)
+		if err != nil {
+			t.Fatalf("newManagedAgentCommand(%q): %v", exe, err)
+		}
+		if len(legacy.Args) != 1 {
+			t.Fatalf("standalone %q args = %v, want single argv[0]", exe, legacy.Args)
+		}
+	}
+}
+
+func TestLegacyAutostartMigrationConfigAcrossDesktopPlatforms(t *testing.T) {
+	// Windows Run registry entry pointing at retired deskpeer-agent.exe.
+	winCfg, winMigrate := legacyAutostartMigrationConfig(
+		"windows",
+		`"D:\DeskPeer\deskpeer-agent.exe" --config "C:\Users\A\AppData\Roaming\DeskPeer\custom.json"`,
+		`D:\DeskPeer\DeskPeer.exe`,
+	)
+	if !winMigrate || winCfg != `C:\Users\A\AppData\Roaming\DeskPeer\custom.json` {
+		t.Fatalf("windows migration = (%q, %v), want custom.json + true", winCfg, winMigrate)
+	}
+	if _, migrate := legacyAutostartMigrationConfig("windows", `"D:\DeskPeer\DeskPeer.exe" --agent --config "C:\a.json"`, `D:\DeskPeer\DeskPeer.exe`); migrate {
+		t.Fatal("already-migrated Windows entry should not re-migrate")
+	}
+
+	// macOS LaunchAgent plist pointing at retired DeskPeerAgent.app.
+	dir := t.TempDir()
+	plistPath := filepath.Join(dir, "top.syngnat.deskpeer.agent.plist")
+	legacyPlist := `<plist><dict><key>ProgramArguments</key><array>
+		<string>/Applications/DeskPeer.app/Contents/Resources/DeskPeerAgent.app/Contents/MacOS/deskpeer-agent</string>
+		<string>--config</string>
+		<string>/Users/a/Library/Application Support/DeskPeer/agent.json</string>
+	</array></dict></plist>`
+	if err := os.WriteFile(plistPath, []byte(legacyPlist), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if len(unified.Args) != 2 || unified.Args[1] != "--agent" {
-		t.Fatalf("unified DeskPeer.exe args = %v, want [DeskPeer.exe --agent]", unified.Args)
+	macCfg, macMigrate := legacyAutostartMigrationConfig("darwin", plistPath, "/Applications/DeskPeer.app/Contents/MacOS/DeskPeer")
+	if !macMigrate || macCfg != "/Users/a/Library/Application Support/DeskPeer/agent.json" {
+		t.Fatalf("darwin migration = (%q, %v)", macCfg, macMigrate)
 	}
-	legacy, err := a.newManagedAgentCommand(`D:\DeskPeer\deskpeer-agent.exe`, "https://deskpeer.test", false)
-	if err != nil {
+	migratedPlist := `<plist><dict><key>ProgramArguments</key><array>
+		<string>/Applications/DeskPeer.app/Contents/MacOS/DeskPeer</string>
+		<string>--agent</string>
+		<string>--config</string>
+		<string>/Users/a/Library/Application Support/DeskPeer/agent.json</string>
+	</array></dict></plist>`
+	if err := os.WriteFile(plistPath, []byte(migratedPlist), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if len(legacy.Args) != 1 {
-		t.Fatalf("standalone deskpeer-agent.exe args = %v, want single argv[0]", legacy.Args)
+	if _, migrate := legacyAutostartMigrationConfig("darwin", plistPath, "/Applications/DeskPeer.app/Contents/MacOS/DeskPeer"); migrate {
+		t.Fatal("already-migrated macOS plist should not re-migrate")
+	}
+
+	// Linux systemd user unit pointing at retired desktop deskpeer-agent (same dir or pruned).
+	desktopDir := filepath.Join(dir, "linux-desktop")
+	unitPath := filepath.Join(dir, "deskpeer-agent.service")
+	legacyUnit := fmt.Sprintf("[Service]\nExecStart=\"%s\" --config \"/home/u/.config/DeskPeer/agent.json\"\n", filepath.Join(desktopDir, "deskpeer-agent"))
+	if err := os.WriteFile(unitPath, []byte(legacyUnit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linCfg, linMigrate := legacyAutostartMigrationConfig("linux", unitPath, filepath.Join(desktopDir, "deskpeer"))
+	if !linMigrate || linCfg != "/home/u/.config/DeskPeer/agent.json" {
+		t.Fatalf("linux desktop migration = (%q, %v)", linCfg, linMigrate)
+	}
+
+	// Independent existing standalone headless /usr/local/bin/deskpeer-agent must NOT be overwritten.
+	standaloneDir := filepath.Join(dir, "standalone")
+	if err := os.MkdirAll(standaloneDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	standaloneExe := filepath.Join(standaloneDir, "deskpeer-agent")
+	if err := os.WriteFile(standaloneExe, []byte("headless"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	standaloneUnit := fmt.Sprintf("[Service]\nExecStart=\"%s\" --config \"/etc/deskpeer/agent.json\"\n", standaloneExe)
+	if err := os.WriteFile(unitPath, []byte(standaloneUnit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, migrate := legacyAutostartMigrationConfig("linux", unitPath, filepath.Join(desktopDir, "deskpeer")); migrate {
+		t.Fatal("independent existing standalone headless Linux deskpeer-agent must not be migrated")
 	}
 }
 

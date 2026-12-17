@@ -3,12 +3,15 @@
 package agentapp
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
+
+	"syngnat.top/deskpeer/internal/autostart"
 )
 
 func verifyAgentProcess(pid int) bool {
@@ -17,15 +20,30 @@ func verifyAgentProcess(pid int) bool {
 	}
 	if runtime.GOOS == "linux" {
 		if raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline"); err == nil && len(raw) > 0 {
-			cmd := strings.ToLower(strings.ReplaceAll(string(raw), "\x00", " "))
-			return strings.Contains(cmd, "deskpeer-agent")
+			return matchesUnixAgentProcCmdline(raw)
 		}
 	}
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=,args=").Output()
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "args=").Output()
 	if err != nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(string(out)), "deskpeer-agent")
+	return matchesUnixAgentPSLine(string(out))
+}
+
+func matchesUnixAgentProcCmdline(raw []byte) bool {
+	parts := bytes.Split(raw, []byte{0})
+	argv := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if len(p) == 0 {
+			continue
+		}
+		argv = append(argv, string(p))
+	}
+	return autostart.MatchesAgentProcessArgv(argv)
+}
+
+func matchesUnixAgentPSLine(out string) bool {
+	return autostart.MatchesAgentProcessCommandLine(strings.TrimSpace(out))
 }
 
 func terminateAgentProcess(pid int, force bool) error {

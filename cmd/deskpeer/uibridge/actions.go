@@ -74,6 +74,7 @@ type Actions struct {
 	SetInspectorMACMode    func(int)
 	SetInspectorPolicy     func(string)
 	SetInspectorCodec      func(string)
+	SetWakeRelay           func(deviceID, relayID string)
 	SaveInspector          func(deviceID string)
 
 	// Remote Code (D03)
@@ -317,6 +318,9 @@ func (a *Actions) fillDeviceDefaults() {
 	}
 	if a.SetInspectorCodec == nil {
 		a.SetInspectorCodec = func(string) {}
+	}
+	if a.SetWakeRelay == nil {
+		a.SetWakeRelay = func(string, string) {}
 	}
 	if a.SaveInspector == nil {
 		a.SaveInspector = func(string) {}

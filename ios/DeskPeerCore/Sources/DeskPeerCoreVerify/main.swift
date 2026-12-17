@@ -163,14 +163,74 @@ struct DeskPeerCoreVerify {
 
         let decodedWakeFull = try Wire.decoder.decode(
             WakeDeviceResponse.self,
-            from: Data(#"{"target_device_id":"win-1","mac_address":"AA:BB:CC:DD:EE:FF","relays_tried":1,"relays_succeeded":1,"results":[{"relay_device_id":"router-1","relay_device_name":"iStoreOS","ok":true,"method":"l2+udp"}]}"#.utf8)
+            from: Data(#"{"target_device_id":"win-1","mac_address":"AA:BB:CC:DD:EE:FF","relays_tried":1,"relays_succeeded":1,"results":[{"relay_device_id":"router-1","relay_device_name":"iStoreOS","relay_role":"wol_relay","ok":true,"method":"l2+udp"}],"offline_gateways":["LabRouter"],"target_mac_wired":false,"wired_mac_available":"70:85:C2:AA:BB:CC"}"#.utf8)
         )
         let decodedWakeMinimal = try Wire.decoder.decode(
             WakeDeviceResponse.self,
             from: Data(#"{"target_device_id":"win-1","mac_address":"AA:BB:CC:DD:EE:FF"}"#.utf8)
         )
-        expect(decodedWakeFull.relaysSucceeded == 1 && decodedWakeFull.results.first?.relayDeviceName == "iStoreOS" && decodedWakeFull.results.first?.ok == true, "WakeDeviceResponse decodes relay ACK")
-        expect(decodedWakeMinimal.relaysTried == 0 && decodedWakeMinimal.results.isEmpty, "WakeDeviceResponse tolerates Go omitempty zero fields")
+        expect(
+            decodedWakeFull.relaysSucceeded == 1 &&
+            decodedWakeFull.results.first?.relayDeviceName == "iStoreOS" &&
+            decodedWakeFull.results.first?.relayRole == "wol_relay" &&
+            decodedWakeFull.results.first?.ok == true &&
+            decodedWakeFull.offlineGateways == ["LabRouter"] &&
+            decodedWakeFull.targetMacWired == false &&
+            decodedWakeFull.wiredMacAvailable == "70:85:C2:AA:BB:CC",
+            "WakeDeviceResponse decodes relay role, offline gateways, and MAC wiring diagnostics"
+        )
+        expect(
+            decodedWakeMinimal.relaysTried == 0 &&
+            decodedWakeMinimal.results.isEmpty &&
+            decodedWakeMinimal.offlineGateways.isEmpty &&
+            decodedWakeMinimal.targetMacWired == nil,
+            "WakeDeviceResponse tolerates Go omitempty zero fields"
+        )
+        let wifiPC = Device(
+            id: "win-wifi",
+            name: "WiFi-PC",
+            platform: "windows",
+            macAddress: "AC:DE:48:11:22:33",
+            macCandidates: [
+                DeviceMACCandidate(mac: "AC:DE:48:11:22:33", interfaceName: "WLAN", wired: false, primary: true),
+                DeviceMACCandidate(mac: "70:85:C2:AA:BB:CC", interfaceName: "Ethernet", wired: true, primary: false),
+            ]
+        )
+        expect(wifiPC.isSelectedMacWireless, "Device.isSelectedMacWireless flags wireless selected MAC")
+        let evalGwFailed = WakeOutcomePolicy.evaluate(
+            response: WakeDeviceResponse(
+                targetDeviceId: "win-wifi",
+                macAddress: "AC:DE:48:11:22:33",
+                relaysTried: 2,
+                relaysSucceeded: 1,
+                results: [
+                    WakeRelayResult(relayDeviceId: "gw-1", relayDeviceName: "iStoreOS", relayRole: "wol_relay", ok: false, error: "timeout"),
+                    WakeRelayResult(relayDeviceId: "p-1", relayDeviceName: "Peer", relayRole: "target", ok: true, method: "udp"),
+                ],
+                offlineGateways: ["LabRouter"]
+            ),
+            device: wifiPC
+        )
+        expect(
+            evalGwFailed.isError &&
+            evalGwFailed.failedDetail.contains("iStoreOS: timeout") &&
+            evalGwFailed.wirelessMacWarning,
+            "WakeOutcomePolicy flags dedicated gateway failure and wireless MAC warning"
+        )
+        let evalOfflineOnly = WakeOutcomePolicy.evaluate(
+            response: WakeDeviceResponse(
+                targetDeviceId: "win-wifi",
+                macAddress: "AC:DE:48:11:22:33",
+                relaysTried: 0,
+                relaysSucceeded: 0,
+                offlineGateways: ["iStoreOS"]
+            ),
+            device: wifiPC
+        )
+        expect(
+            evalOfflineOnly.isError && evalOfflineOnly.noRelaysTried && evalOfflineOnly.offlineGateways == ["iStoreOS"],
+            "WakeOutcomePolicy marks offline dedicated gateways as error when relaysTried==0"
+        )
 
         let decodedDeviceWithCode = try Wire.decoder.decode(
             Device.self,
@@ -4210,7 +4270,17 @@ struct DeskPeerCoreVerify {
         )
         cockpitSt = AgentStreamReducer.appendUserPrompt(state: cockpitSt, runId: "r1", prompt: "Fix")
         cockpitSt.activeTaskId = "t1"
-        let apReq = AgentApprovalRequest(id: "ap-1", action: "bash", title: "Run rm", risk: AgentCockpitPolicy.riskHigh)
+        let apReq = AgentApprovalRequest(
+            id: "ap-1",
+            action: "bash",
+            toolName: "run_command",
+            title: "Run rm",
+            risk: AgentCockpitPolicy.riskHigh,
+            options: [
+                AgentApprovalOption(id: "opt-1", label: "Yes, run command", decision: AgentCockpitPolicy.approvalAllowOnce),
+                AgentApprovalOption(id: "opt-3", label: "Yes, always allow", decision: AgentCockpitPolicy.approvalAllowAlways)
+            ]
+        )
         cockpitSt = AgentStreamReducer.reduce(
             state: cockpitSt,
             message: AgentMessage(
@@ -4220,7 +4290,44 @@ struct DeskPeerCoreVerify {
                 taskId: "t1"
             )
         )
-        expect(cockpitSt.pendingApproval?.id == "ap-1" && cockpitSt.lastSeq == 1, "Cockpit approval_request sets pendingApproval and seq")
+        expect(cockpitSt.pendingApproval?.id == "ap-1" && cockpitSt.pendingApproval?.options.count == 2 && cockpitSt.lastSeq == 1, "Cockpit approval_request sets pendingApproval with options and seq")
+
+        let qReq = AgentQuestionRequest(
+            id: "q-1",
+            title: "Confirm target",
+            questions: [
+                AgentQuestionItem(
+                    id: "env",
+                    header: "Target",
+                    question: "Which env?",
+                    allowOther: true,
+                    options: [AgentQuestionChoice(id: "staging", label: "Staging", recommended: true)]
+                )
+            ]
+        )
+        cockpitSt = AgentStreamReducer.reduce(
+            state: cockpitSt,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "r1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindQuestionRequest, seq: 2, question: qReq),
+                taskId: "t1"
+            )
+        )
+        expect(cockpitSt.pendingQuestion?.id == "q-1" && cockpitSt.messages.last?.question?.questions.count == 1, "Cockpit question_request sets pendingQuestion")
+        var qResolved = qReq
+        qResolved.status = AgentCockpitPolicy.questionStatusSubmitted
+        qResolved.answers = [AgentQuestionAnswerItem(questionId: "env", selected: ["staging"])]
+        cockpitSt = AgentStreamReducer.reduce(
+            state: cockpitSt,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "r1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindQuestionResolved, seq: 3, question: qResolved),
+                taskId: "t1"
+            )
+        )
+        expect(cockpitSt.pendingQuestion == nil && cockpitSt.messages.last?.question?.status == AgentCockpitPolicy.questionStatusSubmitted, "Cockpit question_resolved clears pendingQuestion and stores submitted status")
         cockpitSt = AgentStreamReducer.reduce(
             state: cockpitSt,
             message: AgentMessage(

@@ -387,7 +387,7 @@ func (s *liveSession) handleAgentApprovalDecision(msg protocol.AgentMessage) {
 		return
 	}
 	mgr := s.agent.ensureAgentTaskManager()
-	req, task, err := mgr.ResolveApproval(msg.ApprovalID, msg.Decision, s.id, s.isExternalGuest())
+	req, task, err := mgr.ResolveApprovalOption(msg.ApprovalID, msg.Decision, msg.OptionID, s.id, s.isExternalGuest())
 	if err != nil {
 		s.sendAgentError(msg.RequestID, msg.RunID, "", "approval_not_found", err.Error())
 		return
@@ -397,6 +397,25 @@ func (s *liveSession) handleAgentApprovalDecision(msg protocol.AgentMessage) {
 		task.EmitEvent(mgr, protocol.AgentStreamEvent{
 			Kind:     protocol.AgentEventApprovalResolved,
 			Approval: &req,
+		})
+	}
+}
+
+func (s *liveSession) handleAgentQuestionAnswer(msg protocol.AgentMessage) {
+	if s == nil || s.agent == nil || s.isAgentClosed() {
+		return
+	}
+	mgr := s.agent.ensureAgentTaskManager()
+	req, task, err := mgr.ResolveQuestion(msg.QuestionID, msg.Answers, msg.Cancelled, s.id, s.isExternalGuest())
+	if err != nil {
+		s.sendAgentError(msg.RequestID, msg.RunID, "", "question_not_found", err.Error())
+		return
+	}
+	if task != nil {
+		task.UpdateStatus(mgr, protocol.AgentTaskStatusRunning, "", nil)
+		task.EmitEvent(mgr, protocol.AgentStreamEvent{
+			Kind:     protocol.AgentEventQuestionResolved,
+			Question: &req,
 		})
 	}
 }

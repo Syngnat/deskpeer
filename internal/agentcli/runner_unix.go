@@ -25,6 +25,7 @@ const (
 
 type unixStreamProcess struct {
 	cmd      *exec.Cmd
+	stdin    io.WriteCloser
 	stdout   io.ReadCloser
 	stderr   io.ReadCloser
 	waitOnce sync.Once
@@ -36,18 +37,43 @@ type unixStreamProcess struct {
 }
 
 func startStreamProcess(absBin string, args []string, cwd string, env []string) (streamProcess, error) {
+	return startStreamProcessWithStdin(absBin, args, cwd, env, false)
+}
+
+func startInteractiveStreamProcess(absBin string, args []string, cwd string, env []string) (streamProcess, error) {
+	return startStreamProcessWithStdin(absBin, args, cwd, env, true)
+}
+
+func startStreamProcessWithStdin(absBin string, args []string, cwd string, env []string, needStdin bool) (streamProcess, error) {
 	cmd := exec.Command(absBin, args...)
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid: true,
 	}
+	var stdinR, stdinW *os.File
+	if needStdin {
+		var err error
+		stdinR, stdinW, err = os.Pipe()
+		if err != nil {
+			return nil, fmt.Errorf("create stdin pipe: %w", err)
+		}
+		cmd.Stdin = stdinR
+	}
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
+		if stdinR != nil {
+			_ = stdinR.Close()
+			_ = stdinW.Close()
+		}
 		return nil, fmt.Errorf("create stdout pipe: %w", err)
 	}
 	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
+		if stdinR != nil {
+			_ = stdinR.Close()
+			_ = stdinW.Close()
+		}
 		_ = stdoutR.Close()
 		_ = stdoutW.Close()
 		return nil, fmt.Errorf("create stderr pipe: %w", err)
@@ -55,16 +81,24 @@ func startStreamProcess(absBin string, args []string, cwd string, env []string) 
 	cmd.Stdout = stdoutW
 	cmd.Stderr = stderrW
 	if err := cmd.Start(); err != nil {
+		if stdinR != nil {
+			_ = stdinR.Close()
+			_ = stdinW.Close()
+		}
 		_ = stdoutR.Close()
 		_ = stdoutW.Close()
 		_ = stderrR.Close()
 		_ = stderrW.Close()
 		return nil, fmt.Errorf("start agent process: %w", err)
 	}
+	if stdinR != nil {
+		_ = stdinR.Close()
+	}
 	_ = stdoutW.Close()
 	_ = stderrW.Close()
 	p := &unixStreamProcess{
 		cmd:      cmd,
+		stdin:    stdinW,
 		stdout:   stdoutR,
 		stderr:   stderrR,
 		waitDone: make(chan struct{}),
@@ -104,6 +138,7 @@ func (p *unixStreamProcess) hasExited() bool {
 	}
 }
 
+func (p *unixStreamProcess) Stdin() io.WriteCloser { return p.stdin }
 func (p *unixStreamProcess) Stdout() io.ReadCloser { return p.stdout }
 func (p *unixStreamProcess) Stderr() io.ReadCloser { return p.stderr }
 
@@ -117,6 +152,9 @@ func (p *unixStreamProcess) Wait() (int, error) {
 // signaling a reused PID/PGID once the child has already been reaped.
 func (p *unixStreamProcess) Terminate() {
 	p.termOnce.Do(func() {
+		if p.stdin != nil {
+			_ = p.stdin.Close()
+		}
 		if p.cmd == nil || p.cmd.Process == nil || p.cmd.Process.Pid <= 0 {
 			return
 		}

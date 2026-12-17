@@ -153,8 +153,16 @@ func TestShouldReplaceLockHolder(t *testing.T) {
 	if shouldReplaceLockHolder(replaceLockModeStale, sysHolder, self) {
 		t.Fatal("non-system user-mode agent must NOT preempt live signed-in LocalSystem service agent under stale mode")
 	}
-	if !shouldReplaceLockHolder(replaceLockModeForce, sysHolder, self) {
-		t.Fatal("explicit force mode (e.g. after service uninstall) must still allow replacement")
+	if shouldReplaceLockHolder(replaceLockModeForce, sysHolder, self) {
+		t.Fatal("non-system user-mode agent must NOT preempt live signed-in LocalSystem service agent even under force mode")
+	}
+	sysShareOnlyHolder := sysHolder
+	sysShareOnlyHolder.ShareOnly = true
+	if !shouldReplaceLockHolder(replaceLockModeForce, sysShareOnlyHolder, self) {
+		t.Fatal("signed-in user-mode agent must still replace a signed-out ShareOnly LocalSystem holder under force mode")
+	}
+	if !shouldReplaceLockHolder(replaceLockModeForce, sysHolder, sysSelf) {
+		t.Fatal("LocalSystem service agent must still replace an older LocalSystem holder under force mode")
 	}
 }
 

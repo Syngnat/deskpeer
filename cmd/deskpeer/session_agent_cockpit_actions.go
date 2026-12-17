@@ -564,33 +564,7 @@ func (cs *controllerSession) selectApprovalPolicy(policy string) {
 }
 
 func (cs *controllerSession) submitApprovalDecision(taskID, runID, approvalID, decision string) {
-	as := cs.ensureAgentState()
-	if as == nil || strings.TrimSpace(approvalID) == "" {
-		return
-	}
-	dec := strings.ToLower(strings.TrimSpace(decision))
-	if !protocol.IsValidAgentApprovalDecision(dec) {
-		return
-	}
-	if err := cs.sendAgentMsg(protocol.AgentMessage{
-		Type:       protocol.AgentMsgApprovalDecision,
-		RequestID:  protocol.NewID(),
-		TaskID:     strings.TrimSpace(taskID),
-		RunID:      strings.TrimSpace(runID),
-		ApprovalID: strings.TrimSpace(approvalID),
-		Decision:   dec,
-	}); err != nil {
-		cs.setAgentErrText(err.Error())
-		return
-	}
-	as.mu.Lock()
-	for _, m := range as.messages {
-		if m.approval != nil && m.approval.ID == approvalID {
-			m.approval.Decision = dec
-		}
-	}
-	as.mu.Unlock()
-	cs.updateSessionUI(func() {})
+	cs.submitApprovalDecisionOption(taskID, runID, approvalID, decision, "")
 }
 
 func (cs *controllerSession) rollbackLatestCheckpoint() {
