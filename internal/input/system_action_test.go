@@ -75,6 +75,33 @@ func TestSystemActionKeySequenceByPlatform(t *testing.T) {
 				{Type: "key", Action: "up", Key: "win"},
 			},
 		},
+		{
+			name:     "macos reveal password prompt",
+			platform: "darwin",
+			action:   ActionRevealPasswordPrompt,
+			want: []Event{
+				{Type: "key", Action: "down", Key: "enter"},
+				{Type: "key", Action: "up", Key: "enter"},
+			},
+		},
+		{
+			name:     "windows reveal password prompt",
+			platform: "windows",
+			action:   ActionRevealPasswordPrompt,
+			want: []Event{
+				{Type: "key", Action: "down", Key: "enter"},
+				{Type: "key", Action: "up", Key: "enter"},
+			},
+		},
+		{
+			name:     "linux reveal password prompt",
+			platform: "linux",
+			action:   ActionRevealPasswordPrompt,
+			want: []Event{
+				{Type: "key", Action: "down", Key: "enter"},
+				{Type: "key", Action: "up", Key: "enter"},
+			},
+		},
 	}
 
 	for _, tc := range cases {

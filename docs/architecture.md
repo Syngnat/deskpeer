@@ -299,7 +299,7 @@ Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-l
 | `audio-mic` | DataChannel PCM16 | 被控端麦克风，默认静音，当前实现 |
 | `terminal` | DataChannel reliable | 远程 Shell 模式（`session_kind="shell"`）与无桌面（Headless CLI）交互式 PTY 终端（JSON + Base64 字节流，单块 `≤ 42 KiB`、单帧 `≤ 58 KiB < 64 KiB`、多 Shell 探测/切换/默认持久化与窗口缩放），跳过视频采集 |
 | `agent` | DataChannel reliable | 远程 Agent CLI 模式（`session_kind="agent"`）专用通道：白名单 Agent 目录、受限工作区浏览、流式对话事件（`run`/`cancel`/`event`）、本地会话续聊及受限 Agent PTY（单帧上限 `58 KiB < 64 KiB`） |
-| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、无头终端模式（`terminal.mode`）、Agent 模式通知（`agent.mode`）、文件传输模式通知（`files.mode`）、会话权限结果、状态和错误 |
+| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、锁屏状态同步（`screen.lock_state`）与系统动作（`system.action`，含 `show_all_windows`/`show_desktop`/`reveal_password_prompt`）、无头终端模式（`terminal.mode`）、Agent 模式通知（`agent.mode`）、文件传输模式通知（`files.mode`）、会话权限结果、状态和错误 |
 
 后续目标通道：
 

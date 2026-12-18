@@ -292,7 +292,16 @@ struct N4SessionView: View {
                 controlsVisible: controlsVisible,
                 showHint: showHint,
                 keyboardOpen: keyboardOpen,
-                onDismiss: { engine.clearWarning() }
+                remoteScreenLocked: chrome.remoteScreenLocked,
+                keyboardAllowed: chrome.permissions.keyboard,
+                onDismiss: { engine.clearWarning() },
+                onRevealPasswordBox: {
+                    engine.triggerSystemAction(InputMappings.systemActionRevealPasswordPrompt)
+                    controlsVisible = false
+                    keyboardOpen = true
+                    showHint = false
+                    dockTouchSeq += 1
+                }
             )
 
             N4ZoomStepperPill(viewportStore: viewportStore, controlsVisible: controlsVisible)

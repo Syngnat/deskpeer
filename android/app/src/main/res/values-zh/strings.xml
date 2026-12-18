@@ -194,6 +194,7 @@
     <string name="session_orientation_locked">已锁定旋转</string>
     <string name="session_tool_all_windows">展开所有窗口</string>
     <string name="session_tool_show_desktop">显示桌面</string>
+    <string name="session_reveal_password_box">呼出密码框</string>
     <string name="session_orientation_portrait">竖屏</string>
     <string name="session_orientation_landscape">横屏</string>
     <string name="session_tool_left_click">左键</string>

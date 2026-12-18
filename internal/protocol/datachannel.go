@@ -43,6 +43,7 @@ const (
 	ControlFilesMode             ControlType = "files.mode"
 	ControlMouseLock             ControlType = "mouse_lock"
 	ControlLockOnDisconnect      ControlType = "session.lock_on_disconnect"
+	ControlScreenLockState       ControlType = "screen.lock_state"
 	// ControlPing/ControlPong keep the Control data channel honest: the
 	// controller pings on a timer and only a live agent answers, so a wedged
 	// SCTP association (video RTP keeps flowing) is detectable even when
@@ -54,20 +55,22 @@ const (
 )
 
 const (
-	SystemActionShowAllWindows = "show_all_windows"
-	SystemActionShowDesktop    = "show_desktop"
+	SystemActionShowAllWindows       = "show_all_windows"
+	SystemActionShowDesktop          = "show_desktop"
+	SystemActionRevealPasswordPrompt = "reveal_password_prompt"
 )
 
 func SupportedSystemActions() []string {
 	return []string{
 		SystemActionShowAllWindows,
 		SystemActionShowDesktop,
+		SystemActionRevealPasswordPrompt,
 	}
 }
 
 func IsValidSystemAction(action string) bool {
 	switch action {
-	case SystemActionShowAllWindows, SystemActionShowDesktop:
+	case SystemActionShowAllWindows, SystemActionShowDesktop, SystemActionRevealPasswordPrompt:
 		return true
 	default:
 		return false

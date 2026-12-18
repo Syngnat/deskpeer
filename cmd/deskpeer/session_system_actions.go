@@ -31,6 +31,8 @@ func remoteSystemActionHint(targetPlatform, action string) string {
 		default:
 			return "Win+D"
 		}
+	case protocol.SystemActionRevealPasswordPrompt:
+		return "Enter"
 	default:
 		return ""
 	}
@@ -70,7 +72,7 @@ func (cs *controllerSession) triggerRemoteSystemAction(action string) bool {
 	if cs == nil || !protocol.IsValidSystemAction(action) {
 		return false
 	}
-	if !cs.permissionSnapshot().Keyboard {
+	if !cs.inputAllowed("key") {
 		return false
 	}
 	if cs.supportsRemoteSystemAction(action) {

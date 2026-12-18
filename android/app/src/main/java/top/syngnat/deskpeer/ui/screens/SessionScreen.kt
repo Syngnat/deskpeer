@@ -524,7 +524,7 @@ fun SessionScreen(
                     onInteraction = { dockTouchSeq++ },
                 )
             }
-            if (showGripHint && !controlsVisible && !showInlineKeyboard) {
+            if (showGripHint && !state.remoteScreenLocked && !controlsVisible && !showInlineKeyboard) {
                 Text(
                     stringResource(R.string.session_controls_hint),
                     color = p.stageText,
@@ -540,35 +540,78 @@ fun SessionScreen(
                 )
             }
 
-            if (!controlsVisible && !state.warning.isNullOrBlank()) {
-                val warningShape = RoundedCornerShape(16.dp)
-                Row(
+            val showTopWarning = !controlsVisible && !state.warning.isNullOrBlank()
+            val showLockPill = state.remoteScreenLocked && state.permissions.keyboard && !showInlineKeyboard
+            if (showTopWarning || showLockPill) {
+                Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                        .padding(top = 42.dp, start = 16.dp, end = 16.dp)
-                        .widthIn(max = 520.dp)
-                        .clip(warningShape)
-                        .background(p.stageSurface.copy(alpha = 0.96f))
-                        .border(1.dp, p.stageAccent.copy(alpha = 0.55f), warningShape)
-                        .clickable { viewModel.consumeSessionWarning() }
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(
+                            top = when {
+                                controlsVisible -> 58.dp
+                                showTopWarning -> 42.dp
+                                else -> 18.dp
+                            },
+                            start = 16.dp,
+                            end = 16.dp,
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        Icons.Outlined.ErrorOutline,
-                        contentDescription = null,
-                        tint = p.stageAccent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = state.warning,
-                        color = p.stageText,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (showTopWarning) {
+                        val warningShape = RoundedCornerShape(16.dp)
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = 520.dp)
+                                .clip(warningShape)
+                                .background(p.stageSurface.copy(alpha = 0.96f))
+                                .border(1.dp, p.stageAccent.copy(alpha = 0.55f), warningShape)
+                                .clickable { viewModel.consumeSessionWarning() }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Outlined.ErrorOutline,
+                                contentDescription = null,
+                                tint = p.stageAccent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = state.warning.orEmpty(),
+                                color = p.stageText,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (showLockPill) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(p.stageSurface.copy(alpha = 0.96f))
+                                .border(1.dp, p.stageAccent, CircleShape)
+                                .clickable {
+                                    engine?.triggerSystemAction(InputMappings.SYSTEM_ACTION_REVEAL_PASSWORD_PROMPT)
+                                    controlsVisible = false
+                                    showInlineKeyboard = true
+                                    showGripHint = false
+                                    dockTouchSeq++
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Outlined.LockOpen, contentDescription = null, tint = p.stageAccent, modifier = Modifier.size(16.dp))
+                            Text(
+                                stringResource(R.string.session_reveal_password_box),
+                                color = p.stageText,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
                 }
             }
 

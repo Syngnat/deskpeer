@@ -263,6 +263,7 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(InputMappings.modifiers(forPlatform: "macos").first?.label, "Cmd")
         XCTAssertEqual(InputMappings.modifiers(forPlatform: "windows").first?.label, "Ctrl")
         let macStrip = InputMappings.quickStrip(forPlatform: "darwin")
+        XCTAssertTrue(macStrip.contains(where: { $0.modifiers.isEmpty && $0.key == "enter" }))
         XCTAssertTrue(macStrip.contains(where: { $0.modifiers == ["win"] && $0.key == "c" }))
         XCTAssertTrue(macStrip.contains(where: { $0.modifiers == ["win"] && $0.key == "tab" }))
         XCTAssertFalse(macStrip.contains(where: { $0.modifiers.contains("ctrl") || $0.key == "delete" }))
@@ -277,6 +278,8 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "linux", action: InputMappings.systemActionShowAllWindows)?.key, "win")
         XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "linux", action: InputMappings.systemActionShowDesktop)?.modifiers, ["win"])
         XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "linux", action: InputMappings.systemActionShowDesktop)?.key, "d")
+        XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "darwin", action: InputMappings.systemActionRevealPasswordPrompt)?.key, "enter")
+        XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionRevealPasswordPrompt)?.key, "enter")
         XCTAssertNil(InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: "unknown"))
         XCTAssertEqual(
             InputMappings.resolveSystemActionDispatch(
@@ -323,6 +326,17 @@ final class DeskPeerCoreTests: XCTestCase {
             """.utf8)
         )
         XCTAssertNil(legacyPerms.systemActions)
+        let encodedLockState = try Wire.encoder.encode(ControlMessage(type: Wire.controlScreenLockState, locked: true))
+        let decodedLockState = try Wire.decoder.decode(ControlMessage.self, from: encodedLockState)
+        XCTAssertEqual(decodedLockState.type, Wire.controlScreenLockState)
+        XCTAssertEqual(decodedLockState.locked, true)
+        let decodedUnlockState = try Wire.decoder.decode(
+            ControlMessage.self,
+            from: Data("""
+            {"type":"screen.lock_state","locked":false}
+            """.utf8)
+        )
+        XCTAssertEqual(decodedUnlockState.locked, false)
 
         let urls = ["turn:turn.syngnat.top:3478?transport=udp", "turns:turn.syngnat.top:5349?transport=tcp"]
         XCTAssertEqual(VideoCodecNegotiation.selectIceUrls(urls: urls, forceTurn: false), ["stun:stun.syngnat.top:3478"])

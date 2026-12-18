@@ -121,6 +121,7 @@ data class SessionUiState(
     val videoFrameSeen: Boolean = false,
     /** Remote cursor shape pushed by the host; `"text"` means an editable field. */
     val remoteCursorShape: String = "",
+    val remoteScreenLocked: Boolean = false,
     val packetsReceived: Long? = null,
     val framesReceived: Long? = null,
     val framesDecoded: Long? = null,
@@ -173,6 +174,7 @@ data class SessionChromeState(
     val quality: SessionQuality,
     /** Remote host cursor shape (`text` when the pointer is over an input field). */
     val remoteCursorShape: String = "",
+    val remoteScreenLocked: Boolean = false,
     val headlessMode: Boolean = false,
     val agentMode: Boolean = false,
     val shellMode: Boolean = false,
@@ -196,6 +198,7 @@ fun SessionUiState.toChromeState() = SessionChromeState(
     videoFrameSeen = videoFrameSeen,
     quality = quality,
     remoteCursorShape = remoteCursorShape,
+    remoteScreenLocked = remoteScreenLocked,
     headlessMode = headlessMode,
     agentMode = agentMode,
     shellMode = shellMode,
@@ -2095,6 +2098,12 @@ class SessionEngine(
                 val shape = message.cursor.orEmpty()
                 if (stateFlow.value.remoteCursorShape != shape) {
                     stateFlow.update { it.copy(remoteCursorShape = shape) }
+                }
+            }
+            Wire.CONTROL_SCREEN_LOCK_STATE -> {
+                val locked = message.locked == true
+                if (stateFlow.value.remoteScreenLocked != locked) {
+                    stateFlow.update { it.copy(remoteScreenLocked = locked) }
                 }
             }
             Wire.CONTROL_AGENT_MODE -> {

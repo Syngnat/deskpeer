@@ -364,6 +364,11 @@ func DisconnectConsoleSession(sessionID uint32) error {
 	return nil
 }
 
+func IsActiveConsoleLocked() bool {
+	locked, known := IsConsoleSessionLocked(windows.WTSGetActiveConsoleSessionId())
+	return known && locked
+}
+
 func IsSessionLocked() bool {
 	name, err := ActiveInputDesktopName()
 	if errors.Is(err, ErrSecureDesktopDenied) {

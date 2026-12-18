@@ -737,15 +737,34 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 			allWindowsSub := "View and switch all open remote windows."
 			showDesktopSub := "Minimize open windows to reveal the remote desktop."
 			cadSub := "Send system security attention sequence to remote PC."
+			revealSub := "Wake the lock screen and press Enter to reveal the password field."
+			canKey := cs.inputAllowed("key")
 			if !access.Keyboard {
 				allWindowsSub = "Permission off"
 				showDesktopSub = "Permission off"
 				cadSub = "Permission off"
+				revealSub = "Permission off"
+			} else if cs.localViewOnly.Load() {
+				allWindowsSub = "View only"
+				showDesktopSub = "View only"
+				cadSub = "View only"
+				revealSub = "View only"
+			}
+			if cs.isRemoteScreenLocked() {
+				sessionPopoverActionRow(
+					c, p, keySVG, "Show password box", revealSub,
+					remoteSystemActionHint(cs.targetPlatform, protocol.SystemActionRevealPasswordPrompt),
+					!canKey,
+					func() {
+						cs.actionsPopoverOpen = false
+						cs.sendRevealPasswordPrompt()
+					},
+				)
 			}
 			sessionPopoverActionRow(
 				c, p, allWindowsSVG, "Show All Windows", allWindowsSub,
 				remoteSystemActionHint(cs.targetPlatform, protocol.SystemActionShowAllWindows),
-				!access.Keyboard,
+				!canKey,
 				func() {
 					cs.actionsPopoverOpen = false
 					cs.sendShowAllWindows()
@@ -754,7 +773,7 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 			sessionPopoverActionRow(
 				c, p, showDesktopSVG, "Show Desktop", showDesktopSub,
 				remoteSystemActionHint(cs.targetPlatform, protocol.SystemActionShowDesktop),
-				!access.Keyboard,
+				!canKey,
 				func() {
 					cs.actionsPopoverOpen = false
 					cs.sendShowDesktop()
@@ -763,7 +782,7 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 			sessionPopoverActionRow(
 				c, p, shieldSVG, "Send Ctrl+Alt+Del", cadSub,
 				shortcutHintLabel(scPrefs, shortcutSendCtrlAltDel),
-				!access.Keyboard,
+				!canKey,
 				func() {
 					cs.actionsPopoverOpen = false
 					cs.sendCtrlAltDel()

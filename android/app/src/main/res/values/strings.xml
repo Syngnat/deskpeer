@@ -194,6 +194,7 @@
     <string name="session_orientation_locked">Rotation locked</string>
     <string name="session_tool_all_windows">All windows</string>
     <string name="session_tool_show_desktop">Show desktop</string>
+    <string name="session_reveal_password_box">Show password box</string>
     <string name="session_orientation_portrait">Portrait</string>
     <string name="session_orientation_landscape">Landscape</string>
     <string name="session_tool_left_click">Left</string>

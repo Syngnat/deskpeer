@@ -314,10 +314,14 @@ struct SessionView: View {
                 } else {
                     if let warning = state.warning, !warning.isEmpty {
                         collapsedWarningPill(message: warning)
-                    } else if showGripHint {
+                    } else if showGripHint && !(state.remoteScreenLocked && state.permissions.keyboard && !keyboardOpen) {
                         gripHintPill
                             .transition(.opacity)
                     }
+                }
+                if state.remoteScreenLocked && state.permissions.keyboard && !keyboardOpen {
+                    revealPasswordPromptPill
+                        .transition(.opacity)
                 }
 
                 Spacer()
@@ -638,6 +642,34 @@ struct SessionView: View {
                 .overlay(Capsule().stroke(p.stageBorder, lineWidth: 1))
         )
         .allowsHitTesting(false)
+    }
+
+    private var revealPasswordPromptPill: some View {
+        Button {
+            triggerHaptic(.light)
+            engine.triggerSystemAction(InputMappings.systemActionRevealPasswordPrompt)
+            controlsVisible = false
+            keyboardOpen = true
+            showGripHint = false
+            bumpDockActivity()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "lock.open")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(p.stageAccent)
+                Text(L10n.t("呼出密码框"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(p.stageText)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(
+                Capsule()
+                    .fill(p.stageSurface.opacity(0.96))
+                    .overlay(Capsule().stroke(p.stageAccent, lineWidth: 1))
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private var gripHintPill: some View {

@@ -245,6 +245,9 @@ type controllerSession struct {
 	remoteCursorUIAtomic     atomic.Int32
 	swapCmdCtrl              bool
 	sessionWinFocused        atomic.Bool
+	remoteScreenLocked       atomic.Bool
+	stageFocusPending        atomic.Bool
+	stageWasInteractive      atomic.Bool
 	winKeyHook               *winKeyHook
 	term                     *sessionTerminalState
 	agent                    *sessionAgentState
@@ -987,6 +990,8 @@ func (cs *controllerSession) handleControl(data []byte) {
 		if message.Locked != nil && !*message.Locked {
 			cs.unlockRelativeMouse()
 		}
+	case protocol.ControlScreenLockState:
+		cs.handleControlScreenLockState(message)
 	case protocol.ControlClipboardFilesOffer:
 		cs.handleControlClipboardFilesOffer(message)
 	case protocol.ControlClipboardFilesAccept:
@@ -1159,6 +1164,7 @@ func (a *app) sessionView(c *ui.Context) {
 						})
 					}
 				}
+				cs.render12TRemoteScreenLockBanner(c, p, stageStatus.Visible)
 			}
 			stageKey := "12t-stage-empty"
 			if cs != nil {

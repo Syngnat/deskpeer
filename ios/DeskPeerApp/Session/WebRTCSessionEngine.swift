@@ -44,6 +44,7 @@ public struct SessionUiState: Equatable, Sendable {
     public var videoFrameSeen: Bool = false
     /// Remote host cursor shape; `"text"` means the pointer is over an input field.
     public var remoteCursorShape: String = ""
+    public var remoteScreenLocked: Bool = false
     public var rttMs: Int?
     public var pathLabel: String = "P2P"
     public var controlReady: Bool = false
@@ -3046,6 +3047,14 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                 if self.state.remoteCursorShape != shape {
                     var next = self.state
                     next.remoteCursorShape = shape
+                    self.state = next
+                }
+            }
+            if msg.type == Wire.controlScreenLockState {
+                let locked = msg.locked == true
+                if self.state.remoteScreenLocked != locked {
+                    var next = self.state
+                    next.remoteScreenLocked = locked
                     self.state = next
                 }
             }

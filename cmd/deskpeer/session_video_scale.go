@@ -513,7 +513,7 @@ func (cs *controllerSession) renderVideoStageImage(c *ui.Context, interactive bo
 			Focusable().
 			AutoFocus().
 			TextCaret(cs.imeCaretRect(c))
-		if cs.relMouse.focusScreenPending.Swap(false) {
+		if cs.relMouse.focusScreenPending.Swap(false) || cs.consumeStageFocusPending(true) {
 			target.Focus(ui.FocusOptions{PreventScroll: true})
 		}
 		if cursor, ok := cs.activePointerCursor(); ok {
@@ -523,5 +523,7 @@ func (cs *controllerSession) renderVideoStageImage(c *ui.Context, interactive bo
 			return cs.handleInput(c, ev)
 		})
 		cs.renderIMEPreeditOverlay(c)
+	} else {
+		cs.consumeStageFocusPending(false)
 	}
 }

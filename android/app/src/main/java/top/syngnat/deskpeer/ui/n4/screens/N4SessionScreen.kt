@@ -279,7 +279,7 @@ fun N4SessionScreen(
                     )
                 }
 
-                if (showHint && !controlsVisible && !showKeyboard && state.warning.isNullOrBlank()) {
+                if (showHint && !state.remoteScreenLocked && !controlsVisible && !showKeyboard && state.warning.isNullOrBlank()) {
                     Text(
                         text = stringResource(R.string.session_controls_hint),
                         color = n4.stageText,
@@ -295,10 +295,10 @@ fun N4SessionScreen(
                     )
                 }
 
-                N4SessionWarningBanner(
-                    warning = state.warning,
-                    controlsVisible = controlsVisible,
-                    onDismiss = engine::clearWarning,
+                N4SessionTopAlerts(
+                    warning = state.warning, controlsVisible = controlsVisible, showLockPill = state.remoteScreenLocked && state.permissions.keyboard && !showKeyboard,
+                    onDismissWarning = engine::clearWarning,
+                    onRevealPasswordBox = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_REVEAL_PASSWORD_PROMPT); controlsVisible = false; showKeyboard = true; showHint = false; dockTouchSeq++ },
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
 
