@@ -51,6 +51,7 @@ struct SessionChromeSnapshot: Equatable {
     var videoFrameSeen: Bool
     /// Remote host cursor shape (`"text"` means the pointer is over an input field).
     var remoteCursorShape: String
+    var remoteScreenLocked: Bool
     var headlessMode: Bool
     var shellMode: Bool
     var agentMode: Bool
@@ -81,6 +82,7 @@ struct SessionChromeSnapshot: Equatable {
         self.frameHeight = s.frameHeight
         self.videoFrameSeen = s.videoFrameSeen
         self.remoteCursorShape = s.remoteCursorShape
+        self.remoteScreenLocked = s.remoteScreenLocked
         self.headlessMode = s.headlessMode
         self.shellMode = s.shellMode
         self.agentMode = s.agentMode

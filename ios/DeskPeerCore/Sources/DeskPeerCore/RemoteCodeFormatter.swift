@@ -34,6 +34,7 @@ public enum InputMappings {
     public static let keyboardCapabilities = ["screen", "input"]
     public static let systemActionShowAllWindows = "show_all_windows"
     public static let systemActionShowDesktop = "show_desktop"
+    public static let systemActionRevealPasswordPrompt = "reveal_password_prompt"
     public static let systemActionCooldownSeconds: TimeInterval = 0.35
 
     public enum SystemActionDispatch: Equatable, Sendable {
@@ -96,6 +97,8 @@ public enum InputMappings {
                 return Shortcut(label: "Super+D", modifiers: ["win"], key: "d")
             }
             return Shortcut(label: "Win+D", modifiers: ["win"], key: "d")
+        case systemActionRevealPasswordPrompt:
+            return Shortcut(label: "Enter", modifiers: [], key: "enter")
         default:
             return nil
         }
@@ -163,9 +166,10 @@ public enum InputMappings {
     public static func quickStrip(forPlatform platform: String) -> [Shortcut] {
         let esc = Shortcut(label: "Esc", modifiers: [], key: "escape")
         let tab = Shortcut(label: "Tab", modifiers: [], key: "tab")
+        let enter = Shortcut(label: "Enter", modifiers: [], key: "enter")
         if isMacPlatform(platform) {
             return [
-                esc, tab,
+                esc, tab, enter,
                 Shortcut(label: "Cmd+C", modifiers: ["win"], key: "c"),
                 Shortcut(label: "Cmd+V", modifiers: ["win"], key: "v"),
                 Shortcut(label: "Cmd+Tab", modifiers: ["win"], key: "tab"),

@@ -4,9 +4,11 @@ package input
 
 import (
 	"fmt"
+	"strings"
 	"unsafe"
 
 	"github.com/lxn/win"
+	"syngnat.top/deskpeer/internal/capture"
 )
 
 func buildWindowsSystemActionInputs(action string) ([]win.KEYBD_INPUT, error) {
@@ -39,6 +41,9 @@ func (w *windowsInjector) PerformSystemAction(action string) error {
 	inputs, err := buildWindowsSystemActionInputs(action)
 	if err != nil {
 		return err
+	}
+	if strings.EqualFold(strings.TrimSpace(action), ActionRevealPasswordPrompt) {
+		capture.WakeDisplay()
 	}
 	// Inject the entire chord (e.g. LWIN down, TAB down, TAB up, LWIN up) in one
 	// atomic SendInput batch on the active input desktop so concurrent mouse/key

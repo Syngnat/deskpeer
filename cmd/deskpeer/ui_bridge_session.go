@@ -76,6 +76,7 @@ type n4SessionCacheKey struct {
 	relMouseLocked         bool
 	gamepadOn              bool
 	directDisplay          bool
+	remoteScreenLocked     bool
 	fecEnabled             bool
 	nativeBackend          string
 }
@@ -223,6 +224,7 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		relMouseLocked:         cs.isRelativeMouseLocked(),
 		gamepadOn:              cs.isGamepadPassthroughEnabled(),
 		directDisplay:          cs.directDisplayActive(),
+		remoteScreenLocked:     cs.isRemoteScreenLocked(),
 		fecEnabled:             cs.nativeMedia.fecEnabled.Load(),
 		nativeBackend:          cs.nativeMediaBackendSnapshot(),
 	}
@@ -430,6 +432,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.RelativeMouseLocked = cs.isRelativeMouseLocked()
 	st.GamepadPassthrough = cs.isGamepadPassthroughEnabled()
 	st.DirectDisplayActive = cs.directDisplayActive()
+	st.RemoteScreenLocked = cs.isRemoteScreenLocked()
 	st.FECEnabled = cs.nativeMedia.fecEnabled.Load()
 	st.NativeMediaBackend = cs.nativeMediaBackendSnapshot()
 	st.FileDragOver = cs.fileDragOver.Load()
@@ -758,6 +761,11 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			if cs != nil {
 				cs.sendShowDesktop()
 				cs.closeAllSessionPopovers()
+			}
+		},
+		SendRevealPasswordPrompt: func() {
+			if cs != nil {
+				cs.sendRevealPasswordPrompt()
 			}
 		},
 		SendCtrlAltDel: func() {

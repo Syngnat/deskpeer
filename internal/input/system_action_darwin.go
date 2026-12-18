@@ -49,13 +49,23 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 	"unsafe"
+
+	"syngnat.top/deskpeer/internal/capture"
 )
 
 const (
 	darwinDockNotifyMissionControl = "com.apple.expose.awake"
 	darwinDockNotifyShowDesktop    = "com.apple.showdesktop.awake"
 	darwinMissionControlBinary     = "/System/Applications/Mission Control.app/Contents/MacOS/Mission Control"
+	darwinReturnKeycode            = uint16(36)
+	darwinRevealKeyHoldDuration    = 20 * time.Millisecond
+)
+
+var (
+	darwinRevealPasswordWakeFn = capture.WakeDisplay
+	darwinRevealKeyHoldFn      = func() { time.Sleep(darwinRevealKeyHoldDuration) }
 )
 
 func hasDarwinCoreDockSend() bool {
@@ -82,6 +92,20 @@ func darwinDockSpecForSystemAction(action string) (notification string, cliArgs 
 func (d *darwinInjector) PerformSystemAction(action string) error {
 	if err := d.checkAccessibility(); err != nil {
 		return err
+	}
+	if strings.EqualFold(strings.TrimSpace(action), ActionRevealPasswordPrompt) {
+		if darwinRevealPasswordWakeFn != nil {
+			darwinRevealPasswordWakeFn()
+		}
+		// Post plain hardware Return (kVK_Return = 36, flags = 0) so macOS
+		// lock screens showing "Touch ID or Enter Password" expand and focus
+		// the password field even if modifier keys were previously held.
+		d.postKey(darwinReturnKeycode, true, false, 0)
+		if darwinRevealKeyHoldFn != nil {
+			darwinRevealKeyHoldFn()
+		}
+		d.postKey(darwinReturnKeycode, false, false, 0)
+		return nil
 	}
 	notification, cliArgs, ok := darwinDockSpecForSystemAction(action)
 	if !ok {

@@ -347,6 +347,7 @@ struct DeskPeerCoreVerify {
         expect(InputMappings.modifiers(forPlatform: "windows").first?.label == "Ctrl", "Windows displays Ctrl first")
         expect(InputMappings.shortcuts(forPlatform: "linux").contains(where: { $0.label == "Ctrl+C" && $0.modifiers == ["ctrl"] && $0.key == "c" }), "Linux shortcut Ctrl+C")
         let macStrip = InputMappings.quickStrip(forPlatform: "darwin")
+        expect(macStrip.contains(where: { $0.modifiers.isEmpty && $0.key == "enter" }), "macOS quick strip includes Enter")
         expect(macStrip.contains(where: { $0.modifiers == ["win"] && $0.key == "c" }) && macStrip.contains(where: { $0.modifiers == ["win"] && $0.key == "v" }), "macOS quick strip uses Cmd+C / Cmd+V")
         expect(macStrip.contains(where: { $0.modifiers == ["win"] && $0.key == "tab" }), "macOS quick strip uses Cmd+Tab")
         expect(!macStrip.contains(where: { $0.modifiers.contains("ctrl") || $0.key == "delete" }), "macOS quick strip has no Ctrl/CAD combos")
@@ -379,6 +380,11 @@ struct DeskPeerCoreVerify {
                 InputMappings.systemActionFallbackShortcut(forPlatform: "linux", action: InputMappings.systemActionShowDesktop)?.modifiers == ["win"] &&
                 InputMappings.systemActionFallbackShortcut(forPlatform: "linux", action: InputMappings.systemActionShowDesktop)?.key == "d",
             "Linux fallback system actions"
+        )
+        expect(
+            InputMappings.systemActionFallbackShortcut(forPlatform: "darwin", action: InputMappings.systemActionRevealPasswordPrompt)?.key == "enter" &&
+                InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionRevealPasswordPrompt)?.key == "enter",
+            "reveal_password_prompt fallback is Enter across platforms"
         )
         expect(
             InputMappings.resolveSystemActionDispatch(
@@ -426,6 +432,14 @@ struct DeskPeerCoreVerify {
             from: Data(#"{"type":"permissions","permissions":{"screen":true,"mouse":true,"keyboard":true}}"#.utf8)
         )
         expect(legacyPermsMsg.systemActions == nil, "ControlMessage decodes legacy permissions without system_actions")
+        let lockStateData = try Wire.encoder.encode(ControlMessage(type: Wire.controlScreenLockState, locked: true))
+        let decodedLockState = try Wire.decoder.decode(ControlMessage.self, from: lockStateData)
+        expect(decodedLockState.type == Wire.controlScreenLockState && decodedLockState.locked == true, "ControlMessage roundtrips screen.lock_state")
+        let decodedUnlockState = try Wire.decoder.decode(
+            ControlMessage.self,
+            from: Data(#"{"type":"screen.lock_state","locked":false}"#.utf8)
+        )
+        expect(decodedUnlockState.locked == false, "ControlMessage decodes screen.lock_state false")
         let hwCapsAccept = try Wire.decoder.decode(
             SessionAcceptPayload.self,
             from: Data(#"{"accepted":true,"video_codecs":["hevc","av1","h264"],"video_caps":{"hevc_444":true,"h264_high":true,"hardware_encoders":["hevc","h264"]}}"#.utf8)

@@ -104,8 +104,14 @@ func TestLiveSessionHandleSystemActionPermissionsAndPause(t *testing.T) {
 	waitAction(protocol.SystemActionShowAllWindows)
 	sendAction(protocol.SystemActionShowDesktop)
 	waitAction(protocol.SystemActionShowDesktop)
-	if got := spy.snapshotActions(); !reflect.DeepEqual(got, []string{protocol.SystemActionShowAllWindows, protocol.SystemActionShowDesktop}) {
-		t.Fatalf("performed actions = %#v, want [show_all_windows show_desktop]", got)
+	sendAction(protocol.SystemActionRevealPasswordPrompt)
+	waitAction(protocol.SystemActionRevealPasswordPrompt)
+	if got := spy.snapshotActions(); !reflect.DeepEqual(got, []string{
+		protocol.SystemActionShowAllWindows,
+		protocol.SystemActionShowDesktop,
+		protocol.SystemActionRevealPasswordPrompt,
+	}) {
+		t.Fatalf("performed actions = %#v, want [show_all_windows show_desktop reveal_password_prompt]", got)
 	}
 
 	// Paused by host -> blocked.
@@ -129,8 +135,8 @@ func TestLiveSessionHandleSystemActionPermissionsAndPause(t *testing.T) {
 	spy.setErr(errors.New("boom"))
 	sendAction(protocol.SystemActionShowDesktop)
 	waitAction(protocol.SystemActionShowDesktop)
-	if got := spy.snapshotActions(); len(got) != 3 {
-		t.Fatalf("expected 3 performed actions, got %#v", got)
+	if got := spy.snapshotActions(); len(got) != 4 {
+		t.Fatalf("expected 4 performed actions, got %#v", got)
 	}
 }
 

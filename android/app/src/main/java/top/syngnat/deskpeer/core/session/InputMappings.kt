@@ -5,6 +5,7 @@ object InputMappings {
 
     const val SYSTEM_ACTION_SHOW_ALL_WINDOWS = "show_all_windows"
     const val SYSTEM_ACTION_SHOW_DESKTOP = "show_desktop"
+    const val SYSTEM_ACTION_REVEAL_PASSWORD_PROMPT = "reveal_password_prompt"
     const val SYSTEM_ACTION_COOLDOWN_MS = 350L
 
     enum class SystemActionDispatch {
@@ -63,6 +64,7 @@ object InputMappings {
                 isLinuxPlatform(platform) -> Shortcut("Super+D", listOf("win"), "d")
                 else -> Shortcut("Win+D", listOf("win"), "d")
             }
+            SYSTEM_ACTION_REVEAL_PASSWORD_PROMPT -> Shortcut("Enter", emptyList(), "enter")
             else -> null
         }
 
@@ -89,6 +91,7 @@ object InputMappings {
      */
     private val esc = Shortcut("Esc", emptyList(), "escape")
     private val tab = Shortcut("Tab", emptyList(), "tab")
+    private val enter = Shortcut("Enter", emptyList(), "enter")
     private val ctrlAltDel = Shortcut("Ctrl+Alt+Del", listOf("ctrl", "alt"), "delete")
 
     private val macModifierChips = listOf("Cmd" to "win", "Ctrl" to "ctrl", "Opt" to "alt", "Shift" to "shift")
@@ -120,6 +123,7 @@ object InputMappings {
     private val macQuickStrip = listOf(
         esc,
         tab,
+        enter,
         Shortcut("Cmd+C", listOf("win"), "c"),
         Shortcut("Cmd+V", listOf("win"), "v"),
         Shortcut("Cmd+Tab", listOf("win"), "tab"),
