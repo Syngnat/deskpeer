@@ -37,10 +37,14 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 					ui.Scroll(c).WidthPercent(100).MaxHeight(640).Children(func() {
 						ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
 							ui.Text(c, act.Translate("Remote actions")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
-							kit.KeycapButton(c, tok, act.Translate("Show All Windows"), kit.ButtonOpts{Icon: icons.AllWindows, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendShowAllWindows)
-							kit.KeycapButton(c, tok, act.Translate("Show Desktop"), kit.ButtonOpts{Icon: icons.ShowDesktop, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendShowDesktop)
-							kit.KeycapButton(c, tok, "Ctrl + Alt + Del", kit.ButtonOpts{Icon: icons.Keyboard, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendCtrlAltDel)
-							kit.KeycapButton(c, tok, act.Translate("Lock remote screen"), kit.ButtonOpts{Icon: icons.Lock, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendLockScreen)
+							canKey := st.KeyboardAllowed && !st.LocalViewOnly
+							if st.RemoteScreenLocked {
+								kit.PrimaryButton(c, tok, act.Translate("Show password box"), kit.ButtonOpts{Icon: icons.Key, FullWidth: true, Height: 34, Disabled: !canKey, ReduceMotion: reduceMotion}, act.SendRevealPasswordPrompt)
+							}
+							kit.KeycapButton(c, tok, act.Translate("Show All Windows"), kit.ButtonOpts{Icon: icons.AllWindows, FullWidth: true, Height: 34, Disabled: !canKey, ReduceMotion: reduceMotion}, act.SendShowAllWindows)
+							kit.KeycapButton(c, tok, act.Translate("Show Desktop"), kit.ButtonOpts{Icon: icons.ShowDesktop, FullWidth: true, Height: 34, Disabled: !canKey, ReduceMotion: reduceMotion}, act.SendShowDesktop)
+							kit.KeycapButton(c, tok, "Ctrl + Alt + Del", kit.ButtonOpts{Icon: icons.Keyboard, FullWidth: true, Height: 34, Disabled: !canKey, ReduceMotion: reduceMotion}, act.SendCtrlAltDel)
+							kit.KeycapButton(c, tok, act.Translate("Lock remote screen"), kit.ButtonOpts{Icon: icons.Lock, FullWidth: true, Height: 34, Disabled: !canKey, ReduceMotion: reduceMotion}, act.SendLockScreen)
 							kit.ToggleRow(c, tok, act.Translate("Clipboard sync"), "", st.ClipboardSync, false, reduceMotion, act.ToggleClipboardSync)
 							if st.SwapCmdCtrlVisible {
 								kit.ToggleRow(c, tok, act.Translate("Cmd↔Ctrl"), act.Translate("Swap Command and Control keys across macOS and Windows/Linux."), st.SwapCmdCtrl, false, reduceMotion, act.ToggleSwapCmdCtrl)

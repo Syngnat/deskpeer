@@ -344,6 +344,7 @@ func (a *app) activateSessionTab(id string) {
 	prev := a.session
 	if prev != nil && prev != next {
 		prev.activeTab.Store(false)
+		prev.stageWasInteractive.Store(false)
 		prev.hideNativePresenter()
 		prev.sessionWinFocused.Store(false)
 		prev.bitrateSliderDirty = false
@@ -362,6 +363,9 @@ func (a *app) activateSessionTab(id string) {
 	next.applyEffectiveAudioMute()
 	if focused && !next.isNonDesktopMode() {
 		next.wakeClipboardSync()
+	}
+	if !next.isNonDesktopMode() && !next.isFileManagerOpen() {
+		next.stageFocusPending.Store(true)
 	}
 	if next.isShellMode() && next.term != nil {
 		next.term.mu.Lock()

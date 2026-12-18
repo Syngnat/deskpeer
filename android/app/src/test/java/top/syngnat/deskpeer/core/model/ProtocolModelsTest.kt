@@ -129,6 +129,18 @@ class ProtocolModelsTest {
             """{"type":"permissions","permissions":{"screen":true,"mouse":true,"keyboard":true}}""",
         )
         assertEquals(null, legacyPerms.systemActions)
+
+        val lockStateJson = Wire.json.encodeToString(
+            ControlMessage.serializer(),
+            ControlMessage(type = Wire.CONTROL_SCREEN_LOCK_STATE, locked = true),
+        )
+        val decodedLockState = Wire.json.decodeFromString<ControlMessage>(lockStateJson)
+        assertEquals(Wire.CONTROL_SCREEN_LOCK_STATE, decodedLockState.type)
+        assertEquals(true, decodedLockState.locked)
+        val decodedUnlockState = Wire.json.decodeFromString<ControlMessage>(
+            """{"type":"screen.lock_state","locked":false}""",
+        )
+        assertEquals(false, decodedUnlockState.locked)
     }
 
     @Test fun iceCredentialsAndSessionRequestDecodeTurnNodesAndTurnHost() {

@@ -6,8 +6,9 @@ import (
 )
 
 const (
-	ActionShowAllWindows = "show_all_windows"
-	ActionShowDesktop    = "show_desktop"
+	ActionShowAllWindows       = "show_all_windows"
+	ActionShowDesktop          = "show_desktop"
+	ActionRevealPasswordPrompt = "reveal_password_prompt"
 )
 
 // SystemActionPerformer executes high-level OS desktop actions (such as
@@ -62,6 +63,11 @@ func SystemActionKeySequence(platform, action string) ([]Event, bool) {
 			mods = []string{"win"}
 			key = "d"
 		}
+	case ActionRevealPasswordPrompt:
+		// Return/Enter wakes and reveals the password box on macOS Touch ID
+		// lock screens (without inserting characters or sleeping the display)
+		// and dismisses the Windows/Linux lock curtain.
+		key = "enter"
 	default:
 		return nil, false
 	}

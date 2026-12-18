@@ -79,6 +79,7 @@ object Wire {
     const val CONTROL_CLIPBOARD_FILES_PULL = "clipboard.files.pull"
     const val CONTROL_MOUSE_LOCK = "mouse_lock"
     const val CONTROL_CURSOR_SHAPE = "cursor.shape"
+    const val CONTROL_SCREEN_LOCK_STATE = "screen.lock_state"
     const val CONTROL_VIDEO_STATS = "video.stats"
     const val CONTROL_LOCK_ON_DISCONNECT = "session.lock_on_disconnect"
     const val ERROR_CODE_AGENT_CLI = "agent_cli_failed"

@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.1.39
+
+### 中文
+
+- **新增**：远控锁屏电脑（尤其是提示触控 ID 或输入密码的 macOS 锁屏界面）时，全端会自动识别锁屏状态，并提供一键「呼出密码框」入口，解锁后自动收起。
+- **优化**：桌面端连入或切换回锁屏会话标签后，画布会自动接管焦点，直接按键盘 Enter 即可快速呼出密码输入框并继续输入密码，无需先用鼠标点击画面。
+- **优化**：Android 与 iOS 手机端在远端锁屏时会在画面顶部浮出「呼出密码框」按钮，轻点即可一步唤起远端密码输入框并打开手机键盘，同时在 Mac 快捷条补充了常用 Enter 键。
+- **修复**：桌面端开启「仅查看」模式时，同步禁用并拦截所有远端系统动作与「呼出密码框」按钮，避免意外向被控端发送按键。
+
+#### 技术细节
+
+- 跨端锁屏状态同步与系统动作：`internal/protocol/datachannel.go`、Android `ProtocolModels.kt` 与 iOS `ProtocolModels.swift` 新增 `ControlScreenLockState`（`screen.lock_state`，复用可选 `locked` 字段兼容旧端）及 `SystemActionRevealPasswordPrompt`（`reveal_password_prompt`，旧版 Agent 自动回退发送 `Enter`）。
+- 被控端检测与硬件按键注入：`internal/agentapp/screen_lock_sync.go` 以 `sync.Once` 幂等轮询锁屏状态并按变更推送——macOS 单次查询 `capture.ScreenLocked()`（`CGSSessionScreenIsLocked`），Windows 经新增 `winlock.IsActiveConsoleLocked()` 仅读取 WTS 会话锁标志以规避 UAC `Winlogon` 安全桌面误报；`internal/input/system_action_darwin.go` 先调用 `capture.WakeDisplay()` 再以 `flags=0` 投递 20ms 保持时长的硬件 `Return`（`CGKeyCode 36`），Windows 在 `system_action_windows.go` 同步调用 `WakeDisplay()` 后发送 `VK_RETURN`。
+- 桌面端（12T / N4）焦点与仅查看防线：新增 `cmd/deskpeer/session_screen_lock.go` 与 `cmd/deskpeer/ui_n4/session/lock_banner.go`，在 `session_video_scale.go` 首帧进入可交互态、点击「呼出密码框」按钮及 `session_manager.go` `activateSessionTab` 切回桌面标签时主动交接画布焦点；`session_system_actions.go` 改用 `inputAllowed("key")` 统一拦阻 `localViewOnly` 与无键盘权限态，并同步置灰 12T/N4 提示条及操作菜单按钮。
+- 移动端（Android / iOS，12T / N4）浮出按钮与无重叠排布：Android 新增 `N4SessionTopAlerts`（`N4ScreenLockPrompt.kt`）与 12T 单列顶栏容器避免多行警告与胶囊重叠；iOS 将锁屏胶囊合入 `N4SessionWarningBanner` 顶栏 `VStack`（保持 iOS 16 兼容与 `≤ 10` 子项）并同步 legacy `SessionView`；双端点击胶囊均显式执行 `reveal_password_prompt` 并打开系统键盘（遵守 L-179），同时在 `macQuickStrip` 补充 `Enter` 并补齐三端中英文资源与单元测试。
+
+### English
+
+- **New**: Remote sessions detect locked hosts (including macOS Touch ID / Enter Password lock screens) and show a quick "Show password box" action across desktop and mobile that hides once unlocked.
+- **Improved**: Desktop sessions automatically focus the remote canvas on the first frame and when switching back to a locked tab, so pressing Enter reveals the password box without clicking first.
+- **Improved**: Android and iOS float a "Show password box" pill while the host is locked—one tap reveals the remote password field and opens the mobile keyboard, and Enter is now on the Mac shortcut strip.
+- **Fixed**: Desktop View-only mode now blocks and disables remote system actions and the "Show password box" button so watch-only sessions cannot accidentally send keystrokes.
+
+#### Technical Details
+
+- Cross-platform protocol & action: added `ControlScreenLockState` (`screen.lock_state`, reusing optional `locked`) and `SystemActionRevealPasswordPrompt` (`reveal_password_prompt`, falling back to `Enter` on legacy agents) across Go (`internal/protocol/datachannel.go`), Android (`ProtocolModels.kt` / `InputMappings.kt`), and iOS (`ProtocolModels.swift` / `RemoteCodeFormatter.swift`).
+- Host lock polling & input injection: added `internal/agentapp/screen_lock_sync.go` guarded by `screenLockSyncOnce`—macOS polls `capture.ScreenLocked()` once per tick, Windows queries WTS session lock state via `winlock.IsActiveConsoleLocked()` so UAC `Winlogon` prompts are not misclassified as lock screens; `internal/input/system_action_darwin.go` wakes the display and posts a clean `flags=0` hardware `Return` (`CGKeyCode 36`) with a 20ms hold, and `system_action_windows.go` wakes before `VK_RETURN`.
+- Desktop (12T / N4) focus & view-only guards: added `cmd/deskpeer/session_screen_lock.go` and `cmd/deskpeer/ui_n4/session/lock_banner.go`, wired canvas focus handoff on first interactive frame, reveal-button click, and `activateSessionTab`, and switched `triggerRemoteSystemAction` to `inputAllowed("key")` while disabling 12T/N4 actions during `localViewOnly`.
+- Mobile (Android / iOS, 12T / N4) prompt & layout: stacked top warnings and the lock-screen pill in a single vertical container on Android (`N4SessionTopAlerts` / `SessionScreen.kt`) and iOS (`N4SessionWarningBanner` / `SessionView.swift`) to avoid overlap, opened the IME only on explicit pill tap (preserving L-179), added `Enter` to `macQuickStrip`, and updated localizations and unit tests.
+
 ## 0.1.38
 
 ### 中文

@@ -254,13 +254,12 @@ func renderToolbarToggleButton(c *ui.Context, tok styles.Tokens, label string, i
 }
 
 func renderAlertBanners(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
-	_ = act
-	_ = reduceMotion
 	if st.UIPIWarningText != "" {
 		ui.Box(c).WidthPercent(100).Padding(0, 12, 8, 12).Shrink(0).Children(func() {
 			kit.Banner(c, tok, icons.ShieldAlert, st.UIPIWarningText, "", styles.ToneWarning, nil)
 		})
 	}
+	renderScreenLockBanner(c, tok, st, act, reduceMotion)
 }
 
 func renderWaitingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {

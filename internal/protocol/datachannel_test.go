@@ -61,7 +61,7 @@ func TestControlCursorRoundTrip(t *testing.T) {
 }
 
 func TestControlSystemActionAndPermissionsRoundTrip(t *testing.T) {
-	if !IsValidSystemAction(SystemActionShowAllWindows) || !IsValidSystemAction(SystemActionShowDesktop) {
+	if !IsValidSystemAction(SystemActionShowAllWindows) || !IsValidSystemAction(SystemActionShowDesktop) || !IsValidSystemAction(SystemActionRevealPasswordPrompt) {
 		t.Fatal("expected built-in system actions to be valid")
 	}
 	if IsValidSystemAction("unknown") {
@@ -96,7 +96,10 @@ func TestControlSystemActionAndPermissionsRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(permPayload, &gotPerm); err != nil {
 		t.Fatal(err)
 	}
-	if len(gotPerm.SystemActions) != 2 || gotPerm.SystemActions[0] != SystemActionShowAllWindows || gotPerm.SystemActions[1] != SystemActionShowDesktop {
+	if len(gotPerm.SystemActions) != 3 ||
+		gotPerm.SystemActions[0] != SystemActionShowAllWindows ||
+		gotPerm.SystemActions[1] != SystemActionShowDesktop ||
+		gotPerm.SystemActions[2] != SystemActionRevealPasswordPrompt {
 		t.Fatalf("decoded system_actions = %#v", gotPerm.SystemActions)
 	}
 
@@ -125,6 +128,26 @@ func TestControlLockOnDisconnectRoundTrip(t *testing.T) {
 	}
 	if got.Type != ControlLockOnDisconnect || got.Enabled == nil || !*got.Enabled {
 		t.Fatalf("decoded lock_on_disconnect = %#v", got)
+	}
+}
+
+func TestControlScreenLockStateRoundTrip(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		locked := want
+		raw, err := json.Marshal(ControlMessage{
+			Type:   ControlScreenLockState,
+			Locked: &locked,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got ControlMessage
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Type != ControlScreenLockState || got.Locked == nil || *got.Locked != want {
+			t.Fatalf("decoded screen.lock_state = %#v, want locked=%v", got, want)
+		}
 	}
 }
 

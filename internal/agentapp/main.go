@@ -270,6 +270,7 @@ type liveSession struct {
 	startOnce            sync.Once
 	videoErrorOnce       sync.Once
 	hostPresenceOnce     sync.Once
+	screenLockSyncOnce   sync.Once
 	autoUnlockOnce       sync.Once
 	trusted              bool
 	headless             bool
@@ -1713,6 +1714,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 				return
 			}
 			s.sendMonitors()
+			s.startScreenLockSync()
 			time.AfterFunc(videoSettingsStartFallback, func() {
 				select {
 				case <-s.done:

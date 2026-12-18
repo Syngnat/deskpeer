@@ -272,6 +272,7 @@
 "显示器 %ld" = "Display %ld";
 "显示悬浮虚拟鼠标按键" = "Show floating mouse buttons";
 "显示桌面" = "Show desktop";
+"呼出密码框" = "Show password box";
 "暂不支持远程控制手机/平板端" = "Remote control of phones / tablets is not supported yet";
 "暂未获取到目标电脑的可用 Shell 列表。" = "No available shells received from the remote PC yet.";
 "暂无历史会话" = "No recent sessions";

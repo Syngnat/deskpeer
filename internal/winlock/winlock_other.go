@@ -44,6 +44,10 @@ func DisconnectConsoleSession(_ uint32) error {
 	return ErrUnsupported
 }
 
+func IsActiveConsoleLocked() bool {
+	return false
+}
+
 func IsSessionLocked() bool {
 	return false
 }

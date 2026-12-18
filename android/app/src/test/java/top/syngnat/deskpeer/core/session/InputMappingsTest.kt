@@ -32,6 +32,12 @@ class InputMappingsTest {
         assertEquals(listOf("win"), linuxDesktop?.modifiers)
         assertEquals("d", linuxDesktop?.key)
 
+        for (platform in listOf("darwin", "macos", "windows", "linux")) {
+            val reveal = InputMappings.systemActionFallbackShortcut(platform, InputMappings.SYSTEM_ACTION_REVEAL_PASSWORD_PROMPT)
+            assertEquals(emptyList<String>(), reveal?.modifiers)
+            assertEquals("enter", reveal?.key)
+        }
+
         assertNull(InputMappings.systemActionFallbackShortcut("windows", "unknown"))
     }
 
@@ -60,6 +66,7 @@ class InputMappingsTest {
     @Test fun macQuickStripUsesCommandShortcutsInsteadOfWindowsCombos() {
         for (platform in listOf("darwin", "macos", " Darwin ")) {
             val strip = InputMappings.quickStrip(platform)
+            assertTrue("$platform Enter", strip.has(emptyList(), "enter"))
             assertTrue("$platform Cmd+C", strip.has(listOf("win"), "c"))
             assertTrue("$platform Cmd+V", strip.has(listOf("win"), "v"))
             assertTrue("$platform Cmd+Tab", strip.has(listOf("win"), "tab"))

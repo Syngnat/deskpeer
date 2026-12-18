@@ -114,6 +114,7 @@ type SessionState struct {
 	DirectDisplayActive      bool
 	FECEnabled               bool
 	NativeMediaBackend       string
+	RemoteScreenLocked       bool
 	FileDragOver             bool
 }
 
@@ -151,6 +152,7 @@ type SessionActions struct {
 	ToggleGamepad             func(bool)
 	SendShowAllWindows        func()
 	SendShowDesktop           func()
+	SendRevealPasswordPrompt  func()
 	SendCtrlAltDel            func()
 	SendLockScreen            func()
 	SendFile                  func()
@@ -290,6 +292,9 @@ func (a *SessionActions) fillControlActionDefaults() {
 	}
 	if a.SendShowDesktop == nil {
 		a.SendShowDesktop = func() {}
+	}
+	if a.SendRevealPasswordPrompt == nil {
+		a.SendRevealPasswordPrompt = func() {}
 	}
 	if a.SendCtrlAltDel == nil {
 		a.SendCtrlAltDel = func() {}
