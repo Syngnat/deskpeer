@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.42
+
+### 中文
+
+- **修复**：修复切换其他应用再回到 DeskPeer 前台后容易出现 0 FPS 卡顿、需等待十余秒才恢复的问题。
+- **修复**：修复 P2P 直连使用 VP9、VP8 或低码率软件编码时，网络抖动丢包可能触发长达 14–20 秒等待关键帧冻帧的问题。
+- **优化**：macOS 控制端在后台运行实时会话时不再被系统限频或合并网络定时器，窗口回到前台时可立即刷新最新画面并加速恢复。
+
+#### 技术细节
+
+- 全软编 P2P 5 秒周期关键帧（`L-193`）：`internal/agentapp/video_policy.go` 新增 `periodicKeyframeInterval` 与 `videoEncoderArgsWithTransport`，并接入 `video_raw_args.go` 及 `video_rtp_{windows,darwin,linux}.go` 按 `!isTightRelayPacingForCap` 传参，使 `libvpx-vp9`、`libvpx`、`libsvtav1`、`libaom-av1` 在 P2P / 宽带 TURN 下即使 ABR 降至 `<= 4.8 Mbps`（如 `1.7 Mbps`）也保持 5 秒周期 GOP（窄带 TURN 保留 20 秒 GOP 防呼吸效应），彻底消除与 20 秒 `rtcpSoftwareKeyframeRestartCooldown` 叠加导致的 14–20 秒 0 FPS 死区。
+- macOS 控制端后台防限频与回焦恢复：新增 `internal/mediaexec/realtime_darwin.go`（`BeginRealtimeMedia` 按引用计数持有 `NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical`）；`cmd/deskpeer/session_video_rtp.go` 与 `win_keyhook_logic.go` 在失焦时放宽 RTP 重排窗口至 `[250ms, 400ms]`、将停滞恢复下限提至 `250ms`，并在 `onSessionWindowFocus` 调用 `nudgeVideoOnFocus` 立即触发待绘制帧重绘与限流 PLI。
+
+### English
+
+- **Fixed**: Switching away to another app and returning to DeskPeer no longer stalls at 0 FPS for 10+ seconds before recovering.
+- **Fixed**: P2P sessions using software VP9, VP8, or stepped-down bitrates no longer freeze for 14–20 seconds waiting for a keyframe after packet gaps.
+- **Improved**: The macOS desktop viewer now stays off background timer coalescing and CPU throttling during active sessions and refreshes immediately when refocused.
+
+#### Technical Details
+
+- Uniform 5s P2P software GOP (`L-193`): added `periodicKeyframeInterval` and `videoEncoderArgsWithTransport` in `internal/agentapp/video_policy.go`, wired through `video_raw_args.go` and `video_rtp_{windows,darwin,linux}.go` using `!isTightRelayPacingForCap` so `libvpx-vp9`, `libvpx`, `libsvtav1`, and `libaom-av1` keep a 5s periodic GOP on P2P and wide TURN even when ABR steps below `4.8 Mbps` (keeping 20s GOP on narrow TURN).
+- macOS realtime media activity & focus recovery: added `internal/mediaexec/realtime_darwin.go` holding refcounted `NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical` in `BeginRealtimeMedia`; widened unfocused RTP reorder timeout to `[250ms, 400ms]` and stalled P2P reorder floor to `250ms` in `cmd/deskpeer/session_video_rtp.go`; added `nudgeVideoOnFocus` in `onSessionWindowFocus` to immediately flush staged redraws and request a rate-limited PLI when waiting for a keyframe.
+
 ## 0.1.41
 
 ### 中文

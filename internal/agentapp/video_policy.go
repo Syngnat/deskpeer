@@ -684,18 +684,33 @@ func videoEncoderArgsWithChroma(codec protocol.VideoCodec, encoder string, bitra
 	return videoEncoderArgsWithDimensions(codec, encoder, 0, bitrate, fps, chroma444)
 }
 
+func periodicKeyframeInterval(encoder string, fps int, narrowTurn bool) int {
+	if !narrowTurn && isSoftwareVideoEncoder(encoder) {
+		return min(max(fps*5, 150), 600)
+	}
+	return min(max(fps*20, 600), 2400)
+}
+
 // videoEncoderArgsWithDimensions builds FFmpeg encoder arguments strictly for
 // royalty-free codecs (AV1 / VP9 / VP8 -> IVF). Under Route B, H.264 and HEVC
 // execute exclusively via internal/media native OS/GPU APIs and are refused here.
 func videoEncoderArgsWithDimensions(codec protocol.VideoCodec, encoder string, width, bitrate, fps int, chroma444 bool) []string {
+	return videoEncoderArgsWithTransport(codec, encoder, width, bitrate, fps, chroma444, bitrate <= narrowTurnEncoderBitrateCeiling)
+}
+
+// videoEncoderArgsWithTransport builds FFmpeg encoder arguments with explicit
+// transport awareness so P2P/wide-TURN software streams keep a 5s periodic GOP
+// even when ABR steps bitrate below narrowTurnEncoderBitrateCeiling (<= 4.8 Mbps),
+// avoiding 14-20s 0 fps dead zones inside the 20s software restart cooldown.
+func videoEncoderArgsWithTransport(codec protocol.VideoCodec, encoder string, width, bitrate, fps int, chroma444, narrowTurn bool) []string {
 	if codec == protocol.VideoCodecHEVC || codec == protocol.VideoCodecH264 || isProhibitedFFmpegEncoder(encoder) {
 		return nil
 	}
-	// 20-second periodic GOP (600 frames at 30fps, 1200 at 60fps, 2400 at 120fps)
-	// eliminates 5-second periodic keyframe blur breathing on narrow TURN relays
-	// and cuts large P2P VP9 4:4:4 keyframe spikes by 4x; 8192-packet NACK +
-	// 3-PLI recovery (~4s) still recover unrecoverable packet loss cleanly.
-	keyframe := min(max(fps*20, 600), 2400)
+	// Use a 5s periodic GOP on P2P / wide TURN for all software encoders
+	// (libvpx-vp9, libvpx, libsvtav1, libaom-av1) because they cannot issue
+	// in-place ForceIDR and are gated by a 20s PLI restart cooldown. Keep 20s
+	// periodic GOP on narrow TURN relays to prevent keyframe blur breathing.
+	keyframe := periodicKeyframeInterval(encoder, fps, narrowTurn)
 	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
 	strictCBR := false
@@ -842,20 +857,10 @@ func videoEncoderArgsWithDimensions(codec protocol.VideoCodec, encoder string, w
 	}
 	if encoder == "libsvtav1" {
 		svtBitrate := min(bitrate, maxP2PVideoBitrateBps)
-		svtKeyframe := keyframe
-		if bitrate > narrowTurnEncoderBitrateCeiling {
-			// Software SVT-AV1 cannot issue in-place ForceIDR and is gated by a
-			// 20s PLI restart cooldown; a 20s nominal GOP (28s at 64/90 fps) left
-			// controllers frozen at 0 fps for the entire 20s cooldown when a
-			// recovery keyframe missed over WAN. Use a 5s periodic GOP on P2P /
-			// wide TURN while keeping 20s on narrow TURN (<= 4.8 Mbps) to avoid
-			// keyframe breathing (L-165).
-			svtKeyframe = min(max(fps*5, 150), 600)
-		}
 		return append(args,
 			"-b:v", strconv.Itoa(svtBitrate),
-			"-g", strconv.Itoa(svtKeyframe),
-			"-keyint_min", strconv.Itoa(svtKeyframe),
+			"-g", strconv.Itoa(keyframe),
+			"-keyint_min", strconv.Itoa(keyframe),
 			"-bf", "0",
 			"-flush_packets", "1",
 			"-f", "ivf",

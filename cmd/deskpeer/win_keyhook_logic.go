@@ -268,6 +268,7 @@ func (cs *controllerSession) onSessionWindowFocus() {
 	}
 	cs.sessionWinFocused.Store(true)
 	cs.wakeClipboardSync()
+	cs.nudgeVideoOnFocus()
 }
 
 func (cs *controllerSession) onSessionWindowBlur() {

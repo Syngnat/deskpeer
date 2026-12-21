@@ -184,7 +184,7 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		"-color_trc bt709",
 		"-colorspace bt709",
 		"-color_range tv",
-		"-g 1200",
+		"-g 300",
 	} {
 		if !strings.Contains(vp9, want) {
 			t.Fatalf("VP9 encoder args missing %q: %s", want, vp9)
@@ -216,7 +216,7 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		"-minrate 12000000",
 		"-maxrate 12000000",
 		"-bufsize 6000000",
-		"-g 1200",
+		"-g 300",
 	} {
 		if !strings.Contains(vp8, want) {
 			t.Fatalf("VP8 encoder args missing %q: %s", want, vp8)
@@ -269,8 +269,8 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		t.Fatalf("ivfStampQueueCapacity = %d, want <= 2 to prevent deep FIFO hover lag", ivfStampQueueCapacity)
 	}
 	vp9At120 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 16_000_000, 120), " ")
-	if !strings.Contains(vp9At120, "-g 2400") || !strings.Contains(vp9At120, "-keyint_min 2400") {
-		t.Fatalf("VP9 120fps encoder args missing 20s keyframe interval (-g 2400): %s", vp9At120)
+	if !strings.Contains(vp9At120, "-g 600") || !strings.Contains(vp9At120, "-keyint_min 600") {
+		t.Fatalf("VP9 120fps encoder args missing 5s keyframe interval (-g 600): %s", vp9At120)
 	}
 	av1At120 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 120), " ")
 	if !strings.Contains(av1At120, "-g 600") || !strings.Contains(av1At120, "-keyint_min 600") || !strings.Contains(av1At120, "-preset 11") || !strings.Contains(av1At120, "rtc=1:") || !strings.Contains(av1At120, "scm=0:pred-struct=1:fast-decode=1:tile-columns=2:tile-rows=1:") || !strings.Contains(av1At120, "buf-sz=1000:") || !strings.Contains(av1At120, "max-intra-bitrate-pct=200:") || !strings.Contains(av1At120, "fps-num=120:fps-denom=1") {

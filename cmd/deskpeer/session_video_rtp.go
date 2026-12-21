@@ -793,24 +793,17 @@ func (cs *controllerSession) feedVideoRTPStream(
 	}
 	reorderTimeout := func() time.Duration {
 		coldStart := !cs.firstFrameReady.Load() && !cs.startedAt.IsZero() && time.Since(cs.startedAt) < videoWANColdStartWindow
-		timeout := videoReorderTimeoutForPathColdStart(
-			cs.videoRelayActive.Load(),
-			cs.wanDirectActive.Load(),
-			coldStart,
-			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
-			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
-		)
+		rtt := time.Duration(cs.measuredRTTMicros.Load()) * time.Microsecond
+		jitter := time.Duration(cs.measuredJitterMicros.Load()) * time.Microsecond
+		relay := cs.videoRelayActive.Load()
+		timeout := videoReorderTimeoutForPathColdStart(relay, cs.wanDirectActive.Load(), coldStart, rtt, jitter)
 		if assembler.waitingForKeyframe() {
 			// Already stalled waiting for a keyframe: widen the reorder window so
 			// late NACK/FEC-recovered packets can still complete the in-progress
 			// keyframe AU instead of the gap flush killing it (0 fps lock).
-			return max(timeout, videoReorderTimeoutWhileStalled(
-				cs.videoRelayActive.Load(),
-				time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
-				time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
-			))
+			timeout = max(timeout, videoReorderTimeoutWhileStalled(relay, rtt, jitter))
 		}
-		return timeout
+		return videoReorderTimeoutForFocus(timeout, !cs.isVideoWindowUnfocused(), relay, rtt, jitter)
 	}
 	syncTimer := func() {
 		timeout := reorderTimeout()
@@ -1089,11 +1082,68 @@ func videoReorderTimeoutWhileStalled(relay bool, rtt, jitter time.Duration) time
 	if jitter < 0 {
 		jitter = 0
 	}
-	headroom := max(100*time.Millisecond, 3*jitter)
+	headroom := max(150*time.Millisecond, 3*jitter)
 	if relay {
 		return min(max(2*rtt+headroom, 200*time.Millisecond), 400*time.Millisecond)
 	}
-	return min(max(3*rtt+headroom, 150*time.Millisecond), 400*time.Millisecond)
+	return min(max(3*rtt+headroom, 250*time.Millisecond), 400*time.Millisecond)
+}
+
+func videoReorderTimeoutWhileUnfocused(relay bool, rtt, jitter time.Duration) time.Duration {
+	if rtt < 0 {
+		rtt = 0
+	}
+	if jitter < 0 {
+		jitter = 0
+	}
+	headroom := max(150*time.Millisecond, 3*jitter)
+	if relay {
+		return min(max(2*rtt+headroom, 250*time.Millisecond), 400*time.Millisecond)
+	}
+	return min(max(3*rtt+headroom, 250*time.Millisecond), 400*time.Millisecond)
+}
+
+func videoReorderTimeoutForFocus(timeout time.Duration, focused, relay bool, rtt, jitter time.Duration) time.Duration {
+	if focused {
+		return timeout
+	}
+	return max(timeout, videoReorderTimeoutWhileUnfocused(relay, rtt, jitter))
+}
+
+func (cs *controllerSession) isVideoWindowUnfocused() bool {
+	if cs == nil || cs.app == nil || cs.app.sessionWin.Load() == nil {
+		return false
+	}
+	return !cs.sessionWinFocused.Load()
+}
+
+func (cs *controllerSession) nudgeVideoOnFocus() {
+	cs.nudgeVideoOnFocusWith(func() {
+		cs.mu.Lock()
+		track := cs.remoteVideoTrack
+		cs.mu.Unlock()
+		if track != nil {
+			cs.requestVideoKeyframe(track)
+		}
+	})
+}
+
+func (cs *controllerSession) nudgeVideoOnFocusWith(requestPLI func()) {
+	if cs == nil || cs.closed.Load() || cs.isNonDesktopMode() || !cs.isActiveTab() {
+		return
+	}
+	if cs.hasMoreVideoFramesToDraw() {
+		var win *mygo.Window
+		if cs.app != nil {
+			win = cs.app.sessionWin.Load()
+		}
+		if win != nil || cs.videoPresent.invalidateFn != nil {
+			cs.forceVideoRedraw(win)
+		}
+	}
+	if cs.videoWaitingKeyframe.Load() && requestPLI != nil {
+		requestPLI()
+	}
 }
 
 // shouldRequestPLIOnGap decides whether a gap/queue-overflow observed while
@@ -1820,24 +1870,17 @@ func (cs *controllerSession) runVideoRTPIngestStream(
 	}
 	reorderTimeout := func() time.Duration {
 		coldStart := !cs.firstFrameReady.Load() && !cs.startedAt.IsZero() && time.Since(cs.startedAt) < videoWANColdStartWindow
-		timeout := videoReorderTimeoutForPathColdStart(
-			cs.videoRelayActive.Load(),
-			cs.wanDirectActive.Load(),
-			coldStart,
-			time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
-			time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
-		)
+		rtt := time.Duration(cs.measuredRTTMicros.Load()) * time.Microsecond
+		jitter := time.Duration(cs.measuredJitterMicros.Load()) * time.Microsecond
+		relay := cs.videoRelayActive.Load()
+		timeout := videoReorderTimeoutForPathColdStart(relay, cs.wanDirectActive.Load(), coldStart, rtt, jitter)
 		if assembler.waitingForKeyframe() {
 			// Already stalled waiting for a keyframe: widen the reorder window so
 			// late NACK/FEC-recovered packets can still complete the in-progress
 			// keyframe AU instead of the gap flush killing it (0 fps lock).
-			return max(timeout, videoReorderTimeoutWhileStalled(
-				cs.videoRelayActive.Load(),
-				time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond,
-				time.Duration(cs.measuredJitterMicros.Load())*time.Microsecond,
-			))
+			timeout = max(timeout, videoReorderTimeoutWhileStalled(relay, rtt, jitter))
 		}
-		return timeout
+		return videoReorderTimeoutForFocus(timeout, !cs.isVideoWindowUnfocused(), relay, rtt, jitter)
 	}
 	syncTimer := func() {
 		timeout := reorderTimeout()
