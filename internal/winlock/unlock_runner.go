@@ -31,29 +31,31 @@ type unlockTimings struct {
 	enterWaitAttempt0   time.Duration
 	enterWaitAttempt1   time.Duration
 	unlockPollInterval  time.Duration
-	retryDismissDelay   time.Duration
-	retryEscDelay       time.Duration
-	staleRetryDelay     time.Duration
+	retryDismissDelay    time.Duration
+	retryEscDelay        time.Duration
+	staleRetryDelay      time.Duration
+	postUnlockRestoreDelay time.Duration
 }
 
 func defaultUnlockTimings() unlockTimings {
 	return unlockTimings{
-		desktopPollInterval: 100 * time.Millisecond,
-		defaultToWinlogon:   1500 * time.Millisecond,
-		fallbackSpaceWait:   1000 * time.Millisecond,
-		winlogonFocusSettle: 650 * time.Millisecond,
-		alreadyWinlogonWait: 1200 * time.Millisecond,
-		postSASWait:         1500 * time.Millisecond,
-		postClearWait:       120 * time.Millisecond,
-		interRuneDelay:      35 * time.Millisecond,
-		autoSubmitTimeout:   1000 * time.Millisecond,
-		autoSubmitPoll:      150 * time.Millisecond,
-		enterWaitAttempt0:   2800 * time.Millisecond,
-		enterWaitAttempt1:   3500 * time.Millisecond,
-		unlockPollInterval:  200 * time.Millisecond,
-		retryDismissDelay:   150 * time.Millisecond,
-		retryEscDelay:       450 * time.Millisecond,
-		staleRetryDelay:     60 * time.Millisecond,
+		desktopPollInterval:    100 * time.Millisecond,
+		defaultToWinlogon:      1500 * time.Millisecond,
+		fallbackSpaceWait:      1000 * time.Millisecond,
+		winlogonFocusSettle:    650 * time.Millisecond,
+		alreadyWinlogonWait:    1200 * time.Millisecond,
+		postSASWait:            1500 * time.Millisecond,
+		postClearWait:          120 * time.Millisecond,
+		interRuneDelay:         35 * time.Millisecond,
+		autoSubmitTimeout:      1000 * time.Millisecond,
+		autoSubmitPoll:         150 * time.Millisecond,
+		enterWaitAttempt0:      2800 * time.Millisecond,
+		enterWaitAttempt1:      3500 * time.Millisecond,
+		unlockPollInterval:     200 * time.Millisecond,
+		retryDismissDelay:      150 * time.Millisecond,
+		retryEscDelay:          450 * time.Millisecond,
+		staleRetryDelay:        60 * time.Millisecond,
+		postUnlockRestoreDelay: 400 * time.Millisecond,
 	}
 }
 
@@ -71,7 +73,13 @@ type unlockOps interface {
 	Now() time.Time
 }
 
-func runUnlockFlow(secret string, cadRequired bool, ops unlockOps, timings unlockTimings, logf func(msg string, args ...any)) error {
+type logonProviderOps interface {
+	QueryLogonProvider() unlockProviderState
+	SetLogonProvider(userSID, providerGUID string) error
+	RestoreLogonProvider(userSID, originalUserTile, originalLastLoggedOn string) error
+}
+
+func runUnlockFlow(secret string, cadRequired bool, ops unlockOps, timings unlockTimings, logf func(msg string, args ...any)) (retErr error) {
 	if err := ValidateCredential(secret); err != nil {
 		return err
 	}
@@ -181,16 +189,63 @@ func runUnlockFlow(secret string, cadRequired bool, ops unlockOps, timings unloc
 	runes := []rune(secret)
 	defer clear(runes)
 
+	var (
+		pOps           logonProviderOps
+		provState      unlockProviderState
+		wasBiometric   bool
+		targets        []string
+		activeProvider string
+		switchedAny    bool
+	)
+	if candidate, ok := ops.(logonProviderOps); ok {
+		pOps = candidate
+		provState = pOps.QueryLogonProvider()
+		wasBiometric = IsBiometricProviderGUID(provState.CurrentProvider)
+		activeProvider = NormalizeProviderGUID(provState.CurrentProvider)
+		targets = PlanUnlockProviderSequence(provState.CurrentProvider, secret, provState.HasPINProvider)
+		defer func() {
+			if switchedAny && provState.UserSID != "" && (wasBiometric || retErr != nil) {
+				if retErr == nil && timings.postUnlockRestoreDelay > 0 {
+					ops.Sleep(timings.postUnlockRestoreDelay)
+				}
+				if rErr := pOps.RestoreLogonProvider(provState.UserSID, provState.CurrentProvider, provState.LastLoggedOnProvider); rErr != nil {
+					logStep("restore logon provider failed", "user_sid", provState.UserSID, "err", rErr)
+				} else {
+					logStep("restored logon provider", "user_sid", provState.UserSID, "provider", provState.CurrentProvider)
+				}
+			}
+		}()
+	}
+
 	// Up to 2 attempts:
-	// - Attempt 0: wakes display, sends Session-0 SAS if DisableCAD==0 (else VK_SPACE),
-	//   detects and re-attaches when LockApp transitions Default -> Winlogon, clears
-	//   any stale text, and enters the credential on the active lock desktop.
-	// - Attempt 1: dismisses any error/OK prompt (Enter/Esc), triggers Session-0 SAS as
-	//   a fallback wake even when DisableCAD!=0, re-attaches to the active lock desktop,
-	//   and retries once.
+	// - Attempt 0: switches away from Windows Hello Face/Fingerprint if needed,
+	//   wakes display, sends Session-0 SAS if DisableCAD==0 or provider changed on
+	//   Winlogon (else VK_SPACE), detects and re-attaches when LockApp transitions
+	//   Default -> Winlogon, clears any stale text, and enters the credential.
+	// - Attempt 1: switches to fallback text provider (e.g. PIN -> Password),
+	//   dismisses any error/OK prompt (Enter/Esc), triggers Session-0 SAS,
+	//   re-attaches to the active lock desktop, and retries once.
 	for attempt := 0; attempt < 2; attempt++ {
 		if !ops.IsSessionLocked() {
 			return nil
+		}
+		switchedThisAttempt := false
+		if pOps != nil && provState.UserSID != "" && len(targets) > 0 {
+			idx := attempt
+			if idx >= len(targets) {
+				idx = len(targets) - 1
+			}
+			desired := NormalizeProviderGUID(targets[idx])
+			if desired != "" && !strings.EqualFold(desired, activeProvider) {
+				if pErr := pOps.SetLogonProvider(provState.UserSID, desired); pErr != nil {
+					logStep("switch logon provider failed", "attempt", attempt, "from", activeProvider, "to", desired, "err", pErr)
+				} else {
+					logStep("switched logon provider", "attempt", attempt, "from", activeProvider, "to", desired)
+					switchedAny = true
+					switchedThisAttempt = true
+					activeProvider = desired
+				}
+			}
 		}
 		ops.WakeDisplay()
 		curDesk, _, err := ensureLockDesktop(false, "post_wake")
@@ -216,7 +271,8 @@ func runUnlockFlow(secret string, cadRequired bool, ops unlockOps, timings unloc
 			ops.Sleep(timings.retryEscDelay)
 		}
 
-		if shouldSendSASOnUnlockAttempt(cadRequired, attempt) {
+		switchedOnWinlogon := switchedThisAttempt && strings.EqualFold(curDesk, "Winlogon")
+		if shouldSendSASForUnlock(cadRequired, attempt, switchedOnWinlogon) {
 			handled, sasErr := ops.SendSAS()
 			logStep("unlock requested SAS via service", "attempt", attempt, "handled", handled, "err", sasErr)
 			if !handled || sasErr != nil {

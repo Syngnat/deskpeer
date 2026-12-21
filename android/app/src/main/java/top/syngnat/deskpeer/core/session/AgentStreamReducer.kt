@@ -10,6 +10,8 @@ import top.syngnat.deskpeer.core.model.AgentFileMatch
 import top.syngnat.deskpeer.core.model.AgentFilePreview
 import top.syngnat.deskpeer.core.model.AgentGitDiff
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
+import top.syngnat.deskpeer.core.model.AgentHostEntry
+import top.syngnat.deskpeer.core.model.AgentHostRoot
 import top.syngnat.deskpeer.core.model.AgentMessage
 import top.syngnat.deskpeer.core.model.AgentQuestionRequest
 import top.syngnat.deskpeer.core.model.AgentReviewResult
@@ -48,6 +50,7 @@ data class AgentAttachmentItem(
     val size: Long = 0L,
     val isImage: Boolean = false,
     val relPath: String = "",
+    val hostPath: String = "",
     val uploading: Boolean = false,
     val progress: Float = 0f,
     val ready: Boolean = false,
@@ -153,6 +156,13 @@ data class AgentSessionState(
     val reviewResult: AgentReviewResult? = null,
     val reviewLoading: Boolean = false,
     val handoffLoading: Boolean = false,
+    val hostBrowsePath: String = "",
+    val hostBrowseParent: String = "",
+    val hostBrowseRoots: List<AgentHostRoot> = emptyList(),
+    val hostBrowseEntries: List<AgentHostEntry> = emptyList(),
+    val hostBrowseLoading: Boolean = false,
+    val hostBrowseTruncated: Boolean = false,
+    val hostBrowseError: String? = null,
 ) {
     val selectedAgent: AgentDescriptor?
         get() = agents.firstOrNull { it.id == selectedAgentId }
@@ -204,6 +214,7 @@ data class AgentErrorMatch(
     val matchesListDirs: Boolean = false,
     val matchesCatalog: Boolean = false,
     val matchesAddRoot: Boolean = false,
+    val matchesHostBrowse: Boolean = false,
 )
 
 object AgentStreamReducer {
@@ -396,9 +407,10 @@ object AgentStreamReducer {
         if (!target.isSelectable) return state
         val changed = target.id != state.selectedAgentId
         val nextMode = when {
-            !changed && state.selectedMode in target.modes -> state.selectedMode
+            !changed && state.selectedMode.isNotBlank() && (target.modes.isEmpty() || state.selectedMode in target.modes) -> state.selectedMode
             target.defaultMode.isNotBlank() -> target.defaultMode
-            else -> target.modes.firstOrNull().orEmpty()
+            target.modes.isNotEmpty() -> target.modes.first()
+            else -> AgentPermissionMode.ASK
         }
         val nextInteractionMode = when {
             !target.supportsStream && target.supportsPty -> AgentInteractionMode.PTY
@@ -602,6 +614,7 @@ object AgentStreamReducer {
             dirsLoading = false,
             catalogLoading = false,
             addingRootPath = null,
+            hostBrowseLoading = false,
         )
     }
 
@@ -693,9 +706,12 @@ object AgentStreamReducer {
         val nextDirs = if (browsingDirChanged || roots.isEmpty()) emptyList() else state.dirs
         val nextMode = when {
             chosenAgent == null -> ""
-            !agentChanged && state.selectedMode.isNotBlank() && state.selectedMode in chosenAgent.modes -> state.selectedMode
+            !agentChanged && state.selectedMode.isNotBlank() && (chosenAgent.modes.isEmpty() || state.selectedMode in chosenAgent.modes) -> state.selectedMode
+            !agentChanged && state.selectedMode.isNotBlank() && chosenAgent.modes.isNotEmpty() ->
+                AgentPermissionMode.resolveWireValue(state.selectedMode, chosenAgent.modes)
             chosenAgent.defaultMode.isNotBlank() -> chosenAgent.defaultMode
-            else -> chosenAgent.modes.firstOrNull().orEmpty()
+            chosenAgent.modes.isNotEmpty() -> chosenAgent.modes.first()
+            else -> AgentPermissionMode.ASK
         }
         val nextInteractionMode = when {
             chosenAgent != null && !chosenAgent.supportsStream && chosenAgent.supportsPty -> AgentInteractionMode.PTY
@@ -1143,6 +1159,14 @@ object AgentStreamReducer {
         }
         val incomingUploadId = message.uploadId?.takeIf { it.isNotBlank() }
         if (incomingUploadId != null && state.pendingAttachments.any { it.id == incomingUploadId }) {
+            val matched = state.pendingAttachments.firstOrNull { it.id == incomingUploadId }
+            if (matched != null && matched.hostPath.isNotBlank()) {
+                val hostErr = formatHostBrowseError(message, resolvedErr.orEmpty(), resolveErrorCode)
+                return state.copy(
+                    pendingAttachments = state.pendingAttachments.filterNot { it.id == incomingUploadId },
+                    hostBrowseError = hostErr,
+                )
+            }
             return onAttachmentUploadFailed(state, incomingUploadId, resolvedErr.orEmpty())
         }
         val isRunLess = incomingRunId == null
@@ -1152,7 +1176,14 @@ object AgentStreamReducer {
             matchesListDirs = isRunLess,
             matchesCatalog = isRunLess,
             matchesAddRoot = isRunLess,
+            matchesHostBrowse = isRunLess && state.hostBrowseLoading,
         )
+        if (effectiveMatch.matchesHostBrowse) {
+            return state.copy(
+                hostBrowseLoading = false,
+                hostBrowseError = formatHostBrowseError(message, resolvedErr.orEmpty(), resolveErrorCode),
+            )
+        }
         return state.copy(
             dirsLoading = if (effectiveMatch.matchesListDirs) false else state.dirsLoading,
             addingRootPath = if (effectiveMatch.matchesAddRoot) null else state.addingRootPath,
@@ -1171,6 +1202,20 @@ object AgentStreamReducer {
             handoffLoading = if (isRunLess) false else state.handoffLoading,
             error = resolvedErr,
         )
+    }
+
+    private fun formatHostBrowseError(
+        message: AgentMessage,
+        fallback: String,
+        resolveErrorCode: (String?) -> String?,
+    ): String {
+        val code = message.errorCode?.trim()?.lowercase().orEmpty()
+        val raw = message.error?.trim()?.lowercase().orEmpty()
+        if (code == "invalid_message" && raw.contains("unknown agent message type")) {
+            return resolveErrorCode("host_browse_unsupported")?.takeIf { it.isNotBlank() }
+                ?: "The remote host needs a newer version of DeskPeer to browse remote files."
+        }
+        return fallback.ifBlank { "Unable to access remote files right now." }
     }
 
     private fun updateOrAppendAssistant(

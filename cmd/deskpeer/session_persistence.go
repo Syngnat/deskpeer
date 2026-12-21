@@ -273,6 +273,23 @@ func (a *app) restoreSession() bool {
 	if !ok {
 		return false
 	}
+	if a.shouldRequireBiometricOnRestore() {
+		pending := saved
+		a.update(func() {
+			a.biometricPendingSess = &pending
+			a.biometricLocked = true
+			a.biometricUnlockErr = ""
+			a.biometricLockedEmail = ""
+			a.startManagedAgent()
+			a.promptBiometricUnlock()
+		})
+		return true
+	}
+	a.finishRestoreSavedSession(saved)
+	return true
+}
+
+func (a *app) finishRestoreSavedSession(saved sessionstore.Session) {
 	a.update(func() {
 		a.busy = true
 		a.status = "Restoring session…"
@@ -294,7 +311,6 @@ func (a *app) restoreSession() bool {
 		}
 		a.finishAuth(ctx, user)
 	}()
-	return true
 }
 
 func (a *app) restoreSavedSession(ctx context.Context, saved sessionstore.Session) (client.User, error) {

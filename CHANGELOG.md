@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.1.41
+
+### 中文
+
+- **新增**：远控支持 Windows Hello 人脸识别笔记本；自动解锁、点击「呼出密码框」或直接按 Enter 均会临时切到 PIN 或密码，解锁后自动恢复人脸。
+- **新增**：Windows 桌面端支持原生 Windows Hello 解锁应用，可在启动恢复及隐藏到托盘后自动锁定，并保留账号密码登录回退。
+- **变更**：被控端防窥隐私黑屏改为默认开启；锁屏连接时自动延后至解锁后再启用，已关闭过的配置或不支持的设备会自动跳过。
+- **修复**：Windows 系统服务未安装或已停止时自动触发一次安装与启动修复；取消授权后不再重复弹窗，并在主界面与托盘持续提供一键修复入口。
+- **优化**：Agent CLI 统一三档审批模式并让 Codex 自动审批真正生效，审批卡片改为按对话顺序内联展示并折叠已处理项。
+- **优化**：Agent CLI 桌面端支持快捷键直接粘贴截图与文件，桌面与手机端上传附件均可同时选择本机文件或远端电脑文件。
+
+#### 技术细节
+
+- Windows Hello 人脸识别与锁屏 Enter 切换：新增 `internal/winlock/credential_provider*.go`（`manualRevealCoordinator` 串行管理 `UserTile\<SID>` / `LastLoggedOnProvider` 临时切换、解锁后自动恢复与 `Winlogon` SAS 失败重试）；新增 `internal/input/lock_enter.go`（`lockScreenProbeCache` + `LockStateObserver` 消除解锁态热路径 RPC，并在 `PerformSystemAction` 与 `Enter` 路径统一置 `forceDesktopCheck`）；`internal/winlock/winlock_windows.go` 缓存 `IsRunningAsSystem()`；新增 `internal/winhello` 原生 WinRT `UserConsentVerifier` 与 `winbio.dll!WinBioEnumBiometricUnits(WINBIO_TYPE_FACIAL_FEATURES)` 传感器探测，异步取消后短暂等待脱离 `Started` 再 `Close()`；桌面端（12T / N4）新增 `win_hello*.go`、`ui_n4/auth/biometric_lock.go` 与 `panels_windows_hello.go`，启动恢复/托盘唤醒全走异步 `a.update` 队列并隔离锁定态非审批弹窗与 `Ctrl/Cmd+K`。
+- 隐私黑屏默认开启与安全保护：`internal/hostsession/policy.go` 升级 `PolicyVersion = 2` 默认 `PrivacyCurtain: true`；`internal/agentapp/host_session.go`、`unlock_windows.go` 与 `screen_lock_sync.go` 统一在锁屏连接期延迟自动黑屏（含手动解锁）并于解锁后仅启用一次，锁屏期手动关闭则取消延迟，且对 `auto == true` 遇到不兼容后端（如无 VDD 的 `gdigrab`）或 `ErrUnsupported` 静默跳过不弹错；补齐 `headless` 隔离。
+- Windows 系统服务自愈（`L-190`）：新增 `cmd/deskpeer/win_service_recovery.go` 与 `managed_agent_service_policy.go` 策略（锁定态与 `BiometricLocked` 态暂缓 UAC，解锁后重新查询真实 SCM 状态再决定恢复，失败分支不再误置 `winServiceMatchesInstall = true`）；三端同步更新安全桌面拦截文案与 `remoteSecureDesktopBlocked` 状态控制。
+- Agent CLI 三档审批、内联时间线、粘贴与双源上传（`L-189` / `L-191` / `L-192`）：新增 `internal/agentcli/permission_modes.go`、`internal/agentapp/agent_cli_host_files.go`、`cmd/deskpeer/uibridge/{agent_clipboard,agent_host_files_state,agent_modes,agent_timeline}.go`、`cmd/deskpeer/session_agent_host_files*.go`、`ui_n4/session/agent_host_file_modal.go` 及 Android/iOS 对应 `AgentPermissionMode` / `N4AgentModePicker` / `N4AgentHostFile*` 组件；Codex `app-server` 自动审批传 `approvalPolicy="never"`；工作区文件以 `notOwned: true` 零拷贝引用防误删，外部文件以 `io.LimitReader` 复制到 `.deskpeer-attachments/` 暂存，访客严格锁定在 `AllowedRoots` 内并裁剪 `host_browse_result` `< 58 KiB`。
+
+### English
+
+- **Added**: Remote unlock now supports Windows Hello Face laptops—auto-unlock, "Show password box", and pressing Enter temporarily switch to PIN or password and restore Face afterward.
+- **Added**: The Windows desktop client adds native Windows Hello app lock on startup restore and hide-to-tray, with password sign-in fallback.
+- **Changed**: Host privacy blackout now defaults to enabled; connections to locked hosts defer blackout until unlock, and unsupported setups skip quietly.
+- **Fixed**: Missing or stopped Windows services now trigger one-shot self-recovery without looping prompts; declining keeps a persistent one-click fix in the UI and tray.
+- **Improved**: Agent CLI unifies three approval modes across all platforms with working Codex auto-approve, and renders approvals inline with resolved groups collapsed.
+- **Improved**: Desktop Agent CLI supports shortcut pasting for screenshots and files, and all clients can attach either controller-local or host-side files directly.
+
+#### Technical Details
+
+- Windows Hello & lock-screen Enter switch: added `internal/winlock/credential_provider*.go` (`manualRevealCoordinator` serializing `UserTile\<SID>` / `LastLoggedOnProvider` switching, restore watcher, and `Winlogon` SAS-failure retry); added `internal/input/lock_enter.go` (`lockScreenProbeCache` + `LockStateObserver` eliminating unlocked hot-path WTS RPCs and forcing `forceDesktopCheck` on both `Enter` and `PerformSystemAction`); cached `winlock.IsRunningAsSystem()`; added `internal/winhello` using WinRT `UserConsentVerifier` and `winbio.dll!WinBioEnumBiometricUnits(WINBIO_TYPE_FACIAL_FEATURES)` with clean cancel-then-close handling; wired desktop lock gates in `win_hello*.go`, `ui_n4/auth/biometric_lock.go`, and `panels_windows_hello.go` using async `a.update` queuing while blocking non-approval overlays and `Ctrl/Cmd+K` when locked.
+- Privacy curtain default-ON & safety guards: bumped `hostsession.PolicyVersion = 2` defaulting `PrivacyCurtain: true`; deferred automatic blackout while locked across both auto-unlock and manual-unlock flows via `applyDeferredPrivacyCurtainAfterUnlock` (cleared by manual toggles while locked); skipped incompatible backends (`gdigrab` without VDD) and `ErrUnsupported` quietly when `auto == true`; guarded `headless` sessions.
+- Windows service recovery (`L-190`): added `cmd/deskpeer/win_service_recovery.go` and policy updates in `managed_agent_service_policy.go` (deferring UAC during `SessionLocked` or `BiometricLocked`, re-querying live SCM state on resume, preserving `winServiceMatchesInstall` on failed installs); updated cross-platform secure-desktop warnings and `remoteSecureDesktopBlocked` handling.
+- Agent CLI approvals, timeline, paste & dual-source uploads (`L-189` / `L-191` / `L-192`): added `internal/agentcli/permission_modes.go`, `internal/agentapp/agent_cli_host_files.go`, desktop `uibridge`/12T/N4 mode & host-file components, and Android/iOS parity screens; passed `approvalPolicy="never"` for Codex `app-server` auto-approve; enforced `notOwned: true` zero-copy references for in-workspace files, `.deskpeer-attachments/` staging for external files, guest `AllowedRoots` confinement, and `< 58 KiB` `host_browse_result` framing.
+
 ## 0.1.40
 
 ### 中文

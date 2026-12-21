@@ -28,7 +28,7 @@ func (a *app) setPersistentHostDefaultShell(shellID string) {
 	norm := strings.ToLower(strings.TrimSpace(shellID))
 	policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
 	if err != nil {
-		policy = hostsession.Policy{}
+		policy = hostsession.DefaultPolicy()
 	}
 	policy.DefaultShell = norm
 	if err := hostsession.SavePolicy(hostsession.PolicyPath(), policy); err != nil {

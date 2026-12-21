@@ -76,7 +76,8 @@ type n4SessionCacheKey struct {
 	relMouseLocked         bool
 	gamepadOn              bool
 	directDisplay          bool
-	remoteScreenLocked     bool
+	remoteScreenLocked         bool
+	remoteSecureDesktopBlocked bool
 	fecEnabled             bool
 	nativeBackend          string
 }
@@ -224,7 +225,8 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		relMouseLocked:         cs.isRelativeMouseLocked(),
 		gamepadOn:              cs.isGamepadPassthroughEnabled(),
 		directDisplay:          cs.directDisplayActive(),
-		remoteScreenLocked:     cs.isRemoteScreenLocked(),
+		remoteScreenLocked:         cs.isRemoteScreenLocked(),
+		remoteSecureDesktopBlocked: cs.isRemoteSecureDesktopBlocked(),
 		fecEnabled:             cs.nativeMedia.fecEnabled.Load(),
 		nativeBackend:          cs.nativeMediaBackendSnapshot(),
 	}
@@ -433,6 +435,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.GamepadPassthrough = cs.isGamepadPassthroughEnabled()
 	st.DirectDisplayActive = cs.directDisplayActive()
 	st.RemoteScreenLocked = cs.isRemoteScreenLocked()
+	st.RemoteSecureDesktopBlocked = cs.isRemoteSecureDesktopBlocked()
 	st.FECEnabled = cs.nativeMedia.fecEnabled.Load()
 	st.NativeMediaBackend = cs.nativeMediaBackendSnapshot()
 	st.FileDragOver = cs.fileDragOver.Load()

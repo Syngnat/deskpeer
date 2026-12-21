@@ -43,6 +43,22 @@ internal fun isFatalRemoteError(code: String?, message: String?): Boolean {
     return code in BASE_FATAL_REMOTE_ERROR_CODES
 }
 
+internal fun isSecureDesktopBlockedError(code: String?, message: String?): Boolean {
+    if (code == ERROR_CODE_INPUT_SECURE_DESKTOP) return true
+    if (code != "input_privilege_required") return false
+    val lowerMsg = message?.trim()?.lowercase().orEmpty()
+    return "lock screen" in lowerMsg ||
+        "deskpeer system service" in lowerMsg ||
+        "background service" in lowerMsg
+}
+
+internal fun shouldShowRemoteScreenLockPrompt(
+    remoteScreenLocked: Boolean,
+    keyboardAllowed: Boolean,
+    keyboardOpen: Boolean,
+    secureDesktopBlocked: Boolean,
+): Boolean = remoteScreenLocked && keyboardAllowed && !keyboardOpen && !secureDesktopBlocked
+
 internal fun remoteErrorStringRes(
     code: String?,
     msSinceSasRequest: Long? = null,
@@ -60,11 +76,10 @@ internal fun remoteErrorStringRes(
         "screen_capture_failed" -> R.string.session_error_screen_capture_failed
         "input_failed" -> R.string.session_error_input_failed
         "input_privilege_required" -> {
-            val lowerMsg = message?.trim()?.lowercase().orEmpty()
             when {
                 msSinceSasRequest != null && msSinceSasRequest in 0..SAS_ERROR_ATTRIBUTION_WINDOW_MS ->
                     R.string.session_error_sas_requires_service
-                "lock screen" in lowerMsg || "deskpeer system service" in lowerMsg ->
+                isSecureDesktopBlockedError(code, message) ->
                     R.string.session_error_input_secure_desktop
                 else -> R.string.session_error_input_privilege
             }
@@ -113,6 +128,10 @@ internal fun agentErrorStringRes(code: String?): Int? = when (code?.trim()?.lowe
     "task_not_found" -> R.string.agent_error_code_task_not_found
     "task_limit" -> R.string.agent_error_code_task_limit
     "no_reviewer_available" -> R.string.agent_error_code_no_reviewer_available
+    "browse_failed" -> R.string.agent_error_code_browse_failed
+    "path_forbidden" -> R.string.agent_error_code_path_forbidden
+    "invalid_path" -> R.string.agent_error_code_invalid_path
+    "host_browse_unsupported" -> R.string.agent_host_files_upgrade_required
     else -> null
 }
 

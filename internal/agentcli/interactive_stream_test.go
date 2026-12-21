@@ -340,6 +340,70 @@ func TestInteractiveCodexAppServerApprovalAndUserInput(t *testing.T) {
 	}
 }
 
+func TestInteractiveCodexAppServerUnifiedModePolicies(t *testing.T) {
+	cases := []struct {
+		mode        string
+		wantSandbox string
+		wantPolicy  string
+	}{
+		{mode: ModeAsk, wantSandbox: "workspace-write", wantPolicy: "on-request"},
+		{mode: "workspace-write", wantSandbox: "workspace-write", wantPolicy: "on-request"},
+		{mode: ModeApproveForMe, wantSandbox: "workspace-write", wantPolicy: "on-request"},
+		{mode: "full-auto", wantSandbox: "workspace-write", wantPolicy: "on-request"},
+		{mode: ModeFullAccess, wantSandbox: "danger-full-access", wantPolicy: "never"},
+		{mode: "read-only", wantSandbox: "read-only", wantPolicy: "on-request"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			sandbox, policy := mapCodexAppServerMode(tc.mode)
+			if sandbox != tc.wantSandbox || policy != tc.wantPolicy {
+				t.Fatalf("mapCodexAppServerMode(%q) = (%q, %q), want (%q, %q)", tc.mode, sandbox, policy, tc.wantSandbox, tc.wantPolicy)
+			}
+
+			wrapper := writeFakeCLIWrapper(t, "codex", "codex-app-server-auto")
+			cwd := t.TempDir()
+			runner := NewRunner()
+			var text strings.Builder
+			var approvalCalled bool
+			_, err := runner.RunStream(context.Background(), StreamRunRequest{
+				Agent: DetectedAgent{
+					ID:             KindCodex,
+					Kind:           KindCodex,
+					Name:           "Codex",
+					BinaryPath:     wrapper,
+					Available:      true,
+					Enabled:        true,
+					SupportsStream: true,
+					Capabilities:   CLICapabilities{Probed: true, CodexAppServer: true},
+				},
+				Cwd:          cwd,
+				AllowedRoots: []string{cwd},
+				Mode:         tc.mode,
+				Prompt:       "Run check",
+				OnEvent: func(ev protocol.AgentStreamEvent) {
+					if ev.Kind == protocol.AgentEventTextDelta {
+						text.WriteString(ev.Text)
+					}
+				},
+				OnApproval: func(_ context.Context, _ protocol.AgentApprovalRequest) (string, string, error) {
+					approvalCalled = true
+					return protocol.AgentApprovalDeny, "", nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("codex app-server %s RunStream failed: %v", tc.mode, err)
+			}
+			if approvalCalled {
+				t.Fatalf("expected no manual approval request when fake server doesn't request one for mode=%q", tc.mode)
+			}
+			wantMarker := fmt.Sprintf("CODEX_AUTO_OK:%s:%s:%s", tc.wantPolicy, tc.wantPolicy, tc.wantSandbox)
+			if !strings.Contains(text.String(), wantMarker) {
+				t.Fatalf("expected %q, got %q", wantMarker, text.String())
+			}
+		})
+	}
+}
+
 // TestInteractiveFakeCLIHelper acts as the fake agy/claude/codex subprocess when
 // DESKPEER_FAKE_CLI_MODE is set.
 func TestInteractiveFakeCLIHelper(t *testing.T) {
@@ -371,6 +435,8 @@ func TestInteractiveFakeCLIHelper(t *testing.T) {
 		runFakeClaudeInteractive()
 	case "codex-app-server":
 		runFakeCodexAppServer()
+	case "codex-app-server-auto":
+		runFakeCodexAppServerAuto()
 	}
 	os.Exit(0)
 }
@@ -747,6 +813,54 @@ func runFakeCodexAppServer() {
 		"params": map[string]any{
 			"threadId": "thread-codex-1",
 			"turn":     map[string]any{"id": "turn-1", "status": "completed"},
+		},
+	})
+}
+
+func runFakeCodexAppServerAuto() {
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	writeJSON := func(v any) {
+		b, _ := json.Marshal(v)
+		fmt.Println(string(b))
+	}
+	readObj := func() map[string]any {
+		if !sc.Scan() {
+			os.Exit(2)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(sc.Bytes(), &m)
+		return m
+	}
+
+	initReq := readObj()
+	writeJSON(map[string]any{"id": initReq["id"], "result": map[string]any{"userAgent": "codex-test"}})
+	_ = readObj() // initialized
+	thReq := readObj()
+	thParams, _ := thReq["params"].(map[string]any)
+	thPolicy, _ := thParams["approvalPolicy"].(string)
+	thSandbox, _ := thParams["sandbox"].(string)
+	writeJSON(map[string]any{"id": thReq["id"], "result": map[string]any{"thread": map[string]any{"id": "thread-codex-auto"}}})
+
+	turnReq := readObj()
+	turnParams, _ := turnReq["params"].(map[string]any)
+	turnPolicy, _ := turnParams["approvalPolicy"].(string)
+	writeJSON(map[string]any{"id": turnReq["id"], "result": map[string]any{"turn": map[string]any{"id": "turn-auto", "status": "inProgress"}}})
+
+	writeJSON(map[string]any{
+		"method": "item/agentMessage/delta",
+		"params": map[string]any{
+			"threadId": "thread-codex-auto",
+			"turnId":   "turn-auto",
+			"itemId":   "msg-auto",
+			"delta":    fmt.Sprintf("CODEX_AUTO_OK:%s:%s:%s", thPolicy, turnPolicy, thSandbox),
+		},
+	})
+	writeJSON(map[string]any{
+		"method": "turn/completed",
+		"params": map[string]any{
+			"threadId": "thread-codex-auto",
+			"turn":     map[string]any{"id": "turn-auto", "status": "completed"},
 		},
 	})
 }

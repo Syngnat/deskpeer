@@ -22,9 +22,15 @@ func renderAgentComposer(
 	reduceMotion bool,
 ) {
 	aAct := act.Agent
+	svc := c.Services()
 	agentReadyToSend := (!hasOpt || opt.Selectable()) && ag.SelectedAgentID != "" && ag.CurrentCwd != ""
 	hasReadyAtt, hasUploadingAtt := hasReadyOrUploadingAttachments(ag.PendingAttachments)
 	draft := ag.Draft
+	if agentReadyToSend && !ag.DirPickerOpen && !ag.HistoryOpen && !ag.ModelPickerOpen && !ag.EffortPickerOpen && !ag.Cockpit.HostFilePicker.Open {
+		c.OnShortcut(ui.Cmd, ui.KeyV, func() {
+			_ = uibridge.TryPasteAgentClipboardMedia(svc, aAct.AttachClipboardImage, aAct.AttachLocalFiles)
+		})
+	}
 
 	ui.Column(c).Key("n4-agent-composer-root").WidthPercent(100).AlignItems(ui.Center).Shrink(0).Children(func() {
 		kit.Card(c, tok, 10, 12, 8, func() {
@@ -72,6 +78,12 @@ func renderAgentComposer(
 					FontSize(styles.TextBase).
 					TextColor(tok.ColorTextPrimary).
 					PlaceholderColor(tok.ColorTextMuted).
+					OnPaste(func(string) bool {
+						if !agentReadyToSend {
+							return false
+						}
+						return uibridge.TryPasteAgentClipboardMedia(svc, aAct.AttachClipboardImage, aAct.AttachLocalFiles)
+					}).
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyEscape && (ag.Cockpit.SlashMenuOpen || ag.Cockpit.AtMenuOpen || ag.ModelPickerOpen || ag.EffortPickerOpen) {
 							aAct.DismissComposerMenus()
@@ -132,18 +144,15 @@ func renderAgentComposerFooterRow(
 	reduceMotion bool,
 ) {
 	aAct := act.Agent
-	attachDisabled := !agentReadyToSend || ag.Running
+	attachDisabled := !agentReadyToSend
 	ui.Row(c).Key("n4-agent-composer-actions").WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-		renderAgentComposerIconAction(c, tok, "agent-attach-btn", icons.FileUpload, act.Translate("Attach"), attachDisabled, reduceMotion, aAct.PickAttachments)
-		renderAgentComposerIconAction(c, tok, "agent-paste-btn", icons.Clipboard, act.Translate("Paste image"), attachDisabled, reduceMotion, aAct.PasteClipboardImage)
+		renderAgentAttachMenuButton(c, tok, attachDisabled, act, reduceMotion)
 		renderAgentComposerCockpitTools(c, tok, ag, agentReadyToSend, act, reduceMotion)
 
 		if hasOpt && (ag.SelectedAgentID != "" || len(opt.Modes) > 0) {
 			kit.VerticalDivider(c, tok, 16)
 			renderAgentModelEffortChips(c, tok, ag, opt, hasOpt, act, reduceMotion, true)
-			if len(opt.Modes) > 0 {
-				renderAgentComposerModeMenu(c, tok, ag, opt, act)
-			}
+			renderAgentComposerModeMenu(c, tok, ag, opt, act)
 		}
 
 		ui.Box(c).Grow(1).MinWidth(4)
@@ -184,6 +193,63 @@ func renderAgentComposerIconAction(
 	}
 }
 
+func renderAgentAttachMenuButton(
+	c *ui.Context,
+	tok styles.Tokens,
+	disabled bool,
+	act uibridge.SessionActions,
+	_ bool,
+) {
+	label := act.Translate("Attach")
+	btn := ui.ButtonBase(c).
+		Key("agent-attach-btn").
+		Label(label).
+		Tooltip(label).
+		Size(26, 26).
+		Radius(styles.RadiusPill).
+		Center().
+		Shrink(0).
+		Disabled(disabled)
+	if disabled {
+		btn.Opacity(0.45)
+	}
+	styles.ApplySurface(btn, tok, styles.SurfaceKeycap, btn.Hovered(), btn.Focused()).Children(func() {
+		ui.Icon(c, icons.SVG(icons.FileUpload)).Size(14, 14).TextColor(tok.ColorTextSecondary)
+	})
+	localTitle := act.Translate("Local files (This device)")
+	localDesc := act.Translate("Choose images or files from this computer to upload")
+	remoteTitle := act.Translate("Remote PC files (Host)")
+	remoteDesc := act.Translate("Browse and attach files already on the remote computer")
+	btn.PopoverMenuButton(func(m *ui.Menu) {
+		renderAttachMenuItem := func(ic icons.Name, title, desc string) bool {
+			return m.Item(title).Subtitle(desc).Content(func(x ui.MenuItemContent) {
+				ui.Row(x.Context).WidthPercent(100).AlignItems(ui.Center).Gap(10).Children(func() {
+					ui.Icon(x.Context, icons.SVG(ic)).Size(15, 15).TextColor(x.Text).Shrink(0)
+					ui.Column(x.Context).Grow(1).Gap(2).Children(func() {
+						ui.Text(x.Context, title).FontSize(styles.TextSM).FontWeight(500).TextColor(x.Text)
+						ui.Text(x.Context, desc).FontSize(styles.TextXS).TextColor(x.Muted)
+					})
+				})
+			}).Chosen()
+		}
+		if renderAttachMenuItem(icons.Laptop, localTitle, localDesc) && !disabled {
+			act.Agent.PickAttachments()
+		}
+		if renderAttachMenuItem(icons.Monitor, remoteTitle, remoteDesc) && !disabled {
+			act.Agent.Cockpit.OpenHostFilePicker()
+		}
+	}, ui.PopoverMenuButtonOptions{
+		At:   ui.AnchorTopStart,
+		Self: ui.AnchorBottomStart,
+		Panel: func(panel ui.Element) {
+			panel.Padding(6, 6).Radius(styles.RadiusMD).MinWidth(300)
+		},
+		Item: func(item ui.Element) {
+			item.Padding(8, 12).Radius(styles.RadiusSM)
+		},
+	})
+}
+
 func renderAgentComposerModeMenu(
 	c *ui.Context,
 	tok styles.Tokens,
@@ -195,28 +261,74 @@ func renderAgentComposerModeMenu(
 	if activeMode == "" && len(opt.Modes) > 0 {
 		activeMode = opt.Modes[0]
 	}
-	modeLabel := uibridge.FormatAgentModeLabel(activeMode, act.Translate)
+	activeTier := uibridge.NormalizeAgentModeTier(activeMode)
+	modeLabel := uibridge.FormatAgentModeLabel(activeTier, act.Translate)
+	disabled := !opt.Selectable() || ag.Running
+	tip := act.Translate("Agent mode")
+	if ag.Running {
+		tip = act.Translate("Available after current turn finishes")
+	}
 	btn := ui.ButtonBase(c).
 		Key("agent-mode-menu").
 		Label(act.Translate("Agent mode")+": "+modeLabel).
-		Tooltip(act.Translate("Agent mode")).
+		Tooltip(tip).
 		Height(26).
 		Padding(0, 9).
 		Gap(4).
 		Radius(styles.RadiusPill).
 		AlignItems(ui.Center).
-		Shrink(0)
+		Shrink(0).
+		Disabled(disabled)
+	if disabled {
+		btn.Opacity(0.45)
+	}
+	labelColor := tok.ColorTextPrimary
+	chevColor := tok.ColorTextMuted
+	if activeTier == uibridge.AgentModeFullAccess {
+		labelColor = tok.ColorWarning
+		chevColor = tok.ColorWarning
+	}
 	styles.ApplySurface(btn, tok, styles.SurfaceKeycap, btn.Hovered(), btn.Focused()).Children(func() {
-		ui.Text(c, modeLabel).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
-		ui.Icon(c, icons.SVG(icons.ChevronDown)).Size(12, 12).TextColor(tok.ColorTextMuted).Shrink(0)
+		ui.Text(c, modeLabel).FontSize(styles.TextXS).FontWeight(600).TextColor(labelColor).SingleLine()
+		ui.Icon(c, icons.SVG(icons.ChevronDown)).Size(12, 12).TextColor(chevColor).Shrink(0)
 	})
+	options := uibridge.AgentPermissionModeOptions(act.Translate)
 	btn.PopoverMenuButton(func(m *ui.Menu) {
-		for _, mv := range opt.Modes {
-			modeVal := mv
-			lbl := uibridge.FormatAgentModeLabel(modeVal, act.Translate)
-			if m.Item(lbl).Radio(ag.SelectedMode == modeVal).Chosen() {
-				act.Agent.SelectMode(modeVal)
+		for _, item := range options {
+			entry := item
+			selected := activeTier == entry.ID
+			wireVal := uibridge.ResolveAgentModeWireValue(entry.ID, opt.Modes)
+			mi := m.Item(entry.Title).Subtitle(entry.Description).Content(func(x ui.MenuItemContent) {
+				titleColor := x.Text
+				descColor := x.Muted
+				checkColor := x.Text
+				if entry.Dangerous && !x.Highlighted {
+					titleColor = tok.ColorWarning
+					descColor = tok.ColorWarning
+					checkColor = tok.ColorWarning
+				}
+				ui.Row(x.Context).WidthPercent(100).AlignItems(ui.Center).Gap(12).Children(func() {
+					ui.Column(x.Context).Grow(1).Gap(2).Children(func() {
+						ui.Text(x.Context, entry.Title).FontSize(styles.TextSM).FontWeight(500).TextColor(titleColor)
+						ui.Text(x.Context, entry.Description).FontSize(styles.TextXS).TextColor(descColor)
+					})
+					if selected {
+						ui.Icon(x.Context, icons.SVG(icons.Check)).Size(14, 14).TextColor(checkColor).Shrink(0)
+					}
+				})
+			})
+			if mi.Chosen() {
+				act.Agent.SelectMode(wireVal)
 			}
 		}
-	}, ui.PopoverMenuButtonOptions{At: ui.AnchorTopStart, Self: ui.AnchorBottomStart})
+	}, ui.PopoverMenuButtonOptions{
+		At:   ui.AnchorTopStart,
+		Self: ui.AnchorBottomStart,
+		Panel: func(panel ui.Element) {
+			panel.Padding(6, 6).Radius(styles.RadiusMD).MinWidth(320)
+		},
+		Item: func(item ui.Element) {
+			item.Padding(8, 12).Radius(styles.RadiusSM)
+		},
+	})
 }

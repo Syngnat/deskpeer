@@ -1269,13 +1269,13 @@ func TestAgentMultiAgentAGYLayoutParityCodexClaudeDeepSeekGrok(t *testing.T) {
 
 			tt := ui.NewTester(a.sessionView, 1440, 860)
 
-			// 1. Codex: sees BOTH CLI + Desktop App sessions, origin filter pills, model·effort fallback pill, and Workspace Write mode.
+			// 1. Codex: sees BOTH CLI + Desktop App sessions, origin filter pills, model·effort fallback pill, and unified Ask for approval mode.
 			tt.Frame()
 			if !tt.HasText("Codex CLI Task") || !tt.HasText("Codex Desktop App Task") || !tt.HasText("Client (1)") {
 				t.Fatalf("%s/codex: expected both CLI & Client Codex sessions + Client pill; texts=%v", preset.name, tt.Texts())
 			}
-			if !tt.HasText("Workspace Write") {
-				t.Fatalf("%s/codex: expected Codex mode pill 'Workspace Write'; texts=%v", preset.name, tt.Texts())
+			if !tt.HasText("Ask for approval") {
+				t.Fatalf("%s/codex: expected Codex mode pill 'Ask for approval'; texts=%v", preset.name, tt.Texts())
 			}
 			if err := tt.Click("Default model · Default"); err != nil {
 				t.Fatalf("%s/codex: failed to open Codex model menu: %v; texts=%v", preset.name, err, tt.Texts())
@@ -1295,8 +1295,8 @@ func TestAgentMultiAgentAGYLayoutParityCodexClaudeDeepSeekGrok(t *testing.T) {
 			if !tt.HasText("Claude Code Refactor") || tt.HasText("Codex CLI Task") || tt.HasText("Client (") {
 				t.Fatalf("%s/claude: unexpected sidebar content; texts=%v", preset.name, tt.Texts())
 			}
-			if !tt.HasText("Accept Edits") {
-				t.Fatalf("%s/claude: expected Claude mode 'Accept Edits'; texts=%v", preset.name, tt.Texts())
+			if !tt.HasText("Ask for approval") {
+				t.Fatalf("%s/claude: expected Claude mode 'Ask for approval'; texts=%v", preset.name, tt.Texts())
 			}
 			if err := tt.Click("Default model · Default"); err != nil {
 				t.Fatalf("%s/claude: failed to open Claude model menu: %v; texts=%v", preset.name, err, tt.Texts())
@@ -1331,8 +1331,8 @@ func TestAgentMultiAgentAGYLayoutParityCodexClaudeDeepSeekGrok(t *testing.T) {
 			cs.selectAgent("grok")
 			drain()
 			tt.Frame()
-			if !tt.HasText("Grok Build Benchmark") || !tt.HasText("Accept Edits") {
-				t.Fatalf("%s/grok: expected Grok session & Accept Edits mode; texts=%v", preset.name, tt.Texts())
+			if !tt.HasText("Grok Build Benchmark") || !tt.HasText("Ask for approval") {
+				t.Fatalf("%s/grok: expected Grok session & unified Ask for approval mode; texts=%v", preset.name, tt.Texts())
 			}
 			if err := tt.Click("Default model"); err != nil {
 				t.Fatalf("%s/grok: failed to open Grok model menu: %v", preset.name, err)

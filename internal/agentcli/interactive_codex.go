@@ -463,9 +463,17 @@ func mapCodexAppServerMode(mode string) (sandbox, approvalPolicy string) {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "read-only":
 		return "read-only", "on-request"
-	case "approve-for-me", "full-auto":
+	case ModeFullAccess, "danger-full-access":
+		// Full access: unrestricted internet + full host filesystem without prompts.
+		return "danger-full-access", "never"
+	case ModeApproveForMe, "full-auto":
+		// "Approve for me" ("帮我批准"): keep workspace-write sandbox + on-request
+		// so DeskPeer's host OnApproval gate silently auto-approves low/medium
+		// tool/escalation requests in <1ms without UI card spam while still
+		// prompting the user on detected high-risk operations.
 		return "workspace-write", "on-request"
 	default:
+		// "Ask for approval" ("请求批准") and legacy workspace-write.
 		return "workspace-write", "on-request"
 	}
 }

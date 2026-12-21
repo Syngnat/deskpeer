@@ -38,6 +38,12 @@ class RemoteErrorTextTest {
                 message = "Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings.",
             ),
         )
+        assertTrue(isSecureDesktopBlockedError(ERROR_CODE_INPUT_SECURE_DESKTOP, null))
+        assertTrue(isSecureDesktopBlockedError("input_privilege_required", "Remote PC background service is not running"))
+        assertFalse(isSecureDesktopBlockedError("input_privilege_required", "Administrator window active (UIPI)"))
+        assertTrue(shouldShowRemoteScreenLockPrompt(remoteScreenLocked = true, keyboardAllowed = true, keyboardOpen = false, secureDesktopBlocked = false))
+        assertFalse(shouldShowRemoteScreenLockPrompt(remoteScreenLocked = true, keyboardAllowed = true, keyboardOpen = false, secureDesktopBlocked = true))
+        assertFalse(shouldShowRemoteScreenLockPrompt(remoteScreenLocked = true, keyboardAllowed = true, keyboardOpen = true, secureDesktopBlocked = false))
     }
 
     @Test

@@ -750,7 +750,7 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 				cadSub = "View only"
 				revealSub = "View only"
 			}
-			if cs.isRemoteScreenLocked() {
+			if cs.shouldShowRemoteScreenLockBanner() {
 				sessionPopoverActionRow(
 					c, p, keySVG, "Show password box", revealSub,
 					remoteSystemActionHint(cs.targetPlatform, protocol.SystemActionRevealPasswordPrompt),

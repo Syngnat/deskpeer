@@ -471,6 +471,8 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 		protocol.AgentMsgGitRevertFile,
 		protocol.AgentMsgReadFile,
 		protocol.AgentMsgSearchFiles,
+		protocol.AgentMsgHostBrowse,
+		protocol.AgentMsgAttachHostFile,
 		protocol.AgentMsgHostSnapshot,
 		protocol.AgentMsgDownloadArtifact,
 		protocol.AgentMsgRollbackCheckpoint,
@@ -499,6 +501,10 @@ func (s *liveSession) dispatchAgentCockpitReq(msg protocol.AgentMessage) {
 		s.handleAgentReadFile(msg)
 	case protocol.AgentMsgSearchFiles:
 		s.handleAgentSearchFiles(msg)
+	case protocol.AgentMsgHostBrowse:
+		s.handleAgentHostBrowse(msg)
+	case protocol.AgentMsgAttachHostFile:
+		s.handleAgentAttachHostFile(msg)
 	case protocol.AgentMsgHostSnapshot:
 		s.handleAgentHostSnapshot(msg)
 	case protocol.AgentMsgDownloadArtifact:
@@ -1005,6 +1011,10 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		}
 	}
 
+	effectiveMode := strings.TrimSpace(msg.Mode)
+	if effectiveMode == "" {
+		effectiveMode = strings.TrimSpace(resolvedAgent.DefaultMode)
+	}
 	taskRunner := agentcli.NewRunner()
 	defer taskRunner.Close()
 	res, err := taskRunner.RunStream(taskCtx, agentcli.StreamRunRequest{
@@ -1040,6 +1050,10 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			}
 		},
 		OnApproval: func(aCtx context.Context, aprReq protocol.AgentApprovalRequest) (string, string, error) {
+			if agentcli.ShouldAutoApproveInteractiveRequest(effectiveMode, msg.ApprovalPolicy, aprReq) {
+				dec, optID := agentcli.SelectAutoApproveOption(aprReq)
+				return dec, optID, nil
+			}
 			return task.RequestInteractiveApproval(aCtx, mgr, aprReq)
 		},
 		OnQuestion: func(qCtx context.Context, qReq protocol.AgentQuestionRequest) ([]protocol.AgentQuestionAnswerItem, bool, error) {

@@ -3235,6 +3235,75 @@ public struct AgentAttachment: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+public struct AgentHostRoot: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var label: String
+    public var path: String
+    public var kind: String
+
+    public init(id: String = "", label: String = "", path: String = "", kind: String = "") {
+        self.id = id
+        self.label = label
+        self.path = path
+        self.kind = kind
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+    }
+}
+
+public struct AgentHostEntry: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { path }
+    public var name: String
+    public var path: String
+    public var isDir: Bool
+    public var size: Int64
+    public var modTime: Int64
+    public var isImage: Bool
+    public var hidden: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case name, path, size, hidden
+        case isDir = "is_dir"
+        case modTime = "mod_time"
+        case isImage = "is_image"
+    }
+
+    public init(
+        name: String = "",
+        path: String = "",
+        isDir: Bool = false,
+        size: Int64 = 0,
+        modTime: Int64 = 0,
+        isImage: Bool = false,
+        hidden: Bool = false
+    ) {
+        self.name = name
+        self.path = path
+        self.isDir = isDir
+        self.size = size
+        self.modTime = modTime
+        self.isImage = isImage
+        self.hidden = hidden
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        isDir = try c.decodeIfPresent(Bool.self, forKey: .isDir) ?? false
+        size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        modTime = try c.decodeIfPresent(Int64.self, forKey: .modTime) ?? 0
+        isImage = try c.decodeIfPresent(Bool.self, forKey: .isImage) ?? false
+        hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+    }
+}
+
 public struct AgentMessage: Codable, Equatable, Sendable {
     public static let typeCatalog = "catalog"
     public static let typeAddRoot = "add_root"
@@ -3287,6 +3356,9 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public static let typeHandoffResult = "agent_handoff_result"
     public static let typeCrossReview = "agent_cross_review"
     public static let typeReviewResult = "review_result"
+    public static let typeHostBrowse = "host_browse"
+    public static let typeHostBrowseResult = "host_browse_result"
+    public static let typeAttachHostFile = "attach_host_file"
     public static let typeError = "error"
 
     public var type: String
@@ -3324,6 +3396,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public var sinceSeq: Int64?
     public var replay: Bool?
     public var path: String?
+    public var parentPath: String?
     public var query: String?
     public var startLine: Int?
     public var maxLines: Int?
@@ -3348,6 +3421,8 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public var gitDiff: AgentGitDiff?
     public var filePreview: AgentFilePreview?
     public var files: [AgentFileMatch]?
+    public var hostRoots: [AgentHostRoot]?
+    public var hostEntries: [AgentHostEntry]?
     public var artifact: AgentArtifact?
     public var tasks: [AgentTaskSummary]?
     public var task: AgentTaskSummary?
@@ -3389,6 +3464,9 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         case lastSeq = "last_seq"
         case gitDiff = "git_diff"
         case filePreview = "file_preview"
+        case parentPath = "parent_path"
+        case hostRoots = "host_roots"
+        case hostEntries = "host_entries"
         case restoredFiles = "restored_files"
         case removedFiles = "removed_files"
         case errorCode = "error_code"
@@ -3430,6 +3508,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         sinceSeq: Int64? = nil,
         replay: Bool? = nil,
         path: String? = nil,
+        parentPath: String? = nil,
         query: String? = nil,
         startLine: Int? = nil,
         maxLines: Int? = nil,
@@ -3454,6 +3533,8 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         gitDiff: AgentGitDiff? = nil,
         filePreview: AgentFilePreview? = nil,
         files: [AgentFileMatch]? = nil,
+        hostRoots: [AgentHostRoot]? = nil,
+        hostEntries: [AgentHostEntry]? = nil,
         artifact: AgentArtifact? = nil,
         tasks: [AgentTaskSummary]? = nil,
         task: AgentTaskSummary? = nil,
@@ -3498,6 +3579,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         self.sinceSeq = sinceSeq
         self.replay = replay
         self.path = path
+        self.parentPath = parentPath
         self.query = query
         self.startLine = startLine
         self.maxLines = maxLines
@@ -3522,6 +3604,8 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         self.gitDiff = gitDiff
         self.filePreview = filePreview
         self.files = files
+        self.hostRoots = hostRoots
+        self.hostEntries = hostEntries
         self.artifact = artifact
         self.tasks = tasks
         self.task = task
@@ -3569,6 +3653,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         sinceSeq = try c.decodeIfPresent(Int64.self, forKey: .sinceSeq)
         replay = try c.decodeIfPresent(Bool.self, forKey: .replay)
         path = try c.decodeIfPresent(String.self, forKey: .path)
+        parentPath = try c.decodeIfPresent(String.self, forKey: .parentPath)
         query = try c.decodeIfPresent(String.self, forKey: .query)
         startLine = try c.decodeIfPresent(Int.self, forKey: .startLine)
         maxLines = try c.decodeIfPresent(Int.self, forKey: .maxLines)
@@ -3593,6 +3678,8 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         gitDiff = try c.decodeIfPresent(AgentGitDiff.self, forKey: .gitDiff)
         filePreview = try c.decodeIfPresent(AgentFilePreview.self, forKey: .filePreview)
         files = try c.decodeIfPresent([AgentFileMatch].self, forKey: .files)
+        hostRoots = try c.decodeIfPresent([AgentHostRoot].self, forKey: .hostRoots)
+        hostEntries = try c.decodeIfPresent([AgentHostEntry].self, forKey: .hostEntries)
         artifact = try c.decodeIfPresent(AgentArtifact.self, forKey: .artifact)
         tasks = try c.decodeIfPresent([AgentTaskSummary].self, forKey: .tasks)
         task = try c.decodeIfPresent(AgentTaskSummary.self, forKey: .task)

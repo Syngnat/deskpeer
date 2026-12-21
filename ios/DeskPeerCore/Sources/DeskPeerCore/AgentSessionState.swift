@@ -46,6 +46,7 @@ public struct AgentAttachmentItem: Identifiable, Equatable, Sendable {
     public var size: Int64
     public var isImage: Bool
     public var relPath: String
+    public var hostPath: String
     public var uploading: Bool
     public var progress: Double
     public var ready: Bool
@@ -58,6 +59,7 @@ public struct AgentAttachmentItem: Identifiable, Equatable, Sendable {
         size: Int64 = 0,
         isImage: Bool = false,
         relPath: String = "",
+        hostPath: String = "",
         uploading: Bool = false,
         progress: Double = 0,
         ready: Bool = false,
@@ -69,6 +71,7 @@ public struct AgentAttachmentItem: Identifiable, Equatable, Sendable {
         self.size = size
         self.isImage = isImage
         self.relPath = relPath
+        self.hostPath = hostPath
         self.uploading = uploading
         self.progress = progress
         self.ready = ready
@@ -121,33 +124,79 @@ public enum AgentAttachmentHelper {
     }
 }
 
+public enum AgentPermissionMode {
+    public static let ask = "ask"
+    public static let approveForMe = "approve-for-me"
+    public static let fullAccess = "full-access"
+    public static let allTiers: [String] = [ask, approveForMe, fullAccess]
+
+    public static func normalizeTier(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case fullAccess, "danger-full-access", "bypasspermissions", "always-approve", "yolo":
+            return fullAccess
+        case approveForMe, "full-auto", "auto", "dontask":
+            return approveForMe
+        default:
+            return ask
+        }
+    }
+
+    public static func isFullAccess(_ raw: String) -> Bool {
+        normalizeTier(raw) == fullAccess
+    }
+
+    public static func resolveWireValue(tier: String, advertisedModes: [String]) -> String {
+        let canon = normalizeTier(tier)
+        if advertisedModes.isEmpty {
+            return canon
+        }
+        let hasCanonical = advertisedModes.contains {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed == ask || trimmed == fullAccess
+        }
+        if hasCanonical {
+            return canon
+        }
+        let prefs: [String]
+        switch canon {
+        case fullAccess:
+            prefs = [fullAccess, "always-approve", "yolo", "bypassPermissions", approveForMe, "full-auto", "auto", "dontAsk"]
+        case approveForMe:
+            prefs = [approveForMe, "full-auto", "auto", "auto_edit", "dontAsk", "accept-edits", "acceptEdits", "workspace-write"]
+        default:
+            prefs = [ask, "workspace-write", "accept-edits", "acceptEdits", "default", "read-only"]
+        }
+        for want in prefs {
+            if let hit = advertisedModes.first(where: {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(want) == .orderedSame
+            }) {
+                return hit.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return advertisedModes[0].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 public enum AgentModeLabel {
     public static func localized(for mode: String) -> String {
-        switch mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "approve-for-me", "full-auto", "always-approve":
-            return CoreL10n.t("自动审批")
-        case "sandbox":
-            return CoreL10n.t("沙盒隔离")
-        case "accept-edits", "acceptedits":
-            return CoreL10n.t("自动应用编辑")
-        case "auto":
-            return CoreL10n.t("全自动")
-        case "plan":
-            return CoreL10n.t("仅规划")
-        case "read-only":
-            return CoreL10n.t("只读")
-        case "workspace-write":
-            return CoreL10n.t("工作区可写")
-        case "default":
-            return CoreL10n.t("默认")
-        case "dontask":
-            return CoreL10n.t("免确认")
-        case "auto_edit":
-            return CoreL10n.t("自动编辑")
-        case "yolo":
-            return CoreL10n.t("无审批 (YOLO)")
+        switch AgentPermissionMode.normalizeTier(mode) {
+        case AgentPermissionMode.fullAccess:
+            return CoreL10n.t("完全访问权限")
+        case AgentPermissionMode.approveForMe:
+            return CoreL10n.t("帮我批准")
         default:
-            return mode.trimmingCharacters(in: .whitespacesAndNewlines)
+            return CoreL10n.t("请求批准")
+        }
+    }
+
+    public static func localizedDescription(for mode: String) -> String {
+        switch AgentPermissionMode.normalizeTier(mode) {
+        case AgentPermissionMode.fullAccess:
+            return CoreL10n.t("可不受限制地访问互联网和你电脑上的任何文件")
+        case AgentPermissionMode.approveForMe:
+            return CoreL10n.t("仅对检测到的风险操作请求批准")
+        default:
+            return CoreL10n.t("编辑外部文件和使用互联网时始终询问")
         }
     }
 }
@@ -361,10 +410,25 @@ public enum AgentErrorText {
             return CoreL10n.t("被控端后台任务数量已达上限，请先清理已完成任务。")
         case "no_reviewer_available":
             return CoreL10n.t("没有可用于交叉审查的其他已启用 Agent CLI。")
+        case "browse_failed":
+            return CoreL10n.t("无法打开远端目录。")
+        case "path_forbidden":
+            return CoreL10n.t("该远端路径不在允许访问的目录范围内。")
+        case "invalid_path":
+            return CoreL10n.t("所选远端文件无法作为附件添加。")
         default:
             let trimmed = fallback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmed.isEmpty ? CoreL10n.t("远程 Agent CLI 发生错误") : trimmed
         }
+    }
+
+    public static func hostBrowseError(code: String?, fallback: String?) -> String {
+        let normCode = code?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let lowerMsg = fallback?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if normCode == "invalid_message" && lowerMsg.contains("unknown agent message type") {
+            return CoreL10n.t("被控端需要更新至新版 DeskPeer，才能直接浏览并附加远端电脑文件。")
+        }
+        return localized(code: code, fallback: fallback)
     }
 }
 
@@ -431,6 +495,14 @@ public struct AgentSessionState: Equatable, Sendable {
     public var pendingApproval: AgentApprovalRequest?
     public var pendingQuestion: AgentQuestionRequest?
     public var cockpitNotice: String?
+    public var hostBrowsePath: String
+    public var hostBrowseParent: String
+    public var hostBrowseRoots: [AgentHostRoot]
+    public var hostBrowseEntries: [AgentHostEntry]
+    public var isLoadingHostBrowse: Bool
+    public var hostBrowseTruncated: Bool
+    public var hostBrowseError: String?
+    public var pendingHostBrowseRequestId: String?
 
     public init(
         catalogLoaded: Bool = false,
@@ -492,7 +564,15 @@ public struct AgentSessionState: Equatable, Sendable {
         reviewError: String? = nil,
         pendingApproval: AgentApprovalRequest? = nil,
         pendingQuestion: AgentQuestionRequest? = nil,
-        cockpitNotice: String? = nil
+        cockpitNotice: String? = nil,
+        hostBrowsePath: String = "",
+        hostBrowseParent: String = "",
+        hostBrowseRoots: [AgentHostRoot] = [],
+        hostBrowseEntries: [AgentHostEntry] = [],
+        isLoadingHostBrowse: Bool = false,
+        hostBrowseTruncated: Bool = false,
+        hostBrowseError: String? = nil,
+        pendingHostBrowseRequestId: String? = nil
     ) {
         self.catalogLoaded = catalogLoaded
         self.agents = agents
@@ -556,6 +636,14 @@ public struct AgentSessionState: Equatable, Sendable {
         self.pendingApproval = pendingApproval
         self.pendingQuestion = pendingQuestion
         self.cockpitNotice = cockpitNotice
+        self.hostBrowsePath = hostBrowsePath
+        self.hostBrowseParent = hostBrowseParent
+        self.hostBrowseRoots = hostBrowseRoots
+        self.hostBrowseEntries = hostBrowseEntries
+        self.isLoadingHostBrowse = isLoadingHostBrowse
+        self.hostBrowseTruncated = hostBrowseTruncated
+        self.hostBrowseError = hostBrowseError
+        self.pendingHostBrowseRequestId = pendingHostBrowseRequestId
     }
 
     public var isRunning: Bool { activeRunId != nil }
@@ -803,7 +891,8 @@ public enum AgentStreamReducer {
              AgentMessage.typeTaskSubscribed,
              AgentMessage.typeTaskUpdate,
              AgentMessage.typeHandoffResult,
-             AgentMessage.typeReviewResult:
+             AgentMessage.typeReviewResult,
+             AgentMessage.typeHostBrowseResult:
             AgentCockpitReducer.reduce(message: message, state: &next)
 
         case AgentMessage.typeError:
@@ -823,6 +912,14 @@ public enum AgentStreamReducer {
                 if code == "invalid_message" {
                     return next
                 }
+            }
+            if rawRunId.isEmpty && !msgReqId.isEmpty,
+               let pendingHostBrowse = next.pendingHostBrowseRequestId,
+               pendingHostBrowse == msgReqId {
+                next.pendingHostBrowseRequestId = nil
+                next.isLoadingHostBrowse = false
+                next.hostBrowseError = AgentErrorText.hostBrowseError(code: message.errorCode, fallback: message.error)
+                return next
             }
             let resolved = AgentErrorText.localized(code: message.errorCode, fallback: message.error)
             let matchedListDirsError: Bool
@@ -871,6 +968,11 @@ public enum AgentStreamReducer {
             let incomingUploadId = message.uploadId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !incomingUploadId.isEmpty,
                let attIdx = next.pendingAttachments.firstIndex(where: { $0.id == incomingUploadId }) {
+                if !next.pendingAttachments[attIdx].hostPath.isEmpty {
+                    next.pendingAttachments.remove(at: attIdx)
+                    next.hostBrowseError = AgentErrorText.hostBrowseError(code: message.errorCode, fallback: message.error)
+                    return next
+                }
                 next.pendingAttachments[attIdx].uploading = false
                 next.pendingAttachments[attIdx].ready = false
                 next.pendingAttachments[attIdx].error = resolved
@@ -1051,7 +1153,7 @@ public enum AgentStreamReducer {
         next.selectedAgentId = trimmed
         if let agent = next.agents.first(where: { $0.id == trimmed }) {
             if changed || next.selectedMode.isEmpty || (!agent.modes.isEmpty && !agent.modes.contains(next.selectedMode)) {
-                next.selectedMode = !agent.defaultMode.isEmpty ? agent.defaultMode : (agent.modes.first ?? "")
+                next.selectedMode = !agent.defaultMode.isEmpty ? agent.defaultMode : (agent.modes.first ?? AgentPermissionMode.ask)
             }
             enforceInteractionMode(for: agent, state: &next)
         }
@@ -1316,9 +1418,12 @@ public enum AgentStreamReducer {
             }
         }
 
+        let modeAgentChanged = !prevAgentId.isEmpty && state.selectedAgentId != prevAgentId
         if let agent = state.selectedAgent {
-            if state.selectedMode.isEmpty || (!agent.modes.isEmpty && !agent.modes.contains(state.selectedMode)) {
-                state.selectedMode = !agent.defaultMode.isEmpty ? agent.defaultMode : (agent.modes.first ?? "")
+            if modeAgentChanged || state.selectedMode.isEmpty {
+                state.selectedMode = !agent.defaultMode.isEmpty ? agent.defaultMode : (agent.modes.first ?? AgentPermissionMode.ask)
+            } else if !agent.modes.isEmpty && !agent.modes.contains(state.selectedMode) {
+                state.selectedMode = AgentPermissionMode.resolveWireValue(tier: state.selectedMode, advertisedModes: agent.modes)
             }
             enforceInteractionMode(for: agent, state: &state)
         } else if state.interactionMode == .pty {

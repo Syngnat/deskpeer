@@ -45,6 +45,7 @@ func (a *app) guestView(c *ui.Context, p palette) {
 		windowTitleBar(c, a, p, workspaceNavLabel(true, a.activeNav), nil)
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 		a.hostSessionBanner(c, p)
+		a.localHostHealthBanner(c, p)
 		a.postGuestAddBanner(c, p)
 
 		stage := ui.Row(c).Grow(1).WidthPercent(100).MinHeight(0)

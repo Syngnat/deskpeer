@@ -38,6 +38,7 @@ import (
 	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/unattended"
 	"syngnat.top/deskpeer/internal/vdd"
+	"syngnat.top/deskpeer/internal/winhello"
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
@@ -180,126 +181,136 @@ type app struct {
 	hostApprovalTrust          bool
 
 	// 12T Theme, Account Sync & Workbench State
-	localPrefs                 LocalUIPrefs
-	accountPrefs               client.AccountPreferences
-	availablePresets           []client.ThemePresetDescriptor
-	accountSyncMu              sync.Mutex
-	signalMux                  *accountSignalMux
-	prefsSaveMu                sync.Mutex
-	prefsSaveSeq               uint64
-	sidebarWidthMu             sync.Mutex
-	sidebarWidthTimer          *time.Timer
-	sidebarWidthPending        bool
-	sidebarWidthSnap           LocalUIPrefs
-	signalRTTMs                int
-	signalEdgePOP              string
-	signalOnline               bool
-	signalingPinged            atomic.Bool
-	lastSignalPingAt           atomic.Int64
-	turnNodesMu                sync.RWMutex
-	customICE                  *customICEState
-	updateProxy                *updateProxyUIState
-	agentCLI                   *agentCLISettingsState
-	turnNodes                  []client.TURNNode
-	turnProbes                 map[string]client.TURNProbeResult
-	turnProbedAt               time.Time
-	turnProbeBusy              bool
-	turnActiveHost             string
-	serverURLInput             string
-	releaseChannel             string
-	autostartMu                sync.RWMutex
-	autostartLoaded            bool
-	autostartStatus            string
-	autostartErr               error
-	guestPolicyLoaded          bool
-	guestPolicy                guestcode.SharePolicy
-	confirmDeleteDeviceID      string
-	fleetScroll                ui.ScrollState
-	hoveredDeviceID            string
-	fleetGroupFilter           string
-	fleetStatusFilter          int // 0=all, 1=online, 2=favorite
-	fleetListView              bool
-	fleetInspectorName         string
-	fleetInspectorGroup        string
-	fleetInspectorMAC          string
-	fleetInspectorMACMode      int // 0=auto, 1=manual
-	fleetInspectorPolicy       string
-	fleetInspectorCodec        string
-	fleetInspectorEditing      string
-	fleetInspectorSyncedID     string
-	fleetInspectorSyncedName   string
-	fleetInspectorSyncedGroup  string
-	fleetInspectorSyncedMAC    string
-	fleetInspectorSyncedPolicy string
-	fleetInspectorSyncedCodec  string
-	fleetInspectorSaving       bool
-	searchFocusRequested       bool
-	inlineDialInput            string
-	inlineDialSelection        textInputSelection
-	pinPopoverOpen             bool
-	preConnectChannels         DefaultDataChannels
-	selectedMonitorIdx         int
-	quickConnectMode           int // 0=manual approval, 1=unattended PIN
-	quickPermissionMode        int // 0=full, 1=view, 2=files
-	qrAuthStart                client.QRAuthStart
-	qrAuthBusy                 bool
-	qrAuthErr                  string
-	qrAuthPollingCancel        context.CancelFunc
-	showMacPermissions         bool
-	settingsCategory           int
-	settingsCodecIdx           int
-	settingsBitrateMbps        int
-	recordingShortcutID        string
-	shortcutEditErr            string
-	localLinkMu                sync.RWMutex
-	localLink                  netlink.LinkInfo
-	localLinkLoaded            bool
-	bitrateSliderDirty         bool
-	hostShieldExpanded         bool
-	hostPrivacyCurtain         bool
-	hostAutoUnlock             bool
-	hostDefaultShell           string
-	hostShells                 []protocol.ShellProfile
-	unlockPassword             string
-	showUnlockPassword         bool
-	unlockCredConfigured       bool
-	unlockCredErr              string
-	winServiceStatus           winlock.ServiceStatus
-	winServiceBusy             bool
-	winServiceStopBusy         atomic.Bool
-	winServiceReconciling      atomic.Bool
-	winServiceSyncOpMu         sync.Mutex
-	winServiceSyncMu           sync.Mutex
-	winServiceSyncErr          string
-	winServiceAuthExpired      bool
-	devicesLoaded              bool
-	hostHealthSince            time.Time
-	hostHealthGuideOpen        bool
-	hostHealthDismissedFor     localHostHealthReason
-	hostHealthBusy             bool
-	winVDDStatus               vdd.Status
-	winVDDBusy                 bool
-	macInstallPromptOpen       bool
-	macInstallBusy             bool
-	macInstallError            string
-	onboardingOpen             bool
-	workbenchOptionsOpen       bool
-	loginAdvancedOpen          bool
-	addExternalModalOpen       bool
-	addExternalCode            string
-	addExternalAlias           string
-	addExternalPIN             string
-	addExternalShowPIN         bool
-	addExternalBusy            bool
-	addExternalErr             string
-	grantRequestBusy           bool
-	postGuestPrompt            *postGuestAddPrompt
-	incomingGrants             []client.DeviceGrantInfo
-	incomingGrantsBusy         bool
-	incomingGrantsLoaded       bool
-	toastText                  string
-	toastTone                  badgeTone
-	toastSeq                   uint64
+	localPrefs                     LocalUIPrefs
+	accountPrefs                   client.AccountPreferences
+	availablePresets               []client.ThemePresetDescriptor
+	accountSyncMu                  sync.Mutex
+	signalMux                      *accountSignalMux
+	prefsSaveMu                    sync.Mutex
+	prefsSaveSeq                   uint64
+	sidebarWidthMu                 sync.Mutex
+	sidebarWidthTimer              *time.Timer
+	sidebarWidthPending            bool
+	sidebarWidthSnap               LocalUIPrefs
+	signalRTTMs                    int
+	signalEdgePOP                  string
+	signalOnline                   bool
+	signalingPinged                atomic.Bool
+	lastSignalPingAt               atomic.Int64
+	turnNodesMu                    sync.RWMutex
+	customICE                      *customICEState
+	updateProxy                    *updateProxyUIState
+	agentCLI                       *agentCLISettingsState
+	turnNodes                      []client.TURNNode
+	turnProbes                     map[string]client.TURNProbeResult
+	turnProbedAt                   time.Time
+	turnProbeBusy                  bool
+	turnActiveHost                 string
+	serverURLInput                 string
+	releaseChannel                 string
+	autostartMu                    sync.RWMutex
+	autostartLoaded                bool
+	autostartStatus                string
+	autostartErr                   error
+	guestPolicyLoaded              bool
+	guestPolicy                    guestcode.SharePolicy
+	confirmDeleteDeviceID          string
+	fleetScroll                    ui.ScrollState
+	hoveredDeviceID                string
+	fleetGroupFilter               string
+	fleetStatusFilter              int // 0=all, 1=online, 2=favorite
+	fleetListView                  bool
+	fleetInspectorName             string
+	fleetInspectorGroup            string
+	fleetInspectorMAC              string
+	fleetInspectorMACMode          int // 0=auto, 1=manual
+	fleetInspectorPolicy           string
+	fleetInspectorCodec            string
+	fleetInspectorEditing          string
+	fleetInspectorSyncedID         string
+	fleetInspectorSyncedName       string
+	fleetInspectorSyncedGroup      string
+	fleetInspectorSyncedMAC        string
+	fleetInspectorSyncedPolicy     string
+	fleetInspectorSyncedCodec      string
+	fleetInspectorSaving           bool
+	searchFocusRequested           bool
+	inlineDialInput                string
+	inlineDialSelection            textInputSelection
+	pinPopoverOpen                 bool
+	preConnectChannels             DefaultDataChannels
+	selectedMonitorIdx             int
+	quickConnectMode               int // 0=manual approval, 1=unattended PIN
+	quickPermissionMode            int // 0=full, 1=view, 2=files
+	qrAuthStart                    client.QRAuthStart
+	qrAuthBusy                     bool
+	qrAuthErr                      string
+	qrAuthPollingCancel            context.CancelFunc
+	showMacPermissions             bool
+	settingsCategory               int
+	settingsCodecIdx               int
+	settingsBitrateMbps            int
+	recordingShortcutID            string
+	shortcutEditErr                string
+	localLinkMu                    sync.RWMutex
+	localLink                      netlink.LinkInfo
+	localLinkLoaded                bool
+	bitrateSliderDirty             bool
+	hostShieldExpanded             bool
+	hostPrivacyCurtain             bool
+	hostAutoUnlock                 bool
+	hostDefaultShell               string
+	hostShells                     []protocol.ShellProfile
+	unlockPassword                 string
+	showUnlockPassword             bool
+	unlockCredConfigured           bool
+	unlockCredErr                  string
+	biometricStatus                winhello.Status
+	biometricStatusLoaded          bool
+	biometricBusy                  bool
+	biometricLocked                bool
+	biometricUnlockErr             string
+	biometricPendingSess           *sessionstore.Session
+	biometricLockedEmail           string
+	winServiceStatus               winlock.ServiceStatus
+	winServiceMatchesInstall       bool
+	winServiceBusy                 bool
+	winServiceStopBusy             atomic.Bool
+	winServiceReconciling          atomic.Bool
+	winServiceAutoRecoverAttempted atomic.Bool
+	winServiceRecoverPending       atomic.Bool
+	winServiceSyncOpMu             sync.Mutex
+	winServiceSyncMu               sync.Mutex
+	winServiceSyncErr              string
+	winServiceAuthExpired          bool
+	devicesLoaded                  bool
+	hostHealthSince                time.Time
+	hostHealthGuideOpen            bool
+	hostHealthDismissedFor         localHostHealthReason
+	hostHealthBusy                 bool
+	winVDDStatus                   vdd.Status
+	winVDDBusy                     bool
+	macInstallPromptOpen           bool
+	macInstallBusy                 bool
+	macInstallError                string
+	onboardingOpen                 bool
+	workbenchOptionsOpen           bool
+	loginAdvancedOpen              bool
+	addExternalModalOpen           bool
+	addExternalCode                string
+	addExternalAlias               string
+	addExternalPIN                 string
+	addExternalShowPIN             bool
+	addExternalBusy                bool
+	addExternalErr                 string
+	grantRequestBusy               bool
+	postGuestPrompt                *postGuestAddPrompt
+	incomingGrants                 []client.DeviceGrantInfo
+	incomingGrantsBusy             bool
+	incomingGrantsLoaded           bool
+	toastText                      string
+	toastTone                      badgeTone
+	toastSeq                       uint64
 
 	win                       *mygo.Window
 	startMu                   sync.Mutex
@@ -456,6 +467,7 @@ func main() {
 		app.loadAppearancePreference()
 		setLanguageByIndex(app.languageIdx)
 		app.loadClosePreference()
+		app.refreshBiometricStatusAsync()
 		// Migrate legacy Windows Run / macOS LaunchAgent / Linux systemd autostart
 		// entries off retired standalone deskpeer-agent / DeskPeerAgent.app on boot.
 		app.refreshAutostartStatusAsync()
@@ -509,6 +521,9 @@ func (a *app) view(c *ui.Context) {
 		primaryMod = ui.Super
 	}
 	c.OnWindowShortcut(primaryMod, ui.KeyK, func() {
+		if a.biometricLocked {
+			return
+		}
 		a.searchFocusRequested = true
 		if a.activeNav != navWorkspace && a.activeNav != navFleet {
 			a.selectNav(navFleet)
@@ -528,6 +543,12 @@ func (a *app) view(c *ui.Context) {
 		themed.Background(ui.Transparent)
 	}
 	themed.Children(func() {
+		if a.biometricLocked {
+			a.biometricLockWorkspace(c, p)
+			a.hostApprovalModal(c, p)
+			a.toastOverlay(c, p)
+			return
+		}
 		if a.user.ID == "" {
 			if a.isMinimalActive() {
 				a.minimalGuestView(c, p)
@@ -922,6 +943,11 @@ func (a *app) signOut() {
 	a.sessionAuthErr = ""
 	a.settingsPassword = ""
 	a.settingsErr = ""
+	a.biometricLocked = false
+	a.biometricPendingSess = nil
+	a.biometricUnlockErr = ""
+	a.biometricLockedEmail = ""
+	a.biometricBusy = false
 	a.err = ""
 	a.status = "Not signed in"
 	a.startManagedAgent()

@@ -3,9 +3,11 @@ package agentapp
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -868,5 +870,262 @@ func TestApplyPrivacyCurtainCanceledEnableDoesNotFlipActiveOrEmitError(t *testin
 	s.auditMu.Unlock()
 	if auditCount != 0 {
 		t.Fatalf("canceled Enable must not emit failure audit events, got %d", auditCount)
+	}
+}
+
+func TestDefaultPrivacyCurtainAutoEnablesWithoutPolicyFile(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "host-session.json")
+	policyPath := filepath.Join(dir, "missing-host-policy.json")
+	curtain := &fakeCurtain{}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := &agent{
+		hostStatePath:  statePath,
+		hostPolicyPath: policyPath,
+		curtain:        curtain,
+		log:            logger,
+	}
+	s := &liveSession{
+		id:           "session-default-curtain",
+		controllerID: "ctrl-1",
+		agent:        a,
+		done:         make(chan struct{}),
+	}
+	a.current = s
+	s.startHostPresence()
+	close(s.done)
+
+	if !curtain.Active() || curtain.enableCalls != 1 {
+		t.Fatalf("expected default privacy curtain enabled with 1 call, active=%v calls=%d", curtain.Active(), curtain.enableCalls)
+	}
+	state, err := hostsession.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.PrivacyCurtain {
+		t.Fatalf("expected published PrivacyCurtain=true without policy file, got %#v", state)
+	}
+}
+
+func TestDefaultPrivacyCurtainSkipsQuietlyWhenUnsupported(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "host-session.json")
+	policyPath := filepath.Join(dir, "missing-host-policy.json")
+	curtain := &fakeCurtain{enableErr: fmt.Errorf("%w: win10 1809", privacycurtain.ErrUnsupported)}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := &agent{
+		hostStatePath:  statePath,
+		hostPolicyPath: policyPath,
+		curtain:        curtain,
+		log:            logger,
+	}
+	s := &liveSession{
+		id:           "session-unsupported-auto",
+		controllerID: "ctrl-1",
+		agent:        a,
+		done:         make(chan struct{}),
+	}
+	a.current = s
+	s.startHostPresence()
+
+	state, err := hostsession.LoadState(statePath)
+	if err != nil {
+		t.Fatalf("expected active host state published even when auto curtain is unsupported: %v", err)
+	}
+	if !state.Active || state.PrivacyCurtain {
+		t.Fatalf("expected active=true and PrivacyCurtain=false on unsupported host, got %#v", state)
+	}
+	if len(state.AuditEvents) != 0 {
+		t.Fatalf("auto-enable ErrUnsupported must not record failure audit events, got %#v", state.AuditEvents)
+	}
+
+	// Explicit manual toggle on an unsupported host MUST still record a failure audit event.
+	a.setHostPrivacyCurtain(s.id, true)
+	close(s.done)
+	state, err = hostsession.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.AuditEvents) == 0 {
+		t.Fatal("manual toggle ErrUnsupported must record failure audit event")
+	}
+}
+
+func TestDefaultPrivacyCurtainSkippedOnHeadlessAndExplicitDisable(t *testing.T) {
+	t.Run("headless_skips_auto_curtain", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "host-session.json")
+		policyPath := filepath.Join(dir, "missing-host-policy.json")
+		curtain := &fakeCurtain{}
+		a := &agent{
+			hostStatePath:  statePath,
+			hostPolicyPath: policyPath,
+			curtain:        curtain,
+			log:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		s := &liveSession{
+			id:           "session-headless",
+			controllerID: "ctrl-1",
+			agent:        a,
+			headless:     true,
+			done:         make(chan struct{}),
+		}
+		a.current = s
+		s.startHostPresence()
+		a.setHostPrivacyCurtain(s.id, true)
+		close(s.done)
+
+		if curtain.enableCalls != 0 || curtain.Active() {
+			t.Fatalf("headless session must not enable privacy curtain, calls=%d active=%v", curtain.enableCalls, curtain.Active())
+		}
+	})
+
+	t.Run("explicit_v2_disable_skips_auto_curtain", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "host-session.json")
+		policyPath := filepath.Join(dir, "host-policy.json")
+		if err := hostsession.SavePolicy(policyPath, hostsession.Policy{PrivacyCurtain: false}); err != nil {
+			t.Fatal(err)
+		}
+		curtain := &fakeCurtain{}
+		a := &agent{
+			hostStatePath:  statePath,
+			hostPolicyPath: policyPath,
+			curtain:        curtain,
+			log:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		s := &liveSession{
+			id:           "session-explicit-off",
+			controllerID: "ctrl-1",
+			agent:        a,
+			done:         make(chan struct{}),
+		}
+		a.current = s
+		s.startHostPresence()
+		close(s.done)
+
+		if curtain.enableCalls != 0 || curtain.Active() {
+			t.Fatalf("explicit v2 disable must not enable privacy curtain, calls=%d active=%v", curtain.enableCalls, curtain.Active())
+		}
+	})
+}
+
+func TestDefaultPrivacyCurtainDeferredOnLockedHostEvenWithoutAutoUnlock(t *testing.T) {
+	origLocked := sessionLockedCheckFn
+	origHostLocked := hostScreenLockedFn
+	t.Cleanup(func() {
+		sessionLockedCheckFn = origLocked
+		hostScreenLockedFn = origHostLocked
+	})
+
+	t.Run("defers_while_locked_and_applies_once_on_manual_unlock", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "host-session.json")
+		policyPath := filepath.Join(dir, "missing-host-policy.json")
+		curtain := &fakeCurtain{}
+		a := &agent{
+			hostStatePath:  statePath,
+			hostPolicyPath: policyPath,
+			curtain:        curtain,
+			log:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		s := &liveSession{
+			id:           "session-locked-manual-unlock",
+			controllerID: "ctrl-1",
+			agent:        a,
+			done:         make(chan struct{}),
+		}
+		a.current = s
+
+		sessionLockedCheckFn = func() bool { return true }
+		s.startHostPresence()
+
+		if curtain.enableCalls != 0 || curtain.Active() || !s.deferredAutoCurtain.Load() {
+			t.Fatalf("expected curtain deferred while locked: calls=%d active=%v deferred=%v", curtain.enableCalls, curtain.Active(), s.deferredAutoCurtain.Load())
+		}
+
+		// Simulate manual unlock detected by screen lock sync.
+		s.applyDeferredPrivacyCurtainAfterUnlock(true, 0)
+		s.applyDeferredPrivacyCurtainAfterUnlock(true, 0) // idempotent
+		close(s.done)
+
+		if curtain.enableCalls != 1 || !curtain.Active() || s.deferredAutoCurtain.Load() {
+			t.Fatalf("expected curtain enabled once after unlock: calls=%d active=%v deferred=%v", curtain.enableCalls, curtain.Active(), s.deferredAutoCurtain.Load())
+		}
+	})
+
+	t.Run("manual_disable_while_locked_cancels_deferred_enable", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "host-session.json")
+		policyPath := filepath.Join(dir, "missing-host-policy.json")
+		curtain := &fakeCurtain{}
+		a := &agent{
+			hostStatePath:  statePath,
+			hostPolicyPath: policyPath,
+			curtain:        curtain,
+			log:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}
+		s := &liveSession{
+			id:           "session-locked-cancel-defer",
+			controllerID: "ctrl-1",
+			agent:        a,
+			done:         make(chan struct{}),
+		}
+		a.current = s
+
+		sessionLockedCheckFn = func() bool { return true }
+		s.startHostPresence()
+		a.setHostPrivacyCurtain(s.id, false)
+		s.applyDeferredPrivacyCurtainAfterUnlock(true, 0)
+		close(s.done)
+
+		if curtain.enableCalls != 0 || curtain.Active() {
+			t.Fatalf("manual disable while locked must cancel deferred auto curtain: calls=%d active=%v", curtain.enableCalls, curtain.Active())
+		}
+	})
+}
+
+func TestAutoPrivacyCurtainSkipsQuietlyOnIncompatibleBackend(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		// Verify pure policy helper across platforms and exercise applyPrivacyCurtain directly.
+		if captureBackendSupportsPrivacyCurtainWithMode("windows", "gdigrab", false) {
+			t.Fatal("windows gdigrab without VDD must be marked incompatible")
+		}
+		return
+	}
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "host-session.json")
+	curtain := &fakeCurtain{}
+	a := &agent{
+		hostStatePath: statePath,
+		curtain:       curtain,
+		log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	s := &liveSession{
+		id:           "session-gdi-auto",
+		controllerID: "ctrl-1",
+		agent:        a,
+		done:         make(chan struct{}),
+	}
+	s.activeCaptureBackend.Store("gdigrab")
+	a.current = s
+
+	a.applyPrivacyCurtain(s, true, true)
+	state, err := hostsession.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.AuditEvents) != 0 {
+		t.Fatalf("auto-enable on incompatible backend must not emit failure audit events, got %#v", state.AuditEvents)
+	}
+
+	a.setHostPrivacyCurtain(s.id, true)
+	close(s.done)
+	state, err = hostsession.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.AuditEvents) == 0 {
+		t.Fatal("manual enable on incompatible backend must emit failure audit event")
 	}
 }

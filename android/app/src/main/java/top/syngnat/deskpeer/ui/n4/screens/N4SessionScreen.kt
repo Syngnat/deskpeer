@@ -296,7 +296,7 @@ fun N4SessionScreen(
                 }
 
                 N4SessionTopAlerts(
-                    warning = state.warning, controlsVisible = controlsVisible, showLockPill = state.remoteScreenLocked && state.permissions.keyboard && !showKeyboard,
+                    warning = state.warning, controlsVisible = controlsVisible, showLockPill = top.syngnat.deskpeer.core.session.shouldShowRemoteScreenLockPrompt(state.remoteScreenLocked, state.permissions.keyboard, showKeyboard, state.remoteSecureDesktopBlocked),
                     onDismissWarning = engine::clearWarning,
                     onRevealPasswordBox = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_REVEAL_PASSWORD_PROMPT); controlsVisible = false; showKeyboard = true; showHint = false; dockTouchSeq++ },
                     modifier = Modifier.align(Alignment.TopCenter),

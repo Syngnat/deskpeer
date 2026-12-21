@@ -787,6 +787,12 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 		}
 	}
 	agentReadyToSend := (!hasOpt || activeOpt.Selectable()) && st.SelectedAgentID != "" && st.CurrentCwd != ""
+	svc := c.Services()
+	if agentReadyToSend && !st.DirPickerOpen && !st.HistoryOpen && !st.ModelPickerOpen && !st.EffortPickerOpen && !st.Cockpit.HostFilePicker.Open {
+		c.OnShortcut(ui.Cmd, ui.KeyV, func() {
+			_ = uibridge.TryPasteAgentClipboardMedia(svc, cs.attachAgentClipboardImageBytes, cs.attachAgentLocalFiles)
+		})
+	}
 	var hasReadyAtt, hasUploadingAtt bool
 	for _, att := range st.PendingAttachments {
 		if att.Uploading {
@@ -866,6 +872,12 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 					FontSize(13).
 					TextColor(p.Text).
 					PlaceholderColor(p.TextMuted).
+					OnPaste(func(string) bool {
+						if !agentReadyToSend {
+							return false
+						}
+						return uibridge.TryPasteAgentClipboardMedia(svc, cs.attachAgentClipboardImageBytes, cs.attachAgentLocalFiles)
+					}).
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyEscape && (st.Cockpit.SlashMenuOpen || st.Cockpit.AtMenuOpen || st.ModelPickerOpen || st.EffortPickerOpen) {
 							cs.dismissAgentComposerMenus()
@@ -916,41 +928,83 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 				if st.Cockpit.SnapshotLoading {
 					peekLbl = tr("Capturing…")
 				}
-				legacyAgentIconOnlyButton(c, p, icons.FileUpload, tr("Attach"), false, !agentReadyToSend || st.Running, 26, cs.chooseAgentAttachments)
-				legacyAgentIconOnlyButton(c, p, icons.Clipboard, tr("Paste image"), false, !agentReadyToSend || st.Running, 26, cs.pasteAgentClipboardImage)
+				cs.renderLegacyAgentAttachMenuButton(c, p, !agentReadyToSend)
 				legacyAgentIconOnlyButton(c, p, icons.Camera, peekLbl, false, st.Cockpit.SnapshotLoading || !st.Ready, 26, cs.captureHostSnapshot)
 				if hasOpt && (st.SelectedAgentID != "" || len(activeOpt.Modes) > 0) {
 					ui.Box(c).Width(1).Height(16).Background(p.Border)
 					cs.renderLegacyAgentModelEffortChips(c, p, st, activeOpt, hasOpt, 26, true)
-					if len(activeOpt.Modes) > 0 {
-						activeMode := st.SelectedMode
-						if activeMode == "" {
-							activeMode = activeOpt.Modes[0]
-						}
-						modeLbl := uibridge.FormatAgentModeLabel(activeMode, tr)
-						modeBtn := ui.ButtonBase(c).
-							Key("legacy-agent-mode-menu").
-							Label(tr("Agent mode")+": "+modeLbl).
-							Tooltip(tr("Agent mode")).
-							Height(26).Padding(0, 9).Gap(4).Radius(999).
-							Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Shrink(0)
-						if modeBtn.Hovered() {
-							modeBtn.Background(p.SurfaceHover)
-						}
-						modeBtn.Children(func() {
-							ui.Text(c, modeLbl).FontSize(12).FontWeight(600).TextColor(p.Text).SingleLine()
-							ui.Icon(c, icons.SVG(icons.ChevronDown)).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
-						})
-						modeBtn.PopoverMenuButton(func(m *ui.Menu) {
-							for _, mv := range activeOpt.Modes {
-								modeVal := mv
-								lbl := uibridge.FormatAgentModeLabel(modeVal, tr)
-								if m.Item(lbl).Radio(st.SelectedMode == modeVal).Chosen() {
-									cs.selectAgentMode(modeVal)
-								}
-							}
-						}, ui.PopoverMenuButtonOptions{At: ui.AnchorTopStart, Self: ui.AnchorBottomStart})
+					activeMode := st.SelectedMode
+					if activeMode == "" && len(activeOpt.Modes) > 0 {
+						activeMode = activeOpt.Modes[0]
 					}
+					activeTier := uibridge.NormalizeAgentModeTier(activeMode)
+					modeLbl := uibridge.FormatAgentModeLabel(activeTier, tr)
+					modeDisabled := !activeOpt.Selectable() || st.Running
+					modeTip := tr("Agent mode")
+					if st.Running {
+						modeTip = tr("Available after current turn finishes")
+					}
+					modeBtn := ui.ButtonBase(c).
+						Key("legacy-agent-mode-menu").
+						Label(tr("Agent mode")+": "+modeLbl).
+						Tooltip(modeTip).
+						Height(26).Padding(0, 9).Gap(4).Radius(999).
+						Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Shrink(0).
+						Disabled(modeDisabled)
+					if modeDisabled {
+						modeBtn.Opacity(0.45)
+					} else if modeBtn.Hovered() {
+						modeBtn.Background(p.SurfaceHover)
+					}
+					lblColor := p.Text
+					chevColor := p.TextMuted
+					if activeTier == uibridge.AgentModeFullAccess {
+						lblColor = p.Warning
+						chevColor = p.Warning
+					}
+					modeBtn.Children(func() {
+						ui.Text(c, modeLbl).FontSize(12).FontWeight(600).TextColor(lblColor).SingleLine()
+						ui.Icon(c, icons.SVG(icons.ChevronDown)).Size(12, 12).TextColor(chevColor).Shrink(0)
+					})
+					modeOptions := uibridge.AgentPermissionModeOptions(tr)
+					modeBtn.PopoverMenuButton(func(m *ui.Menu) {
+						for _, item := range modeOptions {
+							entry := item
+							selected := activeTier == entry.ID
+							wireVal := uibridge.ResolveAgentModeWireValue(entry.ID, activeOpt.Modes)
+							mi := m.Item(entry.Title).Subtitle(entry.Description).Content(func(x ui.MenuItemContent) {
+								titleColor := x.Text
+								descColor := x.Muted
+								checkColor := x.Text
+								if entry.Dangerous && !x.Highlighted {
+									titleColor = p.Warning
+									descColor = p.Warning
+									checkColor = p.Warning
+								}
+								ui.Row(x.Context).WidthPercent(100).AlignItems(ui.Center).Gap(12).Children(func() {
+									ui.Column(x.Context).Grow(1).Gap(2).Children(func() {
+										ui.Text(x.Context, entry.Title).FontSize(13).FontWeight(500).TextColor(titleColor)
+										ui.Text(x.Context, entry.Description).FontSize(12).TextColor(descColor)
+									})
+									if selected {
+										ui.Icon(x.Context, icons.SVG(icons.Check)).Size(14, 14).TextColor(checkColor).Shrink(0)
+									}
+								})
+							})
+							if mi.Chosen() {
+								cs.selectAgentMode(wireVal)
+							}
+						}
+					}, ui.PopoverMenuButtonOptions{
+						At:   ui.AnchorTopStart,
+						Self: ui.AnchorBottomStart,
+						Panel: func(panel ui.Element) {
+							panel.Padding(6, 6).Radius(12).MinWidth(320)
+						},
+						Item: func(item ui.Element) {
+							item.Padding(8, 12).Radius(8)
+						},
+					})
 				}
 				ui.Box(c).Grow(1).MinWidth(6)
 
@@ -1012,21 +1066,23 @@ func (cs *controllerSession) renderLegacyAssistantMessage(c *ui.Context, p palet
 				})
 			}
 		}
-		if len(m.Blocks) > 0 {
-			if len(m.Tools) > 0 {
-				cs.renderLegacyAgentGroupedTools(c, p, st.CurrentCwd, m)
-			}
-			for _, blk := range m.Blocks {
-				if blk.Kind != "tool" && strings.TrimSpace(blk.Text) != "" {
-					cs.renderLegacyAgentMessageBody(c, p, blk.Text)
+		if len(m.Tools) > 0 {
+			cs.renderLegacyAgentGroupedTools(c, p, st.CurrentCwd, m)
+		}
+		for _, item := range uibridge.BuildAgentMessageTimeline(m) {
+			switch item.Kind {
+			case "text":
+				cs.renderLegacyAgentMessageBody(c, p, item.Text)
+			case "approval":
+				if item.Approval != nil {
+					cs.renderLegacyAgentSingleApprovalCard(c, p, *item.Approval)
 				}
-			}
-		} else {
-			if len(m.Tools) > 0 {
-				cs.renderLegacyAgentGroupedTools(c, p, st.CurrentCwd, m)
-			}
-			if strings.TrimSpace(m.Text) != "" {
-				cs.renderLegacyAgentMessageBody(c, p, m.Text)
+			case "resolved_approvals":
+				cs.renderLegacyAgentResolvedApprovalGroup(c, p, m, item.GroupKey, item.ResolvedApprovals)
+			case "question":
+				if item.Question != nil {
+					cs.renderLegacyAgentSingleQuestionCard(c, p, *item.Question)
+				}
 			}
 		}
 		cs.renderLegacyAgentMessageExtras(c, p, st.CurrentCwd, m)

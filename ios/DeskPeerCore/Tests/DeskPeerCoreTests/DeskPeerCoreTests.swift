@@ -2159,6 +2159,13 @@ final class DeskPeerCoreTests: XCTestCase {
             RemoteSessionPolicy.localizedRemoteError(code: "input_privilege_required", message: "Remote PC is on the Windows lock screen or UAC prompt."),
             RemoteSessionPolicy.secureDesktopRequiresServiceWarningText
         )
+        XCTAssertFalse(RemoteSessionPolicy.secureDesktopRequiresServiceWarningText.contains("设置"))
+        XCTAssertFalse(RemoteSessionPolicy.sasRequiresServiceWarningText.contains("设置"))
+        XCTAssertTrue(RemoteSessionPolicy.isSecureDesktopBlockedError(code: RemoteSessionPolicy.errorCodeInputSecureDesktop, message: nil))
+        XCTAssertTrue(RemoteSessionPolicy.isSecureDesktopBlockedError(code: "input_privilege_required", message: "background service is not running"))
+        XCTAssertFalse(RemoteSessionPolicy.isSecureDesktopBlockedError(code: "input_privilege_required", message: "UIPI elevated window"))
+        XCTAssertTrue(RemoteSessionPolicy.shouldShowRemoteScreenLockPrompt(remoteScreenLocked: true, keyboardAllowed: true, keyboardOpen: false, secureDesktopBlocked: false))
+        XCTAssertFalse(RemoteSessionPolicy.shouldShowRemoteScreenLockPrompt(remoteScreenLocked: true, keyboardAllowed: true, keyboardOpen: false, secureDesktopBlocked: true))
 
         let display2Primary = [
             MonitorInfo(id: 0, name: "Display 1", width: 1920, height: 1080, primary: false),
@@ -4443,9 +4450,17 @@ final class DeskPeerCoreTests: XCTestCase {
         )
         XCTAssertFalse(st.pendingAttachments.first?.uploading ?? true)
         XCTAssertNotNil(st.pendingAttachments.first?.error)
-        XCTAssertEqual(AgentModeLabel.localized(for: "full-auto"), "自动审批")
-        XCTAssertEqual(AgentModeLabel.localized(for: "dontAsk"), "免确认")
-        XCTAssertEqual(AgentModeLabel.localized(for: "auto_edit"), "自动编辑")
+        XCTAssertEqual(AgentModeLabel.localized(for: AgentPermissionMode.ask), "请求批准")
+        XCTAssertEqual(AgentModeLabel.localizedDescription(for: AgentPermissionMode.ask), "编辑外部文件和使用互联网时始终询问")
+        XCTAssertEqual(AgentModeLabel.localized(for: "full-auto"), "帮我批准")
+        XCTAssertEqual(AgentModeLabel.localized(for: "dontAsk"), "帮我批准")
+        XCTAssertEqual(AgentModeLabel.localizedDescription(for: AgentPermissionMode.approveForMe), "仅对检测到的风险操作请求批准")
+        XCTAssertEqual(AgentModeLabel.localized(for: AgentPermissionMode.fullAccess), "完全访问权限")
+        XCTAssertEqual(AgentModeLabel.localizedDescription(for: AgentPermissionMode.fullAccess), "可不受限制地访问互联网和你电脑上的任何文件")
+        XCTAssertEqual(AgentModeLabel.localized(for: "auto_edit"), "请求批准")
+        XCTAssertEqual(AgentPermissionMode.resolveWireValue(tier: AgentPermissionMode.fullAccess, advertisedModes: ["ask", "approve-for-me", "full-access"]), "full-access")
+        XCTAssertEqual(AgentPermissionMode.resolveWireValue(tier: AgentPermissionMode.fullAccess, advertisedModes: ["workspace-write", "read-only", "approve-for-me"]), "approve-for-me")
+        XCTAssertEqual(AgentPermissionMode.resolveWireValue(tier: AgentPermissionMode.ask, advertisedModes: ["acceptEdits", "plan", "dontAsk", "default"]), "acceptEdits")
         // Retry with clearPendingAttachments: false preserves unrelated composer attachments.
         st = AgentStreamReducer.beginAttachmentUpload(
             state: st,
@@ -5284,6 +5299,41 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertTrue(gwFailed.isError)
         XCTAssertTrue(gwFailed.failedDetail.contains("iStoreOS: timeout"))
         XCTAssertTrue(gwFailed.wirelessMacWarning)
+    }
+
+    func testAgentHostFilesBrowseAndAttachReducer() throws {
+        let raw = Data(#"{"type":"host_browse_result","request_id":"hb-1","cwd":"/repo","path":"/Users/me/Desktop","parent_path":"/Users/me","host_roots":[{"id":"workspace","label":"Workspace","path":"/repo","kind":"workspace"},{"id":"all_disks","label":"All Disks","kind":"all"}],"host_entries":[{"name":"shot.png","path":"/Users/me/Desktop/shot.png","size":2048,"is_image":true}]}"#.utf8)
+        let msg = try Wire.decoder.decode(AgentMessage.self, from: raw)
+        XCTAssertEqual(msg.parentPath, "/Users/me")
+        XCTAssertEqual(msg.hostRoots?.count, 2)
+        XCTAssertEqual(msg.hostEntries?.first?.isImage, true)
+
+        var state = AgentSessionState(selectedCwd: "/repo", isLoadingHostBrowse: true, pendingHostBrowseRequestId: "hb-1")
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(type: AgentMessage.typeHostBrowseResult, requestId: "hb-other", path: "/old"))
+        XCTAssertTrue(state.isLoadingHostBrowse)
+        state = AgentStreamReducer.reduce(state: state, message: msg)
+        XCTAssertFalse(state.isLoadingHostBrowse)
+        XCTAssertEqual(state.hostBrowsePath, "/Users/me/Desktop")
+        XCTAssertEqual(state.hostBrowseEntries.count, 1)
+
+        state.pendingAttachments = [
+            AgentAttachmentItem(id: "up-h1", name: "shot.png", size: 2048, isImage: true, hostPath: "/Users/me/Desktop/shot.png", uploading: true),
+        ]
+        state = AgentStreamReducer.reduce(
+            state: state,
+            message: AgentMessage(type: AgentMessage.typeError, uploadId: "up-h1", error: "forbidden", errorCode: "path_forbidden")
+        )
+        XCTAssertTrue(state.pendingAttachments.isEmpty)
+        XCTAssertNotNil(state.hostBrowseError)
+
+        state.isLoadingHostBrowse = true
+        state.pendingHostBrowseRequestId = "hb-old"
+        state = AgentStreamReducer.reduce(
+            state: state,
+            message: AgentMessage(type: AgentMessage.typeError, requestId: "hb-old", error: "unknown agent message type \"host_browse\"", errorCode: "invalid_message")
+        )
+        XCTAssertFalse(state.isLoadingHostBrowse)
+        XCTAssertTrue((state.hostBrowseError ?? "").contains("DeskPeer"))
     }
 
 }

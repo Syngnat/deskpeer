@@ -2535,10 +2535,17 @@ struct DeskPeerCoreVerify {
             expect(RemoteSessionPolicy.isFatalRemoteError(code: "video_failed", message: "RTP screen video failed: encoder crashed"), "real video_failed remains fatal")
             expect(RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeDesktopUnavailable, message: transientMsg) == RemoteSessionPolicy.desktopUnavailableWarningText, "desktop_unavailable localized")
             expect(RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSASService, message: "service required") == RemoteSessionPolicy.sasRequiresServiceWarningText, "SAS error localized")
+            expect(!RemoteSessionPolicy.sasRequiresServiceWarningText.contains("设置") && !RemoteSessionPolicy.sasRequiresServiceWarningText.lowercased().contains("settings"), "SAS warning omits manual Settings guidance")
             expect(RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSecureDesktop, message: "lock screen") == RemoteSessionPolicy.secureDesktopRequiresServiceWarningText, "secure desktop error localized")
+            expect(!RemoteSessionPolicy.secureDesktopRequiresServiceWarningText.contains("设置") && !RemoteSessionPolicy.secureDesktopRequiresServiceWarningText.lowercased().contains("settings"), "secure desktop warning omits manual Settings guidance")
             expect(!RemoteSessionPolicy.isFatalRemoteError(code: RemoteSessionPolicy.errorCodeInputSecureInput, message: "secure keyboard entry"), "secure input error is non-fatal")
             expect(RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSecureInput, message: "secure keyboard entry") == RemoteSessionPolicy.secureInputWarningText, "secure input error localized")
             expect(RemoteSessionPolicy.localizedRemoteError(code: "input_privilege_required", message: "Remote PC is on the Windows lock screen or UAC prompt.") == RemoteSessionPolicy.secureDesktopRequiresServiceWarningText, "legacy lock screen input_privilege_required localized")
+            expect(RemoteSessionPolicy.isSecureDesktopBlockedError(code: RemoteSessionPolicy.errorCodeInputSecureDesktop, message: nil), "secure desktop code recognized")
+            expect(RemoteSessionPolicy.isSecureDesktopBlockedError(code: "input_privilege_required", message: "background service is not running"), "legacy background service message recognized")
+            expect(!RemoteSessionPolicy.isSecureDesktopBlockedError(code: "input_privilege_required", message: "UIPI elevated window"), "UIPI is not secure desktop")
+            expect(RemoteSessionPolicy.shouldShowRemoteScreenLockPrompt(remoteScreenLocked: true, keyboardAllowed: true, keyboardOpen: false, secureDesktopBlocked: false), "lock prompt shown when unlocked by error")
+            expect(!RemoteSessionPolicy.shouldShowRemoteScreenLockPrompt(remoteScreenLocked: true, keyboardAllowed: true, keyboardOpen: false, secureDesktopBlocked: true), "lock prompt hidden when secure desktop blocked")
 
             let display2Primary = [
                 MonitorInfo(id: 0, name: "Display 1", width: 1920, height: 1080, primary: false),
@@ -4243,9 +4250,17 @@ struct DeskPeerCoreVerify {
             )
         )
         expect(st.errorBanner == nil && st.messages.last?.error == "agent exited with code 2", "Run-scoped CLI error does not duplicate into top errorBanner")
-        expect(AgentModeLabel.localized(for: "full-auto") == "自动审批", "AgentModeLabel translates full-auto")
-        expect(AgentModeLabel.localized(for: "dontAsk") == "免确认", "AgentModeLabel translates dontAsk")
-        expect(AgentModeLabel.localized(for: "auto_edit") == "自动编辑", "AgentModeLabel translates auto_edit")
+        expect(AgentModeLabel.localized(for: AgentPermissionMode.ask) == "请求批准", "AgentModeLabel translates ask")
+        expect(AgentModeLabel.localizedDescription(for: AgentPermissionMode.ask) == "编辑外部文件和使用互联网时始终询问", "AgentModeLabel ask subtitle matches")
+        expect(AgentModeLabel.localized(for: "full-auto") == "帮我批准", "AgentModeLabel translates full-auto to approve-for-me")
+        expect(AgentModeLabel.localized(for: "dontAsk") == "帮我批准", "AgentModeLabel translates dontAsk to approve-for-me")
+        expect(AgentModeLabel.localizedDescription(for: AgentPermissionMode.approveForMe) == "仅对检测到的风险操作请求批准", "AgentModeLabel approve-for-me subtitle matches")
+        expect(AgentModeLabel.localized(for: AgentPermissionMode.fullAccess) == "完全访问权限", "AgentModeLabel translates full-access")
+        expect(AgentModeLabel.localizedDescription(for: AgentPermissionMode.fullAccess) == "可不受限制地访问互联网和你电脑上的任何文件", "AgentModeLabel full-access subtitle matches")
+        expect(AgentModeLabel.localized(for: "auto_edit") == "请求批准", "AgentModeLabel maps legacy auto_edit")
+        expect(AgentPermissionMode.resolveWireValue(tier: AgentPermissionMode.fullAccess, advertisedModes: ["ask", "approve-for-me", "full-access"]) == "full-access", "Modern host receives canonical full-access")
+        expect(AgentPermissionMode.resolveWireValue(tier: AgentPermissionMode.fullAccess, advertisedModes: ["workspace-write", "read-only", "approve-for-me"]) == "approve-for-me", "Legacy codex host maps full-access to closest supported mode")
+        expect(AgentPermissionMode.resolveWireValue(tier: AgentPermissionMode.ask, advertisedModes: ["acceptEdits", "plan", "dontAsk", "default"]) == "acceptEdits", "Legacy claude host maps ask to acceptEdits")
         st = AgentStreamReducer.beginAttachmentUpload(
             state: st,
             item: AgentAttachmentItem(id: "up-keep", name: "keep.txt", ready: true)
@@ -5044,5 +5059,47 @@ struct DeskPeerCoreVerify {
         expect(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 100_000 - 30, nowSec: 100_000) == "now", "relative age now")
         expect(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 100_000 - 7200, nowSec: 100_000) == "2h", "relative age hours")
         expect(AgentProjectTreeBuilder.formatRelativeAge(unixSec: 1000000 - 86400 * 3, nowSec: 1000000) == "3d", "relative age days")
+
+        // Remote host file browse & attach wire + reducer verification
+        let hostBrowseMsg = try! Wire.decoder.decode(
+            AgentMessage.self,
+            from: Data(#"{"type":"host_browse_result","request_id":"hb-1","cwd":"/repo","path":"/Users/me/Desktop","parent_path":"/Users/me","host_roots":[{"id":"workspace","label":"Workspace","path":"/repo","kind":"workspace"},{"id":"all_disks","label":"All Disks","kind":"all"}],"host_entries":[{"name":"shot.png","path":"/Users/me/Desktop/shot.png","size":2048,"is_image":true}]}"#.utf8)
+        )
+        expect(
+            hostBrowseMsg.type == AgentMessage.typeHostBrowseResult &&
+            hostBrowseMsg.parentPath == "/Users/me" &&
+            hostBrowseMsg.hostRoots?.count == 2 &&
+            hostBrowseMsg.hostEntries?.first?.isImage == true,
+            "AgentMessage decodes host_browse_result with omitempty tolerance"
+        )
+        var hfState = AgentSessionState(
+            selectedCwd: "/repo",
+            isLoadingHostBrowse: true,
+            pendingHostBrowseRequestId: "hb-1"
+        )
+        // Stale reply ignored
+        let staleBrowse = AgentMessage(type: AgentMessage.typeHostBrowseResult, requestId: "hb-stale", path: "/stale")
+        hfState = AgentStreamReducer.reduce(state: hfState, message: staleBrowse)
+        expect(hfState.isLoadingHostBrowse && hfState.hostBrowsePath.isEmpty, "stale host_browse_result ignored")
+        // Matching reply applied
+        hfState = AgentStreamReducer.reduce(state: hfState, message: hostBrowseMsg)
+        expect(!hfState.isLoadingHostBrowse && hfState.hostBrowsePath == "/Users/me/Desktop" && hfState.hostBrowseEntries.count == 1, "matching host_browse_result populates state")
+        // Host attach error removes failed host attachment and sets hostBrowseError
+        hfState.pendingAttachments = [
+            AgentAttachmentItem(id: "up-h1", name: "shot.png", size: 2048, isImage: true, hostPath: "/Users/me/Desktop/shot.png", uploading: true),
+        ]
+        hfState = AgentStreamReducer.reduce(
+            state: hfState,
+            message: AgentMessage(type: AgentMessage.typeError, uploadId: "up-h1", error: "forbidden", errorCode: "path_forbidden")
+        )
+        expect(hfState.pendingAttachments.isEmpty && !(hfState.hostBrowseError ?? "").isEmpty, "failed host file attach removes pending chip and sets hostBrowseError")
+        // Old-host invalid_message maps to upgrade message
+        hfState.isLoadingHostBrowse = true
+        hfState.pendingHostBrowseRequestId = "hb-old"
+        hfState = AgentStreamReducer.reduce(
+            state: hfState,
+            message: AgentMessage(type: AgentMessage.typeError, requestId: "hb-old", error: "unknown agent message type \"host_browse\"", errorCode: "invalid_message")
+        )
+        expect(!hfState.isLoadingHostBrowse && (hfState.hostBrowseError ?? "").contains("DeskPeer"), "old host invalid_message maps to upgrade hint")
     }
 }

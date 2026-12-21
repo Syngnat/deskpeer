@@ -114,7 +114,7 @@ func (a *app) windowsServiceMatchesCurrentInstall() bool {
 	if err != nil {
 		agentExe = ""
 	}
-	if !serviceBinaryConfigMatchesOrFallback(svcCfg, nil, agentExe, winlock.ServiceConfigPath()) {
+	if !serviceBinaryConfigMatchesCurrentInstall(svcCfg, nil, agentExe, winlock.ServiceConfigPath()) {
 		log.Printf("DeskPeerService points to stale target (agent=%q config=%q); falling back to managed agent", svcCfg.AgentPath, svcCfg.ConfigPath)
 		return false
 	}
@@ -279,6 +279,10 @@ func (a *app) syncWindowsServiceConfigWithoutSession(baseURL string, shareOnly b
 }
 
 func (a *app) enableWindowsService() {
+	a.enableWindowsServiceWithMode(false)
+}
+
+func (a *app) enableWindowsServiceWithMode(autoTriggered bool) {
 	if a.winServiceBusy {
 		return
 	}
@@ -286,42 +290,28 @@ func (a *app) enableWindowsService() {
 	baseURL := a.client.BaseURL()
 	shareOnly := a.user.ID == ""
 	go func() {
-		serviceExe, err := windowsServiceExecutable()
+		serviceExe, installErr := windowsServiceExecutable()
 		var agentExe string
-		if err == nil {
-			agentExe, err = managedAgentExecutable()
+		if installErr == nil {
+			agentExe, installErr = managedAgentExecutable()
 		}
-		if err == nil {
+		var postSyncErr error
+		if installErr == nil {
 			a.stopManagedAgentAndWait()
 			preSyncErr := a.syncWindowsServiceConfigWithForce(baseURL, shareOnly, !shareOnly)
-			err = winlock.InstallServiceElevated(serviceExe, agentExe, winlock.ServiceConfigPath(), winlock.CurrentUserSIDString())
-			if err == nil {
+			installErr = winlock.InstallServiceElevated(serviceExe, agentExe, winlock.ServiceConfigPath(), winlock.CurrentUserSIDString())
+			if installErr == nil {
 				// Always re-sync after InstallServiceElevated because healing
 				// ProgramData\DeskPeer DACLs can allow writing service-session.json
 				// and switch winlock.CredentialPath() from %AppData% to ProgramData.
 				// Only force minting again if pre-install sync failed (e.g. DACL denied).
-				err = a.syncWindowsServiceConfigWithForce(baseURL, shareOnly, !shareOnly && preSyncErr != nil)
+				postSyncErr = a.syncWindowsServiceConfigWithForce(baseURL, shareOnly, !shareOnly && preSyncErr != nil)
 			}
-		}
-		if err != nil && !shareOnly {
-			a.setWinServiceSyncErr(err)
-		} else if err == nil {
-			a.setWinServiceSyncErr(nil)
 		}
 		a.refreshWinServiceAuthStatusFromDisk()
-		status := winlock.QueryServiceStatus()
+		status := queryWindowsServiceStatusFn(a)
 		credOK := winlock.HasCredential(winlock.CredentialPath())
-		a.update(func() {
-			a.winServiceBusy = false
-			a.winServiceStatus = status
-			a.unlockCredConfigured = credOK
-			if err != nil {
-				a.showToast(readableError(err), badgeDanger)
-				a.startManagedAgent()
-				return
-			}
-			a.showToast(tr("DeskPeer System Service enabled (lock screen & UAC supported)"), badgeSuccess)
-		})
+		a.handleWindowsServiceEnableResult(autoTriggered, status, installErr, postSyncErr, credOK)
 		a.refreshLocalHostHealthAsync()
 	}()
 }
@@ -391,6 +381,9 @@ func (a *app) uninstallWindowsService() {
 				a.showToast(readableError(err), badgeDanger)
 				return
 			}
+			a.winServiceMatchesInstall = false
+			a.winServiceAutoRecoverAttempted.Store(true)
+			a.syncTrayHealthToolTip()
 			a.showToast(tr("DeskPeer System Service removed"), badgeNeutral)
 			a.startManagedAgentWithReplaceMode("force")
 		})

@@ -113,7 +113,7 @@ func validateAgyMode(mode string) (string, error) {
 		return "", nil
 	}
 	switch trimmed {
-	case "accept-edits", "plan", "auto":
+	case ModeAsk, ModeApproveForMe, ModeFullAccess, "accept-edits", "plan", "auto", "default":
 		return trimmed, nil
 	default:
 		return "", fmt.Errorf("unsupported agy mode %q", trimmed)
@@ -126,7 +126,7 @@ func validateClaudeMode(mode string) (string, error) {
 		return "", nil
 	}
 	switch trimmed {
-	case "acceptEdits", "auto", "plan", "dontAsk", "default":
+	case ModeAsk, ModeApproveForMe, ModeFullAccess, "acceptEdits", "auto", "plan", "dontAsk", "default", "bypassPermissions", "manual":
 		return trimmed, nil
 	default:
 		return "", fmt.Errorf("unsupported claude mode %q", trimmed)
@@ -139,7 +139,7 @@ func validateGeminiMode(mode string) (string, error) {
 		return "", nil
 	}
 	switch trimmed {
-	case "default", "auto_edit", "plan":
+	case ModeAsk, ModeApproveForMe, ModeFullAccess, "default", "auto_edit", "plan", "yolo":
 		return trimmed, nil
 	default:
 		return "", fmt.Errorf("unsupported gemini mode %q", trimmed)
@@ -152,7 +152,7 @@ func validateCodexMode(mode string) (string, error) {
 		return "", nil
 	}
 	switch trimmed {
-	case "workspace-write", "read-only", "full-auto", "approve-for-me":
+	case ModeAsk, ModeApproveForMe, ModeFullAccess, "workspace-write", "read-only", "full-auto":
 		return trimmed, nil
 	default:
 		return "", fmt.Errorf("unsupported codex mode %q", trimmed)
@@ -167,9 +167,9 @@ func codexModeArgsFor(mode string, caps CLICapabilities) []string {
 	switch mode {
 	case "read-only":
 		return []string{"--sandbox", "read-only"}
-	case "workspace-write":
+	case ModeAsk, "workspace-write":
 		return []string{"--sandbox", "workspace-write"}
-	case "approve-for-me":
+	case ModeApproveForMe:
 		if caps.Probed && !caps.CodexApproveForMe {
 			if caps.CodexFullAuto {
 				return []string{"--full-auto"}
@@ -188,6 +188,11 @@ func codexModeArgsFor(mode string, caps CLICapabilities) []string {
 			return []string{"--sandbox", "workspace-write"}
 		}
 		return []string{"--full-auto"}
+	case ModeFullAccess:
+		if caps.Probed && !caps.CodexBypassSandbox {
+			return []string{"--sandbox", "danger-full-access"}
+		}
+		return []string{"--dangerously-bypass-approvals-and-sandbox"}
 	default:
 		return nil
 	}
@@ -256,7 +261,7 @@ func (agyAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (strin
 	if strings.TrimSpace(modeStr) == "" {
 		modeStr = agent.DefaultMode
 	}
-	mode, err := validateAgyMode(modeStr)
+	mode, skipPerms, err := resolveAgyMode(modeStr, agent.Capabilities)
 	if err != nil {
 		return "", nil, err
 	}
@@ -281,8 +286,11 @@ func (agyAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (strin
 	if convID != "" {
 		args = append(args, "--conversation", convID)
 	}
-	if mode != "" {
+	if mode != "" && mode != "default" {
 		args = append(args, "--mode", mode)
+	}
+	if skipPerms {
+		args = append(args, "--dangerously-skip-permissions")
 	}
 	if model != "" {
 		args = append(args, "--model", model)
@@ -307,7 +315,7 @@ func (agyAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (string, 
 	if strings.TrimSpace(modeStr) == "" {
 		modeStr = agent.DefaultMode
 	}
-	mode, err := validateAgyMode(modeStr)
+	mode, skipPerms, err := resolveAgyMode(modeStr, agent.Capabilities)
 	if err != nil {
 		return "", nil, err
 	}
@@ -332,8 +340,11 @@ func (agyAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (string, 
 	if convID != "" {
 		args = append(args, "--conversation", convID)
 	}
-	if mode != "" {
+	if mode != "" && mode != "default" {
 		args = append(args, "--mode", mode)
+	}
+	if skipPerms {
+		args = append(args, "--dangerously-skip-permissions")
 	}
 	if model != "" {
 		args = append(args, "--model", model)
@@ -500,7 +511,7 @@ func (claudeAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (st
 	if strings.TrimSpace(modeStr) == "" {
 		modeStr = agent.DefaultMode
 	}
-	mode, err := validateClaudeMode(modeStr)
+	modeArgs, err := resolveClaudeModeArgs(modeStr, agent.Capabilities, false)
 	if err != nil {
 		return "", nil, err
 	}
@@ -524,9 +535,7 @@ func (claudeAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (st
 	if convID != "" {
 		args = append(args, "--resume", convID)
 	}
-	if mode != "" && mode != "default" {
-		args = append(args, "--permission-mode", mode)
-	}
+	args = append(args, modeArgs...)
 	if model != "" {
 		args = append(args, "--model", model)
 	}
@@ -551,7 +560,7 @@ func (claudeAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (strin
 	if strings.TrimSpace(modeStr) == "" {
 		modeStr = agent.DefaultMode
 	}
-	mode, err := validateClaudeMode(modeStr)
+	modeArgs, err := resolveClaudeModeArgs(modeStr, agent.Capabilities, false)
 	if err != nil {
 		return "", nil, err
 	}
@@ -575,9 +584,7 @@ func (claudeAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (strin
 	if convID != "" {
 		args = append(args, "--resume", convID)
 	}
-	if mode != "" && mode != "default" {
-		args = append(args, "--permission-mode", mode)
-	}
+	args = append(args, modeArgs...)
 	if model != "" {
 		args = append(args, "--model", model)
 	}
@@ -614,7 +621,7 @@ func (geminiAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (st
 	if strings.TrimSpace(modeStr) == "" {
 		modeStr = agent.DefaultMode
 	}
-	mode, err := validateGeminiMode(modeStr)
+	modeArgs, err := resolveGeminiModeArgs(modeStr, agent.Capabilities)
 	if err != nil {
 		return "", nil, err
 	}
@@ -634,9 +641,7 @@ func (geminiAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (st
 	if convID != "" {
 		args = append(args, "--resume", convID)
 	}
-	if mode != "" && mode != "default" {
-		args = append(args, "--approval-mode", mode)
-	}
+	args = append(args, modeArgs...)
 	if model != "" {
 		args = append(args, "--model", model)
 	}
@@ -650,6 +655,14 @@ func (geminiAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (strin
 		return "", nil, err
 	}
 	convID, err := validateGeminiConversationID(req.ConversationID)
+	if err != nil {
+		return "", nil, err
+	}
+	modeStr := req.Mode
+	if strings.TrimSpace(modeStr) == "" {
+		modeStr = agent.DefaultMode
+	}
+	modeArgs, err := resolveGeminiModeArgs(modeStr, agent.Capabilities)
 	if err != nil {
 		return "", nil, err
 	}
@@ -669,6 +682,7 @@ func (geminiAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (strin
 	if convID != "" {
 		args = append(args, "--resume", convID)
 	}
+	args = append(args, modeArgs...)
 	if model != "" {
 		args = append(args, "--model", model)
 	}

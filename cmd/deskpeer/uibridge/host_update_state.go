@@ -257,6 +257,8 @@ func (a MacInstallActions) safe() MacInstallActions {
 
 type HostHealthState struct {
 	Offline              bool
+	Degraded             bool
+	Persistent           bool
 	BannerVisible        bool
 	GuideOpen            bool
 	Busy                 bool
@@ -269,6 +271,10 @@ type HostHealthState struct {
 	ShowMacPerms         bool
 	LogPath              string
 	Steps                []string
+}
+
+func (h HostHealthState) HasAlert() bool {
+	return h.Offline || h.Degraded
 }
 
 type HostHealthActions struct {

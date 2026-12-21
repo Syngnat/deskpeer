@@ -140,6 +140,7 @@ import top.syngnat.deskpeer.core.session.ScrollHoldPolicy
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionOrientation
+import top.syngnat.deskpeer.core.session.shouldShowRemoteScreenLockPrompt
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.TouchGestureMath
 import top.syngnat.deskpeer.core.session.VideoCodec
@@ -541,7 +542,7 @@ fun SessionScreen(
             }
 
             val showTopWarning = !controlsVisible && !state.warning.isNullOrBlank()
-            val showLockPill = state.remoteScreenLocked && state.permissions.keyboard && !showInlineKeyboard
+            val showLockPill = shouldShowRemoteScreenLockPrompt(state.remoteScreenLocked, state.permissions.keyboard, showInlineKeyboard, state.remoteSecureDesktopBlocked)
             if (showTopWarning || showLockPill) {
                 Column(
                     modifier = Modifier

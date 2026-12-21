@@ -42,9 +42,11 @@ type Actions struct {
 	SetResetConfirmPassword func(string)
 	SendPasswordResetCode   func()
 	SubmitPasswordReset     func()
-	RefreshQRAuth           func()
-	CopyQRURL               func()
-	OpenMacPermissions      func()
+	RefreshQRAuth             func()
+	CopyQRURL                 func()
+	OpenMacPermissions        func()
+	PromptBiometricUnlock     func()
+	FallbackBiometricPassword func()
 
 	// Devices (D01 / D02 / D11)
 	SelectDevice           func(deviceID string)
@@ -234,6 +236,12 @@ func (a *Actions) fillAuthDefaults() {
 	}
 	if a.OpenMacPermissions == nil {
 		a.OpenMacPermissions = func() {}
+	}
+	if a.PromptBiometricUnlock == nil {
+		a.PromptBiometricUnlock = func() {}
+	}
+	if a.FallbackBiometricPassword == nil {
+		a.FallbackBiometricPassword = func() {}
 	}
 }
 

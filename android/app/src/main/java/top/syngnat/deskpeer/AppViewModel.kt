@@ -869,6 +869,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun searchAgentWorkspaceFiles(query: String, limit: Int = 30): Boolean =
         sessionEngine?.searchAgentWorkspaceFiles(query, limit) ?: false
 
+    fun browseAgentHostFiles(path: String? = null, allDisks: Boolean = false): Boolean =
+        sessionEngine?.browseAgentHostFiles(path, allDisks) ?: false
+
+    fun attachAgentHostFile(entry: top.syngnat.deskpeer.core.model.AgentHostEntry): Boolean =
+        sessionEngine?.attachAgentHostFile(entry) ?: false
+
     fun requestAgentHostSnapshot(monitorId: Int? = null, maxWidth: Int = 1280): Boolean =
         sessionEngine?.requestAgentHostSnapshot(monitorId, maxWidth) ?: false
 

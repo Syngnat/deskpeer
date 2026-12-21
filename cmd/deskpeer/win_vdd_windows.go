@@ -32,6 +32,9 @@ func (a *app) installWindowsVDD() {
 				a.showToast(readableError(err), badgeDanger)
 				return
 			}
+			if policy, loadErr := hostsession.LoadPolicy(hostsession.PolicyPath()); loadErr == nil {
+				a.hostPrivacyCurtain = policy.PrivacyCurtain && privacyCurtainSupported()
+			}
 			a.showToast(tr("DeskPeer Virtual Display Driver installed (Win10 LTSC 2019 / 1809+ privacy blackout enabled)"), badgeSuccess)
 		})
 	}()

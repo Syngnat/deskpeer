@@ -800,6 +800,7 @@ func TestLinuxTraySetsMenuUpFront(t *testing.T) {
 }
 
 func TestWindowsTrayQuitWithRunningServiceStopsServiceAndHandlesCancel(t *testing.T) {
+	t.Setenv("DESKPEER_UI_PREFS_PATH", filepath.Join(t.TempDir(), "ui-prefs.json"))
 	origSvc := isWindowsServiceRunningFn
 	origProc := isWindowsServiceProcessRunningFn
 	origStop := stopWindowsServiceFn
@@ -827,6 +828,7 @@ func TestWindowsTrayQuitWithRunningServiceStopsServiceAndHandlesCancel(t *testin
 	quitCalls := 0
 	trayCancel := newFakeTray(tr("Quit DeskPeer"))
 	aCancel := &app{
+		localPrefs:           defaultLocalUIPrefs(),
 		closeBehaviorChosen:  true,
 		closeToTray:          true,
 		tray:                 trayCancel,

@@ -33,8 +33,8 @@ func (s *liveSession) maybeAutoUnlockLockedScreen(policy hostsession.Policy, def
 			}
 			// Only activate privacy curtain here when startHostPresence actually
 			// deferred it because the host appeared locked right before this check.
-			if shouldApplyDeferredPrivacyCurtain(deferCurtain, policy.PrivacyCurtain, s.privacyCurtain.Load()) && s.agent != nil && s.agent.isLiveSessionActive(s) {
-				s.agent.applyPrivacyCurtain(s, true, true)
+			if shouldApplyDeferredPrivacyCurtain(deferCurtain, policy.PrivacyCurtain, s.privacyCurtain.Load()) {
+				s.applyDeferredPrivacyCurtainAfterUnlock(policy.PrivacyCurtain, 0)
 			}
 			return
 		}
@@ -77,17 +77,8 @@ func (s *liveSession) maybeAutoUnlockLockedScreen(policy hostsession.Policy, def
 		}
 		s.addHostAudit("unlock", "已为可信同账号设备自动解锁 Windows 锁屏")
 		s.requestVideoReconfigure()
-		if shouldApplyDeferredPrivacyCurtain(deferCurtain, policy.PrivacyCurtain, s.privacyCurtain.Load()) && s.agent != nil {
-			timer := time.NewTimer(350 * time.Millisecond)
-			select {
-			case <-s.done:
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
-			if s.agent.isLiveSessionActive(s) && !s.privacyCurtain.Load() {
-				s.agent.applyPrivacyCurtain(s, true, true)
-			}
+		if shouldApplyDeferredPrivacyCurtain(deferCurtain, policy.PrivacyCurtain, s.privacyCurtain.Load()) {
+			s.applyDeferredPrivacyCurtainAfterUnlock(policy.PrivacyCurtain, 350*time.Millisecond)
 		}
 	})
 }

@@ -399,3 +399,166 @@ func TestUnlockFlowStopsImmediatelyWithoutLeakingSecretIfUnlockedMidTyping(t *te
 		t.Fatalf("must never leak remaining secret or Enter onto unlocked desktop: typed=%q enter=%v", env.typedOnUnlocked.String(), env.enterSentUnlocked)
 	}
 }
+
+type providerAwareUnlockOps struct {
+	*fakeUnlockEnv
+	userSID          string
+	initialProvider  string
+	initialLastProv  string
+	hasPINProvider   bool
+	activeProvider   string
+	requiredProvider string
+	setCalls         []string
+	restoreCalls     int
+	restoredTile     string
+	restoredLastProv string
+}
+
+func (p *providerAwareUnlockOps) QueryLogonProvider() unlockProviderState {
+	return unlockProviderState{
+		UserSID:              p.userSID,
+		CurrentProvider:      p.initialProvider,
+		LastLoggedOnProvider: p.initialLastProv,
+		HasPINProvider:       p.hasPINProvider,
+	}
+}
+
+func (p *providerAwareUnlockOps) SetLogonProvider(_, providerGUID string) error {
+	p.activeProvider = NormalizeProviderGUID(providerGUID)
+	p.setCalls = append(p.setCalls, p.activeProvider)
+	return nil
+}
+
+func (p *providerAwareUnlockOps) RestoreLogonProvider(_, originalUserTile, originalLastLoggedOn string) error {
+	p.restoreCalls++
+	p.restoredTile = NormalizeProviderGUID(originalUserTile)
+	p.restoredLastProv = NormalizeProviderGUID(originalLastLoggedOn)
+	p.activeProvider = p.restoredTile
+	return nil
+}
+
+func (p *providerAwareUnlockOps) SendVK(vk uint16) error {
+	if vk == unlockVKReturn && p.requiredProvider != "" && !strings.EqualFold(p.activeProvider, p.requiredProvider) {
+		p.enterCalls++
+		p.buffer.Reset()
+		return nil
+	}
+	return p.fakeUnlockEnv.SendVK(vk)
+}
+
+func (p *providerAwareUnlockOps) SendCredentialRune(r rune, caps bool) error {
+	if p.requiredProvider != "" && !strings.EqualFold(p.activeProvider, p.requiredProvider) {
+		p.buffer.WriteRune(r)
+		return nil
+	}
+	return p.fakeUnlockEnv.SendCredentialRune(r, caps)
+}
+
+func TestUnlockFlowSwitchesFromFaceToPINAndRestoresFaceAfterUnlock(t *testing.T) {
+	env := newFakeUnlockEnv()
+	env.activeDesktop = "Default"
+	env.switchToWinlogonOnSpaceCall = 1
+	env.expectedSecret = "123456"
+	env.autoSubmitPIN = true
+	ops := &providerAwareUnlockOps{
+		fakeUnlockEnv:    env,
+		userSID:          "S-1-5-21-1000",
+		initialProvider:  ProviderGUIDFace,
+		initialLastProv:  ProviderGUIDFace,
+		hasPINProvider:   true,
+		activeProvider:   ProviderGUIDFace,
+		requiredProvider: ProviderGUIDPIN,
+	}
+
+	if err := runUnlockFlow("123456", false, ops, fastTestUnlockTimings(), env.logf); err != nil {
+		t.Fatalf("runUnlockFlow failed: %v (logs=%v)", err, env.logs)
+	}
+	if env.locked {
+		t.Fatal("expected session unlocked after switching Face -> PIN")
+	}
+	if len(ops.setCalls) != 1 || ops.setCalls[0] != ProviderGUIDPIN {
+		t.Fatalf("setCalls = %v, want [%s]", ops.setCalls, ProviderGUIDPIN)
+	}
+	if ops.restoreCalls != 1 || ops.restoredTile != ProviderGUIDFace || ops.restoredLastProv != ProviderGUIDFace {
+		t.Fatalf("expected Face provider restored, restoreCalls=%d tile=%q last=%q", ops.restoreCalls, ops.restoredTile, ops.restoredLastProv)
+	}
+}
+
+func TestUnlockFlowAlreadyOnWinlogonFaceTileTriggersSASAndSwitchesToPIN(t *testing.T) {
+	env := newFakeUnlockEnv()
+	env.activeDesktop = "Winlogon"
+	env.expectedSecret = "654321"
+	env.autoSubmitPIN = true
+	ops := &providerAwareUnlockOps{
+		fakeUnlockEnv:    env,
+		userSID:          "S-1-5-21-1001",
+		initialProvider:  ProviderGUIDFace,
+		initialLastProv:  ProviderGUIDFace,
+		hasPINProvider:   true,
+		activeProvider:   ProviderGUIDFace,
+		requiredProvider: ProviderGUIDPIN,
+	}
+
+	if err := runUnlockFlow("654321", false, ops, fastTestUnlockTimings(), env.logf); err != nil {
+		t.Fatalf("runUnlockFlow failed: %v", err)
+	}
+	if env.sasCalls != 1 {
+		t.Fatalf("expected SAS refresh when switching Face -> PIN on Winlogon, sasCalls=%d", env.sasCalls)
+	}
+	if ops.restoreCalls != 1 || ops.restoredTile != ProviderGUIDFace {
+		t.Fatalf("expected Face restored, restoreCalls=%d tile=%q", ops.restoreCalls, ops.restoredTile)
+	}
+}
+
+func TestUnlockFlowFallsBackFromPINToPasswordOnAttempt1AndRestoresFace(t *testing.T) {
+	env := newFakeUnlockEnv()
+	env.activeDesktop = "Default"
+	env.switchToWinlogonOnSpaceCall = 1
+	env.expectedSecret = "123456"
+	env.unlockOnEnter = true
+	ops := &providerAwareUnlockOps{
+		fakeUnlockEnv:    env,
+		userSID:          "S-1-5-21-1002",
+		initialProvider:  ProviderGUIDFace,
+		initialLastProv:  ProviderGUIDFace,
+		hasPINProvider:   true,
+		activeProvider:   ProviderGUIDFace,
+		requiredProvider: ProviderGUIDPassword,
+	}
+
+	if err := runUnlockFlow("123456", false, ops, fastTestUnlockTimings(), env.logf); err != nil {
+		t.Fatalf("runUnlockFlow fallback failed: %v (logs=%v)", err, env.logs)
+	}
+	if len(ops.setCalls) != 2 || ops.setCalls[0] != ProviderGUIDPIN || ops.setCalls[1] != ProviderGUIDPassword {
+		t.Fatalf("setCalls = %v, want [%s %s]", ops.setCalls, ProviderGUIDPIN, ProviderGUIDPassword)
+	}
+	if env.sasCalls != 1 {
+		t.Fatalf("expected SAS on attempt 1 fallback, sasCalls=%d", env.sasCalls)
+	}
+	if ops.restoreCalls != 1 || ops.restoredTile != ProviderGUIDFace {
+		t.Fatalf("expected Face restored, restoreCalls=%d tile=%q", ops.restoreCalls, ops.restoredTile)
+	}
+}
+
+func TestUnlockFlowRestoresFaceProviderOnFailure(t *testing.T) {
+	env := newFakeUnlockEnv()
+	env.activeDesktop = "Winlogon"
+	env.expectedSecret = "correct-secret"
+	env.unlockOnEnter = true
+	ops := &providerAwareUnlockOps{
+		fakeUnlockEnv:    env,
+		userSID:          "S-1-5-21-1003",
+		initialProvider:  ProviderGUIDFace,
+		initialLastProv:  ProviderGUIDFace,
+		hasPINProvider:   true,
+		activeProvider:   ProviderGUIDFace,
+		requiredProvider: ProviderGUIDPassword,
+	}
+
+	if err := runUnlockFlow("wrong-secret", false, ops, fastTestUnlockTimings(), env.logf); err == nil {
+		t.Fatal("expected unlock failure for wrong secret")
+	}
+	if ops.restoreCalls != 1 || ops.restoredTile != ProviderGUIDFace {
+		t.Fatalf("expected Face restored on failure, restoreCalls=%d tile=%q", ops.restoreCalls, ops.restoredTile)
+	}
+}

@@ -197,6 +197,7 @@ internal fun N4AgentComposerBar(
     pendingSnapshot: AgentArtifactDownload?,
     onPickPhotos: () -> Unit,
     onPickFiles: () -> Unit,
+    onPickRemoteFiles: () -> Unit,
     onAnnotateAttachment: (AgentAttachmentItem) -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onSearchFiles: (String) -> Unit,
@@ -206,7 +207,7 @@ internal fun N4AgentComposerBar(
     onAttachHostSnapshot: () -> Unit,
     onDismissHostSnapshot: () -> Unit,
     onVoiceUnavailable: (String) -> Unit,
-    onCycleMode: () -> Unit,
+    onSelectMode: (String) -> Unit,
     isRunning: Boolean,
     canSend: Boolean,
     hasReadyAttachments: Boolean,
@@ -300,6 +301,7 @@ internal fun N4AgentComposerBar(
                     enabled = canAttach,
                     onPickPhotos = onPickPhotos,
                     onPickFiles = onPickFiles,
+                    onPickRemoteFiles = onPickRemoteFiles,
                 )
                 if (supportsSnapshot) {
                     val snapDesc = stringResource(R.string.agent_snapshot_button)
@@ -325,7 +327,7 @@ internal fun N4AgentComposerBar(
                             runCatching { focusRequester.requestFocus() }
                         },
                         onOpenModelSheet = onOpenModelSheet,
-                        onCycleMode = onCycleMode,
+                        onSelectMode = onSelectMode,
                     )
                 }
                 N4AgentVoiceInputButton(

@@ -17,13 +17,15 @@ import (
 type localHostHealthReason string
 
 const (
-	hostHealthOK                    localHostHealthReason = "ok"
-	hostHealthWinServiceStopped     localHostHealthReason = "win_service_stopped"
-	hostHealthWinServiceOffline     localHostHealthReason = "win_service_offline"
-	hostHealthWinServiceAuthExpired localHostHealthReason = "win_service_auth_expired"
-	hostHealthWinServiceSyncFailed  localHostHealthReason = "win_service_sync_failed"
-	hostHealthManagedAgentError     localHostHealthReason = "managed_agent_error"
-	hostHealthManagedAgentOffline   localHostHealthReason = "managed_agent_offline"
+	hostHealthOK                        localHostHealthReason = "ok"
+	hostHealthWinServiceStopped              localHostHealthReason = "win_service_stopped"
+	hostHealthWinServiceStoppedDegraded      localHostHealthReason = "win_service_stopped_degraded"
+	hostHealthWinServiceNotInstalledDegraded localHostHealthReason = "win_service_not_installed_degraded"
+	hostHealthWinServiceOffline         localHostHealthReason = "win_service_offline"
+	hostHealthWinServiceAuthExpired     localHostHealthReason = "win_service_auth_expired"
+	hostHealthWinServiceSyncFailed      localHostHealthReason = "win_service_sync_failed"
+	hostHealthManagedAgentError         localHostHealthReason = "managed_agent_error"
+	hostHealthManagedAgentOffline       localHostHealthReason = "managed_agent_offline"
 
 	hostHealthGracePeriod = 12 * time.Second
 )
@@ -40,10 +42,12 @@ type localHostHealthInput struct {
 	LocalTargetName       string
 	ManagedRunning        bool
 	ManagedErr            string
-	WinServiceStatus      winlock.ServiceStatus
-	WinServiceBusy        bool
-	WinServiceAuthExpired bool
-	WinServiceSyncErr     string
+	WinServiceStatus       winlock.ServiceStatus
+	WinServiceIgnoreForDev bool
+	WinServiceExeAvailable bool
+	WinServiceBusy         bool
+	WinServiceAuthExpired  bool
+	WinServiceSyncErr      string
 	HostHealthBusy        bool
 	GOOS                  string
 	MacPerms              permission.Report
@@ -55,6 +59,8 @@ type localHostHealthInput struct {
 
 type localHostHealth struct {
 	Offline              bool
+	Degraded             bool
+	Persistent           bool
 	BannerVisible        bool
 	GuideOpen            bool
 	Busy                 bool
@@ -69,13 +75,47 @@ type localHostHealth struct {
 	Steps                []string
 }
 
+func (h localHostHealth) HasAlert() bool {
+	return h.Offline || h.Degraded
+}
+
 var (
 	openHostLogFolderFn = openFolderInOS
 	hostHealthNowFn     = time.Now
 )
 
 func evaluateLocalHostHealth(in localHostHealthInput) localHostHealth {
-	if !in.SignedIn || in.GuestMode || in.HostSessionActive {
+	if in.GuestMode {
+		return localHostHealth{Reason: hostHealthOK, LogPath: in.LogPath}
+	}
+	// On Windows, if DeskPeerService is installed but Stopped (or not installed
+	// while the service helper executable is bundled) while DeskPeer fell back
+	// to standard user-mode hosting, surface a persistent degraded warning
+	// immediately (even when LocalTargetOnline=true, before the 12s offline
+	// grace window, and even during an active user-mode session).
+	if in.GOOS == "windows" && !in.WinServiceIgnoreForDev && (in.LocalTargetOnline || in.ManagedRunning) {
+		var degradedReason localHostHealthReason
+		switch in.WinServiceStatus {
+		case winlock.ServiceStopped:
+			degradedReason = hostHealthWinServiceStoppedDegraded
+		case winlock.ServiceNotInstalled:
+			if in.WinServiceExeAvailable {
+				degradedReason = hostHealthWinServiceNotInstalledDegraded
+			}
+		}
+		if degradedReason != "" {
+			out := buildLocalHostHealthCopy(degradedReason, in)
+			out.Degraded = true
+			out.Persistent = true
+			out.Reason = degradedReason
+			out.Busy = in.WinServiceBusy || in.HostHealthBusy
+			out.GuideOpen = in.GuideOpen
+			out.BannerVisible = true
+			out.LogPath = in.LogPath
+			return out
+		}
+	}
+	if !in.SignedIn || in.HostSessionActive {
 		return localHostHealth{Reason: hostHealthOK, LogPath: in.LogPath}
 	}
 	// If the PC itself cannot reach the signaling server, do not blame the local host agent.
@@ -152,6 +192,32 @@ func buildLocalHostHealthCopy(reason localHostHealthReason, in localHostHealthIn
 				"Click \"Start Service\" to start DeskPeerService (administrator approval required).",
 				"If you prefer not to elevate right now, click \"Start Temporarily\" to bring this PC online in standard user mode.",
 				"If the service stops again immediately, check Windows Defender or antivirus quarantine for DeskPeer.exe and deskpeer-service.exe.",
+			},
+		}
+	case hostHealthWinServiceStoppedDegraded:
+		return localHostHealth{
+			Title:                "DeskPeerService is stopped — lock screen & UAC unavailable",
+			Summary:              "DeskPeer fell back to standard user mode. Normal desktop control works, but Windows lock screen, auto-unlock, and UAC prompts will show a black screen until DeskPeerService is started.",
+			Detail:               "DeskPeerService runs as LocalSystem so DeskPeer can switch to the Winlogon and UAC secure desktop. Click \"Start Service\" and approve the Windows UAC prompt to restore full lock-screen and UAC control.",
+			PrimaryActionLabel:   "Start Service",
+			SecondaryActionLabel: "Open Log Folder",
+			Steps: []string{
+				"Click \"Start Service\" and approve the Windows UAC administrator prompt.",
+				"Once DeskPeerService starts, the LocalSystem host agent will automatically take over from user mode and restore lock-screen & UAC support.",
+				"If the service stops again immediately, open the log folder and inspect service.log and service-agent.log.",
+			},
+		}
+	case hostHealthWinServiceNotInstalledDegraded:
+		return localHostHealth{
+			Title:                "DeskPeerService is not installed — lock screen & UAC unavailable",
+			Summary:              "DeskPeer is running in standard user mode. Normal desktop control works, but Windows lock screen, auto-unlock, and UAC prompts require DeskPeerService.",
+			Detail:               "DeskPeerService runs as LocalSystem so DeskPeer can access the Winlogon and UAC secure desktop. Click \"Install & Start Service\" and approve the Windows UAC prompt to restore full lock-screen and UAC control.",
+			PrimaryActionLabel:   "Install & Start Service",
+			SecondaryActionLabel: "Open Log Folder",
+			Steps: []string{
+				"Click \"Install & Start Service\" and approve the Windows UAC administrator prompt.",
+				"Once DeskPeerService starts, the LocalSystem host agent will automatically take over from user mode and restore lock-screen & UAC support.",
+				"If installation fails, open the log folder or check whether antivirus software blocked deskpeer-service.exe.",
 			},
 		}
 	case hostHealthWinServiceOffline:
@@ -262,7 +328,7 @@ func findLocalTargetStatus(devices []client.Device, isLocal func(client.Device) 
 }
 
 func (a *app) localHostLogPath() string {
-	if runtime.GOOS == "windows" && (a.winServiceStatus == winlock.ServiceRunning || a.winServiceStatus == winlock.ServiceStopped) {
+	if hostGOOSFn() == "windows" && (a.winServiceStatus == winlock.ServiceRunning || a.winServiceStatus == winlock.ServiceStopped || a.winServiceStatus == winlock.ServiceStarting) {
 		return filepath.Join(filepath.Dir(winlock.ServiceConfigPath()), "service-agent.log")
 	}
 	return managedAgentLogPath()
@@ -283,40 +349,48 @@ func (a *app) currentLocalHostHealth() localHostHealth {
 
 	graceElapsed := !a.hostHealthSince.IsZero() && hostHealthNowFn().Sub(a.hostHealthSince) >= hostHealthGracePeriod
 	return evaluateLocalHostHealth(localHostHealthInput{
-		SignedIn:          a.user.ID != "",
-		GuestMode:         a.guestMode,
-		SignalOnline:      a.signalOnline,
-		SignalPinged:      a.signalingPinged.Load(),
-		HostSessionActive: a.hostSessionActive,
-		DevicesLoaded:     a.devicesLoaded,
-		LocalTargetFound:  found,
-		LocalTargetOnline: online,
-		LocalTargetName:   name,
-		ManagedRunning:    managedRunning,
-		ManagedErr:        managedErr,
-		WinServiceStatus:      a.winServiceStatus,
-		WinServiceBusy:        a.winServiceBusy,
-		WinServiceAuthExpired: a.getWinServiceAuthExpired(),
-		WinServiceSyncErr:     a.getWinServiceSyncErr(),
-		HostHealthBusy:        a.hostHealthBusy,
-		GOOS:              runtime.GOOS,
-		MacPerms:          a.macPermissions,
-		GraceElapsed:      graceElapsed,
-		LogPath:           a.localHostLogPath(),
-		DismissedReason:   a.hostHealthDismissedFor,
-		GuideOpen:         a.hostHealthGuideOpen,
+		SignedIn:               a.user.ID != "",
+		GuestMode:              a.guestMode,
+		SignalOnline:           a.signalOnline,
+		SignalPinged:           a.signalingPinged.Load(),
+		HostSessionActive:      a.hostSessionActive,
+		DevicesLoaded:          a.devicesLoaded,
+		LocalTargetFound:       found,
+		LocalTargetOnline:      online,
+		LocalTargetName:        name,
+		ManagedRunning:         managedRunning,
+		ManagedErr:             managedErr,
+		WinServiceStatus:       a.winServiceStatus,
+		WinServiceIgnoreForDev: appIsDev() && !a.winServiceMatchesInstall,
+		WinServiceExeAvailable: hostGOOSFn() == "windows" && hasWindowsServiceExecutableFn(),
+		WinServiceBusy:         a.winServiceBusy,
+		WinServiceAuthExpired:  a.getWinServiceAuthExpired(),
+		WinServiceSyncErr:      a.getWinServiceSyncErr(),
+		HostHealthBusy:         a.hostHealthBusy,
+		GOOS:                   hostGOOSFn(),
+		MacPerms:               a.macPermissions,
+		GraceElapsed:           graceElapsed,
+		LogPath:                a.localHostLogPath(),
+		DismissedReason:        a.hostHealthDismissedFor,
+		GuideOpen:              a.hostHealthGuideOpen,
 	})
 }
 
 func (a *app) refreshLocalHostHealthAsync() {
-	if a == nil || a.quitting.Load() || runtime.GOOS != "windows" {
+	if a == nil || a.quitting.Load() || hostGOOSFn() != "windows" {
 		return
 	}
 	go func() {
-		status := winlock.QueryServiceStatus()
+		status := queryWindowsServiceStatusFn(a)
+		matched := false
+		if status == winlock.ServiceRunning || status == winlock.ServiceStopped || status == winlock.ServiceStarting {
+			matched = windowsServiceMatchesCurrentInstallFn(a)
+		}
 		a.refreshWinServiceAuthStatusFromDisk()
 		a.update(func() {
 			a.winServiceStatus = status
+			a.winServiceMatchesInstall = matched
+			a.syncTrayHealthToolTip()
 		})
 	}()
 }
@@ -337,7 +411,7 @@ func (a *app) openMacPermissionsModal() {
 
 func (a *app) dismissLocalHostBanner() {
 	h := a.currentLocalHostHealth()
-	if h.Offline {
+	if h.Offline && !h.Persistent {
 		a.hostHealthDismissedFor = h.Reason
 	}
 }
@@ -345,10 +419,10 @@ func (a *app) dismissLocalHostBanner() {
 func (a *app) repairLocalHostPrimary() {
 	h := a.currentLocalHostHealth()
 	switch h.Reason {
-	case hostHealthWinServiceStopped:
+	case hostHealthWinServiceStopped, hostHealthWinServiceStoppedDegraded, hostHealthWinServiceNotInstalledDegraded:
 		a.hostHealthGuideOpen = false
 		a.hostHealthSince = hostHealthNowFn()
-		a.enableWindowsService()
+		callStartWindowsServiceElevated(a, false)
 		time.AfterFunc(4*time.Second, func() {
 			if !a.quitting.Load() {
 				a.update(a.requestDeviceRefresh)

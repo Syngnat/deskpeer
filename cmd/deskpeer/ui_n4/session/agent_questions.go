@@ -12,18 +12,6 @@ import (
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
-func renderAgentQuestionCards(
-	c *ui.Context,
-	tok styles.Tokens,
-	msg uibridge.AgentChatMessageState,
-	act uibridge.SessionActions,
-	reduceMotion bool,
-) {
-	for _, q := range msg.Questions {
-		renderAgentSingleQuestionCard(c, tok, q, act, reduceMotion)
-	}
-}
-
 func renderAgentSingleQuestionCard(
 	c *ui.Context,
 	tok styles.Tokens,

@@ -23,6 +23,7 @@ import (
 	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/sessionstore"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 type managedAgentState struct {
@@ -410,6 +411,11 @@ func (a *app) reconcileWindowsServiceAgentAsync() {
 				if a.guestMode || a.quitting.Load() || a.user.ID == "" || a.hostSessionActive {
 					return
 				}
+				if matchedInstall {
+					a.winServiceStatus = winlock.ServiceRunning
+					a.winServiceMatchesInstall = true
+					a.syncTrayHealthToolTip()
+				}
 				if a.hasRunningUserManagedAgent() {
 					if matchedInstall {
 						log.Printf("DeskPeerService is ready; handing off from user-mode managed agent")
@@ -497,6 +503,9 @@ func (a *app) startManagedAgentWithReplaceMode(replaceLockMode string) {
 	initialLocalID := a.localDeviceID()
 	initialLocalInList := initialLocalID != "" && deviceIDIn(a.devices, initialLocalID)
 	if isWindowsServiceRunningFn(a) {
+		a.winServiceStatus = winlock.ServiceRunning
+		a.winServiceMatchesInstall = true
+		a.syncTrayHealthToolTip()
 		syncErr := callSyncWindowsServiceConfig(a, baseURL, shareOnly)
 		if shouldDeferToWindowsService(true, true, syncErr) {
 			a.stopUserManagedAgentForServiceDefer()
@@ -510,12 +519,29 @@ func (a *app) startManagedAgentWithReplaceMode(replaceLockMode string) {
 			a.scheduleFastWindowsServiceReconcile()
 		}
 	} else if !shareOnly && isWindowsServiceProcessRunningFn(a) {
+		a.winServiceStatus = winlock.ServiceRunning
+		a.syncTrayHealthToolTip()
 		go func() {
 			_ = callSyncWindowsServiceConfig(a, baseURL, false)
 			a.refreshLocalHostHealthAsync()
 		}()
 		if !appIsDev() {
 			a.scheduleFastWindowsServiceReconcile()
+		}
+	} else if hostGOOSFn() == "windows" {
+		if a.winServiceRecoverPending.Load() {
+			return
+		}
+		status := queryWindowsServiceStatusFn(a)
+		matched := false
+		if status == winlock.ServiceRunning || status == winlock.ServiceStopped || status == winlock.ServiceStarting {
+			matched = windowsServiceMatchesCurrentInstallFn(a)
+		}
+		a.winServiceStatus = status
+		a.winServiceMatchesInstall = matched
+		a.syncTrayHealthToolTip()
+		if a.confirmAndAutoRecoverWindowsService(status, matched) {
+			return
 		}
 	}
 	a.managed.mu.Lock()

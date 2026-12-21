@@ -151,7 +151,7 @@ func renderSecurityPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 			s.UnattendedAllowExternal, !s.UnattendedEnabled, reduceMotion, act.Settings.SetUnattendedExternal,
 		)
 		renderAutoLockSection(c, tok, s, act, reduceMotion)
-		curtainDesc := act.Translate("Blank local monitors automatically during unattended sessions (Ctrl+Alt+P to exit).")
+		curtainDesc := act.Translate("Blank local monitors automatically while controlled (Ctrl+Alt+P to exit locally).")
 		if s.PrivacyCurtainUsesVDD {
 			curtainDesc = act.Translate("Uses DeskPeer Virtual Display Driver to disconnect physical monitors while streaming (requires System Service; Ctrl+Alt+P to exit).")
 		} else if !s.PrivacyCurtainSupported {
@@ -180,6 +180,7 @@ func renderSecurityPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 	renderRemoteShellCard(c, tok, s, act, reduceMotion)
 
 	if s.IsWindows {
+		renderWindowsHelloCard(c, tok, s, act, reduceMotion)
 		renderWindowsServiceCard(c, tok, s, act, reduceMotion)
 	}
 	renderAccountPasswordCard(c, tok, st, act, reduceMotion)
@@ -208,6 +209,11 @@ func renderWindowsServiceCard(c *ui.Context, tok styles.Tokens, s uibridge.Setti
 			ui.Text(c, act.Translate("DeskPeer Host Service")).FontSize(styles.TextSM).FontWeight(650).TextColor(tok.ColorTextPrimary).Grow(1)
 			if !s.WinServiceInstalled {
 				kit.PrimaryButton(c, tok, act.Translate("Install service"), kit.ButtonOpts{Height: 32, Disabled: s.WinServiceBusy, ReduceMotion: reduceMotion}, act.Settings.InstallWinService)
+			} else if !s.WinServiceRunning {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					kit.PrimaryButton(c, tok, act.Translate("Start Service"), kit.ButtonOpts{Height: 32, Disabled: s.WinServiceBusy, ReduceMotion: reduceMotion}, act.Settings.InstallWinService)
+					kit.DangerButton(c, tok, act.Translate("Uninstall"), false, kit.ButtonOpts{Height: 32, Disabled: s.WinServiceBusy, ReduceMotion: reduceMotion}, act.Settings.UninstallWinService)
+				})
 			} else {
 				kit.DangerButton(c, tok, act.Translate("Uninstall"), false, kit.ButtonOpts{Height: 32, Disabled: s.WinServiceBusy, ReduceMotion: reduceMotion}, act.Settings.UninstallWinService)
 			}
@@ -240,7 +246,7 @@ func renderWindowsServiceCard(c *ui.Context, tok styles.Tokens, s uibridge.Setti
 
 		kit.ToggleRow(c, tok,
 			act.Translate("Auto-unlock Windows lock screen"),
-			act.Translate("Automatically unlock this Windows PC when a same-account trusted device connects (requires DeskPeer System Service and a locally saved Windows password or PIN)."),
+			act.Translate("Automatically unlock this Windows PC when a same-account trusted device connects (supports Windows Hello Face laptops; DeskPeer switches to PIN/password and restores Face afterward)."),
 			s.HostAutoUnlock, false, reduceMotion, act.Settings.SetHostAutoUnlock,
 		)
 

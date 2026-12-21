@@ -148,6 +148,9 @@ object Wire {
     const val AGENT_MSG_HANDOFF_RESULT = "agent_handoff_result"
     const val AGENT_MSG_CROSS_REVIEW = "agent_cross_review"
     const val AGENT_MSG_REVIEW_RESULT = "review_result"
+    const val AGENT_MSG_HOST_BROWSE = "host_browse"
+    const val AGENT_MSG_HOST_BROWSE_RESULT = "host_browse_result"
+    const val AGENT_MSG_ATTACH_HOST_FILE = "attach_host_file"
     const val AGENT_MSG_ERROR = "error"
 
     const val AGENT_EVENT_SESSION_INIT = "session_init"
@@ -1234,6 +1237,25 @@ data class AgentHistoryMessage(
 )
 
 @Serializable
+data class AgentHostRoot(
+    val id: String = "",
+    val label: String = "",
+    val path: String = "",
+    val kind: String = "",
+)
+
+@Serializable
+data class AgentHostEntry(
+    val name: String = "",
+    val path: String = "",
+    @SerialName("is_dir") val isDir: Boolean = false,
+    val size: Long = 0L,
+    @SerialName("mod_time") val modTime: Long = 0L,
+    @SerialName("is_image") val isImage: Boolean = false,
+    val hidden: Boolean = false,
+)
+
+@Serializable
 data class AgentMessage(
     val type: String,
     @SerialName("request_id") val requestId: String? = null,
@@ -1269,6 +1291,7 @@ data class AgentMessage(
     @SerialName("since_seq") val sinceSeq: Long? = null,
     val replay: Boolean? = null,
     val path: String? = null,
+    @SerialName("parent_path") val parentPath: String? = null,
     val query: String? = null,
     @SerialName("start_line") val startLine: Int? = null,
     @SerialName("max_lines") val maxLines: Int? = null,
@@ -1293,6 +1316,8 @@ data class AgentMessage(
     @SerialName("git_diff") val gitDiff: AgentGitDiff? = null,
     @SerialName("file_preview") val filePreview: AgentFilePreview? = null,
     val files: List<AgentFileMatch>? = null,
+    @SerialName("host_roots") val hostRoots: List<AgentHostRoot>? = null,
+    @SerialName("host_entries") val hostEntries: List<AgentHostEntry>? = null,
     val artifact: AgentArtifact? = null,
     val tasks: List<AgentTaskSummary>? = null,
     val task: AgentTaskSummary? = null,

@@ -271,8 +271,14 @@ func TestRemoteWarningPersistsAndShowsLocalCursor(t *testing.T) {
 	}
 	cs.handleControl(rawSecure)
 	secCode, secWarn := cs.activeRemoteWarning()
-	if secCode != protocol.ErrorCodeInputSecureDesktop || (!strings.Contains(secWarn, "DeskPeer System Service") && !strings.Contains(secWarn, "DeskPeer 系统服务")) {
-		t.Fatalf("activeRemoteWarning = (%q, %q), want secure desktop service warning", secCode, secWarn)
+	if secCode != protocol.ErrorCodeInputSecureDesktop || (!strings.Contains(secWarn, "Restart DeskPeer") && !strings.Contains(secWarn, "重启远端 DeskPeer")) {
+		t.Fatalf("activeRemoteWarning = (%q, %q), want objective secure desktop warning", secCode, secWarn)
+	}
+	if strings.Contains(strings.ToLower(secWarn), "settings") || strings.Contains(secWarn, "设置") {
+		t.Fatalf("secure desktop warning must not tell user to enable service in Settings: %q", secWarn)
+	}
+	if !cs.isRemoteSecureDesktopBlocked() {
+		t.Fatal("expected secure desktop error to mark remoteSecureDesktopBlocked=true")
 	}
 	if cs.shouldHideLocalCursor() {
 		t.Fatal("shouldHideLocalCursor() = true during active secure desktop warning, want false")
@@ -280,6 +286,25 @@ func TestRemoteWarningPersistsAndShowsLocalCursor(t *testing.T) {
 	cs.dismissRemoteWarning()
 	if !cs.shouldHideLocalCursor() {
 		t.Fatal("expected local cursor hidden again after dismissing warning")
+	}
+
+	// Legacy agent message mentioning "Enable DeskPeer System Service in Settings"
+	// must also normalize to the objective wording with no Settings guidance.
+	rawLegacy, err := json.Marshal(protocol.ControlMessage{
+		Type:    protocol.ControlError,
+		Code:    protocol.ErrorCodeInputSASService,
+		Message: "Ctrl+Alt+Del requires DeskPeer System Service on the remote PC. Enable DeskPeer System Service in Settings on the remote PC.",
+	})
+	if err != nil {
+		t.Fatalf("marshal legacy SAS error: %v", err)
+	}
+	cs.handleControl(rawLegacy)
+	sasCode, sasWarn := cs.activeRemoteWarning()
+	if sasCode != protocol.ErrorCodeInputSASService || (!strings.Contains(sasWarn, "Restart DeskPeer") && !strings.Contains(sasWarn, "重启远端 DeskPeer")) {
+		t.Fatalf("SAS activeRemoteWarning = (%q, %q), want objective SAS warning", sasCode, sasWarn)
+	}
+	if strings.Contains(strings.ToLower(sasWarn), "settings") || strings.Contains(sasWarn, "设置") {
+		t.Fatalf("SAS warning must not tell user to enable service in Settings: %q", sasWarn)
 	}
 }
 

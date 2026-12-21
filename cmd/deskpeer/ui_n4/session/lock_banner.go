@@ -11,7 +11,7 @@ import (
 )
 
 func renderScreenLockBanner(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
-	if !st.RemoteScreenLocked || st.EndOverlay.Visible || !st.HasVideoFrame || st.Agent.Active || st.Terminal.Active || st.Files.Open {
+	if !st.RemoteScreenLocked || st.RemoteSecureDesktopBlocked || st.EndOverlay.Visible || !st.HasVideoFrame || st.Agent.Active || st.Terminal.Active || st.Files.Open {
 		return
 	}
 	wrap := ui.Column(c).WidthPercent(100).Padding(0, 12, 8, 12).Shrink(0)

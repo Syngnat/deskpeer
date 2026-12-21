@@ -699,8 +699,8 @@ func TestAgentCockpitVisualThemeHarmonyAndEmptyReplyFallback(t *testing.T) {
 			if ttEmpty.HasText("隐私屏") {
 				t.Fatalf("%s rendered mistranslated '隐私屏'; texts=%v", tc.name, ttEmpty.Texts())
 			}
-			if !ttEmpty.HasText("自动接受修改") {
-				t.Fatalf("%s missing composer mode '自动接受修改'; texts=%v", tc.name, ttEmpty.Texts())
+			if !ttEmpty.HasText("请求批准") {
+				t.Fatalf("%s missing unified composer mode '请求批准'; texts=%v", tc.name, ttEmpty.Texts())
 			}
 			if ttEmpty.HasText("审批: 均衡") {
 				t.Fatalf("%s must not render duplicate Overview '审批: 均衡'; texts=%v", tc.name, ttEmpty.Texts())

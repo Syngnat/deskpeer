@@ -150,6 +150,14 @@ type AuthState struct {
 	ShowMacPermsBtn      bool
 }
 
+type BiometricLockState struct {
+	Locked    bool
+	Busy      bool
+	Email     string
+	HasFace   bool
+	ErrorText string
+}
+
 type LocalShareSummary struct {
 	HostName          string
 	FixedDeviceCode   string
@@ -229,10 +237,11 @@ type AppState struct {
 	AppearanceMode int
 	LanguageIdx    int
 
-	SignedIn  bool
-	UserID    string
-	UserEmail string
-	Auth      AuthState
+	SignedIn      bool
+	UserID        string
+	UserEmail     string
+	Auth          AuthState
+	BiometricLock BiometricLockState
 
 	ActiveTab   TopTab
 	DevicesMode DevicesViewMode

@@ -19,10 +19,10 @@ public enum RemoteSessionPolicy {
     public static let desktopUnavailableWarningKey = CoreL10n.key("远端桌面视频暂时不可用（正在重新配置采集或处于安全桌面），正在等待恢复…")
     public static var desktopUnavailableWarningText: String { CoreL10n.t(desktopUnavailableWarningKey) }
     public static var sasRequiresServiceWarningText: String {
-        CoreL10n.t("Ctrl+Alt+Del 未发送：需要被控端以 DeskPeer 系统服务运行。请在被控 Windows 电脑的 DeskPeer 设置中点击“启用系统服务”。")
+        CoreL10n.t("Ctrl+Alt+Del 未发送：远端 Windows 系统服务未运行，重启远端 DeskPeer 后将自动恢复。")
     }
     public static var secureDesktopRequiresServiceWarningText: String {
-        CoreL10n.t("远端电脑正处于 Windows 锁屏或 UAC 弹窗界面，请在被控端「设置」中启用 DeskPeer 系统服务。")
+        CoreL10n.t("远端电脑处于 Windows 锁屏或 UAC 界面，因远端系统服务未运行暂时无法操作，重启远端 DeskPeer 后将自动恢复。")
     }
     public static var secureInputWarningText: String {
         CoreL10n.t("远端 Mac 正处于安全输入模式（如密码框、终端安全键盘输入或 1Password），macOS 会拦截模拟按键。请点击远端普通输入框后继续。")
@@ -59,6 +59,24 @@ public enum RemoteSessionPolicy {
         transientDesktopWarningActive
     }
 
+    public static func isSecureDesktopBlockedError(code: String?, message: String?) -> Bool {
+        if code == errorCodeInputSecureDesktop {
+            return true
+        }
+        guard code == "input_privilege_required" else { return false }
+        let lower = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.contains("lock screen") || lower.contains("deskpeer system service") || lower.contains("background service")
+    }
+
+    public static func shouldShowRemoteScreenLockPrompt(
+        remoteScreenLocked: Bool,
+        keyboardAllowed: Bool,
+        keyboardOpen: Bool,
+        secureDesktopBlocked: Bool
+    ) -> Bool {
+        remoteScreenLocked && keyboardAllowed && !keyboardOpen && !secureDesktopBlocked
+    }
+
     public static func localizedRemoteError(code: String?, message: String?) -> String {
         if isTransientDesktopUnavailableError(code: code, message: message) {
             return desktopUnavailableWarningText
@@ -75,11 +93,8 @@ public enum RemoteSessionPolicy {
         if code == errorCodeFileTransfer {
             return FileManagerErrorText.localized(code: code, fallback: message)
         }
-        if code == "input_privilege_required" {
-            let lower = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if lower.contains("lock screen") || lower.contains("deskpeer system service") {
-                return secureDesktopRequiresServiceWarningText
-            }
+        if code == "input_privilege_required", isSecureDesktopBlockedError(code: code, message: message) {
+            return secureDesktopRequiresServiceWarningText
         }
         let trimmed = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? CoreL10n.t("被控端返回错误") : trimmed

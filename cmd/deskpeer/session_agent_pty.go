@@ -506,10 +506,21 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		blocks := make([]uibridge.AgentMessageBlock, 0, len(m.blocks))
 		for _, blk := range m.blocks {
 			blocks = append(blocks, uibridge.AgentMessageBlock{
-				Kind:   blk.kind,
-				Text:   blk.text,
-				ToolID: blk.toolID,
+				Kind:       blk.kind,
+				Text:       blk.text,
+				ToolID:     blk.toolID,
+				ApprovalID: blk.approvalID,
+				QuestionID: blk.questionID,
 			})
+		}
+		var approvalsExpandedCopy map[string]bool
+		if len(m.approvalsExpanded) > 0 {
+			approvalsExpandedCopy = make(map[string]bool, len(m.approvalsExpanded))
+			for k, v := range m.approvalsExpanded {
+				if v {
+					approvalsExpandedCopy[k] = true
+				}
+			}
 		}
 		approvalCopy := cloneApprovalState(m.approval)
 		var approvalsCopy []uibridge.AgentApprovalState
@@ -558,9 +569,10 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			ChangedFiles:     m.changedFiles,
 			Additions:        m.additions,
 			Deletions:        m.deletions,
-			Approval:         approvalCopy,
-			Approvals:        approvalsCopy,
-			Questions:        questionsCopy,
+			Approval:          approvalCopy,
+			Approvals:         approvalsCopy,
+			ApprovalsExpanded: approvalsExpandedCopy,
+			Questions:         questionsCopy,
 			Artifacts:        append([]uibridge.AgentArtifactState(nil), m.artifacts...),
 			EscalateHint:     hintCopy,
 		})
@@ -736,10 +748,13 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		SubmitDraft:           func(v string) bool { return cs.submitAgentDraft(v) },
 		CancelRun:             func() { cs.cancelAgentRun() },
 		ToggleToolCard:        func(mid, tid string) { cs.toggleAgentToolCard(mid, tid) },
+		ToggleApprovalsGroup:  func(mid, gk string) { cs.toggleAgentApprovalsGroup(mid, gk) },
 		ToggleThinking:        func(mid string) { cs.toggleAgentThinking(mid) },
 		CopyText:              func(txt string) { cs.copyAgentText(txt) },
 		PickAttachments:       func() { cs.chooseAgentAttachments() },
 		PasteClipboardImage:   func() { cs.pasteAgentClipboardImage() },
+		AttachClipboardImage:  func(png []byte) { cs.attachAgentClipboardImageBytes(png) },
+		AttachLocalFiles:      func(paths []string) { cs.attachAgentLocalFiles(paths) },
 		RemoveAttachment:      func(id string) { cs.removeAgentAttachment(id) },
 		RetryMessage:          func(mid string) { cs.retryAgentMessage(mid) },
 		DismissError:          func() { cs.dismissAgentError() },

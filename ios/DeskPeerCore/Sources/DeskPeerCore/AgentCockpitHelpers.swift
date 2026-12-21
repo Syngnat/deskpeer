@@ -202,6 +202,20 @@ public enum AgentCockpitReducer {
             state.reviewError = nil
             state.reviewResult = message.review
 
+        case AgentMessage.typeHostBrowseResult:
+            let reqId = message.requestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if let expected = state.pendingHostBrowseRequestId, !expected.isEmpty, !reqId.isEmpty, reqId != expected {
+                return
+            }
+            state.pendingHostBrowseRequestId = nil
+            state.isLoadingHostBrowse = false
+            state.hostBrowseError = nil
+            state.hostBrowsePath = message.path ?? ""
+            state.hostBrowseParent = message.parentPath ?? ""
+            state.hostBrowseRoots = message.hostRoots ?? []
+            state.hostBrowseEntries = message.hostEntries ?? []
+            state.hostBrowseTruncated = message.truncated ?? false
+
         default:
             break
         }

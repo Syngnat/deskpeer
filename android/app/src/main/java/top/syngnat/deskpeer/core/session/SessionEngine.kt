@@ -122,6 +122,7 @@ data class SessionUiState(
     /** Remote cursor shape pushed by the host; `"text"` means an editable field. */
     val remoteCursorShape: String = "",
     val remoteScreenLocked: Boolean = false,
+    val remoteSecureDesktopBlocked: Boolean = false,
     val packetsReceived: Long? = null,
     val framesReceived: Long? = null,
     val framesDecoded: Long? = null,
@@ -175,6 +176,7 @@ data class SessionChromeState(
     /** Remote host cursor shape (`text` when the pointer is over an input field). */
     val remoteCursorShape: String = "",
     val remoteScreenLocked: Boolean = false,
+    val remoteSecureDesktopBlocked: Boolean = false,
     val headlessMode: Boolean = false,
     val agentMode: Boolean = false,
     val shellMode: Boolean = false,
@@ -199,6 +201,7 @@ fun SessionUiState.toChromeState() = SessionChromeState(
     quality = quality,
     remoteCursorShape = remoteCursorShape,
     remoteScreenLocked = remoteScreenLocked,
+    remoteSecureDesktopBlocked = remoteSecureDesktopBlocked,
     headlessMode = headlessMode,
     agentMode = agentMode,
     shellMode = shellMode,
@@ -336,6 +339,8 @@ class SessionEngine(
     private var stickyWarning: Boolean = false
     @Volatile
     private var stickyWarningMessage: String? = null
+    @Volatile
+    private var warningIsSecureDesktop: Boolean = false
     @Volatile
     private var latestPeerState: PeerConnection.PeerConnectionState = PeerConnection.PeerConnectionState.NEW
     @Volatile
@@ -620,6 +625,7 @@ class SessionEngine(
     fun clearWarning() {
         stickyWarning = false
         stickyWarningMessage = null
+        warningIsSecureDesktop = false
         stateFlow.update { it.copy(warning = null) }
     }
 
@@ -1047,6 +1053,10 @@ class SessionEngine(
     fun clearAgentFilePreview() = agentController.clearFilePreview()
     fun searchAgentWorkspaceFiles(query: String, limit: Int = 30): Boolean =
         agentController.searchWorkspaceFiles(query, limit)
+    fun browseAgentHostFiles(path: String? = null, allDisks: Boolean = false): Boolean =
+        agentController.browseHostFiles(path, allDisks)
+    fun attachAgentHostFile(entry: top.syngnat.deskpeer.core.model.AgentHostEntry): Boolean =
+        agentController.attachHostFile(entry)
     fun requestAgentHostSnapshot(monitorId: Int? = null, maxWidth: Int = 1280): Boolean =
         agentController.requestHostSnapshot(monitorId, maxWidth)
     fun downloadAgentArtifact(artifactId: String? = null, path: String? = null): Boolean =
@@ -2102,8 +2112,20 @@ class SessionEngine(
             }
             Wire.CONTROL_SCREEN_LOCK_STATE -> {
                 val locked = message.locked == true
-                if (stateFlow.value.remoteScreenLocked != locked) {
-                    stateFlow.update { it.copy(remoteScreenLocked = locked) }
+                if (!locked) {
+                    val clearWarn = warningIsSecureDesktop
+                    warningIsSecureDesktop = false
+                    if (stateFlow.value.remoteScreenLocked || stateFlow.value.remoteSecureDesktopBlocked || clearWarn) {
+                        stateFlow.update {
+                            it.copy(
+                                remoteScreenLocked = false,
+                                remoteSecureDesktopBlocked = false,
+                                warning = if (clearWarn) null else it.warning,
+                            )
+                        }
+                    }
+                } else if (!stateFlow.value.remoteScreenLocked) {
+                    stateFlow.update { it.copy(remoteScreenLocked = true) }
                 }
             }
             Wire.CONTROL_AGENT_MODE -> {
@@ -2143,7 +2165,14 @@ class SessionEngine(
                         val fileErr = message.message?.trim()?.takeIf { it.isNotEmpty() } ?: errorText
                         fileManagerController.onControlFileTransferError(fileErr)
                     }
-                    stateFlow.update { it.copy(warning = errorText) }
+                    val isSec = isSecureDesktopBlockedError(message.code, message.message)
+                    warningIsSecureDesktop = isSec
+                    stateFlow.update {
+                        it.copy(
+                            warning = errorText,
+                            remoteSecureDesktopBlocked = if (isSec) true else it.remoteSecureDesktopBlocked,
+                        )
+                    }
                 }
             }
         }

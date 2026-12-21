@@ -293,6 +293,7 @@ struct N4SessionView: View {
                 showHint: showHint,
                 keyboardOpen: keyboardOpen,
                 remoteScreenLocked: chrome.remoteScreenLocked,
+                remoteSecureDesktopBlocked: chrome.remoteSecureDesktopBlocked,
                 keyboardAllowed: chrome.permissions.keyboard,
                 onDismiss: { engine.clearWarning() },
                 onRevealPasswordBox: {

@@ -12,19 +12,6 @@ import (
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
-func renderAgentApprovalCards(
-	c *ui.Context,
-	tok styles.Tokens,
-	msg uibridge.AgentChatMessageState,
-	act uibridge.SessionActions,
-	reduceMotion bool,
-) {
-	approvals := uibridge.EffectiveMessageApprovals(msg)
-	for _, ap := range approvals {
-		renderAgentSingleApprovalCard(c, tok, ap, act, reduceMotion)
-	}
-}
-
 func renderAgentSingleApprovalCard(
 	c *ui.Context,
 	tok styles.Tokens,
@@ -160,6 +147,66 @@ func renderAgentApprovalOptionList(
 	})
 }
 
+func renderAgentResolvedApprovalGroup(
+	c *ui.Context,
+	tok styles.Tokens,
+	msg uibridge.AgentChatMessageState,
+	groupKey string,
+	items []uibridge.AgentApprovalState,
+	act uibridge.SessionActions,
+) {
+	if len(items) == 0 {
+		return
+	}
+	if len(items) == 1 {
+		renderAgentResolvedApprovalCard(c, tok, items[0], act.Translate)
+		return
+	}
+	expanded := msg.ApprovalsExpanded[groupKey]
+	summary := uibridge.FormatResolvedApprovalsGroupLabel(items, act.Translate)
+	tone := styles.ToneSuccess
+	ic := icons.Check
+	if uibridge.HasAnyDeniedApproval(items) {
+		tone = styles.ToneWarning
+		ic = icons.ShieldAlert
+	}
+	tp := styles.ResolveTone(tok, tone)
+	chev := icons.ChevronRight
+	if expanded {
+		chev = icons.ChevronDown
+	}
+	ui.Column(c).Key("apgrp-wrap-"+groupKey).WidthPercent(100).Gap(4).Children(func() {
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+			btn := ui.ButtonBase(c).
+				Key("apgrp-btn-"+groupKey).
+				Label(summary).
+				MaxWidthPercent(100).
+				Padding(4, 8, 4, 6).
+				Gap(6).
+				Radius(styles.RadiusSM).
+				AlignItems(ui.Center)
+			if btn.Hovered() {
+				btn.Background(tok.ColorCanvasBG)
+			}
+			btn.Children(func() {
+				ui.Icon(c, icons.SVG(ic)).Size(13, 13).TextColor(tp.FG).Shrink(0)
+				ui.Text(c, summary).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle().MinWidth(0)
+				ui.Icon(c, icons.SVG(chev)).Size(12, 12).TextColor(tok.ColorTextMuted).Shrink(0)
+			})
+			if btn.Clicked() {
+				act.Agent.ToggleApprovalsGroup(msg.ID, groupKey)
+			}
+		})
+		if expanded {
+			ui.Column(c).WidthPercent(100).Padding(2, 0, 4, 14).Gap(4).Children(func() {
+				for _, ap := range items {
+					renderAgentResolvedApprovalCard(c, tok, ap, act.Translate)
+				}
+			})
+		}
+	})
+}
+
 func renderAgentResolvedApprovalCard(
 	c *ui.Context,
 	tok styles.Tokens,
@@ -174,19 +221,27 @@ func renderAgentResolvedApprovalCard(
 	}
 	tp := styles.ResolveTone(tok, tone)
 	title := nonEmptyString(ap.Title, tr("Permission Request"))
+	detail := strings.TrimSpace(strings.ReplaceAll(ap.Detail, "\n", " "))
+	chosen := uibridge.SelectedApprovalOptionLabel(ap)
+	tip := title
+	if detail != "" {
+		tip += "\n" + detail
+	}
+	if chosen != "" {
+		tip += "\n" + chosen
+	}
 
-	ui.Column(c).Key("ap-"+ap.ID).WidthPercent(100).Padding(8, 12).Gap(5).Radius(styles.RadiusMD).
-		Background(tok.ColorCanvasBG).Border(1, tok.ColorDivider).Children(func() {
-		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icons.SVG(ic)).Size(14, 14).TextColor(tp.FG).Shrink(0)
-			ui.Text(c, title).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary).Grow(1).SingleLine().TruncateMiddle()
-			kit.StatusPill(c, tok, uibridge.FormatApprovalDecisionLabel(ap.Decision, tr), tone, false)
-		})
-		if strings.TrimSpace(ap.Detail) != "" {
-			ui.Text(c, ap.Detail).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
+	ui.Row(c).Key("ap-"+ap.ID).Tooltip(tip).WidthPercent(100).Padding(5, 10).Gap(8).Radius(styles.RadiusSM).
+		Background(tok.ColorCanvasBG).Border(1, tok.ColorDivider).AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, icons.SVG(ic)).Size(13, 13).TextColor(tp.FG).Shrink(0)
+		ui.Text(c, title).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary).SingleLine().Shrink(0)
+		if detail != "" {
+			ui.Text(c, detail).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+		} else if chosen != "" {
+			ui.Text(c, chosen).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+		} else {
+			ui.Box(c).Grow(1)
 		}
-		if chosen := uibridge.SelectedApprovalOptionLabel(ap); chosen != "" {
-			ui.Text(c, chosen).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).LineHeight(1.35)
-		}
+		kit.StatusPill(c, tok, uibridge.FormatApprovalDecisionLabel(ap.Decision, tr), tone, false)
 	})
 }

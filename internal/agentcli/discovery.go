@@ -40,8 +40,8 @@ var builtInSpecs = []builtInSpec{
 		BinaryName:     "agy",
 		SupportsStream: true,
 		SupportsPTY:    true,
-		Modes:          []string{"accept-edits", "plan", "auto"},
-		DefaultMode:    "accept-edits",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
 	},
 	{
 		ID:             KindCodex,
@@ -49,8 +49,8 @@ var builtInSpecs = []builtInSpec{
 		BinaryName:     "codex",
 		SupportsStream: true,
 		SupportsPTY:    true,
-		Modes:          []string{"workspace-write", "read-only", "full-auto"},
-		DefaultMode:    "workspace-write",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
 	},
 	{
 		ID:             KindClaude,
@@ -58,8 +58,8 @@ var builtInSpecs = []builtInSpec{
 		BinaryName:     "claude",
 		SupportsStream: true,
 		SupportsPTY:    true,
-		Modes:          []string{"acceptEdits", "plan", "dontAsk", "default"},
-		DefaultMode:    "acceptEdits",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
 	},
 	{
 		ID:             KindDeepSeek,
@@ -67,6 +67,8 @@ var builtInSpecs = []builtInSpec{
 		BinaryName:     "dsh",
 		SupportsStream: true,
 		SupportsPTY:    true,
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
 	},
 	{
 		ID:             KindGrok,
@@ -74,8 +76,8 @@ var builtInSpecs = []builtInSpec{
 		BinaryName:     "grok",
 		SupportsStream: true,
 		SupportsPTY:    true,
-		Modes:          []string{"acceptEdits", "auto", "plan", "always-approve", "sandbox", "default"},
-		DefaultMode:    "acceptEdits",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
 	},
 	{
 		ID:             KindGemini,
@@ -83,6 +85,8 @@ var builtInSpecs = []builtInSpec{
 		BinaryName:     "gemini",
 		SupportsStream: true,
 		SupportsPTY:    true,
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
 	},
 }
 
@@ -451,6 +455,10 @@ func detectCustom(ctx context.Context, cfg AgentConfig, searchDirs []string, goo
 	if name == "" {
 		name = cfg.ID
 	}
+	customDefaultMode := strings.TrimSpace(cfg.DefaultMode)
+	if customDefaultMode == "" {
+		customDefaultMode = ModeAsk
+	}
 	agent := DetectedAgent{
 		ID:               cfg.ID,
 		Name:             name,
@@ -460,7 +468,8 @@ func detectCustom(ctx context.Context, cfg AgentConfig, searchDirs []string, goo
 		DisabledByPolicy: !cfg.Enabled,
 		SupportsStream:   mode == CustomModePromptFlag,
 		SupportsPTY:      true,
-		DefaultMode:      cfg.DefaultMode,
+		Modes:            UnifiedAgentModes(),
+		DefaultMode:      customDefaultMode,
 		DefaultModel:     cfg.DefaultModel,
 		Custom:           true,
 		CustomMode:       mode,

@@ -29,6 +29,8 @@ internal fun N4AgentCockpitSheets(
     onDismissCollab: () -> Unit,
     showModelSheet: Boolean,
     onDismissModelSheet: () -> Unit,
+    showHostFiles: Boolean,
+    onDismissHostFiles: () -> Unit,
     annotateTarget: N4AnnotateTarget?,
     onDismissAnnotate: () -> Unit,
     onCopyText: (String) -> Unit,
@@ -109,6 +111,15 @@ internal fun N4AgentCockpitSheets(
             onSelectModel = viewModel::selectAgentModel,
             onSelectEffort = viewModel::selectAgentEffort,
             onDismiss = onDismissModelSheet,
+        )
+    }
+
+    if (showHostFiles) {
+        N4AgentHostFileSheet(
+            state = agentState,
+            onBrowse = { path, allDisks -> viewModel.browseAgentHostFiles(path, allDisks) },
+            onAttach = { entry -> viewModel.attachAgentHostFile(entry) },
+            onDismiss = onDismissHostFiles,
         )
     }
 

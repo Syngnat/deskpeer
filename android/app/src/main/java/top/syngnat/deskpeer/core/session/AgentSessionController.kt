@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.serialization.decodeFromString
 import top.syngnat.deskpeer.core.model.AgentApprovalRequest
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
+import top.syngnat.deskpeer.core.model.AgentHostEntry
 import top.syngnat.deskpeer.core.model.AgentMessage
 import top.syngnat.deskpeer.core.model.AgentQuestionAnswerItem
 import top.syngnat.deskpeer.core.model.AgentReviewFinding
@@ -55,6 +56,7 @@ internal class AgentSessionController(
     private var catalogRequested = false
     private var pendingCatalogRequestId: String? = null
     private var pendingListDirsRequestId: String? = null
+    private var pendingHostBrowseRequestId: String? = null
     private var pendingHistoryLoadRequestId: String? = null
     private var pendingAddRootRequestId: String? = null
     private var pendingAddRootPath: String? = null
@@ -130,6 +132,7 @@ internal class AgentSessionController(
             catalogRequested = false
             pendingCatalogRequestId = null
             pendingListDirsRequestId = null
+            pendingHostBrowseRequestId = null
             pendingHistoryLoadRequestId = null
             pendingAddRootRequestId = null
             pendingAddRootPath = null
@@ -185,6 +188,27 @@ internal class AgentSessionController(
                     }
                 }
                 stateFlow.update { it.copy(dirsLoading = false, error = err) }
+            }
+            Wire.AGENT_MSG_HOST_BROWSE -> {
+                synchronized(lock) {
+                    if (msg.requestId == null || msg.requestId == pendingHostBrowseRequestId) {
+                        pendingHostBrowseRequestId = null
+                    }
+                }
+                stateFlow.update { it.copy(hostBrowseLoading = false, hostBrowseError = err) }
+            }
+            Wire.AGENT_MSG_ATTACH_HOST_FILE -> {
+                val failedUploadId = msg.uploadId
+                stateFlow.update { st ->
+                    st.copy(
+                        pendingAttachments = if (!failedUploadId.isNullOrBlank()) {
+                            st.pendingAttachments.filterNot { it.id == failedUploadId }
+                        } else {
+                            st.pendingAttachments
+                        },
+                        hostBrowseError = err,
+                    )
+                }
             }
             Wire.AGENT_MSG_ADD_ROOT -> {
                 synchronized(lock) {
@@ -453,6 +477,24 @@ internal class AgentSessionController(
                     AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
                 }
             }
+            Wire.AGENT_MSG_HOST_BROWSE_RESULT -> {
+                val accepted = synchronized(lock) {
+                    val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
+                    val expectedReq = pendingHostBrowseRequestId
+                    if (expectedReq != null && incomingReq != null && incomingReq != expectedReq) {
+                        false
+                    } else {
+                        if (expectedReq != null && (incomingReq == null || incomingReq == expectedReq)) {
+                            pendingHostBrowseRequestId = null
+                        }
+                        true
+                    }
+                }
+                if (!accepted) return
+                stateFlow.update {
+                    AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
+                }
+            }
             Wire.AGENT_MSG_HISTORY_MESSAGES -> {
                 val accepted = synchronized(lock) {
                     val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
@@ -506,6 +548,7 @@ internal class AgentSessionController(
                     val isRunLess = msg.runId.isNullOrBlank()
                     val isScopedNonPtyReq = incomingReq != null && (
                         incomingReq == pendingListDirsRequestId ||
+                            incomingReq == pendingHostBrowseRequestId ||
                             incomingReq == pendingAddRootRequestId
                         )
                     val isGlobalPolicyRevocation = msg.errorCode.equals("disabled", ignoreCase = true) ||
@@ -551,11 +594,19 @@ internal class AgentSessionController(
                         pendingAddRootRequestId = null
                         pendingAddRootPath = null
                     }
+                    val matchesHostBrowse = isRunLess && (
+                        (incomingReq != null && incomingReq == pendingHostBrowseRequestId) ||
+                            (incomingReq == null && pendingHostBrowseRequestId != null)
+                        )
+                    if (matchesHostBrowse) {
+                        pendingHostBrowseRequestId = null
+                    }
                     AgentErrorMatch(
                         matchesPty = matchesPty,
                         matchesListDirs = matchesListDirs,
                         matchesCatalog = matchesCatalog,
                         matchesAddRoot = matchesAddRoot,
+                        matchesHostBrowse = matchesHostBrowse,
                     )
                 }
                 stateFlow.update {
@@ -1410,6 +1461,97 @@ internal class AgentSessionController(
         )
         if (!sent) {
             stateFlow.update { it.copy(fileSearchLoading = false) }
+        }
+        return sent
+    }
+
+    fun browseHostFiles(path: String? = null, allDisks: Boolean = false): Boolean {
+        if (isClosed()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        if (cwd.isEmpty()) {
+            stateFlow.update { it.copy(hostBrowseLoading = false, hostBrowseError = workspaceRequiredErrorMessage()) }
+            return false
+        }
+        if (!isChannelOpen()) {
+            stateFlow.update { it.copy(hostBrowseLoading = false, hostBrowseError = channelClosedErrorMessage()) }
+            return false
+        }
+        val reqId = Wire.newId()
+        synchronized(lock) { pendingHostBrowseRequestId = reqId }
+        stateFlow.update { it.copy(hostBrowseLoading = true, hostBrowseError = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_HOST_BROWSE,
+                requestId = reqId,
+                cwd = cwd,
+                path = if (allDisks) null else path?.trim()?.ifEmpty { null },
+                query = if (allDisks) "all_disks" else null,
+            ),
+        )
+        if (!sent) {
+            synchronized(lock) {
+                if (pendingHostBrowseRequestId == reqId) pendingHostBrowseRequestId = null
+            }
+            stateFlow.update { it.copy(hostBrowseLoading = false, hostBrowseError = channelClosedErrorMessage()) }
+        }
+        return sent
+    }
+
+    fun attachHostFile(entry: AgentHostEntry): Boolean {
+        if (isClosed() || entry.isDir || entry.path.isBlank()) return false
+        val cur = stateFlow.value
+        val cwd = cur.selectedCwd.trim()
+        if (cwd.isEmpty()) {
+            stateFlow.update { it.copy(hostBrowseError = workspaceRequiredErrorMessage()) }
+            return false
+        }
+        if (!isChannelOpen()) {
+            stateFlow.update { it.copy(hostBrowseError = channelClosedErrorMessage()) }
+            return false
+        }
+        if (cur.pendingAttachments.any { it.hostPath == entry.path && (it.ready || it.uploading) }) {
+            return true
+        }
+        if (cur.pendingAttachments.size >= Wire.AGENT_MAX_ATTACHMENTS_PER_RUN) {
+            stateFlow.update { it.copy(hostBrowseError = attachmentLimitErrorMessage()) }
+            return false
+        }
+        if (entry.size > Wire.AGENT_MAX_ATTACHMENT_BYTES) {
+            stateFlow.update { it.copy(hostBrowseError = attachmentTooLargeErrorMessage()) }
+            return false
+        }
+        val uploadId = Wire.newId()
+        val item = AgentAttachmentItem(
+            id = uploadId,
+            name = entry.name.ifBlank { entry.path.substringAfterLast('/').substringAfterLast('\\') },
+            size = entry.size,
+            isImage = entry.isImage,
+            hostPath = entry.path,
+            uploading = true,
+            progress = 0.5f,
+        )
+        stateFlow.update {
+            it.copy(
+                pendingAttachments = it.pendingAttachments + item,
+                hostBrowseError = null,
+            )
+        }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_ATTACH_HOST_FILE,
+                requestId = Wire.newId(),
+                uploadId = uploadId,
+                cwd = cwd,
+                path = entry.path,
+            ),
+        )
+        if (!sent) {
+            stateFlow.update { st ->
+                st.copy(
+                    pendingAttachments = st.pendingAttachments.filterNot { it.id == uploadId },
+                    hostBrowseError = channelClosedErrorMessage(),
+                )
+            }
         }
         return sent
     }

@@ -80,6 +80,12 @@ type RelativeMouseInjector interface {
 	InjectRelativeMouse(dx, dy float64) error
 }
 
+// LockStateObserver allows callers that already poll host screen-lock state
+// to push updates so unlocked input fast-paths avoid redundant OS queries.
+type LockStateObserver interface {
+	SetHostScreenLocked(locked bool)
+}
+
 var (
 	ErrUnsupported          = errors.New("input injection is unsupported on this platform")
 	ErrPrivilegeBlocked     = errors.New("SendInput blocked by Windows UIPI (elevated window in foreground; run DeskPeer as administrator to control it)")

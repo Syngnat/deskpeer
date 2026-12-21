@@ -15,6 +15,7 @@ type ServiceStatus string
 const (
 	ServiceNotInstalled ServiceStatus = "not_installed"
 	ServiceStopped      ServiceStatus = "stopped"
+	ServiceStarting     ServiceStatus = "starting"
 	ServiceRunning      ServiceStatus = "running"
 	ServiceUnknown      ServiceStatus = "unknown"
 )

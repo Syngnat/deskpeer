@@ -26,6 +26,18 @@ func RenderMainWindow(c *ui.Context, st uibridge.AppState, rawActions uibridge.A
 	reduceMotion := st.ReduceMotion || c.Preferences().ReduceMotion
 
 	ui.Column(c).Fill().Background(tok.ColorCanvasBG).Children(func() {
+		if st.BiometricLock.Locked {
+			kit.TopBar(c, tok, kit.TopBarConfig{
+				Version:      st.Version,
+				Subtitle:     act.Translate("Locked"),
+				SignalLabel:  st.Signal.ServerLabel,
+				SignalOnline: st.Signal.Online,
+				SignalRTTMs:  st.Signal.RTTMs,
+				ReduceMotion: reduceMotion,
+			})
+			auth.RenderBiometricLock(c, tok, st, act, reduceMotion)
+			return
+		}
 		renderUnifiedTopBar(c, tok, st, act, reduceMotion)
 		host.RenderActiveBanner(c, tok, st.Host, act, reduceMotion)
 		host.RenderHealthBanner(c, tok, st.HostHealth, act, reduceMotion)
@@ -51,12 +63,14 @@ func RenderMainWindow(c *ui.Context, st uibridge.AppState, rawActions uibridge.A
 
 	kit.OverlayHost(c, func() {
 		host.RenderApprovalModal(c, tok, st.Host, act, reduceMotion)
-		host.RenderClosePromptModal(c, tok, st.ClosePromptOpen, act, reduceMotion)
-		host.RenderHealthGuideModal(c, tok, st.HostHealth, act, reduceMotion)
-		updater.RenderMacInstallModal(c, tok, st.MacInstall, act, reduceMotion)
-		host.RenderOnboardingModal(c, tok, st, act, reduceMotion)
-		host.RenderAddExternalModal(c, tok, st, act, reduceMotion)
-		updater.RenderDrawer(c, tok, st.Update, act, reduceMotion)
+		if !st.BiometricLock.Locked {
+			host.RenderClosePromptModal(c, tok, st.ClosePromptOpen, act, reduceMotion)
+			host.RenderHealthGuideModal(c, tok, st.HostHealth, act, reduceMotion)
+			updater.RenderMacInstallModal(c, tok, st.MacInstall, act, reduceMotion)
+			host.RenderOnboardingModal(c, tok, st, act, reduceMotion)
+			host.RenderAddExternalModal(c, tok, st, act, reduceMotion)
+			updater.RenderDrawer(c, tok, st.Update, act, reduceMotion)
+		}
 		if st.ToastText != "" {
 			kit.ToastOverlay(c, tok, st.ToastText, mapToastTone(st.ToastTone))
 		}

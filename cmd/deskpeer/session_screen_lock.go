@@ -1,17 +1,55 @@
 package main
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
+const (
+	remoteSecureDesktopWarningMessage = "Remote PC is on the Windows lock screen or UAC prompt, and its DeskPeer background service is not running. Restart DeskPeer on the remote PC to restore lock screen and UAC control."
+	remoteSASServiceWarningMessage    = "Ctrl+Alt+Del was not sent because the DeskPeer background service is not running on the remote Windows PC. Restart DeskPeer on the remote PC to restore it."
+)
+
+func isSecureDesktopControlError(code protocol.ErrorCode, message string) bool {
+	if code == protocol.ErrorCodeInputSecureDesktop {
+		return true
+	}
+	if code != protocol.ErrorCodeInputPrivilege {
+		return false
+	}
+	lower := strings.ToLower(message)
+	return strings.Contains(lower, "lock screen") ||
+		strings.Contains(lower, "deskpeer system service") ||
+		strings.Contains(lower, "background service")
+}
+
 func (cs *controllerSession) isRemoteScreenLocked() bool {
 	if cs == nil {
 		return false
 	}
 	return cs.remoteScreenLocked.Load()
+}
+
+func (cs *controllerSession) isRemoteSecureDesktopBlocked() bool {
+	if cs == nil {
+		return false
+	}
+	return cs.remoteSecureDesktopBlocked.Load()
+}
+
+func (cs *controllerSession) markRemoteSecureDesktopBlocked() {
+	if cs == nil {
+		return
+	}
+	cs.remoteSecureDesktopBlocked.Store(true)
+}
+
+func (cs *controllerSession) shouldShowRemoteScreenLockBanner() bool {
+	return cs != nil && cs.isRemoteScreenLocked() && !cs.isRemoteSecureDesktopBlocked()
 }
 
 func (cs *controllerSession) hasOpenSessionPopover() bool {
@@ -56,11 +94,21 @@ func (cs *controllerSession) handleControlScreenLockState(message protocol.Contr
 	}
 	locked := *message.Locked
 	prev := cs.remoteScreenLocked.Swap(locked)
-	if prev == locked {
-		return
-	}
+	wasBlocked := false
+	clearedWarn := false
 	if locked {
-		cs.stageFocusPending.Store(true)
+		if prev != locked {
+			cs.stageFocusPending.Store(true)
+		}
+	} else {
+		wasBlocked = cs.remoteSecureDesktopBlocked.Swap(false)
+		if code, _ := cs.activeRemoteWarning(); code == protocol.ErrorCodeInputSecureDesktop {
+			cs.clearRemoteWarning()
+			clearedWarn = true
+		}
+	}
+	if prev == locked && !wasBlocked && !clearedWarn {
+		return
 	}
 	cs.updateSessionUI(func() {})
 }
@@ -77,7 +125,7 @@ func (cs *controllerSession) sendRevealPasswordPrompt() {
 }
 
 func (cs *controllerSession) render12TRemoteScreenLockBanner(c *ui.Context, p palette, stageOverlayVisible bool) {
-	if cs == nil || cs.ended.Load() || stageOverlayVisible || cs.isNonDesktopMode() || cs.isFileManagerOpen() || !cs.isRemoteScreenLocked() {
+	if cs == nil || cs.ended.Load() || stageOverlayVisible || cs.isNonDesktopMode() || cs.isFileManagerOpen() || !cs.shouldShowRemoteScreenLockBanner() {
 		return
 	}
 	canKey := cs.inputAllowed("key")

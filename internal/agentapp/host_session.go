@@ -10,6 +10,7 @@ import (
 	"syngnat.top/deskpeer/internal/audio"
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/hostsession"
+	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/screenlock"
@@ -134,14 +135,45 @@ func shouldDeferPrivacyCurtainForAutoUnlock(policy hostsession.Policy, trusted b
 	return shouldAttemptAutoUnlock(policy, trusted, controllerID)
 }
 
+func shouldDeferAutoPrivacyCurtainOnConnect(policy hostsession.Policy, sessionLocked bool) bool {
+	return policy.PrivacyCurtain && sessionLocked
+}
+
 func shouldApplyDeferredPrivacyCurtain(deferCurtain, policyCurtain, alreadyActive bool) bool {
 	return deferCurtain && policyCurtain && !alreadyActive
+}
+
+func (s *liveSession) pushHostLockStateHint(locked bool) {
+	if s == nil || s.agent == nil {
+		return
+	}
+	if obs, ok := s.agent.injector.(input.LockStateObserver); ok {
+		obs.SetHostScreenLocked(locked)
+	}
+}
+
+func (s *liveSession) applyDeferredPrivacyCurtainAfterUnlock(policyCurtain bool, settle time.Duration) {
+	if !policyCurtain || s == nil || s.agent == nil || !s.deferredAutoCurtain.Swap(false) {
+		return
+	}
+	if settle > 0 {
+		timer := time.NewTimer(settle)
+		select {
+		case <-s.done:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+	if s.agent.isLiveSessionActive(s) && !s.privacyCurtain.Load() {
+		s.agent.applyPrivacyCurtain(s, true, true)
+	}
 }
 
 func (s *liveSession) startHostPresence() {
 	s.hostPresenceOnce.Do(func() {
 		s.hostStartedAt.Store(time.Now().UTC().Unix())
-		if s.agentOnly || s.shellOnly || s.filesOnly {
+		if s.headless || s.agentOnly || s.shellOnly || s.filesOnly {
 			s.publishHostPresence()
 			go s.runHostPresenceLoop()
 			return
@@ -152,13 +184,12 @@ func (s *liveSession) startHostPresence() {
 		}
 		if policyPath := s.agent.effectiveHostPolicyPath(); policyPath != "" {
 			if policy, err := hostsession.LoadPolicy(policyPath); err == nil {
-				deferCurtain := shouldDeferPrivacyCurtainForAutoUnlock(
-					policy,
-					s.trusted,
-					s.controllerID,
-					winlock.IsSessionLocked(),
-					privacycurtain.UsesVirtualDisplay(),
-				)
+				sessionLocked := sessionLockedCheckFn()
+				s.pushHostLockStateHint(sessionLocked)
+				deferCurtain := shouldDeferAutoPrivacyCurtainOnConnect(policy, sessionLocked)
+				if deferCurtain {
+					s.deferredAutoCurtain.Store(true)
+				}
 				if policy.AutoUnlock {
 					go s.maybeAutoUnlockLockedScreen(policy, deferCurtain)
 				}
@@ -212,14 +243,15 @@ func (a *agent) setHostInputPaused(sessionID string, paused bool) {
 
 func (a *agent) setHostPrivacyCurtain(sessionID string, enabled bool) {
 	current := a.sessionByID(sessionID)
-	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly {
+	if current == nil || current.headless || current.agentOnly || current.shellOnly || current.filesOnly {
 		return
 	}
+	current.deferredAutoCurtain.Store(false)
 	a.applyPrivacyCurtain(current, enabled, false)
 }
 
 func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
-	if a == nil || s == nil || s.agentOnly || s.shellOnly || s.filesOnly {
+	if a == nil || s == nil || s.headless || s.agentOnly || s.shellOnly || s.filesOnly {
 		return
 	}
 	a.curtainInFlight.Add(1)
@@ -237,6 +269,13 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 		if backend := s.currentCaptureBackend(); !captureBackendSupportsPrivacyCurtainWithMode(runtime.GOOS, backend, usesVDD) {
 			s.privacyCurtain.Store(false)
 			a.curtainOpMu.Unlock()
+			if auto {
+				if a.log != nil {
+					a.log.Info("skipping automatic privacy curtain on incompatible capture backend", "session_id", s.id, "capture", backend)
+				}
+				s.publishHostPresence()
+				return
+			}
 			if a.log != nil {
 				a.log.Warn("refusing privacy curtain on incompatible capture backend", "session_id", s.id, "capture", backend)
 			}
@@ -267,6 +306,13 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 			s.privacyCurtain.Store(false)
 			a.curtainOpMu.Unlock()
 			if errors.Is(err, privacycurtain.ErrCanceled) || !a.isLiveSessionActive(s) {
+				return
+			}
+			if auto && errors.Is(err, privacycurtain.ErrUnsupported) {
+				if a.log != nil {
+					a.log.Info("skipping automatic privacy curtain on unsupported host", "session_id", s.id, "err", err)
+				}
+				s.publishHostPresence()
 				return
 			}
 			if a.log != nil {

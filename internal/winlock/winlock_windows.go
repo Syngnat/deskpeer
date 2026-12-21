@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -113,16 +114,24 @@ func CurrentUserSIDString() string {
 	return tu.User.Sid.String()
 }
 
+var (
+	isRunningAsSystemOnce   sync.Once
+	isRunningAsSystemCached bool
+)
+
 func IsRunningAsSystem() bool {
-	sysSID, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
-	if err != nil {
-		return false
-	}
-	tu, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil || tu == nil || tu.User.Sid == nil {
-		return false
-	}
-	return tu.User.Sid.Equals(sysSID)
+	isRunningAsSystemOnce.Do(func() {
+		sysSID, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+		if err != nil {
+			return
+		}
+		tu, err := windows.GetCurrentProcessToken().GetTokenUser()
+		if err != nil || tu == nil || tu.User.Sid == nil {
+			return
+		}
+		isRunningAsSystemCached = tu.User.Sid.Equals(sysSID)
+	})
+	return isRunningAsSystemCached
 }
 
 // ActiveConsoleUserHomeDir resolves the active console user's profile directory
@@ -515,6 +524,18 @@ func (o *winUnlockOps) Now() time.Time {
 	return time.Now()
 }
 
+func (o *winUnlockOps) QueryLogonProvider() unlockProviderState {
+	return queryLogonProvider()
+}
+
+func (o *winUnlockOps) SetLogonProvider(userSID, providerGUID string) error {
+	return setLogonProvider(userSID, providerGUID)
+}
+
+func (o *winUnlockOps) RestoreLogonProvider(userSID, originalUserTile, originalLastLoggedOn string) error {
+	return restoreLogonProvider(userSID, originalUserTile, originalLastLoggedOn)
+}
+
 func UnlockLockScreenWithLog(secret string, logf func(msg string, args ...any)) error {
 	if err := ValidateCredential(secret); err != nil {
 		return err
@@ -728,10 +749,14 @@ func QueryServiceStatus() ServiceStatus {
 	if err != nil {
 		return ServiceUnknown
 	}
-	if st.State == svc.Running {
+	switch st.State {
+	case svc.Running:
 		return ServiceRunning
+	case svc.StartPending, svc.ContinuePending:
+		return ServiceStarting
+	default:
+		return ServiceStopped
 	}
-	return ServiceStopped
 }
 
 func IsServiceRunning() bool {

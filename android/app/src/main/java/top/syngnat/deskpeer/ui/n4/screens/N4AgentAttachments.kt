@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Draw
@@ -52,23 +53,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.AgentAttachmentItem
+import top.syngnat.deskpeer.core.session.AgentPermissionMode
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
 @Composable
-internal fun formatAgentModeLabel(mode: String): String = when (mode.trim().lowercase()) {
-    "approve-for-me", "full-auto", "always-approve" -> stringResource(R.string.agent_mode_auto_approve)
-    "sandbox" -> stringResource(R.string.agent_mode_sandbox)
-    "accept-edits", "acceptedits" -> stringResource(R.string.agent_mode_accept_edits)
-    "auto" -> stringResource(R.string.agent_mode_auto)
-    "plan" -> stringResource(R.string.agent_mode_plan)
-    "read-only" -> stringResource(R.string.agent_mode_read_only)
-    "workspace-write" -> stringResource(R.string.agent_mode_workspace_write)
-    "default" -> stringResource(R.string.agent_mode_default)
-    "dontask" -> stringResource(R.string.agent_mode_dont_ask)
-    "auto_edit" -> stringResource(R.string.agent_mode_auto_edit)
-    "yolo" -> stringResource(R.string.agent_mode_yolo)
-    else -> mode.trim()
+internal fun formatAgentModeLabel(mode: String): String = when (AgentPermissionMode.normalizeTier(mode)) {
+    AgentPermissionMode.FULL_ACCESS -> stringResource(R.string.agent_mode_full_access)
+    AgentPermissionMode.APPROVE_FOR_ME -> stringResource(R.string.agent_mode_approve_for_me)
+    else -> stringResource(R.string.agent_mode_ask)
 }
 
 internal fun formatCompactFileSize(bytes: Long): String {
@@ -84,6 +77,7 @@ internal fun N4AgentAttachButton(
     enabled: Boolean,
     onPickPhotos: () -> Unit,
     onPickFiles: () -> Unit,
+    onPickRemoteFiles: () -> Unit,
 ) {
     val n4 = LocalN4Palette.current
     var menuExpanded by remember { mutableStateOf(false) }
@@ -153,6 +147,27 @@ internal fun N4AgentAttachButton(
                 onClick = {
                     menuExpanded = false
                     onPickFiles()
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.agent_attach_remote_files),
+                        color = n4.stageText,
+                        fontSize = N4TokensGen.TextSm,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Computer,
+                        contentDescription = null,
+                        tint = n4.stageAccent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onPickRemoteFiles()
                 },
             )
         }

@@ -571,3 +571,35 @@ func TestAgentInteractiveApprovalOptionAndQuestionDataChannelFlow(t *testing.T) 
 		t.Fatalf("expected ErrQuestionCancelled, got %v", err)
 	}
 }
+
+func TestAgentAutoApprovePolicyHelperSkipsPromptForAutoModeAndSafeAuto(t *testing.T) {
+	reqMed := protocol.AgentApprovalRequest{
+		ID:       "ap-med",
+		Action:   "cli_permission",
+		ToolName: "commandExecution",
+		Title:    "Run shell command",
+		Detail:   "Get-Content mygo.json",
+		Risk:     protocol.AgentRiskMedium,
+		Options: []protocol.AgentApprovalOption{
+			{ID: "accept", Label: "Allow once", Decision: protocol.AgentApprovalAllowOnce},
+			{ID: "decline", Label: "Deny", Decision: protocol.AgentApprovalDeny},
+		},
+	}
+	if !agentcli.ShouldAutoApproveInteractiveRequest("approve-for-me", protocol.AgentApprovalPolicyBalanced, reqMed) {
+		t.Fatal("expected approve-for-me to auto-approve medium cli_permission")
+	}
+	if !agentcli.ShouldAutoApproveInteractiveRequest("full-auto", protocol.AgentApprovalPolicyBalanced, reqMed) {
+		t.Fatal("expected full-auto to auto-approve medium cli_permission")
+	}
+	if !agentcli.ShouldAutoApproveInteractiveRequest("workspace-write", protocol.AgentApprovalPolicySafeAuto, reqMed) {
+		t.Fatal("expected safe_auto policy to auto-approve medium cli_permission")
+	}
+	if agentcli.ShouldAutoApproveInteractiveRequest("workspace-write", protocol.AgentApprovalPolicyBalanced, reqMed) {
+		t.Fatal("expected workspace-write + balanced to require manual approval")
+	}
+	reqHigh := reqMed
+	reqHigh.Risk = protocol.AgentRiskHigh
+	if agentcli.ShouldAutoApproveInteractiveRequest("approve-for-me", protocol.AgentApprovalPolicySafeAuto, reqHigh) {
+		t.Fatal("expected high-risk cli_permission to require manual approval even under auto-approve")
+	}
+}
