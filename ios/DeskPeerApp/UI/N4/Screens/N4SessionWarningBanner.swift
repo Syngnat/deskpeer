@@ -1,3 +1,4 @@
+import DeskPeerCore
 import SwiftUI
 
 struct N4SessionWarningBanner: View {
