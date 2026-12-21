@@ -104,10 +104,12 @@ func (r *realtimeRefcount) begin() func() {
 
 var currentProcessRealtime = &realtimeRefcount{set: setCurrentProcessPowerThrottling}
 
-// BeginRealtimeMedia opts the current process out of EcoQoS and Windows 11
-// timer-resolution throttling while a realtime video loop runs. The returned
-// release function is idempotent; the process returns to system-managed
-// throttling once the last active loop releases. It is a no-op off Windows.
+// BeginRealtimeMedia opts the current process out of OS background throttling
+// (Windows EcoQoS / timer-resolution throttling and macOS App Nap / timer
+// coalescing / E-core QoS demotion) while a realtime video loop runs. The
+// returned release function is idempotent; the process returns to
+// system-managed throttling once the last active loop releases. It is a no-op
+// on platforms without realtime activity controls.
 func BeginRealtimeMedia() func() {
 	return currentProcessRealtime.begin()
 }

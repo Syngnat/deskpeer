@@ -1897,6 +1897,17 @@
 - **Seen**：1×（2026-12-18）
 - **正确做法**：任何把宿主机已有路径接入“暂存附件”管线的功能，必须用显式所有权标志（`notOwned`）区分引用与副本，并用单测验证 cancel/cleanup 绝不误删用户原文件。
 
+### L-193 切回前端即 0 FPS 冻帧 14–20 秒：`libvpx-vp9` / 低码率 P2P 仍落 20s GOP 叠加重启冷却 × macOS 控制端缺 `NSActivityLatencyCritical` × 失焦重排窗口过窄与聚焦无即时恢复
+
+- **规则**：
+  1. **所有 P2P / 宽带 TURN 软编（`libvpx-vp9`、`libvpx`、`libsvtav1`、`libaom-av1`）必须按传输类型（`!isTightRelayPacingForCap`）统一使用 5 秒周期 GOP，禁止按 `bitrate > narrowTurnEncoderBitrateCeiling`（4.8 Mbps）判断**：`L-165` 仅缩短了 `libsvtav1` 在 `> 4.8 Mbps` 时的周期 GOP，`libvpx-vp9` / `libvpx` / `libaom-av1` 仍为 `-g 1200`（20s @ 60fps），且 P2P ABR 降码率至 `1.7 Mbps` 后连 `libsvtav1` 也会退回 20s GOP；叠加 `rtcpSoftwareKeyframeRestartCooldown`（20s）跳过重启后，`rtp_gap` 会让控制端在 0 FPS 卡死 14–20+ 秒。统一经 `videoEncoderArgsWithTransport(..., isTightRelayPacingForCap(relayNodeMaxKbps, relay))` 保证所有 P2P / 宽带 TURN 软编保持 5s 周期 GOP（窄 TURN 仍维持 20s 防呼吸效应），且绝不重开 `skipSoftwareRestart` 内的 `armKeyframeRescue()` 以守住 `L-144`/`L-160`。
+  2. **macOS 控制端 `mediaexec.BeginRealtimeMedia()` 必须持有 `NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical`**：此前 `realtime_other.go` 在 macOS 为空实现；即使 `Info.plist` 声明了 `NSAppSleepDisabled=true`，切到别的应用时 macOS 仍可能把控制端降级至能效核并合并 NACK/重排/RTCP 定时器，诱发后台 `rtp_gap` 与 ABR 误降档。新增 `internal/mediaexec/realtime_darwin.go` 按引用计数起停活动令牌（不传 `NSActivityIdleDisplaySleepDisabled`，保持控制端正常息屏）。
+  3. **失焦期间放宽 RTP 重排窗口、抬高停滞恢复下限，并在 `onSessionWindowFocus()` 主动唤醒重绘与关键帧 PLI**：在 `feedVideoRTPStream` 与 `runVideoRTPIngestStream` 中，失焦（`isVideoWindowUnfocused()` 为真）时经 `videoReorderTimeoutForFocus` 放宽至 `[250ms, 400ms]`；`videoReorderTimeoutWhileStalled` P2P 下限由 `150ms` 提至 `250ms`（避免 110–150 包 VP9 4:4:4 恢复关键帧被提前冲洗）；`onSessionWindowFocus()` 调用 `nudgeVideoOnFocus()`，若仍有待绘制帧立即 `forceVideoRedraw`（跳过 800ms `videoPresentRearm` 退避），若已处于 `videoWaitingKeyframe` 则立即发一次限流 PLI（跳过 1050ms 看门狗等待）。
+- **原因**：2026-12-21 用户反馈 `v0.1.40` 切到别的应用再切回前端必现 0 FPS，需等待几秒到十几秒才恢复。实机诊断报告（Session `1d9bb59fb4704a6bded958145127ce5e`，`DESKTOP-HME4T6D`，P2P Direct `host <-> host`，`VP9 4:4:4` `libvpx-vp9/fast`，`1920x1080 @ 60 fps`，`target 1.7 Mbps`，`RTT 30.7 ms / Jitter 8.99 ms / Loss 0.00%`，`Inbound 0.29 Mbps`）显示 `Video Stream: stalled (last decoded frame 14.4s ago)` 与 `Waiting Keyframe: true (reason=rtp_gap, waiting 14.2s)`。
+- **证据**：2026-12-21 实机诊断报告与前台切换复现截图；`internal/agentapp/{video_policy,video_raw_args,video_rtp_windows,video_rtp_darwin,video_rtp_linux,video_vp9_recovery_test}.go`、`internal/mediaexec/{realtime,realtime_other,realtime_darwin,realtime_darwin_test}.go`、`cmd/deskpeer/{session_video_rtp,win_keyhook_logic,session_video_focus_recovery_test}.go`。
+- **Seen**：1×（2026-12-21）
+- **正确做法**：凡依赖周期 GOP 兜底恢复的软编策略必须按传输类型而非瞬时 ABR 码率门控，且覆盖全部软编器；跨端实时媒体保活（反后台限频/定时器合并）须同时覆盖 Windows 与 macOS 控制端；窗口失焦/回焦需配套重排缓冲与即时唤醒。
+
 
 
 

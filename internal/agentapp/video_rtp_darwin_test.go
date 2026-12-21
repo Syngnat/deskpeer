@@ -51,7 +51,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-maxrate 12000000",
 		"-bufsize 6000000",
 		"-threads",
-		"-g 1200",
+		"-g 300",
 		"scale=1920:1080:flags=lanczos+accurate_rnd:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p",
 		"-fps_mode vfr",
 		"-f ivf",

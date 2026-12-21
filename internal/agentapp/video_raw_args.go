@@ -81,7 +81,7 @@ func videoRawStdinArgsWithRelayCap(
 		args = append(args, "-vf", vf)
 	}
 	args = append(args, "-fps_mode", "passthrough")
-	return append(args, videoEncoderArgsWithDimensions(codec, encoder, width, bitrate, fps, chroma444)...)
+	return append(args, videoEncoderArgsWithTransport(codec, encoder, width, bitrate, fps, chroma444, isTightRelayPacingForCap(relayNodeMaxKbps, relay))...)
 }
 
 // videoRawStdinNeedsFilter reports whether FFmpeg needs a -vf filtergraph for
@@ -172,7 +172,7 @@ func videoY4MStdinArgsWithRelayCap(
 		"-vf", vf,
 	)
 	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
-	return append(args, videoEncoderArgsWithDimensions(codec, encoder, width, bitrate, fps, chroma444)...)
+	return append(args, videoEncoderArgsWithTransport(codec, encoder, width, bitrate, fps, chroma444, isTightRelayPacingForCap(relayNodeMaxKbps, relay))...)
 }
 
 type rawPipeCaptureProcess struct {
