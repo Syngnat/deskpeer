@@ -31,10 +31,9 @@ func (r *Runner) runAgyACPStream(ctx context.Context, req StreamRunRequest, real
 	if modeStr == "" {
 		modeStr = strings.TrimSpace(req.Agent.DefaultMode)
 	}
-	if modeStr != "" && !strings.EqualFold(modeStr, "default") {
-		if _, err := validateAgyMode(modeStr); err != nil {
-			return StreamRunResult{}, err
-		}
+	acpMode, skipPerms, err := resolveAgyMode(modeStr, req.Agent.Capabilities)
+	if err != nil {
+		return StreamRunResult{}, err
 	}
 	modelStr := strings.TrimSpace(req.Model)
 	if modelStr == "" {
@@ -53,7 +52,11 @@ func (r *Runner) runAgyACPStream(ctx context.Context, req StreamRunRequest, real
 		return StreamRunResult{}, err
 	}
 
-	args := append([]string{"acp", "--stdio"}, extra...)
+	args := []string{"acp", "--stdio"}
+	if skipPerms {
+		args = append(args, "--dangerously-skip-permissions")
+	}
+	args = append(args, extra...)
 	mp, err := r.startManagedInteractiveProcess(ctx, req, bin, args, realCwd)
 	if err != nil {
 		return StreamRunResult{}, err
@@ -301,7 +304,7 @@ func (r *Runner) runAgyACPStream(ctx context.Context, req StreamRunRequest, real
 	sessionID = resolvedSID
 	sessionMu.Unlock()
 
-	applyAgyACPSessionConfig(mp.runCtx, sendRPC, waitRPC, resolvedSID, sessResult, modeStr, modelStr, resolvedModel, resolvedEffort)
+	applyAgyACPSessionConfig(mp.runCtx, sendRPC, waitRPC, resolvedSID, sessResult, acpMode, modelStr, resolvedModel, resolvedEffort)
 
 	activeModel := resolvedModel
 	if activeModel == "" {

@@ -82,6 +82,15 @@ func (s *liveSession) waitAgentChannelBackpressure(dc *webrtc.DataChannel) bool 
 }
 
 func (s *liveSession) sendAgentMsgCtx(ctx context.Context, msg protocol.AgentMessage) bool {
+	if s != nil && s.agentSendTestFn != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return false
+		}
+		s.agentSendMu.Lock()
+		defer s.agentSendMu.Unlock()
+		s.agentSendTestFn(msg)
+		return true
+	}
 	dc := s.agentChannel()
 	if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
 		return false

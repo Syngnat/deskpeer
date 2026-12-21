@@ -130,6 +130,9 @@ func (a AgentSessionActions) safeInteractionAndPty() AgentSessionActions {
 	if out.ToggleToolCard == nil {
 		out.ToggleToolCard = func(string, string) {}
 	}
+	if out.ToggleApprovalsGroup == nil {
+		out.ToggleApprovalsGroup = func(string, string) {}
+	}
 	if out.ToggleThinking == nil {
 		out.ToggleThinking = func(string) {}
 	}
@@ -141,6 +144,12 @@ func (a AgentSessionActions) safeInteractionAndPty() AgentSessionActions {
 	}
 	if out.PasteClipboardImage == nil {
 		out.PasteClipboardImage = func() {}
+	}
+	if out.AttachClipboardImage == nil {
+		out.AttachClipboardImage = func([]byte) {}
+	}
+	if out.AttachLocalFiles == nil {
+		out.AttachLocalFiles = func([]string) {}
 	}
 	if out.RemoveAttachment == nil {
 		out.RemoveAttachment = func(string) {}

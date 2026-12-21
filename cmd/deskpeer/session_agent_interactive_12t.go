@@ -10,12 +10,6 @@ import (
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 )
 
-func (cs *controllerSession) renderLegacyAgentApprovalCards(c *ui.Context, p palette, m uibridge.AgentChatMessageState) {
-	for _, ap := range uibridge.EffectiveMessageApprovals(m) {
-		cs.renderLegacyAgentSingleApprovalCard(c, p, ap)
-	}
-}
-
 func (cs *controllerSession) renderLegacyAgentSingleApprovalCard(c *ui.Context, p palette, ap uibridge.AgentApprovalState) {
 	if strings.TrimSpace(ap.Decision) != "" {
 		cs.renderLegacyAgentResolvedApprovalCard(c, p, ap)
@@ -125,6 +119,64 @@ func (cs *controllerSession) renderLegacyAgentSingleApprovalCard(c *ui.Context, 
 	})
 }
 
+func (cs *controllerSession) renderLegacyAgentResolvedApprovalGroup(
+	c *ui.Context,
+	p palette,
+	m uibridge.AgentChatMessageState,
+	groupKey string,
+	items []uibridge.AgentApprovalState,
+) {
+	if len(items) == 0 {
+		return
+	}
+	if len(items) == 1 {
+		cs.renderLegacyAgentResolvedApprovalCard(c, p, items[0])
+		return
+	}
+	expanded := m.ApprovalsExpanded[groupKey]
+	summary := uibridge.FormatResolvedApprovalsGroupLabel(items, tr)
+	ic := icons.Check
+	icCol := p.Success
+	if uibridge.HasAnyDeniedApproval(items) {
+		ic = icons.ShieldAlert
+		icCol = p.Warning
+	}
+	chev := icons.ChevronRight
+	if expanded {
+		chev = icons.ChevronDown
+	}
+	ui.Column(c).Key("legacy-apgrp-wrap-"+groupKey).WidthPercent(100).Gap(4).Children(func() {
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+			btn := ui.ButtonBase(c).
+				Key("legacy-apgrp-btn-"+groupKey).
+				Label(summary).
+				MaxWidthPercent(100).
+				Padding(4, 8, 4, 6).
+				Gap(6).
+				Radius(6).
+				AlignItems(ui.Center)
+			if btn.Hovered() {
+				btn.Background(p.SurfaceHover)
+			}
+			btn.Children(func() {
+				ui.Icon(c, icons.SVG(ic)).Size(13, 13).TextColor(icCol).Shrink(0)
+				ui.Text(c, summary).FontSize(12).FontWeight(500).TextColor(p.TextMuted).SingleLine().TruncateMiddle().MinWidth(0)
+				ui.Icon(c, icons.SVG(chev)).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
+			})
+			if btn.Clicked() {
+				cs.toggleAgentApprovalsGroup(m.ID, groupKey)
+			}
+		})
+		if expanded {
+			ui.Column(c).WidthPercent(100).Padding(2, 0, 4, 14).Gap(4).Children(func() {
+				for _, ap := range items {
+					cs.renderLegacyAgentResolvedApprovalCard(c, p, ap)
+				}
+			})
+		}
+	})
+}
+
 func (cs *controllerSession) renderLegacyAgentResolvedApprovalCard(c *ui.Context, p palette, ap uibridge.AgentApprovalState) {
 	tone := badgeSuccess
 	ic := icons.Check
@@ -135,26 +187,28 @@ func (cs *controllerSession) renderLegacyAgentResolvedApprovalCard(c *ui.Context
 		icCol = p.Danger
 	}
 	title := nonEmptyString(ap.Title, tr("Permission Request"))
-	ui.Column(c).Key("legacy-ap-"+ap.ID).WidthPercent(100).Padding(8, 11).Gap(4).Radius(9).
-		Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
-		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icons.SVG(ic)).Size(14, 14).TextColor(icCol).Shrink(0)
-			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(p.TextMuted).Grow(1).SingleLine().TruncateMiddle()
-			pillBadge(c, p, uibridge.FormatApprovalDecisionLabel(ap.Decision, tr), tone)
-		})
-		if strings.TrimSpace(ap.Detail) != "" {
-			ui.Text(c, ap.Detail).Font("monospace").FontSize(11.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
-		}
-		if chosen := uibridge.SelectedApprovalOptionLabel(ap); chosen != "" {
-			ui.Text(c, chosen).FontSize(11.5).TextColor(p.TextMuted).LineHeight(1.35)
-		}
-	})
-}
-
-func (cs *controllerSession) renderLegacyAgentQuestionCards(c *ui.Context, p palette, m uibridge.AgentChatMessageState) {
-	for _, q := range m.Questions {
-		cs.renderLegacyAgentSingleQuestionCard(c, p, q)
+	detail := strings.TrimSpace(strings.ReplaceAll(ap.Detail, "\n", " "))
+	chosen := uibridge.SelectedApprovalOptionLabel(ap)
+	tip := title
+	if detail != "" {
+		tip += "\n" + detail
 	}
+	if chosen != "" {
+		tip += "\n" + chosen
+	}
+	ui.Row(c).Key("legacy-ap-"+ap.ID).Tooltip(tip).WidthPercent(100).Padding(5, 10).Gap(8).Radius(8).
+		Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, icons.SVG(ic)).Size(13, 13).TextColor(icCol).Shrink(0)
+		ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(p.TextMuted).SingleLine().Shrink(0)
+		if detail != "" {
+			ui.Text(c, detail).Font("monospace").FontSize(11.5).TextColor(p.TextMuted).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+		} else if chosen != "" {
+			ui.Text(c, chosen).FontSize(11.5).TextColor(p.TextMuted).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+		} else {
+			ui.Box(c).Grow(1)
+		}
+		pillBadge(c, p, uibridge.FormatApprovalDecisionLabel(ap.Decision, tr), tone)
+	})
 }
 
 func (cs *controllerSession) renderLegacyAgentSingleQuestionCard(c *ui.Context, p palette, q uibridge.AgentQuestionState) {

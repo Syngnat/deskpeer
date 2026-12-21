@@ -3,11 +3,14 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
@@ -114,7 +117,7 @@ func TestAgentAttachmentUploadSendOnlyAndRenderN4And12T(t *testing.T) {
 	if !ttN4.HasText("bug report.png") {
 		t.Fatalf("N4 pending attachment chip missing; texts=%v", ttN4.Texts())
 	}
-	if !ttN4.HasText("Auto Approve") {
+	if !ttN4.HasText("Approve for me") {
 		t.Fatalf("N4 friendly mode label missing; texts=%v", ttN4.Texts())
 	}
 
@@ -157,7 +160,7 @@ func TestAgentAttachmentUploadSendOnlyAndRenderN4And12T(t *testing.T) {
 	if !tt12T.HasText("bug report.png") {
 		t.Fatalf("12T user bubble attachment missing; texts=%v", tt12T.Texts())
 	}
-	if !tt12T.HasText("Auto Approve") {
+	if !tt12T.HasText("Approve for me") {
 		t.Fatalf("12T friendly mode label missing; texts=%v", tt12T.Texts())
 	}
 }
@@ -313,8 +316,8 @@ func TestAgentRunScopedErrorNotDuplicatedAndRetryWorks(t *testing.T) {
 		t.Fatalf("pending attachment was not removed")
 	}
 
-	// Sanity check helper formatting for all known modes.
-	if got := uibridge.FormatAgentModeLabel("full-auto", func(s string) string { return s }); got != "Auto Approve" {
+	// Sanity check helper formatting for unified permission modes.
+	if got := uibridge.FormatAgentModeLabel("full-auto", func(s string) string { return s }); got != "Approve for me" {
 		t.Fatalf("unexpected friendly label for full-auto: %q", got)
 	}
 }
@@ -478,4 +481,146 @@ func TestAgentRetryPreservesAttachmentsAndComposerStateAndHandlesUploadError(t *
 		t.Fatalf("expected upload_cancel sent for cleared pending attachments, got %v", cancels)
 	}
 	mu.Unlock()
+}
+
+func TestAgentComposerCmdVPastesImageAndFilesInN4And12T(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	isolateThemeHooksForTest(t)
+
+	for _, preset := range []string{PresetIDN4, "12t"} {
+		t.Run(preset, func(t *testing.T) {
+			a, drain := makeTestAppWithUpdateQueue(t, appearanceLight)
+			a.accountPrefs.ThemePreset = preset
+			cs := &controllerSession{
+				app:                    a,
+				targetName:             "Dev Mac",
+				agent:                  newSessionAgentStateForKind(protocol.SessionKindAgent),
+				heldKeys:               make(map[heldKey]bool),
+				suppressedShortcutKeys: make(map[uint32]bool),
+				done:                   make(chan struct{}),
+			}
+			cs.mediaConnected.Store(true)
+			a.session = cs
+
+			var (
+				mu           sync.Mutex
+				uploadStarts []protocol.AgentMessage
+			)
+			cs.agent.sendFn = func(msg protocol.AgentMessage) error {
+				mu.Lock()
+				if msg.Type == protocol.AgentMsgUploadStart {
+					uploadStarts = append(uploadStarts, msg)
+				}
+				mu.Unlock()
+				return nil
+			}
+			catWire, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+				Type: protocol.AgentMsgCatalog,
+				Catalog: &protocol.AgentCatalog{
+					DefaultAgentID: "codex",
+					DefaultCwd:     "/workspace/deskpeer",
+					AllowedRoots:   []string{"/workspace/deskpeer"},
+					Agents: []protocol.AgentDescriptor{
+						{ID: "codex", Name: "OpenAI Codex CLI", Available: true, SupportsStream: true, SupportsPty: true, Modes: []string{"workspace-write", "approve-for-me"}, DefaultMode: "workspace-write"},
+					},
+				},
+			})
+			cs.handleAgentMessage(catWire)
+			drain()
+
+			tt := ui.NewTester(func(c *ui.Context) {
+				drain()
+				if preset == PresetIDN4 {
+					a.renderN4SessionView(c)
+				} else {
+					a.sessionView(c)
+				}
+			}, 1280, 860)
+
+			// Focus composer TextArea
+			tt.Click("Prompt")
+			drain()
+			tt.Frame()
+
+			// 1. Plain text paste still works normally.
+			tt.SetClipboard("plain paste text")
+			tt.Key(ui.Cmd, ui.KeyV)
+			drain()
+			tt.Frame()
+			if got := cs.agentSnapshot().Draft; got != "plain paste text" {
+				t.Fatalf("preset %s plain text paste failed: draft=%q", preset, got)
+			}
+
+			// 2. Cmd+V / Ctrl+V with PNG image attaches a screenshot without modifying draft text.
+			pngPayload := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 1}
+			tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, pngPayload))))
+			tt.Key(ui.Cmd, ui.KeyV)
+			drain()
+			tt.Frame()
+			if got := cs.agentSnapshot().Draft; got != "plain paste text" {
+				t.Fatalf("preset %s image paste altered draft: %q", preset, got)
+			}
+			if atts := cs.agentSnapshot().PendingAttachments; len(atts) != 1 || !atts[0].IsImage {
+				t.Fatalf("preset %s expected 1 pasted PNG attachment, got %+v", preset, atts)
+			}
+
+			// 3. Pasting an image ALSO works while a turn is running (user drafting next message).
+			cs.agent.mu.Lock()
+			cs.agent.activeRunID = "run-busy-1"
+			cs.agent.mu.Unlock()
+			drain()
+			tt.Frame()
+
+			tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, pngPayload))))
+			tt.Command("paste")
+			drain()
+			tt.Frame()
+			if atts := cs.agentSnapshot().PendingAttachments; len(atts) != 2 {
+				t.Fatalf("preset %s expected image paste while running to attach 2nd image, got %d", preset, len(atts))
+			}
+
+			// 4. Pasting a copied local image file attaches that file instead of inserting its filename.
+			dir := t.TempDir()
+			imgPath := filepath.Join(dir, "clip-photo.png")
+			if err := os.WriteFile(imgPath, pngPayload, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fileData, err := transfer.FileData(imgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.SetClipboardData(fileData)
+			tt.Key(ui.Cmd, ui.KeyV)
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				drain()
+				if len(cs.agentSnapshot().PendingAttachments) >= 3 {
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			atts := cs.agentSnapshot().PendingAttachments
+			if len(atts) != 3 || atts[2].Name != "clip-photo.png" {
+				t.Fatalf("preset %s expected copied file clip-photo.png attached, got %+v", preset, atts)
+			}
+
+			// Wait briefly for async upload_start frames.
+			deadline = time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				mu.Lock()
+				n := len(uploadStarts)
+				mu.Unlock()
+				if n >= 3 {
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			mu.Lock()
+			if len(uploadStarts) < 3 {
+				mu.Unlock()
+				t.Fatalf("preset %s expected >=3 AgentMsgUploadStart frames, got %d", preset, len(uploadStarts))
+			}
+			mu.Unlock()
+		})
+	}
 }

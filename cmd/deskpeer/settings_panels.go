@@ -261,6 +261,7 @@ func (a *app) settingsSecurityPanel(c *ui.Context, p palette, fp, autoStatus str
 			})
 		}
 		if currentSettingsOS() == "windows" {
+			a.settingsWindowsHelloCard12T(c, p)
 			a.settingsWindowsServiceSection(c, p)
 		}
 	})
@@ -277,6 +278,9 @@ func (a *app) settingsWindowsServiceSection(c *ui.Context, p palette) {
 		case winlock.ServiceRunning:
 			svcLabel = "Running"
 			svcTone = badgeSuccess
+		case winlock.ServiceStarting:
+			svcLabel = "Starting…"
+			svcTone = badgeAccent
 		case winlock.ServiceStopped:
 			svcLabel = "Stopped"
 			svcTone = badgeAccent
@@ -287,7 +291,10 @@ func (a *app) settingsWindowsServiceSection(c *ui.Context, p palette) {
 		})
 		tText(c, "Allows remote control on the Windows lock screen and UAC prompts.").FontSize(11).TextColor(p.TextMuted)
 		ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-			if a.winServiceStatus != winlock.ServiceRunning {
+			if a.winServiceStatus == winlock.ServiceStopped {
+				primaryButton(c, p, "Start Service", shieldSVG, a.winServiceBusy, a.enableWindowsService).Grow(1).Height(31)
+				secondaryButton(c, p, "Uninstall Service", nil, a.winServiceBusy, a.uninstallWindowsService).Height(31).PaddingX(12)
+			} else if a.winServiceStatus != winlock.ServiceRunning {
 				primaryButton(c, p, "Enable System Service", shieldSVG, a.winServiceBusy, a.enableWindowsService).Grow(1).Height(31)
 			} else {
 				secondaryButton(c, p, "Reinstall Service", refreshSVG, a.winServiceBusy, a.enableWindowsService).Grow(1).Height(31)
@@ -320,7 +327,7 @@ func (a *app) settingsWindowsServiceSection(c *ui.Context, p palette) {
 
 		autoUnlockOn := a.hostAutoUnlock
 		compactToggleRow(c, p, "Auto-unlock Windows lock screen",
-			"Automatically unlock this Windows PC when a same-account trusted device connects (requires DeskPeer System Service and a locally saved Windows password or PIN).",
+			"Automatically unlock this Windows PC when a same-account trusted device connects (supports Windows Hello Face laptops; DeskPeer switches to PIN/password and restores Face afterward).",
 			&autoUnlockOn, a.setPersistentHostAutoUnlock)
 		if a.hostAutoUnlock || a.unlockCredConfigured {
 			credBadgeLabel := "Not set"

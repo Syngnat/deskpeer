@@ -226,13 +226,7 @@ func (s *liveSession) handleAgentCrossReview(msg protocol.AgentMessage) {
 	}
 
 	reviewPrompt := agentcli.BuildCrossReviewPrompt(diff, msg.Prompt)
-	reviewMode := ""
-	for _, m := range reviewer.Modes {
-		if m == "plan" || m == "read-only" {
-			reviewMode = m
-			break
-		}
-	}
+	reviewMode := agentcli.CrossReviewReadOnlyMode(reviewer.Kind)
 
 	reviewCtx, reviewCancel := context.WithTimeout(s.sessionContext(), 3*time.Minute)
 	defer reviewCancel()
@@ -339,6 +333,10 @@ func (s *liveSession) executeManagedTaskRun(
 	var turnDoneMu sync.Mutex
 	var pendingTurnDone *protocol.AgentStreamEvent
 
+	effectiveMode := strings.TrimSpace(msg.Mode)
+	if effectiveMode == "" {
+		effectiveMode = strings.TrimSpace(resolvedAgent.DefaultMode)
+	}
 	res, err := runner.RunStream(taskCtx, agentcli.StreamRunRequest{
 		RunID:           runID,
 		Agent:           resolvedAgent,
@@ -352,6 +350,10 @@ func (s *liveSession) executeManagedTaskRun(
 		ReasoningEffort: msg.ReasoningEffort,
 		Attachments:     stagedAttachments,
 		OnApproval: func(aCtx context.Context, aprReq protocol.AgentApprovalRequest) (string, string, error) {
+			if agentcli.ShouldAutoApproveInteractiveRequest(effectiveMode, msg.ApprovalPolicy, aprReq) {
+				dec, optID := agentcli.SelectAutoApproveOption(aprReq)
+				return dec, optID, nil
+			}
 			return task.RequestInteractiveApproval(aCtx, mgr, aprReq)
 		},
 		OnQuestion: func(qCtx context.Context, qReq protocol.AgentQuestionRequest) ([]protocol.AgentQuestionAnswerItem, bool, error) {

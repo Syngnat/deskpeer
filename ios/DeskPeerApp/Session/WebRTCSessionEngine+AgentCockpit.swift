@@ -220,6 +220,103 @@ extension WebRTCSessionEngine {
         }
     }
 
+    public func browseAgentHostFiles(path: String? = nil, allDisks: Bool = false) {
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            let cwd = self.state.agentState.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cwd.isEmpty else {
+                var next = self.state
+                next.agentState.isLoadingHostBrowse = false
+                next.agentState.hostBrowseError = AgentErrorText.workspaceRequired
+                self.state = next
+                return
+            }
+            let reqId = Wire.newId()
+            var next = self.state
+            next.agentState.isLoadingHostBrowse = true
+            next.agentState.hostBrowseError = nil
+            next.agentState.pendingHostBrowseRequestId = reqId
+            self.state = next
+            let trimmedPath = path?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let msg = AgentMessage(
+                type: AgentMessage.typeHostBrowse,
+                requestId: reqId,
+                cwd: cwd,
+                path: allDisks ? nil : (trimmedPath.isEmpty ? nil : trimmedPath),
+                query: allDisks ? "all_disks" : nil
+            )
+            if case .failure(let err) = self.sendAgentMessage(msg) {
+                var failed = self.state
+                if failed.agentState.pendingHostBrowseRequestId == reqId {
+                    failed.agentState.pendingHostBrowseRequestId = nil
+                }
+                failed.agentState.isLoadingHostBrowse = false
+                failed.agentState.hostBrowseError = err.localizedMessage
+                self.state = failed
+            }
+        }
+    }
+
+    public func attachAgentHostFile(_ entry: AgentHostEntry) {
+        DispatchQueue.main.async {
+            guard !self.isClosed(), !entry.isDir else { return }
+            let targetPath = entry.path.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !targetPath.isEmpty else { return }
+            let cur = self.state.agentState
+            let cwd = cur.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cwd.isEmpty else {
+                var next = self.state
+                next.agentState.hostBrowseError = AgentErrorText.workspaceRequired
+                self.state = next
+                return
+            }
+            if cur.pendingAttachments.contains(where: { $0.hostPath == targetPath && ($0.ready || $0.uploading) }) {
+                return
+            }
+            if cur.pendingAttachments.count >= AgentPolicy.maxAttachmentsPerRun {
+                var next = self.state
+                next.agentState.hostBrowseError = AgentErrorText.attachmentLimitReached
+                self.state = next
+                return
+            }
+            if entry.size > AgentPolicy.maxAttachmentBytes {
+                var next = self.state
+                next.agentState.hostBrowseError = AgentErrorText.attachmentTooLarge
+                self.state = next
+                return
+            }
+            let uploadId = Wire.newId()
+            let fallbackName = targetPath.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? "file"
+            let item = AgentAttachmentItem(
+                id: uploadId,
+                name: entry.name.isEmpty ? fallbackName : entry.name,
+                size: entry.size,
+                isImage: entry.isImage,
+                hostPath: targetPath,
+                uploading: true,
+                progress: 0.5,
+                ready: false
+            )
+            var next = self.state
+            next.agentState.pendingAttachments.append(item)
+            next.agentState.hostBrowseError = nil
+            self.state = next
+            let msg = AgentMessage(
+                type: AgentMessage.typeAttachHostFile,
+                requestId: Wire.newId(),
+                cwd: cwd,
+                uploadId: uploadId,
+                path: targetPath
+            )
+            if case .failure(let err) = self.sendAgentMessage(msg) {
+                var failed = self.state
+                failed.agentState.pendingAttachments.removeAll { $0.id == uploadId }
+                failed.agentState.hostBrowseError = err.localizedMessage
+                self.state = failed
+            }
+        }
+    }
+
     public func requestAgentHostSnapshot(monitorId: Int = 0, maxWidth: Int = 1280) {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }

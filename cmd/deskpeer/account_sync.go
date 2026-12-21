@@ -585,6 +585,7 @@ func (a *app) startHealthMonitor() {
 				continue
 			}
 			a.refreshLocalHostHealthAsync()
+			a.update(a.maybeAutoRecoverWindowsServiceOnResume)
 			a.pingSignalingNow()
 		}
 	}()

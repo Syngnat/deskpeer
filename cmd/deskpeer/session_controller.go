@@ -245,7 +245,8 @@ type controllerSession struct {
 	remoteCursorUIAtomic     atomic.Int32
 	swapCmdCtrl              bool
 	sessionWinFocused        atomic.Bool
-	remoteScreenLocked       atomic.Bool
+	remoteScreenLocked         atomic.Bool
+	remoteSecureDesktopBlocked atomic.Bool
 	stageFocusPending        atomic.Bool
 	stageWasInteractive      atomic.Bool
 	winKeyHook               *winKeyHook
@@ -942,6 +943,9 @@ func (cs *controllerSession) handleControl(data []byte) {
 		warnCode := message.Code
 		if isTransientDesktopUnavailableError(message.Code, message.Message) {
 			warnCode = protocol.ErrorCodeDesktopUnavailable
+		} else if isSecureDesktopControlError(warnCode, message.Message) {
+			warnCode = protocol.ErrorCodeInputSecureDesktop
+			cs.markRemoteSecureDesktopBlocked()
 		} else if isFatalRemoteVideoError(message.Code, message.Message) {
 			cs.videoFallbackPending.Store(true)
 			go cs.stopVideoDecoder()
@@ -1579,14 +1583,15 @@ func localizeRemoteError(code protocol.ErrorCode, message string) string {
 	case protocol.ErrorCodeInputSecureInput:
 		return tr("The remote Mac is in secure keyboard entry (a password field, Terminal secure entry or 1Password has focus), so macOS drops synthetic keys. Click a normal text field on the remote Mac to continue.")
 	case protocol.ErrorCodeInputSecureDesktop:
-		return tr("Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC.")
+		return tr(remoteSecureDesktopWarningMessage)
+	case protocol.ErrorCodeInputSASService:
+		return tr(remoteSASServiceWarningMessage)
 	case protocol.ErrorCodeInputPrivilege:
-		lower := strings.ToLower(message)
-		if strings.Contains(lower, "lock screen") || strings.Contains(lower, "deskpeer system service") {
-			return tr("Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC.")
+		if isSecureDesktopControlError(code, message) {
+			return tr(remoteSecureDesktopWarningMessage)
 		}
 		return tr("Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window.")
-	case protocol.ErrorCodeFileTransfer, protocol.ErrorCodeInputSASService, protocol.ErrorCodeDesktopUnavailable:
+	case protocol.ErrorCodeFileTransfer, protocol.ErrorCodeDesktopUnavailable:
 		return tr(strings.TrimSpace(message))
 	default:
 		return strings.TrimSpace(message)

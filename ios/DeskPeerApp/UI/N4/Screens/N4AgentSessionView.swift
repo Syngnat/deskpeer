@@ -152,6 +152,8 @@ struct N4AgentSessionView: View {
                             onSelectMode: { agentStore.selectModeOption($0) },
                             onOpenModelSheet: { showModelSheet = true },
                             onOpenFileImporter: { showFileImporter = true },
+                            onBrowseHostFiles: { agentStore.browseHostFiles(path: $0, allDisks: $1) },
+                            onAttachHostFile: { agentStore.attachHostFile($0) },
                             onRemoveAttachment: { agentStore.removeAttachment($0) },
                             onSelectSlashSuggestion: { item in
                                 if let builtIn = item.builtIn {

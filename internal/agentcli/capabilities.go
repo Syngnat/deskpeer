@@ -25,14 +25,21 @@ type CLICapabilities struct {
 	Probed                    bool `json:"probed,omitempty"`
 	AgyEffortFlag             bool `json:"agy_effort_flag,omitempty"`
 	AgyACP                    bool `json:"agy_acp,omitempty"`
+	AgySkipPermissions        bool `json:"agy_skip_permissions,omitempty"`
 	CodexApproveForMe         bool `json:"codex_approve_for_me,omitempty"`
 	CodexFullAuto             bool `json:"codex_full_auto,omitempty"`
+	CodexBypassSandbox        bool `json:"codex_bypass_sandbox,omitempty"`
 	CodexImageFlag            bool `json:"codex_image_flag,omitempty"`
 	CodexAppServer            bool `json:"codex_app_server,omitempty"`
 	ClaudeAutoMode            bool `json:"claude_auto_mode,omitempty"`
+	ClaudeBypassPermissions   bool `json:"claude_bypass_permissions,omitempty"`
+	ClaudeSkipPermissions     bool `json:"claude_skip_permissions,omitempty"`
+	ClaudeManualMode          bool `json:"claude_manual_mode,omitempty"`
+	ClaudeDefaultMode         bool `json:"claude_default_mode,omitempty"`
 	ClaudeEffortFlag          bool `json:"claude_effort_flag,omitempty"`
 	ClaudeInteractiveStream   bool `json:"claude_interactive_stream,omitempty"`
 	GeminiApprovalMode        bool `json:"gemini_approval_mode,omitempty"`
+	GeminiYoloFlag            bool `json:"gemini_yolo_flag,omitempty"`
 	DeepSeekJSONFlag          bool `json:"deepseek_json_flag,omitempty"`
 	DeepSeekResumeFlag        bool `json:"deepseek_resume_flag,omitempty"`
 	DeepSeekModelFlag         bool `json:"deepseek_model_flag,omitempty"`
@@ -70,16 +77,19 @@ func ParseCLICapabilitiesFromHelp(kind, helpText string) CLICapabilities {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case KindAgy:
 		caps.AgyEffortFlag = strings.Contains(helpText, "--effort")
+		caps.AgySkipPermissions = strings.Contains(helpText, "--dangerously-skip-permissions")
 		caps.AgyACP = strings.Contains(helpText, "Agent Client Protocol") ||
 			strings.Contains(helpText, "\n  acp ") ||
 			strings.Contains(helpText, "\n  acp\t")
 	case KindCodex:
 		caps.CodexApproveForMe = strings.Contains(helpText, "--approve-for-me")
 		caps.CodexFullAuto = strings.Contains(helpText, "--full-auto")
+		caps.CodexBypassSandbox = strings.Contains(helpText, "--dangerously-bypass-approvals-and-sandbox")
 		caps.CodexImageFlag = strings.Contains(helpText, "--image")
 		caps.CodexAppServer = strings.Contains(helpText, "app-server")
 	case KindClaude:
 		caps.ClaudeEffortFlag = strings.Contains(helpText, "--effort")
+		caps.ClaudeSkipPermissions = strings.Contains(helpText, "--dangerously-skip-permissions")
 		caps.ClaudeInteractiveStream = strings.Contains(helpText, "--input-format") &&
 			(strings.Contains(helpText, "--permission-prompt-tool") || strings.Contains(helpText, "--permission-prompts"))
 		if idx := strings.Index(helpText, "--permission-mode"); idx >= 0 {
@@ -88,9 +98,13 @@ func ParseCLICapabilitiesFromHelp(kind, helpText string) CLICapabilities {
 				window = window[:400]
 			}
 			caps.ClaudeAutoMode = strings.Contains(window, `"auto"`)
+			caps.ClaudeBypassPermissions = strings.Contains(window, `"bypassPermissions"`)
+			caps.ClaudeManualMode = strings.Contains(window, `"manual"`)
+			caps.ClaudeDefaultMode = strings.Contains(window, `"default"`)
 		}
 	case KindGemini:
 		caps.GeminiApprovalMode = strings.Contains(helpText, "--approval-mode")
+		caps.GeminiYoloFlag = strings.Contains(helpText, "--yolo")
 	case KindDeepSeek:
 		caps.DeepSeekJSONFlag = strings.Contains(helpText, "--json")
 		caps.DeepSeekResumeFlag = strings.Contains(helpText, "--resume")
@@ -108,42 +122,24 @@ func ParseCLICapabilitiesFromHelp(kind, helpText string) CLICapabilities {
 	return caps
 }
 
-// ApplyCLICapabilities adjusts an agent's advertised modes and normalized
-// default mode to match the binary's probed CLI flags.
+// ApplyCLICapabilities records probed CLI flags on agent while keeping the
+// unified 3-tier approval mode shell consistent across all Agent CLIs.
 func ApplyCLICapabilities(agent *DetectedAgent, caps CLICapabilities) {
 	if agent == nil || !caps.Probed {
 		return
 	}
 	agent.Capabilities = caps
+	agent.Modes = UnifiedAgentModes()
 	switch strings.ToLower(strings.TrimSpace(agent.Kind)) {
 	case KindCodex:
-		switch {
-		case caps.CodexApproveForMe && !caps.CodexFullAuto:
-			agent.Modes = []string{"workspace-write", "read-only", "approve-for-me"}
-			if strings.TrimSpace(agent.DefaultMode) == "full-auto" {
-				agent.DefaultMode = "approve-for-me"
-			}
-		case caps.CodexFullAuto:
-			agent.Modes = []string{"workspace-write", "read-only", "full-auto"}
-			if strings.TrimSpace(agent.DefaultMode) == "approve-for-me" {
-				agent.DefaultMode = "full-auto"
-			}
-		default:
-			agent.Modes = []string{"workspace-write", "read-only"}
-			if m := strings.TrimSpace(agent.DefaultMode); m == "full-auto" || m == "approve-for-me" {
-				agent.DefaultMode = "workspace-write"
-			}
+		if strings.TrimSpace(agent.DefaultMode) == "full-auto" && caps.CodexApproveForMe && !caps.CodexFullAuto {
+			agent.DefaultMode = ModeApproveForMe
+		} else if strings.TrimSpace(agent.DefaultMode) == "" {
+			agent.DefaultMode = ModeAsk
 		}
-	case KindClaude:
-		if caps.ClaudeAutoMode {
-			agent.Modes = []string{"acceptEdits", "auto", "plan", "dontAsk", "default"}
-		}
-	case KindGemini:
-		if caps.GeminiApprovalMode {
-			agent.Modes = []string{"default", "auto_edit", "plan"}
-			if strings.TrimSpace(agent.DefaultMode) == "" {
-				agent.DefaultMode = "default"
-			}
+	default:
+		if strings.TrimSpace(agent.DefaultMode) == "" {
+			agent.DefaultMode = ModeAsk
 		}
 	}
 }

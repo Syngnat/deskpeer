@@ -46,7 +46,15 @@ func (s *liveSession) startScreenLockSync() {
 func (s *liveSession) runScreenLockSync(ctx context.Context) {
 	ticker := time.NewTicker(screenLockPollInterval)
 	defer ticker.Stop()
-	runScreenLockSyncLoop(ctx, s.done, ticker.C, hostScreenLockedFn, func(locked bool) bool {
+	pollLocked := func() bool {
+		locked := hostScreenLockedFn()
+		s.pushHostLockStateHint(locked)
+		if !locked && s.deferredAutoCurtain.Load() {
+			go s.applyDeferredPrivacyCurtainAfterUnlock(true, 350*time.Millisecond)
+		}
+		return locked
+	}
+	runScreenLockSyncLoop(ctx, s.done, ticker.C, pollLocked, func(locked bool) bool {
 		control := s.controlChannel()
 		if control == nil || control.ReadyState() != webrtc.DataChannelStateOpen {
 			return false

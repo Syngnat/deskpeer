@@ -183,11 +183,11 @@ func TestShouldUseDXGICaptureForEnvAllowsDefaultAndHonorsGdigrabOverride(t *test
 
 func TestClassifyInputErrorSeparatesSecureDesktopFromUIPI(t *testing.T) {
 	sasCode, sasMsg := classifyInputError("windows", permission.StatusUnknown, input.ErrSASRequiresService)
-	if sasCode != protocol.ErrorCodeInputSASService || !strings.Contains(sasMsg, "Ctrl+Alt+Del") {
+	if sasCode != protocol.ErrorCodeInputSASService || !strings.Contains(sasMsg, "Ctrl+Alt+Del") || strings.Contains(strings.ToLower(sasMsg), "in settings") {
 		t.Fatalf("SAS classification = (%q, %q)", sasCode, sasMsg)
 	}
 	secCode, secMsg := classifyInputError("windows", permission.StatusUnknown, input.ErrSecureDesktopBlocked)
-	if secCode != protocol.ErrorCodeInputSecureDesktop || !strings.Contains(secMsg, "lock screen") {
+	if secCode != protocol.ErrorCodeInputSecureDesktop || !strings.Contains(secMsg, "lock screen") || strings.Contains(strings.ToLower(secMsg), "in settings") {
 		t.Fatalf("secure desktop classification = (%q, %q), want %q", secCode, secMsg, protocol.ErrorCodeInputSecureDesktop)
 	}
 	uipiCode, uipiMsg := classifyInputError("windows", permission.StatusUnknown, input.ErrPrivilegeBlocked)

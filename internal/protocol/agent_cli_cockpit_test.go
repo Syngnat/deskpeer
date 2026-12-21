@@ -290,6 +290,38 @@ func TestAgentCockpitMessagesRoundTripAndFrameLimits(t *testing.T) {
 				},
 			},
 		},
+		{
+			Type:      AgentMsgHostBrowse,
+			RequestID: "r-hb",
+			Cwd:       "/repo",
+			Path:      "/Users/alice/Desktop",
+		},
+		{
+			Type:       AgentMsgHostBrowseResult,
+			RequestID:  "r-hb",
+			Cwd:        "/repo",
+			Path:       "/Users/alice/Desktop",
+			ParentPath: "/Users/alice",
+			HostRoots: []AgentHostRoot{
+				{ID: "workspace", Label: "Workspace", Path: "/repo", Kind: "workspace"},
+				{ID: "all_disks", Label: "All Disks", Path: "", Kind: "all"},
+			},
+			HostEntries: []AgentHostEntry{
+				{Name: "notes", Path: "/Users/alice/Desktop/notes", IsDir: true, ModTime: 1765000001},
+				{Name: "shot.png", Path: "/Users/alice/Desktop/shot.png", IsDir: false, Size: 2048, ModTime: 1765000002, IsImage: true},
+			},
+		},
+		{
+			Type:      AgentMsgAttachHostFile,
+			RequestID: "r-ahf",
+			UploadID:  "up-host-1",
+			Cwd:       "/repo",
+			Path:      "/Users/alice/Desktop/shot.png",
+		},
+	}
+
+	if _, err := MarshalAgentMessage(AgentMessage{Type: AgentMsgAttachHostFile, RequestID: "r-bad"}); err == nil {
+		t.Fatal("expected attach_host_file with empty path to fail validation")
 	}
 
 	for _, msg := range cases {

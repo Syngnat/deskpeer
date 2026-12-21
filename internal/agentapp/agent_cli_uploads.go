@@ -38,8 +38,9 @@ type activeAgentUpload struct {
 }
 
 type stagedAgentUpload struct {
-	cwd string
-	att agentcli.StagedAttachment
+	cwd      string
+	att      agentcli.StagedAttachment
+	notOwned bool // true when referencing an existing workspace file directly (never delete on cleanup)
 }
 
 type agentUploadStore struct {
@@ -353,9 +354,11 @@ func (s *liveSession) handleAgentUploadCancel(msg protocol.AgentMessage) {
 	st, hasStaged := store.staged[uploadID]
 	if hasStaged {
 		delete(store.staged, uploadID)
-		store.totalBytes -= st.att.Size
-		if store.totalBytes < 0 {
-			store.totalBytes = 0
+		if !st.notOwned {
+			store.totalBytes -= st.att.Size
+			if store.totalBytes < 0 {
+				store.totalBytes = 0
+			}
 		}
 	}
 	store.mu.Unlock()
@@ -363,7 +366,7 @@ func (s *liveSession) handleAgentUploadCancel(msg protocol.AgentMessage) {
 	if up != nil {
 		abortActiveUpload(up)
 	}
-	if hasStaged && st.att.AbsPath != "" {
+	if hasStaged && !st.notOwned && st.att.AbsPath != "" {
 		_ = agentcli.WithActiveConsoleUserFS(func() error { return os.Remove(st.att.AbsPath) })
 	}
 }
@@ -471,7 +474,7 @@ func (s *liveSession) cleanupAgentUploads() {
 	clear(store.inFlight)
 	paths := make([]string, 0, len(store.staged))
 	for _, st := range store.staged {
-		if st.att.AbsPath != "" {
+		if !st.notOwned && st.att.AbsPath != "" {
 			paths = append(paths, st.att.AbsPath)
 		}
 	}

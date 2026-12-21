@@ -13,7 +13,7 @@ func validateDeepSeekMode(mode string) (string, error) {
 		return "", nil
 	}
 	switch trimmed {
-	case "default", "headless":
+	case ModeAsk, ModeApproveForMe, ModeFullAccess, "default", "headless":
 		return trimmed, nil
 	default:
 		return "", fmt.Errorf("unsupported deepseek mode %q", trimmed)
@@ -26,7 +26,7 @@ func validateGrokMode(mode string) (string, error) {
 		return "", nil
 	}
 	switch trimmed {
-	case "default", "acceptEdits", "auto", "plan", "always-approve", "dontAsk", "sandbox":
+	case ModeAsk, ModeApproveForMe, ModeFullAccess, "default", "acceptEdits", "auto", "plan", "always-approve", "dontAsk", "sandbox", "bypassPermissions":
 		return trimmed, nil
 	default:
 		return "", fmt.Errorf("unsupported grok mode %q", trimmed)
@@ -159,22 +159,8 @@ func (grokAdapter) SupportsStream() bool { return true }
 func (grokAdapter) SupportsPTY() bool    { return true }
 
 func grokModeArgs(mode string, caps CLICapabilities) []string {
-	switch mode {
-	case "acceptEdits", "auto", "plan", "dontAsk":
-		if !caps.Probed || caps.GrokPermissionMode {
-			return []string{"--permission-mode", mode}
-		}
-	case "always-approve":
-		if !caps.Probed || caps.GrokAlwaysApprove {
-			return []string{"--always-approve"}
-		}
-		if caps.GrokPermissionMode {
-			return []string{"--permission-mode", "bypassPermissions"}
-		}
-	case "sandbox":
-		return []string{"--sandbox"}
-	}
-	return nil
+	args, _ := resolveGrokModeArgs(mode, caps)
+	return args
 }
 
 func (grokAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (string, []string, error) {

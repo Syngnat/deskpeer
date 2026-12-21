@@ -70,11 +70,14 @@ type AgentToolCardState struct {
 	Expanded bool
 }
 
-// AgentMessageBlock preserves the chronological interleaved order of text and tool blocks.
+// AgentMessageBlock preserves the chronological interleaved order of text,
+// tool, approval, and question blocks.
 type AgentMessageBlock struct {
-	Kind   string // "text" or "tool"
-	Text   string
-	ToolID string
+	Kind       string // "text", "tool", "approval", "question"
+	Text       string
+	ToolID     string
+	ApprovalID string
+	QuestionID string
 }
 
 // AgentAttachmentState describes a pending or sent image/file attachment in an
@@ -117,9 +120,10 @@ type AgentChatMessageState struct {
 	ChangedFiles     int
 	Additions        int
 	Deletions        int
-	Approval         *AgentApprovalState
-	Approvals        []AgentApprovalState
-	Questions        []AgentQuestionState
+	Approval          *AgentApprovalState
+	Approvals         []AgentApprovalState
+	ApprovalsExpanded map[string]bool
+	Questions         []AgentQuestionState
 	Artifacts        []AgentArtifactState
 	EscalateHint     *AgentEscalateHintState
 }
@@ -243,10 +247,13 @@ type AgentSessionActions struct {
 	SubmitDraft           func(text string) bool
 	CancelRun             func()
 	ToggleToolCard        func(msgID, toolID string)
+	ToggleApprovalsGroup  func(msgID, groupKey string)
 	ToggleThinking        func(msgID string)
 	CopyText              func(text string)
 	PickAttachments       func()
 	PasteClipboardImage   func()
+	AttachClipboardImage  func(png []byte)
+	AttachLocalFiles      func(paths []string)
 	RemoveAttachment      func(id string)
 	RetryMessage          func(msgID string)
 	DismissError          func()

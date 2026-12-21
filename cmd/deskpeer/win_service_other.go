@@ -3,9 +3,15 @@
 package main
 
 import (
+	"errors"
+
 	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/winlock"
 )
+
+func windowsServiceExecutable() (string, error) {
+	return "", errors.New("deskpeer-service.exe is unavailable on this platform")
+}
 
 func windowsServiceConfigNeedsAccountSync(_ string) bool { return false }
 
@@ -21,6 +27,8 @@ func (a *app) loadWindowsServiceSession() (sessionstore.Session, bool) {
 
 func (a *app) clearWindowsServiceSession() {}
 
+func (a *app) windowsServiceMatchesCurrentInstall() bool { return false }
+
 func (a *app) isWindowsServiceRunning() bool { return false }
 
 func (a *app) refreshWindowsServiceStatus() winlock.ServiceStatus {
@@ -32,6 +40,8 @@ func (a *app) syncWindowsServiceConfig(_ string, _ bool) error { return nil }
 func (a *app) syncWindowsServiceConfigIfRunning() {}
 
 func (a *app) enableWindowsService() {}
+
+func (a *app) enableWindowsServiceWithMode(_ bool) {}
 
 func (a *app) uninstallWindowsService() {}
 

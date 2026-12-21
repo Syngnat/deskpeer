@@ -177,6 +177,43 @@ func TestApprovalGateAndBroker(t *testing.T) {
 	if _, need := EvaluateRunApproval(protocol.AgentApprovalPolicyStrict, "plan", "inspect foo.go"); need {
 		t.Fatal("plan mode under strict should not require approval")
 	}
+	if _, need := EvaluateRunApproval(protocol.AgentApprovalPolicyBalanced, "full-auto", "check version"); need {
+		t.Fatal("explicit full-auto under balanced should not add redundant pre-run approval")
+	}
+	if _, need := EvaluateRunApproval(protocol.AgentApprovalPolicyBalanced, "approve-for-me", "check version"); need {
+		t.Fatal("explicit approve-for-me under balanced should not add redundant pre-run approval")
+	}
+
+	medCLI := protocol.AgentApprovalRequest{
+		Action: "cli_permission",
+		Risk:   protocol.AgentRiskMedium,
+		Options: []protocol.AgentApprovalOption{
+			{ID: "accept", Label: "Allow once", Decision: protocol.AgentApprovalAllowOnce},
+			{ID: "amend_1", Label: "Always allow", Decision: protocol.AgentApprovalAllowAlways},
+			{ID: "decline", Label: "Deny", Decision: protocol.AgentApprovalDeny},
+		},
+	}
+	highCLI := medCLI
+	highCLI.Risk = protocol.AgentRiskHigh
+
+	if !ShouldAutoApproveInteractiveRequest("approve-for-me", protocol.AgentApprovalPolicyBalanced, medCLI) {
+		t.Fatal("approve-for-me must auto-approve medium cli_permission")
+	}
+	if !ShouldAutoApproveInteractiveRequest("full-auto", protocol.AgentApprovalPolicyBalanced, medCLI) {
+		t.Fatal("full-auto must auto-approve medium cli_permission")
+	}
+	if !ShouldAutoApproveInteractiveRequest("workspace-write", protocol.AgentApprovalPolicySafeAuto, medCLI) {
+		t.Fatal("safe_auto policy must auto-approve medium cli_permission")
+	}
+	if ShouldAutoApproveInteractiveRequest("workspace-write", protocol.AgentApprovalPolicyBalanced, medCLI) {
+		t.Fatal("workspace-write under balanced must still prompt manually")
+	}
+	if ShouldAutoApproveInteractiveRequest("approve-for-me", protocol.AgentApprovalPolicySafeAuto, highCLI) {
+		t.Fatal("high-risk cli_permission must always require manual confirmation")
+	}
+	if dec, optID := SelectAutoApproveOption(medCLI); dec != protocol.AgentApprovalAllowOnce || optID != "accept" {
+		t.Fatalf("SelectAutoApproveOption = (%q, %q), want (allow_once, accept)", dec, optID)
+	}
 
 	broker := NewApprovalBroker()
 	req := protocol.AgentApprovalRequest{

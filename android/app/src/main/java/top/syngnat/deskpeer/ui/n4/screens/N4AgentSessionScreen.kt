@@ -68,6 +68,7 @@ fun N4AgentSessionScreen(
     var showTasks by rememberSaveable { mutableStateOf(false) }
     var showCollab by rememberSaveable { mutableStateOf(false) }
     var showModelSheet by rememberSaveable { mutableStateOf(false) }
+    var showHostFiles by rememberSaveable { mutableStateOf(false) }
     var collabInitialTab by rememberSaveable { mutableIntStateOf(0) }
     var annotateTarget by remember { mutableStateOf<N4AnnotateTarget?>(null) }
     var pendingAnnotateAttachmentId by remember { mutableStateOf<String?>(null) }
@@ -103,6 +104,7 @@ fun N4AgentSessionScreen(
     BackHandler {
         when {
             annotateTarget != null -> annotateTarget = null
+            showHostFiles -> showHostFiles = false
             showModelSheet -> showModelSheet = false
             showCollab -> showCollab = false
             showTasks -> showTasks = false
@@ -308,6 +310,10 @@ fun N4AgentSessionScreen(
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
                     onPickFiles = { filePicker.launch(arrayOf("*/*")) },
+                    onPickRemoteFiles = {
+                        showHostFiles = true
+                        viewModel.browseAgentHostFiles(agentState.selectedCwd)
+                    },
                     onAnnotateAttachment = { att ->
                         val bmp = cachedImageBitmaps[att.name]
                             ?: agentState.downloadedArtifacts.values.firstOrNull { it.artifact.attachmentId == att.id }
@@ -337,12 +343,7 @@ fun N4AgentSessionScreen(
                     },
                     onDismissHostSnapshot = viewModel::clearAgentPendingHostSnapshot,
                     onVoiceUnavailable = { msg -> viewModel.showNotice(msg) },
-                    onCycleMode = {
-                        if (modes.isNotEmpty()) {
-                            val idx = modes.indexOf(agentState.selectedMode)
-                            viewModel.selectAgentMode(modes[(idx + 1) % modes.size])
-                        }
-                    },
+                    onSelectMode = viewModel::selectAgentMode,
                     isRunning = agentState.isRunning,
                     canSend = agentState.canSend,
                     hasReadyAttachments = agentState.hasReadyAttachments,
@@ -378,6 +379,8 @@ fun N4AgentSessionScreen(
         onDismissCollab = { showCollab = false },
         showModelSheet = showModelSheet,
         onDismissModelSheet = { showModelSheet = false },
+        showHostFiles = showHostFiles,
+        onDismissHostFiles = { showHostFiles = false },
         annotateTarget = annotateTarget,
         onDismissAnnotate = { annotateTarget = null },
         onCopyText = ::copyToClipboard,

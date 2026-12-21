@@ -45,6 +45,7 @@ public struct SessionUiState: Equatable, Sendable {
     /// Remote host cursor shape; `"text"` means the pointer is over an input field.
     public var remoteCursorShape: String = ""
     public var remoteScreenLocked: Bool = false
+    public var remoteSecureDesktopBlocked: Bool = false
     public var rttMs: Int?
     public var pathLabel: String = "P2P"
     public var controlReady: Bool = false
@@ -126,6 +127,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private let stateLock = NSLock()
     private let dataChannelSendQueue = DispatchQueue(label: "top.syngnat.deskpeer.webrtc.send")
     private var lastSystemActionAt: [String: TimeInterval] = [:]
+    private var warningIsSecureDesktop: Bool = false
     private var signalSocket: SignalSocket?
     private var localDeviceId: String = ""
     private var peerFactory: RTCPeerConnectionFactory?
@@ -542,6 +544,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     public func clearWarning() {
         DispatchQueue.main.async {
+            self.warningIsSecureDesktop = false
             guard !self.isClosed(), self.state.warning != nil else { return }
             var next = self.state
             next.warning = nil
@@ -3052,9 +3055,21 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
             }
             if msg.type == Wire.controlScreenLockState {
                 let locked = msg.locked == true
-                if self.state.remoteScreenLocked != locked {
+                if !locked {
+                    let clearWarn = self.warningIsSecureDesktop
+                    self.warningIsSecureDesktop = false
+                    if self.state.remoteScreenLocked || self.state.remoteSecureDesktopBlocked || clearWarn {
+                        var next = self.state
+                        next.remoteScreenLocked = false
+                        next.remoteSecureDesktopBlocked = false
+                        if clearWarn {
+                            next.warning = nil
+                        }
+                        self.state = next
+                    }
+                } else if !self.state.remoteScreenLocked {
                     var next = self.state
-                    next.remoteScreenLocked = locked
+                    next.remoteScreenLocked = true
                     self.state = next
                 }
             }
@@ -3089,8 +3104,13 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                     if RemoteSessionPolicy.isTransientDesktopUnavailableError(code: msg.code, message: msg.message) {
                         self.activeFrameProxy?.notifyNextFrame()
                     }
+                    let isSec = RemoteSessionPolicy.isSecureDesktopBlockedError(code: msg.code, message: msg.message)
+                    self.warningIsSecureDesktop = isSec
                     var next = self.state
                     next.warning = text
+                    if isSec {
+                        next.remoteSecureDesktopBlocked = true
+                    }
                     self.state = next
                 }
             default:

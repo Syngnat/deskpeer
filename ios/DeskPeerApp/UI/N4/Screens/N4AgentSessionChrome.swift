@@ -168,6 +168,8 @@ struct N4AgentChatComposer: View {
     let onSelectMode: (String) -> Void
     let onOpenModelSheet: () -> Void
     let onOpenFileImporter: () -> Void
+    let onBrowseHostFiles: (String?, Bool) -> Void
+    let onAttachHostFile: (AgentHostEntry) -> Void
     let onRemoveAttachment: (String) -> Void
     let onSelectSlashSuggestion: (AgentSlashSuggestion) -> Void
     let onSelectAtFile: (AgentFileMatch) -> Void
@@ -225,18 +227,13 @@ struct N4AgentChatComposer: View {
                                 },
                                 onOpenSheet: onOpenModelSheet
                             )
-                            ForEach(modes, id: \.self) { m in
-                                let selected = (m == selectedMode)
-                                Button { onSelectMode(m) } label: {
-                                    Text(AgentModeLabel.localized(for: m))
-                                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                                        .foregroundStyle(selected ? n4.stageAccentText : n4.stageMuted)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(selected ? n4.stageAccent : n4.stageRaised, in: Capsule())
-                                        .overlay(Capsule().stroke(selected ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
+                            if hasAgent {
+                                N4AgentModePickerButton(
+                                    modes: modes,
+                                    selectedMode: selectedMode,
+                                    disabled: isRunning,
+                                    onSelectMode: onSelectMode
+                                )
                             }
                         }
                     }
@@ -305,15 +302,13 @@ struct N4AgentChatComposer: View {
             .disabled(!enabled)
             .accessibilityLabel(L10n.t("相册图片 / 截图"))
 
-            Button(action: onOpenFileImporter) {
-                Image(systemName: "paperclip")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(enabled ? n4.stageMuted : n4.stageMuted.opacity(0.45))
-                    .frame(width: 30, height: 32)
-            }
-            .buttonStyle(.plain)
-            .disabled(!enabled)
-            .accessibilityLabel(L10n.t("选择文件"))
+            N4AgentAttachMenuButton(
+                agentState: agentState,
+                enabled: enabled,
+                onOpenLocalFiles: onOpenFileImporter,
+                onBrowseHostFiles: onBrowseHostFiles,
+                onAttachHostFile: onAttachHostFile
+            )
 
             if hasWorkspace && !isRunning {
                 Button(action: onPeekHost) {

@@ -292,6 +292,12 @@ struct SessionView: View {
                 waitingForFramePill(state: state)
             }
 
+            let showLockPill = RemoteSessionPolicy.shouldShowRemoteScreenLockPrompt(
+                remoteScreenLocked: state.remoteScreenLocked,
+                keyboardAllowed: state.permissions.keyboard,
+                keyboardOpen: keyboardOpen,
+                secureDesktopBlocked: state.remoteSecureDesktopBlocked
+            )
             VStack(spacing: 10) {
                 if controlsVisible {
                     SessionTopHud(
@@ -314,12 +320,12 @@ struct SessionView: View {
                 } else {
                     if let warning = state.warning, !warning.isEmpty {
                         collapsedWarningPill(message: warning)
-                    } else if showGripHint && !(state.remoteScreenLocked && state.permissions.keyboard && !keyboardOpen) {
+                    } else if showGripHint && !showLockPill {
                         gripHintPill
                             .transition(.opacity)
                     }
                 }
-                if state.remoteScreenLocked && state.permissions.keyboard && !keyboardOpen {
+                if showLockPill {
                     revealPasswordPromptPill
                         .transition(.opacity)
                 }

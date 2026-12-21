@@ -244,6 +244,7 @@ type liveSession struct {
 	permissions              protocol.Permissions
 	paused                   atomic.Bool
 	privacyCurtain           atomic.Bool
+	deferredAutoCurtain      atomic.Bool
 	localPriority            atomic.Bool
 	lockOnDisconnectOverride atomic.Int32 // 0=unset (follow host policy), 1=force off, 2=force on
 	auditMu                  sync.Mutex
@@ -326,6 +327,7 @@ type liveSession struct {
 	agentPolicyChkAt     atomic.Int64
 	agentPolicyChkMu     sync.Mutex
 	agentSendMu          sync.Mutex
+	agentSendTestFn      func(protocol.AgentMessage)
 	initialCwd           string
 	done                 chan struct{}
 	hostStartedAt        atomic.Int64
@@ -2920,10 +2922,10 @@ func classifyInputError(goos string, accessibilityStatus permission.Status, err 
 		return protocol.ErrorCodeInputSecureInput, "The remote Mac is in secure keyboard entry (a password field, Terminal secure entry or 1Password has focus), so macOS drops synthetic keys. Click a normal text field on the remote Mac to continue."
 	}
 	if errors.Is(err, input.ErrSASRequiresService) {
-		return protocol.ErrorCodeInputSASService, "Ctrl+Alt+Del requires DeskPeer System Service on the remote PC. Enable DeskPeer System Service in Settings on the remote PC."
+		return protocol.ErrorCodeInputSASService, "Ctrl+Alt+Del was not sent because the DeskPeer background service is not running on the remote Windows PC. Restart DeskPeer on the remote PC to restore it."
 	}
 	if errors.Is(err, input.ErrSecureDesktopBlocked) {
-		return protocol.ErrorCodeInputSecureDesktop, "Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC."
+		return protocol.ErrorCodeInputSecureDesktop, "Remote PC is on the Windows lock screen or UAC prompt, and its DeskPeer background service is not running. Restart DeskPeer on the remote PC to restore lock screen and UAC control."
 	}
 	if errors.Is(err, input.ErrPrivilegeBlocked) {
 		return protocol.ErrorCodeInputPrivilege, "Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window."

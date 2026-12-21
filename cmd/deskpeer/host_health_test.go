@@ -231,3 +231,70 @@ func TestEvaluateLocalHostHealthWindowsAuthExpiredAndSyncError(t *testing.T) {
 		t.Fatalf("missing zh-Hans translation for title %q", syncErr.Title)
 	}
 }
+
+func TestEvaluateLocalHostHealthWindowsServiceStoppedWithUserFallbackShowsPersistentAlert(t *testing.T) {
+	in := localHostHealthInput{
+		SignedIn:          true,
+		SignalOnline:      true,
+		SignalPinged:      true,
+		DevicesLoaded:     true,
+		LocalTargetFound:  true,
+		LocalTargetOnline: true,
+		ManagedRunning:    true,
+		WinServiceStatus:  winlock.ServiceStopped,
+		GOOS:              "windows",
+		GraceElapsed:      false,
+		LogPath:           `C:\ProgramData\DeskPeer\service-agent.log`,
+	}
+	h := evaluateLocalHostHealth(in)
+	if h.Reason == hostHealthOK || !h.BannerVisible {
+		t.Fatalf("expected stopped Windows service in user-mode fallback to surface persistent alert even when LocalTargetOnline=true, got %+v", h)
+	}
+	if h.Offline {
+		t.Fatalf("expected user-mode fallback alert to be degraded (Offline=false), not claim host offline: %+v", h)
+	}
+	if h.PrimaryActionLabel != "Start Service" {
+		t.Fatalf("PrimaryActionLabel = %q, want Start Service", h.PrimaryActionLabel)
+	}
+	if got := zhHansMessages[h.Title]; got == "" {
+		t.Fatalf("missing zh-Hans translation for title %q", h.Title)
+	}
+}
+
+func TestEvaluateLocalHostHealthWindowsServiceNotInstalledDegraded(t *testing.T) {
+	base := localHostHealthInput{
+		SignedIn:               true,
+		SignalOnline:           true,
+		SignalPinged:           true,
+		DevicesLoaded:          true,
+		LocalTargetFound:       true,
+		LocalTargetOnline:      true,
+		ManagedRunning:         true,
+		WinServiceStatus:       winlock.ServiceNotInstalled,
+		WinServiceExeAvailable: true,
+		GOOS:                   "windows",
+		LogPath:                `C:\ProgramData\DeskPeer\service-agent.log`,
+	}
+	h := evaluateLocalHostHealth(base)
+	if !h.Degraded || h.Offline || !h.Persistent || !h.BannerVisible || h.Reason != hostHealthWinServiceNotInstalledDegraded {
+		t.Fatalf("expected persistent degraded alert for missing service with bundled exe, got %+v", h)
+	}
+	if h.PrimaryActionLabel != "Install & Start Service" {
+		t.Fatalf("PrimaryActionLabel = %q, want Install & Start Service", h.PrimaryActionLabel)
+	}
+	if got := zhHansMessages[h.Title]; got == "" {
+		t.Fatalf("missing zh-Hans translation for title %q", h.Title)
+	}
+
+	noExe := base
+	noExe.WinServiceExeAvailable = false
+	if h := evaluateLocalHostHealth(noExe); h.HasAlert() {
+		t.Fatalf("missing service without bundled exe must stay quiet when target online, got %+v", h)
+	}
+
+	dev := base
+	dev.WinServiceIgnoreForDev = true
+	if h := evaluateLocalHostHealth(dev); h.HasAlert() {
+		t.Fatalf("dev build ignoring service must stay quiet when target online, got %+v", h)
+	}
+}

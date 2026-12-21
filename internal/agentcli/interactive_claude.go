@@ -29,7 +29,7 @@ func (r *Runner) runClaudeInteractiveStream(ctx context.Context, req StreamRunRe
 	if modeStr == "" {
 		modeStr = strings.TrimSpace(req.Agent.DefaultMode)
 	}
-	mode, err := validateClaudeMode(modeStr)
+	modeArgs, err := resolveClaudeModeArgs(modeStr, req.Agent.Capabilities, true)
 	if err != nil {
 		return StreamRunResult{}, err
 	}
@@ -61,9 +61,7 @@ func (r *Runner) runClaudeInteractiveStream(ctx context.Context, req StreamRunRe
 	if convID != "" {
 		args = append(args, "--resume", convID)
 	}
-	if mode != "" {
-		args = append(args, "--permission-mode", mode)
-	}
+	args = append(args, modeArgs...)
 	if model != "" {
 		args = append(args, "--model", model)
 	}

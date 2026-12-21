@@ -8,7 +8,7 @@ import (
 
 func (a *app) localHostHealthBanner(c *ui.Context, p palette) {
 	h := a.currentLocalHostHealth()
-	if !h.Offline || !h.BannerVisible {
+	if !h.HasAlert() || !h.BannerVisible {
 		return
 	}
 	ui.Column(c).Key("local-host-health-banner").WidthPercent(100).Shrink(0).Children(func() {
@@ -33,21 +33,23 @@ func (a *app) localHostHealthBanner(c *ui.Context, p palette) {
 						primaryButton(c, p, primaryLbl, nil, h.Busy, a.repairLocalHostPrimary).Height(28)
 					}
 					secondaryButton(c, p, "Troubleshoot", nil, false, a.openLocalHostGuide).Height(28)
-					btn := ui.ButtonBase(c).
-						Label(tr("Dismiss")).
-						Tooltip(tr("Dismiss")).
-						Width(26).
-						Height(26).
-						Radius(6).
-						Center()
-					if btn.Hovered() {
-						btn.Background(p.SurfaceHover)
-					}
-					btn.Children(func() {
-						ui.Text(c, "×").FontSize(14).FontWeight(600).TextColor(p.TextMuted)
-					})
-					if btn.Clicked() {
-						a.dismissLocalHostBanner()
+					if !h.Persistent {
+						btn := ui.ButtonBase(c).
+							Label(tr("Dismiss")).
+							Tooltip(tr("Dismiss")).
+							Width(26).
+							Height(26).
+							Radius(6).
+							Center()
+						if btn.Hovered() {
+							btn.Background(p.SurfaceHover)
+						}
+						btn.Children(func() {
+							ui.Text(c, "×").FontSize(14).FontWeight(600).TextColor(p.TextMuted)
+						})
+						if btn.Clicked() {
+							a.dismissLocalHostBanner()
+						}
 					}
 				})
 			})
@@ -67,6 +69,14 @@ func (a *app) renderLocalHostTelemetryPill(c *ui.Context, p palette) {
 		dot = p.Warning
 		label = tr("Host offline · Fix")
 		fg = p.Warning
+	} else if h.Degraded {
+		dot = p.Warning
+		if h.Reason == hostHealthWinServiceNotInstalledDegraded {
+			label = tr("Service inactive · Fix")
+		} else {
+			label = tr("Service stopped · Start")
+		}
+		fg = p.Warning
 	}
 	btn := ui.ButtonBase(c).
 		Label(label).
@@ -74,7 +84,7 @@ func (a *app) renderLocalHostTelemetryPill(c *ui.Context, p palette) {
 		Padding(2, 6).
 		Radius(5).
 		Shrink(0)
-	if h.Offline {
+	if h.HasAlert() {
 		if btn.Hovered() {
 			btn.Background(p.SurfaceHover)
 		}
@@ -86,7 +96,7 @@ func (a *app) renderLocalHostTelemetryPill(c *ui.Context, p palette) {
 			ui.Text(c, label).FontSize(10).FontWeight(600).TextColor(fg)
 		})
 	})
-	if btn.Clicked() && h.Offline {
+	if btn.Clicked() && h.HasAlert() {
 		a.openLocalHostGuide()
 	}
 	ui.Box(c).Width(1).Height(11).Background(p.Border)
@@ -122,25 +132,25 @@ func (a *app) hostHealthGuideModal(c *ui.Context, p palette) {
 func (a *app) renderHostHealthGuideContent(c *ui.Context, p palette, h localHostHealth) {
 	title := h.Title
 	summary := h.Summary
-	if !h.Offline {
+	if !h.HasAlert() {
 		title = "Background host service is online"
 		summary = "This computer is connected to the signaling server and ready for incoming remote control."
 	}
 	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
 		dot := p.Success
-		if h.Offline {
+		if h.HasAlert() {
 			dot = p.Warning
 		}
 		ui.Box(c).Width(10).Height(10).Radius(5).Background(dot).Shrink(0)
 		tText(c, title).FontSize(16).FontWeight(700).TextColor(p.Text).Grow(1)
 	})
 	tText(c, summary).FontSize(12).LineHeight(1.45).TextColor(p.Text)
-	if h.Detail != "" && h.Offline {
+	if h.Detail != "" && h.HasAlert() {
 		ui.Box(c).WidthPercent(100).Padding(10, 12).Radius(10).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
 			tText(c, h.Detail).FontSize(11).LineHeight(1.45).TextColor(p.TextMuted)
 		})
 	}
-	if len(h.Steps) > 0 && h.Offline {
+	if len(h.Steps) > 0 && h.HasAlert() {
 		ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
 			tText(c, "How to resolve").FontSize(12).FontWeight(700).TextColor(p.Text)
 			for i, step := range h.Steps {
@@ -167,10 +177,10 @@ func (a *app) renderHostHealthGuideContent(c *ui.Context, p palette, h localHost
 		if h.LogPath != "" && h.SecondaryActionLabel != "Open Log Folder" {
 			secondaryButton(c, p, "Open Log Folder", nil, false, a.openLocalHostLogFolder).Height(32)
 		}
-		if h.Offline && h.SecondaryActionLabel != "" {
+		if h.HasAlert() && h.SecondaryActionLabel != "" {
 			secondaryButton(c, p, h.SecondaryActionLabel, nil, h.Busy, a.repairLocalHostSecondary).Height(32)
 		}
-		if h.Offline && h.PrimaryActionLabel != "" {
+		if h.HasAlert() && h.PrimaryActionLabel != "" {
 			primaryLbl := h.PrimaryActionLabel
 			if h.Busy {
 				primaryLbl = "Working…"

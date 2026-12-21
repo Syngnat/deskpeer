@@ -154,6 +154,97 @@ func serviceBinaryConfigMatchesOrFallback(cfg winlock.ServiceBinaryConfig, query
 	return winlock.ServiceConfigMatches(cfg, wantAgentExe, wantConfigPath)
 }
 
+// serviceBinaryConfigMatchesCurrentInstall checks whether DeskPeerService in
+// SCM belongs to this DeskPeer installation. In addition to an exact unified
+// DeskPeer.exe match, it accepts a retired sibling deskpeer-agent.exe in the
+// exact same installation directory with the expected service-agent.json path
+// so an in-place upgrade from a pre-unified layout still recognizes its own
+// stopped service without ever matching a dev build or another directory.
+func serviceBinaryConfigMatchesCurrentInstall(cfg winlock.ServiceBinaryConfig, queryErr error, wantAgentExe, wantConfigPath string) bool {
+	if serviceBinaryConfigMatchesOrFallback(cfg, queryErr, wantAgentExe, wantConfigPath) {
+		return true
+	}
+	if queryErr != nil {
+		return false
+	}
+	wantDir := normalizeWinComparableDir(wantAgentExe)
+	if wantDir == "" {
+		return false
+	}
+	if !winlock.ServiceConfigMatches(cfg, "", wantConfigPath) {
+		return false
+	}
+	gotAgent := strings.Trim(strings.TrimSpace(cfg.AgentPath), `"`)
+	if strings.EqualFold(winBaseName(gotAgent), "deskpeer-agent.exe") && normalizeWinComparableDir(gotAgent) == wantDir {
+		return true
+	}
+	gotService := strings.Trim(strings.TrimSpace(cfg.ServiceExe), `"`)
+	if strings.EqualFold(winBaseName(gotService), "deskpeer-service.exe") && normalizeWinComparableDir(gotService) == wantDir {
+		return true
+	}
+	return false
+}
+
+func normalizeWinComparableDir(raw string) string {
+	trimmed := strings.Trim(strings.TrimSpace(raw), `"`)
+	if trimmed == "" {
+		return ""
+	}
+	slashed := strings.ReplaceAll(trimmed, `\`, "/")
+	idx := strings.LastIndex(slashed, "/")
+	if idx <= 0 {
+		return ""
+	}
+	return strings.ToLower(strings.TrimRight(slashed[:idx], "/"))
+}
+
+func winBaseName(raw string) string {
+	trimmed := strings.Trim(strings.TrimSpace(raw), `"`)
+	slashed := strings.ReplaceAll(trimmed, `\`, "/")
+	if idx := strings.LastIndex(slashed, "/"); idx >= 0 {
+		return slashed[idx+1:]
+	}
+	return slashed
+}
+
+type winServiceAutoRecoverInput struct {
+	GOOS                   string
+	Quitting               bool
+	GuestMode              bool
+	HostSessionActive      bool
+	SessionLocked          bool
+	BiometricLocked        bool
+	IsDev                  bool
+	ServiceStatus          winlock.ServiceStatus
+	ServiceMatchesInstall  bool
+	ServiceExeAvailable    bool
+	AlreadyAttemptedLaunch bool
+	ServiceBusy            bool
+}
+
+// shouldAutoRecoverWindowsService decides whether Desktop should attempt a
+// single UAC-elevated install/start for a missing or stopped DeskPeerService.
+// It never loops UAC, never pops UAC while a remote session is active, the
+// workstation is locked, or the app is gated behind Windows Hello lock, and
+// never touches an unrelated service from a dev build or secondary directory
+// (preserving L-185 isolation).
+func shouldAutoRecoverWindowsService(in winServiceAutoRecoverInput) bool {
+	if in.GOOS != "windows" || in.Quitting || in.GuestMode || in.HostSessionActive || in.SessionLocked || in.BiometricLocked {
+		return false
+	}
+	if in.AlreadyAttemptedLaunch || in.ServiceBusy {
+		return false
+	}
+	switch in.ServiceStatus {
+	case winlock.ServiceStopped:
+		return in.ServiceMatchesInstall
+	case winlock.ServiceNotInstalled:
+		return !in.IsDev && in.ServiceExeAvailable
+	default:
+		return false
+	}
+}
+
 func serviceConfigDataNeedsAccountSync(data []byte, readErr error, baseURL string) bool {
 	if readErr != nil {
 		return true

@@ -30,6 +30,43 @@ struct N4AgentApprovalCard: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
+        if !approval.decision.isEmpty {
+            let isDeny = approval.decision == AgentCockpitPolicy.approvalDeny
+            let badgeColor = isDeny ? n4.stageDanger : n4.stageSuccess
+            HStack(spacing: 6) {
+                Image(systemName: isDeny ? "xmark.circle.fill" : "checkmark.circle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(badgeColor)
+                Text(approval.title.isEmpty ? approval.action : approval.title)
+                    .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                    .foregroundStyle(n4.stageText)
+                    .lineLimit(1)
+                if !approval.detail.isEmpty {
+                    Text(approval.detail.replacingOccurrences(of: "\n", with: " "))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(n4.stageMuted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else if let chosen = selectedOptionLabel, !chosen.isEmpty {
+                    Text(chosen)
+                        .font(.system(size: 11))
+                        .foregroundStyle(n4.stageMuted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 4)
+                Text(resolvedDecisionText(approval.decision))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(badgeColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(badgeColor.opacity(0.14), in: Capsule())
+            }
+            .padding(.horizontal, N4TokensGen.spaceS2)
+            .padding(.vertical, 6)
+            .background(n4.stageRaised, in: shape)
+            .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+        } else {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "shield.lefthalf.filled")
@@ -70,42 +107,30 @@ struct N4AgentApprovalCard: View {
                     .foregroundStyle(n4.stageMuted)
             }
 
-            if approval.decision.isEmpty {
-                if !approval.options.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(approval.options.enumerated()), id: \.offset) { idx, opt in
-                            optionRow(index: idx + 1, option: opt, isPrimary: idx == 0 && opt.decision.lowercased() != AgentCockpitPolicy.approvalDeny)
-                        }
-                    }
-                } else {
-                    HStack(spacing: 6) {
-                        decisionButton(title: L10n.t("仅本次允许"), fg: n4.stageAccentText, bg: n4.stageAccent) {
-                            onDecision(AgentCockpitPolicy.approvalAllowOnce, nil)
-                        }
-                        decisionButton(title: L10n.t("本会话放行"), fg: n4.stageText, bg: n4.stageBg) {
-                            onDecision(AgentCockpitPolicy.approvalAllowSession, nil)
-                        }
-                        decisionButton(title: L10n.t("拒绝"), fg: n4.stageDanger, bg: n4.stageDanger.opacity(0.16)) {
-                            onDecision(AgentCockpitPolicy.approvalDeny, nil)
-                        }
+            if !approval.options.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(approval.options.enumerated()), id: \.offset) { idx, opt in
+                        optionRow(index: idx + 1, option: opt, isPrimary: idx == 0 && opt.decision.lowercased() != AgentCockpitPolicy.approvalDeny)
                     }
                 }
             } else {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(resolvedDecisionText(approval.decision))
-                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                        .foregroundStyle(approval.decision == AgentCockpitPolicy.approvalDeny ? n4.stageDanger : n4.stageAccent)
-                    if let chosen = selectedOptionLabel, !chosen.isEmpty {
-                        Text(chosen)
-                            .font(.system(size: 11))
-                            .foregroundStyle(n4.stageMuted)
+                HStack(spacing: 6) {
+                    decisionButton(title: L10n.t("仅本次允许"), fg: n4.stageAccentText, bg: n4.stageAccent) {
+                        onDecision(AgentCockpitPolicy.approvalAllowOnce, nil)
+                    }
+                    decisionButton(title: L10n.t("本会话放行"), fg: n4.stageText, bg: n4.stageBg) {
+                        onDecision(AgentCockpitPolicy.approvalAllowSession, nil)
+                    }
+                    decisionButton(title: L10n.t("拒绝"), fg: n4.stageDanger, bg: n4.stageDanger.opacity(0.16)) {
+                        onDecision(AgentCockpitPolicy.approvalDeny, nil)
                     }
                 }
             }
         }
         .padding(N4TokensGen.spaceS2)
         .background(n4.stageRaised, in: shape)
-        .overlay(shape.stroke(approval.decision.isEmpty ? riskColor.opacity(0.45) : n4.stageBorder, lineWidth: 1))
+        .overlay(shape.stroke(riskColor.opacity(0.45), lineWidth: 1))
+        }
     }
 
     private var selectedOptionLabel: String? {

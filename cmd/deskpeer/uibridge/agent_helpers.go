@@ -8,38 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// FormatAgentModeLabel returns a concise human-readable label for a CLI mode key.
-func FormatAgentModeLabel(mode string, translate func(string) string) string {
-	tr := translate
-	if tr == nil {
-		tr = func(s string) string { return s }
-	}
-	switch strings.TrimSpace(mode) {
-	case "workspace-write":
-		return tr("Workspace Write")
-	case "read-only":
-		return tr("Read-only")
-	case "approve-for-me", "full-auto", "always-approve":
-		return tr("Auto Approve")
-	case "sandbox":
-		return tr("Sandbox")
-	case "acceptEdits", "accept-edits":
-		return tr("Accept Edits")
-	case "auto":
-		return tr("Auto")
-	case "plan":
-		return tr("Plan Only")
-	case "dontAsk":
-		return tr("Don't Ask")
-	case "default":
-		return tr("Default")
-	case "auto_edit":
-		return tr("Auto Edit")
-	default:
-		return strings.TrimSpace(mode)
-	}
-}
-
 // FormatCompactFileSize formats a byte count into a short human-readable size label.
 func FormatCompactFileSize(n int64) string {
 	switch {

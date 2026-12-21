@@ -348,3 +348,84 @@ func TestN4RenderSessionViewRevealButtonAndTabSwitchHandFocusToCanvas(t *testing
 		t.Fatal("expected Enter forwarded to locked Mac tab immediately after switching back to it")
 	}
 }
+
+func TestSecureDesktopErrorHidesConflictingLockBannerAndClearsOnUnlock(t *testing.T) {
+	origLocale := appLocale
+	appLocale = func() string { return "en" }
+	t.Cleanup(func() { appLocale = origLocale })
+
+	cs := &controllerSession{
+		id:             "sess-sec-desk-conflict",
+		targetName:     "Windows-PC",
+		targetPlatform: "windows",
+		permissions:    protocol.AllPermissions(),
+		bitmap:         ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 16, 16))),
+		channels:       session.Channels{Input: new(webrtc.DataChannel)},
+		inputReady:     true,
+	}
+	cs.mediaConnected.Store(true)
+	cs.firstFrameReady.Store(true)
+	cs.remoteScreenLocked.Store(true)
+
+	a := &app{session: cs, activeSessionID: cs.id, sessions: []*controllerSession{cs}}
+	a.accountPrefs.ThemePreset = PresetID12T
+
+	tt12T := ui.NewTester(a.sessionView, 1200, 720)
+	tt12T.Advance(300 * time.Millisecond)
+	if !tt12T.HasText("Show password box") {
+		t.Fatal("12T should show 'Show password box' banner while locked and not blocked")
+	}
+	ttN4 := ui.NewTester(a.renderN4SessionView, 1200, 720)
+	ttN4.Advance(300 * time.Millisecond)
+	if !ttN4.HasText("Show password box") {
+		t.Fatal("N4 should show 'Show password box' banner while locked and not blocked")
+	}
+
+	rawErr, err := json.Marshal(protocol.ControlMessage{
+		Type:    protocol.ControlError,
+		Code:    protocol.ErrorCodeInputSecureDesktop,
+		Message: "Remote PC is on the Windows lock screen or UAC prompt.",
+	})
+	if err != nil {
+		t.Fatalf("marshal secure desktop error: %v", err)
+	}
+	cs.handleControl(rawErr)
+
+	tt12T.Frame()
+	tt12T.Advance(300 * time.Millisecond)
+	if tt12T.HasText("Show password box") {
+		t.Fatal("12T must hide conflicting 'Show password box' banner after secure desktop block")
+	}
+	if !tt12T.HasText(remoteSecureDesktopWarningMessage) {
+		t.Fatal("12T should show objective secure desktop warning text")
+	}
+
+	ttN4.Frame()
+	ttN4.Advance(300 * time.Millisecond)
+	if ttN4.HasText("Show password box") {
+		t.Fatal("N4 must hide conflicting 'Show password box' banner after secure desktop block")
+	}
+	if !ttN4.HasText(remoteSecureDesktopWarningMessage) {
+		t.Fatal("N4 should show objective secure desktop warning text")
+	}
+
+	// Dismissing the warning banner keeps the conflicting lock prompt hidden until unlock.
+	cs.dismissRemoteWarning()
+	tt12T.Frame()
+	ttN4.Frame()
+	if tt12T.HasText("Show password box") || ttN4.HasText("Show password box") {
+		t.Fatal("dismissing secure desktop warning must keep 'Show password box' hidden until unlock")
+	}
+
+	// Re-emit warning, then unlock -> clears both remoteSecureDesktopBlocked and warning.
+	cs.handleControl(rawErr)
+	unlocked := false
+	rawUnlock, _ := json.Marshal(protocol.ControlMessage{Type: protocol.ControlScreenLockState, Locked: &unlocked})
+	cs.handleControl(rawUnlock)
+	if cs.isRemoteSecureDesktopBlocked() {
+		t.Fatal("unlock must clear remoteSecureDesktopBlocked")
+	}
+	if code, msg := cs.activeRemoteWarning(); code != "" || msg != "" {
+		t.Fatalf("unlock must clear stale secure desktop warning, got (%q, %q)", code, msg)
+	}
+}

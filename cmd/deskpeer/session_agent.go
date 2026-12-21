@@ -35,9 +35,11 @@ type agentChatTool struct {
 }
 
 type agentMessageBlock struct {
-	kind   string // "text" or "tool"
-	text   string
-	toolID string
+	kind       string // "text", "tool", "approval", "question"
+	text       string
+	toolID     string
+	approvalID string
+	questionID string
 }
 
 type agentChatMessage struct {
@@ -65,9 +67,10 @@ type agentChatMessage struct {
 	changedFiles     int
 	additions        int
 	deletions        int
-	approval         *uibridge.AgentApprovalState
-	approvals        []*uibridge.AgentApprovalState
-	questions        []*uibridge.AgentQuestionState
+	approval          *uibridge.AgentApprovalState
+	approvals         []*uibridge.AgentApprovalState
+	approvalsExpanded map[string]bool
+	questions         []*uibridge.AgentQuestionState
 	artifacts        []uibridge.AgentArtifactState
 	escalateHint     *uibridge.AgentEscalateHintState
 }
@@ -833,8 +836,12 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	}
 	selectedSelectable := selected != nil && agentDescriptorSelectable(*selected)
 	if selected != nil {
+		prevMode := as.selectedMode
+		if as.selectedAgentID != selected.ID {
+			prevMode = ""
+		}
 		as.selectedAgentID = selected.ID
-		as.selectedMode = resolveAgentMode(*selected, as.selectedMode)
+		as.selectedMode = resolveAgentMode(*selected, prevMode)
 		statusTitle = selected.Name
 	} else {
 		as.selectedAgentID = ""
@@ -986,17 +993,25 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 		cs.updateSessionUI(func() {})
 		return
 	}
+	matchedRunMsg := false
 	if uploadID := strings.TrimSpace(msg.UploadID); uploadID != "" {
-		for _, att := range as.pendingAttachments {
+		ck := as.ensureCockpitLocked()
+		for i, att := range as.pendingAttachments {
 			if att.id == uploadID {
-				att.uploading = false
-				att.ready = false
-				att.errText = errText
+				if att.hostPath != "" && ck.hostPickerOpen {
+					att.cancelled = true
+					as.pendingAttachments = append(as.pendingAttachments[:i], as.pendingAttachments[i+1:]...)
+					ck.hostPickerErr = localizeHostFilePickerError(msg.ErrorCode, errText)
+					matchedRunMsg = true
+				} else {
+					att.uploading = false
+					att.ready = false
+					att.errText = errText
+				}
 				break
 			}
 		}
 	}
-	matchedRunMsg := false
 	if targetRunID != "" {
 		if m := as.findMessageByRunLocked(targetRunID); m != nil {
 			m.streaming = false

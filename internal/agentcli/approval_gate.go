@@ -66,6 +66,10 @@ func EvaluateRunApproval(approvalPolicy, mode, prompt string) (*protocol.AgentAp
 	isReadOnly := normMode == "plan" || normMode == "read-only"
 	lowerPrompt := strings.ToLower(strings.TrimSpace(prompt))
 
+	if IsFullAccessAgentMode(normMode) && policy != protocol.AgentApprovalPolicyStrict {
+		return nil, false
+	}
+
 	for _, rule := range highRiskRules {
 		for _, m := range rule.markers {
 			if strings.Contains(lowerPrompt, m) {
@@ -92,18 +96,69 @@ func EvaluateRunApproval(approvalPolicy, mode, prompt string) (*protocol.AgentAp
 		}, true
 	}
 
-	if policy == protocol.AgentApprovalPolicyBalanced && (normMode == "auto" || normMode == "full-auto" || normMode == "bypasspermissions") {
-		return &protocol.AgentApprovalRequest{
-			ID:     protocol.NewID(),
-			Action: "agent_run",
-			Title:  "Confirm autonomous Agent execution mode",
-			Detail: truncateUTF8(strings.TrimSpace(prompt), 360),
-			Risk:   protocol.AgentRiskMedium,
-			Reason: "autonomous_mode",
-		}, true
-	}
-
 	return nil, false
+}
+
+// IsAutoApproveAgentMode reports whether mode auto-approves routine tool
+// permission requests ("approve-for-me", "full-access", or legacy equivalents).
+func IsAutoApproveAgentMode(mode string) bool {
+	if IsFullAccessAgentMode(mode) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case ModeApproveForMe, "full-auto", "auto", "dontask":
+		return true
+	default:
+		return false
+	}
+}
+
+// ShouldAutoApproveInteractiveRequest reports whether a mid-turn interactive
+// CLI permission prompt should be auto-approved without blocking the user.
+//   - "full-access" auto-approves all cli_permission prompts unless strict host
+//     shield is explicitly enabled for high-risk commands.
+//   - "approve-for-me" auto-approves low/medium cli_permission prompts while
+//     still prompting on detected high-risk operations.
+//   - "ask" always prompts the user.
+func ShouldAutoApproveInteractiveRequest(mode, approvalPolicy string, req protocol.AgentApprovalRequest) bool {
+	if !strings.EqualFold(strings.TrimSpace(req.Action), "cli_permission") {
+		return false
+	}
+	policy := protocol.NormalizeAgentApprovalPolicy(approvalPolicy)
+	isHigh := strings.EqualFold(strings.TrimSpace(req.Risk), protocol.AgentRiskHigh)
+	if IsFullAccessAgentMode(mode) {
+		if isHigh && policy == protocol.AgentApprovalPolicyStrict {
+			return false
+		}
+		return true
+	}
+	if isHigh {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(mode), ModeAsk) {
+		return false
+	}
+	if IsAutoApproveAgentMode(mode) {
+		return policy != protocol.AgentApprovalPolicyStrict
+	}
+	return policy == protocol.AgentApprovalPolicySafeAuto
+}
+
+// SelectAutoApproveOption chooses the least-persistent non-deny option
+// (preferring allow_once so permanent CLI rules are never silently persisted).
+func SelectAutoApproveOption(req protocol.AgentApprovalRequest) (decision, optionID string) {
+	for _, opt := range req.Options {
+		if strings.EqualFold(strings.TrimSpace(opt.Decision), protocol.AgentApprovalAllowOnce) {
+			return protocol.AgentApprovalAllowOnce, strings.TrimSpace(opt.ID)
+		}
+	}
+	for _, opt := range req.Options {
+		dec := strings.ToLower(strings.TrimSpace(opt.Decision))
+		if dec != "" && dec != protocol.AgentApprovalDeny {
+			return dec, strings.TrimSpace(opt.ID)
+		}
+	}
+	return protocol.AgentApprovalAllowOnce, ""
 }
 
 type pendingApproval struct {

@@ -26,6 +26,7 @@ type agentPendingAttachment struct {
 	size        int64
 	isImage     bool
 	relPath     string
+	hostPath    string
 	previewData []byte
 	uploading   bool
 	progress    float32
@@ -95,6 +96,46 @@ func (cs *controllerSession) chooseAgentAttachments() {
 	}()
 }
 
+func (cs *controllerSession) attachAgentClipboardImageBytes(data []byte) {
+	as := cs.ensureAgentState()
+	if as == nil || len(data) == 0 {
+		return
+	}
+	as.mu.Lock()
+	cwd := strings.TrimSpace(as.currentCwd)
+	as.mu.Unlock()
+	if cwd == "" {
+		cs.setAgentErrText(tr("Select an allowed workspace directory first."))
+		return
+	}
+	name := fmt.Sprintf("screenshot-%s.png", time.Now().Format("150405"))
+	cs.uploadAgentAttachmentBytes(name, "image/png", append([]byte(nil), data...))
+}
+
+func (cs *controllerSession) attachAgentLocalFiles(paths []string) {
+	as := cs.ensureAgentState()
+	if as == nil || len(paths) == 0 {
+		return
+	}
+	as.mu.Lock()
+	cwd := strings.TrimSpace(as.currentCwd)
+	as.mu.Unlock()
+	if cwd == "" {
+		cs.setAgentErrText(tr("Select an allowed workspace directory first."))
+		return
+	}
+	copied := append([]string(nil), paths...)
+	go func() {
+		for _, p := range copied {
+			trimmed := strings.TrimSpace(p)
+			if trimmed == "" {
+				continue
+			}
+			cs.uploadAgentAttachmentFile(trimmed)
+		}
+	}()
+}
+
 func (cs *controllerSession) pasteAgentClipboardImage() {
 	as := cs.ensureAgentState()
 	if as == nil {
@@ -109,12 +150,28 @@ func (cs *controllerSession) pasteAgentClipboardImage() {
 	}
 	go func() {
 		kind, data, err := clipboard.New().Read()
-		if err != nil || kind != clipboard.KindPNG || len(data) == 0 {
+		if err != nil || len(data) == 0 {
 			cs.showSessionToast(tr("No image in clipboard"), badgeNeutral)
 			return
 		}
-		name := fmt.Sprintf("screenshot-%s.png", time.Now().Format("150405"))
-		cs.uploadAgentAttachmentBytes(name, "image/png", data)
+		switch kind {
+		case clipboard.KindPNG:
+			cs.attachAgentClipboardImageBytes(data)
+		case clipboard.KindFiles:
+			paths, decErr := clipboard.DecodeFiles(data)
+			if decErr != nil || len(paths) == 0 {
+				cs.showSessionToast(tr("No image in clipboard"), badgeNeutral)
+				return
+			}
+			for _, p := range paths {
+				trimmed := strings.TrimSpace(p)
+				if trimmed != "" {
+					cs.uploadAgentAttachmentFile(trimmed)
+				}
+			}
+		default:
+			cs.showSessionToast(tr("No image in clipboard"), badgeNeutral)
+		}
 	}()
 }
 

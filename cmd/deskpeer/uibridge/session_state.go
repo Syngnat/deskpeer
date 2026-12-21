@@ -114,7 +114,8 @@ type SessionState struct {
 	DirectDisplayActive      bool
 	FECEnabled               bool
 	NativeMediaBackend       string
-	RemoteScreenLocked       bool
+	RemoteScreenLocked         bool
+	RemoteSecureDesktopBlocked bool
 	FileDragOver             bool
 }
 

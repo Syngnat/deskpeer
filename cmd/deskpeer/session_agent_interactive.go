@@ -128,6 +128,38 @@ func cloneQuestionState(src *uibridge.AgentQuestionState) *uibridge.AgentQuestio
 	return &cp
 }
 
+func ensureApprovalBlockLocked(msg *agentChatMessage, approvalID string) {
+	id := strings.TrimSpace(approvalID)
+	if msg == nil || id == "" {
+		return
+	}
+	for _, blk := range msg.blocks {
+		if blk.kind == "approval" && blk.approvalID == id {
+			return
+		}
+	}
+	if msg.text != "" {
+		msg.needTextBreak = true
+	}
+	msg.blocks = append(msg.blocks, agentMessageBlock{kind: "approval", approvalID: id})
+}
+
+func ensureQuestionBlockLocked(msg *agentChatMessage, questionID string) {
+	id := strings.TrimSpace(questionID)
+	if msg == nil || id == "" {
+		return
+	}
+	for _, blk := range msg.blocks {
+		if blk.kind == "question" && blk.questionID == id {
+			return
+		}
+	}
+	if msg.text != "" {
+		msg.needTextBreak = true
+	}
+	msg.blocks = append(msg.blocks, agentMessageBlock{kind: "question", questionID: id})
+}
+
 func upsertMessageApprovalLocked(msg *agentChatMessage, ap *uibridge.AgentApprovalState) {
 	if msg == nil || ap == nil || strings.TrimSpace(ap.ID) == "" {
 		return
@@ -142,11 +174,13 @@ func upsertMessageApprovalLocked(msg *agentChatMessage, ap *uibridge.AgentApprov
 			}
 			msg.approvals[i] = ap
 			msg.approval = ap
+			ensureApprovalBlockLocked(msg, ap.ID)
 			return
 		}
 	}
 	msg.approvals = append(msg.approvals, ap)
 	msg.approval = ap
+	ensureApprovalBlockLocked(msg, ap.ID)
 }
 
 func resolveMessageApprovalLocked(msg *agentChatMessage, approvalID, decision, optionID string) bool {
@@ -195,10 +229,12 @@ func upsertMessageQuestionLocked(msg *agentChatMessage, q *uibridge.AgentQuestio
 				q.Answers = append([]uibridge.AgentQuestionAnswerState(nil), existing.Answers...)
 			}
 			msg.questions[i] = q
+			ensureQuestionBlockLocked(msg, q.ID)
 			return
 		}
 	}
 	msg.questions = append(msg.questions, q)
+	ensureQuestionBlockLocked(msg, q.ID)
 }
 
 func resolveMessageQuestionLocked(msg *agentChatMessage, taskID, runID string, req *protocol.AgentQuestionRequest) bool {
@@ -216,11 +252,38 @@ func resolveMessageQuestionLocked(msg *agentChatMessage, taskID, runID string, r
 				existing.Questions = resolved.Questions
 			}
 			msg.questions[i] = existing
+			ensureQuestionBlockLocked(msg, resolved.ID)
 			return true
 		}
 	}
 	msg.questions = append(msg.questions, resolved)
+	ensureQuestionBlockLocked(msg, resolved.ID)
 	return true
+}
+
+func (cs *controllerSession) toggleAgentApprovalsGroup(msgID, groupKey string) {
+	as := cs.ensureAgentState()
+	mid := strings.TrimSpace(msgID)
+	gk := strings.TrimSpace(groupKey)
+	if as == nil || mid == "" || gk == "" {
+		return
+	}
+	as.mu.Lock()
+	changed := false
+	for _, m := range as.messages {
+		if m != nil && m.id == mid {
+			if m.approvalsExpanded == nil {
+				m.approvalsExpanded = make(map[string]bool)
+			}
+			m.approvalsExpanded[gk] = !m.approvalsExpanded[gk]
+			changed = true
+			break
+		}
+	}
+	as.mu.Unlock()
+	if changed {
+		cs.updateSessionUI(func() {})
+	}
 }
 
 func (cs *controllerSession) submitApprovalDecisionOption(taskID, runID, approvalID, decision, optionID string) {

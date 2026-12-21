@@ -188,6 +188,7 @@ type AgentCockpitState struct {
 	HandoffOpen      bool
 	HandoffNote      string
 	Review           AgentReviewState
+	HostFilePicker   AgentHostFilePickerState
 	CanEscalate      bool
 }
 
@@ -230,6 +231,11 @@ type AgentCockpitActions struct {
 	CloseCrossReview       func()
 	ToggleReviewFinding    func(findingID string)
 	FixSelectedFindings    func()
+	OpenHostFilePicker     func()
+	CloseHostFilePicker    func()
+	BrowseHostFiles        func(path string, allDisks bool)
+	ChangeHostFileQuery    func(query string)
+	AttachHostFile         func(path string)
 	EscalateSession        func(target string) // "desktop", "files", "shell"
 }
 
@@ -352,5 +358,6 @@ func (a AgentCockpitActions) Safe() AgentCockpitActions {
 	if out.EscalateSession == nil {
 		out.EscalateSession = func(string) {}
 	}
+	fillHostFilePickerActionDefaults(&out)
 	return out
 }

@@ -38,7 +38,7 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 						ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
 							ui.Text(c, act.Translate("Remote actions")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
 							canKey := st.KeyboardAllowed && !st.LocalViewOnly
-							if st.RemoteScreenLocked {
+							if st.RemoteScreenLocked && !st.RemoteSecureDesktopBlocked {
 								kit.PrimaryButton(c, tok, act.Translate("Show password box"), kit.ButtonOpts{Icon: icons.Key, FullWidth: true, Height: 34, Disabled: !canKey, ReduceMotion: reduceMotion}, act.SendRevealPasswordPrompt)
 							}
 							kit.KeycapButton(c, tok, act.Translate("Show All Windows"), kit.ButtonOpts{Icon: icons.AllWindows, FullWidth: true, Height: 34, Disabled: !canKey, ReduceMotion: reduceMotion}, act.SendShowAllWindows)

@@ -101,7 +101,7 @@ internal fun N4AgentComposerChipStrip(
     isRunning: Boolean,
     onInsertSlash: () -> Unit,
     onOpenModelSheet: () -> Unit,
-    onCycleMode: () -> Unit,
+    onSelectMode: (String) -> Unit,
 ) {
     val n4 = LocalN4Palette.current
     val chipShape = RoundedCornerShape(N4TokensGen.RadiusPill)
@@ -175,17 +175,12 @@ internal fun N4AgentComposerChipStrip(
             }
         }
 
-        if (availableModes.size > 1 && selectedMode.isNotBlank()) {
-            Text(
-                text = stringResource(R.string.agent_cli_mode_label, formatAgentModeLabel(selectedMode)),
-                color = n4.stageMuted,
-                fontSize = N4TokensGen.TextXs,
-                modifier = Modifier
-                    .clip(chipShape)
-                    .background(n4.stageRaised, chipShape)
-                    .border(1.dp, n4.stageBorder, chipShape)
-                    .clickable(enabled = !isRunning, role = Role.Button, onClick = onCycleMode)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+        if (selectedAgent != null) {
+            N4AgentModePickerChip(
+                availableModes = availableModes,
+                selectedMode = selectedMode,
+                disabled = isRunning,
+                onSelectMode = onSelectMode,
             )
         }
     }

@@ -44,6 +44,13 @@ func (w *windowsInjector) PerformSystemAction(action string) error {
 	}
 	if strings.EqualFold(strings.TrimSpace(action), ActionRevealPasswordPrompt) {
 		capture.WakeDisplay()
+		switched, refreshedViaSAS := prepareTextInputTileForManualUnlock()
+		if switched {
+			w.forceDesktopCheck.Store(true)
+		}
+		if switched && refreshedViaSAS {
+			return nil
+		}
 	}
 	// Inject the entire chord (e.g. LWIN down, TAB down, TAB up, LWIN up) in one
 	// atomic SendInput batch on the active input desktop so concurrent mouse/key

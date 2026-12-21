@@ -67,6 +67,9 @@ const (
 	AgentMsgFilePreview        = "file_preview"
 	AgentMsgSearchFiles        = "search_files"
 	AgentMsgSearchFilesResult  = "search_files_result"
+	AgentMsgHostBrowse         = "host_browse"
+	AgentMsgHostBrowseResult   = "host_browse_result"
+	AgentMsgAttachHostFile     = "attach_host_file"
 	AgentMsgHostSnapshot       = "host_snapshot"
 	AgentMsgDownloadArtifact   = "download_artifact"
 	AgentMsgArtifactMeta       = "artifact_meta"
@@ -138,6 +141,9 @@ var validAgentMessageTypes = map[string]struct{}{
 	AgentMsgFilePreview:        {},
 	AgentMsgSearchFiles:        {},
 	AgentMsgSearchFilesResult:  {},
+	AgentMsgHostBrowse:         {},
+	AgentMsgHostBrowseResult:   {},
+	AgentMsgAttachHostFile:     {},
 	AgentMsgHostSnapshot:       {},
 	AgentMsgDownloadArtifact:   {},
 	AgentMsgArtifactMeta:       {},
@@ -258,6 +264,27 @@ type AgentDirEntry struct {
 	HasChildren bool   `json:"has_children,omitempty"`
 }
 
+// AgentHostRoot describes a quick-access shortcut folder or drive on the remote
+// host shown in the remote host file picker.
+type AgentHostRoot struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Path  string `json:"path,omitempty"`
+	Kind  string `json:"kind,omitempty"` // "workspace", "quick", "drive", "all"
+}
+
+// AgentHostEntry describes one folder or file inside a browsed directory on the
+// remote host.
+type AgentHostEntry struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	IsDir   bool   `json:"is_dir,omitempty"`
+	Size    int64  `json:"size,omitempty"`
+	ModTime int64  `json:"mod_time,omitempty"`
+	IsImage bool   `json:"is_image,omitempty"`
+	Hidden  bool   `json:"hidden,omitempty"`
+}
+
 // AgentHistoryItem records one resumable host-local Agent CLI conversation.
 // UpdatedAt is a Unix timestamp in seconds.
 // Origin distinguishes where the conversation originated ("deskpeer", "cli", "client").
@@ -370,6 +397,7 @@ type AgentMessage struct {
 	SinceSeq        int64                 `json:"since_seq,omitempty"`
 	Replay          bool                  `json:"replay,omitempty"`
 	Path            string                `json:"path,omitempty"`
+	ParentPath      string                `json:"parent_path,omitempty"`
 	Query           string                `json:"query,omitempty"`
 	StartLine       int                   `json:"start_line,omitempty"`
 	MaxLines        int                   `json:"max_lines,omitempty"`
@@ -394,6 +422,8 @@ type AgentMessage struct {
 	GitDiff         *AgentGitDiff         `json:"git_diff,omitempty"`
 	FilePreview     *AgentFilePreview     `json:"file_preview,omitempty"`
 	Files           []AgentFileMatch      `json:"files,omitempty"`
+	HostRoots       []AgentHostRoot       `json:"host_roots,omitempty"`
+	HostEntries     []AgentHostEntry      `json:"host_entries,omitempty"`
 	Artifact        *AgentArtifact        `json:"artifact,omitempty"`
 	Tasks           []AgentTaskSummary    `json:"tasks,omitempty"`
 	Task            *AgentTaskSummary     `json:"task,omitempty"`
@@ -477,7 +507,7 @@ func ValidateAgentMessage(msg AgentMessage) error {
 		len(msg.SourceTaskID) > 256 || len(msg.SourceAgentID) > 256 || len(msg.Query) > 512 {
 		return errors.New("agent message identifier exceeds maximum length")
 	}
-	if len(msg.Cwd) > 4096 || len(msg.Path) > 4096 {
+	if len(msg.Cwd) > 4096 || len(msg.Path) > 4096 || len(msg.ParentPath) > 4096 {
 		return errors.New("agent message path exceeds maximum length")
 	}
 	if len(msg.Prompt) > AgentMaxMessageBytes {
@@ -591,6 +621,10 @@ func ValidateAgentMessage(msg AgentMessage) error {
 	case AgentMsgReadFile:
 		if msg.Path == "" {
 			return errors.New("agent read_file requires path")
+		}
+	case AgentMsgAttachHostFile:
+		if msg.Path == "" {
+			return errors.New("agent attach_host_file requires path")
 		}
 	case AgentMsgDownloadArtifact:
 		if msg.Path == "" && msg.ArtifactID == "" {

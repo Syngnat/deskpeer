@@ -393,10 +393,17 @@ func findAgentDescriptor(list []protocol.AgentDescriptor, id string) *protocol.A
 }
 
 func resolveAgentMode(desc protocol.AgentDescriptor, current string) string {
-	for _, m := range desc.Modes {
-		if m == current {
-			return current
+	trimmed := strings.TrimSpace(current)
+	if trimmed != "" {
+		for _, m := range desc.Modes {
+			if m == trimmed {
+				return trimmed
+			}
 		}
+		if len(desc.Modes) > 0 {
+			return uibridge.ResolveAgentModeWireValue(trimmed, desc.Modes)
+		}
+		return trimmed
 	}
 	if strings.TrimSpace(desc.DefaultMode) != "" {
 		return strings.TrimSpace(desc.DefaultMode)
@@ -404,7 +411,7 @@ func resolveAgentMode(desc protocol.AgentDescriptor, current string) string {
 	if len(desc.Modes) > 0 {
 		return desc.Modes[0]
 	}
-	return ""
+	return uibridge.AgentModeAsk
 }
 
 func appendBoundedText(base, delta string, limit int) string {

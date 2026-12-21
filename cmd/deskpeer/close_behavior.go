@@ -235,6 +235,9 @@ type trayController interface {
 
 func (a *app) hideToTray() {
 	a.mainWinHidden.Store(true)
+	if a.localPrefs.BiometricUnlock && currentSettingsOS() == "windows" && a.user.ID != "" && !a.hostApprovalOpen {
+		a.lockAppWithBiometric()
+	}
 	if a.hideToTrayFn != nil {
 		a.hideToTrayFn()
 		return
@@ -266,7 +269,7 @@ func (a *app) ensureTray() error {
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:      "deskpeer-main",
 		Icon:    icon,
-		ToolTip: "DeskPeer",
+		ToolTip: a.trayHealthToolTip(),
 	})
 	if err != nil {
 		return err
@@ -332,17 +335,39 @@ func (a *app) trayMenu() *mygo.Menu {
 			mygo.Separator(),
 		)
 	}
-	if h := a.currentLocalHostHealth(); h.Offline {
-		items = append(items,
-			&mygo.MenuItem{
-				Label: tr("Host service offline — Fix…"),
-				Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.showMainWindow()
-					a.update(a.openLocalHostGuide)
+	if h := a.currentLocalHostHealth(); h.HasAlert() {
+		if h.Reason == hostHealthWinServiceStoppedDegraded || h.Reason == hostHealthWinServiceNotInstalledDegraded {
+			items = append(items,
+				&mygo.MenuItem{
+					Label:    tr(h.Title),
+					Disabled: true,
 				},
-			},
-			mygo.Separator(),
-		)
+				&mygo.MenuItem{
+					Label: tr(h.PrimaryActionLabel),
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.update(a.repairLocalHostPrimary)
+					},
+				},
+				mygo.Separator(),
+			)
+		} else {
+			items = append(items,
+				&mygo.MenuItem{
+					Label: tr("Host service offline — Fix…"),
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						a.showMainWindow()
+						a.update(a.openLocalHostGuide)
+					},
+				},
+				mygo.Separator(),
+			)
+		}
+	}
+	if a.localPrefs.BiometricUnlock && a.user.ID != "" && !a.biometricLocked {
+		items = append(items, &mygo.MenuItem{
+			Label: tr("Lock DeskPeer"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { a.update(a.lockAppWithBiometric) },
+		})
 	}
 	items = append(items,
 		&mygo.MenuItem{Label: tr("Open DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showMainWindow() }},
@@ -368,6 +393,10 @@ func (a *app) showMainWindow() {
 	if wasHidden && a.client != nil {
 		a.pingSignalingNow()
 	}
+	if a.biometricLocked && !a.biometricBusy && !a.hostApprovalOpen {
+		a.promptBiometricUnlock()
+	}
+	a.maybeAutoRecoverWindowsServiceOnResume()
 }
 
 func (a *app) isBackgroundServiceRunning() bool {

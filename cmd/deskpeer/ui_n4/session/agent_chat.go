@@ -192,27 +192,28 @@ func renderAgentMessage(
 			renderThinkingBlock(c, tok, msg, act, reduceMotion)
 		}
 
-		if len(msg.Blocks) > 0 {
-			if len(msg.Tools) > 0 {
-				renderAgentGroupedTools(c, tok, ag.CurrentCwd, msg, act, reduceMotion)
-			}
-			for _, blk := range msg.Blocks {
-				if blk.Kind != "tool" && strings.TrimSpace(blk.Text) != "" {
-					renderAgentTextSegments(c, tok, blk.Text, act, reduceMotion)
+		if len(msg.Tools) > 0 {
+			renderAgentGroupedTools(c, tok, ag.CurrentCwd, msg, act, reduceMotion)
+		}
+
+		for _, item := range uibridge.BuildAgentMessageTimeline(msg) {
+			switch item.Kind {
+			case "text":
+				renderAgentTextSegments(c, tok, item.Text, act, reduceMotion)
+			case "approval":
+				if item.Approval != nil {
+					renderAgentSingleApprovalCard(c, tok, *item.Approval, act, reduceMotion)
 				}
-			}
-		} else {
-			if len(msg.Tools) > 0 {
-				renderAgentGroupedTools(c, tok, ag.CurrentCwd, msg, act, reduceMotion)
-			}
-			if strings.TrimSpace(msg.Text) != "" {
-				renderAgentTextSegments(c, tok, msg.Text, act, reduceMotion)
+			case "resolved_approvals":
+				renderAgentResolvedApprovalGroup(c, tok, msg, item.GroupKey, item.ResolvedApprovals, act)
+			case "question":
+				if item.Question != nil {
+					renderAgentSingleQuestionCard(c, tok, *item.Question, act, reduceMotion)
+				}
 			}
 		}
 
 		renderAgentFileRefsStrip(c, tok, ag.CurrentCwd, msg, act, reduceMotion)
-		renderAgentApprovalCards(c, tok, msg, act, reduceMotion)
-		renderAgentQuestionCards(c, tok, msg, act, reduceMotion)
 		renderAgentArtifactCards(c, tok, msg.Artifacts, act, reduceMotion)
 		renderAgentCheckpointRow(c, tok, msg, act, reduceMotion)
 		renderAgentEscalateHint(c, tok, msg.EscalateHint, act, reduceMotion)

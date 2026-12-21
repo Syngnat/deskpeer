@@ -200,6 +200,13 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 		UserID:    a.user.ID,
 		UserEmail: a.user.Email,
 		Auth:      a.buildN4AuthState(),
+		BiometricLock: uibridge.BiometricLockState{
+			Locked:    a.biometricLocked,
+			Busy:      a.biometricBusy,
+			Email:     a.biometricLockedEmail,
+			HasFace:   a.biometricStatus.HasFace,
+			ErrorText: a.biometricUnlockErr,
+		},
 
 		ActiveTab:   mapLegacyNavToTopTab(a.activeNav),
 		DevicesMode: devMode,
@@ -507,6 +514,8 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 			a.showMacPermissions = true
 			a.selectNav(navSettings)
 		},
+		PromptBiometricUnlock:     a.promptBiometricUnlock,
+		FallbackBiometricPassword: a.unlockBiometricWithPasswordFallback,
 
 		// Devices (D01 / D02 / D11)
 		SelectDevice: func(id string) {
@@ -662,6 +671,8 @@ func (a *app) buildN4HostHealthState() uibridge.HostHealthState {
 	h := a.currentLocalHostHealth()
 	return uibridge.HostHealthState{
 		Offline:              h.Offline,
+		Degraded:             h.Degraded,
+		Persistent:           h.Persistent,
 		BannerVisible:        h.BannerVisible,
 		GuideOpen:            h.GuideOpen,
 		Busy:                 h.Busy,

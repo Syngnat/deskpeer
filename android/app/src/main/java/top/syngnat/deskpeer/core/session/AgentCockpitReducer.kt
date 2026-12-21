@@ -149,6 +149,15 @@ internal object AgentCockpitReducer {
             reviewLoading = false,
             error = null,
         )
+        Wire.AGENT_MSG_HOST_BROWSE_RESULT -> state.copy(
+            hostBrowsePath = message.path.orEmpty(),
+            hostBrowseParent = message.parentPath.orEmpty(),
+            hostBrowseRoots = message.hostRoots.orEmpty(),
+            hostBrowseEntries = message.hostEntries.orEmpty(),
+            hostBrowseLoading = false,
+            hostBrowseTruncated = message.truncated == true,
+            hostBrowseError = null,
+        )
         else -> null
     }
 

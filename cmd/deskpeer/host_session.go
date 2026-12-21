@@ -110,11 +110,11 @@ func (a *app) loadLocalHostPolicy() {
 	policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
 	if err != nil {
 		log.Printf("load host policy: %v", err)
-	} else {
-		a.hostPrivacyCurtain = policy.PrivacyCurtain && privacyCurtainSupported()
-		a.hostAutoUnlock = policy.AutoUnlock
-		a.hostDefaultShell = strings.TrimSpace(policy.DefaultShell)
+		policy = hostsession.DefaultPolicy()
 	}
+	a.hostPrivacyCurtain = policy.PrivacyCurtain && privacyCurtainSupported()
+	a.hostAutoUnlock = policy.AutoUnlock
+	a.hostDefaultShell = strings.TrimSpace(policy.DefaultShell)
 	a.hostShells = terminal.DiscoverShells(a.hostDefaultShell)
 	a.unlockCredConfigured = winlock.HasCredential(winlock.CredentialPath())
 	a.winServiceStatus = a.refreshWindowsServiceStatus()
@@ -137,7 +137,7 @@ func (a *app) setPersistentHostPrivacyCurtain(enable bool) {
 	}
 	policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
 	if err != nil {
-		policy = hostsession.Policy{}
+		policy = hostsession.DefaultPolicy()
 	}
 	policy.PrivacyCurtain = enable
 	if err := hostsession.SavePolicy(hostsession.PolicyPath(), policy); err != nil {
@@ -167,7 +167,7 @@ func (a *app) setPersistentHostPrivacyCurtain(enable bool) {
 func (a *app) setPersistentHostAutoUnlock(enable bool) {
 	policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
 	if err != nil {
-		policy = hostsession.Policy{}
+		policy = hostsession.DefaultPolicy()
 	}
 	policy.AutoUnlock = enable
 	if err := hostsession.SavePolicy(hostsession.PolicyPath(), policy); err != nil {
@@ -187,7 +187,7 @@ func (a *app) syncHostAutoLockPolicy(enable bool) {
 	path := hostsession.PolicyPath()
 	policy, err := hostsession.LoadPolicy(path)
 	if err != nil {
-		policy = hostsession.Policy{Version: hostsession.Version}
+		policy = hostsession.DefaultPolicy()
 	}
 	if policy.AutoLockOnDisconnect == enable {
 		return
@@ -213,7 +213,7 @@ func (a *app) saveWindowsUnlockCredential() {
 	if !a.hostAutoUnlock {
 		policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
 		if err != nil {
-			policy = hostsession.Policy{Version: hostsession.Version}
+			policy = hostsession.DefaultPolicy()
 		}
 		policy.AutoUnlock = true
 		if err := hostsession.SavePolicy(hostsession.PolicyPath(), policy); err != nil {

@@ -524,12 +524,12 @@ func TestClaudeAndCodexModesAndPTYOverrides(t *testing.T) {
 	for _, s := range builtInSpecs {
 		specByID[s.ID] = s
 	}
-	if claudeSpec := specByID[KindClaude]; claudeSpec.DefaultMode != "acceptEdits" ||
-		!reflect.DeepEqual(claudeSpec.Modes, []string{"acceptEdits", "plan", "dontAsk", "default"}) {
+	if claudeSpec := specByID[KindClaude]; claudeSpec.DefaultMode != ModeAsk ||
+		!reflect.DeepEqual(claudeSpec.Modes, UnifiedAgentModes()) {
 		t.Fatalf("unexpected claude builtInSpec: %+v", claudeSpec)
 	}
-	if codexSpec := specByID[KindCodex]; codexSpec.DefaultMode != "workspace-write" ||
-		!reflect.DeepEqual(codexSpec.Modes, []string{"workspace-write", "read-only", "full-auto"}) {
+	if codexSpec := specByID[KindCodex]; codexSpec.DefaultMode != ModeAsk ||
+		!reflect.DeepEqual(codexSpec.Modes, UnifiedAgentModes()) {
 		t.Fatalf("unexpected codex builtInSpec: %+v", codexSpec)
 	}
 

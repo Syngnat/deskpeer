@@ -54,6 +54,7 @@ type LocalUIPrefs struct {
 	DefaultChannels           DefaultDataChannels       `json:"default_channels"`
 	Shortcuts                 ShortcutPrefs             `json:"shortcuts,omitempty"`
 	OnboardingDismissed       bool                      `json:"onboarding_dismissed,omitempty"`
+	BiometricUnlock           bool                      `json:"biometric_unlock,omitempty"`
 	AgentSidebarWidth         int                       `json:"agent_sidebar_width,omitempty"`
 	AgentSidebarHideEmpty     bool                      `json:"agent_sidebar_hide_empty,omitempty"`
 	AgentSidebarArchiveFilter string                    `json:"agent_sidebar_archive_filter,omitempty"`

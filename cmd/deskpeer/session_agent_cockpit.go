@@ -69,6 +69,19 @@ type agentCockpitState struct {
 	reviewReqID   string
 	review        *protocol.AgentReviewResult
 	reviewChecked map[string]bool
+
+	hostPickerOpen      bool
+	hostPickerLoading   bool
+	hostPickerErr       string
+	hostPickerReqID     string
+	hostAttachReqID     string
+	hostPickerPath      string
+	hostPickerLastCwd   string
+	hostPickerParent    string
+	hostPickerQuery     string
+	hostPickerTruncated bool
+	hostPickerRoots     []protocol.AgentHostRoot
+	hostPickerEntries   []protocol.AgentHostEntry
 }
 
 func newAgentCockpitState() *agentCockpitState {
@@ -136,6 +149,8 @@ func (cs *controllerSession) handleAgentCockpitMessage(msg protocol.AgentMessage
 		cs.handleHandoffResult(msg)
 	case protocol.AgentMsgReviewResult:
 		cs.handleReviewResult(msg)
+	case protocol.AgentMsgHostBrowseResult:
+		cs.handleHostBrowseResult(msg)
 	default:
 		return false
 	}
@@ -627,6 +642,17 @@ func (cs *controllerSession) handleAgentCockpitErrorLocked(msg protocol.AgentMes
 			ck.reviewLoading = false
 			ck.reviewErr = errText
 			return true, nil
+		case ck.hostPickerReqID:
+			ck.hostPickerLoading = false
+			ck.hostPickerErr = localizeHostFilePickerError(msg.ErrorCode, msg.Error)
+			return true, nil
+		case ck.hostAttachReqID:
+			ck.hostAttachReqID = ""
+			if ck.hostPickerOpen {
+				ck.hostPickerErr = localizeHostFilePickerError(msg.ErrorCode, msg.Error)
+				return true, nil
+			}
+			return false, nil
 		}
 	}
 	return false, nil
@@ -648,6 +674,12 @@ func localizeCockpitError(code, fallback string) string {
 		return tr("No other enabled Agent CLI is available for cross-review.")
 	case "task_limit":
 		return tr("Maximum concurrent background tasks reached.")
+	case "browse_failed":
+		return tr("Unable to open the remote folder.")
+	case "path_forbidden":
+		return tr("This remote path is outside the allowed directories.")
+	case "invalid_path":
+		return tr("The selected remote file cannot be attached.")
 	default:
 		return strings.TrimSpace(fallback)
 	}

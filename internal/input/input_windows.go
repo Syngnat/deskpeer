@@ -19,7 +19,13 @@ import (
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/winlock"
+)
+
+var (
+	prepareTextInputTileForManualUnlock = winlock.PrepareTextInputTileForManualUnlock
+	isSessionLockedForEnter             = winlock.IsSessionLocked
 )
 
 const winMouseEventHWheel uint32 = 0x01000
@@ -32,9 +38,10 @@ type inputTask struct {
 
 type windowsInjector struct {
 	mu          sync.Mutex
-	heldButtons map[string]bool
-	heldCodes   map[uint32]bool
-	heldKeys    map[string]bool
+	heldButtons     map[string]bool
+	heldCodes       map[uint32]bool
+	heldKeys        map[string]bool
+	suppressEnterUp bool
 	lastX       float64
 	lastY       float64
 	relAcc      relativeMouseAccumulator
@@ -42,6 +49,12 @@ type windowsInjector struct {
 	workerMu          sync.Mutex
 	tasks             chan inputTask
 	forceDesktopCheck atomic.Bool
+	desktopIsWinlogon atomic.Bool
+	lockProbeCache    lockScreenProbeCache
+}
+
+func (w *windowsInjector) SetHostScreenLocked(locked bool) {
+	w.lockProbeCache.SetHint(locked)
 }
 
 func newPlatformInjector() Injector {
@@ -123,6 +136,7 @@ func (w *windowsInjector) runWorker(tasks chan inputTask) {
 				task.done <- err
 				continue
 			}
+			w.desktopIsWinlogon.Store(strings.EqualFold(attachedName, "Winlogon"))
 			lastDesktopCheck = time.Now()
 		}
 		err := task.fn()
@@ -139,12 +153,14 @@ func (w *windowsInjector) runWorker(tasks chan inputTask) {
 					err = attachErr
 					lastDesktopCheck = time.Time{}
 				} else if shouldRetryInputAfterDesktopSwitch(err, currentProcessIsLocalSystem(), switched) {
+					w.desktopIsWinlogon.Store(strings.EqualFold(attachedName, "Winlogon"))
 					lastDesktopCheck = time.Now()
 					err = task.fn()
 					if err != nil {
 						lastDesktopCheck = time.Time{}
 					}
 				} else {
+					w.desktopIsWinlogon.Store(strings.EqualFold(attachedName, "Winlogon"))
 					lastDesktopCheck = time.Time{}
 				}
 			} else {
@@ -261,7 +277,14 @@ func (w *windowsInjector) injectMouseTracked(event Event) error {
 
 func (w *windowsInjector) injectKeyTracked(event Event) error {
 	down := event.Action == "down"
+	var localSuppress bool
 	w.mu.Lock()
+	unmodifiedEnterDown := isUnmodifiedEnterKeyDown(event, w.heldCodes, w.heldKeys)
+	if down && isEnterKeyEvent(event) {
+		w.suppressEnterUp = false
+	} else if !down && isEnterKeyEvent(event) && w.suppressEnterUp {
+		localSuppress = true
+	}
 	if event.Code != 0 {
 		if down {
 			w.heldCodes[event.Code] = true
@@ -291,6 +314,15 @@ func (w *windowsInjector) injectKeyTracked(event Event) error {
 			}
 		}
 	}
+	if localSuppress {
+		suppressKey, _ := resolveLockScreenEnterAction(event, false, &localSuppress, nil)
+		w.suppressEnterUp = localSuppress
+		w.mu.Unlock()
+		if suppressKey {
+			return nil
+		}
+		return injectKey(event)
+	}
 	w.mu.Unlock()
 	if sasCombo {
 		// Release held Ctrl/Alt modifiers before triggering SAS so they do not
@@ -306,6 +338,31 @@ func (w *windowsInjector) injectKeyTracked(event Event) error {
 		// Windows ignores synthesized Ctrl+Alt+Del from SendInput; only SendSAS
 		// from LocalSystem works. Report instead of silently dropping it.
 		return trySendSAS()
+	}
+	if unmodifiedEnterDown && w.lockProbeCache.ShouldTryManualUnlock(
+		currentProcessIsLocalSystem(),
+		w.desktopIsWinlogon.Load(),
+		time.Now(),
+		isSessionLockedForEnter,
+	) {
+		suppressKey, forceDesktopRecheck := resolveLockScreenEnterAction(event, true, &localSuppress, prepareTextInputTileForManualUnlock)
+		if forceDesktopRecheck {
+			capture.WakeDisplay()
+			w.forceDesktopCheck.Store(true)
+		}
+		if suppressKey {
+			w.mu.Lock()
+			if localSuppress {
+				w.suppressEnterUp = true
+			}
+			if event.Code != 0 {
+				delete(w.heldCodes, event.Code)
+			} else if event.Key != "" {
+				delete(w.heldKeys, strings.ToLower(strings.TrimSpace(event.Key)))
+			}
+			w.mu.Unlock()
+			return nil
+		}
 	}
 	return injectKey(event)
 }
@@ -335,6 +392,7 @@ func (w *windowsInjector) Reset() {
 			keys = append(keys, k)
 		}
 		clear(w.heldKeys)
+		w.suppressEnterUp = false
 		w.relAcc.Reset()
 		x, y := w.lastX, w.lastY
 		w.mu.Unlock()

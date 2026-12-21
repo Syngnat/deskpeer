@@ -750,3 +750,87 @@ func TestSecurityCredentialStatusIndicatorsClearInClassicAndN4(t *testing.T) {
 		})
 	}
 }
+
+func TestHostPrivacyCurtainDefaultsOnWhenSupportedAndPersistsDisable(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	prevSupported := privacyCurtainSupported
+	t.Cleanup(func() { privacyCurtainSupported = prevSupported })
+
+	t.Run("missing_policy_supported_defaults_on", func(t *testing.T) {
+		privacyCurtainSupported = func() bool { return true }
+		dir := t.TempDir()
+		policyPath := filepath.Join(dir, "host-policy.json")
+		t.Setenv("DESKPEER_HOST_POLICY_PATH", policyPath)
+
+		a := newSettingsTestApp(appearanceDark)
+		a.autostartLoaded = true
+		a.loadLocalHostPolicy()
+		if !a.hostPrivacyCurtain {
+			t.Fatal("expected hostPrivacyCurtain=true on supported host without policy file")
+		}
+		if !a.buildN4SettingsState().PrivacyCurtainDefault {
+			t.Fatal("expected N4 PrivacyCurtainDefault=true on supported host without policy file")
+		}
+	})
+
+	t.Run("missing_policy_unsupported_stays_off", func(t *testing.T) {
+		privacyCurtainSupported = func() bool { return false }
+		dir := t.TempDir()
+		policyPath := filepath.Join(dir, "host-policy.json")
+		t.Setenv("DESKPEER_HOST_POLICY_PATH", policyPath)
+
+		a := newSettingsTestApp(appearanceDark)
+		a.autostartLoaded = true
+		a.loadLocalHostPolicy()
+		if a.hostPrivacyCurtain {
+			t.Fatal("expected hostPrivacyCurtain=false on unsupported host")
+		}
+		if a.buildN4SettingsState().PrivacyCurtainDefault {
+			t.Fatal("expected N4 PrivacyCurtainDefault=false on unsupported host")
+		}
+	})
+
+	t.Run("legacy_v1_upgrades_and_explicit_disable_persists", func(t *testing.T) {
+		privacyCurtainSupported = func() bool { return true }
+		dir := t.TempDir()
+		policyPath := filepath.Join(dir, "host-policy.json")
+		t.Setenv("DESKPEER_HOST_POLICY_PATH", policyPath)
+		if err := os.WriteFile(policyPath, []byte(`{"version":1,"privacy_curtain":false,"auto_unlock":true}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		a := newSettingsTestApp(appearanceDark)
+		a.loadLocalHostPolicy()
+		if !a.hostPrivacyCurtain || !a.hostAutoUnlock {
+			t.Fatalf("expected legacy v1 upgrade to set curtain=true and preserve autoUnlock=true, got curtain=%v autoUnlock=%v", a.hostPrivacyCurtain, a.hostAutoUnlock)
+		}
+
+		a.setPersistentHostPrivacyCurtain(false)
+		reloaded := newSettingsTestApp(appearanceDark)
+		reloaded.loadLocalHostPolicy()
+		if reloaded.hostPrivacyCurtain {
+			t.Fatal("explicit disable must persist as false across reload")
+		}
+		if !reloaded.hostAutoUnlock {
+			t.Fatal("explicit privacy curtain disable must preserve autoUnlock=true")
+		}
+	})
+
+	t.Run("other_policy_writes_preserve_default_curtain_on_fresh_host", func(t *testing.T) {
+		privacyCurtainSupported = func() bool { return true }
+		dir := t.TempDir()
+		policyPath := filepath.Join(dir, "host-policy.json")
+		t.Setenv("DESKPEER_HOST_POLICY_PATH", policyPath)
+
+		a := newSettingsTestApp(appearanceDark)
+		a.setPersistentHostAutoUnlock(true)
+		a.setPersistentHostDefaultShell("pwsh")
+		got, err := hostsession.LoadPolicy(policyPath)
+		if err != nil {
+			t.Fatalf("LoadPolicy: %v", err)
+		}
+		if !got.PrivacyCurtain || !got.AutoUnlock || got.DefaultShell != "pwsh" {
+			t.Fatalf("expected PrivacyCurtain=true preserved after saving other fields, got %#v", got)
+		}
+	})
+}

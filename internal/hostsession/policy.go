@@ -12,6 +12,12 @@ import (
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
+// PolicyVersion tracks host-policy.json defaults.
+// Version 1 defaulted PrivacyCurtain to false; version 2 defaults PrivacyCurtain
+// to true so new hosts and legacy v1 files auto-enable privacy blackout while
+// preserving explicit v2+ disables.
+const PolicyVersion = 2
+
 // Policy stores persistent local host preferences shared between the desktop
 // settings UI and deskpeer-agent.
 type Policy struct {
@@ -21,6 +27,14 @@ type Policy struct {
 	AutoLockOnDisconnect bool   `json:"auto_lock_on_disconnect,omitempty"`
 	DefaultShell         string `json:"default_shell,omitempty"`
 	UpdatedAt            int64  `json:"updated_at,omitempty"`
+}
+
+// DefaultPolicy returns the default host policy with PrivacyCurtain enabled.
+func DefaultPolicy() Policy {
+	return Policy{
+		Version:        PolicyVersion,
+		PrivacyCurtain: true,
+	}
 }
 
 func PolicyPath() string {
@@ -72,7 +86,7 @@ func LoadPolicy(path string) (Policy, error) {
 		return rErr
 	})
 	if errors.Is(err, os.ErrNotExist) {
-		return Policy{Version: Version}, nil
+		return DefaultPolicy(), nil
 	}
 	if err != nil {
 		return Policy{}, fmt.Errorf("read host policy: %w", err)
@@ -81,8 +95,11 @@ func LoadPolicy(path string) (Policy, error) {
 	if err := json.Unmarshal(data, &policy); err != nil {
 		return Policy{}, fmt.Errorf("decode host policy: %w", err)
 	}
-	if policy.Version == 0 {
-		policy.Version = Version
+	if policy.Version < PolicyVersion && !policy.PrivacyCurtain {
+		policy.PrivacyCurtain = true
+	}
+	if policy.Version < PolicyVersion {
+		policy.Version = PolicyVersion
 	}
 	policy.DefaultShell = strings.ToLower(strings.TrimSpace(policy.DefaultShell))
 	return policy, nil
@@ -92,7 +109,7 @@ func SavePolicy(path string, policy Policy) error {
 	if strings.TrimSpace(path) == "" {
 		return errors.New("host policy path is required")
 	}
-	policy.Version = Version
+	policy.Version = PolicyVersion
 	policy.DefaultShell = strings.ToLower(strings.TrimSpace(policy.DefaultShell))
 	policy.UpdatedAt = time.Now().UTC().Unix()
 	return winlock.WithActiveConsoleUserFS(func() error {

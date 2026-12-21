@@ -119,6 +119,7 @@ func (cs *controllerSession) cockpitSnapshotLocked(as *sessionAgentState) uibrid
 			})
 		}
 	}
+	out.HostFilePicker = cs.hostFilePickerSnapshotLocked(as)
 	return out
 }
 
@@ -161,6 +162,11 @@ func (a *app) buildAgentCockpitActions(cs *controllerSession) uibridge.AgentCock
 		CloseCrossReview:       func() { cs.closeAgentCrossReview() },
 		ToggleReviewFinding:    func(fid string) { cs.toggleReviewFinding(fid) },
 		FixSelectedFindings:    func() { cs.fixSelectedReviewFindings() },
+		OpenHostFilePicker:     func() { cs.openAgentHostFilePicker() },
+		CloseHostFilePicker:    func() { cs.closeAgentHostFilePicker() },
+		BrowseHostFiles:        func(p string, allDisks bool) { cs.browseAgentHostFiles(p, allDisks) },
+		ChangeHostFileQuery:    func(q string) { cs.setAgentHostFileQuery(q) },
+		AttachHostFile:         func(p string) { cs.attachAgentHostFile(p) },
 		EscalateSession:        func(target string) { cs.escalateAgentSession(target) },
 	}
 }

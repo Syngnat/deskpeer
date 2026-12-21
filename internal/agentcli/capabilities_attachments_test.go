@@ -33,10 +33,10 @@ Options:
 		Modes: []string{"workspace-write", "read-only", "full-auto"}, DefaultMode: "full-auto",
 	}
 	ApplyCLICapabilities(&modernAgent, modernCaps)
-	if !reflect.DeepEqual(modernAgent.Modes, []string{"workspace-write", "read-only", "approve-for-me"}) {
+	if !reflect.DeepEqual(modernAgent.Modes, UnifiedAgentModes()) {
 		t.Fatalf("modern codex modes = %#v", modernAgent.Modes)
 	}
-	if modernAgent.DefaultMode != "approve-for-me" {
+	if modernAgent.DefaultMode != ModeApproveForMe {
 		t.Fatalf("modern codex default mode = %q, want approve-for-me", modernAgent.DefaultMode)
 	}
 
@@ -344,8 +344,21 @@ func TestClaudeRealInstalledBinaryProbesAutoMode(t *testing.T) {
 		Modes: []string{"acceptEdits", "plan", "dontAsk", "default"}, DefaultMode: "acceptEdits",
 	}
 	ApplyCLICapabilities(&agent, caps)
-	if caps.ClaudeAutoMode && !containsArg(agent.Modes, "auto") {
-		t.Fatalf("expected claude modes to include auto when probed, got %#v", agent.Modes)
+	if !reflect.DeepEqual(agent.Modes, UnifiedAgentModes()) {
+		t.Fatalf("expected claude modes to expose unified 3-tier shell, got %#v", agent.Modes)
+	}
+	ad, err := AdapterFor(agent)
+	if err != nil {
+		t.Fatalf("AdapterFor(claude): %v", err)
+	}
+	if caps.ClaudeAutoMode {
+		_, args, err := ad.BuildStreamCmd(agent, CommandRequest{Cwd: t.TempDir(), Prompt: "hi", Mode: ModeApproveForMe})
+		if err != nil {
+			t.Fatalf("BuildStreamCmd(approve-for-me): %v", err)
+		}
+		if idx := indexOfArg(args, "--permission-mode"); idx < 0 || idx+1 >= len(args) || args[idx+1] != "auto" {
+			t.Fatalf("expected approve-for-me to pass --permission-mode auto when probed, got %#v", args)
+		}
 	}
 }
 

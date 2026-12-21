@@ -23,6 +23,14 @@ func shouldSendSASOnUnlockAttempt(cadRequired bool, attempt int) bool {
 	return cadRequired || attempt > 0
 }
 
+// shouldSendSASForUnlock extends shouldSendSASOnUnlockAttempt to also trigger
+// Session 0 SendSAS(FALSE) when LogonUI is already on the Winlogon desktop and
+// we switched credential providers (e.g. away from Windows Hello Face to PIN or
+// Password) so LogonUI reloads the newly selected tile.
+func shouldSendSASForUnlock(cadRequired bool, attempt int, switchedProviderOnWinlogon bool) bool {
+	return shouldSendSASOnUnlockAttempt(cadRequired, attempt) || switchedProviderOnWinlogon
+}
+
 // asciiDirectVK maps ASCII digits and Latin letters directly to canonical
 // Windows virtual key codes while accounting for Caps Lock state, avoiding
 // LocalSystem thread keyboard layout / IME quirks from VkKeyScanW.

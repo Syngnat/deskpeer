@@ -7,12 +7,18 @@ struct N4SessionWarningBanner: View {
     let showHint: Bool
     let keyboardOpen: Bool
     let remoteScreenLocked: Bool
+    let remoteSecureDesktopBlocked: Bool
     let keyboardAllowed: Bool
     let onDismiss: () -> Void
     let onRevealPasswordBox: () -> Void
 
     var body: some View {
-        let showLockPill = remoteScreenLocked && keyboardAllowed && !keyboardOpen
+        let showLockPill = RemoteSessionPolicy.shouldShowRemoteScreenLockPrompt(
+            remoteScreenLocked: remoteScreenLocked,
+            keyboardAllowed: keyboardAllowed,
+            keyboardOpen: keyboardOpen,
+            secureDesktopBlocked: remoteSecureDesktopBlocked
+        )
         let hasWarning = warning?.isEmpty == false
         VStack(spacing: 8) {
             if let text = warning, !text.isEmpty {

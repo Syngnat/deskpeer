@@ -114,6 +114,12 @@ func (cs *controllerSession) renderLegacyAgentCockpitPanels(c *ui.Context, p pal
 		renderLegacySideDrawer(c, p, 520, cs.closeAgentCrossReview, func() {
 			cs.renderLegacyAgentReviewPanel(c, p, ck.Review)
 		})
+		return
+	}
+	if ck.HostFilePicker.Open {
+		renderLegacyCenteredModal(c, p, 680, cs.closeAgentHostFilePicker, func() {
+			cs.renderLegacyAgentHostFileModal(c, p, ck.HostFilePicker)
+		})
 	}
 }
 

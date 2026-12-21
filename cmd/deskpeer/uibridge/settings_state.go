@@ -85,6 +85,12 @@ type SettingsState struct {
 	UnlockPasswordInput     string
 	ShowUnlockPassword      bool
 	UnlockCredError         string
+	BiometricUnlockEnabled  bool
+	BiometricAvailable      bool
+	BiometricHasFace        bool
+	BiometricBusy           bool
+	BiometricStatusLabel    string
+	BiometricCanLockNow     bool
 	SettingsStatus          string
 	SettingsError           string
 	HostShells              []ShellOption
@@ -141,6 +147,9 @@ type SettingsActions struct {
 	SetShowUnlockPassword     func(bool)
 	SaveUnlockCredential      func()
 	ClearUnlockCredential     func()
+	SetBiometricUnlock        func(bool)
+	RefreshBiometricStatus    func()
+	LockAppNow                func()
 	CopyFingerprint           func()
 	RefreshMacPermissions     func()
 	OpenMacPermissionSettings func(key string)
@@ -251,6 +260,15 @@ func (a SettingsActions) safe() SettingsActions {
 	}
 	if out.ClearUnlockCredential == nil {
 		out.ClearUnlockCredential = func() {}
+	}
+	if out.SetBiometricUnlock == nil {
+		out.SetBiometricUnlock = func(bool) {}
+	}
+	if out.RefreshBiometricStatus == nil {
+		out.RefreshBiometricStatus = func() {}
+	}
+	if out.LockAppNow == nil {
+		out.LockAppNow = func() {}
 	}
 	if out.CopyFingerprint == nil {
 		out.CopyFingerprint = func() {}

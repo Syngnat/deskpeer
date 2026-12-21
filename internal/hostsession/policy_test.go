@@ -1,6 +1,7 @@
 package hostsession
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -12,8 +13,11 @@ func TestPolicyDefaultsRoundTripAndEnvOverride(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadPolicy missing file: %v", err)
 	}
-	if policy.PrivacyCurtain || policy.AutoUnlock || policy.AutoLockOnDisconnect {
-		t.Fatal("expected PrivacyCurtain, AutoUnlock, and AutoLockOnDisconnect false by default")
+	if !policy.PrivacyCurtain || policy.Version != PolicyVersion {
+		t.Fatalf("expected PrivacyCurtain=true and Version=%d by default, got %#v", PolicyVersion, policy)
+	}
+	if policy.AutoUnlock || policy.AutoLockOnDisconnect {
+		t.Fatalf("expected AutoUnlock and AutoLockOnDisconnect false by default, got %#v", policy)
 	}
 
 	if err := SavePolicy(path, Policy{PrivacyCurtain: true, AutoUnlock: true, AutoLockOnDisconnect: true}); err != nil {
@@ -23,7 +27,7 @@ func TestPolicyDefaultsRoundTripAndEnvOverride(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadPolicy(true): %v", err)
 	}
-	if !loaded.PrivacyCurtain || !loaded.AutoUnlock || !loaded.AutoLockOnDisconnect || loaded.Version != Version || loaded.UpdatedAt <= 0 {
+	if !loaded.PrivacyCurtain || !loaded.AutoUnlock || !loaded.AutoLockOnDisconnect || loaded.Version != PolicyVersion || loaded.UpdatedAt <= 0 {
 		t.Fatalf("loaded = %#v", loaded)
 	}
 
@@ -42,6 +46,50 @@ func TestPolicyDefaultsRoundTripAndEnvOverride(t *testing.T) {
 	t.Setenv("DESKPEER_HOST_POLICY_PATH", custom)
 	if got := PolicyPath(); got != custom {
 		t.Fatalf("PolicyPath() = %q, want %q", got, custom)
+	}
+}
+
+func TestPolicyLegacyV1MigrationAndExplicitV2Disable(t *testing.T) {
+	dir := t.TempDir()
+
+	v1Path := filepath.Join(dir, "v1-policy.json")
+	v1JSON := `{"version":1,"privacy_curtain":false,"auto_unlock":true,"auto_lock_on_disconnect":true,"default_shell":"  PWSH "}`
+	if err := os.WriteFile(v1Path, []byte(v1JSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotV1, err := LoadPolicy(v1Path)
+	if err != nil {
+		t.Fatalf("LoadPolicy(v1): %v", err)
+	}
+	if !gotV1.PrivacyCurtain || gotV1.Version != PolicyVersion {
+		t.Fatalf("expected v1 migration to enable PrivacyCurtain and bump version to %d, got %#v", PolicyVersion, gotV1)
+	}
+	if !gotV1.AutoUnlock || !gotV1.AutoLockOnDisconnect || gotV1.DefaultShell != "pwsh" {
+		t.Fatalf("v1 migration lost fields: %#v", gotV1)
+	}
+
+	v0Path := filepath.Join(dir, "v0-policy.json")
+	if err := os.WriteFile(v0Path, []byte(`{"privacy_curtain":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotV0, err := LoadPolicy(v0Path)
+	if err != nil {
+		t.Fatalf("LoadPolicy(v0): %v", err)
+	}
+	if !gotV0.PrivacyCurtain || gotV0.Version != PolicyVersion {
+		t.Fatalf("expected v0 migration to enable PrivacyCurtain and bump version to %d, got %#v", PolicyVersion, gotV0)
+	}
+
+	v2Path := filepath.Join(dir, "v2-policy.json")
+	if err := SavePolicy(v2Path, Policy{PrivacyCurtain: false, AutoUnlock: true}); err != nil {
+		t.Fatalf("SavePolicy(v2): %v", err)
+	}
+	gotV2, err := LoadPolicy(v2Path)
+	if err != nil {
+		t.Fatalf("LoadPolicy(v2): %v", err)
+	}
+	if gotV2.PrivacyCurtain || !gotV2.AutoUnlock || gotV2.Version != PolicyVersion {
+		t.Fatalf("explicit v2 disable must stay false and preserve AutoUnlock, got %#v", gotV2)
 	}
 }
 

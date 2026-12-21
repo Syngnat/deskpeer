@@ -365,8 +365,6 @@ func (cs *controllerSession) renderLegacyAgentMessageExtras(c *ui.Context, p pal
 			}
 		})
 	}
-	cs.renderLegacyAgentApprovalCards(c, p, m)
-	cs.renderLegacyAgentQuestionCards(c, p, m)
 	for _, art := range m.Artifacts {
 		a := art
 		ic := icons.File

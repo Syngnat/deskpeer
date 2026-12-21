@@ -52,6 +52,7 @@ struct SessionChromeSnapshot: Equatable {
     /// Remote host cursor shape (`"text"` means the pointer is over an input field).
     var remoteCursorShape: String
     var remoteScreenLocked: Bool
+    var remoteSecureDesktopBlocked: Bool
     var headlessMode: Bool
     var shellMode: Bool
     var agentMode: Bool
@@ -83,6 +84,7 @@ struct SessionChromeSnapshot: Equatable {
         self.videoFrameSeen = s.videoFrameSeen
         self.remoteCursorShape = s.remoteCursorShape
         self.remoteScreenLocked = s.remoteScreenLocked
+        self.remoteSecureDesktopBlocked = s.remoteSecureDesktopBlocked
         self.headlessMode = s.headlessMode
         self.shellMode = s.shellMode
         self.agentMode = s.agentMode
@@ -261,6 +263,12 @@ final class SessionAgentStore: ObservableObject {
     }
     func searchWorkspaceFiles(query: String, limit: Int = 30) {
         engine?.searchAgentWorkspaceFiles(query: query, limit: limit)
+    }
+    func browseHostFiles(path: String? = nil, allDisks: Bool = false) {
+        engine?.browseAgentHostFiles(path: path, allDisks: allDisks)
+    }
+    func attachHostFile(_ entry: AgentHostEntry) {
+        engine?.attachAgentHostFile(entry)
     }
     func requestHostSnapshot(monitorId: Int = 0, maxWidth: Int = 1280) {
         engine?.requestAgentHostSnapshot(monitorId: monitorId, maxWidth: maxWidth)

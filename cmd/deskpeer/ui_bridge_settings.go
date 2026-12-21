@@ -18,6 +18,7 @@ import (
 )
 
 func (a *app) buildN4SettingsState() uibridge.SettingsState {
+	bioStatus, bioAvailable := a.biometricStatusSummary()
 	autoStatus, autoErr := a.autostartSnapshot()
 	autoOn := autoErr == nil && strings.TrimSpace(autoStatus) != ""
 	autoHint := tr("Start DeskPeer automatically when signing into your desktop.")
@@ -108,7 +109,7 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		PrivacyCurtainDefault:   a.hostPrivacyCurtain && privacyCurtainSupported(),
 		AutostartEnabled:        autoOn,
 		AutostartStatusText:     autoHint,
-		WinServiceInstalled:     a.winServiceStatus == winlock.ServiceRunning || a.winServiceStatus == winlock.ServiceStopped,
+		WinServiceInstalled:     a.winServiceStatus == winlock.ServiceRunning || a.winServiceStatus == winlock.ServiceStopped || a.winServiceStatus == winlock.ServiceStarting,
 		WinServiceRunning:       a.winServiceStatus == winlock.ServiceRunning,
 		WinServiceBusy:          a.winServiceBusy,
 		WinVDDSupportedOS:       a.winVDDStatus.SupportedOS,
@@ -120,6 +121,12 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		UnlockPasswordInput:     a.unlockPassword,
 		ShowUnlockPassword:      a.showUnlockPassword,
 		UnlockCredError:         a.unlockCredErr,
+		BiometricUnlockEnabled:  a.localPrefs.BiometricUnlock,
+		BiometricAvailable:      bioAvailable,
+		BiometricHasFace:        a.biometricStatus.HasFace,
+		BiometricBusy:           a.biometricBusy,
+		BiometricStatusLabel:    tr(bioStatus),
+		BiometricCanLockNow:     a.localPrefs.BiometricUnlock && a.user.ID != "" && !a.biometricLocked,
 		SettingsStatus:          a.settingsStatus,
 		SettingsError:           a.settingsErr,
 		HostShells:              a.buildBridgeHostShellOptions(),
@@ -229,7 +236,7 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 		},
 		SetPrivacyCurtainDefault: a.setPersistentHostPrivacyCurtain,
 		ToggleAutostart:          a.toggleOSAutostart,
-		InstallWinService:        a.enableWindowsService,
+		InstallWinService:        func() { callStartWindowsServiceElevated(a, false) },
 		UninstallWinService:      a.uninstallWindowsService,
 		InstallWinVDD:            a.installWindowsVDD,
 		UninstallWinVDD:          a.uninstallWindowsVDD,
@@ -238,6 +245,9 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 		SetShowUnlockPassword:    func(v bool) { a.showUnlockPassword = v },
 		SaveUnlockCredential:     a.saveWindowsUnlockCredential,
 		ClearUnlockCredential:    a.clearWindowsUnlockCredential,
+		SetBiometricUnlock:       a.setBiometricUnlockEnabled,
+		RefreshBiometricStatus:   a.refreshBiometricStatusAsync,
+		LockAppNow:               a.lockAppWithBiometric,
 		CopyFingerprint: func() {
 			_ = clipboard.New().Write(clipboard.KindText, []byte(a.localFingerprintShort()))
 			a.showToast(tr("Node fingerprint copied"), badgeSuccess)

@@ -680,3 +680,81 @@ func TestShouldWatchInstanceLockYieldProtectsLocalSystem(t *testing.T) {
 		t.Fatal("LocalSystem signed-in agent must never honor unprivileged .yield notices in user-writable AppData")
 	}
 }
+
+func TestSystemAgentReclaimsLockFromUserModeAndWritesIsSystemTrueMeta(t *testing.T) {
+	idPath := filepath.Join(t.TempDir(), "managed-agent-identity.json")
+	lockPath := instanceLockPath(idPath)
+
+	// 1. Start a user-mode fallback agent holding deskpeer-agent.lock (is_system=false).
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperCooperativeYieldLockHolderProcess$")
+	cmd.Env = append(os.Environ(), "DESKPEER_TEST_COOP_YIELD_IDENTITY="+idPath)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	helperPID := cmd.Process.Pid
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		select {
+		case <-waitCh:
+		case <-time.After(time.Second):
+		}
+	})
+
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatalf("wait user-mode helper ready: %v", err)
+	}
+	if line != fmt.Sprintf("READY %s\n", strconv.Itoa(helperPID)) {
+		t.Fatalf("unexpected helper output %q", line)
+	}
+	beforeMeta := readInstanceLockMeta(lockPath)
+	if beforeMeta.PID != helperPID || beforeMeta.IsSystem {
+		t.Fatalf("expected user-mode lock meta with is_system=false, got %+v", beforeMeta)
+	}
+
+	// 2. Simulate DeskPeerService starting a LocalSystem agent (is_system=true)
+	// with DESKPEER_REPLACE_LOCK_MODE=force: user-mode fallback yields cleanly
+	// and deskpeer-agent.lock.meta records "is_system":true.
+	prevIsSys := agentIsRunningAsSystemFn
+	agentIsRunningAsSystemFn = func() bool { return true }
+	t.Cleanup(func() { agentIsRunningAsSystemFn = prevIsSys })
+
+	releaseSys, err := acquireInstanceLockWithMode(idPath, replaceLockModeForce, nil)
+	if err != nil {
+		t.Fatalf("LocalSystem agent failed to reclaim lock from user-mode fallback: %v", err)
+	}
+	defer releaseSys()
+
+	select {
+	case <-waitCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("user-mode fallback agent did not yield and exit after LocalSystem agent took over")
+	}
+
+	rawMeta, err := os.ReadFile(instanceLockMetaPath(lockPath))
+	if err != nil {
+		t.Fatalf("read lock meta after system handoff: %v", err)
+	}
+	if !json.Valid(rawMeta) {
+		t.Fatalf("invalid lock meta JSON: %s", rawMeta)
+	}
+	afterMeta := readInstanceLockMeta(lockPath)
+	if !afterMeta.IsSystem || afterMeta.PID != os.Getpid() {
+		t.Fatalf("expected LocalSystem lock meta with is_system=true, got %+v (raw=%s)", afterMeta, rawMeta)
+	}
+
+	// 3. Subsequent non-system user-mode agent attempting force replace MUST be
+	// rejected (preserving L-185 LocalSystem lock protection).
+	agentIsRunningAsSystemFn = func() bool { return false }
+	if err := probeInstanceLock(lockPath, replaceLockModeForce, currentExecutableMeta()); !errors.Is(err, errAgentAlreadyRunning) {
+		t.Fatalf("user-mode force probe against LocalSystem holder err = %v, want errAgentAlreadyRunning", err)
+	}
+}
