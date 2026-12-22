@@ -1201,7 +1201,7 @@ jobs:
 
   ios:
     needs: [verify]
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
