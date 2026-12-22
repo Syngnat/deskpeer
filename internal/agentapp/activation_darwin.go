@@ -25,10 +25,12 @@ static void deskpeer_configure_darwin_agent_activation_policy(void) {
 */
 import "C"
 
-// configureAgentBackgroundPolicy pins the macOS host-agent subprocess of the
-// unified DeskPeer.app bundle to NSApplicationActivationPolicyAccessory
-// (identical to LSUIElement=true) so it never spawns a second Dock icon,
-// Cmd+Tab entry, or menu bar even if Apple frameworks touch AppKit.
+// configureAgentBackgroundPolicy initializes AppKit in Accessory policy for the
+// live macOS host-agent process (after instance-lock acquisition). Together
+// with LSUIElement=true in DeskPeer.app/Contents/Info.plist (which prevents
+// LaunchServices from ever birthing --agent processes as Foreground/Dock tiles
+// while the GUI promotes itself to Regular), this ensures NSCursor shape
+// tracking works without creating a Dock icon, Cmd+Tab entry, or menu bar.
 func configureAgentBackgroundPolicy() {
 	C.deskpeer_configure_darwin_agent_activation_policy()
 }

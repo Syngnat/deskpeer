@@ -102,12 +102,22 @@ func legacyAutostartMigrationConfig(goos, status, currentExe string) (string, bo
 		if err != nil {
 			return "", false
 		}
-		execStart := autostart.ExtractSystemdExecStart(string(raw))
+		unitText := string(raw)
+		execStart := autostart.ExtractSystemdExecStart(unitText)
 		if execStart == "" {
 			return "", false
 		}
 		tokens := autostart.SplitCommandLine(execStart)
-		if len(tokens) == 0 || !strings.EqualFold(filepath.Base(tokens[0]), "deskpeer-agent") {
+		if len(tokens) == 0 {
+			return "", false
+		}
+		if autostart.IsEmbeddedAgentExecutable(tokens[0]) {
+			if strings.Contains(unitText, "RestartPreventExitStatus=") {
+				return "", false
+			}
+			return extractAutostartConfigPath(execStart), true
+		}
+		if !strings.EqualFold(filepath.Base(tokens[0]), "deskpeer-agent") {
 			return "", false
 		}
 		// Migrate if the old deskpeer-agent lived in the same desktop install

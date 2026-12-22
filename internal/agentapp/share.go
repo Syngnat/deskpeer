@@ -37,6 +37,8 @@ func runShareOnly(baseURL string) error {
 		return err
 	}
 	defer releaseLock()
+	cleanAgentUpdateLeftoversAsync()
+	configureAgentBackgroundPolicyFn()
 	logger.Info("starting share agent", "url", baseURL)
 	lockPath := instanceLockPath(identityPath())
 	go natmap.Default().WarmUp(context.Background())

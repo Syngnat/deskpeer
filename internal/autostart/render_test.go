@@ -16,6 +16,9 @@ func TestRenderSystemdUnit(t *testing.T) {
 	if !strings.Contains(unit, "WantedBy=default.target") {
 		t.Fatalf("unit = %s", unit)
 	}
+	if !strings.Contains(unit, "RestartPreventExitStatus=3 4") {
+		t.Fatalf("systemd unit missing RestartPreventExitStatus=3 4:\n%s", unit)
+	}
 }
 
 func TestRenderSystemdUnitEscapesPercent(t *testing.T) {
@@ -38,6 +41,7 @@ func TestRenderLaunchdPlist(t *testing.T) {
 		"A&amp;B",
 		"<string>--config</string>",
 		"<string>/Users/a/agent.json</string>",
+		"<key>DESKPEER_LAUNCHD_AGENT</key><string>1</string>",
 		"RunAtLoad",
 	} {
 		if !strings.Contains(plist, want) {

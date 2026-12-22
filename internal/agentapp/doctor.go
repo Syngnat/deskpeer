@@ -58,6 +58,7 @@ func runDoctor(args []string) error {
 	if options.repair && !options.request {
 		return fmt.Errorf("--repair requires --request")
 	}
+	configureAgentBackgroundPolicyFn()
 	repairError := ""
 	if options.repair {
 		snapshot := permission.Check()

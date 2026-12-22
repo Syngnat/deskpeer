@@ -144,6 +144,23 @@ func TestLegacyAutostartMigrationConfigAcrossDesktopPlatforms(t *testing.T) {
 		t.Fatalf("linux desktop migration = (%q, %v)", linCfg, linMigrate)
 	}
 
+	// Unified Linux desktop unit missing RestartPreventExitStatus=3 4 must be refreshed,
+	// while an already-hardened unit must not re-migrate.
+	unhardenedUnit := fmt.Sprintf("[Service]\nExecStart=\"%s\" --agent --config \"/home/u/.config/DeskPeer/agent.json\"\nRestart=on-failure\n", filepath.Join(desktopDir, "deskpeer"))
+	if err := os.WriteFile(unitPath, []byte(unhardenedUnit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, migrate := legacyAutostartMigrationConfig("linux", unitPath, filepath.Join(desktopDir, "deskpeer")); !migrate || cfg != "/home/u/.config/DeskPeer/agent.json" {
+		t.Fatalf("unhardened unified linux unit = (%q, %v), want migration", cfg, migrate)
+	}
+	hardenedUnit := unhardenedUnit + "RestartPreventExitStatus=3 4\n"
+	if err := os.WriteFile(unitPath, []byte(hardenedUnit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, migrate := legacyAutostartMigrationConfig("linux", unitPath, filepath.Join(desktopDir, "deskpeer")); migrate {
+		t.Fatal("already-hardened unified linux unit should not re-migrate")
+	}
+
 	// Independent existing standalone headless /usr/local/bin/deskpeer-agent must NOT be overwritten.
 	standaloneDir := filepath.Join(dir, "standalone")
 	if err := os.MkdirAll(standaloneDir, 0o755); err != nil {

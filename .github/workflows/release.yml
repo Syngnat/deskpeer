@@ -742,6 +742,7 @@ jobs:
               exit 1
             fi
             codesign -d --entitlements - --xml "$app" 2>&1 | grep -F "com.apple.security.device.audio-input"
+            plutil -extract LSUIElement raw "$app/Contents/Info.plist" | grep -Fx "true"
             plutil -extract NSAppSleepDisabled raw "$app/Contents/Info.plist" | grep -Fx "true"
             plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist" | grep -Fx "$VERSION"
             test "$(lipo -archs "$app/Contents/MacOS/DeskPeer")" = "$([ "$arch" = amd64 ] && echo x86_64 || echo arm64)"
