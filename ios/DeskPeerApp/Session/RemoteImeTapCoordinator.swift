@@ -1,5 +1,96 @@
 import DeskPeerCore
 import Foundation
+import UIKit
+
+/// Tracks live iOS keyboard presentation and manages resilient first-responder
+/// transitions for `SystemImeBridgeField` so third-party & system keyboards
+/// recover cleanly if focus is requested during a layout transition or after a
+/// keyboard extension hides itself without resigning first responder.
+final class SystemImeResponderHelper {
+    private(set) var isKeyboardVisible = false
+    private(set) var suppressEndEditing = false
+    private var focusGeneration = 0
+    private var retryScheduled = false
+    private var observers: [NSObjectProtocol] = []
+
+    init() {
+        let center = NotificationCenter.default
+        let willShow = center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.isKeyboardVisible = true
+        }
+        let didShow = center.addObserver(forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.isKeyboardVisible = true
+        }
+        let didHide = center.addObserver(forName: UIResponder.keyboardDidHideNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.isKeyboardVisible = false
+        }
+        observers = [willShow, didShow, didHide]
+    }
+
+    deinit {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func applyFocus(
+        textField: UITextField,
+        wantFocused: Bool,
+        triggerBumped: Bool,
+        onFocusFailed: @escaping () -> Void
+    ) {
+        if !wantFocused {
+            focusGeneration &+= 1
+            retryScheduled = false
+            if textField.isFirstResponder {
+                suppressEndEditing = true
+                textField.resignFirstResponder()
+                suppressEndEditing = false
+            }
+            return
+        }
+        if textField.isFirstResponder {
+            retryScheduled = false
+            guard triggerBumped && !isKeyboardVisible else { return }
+            focusGeneration &+= 1
+            let gen = focusGeneration
+            // Keyboard extension dismissed without resigning first responder:
+            // cycle responder state without clearing SwiftUI's `isFocused` binding.
+            suppressEndEditing = true
+            textField.resignFirstResponder()
+            suppressEndEditing = false
+            if textField.window != nil && textField.becomeFirstResponder() {
+                return
+            }
+            scheduleRetry(textField: textField, gen: gen, onFocusFailed: onFocusFailed)
+            return
+        }
+        if textField.window != nil && textField.becomeFirstResponder() {
+            focusGeneration &+= 1
+            retryScheduled = false
+            return
+        }
+        if retryScheduled && !triggerBumped {
+            return
+        }
+        focusGeneration &+= 1
+        scheduleRetry(textField: textField, gen: focusGeneration, onFocusFailed: onFocusFailed)
+    }
+
+    private func scheduleRetry(textField: UITextField, gen: Int, onFocusFailed: @escaping () -> Void) {
+        retryScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self, weak textField] in
+            guard let self, let textField, self.focusGeneration == gen else { return }
+            self.retryScheduled = false
+            if textField.isFirstResponder {
+                return
+            }
+            if textField.window == nil || !textField.becomeFirstResponder() {
+                onFocusFailed()
+            }
+        }
+    }
+}
 
 /// Main-actor coordinator bridging SwiftUI tap/cursor events to the pure
 /// `RemoteImeAutoTrigger` state machine in `DeskPeerCore`.

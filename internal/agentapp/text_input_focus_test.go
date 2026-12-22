@@ -136,3 +136,19 @@ func TestTextInputFocusProberCoalescesRapidClicksAndCancelsOnClose(t *testing.T)
 		t.Fatalf("sends after cancel = %d, want 1", got)
 	}
 }
+
+func TestDefaultTextFocusProbeDelaysCoverLockScreenTransitionWithinTapWindow(t *testing.T) {
+	if len(defaultTextFocusProbeDelays) < 4 {
+		t.Fatalf("defaultTextFocusProbeDelays len = %d, want >= 4", len(defaultTextFocusProbeDelays))
+	}
+	if defaultTextFocusProbeDelays[0] > 50*time.Millisecond {
+		t.Fatalf("first probe delay = %v, want <= 50ms", defaultTextFocusProbeDelays[0])
+	}
+	var total time.Duration
+	for _, d := range defaultTextFocusProbeDelays {
+		total += d
+	}
+	if total < 700*time.Millisecond || total >= 1100*time.Millisecond {
+		t.Fatalf("cumulative probe delay = %v, want [700ms, 1100ms) inside mobile 1200ms tap window", total)
+	}
+}

@@ -430,6 +430,20 @@ struct MetalVideoView: UIViewRepresentable {
 
         private func registerKeyboardObservers() {
             let center = NotificationCenter.default
+            let willShowObs = center.addObserver(
+                forName: UIResponder.keyboardWillShowNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                self?.handleKeyboardNotification(note, hiding: false)
+            }
+            let didShowObs = center.addObserver(
+                forName: UIResponder.keyboardDidShowNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                self?.handleKeyboardNotification(note, hiding: false)
+            }
             let willChangeObs = center.addObserver(
                 forName: UIResponder.keyboardWillChangeFrameNotification,
                 object: nil,
@@ -458,7 +472,7 @@ struct MetalVideoView: UIViewRepresentable {
             ) { [weak self] note in
                 self?.handleKeyboardNotification(note, hiding: true)
             }
-            keyboardObservers = [willChangeObs, didChangeObs, willHideObs, didHideObs]
+            keyboardObservers = [willShowObs, didShowObs, willChangeObs, didChangeObs, willHideObs, didHideObs]
         }
 
         private func computeCurrentKeyboardOverlap(in view: UIView) -> Double {
@@ -492,7 +506,9 @@ struct MetalVideoView: UIViewRepresentable {
                 return
             }
             let nextOverlap = computeCurrentKeyboardOverlap(in: view)
-            guard abs(nextOverlap - keyboardOverlapHeight) > 0.5 || (nextOverlap > 1.0 && keyboardLiftY < 0.5) else { return }
+            guard abs(nextOverlap - keyboardOverlapHeight) > 0.5
+                || (nextOverlap > 1.0 && keyboardLiftY < 0.5)
+                || (nextOverlap <= 1.0 && keyboardLiftY > 0.5) else { return }
             keyboardOverlapHeight = nextOverlap
             let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
             let rawCurve = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7

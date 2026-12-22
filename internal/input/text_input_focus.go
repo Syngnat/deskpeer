@@ -81,7 +81,12 @@ func classifyUIATextInputFocus(info uiaFocusInfo) bool {
 	if !info.Enabled {
 		return false
 	}
-	if info.HasValueReadOnly && info.ValueReadOnly {
+	// Windows UI Automation returns VARIANT_TRUE as the default value for
+	// UIA_ValueIsReadOnlyPropertyId whenever an element does not implement
+	// ValuePattern (including PasswordBox / LogonUI PIN fields, Electron &
+	// Chromium contenteditable/Monaco editors, Win11 Notepad, and Windows
+	// Terminal). Only honor ValueReadOnly when ValuePattern is available.
+	if info.IsValuePatternAvailable && info.HasValueReadOnly && info.ValueReadOnly {
 		return false
 	}
 	if info.IsPassword {
@@ -110,17 +115,78 @@ func classifyUIATextInputFocus(info uiaFocusInfo) bool {
 	}
 }
 
+type darwinAXFocusInfo struct {
+	AXAvailable           bool
+	Role                  string
+	Subrole               string
+	Enabled               bool
+	ValueSettable         bool
+	SelectedTextSettable  bool
+	SelectedRangeSettable bool
+	Editable              bool
+	SecureInputEnabled    bool
+	InTerminalApp         bool
+}
+
+func isDarwinTerminalBundleID(bundleID string) bool {
+	switch strings.ToLower(strings.TrimSpace(bundleID)) {
+	case "com.apple.terminal",
+		"com.googlecode.iterm2",
+		"dev.warp.warp-stable",
+		"com.mitchellh.ghostty",
+		"net.kovidgoyal.kitty",
+		"org.alacritty",
+		"com.github.wez.wezterm",
+		"co.zeit.hyper",
+		"com.raphaelamorim.rio":
+		return true
+	default:
+		return false
+	}
+}
+
+// classifyDarwinAXFocusInfo decides whether a focused macOS Accessibility
+// element (or lock-screen / secure password prompt when AX is unavailable)
+// accepts live text entry.
+func classifyDarwinAXFocusInfo(info darwinAXFocusInfo) bool {
+	if !info.AXAvailable {
+		// macOS lock screen (loginwindow) and secure password sheets do not
+		// expose an AX focused element to user-session agents, but do activate
+		// Secure Event Input while the password box has focus.
+		return info.SecureInputEnabled
+	}
+	if !info.Enabled {
+		return false
+	}
+	role := strings.TrimSpace(info.Role)
+	subrole := strings.TrimSpace(info.Subrole)
+	switch role {
+	case "AXTextField", "AXTextArea", "AXSearchField":
+		if info.Editable || info.ValueSettable || info.SelectedTextSettable || subrole == "AXSecureTextField" {
+			return true
+		}
+		if role == "AXTextArea" && info.InTerminalApp {
+			return true
+		}
+		return info.SecureInputEnabled
+	case "AXComboBox":
+		return info.Editable || info.ValueSettable || info.SelectedTextSettable
+	case "AXWebArea", "AXGroup":
+		return info.Editable || info.SelectedTextSettable
+	default:
+		return info.Editable || info.SelectedTextSettable
+	}
+}
+
 // classifyDarwinAXFocus decides whether a focused macOS Accessibility element
 // accepts live text entry.
 func classifyDarwinAXFocus(role, subrole string, valueSettable, editable bool) bool {
-	switch strings.TrimSpace(role) {
-	case "AXTextField", "AXTextArea", "AXSearchField":
-		return editable || valueSettable || strings.TrimSpace(subrole) == "AXSecureTextField"
-	case "AXComboBox":
-		return editable || valueSettable
-	case "AXWebArea", "AXGroup":
-		return editable
-	default:
-		return editable
-	}
+	return classifyDarwinAXFocusInfo(darwinAXFocusInfo{
+		AXAvailable:   true,
+		Role:          role,
+		Subrole:       subrole,
+		Enabled:       true,
+		ValueSettable: valueSettable,
+		Editable:      editable,
+	})
 }

@@ -102,6 +102,54 @@ func TestClassifyUIATextInputFocus(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "Windows PasswordBox and LogonUI PIN omit ValuePattern so UIA ValueIsReadOnly defaults true",
+			info: uiaFocusInfo{
+				ControlType:             uiaControlTypeEdit,
+				Enabled:                 true,
+				IsPassword:              true,
+				IsValuePatternAvailable: false,
+				HasValueReadOnly:        true,
+				ValueReadOnly:           true,
+			},
+			want: true,
+		},
+		{
+			name: "Electron or Win11 Notepad Document without ValuePattern ignores UIA default ValueIsReadOnly true",
+			info: uiaFocusInfo{
+				ControlType:                uiaControlTypeDocument,
+				Enabled:                    true,
+				IsTextEditPatternAvailable: true,
+				IsValuePatternAvailable:    false,
+				HasValueReadOnly:           true,
+				ValueReadOnly:              true,
+			},
+			want: true,
+		},
+		{
+			name: "Chrome or Electron Edit without ValuePattern ignores UIA default ValueIsReadOnly true",
+			info: uiaFocusInfo{
+				ControlType:             uiaControlTypeEdit,
+				Enabled:                 true,
+				IsValuePatternAvailable: false,
+				HasValueReadOnly:        true,
+				ValueReadOnly:           true,
+			},
+			want: true,
+		},
+		{
+			name: "Windows Terminal TermControl without ValuePattern ignores UIA default ValueIsReadOnly true",
+			info: uiaFocusInfo{
+				ControlType:             uiaControlTypeDocument,
+				Enabled:                 true,
+				IsTextPatternAvailable:  true,
+				IsValuePatternAvailable: false,
+				HasValueReadOnly:        true,
+				ValueReadOnly:           true,
+				InTerminalWindow:        true,
+			},
+			want: true,
+		},
+		{
 			name: "read-only web page Document rejected (no false positive on webpage tap)",
 			info: uiaFocusInfo{ControlType: uiaControlTypeDocument, Enabled: true, IsTextPatternAvailable: true},
 			want: false,
@@ -178,5 +226,68 @@ func TestClassifyDarwinAXFocus(t *testing.T) {
 	}
 	if classifyDarwinAXFocus("AXButton", "", false, false) {
 		t.Fatal("AXButton must not be recognized")
+	}
+}
+
+func TestClassifyDarwinAXFocusInfoExtended(t *testing.T) {
+	cases := []struct {
+		name string
+		info darwinAXFocusInfo
+		want bool
+	}{
+		{
+			name: "macOS lock screen loginwindow falls back to SecureEventInput when AX unavailable",
+			info: darwinAXFocusInfo{AXAvailable: false, SecureInputEnabled: true},
+			want: true,
+		},
+		{
+			name: "AX unavailable without SecureEventInput is not focused text",
+			info: darwinAXFocusInfo{AXAvailable: false, SecureInputEnabled: false},
+			want: false,
+		},
+		{
+			name: "AXButton stays rejected even while SecureEventInput is enabled",
+			info: darwinAXFocusInfo{AXAvailable: true, Role: "AXButton", Enabled: true, SecureInputEnabled: true},
+			want: false,
+		},
+		{
+			name: "disabled AXTextField is rejected",
+			info: darwinAXFocusInfo{AXAvailable: true, Role: "AXTextField", Enabled: false, ValueSettable: true, Editable: true},
+			want: false,
+		},
+		{
+			name: "Terminal.app AXTextArea without settable AXValue is recognized",
+			info: darwinAXFocusInfo{AXAvailable: true, Role: "AXTextArea", Enabled: true, SelectedRangeSettable: true, InTerminalApp: true},
+			want: true,
+		},
+		{
+			name: "read-only AXTextArea outside terminal is rejected",
+			info: darwinAXFocusInfo{AXAvailable: true, Role: "AXTextArea", Enabled: true, SelectedRangeSettable: true, InTerminalApp: false},
+			want: false,
+		},
+		{
+			name: "WebKit/Safari editable field via settable AXSelectedText is recognized",
+			info: darwinAXFocusInfo{AXAvailable: true, Role: "AXGroup", Enabled: true, SelectedTextSettable: true},
+			want: true,
+		},
+		{
+			name: "macOS password AXTextField under SecureEventInput without settable AXValue is recognized",
+			info: darwinAXFocusInfo{AXAvailable: true, Role: "AXTextField", Enabled: true, SecureInputEnabled: true},
+			want: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyDarwinAXFocusInfo(tc.info); got != tc.want {
+				t.Fatalf("classifyDarwinAXFocusInfo(%+v) = %v, want %v", tc.info, got, tc.want)
+			}
+		})
+	}
+	if !isDarwinTerminalBundleID("com.apple.Terminal") || !isDarwinTerminalBundleID("com.googlecode.iterm2") {
+		t.Fatal("expected macOS Terminal and iTerm2 bundle IDs to be recognized")
+	}
+	if isDarwinTerminalBundleID("com.apple.finder") {
+		t.Fatal("Finder must not be treated as a terminal")
 	}
 }

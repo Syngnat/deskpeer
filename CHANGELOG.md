@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.47
+
+### 中文
+
+- **修复**：修复 iOS 与 Android 控制 Windows / macOS 时，直接点击密码框或输入框无法自动弹出手机键盘的问题。
+- **修复**：修复切换系统键盘、微信、搜狗、Gboard 等不同手机输入法时键盘无法呼出或切换瞬间自动收起的问题。
+
+#### 技术细节
+
+- Windows / macOS 宿主机文本焦点探测修复（`L-197`）：`internal/input/text_input_focus.go` 与 `internal/input/text_input_focus_windows.go` 改为仅在 `IsValuePatternAvailable == true` 时通过 `GetCurrentPropertyValueEx(..., ignoreDefaultValue=TRUE)` 读取 `UIA_ValueIsReadOnlyPropertyId`，消除无 `ValuePattern` 控件（Windows `PasswordBox` / `LogonUI` PIN 框、Electron、Chrome `contenteditable`、Win11 记事本、Windows Terminal）返回 UIA 默认 `VARIANT_TRUE` 导致的漏检，并在 `GetGUIThreadInfo` 失败时立即重附着活动输入桌面；`internal/input/text_input_focus_darwin.go` 补充无 AX 时的 `IsSecureEventInputEnabled()` 锁屏密码回退、`AXManualAccessibility`/`AXEnhancedUserInterface` 惰性无障碍树唤醒及终端/可编辑选区识别；`internal/agentapp/text_input_focus.go` 将点击后焦点探测窗延长至累计 `750ms` 以覆盖锁屏壁纸滑开动画。
+- Android 端系统 IME 桥接加固：`SystemImeBridge.kt` 将 `RemoteImeEditText.alpha` 调至 `0.01f`，结合 `onAttachedToWindow`/`onWindowFocusChanged`、`imm.restartInput`、`showSoftInput`、`WindowCompat.getInsetsController(...).show(WindowInsetsCompat.Type.ime())` 与单次 `140ms` 重试；`RemoteImeAutoTriggerUi.kt` 对 `WindowInsets.ime == 0` 降沿增加 `250ms` 防抖，避免切换输入法或重连输入时的瞬态 0-inset 帧拆毁键盘桥接。
+- iOS 端系统 IME 桥接与视口上移加固：移除 `N4SessionView.swift` 外层叠加在 `SystemImeBridgeField` 上的 `.opacity(0.01)`（此前叠加 `field.alpha=0.015` 跌破 UIKit `0.01` 隐藏阈值），将 `field.alpha` 提至 `0.02`；`RemoteImeTapCoordinator.swift` 与 `SessionView.swift` 新增 `SystemImeResponderHelper` 跟踪键盘实际可见态，在第三方键盘自行隐藏却滞留第一响应者时无抖动循环重获焦点、失败 `80ms` 重试并兜底复位 `isFocused = false`；`MetalVideoView.swift` 补齐 `keyboardWillShowNotification`/`keyboardDidShowNotification` 观察及残余 `keyboardLiftY` 清零守卫。
+
+### English
+
+- **Fixed**: Fixed tapping password boxes or text inputs on Windows and macOS hosts from iOS or Android failing to pop up the mobile keyboard.
+- **Fixed**: Fixed system keyboards and third-party mobile IMEs (WeChat, Sogou, Gboard, OEM keyboards) failing to open or dismissing mid-switch.
+
+#### Technical Details
+
+- Windows and macOS host text-focus probe fixes (`L-197`): updated `internal/input/text_input_focus.go` and `internal/input/text_input_focus_windows.go` to read `UIA_ValueIsReadOnlyPropertyId` only when `IsValuePatternAvailable` is true via `GetCurrentPropertyValueEx(..., ignoreDefaultValue=TRUE)`, eliminating false rejections caused by UIA's `VARIANT_TRUE` default on `PasswordBox` / `LogonUI` PIN fields, Electron, Chrome contenteditable, Win11 Notepad, and Windows Terminal, and immediately re-attaching the active input desktop when `GetGUIThreadInfo` fails; updated `internal/input/text_input_focus_darwin.go` with `IsSecureEventInputEnabled()` fallback on lock screens, `AXManualAccessibility`/`AXEnhancedUserInterface` lazy AX wakeup, and terminal/selection-editable recognition; extended post-click probing in `internal/agentapp/text_input_focus.go` to `750ms` cumulative for lock-screen slide-up animations.
+- Android system IME bridge hardening: raised `RemoteImeEditText.alpha` to `0.01f` in `SystemImeBridge.kt` and coordinated `onAttachedToWindow`/`onWindowFocusChanged`, `imm.restartInput`, `showSoftInput`, `WindowCompat.getInsetsController(...).show(WindowInsetsCompat.Type.ime())`, and a bounded `140ms` retry; added a `250ms` `WindowInsets.ime == 0` dismiss debounce in `RemoteImeAutoTriggerUi.kt` so transient zero-inset frames during IME switching do not tear down the bridge.
+- iOS system IME bridge and viewport lift hardening: removed redundant `.opacity(0.01)` stacked on `SystemImeBridgeField` in `N4SessionView.swift` (which pushed effective alpha to `0.00015 < 0.01`) and raised `field.alpha` to `0.02`; added `SystemImeResponderHelper` in `RemoteImeTapCoordinator.swift` / `SessionView.swift` to track live keyboard visibility, cycle stale first responders without clearing bindings, retry focus after `80ms`, and reset `isFocused = false` on failure; added `keyboardWillShowNotification`/`keyboardDidShowNotification` observers and residual `keyboardLiftY` cleanup in `MetalVideoView.swift`.
+
 ## 0.1.46
 
 ### 中文

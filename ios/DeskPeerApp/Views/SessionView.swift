@@ -2381,6 +2381,9 @@ struct SystemImeBridgeField: UIViewRepresentable {
         field.autocorrectionType = directInput ? .no : .default
         field.autocapitalizationType = .none
         field.spellCheckingType = directInput ? .no : .default
+        field.smartQuotesType = .no
+        field.smartDashesType = .no
+        field.smartInsertDeleteType = .no
         field.returnKeyType = .default
         field.enablesReturnKeyAutomatically = false
         field.inputAssistantItem.leadingBarButtonGroups = []
@@ -2388,7 +2391,7 @@ struct SystemImeBridgeField: UIViewRepresentable {
         field.tintColor = .clear
         field.textColor = .clear
         field.backgroundColor = .clear
-        field.alpha = 0.015
+        field.alpha = 0.02
         field.onBackspace = {
             context.coordinator.parent.onSpecialKey("backspace")
         }
@@ -2412,18 +2415,26 @@ struct SystemImeBridgeField: UIViewRepresentable {
         }
         let triggerBumped = context.coordinator.lastFocusTrigger != focusTrigger
         context.coordinator.lastFocusTrigger = focusTrigger
+        let coordinator = context.coordinator
+        let wantFocused = isFocused
         DispatchQueue.main.async {
-            if isFocused && (!uiView.isFirstResponder || triggerBumped) {
-                uiView.becomeFirstResponder()
-            } else if !isFocused && uiView.isFirstResponder {
-                uiView.resignFirstResponder()
-            }
+            coordinator.responderHelper.applyFocus(
+                textField: uiView,
+                wantFocused: wantFocused,
+                triggerBumped: triggerBumped,
+                onFocusFailed: {
+                    if coordinator.parent.isFocused {
+                        coordinator.parent.isFocused = false
+                    }
+                }
+            )
         }
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: SystemImeBridgeField
         var lastFocusTrigger: Int = 0
+        let responderHelper = SystemImeResponderHelper()
         private var isClearingText = false
         private var didBecomeActive = false
         private var wasComposing = false
@@ -2441,6 +2452,7 @@ struct SystemImeBridgeField: UIViewRepresentable {
             guard didBecomeActive else { return }
             didBecomeActive = false
             wasComposing = false
+            if responderHelper.suppressEndEditing { return }
             if parent.isFocused {
                 DispatchQueue.main.async {
                     self.parent.isFocused = false
