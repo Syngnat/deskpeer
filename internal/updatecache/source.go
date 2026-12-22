@@ -16,8 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/egoist/mygo/netproxy"
 )
 
 // DefaultUpdatesRepo is the GitHub repository hosting signed DeskPeer desktop updates.
@@ -306,7 +304,7 @@ func newBulkDownloadTransport() *http.Transport {
 		FallbackDelay: 250 * time.Millisecond,
 	}
 	return &http.Transport{
-		Proxy:                 newCachedProxyFunc(netproxy.Proxy, defaultProxyCacheTTL),
+		Proxy:                 newCachedProxyFunc(resolveSystemProxy, defaultProxyCacheTTL),
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     false,
 		TLSNextProto:          make(map[string]func(string, *tls.Conn) http.RoundTripper),
@@ -320,6 +318,11 @@ func newBulkDownloadTransport() *http.Transport {
 		ReadBufferSize:        diskBufferSize,
 		WriteBufferSize:       64 << 10,
 	}
+}
+
+type proxyCacheKey struct {
+	gen    uint64
+	origin string
 }
 
 type proxyCacheEntry struct {
@@ -338,8 +341,8 @@ func newCachedProxyFunc(base func(*http.Request) (*url.URL, error), ttl time.Dur
 		return nil
 	}
 	var mu sync.Mutex
-	entries := make(map[string]proxyCacheEntry)
-	inflight := make(map[string]*proxyLookupFlight)
+	entries := make(map[proxyCacheKey]proxyCacheEntry)
+	inflight := make(map[proxyCacheKey]*proxyLookupFlight)
 
 	return func(req *http.Request) (*url.URL, error) {
 		if req == nil || req.URL == nil {
@@ -348,7 +351,10 @@ func newCachedProxyFunc(base func(*http.Request) (*url.URL, error), ttl time.Dur
 		if isLoopback(req.URL.Hostname()) {
 			return nil, nil
 		}
-		key := req.URL.Scheme + "://" + req.URL.Host
+		key := proxyCacheKey{
+			gen:    currentSystemProxyGen(),
+			origin: req.URL.Scheme + "://" + req.URL.Host,
+		}
 		now := time.Now()
 
 		mu.Lock()

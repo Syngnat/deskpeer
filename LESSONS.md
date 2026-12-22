@@ -1930,6 +1930,16 @@
 - **Seen**：1×（2026-12-22；关联 `L-179`）
 - **正确做法**：所有“远端输入焦点感知”都要区分桌面光标呈现（`cursor.shape`，必须保持 OS 真实形态）与移动端软键盘唤起（`input.text_focus`，由点击触发的 OS 原生焦点/UIA/AX 确认信号），并将 Windows COM/Win32 判定拆出纯 Go 分类器实现全平台单测覆盖与 `CGO_ENABLED=0` 交叉校验。
 
+### L-196 独立 Linux `deskpeer-agent` 即使设置 `CGO_ENABLED=0`，只要间接导入 `github.com/ebitengine/purego` 就会被强制生成 glibc 动态链接 ELF 并在 OpenWrt/musl 上变砖
+
+- **规则**：
+  1. **共享更新包 `internal/updatecache` 与无界面 `cmd/deskpeer-agent` 严禁直接或间接导入 `github.com/egoist/mygo/...` 或 `github.com/ebitengine/purego/...`**（由 `internal/repoguard/workflow_contract_test.go` 的 `TestUpdateCacheDoesNotImportMyGoOrPurego` 与 `TestStandaloneLinuxAgentDepsExcludeMyGoAndPurego` 共同守卫）：系统代理探测通过 `updatecache.SetSystemProxyFunc`（带 `systemProxyGen` 即时失效缓存）依赖倒置注入——仅桌面端 `cmd/deskpeer/update_controller.go` 在 `init()` 中注入 `netproxy.Proxy`（保留 Windows WPAD / macOS / Linux GIO 体验），无界面与 OpenWrt 包默认使用标准库 `http.ProxyFromEnvironment`。
+  2. **静态 Linux ELF 校验必须显式拦截非 `ET_EXEC`、`PT_INTERP`、`PT_DYNAMIC` 与 `ImportedLibraries()`，安装脚本替换前必须做可执行冒烟**：`internal/updatecache/selfupdate_agent.go` 的 `validateLinuxAgentELFFile`（被 `tools/sign-agent-update` 与端侧自更新共同调用）、`.github/workflows/ci.yml`（`test`/`vet` 含 `./tools/...`、`cross-build`）和 `.github/workflows/release.yml`（`linux-agent`）均必须以无管道 SIGPIPE 的 here-string 校验 `deskpeer-agent`（`amd64` 与 `arm64`）不含 `github.com/ebitengine/purego` 且 `readelf -lW` 无 `INTERP`/`DYNAMIC` 段；`deploy/linux-agent/install-openwrt.sh` 在 `mv` 替换前须先执行 `${BIN_DST}.new status --json` 冒烟并在启动后核验 `$INIT_DST running`。
+- **原因**：`internal/agentapp` 引入 `internal/updatecache` 后，`proxy.go`/`source.go` 直接导入了 `github.com/egoist/mygo/netproxy`；后者 `system_linux.go`（`linux && !android && (amd64 || arm64)`）导入了 `github.com/ebitengine/purego` 调用 `libgio-2.0.so.0`。因 `purego/internal/fakecgo` 含 `//go:cgo_import_dynamic`，Go 即使在 `CGO_ENABLED=0` 下仍会把产物生成为依赖 `/lib/ld-linux-aarch64.so.1`、`libdl.so.2`、`libpthread.so.0`、`libc.so.6` 的动态链接 ELF（体积从 14.8 MB 涨至 20.5 MB）。在 `ubuntu-latest`（glibc）上运行 `status --json` 无法察觉，发布到 OpenWrt / iStoreOS / ImmortalWRT（musl libc，仅 `/lib/ld-musl-aarch64.so.1`）后直接报 `ash: /usr/bin/deskpeer-agent: not found`。
+- **证据**：2026-12-22 软路由 `ImmortalWRT 6.12.79 aarch64` 升级官方 `v0.1.44`（`deskpeer-agent-0.1.44-linux-arm64.tar.gz`）启动失败，`ldd` 报依赖 `/lib/ld-linux-aarch64.so.1`/`libc.so.6`；核验 `v0.1.42`（20.3 MB）、`v0.1.43`（20.5 MB）、`v0.1.44`（20.5 MB）均含 `purego`/`mygo`（`go mod why -m github.com/ebitengine/purego` 指向 `internal/updatecache -> github.com/egoist/mygo/netproxy -> github.com/ebitengine/purego`）；新增 `TestUpdateCacheDoesNotImportMyGoOrPurego`、`TestStaticLinuxAgentWorkflowContracts`、动态 ELF 拒绝单测与签名工具单测（旧代码均真实 FAIL）。
+- **Seen**：1×（2026-12-22）
+- **正确做法**：任何标称“纯静态 / musl 兼容”的 Go 二进制必须同时在依赖层禁掉 `purego`/桌面 UI 包并在产物层校验零 `PT_INTERP`/`PT_DYNAMIC`，不能只看 `CGO_ENABLED=0` 环境变量或仅在 glibc runner 上冒烟。
+
 
 
 

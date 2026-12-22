@@ -338,10 +338,27 @@ trap cleanup EXIT INT TERM
 LUCI_SRC=""
 LUCI_INSTALLED=0
 
+verify_staged_binary() {
+	cand="$1"
+	if ! HOME="$CFG_DIR" \
+		XDG_CONFIG_HOME="$CFG_DIR" \
+		DESKPEER_SESSION_PATH="$SESSION_FILE" \
+		DESKPEER_IDENTITY_PATH="$IDENTITY_FILE" \
+		"$cand" status --json >/dev/null 2>&1; then
+		echo "error: staged deskpeer-agent binary cannot execute on this router (possible libc/architecture mismatch); preserving existing installation" >&2
+		rm -f "$cand"
+		if [ -x "$BIN_DST" ] && [ -x "$INIT_DST" ] && [ -s "$SESSION_FILE" ]; then
+			"$INIT_DST" start >/dev/null 2>&1 || true
+		fi
+		exit 1
+	fi
+}
+
 if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/deskpeer-agent" ]; then
 	echo "==> Installing local deskpeer-agent binary from ${SCRIPT_DIR}..."
 	cp "${SCRIPT_DIR}/deskpeer-agent" "${BIN_DST}.new"
 	chmod 0755 "${BIN_DST}.new"
+	verify_staged_binary "${BIN_DST}.new"
 	mv "${BIN_DST}.new" "$BIN_DST"
 	if [ -d "${SCRIPT_DIR}/luci" ]; then
 		LUCI_SRC="${SCRIPT_DIR}/luci"
@@ -398,6 +415,7 @@ else
 	# Stage on target filesystem before atomic rename to avoid cross-FS ETXTBSY while rpcd/LuCI polls.
 	cp "${TMP_DIR}/${MEMBER_BIN}" "${BIN_DST}.new"
 	chmod 0755 "${BIN_DST}.new"
+	verify_staged_binary "${BIN_DST}.new"
 	mv "${BIN_DST}.new" "$BIN_DST"
 	if [ -f "${TMP_DIR}/${MEMBER_LUCI}/overview.js" ]; then
 		LUCI_SRC="${TMP_DIR}/${MEMBER_LUCI}"
@@ -464,6 +482,10 @@ if [ -s "$SESSION_FILE" ]; then
 	"$INIT_DST" enable
 	"$INIT_DST" restart 2>/dev/null || "$INIT_DST" start
 	sleep 2
+	if ! "$INIT_DST" running >/dev/null 2>&1; then
+		echo "error: deskpeer-wol service is not running after start; inspect ${LOG_FILE}" >&2
+		exit 1
+	fi
 	echo
 	echo "DeskPeer Wake-on-LAN gateway is running!"
 	if [ "$LUCI_INSTALLED" = "1" ]; then

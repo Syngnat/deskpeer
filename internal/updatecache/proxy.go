@@ -13,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/egoist/mygo/netproxy"
 )
 
 const (
@@ -176,7 +174,7 @@ func ProxyFunc(cfg ProxyConfig) (func(*http.Request) (*url.URL, error), error) {
 		}
 		return http.ProxyURL(u), nil
 	default:
-		return newCachedProxyFunc(netproxy.Proxy, defaultProxyCacheTTL), nil
+		return newCachedProxyFunc(resolveSystemProxy, defaultProxyCacheTTL), nil
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -154,5 +155,43 @@ func TestResumableSourceManualProxyLiveSwitchAndRedaction(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), proxyPass) {
 		t.Fatalf("TestProxy error leaked password: %v", err)
+	}
+}
+
+func TestSetSystemProxyFuncDefaultsToEnvAndRestores(t *testing.T) {
+	t.Cleanup(func() { SetSystemProxyFunc(nil) })
+
+	SetSystemProxyFunc(nil)
+	fn, err := ProxyFunc(ProxyConfig{Mode: ProxyModeSystem})
+	if err != nil {
+		t.Fatalf("ProxyFunc(system): %v", err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://example.com/manifest.json", nil)
+	wantDefault, wantErr := http.ProxyFromEnvironment(req)
+	got, err := fn(req)
+	if (err == nil) != (wantErr == nil) || (got == nil) != (wantDefault == nil) || (got != nil && got.String() != wantDefault.String()) {
+		t.Fatalf("default system proxy = (%v, %v), want http.ProxyFromEnvironment (%v, %v)", got, err, wantDefault, wantErr)
+	}
+
+	var calls atomic.Int32
+	SetSystemProxyFunc(func(r *http.Request) (*url.URL, error) {
+		calls.Add(1)
+		return url.Parse("http://127.0.0.1:9900")
+	})
+	// Same URL must immediately observe the new resolver (not stale 60s cache)
+	// and cache subsequent hits within the same generation.
+	got, err = fn(req)
+	if err != nil || got == nil || got.Host != "127.0.0.1:9900" || calls.Load() != 1 {
+		t.Fatalf("injected system proxy = (%v, %v, calls=%d), want 127.0.0.1:9900 / 1", got, err, calls.Load())
+	}
+	got, err = fn(req)
+	if err != nil || got == nil || got.Host != "127.0.0.1:9900" || calls.Load() != 1 {
+		t.Fatalf("cached injected system proxy = (%v, %v, calls=%d), want 127.0.0.1:9900 / 1", got, err, calls.Load())
+	}
+
+	SetSystemProxyFunc(nil)
+	got, err = fn(req)
+	if (err == nil) != (wantErr == nil) || (got == nil) != (wantDefault == nil) || (got != nil && got.String() != wantDefault.String()) || calls.Load() != 1 {
+		t.Fatalf("restored system proxy = (%v, %v, calls=%d), want (%v, %v, calls=1)", got, err, calls.Load(), wantDefault, wantErr)
 	}
 }
