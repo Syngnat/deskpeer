@@ -790,6 +790,14 @@ class ProtocolModelsTest {
         assertEquals(Wire.CONTROL_CLIPBOARD_FILES_READY, ready.type)
         assertEquals("batch-1", ready.clipboardBatchId)
         assertEquals(true, ready.enabled)
+
+        val applied = Wire.json.decodeFromString<ControlMessage>(
+            """{"type":"clipboard.applied","clipboard_hash":"abcd1234","enabled":true}""",
+        )
+        assertEquals(Wire.CONTROL_CLIPBOARD_APPLIED, applied.type)
+        assertEquals("abcd1234", applied.clipboardHash)
+        assertEquals(true, applied.enabled)
+        assertEquals(null, ready.clipboardHash)
     }
 
     @Test fun hostVideoStatsControlMessageDecodesFullAndOmitEmpty() {

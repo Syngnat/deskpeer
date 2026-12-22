@@ -21,6 +21,7 @@ const (
 	ControlMonitors              ControlType = "monitors"
 	ControlSelectMonitor         ControlType = "monitor.select"
 	ControlClipboardState        ControlType = "clipboard.state"
+	ControlClipboardApplied      ControlType = "clipboard.applied"
 	ControlClipboardFilesOffer   ControlType = "clipboard.files.offer"
 	ControlClipboardFilesPrepare ControlType = "clipboard.files.prepare"
 	ControlClipboardFilesAccept  ControlType = "clipboard.files.accept"
@@ -176,6 +177,7 @@ type ControlMessage struct {
 	FileCount        int                     `json:"file_count,omitempty"`
 	ClipboardOfferID string                  `json:"clipboard_offer_id,omitempty"`
 	ClipboardBatchID string                  `json:"clipboard_batch_id,omitempty"`
+	ClipboardHash    string                  `json:"clipboard_hash,omitempty"`
 	ClipboardFiles   []ClipboardFileMeta     `json:"clipboard_files,omitempty"`
 	Permissions      *Permissions            `json:"permissions,omitempty"`
 	Action           string                  `json:"action,omitempty"`

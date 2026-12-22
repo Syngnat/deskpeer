@@ -1,6 +1,7 @@
 package agentapp
 
 import (
+	"encoding/hex"
 	"errors"
 	"runtime"
 	"time"
@@ -204,6 +205,19 @@ func (s *liveSession) pollClipboardOnce(backend clipboard.Backend, counter clipb
 	s.clipboardMu.Unlock()
 }
 
+func (s *liveSession) sendClipboardApplied(sum [32]byte, ok bool) {
+	control := s.controlChannel()
+	if control == nil {
+		return
+	}
+	en := ok
+	_ = session.SendControl(control, protocol.ControlMessage{
+		Type:          protocol.ControlClipboardApplied,
+		ClipboardHash: hex.EncodeToString(sum[:]),
+		Enabled:       &en,
+	})
+}
+
 func (s *liveSession) handleClipboardWithBackend(data []byte, backend clipboard.Backend) {
 	if backend == nil || s.agentOnly || s.shellOnly || s.filesOnly || !s.currentPermissions().Clipboard || !s.clipboardEnabled.Load() {
 		return
@@ -216,10 +230,13 @@ func (s *liveSession) handleClipboardWithBackend(data []byte, backend clipboard.
 	if err := clipboard.ValidateWire(kind, payload); err != nil {
 		return
 	}
+	sum := clipboardHash(kind, payload)
 	s.clipboardMu.Lock()
-	s.clipboardHash = clipboardHash(kind, payload)
+	s.clipboardHash = sum
 	s.clipboardMu.Unlock()
-	if err := backend.Write(kind, payload); err != nil && s.agent != nil && s.agent.log != nil {
+	err := backend.Write(kind, payload)
+	if err != nil && s.agent != nil && s.agent.log != nil {
 		s.agent.log.Debug("clipboard write", "err", err)
 	}
+	s.sendClipboardApplied(sum, err == nil)
 }
