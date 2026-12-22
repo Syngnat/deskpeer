@@ -15,7 +15,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: 'gradle'
+      - uses: gradle/actions/setup-gradle@v4
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
@@ -48,6 +48,7 @@ jobs:
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/deskpeer-release.jks"
       - name: Build signed universal APK
         env:
+          DESKPEER_MIRROR_BASE: ${{ secrets.DESKPEER_MIRROR_BASE }}
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/deskpeer-release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}

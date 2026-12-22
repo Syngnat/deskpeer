@@ -265,7 +265,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: 'gradle'
+      - uses: gradle/actions/setup-gradle@v4
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
@@ -280,10 +280,22 @@ jobs:
   ios:
     needs: plan
     if: needs.plan.outputs.ios == 'true'
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/cache@v4
+        with:
+          path: ios/DeskPeerCore/.build
+          key: ios-core-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/DeskPeerCore/Package.swift', 'ios/DeskPeerCore/Sources/**/*.swift', 'ios/DeskPeerCore/Tests/**/*.swift') }}
+          restore-keys: |
+            ios-core-build-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache@v4
+        with:
+          path: ios/.build/source-packages
+          key: ios-xcode-pkgs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/project.yml') }}
+          restore-keys: |
+            ios-xcode-pkgs-${{ runner.os }}-${{ runner.arch }}-
       - name: Verify DeskPeerCore Swift package
         run: |
           cd ios/DeskPeerCore

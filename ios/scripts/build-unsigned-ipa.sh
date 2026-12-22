@@ -11,6 +11,7 @@ if [ -z "${BUILD_NUMBER}" ]; then
   BUILD_NUMBER="${VERSION##*.}"
 fi
 DERIVED_DIR="${IOS_DIR}/.build/xcode-derived"
+SOURCE_PACKAGES_DIR="${IOS_SOURCE_PACKAGES_DIR:-${IOS_DIR}/.build/source-packages}"
 
 if ! command -v xcodegen >/dev/null 2>&1; then
   echo "xcodegen is required (brew install xcodegen)" >&2
@@ -26,7 +27,7 @@ cd "${IOS_DIR}"
 xcodegen generate
 
 rm -rf "${DERIVED_DIR}" "${OUT_DIR}/Payload"
-mkdir -p "${OUT_DIR}/Payload"
+mkdir -p "${OUT_DIR}/Payload" "${SOURCE_PACKAGES_DIR}"
 
 xcodebuild \
   -project DeskPeer.xcodeproj \
@@ -34,6 +35,7 @@ xcodebuild \
   -configuration Release \
   -sdk iphoneos \
   -derivedDataPath "${DERIVED_DIR}" \
+  -clonedSourcePackagesDirPath "${SOURCE_PACKAGES_DIR}" \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \
