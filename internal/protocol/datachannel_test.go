@@ -190,6 +190,22 @@ func TestControlClipboardFilesRoundTrip(t *testing.T) {
 	if gotReady.Type != ControlClipboardFilesReady || gotReady.ClipboardBatchID != "0123456789abcdef0123456789abcdef" || gotReady.Enabled == nil || !*gotReady.Enabled {
 		t.Fatalf("decoded ready = %#v", gotReady)
 	}
+
+	appliedRaw, err := json.Marshal(ControlMessage{
+		Type:          ControlClipboardApplied,
+		ClipboardHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Enabled:       &ok,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotApplied ControlMessage
+	if err := json.Unmarshal(appliedRaw, &gotApplied); err != nil {
+		t.Fatal(err)
+	}
+	if gotApplied.Type != ControlClipboardApplied || gotApplied.ClipboardHash != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" || gotApplied.Enabled == nil || !*gotApplied.Enabled {
+		t.Fatalf("decoded applied = %#v", gotApplied)
+	}
 }
 
 func TestControlHostVideoStatsRoundTripAndOmitEmpty(t *testing.T) {

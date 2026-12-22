@@ -337,6 +337,13 @@ final class DeskPeerCoreTests: XCTestCase {
             """.utf8)
         )
         XCTAssertEqual(decodedUnlockState.locked, false)
+        let encodedClipApplied = try Wire.encoder.encode(
+            ControlMessage(type: Wire.controlClipboardApplied, enabled: true, clipboardHash: "0123456789abcdef")
+        )
+        let decodedClipApplied = try Wire.decoder.decode(ControlMessage.self, from: encodedClipApplied)
+        XCTAssertEqual(decodedClipApplied.type, Wire.controlClipboardApplied)
+        XCTAssertEqual(decodedClipApplied.enabled, true)
+        XCTAssertEqual(decodedClipApplied.clipboardHash, "0123456789abcdef")
 
         let urls = ["turn:turn.syngnat.top:3478?transport=udp", "turns:turn.syngnat.top:5349?transport=tcp"]
         XCTAssertEqual(VideoCodecNegotiation.selectIceUrls(urls: urls, forceTurn: false), ["stun:stun.syngnat.top:3478"])

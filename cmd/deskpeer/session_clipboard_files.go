@@ -236,7 +236,7 @@ func (cs *controllerSession) tryHandleClipboardFileKey(ev ui.InputEvent) bool {
 		cs.noteRemoteInteraction()
 		return false
 	}
-	return cs.tryStartLocalFilePaste(resolveInputKeyCode(ev))
+	return cs.tryHandleLocalPaste(resolveInputKeyCode(ev))
 }
 
 func (cs *controllerSession) tryStartLocalFilePaste(suppressCode uint32) bool {

@@ -301,6 +301,7 @@ type controllerSession struct {
 	fileRxErr            error
 	fileMgr              *sessionFileManager
 	clipboardBatch       filetransfer.ClipboardBatch
+	clipSync             controllerClipboardSyncState
 	clipPaste            controllerClipboardPasteState
 	fileDragOver         atomic.Bool
 	recentContextMenuAt  atomic.Int64
@@ -1003,6 +1004,8 @@ func (cs *controllerSession) handleControl(data []byte) {
 		cs.handleControlClipboardFilesAccept(message)
 	case protocol.ControlClipboardFilesReady:
 		cs.handleControlClipboardFilesReady(message)
+	case protocol.ControlClipboardApplied:
+		cs.handleControlClipboardApplied(message)
 	}
 }
 
@@ -1762,6 +1765,7 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 	}
 	if ev.Kind == ui.InputPointerDown {
 		cs.noteRemoteInteraction()
+		cs.wakeClipboardSyncIfFocused()
 		if mouseButton(ev.Button) == "right" {
 			cs.recentContextMenuAt.Store(time.Now().UnixMilli())
 			cs.noteRemoteCopyIntent()
@@ -1821,7 +1825,7 @@ func (cs *controllerSession) handleEditCommand(command string) bool {
 		cs.noteRemoteCopyIntent()
 		return sendShortcut([]string{mod}, uint32(ui.CodeKeyX), "x")
 	case "paste", "pasteAndMatchStyle":
-		if cs.tryStartLocalFilePaste(0) {
+		if cs.tryHandleLocalPaste(0) {
 			return true
 		}
 		return sendShortcut([]string{mod}, uint32(ui.CodeKeyV), "v")

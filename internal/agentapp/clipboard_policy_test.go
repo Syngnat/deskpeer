@@ -775,3 +775,106 @@ func TestPollClipboardRetriesSameSequenceAfterTransientErrBusy(t *testing.T) {
 		t.Fatal("timed out waiting for clipboard retry after transient ErrBusy")
 	}
 }
+
+func TestHostClipboardWriteSendsAppliedAck(t *testing.T) {
+	se := webrtc.SettingEngine{}
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(se))
+	pc1, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection pc1: %v", err)
+	}
+	pc2, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		_ = pc1.Close()
+		t.Fatalf("NewPeerConnection pc2: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = pc1.Close()
+		_ = pc2.Close()
+	})
+
+	ctrlCh := make(chan protocol.ControlMessage, 4)
+	pc2.OnDataChannel(func(dc *webrtc.DataChannel) {
+		if dc.Label() != protocol.DataChannelControl {
+			return
+		}
+		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+			var cm protocol.ControlMessage
+			if err := json.Unmarshal(msg.Data, &cm); err == nil {
+				ctrlCh <- cm
+			}
+		})
+	})
+
+	ctrlDC, err := pc1.CreateDataChannel(protocol.DataChannelControl, nil)
+	if err != nil {
+		t.Fatalf("CreateDataChannel: %v", err)
+	}
+	opened := make(chan struct{})
+	var openOnce sync.Once
+	ctrlDC.OnOpen(func() { openOnce.Do(func() { close(opened) }) })
+
+	var iceMu sync.Mutex
+	pc1.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c != nil {
+			iceMu.Lock()
+			_ = pc2.AddICECandidate(c.ToJSON())
+			iceMu.Unlock()
+		}
+	})
+	pc2.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c != nil {
+			iceMu.Lock()
+			_ = pc1.AddICECandidate(c.ToJSON())
+			iceMu.Unlock()
+		}
+	})
+
+	offer, err := pc1.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pc1.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	if err := pc2.SetRemoteDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := pc2.CreateAnswer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pc2.SetLocalDescription(answer); err != nil {
+		t.Fatal(err)
+	}
+	if err := pc1.SetRemoteDescription(answer); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("control channel did not open")
+	}
+
+	s := &liveSession{
+		permissions: protocol.AllPermissions(),
+		channels:    session.Channels{Control: ctrlDC},
+	}
+	s.clipboardEnabled.Store(true)
+
+	backend := &fakeClipboardBackend{}
+	payload := []byte("fresh clipboard payload")
+	s.handleClipboardWithBackend(session.EncodeFrame(byte(clipboard.KindText), payload), backend)
+
+	wantHash := clipboardHash(clipboard.KindText, payload)
+	wantHex := hex.EncodeToString(wantHash[:])
+	select {
+	case got := <-ctrlCh:
+		if got.Type != protocol.ControlClipboardApplied || got.ClipboardHash != wantHex || got.Enabled == nil || !*got.Enabled {
+			t.Fatalf("got control ack = %+v, want clipboard.applied hash=%s enabled=true", got, wantHex)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for ControlClipboardApplied after host clipboard write")
+	}
+}

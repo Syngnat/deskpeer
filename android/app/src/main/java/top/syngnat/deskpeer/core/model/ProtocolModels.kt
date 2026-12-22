@@ -72,6 +72,7 @@ object Wire {
     const val CONTROL_AGENT_MODE = "agent.mode"
     const val CONTROL_FILES_MODE = "files.mode"
     const val CONTROL_FILE_PROGRESS = "file.progress"
+    const val CONTROL_CLIPBOARD_APPLIED = "clipboard.applied"
     const val CONTROL_CLIPBOARD_FILES_OFFER = "clipboard.files.offer"
     const val CONTROL_CLIPBOARD_FILES_PREPARE = "clipboard.files.prepare"
     const val CONTROL_CLIPBOARD_FILES_ACCEPT = "clipboard.files.accept"
@@ -1481,6 +1482,7 @@ data class ControlMessage(
     @SerialName("file_count") val fileCount: Int? = null,
     @SerialName("clipboard_offer_id") val clipboardOfferId: String? = null,
     @SerialName("clipboard_batch_id") val clipboardBatchId: String? = null,
+    @SerialName("clipboard_hash") val clipboardHash: String? = null,
     @SerialName("clipboard_files") val clipboardFiles: List<ClipboardFileMeta>? = null,
     val cursor: String? = null,
 )

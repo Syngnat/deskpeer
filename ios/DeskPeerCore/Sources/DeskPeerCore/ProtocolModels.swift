@@ -52,6 +52,7 @@ public enum Wire {
     public static let controlAgentMode = "agent.mode"
     public static let controlFilesMode = "files.mode"
     public static let controlFileProgress = "file.progress"
+    public static let controlClipboardApplied = "clipboard.applied"
     public static let controlClipboardFilesOffer = "clipboard.files.offer"
     public static let controlClipboardFilesPrepare = "clipboard.files.prepare"
     public static let controlClipboardFilesAccept = "clipboard.files.accept"
@@ -125,6 +126,7 @@ public enum ControlMessageType {
     public static let agentMode = Wire.controlAgentMode
     public static let filesMode = Wire.controlFilesMode
     public static let fileProgress = Wire.controlFileProgress
+    public static let clipboardApplied = Wire.controlClipboardApplied
     public static let clipboardFilesOffer = Wire.controlClipboardFilesOffer
     public static let clipboardFilesPrepare = Wire.controlClipboardFilesPrepare
     public static let clipboardFilesAccept = Wire.controlClipboardFilesAccept
@@ -2198,6 +2200,7 @@ public struct ControlMessage: Codable, Sendable {
     public var fileCount: Int?
     public var clipboardOfferId: String?
     public var clipboardBatchId: String?
+    public var clipboardHash: String?
     public var clipboardFiles: [ClipboardFileMeta]?
     public var cursor: String?
     public var permissions: Permissions?
@@ -2216,6 +2219,7 @@ public struct ControlMessage: Codable, Sendable {
         case fileCount = "file_count"
         case clipboardOfferId = "clipboard_offer_id"
         case clipboardBatchId = "clipboard_batch_id"
+        case clipboardHash = "clipboard_hash"
         case clipboardFiles = "clipboard_files"
         case cursor
         case systemActions = "system_actions"
@@ -2248,6 +2252,7 @@ public struct ControlMessage: Codable, Sendable {
         fileCount: Int? = nil,
         clipboardOfferId: String? = nil,
         clipboardBatchId: String? = nil,
+        clipboardHash: String? = nil,
         clipboardFiles: [ClipboardFileMeta]? = nil,
         cursor: String? = nil
     ) {
@@ -2274,6 +2279,7 @@ public struct ControlMessage: Codable, Sendable {
         self.fileCount = fileCount
         self.clipboardOfferId = clipboardOfferId
         self.clipboardBatchId = clipboardBatchId
+        self.clipboardHash = clipboardHash
         self.clipboardFiles = clipboardFiles
         self.permissions = permissions
         self.action = action
@@ -2306,6 +2312,7 @@ public struct ControlMessage: Codable, Sendable {
         fileCount = try c.decodeIfPresent(Int.self, forKey: .fileCount)
         clipboardOfferId = try c.decodeIfPresent(String.self, forKey: .clipboardOfferId)
         clipboardBatchId = try c.decodeIfPresent(String.self, forKey: .clipboardBatchId)
+        clipboardHash = try c.decodeIfPresent(String.self, forKey: .clipboardHash)
         clipboardFiles = try c.decodeIfPresent([ClipboardFileMeta].self, forKey: .clipboardFiles)
         permissions = try c.decodeIfPresent(Permissions.self, forKey: .permissions)
         action = try c.decodeIfPresent(String.self, forKey: .action)

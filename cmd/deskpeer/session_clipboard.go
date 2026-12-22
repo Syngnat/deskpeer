@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"time"
 
@@ -110,11 +109,11 @@ func (cs *controllerSession) setClipboardFiles(paths []string) {
 }
 
 func (cs *controllerSession) clipboardLoop() {
-	backend := cs.clipboardBackendOrDefault()
-	counter, hasCounter := backend.(clipboard.ChangeCounter)
-	var lastChange uint64
-	var hasLastChange bool
-	ticker := time.NewTicker(500 * time.Millisecond)
+	pollInterval := 500 * time.Millisecond
+	if _, ok := cs.clipboardBackendOrDefault().(clipboard.ChangeCounter); ok {
+		pollInterval = 150 * time.Millisecond
+	}
+	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -130,80 +129,7 @@ func (cs *controllerSession) clipboardLoop() {
 		// Checking sessionWinFocused BEFORE ChangeCount()/Read() guarantees that local
 		// copies or PixPin screenshots taken while unfocused send nothing and still
 		// sync immediately when the user focuses the DeskPeer session window.
-		if cs.isNonDesktopMode() || cs.isHeadlessMode() || !cs.permissionSnapshot().Clipboard || !cs.clipboardSyncEnabled.Load() || !cs.isActiveTab() || !cs.sessionWinFocused.Load() {
-			continue
-		}
-		if cs.clipboardSendFn == nil && (cs.channels.Clipboard == nil || cs.channels.Clipboard.BufferedAmount() > 2<<20) {
-			continue
-		}
-		var seq uint64
-		var validSeq bool
-		if hasCounter {
-			seq, validSeq = counter.ChangeCount()
-			if validSeq && hasLastChange && seq == lastChange {
-				continue
-			}
-		}
-		kind, data, err := backend.Read()
-		if err != nil {
-			if !errors.Is(err, clipboard.ErrBusy) && validSeq {
-				lastChange, hasLastChange = seq, true
-			}
-			continue
-		}
-		if len(data) == 0 || len(data) > clipboard.MaxBytes {
-			if validSeq {
-				lastChange, hasLastChange = seq, true
-			}
-			continue
-		}
-		if kind == clipboard.KindFiles {
-			// Never auto-upload local clipboard files in the background (L-053).
-			// Cache the local file snapshot so Ctrl+V / Cmd+V inside the remote
-			// desktop can transfer them on demand without extra polling reads.
-			sum := clipboardHash(kind, data)
-			if paths, decErr := clipboard.DecodeFiles(data); decErr == nil && len(paths) > 0 {
-				cs.recordLocalClipboardFilesSnapshot(paths, sum, seq, validSeq)
-			} else {
-				cs.clearLocalClipboardFilesSnapshot(seq, validSeq)
-			}
-			cs.clipboardMu.Lock()
-			cs.clipboardHash = sum
-			cs.clipboardMu.Unlock()
-			if validSeq {
-				lastChange, hasLastChange = seq, true
-			}
-			continue
-		}
-		cs.clearLocalClipboardFilesSnapshot(seq, validSeq)
-		cs.clipPaste.mu.Lock()
-		cs.clipPaste.lastPastedRemoteHash = [32]byte{}
-		cs.clipPaste.mu.Unlock()
-		sum := clipboardHash(kind, data)
-		cs.clipboardMu.Lock()
-		same := sum == cs.clipboardHash
-		cs.clipboardMu.Unlock()
-		if same {
-			if validSeq {
-				lastChange, hasLastChange = seq, true
-			}
-			continue
-		}
-		var sendErr error
-		if cs.clipboardSendFn != nil {
-			sendErr = cs.clipboardSendFn(session.EncodeFrame(byte(kind), data))
-		} else {
-			sendErr = session.SendBoundedFrame(cs.channels.Clipboard, byte(kind), data)
-		}
-		if sendErr != nil {
-			continue
-		}
-		if validSeq {
-			lastChange, hasLastChange = seq, true
-		}
-		cs.clipboardMu.Lock()
-		cs.clipboardHash = sum
-		cs.clipboardMu.Unlock()
+		_ = cs.syncLocalClipboardOnce()
 	}
 }
 
@@ -219,14 +145,20 @@ func (cs *controllerSession) handleClipboard(data []byte) {
 	if err := clipboard.ValidateWire(kind, payload); err != nil {
 		return
 	}
+	sum := clipboardHash(kind, payload)
+	cs.clipSync.syncMu.Lock()
+	defer cs.clipSync.syncMu.Unlock()
 	cs.clipboardMu.Lock()
-	cs.clipboardHash = clipboardHash(kind, payload)
+	cs.clipboardHash = sum
 	cs.clipboardMu.Unlock()
-	if err := cs.clipboardBackendOrDefault().Write(kind, payload); err != nil {
+	backend := cs.clipboardBackendOrDefault()
+	if err := backend.Write(kind, payload); err != nil {
 		cs.updateSessionUI(func() {
 			cs.status = tr("Clipboard update failed")
 		})
+		return
 	}
+	cs.noteRemoteClipboardWrittenLocally(backend, sum)
 }
 
 func clipboardHash(kind clipboard.Kind, data []byte) [32]byte {
