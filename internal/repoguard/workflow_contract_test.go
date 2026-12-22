@@ -370,7 +370,7 @@ func TestWorkflowMobilePipelineAndConfigContracts(t *testing.T) {
 
 	for _, want := range []string{
 		"  android:\n    needs: [verify]",
-		"  ios:\n    needs: [verify]\n    runs-on: macos-15",
+		"  ios:\n    needs: [verify]\n    runs-on: macos-15-intel",
 		"gradle/actions/setup-gradle@v4",
 		"ios/.build/source-packages",
 	} {
@@ -381,7 +381,7 @@ func TestWorkflowMobilePipelineAndConfigContracts(t *testing.T) {
 
 	for _, want := range []string{
 		"gradle/actions/setup-gradle@v4",
-		"  ios:\n    needs: plan\n    if: needs.plan.outputs.ios == 'true'\n    runs-on: macos-15",
+		"  ios:\n    needs: plan\n    if: needs.plan.outputs.ios == 'true'\n    runs-on: macos-15-intel",
 		"ios/.build/source-packages",
 	} {
 		if !strings.Contains(ciYML, want) {

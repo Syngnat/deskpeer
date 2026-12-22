@@ -1952,6 +1952,14 @@
 - **Seen**：1×（2026-12-22；关联 `L-179`、`L-195`）
 - **正确做法**：凡读取 Windows UIA 布尔属性且语义依赖“显式声明 vs 未实现”时，必须先确认对应 Pattern 可用并用 `GetCurrentPropertyValueEx(ignoreDefaultValue=1)`；移动端隐形系统 IME 宿主的可见性透明度必须保持在平台阈值以上（绝不内外层叠乘透明），所有拉起路径统一走附着/窗口焦点门控 + 官方 Insets/Responder 重试 + 切换输入法防抖。
 
+### L-198 GitHub Actions `macos-15`（arm64）托管池容量受限时会在 15 分钟无步骤取消 iOS 发布，iOS CI/发布统一改用 `macos-15-intel`
+
+- **规则**：`.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `.github/workflows/ios-release.yml` 的 iOS 构建任务（`swift test`、`XcodeGen`、`xcodebuild -sdk iphoneos`）统一使用 `runs-on: macos-15-intel`（并由 `internal/repoguard/workflow_contract_test.go` 守卫），与现有 `macos` / `macos-media` 任务保持一致。
+- **原因**：2026-12-22 发布 `v0.1.47`（run `51075151680`）期间，GitHub Actions `macos-15`（macOS arm64）托管 runner 池出现容量拥堵，iOS job 连续 3 次在 15m01s 零步骤执行的情况下被平台强制取消（`The job was not acquired by Runner of type hosted even after multiple attempts` / `Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.`），而同期 `macos-15-intel` 池分配迅速且稳定，且 iOS IPA 编译本身经 `-sdk iphoneos` 交叉产出 arm64 应用包，不依赖宿主机 Apple Silicon。
+- **证据**：2026-12-22 `release.yml` run `51075151680` 三次失败记录（job `157705930044`、`157722306392` 及第 3 次重试均于 15 分钟 `steps: []` 取消，GitHub Check Run API annotation 明示 `macos-15` arm64 池容量限制），同期 `macos-media` 与 `macos` 在 `macos-15-intel` 上全部成功。
+- **Seen**：1×（2026-12-22）
+- **正确做法**：iOS 与 macOS CI/发布任务优先选用排队容量充足的 `macos-15-intel`（遵守 `L-092`/`L-098` 不执行裸 `brew install xcodegen`，直接下载 SHA-256 校验后的 XcodeGen universal zip）。
+
 
 
 
