@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.46
+
+### 中文
+
+- **优化**：桌面端远控默认启用「远端输入法」直通，打字拼音与候选框直接在被控端输入框内原生呈现，并可在会话操作菜单一键切回本机输入法。
+- **修复**：修复远控端截图复制后立即在被控端粘贴，首次粘贴仍为上一次剪贴板内容、需要再次粘贴才生效的问题，并大幅加速 macOS 图片剪贴板同步。
+- **修复**：修复 Linux 独立被控端与 OpenWrt / ImmortalWRT 唤醒网关因动态链接 glibc 导致无法在 musl 软路由启动的问题。
+- **包含 0.1.45 移动端修复**：移动端控制 Windows 点击输入框自动呼出系统输入法，以及锁屏界面呼出键盘自动上移画面避免遮挡密码框。
+
+#### 技术细节
+
+- 桌面端远端输入法直通（PR #174）：`LocalUIPrefs` 新增 `ime_input_mode`（默认 `"remote"`），`cmd/deskpeer/session_video_scale.go` 在远端输入法模式下关闭舞台 `.TextCaret` 与自绘拼音胶囊，`cmd/deskpeer/session_ime.go` 零延迟透传物理按键并屏蔽重复的本地 `WM_CHAR` / `InputCompose`；12T / N4 / 极简三套桌面主题同步提供「远端输入法 / Remote IME」开关与中英文文案。
+- 截图复制首次粘贴同步屏障与 macOS 原生 `NSPasteboard`（PR #175）：Go / Android / iOS 三端协议新增向后兼容控制消息 `clipboard.applied` 与 `clipboard_hash`，被控端完成 `backend.Write` 后回传写入确认；控制端新增 `cmd/deskpeer/session_clipboard_paste_sync.go`，收紧 `ChangeCounter` 平台聚焦轮询至 `150ms`、点击/右键（`InputPointerDown`）立即唤醒同步，并在粘贴快捷键/菜单触发时于后台单次同步并等待远端确认后自动重放（已同步内容 0ms 直通，兼容老版无确认被控端设 300ms 宽限）；`internal/clipboard/clipboard_darwin_files_cgo.go` 在 `darwin && cgo` 下改用原生 AppKit `NSPasteboard`（`NSPasteboardTypePNG` / `TIFF -> PNG` / `NSPasteboardItem`）替代 `osascript` 临时文件读写。
+- Linux 独立 Agent 纯静态 ELF 修复与门禁（PR #173，`L-196`）：通过 `internal/updatecache/system_proxy.go` 解耦 `github.com/egoist/mygo/netproxy`（`purego`），仅桌面端在 `cmd/deskpeer/update_controller.go` 注入系统代理探测；`VerifyLinuxAgentELF`、`tools/sign-agent-update`、CI/Release 流水线与 `deploy/linux-agent/install-openwrt.sh` 新增非 `ET_EXEC` / `PT_INTERP` / `PT_DYNAMIC` / `purego` 拦截及升级前可执行冒烟校验。
+
+### English
+
+- **Improved**: Desktop remote sessions now default to Remote IME passthrough for native inline composition inside remote text boxes, with a one-click toggle in the session menu to switch back to Local IME.
+- **Fixed**: Fixed copying a screenshot on the controller and immediately pasting into the remote host pasting stale clipboard content on the first attempt, and significantly sped up macOS image clipboard sync.
+- **Fixed**: Fixed standalone Linux agents and OpenWrt / ImmortalWRT Wake-on-LAN gateways failing to launch on musl systems due to accidental glibc dynamic linking.
+- **Includes 0.1.45 mobile fixes**: Automatic mobile keyboard opening when tapping text inputs on Windows hosts, and locked-screen viewport lift keeping password boxes above the keyboard.
+
+#### Technical Details
+
+- Desktop Remote IME passthrough (PR #174): added `ime_input_mode` (default `"remote"`) in `LocalUIPrefs`; disabled local `.TextCaret` and preedit pill rendering in `cmd/deskpeer/session_video_scale.go` while forwarding physical keys immediately and dropping duplicate local text/compose events in `cmd/deskpeer/session_ime.go`; added synchronized "Remote IME" toggles across 12T, N4, and Minimal themes.
+- Clipboard paste sync barrier and native macOS `NSPasteboard` PNG I/O (PR #175): added backwards-compatible `clipboard.applied` and `clipboard_hash` across Go, Android, and iOS protocol models; hosts acknowledge `backend.Write` completion; controllers tighten `ChangeCounter` focused polling to `150ms`, wake immediately on `InputPointerDown`, and serialize fresh paste sync off the UI thread before replaying the remote paste chord (0ms pass-through when already applied, 300ms grace for legacy hosts); replaced macOS `osascript` temp-file PNG I/O with native AppKit `NSPasteboard` (`NSPasteboardTypePNG` / TIFF-to-PNG / `NSPasteboardItem`) under `darwin && cgo`.
+- Static Linux standalone agent ELF fix and guardrails (PR #173, `L-196`): decoupled `github.com/egoist/mygo/netproxy` (`purego`) from `internal/updatecache` via `SetSystemProxyFunc` injected only by desktop `cmd/deskpeer/update_controller.go`; tightened `VerifyLinuxAgentELF`, `tools/sign-agent-update`, CI/Release workflows, and `deploy/linux-agent/install-openwrt.sh` to reject `PT_INTERP`/`PT_DYNAMIC`/`purego` and smoke-test before binary swap.
+
 ## 0.1.45
 
 ### 中文
