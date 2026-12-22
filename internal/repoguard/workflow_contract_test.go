@@ -353,3 +353,36 @@ func TestReleaseWorkflowMobileManifestUsesCanonicalTagURLs(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkflowMobilePipelineAndConfigContracts(t *testing.T) {
+	releaseYML := readRepoFile(t, ".github", "workflows", "release.yml")
+	ciYML := readRepoFile(t, ".github", "workflows", "ci.yml")
+
+	if strings.Contains(releaseYML, "vars.DESKPEER_MIRROR_BASE") {
+		t.Fatal("release.yml must source DESKPEER_MIRROR_BASE from secrets rather than workflow-level vars")
+	}
+	if !strings.Contains(releaseYML, "secrets.DESKPEER_MIRROR_BASE") {
+		t.Fatal("release.yml must pass secrets.DESKPEER_MIRROR_BASE to build steps")
+	}
+
+	for _, want := range []string{
+		"  android:\n    needs: [verify]",
+		"  ios:\n    needs: [verify]\n    runs-on: macos-15",
+		"gradle/actions/setup-gradle@v4",
+		"ios/.build/source-packages",
+	} {
+		if !strings.Contains(releaseYML, want) {
+			t.Fatalf("release.yml missing mobile pipeline optimization %q", want)
+		}
+	}
+
+	for _, want := range []string{
+		"gradle/actions/setup-gradle@v4",
+		"  ios:\n    needs: plan\n    if: needs.plan.outputs.ios == 'true'\n    runs-on: macos-15",
+		"ios/.build/source-packages",
+	} {
+		if !strings.Contains(ciYML, want) {
+			t.Fatalf("ci.yml missing mobile pipeline optimization %q", want)
+		}
+	}
+}

@@ -14,10 +14,6 @@ permissions:
 
 env:
   UPDATES_REPO: Syngnat/deskpeer-updates
-  # Official download mirror. Kept in a repository variable (not source) so the
-  # public tree never carries the IP-only mirror address; deskpeer-buildprep
-  # stamps it into the build (see internal/updatecache/mirror.go).
-  DESKPEER_MIRROR_BASE: ${{ vars.DESKPEER_MIRROR_BASE }}
 
 jobs:
   verify_ci:
@@ -348,6 +344,8 @@ jobs:
           go vet ./internal/... ./cmd/deskpeer ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
       - name: Prepare Windows Agent resources
         shell: pwsh
+        env:
+          DESKPEER_MIRROR_BASE: ${{ secrets.DESKPEER_MIRROR_BASE }}
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'windows-ffmpeg\deskpeer-ffmpeg-win64-minimal.zip'
           $sha = ((Get-Content -LiteralPath ($zip + '.sha256') -TotalCount 1).Trim().Split()[0])
@@ -673,6 +671,8 @@ jobs:
             test -x "$RUNNER_TEMP/macos-ffmpeg/$arch/ffmpeg"
           done
       - name: Prepare macOS Agent resources
+        env:
+          DESKPEER_MIRROR_BASE: ${{ secrets.DESKPEER_MIRROR_BASE }}
         run: go run ./cmd/deskpeer-buildprep -targets darwin/arm64,darwin/amd64 -macos-ffmpeg-root "$RUNNER_TEMP/macos-ffmpeg"
       - name: Import macOS self-signed signing identity
         run: |
@@ -914,6 +914,8 @@ jobs:
           go-version: '1.27.3'
       - run: go mod download
       - name: Stamp download mirror into standalone Linux Agent
+        env:
+          DESKPEER_MIRROR_BASE: ${{ secrets.DESKPEER_MIRROR_BASE }}
         run: go run ./cmd/deskpeer-buildprep -mirror-only
       - uses: actions/download-artifact@v7
         with:
@@ -1034,6 +1036,8 @@ jobs:
             -C "$RUNNER_TEMP/linux-ffmpeg/amd64"
           test -x "$RUNNER_TEMP/linux-ffmpeg/amd64/ffmpeg"
       - name: Prepare Linux Agent resources
+        env:
+          DESKPEER_MIRROR_BASE: ${{ secrets.DESKPEER_MIRROR_BASE }}
         run: go run ./cmd/deskpeer-buildprep -targets linux/amd64 -linux-ffmpeg-root "$RUNNER_TEMP/linux-ffmpeg"
       - name: Build Linux desktop packages
         run: go tool mygo build -platform linux/amd64 -skip-build-command
@@ -1110,7 +1114,7 @@ jobs:
             --clobber
 
   android:
-    needs: [verify, windows, macos, linux, server]
+    needs: [verify]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -1127,7 +1131,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: 'gradle'
+      - uses: gradle/actions/setup-gradle@v4
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
@@ -1140,10 +1144,18 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/deskpeer-release.jks"
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/deskpeer-release.jks" >> "$GITHUB_ENV"
       - name: Build signed APK
+        env:
+          DESKPEER_MIRROR_BASE: ${{ secrets.DESKPEER_MIRROR_BASE }}
+          ALLOW_MISSING_CI: ${{ inputs.allow_missing_ci }}
         run: |
+          set -euo pipefail
           chmod +x android/gradlew
           cd android
-          ./gradlew testDebugUnitTest lintDebug assembleRelease -PdeskpeerAbiSplits=true --no-daemon
+          if [ "${ALLOW_MISSING_CI:-false}" = "true" ]; then
+            ./gradlew testDebugUnitTest lintDebug assembleRelease -PdeskpeerAbiSplits=true --no-daemon
+          else
+            ./gradlew assembleRelease -PdeskpeerAbiSplits=true --no-daemon
+          fi
       - name: Verify and upload APK
         env:
           VERSION: ${{ needs.verify.outputs.version }}
@@ -1177,8 +1189,8 @@ jobs:
           gh release upload "v${VERSION}" "$arm64_target" "$universal_target" --clobber
 
   ios:
-    needs: [verify, windows, macos, linux, server]
-    runs-on: macos-15-intel
+    needs: [verify]
+    runs-on: macos-15
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
@@ -1187,7 +1199,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.verify.outputs.sha }}
+      - uses: actions/cache@v4
+        with:
+          path: ios/.build/source-packages
+          key: ios-xcode-pkgs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/project.yml') }}
+          restore-keys: |
+            ios-xcode-pkgs-${{ runner.os }}-${{ runner.arch }}-
       - name: Run DeskPeerCore unit tests
+        if: inputs.allow_missing_ci == true
         run: |
           cd ios/DeskPeerCore
           swift test
@@ -1206,6 +1225,8 @@ jobs:
             echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
           fi
       - name: Build unsigned iOS IPA
+        env:
+          DESKPEER_MIRROR_BASE: ${{ secrets.DESKPEER_MIRROR_BASE }}
         run: |
           chmod +x ios/scripts/build-unsigned-ipa.sh
           IOS_VERSION="${VERSION}" ./ios/scripts/build-unsigned-ipa.sh
