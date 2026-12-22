@@ -85,6 +85,7 @@ type SessionState struct {
 	ClipboardSync            bool
 	SwapCmdCtrlVisible       bool
 	SwapCmdCtrl              bool
+	RemoteIME                bool
 	LockOnDisconnect         bool
 	LockOnDisconnectScope    string // "global" or "session"
 	CanAddGuestDevice        bool
@@ -145,6 +146,7 @@ type SessionActions struct {
 	ToggleMic                 func(bool)
 	ToggleClipboardSync       func(bool)
 	ToggleSwapCmdCtrl         func(bool)
+	ToggleRemoteIME           func(bool)
 	ToggleLockOnDisconnect    func(bool)
 	SetLockOnDisconnectScope  func(string)
 	RequestAddGuestDevice     func()
@@ -260,6 +262,9 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.ToggleSwapCmdCtrl == nil {
 		out.ToggleSwapCmdCtrl = func(bool) {}
+	}
+	if out.ToggleRemoteIME == nil {
+		out.ToggleRemoteIME = func(bool) {}
 	}
 	out.fillControlActionDefaults()
 	out.Files = out.Files.Safe()

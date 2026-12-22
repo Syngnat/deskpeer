@@ -14,7 +14,60 @@ const (
 	pendingTextKeyMaxAge    = 120 * time.Millisecond
 	postComposeDedupWindow  = 250 * time.Millisecond
 	physicalTextDedupWindow = 80 * time.Millisecond
+
+	imeInputModeRemote = "remote"
+	imeInputModeLocal  = "local"
 )
+
+func normalizeIMEInputMode(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), imeInputModeLocal) {
+		return imeInputModeLocal
+	}
+	return imeInputModeRemote
+}
+
+// useRemoteIME reports whether the session forwards raw physical keys directly
+// to the remote OS input method (Option B: native inline composition inside the
+// remote input box, with local OS IME disabled on the stage) rather than
+// composing locally on the controller.
+func (cs *controllerSession) useRemoteIME() bool {
+	return cs == nil || !cs.localIME.Load()
+}
+
+func (cs *controllerSession) setRemoteIME(remote bool) {
+	if cs == nil {
+		return
+	}
+	wantLocal := !remote
+	prevLocal := cs.localIME.Swap(wantLocal)
+	if cs.app != nil {
+		mode := imeInputModeRemote
+		if wantLocal {
+			mode = imeInputModeLocal
+		}
+		cs.app.localPrefs.IMEInputMode = mode
+		_ = saveLocalPrefs(cs.app.localPrefs)
+	}
+	if remote {
+		cs.inputMu.Lock()
+		cs.pendingTextKey = nil
+		cs.imeComposing = false
+		cs.imeComposeText = ""
+		cs.imeComposeCaret = 0
+		cs.imeComposingAtomic.Store(false)
+		cs.clearIMEOccludeHoldLocked()
+		cs.inputMu.Unlock()
+	}
+	if prevLocal != wantLocal {
+		if remote {
+			cs.showSessionToast(tr("Switched to Remote IME (native inline composition on remote host)."), badgeNeutral)
+		} else {
+			cs.showSessionToast(tr("Switched to Local IME (compose with local input method)."), badgeNeutral)
+		}
+	}
+	cs.notifyIMEPreeditChanged()
+	cs.updateSessionUI(func() {})
+}
 
 // imeComposeHoldDuration keeps the MyGo stage active briefly after an IME
 // composition commits so continuous multi-word Chinese/CJK typing does not
@@ -39,6 +92,9 @@ func (cs *controllerSession) inputNow() time.Time {
 }
 
 func (cs *controllerSession) shouldDeferTextKeys() bool {
+	if cs != nil && cs.useRemoteIME() {
+		return false
+	}
 	if cs != nil && cs.deferTextKeys != nil {
 		return *cs.deferTextKeys
 	}
@@ -130,6 +186,21 @@ func (cs *controllerSession) clearIMEOccludeHold() {
 }
 
 func (cs *controllerSession) handleComposeInput(text string, caret int) bool {
+	if cs.useRemoteIME() {
+		cs.inputMu.Lock()
+		wasComposing := cs.imeComposing || cs.imeComposeText != ""
+		cs.pendingTextKey = nil
+		cs.imeComposing = false
+		cs.imeComposeText = ""
+		cs.imeComposeCaret = 0
+		cs.imeComposingAtomic.Store(false)
+		clearedHold := cs.clearIMEOccludeHoldLocked()
+		cs.inputMu.Unlock()
+		if wasComposing || clearedHold {
+			cs.notifyIMEPreeditChanged()
+		}
+		return true
+	}
 	composing := text != ""
 	cs.inputMu.Lock()
 	cs.pendingTextKey = nil
@@ -160,6 +231,15 @@ func (cs *controllerSession) handleComposeInput(text string, caret int) bool {
 func (cs *controllerSession) handleTextInput(text string) bool {
 	if text == "" {
 		return false
+	}
+	if cs.useRemoteIME() {
+		// Remote IME mode forwards every physical KeyDown/KeyUp directly to the
+		// remote OS; drop local WM_CHAR/InputText events so characters are never
+		// double-typed alongside physical keystrokes.
+		cs.inputMu.Lock()
+		cs.pendingTextKey = nil
+		cs.inputMu.Unlock()
+		return true
 	}
 	cs.inputMu.Lock()
 	now := cs.inputNow()

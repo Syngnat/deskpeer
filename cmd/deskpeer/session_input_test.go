@@ -379,7 +379,8 @@ func TestHandleKeyAndIMESafetyAndDragClamping(t *testing.T) {
 	}
 	cs.handleKey(ui.InputEvent{Kind: ui.InputKeyUp, Code: ui.CodeSuperLeft})
 
-	// Active IME composition blocks raw KeyDown until committed.
+	// Active local-IME composition blocks raw KeyDown until committed.
+	cs.localIME.Store(true)
 	if !cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputCompose, Text: "nih"}) {
 		t.Fatal("InputCompose did not return true")
 	}
@@ -391,6 +392,7 @@ func TestHandleKeyAndIMESafetyAndDragClamping(t *testing.T) {
 	if !cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputText, Text: "你好"}) {
 		t.Fatal("InputText commit returned false")
 	}
+	cs.localIME.Store(false)
 
 	// Drag outside fitted bounds clamps and releases at last pointer position cleanly.
 	bounds := cs.screen.Bounds(viewCtx)

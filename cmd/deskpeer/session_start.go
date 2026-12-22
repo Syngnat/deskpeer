@@ -214,6 +214,7 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 		decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
 	}
 	cs.localViewOnly.Store(wantViewOnly)
+	cs.localIME.Store(normalizeIMEInputMode(a.localPrefs.IMEInputMode) == imeInputModeLocal)
 	cs.connecting.Store(true)
 	// Mirror fileMgr into the atomic pointer so isFileManagerOpen/isFilesMode can
 	// run on the per-frame video hot path without taking cs.mu.

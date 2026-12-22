@@ -46,6 +46,7 @@ type n4SessionCacheKey struct {
 	chroma444              bool
 	sharpText444           bool
 	swapCmdCtrl            bool
+	remoteIME              bool
 	lockOnDisconnect       bool
 	lockOnDisconnectScope  string
 	renderedFPS            int32
@@ -195,6 +196,7 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		chroma444:              cs.videoChroma444Active.Load(),
 		sharpText444:           cs.sharpText444Enabled(),
 		swapCmdCtrl:            cs.swapCmdCtrl,
+		remoteIME:              cs.useRemoteIME(),
 		lockOnDisconnect:       cs.lockOnDisconnect.Load(),
 		lockOnDisconnectScope:  a.autoLockScope(),
 		renderedFPS:            cs.renderedFPS.Load(),
@@ -429,6 +431,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.ClipboardSync = access.Clipboard && cs.clipboardSyncEnabled.Load()
 	st.SwapCmdCtrlVisible = runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl
 	st.SwapCmdCtrl = cs.swapCmdCtrl
+	st.RemoteIME = cs.useRemoteIME()
 	st.LockOnDisconnect = access.Keyboard && cs.lockOnDisconnect.Load()
 	st.LockOnDisconnectScope = a.autoLockScope()
 	st.RelativeMouseLocked = cs.isRelativeMouseLocked()
@@ -724,6 +727,11 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		ToggleSwapCmdCtrl: func(on bool) {
 			if cs != nil && cs.swapCmdCtrl != on {
 				cs.toggleSwapCmdCtrl()
+			}
+		},
+		ToggleRemoteIME: func(on bool) {
+			if cs != nil && cs.useRemoteIME() != on {
+				cs.setRemoteIME(on)
 			}
 		},
 		ToggleLockOnDisconnect: func(on bool) {

@@ -511,8 +511,10 @@ func (cs *controllerSession) renderVideoStageImage(c *ui.Context, interactive bo
 	if interactive {
 		target = target.
 			Focusable().
-			AutoFocus().
-			TextCaret(cs.imeCaretRect(c))
+			AutoFocus()
+		if !cs.useRemoteIME() {
+			target = target.TextCaret(cs.imeCaretRect(c))
+		}
 		if cs.relMouse.focusScreenPending.Swap(false) || cs.consumeStageFocusPending(true) {
 			target.Focus(ui.FocusOptions{PreventScroll: true})
 		}
@@ -522,7 +524,9 @@ func (cs *controllerSession) renderVideoStageImage(c *ui.Context, interactive bo
 		target.HandleInput(func(ev ui.InputEvent) bool {
 			return cs.handleInput(c, ev)
 		})
-		cs.renderIMEPreeditOverlay(c)
+		if !cs.useRemoteIME() {
+			cs.renderIMEPreeditOverlay(c)
+		}
 	} else {
 		cs.consumeStageFocusPending(false)
 	}

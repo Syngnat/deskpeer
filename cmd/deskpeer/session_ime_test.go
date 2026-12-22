@@ -38,6 +38,7 @@ func newTestIMESession(t *testing.T, deferText bool) (*controllerSession, *time.
 			sent = append(sent, ev)
 		},
 	}
+	cs.localIME.Store(true)
 	return cs, &now, &sent
 }
 
