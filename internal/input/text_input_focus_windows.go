@@ -37,14 +37,15 @@ const (
 	uiaPropIsTextEditPatternAvailable int32 = 30149
 
 	// COM vtable slots verified against UIAutomationClient.idl.
-	comSlotRelease                   = 2
-	uiaSlotGetFocusedElement         = 8  // IUIAutomation (+5)
-	uia2SlotPutConnectionTimeout     = 61 // IUIAutomation2 (+3 after 58)
-	uia2SlotPutTransactionTimeout    = 63 // IUIAutomation2 (+5 after 58)
-	uiaElemSlotGetCurrentPropertyVal = 10 // IUIAutomationElement (+7)
-	uiaElemSlotGetCurrentControlType = 21 // IUIAutomationElement (+18)
-	uiaElemSlotGetCurrentIsEnabled   = 28 // IUIAutomationElement (+25)
-	uiaElemSlotGetCurrentIsPassword  = 35 // IUIAutomationElement (+32)
+	comSlotRelease                     = 2
+	uiaSlotGetFocusedElement           = 8  // IUIAutomation (+5)
+	uia2SlotPutConnectionTimeout       = 61 // IUIAutomation2 (+3 after 58)
+	uia2SlotPutTransactionTimeout      = 63 // IUIAutomation2 (+5 after 58)
+	uiaElemSlotGetCurrentPropertyVal   = 10 // IUIAutomationElement (+7)
+	uiaElemSlotGetCurrentPropertyValEx = 11 // IUIAutomationElement (+8)
+	uiaElemSlotGetCurrentControlType   = 21 // IUIAutomationElement (+18)
+	uiaElemSlotGetCurrentIsEnabled     = 28 // IUIAutomationElement (+25)
+	uiaElemSlotGetCurrentIsPassword    = 35 // IUIAutomationElement (+32)
 )
 
 type winGUITHREADINFO struct {
@@ -236,6 +237,30 @@ func (w *textFocusWorker) run(tasks chan textFocusReq) {
 		}
 
 		focused, conclusive, inTerminal, guiOK := queryWin32GUIFocus()
+		if !guiOK {
+			// Active input desktop may have switched (Default <-> Winlogon)
+			// within the 500ms cache window; re-attach immediately before UIA.
+			lastDesktopCheck = time.Time{}
+			switched, err := attachActiveInputDesktop(&attachedDesk, &attachedName)
+			if errors.Is(err, errInputWorkerTainted) {
+				tainted = true
+				req.done <- textFocusResp{tainted: true}
+				w.retire(tasks)
+				return
+			}
+			if err == nil {
+				lastDesktopCheck = time.Now()
+				if switched && uia != nil {
+					tainted = true
+					req.done <- textFocusResp{tainted: true}
+					w.retire(tasks)
+					return
+				}
+				if switched {
+					focused, conclusive, inTerminal, guiOK = queryWin32GUIFocus()
+				}
+			}
+		}
 		if guiOK && conclusive {
 			req.done <- textFocusResp{focused: focused, ok: true}
 			continue
@@ -366,7 +391,13 @@ func queryUIAutomationFocus(uia *comVtblObj, inTerminal bool) (bool, bool) {
 	textEditAvail, _ := uiaBoolProperty(elem, uiaPropIsTextEditPatternAvailable)
 	textAvail, _ := uiaBoolProperty(elem, uiaPropIsTextPatternAvailable)
 	valAvail, _ := uiaBoolProperty(elem, uiaPropIsValuePatternAvailable)
-	valReadOnly, hasValReadOnly := uiaBoolProperty(elem, uiaPropValueIsReadOnly)
+	var valReadOnly, hasValReadOnly bool
+	if valAvail {
+		// Use ignoreDefaultValue=TRUE (GetCurrentPropertyValueEx) and only query
+		// when ValuePattern is available: Windows UIA returns VARIANT_TRUE as
+		// the default value for ValueIsReadOnly on controls without ValuePattern.
+		valReadOnly, hasValReadOnly = uiaBoolPropertyNoDefault(elem, uiaPropValueIsReadOnly)
+	}
 
 	return classifyUIATextInputFocus(uiaFocusInfo{
 		ControlType:                ctrlType,
@@ -390,6 +421,29 @@ func uiaBoolProperty(elem *comVtblObj, propID int32) (val bool, present bool) {
 		elem.vtbl[uiaElemSlotGetCurrentPropertyVal],
 		uintptr(unsafe.Pointer(elem)),
 		uintptr(propID),
+		uintptr(unsafe.Pointer(&v)),
+	)
+	if procVariantClear.Find() == nil {
+		defer func() {
+			_, _, _ = procVariantClear.Call(uintptr(unsafe.Pointer(&v)))
+		}()
+	}
+	if int32(hr) < 0 || v.vt != vtBool {
+		return false, false
+	}
+	return int16(v.val&0xffff) != 0, true
+}
+
+func uiaBoolPropertyNoDefault(elem *comVtblObj, propID int32) (val bool, present bool) {
+	if elem == nil {
+		return false, false
+	}
+	var v comVariant
+	hr, _, _ := syscall.SyscallN(
+		elem.vtbl[uiaElemSlotGetCurrentPropertyValEx],
+		uintptr(unsafe.Pointer(elem)),
+		uintptr(propID),
+		1, // ignoreDefaultValue = TRUE -> VT_UNKNOWN (ReservedNotSupportedValue) when absent
 		uintptr(unsafe.Pointer(&v)),
 	)
 	if procVariantClear.Find() == nil {

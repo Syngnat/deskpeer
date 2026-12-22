@@ -17,11 +17,13 @@ import (
 //   - +85ms (120ms): window activation and async UI focus handoff
 //   - +140ms (260ms) & +220ms (480ms): Chromium/Electron first-click lazy
 //     WM_GETOBJECT accessibility tree activation
+//   - +270ms (750ms): Windows/macOS lock-screen curtain slide-up to password box
 var defaultTextFocusProbeDelays = []time.Duration{
 	35 * time.Millisecond,
 	85 * time.Millisecond,
 	140 * time.Millisecond,
 	220 * time.Millisecond,
+	270 * time.Millisecond,
 }
 
 func isMobileControllerOS(controllerOS string) bool {

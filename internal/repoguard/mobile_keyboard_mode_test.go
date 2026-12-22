@@ -163,3 +163,100 @@ func TestMobileImeHeadlessAndTapGated(t *testing.T) {
 		t.Fatal("agentapp input dispatch must trigger post-click text focus probe for mobile controllers")
 	}
 }
+
+// TestMobileImeReliabilityAndHostFocusContracts guards L-197 across Windows,
+// macOS, Android, and iOS so password fields and third-party/system mobile IMEs
+// reliably open without being blocked by UIA default read-only values, lazy AX
+// trees, zero-alpha views, missing WindowInsetsController calls, or IME-switch
+// zero-inset dips.
+func TestMobileImeReliabilityAndHostFocusContracts(t *testing.T) {
+	winFocus := readRepoFile(t, "internal", "input", "text_input_focus_windows.go")
+	for _, required := range []string{
+		"uiaElemSlotGetCurrentPropertyValEx",
+		"uiaBoolPropertyNoDefault",
+		"if valAvail {",
+		"if !guiOK {",
+	} {
+		if !strings.Contains(winFocus, required) {
+			t.Fatalf("Windows text_input_focus_windows.go missing required L-197 hardening (%q)", required)
+		}
+	}
+
+	darwinFocus := readRepoFile(t, "internal", "input", "text_input_focus_darwin.go")
+	for _, required := range []string{
+		"IsSecureEventInputEnabled()",
+		"AXManualAccessibility",
+		"AXEnhancedUserInterface",
+		"kAXSelectedTextAttribute",
+		"kAXEnabledAttribute",
+	} {
+		if !strings.Contains(darwinFocus, required) {
+			t.Fatalf("macOS text_input_focus_darwin.go missing required L-197 hardening (%q)", required)
+		}
+	}
+
+	androidBridge := readRepoFile(t, "android", "app", "src", "main", "java", "top", "syngnat", "deskpeer", "ui", "components", "SystemImeBridge.kt")
+	if strings.Contains(androidBridge, "alpha = 0f") {
+		t.Fatal("Android RemoteImeEditText must not use alpha = 0f (OEM IME frameworks may discard focus/showSoftInput)")
+	}
+	for _, required := range []string{
+		"alpha = 0.01f",
+		"WindowCompat.getInsetsController(",
+		"WindowInsetsCompat.Type.ime()",
+		"override fun onAttachedToWindow()",
+		"override fun onWindowFocusChanged(",
+	} {
+		if !strings.Contains(androidBridge, required) {
+			t.Fatalf("Android SystemImeBridge.kt missing required L-197 hardening (%q)", required)
+		}
+	}
+
+	androidAutoUi := readRepoFile(t, "android", "app", "src", "main", "java", "top", "syngnat", "deskpeer", "ui", "components", "RemoteImeAutoTriggerUi.kt")
+	for _, required := range []string{
+		"IME_DISMISS_DEBOUNCE_MS",
+		"delay(IME_DISMISS_DEBOUNCE_MS)",
+	} {
+		if !strings.Contains(androidAutoUi, required) {
+			t.Fatalf("Android RemoteImeAutoTriggerUi.kt missing required IME-switch dismiss debounce (%q)", required)
+		}
+	}
+
+	iosN4 := readRepoFile(t, "ios", "DeskPeerApp", "UI", "N4", "Screens", "N4SessionView.swift")
+	if strings.Contains(iosN4, ".opacity(0.01)") {
+		t.Fatal("iOS N4SessionView must not stack .opacity(0.01) on top of SystemImeBridgeField.alpha (effective alpha < 0.01)")
+	}
+
+	iosCoord := readRepoFile(t, "ios", "DeskPeerApp", "Session", "RemoteImeTapCoordinator.swift")
+	for _, required := range []string{
+		"final class SystemImeResponderHelper",
+		"keyboardWillShowNotification",
+		"keyboardDidShowNotification",
+		"keyboardDidHideNotification",
+		"suppressEndEditing",
+		"scheduleRetry(",
+	} {
+		if !strings.Contains(iosCoord, required) {
+			t.Fatalf("iOS RemoteImeTapCoordinator.swift missing required L-197 hardening (%q)", required)
+		}
+	}
+
+	iosLegacy := readRepoFile(t, "ios", "DeskPeerApp", "Views", "SessionView.swift")
+	for _, required := range []string{
+		"responderHelper.applyFocus(",
+		"responderHelper.suppressEndEditing",
+	} {
+		if !strings.Contains(iosLegacy, required) {
+			t.Fatalf("iOS SessionView.swift missing required L-197 responder hardening (%q)", required)
+		}
+	}
+
+	iosMetal := readRepoFile(t, "ios", "DeskPeerApp", "Session", "MetalVideoView.swift")
+	for _, required := range []string{
+		"keyboardWillShowNotification",
+		"keyboardDidShowNotification",
+	} {
+		if !strings.Contains(iosMetal, required) {
+			t.Fatalf("iOS MetalVideoView.swift missing required keyboard show notification observers (%q)", required)
+		}
+	}
+}

@@ -245,7 +245,6 @@ struct N4SessionView: View {
                     onSpecialKey: { sendKey($0) }
                 )
                 .frame(width: 1, height: 1)
-                .opacity(0.01)
             }
 
             if pointerMode.isVirtualMouse && !showDeck && showMouseButtons && chrome.permissions.mouse && !keyboardOpen {

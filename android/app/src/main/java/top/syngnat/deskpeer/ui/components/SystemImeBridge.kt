@@ -1,7 +1,10 @@
 package top.syngnat.deskpeer.ui.components
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.view.KeyEvent
+import android.view.Window
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
@@ -16,6 +19,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import top.syngnat.deskpeer.core.session.ImeConnectionState
 import top.syngnat.deskpeer.core.session.LiveInputAction
 import top.syngnat.deskpeer.core.session.RemoteImeInputPolicy
@@ -34,14 +39,19 @@ class RemoteImeEditText(context: Context) : EditText(context) {
     private val imeState = ImeConnectionState()
     private var modifiersLatched = false
     private var directInput = false
+    private var pendingShow = false
     private var pendingShowRunnable: Runnable? = null
+    private var pendingRetryRunnable: Runnable? = null
 
     init {
         isFocusable = true
         isFocusableInTouchMode = true
         isSingleLine = true
         background = null
-        alpha = 0f
+        // Keep alpha faintly non-zero so Android OEM IME frameworks (ColorOS,
+        // HyperOS, OriginOS, HarmonyOS) do not discard focus/showSoftInput on a
+        // completely invisible 0-alpha EditText.
+        alpha = 0.01f
         isCursorVisible = false
         setPadding(0, 0, 0, 0)
         inputType = RemoteImeInputPolicy.inputType(modifiersLatched = false, directInput = false)
@@ -176,7 +186,22 @@ class RemoteImeEditText(context: Context) : EditText(context) {
         return super.onKeyPreIme(keyCode, event)
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (pendingShow) {
+            scheduleShowPass()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && pendingShow) {
+            scheduleShowPass()
+        }
+    }
+
     override fun onDetachedFromWindow() {
+        pendingShow = false
         cancelPendingShow()
         super.onDetachedFromWindow()
     }
@@ -184,6 +209,60 @@ class RemoteImeEditText(context: Context) : EditText(context) {
     private fun cancelPendingShow() {
         pendingShowRunnable?.let { removeCallbacks(it) }
         pendingShowRunnable = null
+        pendingRetryRunnable?.let { removeCallbacks(it) }
+        pendingRetryRunnable = null
+    }
+
+    private fun findActivityWindow(): Window? {
+        var ctx: Context? = context
+        while (ctx is ContextWrapper) {
+            if (ctx is Activity) return ctx.window
+            ctx = ctx.baseContext
+        }
+        return (ctx as? Activity)?.window
+    }
+
+    private fun performShowSoftInput(): Boolean {
+        if (!isAttachedToWindow) return false
+        requestFocus()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        if (imm != null && !imm.isActive(this)) {
+            imm.restartInput(this)
+        }
+        val immShown = imm != null && (
+            imm.showSoftInput(this, 0) ||
+                imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+            )
+        // Also invoke WindowInsetsControllerCompat (Android 11+ official IME show
+        // path) so system & third-party IMEs open reliably even when legacy
+        // showSoftInput returns false during focus handoff.
+        findActivityWindow()?.let { window ->
+            WindowCompat.getInsetsController(window, this).show(WindowInsetsCompat.Type.ime())
+        }
+        if (immShown && imm.isActive(this) && hasWindowFocus()) {
+            pendingShow = false
+            return true
+        }
+        return false
+    }
+
+    private fun scheduleShowPass() {
+        cancelPendingShow()
+        val showNow = Runnable {
+            val settled = performShowSoftInput()
+            if (!settled && isAttachedToWindow && pendingShow) {
+                val retry = Runnable {
+                    if (isAttachedToWindow && pendingShow) {
+                        performShowSoftInput()
+                    }
+                    pendingShow = false
+                }
+                pendingRetryRunnable = retry
+                postDelayed(retry, 140L)
+            }
+        }
+        pendingShowRunnable = showNow
+        post(showNow)
     }
 
     fun showSystemIme() {
@@ -192,28 +271,20 @@ class RemoteImeEditText(context: Context) : EditText(context) {
             editableText?.clear()
         }
         imeState.reset()
+        pendingShow = true
         requestFocus()
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
-        val showNow = Runnable {
-            if (!isAttachedToWindow) return@Runnable
-            requestFocus()
-            if (!imm.isActive(this)) {
-                imm.restartInput(this)
-            }
-            if (!imm.showSoftInput(this, 0)) {
-                imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
-            }
-        }
-        pendingShowRunnable = showNow
-        post(showNow)
-        postDelayed(showNow, 120L)
+        scheduleShowPass()
     }
 
     fun hideSystemIme() {
+        pendingShow = false
         cancelPendingShow()
         imeState.reset()
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(windowToken, 0)
+        findActivityWindow()?.let { window ->
+            WindowCompat.getInsetsController(window, this).hide(WindowInsetsCompat.Type.ime())
+        }
         clearFocus()
     }
 }

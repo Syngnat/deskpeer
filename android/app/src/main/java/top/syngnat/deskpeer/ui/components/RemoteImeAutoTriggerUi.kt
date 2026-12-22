@@ -33,6 +33,8 @@ import top.syngnat.deskpeer.core.session.TouchGestureMath
  * report zero IME inset) stay open until dismissed via Back or the floating dock
  * and can always be re-summoned by incrementing [requestSeq].
  */
+private const val IME_DISMISS_DEBOUNCE_MS = 250L
+
 @Composable
 fun RemoteSystemImeHost(
     engine: SessionEngine,
@@ -49,10 +51,14 @@ fun RemoteSystemImeHost(
     LaunchedEffect(requestSeq) {
         wasImeVisible = false
     }
-    LaunchedEffect(imeVisible) {
+    LaunchedEffect(imeVisible, requestSeq) {
         if (imeVisible) {
             wasImeVisible = true
         } else if (wasImeVisible) {
+            // Brief grace window prevents transient 0-inset frames during IME
+            // switching (e.g. Doubao <-> WeChat/Sogou/System) or restartInput
+            // from tearing down the IME bridge mid-switch.
+            delay(IME_DISMISS_DEBOUNCE_MS)
             wasImeVisible = false
             latestOnDismiss()
         }
