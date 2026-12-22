@@ -47,6 +47,7 @@ type LocalUIPrefs struct {
 	AutoLockScope             string                    `json:"auto_lock_scope,omitempty"`
 	CloseBehavior             string                    `json:"close_behavior,omitempty"`
 	SharpText444              bool                      `json:"sharp_text_444,omitempty"`
+	IMEInputMode              string                    `json:"ime_input_mode,omitempty"`
 	DecoderMode               string                    `json:"decoder_mode,omitempty"`
 	PreferredTURNNode         string                    `json:"preferred_turn_node,omitempty"`
 	UpdateProxy               updatecache.ProxyConfig   `json:"update_proxy,omitempty"`
@@ -68,6 +69,7 @@ func defaultLocalUIPrefs() LocalUIPrefs {
 		AccountPrefs:   client.DefaultAccountPreferences(),
 		ReleaseChannel: "stable",
 		AutoLockScope:  autoLockScopeGlobal,
+		IMEInputMode:   imeInputModeRemote,
 		DecoderMode:    desktopDecoderModeAuto,
 		UpdateProxy:    updatecache.DefaultProxyConfig(),
 		DefaultChannels: DefaultDataChannels{
@@ -245,6 +247,7 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 	p.AutoLockScope = normalizeAutoLockScope(p.AutoLockScope)
 	p.Shortcuts = normalizeShortcutPrefs(p.Shortcuts)
 	p.CloseBehavior = normalizeCloseBehaviorPref(p.CloseBehavior)
+	p.IMEInputMode = normalizeIMEInputMode(p.IMEInputMode)
 	p.DecoderMode = normalizeDesktopDecoderMode(p.DecoderMode)
 	p.PreferredTURNNode = protocol.NormalizeTURNHost(p.PreferredTURNNode)
 	if p.AgentSidebarWidth != 0 {

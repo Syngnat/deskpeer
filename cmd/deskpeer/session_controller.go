@@ -244,6 +244,7 @@ type controllerSession struct {
 	remoteCursorHiddenAtomic atomic.Bool
 	remoteCursorUIAtomic     atomic.Int32
 	swapCmdCtrl              bool
+	localIME                 atomic.Bool
 	sessionWinFocused        atomic.Bool
 	remoteScreenLocked         atomic.Bool
 	remoteSecureDesktopBlocked atomic.Bool

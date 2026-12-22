@@ -49,6 +49,7 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 							if st.SwapCmdCtrlVisible {
 								kit.ToggleRow(c, tok, act.Translate("Cmd↔Ctrl"), act.Translate("Swap Command and Control keys across macOS and Windows/Linux."), st.SwapCmdCtrl, false, reduceMotion, act.ToggleSwapCmdCtrl)
 							}
+							kit.ToggleRow(c, tok, act.Translate("Remote IME"), act.Translate("Forward keys directly to the remote input method for native inline composition."), st.RemoteIME, false, reduceMotion, act.ToggleRemoteIME)
 							if st.CanAddGuestDevice {
 								addLbl := act.Translate("Add to My devices")
 								if st.AddGuestBusy {

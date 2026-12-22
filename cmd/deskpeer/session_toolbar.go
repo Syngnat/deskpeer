@@ -815,6 +815,14 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 					cs.toggleSwapCmdCtrl,
 				)
 			}
+			sessionPopoverToggleRow(
+				c, p, "Remote IME", "Forward keys directly to the remote input method for native inline composition.",
+				"",
+				cs.useRemoteIME(), false,
+				func() {
+					cs.setRemoteIME(!cs.useRemoteIME())
+				},
+			)
 			if cs.app != nil && cs.app.canRequestAddGuestSession(cs) {
 				addLbl := "Add to My devices"
 				if cs.app.grantRequestBusy {
