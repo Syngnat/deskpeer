@@ -130,6 +130,14 @@ class RemoteImeTapController internal constructor(
         }
     }
 
+    fun onTextInputFocusConfirmed() {
+        if (!getEnabled()) return
+        if (trigger.onTextInputFocus(focused = true, nowMs = SystemClock.uptimeMillis()) == AutoImeDecision.OpenNow) {
+            confirmJob?.cancel()
+            onOpenIme()
+        }
+    }
+
     fun clearPending() {
         confirmJob?.cancel()
         trigger.clearPending()
@@ -140,6 +148,7 @@ class RemoteImeTapController internal constructor(
 fun rememberRemoteImeTapHandler(
     enabled: Boolean,
     remoteCursorShape: String,
+    remoteTextInputFocusSeq: Long = 0L,
     getRttMs: () -> Int?,
     onOpenIme: () -> Unit,
 ): RemoteImeTapController {
@@ -165,6 +174,11 @@ fun rememberRemoteImeTapHandler(
             controller.clearPending()
         }
     }
+    LaunchedEffect(remoteTextInputFocusSeq) {
+        if (remoteTextInputFocusSeq > 0L && latestEnabled) {
+            controller.onTextInputFocusConfirmed()
+        }
+    }
     DisposableEffect(controller) {
         onDispose { controller.clearPending() }
     }
@@ -182,6 +196,8 @@ fun SyncKeyboardViewportLift(
     stageSize: IntSize,
     remoteWidth: Int,
     remoteHeight: Int,
+    remoteScreenLocked: Boolean = false,
+    targetPlatform: String = "unknown",
 ) {
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density).toFloat()
@@ -195,7 +211,11 @@ fun SyncKeyboardViewportLift(
         return
     }
 
-    val cursorY = viewport.virtualCursor.y
+    val cursorY = TouchGestureMath.effectiveKeyboardFocusNormY(
+        cursorNormY = viewport.virtualCursor.y,
+        remoteScreenLocked = remoteScreenLocked,
+        targetPlatform = targetPlatform,
+    )
     val zoom = viewport.zoomScale
     val panY = viewport.panOffset.y
 

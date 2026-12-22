@@ -121,6 +121,8 @@ data class SessionUiState(
     val videoFrameSeen: Boolean = false,
     /** Remote cursor shape pushed by the host; `"text"` means an editable field. */
     val remoteCursorShape: String = "",
+    /** Monotonic pulse incremented whenever the host confirms an editable text field gained focus after a click. */
+    val remoteTextInputFocusSeq: Long = 0L,
     val remoteScreenLocked: Boolean = false,
     val remoteSecureDesktopBlocked: Boolean = false,
     val packetsReceived: Long? = null,
@@ -175,6 +177,8 @@ data class SessionChromeState(
     val quality: SessionQuality,
     /** Remote host cursor shape (`text` when the pointer is over an input field). */
     val remoteCursorShape: String = "",
+    /** Monotonic pulse incremented when the host reports focused editable text input after a click. */
+    val remoteTextInputFocusSeq: Long = 0L,
     val remoteScreenLocked: Boolean = false,
     val remoteSecureDesktopBlocked: Boolean = false,
     val headlessMode: Boolean = false,
@@ -200,6 +204,7 @@ fun SessionUiState.toChromeState() = SessionChromeState(
     videoFrameSeen = videoFrameSeen,
     quality = quality,
     remoteCursorShape = remoteCursorShape,
+    remoteTextInputFocusSeq = remoteTextInputFocusSeq,
     remoteScreenLocked = remoteScreenLocked,
     remoteSecureDesktopBlocked = remoteSecureDesktopBlocked,
     headlessMode = headlessMode,
@@ -2108,6 +2113,11 @@ class SessionEngine(
                 val shape = message.cursor.orEmpty()
                 if (stateFlow.value.remoteCursorShape != shape) {
                     stateFlow.update { it.copy(remoteCursorShape = shape) }
+                }
+            }
+            Wire.CONTROL_TEXT_INPUT_FOCUS -> {
+                if (message.enabled == true) {
+                    stateFlow.update { it.copy(remoteTextInputFocusSeq = it.remoteTextInputFocusSeq + 1L) }
                 }
             }
             Wire.CONTROL_SCREEN_LOCK_STATE -> {

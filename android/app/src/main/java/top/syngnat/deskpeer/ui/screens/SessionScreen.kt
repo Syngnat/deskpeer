@@ -233,6 +233,7 @@ fun SessionScreen(
     val imeTap = rememberRemoteImeTapHandler(
         enabled = state.phase == SessionPhase.CONNECTED && state.permissions.keyboard,
         remoteCursorShape = state.remoteCursorShape,
+        remoteTextInputFocusSeq = state.remoteTextInputFocusSeq,
         getRttMs = { engine?.state?.value?.rttMs },
         onOpenIme = openSystemIme,
     )
@@ -382,7 +383,7 @@ fun SessionScreen(
                 viewport = viewport,
                 targetFps = state.quality.fps,
             )
-            SyncKeyboardViewportLift(viewport, stageSize, remoteWidth, remoteHeight)
+            SyncKeyboardViewportLift(viewport, stageSize, remoteWidth, remoteHeight, state.remoteScreenLocked, engine.targetPlatform)
             RemoteGestureLayer(
                 engine = engine,
                 trackpad = pointerMode.isVirtualMouse,
@@ -702,7 +703,7 @@ fun SessionScreen(
                         },
                         onShowAllWindows = { engine?.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_ALL_WINDOWS) },
                         onShowDesktop = { engine?.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_DESKTOP) },
-                        onLeftClick = { engine?.clickLast("left") },
+                        onLeftClick = { engine?.clickLast("left"); imeTap.onPrimaryTap(isTrackpad = true) },
                         onRightClick = { engine?.clickLast("right") },
                         onScrollUp = { delta -> engine?.wheel(delta) },
                         onScrollDown = { delta -> engine?.wheel(delta) },

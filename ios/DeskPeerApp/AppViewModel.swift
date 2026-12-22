@@ -51,6 +51,8 @@ struct SessionChromeSnapshot: Equatable {
     var videoFrameSeen: Bool
     /// Remote host cursor shape (`"text"` means the pointer is over an input field).
     var remoteCursorShape: String
+    /// Monotonic pulse incremented when the host reports focused editable text input after a click.
+    var remoteTextInputFocusSeq: Int
     var remoteScreenLocked: Bool
     var remoteSecureDesktopBlocked: Bool
     var headlessMode: Bool
@@ -83,6 +85,7 @@ struct SessionChromeSnapshot: Equatable {
         self.frameHeight = s.frameHeight
         self.videoFrameSeen = s.videoFrameSeen
         self.remoteCursorShape = s.remoteCursorShape
+        self.remoteTextInputFocusSeq = s.remoteTextInputFocusSeq
         self.remoteScreenLocked = s.remoteScreenLocked
         self.remoteSecureDesktopBlocked = s.remoteSecureDesktopBlocked
         self.headlessMode = s.headlessMode

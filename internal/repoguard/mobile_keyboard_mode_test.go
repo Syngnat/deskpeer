@@ -26,6 +26,7 @@ func TestMobileImeHeadlessAndTapGated(t *testing.T) {
 		"RemoteSystemImeHost(",
 		"SyncKeyboardViewportLift(",
 		"rememberRemoteImeTapHandler(",
+		"remoteTextInputFocusSeq =",
 		"onPrimaryTap =",
 		"onKeyboard =",
 		"onToggleKeyboard =",
@@ -48,6 +49,7 @@ func TestMobileImeHeadlessAndTapGated(t *testing.T) {
 		"RemoteSystemImeHost(",
 		"SyncKeyboardViewportLift(",
 		"rememberRemoteImeTapHandler(",
+		"remoteTextInputFocusSeq =",
 		"onPrimaryTap =",
 		"onKeyboard =",
 		"onToggleKeyboard =",
@@ -90,9 +92,12 @@ func TestMobileImeHeadlessAndTapGated(t *testing.T) {
 		"inputAssistantItem.leadingBarButtonGroups = []",
 		"RemoteImeTapCoordinator()",
 		"handleCursorShapeChanged(",
+		"handleTextInputFocus(",
 		"handleSessionPrimaryTap(",
 		"onPrimaryTap:",
 		"onToggleKeyboard:",
+		".ignoresSafeArea(.keyboard",
+		"remoteScreenLocked: state.remoteScreenLocked",
 	} {
 		if !strings.Contains(iosLegacy, required) {
 			t.Fatalf("iOS legacy SessionView missing required IME wiring (%q)", required)
@@ -114,10 +119,13 @@ func TestMobileImeHeadlessAndTapGated(t *testing.T) {
 		"directInput:",
 		"RemoteImeTapCoordinator()",
 		"handleCursorShapeChanged(",
+		"handleTextInputFocus(",
 		"handleSessionPrimaryTap(",
 		"onPrimaryTap:",
 		"onThreeFingerUp:",
 		"onToggleKeyboard:",
+		".ignoresSafeArea(.keyboard)",
+		"remoteScreenLocked: chrome.remoteScreenLocked",
 	} {
 		if !strings.Contains(iosN4, required) {
 			t.Fatalf("iOS N4 SessionView missing required IME wiring (%q)", required)
@@ -128,11 +136,30 @@ func TestMobileImeHeadlessAndTapGated(t *testing.T) {
 	for _, required := range []string{
 		"onPrimaryTap(",
 		"keyboardWillChangeFrameNotification",
+		"keyboardDidChangeFrameNotification",
+		"window.convert(kbScreenFrame, from: nil)",
+		"effectiveKeyboardFocusNormY(",
 		"computeKeyboardViewportLift(",
 		"keyboardLiftY",
 	} {
 		if !strings.Contains(metalView, required) {
 			t.Fatalf("iOS MetalVideoView missing required tap/keyboard-lift wiring (%q)", required)
 		}
+	}
+
+	winCursor := readRepoFile(t, "internal", "input", "cursor_shape_windows.go")
+	for _, required := range []string{
+		"attachActiveInputDesktop(",
+		"resolveCursorShape(",
+		"cursorHandleFingerprintWin",
+	} {
+		if !strings.Contains(winCursor, required) {
+			t.Fatalf("Windows cursor_shape_windows.go missing required desktop/fingerprint hardening (%q)", required)
+		}
+	}
+
+	inputDispatch := readRepoFile(t, "internal", "agentapp", "input_gamepad.go")
+	if !strings.Contains(inputDispatch, "maybeProbeTextInputFocusAfterClick()") {
+		t.Fatal("agentapp input dispatch must trigger post-click text focus probe for mobile controllers")
 	}
 }

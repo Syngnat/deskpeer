@@ -140,6 +140,25 @@ object TouchGestureMath {
     }
 
     /**
+     * Returns the normalized vertical focus anchor (`0..1`) that docked keyboard
+     * viewport lifting must keep visible. On a locked remote screen, users often
+     * open the keyboard via "Reveal password box" or the floating dock without
+     * tapping the password field directly, leaving `cursorNormY` at default 0.5
+     * or upper screen; clamp up to the host OS password prompt region.
+     */
+    fun effectiveKeyboardFocusNormY(
+        cursorNormY: Float,
+        remoteScreenLocked: Boolean,
+        targetPlatform: String,
+    ): Float {
+        val clamped = (if (cursorNormY.isFinite()) cursorNormY else 0.5f).coerceIn(0f, 1f)
+        if (!remoteScreenLocked) return clamped
+        val platform = targetPlatform.trim().lowercase()
+        val lockFloor = if (platform == "darwin" || platform == "macos") 0.86f else 0.68f
+        return maxOf(clamped, lockFloor)
+    }
+
+    /**
      * Computes upward vertical translation (in pixels, >= 0) so the tapped remote
      * input stays comfortably visible above a docked software keyboard without
      * shrinking the remote desktop. Floating IMEs report 0 overlap and get 0 lift.

@@ -2237,7 +2237,7 @@ final class DeskPeerCoreTests: XCTestCase {
 
         // Expired or cleared pending taps never open.
         _ = trigger.onPrimaryTap(nowMs: 10_000, isTrackpad: false, currentCursorShape: "default", tapX: 0.5, tapY: 0.5, prevCursorX: 0.1, prevCursorY: 0.1)
-        XCTAssertEqual(trigger.onCursorShapeChanged(shape: "text", nowMs: 10_801), .none)
+        XCTAssertEqual(trigger.onCursorShapeChanged(shape: "text", nowMs: 10_000 + Int64(RemoteImeAutoTrigger.awaitTextWindowMs) + 1), .none)
         _ = trigger.onPrimaryTap(nowMs: 12_000, isTrackpad: false, currentCursorShape: "default", tapX: 0.5, tapY: 0.5, prevCursorX: 0.1, prevCursorY: 0.1)
         trigger.clearPending()
         XCTAssertEqual(trigger.onCursorShapeChanged(shape: "text", nowMs: 12_050), .none)
@@ -2285,6 +2285,41 @@ final class DeskPeerCoreTests: XCTestCase {
         )
         XCTAssertGreaterThan(portraitLift, 30.0)
         XCTAssertLessThanOrEqual(portraitLift, 36.0)
+
+        // iPhone landscape safe-area-inset / Doubao keyboard (<85% width) must still report overlap when isPhone=true.
+        let narrowLandscapeOverlap = TouchGestureMath.keyboardOverlapInView(
+            containerMaxYInWindow: 393, containerHeight: 393,
+            keyboardMinYInWindow: 108, keyboardWidth: 700, windowWidth: 852,
+            isPhone: true
+        )
+        XCTAssertEqual(narrowLandscapeOverlap, 285.0, accuracy: 0.001)
+
+        // Lock-screen focus anchor: when user taps "Reveal password box" without tapping canvas,
+        // default cursor (0.50) or upper wallpaper tap (0.20) must clamp up to the host OS password field.
+        let winLockY = TouchGestureMath.effectiveKeyboardFocusNormY(cursorNormY: 0.50, remoteScreenLocked: true, targetPlatform: "windows")
+        XCTAssertEqual(winLockY, 0.68, accuracy: 0.001)
+        let macLockY = TouchGestureMath.effectiveKeyboardFocusNormY(cursorNormY: 0.20, remoteScreenLocked: true, targetPlatform: "darwin")
+        XCTAssertEqual(macLockY, 0.86, accuracy: 0.001)
+        let unlockedY = TouchGestureMath.effectiveKeyboardFocusNormY(cursorNormY: 0.20, remoteScreenLocked: false, targetPlatform: "darwin")
+        XCTAssertEqual(unlockedY, 0.20, accuracy: 0.001)
+
+        // With lock-screen anchor in iPhone landscape, both Windows (ny=0.68) and macOS (ny=0.86)
+        // password boxes lift cleanly inside the visible strip above the 285pt Doubao keyboard.
+        let winLockLift = TouchGestureMath.computeKeyboardViewportLift(
+            viewWidth: 852, viewHeight: 393, remoteWidth: 1920, remoteHeight: 1080,
+            zoomScale: 1.0, panY: 0.0, cursorNormY: winLockY, keyboardOverlapHeight: narrowLandscapeOverlap
+        )
+        let winVisibleY = 0.68 * 393.0 - winLockLift
+        XCTAssertGreaterThan(winVisibleY, 20.0)
+        XCTAssertLessThan(winVisibleY, 108.0 - 20.0)
+
+        let macLockLift = TouchGestureMath.computeKeyboardViewportLift(
+            viewWidth: 852, viewHeight: 393, remoteWidth: 1920, remoteHeight: 1080,
+            zoomScale: 1.0, panY: 0.0, cursorNormY: macLockY, keyboardOverlapHeight: narrowLandscapeOverlap
+        )
+        let macVisibleY = 0.86 * 393.0 - macLockLift
+        XCTAssertGreaterThan(macVisibleY, 20.0)
+        XCTAssertLessThan(macVisibleY, 108.0 - 20.0)
     }
 
     func testHeadlessTerminalProtocolAndPolicy() throws {
@@ -5431,6 +5466,44 @@ final class DeskPeerCoreTests: XCTestCase {
         )
         XCTAssertFalse(state.isLoadingHostBrowse)
         XCTAssertTrue((state.hostBrowseError ?? "").contains("DeskPeer"))
+    }
+
+    func testRemoteImeAutoTriggerHostTextInputFocusAndWireDecoding() throws {
+        let raw = Data(#"{"type":"input.text_focus","enabled":true}"#.utf8)
+        let msg = try Wire.decoder.decode(ControlMessage.self, from: raw)
+        XCTAssertEqual(msg.type, Wire.controlTextInputFocus)
+        XCTAssertEqual(msg.enabled, true)
+
+        var trigger = RemoteImeAutoTrigger()
+        XCTAssertEqual(trigger.onTextInputFocus(focused: true, nowMs: 1_000), .none)
+        XCTAssertEqual(
+            trigger.onPrimaryTap(
+                nowMs: 2_000,
+                isTrackpad: false,
+                currentCursorShape: "none",
+                tapX: 0.5,
+                tapY: 0.8,
+                prevCursorX: 0.5,
+                prevCursorY: 0.8
+            ),
+            .none
+        )
+        XCTAssertEqual(trigger.onTextInputFocus(focused: true, nowMs: 2_120), .openNow)
+        XCTAssertEqual(trigger.onTextInputFocus(focused: true, nowMs: 2_180), .none)
+
+        _ = trigger.onPrimaryTap(
+            nowMs: 4_000,
+            isTrackpad: false,
+            currentCursorShape: "default",
+            tapX: 0.3,
+            tapY: 0.4,
+            prevCursorX: 0.1,
+            prevCursorY: 0.1
+        )
+        XCTAssertEqual(
+            trigger.onTextInputFocus(focused: true, nowMs: 4_000 + Int64(RemoteImeAutoTrigger.awaitTextWindowMs) + 1),
+            .none
+        )
     }
 
 }

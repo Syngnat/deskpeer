@@ -34,3 +34,42 @@ func TestMapCursorHandle(t *testing.T) {
 		t.Fatalf("mapCursorHandle(unknown) = %q, want %q", got, CursorDefault)
 	}
 }
+
+func TestResolveCursorShapeFallsBackToFingerprintForCustomNonSharedHandle(t *testing.T) {
+	knownHandles := map[uintptr]string{
+		100: CursorDefault,
+		101: CursorText,
+	}
+	knownFingerprints := map[uint64]string{
+		0xdeadbeef01: CursorText,
+		0xdeadbeef02: CursorPointer,
+	}
+	fpFn := func(h uintptr) (uint64, bool) {
+		switch h {
+		case 2001:
+			return 0xdeadbeef01, true
+		case 2002:
+			return 0xdeadbeef02, true
+		default:
+			return 0, false
+		}
+	}
+
+	// Non-shared / DPI-scaled copy of IDC_IBEAM (handle 2001 != 101): old
+	// mapCursorHandle fell back to "default", while fingerprint fallback matches "text".
+	if got := mapCursorHandle(true, 2001, knownHandles); got != CursorDefault {
+		t.Fatalf("baseline handle-only lookup(2001) = %q, want %q", got, CursorDefault)
+	}
+	if got := resolveCursorShape(true, 2001, knownHandles, fpFn, knownFingerprints); got != CursorText {
+		t.Fatalf("resolveCursorShape(2001) = %q, want %q", got, CursorText)
+	}
+	if got := resolveCursorShape(true, 2002, knownHandles, fpFn, knownFingerprints); got != CursorPointer {
+		t.Fatalf("resolveCursorShape(2002) = %q, want %q", got, CursorPointer)
+	}
+	if got := resolveCursorShape(false, 2001, knownHandles, fpFn, knownFingerprints); got != CursorNone {
+		t.Fatalf("resolveCursorShape(hidden, 2001) = %q, want %q", got, CursorNone)
+	}
+	if got := resolveCursorShape(true, 9999, knownHandles, fpFn, knownFingerprints); got != CursorDefault {
+		t.Fatalf("resolveCursorShape(unknown) = %q, want %q", got, CursorDefault)
+	}
+}

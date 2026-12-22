@@ -333,6 +333,7 @@ type liveSession struct {
 	agentPolicyChkAt     atomic.Int64
 	agentPolicyChkMu     sync.Mutex
 	agentSendMu          sync.Mutex
+	textFocusProber      textInputFocusProber
 	agentSendTestFn      func(protocol.AgentMessage)
 	initialCwd           string
 	done                 chan struct{}

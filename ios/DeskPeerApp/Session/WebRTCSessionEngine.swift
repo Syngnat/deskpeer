@@ -44,6 +44,8 @@ public struct SessionUiState: Equatable, Sendable {
     public var videoFrameSeen: Bool = false
     /// Remote host cursor shape; `"text"` means the pointer is over an input field.
     public var remoteCursorShape: String = ""
+    /// Monotonic pulse incremented when the host confirms an editable text field gained focus after a click.
+    public var remoteTextInputFocusSeq: Int = 0
     public var remoteScreenLocked: Bool = false
     public var remoteSecureDesktopBlocked: Bool = false
     public var rttMs: Int?
@@ -3052,6 +3054,11 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                     next.remoteCursorShape = shape
                     self.state = next
                 }
+            }
+            if msg.type == Wire.controlTextInputFocus, msg.enabled == true {
+                var next = self.state
+                next.remoteTextInputFocusSeq &+= 1
+                self.state = next
             }
             if msg.type == Wire.controlScreenLockState {
                 let locked = msg.locked == true

@@ -2601,6 +2601,22 @@ struct DeskPeerCoreVerify {
                 TouchGestureMath.computeKeyboardViewportLift(viewWidth: 852, viewHeight: 393, remoteWidth: 1920, remoteHeight: 1080, zoomScale: 1.0, panY: 0.0, cursorNormY: 0.08, keyboardOverlapHeight: kbOverlap) == 0,
                 "top input already above keyboard needs no lift"
             )
+            // Safe-area-inset iPhone landscape keyboard (<85% width) and lock-screen password box anchor
+            let phoneNarrowOverlap = TouchGestureMath.keyboardOverlapInView(
+                containerMaxYInWindow: 393, containerHeight: 393,
+                keyboardMinYInWindow: 108, keyboardWidth: 700, windowWidth: 852,
+                isPhone: true
+            )
+            expect(abs(phoneNarrowOverlap - 285.0) < 0.01, "iPhone landscape inset keyboard keeps full docked overlap")
+            let winLockFocusY = TouchGestureMath.effectiveKeyboardFocusNormY(cursorNormY: 0.50, remoteScreenLocked: true, targetPlatform: "windows")
+            let macLockFocusY = TouchGestureMath.effectiveKeyboardFocusNormY(cursorNormY: 0.20, remoteScreenLocked: true, targetPlatform: "darwin")
+            expect(abs(winLockFocusY - 0.68) < 0.001 && abs(macLockFocusY - 0.86) < 0.001, "lock screen clamps focus anchor to host OS password field")
+            let winLockLift = TouchGestureMath.computeKeyboardViewportLift(viewWidth: 852, viewHeight: 393, remoteWidth: 1920, remoteHeight: 1080, zoomScale: 1.0, panY: 0.0, cursorNormY: winLockFocusY, keyboardOverlapHeight: phoneNarrowOverlap)
+            let winLockVisibleY = 0.68 * 393.0 - winLockLift
+            expect(winLockVisibleY > 20 && winLockVisibleY < 88, "Windows lock-screen password box lifts cleanly above iPhone landscape keyboard")
+            let macLockLift = TouchGestureMath.computeKeyboardViewportLift(viewWidth: 852, viewHeight: 393, remoteWidth: 1920, remoteHeight: 1080, zoomScale: 1.0, panY: 0.0, cursorNormY: macLockFocusY, keyboardOverlapHeight: phoneNarrowOverlap)
+            let macLockVisibleY = 0.86 * 393.0 - macLockLift
+            expect(macLockVisibleY > 20 && macLockVisibleY < 88, "macOS lock-screen password box lifts cleanly above iPhone landscape keyboard")
         }
 
         // Headless CLI terminal wire protocol & VT100/ANSI screen buffer
@@ -5132,5 +5148,20 @@ struct DeskPeerCoreVerify {
             message: AgentMessage(type: AgentMessage.typeError, requestId: "hb-old", error: "unknown agent message type \"host_browse\"", errorCode: "invalid_message")
         )
         expect(!hfState.isLoadingHostBrowse && (hfState.hostBrowseError ?? "").contains("DeskPeer"), "old host invalid_message maps to upgrade hint")
+
+        // Windows/macOS host-confirmed text focus -> mobile tap-gated IME open
+        let textFocusMsg = try! Wire.decoder.decode(
+            ControlMessage.self,
+            from: Data(#"{"type":"input.text_focus","enabled":true}"#.utf8)
+        )
+        expect(textFocusMsg.type == Wire.controlTextInputFocus && textFocusMsg.enabled == true, "ControlMessage decodes input.text_focus")
+        var imeFocusTrigger = RemoteImeAutoTrigger()
+        expect(imeFocusTrigger.onTextInputFocus(focused: true, nowMs: 1_000) == .none, "passive input.text_focus never opens IME")
+        expect(
+            imeFocusTrigger.onPrimaryTap(nowMs: 2_000, isTrackpad: false, currentCursorShape: "none", tapX: 0.5, tapY: 0.8, prevCursorX: 0.5, prevCursorY: 0.8) == .none,
+            "tap while cursor is hidden arms pending wait"
+        )
+        expect(imeFocusTrigger.onTextInputFocus(focused: true, nowMs: 2_140) == .openNow, "host input.text_focus opens IME even when cursor stayed none/default")
+        expect(imeFocusTrigger.onTextInputFocus(focused: true, nowMs: 2_200) == .none, "consumed tap does not double-open on duplicate focus pulse")
     }
 }

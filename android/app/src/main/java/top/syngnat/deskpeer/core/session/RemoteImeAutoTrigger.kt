@@ -129,6 +129,17 @@ class RemoteImeAutoTrigger {
         }
     }
 
+    fun onTextInputFocus(focused: Boolean, nowMs: Long): AutoImeDecision {
+        if (!focused) return AutoImeDecision.None
+        val current = pending ?: return AutoImeDecision.None
+        if (nowMs > current.expiresAtMs) {
+            pending = null
+            return AutoImeDecision.None
+        }
+        pending = null
+        return AutoImeDecision.OpenNow
+    }
+
     fun onConfirmTimeout(token: Long, currentCursorShape: String): AutoImeDecision {
         val current = pending ?: return AutoImeDecision.None
         if (current.token != token || current.mode != PendingMode.CONFIRM_STILL_TEXT) {
@@ -154,7 +165,7 @@ class RemoteImeAutoTrigger {
 
     companion object {
         const val TEXT_CURSOR_SHAPE = "text"
-        const val AWAIT_TEXT_WINDOW_MS = 800L
+        const val AWAIT_TEXT_WINDOW_MS = 1200L
         const val SAME_SPOT_RADIUS = 0.05
 
         fun confirmDelayMs(rttMs: Int?): Long =

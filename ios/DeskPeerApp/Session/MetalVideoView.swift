@@ -76,6 +76,8 @@ struct MetalVideoView: UIViewRepresentable {
     var externalMouseButtonHeld: Bool = false
     let remoteWidth: Int?
     let remoteHeight: Int?
+    var remoteScreenLocked: Bool = false
+    var targetPlatform: String = "unknown"
     let canMouse: Bool
     let sensitivity: Double
     let hapticEnabled: Bool
@@ -94,6 +96,8 @@ struct MetalVideoView: UIViewRepresentable {
             externalMouseButtonHeld: externalMouseButtonHeld,
             remoteWidth: remoteWidth,
             remoteHeight: remoteHeight,
+            remoteScreenLocked: remoteScreenLocked,
+            targetPlatform: targetPlatform,
             canMouse: canMouse,
             sensitivity: sensitivity,
             hapticEnabled: hapticEnabled,
@@ -177,6 +181,9 @@ struct MetalVideoView: UIViewRepresentable {
         context.coordinator.canMouse = canMouse
         context.coordinator.sensitivity = min(max(sensitivity, 0.5), 2.5)
         context.coordinator.hapticEnabled = hapticEnabled
+        let wasLocked = context.coordinator.remoteScreenLocked
+        context.coordinator.remoteScreenLocked = remoteScreenLocked
+        context.coordinator.targetPlatform = targetPlatform
         if let rw = remoteWidth, let rh = remoteHeight, rw > 0, rh > 0 {
             context.coordinator.remoteVideoSize = CGSize(width: rw, height: rh)
         }
@@ -189,6 +196,9 @@ struct MetalVideoView: UIViewRepresentable {
             let (px, py) = engine.currentPointerPosition()
             context.coordinator.syncCursorFromExternal(CGPoint(x: px, y: py))
         } else {
+            if wasLocked != remoteScreenLocked {
+                context.coordinator.refreshKeyboardLiftIfNeeded(in: uiView)
+            }
             context.coordinator.refreshCursorOverlay(in: uiView)
         }
     }
@@ -337,6 +347,8 @@ struct MetalVideoView: UIViewRepresentable {
         var sensitivity: Double
         var hapticEnabled: Bool
         var remoteVideoSize: CGSize
+        var remoteScreenLocked: Bool
+        var targetPlatform: String
         var onReleaseDragLock: () -> Void
         var onThreeFingerDown: () -> Void
         var onThreeFingerUp: () -> Void
@@ -360,6 +372,7 @@ struct MetalVideoView: UIViewRepresentable {
         private var twoFingerIntent: TouchGestureMath.TwoFingerIntent = .undecided
         private var keyboardOverlapHeight: Double = 0
         private var keyboardLiftY: Double = 0
+        private var lastKeyboardFrameInScreen: CGRect?
         private var keyboardObservers: [NSObjectProtocol] = []
 
         init(
@@ -371,6 +384,8 @@ struct MetalVideoView: UIViewRepresentable {
             externalMouseButtonHeld: Bool,
             remoteWidth: Int?,
             remoteHeight: Int?,
+            remoteScreenLocked: Bool,
+            targetPlatform: String,
             canMouse: Bool,
             sensitivity: Double,
             hapticEnabled: Bool,
@@ -390,6 +405,8 @@ struct MetalVideoView: UIViewRepresentable {
             } else {
                 self.remoteVideoSize = CGSize(width: 1920, height: 1080)
             }
+            self.remoteScreenLocked = remoteScreenLocked
+            self.targetPlatform = targetPlatform
             self.canMouse = canMouse
             self.sensitivity = min(max(sensitivity, 0.5), 2.5)
             self.hapticEnabled = hapticEnabled
@@ -413,44 +430,69 @@ struct MetalVideoView: UIViewRepresentable {
 
         private func registerKeyboardObservers() {
             let center = NotificationCenter.default
-            let changeObs = center.addObserver(
+            let willChangeObs = center.addObserver(
                 forName: UIResponder.keyboardWillChangeFrameNotification,
                 object: nil,
                 queue: .main
             ) { [weak self] note in
                 self?.handleKeyboardNotification(note, hiding: false)
             }
-            let hideObs = center.addObserver(
+            let didChangeObs = center.addObserver(
+                forName: UIResponder.keyboardDidChangeFrameNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                self?.handleKeyboardNotification(note, hiding: false)
+            }
+            let willHideObs = center.addObserver(
                 forName: UIResponder.keyboardWillHideNotification,
                 object: nil,
                 queue: .main
             ) { [weak self] note in
                 self?.handleKeyboardNotification(note, hiding: true)
             }
-            keyboardObservers = [changeObs, hideObs]
+            let didHideObs = center.addObserver(
+                forName: UIResponder.keyboardDidHideNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                self?.handleKeyboardNotification(note, hiding: true)
+            }
+            keyboardObservers = [willChangeObs, didChangeObs, willHideObs, didHideObs]
+        }
+
+        private func computeCurrentKeyboardOverlap(in view: UIView) -> Double {
+            guard let kbScreenFrame = lastKeyboardFrameInScreen, let window = view.window else {
+                return 0.0
+            }
+            // UIResponder.keyboardFrameEndUserInfoKey is in screen coordinates;
+            // convert to the view's window so rotation/split-view frames align.
+            let kbInWin = window.convert(kbScreenFrame, from: nil)
+            let containerInWin = view.convert(view.bounds, to: window)
+            return TouchGestureMath.keyboardOverlapInView(
+                containerMaxYInWindow: Double(containerInWin.maxY),
+                containerHeight: Double(view.bounds.height),
+                keyboardMinYInWindow: Double(kbInWin.minY),
+                keyboardWidth: Double(kbInWin.width),
+                windowWidth: Double(window.bounds.width),
+                isPhone: UIDevice.current.userInterfaceIdiom == .phone
+            )
         }
 
         private func handleKeyboardNotification(_ note: Notification, hiding: Bool) {
-            guard let view = containerView, let window = view.window else {
+            if hiding {
+                lastKeyboardFrameInScreen = nil
+            } else if let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+                lastKeyboardFrameInScreen = endFrame
+            } else {
+                lastKeyboardFrameInScreen = nil
+            }
+            guard let view = containerView, view.window != nil else {
                 keyboardOverlapHeight = 0
                 return
             }
-            let nextOverlap: Double
-            if hiding {
-                nextOverlap = 0
-            } else if let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
-                let containerInWin = view.convert(view.bounds, to: window)
-                nextOverlap = TouchGestureMath.keyboardOverlapInView(
-                    containerMaxYInWindow: Double(containerInWin.maxY),
-                    containerHeight: Double(view.bounds.height),
-                    keyboardMinYInWindow: Double(endFrame.minY),
-                    keyboardWidth: Double(endFrame.width),
-                    windowWidth: Double(window.bounds.width)
-                )
-            } else {
-                nextOverlap = 0
-            }
-            guard abs(nextOverlap - keyboardOverlapHeight) > 0.5 else { return }
+            let nextOverlap = computeCurrentKeyboardOverlap(in: view)
+            guard abs(nextOverlap - keyboardOverlapHeight) > 0.5 || (nextOverlap > 1.0 && keyboardLiftY < 0.5) else { return }
             keyboardOverlapHeight = nextOverlap
             let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
             let rawCurve = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
@@ -464,8 +506,8 @@ struct MetalVideoView: UIViewRepresentable {
             }
         }
 
-        private func refreshKeyboardLiftIfNeeded(in view: UIView?) {
-            guard keyboardOverlapHeight > 1.0, let view else { return }
+        func refreshKeyboardLiftIfNeeded(in view: UIView?) {
+            guard let view, lastKeyboardFrameInScreen != nil || keyboardOverlapHeight > 1.0 || keyboardLiftY > 0.5 else { return }
             UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
                 self.reapplyZoomTransform(in: view)
             }
@@ -615,7 +657,13 @@ struct MetalVideoView: UIViewRepresentable {
                 panY = 0
             }
 
+            keyboardOverlapHeight = computeCurrentKeyboardOverlap(in: view)
             if !directDragging {
+                let focusY = TouchGestureMath.effectiveKeyboardFocusNormY(
+                    cursorNormY: Double(lastCursor.y),
+                    remoteScreenLocked: remoteScreenLocked,
+                    targetPlatform: targetPlatform
+                )
                 keyboardLiftY = TouchGestureMath.computeKeyboardViewportLift(
                     viewWidth: vw,
                     viewHeight: vh,
@@ -623,7 +671,7 @@ struct MetalVideoView: UIViewRepresentable {
                     remoteHeight: Int(max(remoteVideoSize.height, 1)),
                     zoomScale: zoomScale,
                     panY: panY,
-                    cursorNormY: Double(lastCursor.y),
+                    cursorNormY: focusY,
                     keyboardOverlapHeight: keyboardOverlapHeight
                 )
             }

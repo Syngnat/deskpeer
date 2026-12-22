@@ -36,6 +36,12 @@ const (
 	ControlVideoStop             ControlType = "video.stop"
 	ControlVideoPause            ControlType = "video.pause"
 	ControlCursor                ControlType = "cursor.shape"
+	// ControlTextInputFocus notifies mobile controllers after a primary remote
+	// click when the host OS reports an editable focused text input (via native
+	// caret/UI Automation on Windows or Accessibility on macOS), covering cases
+	// where cursor.shape stays "default"/"pointer"/"none" (unfocused window click,
+	// input padding, custom Chromium/Electron cursors, or mouse-vanish while typing).
+	ControlTextInputFocus        ControlType = "input.text_focus"
 	ControlFileProgress          ControlType = "file.progress"
 	ControlSystemAction          ControlType = "system.action"
 	ControlTerminalMode          ControlType = "terminal.mode"

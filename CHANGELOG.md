@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.45
+
+### 中文
+
+- **修复**：修复移动端控制 Windows 时直接点击画面输入框无法自动呼出输入法的问题（兼容微信、浏览器、Electron、记事本、终端、搜索框与键入隐藏光标等场景）。
+- **修复**：修复远端处于锁屏界面时，iOS（含 Android 同级）呼出输入法画面未上移导致密码框仍被键盘遮挡的问题。
+
+#### 技术细节
+
+- Windows 光标同步加固与宿主机点击文本焦点探针（`L-195`）：`internal/input/cursor_shape_windows.go` 改用附着活动输入桌面的独立 `LockOSThread` 工作线程（兼容 `DeskPeerService` / `Winlogon ↔ Default` 切换）并新增 `GetIconInfo` / `GetBitmapBits` 光标位图指纹缓存匹配；新增纯 Go（`CGO_ENABLED=0`）原生文本焦点探测（Windows `GetGUIThreadInfo` + `CUIAutomation8`/`IUIAutomation2` `200ms` 超时保护，macOS `AXUIElement` 同步支持），在移动端会话主左键抬起后异步多步探测（`35ms → +85ms → +140ms → +220ms`，覆盖 Chromium/Electron 首次 `WM_GETOBJECT` 惰性无障碍激活）并发送向后兼容控制消息 `input.text_focus`，Android/iOS（12T / 极简 / N4）经单调脉冲 `remoteTextInputFocusSeq` 走严格点击门控直呼纯系统 IME。
+- iOS/Android 锁屏键盘视口上移修复（`L-179`）：`TouchGestureMath` 新增 `effectiveKeyboardFocusNormY` 在锁屏态将焦点锚点下限钳至远端 OS 密码框区域（Windows/Linux `0.68`、macOS `0.86`）；iOS `SessionView`/`N4SessionView` 视频舞台外层补充 `.ignoresSafeArea(.keyboard)`，`MetalVideoView` 持久化 `lastKeyboardFrameInScreen`、监听 `keyboardDidChangeFrame` 并在每次布局经 `window.convert(..., from: nil)` 动态重算重叠（修复 N4 竖屏分屏触控板收起竞态及 iPhone 横屏安全区窄键盘误判为 iPad 悬浮键盘）。
+
+### English
+
+- **Fixed**: Fixed tapping text inputs on Windows hosts from Android or iOS not automatically opening the mobile keyboard across browsers, Electron apps, chat apps, Notepad, terminals, and hidden pointers.
+- **Fixed**: Fixed locked remote screens on iOS (and Android) not shifting upward when opening the keyboard, keeping the password box visible above the keyboard.
+
+#### Technical Details
+
+- Hardened Windows cursor sync and added host post-click text focus probing (`L-195`): moved `CurrentCursorShape` in `internal/input/cursor_shape_windows.go` onto an OS-locked active-input-desktop worker with bitmap/hotspot FNV-1a fingerprint fallback; added pure-Go (`CGO_ENABLED=0`) native focused text-input detection (`GetGUIThreadInfo` + `CUIAutomation8`/`IUIAutomation2` with `200ms` timeouts on Windows, plus `AXUIElement` on macOS) triggered after primary mouse release on mobile sessions with multi-step probing (`35ms → +85ms → +140ms → +220ms`) and backwards-compatible `input.text_focus` control events wired into Android/iOS (12T / Minimal / N4) tap-gated `RemoteImeAutoTrigger`.
+- Lock-screen docked keyboard viewport lift (`L-179`): added `TouchGestureMath.effectiveKeyboardFocusNormY` clamping lock-screen lift anchors to the host OS password prompt region (`0.68` on Windows/Linux, `0.86` on macOS); added `.ignoresSafeArea(.keyboard)` to iOS desktop video stages and dynamic screen-to-window keyboard overlap recomputation across `layoutSubviews` and `keyboardDidChangeFrameNotification` in `MetalVideoView` with `isPhone` docked-keyboard handling.
+
 ## 0.1.44
 
 ### 中文

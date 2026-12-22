@@ -19,7 +19,7 @@ public enum AutoImeDecision: Equatable, Sendable {
 ///   raising the IME, while tapping a second text field still opens it.
 public struct RemoteImeAutoTrigger: Sendable {
     public static let textCursorShape = "text"
-    public static let awaitTextWindowMs = 800
+    public static let awaitTextWindowMs = 1200
     public static let sameSpotRadius = 0.05
 
     private enum PendingMode: Sendable {
@@ -134,6 +134,16 @@ public struct RemoteImeAutoTrigger: Sendable {
             }
             return .none
         }
+    }
+
+    public mutating func onTextInputFocus(focused: Bool, nowMs: Int64) -> AutoImeDecision {
+        guard focused, let current = pending else { return .none }
+        if nowMs > current.expiresAtMs {
+            pending = nil
+            return .none
+        }
+        pending = nil
+        return .openNow
     }
 
     public mutating func onConfirmTimeout(token: Int, currentCursorShape: String) -> AutoImeDecision {
