@@ -10,8 +10,16 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/netproxy"
 	"syngnat.top/deskpeer/internal/updatecache"
 )
+
+func init() {
+	// Keep OS proxy auto-detection (Windows WPAD, macOS, Linux GIO) in the
+	// desktop binary without pulling mygo/netproxy -> purego into the static
+	// Linux/OpenWrt standalone deskpeer-agent build.
+	updatecache.SetSystemProxyFunc(netproxy.Proxy)
+}
 
 type updatePhase uint8
 

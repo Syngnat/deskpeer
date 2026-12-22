@@ -174,9 +174,9 @@ jobs:
           go-version: '1.27.3'
       - run: go mod download
       - name: test non-UI packages
-        run: go test ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service ./cmd/deskpeer-buildprep
+        run: go test ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service ./cmd/deskpeer-buildprep ./tools/...
       - name: vet non-UI packages
-        run: go vet ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service ./cmd/deskpeer-buildprep
+        run: go vet ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service ./cmd/deskpeer-buildprep ./tools/...
       - name: test desktop UI package
         if: runner.os == 'Windows'
         # Explicit -timeout: a wedged MyGo UI/cgo test must fail with a stack dump
@@ -214,7 +214,23 @@ jobs:
           go-version: '1.27.3'
       - run: go mod download
       - name: linux agent
-        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/deskpeer-agent
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            bin="$RUNNER_TEMP/deskpeer-agent-linux-$arch"
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$bin" ./cmd/deskpeer-agent
+            modinfo="$(go version -m "$bin")"
+            if grep -Fq "github.com/ebitengine/purego" <<< "$modinfo"; then
+              echo "error: deskpeer-agent ($arch) must not link github.com/ebitengine/purego" >&2
+              exit 1
+            fi
+            phdrs="$(readelf -lW "$bin")"
+            if grep -Eq '^[[:space:]]*(INTERP|DYNAMIC)[[:space:]]' <<< "$phdrs"; then
+              echo "error: deskpeer-agent ($arch) must be a static ELF without INTERP/DYNAMIC segments" >&2
+              printf '%s\n' "$phdrs" >&2
+              exit 1
+            fi
+          done
       - name: darwin agent
         run: CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build ./cmd/deskpeer-agent
       - name: darwin arm64 agent

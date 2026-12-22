@@ -35,6 +35,35 @@ func makeTestELF64(machine elf.Machine, tag string) []byte {
 	return append(hdr, []byte(tag)...)
 }
 
+func makeTestDynamicELF64(machine elf.Machine, interp string) []byte {
+	const (
+		ehSize = 64
+		phSize = 56
+	)
+	interpBytes := append([]byte(interp), 0)
+	buf := make([]byte, ehSize+phSize+len(interpBytes))
+	copy(buf[0:4], []byte{0x7f, 'E', 'L', 'F'})
+	buf[4] = byte(elf.ELFCLASS64)
+	buf[5] = byte(elf.ELFDATA2LSB)
+	buf[6] = byte(elf.EV_CURRENT)
+	binary.LittleEndian.PutUint16(buf[16:18], uint16(elf.ET_EXEC))
+	binary.LittleEndian.PutUint16(buf[18:20], uint16(machine))
+	binary.LittleEndian.PutUint32(buf[20:24], uint32(elf.EV_CURRENT))
+	binary.LittleEndian.PutUint64(buf[32:40], ehSize)
+	binary.LittleEndian.PutUint16(buf[52:54], ehSize)
+	binary.LittleEndian.PutUint16(buf[54:56], phSize)
+	binary.LittleEndian.PutUint16(buf[56:58], 1)
+	off := ehSize
+	binary.LittleEndian.PutUint32(buf[off:off+4], uint32(elf.PT_INTERP))
+	binary.LittleEndian.PutUint32(buf[off+4:off+8], uint32(elf.PF_R))
+	binary.LittleEndian.PutUint64(buf[off+8:off+16], ehSize+phSize)
+	binary.LittleEndian.PutUint64(buf[off+32:off+40], uint64(len(interpBytes)))
+	binary.LittleEndian.PutUint64(buf[off+40:off+48], uint64(len(interpBytes)))
+	binary.LittleEndian.PutUint64(buf[off+48:off+56], 1)
+	copy(buf[ehSize+phSize:], interpBytes)
+	return buf
+}
+
 func buildTestLiteArchive(t *testing.T, binPayload []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -116,6 +145,24 @@ func TestSignAgentUpdateRoundTripAndKeyVerification(t *testing.T) {
 		PrivateKeyB64: privB64,
 	}); err == nil || !strings.Contains(err.Error(), "architecture mismatch") {
 		t.Fatalf("expected ELF architecture mismatch error, got %v", err)
+	}
+
+	// Reject dynamically linked ELF (PT_INTERP) before signing so musl/OpenWrt routers cannot receive a glibc binary.
+	dynArchive := buildTestLiteArchive(t, makeTestDynamicELF64(elf.EM_AARCH64, "/lib/ld-linux-aarch64.so.1"))
+	dynArchivePath := filepath.Join(dir, "deskpeer-agent-lite-0.1.43-linux-arm64-dyn.tar.gz")
+	if err := os.WriteFile(dynArchivePath, dynArchive, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := signAgentUpdate(signOptions{
+		ArchivePath:   dynArchivePath,
+		Version:       "0.1.43",
+		DownloadURL:   "https://github.com/Syngnat/deskpeer-updates/releases/download/v0.1.43/deskpeer-agent-lite-0.1.43-linux-arm64.tar.gz",
+		OutPath:       manifestPath,
+		ExpectedArch:  "arm64",
+		MyGoConfig:    mygoPath,
+		PrivateKeyB64: privB64,
+	}); err == nil || !strings.Contains(err.Error(), "statically linked") {
+		t.Fatalf("expected static ELF validation error, got %v", err)
 	}
 
 	// Sign with matching key and verify round-trip through updatecache.

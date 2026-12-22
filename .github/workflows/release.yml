@@ -934,7 +934,18 @@ jobs:
             mkdir -p "$stage/ffmpeg"
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" \
               -o "$stage/deskpeer-agent" ./cmd/deskpeer-agent
-            go version -m "$stage/deskpeer-agent" | grep -F "GOARCH=$arch"
+            modinfo="$(go version -m "$stage/deskpeer-agent")"
+            grep -Fq "GOARCH=$arch" <<< "$modinfo"
+            if grep -Fq "github.com/ebitengine/purego" <<< "$modinfo"; then
+              echo "error: deskpeer-agent ($arch) must not link github.com/ebitengine/purego" >&2
+              exit 1
+            fi
+            phdrs="$(readelf -lW "$stage/deskpeer-agent")"
+            if grep -Eq '^[[:space:]]*(INTERP|DYNAMIC)[[:space:]]' <<< "$phdrs"; then
+              echo "error: deskpeer-agent ($arch) must be a static ELF without INTERP/DYNAMIC segments" >&2
+              printf '%s\n' "$phdrs" >&2
+              exit 1
+            fi
             tar -xzf "$RUNNER_TEMP/ffmpeg-artifacts/$arch/deskpeer-ffmpeg-linux-$arch.tar.gz" -C "$stage/ffmpeg"
             test -x "$stage/ffmpeg/ffmpeg"
             install -m 0755 deploy/linux-agent/install.sh "$stage/install.sh"

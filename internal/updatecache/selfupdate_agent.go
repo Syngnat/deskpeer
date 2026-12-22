@@ -229,6 +229,9 @@ func validateLinuxAgentELFFile(f *elf.File, expectedArch string) error {
 	if f.Class != elf.ELFCLASS64 {
 		return fmt.Errorf("deskpeer-agent ELF class %s is unsupported (want ELF64)", f.Class)
 	}
+	if f.Type != elf.ET_EXEC {
+		return fmt.Errorf("deskpeer-agent ELF type %s is unsupported (want ET_EXEC static executable)", f.Type)
+	}
 	arch := strings.ToLower(strings.TrimSpace(expectedArch))
 	switch arch {
 	case "":
@@ -245,6 +248,34 @@ func validateLinuxAgentELFFile(f *elf.File, expectedArch string) error {
 		}
 	default:
 		return fmt.Errorf("unsupported target architecture %q", expectedArch)
+	}
+	for _, p := range f.Progs {
+		switch p.Type {
+		case elf.PT_INTERP:
+			interp := ""
+			if p.Filesz > 0 {
+				limit := p.Filesz
+				if limit > 256 {
+					limit = 256
+				}
+				if raw, err := io.ReadAll(io.LimitReader(p.Open(), int64(limit))); err == nil {
+					interp = strings.TrimRight(string(raw), "\x00 \t\r\n")
+				}
+			}
+			if interp != "" {
+				return fmt.Errorf("deskpeer-agent must be statically linked (found PT_INTERP %q; dynamic binaries fail on OpenWrt/musl)", interp)
+			}
+			return errors.New("deskpeer-agent must be statically linked (found PT_INTERP; dynamic binaries fail on OpenWrt/musl)")
+		case elf.PT_DYNAMIC:
+			return errors.New("deskpeer-agent must be statically linked (found PT_DYNAMIC segment; dynamic binaries fail on OpenWrt/musl)")
+		}
+	}
+	libs, err := f.ImportedLibraries()
+	if err != nil && !errors.Is(err, elf.ErrNoSymbols) {
+		return fmt.Errorf("inspect deskpeer-agent ELF dynamic imports: %w", err)
+	}
+	if len(libs) > 0 {
+		return fmt.Errorf("deskpeer-agent must be statically linked (imports shared libraries: %s)", strings.Join(libs, ", "))
 	}
 	return nil
 }

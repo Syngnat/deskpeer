@@ -34,6 +34,75 @@ func makeTestELF64(machine elf.Machine, tag string) []byte {
 	return append(hdr, []byte(tag)...)
 }
 
+func makeTestDynamicELF64(machine elf.Machine, interp string, includeDynamic bool) []byte {
+	const (
+		ehSize = 64
+		phSize = 56
+	)
+	var phdrs []elf.Prog64
+	payloadOffset := uint64(ehSize)
+	phCount := 0
+	if interp != "" {
+		phCount++
+	}
+	if includeDynamic {
+		phCount++
+	}
+	payloadOffset += uint64(phCount * phSize)
+	payload := []byte{}
+	if interp != "" {
+		interpBytes := append([]byte(interp), 0)
+		phdrs = append(phdrs, elf.Prog64{
+			Type:   uint32(elf.PT_INTERP),
+			Flags:  uint32(elf.PF_R),
+			Off:    payloadOffset + uint64(len(payload)),
+			Filesz: uint64(len(interpBytes)),
+			Memsz:  uint64(len(interpBytes)),
+			Align:  1,
+		})
+		payload = append(payload, interpBytes...)
+	}
+	if includeDynamic {
+		// Minimal DT_NULL entry (16 bytes).
+		dynBytes := make([]byte, 16)
+		phdrs = append(phdrs, elf.Prog64{
+			Type:   uint32(elf.PT_DYNAMIC),
+			Flags:  uint32(elf.PF_R | elf.PF_W),
+			Off:    payloadOffset + uint64(len(payload)),
+			Filesz: uint64(len(dynBytes)),
+			Memsz:  uint64(len(dynBytes)),
+			Align:  8,
+		})
+		payload = append(payload, dynBytes...)
+	}
+
+	buf := make([]byte, ehSize+phCount*phSize+len(payload))
+	copy(buf[0:4], []byte{0x7f, 'E', 'L', 'F'})
+	buf[4] = byte(elf.ELFCLASS64)
+	buf[5] = byte(elf.ELFDATA2LSB)
+	buf[6] = byte(elf.EV_CURRENT)
+	binary.LittleEndian.PutUint16(buf[16:18], uint16(elf.ET_EXEC))
+	binary.LittleEndian.PutUint16(buf[18:20], uint16(machine))
+	binary.LittleEndian.PutUint32(buf[20:24], uint32(elf.EV_CURRENT))
+	binary.LittleEndian.PutUint64(buf[32:40], ehSize) // e_phoff
+	binary.LittleEndian.PutUint16(buf[52:54], ehSize) // e_ehsize
+	binary.LittleEndian.PutUint16(buf[54:56], phSize) // e_phentsize
+	binary.LittleEndian.PutUint16(buf[56:58], uint16(len(phdrs)))
+	for i, ph := range phdrs {
+		off := ehSize + i*phSize
+		binary.LittleEndian.PutUint32(buf[off:off+4], ph.Type)
+		binary.LittleEndian.PutUint32(buf[off+4:off+8], ph.Flags)
+		binary.LittleEndian.PutUint64(buf[off+8:off+16], ph.Off)
+		binary.LittleEndian.PutUint64(buf[off+16:off+24], ph.Vaddr)
+		binary.LittleEndian.PutUint64(buf[off+24:off+32], ph.Paddr)
+		binary.LittleEndian.PutUint64(buf[off+32:off+40], ph.Filesz)
+		binary.LittleEndian.PutUint64(buf[off+40:off+48], ph.Memsz)
+		binary.LittleEndian.PutUint64(buf[off+48:off+56], ph.Align)
+	}
+	copy(buf[ehSize+phCount*phSize:], payload)
+	return buf
+}
+
 func buildStandaloneTarGz(t *testing.T, files map[string][]byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -273,6 +342,70 @@ func TestInstallSignedStandaloneBinaryRejectsTamperedNonELFOrWrongArch(t *testin
 		}
 		if got, _ := os.ReadFile(exe); string(got) != "original-arm64-binary" {
 			t.Fatalf("old binary was modified on wrong-arch ELF: %q", string(got))
+		}
+	})
+
+	t.Run("dynamic-elf-pt-interp-rejected-and-preserves-old-binary", func(t *testing.T) {
+		archive := buildStandaloneTarGz(t, map[string][]byte{
+			"deskpeer-agent": makeTestDynamicELF64(elf.EM_AARCH64, "/lib/ld-linux-aarch64.so.1", true),
+		})
+		sum := sha256.Sum256(archive)
+		sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, sum[:]))
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(archive)
+		}))
+		defer srv.Close()
+
+		exe := filepath.Join(t.TempDir(), "deskpeer-agent")
+		if err := os.WriteFile(exe, []byte("original-static-arm64"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		src := NewResumableSource(Options{ManifestURL: srv.URL + "/m.json", CacheDir: t.TempDir(), Client: srv.Client(), SourceMode: SourceGitHub})
+		err := InstallSignedStandaloneBinaryForArch(context.Background(), src, &SignedManifest{
+			Version: "0.1.44", URL: srv.URL + "/a.tar.gz", Size: int64(len(archive)), Signature: sig,
+		}, pubB64, exe, "arm64", nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "PT_INTERP") || !strings.Contains(err.Error(), "/lib/ld-linux-aarch64.so.1") {
+			t.Fatalf("expected PT_INTERP static-link rejection error, got %v", err)
+		}
+		if got, _ := os.ReadFile(exe); string(got) != "original-static-arm64" {
+			t.Fatalf("old binary was modified on dynamic ELF: %q", string(got))
+		}
+	})
+
+	t.Run("dynamic-elf-pt-dynamic-rejected-and-preserves-old-binary", func(t *testing.T) {
+		archive := buildStandaloneTarGz(t, map[string][]byte{
+			"deskpeer-agent": makeTestDynamicELF64(elf.EM_X86_64, "", true),
+		})
+		sum := sha256.Sum256(archive)
+		sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, sum[:]))
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(archive)
+		}))
+		defer srv.Close()
+
+		exe := filepath.Join(t.TempDir(), "deskpeer-agent")
+		if err := os.WriteFile(exe, []byte("original-static-amd64"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		src := NewResumableSource(Options{ManifestURL: srv.URL + "/m.json", CacheDir: t.TempDir(), Client: srv.Client(), SourceMode: SourceGitHub})
+		err := InstallSignedStandaloneBinaryForArch(context.Background(), src, &SignedManifest{
+			Version: "0.1.44", URL: srv.URL + "/a.tar.gz", Size: int64(len(archive)), Signature: sig,
+		}, pubB64, exe, "amd64", nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "PT_DYNAMIC") {
+			t.Fatalf("expected PT_DYNAMIC static-link rejection error, got %v", err)
+		}
+		if got, _ := os.ReadFile(exe); string(got) != "original-static-amd64" {
+			t.Fatalf("old binary was modified on dynamic ELF: %q", string(got))
+		}
+	})
+
+	t.Run("non-executable-elf-type-rejected", func(t *testing.T) {
+		relObj := makeTestELF64(elf.EM_AARCH64, "relocatable-obj")
+		binary.LittleEndian.PutUint16(relObj[16:18], uint16(elf.ET_REL))
+		if err := VerifyLinuxAgentELFReader(bytes.NewReader(relObj), "arm64"); err == nil || !strings.Contains(err.Error(), "ET_EXEC") {
+			t.Fatalf("expected ET_EXEC rejection error for ET_REL ELF, got %v", err)
 		}
 	})
 }

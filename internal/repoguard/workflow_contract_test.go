@@ -2,7 +2,10 @@ package repoguard
 
 import (
 	"encoding/json"
+	"go/parser"
+	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -384,5 +387,116 @@ func TestWorkflowMobilePipelineAndConfigContracts(t *testing.T) {
 		if !strings.Contains(ciYML, want) {
 			t.Fatalf("ci.yml missing mobile pipeline optimization %q", want)
 		}
+	}
+}
+
+func TestUpdateCacheDoesNotImportMyGoOrPurego(t *testing.T) {
+	dir := repoPath("internal", "updatecache")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	fset := token.NewFileSet()
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		for _, imp := range file.Imports {
+			importPath, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				continue
+			}
+			if importPath == "github.com/egoist/mygo" ||
+				strings.HasPrefix(importPath, "github.com/egoist/mygo/") ||
+				importPath == "github.com/ebitengine/purego" ||
+				strings.HasPrefix(importPath, "github.com/ebitengine/purego/") {
+				t.Fatalf("internal/updatecache/%s must not import %q (pulls purego cgo_import_dynamic into static Linux/OpenWrt deskpeer-agent; inject desktop proxy callback from cmd/deskpeer instead)", entry.Name(), importPath)
+			}
+		}
+	}
+}
+
+func withEnvOverrides(base []string, overrides map[string]string) []string {
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, kv := range base {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			out = append(out, kv)
+			continue
+		}
+		skip := false
+		for ovK := range overrides {
+			if strings.EqualFold(k, ovK) {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			out = append(out, kv)
+		}
+	}
+	for k, v := range overrides {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+func TestStandaloneLinuxAgentDepsExcludeMyGoAndPurego(t *testing.T) {
+	for _, arch := range []string{"amd64", "arm64"} {
+		t.Run("linux-"+arch, func(t *testing.T) {
+			cmd := exec.Command("go", "list", "-f", `{{range .Deps}}{{.}}{{"\n"}}{{end}}`, "./cmd/deskpeer-agent")
+			cmd.Dir = repoPath()
+			cmd.Env = withEnvOverrides(os.Environ(), map[string]string{
+				"CGO_ENABLED": "0",
+				"GOOS":        "linux",
+				"GOARCH":      arch,
+			})
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("go list linux/%s ./cmd/deskpeer-agent failed: %v\n%s", arch, err, string(out))
+			}
+			for _, dep := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+				dep = strings.TrimSpace(dep)
+				if dep == "" {
+					continue
+				}
+				if dep == "github.com/egoist/mygo" ||
+					strings.HasPrefix(dep, "github.com/egoist/mygo/") ||
+					dep == "github.com/ebitengine/purego" ||
+					strings.HasPrefix(dep, "github.com/ebitengine/purego/") {
+					t.Fatalf("linux/%s ./cmd/deskpeer-agent transitively depends on forbidden package %q (turns CGO_ENABLED=0 binary into dynamic glibc ELF that fails on OpenWrt/musl)", arch, dep)
+				}
+			}
+		})
+	}
+}
+
+func TestStaticLinuxAgentWorkflowContracts(t *testing.T) {
+	for _, parts := range [][]string{
+		{".github", "workflows", "release.yml"},
+		{".github", "workflows", "ci.yml"},
+	} {
+		content := readRepoFile(t, parts...)
+		rel := filepath.Join(parts...)
+		for _, want := range []string{
+			"github.com/ebitengine/purego",
+			"readelf -lW",
+			"INTERP|DYNAMIC",
+			`<<< "$modinfo"`,
+			`<<< "$phdrs"`,
+		} {
+			if !strings.Contains(content, want) {
+				t.Fatalf("%s must contain %q to guard against dynamically linked Linux deskpeer-agent binaries", rel, want)
+			}
+		}
+	}
+	ciYML := readRepoFile(t, ".github", "workflows", "ci.yml")
+	if !strings.Contains(ciYML, "./cmd/deskpeer-buildprep ./tools/...") {
+		t.Fatal(".github/workflows/ci.yml must test and vet ./tools/... (including tools/sign-agent-update)")
 	}
 }
