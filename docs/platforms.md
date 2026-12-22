@@ -106,9 +106,9 @@ Release 包会内置静态 minimal FFmpeg（含 AVFoundation 输入、libvpx VP8
 brew install ffmpeg
 ```
 
-macOS 桌面端已将受控端与主程序合并为单一 `DeskPeer.app`（通过 `DeskPeer --agent` 运行受控端并在运行期设为 `NSApplicationActivationPolicyAccessory`，避免出现第二个 Dock 图标）；不再随桌面包生成嵌套的 `DeskPeerAgent.app`。`mygo.json` 直接为 `DeskPeer.app` 声明：
+macOS 桌面端已将受控端与主程序合并为单一 `DeskPeer.app`：`mygo.json` 在 `Info.plist` 中声明 `LSUIElement=true`（使 `DeskPeer --agent` 与 `doctor` 出生即 `UIElement`，永不以 `Foreground` 登记 LaunchServices、不触发 Dock 图标弹跳或 Recent Apps 重复图标），主程序 GUI 启动时由 MyGo 主动切到 `NSApplicationActivationPolicyRegular` 正常显示 Dock 图标与菜单栏；不再随桌面包生成嵌套的 `DeskPeerAgent.app`。`mygo.json` 直接为 `DeskPeer.app` 声明：
 
-- `Contents/Info.plist`：固定 bundle ID `top.syngnat.deskpeer`、`NSAppSleepDisabled=true` 与屏幕/麦克风用途说明。
+- `Contents/Info.plist`：固定 bundle ID `top.syngnat.deskpeer`、`LSUIElement=true`、`NSAppSleepDisabled=true` 与屏幕/麦克风用途说明。
 - `Contents/MacOS/DeskPeer`：使用 CGO 构建的主程序与 ScreenCaptureKit/CGEvent 后端。
 - `Contents/Resources/ffmpeg/ffmpeg`：由 `cmd/deskpeer-buildprep -macos-ffmpeg-root` 注入的静态 minimal FFmpeg；控制端与 `--agent` 共用同一运行时。
 - 麦克风 entitlement：`packaging/macos/deskpeer.entitlements.plist`（`com.apple.security.device.audio-input`）。
@@ -171,7 +171,7 @@ DESKPEER_DARWIN_SYSTEM_AUDIO_INPUT=2
 
 ### 登录自启
 
-`DeskPeer --agent autostart install --config <path>` 写入 `~/Library/LaunchAgents/top.syngnat.deskpeer.agent.plist`（启动旧版桌面自启项时会自动从 `DeskPeerAgent.app` 静默迁移至 `DeskPeer --agent`），通过 `launchctl bootstrap gui/$UID` 加载。真实登录启动待 Mac 真机验收。
+`DeskPeer --agent autostart install --config <path>` 写入 `~/Library/LaunchAgents/top.syngnat.deskpeer.agent.plist`（带 `DESKPEER_LAUNCHD_AGENT=1`，启动旧版桌面自启项时会自动从 `DeskPeerAgent.app` 静默迁移至 `DeskPeer --agent`），通过 `launchctl bootstrap gui/$UID` 加载。当另一个 DeskPeer Agent 已持有实例锁（或会话已登出/永久失效）时，`launchd` 托管进程在触碰 AppKit 之前即探测锁并以退出码 `0` 退出，避免 `KeepAlive.SuccessfulExit=false` 触发 10 秒死循环；瞬态网络/运行时错误仍退出 `1` 由 `launchd` 自动拉起。Linux `systemd --user` 单元同理配置 `RestartPreventExitStatus=3 4`。
 
 ## 真机验收清单
 

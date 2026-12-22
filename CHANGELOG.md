@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.44
+
+### 中文
+
+- **修复**：修复 macOS 开启开机自启或启动客户端后，程序坞出现多个 DeskPeer 图标并反复弹跳的问题。
+- **优化**：修复 macOS 与 Linux 开机自启后台服务与主程序同时运行时的重复拉起循环，降低后台 CPU 占用与日志增长。
+
+#### 技术细节
+
+- macOS 单包后台进程防弹跳与锁前零 AppKit 初始化（`L-194`）：在 `mygo.json` 为 `DeskPeer.app` 声明 `LSUIElement=true`（并在 `.github/workflows/release.yml` 与 `internal/repoguard/macos_bundle_test.go` 增加门禁），使 `DeskPeer --agent` 与 `doctor` 出生即 `UIElement`（永不触发 `kLSNotifyApplicationBirth` 的 `Foreground` 广播与 `recent-apps` 重复图标），GUI 主程序启动时仍由 MyGo 主动切回 `NSApplicationActivationPolicyRegular`；同时在 `internal/agentapp/{main,share,doctor}.go` 将 `probeInstanceLock` 提前到凭据读取前，并将 `configureAgentBackgroundPolicyFn` 延后至获取实例锁之后。
+- macOS `launchd` 与 Linux `systemd` 自启防重启风暴：新增 `internal/agentapp/autostart_exit.go`，对 `launchd` 托管进程（匹配 `XPC_SERVICE_NAME=top.syngnat.deskpeer.agent` 或 `DESKPEER_LAUNCHD_AGENT=1` 且无 `DESKPEER_PARENT_PID`）在已运行、永久鉴权失效或未登录无凭据时返回退出码 `0` 解除 `KeepAlive.SuccessfulExit=false` 10 秒死循环（瞬态失败仍退出 `1` 重试，GUI 托管子进程与 Windows 服务仍保留退出码 `3`/`4`）；`internal/autostart/render.go` 为 `launchd` plist 补充 `DESKPEER_LAUNCHD_AGENT=1`、为 Linux `systemd` 单元补充 `RestartPreventExitStatus=3 4`，并在 `cmd/deskpeer/account_sync.go` 自动刷新旧版 Linux 桌面单元。
+
+### English
+
+- **Fixed**: Fixed an issue on macOS where enabling autostart or running DeskPeer caused duplicate DeskPeer icons to appear and repeatedly bounce in the Dock.
+- **Improved**: Eliminated background restart loops on macOS and Linux when autostart runs alongside the desktop app, reducing idle CPU usage and log growth.
+
+#### Technical Details
+
+- macOS single-bundle background agent isolation & lock-before-AppKit initialization (`L-194`): declared `LSUIElement=true` in `mygo.json` (enforced by `.github/workflows/release.yml` and `internal/repoguard/macos_bundle_test.go`) so `DeskPeer --agent` and `doctor` launch natively as `UIElement` without emitting `Foreground` LaunchServices birth events or polluting Dock `recent-apps`, while the GUI promotes itself to `NSApplicationActivationPolicyRegular`; moved `probeInstanceLock` ahead of credential loading and deferred `configureAgentBackgroundPolicyFn` until after instance-lock acquisition in `internal/agentapp/{main,share,doctor}.go`.
+- macOS `launchd` and Linux `systemd` autostart crash-loop prevention: added `internal/agentapp/autostart_exit.go` so `launchd`-managed agents (`XPC_SERVICE_NAME=top.syngnat.deskpeer.agent` or `DESKPEER_LAUNCHD_AGENT=1`, no `DESKPEER_PARENT_PID`) exit `0` on already-running, permanently expired auth, or signed-out missing credentials (preserving exit `1` for transient retries and exit `3`/`4` for GUI children and Windows Service); added `DESKPEER_LAUNCHD_AGENT=1` to `RenderLaunchdPlist`, `RestartPreventExitStatus=3 4` to `RenderSystemdUnit`, and automatic unit refresh in `cmd/deskpeer/account_sync.go`.
+
 ## 0.1.43
 
 ### 中文

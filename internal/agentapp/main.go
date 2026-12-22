@@ -553,7 +553,6 @@ func Run(rawArgs []string) {
 		return
 	}
 	if len(args) > 0 && args[0] == "doctor" {
-		configureAgentBackgroundPolicy()
 		if err := runDoctor(args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
 			os.Exit(1)
@@ -571,17 +570,17 @@ func Run(rawArgs []string) {
 		fmt.Fprintf(os.Stderr, "deskpeer-agent: unknown command %q\n", args[0])
 		os.Exit(2)
 	}
-	configureAgentBackgroundPolicy()
-	cleanAgentUpdateLeftoversAsync()
 	if err := run(); err != nil {
-		writeAgentExitError(err)
-		if errors.Is(err, errAgentAlreadyRunning) {
-			os.Exit(agentExitAlreadyRunning)
+		code := agentProcessExitCode(err, runtime.GOOS, os.Getenv)
+		if shouldWriteAgentExitError(err, code) {
+			writeAgentExitError(err)
+		} else {
+			fmt.Fprintln(os.Stdout, "deskpeer-agent:", err)
 		}
-		if errors.Is(err, errAgentAuthExit) {
-			os.Exit(agentExitAuthExpired)
+		if code != 0 {
+			os.Exit(code)
 		}
-		os.Exit(1)
+		return
 	}
 }
 
@@ -606,6 +605,14 @@ func run() error {
 	if envFlag("DESKPEER_SHARE_ONLY") {
 		return runShareOnly(baseURL)
 	}
+	lockMode := strings.ToLower(strings.TrimSpace(os.Getenv("DESKPEER_REPLACE_LOCK_MODE")))
+	if err := probeInstanceLock(instanceLockPath(identityPath()), lockMode, currentExecutableMeta()); err != nil {
+		if errors.Is(err, errAgentAlreadyRunning) {
+			return errAgentAlreadyRunning
+		}
+		return err
+	}
+	cleanAgentUpdateLeftoversAsync()
 	email, password, credentialErr := loadCredentials()
 	var savedSession sessionstore.Session
 	if credentialErr != nil {
@@ -627,14 +634,6 @@ func run() error {
 		logger.Warn("install agent crash log", "err", crashErr)
 	}
 	startParentWatch(logger)
-	lockMode := strings.ToLower(strings.TrimSpace(os.Getenv("DESKPEER_REPLACE_LOCK_MODE")))
-	if err := probeInstanceLock(instanceLockPath(identityPath()), lockMode, currentExecutableMeta()); err != nil {
-		if errors.Is(err, errAgentAlreadyRunning) {
-			logger.Warn("agent already running for identity; exiting before auth", "identity_path", identityPath())
-			return errAgentAlreadyRunning
-		}
-		return err
-	}
 	sessionPath := sessionstore.DefaultPath()
 	var sessionIndependent atomic.Bool
 	sessionIndependent.Store(savedSession.Independent)
@@ -744,6 +743,7 @@ func run() error {
 	wolOnly := isWoLRelayMode()
 	logger.Info("starting agent", "url", baseURL, "session", savedSession.RefreshToken != "", "wol_relay", wolOnly, "wol_iface", agentWoLInterface(), "is_system", winlock.IsRunningAsSystem(), "host_policy", hostsession.PolicyPath(), "unlock_cred", winlock.CredentialPath())
 	if !wolOnly {
+		configureAgentBackgroundPolicyFn()
 		go natmap.Default().WarmUp(context.Background())
 		go warmVideoCodecSupport(logger)
 		writeStartupPermissionReport(logger)
@@ -1054,7 +1054,7 @@ func loadCredentials() (string, string, error) {
 		}
 	}
 	if email == "" || password == "" {
-		return "", "", errors.New("DESKPEER_EMAIL and DESKPEER_PASSWORD, or DESKPEER_CREDENTIALS_FILE, are required")
+		return "", "", errAgentMissingCredentials
 	}
 	return email, password, nil
 }

@@ -28,6 +28,7 @@ Type=simple
 ExecStart=%s
 Restart=on-failure
 RestartSec=5
+RestartPreventExitStatus=3 4
 
 [Install]
 WantedBy=default.target
@@ -55,6 +56,10 @@ func RenderLaunchdPlist(executable, configPath, logDir string) (string, error) {
   <key>ProgramArguments</key>
   <array>
 %s  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>DESKPEER_LAUNCHD_AGENT</key><string>1</string>
+  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>LimitLoadToSessionType</key><string>Aqua</string>

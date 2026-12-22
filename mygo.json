@@ -2,7 +2,7 @@
   "name": "DeskPeer",
   "slug": "deskpeer",
   "identifier": "top.syngnat.deskpeer",
-  "version": "0.1.43",
+  "version": "0.1.44",
   "publisher": "Syngnat",
   "copyright": "© 2026 Syngnat",
   "main": "./cmd/deskpeer",
@@ -22,6 +22,7 @@
     "minimumSystemVersion": "13.0",
     "entitlements": "packaging/macos/deskpeer.entitlements.plist",
     "infoPlist": {
+      "LSUIElement": true,
       "NSAppSleepDisabled": true,
       "NSScreenCaptureUsageDescription": "DeskPeer shares this Mac's screen with your other devices when you approve a remote session.",
       "NSMicrophoneUsageDescription": "DeskPeer sends microphone audio during a remote session when you enable it."

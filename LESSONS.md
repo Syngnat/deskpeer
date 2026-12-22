@@ -1908,6 +1908,18 @@
 - **Seen**：1×（2026-12-21）
 - **正确做法**：凡依赖周期 GOP 兜底恢复的软编策略必须按传输类型而非瞬时 ABR 码率门控，且覆盖全部软编器；跨端实时媒体保活（反后台限频/定时器合并）须同时覆盖 Windows 与 macOS 控制端；窗口失焦/回焦需配套重排缓冲与即时唤醒。
 
+### L-194 macOS 单包 `DeskPeer --agent` 缺少 `LSUIElement=true` + 抢先初始化 AppKit + `launchd` 非零退出码 `3`，会造成每 10 秒无限弹跳与 Dock 重复图标风暴
+
+- **规则**：
+  1. **单一 `.app` 包多模式运行后台子进程（`DeskPeer --agent` / `doctor`）必须在 `mygo.json` 的 `macos.infoPlist` 中声明 `"LSUIElement": true`（并在 `.github/workflows/release.yml` 与 `internal/repoguard/macos_bundle_test.go` 强制门禁）**：在 macOS 上，缺少 `LSUIElement=true` 的 `.app` 内任意子进程只要调用 `[NSApplication sharedApplication]`（即使紧随其后调用 `[app setActivationPolicy:NSApplicationActivationPolicyAccessory]`，或先调用 `TransformProcessType(&psn, kProcessTransformToUIElementApplication)`），LaunchServices 都会先以 `ApplicationType="Foreground"` 广播 `kLSNotifyApplicationCreation` 与 `kLSNotifyApplicationBirth`，立即触发 Dock 新建图标弹跳并污染 `com.apple.dock recent-apps`。声明 `LSUIElement=true` 后，`--agent` 出生即 `UIElement`（零 Foreground 广播、`NSCursor` 仍正常），而 GUI 主进程由 MyGo 在 `Init()` 主动切换 `NSApplicationActivationPolicyRegular` + `activateIgnoringOtherApps:YES` 正常呈现 Dock 图标、菜单栏与前后台焦点。
+  2. **`internal/agentapp` 必须在获取实例锁之后才调用 `configureAgentBackgroundPolicyFn()`，且 `probeInstanceLock` 必须早于凭据读取与日志初始化**：任何因另一个 Agent 已持锁而注定退出的重复进程，绝不可在探测锁前触碰 AppKit/WindowServer，也不得在已锁场景被空凭据报错抢先拦截（确保 GUI `share-only` 持锁时自启进程同样命中 `errAgentAlreadyRunning`）。
+  3. **`launchd` 与 `systemd` 自启托管 Agent 对不可重试终态（已运行 / 永久未授权 / 未登录无凭据）不得触发无限重启风暴**：macOS `launchd` 的 `KeepAlive: {SuccessfulExit: false}` 对任何非零退出码均每 10 秒强制拉起（无 `RestartPreventExitStatus`），因此 `internal/agentapp/autostart_exit.go` 检测 `isLaunchdAutostartAgent`（`XPC_SERVICE_NAME == top.syngnat.deskpeer.agent` 或 `DESKPEER_LAUNCHD_AGENT=1`，且无 `DESKPEER_PARENT_PID`）时对 `errAgentAlreadyRunning` / `errAgentAuthExit` / `errAgentMissingCredentials` 返回退出码 `0`（既兼容存量未迁移 plist，也保留瞬态错误退出 `1` 自动重试，且不改变 GUI 托管子进程与 Windows Service 的退出码 `3`/`4`）；Linux `RenderSystemdUnit` 补充 `RestartPreventExitStatus=3 4` 并在 `legacyAutostartMigrationConfig` 自动刷新旧版桌面 unit，同时 `isSystemdAutostartAgent` 将无凭据态映射为退出码 `4`。
+- **原因**：2026-12-22 用户在升级 `v0.1.43` 后反馈 macOS Dock 出现 3 个 DeskPeer 图标（左侧固定 1 个 + 右侧最近应用 2 个）且不断弹跳。真机诊断（macOS 27.0.1）抓到完整证据链路：`launchctl print gui/501/top.syngnat.deskpeer.agent` 显示 `runs = 997, last exit code = 3, state = spawn scheduled`，`~/Library/Logs/DeskPeer/agent.err.log` 已堆积 999 行 `deskpeer-agent is already running for this identity`；`lsappinfo listen +all forever` 实录每次 10 秒拉起均触发 `kLSNotifyApplicationBirth`（`"ApplicationType"="Foreground"`），且真机对比实验证实 `Fg+shared_then_acc` 与 `Fg+transform_then_shared` 均先广播 `Foreground`，唯独 `LSUIElement=true`（`Ui+shared_then_acc`）全程 `UIElement` 且 `UiGuiTest.app` 切 `Regular` 后 `policy=0 isActive=1 isVisible=1 isKey=1`。
+- **证据**：2026-12-22 用户 Dock 截图、`launchctl print`（`runs = 997, last exit code = 3`）、`lsappinfo listen` 实录（`kLSNotifyApplicationBirth ApplicationType="Foreground"`）与 7 组真机 LaunchServices 对比实验；修复与回归测试落于 `mygo.json`、`.github/workflows/release.yml`、`internal/agentapp/{autostart_exit,autostart_exit_test,activation_darwin,main,share,doctor}.go`、`internal/autostart/{render,render_test}.go`、`cmd/deskpeer/{account_sync,managed_agent_test}.go` 与 `internal/repoguard/macos_bundle_test.go`。
+- **Seen**：1×（2026-12-22）
+- **正确做法**：macOS 单包多模式（GUI + 后台子进程）一律以 `Info.plist` `LSUIElement=true` + GUI 主动升级 `Regular` 实现，禁止指望运行时先 `[NSApplication sharedApplication]` 再降级 `Accessory` 隐藏 Dock；所有 OS 进程守护配置（`launchd` / `systemd` / Windows SCM）都必须对照单实例锁退出码验证与 GUI 托管进程共存不会形成重启风暴。
+
+
 
 
 
