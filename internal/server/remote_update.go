@@ -48,6 +48,10 @@ type remoteUpdateAllResponse struct {
 	Results    []remoteUpdateDeviceResultJSON `json:"results"`
 }
 
+func roleSupportsRemoteUpdate(role string) bool {
+	return role == store.DeviceRoleTarget || role == store.DeviceRoleWoLRelay
+}
+
 func (s *Server) enrichOwnedDeviceRuntime(item *deviceJSON) {
 	if item == nil {
 		return
@@ -57,7 +61,7 @@ func (s *Server) enrichOwnedDeviceRuntime(item *deviceJSON) {
 		if peer.appVersion != "" {
 			item.AppVersion = peer.appVersion
 		}
-		if peer.deviceRole == store.DeviceRoleTarget &&
+		if roleSupportsRemoteUpdate(peer.deviceRole) &&
 			protocol.HasCapability(peer.capabilities, protocol.CapabilityRemoteUpdate) {
 			item.RemoteUpdateCapable = true
 		}
@@ -99,8 +103,8 @@ func (s *Server) handleUpdateDeviceRemote(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotFound, "not_found", "device not found")
 		return
 	}
-	if target.Role != store.DeviceRoleTarget {
-		writeError(w, http.StatusBadRequest, "invalid_device_role", "only target devices support remote update")
+	if !roleSupportsRemoteUpdate(target.Role) {
+		writeError(w, http.StatusBadRequest, "invalid_device_role", "only target and wol_relay devices support remote update")
 		return
 	}
 
@@ -148,7 +152,7 @@ func (s *Server) handleUpdateAllDevices(w http.ResponseWriter, r *http.Request) 
 
 	candidates := make([]store.Device, 0, len(devices))
 	for _, dev := range devices {
-		if dev.Role != store.DeviceRoleTarget {
+		if !roleSupportsRemoteUpdate(dev.Role) {
 			continue
 		}
 		if excludeID != "" && dev.ID == excludeID {

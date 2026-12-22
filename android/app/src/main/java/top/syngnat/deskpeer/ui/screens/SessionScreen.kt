@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
@@ -148,7 +149,10 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import top.syngnat.deskpeer.ui.components.EdgeMouseHoldBar
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
+import top.syngnat.deskpeer.ui.components.RemoteSystemImeHost
 import top.syngnat.deskpeer.ui.components.SessionViewportState
+import top.syngnat.deskpeer.ui.components.SyncKeyboardViewportLift
+import top.syngnat.deskpeer.ui.components.rememberRemoteImeTapHandler
 import top.syngnat.deskpeer.ui.n4.motion.N4Motion
 import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
 import top.syngnat.deskpeer.ui.components.TextureViewRenderer
@@ -196,6 +200,7 @@ fun SessionScreen(
     var rightEdgeHeld by remember { mutableStateOf(false) }
     var sessionOrientation by rememberSaveable { mutableStateOf(SessionOrientation.DEFAULT) }
     var showInlineKeyboard by rememberSaveable { mutableStateOf(false) }
+    var imeRequestSeq by remember { mutableIntStateOf(0) }
     var showFileManager by rememberSaveable { mutableStateOf(false) }
     var showMonitors by rememberSaveable { mutableStateOf(false) }
     var showQuality by rememberSaveable { mutableStateOf(false) }
@@ -216,10 +221,29 @@ fun SessionScreen(
     var topHudHeightPx by remember { mutableIntStateOf(0) }
     var bottomRailHeightPx by remember { mutableIntStateOf(0) }
 
+    val openSystemIme: () -> Unit = {
+        if (state.permissions.keyboard) {
+            controlsVisible = false
+            showInlineKeyboard = true
+            showGripHint = false
+            dockTouchSeq++
+            imeRequestSeq++
+        }
+    }
+    val imeTap = rememberRemoteImeTapHandler(
+        enabled = state.phase == SessionPhase.CONNECTED && state.permissions.keyboard,
+        remoteCursorShape = state.remoteCursorShape,
+        getRttMs = { engine?.state?.value?.rttMs },
+        onOpenIme = openSystemIme,
+    )
+
     BackHandler {
         when {
             showFileManager -> showFileManager = false
-            showInlineKeyboard -> showInlineKeyboard = false
+            showInlineKeyboard -> {
+                imeTap.clearPending()
+                showInlineKeyboard = false
+            }
             showMonitors -> showMonitors = false
             showQuality -> showQuality = false
             showGestures -> showGestures = false
@@ -358,6 +382,7 @@ fun SessionScreen(
                 viewport = viewport,
                 targetFps = state.quality.fps,
             )
+            SyncKeyboardViewportLift(viewport, stageSize, remoteWidth, remoteHeight)
             RemoteGestureLayer(
                 engine = engine,
                 trackpad = pointerMode.isVirtualMouse,
@@ -376,17 +401,16 @@ fun SessionScreen(
                 },
                 onToggleControls = {
                     controlsVisible = !controlsVisible
-                    if (controlsVisible) showInlineKeyboard = false
+                    if (controlsVisible) {
+                        imeTap.clearPending()
+                        showInlineKeyboard = false
+                    }
                     showGripHint = false
                     dockTouchSeq++
                 },
-                onOpenKeyboard = {
-                    if (state.permissions.keyboard) {
-                        controlsVisible = false
-                        showInlineKeyboard = true
-                        showGripHint = false
-                        dockTouchSeq++
-                    }
+                onOpenKeyboard = openSystemIme,
+                onPrimaryTap = { tx, ty, px, py, trackpad ->
+                    imeTap.onPrimaryTap(tx, ty, px, py, trackpad)
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -447,7 +471,10 @@ fun SessionScreen(
                             edgeMarginPx = with(density) { 36.dp.toPx() },
                         )
                     },
-                    onTapLeftClick = { engine.clickLast("left") },
+                    onTapLeftClick = {
+                        engine.clickLast("left")
+                        imeTap.onPrimaryTap(isTrackpad = true)
+                    },
                 )
             }
             SessionZoomPill(
@@ -499,23 +526,31 @@ fun SessionScreen(
                     modifier = Modifier.align(if (holdOnLeft) Alignment.CenterStart else Alignment.CenterEnd),
                 )
             }
-            if (!showInlineKeyboard && stageSize.width > 0 && stageSize.height > 0) {
+            if (stageSize.width > 0 && stageSize.height > 0) {
                 SessionFloatingDock(
                     stageSize = stageSize,
                     anchor = DockAnchor(onRightEdge = dockOnRight, yFraction = dockYFraction),
                     controlsVisible = controlsVisible,
+                    keyboardOpen = showInlineKeyboard,
                     keyboardAllowed = state.permissions.keyboard,
                     dimmed = dockIdle && !controlsVisible,
                     onToggleControls = {
                         controlsVisible = !controlsVisible
+                        if (controlsVisible) {
+                            imeTap.clearPending()
+                            showInlineKeyboard = false
+                        }
                         showGripHint = false
                         dockTouchSeq++
                     },
-                    onOpenKeyboard = {
-                        controlsVisible = false
-                        showInlineKeyboard = true
-                        showGripHint = false
-                        dockTouchSeq++
+                    onToggleKeyboard = {
+                        if (showInlineKeyboard) {
+                            imeTap.clearPending()
+                            showInlineKeyboard = false
+                            dockTouchSeq++
+                        } else {
+                            openSystemIme()
+                        }
                     },
                     onAnchorChange = { onRight, yFrac ->
                         dockOnRight = onRight
@@ -596,10 +631,7 @@ fun SessionScreen(
                                 .border(1.dp, p.stageAccent, CircleShape)
                                 .clickable {
                                     engine?.triggerSystemAction(InputMappings.SYSTEM_ACTION_REVEAL_PASSWORD_PROMPT)
-                                    controlsVisible = false
-                                    showInlineKeyboard = true
-                                    showGripHint = false
-                                    dockTouchSeq++
+                                    openSystemIme()
                                 }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -674,12 +706,10 @@ fun SessionScreen(
                         onRightClick = { engine?.clickLast("right") },
                         onScrollUp = { delta -> engine?.wheel(delta) },
                         onScrollDown = { delta -> engine?.wheel(delta) },
-                        onKeyboard = {
-                            controlsVisible = false
-                            showInlineKeyboard = true
-                        },
+                        onKeyboard = openSystemIme,
                         onFiles = {
                             controlsVisible = false
+                            imeTap.clearPending()
                             showInlineKeyboard = false
                             showFileManager = true
                         },
@@ -692,10 +722,14 @@ fun SessionScreen(
             }
 
             if (showInlineKeyboard && engine != null) {
-                InlineKeyboardBar(
+                RemoteSystemImeHost(
                     engine = engine,
-                    onDismiss = { showInlineKeyboard = false },
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                    requestSeq = imeRequestSeq,
+                    remoteScreenLocked = state.remoteScreenLocked,
+                    onDismiss = {
+                        imeTap.clearPending()
+                        showInlineKeyboard = false
+                    },
                 )
             }
 
@@ -922,10 +956,11 @@ private fun SessionFloatingDock(
     stageSize: IntSize,
     anchor: DockAnchor,
     controlsVisible: Boolean,
+    keyboardOpen: Boolean,
     keyboardAllowed: Boolean,
     dimmed: Boolean,
     onToggleControls: () -> Unit,
-    onOpenKeyboard: () -> Unit,
+    onToggleKeyboard: () -> Unit,
     onAnchorChange: (Boolean, Float) -> Unit,
     onInteraction: () -> Unit,
 ) {
@@ -991,7 +1026,7 @@ private fun SessionFloatingDock(
     val latestOnInteraction by rememberUpdatedState(onInteraction)
 
     val menuDesc = stringResource(if (controlsVisible) R.string.session_dock_collapse else R.string.session_dock_menu)
-    val keyboardDesc = stringResource(R.string.session_dock_keyboard)
+    val keyboardDesc = stringResource(if (keyboardOpen) R.string.keyboard_inline_hide else R.string.session_dock_keyboard)
 
     Surface(
         modifier = Modifier
@@ -1088,12 +1123,13 @@ private fun SessionFloatingDock(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onOpenKeyboard)
+                        .background(if (keyboardOpen) p.stageAccent.copy(alpha = 0.16f) else Color.Transparent)
+                        .clickable(role = Role.Button, onClick = onToggleKeyboard)
                         .semantics { contentDescription = keyboardDesc },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Keyboard,
+                        imageVector = if (keyboardOpen) Icons.Outlined.KeyboardHide else Icons.Outlined.Keyboard,
                         contentDescription = null,
                         tint = p.stageAccent,
                         modifier = Modifier.size(21.dp),

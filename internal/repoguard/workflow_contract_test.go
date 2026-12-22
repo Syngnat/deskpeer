@@ -57,6 +57,12 @@ func TestWorkflowGateContracts(t *testing.T) {
 				"needs: [verify, publish]",
 				"scp -C",
 				"deploy/server/upgrade-server.sh",
+				"tools/sign-agent-update",
+				"-mirror-only",
+				"deskpeer-agent-lite-${VERSION}-linux-amd64.tar.gz",
+				"deskpeer-agent-lite-${VERSION}-linux-arm64.tar.gz",
+				"update-agent-linux-amd64.json",
+				"update-agent-linux-arm64.json",
 			},
 		},
 		{

@@ -73,7 +73,6 @@ fun MinimalHomeScreen(
     onConnect: (Device, String?, String) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
-    val wolGatewayNotice = stringResource(R.string.wol_gateway_notice)
     val unsupportedMobileNotice = stringResource(R.string.mobile_remote_control_unsupported)
 
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -128,8 +127,7 @@ fun MinimalHomeScreen(
 
     fun openDevice(device: Device) {
         when {
-            device.isWoLRelay -> onShowNotice(wolGatewayNotice)
-            device.isRemoteControllable -> selectedDeviceId = device.id
+            device.isWoLRelay || device.isRemoteControllable -> selectedDeviceId = device.id
             else -> onShowNotice(unsupportedMobileNotice)
         }
     }

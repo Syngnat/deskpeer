@@ -35,6 +35,7 @@ fun RemoteGestureLayer(
     onReleaseDragLock: () -> Unit = {},
     onToggleControls: () -> Unit = {},
     onOpenKeyboard: () -> Unit = {},
+    onPrimaryTap: (tapX: Double, tapY: Double, prevX: Double, prevY: Double, isTrackpad: Boolean) -> Unit = { _, _, _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -48,6 +49,7 @@ fun RemoteGestureLayer(
     val currentOnReleaseDragLock by rememberUpdatedState(onReleaseDragLock)
     val currentOnToggleControls by rememberUpdatedState(onToggleControls)
     val currentOnOpenKeyboard by rememberUpdatedState(onOpenKeyboard)
+    val currentOnPrimaryTap by rememberUpdatedState(onPrimaryTap)
 
     Box(
         modifier = modifier.pointerInput(engine, viewport) {
@@ -95,7 +97,8 @@ fun RemoteGestureLayer(
                 fun normalize(position: Offset): NormalizedPoint? {
                     val scale = max(1f, liveZoom)
                     val center = Offset(size.width / 2f, size.height / 2f)
-                    val unzoomed = (position - center - livePan) / scale + center
+                    val unlifted = Offset(position.x, position.y + viewport.keyboardLiftPx)
+                    val unzoomed = (unlifted - center - livePan) / scale + center
                     return RemoteViewport.mapLocalToRemote(
                         localX = unzoomed.x,
                         localY = unzoomed.y,
@@ -254,7 +257,7 @@ fun RemoteGestureLayer(
                                                 centroidDeltaX = deltaPan.x,
                                                 centroidDeltaY = deltaPan.y,
                                                 focalX = prevC.x,
-                                                focalY = prevC.y,
+                                                focalY = prevC.y + viewport.keyboardLiftPx,
                                                 viewWidth = size.width.toFloat(),
                                                 viewHeight = size.height.toFloat(),
                                             )
@@ -383,11 +386,16 @@ fun RemoteGestureLayer(
                             if (currentLeftDragLocked) {
                                 currentOnReleaseDragLock()
                             } else {
+                                val (curX, curY) = engine.currentPointer()
                                 engine.clickLast()
+                                currentOnPrimaryTap(curX, curY, curX, curY, true)
                             }
                         } else {
                             normalize(start)?.let {
+                                val (prevX, prevY) = engine.currentPointer()
                                 engine.clickAt(it.x, it.y)
+                                viewport.updateCursor(it.x.toFloat(), it.y.toFloat())
+                                currentOnPrimaryTap(it.x, it.y, prevX, prevY, false)
                             }
                         }
                         lastTapUptimeMs = lastUptime

@@ -333,7 +333,7 @@ data class Device(
         get() = accessScope.trim().equals("external", ignoreCase = true)
 
     val isOwnedRemoteUpdateTarget: Boolean
-        get() = isRemoteControllable && !isExternal
+        get() = (isRemoteControllable || isWoLRelay) && !isExternal
 
     fun isVisibleInDeviceList(selfControllerId: String?): Boolean {
         if (!selfControllerId.isNullOrBlank() && id == selfControllerId) {

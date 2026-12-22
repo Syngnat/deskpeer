@@ -720,6 +720,79 @@ public enum TouchGestureMath {
         return (clampedX, clampedY)
     }
 
+    /// Computes how many points of the bottom of a video container are covered by
+    /// a docked software keyboard. Returns `0` for iPad floating/split keyboards
+    /// (width < 85% of window) or when the keyboard is off-screen.
+    public static func keyboardOverlapInView(
+        containerMaxYInWindow: Double,
+        containerHeight: Double,
+        keyboardMinYInWindow: Double,
+        keyboardWidth: Double,
+        windowWidth: Double
+    ) -> Double {
+        guard containerHeight > 1.0, windowWidth > 1.0, keyboardWidth > 0.0 else {
+            return 0.0
+        }
+        if keyboardWidth < windowWidth * 0.85 {
+            return 0.0
+        }
+        let overlap = containerMaxYInWindow - keyboardMinYInWindow
+        if overlap <= 1.0 {
+            return 0.0
+        }
+        return min(containerHeight, overlap)
+    }
+
+    /// Computes upward vertical translation (in view points/pixels, `>= 0`) so the
+    /// remote cursor / tapped input box stays comfortably visible above a docked
+    /// software keyboard without shrinking the desktop into an unreadable strip.
+    public static func computeKeyboardViewportLift(
+        viewWidth: Double,
+        viewHeight: Double,
+        remoteWidth: Int,
+        remoteHeight: Int,
+        zoomScale: Double,
+        panY: Double,
+        cursorNormY: Double,
+        keyboardOverlapHeight: Double
+    ) -> Double {
+        guard keyboardOverlapHeight.isFinite, keyboardOverlapHeight > 1.0,
+              viewWidth > 1.0, viewHeight > 1.0 else {
+            return 0.0
+        }
+        let clampedOverlap = min(keyboardOverlapHeight, viewHeight)
+        let visibleHeight = viewHeight - clampedOverlap
+        guard visibleHeight > 1.0 else { return 0.0 }
+
+        let fit = RemoteViewport.fitRect(
+            viewWidth: viewWidth,
+            viewHeight: viewHeight,
+            remoteWidth: remoteWidth,
+            remoteHeight: remoteHeight
+        )
+        guard fit.width > 0, fit.height > 0 else { return 0.0 }
+
+        let zoomed = zoomScale.isFinite && zoomScale > zoomSnapThreshold
+        let scale = zoomed ? min(max(zoomScale, minZoom), maxZoom) : minZoom
+        let effPanY = zoomed && panY.isFinite ? panY : 0.0
+        let cy = viewHeight / 2.0
+        let vidTop = cy + effPanY + (fit.top - cy) * scale
+        let vidHeight = fit.height * scale
+        let vidBottom = vidTop + vidHeight
+        guard vidBottom > visibleHeight else { return 0.0 }
+
+        let ny = min(max(cursorNormY.isFinite ? cursorNormY : 0.5, 0.0), 1.0)
+        let cursorY = vidTop + ny * vidHeight
+        let bottomMargin = min(28.0, visibleHeight * 0.25)
+        if cursorY <= visibleHeight - bottomMargin {
+            return 0.0
+        }
+
+        let targetY = min(visibleHeight - bottomMargin, max(min(20.0, visibleHeight * 0.4), visibleHeight * 0.62))
+        let maxLift = min(clampedOverlap, vidBottom - visibleHeight)
+        return min(max(cursorY - targetY, 0.0), max(0.0, maxLift))
+    }
+
     public static func zoomedMetalRendererLayout(
         viewWidth: Double,
         viewHeight: Double,

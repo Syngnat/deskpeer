@@ -81,7 +81,6 @@ fun N4HomeScreen(
 ) {
     val n4 = LocalN4Palette.current
     val unsupportedMobileNotice = stringResource(R.string.mobile_remote_control_unsupported)
-    val wolGatewayNotice = stringResource(R.string.wol_gateway_notice)
     var selectedDeviceId by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedDevice = selectedDeviceId?.let { id -> uiState.devices.firstOrNull { it.id == id } }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -209,12 +208,10 @@ fun N4HomeScreen(
                         latestHostVersion = uiState.latestKnownHostVersion,
                         onToggleFavorite = { onToggleFavorite(device) },
                         onSelect = {
-                            if (device.isWoLRelay) {
-                                onShowNotice(wolGatewayNotice)
-                            } else if (!device.isRemoteControllable) {
-                                onShowNotice(unsupportedMobileNotice)
-                            } else {
+                            if (device.isWoLRelay || device.isRemoteControllable) {
                                 selectedDeviceId = device.id
+                            } else {
+                                onShowNotice(unsupportedMobileNotice)
                             }
                         },
                     )
@@ -347,7 +344,7 @@ private fun N4DeviceRowCard(
                 val formattedCode = RemoteCodeFormatter.format(device.deviceCode)
                 val verPart = device.appVersion.takeIf { it.isNotBlank() }?.let { " · v$it" }.orEmpty()
                 val subtitle = when {
-                    device.isWoLRelay -> "${device.platform.uppercase()} · ${stringResource(R.string.wol_gateway_label)}"
+                    device.isWoLRelay -> "${device.platform.uppercase()}$verPart · ${stringResource(R.string.wol_gateway_label)}"
                     formattedCode.isNotBlank() -> "${device.platform.uppercase()}$verPart · $formattedCode"
                     else -> "${device.platform.uppercase()}$verPart"
                 }

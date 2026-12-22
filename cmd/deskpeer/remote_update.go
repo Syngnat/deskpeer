@@ -42,7 +42,7 @@ func (a *app) isOwnedRemoteTargetForUpdate(d client.Device) bool {
 	if a == nil || d.ID == "" {
 		return false
 	}
-	if a.isLocalDevice(d) || d.IsExternal() || isWoLRelayDevice(d) || !isRemoteControllableDevice(d) {
+	if a.isLocalDevice(d) || d.IsExternal() || (!isRemoteControllableDevice(d) && !isWoLRelayDevice(d)) {
 		return false
 	}
 	return true

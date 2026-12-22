@@ -29,10 +29,12 @@ class RemoteImeEditText(context: Context) : EditText(context) {
     var hasActiveModifiers: () -> Boolean = { false }
     var onLiveAction: (LiveInputAction) -> Unit = {}
     var onSpecialKey: (String) -> Unit = {}
+    var onImeDismissedByBack: () -> Unit = {}
 
     private val imeState = ImeConnectionState()
     private var modifiersLatched = false
     private var directInput = false
+    private var pendingShowRunnable: Runnable? = null
 
     init {
         isFocusable = true
@@ -167,23 +169,48 @@ class RemoteImeEditText(context: Context) : EditText(context) {
         }
     }
 
+    override fun onKeyPreIme(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && event?.action == KeyEvent.ACTION_UP) {
+            onImeDismissedByBack()
+        }
+        return super.onKeyPreIme(keyCode, event)
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelPendingShow()
+        super.onDetachedFromWindow()
+    }
+
+    private fun cancelPendingShow() {
+        pendingShowRunnable?.let { removeCallbacks(it) }
+        pendingShowRunnable = null
+    }
+
     fun showSystemIme() {
+        cancelPendingShow()
+        if (!imeState.isComposing()) {
+            editableText?.clear()
+        }
         imeState.reset()
         requestFocus()
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
-        post {
+        val showNow = Runnable {
+            if (!isAttachedToWindow) return@Runnable
             requestFocus()
-            imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
-        }
-        postDelayed({
-            if (isAttachedToWindow) {
-                requestFocus()
+            if (!imm.isActive(this)) {
+                imm.restartInput(this)
+            }
+            if (!imm.showSoftInput(this, 0)) {
                 imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
             }
-        }, 120L)
+        }
+        pendingShowRunnable = showNow
+        post(showNow)
+        postDelayed(showNow, 120L)
     }
 
     fun hideSystemIme() {
+        cancelPendingShow()
         imeState.reset()
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(windowToken, 0)
@@ -212,11 +239,15 @@ fun SystemImeHost(
     modifier: Modifier = Modifier,
     modifiersLatched: Boolean = false,
     directInput: Boolean = false,
+    requestSeq: Int = 0,
+    onDismissByBack: () -> Unit = {},
 ) {
     val latestHasMods by rememberUpdatedState(hasActiveModifiers)
     val latestOnLiveAction by rememberUpdatedState(onLiveAction)
     val latestOnSpecialKey by rememberUpdatedState(onSpecialKey)
+    val latestOnDismissByBack by rememberUpdatedState(onDismissByBack)
     val editTextRef = remember { arrayOfNulls<RemoteImeEditText>(1) }
+    val lastShownSeq = remember { intArrayOf(-1) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -232,7 +263,9 @@ fun SystemImeHost(
                 this.hasActiveModifiers = { latestHasMods() }
                 this.onLiveAction = { latestOnLiveAction(it) }
                 this.onSpecialKey = { latestOnSpecialKey(it) }
+                this.onImeDismissedByBack = { latestOnDismissByBack() }
                 setInputModes(modifiersLatched, directInput)
+                lastShownSeq[0] = requestSeq
                 showSystemIme()
             }
         },
@@ -241,7 +274,12 @@ fun SystemImeHost(
             view.hasActiveModifiers = { latestHasMods() }
             view.onLiveAction = { latestOnLiveAction(it) }
             view.onSpecialKey = { latestOnSpecialKey(it) }
+            view.onImeDismissedByBack = { latestOnDismissByBack() }
             view.setInputModes(modifiersLatched, directInput)
+            if (lastShownSeq[0] != requestSeq) {
+                lastShownSeq[0] = requestSeq
+                view.showSystemIme()
+            }
         },
     )
 }

@@ -109,7 +109,6 @@ fun HomeScreen(
 ) {
     val p = LocalDeskPeerPalette.current
     val unsupportedMobileNotice = stringResource(R.string.mobile_remote_control_unsupported)
-    val wolGatewayNotice = stringResource(R.string.wol_gateway_notice)
     var selectedDeviceId by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedDevice = selectedDeviceId?.let { id -> uiState.devices.firstOrNull { it.id == id } }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -296,9 +295,7 @@ fun HomeScreen(
                                 latestHostVersion = uiState.latestKnownHostVersion,
                                 onToggleFavorite = { onToggleFavorite(device) },
                                 onClick = {
-                                    if (device.isWoLRelay) {
-                                        onShowNotice(wolGatewayNotice)
-                                    } else if (device.isRemoteControllable) {
+                                    if (device.isWoLRelay || device.isRemoteControllable) {
                                         selectedDeviceId = device.id
                                     } else {
                                         onShowNotice(unsupportedMobileNotice)
@@ -518,7 +515,7 @@ private fun DeviceRow(device: Device, latestHostVersion: String, onToggleFavorit
                 val fpDisplay = if (fp == "UNVERIFIED") fp else fp.take(9)
                 val verPart = device.appVersion.takeIf { it.isNotBlank() }?.let { " · v$it" }.orEmpty()
                 val metaSuffix = when {
-                    device.isWoLRelay -> " · ${stringResource(R.string.wol_gateway_label)}"
+                    device.isWoLRelay -> " · $platform$verPart · ${stringResource(R.string.wol_gateway_label)}"
                     controllable -> " · $platform$verPart · $fpDisplay"
                     else -> " · $platform · ${stringResource(R.string.mobile_remote_control_unsupported)}"
                 }
@@ -588,12 +585,40 @@ private fun ConnectionSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp, vertical = 8.dp),
         ) {
-            DesignSectionLabel(stringResource(R.string.connection_sheet_eyebrow), modifier = Modifier.padding(bottom = 8.dp))
+            DesignSectionLabel(
+                stringResource(if (device.isWoLRelay) R.string.wol_gateway_label else R.string.connection_sheet_eyebrow),
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
             Text(
-                stringResource(R.string.connection_sheet_title, device.name),
+                if (device.isWoLRelay) device.name else stringResource(R.string.connection_sheet_title, device.name),
                 color = p.textPrimary,
                 style = MaterialTheme.typography.headlineMedium,
             )
+            if (device.isWoLRelay) {
+                val verPart = device.appVersion.takeIf { it.isNotBlank() }?.let { " · v$it" }.orEmpty()
+                val statusLabel = stringResource(if (device.online) R.string.device_online else R.string.device_offline)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "${device.platform.uppercase()}$verPart · $statusLabel",
+                    color = p.textMuted,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    stringResource(R.string.wol_gateway_notice),
+                    color = p.textSecondary,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(10.dp))
+                ConnectionSheetRemoteUpdateCard(
+                    device = device,
+                    latestHostVersion = latestHostVersion,
+                    busy = updateBusy,
+                    onTriggerUpdate = onTriggerUpdate,
+                )
+                Spacer(Modifier.height(24.dp))
+                return@Column
+            }
             val formattedDeviceCode = RemoteCodeFormatter.format(device.deviceCode)
             if (formattedDeviceCode.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))

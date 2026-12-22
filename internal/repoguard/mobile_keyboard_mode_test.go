@@ -5,63 +5,134 @@ import (
 	"testing"
 )
 
-// TestMobileKeyboardModeOnlyOpensExplicitly guards against re-introducing
-// automatic keyboard-mode entry when a tap merely lands on a remote text field.
-// Keyboard mode (and its PC-key accessory strip) must only open after an
-// explicit keyboard button or explicit three-finger keyboard gesture.
-func TestMobileKeyboardModeOnlyOpensExplicitly(t *testing.T) {
+// TestMobileImeHeadlessAndTapGated guards the L-179 contract across Android
+// (12T/Minimal + N4) and iOS (12T/Minimal + N4):
+//  1. Summoning the mobile system IME must never render an obstructing bottom
+//     PC-key accessory strip (InlineKeyboardBar / InlineKeyboardAccessoryBar).
+//  2. Tapping a remote input box must raise the headless system IME through
+//     the tap-gated RemoteImeAutoTrigger controller (not bare cursor hover),
+//     while keeping explicit keyboard button and three-finger gesture triggers.
+func TestMobileImeHeadlessAndTapGated(t *testing.T) {
 	androidLegacy := readRepoFile(t, "android", "app", "src", "main", "java", "top", "syngnat", "deskpeer", "ui", "screens", "SessionScreen.kt")
 	for _, forbidden := range []string{
+		"InlineKeyboardBar(",
 		"LaunchedEffect(state.remoteCursorShape",
-		"remoteTextCursor = state.remoteCursorShape",
 	} {
 		if strings.Contains(androidLegacy, forbidden) {
-			t.Fatalf("Android legacy SessionScreen must not auto-open keyboard mode from remote cursor shape (%q)", forbidden)
+			t.Fatalf("Android legacy SessionScreen must not contain %q", forbidden)
 		}
 	}
-	for _, required := range []string{"InlineKeyboardBar(", "onKeyboard ="} {
+	for _, required := range []string{
+		"RemoteSystemImeHost(",
+		"SyncKeyboardViewportLift(",
+		"rememberRemoteImeTapHandler(",
+		"onPrimaryTap =",
+		"onKeyboard =",
+		"onToggleKeyboard =",
+	} {
 		if !strings.Contains(androidLegacy, required) {
-			t.Fatalf("Android legacy SessionScreen must keep explicit keyboard mode control (%q)", required)
+			t.Fatalf("Android legacy SessionScreen missing required IME wiring (%q)", required)
 		}
 	}
 
 	androidN4 := readRepoFile(t, "android", "app", "src", "main", "java", "top", "syngnat", "deskpeer", "ui", "n4", "screens", "N4SessionScreen.kt")
-	if strings.Contains(androidN4, "remoteTextCursor") {
-		t.Fatal("Android N4 SessionScreen must not auto-open keyboard mode from remote text cursor taps")
+	for _, forbidden := range []string{
+		"InlineKeyboardBar(",
+		"LaunchedEffect(state.remoteCursorShape",
+	} {
+		if strings.Contains(androidN4, forbidden) {
+			t.Fatalf("Android N4 SessionScreen must not contain %q", forbidden)
+		}
 	}
-	for _, required := range []string{"InlineKeyboardBar(", "onKeyboard ="} {
+	for _, required := range []string{
+		"RemoteSystemImeHost(",
+		"SyncKeyboardViewportLift(",
+		"rememberRemoteImeTapHandler(",
+		"onPrimaryTap =",
+		"onKeyboard =",
+		"onToggleKeyboard =",
+	} {
 		if !strings.Contains(androidN4, required) {
-			t.Fatalf("Android N4 SessionScreen must keep explicit keyboard mode control (%q)", required)
+			t.Fatalf("Android N4 SessionScreen missing required IME wiring (%q)", required)
 		}
 	}
 
-	gesture := readRepoFile(t, "android", "app", "src", "main", "java", "top", "syngnat", "deskpeer", "ui", "components", "RemoteGestureLayer.kt")
-	if strings.Contains(gesture, "remoteTextCursor") || strings.Contains(gesture, "currentRemoteTextCursor") {
-		t.Fatal("RemoteGestureLayer must not auto-open keyboard mode when a tap lands on a remote text cursor")
+	androidSheets := readRepoFile(t, "android", "app", "src", "main", "java", "top", "syngnat", "deskpeer", "ui", "screens", "SessionSheets.kt")
+	if strings.Contains(androidSheets, "fun InlineKeyboardBar(") {
+		t.Fatal("Android SessionSheets must not retain the obstructing bottom InlineKeyboardBar")
 	}
-	for _, required := range []string{"ThreeFingerAction.SWIPE_UP_KEYBOARD", "currentOnOpenKeyboard()"} {
+
+	gesture := readRepoFile(t, "android", "app", "src", "main", "java", "top", "syngnat", "deskpeer", "ui", "components", "RemoteGestureLayer.kt")
+	for _, required := range []string{
+		"ThreeFingerAction.SWIPE_UP_KEYBOARD",
+		"currentOnOpenKeyboard()",
+		"currentOnPrimaryTap(",
+	} {
 		if !strings.Contains(gesture, required) {
-			t.Fatalf("RemoteGestureLayer must keep explicit three-finger keyboard gesture (%q)", required)
+			t.Fatalf("RemoteGestureLayer missing required keyboard/tap trigger (%q)", required)
 		}
 	}
 
 	iosLegacy := readRepoFile(t, "ios", "DeskPeerApp", "Views", "SessionView.swift")
-	if strings.Contains(iosLegacy, ".onChange(of: state.remoteCursorShape)") || strings.Contains(iosLegacy, `if shape == "text"`) {
-		t.Fatal("iOS legacy SessionView must not auto-open keyboard mode when remoteCursorShape becomes text")
+	for _, forbidden := range []string{
+		"InlineKeyboardAccessoryBar(",
+		"struct InlineKeyboardAccessoryBar",
+		`if shape == "text"`,
+	} {
+		if strings.Contains(iosLegacy, forbidden) {
+			t.Fatalf("iOS legacy SessionView must not contain %q", forbidden)
+		}
 	}
-	for _, required := range []string{"InlineKeyboardAccessoryBar(", "SystemImeBridgeField("} {
+	for _, required := range []string{
+		"SystemImeBridgeField(",
+		"focusTrigger:",
+		"directInput:",
+		"inputAssistantItem.leadingBarButtonGroups = []",
+		"RemoteImeTapCoordinator()",
+		"handleCursorShapeChanged(",
+		"handleSessionPrimaryTap(",
+		"onPrimaryTap:",
+		"onToggleKeyboard:",
+	} {
 		if !strings.Contains(iosLegacy, required) {
-			t.Fatalf("iOS legacy SessionView must keep explicit keyboard mode controls (%q)", required)
+			t.Fatalf("iOS legacy SessionView missing required IME wiring (%q)", required)
 		}
 	}
 
 	iosN4 := readRepoFile(t, "ios", "DeskPeerApp", "UI", "N4", "Screens", "N4SessionView.swift")
-	if strings.Contains(iosN4, "remoteCursorShape") {
-		t.Fatal("iOS N4 SessionView must not reference remoteCursorShape to auto-open keyboard mode")
+	for _, forbidden := range []string{
+		"InlineKeyboardAccessoryBar(",
+		`if shape == "text"`,
+	} {
+		if strings.Contains(iosN4, forbidden) {
+			t.Fatalf("iOS N4 SessionView must not contain %q", forbidden)
+		}
 	}
-	for _, required := range []string{"keyboardOpen = true", "onThreeFingerUp"} {
+	for _, required := range []string{
+		"SystemImeBridgeField(",
+		"focusTrigger:",
+		"directInput:",
+		"RemoteImeTapCoordinator()",
+		"handleCursorShapeChanged(",
+		"handleSessionPrimaryTap(",
+		"onPrimaryTap:",
+		"onThreeFingerUp:",
+		"onToggleKeyboard:",
+	} {
 		if !strings.Contains(iosN4, required) {
-			t.Fatalf("iOS N4 SessionView must keep explicit keyboard mode controls (%q)", required)
+			t.Fatalf("iOS N4 SessionView missing required IME wiring (%q)", required)
+		}
+	}
+
+	metalView := readRepoFile(t, "ios", "DeskPeerApp", "Session", "MetalVideoView.swift")
+	for _, required := range []string{
+		"onPrimaryTap(",
+		"keyboardWillChangeFrameNotification",
+		"computeKeyboardViewportLift(",
+		"keyboardLiftY",
+	} {
+		if !strings.Contains(metalView, required) {
+			t.Fatalf("iOS MetalVideoView missing required tap/keyboard-lift wiring (%q)", required)
 		}
 	}
 }

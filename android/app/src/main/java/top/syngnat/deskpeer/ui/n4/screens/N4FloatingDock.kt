@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
@@ -80,10 +81,11 @@ fun N4FloatingDock(
     stageSize: IntSize,
     anchor: DockAnchor,
     controlsVisible: Boolean,
+    keyboardOpen: Boolean,
     keyboardAllowed: Boolean,
     dimmed: Boolean,
     onToggleControls: () -> Unit,
-    onOpenKeyboard: () -> Unit,
+    onToggleKeyboard: () -> Unit,
     onAnchorChange: (Boolean, Float) -> Unit,
 ) {
     val n4 = LocalN4Palette.current
@@ -195,11 +197,16 @@ fun N4FloatingDock(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .background(n4.stageRaised, CircleShape)
-                    .clickable(onClick = onOpenKeyboard),
+                    .background(if (keyboardOpen) n4.stageAccent.copy(alpha = 0.2f) else n4.stageRaised, CircleShape)
+                    .clickable(onClick = onToggleKeyboard),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Outlined.Keyboard, contentDescription = stringResource(R.string.session_dock_keyboard), tint = n4.stageText, modifier = Modifier.size(18.dp))
+                Icon(
+                    if (keyboardOpen) Icons.Outlined.KeyboardHide else Icons.Outlined.Keyboard,
+                    contentDescription = stringResource(if (keyboardOpen) R.string.keyboard_inline_hide else R.string.session_dock_keyboard),
+                    tint = if (keyboardOpen) n4.stageAccent else n4.stageText,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }
@@ -332,4 +339,21 @@ internal fun N4SessionSystemChromeEffect(
     LaunchedEffect(activity, orientation, nonVideoMode) {
         if (!nonVideoMode) activity?.requestedOrientation = orientation.toAndroidRequestedOrientation()
     }
+}
+
+@Composable
+internal fun N4SessionHintPill(modifier: Modifier = Modifier) {
+    val n4 = LocalN4Palette.current
+    Text(
+        text = stringResource(R.string.session_controls_hint),
+        color = n4.stageText,
+        fontSize = N4TokensGen.TextXs,
+        modifier = modifier
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .padding(top = 14.dp, start = 16.dp, end = 16.dp)
+            .clip(CircleShape)
+            .background(n4.stageSurface.copy(alpha = 0.88f))
+            .border(1.dp, n4.stageBorder, CircleShape)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    )
 }

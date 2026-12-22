@@ -340,7 +340,7 @@ struct HomeView: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(online ? p.success : (canWake ? p.accent : p.textMuted))
                     let verPart = device.appVersion.isEmpty ? "" : " · v\(device.appVersion)"
-                    Text(device.isWoLRelay ? "· \(platformLabel)" : (controllable ? "· \(platformLabel)\(verPart) · \(fpDisplay)" : "· \(platformLabel) · \(L10n.t("不可用"))"))
+                    Text(device.isWoLRelay ? "· \(platformLabel)\(verPart)" : (controllable ? "· \(platformLabel)\(verPart) · \(fpDisplay)" : "· \(platformLabel) · \(L10n.t("不可用"))"))
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
                         .lineLimit(1)
@@ -370,9 +370,7 @@ struct HomeView: View {
         .padding(.vertical, 12)
         .contentShape(Rectangle())
         .onTapGesture {
-            if device.isWoLRelay {
-                vm.showToast(L10n.t("唤醒中继节点 · 仅用于跨公网唤醒局域网设备"))
-            } else if controllable {
+            if device.isWoLRelay || controllable {
                 selectedDevice = device
             } else {
                 vm.showToast(L10n.t("手机/平板暂不支持被远程控制"))
@@ -428,20 +426,33 @@ private struct ConnectionSheetView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                DeskPeerSectionLabel(text: L10n.t("会话模式"))
-                Text(L10n.f("连接 “%@”", device.name))
+                DeskPeerSectionLabel(text: device.isWoLRelay ? L10n.t("WoL 网关") : L10n.t("会话模式"))
+                Text(device.isWoLRelay ? device.name : L10n.f("连接 “%@”", device.name))
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(p.textPrimary)
-                let formattedDeviceCode = RemoteCodeFormatter.format(device.deviceCode)
-                if !formattedDeviceCode.isEmpty {
-                    Text(L10n.f("固定设备码：%@", formattedDeviceCode))
+                if device.isWoLRelay {
+                    let verPart = device.appVersion.isEmpty ? "" : " · v\(device.appVersion)"
+                    let statusLabel = device.online ? L10n.t("在线") : L10n.t("离线")
+                    Text("\(device.platform.uppercased())\(verPart) · \(statusLabel)")
                         .font(.caption.monospaced())
+                        .foregroundStyle(p.textMuted)
+                    Text(L10n.t("唤醒中继节点 · 仅用于跨公网唤醒局域网设备"))
+                        .font(.subheadline)
                         .foregroundStyle(p.textSecondary)
+                } else {
+                    let formattedDeviceCode = RemoteCodeFormatter.format(device.deviceCode)
+                    if !formattedDeviceCode.isEmpty {
+                        Text(L10n.f("固定设备码：%@", formattedDeviceCode))
+                            .font(.caption.monospaced())
+                            .foregroundStyle(p.textSecondary)
+                    }
                 }
                 ConnectionSheetRemoteUpdateCard(deviceId: device.id, fallbackDevice: device)
 
                 let canWakeOffline = !device.online && !device.macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if canWakeOffline {
+                if device.isWoLRelay {
+                    EmptyView()
+                } else if canWakeOffline {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(L10n.t("目标电脑当前处于离线状态，可通过已绑定的局域网唤醒网关远程开机。"))
                             .font(.subheadline)

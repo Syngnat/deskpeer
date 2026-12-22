@@ -205,10 +205,11 @@ struct N4FloatingDockOverlay: View {
     @Binding var onRightEdge: Bool
     @Binding var yFraction: Double
     let controlsVisible: Bool
+    let keyboardOpen: Bool
     let keyboardAllowed: Bool
     let dimmed: Bool
     let onToggleControls: () -> Void
-    let onOpenKeyboard: () -> Void
+    let onToggleKeyboard: () -> Void
 
     @State private var dragOffset: CGSize = .zero
     @State private var isDragging = false
@@ -239,12 +240,12 @@ struct N4FloatingDockOverlay: View {
                 .buttonStyle(.plain)
 
                 if keyboardAllowed {
-                    Button(action: onOpenKeyboard) {
-                        Image(systemName: "keyboard")
+                    Button(action: onToggleKeyboard) {
+                        Image(systemName: keyboardOpen ? "keyboard.chevron.compact.down" : "keyboard")
                             .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(n4.stageText)
+                            .foregroundStyle(keyboardOpen ? n4.stageAccent : n4.stageText)
                             .frame(width: 36, height: 36)
-                            .background(n4.stageRaised, in: Circle())
+                            .background(keyboardOpen ? n4.stageAccent.opacity(0.2) : n4.stageRaised, in: Circle())
                     }
                     .buttonStyle(.plain)
                 }

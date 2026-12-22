@@ -147,7 +147,7 @@ fun VirtualMouseCursor(
                     panYPx = pan.y,
                 )
                 if (pt != null) {
-                    IntOffset(pt.xPx.roundToInt(), pt.yPx.roundToInt())
+                    IntOffset(pt.xPx.roundToInt(), (pt.yPx - viewport.keyboardLiftPx).roundToInt())
                 } else {
                     IntOffset(-10_000, -10_000)
                 }

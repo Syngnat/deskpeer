@@ -110,11 +110,36 @@ fun MinimalConnectionSheet(
                 .padding(bottom = 28.dp),
         ) {
             Text(
-                text = stringResource(R.string.connection_sheet_title, device.name),
+                text = if (device.isWoLRelay) device.name else stringResource(R.string.connection_sheet_title, device.name),
                 color = p.textPrimary,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
             )
+            if (device.isWoLRelay) {
+                val verPart = device.appVersion.takeIf { it.isNotBlank() }?.let { " · v$it" }.orEmpty()
+                val statusLabel = stringResource(if (device.online) R.string.device_online else R.string.device_offline)
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = "${device.platform.uppercase()}$verPart · $statusLabel",
+                    color = p.textMuted,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.wol_gateway_notice),
+                    color = p.textSecondary,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                ConnectionSheetRemoteUpdateCard(
+                    device = device,
+                    latestHostVersion = latestHostVersion,
+                    busy = updateBusy,
+                    onTriggerUpdate = onTriggerUpdate,
+                )
+                return@Column
+            }
             val formattedCode = RemoteCodeFormatter.format(device.deviceCode)
             if (formattedCode.isNotBlank()) {
                 Spacer(Modifier.height(3.dp))

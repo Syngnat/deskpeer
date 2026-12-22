@@ -86,11 +86,34 @@ fun N4ConnectionPrepSheet(
             verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS3),
         ) {
             Text(
-                text = stringResource(R.string.connection_sheet_title, device.name),
+                text = if (device.isWoLRelay) device.name else stringResource(R.string.connection_sheet_title, device.name),
                 color = n4.textPrimary,
                 fontSize = N4TokensGen.TextLg,
                 fontWeight = FontWeight.Bold,
             )
+            if (device.isWoLRelay) {
+                val verPart = device.appVersion.takeIf { it.isNotBlank() }?.let { " · v$it" }.orEmpty()
+                val statusLabel = stringResource(if (device.online) R.string.device_online else R.string.device_offline)
+                Text(
+                    text = "${device.platform.uppercase()}$verPart · $statusLabel",
+                    color = n4.textMuted,
+                    fontSize = N4TokensGen.TextXs,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Text(
+                    text = stringResource(R.string.wol_gateway_notice),
+                    color = n4.textSecondary,
+                    fontSize = N4TokensGen.TextSm,
+                )
+                N4ConnectionSheetRemoteUpdateCard(
+                    device = device,
+                    latestHostVersion = latestHostVersion,
+                    busy = updateBusy,
+                    onTriggerUpdate = onTriggerUpdate,
+                )
+                Spacer(Modifier.height(N4TokensGen.SpaceS5))
+                return@Column
+            }
             if (device.deviceCode.isNotBlank()) {
                 Text(
                     text = stringResource(R.string.device_code_label, RemoteCodeFormatter.format(device.deviceCode)),

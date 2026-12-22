@@ -24,7 +24,8 @@ struct SessionView: View {
     @State private var sessionOrientation: SessionOrientation = .default
     @State private var controlsVisible = false
     @State private var keyboardOpen = false
-    @State private var activeModifiers: Set<String> = []
+    @State private var imeFocusTrigger = 0
+    @State private var imeTap = RemoteImeTapCoordinator()
     @State private var showMonitors = false
     @State private var showQuality = false
     @State private var showGestures = false
@@ -56,7 +57,8 @@ struct SessionView: View {
         let state = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
         let isVideoStage = state.phase == .connected && !state.filesMode && !state.shellMode && !state.headlessMode
         GeometryReader { proxy in
-            let effectiveLandscape = sessionOrientation.isEffectivelyLandscape(viewportIsLandscape: proxy.size.width > proxy.size.height)
+            let fullHeight = proxy.size.height + proxy.safeAreaInsets.bottom
+            let effectiveLandscape = sessionOrientation.isEffectivelyLandscape(viewportIsLandscape: proxy.size.width > fullHeight)
             ZStack {
                 (isVideoStage ? p.videoCanvasBg : p.stageBlack).ignoresSafeArea()
 
@@ -128,6 +130,7 @@ struct SessionView: View {
             AppOrientationController.shared.apply(sessionOrientation: newOrientation)
         }
         .onDisappear {
+            imeTap.clearPending()
             releaseVirtualMousePressesIfNeeded()
             AppOrientationController.shared.resetToDefault()
         }
@@ -167,10 +170,17 @@ struct SessionView: View {
                 }
             }
         }
+        .onChange(of: state.remoteCursorShape) { shape in
+            imeTap.handleCursorShapeChanged(
+                enabled: state.phase == .connected && state.permissions.keyboard,
+                shape: shape,
+                onOpenIme: openSystemIme
+            )
+        }
         .onChange(of: state.permissions.keyboard) { canType in
             if !canType {
+                imeTap.clearPending()
                 keyboardOpen = false
-                activeModifiers.removeAll()
             }
         }
         .task(id: "\(dockTouchSeq)-\(controlsVisible)-\(keyboardOpen)-\(state.phase == .connected)") {
@@ -254,18 +264,30 @@ struct SessionView: View {
                     bumpDockActivity()
                     withAnimation(.easeOut(duration: 0.2)) {
                         controlsVisible.toggle()
+                        if controlsVisible {
+                            imeTap.clearPending()
+                            keyboardOpen = false
+                        }
                     }
                 },
                 onThreeFingerUp: {
                     triggerHaptic(.light)
                     bumpDockActivity()
                     if state.permissions.keyboard {
-                        keyboardOpen.toggle()
+                        if keyboardOpen {
+                            imeTap.clearPending()
+                            keyboardOpen = false
+                        } else {
+                            openSystemIme()
+                        }
                     } else {
                         withAnimation(.easeOut(duration: 0.2)) {
                             controlsVisible.toggle()
                         }
                     }
+                },
+                onPrimaryTap: { tx, ty, px, py, trackpad in
+                    imeTap.handleSessionPrimaryTap(chromeStore: chromeStore, engine: engine, telemetry: telemetry, tapX: tx, tapY: ty, prevX: px, prevY: py, isTrackpad: trackpad, onOpenIme: openSystemIme)
                 }
             )
             .ignoresSafeArea()
@@ -278,11 +300,13 @@ struct SessionView: View {
             if state.permissions.keyboard {
                 SystemImeBridgeField(
                     isFocused: $keyboardOpen,
+                    focusTrigger: imeFocusTrigger,
+                    directInput: state.remoteScreenLocked,
                     onCommitText: { text in
                         commitTypedText(text)
                     },
                     onSpecialKey: { key in
-                        sendRemoteKeyWithModifiers(key)
+                        sendRemoteKey(key)
                     }
                 )
                 .frame(width: 1, height: 1)
@@ -332,21 +356,7 @@ struct SessionView: View {
 
                 Spacer()
 
-                if keyboardOpen && state.permissions.keyboard {
-                    InlineKeyboardAccessoryBar(
-                        targetPlatform: state.targetPlatform,
-                        activeModifiers: $activeModifiers,
-                        onKey: { key in
-                            triggerHaptic(.light)
-                            sendRemoteKeyWithModifiers(key)
-                        },
-                        onDismiss: {
-                            keyboardOpen = false
-                            activeModifiers.removeAll()
-                        }
-                    )
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else if controlsVisible {
+                if controlsVisible && !keyboardOpen {
                     SessionToolRail(
                         state: state,
                         pointerMode: pointerMode,
@@ -381,7 +391,12 @@ struct SessionView: View {
                         onToggleKeyboard: {
                             guard state.permissions.keyboard else { return }
                             triggerHaptic(.light)
-                            keyboardOpen.toggle()
+                            if keyboardOpen {
+                                imeTap.clearPending()
+                                keyboardOpen = false
+                            } else {
+                                openSystemIme()
+                            }
                         },
                         onLeftClick: {
                             guard state.permissions.mouse else { return }
@@ -457,6 +472,7 @@ struct SessionView: View {
                     },
                     onTapLeftClick: {
                         engine.clickLast(button: "left")
+                        imeTap.handleSessionPrimaryTap(chromeStore: chromeStore, engine: engine, telemetry: telemetry, isTrackpad: true, onOpenIme: openSystemIme)
                     }
                 )
             }
@@ -511,6 +527,10 @@ struct SessionView: View {
                     bumpDockActivity()
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                         controlsVisible.toggle()
+                        if controlsVisible {
+                            imeTap.clearPending()
+                            keyboardOpen = false
+                        }
                     }
                 },
                 onToggleKeyboard: {
@@ -518,7 +538,12 @@ struct SessionView: View {
                     triggerHaptic(.light)
                     bumpDockActivity()
                     withAnimation(.easeOut(duration: 0.2)) {
-                        keyboardOpen.toggle()
+                        if keyboardOpen {
+                            imeTap.clearPending()
+                            keyboardOpen = false
+                        } else {
+                            openSystemIme()
+                        }
                     }
                 },
                 onInteract: {
@@ -654,10 +679,7 @@ struct SessionView: View {
         Button {
             triggerHaptic(.light)
             engine.triggerSystemAction(InputMappings.systemActionRevealPasswordPrompt)
-            controlsVisible = false
-            keyboardOpen = true
-            showGripHint = false
-            bumpDockActivity()
+            openSystemIme()
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "lock.open")
@@ -741,71 +763,35 @@ struct SessionView: View {
         UIImpactFeedbackGenerator(style: style).impactOccurred()
     }
 
+    private func openSystemIme() {
+        let state = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
+        guard state.permissions.keyboard else { return }
+        controlsVisible = false
+        keyboardOpen = true
+        showGripHint = false
+        imeFocusTrigger += 1
+        bumpDockActivity()
+    }
+
     private func commitTypedText(_ text: String) {
         let state = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
         guard state.permissions.keyboard else { return }
-        if activeModifiers.isEmpty {
-            for action in TextInputHelper.splitCommitEvents(text) {
-                switch action {
-                case .text(let chunk):
-                    engine.sendInput(InputEvent(type: "text", text: chunk))
-                case .enter:
-                    engine.sendInput(InputEvent(type: "key", action: "down", key: "enter"))
-                    engine.sendInput(InputEvent(type: "key", action: "up", key: "enter"))
-                }
-            }
-            return
-        }
-        let mods = activeModifiers.sorted()
-        for mod in mods {
-            engine.sendInput(InputEvent(type: "key", action: "down", key: mod))
-        }
-        if text.count == 1, let scalar = text.unicodeScalars.first, scalar.isASCII {
-            let keyName: String
-            switch scalar {
-            case " ":
-                keyName = "space"
-            case "\n", "\r":
-                keyName = "enter"
-            case "\t":
-                keyName = "tab"
-            default:
-                keyName = String(scalar).lowercased()
-            }
-            engine.sendInput(InputEvent(type: "key", action: "down", key: keyName))
-            engine.sendInput(InputEvent(type: "key", action: "up", key: keyName))
-        } else {
-            for action in TextInputHelper.splitCommitEvents(text) {
-                switch action {
-                case .text(let chunk):
-                    engine.sendInput(InputEvent(type: "text", text: chunk))
-                case .enter:
-                    engine.sendInput(InputEvent(type: "key", action: "down", key: "enter"))
-                    engine.sendInput(InputEvent(type: "key", action: "up", key: "enter"))
-                }
+        for action in TextInputHelper.splitCommitEvents(text) {
+            switch action {
+            case .text(let chunk):
+                engine.sendInput(InputEvent(type: "text", text: chunk))
+            case .enter:
+                engine.sendInput(InputEvent(type: "key", action: "down", key: "enter"))
+                engine.sendInput(InputEvent(type: "key", action: "up", key: "enter"))
             }
         }
-        for mod in mods.reversed() {
-            engine.sendInput(InputEvent(type: "key", action: "up", key: mod))
-        }
-        activeModifiers.removeAll()
     }
 
-    private func sendRemoteKeyWithModifiers(_ key: String) {
+    private func sendRemoteKey(_ key: String) {
         let state = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
         guard state.permissions.keyboard else { return }
-        let mods = activeModifiers.sorted()
-        for mod in mods {
-            engine.sendInput(InputEvent(type: "key", action: "down", key: mod))
-        }
         engine.sendInput(InputEvent(type: "key", action: "down", key: key))
         engine.sendInput(InputEvent(type: "key", action: "up", key: key))
-        for mod in mods.reversed() {
-            engine.sendInput(InputEvent(type: "key", action: "up", key: mod))
-        }
-        if !mods.isEmpty {
-            activeModifiers.removeAll()
-        }
     }
 
     private func sendShortcut(_ shortcut: InputMappings.Shortcut) {
@@ -1506,99 +1492,6 @@ private struct HoldRepeatScrollTile: View {
         if wasHeld {
             lastHoldEndedAt = ProcessInfo.processInfo.systemUptime
         }
-    }
-}
-
-// MARK: - Inline OS IME Accessory Strip
-
-private struct InlineKeyboardAccessoryBar: View {
-    let targetPlatform: String
-    @Binding var activeModifiers: Set<String>
-    let onKey: (String) -> Void
-    let onDismiss: () -> Void
-
-    @Environment(\.deskPeerPalette) private var p
-
-    var body: some View {
-        HStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(InputMappings.modifiers(forPlatform: targetPlatform), id: \.wire) { mod in
-                        let selected = activeModifiers.contains(mod.wire)
-                        Button {
-                            if selected {
-                                activeModifiers.remove(mod.wire)
-                            } else {
-                                activeModifiers.insert(mod.wire)
-                            }
-                        } label: {
-                            Text(mod.label)
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(selected ? p.stageAccentText : p.stageText)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .fill(selected ? p.stageAccent : p.stageRaised)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                .stroke(selected ? p.stageAccent : p.stageBorder, lineWidth: 1)
-                                        )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    ForEach(InputMappings.specialKeys, id: \.wire) { item in
-                        Button {
-                            onKey(item.wire)
-                        } label: {
-                            Text(item.label)
-                                .font(.caption.weight(.medium))
-                                .foregroundColor(p.stageText)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .fill(p.stageRaised)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                .stroke(p.stageBorder, lineWidth: 1)
-                                        )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            Button(action: onDismiss) {
-                Text("收起")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(p.stageAccent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(p.stageRaised)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .stroke(p.stageBorder, lineWidth: 1)
-                            )
-                    )
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(p.stageSurface.opacity(0.96))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(p.stageBorder, lineWidth: 1)
-                )
-        )
     }
 }
 
@@ -2463,6 +2356,8 @@ final class RemoteImeTextField: UITextField {
 
 struct SystemImeBridgeField: UIViewRepresentable {
     @Binding var isFocused: Bool
+    var focusTrigger: Int = 0
+    var directInput: Bool = false
     let onCommitText: (String) -> Void
     let onSpecialKey: (String) -> Void
 
@@ -2473,11 +2368,13 @@ struct SystemImeBridgeField: UIViewRepresentable {
     func makeUIView(context: Context) -> RemoteImeTextField {
         let field = RemoteImeTextField(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         field.delegate = context.coordinator
-        field.autocorrectionType = .default
+        field.autocorrectionType = directInput ? .no : .default
         field.autocapitalizationType = .none
-        field.spellCheckingType = .default
+        field.spellCheckingType = directInput ? .no : .default
         field.returnKeyType = .default
         field.enablesReturnKeyAutomatically = false
+        field.inputAssistantItem.leadingBarButtonGroups = []
+        field.inputAssistantItem.trailingBarButtonGroups = []
         field.tintColor = .clear
         field.textColor = .clear
         field.backgroundColor = .clear
@@ -2491,11 +2388,22 @@ struct SystemImeBridgeField: UIViewRepresentable {
 
     func updateUIView(_ uiView: RemoteImeTextField, context: Context) {
         context.coordinator.parent = self
+        let targetAuto: UITextAutocorrectionType = directInput ? .no : .default
+        let targetSpell: UITextSpellCheckingType = directInput ? .no : .default
+        if uiView.autocorrectionType != targetAuto || uiView.spellCheckingType != targetSpell {
+            uiView.autocorrectionType = targetAuto
+            uiView.spellCheckingType = targetSpell
+            if uiView.isFirstResponder {
+                uiView.reloadInputViews()
+            }
+        }
         uiView.onBackspace = {
             context.coordinator.parent.onSpecialKey("backspace")
         }
+        let triggerBumped = context.coordinator.lastFocusTrigger != focusTrigger
+        context.coordinator.lastFocusTrigger = focusTrigger
         DispatchQueue.main.async {
-            if isFocused && !uiView.isFirstResponder {
+            if isFocused && (!uiView.isFirstResponder || triggerBumped) {
                 uiView.becomeFirstResponder()
             } else if !isFocused && uiView.isFirstResponder {
                 uiView.resignFirstResponder()
@@ -2505,6 +2413,7 @@ struct SystemImeBridgeField: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: SystemImeBridgeField
+        var lastFocusTrigger: Int = 0
         private var isClearingText = false
         private var didBecomeActive = false
         private var wasComposing = false

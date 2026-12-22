@@ -47,19 +47,21 @@ func TestRemoteUpdateFleetSummaryAndFiltering(t *testing.T) {
 		{ID: "ext-1", Name: "Friend PC", Platform: "windows", Role: "target", Online: true, AppVersion: "0.1.10", RemoteUpdateCapable: true, AccessScope: "external"},
 		// Mobile controller -> excluded
 		{ID: "phone-1", Name: "iPhone", Platform: "ios", Role: "controller", Online: true, AppVersion: "0.1.10"},
-		// WoL relay -> excluded
-		{ID: "wol-1", Name: "Router", Platform: "linux", Role: "wol_relay", Online: true, AppVersion: "0.1.10"},
+		// WoL relay (capable) -> counts as outdated & updatable
+		{ID: "wol-capable", Name: "Router-New", Platform: "linux", Role: "wol_relay", Online: true, AppVersion: "0.1.15", RemoteUpdateCapable: true},
+		// WoL relay (legacy, not yet remote-update-capable) -> counts as outdated, NOT updatable
+		{ID: "wol-legacy", Name: "Router-Old", Platform: "linux", Role: "wol_relay", Online: true, AppVersion: "0.1.10", RemoteUpdateCapable: false},
 	}
 
 	summary := a.remoteUpdateFleetSummary()
 	if summary.TargetVersion != "0.1.18" {
 		t.Fatalf("TargetVersion = %q, want 0.1.18", summary.TargetVersion)
 	}
-	if summary.OutdatedCount != 4 {
-		t.Fatalf("OutdatedCount = %d, want 4", summary.OutdatedCount)
+	if summary.OutdatedCount != 6 {
+		t.Fatalf("OutdatedCount = %d, want 6", summary.OutdatedCount)
 	}
-	if summary.UpdatableOnlineCount != 1 {
-		t.Fatalf("UpdatableOnlineCount = %d, want 1", summary.UpdatableOnlineCount)
+	if summary.UpdatableOnlineCount != 2 {
+		t.Fatalf("UpdatableOnlineCount = %d, want 2", summary.UpdatableOnlineCount)
 	}
 	if summary.UpdatingCount != 1 {
 		t.Fatalf("UpdatingCount = %d, want 1", summary.UpdatingCount)
@@ -290,4 +292,80 @@ func TestRemoteUpdateTriggerAllAndLiveStatusSync(t *testing.T) {
 	}
 	// Mark quitting so background toast timer goroutines no-op cleanly before test exit.
 	a.quitting.Store(true)
+}
+
+func TestRemoteUpdateWoLGatewayRendersAcross12TN4AndMinimal(t *testing.T) {
+	setupSettingsTestLocale(t, "zh-Hans")
+	isolateThemeHooksForTest(t)
+
+	origVer := appVersion
+	appVersion = func() string { return "0.1.43" }
+	t.Cleanup(func() { appVersion = origVer })
+
+	makeDevices := func() []client.Device {
+		return []client.Device{
+			{
+				ID: "wol-1", Name: "iStoreOS", Platform: "linux", Role: "wol_relay",
+				Online: true, AppVersion: "0.1.42", RemoteUpdateCapable: true,
+			},
+		}
+	}
+
+	t.Run("12T-fleet-inspector", func(t *testing.T) {
+		a := newTestWorkbenchApp(t, "zh-Hans")
+		appVersion = func() string { return "0.1.43" }
+		a.accountPrefs.ThemePreset = PresetID12T
+		a.activeNav = navFleet
+		a.devices = makeDevices()
+		a.selected = "wol-1"
+
+		tt := ui.NewTesterWith(a.view, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+		if !tt.HasText("一键更新全部 (1)") {
+			t.Fatalf("12T fleet missing batch update CTA for WoL gateway; texts=%v", tt.Texts())
+		}
+		if !tt.HasText("更新至 v0.1.43") {
+			t.Fatalf("12T fleet inspector missing single-gateway update CTA; texts=%v", tt.Texts())
+		}
+	})
+
+	t.Run("N4-list-and-carousel", func(t *testing.T) {
+		a := newTestWorkbenchApp(t, "zh-Hans")
+		appVersion = func() string { return "0.1.43" }
+		a.accountPrefs.ThemePreset = PresetIDN4
+		a.activeNav = navWorkspace
+		a.devices = makeDevices()
+		a.selected = "wol-1"
+		a.fleetListView = true
+
+		tt := ui.NewTesterWith(a.view, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+		if !tt.HasText("一键更新全部 (1)") {
+			t.Fatalf("N4 list missing batch update CTA for WoL gateway; texts=%v", tt.Texts())
+		}
+		if !tt.HasText("更新至 v0.1.43") {
+			t.Fatalf("N4 list inspector missing single-gateway update CTA; texts=%v", tt.Texts())
+		}
+
+		a.fleetListView = false
+		tt.Frame()
+		if !tt.HasText("更新至 v0.1.43") {
+			t.Fatalf("N4 carousel missing single-gateway update CTA; texts=%v", tt.Texts())
+		}
+	})
+
+	t.Run("Minimal-home-and-devices", func(t *testing.T) {
+		a := newTestWorkbenchApp(t, "zh-Hans")
+		appVersion = func() string { return "0.1.43" }
+		a.accountPrefs.ThemePreset = PresetIDMinimal
+		a.activeNav = navWorkspace
+		a.devices = makeDevices()
+		a.selected = "wol-1"
+
+		tt := ui.NewTesterWith(a.view, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+		if !tt.HasText("一键更新全部 (1)") {
+			t.Fatalf("Minimal home missing batch update CTA for WoL gateway; texts=%v", tt.Texts())
+		}
+		if !tt.HasText("更新至 v0.1.43") {
+			t.Fatalf("Minimal hero missing single-gateway update CTA; texts=%v", tt.Texts())
+		}
+	})
 }

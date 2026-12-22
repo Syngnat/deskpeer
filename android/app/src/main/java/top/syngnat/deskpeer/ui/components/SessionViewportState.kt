@@ -32,6 +32,9 @@ class SessionViewportState(
     var virtualCursor by mutableStateOf(initialCursor)
         private set
 
+    var keyboardLiftPx by mutableFloatStateOf(0f)
+        private set
+
     val isZoomed: Boolean
         get() = zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD
 
@@ -43,6 +46,14 @@ class SessionViewportState(
     fun attachRenderer(renderer: TextureViewRenderer?) {
         rendererTarget = renderer
         renderer?.setViewportTransform(zoomScale, panOffset.x, panOffset.y)
+        renderer?.translationY = -keyboardLiftPx
+    }
+
+    fun updateKeyboardLift(liftPx: Float) {
+        val clamped = if (liftPx.isFinite() && liftPx > 0.5f) liftPx else 0f
+        if (keyboardLiftPx == clamped) return
+        keyboardLiftPx = clamped
+        rendererTarget?.translationY = -clamped
     }
 
     fun updateTransform(scale: Float, pan: Offset) {

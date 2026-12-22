@@ -319,7 +319,7 @@ func (h *hub) onlineUpdateTargets(userID, excludeDeviceID string) []*client {
 		if c.deviceID == "" || c.deviceID == excludeDeviceID {
 			continue
 		}
-		if c.deviceRole != store.DeviceRoleTarget {
+		if !roleSupportsRemoteUpdate(c.deviceRole) {
 			continue
 		}
 		if !protocol.HasCapability(c.capabilities, protocol.CapabilityRemoteUpdate) {

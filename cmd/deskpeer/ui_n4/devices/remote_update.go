@@ -107,7 +107,7 @@ func renderRemoteUpdateBanner(c *ui.Context, tok styles.Tokens, st uibridge.AppS
 }
 
 func renderInspectorRemoteUpdateStrip(c *ui.Context, tok styles.Tokens, st uibridge.AppState, dev uibridge.DeviceSummary, act uibridge.Actions, reduceMotion bool) {
-	if dev.IsLocal || dev.IsExternal || dev.IsWoLRelay || !dev.Controllable {
+	if dev.IsLocal || dev.IsExternal || (!dev.Controllable && !dev.IsWoLRelay) {
 		return
 	}
 	pillLbl, pillTone, showPill := deviceUpdatePillVisual(dev, act)
@@ -158,7 +158,7 @@ func formatDeviceVersionField(dev uibridge.DeviceSummary, act uibridge.Actions) 
 	if strings.TrimSpace(dev.AppVersion) != "" {
 		return "v" + strings.TrimSpace(dev.AppVersion)
 	}
-	if dev.Online && !dev.IsLocal && !dev.IsExternal && !dev.IsWoLRelay && dev.Controllable {
+	if dev.Online && !dev.IsLocal && !dev.IsExternal && (dev.Controllable || dev.IsWoLRelay) {
 		return act.Translate("Legacy")
 	}
 	return "—"

@@ -122,17 +122,25 @@ func cleanAgentUpdateLeftoversAsync() {
 }
 
 // canRemoteSelfUpdate reports whether this host can safely execute an
-// Ed25519-verified remote self-update right now (either via the running
-// DeskPeer desktop app or unattended Windows DeskPeerService install dir).
+// Ed25519-verified remote self-update right now (via the running DeskPeer
+// desktop app, unattended Windows DeskPeerService install dir, or a writable
+// standalone Linux deskpeer-agent binary such as an OpenWrt WoL gateway).
 func (a *agent) canRemoteSelfUpdate() bool {
-	if a == nil || isWoLRelayMode() {
+	if a == nil {
 		return false
+	}
+	if isWoLRelayMode() {
+		_, ok := a.standaloneLinuxAgentExe()
+		return ok
 	}
 	if st, ok := a.liveDesktopUpdaterState(); ok {
 		return st.Enabled
 	}
-	_, winOK := a.windowsServiceInstallDir()
-	return winOK
+	if _, winOK := a.windowsServiceInstallDir(); winOK {
+		return true
+	}
+	_, linuxOK := a.standaloneLinuxAgentExe()
+	return linuxOK
 }
 
 func (a *agent) hasActiveRemoteSession() bool {
@@ -202,6 +210,20 @@ func (a *agent) handleRemoteUpdateRequest(ctx context.Context, env protocol.Enve
 		return
 	}
 
+	if isWoLRelayMode() {
+		if exePath, ok := a.standaloneLinuxAgentExe(); ok {
+			a.runRemoteUpdateStandaloneLinux(ctx, req, exePath)
+			return
+		}
+		a.sendDeviceUpdateStatus(protocol.DeviceUpdateStatusPayload{
+			RequestID:     req.RequestID,
+			Phase:         protocol.RemoteUpdatePhaseFailed,
+			TargetVersion: req.TargetVersion,
+			Error:         "当前安装方式不支持远程自动更新",
+		})
+		return
+	}
+
 	if st, ok := a.liveDesktopUpdaterState(); ok {
 		if !st.Enabled {
 			a.sendDeviceUpdateStatus(protocol.DeviceUpdateStatusPayload{
@@ -218,6 +240,11 @@ func (a *agent) handleRemoteUpdateRequest(ctx context.Context, env protocol.Enve
 
 	if installDir, ok := a.windowsServiceInstallDir(); ok {
 		a.runRemoteUpdateHeadlessSigned(ctx, req, installDir)
+		return
+	}
+
+	if exePath, ok := a.standaloneLinuxAgentExe(); ok {
+		a.runRemoteUpdateStandaloneLinux(ctx, req, exePath)
 		return
 	}
 
@@ -336,7 +363,7 @@ func (a *agent) runRemoteUpdateHeadlessSigned(ctx context.Context, req protocol.
 		})
 	}
 
-	manifest, err := updatecache.CheckSignedManifest(updateCtx, src, curVer)
+	manifest, err := updatecache.CheckSignedManifestForTarget(updateCtx, src, curVer, req.TargetVersion)
 	if err != nil {
 		a.sendDeviceUpdateStatus(protocol.DeviceUpdateStatusPayload{
 			RequestID:      req.RequestID,
@@ -406,6 +433,10 @@ func (a *agent) runRemoteUpdateHeadlessSigned(ctx context.Context, req protocol.
 		if errors.Is(err, context.Canceled) {
 			return
 		}
+		var dlErr *updatecache.DownloadError
+		if !errors.As(err, &dlErr) {
+			_ = src.PurgeAll()
+		}
 		a.sendDeviceUpdateStatus(protocol.DeviceUpdateStatusPayload{
 			RequestID:      req.RequestID,
 			Phase:          protocol.RemoteUpdatePhaseFailed,
@@ -415,6 +446,7 @@ func (a *agent) runRemoteUpdateHeadlessSigned(ctx context.Context, req protocol.
 		})
 		return
 	}
+	_ = src.PurgeAll()
 
 	expectedAgentExe := ""
 	resolvedStartExe := strings.TrimSpace(agentStartExe)

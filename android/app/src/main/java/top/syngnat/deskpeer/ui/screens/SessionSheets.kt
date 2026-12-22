@@ -30,7 +30,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Keyboard
-import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
@@ -60,7 +59,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -74,7 +72,6 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.MonitorInfo
 import top.syngnat.deskpeer.core.model.TurnNodeInfo
 import top.syngnat.deskpeer.core.session.InputMappings
-import top.syngnat.deskpeer.core.session.LiveInputAction
 import top.syngnat.deskpeer.core.session.PointerControlMode
 import top.syngnat.deskpeer.core.session.ResolutionPreset
 import top.syngnat.deskpeer.core.session.SessionEngine
@@ -84,186 +81,9 @@ import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.core.session.resolveSessionBitrateDisplayState
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
-import top.syngnat.deskpeer.ui.components.SystemImeHost
 import top.syngnat.deskpeer.ui.components.TurnNodeSelectorSection
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
-
-@Composable
-fun InlineKeyboardBar(
-    engine: SessionEngine,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val p = LocalDeskPeerPalette.current
-    var activeModifiers by remember { mutableStateOf(setOf<String>()) }
-    var directInput by remember { mutableStateOf(false) }
-    val keyboardController = LocalSoftwareKeyboardController.current
-
-    fun dispatchLiveAction(action: LiveInputAction) {
-        action.textToSend?.let { engine.sendText(it) }
-        action.shortcutKey?.let { key ->
-            engine.sendShortcut(activeModifiers.toList(), key)
-        }
-        if (action.consumeModifiers) {
-            activeModifiers = emptySet()
-        }
-        if (action.sendEnter) {
-            if (activeModifiers.isEmpty()) engine.sendSpecialKey("enter")
-            else {
-                engine.sendShortcut(activeModifiers.toList(), "enter")
-                activeModifiers = emptySet()
-            }
-        }
-    }
-
-    fun sendSpecialOrShortcut(key: String) {
-        if (activeModifiers.isEmpty()) {
-            engine.sendSpecialKey(key)
-        } else {
-            engine.sendShortcut(activeModifiers.toList(), key)
-            activeModifiers = emptySet()
-        }
-    }
-
-    val quickKeys = remember {
-        listOf(
-            "Esc" to "escape",
-            "Tab" to "tab",
-            "Del" to "delete",
-            "←" to "left",
-            "↑" to "up",
-            "↓" to "down",
-            "→" to "right",
-            "Home" to "home",
-            "End" to "end",
-            "PgUp" to "pageup",
-            "PgDn" to "pagedown",
-        )
-    }
-    val quickShortcuts = remember(engine) { InputMappings.keyboardQuickShortcuts(engine.targetPlatform) }
-    val modifierChips = remember(engine) { InputMappings.modifierChips(engine.targetPlatform) }
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(p.stageSurface.copy(alpha = 0.96f))
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-            .imePadding(),
-    ) {
-        HorizontalDivider(color = p.stageBorder, thickness = 1.dp)
-
-        // Invisible native IME host directly connected to the user's configured default Android IME.
-        SystemImeHost(
-            hasActiveModifiers = { activeModifiers.isNotEmpty() },
-            modifiersLatched = activeModifiers.isNotEmpty(),
-            directInput = directInput,
-            onLiveAction = ::dispatchLiveAction,
-            onSpecialKey = ::sendSpecialOrShortcut,
-        )
-
-        // Single slim PC accessory strip docked right above the user's native IME.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                InlineKeyChip(
-                    label = stringResource(R.string.keyboard_inline_direct),
-                    selected = directInput,
-                ) {
-                    directInput = !directInput
-                }
-                modifierChips.forEach { (label, name) ->
-                    val selected = name in activeModifiers
-                    InlineKeyChip(label = label, selected = selected) {
-                        activeModifiers = if (selected) activeModifiers - name else activeModifiers + name
-                    }
-                }
-                quickKeys.forEach { (label, key) ->
-                    InlineKeyChip(label = label, selected = false) {
-                        sendSpecialOrShortcut(key)
-                    }
-                }
-                quickShortcuts.forEach { sc ->
-                    InlineKeyChip(label = sc.label, selected = false) {
-                        engine.sendShortcut(sc.modifiers, sc.key)
-                        activeModifiers = emptySet()
-                    }
-                }
-            }
-
-            InlineIconButton(
-                icon = Icons.Outlined.KeyboardHide,
-                contentDescription = stringResource(R.string.keyboard_inline_hide),
-                tint = p.stageMuted,
-            ) {
-                keyboardController?.hide()
-                onDismiss()
-            }
-        }
-    }
-}
-
-@Composable
-private fun InlineKeyChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val p = LocalDeskPeerPalette.current
-    Row(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 36.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) p.accentSoft else p.stageRaised)
-            .border(1.dp, if (selected) p.accentBorder else p.stageBorder, RoundedCornerShape(10.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (selected) p.stageAccent else p.stageText,
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
-}
-
-@Composable
-private fun InlineIconButton(
-    icon: ImageVector,
-    contentDescription: String,
-    tint: androidx.compose.ui.graphics.Color,
-    highlighted: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val p = LocalDeskPeerPalette.current
-    Box(
-        modifier = Modifier
-            .size(44.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (highlighted) p.accentSoft else p.stageRaised)
-            .border(1.dp, if (highlighted) p.accentBorder else p.stageBorder, RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { this.contentDescription = contentDescription },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable

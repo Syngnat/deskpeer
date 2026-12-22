@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 )
 
@@ -90,6 +91,13 @@ func (a *app) minimalDeviceMenuRows(c *ui.Context, p palette, device client.Devi
 	} else if offline {
 		a.minimalDeviceMenuNote(c, p, "Device offline")
 	}
+	inFlightUpdate := device.UpdateStatus != nil && protocol.IsRemoteUpdateInFlight(device.UpdateStatus.Phase)
+	if a.isOwnedRemoteTargetForUpdate(device) && a.isRemoteHostOutdated(device) && device.Online && device.RemoteUpdateCapable && !inFlightUpdate {
+		minimalMenuRow(c, p, icons.SVG(icons.Download), "Update host", false, func() {
+			closeMenu()
+			a.triggerSingleRemoteUpdate(device.ID)
+		})
+	}
 	if !isWoLRelayDevice(device) && offline && strings.TrimSpace(device.MACAddress) != "" {
 		minimalMenuRow(c, p, icons.SVG(icons.Power), "Wake", false, func() {
 			closeMenu()
@@ -155,6 +163,7 @@ func (a *app) minimalDetailsModal(c *ui.Context, p palette) {
 		{"Status", minimalOnlineLabel(device)},
 		{"Platform", devicePlatformLabel(device.Platform)},
 		{"Device ID", minimalDeviceCodeLabel(device)},
+		{"Version", formatFleetVersionMeta(device)},
 		{"Group", strings.TrimSpace(device.GroupName)},
 		{"MAC address", strings.TrimSpace(device.MACAddress)},
 	}
@@ -190,6 +199,7 @@ func (a *app) minimalDetailsModal(c *ui.Context, p palette) {
 						ui.Text(c, row[1]).FontSize(12).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
 					})
 				}
+				a.renderFleetInspectorRemoteUpdateAction(c, p, device)
 				ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
 					minimalPillButton(c, p, "Copy device ID", icons.SVG(icons.Copy), false, false, func() {
 						a.minimalCopyDeviceID(device)

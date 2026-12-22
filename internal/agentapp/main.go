@@ -122,11 +122,17 @@ type agent struct {
 	detectMACFn          func() string
 	detectMACsFn         func() []wol.DetectedMAC
 	wakeFn               func(wol.WakeOptions) (wol.WakeResult, error)
-	remoteUpdateBusy       atomic.Bool
-	remoteUpdateDirFn      func() (string, bool)
-	remoteUpdateSourceFn   func() (*updatecache.ResumableSource, string, string)
-	remoteUpdateExitFn     func()
-	remoteUpdateStatusSink func(protocol.DeviceUpdateStatusPayload)
+	remoteUpdateBusy            atomic.Bool
+	remoteUpdateDirFn           func() (string, bool)
+	remoteUpdateStandaloneExeFn func() (string, bool)
+	remoteUpdateLuCIPaths       *updatecache.OpenWrtLuCIPaths
+	remoteUpdateSourceFn        func() (*updatecache.ResumableSource, string, string)
+	remoteUpdateExitFn          func()
+	remoteUpdateStatusSink      func(protocol.DeviceUpdateStatusPayload)
+	releaseLockFn               func()
+	runCtx                      context.Context
+	cancelRunFn                 context.CancelFunc
+	restartingForUpdate         atomic.Bool
 
 	mu       sync.Mutex
 	current  *liveSession
@@ -730,7 +736,11 @@ func run() error {
 		}
 		return err
 	}
-	defer releaseLock()
+	var releaseLockOnce sync.Once
+	releaseOnce := func() {
+		releaseLockOnce.Do(releaseLock)
+	}
+	defer releaseOnce()
 	wolOnly := isWoLRelayMode()
 	logger.Info("starting agent", "url", baseURL, "session", savedSession.RefreshToken != "", "wol_relay", wolOnly, "wol_iface", agentWoLInterface(), "is_system", winlock.IsRunningAsSystem(), "host_policy", hostsession.PolicyPath(), "unlock_cred", winlock.CredentialPath())
 	if !wolOnly {
@@ -753,6 +763,7 @@ func run() error {
 		curtain:  privacycurtain.New(),
 		prompter: newApprovalPrompter(), pending: make(map[string]*pendingApproval),
 		ensureAuth: ensureAuth, refreshAuth: refreshAuth,
+		releaseLockFn: releaseOnce,
 		unattendedSem: make(chan struct{}, 2),
 	}
 	defer a.closePrivacyCurtain()
@@ -786,6 +797,8 @@ func run() error {
 
 	wsCtx, wsCancel := context.WithCancel(context.Background())
 	defer wsCancel()
+	a.runCtx = wsCtx
+	a.cancelRunFn = wsCancel
 	guestCtx, guestCancel := context.WithCancel(context.Background())
 	defer guestCancel()
 	var yielding atomic.Bool
@@ -857,7 +870,7 @@ func run() error {
 	if !wolOnly {
 		go a.watchHostCommands(wsCtx)
 	}
-	return runAccountSignalLoop(accountSignalLoopConfig{
+	loopErr := runAccountSignalLoop(accountSignalLoopConfig{
 		ctx:         wsCtx,
 		sessionPath: sessionPath,
 		ensureAuth:  ensureAuth,
@@ -913,6 +926,13 @@ func run() error {
 		yieldExitErr: yieldExitErr,
 		logger:       logger,
 	})
+	if a.restartingForUpdate.Load() {
+		// Allow the updater goroutine to finish releasing the instance lock and
+		// exec-restarting the upgraded binary before main exits.
+		time.Sleep(2 * time.Second)
+		return nil
+	}
+	return loopErr
 }
 
 func (a *agent) keepSignalAlive(ctx context.Context, connCancel context.CancelFunc, ws *client.SignalConn) {
@@ -1007,7 +1027,11 @@ func (a *agent) listen(ctx context.Context, ws *client.SignalConn) error {
 		case protocol.TypeWoLRequest:
 			go a.handleWoLRequest(env)
 		case protocol.TypeDeviceUpdateRequest:
-			go a.handleRemoteUpdateRequest(ctx, env)
+			updateParentCtx := ctx
+			if a.runCtx != nil {
+				updateParentCtx = a.runCtx
+			}
+			go a.handleRemoteUpdateRequest(updateParentCtx, env)
 		case protocol.TypeGrantRequest:
 			go a.handleGrantRequest(env)
 		}
