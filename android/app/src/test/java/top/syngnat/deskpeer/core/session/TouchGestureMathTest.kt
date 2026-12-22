@@ -161,5 +161,18 @@ class TouchGestureMathTest {
             ),
             0.001f,
         )
+
+        // Lock-screen focus anchor keeps Windows/macOS password field above docked IME even when cursor is still at 0.5/0.2.
+        val winFocus = TouchGestureMath.effectiveKeyboardFocusNormY(0.50f, remoteScreenLocked = true, targetPlatform = "windows")
+        val macFocus = TouchGestureMath.effectiveKeyboardFocusNormY(0.20f, remoteScreenLocked = true, targetPlatform = "darwin")
+        assertEquals(0.68f, winFocus, 0.001f)
+        assertEquals(0.86f, macFocus, 0.001f)
+        assertEquals(0.20f, TouchGestureMath.effectiveKeyboardFocusNormY(0.20f, remoteScreenLocked = false, targetPlatform = "darwin"), 0.001f)
+        val winLockLift = TouchGestureMath.computeKeyboardViewportLift(
+            viewWidth = 2400f, viewHeight = 1080f, remoteWidth = 1920, remoteHeight = 1080,
+            zoomScale = 1f, panY = 0f, cursorNormY = winFocus, keyboardOverlapPx = 720f,
+        )
+        val winApparentY = 0.68f * 1080f - winLockLift
+        assertTrue(winApparentY > 20f && winApparentY < 340f)
     }
 }

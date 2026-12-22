@@ -145,6 +145,7 @@ struct N4SessionView: View {
                 engine.setHideRemoteCursor(hide)
             }
         }
+        .ignoresSafeArea(.keyboard)
         .preferredColorScheme(n4.dark ? .dark : .light)
         .statusBarHidden(chrome.phase == .connected && !controlsVisible && !showFileManager)
         .fullScreenCover(isPresented: $showFileManager) {
@@ -168,6 +169,9 @@ struct N4SessionView: View {
         }
         .onChange(of: chrome.remoteCursorShape) { shape in
             imeTap.handleCursorShapeChanged(enabled: chrome.phase == .connected && chrome.permissions.keyboard, shape: shape, onOpenIme: openSystemIme)
+        }
+        .onChange(of: chrome.remoteTextInputFocusSeq) { seq in
+            if seq > 0 { imeTap.handleTextInputFocus(enabled: chrome.phase == .connected && chrome.permissions.keyboard, onOpenIme: openSystemIme) }
         }
         .onChange(of: scenePhase) { phase in
             engine.setBackgrounded(phase != .active)
@@ -198,7 +202,7 @@ struct N4SessionView: View {
             MetalVideoView(
                 engine: engine, viewportStore: viewportStore, trackpadMode: pointerMode.isVirtualMouse || showDeck,
                 leftPressed: leftPadHeld || leftEdgeHeld, leftDragLocked: leftDragLocked, externalMouseButtonHeld: leftEdgeHeld || rightEdgeHeld,
-                remoteWidth: chrome.frameWidth, remoteHeight: chrome.frameHeight,
+                remoteWidth: chrome.frameWidth, remoteHeight: chrome.frameHeight, remoteScreenLocked: chrome.remoteScreenLocked, targetPlatform: chrome.targetPlatform,
                 canMouse: chrome.permissions.screen && chrome.permissions.mouse,
                 sensitivity: sensitivity, hapticEnabled: hapticEnabled,
                 onReleaseDragLock: { releaseDragLockIfNeeded() },

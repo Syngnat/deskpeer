@@ -71,6 +71,21 @@ final class RemoteImeTapCoordinator {
         }
     }
 
+    func handleTextInputFocus(
+        enabled: Bool,
+        onOpenIme: () -> Void
+    ) {
+        guard enabled else {
+            clearPending()
+            return
+        }
+        if trigger.onTextInputFocus(focused: true, nowMs: nowMs()) == .openNow {
+            confirmTask?.cancel()
+            confirmTask = nil
+            onOpenIme()
+        }
+    }
+
     func handleSessionPrimaryTap(
         chromeStore: SessionChromeStore,
         engine: WebRTCSessionEngine,

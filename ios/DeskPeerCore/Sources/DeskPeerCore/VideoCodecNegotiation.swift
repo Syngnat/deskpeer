@@ -722,18 +722,21 @@ public enum TouchGestureMath {
 
     /// Computes how many points of the bottom of a video container are covered by
     /// a docked software keyboard. Returns `0` for iPad floating/split keyboards
-    /// (width < 85% of window) or when the keyboard is off-screen.
+    /// (width < 85% of window) or when the keyboard is off-screen. On iPhone
+    /// (`isPhone == true`), landscape safe-area-inset / third-party keyboards are
+    /// always docked and must not be discarded by the iPad floating-width check.
     public static func keyboardOverlapInView(
         containerMaxYInWindow: Double,
         containerHeight: Double,
         keyboardMinYInWindow: Double,
         keyboardWidth: Double,
-        windowWidth: Double
+        windowWidth: Double,
+        isPhone: Bool = false
     ) -> Double {
         guard containerHeight > 1.0, windowWidth > 1.0, keyboardWidth > 0.0 else {
             return 0.0
         }
-        if keyboardWidth < windowWidth * 0.85 {
+        if !isPhone && keyboardWidth < windowWidth * 0.85 {
             return 0.0
         }
         let overlap = containerMaxYInWindow - keyboardMinYInWindow
@@ -741,6 +744,25 @@ public enum TouchGestureMath {
             return 0.0
         }
         return min(containerHeight, overlap)
+    }
+
+    /// Returns the normalized vertical anchor (`0...1`) that keyboard viewport
+    /// lifting must keep visible. When the remote host is on its lock screen and
+    /// the user opens the keyboard via "Reveal password box" or the dock button
+    /// (or tapped upper wallpaper to dismiss the lock curtain), `cursorNormY`
+    /// still sits at the default `0.5` or upper screen; clamp up to the host OS
+    /// lock-screen password field region so the password box is lifted above the
+    /// docked keyboard.
+    public static func effectiveKeyboardFocusNormY(
+        cursorNormY: Double,
+        remoteScreenLocked: Bool,
+        targetPlatform: String
+    ) -> Double {
+        let clamped = min(max(cursorNormY.isFinite ? cursorNormY : 0.5, 0.0), 1.0)
+        guard remoteScreenLocked else { return clamped }
+        let platform = targetPlatform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lockFloor: Double = (platform == "darwin" || platform == "macos") ? 0.86 : 0.68
+        return max(clamped, lockFloor)
     }
 
     /// Computes upward vertical translation (in view points/pixels, `>= 0`) so the

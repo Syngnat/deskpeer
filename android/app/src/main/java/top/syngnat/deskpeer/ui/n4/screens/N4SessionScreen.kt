@@ -110,6 +110,7 @@ fun N4SessionScreen(
     val imeTap = rememberRemoteImeTapHandler(
         enabled = state.phase == SessionPhase.CONNECTED && state.permissions.keyboard,
         remoteCursorShape = state.remoteCursorShape,
+        remoteTextInputFocusSeq = state.remoteTextInputFocusSeq,
         getRttMs = { engine?.state?.value?.rttMs },
         onOpenIme = openSystemIme,
     )
@@ -180,7 +181,7 @@ fun N4SessionScreen(
         Box(modifier = Modifier.fillMaxWidth().weight(1f).padding(top = railInsetTop, bottom = railInsetBottom).onSizeChanged { stageSize = it }) {
             if (engine != null && state.phase == SessionPhase.CONNECTED) {
                 N4VideoSurface(engine = engine, viewport = viewport, targetFps = state.quality.fps)
-                SyncKeyboardViewportLift(viewport, stageSize, remoteW, remoteH)
+                SyncKeyboardViewportLift(viewport, stageSize, remoteW, remoteH, state.remoteScreenLocked, engine.targetPlatform)
                 RemoteGestureLayer(
                     engine = engine,
                     trackpad = showVirtualCursor,

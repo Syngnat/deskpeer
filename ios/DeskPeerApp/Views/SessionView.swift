@@ -111,6 +111,7 @@ struct SessionView: View {
                 .environment(\.deskPeerPalette, p)
             }
         }
+        .ignoresSafeArea(.keyboard, edges: isVideoStage ? .bottom : [])
         .preferredColorScheme(p.dark ? .dark : .light)
         .statusBarHidden(state.phase == .connected && !state.shellMode && !state.headlessMode && !state.filesMode && !controlsVisible && !showFileManager)
         .onAppear {
@@ -174,6 +175,13 @@ struct SessionView: View {
             imeTap.handleCursorShapeChanged(
                 enabled: state.phase == .connected && state.permissions.keyboard,
                 shape: shape,
+                onOpenIme: openSystemIme
+            )
+        }
+        .onChange(of: state.remoteTextInputFocusSeq) { seq in
+            guard seq > 0 else { return }
+            imeTap.handleTextInputFocus(
+                enabled: state.phase == .connected && state.permissions.keyboard,
                 onOpenIme: openSystemIme
             )
         }
@@ -250,6 +258,8 @@ struct SessionView: View {
                 externalMouseButtonHeld: leftEdgeHeld || rightEdgeHeld,
                 remoteWidth: state.frameWidth,
                 remoteHeight: state.frameHeight,
+                remoteScreenLocked: state.remoteScreenLocked,
+                targetPlatform: state.targetPlatform,
                 canMouse: state.permissions.screen && state.permissions.mouse,
                 sensitivity: sensitivity,
                 hapticEnabled: hapticEnabled,

@@ -59,6 +59,7 @@ public enum Wire {
     public static let controlClipboardFilesPull = "clipboard.files.pull"
     public static let controlMouseLock = "mouse_lock"
     public static let controlCursorShape = "cursor.shape"
+    public static let controlTextInputFocus = "input.text_focus"
     public static let controlScreenLockState = "screen.lock_state"
     public static let controlVideoStats = "video.stats"
     public static let controlLockOnDisconnect = "session.lock_on_disconnect"
