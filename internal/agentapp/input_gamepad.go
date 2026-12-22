@@ -262,27 +262,32 @@ func (s *liveSession) dispatchQueuedInput(event input.Event) {
 	}
 	if err := s.agent.injector.Inject(mapped); err != nil {
 		s.reportInputError(err)
-	} else if (mapped.Type == "mouse" || mapped.Kind == input.KindMouseMove) && s.localPriority.Load() {
-		nowMs := time.Now().UnixMilli()
-		prevTrackMs := s.lastCursorTrackAt.Load()
-		if mapped.Action != "move" || nowMs-prevTrackMs >= 50 {
-			if cx, cy, ok := s.currentCursorPosition(); ok {
-				s.lastCursorTrackAt.Store(nowMs)
-				s.cursorTrackStale.Store(false)
-				s.cursorTrackMu.Lock()
-				s.lastCursorX = cx
-				s.lastCursorY = cy
-				s.hasLastCursor = true
-				s.cursorTrackMu.Unlock()
+	} else {
+		if isPrimaryMouseRelease(mapped) {
+			s.maybeProbeTextInputFocusAfterClick()
+		}
+		if (mapped.Type == "mouse" || mapped.Kind == input.KindMouseMove) && s.localPriority.Load() {
+			nowMs := time.Now().UnixMilli()
+			prevTrackMs := s.lastCursorTrackAt.Load()
+			if mapped.Action != "move" || nowMs-prevTrackMs >= 50 {
+				if cx, cy, ok := s.currentCursorPosition(); ok {
+					s.lastCursorTrackAt.Store(nowMs)
+					s.cursorTrackStale.Store(false)
+					s.cursorTrackMu.Lock()
+					s.lastCursorX = cx
+					s.lastCursorY = cy
+					s.hasLastCursor = true
+					s.cursorTrackMu.Unlock()
+				} else {
+					s.cursorTrackStale.Store(true)
+				}
 			} else {
+				// A throttled remote mouse move changed the OS cursor without
+				// updating lastCursorX/Y; mark the baseline stale so
+				// localPreemptActive re-syncs once instead of misreading our own
+				// fast mouse flick as local operator movement (1.5s input freeze).
 				s.cursorTrackStale.Store(true)
 			}
-		} else {
-			// A throttled remote mouse move changed the OS cursor without
-			// updating lastCursorX/Y; mark the baseline stale so
-			// localPreemptActive re-syncs once instead of misreading our own
-			// fast mouse flick as local operator movement (1.5s input freeze).
-			s.cursorTrackStale.Store(true)
 		}
 	}
 }
