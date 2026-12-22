@@ -2237,7 +2237,7 @@ final class DeskPeerCoreTests: XCTestCase {
 
         // Expired or cleared pending taps never open.
         _ = trigger.onPrimaryTap(nowMs: 10_000, isTrackpad: false, currentCursorShape: "default", tapX: 0.5, tapY: 0.5, prevCursorX: 0.1, prevCursorY: 0.1)
-        XCTAssertEqual(trigger.onCursorShapeChanged(shape: "text", nowMs: 10_801), .none)
+        XCTAssertEqual(trigger.onCursorShapeChanged(shape: "text", nowMs: 10_000 + Int64(RemoteImeAutoTrigger.awaitTextWindowMs) + 1), .none)
         _ = trigger.onPrimaryTap(nowMs: 12_000, isTrackpad: false, currentCursorShape: "default", tapX: 0.5, tapY: 0.5, prevCursorX: 0.1, prevCursorY: 0.1)
         trigger.clearPending()
         XCTAssertEqual(trigger.onCursorShapeChanged(shape: "text", nowMs: 12_050), .none)
