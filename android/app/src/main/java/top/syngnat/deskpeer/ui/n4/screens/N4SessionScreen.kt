@@ -7,19 +7,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -32,12 +24,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -46,7 +36,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import top.syngnat.deskpeer.AppViewModel
-import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.DockAnchor
 import top.syngnat.deskpeer.core.session.FloatingDockMath
 import top.syngnat.deskpeer.core.session.InputMappings
@@ -54,14 +43,15 @@ import top.syngnat.deskpeer.core.session.PointerControlMode
 import top.syngnat.deskpeer.core.session.SessionOrientation
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
+import top.syngnat.deskpeer.ui.components.RemoteSystemImeHost
 import top.syngnat.deskpeer.ui.components.SessionViewportState
+import top.syngnat.deskpeer.ui.components.SyncKeyboardViewportLift
 import top.syngnat.deskpeer.ui.components.VirtualMouseButtonPad
 import top.syngnat.deskpeer.ui.components.VirtualMouseCursor
+import top.syngnat.deskpeer.ui.components.rememberRemoteImeTapHandler
 import top.syngnat.deskpeer.ui.n4.kit.N4PortraitSplitDeck
 import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
-import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
-import top.syngnat.deskpeer.ui.screens.InlineKeyboardBar
 
 @Composable
 fun N4SessionScreen(
@@ -101,6 +91,7 @@ fun N4SessionScreen(
     var rightEdgeHeld by remember { mutableStateOf(false) }
     var orientation by rememberSaveable { mutableStateOf(SessionOrientation.DEFAULT) }
     var showKeyboard by rememberSaveable { mutableStateOf(false) }
+    var imeRequestSeq by remember { mutableIntStateOf(0) }
     var showFileManager by rememberSaveable { mutableStateOf(false) }
     var activeDrawer by remember { mutableStateOf(N4SessionDrawer.NONE) }
     var showHint by rememberSaveable { mutableStateOf(true) }
@@ -111,11 +102,23 @@ fun N4SessionScreen(
     val viewport = remember(engine) { SessionViewportState() }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
 
+    val openSystemIme: () -> Unit = {
+        if (state.permissions.keyboard) {
+            controlsVisible = false; showKeyboard = true; showHint = false; dockTouchSeq++; imeRequestSeq++
+        }
+    }
+    val imeTap = rememberRemoteImeTapHandler(
+        enabled = state.phase == SessionPhase.CONNECTED && state.permissions.keyboard,
+        remoteCursorShape = state.remoteCursorShape,
+        getRttMs = { engine?.state?.value?.rttMs },
+        onOpenIme = openSystemIme,
+    )
+
     BackHandler {
         when {
             showFileManager -> showFileManager = false
             activeDrawer != N4SessionDrawer.NONE -> activeDrawer = N4SessionDrawer.NONE
-            showKeyboard -> showKeyboard = false
+            showKeyboard -> { imeTap.clearPending(); showKeyboard = false }
             controlsVisible -> controlsVisible = false
             else -> onExit()
         }
@@ -177,6 +180,7 @@ fun N4SessionScreen(
         Box(modifier = Modifier.fillMaxWidth().weight(1f).padding(top = railInsetTop, bottom = railInsetBottom).onSizeChanged { stageSize = it }) {
             if (engine != null && state.phase == SessionPhase.CONNECTED) {
                 N4VideoSurface(engine = engine, viewport = viewport, targetFps = state.quality.fps)
+                SyncKeyboardViewportLift(viewport, stageSize, remoteW, remoteH)
                 RemoteGestureLayer(
                     engine = engine,
                     trackpad = showVirtualCursor,
@@ -195,18 +199,11 @@ fun N4SessionScreen(
                     },
                     onToggleControls = {
                         controlsVisible = !controlsVisible
-                        if (controlsVisible) showKeyboard = false
-                        showHint = false
-                        dockTouchSeq++
+                        if (controlsVisible) { imeTap.clearPending(); showKeyboard = false }
+                        showHint = false; dockTouchSeq++
                     },
-                    onOpenKeyboard = {
-                        if (state.permissions.keyboard) {
-                            controlsVisible = false
-                            showKeyboard = true
-                            showHint = false
-                            dockTouchSeq++
-                        }
-                    },
+                    onOpenKeyboard = openSystemIme,
+                    onPrimaryTap = { tx, ty, px, py, trackpad -> imeTap.onPrimaryTap(tx, ty, px, py, trackpad) },
                     modifier = Modifier.fillMaxSize(),
                 )
 
@@ -244,7 +241,7 @@ fun N4SessionScreen(
                             viewport.updateCursor(nx.toFloat(), ny.toFloat())
                             viewport.autoPanCursorIntoView(nx.toFloat(), ny.toFloat(), stageSize.width.toFloat(), stageSize.height.toFloat(), remoteW, remoteH, with(density) { 36.dp.toPx() })
                         },
-                        onTapLeftClick = { engine.clickLast("left") },
+                        onTapLeftClick = { engine.clickLast("left"); imeTap.onPrimaryTap(isTrackpad = true) },
                     )
                 }
 
@@ -266,39 +263,34 @@ fun N4SessionScreen(
                     )
                 }
 
-                if (!showKeyboard && stageSize.width > 0 && stageSize.height > 0) {
+                if (stageSize.width > 0 && stageSize.height > 0) {
                     N4FloatingDock(
                         stageSize = stageSize,
                         anchor = DockAnchor(onRightEdge = dockOnRight, yFraction = dockYFraction),
                         controlsVisible = controlsVisible,
+                        keyboardOpen = showKeyboard,
                         keyboardAllowed = state.permissions.keyboard,
                         dimmed = dockIdle && !controlsVisible,
-                        onToggleControls = { controlsVisible = !controlsVisible; showHint = false; dockTouchSeq++ },
-                        onOpenKeyboard = { controlsVisible = false; showKeyboard = true; showHint = false; dockTouchSeq++ },
+                        onToggleControls = {
+                            controlsVisible = !controlsVisible
+                            if (controlsVisible) { imeTap.clearPending(); showKeyboard = false }
+                            showHint = false; dockTouchSeq++
+                        },
+                        onToggleKeyboard = {
+                            if (showKeyboard) { imeTap.clearPending(); showKeyboard = false; dockTouchSeq++ } else openSystemIme()
+                        },
                         onAnchorChange = { right, yFrac -> dockOnRight = right; dockYFraction = yFrac; dockTouchSeq++ },
                     )
                 }
 
                 if (showHint && !state.remoteScreenLocked && !controlsVisible && !showKeyboard && state.warning.isNullOrBlank()) {
-                    Text(
-                        text = stringResource(R.string.session_controls_hint),
-                        color = n4.stageText,
-                        fontSize = N4TokensGen.TextXs,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                            .padding(top = 14.dp, start = 16.dp, end = 16.dp)
-                            .clip(CircleShape)
-                            .background(n4.stageSurface.copy(alpha = 0.88f))
-                            .border(1.dp, n4.stageBorder, CircleShape)
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
-                    )
+                    N4SessionHintPill(modifier = Modifier.align(Alignment.TopCenter))
                 }
 
                 N4SessionTopAlerts(
                     warning = state.warning, controlsVisible = controlsVisible, showLockPill = top.syngnat.deskpeer.core.session.shouldShowRemoteScreenLockPrompt(state.remoteScreenLocked, state.permissions.keyboard, showKeyboard, state.remoteSecureDesktopBlocked),
                     onDismissWarning = engine::clearWarning,
-                    onRevealPasswordBox = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_REVEAL_PASSWORD_PROMPT); controlsVisible = false; showKeyboard = true; showHint = false; dockTouchSeq++ },
+                    onRevealPasswordBox = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_REVEAL_PASSWORD_PROMPT); openSystemIme() },
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
 
@@ -336,8 +328,8 @@ fun N4SessionScreen(
                             rotationLocked = orientation == SessionOrientation.LOCKED,
                             onShowAllWindows = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_ALL_WINDOWS) },
                             onShowDesktop = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_DESKTOP) },
-                            onKeyboard = { controlsVisible = false; showKeyboard = true },
-                            onFiles = { controlsVisible = false; showKeyboard = false; showFileManager = true },
+                            onKeyboard = openSystemIme,
+                            onFiles = { controlsVisible = false; imeTap.clearPending(); showKeyboard = false; showFileManager = true },
                             onMonitor = { activeDrawer = N4SessionDrawer.MONITORS },
                             onQuality = { activeDrawer = N4SessionDrawer.QUALITY },
                             onGestures = { activeDrawer = N4SessionDrawer.GESTURES },
@@ -347,10 +339,11 @@ fun N4SessionScreen(
                 }
 
                 if (showKeyboard) {
-                    InlineKeyboardBar(
+                    RemoteSystemImeHost(
                         engine = engine,
-                        onDismiss = { showKeyboard = false },
-                        modifier = Modifier.align(Alignment.BottomCenter),
+                        requestSeq = imeRequestSeq,
+                        remoteScreenLocked = state.remoteScreenLocked,
+                        onDismiss = { imeTap.clearPending(); showKeyboard = false },
                     )
                 }
             } else {
@@ -373,7 +366,7 @@ fun N4SessionScreen(
                     viewport.autoPanCursorIntoView(nx.toFloat(), ny.toFloat(), w, h, remoteW, remoteH, with(density) { 36.dp.toPx() })
                 },
                 onScrollDelta = { dx, dy -> engine.wheel(delta = dy, deltaX = dx) },
-                onLeftClick = { engine.clickLast("left") },
+                onLeftClick = { engine.clickLast("left"); imeTap.onPrimaryTap(isTrackpad = true) },
                 onRightClick = { engine.clickLast("right") },
                 onToggleDragLock = {
                     leftDragLocked = !leftDragLocked

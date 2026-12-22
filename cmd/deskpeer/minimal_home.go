@@ -168,6 +168,15 @@ func (a *app) minimalHeroCTA(c *ui.Context, p palette, device client.Device) {
 		})
 		return
 	}
+	if isWoLRelayDevice(device) {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+			a.renderMinimalHeroUpdateAction(c, p, device)
+			minimalPillButton(c, p, "Manage devices", icons.SVG(icons.ArrowRight), false, false, func() {
+				a.selectNav(navFleet)
+			})
+		})
+		return
+	}
 	if !isRemoteControllableDevice(device) {
 		minimalPillButton(c, p, "Manage devices", icons.SVG(icons.ArrowRight), false, false, func() {
 			a.selectNav(navFleet)
@@ -254,6 +263,9 @@ func minimalOnlineLabel(device client.Device) string {
 func minimalDeviceDescription(device client.Device) string {
 	if isMobilePlatform(device.Platform) {
 		return tr("This phone is signed in as a controller for your computers.")
+	}
+	if isWoLRelayDevice(device) {
+		return tr("Wake-on-LAN relay node for remote LAN wake")
 	}
 	if !isRemoteControllableDevice(device) {
 		return tr("This device is registered as a controller.")

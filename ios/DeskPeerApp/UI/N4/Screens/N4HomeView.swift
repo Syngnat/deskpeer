@@ -210,12 +210,10 @@ struct N4HomeView: View {
             }
             .contentShape(Rectangle())
             .onTapGesture {
-                if device.isWoLRelay {
-                    vm.showToast(L10n.t("唤醒中继节点 · 仅用于跨公网唤醒局域网设备"))
-                } else if !device.isRemoteControllable {
-                    vm.showToast(L10n.t("暂不支持远程控制手机/平板端"))
-                } else {
+                if device.isWoLRelay || device.isRemoteControllable {
                     selectedDevice = device
+                } else {
+                    vm.showToast(L10n.t("暂不支持远程控制手机/平板端"))
                 }
             }
         }
@@ -239,10 +237,19 @@ private struct N4ConnectionPrepSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
-                Text(L10n.f("连接 “%@”", device.name))
+                Text(device.isWoLRelay ? device.name : L10n.f("连接 “%@”", device.name))
                     .font(.system(size: N4TokensGen.textLg, weight: .bold))
                     .foregroundStyle(n4.textPrimary)
-                if !device.deviceCode.isEmpty {
+                if device.isWoLRelay {
+                    let verPart = device.appVersion.isEmpty ? "" : " · v\(device.appVersion)"
+                    let statusLabel = device.online ? L10n.t("在线") : L10n.t("离线")
+                    Text("\(device.platform.uppercased())\(verPart) · \(statusLabel)")
+                        .font(.system(size: N4TokensGen.textXs, design: .monospaced))
+                        .foregroundStyle(n4.textMuted)
+                    Text(L10n.t("唤醒中继节点 · 仅用于跨公网唤醒局域网设备"))
+                        .font(.system(size: N4TokensGen.textSm))
+                        .foregroundStyle(n4.textSecondary)
+                } else if !device.deviceCode.isEmpty {
                     Text(L10n.f("固定设备码：%@", RemoteCodeFormatter.format(device.deviceCode)))
                         .font(.system(size: N4TokensGen.textSm, design: .monospaced))
                         .foregroundStyle(n4.textSecondary)
@@ -250,7 +257,9 @@ private struct N4ConnectionPrepSheet: View {
                 N4ConnectionSheetRemoteUpdateCard(deviceId: device.id, fallbackDevice: device)
 
                 let canWakeOffline = !device.online && !device.macAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if canWakeOffline {
+                if device.isWoLRelay {
+                    EmptyView()
+                } else if canWakeOffline {
                     N4OfflineWakeSection(
                         device: device,
                         wolGateways: wolGateways,

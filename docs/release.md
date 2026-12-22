@@ -31,6 +31,8 @@ DeskPeer 的 Windows 客户端、macOS 客户端、Android 控制端和可选的
 | `deskpeer-<version>-darwin-arm64.tar.gz` | macOS arm64 完整签名更新归档 |
 | `deskpeer-<version>-darwin-amd64.tar.gz` | macOS amd64 完整签名更新归档 |
 | `deskpeer-<version>-linux-amd64.tar.gz` | Linux x64 完整签名更新归档 |
+| `deskpeer-agent-lite-<version>-linux-amd64.tar.gz` | Linux x64 独立 Agent / OpenWrt WoL 网关轻量签名更新归档（不含 FFmpeg，含 LuCI 资源） |
+| `deskpeer-agent-lite-<version>-linux-arm64.tar.gz` | Linux ARM64 独立 Agent / OpenWrt WoL 网关轻量签名更新归档（不含 FFmpeg，含 LuCI 资源） |
 | `deskpeer_<version>_amd64.deb` | Linux x64 更新包 |
 | `deskpeer-<version>-1.x86_64.rpm` | Linux x64 更新包 |
 | `update-windows-amd64.json` | Windows x64 更新清单 |
@@ -38,6 +40,8 @@ DeskPeer 的 Windows 客户端、macOS 客户端、Android 控制端和可选的
 | `update-darwin-arm64.json` | macOS arm64 更新清单 |
 | `update-darwin-amd64.json` | macOS amd64 更新清单 |
 | `update-linux-amd64.json` | Linux x64 更新清单 |
+| `update-agent-linux-amd64.json` | Linux x64 独立 Agent / WoL 网关签名更新清单 |
+| `update-agent-linux-arm64.json` | Linux ARM64 独立 Agent / WoL 网关签名更新清单 |
 | `install.ps1`、`install.sh` | 更新仓库对应的一键安装/更新脚本 |
 | `SHA256SUMS` | 更新 feed 的校验清单 |
 

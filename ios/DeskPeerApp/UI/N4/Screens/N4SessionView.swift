@@ -37,6 +37,8 @@ struct N4SessionView: View {
     @State private var sessionOrientation: SessionOrientation = .default
     @State private var controlsVisible = false
     @State private var keyboardOpen = false
+    @State private var imeFocusTrigger = 0
+    @State private var imeTap = RemoteImeTapCoordinator()
     @State private var activeDrawer: N4SessionDrawer = .none
     @State private var showFileManager = false
     @State private var showHint = true
@@ -78,7 +80,7 @@ struct N4SessionView: View {
 
     private func desktopSessionBody(chrome: SessionChromeSnapshot) -> some View {
         GeometryReader { proxy in
-            let viewportLandscape = proxy.size.width > proxy.size.height
+            let viewportLandscape = proxy.size.width > (proxy.size.height + proxy.safeAreaInsets.bottom)
             let isLandscape = sessionOrientation.isEffectivelyLandscape(viewportIsLandscape: viewportLandscape)
             let showDeck = chrome.phase == .connected && !isLandscape && portraitSplitDeck && chrome.permissions.mouse && !keyboardOpen
             let showVirtualCursor = pointerMode.isVirtualMouse || showDeck
@@ -113,7 +115,7 @@ struct N4SessionView: View {
                                 viewportStore.moveCursorRelative(dxNorm: dxNorm, dyNorm: dyNorm, engine: engine)
                             },
                             onScroll: { dy in engine.wheelLast(delta: dy) },
-                            onLeftClick: { engine.clickLast(button: "left") },
+                            onLeftClick: { engine.clickLast(button: "left"); imeTap.handleSessionPrimaryTap(chromeStore: chromeStore, engine: engine, telemetry: telemetry, isTrackpad: true, onOpenIme: openSystemIme) },
                             onRightClick: { engine.clickLast(button: "right") },
                             onToggleDragLock: {
                                 leftDragLocked.toggle()
@@ -160,8 +162,12 @@ struct N4SessionView: View {
             releaseDragLockIfNeeded()
         }
         .onDisappear {
+            imeTap.clearPending()
             releaseDragLockIfNeeded()
             AppOrientationController.shared.resetToDefault()
+        }
+        .onChange(of: chrome.remoteCursorShape) { shape in
+            imeTap.handleCursorShapeChanged(enabled: chrome.phase == .connected && chrome.permissions.keyboard, shape: shape, onOpenIme: openSystemIme)
         }
         .onChange(of: scenePhase) { phase in
             engine.setBackgrounded(phase != .active)
@@ -197,12 +203,20 @@ struct N4SessionView: View {
                 sensitivity: sensitivity, hapticEnabled: hapticEnabled,
                 onReleaseDragLock: { releaseDragLockIfNeeded() },
                 onThreeFingerDown: {
-                    withAnimation(N4Motion.hudSlide(reduced: reducedMotion)) { controlsVisible.toggle() }
+                    withAnimation(N4Motion.hudSlide(reduced: reducedMotion)) {
+                        controlsVisible.toggle()
+                        if controlsVisible { imeTap.clearPending(); keyboardOpen = false }
+                    }
                     showHint = false; dockTouchSeq += 1
                 },
                 onThreeFingerUp: {
-                    if chrome.permissions.keyboard { keyboardOpen.toggle() }
+                    if chrome.permissions.keyboard {
+                        if keyboardOpen { imeTap.clearPending(); keyboardOpen = false } else { openSystemIme() }
+                    }
                     showHint = false; dockTouchSeq += 1
+                },
+                onPrimaryTap: { tx, ty, px, py, trackpad in
+                    imeTap.handleSessionPrimaryTap(chromeStore: chromeStore, engine: engine, telemetry: telemetry, tapX: tx, tapY: ty, prevX: px, prevY: py, isTrackpad: trackpad, onOpenIme: openSystemIme)
                 }
             )
             .ignoresSafeArea()
@@ -212,6 +226,8 @@ struct N4SessionView: View {
             if chrome.permissions.keyboard {
                 SystemImeBridgeField(
                     isFocused: $keyboardOpen,
+                    focusTrigger: imeFocusTrigger,
+                    directInput: chrome.remoteScreenLocked,
                     onCommitText: { text in
                         for act in TextInputHelper.splitCommitEvents(text) {
                             switch act {
@@ -246,7 +262,7 @@ struct N4SessionView: View {
                     onRightUp: { engine.mouseUpLast(button: "right") },
                     onScroll: { engine.wheelLast(delta: $0) },
                     onMovePointer: { dxNorm, dyNorm in viewportStore.moveCursorRelative(dxNorm: dxNorm, dyNorm: dyNorm, engine: engine) },
-                    onTapLeftClick: { engine.clickLast(button: "left") }
+                    onTapLeftClick: { engine.clickLast(button: "left"); imeTap.handleSessionPrimaryTap(chromeStore: chromeStore, engine: engine, telemetry: telemetry, isTrackpad: true, onOpenIme: openSystemIme) }
                 )
             }
 
@@ -266,26 +282,24 @@ struct N4SessionView: View {
                 }
             )
 
-            if !keyboardOpen {
-                N4FloatingDockOverlay(
-                    onRightEdge: $dockOnRight,
-                    yFraction: $dockYFraction,
-                    controlsVisible: controlsVisible,
-                    keyboardAllowed: chrome.permissions.keyboard,
-                    dimmed: dockIdle && !controlsVisible,
-                    onToggleControls: {
-                        withAnimation(N4Motion.hudSlide(reduced: reducedMotion)) { controlsVisible.toggle() }
-                        showHint = false
-                        dockTouchSeq += 1
-                    },
-                    onOpenKeyboard: {
-                        controlsVisible = false
-                        keyboardOpen = true
-                        showHint = false
-                        dockTouchSeq += 1
+            N4FloatingDockOverlay(
+                onRightEdge: $dockOnRight,
+                yFraction: $dockYFraction,
+                controlsVisible: controlsVisible,
+                keyboardOpen: keyboardOpen,
+                keyboardAllowed: chrome.permissions.keyboard,
+                dimmed: dockIdle && !controlsVisible,
+                onToggleControls: {
+                    withAnimation(N4Motion.hudSlide(reduced: reducedMotion)) {
+                        controlsVisible.toggle()
+                        if controlsVisible { imeTap.clearPending(); keyboardOpen = false }
                     }
-                )
-            }
+                    showHint = false; dockTouchSeq += 1
+                },
+                onToggleKeyboard: {
+                    if keyboardOpen { imeTap.clearPending(); keyboardOpen = false; dockTouchSeq += 1 } else { openSystemIme() }
+                }
+            )
 
             N4SessionWarningBanner(
                 warning: chrome.warning,
@@ -298,10 +312,7 @@ struct N4SessionView: View {
                 onDismiss: { engine.clearWarning() },
                 onRevealPasswordBox: {
                     engine.triggerSystemAction(InputMappings.systemActionRevealPasswordPrompt)
-                    controlsVisible = false
-                    keyboardOpen = true
-                    showHint = false
-                    dockTouchSeq += 1
+                    openSystemIme()
                 }
             )
 
@@ -336,8 +347,8 @@ struct N4SessionView: View {
                             rotationLocked: sessionOrientation.isLocked,
                             onShowAllWindows: { engine.triggerSystemAction(InputMappings.systemActionShowAllWindows) },
                             onShowDesktop: { engine.triggerSystemAction(InputMappings.systemActionShowDesktop) },
-                            onKeyboard: { controlsVisible = false; keyboardOpen = true },
-                            onFiles: { controlsVisible = false; keyboardOpen = false; showFileManager = true },
+                            onKeyboard: openSystemIme,
+                            onFiles: { controlsVisible = false; imeTap.clearPending(); keyboardOpen = false; showFileManager = true },
                             onMonitor: { activeDrawer = .monitors },
                             onQuality: { activeDrawer = .quality },
                             onGestures: { activeDrawer = .gestures },
@@ -361,6 +372,12 @@ struct N4SessionView: View {
         engine.sendInput(InputEvent(type: "key", action: "down", key: key))
         engine.sendInput(InputEvent(type: "key", action: "up", key: key))
         for m in mods.reversed() { engine.sendInput(InputEvent(type: "key", action: "up", key: m)) }
+    }
+
+    private func openSystemIme() {
+        let chrome = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
+        guard chrome.permissions.keyboard else { return }
+        controlsVisible = false; keyboardOpen = true; showHint = false; imeFocusTrigger += 1; dockTouchSeq += 1
     }
 
     private func releaseDragLockIfNeeded() {

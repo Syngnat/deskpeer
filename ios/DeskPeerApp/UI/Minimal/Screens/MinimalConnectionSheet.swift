@@ -47,16 +47,24 @@ struct MinimalConnectionSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text(L10n.f("连接 “%@”", device.name))
+                Text(device.isWoLRelay ? device.name : L10n.f("连接 “%@”", device.name))
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(p.textPrimary)
-                if !device.deviceCode.isEmpty {
+                if device.isWoLRelay {
+                    let verPart = device.appVersion.isEmpty ? "" : " · v\(device.appVersion)"
+                    let statusLabel = device.online ? L10n.t("在线") : L10n.t("离线")
+                    Text("\(device.platform.uppercased())\(verPart) · \(statusLabel)")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(p.textMuted)
+                    hintRow(icon: "network", text: L10n.t("唤醒中继节点 · 仅用于跨公网唤醒局域网设备"))
+                } else if !device.deviceCode.isEmpty {
                     Text(L10n.f("固定设备码：%@", RemoteCodeFormatter.format(device.deviceCode)))
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(p.textMuted)
                 }
                 ConnectionSheetRemoteUpdateCard(deviceId: device.id, fallbackDevice: device)
 
+                if !device.isWoLRelay {
                 Text(L10n.t("会话模式"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(p.textSecondary)
@@ -156,6 +164,7 @@ struct MinimalConnectionSheet: View {
                     } else {
                         onConnect(pin.isEmpty ? nil : pin, forceTurn, sessionKind)
                     }
+                }
                 }
             }
             .padding(20)

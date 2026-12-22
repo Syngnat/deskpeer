@@ -465,7 +465,7 @@ func (s *Server) broadcastPresence(ctx context.Context, userID, deviceID string,
 	if online {
 		if peer, ok := s.hub.get(deviceID); ok && peer.guest == nil && peer.share == nil {
 			presence.AppVersion = peer.appVersion
-			presence.RemoteUpdateCapable = peer.deviceRole == store.DeviceRoleTarget &&
+			presence.RemoteUpdateCapable = roleSupportsRemoteUpdate(peer.deviceRole) &&
 				protocol.HasCapability(peer.capabilities, protocol.CapabilityRemoteUpdate)
 		}
 	}

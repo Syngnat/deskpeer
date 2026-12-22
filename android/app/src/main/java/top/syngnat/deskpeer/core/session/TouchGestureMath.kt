@@ -138,4 +138,48 @@ object TouchGestureMath {
         }
         return ThreeFingerAction.NONE
     }
+
+    /**
+     * Computes upward vertical translation (in pixels, >= 0) so the tapped remote
+     * input stays comfortably visible above a docked software keyboard without
+     * shrinking the remote desktop. Floating IMEs report 0 overlap and get 0 lift.
+     */
+    fun computeKeyboardViewportLift(
+        viewWidth: Float,
+        viewHeight: Float,
+        remoteWidth: Int,
+        remoteHeight: Int,
+        zoomScale: Float,
+        panY: Float,
+        cursorNormY: Float,
+        keyboardOverlapPx: Float,
+    ): Float {
+        if (!keyboardOverlapPx.isFinite() || keyboardOverlapPx <= 1f || viewWidth <= 1f || viewHeight <= 1f) {
+            return 0f
+        }
+        val clampedOverlap = keyboardOverlapPx.coerceAtMost(viewHeight)
+        val visibleHeight = viewHeight - clampedOverlap
+        if (visibleHeight <= 1f) return 0f
+
+        val fit = RemoteViewport.fitRect(viewWidth, viewHeight, remoteWidth, remoteHeight)
+        if (fit.width <= 0f || fit.height <= 0f) return 0f
+
+        val zoomed = zoomScale.isFinite() && zoomScale > ZOOM_SNAP_THRESHOLD
+        val scale = if (zoomed) zoomScale.coerceIn(MIN_ZOOM, MAX_ZOOM) else MIN_ZOOM
+        val effPanY = if (zoomed && panY.isFinite()) panY else 0f
+        val cy = viewHeight / 2f
+        val vidTop = cy + effPanY + (fit.top - cy) * scale
+        val vidHeight = fit.height * scale
+        val vidBottom = vidTop + vidHeight
+        if (vidBottom <= visibleHeight) return 0f
+
+        val ny = (if (cursorNormY.isFinite()) cursorNormY else 0.5f).coerceIn(0f, 1f)
+        val cursorY = vidTop + ny * vidHeight
+        val bottomMargin = minOf(28f, visibleHeight * 0.25f)
+        if (cursorY <= visibleHeight - bottomMargin) return 0f
+
+        val targetY = minOf(visibleHeight - bottomMargin, maxOf(minOf(20f, visibleHeight * 0.4f), visibleHeight * 0.62f))
+        val maxLift = minOf(clampedOverlap, vidBottom - visibleHeight).coerceAtLeast(0f)
+        return (cursorY - targetY).coerceIn(0f, maxLift)
+    }
 }

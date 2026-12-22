@@ -901,6 +901,7 @@ jobs:
     timeout-minutes: 25
     env:
       GH_TOKEN: ${{ github.token }}
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
       VERSION: ${{ needs.verify.outputs.version }}
       CGO_ENABLED: "0"
     steps:
@@ -911,6 +912,8 @@ jobs:
         with:
           go-version: '1.27.3'
       - run: go mod download
+      - name: Stamp download mirror into standalone Linux Agent
+        run: go run ./cmd/deskpeer-buildprep -mirror-only
       - uses: actions/download-artifact@v7
         with:
           name: deskpeer-ffmpeg-linux-amd64
@@ -919,7 +922,7 @@ jobs:
         with:
           name: deskpeer-ffmpeg-linux-arm64
           path: ${{ runner.temp }}/ffmpeg-artifacts/arm64
-      - name: Build and package standalone Linux Agent tarballs
+      - name: Build and package standalone Linux Agent tarballs and signed lite updates
         run: |
           set -euo pipefail
           mkdir -p out
@@ -958,8 +961,45 @@ jobs:
             if [ "$arch" = "amd64" ]; then
               "$stage/deskpeer-agent" status --json >/dev/null
             fi
+
+            # Build lightweight signed update archive (deskpeer-agent + LuCI UI, no FFmpeg)
+            # for OpenWrt/iStoreOS WoL gateways and standalone headless Linux agents.
+            lite_stage="$RUNNER_TEMP/linux-agent-lite-${arch}"
+            rm -rf "$lite_stage"
+            mkdir -p "$lite_stage/luci"
+            install -m 0755 "$stage/deskpeer-agent" "$lite_stage/deskpeer-agent"
+            install -m 0644 deploy/linux-agent/luci/menu.json "$lite_stage/luci/menu.json"
+            install -m 0644 deploy/linux-agent/luci/acl.json "$lite_stage/luci/acl.json"
+            install -m 0644 deploy/linux-agent/luci/overview.js "$lite_stage/luci/overview.js"
+            lite_archive="out/deskpeer-agent-lite-${VERSION}-linux-${arch}.tar.gz"
+            tar -czf "$lite_archive" -C "$lite_stage" deskpeer-agent luci
+            test -s "$lite_archive"
+            tar -tzf "$lite_archive" | grep -Fx "deskpeer-agent"
+            tar -tzf "$lite_archive" | grep -Fx "luci/menu.json"
+            tar -tzf "$lite_archive" | grep -Fx "luci/acl.json"
+            tar -tzf "$lite_archive" | grep -Fx "luci/overview.js"
+            ! tar -tzf "$lite_archive" | grep -Fq "ffmpeg"
+            manifest="out/update-agent-linux-${arch}.json"
+            go run ./tools/sign-agent-update \
+              -archive "$lite_archive" \
+              -arch "$arch" \
+              -version "$VERSION" \
+              -url "https://github.com/${UPDATES_REPO}/releases/download/v${VERSION}/deskpeer-agent-lite-${VERSION}-linux-${arch}.tar.gz" \
+              -out "$manifest"
+            test -s "$manifest"
           done
           gh release upload "v${VERSION}" out/deskpeer-agent-${VERSION}-linux-*.tar.gz --clobber
+      - name: Upload standalone Linux Agent update assets to updates repository
+        env:
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          gh release upload "$tag" --repo "$UPDATES_REPO" --clobber \
+            "out/deskpeer-agent-lite-${VERSION}-linux-amd64.tar.gz" \
+            "out/deskpeer-agent-lite-${VERSION}-linux-arm64.tar.gz" \
+            "out/update-agent-linux-amd64.json" \
+            "out/update-agent-linux-arm64.json"
 
   linux:
     needs: [verify, linux-media]
@@ -1362,6 +1402,10 @@ jobs:
             "deskpeer-${VERSION}-1.x86_64.rpm"
             "deskpeer-${VERSION}-linux-amd64.tar.gz"
             "update-linux-amd64.json"
+            "deskpeer-agent-lite-${VERSION}-linux-amd64.tar.gz"
+            "deskpeer-agent-lite-${VERSION}-linux-arm64.tar.gz"
+            "update-agent-linux-amd64.json"
+            "update-agent-linux-arm64.json"
             "install.ps1"
             "install.sh"
             "SHA256SUMS"

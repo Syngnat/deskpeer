@@ -520,7 +520,7 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
     }
 
     public var isOwnedRemoteUpdateTarget: Bool {
-        isRemoteControllable && !isExternal
+        (isRemoteControllable || isWoLRelay) && !isExternal
     }
 
     public func isVisibleInDeviceList(selfControllerId: String?) -> Bool {

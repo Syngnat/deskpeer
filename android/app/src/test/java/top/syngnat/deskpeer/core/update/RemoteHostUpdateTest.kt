@@ -84,12 +84,22 @@ class RemoteHostUpdateTest {
                 accessScope = "external",
             ),
             Device(
-                id = "wol-1",
-                name = "Router",
+                id = "wol-capable",
+                name = "RouterNew",
+                platform = "linux",
+                role = "wol_relay",
+                online = true,
+                appVersion = "0.1.15",
+                remoteUpdateCapable = true,
+            ),
+            Device(
+                id = "wol-legacy",
+                name = "RouterOld",
                 platform = "linux",
                 role = "wol_relay",
                 online = true,
                 appVersion = "0.1.10",
+                remoteUpdateCapable = false,
             ),
             Device(
                 id = "phone-1",
@@ -103,8 +113,8 @@ class RemoteHostUpdateTest {
 
         val summary = summarizeRemoteUpdateFleet(devices, "0.1.18")
         assertEquals("0.1.18", summary.targetVersion)
-        assertEquals(4, summary.outdatedCount)
-        assertEquals(1, summary.updatableOnlineCount)
+        assertEquals(6, summary.outdatedCount)
+        assertEquals(2, summary.updatableOnlineCount)
         assertEquals(1, summary.updatingCount)
     }
 

@@ -1772,13 +1772,13 @@
 - **Seen**：1×（2026-12-16）
 - **正确做法**：把派生显示器 Tab 的 ID 映射、标题规则、选中与关闭/音频映射集中放在独立文件（`cmd/deskpeer/session_monitor_tabs.go`），`buildSessionTabsState` 保持只读投影；新增多显示器 UI 时同时断言视觉 Tab 数、真实会话数、后台会话切屏激活、全屏胶囊点击、关闭标签行为和 `ControlMonitors` 刷新。
 
-### L-179 移动端点击远端输入框不得自动进入键盘模式并弹出 PC 键横条
+### L-179 移动端呼出系统输入法禁止展示底部 PC 键遮挡条，直接点击远端输入框必须经点击门控自动呼出纯输入法
 
-- **规则**：Android（旧版 `SessionScreen`、N4 `N4SessionScreen` 与 `RemoteGestureLayer`）和 iOS（旧版 `SessionView` 与 N4 `N4SessionView`）只能在用户显式点击键盘按钮或执行显式三指上滑键盘手势时打开 `showInlineKeyboard`/`showKeyboard`/`keyboardOpen`；严禁依据 `remoteCursorShape == "text"` 或单击远端文本光标自动置位键盘模式。键盘模式激活时必须继续提供显式的 IME 桥接与快捷键条，但不得因远端输入框获得焦点而自动出现。
-- **原因**：2026-12-16 用户反馈移动端没有点击键盘模式，直接点击远端输入框时，弹出的输入法同时自动拉起键盘模式（底部“直输 / 密码 / Ctrl / Alt”横条），遮挡画面内容且操作体验很差。
-- **证据**：2026-12-16 用户反馈；旧代码位于 `android/.../ui/screens/SessionScreen.kt`（`LaunchedEffect(state.remoteCursorShape...)` 自动 `showInlineKeyboard = true`）、`android/.../ui/components/RemoteGestureLayer.kt`（单击时 `if (currentRemoteTextCursor) currentOnOpenKeyboard()`）与 `ios/DeskPeerApp/Views/SessionView.swift`（`.onChange(of: state.remoteCursorShape)` 自动 `keyboardOpen = true`）；新增 `TestMobileKeyboardModeOnlyOpensExplicitly` 守卫（旧代码 FAIL、修复后 PASS）。
-- **Seen**：1×（2026-12-16）
-- **正确做法**：远端光标形状只用于提示“可输入”或绘制光标，不得成为打开本端 IME/键盘模式的状态机触发条件；键盘模式入口保持显式按钮/手势，并用 repoguard 同时检查 Android/iOS 旧版与 N4 视图，防止自动弹出回归。
+- **规则**：Android（12T/极简 `SessionScreen` 与 N4 `N4SessionScreen`）和 iOS（12T/极简 `SessionView` 与 N4 `N4SessionView`）在呼出系统输入法时，无论入口是直接点击远端输入框、悬浮球/工具栏键盘按钮、三指上滑还是锁屏“呼出密码框”，都**只挂载无界面系统 IME 桥接**（Android `RemoteSystemImeHost` / iOS `SystemImeBridgeField`，清空 iPad `inputAssistantItem` 快捷栏并在锁屏态自动启用 `directInput` 防止密码候选词滞留），**严禁**在屏幕底部或键盘上方渲染遮挡画面或悬浮输入法的 PC 键横条（`InlineKeyboardBar` / `InlineKeyboardAccessoryBar`）；同时，用户在画布单击远端输入框必须通过点击门控状态机 `RemoteImeAutoTrigger` 自动呼出/重新呼出系统输入法（直接触控兼容点击后异步到达的 `cursor.shape == "text"`、原位重点击与远距误触取消；触控板仅点击触发，悬停滑过文本绝不误弹）；当停靠式系统/第三方键盘（如 iOS 豆包输入法横竖屏键盘、Android 停靠键盘）遮挡视频底部时，必须按点击光标位置计算 `computeKeyboardViewportLift` 同步上移视频视口与触控/光标坐标映射（忽略悬浮键盘，且不得把整屏缩成不可读小条；iOS 横竖屏判定须用 `proxy.size.height + proxy.safeAreaInsets.bottom` 防止竖屏高键盘误翻横屏），悬浮球保持可见并提供键盘收起/切换入口（Android 同时通过 `WindowInsets.ime` 显隐边沿与 `onKeyPreIme` Back 键及 `requestSeq` 兼容停靠键盘与悬浮键盘）。
+- **原因**：2026-12-16 用户反馈点击远端输入框时底部“直输/密码/Ctrl/Alt”横条自动弹出并遮挡画面；`228069b2` 误以“彻底禁止点击输入框呼出输入法”一刀切处理，既未移除手动呼出输入法时的底部遮挡横条（在 Android 悬浮输入法与 iOS 横屏豆包输入法下尤为明显），又导致用户 2026-12-22 实机直接点击远端输入框无法呼出输入法；同时 iOS `MetalVideoView` 此前 `.ignoresSafeArea()` 固定铺满键盘后方且无键盘视口上移，导致 iPhone 横屏打开豆包输入法时，上方旧 `InlineKeyboardAccessoryBar` + 下方占屏 ~70% 的停靠键盘将远端输入框彻底埋在键盘后方无法使用。
+- **证据**：2026-12-16 用户反馈；2026-12-22 用户 Android 控 Mac 实机截图与 iOS 横屏豆包输入法实机截图（iOS 上方旧 `InlineKeyboardAccessoryBar` + 下方高键盘几乎遮满整屏且远端输入框被埋在键盘后）；由 `RemoteImeAutoTriggerTest.kt`、`TouchGestureMathTest.kt`、`DeskPeerCoreTests`/`DeskPeerCoreVerify` 与 `internal/repoguard/mobile_keyboard_mode_test.go` 守卫（旧代码 FAIL、修复后 PASS）。
+- **Seen**：2×（2026-12-16、2026-12-22）
+- **正确做法**：将“系统输入法输入”与“快捷组合键条（已收纳于控制栏 HUD）”彻底解耦：呼出输入法只展示纯系统 IME、绝不附带底部 PC 键横条；点击远端输入框统一走双端同构 `RemoteImeAutoTrigger` 门控并驱动 `requestSeq`/`focusTrigger` 保证停靠与悬浮键盘均可稳定呼出与再次呼出。
 
 ### L-180 仅安装 Codex 桌面客户端时也必须通过客户端内置 CLI 识别 Codex 与客户端会话
 

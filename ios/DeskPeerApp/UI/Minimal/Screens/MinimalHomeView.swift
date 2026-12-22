@@ -331,12 +331,10 @@ struct MinimalHomeView: View {
     }
 
     private func openDevice(_ device: Device) {
-        if device.isWoLRelay {
-            vm.showToast(L10n.t("唤醒中继节点 · 仅用于跨公网唤醒局域网设备"))
-        } else if !device.isRemoteControllable {
-            vm.showToast(L10n.t("暂不支持远程控制手机/平板端"))
-        } else {
+        if device.isWoLRelay || device.isRemoteControllable {
             selectedDevice = device
+        } else {
+            vm.showToast(L10n.t("暂不支持远程控制手机/平板端"))
         }
     }
 }

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.43
+
+### 中文
+
+- **新增**：支持从桌面端与移动端对 Linux 独立被控端和 OpenWrt 唤醒网关一键远程升级（含单设备升级与批量更新）。
+- **修复**：移动端呼出输入法时不再显示遮挡画面的底部按键条，直接点击远端输入框即可自动呼出系统输入法。
+- **优化**：iOS 与 Android 使用停靠键盘（包括横屏第三方输入法）时自动上移远端画面，保持当前输入框清晰可见且点击坐标精准对齐。
+
+#### 技术细节
+
+- 独立 Linux Agent / OpenWrt WoL 网关远程自更新：新增 `tools/sign-agent-update`、`internal/updatecache/selfupdate_agent.go`、`internal/agentapp/remote_update_standalone.go` 及 `reexec_{unix,other}.go`，在 `.github/workflows/release.yml` 产出不含 FFmpeg 的签名轻量更新包（`deskpeer-agent-lite-<version>-linux-{amd64,arm64}.tar.gz` 与 `update-agent-linux-{amd64,arm64}.json`），桌面与移动端（12T / 极简 / N4）同步放开 `wol_relay` 网关节点的远程升级入口与状态展示。
+- 移动端输入法与停靠键盘视口上移（`L-179`）：移除 Android `InlineKeyboardBar` 与 iOS `InlineKeyboardAccessoryBar`；新增双端同构 `RemoteImeAutoTrigger` 点击门控状态机（直触等待 `cursor.shape == "text"` / 原位重点击 / 远距确认取消，触控板悬停不误弹）及 `RemoteSystemImeHost` / `SystemImeBridgeField` 重拉起与锁屏 `directInput`；新增 `TouchGestureMath.computeKeyboardViewportLift` 与 `keyboardOverlapInView`，在 iOS `MetalVideoView` 与 Android `SessionViewportState` 同步上移停靠键盘覆盖下的远端画面与点击/光标坐标映射（忽略悬浮键盘，并修复 iOS 竖屏高键盘误翻横屏判定）。
+
+### English
+
+- **New**: One-click remote updates from desktop and mobile for standalone Linux agents and OpenWrt Wake-on-LAN gateways, including bulk updates.
+- **Fixed**: Mobile sessions no longer show an obstructing bottom key bar when opening the keyboard, and tapping a remote input box now raises the system IME directly.
+- **Improved**: Docked keyboards on iOS and Android (including landscape third-party IMEs) automatically lift the remote viewport so the active input box stays visible and accurately aligned.
+
+#### Technical Details
+
+- Standalone Linux agent / OpenWrt WoL gateway remote self-update: added `tools/sign-agent-update`, `internal/updatecache/selfupdate_agent.go`, `internal/agentapp/remote_update_standalone.go`, and `reexec_{unix,other}.go`; updated `.github/workflows/release.yml` to publish signed FFmpeg-free archives (`deskpeer-agent-lite-<version>-linux-{amd64,arm64}.tar.gz`) and manifests (`update-agent-linux-{amd64,arm64}.json`), with desktop/Android/iOS UI support across 12T, Minimal, and N4 themes.
+- Mobile headless IME & docked-keyboard viewport lift (`L-179`): removed Android `InlineKeyboardBar` and iOS `InlineKeyboardAccessoryBar`; added cross-platform `RemoteImeAutoTrigger` tap-gated IME controller with `RemoteSystemImeHost` / `SystemImeBridgeField` re-trigger and lock-screen `directInput`; added `TouchGestureMath.computeKeyboardViewportLift` and `keyboardOverlapInView` in iOS `MetalVideoView` and Android `SessionViewportState` with coordinate/cursor compensation and safe portrait/landscape orientation detection.
+
 ## 0.1.42
 
 ### 中文

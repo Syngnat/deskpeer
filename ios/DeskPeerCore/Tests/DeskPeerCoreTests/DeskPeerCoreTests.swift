@@ -2191,6 +2191,102 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertFalse(RemoteSessionPolicy.shouldDeferCodecStallWatchdog(transientDesktopWarningActive: false))
     }
 
+    func testRemoteImeAutoTrigger() {
+        var trigger = RemoteImeAutoTrigger()
+        // Passive hover over text must never open IME.
+        XCTAssertEqual(trigger.onCursorShapeChanged(shape: "text", nowMs: 1_000), .none)
+        XCTAssertEqual(trigger.onCursorShapeChanged(shape: "default", nowMs: 1_050), .none)
+
+        // Direct tap on an input box opens once host publishes "text".
+        XCTAssertEqual(
+            trigger.onPrimaryTap(nowMs: 1_000, isTrackpad: false, currentCursorShape: "default", tapX: 0.50, tapY: 0.80, prevCursorX: 0.20, prevCursorY: 0.20),
+            .none
+        )
+        XCTAssertEqual(trigger.onCursorShapeChanged(shape: "text", nowMs: 1_080), .openNow)
+        XCTAssertEqual(trigger.onCursorShapeChanged(shape: "text", nowMs: 1_120), .none)
+
+        // Re-tapping the same input box re-opens immediately even when cursor stays "text".
+        XCTAssertEqual(
+            trigger.onPrimaryTap(nowMs: 4_000, isTrackpad: false, currentCursorShape: "text", tapX: 0.52, tapY: 0.80, prevCursorX: 0.50, prevCursorY: 0.80),
+            .openNow
+        )
+
+        // Tapping a distant non-text button while cursor is stale "text" waits and cancels on "pointer".
+        let farButton = trigger.onPrimaryTap(nowMs: 6_000, isTrackpad: false, currentCursorShape: "text", tapX: 0.08, tapY: 0.12, prevCursorX: 0.52, prevCursorY: 0.80, rttMs: 40)
+        guard case .waitConfirm(let delayMs, let token) = farButton else {
+            XCTFail("expected waitConfirm, got \(farButton)")
+            return
+        }
+        XCTAssertEqual(delayMs, 200)
+        XCTAssertEqual(trigger.onCursorShapeChanged(shape: "pointer", nowMs: 6_060), .none)
+        XCTAssertEqual(trigger.onConfirmTimeout(token: token, currentCursorShape: "pointer"), .none)
+
+        // Tapping a second distant text input confirms and opens after delay.
+        let farInput = trigger.onPrimaryTap(nowMs: 8_000, isTrackpad: false, currentCursorShape: "text", tapX: 0.85, tapY: 0.10, prevCursorX: 0.08, prevCursorY: 0.12, rttMs: 120)
+        guard case .waitConfirm(let delay2, let token2) = farInput else {
+            XCTFail("expected waitConfirm, got \(farInput)")
+            return
+        }
+        XCTAssertEqual(delay2, 280)
+        XCTAssertEqual(trigger.onConfirmTimeout(token: token2, currentCursorShape: "text"), .openNow)
+
+        // Trackpad tap opens immediately on "text" and waits otherwise.
+        XCTAssertEqual(trigger.onPrimaryTap(nowMs: 9_000, isTrackpad: true, currentCursorShape: "text"), .openNow)
+        XCTAssertEqual(trigger.onPrimaryTap(nowMs: 9_500, isTrackpad: true, currentCursorShape: "pointer"), .none)
+        XCTAssertEqual(trigger.onCursorShapeChanged(shape: "text", nowMs: 9_700), .openNow)
+
+        // Expired or cleared pending taps never open.
+        _ = trigger.onPrimaryTap(nowMs: 10_000, isTrackpad: false, currentCursorShape: "default", tapX: 0.5, tapY: 0.5, prevCursorX: 0.1, prevCursorY: 0.1)
+        XCTAssertEqual(trigger.onCursorShapeChanged(shape: "text", nowMs: 10_801), .none)
+        _ = trigger.onPrimaryTap(nowMs: 12_000, isTrackpad: false, currentCursorShape: "default", tapX: 0.5, tapY: 0.5, prevCursorX: 0.1, prevCursorY: 0.1)
+        trigger.clearPending()
+        XCTAssertEqual(trigger.onCursorShapeChanged(shape: "text", nowMs: 12_050), .none)
+    }
+
+    func testKeyboardViewportLiftKeepsRemoteInputVisibleAboveDockedIme() {
+        // Floating iPad keyboard (< 85% window width) reports zero overlap.
+        XCTAssertEqual(
+            TouchGestureMath.keyboardOverlapInView(
+                containerMaxYInWindow: 820, containerHeight: 820,
+                keyboardMinYInWindow: 500, keyboardWidth: 320, windowWidth: 1180
+            ),
+            0.0,
+            accuracy: 0.001
+        )
+        // Docked iPhone landscape Doubao IME (~270pt of 393pt height).
+        let overlap = TouchGestureMath.keyboardOverlapInView(
+            containerMaxYInWindow: 393, containerHeight: 393,
+            keyboardMinYInWindow: 123, keyboardWidth: 852, windowWidth: 852
+        )
+        XCTAssertEqual(overlap, 270.0, accuracy: 0.001)
+
+        // Bottom input box (ny=0.85 -> y=334pt) lifts into the visible 123pt band.
+        let liftBottom = TouchGestureMath.computeKeyboardViewportLift(
+            viewWidth: 852, viewHeight: 393, remoteWidth: 1920, remoteHeight: 1080,
+            zoomScale: 1.0, panY: 0.0, cursorNormY: 0.85, keyboardOverlapHeight: overlap
+        )
+        XCTAssertGreaterThan(liftBottom, 240.0)
+        XCTAssertLessThanOrEqual(liftBottom, overlap)
+        let visibleCursorY = 0.85 * 393.0 - liftBottom
+        XCTAssertGreaterThan(visibleCursorY, 20.0)
+        XCTAssertLessThan(visibleCursorY, 123.0 - 20.0)
+
+        // Top address bar (ny=0.08 -> y=31pt) is already above the keyboard: zero lift.
+        let liftTop = TouchGestureMath.computeKeyboardViewportLift(
+            viewWidth: 852, viewHeight: 393, remoteWidth: 1920, remoteHeight: 1080,
+            zoomScale: 1.0, panY: 0.0, cursorNormY: 0.08, keyboardOverlapHeight: overlap
+        )
+        XCTAssertEqual(liftTop, 0.0, accuracy: 0.001)
+
+        // Unzoomed portrait with tall keyboard clamps to keep video bottom flush with keyboard top.
+        let portraitLift = TouchGestureMath.computeKeyboardViewportLift(
+            viewWidth: 393, viewHeight: 852, remoteWidth: 1920, remoteHeight: 1080,
+            zoomScale: 1.0, panY: 0.0, cursorNormY: 0.92, keyboardOverlapHeight: 350.0
+        )
+        XCTAssertGreaterThan(portraitLift, 30.0)
+        XCTAssertLessThanOrEqual(portraitLift, 36.0)
+    }
+
     func testHeadlessTerminalProtocolAndPolicy() throws {
         XCTAssertEqual(Wire.channelTerminal, "terminal")
         XCTAssertEqual(DataChannelLabels.terminal, "terminal")
@@ -4854,12 +4950,13 @@ final class DeskPeerCoreTests: XCTestCase {
             Device(id: "win-legacy", name: "LegacyWin", platform: "windows", online: true, appVersion: "0.1.12", remoteUpdateCapable: false),
             Device(id: "mac-latest", name: "LatestMac", platform: "darwin", online: true, appVersion: "0.1.18", remoteUpdateCapable: true),
             Device(id: "ext-1", name: "ExternalPC", platform: "windows", online: true, appVersion: "0.1.10", remoteUpdateCapable: true, accessScope: "external"),
-            Device(id: "wol-1", name: "Router", platform: "linux", role: "wol_relay", online: true, appVersion: "0.1.10"),
+            Device(id: "wol-capable", name: "RouterNew", platform: "linux", role: "wol_relay", online: true, appVersion: "0.1.15", remoteUpdateCapable: true),
+            Device(id: "wol-legacy", name: "RouterOld", platform: "linux", role: "wol_relay", online: true, appVersion: "0.1.10", remoteUpdateCapable: false),
         ]
         let summary = RemoteHostUpdatePolicy.summarize(devices: devices, latestVersion: "0.1.18")
         XCTAssertEqual(summary.targetVersion, "0.1.18")
-        XCTAssertEqual(summary.outdatedCount, 4)
-        XCTAssertEqual(summary.updatableOnlineCount, 1)
+        XCTAssertEqual(summary.outdatedCount, 6)
+        XCTAssertEqual(summary.updatableOnlineCount, 2)
         XCTAssertEqual(summary.updatingCount, 1)
 
         let rawDevice = Data("""

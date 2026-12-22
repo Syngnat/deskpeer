@@ -25,7 +25,14 @@ func main() {
 	windowsFFmpegSHA256 := flag.String("windows-ffmpeg-sha256", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_FFMPEG_SHA256")), "optional SHA-256 checksum for -windows-ffmpeg-archive")
 	windowsVDDArchive := flag.String("windows-vdd-archive", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_VDD_ARCHIVE")), "optional Windows Virtual Display Driver (DeskPeerIddDriver) zip archive to embed in resources/windows-amd64/vdd")
 	windowsVDDSHA256 := flag.String("windows-vdd-sha256", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_VDD_SHA256")), "optional SHA-256 checksum for -windows-vdd-archive")
+	mirrorOnly := flag.Bool("mirror-only", false, "only generate internal/updatecache/mirror_base_build.go from DESKPEER_MIRROR_BASE and skip media/service preparation")
 	flag.Parse()
+	if *mirrorOnly {
+		if err := writeMirrorBaseSource(strings.TrimSpace(os.Getenv("DESKPEER_MIRROR_BASE"))); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	targets, err := buildTargets(runtime.GOOS, runtime.GOARCH, *rawTargets)
 	if err != nil {
 		log.Fatal(err)

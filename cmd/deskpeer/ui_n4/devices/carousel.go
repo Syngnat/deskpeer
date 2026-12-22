@@ -128,6 +128,7 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 		}
 
 		if dev.IsWoLRelay {
+			renderInspectorRemoteUpdateStrip(c, tok, st, dev, act, reduceMotion)
 			kit.Groove(c, tok, 10, 12, 4, styles.RadiusMD, func() {
 				ui.Text(c, act.Translate("Wake-on-LAN relay node for remote LAN wake")).
 					FontSize(styles.TextSM).TextColor(tok.ColorTextSecondary).LineHeight(1.45)

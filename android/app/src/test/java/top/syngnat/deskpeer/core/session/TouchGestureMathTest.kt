@@ -131,4 +131,35 @@ class TouchGestureMathTest {
         )
         assertTrue(TouchGestureMath.classifyThreeFingerSwipe(dx = 0f, dy = 40f, thresholdPx = 80f) == ThreeFingerAction.NONE)
     }
+
+    @Test fun computeKeyboardViewportLiftKeepsBottomInputVisibleAboveDockedIme() {
+        // Floating IME reports zero overlap -> zero lift.
+        assertEquals(
+            0f,
+            TouchGestureMath.computeKeyboardViewportLift(
+                viewWidth = 2400f, viewHeight = 1080f, remoteWidth = 1920, remoteHeight = 1080,
+                zoomScale = 1f, panY = 0f, cursorNormY = 0.85f, keyboardOverlapPx = 0f,
+            ),
+            0.001f,
+        )
+
+        // Docked landscape keyboard (~720px of 1080px height) lifts bottom input (ny=0.85) into visible 360px band.
+        val lift = TouchGestureMath.computeKeyboardViewportLift(
+            viewWidth = 2400f, viewHeight = 1080f, remoteWidth = 1920, remoteHeight = 1080,
+            zoomScale = 1f, panY = 0f, cursorNormY = 0.85f, keyboardOverlapPx = 720f,
+        )
+        assertTrue(lift > 650f && lift <= 720f)
+        val apparentY = 0.85f * 1080f - lift
+        assertTrue(apparentY > 20f && apparentY < 340f)
+
+        // Top input already above keyboard needs no lift.
+        assertEquals(
+            0f,
+            TouchGestureMath.computeKeyboardViewportLift(
+                viewWidth = 2400f, viewHeight = 1080f, remoteWidth = 1920, remoteHeight = 1080,
+                zoomScale = 1f, panY = 0f, cursorNormY = 0.10f, keyboardOverlapPx = 720f,
+            ),
+            0.001f,
+        )
+    }
 }

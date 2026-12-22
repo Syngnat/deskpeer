@@ -82,6 +82,7 @@ struct MetalVideoView: UIViewRepresentable {
     let onReleaseDragLock: () -> Void
     let onThreeFingerDown: () -> Void
     let onThreeFingerUp: () -> Void
+    var onPrimaryTap: (Double, Double, Double, Double, Bool) -> Void = { _, _, _, _, _ in }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -98,7 +99,8 @@ struct MetalVideoView: UIViewRepresentable {
             hapticEnabled: hapticEnabled,
             onReleaseDragLock: onReleaseDragLock,
             onThreeFingerDown: onThreeFingerDown,
-            onThreeFingerUp: onThreeFingerUp
+            onThreeFingerUp: onThreeFingerUp,
+            onPrimaryTap: onPrimaryTap
         )
     }
 
@@ -181,6 +183,7 @@ struct MetalVideoView: UIViewRepresentable {
         context.coordinator.onReleaseDragLock = onReleaseDragLock
         context.coordinator.onThreeFingerDown = onThreeFingerDown
         context.coordinator.onThreeFingerUp = onThreeFingerUp
+        context.coordinator.onPrimaryTap = onPrimaryTap
         viewportStore.coordinator = context.coordinator
         if trackpadMode && !wasTrackpad {
             let (px, py) = engine.currentPointerPosition()
@@ -233,8 +236,11 @@ struct MetalVideoView: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            cursorOverlayView?.frame = bounds
-            coordinator?.reapplyZoomTransform(in: self)
+            if let coordinator {
+                coordinator.reapplyZoomTransform(in: self)
+            } else {
+                cursorOverlayView?.frame = bounds
+            }
         }
     }
 
@@ -334,6 +340,7 @@ struct MetalVideoView: UIViewRepresentable {
         var onReleaseDragLock: () -> Void
         var onThreeFingerDown: () -> Void
         var onThreeFingerUp: () -> Void
+        var onPrimaryTap: (Double, Double, Double, Double, Bool) -> Void
 
         private var lastCursor: CGPoint = CGPoint(x: 0.5, y: 0.5)
         private var lastPanPoint: CGPoint?
@@ -351,6 +358,9 @@ struct MetalVideoView: UIViewRepresentable {
         private var twoFingerOriginCentroid: CGPoint?
         private var twoFingerOriginSpan: CGFloat?
         private var twoFingerIntent: TouchGestureMath.TwoFingerIntent = .undecided
+        private var keyboardOverlapHeight: Double = 0
+        private var keyboardLiftY: Double = 0
+        private var keyboardObservers: [NSObjectProtocol] = []
 
         init(
             engine: WebRTCSessionEngine,
@@ -366,7 +376,8 @@ struct MetalVideoView: UIViewRepresentable {
             hapticEnabled: Bool,
             onReleaseDragLock: @escaping () -> Void,
             onThreeFingerDown: @escaping () -> Void,
-            onThreeFingerUp: @escaping () -> Void
+            onThreeFingerUp: @escaping () -> Void,
+            onPrimaryTap: @escaping (Double, Double, Double, Double, Bool) -> Void
         ) {
             self.engine = engine
             self.viewportStore = viewportStore
@@ -385,11 +396,79 @@ struct MetalVideoView: UIViewRepresentable {
             self.onReleaseDragLock = onReleaseDragLock
             self.onThreeFingerDown = onThreeFingerDown
             self.onThreeFingerUp = onThreeFingerUp
+            self.onPrimaryTap = onPrimaryTap
             super.init()
             let (px, py) = engine.currentPointerPosition()
             let initial = CGPoint(x: px, y: py)
             self.lastCursor = initial
             viewportStore.setCursor(initial)
+            registerKeyboardObservers()
+        }
+
+        deinit {
+            for observer in keyboardObservers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+
+        private func registerKeyboardObservers() {
+            let center = NotificationCenter.default
+            let changeObs = center.addObserver(
+                forName: UIResponder.keyboardWillChangeFrameNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                self?.handleKeyboardNotification(note, hiding: false)
+            }
+            let hideObs = center.addObserver(
+                forName: UIResponder.keyboardWillHideNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                self?.handleKeyboardNotification(note, hiding: true)
+            }
+            keyboardObservers = [changeObs, hideObs]
+        }
+
+        private func handleKeyboardNotification(_ note: Notification, hiding: Bool) {
+            guard let view = containerView, let window = view.window else {
+                keyboardOverlapHeight = 0
+                return
+            }
+            let nextOverlap: Double
+            if hiding {
+                nextOverlap = 0
+            } else if let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+                let containerInWin = view.convert(view.bounds, to: window)
+                nextOverlap = TouchGestureMath.keyboardOverlapInView(
+                    containerMaxYInWindow: Double(containerInWin.maxY),
+                    containerHeight: Double(view.bounds.height),
+                    keyboardMinYInWindow: Double(endFrame.minY),
+                    keyboardWidth: Double(endFrame.width),
+                    windowWidth: Double(window.bounds.width)
+                )
+            } else {
+                nextOverlap = 0
+            }
+            guard abs(nextOverlap - keyboardOverlapHeight) > 0.5 else { return }
+            keyboardOverlapHeight = nextOverlap
+            let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+            let rawCurve = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
+            let options = UIView.AnimationOptions(rawValue: (rawCurve << 16) | UIView.AnimationOptions.beginFromCurrentState.rawValue)
+            if duration > 0.01 {
+                UIView.animate(withDuration: duration, delay: 0, options: options) {
+                    self.reapplyZoomTransform(in: view)
+                }
+            } else {
+                reapplyZoomTransform(in: view)
+            }
+        }
+
+        private func refreshKeyboardLiftIfNeeded(in view: UIView?) {
+            guard keyboardOverlapHeight > 1.0, let view else { return }
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                self.reapplyZoomTransform(in: view)
+            }
         }
 
         private func publishZoomIfNeeded() {
@@ -425,6 +504,7 @@ struct MetalVideoView: UIViewRepresentable {
             if autoPan, let view = containerView {
                 autoPanForZoomedCursorIfNeeded(in: view)
             }
+            refreshKeyboardLiftIfNeeded(in: containerView)
             refreshCursorOverlay(in: containerView)
         }
 
@@ -535,13 +615,28 @@ struct MetalVideoView: UIViewRepresentable {
                 panY = 0
             }
 
+            if !directDragging {
+                keyboardLiftY = TouchGestureMath.computeKeyboardViewportLift(
+                    viewWidth: vw,
+                    viewHeight: vh,
+                    remoteWidth: Int(max(remoteVideoSize.width, 1)),
+                    remoteHeight: Int(max(remoteVideoSize.height, 1)),
+                    zoomScale: zoomScale,
+                    panY: panY,
+                    cursorNormY: Double(lastCursor.y),
+                    keyboardOverlapHeight: keyboardOverlapHeight
+                )
+            }
+            let liftOffset = CGFloat(keyboardLiftY)
+
             let screenScale = Double(view.window?.screen.scale ?? UIScreen.main.scale)
             if let zoomable = renderer as? DeskPeerZoomableVideoRenderer {
                 if renderer.transform != .identity {
                     renderer.transform = .identity
                 }
-                if renderer.frame != view.bounds {
-                    renderer.frame = view.bounds
+                let targetFrame = CGRect(x: 0, y: -liftOffset, width: view.bounds.width, height: view.bounds.height)
+                if renderer.frame != targetFrame {
+                    renderer.frame = targetFrame
                 }
                 MetalVideoView.applyContentScaleFactor(CGFloat(screenScale), in: renderer)
                 zoomable.setViewportTransform(zoomScale: zoomScale, panX: panX, panY: panY)
@@ -556,7 +651,7 @@ struct MetalVideoView: UIViewRepresentable {
                 )
                 let targetFrame = CGRect(
                     x: layout.originX,
-                    y: layout.originY,
+                    y: layout.originY - liftOffset,
                     width: layout.width,
                     height: layout.height
                 )
@@ -567,6 +662,12 @@ struct MetalVideoView: UIViewRepresentable {
                     renderer.frame = targetFrame
                 }
                 MetalVideoView.applyContentScaleFactor(CGFloat(layout.contentScaleFactor), in: renderer)
+            }
+            if let cursorView = cursorOverlayView {
+                let cursorFrame = CGRect(x: 0, y: -liftOffset, width: view.bounds.width, height: view.bounds.height)
+                if cursorView.frame != cursorFrame {
+                    cursorView.frame = cursorFrame
+                }
             }
             publishZoomIfNeeded()
             refreshCursorOverlay(in: view)
@@ -614,7 +715,7 @@ struct MetalVideoView: UIViewRepresentable {
             let rh = Int(max(remoteVideoSize.height, 1))
             if let mapped = RemoteViewport.mapZoomedLocalToRemote(
                 localX: Double(pt.x),
-                localY: Double(pt.y),
+                localY: Double(pt.y) + keyboardLiftY,
                 viewWidth: vw,
                 viewHeight: vh,
                 remoteWidth: rw,
@@ -647,6 +748,7 @@ struct MetalVideoView: UIViewRepresentable {
                 onReleaseDragLock()
                 return
             }
+            let prevCursor = lastCursor
             let target: CGPoint
             if trackpadMode {
                 target = lastCursor
@@ -655,13 +757,16 @@ struct MetalVideoView: UIViewRepresentable {
                 target = mapped
             }
             updateSharedCursor(target, in: v)
+            refreshKeyboardLiftIfNeeded(in: v)
             engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
             engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "left"))
             engine.sendInput(InputEvent(type: "mouse", action: "up", x: target.x, y: target.y, button: "left"))
+            onPrimaryTap(Double(target.x), Double(target.y), Double(prevCursor.x), Double(prevCursor.y), trackpadMode)
         }
 
         @objc func handleDoubleTap(_ gr: UITapGestureRecognizer) {
             guard canMouse, let v = gr.view else { return }
+            let prevCursor = lastCursor
             let target: CGPoint
             if trackpadMode {
                 target = lastCursor
@@ -670,11 +775,13 @@ struct MetalVideoView: UIViewRepresentable {
                 target = mapped
             }
             updateSharedCursor(target, in: v)
+            refreshKeyboardLiftIfNeeded(in: v)
             engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
             for _ in 0..<2 {
                 engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "left"))
                 engine.sendInput(InputEvent(type: "mouse", action: "up", x: target.x, y: target.y, button: "left"))
             }
+            onPrimaryTap(Double(target.x), Double(target.y), Double(prevCursor.x), Double(prevCursor.y), trackpadMode)
         }
 
         @objc func handleRightClick(_ gr: UITapGestureRecognizer) {
@@ -746,7 +853,7 @@ struct MetalVideoView: UIViewRepresentable {
                     centroidDeltaX: Double(center.x - prevCenter.x),
                     centroidDeltaY: Double(center.y - prevCenter.y),
                     focalX: Double(prevCenter.x),
-                    focalY: Double(prevCenter.y),
+                    focalY: Double(prevCenter.y) + keyboardLiftY,
                     viewWidth: Double(v.bounds.width),
                     viewHeight: Double(v.bounds.height)
                 )

@@ -80,6 +80,7 @@ sh install-openwrt.sh
 特点与安全边界：
 - 仅保持与控制面的出站加密 WebSocket 长连接，在收到同账号控制端经 `POST /api/v1/devices/{id}/wake` 转发的 `wol.request` 后，向指定局域网口（如 `br-lan`）同时发送二层以太网 `0x0842` 魔术帧与 UDP 9 广播包。
 - 以 `role=wol_relay` 注册，在桌面与移动端「我的设备」中显示为 **WoL 唤醒网关**，拒绝所有桌面/Shell/Agent/文件会话请求，不分配 9 位设备码，也不加载 FFmpeg 或 NAT 探测。
+- 支持从桌面端与移动端一键远程升级（含单设备升级与“一键更新全部”）：当 `deskpeer-agent` 二进制所在目录可写（如 OpenWrt `/usr/bin/deskpeer-agent` 或 Linux 独立安装 `/usr/local/lib/deskpeer/deskpeer-agent`）时自动上报 `remote_update` 能力，收到升级指令后拉取不含 FFmpeg 的轻量签名归档（`update-agent-linux-{amd64,arm64}.json` / `deskpeer-agent-lite-*.tar.gz`，优先走下载镜像并自动回退 GitHub），严格校验 Ed25519 签名、SHA-256 与 ELF 头后在同文件系统原子替换二进制（已安装 LuCI 页面时同步更新 LuCI 静态资源并清理缓存），随后原地 `exec` 平滑重启重连（失败时退出交由 `procd`/`systemd` 自动拉起）。老版本网关首次升级需手动执行一次 `install-openwrt.sh`。
 - 常规被控端 `deskpeer-agent` 上线时若控制面尚未记录 MAC 地址，会自动检测本机物理有线网卡 MAC 并上报（绝不覆盖用户手动填写的 MAC）。
 
 连接方式：
@@ -155,6 +156,7 @@ deskpeer-agent doctor --nat
 | `DESKPEER_WOL_IFACE` | 指定发送 Wake-on-LAN 魔术包的局域网网口（如 OpenWrt / iStoreOS 的 `br-lan`，对应 `--wol-iface`）。 |
 | `DESKPEER_WOL_MAC` | 显式覆盖本机自动上报给控制面的物理网卡 MAC 地址（默认仅在服务端 MAC 为空时自动检测上报，不覆盖手动配置）。 |
 | `DESKPEER_DISABLE_WOL_RELAY=1` | 禁止本机作为同账号跨公网 Wake-on-LAN 唤醒中继节点。 |
+| `DESKPEER_DISABLE_REMOTE_UPDATE=1` | 禁止独立 Linux `deskpeer-agent` / WoL 唤醒网关上报 `remote_update` 能力与执行远程自更新。 |
 | `DESKPEER_FORCE_TURN=1` | 强制仅走 TURN relay，供网络诊断使用。 |
 | `DESKPEER_TURN_IP` | 在本地 DNS / Fake-IP（如 `198.18.0.0/15`）干扰时覆盖 TURN 服务器 IP。 |
 | `DESKPEER_RELAY_ACCEPTANCE_MS` | 自动回落时允许选中 relay 候选的最短等待（默认 `1000` 毫秒；设为 `2000` 恢复 Pion 原默认）。 |

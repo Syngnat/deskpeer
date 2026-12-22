@@ -171,12 +171,13 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 			kit.Groove(c, tok, 10, 12, 8, styles.RadiusMD, func() {
 				ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
 					inspectorField(c, tok, act.Translate("Role"), act.Translate("WoL Gateway"))
-					inspectorField(c, tok, act.Translate("Group"), nonEmpty(dev.Group, act.Translate("Default")))
+					inspectorField(c, tok, act.Translate("Version"), formatDeviceVersionField(dev, act))
 				})
 				kit.Divider(c, tok)
 				ui.Text(c, act.Translate("Wake-on-LAN relay node for remote LAN wake")).
 					FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).LineHeight(1.45)
 			})
+			renderInspectorRemoteUpdateStrip(c, tok, st, dev, act, reduceMotion)
 			ui.Box(c).Grow(1)
 			return
 		}

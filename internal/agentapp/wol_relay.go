@@ -364,7 +364,11 @@ func runWoLRelayAuthKeepaliveLoop(
 
 func (a *agent) helloCapabilitiesForRun() []string {
 	if isWoLRelayMode() {
-		return []string{protocol.CapabilityWoLRelay}
+		caps := []string{protocol.CapabilityWoLRelay}
+		if a != nil && a.canRemoteSelfUpdate() {
+			caps = appendCapabilityUnique(caps, protocol.CapabilityRemoteUpdate)
+		}
+		return caps
 	}
 	helloCaps := []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"}
 	if isHeadlessAgentMode() {

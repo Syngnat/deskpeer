@@ -2571,6 +2571,36 @@ struct DeskPeerCoreVerify {
                 !RemoteSessionPolicy.shouldDeferCodecStallWatchdog(transientDesktopWarningActive: false),
                 "codec stall watchdog fires normally without transient desktop warning"
             )
+
+            // RemoteImeAutoTrigger: passive hover never opens, tap opens on text, far button cancels.
+            var imeTrigger = RemoteImeAutoTrigger()
+            expect(imeTrigger.onCursorShapeChanged(shape: "text", nowMs: 1_000) == .none, "passive text hover does not open IME")
+            expect(imeTrigger.onPrimaryTap(nowMs: 1_000, isTrackpad: false, currentCursorShape: "default", tapX: 0.5, tapY: 0.8, prevCursorX: 0.2, prevCursorY: 0.2) == .none, "direct tap waits for host text cursor")
+            expect(imeTrigger.onCursorShapeChanged(shape: "text", nowMs: 1_080) == .openNow, "host text cursor after direct tap opens IME")
+            expect(imeTrigger.onPrimaryTap(nowMs: 4_000, isTrackpad: false, currentCursorShape: "text", tapX: 0.52, tapY: 0.8, prevCursorX: 0.5, prevCursorY: 0.8) == .openNow, "same-spot re-tap re-opens IME immediately")
+            if case .waitConfirm(let delayMs, let token) = imeTrigger.onPrimaryTap(nowMs: 6_000, isTrackpad: false, currentCursorShape: "text", tapX: 0.08, tapY: 0.12, prevCursorX: 0.52, prevCursorY: 0.8, rttMs: 40) {
+                expect(delayMs == 200, "far-tap confirm delay respects RTT lower bound")
+                expect(imeTrigger.onCursorShapeChanged(shape: "pointer", nowMs: 6_060) == .none, "non-text cursor cancels far-tap confirmation")
+                expect(imeTrigger.onConfirmTimeout(token: token, currentCursorShape: "pointer") == .none, "cancelled far-tap token does not open IME")
+            } else {
+                expect(false, "far tap from stale text cursor returns waitConfirm")
+            }
+            expect(imeTrigger.onPrimaryTap(nowMs: 9_000, isTrackpad: true, currentCursorShape: "text") == .openNow, "trackpad click on text opens IME immediately")
+
+            // Keyboard viewport lift: ignores floating iPad keyboard, lifts landscape bottom input into visible strip, leaves top input untouched.
+            expect(
+                TouchGestureMath.keyboardOverlapInView(containerMaxYInWindow: 820, containerHeight: 820, keyboardMinYInWindow: 500, keyboardWidth: 320, windowWidth: 1180) == 0,
+                "floating iPad keyboard produces zero overlap"
+            )
+            let kbOverlap = TouchGestureMath.keyboardOverlapInView(containerMaxYInWindow: 393, containerHeight: 393, keyboardMinYInWindow: 123, keyboardWidth: 852, windowWidth: 852)
+            expect(abs(kbOverlap - 270) < 0.01, "docked landscape keyboard overlap computed accurately")
+            let liftedY = TouchGestureMath.computeKeyboardViewportLift(viewWidth: 852, viewHeight: 393, remoteWidth: 1920, remoteHeight: 1080, zoomScale: 1.0, panY: 0.0, cursorNormY: 0.85, keyboardOverlapHeight: kbOverlap)
+            let apparentCursorY = 0.85 * 393.0 - liftedY
+            expect(liftedY > 240 && liftedY <= kbOverlap && apparentCursorY > 20 && apparentCursorY < 103, "landscape keyboard lift places bottom input inside visible strip")
+            expect(
+                TouchGestureMath.computeKeyboardViewportLift(viewWidth: 852, viewHeight: 393, remoteWidth: 1920, remoteHeight: 1080, zoomScale: 1.0, panY: 0.0, cursorNormY: 0.08, keyboardOverlapHeight: kbOverlap) == 0,
+                "top input already above keyboard needs no lift"
+            )
         }
 
         // Headless CLI terminal wire protocol & VT100/ANSI screen buffer
@@ -4681,12 +4711,13 @@ struct DeskPeerCoreVerify {
             Device(id: "win-legacy", name: "LegacyWin", platform: "windows", online: true, appVersion: "0.1.12", remoteUpdateCapable: false),
             Device(id: "mac-latest", name: "LatestMac", platform: "darwin", online: true, appVersion: "0.1.18", remoteUpdateCapable: true),
             Device(id: "ext-1", name: "ExternalPC", platform: "windows", online: true, appVersion: "0.1.10", remoteUpdateCapable: true, accessScope: "external"),
-            Device(id: "wol-1", name: "Router", platform: "linux", role: "wol_relay", online: true, appVersion: "0.1.10"),
+            Device(id: "wol-capable", name: "RouterNew", platform: "linux", role: "wol_relay", online: true, appVersion: "0.1.15", remoteUpdateCapable: true),
+            Device(id: "wol-legacy", name: "RouterOld", platform: "linux", role: "wol_relay", online: true, appVersion: "0.1.10", remoteUpdateCapable: false),
         ]
         let summary = RemoteHostUpdatePolicy.summarize(devices: devices, latestVersion: "0.1.18")
         expect(summary.targetVersion == "0.1.18", "summary targetVersion")
-        expect(summary.outdatedCount == 4, "summary outdatedCount")
-        expect(summary.updatableOnlineCount == 1, "summary updatableOnlineCount")
+        expect(summary.outdatedCount == 6, "summary outdatedCount")
+        expect(summary.updatableOnlineCount == 2, "summary updatableOnlineCount")
         expect(summary.updatingCount == 1, "summary updatingCount")
 
         let rawDevice = Data("""
