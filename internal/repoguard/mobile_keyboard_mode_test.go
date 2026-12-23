@@ -159,8 +159,8 @@ func TestMobileImeHeadlessAndTapGated(t *testing.T) {
 	}
 
 	inputDispatch := readRepoFile(t, "internal", "agentapp", "input_gamepad.go")
-	if !strings.Contains(inputDispatch, "maybeProbeTextInputFocusAfterClick()") {
-		t.Fatal("agentapp input dispatch must trigger post-click text focus probe for mobile controllers")
+	if !strings.Contains(inputDispatch, "maybeProbeTextInputFocusAfterClick(mapped)") {
+		t.Fatal("agentapp input dispatch must trigger post-click text focus probe with mapped click coordinates for mobile controllers")
 	}
 }
 
@@ -173,12 +173,16 @@ func TestMobileImeReliabilityAndHostFocusContracts(t *testing.T) {
 	winFocus := readRepoFile(t, "internal", "input", "text_input_focus_windows.go")
 	for _, required := range []string{
 		"uiaElemSlotGetCurrentPropertyValEx",
+		"uiaElemSlotGetCurrentIsOffscreen",
+		"uiaElemSlotGetCurrentBoundingRect",
 		"uiaBoolPropertyNoDefault",
+		"evaluateUIATextInputFocus(",
+		"IsFocusedTextInputAt(",
 		"if valAvail {",
-		"if !guiOK {",
+		"if !gui.ok {",
 	} {
 		if !strings.Contains(winFocus, required) {
-			t.Fatalf("Windows text_input_focus_windows.go missing required L-197 hardening (%q)", required)
+			t.Fatalf("Windows text_input_focus_windows.go missing required L-197/L-201 hardening (%q)", required)
 		}
 	}
 
@@ -189,9 +193,23 @@ func TestMobileImeReliabilityAndHostFocusContracts(t *testing.T) {
 		"AXEnhancedUserInterface",
 		"kAXSelectedTextAttribute",
 		"kAXEnabledAttribute",
+		"kAXPositionAttribute",
+		"kAXSizeAttribute",
+		"IsFocusedTextInputAt(",
 	} {
 		if !strings.Contains(darwinFocus, required) {
-			t.Fatalf("macOS text_input_focus_darwin.go missing required L-197 hardening (%q)", required)
+			t.Fatalf("macOS text_input_focus_darwin.go missing required L-197/L-201 hardening (%q)", required)
+		}
+	}
+
+	agentFocus := readRepoFile(t, "internal", "agentapp", "text_input_focus.go")
+	for _, required := range []string{
+		"buildTextInputFocusQuery(",
+		"hostScreenLockedFn()",
+		"focusedTextInputAtFn(",
+	} {
+		if !strings.Contains(agentFocus, required) {
+			t.Fatalf("agentapp text_input_focus.go missing required L-201 click hit-test wiring (%q)", required)
 		}
 	}
 

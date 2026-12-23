@@ -264,7 +264,7 @@ func (s *liveSession) dispatchQueuedInput(event input.Event) {
 		s.reportInputError(err)
 	} else {
 		if isPrimaryMouseRelease(mapped) {
-			s.maybeProbeTextInputFocusAfterClick()
+			s.maybeProbeTextInputFocusAfterClick(mapped)
 		}
 		if (mapped.Type == "mouse" || mapped.Kind == input.KindMouseMove) && s.localPriority.Load() {
 			nowMs := time.Now().UnixMilli()

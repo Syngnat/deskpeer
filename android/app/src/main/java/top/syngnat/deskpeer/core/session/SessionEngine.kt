@@ -114,6 +114,7 @@ data class SessionUiState(
     val selectedMonitor: Int? = null,
     val videoCodec: VideoCodec = VideoCodec.AUTO,
     val negotiatedVideoCodecs: List<VideoCodec> = emptyList(),
+    val remoteHardwareEncoders: List<VideoCodec> = emptyList(),
     val transport: String? = null,
     val fps: Int? = null,
     val frameWidth: Int? = null,
@@ -225,7 +226,7 @@ class SessionEngine(
     private val decoderMode: DecoderMode = DecoderMode.HARDWARE,
     private val requestedPermissions: Permissions? = null,
     private val sessionKind: String = SessionKind.DESKTOP,
-    private val preferredCodec: VideoCodec = VideoCodec.AV1,
+    private val preferredCodec: VideoCodec = VideoCodec.HEVC,
     private val maxBitrateKbps: Int = 0,
     private val initialEncoderSpeed: EncoderSpeed = EncoderSpeed.AUTO,
     private val initialStatusDetail: String? = null,
@@ -1819,6 +1820,9 @@ class SessionEngine(
                 val agentCodecs = payload.videoCodecs.orEmpty()
                     .mapNotNull { VideoCodec.fromWire(it) }
                     .distinct()
+                val remoteHwEncoders = payload.videoCaps?.hardwareEncoders.orEmpty()
+                    .mapNotNull { VideoCodec.fromWire(it)?.takeIf { c -> c.isRtp } }
+                    .distinct()
                 lastAgentVideoCodecs = agentCodecs
                 val negotiated = videoCodecNegotiationOrder(
                     local = localVideoCodecs,
@@ -1846,6 +1850,7 @@ class SessionEngine(
                 stateFlow.update {
                     it.copy(
                         negotiatedVideoCodecs = added,
+                        remoteHardwareEncoders = remoteHwEncoders.ifEmpty { it.remoteHardwareEncoders },
                         videoCodec = resolvedCodec,
                         transport = initialCodec?.transport,
                         quality = if (!autoCodecRequested && preferred !in added) {
@@ -2763,9 +2768,13 @@ class SessionEngine(
                 ?: VideoCodec.fromTransport(message.transport)?.takeIf { it != VideoCodec.AUTO }
                 ?: VideoCodec.fromWire(message.video?.codec)?.takeIf { it != VideoCodec.AUTO }
             )
+        val statusHwEncoders = message.videoCaps?.hardwareEncoders.orEmpty()
+            .mapNotNull { VideoCodec.fromWire(it)?.takeIf { c -> c.isRtp } }
+            .distinct()
         stateFlow.update {
             val base = it.copy(
                 negotiatedVideoCodecs = statusCodecs.ifEmpty { it.negotiatedVideoCodecs },
+                remoteHardwareEncoders = statusHwEncoders.ifEmpty { it.remoteHardwareEncoders },
                 transport = reported?.transport ?: it.transport,
                 activeEncoderSpeed = EncoderSpeed.fromWireActive(message.video?.encoderSpeedActive),
             )

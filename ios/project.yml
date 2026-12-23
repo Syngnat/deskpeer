@@ -9,7 +9,7 @@ packages:
     path: DeskPeerCore
   WebRTC:
     url: https://github.com/stasel/WebRTC
-    from: 137.0.0
+    from: 152.0.0
 targets:
   DeskPeer:
     type: application

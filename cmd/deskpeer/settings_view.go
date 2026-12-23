@@ -407,7 +407,7 @@ func (a *app) toggleOSAutostart(enable bool) {
 
 func codecIndex(codec string) int {
 	switch normalizePreferredCodecName(codec) {
-	case "hevc":
+	case "av1":
 		return 1
 	case "h264":
 		return 2
@@ -423,7 +423,7 @@ func codecIndex(codec string) int {
 func codecNameForIdx(idx int) string {
 	switch idx {
 	case 1:
-		return "hevc"
+		return "av1"
 	case 2:
 		return "h264"
 	case 3:
@@ -431,7 +431,7 @@ func codecNameForIdx(idx int) string {
 	case 4:
 		return "vp8"
 	default:
-		return "av1"
+		return "hevc"
 	}
 }
 

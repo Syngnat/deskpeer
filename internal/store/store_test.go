@@ -321,7 +321,7 @@ func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if defPrefs.ThemePreset != "12t" || defPrefs.ColorMode != "system" || defPrefs.Language != "system" || defPrefs.BitrateCapMbps != 0 || defPrefs.DefaultTurn {
+	if defPrefs.ThemePreset != "12t" || defPrefs.ColorMode != "system" || defPrefs.Language != "system" || defPrefs.DefaultCodec != "hevc" || defPrefs.BitrateCapMbps != 0 || defPrefs.DefaultTurn {
 		t.Fatalf("unexpected default prefs: %+v", defPrefs)
 	}
 
@@ -350,10 +350,14 @@ func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
 
 	clamped, err := s.UpsertUserPreferences(ctx, AccountPreferences{
 		UserID:         u.ID,
+		DefaultCodec:   "auto",
 		BitrateCapMbps: 15000,
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if clamped.DefaultCodec != "hevc" {
+		t.Fatalf("legacy auto DefaultCodec = %q, want hevc", clamped.DefaultCodec)
 	}
 	if clamped.BitrateCapMbps != MaxBitrateCapMbps {
 		t.Fatalf("clamped BitrateCapMbps = %d, want %d", clamped.BitrateCapMbps, MaxBitrateCapMbps)

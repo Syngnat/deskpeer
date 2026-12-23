@@ -488,4 +488,75 @@ class VideoCodecNegotiationTest {
         assertTrue(shouldDeferCodecStallWatchdog(transientDesktopWarningActive = true))
         assertFalse(shouldDeferCodecStallWatchdog(transientDesktopWarningActive = false))
     }
+
+    @Test fun resolveHostCodecRecommendationDistinguishesHostSoftwareAndHardwareAV1() {
+        val negotiated = listOf(VideoCodec.HEVC, VideoCodec.AV1, VideoCodec.H264, VideoCodec.VP9)
+        val macHw = listOf(VideoCodec.HEVC, VideoCodec.H264)
+
+        assertEquals(
+            HostCodecRecommendation(
+                activeCodec = VideoCodec.AV1,
+                hostUsesSoftwareEncoding = true,
+                localUsesSoftwareDecode = false,
+            ),
+            resolveHostCodecRecommendation(
+                selectedCodec = VideoCodec.AV1,
+                activeCodec = VideoCodec.AV1,
+                negotiatedCodecs = negotiated,
+                remoteHardwareEncoders = macHw,
+                localHardwareDecodeCodecs = setOf(VideoCodec.HEVC, VideoCodec.AV1, VideoCodec.H264),
+            ),
+        )
+        assertEquals(
+            HostCodecRecommendation(
+                activeCodec = VideoCodec.AV1,
+                hostUsesSoftwareEncoding = true,
+                localUsesSoftwareDecode = true,
+            ),
+            resolveHostCodecRecommendation(
+                selectedCodec = VideoCodec.AV1,
+                activeCodec = VideoCodec.AV1,
+                negotiatedCodecs = negotiated,
+                remoteHardwareEncoders = macHw,
+                localHardwareDecodeCodecs = setOf(VideoCodec.HEVC, VideoCodec.H264),
+            ),
+        )
+        assertNull(
+            resolveHostCodecRecommendation(
+                selectedCodec = VideoCodec.AV1,
+                activeCodec = VideoCodec.AV1,
+                negotiatedCodecs = negotiated,
+                remoteHardwareEncoders = listOf(VideoCodec.HEVC, VideoCodec.AV1, VideoCodec.H264),
+                localHardwareDecodeCodecs = setOf(VideoCodec.HEVC, VideoCodec.AV1, VideoCodec.H264),
+            ),
+        )
+        // Legacy host omitting hardware_encoders stays unknown for AV1 on hardware-decode client.
+        assertNull(
+            resolveHostCodecRecommendation(
+                selectedCodec = VideoCodec.AV1,
+                activeCodec = VideoCodec.AV1,
+                negotiatedCodecs = negotiated,
+                remoteHardwareEncoders = emptyList(),
+                localHardwareDecodeCodecs = setOf(VideoCodec.HEVC, VideoCodec.AV1, VideoCodec.H264),
+            ),
+        )
+        assertNull(
+            resolveHostCodecRecommendation(
+                selectedCodec = VideoCodec.HEVC,
+                activeCodec = VideoCodec.HEVC,
+                negotiatedCodecs = negotiated,
+                remoteHardwareEncoders = macHw,
+                localHardwareDecodeCodecs = setOf(VideoCodec.HEVC, VideoCodec.H264),
+            ),
+        )
+        assertNull(
+            resolveHostCodecRecommendation(
+                selectedCodec = VideoCodec.AV1,
+                activeCodec = VideoCodec.AV1,
+                negotiatedCodecs = listOf(VideoCodec.AV1, VideoCodec.H264),
+                remoteHardwareEncoders = macHw,
+                localHardwareDecodeCodecs = setOf(VideoCodec.HEVC, VideoCodec.H264),
+            ),
+        )
+    }
 }

@@ -39,6 +39,7 @@ struct SessionChromeSnapshot: Equatable {
     var selectedCodecPreference: VideoCodec
     var videoCodec: VideoCodec
     var negotiatedVideoCodecs: [VideoCodec]
+    var remoteHardwareEncoders: [VideoCodec]
     var requestedFps: Int
     var resolutionPreset: ResolutionPreset
     var bitrateCapMbps: Int
@@ -74,6 +75,7 @@ struct SessionChromeSnapshot: Equatable {
         self.selectedCodecPreference = s.selectedCodecPreference
         self.videoCodec = s.videoCodec
         self.negotiatedVideoCodecs = s.negotiatedVideoCodecs
+        self.remoteHardwareEncoders = s.remoteHardwareEncoders
         self.requestedFps = s.requestedFps
         self.resolutionPreset = s.resolutionPreset
         self.bitrateCapMbps = s.bitrateCapMbps
@@ -483,8 +485,8 @@ final class AppViewModel: ObservableObject {
         self.recentCodes = store.loadRecentCodes()
         self.themePreset = Self.normalizeThemePreset(store.themePreset(defaultPreset: "12t"))
         self.colorMode = store.colorMode(defaultMode: "system")
-        let rawCodec = store.preferredCodec(defaultCodec: "av1").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        self.preferredCodec = (rawCodec.isEmpty || rawCodec == "auto") ? "av1" : rawCodec
+        let rawCodec = store.preferredCodec(defaultCodec: "hevc").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.preferredCodec = (rawCodec.isEmpty || rawCodec == "auto") ? "hevc" : rawCodec
         // Manual encoder speed UI was removed (L-139); always keep .auto so
         // users upgrading from older builds are never stuck on a hidden preset.
         self.encoderSpeed = .auto
@@ -1331,7 +1333,7 @@ final class AppViewModel: ObservableObject {
 
     func setPreferredCodec(_ codec: String) async {
         let clean = codec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let normalized = clean.isEmpty ? "auto" : clean
+        let normalized = (clean.isEmpty || clean == "auto") ? "hevc" : clean
         preferredCodec = normalized
         store.setPreferredCodec(normalized)
         await syncPreferences()
@@ -1709,7 +1711,7 @@ final class AppViewModel: ObservableObject {
                 guest: false,
                 forceTurn: effectiveForceTurn,
                 decoderMode: decoderMode,
-                preferredCodec: (VideoCodec.fromWire(preferredCodec).flatMap { $0 == .auto ? nil : $0 }) ?? .av1,
+                preferredCodec: (VideoCodec.fromWire(preferredCodec).flatMap { $0 == .auto ? nil : $0 }) ?? .hevc,
                 maxBitrateKbps: bitrateCapMbps > 0 ? bitrateCapMbps * 1000 : 0,
                 initialEncoderSpeed: encoderSpeed,
                 requestedPermissions: permissions,
@@ -1799,7 +1801,7 @@ final class AppViewModel: ObservableObject {
                 guest: true,
                 forceTurn: forceTurn,
                 decoderMode: decoderMode,
-                preferredCodec: (VideoCodec.fromWire(preferredCodec).flatMap { $0 == .auto ? nil : $0 }) ?? .av1,
+                preferredCodec: (VideoCodec.fromWire(preferredCodec).flatMap { $0 == .auto ? nil : $0 }) ?? .hevc,
                 maxBitrateKbps: bitrateCapMbps > 0 ? bitrateCapMbps * 1000 : 0,
                 initialEncoderSpeed: encoderSpeed,
                 requestedPermissions: permissions,
@@ -2178,7 +2180,7 @@ final class AppViewModel: ObservableObject {
         }
         if !prefs.defaultCodec.isEmpty {
             let raw = prefs.defaultCodec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let codec = (raw.isEmpty || raw == "auto") ? "av1" : raw
+            let codec = (raw.isEmpty || raw == "auto") ? "hevc" : raw
             preferredCodec = codec
             store.setPreferredCodec(codec)
         }

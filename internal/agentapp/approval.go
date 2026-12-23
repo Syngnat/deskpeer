@@ -324,8 +324,6 @@ func (ls *liveSession) setupOfferVideoTracks(a *agent, sessionID, offerSDP strin
 		if reqCodec := a.takeSessionPeerRequestedCodec(sessionID); reqCodec != protocol.VideoCodecAuto && protocol.VideoCodecSupported(reqCodec, ls.videoCodecs) {
 			initialCodec = reqCodec
 			ls.requestedVideoCodec.Store(reqCodec)
-		} else if protocol.VideoCodecSupported(protocol.VideoCodecAV1, ls.videoCodecs) {
-			initialCodec = protocol.VideoCodecAV1
 		}
 		ls.setVideoCodec(initialCodec)
 		ls.ffmpegPath = ffmpeg

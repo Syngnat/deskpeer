@@ -13,3 +13,9 @@ func FocusedTextInputSupported() bool {
 func IsFocusedTextInput() (bool, bool) {
 	return false, false
 }
+
+// IsFocusedTextInputAt returns (false, false) on platforms without native
+// focused text-input probing.
+func IsFocusedTextInputAt(TextInputFocusQuery) (bool, bool) {
+	return false, false
+}

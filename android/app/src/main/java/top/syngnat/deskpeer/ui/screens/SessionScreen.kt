@@ -787,6 +787,8 @@ fun SessionScreen(
             quality = liveState.quality,
             availableCodecs = liveState.negotiatedVideoCodecs,
             activeCodec = liveState.videoCodec,
+            remoteHardwareEncoders = liveState.remoteHardwareEncoders,
+            localHardwareDecodeCodecs = appUiState.hardwareDecodeCodecs,
             fps = liveState.fps,
             frameWidth = liveState.frameWidth,
             frameHeight = liveState.frameHeight,

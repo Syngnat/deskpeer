@@ -5,6 +5,8 @@ struct SessionQualitySheet: View {
     let selectedCodec: VideoCodec
     let activeCodec: VideoCodec
     let negotiatedCodecs: [VideoCodec]
+    var remoteHardwareEncoders: [VideoCodec] = []
+    var localHardwareDecodeCodecs: Set<VideoCodec> = []
     let requestedFps: Int
     let resolutionPreset: ResolutionPreset
     let bitrateCapMbps: Int
@@ -40,7 +42,7 @@ struct SessionQualitySheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private var codecs: [(VideoCodec, String)] {
-        let all: [VideoCodec] = [.av1, .hevc, .h264, .vp9, .vp8]
+        let all: [VideoCodec] = [.hevc, .av1, .h264, .vp9, .vp8]
         return all.map { ($0, codecLabel(for: $0)) }
     }
 
@@ -151,6 +153,8 @@ struct SessionQualitySheet: View {
                                 .foregroundColor(p.stageMuted)
                         }
 
+                        codecRecommendationBanner
+
                         bitrateSection
 
                         if !turnNodes.isEmpty || isTurnPath {
@@ -218,6 +222,51 @@ struct SessionQualitySheet: View {
             return SessionMediaPolicy.normalizeBitrateCapMbps(relayBitrateCapMbps, range: range)
         }
         return SessionMediaPolicy.normalizeBitrateCapMbps(bitrateCapMbps, range: range)
+    }
+
+    @ViewBuilder
+    private var codecRecommendationBanner: some View {
+        if let rec = VideoCodecNegotiation.resolveHostCodecRecommendation(
+            selectedCodec: selectedCodec,
+            activeCodec: activeCodec,
+            negotiatedCodecs: negotiatedCodecs,
+            remoteHardwareEncoders: remoteHardwareEncoders,
+            localHardwareDecodeCodecs: localHardwareDecodeCodecs
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(p.stageWarning)
+                    Text(L10n.codecRecommendationMessage(rec))
+                        .font(.caption)
+                        .foregroundColor(p.stageText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button {
+                    onSelectCodec(.hevc)
+                } label: {
+                    Text(L10n.t("切换硬件 HEVC"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(p.stageAccentText)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(p.stageAccent)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(p.stageWarningSoft)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(p.stageWarning.opacity(0.45), lineWidth: 1)
+                    )
+            )
+        }
     }
 
     private var bitrateSection: some View {

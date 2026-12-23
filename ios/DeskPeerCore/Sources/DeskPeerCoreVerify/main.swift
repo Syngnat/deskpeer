@@ -5165,5 +5165,73 @@ struct DeskPeerCoreVerify {
         )
         expect(imeFocusTrigger.onTextInputFocus(focused: true, nowMs: 2_140) == .openNow, "host input.text_focus opens IME even when cursor stayed none/default")
         expect(imeFocusTrigger.onTextInputFocus(focused: true, nowMs: 2_200) == .none, "consumed tap does not double-open on duplicate focus pulse")
+
+        // iOS VideoToolbox HEVC Annex-B parser & hardware-encoder recommendation policy
+        expect(
+            VideoCodecNegotiation.h265CodecParameters["profile-id"] == "1" &&
+            VideoCodecNegotiation.h265CodecParameters["tier-flag"] == "0" &&
+            VideoCodecNegotiation.h265CodecParameters["tx-mode"] == "SRST",
+            "h265CodecParameters matches Pion HEVCMainFmtp"
+        )
+        let sampleVPS = Data([0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60])
+        let sampleSPS = Data([0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03])
+        let samplePPS = Data([0x44, 0x01, 0xc1, 0x72, 0x86, 0x0c, 0x42, 0x24])
+        let sampleIDR = Data([0x26, 0x01, 0xaf, 0x11, 0x22, 0x33])
+        var hevcKey = Data([0x00, 0x00, 0x00, 0x01])
+        hevcKey.append(sampleVPS)
+        hevcKey.append(contentsOf: [0x00, 0x00, 0x01])
+        hevcKey.append(sampleSPS)
+        hevcKey.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+        hevcKey.append(samplePPS)
+        hevcKey.append(contentsOf: [0x00, 0x00, 0x00, 0x01, 0x46, 0x01, 0x50]) // AUD skipped
+        hevcKey.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+        hevcKey.append(sampleIDR)
+        let parsedHevc = VideoCodecConfigParser.parseHEVCAnnexBFrame(hevcKey)
+        expect(
+            parsedHevc.vps == sampleVPS &&
+            parsedHevc.sps == sampleSPS &&
+            parsedHevc.pps == samplePPS &&
+            parsedHevc.containsIRAP &&
+            parsedHevc.hasVCLSlice &&
+            parsedHevc.hvccPayload == Data([0x00, 0x00, 0x00, 0x06]) + sampleIDR &&
+            parsedHevc.preDecodeAction(isKeyframe: true, hasActiveSession: false) == .decode,
+            "parseHEVCAnnexBFrame extracts VPS/SPS/PPS, skips AUD, and emits 4-byte HVCC payload"
+        )
+        let corruptHevc = VideoCodecConfigParser.parseHEVCAnnexBFrame(Data([0x12, 0x34, 0x56, 0x78, 0x9a]))
+        expect(
+            corruptHevc.preDecodeAction(isKeyframe: true, hasActiveSession: true) == .requestKeyframe &&
+            corruptHevc.preDecodeAction(isKeyframe: false, hasActiveSession: false) == .requestKeyframe &&
+            corruptHevc.preDecodeAction(isKeyframe: false, hasActiveSession: true) == .acceptWithoutDecode,
+            "corrupt/non-Annex-B HEVC requests keyframe when needed"
+        )
+        let seiAndParams = VideoCodecConfigParser.parseHEVCAnnexBFrame(
+            Data([0x00, 0x00, 0x00, 0x01]) + sampleVPS + Data([0x00, 0x00, 0x00, 0x01, 0x4e, 0x01, 0x05, 0x01, 0xaa])
+        )
+        expect(
+            !seiAndParams.hasVCLSlice &&
+            seiAndParams.preDecodeAction(isKeyframe: true, hasActiveSession: false) == .acceptWithoutDecode,
+            "VPS+SEI without VCL slice is accepted without calling VideoToolbox"
+        )
+        let macRec = VideoCodecNegotiation.resolveHostCodecRecommendation(
+            selectedCodec: .av1,
+            activeCodec: .av1,
+            negotiatedCodecs: [.hevc, .av1, .h264],
+            remoteHardwareEncoders: [.hevc, .h264],
+            localHardwareDecodeCodecs: [.hevc, .av1, .h264]
+        )
+        expect(
+            macRec == HostCodecRecommendation(activeCodec: .av1, hostUsesSoftwareEncoding: true, localUsesSoftwareDecode: false),
+            "recommends hardware HEVC when Mac host encodes AV1 on CPU"
+        )
+        expect(
+            VideoCodecNegotiation.resolveHostCodecRecommendation(
+                selectedCodec: .av1,
+                activeCodec: .av1,
+                negotiatedCodecs: [.hevc, .av1, .h264],
+                remoteHardwareEncoders: [.hevc, .av1, .h264],
+                localHardwareDecodeCodecs: [.hevc, .av1, .h264]
+            ) == nil,
+            "does not warn when both host and client have hardware AV1"
+        )
     }
 }

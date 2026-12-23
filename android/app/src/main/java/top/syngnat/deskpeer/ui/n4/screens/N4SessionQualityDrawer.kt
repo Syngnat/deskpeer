@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -16,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -29,17 +31,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.TurnNodeInfo
+import top.syngnat.deskpeer.core.session.HostCodecRecommendation
 import top.syngnat.deskpeer.core.session.ResolutionPreset
 import top.syngnat.deskpeer.core.session.SessionQuality
 import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
 import top.syngnat.deskpeer.core.session.VideoCodec
+import top.syngnat.deskpeer.core.session.resolveHostCodecRecommendation
 import top.syngnat.deskpeer.core.session.resolveSessionBitrateDisplayState
+import top.syngnat.deskpeer.ui.components.codecRecommendationMessage
 import top.syngnat.deskpeer.ui.design.components.Slider as DesignSlider
 import top.syngnat.deskpeer.ui.design.components.SliderVariant as DesignSliderVariant
 import top.syngnat.deskpeer.ui.n4.kit.N4StageChip
@@ -52,6 +58,8 @@ fun N4QualityDrawerContent(
     quality: SessionQuality,
     availableCodecs: List<VideoCodec>,
     activeCodec: VideoCodec,
+    remoteHardwareEncoders: List<VideoCodec> = emptyList(),
+    localHardwareDecodeCodecs: Set<VideoCodec> = emptySet(),
     fps: Int?,
     frameWidth: Int?,
     frameHeight: Int?,
@@ -133,7 +141,7 @@ fun N4QualityDrawerContent(
         }
 
         Text(stringResource(R.string.quality_codec), color = n4.stageMuted, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.SemiBold)
-        val codecs = listOf(VideoCodec.AV1, VideoCodec.HEVC, VideoCodec.H264, VideoCodec.VP9, VideoCodec.VP8)
+        val codecs = listOf(VideoCodec.HEVC, VideoCodec.AV1, VideoCodec.H264, VideoCodec.VP9, VideoCodec.VP8)
         val selectedCodec = if (quality.codec.isRtp) quality.codec else activeCodec
         Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
             codecs.forEach { codec ->
@@ -153,6 +161,19 @@ fun N4QualityDrawerContent(
                 text = stringResource(R.string.quality_codec_disabled_hint),
                 color = n4.stageMuted,
                 fontSize = N4TokensGen.TextXs,
+            )
+        }
+        val recommendation = resolveHostCodecRecommendation(
+            selectedCodec = quality.codec,
+            activeCodec = activeCodec,
+            negotiatedCodecs = availableCodecs,
+            remoteHardwareEncoders = remoteHardwareEncoders,
+            localHardwareDecodeCodecs = localHardwareDecodeCodecs,
+        )
+        if (recommendation != null) {
+            N4CodecRecommendationBanner(
+                recommendation = recommendation,
+                onSwitchToHardwareHevc = { onCodec(VideoCodec.HEVC) },
             )
         }
 
@@ -257,6 +278,62 @@ private fun N4BitrateControlBlock(
         N4StageChip(stringResource(R.string.quality_bitrate_auto), display.isAuto, { onBitrateMbps(0) }, Modifier.weight(1f))
         range.presets.forEach { mbps ->
             N4StageChip("${mbps}M", !display.isAuto && display.effectiveCapMbps == mbps, { onBitrateMbps(mbps) }, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun N4CodecRecommendationBanner(
+    recommendation: HostCodecRecommendation,
+    onSwitchToHardwareHevc: () -> Unit,
+) {
+    val n4 = LocalN4Palette.current
+    val shape = RoundedCornerShape(N4TokensGen.RadiusMd)
+    val btnShape = RoundedCornerShape(N4TokensGen.RadiusSm)
+    val message = codecRecommendationMessage(recommendation)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(n4.warningSoft, shape)
+            .border(1.dp, n4.warning.copy(alpha = 0.45f), shape)
+            .padding(N4TokensGen.SpaceS3),
+        verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(
+                Icons.Outlined.Warning,
+                contentDescription = null,
+                tint = n4.warning,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = message,
+                color = n4.stageText,
+                fontSize = N4TokensGen.TextXs,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(btnShape)
+                .background(n4.stageAccent, btnShape)
+                .clickable(role = Role.Button, onClick = onSwitchToHardwareHevc)
+                .padding(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS2),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.quality_codec_switch_hw_hevc),
+                color = n4.stageAccentText,
+                fontSize = N4TokensGen.TextXs,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }

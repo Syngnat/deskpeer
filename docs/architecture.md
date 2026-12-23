@@ -137,7 +137,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 ### 4.5 Android 控制端
 
 - 工程位于 `android/`，Kotlin + Jetpack Compose，包名 `top.syngnat.deskpeer`，最低 Android 8.0（API 26）。
-- 使用 `io.github.webrtc-sdk:android:150.7871.09` 接收 AV1/HEVC/H.264/VP9/VP8 RTP，默认优先使用画质最佳的 `AV1`（不支持的编码保留固定位置置灰并提示原因，不展示冗余的“自动编码”项）。设置页提供硬件/软件两档解码方式（默认硬件解码）：硬件模式对本机具备 `MediaCodec` 硬解能力的编码优先使用硬件加速，对本机无硬解的编码自动以软件解码兜底；若设备无任何硬件解码器，硬件按钮保持置灰并说明原因。`SurfaceViewRenderer` 与解码器共用同一个 `EglBase` share group，否则硬件解码的 OES 纹理无法显示。首帧 watchdog 只认 `onFirstFrameRendered`，避免解码帧到达但 Surface 未显示时仍被误判为成功。
+- 使用 `io.github.webrtc-sdk:android:150.7871.09` 接收 HEVC/AV1/H.264/VP9/VP8 RTP，默认优先使用硬件加速普及率最高的 `HEVC`（对端无 HEVC 硬编时自动回落至 AV1/H.264/VP9/VP8，不支持的编码保留固定位置置灰并提示原因，不展示冗余的“自动编码”项）。设置页提供硬件/软件两档解码方式（默认硬件解码）：硬件模式对本机具备 `MediaCodec` 硬解能力的编码优先使用硬件加速，对本机无硬解的编码自动以软件解码兜底；若设备无任何硬件解码器，硬件按钮保持置灰并说明原因。`SurfaceViewRenderer` 与解码器共用同一个 `EglBase` share group，否则硬件解码的 OES 纹理无法显示。首帧 watchdog 只认 `onFirstFrameRendered`，避免解码帧到达但 Surface 未显示时仍被误判为成功。
 - REST 负责登录、令牌刷新、设备、ICE 和远控码；WebSocket 使用 `/ws` 或 `/ws/guest`，子协议 `deskpeer.v1`。
 - DataChannel 与桌面对齐：`control`、`input`、`clipboard`、`files`、`audio-system`、`audio-mic`；屏幕只走 RTP。
 - refresh token、控制器设备 ID 和 Ed25519/X25519 私钥使用 Android Keystore AES-GCM 加密后持久化；不保存密码。

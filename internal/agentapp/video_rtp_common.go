@@ -1023,14 +1023,17 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		s.stopKeyframeRescueTimer()
 		s.resetPLIBurstState()
 		var activePipeWriter atomic.Pointer[asyncRawPipeWriter]
+		inFlightGate := newRawPipeInFlightGate(procCtx, rawPipeMaxInFlight(encoder, fps))
 		captureCtx := withRawFrameObserver(procCtx, s.observeCapturedBGRAFrame)
 		captureCtx = withRawNV12FrameObserver(captureCtx, s.observeCapturedNV12Frame)
 		captureCtx = withVideoCaptureCache(captureCtx, &s.captureCache)
+		captureCtx = withRawPipeInFlightGate(captureCtx, inFlightGate)
 		captureCtx = withRawPipeWriterObserver(captureCtx, func(w *asyncRawPipeWriter) {
 			activePipeWriter.Store(w)
 		})
 		proc, captureBackend, err := startVideoCaptureWithRelayCap(captureCtx, s.agent.loggerOrNil(), s.ffmpegPath, codec, encoder, encoderSpeed, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, relayCapKbps, chroma444, hideCursor, allowNative, stderr)
 		if err != nil {
+			inFlightGate.Close()
 			cancel()
 			return fmt.Errorf("start %s encoder: %w", codec, err)
 		}
@@ -1074,6 +1077,10 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		go func() {
 			defer close(readerDone)
 			runPooledStreamToRTPPipeline(procCtx, stdout, codec, packetizer, pool, s.nextFECFrameID, rtpSendQueue, recycleCh, &backpressure, func(now time.Time) {
+				// Release one raw-pipe in-flight credit immediately upon
+				// encoded frame emergence so libsvtav1 stays bounded at 1-2
+				// frames instead of buffering 16 frames (350-650 ms).
+				inFlightGate.Release()
 				// Count encoder output pre-pacer so tight-relay RTP pacing
 				// backpressure never masquerades as CPU starvation and triggers
 				// permanent SVT-AV1 preset downgrades (p8 -> p9).
@@ -1085,7 +1092,19 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			}, done)
 		}()
 
-		monitorThroughput := canAutoStepDownEncoderSpeedForBackend(settings.EncoderSpeed, encoder, encoderSpeed, captureBackend)
+		monitorThroughput := canAutoStepDownEncoderSpeedForStream(
+			settings.EncoderSpeed,
+			encoder,
+			encoderSpeed,
+			captureBackend,
+			width,
+			height,
+			fps,
+			int(s.encoderSpeedDowngrades.Load()),
+			runtime.NumCPU(),
+			runtime.GOARCH,
+			chroma444,
+		)
 		pollingGDIPipe := captureBackend == "gdi-nv12" || captureBackend == "gdi-yuv420p"
 		throughputTracker := newEncoderThroughputTracker(fps)
 		watchdogDone := make(chan struct{})
@@ -1160,6 +1179,9 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 							s.encoderSpeedDowngrades.Store(maxDown)
 						}
 						nextSpeed := s.activeEncoderSpeedWithChroma(encoder, settings, width, height, fps, chroma444)
+						if nextSpeed == "" || nextSpeed == encoderSpeed {
+							continue
+						}
 						reqCodec, _ := s.requestedVideoCodec.Load().(protocol.VideoCodec)
 						if shouldSwitchSVTAV1ToVP9OnStepDown(reqCodec, encoder, nextSpeed, s.snapshotVideoCodecs()) {
 							if s.fallbackVideo("libsvtav1 throughput fell below preset 8 (SCM disabled)", protocol.VideoCodecAuto) {
@@ -1181,6 +1203,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 
 		teardownRun := func() error {
 			firstFrameTimer.Stop()
+			inFlightGate.Close()
 			cancel()
 			if s.peer != nil {
 				s.peer.ResetVideoWirePacer()

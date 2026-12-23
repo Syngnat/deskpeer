@@ -11,10 +11,10 @@ import (
 )
 
 // desktopUIVideoCodecOrder lists all concrete video codecs shown in fixed
-// quality-first order across Desktop UI themes (AV1 is default; Auto is removed).
+// hardware-first order across Desktop UI themes (HEVC is default; Auto is removed).
 var desktopUIVideoCodecOrder = []protocol.VideoCodec{
-	protocol.VideoCodecAV1,
 	protocol.VideoCodecHEVC,
+	protocol.VideoCodecAV1,
 	protocol.VideoCodecH264,
 	protocol.VideoCodecVP9,
 	protocol.VideoCodecVP8,
@@ -32,8 +32,8 @@ func allDesktopUIVideoCodecs() []protocol.VideoCodec {
 
 func normalizePreferredCodecName(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "hevc", "h265", "h.265":
-		return string(protocol.VideoCodecHEVC)
+	case "av1":
+		return string(protocol.VideoCodecAV1)
 	case "h264", "h.264", "avc":
 		return string(protocol.VideoCodecH264)
 	case "vp9":
@@ -41,7 +41,7 @@ func normalizePreferredCodecName(raw string) string {
 	case "vp8":
 		return string(protocol.VideoCodecVP8)
 	default:
-		return string(protocol.VideoCodecAV1)
+		return string(protocol.VideoCodecHEVC)
 	}
 }
 
@@ -51,16 +51,16 @@ func normalizePreferredVideoCodec(codec protocol.VideoCodec) protocol.VideoCodec
 
 func codecDisplayLabel(codec protocol.VideoCodec) string {
 	switch protocol.NormalizeVideoCodec(codec) {
+	case protocol.VideoCodecAV1:
+		return "AV1"
 	case protocol.VideoCodecH264:
 		return "H.264"
-	case protocol.VideoCodecHEVC:
-		return "HEVC"
 	case protocol.VideoCodecVP9:
 		return "VP9"
 	case protocol.VideoCodecVP8:
 		return "VP8"
 	default:
-		return "AV1"
+		return "HEVC"
 	}
 }
 
@@ -136,7 +136,7 @@ func (cs *controllerSession) selectBestUsableNegotiatedCodec(preferred protocol.
 
 func (cs *controllerSession) effectiveSelectedOrActiveCodec() protocol.VideoCodec {
 	if cs == nil {
-		return protocol.VideoCodecAV1
+		return protocol.VideoCodecHEVC
 	}
 	cs.mu.Lock()
 	active := cs.activeVideoCodec

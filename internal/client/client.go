@@ -126,7 +126,7 @@ func DefaultAccountPreferences() AccountPreferences {
 		ThemePreset:           "12t",
 		ColorMode:             "system",
 		Language:              "system",
-		DefaultCodec:          "av1",
+		DefaultCodec:          "hevc",
 		BitrateCapMbps:        0,
 		DefaultTurn:           false,
 		AutoLockOnDisconnect:  false,

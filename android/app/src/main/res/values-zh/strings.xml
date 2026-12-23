@@ -264,6 +264,11 @@
     <string name="quality_codec_vp8">VP8</string>
     <string name="quality_codec_av1">AV1</string>
     <string name="quality_codec_disabled_hint">置灰的编码格式表示本机或远端被控设备暂不支持该硬件/编码能力。</string>
+    <string name="quality_codec_switch_hw_hevc">切换硬件 HEVC</string>
+    <string name="quality_codec_recommend_av1_both_soft">远端主机未提供 AV1 硬件编码且本机为软件解码，高分辨率高帧率易掉帧延迟；建议切换硬件 HEVC。</string>
+    <string name="quality_codec_recommend_av1_host_soft">远端主机使用 CPU 软件编码 AV1，4K 或高帧率易掉帧与延迟；当前支持硬件 HEVC。</string>
+    <string name="quality_codec_recommend_av1_local_soft">本机使用 CPU 软件解码 AV1，4K 或高帧率易掉帧发热；建议切换硬件 HEVC。</string>
+    <string name="quality_codec_recommend_host_soft">远端主机使用 CPU 软件编码 %1$s，建议切换硬件 HEVC 获得更流畅帧率。</string>
     <string name="quality_30">30 帧</string>
     <string name="quality_60">60 帧</string>
     <string name="quality_90">90 帧</string>
