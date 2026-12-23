@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.48
+
+### 中文
+
+- **修复**：修复 macOS 客户端长时间远控时内存持续上涨（每小时增加数十 MB）的问题。
+- **优化**：大幅降低 macOS 桌面端远控期间的显存与内存占用，优化多画布显存复用与空闲自动回收。
+- **优化**：优化桌面端 4:4:4 高清画质解码、设备卡片预览与会话结束后的内存释放，整体内存占用更轻量稳定。
+
+#### 技术细节
+
+- macOS Metal 原生呈现零泄漏改造与双缓冲（`L-199`）：`internal/display/presenter_darwin_cgo.m` 与 `internal/media/darwin_vt*_cgo.m` 全部 CGO 入口最外层包裹 `@autoreleasepool`，消除 Go 工作线程缺失 RunLoop 自动释放池导致的每帧 `MTLTextureDescriptorInternal` / `CFString` 持续累积；`deskpeer_display_present_cvpixelbuffer` 改用 `[MTLDevice newTextureWithDescriptor:iosurface:plane:]` 直接零拷贝绑定 `CVPixelBuffer` 底层 `IOSurface` 替代 `CVMetalTextureCacheCreateTextureFromImage`，并将 `CAMetalLayer.maximumDrawableCount` 设为 `2` 减少 4K Retina 窗口冗余显存；配套 Darwin 内存泄漏/双缓冲回归测试与跨平台源码守卫。
+- 桌面端 Route B 直显顶栏重绘节流：`cmd/deskpeer/session_chrome_repaint.go` 在原生视频直显且诊断抽屉关闭时对例行 FPS/RTT 抖动执行 5 秒节流与 `±3` 死区（全屏收起顶栏时静默，首帧/卡顿 `0 fps`/恢复/编码切换即时刷新），恢复 MyGo 渲染器 2 秒空闲显存回收机制。
+- 桌面端 Go 堆与解码缓冲优化：`internal/media/darwin_vt_decode_cgo.m` / `darwin_vt_decode.go` 改用单次加锁直拷 Go 切片替代 `C.malloc` + `C.GoBytes` 双份大缓冲；`cmd/deskpeer/video_presenter_bridge.go` 与 `session_start.go` 在独占帧路径复用 `videoFree` 并收紧池容量至 `3`；`cmd/deskpeer/device_previews.go` 将设备卡片预览尺寸上限由 `1600×1000` 调整至 `800×500`；`cmd/deskpeer/memory_limit.go` 在未显式配置 `GOMEMLIMIT` 时为桌面 GUI 主进程启用 `128 MiB` 软堆上限，并在会话结束后合并延迟释放系统内存。
+
+### English
+
+- **Fixed**: Fixed a macOS memory leak where long remote desktop sessions steadily grew memory usage over time.
+- **Improved**: Significantly reduced macOS desktop memory and GPU surface footprint during remote control with double-buffered Metal presentation and idle surface reclamation.
+- **Improved**: Lowered desktop memory overhead for 4:4:4 sharp-text decoding, device preview thumbnails, and post-session memory cleanup.
+
+#### Technical Details
+
+- macOS Metal presenter leak fix and double buffering (`L-199`): wrapped all Objective-C / CoreVideo / Metal CGO entry points in `internal/display/presenter_darwin_cgo.m` and `internal/media/darwin_vt*_cgo.m` with `@autoreleasepool` to prevent unbounded per-frame retention of `MTLTextureDescriptorInternal` and `CFString` on Go worker threads; replaced `CVMetalTextureCacheCreateTextureFromImage` with direct zero-copy `[MTLDevice newTextureWithDescriptor:iosurface:plane:]` binding and set `CAMetalLayer.maximumDrawableCount = 2` to trim redundant 4K IOSurface drawables; added Darwin double-buffer and background-thread leak regression tests plus cross-platform source guards.
+- Route B direct-display chrome repaint throttling: added `cmd/deskpeer/session_chrome_repaint.go` to throttle routine FPS/RTT top-bar repaints during direct presentation when the diagnostics drawer is closed (`5s` minimum interval, `±3` deadband, suppressed while fullscreen chrome is collapsed, immediate on first values / `0 fps` stall / recovery / codec switch), allowing MyGo's 2-second idle GPU surface trim to reclaim occluded drawables.
+- Desktop Go heap and decode buffer optimizations: replaced `C.malloc` + `C.GoBytes` double-copy in `internal/media/darwin_vt_decode_cgo.m` with direct locked copy into a single Go slice; reused `videoFree` (capped at `3` buffers and drained on close) for exclusive-owned frames while isolating shared pinned frames in `cmd/deskpeer/video_presenter_bridge.go`; lowered device preview caps from `1600×1000` to `800×500` in `cmd/deskpeer/device_previews.go`; applied a default `128 MiB` `GOMEMLIMIT` for the desktop GUI process (when unset) plus coalesced post-session `debug.FreeOSMemory()` release in `cmd/deskpeer/memory_limit.go`.
+
 ## 0.1.47
 
 ### 中文
