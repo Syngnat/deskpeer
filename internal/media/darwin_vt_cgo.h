@@ -103,19 +103,24 @@ void deskpeer_vt_decoder_destroy(void *handle);
 void deskpeer_vt_pixel_buffer_release(uintptr_t pb);
 int deskpeer_vt_pixel_buffer_is_iosurface(uintptr_t pb);
 void deskpeer_vt_pixel_buffer_color_info(uintptr_t pb, int *fullRangeOut, int *bt601Out);
-int deskpeer_vt_pixel_buffer_copy_planes(
+int deskpeer_vt_pixel_buffer_copy_planes_into(
 	uintptr_t pb,
+	uint8_t *dst,
+	size_t dstCap,
 	int *pixFmtOut,
 	int *widthOut,
 	int *heightOut,
-	uint8_t **outData,
-	size_t *outLen,
+	size_t *requiredLenOut,
 	int *planeCountOut,
 	int *planeOffsets,
 	int *planeStrides
 );
 
 void deskpeer_vt_free(void *ptr);
+
+// Test-only helper creating a filled IOSurface-backed CVPixelBuffer for
+// CPUPlanes direct-copy verification (pixFmt: DESKPEER_PIX_Y444/NV12/BGRA).
+uintptr_t deskpeer_vt_create_test_pixel_buffer_for_test(int pixFmt, int w, int h);
 
 #ifdef __cplusplus
 }

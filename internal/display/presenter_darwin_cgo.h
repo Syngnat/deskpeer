@@ -45,6 +45,22 @@ void deskpeer_display_destroy(void *handle);
 int deskpeer_display_probe_layer_zorder_for_test(double *layerZOut, double *surfaceZOut, int *surfaceSublayersOut, int *hiddenAfterShowOut,
 	int *maskNoHoleOut, int *maskWithHoleOut, int *maskAfterClearOut, int *colorspaceIsSRGBOut);
 
+// Test-only probe executed on the main thread that spawns a raw worker pthread
+// (matching a Go worker M thread without an AppKit RunLoop or outer
+// @autoreleasepool) and presents cvIters IOSurface CVPixelBuffer frames plus
+// bgraIters BGRA frames, reporting CAMetalLayer.maximumDrawableCount and the
+// live malloc block/byte delta measured before the worker thread exits.
+int deskpeer_display_probe_present_memory_for_test(
+	int cvIters,
+	int bgraIters,
+	int *maxDrawablesOut,
+	int *cvPresentedOut,
+	int *bgraPresentedOut,
+	int64_t *deltaBlocksOut,
+	int64_t *deltaBytesOut,
+	int64_t *escapedBytesOut
+);
+
 #ifdef __cplusplus
 }
 #endif

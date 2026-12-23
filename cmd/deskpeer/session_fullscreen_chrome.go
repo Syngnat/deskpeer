@@ -98,6 +98,13 @@ func isOutsideFullscreenPeek(edge uint8, x, y, winW float32) bool {
 	}
 }
 
+func (a *app) syncFullscreenChromeCollapsedAtomic(hidden, peek bool) {
+	if a == nil {
+		return
+	}
+	a.fullscreenChromeCollapsed.Store(hidden && !peek)
+}
+
 func (a *app) reconcileFullscreenChrome(isFullscreen bool) (hidden, peek bool) {
 	if a == nil {
 		return false, false
@@ -106,6 +113,7 @@ func (a *app) reconcileFullscreenChrome(isFullscreen bool) (hidden, peek bool) {
 		a.fullscreenChromeWasFS = false
 		a.fullscreenChromeHidden = false
 		a.fullscreenChromePeek = false
+		a.syncFullscreenChromeCollapsedAtomic(false, false)
 		return false, false
 	}
 	if !a.fullscreenChromeWasFS {
@@ -113,6 +121,7 @@ func (a *app) reconcileFullscreenChrome(isFullscreen bool) (hidden, peek bool) {
 		a.fullscreenChromeHidden = !a.fullscreenChromePinned
 		a.fullscreenChromePeek = false
 	}
+	a.syncFullscreenChromeCollapsedAtomic(a.fullscreenChromeHidden, a.fullscreenChromePeek)
 	return a.fullscreenChromeHidden, a.fullscreenChromePeek
 }
 
@@ -141,11 +150,13 @@ func (a *app) fullscreenChromeKeepAlive(cs *controllerSession) bool {
 func (a *app) fullscreenChromeEffectiveState(cs *controllerSession, stageVisible bool, isFullscreen bool) (hidden, peek bool) {
 	hidden, peek = a.reconcileFullscreenChrome(isFullscreen)
 	if !a.canHideFullscreenChrome(cs, stageVisible, isFullscreen) {
+		a.syncFullscreenChromeCollapsedAtomic(false, false)
 		return false, false
 	}
 	if hidden && a.fullscreenChromeKeepAlive(cs) {
 		peek = true
 	}
+	a.syncFullscreenChromeCollapsedAtomic(hidden, peek)
 	return hidden, peek
 }
 
@@ -163,6 +174,7 @@ func (a *app) setFullscreenChromeHidden(cs *controllerSession, hidden bool) {
 	}
 	a.fullscreenChromeHidden = hidden
 	a.fullscreenChromePeek = false
+	a.syncFullscreenChromeCollapsedAtomic(a.fullscreenChromeHidden, a.fullscreenChromePeek)
 	if cs != nil {
 		if hidden {
 			cs.closeAllSessionPopovers()
@@ -200,6 +212,7 @@ func (a *app) setFullscreenChromePeek(cs *controllerSession, peek bool) {
 		return
 	}
 	a.fullscreenChromePeek = peek
+	a.syncFullscreenChromeCollapsedAtomic(a.fullscreenChromeHidden, a.fullscreenChromePeek)
 	if cs != nil {
 		cs.markUIStateDirty()
 	}

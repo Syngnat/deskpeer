@@ -161,7 +161,7 @@ func runNativeVideoDecoder(ctx context.Context, cs *controllerSession, track *we
 			}
 			df := &decodedVideoFrame{nativeSurface: surf, onRecycle: surf.Release, sourceWidth: sw, sourceHeight: sh}
 			if cs.nativePresenterUnavailable() {
-				okPop := populateFrameFromDecodedSurface(df, surf)
+				okPop := cs.populateFrameFromDecodedSurface(df, surf)
 				df.nativeSurface, df.onRecycle = nil, nil
 				surf.Release()
 				if !okPop {

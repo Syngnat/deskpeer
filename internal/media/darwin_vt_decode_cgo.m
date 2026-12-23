@@ -7,6 +7,7 @@
 #include <CoreVideo/CoreVideo.h>
 #include <IOSurface/IOSurface.h>
 #include <VideoToolbox/VideoToolbox.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -127,42 +128,44 @@ static int deskpeer_vt_probe_hevc_444_hw_decode(int *statusOut) {
 }
 
 void *deskpeer_vt_decoder_create(int codec, int width, int height, int chroma444, int lowLatency, int *statusOut) {
-	if (statusOut) *statusOut = 0;
-	CMVideoCodecType cmCodec = 0;
-	if (codec == DESKPEER_VT_CODEC_H264) {
-		if (chroma444) {
-			if (statusOut) *statusOut = kVTPropertyNotSupportedErr;
+	@autoreleasepool {
+		if (statusOut) *statusOut = 0;
+		CMVideoCodecType cmCodec = 0;
+		if (codec == DESKPEER_VT_CODEC_H264) {
+			if (chroma444) {
+				if (statusOut) *statusOut = kVTPropertyNotSupportedErr;
+				return NULL;
+			}
+			cmCodec = kCMVideoCodecType_H264;
+		} else if (codec == DESKPEER_VT_CODEC_HEVC) {
+			cmCodec = kCMVideoCodecType_HEVC;
+		} else if (codec == DESKPEER_VT_CODEC_AV1) {
+			if (chroma444) {
+				if (statusOut) *statusOut = kVTPropertyNotSupportedErr;
+				return NULL;
+			}
+			cmCodec = kCMVideoCodecType_AV1;
+		} else {
+			if (statusOut) *statusOut = kVTCouldNotFindVideoDecoderErr;
 			return NULL;
 		}
-		cmCodec = kCMVideoCodecType_H264;
-	} else if (codec == DESKPEER_VT_CODEC_HEVC) {
-		cmCodec = kCMVideoCodecType_HEVC;
-	} else if (codec == DESKPEER_VT_CODEC_AV1) {
-		if (chroma444) {
-			if (statusOut) *statusOut = kVTPropertyNotSupportedErr;
+		if (!VTIsHardwareDecodeSupported(cmCodec)) {
+			if (statusOut) *statusOut = kVTCouldNotFindVideoDecoderErr;
 			return NULL;
 		}
-		cmCodec = kCMVideoCodecType_AV1;
-	} else {
-		if (statusOut) *statusOut = kVTCouldNotFindVideoDecoderErr;
-		return NULL;
-	}
-	if (!VTIsHardwareDecodeSupported(cmCodec)) {
-		if (statusOut) *statusOut = kVTCouldNotFindVideoDecoderErr;
-		return NULL;
-	}
-	if (codec == DESKPEER_VT_CODEC_HEVC && chroma444) {
-		if (!deskpeer_vt_probe_hevc_444_hw_decode(statusOut)) {
-			return NULL;
+		if (codec == DESKPEER_VT_CODEC_HEVC && chroma444) {
+			if (!deskpeer_vt_probe_hevc_444_hw_decode(statusOut)) {
+				return NULL;
+			}
 		}
+		DeskPeerVTDecoder *dec = (DeskPeerVTDecoder *)calloc(1, sizeof(DeskPeerVTDecoder));
+		dec->codec = codec;
+		dec->width = width;
+		dec->height = height;
+		dec->chroma444 = chroma444;
+		dec->lowLatency = lowLatency;
+		return dec;
 	}
-	DeskPeerVTDecoder *dec = (DeskPeerVTDecoder *)calloc(1, sizeof(DeskPeerVTDecoder));
-	dec->codec = codec;
-	dec->width = width;
-	dec->height = height;
-	dec->chroma444 = chroma444;
-	dec->lowLatency = lowLatency;
-	return dec;
 }
 
 static int deskpeer_find_start_code(const uint8_t *data, size_t len, size_t from, size_t *scStart, size_t *scLen) {
@@ -443,6 +446,7 @@ int deskpeer_vt_decoder_decode(
 	int *pixFmtOut,
 	int *statusOut
 ) {
+	@autoreleasepool {
 	(void)isKeyframe;
 	if (pixelBufferOut) *pixelBufferOut = 0;
 	if (widthOut) *widthOut = 0;
@@ -575,6 +579,7 @@ int deskpeer_vt_decoder_decode(
 		dec, avccBuf, avccLen, ptsNs,
 		pixelBufferOut, widthOut, heightOut, pixFmtOut, statusOut
 	);
+	}
 }
 
 int deskpeer_vt_decoder_decode_av1(
@@ -597,6 +602,7 @@ int deskpeer_vt_decoder_decode_av1(
 	int *pixFmtOut,
 	int *statusOut
 ) {
+	@autoreleasepool {
 	(void)isKeyframe;
 	if (pixelBufferOut) *pixelBufferOut = 0;
 	if (widthOut) *widthOut = 0;
@@ -656,33 +662,38 @@ int deskpeer_vt_decoder_decode_av1(
 		dec, sampleBuf, obuSampleLen, ptsNs,
 		pixelBufferOut, widthOut, heightOut, pixFmtOut, statusOut
 	);
+	}
 }
 
 int deskpeer_vt_decoder_reset(void *handle) {
-	DeskPeerVTDecoder *dec = (DeskPeerVTDecoder *)handle;
-	if (!dec) return -1;
-	if (dec->session) {
-		VTDecompressionSessionWaitForAsynchronousFrames(dec->session);
-		VTDecompressionSessionInvalidate(dec->session);
-		CFRelease(dec->session);
-		dec->session = NULL;
+	@autoreleasepool {
+		DeskPeerVTDecoder *dec = (DeskPeerVTDecoder *)handle;
+		if (!dec) return -1;
+		if (dec->session) {
+			VTDecompressionSessionWaitForAsynchronousFrames(dec->session);
+			VTDecompressionSessionInvalidate(dec->session);
+			CFRelease(dec->session);
+			dec->session = NULL;
+		}
+		if (dec->fmtDesc) {
+			CFRelease(dec->fmtDesc);
+			dec->fmtDesc = NULL;
+		}
+		free(dec->sps); dec->sps = NULL; dec->spsLen = 0;
+		free(dec->pps); dec->pps = NULL; dec->ppsLen = 0;
+		free(dec->vps); dec->vps = NULL; dec->vpsLen = 0;
+		free(dec->av1c); dec->av1c = NULL; dec->av1cLen = 0;
+		return 0;
 	}
-	if (dec->fmtDesc) {
-		CFRelease(dec->fmtDesc);
-		dec->fmtDesc = NULL;
-	}
-	free(dec->sps); dec->sps = NULL; dec->spsLen = 0;
-	free(dec->pps); dec->pps = NULL; dec->ppsLen = 0;
-	free(dec->vps); dec->vps = NULL; dec->vpsLen = 0;
-	free(dec->av1c); dec->av1c = NULL; dec->av1cLen = 0;
-	return 0;
 }
 
 void deskpeer_vt_decoder_destroy(void *handle) {
-	DeskPeerVTDecoder *dec = (DeskPeerVTDecoder *)handle;
-	if (!dec) return;
-	deskpeer_vt_decoder_reset(dec);
-	free(dec);
+	@autoreleasepool {
+		DeskPeerVTDecoder *dec = (DeskPeerVTDecoder *)handle;
+		if (!dec) return;
+		deskpeer_vt_decoder_reset(dec);
+		free(dec);
+	}
 }
 
 void deskpeer_vt_pixel_buffer_release(uintptr_t pb) {
@@ -697,111 +708,189 @@ int deskpeer_vt_pixel_buffer_is_iosurface(uintptr_t pb) {
 }
 
 void deskpeer_vt_pixel_buffer_color_info(uintptr_t pbHandle, int *fullRangeOut, int *bt601Out) {
-	if (fullRangeOut) *fullRangeOut = 0;
-	if (bt601Out) *bt601Out = 0;
-	if (pbHandle == 0) return;
-	CVPixelBufferRef pb = (CVPixelBufferRef)pbHandle;
-	OSType pf = CVPixelBufferGetPixelFormatType(pb);
-	if (fullRangeOut) {
-		*fullRangeOut = (pf == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
-		                 pf == kCVPixelFormatType_444YpCbCr8BiPlanarFullRange) ? 1 : 0;
-	}
-	if (bt601Out) {
-		if (@available(macOS 12.0, *)) {
-			CFTypeRef matrix = CVBufferCopyAttachment(pb, kCVImageBufferYCbCrMatrixKey, NULL);
-			if (matrix) {
-				if (CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_601_4)) {
-					*bt601Out = 1;
+	@autoreleasepool {
+		if (fullRangeOut) *fullRangeOut = 0;
+		if (bt601Out) *bt601Out = 0;
+		if (pbHandle == 0) return;
+		CVPixelBufferRef pb = (CVPixelBufferRef)pbHandle;
+		OSType pf = CVPixelBufferGetPixelFormatType(pb);
+		if (fullRangeOut) {
+			*fullRangeOut = (pf == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+			                 pf == kCVPixelFormatType_444YpCbCr8BiPlanarFullRange) ? 1 : 0;
+		}
+		if (bt601Out) {
+			if (@available(macOS 12.0, *)) {
+				CFTypeRef matrix = CVBufferCopyAttachment(pb, kCVImageBufferYCbCrMatrixKey, NULL);
+				if (matrix) {
+					if (CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_601_4)) {
+						*bt601Out = 1;
+					}
+					CFRelease(matrix);
 				}
-				CFRelease(matrix);
 			}
 		}
 	}
 }
 
-int deskpeer_vt_pixel_buffer_copy_planes(
+// deskpeer_vt_pixel_buffer_copy_planes_into inspects or copies a CVPixelBuffer
+// directly into a caller-owned buffer without an intermediate C malloc.
+// Calling with dst == NULL or dstCap < required sets *requiredLenOut and
+// returns 1 so Go can size a single slice and invoke again with dst != NULL.
+int deskpeer_vt_pixel_buffer_copy_planes_into(
 	uintptr_t pbHandle,
+	uint8_t *dst,
+	size_t dstCap,
 	int *pixFmtOut,
 	int *widthOut,
 	int *heightOut,
-	uint8_t **outData,
-	size_t *outLen,
+	size_t *requiredLenOut,
 	int *planeCountOut,
 	int *planeOffsets,
 	int *planeStrides
 ) {
-	if (pbHandle == 0 || !outData || !outLen) return -1;
-	CVPixelBufferRef pb = (CVPixelBufferRef)pbHandle;
-	if (CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
-		return -2;
-	}
-	int w = (int)CVPixelBufferGetWidth(pb);
-	int h = (int)CVPixelBufferGetHeight(pb);
-	if (widthOut) *widthOut = w;
-	if (heightOut) *heightOut = h;
+	@autoreleasepool {
+		if (pbHandle == 0 || !requiredLenOut) return -1;
+		CVPixelBufferRef pb = (CVPixelBufferRef)pbHandle;
+		if (CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+			return -2;
+		}
+		int w = (int)CVPixelBufferGetWidth(pb);
+		int h = (int)CVPixelBufferGetHeight(pb);
+		if (w <= 0 || h <= 0) {
+			CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+			return -1;
+		}
+		if (widthOut) *widthOut = w;
+		if (heightOut) *heightOut = h;
 
-	size_t planes = CVPixelBufferGetPlaneCount(pb);
-	if (planes == 0) {
-		size_t stride = CVPixelBufferGetBytesPerRow(pb);
-		const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddress(pb);
-		size_t total = stride * (size_t)h;
-		uint8_t *buf = (uint8_t *)malloc(total);
-		if (!buf || !base) {
-			free(buf);
+		size_t planes = CVPixelBufferGetPlaneCount(pb);
+		if (planes == 0) {
+			size_t stride = CVPixelBufferGetBytesPerRow(pb);
+			if (stride == 0 || stride > (size_t)INT_MAX || stride > SIZE_MAX / (size_t)h) {
+				CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+				return -3;
+			}
+			size_t total = stride * (size_t)h;
+			if (total > (size_t)INT_MAX) {
+				CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+				return -3;
+			}
+			*requiredLenOut = total;
+			if (planeCountOut) *planeCountOut = 1;
+			if (planeOffsets) planeOffsets[0] = 0;
+			if (planeStrides) planeStrides[0] = (int)stride;
+			if (pixFmtOut) {
+				OSType pf = CVPixelBufferGetPixelFormatType(pb);
+				if (pf == kCVPixelFormatType_32BGRA) *pixFmtOut = DESKPEER_PIX_BGRA;
+				else if (pf == kCVPixelFormatType_32RGBA) *pixFmtOut = DESKPEER_PIX_RGBA;
+				else if (pf == kCVPixelFormatType_4444AYpCbCr8) *pixFmtOut = DESKPEER_PIX_AYUV;
+				else *pixFmtOut = DESKPEER_PIX_UNKNOWN;
+			}
+			if (!dst || dstCap < total) {
+				CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+				return 1;
+			}
+			const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddress(pb);
+			if (!base) {
+				CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+				return -3;
+			}
+			memcpy(dst, base, total);
+			CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+			return 0;
+		}
+
+		if (planes > 3) planes = 3;
+		size_t total = 0;
+		size_t sizes[3] = {0, 0, 0};
+		size_t strides[3] = {0, 0, 0};
+		for (size_t i = 0; i < planes; i++) {
+			strides[i] = CVPixelBufferGetBytesPerRowOfPlane(pb, i);
+			size_t ph = CVPixelBufferGetHeightOfPlane(pb, i);
+			if (strides[i] > (size_t)INT_MAX || (ph > 0 && strides[i] > SIZE_MAX / ph)) {
+				CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+				return -3;
+			}
+			size_t sz = strides[i] * ph;
+			if (sz > (size_t)INT_MAX - total) {
+				CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+				return -3;
+			}
+			sizes[i] = sz;
+			if (planeOffsets) planeOffsets[i] = (int)total;
+			if (planeStrides) planeStrides[i] = (int)strides[i];
+			total += sz;
+		}
+		*requiredLenOut = total;
+		if (planeCountOut) *planeCountOut = (int)planes;
+		if (pixFmtOut) {
+			OSType pf = CVPixelBufferGetPixelFormatType(pb);
+			*pixFmtOut = (pf == kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange || pf == kCVPixelFormatType_444YpCbCr8BiPlanarFullRange)
+				? DESKPEER_PIX_Y444
+				: DESKPEER_PIX_NV12;
+		}
+		if (total == 0) {
 			CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
 			return -3;
 		}
-		memcpy(buf, base, total);
-		CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
-		*outData = buf;
-		*outLen = total;
-		if (planeCountOut) *planeCountOut = 1;
-		if (planeOffsets) planeOffsets[0] = 0;
-		if (planeStrides) planeStrides[0] = (int)stride;
-		if (pixFmtOut) {
-			OSType pf = CVPixelBufferGetPixelFormatType(pb);
-			if (pf == kCVPixelFormatType_32BGRA) *pixFmtOut = DESKPEER_PIX_BGRA;
-			else if (pf == kCVPixelFormatType_32RGBA) *pixFmtOut = DESKPEER_PIX_RGBA;
-			else if (pf == kCVPixelFormatType_4444AYpCbCr8) *pixFmtOut = DESKPEER_PIX_AYUV;
-			else *pixFmtOut = DESKPEER_PIX_UNKNOWN;
+		if (!dst || dstCap < total) {
+			CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+			return 1;
 		}
+		size_t off = 0;
+		for (size_t i = 0; i < planes; i++) {
+			const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, i);
+			if (base && sizes[i] > 0) {
+				memcpy(dst + off, base, sizes[i]);
+			}
+			off += sizes[i];
+		}
+		CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
 		return 0;
 	}
+}
 
-	if (planes > 3) planes = 3;
-	size_t total = 0;
-	size_t sizes[3] = {0, 0, 0};
-	size_t strides[3] = {0, 0, 0};
-	for (size_t i = 0; i < planes; i++) {
-		strides[i] = CVPixelBufferGetBytesPerRowOfPlane(pb, i);
-		size_t ph = CVPixelBufferGetHeightOfPlane(pb, i);
-		sizes[i] = strides[i] * ph;
-		total += sizes[i];
+uintptr_t deskpeer_vt_create_test_pixel_buffer_for_test(int pixFmt, int w, int h) {
+	if (w <= 0 || h <= 0) return 0;
+	OSType cvFmt = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+	if (pixFmt == DESKPEER_PIX_Y444) {
+		cvFmt = kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange;
+	} else if (pixFmt == DESKPEER_PIX_BGRA) {
+		cvFmt = kCVPixelFormatType_32BGRA;
 	}
-	uint8_t *buf = (uint8_t *)malloc(total);
-	if (!buf) {
-		CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
-		return -4;
-	}
-	size_t off = 0;
-	for (size_t i = 0; i < planes; i++) {
-		const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, i);
-		if (base && sizes[i] > 0) {
-			memcpy(buf + off, base, sizes[i]);
+	CFMutableDictionaryRef attrs = CFDictionaryCreateMutable(kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	CFDictionaryRef empty = CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	CFDictionarySetValue(attrs, kCVPixelBufferIOSurfacePropertiesKey, empty);
+	CFRelease(empty);
+
+	CVPixelBufferRef pb = NULL;
+	CVReturn r = CVPixelBufferCreate(kCFAllocatorDefault, (size_t)w, (size_t)h, cvFmt, attrs, &pb);
+	CFRelease(attrs);
+	if (r != kCVReturnSuccess || !pb) return 0;
+
+	if (CVPixelBufferLockBaseAddress(pb, 0) == kCVReturnSuccess) {
+		size_t planes = CVPixelBufferGetPlaneCount(pb);
+		if (planes == 0) {
+			uint8_t *base = (uint8_t *)CVPixelBufferGetBaseAddress(pb);
+			size_t stride = CVPixelBufferGetBytesPerRow(pb);
+			for (int y = 0; y < h; y++) {
+				memset(base + (size_t)y * stride, 0x3C, (size_t)w * 4);
+			}
+		} else {
+			uint8_t *yBase = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, 0);
+			size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
+			size_t yH = CVPixelBufferGetHeightOfPlane(pb, 0);
+			for (size_t r0 = 0; r0 < yH; r0++) {
+				memset(yBase + r0 * yStride, 0xA1, CVPixelBufferGetWidthOfPlane(pb, 0));
+			}
+			uint8_t *uvBase = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, 1);
+			size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
+			size_t uvH = CVPixelBufferGetHeightOfPlane(pb, 1);
+			for (size_t r1 = 0; r1 < uvH; r1++) {
+				memset(uvBase + r1 * uvStride, 0x5B, CVPixelBufferGetWidthOfPlane(pb, 1) * 2);
+			}
 		}
-		if (planeOffsets) planeOffsets[i] = (int)off;
-		if (planeStrides) planeStrides[i] = (int)strides[i];
-		off += sizes[i];
+		CVPixelBufferUnlockBaseAddress(pb, 0);
 	}
-	CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
-	*outData = buf;
-	*outLen = total;
-	if (planeCountOut) *planeCountOut = (int)planes;
-	if (pixFmtOut) {
-		OSType pf = CVPixelBufferGetPixelFormatType(pb);
-		*pixFmtOut = (pf == kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange || pf == kCVPixelFormatType_444YpCbCr8BiPlanarFullRange)
-			? DESKPEER_PIX_Y444
-			: DESKPEER_PIX_NV12;
-	}
-	return 0;
+	return (uintptr_t)pb;
 }

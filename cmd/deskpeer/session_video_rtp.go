@@ -2947,6 +2947,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 	decodedFrames := 0
 	prevRendered := cs.renderedFrameCount.Load()
 	lastStatus := ""
+	var lastReportedCodec protocol.VideoCodec
 	frameConsumed := cs.videoPresent.consumedCh()
 	var pacer videoPlayoutPacer
 	var rearm videoPresentRearm
@@ -3001,8 +3002,10 @@ func (cs *controllerSession) videoDisplayLoop() {
 			cs.recycleVideoBuffer(frame)
 			return
 		}
-		var nextStatus string
+		var formattedStatus string
 		fpsChanged := false
+		fpsCritical := false
+		reportedFPS := -1
 		elapsed := now.Sub(lastReport)
 		curRendered := cs.renderedFrameCount.Load()
 		renderedDelta := int(curRendered - prevRendered)
@@ -3015,9 +3018,12 @@ func (cs *controllerSession) videoDisplayLoop() {
 			cs.decodedFPS.Store(int32(decFPS))
 			prevPublishedFPS := cs.renderedFPS.Swap(int32(presFPS))
 			prevMeasured := cs.hasMeasuredFPS.Swap(true)
+			reportedFPS = presFPS
 			if !prevMeasured || prevPublishedFPS != int32(presFPS) {
 				fpsChanged = true
-				cs.markUIStateDirty()
+				if !prevMeasured || prevPublishedFPS == 0 || presFPS == 0 {
+					fpsCritical = true
+				}
 			}
 			cs.expireRemoteWarningIfNeeded()
 			width, height := frame.sourceWidth, frame.sourceHeight
@@ -3031,6 +3037,10 @@ func (cs *controllerSession) videoDisplayLoop() {
 			cs.mu.Lock()
 			codec := cs.activeVideoCodec
 			cs.mu.Unlock()
+			if codec != lastReportedCodec {
+				lastReportedCodec = codec
+				fpsCritical = true
+			}
 			formatted := formatVideoStreamStatus(codec, frame.rgba != nil, presFPS, decFPS, width, height)
 			// An idle desktop (encoder quiet, not stuck) must not overwrite the
 			// last healthy status with "0 fps": keep the previous text until
@@ -3040,21 +3050,42 @@ func (cs *controllerSession) videoDisplayLoop() {
 					// telemetryLoop overwrote cs.status with "0 fps" during a
 					// stall; clear lastStatus so recovery forces a UI repaint
 					// even when tryPresentNativeFastPath bypasses stageVideoFrame.
+					fpsCritical = true
 					lastStatus = ""
 				}
 				if formatted != lastStatus {
-					lastStatus = formatted
-					nextStatus = formatted
+					formattedStatus = formatted
 				}
 			}
 		}
-		if cs.tryPresentNativeFastPath(frame, nextStatus) {
-			if nextStatus == "" && fpsChanged {
+		fastStatus := formattedStatus
+		fastTriggerUI := fpsChanged
+		if cs.directDisplayActive() && (fastStatus != "" || fastTriggerUI || reportedFPS >= 0) {
+			if cs.shouldRepaintDirectChrome(now, fpsCritical, reportedFPS, 0) {
+				if fastStatus == "" && reportedFPS >= 0 {
+					fastTriggerUI = true
+				}
+			} else {
+				fastStatus = ""
+				fastTriggerUI = false
+			}
+		}
+		if cs.tryPresentNativeFastPath(frame, fastStatus) {
+			if fastStatus != "" {
+				lastStatus = fastStatus
+			} else if fastTriggerUI {
+				cs.markUIStateDirty()
 				cs.updateSessionUI(func() {})
 			}
 			return
 		}
-		cs.stageVideoFrame(frame, nextStatus, sessionWin)
+		if fpsChanged {
+			cs.markUIStateDirty()
+		}
+		if formattedStatus != "" {
+			lastStatus = formattedStatus
+		}
+		cs.stageVideoFrame(frame, formattedStatus, sessionWin)
 		// Watch the staged frame: if the UI draw that should consume it never
 		// happens, re-issue the redraw instead of latching redrawQueued forever.
 		rearm.ensureArmed()

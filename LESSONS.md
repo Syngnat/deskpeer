@@ -1960,9 +1960,15 @@
 - **Seen**：1×（2026-12-22）
 - **正确做法**：iOS 与 macOS CI/发布任务优先选用排队容量充足的 `macos-15-intel`（遵守 `L-092`/`L-098` 不执行裸 `brew install xcodegen`，直接下载 SHA-256 校验后的 XcodeGen universal zip）。
 
+### L-199 macOS Route B Metal 呈现禁止在 Go 工作线程裸调 `CVMetalTextureCache` / 漏包 `@autoreleasepool`，且直显期不得以 1 Hz 顶栏重绘饿死 MyGo 的 2 秒空闲显存回收
 
-
-
-
+- **规则**：
+  1. **macOS `internal/display/presenter_darwin_cgo.m` 与 `internal/media/darwin_vt*_cgo.m` 的所有 CGO 入口必须最外层包裹 `@autoreleasepool`，且 `deskpeer_display_present_cvpixelbuffer` 必须通过 `[dev newTextureWithDescriptor:iosurface:plane:]` 直接零拷贝绑定 `CVPixelBuffer` 底层 `IOSurface`（禁止继续使用 `CVMetalTextureCacheCreateTextureFromImage`）**：Go 托管 OS 线程没有 AppKit RunLoop 和外层 autorelease pool，任何未包裹的 ObjC/CoreVideo 调用都会将 autoreleased `MTLTextureDescriptorInternal`/`CFString`/`NSDate` 永久滞留在线程根池；且 `CVMetalTextureCache` 在处理 VideoToolbox 产出的新 4:4:4 `CVPixelBuffer` 时即使外层有 `@autoreleasepool` 和 `CVMetalTextureCacheFlush` 仍会滞留大量 `CFString` 与纹理缓存对象。同时 Route B `CAMetalLayer` 必须显式设置 `maximumDrawableCount = 2`（双缓冲），避免在 4K Retina 窗口额外常驻一张 ~32 MB `IOSurface`。
+  2. **Route B 原生直显（`cs.directDisplayActive() == true`）且诊断抽屉关闭时，顶栏例行 FPS/RTT 抖动必须走 `shouldRepaintDirectChromeTelemetry` 节流（间隔 `≥ 5s` 且变化 `≥ 3`，全屏折叠顶栏时完全抑制），仅首帧/卡顿 `0 fps`/恢复等关键切换立即重绘**：MyGo Metal 渲染器内置 `trimAfter = 2s` 空闲释放机制，每 1 秒因 ±1 fps / ±1 ms RTT 抖动触发 `sessionWin` 重绘会持续打断 2 秒计时器，导致被原生视频层完全遮挡的底层 `4096×2094 × 3`（~98 MB）Swapchain 与缓存纹理永远无法回收。
+  3. **macOS `darwinDecodedSurface.CPUPlanes()` 必须通过 `deskpeer_vt_pixel_buffer_copy_planes_into` 直接拷入单个 Go 切片（消除 10+ MB `C.malloc` + `C.GoBytes` 双拷贝），`populateFrameFromDecodedSurface` 须复用 `cs.videoFree`（池容量收紧至 3，会话关闭清空并触发 `debug.FreeOSMemory()`），设备预览缩略图上限控制在 `800×500`，GUI 主进程在未显式配置 `GOMEMLIMIT` 时默认设置 `128 MiB` 软堆上限**。
+- **原因**：2026-12-23 用户截图反馈运行 36 分钟的 macOS `DeskPeer v0.1.47`（PID `3894`，`2560×1440` 4:4:4 会话）在活动监视器占用 **578.1 MB** 内存（峰值 **796.6 MB**，CPU 18.5%，GPU 11.6%），而同机 `DeskPeer --agent` 仅占 **18 MB**。现场 `footprint`/`vmmap`/`heap`/`sample` 取证确认四大叠加项：（1）`IOSurface` 241 MB（MyGo `4096×2094×3 = 98.1 MB` + Route B `4096×2008×3 = 95.4 MB` + 主窗 `2344×1740×3 = 47.1 MB`）；（2）`Malloc Small` 75→79 MB 在 159 秒内以严格 1:1 比例净增 `+10,423` `MTLTextureDescriptorInternal` 与 `+10,422` `CFString`（约 70–90 MB/小时线性泄漏，直指未包 `@autoreleasepool` 的 `CVMetalTextureCacheCreateTextureFromImage`）；（3）`Untagged` Go 堆 136–143 MB（含 10.6 MB `Malloc Large` 4:4:4 回读双拷贝、未复用 14.7 MB RGBA、1600×1000 预览图与无 `GOMEMLIMIT`）；（4）GPU 未映射显存 ~98 MB。
+- **证据**：2026-12-23 实机 `footprint -p 3894` / `vmmap 3894` / `heap -s 3894` 两次间隔 159 秒采样与 `sample 3894` 调用栈；独立原位复现实验证实 `CVMetalTextureCache` 处理 500 帧新鲜 `444v` `CVPixelBuffer` 无 pool 泄漏 `+23,014 blocks / +4.48 MiB`、仅加 pool 仍滞留 `+22,015 blocks / +4.22 MiB`，改为直绑 `IOSurface` Metal 纹理 + `@autoreleasepool` + 双缓冲后回归测试 `TestDarwinPresenterMetalLayerUsesDoubleBuffering` 与 `TestDarwinPresenterBackgroundPresentDoesNotLeakAutoreleaseObjects` 在旧代码 FAIL（`maximumDrawableCount=3`、`+740 blocks`），新代码 PASS（`maximumDrawableCount=2`、`-4 blocks / -112 bytes`）；同步新增跨平台源码守卫 `TestPlatformPresenterZOrderContracts`、`TestDarwinDecodedSurfaceCPUPlanesDirectCopyIntoGoSlice`、`TestShouldRepaintDirectChromeTelemetry*`、`TestApplyDefaultDesktopMemoryLimitRespectsExplicitEnv` 与 `TestPopulateFrameFromDecodedSurfaceReusesVideoFreeBuffer`。
+- **Seen**：1×（2026-12-23）
+- **正确做法**：所有从 Go 后台协程进入 Objective-C / CoreVideo / Metal 的 CGO 入口一律最外层加 `@autoreleasepool`，零拷贝 IOSurface 绑定优先使用无状态的 `[MTLDevice newTextureWithDescriptor:iosurface:plane:]`，并确保任何直显叠加架构都不以高频无意义 UI 重绘破坏底层框架的空闲显存回收周期。
 
 
