@@ -66,6 +66,7 @@ func (a *app) applyHostSessionState(state hostsession.State, active bool) {
 	wasDisconnecting := a.hostSessionDisconnecting
 	prevSessionID := a.hostSession.SessionID
 	a.hostSessionActive = active
+	a.hostSessionActiveAtomic.Store(active)
 	a.hostSession = state
 	if !active {
 		a.hostSessionDisconnecting = false
@@ -111,9 +112,13 @@ func (a *app) loadLocalHostPolicy() {
 	if err != nil {
 		log.Printf("load host policy: %v", err)
 		policy = hostsession.DefaultPolicy()
+		policy.SetPortForwardEnabled(false)
+		policy.PortForwardLoopbackOnly = true
 	}
 	a.hostPrivacyCurtain = policy.PrivacyCurtain && privacyCurtainSupported()
 	a.hostAutoUnlock = policy.AutoUnlock
+	a.hostPortForwardEnabled = policy.EffectivePortForwardEnabled()
+	a.hostPortForwardLoopbackOnly = policy.PortForwardLoopbackOnly
 	a.hostDefaultShell = strings.TrimSpace(policy.DefaultShell)
 	a.hostShells = terminal.DiscoverShells(a.hostDefaultShell)
 	a.unlockCredConfigured = winlock.HasCredential(winlock.CredentialPath())
@@ -183,6 +188,42 @@ func (a *app) setPersistentHostAutoUnlock(enable bool) {
 	}
 }
 
+func (a *app) setPersistentHostPortForwardEnabled(enable bool) {
+	policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
+	if err != nil {
+		policy = hostsession.DefaultPolicy()
+	}
+	policy.SetPortForwardEnabled(enable)
+	if err := hostsession.SavePolicy(hostsession.PolicyPath(), policy); err != nil {
+		a.showToast(readableError(err), badgeDanger)
+		return
+	}
+	a.hostPortForwardEnabled = enable
+	if enable {
+		a.showToast(tr("Host port forwarding enabled"), badgeSuccess)
+	} else {
+		a.showToast(tr("Host port forwarding disabled"), badgeNeutral)
+	}
+}
+
+func (a *app) setPersistentHostPortForwardLoopbackOnly(enable bool) {
+	policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
+	if err != nil {
+		policy = hostsession.DefaultPolicy()
+	}
+	policy.PortForwardLoopbackOnly = enable
+	if err := hostsession.SavePolicy(hostsession.PolicyPath(), policy); err != nil {
+		a.showToast(readableError(err), badgeDanger)
+		return
+	}
+	a.hostPortForwardLoopbackOnly = enable
+	if enable {
+		a.showToast(tr("Port forwarding restricted to 127.0.0.1 only"), badgeSuccess)
+	} else {
+		a.showToast(tr("Port forwarding can now reach remote LAN targets"), badgeNeutral)
+	}
+}
+
 func (a *app) syncHostAutoLockPolicy(enable bool) {
 	path := hostsession.PolicyPath()
 	policy, err := hostsession.LoadPolicy(path)
@@ -249,7 +290,8 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 	isAgent := a.hostSession.IsAgentCLI()
 	isShell := a.hostSession.IsShell()
 	isFiles := a.hostSession.IsFiles()
-	nonDesktop := isAgent || isShell || isFiles
+	isPF := a.hostSession.IsPortForward()
+	nonDesktop := isAgent || isShell || isFiles || isPF
 	banner := ui.Row(c).
 		WidthPercent(100).
 		Padding(7, 18).
@@ -258,43 +300,46 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 		Background(p.DangerSoft).
 		Border(1, p.DangerBorder)
 	motion.ApplyCollapseTransition(banner, "12t-host-session-banner", reduceMotion12T(c)).Children(func() {
-			ui.Box(c).Width(8).Height(8).Radius(4).Background(p.Danger).Shrink(0)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				bannerTitle := tr("Remote session active")
-				sub := tr("Another device is controlling this PC. You can stop it here.")
-				if isAgent {
-					bannerTitle = tr("Remote Agent CLI active")
-					sub = tr("Whitelisted AI CLIs in allowed workspaces · No screen/input/shell")
-				} else if isShell {
-					bannerTitle = tr("Remote Shell active")
-					sub = tr("Interactive command-line shell · No screen/mouse/keyboard/files")
-				} else if isFiles {
-					bannerTitle = tr("Remote File Transfer active")
-					sub = tr("Browse and transfer files · No screen/mouse/keyboard/shell")
-				} else if a.hostSession.Paused {
-					sub = tr("Remote mouse & keyboard input paused")
-				}
-				ui.Text(c, bannerTitle+" · "+caller+" · "+elapsed).FontSize(12).FontWeight(650).TextColor(p.Danger).SingleLine().TruncateMiddle()
-				ui.Text(c, sub).FontSize(11).TextColor(p.Danger).SingleLine().TruncateMiddle()
-			})
-			if transport := hostSessionTransport(a.hostSession.Transport); transport != "" {
-				pillBadge(c, p, transport, badgeNeutral)
+		ui.Box(c).Width(8).Height(8).Radius(4).Background(p.Danger).Shrink(0)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+			bannerTitle := tr("Remote session active")
+			sub := tr("Another device is controlling this PC. You can stop it here.")
+			if isAgent {
+				bannerTitle = tr("Remote Agent CLI active")
+				sub = tr("Whitelisted AI CLIs in allowed workspaces · No screen/input/shell")
+			} else if isShell {
+				bannerTitle = tr("Remote Shell active")
+				sub = tr("Interactive command-line shell · No screen/mouse/keyboard/files")
+			} else if isFiles {
+				bannerTitle = tr("Remote File Transfer active")
+				sub = tr("Browse and transfer files · No screen/mouse/keyboard/shell")
+			} else if isPF {
+				bannerTitle = tr("Port Forwarding active")
+				sub = tr("Bidirectional TCP port forwarding · No screen/mouse/keyboard/files")
+			} else if a.hostSession.Paused {
+				sub = tr("Remote mouse & keyboard input paused")
 			}
-			if !nonDesktop {
-				pauseLabel := "Pause Remote Input"
-				if a.hostSession.Paused {
-					pauseLabel = "Resume Remote Input"
-				}
-				sessionToolButton(c, p, pauseLabel, a.hostSession.Paused, false, a.hostSessionDisconnecting, func() {
-					a.toggleHostInputPause(!a.hostSession.Paused)
-				}).Height(28)
-				sessionToolButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).Height(28)
-			}
-			if a.hostSessionOverlayHiddenID == a.hostSession.SessionID && a.hostSession.SessionID != "" {
-				sessionToolButton(c, p, "Show floating dock", false, false, false, a.restoreHostSessionOverlay).Height(28)
-			}
-			sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).Height(28)
+			ui.Text(c, bannerTitle+" · "+caller+" · "+elapsed).FontSize(12).FontWeight(650).TextColor(p.Danger).SingleLine().TruncateMiddle()
+			ui.Text(c, sub).FontSize(11).TextColor(p.Danger).SingleLine().TruncateMiddle()
 		})
+		if transport := hostSessionTransport(a.hostSession.Transport); transport != "" {
+			pillBadge(c, p, transport, badgeNeutral)
+		}
+		if !nonDesktop {
+			pauseLabel := "Pause Remote Input"
+			if a.hostSession.Paused {
+				pauseLabel = "Resume Remote Input"
+			}
+			sessionToolButton(c, p, pauseLabel, a.hostSession.Paused, false, a.hostSessionDisconnecting, func() {
+				a.toggleHostInputPause(!a.hostSession.Paused)
+			}).Height(28)
+			sessionToolButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).Height(28)
+		}
+		if a.hostSessionOverlayHiddenID == a.hostSession.SessionID && a.hostSession.SessionID != "" {
+			sessionToolButton(c, p, "Show floating dock", false, false, false, a.restoreHostSessionOverlay).Height(28)
+		}
+		sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).Height(28)
+	})
 }
 
 func hostSessionElapsed(state hostsession.State) string {
@@ -316,7 +361,7 @@ func hostSessionElapsed(state hostsession.State) string {
 }
 
 func (a *app) toggleHostInputPause(pause bool) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
+	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() || a.hostSession.IsPortForward() {
 		return
 	}
 	if err := hostsession.EnqueuePauseInput(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, pause); err != nil {
@@ -325,7 +370,7 @@ func (a *app) toggleHostInputPause(pause bool) {
 }
 
 func (a *app) toggleHostPrivacyCurtain(enable bool) {
-	if a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
+	if a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() || a.hostSession.IsPortForward() {
 		return
 	}
 	if enable && !privacyCurtainSupported() {
@@ -345,7 +390,7 @@ func (a *app) toggleHostPrivacyCurtain(enable bool) {
 }
 
 func (a *app) toggleHostLocalPriority(enable bool) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
+	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() || a.hostSession.IsPortForward() {
 		return
 	}
 	if err := hostsession.EnqueueSetLocalPriority(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, enable); err != nil {
@@ -354,7 +399,7 @@ func (a *app) toggleHostLocalPriority(enable bool) {
 }
 
 func (a *app) updateHostLivePermissions(perms protocol.Permissions) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
+	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() || a.hostSession.IsPortForward() {
 		return
 	}
 	if err := hostsession.EnqueueUpdatePermissions(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, perms); err != nil {
@@ -382,7 +427,7 @@ func hostSessionTransport(transport string) string {
 
 func (a *app) chooseHostFileToSend() {
 	sessionID := a.hostSession.SessionID
-	if !a.hostSessionActive || a.hostSessionDisconnecting || sessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
+	if !a.hostSessionActive || a.hostSessionDisconnecting || sessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() || a.hostSession.IsPortForward() {
 		return
 	}
 	parent := a.hostSessionWin
@@ -468,6 +513,9 @@ func (a *app) showHostSessionNotification() {
 	} else if a.hostSession.IsFiles() {
 		noteTitle = tr("Remote File Transfer active")
 		noteBody = tr("Another device is browsing and transferring files on this PC. Open DeskPeer to stop it.")
+	} else if a.hostSession.IsPortForward() {
+		noteTitle = tr("Port Forwarding active")
+		noteBody = tr("Another device is forwarding TCP ports through this PC. Open DeskPeer to stop it.")
 	}
 	note := mygo.NewNotification(mygo.NotificationOptions{
 		ID:    hostSessionNotificationID,

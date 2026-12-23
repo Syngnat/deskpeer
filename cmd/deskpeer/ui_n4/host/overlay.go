@@ -16,7 +16,7 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 	if !st.Active {
 		return
 	}
-	nonDesktop := st.IsAgentCLI || st.IsShell || st.IsFiles
+	nonDesktop := st.IsAgentCLI || st.IsShell || st.IsFiles || st.IsPortForward
 	titlePrefix := act.Translate("Remote session active")
 	sub := act.Translate("Another device is controlling this PC. You can pause input or disconnect anytime.")
 	if st.IsAgentCLI {
@@ -28,6 +28,9 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 	} else if st.IsFiles {
 		titlePrefix = act.Translate("Remote File Transfer active")
 		sub = act.Translate("Browse and transfer files · No screen/mouse/keyboard/shell")
+	} else if st.IsPortForward {
+		titlePrefix = act.Translate("Port Forwarding active")
+		sub = act.Translate("Bidirectional TCP port forwarding · No screen/mouse/keyboard/files")
 	} else if st.Paused {
 		sub = act.Translate("Remote mouse & keyboard input paused")
 	}
@@ -38,6 +41,8 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 			bannerIcon := icons.ShieldAlert
 			if st.IsFiles {
 				bannerIcon = icons.Folder
+			} else if st.IsPortForward {
+				bannerIcon = icons.PortForward
 			} else if nonDesktop {
 				bannerIcon = icons.Terminal
 			}
@@ -85,7 +90,7 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 		statusText += fmt.Sprintf(" · %.0fms", st.RTTMs)
 	}
 
-	nonDesktop := st.IsAgentCLI || st.IsShell || st.IsFiles
+	nonDesktop := st.IsAgentCLI || st.IsShell || st.IsFiles || st.IsPortForward
 	root := ui.Column(c).Fill().Background(tok.ColorCanvasBG)
 	styles.ApplySurface(root, tok, styles.SurfaceHero, false, false).Children(func() {
 		ui.Row(c).WidthPercent(100).Height(74).Padding(10, 14).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -95,6 +100,8 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 				ic := icons.Shield
 				if st.IsFiles {
 					ic = icons.Folder
+				} else if st.IsPortForward {
+					ic = icons.PortForward
 				} else if nonDesktop {
 					ic = icons.Terminal
 				}
@@ -109,6 +116,8 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 						overlayTitle = act.Translate("Remote Shell active")
 					} else if st.IsFiles {
 						overlayTitle = act.Translate("Remote File Transfer active")
+					} else if st.IsPortForward {
+						overlayTitle = act.Translate("Port Forwarding active")
 					}
 					ui.Text(c, overlayTitle).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
 					ui.Text(c, statusText).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()

@@ -58,7 +58,7 @@ func (s *liveSession) cancelIncomingClipboardPaste() {
 }
 
 func (s *liveSession) publishHostClipboardFilesOffer(encodedFiles []byte) {
-	if s == nil || s.agentOnly || s.shellOnly || s.filesOnly {
+	if s == nil || s.agentOnly || s.shellOnly || s.filesOnly || s.portForwardOnly {
 		return
 	}
 	perms := s.currentPermissions()
@@ -171,7 +171,7 @@ func (s *liveSession) handleControlClipboardFilesPrepare(msg protocol.ControlMes
 		return
 	}
 	perms := s.currentPermissions()
-	if s.agentOnly || s.shellOnly || s.filesOnly || !perms.Clipboard || !perms.Files || !s.clipboardEnabled.Load() {
+	if s.agentOnly || s.shellOnly || s.filesOnly || s.portForwardOnly || !perms.Clipboard || !perms.Files || !s.clipboardEnabled.Load() {
 		s.sendClipboardFilesAccept(batchID, false, "clipboard or file transfer permission is disabled")
 		return
 	}
@@ -215,7 +215,7 @@ func (s *liveSession) handleControlClipboardFilesPull(msg protocol.ControlMessag
 		return
 	}
 	perms := s.currentPermissions()
-	if s.agentOnly || s.shellOnly || s.filesOnly || !perms.Clipboard || !perms.Files || !s.clipboardEnabled.Load() || !s.filesReady.Load() {
+	if s.agentOnly || s.shellOnly || s.filesOnly || s.portForwardOnly || !perms.Clipboard || !perms.Files || !s.clipboardEnabled.Load() || !s.filesReady.Load() {
 		return
 	}
 	s.clipPaste.mu.Lock()
@@ -266,7 +266,7 @@ func (s *liveSession) sendClipboardPasteBatch(ctx context.Context, batchID strin
 	defer s.sendFilesMu.Unlock()
 	filesCh := s.filesChannel()
 	perms := s.currentPermissions()
-	if ctx.Err() != nil || s.agentOnly || s.shellOnly || s.filesOnly || !perms.Clipboard || !s.clipboardEnabled.Load() || !perms.Files || !s.filesReady.Load() || filesCh == nil {
+	if ctx.Err() != nil || s.agentOnly || s.shellOnly || s.filesOnly || s.portForwardOnly || !perms.Clipboard || !s.clipboardEnabled.Load() || !perms.Files || !s.filesReady.Load() || filesCh == nil {
 		return
 	}
 	var items []filetransfer.TransferItem

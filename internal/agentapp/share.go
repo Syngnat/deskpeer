@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"syngnat.top/deskpeer/internal/buildinfo"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
@@ -20,6 +22,27 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/unattended"
 )
+
+func newShareOnlyAgent(c *client.Client, id *identity.Identity, logger *slog.Logger) *agent {
+	return &agent{
+		client: c, identity: id, injector: input.New(), log: logger, forceRelay: envFlag("DESKPEER_FORCE_TURN"),
+		gate: unattended.NewGate(), statePath: unattendedPath(),
+		hostStatePath: hostsession.StatePath(), hostCommandPath: hostsession.CommandPath(), hostPolicyPath: hostsession.PolicyPath(),
+		curtain:       privacycurtain.New(),
+		prompter:      newApprovalPrompter(),
+		pending:       make(map[string]*pendingApproval),
+		unattendedSem: make(chan struct{}, 2),
+	}
+}
+
+func shareOnlyHelloPayload(caps []string) protocol.ClientHelloPayload {
+	return protocol.ClientHelloPayload{
+		Platform:     runtime.GOOS,
+		DeviceName:   deviceName(),
+		AppVersion:   buildinfo.AppVersion(),
+		Capabilities: caps,
+	}
+}
 
 func runShareOnly(baseURL string) error {
 	logger, closeLog, err := newAgentLogger()
@@ -57,13 +80,7 @@ func runShareOnly(baseURL string) error {
 	if err != nil {
 		return fmt.Errorf("public identity: %w", err)
 	}
-	a := &agent{
-		client: c, identity: id, injector: input.New(), log: logger, forceRelay: envFlag("DESKPEER_FORCE_TURN"),
-		gate: unattended.NewGate(), statePath: unattendedPath(),
-		hostStatePath: hostsession.StatePath(), hostCommandPath: hostsession.CommandPath(), hostPolicyPath: hostsession.PolicyPath(),
-		curtain:  privacycurtain.New(),
-		prompter: newApprovalPrompter(), pending: make(map[string]*pendingApproval),
-	}
+	a := newShareOnlyAgent(c, id, logger)
 	defer func() {
 		a.endSession("")
 		a.closePrivacyCurtain()
@@ -73,6 +90,7 @@ func runShareOnly(baseURL string) error {
 
 	wsCtx, wsCancel := context.WithCancel(context.Background())
 	defer wsCancel()
+	go a.watchHostPolicy(wsCtx)
 	var yielding atomic.Bool
 	yieldExitErr := func() error {
 		if yielding.Load() {
@@ -206,9 +224,7 @@ func runShareOnly(baseURL string) error {
 		a.setSignalConn(ws)
 		devID := a.localDeviceID()
 		helloCaps := a.agentHelloCapabilitiesForShare([]string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"})
-		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", devID, "", protocol.ClientHelloPayload{
-			Platform: runtime.GOOS, DeviceName: deviceName(), Capabilities: helloCaps,
-		})
+		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", devID, "", shareOnlyHelloPayload(helloCaps))
 		if err == nil {
 			err = ws.Send(wsCtx, hello)
 		}
@@ -240,6 +256,8 @@ func runShareOnly(baseURL string) error {
 		default:
 		}
 		connCtx, connCancel := context.WithCancel(wsCtx)
+		a.warmUpNATProbeAsync()
+		go a.keepNATProbeWarm(connCtx)
 		go a.keepSignalAlive(connCtx, connCancel, ws)
 		err = a.listen(connCtx, ws)
 		a.setSignalConn(nil)

@@ -100,6 +100,9 @@ func (a *agent) agentHelloCapabilities(base []string) []string {
 	if hostSupportsRemoteShell() {
 		caps = appendCapabilityUnique(caps, protocol.CapabilityShell)
 	}
+	if !envFlag("DESKPEER_DISABLE_PORT_FORWARD") && a.loadHostPolicySafe().EffectivePortForwardEnabled() {
+		caps = appendCapabilityUnique(caps, protocol.CapabilityPortForward)
+	}
 	policy, err := a.loadAgentCLIPolicy()
 	if err == nil && policy.Enabled {
 		caps = appendCapabilityUnique(caps, protocol.CapabilityAgentCLI)
@@ -117,6 +120,9 @@ func (a *agent) agentHelloCapabilitiesForShare(base []string) []string {
 	}
 	if hostSupportsRemoteShell() && guestPolicy.DefaultPermissions.Terminal {
 		caps = appendCapabilityUnique(caps, protocol.CapabilityShell)
+	}
+	if !envFlag("DESKPEER_DISABLE_PORT_FORWARD") && a.loadHostPolicySafe().EffectivePortForwardEnabled() && guestPolicy.DefaultPermissions.PortForward {
+		caps = appendCapabilityUnique(caps, protocol.CapabilityPortForward)
 	}
 	policy, err := a.loadAgentCLIPolicy()
 	if err == nil && policy.Enabled && policy.AllowExternalGuest {
@@ -163,6 +169,8 @@ func (a *agent) validateSessionKindRequest(env protocol.Envelope, req protocol.S
 		return a.validateShellSessionRequest(env, req)
 	case protocol.SessionKindFiles:
 		return a.validateFilesSessionRequest(env, req)
+	case protocol.SessionKindPortForward:
+		return a.validatePortForwardSessionRequest(env, req)
 	default:
 		return nil
 	}

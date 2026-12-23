@@ -3,11 +3,14 @@ package main
 import (
 	"image"
 	"math"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -318,4 +321,116 @@ func TestSoftwareAV1PromptAndPopoverRenderAcrossN412TAndMinimal(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSoftwareAV1StarvationThresholdsAndEncoderClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stats *protocol.HostVideoStats
+		want  bool
+	}{
+		{name: "nil", stats: nil, want: false},
+		{name: "vp9 software is not AV1", stats: &protocol.HostVideoStats{Encoder: "libvpx-vp9", TargetFPS: 60, EncodeFPS: 8}, want: false},
+		{name: "libvpx is not AV1", stats: &protocol.HostVideoStats{Encoder: "libvpx", TargetFPS: 60, EncodeFPS: 8}, want: false},
+		{name: "idle static desktop", stats: &protocol.HostVideoStats{Encoder: "libsvtav1", TargetFPS: 60, EncodeFPS: 0}, want: false},
+		{name: "low target fps", stats: &protocol.HostVideoStats{Encoder: "libsvtav1", TargetFPS: 20, EncodeFPS: 10}, want: false},
+		{name: "4K60 at 5-9 fps", stats: &protocol.HostVideoStats{Encoder: "libsvtav1/fast", TargetFPS: 60, EncodeFPS: 8}, want: true},
+		{name: "active capture low encode", stats: &protocol.HostVideoStats{Encoder: "libsvtav1", TargetFPS: 60, EncodeFPS: 2, CaptureFPS: 30}, want: true},
+		{name: "pipe drops below 85 percent", stats: &protocol.HostVideoStats{Encoder: "libsvtav1", TargetFPS: 60, EncodeFPS: 45, PipeDropped: 2}, want: true},
+		{name: "healthy encode cadence", stats: &protocol.HostVideoStats{Encoder: "libsvtav1", TargetFPS: 60, EncodeFPS: 55, CaptureFPS: 60}, want: false},
+	} {
+		if got := isSoftwareAV1Starving(tc.stats); got != tc.want {
+			t.Errorf("%s: isSoftwareAV1Starving = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	a := newTestWorkbenchApp(t, "en")
+	cs := &controllerSession{
+		app:                   a,
+		id:                    "sess-starve",
+		negotiatedVideoCodecs: []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecAV1, protocol.VideoCodecH264},
+		agentVideoCodecs:      []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecAV1, protocol.VideoCodecH264},
+		videoCodecChoices:     allDesktopUIVideoCodecs(),
+		videoCodecIndex:       uiVideoCodecIndex(protocol.VideoCodecAV1),
+		preferredVideoCodec:   protocol.VideoCodecAV1,
+		activeVideoCodec:      protocol.VideoCodecAV1,
+		resolutionPresets:     []protocol.ResolutionPreset{{Name: "1440p", Width: 2560, Height: 1440}},
+		videoResolutionIndex:  0,
+		videoFPSIndex:         protocol.FPSIndex(60),
+		hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
+	}
+	cs.setRemoteVideoCaps(&protocol.VideoCodecCapabilities{
+		HEVC444:          true,
+		H264High:         true,
+		HardwareEncoders: []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecH264},
+	})
+	cs.updateHostVideoStats(&protocol.HostVideoStats{Encoder: "libvpx-vp9", TargetFPS: 60, EncodeFPS: 8})
+	if cs.codecPrompt.open || cs.codecPrompt.startupChecked.Load() {
+		t.Fatal("software VP9 stats must not consume the software AV1 startup prompt check")
+	}
+	cs.updateHostVideoStats(&protocol.HostVideoStats{Encoder: "libsvtav1/fast", TargetFPS: 60, EncodeFPS: 8})
+	if !cs.codecPrompt.open {
+		t.Fatal("software AV1 at 8/60 fps must open the one-click HEVC prompt")
+	}
+}
+
+func TestApplyAccountPreferencesSyncsExplicitCodecFlag(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	t.Setenv("DESKPEER_HOST_POLICY_PATH", filepath.Join(t.TempDir(), "host-policy.json"))
+	t.Setenv("DESKPEER_UI_PREFS_PATH", filepath.Join(t.TempDir(), "ui-prefs.json"))
+	a := &app{
+		client:       client.New(defaultServerURL),
+		accountPrefs: client.DefaultAccountPreferences(),
+		localPrefs:   defaultLocalUIPrefs(),
+	}
+	a.accountPrefs.DefaultCodec = string(protocol.VideoCodecAV1)
+	a.localPrefs.CodecExplicitlySet = false
+	a.codecExplicitlySet.Store(false)
+	prefs := client.DefaultAccountPreferences()
+	prefs.DefaultCodec = string(protocol.VideoCodecAV1)
+	a.applyAccountPreferences(prefs, false)
+	if !a.localPrefs.CodecExplicitlySet || !a.codecExplicitlySet.Load() {
+		t.Fatal("synced account AV1 preference must mark codec as explicitly set even when value was unchanged")
+	}
+	cs := &controllerSession{
+		app:                   a,
+		preferredVideoCodec:   protocol.VideoCodecAV1,
+		negotiatedVideoCodecs: []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecAV1, protocol.VideoCodecH264},
+	}
+	cs.setRemoteVideoCaps(&protocol.VideoCodecCapabilities{
+		HEVC444:          true,
+		H264High:         true,
+		HardwareEncoders: []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecH264},
+	})
+	if got := cs.selectInitialSessionCodec(protocol.VideoCodecAV1, cs.negotiatedVideoCodecs); got != protocol.VideoCodecAV1 {
+		t.Fatalf("synced explicit AV1 was overridden to %s", got)
+	}
+	a.applyAccountPreferences(client.DefaultAccountPreferences(), false)
+	if a.localPrefs.CodecExplicitlySet || a.codecExplicitlySet.Load() {
+		t.Fatal("reset defaults must clear the explicit AV1 flag")
+	}
+}
+
+func TestSelectInitialCodecUsesAtomicExplicitFlag(t *testing.T) {
+	a := &app{}
+	cs := &controllerSession{
+		app:                   a,
+		negotiatedVideoCodecs: []protocol.VideoCodec{protocol.VideoCodecAV1},
+	}
+	cs.setRemoteVideoCaps(&protocol.VideoCodecCapabilities{
+		HardwareEncoders: []protocol.VideoCodec{protocol.VideoCodecAV1},
+	})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 500; i++ {
+			a.setCodecExplicitPreference("av1")
+			a.setCodecExplicitPreference("hevc")
+		}
+	}()
+	for i := 0; i < 500; i++ {
+		_ = cs.selectInitialSessionCodec(protocol.VideoCodecAV1, cs.negotiatedVideoCodecs)
+	}
+	wg.Wait()
 }

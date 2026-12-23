@@ -42,6 +42,11 @@ func (d Decision) Normalized() Decision {
 		d.TrustController = false
 		return d
 	}
+	if d.Permissions.PortForward && !d.Permissions.Screen && !d.Permissions.Mouse && !d.Permissions.Keyboard && !d.Permissions.Terminal && !d.Permissions.Files && !d.Permissions.AgentCLI {
+		d.Permissions = protocol.PortForwardOnlyPermissions()
+		d.TrustController = false
+		return d
+	}
 	d.Permissions = d.Permissions.OrAllWhenEmpty()
 	return d
 }
@@ -71,6 +76,10 @@ func (r Request) IsFiles() bool {
 	return protocol.NormalizeSessionKind(r.SessionKind) == protocol.SessionKindFiles
 }
 
+func (r Request) IsPortForward() bool {
+	return protocol.NormalizeSessionKind(r.SessionKind) == protocol.SessionKindPortForward
+}
+
 func (r Request) NormalizedPermissions() protocol.Permissions {
 	if r.IsAgentCLI() {
 		return protocol.AgentOnlyPermissions()
@@ -80,6 +89,9 @@ func (r Request) NormalizedPermissions() protocol.Permissions {
 	}
 	if r.IsFiles() {
 		return protocol.FilesOnlyPermissions()
+	}
+	if r.IsPortForward() {
+		return protocol.PortForwardOnlyPermissions()
 	}
 	return r.Permissions.OrAllWhenEmpty()
 }
@@ -250,6 +262,42 @@ var englishFilesDialogText = dialogText{
 	Unknown:          "unknown",
 }
 
+var chinesePortForwardDialogText = dialogText{
+	Caption:          "DeskPeer 安全确认",
+	Heading:          "端口转发请求",
+	Subheading:       "来自另一台 DeskPeer 设备",
+	Question:         "允许这台设备通过本机建立 TCP 端口转发隧道吗？",
+	Body:             "仅限端口映射模式（可转发本机或可达内网的 TCP 端口；无屏幕画面、无键鼠控制、无文件访问）。只在你信任并确认时允许。",
+	DeviceLabel:      "控制方设备",
+	SessionLabel:     "会话标识",
+	PermissionTitle:  "允许范围",
+	PermissionScreen: "建立双向 TCP 端口转发隧道（受本机安全策略约束）",
+	PermissionInput:  "不包含屏幕共享与键鼠控制",
+	PermissionOther:  "不包含文件传输、远程 Shell 与音频",
+	Countdown:        "%d 秒后自动拒绝",
+	Reject:           "拒绝",
+	Allow:            "允许端口转发",
+	Unknown:          "未知",
+}
+
+var englishPortForwardDialogText = dialogText{
+	Caption:          "DeskPeer security check",
+	Heading:          "Port Forwarding request",
+	Subheading:       "From another DeskPeer device",
+	Question:         "Allow this device to establish TCP port forwarding tunnels?",
+	Body:             "Port forwarding only (forwards reachable TCP ports under host policy; no screen sharing, input, or file access). Allow only if you trust this request.",
+	DeviceLabel:      "Controller",
+	SessionLabel:     "Session",
+	PermissionTitle:  "Allowed scope",
+	PermissionScreen: "Bidirectional TCP port forwarding (governed by host policy)",
+	PermissionInput:  "No screen sharing or mouse/keyboard control",
+	PermissionOther:  "No file transfer, remote shell, or audio",
+	Countdown:        "Automatically declines in %d seconds",
+	Reject:           "Decline",
+	Allow:            "Allow Port Forwarding",
+	Unknown:          "unknown",
+}
+
 func New() Prompter {
 	if envFlag("DESKPEER_AUTO_APPROVE_ATTENDED") {
 		return autoPrompter{}
@@ -293,6 +341,12 @@ func dialogTextsFor(request Request) dialogText {
 			return englishFilesDialogText
 		}
 		return chineseFilesDialogText
+	}
+	if request.IsPortForward() {
+		if isEnglish {
+			return englishPortForwardDialogText
+		}
+		return chinesePortForwardDialogText
 	}
 	if isEnglish {
 		return englishDialogText

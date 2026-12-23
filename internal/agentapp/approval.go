@@ -357,6 +357,7 @@ type pendingApproval struct {
 	monitorIndex          int
 	permissions           protocol.Permissions
 	trusted               bool
+	externalGrant         bool
 	approved              bool
 	expiresAt             time.Time
 	offer                 *protocol.Envelope
@@ -364,7 +365,7 @@ type pendingApproval struct {
 }
 
 func isViewOnlyPermissions(p protocol.Permissions) bool {
-	return p.Screen && !p.AgentCLI &&
+	return p.Screen && !p.AgentCLI && !p.PortForward &&
 		!p.Mouse && !p.Keyboard && !p.Clipboard && !p.ClipboardFiles &&
 		!p.Files && !p.AudioSystem && !p.AudioMic && !p.Terminal
 }
@@ -386,6 +387,7 @@ func intersectPermissions(base protocol.Permissions, requested *protocol.Permiss
 		AudioMic:       b.AudioMic && r.AudioMic,
 		ClipboardFiles: b.ClipboardFiles && r.ClipboardFiles,
 		Terminal:       b.Terminal && r.Terminal,
+		PortForward:    b.PortForward && r.PortForward,
 	}
 }
 
@@ -410,6 +412,8 @@ func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req prot
 		initialPerms = protocol.ShellOnlyPermissions()
 	} else if sessionKind == protocol.SessionKindFiles {
 		initialPerms = protocol.FilesOnlyPermissions()
+	} else if sessionKind == protocol.SessionKindPortForward {
+		initialPerms = protocol.PortForwardOnlyPermissions()
 	} else {
 		defaultPerms := protocol.DefaultAttendedPermissions()
 		if isGuest {
@@ -427,7 +431,7 @@ func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req prot
 			fp = client.FormatPublicKeyFingerprint(pubKey)
 		}
 		verifyCancel()
-		if a.isTrustedController(env.DeviceID) {
+		if sessionKind != protocol.SessionKindPortForward && a.isTrustedController(env.DeviceID) {
 			trustedReq := req
 			trustedReq.RequestedPermissions = &initialPerms
 			return a.acceptTrustedRequestWithPayload(env, protocol.SessionModeAttended, trustedReq)
@@ -511,6 +515,7 @@ func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req prot
 		initialCwd:            strings.TrimSpace(req.InitialCwd),
 		monitorIndex:          monitorIdx,
 		permissions:           initialPerms,
+		externalGrant:         req.ExternalGrant,
 	}
 	a.approvalMu.Unlock()
 	if replacedCancel != nil {
@@ -552,7 +557,7 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 	rejectedKind := protocol.SessionKindDesktop
 	if pending != nil {
 		if decision.Allowed && askErr == nil && ctx.Err() == nil {
-			if (pending.sessionKind == protocol.SessionKindAgent || pending.sessionKind == protocol.SessionKindShell || pending.sessionKind == protocol.SessionKindFiles) && isViewOnlyPermissions(decision.Permissions) {
+			if (pending.sessionKind == protocol.SessionKindAgent || pending.sessionKind == protocol.SessionKindShell || pending.sessionKind == protocol.SessionKindFiles || pending.sessionKind == protocol.SessionKindPortForward) && isViewOnlyPermissions(decision.Permissions) {
 				viewOnlyRejected = true
 				rejectedKind = pending.sessionKind
 				delete(a.pending, env.SessionID)
@@ -566,6 +571,8 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 					pending.permissions = protocol.ShellOnlyPermissions()
 				case protocol.SessionKindFiles:
 					pending.permissions = protocol.FilesOnlyPermissions()
+				case protocol.SessionKindPortForward:
+					pending.permissions = protocol.PortForwardOnlyPermissions()
 				default:
 					pending.permissions = sanitizeClipboardFilesPermission(decision.Normalized().Permissions)
 				}
@@ -606,6 +613,8 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 				reason = "View-only approval is not supported for Remote Shell sessions."
 			case protocol.SessionKindFiles:
 				reason = "View-only approval is not supported for File Transfer sessions."
+			case protocol.SessionKindPortForward:
+				reason = "View-only approval is not supported for Port Forwarding sessions."
 			default:
 				reason = "View-only approval is not supported for Agent CLI sessions."
 			}
@@ -623,7 +632,7 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 		a.log.Error("send session approval", "session_id", env.SessionID, "err", err)
 		return
 	}
-	if !strings.HasPrefix(env.DeviceID, "guest-") && decision.TrustController && pendingKind != protocol.SessionKindAgent && pendingKind != protocol.SessionKindShell && pendingKind != protocol.SessionKindFiles {
+	if !strings.HasPrefix(env.DeviceID, "guest-") && decision.TrustController && pendingKind != protocol.SessionKindAgent && pendingKind != protocol.SessionKindShell && pendingKind != protocol.SessionKindFiles && pendingKind != protocol.SessionKindPortForward {
 		a.markTrustedController(env.DeviceID)
 	}
 	if strings.HasPrefix(env.DeviceID, "guest-") {
@@ -664,8 +673,18 @@ func (a *agent) acceptTrustedRequestWithPayload(env protocol.Envelope, mode stri
 		verifyCancel()
 	}
 	sessionKind := protocol.NormalizeSessionKind(req.SessionKind)
-	perms := intersectPermissions(protocol.DefaultAttendedPermissions(), req.RequestedPermissions)
-	trusted := !strings.HasPrefix(env.DeviceID, "guest-")
+	isGuest := strings.HasPrefix(env.DeviceID, "guest-")
+	isSameAccountTrusted := mode == protocol.SessionModeTrusted && !isGuest && !req.ExternalGrant
+	if sessionKind == protocol.SessionKindPortForward && !isSameAccountTrusted {
+		a.sendReject(env, "External port forwarding requires local approval on this device.")
+		return errors.New("external trusted port forwarding requires local approval")
+	}
+	baseDesktopPerms := protocol.DefaultAttendedPermissions()
+	if isSameAccountTrusted && a.loadHostPolicySafe().EffectivePortForwardEnabled() {
+		baseDesktopPerms.PortForward = true
+	}
+	perms := intersectPermissions(baseDesktopPerms, req.RequestedPermissions)
+	trusted := !isGuest && !req.ExternalGrant
 	if sessionKind == protocol.SessionKindAgent {
 		perms = protocol.AgentOnlyPermissions()
 		// Preserve owner trust only for same-account SessionModeTrusted so
@@ -677,6 +696,9 @@ func (a *agent) acceptTrustedRequestWithPayload(env protocol.Envelope, mode stri
 		trusted = trusted && mode == protocol.SessionModeTrusted
 	} else if sessionKind == protocol.SessionKindFiles {
 		perms = protocol.FilesOnlyPermissions()
+		trusted = trusted && mode == protocol.SessionModeTrusted
+	} else if sessionKind == protocol.SessionKindPortForward {
+		perms = protocol.PortForwardOnlyPermissions()
 		trusted = trusted && mode == protocol.SessionModeTrusted
 	}
 	monitorIdx := -1
@@ -699,6 +721,7 @@ func (a *agent) acceptTrustedRequestWithPayload(env protocol.Envelope, mode stri
 		monitorIndex:          monitorIdx,
 		permissions:           perms,
 		trusted:               trusted,
+		externalGrant:         req.ExternalGrant,
 		approved:              true,
 		expiresAt:             time.Now().Add(30 * time.Second),
 	}
@@ -753,7 +776,20 @@ func (a *agent) peekPendingForOffer(sessionID, controllerID string) (string, pro
 	if kind == protocol.SessionKindFiles {
 		return kind, protocol.FilesOnlyPermissions(), true
 	}
+	if kind == protocol.SessionKindPortForward {
+		return kind, protocol.PortForwardOnlyPermissions(), true
+	}
 	return kind, sanitizeClipboardFilesPermission(pending.permissions.OrAllWhenEmpty()), true
+}
+
+func (a *agent) peekPendingExternalGrant(sessionID, controllerID string) bool {
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	pending := a.pending[sessionID]
+	if pending == nil || pending.controllerID != controllerID {
+		return false
+	}
+	return pending.externalGrant
 }
 
 func (a *agent) peekPendingPermissions(sessionID, controllerID string) protocol.Permissions {
@@ -771,6 +807,9 @@ func (a *agent) peekPendingPermissions(sessionID, controllerID string) protocol.
 	}
 	if pending.sessionKind == protocol.SessionKindFiles {
 		return protocol.FilesOnlyPermissions()
+	}
+	if pending.sessionKind == protocol.SessionKindPortForward {
+		return protocol.PortForwardOnlyPermissions()
 	}
 	return sanitizeClipboardFilesPermission(pending.permissions.OrAllWhenEmpty())
 }
@@ -867,7 +906,8 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 	agentOnly := sessionKind == protocol.SessionKindAgent
 	shellOnly := sessionKind == protocol.SessionKindShell
 	filesOnly := sessionKind == protocol.SessionKindFiles
-	headless := isHeadlessAgentMode() || agentOnly || shellOnly || filesOnly
+	portForwardOnly := sessionKind == protocol.SessionKindPortForward
+	headless := isHeadlessAgentMode() || agentOnly || shellOnly || filesOnly || portForwardOnly
 	var codecs []protocol.VideoCodec
 	var videoCaps *protocol.VideoCodecCapabilities
 	if !headless {
@@ -901,6 +941,8 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 		payload.SessionKind = protocol.SessionKindShell
 	} else if filesOnly {
 		payload.SessionKind = protocol.SessionKindFiles
+	} else if portForwardOnly {
+		payload.SessionKind = protocol.SessionKindPortForward
 	}
 	if localNAT.Type != "" && localNAT.Type != natprobe.TypeUnknown {
 		payload.NATType = localNAT.Type
@@ -969,6 +1011,8 @@ func (a *agent) takePendingForOffer(sessionID, controllerID string) ([]protocol.
 		permissions = protocol.ShellOnlyPermissions()
 	} else if pending.sessionKind == protocol.SessionKindFiles {
 		permissions = protocol.FilesOnlyPermissions()
+	} else if pending.sessionKind == protocol.SessionKindPortForward {
+		permissions = protocol.PortForwardOnlyPermissions()
 	} else {
 		permissions = sanitizeClipboardFilesPermission(pending.permissions.OrAllWhenEmpty())
 	}

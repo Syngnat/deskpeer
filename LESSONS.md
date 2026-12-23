@@ -2004,5 +2004,64 @@
 - **Seen**：1×（2026-12-23；关联 `L-099`、`L-165`、`L-166`、`L-170`）
 - **正确做法**：跨端编解码器可用性必须端到端验证底层 WebRTC 工厂是否真有对应平台解码器实现；一切存在深内部输入 FIFO 的软件编码器均须用输出闭环在途帧信用闸门做背压封顶，把丢帧留在采集覆盖槽而非编码器队列内部。
 
+### L-203 未登录远控严禁让主窗 60fps 装饰动画与软编默认 AV1 叠伤帧率，且免登录远控码必须与登录态对齐 ICE/NAT/TURN 路径
+
+- **规则**：
+  1. **远控会话活跃期间（控制端 `len(a.sessions) > 0 || a.session != nil` 或被控端 `a.hostSessionActive`），主窗口 12T 装饰性 60fps `AnimationFrameRate(60)`（`quickCodeOpticalBridge`、`opticalCorridor`、`miniOpticalBridge`）与被控态 1 Hz 远控码倒计时整窗重建必须立即暂停，会话结束后恢复**：控制端未登录默认停留在 `12T + navQuickConnect`，被控端手动审批也会主动弹出主窗在被采集桌面顶层；后台 60fps 持续重绘会在控制端与 `sessionWin` 争抢 MyGo 共享主 UI 线程和 GPU 合成器，在被控端更会迫使 DXGI/ScreenCaptureKit 在静态桌面上每秒采集编码 60 帧脏画面。
+  2. **出厂默认 `DefaultCodec = "av1"`（`!explicit`）在对方不支持硬件 AV1 编码或本端不支持硬件 AV1 解码（会丢失 Route B 零拷贝直显）时，首帧建链必须自动优先协商双方均支持硬件加速的 `HEVC` / `H.264`（不覆盖持久化的 `accountPrefs.DefaultCodec`）**：显式选择 AV1（`CodecExplicitlySet`）继续 100% 尊重；同时 `HostVideoStats` 检测到软编 AV1 启动过载或帧率饥饿（`PipeDropped > 0` 或活跃运动态 `EncodeFPS < TargetFPS*0.65`）时，主界面必须自动弹出一次一键切 HEVC 提示。
+  3. **免登录远控码（`share-only` / `guest`）必须与登录态保持同等 ICE / NAT / TURN 能力**：服务端 `/api/v1/share/ice` 在存在唯一已登录会话对端时须复用对端的 Custom ICE（匿名访客仍保持官方 ICE）；`internal/agentapp/share.go` 的 `runShareOnly` 必须配齐带缓冲的 `unattendedSem`（防 `dispatchRequest` 阻塞信令循环）、`HelloPayload.AppVersion` 与重连/保活 `keepNATProbeWarm(connCtx)`；桌面端 `refreshTURNNodesAsync` 在 `a.guestMode` 清空后须通过 `activeICEClient()` 回退到活跃会话的 `guestClient`。
+- **原因**：2026-12-23 用户反馈“DeskPeer 不登录直接远控会非常卡，登录之后远控就不卡”。逐层源码与状态机审计证实这不是单点网络限速，而是四重叠加差异：（1）未登录默认主题为 12T 且只能走 `navQuickConnect`（被控人工同意还弹出主窗），登录态常同步到 N4/极简或 `navFleet` 且走静默无人值守，导致 12T 60fps 光桥动画与 1 Hz 倒计时只在未登录态持续打满主窗重绘和被控桌面采集；（2）未登录出厂默认 `"av1"` 叠加 `14e9db1e` 移除被控端强制降级后，在 RTX 20/30、GTX、老 Intel/AMD 与全系 Apple Silicon 被控端或无硬解 AV1 控制端上直接落入 CPU `libsvtav1` 软编 + 软解，而登录后云端同步了用户已保存的 `"hevc"`/`"h264"`；（3）服务端 `handleShareICE` 忽略已登录控制端的自定义 ICE，且 `runShareOnly` 缺失 NAT 定时保活、`unattendedSem` 与版本号；（4）控制端进入访客会话后清空 `a.guestMode`/`a.guestClient`，使 `refreshTURNNodesAsync` 在活跃访客会话中失效。
+- **证据**：2026-12-23 用户实机反馈与五项回归测试（其中四项在旧代码均 RED 复现，修复后全带 `-race` GREEN）：`TestUnloggedBackgroundOpticalAnimationPausesDuringActiveRemoteSession`（旧代码 12T 主窗在活跃控制/被控会话下持续 60fps 重绘）、`TestUnloggedDefaultAV1PrefersHostHardwareHEVCWithoutClobberingExplicitAV1`（旧代码未登录默认 AV1 对软编 AV1 被控端选 `av1` 而非硬编 `hevc`）、`TestActiveGuestSessionCanProbeTURNNodes`（旧代码活跃访客会话忽略 `guestClient` 致 ICE 探测 0 次）、`TestHandleShareICEUsesSignedInPeerCustomICE`（旧代码返回 `turn.syngnat.top` 而非对端自定义 TURN）以及 `TestShareOnlyAgentParityForUnattendedSemAndHelloVersion`。
+- **Seen**：1×（2026-12-23；关联 `L-028`、`L-095`、`L-097`、`L-199`）
+- **正确做法**：任何常驻主窗装饰性高帧率动画或定时刷新均须绑定“无活跃远控会话（控制/被控）”门控；所有默认媒体参数须区分“出厂默认值”与“用户显式选择”，避免未登录首次体验误入软编/软解；`share-only` 与登录态共用 Agent 初始化和信令/NAT 保活辅助函数，杜绝双路径漂移。
+
+### L-204 端口转发策略必须 fail-closed 并即时回收既有监听，模态框必须按窗口 owner 唯一渲染并纳入输入/遮挡门控
+
+- **规则**：
+  1. **宿主策略读取/解码失败必须 fail-closed**：`host-policy.json` 损坏、权限异常或无法解析活动控制台用户文件时，端口转发必须按「总开关关闭 + loopback-only」处理，不得回退到 `DefaultPolicy()` 的默认开启；策略 watcher 必须经 `hostsession.LoadPolicy`（含 Windows 活动用户 FS 权限）检测变化并调用 `Mux.ApplyHostPolicy` 立即关闭不再符合策略的反向监听、重发 Hello capabilities。新 `CtrlOpen` 在 DNS 解析后与拨号完成后都要按最新策略二次校验，远端反向监听建立前后也要校验绑定地址。
+  2. **并发限额与规则同步必须有显式预占和串行化**：控制消息 goroutine 以信号量封顶；入站 `CtrlOpen` 先在锁内预占 `pendingIncomingOpens` 并在插入前二次校验 `MaxStreams`；反向监听由 `hostListenMu` 串行校验 `MaxListeners`/同规则替换；`SyncRules` 以 `syncMu` 串行化并丢弃过期请求，`CtrlListenReq` 发送失败必须删除 `reverseRules` 条目以允许后续重试。权限撤销只临时关闭 Mux，重新授权须能在既有 DataChannel 上重建 Mux；仅 session 真正关闭才永久置 `pfClosed`。
+  3. **端口转发模态框必须按 `main` / `session:<id>` owner 唯一归属**：N4 主窗、12T/Minimal 主窗与会话窗只能渲染匹配 owner 的模态框；旧会话工具栏不得再以 `main` 打开导致本会话看不到窗口或误杀新通道 Mux。模态框打开时 `pfUI.openAtomic` 必须同时门控 Win 键拦截、屏幕锁定/弹层判定、全屏 chrome 保持与原生视频直显遮挡；宿主开关必须在 12T / Minimal / N4 跨平台安全设置卡片中可见，而不是藏在 Windows Service 卡片内。
+- **原因**：端口转发原先只要策略文件读失败就 `DefaultPolicy()` 回退为开启（fail-open），且策略热更新只改文件不通知活跃会话，已存在的 `0.0.0.0` 反向监听不会随「仅允许 `127.0.0.1`」关闭；并发 `CtrlOpen` 在拨号完成前不占名额可突破 `MaxStreams`，`SyncRules` 无串行化会泄漏被删除规则的本地监听器。桌面端另有多窗口共享全局 `pfUI` 导致同一模态框双窗渲染/串设备、会话工具栏以 `main` owner 打开后在会话窗不可见，以及模态框聚焦期间 Win 键/全屏状态未让位。DNS 分支还漏检 `0.0.0.0`/`::` 通配解析结果。
+- **证据**：2026-12-23 对 agy 遗留工作区（会话 `edd4c6fa-5ff9-4e49-9e04-d0250d2175b3`）CR 报告中的 16 项问题（2 Blocker / 12 Warning / 2 Suggestion），其中端口转发占 13 项；修复后新增并通过 `TestResolveAndValidateDialTargetRejectsUnspecifiedLiteralAndDNS`、`TestApplyHostPolicyClosesDisallowedReverseListeners`、`TestHostIncomingOpenLimitReservesPendingSlots`、`TestHostListenLimitAndReplacement`、`TestSyncRulesRetriesReverseListenAfterSendFailure`、`TestSyncRulesSerializesAndReleasesDeletedForwardListener`、`TestHostPolicyLoadFailureFailsClosed`、`TestHostPolicyWatcherRefreshesActiveMuxCaps`、`TestHostPermissionsRevokeAndRegrantRestoresPortForwardMux`、`TestTrustedAttendedPortForwardUsesLocalApproval`、`TestPortForwardModalOwnerIsolationAcrossMainAndSessionWindows`、`TestPortForwardModalClosesWhenSessionTabSwitchesOrCloses`、`TestPortForwardModalGuardsSessionInputAndChrome`、`TestPortForwardHostSettingsVisibleOutsideWindows` 与 `TestPortForwardManagerTunnelTeardownAndDuplicateGuard`/`TestFinalizeStandaloneTunnelClearsMuxAndState`。
+- **Seen**：1×（2026-12-23；关联 `L-006`、`L-028`、`L-029`、`L-097`）
+- **正确做法**：新增任何本地策略/监听型功能前先定义 fail-closed 默认值与热更新回收路径；所有检查-使用竞态都用锁内预占 + 插入前复验 + 串行化；跨窗口模态框必须显式携带 owner，并把“弹窗打开”接入所有输入拦截、全屏与原生直显遮挡判定。
+
+### L-205 账号默认编解码的显式标志必须原子化并由同步/重置统一派生，AV1 软编饥饿检测不得漏掉 5–9 fps 或误伤 VP9
+
+- **规则**：
+  1. **`CodecExplicitlySet` 只能由 UI 之外的并发读路径读取 `atomic.Bool`**：`selectInitialSessionCodec` 运行在信令/握手 goroutine，禁止直接读取 UI 所有的 `localPrefs.CodecExplicitlySet`；`initLocalUIPrefs`、`applyAccountPreferences`、`applyVideoCodecChoice` 与回退路径必须同步更新原子值。
+  2. **显式 AV1 标志必须随账号同步/重置维护**：既然当前出厂默认编解码是 `hevc`，只要当前账号偏好 `DefaultCodec == "av1"` 就应视为显式选择（包括同值同步到另一台设备、账号偏好推送与服务端回执）；`Reset Defaults` 回到 `hevc` 时必须清除该标志。不得仅靠新旧 `DefaultCodec` 值差异推断而漏掉“本地已是 `av1`、服务端也返回 `av1`”的跨设备同步场景。
+  3. **软件 AV1 饥饿检测必须只识别 AV1 软件编码器并覆盖 5–9 fps**：`isSoftwareAV1EncoderName` 仅匹配 `libsvtav1`/`libaom-av1`（不得把 `libvpx-vp9`/`libvpx` 当 AV1）；`isSoftwareAV1Starving` 在 `TargetFPS >= 30` 时对 `PipeDropped > 0` 的低帧率、`CaptureFPS >= 10` 但仍低于 `65%` 目标帧率、以及 `4–9 fps` 严重低帧率均触发提示，`0 fps` 静态桌面不误报；启动提示检查不得被 VP9 软编消耗。
+- **原因**：`selectInitialSessionCodec` 在握手 goroutine 直接读 `localPrefs.CodecExplicitlySet`，与 UI 的 `applyVideoCodecChoice` 写入构成 Go race；账号同步只比较 codec 值是否变化，导致设备 B 本地同为 `av1` 但标志仍为 false 时把用户显式 AV1 当默认值强制降级。旧 `isSoftwareAV1Starving` 要求 `EncodeFPS >= 10`，4K60 软编 AV1 掉到 5–9 fps 且 `PipeDropped == 0` 时完全不提示；同时旧 `isSoftwareEncoderName` 把 `libvpx-vp9` 当软件 AV1，让 VP9 会话提前消耗一次启动检查。
+- **证据**：2026-12-23 同一次 agy 工作区 CR 的 Warning 13–14 与 Suggestion 15；新增并通过 `TestSelectInitialCodecUsesAtomicExplicitFlag`、`TestApplyAccountPreferencesSyncsExplicitCodecFlag`、`TestSoftwareAV1StarvationThresholdsAndEncoderClassification`（含 `libvpx-vp9`/`libvpx` 不触发、静态 `0 fps` 不误报、`8/60 fps` 触发及 `CaptureFPS=30` 低编码触发），并在 `TestHostPolicyWatcherRefreshesActiveMuxCaps` 等回归中保持原 `HostVideoStats` 诊断行为。
+- **Seen**：1×（2026-12-23；关联 `L-165`、`L-202`、`L-203`）
+- **正确做法**：跨 goroutine 读取的用户偏好一律用原子快照；显式标志必须由最终生效的账号值派生而非仅由差异推断，并在重置/回退/同步/启动四条路径统一维护；编解码器检测用白名单精确匹配并补低帧率、静态桌面和兄弟编码器反例测试。
+
+### L-206 iOS 软件解码 I420 帧的转换与纹理上传不得在 MTKView 主线程绘制路径执行，必须经三缓冲槽在后台队列上传并延迟到 GPU 完成后复用
+
+- **规则**：
+  1. **iOS `ZoomableMetalVideoView.draw(in:)` 只允许做轻量命令编码与呈现，禁止调用 `frame.buffer.toI420()`、`MTLTexture.replace(...)` 或任何整帧 CPU 拷贝**：WebRTC `RTCDefaultVideoDecoderFactory` 的 VP9/VP8 解码器（`RTCVideoDecoderVP9`/`RTCVideoDecoderVP8`）输出 CPU `RTCI420Buffer`，而 AV1/HEVC 硬件解码输出 `RTCCVPixelBuffer` NV12 并走 `CVMetalTextureCache` 零拷贝；VP9 若把 I420 转换与 Y/U/V 三平面上传塞进逐帧主线程 `draw`，在 1080p60/2K/4K 下会持续占满主线程，让 SwiftUI 按钮点击、`openSystemIme()` 和锁屏「呼出密码框」看起来完全无响应。
+  2. **软件帧必须由 `SoftwareFrameUploader` 在独立串行队列上传到三缓冲 `SoftwareFrameUploadRing` 槽位，并合并过期帧**：`renderFrame` 只更新待上传最新帧与序号；上传队列取 `toI420()` 并写入当前空闲槽，发布后立即切 `latestFrame` 并调度主线程轻量绘制。三槽全部被在途 GPU 绘制占用时最多在 `NSCondition` 上等待 50 ms 后丢弃当前帧，由后续帧覆盖，绝不在主线程等待或拷贝；不得用 `DispatchSemaphore` 统计槽位，否则 uploader/view 在仍有 active 槽时析构会触发 libdispatch `Disposal of a semaphore that is in use` 崩溃。
+  3. **槽位生命周期必须等 `MTLCommandBuffer` 完成后再释放**：正在显示或被缩放/平移重复绘制的软件槽通过 `retainForDraw` 计数；被新软件帧替换或切换到硬件 NV12 帧时只标记 retired，等最后一个 command buffer 完成回调 `releaseAfterDraw` 后才允许重新上传，禁止复用仍被 GPU 采样的 `MTLTexture` 造成花屏/阻塞。
+- **原因**：2026-12-23 用户反馈「iOS 控制 MacBook，VP9 时点呼出密码框没反应，换成 AV1 或其他编码就正常」。核查确认 iOS 默认走 WebRTC 软件 VP9，`ZoomableMetalVideoView.draw(in:)` 每帧在主线程执行 `frame.buffer.toI420()` 与三张共享纹理 `replace`，且反复覆盖同一组纹理；硬件 AV1/HEVC 走零拷贝 NV12 路径无此拷贝，因此只有 VP9 出现主线程饥饿（按钮/输入法焦点无法及时处理）。
+- **证据**：2026-12-23 代码路径对照 `ios/DeskPeerApp/Session/ZoomableMetalVideoView.swift`、`SoftwareFrameUploader.swift`、上游 `RTCDefaultVideoDecoderFactory.m`（VP9 返回软件 `RTCVideoDecoderVP9`）与 `ZoomableMetalVideoView` 原 `draw(in:)` 的 `toI420`+`uploadI420Textures`；新增 `internal/repoguard/ios_video_render_test.go` 的 `TestIOSSoftwareVideoFramesUploadOffMainThread`（base 代码 FAIL：`draw(in:)` 含 `toI420(` 与 `uploadI420Textures`，缺少后台上传路径；修复后 PASS），新增 iOS Core `testSoftwareFrameUploadRingRetiresSlotsUntilGPUFinishes` 与 `DeskPeerCoreVerify` 槽位退休断言，并用 Swift 5.10 桩环境（含 TSan）实测 `SoftwareFrameUploader` 的慢上传不归零、`invalidate(through:)` 只丢弃旧序号并保留更新待上传帧、乱序提交拒绝、暂停恢复、槽位耗尽背压、GPU 完成回收与析构无崩溃；本机为 Windows，尚未进行 iOS 真机回归。
+- **Seen**：1×（2026-12-23；关联 `L-202`）
+- **正确做法**：所有移动端视频渲染路径都按输出缓冲类型分流：`CVPixelBuffer` NV12 继续零拷贝；任何 CPU `I420`/需要 `toI420()` 的帧必须先在后台串行上传队列写入环形纹理槽，再在主线程只做 Metal 命令编码；新增渲染器时补源码守卫防止主线程拷贝回潮，并在真机核对高分辨率 VP9 下按钮/输入法响应。
+
+### L-207 依赖真实宿主环境的测试必须显式桩定或按平台隔离，禁止锁屏态与符号链接权限制造 Windows 假红
+
+- **规则**：凡通过 `liveSession.startHostPresence()` 验证自动隐私幕布启用、失败审计或结束清理的测试，必须在用例内显式将 `sessionLockedCheckFn` 与 `hostScreenLockedFn` 桩为期望状态，并用 `t.Cleanup` 恢复；只有锁屏延迟启用路径才桩为 `true`，其余自动启用用例统一桩为 `false`。Windows 宿主上的 JVM 单元测试不得假设无法创建符号链接；仅面向 Unix/macOS 的符号链接断言必须用 `File.separatorChar == '/'` 守卫。
+- **原因**：2026-12-23 本地 Windows 会话进入锁屏后，`winlock.IsSessionLocked` 返回 `true`，`startHostPresence` 按设计把隐私幕布标记为延迟启用；5 个未桩定主机锁屏态的自动启用测试因此失败（`expected curtain active ... active=false calls=0`）。同日 Android 单元测试在开启开发者模式的 Windows 宿主成功创建符号链接，进入本应仅面向 Unix/macOS 的断言后因 JVM 路径规范化行为差异失败；两者都与本次业务回归无关，但会让锁屏或具备符号链接权限的开发机/runner 出现假红。
+- **证据**：2026-12-23 修复前 `bash tools/verify-local.sh repoguard go android` 在 `internal/agentapp` 失败 5 项、Android `FileManagerControllerTest.localizedErrorResolverAndCanonicalProtectedPathsWork` 失败 1 项；新增 `stubHostUnlockedForTest` 与 Unix 符号链接平台守卫后，`internal/agentapp` 全量、`FileManagerControllerTest` 单测与完整 Android 359 项单测 + `lintDebug` + `assembleDebug` + `assembleDebugAndroidTest` 全部 PASS。
+- **Seen**：1×（2026-12-23；关联 `L-108`、`L-206`）
+- **正确做法**：涉及真实桌面会话状态（锁屏、前台窗口、输入法焦点、显示器拓扑）的单元测试一律通过包级探测函数注入确定值，禁止让测试结果依赖开发机/runner 当时的 Windows 会话状态。
+
+### L-208 端口转发测试必须在连接收尾与异步记账完成后再断言流量指标，禁止客户端刚读完即立即快照
+
+- **规则**：`Mux` 的 `muxToTCPLoop` 在 `writeAll` 返回后才累加 `BytesRecv`，`closeLocal` 在双端 EOF/关闭后才递减 `ActiveConns`；涉及转发吞吐或连接数的测试在客户端 `ReadFull`/`wg.Wait()` 返回后不得立即断言 `SnapshotStats()`，必须通过带超时的轮询等待 `ActiveConns == 0` 且 `TotalConns`/`BytesSent`/`BytesRecv` 达到期望，再断言收敛结果。
+- **原因**：客户端从本机 socket 读到对端写入的 hash 时，转发 goroutine 可能刚执行完 `writeAll`、尚未完成计数器加锁自增；`go test -race` 放慢调度后该窗口被放大，客户端 `wg.Wait()` 后立即快照会看到 `ActiveConns:1`、`BytesRecv` 少最后一次响应，造成与业务正确性无关的偶发失败。
+- **证据**：2026-12-23 Docker `golang:1.27.3` 执行 `go test -race ./internal/portforward ...` 时 `TestForwardBannerLargeTransferAndHalfClose` FAIL：`ActiveConns:1 TotalConns:3 BytesSent:4719003 BytesRecv:130`（要求 `>=162`）；新增 `waitForRuleStats` 等待连接收尾与计数收敛后，`go test -race -count=5 -run TestForwardBannerLargeTransferAndHalfClose` 连续 5 次 PASS，且 `internal/portforward`、`protocol`、`session`、`hostsession`、`consent`、`server`、`agentapp` 全部 `-race` PASS。
+- **Seen**：1×（2026-12-23；关联 `L-108`、`L-204`）
+- **正确做法**：异步转发测试以服务端收尾状态（`ActiveConns == 0`）作为计数完整性的同步点，用 5s 上限与 10ms 轮询容忍调度抖动，不通过降低字节阈值或去掉 `-race` 掩盖问题。
 
 

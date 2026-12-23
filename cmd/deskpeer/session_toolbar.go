@@ -12,6 +12,7 @@ import (
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/audio"
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
@@ -733,143 +734,143 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 		ui.Scroll(c).WidthPercent(100).MaxHeight(maxH).Children(func() {
 			ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
 				tText(c, "Quick actions").FontSize(11).FontWeight(700).TextColor(p.TextMuted)
-		ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-			allWindowsSub := "View and switch all open remote windows."
-			showDesktopSub := "Minimize open windows to reveal the remote desktop."
-			cadSub := "Send system security attention sequence to remote PC."
-			revealSub := "Wake the lock screen and press Enter to reveal the password field."
-			canKey := cs.inputAllowed("key")
-			if !access.Keyboard {
-				allWindowsSub = "Permission off"
-				showDesktopSub = "Permission off"
-				cadSub = "Permission off"
-				revealSub = "Permission off"
-			} else if cs.localViewOnly.Load() {
-				allWindowsSub = "View only"
-				showDesktopSub = "View only"
-				cadSub = "View only"
-				revealSub = "View only"
-			}
-			if cs.shouldShowRemoteScreenLockBanner() {
-				sessionPopoverActionRow(
-					c, p, keySVG, "Show password box", revealSub,
-					remoteSystemActionHint(cs.targetPlatform, protocol.SystemActionRevealPasswordPrompt),
-					!canKey,
-					func() {
-						cs.actionsPopoverOpen = false
-						cs.sendRevealPasswordPrompt()
-					},
-				)
-			}
-			sessionPopoverActionRow(
-				c, p, allWindowsSVG, "Show All Windows", allWindowsSub,
-				remoteSystemActionHint(cs.targetPlatform, protocol.SystemActionShowAllWindows),
-				!canKey,
-				func() {
-					cs.actionsPopoverOpen = false
-					cs.sendShowAllWindows()
-				},
-			)
-			sessionPopoverActionRow(
-				c, p, showDesktopSVG, "Show Desktop", showDesktopSub,
-				remoteSystemActionHint(cs.targetPlatform, protocol.SystemActionShowDesktop),
-				!canKey,
-				func() {
-					cs.actionsPopoverOpen = false
-					cs.sendShowDesktop()
-				},
-			)
-			sessionPopoverActionRow(
-				c, p, shieldSVG, "Send Ctrl+Alt+Del", cadSub,
-				shortcutHintLabel(scPrefs, shortcutSendCtrlAltDel),
-				!canKey,
-				func() {
-					cs.actionsPopoverOpen = false
-					cs.sendCtrlAltDel()
-				},
-			)
-			sessionPopoverActionRow(
-				c, p, monitorSVG, "Toggle Full Screen", "",
-				shortcutHintLabel(scPrefs, shortcutToggleFullscreen),
-				false,
-				func() {
-					cs.actionsPopoverOpen = false
-					cs.executeSessionShortcut(shortcutToggleFullscreen)
-				},
-			)
-		})
-		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-		tText(c, "Input options").FontSize(11).FontWeight(700).TextColor(p.TextMuted)
-		ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-			sessionPopoverToggleRow(
-				c, p, "Local cursor", "Show the local pointer over the remote screen when the remote cursor is hidden.",
-				shortcutHintLabel(scPrefs, shortcutToggleLocalCursor),
-				cs.showLocalCursor, false,
-				cs.toggleLocalCursor,
-			)
-			if runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl {
-				sessionPopoverToggleRow(
-					c, p, "Cmd↔Ctrl", "Swap Command and Control keys across macOS and Windows/Linux.",
-					"",
-					cs.swapCmdCtrl, false,
-					cs.toggleSwapCmdCtrl,
-				)
-			}
-			sessionPopoverToggleRow(
-				c, p, "Remote IME", "Forward keys directly to the remote input method for native inline composition.",
-				"",
-				cs.useRemoteIME(), false,
-				func() {
-					cs.setRemoteIME(!cs.useRemoteIME())
-				},
-			)
-			if cs.app != nil && cs.app.canRequestAddGuestSession(cs) {
-				addLbl := "Add to My devices"
-				if cs.app.grantRequestBusy {
-					addLbl = "Waiting for host…"
-				}
-				primaryButton(c, p, addLbl, icons.SVG(icons.Plus), cs.app.grantRequestBusy, func() {
-					tok := ""
-					if cs.guestClient != nil {
-						tok = cs.guestClient.AccessToken()
-					}
-					cs.closeAllSessionPopovers()
-					cs.app.requestAddExternalGrant(cs.targetID, cs.targetName, tok, cs.showSessionToast)
-				}).WidthPercent(100).Height(32)
-				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-			}
-			isSessionScope := cs.app != nil && cs.app.autoLockScope() == autoLockScopeSession
-			lockSub := "Global mode: syncs to Settings and all sessions."
-			if !access.Keyboard {
-				lockSub = "Permission off"
-			} else if isSessionScope {
-				lockSub = "This session only: locks remote screen on disconnect."
-			}
-			sessionPopoverToggleRow(
-				c, p, "Auto-lock on disconnect", lockSub,
-				"",
-				access.Keyboard && cs.lockOnDisconnect.Load(), !access.Keyboard,
-				cs.toggleLockOnDisconnect,
-			)
-			if cs.app != nil {
-				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-					globalBtn := filterChip(c, p, "Global", !isSessionScope, func() {
-						if access.Keyboard {
-							cs.app.setAutoLockScope(autoLockScopeGlobal, cs)
-						}
-					}).Grow(1)
-					sessionBtn := filterChip(c, p, "This session", isSessionScope, func() {
-						if access.Keyboard {
-							cs.app.setAutoLockScope(autoLockScopeSession, cs)
-						}
-					}).Grow(1)
+				ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+					allWindowsSub := "View and switch all open remote windows."
+					showDesktopSub := "Minimize open windows to reveal the remote desktop."
+					cadSub := "Send system security attention sequence to remote PC."
+					revealSub := "Wake the lock screen and press Enter to reveal the password field."
+					canKey := cs.inputAllowed("key")
 					if !access.Keyboard {
-						globalBtn.Disabled(true).Opacity(0.55)
-						sessionBtn.Disabled(true).Opacity(0.55)
+						allWindowsSub = "Permission off"
+						showDesktopSub = "Permission off"
+						cadSub = "Permission off"
+						revealSub = "Permission off"
+					} else if cs.localViewOnly.Load() {
+						allWindowsSub = "View only"
+						showDesktopSub = "View only"
+						cadSub = "View only"
+						revealSub = "View only"
+					}
+					if cs.shouldShowRemoteScreenLockBanner() {
+						sessionPopoverActionRow(
+							c, p, keySVG, "Show password box", revealSub,
+							remoteSystemActionHint(cs.targetPlatform, protocol.SystemActionRevealPasswordPrompt),
+							!canKey,
+							func() {
+								cs.actionsPopoverOpen = false
+								cs.sendRevealPasswordPrompt()
+							},
+						)
+					}
+					sessionPopoverActionRow(
+						c, p, allWindowsSVG, "Show All Windows", allWindowsSub,
+						remoteSystemActionHint(cs.targetPlatform, protocol.SystemActionShowAllWindows),
+						!canKey,
+						func() {
+							cs.actionsPopoverOpen = false
+							cs.sendShowAllWindows()
+						},
+					)
+					sessionPopoverActionRow(
+						c, p, showDesktopSVG, "Show Desktop", showDesktopSub,
+						remoteSystemActionHint(cs.targetPlatform, protocol.SystemActionShowDesktop),
+						!canKey,
+						func() {
+							cs.actionsPopoverOpen = false
+							cs.sendShowDesktop()
+						},
+					)
+					sessionPopoverActionRow(
+						c, p, shieldSVG, "Send Ctrl+Alt+Del", cadSub,
+						shortcutHintLabel(scPrefs, shortcutSendCtrlAltDel),
+						!canKey,
+						func() {
+							cs.actionsPopoverOpen = false
+							cs.sendCtrlAltDel()
+						},
+					)
+					sessionPopoverActionRow(
+						c, p, monitorSVG, "Toggle Full Screen", "",
+						shortcutHintLabel(scPrefs, shortcutToggleFullscreen),
+						false,
+						func() {
+							cs.actionsPopoverOpen = false
+							cs.executeSessionShortcut(shortcutToggleFullscreen)
+						},
+					)
+				})
+				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+				tText(c, "Input options").FontSize(11).FontWeight(700).TextColor(p.TextMuted)
+				ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+					sessionPopoverToggleRow(
+						c, p, "Local cursor", "Show the local pointer over the remote screen when the remote cursor is hidden.",
+						shortcutHintLabel(scPrefs, shortcutToggleLocalCursor),
+						cs.showLocalCursor, false,
+						cs.toggleLocalCursor,
+					)
+					if runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl {
+						sessionPopoverToggleRow(
+							c, p, "Cmd↔Ctrl", "Swap Command and Control keys across macOS and Windows/Linux.",
+							"",
+							cs.swapCmdCtrl, false,
+							cs.toggleSwapCmdCtrl,
+						)
+					}
+					sessionPopoverToggleRow(
+						c, p, "Remote IME", "Forward keys directly to the remote input method for native inline composition.",
+						"",
+						cs.useRemoteIME(), false,
+						func() {
+							cs.setRemoteIME(!cs.useRemoteIME())
+						},
+					)
+					if cs.app != nil && cs.app.canRequestAddGuestSession(cs) {
+						addLbl := "Add to My devices"
+						if cs.app.grantRequestBusy {
+							addLbl = "Waiting for host…"
+						}
+						primaryButton(c, p, addLbl, icons.SVG(icons.Plus), cs.app.grantRequestBusy, func() {
+							tok := ""
+							if cs.guestClient != nil {
+								tok = cs.guestClient.AccessToken()
+							}
+							cs.closeAllSessionPopovers()
+							cs.app.requestAddExternalGrant(cs.targetID, cs.targetName, tok, cs.showSessionToast)
+						}).WidthPercent(100).Height(32)
+						ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+					}
+					isSessionScope := cs.app != nil && cs.app.autoLockScope() == autoLockScopeSession
+					lockSub := "Global mode: syncs to Settings and all sessions."
+					if !access.Keyboard {
+						lockSub = "Permission off"
+					} else if isSessionScope {
+						lockSub = "This session only: locks remote screen on disconnect."
+					}
+					sessionPopoverToggleRow(
+						c, p, "Auto-lock on disconnect", lockSub,
+						"",
+						access.Keyboard && cs.lockOnDisconnect.Load(), !access.Keyboard,
+						cs.toggleLockOnDisconnect,
+					)
+					if cs.app != nil {
+						ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+							globalBtn := filterChip(c, p, "Global", !isSessionScope, func() {
+								if access.Keyboard {
+									cs.app.setAutoLockScope(autoLockScopeGlobal, cs)
+								}
+							}).Grow(1)
+							sessionBtn := filterChip(c, p, "This session", isSessionScope, func() {
+								if access.Keyboard {
+									cs.app.setAutoLockScope(autoLockScopeSession, cs)
+								}
+							}).Grow(1)
+							if !access.Keyboard {
+								globalBtn.Disabled(true).Opacity(0.55)
+								sessionBtn.Disabled(true).Opacity(0.55)
+							}
+						})
 					}
 				})
-			}
-		})
 			})
 		})
 	})
@@ -1005,6 +1006,32 @@ func (a *app) render12TSessionControls(c *ui.Context, p palette, cs *controllerS
 					cs.toggleFileManager()
 				},
 			), filesTip)
+
+			pfLabel := ""
+			if mgr := a.portForwardManagerIfCreated(); mgr != nil {
+				if active := mgr.activeRuleCountForDevice(cs.targetID); active > 0 {
+					pfLabel = fmt.Sprintf("%d", active)
+				}
+			}
+			pfOwner := a.sessionPortForwardOwner(cs)
+			pfModalActive := a.pfUI.open && a.portForwardModalOwner() == pfOwner && a.pfUI.deviceID == cs.targetID
+			a.sessionChromeTooltip(c, p, cs, sessionCompactPillButton(
+				c, p, icons.SVG(icons.PortForward), pfLabel, "Port forwarding", false, pfModalActive, false, !access.PortForward,
+				func() {
+					cs.closeAllSessionPopovers()
+					if dev, ok := a.selectedDeviceByID(cs.targetID); ok {
+						a.openPortForwardModalWithOwner(dev, pfOwner)
+					} else {
+						a.openPortForwardModalWithOwner(client.Device{
+							ID:       cs.targetID,
+							Name:     cs.targetName,
+							Platform: cs.targetPlatform,
+							Online:   true,
+							Role:     "target",
+						}, pfOwner)
+					}
+				},
+			), tr("Port forwarding"))
 
 			ui.Box(c).Width(1).Height(15).Background(p.Border).Shrink(0)
 

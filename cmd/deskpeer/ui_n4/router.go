@@ -8,6 +8,7 @@ import (
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/auth"
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/devices"
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/host"
+	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/portforward"
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/remotecode"
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/session"
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/settings"
@@ -69,6 +70,9 @@ func RenderMainWindow(c *ui.Context, st uibridge.AppState, rawActions uibridge.A
 			updater.RenderMacInstallModal(c, tok, st.MacInstall, act, reduceMotion)
 			host.RenderOnboardingModal(c, tok, st, act, reduceMotion)
 			host.RenderAddExternalModal(c, tok, st, act, reduceMotion)
+			if st.PortForward.Owner == "" || st.PortForward.Owner == "main" {
+				portforward.RenderModal(c, tok, st.PortForward, act.PortForward, act.Translate, reduceMotion)
+			}
 			updater.RenderDrawer(c, tok, st.Update, act, reduceMotion)
 		}
 		if st.ToastText != "" {
@@ -113,10 +117,17 @@ func RenderHostOverlay(c *ui.Context, st uibridge.HostState, dark, highContrast,
 }
 
 // RenderSessionWindow draws the standalone D07–D08 remote session window around the shared native video canvas.
-func RenderSessionWindow(c *ui.Context, st uibridge.SessionState, act uibridge.SessionActions, renderVideoStage func()) {
+func RenderSessionWindow(c *ui.Context, st uibridge.SessionState, rawAct uibridge.SessionActions, renderVideoStage func()) {
+	act := rawAct.Safe()
 	tok := styles.Resolve(st.Dark, st.HighContrast)
+	reduceMotion := st.ReduceMotion || c.Preferences().ReduceMotion
 	ui.Themed(c, styles.UITheme(tok, c.Preferences())).Fill().Background(tok.ColorCanvasBG).Children(func() {
 		session.RenderWindow(c, st, act, renderVideoStage)
+		kit.OverlayHost(c, func() {
+			if st.PortForward.Owner == "session:"+st.SessionID {
+				portforward.RenderModal(c, tok, st.PortForward, act.PortForward, act.Translate, reduceMotion)
+			}
+		})
 	})
 }
 

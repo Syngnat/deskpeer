@@ -226,7 +226,7 @@ func (t *hostVideoStatsTracker) TeardownSummary(now time.Time) (protocol.HostVid
 }
 
 func (s *liveSession) sendHostVideoStats(stats protocol.HostVideoStats) {
-	if s == nil || s.headless || s.agentOnly || s.shellOnly || s.filesOnly {
+	if s == nil || s.headless || s.agentOnly || s.shellOnly || s.filesOnly || s.portForwardOnly {
 		return
 	}
 	control := s.controlChannel()

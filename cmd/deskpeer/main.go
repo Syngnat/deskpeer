@@ -166,6 +166,7 @@ type app struct {
 	fixedCodeCopySeq           uint64
 	hostSession                hostsession.State
 	hostSessionActive          bool
+	hostSessionActiveAtomic    atomic.Bool
 	hostSessionDisconnecting   bool
 	hostSessionOverlayHiddenID string
 	hostSessionWin             *mygo.Window
@@ -187,6 +188,7 @@ type app struct {
 	// 12T Theme, Account Sync & Workbench State
 	localPrefs                     LocalUIPrefs
 	accountPrefs                   client.AccountPreferences
+	codecExplicitlySet             atomic.Bool
 	availablePresets               []client.ThemePresetDescriptor
 	accountSyncMu                  sync.Mutex
 	signalMux                      *accountSignalMux
@@ -263,7 +265,12 @@ type app struct {
 	hostShieldExpanded             bool
 	hostPrivacyCurtain             bool
 	hostAutoUnlock                 bool
+	hostPortForwardEnabled         bool
+	hostPortForwardLoopbackOnly    bool
 	hostDefaultShell               string
+	pfMgrMu                        sync.Mutex
+	pfMgr                          atomic.Pointer[portForwardManager]
+	pfUI                           portForwardUIState
 	hostShells                     []protocol.ShellProfile
 	unlockPassword                 string
 	showUnlockPassword             bool
@@ -589,6 +596,7 @@ func (a *app) view(c *ui.Context) {
 		a.macInstallPromptModal(c, p)
 		a.onboardingGuideModal(c, p)
 		a.addExternalDeviceModal(c, p)
+		a.portForwardModal(c, p)
 		a.updateDrawerView(c, p)
 		a.toastOverlay(c, p)
 	})
@@ -898,6 +906,7 @@ func (a *app) signOut() {
 		}
 	}(c, access, refresh, svcSess, hasSvcSess)
 	a.user = client.User{}
+	a.closeAllPortForwards()
 	a.closeAllSessions()
 	a.stopAccountSync()
 	a.stopManagedAgent()
@@ -1222,6 +1231,7 @@ func (a *app) shutdown() {
 	a.quitting.Store(true)
 	a.shutdownOnce.Do(func() {
 		a.flushPendingSidebarWidth()
+		a.closeAllPortForwards()
 		a.closeAllSessions()
 		a.stopAccountSync()
 		a.cancelQRPolling()

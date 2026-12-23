@@ -755,6 +755,11 @@ func deviceMoreButton(c *ui.Context, a *app, p palette, device client.Device) {
 		ui.Icon(c, moreSVG).Size(15, 15).TextColor(p.TextMuted)
 	})
 	btn.PopoverMenuButton(func(m *ui.Menu) {
+		if isRemoteControllableDevice(device) && !isMobilePlatform(device.Platform) && !a.isLocalDevice(device) {
+			if m.Item(tr("Port forwarding")).Chosen() {
+				a.openPortForwardModal(device)
+			}
+		}
 		if m.Item(tr("Copy Device ID")).Chosen() {
 			a.copyDeviceID(device.ID)
 		}

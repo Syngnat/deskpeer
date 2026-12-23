@@ -19,6 +19,11 @@ func (cs *controllerSession) updateHostVideoStats(stats *protocol.HostVideoStats
 	if prev == nil || prev.Encoder != cp.Encoder {
 		cs.markUIStateDirty()
 	}
+	if isSoftwareAV1EncoderName(cp.Encoder) && !cs.codecPrompt.promptedOrDismissed.Load() {
+		if isSoftwareAV1Starving(&cp) || !cs.codecPrompt.startupChecked.Swap(true) {
+			cs.updateSessionUI(cs.maybeOpenSoftwareAV1Prompt)
+		}
+	}
 }
 
 func (cs *controllerSession) clearHostVideoStats() {

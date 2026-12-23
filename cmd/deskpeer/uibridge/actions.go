@@ -94,11 +94,12 @@ type Actions struct {
 	OpenSecuritySettings func()
 
 	// Settings / Host / Updater
-	Settings   SettingsActions
-	Host       HostActions
-	HostHealth HostHealthActions
-	Update     UpdateActions
-	MacInstall MacInstallActions
+	Settings    SettingsActions
+	Host        HostActions
+	HostHealth  HostHealthActions
+	Update      UpdateActions
+	MacInstall  MacInstallActions
+	PortForward PortForwardActions
 }
 
 func (a Actions) Translate(key string) string {
@@ -119,6 +120,7 @@ func (a Actions) Safe() Actions {
 	out.HostHealth = out.HostHealth.safe()
 	out.Update = out.Update.safe()
 	out.MacInstall = out.MacInstall.safe()
+	out.PortForward = out.PortForward.Safe()
 	return out
 }
 

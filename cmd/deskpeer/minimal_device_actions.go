@@ -84,6 +84,10 @@ func (a *app) minimalDeviceMenuRows(c *ui.Context, p palette, device client.Devi
 		a.connectViewOnly = false
 		a.connectWorkbenchDevice(device)
 	})
+	minimalMenuRowEnabled(c, p, icons.SVG(icons.PortForward), "Port forwarding", false, canStart, func() {
+		closeMenu()
+		a.openPortForwardModal(device)
+	})
 	if isWoLRelayDevice(device) {
 		a.minimalDeviceMenuNote(c, p, "WoL Gateway")
 	} else if !controllable {

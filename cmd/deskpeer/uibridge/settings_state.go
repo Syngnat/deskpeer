@@ -80,8 +80,10 @@ type SettingsState struct {
 	WinVDDInstalled         bool
 	WinVDDBundled           bool
 	WinVDDBusy              bool
-	HostAutoUnlock          bool
-	UnlockCredConfigured    bool
+	HostAutoUnlock              bool
+	HostPortForwardEnabled      bool
+	HostPortForwardLoopbackOnly bool
+	UnlockCredConfigured        bool
 	UnlockPasswordInput     string
 	ShowUnlockPassword      bool
 	UnlockCredError         string
@@ -142,8 +144,10 @@ type SettingsActions struct {
 	UninstallWinService       func()
 	InstallWinVDD             func()
 	UninstallWinVDD           func()
-	SetHostAutoUnlock         func(bool)
-	SetUnlockPasswordInput    func(string)
+	SetHostAutoUnlock              func(bool)
+	SetHostPortForwardEnabled      func(bool)
+	SetHostPortForwardLoopbackOnly func(bool)
+	SetUnlockPasswordInput         func(string)
 	SetShowUnlockPassword     func(bool)
 	SaveUnlockCredential      func()
 	ClearUnlockCredential     func()
@@ -248,6 +252,12 @@ func (a SettingsActions) safe() SettingsActions {
 	}
 	if out.SetHostAutoUnlock == nil {
 		out.SetHostAutoUnlock = func(bool) {}
+	}
+	if out.SetHostPortForwardEnabled == nil {
+		out.SetHostPortForwardEnabled = func(bool) {}
+	}
+	if out.SetHostPortForwardLoopbackOnly == nil {
+		out.SetHostPortForwardLoopbackOnly = func(bool) {}
 	}
 	if out.SetUnlockPasswordInput == nil {
 		out.SetUnlockPasswordInput = func(string) {}

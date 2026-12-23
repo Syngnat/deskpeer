@@ -127,9 +127,26 @@ func (a *app) probeKnownTURNNodes(nodes []client.TURNNode) {
 	a.storeTURNProbes(nodes, results)
 }
 
-// refreshTURNNodesAsync fetches ICE credentials (if signed in) and probes all
-// configured TURN nodes concurrently so Settings and Session menus show live
-// latency without blocking the UI thread.
+func (a *app) activeICEClient() (c *client.Client, guestMode bool, signedIn bool) {
+	if a == nil {
+		return nil, false, false
+	}
+	if a.guestMode && a.guestClient != nil {
+		return a.guestClient, true, true
+	}
+	if a.session != nil && a.session.guestMode && a.session.guestClient != nil {
+		return a.session.guestClient, true, true
+	}
+	if a.user.ID != "" {
+		api := a.apiClient()
+		return api, false, api != nil
+	}
+	return nil, false, false
+}
+
+// refreshTURNNodesAsync fetches ICE credentials (if signed in or in an active
+// guest session) and probes all configured TURN nodes concurrently so Settings
+// and Session menus show live latency without blocking the UI thread.
 func (a *app) refreshTURNNodesAsync(force bool) {
 	a.turnNodesMu.Lock()
 	if a.turnProbeBusy {
@@ -143,9 +160,7 @@ func (a *app) refreshTURNNodesAsync(force bool) {
 	a.turnProbeBusy = true
 	a.turnNodesMu.Unlock()
 
-	sessionClient := a.sessionClient()
-	signedIn := a.user.ID != "" || a.guestMode
-	guestMode := a.guestMode
+	sessionClient, guestMode, signedIn := a.activeICEClient()
 	a.update(func() {})
 
 	go func() {

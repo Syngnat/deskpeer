@@ -177,7 +177,7 @@ func (a *app) collapseHostSessionOverlay() {
 }
 
 func (a *app) toggleHostShieldExpanded() {
-	if a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
+	if a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() || a.hostSession.IsPortForward() {
 		a.hostShieldExpanded = false
 		return
 	}
@@ -478,7 +478,8 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 	isAgent := a.hostSession.IsAgentCLI()
 	isShell := a.hostSession.IsShell()
 	isFiles := a.hostSession.IsFiles()
-	nonDesktop := isAgent || isShell || isFiles
+	isPF := a.hostSession.IsPortForward()
+	nonDesktop := isAgent || isShell || isFiles || isPF
 	dot, _, iconColor, borderColor, badgeBG, badgeBorder := a.hostOverlayStatusVisual(p, hc)
 	titleKey := "Remote session active"
 	if isAgent {
@@ -487,6 +488,8 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 		titleKey = "Remote Shell active"
 	} else if isFiles {
 		titleKey = "Remote File Transfer active"
+	} else if isPF {
+		titleKey = "Port Forwarding active"
 	} else if a.hostSession.Paused {
 		titleKey = "Remote mouse & keyboard input paused"
 	}

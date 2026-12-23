@@ -11,6 +11,7 @@ const (
 	DataChannelAudioMic    = "audio-mic"
 	DataChannelTerminal    = "terminal"
 	DataChannelAgent       = "agent"
+	DataChannelPortForward = "port-forward"
 )
 
 type ControlType string
@@ -48,6 +49,7 @@ const (
 	ControlTerminalMode          ControlType = "terminal.mode"
 	ControlAgentMode             ControlType = "agent.mode"
 	ControlFilesMode             ControlType = "files.mode"
+	ControlPortForwardMode       ControlType = "port_forward.mode"
 	ControlMouseLock             ControlType = "mouse_lock"
 	ControlLockOnDisconnect      ControlType = "session.lock_on_disconnect"
 	ControlScreenLockState       ControlType = "screen.lock_state"
@@ -116,6 +118,7 @@ const (
 	ErrorCodeFileTransfer              ErrorCode = "file_transfer_failed"
 	ErrorCodeTerminal                  ErrorCode = "terminal_failed"
 	ErrorCodeAgentCLI                  ErrorCode = "agent_cli_failed"
+	ErrorCodePortForward               ErrorCode = "port_forward_failed"
 )
 
 type MonitorInfo struct {

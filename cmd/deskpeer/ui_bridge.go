@@ -139,6 +139,7 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 			LastSeenLabel:       lastSeen,
 			Preview:             preview,
 			ActiveSessionCount:  a.sessionCountForDevice(d.ID),
+			ActivePortForwards:  a.portForwardManagerIfCreated().activeRuleCountForDevice(d.ID),
 			AppVersion:          d.AppVersion,
 			RemoteUpdateCapable: d.RemoteUpdateCapable,
 			Outdated:            a.isRemoteHostOutdated(d),
@@ -274,6 +275,7 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 		PostGuestPrompt:     a.buildPostGuestPromptState(),
 		ClosePromptOpen:     a.closePromptOpen,
 		ActiveSessionsCount: a.totalSessionCount(),
+		PortForward:         a.buildBridgePortForwardState(),
 
 		Busy:       a.busy,
 		StatusText: a.status,
@@ -662,8 +664,9 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 		Settings:   a.buildN4SettingsActions(),
 		Host:       a.buildN4HostActions(),
 		HostHealth: a.buildN4HostHealthActions(),
-		Update:     a.buildN4UpdateActions(),
-		MacInstall: a.buildN4MacInstallActions(),
+		Update:      a.buildN4UpdateActions(),
+		MacInstall:  a.buildN4MacInstallActions(),
+		PortForward: a.buildBridgePortForwardActions(),
 	}
 }
 

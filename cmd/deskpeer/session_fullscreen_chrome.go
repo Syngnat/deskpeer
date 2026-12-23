@@ -129,7 +129,7 @@ func (a *app) canHideFullscreenChrome(cs *controllerSession, stageVisible bool, 
 	if a == nil || !isFullscreen || cs == nil {
 		return false
 	}
-	if cs.ended.Load() || stageVisible || cs.isNonDesktopMode() || cs.isFileManagerOpen() || cs.codecPrompt.open || a.sessionClosePromptOpen {
+	if cs.ended.Load() || stageVisible || cs.isNonDesktopMode() || cs.isFileManagerOpen() || cs.codecPrompt.open || a.sessionClosePromptOpen || a.pfUI.openAtomic.Load() {
 		return false
 	}
 	return true
@@ -144,7 +144,8 @@ func (a *app) fullscreenChromeKeepAlive(cs *controllerSession) bool {
 		cs.actionsPopoverOpen ||
 		cs.codecPrompt.open ||
 		cs.diagnosticsOpen.Load() ||
-		a.sessionClosePromptOpen
+		a.sessionClosePromptOpen ||
+		a.pfUI.openAtomic.Load()
 }
 
 func (a *app) fullscreenChromeEffectiveState(cs *controllerSession, stageVisible bool, isFullscreen bool) (hidden, peek bool) {

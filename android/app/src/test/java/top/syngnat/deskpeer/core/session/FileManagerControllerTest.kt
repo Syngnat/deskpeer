@@ -974,13 +974,15 @@ class FileManagerControllerTest {
         // Symlink pointing to protected root is also blocked after canonicalization (Unix/macOS)
         val linkDir = tempFolder.newFolder("link_holder")
         val symlink = File(linkDir, "alias_root")
-        val createdLink = runCatching {
-            Files.createSymbolicLink(symlink.toPath(), protectedRoot.toPath())
-            true
-        }.getOrDefault(false)
-        if (createdLink) {
-            assertTrue(fs.renamePath(symlink.absolutePath, "hijack").isFailure)
-            assertTrue(fs.deletePaths(listOf(symlink.absolutePath)).isFailure)
+        if (File.separatorChar == '/') {
+            val createdLink = runCatching {
+                Files.createSymbolicLink(symlink.toPath(), protectedRoot.toPath())
+                true
+            }.getOrDefault(false)
+            if (createdLink) {
+                assertTrue(fs.renamePath(symlink.absolutePath, "hijack").isFailure)
+                assertTrue(fs.deletePaths(listOf(symlink.absolutePath)).isFailure)
+            }
         }
 
         // Custom localized error resolver replaces raw English messages across controller + browser

@@ -824,4 +824,21 @@ class ProtocolModelsTest {
         assertEquals(0L, sparse.hostVideoStats?.pipeDropped)
         assertEquals(58.2, sparse.hostVideoStats?.encodeFps)
     }
+
+    @Test fun portForwardProtocolModelsDecodeWithOmitEmptySafety() {
+        assertEquals(SessionKind.PORT_FORWARD, SessionKind.normalize(" PORT_FORWARD "))
+        assertEquals("port-forward", Wire.CHANNEL_PORT_FORWARD)
+        assertEquals("port_forward.mode", Wire.CONTROL_PORT_FORWARD_MODE)
+
+        val omitted = Wire.json.decodeFromString<Permissions>("""{"screen":true,"mouse":true}""")
+        assertFalse(omitted.portForward)
+
+        val explicit = Wire.json.decodeFromString<Permissions>("""{"port_forward":true}""")
+        assertTrue(explicit.portForward)
+
+        val pfOnly = Permissions.portForwardOnly()
+        assertTrue(pfOnly.portForward)
+        assertFalse(pfOnly.screen)
+        assertFalse(pfOnly.files)
+    }
 }

@@ -143,7 +143,7 @@ func (s *liveSession) shouldProbeTextInputFocus() bool {
 	if !isMobileControllerOS(s.controllerOS) {
 		return false
 	}
-	if s.headless || s.shellOnly || s.filesOnly || s.agentOnly {
+	if s.headless || s.shellOnly || s.filesOnly || s.portForwardOnly || s.agentOnly {
 		return false
 	}
 	return s.inputPermitted("key") || s.inputPermitted("text")

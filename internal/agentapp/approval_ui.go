@@ -50,6 +50,8 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 		reqPerms = protocol.ShellOnlyPermissions()
 	} else if sessionKind == protocol.SessionKindFiles {
 		reqPerms = protocol.FilesOnlyPermissions()
+	} else if sessionKind == protocol.SessionKindPortForward {
+		reqPerms = protocol.PortForwardOnlyPermissions()
 	}
 	state := hostsession.ApprovalState{
 		SessionID:             strings.TrimSpace(request.SessionID),
@@ -120,6 +122,16 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 					return consent.Decision{
 						Allowed:         true,
 						Permissions:     protocol.FilesOnlyPermissions(),
+						TrustController: false,
+					}, nil
+				}
+				if sessionKind == protocol.SessionKindPortForward {
+					if command.Permissions.Screen && !command.Permissions.PortForward {
+						return consent.Decision{Allowed: false}, nil
+					}
+					return consent.Decision{
+						Allowed:         true,
+						Permissions:     protocol.PortForwardOnlyPermissions(),
 						TrustController: false,
 					}, nil
 				}

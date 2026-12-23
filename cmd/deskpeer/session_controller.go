@@ -2809,6 +2809,7 @@ func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
 }
 
 func (cs *controllerSession) close() {
+	cs.detachPortForward()
 	if cs.app != nil {
 		cs.app.flushPendingSidebarWidth()
 	}

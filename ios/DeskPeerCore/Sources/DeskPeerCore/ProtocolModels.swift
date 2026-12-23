@@ -29,9 +29,11 @@ public enum Wire {
     public static let sessionKindAgent = "agent"
     public static let sessionKindShell = "shell"
     public static let sessionKindFiles = "files"
+    public static let sessionKindPortForward = "port_forward"
     public static let capabilityAgentCLI = "agent_cli"
     public static let capabilityShell = "shell"
     public static let capabilityFiles = "files"
+    public static let capabilityPortForward = "port_forward"
     public static let capabilityRemoteUpdate = "remote_update"
 
     public static let terminalMsgShells = "shells"
@@ -47,10 +49,12 @@ public enum Wire {
     public static let channelAudioMic = "audio-mic"
     public static let channelTerminal = "terminal"
     public static let channelAgent = "agent"
+    public static let channelPortForward = "port-forward"
 
     public static let controlTerminalMode = "terminal.mode"
     public static let controlAgentMode = "agent.mode"
     public static let controlFilesMode = "files.mode"
+    public static let controlPortForwardMode = "port_forward.mode"
     public static let controlFileProgress = "file.progress"
     public static let controlClipboardApplied = "clipboard.applied"
     public static let controlClipboardFilesOffer = "clipboard.files.offer"
@@ -66,6 +70,7 @@ public enum Wire {
     public static let controlLockOnDisconnect = "session.lock_on_disconnect"
     public static let errorCodeAgentCLI = "agent_cli_failed"
     public static let errorCodeFileTransfer = "file_transfer_failed"
+    public static let errorCodePortForward = "port_forward_failed"
 
     public static func newId() -> String {
         var bytes = [UInt8](repeating: 0, count: 16)
@@ -119,12 +124,14 @@ public enum DataChannelLabels {
     public static let audioMic = Wire.channelAudioMic
     public static let terminal = Wire.channelTerminal
     public static let agent = Wire.channelAgent
+    public static let portForward = Wire.channelPortForward
 }
 
 public enum ControlMessageType {
     public static let terminalMode = Wire.controlTerminalMode
     public static let agentMode = Wire.controlAgentMode
     public static let filesMode = Wire.controlFilesMode
+    public static let portForwardMode = Wire.controlPortForwardMode
     public static let fileProgress = Wire.controlFileProgress
     public static let clipboardApplied = Wire.controlClipboardApplied
     public static let clipboardFilesOffer = Wire.controlClipboardFilesOffer
@@ -1583,6 +1590,7 @@ public struct Permissions: Codable, Equatable, Sendable {
     public var audioMic: Bool
     public let terminal: Bool
     public var agentCLI: Bool
+    public var portForward: Bool
 
     enum CodingKeys: String, CodingKey {
         case screen, mouse, keyboard, clipboard, files, terminal
@@ -1590,6 +1598,7 @@ public struct Permissions: Codable, Equatable, Sendable {
         case audioSystem = "audio_system"
         case audioMic = "audio_mic"
         case agentCLI = "agent_cli"
+        case portForward = "port_forward"
     }
 
     public init(
@@ -1602,7 +1611,8 @@ public struct Permissions: Codable, Equatable, Sendable {
         audioSystem: Bool = false,
         audioMic: Bool = false,
         terminal: Bool = false,
-        agentCLI: Bool = false
+        agentCLI: Bool = false,
+        portForward: Bool = false
     ) {
         self.screen = screen
         self.mouse = mouse
@@ -1614,6 +1624,7 @@ public struct Permissions: Codable, Equatable, Sendable {
         self.audioMic = audioMic
         self.terminal = terminal
         self.agentCLI = agentCLI
+        self.portForward = portForward
     }
 
     public static func agentOnly() -> Permissions {
@@ -1627,7 +1638,8 @@ public struct Permissions: Codable, Equatable, Sendable {
             audioSystem: false,
             audioMic: false,
             terminal: false,
-            agentCLI: true
+            agentCLI: true,
+            portForward: false
         )
     }
 
@@ -1642,7 +1654,8 @@ public struct Permissions: Codable, Equatable, Sendable {
             audioSystem: false,
             audioMic: false,
             terminal: true,
-            agentCLI: false
+            agentCLI: false,
+            portForward: false
         )
     }
 
@@ -1657,7 +1670,24 @@ public struct Permissions: Codable, Equatable, Sendable {
             audioSystem: false,
             audioMic: false,
             terminal: false,
-            agentCLI: false
+            agentCLI: false,
+            portForward: false
+        )
+    }
+
+    public static func portForwardOnly() -> Permissions {
+        Permissions(
+            screen: false,
+            mouse: false,
+            keyboard: false,
+            clipboard: false,
+            clipboardFiles: false,
+            files: false,
+            audioSystem: false,
+            audioMic: false,
+            terminal: false,
+            agentCLI: false,
+            portForward: true
         )
     }
 
@@ -1673,6 +1703,7 @@ public struct Permissions: Codable, Equatable, Sendable {
         audioMic = try c.decodeIfPresent(Bool.self, forKey: .audioMic) ?? false
         terminal = try c.decodeIfPresent(Bool.self, forKey: .terminal) ?? false
         agentCLI = try c.decodeIfPresent(Bool.self, forKey: .agentCLI) ?? false
+        portForward = try c.decodeIfPresent(Bool.self, forKey: .portForward) ?? false
     }
 }
 

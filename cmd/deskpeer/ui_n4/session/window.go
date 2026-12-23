@@ -220,6 +220,21 @@ func renderDesktopSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.
 		}
 	}
 
+	pfClick := func() { act.PortForward.OpenForDevice("") }
+	if st.PortForwardDisabled {
+		pfClick = nil
+	}
+	if st.ActivePortForwards > 0 {
+		sessionTooltip(c, tok, act, renderToolbarToggleButton(c, tok, fmt.Sprintf("%d", st.ActivePortForwards), icons.PortForward, 0, st.PortForward.Open, st.PortForwardDisabled, reduceMotion, pfClick).
+			Label(act.Translate("Port forwarding")), act.Translate("Port forwarding"))
+	} else {
+		pfBtn := sessionTooltip(c, tok, act, kit.IconKeycap(c, tok, icons.PortForward, act.Translate("Port forwarding"), 28, false, st.PortForward.Open, reduceMotion, pfClick).
+			Disabled(st.PortForwardDisabled), act.Translate("Port forwarding"))
+		if st.PortForwardDisabled {
+			pfBtn.Opacity(motion.DisabledOpacity)
+		}
+	}
+
 	kit.VerticalDivider(c, tok, 16)
 
 	if st.Fullscreen && !st.Terminal.Active && !st.Agent.Active && !st.Files.Standalone {

@@ -14,11 +14,12 @@ func (a *agent) sessionAcceptCapabilities() []string {
 	return []string{
 		protocol.CapabilityMultiSession,
 		protocol.CapabilityVideoPause,
+		protocol.CapabilityPortForward,
 	}
 }
 
 func isDesktopLiveSession(s *liveSession) bool {
-	return s != nil && !s.agentOnly && !s.shellOnly && !s.filesOnly
+	return s != nil && !s.agentOnly && !s.shellOnly && !s.filesOnly && !s.portForwardOnly
 }
 
 func (a *agent) ensureSessionsMapLocked() {
@@ -199,7 +200,7 @@ func (a *agent) allLiveSessionsSnapshot() []*liveSession {
 }
 
 func (s *liveSession) setVideoPaused(paused bool) {
-	if s == nil || s.headless || s.agentOnly || s.shellOnly || s.filesOnly || s.videoStopped.Load() {
+	if s == nil || s.headless || s.agentOnly || s.shellOnly || s.filesOnly || s.portForwardOnly || s.videoStopped.Load() {
 		return
 	}
 	if paused {

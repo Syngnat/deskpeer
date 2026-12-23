@@ -12,12 +12,13 @@
 | NAT 探测、打洞与 WebRTC 会话 | `internal/natprobe/`、`internal/natmap/`、`internal/session/`、`internal/netlink/` | [architecture.md](../architecture.md) |
 | 被控端 Agent 与系统服务 | `internal/agentapp/`、`cmd/deskpeer-agent/`（无界面 Linux 独立薄入口）、`cmd/deskpeer-service/`、`internal/hostsession/`、`internal/consent/` | [agent.md](../agent.md) |
 | 远程 Agent CLI 沙箱与远程 Shell 终端 | `internal/agentcli/`、`internal/terminal/`、`internal/protocol/{agent_cli,terminal}.go`、`internal/agentapp/{agent_cli_session,terminal_session}.go` | [agent-cli-and-shell.md](./agent-cli-and-shell.md) |
+| 双向 TCP 端口转发 | `internal/portforward/`、`internal/agentapp/port_forward_session.go`、`cmd/deskpeer/port_forward_*.go`、`cmd/deskpeer/ui_n4/portforward/` | [port-forwarding.md](./port-forwarding.md) |
 | 桌面端 MyGo UI 与会话控制 | `cmd/deskpeer/`、`cmd/deskpeer/uibridge/`、`cmd/deskpeer/ui_n4/`、`internal/ui/desktop/`、`internal/client/` | [platforms.md](../platforms.md)、[2026-12-03-ui-standards-and-refactor.md](../plans/2026-12-03-ui-standards-and-refactor.md) |
 | 跨端 UI 令牌真源与架构门禁 | `ui-spec/`、`internal/uispec/`、`tools/gen-ui-spec/`、`internal/repoguard/ui_architecture_test.go` | [ui-spec/README.md](../../ui-spec/README.md)、[ui-spec/motion/README.md](../../ui-spec/motion/README.md) |
 | 音视频采集、精简 FFmpeg 与编解码协商 | `internal/capture/`、`internal/audio/`、`internal/videostream/`、`internal/mediaexec/`、`tools/build-ffmpeg-minimal*` | [architecture.md](../architecture.md) |
 | 跨平台输入注入与隐私黑屏 | `internal/input/`、`internal/privacycurtain/`、`internal/clipboard/`、`internal/filetransfer/` | [platforms.md](../platforms.md) |
 | Android 控制端 | `android/app/src/main/java/top/syngnat/deskpeer/` | [android.md](../android.md) |
-| iOS 控制端与 DeskPeerCore | `ios/DeskPeerCore/`、`ios/DeskPeerApp/`、`ios/project.yml` | 待补（遵循 [TEMPLATE.md](./TEMPLATE.md)） |
+| iOS 控制端与 DeskPeerCore | `ios/DeskPeerCore/`、`ios/DeskPeerApp/`、`ios/project.yml` | [ios.md](./ios.md) |
 | 发布、更新与仓库门禁 | `.github/workflows/`、`mygo.json`、`internal/repoguard/`、`tools/apply-branch-protection.sh` | [release.md](../release.md) |
 
 “待补”或尚在总览页的条目不是可以跳过：第一次深入改动某个子系统时，按 [`TEMPLATE.md`](./TEMPLATE.md) 补齐独立子系统页，至少回答下面六个问题。

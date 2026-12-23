@@ -56,7 +56,8 @@ func (cs *controllerSession) hasOpenSessionPopover() bool {
 	if cs == nil {
 		return false
 	}
-	return cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen || cs.codecPrompt.open
+	return cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen || cs.codecPrompt.open ||
+		(cs.app != nil && cs.app.pfUI.openAtomic.Load())
 }
 
 func (cs *controllerSession) requestStageFocus() {

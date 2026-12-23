@@ -251,6 +251,7 @@ func (cs *controllerSession) closeFileManager() {
 }
 
 func (cs *controllerSession) bindFSChannel() {
+	cs.bindPortForwardChannel()
 	if cs == nil || cs.channels.FS == nil {
 		return
 	}

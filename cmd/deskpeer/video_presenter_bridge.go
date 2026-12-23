@@ -185,6 +185,7 @@ func isVideoStageOccludedAtomicOnly(cs *controllerSession) bool {
 		!cs.firstFrameReady.Load() || cs.isNonDesktopMode() || cs.isFileManagerOpen() ||
 		cs.fileDragOver.Load() || cs.fileTransferVisible.Load() ||
 		cs.imeComposingAtomic.Load() || cs.imeOccludeHoldAtomic.Load() ||
+		(cs.app != nil && cs.app.pfUI.openAtomic.Load()) ||
 		strings.TrimSpace(cs.sessionToastSnapshot()) != "" {
 		return true
 	}
@@ -207,7 +208,8 @@ func occlusionUIPart(cs *controllerSession) bool {
 	if cs == nil {
 		return false
 	}
-	if cs.chromeTooltipVisible || cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen || cs.codecPrompt.open {
+	if cs.chromeTooltipVisible || cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen || cs.codecPrompt.open ||
+		(cs.app != nil && cs.app.pfUI.openAtomic.Load()) {
 		return true
 	}
 	return cs.app != nil && (cs.app.fullscreenChromePeek || cs.app.fullscreenHandleDragging || cs.app.sessionClosePromptOpen)

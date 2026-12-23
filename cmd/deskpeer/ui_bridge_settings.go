@@ -116,8 +116,10 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		WinVDDInstalled:         a.winVDDStatus.Installed,
 		WinVDDBundled:           a.winVDDStatus.Bundled,
 		WinVDDBusy:              a.winVDDBusy,
-		HostAutoUnlock:          a.hostAutoUnlock,
-		UnlockCredConfigured:    a.unlockCredConfigured,
+		HostAutoUnlock:              a.hostAutoUnlock,
+		HostPortForwardEnabled:      a.hostPortForwardEnabled,
+		HostPortForwardLoopbackOnly: a.hostPortForwardLoopbackOnly,
+		UnlockCredConfigured:        a.unlockCredConfigured,
 		UnlockPasswordInput:     a.unlockPassword,
 		ShowUnlockPassword:      a.showUnlockPassword,
 		UnlockCredError:         a.unlockCredErr,
@@ -240,8 +242,10 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 		UninstallWinService:      a.uninstallWindowsService,
 		InstallWinVDD:            a.installWindowsVDD,
 		UninstallWinVDD:          a.uninstallWindowsVDD,
-		SetHostAutoUnlock:        a.setPersistentHostAutoUnlock,
-		SetUnlockPasswordInput:   func(v string) { a.unlockPassword = v },
+		SetHostAutoUnlock:              a.setPersistentHostAutoUnlock,
+		SetHostPortForwardEnabled:      a.setPersistentHostPortForwardEnabled,
+		SetHostPortForwardLoopbackOnly: a.setPersistentHostPortForwardLoopbackOnly,
+		SetUnlockPasswordInput:         func(v string) { a.unlockPassword = v },
 		SetShowUnlockPassword:    func(v bool) { a.showUnlockPassword = v },
 		SaveUnlockCredential:     a.saveWindowsUnlockCredential,
 		ClearUnlockCredential:    a.clearWindowsUnlockCredential,
@@ -280,12 +284,14 @@ func (a *app) buildN4HostState() uibridge.HostState {
 	approvalAgent := a.hostApproval.IsAgentCLI()
 	approvalShell := a.hostApproval.IsShell()
 	approvalFiles := a.hostApproval.IsFiles()
+	approvalPortForward := a.hostApproval.IsPortForward()
 	approvalGrant := a.hostApproval.IsDeviceGrant()
 	activeAgent := a.hostSession.IsAgentCLI()
 	activeShell := a.hostSession.IsShell()
 	activeFiles := a.hostSession.IsFiles()
-	approvalNonDesktop := approvalAgent || approvalShell || approvalFiles
-	activeNonDesktop := activeAgent || activeShell || activeFiles
+	activePortForward := a.hostSession.IsPortForward()
+	approvalNonDesktop := approvalAgent || approvalShell || approvalFiles || approvalPortForward
+	activeNonDesktop := activeAgent || activeShell || activeFiles || activePortForward
 	var approvalPerms []uibridge.HostPermissionToggle
 	if !approvalNonDesktop {
 		approvalPerms = []uibridge.HostPermissionToggle{
@@ -294,40 +300,43 @@ func (a *app) buildN4HostState() uibridge.HostState {
 			{Key: "clipboard", Label: tr("Clipboard sync"), Enabled: perms.Clipboard},
 			{Key: "files", Label: tr("File transfer"), Enabled: perms.Files},
 			{Key: "audio", Label: tr("System audio"), Enabled: perms.AudioSystem},
+			{Key: "port_forward", Label: tr("Port forwarding"), Enabled: perms.PortForward},
 			{Key: "mic", Label: tr("Microphone"), Enabled: perms.AudioMic},
 		}
 	}
 	return uibridge.HostState{
-		Active:              a.hostSessionActive,
-		IsAgentCLI:          activeAgent,
-		IsShell:             activeShell,
-		IsFiles:             activeFiles,
-		ControllerName:      caller,
-		ControllerOS:        a.hostApproval.ControllerOS,
-		ControllerEmail:     a.hostApproval.ControllerEmail,
-		SessionID:           a.hostSession.SessionID,
-		ElapsedLabel:        hostSessionElapsed(a.hostSession),
-		TransportLabel:      hostSessionTransport(a.hostSession.Transport),
-		RTTMs:               a.hostSession.RTTMs,
-		Paused:              a.hostSession.Paused,
-		Disconnecting:       a.hostSessionDisconnecting,
-		DisconnectLabel:     a.hostSessionDisconnectLabel(),
-		ShieldExpanded:      !activeNonDesktop && a.hostShieldExpanded,
-		OverlayHidden:       a.hostSessionOverlayHiddenID != "" && a.hostSessionOverlayHiddenID == a.hostSession.SessionID,
-		PrivacyCurtain:      a.hostSession.PrivacyCurtain,
-		PrivacySupported:    privacyCurtainSupported(),
-		LocalInputPriority:  a.hostSession.LocalInputPriority,
-		ApprovalOpen:        a.hostApprovalOpen,
-		ApprovalIsAgentCLI:  approvalAgent,
-		ApprovalIsShell:     approvalShell,
-		ApprovalIsFiles:     approvalFiles,
-		ApprovalIsGrant:     approvalGrant,
-		ApprovalNote:        a.hostApproval.Note,
-		ApprovalSubmitting:  a.hostApprovalSubmitting,
-		ApprovalError:       a.hostApprovalError,
-		ApprovalExpiresSec:  expSec,
-		ApprovalTrustDevice: !approvalNonDesktop && a.hostApprovalTrust,
-		ApprovalPerms:       approvalPerms,
+		Active:                a.hostSessionActive,
+		IsAgentCLI:            activeAgent,
+		IsShell:               activeShell,
+		IsFiles:               activeFiles,
+		IsPortForward:         activePortForward,
+		ControllerName:        caller,
+		ControllerOS:          a.hostApproval.ControllerOS,
+		ControllerEmail:       a.hostApproval.ControllerEmail,
+		SessionID:             a.hostSession.SessionID,
+		ElapsedLabel:          hostSessionElapsed(a.hostSession),
+		TransportLabel:        hostSessionTransport(a.hostSession.Transport),
+		RTTMs:                 a.hostSession.RTTMs,
+		Paused:                a.hostSession.Paused,
+		Disconnecting:         a.hostSessionDisconnecting,
+		DisconnectLabel:       a.hostSessionDisconnectLabel(),
+		ShieldExpanded:        !activeNonDesktop && a.hostShieldExpanded,
+		OverlayHidden:         a.hostSessionOverlayHiddenID != "" && a.hostSessionOverlayHiddenID == a.hostSession.SessionID,
+		PrivacyCurtain:        a.hostSession.PrivacyCurtain,
+		PrivacySupported:      privacyCurtainSupported(),
+		LocalInputPriority:    a.hostSession.LocalInputPriority,
+		ApprovalOpen:          a.hostApprovalOpen,
+		ApprovalIsAgentCLI:    approvalAgent,
+		ApprovalIsShell:       approvalShell,
+		ApprovalIsFiles:       approvalFiles,
+		ApprovalIsPortForward: approvalPortForward,
+		ApprovalIsGrant:       approvalGrant,
+		ApprovalNote:          a.hostApproval.Note,
+		ApprovalSubmitting:    a.hostApprovalSubmitting,
+		ApprovalError:         a.hostApprovalError,
+		ApprovalExpiresSec:    expSec,
+		ApprovalTrustDevice:   !approvalNonDesktop && a.hostApprovalTrust,
+		ApprovalPerms:         approvalPerms,
 	}
 }
 
@@ -343,7 +352,7 @@ func (a *app) buildN4HostActions() uibridge.HostActions {
 		ToggleLocalPriority: a.toggleHostLocalPriority,
 		Disconnect:          a.disconnectHostSession,
 		ToggleApprovalPerm: func(key string, on bool) {
-			if a.hostApproval.IsAgentCLI() || a.hostApproval.IsShell() || a.hostApproval.IsFiles() {
+			if a.hostApproval.IsAgentCLI() || a.hostApproval.IsShell() || a.hostApproval.IsFiles() || a.hostApproval.IsPortForward() {
 				return
 			}
 			switch key {
@@ -356,12 +365,14 @@ func (a *app) buildN4HostActions() uibridge.HostActions {
 				a.hostApprovalPermissions.Files = on
 			case "audio":
 				a.hostApprovalPermissions.AudioSystem = on
+			case "port_forward":
+				a.hostApprovalPermissions.PortForward = on
 			case "mic":
 				a.hostApprovalPermissions.AudioMic = on
 			}
 		},
 		SetApprovalTrust: func(v bool) {
-			if a.hostApproval.IsAgentCLI() || a.hostApproval.IsShell() || a.hostApproval.IsFiles() {
+			if a.hostApproval.IsAgentCLI() || a.hostApproval.IsShell() || a.hostApproval.IsFiles() || a.hostApproval.IsPortForward() {
 				a.hostApprovalTrust = false
 				return
 			}
@@ -369,7 +380,7 @@ func (a *app) buildN4HostActions() uibridge.HostActions {
 		},
 		ApproveFull: func() { a.decideHostApproval(true) },
 		ApproveViewOnly: func() {
-			if a.hostApproval.IsAgentCLI() || a.hostApproval.IsShell() || a.hostApproval.IsFiles() {
+			if a.hostApproval.IsAgentCLI() || a.hostApproval.IsShell() || a.hostApproval.IsFiles() || a.hostApproval.IsPortForward() {
 				return
 			}
 			viewOnly := protocol.Permissions{Screen: true}

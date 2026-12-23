@@ -21,12 +21,29 @@ const PolicyVersion = 2
 // Policy stores persistent local host preferences shared between the desktop
 // settings UI and deskpeer-agent.
 type Policy struct {
-	Version              int    `json:"version"`
-	PrivacyCurtain       bool   `json:"privacy_curtain"`
-	AutoUnlock           bool   `json:"auto_unlock,omitempty"`
-	AutoLockOnDisconnect bool   `json:"auto_lock_on_disconnect,omitempty"`
-	DefaultShell         string `json:"default_shell,omitempty"`
-	UpdatedAt            int64  `json:"updated_at,omitempty"`
+	Version                 int    `json:"version"`
+	PrivacyCurtain          bool   `json:"privacy_curtain"`
+	AutoUnlock              bool   `json:"auto_unlock,omitempty"`
+	AutoLockOnDisconnect    bool   `json:"auto_lock_on_disconnect,omitempty"`
+	DefaultShell            string `json:"default_shell,omitempty"`
+	PortForwardEnabled      *bool  `json:"port_forward_enabled,omitempty"`
+	PortForwardLoopbackOnly bool   `json:"port_forward_loopback_only,omitempty"`
+	UpdatedAt               int64  `json:"updated_at,omitempty"`
+}
+
+// EffectivePortForwardEnabled reports whether port forwarding is allowed on
+// this host (enabled by default when omitted in legacy host-policy.json files).
+func (p Policy) EffectivePortForwardEnabled() bool {
+	if p.PortForwardEnabled == nil {
+		return true
+	}
+	return *p.PortForwardEnabled
+}
+
+// SetPortForwardEnabled sets the explicit host port-forwarding master switch.
+func (p *Policy) SetPortForwardEnabled(enabled bool) {
+	v := enabled
+	p.PortForwardEnabled = &v
 }
 
 // DefaultPolicy returns the default host policy with PrivacyCurtain enabled.

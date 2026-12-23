@@ -279,7 +279,7 @@ func (cs *controllerSession) setupOfferVideoCodecs(agentCodecs []protocol.VideoC
 	cs.mu.Lock()
 	cs.negotiatedVideoCodecs = append([]protocol.VideoCodec(nil), negotiated...)
 	cs.videoCodecChoices = allDesktopUIVideoCodecs()
-	chosen := selectBestNegotiatedCodec(cs.preferredVideoCodec, negotiated)
+	chosen := cs.selectInitialSessionCodec(cs.preferredVideoCodec, negotiated)
 	cs.preferredVideoCodec = chosen
 	chosenIdx := uiVideoCodecIndex(chosen)
 	cs.videoCodecIndex = chosenIdx

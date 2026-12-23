@@ -20,6 +20,7 @@ type Channels struct {
 	AudioMic    *webrtc.DataChannel
 	Terminal    *webrtc.DataChannel
 	Agent       *webrtc.DataChannel
+	PortForward *webrtc.DataChannel
 }
 
 // OpenChannels creates the DeskPeer channel set before the offer is made.
@@ -44,6 +45,7 @@ func (p *Peer) OpenChannels() (*Channels, error) {
 		{protocol.DataChannelAudioMic, false, &noRetransmits, nil, func(c *Channels, dc *webrtc.DataChannel) { c.AudioMic = dc }},
 		{protocol.DataChannelTerminal, true, nil, nil, func(c *Channels, dc *webrtc.DataChannel) { c.Terminal = dc }},
 		{protocol.DataChannelAgent, true, nil, nil, func(c *Channels, dc *webrtc.DataChannel) { c.Agent = dc }},
+		{protocol.DataChannelPortForward, true, nil, nil, func(c *Channels, dc *webrtc.DataChannel) { c.PortForward = dc }},
 	}
 	out := &Channels{}
 	for _, def := range defs {

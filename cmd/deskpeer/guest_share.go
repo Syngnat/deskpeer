@@ -37,7 +37,7 @@ func (a *app) watchGuestShare() {
 		identityChanged := identityFP != lastIdentityFP
 		targetChanged := strings.TrimSpace(state.TargetID) != strings.TrimSpace(last.TargetID)
 		changed := !reflect.DeepEqual(state, last) || !reflect.DeepEqual(policy, lastPolicy) || active != lastActive || !a.guestPolicyLoaded || identityChanged
-		tickChanged := a.isUIVisible() && active && secTick != lastTick && (a.activeNav == navLocalHost || a.activeNav == navQuickConnect || a.activeNav == navWorkspace)
+		tickChanged := a.isUIVisible() && !a.shouldPauseGuestShareCountdown() && active && secTick != lastTick && (a.activeNav == navLocalHost || a.activeNav == navQuickConnect || a.activeNav == navWorkspace)
 		if changed || tickChanged {
 			var refreshedLocal *localAgentState
 			if identityChanged || targetChanged {
@@ -225,7 +225,7 @@ func (a *app) guestShareConsoleView(c *ui.Context, p palette) {
 
 		// CENTER STANDBY CONDUIT (80px)
 		ui.Column(c).Width(80).HeightPercent(100).Shrink(0).Center().Children(func() {
-			miniOpticalBridge(c, p, 44, "Standby guest optical conduit")
+			miniOpticalBridgeWithMotion(c, p, 44, "Standby guest optical conduit", a.shouldAnimateBackgroundOptical())
 		})
 
 		// RIGHT COLUMN (340px): Pre-Connection Guest Permission Policy

@@ -566,8 +566,8 @@ func (a *app) quickCodeOpticalBridge(c *ui.Context, p palette, width float32) {
 			drawHBeam(leftX, leftEnd, p.Accent)
 			drawHBeam(rightStart, rightX, rightColor)
 
-			// Gentle comet gliding OUT -> coupler -> IN (skipped when ReduceMotion is active)
-			if !reduceMotion {
+			// Gentle comet gliding OUT -> coupler -> IN (paused during active remote sessions or ReduceMotion)
+			if !reduceMotion && a.shouldAnimateBackgroundOptical() {
 				painter.AnimationFrameRate(60)
 				sec := float32(painter.Now().Sub(photonEpoch).Seconds())
 				phase := float32(math.Mod(float64(sec*0.35), 1.0))

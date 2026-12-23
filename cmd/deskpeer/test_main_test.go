@@ -36,6 +36,7 @@ func TestMain(m *testing.M) {
 		"DESKPEER_UNLOCK_CRED_PATH":               filepath.Join(tmpRoot, "unlock-cred.json"),
 		"DESKPEER_AGENT_CLI_POLICY_PATH":          filepath.Join(tmpRoot, "agent-cli-policy.json"),
 		"DESKPEER_AGENT_CLI_HISTORY_PATH":         filepath.Join(tmpRoot, "agent-cli-sessions.json"),
+		"DESKPEER_PORT_FORWARDS_PATH":             filepath.Join(tmpRoot, "port-forwards.json"),
 	}
 	// Always isolate ProgramData so Windows tests never read or mutate the host's
 	// real C:\ProgramData\DeskPeer\service-session.json.

@@ -174,6 +174,16 @@ func renderSecurityPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 			s.AutostartStatusText,
 			s.AutostartEnabled, false, reduceMotion, act.Settings.ToggleAutostart,
 		)
+		kit.ToggleRow(c, tok,
+			act.Translate("Allow port forwarding on this PC"),
+			act.Translate("Allow same-account devices (or explicitly approved external sessions) to forward TCP ports through this host."),
+			s.HostPortForwardEnabled, false, reduceMotion, act.Settings.SetHostPortForwardEnabled,
+		)
+		kit.ToggleRow(c, tok,
+			act.Translate("Restrict port forwarding to 127.0.0.1 only"),
+			act.Translate("When enabled, port forwarding can only access or bind loopback (127.0.0.1) on this PC and blocks remote LAN targets."),
+			s.HostPortForwardLoopbackOnly, !s.HostPortForwardEnabled, reduceMotion, act.Settings.SetHostPortForwardLoopbackOnly,
+		)
 	})
 
 	renderIncomingGrantsCard(c, tok, s, act, reduceMotion)

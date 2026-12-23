@@ -7,17 +7,17 @@ import (
 )
 
 const (
-	winVKLWin    uint32 = 0x5B
-	winVKRWin    uint32 = 0x5C
-	winVKShift   uint32 = 0x10
-	winVKLShift  uint32 = 0xA0
-	winVKRShift  uint32 = 0xA1
-	winVKControl uint32 = 0x11
+	winVKLWin     uint32 = 0x5B
+	winVKRWin     uint32 = 0x5C
+	winVKShift    uint32 = 0x10
+	winVKLShift   uint32 = 0xA0
+	winVKRShift   uint32 = 0xA1
+	winVKControl  uint32 = 0x11
 	winVKLControl uint32 = 0xA2
 	winVKRControl uint32 = 0xA3
-	winVKMenu    uint32 = 0x12
-	winVKLMenu   uint32 = 0xA4
-	winVKRMenu   uint32 = 0xA5
+	winVKMenu     uint32 = 0x12
+	winVKLMenu    uint32 = 0xA4
+	winVKRMenu    uint32 = 0xA5
 )
 
 // winKeyHookState tracks Windows low-level Win-key capture while a DeskPeer
@@ -253,7 +253,8 @@ func (cs *controllerSession) canCaptureWinKey() bool {
 	if cs.app != nil && cs.app.sessionClosePromptOpen {
 		return false
 	}
-	if cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen || cs.codecPrompt.open {
+	if cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen || cs.codecPrompt.open ||
+		(cs.app != nil && cs.app.pfUI.openAtomic.Load()) {
 		return false
 	}
 	if !cs.inputChannelOpen() || !cs.permissionSnapshot().Keyboard {

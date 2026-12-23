@@ -260,6 +260,14 @@ func (a *app) settingsSecurityPanel(c *ui.Context, p palette, fp, autoStatus str
 				a.toggleOSAutostart(enable)
 			})
 		}
+		pfEnabled := a.hostPortForwardEnabled
+		compactToggleRow(c, p, "Allow port forwarding on this PC",
+			"Allow same-account devices (or explicitly approved external sessions) to forward TCP ports through this host.",
+			&pfEnabled, a.setPersistentHostPortForwardEnabled)
+		pfLoopOnly := a.hostPortForwardLoopbackOnly
+		compactToggleRowDisabled(c, p, "Restrict port forwarding to 127.0.0.1 only",
+			"When enabled, port forwarding can only access or bind loopback (127.0.0.1) on this PC and blocks remote LAN targets.",
+			&pfLoopOnly, !a.hostPortForwardEnabled, a.setPersistentHostPortForwardLoopbackOnly)
 		if currentSettingsOS() == "windows" {
 			a.settingsWindowsHelloCard12T(c, p)
 			a.settingsWindowsServiceSection(c, p)
