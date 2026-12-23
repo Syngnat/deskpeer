@@ -698,11 +698,22 @@ static void *deskpeer_present_mem_probe_worker(void *arg) {
 	CFRelease(emptyIO);
 
 	// Exercise real end-to-end Metal present paths (420v + 444v CVPixelBuffer and BGRA).
+	// Drain the command queue between batches (and after each BGRA submit) so
+	// headless virtualized CI GPUs cannot saturate the 3-slot upload ring before
+	// the 250ms acquireUploadSlot timeout.
+	void (^drainGPU)(void) = ^{
+		@autoreleasepool {
+			id<MTLCommandBuffer> barrier = [p.cmdQueue commandBuffer];
+			[barrier commit];
+			[barrier waitUntilCompleted];
+		}
+	};
 	for (int i = 0; i < 4; i++) {
 		if (deskpeer_display_present_cvpixelbuffer(ctx->handle, (uintptr_t)ctx->pb, 0, 0, 64, 64, 0, 0, 64, 64, 0.0f) == 0) {
 			ctx->cvPresented++;
 		}
 	}
+	drainGPU();
 	CVPixelBufferRef pb444 = NULL;
 	if (CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange, cfAttrs, &pb444) == kCVReturnSuccess && pb444) {
 		for (int i = 0; i < 4; i++) {
@@ -710,17 +721,14 @@ static void *deskpeer_present_mem_probe_worker(void *arg) {
 				ctx->cvPresented++;
 			}
 		}
+		drainGPU();
 		CFRelease(pb444);
 	}
 	for (int i = 0; i < 4; i++) {
 		if (deskpeer_display_present_bgra(ctx->handle, bgra, 64 * 4, 64, 64, 0, 0, 64, 64, 0, 0, 64, 64, 0.0f) == 0) {
 			ctx->bgraPresented++;
 		}
-	}
-	@autoreleasepool {
-		id<MTLCommandBuffer> barrier = [p.cmdQueue commandBuffer];
-		[barrier commit];
-		[barrier waitUntilCompleted];
+		drainGPU();
 	}
 	usleep(20000);
 
