@@ -1971,4 +1971,15 @@
 - **Seen**：1×（2026-12-23）
 - **正确做法**：所有从 Go 后台协程进入 Objective-C / CoreVideo / Metal 的 CGO 入口一律最外层加 `@autoreleasepool`，零拷贝 IOSurface 绑定优先使用无状态的 `[MTLDevice newTextureWithDescriptor:iosurface:plane:]`，并确保任何直显叠加架构都不以高频无意义 UI 重绘破坏底层框架的空闲显存回收周期。
 
+### L-200 工作台主预览图严禁按小卡片尺寸压缩至 800×500，且托盘常驻应销毁主窗口而非仅 `Hide()`（同时不得越权改写 MyGo 内部 `CAMetalLayer`）
+
+- **规则**：
+  1. **设备预览分辨率上限必须覆盖工作台主预览区的 2× Retina 物理尺寸（`devicePreviewMaxWidth = 1600`、`devicePreviewMaxHeight = 1000`）**：工作台右侧主预览区在 2× Retina 屏上渲染面积可达约 `1560×1040 px`，严禁仅按“我的设备”小卡片尺寸将其缩至 `800×500`（`ui.DecodeBitmapScaled` 会连带把磁盘已有 `1600×900` 缓存图二次下采样后再 2 倍拉伸，导致文字模糊失真、违背 `L-029`）。空间与磁盘治理应通过“仅在主窗口隐藏到托盘时清空内存 `devicePreviews` 并在重新打开时异步重载”以及“成功拉取非空设备列表后自动清理超过 24 小时的已移除设备历史 `.jpg`”实现，绝不牺牲清晰度。
+  2. **关闭主窗口隐藏到菜单栏 / 系统托盘时，必须经 `mygo.App.OnWindowAllClosed` 保活并在下一个主循环节拍异步 `Destroy()` 主窗口（同时通过主线程 FIFO 队列保障 `a.win == nil` 期间所有后台 `a.update(fn)` 仍在主线程无竞态执行）**：仅调用 `a.win.Hide()` 会让主窗 `NSWindow`/Metal `Renderer`/`CAMetalLayer` `IOSurface`（`16–47 MB`）与 UI 缓存永久驻留内存；直接同步在 `OnClose`（`windowShouldClose:` / `WM_CLOSE`）内 `Destroy()` 又存在重入风险，因此必须先 `win.Hide()`、清空 `a.win` 与 `a.devicePreviews`，再在下一个主循环节拍 `win.Destroy()`（MyGo 通过 `StateKey: "deskpeer-main"` 自动保存并在 `showMainWindow()` 重建时原位还原窗口位置/尺寸），并配合合并 `debug.FreeOSMemory()` 归还操作系统；启动首屏稳定后（`3.5s`）亦执行一次一次性 `debug.FreeOSMemory()` 尽快回收启动峰值堆页。
+  3. **严禁从外部越权修改 MyGo 私有 `CAMetalLayer.maximumDrawableCount` 或 `drawableSize`**：MyGo Metal 渲染器自带后台预取线程（`r.pre`）依赖 3 缓冲维持 120Hz ProMotion 流畅度，且 `r.fit()` 依赖私有 `r.trimmed` 标志恢复 `drawableSize`；同时 MyGo 内置 `trimAfter = 2s` 空闲裁剪已会在窗口空闲后自动将主窗 `IOSurface` 从 3 张（`47 MB`）收紧到 1 张（`16 MB`）。
+- **原因**：2026-12-23 `v0.1.48` 上线后用户实机截图反馈工作台预览画面文字明显发糊（根因是 `v0.1.48` 误将 `devicePreviewMaxWidth/Height` 从 `1600×1000` 降至 `800×500` 仅节省约 4.3 MB），且刚打开首分钟内内存显示 `114.7 MB`（实测 10 分钟空闲后 MyGo 自身 `trim()` 与 Go scavenger 已自动回落至 `68 MB`，其中启动瞬时峰值 `174 MB` → `35 MB` 堆页需数分钟才缓慢归还，且隐藏到托盘仍持续保留主窗显存，本地 `previews/` 还残留 8 张旧设备历史截图）。
+- **证据**：2026-12-23 用户工作台高清对比截图、`footprint -p 10793` / `vmmap 10793`（刚启动 `110 MB` → 空闲 `68 MB`：`IOSurface 47→16 MB`、`Untagged 35→22 MB`）、本地 `~/Library/Application Support/DeskPeer/previews/` 核实 8 个历史旧文件；新增 `TestDevicePreviewMaxResolutionCoversRetinaWorkbench`、`TestPruneStaleDevicePreviewsKeepsCurrentAndRecentFiles`、`TestHideToTrayReleasesMainWindowAndReopensCleanly` 与 `TestMainUpdateQueuePreservesFIFOOnMainThreadWithoutWindow`。
+- **Seen**：1×（2026-12-23；关联 `L-009`、`L-029`、`L-199`）
+- **正确做法**：所有跨视图复用的图片/预览上限必须以最大展示位（含 2× Retina）为基准校验；托盘常驻通过 MyGo 官方 `OnWindowAllClosed` + 延迟 `Destroy()` + `StateKey` 重建释放全部主窗显存，绝不越权篡改框架内部 `CAMetalLayer` 状态。
+
 

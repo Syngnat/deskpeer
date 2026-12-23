@@ -99,6 +99,9 @@ type app struct {
 	quitting             atomic.Bool
 	shutdownOnce         sync.Once
 	tray                 trayController
+	mainUpdates          mainUpdateQueue
+	createMainWindowFn   func() *mygo.Window
+	trayMainWinDestroyFn func()
 	quitAppFn            func()
 	updateFn             func(func())
 	hideToTrayFn         func()
@@ -475,21 +478,18 @@ func main() {
 		// entries off retired standalone deskpeer-agent / DeskPeerAgent.app on boot.
 		app.refreshAutostartStatusAsync()
 		app.onboardingOpen = !app.localPrefs.OnboardingDismissed
-		app.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:                "DeskPeer",
-			StateKey:             "deskpeer-main",
-			TitleBarStyle:        mygo.TitleBarHidden,
-			TitleBarHeight:       42,
-			TrafficLightPosition: &mygo.Point{X: 14, Y: 14},
-			Vibrancy:             mygo.VibrancyNone,
-			BackgroundColor:      "light-dark(#F6F2F9, #141117)",
-			Width:                1280,
-			Height:               800,
-			MinWidth:             980,
-			MinHeight:            640,
-			Content:              ui.View(app.view),
+		app.mainUpdates.start(mygo.RunOnMain)
+		app.createMainWindowFn = app.newMainWindow
+		mygo.App.OnWindowAllClosed(func() {
+			if app.quitting.Load() {
+				return
+			}
+			if app.shouldKeepAliveWithoutWindows() {
+				return
+			}
+			app.beginQuit()
 		})
-		app.win.OnClose(app.handleWindowClose)
+		app.win = app.newMainWindow()
 		mygo.App.OnActivate(func(hasVisibleWindows bool) {
 			if app.quitting.Load() {
 				return
@@ -512,10 +512,30 @@ func main() {
 			app.startManagedAgent()
 		}
 		app.loadMacPermissionReport()
+		releaseStartupOSMemory()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func (a *app) newMainWindow() *mygo.Window {
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title:                "DeskPeer",
+		StateKey:             "deskpeer-main",
+		TitleBarStyle:        mygo.TitleBarHidden,
+		TitleBarHeight:       42,
+		TrafficLightPosition: &mygo.Point{X: 14, Y: 14},
+		Vibrancy:             mygo.VibrancyNone,
+		BackgroundColor:      "light-dark(#F6F2F9, #141117)",
+		Width:                1280,
+		Height:               800,
+		MinWidth:             980,
+		MinHeight:            640,
+		Content:              ui.View(a.view),
+	})
+	win.OnClose(a.handleWindowClose)
+	return win
 }
 
 func (a *app) view(c *ui.Context) {
@@ -1208,6 +1228,7 @@ func (a *app) shutdown() {
 		a.stopManagedAgentAndWait()
 		a.clearHostSessionUI()
 		a.destroyTray()
+		a.mainUpdates.close()
 	})
 }
 
@@ -1217,6 +1238,17 @@ func (a *app) update(fn func()) {
 	}
 	if a.updateFn != nil {
 		a.updateFn(fn)
+		return
+	}
+	if a.mainUpdates.enqueue(func() {
+		if a.quitting.Load() {
+			return
+		}
+		fn()
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+	}) {
 		return
 	}
 	if a.win == nil {

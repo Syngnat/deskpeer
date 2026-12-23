@@ -130,8 +130,8 @@ func TestYUVImageToThumbnailSubsamplesNV12Directly(t *testing.T) {
 	if thumb == nil {
 		t.Fatal("yuvImageToThumbnail returned nil")
 	}
-	if thumb.Rect.Dx() != 800 || thumb.Rect.Dy() != 450 {
-		t.Fatalf("thumbnail bounds = %dx%d, want 800x450", thumb.Rect.Dx(), thumb.Rect.Dy())
+	if thumb.Rect.Dx() != 1600 || thumb.Rect.Dy() != 900 {
+		t.Fatalf("thumbnail bounds = %dx%d, want 1600x900", thumb.Rect.Dx(), thumb.Rect.Dy())
 	}
 	wantR, wantG, wantB := yuvSampleToRGB(180, 64, 200, false, false)
 	got := thumb.RGBAAt(0, 0)
@@ -141,7 +141,7 @@ func TestYUVImageToThumbnailSubsamplesNV12Directly(t *testing.T) {
 }
 
 func TestYUVImageToThumbnailBoxAveragesContrastStripes(t *testing.T) {
-	// 3200x1800 -> 800x450 exact 4x4 downscale: alternating luma columns (200 and 100) must average ~150
+	// 3200x1800 -> 1600x900 exact 2x2 downscale: alternating luma columns (200 and 100) must average ~150
 	const w, h = 3200, 1800
 	y := make([]byte, w*h)
 	uv := make([]byte, w*(h/2))
@@ -167,7 +167,7 @@ func TestYUVImageToThumbnailBoxAveragesContrastStripes(t *testing.T) {
 		FullRange: true,
 	}
 	thumb := yuvImageToThumbnail(src, devicePreviewMaxWidth, devicePreviewMaxHeight)
-	if thumb == nil || thumb.Rect.Dx() != 800 || thumb.Rect.Dy() != 450 {
+	if thumb == nil || thumb.Rect.Dx() != 1600 || thumb.Rect.Dy() != 900 {
 		t.Fatalf("unexpected thumb: %v", thumb)
 	}
 	px := thumb.RGBAAt(10, 10)

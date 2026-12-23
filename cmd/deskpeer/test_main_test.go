@@ -55,6 +55,7 @@ func TestMain(m *testing.M) {
 	appGetCloseToTrayPref = func(*bool) bool { return false }
 	appSetCloseToTrayPref = func(bool) error { return nil }
 	releaseSessionOSMemoryFn = func() {}
+	releaseStartupOSMemoryFn = func() {}
 
 	code := m.Run()
 	_ = os.RemoveAll(tmpRoot)
