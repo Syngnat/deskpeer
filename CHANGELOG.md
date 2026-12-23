@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.1.50
+
+### 中文
+
+- **新增**：iOS 控制端支持 VideoToolbox 硬件 HEVC（H.265）解码，远控 MacBook Pro / Windows 主机时可直接选择硬件 HEVC，告别 4K 高帧率软件编解码卡顿。
+- **优化**：全端默认首选编码调整为硬件优先的 HEVC（保留 AV1 选项并在对端不支持 HEVC 时自动回落）；移动端画质抽屉新增软件编解码提示与一键切换硬件 HEVC 横幅。
+- **优化**：大幅降低 4K60 软件 AV1 编码排队延迟与码率突发，重度滚动帧率显著提升、操作更跟手。
+- **修复**：修复移动端解锁后点击聊天软件联系人、侧边栏等非文字输入框区域时系统输入法偶发误弹的问题。
+
+#### 技术细节
+
+- iOS 硬件 HEVC（H.265）解码与协商（`L-202`）：将 `ios/project.yml` 的 `stasel/WebRTC` 依赖升至 `from: 152.0.0`（启用 `rtc_use_h265=true`），在 `DeskPeerCore` 新增 `VideoCodecConfigParser.parseHEVCAnnexBFrame` 与 `HEVCPreDecodeAction`（隔离无 VCL slice 配置包并针对损坏/非 Annex-B 关键帧主动请求 IDR），在 `DeskPeerApp` 新增 `VideoToolboxHEVCDecoder`（`CMVideoFormatDescriptionCreateFromHEVCParameterSets` + `VTDecompressionSession` + 后台生命周期安全门控）并在 `DeskPeerVideoDecoderFactory` 开放 `H265`（`profile-id=1;tier-flag=0;level-id=156;tx-mode=SRST`）协商与硬件解码能力上报。
+- 4K60 `libsvtav1` 排队延迟与码控优化（`L-202`）：在 `internal/agentapp/video_pipe_writer.go` 与 `video_rtp_common.go` 引入防死锁 `rawPipeInFlightGate`（`<= 60fps` 上限 2 帧、`> 60fps` 上限 3 帧，`libvpx` 禁用）消除 SVT-AV1 内部 16 帧 FIFO 堆积；在 `video_policy.go` 针对 `>= 2048px` 动态场景将 `max-qp` 放宽至 `56` 并按主机核心数分层设置并行度（`>= 8` 核 `:lp=6`、`6–7` 核 `:lp=4`、`< 6` 核省略）；在 `video_encoder_speed.go` 保持 `>= 6` 核主机 2K/4K 滚动场景锁定 `Balanced (preset 11)`，避免自动降档至关闭垂直滚动 ME 的 `preset 13`。
+- 默认编码切换为 HEVC 与移动端硬件编码提示：全端（Desktop / Agent / Client / Store / iOS / Android）默认首选编码与 UI 首位调整为 `HEVC`（含 SQLite `user_preferences.default_codec` 默认值与历史 `auto` 归一化），同时保留 `AV1` 与全路径自动回落；向 iOS/Android 透传远端 `videoCaps.hardwareEncoders`，在 N4 与旧版画质抽屉新增「切换硬件 HEVC」提示横幅（44pt/48dp 触控高度、`Role.Button` 语义、共享文案 helper）。
+- 解锁后点击区域焦点命中校验（`L-201`）：在 `internal/input` 新增 `IsFocusedTextInputAt`，Windows 侧基于 UIA `get_CurrentIsOffscreen` + `get_CurrentBoundingRectangle` 做点击坐标命中判定并阻止 Chromium/Electron 顶级 HWND 光标短路，macOS 侧基于 `AXPosition`/`AXSize`/`AXFrame` 与虚拟屏坐标做命中判定；`internal/agentapp/text_input_focus.go` 在 5 轮延迟探针中每次动态重估 `hostScreenLockedFn()`，防止解锁过渡期继续豁免命中校验。
+
+### English
+
+- **Added**: Hardware HEVC (H.265) decoding via Apple VideoToolbox on iOS, enabling smooth hardware-accelerated 4K60 streaming when controlling MacBook Pro and Windows hosts.
+- **Improved**: Switched the default preferred video codec to hardware-first HEVC across all platforms (keeping AV1 selectable with automatic fallback) and added a one-tap hardware HEVC switch prompt in mobile quality drawers.
+- **Improved**: Eliminated 4K60 software AV1 encoder pipe queueing delay and bitrate spikes, significantly improving scroll frame rate and input responsiveness.
+- **Fixed**: Fixed spurious mobile soft-keyboard popups after unlocking when tapping non-input UI such as chat contact lists or sidebars.
+
+#### Technical Details
+
+- iOS VideoToolbox HEVC decoding (`L-202`): bumped `stasel/WebRTC` to `from: 152.0.0` (`rtc_use_h265=true`) in `ios/project.yml`; added `VideoCodecConfigParser.parseHEVCAnnexBFrame` and `HEVCPreDecodeAction` in `DeskPeerCore` to skip slice-less config/SEI access units and request IDR on malformed keyframes; implemented `VideoToolboxHEVCDecoder` (`CMVideoFormatDescriptionCreateFromHEVCParameterSets` + `VTDecompressionSession` + background lifecycle gating) and exposed Main-profile `H265` (`profile-id=1;tier-flag=0;level-id=156;tx-mode=SRST`) in `DeskPeerVideoDecoderFactory`.
+- 4K60 `libsvtav1` queueing and CBR control (`L-202`): added deadlock-safe `rawPipeInFlightGate` (2 credits `<= 60fps`, 3 credits `> 60fps`, disabled for `libvpx`) in `internal/agentapp/video_pipe_writer.go` and `video_rtp_common.go` to bound SVT-AV1 internal queueing; raised `max-qp` to `56` and added CPU-scaled parallelism (`:lp=6` on `>= 8` cores, `:lp=4` on `6–7` cores) for `>= 2048px` motion workloads in `video_policy.go`; prevented `>= 6`-core hosts from auto-stepping 2K/4K `libsvtav1` down to scroll-regressing `preset 13` in `video_encoder_speed.go`.
+- Hardware-first HEVC default & mobile hardware hints: switched default preferred codec and first UI chip to `HEVC` across Desktop, Agent, Client, Store (SQLite default + legacy `auto` normalization), iOS, and Android while retaining AV1 and automatic fallback; plumbed `videoCaps.hardwareEncoders` into iOS/Android N4 and legacy quality drawers with accessible 44pt/48dp one-tap HEVC recommendation banners.
+- Click-point text focus hit-testing (`L-201`): added `IsFocusedTextInputAt` in `internal/input` using Windows UIA `IsOffscreen` + `BoundingRectangle` (blocking Chromium/Electron top-level HWND caret short-circuits) and macOS `AXPosition`/`AXSize`/`AXFrame` against virtual display bounds; re-evaluated `hostScreenLockedFn()` dynamically on every delayed probe in `internal/agentapp/text_input_focus.go`.
+
 ## 0.1.49
 
 ### 中文
