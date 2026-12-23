@@ -332,9 +332,9 @@ func probeDarwinPresenterLayerZOrderForTest() (rc int, layerZ, surfaceZ float64,
 		cMaskNoHole != 0, cMaskWithHole != 0, cMaskAfterClear != 0, cSRGB != 0
 }
 
-func probeDarwinPresenterMemoryForTest(cvIters, bgraIters int) (rc, maxDrawables, cvPresented, bgraPresented int, deltaBlocks, deltaBytes int64) {
+func probeDarwinPresenterMemoryForTest(cvIters, bgraIters int) (rc, maxDrawables, cvPresented, bgraPresented int, deltaBlocks, deltaBytes, escapedBytes int64) {
 	var cMaxDrawables, cCVPres, cBGRAPres C.int
-	var cDeltaBlocks, cDeltaBytes C.int64_t
+	var cDeltaBlocks, cDeltaBytes, cEscapedBytes C.int64_t
 	rc = int(C.deskpeer_display_probe_present_memory_for_test(
 		C.int(cvIters),
 		C.int(bgraIters),
@@ -343,6 +343,7 @@ func probeDarwinPresenterMemoryForTest(cvIters, bgraIters int) (rc, maxDrawables
 		&cBGRAPres,
 		&cDeltaBlocks,
 		&cDeltaBytes,
+		&cEscapedBytes,
 	))
-	return rc, int(cMaxDrawables), int(cCVPres), int(cBGRAPres), int64(cDeltaBlocks), int64(cDeltaBytes)
+	return rc, int(cMaxDrawables), int(cCVPres), int(cBGRAPres), int64(cDeltaBlocks), int64(cDeltaBytes), int64(cEscapedBytes)
 }

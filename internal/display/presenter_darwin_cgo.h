@@ -57,7 +57,8 @@ int deskpeer_display_probe_present_memory_for_test(
 	int *cvPresentedOut,
 	int *bgraPresentedOut,
 	int64_t *deltaBlocksOut,
-	int64_t *deltaBytesOut
+	int64_t *deltaBytesOut,
+	int64_t *escapedBytesOut
 );
 
 #ifdef __cplusplus
