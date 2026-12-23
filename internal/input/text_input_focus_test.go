@@ -57,6 +57,64 @@ func TestClassifyWin32GUIFocus(t *testing.T) {
 			wantFocused:    false,
 			wantConclusive: false,
 		},
+		{
+			name:           "Electron or Chromium window with active Win32 caret still falls through to UIA",
+			info:           win32GUIFocusInfo{FocusClassName: "Chrome_WidgetWin_1", CaretActiveOnFocus: true, CaretBlinking: true},
+			wantFocused:    false,
+			wantConclusive: false,
+		},
+		{
+			name: "unlocked click inside Win32 Edit control bounds accepted",
+			info: win32GUIFocusInfo{
+				FocusClassName: "RichEditD2DPT",
+				HasFocusBounds: true,
+				FocusBounds:    focusBounds{Left: 100, Top: 120, Right: 1200, Bottom: 800},
+				HasClickPoint:  true,
+				ClickX:         500,
+				ClickY:         400,
+			},
+			wantFocused:    true,
+			wantConclusive: true,
+		},
+		{
+			name: "unlocked click on Notepad titlebar outside RichEditD2DPT bounds rejected",
+			info: win32GUIFocusInfo{
+				FocusClassName: "RichEditD2DPT",
+				HasFocusBounds: true,
+				FocusBounds:    focusBounds{Left: 100, Top: 120, Right: 1200, Bottom: 800},
+				HasClickPoint:  true,
+				ClickX:         300,
+				ClickY:         40,
+			},
+			wantFocused:    false,
+			wantConclusive: true,
+		},
+		{
+			name: "unlocked click on Windows Terminal defers to UIA for TermControl bounds",
+			info: win32GUIFocusInfo{
+				FocusClassName: "CASCADIA_HOSTING_WINDOW_CLASS",
+				HasFocusBounds: true,
+				FocusBounds:    focusBounds{Left: 0, Top: 0, Right: 1200, Bottom: 800},
+				HasClickPoint:  true,
+				ClickX:         300,
+				ClickY:         20,
+			},
+			wantFocused:    false,
+			wantConclusive: false,
+		},
+		{
+			name: "unlocked click on custom Win32 widget with caret defers to UIA before caret fallback",
+			info: win32GUIFocusInfo{
+				FocusClassName:     "WeChatMainWndForPC",
+				CaretBlinking:      true,
+				CaretActiveOnFocus: true,
+				HasClickPoint:      true,
+				ClickX:             180,
+				ClickY:             300,
+			},
+			wantFocused:    false,
+			wantConclusive: false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -289,5 +347,280 @@ func TestClassifyDarwinAXFocusInfoExtended(t *testing.T) {
 	}
 	if isDarwinTerminalBundleID("com.apple.finder") {
 		t.Fatal("Finder must not be treated as a terminal")
+	}
+}
+
+func TestClickPointHitTestingPreventsSpuriousComposerAndStaleFocusPopups(t *testing.T) {
+	feishuComposer := focusBounds{Left: 500, Top: 820, Right: 1880, Bottom: 1000}
+
+	uiaCases := []struct {
+		name           string
+		info           uiaFocusInfo
+		wantFocused    bool
+		wantConclusive bool
+	}{
+		{
+			name: "Feishu left contact click rejected even when bottom-right composer auto-focuses",
+			info: uiaFocusInfo{
+				ControlType:                uiaControlTypeDocument,
+				Enabled:                    true,
+				IsTextEditPatternAvailable: true,
+				HasBounds:                  true,
+				Bounds:                     feishuComposer,
+				HasClickPoint:              true,
+				ClickX:                     180,
+				ClickY:                     300,
+			},
+			wantFocused:    false,
+			wantConclusive: true,
+		},
+		{
+			name: "Feishu taskbar activation click rejected while composer retains focus",
+			info: uiaFocusInfo{
+				ControlType:   uiaControlTypeEdit,
+				Enabled:       true,
+				HasBounds:     true,
+				Bounds:        feishuComposer,
+				HasClickPoint: true,
+				ClickX:        700,
+				ClickY:        1420,
+			},
+			wantFocused:    false,
+			wantConclusive: true,
+		},
+		{
+			name: "Feishu bottom sidebar click adjacent to composer divider stays rejected",
+			info: uiaFocusInfo{
+				ControlType:                uiaControlTypeDocument,
+				Enabled:                    true,
+				IsTextEditPatternAvailable: true,
+				HasBounds:                  true,
+				Bounds:                     feishuComposer,
+				HasClickPoint:              true,
+				ClickX:                     470,
+				ClickY:                     880,
+			},
+			wantFocused:    false,
+			wantConclusive: true,
+		},
+		{
+			name: "Feishu click inside composer accepted",
+			info: uiaFocusInfo{
+				ControlType:                uiaControlTypeDocument,
+				Enabled:                    true,
+				IsTextEditPatternAvailable: true,
+				HasBounds:                  true,
+				Bounds:                     feishuComposer,
+				HasClickPoint:              true,
+				ClickX:                     700,
+				ClickY:                     880,
+			},
+			wantFocused:    true,
+			wantConclusive: true,
+		},
+		{
+			name: "click on input border within 12px tolerance accepted",
+			info: uiaFocusInfo{
+				ControlType:   uiaControlTypeEdit,
+				Enabled:       true,
+				HasBounds:     true,
+				Bounds:        focusBounds{Left: 80, Top: 36, Right: 320, Bottom: 66},
+				HasClickPoint: true,
+				ClickX:        72,
+				ClickY:        50,
+			},
+			wantFocused:    true,
+			wantConclusive: true,
+		},
+		{
+			name: "offscreen or zero-size hidden Electron focus trap rejected on unlocked click",
+			info: uiaFocusInfo{
+				ControlType:   uiaControlTypeEdit,
+				Enabled:       true,
+				IsOffscreen:   true,
+				HasBounds:     true,
+				Bounds:        feishuComposer,
+				HasClickPoint: true,
+				ClickX:        700,
+				ClickY:        880,
+			},
+			wantFocused:    false,
+			wantConclusive: true,
+		},
+		{
+			name: "missing UIA bounds rejected on unlocked click",
+			info: uiaFocusInfo{
+				ControlType:   uiaControlTypeEdit,
+				Enabled:       true,
+				HasBounds:     false,
+				HasClickPoint: true,
+				ClickX:        700,
+				ClickY:        880,
+			},
+			wantFocused:    false,
+			wantConclusive: true,
+		},
+		{
+			name: "Windows lock screen wallpaper tap still opens password box via AllowNonHitFocus",
+			info: uiaFocusInfo{
+				ControlType:      uiaControlTypeEdit,
+				Enabled:          true,
+				IsPassword:       true,
+				HasBounds:        true,
+				Bounds:           focusBounds{Left: 800, Top: 700, Right: 1120, Bottom: 740},
+				HasClickPoint:    true,
+				ClickX:           960,
+				ClickY:           260,
+				AllowNonHitFocus: true,
+			},
+			wantFocused:    true,
+			wantConclusive: true,
+		},
+		{
+			name: "generic UIA Pane remains inconclusive so non-Chromium legacy caret fallback may run",
+			info: uiaFocusInfo{
+				ControlType:   uiaControlTypePane,
+				Enabled:       true,
+				HasClickPoint: true,
+				ClickX:        600,
+				ClickY:        860,
+			},
+			wantFocused:    false,
+			wantConclusive: false,
+		},
+		{
+			name: "explicit UIA ListItem is conclusively non-text",
+			info: uiaFocusInfo{
+				ControlType:   50007, // ListItem
+				Enabled:       true,
+				HasClickPoint: true,
+				ClickX:        180,
+				ClickY:        300,
+			},
+			wantFocused:    false,
+			wantConclusive: true,
+		},
+	}
+
+	for _, tc := range uiaCases {
+		t.Run("uia/"+tc.name, func(t *testing.T) {
+			gotFocused, gotConclusive := evaluateUIATextInputFocus(tc.info)
+			if gotFocused != tc.wantFocused || gotConclusive != tc.wantConclusive {
+				t.Fatalf("evaluateUIATextInputFocus(%+v) = (%v, %v), want (%v, %v)",
+					tc.info, gotFocused, gotConclusive, tc.wantFocused, tc.wantConclusive)
+			}
+		})
+	}
+
+	darwinCases := []struct {
+		name string
+		info darwinAXFocusInfo
+		want bool
+	}{
+		{
+			name: "macOS Lark/Feishu left sidebar click rejected when composer auto-focuses",
+			info: darwinAXFocusInfo{
+				AXAvailable:   true,
+				Role:          "AXTextArea",
+				Enabled:       true,
+				Editable:      true,
+				HasBounds:     true,
+				Bounds:        focusBounds{Left: 380, Top: 680, Right: 1280, Bottom: 820},
+				HasClickPoint: true,
+				ClickX:        140,
+				ClickY:        260,
+			},
+			want: false,
+		},
+		{
+			name: "macOS Lark/Feishu click inside composer accepted",
+			info: darwinAXFocusInfo{
+				AXAvailable:   true,
+				Role:          "AXTextArea",
+				Enabled:       true,
+				Editable:      true,
+				HasBounds:     true,
+				Bounds:        focusBounds{Left: 380, Top: 680, Right: 1280, Bottom: 820},
+				HasClickPoint: true,
+				ClickX:        560,
+				ClickY:        740,
+			},
+			want: true,
+		},
+		{
+			name: "macOS unlocked click with missing AX bounds rejected",
+			info: darwinAXFocusInfo{
+				AXAvailable:   true,
+				Role:          "AXGroup",
+				Enabled:       true,
+				Editable:      true,
+				HasBounds:     false,
+				HasClickPoint: true,
+				ClickX:        140,
+				ClickY:        260,
+			},
+			want: false,
+		},
+		{
+			name: "macOS lock screen wallpaper tap exempts bounds when AllowNonHitFocus or AX unavailable",
+			info: darwinAXFocusInfo{
+				AXAvailable:        false,
+				SecureInputEnabled: true,
+				HasClickPoint:      true,
+				ClickX:             500,
+				ClickY:             200,
+				AllowNonHitFocus:   true,
+			},
+			want: true,
+		},
+		{
+			name: "macOS secondary monitor with negative coordinates inside bounds accepted",
+			info: darwinAXFocusInfo{
+				AXAvailable:   true,
+				Role:          "AXTextField",
+				Enabled:       true,
+				ValueSettable: true,
+				HasBounds:     true,
+				Bounds:        focusBounds{Left: -1200, Top: 100, Right: -400, Bottom: 136},
+				HasClickPoint: true,
+				ClickX:        -800,
+				ClickY:        118,
+			},
+			want: true,
+		},
+	}
+
+	for _, tc := range darwinCases {
+		t.Run("darwin/"+tc.name, func(t *testing.T) {
+			if got := classifyDarwinAXFocusInfo(tc.info); got != tc.want {
+				t.Fatalf("classifyDarwinAXFocusInfo(%+v) = %v, want %v", tc.info, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWin32CaretMatchesClick(t *testing.T) {
+	winRect := focusBounds{Left: 100, Top: 80, Right: 1500, Bottom: 1000}
+	caretRect := focusBounds{Left: 520, Top: 850, Right: 522, Bottom: 870}
+
+	cases := []struct {
+		name           string
+		clickX, clickY float64
+		want           bool
+	}{
+		{name: "click directly on caret", clickX: 521, clickY: 860, want: true},
+		{name: "click empty space to right of caret on same line", clickX: 900, clickY: 862, want: true},
+		{name: "click empty lower line of multiline composer", clickX: 700, clickY: 930, want: true},
+		{name: "click left contact sidebar above composer rejected", clickX: 180, clickY: 300, want: false},
+		{name: "click left contact sidebar at same Y height as composer rejected", clickX: 180, clickY: 860, want: false},
+		{name: "click chat history above composer rejected", clickX: 700, clickY: 420, want: false},
+		{name: "click taskbar outside window rejected", clickX: 700, clickY: 1050, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := win32CaretMatchesClick(tc.clickX, tc.clickY, true, winRect, true, caretRect); got != tc.want {
+				t.Fatalf("win32CaretMatchesClick((%.0f,%.0f)) = %v, want %v", tc.clickX, tc.clickY, got, tc.want)
+			}
+		})
 	}
 }

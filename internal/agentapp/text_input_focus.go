@@ -11,20 +11,25 @@ import (
 	"syngnat.top/deskpeer/internal/session"
 )
 
-// defaultTextFocusProbeDelays defines incremental delays after a primary mouse
-// click release:
-//   - 35ms: fast hit for native Win32 / Notepad / Terminal / active apps
-//   - +85ms (120ms): window activation and async UI focus handoff
-//   - +140ms (260ms) & +220ms (480ms): Chromium/Electron first-click lazy
-//     WM_GETOBJECT accessibility tree activation
-//   - +270ms (750ms): Windows/macOS lock-screen curtain slide-up to password box
-var defaultTextFocusProbeDelays = []time.Duration{
-	35 * time.Millisecond,
-	85 * time.Millisecond,
-	140 * time.Millisecond,
-	220 * time.Millisecond,
-	270 * time.Millisecond,
-}
+var (
+	focusedTextInputSupportedFn = input.FocusedTextInputSupported
+	focusedTextInputAtFn        = input.IsFocusedTextInputAt
+
+	// defaultTextFocusProbeDelays defines incremental delays after a primary mouse
+	// click release:
+	//   - 35ms: fast hit for native Win32 / Notepad / Terminal / active apps
+	//   - +85ms (120ms): window activation and async UI focus handoff
+	//   - +140ms (260ms) & +220ms (480ms): Chromium/Electron first-click lazy
+	//     WM_GETOBJECT accessibility tree activation
+	//   - +270ms (750ms): Windows/macOS lock-screen curtain slide-up to password box
+	defaultTextFocusProbeDelays = []time.Duration{
+		35 * time.Millisecond,
+		85 * time.Millisecond,
+		140 * time.Millisecond,
+		220 * time.Millisecond,
+		270 * time.Millisecond,
+	}
+)
 
 func isMobileControllerOS(controllerOS string) bool {
 	switch strings.ToLower(strings.TrimSpace(controllerOS)) {
@@ -132,7 +137,7 @@ func (s *liveSession) shouldProbeTextInputFocus() bool {
 	if s == nil || s.ctx == nil || s.ctx.Err() != nil {
 		return false
 	}
-	if !input.FocusedTextInputSupported() {
+	if !focusedTextInputSupportedFn() {
 		return false
 	}
 	if !isMobileControllerOS(s.controllerOS) {
@@ -144,19 +149,40 @@ func (s *liveSession) shouldProbeTextInputFocus() bool {
 	return s.inputPermitted("key") || s.inputPermitted("text")
 }
 
-func (s *liveSession) maybeProbeTextInputFocusAfterClick() {
+func buildTextInputFocusQuery(ev input.Event, hostLocked bool) input.TextInputFocusQuery {
+	return input.TextInputFocusQuery{
+		HasPoint:         !ev.Relative,
+		NormX:            ev.X,
+		NormY:            ev.Y,
+		UseCursorPos:     ev.Relative,
+		AllowNonHitFocus: hostLocked,
+	}
+}
+
+func (s *liveSession) maybeProbeTextInputFocusAfterClick(ev input.Event) {
 	if !s.shouldProbeTextInputFocus() {
 		return
 	}
-	s.textFocusProber.schedule(s.ctx, input.IsFocusedTextInput, func() {
-		control := s.controlChannel()
-		if control == nil {
-			return
+	// Re-evaluate hostScreenLockedFn on every delayed probe rather than freezing
+	// the lock state at click time: if the user clicked the lock-screen submit
+	// arrow and Windows/macOS finishes unlocking before probe 2..5 runs, the
+	// newly revealed desktop must immediately enforce click-point hit-testing.
+	probeFn := func() (bool, bool) {
+		return focusedTextInputAtFn(buildTextInputFocusQuery(ev, hostScreenLockedFn()))
+	}
+	sendFn := s.textFocusProber.sendFn
+	if sendFn == nil {
+		sendFn = func() {
+			control := s.controlChannel()
+			if control == nil {
+				return
+			}
+			enabled := true
+			_ = session.SendControl(control, protocol.ControlMessage{
+				Type:    protocol.ControlTextInputFocus,
+				Enabled: &enabled,
+			})
 		}
-		enabled := true
-		_ = session.SendControl(control, protocol.ControlMessage{
-			Type:    protocol.ControlTextInputFocus,
-			Enabled: &enabled,
-		})
-	})
+	}
+	s.textFocusProber.schedule(s.ctx, probeFn, sendFn)
 }

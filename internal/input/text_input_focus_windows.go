@@ -46,6 +46,8 @@ const (
 	uiaElemSlotGetCurrentControlType   = 21 // IUIAutomationElement (+18)
 	uiaElemSlotGetCurrentIsEnabled     = 28 // IUIAutomationElement (+25)
 	uiaElemSlotGetCurrentIsPassword    = 35 // IUIAutomationElement (+32)
+	uiaElemSlotGetCurrentIsOffscreen   = 38 // IUIAutomationElement (+35)
+	uiaElemSlotGetCurrentBoundingRect  = 43 // IUIAutomationElement (+40)
 )
 
 type winGUITHREADINFO struct {
@@ -79,6 +81,8 @@ var (
 	procGetGUIThreadInfo = user32Input.NewProc("GetGUIThreadInfo")
 	procGetClassNameW    = user32Input.NewProc("GetClassNameW")
 	procGetWindowLongW   = user32Input.NewProc("GetWindowLongW")
+	procGetClientRect    = user32Input.NewProc("GetClientRect")
+	procClientToScreen   = user32Input.NewProc("ClientToScreen")
 	procCoInitializeEx   = ole32Input.NewProc("CoInitializeEx")
 	procCoUninitialize   = ole32Input.NewProc("CoUninitialize")
 	procCoCreateInstance = ole32Input.NewProc("CoCreateInstance")
@@ -93,7 +97,8 @@ var (
 )
 
 type textFocusReq struct {
-	done chan textFocusResp
+	query TextInputFocusQuery
+	done  chan textFocusResp
 }
 
 type textFocusResp struct {
@@ -135,12 +140,12 @@ func (w *textFocusWorker) retire(ch chan textFocusReq) {
 	}
 }
 
-func (w *textFocusWorker) query() (bool, bool) {
+func (w *textFocusWorker) query(q TextInputFocusQuery) (bool, bool) {
 	for attempt := 0; attempt < 2; attempt++ {
 		ch := w.ensure()
 		respCh := make(chan textFocusResp, 1)
 		select {
-		case ch <- textFocusReq{done: respCh}:
+		case ch <- textFocusReq{query: q, done: respCh}:
 		case <-time.After(250 * time.Millisecond):
 			return false, false
 		}
@@ -236,8 +241,11 @@ func (w *textFocusWorker) run(tasks chan textFocusReq) {
 			}
 		}
 
-		focused, conclusive, inTerminal, guiOK := queryWin32GUIFocus()
-		if !guiOK {
+		allowNonHit := req.query.AllowNonHitFocus || strings.EqualFold(attachedName, "Winlogon")
+		clickX, clickY, hasClick := resolveClickPointWin(req.query, allowNonHit)
+
+		gui := queryWin32GUIFocus(hasClick, clickX, clickY, allowNonHit)
+		if !gui.ok {
 			// Active input desktop may have switched (Default <-> Winlogon)
 			// within the 500ms cache window; re-attach immediately before UIA.
 			lastDesktopCheck = time.Time{}
@@ -257,23 +265,165 @@ func (w *textFocusWorker) run(tasks chan textFocusReq) {
 					return
 				}
 				if switched {
-					focused, conclusive, inTerminal, guiOK = queryWin32GUIFocus()
+					allowNonHit = req.query.AllowNonHitFocus || strings.EqualFold(attachedName, "Winlogon")
+					clickX, clickY, hasClick = resolveClickPointWin(req.query, allowNonHit)
+					gui = queryWin32GUIFocus(hasClick, clickX, clickY, allowNonHit)
 				}
 			}
 		}
-		if guiOK && conclusive {
-			req.done <- textFocusResp{focused: focused, ok: true}
+		if gui.ok && gui.conclusive {
+			req.done <- textFocusResp{focused: gui.focused, ok: true}
 			continue
 		}
 
 		auto := ensureUIA()
-		if auto == nil {
-			req.done <- textFocusResp{focused: false, ok: false}
+		var uiaRes uiaQueryResult
+		if auto != nil {
+			uiaRes = queryUIAutomationFocus(auto, gui.inTerminal, hasClick, clickX, clickY, allowNonHit)
+		}
+		if uiaRes.ok && uiaRes.conclusive {
+			req.done <- textFocusResp{focused: uiaRes.focused, ok: true}
 			continue
 		}
-		focused, ok := queryUIAutomationFocus(auto, inTerminal)
-		req.done <- textFocusResp{focused: focused, ok: ok}
+		if gui.ok {
+			if !uiaRes.ok && gui.focusClassLower == "cascadia_hosting_window_class" && gui.hasFocusBounds {
+				hit := !hasClick || allowNonHit || gui.focusBounds.containsPoint(clickX, clickY, winFocusHitTolerancePx)
+				req.done <- textFocusResp{focused: hit, ok: true}
+				continue
+			}
+			if (gui.caretBlinking || gui.caretActiveOnFocus) &&
+				!isWin32ChromiumClass(gui.focusClassLower) &&
+				!isWin32ChromiumClass(gui.activeClassLower) {
+				if !hasClick || allowNonHit {
+					req.done <- textFocusResp{focused: true, ok: true}
+					continue
+				}
+				hit := win32CaretMatchesClick(
+					clickX, clickY,
+					gui.hasCaretWindowBounds, gui.caretWindowBounds,
+					gui.hasCaretScreenBounds, gui.caretScreenBounds,
+				)
+				req.done <- textFocusResp{focused: hit, ok: true}
+				continue
+			}
+			req.done <- textFocusResp{focused: false, ok: true}
+			continue
+		}
+		req.done <- textFocusResp{focused: uiaRes.focused, ok: uiaRes.ok}
 	}
+}
+
+type win32GUIFocusResult struct {
+	focused              bool
+	conclusive           bool
+	inTerminal           bool
+	ok                   bool
+	focusClassLower      string
+	activeClassLower     string
+	caretBlinking        bool
+	caretActiveOnFocus   bool
+	hasFocusBounds       bool
+	focusBounds          focusBounds
+	hasCaretWindowBounds bool
+	caretWindowBounds    focusBounds
+	hasCaretScreenBounds bool
+	caretScreenBounds    focusBounds
+}
+
+type uiaQueryResult struct {
+	focused    bool
+	conclusive bool
+	ok         bool
+}
+
+func resolveClickPointWin(q TextInputFocusQuery, allowNonHit bool) (x, y float64, ok bool) {
+	if allowNonHit {
+		return 0, 0, false
+	}
+	if q.HasPoint {
+		if procGetSystemMetrics.Find() == nil {
+			vxR, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
+			vyR, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
+			vwR, _, _ := procGetSystemMetrics.Call(smCXVirtualScreen)
+			vhR, _, _ := procGetSystemMetrics.Call(smCYVirtualScreen)
+			vw, vh := int32(vwR), int32(vhR)
+			if vw > 0 && vh > 0 {
+				cx, cy := virtualPoint(q.NormX, q.NormY, int32(vxR), int32(vyR), vw, vh)
+				return float64(cx), float64(cy), true
+			}
+		}
+	}
+	if q.HasPoint || q.UseCursorPos {
+		var pt winPoint
+		if procGetCursorPos.Find() == nil {
+			if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); r != 0 {
+				return float64(pt.X), float64(pt.Y), true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func winWindowBounds(hwnd uintptr) (focusBounds, bool) {
+	if hwnd == 0 || procGetWindowRect.Find() != nil {
+		return focusBounds{}, false
+	}
+	var rc winRect
+	r, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	if r == 0 {
+		return focusBounds{}, false
+	}
+	b := focusBounds{
+		Left:   float64(rc.Left),
+		Top:    float64(rc.Top),
+		Right:  float64(rc.Right),
+		Bottom: float64(rc.Bottom),
+	}
+	return b, b.valid()
+}
+
+func winClientRectToScreen(hwnd uintptr, rc winRect) (focusBounds, bool) {
+	if hwnd == 0 || procClientToScreen.Find() != nil {
+		return focusBounds{}, false
+	}
+	tl := winPoint{X: rc.Left, Y: rc.Top}
+	br := winPoint{X: rc.Right, Y: rc.Bottom}
+	r1, _, _ := procClientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&tl)))
+	r2, _, _ := procClientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&br)))
+	if r1 == 0 || r2 == 0 {
+		return focusBounds{}, false
+	}
+	left, right := float64(tl.X), float64(br.X)
+	if left > right {
+		left, right = right, left
+	}
+	top, bottom := float64(tl.Y), float64(br.Y)
+	if top > bottom {
+		top, bottom = bottom, top
+	}
+	if right == left && bottom > top {
+		right = left + 1
+	}
+	if bottom == top && right > left {
+		bottom = top + 1
+	}
+	b := focusBounds{Left: left, Top: top, Right: right, Bottom: bottom}
+	return b, b.valid()
+}
+
+func winClientScreenBounds(hwnd uintptr) (focusBounds, bool) {
+	if hwnd == 0 || procGetClientRect.Find() != nil {
+		return winWindowBounds(hwnd)
+	}
+	var rc winRect
+	r, _, _ := procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	if r == 0 || rc.Right <= rc.Left || rc.Bottom <= rc.Top {
+		return winWindowBounds(hwnd)
+	}
+	if b, ok := winClientRectToScreen(hwnd, rc); ok {
+		return b, true
+	}
+	return winWindowBounds(hwnd)
 }
 
 func winClassName(hwnd uintptr) string {
@@ -288,34 +438,76 @@ func winClassName(hwnd uintptr) string {
 	return windows.UTF16ToString(buf[:n])
 }
 
-func queryWin32GUIFocus() (focused bool, conclusive bool, inTerminal bool, ok bool) {
+func queryWin32GUIFocus(hasClick bool, clickX, clickY float64, allowNonHit bool) win32GUIFocusResult {
 	if procGetGUIThreadInfo.Find() != nil {
-		return false, false, false, false
+		return win32GUIFocusResult{}
 	}
 	var gti winGUITHREADINFO
 	gti.cbSize = uint32(unsafe.Sizeof(gti))
 	r, _, _ := procGetGUIThreadInfo.Call(0, uintptr(unsafe.Pointer(&gti)))
 	if r == 0 {
-		return false, false, false, false
+		return win32GUIFocusResult{}
 	}
 	focusClass := winClassName(gti.hwndFocus)
 	activeClass := winClassName(gti.hwndActive)
-	inTerminal = isWin32TerminalClass(strings.ToLower(strings.TrimSpace(activeClass)))
+	focusLower := strings.ToLower(strings.TrimSpace(focusClass))
+	activeLower := strings.ToLower(strings.TrimSpace(activeClass))
+	inTerminal := isWin32TerminalClass(activeLower)
 	var readOnly bool
 	if gti.hwndFocus != 0 && procGetWindowLongW.Find() == nil {
 		style, _, _ := procGetWindowLongW.Call(gti.hwndFocus, winGWLStyle)
 		readOnly = uint32(style)&winESReadOnly != 0
 	}
+	var focusBoundsVal focusBounds
+	var hasFocusBounds bool
+	if gti.hwndFocus != 0 {
+		if isWin32TerminalClass(focusLower) {
+			focusBoundsVal, hasFocusBounds = winClientScreenBounds(gti.hwndFocus)
+		} else {
+			focusBoundsVal, hasFocusBounds = winWindowBounds(gti.hwndFocus)
+		}
+	}
 	caretNonEmpty := gti.rcCaret.Right > gti.rcCaret.Left || gti.rcCaret.Bottom > gti.rcCaret.Top
+	caretBlinking := gti.hwndCaret != 0 && (gti.flags&winGUICaretBlinking != 0)
 	caretOnFocus := gti.hwndCaret != 0 && caretNonEmpty && (gti.hwndCaret == gti.hwndFocus || gti.hwndCaret == gti.hwndActive)
-	focused, conclusive = classifyWin32GUIFocus(win32GUIFocusInfo{
+	var caretWinBounds, caretScrBounds focusBounds
+	var hasCaretWinBounds, hasCaretScrBounds bool
+	if gti.hwndCaret != 0 {
+		caretWinBounds, hasCaretWinBounds = winWindowBounds(gti.hwndCaret)
+		if caretNonEmpty {
+			caretScrBounds, hasCaretScrBounds = winClientRectToScreen(gti.hwndCaret, gti.rcCaret)
+		}
+	}
+	focused, conclusive := classifyWin32GUIFocus(win32GUIFocusInfo{
 		InMenuMode:         gti.flags&winGUIAnyMenuMode != 0,
-		CaretBlinking:      gti.hwndCaret != 0 && (gti.flags&winGUICaretBlinking != 0),
+		CaretBlinking:      caretBlinking,
 		CaretActiveOnFocus: caretOnFocus,
 		FocusClassName:     focusClass,
+		ActiveClassName:    activeClass,
 		FocusStyleReadOnly: readOnly,
+		HasFocusBounds:     hasFocusBounds,
+		FocusBounds:        focusBoundsVal,
+		HasClickPoint:      hasClick,
+		ClickX:             clickX,
+		ClickY:             clickY,
+		AllowNonHitFocus:   allowNonHit,
 	})
-	return focused, conclusive, inTerminal, true
+	return win32GUIFocusResult{
+		focused:              focused,
+		conclusive:           conclusive,
+		inTerminal:           inTerminal,
+		ok:                   true,
+		focusClassLower:      focusLower,
+		activeClassLower:     activeLower,
+		caretBlinking:        caretBlinking,
+		caretActiveOnFocus:   caretOnFocus,
+		hasFocusBounds:       hasFocusBounds,
+		focusBounds:          focusBoundsVal,
+		hasCaretWindowBounds: hasCaretWinBounds,
+		caretWindowBounds:    caretWinBounds,
+		hasCaretScreenBounds: hasCaretScrBounds,
+		caretScreenBounds:    caretScrBounds,
+	}
 }
 
 func createUIAutomationWin() *comVtblObj {
@@ -346,9 +538,9 @@ func createUIAutomationWin() *comVtblObj {
 	return nil
 }
 
-func queryUIAutomationFocus(uia *comVtblObj, inTerminal bool) (bool, bool) {
+func queryUIAutomationFocus(uia *comVtblObj, inTerminal, hasClick bool, clickX, clickY float64, allowNonHit bool) uiaQueryResult {
 	if uia == nil {
-		return false, false
+		return uiaQueryResult{}
 	}
 	var elem *comVtblObj
 	hr, _, _ := syscall.SyscallN(
@@ -357,7 +549,7 @@ func queryUIAutomationFocus(uia *comVtblObj, inTerminal bool) (bool, bool) {
 		uintptr(unsafe.Pointer(&elem)),
 	)
 	if int32(hr) < 0 || elem == nil {
-		return false, false
+		return uiaQueryResult{}
 	}
 	defer comRelease(elem)
 
@@ -368,7 +560,7 @@ func queryUIAutomationFocus(uia *comVtblObj, inTerminal bool) (bool, bool) {
 		uintptr(unsafe.Pointer(&ctrlType)),
 	)
 	if int32(hr) < 0 {
-		return false, false
+		return uiaQueryResult{}
 	}
 
 	var enabled int32 = 1
@@ -388,6 +580,32 @@ func queryUIAutomationFocus(uia *comVtblObj, inTerminal bool) (bool, bool) {
 		uintptr(unsafe.Pointer(&isPassword)),
 	)
 
+	var isOffscreen int32
+	hrOff, _, _ := syscall.SyscallN(
+		elem.vtbl[uiaElemSlotGetCurrentIsOffscreen],
+		uintptr(unsafe.Pointer(elem)),
+		uintptr(unsafe.Pointer(&isOffscreen)),
+	)
+	offscreen := int32(hrOff) >= 0 && isOffscreen != 0
+
+	var rect winRect
+	var bounds focusBounds
+	var hasBounds bool
+	hrRect, _, _ := syscall.SyscallN(
+		elem.vtbl[uiaElemSlotGetCurrentBoundingRect],
+		uintptr(unsafe.Pointer(elem)),
+		uintptr(unsafe.Pointer(&rect)),
+	)
+	if int32(hrRect) >= 0 {
+		bounds = focusBounds{
+			Left:   float64(rect.Left),
+			Top:    float64(rect.Top),
+			Right:  float64(rect.Right),
+			Bottom: float64(rect.Bottom),
+		}
+		hasBounds = bounds.valid()
+	}
+
 	textEditAvail, _ := uiaBoolProperty(elem, uiaPropIsTextEditPatternAvailable)
 	textAvail, _ := uiaBoolProperty(elem, uiaPropIsTextPatternAvailable)
 	valAvail, _ := uiaBoolProperty(elem, uiaPropIsValuePatternAvailable)
@@ -399,17 +617,25 @@ func queryUIAutomationFocus(uia *comVtblObj, inTerminal bool) (bool, bool) {
 		valReadOnly, hasValReadOnly = uiaBoolPropertyNoDefault(elem, uiaPropValueIsReadOnly)
 	}
 
-	return classifyUIATextInputFocus(uiaFocusInfo{
+	focused, conclusive := evaluateUIATextInputFocus(uiaFocusInfo{
 		ControlType:                ctrlType,
 		Enabled:                    enabled != 0,
 		IsPassword:                 isPassword != 0,
+		IsOffscreen:                offscreen,
 		IsTextEditPatternAvailable: textEditAvail,
 		IsTextPatternAvailable:     textAvail,
 		IsValuePatternAvailable:    valAvail,
 		HasValueReadOnly:           hasValReadOnly,
 		ValueReadOnly:              valReadOnly,
 		InTerminalWindow:           inTerminal,
-	}), true
+		HasBounds:                  hasBounds,
+		Bounds:                     bounds,
+		HasClickPoint:              hasClick,
+		ClickX:                     clickX,
+		ClickY:                     clickY,
+		AllowNonHitFocus:           allowNonHit,
+	})
+	return uiaQueryResult{focused: focused, conclusive: conclusive, ok: true}
 }
 
 func uiaBoolProperty(elem *comVtblObj, propID int32) (val bool, present bool) {
@@ -473,5 +699,12 @@ func FocusedTextInputSupported() bool {
 // IsFocusedTextInput reports whether the currently focused UI control on the
 // active Windows input desktop accepts live text input.
 func IsFocusedTextInput() (bool, bool) {
-	return winTextFocusWorker.query()
+	return IsFocusedTextInputAt(TextInputFocusQuery{})
+}
+
+// IsFocusedTextInputAt reports whether the currently focused UI control on the
+// active Windows input desktop accepts live text input and (when unlocked with
+// click coordinates) visually covers the clicked point.
+func IsFocusedTextInputAt(query TextInputFocusQuery) (bool, bool) {
+	return winTextFocusWorker.query(query)
 }

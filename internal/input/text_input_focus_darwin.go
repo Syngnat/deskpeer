@@ -66,6 +66,62 @@ static int deskpeer_is_chromium_bundle(const char *bid) {
 	return 0;
 }
 
+static int deskpeer_focus_cursor_pos(double *outX, double *outY) {
+	CGEventRef ev = CGEventCreate(NULL);
+	if (!ev) {
+		return 0;
+	}
+	CGPoint pt = CGEventGetLocation(ev);
+	CFRelease(ev);
+	if (outX) *outX = pt.x;
+	if (outY) *outY = pt.y;
+	return 1;
+}
+
+static int deskpeer_copy_ax_bounds(AXUIElementRef elem, double *left, double *top, double *right, double *bottom) {
+	if (!elem) return 0;
+	CFTypeRef posRef = NULL;
+	CFTypeRef sizeRef = NULL;
+	if (AXUIElementCopyAttributeValue(elem, kAXPositionAttribute, &posRef) == kAXErrorSuccess && posRef) {
+		if (AXUIElementCopyAttributeValue(elem, kAXSizeAttribute, &sizeRef) == kAXErrorSuccess && sizeRef) {
+			CGPoint pt = CGPointZero;
+			CGSize sz = CGSizeZero;
+			int ok = (CFGetTypeID(posRef) == AXValueGetTypeID() &&
+				CFGetTypeID(sizeRef) == AXValueGetTypeID() &&
+				AXValueGetValue((AXValueRef)posRef, kAXValueTypeCGPoint, &pt) &&
+				AXValueGetValue((AXValueRef)sizeRef, kAXValueTypeCGSize, &sz) &&
+				sz.width > 0 && sz.height > 0);
+			CFRelease(sizeRef);
+			CFRelease(posRef);
+			if (ok) {
+				if (left) *left = pt.x;
+				if (top) *top = pt.y;
+				if (right) *right = pt.x + sz.width;
+				if (bottom) *bottom = pt.y + sz.height;
+				return 1;
+			}
+		} else {
+			CFRelease(posRef);
+		}
+	}
+	CFTypeRef frameRef = NULL;
+	if (AXUIElementCopyAttributeValue(elem, CFSTR("AXFrame"), &frameRef) == kAXErrorSuccess && frameRef) {
+		CGRect rect = CGRectZero;
+		int ok = (CFGetTypeID(frameRef) == AXValueGetTypeID() &&
+			AXValueGetValue((AXValueRef)frameRef, kAXValueTypeCGRect, &rect) &&
+			rect.size.width > 0 && rect.size.height > 0);
+		CFRelease(frameRef);
+		if (ok) {
+			if (left) *left = rect.origin.x;
+			if (top) *top = rect.origin.y;
+			if (right) *right = rect.origin.x + rect.size.width;
+			if (bottom) *bottom = rect.origin.y + rect.size.height;
+			return 1;
+		}
+	}
+	return 0;
+}
+
 static int deskpeer_darwin_focused_ax(
 	char *roleBuf, size_t roleLen,
 	char *subroleBuf, size_t subroleLen,
@@ -75,7 +131,12 @@ static int deskpeer_darwin_focused_ax(
 	int *selectedTextSettable,
 	int *selectedRangeSettable,
 	int *editable,
-	int *secureInput
+	int *secureInput,
+	int *hasBounds,
+	double *boundLeft,
+	double *boundTop,
+	double *boundRight,
+	double *boundBottom
 ) {
 	if (roleBuf && roleLen > 0) roleBuf[0] = '\0';
 	if (subroleBuf && subroleLen > 0) subroleBuf[0] = '\0';
@@ -86,6 +147,11 @@ static int deskpeer_darwin_focused_ax(
 	if (selectedRangeSettable) *selectedRangeSettable = 0;
 	if (editable) *editable = 0;
 	if (secureInput) *secureInput = IsSecureEventInputEnabled() ? 1 : 0;
+	if (hasBounds) *hasBounds = 0;
+	if (boundLeft) *boundLeft = 0;
+	if (boundTop) *boundTop = 0;
+	if (boundRight) *boundRight = 0;
+	if (boundBottom) *boundBottom = 0;
 
 	if (!AXIsProcessTrusted()) {
 		return 0;
@@ -182,13 +248,69 @@ static int deskpeer_darwin_focused_ax(
 		CFRelease(editableRef);
 	}
 
+	if (deskpeer_copy_ax_bounds(focused, boundLeft, boundTop, boundRight, boundBottom)) {
+		if (hasBounds) *hasBounds = 1;
+	}
+
 	CFRelease(focused);
 	return 1;
 }
 */
 import "C"
 
-import "unsafe"
+import (
+	"image"
+	"sync"
+	"time"
+	"unsafe"
+
+	"syngnat.top/deskpeer/internal/capture"
+)
+
+var (
+	darwinFocusBoundsMu sync.Mutex
+	darwinFocusBounds   image.Rectangle
+	darwinFocusBoundsAt time.Time
+)
+
+func darwinFocusVirtualBounds() image.Rectangle {
+	now := time.Now()
+	darwinFocusBoundsMu.Lock()
+	if darwinFocusBounds.Dx() > 0 && darwinFocusBounds.Dy() > 0 && now.Sub(darwinFocusBoundsAt) < 5*time.Second {
+		b := darwinFocusBounds
+		darwinFocusBoundsMu.Unlock()
+		return b
+	}
+	darwinFocusBoundsMu.Unlock()
+
+	virtual := capture.VirtualBounds(capture.New().Monitors())
+	if virtual.Dx() > 0 && virtual.Dy() > 0 {
+		darwinFocusBoundsMu.Lock()
+		darwinFocusBounds = virtual
+		darwinFocusBoundsAt = now
+		darwinFocusBoundsMu.Unlock()
+	}
+	return virtual
+}
+
+func resolveClickPointDarwin(query TextInputFocusQuery) (x, y float64, ok bool) {
+	if query.AllowNonHitFocus {
+		return 0, 0, false
+	}
+	if query.HasPoint {
+		if virtual := darwinFocusVirtualBounds(); virtual.Dx() > 0 && virtual.Dy() > 0 {
+			cx, cy := clampVirtualCoords(virtual, query.NormX, query.NormY)
+			return cx, cy, true
+		}
+	}
+	if query.HasPoint || query.UseCursorPos {
+		var cx, cy C.double
+		if C.deskpeer_focus_cursor_pos(&cx, &cy) != 0 {
+			return float64(cx), float64(cy), true
+		}
+	}
+	return 0, 0, false
+}
 
 // FocusedTextInputSupported reports whether the host OS can natively inspect
 // whether keyboard focus sits inside an editable text field.
@@ -200,6 +322,12 @@ func FocusedTextInputSupported() bool {
 // fallback for loginwindow lock-screen password prompts) and reports whether
 // the currently focused UI element accepts live text input.
 func IsFocusedTextInput() (bool, bool) {
+	return IsFocusedTextInputAt(TextInputFocusQuery{})
+}
+
+// IsFocusedTextInputAt queries macOS Accessibility and verifies that an
+// unlocked click landed inside the focused text element's screen bounds.
+func IsFocusedTextInputAt(query TextInputFocusQuery) (bool, bool) {
 	var roleBuf [64]C.char
 	var subroleBuf [64]C.char
 	var bundleBuf [128]C.char
@@ -209,6 +337,8 @@ func IsFocusedTextInput() (bool, bool) {
 	var selectedRangeSettable C.int
 	var editable C.int
 	var secureInput C.int
+	var hasBounds C.int
+	var boundLeft, boundTop, boundRight, boundBottom C.double
 	ok := C.deskpeer_darwin_focused_ax(
 		&roleBuf[0], C.size_t(len(roleBuf)),
 		&subroleBuf[0], C.size_t(len(subroleBuf)),
@@ -219,14 +349,26 @@ func IsFocusedTextInput() (bool, bool) {
 		&selectedRangeSettable,
 		&editable,
 		&secureInput,
+		&hasBounds,
+		&boundLeft,
+		&boundTop,
+		&boundRight,
+		&boundBottom,
 	)
 	axAvailable := ok != 0
 	if !axAvailable && secureInput == 0 {
 		return false, false
 	}
+	clickX, clickY, hasClick := resolveClickPointDarwin(query)
 	role := C.GoString((*C.char)(unsafe.Pointer(&roleBuf[0])))
 	subrole := C.GoString((*C.char)(unsafe.Pointer(&subroleBuf[0])))
 	bundleID := C.GoString((*C.char)(unsafe.Pointer(&bundleBuf[0])))
+	bounds := focusBounds{
+		Left:   float64(boundLeft),
+		Top:    float64(boundTop),
+		Right:  float64(boundRight),
+		Bottom: float64(boundBottom),
+	}
 	return classifyDarwinAXFocusInfo(darwinAXFocusInfo{
 		AXAvailable:           axAvailable,
 		Role:                  role,
@@ -238,5 +380,11 @@ func IsFocusedTextInput() (bool, bool) {
 		Editable:              editable != 0,
 		SecureInputEnabled:    secureInput != 0,
 		InTerminalApp:         isDarwinTerminalBundleID(bundleID),
+		HasBounds:             hasBounds != 0 && bounds.valid(),
+		Bounds:                bounds,
+		HasClickPoint:         hasClick,
+		ClickX:                clickX,
+		ClickY:                clickY,
+		AllowNonHitFocus:      query.AllowNonHitFocus,
 	}), true
 }
