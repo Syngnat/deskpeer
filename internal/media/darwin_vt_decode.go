@@ -80,6 +80,8 @@ func (s *darwinDecodedSurface) TextureHandle() uintptr {
 	return uintptr(s.pb)
 }
 
+const maxDarwinCPUPlaneBytes = 128 << 20
+
 func (s *darwinDecodedSurface) CPUPlanes() ([][]byte, []int, bool) {
 	if s == nil {
 		return nil, nil, false
@@ -90,28 +92,43 @@ func (s *darwinDecodedSurface) CPUPlanes() ([][]byte, []int, bool) {
 		return nil, nil, false
 	}
 	var pixFmt, w, h, planeCount C.int
-	var outData *C.uint8_t
-	var outLen C.size_t
+	var needLen C.size_t
 	var offsets [3]C.int
 	var strides [3]C.int
-	rc := C.deskpeer_vt_pixel_buffer_copy_planes(
+	// First probe required byte length without C malloc, then copy straight
+	// from the locked CVPixelBuffer into a single Go buffer (avoids a 10+ MiB
+	// C malloc + GoBytes double copy on 1440p 4:4:4 readbacks).
+	rc := C.deskpeer_vt_pixel_buffer_copy_planes_into(
 		s.pb,
+		nil,
+		0,
 		&pixFmt,
 		&w,
 		&h,
-		&outData,
-		&outLen,
+		&needLen,
 		&planeCount,
 		&offsets[0],
 		&strides[0],
 	)
-	if outData != nil {
-		defer C.deskpeer_vt_free(unsafe.Pointer(outData))
-	}
-	if rc != 0 || outData == nil || outLen == 0 || planeCount <= 0 {
+	if rc < 0 || needLen == 0 || needLen > maxDarwinCPUPlaneBytes || planeCount <= 0 {
 		return nil, nil, false
 	}
-	buf := C.GoBytes(unsafe.Pointer(outData), C.int(outLen))
+	buf := make([]byte, int(needLen))
+	rc = C.deskpeer_vt_pixel_buffer_copy_planes_into(
+		s.pb,
+		(*C.uint8_t)(unsafe.Pointer(&buf[0])),
+		C.size_t(len(buf)),
+		&pixFmt,
+		&w,
+		&h,
+		&needLen,
+		&planeCount,
+		&offsets[0],
+		&strides[0],
+	)
+	if rc != 0 || planeCount <= 0 {
+		return nil, nil, false
+	}
 	n := int(planeCount)
 	if n > 3 {
 		n = 3
@@ -327,4 +344,25 @@ func (d *darwinVTDecoder) Close() error {
 		d.handle = nil
 	}
 	return nil
+}
+
+func newDarwinTestSurfaceForTest(fmt PixelFormat, w, h int) *darwinDecodedSurface {
+	code := C.int(C.DESKPEER_PIX_NV12)
+	switch fmt {
+	case PixelFormatY444:
+		code = C.DESKPEER_PIX_Y444
+	case PixelFormatBGRA:
+		code = C.DESKPEER_PIX_BGRA
+	}
+	pb := C.deskpeer_vt_create_test_pixel_buffer_for_test(code, C.int(w), C.int(h))
+	if pb == 0 {
+		return nil
+	}
+	return &darwinDecodedSurface{
+		pb:        pb,
+		width:     w,
+		height:    h,
+		format:    fmt,
+		ioSurface: true,
+	}
 }

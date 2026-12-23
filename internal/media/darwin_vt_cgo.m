@@ -328,6 +328,7 @@ void *deskpeer_vt_encoder_create(
 	int intraRefreshFrames,
 	int *statusOut
 ) {
+	@autoreleasepool {
 	if (statusOut) *statusOut = 0;
 	CMVideoCodecType cmCodec = 0;
 	if (codec == DESKPEER_VT_CODEC_H264) {
@@ -439,36 +440,41 @@ void *deskpeer_vt_encoder_create(
 		return NULL;
 	}
 	return enc;
+	}
 }
 
 int deskpeer_vt_encoder_set_bitrate(void *handle, int64_t bitrateBps, int64_t maxBitrateBps) {
-	DeskPeerVTEncoder *enc = (DeskPeerVTEncoder *)handle;
-	if (!enc || !enc->session || bitrateBps <= 0) return -1;
-	OSStatus st = deskpeer_set_cf_i64(enc->session, kVTCompressionPropertyKey_AverageBitRate, bitrateBps);
-	int64_t peak = maxBitrateBps > bitrateBps ? maxBitrateBps : bitrateBps;
-	int64_t bytesPerSec = peak / 8;
-	if (bytesPerSec < 16384) bytesPerSec = 16384;
-	double sec = 1.0;
-	CFNumberRef nBytes = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &bytesPerSec);
-	CFNumberRef nSec = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &sec);
-	const void *vals[2] = {nBytes, nSec};
-	CFArrayRef limits = CFArrayCreate(kCFAllocatorDefault, vals, 2, &kCFTypeArrayCallBacks);
-	if (limits) {
-		VTSessionSetProperty(enc->session, kVTCompressionPropertyKey_DataRateLimits, limits);
-		CFRelease(limits);
+	@autoreleasepool {
+		DeskPeerVTEncoder *enc = (DeskPeerVTEncoder *)handle;
+		if (!enc || !enc->session || bitrateBps <= 0) return -1;
+		OSStatus st = deskpeer_set_cf_i64(enc->session, kVTCompressionPropertyKey_AverageBitRate, bitrateBps);
+		int64_t peak = maxBitrateBps > bitrateBps ? maxBitrateBps : bitrateBps;
+		int64_t bytesPerSec = peak / 8;
+		if (bytesPerSec < 16384) bytesPerSec = 16384;
+		double sec = 1.0;
+		CFNumberRef nBytes = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &bytesPerSec);
+		CFNumberRef nSec = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &sec);
+		const void *vals[2] = {nBytes, nSec};
+		CFArrayRef limits = CFArrayCreate(kCFAllocatorDefault, vals, 2, &kCFTypeArrayCallBacks);
+		if (limits) {
+			VTSessionSetProperty(enc->session, kVTCompressionPropertyKey_DataRateLimits, limits);
+			CFRelease(limits);
+		}
+		if (nBytes) CFRelease(nBytes);
+		if (nSec) CFRelease(nSec);
+		return (int)st;
 	}
-	if (nBytes) CFRelease(nBytes);
-	if (nSec) CFRelease(nSec);
-	return (int)st;
 }
 
 int deskpeer_vt_encoder_set_max_keyframe_interval(void *handle, int periodFrames) {
-	DeskPeerVTEncoder *enc = (DeskPeerVTEncoder *)handle;
-	if (!enc || !enc->session) return -1;
-	if (periodFrames <= 0) {
-		return (int)deskpeer_set_cf_int(enc->session, kVTCompressionPropertyKey_MaxKeyFrameInterval, 0);
+	@autoreleasepool {
+		DeskPeerVTEncoder *enc = (DeskPeerVTEncoder *)handle;
+		if (!enc || !enc->session) return -1;
+		if (periodFrames <= 0) {
+			return (int)deskpeer_set_cf_int(enc->session, kVTCompressionPropertyKey_MaxKeyFrameInterval, 0);
+		}
+		return (int)deskpeer_set_cf_int(enc->session, kVTCompressionPropertyKey_MaxKeyFrameInterval, periodFrames);
 	}
-	return (int)deskpeer_set_cf_int(enc->session, kVTCompressionPropertyKey_MaxKeyFrameInterval, periodFrames);
 }
 
 static CVPixelBufferRef deskpeer_wrap_cpu_planes(
@@ -569,6 +575,7 @@ int deskpeer_vt_encoder_encode(
 	int *isKeyframeOut,
 	int *statusOut
 ) {
+	@autoreleasepool {
 	(void)plane2;
 	(void)stride2;
 	if (outBuf) *outBuf = NULL;
@@ -659,22 +666,25 @@ int deskpeer_vt_encoder_encode(
 	pthread_mutex_unlock(&job->mu);
 	deskpeer_vt_encode_job_release(job);
 	return rc;
+	}
 }
 
 void deskpeer_vt_encoder_destroy(void *handle) {
-	DeskPeerVTEncoder *enc = (DeskPeerVTEncoder *)handle;
-	if (!enc) return;
-	if (enc->session) {
-		VTCompressionSessionCompleteFrames(enc->session, kCMTimeInvalid);
-		VTCompressionSessionInvalidate(enc->session);
-		CFRelease(enc->session);
-		enc->session = NULL;
+	@autoreleasepool {
+		DeskPeerVTEncoder *enc = (DeskPeerVTEncoder *)handle;
+		if (!enc) return;
+		if (enc->session) {
+			VTCompressionSessionCompleteFrames(enc->session, kCMTimeInvalid);
+			VTCompressionSessionInvalidate(enc->session);
+			CFRelease(enc->session);
+			enc->session = NULL;
+		}
+		if (enc->pool) {
+			CVPixelBufferPoolRelease(enc->pool);
+			enc->pool = NULL;
+		}
+		free(enc);
 	}
-	if (enc->pool) {
-		CVPixelBufferPoolRelease(enc->pool);
-		enc->pool = NULL;
-	}
-	free(enc);
 }
 
 void deskpeer_vt_free(void *ptr) {

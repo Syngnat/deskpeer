@@ -480,6 +480,7 @@ func (a *app) closeSessionTab(id string) {
 		if window := a.sessionWin.Swap(nil); window != nil {
 			runAfterLeavingFullscreen(window, window.Destroy)
 		}
+		releaseSessionOSMemory()
 		a.status = "Disconnected"
 		if a.win != nil {
 			a.win.Invalidate()
@@ -540,6 +541,9 @@ func (a *app) closeAllSessions() {
 	if cancelledStart || len(list) > 0 {
 		a.busy = false
 		a.status = "Disconnected"
+		if len(list) > 0 {
+			releaseSessionOSMemory()
+		}
 	}
 	if a.win != nil {
 		a.win.Invalidate()

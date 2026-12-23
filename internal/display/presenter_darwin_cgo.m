@@ -6,8 +6,11 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #include <dispatch/dispatch.h>
+#include <malloc/malloc.h>
 #include <math.h>
+#include <pthread.h>
 #include <string.h>
+#include <unistd.h>
 
 #import "presenter_darwin_cgo.h"
 #import "presenter_darwin_shader.h"
@@ -32,7 +35,6 @@
 @property (nonatomic, strong) NSLock *layerLock;
 @property (nonatomic, assign) BOOL closed;
 @property (nonatomic, assign) int uploadIdx;
-@property (nonatomic, assign) CVMetalTextureCacheRef texCache;
 @property (nonatomic, assign) int vpX;
 @property (nonatomic, assign) int vpY;
 @property (nonatomic, assign) int vpW;
@@ -55,32 +57,34 @@
 	return self;
 }
 - (int)acquireUploadSlot:(int)w height:(int)h outTexture:(id<MTLTexture> __strong *)texOut {
-	[self.uploadCond lock];
-	int slot = self.uploadIdx;
-	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:0.25];
-	while (_slotInFlight[slot]) {
-		if (![self.uploadCond waitUntilDate:deadline]) {
-			[self.uploadCond unlock];
-			return -1;
+	@autoreleasepool {
+		[self.uploadCond lock];
+		int slot = self.uploadIdx;
+		NSDate *deadline = [[NSDate alloc] initWithTimeIntervalSinceNow:0.25];
+		while (_slotInFlight[slot]) {
+			if (![self.uploadCond waitUntilDate:deadline]) {
+				[self.uploadCond unlock];
+				return -1;
+			}
 		}
-	}
-	_slotInFlight[slot] = YES;
-	self.uploadIdx = (slot + 1) % DESKPEER_UPLOAD_RING_SIZE;
-	[self.uploadCond unlock];
+		_slotInFlight[slot] = YES;
+		self.uploadIdx = (slot + 1) % DESKPEER_UPLOAD_RING_SIZE;
+		[self.uploadCond unlock];
 
-	if (!_uploadRing[slot] || _uploadW[slot] != w || _uploadH[slot] != h) {
-		MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:(NSUInteger)w height:(NSUInteger)h mipmapped:NO];
-		td.usage = MTLTextureUsageShaderRead;
-		_uploadRing[slot] = [self.device newTextureWithDescriptor:td];
-		_uploadW[slot] = w;
-		_uploadH[slot] = h;
-		if (!_uploadRing[slot]) {
-			[self releaseUploadSlot:slot];
-			return -2;
+		if (!_uploadRing[slot] || _uploadW[slot] != w || _uploadH[slot] != h) {
+			MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:(NSUInteger)w height:(NSUInteger)h mipmapped:NO];
+			td.usage = MTLTextureUsageShaderRead;
+			_uploadRing[slot] = [self.device newTextureWithDescriptor:td];
+			_uploadW[slot] = w;
+			_uploadH[slot] = h;
+			if (!_uploadRing[slot]) {
+				[self releaseUploadSlot:slot];
+				return -2;
+			}
 		}
+		*texOut = _uploadRing[slot];
+		return slot;
 	}
-	*texOut = _uploadRing[slot];
-	return slot;
 }
 - (void)releaseUploadSlot:(int)slot {
 	if (slot < 0 || slot >= DESKPEER_UPLOAD_RING_SIZE) return;
@@ -88,13 +92,6 @@
 	_slotInFlight[slot] = NO;
 	[self.uploadCond signal];
 	[self.uploadCond unlock];
-}
-- (void)dealloc {
-	if (_texCache != NULL) {
-		CVMetalTextureCacheFlush(_texCache, 0);
-		CFRelease(_texCache);
-		_texCache = NULL;
-	}
 }
 @end
 
@@ -249,19 +246,12 @@ void *deskpeer_display_create(uintptr_t nativeHandle, int w, int h, int vrr, int
 			return NULL;
 		}
 
-		CVMetalTextureCacheRef cache = NULL;
-		if (CVMetalTextureCacheCreate(kCFAllocatorDefault, NULL, dev, NULL, &cache) != kCVReturnSuccess || !cache) {
-			if (errCode) *errCode = -7;
-			return NULL;
-		}
-
 		DeskPeerMetalPresenter *p = [[DeskPeerMetalPresenter alloc] init];
 		p.device = dev;
 		p.cmdQueue = q;
 		p.bgraPipe = bgraPipe;
 		p.biplanarPipe = biPipe;
 		p.linearSampler = samp;
-		p.texCache = cache;
 		p.vpW = w;
 		p.vpH = h;
 		p.vrr = vrr != 0;
@@ -301,6 +291,9 @@ void *deskpeer_display_create(uintptr_t nativeHandle, int w, int h, int vrr, int
 			// on contentView.layer without attaching into MyGoSurfaceView.layer.sublayers,
 			// which MyGo scans to locate its own renderer CAMetalLayer.
 			layer.zPosition = DESKPEER_METAL_LAYER_ZPOSITION;
+			if ([layer respondsToSelector:@selector(setMaximumDrawableCount:)]) {
+				layer.maximumDrawableCount = 2;
+			}
 			if ([layer respondsToSelector:@selector(setDisplaySyncEnabled:)]) {
 				layer.displaySyncEnabled = p.vrr ? NO : YES;
 			}
@@ -333,61 +326,67 @@ void *deskpeer_display_create(uintptr_t nativeHandle, int w, int h, int vrr, int
 
 int deskpeer_display_set_viewport(void *handle, int x, int y, int w, int h) {
 	if (!handle || w <= 0 || h <= 0) return -1;
-	DeskPeerMetalPresenter *p = (__bridge DeskPeerMetalPresenter *)handle;
-	p.vpX = x;
-	p.vpY = y;
-	p.vpW = w;
-	p.vpH = h;
-	if ([NSThread isMainThread]) {
-		deskpeer_apply_layer_geometry(p, x, y, w, h);
-	} else {
-		dispatch_async(dispatch_get_main_queue(), ^{
+	@autoreleasepool {
+		DeskPeerMetalPresenter *p = (__bridge DeskPeerMetalPresenter *)handle;
+		p.vpX = x;
+		p.vpY = y;
+		p.vpW = w;
+		p.vpH = h;
+		if ([NSThread isMainThread]) {
 			deskpeer_apply_layer_geometry(p, x, y, w, h);
-		});
+		} else {
+			dispatch_async(dispatch_get_main_queue(), ^{
+				deskpeer_apply_layer_geometry(p, x, y, w, h);
+			});
+		}
+		return 0;
 	}
-	return 0;
 }
 
 void deskpeer_display_set_visible(void *handle, int visible) {
 	if (!handle) return;
-	DeskPeerMetalPresenter *p = (__bridge DeskPeerMetalPresenter *)handle;
-	BOOL hidden = visible ? NO : YES;
-	void (^visBlock)(void) = ^{
-		[p.layerLock lock];
-		CAMetalLayer *layer = p.closed ? nil : p.metalLayer;
-		[p.layerLock unlock];
-		if (!layer) return;
-		[CATransaction begin];
-		[CATransaction setDisableActions:YES];
-		if (!hidden) {
-			layer.zPosition = DESKPEER_METAL_LAYER_ZPOSITION;
+	@autoreleasepool {
+		DeskPeerMetalPresenter *p = (__bridge DeskPeerMetalPresenter *)handle;
+		BOOL hidden = visible ? NO : YES;
+		void (^visBlock)(void) = ^{
+			[p.layerLock lock];
+			CAMetalLayer *layer = p.closed ? nil : p.metalLayer;
+			[p.layerLock unlock];
+			if (!layer) return;
+			[CATransaction begin];
+			[CATransaction setDisableActions:YES];
+			if (!hidden) {
+				layer.zPosition = DESKPEER_METAL_LAYER_ZPOSITION;
+			}
+			layer.hidden = hidden;
+			[CATransaction commit];
+		};
+		if ([NSThread isMainThread]) {
+			visBlock();
+		} else {
+			dispatch_async(dispatch_get_main_queue(), visBlock);
 		}
-		layer.hidden = hidden;
-		[CATransaction commit];
-	};
-	if ([NSThread isMainThread]) {
-		visBlock();
-	} else {
-		dispatch_async(dispatch_get_main_queue(), visBlock);
 	}
 }
 
 int deskpeer_display_set_stage_hole(void *handle, int x, int y, int w, int h) {
 	if (!handle) return -1;
-	DeskPeerMetalPresenter *p = (__bridge DeskPeerMetalPresenter *)handle;
-	void (^holeBlock)(void) = ^{
-		p.stageHoleX = x;
-		p.stageHoleY = y;
-		p.stageHoleW = w;
-		p.stageHoleH = h;
-		deskpeer_update_stage_hole_mask(p);
-	};
-	if ([NSThread isMainThread]) {
-		holeBlock();
-	} else {
-		dispatch_async(dispatch_get_main_queue(), holeBlock);
+	@autoreleasepool {
+		DeskPeerMetalPresenter *p = (__bridge DeskPeerMetalPresenter *)handle;
+		void (^holeBlock)(void) = ^{
+			p.stageHoleX = x;
+			p.stageHoleY = y;
+			p.stageHoleW = w;
+			p.stageHoleH = h;
+			deskpeer_update_stage_hole_mask(p);
+		};
+		if ([NSThread isMainThread]) {
+			holeBlock();
+		} else {
+			dispatch_async(dispatch_get_main_queue(), holeBlock);
+		}
+		return 0;
 	}
-	return 0;
 }
 
 static int deskpeer_encode_and_present(
@@ -442,64 +441,71 @@ static int deskpeer_encode_and_present(
 			}];
 		}
 		[cmdBuf commit];
-		CVMetalTextureCacheFlush(p.texCache, 0);
 		return 0;
 	}
 }
 
-int deskpeer_display_present_cvpixelbuffer(
-	void *handle, uintptr_t pbHandle,
-	int srcX, int srcY, int srcCropW, int srcCropH,
-	int dstX, int dstY, int dstW, int dstH, float sharpen
+static id<MTLTexture> deskpeer_make_iosurface_plane_texture(
+	id<MTLDevice> dev, IOSurfaceRef surf, MTLPixelFormat fmt, size_t w, size_t h, size_t plane
 ) {
-	if (!handle || pbHandle == 0) return -1;
-	DeskPeerMetalPresenter *p = (__bridge DeskPeerMetalPresenter *)handle;
-	CVPixelBufferRef pb = (CVPixelBufferRef)pbHandle;
-	if (CVPixelBufferGetIOSurface(pb) == NULL) return -2;
+	if (!dev || !surf || w == 0 || h == 0) return nil;
+	@autoreleasepool {
+		MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt width:(NSUInteger)w height:(NSUInteger)h mipmapped:NO];
+		if (!td) return nil;
+		td.usage = MTLTextureUsageShaderRead;
+		return [dev newTextureWithDescriptor:td iosurface:surf plane:(NSUInteger)plane];
+	}
+}
+
+// deskpeer_bind_cvpixelbuffer_textures wraps a CVPixelBuffer's backing
+// IOSurface directly as zero-copy Metal plane textures without
+// CVMetalTextureCache, avoiding both CoreVideo's cached texture/CFString
+// retention on fresh 4:4:4 decoded buffers and autoreleased
+// MTLTextureDescriptorInternal leaks on non-RunLoop Go worker threads.
+static int deskpeer_bind_cvpixelbuffer_textures(
+	id<MTLDevice> dev,
+	CVPixelBufferRef pb,
+	id<MTLTexture> __strong *tex0Out,
+	id<MTLTexture> __strong *tex1Out,
+	BOOL *biplanarOut,
+	int *srcWOut,
+	int *srcHOut,
+	int *isFullOut,
+	int *isBT601Out
+) {
+	if (!dev || !pb || !tex0Out || !tex1Out || !biplanarOut) return -1;
+	IOSurfaceRef surf = CVPixelBufferGetIOSurface(pb);
+	if (surf == NULL) return -2;
 
 	int srcW = (int)CVPixelBufferGetWidth(pb);
 	int srcH = (int)CVPixelBufferGetHeight(pb);
 	if (srcW <= 0 || srcH <= 0) return -3;
+	if (srcWOut) *srcWOut = srcW;
+	if (srcHOut) *srcHOut = srcH;
 
 	OSType pf = CVPixelBufferGetPixelFormatType(pb);
 	size_t planes = CVPixelBufferGetPlaneCount(pb);
-	CFRetain(pb);
-
-	DeskPeerUniforms u;
 	if (planes == 0) {
 		MTLPixelFormat mtlFmt = (pf == kCVPixelFormatType_32RGBA) ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatBGRA8Unorm;
-		CVMetalTextureRef cv0 = NULL;
-		CVReturn cvr = CVMetalTextureCacheCreateTextureFromImage(
-			kCFAllocatorDefault, p.texCache, pb, NULL, mtlFmt, (size_t)srcW, (size_t)srcH, 0, &cv0
-		);
-		if (cvr != kCVReturnSuccess || !cv0) {
-			CFRelease(pb);
-			return -4;
-		}
-		id<MTLTexture> tex0 = CVMetalTextureGetTexture(cv0);
-		deskpeer_fill_uniforms(&u, p.vpW, p.vpH, srcW, srcH, srcX, srcY, srcCropW, srcCropH, dstX, dstY, dstW, dstH, sharpen, 1, 0);
-		return deskpeer_encode_and_present(p, tex0, nil, NO, &u, ^{
-			CFRelease(cv0);
-			CFRelease(pb);
-		});
+		id<MTLTexture> tex0 = deskpeer_make_iosurface_plane_texture(dev, surf, mtlFmt, (size_t)srcW, (size_t)srcH, 0);
+		if (!tex0) return -4;
+		*tex0Out = tex0;
+		*tex1Out = nil;
+		*biplanarOut = NO;
+		if (isFullOut) *isFullOut = 1;
+		if (isBT601Out) *isBT601Out = 0;
+		return 0;
 	}
-
 	if (planes < 2) {
-		CFRelease(pb);
 		return -5;
 	}
 	size_t yW = CVPixelBufferGetWidthOfPlane(pb, 0);
 	size_t yH = CVPixelBufferGetHeightOfPlane(pb, 0);
 	size_t uvW = CVPixelBufferGetWidthOfPlane(pb, 1);
 	size_t uvH = CVPixelBufferGetHeightOfPlane(pb, 1);
-
-	CVMetalTextureRef cvY = NULL, cvUV = NULL;
-	CVReturn r0 = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, p.texCache, pb, NULL, MTLPixelFormatR8Unorm, yW, yH, 0, &cvY);
-	CVReturn r1 = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, p.texCache, pb, NULL, MTLPixelFormatRG8Unorm, uvW, uvH, 1, &cvUV);
-	if (r0 != kCVReturnSuccess || r1 != kCVReturnSuccess || !cvY || !cvUV) {
-		if (cvY) CFRelease(cvY);
-		if (cvUV) CFRelease(cvUV);
-		CFRelease(pb);
+	id<MTLTexture> texY = deskpeer_make_iosurface_plane_texture(dev, surf, MTLPixelFormatR8Unorm, yW, yH, 0);
+	id<MTLTexture> texUV = deskpeer_make_iosurface_plane_texture(dev, surf, MTLPixelFormatRG8Unorm, uvW, uvH, 1);
+	if (!texY || !texUV) {
 		return -6;
 	}
 	int isFull = (pf == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
@@ -514,14 +520,43 @@ int deskpeer_display_present_cvpixelbuffer(
 			CFRelease(matrix);
 		}
 	}
-	id<MTLTexture> texY = CVMetalTextureGetTexture(cvY);
-	id<MTLTexture> texUV = CVMetalTextureGetTexture(cvUV);
-	deskpeer_fill_uniforms(&u, p.vpW, p.vpH, srcW, srcH, srcX, srcY, srcCropW, srcCropH, dstX, dstY, dstW, dstH, sharpen, isFull, isBT601);
-	return deskpeer_encode_and_present(p, texY, texUV, YES, &u, ^{
-		CFRelease(cvY);
-		CFRelease(cvUV);
-		CFRelease(pb);
-	});
+	*tex0Out = texY;
+	*tex1Out = texUV;
+	*biplanarOut = YES;
+	if (isFullOut) *isFullOut = isFull;
+	if (isBT601Out) *isBT601Out = isBT601;
+	return 0;
+}
+
+int deskpeer_display_present_cvpixelbuffer(
+	void *handle, uintptr_t pbHandle,
+	int srcX, int srcY, int srcCropW, int srcCropH,
+	int dstX, int dstY, int dstW, int dstH, float sharpen
+) {
+	if (!handle || pbHandle == 0) return -1;
+	// Go worker M threads have no AppKit RunLoop or outer autorelease pool;
+	// wrap the full entry point so autoreleased MTLTextureDescriptor and Metal
+	// command objects drain on every frame instead of accumulating in the
+	// thread root pool.
+	@autoreleasepool {
+		DeskPeerMetalPresenter *p = (__bridge DeskPeerMetalPresenter *)handle;
+		CVPixelBufferRef pb = (CVPixelBufferRef)pbHandle;
+
+		id<MTLTexture> tex0 = nil;
+		id<MTLTexture> tex1 = nil;
+		BOOL biplanar = NO;
+		int srcW = 0, srcH = 0, isFull = 1, isBT601 = 0;
+		int bindRC = deskpeer_bind_cvpixelbuffer_textures(p.device, pb, &tex0, &tex1, &biplanar, &srcW, &srcH, &isFull, &isBT601);
+		if (bindRC != 0) {
+			return bindRC;
+		}
+		CFRetain(pb);
+		DeskPeerUniforms u;
+		deskpeer_fill_uniforms(&u, p.vpW, p.vpH, srcW, srcH, srcX, srcY, srcCropW, srcCropH, dstX, dstY, dstW, dstH, sharpen, isFull, isBT601);
+		return deskpeer_encode_and_present(p, tex0, tex1, biplanar, &u, ^{
+			CFRelease(pb);
+		});
+	}
 }
 
 int deskpeer_display_present_bgra(
@@ -530,40 +565,44 @@ int deskpeer_display_present_bgra(
 	int dstX, int dstY, int dstW, int dstH, float sharpen
 ) {
 	if (!handle || !pixels || srcW <= 0 || srcH <= 0 || stride < srcW * 4) return -1;
-	DeskPeerMetalPresenter *p = (__bridge DeskPeerMetalPresenter *)handle;
-	id<MTLTexture> uploadTex = nil;
-	int slot = [p acquireUploadSlot:srcW height:srcH outTexture:&uploadTex];
-	if (slot < 0 || !uploadTex) return -2;
+	@autoreleasepool {
+		DeskPeerMetalPresenter *p = (__bridge DeskPeerMetalPresenter *)handle;
+		id<MTLTexture> uploadTex = nil;
+		int slot = [p acquireUploadSlot:srcW height:srcH outTexture:&uploadTex];
+		if (slot < 0 || !uploadTex) return -2;
 
-	[uploadTex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)srcW, (NSUInteger)srcH) mipmapLevel:0 withBytes:pixels bytesPerRow:(NSUInteger)stride];
+		[uploadTex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)srcW, (NSUInteger)srcH) mipmapLevel:0 withBytes:pixels bytesPerRow:(NSUInteger)stride];
 
-	DeskPeerUniforms u;
-	deskpeer_fill_uniforms(&u, p.vpW, p.vpH, srcW, srcH, srcX, srcY, srcCropW, srcCropH, dstX, dstY, dstW, dstH, sharpen, 1, 0);
-	return deskpeer_encode_and_present(p, uploadTex, nil, NO, &u, ^{
-		[p releaseUploadSlot:slot];
-	});
+		DeskPeerUniforms u;
+		deskpeer_fill_uniforms(&u, p.vpW, p.vpH, srcW, srcH, srcX, srcY, srcCropW, srcCropH, dstX, dstY, dstW, dstH, sharpen, 1, 0);
+		return deskpeer_encode_and_present(p, uploadTex, nil, NO, &u, ^{
+			[p releaseUploadSlot:slot];
+		});
+	}
 }
 
 void deskpeer_display_destroy(void *handle) {
 	if (!handle) return;
-	DeskPeerMetalPresenter *p = (__bridge_transfer DeskPeerMetalPresenter *)handle;
-	[p.layerLock lock];
-	p.closed = YES;
-	CAMetalLayer *layer = p.metalLayer;
-	p.metalLayer = nil;
-	[p.layerLock unlock];
-	if (layer) {
-		void (^rmBlock)(void) = ^{
-			[CATransaction begin];
-			[CATransaction setDisableActions:YES];
-			layer.hidden = YES;
-			[layer removeFromSuperlayer];
-			[CATransaction commit];
-		};
-		if ([NSThread isMainThread]) {
-			rmBlock();
-		} else {
-			dispatch_sync(dispatch_get_main_queue(), rmBlock);
+	@autoreleasepool {
+		DeskPeerMetalPresenter *p = (__bridge_transfer DeskPeerMetalPresenter *)handle;
+		[p.layerLock lock];
+		p.closed = YES;
+		CAMetalLayer *layer = p.metalLayer;
+		p.metalLayer = nil;
+		[p.layerLock unlock];
+		if (layer) {
+			void (^rmBlock)(void) = ^{
+				[CATransaction begin];
+				[CATransaction setDisableActions:YES];
+				layer.hidden = YES;
+				[layer removeFromSuperlayer];
+				[CATransaction commit];
+			};
+			if ([NSThread isMainThread]) {
+				rmBlock();
+			} else {
+				dispatch_sync(dispatch_get_main_queue(), rmBlock);
+			}
 		}
 	}
 }
@@ -612,6 +651,188 @@ int deskpeer_display_probe_layer_zorder_for_test(double *layerZOut, double *surf
 			*colorspaceIsSRGBOut = (csName != NULL && CFEqual(csName, kCGColorSpaceSRGB)) ? 1 : 0;
 		}
 
+		deskpeer_display_destroy(handle);
+		return 0;
+	}
+}
+
+typedef struct {
+	void *handle;
+	CVPixelBufferRef pb;
+	int cvIters;
+	int bgraIters;
+	int cvPresented;
+	int bgraPresented;
+	int64_t deltaBlocks;
+	int64_t deltaBytes;
+} DeskPeerPresentMemProbeCtx;
+
+static void *deskpeer_present_mem_probe_worker(void *arg) {
+	DeskPeerPresentMemProbeCtx *ctx = (DeskPeerPresentMemProbeCtx *)arg;
+	DeskPeerMetalPresenter *p = (__bridge DeskPeerMetalPresenter *)ctx->handle;
+	uint8_t bgra[64 * 64 * 4];
+	memset(bgra, 0x80, sizeof(bgra));
+
+	// Use pure CoreFoundation attributes so the measurement loop below creates
+	// zero test-side autoreleased ObjC objects and has NO surrounding
+	// @autoreleasepool — matching a real Go worker M thread.
+	CFMutableDictionaryRef cfAttrs = CFDictionaryCreateMutable(kCFAllocatorDefault, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	CFDictionaryRef emptyIO = CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	CFDictionarySetValue(cfAttrs, kCVPixelBufferIOSurfacePropertiesKey, emptyIO);
+	CFDictionarySetValue(cfAttrs, kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue);
+	CFRelease(emptyIO);
+
+	// Exercise real end-to-end Metal present paths (420v + 444v CVPixelBuffer and BGRA).
+	for (int i = 0; i < 4; i++) {
+		if (deskpeer_display_present_cvpixelbuffer(ctx->handle, (uintptr_t)ctx->pb, 0, 0, 64, 64, 0, 0, 64, 64, 0.0f) == 0) {
+			ctx->cvPresented++;
+		}
+	}
+	CVPixelBufferRef pb444 = NULL;
+	if (CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange, cfAttrs, &pb444) == kCVReturnSuccess && pb444) {
+		for (int i = 0; i < 4; i++) {
+			if (deskpeer_display_present_cvpixelbuffer(ctx->handle, (uintptr_t)pb444, 0, 0, 64, 64, 0, 0, 64, 64, 0.0f) == 0) {
+				ctx->cvPresented++;
+			}
+		}
+		CFRelease(pb444);
+	}
+	for (int i = 0; i < 4; i++) {
+		if (deskpeer_display_present_bgra(ctx->handle, bgra, 64 * 4, 64, 64, 0, 0, 64, 64, 0, 0, 64, 64, 0.0f) == 0) {
+			ctx->bgraPresented++;
+		}
+	}
+	@autoreleasepool {
+		id<MTLCommandBuffer> barrier = [p.cmdQueue commandBuffer];
+		[barrier commit];
+		[barrier waitUntilCompleted];
+	}
+	usleep(20000);
+
+	// Warm up fresh 4:4:4 IOSurface binding path on this raw worker pthread.
+	for (int i = 0; i < 16; i++) {
+		CVPixelBufferRef fresh = NULL;
+		if (CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange, cfAttrs, &fresh) == kCVReturnSuccess && fresh) {
+			id<MTLTexture> t0 = nil, t1 = nil;
+			BOOL bi = NO;
+			(void)deskpeer_bind_cvpixelbuffer_textures(p.device, fresh, &t0, &t1, &bi, NULL, NULL, NULL, NULL);
+			CFRelease(fresh);
+		}
+	}
+
+	malloc_statistics_t before = {0};
+	malloc_zone_statistics(NULL, &before);
+
+	// Bind cvIters fresh 4:4:4 CVPixelBuffers (matching VideoToolbox output)
+	// and acquire bgraIters upload slots with NO outer @autoreleasepool on this
+	// raw worker pthread so any leaked ObjC/MTLTextureDescriptor/CFString/cache
+	// entries stay live in the thread root pool until measured below.
+	for (int i = 0; i < ctx->cvIters; i++) {
+		CVPixelBufferRef fresh = NULL;
+		if (CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange, cfAttrs, &fresh) == kCVReturnSuccess && fresh) {
+			id<MTLTexture> t0 = nil, t1 = nil;
+			BOOL bi = NO;
+			if (deskpeer_bind_cvpixelbuffer_textures(p.device, fresh, &t0, &t1, &bi, NULL, NULL, NULL, NULL) == 0 && t0 && t1 && bi) {
+				ctx->cvPresented++;
+			}
+			CFRelease(fresh);
+		}
+	}
+	for (int i = 0; i < ctx->bgraIters; i++) {
+		id<MTLTexture> uploadTex = nil;
+		int slot = [p acquireUploadSlot:64 height:64 outTexture:&uploadTex];
+		if (slot >= 0 && uploadTex) {
+			ctx->bgraPresented++;
+			[p releaseUploadSlot:slot];
+		}
+	}
+	CFRelease(cfAttrs);
+
+	// Measure BEFORE this worker pthread exits so any objects leaked into its
+	// thread-local root autorelease pool are still live and observable.
+	malloc_statistics_t after = {0};
+	malloc_zone_statistics(NULL, &after);
+	ctx->deltaBlocks = (int64_t)after.blocks_in_use - (int64_t)before.blocks_in_use;
+	ctx->deltaBytes = (int64_t)after.size_in_use - (int64_t)before.size_in_use;
+	return NULL;
+}
+
+int deskpeer_display_probe_present_memory_for_test(
+	int cvIters,
+	int bgraIters,
+	int *maxDrawablesOut,
+	int *cvPresentedOut,
+	int *bgraPresentedOut,
+	int64_t *deltaBlocksOut,
+	int64_t *deltaBytesOut
+) {
+	if (![NSThread isMainThread]) {
+		return -100;
+	}
+	@autoreleasepool {
+		NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 64, 64)];
+		[content setWantsLayer:YES];
+		int errCode = 0;
+		void *handle = deskpeer_display_create((uintptr_t)(__bridge void *)content, 64, 64, 1, &errCode);
+		if (!handle) {
+			return errCode != 0 ? errCode : -101;
+		}
+		deskpeer_display_set_visible(handle, 1);
+
+		CAMetalLayer *found = nil;
+		for (CALayer *sub in content.layer.sublayers) {
+			if ([sub isKindOfClass:[CAMetalLayer class]]) {
+				found = (CAMetalLayer *)sub;
+				break;
+			}
+		}
+		if (maxDrawablesOut) {
+			if (found && [found respondsToSelector:@selector(maximumDrawableCount)]) {
+				*maxDrawablesOut = (int)found.maximumDrawableCount;
+			} else {
+				*maxDrawablesOut = 0;
+			}
+		}
+
+		NSDictionary *attrs = @{
+			(id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+			(id)kCVPixelBufferMetalCompatibilityKey: @YES,
+		};
+		CVPixelBufferRef pb = NULL;
+		CVReturn cvr = CVPixelBufferCreate(
+			kCFAllocatorDefault,
+			64,
+			64,
+			kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+			(__bridge CFDictionaryRef)attrs,
+			&pb
+		);
+		if (cvr != kCVReturnSuccess || !pb) {
+			deskpeer_display_destroy(handle);
+			return -103;
+		}
+
+		DeskPeerPresentMemProbeCtx ctx;
+		memset(&ctx, 0, sizeof(ctx));
+		ctx.handle = handle;
+		ctx.pb = pb;
+		ctx.cvIters = cvIters;
+		ctx.bgraIters = bgraIters;
+
+		pthread_t tid;
+		if (pthread_create(&tid, NULL, deskpeer_present_mem_probe_worker, &ctx) != 0) {
+			CFRelease(pb);
+			deskpeer_display_destroy(handle);
+			return -104;
+		}
+		pthread_join(tid, NULL);
+
+		if (cvPresentedOut) *cvPresentedOut = ctx.cvPresented;
+		if (bgraPresentedOut) *bgraPresentedOut = ctx.bgraPresented;
+		if (deltaBlocksOut) *deltaBlocksOut = ctx.deltaBlocks;
+		if (deltaBytesOut) *deltaBytesOut = ctx.deltaBytes;
+
+		CFRelease(pb);
 		deskpeer_display_destroy(handle);
 		return 0;
 	}

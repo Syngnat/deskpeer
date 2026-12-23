@@ -19,6 +19,14 @@ var (
 	darwinMaskProbeWithHole          bool
 	darwinMaskProbeAfterClear        bool
 	darwinLayerColorspaceIsSRGB      bool
+
+	darwinMemProbeRan           bool
+	darwinMemProbeRC            int
+	darwinMemProbeMaxDrawables  int
+	darwinMemProbeCVPresented   int
+	darwinMemProbeBGRAPresented int
+	darwinMemProbeDeltaBlocks   int64
+	darwinMemProbeDeltaBytes    int64
 )
 
 func TestMain(m *testing.M) {
@@ -35,7 +43,57 @@ func TestMain(m *testing.M) {
 		darwinMaskProbeAfterClear,
 		darwinLayerColorspaceIsSRGB = probeDarwinPresenterLayerZOrderForTest()
 	darwinLayerProbeRan = true
+	darwinMemProbeRC,
+		darwinMemProbeMaxDrawables,
+		darwinMemProbeCVPresented,
+		darwinMemProbeBGRAPresented,
+		darwinMemProbeDeltaBlocks,
+		darwinMemProbeDeltaBytes = probeDarwinPresenterMemoryForTest(500, 100)
+	darwinMemProbeRan = true
 	os.Exit(m.Run())
+}
+
+func TestDarwinPresenterMetalLayerUsesDoubleBuffering(t *testing.T) {
+	if !darwinMemProbeRan {
+		t.Fatal("TestMain did not run darwin memory probe")
+	}
+	if darwinMemProbeRC == -2 {
+		t.Skip("no Metal GPU device available in headless environment")
+	}
+	if darwinMemProbeRC != 0 {
+		t.Fatalf("deskpeer_display_probe_present_memory_for_test rc = %d, want 0", darwinMemProbeRC)
+	}
+	if darwinMemProbeMaxDrawables != 2 {
+		t.Fatalf("CAMetalLayer.maximumDrawableCount = %d, want 2 (double-buffered to avoid holding an extra 4K IOSurface)",
+			darwinMemProbeMaxDrawables)
+	}
+}
+
+func TestDarwinPresenterBackgroundPresentDoesNotLeakAutoreleaseObjects(t *testing.T) {
+	if !darwinMemProbeRan {
+		t.Fatal("TestMain did not run darwin memory probe")
+	}
+	if darwinMemProbeRC == -2 {
+		t.Skip("no Metal GPU device available in headless environment")
+	}
+	if darwinMemProbeRC != 0 {
+		t.Fatalf("deskpeer_display_probe_present_memory_for_test rc = %d, want 0", darwinMemProbeRC)
+	}
+	// 8 end-to-end CV + 500 fresh 4:4:4 binds; 4 end-to-end BGRA + 100 upload slot acquires.
+	if darwinMemProbeCVPresented != 508 || darwinMemProbeBGRAPresented != 104 {
+		t.Fatalf("presented/bound counts = (%d CV, %d BGRA), want (508, 104)",
+			darwinMemProbeCVPresented, darwinMemProbeBGRAPresented)
+	}
+	// Prior to replacing CVMetalTextureCache with direct IOSurface Metal
+	// textures and wrapping entry points in @autoreleasepool, 500 fresh 4:4:4
+	// CVPixelBuffers leaked ~23,000 blocks (~4.48 MiB), including 1,000
+	// MTLTextureDescriptorInternal and 1,750 CFString objects.
+	if darwinMemProbeDeltaBlocks > 120 || darwinMemProbeDeltaBytes > 64*1024 {
+		t.Fatalf("background present/bind leaked ObjC/malloc objects across 500 fresh 4:4:4 CV + 100 BGRA ops: +%d blocks, +%d bytes",
+			darwinMemProbeDeltaBlocks, darwinMemProbeDeltaBytes)
+	}
+	t.Logf("background present/bind delta across 500 fresh 4:4:4 CV + 100 BGRA ops: %+d blocks, %+d bytes",
+		darwinMemProbeDeltaBlocks, darwinMemProbeDeltaBytes)
 }
 
 func TestDarwinPresenterMetalLayerZOrderAboveSurfaceSubview(t *testing.T) {

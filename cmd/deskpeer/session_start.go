@@ -204,7 +204,7 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 		selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: initialCodecIdx, videoCodecChoices: allDesktopUIVideoCodecs(),
 		preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto,
 		videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver),
-		videoFrames: make(chan *decodedVideoFrame, 2), videoFree: make(chan []byte, 6),
+		videoFrames: make(chan *decodedVideoFrame, 2), videoFree: make(chan []byte, 3),
 		actualPanX: 0.5, actualPanY: 0.5,
 		textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool),
 		lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444,

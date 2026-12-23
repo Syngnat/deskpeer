@@ -17,9 +17,12 @@ import (
 )
 
 const (
-	devicePreviewInterval  = 10 * time.Second
-	devicePreviewMaxWidth  = 1600
-	devicePreviewMaxHeight = 1000
+	devicePreviewInterval = 10 * time.Second
+	// Device cards render at <= ~360x182 pt (<= 720x364 physical px at 2x
+	// Retina); capping thumbnails at 800x500 cuts per-device RGBA + GPU
+	// texture memory by 75% vs 1600x1000 while staying sharp on HiDPI panels.
+	devicePreviewMaxWidth  = 800
+	devicePreviewMaxHeight = 500
 )
 
 type devicePreviewState struct {
@@ -297,10 +300,11 @@ func (cs *controllerSession) captureOwnedFramePreview(frame *decodedVideoFrame) 
 		defer cs.recycleVideoBuffer(frame)
 		if frame.rgba != nil {
 			thumb := scaleDevicePreview(frame.rgba)
-			// When <= 1600x1000, scaleDevicePreview returns frame.rgba verbatim
-			// and ui.NewBitmap aliases RGBA.Pix without copying. Detach into an
-			// independent RGBA buffer here in the background worker before defer
-			// recycles frame.buffer back into cs.videoFree.
+			// When <= devicePreviewMaxWidth x devicePreviewMaxHeight,
+			// scaleDevicePreview returns frame.rgba verbatim and ui.NewBitmap
+			// aliases RGBA.Pix without copying. Detach into an independent
+			// RGBA buffer here in the background worker before defer recycles
+			// frame.buffer back into cs.videoFree.
 			if thumb == frame.rgba {
 				thumb = cloneRGBAPreview(frame.rgba)
 			}

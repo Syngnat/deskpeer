@@ -34,6 +34,7 @@ type presenterBridgeState struct {
 	holeY          int
 	holeW          int
 	holeH          int
+	chromeRepaint  directChromeRepaintState
 }
 
 var newVideoPresenterFn = display.NewVideoPresenter
@@ -65,9 +66,23 @@ func (cs *controllerSession) closeNativeR3() {
 	}
 	cs.clearIMEOccludeHold()
 	cs.closeNativePresenter()
+	cs.drainVideoFree()
 	cs.clearFECReaders()
 	cs.unlockRelativeMouse()
 	cs.stopGamepadPassthrough()
+}
+
+func (cs *controllerSession) drainVideoFree() {
+	if cs == nil || cs.videoFree == nil {
+		return
+	}
+	for {
+		select {
+		case <-cs.videoFree:
+		default:
+			return
+		}
+	}
 }
 
 func (cs *controllerSession) closeNativePresenter() {
@@ -349,7 +364,7 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 		b.mu.Unlock()
 		// Populate CPU planes FIRST while the native presenter is still visible
 		// so the GPU readback stall never exposes a blank/stale MyGo surface.
-		populateFrameFromDecodedSurface(frame, surf)
+		cs.populateFrameFromDecodedSurface(frame, surf)
 		b.mu.Lock()
 		p = b.presenter
 		hide := p != nil && b.visible
@@ -385,7 +400,7 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 		presentErr = p.PresentSurface(context.Background(), surf)
 	}
 	if presentErr != nil {
-		populateFrameFromDecodedSurface(frame, surf)
+		cs.populateFrameFromDecodedSurface(frame, surf)
 		b.mu.Lock()
 		hide := (b.visible || madeVisible) && b.presenter == p
 		if hide {
@@ -642,14 +657,9 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 		} else {
 			presentErr = p.PresentSurface(context.Background(), surf)
 		}
-		if presentErr != nil && populateFrameFromDecodedSurface(pres, surf) && cs.bitmap != nil {
-			if pres.rgba != nil {
-				cs.bitmap.Update(pres.rgba)
-				cs.bitmapIsYUV.Store(false)
-				cs.bitmapFrameGen.Add(1)
-			} else if pres.image != nil {
-				cs.bitmap.UpdateYUV(pres.image)
-				cs.bitmapIsYUV.Store(true)
+		if presentErr != nil && cs.bitmap != nil {
+			if isYUV, ok := syncDecodedSurfaceToBitmap(cs.bitmap, surf); ok {
+				cs.bitmapIsYUV.Store(isYUV)
 				cs.bitmapFrameGen.Add(1)
 			}
 		}
@@ -692,8 +702,16 @@ func (cs *controllerSession) syncPresentedSurfaceToBitmap() {
 		return
 	}
 	defer cs.unpinPresentedFrame(frame)
+	// Fast-path direct frames only carry nativeSurface; decode into an
+	// isolated local frame rather than mutating the shared pinned frame (which
+	// videoDisplayLoop may concurrently retire via tryPresentNativeFastPath)
+	// and never pool the buffer aliased by cs.bitmap.
 	if surf, ok := frame.nativeSurface.(media.DecodedSurface); ok && surf != nil {
-		populateFrameFromDecodedSurface(frame, surf)
+		if isYUV, synced := syncDecodedSurfaceToBitmap(cs.bitmap, surf); synced {
+			cs.bitmapIsYUV.Store(isYUV)
+			cs.bitmapFrameGen.Add(1)
+			return
+		}
 	}
 	if frame.rgba != nil {
 		cs.bitmap.Update(frame.rgba)
@@ -706,7 +724,61 @@ func (cs *controllerSession) syncPresentedSurfaceToBitmap() {
 	}
 }
 
+func syncDecodedSurfaceToBitmap(bitmap *ui.Bitmap, surf media.DecodedSurface) (isYUV bool, ok bool) {
+	if bitmap == nil || surf == nil {
+		return false, false
+	}
+	var tmp decodedVideoFrame
+	if !populateFrameFromDecodedSurfaceWithPool(&tmp, surf, nil) {
+		return false, false
+	}
+	if tmp.rgba != nil {
+		bitmap.Update(tmp.rgba)
+		return false, true
+	}
+	if tmp.image != nil {
+		bitmap.UpdateYUV(tmp.image)
+		return true, true
+	}
+	return false, false
+}
+
+func (cs *controllerSession) populateFrameFromDecodedSurface(df *decodedVideoFrame, surf media.DecodedSurface) bool {
+	var pool chan []byte
+	if cs != nil {
+		pool = cs.videoFree
+	}
+	return populateFrameFromDecodedSurfaceWithPool(df, surf, pool)
+}
+
+func acquireVideoReadbackBuffer(pool chan []byte, need int) []byte {
+	if pool != nil {
+		select {
+		case buf := <-pool:
+			if cap(buf) >= need {
+				return buf[:need]
+			}
+		default:
+		}
+	}
+	return make([]byte, need)
+}
+
+func returnVideoReadbackBuffer(pool chan []byte, buf []byte) {
+	if pool == nil || len(buf) == 0 {
+		return
+	}
+	select {
+	case pool <- buf:
+	default:
+	}
+}
+
 func populateFrameFromDecodedSurface(df *decodedVideoFrame, surf media.DecodedSurface) bool {
+	return populateFrameFromDecodedSurfaceWithPool(df, surf, nil)
+}
+
+func populateFrameFromDecodedSurfaceWithPool(df *decodedVideoFrame, surf media.DecodedSurface, pool chan []byte) bool {
 	if df == nil || surf == nil {
 		return false
 	}
@@ -749,10 +821,12 @@ func populateFrameFromDecodedSurface(df *decodedVideoFrame, surf media.DecodedSu
 		if len(planes) < 2 || len(strides) < 2 {
 			return false
 		}
-		buf := make([]byte, w*h*4)
+		buf := acquireVideoReadbackBuffer(pool, w*h*4)
 		if !convertY444BiPlanarToRGBA(buf, planes[0], strides[0], planes[1], strides[1], w, h) {
+			returnVideoReadbackBuffer(pool, buf)
 			return false
 		}
+		df.buffer = buf
 		df.rgba = &image.RGBA{Pix: buf, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
 		df.sourceWidth, df.sourceHeight = w, h
 		return true
@@ -760,16 +834,19 @@ func populateFrameFromDecodedSurface(df *decodedVideoFrame, surf media.DecodedSu
 		if len(planes) < 1 || len(strides) < 1 {
 			return false
 		}
-		buf := make([]byte, w*h*4)
+		buf := acquireVideoReadbackBuffer(pool, w*h*4)
 		if !convertAYUVToRGBA(buf, planes[0], strides[0], w, h) {
+			returnVideoReadbackBuffer(pool, buf)
 			return false
 		}
+		df.buffer = buf
 		df.rgba = &image.RGBA{Pix: buf, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
 		df.sourceWidth, df.sourceHeight = w, h
 		return true
 	case media.PixelFormatRGBA, media.PixelFormatBGRA:
-		buf := make([]byte, w*h*4)
+		buf := acquireVideoReadbackBuffer(pool, w*h*4)
 		copyStridedRGBA(buf, planes[0], strides[0], w, h, surf.Format() == media.PixelFormatBGRA)
+		df.buffer = buf
 		df.rgba = &image.RGBA{Pix: buf, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
 		df.sourceWidth, df.sourceHeight = w, h
 		return true

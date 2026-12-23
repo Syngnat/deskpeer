@@ -91,22 +91,42 @@ func (cs *controllerSession) telemetryLoop() {
 			// The compact top-bar meta shows the same RTT, so a desktop session
 			// must repaint when it changes even though its status line does not.
 			rttChanged := curRoundedRTT > 0 && curRoundedRTT != prevRoundedRTT
-			if curRoundedRTT > 0 {
-				prevRoundedRTT = curRoundedRTT
-			}
+			firstRTT := curRoundedRTT > 0 && prevRoundedRTT <= 0
 			if statusText != "" {
 				cs.statusStallOverwritten.Store(true)
+				_ = cs.shouldRepaintDirectChrome(now, true, 0, curRoundedRTT)
+				if curRoundedRTT > 0 {
+					prevRoundedRTT = curRoundedRTT
+				}
 				cs.markUIStateDirty()
 				cs.updateSessionUI(func() {
 					if cs.app != nil && cs.app.hasSession(cs) {
 						cs.status = statusText
 					}
 				})
-			} else if cs.isActiveTab() && (open || fpsChanged || rttChanged) {
+			} else if cs.isActiveTab() && (open || fpsChanged || rttChanged || (curRoundedRTT > 0 && cs.directDisplayActive())) {
 				if fpsChanged {
 					cs.statusStallOverwritten.Store(true)
 				}
-				cs.updateSessionUI(func() {})
+				shouldPaint := false
+				if open || fpsChanged || !cs.directDisplayActive() {
+					if curRoundedRTT > 0 {
+						_ = cs.shouldRepaintDirectChrome(now, true, -1, curRoundedRTT)
+					}
+					shouldPaint = true
+				} else if curRoundedRTT > 0 {
+					// On Route B direct display, evaluate against the last
+					// actually painted RTT (not a prematurely-advanced
+					// prevRoundedRTT) so first RTT renders immediately and any
+					// throttled RTT jump converges once the 5s window opens.
+					shouldPaint = cs.shouldRepaintDirectChrome(now, firstRTT, -1, curRoundedRTT)
+				}
+				if shouldPaint {
+					if curRoundedRTT > 0 {
+						prevRoundedRTT = curRoundedRTT
+					}
+					cs.updateSessionUI(func() {})
+				}
 			}
 		}
 	}

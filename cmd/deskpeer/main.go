@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -326,6 +327,7 @@ type app struct {
 	fullscreenChromePeek      bool
 	fullscreenChromeWasFS     bool
 	fullscreenChromePinned    bool
+	fullscreenChromeCollapsed atomic.Bool
 	fullscreenHandleEdge      uint8
 	fullscreenHandlePosInit   bool
 	fullscreenHandlePos       float32
@@ -368,6 +370,7 @@ func main() {
 			return
 		}
 	}
+	applyDefaultDesktopMemoryLimit(os.Getenv, debug.SetMemoryLimit)
 	captureCheck := len(os.Args) > 1 && os.Args[1] == "capture-check"
 	if cleanupCrashLog, err := crashlog.Install(crashlog.DefaultPath("DESKPEER_CRASH_LOG_PATH", "deskpeer-crash.log")); err == nil {
 		defer cleanupCrashLog()
