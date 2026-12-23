@@ -20,7 +20,7 @@ final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
     private let baseFactory = RTCDefaultVideoDecoderFactory()
     private let stateLock = NSLock()
     private var isBackgrounded = false
-    private let activeDecoders = NSHashTable<VideoToolboxStreamDecoder>.weakObjects()
+    private let activeDecoders = NSHashTable<AnyObject>.weakObjects()
 
     init(mode: DecoderMode = .hardware) {
         self.mode = mode
@@ -28,10 +28,10 @@ final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
     }
 
     func setBackgrounded(_ backgrounded: Bool) {
-        let decoders: [VideoToolboxStreamDecoder]
+        let decoders: [VideoToolboxBackgroundAwareDecoder]
         stateLock.lock()
         isBackgrounded = backgrounded
-        decoders = activeDecoders.allObjects
+        decoders = activeDecoders.allObjects.compactMap { $0 as? VideoToolboxBackgroundAwareDecoder }
         stateLock.unlock()
         for decoder in decoders {
             decoder.setBackgrounded(backgrounded)
@@ -40,15 +40,34 @@ final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
 
     static func hardwareSupportedCodecs() -> Set<VideoCodec> {
         let base = RTCDefaultVideoDecoderFactory()
-        let codecs: [VideoCodec] = base.supportedCodecs().compactMap { info -> VideoCodec? in
+        var codecs = Set(base.supportedCodecs().compactMap { info -> VideoCodec? in
             guard isHardwareSupported(info) else { return nil }
             return VideoCodec.fromRtpName(info.name)
+        })
+        if VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) {
+            codecs.insert(.hevc)
         }
-        return Set(codecs)
+        return codecs
     }
 
     func supportedCodecs() -> [RTCVideoCodecInfo] {
-        baseFactory.supportedCodecs()
+        var codecs = baseFactory.supportedCodecs()
+        // Upstream libwebrtc's RTCDefaultVideoDecoderFactory intentionally omits
+        // H.265 on Apple platforms even when compiled with rtc_use_h265=true;
+        // advertise Main-profile H265 whenever VideoToolbox HEVC hardware decode
+        // is available and software-only decode was not explicitly selected.
+        if mode != .software,
+           VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC),
+           !codecs.contains(where: { VideoCodec.fromRtpName($0.name) == .hevc }) {
+            codecs.insert(
+                RTCVideoCodecInfo(
+                    name: "H265",
+                    parameters: VideoCodecNegotiation.h265CodecParameters
+                ),
+                at: 0
+            )
+        }
+        return codecs
     }
 
     func createDecoder(_ info: RTCVideoCodecInfo) -> RTCVideoDecoder? {
@@ -63,6 +82,16 @@ final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
     }
 
     private func makeHardwareDecoder(_ info: RTCVideoCodecInfo) -> RTCVideoDecoder? {
+        let upper = info.name.uppercased()
+        if (upper == "H265" || upper == "HEVC"),
+           VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) {
+            stateLock.lock()
+            let bg = isBackgrounded
+            let decoder = VideoToolboxHEVCDecoder(initiallyBackgrounded: bg)
+            activeDecoders.add(decoder)
+            stateLock.unlock()
+            return decoder
+        }
         guard let kind = Self.hardwareKind(info) else { return nil }
         stateLock.lock()
         let bg = isBackgrounded
@@ -126,7 +155,7 @@ private enum VideoToolboxCodecKind {
     }
 }
 
-private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
+private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder, VideoToolboxBackgroundAwareDecoder {
     private let kind: VideoToolboxCodecKind
     private let lock = NSLock()
     private var callback: RTCVideoDecoderCallback?

@@ -1008,6 +1008,8 @@ private struct SessionQualitySheetHost: View {
             selectedCodec: state.selectedCodecPreference,
             activeCodec: state.videoCodec,
             negotiatedCodecs: state.negotiatedVideoCodecs,
+            remoteHardwareEncoders: state.remoteHardwareEncoders,
+            localHardwareDecodeCodecs: vm.hardwareDecodeCodecs,
             requestedFps: state.requestedFps,
             resolutionPreset: state.resolutionPreset,
             bitrateCapMbps: state.bitrateCapMbps,

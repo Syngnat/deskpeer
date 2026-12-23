@@ -15,6 +15,7 @@ import (
 var iosLocalizedSharedFiles = []string{
 	"AppViewModel.swift",
 	"DeskPeerApp.swift",
+	"Localization/L10n.swift",
 	"Session/WebRTCSessionEngine.swift",
 	"Views/PasswordAuthSheets.swift",
 	"Views/QrScannerSheet.swift",

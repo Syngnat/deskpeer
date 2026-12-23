@@ -99,7 +99,7 @@ func DefaultAccountPreferences(userID string) AccountPreferences {
 		ThemePreset:           "12t",
 		ColorMode:             "system",
 		Language:              "system",
-		DefaultCodec:          "av1",
+		DefaultCodec:          "hevc",
 		BitrateCapMbps:        0,
 		DefaultTurn:           false,
 		AutoLockOnDisconnect:  false,
@@ -240,7 +240,7 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 			theme_preset TEXT NOT NULL DEFAULT '12t',
 			color_mode TEXT NOT NULL DEFAULT 'system',
 			language TEXT NOT NULL DEFAULT 'system',
-			default_codec TEXT NOT NULL DEFAULT 'auto',
+			default_codec TEXT NOT NULL DEFAULT 'hevc',
 			bitrate_cap_mbps INTEGER NOT NULL DEFAULT 0,
 			default_turn INTEGER NOT NULL DEFAULT 0,
 			auto_lock_on_disconnect INTEGER NOT NULL DEFAULT 0,
@@ -563,8 +563,11 @@ func normalizePreferences(prefs AccountPreferences) AccountPreferences {
 		prefs.ColorMode = "system"
 	}
 	prefs.Language = normalizePreferenceLanguage(prefs.Language)
-	if strings.TrimSpace(prefs.DefaultCodec) == "" {
-		prefs.DefaultCodec = "av1"
+	codec := strings.ToLower(strings.TrimSpace(prefs.DefaultCodec))
+	if codec == "" || codec == "auto" {
+		prefs.DefaultCodec = "hevc"
+	} else {
+		prefs.DefaultCodec = codec
 	}
 	if prefs.BitrateCapMbps <= 0 {
 		prefs.BitrateCapMbps = 0

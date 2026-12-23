@@ -5513,4 +5513,152 @@ final class DeskPeerCoreTests: XCTestCase {
         )
     }
 
+    func testHevcAnnexBParserAndHostCodecRecommendation() throws {
+        // 1. H.265 Main profile SDP parameters must match Pion HEVCMainFmtp (profile-id=1, tier-flag=0, tx-mode=SRST).
+        XCTAssertEqual(VideoCodecNegotiation.h265CodecParameters["profile-id"], "1")
+        XCTAssertEqual(VideoCodecNegotiation.h265CodecParameters["tier-flag"], "0")
+        XCTAssertEqual(VideoCodecNegotiation.h265CodecParameters["tx-mode"], "SRST")
+
+        // 2. Annex-B HEVC keyframe parsing (mixed 4-byte/3-byte start codes, trailing zero padding on VPS, AUD skipped, IDR -> HVCC).
+        let vps = Data([0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60])
+        let sps = Data([0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03])
+        let pps = Data([0x44, 0x01, 0xc1, 0x72, 0x86, 0x0c, 0x42, 0x24])
+        let aud = Data([0x46, 0x01, 0x50]) // type 35 -> skipped
+        let idr = Data([0x26, 0x01, 0xaf, 0x11, 0x22, 0x33]) // type 19 (IDR_W_RADL)
+
+        var keyAnnexB = Data()
+        keyAnnexB.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+        keyAnnexB.append(vps)
+        keyAnnexB.append(contentsOf: [0x00]) // extra Annex-B trailing zero padding before next start code
+        keyAnnexB.append(contentsOf: [0x00, 0x00, 0x01])
+        keyAnnexB.append(sps)
+        keyAnnexB.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+        keyAnnexB.append(pps)
+        keyAnnexB.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+        keyAnnexB.append(aud)
+        keyAnnexB.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+        keyAnnexB.append(idr)
+
+        let parsedKey = VideoCodecConfigParser.parseHEVCAnnexBFrame(keyAnnexB)
+        XCTAssertEqual(parsedKey.vps, vps)
+        XCTAssertEqual(parsedKey.sps, sps)
+        XCTAssertEqual(parsedKey.pps, pps)
+        XCTAssertTrue(parsedKey.containsIRAP)
+        XCTAssertTrue(parsedKey.hasVCLSlice)
+        var expectedHvcc = Data([0x00, 0x00, 0x00, UInt8(idr.count)])
+        expectedHvcc.append(idr)
+        XCTAssertEqual(parsedKey.hvccPayload, expectedHvcc)
+
+        // Delta frame (TRAIL_R, type 1)
+        let trail = Data([0x02, 0x01, 0xaa, 0xbb])
+        var deltaAnnexB = Data([0x00, 0x00, 0x00, 0x01])
+        deltaAnnexB.append(trail)
+        let parsedDelta = VideoCodecConfigParser.parseHEVCAnnexBFrame(deltaAnnexB)
+        XCTAssertNil(parsedDelta.vps)
+        XCTAssertNil(parsedDelta.sps)
+        XCTAssertNil(parsedDelta.pps)
+        XCTAssertFalse(parsedDelta.containsIRAP)
+        XCTAssertTrue(parsedDelta.hasVCLSlice)
+        XCTAssertEqual(parsedDelta.hvccPayload, Data([0x00, 0x00, 0x00, 0x04, 0x02, 0x01, 0xaa, 0xbb]))
+
+        // Non-Annex-B input safely returns empty and requests keyframe when needed
+        let parsedCorrupt = VideoCodecConfigParser.parseHEVCAnnexBFrame(Data([0x12, 0x34, 0x56, 0x78, 0x9a]))
+        XCTAssertEqual(parsedCorrupt, ParsedHEVCAnnexBFrame())
+        XCTAssertEqual(parsedKey.preDecodeAction(isKeyframe: true, hasActiveSession: false), .decode)
+        XCTAssertEqual(parsedDelta.preDecodeAction(isKeyframe: false, hasActiveSession: true), .decode)
+        XCTAssertEqual(parsedCorrupt.preDecodeAction(isKeyframe: true, hasActiveSession: true), .requestKeyframe)
+        XCTAssertEqual(parsedCorrupt.preDecodeAction(isKeyframe: false, hasActiveSession: false), .requestKeyframe)
+        XCTAssertEqual(parsedCorrupt.preDecodeAction(isKeyframe: false, hasActiveSession: true), .acceptWithoutDecode)
+
+        // Parameter sets + SEI without VCL slice must not be fed to VTDecompressionSession
+        let sei = Data([0x4e, 0x01, 0x05, 0x01, 0xaa]) // PREFIX_SEI_NUT (type 39)
+        var paramsAndSei = Data([0x00, 0x00, 0x00, 0x01])
+        paramsAndSei.append(vps)
+        paramsAndSei.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+        paramsAndSei.append(sei)
+        let parsedParamsSei = VideoCodecConfigParser.parseHEVCAnnexBFrame(paramsAndSei)
+        XCTAssertFalse(parsedParamsSei.hasVCLSlice)
+        XCTAssertFalse(parsedParamsSei.hvccPayload.isEmpty)
+        XCTAssertEqual(parsedParamsSei.preDecodeAction(isKeyframe: true, hasActiveSession: false), .acceptWithoutDecode)
+
+        var seiOnly = Data([0x00, 0x00, 0x00, 0x01])
+        seiOnly.append(sei)
+        let parsedSeiOnly = VideoCodecConfigParser.parseHEVCAnnexBFrame(seiOnly)
+        XCTAssertFalse(parsedSeiOnly.hasVCLSlice)
+        XCTAssertEqual(parsedSeiOnly.preDecodeAction(isKeyframe: false, hasActiveSession: false), .requestKeyframe)
+        XCTAssertEqual(parsedSeiOnly.preDecodeAction(isKeyframe: false, hasActiveSession: true), .acceptWithoutDecode)
+
+        // 3. Host hardware-encoder & local decode HEVC recommendation policy
+        let macHwEncoders: [VideoCodec] = [.hevc, .h264]
+        let negotiated: [VideoCodec] = [.hevc, .av1, .h264, .vp9, .vp8]
+
+        // MacBook Pro (CPU AV1) + A17+ iPhone (HW AV1 decode): warn host software AV1
+        let recMacA17 = VideoCodecNegotiation.resolveHostCodecRecommendation(
+            selectedCodec: .av1,
+            activeCodec: .av1,
+            negotiatedCodecs: negotiated,
+            remoteHardwareEncoders: macHwEncoders,
+            localHardwareDecodeCodecs: [.hevc, .av1, .h264]
+        )
+        XCTAssertEqual(
+            recMacA17,
+            HostCodecRecommendation(activeCodec: .av1, hostUsesSoftwareEncoding: true, localUsesSoftwareDecode: false)
+        )
+
+        // MacBook Pro (CPU AV1) + pre-A17 iPhone (SW AV1 decode): warn both
+        let recMacPreA17 = VideoCodecNegotiation.resolveHostCodecRecommendation(
+            selectedCodec: .av1,
+            activeCodec: .av1,
+            negotiatedCodecs: negotiated,
+            remoteHardwareEncoders: macHwEncoders,
+            localHardwareDecodeCodecs: [.hevc, .h264]
+        )
+        XCTAssertEqual(
+            recMacPreA17,
+            HostCodecRecommendation(activeCodec: .av1, hostUsesSoftwareEncoding: true, localUsesSoftwareDecode: true)
+        )
+
+        // RTX 4090 (HW AV1) + A17+ iPhone (HW AV1 decode): no warning
+        XCTAssertNil(
+            VideoCodecNegotiation.resolveHostCodecRecommendation(
+                selectedCodec: .av1,
+                activeCodec: .av1,
+                negotiatedCodecs: negotiated,
+                remoteHardwareEncoders: [.hevc, .av1, .h264],
+                localHardwareDecodeCodecs: [.hevc, .av1, .h264]
+            )
+        )
+
+        // Legacy host omitting hardware_encoders: never mislabel AV1 on A17+
+        XCTAssertNil(
+            VideoCodecNegotiation.resolveHostCodecRecommendation(
+                selectedCodec: .av1,
+                activeCodec: .av1,
+                negotiatedCodecs: negotiated,
+                remoteHardwareEncoders: [],
+                localHardwareDecodeCodecs: [.hevc, .av1, .h264]
+            )
+        )
+
+        // Already on HEVC or HEVC not negotiated: no recommendation
+        XCTAssertNil(
+            VideoCodecNegotiation.resolveHostCodecRecommendation(
+                selectedCodec: .hevc,
+                activeCodec: .hevc,
+                negotiatedCodecs: negotiated,
+                remoteHardwareEncoders: macHwEncoders,
+                localHardwareDecodeCodecs: [.hevc, .h264]
+            )
+        )
+        XCTAssertNil(
+            VideoCodecNegotiation.resolveHostCodecRecommendation(
+                selectedCodec: .av1,
+                activeCodec: .av1,
+                negotiatedCodecs: [.av1, .h264, .vp9],
+                remoteHardwareEncoders: macHwEncoders,
+                localHardwareDecodeCodecs: [.hevc, .h264]
+            )
+        )
+    }
+
 }

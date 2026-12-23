@@ -56,10 +56,12 @@ func resolveSVTAV1AutoSpeedForHost(requested string, width, height, fps, downgra
 		// Bundled SVT-AV1 v4.3.0 RTC mode (rtc=1) loses vertical-scroll motion
 		// estimation at preset >= 12, making 2K60/2K90/4K60 scrolling burn
 		// +16-28% more CPU, lose 16-41% FPS, overshoot CBR by +34-70%, and
-		// drop -6.3 to -7.1 dB Y-PSNR vs preset 11 (Balanced). Start capable
-		// hosts (>= 6 logical CPUs) at Balanced (preset 11) and only step down
-		// to Fast (preset 13) if sustained non-scroll 3D/video load drops FPS.
-		if cpus >= 6 && downgrades <= 0 {
+		// drop -6.3 to -7.1 dB Y-PSNR vs preset 11 (Balanced). Keep capable
+		// hosts (>= 6 logical CPUs) pinned at Balanced (preset 11) in Auto
+		// mode so raw-pipe in-flight drops or adaptive capture cadence never
+		// auto-downgrade scrolling into the slower preset 13; weak hosts
+		// (< 6 CPUs) and explicit Fast requests still select Fast (preset 13).
+		if cpus >= 6 {
 			return protocol.EncoderSpeedBalanced
 		}
 		return protocol.EncoderSpeedFast
@@ -285,6 +287,19 @@ func extractSVTAV1FPSFromParams(params string) int {
 	return 0
 }
 
+func stripSVTAV1Param(params, key string) string {
+	prefix := key + "="
+	parts := strings.Split(params, ":")
+	kept := parts[:0]
+	for _, tok := range parts {
+		if strings.HasPrefix(tok, prefix) {
+			continue
+		}
+		kept = append(kept, tok)
+	}
+	return strings.Join(kept, ":")
+}
+
 func rewriteSVTAV1MotionParams(params string, motion bool) string {
 	if motion {
 		params = strings.ReplaceAll(params, "scm=2", "scm=0")
@@ -295,6 +310,7 @@ func rewriteSVTAV1MotionParams(params string, motion bool) string {
 	params = strings.ReplaceAll(params, "tile-columns=3", "tile-columns=1")
 	params = strings.ReplaceAll(params, "tile-columns=2", "tile-columns=1")
 	params = strings.ReplaceAll(params, "tile-rows=2", "tile-rows=1")
+	params = stripSVTAV1Param(params, "lp")
 	return params
 }
 
@@ -499,6 +515,34 @@ func canAutoStepDownEncoderSpeedForBackend(requested, encoder, activeSpeed, capt
 	curParam, okCur := encoderSpeedParamValue(encoder, activeSpeed)
 	nextParam, okNext := encoderSpeedParamValue(encoder, encoderSpeedOrder[idx+1])
 	return okCur && okNext && nextParam != curParam
+}
+
+// canAutoStepDownEncoderSpeedForStream extends canAutoStepDownEncoderSpeedForBackend
+// by verifying that incrementing auto downgrades actually transitions to a
+// different speed tier for the current resolution/FPS/host CPU (for example,
+// high-res >=2K60 libsvtav1 stays pinned at Balanced on >=6-CPU hosts so
+// throughput drops never cause a no-op reconfigure or preset-13 scroll regression).
+func canAutoStepDownEncoderSpeedForStream(
+	requested, encoder, activeSpeed, captureBackend string,
+	width, height, fps, downgrades, cpus int,
+	arch string,
+	chroma444 bool,
+) bool {
+	if !canAutoStepDownEncoderSpeedForBackend(requested, encoder, activeSpeed, captureBackend) {
+		return false
+	}
+	nextDowngrades := downgrades + 1
+	maxDown := maxEncoderSpeedDowngradesForEncoder(encoder)
+	if nextDowngrades > maxDown {
+		nextDowngrades = maxDown
+	}
+	var nextSpeed string
+	if encoder == "libsvtav1" {
+		nextSpeed = resolveSVTAV1AutoSpeedForHost(requested, width, height, fps, nextDowngrades, cpus, arch, chroma444)
+	} else {
+		nextSpeed = resolveEncoderSpeedForHostWithChroma(requested, width, height, fps, nextDowngrades, cpus, arch, chroma444)
+	}
+	return nextSpeed != "" && nextSpeed != activeSpeed
 }
 
 const (

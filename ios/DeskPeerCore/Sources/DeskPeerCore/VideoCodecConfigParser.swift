@@ -34,6 +34,60 @@ public struct ParsedVideoFrameHeader: Equatable, Sendable {
     }
 }
 
+public struct ParsedHEVCAnnexBFrame: Equatable, Sendable {
+    public let vps: Data?
+    public let sps: Data?
+    public let pps: Data?
+    /// 4-byte big-endian HVCC length-prefixed NALU payload ready for `CMBlockBuffer`
+    /// (excluding parameter sets 32/33/34 and delimiter/EOS/EOB 35/36/37).
+    public let hvccPayload: Data
+    /// True when any NALU in the access unit is an IRAP slice (BLA/IDR/CRA, types 16...23).
+    public let containsIRAP: Bool
+    /// True when any VCL slice NALU (types 0...31) is present in `hvccPayload`.
+    public let hasVCLSlice: Bool
+
+    public init(
+        vps: Data? = nil,
+        sps: Data? = nil,
+        pps: Data? = nil,
+        hvccPayload: Data = Data(),
+        containsIRAP: Bool = false,
+        hasVCLSlice: Bool = false
+    ) {
+        self.vps = vps
+        self.sps = sps
+        self.pps = pps
+        self.hvccPayload = hvccPayload
+        self.containsIRAP = containsIRAP
+        self.hasVCLSlice = hasVCLSlice
+    }
+}
+
+public enum HEVCPreDecodeAction: Equatable, Sendable {
+    case decode
+    case acceptWithoutDecode
+    case requestKeyframe
+}
+
+public extension ParsedHEVCAnnexBFrame {
+    /// Decides whether a parsed HEVC Annex-B access unit should be submitted to
+    /// `VTDecompressionSessionDecodeFrame`:
+    /// - Frames with a VCL slice (`hasVCLSlice && !hvccPayload.isEmpty`) decode normally.
+    /// - Parameter-set-only (or parameter-set + SEI) packets update cached VPS/SPS/PPS
+    ///   without passing a slice-less sample buffer into VideoToolbox.
+    /// - Unrecognized/non-Annex-B or slice-less payloads without parameter sets request a
+    ///   keyframe when handling a keyframe or before the session exists so recovery never stalls.
+    func preDecodeAction(isKeyframe: Bool, hasActiveSession: Bool) -> HEVCPreDecodeAction {
+        if hasVCLSlice && !hvccPayload.isEmpty {
+            return .decode
+        }
+        if vps != nil || sps != nil || pps != nil {
+            return .acceptWithoutDecode
+        }
+        return (isKeyframe || !hasActiveSession) ? .requestKeyframe : .acceptWithoutDecode
+    }
+}
+
 public enum VideoToolboxDecodeGateAction: Equatable, Sendable {
     case dropWhileBackgrounded
     case requestKeyframeAfterResume
@@ -153,6 +207,100 @@ public enum VideoToolboxErrorPolicy {
 }
 
 public enum VideoCodecConfigParser {
+    /// Splits an Annex-B HEVC access unit (as produced by WebRTC's
+    /// `VideoRtpDepacketizerH265`) into cached VPS/SPS/PPS parameter sets and a
+    /// 4-byte big-endian HVCC length-prefixed payload for Apple VideoToolbox.
+    public static func parseHEVCAnnexBFrame(_ data: Data) -> ParsedHEVCAnnexBFrame {
+        let count = data.count
+        guard count >= 5 else { return ParsedHEVCAnnexBFrame() }
+
+        return data.withUnsafeBytes { rawBuf -> ParsedHEVCAnnexBFrame in
+            guard let ptr = rawBuf.bindMemory(to: UInt8.self).baseAddress else {
+                return ParsedHEVCAnnexBFrame()
+            }
+
+            func findStartCode(from start: Int) -> (offset: Int, length: Int)? {
+                var i = start
+                while i + 2 < count {
+                    if ptr[i] == 0 && ptr[i + 1] == 0 {
+                        if ptr[i + 2] == 1 {
+                            return (i, 3)
+                        }
+                        if i + 3 < count && ptr[i + 2] == 0 && ptr[i + 3] == 1 {
+                            return (i, 4)
+                        }
+                    }
+                    i += 1
+                }
+                return nil
+            }
+
+            guard var current = findStartCode(from: 0) else {
+                return ParsedHEVCAnnexBFrame()
+            }
+
+            var vps: Data?
+            var sps: Data?
+            var pps: Data?
+            var hvcc = Data()
+            hvcc.reserveCapacity(count + 16)
+            var containsIRAP = false
+            var hasVCLSlice = false
+
+            while true {
+                let nalStart = current.offset + current.length
+                let next = findStartCode(from: nalStart)
+                var nalEnd = next?.offset ?? count
+                if nalEnd > nalStart + 1 {
+                    let nalType = (ptr[nalStart] >> 1) & 0x3F
+                    switch nalType {
+                    case 32, 33, 34:
+                        // Strip Annex-B trailing_zero_8bits padding on parameter sets
+                        // (HEVC RBSP always ends with rbsp_stop_one_bit != 0x00).
+                        while nalEnd > nalStart + 2 && ptr[nalEnd - 1] == 0 {
+                            nalEnd -= 1
+                        }
+                        let paramData = Data(bytes: ptr + nalStart, count: nalEnd - nalStart)
+                        if nalType == 32 {
+                            vps = paramData
+                        } else if nalType == 33 {
+                            sps = paramData
+                        } else {
+                            pps = paramData
+                        }
+                    case 35, 36, 37:
+                        // Skip AUD / EOS / EOB delimiters before feeding HVCC.
+                        break
+                    default:
+                        let nalLen = nalEnd - nalStart
+                        if (16...23).contains(nalType) {
+                            containsIRAP = true
+                        }
+                        if nalType <= 31 {
+                            hasVCLSlice = true
+                        }
+                        var beLen = UInt32(nalLen).bigEndian
+                        withUnsafeBytes(of: &beLen) { lenBytes in
+                            hvcc.append(contentsOf: lenBytes)
+                        }
+                        hvcc.append(ptr + nalStart, count: nalLen)
+                    }
+                }
+                guard let nextCode = next else { break }
+                current = nextCode
+            }
+
+            return ParsedHEVCAnnexBFrame(
+                vps: vps,
+                sps: sps,
+                pps: pps,
+                hvccPayload: hvcc,
+                containsIRAP: containsIRAP,
+                hasVCLSlice: hasVCLSlice
+            )
+        }
+    }
+
     /// Parses a VP9 uncompressed frame header and returns dimension + `vpcC`
     /// FullBox record if the frame is a standalone VP9 keyframe.
     public static func parseVP9Keyframe(_ data: Data) -> ParsedVideoFrameHeader? {

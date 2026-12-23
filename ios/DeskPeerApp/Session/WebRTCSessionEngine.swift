@@ -27,6 +27,7 @@ public struct SessionUiState: Equatable, Sendable {
     public var selectedCodecPreference: VideoCodec = .auto
     public var videoCodec: VideoCodec = .auto
     public var negotiatedVideoCodecs: [VideoCodec] = []
+    public var remoteHardwareEncoders: [VideoCodec] = []
     public var requestedFps: Int = 60
     public var resolutionPreset: ResolutionPreset = .native
     public var bitrateCapMbps: Int = 0
@@ -1673,6 +1674,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             }
             startNegotiationTimeout(seconds: 20)
             let agentCodecs = (payload?.videoCodecs ?? []).compactMap { VideoCodec.fromWire($0) }
+            let remoteHWEncoders = (payload?.videoCaps?.hardwareEncoders ?? []).compactMap { VideoCodec.fromWire($0)?.takeIfNonAuto }
+            if !remoteHWEncoders.isEmpty {
+                updateState { $0.remoteHardwareEncoders = remoteHWEncoders }
+            }
             try await beginOfferAfterAccept(agentCodecs: agentCodecs, skipVideo: skipVideo, myDeviceId: myDeviceId)
 
         case Wire.typeSessionReject:
@@ -2202,6 +2207,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         }
         if !uniqueStatusCodecs.isEmpty {
             next.negotiatedVideoCodecs = uniqueStatusCodecs
+        }
+        if let capsHw = msg.videoCaps?.hardwareEncoders, !capsHw.isEmpty {
+            next.remoteHardwareEncoders = capsHw.compactMap { VideoCodec.fromWire($0)?.takeIfNonAuto }
         }
         if let v = msg.video {
             if v.fps > 0 && SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: next.videoFrameSeen, currentFps: next.fps) {

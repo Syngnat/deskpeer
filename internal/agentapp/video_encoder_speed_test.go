@@ -419,11 +419,11 @@ func TestShouldSwitchSVTAV1ToVP9OnStepDownPreventsSCMOffPreset9(t *testing.T) {
 }
 
 func TestResolveSVTAV1AutoSpeedHighResStartsBalancedAndFastUsesPreset13(t *testing.T) {
-	// On capable hosts (>= 6 logical CPUs), > 1080p60 software SVT-AV1 starts
-	// at Balanced (preset 11) because SVT-AV1 v4.3.0 RTC preset >= 12 loses
-	// vertical-scroll ME (+16-28% more CPU, -16-41% FPS, +34-70% CBR overrun,
-	// -6.3 to -7.1 dB on scrolling), then steps down to Fast (preset 13) if
-	// sustained non-scroll 3D/video load drops FPS.
+	// On capable hosts (>= 6 logical CPUs), > 1080p60 software SVT-AV1 stays
+	// pinned at Balanced (preset 11) in Auto mode because SVT-AV1 v4.3.0 RTC
+	// preset >= 12 loses vertical-scroll ME (+16-28% more CPU, -16-41% FPS,
+	// +34-70% CBR overrun, -6.3 to -7.1 dB on scrolling). Weak hosts (< 6 CPUs)
+	// and explicit Fast requests still select Fast (preset 13).
 	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 60, 0, 16, "amd64", false); got != protocol.EncoderSpeedBalanced {
 		t.Fatalf("x86 16c 1440p60 SVT-AV1 auto speed = %q, want balanced", got)
 	}
@@ -436,8 +436,20 @@ func TestResolveSVTAV1AutoSpeedHighResStartsBalancedAndFastUsesPreset13(t *testi
 	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 90, 0, 10, "arm64", false); got != protocol.EncoderSpeedBalanced {
 		t.Fatalf("arm64 10c 1440p90 SVT-AV1 auto speed = %q, want balanced", got)
 	}
-	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 60, 1, 16, "amd64", false); got != protocol.EncoderSpeedFast {
-		t.Fatalf("x86 16c 1440p60 after 1 downgrade = %q, want fast", got)
+	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 60, 1, 16, "amd64", false); got != protocol.EncoderSpeedBalanced {
+		t.Fatalf("x86 16c 1440p60 after downgrade must stay balanced (avoid preset 13 scroll regression), got %q", got)
+	}
+	if got := resolveSVTAV1AutoSpeedForHost("", 3840, 2160, 60, 2, 10, "arm64", false); got != protocol.EncoderSpeedBalanced {
+		t.Fatalf("arm64 10c 4K60 after downgrade must stay balanced (avoid preset 13 scroll regression), got %q", got)
+	}
+	if canAutoStepDownEncoderSpeedForStream("", "libsvtav1", protocol.EncoderSpeedBalanced, "sck", 3840, 2160, 60, 0, 10, "arm64", false) {
+		t.Fatal("4K60 libsvtav1 balanced on 10c host must not auto-step-down to preset 13")
+	}
+	if canAutoStepDownEncoderSpeedForStream("", "libsvtav1", protocol.EncoderSpeedBalanced, "dxgi-nv12", 2560, 1440, 60, 0, 16, "amd64", false) {
+		t.Fatal("2K60 libsvtav1 balanced on 16c host must not auto-step-down to preset 13")
+	}
+	if !canAutoStepDownEncoderSpeedForStream("", "libsvtav1", protocol.EncoderSpeedQuality, "dxgi-nv12", 1920, 1080, 60, 0, 16, "amd64", false) {
+		t.Fatal("1080p60 libsvtav1 quality should still allow auto step-down")
 	}
 	if got := resolveSVTAV1AutoSpeedForHost("", 2560, 1440, 60, 0, 4, "amd64", false); got != protocol.EncoderSpeedFast {
 		t.Fatalf("weak 4c 1440p60 SVT-AV1 auto speed = %q, want fast", got)

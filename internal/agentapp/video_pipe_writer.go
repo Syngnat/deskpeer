@@ -25,11 +25,147 @@ type asyncRawPipeWriter struct {
 	seq            uint64
 	writtenSeq     uint64
 	closed         bool
+	closedCh       chan struct{}
 	err            error
 	done           chan struct{}
 	enqueuedFrames atomic.Uint64
 	droppedFrames  atomic.Uint64
 	lastBlockedNs  atomic.Int64
+}
+
+const rawPipeInFlightSafetyTimeout = 1 * time.Second
+
+// rawPipeMaxInFlight bounds how many raw frames may be written to an FFmpeg
+// stdin pipe ahead of encoded frames emerging from stdout.
+//
+// SVT-AV1 (libsvtav1) maintains a deep (~16-frame) internal input FIFO even
+// with lookahead=0:rtc=1:pred-struct=1. Without an in-flight credit bound,
+// capture fills all 16 frames (~200 MB at 4K) whenever CPU encode briefly lags
+// capture, causing 350-650 ms of stale-frame bufferbloat and hiding real drop
+// pressure from asyncRawPipeWriter.
+//
+// Only libsvtav1 enables this gate: libvpx uses -drop-threshold 20 on narrow
+// TURN and may intentionally discard input frames without emitting an IVF
+// packet, which would starve frame credits.
+func rawPipeMaxInFlight(encoder string, fps int) int {
+	if encoder != "libsvtav1" {
+		return 0
+	}
+	if fps > 60 {
+		return 3
+	}
+	return 2
+}
+
+// rawPipeInFlightGate implements a deadlock-safe credit semaphore pairing raw
+// stdin writes with encoded output frames. Acquire unblocks immediately on
+// context cancellation, writer close, or a bounded safety timeout so a dropped
+// encoder frame can never wedge the capture pipeline.
+type rawPipeInFlightGate struct {
+	tokens        chan struct{}
+	done          chan struct{}
+	closeOnce     sync.Once
+	stopCtx       func() bool
+	safetyTimeout time.Duration
+}
+
+func newRawPipeInFlightGate(ctx context.Context, maxInFlight int) *rawPipeInFlightGate {
+	return newRawPipeInFlightGateWithTimeout(ctx, maxInFlight, rawPipeInFlightSafetyTimeout)
+}
+
+func newRawPipeInFlightGateWithTimeout(ctx context.Context, maxInFlight int, safetyTimeout time.Duration) *rawPipeInFlightGate {
+	if maxInFlight <= 0 {
+		return nil
+	}
+	if safetyTimeout <= 0 {
+		safetyTimeout = rawPipeInFlightSafetyTimeout
+	}
+	tokens := make(chan struct{}, maxInFlight)
+	for i := 0; i < maxInFlight; i++ {
+		tokens <- struct{}{}
+	}
+	g := &rawPipeInFlightGate{
+		tokens:        tokens,
+		done:          make(chan struct{}),
+		safetyTimeout: safetyTimeout,
+	}
+	if ctx != nil {
+		g.stopCtx = context.AfterFunc(ctx, g.Close)
+	}
+	return g
+}
+
+func (g *rawPipeInFlightGate) Acquire(ctx context.Context, stopCh <-chan struct{}) bool {
+	if g == nil {
+		return true
+	}
+	select {
+	case <-g.tokens:
+		return true
+	default:
+	}
+	timer := time.NewTimer(g.safetyTimeout)
+	defer timer.Stop()
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+	select {
+	case <-g.tokens:
+		return true
+	case <-g.done:
+		return false
+	case <-stopCh:
+		return false
+	case <-ctxDone:
+		return false
+	case <-timer.C:
+		// Safety fallback: permit one frame through rather than deadlocking if
+		// the encoder silently skipped emitting an output packet.
+		return true
+	}
+}
+
+func (g *rawPipeInFlightGate) Release() {
+	if g == nil {
+		return
+	}
+	select {
+	case g.tokens <- struct{}{}:
+	default:
+	}
+}
+
+func (g *rawPipeInFlightGate) Close() {
+	if g == nil {
+		return
+	}
+	g.closeOnce.Do(func() {
+		if g.stopCtx != nil {
+			g.stopCtx()
+		}
+		close(g.done)
+	})
+}
+
+type rawPipeInFlightGateContextKey struct{}
+
+func withRawPipeInFlightGate(ctx context.Context, gate *rawPipeInFlightGate) context.Context {
+	if gate == nil {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, rawPipeInFlightGateContextKey{}, gate)
+}
+
+func rawPipeInFlightGateFromContext(ctx context.Context) *rawPipeInFlightGate {
+	if ctx == nil {
+		return nil
+	}
+	gate, _ := ctx.Value(rawPipeInFlightGateContextKey{}).(*rawPipeInFlightGate)
+	return gate
 }
 
 type rawPipeWriterObserverContextKey struct{}
@@ -53,6 +189,7 @@ func rawPipeWriterObserverFromContext(ctx context.Context) func(*asyncRawPipeWri
 }
 
 func newAsyncRawPipeWriter(ctx context.Context, frameSize int, stdin io.Writer) *asyncRawPipeWriter {
+	inFlightGate := rawPipeInFlightGateFromContext(ctx)
 	w := &asyncRawPipeWriter{
 		slots: [3][]byte{
 			make([]byte, frameSize),
@@ -61,6 +198,7 @@ func newAsyncRawPipeWriter(ctx context.Context, frameSize int, stdin io.Writer) 
 		},
 		latestSlot: -1,
 		writing:    -1,
+		closedCh:   make(chan struct{}),
 		done:       make(chan struct{}),
 	}
 	w.cond = sync.NewCond(&w.mu)
@@ -76,6 +214,21 @@ func newAsyncRawPipeWriter(ctx context.Context, frameSize int, stdin io.Writer) 
 				w.mu.Unlock()
 				return
 			}
+			if inFlightGate != nil {
+				// Wait for an encoder output credit BEFORE claiming latestSlot
+				// so capture keeps overwriting latestSlot with fresher frames
+				// (and DroppedFrames reflects real encoder saturation) instead
+				// of piling frames into SVT-AV1's 16-frame internal FIFO.
+				w.mu.Unlock()
+				if !inFlightGate.Acquire(ctx, w.closedCh) {
+					return
+				}
+				w.mu.Lock()
+				if w.closed {
+					w.mu.Unlock()
+					return
+				}
+			}
 			slot := w.latestSlot
 			writtenSeq = w.seq
 			w.writtenSeq = writtenSeq
@@ -83,6 +236,7 @@ func newAsyncRawPipeWriter(ctx context.Context, frameSize int, stdin io.Writer) 
 			w.mu.Unlock()
 
 			if slot < 0 {
+				inFlightGate.Release()
 				continue
 			}
 			writeStart := time.Now()
@@ -96,7 +250,10 @@ func newAsyncRawPipeWriter(ctx context.Context, frameSize int, stdin io.Writer) 
 				if ctx.Err() == nil && w.err == nil {
 					w.err = werr
 				}
-				w.closed = true
+				if !w.closed {
+					w.closed = true
+					close(w.closedCh)
+				}
 				w.cond.Broadcast()
 				w.mu.Unlock()
 				return
@@ -213,7 +370,10 @@ func (w *asyncRawPipeWriter) snapshotLatest() []byte {
 
 func (w *asyncRawPipeWriter) close() error {
 	w.mu.Lock()
-	w.closed = true
+	if !w.closed {
+		w.closed = true
+		close(w.closedCh)
+	}
 	w.cond.Broadcast()
 	w.mu.Unlock()
 	<-w.done

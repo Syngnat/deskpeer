@@ -400,3 +400,51 @@ fun isRemoteIceCandidateAllowed(candidate: String, forceTurn: Boolean): Boolean 
  */
 fun shouldDeferCodecStallWatchdog(transientDesktopWarningActive: Boolean): Boolean =
     transientDesktopWarningActive
+
+data class HostCodecRecommendation(
+    val activeCodec: VideoCodec,
+    val hostUsesSoftwareEncoding: Boolean,
+    val localUsesSoftwareDecode: Boolean,
+)
+
+fun isHostHardwareEncoded(
+    codec: VideoCodec,
+    remoteHardwareEncoders: Collection<VideoCodec>,
+): Pair<Boolean, Boolean> {
+    if (!codec.isRtp) return false to false
+    if (remoteHardwareEncoders.isNotEmpty()) {
+        return (codec in remoteHardwareEncoders) to true
+    }
+    return when (codec) {
+        VideoCodec.HEVC, VideoCodec.H264 -> true to true
+        VideoCodec.VP9, VideoCodec.VP8 -> false to true
+        VideoCodec.AV1, VideoCodec.AUTO -> false to false
+    }
+}
+
+fun resolveHostCodecRecommendation(
+    selectedCodec: VideoCodec,
+    activeCodec: VideoCodec,
+    negotiatedCodecs: Collection<VideoCodec>,
+    remoteHardwareEncoders: Collection<VideoCodec>,
+    localHardwareDecodeCodecs: Set<VideoCodec>,
+): HostCodecRecommendation? {
+    val target = if (selectedCodec.isRtp) selectedCodec else activeCodec
+    if (!target.isRtp || target == VideoCodec.HEVC) return null
+    if (VideoCodec.HEVC !in negotiatedCodecs) return null
+    val (hevcHw, hevcKnown) = isHostHardwareEncoded(VideoCodec.HEVC, remoteHardwareEncoders)
+    if (hevcKnown && !hevcHw) return null
+
+    val (targetHw, targetKnown) = isHostHardwareEncoded(target, remoteHardwareEncoders)
+    val hostSoft = targetKnown && !targetHw
+    val localSoft = target == VideoCodec.AV1 &&
+        localHardwareDecodeCodecs.isNotEmpty() &&
+        VideoCodec.AV1 !in localHardwareDecodeCodecs
+    if (!hostSoft && !localSoft) return null
+
+    return HostCodecRecommendation(
+        activeCodec = target,
+        hostUsesSoftwareEncoding = hostSoft,
+        localUsesSoftwareDecode = localSoft,
+    )
+}

@@ -1050,3 +1050,8 @@
 "该远端路径不在允许访问的目录范围内。" = "This remote path is outside the allowed directories.";
 "所选远端文件无法作为附件添加。" = "The selected remote file cannot be attached.";
 "被控端需要更新至新版 DeskPeer，才能直接浏览并附加远端电脑文件。" = "The remote host needs a newer version of DeskPeer to browse and attach remote files directly.";
+"切换硬件 HEVC" = "Switch to hardware HEVC";
+"远端主机未提供 AV1 硬件编码且本机为软件解码，高分辨率高帧率易掉帧延迟；建议切换硬件 HEVC。" = "Remote host lacks hardware AV1 encoding and this device decodes AV1 in software, causing drops and lag at high resolution/FPS. Switch to hardware HEVC.";
+"远端主机使用 CPU 软件编码 AV1，4K 或高帧率易掉帧与延迟；当前支持硬件 HEVC。" = "Remote host encodes AV1 on CPU (software), which can drop frames and add latency at 4K or high FPS. Hardware HEVC is available.";
+"本机使用 CPU 软件解码 AV1，4K 或高帧率易掉帧发热；建议切换硬件 HEVC。" = "This device decodes AV1 in software, which can drop frames at 4K or high FPS. Switch to hardware HEVC.";
+"远端主机使用 CPU 软件编码 %@，建议切换硬件 HEVC 获得更流畅帧率。" = "Remote host encodes %@ on CPU (software). Switch to hardware HEVC for smoother frame rates.";

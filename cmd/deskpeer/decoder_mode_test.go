@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -134,6 +135,7 @@ func TestConcreteVideoCodecsAndDecodersNeverDisappearIn12TAndN4(t *testing.T) {
 			protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8,
 		},
 		videoCodecChoices:      allDesktopUIVideoCodecs(),
+		videoCodecIndex:        uiVideoCodecIndex(protocol.VideoCodecAV1),
 		preferredVideoCodec:    protocol.VideoCodecAV1,
 		activeVideoCodec:       protocol.VideoCodecAV1,
 		decoderMode:            desktopDecoderModeHardware,
@@ -168,6 +170,39 @@ func TestConcreteVideoCodecsAndDecodersNeverDisappearIn12TAndN4(t *testing.T) {
 		if got := cs.currentVideoCodecPreference(); got != protocol.VideoCodecAV1 {
 			t.Fatalf("[%s] clicking disabled HEVC changed codec preference to %q, want av1", preset, got)
 		}
+	}
+}
+
+func TestDefaultVideoCodecPrefersHEVCWithAV1Fallback(t *testing.T) {
+	if got := client.DefaultAccountPreferences().DefaultCodec; got != string(protocol.VideoCodecHEVC) {
+		t.Fatalf("client.DefaultAccountPreferences().DefaultCodec = %q, want hevc", got)
+	}
+	for _, raw := range []string{"", "auto", "AUTO", "hevc", "h265"} {
+		if got := normalizePreferredCodecName(raw); got != string(protocol.VideoCodecHEVC) {
+			t.Fatalf("normalizePreferredCodecName(%q) = %q, want hevc", raw, got)
+		}
+	}
+	if got := normalizePreferredCodecName("av1"); got != string(protocol.VideoCodecAV1) {
+		t.Fatalf("normalizePreferredCodecName(av1) = %q, want av1", got)
+	}
+	all := allDesktopUIVideoCodecs()
+	if len(all) != 5 || all[0] != protocol.VideoCodecHEVC || all[1] != protocol.VideoCodecAV1 {
+		t.Fatalf("desktopUIVideoCodecOrder = %v, want [hevc av1 ...]", all)
+	}
+	for i, c := range all {
+		if idx := codecIndex(string(c)); idx != i {
+			t.Fatalf("codecIndex(%q) = %d, want %d", c, idx, i)
+		}
+		if name := codecNameForIdx(i); name != string(c) {
+			t.Fatalf("codecNameForIdx(%d) = %q, want %q", i, name, c)
+		}
+	}
+	// When HEVC is negotiated, default chooses hardware HEVC; when host lacks HEVC (e.g. headless Linux), it falls back to AV1.
+	if got := selectBestNegotiatedCodec(protocol.VideoCodecAuto, []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecHEVC, protocol.VideoCodecVP9}); got != protocol.VideoCodecHEVC {
+		t.Fatalf("selectBestNegotiatedCodec(auto, [av1 hevc vp9]) = %q, want hevc", got)
+	}
+	if got := selectBestNegotiatedCodec(protocol.VideoCodecHEVC, []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8}); got != protocol.VideoCodecAV1 {
+		t.Fatalf("selectBestNegotiatedCodec(hevc, [av1 vp9 vp8]) = %q, want av1 fallback", got)
 	}
 }
 

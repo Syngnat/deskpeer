@@ -264,6 +264,11 @@
     <string name="quality_codec_vp8">VP8</string>
     <string name="quality_codec_av1">AV1</string>
     <string name="quality_codec_disabled_hint">Grayed-out codecs are not supported by this device or the remote host\'s hardware.</string>
+    <string name="quality_codec_switch_hw_hevc">Switch to hardware HEVC</string>
+    <string name="quality_codec_recommend_av1_both_soft">Remote host lacks hardware AV1 encoding and this device decodes AV1 in software, causing drops and lag at high resolution/FPS. Switch to hardware HEVC.</string>
+    <string name="quality_codec_recommend_av1_host_soft">Remote host encodes AV1 on CPU (software), which can drop frames and add latency at 4K or high FPS. Hardware HEVC is available.</string>
+    <string name="quality_codec_recommend_av1_local_soft">This device decodes AV1 in software, which can drop frames at 4K or high FPS. Switch to hardware HEVC.</string>
+    <string name="quality_codec_recommend_host_soft">Remote host encodes %1$s on CPU (software). Switch to hardware HEVC for smoother frame rates.</string>
     <string name="quality_30">30 fps</string>
     <string name="quality_60">60 fps</string>
     <string name="quality_90">90 fps</string>

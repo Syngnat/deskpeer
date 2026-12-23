@@ -1361,7 +1361,7 @@ func (cs *controllerSession) videoCodecChoicesSnapshot() []protocol.VideoCodec {
 
 func (cs *controllerSession) currentVideoCodecPreference() protocol.VideoCodec {
 	if cs == nil {
-		return protocol.VideoCodecAV1
+		return protocol.VideoCodecHEVC
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()

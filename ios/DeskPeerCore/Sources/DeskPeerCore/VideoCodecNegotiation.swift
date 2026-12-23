@@ -71,9 +71,79 @@ public enum VideoCodec: String, CaseIterable, Sendable {
     }
 }
 
+public struct HostCodecRecommendation: Equatable, Sendable {
+    public let activeCodec: VideoCodec
+    public let hostUsesSoftwareEncoding: Bool
+    public let localUsesSoftwareDecode: Bool
+
+    public init(
+        activeCodec: VideoCodec,
+        hostUsesSoftwareEncoding: Bool,
+        localUsesSoftwareDecode: Bool
+    ) {
+        self.activeCodec = activeCodec
+        self.hostUsesSoftwareEncoding = hostUsesSoftwareEncoding
+        self.localUsesSoftwareDecode = localUsesSoftwareDecode
+    }
+}
+
 public enum VideoCodecNegotiation {
     public static let zeroPlayoutDelayFieldTrialKey = "WebRTC-ZeroPlayoutDelay"
     public static let zeroPlayoutDelayFieldTrialValue = "min_pacing:0ms,max_decode_queue_size:4"
+    /// RFC 7798 / draft-ietf-avtcore-hevc-webrtc H.265 Main profile parameters
+    /// compatible with DeskPeer's Pion host (`profile-id=1`, tier 0, SRST; level 5.2 = 156).
+    public static let h265CodecParameters: [String: String] = [
+        "profile-id": "1",
+        "tier-flag": "0",
+        "level-id": "156",
+        "tx-mode": "SRST"
+    ]
+
+    public static func isHostHardwareEncoded(
+        _ codec: VideoCodec,
+        remoteHardwareEncoders: [VideoCodec]
+    ) -> (hardware: Bool, known: Bool) {
+        guard codec.isRtp else { return (false, false) }
+        if !remoteHardwareEncoders.isEmpty {
+            return (remoteHardwareEncoders.contains(codec), true)
+        }
+        switch codec {
+        case .hevc, .h264:
+            // Route B enforces OS/GPU native hardware encoding on DeskPeer hosts.
+            return (true, true)
+        case .vp9, .vp8:
+            return (false, true)
+        case .av1, .auto:
+            // Legacy hosts that omit `hardware_encoders` stay unknown for AV1 so
+            // RTX 40/50 hosts are never mislabeled as CPU software encoders.
+            return (false, false)
+        }
+    }
+
+    public static func resolveHostCodecRecommendation(
+        selectedCodec: VideoCodec,
+        activeCodec: VideoCodec,
+        negotiatedCodecs: [VideoCodec],
+        remoteHardwareEncoders: [VideoCodec],
+        localHardwareDecodeCodecs: Set<VideoCodec>
+    ) -> HostCodecRecommendation? {
+        let target = selectedCodec.isRtp ? selectedCodec : activeCodec
+        guard target.isRtp, target != .hevc else { return nil }
+        guard negotiatedCodecs.contains(.hevc) else { return nil }
+        let hevcStatus = isHostHardwareEncoded(.hevc, remoteHardwareEncoders: remoteHardwareEncoders)
+        guard !hevcStatus.known || hevcStatus.hardware else { return nil }
+
+        let targetHost = isHostHardwareEncoded(target, remoteHardwareEncoders: remoteHardwareEncoders)
+        let hostSoft = targetHost.known && !targetHost.hardware
+        let localSoft = target == .av1 && !localHardwareDecodeCodecs.isEmpty && !localHardwareDecodeCodecs.contains(.av1)
+        guard hostSoft || localSoft else { return nil }
+
+        return HostCodecRecommendation(
+            activeCodec: target,
+            hostUsesSoftwareEncoding: hostSoft,
+            localUsesSoftwareDecode: localSoft
+        )
+    }
 
     public static func negotiationOrder(local: [VideoCodec], remote: [VideoCodec]) -> [VideoCodec] {
         let localSet = Set(local)

@@ -58,6 +58,20 @@ enum L10n {
         return text == key || text == englishText(key)
     }
 
+    /// Localized user guidance when switching from software-encoded/decoded video to hardware HEVC.
+    static func codecRecommendationMessage(_ rec: HostCodecRecommendation) -> String {
+        if rec.activeCodec == .av1 {
+            if rec.hostUsesSoftwareEncoding && rec.localUsesSoftwareDecode {
+                return L10n.t("远端主机未提供 AV1 硬件编码且本机为软件解码，高分辨率高帧率易掉帧延迟；建议切换硬件 HEVC。")
+            }
+            if rec.hostUsesSoftwareEncoding {
+                return L10n.t("远端主机使用 CPU 软件编码 AV1，4K 或高帧率易掉帧与延迟；当前支持硬件 HEVC。")
+            }
+            return L10n.t("本机使用 CPU 软件解码 AV1，4K 或高帧率易掉帧发热；建议切换硬件 HEVC。")
+        }
+        return L10n.f("远端主机使用 CPU 软件编码 %@，建议切换硬件 HEVC 获得更流畅帧率。", rec.activeCodec.hudLabel)
+    }
+
     private static func englishText(_ key: String) -> String {
         englishBundle.localizedString(forKey: key, value: key, table: nil)
     }

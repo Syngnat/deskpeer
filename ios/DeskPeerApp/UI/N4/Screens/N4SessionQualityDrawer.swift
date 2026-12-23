@@ -68,7 +68,7 @@ struct N4QualityDrawerContent: View {
             }
 
             Group {
-                let codecs: [VideoCodec] = [.av1, .hevc, .h264, .vp9, .vp8]
+                let codecs: [VideoCodec] = [.hevc, .av1, .h264, .vp9, .vp8]
             let selectedCodec: VideoCodec = chrome.selectedCodecPreference.isRtp ? chrome.selectedCodecPreference : chrome.videoCodec
             HStack(spacing: N4TokensGen.spaceS2) {
                 ForEach(codecs, id: \.self) { codec in
@@ -84,6 +84,8 @@ struct N4QualityDrawerContent: View {
                     .font(.system(size: N4TokensGen.textXs))
                     .foregroundStyle(n4.stageMuted)
             }
+
+            codecRecommendationBanner
 
             bitrateSection
 
@@ -153,6 +155,44 @@ struct N4QualityDrawerContent: View {
             return SessionMediaPolicy.normalizeBitrateCapMbps(chrome.relayBitrateCapMbps, range: range)
         }
         return SessionMediaPolicy.normalizeBitrateCapMbps(chrome.bitrateCapMbps, range: range)
+    }
+
+    @ViewBuilder
+    private var codecRecommendationBanner: some View {
+        if let rec = VideoCodecNegotiation.resolveHostCodecRecommendation(
+            selectedCodec: chrome.selectedCodecPreference,
+            activeCodec: chrome.videoCodec,
+            negotiatedCodecs: chrome.negotiatedVideoCodecs,
+            remoteHardwareEncoders: chrome.remoteHardwareEncoders,
+            localHardwareDecodeCodecs: vm.hardwareDecodeCodecs
+        ) {
+            let bannerShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
+            let btnShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
+            VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
+                HStack(alignment: .top, spacing: N4TokensGen.spaceS2) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: N4TokensGen.textSm))
+                        .foregroundStyle(n4.stageWarning)
+                    Text(L10n.codecRecommendationMessage(rec))
+                        .font(.system(size: N4TokensGen.textXs))
+                        .foregroundStyle(n4.stageText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button {
+                    onCodec(.hevc)
+                } label: {
+                    Text(L10n.t("切换硬件 HEVC"))
+                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                        .foregroundStyle(n4.stageAccentText)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(n4.stageAccent, in: btnShape)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(N4TokensGen.spaceS3)
+            .background(n4.stageWarningSoft, in: bannerShape)
+            .overlay(bannerShape.stroke(n4.stageWarning.opacity(0.45), lineWidth: 1))
+        }
     }
 
     private var bitrateSection: some View {

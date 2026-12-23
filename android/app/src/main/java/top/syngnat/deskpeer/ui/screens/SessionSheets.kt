@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,10 +79,12 @@ import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionQuality
 import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
 import top.syngnat.deskpeer.core.session.VideoCodec
+import top.syngnat.deskpeer.core.session.resolveHostCodecRecommendation
 import top.syngnat.deskpeer.core.session.resolveSessionBitrateDisplayState
 import top.syngnat.deskpeer.ui.design.components.Field as DesignField
 import top.syngnat.deskpeer.ui.design.components.SectionLabel as DesignSectionLabel
 import top.syngnat.deskpeer.ui.components.TurnNodeSelectorSection
+import top.syngnat.deskpeer.ui.components.codecRecommendationMessage
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import top.syngnat.deskpeer.ui.design.components.Button as DesignButton
 
@@ -258,6 +261,8 @@ fun QualitySheet(
     quality: SessionQuality,
     availableCodecs: List<VideoCodec>,
     activeCodec: VideoCodec = quality.codec,
+    remoteHardwareEncoders: List<VideoCodec> = emptyList(),
+    localHardwareDecodeCodecs: Set<VideoCodec> = emptySet(),
     fps: Int? = null,
     frameWidth: Int? = null,
     frameHeight: Int? = null,
@@ -404,7 +409,7 @@ fun QualitySheet(
                 }
                 Spacer(Modifier.height(8.dp))
                 val displayCodecs = remember {
-                    listOf(VideoCodec.AV1, VideoCodec.HEVC, VideoCodec.H264, VideoCodec.VP9, VideoCodec.VP8)
+                    listOf(VideoCodec.HEVC, VideoCodec.AV1, VideoCodec.H264, VideoCodec.VP9, VideoCodec.VP8)
                 }
                 val selectedCodec = if (quality.codec.isRtp) quality.codec else activeCodec
                 val hasUnavailableCodec = availableCodecs.isNotEmpty() && displayCodecs.any { it !in availableCodecs }
@@ -419,7 +424,7 @@ fun QualitySheet(
                             VideoCodec.H264 -> "H.264"
                             VideoCodec.VP9 -> stringResource(R.string.quality_codec_vp9)
                             VideoCodec.VP8 -> stringResource(R.string.quality_codec_vp8)
-                            VideoCodec.AUTO -> "AV1"
+                            VideoCodec.AUTO -> "HEVC"
                         }
                         val isSupported = availableCodecs.isEmpty() || codec in availableCodecs
                         SheetChip(
@@ -436,6 +441,61 @@ fun QualitySheet(
                         color = sp.stageMuted,
                         style = MaterialTheme.typography.bodySmall,
                     )
+                }
+                val codecRecommendation = resolveHostCodecRecommendation(
+                    selectedCodec = quality.codec,
+                    activeCodec = activeCodec,
+                    negotiatedCodecs = availableCodecs,
+                    remoteHardwareEncoders = remoteHardwareEncoders,
+                    localHardwareDecodeCodecs = localHardwareDecodeCodecs,
+                )
+                if (codecRecommendation != null) {
+                    Spacer(Modifier.height(10.dp))
+                    val recMessage = codecRecommendationMessage(codecRecommendation)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(sp.warningSoft)
+                            .border(1.dp, sp.warning.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                Icons.Outlined.Warning,
+                                contentDescription = null,
+                                tint = sp.warning,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = recMessage,
+                                color = sp.stageText,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(sp.stageAccent)
+                                .clickable(role = Role.Button) { onCodec(VideoCodec.HEVC) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.quality_codec_switch_hw_hevc),
+                                color = sp.stageAccentText,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(18.dp))
                 val isTurnSession = isForceTurn || pathLabel.equals("TURN", ignoreCase = true)

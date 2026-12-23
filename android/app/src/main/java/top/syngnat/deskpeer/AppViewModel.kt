@@ -158,7 +158,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         preferences.getBoolean("force_software_decode", false),
     ).let { if (it == DecoderMode.HARDWARE && hardwareDecodeCodecs.isEmpty()) DecoderMode.SOFTWARE else it }
 
-    private val initialAccountPrefs = secureStore.loadAccountPreferences()
+    private val initialAccountPrefs = secureStore.loadAccountPreferences().let { prefs ->
+        val normalizedCodec = prefs.defaultCodec.trim().lowercase().let {
+            if (it.isBlank() || it == "auto") "hevc" else it
+        }
+        if (prefs.defaultCodec == normalizedCodec) prefs else prefs.copy(defaultCodec = normalizedCodec)
+    }
 
     private val _accountPreferences = MutableStateFlow(initialAccountPrefs)
     val accountPreferences: StateFlow<AccountPreferences> = _accountPreferences
@@ -1624,7 +1629,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             language = AppLanguage.normalize(prefs.language),
             colorMode = resolvedColorMode,
             defaultCodec = prefs.defaultCodec.trim().lowercase().let {
-                if (it.isBlank() || it == "auto") "av1" else it
+                if (it.isBlank() || it == "auto") "hevc" else it
             },
             bitrateCapMbps = if (prefs.bitrateCapMbps <= 0) 0 else prefs.bitrateCapMbps.coerceIn(4, 10_000),
         )
@@ -1872,7 +1877,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             "minimal" -> "minimal"
             else -> "12t"
         }
-        val clean = if (prefs.themePreset == normalizedPreset) prefs else prefs.copy(themePreset = normalizedPreset)
+        val normalizedCodec = prefs.defaultCodec.trim().lowercase().let {
+            if (it.isBlank() || it == "auto") "hevc" else it
+        }
+        val clean = prefs.copy(
+            themePreset = normalizedPreset,
+            defaultCodec = normalizedCodec,
+        )
         secureStore.saveAccountPreferences(clean)
         _accountPreferences.value = clean
         if (fromServer) {
@@ -2224,7 +2235,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SessionForegroundService.start(app, target.name)
         val preferredCodec = VideoCodec.fromWire(_uiState.value.accountPreferences.defaultCodec)
             ?.takeIf { it != VideoCodec.AUTO }
-            ?: VideoCodec.AV1
+            ?: VideoCodec.HEVC
         val maxBitrateKbps = _uiState.value.accountPreferences.bitrateCapMbps.let { if (it > 0) it * 1000 else 0 }
         // Manual encoder speed UI was removed (L-139); always start in AUTO so
         // users upgrading from older builds are never stuck on a hidden preset.

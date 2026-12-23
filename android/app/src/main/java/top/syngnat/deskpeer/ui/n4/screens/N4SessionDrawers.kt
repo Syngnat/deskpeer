@@ -95,6 +95,8 @@ fun N4SessionDrawerHost(
                     quality = live.quality,
                     availableCodecs = live.negotiatedVideoCodecs,
                     activeCodec = live.videoCodec,
+                    remoteHardwareEncoders = live.remoteHardwareEncoders,
+                    localHardwareDecodeCodecs = appUiState.hardwareDecodeCodecs,
                     fps = live.fps,
                     frameWidth = live.frameWidth,
                     frameHeight = live.frameHeight,
