@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.49
+
+### 中文
+
+- **修复**：恢复工作台设备预览图高清分辨率，修复上一版本预览画面文字模糊的问题。
+- **优化**：关闭主窗口隐藏到菜单栏或系统托盘时自动释放主窗口显存与预览缓存，后台常驻内存显著降低，再次打开原位还原。
+- **优化**：桌面端启动稳定后主动归还启动期临时内存，并自动清理已移除设备的过期本地预览图缓存。
+
+#### 技术细节
+
+- 恢复工作台 Retina 高清设备预览并清理过期磁盘缓存（`L-200`）：`cmd/deskpeer/device_previews.go` 将 `devicePreviewMaxWidth` / `devicePreviewMaxHeight` 恢复为 `1600×1000` 以覆盖 2× Retina 工作台主预览区（约 `1560×1040 px`）；新增 `pruneStaleDevicePreviews` 在成功拉取非空设备列表后自动删除超过 24 小时的已移除设备历史 `.jpg` 缓存；隐藏至托盘期间不再将新预览回填进内存位图缓存。
+- 隐藏到托盘/菜单栏彻底释放主窗口显存与无竞态主线程派发：`cmd/deskpeer/main_window_lifecycle.go` 新增 `mainUpdateQueue` 单协程 FIFO 主线程派发器与 `releaseMainWindowForTray` / `ensureMainWindow`，在 `main.go` 注册 `mygo.App.OnWindowAllClosed` 保活托盘态，隐藏到托盘时清空 `devicePreviews`、即时 `Hide()` 后于下一主循环节拍异步 `Destroy()` 主窗口以释放全部 `IOSurface`/GPU 表面与 UI 缓存（由 `StateKey: "deskpeer-main"` 自动保存并在 `showMainWindow()` 重建时原位还原窗口与重载高清预览）。
+- 启动后即时归还启动峰值堆页：`cmd/deskpeer/memory_limit.go` 新增启动稳定后 `3.5s` 一次性 `releaseStartupOSMemory()` 触发 `debug.FreeOSMemory()`，加速回收启动瞬时分配并回落至低常驻水位。
+
+### English
+
+- **Fixed**: Restored crisp full-resolution workbench device previews, fixing blurry preview text introduced in the previous release.
+- **Improved**: Releasing main window graphics surfaces and preview caches when minimizing to the menu bar or system tray significantly reduces background memory usage, restoring the exact window layout on reopen.
+- **Improved**: Promptly returns temporary startup memory to the OS once the desktop app settles and automatically prunes stale local preview files for removed devices.
+
+#### Technical Details
+
+- Restored HiDPI workbench preview resolution and stale cache pruning (`L-200`): restored `devicePreviewMaxWidth` / `devicePreviewMaxHeight` to `1600×1000` in `cmd/deskpeer/device_previews.go` to match the 2× Retina workbench hero pane (~`1560×1040 px`); added `pruneStaleDevicePreviews` to remove unreferenced preview JPEGs older than 24 hours after loading a non-empty device list; prevented background preview loads/captures from repopulating in-memory bitmaps while hidden in the tray.
+- Hide-to-tray main window teardown and FIFO main-thread dispatch: added `cmd/deskpeer/main_window_lifecycle.go` (`mainUpdateQueue`, `releaseMainWindowForTray`, `ensureMainWindow`) and registered `mygo.App.OnWindowAllClosed` in `cmd/deskpeer/main.go`; hiding to tray clears `devicePreviews`, hides immediately, and defers `win.Destroy()` to the next main-loop pass to release all `IOSurface`/GPU drawables and UI caches while preserving geometry via `StateKey: "deskpeer-main"` and recreating cleanly on `showMainWindow()` / `focusWorkbenchForNewTab()`.
+- Post-startup heap release: added a one-shot `3.5s` `releaseStartupOSMemory()` pass in `cmd/deskpeer/memory_limit.go` so Go returns initial startup spike pages promptly to the OS.
+
 ## 0.1.48
 
 ### 中文
