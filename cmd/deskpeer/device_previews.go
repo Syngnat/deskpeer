@@ -18,11 +18,16 @@ import (
 
 const (
 	devicePreviewInterval = 10 * time.Second
-	// Device cards render at <= ~360x182 pt (<= 720x364 physical px at 2x
-	// Retina); capping thumbnails at 800x500 cuts per-device RGBA + GPU
-	// texture memory by 75% vs 1600x1000 while staying sharp on HiDPI panels.
-	devicePreviewMaxWidth  = 800
-	devicePreviewMaxHeight = 500
+	// The Workbench hero preview pane renders up to ~780x520 pt (~1560x1040
+	// physical px on 2x Retina displays). Keep previews at 1600x1000 so text
+	// stays crisp on HiDPI panels (L-029 / L-200); memory is reclaimed when
+	// hiding the main window to the tray instead of blurring previews.
+	devicePreviewMaxWidth  = 1600
+	devicePreviewMaxHeight = 1000
+	// Only remove unreferenced disk previews older than 24h after loading a
+	// non-empty account device list so temporary/guest previews are never
+	// deleted prematurely.
+	staleDevicePreviewMinAge = 24 * time.Hour
 )
 
 type devicePreviewState struct {
@@ -37,6 +42,7 @@ func (a *app) preloadDevicePreviews(email string, devices []client.Device) {
 	}
 	list := append([]client.Device(nil), devices...)
 	go func() {
+		pruneStaleDevicePreviews(email, list, time.Now())
 		loaded := make(map[string]devicePreviewState)
 		for _, device := range list {
 			if preview, ok := loadDevicePreview(email, device.ID); ok {
@@ -47,7 +53,7 @@ func (a *app) preloadDevicePreviews(email string, devices []client.Device) {
 			return
 		}
 		a.update(func() {
-			if !strings.EqualFold(strings.TrimSpace(a.user.Email), email) {
+			if a.mainWinHidden.Load() || !strings.EqualFold(strings.TrimSpace(a.user.Email), email) {
 				return
 			}
 			if a.devicePreviews == nil {
@@ -88,6 +94,9 @@ func (a *app) storeDevicePreview(email, deviceID string, src image.Image) {
 		}
 	}
 	a.update(func() {
+		if a.mainWinHidden.Load() {
+			return
+		}
 		if email != "" && !strings.EqualFold(strings.TrimSpace(a.user.Email), email) {
 			return
 		}
@@ -118,7 +127,7 @@ func loadDevicePreview(email, deviceID string) (devicePreviewState, bool) {
 	return devicePreviewState{Bitmap: bitmap, CapturedAt: info.ModTime()}, true
 }
 
-func devicePreviewPath(email, deviceID string) (string, error) {
+func devicePreviewDir(email string) (string, error) {
 	root := strings.TrimSpace(os.Getenv("DESKPEER_PREVIEW_DIR"))
 	if root == "" {
 		dir, err := os.UserConfigDir()
@@ -128,12 +137,71 @@ func devicePreviewPath(email, deviceID string) (string, error) {
 		root = filepath.Join(dir, "DeskPeer", "previews")
 	}
 	accountHash := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
+	return filepath.Join(root, hex.EncodeToString(accountHash[:8])), nil
+}
+
+func devicePreviewFileName(deviceID string) string {
 	deviceHash := sha256.Sum256([]byte(strings.TrimSpace(deviceID)))
-	return filepath.Join(
-		root,
-		hex.EncodeToString(accountHash[:8]),
-		hex.EncodeToString(deviceHash[:16])+".jpg",
-	), nil
+	return hex.EncodeToString(deviceHash[:16]) + ".jpg"
+}
+
+func devicePreviewPath(email, deviceID string) (string, error) {
+	dir, err := devicePreviewDir(email)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, devicePreviewFileName(deviceID)), nil
+}
+
+// pruneStaleDevicePreviews removes aged preview JPEGs for devices that are no
+// longer in the account's loaded device list. It is a no-op if email or devices
+// is empty, and preserves files newer than staleDevicePreviewMinAge.
+func pruneStaleDevicePreviews(email string, devices []client.Device, now time.Time) int {
+	email = strings.TrimSpace(email)
+	if email == "" || len(devices) == 0 {
+		return 0
+	}
+	dir, err := devicePreviewDir(email)
+	if err != nil {
+		return 0
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	keep := make(map[string]struct{}, len(devices))
+	for _, device := range devices {
+		if id := strings.TrimSpace(device.ID); id != "" {
+			keep[devicePreviewFileName(id)] = struct{}{}
+		}
+	}
+	if len(keep) == 0 {
+		return 0
+	}
+	removed := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".jpg") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		if _, ok := keep[name]; ok {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if now.Sub(info.ModTime()) < staleDevicePreviewMinAge {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err == nil {
+			removed++
+		}
+	}
+	return removed
 }
 
 func writeDevicePreview(path string, src image.Image) error {

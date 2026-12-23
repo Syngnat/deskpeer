@@ -249,9 +249,7 @@ func (a *app) hideToTray() {
 		}
 		return
 	}
-	if a.win != nil {
-		a.win.Hide()
-	}
+	a.releaseMainWindowForTray()
 }
 
 func (a *app) ensureTray() error {
@@ -383,12 +381,16 @@ func (a *app) showMainWindow() {
 	}
 	a.mainWinShowSeq.Add(1)
 	wasHidden := a.mainWinHidden.Swap(false)
+	recreated := a.ensureMainWindow()
 	if a.win != nil {
 		if a.win.IsMinimized() {
 			a.win.Restore()
 		}
 		a.win.Show()
 		a.win.Focus()
+	}
+	if (wasHidden || recreated) && a.user.Email != "" && len(a.devices) > 0 && len(a.devicePreviews) == 0 {
+		a.preloadDevicePreviews(a.user.Email, a.devices)
 	}
 	if wasHidden && a.client != nil {
 		a.pingSignalingNow()
@@ -425,7 +427,7 @@ func (a *app) stopBackgroundServiceAndQuit() {
 		})
 		return
 	}
-	if a.updateFn != nil || a.win != nil {
+	if a.updateFn != nil || a.win != nil || a.mainUpdates.active() {
 		a.update(a.beginQuit)
 		return
 	}
@@ -448,6 +450,7 @@ func (a *app) quitCompletely() {
 
 func (a *app) beginQuit() {
 	a.quitting.Store(true)
+	a.mainUpdates.close()
 	a.clearDesktopUpdaterState()
 	a.destroyTray()
 	a.destroyHostSessionOverlay()

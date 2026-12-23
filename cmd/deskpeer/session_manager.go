@@ -837,10 +837,7 @@ func (a *app) focusWorkbenchForNewTab() {
 	if a == nil {
 		return
 	}
-	if a.win != nil {
-		a.win.Show()
-		a.win.Focus()
-	}
+	a.showMainWindow()
 }
 
 func (a *app) focusSessionWindow() {
