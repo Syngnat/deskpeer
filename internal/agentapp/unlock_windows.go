@@ -11,7 +11,7 @@ import (
 )
 
 func (s *liveSession) maybeAutoUnlockLockedScreen(policy hostsession.Policy, deferCurtain bool) {
-	if s == nil || s.agentOnly || s.shellOnly || s.filesOnly {
+	if s == nil || s.agentOnly || s.shellOnly || s.filesOnly || s.portForwardOnly {
 		return
 	}
 	s.autoUnlockOnce.Do(func() {

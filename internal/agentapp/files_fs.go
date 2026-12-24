@@ -74,7 +74,7 @@ func (s *liveSession) attachFSChannel(dc *webrtc.DataChannel) {
 	if dc == nil {
 		return
 	}
-	if s.agentOnly || s.shellOnly {
+	if s.agentOnly || s.shellOnly || s.portForwardOnly {
 		return
 	}
 	s.channelsMu.Lock()

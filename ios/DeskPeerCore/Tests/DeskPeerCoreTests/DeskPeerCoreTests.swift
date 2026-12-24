@@ -3873,6 +3873,24 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(posix.map(\.path), ["", "/Users", "/Users/foo", "/Users/foo/Desktop"])
     }
 
+    func testPortForwardWireConstantsAndPermissionsOmitEmpty() throws {
+        XCTAssertEqual(Wire.sessionKindPortForward, "port_forward")
+        XCTAssertEqual(Wire.capabilityPortForward, "port_forward")
+        XCTAssertEqual(DataChannelLabels.portForward, "port-forward")
+        XCTAssertEqual(ControlMessageType.portForwardMode, "port_forward.mode")
+
+        let omitted = try Wire.decoder.decode(Permissions.self, from: Data(#"{"screen":true,"mouse":true}"#.utf8))
+        XCTAssertFalse(omitted.portForward)
+
+        let explicit = try Wire.decoder.decode(Permissions.self, from: Data(#"{"port_forward":true}"#.utf8))
+        XCTAssertTrue(explicit.portForward)
+
+        let pfOnly = Permissions.portForwardOnly()
+        XCTAssertTrue(pfOnly.portForward)
+        XCTAssertFalse(pfOnly.screen)
+        XCTAssertFalse(pfOnly.files)
+    }
+
     func testFileTransferSafetyQueueAndBackgroundPolicy() {
         // Traversal & unsafe path rejection
         XCTAssertEqual(FileTransferSafety.safeRelPath("folder/sub/file.txt"), "folder/sub/file.txt")
@@ -5659,6 +5677,58 @@ final class DeskPeerCoreTests: XCTestCase {
                 localHardwareDecodeCodecs: [.hevc, .h264]
             )
         )
+    }
+
+    func testSoftwareFrameUploadRingRetiresSlotsUntilGPUFinishes() throws {
+        var ring = SoftwareFrameUploadRing(capacity: 3)
+        XCTAssertEqual(ring.freeSlotCount, 3)
+
+        let first = try XCTUnwrap(ring.acquire())
+        let second = try XCTUnwrap(ring.acquire())
+        let third = try XCTUnwrap(ring.acquire())
+        XCTAssertEqual(Set([first, second, third]).count, 3)
+        XCTAssertNil(ring.acquire())
+        XCTAssertEqual(ring.freeSlotCount, 0)
+
+        ring.cancelAcquire(third)
+        XCTAssertEqual(ring.freeSlotCount, 1)
+        XCTAssertEqual(try XCTUnwrap(ring.acquire()), third)
+        XCTAssertEqual(ring.freeSlotCount, 0)
+        ring.cancelAcquire(third)
+        XCTAssertEqual(ring.freeSlotCount, 1)
+
+        ring.activate(first)
+        XCTAssertEqual(ring.activeSlot, first)
+        XCTAssertEqual(ring.freeSlotCount, 1)
+
+        // An active upload slot sampled by two command buffers must stay
+        // retired after the next frame replaces it until both GPU reads finish.
+        ring.retainForDraw(first)
+        ring.retainForDraw(first)
+        ring.activate(second)
+        XCTAssertEqual(ring.activeSlot, second)
+        XCTAssertEqual(ring.freeSlotCount, 1)
+        XCTAssertFalse(ring.releaseAfterDraw(first))
+        XCTAssertEqual(ring.freeSlotCount, 1)
+        XCTAssertTrue(ring.releaseAfterDraw(first))
+        XCTAssertEqual(ring.freeSlotCount, 2)
+
+        // Switching to a hardware NV12 frame retires the active software slot,
+        // but still waits for its in-flight draw before allowing reuse.
+        ring.retainForDraw(second)
+        XCTAssertFalse(ring.clearActive())
+        XCTAssertNil(ring.activeSlot)
+        XCTAssertEqual(ring.freeSlotCount, 2)
+        XCTAssertTrue(ring.releaseAfterDraw(second))
+        XCTAssertEqual(ring.freeSlotCount, 3)
+
+        // Replacing an idle active slot frees it immediately.
+        let idle = try XCTUnwrap(ring.acquire())
+        ring.activate(idle)
+        let replacement = try XCTUnwrap(ring.acquire())
+        XCTAssertTrue(ring.activate(replacement))
+        XCTAssertEqual(ring.activeSlot, replacement)
+        XCTAssertEqual(ring.freeSlotCount, 2)
     }
 
 }

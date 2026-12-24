@@ -693,7 +693,7 @@ func (s *liveSession) setFileActiveFlag(flag *atomic.Bool, active bool) {
 	if flag.Swap(active) == active {
 		return
 	}
-	if s.headless || s.agentOnly || s.shellOnly || s.filesOnly {
+	if s.headless || s.agentOnly || s.shellOnly || s.filesOnly || s.portForwardOnly {
 		return
 	}
 	s.requestVideoReconfigure()
@@ -845,7 +845,7 @@ func (s *liveSession) applySelectedCandidatePair(localTyp webrtc.ICECandidateTyp
 		// Re-evaluate applyVideoSettings with the original requested codec so
 		// Auto mode can switch (e.g. VP9 -> SVT-AV1 preset 8) when TURN caps
 		// resolution from 1440p down to 1080p, or unlock 4:4:4 on wide TURN.
-		if !s.headless && !s.agentOnly && !s.shellOnly && !s.filesOnly {
+		if !s.headless && !s.agentOnly && !s.shellOnly && !s.filesOnly && !s.portForwardOnly {
 			if prev := s.videoSettings.Load(); prev != nil {
 				reEval := *prev
 				if req, ok := s.requestedVideoCodec.Load().(protocol.VideoCodec); ok && req != "" {

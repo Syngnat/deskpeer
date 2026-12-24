@@ -247,6 +247,38 @@ func (h *hub) hasSessionFor(deviceID string) bool {
 	return false
 }
 
+// activeSessionPeerUserID returns the signed-in user ID of the peer currently
+// connected to deviceID when every active session for deviceID belongs to a
+// single signed-in user (no anonymous guest or multi-account ambiguity).
+func (h *hub) activeSessionPeerUserID(deviceID string) string {
+	if deviceID == "" {
+		return ""
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	var matchedUserID string
+	for _, peers := range h.sessions {
+		var peerID string
+		if peers.target == deviceID {
+			peerID = peers.controller
+		} else if peers.controller == deviceID {
+			peerID = peers.target
+		} else {
+			continue
+		}
+		peer, ok := h.clients[peerID]
+		if !ok || peer.guest != nil || peer.share != nil || peer.user.ID == "" {
+			return ""
+		}
+		if matchedUserID == "" {
+			matchedUserID = peer.user.ID
+		} else if matchedUserID != peer.user.ID {
+			return ""
+		}
+	}
+	return matchedUserID
+}
+
 func (h *hub) removeSession(sessionID, requesterDeviceID string) {
 	if sessionID == "" || requesterDeviceID == "" {
 		return

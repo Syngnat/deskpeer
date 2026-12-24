@@ -343,6 +343,7 @@ func (a *app) activateSessionTab(id string) {
 	}
 	prev := a.session
 	if prev != nil && prev != next {
+		a.closePortForwardModalIfOwnedBySession(prev.id)
 		prev.activeTab.Store(false)
 		prev.stageWasInteractive.Store(false)
 		prev.hideNativePresenter()
@@ -453,6 +454,7 @@ func (a *app) closeSessionTab(id string) {
 		}
 	}
 	wasActive := a.session == target
+	a.closePortForwardModalIfOwnedBySession(target.id)
 	if target.connectCancel != nil {
 		target.connectCancel()
 		target.connectCancel = nil
@@ -514,6 +516,7 @@ func (a *app) closeAllSessions() {
 	if a == nil {
 		return
 	}
+	a.closePortForwardModalIfSessionOwned()
 	cancelledStart := a.cancelPendingStart()
 	list := append([]*controllerSession(nil), a.activeSessionList()...)
 	a.sessions = nil
@@ -637,17 +640,17 @@ func (a *app) reconnectSessionTab(cs *controllerSession, forceTURN bool) {
 	a.pendingShellID = shellID
 	if guestMode {
 		a.startSessionInTab(sessionStartParams{
-			attempt:               1,
-			targetOverride:        &targetDev,
-			pinOverride:           pin,
-			unattended:            pin != "",
-			sessionKind:           kind,
-			replaceTabID:          replaceID,
-			forceGuestMode:        true,
-			guestLocalID:          guestLocalID,
-			guestClient:           guestAPI,
-			forceRelayState:       forceTURN,
-			viewOnly:              viewOnly,
+			attempt:                 1,
+			targetOverride:          &targetDev,
+			pinOverride:             pin,
+			unattended:              pin != "",
+			sessionKind:             kind,
+			replaceTabID:            replaceID,
+			forceGuestMode:          true,
+			guestLocalID:            guestLocalID,
+			guestClient:             guestAPI,
+			forceRelayState:         forceTURN,
+			viewOnly:                viewOnly,
 			initialLockOnDisconnect: &prevLockOnDisconnect,
 		})
 		return
@@ -731,6 +734,9 @@ func (a *app) ensureSessionWindow(title string) {
 		}
 	}
 	a.sessionWin.Store(win)
+	if a.win != nil {
+		a.win.Invalidate()
+	}
 	a.syncSessionWindowTheme()
 	a.syncSessionWindowTitle()
 	a.syncWinKeyHookTarget()
@@ -786,12 +792,21 @@ func (a *app) handleSessionWindowClosed(win *mygo.Window) {
 	if a.sessionWin.CompareAndSwap(win, nil) {
 		a.sessionWinFocused.Store(false)
 		a.reconcileFullscreenChrome(false)
+		if strings.HasPrefix(a.pfUI.modalOwner, "session:") {
+			a.closePortForwardModal()
+		}
 		a.closeAllSessions()
+		if a.win != nil {
+			a.win.Invalidate()
+		}
 		return
 	}
 	if a.sessionWin.Load() == nil {
 		a.sessionWinFocused.Store(false)
 		a.reconcileFullscreenChrome(false)
+		if a.win != nil {
+			a.win.Invalidate()
+		}
 	}
 }
 
@@ -934,18 +949,18 @@ func (cs *controllerSession) tryHandleTabNavigationKeyEvent(ev ui.InputEvent) bo
 // sessionStartParams captures all options needed to launch a session in a new
 // or replacement tab without touching global app-level dial state.
 type sessionStartParams struct {
-	attempt         int
-	targetID        string
-	targetOverride  *client.Device
-	pinOverride     string
-	initialStatus   string
-	unattended      bool
-	sessionKind     string
-	initialCwd      string
-	replaceTabID    string
-	forceGuestMode  bool
-	guestLocalID    string
-	guestClient     *client.Client
+	attempt                 int
+	targetID                string
+	targetOverride          *client.Device
+	pinOverride             string
+	initialStatus           string
+	unattended              bool
+	sessionKind             string
+	initialCwd              string
+	replaceTabID            string
+	forceGuestMode          bool
+	guestLocalID            string
+	guestClient             *client.Client
 	forceRelayState         bool
 	viewOnly                bool
 	initialLockOnDisconnect *bool

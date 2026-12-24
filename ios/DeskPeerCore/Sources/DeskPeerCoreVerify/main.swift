@@ -5233,5 +5233,56 @@ struct DeskPeerCoreVerify {
             ) == nil,
             "does not warn when both host and client have hardware AV1"
         )
+
+        // iOS software I420 upload ring keeps GPU-busy slots retired until completion.
+        var uploadRing = SoftwareFrameUploadRing(capacity: 3)
+        expect(uploadRing.freeSlotCount == 3, "upload ring starts with three free slots")
+        let slotA = uploadRing.acquire()
+        let slotB = uploadRing.acquire()
+        let slotC = uploadRing.acquire()
+        expect(
+            slotA != nil && slotB != nil && slotC != nil &&
+            Set([slotA!, slotB!, slotC!]).count == 3 &&
+            uploadRing.acquire() == nil,
+            "upload ring hand out three distinct slots without blocking"
+        )
+        uploadRing.cancelAcquire(slotC!)
+        expect(
+            uploadRing.freeSlotCount == 1 &&
+            uploadRing.acquire() == slotC &&
+            uploadRing.freeSlotCount == 0,
+            "cancelAcquire returns an unpublished upload slot"
+        )
+        uploadRing.cancelAcquire(slotC!)
+        uploadRing.activate(slotA!)
+        uploadRing.retainForDraw(slotA!)
+        uploadRing.retainForDraw(slotA!)
+        uploadRing.activate(slotB!)
+        expect(
+            uploadRing.activeSlot == slotB &&
+            uploadRing.freeSlotCount == 1 &&
+            !uploadRing.releaseAfterDraw(slotA!) &&
+            uploadRing.releaseAfterDraw(slotA!) &&
+            uploadRing.freeSlotCount == 2,
+            "replaced upload slot stays retired until all GPU draws finish"
+        )
+        uploadRing.retainForDraw(slotB!)
+        expect(
+            !uploadRing.clearActive() &&
+            uploadRing.activeSlot == nil &&
+            uploadRing.freeSlotCount == 2 &&
+            uploadRing.releaseAfterDraw(slotB!) &&
+            uploadRing.freeSlotCount == 3,
+            "hardware frame transition retires software slot until GPU completes"
+        )
+        let idle = uploadRing.acquire()!
+        uploadRing.activate(idle)
+        let replacement = uploadRing.acquire()!
+        expect(
+            uploadRing.activate(replacement) &&
+            uploadRing.activeSlot == replacement &&
+            uploadRing.freeSlotCount == 2,
+            "replacing idle active upload slot frees it immediately"
+        )
     }
 }

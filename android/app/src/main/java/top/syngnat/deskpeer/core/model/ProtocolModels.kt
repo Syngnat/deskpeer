@@ -15,11 +15,13 @@ object SessionKind {
     const val AGENT = "agent"
     const val SHELL = "shell"
     const val FILES = "files"
+    const val PORT_FORWARD = "port_forward"
 
     fun normalize(value: String?): String = when {
         value?.trim().equals(AGENT, ignoreCase = true) -> AGENT
         value?.trim().equals(SHELL, ignoreCase = true) -> SHELL
         value?.trim().equals(FILES, ignoreCase = true) -> FILES
+        value?.trim().equals(PORT_FORWARD, ignoreCase = true) -> PORT_FORWARD
         else -> DESKTOP
     }
 }
@@ -51,9 +53,11 @@ object Wire {
     const val SESSION_KIND_AGENT = SessionKind.AGENT
     const val SESSION_KIND_SHELL = SessionKind.SHELL
     const val SESSION_KIND_FILES = SessionKind.FILES
+    const val SESSION_KIND_PORT_FORWARD = SessionKind.PORT_FORWARD
     const val CAPABILITY_AGENT_CLI = "agent_cli"
     const val CAPABILITY_SHELL = "shell"
     const val CAPABILITY_FILES = "files"
+    const val CAPABILITY_PORT_FORWARD = "port_forward"
     const val CAPABILITY_REMOTE_UPDATE = "remote_update"
 
     const val CHANNEL_CONTROL = "control"
@@ -67,10 +71,12 @@ object Wire {
     const val CHANNEL_TERMINAL = "terminal"
     const val DATA_CHANNEL_TERMINAL = CHANNEL_TERMINAL
     const val CHANNEL_AGENT = "agent"
+    const val CHANNEL_PORT_FORWARD = "port-forward"
 
     const val CONTROL_TERMINAL_MODE = "terminal.mode"
     const val CONTROL_AGENT_MODE = "agent.mode"
     const val CONTROL_FILES_MODE = "files.mode"
+    const val CONTROL_PORT_FORWARD_MODE = "port_forward.mode"
     const val CONTROL_FILE_PROGRESS = "file.progress"
     const val CONTROL_CLIPBOARD_APPLIED = "clipboard.applied"
     const val CONTROL_CLIPBOARD_FILES_OFFER = "clipboard.files.offer"
@@ -86,6 +92,7 @@ object Wire {
     const val CONTROL_LOCK_ON_DISCONNECT = "session.lock_on_disconnect"
     const val ERROR_CODE_AGENT_CLI = "agent_cli_failed"
     const val ERROR_CODE_FILE_TRANSFER = "file_transfer_failed"
+    const val ERROR_CODE_PORT_FORWARD = "port_forward_failed"
 
     const val AGENT_MAX_MESSAGE_BYTES = 58 * 1024
     const val AGENT_MAX_PTY_CHUNK = 42 * 1024
@@ -815,6 +822,7 @@ data class Permissions(
     @SerialName("audio_mic") val audioMic: Boolean = false,
     val terminal: Boolean = false,
     @SerialName("agent_cli") val agentCli: Boolean = false,
+    @SerialName("port_forward") val portForward: Boolean = false,
 ) {
     companion object {
         fun agentOnly(): Permissions = Permissions(
@@ -848,6 +856,20 @@ data class Permissions(
             audioMic = false,
             terminal = false,
             agentCli = false,
+        )
+
+        fun portForwardOnly(): Permissions = Permissions(
+            screen = false,
+            mouse = false,
+            keyboard = false,
+            clipboard = false,
+            clipboardFiles = false,
+            files = false,
+            audioSystem = false,
+            audioMic = false,
+            terminal = false,
+            agentCli = false,
+            portForward = true,
         )
     }
 }

@@ -92,6 +92,10 @@ func (s State) IsFiles() bool {
 	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindFiles
 }
 
+func (s State) IsPortForward() bool {
+	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindPortForward
+}
+
 type ApprovalState struct {
 	Version               int                  `json:"version"`
 	RequestKind           string               `json:"request_kind,omitempty"`
@@ -134,6 +138,10 @@ func (s ApprovalState) IsShell() bool {
 
 func (s ApprovalState) IsFiles() bool {
 	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindFiles
+}
+
+func (s ApprovalState) IsPortForward() bool {
+	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindPortForward
 }
 
 func (s ApprovalState) Remaining(now time.Time) time.Duration {
@@ -568,6 +576,9 @@ func RequestApprovalDecisionFull(path, sessionID, action string, permissions pro
 		trustController = false
 	} else if normalized.Files && !normalized.Screen && !normalized.AgentCLI && !normalized.Mouse && !normalized.Keyboard && !normalized.Terminal {
 		normalized = protocol.FilesOnlyPermissions()
+		trustController = false
+	} else if normalized.PortForward && !normalized.Screen && !normalized.AgentCLI && !normalized.Mouse && !normalized.Keyboard && !normalized.Terminal && !normalized.Files {
+		normalized = protocol.PortForwardOnlyPermissions()
 		trustController = false
 	} else {
 		normalized = normalized.Normalized()

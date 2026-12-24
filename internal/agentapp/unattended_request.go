@@ -39,7 +39,12 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 	agentOnly := sessionKind == protocol.SessionKindAgent
 	shellOnly := sessionKind == protocol.SessionKindShell
 	filesOnly := sessionKind == protocol.SessionKindFiles
-	if !external && !agentOnly && !shellOnly && !filesOnly {
+	portForwardOnly := sessionKind == protocol.SessionKindPortForward
+	if portForwardOnly && (external || payload.ExternalGrant) {
+		a.sendReject(env, "External unattended port forwarding is disabled on this device.")
+		return errors.New("external unattended port forwarding is disabled")
+	}
+	if !external && !agentOnly && !shellOnly && !filesOnly && !portForwardOnly {
 		a.markSessionAutoUnlockTrusted(env.SessionID, env.DeviceID)
 	}
 	monitorIdx := -1
@@ -47,16 +52,25 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 		monitorIdx = *payload.MonitorIndex
 	}
 	perms := protocol.AllPermissions()
+	if external || payload.ExternalGrant || !a.loadHostPolicySafe().EffectivePortForwardEnabled() {
+		perms.PortForward = false
+	}
 	if agentOnly {
 		perms = protocol.AgentOnlyPermissions()
 	} else if shellOnly {
 		perms = protocol.ShellOnlyPermissions()
 	} else if filesOnly {
 		perms = protocol.FilesOnlyPermissions()
+	} else if portForwardOnly {
+		perms = protocol.PortForwardOnlyPermissions()
 	} else if payload.RequestedPermissions != nil {
-		perms = payload.RequestedPermissions.OrAllWhenEmpty()
+		reqPerms := payload.RequestedPermissions.OrAllWhenEmpty()
+		if external || payload.ExternalGrant || !a.loadHostPolicySafe().EffectivePortForwardEnabled() {
+			reqPerms.PortForward = false
+		}
+		perms = reqPerms
 	}
-	if !agentOnly && !shellOnly && !filesOnly {
+	if !agentOnly && !shellOnly && !filesOnly && !portForwardOnly {
 		perms = sanitizeClipboardFilesPermission(perms)
 	}
 	// Insert pending approval metadata BEFORE calling gate.Approve so a
@@ -75,7 +89,8 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 		sessionKind:     sessionKind,
 		monitorIndex:    monitorIdx,
 		permissions:     perms,
-		trusted:         !external,
+		trusted:         !external && !payload.ExternalGrant,
+		externalGrant:   payload.ExternalGrant,
 		approved:        true,
 		expiresAt:       time.Now().Add(30 * time.Second),
 	}

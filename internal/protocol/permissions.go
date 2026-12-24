@@ -13,6 +13,7 @@ type Permissions struct {
 	AudioMic       bool `json:"audio_mic"`
 	Terminal       bool `json:"terminal,omitempty"`
 	AgentCLI       bool `json:"agent_cli,omitempty"`
+	PortForward    bool `json:"port_forward,omitempty"`
 }
 
 func AllPermissions() Permissions {
@@ -26,6 +27,7 @@ func AllPermissions() Permissions {
 		AudioSystem:    true,
 		AudioMic:       true,
 		Terminal:       true,
+		PortForward:    true,
 	}
 }
 
@@ -76,6 +78,15 @@ func ShellOnlyPermissions() Permissions {
 func FilesOnlyPermissions() Permissions {
 	return Permissions{
 		Files: true,
+	}
+}
+
+// PortForwardOnlyPermissions returns the strictly scoped capability set for a
+// lightweight headless TCP port-forwarding tunnel: zero screen, input, audio,
+// clipboard, files, terminal, or agent CLI access.
+func PortForwardOnlyPermissions() Permissions {
+	return Permissions{
+		PortForward: true,
 	}
 }
 

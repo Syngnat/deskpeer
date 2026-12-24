@@ -29,95 +29,99 @@ type SessionDiagnosticsState struct {
 }
 
 type SessionState struct {
-	Dark                     bool
-	HighContrast             bool
-	ReduceMotion             bool
-	DeviceName               string
-	StatusText               string
-	StatusDetail             string
-	CompactMeta              string
-	CompactRTTRange          uint8 // latency bucket: 0 none, 1 good, 2 warning, 3 bad
-	Connected                bool
-	HasVideoFrame            bool
-	ViewOnly                 bool
-	LocalViewOnly            bool
-	FilesDisabled            bool
-	KeyboardAllowed          bool
-	UIPIWarningText          string
-	ForceRelay               bool
-	FitMode                  int // 0=fit, 1=fill
-	QualityPreset            int // legacy alias for SelectedResolutionIdx
-	SelectedFPSIdx           int // 0=30, 1=60, 2=90, 3=120
-	Resolutions              []string
-	SelectedResIdx           int
-	ActiveCodec              string
-	CodecOptions             []string
-	CodecDisabled            []bool
-	CodecTooltips            []string
-	CodecHint                string
-	CodecRecommendHEVC       bool
-	CodecRecommendText       string
-	SoftwareAV1PromptOpen    bool
-	SoftwareAV1PromptDetail  string
-	SelectedCodecIdx         int
-	DecoderOptions           []string
-	DecoderDisabled          []bool
-	DecoderTooltips          []string
-	DecoderHint              string
-	SelectedDecoderIdx       int
-	PreferredTURNNode        string
-	TURNNodes                []TURNNodeItem
-	TURNProbeBusy            bool
-	ActiveTURNLabel          string
-	BitrateMbps              int
-	BitrateAuto              bool
-	MinBitrateMbps           int
-	MaxBitrateMbps           int
-	MidBitrateMbps           int
-	LinkSpeedLabel           string
-	SharpText444             bool
-	SharpTextDisabled        bool
-	SharpTextSubtitle        string
-	AudioEnabled             bool
-	MicEnabled               bool
-	MicSupported             bool
-	MicLabel                 string
-	ClipboardSync            bool
-	SwapCmdCtrlVisible       bool
-	SwapCmdCtrl              bool
-	RemoteIME                bool
-	LockOnDisconnect         bool
-	LockOnDisconnectScope    string // "global" or "session"
-	CanAddGuestDevice        bool
-	AddGuestBusy             bool
-	PrivacyCurtain           bool
-	PrivacyAvail             bool
-	OpenPopover              string // "", "display", "audio", "actions"
-	Fullscreen               bool
-	FullscreenChromeHidden   bool
-	FullscreenChromePeek     bool
-	FullscreenHandleEdge     uint8
-	FullscreenHandlePos      float32
-	FullscreenHandleDragging bool
-	FullscreenHandleDragX    float32
-	FullscreenHandleDragY    float32
-	Diagnostics              SessionDiagnosticsState
-	FileTransfer             FileTransferCardState
-	Files                    FileManagerState
-	Terminal                 TerminalSessionState
-	Agent                    AgentSessionState
-	ToastText                string
-	ToastTone                ToastTone
-	Tabs                     SessionTabsState
-	EndOverlay               SessionEndOverlayState
-	RelativeMouseLocked      bool
-	GamepadPassthrough       bool
-	DirectDisplayActive      bool
-	FECEnabled               bool
-	NativeMediaBackend       string
+	SessionID                  string
+	Dark                       bool
+	HighContrast               bool
+	ReduceMotion               bool
+	DeviceName                 string
+	StatusText                 string
+	StatusDetail               string
+	CompactMeta                string
+	CompactRTTRange            uint8 // latency bucket: 0 none, 1 good, 2 warning, 3 bad
+	Connected                  bool
+	HasVideoFrame              bool
+	ViewOnly                   bool
+	LocalViewOnly              bool
+	FilesDisabled              bool
+	PortForwardDisabled        bool
+	ActivePortForwards         int
+	KeyboardAllowed            bool
+	UIPIWarningText            string
+	ForceRelay                 bool
+	FitMode                    int // 0=fit, 1=fill
+	QualityPreset              int // legacy alias for SelectedResolutionIdx
+	SelectedFPSIdx             int // 0=30, 1=60, 2=90, 3=120
+	Resolutions                []string
+	SelectedResIdx             int
+	ActiveCodec                string
+	CodecOptions               []string
+	CodecDisabled              []bool
+	CodecTooltips              []string
+	CodecHint                  string
+	CodecRecommendHEVC         bool
+	CodecRecommendText         string
+	SoftwareAV1PromptOpen      bool
+	SoftwareAV1PromptDetail    string
+	SelectedCodecIdx           int
+	DecoderOptions             []string
+	DecoderDisabled            []bool
+	DecoderTooltips            []string
+	DecoderHint                string
+	SelectedDecoderIdx         int
+	PreferredTURNNode          string
+	TURNNodes                  []TURNNodeItem
+	TURNProbeBusy              bool
+	ActiveTURNLabel            string
+	BitrateMbps                int
+	BitrateAuto                bool
+	MinBitrateMbps             int
+	MaxBitrateMbps             int
+	MidBitrateMbps             int
+	LinkSpeedLabel             string
+	SharpText444               bool
+	SharpTextDisabled          bool
+	SharpTextSubtitle          string
+	AudioEnabled               bool
+	MicEnabled                 bool
+	MicSupported               bool
+	MicLabel                   string
+	ClipboardSync              bool
+	SwapCmdCtrlVisible         bool
+	SwapCmdCtrl                bool
+	RemoteIME                  bool
+	LockOnDisconnect           bool
+	LockOnDisconnectScope      string // "global" or "session"
+	CanAddGuestDevice          bool
+	AddGuestBusy               bool
+	PrivacyCurtain             bool
+	PrivacyAvail               bool
+	OpenPopover                string // "", "display", "audio", "actions"
+	Fullscreen                 bool
+	FullscreenChromeHidden     bool
+	FullscreenChromePeek       bool
+	FullscreenHandleEdge       uint8
+	FullscreenHandlePos        float32
+	FullscreenHandleDragging   bool
+	FullscreenHandleDragX      float32
+	FullscreenHandleDragY      float32
+	Diagnostics                SessionDiagnosticsState
+	FileTransfer               FileTransferCardState
+	Files                      FileManagerState
+	Terminal                   TerminalSessionState
+	Agent                      AgentSessionState
+	PortForward                PortForwardState
+	ToastText                  string
+	ToastTone                  ToastTone
+	Tabs                       SessionTabsState
+	EndOverlay                 SessionEndOverlayState
+	RelativeMouseLocked        bool
+	GamepadPassthrough         bool
+	DirectDisplayActive        bool
+	FECEnabled                 bool
+	NativeMediaBackend         string
 	RemoteScreenLocked         bool
 	RemoteSecureDesktopBlocked bool
-	FileDragOver             bool
+	FileDragOver               bool
 }
 
 type SessionActions struct {
@@ -177,6 +181,7 @@ type SessionActions struct {
 	Terminal                     TerminalActions
 	Agent                        AgentSessionActions
 	Tabs                         SessionTabActions
+	PortForward                  PortForwardActions
 }
 
 func (a SessionActions) Translate(key string) string {
@@ -271,6 +276,7 @@ func (a SessionActions) Safe() SessionActions {
 	out.Terminal = out.Terminal.Safe()
 	out.Agent = out.Agent.Safe()
 	out.Tabs = out.Tabs.Safe()
+	out.PortForward = out.PortForward.Safe()
 	return out
 }
 

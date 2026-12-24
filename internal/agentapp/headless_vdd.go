@@ -170,7 +170,7 @@ func (s *liveSession) preferredHeadlessVDDMode() vdd.Mode {
 }
 
 func (s *liveSession) tryActivateHeadlessVDD(reason string) (bool, error) {
-	if s == nil || s.agent == nil || s.headless || s.agentOnly || s.shellOnly || s.filesOnly {
+	if s == nil || s.agent == nil || s.headless || s.agentOnly || s.shellOnly || s.filesOnly || s.portForwardOnly {
 		return false, nil
 	}
 	// Only skip headless VDD when a VDD-backed privacy curtain already owns

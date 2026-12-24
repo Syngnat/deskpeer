@@ -238,7 +238,11 @@ func (a *app) initLocalUIPrefs(envURL string) {
 		prefs.AccountPrefs.ColorMode = resolved.DefaultAppearance
 		a.presetOverrideActive = true
 	}
+	explicitAV1 := prefs.CodecExplicitlySet ||
+		normalizePreferredCodecName(prefs.AccountPrefs.DefaultCodec) == string(protocol.VideoCodecAV1)
+	prefs.CodecExplicitlySet = explicitAV1
 	a.localPrefs = prefs
+	a.codecExplicitlySet.Store(explicitAV1)
 	a.accountPrefs = prefs.AccountPrefs
 	a.releaseChannel = prefs.ReleaseChannel
 	a.preConnectChannels = prefs.DefaultChannels
@@ -284,6 +288,15 @@ func (a *app) showToast(msg string, tone badgeTone) {
 	})
 }
 
+func (a *app) setCodecExplicitPreference(codec string) {
+	if a == nil {
+		return
+	}
+	explicit := normalizePreferredCodecName(codec) == string(protocol.VideoCodecAV1)
+	a.localPrefs.CodecExplicitlySet = explicit
+	a.codecExplicitlySet.Store(explicit)
+}
+
 // envPresetOverride returns the theme preset forced by DESKPEER_UI_PRESET.
 // The override wins over account sync so a developer can preview a preset
 // without mutating the account's saved preferences.
@@ -317,6 +330,7 @@ func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist b
 		prefs.ColorMode = resolved.DefaultAppearance
 	}
 	prefs.DefaultCodec = normalizePreferredCodecName(prefs.DefaultCodec)
+	a.setCodecExplicitPreference(prefs.DefaultCodec)
 	if strings.TrimSpace(prefs.Language) == "" {
 		prefs.Language = normalizeLangTag(a.localPrefs.Language)
 	} else {
@@ -679,6 +693,7 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 			if samePreferencesContent(a.accountPrefs, prefs) {
 				a.accountPrefs.UpdatedAt = prefs.UpdatedAt
 				a.localPrefs.AccountPrefs.UpdatedAt = prefs.UpdatedAt
+				a.setCodecExplicitPreference(a.accountPrefs.DefaultCodec)
 				return
 			}
 			a.applyAccountPreferences(prefs, true)

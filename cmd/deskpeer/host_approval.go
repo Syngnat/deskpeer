@@ -54,6 +54,8 @@ func (a *app) applyHostApproval(state hostsession.ApprovalState, open bool) {
 			a.hostApprovalPermissions = protocol.ShellOnlyPermissions()
 		} else if state.IsFiles() {
 			a.hostApprovalPermissions = protocol.FilesOnlyPermissions()
+		} else if state.IsPortForward() {
+			a.hostApprovalPermissions = protocol.PortForwardOnlyPermissions()
 		} else {
 			a.hostApprovalPermissions = state.Permissions.OrAllWhenEmpty()
 		}
@@ -80,6 +82,7 @@ func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 	isAgent := a.hostApproval.IsAgentCLI()
 	isShell := a.hostApproval.IsShell()
 	isFiles := a.hostApproval.IsFiles()
+	isPF := a.hostApproval.IsPortForward()
 	dialogLabel := tr("Remote control request")
 	if isAgent {
 		dialogLabel = tr("Remote Agent CLI request")
@@ -87,6 +90,8 @@ func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 		dialogLabel = tr("Remote Shell request")
 	} else if isFiles {
 		dialogLabel = tr("Remote File Transfer request")
+	} else if isPF {
+		dialogLabel = tr("Port Forwarding request")
 	}
 	ui.Overlay(c, func() {
 		backdrop := ui.Box(c).
@@ -109,15 +114,15 @@ func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 			apply12TDialogMotion(c, "host-approval", backdrop, panel)
 			panel.Children(func() {
 				ui.Row(c).WidthPercent(100).HeightPercent(100).Children(func() {
-					approvalBrandPanel(c, p, isAgent, isShell, isFiles)
-					approvalContentPanel(c, a, p, submitting, isAgent, isShell, isFiles)
+					approvalBrandPanel(c, p, isAgent, isShell, isFiles, isPF)
+					approvalContentPanel(c, a, p, submitting, isAgent, isShell, isFiles, isPF)
 				})
 			})
 		})
 	})
 }
 
-func approvalBrandPanel(c *ui.Context, _ palette, isAgent, isShell, isFiles bool) {
+func approvalBrandPanel(c *ui.Context, _ palette, isAgent, isShell, isFiles, isPF bool) {
 	obsidianTop := ui.Hex("#241B2B")
 	obsidianBot := ui.Hex("#141117")
 	rose := ui.Hex("#F0A66D")
@@ -163,6 +168,9 @@ func approvalBrandPanel(c *ui.Context, _ palette, isAgent, isShell, isFiles bool
 				} else if isFiles {
 					tText(c, "Remote File Transfer request").FontSize(22).FontWeight(700).LineHeight(1.22).TextColor(textPrimary)
 					tText(c, "Another device wants to browse and transfer files on this PC without screen sharing or input control.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
+				} else if isPF {
+					tText(c, "Port Forwarding request").FontSize(22).FontWeight(700).LineHeight(1.22).TextColor(textPrimary)
+					tText(c, "Another device wants to forward TCP ports through this PC without screen sharing, input, or file access.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
 				} else {
 					tText(c, "Remote control request").FontSize(22).FontWeight(700).LineHeight(1.22).TextColor(textPrimary)
 					tText(c, "Another device wants to connect securely and control this PC.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
@@ -193,7 +201,7 @@ func approvalBrandPanel(c *ui.Context, _ palette, isAgent, isShell, isFiles bool
 		})
 }
 
-func approvalContentPanel(c *ui.Context, a *app, p palette, submitting, isAgent, isShell, isFiles bool) {
+func approvalContentPanel(c *ui.Context, a *app, p palette, submitting, isAgent, isShell, isFiles, isPF bool) {
 	callerName := a.hostApproval.ControllerName
 	if callerName == "" {
 		callerName = tr("Device") + " " + approvalShortID(a.hostApproval.ControllerID)
@@ -294,6 +302,20 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, submitting, isAgent,
 						tText(c, "Remote File Transfer scope").FontSize(12).FontWeight(700).TextColor(p.Accent)
 						tText(c, "Browse and transfer files · No screen/mouse/keyboard/shell").FontSize(11.5).LineHeight(1.45).TextColor(p.Text)
 					})
+			} else if isPF {
+				tText(c, "Allow this device to forward TCP ports?").FontSize(18).FontWeight(700).TextColor(p.Text)
+				ui.Box(c).Height(10).Shrink(0)
+				ui.Column(c).
+					WidthPercent(100).
+					Padding(12, 14).
+					Gap(6).
+					Background(p.AccentSoft).
+					Border(1, p.AccentSoftBorder).
+					Radius(12).
+					Children(func() {
+						tText(c, "Port Forwarding scope").FontSize(12).FontWeight(700).TextColor(p.Accent)
+						tText(c, "Bidirectional TCP port forwarding · No screen/mouse/keyboard/files").FontSize(11.5).LineHeight(1.45).TextColor(p.Text)
+					})
 			} else {
 				tText(c, "Allow this device to control this PC?").FontSize(18).FontWeight(700).TextColor(p.Text)
 				ui.Box(c).Height(6).Shrink(0)
@@ -310,7 +332,7 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, submitting, isAgent,
 				ui.Box(c).Height(6).Shrink(0)
 				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 					approvalPermissionToggle(c, p, &a.hostApprovalPermissions.AudioSystem, "System audio", "Allow the controller to hear system audio.", submitting)
-					ui.Box(c).Grow(1).Shrink(1).MinWidth(0)
+					approvalPermissionToggle(c, p, &a.hostApprovalPermissions.PortForward, "Port forwarding", "Allow TCP port forwarding through this PC.", submitting)
 				})
 
 				ui.Box(c).Height(8).Shrink(0)
@@ -341,6 +363,10 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, submitting, isAgent,
 					}).Height(36)
 				} else if isFiles {
 					primaryButton(c, p, "Allow File Transfer", arrowRightSVG, submitting, func() {
+						a.decideHostApproval(true)
+					}).Height(36)
+				} else if isPF {
+					primaryButton(c, p, "Allow Port Forwarding", arrowRightSVG, submitting, func() {
 						a.decideHostApproval(true)
 					}).Height(36)
 				} else {
@@ -409,6 +435,10 @@ func (a *app) decideHostApproval(allow bool) {
 		a.decideHostApprovalWith(allow, protocol.FilesOnlyPermissions(), false)
 		return
 	}
+	if a.hostApproval.IsPortForward() {
+		a.decideHostApprovalWith(allow, protocol.PortForwardOnlyPermissions(), false)
+		return
+	}
 	a.decideHostApprovalWith(allow, a.hostApprovalPermissions.Normalized(), a.hostApprovalTrust)
 }
 
@@ -429,6 +459,9 @@ func (a *app) decideHostApprovalWith(allow bool, perms protocol.Permissions, tru
 		trust = false
 	} else if a.hostApproval.IsFiles() {
 		resolvedPerms = protocol.FilesOnlyPermissions()
+		trust = false
+	} else if a.hostApproval.IsPortForward() {
+		resolvedPerms = protocol.PortForwardOnlyPermissions()
 		trust = false
 	} else {
 		resolvedPerms = perms.Normalized()

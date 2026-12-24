@@ -69,6 +69,7 @@ type DeviceSummary struct {
 	LastSeenLabel       string
 	Preview             *ui.Bitmap
 	ActiveSessionCount  int
+	ActivePortForwards  int
 	AppVersion          string
 	RemoteUpdateCapable bool
 	Outdated            bool
@@ -268,6 +269,7 @@ type AppState struct {
 	PostGuestPrompt     PostGuestPromptState
 	ClosePromptOpen     bool
 	ActiveSessionsCount int
+	PortForward         PortForwardState
 
 	Busy       bool
 	StatusText string

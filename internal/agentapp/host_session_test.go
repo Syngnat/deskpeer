@@ -106,7 +106,20 @@ func TestEndSessionIgnoresDifferentSession(t *testing.T) {
 	}
 }
 
+func stubHostUnlockedForTest(t *testing.T) {
+	t.Helper()
+	origSessionLocked := sessionLockedCheckFn
+	origHostLocked := hostScreenLockedFn
+	sessionLockedCheckFn = func() bool { return false }
+	hostScreenLockedFn = func() bool { return false }
+	t.Cleanup(func() {
+		sessionLockedCheckFn = origSessionLocked
+		hostScreenLockedFn = origHostLocked
+	})
+}
+
 func TestPersistentPrivacyCurtainAutoEnablesEscapesAndClearsOnClose(t *testing.T) {
+	stubHostUnlockedForTest(t)
 	dir := t.TempDir()
 	statePath := filepath.Join(dir, "host-session.json")
 	policyPath := filepath.Join(dir, "host-policy.json")
@@ -165,6 +178,7 @@ func TestPersistentPrivacyCurtainAutoEnablesEscapesAndClearsOnClose(t *testing.T
 }
 
 func TestPrivacyCurtainEnableFailureKeepsStateFalseAndAudits(t *testing.T) {
+	stubHostUnlockedForTest(t)
 	dir := t.TempDir()
 	statePath := filepath.Join(dir, "host-session.json")
 	policyPath := filepath.Join(dir, "host-policy.json")
@@ -202,6 +216,7 @@ func TestPrivacyCurtainEnableFailureKeepsStateFalseAndAudits(t *testing.T) {
 }
 
 func TestEndSessionDisablesPrivacyCurtain(t *testing.T) {
+	stubHostUnlockedForTest(t)
 	dir := t.TempDir()
 	statePath := filepath.Join(dir, "host-session.json")
 	policyPath := filepath.Join(dir, "host-policy.json")
@@ -345,6 +360,7 @@ func TestTakeSessionAutoUnlockTrusted(t *testing.T) {
 }
 
 func TestAutoLockOnDisconnectLocksAfterCurtainDisable(t *testing.T) {
+	stubHostUnlockedForTest(t)
 	dir := t.TempDir()
 	statePath := filepath.Join(dir, "host-session.json")
 	policyPath := filepath.Join(dir, "host-policy.json")
@@ -874,6 +890,7 @@ func TestApplyPrivacyCurtainCanceledEnableDoesNotFlipActiveOrEmitError(t *testin
 }
 
 func TestDefaultPrivacyCurtainAutoEnablesWithoutPolicyFile(t *testing.T) {
+	stubHostUnlockedForTest(t)
 	dir := t.TempDir()
 	statePath := filepath.Join(dir, "host-session.json")
 	policyPath := filepath.Join(dir, "missing-host-policy.json")
@@ -908,6 +925,7 @@ func TestDefaultPrivacyCurtainAutoEnablesWithoutPolicyFile(t *testing.T) {
 }
 
 func TestDefaultPrivacyCurtainSkipsQuietlyWhenUnsupported(t *testing.T) {
+	stubHostUnlockedForTest(t)
 	dir := t.TempDir()
 	statePath := filepath.Join(dir, "host-session.json")
 	policyPath := filepath.Join(dir, "missing-host-policy.json")

@@ -40,6 +40,7 @@ type LocalUIPrefs struct {
 	ServerURL                 string                    `json:"server_url"`
 	Language                  string                    `json:"language"`
 	AccountPrefs              client.AccountPreferences `json:"account_prefs"`
+	CodecExplicitlySet        bool                      `json:"codec_explicitly_set,omitempty"`
 	PendingAccountSync        bool                      `json:"pending_account_sync,omitempty"`
 	RecentDialCodes           []RecentDialEntry         `json:"recent_dial_codes,omitempty"`
 	ReleaseChannel            string                    `json:"release_channel"`

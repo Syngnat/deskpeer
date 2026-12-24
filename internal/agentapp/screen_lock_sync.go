@@ -31,7 +31,7 @@ func defaultHostScreenLocked() bool {
 }
 
 func (s *liveSession) startScreenLockSync() {
-	if s == nil || s.agentOnly || s.filesOnly || s.headless || s.shellOnly {
+	if s == nil || s.agentOnly || s.filesOnly || s.portForwardOnly || s.headless || s.shellOnly {
 		return
 	}
 	s.screenLockSyncOnce.Do(func() {

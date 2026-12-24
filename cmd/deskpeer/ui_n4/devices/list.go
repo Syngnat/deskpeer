@@ -214,6 +214,19 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 				act.SetForceTURN(i == 1)
 			})
 			ui.Box(c).Grow(1)
+			if !dev.IsLocal && dev.Controllable && !dev.IsWoLRelay {
+				pfLbl := act.Translate("Port forwarding")
+				if dev.ActivePortForwards > 0 {
+					pfLbl = fmt.Sprintf("%s (%d)", pfLbl, dev.ActivePortForwards)
+				}
+				kit.KeycapButton(c, tok, pfLbl, kit.ButtonOpts{
+					Icon:         icons.PortForward,
+					Height:       36,
+					ReduceMotion: reduceMotion,
+				}, func() {
+					act.PortForward.OpenForDevice(dev.ID)
+				})
+			}
 			if dev.Controllable && !dev.Online && dev.WakeMAC != "" {
 				kit.KeycapButton(c, tok, act.Translate("Wake PC"), kit.ButtonOpts{
 					Icon:         icons.Power,

@@ -299,7 +299,8 @@ Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-l
 | `audio-mic` | DataChannel PCM16 | 被控端麦克风，默认静音，当前实现 |
 | `terminal` | DataChannel reliable | 远程 Shell 模式（`session_kind="shell"`）与无桌面（Headless CLI）交互式 PTY 终端（JSON + Base64 字节流，单块 `≤ 42 KiB`、单帧 `≤ 58 KiB < 64 KiB`、多 Shell 探测/切换/默认持久化与窗口缩放），跳过视频采集 |
 | `agent` | DataChannel reliable | 远程 Agent CLI 模式（`session_kind="agent"`）专用通道：白名单 Agent 目录、受限工作区浏览、流式对话事件（`run`/`cancel`/`event`）、本地会话续聊及受限 Agent PTY（单帧上限 `58 KiB < 64 KiB`） |
-| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、锁屏状态同步（`screen.lock_state`）与系统动作（`system.action`，含 `show_all_windows`/`show_desktop`/`reveal_password_prompt`）、无头终端模式（`terminal.mode`）、Agent 模式通知（`agent.mode`）、文件传输模式通知（`files.mode`）、会话权限结果、状态和错误 |
+| `port-forward` | DataChannel reliable | 双向 TCP 端口转发多路复用通道（`internal/portforward`，10 字节二进制帧头 + 32 KiB 分块 + 512 KiB 流控窗口）：支持复用活跃桌面会话或独立无头 `session_kind="port_forward"` 隧道 |
+| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、锁屏状态同步（`screen.lock_state`）与系统动作（`system.action`，含 `show_all_windows`/`show_desktop`/`reveal_password_prompt`）、无头终端模式（`terminal.mode`）、Agent 模式通知（`agent.mode`）、文件传输模式通知（`files.mode`）、端口转发模式通知（`port_forward.mode`）、会话权限结果、状态和错误 |
 
 后续目标通道：
 
@@ -363,7 +364,8 @@ type Frame struct {
 - `UpdateYUV` 直接引用 YUV 平面，MyGo 会一直读到下一次更新。显示循环因此延迟一帧回收：当前帧上传成功后，才把上一帧归还复用池，避免花屏、撕裂或错误复用。
 - 解码线程只保留最新一帧，视频队列满时丢弃旧帧并回收缓冲，不把网络抖动累积成延迟。
 - 编码器因分辨率、显示器、帧率或 codec 变化而重启时，控制端停止并重建对应解码器；Y4M 解析仍接受新的 header，但不会把同一条解码器的旧尺寸继续用于新画面。
-- 三端都提供“自动 / 硬件 / 软件”解码模式，但“硬件”只在真实后端枚举到当前 codec 的硬解能力时出现：Windows 解析随包 FFmpeg 的 `Supported hardware devices` 并实测 D3D11VA 解码；Android 使用 `MediaCodec.isHardwareAccelerated` 并校验 VP8 Main / VP9 Profile 0 / AV1 Main8；iOS 使用 `VTIsHardwareDecodeSupported` 并校验 VP9 Profile 0 / AV1 Main。VP8 在 Windows D3D11VA 与 iOS VideoToolbox 上没有硬解，因此不显示硬件选项。Windows 在 Hardware 模式实际解码失败或当前 codec 无硬解时会显式把会话切回 Auto 并持久化；Android/iOS 的 Hardware 保持严格并在 UI 明确提示切回 Auto 或 Software。任何平台都不会在 Hardware 标签下偷偷走 CPU；Auto 模式才允许无缝软件回退。质量面板的“当前解码器”展示实际实现而非固定文案。
+- 三端都提供硬/软解码模式：“硬件”只在真实后端枚举到当前 codec 的硬解能力时走硬解：Windows 解析随包 FFmpeg 的 `Supported hardware devices` 并实测 D3D11VA 解码；Android 使用 `MediaCodec.isHardwareAccelerated` 并校验 VP8 Main / VP9 Profile 0 / AV1 Main8；iOS 使用 `VTIsHardwareDecodeSupported` 并校验 VP9 Profile 0 / AV1 Main。VP8 在 Windows D3D11VA 与 iOS VideoToolbox 上没有硬解。Windows 在 Hardware 模式实际解码失败或当前 codec 无硬解时会显式把会话切回 Auto 并持久化；iOS 当前 UI 为硬件/软件两档，硬件模式对具备真实 VideoToolbox 硬解的编码走硬解、对 VP9/VP8 等无硬解路径回退 WebRTC 软件解码，软件模式强制使用 WebRTC CPU 解码；Android 的 Hardware 保持严格并在 UI 明确提示切回 Auto 或 Software。质量面板的“当前解码器”展示实际实现而非固定文案。
+- iOS 控制端把硬件解码出的 `RTCCVPixelBuffer` NV12 帧经 `CVMetalTextureCache` 零拷贝渲染；WebRTC 软件解码的 VP9/VP8 等 `RTCI420Buffer` 帧不在 `MTKView.draw(in:)` 主线程里执行 `toI420()` 或覆盖纹理，而是由 `ZoomableMetalVideoView` 持有的 `SoftwareFrameUploader` 串行队列合并最新帧后写入三缓冲 `SoftwareFrameUploadRing` 槽位，主线程仅编码/提交 Metal 命令；槽位须等对应 command buffer 完成后才复用，避免高分辨率 VP9 占满主线程导致点击与「呼出密码框」/输入法焦点无响应。
 - 音频目前仍由独立的 DataChannel 接收并用 WinMM 播放；RTCP Sender Report 的 A/V 同步属于 Opus/RTP 后续目标，当前不宣称已实现。
 
 ## 8. 核心功能
@@ -437,6 +439,14 @@ type Frame struct {
   - 桌面端 UI 正在运行（macOS `.app` / Windows / Linux 用户态托管）：`deskpeer-agent` 经 `internal/hostsession` 文件 IPC（`desktop-updater.json` / `remote-update-command.json` / `remote-update-status.json`）委托运行中的 `DeskPeer` 桌面端调用 `mygo.Updater` 完成签名下载、安装与安全重启；
   - Windows `DeskPeerService` 无人值守后台（未打开桌面 UI）：`deskpeer-agent.exe` 在校验安装目录可写后直接执行 `updatecache.CheckSignedManifest` + `InstallSignedArchive` 原子替换并干净退出，由 `deskpeer-service` 既有指纹监控自动拉起新版本；
   - 若被控端正处于活跃远控会话中，收到远程更新请求时安全返回 `phase: "skipped"`，绝不强行踢断正在进行的控制会话。
+
+### 8.8 双向 TCP 端口转发
+
+参考 UU 远程交互模型，在桌面控制端（Classic 12T / N4 Ceramic / Minimal）与跨平台被控端（Windows / macOS / Linux）之间提供端到端加密的双向 TCP 端口映射（详见 [docs/subsystems/port-forwarding.md](subsystems/port-forwarding.md)）：
+
+- **双入口与透明隧道复用**：用户既可在设备列表/卡片菜单直接打开目标设备的「端口转发」面板，也可在远程桌面会话工具栏一键打开。当目标设备已有已授权的活跃桌面会话时，直接复用该 WebRTC 连接上的 `port-forward` DataChannel；若当前无桌面会话，或在桌面窗口关闭后仍存在已启用的映射规则，则自动建立/无缝切换至轻量无头 `session_kind="port_forward"` 独立隧道（仅协商 `control` + `port-forward` 两条 DataChannel，零音视频与键鼠采集），支持手动切换 TURN 中继兜底。
+- **双向多路复用与持久化**：支持 **正向转发（本地监听 → 远端 `127.0.0.1` 或远端局域网服务）** 与 **反向映射（远端监听 → 本地目标服务）**；采用 10 字节二进制帧头、`32 KiB` 分片与 `512 KiB` 每流滑动窗口，规则按设备原子持久化至 `port-forwards.json`（`0600`）并自动校验本机/远端端口冲突，面板实时展示每条规则状态、活跃连接数与上下行流量，并支持一键复制访问地址。
+- **宿主机安全边界**：同账号设备在宿主机允许端口转发时默认可用，外部授权与访客设备默认关闭且独立端口转发请求必须经过宿主机人工确认（严禁自动提升屏幕/键鼠/文件权限）；已被本地记为 trusted 的外部控制器以 attended 模式请求独立端口转发时同样走本地批准弹窗。宿主机「设置 → 安全与托管」在 12T / Minimal / N4 跨平台提供「允许本机作为端口转发目标」总开关与「仅允许转发至本机 `127.0.0.1`」限制开关（先解析 DNS 再校验全部解析 IP 并直拨解析 IP，阻止 DNS 重绑定与未指定地址；开启限制时同步禁用远端 `0.0.0.0` 反向监听）。`host_policy_watch` 监听 `host-policy.json` 变化并即时调用 `Mux.ApplyHostPolicy` 回收不再符合策略的反向监听、重发 Hello capabilities；策略读取/解码失败一律 fail-closed（关闭总开关 + loopback-only）。反向映射建流时控制端仅依据本地 `rule_id` 查找目标地址，绝不信任被控端线缆发来的目标主机/端口；端口转发模态框按 `main` / `session:<id>` owner 唯一渲染，并纳入 Win 键拦截、屏幕锁定/弹层判定、全屏 chrome 与原生视频遮挡门控。
 
 ## 9. 安全模型
 

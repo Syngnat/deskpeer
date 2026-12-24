@@ -43,7 +43,7 @@ type termOp struct {
 }
 
 func (s *liveSession) terminalAllowed() bool {
-	if s == nil || s.agentOnly || s.filesOnly || envFlag("DESKPEER_DISABLE_TERMINAL") {
+	if s == nil || s.agentOnly || s.filesOnly || s.portForwardOnly || envFlag("DESKPEER_DISABLE_TERMINAL") {
 		return false
 	}
 	if !s.currentPermissions().Terminal {

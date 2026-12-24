@@ -11,6 +11,7 @@ import (
 	uin4 "syngnat.top/deskpeer/cmd/deskpeer/ui_n4"
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/audio"
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -22,65 +23,65 @@ type parsedWindowShortcut struct {
 }
 
 type n4SessionCacheKey struct {
-	version                uint64
-	telemetryVer           uint64
-	dark                   bool
-	highContrast           bool
-	reduceMotion           bool
-	fullscreen             bool
-	fullscreenChromeHidden bool
-	fullscreenChromePeek   bool
-	fullscreenHandleEdge   uint8
-	fullscreenHandlePos    int32
-	fullscreenHandleDrag   bool
-	fullscreenHandleDragX  int32
-	fullscreenHandleDragY  int32
-	locale                 string
-	connected              bool
-	diagOpen               bool
-	openPopover            uint8
-	audioSystem            bool
-	audioMic               bool
-	clipboardSync          bool
-	relayActive            bool
-	chroma444              bool
-	sharpText444           bool
-	swapCmdCtrl            bool
-	remoteIME              bool
-	lockOnDisconnect       bool
-	lockOnDisconnectScope  string
-	renderedFPS            int32
-	hasMeasuredFPS         bool
-	status                 string
-	toastText              string
-	toastTone              badgeTone
-	stageTitle             string
-	bitrateDirty           bool
-	bitrateDraft           int
-	fitMode                int
-	selectedMon            int
-	videoFPSIdx            int
-	videoResIdx            int
-	localViewOnly          bool
-	turnProbeBusy          bool
-	preferredTURN          string
-	tabsVersion            uint64
-	fileDragOver           bool
-	activeTabID            string
-	closeAllPrompt         bool
-	codecPromptOpen        bool
-	codecRecommendHEVC     bool
-	tabEnded               bool
-	viewportPhysW          int32
-	viewportPhysH          int32
-	fileTransferSeq        uint64
-	relMouseLocked         bool
-	gamepadOn              bool
-	directDisplay          bool
+	version                    uint64
+	telemetryVer               uint64
+	dark                       bool
+	highContrast               bool
+	reduceMotion               bool
+	fullscreen                 bool
+	fullscreenChromeHidden     bool
+	fullscreenChromePeek       bool
+	fullscreenHandleEdge       uint8
+	fullscreenHandlePos        int32
+	fullscreenHandleDrag       bool
+	fullscreenHandleDragX      int32
+	fullscreenHandleDragY      int32
+	locale                     string
+	connected                  bool
+	diagOpen                   bool
+	openPopover                uint8
+	audioSystem                bool
+	audioMic                   bool
+	clipboardSync              bool
+	relayActive                bool
+	chroma444                  bool
+	sharpText444               bool
+	swapCmdCtrl                bool
+	remoteIME                  bool
+	lockOnDisconnect           bool
+	lockOnDisconnectScope      string
+	renderedFPS                int32
+	hasMeasuredFPS             bool
+	status                     string
+	toastText                  string
+	toastTone                  badgeTone
+	stageTitle                 string
+	bitrateDirty               bool
+	bitrateDraft               int
+	fitMode                    int
+	selectedMon                int
+	videoFPSIdx                int
+	videoResIdx                int
+	localViewOnly              bool
+	turnProbeBusy              bool
+	preferredTURN              string
+	tabsVersion                uint64
+	fileDragOver               bool
+	activeTabID                string
+	closeAllPrompt             bool
+	codecPromptOpen            bool
+	codecRecommendHEVC         bool
+	tabEnded                   bool
+	viewportPhysW              int32
+	viewportPhysH              int32
+	fileTransferSeq            uint64
+	relMouseLocked             bool
+	gamepadOn                  bool
+	directDisplay              bool
 	remoteScreenLocked         bool
 	remoteSecureDesktopBlocked bool
-	fecEnabled             bool
-	nativeBackend          string
+	fecEnabled                 bool
+	nativeBackend              string
 }
 
 type n4SessionViewCache struct {
@@ -143,7 +144,7 @@ func (a *app) renderN4SessionView(c *ui.Context) {
 }
 
 func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage sessionStageStatus) uibridge.SessionState {
-	if cs == nil || stage.Visible || cs.isNonDesktopMode() || cs.isFileManagerOpen() {
+	if cs == nil || stage.Visible || cs.isNonDesktopMode() || cs.isFileManagerOpen() || a.pfUI.open {
 		if cs != nil {
 			cs.n4Cache.valid = false
 			cs.n4Cache.builds++
@@ -172,65 +173,65 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		recommendHEVC, _ = cs.codecRecommendationState()
 	}
 	key := n4SessionCacheKey{
-		version:                cs.uiStateVersion.Load(),
-		telemetryVer:           cs.telemetryVersion.Load(),
-		dark:                   a.resolveDarkMode(c),
-		highContrast:           c.Preferences().HighContrast,
-		reduceMotion:           c.Preferences().ReduceMotion,
-		fullscreen:             isFS,
-		fullscreenChromeHidden: fsHidden,
-		fullscreenChromePeek:   fsPeek,
-		fullscreenHandleEdge:   a.fullscreenHandleEdge,
-		fullscreenHandlePos:    int32(a.fullscreenHandlePosValue() * 1000),
-		fullscreenHandleDrag:   a.fullscreenHandleDragging && a.fullscreenHandleDragMoved,
-		fullscreenHandleDragX:  int32(a.fullscreenHandleDragX),
-		fullscreenHandleDragY:  int32(a.fullscreenHandleDragY),
-		locale:                 appLocale(),
-		connected:              cs.mediaConnected.Load(),
-		diagOpen:               diagOpen,
-		openPopover:            openPop,
-		audioSystem:            cs.audioSystemOn.Load(),
-		audioMic:               cs.audioMicOn.Load(),
-		clipboardSync:          cs.clipboardSyncEnabled.Load(),
-		relayActive:            cs.videoRelayActive.Load(),
-		chroma444:              cs.videoChroma444Active.Load(),
-		sharpText444:           cs.sharpText444Enabled(),
-		swapCmdCtrl:            cs.swapCmdCtrl,
-		remoteIME:              cs.useRemoteIME(),
-		lockOnDisconnect:       cs.lockOnDisconnect.Load(),
-		lockOnDisconnectScope:  a.autoLockScope(),
-		renderedFPS:            cs.renderedFPS.Load(),
-		hasMeasuredFPS:         cs.hasMeasuredFPS.Load(),
-		status:                 cs.status,
-		toastText:              cs.sessionToastText,
-		toastTone:              cs.sessionToastTone,
-		stageTitle:             stage.Title,
-		bitrateDirty:           cs.bitrateSliderDirty,
-		bitrateDraft:           cs.bitrateSliderDraftMbps,
-		fitMode:                cs.fitMode,
-		selectedMon:            cs.selectedMonitor,
-		videoFPSIdx:            cs.videoFPSIndex,
-		videoResIdx:            cs.videoResolutionIndex,
-		localViewOnly:          cs.localViewOnly.Load(),
-		turnProbeBusy:          a.turnProbeBusy,
-		preferredTURN:          a.preferredTURNNode(),
-		fileDragOver:           cs.fileDragOver.Load(),
-		tabsVersion:            a.tabsVersion.Load(),
-		activeTabID:            a.activeSessionID,
-		closeAllPrompt:         a.sessionClosePromptOpen,
-		codecPromptOpen:        cs.codecPrompt.open,
-		codecRecommendHEVC:     recommendHEVC,
-		tabEnded:               cs.ended.Load(),
-		viewportPhysW:          vpW,
-		viewportPhysH:          vpH,
-		fileTransferSeq:        cs.fileTransferSeq(),
-		relMouseLocked:         cs.isRelativeMouseLocked(),
-		gamepadOn:              cs.isGamepadPassthroughEnabled(),
-		directDisplay:          cs.directDisplayActive(),
+		version:                    cs.uiStateVersion.Load(),
+		telemetryVer:               cs.telemetryVersion.Load(),
+		dark:                       a.resolveDarkMode(c),
+		highContrast:               c.Preferences().HighContrast,
+		reduceMotion:               c.Preferences().ReduceMotion,
+		fullscreen:                 isFS,
+		fullscreenChromeHidden:     fsHidden,
+		fullscreenChromePeek:       fsPeek,
+		fullscreenHandleEdge:       a.fullscreenHandleEdge,
+		fullscreenHandlePos:        int32(a.fullscreenHandlePosValue() * 1000),
+		fullscreenHandleDrag:       a.fullscreenHandleDragging && a.fullscreenHandleDragMoved,
+		fullscreenHandleDragX:      int32(a.fullscreenHandleDragX),
+		fullscreenHandleDragY:      int32(a.fullscreenHandleDragY),
+		locale:                     appLocale(),
+		connected:                  cs.mediaConnected.Load(),
+		diagOpen:                   diagOpen,
+		openPopover:                openPop,
+		audioSystem:                cs.audioSystemOn.Load(),
+		audioMic:                   cs.audioMicOn.Load(),
+		clipboardSync:              cs.clipboardSyncEnabled.Load(),
+		relayActive:                cs.videoRelayActive.Load(),
+		chroma444:                  cs.videoChroma444Active.Load(),
+		sharpText444:               cs.sharpText444Enabled(),
+		swapCmdCtrl:                cs.swapCmdCtrl,
+		remoteIME:                  cs.useRemoteIME(),
+		lockOnDisconnect:           cs.lockOnDisconnect.Load(),
+		lockOnDisconnectScope:      a.autoLockScope(),
+		renderedFPS:                cs.renderedFPS.Load(),
+		hasMeasuredFPS:             cs.hasMeasuredFPS.Load(),
+		status:                     cs.status,
+		toastText:                  cs.sessionToastText,
+		toastTone:                  cs.sessionToastTone,
+		stageTitle:                 stage.Title,
+		bitrateDirty:               cs.bitrateSliderDirty,
+		bitrateDraft:               cs.bitrateSliderDraftMbps,
+		fitMode:                    cs.fitMode,
+		selectedMon:                cs.selectedMonitor,
+		videoFPSIdx:                cs.videoFPSIndex,
+		videoResIdx:                cs.videoResolutionIndex,
+		localViewOnly:              cs.localViewOnly.Load(),
+		turnProbeBusy:              a.turnProbeBusy,
+		preferredTURN:              a.preferredTURNNode(),
+		fileDragOver:               cs.fileDragOver.Load(),
+		tabsVersion:                a.tabsVersion.Load(),
+		activeTabID:                a.activeSessionID,
+		closeAllPrompt:             a.sessionClosePromptOpen,
+		codecPromptOpen:            cs.codecPrompt.open,
+		codecRecommendHEVC:         recommendHEVC,
+		tabEnded:                   cs.ended.Load(),
+		viewportPhysW:              vpW,
+		viewportPhysH:              vpH,
+		fileTransferSeq:            cs.fileTransferSeq(),
+		relMouseLocked:             cs.isRelativeMouseLocked(),
+		gamepadOn:                  cs.isGamepadPassthroughEnabled(),
+		directDisplay:              cs.directDisplayActive(),
 		remoteScreenLocked:         cs.isRemoteScreenLocked(),
 		remoteSecureDesktopBlocked: cs.isRemoteSecureDesktopBlocked(),
-		fecEnabled:             cs.nativeMedia.fecEnabled.Load(),
-		nativeBackend:          cs.nativeMediaBackendSnapshot(),
+		fecEnabled:                 cs.nativeMedia.fecEnabled.Load(),
+		nativeBackend:              cs.nativeMediaBackendSnapshot(),
 	}
 	now := time.Now()
 	if cs.n4Cache.nowFn != nil {
@@ -393,6 +394,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	if cs == nil {
 		return st
 	}
+	st.SessionID = cs.id
 	st.DeviceName = cs.targetName
 	if strings.TrimSpace(st.DeviceName) == "" {
 		st.DeviceName = tr("Remote desktop")
@@ -570,6 +572,9 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.ToastTone = mapBadgeTone(cs.sessionToastTone)
 	st.CanAddGuestDevice = a.canRequestAddGuestSession(cs)
 	st.AddGuestBusy = a.grantRequestBusy
+	st.PortForwardDisabled = cs.isNonDesktopMode() || !cs.permissionSnapshot().PortForward
+	st.ActivePortForwards = a.portForwardManagerIfCreated().activeRuleCountForDevice(cs.targetID)
+	st.PortForward = a.buildBridgePortForwardState()
 	st.Tabs = a.buildSessionTabsState()
 	st.EndOverlay = buildSessionEndOverlayState(cs)
 	return st
@@ -1073,6 +1078,31 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			ConfirmCloseAll: a.confirmCloseAllSessionTabs,
 			CancelCloseAll:  a.cancelCloseAllSessionTabs,
 		},
+		PortForward: func() uibridge.PortForwardActions {
+			pfAct := a.buildBridgePortForwardActions()
+			pfAct.OpenForDevice = func(deviceID string) {
+				if deviceID == "" && cs != nil {
+					deviceID = cs.targetID
+				}
+				owner := a.sessionPortForwardOwner(cs)
+				if owner != "main" {
+					cs.closeAllSessionPopovers()
+					cs.markUIStateDirty()
+				}
+				if dev, ok := a.selectedDeviceByID(deviceID); ok {
+					a.openPortForwardModalWithOwner(dev, owner)
+				} else if cs != nil {
+					a.openPortForwardModalWithOwner(client.Device{
+						ID:       cs.targetID,
+						Name:     cs.targetName,
+						Platform: cs.targetPlatform,
+						Online:   true,
+						Role:     "target",
+					}, owner)
+				}
+			}
+			return pfAct
+		}(),
 	}
 }
 

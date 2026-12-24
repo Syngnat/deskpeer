@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
 
@@ -10,11 +11,14 @@ import (
 )
 
 type sessionCodecPromptState struct {
-	open      bool
-	dismissed bool
-	width     int
-	height    int
-	fps       int
+	open                bool
+	dismissed           bool
+	width               int
+	height              int
+	fps                 int
+	explicitChoice      atomic.Bool
+	startupChecked      atomic.Bool
+	promptedOrDismissed atomic.Bool
 }
 
 const (
@@ -42,6 +46,19 @@ func isSoftwareEncoderName(name string) bool {
 	}
 	switch base {
 	case "libsvtav1", "libaom-av1", "libvpx-vp9", "libvpx":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSoftwareAV1EncoderName(name string) bool {
+	base := strings.ToLower(strings.TrimSpace(name))
+	if idx := strings.IndexByte(base, '/'); idx >= 0 {
+		base = base[:idx]
+	}
+	switch base {
+	case "libsvtav1", "libaom-av1":
 		return true
 	default:
 		return false
@@ -89,7 +106,7 @@ func (cs *controllerSession) isHostCodecHardwareEncoded(codec protocol.VideoCode
 			active := cs.activeVideoCodec
 			cs.mu.Unlock()
 			if active == protocol.VideoCodecAV1 {
-				if isSoftwareEncoderName(stats.Encoder) {
+				if isSoftwareAV1EncoderName(stats.Encoder) {
 					return false, true
 				}
 				if isHardwareAV1EncoderName(stats.Encoder) {
@@ -153,6 +170,20 @@ func (cs *controllerSession) currentRequestedStreamMode() (codec protocol.VideoC
 	return codec, width, height, fps
 }
 
+func isSoftwareAV1Starving(stats *protocol.HostVideoStats) bool {
+	if stats == nil || !isSoftwareAV1EncoderName(stats.Encoder) || stats.TargetFPS < 30 {
+		return false
+	}
+	if stats.PipeDropped > 0 && (stats.EncodeFPS <= 0 || stats.EncodeFPS < float64(stats.TargetFPS)*0.85) {
+		return true
+	}
+	threshold := float64(stats.TargetFPS) * 0.65
+	if stats.CaptureFPS >= 10 && stats.EncodeFPS < threshold {
+		return true
+	}
+	return stats.EncodeFPS >= 4 && stats.EncodeFPS < threshold
+}
+
 func (cs *controllerSession) shouldPromptSoftwareAV1Switch(codec protocol.VideoCodec, width, height, fps int) bool {
 	if cs == nil || cs.codecPrompt.dismissed {
 		return false
@@ -160,7 +191,9 @@ func (cs *controllerSession) shouldPromptSoftwareAV1Switch(codec protocol.VideoC
 	if protocol.NormalizeVideoCodec(codec) != protocol.VideoCodecAV1 {
 		return false
 	}
-	if !isHighLoadSoftwareAV1(width, height, fps) {
+	highLoad := isHighLoadSoftwareAV1(width, height, fps)
+	starving := isSoftwareAV1Starving(cs.hostVideoStats.Load())
+	if !highLoad && !starving {
 		return false
 	}
 	hw, known := cs.isHostCodecHardwareEncoded(protocol.VideoCodecAV1)
@@ -180,6 +213,7 @@ func (cs *controllerSession) maybeOpenSoftwareAV1Prompt() {
 	}
 	cs.closeAllSessionPopovers()
 	cs.codecPrompt.open = true
+	cs.codecPrompt.promptedOrDismissed.Store(true)
 	cs.codecPrompt.width = width
 	cs.codecPrompt.height = height
 	cs.codecPrompt.fps = fps
@@ -224,6 +258,7 @@ func (cs *controllerSession) dismissSoftwareAV1Prompt() {
 	}
 	cs.codecPrompt.open = false
 	cs.codecPrompt.dismissed = true
+	cs.codecPrompt.promptedOrDismissed.Store(true)
 	cs.markUIStateDirty()
 }
 
@@ -252,6 +287,9 @@ func (cs *controllerSession) render12TCodecRecommendRow(c *ui.Context, p palette
 }
 
 func (cs *controllerSession) render12TSoftwareAV1PromptModal(c *ui.Context, p palette) {
+	if cs != nil && cs.app != nil {
+		cs.app.portForwardModalForSession(c, p, cs.id)
+	}
 	if cs == nil || !cs.codecPrompt.open {
 		return
 	}

@@ -92,6 +92,49 @@ func selectBestNegotiatedCodec(preferred protocol.VideoCodec, negotiated []proto
 	return pref
 }
 
+// selectInitialSessionCodec chooses the initial video codec for a newly
+// negotiated session after SessionAccept provides the host's codec list and
+// hardware encoder capabilities.
+//
+// Explicit user choices (including an intentional AV1 selection) are always
+// honored. When a fresh/unlogged client is still on the factory default "av1"
+// (CodecExplicitlySet == false) and either the remote host only encodes AV1 on
+// CPU software or this client lacks a hardware AV1 decoder (losing Route B
+// zero-copy Direct Display), prefer a mutually negotiated hardware codec
+// (HEVC, then H.264) for this session without overwriting the saved preference.
+func (cs *controllerSession) selectInitialSessionCodec(preferred protocol.VideoCodec, negotiated []protocol.VideoCodec) protocol.VideoCodec {
+	chosen := selectBestNegotiatedCodec(preferred, negotiated)
+	if cs == nil || chosen != protocol.VideoCodecAV1 {
+		return chosen
+	}
+	explicit := cs.codecPrompt.explicitChoice.Load()
+	if !explicit && cs.app != nil {
+		explicit = cs.app.codecExplicitlySet.Load()
+	}
+	if explicit {
+		return chosen
+	}
+	hostAV1HW, hostAV1Known := cs.isHostCodecHardwareEncoded(protocol.VideoCodecAV1)
+	localAV1Dev, localAV1OK := desktopHardwareDecodeDevice(protocol.VideoCodecAV1)
+	localAV1HW := localAV1OK && strings.TrimSpace(localAV1Dev) != ""
+	if !(hostAV1Known && !hostAV1HW) && localAV1HW {
+		return chosen
+	}
+	for _, cand := range []protocol.VideoCodec{protocol.VideoCodecHEVC, protocol.VideoCodecH264} {
+		if !protocol.VideoCodecSupported(cand, negotiated) || cs.isNativeDecodeBlocked(cand) {
+			continue
+		}
+		candHostHW, candHostKnown := cs.isHostCodecHardwareEncoded(cand)
+		if candHostKnown && !candHostHW {
+			continue
+		}
+		if dev, ok := desktopHardwareDecodeDevice(cand); ok && strings.TrimSpace(dev) != "" {
+			return cand
+		}
+	}
+	return chosen
+}
+
 func isWANDirectCandidatePair(pair *webrtc.ICECandidatePair) bool {
 	if pair == nil || pair.Local == nil || pair.Remote == nil {
 		return false

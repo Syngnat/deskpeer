@@ -40,6 +40,46 @@ func drawFlushSocket(painter *ui.Painter, x, y float32, ringColor, fillColor ui.
 	painter.Fill(ui.Rect{X: x - 1.2, Y: y - 1.2, W: 2.4, H: 2.4}, ringColor, 1.2)
 }
 
+// hasActiveRemoteSession reports whether this desktop process currently owns an
+// open remote-control session window or any live controller session tab.
+func (a *app) hasActiveRemoteSession() bool {
+	if a == nil {
+		return false
+	}
+	if a.sessionWin.Load() != nil {
+		return true
+	}
+	for _, cs := range a.activeSessionList() {
+		if cs != nil && !cs.closed.Load() && !cs.ended.Load() {
+			return true
+		}
+	}
+	return false
+}
+
+// shouldAnimateBackgroundOptical pauses decorative 60 fps 12T optical-bridge
+// animations in the main window while a remote-control session is active
+// (controller side: prevents 60 fps main-thread/GPU contention behind
+// sessionWin; host side: prevents 60 fps dirty-frame capture storms when the
+// main window stays visible on screen after manual guest approval).
+func (a *app) shouldAnimateBackgroundOptical() bool {
+	if a == nil {
+		return true
+	}
+	return !a.hasActiveRemoteSession() && !a.hostSessionActive && !a.hostSessionActiveAtomic.Load()
+}
+
+// shouldPauseGuestShareCountdown suppresses decorative 1 Hz countdown redraws
+// of the main window while a remote session is active (thread-safe for the
+// background watchGuestShare goroutine). Real code/policy state changes still
+// propagate immediately.
+func (a *app) shouldPauseGuestShareCountdown() bool {
+	if a == nil {
+		return false
+	}
+	return a.sessionWin.Load() != nil || a.hostSessionActiveAtomic.Load()
+}
+
 // opticalCorridor renders the compact 12T optical jumper conduit between the left device rail and target stage.
 func (a *app) opticalCorridor(c *ui.Context, p palette, width float32) {
 	selectedIdx, hoveredIdx, totalVisible := a.corridorAnchorIndices()
@@ -157,8 +197,8 @@ func (a *app) opticalCorridor(c *ui.Context, p palette, width float32) {
 				Oklab: true,
 			})
 
-			// Tapered light-comet pulse (skipped when ReduceMotion is active)
-			if !reduceMotion {
+			// Tapered light-comet pulse (skipped when ReduceMotion or an active remote session is running)
+			if !reduceMotion && a.shouldAnimateBackgroundOptical() {
 				painter.AnimationFrameRate(60)
 				sec := float32(painter.Now().Sub(photonEpoch).Seconds())
 				phase := float32(math.Mod(float64(sec*0.32), 1.0))
@@ -212,6 +252,10 @@ func (a *app) corridorAnchorIndices() (selectedIdx, hoveredIdx, total int) {
 
 // miniOpticalBridge renders a compact horizontal fiber bridge in inspectors and login heroes.
 func miniOpticalBridge(c *ui.Context, p palette, height float32, label string) {
+	miniOpticalBridgeWithMotion(c, p, height, label, true)
+}
+
+func miniOpticalBridgeWithMotion(c *ui.Context, p palette, height float32, label string, animate bool) {
 	box := ui.Row(c).WidthPercent(100).Height(height).AlignItems(ui.Center).Children(func() {
 		ui.Box(c).Grow(1).HeightPercent(100).Draw(func(painter *ui.Painter, rect ui.Rect) {
 			y := rect.Y + rect.H*0.5
@@ -233,7 +277,7 @@ func miniOpticalBridge(c *ui.Context, p palette, height float32, label string) {
 			})
 			painter.Fill(ui.Rect{X: x0 - 4, Y: y - 4, W: 8, H: 8}, p.Accent, 4)
 			painter.Fill(ui.Rect{X: x1 - 4, Y: y - 4, W: 8, H: 8}, p.Amethyst, 4)
-			if !painter.Preferences().ReduceMotion {
+			if animate && !painter.Preferences().ReduceMotion {
 				painter.AnimationFrameRate(60)
 				t := float32(math.Mod(painter.Now().Sub(photonEpoch).Seconds()*0.48, 1.0))
 				px, py := cubicBezierPoint(x0, y, x0+(x1-x0)*0.33, y-12, x0+(x1-x0)*0.67, y+12, x1, y, t)

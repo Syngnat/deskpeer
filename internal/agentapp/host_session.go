@@ -90,7 +90,7 @@ func (a *agent) resolvedHostPolicyPath() string {
 
 func (a *agent) sendFileFromHost(sessionID, path string) {
 	current := a.sessionByID(sessionID)
-	if current == nil || current.agentOnly || current.shellOnly {
+	if current == nil || current.agentOnly || current.shellOnly || current.portForwardOnly {
 		return
 	}
 	go current.sendFileToController(path)
@@ -173,7 +173,7 @@ func (s *liveSession) applyDeferredPrivacyCurtainAfterUnlock(policyCurtain bool,
 func (s *liveSession) startHostPresence() {
 	s.hostPresenceOnce.Do(func() {
 		s.hostStartedAt.Store(time.Now().UTC().Unix())
-		if s.headless || s.agentOnly || s.shellOnly || s.filesOnly {
+		if s.headless || s.agentOnly || s.shellOnly || s.filesOnly || s.portForwardOnly {
 			s.publishHostPresence()
 			go s.runHostPresenceLoop()
 			return
@@ -228,7 +228,7 @@ func (s *liveSession) runHostPresenceLoop() {
 
 func (a *agent) setHostInputPaused(sessionID string, paused bool) {
 	current := a.sessionByID(sessionID)
-	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly {
+	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly || current.portForwardOnly {
 		return
 	}
 	current.paused.Store(paused)
@@ -243,7 +243,7 @@ func (a *agent) setHostInputPaused(sessionID string, paused bool) {
 
 func (a *agent) setHostPrivacyCurtain(sessionID string, enabled bool) {
 	current := a.sessionByID(sessionID)
-	if current == nil || current.headless || current.agentOnly || current.shellOnly || current.filesOnly {
+	if current == nil || current.headless || current.agentOnly || current.shellOnly || current.filesOnly || current.portForwardOnly {
 		return
 	}
 	current.deferredAutoCurtain.Store(false)
@@ -251,7 +251,7 @@ func (a *agent) setHostPrivacyCurtain(sessionID string, enabled bool) {
 }
 
 func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
-	if a == nil || s == nil || s.headless || s.agentOnly || s.shellOnly || s.filesOnly {
+	if a == nil || s == nil || s.headless || s.agentOnly || s.shellOnly || s.filesOnly || s.portForwardOnly {
 		return
 	}
 	a.curtainInFlight.Add(1)
@@ -500,7 +500,7 @@ func (a *agent) handleLocalPrivacyCurtainEscape(sessionID string) {
 		return
 	}
 	current := a.sessionByID(sessionID)
-	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly {
+	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly || current.portForwardOnly {
 		return
 	}
 	current.privacyCurtain.Store(false)
@@ -558,7 +558,7 @@ func (a *agent) closePrivacyCurtain() {
 
 func (a *agent) setHostLocalPriority(sessionID string, enabled bool) {
 	current := a.sessionByID(sessionID)
-	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly {
+	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly || current.portForwardOnly {
 		return
 	}
 	current.localPriority.Store(enabled)
@@ -572,7 +572,7 @@ func (a *agent) setHostLocalPriority(sessionID string, enabled bool) {
 
 func (a *agent) updateHostPermissions(sessionID string, perms protocol.Permissions) {
 	current := a.sessionByID(sessionID)
-	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly {
+	if current == nil || current.agentOnly || current.shellOnly || current.filesOnly || current.portForwardOnly {
 		return
 	}
 	normalized := sanitizeClipboardFilesPermission(perms.Normalized())
@@ -613,6 +613,14 @@ func (a *agent) updateHostPermissions(sessionID string, perms protocol.Permissio
 		current.startAudio(audio.SourceMicrophone)
 	} else if !normalized.AudioMic && prev.AudioMic {
 		current.stopAudio(audio.SourceMicrophone)
+	}
+
+	if normalized.PortForward != prev.PortForward {
+		if !normalized.PortForward {
+			current.stopPortForward()
+		} else {
+			current.notifyPortForwardCapsChanged()
+		}
 	}
 
 	current.sendPermissions()
@@ -658,6 +666,8 @@ func (s *liveSession) publishHostPresence() {
 		sessionKind = protocol.SessionKindShell
 	} else if s.filesOnly {
 		sessionKind = protocol.SessionKindFiles
+	} else if s.portForwardOnly {
+		sessionKind = protocol.SessionKindPortForward
 	}
 	state := hostsession.State{
 		Active:                true,

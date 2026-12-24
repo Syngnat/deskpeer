@@ -10,9 +10,10 @@ type HostPermissionToggle struct {
 type HostState struct {
 	Active              bool
 	IsAgentCLI          bool
-	IsShell             bool
-	IsFiles             bool
-	ControllerName      string
+	IsShell               bool
+	IsFiles               bool
+	IsPortForward         bool
+	ControllerName        string
 	ControllerOS        string
 	ControllerEmail     string
 	SessionID           string
@@ -29,9 +30,10 @@ type HostState struct {
 	LocalInputPriority  bool
 	ApprovalOpen        bool
 	ApprovalIsAgentCLI  bool
-	ApprovalIsShell     bool
-	ApprovalIsFiles     bool
-	ApprovalIsGrant     bool
+	ApprovalIsShell       bool
+	ApprovalIsFiles       bool
+	ApprovalIsPortForward bool
+	ApprovalIsGrant       bool
 	ApprovalNote        string
 	ApprovalSubmitting  bool
 	ApprovalError       string
@@ -53,6 +55,11 @@ func (h HostState) ApprovalShell() bool {
 // ApprovalFiles reports whether the active approval modal is for a File Transfer session.
 func (h HostState) ApprovalFiles() bool {
 	return h.ApprovalIsFiles || (!h.Active && h.IsFiles)
+}
+
+// ApprovalPortForward reports whether the active approval modal is for a Port Forwarding session.
+func (h HostState) ApprovalPortForward() bool {
+	return h.ApprovalIsPortForward || (!h.Active && h.IsPortForward)
 }
 
 type HostActions struct {

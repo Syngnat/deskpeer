@@ -133,3 +133,31 @@ func TestPolicyDefaultShellRoundTripAndNormalization(t *testing.T) {
 		t.Fatalf("DefaultShell after clear = %q, want empty", loaded.DefaultShell)
 	}
 }
+
+func TestPolicyPortForwardDefaultsAndRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "host-policy.json")
+	legacyJSON := `{"version":2,"privacy_curtain":true}`
+	if err := os.WriteFile(path, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadPolicy(path)
+	if err != nil {
+		t.Fatalf("LoadPolicy legacy: %v", err)
+	}
+	if !got.EffectivePortForwardEnabled() || got.PortForwardLoopbackOnly {
+		t.Fatalf("legacy policy should default port forward enabled=true loopbackOnly=false, got %#v", got)
+	}
+
+	got.SetPortForwardEnabled(false)
+	got.PortForwardLoopbackOnly = true
+	if err := SavePolicy(path, got); err != nil {
+		t.Fatalf("SavePolicy port forward: %v", err)
+	}
+	reloaded, err := LoadPolicy(path)
+	if err != nil {
+		t.Fatalf("LoadPolicy port forward: %v", err)
+	}
+	if reloaded.EffectivePortForwardEnabled() || !reloaded.PortForwardLoopbackOnly {
+		t.Fatalf("unexpected reloaded port forward policy: %#v", reloaded)
+	}
+}

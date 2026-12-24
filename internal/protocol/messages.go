@@ -27,16 +27,18 @@ const (
 )
 
 const (
-	SessionKindDesktop = "desktop"
-	SessionKindAgent   = "agent"
-	SessionKindShell   = "shell"
-	SessionKindFiles   = "files"
+	SessionKindDesktop     = "desktop"
+	SessionKindAgent       = "agent"
+	SessionKindShell       = "shell"
+	SessionKindFiles       = "files"
+	SessionKindPortForward = "port_forward"
 )
 
 const (
 	CapabilityAgentCLI     = "agent_cli"
 	CapabilityShell        = "shell"
 	CapabilityFiles        = "files"
+	CapabilityPortForward  = "port_forward"
 	CapabilityMultiSession = "multi_session"
 	CapabilityVideoPause   = "video_pause"
 	CapabilityWoLRelay     = "wol_relay"
@@ -64,6 +66,8 @@ func NormalizeSessionKind(value string) string {
 		return SessionKindShell
 	case SessionKindFiles:
 		return SessionKindFiles
+	case SessionKindPortForward:
+		return SessionKindPortForward
 	default:
 		return SessionKindDesktop
 	}

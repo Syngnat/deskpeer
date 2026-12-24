@@ -88,6 +88,11 @@ func (a *app) minimalMoreActions(c *ui.Context, p palette, device client.Device)
 		minimalPopoverPanel(panel, p).AttachTo(card, ui.AnchorBottomEnd, ui.AnchorTopEnd).Margin(4, 0, 0, 0)
 		panel.Children(func() {
 			closeMenu := func() { a.minimal.moreActionsOpen = false }
+			canPF := isRemoteControllableDevice(device) && !isMobilePlatform(device.Platform) && device.Online
+			minimalMenuRowEnabled(c, p, icons.SVG(icons.PortForward), "Port forwarding", false, canPF, func() {
+				closeMenu()
+				a.openPortForwardModal(device)
+			})
 			minimalMenuRow(c, p, icons.SVG(icons.Copy), "Copy device ID", false, func() {
 				closeMenu()
 				a.minimalCopyDeviceID(device)

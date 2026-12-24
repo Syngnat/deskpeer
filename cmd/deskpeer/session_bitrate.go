@@ -45,8 +45,10 @@ func (cs *controllerSession) applyVideoCodecChoice(idx int) {
 	}
 	label := codecDisplayLabel(chosen)
 	cs.status = tr("Codec: ") + label
+	cs.codecPrompt.explicitChoice.Store(true)
 	if cs.app != nil {
 		codecName := string(chosen)
+		cs.app.setCodecExplicitPreference(codecName)
 		cs.app.settingsCodecIdx = codecIndex(codecName)
 		cs.app.accountPrefs.DefaultCodec = codecName
 		cs.app.persistSettingsChange(func(next *client.AccountPreferences) {

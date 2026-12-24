@@ -7,13 +7,13 @@ import (
 
 func TestPermissionsDefaultsAndNormalization(t *testing.T) {
 	all := AllPermissions()
-	if !all.Screen || !all.Mouse || !all.Keyboard || !all.Clipboard || all.ClipboardFiles || !all.Files || !all.AudioSystem || !all.AudioMic || !all.Terminal {
+	if !all.Screen || !all.Mouse || !all.Keyboard || !all.Clipboard || all.ClipboardFiles || !all.Files || !all.AudioSystem || !all.AudioMic || !all.Terminal || !all.PortForward {
 		t.Fatalf("unexpected AllPermissions defaults (ClipboardFiles must be false by default): %#v", all)
 	}
 
 	attended := DefaultAttendedPermissions()
-	if !attended.Screen || !attended.Mouse || !attended.Keyboard || !attended.Clipboard || attended.ClipboardFiles || !attended.Files || !attended.AudioSystem || attended.AudioMic || !attended.Terminal {
-		t.Fatalf("unexpected attended defaults (ClipboardFiles must be false by default): %#v", attended)
+	if !attended.Screen || !attended.Mouse || !attended.Keyboard || !attended.Clipboard || attended.ClipboardFiles || !attended.Files || !attended.AudioSystem || attended.AudioMic || !attended.Terminal || attended.PortForward {
+		t.Fatalf("unexpected attended defaults (ClipboardFiles and PortForward must be false by default): %#v", attended)
 	}
 
 	viewOnly := Permissions{Mouse: false, Keyboard: false}.Normalized()
@@ -56,5 +56,16 @@ func TestPermissionsDefaultsAndNormalization(t *testing.T) {
 	}
 	if NormalizeSessionKind(" FILES ") != SessionKindFiles {
 		t.Fatalf("NormalizeSessionKind(FILES) = %q, want %q", NormalizeSessionKind(" FILES "), SessionKindFiles)
+	}
+
+	pfPerms := PortForwardOnlyPermissions()
+	if !pfPerms.PortForward {
+		t.Fatalf("PortForwardOnlyPermissions must enable PortForward: %#v", pfPerms)
+	}
+	if pfPerms.Screen || pfPerms.Mouse || pfPerms.Keyboard || pfPerms.Clipboard || pfPerms.ClipboardFiles || pfPerms.Files || pfPerms.AudioSystem || pfPerms.AudioMic || pfPerms.Terminal || pfPerms.AgentCLI {
+		t.Fatalf("PortForwardOnlyPermissions leaked extra capabilities: %#v", pfPerms)
+	}
+	if NormalizeSessionKind(" PORT_FORWARD ") != SessionKindPortForward {
+		t.Fatalf("NormalizeSessionKind(PORT_FORWARD) = %q, want %q", NormalizeSessionKind(" PORT_FORWARD "), SessionKindPortForward)
 	}
 }

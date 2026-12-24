@@ -1,5 +1,6 @@
 import CoreVideo
 import DeskPeerCore
+import Dispatch
 import Metal
 import MetalKit
 import QuartzCore
@@ -52,6 +53,7 @@ final class ZoomableMetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer, 
     private let nv12Pipeline: MTLRenderPipelineState
     private let i420Pipeline: MTLRenderPipelineState
     private let textureCache: CVMetalTextureCache
+    private var softwareUploader: SoftwareFrameUploader!
 
     private let stateLock = NSLock()
     private var latestFrame: RTCVideoFrame?
@@ -62,12 +64,8 @@ final class ZoomableMetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer, 
     private var renderingPaused: Bool = false
     private var needsDraw: Bool = false
     private var immediateDrawScheduled: Bool = false
-
-    private var i420YTex: MTLTexture?
-    private var i420UTex: MTLTexture?
-    private var i420VTex: MTLTexture?
-    private var i420LumaSize: (Int, Int) = (0, 0)
-    private var i420ChromaSize: (Int, Int) = (0, 0)
+    private var frameSequence: UInt64 = 0
+    private var latestPublishedSequence: UInt64 = 0
 
     private var displayLink: CADisplayLink?
     private var targetFps: Int = 120
@@ -119,6 +117,9 @@ final class ZoomableMetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer, 
         self.autoResizeDrawable = true
         self.isOpaque = true
         self.isUserInteractionEnabled = false
+        self.softwareUploader = SoftwareFrameUploader(device: metalDevice) { [weak self] frame, sequence in
+            self?.handlePreparedSoftwareFrame(frame, sequence: sequence)
+        }
         self.delegate = self
     }
 
@@ -199,6 +200,7 @@ final class ZoomableMetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer, 
     }
 
     func setRenderingPaused(_ paused: Bool) {
+        softwareUploader?.setPaused(paused)
         stateLock.lock()
         renderingPaused = paused
         if !paused && latestFrame != nil {
@@ -232,24 +234,73 @@ final class ZoomableMetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer, 
     func renderFrame(_ frame: RTCVideoFrame?) {
         guard let frame else { return }
         let displayedSize = Self.displayedFrameSize(for: frame)
+        let isZeroCopyNV12 = Self.isZeroCopyNV12Frame(frame)
 
-        var shouldDispatch = false
+        var shouldInvalidateSoftware = false
+        var shouldDispatchDraw = false
+        var softwareSequence: UInt64?
+
         stateLock.lock()
-        latestFrame = frame
-        needsDraw = true
-        if !renderingPaused && !immediateDrawScheduled {
-            immediateDrawScheduled = true
-            shouldDispatch = true
+        frameSequence &+= 1
+        let sequence = frameSequence
+        if isZeroCopyNV12 {
+            if sequence > latestPublishedSequence {
+                latestPublishedSequence = sequence
+                shouldInvalidateSoftware = true
+                latestFrame = frame
+                needsDraw = true
+                if !renderingPaused && !immediateDrawScheduled {
+                    immediateDrawScheduled = true
+                    shouldDispatchDraw = true
+                }
+            }
+        } else if !renderingPaused {
+            softwareSequence = sequence
         }
         stateLock.unlock()
 
         notifyVideoSizeIfChanged(displayedSize)
 
-        if shouldDispatch {
+        if shouldInvalidateSoftware {
+            softwareUploader.invalidate(through: sequence)
+        }
+        if let softwareSequence {
+            softwareUploader.submit(frame, sequence: softwareSequence)
+        }
+        if shouldDispatchDraw {
             DispatchQueue.main.async { [weak self] in
                 self?.performImmediateDrawOnMain()
             }
         }
+    }
+
+    private func handlePreparedSoftwareFrame(_ frame: RTCVideoFrame, sequence: UInt64) {
+        var shouldDispatchDraw = false
+        stateLock.lock()
+        guard sequence > latestPublishedSequence else {
+            stateLock.unlock()
+            return
+        }
+        latestPublishedSequence = sequence
+        latestFrame = frame
+        needsDraw = true
+        if !renderingPaused && !immediateDrawScheduled {
+            immediateDrawScheduled = true
+            shouldDispatchDraw = true
+        }
+        stateLock.unlock()
+        if shouldDispatchDraw {
+            DispatchQueue.main.async { [weak self] in
+                self?.performImmediateDrawOnMain()
+            }
+        }
+    }
+
+    private static func isZeroCopyNV12Frame(_ frame: RTCVideoFrame) -> Bool {
+        guard let cvBuffer = frame.buffer as? RTCCVPixelBuffer else { return false }
+        let pixelFormat = CVPixelBufferGetPixelFormatType(cvBuffer.pixelBuffer)
+        return pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+            pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     }
 
     private func notifyVideoSizeIfChanged(_ size: CGSize) {
@@ -385,102 +436,42 @@ final class ZoomableMetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer, 
             return
         }
 
+        let isZeroCopyNV12 = Self.isZeroCopyNV12Frame(frame)
         var retainedCVTextures: [CVMetalTexture] = []
+        var softwareSlotIndex: Int?
         var drew = false
 
-        if let cvBuffer = frame.buffer as? RTCCVPixelBuffer {
-            let pb = cvBuffer.pixelBuffer
-            let pixelFormat = CVPixelBufferGetPixelFormatType(pb)
-            if pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
-                pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange {
-                let yWidth = CVPixelBufferGetWidthOfPlane(pb, 0)
-                let yHeight = CVPixelBufferGetHeightOfPlane(pb, 0)
-                let uvWidth = CVPixelBufferGetWidthOfPlane(pb, 1)
-                let uvHeight = CVPixelBufferGetHeightOfPlane(pb, 1)
-
-                var yCVTex: CVMetalTexture?
-                var uvCVTex: CVMetalTexture?
-                let yStatus = CVMetalTextureCacheCreateTextureFromImage(
-                    kCFAllocatorDefault,
-                    textureCache,
-                    pb,
-                    nil,
-                    .r8Unorm,
-                    yWidth,
-                    yHeight,
-                    0,
-                    &yCVTex
-                )
-                let uvStatus = CVMetalTextureCacheCreateTextureFromImage(
-                    kCFAllocatorDefault,
-                    textureCache,
-                    pb,
-                    nil,
-                    .rg8Unorm,
-                    uvWidth,
-                    uvHeight,
-                    1,
-                    &uvCVTex
-                )
-
-                if yStatus == kCVReturnSuccess,
-                   uvStatus == kCVReturnSuccess,
-                   let yCVTex,
-                   let uvCVTex,
-                   let yMetalTex = CVMetalTextureGetTexture(yCVTex),
-                   let uvMetalTex = CVMetalTextureGetTexture(uvCVTex) {
-                    retainedCVTextures.append(yCVTex)
-                    retainedCVTextures.append(uvCVTex)
-
-                    let cropRect = Self.normalizedSourceSubRect(
-                        cropX: Int(cvBuffer.cropX),
-                        cropY: Int(cvBuffer.cropY),
-                        cropWidth: Int(cvBuffer.cropWidth),
-                        cropHeight: Int(cvBuffer.cropHeight),
-                        pixelWidth: yWidth,
-                        pixelHeight: yHeight
-                    )
-                    var vertices = Self.buildQuadVertices(
-                        crop: crop,
-                        rotationRaw: frame.rotation.rawValue,
-                        sourceSubRect: cropRect
-                    )
-                    let fullRange = (pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
-                    var colorUniforms = Self.yuvUniforms(for: pb, fullRange: fullRange)
-
-                    encoder.setRenderPipelineState(nv12Pipeline)
-                    encoder.setVertexBytes(&vertices, length: MemoryLayout<VideoQuadVertex>.stride * vertices.count, index: 0)
-                    encoder.setFragmentTexture(yMetalTex, index: 0)
-                    encoder.setFragmentTexture(uvMetalTex, index: 1)
-                    encoder.setFragmentBytes(&colorUniforms, length: MemoryLayout<YuvColorUniforms>.stride, index: 0)
-                    encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-                    drew = true
-                }
-            }
+        if isZeroCopyNV12, let cvBuffer = frame.buffer as? RTCCVPixelBuffer {
+            let encoded = encodeNV12Frame(
+                frame: frame,
+                cvBuffer: cvBuffer,
+                crop: crop,
+                encoder: encoder
+            )
+            retainedCVTextures = encoded.textures
+            drew = encoded.drew
+        } else {
+            let encoded = encodeSoftwareFrame(
+                frame: frame,
+                crop: crop,
+                encoder: encoder
+            )
+            softwareSlotIndex = encoded.slot
+            drew = encoded.drew
         }
 
-        if !drew {
-            let i420 = frame.buffer.toI420()
-            if let (yTex, uTex, vTex) = uploadI420Textures(i420) {
-                var vertices = Self.buildQuadVertices(
-                    crop: crop,
-                    rotationRaw: frame.rotation.rawValue,
-                    sourceSubRect: CGRect(x: 0, y: 0, width: 1, height: 1)
-                )
-                var colorUniforms = Self.makeYuvUniforms(matrixKind: .bt709, fullRange: false)
-
-                encoder.setRenderPipelineState(i420Pipeline)
-                encoder.setVertexBytes(&vertices, length: MemoryLayout<VideoQuadVertex>.stride * vertices.count, index: 0)
-                encoder.setFragmentTexture(yTex, index: 0)
-                encoder.setFragmentTexture(uTex, index: 1)
-                encoder.setFragmentTexture(vTex, index: 2)
-                encoder.setFragmentBytes(&colorUniforms, length: MemoryLayout<YuvColorUniforms>.stride, index: 0)
-                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            }
+        if !drew && !isZeroCopyNV12 {
+            encoder.endEncoding()
+            return
         }
 
         encoder.endEncoding()
         commandBuffer.present(drawable)
+        if let softwareSlotIndex, let uploader = softwareUploader {
+            commandBuffer.addCompletedHandler { _ in
+                uploader.releaseDraw(slot: softwareSlotIndex)
+            }
+        }
         if !retainedCVTextures.isEmpty {
             let holdTextures = retainedCVTextures
             let holdFrame = frame
@@ -492,65 +483,103 @@ final class ZoomableMetalVideoView: MTKView, MTKViewDelegate, RTCVideoRenderer, 
         commandBuffer.commit()
     }
 
-    // MARK: - Helpers
+    private func encodeNV12Frame(
+        frame: RTCVideoFrame,
+        cvBuffer: RTCCVPixelBuffer,
+        crop: TouchGestureMath.MetalViewportCrop,
+        encoder: MTLRenderCommandEncoder
+    ) -> (textures: [CVMetalTexture], drew: Bool) {
+        let pb = cvBuffer.pixelBuffer
+        let pixelFormat = CVPixelBufferGetPixelFormatType(pb)
+        let yWidth = CVPixelBufferGetWidthOfPlane(pb, 0)
+        let yHeight = CVPixelBufferGetHeightOfPlane(pb, 0)
+        let uvWidth = CVPixelBufferGetWidthOfPlane(pb, 1)
+        let uvHeight = CVPixelBufferGetHeightOfPlane(pb, 1)
 
-    private func uploadI420Textures(_ i420: RTCI420BufferProtocol) -> (MTLTexture, MTLTexture, MTLTexture)? {
-        guard let device = self.device else { return nil }
-        let lw = Int(i420.width)
-        let lh = Int(i420.height)
-        let cw = Int(i420.chromaWidth)
-        let ch = Int(i420.chromaHeight)
-        guard lw > 0, lh > 0, cw > 0, ch > 0 else { return nil }
-
-        if i420YTex == nil || i420LumaSize != (lw, lh) {
-            let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .r8Unorm,
-                width: lw,
-                height: lh,
-                mipmapped: false
-            )
-            desc.usage = .shaderRead
-            desc.storageMode = .shared
-            i420YTex = device.makeTexture(descriptor: desc)
-            i420LumaSize = (lw, lh)
-        }
-        if i420UTex == nil || i420VTex == nil || i420ChromaSize != (cw, ch) {
-            let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .r8Unorm,
-                width: cw,
-                height: ch,
-                mipmapped: false
-            )
-            desc.usage = .shaderRead
-            desc.storageMode = .shared
-            i420UTex = device.makeTexture(descriptor: desc)
-            i420VTex = device.makeTexture(descriptor: desc)
-            i420ChromaSize = (cw, ch)
-        }
-        guard let yTex = i420YTex, let uTex = i420UTex, let vTex = i420VTex else {
-            return nil
+        var yCVTex: CVMetalTexture?
+        var uvCVTex: CVMetalTexture?
+        let yStatus = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
+            textureCache,
+            pb,
+            nil,
+            .r8Unorm,
+            yWidth,
+            yHeight,
+            0,
+            &yCVTex
+        )
+        let uvStatus = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
+            textureCache,
+            pb,
+            nil,
+            .rg8Unorm,
+            uvWidth,
+            uvHeight,
+            1,
+            &uvCVTex
+        )
+        guard yStatus == kCVReturnSuccess,
+              uvStatus == kCVReturnSuccess,
+              let yCVTex,
+              let uvCVTex,
+              let yMetalTex = CVMetalTextureGetTexture(yCVTex),
+              let uvMetalTex = CVMetalTextureGetTexture(uvCVTex) else {
+            return ([], false)
         }
 
-        yTex.replace(
-            region: MTLRegionMake2D(0, 0, lw, lh),
-            mipmapLevel: 0,
-            withBytes: i420.dataY,
-            bytesPerRow: Int(i420.strideY)
+        let cropRect = Self.normalizedSourceSubRect(
+            cropX: Int(cvBuffer.cropX),
+            cropY: Int(cvBuffer.cropY),
+            cropWidth: Int(cvBuffer.cropWidth),
+            cropHeight: Int(cvBuffer.cropHeight),
+            pixelWidth: yWidth,
+            pixelHeight: yHeight
         )
-        uTex.replace(
-            region: MTLRegionMake2D(0, 0, cw, ch),
-            mipmapLevel: 0,
-            withBytes: i420.dataU,
-            bytesPerRow: Int(i420.strideU)
+        var vertices = Self.buildQuadVertices(
+            crop: crop,
+            rotationRaw: frame.rotation.rawValue,
+            sourceSubRect: cropRect
         )
-        vTex.replace(
-            region: MTLRegionMake2D(0, 0, cw, ch),
-            mipmapLevel: 0,
-            withBytes: i420.dataV,
-            bytesPerRow: Int(i420.strideV)
-        )
-        return (yTex, uTex, vTex)
+        let fullRange = (pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        var colorUniforms = Self.yuvUniforms(for: pb, fullRange: fullRange)
+
+        encoder.setRenderPipelineState(nv12Pipeline)
+        encoder.setVertexBytes(&vertices, length: MemoryLayout<VideoQuadVertex>.stride * vertices.count, index: 0)
+        encoder.setFragmentTexture(yMetalTex, index: 0)
+        encoder.setFragmentTexture(uvMetalTex, index: 1)
+        encoder.setFragmentBytes(&colorUniforms, length: MemoryLayout<YuvColorUniforms>.stride, index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        return ([yCVTex, uvCVTex], true)
     }
+
+    private func encodeSoftwareFrame(
+        frame: RTCVideoFrame,
+        crop: TouchGestureMath.MetalViewportCrop,
+        encoder: MTLRenderCommandEncoder
+    ) -> (slot: Int?, drew: Bool) {
+        guard let software = softwareUploader.textures(for: frame) else {
+            return (nil, false)
+        }
+        var vertices = Self.buildQuadVertices(
+            crop: crop,
+            rotationRaw: frame.rotation.rawValue,
+            sourceSubRect: CGRect(x: 0, y: 0, width: 1, height: 1)
+        )
+        var colorUniforms = Self.makeYuvUniforms(matrixKind: .bt709, fullRange: false)
+
+        encoder.setRenderPipelineState(i420Pipeline)
+        encoder.setVertexBytes(&vertices, length: MemoryLayout<VideoQuadVertex>.stride * vertices.count, index: 0)
+        encoder.setFragmentTexture(software.y, index: 0)
+        encoder.setFragmentTexture(software.u, index: 1)
+        encoder.setFragmentTexture(software.v, index: 2)
+        encoder.setFragmentBytes(&colorUniforms, length: MemoryLayout<YuvColorUniforms>.stride, index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        return (software.slot, true)
+    }
+
+    // MARK: - Helpers
 
     private static func displayedFrameSize(for frame: RTCVideoFrame) -> CGSize {
         let w = CGFloat(frame.width)

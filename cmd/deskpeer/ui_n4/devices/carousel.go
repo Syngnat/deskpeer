@@ -112,6 +112,11 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 			kit.IconKeycap(c, tok, favIc, act.Translate("Favorite"), 32, false, dev.Favorite, reduceMotion, func() {
 				act.ToggleFavoriteDevice(dev.ID)
 			})
+			if !dev.IsLocal && dev.Controllable && !dev.IsWoLRelay {
+				kit.IconKeycap(c, tok, icons.PortForward, act.Translate("Port forwarding"), 32, false, dev.ActivePortForwards > 0, reduceMotion, func() {
+					act.PortForward.OpenForDevice(dev.ID)
+				})
+			}
 			if dev.Controllable && !dev.Online && dev.WakeMAC != "" {
 				kit.IconKeycap(c, tok, icons.Power, act.Translate("Wake-on-LAN"), 32, false, false, reduceMotion, func() {
 					act.WakeDevice(dev.ID)

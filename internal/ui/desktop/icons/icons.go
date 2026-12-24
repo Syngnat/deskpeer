@@ -97,6 +97,7 @@ const (
 	ArrowLeftRight
 	Help
 	PanelRight
+	PortForward
 	maxIconSentinel
 )
 
@@ -181,6 +182,7 @@ var registry = map[Name]*ui.SVG{
 	ArrowLeftRight: wrapStrokeSVG(`<path d="M16 4l4 4-4 4"/><path d="M20 8H4"/><path d="M8 20l-4-4 4-4"/><path d="M4 16h16"/>`),
 	Help:           wrapStrokeSVG(`<circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.4a2.5 2.5 0 0 1 4.7.9c0 1.6-2.3 2.1-2.3 3.4"/><circle cx="12" cy="16.4" r="0.8" fill="currentColor" stroke="none"/>`),
 	PanelRight:     wrapStrokeSVG(`<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>`),
+	PortForward:    wrapStrokeSVG(`<circle cx="5.5" cy="7.5" r="2.2"/><circle cx="18.5" cy="16.5" r="2.2"/><path d="M7.7 7.5h7.8l-2.3-2.3"/><path d="M15.5 7.5l-2.3 2.3"/><path d="M16.3 16.5H8.5l2.3-2.3"/><path d="M8.5 16.5l2.3 2.3"/>`),
 }
 
 type FileCategory uint8
