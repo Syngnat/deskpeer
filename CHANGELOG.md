@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.1.53
+
+### 中文
+
+- **新增**：全新两层端口转发体验：在「设置 → 端口转发」集中管理本机被控权限、所有活跃隧道状态与全局端口映射模板，单台设备默认继承全局规则并支持单独开关、覆写端口、恢复默认及补充专属规则，同时自动提示跨设备本地端口冲突。
+- **优化**：端口转发全面提升为工作台一级一键直达按钮（12T、极简、N4 全主题覆盖，运行中显示活跃数量），并统一优化正/反向转发方向说明、表单填写顺序与长状态徽章显示。
+- **修复**：修复 Windows 高刷新率显示器（如 165Hz / 240Hz）在远控时容易被误判为 60Hz 以及多屏控制端被 60Hz 主屏拖累锁死 60fps 的问题，并在「会话诊断」中直观展示远端与本机刷新率。
+- **修复**：修复桌面端开发版本误提示一键更新其他设备的问题，以及弹窗与按钮切换焦点时轻微抖动变宽的界面细节。
+
+#### 技术细节
+
+- 两层端口转发存储与运行时同步（`internal/portforward/store.go`、`cmd/deskpeer/port_forward_global.go`、`port_forward_manager.go`）：升级向后兼容 v2 `StoreData`（`rules` + `global_rules` + `device_configs`），通过 `ResolveEffectiveRules` 合并全局继承、单设备覆写与专属规则；新增 `claimedPorts` 确定性跨设备活跃本地端口冲突检测，并在修改全局模板或断开隧道时自动同步所有已连接设备；12T / Minimal / N4 三套主题同步新增独立「设置 → 端口转发」菜单页、工作台一键「端口转发」按钮、单设备弹窗继承条与覆写表单。
+- 端口转发文案、徽章与焦点零偏移修复（`L-211`、`L-213`）：统一正/反向文案为「访问远端服务（本机 → 远端）」/「暴露本机服务（远端 → 本机）」及监听在前字段顺序，12T / Minimal 复合状态胶囊改用 `rawPillBadgeFull`；`internal/ui/desktop/styles/{theme_flat,palette,theme_n4}.go` 与 `internal/ui/desktop/kit/theme/{button,menu}.go` 保持焦点态 `BorderWidth` 不变并改用 `FocusVisible()` + `FocusRingColor`，彻底消除按钮焦点切换时的 `4px–8px` 宽度跳动。
+- 开发构建远程更新提示门控（`cmd/deskpeer/remote_update.go`）：新增 `isDevBuild()` 判断（`appIsDev()`、空版本、`dev` 或 `*-dev`），在开发构建下静默抑制工作台与设备卡片的一键更新其他设备提示及触发动作。
+- Windows 刷新率探测与多屏帧率上限修复（`L-212`）：`internal/capture/refresh_windows.go` 与 `refresh_windows_logic.go` 改用 `QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)` + `DisplayConfigGetDeviceInfo(GET_SOURCE_NAME)` + `EnumDisplaySettingsExW(ENUM_CURRENT_SETTINGS)` 合并探测真实刷新率，旧版 `GetDeviceCaps(VREFRESH)` 仅作最后兜底；`cmd/deskpeer/session_refresh.go` 将控制端 `localDisplayRefreshHz()` 改为全部活动本地显示器最高刷新率（带 3s 缓存），并在会话诊断 Markdown 报告及 12T / N4 实时抽屉中输出双端探测刷新率与 `requested → effective` 夹紧信息。
+
+### English
+
+- **Added**: Two-layer Port Forwarding: manage host permissions, active tunnels, and global rule templates in Settings → Port forwarding, with per-device inheritance, port overrides, and conflict alerts.
+- **Improved**: Promoted per-device Port Forwarding to a one-click Workbench button across all three desktop themes, with clearer direction wording, listen-before-target forms, and untruncated status pills.
+- **Fixed**: Fixed Windows 165Hz/240Hz displays and multi-monitor setups clamping sessions to 60 fps, and added detected host and controller refresh rates to Session Diagnostics.
+- **Fixed**: Suppressed one-click remote host update banners on desktop dev builds and eliminated button width jitter when dialog focus moves across controls.
+
+#### Technical Details
+
+- Two-layer port forwarding storage and live sync (`internal/portforward/store.go`, `cmd/deskpeer/port_forward_global.go`, `port_forward_manager.go`): added backward-compatible v2 `StoreData` (`rules`, `global_rules`, `device_configs`) with `ResolveEffectiveRules` and deterministic `claimedPorts` cross-device local-port collision detection; wired the dedicated Settings → Port forwarding category, one-click Workbench triggers, and per-device inheritance/override modal UI across 12T, Minimal, and N4.
+- Port forwarding copy, full-width badges, and zero-shift focus rings (`L-211`, `L-213`): unified forward/reverse wording to listen-to-target direction with listen-before-target form ordering and `rawPillBadgeFull` status pills; updated `internal/ui/desktop/styles/{theme_flat,palette,theme_n4}.go` and `internal/ui/desktop/kit/theme/{button,menu}.go` to keep `BorderWidth` invariant on focus and use `FocusVisible()` + paint-only `FocusRingColor`.
+- Dev-build remote update suppression (`cmd/deskpeer/remote_update.go`): added `isDevBuild()` so `dev` / `*-dev` builds suppress remote host update banners and update triggers.
+- Windows refresh-rate probing and multi-monitor FPS ceiling (`L-212`): upgraded `internal/capture/refresh_windows.go` (+ cross-platform `refresh_windows_logic.go`) to combine `QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)` + `DisplayConfigGetDeviceInfo(GET_SOURCE_NAME)` with `EnumDisplaySettingsExW(ENUM_CURRENT_SETTINGS)` and demoted legacy `GetDeviceCaps(VREFRESH)` to last-resort fallback; updated `cmd/deskpeer/session_refresh.go` so `localDisplayRefreshHz()` uses the highest active local monitor refresh rate (cached 3s TTL) and surfaces host/controller refresh rates plus requested-vs-effective FPS in both Markdown diagnostics and 12T/N4 live drawers.
+
 ## 0.1.52
 
 ### 中文

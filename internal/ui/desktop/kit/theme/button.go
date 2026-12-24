@@ -95,7 +95,7 @@ func Button(c *ui.Context, st styles.ThemeStyle, label string, variant ButtonVar
 	}
 	btn = st.ApplySurface(btn, surfaceRole, styles.SurfaceState{
 		Hovered: btn.Hovered() && !opts.Disabled && !opts.NoHoverSurface,
-		Focused: btn.Focused(),
+		Focused: btn.FocusVisible(),
 		Pressed: btn.Pressed() && !opts.Disabled && !opts.NoPressedSurface,
 	})
 	if opts.Background != (ui.Color{}) {

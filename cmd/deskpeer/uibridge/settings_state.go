@@ -28,7 +28,7 @@ type TURNNodeItem struct {
 }
 
 type SettingsState struct {
-	Category         int // 0=Appearance, 1=Shortcuts, 2=Network, 3=Security
+	Category         int // 0=Appearance, 1=Shortcuts, 2=Network, 3=Security, 4=PortForwarding
 	ShowMacPermsPage bool
 	IsDarwin         bool
 	IsWindows        bool
@@ -83,6 +83,7 @@ type SettingsState struct {
 	HostAutoUnlock              bool
 	HostPortForwardEnabled      bool
 	HostPortForwardLoopbackOnly bool
+	PortForward                 PortForwardGlobalSettingsState
 	UnlockCredConfigured        bool
 	UnlockPasswordInput     string
 	ShowUnlockPassword      bool
@@ -147,6 +148,7 @@ type SettingsActions struct {
 	SetHostAutoUnlock              func(bool)
 	SetHostPortForwardEnabled      func(bool)
 	SetHostPortForwardLoopbackOnly func(bool)
+	PortForward                    PortForwardGlobalSettingsActions
 	SetUnlockPasswordInput         func(string)
 	SetShowUnlockPassword     func(bool)
 	SaveUnlockCredential      func()
@@ -301,6 +303,7 @@ func (a SettingsActions) safe() SettingsActions {
 	out.CustomICE = out.CustomICE.safe()
 	out.UpdateProxy = out.UpdateProxy.safe()
 	out.AgentCLI = out.AgentCLI.safe()
+	out.PortForward = out.PortForward.Safe()
 	return out
 }
 

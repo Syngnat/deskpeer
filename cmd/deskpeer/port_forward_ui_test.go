@@ -116,7 +116,7 @@ func TestPortForwardModalN4RenderAndAnchorStability(t *testing.T) {
 			t.Fatalf("N4 dark=%v missing Enable immediately after saving in form; texts=%v", dark, tt.Texts())
 		}
 
-		if err := tt.Click("Reverse (Local → Remote)"); err != nil {
+		if err := tt.Click("Expose local (Remote → Local)"); err != nil {
 			t.Fatalf("N4 dark=%v click Reverse segment: %v", dark, err)
 		}
 		for frame := 0; frame <= 20; frame++ {
@@ -141,7 +141,7 @@ func TestPortForwardModalN4RenderAndAnchorStability(t *testing.T) {
 		}
 
 		// Switch back to Forward and verify anchors settle at exact baseline.
-		if err := tt.Click("Forward (Remote → Local)"); err != nil {
+		if err := tt.Click("Access remote (Local → Remote)"); err != nil {
 			t.Fatalf("N4 dark=%v click Forward segment: %v", dark, err)
 		}
 		tt.Advance(200 * time.Millisecond)
@@ -205,7 +205,7 @@ func TestPortForwardModal12TAndMinimalRenderAndAnchorStability(t *testing.T) {
 		if !ok {
 			t.Fatalf("preset=%s form missing Enable immediately after saving; texts=%v", preset, tt.Texts())
 		}
-		if err := tt.Click("Reverse (Local → Remote)"); err != nil {
+		if err := tt.Click("Expose local (Remote → Local)"); err != nil {
 			t.Fatalf("preset=%s click Reverse segment: %v", preset, err)
 		}
 		tt.Advance(250 * time.Millisecond)
@@ -219,6 +219,166 @@ func TestPortForwardModal12TAndMinimalRenderAndAnchorStability(t *testing.T) {
 		if !tt.HasText("Remote listen port") || !tt.HasText("Local target host") {
 			t.Fatalf("preset=%s Reverse form missing expected fields; texts=%v", preset, tt.Texts())
 		}
+	}
+}
+
+func TestPortForwardModalDirectionCopyFieldOrderAndFullStatusBadge(t *testing.T) {
+	isolateThemeHooksForTest(t)
+
+	for _, tc := range []struct {
+		locale            string
+		wantForwardTab    string
+		wantReverseTab    string
+		wantLocalListen   string
+		wantRemoteTarget  string
+		wantRemoteListen  string
+		wantLocalTarget   string
+		wantStatusPill    string
+		minStatusPillW    float32
+	}{
+		{
+			locale:           "en",
+			wantForwardTab:   "Access remote (Local → Remote)",
+			wantReverseTab:   "Expose local (Remote → Local)",
+			wantLocalListen:  "Local listen port",
+			wantRemoteTarget: "Remote target host",
+			wantRemoteListen: "Remote listen port",
+			wantLocalTarget:  "Local target host",
+			wantStatusPill:   "Connected · Reused session (P2P)",
+			minStatusPillW:   150,
+		},
+		{
+			locale:           "zh-Hans",
+			wantForwardTab:   "访问远端服务（本机 → 远端）",
+			wantReverseTab:   "暴露本机服务（远端 → 本机）",
+			wantLocalListen:  "本机监听端口",
+			wantRemoteTarget: "远端目标地址",
+			wantRemoteListen: "远端监听端口",
+			wantLocalTarget:  "本机目标地址",
+			wantStatusPill:   "已连接 · 复用会话通道 (P2P)",
+			minStatusPillW:   130,
+		},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			setupSettingsTestLocale(t, tc.locale)
+
+			// 1. 12T & Minimal: full non-truncated header status badge + listen-before-target field order (L-211).
+			for _, preset := range []string{"12t", PresetIDMinimal} {
+				st := uibridge.PortForwardState{
+					Open:                  true,
+					Editing:               true,
+					DeviceID:              "dev-pf-1",
+					DeviceName:            "DESKTOP-P68O8P6",
+					DeviceOnline:          true,
+					TunnelState:           pfTunnelConnected,
+					TunnelMode:            pfModeReused,
+					TransportLabel:        "P2P",
+					HostCapsKnown:         true,
+					HostEnabled:           true,
+					FormDirection:         "forward",
+					FormEnableImmediately: true,
+				}
+				a := &app{
+					client:     client.New(defaultServerURL),
+					appearance: appearanceLight,
+				}
+				a.accountPrefs.ThemePreset = preset
+				a.pfUI.open = true
+				a.pfUI.modalOwner = "main"
+				a.pfUI.deviceID = st.DeviceID
+				a.pfUI.deviceName = st.DeviceName
+				a.pfUI.editing = true
+				a.pfUI.formDirection = "forward"
+				a.pfUI.formEnableImmediately = true
+
+				view := func(c *ui.Context) {
+					p := a.resolvePalette(c, false)
+					ui.Column(c).Fill().Background(p.WindowBG).Padding(20).Gap(12).Children(func() {
+						a.renderLegacyPortForwardHeader(c, p, st, uibridge.PortForwardActions{}.Safe())
+						a.renderLegacyPortForwardForm(c, p, st, uibridge.PortForwardActions{
+							SetDirection: func(dir string) {
+								st.FormDirection = dir
+								a.pfUI.formDirection = dir
+							},
+						}.Safe())
+					})
+				}
+				tt := ui.NewTester(view, 720, 560)
+
+				pillRect, ok := tt.Find(tc.wantStatusPill)
+				if !ok {
+					t.Fatalf("preset=%s missing status pill %q; texts=%v", preset, tc.wantStatusPill, tt.Texts())
+				}
+				if pillRect.W <= tc.minStatusPillW {
+					t.Fatalf("preset=%s status pill %q truncated too narrow: got W=%.1f, want > %.1f (L-211)", preset, tc.wantStatusPill, pillRect.W, tc.minStatusPillW)
+				}
+				if !tt.HasText(tc.wantForwardTab) || !tt.HasText(tc.wantReverseTab) {
+					t.Fatalf("preset=%s missing consistent direction tabs (%q / %q); texts=%v", preset, tc.wantForwardTab, tc.wantReverseTab, tt.Texts())
+				}
+
+				localListenRect, ok1 := tt.Find(tc.wantLocalListen)
+				remoteTargetRect, ok2 := tt.Find(tc.wantRemoteTarget)
+				if !ok1 || !ok2 {
+					t.Fatalf("preset=%s missing forward fields (%q / %q); texts=%v", preset, tc.wantLocalListen, tc.wantRemoteTarget, tt.Texts())
+				}
+				if localListenRect.Y >= remoteTargetRect.Y {
+					t.Fatalf("preset=%s Forward form must place %q (Y=%.1f) above %q (Y=%.1f) to match Local→Remote (L-211)",
+						preset, tc.wantLocalListen, localListenRect.Y, tc.wantRemoteTarget, remoteTargetRect.Y)
+				}
+
+				if err := tt.Click(tc.wantReverseTab); err != nil {
+					t.Fatalf("preset=%s click reverse tab %q: %v", preset, tc.wantReverseTab, err)
+				}
+				tt.Advance(100 * time.Millisecond)
+				remoteListenRect, ok3 := tt.Find(tc.wantRemoteListen)
+				localTargetRect, ok4 := tt.Find(tc.wantLocalTarget)
+				if !ok3 || !ok4 {
+					t.Fatalf("preset=%s missing reverse fields (%q / %q); texts=%v", preset, tc.wantRemoteListen, tc.wantLocalTarget, tt.Texts())
+				}
+				if remoteListenRect.Y >= localTargetRect.Y {
+					t.Fatalf("preset=%s Reverse form must place %q (Y=%.1f) above %q (Y=%.1f) to match Remote→Local (L-211)",
+						preset, tc.wantRemoteListen, remoteListenRect.Y, tc.wantLocalTarget, localTargetRect.Y)
+				}
+			}
+
+			// 2. N4 Ceramic: consistent tabs, non-truncated pill, and listen-before-target field order.
+			tok := styles.Resolve(false, false)
+			st := uibridge.PortForwardState{
+				Open:                  true,
+				Editing:               true,
+				DeviceID:              "dev-pf-1",
+				DeviceName:            "DESKTOP-P68O8P6",
+				DeviceOnline:          true,
+				TunnelState:           "connected",
+				TunnelMode:            "reused",
+				TransportLabel:        "P2P",
+				HostCapsKnown:         true,
+				HostEnabled:           true,
+				FormDirection:         "forward",
+				FormEnableImmediately: true,
+			}
+			act := uibridge.PortForwardActions{
+				SetDirection: func(dir string) { st.FormDirection = dir },
+			}.Safe()
+			n4View := func(c *ui.Context) {
+				ui.Themed(c, styles.UITheme(tok, c.Preferences())).Fill().Background(tok.ColorCanvasBG).Children(func() {
+					portforward.RenderModal(c, tok, st, act, tr, true)
+				})
+			}
+			tt := ui.NewTester(n4View, 960, 720)
+			pillRect, ok := tt.Find(tc.wantStatusPill)
+			if !ok || pillRect.W <= tc.minStatusPillW {
+				t.Fatalf("N4 status pill %q missing or truncated (ok=%v W=%.1f want>%.1f)", tc.wantStatusPill, ok, pillRect.W, tc.minStatusPillW)
+			}
+			if !tt.HasText(tc.wantForwardTab) || !tt.HasText(tc.wantReverseTab) {
+				t.Fatalf("N4 missing consistent direction tabs (%q / %q); texts=%v", tc.wantForwardTab, tc.wantReverseTab, tt.Texts())
+			}
+			localListenRect, ok1 := tt.Find(tc.wantLocalListen)
+			remoteTargetRect, ok2 := tt.Find(tc.wantRemoteTarget)
+			if !ok1 || !ok2 || localListenRect.Y >= remoteTargetRect.Y {
+				t.Fatalf("N4 Forward form must place %q (Y=%.1f) above %q (Y=%.1f)", tc.wantLocalListen, localListenRect.Y, tc.wantRemoteTarget, remoteTargetRect.Y)
+			}
+		})
 	}
 }
 
@@ -502,21 +662,25 @@ func TestPortForwardModalOwnerIsolationAcrossMainAndSessionWindows(t *testing.T)
 func TestPortForwardHostSettingsVisibleOutsideWindows(t *testing.T) {
 	setupSettingsTestLocale(t, "en")
 	isolateThemeHooksForTest(t)
+	t.Setenv("DESKPEER_PORT_FORWARDS_PATH", filepath.Join(t.TempDir(), "port-forwards.json"))
 	origOS := currentSettingsOS
 	t.Cleanup(func() { currentSettingsOS = origOS })
 	currentSettingsOS = func() string { return "darwin" }
 
-	for _, preset := range []string{"12t", PresetIDMinimal} {
+	for _, preset := range []string{"12t", PresetIDMinimal, PresetIDN4} {
 		a := newSettingsTestApp(appearanceLight)
 		a.accountPrefs.ThemePreset = preset
-		a.settingsCategory = settingsCatSecurity
+		a.settingsCategory = settingsCatPortForward
 		tt := ui.NewTester(a.view, 1280, 800)
 		for _, want := range []string{
+			"Host Port Forwarding Permissions",
 			"Allow port forwarding on this PC",
 			"Restrict port forwarding to 127.0.0.1 only",
+			"Active Port Forwarding Tunnels",
+			"Global Mapping Rules",
 		} {
 			if !tt.HasText(want) {
-				t.Fatalf("preset=%s missing cross-platform host setting %q; texts=%v", preset, want, tt.Texts())
+				t.Fatalf("preset=%s missing cross-platform Port Forwarding setting %q; texts=%v", preset, want, tt.Texts())
 			}
 		}
 		if tt.HasText("DeskPeer System Service") {

@@ -176,7 +176,7 @@ func ApplySurface(el ui.Element, t Tokens, kind SurfaceKind, hovered, focused bo
 			border = t.ChamferHoverCard.Gradient.Stops[0].Color
 		}
 		if focused {
-			return el.Background(bg).Border(2, t.ColorFocusRingSolid)
+			return el.Background(bg).Border(1, t.ColorFocusRingSolid).FocusRingColor(t.ColorFocusRingSolid)
 		}
 		return el.Background(bg).Border(1, border)
 	case SurfaceGroove:
@@ -187,7 +187,7 @@ func ApplySurface(el ui.Element, t Tokens, kind SurfaceKind, hovered, focused bo
 		}
 		el = el.Background(bg)
 		if focused {
-			return el.Border(2, t.ColorFocusRingSolid)
+			return el.Border(1, t.ColorFocusRingSolid).FocusRingColor(t.ColorFocusRingSolid)
 		}
 		return ApplyShadows(el.Border(1, border), t.ShadowGrooveInset)
 	case SurfaceKeycap:
@@ -199,13 +199,13 @@ func ApplySurface(el ui.Element, t Tokens, kind SurfaceKind, hovered, focused bo
 		}
 		el = el.Background(bg)
 		if focused {
-			return el.Border(2, t.ColorFocusRingSolid)
+			return el.Border(1, t.ColorFocusRingSolid).FocusRingColor(t.ColorFocusRingSolid)
 		}
 		return el.Border(1, border)
 	case SurfaceThumb:
 		el = el.Background(t.SurfaceActiveThumb.From)
 		if focused {
-			return el.Border(2, t.ColorFocusRingSolid)
+			return el.Border(1, t.ColorFocusRingSolid).FocusRingColor(t.ColorFocusRingSolid)
 		}
 		return ApplyShadows(el.Border(1, t.ColorDivider), t.ShadowThumbElevation)
 	case SurfaceStage:
@@ -240,7 +240,7 @@ func ApplySurface(el ui.Element, t Tokens, kind SurfaceKind, hovered, focused bo
 
 	el = el.LinearGradient(grad)
 	if focused {
-		el = el.Border(2, t.ColorFocusRingSolid)
+		el = el.Border(1, t.ColorFocusRingSolid).FocusRingColor(t.ColorFocusRingSolid)
 	} else {
 		if hovered && kind != SurfacePrimary {
 			chamfer = t.ChamferHoverCard

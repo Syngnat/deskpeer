@@ -153,6 +153,47 @@ func (a *app) renderLegacyWorkbenchActionDock(c *ui.Context, p palette, device c
 		}
 	}
 
+	renderPortForwardBtn := func() {
+		if !isRemoteControllableDevice(device) || isMobilePlatform(device.Platform) || a.isLocalDevice(device) {
+			return
+		}
+		activeCount := a.portForwardManagerIfCreated().activeRuleCountForDevice(device.ID)
+		pfLabel := tr("Port forwarding")
+		if activeCount > 0 {
+			pfLabel = fmt.Sprintf("%s (%d)", pfLabel, activeCount)
+		}
+		bg := p.CardBG
+		border := p.Border
+		fg := p.Text
+		if activeCount > 0 {
+			bg = p.AccentSoft
+			border = p.AccentSoftBorder
+			fg = p.AccentOnSurface
+		}
+		pfBtn := ui.ButtonBase(c).
+			Label(tr("Port forwarding")).
+			Height(34).
+			Padding(0, 10).
+			Radius(7).
+			Center().
+			Shrink(0).
+			Background(bg).
+			Border(1, border)
+		if pfBtn.Hovered() && activeCount == 0 {
+			pfBtn.Background(p.SurfaceSubtle)
+		}
+		apply12TButtonMotion(c, pfBtn, false)
+		pfBtn.Children(func() {
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icons.SVG(icons.PortForward)).Size(13, 13).TextColor(fg)
+				ui.Text(c, pfLabel).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine()
+			})
+		})
+		if pfBtn.Clicked() {
+			a.openPortForwardModal(device)
+		}
+	}
+
 	renderDetailsBtn := func() {
 		secondaryButton(c, p, "Device details", serverSVG, false, func() {
 			a.selected = device.ID
@@ -160,14 +201,16 @@ func (a *app) renderLegacyWorkbenchActionDock(c *ui.Context, p palette, device c
 		}).Height(34).PaddingX(10).Shrink(0)
 	}
 
-	// Wide window (>=1180px): single clean 52px primary row.
-	// Narrow window (<1180px, e.g. 1060px): tidy 2-row layout so all labels stay unclipped in ZH & EN.
+	// Wide window (>=1240px): single clean 52px primary row.
+	// Narrow window (<1240px, e.g. 1060px): tidy 2-row layout so all 4 mode tabs,
+	// 1-click Port forwarding button, and primary CTA stay unclipped in ZH & EN (L-027).
 	winW, _ := c.Size()
-	if winW == 0 || winW >= 1180 {
+	if winW == 0 || winW >= 1240 {
 		ui.Row(c).WidthPercent(100).Height(52).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
 			craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
 			ui.Box(c).Grow(1)
 			renderOptionsBtn()
+			renderPortForwardBtn()
 			renderDetailsBtn()
 			a.renderLegacyWorkbenchConnectControls(c, p, device, actionW)
 		})
@@ -182,6 +225,7 @@ func (a *app) renderLegacyWorkbenchActionDock(c *ui.Context, p palette, device c
 	ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 	ui.Row(c).WidthPercent(100).Height(44).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
 		renderDetailsBtn()
+		renderPortForwardBtn()
 		ui.Box(c).Grow(1)
 		a.renderLegacyWorkbenchConnectControls(c, p, device, actionW)
 	})

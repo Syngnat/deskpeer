@@ -11,6 +11,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/autostart"
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
@@ -19,6 +20,7 @@ const (
 	settingsCatShortcuts             // Shortcuts & Keyboard
 	settingsCatNetwork               // Network & Window
 	settingsCatSecurity              // Security & Host
+	settingsCatPortForward           // Port forwarding
 	settingsCatMacPermissions        // macOS permissions (darwin only)
 )
 
@@ -40,6 +42,7 @@ var settingsCategoryList = []settingsCategoryMeta{
 	{settingsCatShortcuts, "Shortcuts & Keyboard", "Customize remote session hotkeys, cross-OS key mapping, and local interception.", keyboardSVG},
 	{settingsCatNetwork, "Network & Window", "Configure signaling server, custom relay, update proxy, and tray behavior.", serverSVG},
 	{settingsCatSecurity, "Security & Host", "Manage node identity key, unattended PIN, privacy blackout, and startup options.", shieldSVG},
+	{settingsCatPortForward, "Port forwarding", "Manage host forwarding permissions, active tunnels, and global mapping rules.", icons.SVG(icons.PortForward)},
 	{settingsCatMacPermissions, "macOS permissions", "Check and authorize Screen Recording, Accessibility, Input Monitoring, and Full Disk Access.", shieldSVG},
 }
 
@@ -47,7 +50,7 @@ func normalizeSettingsCategory(cat int) int {
 	if cat == settingsCatMacPermissions && isDarwinSettings() {
 		return settingsCatMacPermissions
 	}
-	if cat < settingsCatAppearance || cat > settingsCatSecurity {
+	if cat < settingsCatAppearance || cat > settingsCatPortForward {
 		return settingsCatAppearance
 	}
 	return cat
@@ -67,6 +70,7 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 	}
 
 	cat := normalizeSettingsCategory(a.settingsCategory)
+	a.pfGlobalUI.settingsOpenAtomic.Store(cat == settingsCatPortForward)
 	autoBitrateMbps := a.effectiveAutoBitrateMbps()
 
 	autoStatus, autoErr := a.autostartSnapshot()
@@ -103,6 +107,8 @@ func (a *app) settingsSidebar(c *ui.Context, p palette, activeCat int, fp string
 		secMeta = tr("Enabled")
 		secTone = badgeSuccess
 	}
+
+	pfMeta, pfTone := a.portForwardSidebarMeta()
 
 	ui.Column(c).
 		Width(240).HeightPercent(100).Shrink(0).
@@ -149,6 +155,15 @@ func (a *app) settingsSidebar(c *ui.Context, p palette, activeCat int, fp string
 							a.recordingShortcutID = ""
 							a.shortcutEditErr = ""
 							a.refreshHostShellOptions()
+						})
+						settingsNavItem(c, p, icons.SVG(icons.PortForward), "Port forwarding", pfMeta, pfTone, activeCat == settingsCatPortForward, func() {
+							a.settingsCategory = settingsCatPortForward
+							a.recordingShortcutID = ""
+							a.shortcutEditErr = ""
+							a.pfGlobalUI.settingsOpenAtomic.Store(true)
+							if mgr := a.portForwardManagerIfCreated(); mgr != nil && len(mgr.activeTunnelOverviews()) > 0 {
+								mgr.startMetricsPoller()
+							}
 						})
 						if isDarwinSettings() {
 							permMeta, permTone := a.macPermissionSidebarMeta()
@@ -301,7 +316,7 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, autoBitrateM
 				motion.ApplyTextSwap(tText(c, meta.title).FontSize(18).FontWeight(700).TextColor(p.Text), rm)
 				motion.ApplyTextSwap(tText(c, meta.subtitle).FontSize(11.5).TextColor(p.TextMuted), rm)
 			})
-			if cat != settingsCatMacPermissions {
+			if cat != settingsCatMacPermissions && cat != settingsCatPortForward {
 				ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
 					secondaryButton(c, p, "Reset Defaults", refreshSVG, false, func() {
 						if cat == settingsCatShortcuts {
@@ -337,6 +352,8 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, autoBitrateM
 					a.settingsNetworkPanel(c, p)
 				case settingsCatSecurity:
 					a.settingsSecurityPanel(c, p, fp, autoStatus, autoErr, autostartOn)
+				case settingsCatPortForward:
+					a.settingsPortForwardPanel(c, p)
 				case settingsCatMacPermissions:
 					a.settingsMacPermissionsPanel(c, p)
 				default:

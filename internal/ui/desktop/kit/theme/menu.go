@@ -37,8 +37,8 @@ func MenuRow(c *ui.Context, st styles.ThemeStyle, opts MenuRowOpts) {
 		fg = st.Color(styles.ColorTextPrimary)
 		btn = st.ApplySurface(btn, styles.RoleListRow, styles.SurfaceState{Hovered: true})
 	}
-	if btn.Focused() {
-		btn.Border(2, st.Color(styles.ColorFocusRing))
+	if btn.FocusVisible() {
+		btn.FocusRingColor(st.Color(styles.ColorFocusRing))
 	}
 	btn.Children(func() {
 		if opts.Active && opts.ShowThumb {

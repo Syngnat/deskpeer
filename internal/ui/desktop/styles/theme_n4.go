@@ -162,13 +162,13 @@ func (t n4Theme) ApplySurface(el ui.Element, role SurfaceRole, state SurfaceStat
 	case RoleDanger:
 		tp := ResolveTone(t.tok, ToneDanger)
 		if state.Focused {
-			return el.Background(tp.BG).Border(2, t.tok.ColorFocusRingSolid)
+			return el.Background(tp.BG).Border(1, t.tok.ColorFocusRingSolid).FocusRingColor(t.tok.ColorFocusRingSolid)
 		}
 		return el.Background(tp.BG).Border(1, tp.Border)
 	case RoleDangerSolid:
 		tp := ResolveTone(t.tok, ToneDanger)
 		if state.Focused {
-			return el.Background(t.tok.ColorDanger).Border(2, t.tok.ColorFocusRingSolid)
+			return el.Background(t.tok.ColorDanger).Border(1, t.tok.ColorFocusRingSolid).FocusRingColor(t.tok.ColorFocusRingSolid)
 		}
 		return el.Background(t.tok.ColorDanger).Border(1, tp.Border)
 	case RoleCard:

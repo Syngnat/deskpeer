@@ -79,7 +79,7 @@ func (a *app) renderLegacyPortForwardHeader(c *ui.Context, p palette, st uibridg
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, tr("Port forwarding")).FontSize(16).FontWeight(700).TextColor(p.Text).SingleLine()
 				pillLbl, pillTone := legacyPortForwardTunnelBadge(st)
-				rawPillBadge(c, p, pillLbl, pillTone)
+				rawPillBadgeFull(c, p, pillLbl, pillTone)
 			})
 			sub := st.DeviceName
 			if st.HostCapsKnown && st.HostLoopbackOnly {
@@ -122,7 +122,7 @@ func (a *app) renderLegacyPortForwardBanner(c *ui.Context, p palette, st uibridg
 		ui.Row(c).WidthPercent(100).Padding(9, 12).Radius(9).Gap(8).AlignItems(ui.Center).
 			Background(p.WarningSoft).Border(1, p.WarningBorder).Children(func() {
 			ui.Icon(c, alertSVG).Size(15, 15).TextColor(p.Warning).Shrink(0)
-			ui.Text(c, tr("Port forwarding disabled on remote host")+" — "+tr("Enable port forwarding in Settings → Security on the remote device.")).
+			ui.Text(c, tr("Port forwarding disabled on remote host")+" — "+tr("Enable port forwarding in Settings → Port forwarding on the remote device.")).
 				FontSize(12).TextColor(p.Text).Grow(1)
 		})
 		return
@@ -141,27 +141,47 @@ func (a *app) renderLegacyPortForwardBanner(c *ui.Context, p palette, st uibridg
 }
 
 func (a *app) renderLegacyPortForwardList(c *ui.Context, p palette, st uibridge.PortForwardState, act uibridge.PortForwardActions) {
-	if len(st.Rules) == 0 {
-		ui.Column(c).Fill().Center().Gap(10).Padding(24).Children(func() {
-			ui.Icon(c, icons.SVG(icons.PortForward)).Size(32, 32).TextColor(p.TextMuted)
-			tText(c, "No port forwarding rules yet").FontSize(14).FontWeight(700).TextColor(p.Text)
-			tText(c, "Map remote TCP services (MySQL, SSH, NAS, Web UI) to local ports, or expose local services to the remote machine.").
-				FontSize(12).TextColor(p.TextMuted).MaxWidth(440).LineHeight(1.45)
-			primaryButton(c, p, "Add first mapping", icons.SVG(icons.Plus), false, act.StartNew).Height(34)
+	ui.Column(c).Fill().Gap(10).Children(func() {
+		a.renderLegacyPortForwardInheritanceBar(c, p, st, act)
+		if len(st.Rules) == 0 {
+			ui.Column(c).WidthPercent(100).Grow(1).Center().Gap(10).Padding(20).Children(func() {
+				ui.Icon(c, icons.SVG(icons.PortForward)).Size(32, 32).TextColor(p.TextMuted)
+				tText(c, "No port forwarding rules yet").FontSize(14).FontWeight(700).TextColor(p.Text)
+				tText(c, "Map remote TCP services (MySQL, SSH, NAS, Web UI) to local ports, or expose local services to the remote machine.").
+					FontSize(12).TextColor(p.TextMuted).MaxWidth(440).LineHeight(1.45)
+				primaryButton(c, p, "Add first mapping", icons.SVG(icons.Plus), false, act.StartNew).Height(34)
+			})
+			return
+		}
+		ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Children(func() {
+			ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+				for _, item := range st.Rules {
+					a.renderLegacyPortForwardRow(c, p, item, act)
+				}
+			})
 		})
-		return
+	})
+}
+
+func (a *app) renderLegacyPortForwardInheritanceBar(c *ui.Context, p palette, st uibridge.PortForwardState, act uibridge.PortForwardActions) {
+	sub := tr("No global rules configured yet")
+	if st.GlobalRuleCount > 0 {
+		sub = trf("%d global templates available", st.GlobalRuleCount)
 	}
-	ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
-			for _, item := range st.Rules {
-				a.renderLegacyPortForwardRow(c, p, item, act)
-			}
+	ui.Row(c).WidthPercent(100).Padding(8, 12).Radius(10).Gap(10).AlignItems(ui.Center).Shrink(0).
+		Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			tText(c, "Inherit global rules").FontSize(12.5).FontWeight(650).TextColor(p.Text).SingleLine()
+			ui.Text(c, sub).FontSize(11).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
 		})
+		secondaryButton(c, p, "Global rules", settingsSVG, false, act.OpenGlobalSettings).Height(28)
+		compactToggleSwitch(c, p, tr("Inherit global rules"), st.InheritGlobal, false, act.SetInheritGlobal)
 	})
 }
 
 func (a *app) renderLegacyPortForwardRow(c *ui.Context, p palette, item uibridge.PortForwardRuleItem, act uibridge.PortForwardActions) {
 	ruleID := item.ID
+	globalID := item.GlobalRuleID
 	ui.Column(c).WidthPercent(100).Padding(11, 13).Gap(7).Radius(11).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
 			dirLbl := tr("Forward L→R")
@@ -170,11 +190,17 @@ func (a *app) renderLegacyPortForwardRow(c *ui.Context, p palette, item uibridge
 				dirLbl = tr("Reverse R→L")
 				dirTone = badgeNeutral
 			}
-			rawPillBadge(c, p, dirLbl, dirTone)
+			rawPillBadgeFull(c, p, dirLbl, dirTone)
+			if item.IsGlobal {
+				rawPillBadgeFull(c, p, tr("Inherited"), badgeNeutral)
+				if item.Overridden {
+					rawPillBadgeFull(c, p, tr("Overridden"), badgeAccent)
+				}
+			}
 			ui.Text(c, item.Name).FontSize(13).FontWeight(700).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
 
 			stLbl, stTone := legacyPortForwardRuleBadge(item)
-			rawPillBadge(c, p, stLbl, stTone)
+			rawPillBadgeFull(c, p, stLbl, stTone)
 
 			copyIc := copySVG
 			copyLbl := "Copy access address"
@@ -183,8 +209,18 @@ func (a *app) renderLegacyPortForwardRow(c *ui.Context, p palette, item uibridge
 				copyLbl = "Copied"
 			}
 			headerIconButton(c, p, copyIc, copyLbl, func() { act.CopyAddr(ruleID) })
-			headerIconButton(c, p, icons.SVG(icons.Edit), "Edit", func() { act.StartEdit(ruleID) })
-			headerIconButton(c, p, icons.SVG(icons.Trash), "Delete", func() { act.DeleteRule(ruleID) })
+			editLbl := "Edit"
+			if item.IsGlobal {
+				editLbl = "Override for this device"
+			}
+			headerIconButton(c, p, icons.SVG(icons.Edit), editLbl, func() { act.StartEdit(ruleID) })
+			if item.IsGlobal {
+				if item.Overridden {
+					headerIconButton(c, p, refreshSVG, "Reset to global", func() { act.ResetGlobalOverride(globalID) })
+				}
+			} else {
+				headerIconButton(c, p, icons.SVG(icons.Trash), "Delete", func() { act.DeleteRule(ruleID) })
+			}
 			compactToggleSwitch(c, p, item.Name, item.Enabled, false, func(next bool) {
 				act.ToggleRule(ruleID, next)
 			})
@@ -235,38 +271,74 @@ func (a *app) renderLegacyPortForwardForm(c *ui.Context, p palette, st uibridge.
 	ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
 			title := "New port forwarding rule"
-			if st.EditingID != "" {
+			if st.EditingGlobalOverride {
+				title = "Override global rule (this device only)"
+			} else if st.EditingID != "" {
 				title = "Edit port forwarding rule"
 			}
 			tText(c, title).FontSize(14).FontWeight(700).TextColor(p.Text)
 
-			if craftedSegmentedFull(c, p, &dirIdx, tr("Direction"), "Forward (Remote → Local)", "Reverse (Local → Remote)") {
-				if dirIdx == 1 {
-					act.SetDirection("reverse")
-				} else {
-					act.SetDirection("forward")
+			if st.EditingGlobalOverride {
+				ui.Column(c).WidthPercent(100).Padding(9, 12).Radius(9).Gap(5).
+					Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
+					ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+						dirText := tr("Access remote (Local → Remote)")
+						dirTone := badgeAccent
+						if isReverse {
+							dirText = tr("Expose local (Remote → Local)")
+							dirTone = badgeNeutral
+						}
+						rawPillBadgeFull(c, p, dirText, dirTone)
+						ui.Text(c, st.FormName).FontSize(13).FontWeight(700).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
+					})
+					tText(c, "Changes here only apply to this device and will not modify the global template.").
+						FontSize(11.5).TextColor(p.TextMuted).LineHeight(1.35)
+				})
+			} else {
+				if craftedSegmentedFull(c, p, &dirIdx, tr("Direction"), "Access remote (Local → Remote)", "Expose local (Remote → Local)") {
+					if dirIdx == 1 {
+						act.SetDirection("reverse")
+					} else {
+						act.SetDirection("forward")
+					}
 				}
-			}
 
-			// Reserve fixed 2-line box height so Forward <-> Reverse toggle stays anchor-stable (L-028).
-			hint := tr("Listen on a local port and forward TCP traffic to a service reachable from the remote host (e.g. remote MySQL, NAS, Web UI).")
-			if isReverse {
-				hint = tr("Listen on a port on the remote host and forward incoming TCP connections back to a service running on your local computer.")
-			}
-			ui.Box(c).WidthPercent(100).MinHeight(38).Children(func() {
-				ui.Text(c, hint).FontSize(12).TextColor(p.TextMuted).LineHeight(1.4)
-			})
+				// Reserve fixed 2-line box height so Forward <-> Reverse toggle stays anchor-stable (L-028).
+				hint := tr("Listen on a local port and forward TCP traffic to a service reachable from the remote host (e.g. remote MySQL, NAS, Web UI).")
+				if isReverse {
+					hint = tr("Listen on a port on the remote host and forward incoming TCP connections back to a service running on your local computer.")
+				}
+				ui.Box(c).WidthPercent(100).MinHeight(38).Children(func() {
+					ui.Text(c, hint).FontSize(12).TextColor(p.TextMuted).LineHeight(1.4)
+				})
 
-			textInputField(c, p, &a.pfUI.formName, textInputOptions{
-				Label:       "Rule name",
-				Placeholder: "e.g. Office MySQL / Home NAS / Local Dev Server",
-				Icon:        icons.SVG(icons.Edit),
-				Height:      36,
-				OnSubmit:    act.SubmitForm,
-				OnChange:    func() { a.pfUI.formErr = "" },
-			})
+				textInputField(c, p, &a.pfUI.formName, textInputOptions{
+					Label:       "Rule name",
+					Placeholder: "e.g. Office MySQL / Home NAS / Local Dev Server",
+					Icon:        icons.SVG(icons.Edit),
+					Height:      36,
+					OnSubmit:    act.SubmitForm,
+					OnChange:    func() { a.pfUI.formErr = "" },
+				})
+			}
 
 			if !isReverse {
+				ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.End).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+						tText(c, "Local listen port").FontSize(12).FontWeight(600).TextColor(p.TextMuted)
+						textInputField(c, p, &a.pfUI.formLocalPort, textInputOptions{
+							Label:       "Local listen port",
+							Placeholder: "13306",
+							Height:      36,
+							OnSubmit:    act.SubmitForm,
+							OnChange:    func() { a.pfUI.formErr = "" },
+						})
+					})
+					ui.Box(c).Grow(2).MinWidth(0).Children(func() {
+						lan := a.pfUI.formLocalExposeLAN
+						compactToggleRow(c, p, "Allow local LAN access (0.0.0.0)", "Off binds 127.0.0.1 only (recommended).", &lan, act.SetLocalExposeLAN)
+					})
+				})
 				ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
 					ui.Column(c).Grow(2).MinWidth(0).Gap(4).Children(func() {
 						tText(c, "Remote target host").FontSize(12).FontWeight(600).TextColor(p.TextMuted)
@@ -288,22 +360,6 @@ func (a *app) renderLegacyPortForwardForm(c *ui.Context, p palette, st uibridge.
 							OnSubmit:    act.SubmitForm,
 							OnChange:    func() { a.pfUI.formErr = "" },
 						})
-					})
-				})
-				ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.End).Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-						tText(c, "Local listen port").FontSize(12).FontWeight(600).TextColor(p.TextMuted)
-						textInputField(c, p, &a.pfUI.formLocalPort, textInputOptions{
-							Label:       "Local listen port",
-							Placeholder: "13306",
-							Height:      36,
-							OnSubmit:    act.SubmitForm,
-							OnChange:    func() { a.pfUI.formErr = "" },
-						})
-					})
-					ui.Box(c).Grow(2).MinWidth(0).Children(func() {
-						lan := a.pfUI.formLocalExposeLAN
-						compactToggleRow(c, p, "Allow local LAN access (0.0.0.0)", "Off binds 127.0.0.1 only (recommended).", &lan, act.SetLocalExposeLAN)
 					})
 				})
 			} else {
@@ -354,16 +410,29 @@ func (a *app) renderLegacyPortForwardForm(c *ui.Context, p palette, st uibridge.
 			}
 
 			enableNow := a.pfUI.formEnableImmediately
-			compactToggleRow(c, p, "Enable immediately after saving", "Start forwarding right away as soon as the tunnel is connected.", &enableNow, act.SetEnableImmediately)
+			enableTitle := "Enable immediately after saving"
+			if st.EditingGlobalOverride {
+				enableTitle = "Enable on this device"
+			}
+			compactToggleRow(c, p, enableTitle, "Start forwarding right away as soon as the tunnel is connected.", &enableNow, act.SetEnableImmediately)
 
 			if st.FormErr != "" {
 				ui.Text(c, st.FormErr).FontSize(12).TextColor(p.Danger)
 			}
 
-			ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
+			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+				if st.EditingGlobalOverride && st.EditingGlobalRuleID != "" {
+					gid := st.EditingGlobalRuleID
+					secondaryButton(c, p, "Reset to global", refreshSVG, false, func() {
+						act.ResetGlobalOverride(gid)
+					}).Height(34)
+				}
+				ui.Box(c).Grow(1)
 				secondaryButton(c, p, "Cancel", nil, false, act.CancelEdit).Height(34)
 				saveLbl := "Save rule"
-				if a.pfUI.formEnableImmediately {
+				if st.EditingGlobalOverride {
+					saveLbl = "Save override"
+				} else if a.pfUI.formEnableImmediately {
 					saveLbl = "Save & enable"
 				}
 				primaryButton(c, p, saveLbl, checkSVG, false, act.SubmitForm).Height(34)

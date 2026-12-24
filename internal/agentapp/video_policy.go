@@ -24,14 +24,26 @@ func snapMonitorRefreshRate(refreshHz int) int {
 	switch refreshHz {
 	case 59:
 		return 60
+	case 74:
+		return 75
+	case 99:
+		return 100
 	case 119:
 		return 120
 	case 143:
 		return 144
 	case 164:
 		return 165
+	case 179:
+		return 180
 	case 239:
 		return 240
+	case 299:
+		return 300
+	case 359:
+		return 360
+	case 479:
+		return 480
 	default:
 		return refreshHz
 	}

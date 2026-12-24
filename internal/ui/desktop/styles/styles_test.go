@@ -142,3 +142,43 @@ func TestN4TokensObeyVisualQualityRules(t *testing.T) {
 		}
 	}
 }
+
+func TestApplySurfaceFocusDoesNotShiftButtonWidth(t *testing.T) {
+	themes := []ThemeStyle{
+		TwelveTTheme(false, false),
+		TwelveTTheme(true, false),
+		MinimalTheme(false, false),
+		MinimalTheme(true, false),
+		N4Theme(Resolve(false, false)),
+		N4Theme(Resolve(true, false)),
+	}
+	roles := []SurfaceRole{RolePrimary, RoleSecondary, RoleKeycap, RoleDanger, RoleDangerSolid, RoleListRow, RoleGroove}
+	for _, st := range themes {
+		for _, role := range roles {
+			measure := func(focused bool) ui.Rect {
+				var rect ui.Rect
+				tt := ui.NewTester(func(c *ui.Context) {
+					ui.Row(c).Width(400).Height(100).AlignItems(ui.Center).Children(func() {
+						btn := ui.ButtonBase(c).Label("Add").Height(32).Padding(0, 16).Radius(8).Center().Shrink(0)
+						btn = st.ApplySurface(btn, role, SurfaceState{Focused: focused})
+						btn.Children(func() {
+							ui.Text(c, "Add mapping").FontSize(12.5).FontWeight(600).SingleLine()
+						})
+					})
+				}, 400, 100)
+				r, ok := tt.Find("Add")
+				if !ok {
+					t.Fatalf("%s role=%d focused=%v: button not found", st.ID(), role, focused)
+				}
+				rect = r
+				return rect
+			}
+			idle := measure(false)
+			foc := measure(true)
+			if math.Abs(float64(foc.W-idle.W)) > 0.01 || math.Abs(float64(foc.H-idle.H)) > 0.01 {
+				t.Errorf("%s dark=%v role=%d focus shifted button size from %.2fx%.2f to %.2fx%.2f (L-028)",
+					st.ID(), st.Dark(), role, idle.W, idle.H, foc.W, foc.H)
+			}
+		}
+	}
+}

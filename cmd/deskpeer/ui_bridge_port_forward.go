@@ -17,6 +17,8 @@ func (a *app) buildBridgePortForwardState() uibridge.PortForwardState {
 		DevicePlatform:        a.pfUI.devicePlatform,
 		Editing:               a.pfUI.editing,
 		EditingID:             a.pfUI.editingID,
+		EditingGlobalOverride: a.pfUI.editingGlobalOverride,
+		EditingGlobalRuleID:   a.pfUI.editingGlobalRuleID,
 		FormName:              a.pfUI.formName,
 		FormDirection:         portforward.NormalizeDirection(a.pfUI.formDirection),
 		FormLocalHost:         a.pfUI.formLocalHost,
@@ -52,13 +54,21 @@ func (a *app) buildBridgePortForwardState() uibridge.PortForwardState {
 	st.HostAllowReverseLAN = snap.HostCaps.AllowReverseLAN
 	st.ActiveRuleCount = snap.ActiveRules
 	st.ActiveConnCount = snap.ActiveConns
+	st.InheritGlobal = mgr.deviceInheritGlobal(a.pfUI.deviceID)
+	st.GlobalRuleCount = len(mgr.globalRulesSnapshot())
 
-	rules := mgr.rulesForDevice(a.pfUI.deviceID)
-	items := make([]uibridge.PortForwardRuleItem, 0, len(rules))
-	for _, r := range rules {
+	effective := mgr.effectiveRulesForDevice(a.pfUI.deviceID)
+	items := make([]uibridge.PortForwardRuleItem, 0, len(effective))
+	for _, er := range effective {
+		r := er.Rule
 		rt := snap.RuleStats[r.ID]
+		conflictErr := mgr.deviceConflictForRule(a.pfUI.deviceID, r.ID)
 		state := rt.State
-		if state == "" {
+		errText := rt.Error
+		if conflictErr != "" {
+			state = portforward.RuleStateError
+			errText = conflictErr
+		} else if state == "" {
 			if r.Enabled && snap.State == pfTunnelConnecting {
 				state = portforward.RuleStatePending
 			} else {
@@ -74,9 +84,12 @@ func (a *app) buildBridgePortForwardState() uibridge.PortForwardState {
 			RemoteHost:    r.RemoteHost,
 			RemotePort:    r.RemotePort,
 			Enabled:       r.Enabled,
+			IsGlobal:      er.IsGlobal,
+			GlobalRuleID:  er.GlobalRuleID,
+			Overridden:    er.Overridden,
 			State:         state,
 			BoundAddr:     rt.BoundAddr,
-			ErrorText:     rt.Error,
+			ErrorText:     errText,
 			ActiveConns:   rt.ActiveConns,
 			TotalConns:    rt.TotalConns,
 			BytesSentText: formatPortForwardBytes(rt.BytesSent),
@@ -91,9 +104,9 @@ func (a *app) buildBridgePortForwardState() uibridge.PortForwardState {
 
 func (a *app) buildBridgePortForwardActions() uibridge.PortForwardActions {
 	findRule := func(ruleID string) (portforward.Rule, bool) {
-		for _, r := range a.ensurePortForwardManager().rulesForDevice(a.pfUI.deviceID) {
-			if r.ID == ruleID {
-				return r, true
+		for _, er := range a.ensurePortForwardManager().effectiveRulesForDevice(a.pfUI.deviceID) {
+			if er.Rule.ID == ruleID {
+				return er.Rule, true
 			}
 		}
 		return portforward.Rule{}, false
@@ -116,7 +129,10 @@ func (a *app) buildBridgePortForwardActions() uibridge.PortForwardActions {
 		Disconnect: func() {
 			a.ensurePortForwardManager().disconnectDevice(a.pfUI.deviceID)
 		},
-		StartNew: a.startNewPortForwardRule,
+		SetInheritGlobal:    a.setDeviceInheritGlobalUI,
+		ResetGlobalOverride: a.resetGlobalOverrideUI,
+		OpenGlobalSettings:  a.openGlobalPortForwardSettings,
+		StartNew:            a.startNewPortForwardRule,
 		StartEdit: func(ruleID string) {
 			if r, ok := findRule(ruleID); ok {
 				a.startEditPortForwardRule(r)

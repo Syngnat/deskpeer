@@ -12,7 +12,21 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
+func isDevBuild() bool {
+	if appIsDev() {
+		return true
+	}
+	v := strings.ToLower(strings.TrimSpace(appVersion()))
+	if v == "" || v == "dev" {
+		return true
+	}
+	return strings.HasSuffix(v, "-dev") || strings.Contains(v, "-dev.")
+}
+
 func (a *app) latestKnownHostVersion() string {
+	if isDevBuild() {
+		return ""
+	}
 	if a == nil {
 		return buildinfo.AppVersion()
 	}
@@ -87,7 +101,7 @@ func (a *app) isRemoteDeviceUpdateBusy(deviceID string) bool {
 
 func (a *app) triggerSingleRemoteUpdate(deviceID string) {
 	deviceID = strings.TrimSpace(deviceID)
-	if a == nil || deviceID == "" || a.user.ID == "" {
+	if a == nil || deviceID == "" || a.user.ID == "" || isDevBuild() {
 		return
 	}
 	if a.remoteUpdateSingleBusy == nil {
@@ -97,6 +111,9 @@ func (a *app) triggerSingleRemoteUpdate(deviceID string) {
 		return
 	}
 	targetVer := a.latestKnownHostVersion()
+	if targetVer == "" {
+		return
+	}
 	a.remoteUpdateSingleBusy[deviceID] = true
 	api := a.apiClient()
 	go func() {
@@ -134,7 +151,7 @@ func (a *app) triggerSingleRemoteUpdate(deviceID string) {
 }
 
 func (a *app) triggerAllRemoteUpdates() {
-	if a == nil || a.user.ID == "" || a.remoteUpdateAllBusy {
+	if a == nil || a.user.ID == "" || a.remoteUpdateAllBusy || isDevBuild() {
 		return
 	}
 	summary := a.remoteUpdateFleetSummary()

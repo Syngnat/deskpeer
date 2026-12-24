@@ -41,6 +41,8 @@ type portForwardUIState struct {
 
 	editing               bool
 	editingID             string
+	editingGlobalOverride bool
+	editingGlobalRuleID   string
 	formName              string
 	formDirection         string // "forward" | "reverse"
 	formLocalHost         string
@@ -115,12 +117,14 @@ type pfDeviceSnapshot struct {
 type portForwardManager struct {
 	app *app
 
-	mu          sync.Mutex
-	rulesLoaded bool
-	rules       []portforward.Rule
-	tunnels     map[string]*pfDeviceTunnel
-	pollRunning bool
-	pollStopCh  chan struct{}
+	mu            sync.Mutex
+	rulesLoaded   bool
+	store         portforward.StoreData
+	portConflicts map[string]map[string]string
+	claimedPorts  map[string][]pfPortClaim
+	tunnels       map[string]*pfDeviceTunnel
+	pollRunning   bool
+	pollStopCh    chan struct{}
 }
 
 func (a *app) ensurePortForwardManager() *portForwardManager {
@@ -155,12 +159,12 @@ func (m *portForwardManager) ensureRulesLoadedLocked() {
 		return
 	}
 	m.rulesLoaded = true
-	loaded, err := portforward.LoadRules(portforward.DefaultStorePath())
+	loaded, err := portforward.LoadStore(portforward.DefaultStorePath())
 	if err != nil {
 		log.Printf("load port forward rules: %v", err)
 		return
 	}
-	m.rules = loaded
+	m.store = loaded
 }
 
 func (m *portForwardManager) rulesForDevice(deviceID string) []portforward.Rule {
@@ -170,7 +174,7 @@ func (m *portForwardManager) rulesForDevice(deviceID string) []portforward.Rule 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ensureRulesLoadedLocked()
-	return portforward.RulesForDevice(m.rules, deviceID)
+	return portforward.EffectiveRulesToPlain(portforward.ResolveEffectiveRules(m.store, deviceID))
 }
 
 func (m *portForwardManager) allRulesSnapshot() []portforward.Rule {
@@ -180,8 +184,8 @@ func (m *portForwardManager) allRulesSnapshot() []portforward.Rule {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ensureRulesLoadedLocked()
-	out := make([]portforward.Rule, len(m.rules))
-	copy(out, m.rules)
+	out := make([]portforward.Rule, len(m.store.Rules))
+	copy(out, m.store.Rules)
 	return out
 }
 
@@ -290,7 +294,7 @@ func (m *portForwardManager) startMetricsPoller() {
 				if m.app == nil || m.app.quitting.Load() {
 					return
 				}
-				if !m.app.pfUI.openAtomic.Load() {
+				if !m.app.pfUI.openAtomic.Load() && !m.app.pfGlobalUI.settingsOpenAtomic.Load() {
 					m.stopMetricsPoller()
 					return
 				}
@@ -462,7 +466,6 @@ func (m *portForwardManager) attachToDesktopSession(device client.Device, cs *co
 	m.mu.Lock()
 	m.ensureRulesLoadedLocked()
 	prev := m.tunnels[device.ID]
-	devRules := portforward.RulesForDevice(m.rules, device.ID)
 	t := &pfDeviceTunnel{
 		deviceID:        device.ID,
 		device:          device,
@@ -475,6 +478,7 @@ func (m *portForwardManager) attachToDesktopSession(device client.Device, cs *co
 		mux:             mux,
 	}
 	m.tunnels[device.ID] = t
+	devRules := m.prepareSyncRulesLocked(device.ID)
 	m.mu.Unlock()
 
 	if prev != nil {
@@ -497,10 +501,12 @@ func (m *portForwardManager) onDesktopSessionClosed(cs *controllerSession) {
 	device := t.device
 	forceRelay := t.forceRelay
 	delete(m.tunnels, cs.targetID)
+	delete(m.portConflicts, cs.targetID)
+	delete(m.claimedPorts, cs.targetID)
 	m.ensureRulesLoadedLocked()
 	hasEnabled := false
-	for _, r := range m.rules {
-		if r.DeviceID == cs.targetID && r.Enabled {
+	for _, er := range portforward.ResolveEffectiveRules(m.store, cs.targetID) {
+		if er.Rule.Enabled {
 			hasEnabled = true
 			break
 		}
@@ -510,6 +516,7 @@ func (m *portForwardManager) onDesktopSessionClosed(cs *controllerSession) {
 	if t.mux != nil {
 		t.mux.Close()
 	}
+	m.resyncConnectedDevices(cs.targetID)
 	if m.app == nil {
 		return
 	}
@@ -564,7 +571,7 @@ func (m *portForwardManager) connectDevice(device client.Device, forceRelay bool
 	cur := m.tunnels[device.ID]
 	if cur != nil && cur.state == pfTunnelConnected && cur.mux != nil && !cur.mux.Closed() {
 		m.ensureRulesLoadedLocked()
-		devRules := portforward.RulesForDevice(m.rules, device.ID)
+		devRules := m.prepareSyncRulesLocked(device.ID)
 		mux := cur.mux
 		m.mu.Unlock()
 		mux.SyncRules(devRules)
@@ -596,10 +603,13 @@ func (m *portForwardManager) disconnectDevice(deviceID string) {
 	m.mu.Lock()
 	t := m.tunnels[deviceID]
 	delete(m.tunnels, deviceID)
+	delete(m.portConflicts, deviceID)
+	delete(m.claimedPorts, deviceID)
 	m.mu.Unlock()
 	if t != nil {
 		m.teardownTunnel(t)
 	}
+	m.resyncConnectedDevices(deviceID)
 	m.notifyUI()
 }
 
@@ -616,6 +626,8 @@ func (m *portForwardManager) closeAll() {
 		}
 		delete(m.tunnels, id)
 	}
+	m.portConflicts = nil
+	m.claimedPorts = nil
 	m.mu.Unlock()
 	for _, t := range all {
 		m.teardownTunnel(t)
@@ -669,39 +681,44 @@ func (m *portForwardManager) saveRule(device client.Device, rule portforward.Rul
 
 	m.mu.Lock()
 	m.ensureRulesLoadedLocked()
-	if conflict, ok := portforward.DetectLocalPortConflict(m.rules, rule); ok {
+	deviceEffective := portforward.EffectiveRulesToPlain(portforward.ResolveEffectiveRules(m.store, device.ID))
+	if conflict, ok := portforward.DetectLocalPortConflict(deviceEffective, rule); ok {
 		m.mu.Unlock()
 		return errors.New(trf("Local port %d is already used by rule %q.", rule.LocalPort, conflict.Name))
 	}
-	if conflict, ok := portforward.DetectRemotePortConflict(m.rules, rule); ok {
+	if conflict, ok := portforward.DetectLocalPortConflict(m.store.Rules, rule); ok {
+		m.mu.Unlock()
+		return errors.New(trf("Local port %d is already used by rule %q.", rule.LocalPort, conflict.Name))
+	}
+	if conflict, ok := portforward.DetectRemotePortConflict(deviceEffective, rule); ok {
 		m.mu.Unlock()
 		return errors.New(trf("Remote port %d is already used by rule %q on this device.", rule.RemotePort, conflict.Name))
 	}
 
+	next := cloneStoreData(m.store)
 	updated := false
-	next := make([]portforward.Rule, len(m.rules))
-	copy(next, m.rules)
-	for i := range next {
-		if next[i].ID == rule.ID {
-			next[i] = rule
+	for i := range next.Rules {
+		if next.Rules[i].ID == rule.ID {
+			next.Rules[i] = rule
 			updated = true
 			break
 		}
 	}
 	if !updated {
-		next = append(next, rule)
+		next.Rules = append(next.Rules, rule)
 	}
-	if err := portforward.SaveRules(portforward.DefaultStorePath(), next); err != nil {
+	if err := portforward.SaveStore(portforward.DefaultStorePath(), next); err != nil {
 		m.mu.Unlock()
 		return err
 	}
-	m.rules = next
-	devRules := portforward.RulesForDevice(m.rules, device.ID)
+	m.store = next
 	t := m.tunnels[device.ID]
 	var mux *portforward.Mux
+	var devRules []portforward.Rule
 	needConnect := false
 	if t != nil && t.state == pfTunnelConnected && t.mux != nil && !t.mux.Closed() {
 		mux = t.mux
+		devRules = m.prepareSyncRulesLocked(device.ID)
 	} else if rule.Enabled && device.Online && (t == nil || t.state == pfTunnelDisconnected || t.state == pfTunnelError) {
 		needConnect = true
 	}
@@ -709,6 +726,7 @@ func (m *portForwardManager) saveRule(device client.Device, rule portforward.Rul
 
 	if mux != nil {
 		mux.SyncRules(devRules)
+		m.resyncConnectedDevices(device.ID)
 	} else if needConnect {
 		forceRelay := m.app != nil && (envFlag("DESKPEER_FORCE_TURN") || m.app.transportMode == 1)
 		m.connectDeviceAsync(device, forceRelay, false)
@@ -721,11 +739,20 @@ func (m *portForwardManager) toggleRule(device client.Device, ruleID string, ena
 	if m == nil {
 		return fmt.Errorf("port forward manager unavailable")
 	}
+	if gid, ok := portforward.ParseGlobalRuntimeRuleID(ruleID); ok {
+		m.mu.Lock()
+		m.ensureRulesLoadedLocked()
+		ov := m.store.DeviceConfigs[device.ID].GlobalOverrides[gid]
+		m.mu.Unlock()
+		v := enabled
+		ov.Enabled = &v
+		return m.saveGlobalOverride(device, gid, ov)
+	}
 	m.mu.Lock()
 	m.ensureRulesLoadedLocked()
 	var target portforward.Rule
 	found := false
-	for _, r := range m.rules {
+	for _, r := range m.store.Rules {
 		if r.ID == ruleID && r.DeviceID == device.ID {
 			target = r
 			found = true
@@ -744,30 +771,37 @@ func (m *portForwardManager) deleteRule(deviceID, ruleID string) error {
 	if m == nil {
 		return nil
 	}
+	if _, isGlobal := portforward.ParseGlobalRuntimeRuleID(ruleID); isGlobal {
+		return nil
+	}
 	m.mu.Lock()
 	m.ensureRulesLoadedLocked()
-	next := make([]portforward.Rule, 0, len(m.rules))
-	for _, r := range m.rules {
+	next := cloneStoreData(m.store)
+	kept := make([]portforward.Rule, 0, len(next.Rules))
+	for _, r := range next.Rules {
 		if r.ID == ruleID && (deviceID == "" || r.DeviceID == deviceID) {
 			continue
 		}
-		next = append(next, r)
+		kept = append(kept, r)
 	}
-	if err := portforward.SaveRules(portforward.DefaultStorePath(), next); err != nil {
+	next.Rules = kept
+	if err := portforward.SaveStore(portforward.DefaultStorePath(), next); err != nil {
 		m.mu.Unlock()
 		return err
 	}
-	m.rules = next
-	devRules := portforward.RulesForDevice(m.rules, deviceID)
+	m.store = next
 	t := m.tunnels[deviceID]
 	var mux *portforward.Mux
+	var devRules []portforward.Rule
 	if t != nil && t.state == pfTunnelConnected && t.mux != nil && !t.mux.Closed() {
 		mux = t.mux
+		devRules = m.prepareSyncRulesLocked(deviceID)
 	}
 	m.mu.Unlock()
 
 	if mux != nil {
 		mux.SyncRules(devRules)
+		m.resyncConnectedDevices(deviceID)
 	}
 	m.notifyUI()
 	return nil
@@ -816,6 +850,8 @@ func (a *app) openPortForwardModalWithOwner(device client.Device, owner string) 
 	a.pfUI.devicePlatform = device.Platform
 	a.pfUI.editing = false
 	a.pfUI.editingID = ""
+	a.pfUI.editingGlobalOverride = false
+	a.pfUI.editingGlobalRuleID = ""
 	a.pfUI.formErr = ""
 
 	// Hide Route B native direct display layer immediately if opened from a live session.
@@ -853,6 +889,8 @@ func (a *app) closePortForwardModal() {
 	a.pfUI.modalOwner = ""
 	a.pfUI.editing = false
 	a.pfUI.editingID = ""
+	a.pfUI.editingGlobalOverride = false
+	a.pfUI.editingGlobalRuleID = ""
 	a.pfUI.formErr = ""
 	if mgr := a.portForwardManagerIfCreated(); mgr != nil {
 		mgr.stopMetricsPoller()
@@ -885,6 +923,8 @@ func (a *app) closePortForwardModalIfSessionOwned() {
 func (a *app) startNewPortForwardRule() {
 	a.pfUI.editing = true
 	a.pfUI.editingID = ""
+	a.pfUI.editingGlobalOverride = false
+	a.pfUI.editingGlobalRuleID = ""
 	a.pfUI.formName = ""
 	a.pfUI.formDirection = portforward.DirectionForward
 	a.pfUI.formLocalHost = "127.0.0.1"
@@ -901,6 +941,13 @@ func (a *app) startEditPortForwardRule(rule portforward.Rule) {
 	r := portforward.NormalizeRule(rule)
 	a.pfUI.editing = true
 	a.pfUI.editingID = r.ID
+	if gid, isGlobal := portforward.ParseGlobalRuntimeRuleID(r.ID); isGlobal {
+		a.pfUI.editingGlobalOverride = true
+		a.pfUI.editingGlobalRuleID = gid
+	} else {
+		a.pfUI.editingGlobalOverride = false
+		a.pfUI.editingGlobalRuleID = ""
+	}
 	a.pfUI.formName = r.Name
 	a.pfUI.formDirection = r.Direction
 	a.pfUI.formLocalHost = r.LocalHost
@@ -916,6 +963,8 @@ func (a *app) startEditPortForwardRule(rule portforward.Rule) {
 func (a *app) cancelPortForwardEdit() {
 	a.pfUI.editing = false
 	a.pfUI.editingID = ""
+	a.pfUI.editingGlobalOverride = false
+	a.pfUI.editingGlobalRuleID = ""
 	a.pfUI.formErr = ""
 }
 
@@ -961,6 +1010,27 @@ func (a *app) submitPortForwardForm() {
 			Platform: a.pfUI.devicePlatform,
 		}
 	}
+	if a.pfUI.editingGlobalOverride && a.pfUI.editingGlobalRuleID != "" {
+		en := a.pfUI.formEnableImmediately
+		ov := portforward.GlobalRuleOverride{
+			Enabled:    &en,
+			LocalHost:  localHost,
+			LocalPort:  localPort,
+			RemoteHost: remoteHost,
+			RemotePort: remotePort,
+		}
+		if err := a.ensurePortForwardManager().saveGlobalOverride(dev, a.pfUI.editingGlobalRuleID, ov); err != nil {
+			a.pfUI.formErr = err.Error()
+			return
+		}
+		a.pfUI.editing = false
+		a.pfUI.editingID = ""
+		a.pfUI.editingGlobalOverride = false
+		a.pfUI.editingGlobalRuleID = ""
+		a.pfUI.formErr = ""
+		a.showToast(tr("Device override saved"), badgeSuccess)
+		return
+	}
 	rule := portforward.Rule{
 		ID:         a.pfUI.editingID,
 		DeviceID:   a.pfUI.deviceID,
@@ -978,6 +1048,8 @@ func (a *app) submitPortForwardForm() {
 	}
 	a.pfUI.editing = false
 	a.pfUI.editingID = ""
+	a.pfUI.editingGlobalOverride = false
+	a.pfUI.editingGlobalRuleID = ""
 	a.pfUI.formErr = ""
 	a.showToast(tr("Port forwarding rule saved"), badgeSuccess)
 }

@@ -65,9 +65,11 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 	}
 
 	preferredTURN, turnItems, _, turnProbing := a.buildBridgeTURNNodes()
+	cat := normalizeSettingsCategory(a.settingsCategory)
+	a.pfGlobalUI.settingsOpenAtomic.Store(a.activeNav == navSettings && cat == settingsCatPortForward)
 
 	return uibridge.SettingsState{
-		Category:         normalizeSettingsCategory(a.settingsCategory),
+		Category:         cat,
 		ShowMacPermsPage: a.showMacPermissions,
 		IsDarwin:         currentSettingsOS() == "darwin",
 		IsWindows:        currentSettingsOS() == "windows",
@@ -119,6 +121,7 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		HostAutoUnlock:              a.hostAutoUnlock,
 		HostPortForwardEnabled:      a.hostPortForwardEnabled,
 		HostPortForwardLoopbackOnly: a.hostPortForwardLoopbackOnly,
+		PortForward:                 a.buildBridgePortForwardGlobalSettingsState(),
 		UnlockCredConfigured:        a.unlockCredConfigured,
 		UnlockPasswordInput:     a.unlockPassword,
 		ShowUnlockPassword:      a.showUnlockPassword,
@@ -157,6 +160,11 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			} else if a.settingsCategory == settingsCatSecurity {
 				a.refreshHostShellOptions()
 				a.loadIncomingGrantsAsync()
+			} else if a.settingsCategory == settingsCatPortForward {
+				a.pfGlobalUI.settingsOpenAtomic.Store(true)
+				if mgr := a.portForwardManagerIfCreated(); mgr != nil && len(mgr.activeTunnelOverviews()) > 0 {
+					mgr.startMetricsPoller()
+				}
 			}
 		},
 		SetShowMacPermsPage: func(show bool) {
@@ -245,6 +253,7 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 		SetHostAutoUnlock:              a.setPersistentHostAutoUnlock,
 		SetHostPortForwardEnabled:      a.setPersistentHostPortForwardEnabled,
 		SetHostPortForwardLoopbackOnly: a.setPersistentHostPortForwardLoopbackOnly,
+		PortForward:                    a.buildBridgePortForwardGlobalSettingsActions(),
 		SetUnlockPasswordInput:         func(v string) { a.unlockPassword = v },
 		SetShowUnlockPassword:    func(v bool) { a.showUnlockPassword = v },
 		SaveUnlockCredential:     a.saveWindowsUnlockCredential,
