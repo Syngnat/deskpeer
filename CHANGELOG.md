@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.1.54
+
+### 中文
+
+- **修复**：修复 Windows 远控 Windows 时剪贴板图片无法粘贴的问题，支持直接在微信、画图、Office 等应用中粘贴远端复制的图片。
+- **修复**：彻底解决 Windows 远控期间点击顶部操作栏、起手打字以及静置等待时的黑屏闪烁问题，并完善弹窗遮罩范围与关闭后的键盘焦点恢复。
+- **修复**：修复 Windows 控制端关闭「本地光标」后仍然显示本地箭头或出现双光标的问题，并在 N4 主题「操作」弹窗中补齐「本地光标」开关。
+- **修复**：修复通过高带宽 TURN 中继节点建连首帧耗时长达数分钟的问题，缩短首帧出画时间并修复代理环境下自定义中继凭据丢失。
+- **修复**：修复 Windows 11 动态刷新率高刷显示器（165Hz / 240Hz）在静置时仍被误判为 60Hz 导致远控锁死 60fps 的问题。
+
+#### 技术细节
+
+- Windows 剪贴板图片多格式发布（`L-214`，`internal/clipboard/{dib.go,clipboard_windows.go}`）：`writeClipboardPNG` 在 `OpenClipboard` 前先将 PNG 解码编码为 32-bit `CF_DIBV5`（保留透明通道）与 24-bit `CF_DIB`（叠加白底、自动合成 `CF_BITMAP`）并保留原始 `"PNG"` 字节防回环；读取侧同步兼容 `BITMAPV2INFOHEADER`/`BITMAPV3INFOHEADER` 并在超 `8 MiB` 时自动以 `BestCompression` 重试。
+- Windows DirectComposition 视频合成与防闪体系（`L-215`、`L-216`、`L-218`，`internal/display/{presenter_com_windows.go,presenter_hwnd_windows.go,presenter_windows.go,presenter_d3d11_windows.go}`、`cmd/deskpeer/{video_presenter_bridge.go,video_presenter_compose*.go,session_chrome_tooltip.go,session_video_scale.go,session_ime.go}`、`cmd/deskpeer/ui_n4/session/`）：原生直出子窗优先使用 `dcomp.dll!DCompositionCreateDevice` + `CreateSwapChainForComposition` 解耦父子双 Flip 交换链 Z 序竞态消除静置闪屏，失败回退 `CreateSwapChainForHwnd` 时在 MF DXGI 设备锁外切换 `EnsureLegacyFallbackStyle()`（`layered` 原子化）；为 `MyGoSurface` 补齐 `WS_CLIPCHILDREN`；引入顶栏按压期遮挡锁存、两阶段主循环后置 + `DwmFlush` 合成栅栏及 `fallbackDrawn` 重绘守卫，修复 N4 `session-pop-dismiss` 越界遮挡顶栏与关闭弹窗后舞台焦点丢失，并在远端输入法下丢弃冗余 `WM_CHAR`/`InputCompose` 返回 `false`。
+- 本地光标语义与 Windows 指针穿透修复（`L-217`，`cmd/deskpeer/{session_controller.go,session_pointer.go,ui_bridge_session.go,ui_n4/session/popovers.go}`、`internal/display/presenter_hwnd_windows.go`）：修正 `HideRemoteCursor: cs.showLocalCursor` 反转语义并消除 `cs.showLocalCursor` 跨协程竞态；DirectComposition 子窗改用 `WS_EX_LAYERED | WS_EX_TRANSPARENT`（移除 `WS_DISABLED`）恢复 `WM_SETCURSOR(HTCLIENT)`，确保关闭本地光标时严格 `ui.CursorNone` 且开启时正确同步光标形态。
+- 高带宽 TURN 中继冷启动防突发与凭据修复（`L-219`，`internal/agentapp/{video_pacing.go,video_rtcp.go,video_rtp_common.go}`、`internal/client/client.go`）：对高带宽中继启用与 WAN Direct 一致的启动期缓发（前 4 帧 `<= 20 Mbps`）和大关键帧限速（`<= 28 Mbps`），首轮持续 PLI 风暴即按 `70%` 降档；`rewritePlainICEHosts` 完整保留 `TurnNodes` 的 `Username`/`Credential`/`Custom` 字段，并将 `repairFakeTurnDNS` 多主机探测并发化（`1.5s` 超时）。
+- Windows 11 DRR 高刷探测与物理边界对齐（`L-220`，`internal/capture/{refresh_windows.go,refresh_windows_logic.go}`）：`buildCCDRefreshLookup` 对活动 CCD 路径取 `max(targetRate, vSyncFreq)` 绕过 DRR 闲置 60 Hz 地板，`QueryDisplayConfig` 优先传 `QDC_VIRTUAL_MODE_AWARE`，改用 220 字节 `winDisplayDevMode` 读取物理边界并对齐混 DPI 坐标，服务桌面回退探测先在调用线程做同桌面快路径判定（60 Hz 普通桌面零 `LockOSThread` 开销）并限定 `250ms` 超时。
+
+### English
+
+- **Fixed**: Fixed clipboard image pasting in Windows-to-Windows sessions so images copied remotely paste directly into native Windows apps.
+- **Fixed**: Eliminated black-stage flashes on Windows when clicking top-bar controls, starting to type, or sitting idle, and improved overlay dismissal and focus restoration.
+- **Fixed**: Fixed lingering local arrows and double cursors on Windows when “Local cursor” is disabled, and added the “Local cursor” toggle to the N4 Actions popover.
+- **Fixed**: Fixed multi-minute first-frame stalls over high-bandwidth TURN relays on residential uplinks and preserved custom TURN credentials behind proxy hosts.
+- **Fixed**: Fixed Windows 11 Dynamic Refresh Rate 165Hz/240Hz displays reporting 60Hz while idle and locking remote sessions to 60 fps.
+
+#### Technical Details
+
+- Multi-format Windows clipboard images (`L-214`, `internal/clipboard/{dib.go,clipboard_windows.go}`): decode and encode PNG into 32-bit `CF_DIBV5` (preserving alpha) and 24-bit `CF_DIB` (white-composited, enabling OS `CF_BITMAP` synthesis) before `OpenClipboard`, alongside original `"PNG"` bytes for echo dedup; extended DIB decoding to `BITMAPV2INFOHEADER`/`BITMAPV3INFOHEADER` with `BestCompression` retry near `8 MiB`.
+- Windows DirectComposition & anti-flicker pipeline (`L-215`, `L-216`, `L-218`, `internal/display/{presenter_com_windows.go,presenter_hwnd_windows.go,presenter_windows.go,presenter_d3d11_windows.go}`, `cmd/deskpeer/{video_presenter_bridge.go,video_presenter_compose*.go,session_chrome_tooltip.go,session_video_scale.go,session_ime.go}`, `cmd/deskpeer/ui_n4/session/`): prefer `DCompositionCreateDevice` + `CreateSwapChainForComposition` over nested parent/child `CreateSwapChainForHwnd` Flip swapchains to eliminate idle DWM Z-order flicker, releasing the MF DXGI device lock before cross-thread `EnsureLegacyFallbackStyle()` with atomic `layered` state; enforce `WS_CLIPCHILDREN` on `MyGoSurface`; added press-hold occlusion latching, two-stage post-`WM_PAINT` + `DwmFlush` hide barrier with `fallbackDrawn` repaint guard, non-overlapping N4 `session-pop-dismiss` bounds, post-popover stage focus restoration, and `false` returns on dropped remote-IME `WM_CHAR`/`InputCompose`.
+- Local cursor semantics & click-through child HWND (`L-217`, `cmd/deskpeer/{session_controller.go,session_pointer.go,ui_bridge_session.go,ui_n4/session/popovers.go}`, `internal/display/presenter_hwnd_windows.go`): fixed inverted `HideRemoteCursor: cs.showLocalCursor`, synchronized `cs.showLocalCursor` across UI/DataChannel goroutines without locking the pointer hot path, and switched DirectComposition `childHWND` from `WS_DISABLED` to `WS_EX_LAYERED | WS_EX_TRANSPARENT` so `WM_SETCURSOR(HTCLIENT)` reaches `MyGoSurface`.
+- Wide-TURN startup pacing & credential preservation (`L-219`, `internal/agentapp/{video_pacing.go,video_rtcp.go,video_rtp_common.go}`, `internal/client/client.go`): enabled WAN-friendly startup pacing (`<= 20 Mbps` for initial 4 frames) and large-keyframe cap (`<= 28 Mbps`) on wide TURN relays with first-storm `70%` PLI step-down; preserved `TurnNodes` `Username`/`Credential`/`Custom` in `rewritePlainICEHosts` and parallelized `repairFakeTurnDNS` with a `1.5s` timeout.
+- Windows 11 DRR refresh probing (`L-220`, `internal/capture/{refresh_windows.go,refresh_windows_logic.go}`): updated `buildCCDRefreshLookup` to take `max(targetRate, vSyncFreq)`, enabled `QDC_VIRTUAL_MODE_AWARE`, aligned physical bounds via 220-byte `winDisplayDevMode`, and added a same-desktop fast path (zero `LockOSThread` overhead on 60 Hz interactive PCs) plus a `250ms` worker timeout for input-desktop fallback probing.
+
 ## 0.1.53
 
 ### 中文
