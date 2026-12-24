@@ -42,14 +42,9 @@ func (a *app) minimalActionBar(c *ui.Context, p palette, device client.Device) {
 			a.connectViewOnly = false
 			a.connectWorkbenchDevice(device)
 		}).Grow(1)
-		minimalActionChip(c, p, "View only", icons.SVG(icons.Eye), disabled, func() {
-			if a.busy {
-				return
-			}
-			a.connectSessionKind = 0
-			a.connectViewOnly = true
-			a.connectWorkbenchDevice(device)
-			a.connectViewOnly = false
+		canPF := isRemoteControllableDevice(device) && !isMobilePlatform(device.Platform) && !a.isLocalDevice(device)
+		minimalActionChip(c, p, "Port forwarding", icons.SVG(icons.PortForward), !canPF, func() {
+			a.openPortForwardModal(device)
 		}).Grow(1)
 		a.minimalMoreActions(c, p, device)
 	})
@@ -88,10 +83,17 @@ func (a *app) minimalMoreActions(c *ui.Context, p palette, device client.Device)
 		minimalPopoverPanel(panel, p).AttachTo(card, ui.AnchorBottomEnd, ui.AnchorTopEnd).Margin(4, 0, 0, 0)
 		panel.Children(func() {
 			closeMenu := func() { a.minimal.moreActionsOpen = false }
-			canPF := isRemoteControllableDevice(device) && !isMobilePlatform(device.Platform) && device.Online
+			canPF := isRemoteControllableDevice(device) && !isMobilePlatform(device.Platform) && !a.isLocalDevice(device)
 			minimalMenuRowEnabled(c, p, icons.SVG(icons.PortForward), "Port forwarding", false, canPF, func() {
 				closeMenu()
 				a.openPortForwardModal(device)
+			})
+			minimalMenuRowEnabled(c, p, icons.SVG(icons.Eye), "View only", false, isRemoteControllableDevice(device) && device.Online && !a.busy, func() {
+				closeMenu()
+				a.connectSessionKind = 0
+				a.connectViewOnly = true
+				a.connectWorkbenchDevice(device)
+				a.connectViewOnly = false
 			})
 			minimalMenuRow(c, p, icons.SVG(icons.Copy), "Copy device ID", false, func() {
 				closeMenu()

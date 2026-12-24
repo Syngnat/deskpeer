@@ -369,3 +369,81 @@ func TestRemoteUpdateWoLGatewayRendersAcross12TN4AndMinimal(t *testing.T) {
 		}
 	})
 }
+
+func TestRemoteUpdateSuppressedOnDevBuild(t *testing.T) {
+	setupSettingsTestLocale(t, "zh-Hans")
+	isolateThemeHooksForTest(t)
+
+	for _, tc := range []struct {
+		name    string
+		isDev   bool
+		version string
+	}{
+		{name: "appIsDev-true", isDev: true, version: "0.1.52"},
+		{name: "version-suffix-dev", isDev: false, version: "0.1.52-dev"},
+		{name: "version-bare-dev", isDev: false, version: "dev"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpHits := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				httpHits++
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			defer srv.Close()
+
+			for _, preset := range []string{PresetID12T, PresetIDN4, PresetIDMinimal} {
+				a := newTestWorkbenchApp(t, "zh-Hans")
+				origVer, origDev := appVersion, appIsDev
+				appVersion = func() string { return tc.version }
+				appIsDev = func() bool { return tc.isDev }
+				t.Cleanup(func() {
+					appVersion = origVer
+					appIsDev = origDev
+				})
+
+				a.accountPrefs.ThemePreset = preset
+				a.activeNav = navWorkspace
+				a.availableUpdateVersion = "0.1.52"
+				a.client = client.New(srv.URL)
+				a.client.SetTokens("tok", "")
+				a.devices = []client.Device{
+					{
+						ID: "win-1", Name: "DESKTOP-P68O8P6", Platform: "windows", Role: "target",
+						Online: true, AppVersion: "0.1.51", RemoteUpdateCapable: true,
+					},
+					{
+						ID: "wol-1", Name: "ImmortalWRT", Platform: "linux", Role: "wol_relay",
+						Online: true, AppVersion: "0.1.51", RemoteUpdateCapable: true,
+					},
+				}
+				a.selected = "win-1"
+
+				if got := a.latestKnownHostVersion(); got != "" {
+					t.Fatalf("preset=%s latestKnownHostVersion() = %q, want empty on dev build", preset, got)
+				}
+				if a.isRemoteHostOutdated(a.devices[0]) {
+					t.Fatalf("preset=%s isRemoteHostOutdated should be false on dev build", preset)
+				}
+				summary := a.remoteUpdateFleetSummary()
+				if summary.OutdatedCount != 0 || summary.UpdatableOnlineCount != 0 || summary.TargetVersion != "" {
+					t.Fatalf("preset=%s dev build summary = %+v, want zero outdated/updatable and empty target", preset, summary)
+				}
+
+				tt := ui.NewTesterWith(a.view, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+				for _, forbidden := range []string{"一键更新全部 (2)", "更新至 v0.1.52", "可更新", "发现 2 台被控端有新版本"} {
+					if tt.HasText(forbidden) {
+						t.Fatalf("preset=%s dev build must not show %q; texts=%v", preset, forbidden, tt.Texts())
+					}
+				}
+
+				a.triggerSingleRemoteUpdate("win-1")
+				a.triggerAllRemoteUpdates()
+				a.quitting.Store(true)
+			}
+			time.Sleep(50 * time.Millisecond)
+			if httpHits != 0 {
+				t.Fatalf("dev build dispatched %d remote update HTTP requests, want 0", httpHits)
+			}
+		})
+	}
+}

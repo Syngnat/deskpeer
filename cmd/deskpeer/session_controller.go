@@ -1315,21 +1315,9 @@ func clampFPSForLocalDisplay(fps, hz int) int {
 	return fps
 }
 
-// localDisplayRefreshHz reports the refresh rate of the primary display. The
-// session window presents on that display, so requesting more encoded FPS than
-// it can show only makes the decoder drop frames and overflow its stdin queue.
-var localDisplayRefreshHz = func() int {
-	monitors := capture.New().Monitors()
-	for _, mon := range monitors {
-		if mon.Primary && mon.RefreshRate > 0 {
-			return mon.RefreshRate
-		}
-	}
-	if len(monitors) > 0 {
-		return monitors[0].RefreshRate
-	}
-	return 0
-}
+// localDisplayRefreshHz reports the highest detected refresh rate across active
+// local displays (with a short cache). Tests override this seam directly.
+var localDisplayRefreshHz = cachedLocalDisplayRefreshHz
 
 func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, bool) {
 	if cs.videoFPSIndex < 0 || cs.videoFPSIndex >= len(protocol.VideoFPSOptions) || cs.videoResolutionIndex < 0 || cs.videoResolutionIndex >= len(cs.resolutionPresets) {

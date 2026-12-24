@@ -198,67 +198,71 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 
 		ui.Box(c).Grow(1)
 
-		if !dev.IsLocal && dev.Controllable {
-			kit.SegmentedGroove(c, tok, sessionModeItems(act), st.Connect.SessionKind, true, false, reduceMotion, act.SetSessionKind)
-		}
-
-		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-			turnIdx := 0
-			if st.Signal.ForceTURN {
-				turnIdx = 1
-			}
-			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
-				{Label: "P2P"},
-				{Label: "TURN"},
-			}, turnIdx, false, false, reduceMotion, func(i int) {
-				act.SetForceTURN(i == 1)
-			})
-			ui.Box(c).Grow(1)
-			if !dev.IsLocal && dev.Controllable && !dev.IsWoLRelay {
-				pfLbl := act.Translate("Port forwarding")
-				if dev.ActivePortForwards > 0 {
-					pfLbl = fmt.Sprintf("%s (%d)", pfLbl, dev.ActivePortForwards)
-				}
-				kit.KeycapButton(c, tok, pfLbl, kit.ButtonOpts{
-					Icon:         icons.PortForward,
-					Height:       36,
-					ReduceMotion: reduceMotion,
-				}, func() {
-					act.PortForward.OpenForDevice(dev.ID)
-				})
-			}
-			if dev.Controllable && !dev.Online && dev.WakeMAC != "" {
-				kit.KeycapButton(c, tok, act.Translate("Wake PC"), kit.ButtonOpts{
-					Icon:         icons.Power,
-					Height:       36,
-					ReduceMotion: reduceMotion,
-				}, func() {
-					act.WakeDevice(dev.ID)
-				})
-			} else if dev.DeviceCode != "" {
-				kit.KeycapButton(c, tok, act.Translate("Copy code"), kit.ButtonOpts{
-					Icon:         icons.Copy,
-					Height:       36,
-					ReduceMotion: reduceMotion,
-				}, func() {
-					act.CopyDeviceCode(dev.DeviceCode)
-				})
-			}
-		})
-
-		canConnect := dev.Online && dev.Controllable && !dev.IsLocal && !st.Busy
-		ctaLabel := connectCTALabel(st, dev, act)
-		kit.PrimaryButton(c, tok, ctaLabel, kit.ButtonOpts{
-			Icon:         icons.Play,
-			Height:       40,
-			Radius:       styles.RadiusMD,
-			Disabled:     !canConnect,
-			FullWidth:    true,
-			ReduceMotion: reduceMotion,
-		}, func() {
-			act.ConnectDevice(dev.ID)
-		})
+		renderDeviceInspectorConnectControls(c, tok, st, dev, act, reduceMotion)
 	}).Fill()
+}
+
+func renderDeviceInspectorConnectControls(c *ui.Context, tok styles.Tokens, st uibridge.AppState, dev uibridge.DeviceSummary, act uibridge.Actions, reduceMotion bool) {
+	if !dev.IsLocal && dev.Controllable {
+		kit.SegmentedGrooveDense(c, tok, sessionModeItems(act), st.Connect.SessionKind, true, true, reduceMotion, act.SetSessionKind)
+	}
+
+	ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+		turnIdx := 0
+		if st.Signal.ForceTURN {
+			turnIdx = 1
+		}
+		kit.SegmentedGroove(c, tok, []kit.SegmentItem{
+			{Label: "P2P"},
+			{Label: "TURN"},
+		}, turnIdx, false, false, reduceMotion, func(i int) {
+			act.SetForceTURN(i == 1)
+		})
+		ui.Box(c).Grow(1)
+		if !dev.IsLocal && dev.Controllable && !dev.IsWoLRelay {
+			pfLbl := act.Translate("Port forwarding")
+			if dev.ActivePortForwards > 0 {
+				pfLbl = fmt.Sprintf("%s (%d)", pfLbl, dev.ActivePortForwards)
+			}
+			kit.KeycapButton(c, tok, pfLbl, kit.ButtonOpts{
+				Icon:         icons.PortForward,
+				Height:       36,
+				ReduceMotion: reduceMotion,
+			}, func() {
+				act.PortForward.OpenForDevice(dev.ID)
+			})
+		}
+		if dev.Controllable && !dev.Online && dev.WakeMAC != "" {
+			kit.KeycapButton(c, tok, act.Translate("Wake PC"), kit.ButtonOpts{
+				Icon:         icons.Power,
+				Height:       36,
+				ReduceMotion: reduceMotion,
+			}, func() {
+				act.WakeDevice(dev.ID)
+			})
+		} else if dev.DeviceCode != "" {
+			kit.KeycapButton(c, tok, act.Translate("Copy code"), kit.ButtonOpts{
+				Icon:         icons.Copy,
+				Height:       36,
+				ReduceMotion: reduceMotion,
+			}, func() {
+				act.CopyDeviceCode(dev.DeviceCode)
+			})
+		}
+	})
+
+	canConnect := dev.Online && dev.Controllable && !dev.IsLocal && !st.Busy
+	ctaLabel := connectCTALabel(st, dev, act)
+	kit.PrimaryButton(c, tok, ctaLabel, kit.ButtonOpts{
+		Icon:         icons.Play,
+		Height:       40,
+		Radius:       styles.RadiusMD,
+		Disabled:     !canConnect,
+		FullWidth:    true,
+		ReduceMotion: reduceMotion,
+	}, func() {
+		act.ConnectDevice(dev.ID)
+	})
 }
 
 func inspectorField(c *ui.Context, tok styles.Tokens, label, value string) {
@@ -269,11 +273,24 @@ func inspectorField(c *ui.Context, tok styles.Tokens, label, value string) {
 }
 
 func sessionModeItems(act uibridge.Actions) []kit.SegmentItem {
+	item := func(fullKey, shortEN string, icon icons.Name) kit.SegmentItem {
+		full := act.Translate(fullKey)
+		lbl := full
+		if lbl == fullKey {
+			lbl = shortEN
+		}
+		return kit.SegmentItem{
+			Label:     lbl,
+			A11yLabel: full,
+			Tooltip:   full,
+			Icon:      icon,
+		}
+	}
 	return []kit.SegmentItem{
-		{Label: act.Translate("Remote Desktop"), Icon: icons.Monitor},
-		{Label: act.Translate("Agent CLI"), Icon: icons.Cpu},
-		{Label: act.Translate("Remote Shell"), Icon: icons.Terminal},
-		{Label: act.Translate("File Transfer"), Icon: icons.Folder},
+		item("Remote Desktop", "Desktop", icons.Monitor),
+		item("Agent CLI", "Agent CLI", icons.Cpu),
+		item("Remote Shell", "Shell", icons.Terminal),
+		item("File Transfer", "Files", icons.Folder),
 	}
 }
 

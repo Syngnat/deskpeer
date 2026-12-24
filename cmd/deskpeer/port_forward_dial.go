@@ -314,7 +314,7 @@ func (m *portForwardManager) dialStandaloneTunnel(ctx context.Context, cancelDia
 			cur.state = pfTunnelConnected
 			cur.errText = ""
 			m.ensureRulesLoadedLocked()
-			devRules := portforward.RulesForDevice(m.rules, device.ID)
+			devRules := m.prepareSyncRulesLocked(device.ID)
 			m.mu.Unlock()
 			pfMux.SyncRules(devRules)
 			m.notifyUI()
@@ -593,6 +593,8 @@ func (m *portForwardManager) finalizeStandaloneTunnel(deviceID string, tunnel *p
 	}
 	mux := cur.mux
 	cur.mux = nil
+	delete(m.claimedPorts, deviceID)
+	delete(m.portConflicts, deviceID)
 	if !onlyIfActive || cur.state == pfTunnelConnected || cur.state == pfTunnelConnecting {
 		if state != "" {
 			cur.state = state

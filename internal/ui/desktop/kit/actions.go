@@ -104,3 +104,29 @@ func SegmentedGrooveCompact(
 		OnSelect:     onSelect,
 	})
 }
+
+// SegmentedGrooveDense renders a compact multi-tab segmented control whose items
+// keep natural content proportions so longer labels stay unclipped alongside
+// shorter labels inside medium-width cards (L-027 / L-029).
+func SegmentedGrooveDense(
+	c *ui.Context,
+	tok styles.Tokens,
+	items []SegmentItem,
+	activeIdx int,
+	fullWidth bool,
+	pill bool,
+	reduceMotion bool,
+	onSelect func(int),
+) ui.Element {
+	return theme.Segmented(c, styles.N4Theme(tok), items, activeIdx, theme.SegmentedOpts{
+		FullWidth:    fullWidth,
+		Pill:         pill,
+		MinWidthZero: false,
+		ReduceMotion: reduceMotion,
+		PadH:         3,
+		Gap:          2,
+		ItemPadX:     6,
+		FontSize:     styles.TextXS,
+		OnSelect:     onSelect,
+	})
+}

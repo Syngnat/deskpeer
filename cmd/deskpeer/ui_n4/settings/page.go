@@ -13,7 +13,7 @@ import (
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
-// Render draws D04–D05: 4-category left ceramic sidebar + symmetric right settings pane.
+// Render draws D04–D05: 5-category left ceramic sidebar + symmetric right settings pane.
 func Render(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act uibridge.Actions, reduceMotion bool) {
 	if st.Settings.ShowMacPermsPage && st.Settings.IsDarwin {
 		renderMacPermissionsPage(c, tok, st, act, reduceMotion)
@@ -88,6 +88,18 @@ func renderSidebar(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act u
 					kit.SidebarNavItem(c, tok, icons.Shield, act.Translate("Security & Host"), secBadge, secTone, s.Category == 3, reduceMotion, func() {
 						act.Settings.SelectCategory(3)
 					})
+					pfBadge := act.Translate("Off")
+					pfTone := styles.ToneNeutral
+					if s.PortForward.TotalActiveRules > 0 {
+						pfBadge = fmt.Sprintf("%d %s", s.PortForward.TotalActiveRules, act.Translate("active"))
+						pfTone = styles.ToneSuccess
+					} else if s.HostPortForwardEnabled {
+						pfBadge = act.Translate("On")
+						pfTone = styles.ToneSuccess
+					}
+					kit.SidebarNavItem(c, tok, icons.PortForward, act.Translate("Port forwarding"), pfBadge, pfTone, s.Category == 4, reduceMotion, func() {
+						act.Settings.SelectCategory(4)
+					})
 				})
 			})
 
@@ -134,6 +146,8 @@ func renderRightPane(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act
 				renderNetworkPanel(c, tok, st, act, reduceMotion)
 			case 3:
 				renderSecurityPanel(c, tok, st, act, reduceMotion)
+			case 4:
+				renderPortForwardPanel(c, tok, st, act, reduceMotion)
 			default:
 				renderAppearancePanel(c, tok, st, act, reduceMotion)
 			}

@@ -113,7 +113,15 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 				act.ToggleFavoriteDevice(dev.ID)
 			})
 			if !dev.IsLocal && dev.Controllable && !dev.IsWoLRelay {
-				kit.IconKeycap(c, tok, icons.PortForward, act.Translate("Port forwarding"), 32, false, dev.ActivePortForwards > 0, reduceMotion, func() {
+				pfLbl := act.Translate("Port forwarding")
+				if dev.ActivePortForwards > 0 {
+					pfLbl = fmt.Sprintf("%s (%d)", pfLbl, dev.ActivePortForwards)
+				}
+				kit.KeycapButton(c, tok, pfLbl, kit.ButtonOpts{
+					Icon:         icons.PortForward,
+					Height:       32,
+					ReduceMotion: reduceMotion,
+				}, func() {
 					act.PortForward.OpenForDevice(dev.ID)
 				})
 			}
@@ -129,7 +137,7 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 
 		if !dev.IsLocal && dev.Controllable {
 			renderInspectorRemoteUpdateStrip(c, tok, st, dev, act, reduceMotion)
-			kit.SegmentedGroove(c, tok, sessionModeItems(act), st.Connect.SessionKind, true, false, reduceMotion, act.SetSessionKind)
+			kit.SegmentedGrooveDense(c, tok, sessionModeItems(act), st.Connect.SessionKind, true, true, reduceMotion, act.SetSessionKind)
 		}
 
 		if dev.IsWoLRelay {

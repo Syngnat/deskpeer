@@ -130,7 +130,7 @@ func renderTunnelStatusBanner(
 	if st.HostCapsKnown && !st.HostEnabled {
 		kit.Banner(c, tok, icons.ShieldAlert,
 			tr("Port forwarding disabled on remote host"),
-			tr("Enable port forwarding in Settings → Security on the remote device."),
+			tr("Enable port forwarding in Settings → Port forwarding on the remote device."),
 			styles.ToneWarning, nil,
 		)
 		return
@@ -160,26 +160,55 @@ func renderRuleList(
 	tr func(string) string,
 	reduceMotion bool,
 ) {
-	if len(st.Rules) == 0 {
-		ui.Column(c).Fill().Center().Gap(10).Padding(24).Children(func() {
-			ui.Icon(c, icons.SVG(icons.PortForward)).Size(34, 34).TextColor(tok.ColorTextMuted)
-			ui.Text(c, tr("No port forwarding rules yet")).FontSize(styles.TextMD).FontWeight(600).TextColor(tok.ColorTextPrimary)
-			ui.Text(c, tr("Map remote TCP services (MySQL, SSH, NAS, Web UI) to local ports, or expose local services to the remote machine.")).
-				FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).MaxWidth(440).LineHeight(1.45)
-			kit.PrimaryButton(c, tok, tr("Add first mapping"), kit.ButtonOpts{
-				Icon:         icons.Plus,
-				Height:       36,
-				ReduceMotion: reduceMotion,
-			}, act.StartNew)
+	ui.Column(c).Fill().Gap(10).Children(func() {
+		renderInheritanceBar(c, tok, st, act, tr, reduceMotion)
+		if len(st.Rules) == 0 {
+			ui.Column(c).WidthPercent(100).Grow(1).Center().Gap(10).Padding(20).Children(func() {
+				ui.Icon(c, icons.SVG(icons.PortForward)).Size(34, 34).TextColor(tok.ColorTextMuted)
+				ui.Text(c, tr("No port forwarding rules yet")).FontSize(styles.TextMD).FontWeight(600).TextColor(tok.ColorTextPrimary)
+				ui.Text(c, tr("Map remote TCP services (MySQL, SSH, NAS, Web UI) to local ports, or expose local services to the remote machine.")).
+					FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).MaxWidth(440).LineHeight(1.45)
+				kit.PrimaryButton(c, tok, tr("Add first mapping"), kit.ButtonOpts{
+					Icon:         icons.Plus,
+					Height:       36,
+					ReduceMotion: reduceMotion,
+				}, act.StartNew)
+			})
+			return
+		}
+		ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Children(func() {
+			ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
+				for _, item := range st.Rules {
+					renderRuleRow(c, tok, item, act, tr, reduceMotion)
+				}
+			})
 		})
-		return
+	})
+}
+
+func renderInheritanceBar(
+	c *ui.Context,
+	tok styles.Tokens,
+	st uibridge.PortForwardState,
+	act uibridge.PortForwardActions,
+	tr func(string) string,
+	reduceMotion bool,
+) {
+	sub := tr("No global rules configured yet")
+	if st.GlobalRuleCount > 0 {
+		sub = fmt.Sprintf(tr("%d global templates available"), st.GlobalRuleCount)
 	}
-	ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
-			for _, item := range st.Rules {
-				renderRuleRow(c, tok, item, act, tr, reduceMotion)
-			}
+	kit.GrooveRow(c, tok, 10, 12, 10, styles.RadiusMD, func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, tr("Inherit global rules")).FontSize(styles.TextSM).FontWeight(650).TextColor(tok.ColorTextPrimary).SingleLine()
+			ui.Text(c, sub).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
 		})
+		kit.KeycapButton(c, tok, tr("Global rules"), kit.ButtonOpts{
+			Icon:         icons.Settings,
+			Height:       28,
+			ReduceMotion: reduceMotion,
+		}, act.OpenGlobalSettings)
+		kit.ToggleSwitch(c, tok, tr("Inherit global rules"), st.InheritGlobal, false, reduceMotion, act.SetInheritGlobal)
 	})
 }
 
@@ -192,8 +221,9 @@ func renderRuleRow(
 	reduceMotion bool,
 ) {
 	ruleID := item.ID
+	globalID := item.GlobalRuleID
 	kit.Groove(c, tok, 12, 14, 8, styles.RadiusMD, func() {
-		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Children(func() {
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
 			dirLbl := tr("Forward L→R")
 			dirTone := styles.ToneAccent
 			if item.Direction == "reverse" {
@@ -201,6 +231,12 @@ func renderRuleRow(
 				dirTone = styles.ToneWarning
 			}
 			kit.StatusPill(c, tok, dirLbl, dirTone, false)
+			if item.IsGlobal {
+				kit.StatusPill(c, tok, tr("Inherited"), styles.ToneNeutral, false)
+				if item.Overridden {
+					kit.StatusPill(c, tok, tr("Overridden"), styles.ToneAccent, false)
+				}
+			}
 			ui.Text(c, item.Name).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
 
 			stLbl, stTone, stDot := ruleStateBadge(item, tr)
@@ -215,12 +251,24 @@ func renderRuleRow(
 			kit.IconKeycap(c, tok, copyIc, copyTip, 28, false, item.Copied, reduceMotion, func() {
 				act.CopyAddr(ruleID)
 			})
-			kit.IconKeycap(c, tok, icons.Edit, tr("Edit"), 28, false, false, reduceMotion, func() {
+			editTip := tr("Edit")
+			if item.IsGlobal {
+				editTip = tr("Override for this device")
+			}
+			kit.IconKeycap(c, tok, icons.Edit, editTip, 28, false, false, reduceMotion, func() {
 				act.StartEdit(ruleID)
 			})
-			kit.IconKeycap(c, tok, icons.Trash, tr("Delete"), 28, false, false, reduceMotion, func() {
-				act.DeleteRule(ruleID)
-			})
+			if item.IsGlobal {
+				if item.Overridden {
+					kit.IconKeycap(c, tok, icons.Refresh, tr("Reset to global"), 28, false, false, reduceMotion, func() {
+						act.ResetGlobalOverride(globalID)
+					})
+				}
+			} else {
+				kit.IconKeycap(c, tok, icons.Trash, tr("Delete"), 28, false, false, reduceMotion, func() {
+					act.DeleteRule(ruleID)
+				})
+			}
 			kit.ToggleSwitch(c, tok, item.Name, item.Enabled, false, reduceMotion, func(next bool) {
 				act.ToggleRule(ruleID, next)
 			})

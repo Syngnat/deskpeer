@@ -2085,4 +2085,33 @@
 - **Seen**：1×（2026-12-24；关联 `L-098`、`L-198`）
 - **正确做法**：新增 `DeskPeerCoreVerify` 断言时按领域归入对应 `Verify*.swift` 文件的新独立函数；PR CI 的无签名 IPA 冒烟默认用 `Debug` 配置验证编译与打包链路，正式发布始终保留 `Release`。
 
+### L-211 端口转发 UI 的方向箭头与表单顺序必须统一按「监听端 → 目标端」流量方向表达，且长状态胶囊禁止复用 `MaxWidth: 120` 的 `rawPillBadge`
 
+- **规则**：
+  1. 端口转发弹窗（12T / Minimal `cmd/deskpeer/port_forward_view.go` 与 N4 `cmd/deskpeer/ui_n4/portforward/form.go`）的方向分段按钮、N4 图标、下方提示文案、规则列表徽章（`正向 L→R` / `反向 R→L`）与路径展示（`本机 → 远端` / `远端 → 本机`）必须统一按**真实连接/流量方向（监听端 → 目标端）**表达：正向为「访问远端服务（本机 → 远端）」（`Access remote (Local → Remote)`，N4 图标 `icons.ArrowRight`），反向为「暴露本机服务（远端 → 本机）」（`Expose local (Remote → Local)`，N4 图标 `icons.ArrowLeft`）；表单字段顺序同步为首行「监听端口 + 局域网绑定开关」、次行「目标地址 + 目标端口」，与箭头方向及 `L-028` 切换布局锚点稳定一致。
+  2. 12T / Minimal 弹窗顶栏的复合连接状态胶囊（如 `已连接 · 独立隧道 (P2P)` / `Connected · Dedicated tunnel (P2P)`）禁止直接复用带 `MaxWidth: 120` + `TruncateMiddle` 的短标签 `rawPillBadge`，必须使用不设 120px 硬截断的 `rawPillBadgeFull`，避免中文状态被截成 `已连接 · 独...道 (P2P)`（`L-029`）。
+- **原因**：2026-12-24 用户在 `v0.1.51` 实机打开端口转发新建弹窗截图反馈“这里的描述是不是有问题”：分段按钮写作「正向映射（远端服务 → 本机端口）」与紧邻其下的「在本机监听端口，将连接转发到远端」以及列表的 `正向 L→R` / `本机 → 远端` 箭头完全相反，且同张截图顶栏状态胶囊因 `rawPillBadge` 硬编码 `MaxWidth: 120` 被截断成 `已连接 · 独...道 (P2P)`。
+- **证据**：2026-12-24 用户 `v0.1.51` 实机截图；新增 `TestPortForwardModalDirectionCopyFieldOrderAndFullStatusBadge` 在旧代码 FAIL（旧文案 `Forward (Remote → Local)` 与列表 `L→R` 反向、正向表单目标行位于监听行上方、`Connected · Dedicated tunnel (P2P)` 宽度被 `rawPillBadge` 夹死在 `≤ 120px`），修复后 12T / Minimal / N4 中英文全量 PASS。
+- **Seen**：1×（2026-12-24；关联 `L-027`、`L-028`、`L-029`、`L-204`）
+- **正确做法**：凡带方向箭头（`→` / `←`）的界面控件、图标、副标题、表单行序与列表徽章必须采用同一语义基准；120px 截断的 `rawPillBadge` 仅用于短分组标签，多词状态胶囊统一用 `rawPillBadgeFull`（12T/Minimal）或 `kit.StatusPill`（N4）。
+
+### L-212 Windows 刷新率探测禁用仅凭 `CreateDC("DISPLAY", ...)+GetDeviceCaps(VREFRESH)`，且控制端多屏刷新率上限禁止只盯 `Primary` 主屏
+
+- **规则**：
+  1. Windows 显示器刷新率探测（`internal/capture/refresh_windows.go`）必须优先调用 Windows 10/11 权威显示配置 API `QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)`（通过 `DisplayConfigGetDeviceInfo(GET_SOURCE_NAME)` 匹配 `\\.\DISPLAYx` 与源矩形，读取 `TargetInfo.RefreshRate` 并回退 `TargetVideoSignalInfo.vSyncFreq` 有理数四舍五入）和 `EnumDisplaySettingsExW(szDevice, ENUM_CURRENT_SETTINGS, &dm, 0)`（读取当前活动 `DEVMODE.DmDisplayFrequency`），合并时取二者有效值（`>= 24 Hz`）的较大值并做分数帧率归整（`59→60`、`119→120`、`143→144`、`164→165`、`179→180`、`239→240`、`299→300`、`359→360`、`479→480`）；旧版 `CreateDC("DISPLAY", ...)+GetDeviceCaps(VREFRESH)` 仅作为前两者均失败时的兜底，且丢弃 `0`/`1`（硬件默认哨兵值）。
+  2. 桌面控制端 `localDisplayRefreshHz()`（`cmd/deskpeer/session_refresh.go`）在多屏环境下必须取全部活动本地显示器的最高刷新率（而非仅取 `Primary` 主屏刷新率），并保留短缓存（3s TTL）避免抽屉重绘频繁枚举系统显示设备；单 60Hz 屏幕仍返回 60Hz 以防止浪费解码。
+  3. 会话诊断 Markdown 与实时抽屉（`cmd/deskpeer/session_diagnostics.go`、12T 与 N4 `cmd/deskpeer/ui_n4/session/diagnostics.go`）必须同时展示被控端与控制端实际探测到的刷新率（并在用户请求的帧率被夹紧时标出 `requested X fps → effective Y fps`），确保高刷掉到 60fps 的根因一眼可辨。
+- **原因**：2026-12-24 用户实测 165Hz 控制端通过深圳 200Mbps TURN 远控 240Hz Windows 被控端时，即便在「显示」里选中 90fps 且编码目标码率已达 `66.4 Mbps`（证明非中继 16Mbps 门限），画面与编码目标仍锁死在 `60 fps`。排查证实双重叠加根因：（1）`refresh_windows.go` 仅调用 legacy GDI `CreateDC("DISPLAY", ...)+GetDeviceCaps(VREFRESH)`，在现代 WDDM / HDR / DRR / 混合显卡高刷显示器上常返回 60Hz；（2）控制端 `localDisplayRefreshHz()` 只看 `mon.Primary`，多屏中若 60Hz 屏为主屏、165Hz 屏为副屏，发往被控端的 `ControlVideo` 在控制端发出前就被静默压回 60fps。
+- **证据**：2026-12-24 用户会话诊断报告（`target 66.4 Mbps`、`Stream Resolution: 2560x1440 @ 60 fps`、`60.0 fps / 60 target`，同时 UI 选中 `90`）；新增纯 Go 与桌面回归测试 `TestWindowsRefreshRateSnappingAndRationalConversion`、`TestResolveWindowsMonitorRefreshHz`、`TestBuildCCDRefreshLookupAndMonitorMatching`、`TestLocalDisplayRefreshHzMultiMonitorUsesHighestRefreshRate`、`TestSessionDiagnosticsIncludesHostAndControllerRefreshRates` 与 Windows ABI 结构体尺寸测试 `TestWindowsRefreshStructABISizes` 全量通过。
+- **Seen**：1×（2026-12-24；关联 `L-031`、`L-057`）
+- **正确做法**：凡涉及显示刷新率探测与 FPS 上限门控，Windows 必须以 CCD (`QueryDisplayConfig`) + `EnumDisplaySettingsExW` 为真源、控制端按全部本地屏幕最高刷新率计算上限，并在会话诊断中显式输出双端探测到的 Hz 与请求/生效帧率。
+
+### L-213 MyGo 主题焦点态禁止改变布局 `BorderWidth`（如 `0→2` 或 `1→2`），必须保持边框厚度不变并用 `FocusRingColor` + `FocusVisible()` 零偏移绘制焦点环
+
+- **规则**：
+  1. `internal/ui/desktop/styles/theme_flat.go`、`palette.go`、`theme_n4.go` 及 `internal/ui/desktop/kit/theme/menu.go` 在 `Focused` 状态下严禁修改元素的布局 `BorderWidth`（例如 `RolePrimary` 从 `0px` 跳到 `2px`，或 `RoleSecondary` / `SurfaceKeycap` / `SurfacePrimary` 从 `1px` 跳到 `2px`）。在 Yoga Flexbox 中，改变 `BorderWidth` 会直接撑大自动宽度按钮 `+2dp`~`+4dp`（Retina 下 `+4px`~`+8px`），造成弹窗首帧自动聚焦与随后移焦时按钮肉眼可见地变宽/变窄跳动（违反 `L-028`）。
+  2. 按钮与菜单项应传入 `btn.FocusVisible()`（仅键盘导航显环，不因鼠标点击/弹窗打开残留焦点态），样式层保持静息 `BorderWidth` 不变，仅按需着色既有 1px 边框并通过 MyGo 原生绘制层 `.FocusRingColor(...)` 渲染零布局偏移的外焦点环。
+- **原因**：2026-12-24 用户在 12T dev 版本打开端口转发弹窗并点击「继承全局规则」开关后，对比截图发现顶栏「+ 添加映射」按钮长度前后不一致（打开时因 `DialogBase` 自动聚焦触发 `theme_flat.go` 的 `el.Border(2, ColorFocusRing)` 实测宽 `215px`，点击开关移焦后回落为 `207px`，缩窄 `8px`）。
+- **证据**：2026-12-24 用户两张实机对比截图像素测量（`addBtn W=215 → 207`）；新增 `TestApplySurfaceFocusDoesNotShiftButtonWidth`（覆盖 12T / Minimal / N4 亮暗 6 套主题 × 7 种 SurfaceRole）及 `TestPortForwardWorkbenchTabSettingsPageAndModalOverrideAcrossThemes` 中点击「继承全局规则」前后按钮宽/坐标 `≤ 0.1px` 断言，修复后全量 PASS。
+- **Seen**：1×（2026-12-24；关联 `L-028`、`L-029`）
+- **正确做法**：凡为可聚焦元素添加焦点视觉反馈，优先使用零布局成本的 `FocusRingColor` / `FocusRing` / 既有同宽边框改色，绝不在 `Focused` 分支里更改 `BorderWidth`。

@@ -271,6 +271,7 @@ type app struct {
 	pfMgrMu                        sync.Mutex
 	pfMgr                          atomic.Pointer[portForwardManager]
 	pfUI                           portForwardUIState
+	pfGlobalUI                     portForwardGlobalUIState
 	hostShells                     []protocol.ShellProfile
 	unlockPassword                 string
 	showUnlockPassword             bool

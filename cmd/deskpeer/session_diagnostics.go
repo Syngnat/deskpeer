@@ -276,6 +276,9 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 			b.WriteString(fmt.Sprintf("- **Stream Resolution**: `%dx%d`\n", w, h))
 		}
 	}
+	if refreshLine := cs.displayRefreshDiagnosticLine(); refreshLine != "" {
+		b.WriteString(refreshLine + "\n")
+	}
 	b.WriteString(fmt.Sprintf("- **Fit Mode**: `%s`\n", fitModeName(cs.fitMode)))
 	b.WriteString(fmt.Sprintf("- **RTT / Jitter / Loss**: %.1f ms / %.2f ms / %.2f%%\n", snap.RTTMs, snap.JitterMs, lossPct))
 	b.WriteString(fmt.Sprintf("- **Inbound Video Bitrate**: %.2f Mbps\n", mbps))
@@ -576,6 +579,7 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 				elevatedCard(c, p, 10, 12, 6, func() {
 					tText(c, "Security & ICE").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted)
 					inspectorMeta(c, p, "Decoder", cs.decoderModeDiagnostic())
+					inspectorMeta(c, p, "Refresh rate", cs.displayRefreshDrawerLabel())
 					inspectorMeta(c, p, "Display scale", scaleLabel)
 					inspectorMeta(c, p, "Fingerprint", "Ed25519 "+fp)
 					if snap.LocalCandidate != "" {

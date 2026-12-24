@@ -157,10 +157,17 @@ func (f flatTheme) ApplySurface(el ui.Element, role SurfaceRole, state SurfaceSt
 	if bg != (ui.Color{}) {
 		el = el.Background(bg)
 	}
-	if state.Focused {
-		el = el.Border(2, f.Color(ColorFocusRing))
-	} else if s.BorderWidth > 0 && border != (ui.Color{}) {
+	// Keep layout BorderWidth invariant across focus changes so auto-sized buttons
+	// never grow/shrink when focus enters or leaves (L-028). Paint-only FocusRingColor
+	// renders the outer keyboard focus ring without shifting layout geometry.
+	if s.BorderWidth > 0 && border != (ui.Color{}) {
+		if state.Focused {
+			border = f.Color(ColorFocusRing)
+		}
 		el = el.Border(s.BorderWidth, border)
+	}
+	if state.Focused {
+		el = el.FocusRingColor(f.Color(ColorFocusRing))
 	}
 	return ApplyShadows(el, s.Shadows)
 }

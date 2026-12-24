@@ -278,6 +278,14 @@ func rawPillBadge(c *ui.Context, p palette, text string, tone badgeTone) {
 		legacyRawPillBadge(c, p, text, tone)
 		return
 	}
+	rawPillBadgeOpts(c, p, text, tone, 120, true)
+}
+
+func rawPillBadgeFull(c *ui.Context, p palette, text string, tone badgeTone) {
+	rawPillBadgeOpts(c, p, text, tone, 0, false)
+}
+
+func rawPillBadgeOpts(c *ui.Context, p palette, text string, tone badgeTone, maxWidth float32, truncateMiddle bool) {
 	bg, fg, border := badgeColors(p, tone)
 	borderWidth := float32(0)
 	if c.Preferences().HighContrast {
@@ -290,9 +298,9 @@ func rawPillBadge(c *ui.Context, p palette, text string, tone badgeTone) {
 		BorderWidth:    borderWidth,
 		FontSize:       11,
 		FontWeight:     600,
-		MaxWidth:       120,
+		MaxWidth:       maxWidth,
 		SingleLine:     true,
-		TruncateMiddle: true,
+		TruncateMiddle: truncateMiddle,
 		ReduceMotion:   reduceMotion12T(c),
 	})
 }

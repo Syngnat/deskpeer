@@ -65,10 +65,11 @@ func TestNormalizeSettingsCategory(t *testing.T) {
 		{settingsCatShortcuts, settingsCatShortcuts},
 		{settingsCatNetwork, settingsCatNetwork},
 		{settingsCatSecurity, settingsCatSecurity},
+		{settingsCatPortForward, settingsCatPortForward},
 		{settingsCatMacPermissions, settingsCatMacPermissions},
 		{-1, settingsCatAppearance},
 		{-99, settingsCatAppearance},
-		{5, settingsCatAppearance},
+		{6, settingsCatAppearance},
 		{99, settingsCatAppearance},
 	} {
 		if got := normalizeSettingsCategory(tc.in); got != tc.want {
@@ -151,7 +152,13 @@ func TestSettingsViewSidebarCategorySwitching(t *testing.T) {
 			navLabel:    "Security & Host",
 			wantCat:     settingsCatSecurity,
 			wantPresent: []string{"Identity & Unattended Access", "Privacy, Lock & Startup", "Host privacy blackout screen"},
-			wantAbsent:  []string{"Theme Preset & Account Sync", "Session Channels & Display", "Signaling Server"},
+			wantAbsent:  []string{"Theme Preset & Account Sync", "Session Channels & Display", "Signaling Server", "Global Mapping Rules"},
+		},
+		{
+			navLabel:    "Port forwarding",
+			wantCat:     settingsCatPortForward,
+			wantPresent: []string{"Host Port Forwarding Permissions", "Active Port Forwarding Tunnels", "Global Mapping Rules"},
+			wantAbsent:  []string{"Theme Preset & Account Sync", "Signaling Server", "Identity & Unattended Access", "Reset Defaults", "Save & Sync to Account"},
 		},
 		{
 			navLabel:    "Appearance & Language",

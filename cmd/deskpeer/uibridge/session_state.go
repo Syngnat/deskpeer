@@ -19,10 +19,11 @@ type SessionDiagnosticsState struct {
 	FPS         float64
 	PacketLoss  float64
 	BitrateMbps float64
-	CodecLabel  string
-	Resolution  string
-	ScaleLabel  string
-	ClarityHint string
+	CodecLabel   string
+	Resolution   string
+	RefreshLabel string
+	ScaleLabel   string
+	ClarityHint  string
 	PathLabel   string
 	DecodeMode  string
 	RTTHistory  []float64
