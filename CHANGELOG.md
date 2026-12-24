@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.1.51
+
+### 中文
+
+- **新增**：桌面端支持双向 TCP 端口转发，可将本机端口安全映射到远程设备，或把远程端口映射回本机；支持复用当前远控会话或建立独立加密隧道。
+- **优化**：提升未登录远控流畅度；远控进行时暂停主窗口高帧率装饰动画，默认编码在缺少硬件 AV1 时自动优先选择硬件 HEVC 或 H.264。
+- **优化**：完善编解码偏好同步与软件 AV1 低帧率提示，同时保留用户的显式编码选择。
+- **修复**：修复 iOS 在 VP9 编码下点击「呼出密码框」或输入法无响应的问题；软件编码画面改为后台上传并等图形处理完成后再复用缓冲。
+
+#### 技术细节
+
+- 双向 TCP 端口转发与策略加固（`L-204`）：新增 `internal/portforward` 多路复用、规则同步、策略存储与 Wire 协议，通过 WebRTC `port-forward` DataChannel 支持正向/反向端口映射、远控会话复用与独立 `session_kind=port_forward` 加密隧道；宿主机策略改为 fail-closed（配置损坏或权限异常时总开关关闭且仅允许回环），`host-policy.json` 变更由 500ms watcher 热加载并立即关闭不再允许的反向监听；`CtrlOpen`、反向监听与规则同步加入锁内预占、二次校验和串行化，权限撤销/恢复可重建 Mux；桌面 12T / N4 / Minimal 接入端口转发管理与中英文文案，弹窗按 `main` / `session:<id>` owner 唯一渲染并纳入输入拦截、全屏及原生视频遮挡门控；Android/iOS 同步协议常量与 `port_forward` 权限字段（默认 false/`omitempty`）。
+- 未登录远控性能与共享链路对齐（`L-203`）：活跃远控会话（控制端/被控端）期间暂停 12T 主窗 60fps 光桥动画与 1Hz 倒计时整窗重建；出厂默认 AV1 在双方缺少硬件 AV1 时自动优先协商硬件 HEVC / H.264，同时保留用户显式选择；服务端 `/api/v1/share/ice` 在存在唯一已登录对端时复用其 Custom ICE，`runShareOnly` 补齐 `unattendedSem`、`HelloPayload.AppVersion` 与 `keepNATProbeWarm`，并修复访客会话结束后 `refreshTURNNodesAsync` 的活跃 ICE 客户端回退。
+- 编解码偏好一致性（`L-205`）：`CodecExplicitlySet` 改为原子读写并在初始化、账号同步、回退与重置路径统一派生；软件 AV1 饥饿提示覆盖 5–9 fps 且仅匹配 `libsvtav1` / `libaom-av1`，不误伤 VP9 软编与静态 0 fps 桌面。
+- iOS VP9 后台上传（`L-206`）：`ZoomableMetalVideoView.draw(in:)` 不再于主线程执行 `toI420()` 与纹理替换，新增 `SoftwareFrameUploader` 串行上传队列与三缓冲 `SoftwareFrameUploadRing`，按序号合并过期帧并在 `MTLCommandBuffer` 完成后通过 `retainForDraw` / `releaseAfterDraw` 回收槽位，避免主线程饥饿导致按钮与输入法焦点无响应及纹理复用花屏；新增 `ios_video_render_test.go` 源码守卫与 Core 槽位退休测试。
+- 测试与文档：新增 `guest_perf_regression_test.go`、`share_custom_ice_test.go`、`port_forward_*_test.go` 等回归；隐私幕布测试显式桩定主机锁屏态并守卫 Unix 符号链接断言（`L-207`），端口转发流量测试等待 `ActiveConns == 0` 收敛（`L-208`）；同步 `docs/subsystems/port-forwarding.md`、`docs/subsystems/ios.md` 与架构边界文档。
+
+### English
+
+- **Added**: Desktop now supports bidirectional TCP port forwarding, mapping local ports to a remote device or remote ports back to your computer, using either the active remote session or a separate encrypted tunnel.
+- **Improved**: Smoother signed-out remote control: high-frame-rate decorative animations pause during sessions, and the default codec prefers hardware HEVC or H.264 when hardware AV1 is unavailable.
+- **Improved**: Better codec preference sync and low-frame-rate software AV1 prompts while preserving explicit user codec choices.
+- **Fixed**: Fixed unresponsive “Show Password” taps and keyboard focus on iOS with VP9 by moving software frame uploads off the main thread and reusing buffers only after rendering completes.
+
+#### Technical Details
+
+- Bidirectional TCP port forwarding and policy hardening (`L-204`): added `internal/portforward` mux, rule sync, policy store, and wire protocol over the WebRTC `port-forward` DataChannel for forward/reverse mappings, active-session reuse, and standalone `session_kind=port_forward` encrypted tunnels; host policy now fails closed (master switch off and loopback-only on corrupt/unreadable config), with a 500ms `host-policy.json` watcher that closes disallowed reverse listeners immediately; serialized `CtrlOpen`, reverse-listen, and rule-sync paths use in-lock reservation, re-validation, and pending-slot accounting, while permission revoke/regrant can rebuild the Mux; desktop 12T / N4 / Minimal UIs add port-forwarding management with localized copy, per-owner `main` / `session:<id>` modals, and input/fullscreen/native-video occlusion gating; Android/iOS sync wire constants and the `port_forward` permission field (default false/`omitempty`).
+- Signed-out remote-control performance and share-path parity (`L-203`): active control/host sessions pause 12T 60fps optical animations and 1Hz countdown rebuilds; factory-default AV1 prefers hardware HEVC / H.264 when hardware AV1 is unavailable on either side without overriding an explicit choice; `/api/v1/share/ice` reuses the sole signed-in peer's Custom ICE, while `runShareOnly` gains `unattendedSem`, `HelloPayload.AppVersion`, and `keepNATProbeWarm`, and `refreshTURNNodesAsync` falls back to the active guest ICE client after guest mode clears.
+- Codec preference consistency (`L-205`): `CodecExplicitlySet` is now atomic and derived consistently across init, account sync, fallback, and reset; software AV1 starvation prompts cover 5–9 fps and match only `libsvtav1` / `libaom-av1`, excluding VP9 and static 0 fps desktops.
+- iOS VP9 background upload (`L-206`): `ZoomableMetalVideoView.draw(in:)` no longer runs `toI420()` or texture replacement on the main thread; added `SoftwareFrameUploader` serial queue and triple-buffered `SoftwareFrameUploadRing` with sequence-based stale-frame coalescing and `retainForDraw` / `releaseAfterDraw` slot retirement after `MTLCommandBuffer` completion, preventing UI/IME starvation and texture-reuse artifacts; added `ios_video_render_test.go` source guard and Core slot-retirement tests.
+- Testing and docs: added `guest_perf_regression_test.go`, `share_custom_ice_test.go`, `port_forward_*_test.go`, and related regressions; privacy-curtain tests now stub host lock state and guard Unix symlink assertions (`L-207`), and port-forward stats tests wait for `ActiveConns == 0` convergence (`L-208`); updated `docs/subsystems/port-forwarding.md`, `docs/subsystems/ios.md`, and architecture boundary docs.
+
 ## 0.1.50
 
 ### 中文
