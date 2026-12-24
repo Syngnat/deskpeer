@@ -12,6 +12,14 @@ if [ -z "${BUILD_NUMBER}" ]; then
 fi
 DERIVED_DIR="${IOS_DIR}/.build/xcode-derived"
 SOURCE_PACKAGES_DIR="${IOS_SOURCE_PACKAGES_DIR:-${IOS_DIR}/.build/source-packages}"
+BUILD_CONFIG="${IOS_BUILD_CONFIGURATION:-Release}"
+case "${BUILD_CONFIG}" in
+  Debug|Release) ;;
+  *)
+    echo "Unsupported IOS_BUILD_CONFIGURATION: ${BUILD_CONFIG} (expected Debug or Release)" >&2
+    exit 1
+    ;;
+esac
 
 if ! command -v xcodegen >/dev/null 2>&1; then
   echo "xcodegen is required (brew install xcodegen)" >&2
@@ -32,7 +40,7 @@ mkdir -p "${OUT_DIR}/Payload" "${SOURCE_PACKAGES_DIR}"
 xcodebuild \
   -project DeskPeer.xcodeproj \
   -scheme DeskPeer \
-  -configuration Release \
+  -configuration "${BUILD_CONFIG}" \
   -sdk iphoneos \
   -derivedDataPath "${DERIVED_DIR}" \
   -clonedSourcePackagesDirPath "${SOURCE_PACKAGES_DIR}" \
@@ -43,7 +51,7 @@ xcodebuild \
   CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
   build
 
-APP_PATH="${DERIVED_DIR}/Build/Products/Release-iphoneos/DeskPeer.app"
+APP_PATH="${DERIVED_DIR}/Build/Products/${BUILD_CONFIG}-iphoneos/DeskPeer.app"
 if [ ! -d "${APP_PATH}" ] || [ ! -f "${APP_PATH}/DeskPeer" ] || [ ! -f "${APP_PATH}/Info.plist" ]; then
   echo "Missing or incomplete built app at ${APP_PATH}" >&2
   exit 1
