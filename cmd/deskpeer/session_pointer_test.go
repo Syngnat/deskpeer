@@ -188,11 +188,18 @@ func TestSyncedNativeCursorShapeAndFallbackMode(t *testing.T) {
 	a := &app{session: cs}
 	cs.app = a
 
+	var viewCtx *ui.Context
 	tt := ui.NewTester(func(c *ui.Context) {
+		viewCtx = c
 		a.sessionView(c)
 	}, 1280, 800)
 
-	// Legacy / non-Windows agent (HideRemoteCursor=false): hides local cursor.
+	// Default (Local cursor OFF): sends HideRemoteCursor=false and hides local cursor
+	// even if a stale ControlVideoStatus reports HideRemoteCursor=true (prevents
+	// permanent double cursors when Windows DWM bakes a software cursor into DXGI).
+	if cfg, ok := cs.currentVideoSettings(); !ok || cfg.HideRemoteCursor {
+		t.Fatalf("Local cursor OFF currentVideoSettings().HideRemoteCursor = %v (ok=%v), want false", cfg.HideRemoteCursor, ok)
+	}
 	statusFallback, err := json.Marshal(protocol.ControlMessage{
 		Type:  protocol.ControlVideoStatus,
 		Video: &protocol.VideoSettings{FPS: 60, Width: 1920, Height: 1080, HideRemoteCursor: false},
@@ -204,10 +211,9 @@ func TestSyncedNativeCursorShapeAndFallbackMode(t *testing.T) {
 	tt.Frame()
 	tt.Move(640, 450)
 	if got := tt.Cursor(); got != ui.CursorNone {
-		t.Fatalf("legacy HideRemoteCursor=false cursor = %v, want ui.CursorNone", got)
+		t.Fatalf("Local cursor OFF + HideRemoteCursor=false cursor = %v, want ui.CursorNone", got)
 	}
 
-	// Windows host with HideRemoteCursor=true: renders native synced cursor shape.
 	statusHidden, err := json.Marshal(protocol.ControlMessage{
 		Type:  protocol.ControlVideoStatus,
 		Video: &protocol.VideoSettings{FPS: 60, Width: 1920, Height: 1080, HideRemoteCursor: true},
@@ -218,8 +224,20 @@ func TestSyncedNativeCursorShapeAndFallbackMode(t *testing.T) {
 	cs.handleControl(statusHidden)
 	tt.Frame()
 	tt.Move(641, 450)
+	if got := tt.Cursor(); got != ui.CursorNone {
+		t.Fatalf("Local cursor OFF + stale HideRemoteCursor=true cursor = %v, want ui.CursorNone", got)
+	}
+
+	// Local cursor ON: sends HideRemoteCursor=true and renders native synced cursor
+	// shapes when the Windows host confirms HideRemoteCursor=true.
+	cs.toggleLocalCursor()
+	if cfg, ok := cs.currentVideoSettings(); !ok || !cfg.HideRemoteCursor {
+		t.Fatalf("Local cursor ON currentVideoSettings().HideRemoteCursor = %v (ok=%v), want true", cfg.HideRemoteCursor, ok)
+	}
+	tt.Frame()
+	tt.Move(642, 450)
 	if got := tt.Cursor(); got != ui.CursorDefault {
-		t.Fatalf("HideRemoteCursor=true default cursor = %v, want ui.CursorDefault", got)
+		t.Fatalf("Local cursor ON + HideRemoteCursor=true default cursor = %v, want ui.CursorDefault", got)
 	}
 
 	for token, want := range map[string]ui.Cursor{
@@ -234,11 +252,70 @@ func TestSyncedNativeCursorShapeAndFallbackMode(t *testing.T) {
 		}
 		cs.handleControl(msg)
 		tt.Frame()
-		tt.Move(642, 450)
+		tt.Move(643, 450)
 		if got := tt.Cursor(); got != want {
 			t.Fatalf("ControlCursor(%q) rendered %v, want %v", token, got, want)
 		}
 	}
+
+	// Non-Windows / legacy host (HideRemoteCursor=false) with Local cursor ON:
+	// shows visible local pointer instead of hiding it.
+	cs.handleControl(statusFallback)
+	tt.Frame()
+	tt.Move(644, 450)
+	if got := tt.Cursor(); got == ui.CursorNone {
+		t.Fatalf("Local cursor ON + HideRemoteCursor=false cursor = %v, want visible local pointer", got)
+	}
+
+	// N4 bridge exposes LocalCursor state and ToggleLocalCursor action symmetrically.
+	acts := a.buildN4SessionActions(cs)
+	if !a.buildN4SessionState(viewCtx, cs, sessionStageStatus{}).LocalCursor {
+		t.Fatal("N4 SessionState.LocalCursor = false, want true")
+	}
+	acts.ToggleLocalCursor(false)
+	if cs.showLocalCursor {
+		t.Fatal("N4 ToggleLocalCursor(false) did not turn off showLocalCursor")
+	}
+	if a.buildN4SessionState(viewCtx, cs, sessionStageStatus{}).LocalCursor {
+		t.Fatal("N4 SessionState.LocalCursor = true after ToggleLocalCursor(false), want false")
+	}
+}
+
+func TestToggleLocalCursorAndControlCursorAreRaceFree(t *testing.T) {
+	cs := &controllerSession{
+		remoteCursorHidden: true,
+	}
+	cs.remoteCursorHiddenAtomic.Store(true)
+	cs.remoteCursorBound.Store(true)
+	cs.videoPresent.invalidateFn = func() {
+		cs.videoPresent.redrawQueued.Store(false)
+	}
+
+	shapes := []string{input.CursorPointer, input.CursorText, input.CursorDefault}
+	msgs := make([][]byte, len(shapes))
+	for i, s := range shapes {
+		raw, err := json.Marshal(protocol.ControlMessage{Type: protocol.ControlCursor, Cursor: s})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs[i] = raw
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 400; i++ {
+			cs.toggleLocalCursor()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 400; i++ {
+			cs.handleControl(msgs[i%len(msgs)])
+		}
+	}()
+	wg.Wait()
 }
 
 func TestPointerMoveCadenceAdaptiveAndFallback(t *testing.T) {
@@ -326,9 +403,10 @@ func TestPointerHotPathIsLockFreeOfSessionMutex(t *testing.T) {
 	done := make(chan struct{})
 	defer close(done)
 	cs := &controllerSession{
-		permissions: protocol.AllPermissions(),
-		channels:    session.Channels{Pointer: dc, Input: dc},
-		done:        done,
+		permissions:     protocol.AllPermissions(),
+		channels:        session.Channels{Pointer: dc, Input: dc},
+		showLocalCursor: true,
+		done:            done,
 	}
 	cs.bindAtomicInputChannels()
 	cs.setInputReady(true)
@@ -372,9 +450,10 @@ func TestOrderedAsyncInputPreservesFIFOOffUIThread(t *testing.T) {
 	done := make(chan struct{})
 	defer close(done)
 	cs := &controllerSession{
-		permissions: protocol.AllPermissions(),
-		channels:    session.Channels{Pointer: dc, Input: dc},
-		done:        done,
+		permissions:     protocol.AllPermissions(),
+		channels:        session.Channels{Pointer: dc, Input: dc},
+		showLocalCursor: true,
+		done:            done,
 	}
 	cs.bindAtomicInputChannels()
 	cs.setInputReady(true)
@@ -404,6 +483,7 @@ func TestControlCursorSuppressesNoOpRedraws(t *testing.T) {
 	redraws := 0
 	cs := &controllerSession{
 		remoteCursorHidden: true,
+		showLocalCursor:    false,
 	}
 	cs.remoteCursorHiddenAtomic.Store(true)
 	cs.remoteCursorBound.Store(true)
@@ -417,6 +497,13 @@ func TestControlCursorSuppressesNoOpRedraws(t *testing.T) {
 		raw, _ := json.Marshal(protocol.ControlMessage{Type: protocol.ControlCursor, Cursor: shape})
 		cs.handleControl(raw)
 	}
+	// With Local cursor OFF, remote shape updates must NOT trigger UI redraws.
+	sendCursor(input.CursorPointer)
+	if redraws != 0 {
+		t.Fatalf("Local cursor OFF cursor shape caused %d redraws, want 0", redraws)
+	}
+	sendCursor("default")
+	cs.showLocalCursor = true
 	// "" and "default" both map to ui.CursorDefault: must NOT trigger a redraw.
 	sendCursor("default")
 	if redraws != 0 {

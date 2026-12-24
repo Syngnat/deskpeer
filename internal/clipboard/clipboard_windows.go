@@ -136,8 +136,10 @@ func (windowsBackend) Write(kind Kind, data []byte) error {
 		return err
 	}
 	var paths []string
+	var preparedImg preparedWindowsClipboardImage
 	var err error
-	if kind == KindFiles {
+	switch kind {
+	case KindFiles:
 		paths, err = DecodeFiles(data)
 		if err != nil {
 			return err
@@ -146,6 +148,14 @@ func (windowsBackend) Write(kind Kind, data []byte) error {
 			if err := validateClipboardFile(path); err != nil {
 				return err
 			}
+		}
+	case KindPNG:
+		// Decode PNG -> CF_DIBV5 + CF_DIB before acquiring the global Win32
+		// clipboard lock so we neither stall other apps nor clear the
+		// clipboard if the PNG payload is malformed.
+		preparedImg, err = prepareWindowsClipboardImage(data)
+		if err != nil {
+			return err
 		}
 	}
 	runtime.LockOSThread()
@@ -163,7 +173,7 @@ func (windowsBackend) Write(kind Kind, data []byte) error {
 	case KindText:
 		return writeClipboardText(data)
 	case KindPNG:
-		return writeClipboardPNG(data)
+		return writeClipboardPNG(preparedImg)
 	case KindFiles:
 		return writeClipboardFiles(paths)
 	default:
@@ -191,47 +201,55 @@ func writeClipboardText(data []byte) error {
 	return nil
 }
 
-func writeClipboardPNG(data []byte) error {
-	format := registerFormat("PNG")
-	if format == 0 {
+type win32ClipboardImageSink struct {
+	pngFormat uint32
+}
+
+func (s win32ClipboardImageSink) WritePNG(data []byte) error {
+	if s.pngFormat == 0 {
 		return errors.New("could not register PNG clipboard format")
+	}
+	return writeClipboardBytes(s.pngFormat, data, "clipboard image")
+}
+
+func (win32ClipboardImageSink) WriteDIBV5(data []byte) error {
+	return writeClipboardBytes(cfDIBV5, data, "clipboard DIBV5 image")
+}
+
+func (win32ClipboardImageSink) WriteDIB(data []byte) error {
+	return writeClipboardBytes(cfDIB, data, "clipboard DIB image")
+}
+
+func writeClipboardBytes(format uint32, data []byte, label string) error {
+	if len(data) == 0 {
+		return errors.New("empty " + label)
 	}
 	handle := win.GlobalAlloc(win.GMEM_MOVEABLE|win.GMEM_ZEROINIT, uintptr(len(data)))
 	if handle == 0 {
-		return errors.New("could not allocate clipboard image")
+		return errors.New("could not allocate " + label)
 	}
 	ptr := win.GlobalLock(handle)
 	if ptr == nil {
 		globalFree(handle)
-		return errors.New("could not lock clipboard image")
+		return errors.New("could not lock " + label)
 	}
 	copy(unsafe.Slice((*byte)(ptr), len(data)), data)
 	win.GlobalUnlock(handle)
 	if win.SetClipboardData(format, win.HANDLE(handle)) == 0 {
 		globalFree(handle)
-		return errors.New("could not set clipboard image")
+		return errors.New("could not set " + label)
 	}
 	return nil
 }
 
+func writeClipboardPNG(img preparedWindowsClipboardImage) error {
+	return writePreparedWindowsClipboardImage(win32ClipboardImageSink{
+		pngFormat: registerFormat("PNG"),
+	}, img)
+}
+
 func writeClipboardFiles(paths []string) error {
-	buffer := encodeDropFiles(paths)
-	handle := win.GlobalAlloc(win.GMEM_MOVEABLE|win.GMEM_ZEROINIT, uintptr(len(buffer)))
-	if handle == 0 {
-		return errors.New("could not allocate clipboard files")
-	}
-	ptr := win.GlobalLock(handle)
-	if ptr == nil {
-		globalFree(handle)
-		return errors.New("could not lock clipboard files")
-	}
-	copy(unsafe.Slice((*byte)(ptr), len(buffer)), buffer)
-	win.GlobalUnlock(handle)
-	if win.SetClipboardData(cfHDrop, win.HANDLE(handle)) == 0 {
-		globalFree(handle)
-		return errors.New("could not set clipboard files")
-	}
-	return nil
+	return writeClipboardBytes(cfHDrop, encodeDropFiles(paths), "clipboard files")
 }
 
 func validateClipboardFile(path string) error {

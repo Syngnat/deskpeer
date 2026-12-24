@@ -691,3 +691,52 @@ func TestWritePooledFrameWithBlockHookInterleavesPerBlockFECAndKeyframeRS(t *tes
 		t.Fatal("expected VP9 profile 1 (4:4:4) interframe not to be detected as keyframe")
 	}
 }
+
+func TestWideTURNStartupAndLargeKeyframePacingCapsResidentialUplinkBurst(t *testing.T) {
+	// Reproduces 2026-12-24 Shenzhen 200 Mbps TURN report: 2560x1440@60 HEVC
+	// target 66.4 Mbps previously set startupFrames=0 and paced keyframes at
+	// 2x = 132.8 Mbps, overflowing 30-50 Mbps residential uplinks and stalling
+	// first-frame delivery for 3-4 minutes.
+	const (
+		targetBps        = 66_355_200
+		relayNodeMaxKbps = 200_000
+		fps              = 60
+	)
+	pacer := newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps, true, false)
+	if pacer.tightRelay {
+		t.Fatal("200 Mbps TURN should not be classified as tightRelay")
+	}
+	if pacer.startupFramesLeft != rtpWideRelayStartupCalmFrames {
+		t.Fatalf("wide TURN startupFramesLeft = %d, want %d", pacer.startupFramesLeft, rtpWideRelayStartupCalmFrames)
+	}
+	if pacer.largeFrameRateBps > rtpWideRelayLargeFrameMaxPacingBps {
+		t.Fatalf("wide TURN largeFrameRateBps = %d, want <= %d", pacer.largeFrameRateBps, rtpWideRelayLargeFrameMaxPacingBps)
+	}
+
+	largeKey := make([]*rtp.Packet, 250)
+	for i := range largeKey {
+		largeKey[i] = &rtp.Packet{Payload: make([]byte, 1160)}
+	}
+	smallP := make([]*rtp.Packet, 20)
+	for i := range smallP {
+		smallP[i] = &rtp.Packet{Payload: make([]byte, 1100)}
+	}
+
+	t0 := time.Unix(1_700_000_000, 0)
+	// First rtpWideRelayStartupCalmFrames frames must pace at <= 20 Mbps.
+	for i := 0; i < rtpWideRelayStartupCalmFrames; i++ {
+		got := pacer.selectFrameRateBps(t0.Add(time.Duration(i)*200*time.Millisecond), largeKey)
+		if got > rtpWideRelayStartupMaxRateBps {
+			t.Fatalf("wide TURN startup frame %d rate = %d bps, want <= %d bps", i, got, rtpWideRelayStartupMaxRateBps)
+		}
+	}
+	// Post-startup large IDR keyframe (> 120 KB) stays bounded at <= 28 Mbps.
+	afterStartup := t0.Add(2 * time.Second)
+	if got := pacer.selectFrameRateBps(afterStartup, largeKey); got > rtpWideRelayLargeFrameMaxPacingBps {
+		t.Fatalf("wide TURN post-startup large keyframe rate = %d bps, want <= %d bps", got, rtpWideRelayLargeFrameMaxPacingBps)
+	}
+	// Normal P-frames after backlog clears still drain at full rateBps (>= targetBps, <= wireCeiling).
+	if got := pacer.selectFrameRateBps(afterStartup.Add(time.Second), smallP); got < targetBps || got > 94_000_000 {
+		t.Fatalf("wide TURN normal P-frame rate = %d bps, want in [%d, 94000000]", got, targetBps)
+	}
+}

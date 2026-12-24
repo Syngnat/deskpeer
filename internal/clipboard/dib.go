@@ -6,22 +6,216 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"math/bits"
 )
 
 const (
 	dibHeaderInfoSize = 40
+	dibHeaderV2Size   = 52
+	dibHeaderV3Size   = 56
 	dibHeaderV4Size   = 108
 	dibHeaderV5Size   = 124
 
 	biRGB       = 0
 	biBitfields = 3
 
+	dibLCSsRGB      = 0x73524742 // 'sRGB' (LCS_sRGB)
+	dibIntentImages = 4          // LCS_GM_IMAGES
+	dibDefaultPPM   = 3780       // ~96 DPI
+
 	maxDIBDimension = 16384
 	maxDIBPixels    = 32_000_000
 	maxDIBRawBytes  = maxDIBPixels*4 + 4096
 )
+
+var errDIBDimensionsExceedLimit = errors.New("image dimensions exceed Windows DIB limit")
+
+type windowsClipboardImageSink interface {
+	WritePNG(data []byte) error
+	WriteDIBV5(data []byte) error
+	WriteDIB(data []byte) error
+}
+
+type preparedWindowsClipboardImage struct {
+	png   []byte
+	dibV5 []byte
+	dib   []byte
+}
+
+// prepareWindowsClipboardImage decodes a validated PNG payload into Windows
+// CF_DIBV5 (32-bit BGRA with alpha) and CF_DIB (24-bit BI_RGB BGR composited
+// over white) payloads BEFORE OpenClipboard is acquired. Windows never
+// auto-synthesizes CF_DIB/CF_BITMAP from a custom registered "PNG" format, so
+// publishing PNG + CF_DIBV5 + CF_DIB together ensures both modern alpha-aware
+// apps and legacy Win32/GDI apps (WeChat, QQ, Paint, Office, Snipaste) can
+// paste images while keeping the exact PNG bytes intact for SHA-256 echo
+// suppression on readback.
+func prepareWindowsClipboardImage(pngData []byte) (preparedWindowsClipboardImage, error) {
+	if len(pngData) == 0 || len(pngData) > MaxBytes {
+		return preparedWindowsClipboardImage{}, errors.New("clipboard image has invalid size")
+	}
+	dibV5, dib, err := encodePNGToDIBFormats(pngData)
+	if err != nil {
+		if errors.Is(err, errDIBDimensionsExceedLimit) {
+			// Extremely large PNGs that still fit within MaxBytes compressed
+			// can keep PNG-only without risking giant uncompressed DIB allocations.
+			return preparedWindowsClipboardImage{png: pngData}, nil
+		}
+		return preparedWindowsClipboardImage{}, err
+	}
+	return preparedWindowsClipboardImage{
+		png:   pngData,
+		dibV5: dibV5,
+		dib:   dib,
+	}, nil
+}
+
+func writePreparedWindowsClipboardImage(sink windowsClipboardImageSink, img preparedWindowsClipboardImage) error {
+	if err := sink.WritePNG(img.png); err != nil {
+		return err
+	}
+	var dibV5Err, dibErr error
+	if len(img.dibV5) > 0 {
+		dibV5Err = sink.WriteDIBV5(img.dibV5)
+	}
+	if len(img.dib) > 0 {
+		dibErr = sink.WriteDIB(img.dib)
+	}
+	if len(img.dib) > 0 && dibErr != nil && (len(img.dibV5) == 0 || dibV5Err != nil) {
+		return dibErr
+	}
+	return nil
+}
+
+func encodePNGToDIBFormats(pngData []byte) (dibV5 []byte, dib []byte, err error) {
+	cfg, err := png.DecodeConfig(bytes.NewReader(pngData))
+	if err != nil {
+		return nil, nil, fmt.Errorf("clipboard PNG is invalid: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, nil, errors.New("clipboard PNG has non-positive dimensions")
+	}
+	if cfg.Width > maxDIBDimension || cfg.Height > maxDIBDimension || int64(cfg.Width)*int64(cfg.Height) > maxDIBPixels {
+		return nil, nil, fmt.Errorf("%w (%dx%d)", errDIBDimensionsExceedLimit, cfg.Width, cfg.Height)
+	}
+	img, err := png.Decode(bytes.NewReader(pngData))
+	if err != nil {
+		return nil, nil, fmt.Errorf("decode clipboard PNG: %w", err)
+	}
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	if w <= 0 || h <= 0 {
+		return nil, nil, errors.New("clipboard PNG has non-positive bounds")
+	}
+	if w > maxDIBDimension || h > maxDIBDimension || int64(w)*int64(h) > maxDIBPixels {
+		return nil, nil, fmt.Errorf("%w (%dx%d)", errDIBDimensionsExceedLimit, w, h)
+	}
+
+	stride32 := w * 4
+	size32 := stride32 * h
+	dibV5 = make([]byte, dibHeaderV5Size+size32)
+	binary.LittleEndian.PutUint32(dibV5[0:4], dibHeaderV5Size)
+	binary.LittleEndian.PutUint32(dibV5[4:8], uint32(int32(w)))
+	binary.LittleEndian.PutUint32(dibV5[8:12], uint32(int32(h))) // bottom-up
+	binary.LittleEndian.PutUint16(dibV5[12:14], 1)
+	binary.LittleEndian.PutUint16(dibV5[14:16], 32)
+	binary.LittleEndian.PutUint32(dibV5[16:20], biBitfields)
+	binary.LittleEndian.PutUint32(dibV5[20:24], uint32(size32))
+	binary.LittleEndian.PutUint32(dibV5[24:28], dibDefaultPPM)
+	binary.LittleEndian.PutUint32(dibV5[28:32], dibDefaultPPM)
+	binary.LittleEndian.PutUint32(dibV5[40:44], 0x00ff0000) // bV5RedMask
+	binary.LittleEndian.PutUint32(dibV5[44:48], 0x0000ff00) // bV5GreenMask
+	binary.LittleEndian.PutUint32(dibV5[48:52], 0x000000ff) // bV5BlueMask
+	binary.LittleEndian.PutUint32(dibV5[52:56], 0xff000000) // bV5AlphaMask
+	binary.LittleEndian.PutUint32(dibV5[56:60], dibLCSsRGB) // bV5CSType
+	binary.LittleEndian.PutUint32(dibV5[108:112], dibIntentImages)
+
+	stride24 := ((w*3 + 3) / 4) * 4
+	size24 := stride24 * h
+	dib = make([]byte, dibHeaderInfoSize+size24)
+	binary.LittleEndian.PutUint32(dib[0:4], dibHeaderInfoSize)
+	binary.LittleEndian.PutUint32(dib[4:8], uint32(int32(w)))
+	binary.LittleEndian.PutUint32(dib[8:12], uint32(int32(h))) // bottom-up
+	binary.LittleEndian.PutUint16(dib[12:14], 1)
+	binary.LittleEndian.PutUint16(dib[14:16], 24)
+	binary.LittleEndian.PutUint32(dib[16:20], biRGB)
+	binary.LittleEndian.PutUint32(dib[20:24], uint32(size24))
+	binary.LittleEndian.PutUint32(dib[24:28], dibDefaultPPM)
+	binary.LittleEndian.PutUint32(dib[28:32], dibDefaultPPM)
+
+	writePixel := func(dst32, dst24 []byte, x int, r, g, b, a byte) {
+		o32 := x * 4
+		dst32[o32] = b
+		dst32[o32+1] = g
+		dst32[o32+2] = r
+		dst32[o32+3] = a
+
+		o24 := x * 3
+		if a == 0xff {
+			dst24[o24] = b
+			dst24[o24+1] = g
+			dst24[o24+2] = r
+		} else if a == 0 {
+			dst24[o24] = 0xff
+			dst24[o24+1] = 0xff
+			dst24[o24+2] = 0xff
+		} else {
+			inv := uint32(255 - a)
+			au := uint32(a)
+			dst24[o24] = byte((uint32(b)*au + 255*inv + 127) / 255)
+			dst24[o24+1] = byte((uint32(g)*au + 255*inv + 127) / 255)
+			dst24[o24+2] = byte((uint32(r)*au + 255*inv + 127) / 255)
+		}
+	}
+
+	switch src := img.(type) {
+	case *image.NRGBA:
+		for y := 0; y < h; y++ {
+			dstRowIdx := h - 1 - y
+			dst32 := dibV5[dibHeaderV5Size+dstRowIdx*stride32 : dibHeaderV5Size+(dstRowIdx+1)*stride32]
+			dst24 := dib[dibHeaderInfoSize+dstRowIdx*stride24 : dibHeaderInfoSize+(dstRowIdx+1)*stride24]
+			srcOff := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
+			srcRow := src.Pix[srcOff : srcOff+w*4]
+			for x := 0; x < w; x++ {
+				s := x * 4
+				writePixel(dst32, dst24, x, srcRow[s], srcRow[s+1], srcRow[s+2], srcRow[s+3])
+			}
+		}
+	case *image.RGBA:
+		for y := 0; y < h; y++ {
+			dstRowIdx := h - 1 - y
+			dst32 := dibV5[dibHeaderV5Size+dstRowIdx*stride32 : dibHeaderV5Size+(dstRowIdx+1)*stride32]
+			dst24 := dib[dibHeaderInfoSize+dstRowIdx*stride24 : dibHeaderInfoSize+(dstRowIdx+1)*stride24]
+			srcOff := src.PixOffset(bounds.Min.X, bounds.Min.Y+y)
+			srcRow := src.Pix[srcOff : srcOff+w*4]
+			for x := 0; x < w; x++ {
+				s := x * 4
+				r, g, b, a := srcRow[s], srcRow[s+1], srcRow[s+2], srcRow[s+3]
+				if a > 0 && a < 0xff {
+					// Unpremultiply RGBA into straight NRGBA for CF_DIBV5.
+					au := uint32(a)
+					r = byte(min((uint32(r)*255+au/2)/au, 255))
+					g = byte(min((uint32(g)*255+au/2)/au, 255))
+					b = byte(min((uint32(b)*255+au/2)/au, 255))
+				}
+				writePixel(dst32, dst24, x, r, g, b, a)
+			}
+		}
+	default:
+		for y := 0; y < h; y++ {
+			dstRowIdx := h - 1 - y
+			dst32 := dibV5[dibHeaderV5Size+dstRowIdx*stride32 : dibHeaderV5Size+(dstRowIdx+1)*stride32]
+			dst24 := dib[dibHeaderInfoSize+dstRowIdx*stride24 : dibHeaderInfoSize+(dstRowIdx+1)*stride24]
+			for x := 0; x < w; x++ {
+				c := color.NRGBAModel.Convert(img.At(bounds.Min.X+x, bounds.Min.Y+y)).(color.NRGBA)
+				writePixel(dst32, dst24, x, c.R, c.G, c.B, c.A)
+			}
+		}
+	}
+	return dibV5, dib, nil
+}
 
 type windowsClipboardSource interface {
 	HasPNG() bool
@@ -126,7 +320,7 @@ func decodeDIBToPNG(dib []byte) ([]byte, error) {
 		return nil, errors.New("DIB header is truncated")
 	}
 	headerSize := binary.LittleEndian.Uint32(dib[0:4])
-	if headerSize != dibHeaderInfoSize && headerSize != dibHeaderV4Size && headerSize != dibHeaderV5Size {
+	if headerSize != dibHeaderInfoSize && headerSize != dibHeaderV2Size && headerSize != dibHeaderV3Size && headerSize != dibHeaderV4Size && headerSize != dibHeaderV5Size {
 		return nil, fmt.Errorf("unsupported DIB header size %d", headerSize)
 	}
 	if uint64(headerSize) > uint64(len(dib)) {
@@ -190,8 +384,10 @@ func decodeDIBToPNG(dib []byte) ([]byte, error) {
 			rMask = binary.LittleEndian.Uint32(dib[40:44])
 			gMask = binary.LittleEndian.Uint32(dib[44:48])
 			bMask = binary.LittleEndian.Uint32(dib[48:52])
-			aMask = binary.LittleEndian.Uint32(dib[52:56])
-			hasAlpha = aMask != 0
+			if headerSize >= dibHeaderV3Size {
+				aMask = binary.LittleEndian.Uint32(dib[52:56])
+				hasAlpha = aMask != 0
+			}
 		}
 	} else if bitCount == 32 {
 		hasAlpha = true
@@ -301,6 +497,13 @@ func decodeDIBToPNG(dib []byte) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
 		return nil, fmt.Errorf("encode DIB as PNG: %w", err)
+	}
+	if buf.Len() > MaxBytes {
+		buf.Reset()
+		enc := png.Encoder{CompressionLevel: png.BestCompression}
+		if err := enc.Encode(&buf, img); err != nil {
+			return nil, fmt.Errorf("encode DIB as PNG: %w", err)
+		}
 	}
 	if buf.Len() == 0 || buf.Len() > MaxBytes {
 		return nil, errors.New("encoded clipboard PNG exceeds 8 MiB")

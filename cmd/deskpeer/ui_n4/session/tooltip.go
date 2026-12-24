@@ -9,6 +9,9 @@ import (
 )
 
 func sessionTooltip(c *ui.Context, tok styles.Tokens, act uibridge.SessionActions, anchor ui.Element, text string) ui.Element {
+	if anchor.Pressed() && act.MarkChromeButtonPressed != nil {
+		act.MarkChromeButtonPressed()
+	}
 	shadow := ui.Transparent
 	if n := len(tok.ShadowCardElevation); n > 0 {
 		shadow = tok.ShadowCardElevation[n-1].Color

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -453,5 +455,55 @@ func TestIssueAgentSessionAndRevokeSessionTokensPreserveClientTokens(t *testing.
 	gotA, gotR, _ = c.Session()
 	if gotA != "desktop-access" || gotR != "desktop-refresh" {
 		t.Fatalf("desktop client tokens cleared unexpectedly: (%q, %q)", gotA, gotR)
+	}
+}
+
+func TestRewritePlainICEHostsPreservesCustomTurnNodeCredentials(t *testing.T) {
+	in := ICECredentials{
+		URLs: []string{"turn:turn.example.com:3478?transport=udp"},
+		TurnNodes: []TURNNode{{
+			Host:       "turn.example.com",
+			Label:      "Shenzhen 200M",
+			URLs:       []string{"turn:turn.example.com:3478?transport=udp"},
+			MaxKbps:    200_000,
+			Username:   "custom-user",
+			Credential: "custom-secret",
+			Custom:     true,
+		}},
+	}
+	got := OverrideTurnIP(in, "47.112.134.33")
+	if len(got.TurnNodes) != 1 {
+		t.Fatalf("TurnNodes len = %d, want 1", len(got.TurnNodes))
+	}
+	n := got.TurnNodes[0]
+	if n.Host != "47.112.134.33" || n.Username != "custom-user" || n.Credential != "custom-secret" || !n.Custom || n.MaxKbps != 200_000 {
+		t.Fatalf("rewritten TURNNode dropped metadata: %+v", n)
+	}
+}
+
+func TestRepairFakeTurnDNSRunsConcurrently(t *testing.T) {
+	creds := ICECredentials{
+		URLs: []string{
+			"turn:a.turn.example:3478?transport=udp",
+			"turn:b.turn.example:3478?transport=udp",
+			"turn:c.turn.example:3478?transport=udp",
+		},
+	}
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	_ = repairFakeTurnDNS(creds, func(host string) ([]net.IP, error) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		time.Sleep(40 * time.Millisecond)
+		inFlight.Add(-1)
+		return []net.IP{net.ParseIP("47.112.134.33")}, nil
+	})
+	if maxInFlight.Load() < 2 {
+		t.Fatalf("repairFakeTurnDNS max concurrent lookups = %d, want >= 2", maxInFlight.Load())
 	}
 }

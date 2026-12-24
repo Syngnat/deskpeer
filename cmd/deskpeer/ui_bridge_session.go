@@ -43,6 +43,7 @@ type n4SessionCacheKey struct {
 	audioSystem                bool
 	audioMic                   bool
 	clipboardSync              bool
+	localCursor                bool
 	relayActive                bool
 	chroma444                  bool
 	sharpText444               bool
@@ -121,9 +122,7 @@ func (cs *controllerSession) markUIStateDirty() {
 func (a *app) renderN4SessionView(c *ui.Context) {
 	cs := a.session
 	cs.handleOccludedPresenterBeforeHide()
-	if cs != nil {
-		cs.chromeTooltipVisible = false
-	}
+	hadChromeOcclusion := cs.beginSessionChromeOcclusionPass()
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
 	isFS := sessionWindowFullscreen(a, cs)
 	hidden, peek := a.fullscreenChromeEffectiveState(cs, stageStatus.Visible, isFS)
@@ -138,9 +137,7 @@ func (a *app) renderN4SessionView(c *ui.Context) {
 			cs.renderVideoStageImage(c, !stageStatus.Visible)
 		}
 	})
-	if cs != nil {
-		cs.handleOccludedPresenterBeforeHide()
-	}
+	cs.finishSessionChromeOcclusionPass(hadChromeOcclusion)
 }
 
 func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage sessionStageStatus) uibridge.SessionState {
@@ -193,6 +190,7 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		audioSystem:                cs.audioSystemOn.Load(),
 		audioMic:                   cs.audioMicOn.Load(),
 		clipboardSync:              cs.clipboardSyncEnabled.Load(),
+		localCursor:                cs.showLocalCursor,
 		relayActive:                cs.videoRelayActive.Load(),
 		chroma444:                  cs.videoChroma444Active.Load(),
 		sharpText444:               cs.sharpText444Enabled(),
@@ -213,7 +211,7 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		videoFPSIdx:                cs.videoFPSIndex,
 		videoResIdx:                cs.videoResolutionIndex,
 		localViewOnly:              cs.localViewOnly.Load(),
-		turnProbeBusy:              a.turnProbeBusy,
+		turnProbeBusy:              a.isTURNProbeBusy(),
 		preferredTURN:              a.preferredTURNNode(),
 		fileDragOver:               cs.fileDragOver.Load(),
 		tabsVersion:                a.tabsVersion.Load(),
@@ -431,6 +429,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.MicEnabled = cs.audioMicOn.Load()
 	st.MicSupported = access.AudioMic
 	st.ClipboardSync = access.Clipboard && cs.clipboardSyncEnabled.Load()
+	st.LocalCursor = cs.showLocalCursor
 	st.SwapCmdCtrlVisible = runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl
 	st.SwapCmdCtrl = cs.swapCmdCtrl
 	st.RemoteIME = cs.useRemoteIME()
@@ -589,6 +588,11 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				cs.chromeTooltipVisible = true
 			}
 		},
+		MarkChromeButtonPressed: func() {
+			if cs != nil {
+				cs.chromeButtonPressed = true
+			}
+		},
 		TogglePopover: func(name string) {
 			if cs == nil {
 				return
@@ -730,6 +734,11 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				cs.setClipboardSyncEnabled(on)
 			}
 		},
+		ToggleLocalCursor: func(on bool) {
+			if cs != nil && cs.showLocalCursor != on {
+				cs.toggleLocalCursor()
+			}
+		},
 		ToggleSwapCmdCtrl: func(on bool) {
 			if cs != nil && cs.swapCmdCtrl != on {
 				cs.toggleSwapCmdCtrl()
@@ -816,6 +825,7 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		},
 		ToggleDiagnostics: func() {
 			if cs != nil {
+				cs.closeAllSessionPopovers()
 				cs.diagnosticsOpen.Store(!cs.diagnosticsOpen.Load())
 				cs.markUIStateDirty()
 			}
@@ -832,6 +842,7 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		},
 		ToggleFullscreen: func() {
 			if cs != nil {
+				cs.closeAllSessionPopovers()
 				cs.markUIStateDirty()
 			}
 			if win := a.sessionWin.Load(); win != nil {
@@ -843,6 +854,9 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			}
 		},
 		ToggleFullscreenChromeHidden: func() {
+			if cs != nil {
+				cs.closeAllSessionPopovers()
+			}
 			a.toggleFullscreenChromeHidden(cs)
 		},
 		SetFullscreenChromePeek: func(peek bool) {
@@ -855,10 +869,16 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			return a.endFullscreenHandleDrag(cs, winW, winH, canceled)
 		},
 		ReconnectTURN: a.reconnectSessionViaTURN,
-		Disconnect:    a.closeSession,
+		Disconnect: func() {
+			if cs != nil {
+				cs.closeAllSessionPopovers()
+			}
+			a.closeSession()
+		},
 		Files: uibridge.FileManagerActions{
 			ToggleOpen: func() {
 				if cs != nil {
+					cs.closeAllSessionPopovers()
 					cs.toggleFileManager()
 				}
 			},
@@ -1067,10 +1087,25 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		},
 		Agent: a.buildN4AgentSessionActions(cs),
 		Tabs: uibridge.SessionTabActions{
-			SelectTab:      a.selectSessionTab,
-			CloseTab:       a.closeSessionTab,
+			SelectTab: func(id string) {
+				if cs != nil {
+					cs.closeAllSessionPopovers()
+				}
+				a.selectSessionTab(id)
+			},
+			CloseTab: func(id string) {
+				if cs != nil {
+					cs.closeAllSessionPopovers()
+				}
+				a.closeSessionTab(id)
+			},
 			ToggleTabAudio: a.toggleSessionTabAudio,
-			NewTab:         a.focusWorkbenchForNewTab,
+			NewTab: func() {
+				if cs != nil {
+					cs.closeAllSessionPopovers()
+				}
+				a.focusWorkbenchForNewTab()
+			},
 			ReconnectActive: func() {
 				if cur := a.session; cur != nil {
 					a.reconnectSessionTab(cur, cur.forceRelay)

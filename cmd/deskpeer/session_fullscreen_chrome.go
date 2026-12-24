@@ -362,6 +362,7 @@ func (a *app) render12TFullscreenFloatingCapsule(c *ui.Context, p palette, cs *c
 			Background(p.TopBarBG).
 			Border(1, p.BorderStrong).
 			Shadow(0, 8, 22, 0, shadowCol).
+			OnClick(func() {}).
 			Children(func() {
 				if len(tabs.Items) > 1 {
 					ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).MaxWidth(320).Height(26).Scrollbars(false).Children(func() {
@@ -493,7 +494,8 @@ func (a *app) render12TFullscreenSideCapsule(c *ui.Context, p palette, cs *contr
 		Radius(12).
 		Background(p.TopBarBG).
 		Border(1, p.BorderStrong).
-		Shadow(0, 10, 26, 0, shadowCol)
+		Shadow(0, 10, 26, 0, shadowCol).
+		OnClick(func() {})
 	if edge == uibridge.FullscreenHandleEdgeLeft {
 		dock.Left(6)
 	} else {

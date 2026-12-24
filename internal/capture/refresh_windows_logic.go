@@ -100,10 +100,13 @@ func buildCCDRefreshLookup(samples []ccdPathSample) (map[string]int, map[image.R
 	byName := make(map[string]int, len(samples))
 	byBounds := make(map[image.Rectangle]int, len(samples))
 	for _, s := range samples {
-		hz := rationalRefreshHz(s.targetRateNum, s.targetRateDen)
-		if hz == 0 {
-			hz = rationalRefreshHz(s.vSyncNum, s.vSyncDen)
-		}
+		// On Windows 11 Dynamic Refresh Rate (DRR), targetRate may idle at the
+		// 60 Hz DRR floor while vSyncFreq reports the active physical signal
+		// refresh rate (e.g. 165/240 Hz). Taking max of both active-path rates
+		// recovers the true high-refresh ceiling without reading inactive modes.
+		targetHz := rationalRefreshHz(s.targetRateNum, s.targetRateDen)
+		vSyncHz := rationalRefreshHz(s.vSyncNum, s.vSyncDen)
+		hz := max(targetHz, vSyncHz)
 		if hz == 0 {
 			continue
 		}
@@ -131,4 +134,17 @@ func matchMonitorRefreshRates(monitors []Monitor, items []enumeratedMonitor) []i
 		}
 	}
 	return rates
+}
+
+// shouldSkipInputDesktopRefreshProbe reports whether the caller thread is
+// already attached to the active WinSta0 input desktop and already obtained
+// monitor entries, avoiding redundant LockOSThread worker churn on ordinary
+// 60 Hz interactive Windows desktops.
+func shouldSkipInputDesktopRefreshProbe(hadItems bool, origName, inputName string) bool {
+	if !hadItems {
+		return false
+	}
+	orig := strings.TrimSpace(origName)
+	input := strings.TrimSpace(inputName)
+	return orig != "" && input != "" && strings.EqualFold(orig, input)
 }

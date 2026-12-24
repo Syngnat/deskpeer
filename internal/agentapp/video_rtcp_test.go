@@ -501,6 +501,33 @@ func TestHighBitratePLIStormRequiresRecentLossToHalveScale(t *testing.T) {
 	}
 }
 
+func TestHighBitrateRelayPLIStormStepsDownOnFirstStormWithoutReportedLoss(t *testing.T) {
+	disableSoftwareBitrateRestartGate(t)
+	s := &liveSession{videoChanged: make(chan struct{}, 2)}
+	s.videoBitrateScale.Store(100)
+	s.relayTransport.Store(true)
+	s.relayMaxBitrateKbps.Store(200_000)
+	s.videoFrameSent.Store(true)
+	s.videoFrameAt.Store(time.Now().Add(-10 * time.Second).UnixNano())
+	s.videoSettings.Store(&protocol.VideoSettings{
+		Width:          2560,
+		Height:         1440,
+		FPS:            60,
+		MaxBitrateKbps: 100_000,
+	})
+
+	// First PLI storm on a high-bitrate wide TURN relay with 0% reported RTCP
+	// loss (e.g. cold-start keyframe drops before first decoded frame) must step
+	// down immediately instead of waiting for storm #2+ across 20-40s windows.
+	for i := 0; i < rtcpPLIStormThreshold; i++ {
+		s.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+		s.requestKeyframe()
+	}
+	if got := int(s.videoBitrateScale.Load()); got != rtcpPLIStormHighStepNum {
+		t.Fatalf("wide TURN first PLI storm scale = %d, want %d", got, rtcpPLIStormHighStepNum)
+	}
+}
+
 func TestAdaptiveBitrateCeilingProbeExponentialBackoff(t *testing.T) {
 	disableSoftwareBitrateRestartGate(t)
 	s := &liveSession{videoChanged: make(chan struct{}, 16)}

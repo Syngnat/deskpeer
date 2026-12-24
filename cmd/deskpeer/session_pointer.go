@@ -758,9 +758,6 @@ func (cs *controllerSession) activePointerCursor() (ui.Cursor, bool) {
 	if cs.isRelativeMouseLocked() {
 		return ui.CursorNone, true
 	}
-	if cs.showLocalCursor {
-		return 0, false
-	}
 	if cs.remoteInputBlockedWarning.Load() {
 		if code, msg := cs.activeRemoteWarning(); msg != "" && isInputBlockedWarningCode(code) {
 			return 0, false
@@ -769,11 +766,14 @@ func (cs *controllerSession) activePointerCursor() (ui.Cursor, bool) {
 	if !(cs.firstFrameReady.Load() && cs.inputChannelOpen() && cs.permissionSnapshot().Mouse) {
 		return 0, false
 	}
+	if !cs.showLocalCursor {
+		return ui.CursorNone, true
+	}
 	if cs.remoteCursorBound.Load() {
 		if cs.remoteCursorHiddenAtomic.Load() {
 			return ui.Cursor(cs.remoteCursorUIAtomic.Load()), true
 		}
-		return ui.CursorNone, true
+		return 0, false
 	}
 	cs.mu.Lock()
 	hiddenRemote := cs.remoteCursorHidden
@@ -782,7 +782,7 @@ func (cs *controllerSession) activePointerCursor() (ui.Cursor, bool) {
 	if hiddenRemote {
 		return mapRemoteCursorShape(shape), true
 	}
-	return ui.CursorNone, true
+	return 0, false
 }
 
 func (cs *controllerSession) shouldHideLocalCursor() bool {

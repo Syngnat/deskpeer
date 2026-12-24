@@ -5,24 +5,65 @@ package capture
 import (
 	"encoding/binary"
 	"image"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
 )
 
 const (
-	qdcOnlyActivePaths          = 0x00000002
-	ccdPathActive               = 0x00000001
-	ccdPathModeIdxInvalid       = 0xFFFFFFFF
-	ccdModeInfoTypeSource       = 1
-	ccdModeInfoTypeTarget       = 2
-	ccdDeviceInfoGetSourceName  = 1
-	errInsufficientBufferWin32  = 122
-	enumCurrentSettingsWin32    = ^uint32(0)
+	qdcOnlyActivePaths         = 0x00000002
+	qdcVirtualModeAware        = 0x00000010
+	ccdPathActive              = 0x00000001
+	ccdPathModeIdxInvalid      = 0xFFFFFFFF
+	ccdModeInfoTypeSource      = 1
+	ccdModeInfoTypeTarget      = 2
+	ccdDeviceInfoGetSourceName = 1
+	errInsufficientBufferWin32 = 122
+	enumCurrentSettingsWin32   = ^uint32(0)
 )
+
+// winDisplayDevMode matches Win32 DEVMODEW (220 bytes) using the display-device
+// union member (POINTL dmPosition at offset 76) so EnumDisplaySettingsExW yields
+// both physical pixel bounds (matching screenshot.GetDisplayBounds under DPI
+// scaling) and active DmDisplayFrequency.
+type winDisplayDevMode struct {
+	DmDeviceName         [win.CCHDEVICENAME]uint16
+	DmSpecVersion        uint16
+	DmDriverVersion      uint16
+	DmSize               uint16
+	DmDriverExtra        uint16
+	DmFields             uint32
+	DmPositionX          int32
+	DmPositionY          int32
+	DmDisplayOrientation uint32
+	DmDisplayFixedOutput uint32
+	DmColor              int16
+	DmDuplex             int16
+	DmYResolution        int16
+	DmTTOption           int16
+	DmCollate            int16
+	DmFormName           [win.CCHFORMNAME]uint16
+	DmLogPixels          uint16
+	DmBitsPerPel         uint32
+	DmPelsWidth          uint32
+	DmPelsHeight         uint32
+	DmDisplayFlags       uint32
+	DmDisplayFrequency   uint32
+	DmICMMethod          uint32
+	DmICMIntent          uint32
+	DmMediaType          uint32
+	DmDitherType         uint32
+	DmReserved1          uint32
+	DmReserved2          uint32
+	DmPanningWidth       uint32
+	DmPanningHeight      uint32
+}
 
 type monitorInfoExW struct {
 	cbSize    uint32
@@ -122,10 +163,17 @@ func queryCCDSourceDeviceName(adapterID ccdLUID, sourceID uint32) string {
 }
 
 func queryCCDRefreshSamples() []ccdPathSample {
+	if samples := queryCCDRefreshSamplesWithFlags(qdcOnlyActivePaths | qdcVirtualModeAware); len(samples) > 0 {
+		return samples
+	}
+	return queryCCDRefreshSamplesWithFlags(qdcOnlyActivePaths)
+}
+
+func queryCCDRefreshSamplesWithFlags(flags uint32) []ccdPathSample {
 	for attempt := 0; attempt < 4; attempt++ {
 		var pathCount, modeCount uint32
 		ret, _, _ := procGetDisplayConfigBufferSizesCp.Call(
-			uintptr(qdcOnlyActivePaths),
+			uintptr(flags),
 			uintptr(unsafe.Pointer(&pathCount)),
 			uintptr(unsafe.Pointer(&modeCount)),
 		)
@@ -140,7 +188,7 @@ func queryCCDRefreshSamples() []ccdPathSample {
 			modesPtr = uintptr(unsafe.Pointer(&modes[0]))
 		}
 		ret, _, _ = procQueryDisplayConfigCap.Call(
-			uintptr(qdcOnlyActivePaths),
+			uintptr(flags),
 			uintptr(unsafe.Pointer(&pathCount)),
 			uintptr(unsafe.Pointer(&paths[0])),
 			uintptr(unsafe.Pointer(&modeCount)),
@@ -195,11 +243,11 @@ func queryCCDRefreshSamples() []ccdPathSample {
 	return nil
 }
 
-func enumDisplaySettingsRefreshHz(deviceName *uint16) int {
+func enumDisplaySettingsInfo(deviceName *uint16) (hz int, physBounds image.Rectangle, hasPhysBounds bool) {
 	if deviceName == nil {
-		return 0
+		return 0, image.Rectangle{}, false
 	}
-	var dm win.DEVMODE
+	var dm winDisplayDevMode
 	dm.DmSize = uint16(unsafe.Sizeof(dm))
 	ok, _, _ := procEnumDisplaySettingsExWCap.Call(
 		uintptr(unsafe.Pointer(deviceName)),
@@ -208,9 +256,15 @@ func enumDisplaySettingsRefreshHz(deviceName *uint16) int {
 		0,
 	)
 	if ok == 0 {
-		return 0
+		return 0, image.Rectangle{}, false
 	}
-	return snapWindowsRefreshRate(int(dm.DmDisplayFrequency))
+	if dm.DmPelsWidth > 0 && dm.DmPelsHeight > 0 {
+		x := int(dm.DmPositionX)
+		y := int(dm.DmPositionY)
+		physBounds = image.Rect(x, y, x+int(dm.DmPelsWidth), y+int(dm.DmPelsHeight))
+		hasPhysBounds = true
+	}
+	return snapWindowsRefreshRate(int(dm.DmDisplayFrequency)), physBounds, hasPhysBounds
 }
 
 func gdiDeviceCapsRefreshHz(deviceName *uint16) int {
@@ -235,18 +289,25 @@ func initEnumMonitorCallback() {
 		if ok == 0 {
 			return 1
 		}
-		bounds := image.Rect(
+		logicalBounds := image.Rect(
 			int(mi.rcMonitor.Left),
 			int(mi.rcMonitor.Top),
 			int(mi.rcMonitor.Right),
 			int(mi.rcMonitor.Bottom),
 		)
+		enumHz, physBounds, hasPhys := enumDisplaySettingsInfo(&mi.szDevice[0])
+		bounds := logicalBounds
+		if hasPhys {
+			bounds = physBounds
+		}
 		devName := strings.ToUpper(strings.TrimSpace(syscall.UTF16ToString(mi.szDevice[:])))
 		ccdHz := enumCCDByName[devName]
-		if ccdHz == 0 {
-			ccdHz = enumCCDByBounds[bounds]
+		if ccdHz == 0 && hasPhys {
+			ccdHz = enumCCDByBounds[physBounds]
 		}
-		enumHz := enumDisplaySettingsRefreshHz(&mi.szDevice[0])
+		if ccdHz == 0 {
+			ccdHz = enumCCDByBounds[logicalBounds]
+		}
 		gdiHz := 0
 		if ccdHz == 0 && enumHz == 0 {
 			gdiHz = gdiDeviceCapsRefreshHz(&mi.szDevice[0])
@@ -259,7 +320,7 @@ func initEnumMonitorCallback() {
 	})
 }
 
-func enumerateMonitorRefreshRates() []enumeratedMonitor {
+func enumerateMonitorRefreshRatesDirect() []enumeratedMonitor {
 	enumMonitorCBOnce.Do(initEnumMonitorCallback)
 	enumMonitorsMu.Lock()
 	defer enumMonitorsMu.Unlock()
@@ -272,6 +333,81 @@ func enumerateMonitorRefreshRates() []enumeratedMonitor {
 	enumCCDByName = nil
 	enumCCDByBounds = nil
 	return out
+}
+
+func maxEnumeratedRefreshHz(items []enumeratedMonitor) int {
+	best := 0
+	for _, it := range items {
+		if it.refreshRate > best {
+			best = it.refreshRate
+		}
+	}
+	return best
+}
+
+const inputDesktopRefreshProbeTimeout = 250 * time.Millisecond
+
+func enumerateMonitorRefreshRates() []enumeratedMonitor {
+	items := enumerateMonitorRefreshRatesDirect()
+	if len(items) > 0 && maxEnumeratedRefreshHz(items) > 60 {
+		return items
+	}
+	if alt := enumerateMonitorRefreshRatesOnInputDesktop(len(items) > 0); len(alt) > 0 && (len(items) == 0 || maxEnumeratedRefreshHz(alt) > maxEnumeratedRefreshHz(items)) {
+		return alt
+	}
+	return items
+}
+
+// enumerateMonitorRefreshRatesOnInputDesktop attaches a short-lived worker
+// thread to the active WinSta0 input desktop when the caller (e.g. a LocalSystem
+// host service thread) is bound to a different desktop where QueryDisplayConfig
+// or EnumDisplayMonitors returns empty or 60 Hz fallback topologies.
+func enumerateMonitorRefreshRatesOnInputDesktop(hadItems bool) []enumeratedMonitor {
+	if procDXGIOpenInputDesktop.Find() != nil || procDXGISetThreadDesktop.Find() != nil {
+		return nil
+	}
+	origDesk, _, _ := procDXGIGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
+	hDesk, _, _ := procDXGIOpenInputDesktop.Call(0, 0, uintptr(windows.MAXIMUM_ALLOWED))
+	if hDesk == 0 {
+		return nil
+	}
+	if origDesk != 0 && shouldSkipInputDesktopRefreshProbe(hadItems, dxgiDesktopName(origDesk), dxgiDesktopName(hDesk)) {
+		_, _, _ = procDXGICloseDesktop.Call(hDesk)
+		return nil
+	}
+	done := make(chan []enumeratedMonitor, 1)
+	go func(desk uintptr) {
+		runtime.LockOSThread()
+		desktopAttached := false
+		defer func() {
+			if !desktopAttached {
+				runtime.UnlockOSThread()
+			}
+		}()
+		workerOrigDesk, _, _ := procDXGIGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
+		if ok, _, _ := procDXGISetThreadDesktop.Call(desk); ok == 0 {
+			_, _, _ = procDXGICloseDesktop.Call(desk)
+			done <- nil
+			return
+		}
+		desktopAttached = true
+		res := enumerateMonitorRefreshRatesDirect()
+		if workerOrigDesk != 0 && workerOrigDesk != desk {
+			if ok, _, _ := procDXGISetThreadDesktop.Call(workerOrigDesk); ok != 0 {
+				desktopAttached = false
+			}
+		}
+		if ok, _, _ := procDXGICloseDesktop.Call(desk); ok == 0 {
+			go closeDeferredDXGIDesktop(desk)
+		}
+		done <- res
+	}(hDesk)
+	select {
+	case res := <-done:
+		return res
+	case <-time.After(inputDesktopRefreshProbeTimeout):
+		return nil
+	}
 }
 
 func displayRefreshRates(count int) []int {

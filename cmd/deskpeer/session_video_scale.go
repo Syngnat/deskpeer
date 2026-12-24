@@ -474,6 +474,7 @@ func (cs *controllerSession) drawVideoStage(p *ui.Painter, r ui.Rect) {
 				p.Image(cs.bitmap, r, ui.Contain)
 			}
 		}
+		cs.markFallbackStageDrawn()
 	}
 
 	// Drive redraws strictly from incoming decoded video frames instead of

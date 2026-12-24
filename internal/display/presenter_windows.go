@@ -36,6 +36,7 @@ type windowsPresenter struct {
 	releaseDevLocker func()
 	factory2         *comObject
 	swapChain        *comObject
+	dcomp            *dcompChildSurface
 	swapFlags        uint32
 	waitableObj      uintptr
 	tearingSupported bool
@@ -67,10 +68,59 @@ type windowsPresenter struct {
 }
 
 var (
-	createPresenterD3D11DeviceFn  = createPresenterD3D11Device
-	inspectRebindD3D11DeviceFn    = inspectRebindD3D11Device
-	createSwapChainForChildHWNDFn = createSwapChainForChildHWND
+	createPresenterD3D11DeviceFn       = createPresenterD3D11Device
+	inspectRebindD3D11DeviceFn         = inspectRebindD3D11Device
+	createDirectCompositionSwapChainFn = createDirectCompositionSwapChain
+	createSwapChainForChildHWNDFn      = createSwapChainForChildHWND
 )
+
+func (p *windowsPresenter) createChildSwapChainLocked(
+	device, factory2 *comObject,
+	w, h int,
+	tearingOK bool,
+	lockDevice func() func(),
+	addRefOnSuccess bool,
+	onFailLocked func(),
+) (sc3 *comObject, dcomp *dcompChildSurface, scFlags uint32, waitObj uintptr, usedTearing bool, err error) {
+	withDeviceLock := func(fn func()) {
+		if lockDevice != nil {
+			unlock := lockDevice()
+			defer unlock()
+		}
+		fn()
+	}
+	if p.childWin != nil && p.childWin.layered.Load() {
+		withDeviceLock(func() {
+			sc3, dcomp, scFlags, err = createDirectCompositionSwapChainFn(device, factory2, p.childHWND, w, h)
+			if err == nil && sc3 != nil && addRefOnSuccess {
+				comAddRef(device)
+			}
+		})
+		if err == nil && sc3 != nil {
+			return sc3, dcomp, scFlags, 0, false, nil
+		}
+		// Switch childHWND out of WS_EX_LAYERED via cross-thread dispatchSync
+		// strictly OUTSIDE any shared MF DXGI device lock so a Win32 message-loop
+		// wait can never stall or deadlock against the decoder's MF device lock.
+		p.childWin.EnsureLegacyFallbackStyle()
+	}
+	withDeviceLock(func() {
+		sc3, scFlags, waitObj, usedTearing, err = createSwapChainForChildHWNDFn(device, factory2, p.childHWND, w, h, tearingOK)
+		if err == nil && sc3 != nil {
+			if addRefOnSuccess {
+				comAddRef(device)
+			}
+			return
+		}
+		if err == nil {
+			err = errors.New("swapchain creation returned nil")
+		}
+		if onFailLocked != nil {
+			onFailLocked()
+		}
+	})
+	return sc3, nil, scFlags, waitObj, usedTearing, err
+}
 
 func (p *windowsPresenter) lockSharedDeviceLocked() func() {
 	if p.devLocker == nil {
@@ -191,7 +241,7 @@ func (p *windowsPresenter) initDefaultDeviceLocked() error {
 		comRelease(device)
 		return err
 	}
-	sc3, scFlags, waitObj, usedTearing, err := createSwapChainForChildHWNDFn(device, factory2, p.childHWND, max(p.bufW, 1), max(p.bufH, 1), tearingOK)
+	sc3, dcomp, scFlags, waitObj, usedTearing, err := p.createChildSwapChainLocked(device, factory2, max(p.bufW, 1), max(p.bufH, 1), tearingOK, nil, false, nil)
 	if err != nil {
 		comRelease(factory2)
 		comRelease(devCtx)
@@ -202,6 +252,7 @@ func (p *windowsPresenter) initDefaultDeviceLocked() error {
 	p.devCtx = devCtx
 	p.factory2 = factory2
 	p.swapChain = sc3
+	p.dcomp = dcomp
 	p.swapFlags = scFlags
 	p.waitableObj = waitObj
 	p.tearingSupported = usedTearing
@@ -256,6 +307,9 @@ func (p *windowsPresenter) SetViewport(x, y, w, h int, mode ScaleMode, panX, pan
 		}
 		p.bufW = w
 		p.bufH = h
+		if p.dcomp != nil {
+			p.dcomp.commit()
+		}
 	}
 	return nil
 }
@@ -562,22 +616,21 @@ func (p *windowsPresenter) rebindToDeviceLocked(newDev *comObject, surface media
 		p.waitableObj = 0
 	}
 
-	// Phase 3: bind the new swapchain on newDev under newDev's device lock.
-	var sc3 *comObject
-	var scFlags uint32
-	var waitObj uintptr
-	var usedTearing bool
-	func() {
-		unlockNew := lockSurfaceDXGIDevice(surface)
-		defer unlockNew()
-		sc3, scFlags, waitObj, usedTearing, err = createSwapChainForChildHWNDFn(newDev, newFactory2, p.childHWND, max(p.bufW, 1), max(p.bufH, 1), tearingOK)
-		if err != nil {
+	// Phase 3: bind the new swapchain on newDev under newDev's device lock,
+	// releasing the device lock before any cross-thread childHWND style fallback.
+	sc3, dcomp, scFlags, waitObj, usedTearing, err := p.createChildSwapChainLocked(
+		newDev,
+		newFactory2,
+		max(p.bufW, 1),
+		max(p.bufH, 1),
+		tearingOK,
+		func() func() { return lockSurfaceDXGIDevice(surface) },
+		true,
+		func() {
 			comRelease(newFactory2)
 			comRelease(newCtx)
-			return
-		}
-		comAddRef(newDev)
-	}()
+		},
+	)
 	if err != nil {
 		// Recover a fallback device + swapchain so CPU fallback presentation continues working.
 		_ = p.initDefaultDeviceLocked()
@@ -591,6 +644,7 @@ func (p *windowsPresenter) rebindToDeviceLocked(newDev *comObject, surface media
 	}
 	p.factory2 = newFactory2
 	p.swapChain = sc3
+	p.dcomp = dcomp
 	p.swapFlags = scFlags
 	p.waitableObj = waitObj
 	p.tearingSupported = usedTearing

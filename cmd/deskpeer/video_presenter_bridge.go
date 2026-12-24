@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/display"
@@ -32,12 +33,22 @@ type presenterBridgeState struct {
 	holeActive     bool
 	holeX          int
 	holeY          int
-	holeW          int
-	holeH          int
-	chromeRepaint  directChromeRepaintState
+	holeW           int
+	holeH           int
+	chromeRepaint          directChromeRepaintState
+	hideGen                uint64
+	deferredHide           bool
+	fallbackDrawn          bool
+	hideFallbackRetries    int
+	deferHidePostFn        func(func()) // optional test hook overriding post-present hide dispatch
+	deferHideComposeWaitFn func()       // optional test hook overriding off-main-thread DWM compose barrier
+	deferHideInvalidateFn  func()       // optional test hook overriding fallback repaint invalidation
 }
 
-var newVideoPresenterFn = display.NewVideoPresenter
+var (
+	newVideoPresenterFn                  = display.NewVideoPresenter
+	deferredHideFallbackRepaintTimeout = 50 * time.Millisecond
+)
 
 func (cs *controllerSession) initNativePresenterBridge() {
 	if cs == nil || cs.isNonDesktopMode() {
@@ -97,6 +108,10 @@ func (cs *controllerSession) closeNativePresenter() {
 	b.hasVP = false
 	b.needsPresent = true
 	b.presentedFrame = nil
+	b.hideGen++
+	b.deferredHide = false
+	b.fallbackDrawn = false
+	b.hideFallbackRetries = 0
 	b.mu.Unlock()
 	b.directActive.Store(false)
 	if p != nil {
@@ -113,6 +128,8 @@ func (cs *controllerSession) hideNativePresenter() {
 	b.mu.Lock()
 	p, wasVisible := b.presenter, b.visible
 	b.visible, b.needsPresent = false, true
+	b.hideGen++
+	b.deferredHide = false
 	b.mu.Unlock()
 	if p != nil {
 		b.directActive.Store(false)
@@ -120,6 +137,186 @@ func (cs *controllerSession) hideNativePresenter() {
 			p.SetVisible(false)
 		}
 	}
+}
+
+// scheduleOccludedPresenterHide hides the native presenter once occlusion
+// engages. When a live desktop window is active (so MyGo is mid-WM_PAINT /
+// build and has not yet presented the freshly synced fallback bitmap + overlay
+// to its swapchain), we defer SetVisible(false) to the next main-loop tick
+// immediately after rt.host.present completes — eliminating the 1-frame black
+// stage flash on Windows where hiding childHWND during build exposes an
+// unpainted MyGoSurface backbuffer. Headless tests (sessionWin == nil) hide
+// synchronously so existing ordering tests remain deterministic.
+func (cs *controllerSession) scheduleOccludedPresenterHide() {
+	if cs == nil {
+		return
+	}
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	p := b.presenter
+	wasVisible := b.visible
+	b.needsPresent = true
+	if p == nil || !wasVisible {
+		b.deferredHide = false
+		b.mu.Unlock()
+		if p != nil {
+			cs.setDirectDisplayActive(false)
+		}
+		return
+	}
+	postFn := b.deferHidePostFn
+	composeWait := b.deferHideComposeWaitFn
+	invalidateFn := b.deferHideInvalidateFn
+	armRepaintTimeout := postFn == nil
+	if postFn == nil && cs.app != nil && cs.app.sessionWin.Load() != nil {
+		win := cs.app.sessionWin.Load()
+		postFn = func(fn func()) { go mygo.RunOnMain(fn) }
+		if composeWait == nil && presenterHideNeedsCompositionBarrier {
+			composeWait = awaitPresenterHideComposition
+		}
+		if invalidateFn == nil && win != nil && !win.IsDestroyed() {
+			invalidateFn = win.Invalidate
+		}
+	}
+	if postFn == nil {
+		b.visible = false
+		b.deferredHide = false
+		b.hideGen++
+		b.mu.Unlock()
+		cs.setDirectDisplayActive(false)
+		p.SetVisible(false)
+		return
+	}
+	alreadyScheduled := b.deferredHide
+	var gen uint64
+	if !alreadyScheduled {
+		b.deferredHide = true
+		b.hideGen++
+		gen = b.hideGen
+	}
+	b.mu.Unlock()
+	cs.setDirectDisplayActive(false)
+	if !alreadyScheduled {
+		cs.dispatchDeferredPresenterHide(gen, postFn, composeWait, invalidateFn, armRepaintTimeout)
+	}
+}
+
+func (cs *controllerSession) markFallbackStageDrawn() {
+	if cs == nil {
+		return
+	}
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	b.fallbackDrawn = true
+	b.hideFallbackRetries = 0
+	b.mu.Unlock()
+}
+
+func (cs *controllerSession) stageExpectsFallbackVideoDraw() bool {
+	if cs == nil || cs.closed.Load() || cs.ended.Load() || !cs.isActiveTab() ||
+		cs.isNonDesktopMode() || cs.isFileManagerOpen() || cs.bitmap == nil {
+		return false
+	}
+	return true
+}
+
+func (cs *controllerSession) prepareDeferredHideStage1(gen uint64, hasInvalidate bool) (proceed bool, needRepaint bool) {
+	if cs == nil {
+		return false, false
+	}
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.hideGen != gen || !b.deferredHide || b.presenter == nil || !b.visible {
+		return false, false
+	}
+	if !cs.stageOccludedHot() {
+		b.deferredHide = false
+		return false, false
+	}
+	// If occlusion engaged after drawVideoStage already skipped MyGo bitmap
+	// painting (or without a canvas paint), request one repaint first so
+	// MyGoSurface renders cs.bitmap instead of exposing #121212 behind overlays.
+	if !b.fallbackDrawn && cs.stageExpectsFallbackVideoDraw() && hasInvalidate && b.hideFallbackRetries == 0 {
+		b.deferredHide = false
+		b.hideFallbackRetries = 1
+		return false, true
+	}
+	return true, false
+}
+
+func (cs *controllerSession) retryDeferredHideAfterRepaintTimeout(gen uint64) {
+	if cs == nil {
+		return
+	}
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	stillWaiting := b.hideGen == gen && !b.deferredHide && b.hideFallbackRetries > 0 && b.presenter != nil && b.visible
+	b.mu.Unlock()
+	if !stillWaiting || !cs.stageOccludedHot() {
+		return
+	}
+	cs.scheduleOccludedPresenterHide()
+}
+
+func (cs *controllerSession) dispatchDeferredPresenterHide(gen uint64, postFn func(func()), composeWait, invalidateFn func(), armRepaintTimeout bool) {
+	// Stage 1 runs on the UI main loop strictly AFTER WM_PAINT (build + paint
+	// + rt.host.present) returns. If MyGoSurface has not painted the fallback
+	// bitmap yet, request one repaint before hiding; otherwise wait off the
+	// main thread for Windows DWM to compose MyGoSurface before hiding
+	// childHWND on the main loop.
+	postFn(func() {
+		proceed, needRepaint := cs.prepareDeferredHideStage1(gen, invalidateFn != nil)
+		if needRepaint {
+			invalidateFn()
+			if armRepaintTimeout {
+				if timeout := deferredHideFallbackRepaintTimeout; timeout > 0 {
+					time.AfterFunc(timeout, func() {
+						postFn(func() {
+							cs.retryDeferredHideAfterRepaintTimeout(gen)
+						})
+					})
+				}
+			}
+			return
+		}
+		if !proceed {
+			return
+		}
+		if composeWait == nil {
+			cs.completeDeferredPresenterHide(gen)
+			return
+		}
+		go func() {
+			composeWait()
+			postFn(func() {
+				cs.completeDeferredPresenterHide(gen)
+			})
+		}()
+	})
+}
+
+func (cs *controllerSession) completeDeferredPresenterHide(gen uint64) {
+	if cs == nil {
+		return
+	}
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	if b.hideGen != gen {
+		b.mu.Unlock()
+		return
+	}
+	b.deferredHide = false
+	p := b.presenter
+	if p == nil || !b.visible || !cs.stageOccludedHot() {
+		b.mu.Unlock()
+		return
+	}
+	b.visible = false
+	b.needsPresent = true
+	b.mu.Unlock()
+	cs.setDirectDisplayActive(false)
+	p.SetVisible(false)
 }
 
 // handleOccludedPresenterBeforeHide refreshes the UI-thread occlusion cache and
@@ -141,7 +338,7 @@ func (cs *controllerSession) handleOccludedPresenterBeforeHide() {
 		b.bitmapSynced = true
 		b.mu.Unlock()
 	}
-	cs.hideNativePresenter()
+	cs.scheduleOccludedPresenterHide()
 }
 
 func (cs *controllerSession) presenterStatsSnapshot() (display.PresenterStats, bool) {
@@ -208,7 +405,7 @@ func occlusionUIPart(cs *controllerSession) bool {
 	if cs == nil {
 		return false
 	}
-	if cs.chromeTooltipVisible || cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen || cs.codecPrompt.open ||
+	if cs.chromeTooltipVisible || cs.chromePressOcclusionHold || cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen || cs.codecPrompt.open ||
 		(cs.app != nil && cs.app.pfUI.openAtomic.Load()) {
 		return true
 	}
@@ -368,16 +565,9 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 		// so the GPU readback stall never exposes a blank/stale MyGo surface.
 		cs.populateFrameFromDecodedSurface(frame, surf)
 		b.mu.Lock()
-		p = b.presenter
-		hide := p != nil && b.visible
-		if hide {
-			b.visible = false
-		}
-		b.bitmapSynced, b.needsPresent = true, true
+		b.bitmapSynced = true
 		b.mu.Unlock()
-		if hide {
-			p.SetVisible(false)
-		}
+		cs.scheduleOccludedPresenterHide()
 		cs.setDirectDisplayActive(false)
 		return false
 	}
@@ -422,6 +612,10 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 		return false
 	}
 	b.visible, b.bitmapSynced, b.needsPresent, b.presentedFrame = true, false, false, frame
+	b.hideGen++
+	b.deferredHide = false
+	b.fallbackDrawn = false
+	b.hideFallbackRetries = 0
 	b.mu.Unlock()
 	cs.setDirectDisplayActive(true)
 	return true
@@ -472,6 +666,7 @@ func (cs *controllerSession) tryPresentNativeFastPath(frame *decodedVideoFrame, 
 	stillActive := b.presenter == p && b.visible && !b.needsPresent && !cs.stageOccludedHot()
 	if stillActive {
 		b.bitmapSynced = false
+		b.fallbackDrawn = false
 		b.presentedFrame = frame
 	}
 	b.mu.Unlock()
@@ -549,16 +744,9 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 			cs.syncPresentedSurfaceToBitmap()
 		}
 		b.mu.Lock()
-		p = b.presenter
-		hide := p != nil && b.visible
-		if hide {
-			b.visible = false
-		}
-		b.bitmapSynced, b.needsPresent = true, true
+		b.bitmapSynced = true
 		b.mu.Unlock()
-		if hide {
-			p.SetVisible(false)
-		}
+		cs.scheduleOccludedPresenterHide()
 		cs.setDirectDisplayActive(false)
 		return false
 	}
@@ -666,7 +854,24 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 			}
 		}
 	}
-	if !hasNative || presentErr != nil || b.unavailable.Load() || cs.refreshOccludedUIPartAndCheck() {
+	if hasNative && presentErr == nil && !b.unavailable.Load() && cs.refreshOccludedUIPartAndCheck() {
+		b.mu.Lock()
+		needSync := b.presenter == p && !b.bitmapSynced
+		if madeVisible && b.presenter == p {
+			b.visible = true
+		}
+		b.mu.Unlock()
+		if needSync {
+			cs.syncPresentedSurfaceToBitmap()
+		}
+		b.mu.Lock()
+		b.bitmapSynced = true
+		b.mu.Unlock()
+		cs.scheduleOccludedPresenterHide()
+		cs.setDirectDisplayActive(false)
+		return false
+	}
+	if !hasNative || presentErr != nil || b.unavailable.Load() {
 		b.mu.Lock()
 		hide := (b.visible || madeVisible) && b.presenter == p
 		if hide {
@@ -687,6 +892,10 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 		return false
 	}
 	b.visible, b.needsPresent, b.presentedFrame, b.bitmapSynced = true, false, pres, false
+	b.hideGen++
+	b.deferredHide = false
+	b.fallbackDrawn = false
+	b.hideFallbackRetries = 0
 	b.mu.Unlock()
 	if !wasVisible && !madeVisible {
 		p.SetVisible(true)

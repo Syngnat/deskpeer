@@ -468,6 +468,10 @@ func (p *windowsPresenter) releaseDeviceResourcesLocked() {
 	p.videoCtx = nil
 	comRelease(p.videoDev)
 	p.videoDev = nil
+	if p.dcomp != nil {
+		p.dcomp.release()
+		p.dcomp = nil
+	}
 	comRelease(p.swapChain)
 	p.swapChain = nil
 	comRelease(p.factory2)

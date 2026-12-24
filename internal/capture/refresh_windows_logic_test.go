@@ -127,3 +127,70 @@ func TestBuildCCDRefreshLookupAndMonitorMatching(t *testing.T) {
 		t.Fatalf("matchMonitorRefreshRates = %v, want [60 240]", rates)
 	}
 }
+
+func TestBuildCCDRefreshLookupPrefersHighVSyncOverDRR60HzFloor(t *testing.T) {
+	// Windows 11 Dynamic Refresh Rate (DRR) reports 60 Hz in TargetInfo.RefreshRate
+	// while idle, while targetVideoSignalInfo.vSyncFreq holds the active 165/240 Hz
+	// physical display signal rate. Taking max(targetHz, vSyncHz) recovers the true
+	// refresh ceiling instead of clamping explicit 90/120 fps sessions to 60 fps.
+	b1 := image.Rect(0, 0, 2560, 1440)
+	b2 := image.Rect(2560, 0, 5120, 1440)
+	samples := []ccdPathSample{
+		{
+			gdiDeviceName: `\\.\DISPLAY1`,
+			sourceBounds:  b1,
+			hasBounds:     true,
+			targetRateNum: 60000,
+			targetRateDen: 1000,
+			vSyncNum:      165000,
+			vSyncDen:      1000,
+		},
+		{
+			gdiDeviceName: `\\.\DISPLAY2`,
+			sourceBounds:  b2,
+			hasBounds:     true,
+			targetRateNum: 60000,
+			targetRateDen: 1001,
+			vSyncNum:      240000,
+			vSyncDen:      1001,
+		},
+	}
+	byName, byBounds := buildCCDRefreshLookup(samples)
+	if got := byName[`\\.\DISPLAY1`]; got != 165 {
+		t.Fatalf("DISPLAY1 DRR rate = %d, want 165", got)
+	}
+	if got := byName[`\\.\DISPLAY2`]; got != 240 {
+		t.Fatalf("DISPLAY2 DRR rate = %d, want 240", got)
+	}
+	if got := byBounds[b1]; got != 165 {
+		t.Fatalf("bounds b1 DRR rate = %d, want 165", got)
+	}
+	if got := byBounds[b2]; got != 240 {
+		t.Fatalf("bounds b2 DRR rate = %d, want 240", got)
+	}
+}
+
+func TestShouldSkipInputDesktopRefreshProbe(t *testing.T) {
+	cases := []struct {
+		name      string
+		hadItems  bool
+		origName  string
+		inputName string
+		wantSkip  bool
+	}{
+		{"same interactive desktop with 60Hz items skips worker thread", true, "Default", "Default", true},
+		{"case-insensitive same desktop skips worker thread", true, "default", "DEFAULT", true},
+		{"different desktop (Winlogon/UAC) probes input desktop", true, "Default", "Winlogon", false},
+		{"empty direct results still probes even when names match", false, "Default", "Default", false},
+		{"unknown orig desktop name still probes", true, "", "Default", false},
+		{"unknown input desktop name still probes", true, "Default", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldSkipInputDesktopRefreshProbe(tc.hadItems, tc.origName, tc.inputName); got != tc.wantSkip {
+				t.Fatalf("shouldSkipInputDesktopRefreshProbe(%v, %q, %q) = %v, want %v",
+					tc.hadItems, tc.origName, tc.inputName, got, tc.wantSkip)
+			}
+		})
+	}
+}

@@ -104,9 +104,14 @@ func TestRemoteIMEForwardsPhysicalKeysImmediatelyAndDropsDuplicateTextOrCompose(
 	if len(sent) != 1 || sent[0].Type != "key" || sent[0].Action != "down" || sent[0].Code != uint32(ui.CodeKeyW) {
 		t.Fatalf("remote-IME keyDown sent = %#v, want immediate physical KeyW down", sent)
 	}
-	// Duplicate WM_CHAR InputText or stray InputCompose must be ignored (no double text, no presenter occlusion).
-	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputText, Text: "w"})
-	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputCompose, Text: "w'w", Caret: 3})
+	// Duplicate WM_CHAR InputText or stray InputCompose must be ignored (no double text,
+	// no presenter occlusion, and return false so MyGo skips redundant WM_PAINT frames).
+	if cs.handleInput(nil, ui.InputEvent{Kind: ui.InputText, Text: "w"}) {
+		t.Fatal("remote-IME dropped InputText must return false to avoid redundant WM_PAINT per keystroke")
+	}
+	if cs.handleInput(nil, ui.InputEvent{Kind: ui.InputCompose, Text: "w'w", Caret: 3}) {
+		t.Fatal("remote-IME no-op InputCompose must return false to avoid redundant WM_PAINT")
+	}
 	if len(sent) != 1 {
 		t.Fatalf("remote-IME must ignore local InputText/InputCompose; sent = %#v", sent)
 	}

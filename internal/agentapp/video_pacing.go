@@ -83,10 +83,18 @@ const (
 	// bursts so residential WAN uplinks are not hammered at 50-75 Mbps.
 	rtpP2PMaxBurstPacingBps      = 48_000_000
 	rtpP2PLargeFrameMaxPacingBps = 48_000_000
-	rtpWANMaxBurstPacingBps      = 36_000_000
-	rtpWANLargeFrameMaxPacingBps = 24_000_000
-	rtpP2PStartupCalmFrames      = 3
-	rtpWANStartupMaxRateBps      = 32_000_000
+	rtpWANMaxBurstPacingBps            = 36_000_000
+	rtpWANLargeFrameMaxPacingBps       = 24_000_000
+	rtpP2PStartupCalmFrames            = 3
+	rtpWANStartupMaxRateBps            = 32_000_000
+	// Wide TURN relays (e.g. 200 Mbps Shenzhen relay at ~100 ms RTT) still
+	// traverse residential WAN uplinks. Calm the initial keyframes at <= 20 Mbps
+	// and cap large keyframes (> 120 KB) at <= 28 Mbps so high targets (e.g.
+	// 66.4 Mbps 1440p60) do not burst at 132 Mbps into a 30-50 Mbps home upload
+	// and stall first-frame delivery into multi-minute PLI storms.
+	rtpWideRelayStartupCalmFrames      = 4
+	rtpWideRelayStartupMaxRateBps      = 20_000_000
+	rtpWideRelayLargeFrameMaxPacingBps = 28_000_000
 )
 
 // rtpStreamPacer is a stateful inter-frame leaky-bucket wire pacer. Unlike
@@ -98,6 +106,7 @@ type rtpStreamPacer struct {
 	rateBps              int
 	largeFrameRateBps    int
 	startupFramesLeft    int
+	startupMaxRateBps    int
 	wanDirect            bool
 	burstWindow          time.Duration
 	maxBacklog           time.Duration
@@ -124,6 +133,10 @@ func rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps int, relay bool) int {
 			return min(wireCeiling, max(wireFloor, targetRate))
 		}
 		rate := max(rtpMinPacingBps, targetBps*rtpPacingFactorNum/rtpPacingFactorDen)
+		wanCap := max(rtpWANMaxBurstPacingBps, targetBps*3/2)
+		if rate > wanCap {
+			rate = wanCap
+		}
 		if relayCapBps > 0 && rate > wireCeiling {
 			return wireCeiling
 		}
@@ -145,6 +158,7 @@ func newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps int, relay, 
 	rateBps := rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps, relay)
 	largeRateBps := rateBps
 	startupFrames := 0
+	startupMaxRateBps := 0
 	if !relay {
 		largeCandidate := max(rtpMinPacingBps, targetBps*rtpP2PLargeFramePacingFactorNum/rtpP2PLargeFramePacingFactorDen)
 		if largeCandidate > rtpP2PLargeFrameMaxPacingBps {
@@ -160,8 +174,13 @@ func newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps int, relay, 
 				largeCandidate = wanLargeCap
 			}
 			startupFrames = rtpP2PStartupCalmFrames
+			startupMaxRateBps = rtpWANStartupMaxRateBps
 		}
 		largeRateBps = min(rateBps, largeCandidate)
+	} else if !tightRelay {
+		largeRateBps = min(rateBps, rtpWideRelayLargeFrameMaxPacingBps)
+		startupFrames = rtpWideRelayStartupCalmFrames
+		startupMaxRateBps = rtpWideRelayStartupMaxRateBps
 	}
 	burstPkts := rtpPacingBurstPackets
 	if tightRelay {
@@ -175,6 +194,7 @@ func newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps int, relay, 
 		rateBps:              rateBps,
 		largeFrameRateBps:    largeRateBps,
 		startupFramesLeft:    startupFrames,
+		startupMaxRateBps:    startupMaxRateBps,
 		wanDirect:            wanDirect && !relay,
 		burstWindow:          burstWindow,
 		maxBacklog:           maxBacklog,
@@ -227,10 +247,14 @@ func (p *rtpStreamPacer) selectFrameRateBps(now time.Time, packets []*rtp.Packet
 	}
 	if p.startupFramesLeft > 0 {
 		p.startupFramesLeft--
-		if p.largeFrameRateBps > 0 {
-			return min(p.largeFrameRateBps, rtpWANStartupMaxRateBps)
+		capRate := p.startupMaxRateBps
+		if capRate <= 0 {
+			capRate = rtpWANStartupMaxRateBps
 		}
-		return min(p.rateBps, rtpWANStartupMaxRateBps)
+		if p.largeFrameRateBps > 0 {
+			return min(p.largeFrameRateBps, capRate)
+		}
+		return min(p.rateBps, capRate)
 	}
 	if p.largeBurstActive && p.largeFrameRateBps > 0 && p.largeFrameRateBps < p.rateBps {
 		return p.largeFrameRateBps

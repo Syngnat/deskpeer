@@ -88,14 +88,15 @@ func renderFullscreenFloatingChrome(
 		renderFullscreenSideCapsule(c, tok, st, act, reduceMotion)
 		return
 	}
-	ui.Column(c).Absolute().Top(6).Left(0).Right(0).AlignItems(ui.Center).PassThrough().Children(func() {
+	ui.Column(c).Absolute().Top(6).Left(0).Right(0).AlignItems(ui.Center).ZIndex(11).PassThrough().Children(func() {
 		capsule := ui.Row(c).
 			Key("n4-fs-floating-capsule").
 			Height(38).
 			Padding(0, 10).
 			Gap(6).
 			AlignItems(ui.Center).
-			Radius(styles.RadiusMD)
+			Radius(styles.RadiusMD).
+			OnClick(func() {})
 		styles.ApplySurface(capsule, tok, styles.SurfaceModal, false, false).Children(func() {
 			if len(st.Tabs.Items) > 1 {
 				ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).MaxWidth(320).Height(28).Scrollbars(false).Children(func() {
@@ -145,7 +146,9 @@ func renderFullscreenSideCapsule(
 		Width(236).
 		Padding(10, 10).
 		Gap(6).
-		Radius(styles.RadiusMD)
+		Radius(styles.RadiusMD).
+		ZIndex(11).
+		OnClick(func() {})
 	if st.FullscreenHandleEdge == uibridge.FullscreenHandleEdgeLeft {
 		dock.Left(6)
 	} else {

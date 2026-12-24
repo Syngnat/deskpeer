@@ -198,8 +198,9 @@ func (cs *controllerSession) handleComposeInput(text string, caret int) bool {
 		cs.inputMu.Unlock()
 		if wasComposing || clearedHold {
 			cs.notifyIMEPreeditChanged()
+			return true
 		}
-		return true
+		return false
 	}
 	composing := text != ""
 	cs.inputMu.Lock()
@@ -234,12 +235,12 @@ func (cs *controllerSession) handleTextInput(text string) bool {
 	}
 	if cs.useRemoteIME() {
 		// Remote IME mode forwards every physical KeyDown/KeyUp directly to the
-		// remote OS; drop local WM_CHAR/InputText events so characters are never
-		// double-typed alongside physical keystrokes.
+		// remote OS; drop local WM_CHAR/InputText events without requesting a
+		// redundant MyGo UI frame on every character typed.
 		cs.inputMu.Lock()
 		cs.pendingTextKey = nil
 		cs.inputMu.Unlock()
-		return true
+		return false
 	}
 	cs.inputMu.Lock()
 	now := cs.inputNow()
