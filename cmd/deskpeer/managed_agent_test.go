@@ -119,12 +119,24 @@ func TestLegacyAutostartMigrationConfigAcrossDesktopPlatforms(t *testing.T) {
 	if !macMigrate || macCfg != "/Users/a/Library/Application Support/DeskPeer/agent.json" {
 		t.Fatalf("darwin migration = (%q, %v)", macCfg, macMigrate)
 	}
-	migratedPlist := `<plist><dict><key>ProgramArguments</key><array>
+	unhardenedMacPlist := `<plist><dict><key>ProgramArguments</key><array>
 		<string>/Applications/DeskPeer.app/Contents/MacOS/DeskPeer</string>
 		<string>--agent</string>
 		<string>--config</string>
 		<string>/Users/a/Library/Application Support/DeskPeer/agent.json</string>
 	</array></dict></plist>`
+	if err := os.WriteFile(plistPath, []byte(unhardenedMacPlist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, migrate := legacyAutostartMigrationConfig("darwin", plistPath, "/Applications/DeskPeer.app/Contents/MacOS/DeskPeer"); !migrate || cfg != "/Users/a/Library/Application Support/DeskPeer/agent.json" {
+		t.Fatalf("unhardened unified macOS plist missing DESKPEER_LAUNCHD_AGENT = (%q, %v), want migration", cfg, migrate)
+	}
+	migratedPlist := `<plist><dict><key>ProgramArguments</key><array>
+		<string>/Applications/DeskPeer.app/Contents/MacOS/DeskPeer</string>
+		<string>--agent</string>
+		<string>--config</string>
+		<string>/Users/a/Library/Application Support/DeskPeer/agent.json</string>
+	</array><key>EnvironmentVariables</key><dict><key>DESKPEER_LAUNCHD_AGENT</key><string>1</string></dict></dict></plist>`
 	if err := os.WriteFile(plistPath, []byte(migratedPlist), 0o600); err != nil {
 		t.Fatal(err)
 	}
