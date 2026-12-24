@@ -468,6 +468,9 @@ func (a *app) restartForUpdate() {
 	}
 	a.closeSession()
 	a.stopManagedAgentAndWait()
+	if a.relaunchMacAfterUpdate() {
+		return
+	}
 	mygo.App.Relaunch()
 }
 

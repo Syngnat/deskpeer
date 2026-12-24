@@ -35,6 +35,33 @@ func useInDirDesktopUpdater() bool {
 	return desktopUpdaterGOOS != "darwin"
 }
 
+// macAppBundlePathFromExe extracts the enclosing `.app` bundle directory from a
+// macOS executable path like `/Applications/DeskPeer.app/Contents/MacOS/DeskPeer`.
+// Returns "" when the executable does not reside inside a standard macOS bundle.
+func macAppBundlePathFromExe(exe string) string {
+	exe = strings.TrimSpace(exe)
+	if exe == "" {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil && strings.TrimSpace(real) != "" {
+		exe = real
+	}
+	clean := filepath.Clean(exe)
+	macosDir := filepath.Dir(clean)
+	if filepath.Base(macosDir) != "MacOS" {
+		return ""
+	}
+	contentsDir := filepath.Dir(macosDir)
+	if filepath.Base(contentsDir) != "Contents" {
+		return ""
+	}
+	bundleDir := filepath.Dir(contentsDir)
+	if !strings.HasSuffix(bundleDir, ".app") {
+		return ""
+	}
+	return bundleDir
+}
+
 func desktopInstallDir() (string, error) {
 	if desktopUpdaterGOOS == "linux" && strings.TrimSpace(os.Getenv("APPIMAGE")) != "" {
 		return "", errors.New("AppImage builds cannot update themselves")

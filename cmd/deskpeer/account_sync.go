@@ -93,7 +93,9 @@ func legacyAutostartMigrationConfig(goos, status, currentExe string) (string, bo
 			return "", false
 		}
 		text := string(raw)
-		if !strings.Contains(text, "DeskPeerAgent.app") && !strings.Contains(text, "/deskpeer-agent</string>") {
+		isLegacyBinary := strings.Contains(text, "DeskPeerAgent.app") || strings.Contains(text, "/deskpeer-agent</string>")
+		isUnhardenedUnified := strings.Contains(text, "/Contents/MacOS/DeskPeer</string>") && !strings.Contains(text, "DESKPEER_LAUNCHD_AGENT")
+		if !isLegacyBinary && !isUnhardenedUnified {
 			return "", false
 		}
 		return autostart.ExtractLaunchdConfigPath(text), true

@@ -42,4 +42,27 @@ func TestMacOSBundleDeclaresLSUIElementForUnifiedAgent(t *testing.T) {
 	if strings.Contains(runBody, "configureAgentBackgroundPolicy") {
 		t.Fatal("internal/agentapp/main.go Run() must not call configureAgentBackgroundPolicy before instance-lock acquisition")
 	}
+
+	// L-209: macOS DeskPeer --agent subprocesses execute DeskPeer.app's main
+	// CFBundleExecutable without running an AppKit/AppleEvent run loop.
+	// Calling [NSApplication sharedApplication] or TransformProcessType inside
+	// --agent checks the headless process into launchservicesd as a !signalled
+	// ASN for top.syngnat.deskpeer, causing both mygo post-update relaunch and
+	// manual Finder/Spotlight opens to fail with -600 (procNotFound: "The
+	// application DeskPeer can no longer be opened").
+	for _, rel := range []string{
+		"internal/agentapp/activation_darwin.go",
+		"internal/input/cursor_shape_darwin.go",
+		"internal/input/text_input_focus_darwin.go",
+	} {
+		src := readRepoFile(t, strings.Split(rel, "/")...)
+		for _, forbidden := range []string{
+			"[NSApplication sharedApplication]",
+			"TransformProcessType(",
+		} {
+			if strings.Contains(src, forbidden) {
+				t.Fatalf("%s must not call %q: headless DeskPeer --agent must never check into LaunchServices (L-209)", rel, forbidden)
+			}
+		}
+	}
 }

@@ -331,7 +331,7 @@ jobs:
             export PATH="$RUNNER_TEMP/xcodegen/bin:$PATH"
           fi
           chmod +x ios/scripts/build-unsigned-ipa.sh
-          ./ios/scripts/build-unsigned-ipa.sh
+          IOS_BUILD_CONFIGURATION=Debug ./ios/scripts/build-unsigned-ipa.sh
 
   gate:
     name: CI Gate
