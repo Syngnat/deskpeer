@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.52
+
+### 中文
+
+- **修复**：修复 macOS 应用内升级完成后未自动重启的问题；更新安装完成后会等待旧进程状态清理并可靠重新拉起应用。
+- **修复**：修复 macOS 开启开机自启后台被控服务后，手动打开 DeskPeer 时系统提示应用程序已不能再打开且无法启动的问题。
+
+#### 技术细节
+
+- macOS 统一二进制 `--agent` LaunchServices 隔离与文本光标识别修复（`L-209`）：移除 `internal/agentapp/activation_darwin.go` 中的 `[NSApplication sharedApplication]` 调用（改由 `Info.plist` 的 `LSUIElement=true` 静默无 Dock 运行），避免无事件循环的后台被控进程抢占 `top.syngnat.deskpeer` 的活跃 LaunchServices ASN 导致 Finder/Spotlight/`open` 全部返回 `-600 (procNotFound)`；`internal/input/cursor_shape_darwin.go` 改为规范 `CGImage` RGBA8 像素哈希并在无 `NSApplication` 时通过 `CGSCopyRegisteredCursorImages` 读取 `Arrow` / `IBeam` 全部 Retina 缩放层级以保留文本光标识别能力；新增 `internal/repoguard/macos_bundle_test.go` 源码守卫并修复 `legacyAutostartMigrationConfig("darwin", ...)` 迁移缺失 `DESKPEER_LAUNCHD_AGENT` 的既有统一二进制 plist。
+- macOS 应用内更新可靠重启（`L-209`）：新增 `cmd/deskpeer/desktop_updater_darwin.go`（及 `desktop_updater_other.go`、`desktop_updater_darwin_test.go`），在 macOS 更新重启时先拉起独立脱离脚本再调用 `beginQuit()` 让 `mygo-update` 完成原子 `.app` 替换；脱离脚本依次等待旧 PID 退出、`Info.plist` 版本号切换完成与 `lsappinfo info -app "$pid"` 清除旧 ASN，随后刷新 `lsregister -f` 并带退避重试 `/usr/bin/open "$bundle"`（持续失败时回退 `open -n`），彻底消除 `launchservicesd` 异步清理窗口导致的更新后未自动重启。
+- iOS CI 提速（`L-210`）：将 5,288 行单文件 `ios/DeskPeerCore/Sources/DeskPeerCoreVerify/main.swift` 拆分为 `DeskPeerCoreVerify.swift` 及 6 个按领域组织的 `Verify*.swift` 文件与 26 个短验证函数（全部 992 条断言完整保留，Apple M4 本地编译由 `56.40s` 降至 `5.86s`）；`ios/scripts/build-unsigned-ipa.sh` 新增 `IOS_BUILD_CONFIGURATION`（默认 `Release`），`.github/workflows/ci.yml` 的 PR 构建传入 `IOS_BUILD_CONFIGURATION=Debug` 跳过 Release WMO，正式发布流水线保持 `Release`。
+
+### English
+
+- **Fixed**: Fixed macOS in-app updates failing to relaunch automatically after installation by waiting for old app state cleanup before reopening DeskPeer.
+- **Fixed**: Fixed macOS showing “The application DeskPeer can no longer be opened” when launching manually while the background host autostart agent is running.
+
+#### Technical Details
+
+- macOS unified binary `--agent` LaunchServices isolation and cursor recognition (`L-209`): removed `[NSApplication sharedApplication]` from `internal/agentapp/activation_darwin.go` (relying on `Info.plist` `LSUIElement=true`) so headless `--agent` subprocesses never claim a LaunchServices ASN that causes Finder/Spotlight/`open` to fail with `-600 (procNotFound)`; updated `internal/input/cursor_shape_darwin.go` to hash canonical `CGImage` RGBA8 pixels and fall back to `CGSCopyRegisteredCursorImages` for `Arrow` / `IBeam` across Retina scales when `NSCursor` class singletons are `nil`; added a source guard in `internal/repoguard/macos_bundle_test.go` and fixed `legacyAutostartMigrationConfig("darwin", ...)` to refresh unified-binary plists missing `DESKPEER_LAUNCHD_AGENT`.
+- Reliable macOS post-update relaunch (`L-209`): added `cmd/deskpeer/desktop_updater_darwin.go` (with `desktop_updater_other.go` and tests) to launch a detached relaunch helper before `beginQuit()` lets `mygo-update` swap `.app`, waiting for PID exit, `Info.plist` version update, and `lsappinfo` ASN teardown before refreshing `lsregister -f` and retrying `/usr/bin/open` with an `open -n` fallback.
+- iOS CI speedup (`L-210`): split the 5,288-line monolithic `ios/DeskPeerCore/Sources/DeskPeerCoreVerify/main.swift` into `DeskPeerCoreVerify.swift` plus six domain-focused `Verify*.swift` files and 26 concise functions (preserving all 992 assertions, cutting Apple M4 compile time from `56.40s` to `5.86s`); added `IOS_BUILD_CONFIGURATION` (defaulting to `Release`) to `ios/scripts/build-unsigned-ipa.sh` and set `IOS_BUILD_CONFIGURATION=Debug` in `.github/workflows/ci.yml` while keeping release workflows on `Release`.
+
 ## 0.1.51
 
 ### 中文
