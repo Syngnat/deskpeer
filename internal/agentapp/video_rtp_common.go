@@ -431,10 +431,14 @@ func selectPooledFrameRateBps(p *rtpStreamPacer, now time.Time, packets []*video
 	}
 	if p.startupFramesLeft > 0 {
 		p.startupFramesLeft--
-		if p.largeFrameRateBps > 0 {
-			return min(p.largeFrameRateBps, rtpWANStartupMaxRateBps)
+		capRate := p.startupMaxRateBps
+		if capRate <= 0 {
+			capRate = rtpWANStartupMaxRateBps
 		}
-		return min(p.rateBps, rtpWANStartupMaxRateBps)
+		if p.largeFrameRateBps > 0 {
+			return min(p.largeFrameRateBps, capRate)
+		}
+		return min(p.rateBps, capRate)
 	}
 	if p.largeBurstActive && p.largeFrameRateBps > 0 && p.largeFrameRateBps < p.rateBps {
 		return p.largeFrameRateBps
@@ -457,6 +461,7 @@ func updateStreamPacerRateForTransport(p *rtpStreamPacer, targetBps, relayCapKbp
 	p.targetBps = updated.targetBps
 	p.rateBps = updated.rateBps
 	p.largeFrameRateBps = updated.largeFrameRateBps
+	p.startupMaxRateBps = updated.startupMaxRateBps
 	p.burstWindow = updated.burstWindow
 	p.maxBacklog = updated.maxBacklog
 	p.largeFrameMaxBacklog = updated.largeFrameMaxBacklog

@@ -46,12 +46,32 @@ func TestPlatformPresenterZOrderContracts(t *testing.T) {
 	}
 	for _, want := range []string{
 		`resolvePresenterHostHWND(parent)`,
+		`ensureHostClipsChildren(hostParent)`,
 		`"MyGoSurface"`,
+		`childPresenterCreateStyles(`,
+		`wsExLayered | wsExTransparent`,
+		`procSetLayeredWindowAttributes`,
+		`EnsureLegacyFallbackStyle()`,
 		`presenterSetPosParams()`,
 		`presenterSetVisibleParams(visible)`,
 	} {
 		if !strings.Contains(string(winSrc), want) {
 			t.Fatalf("presenter_hwnd_windows.go missing required Z-order/host guard %s", want)
+		}
+	}
+
+	comSrc, err := os.ReadFile("presenter_com_windows.go")
+	if err != nil {
+		t.Fatalf("read presenter_com_windows.go: %v", err)
+	}
+	for _, want := range []string{
+		`DCompositionCreateDevice`,
+		`createDirectCompositionSwapChain(`,
+		`CreateSwapChainForComposition`,
+		`dxgiAlphaModeIgnore`,
+	} {
+		if !strings.Contains(string(comSrc), want) {
+			t.Fatalf("presenter_com_windows.go missing DirectComposition contract %s", want)
 		}
 	}
 }

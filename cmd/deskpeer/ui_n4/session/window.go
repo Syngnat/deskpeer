@@ -163,10 +163,13 @@ func renderSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.Session
 		renderDesktopSessionControls(c, tok, st, act, reduceMotion)
 	}
 
-	kit.DangerButton(c, tok, act.Translate("Disconnect"), true, kit.ButtonOpts{
+	discBtn := kit.DangerButton(c, tok, act.Translate("Disconnect"), true, kit.ButtonOpts{
 		Height:       28,
 		ReduceMotion: reduceMotion,
 	}, act.Disconnect)
+	if discBtn.Pressed() {
+		act.MarkChromeButtonPressed()
+	}
 
 	if inFloatingCapsule && st.FullscreenChromeHidden {
 		sessionTooltip(c, tok, act, kit.IconKeycap(c, tok, icons.ChevronUp, act.Translate("Collapse"), 28, false, false, reduceMotion, func() {
@@ -194,8 +197,8 @@ func renderDesktopSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.
 	kit.VerticalDivider(c, tok, 16)
 
 	if !st.Terminal.Active {
-		renderToolbarToggleButton(c, tok, act.Translate("Display"), icons.Monitor, icons.ChevronDown, st.OpenPopover == "display", false, reduceMotion, func() { act.TogglePopover("display") })
-		renderToolbarToggleButton(c, tok, act.Translate("Actions"), icons.Sliders, icons.ChevronDown, st.OpenPopover == "actions", false, reduceMotion, func() { act.TogglePopover("actions") })
+		renderToolbarToggleButton(c, tok, act, act.Translate("Display"), icons.Monitor, icons.ChevronDown, st.OpenPopover == "display", false, reduceMotion, func() { act.TogglePopover("display") })
+		renderToolbarToggleButton(c, tok, act, act.Translate("Actions"), icons.Sliders, icons.ChevronDown, st.OpenPopover == "actions", false, reduceMotion, func() { act.TogglePopover("actions") })
 
 		audioIc := icons.Volume
 		if !st.AudioEnabled {
@@ -206,7 +209,7 @@ func renderDesktopSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.
 	}
 
 	if st.Files.ActiveTaskCount > 0 {
-		sessionTooltip(c, tok, act, renderToolbarToggleButton(c, tok, fmt.Sprintf("%d", st.Files.ActiveTaskCount), icons.Folder, 0, st.Files.Open, st.FilesDisabled, reduceMotion, act.Files.ToggleOpen).
+		sessionTooltip(c, tok, act, renderToolbarToggleButton(c, tok, act, fmt.Sprintf("%d", st.Files.ActiveTaskCount), icons.Folder, 0, st.Files.Open, st.FilesDisabled, reduceMotion, act.Files.ToggleOpen).
 			Label(act.Translate("File Transfer")), act.Translate("File Transfer"))
 	} else {
 		filesClick := act.Files.ToggleOpen
@@ -225,7 +228,7 @@ func renderDesktopSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.
 		pfClick = nil
 	}
 	if st.ActivePortForwards > 0 {
-		sessionTooltip(c, tok, act, renderToolbarToggleButton(c, tok, fmt.Sprintf("%d", st.ActivePortForwards), icons.PortForward, 0, st.PortForward.Open, st.PortForwardDisabled, reduceMotion, pfClick).
+		sessionTooltip(c, tok, act, renderToolbarToggleButton(c, tok, act, fmt.Sprintf("%d", st.ActivePortForwards), icons.PortForward, 0, st.PortForward.Open, st.PortForwardDisabled, reduceMotion, pfClick).
 			Label(act.Translate("Port forwarding")), act.Translate("Port forwarding"))
 	} else {
 		pfBtn := sessionTooltip(c, tok, act, kit.IconKeycap(c, tok, icons.PortForward, act.Translate("Port forwarding"), 28, false, st.PortForward.Open, reduceMotion, pfClick).
@@ -254,7 +257,7 @@ func renderDesktopSessionControls(c *ui.Context, tok styles.Tokens, st uibridge.
 	sessionTooltip(c, tok, act, kit.IconKeycap(c, tok, icons.Maximize, fsLabel, 28, false, st.Fullscreen, reduceMotion, act.ToggleFullscreen), fsLabel)
 }
 
-func renderToolbarToggleButton(c *ui.Context, tok styles.Tokens, label string, icon, trailing icons.Name, active, disabled, reduceMotion bool, onClick func()) ui.Element {
+func renderToolbarToggleButton(c *ui.Context, tok styles.Tokens, act uibridge.SessionActions, label string, icon, trailing icons.Name, active, disabled, reduceMotion bool, onClick func()) ui.Element {
 	opts := kit.ButtonOpts{
 		Icon:         icon,
 		TrailingIcon: trailing,
@@ -262,10 +265,16 @@ func renderToolbarToggleButton(c *ui.Context, tok styles.Tokens, label string, i
 		Disabled:     disabled,
 		ReduceMotion: reduceMotion,
 	}
+	var btn ui.Element
 	if active {
-		return kit.PrimaryButton(c, tok, label, opts, onClick)
+		btn = kit.PrimaryButton(c, tok, label, opts, onClick)
+	} else {
+		btn = kit.KeycapButton(c, tok, label, opts, onClick)
 	}
-	return kit.KeycapButton(c, tok, label, opts, onClick)
+	if btn.Pressed() && act.MarkChromeButtonPressed != nil {
+		act.MarkChromeButtonPressed()
+	}
+	return btn
 }
 
 func renderAlertBanners(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {

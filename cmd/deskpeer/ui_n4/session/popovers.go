@@ -14,7 +14,14 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 	if st.OpenPopover == "" {
 		return
 	}
-	ui.Box(c).Key("session-pop-dismiss").Absolute().Left(0).Top(0).Right(0).Bottom(0).ZIndex(10).OnClick(act.ClosePopovers)
+	dismissTop := float32(0)
+	if !st.FullscreenChromeHidden {
+		dismissTop = max(c.TitleBar().Height, float32(40)) + 1
+		if st.Agent.Active {
+			dismissTop += 46
+		}
+	}
+	ui.Box(c).Key("session-pop-dismiss").Absolute().Left(0).Top(dismissTop).Right(0).Bottom(0).ZIndex(10).OnClick(act.ClosePopovers)
 	width := float32(296)
 	if st.OpenPopover == "display" {
 		width = 372
@@ -46,6 +53,7 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 							kit.KeycapButton(c, tok, "Ctrl + Alt + Del", kit.ButtonOpts{Icon: icons.Keyboard, FullWidth: true, Height: 34, Disabled: !canKey, ReduceMotion: reduceMotion}, act.SendCtrlAltDel)
 							kit.KeycapButton(c, tok, act.Translate("Lock remote screen"), kit.ButtonOpts{Icon: icons.Lock, FullWidth: true, Height: 34, Disabled: !canKey, ReduceMotion: reduceMotion}, act.SendLockScreen)
 							kit.ToggleRow(c, tok, act.Translate("Clipboard sync"), "", st.ClipboardSync, false, reduceMotion, act.ToggleClipboardSync)
+							kit.ToggleRow(c, tok, act.Translate("Local cursor"), act.Translate("Show the local pointer over the remote screen when the remote cursor is hidden."), st.LocalCursor, false, reduceMotion, act.ToggleLocalCursor)
 							if st.SwapCmdCtrlVisible {
 								kit.ToggleRow(c, tok, act.Translate("Cmd↔Ctrl"), act.Translate("Swap Command and Control keys across macOS and Windows/Linux."), st.SwapCmdCtrl, false, reduceMotion, act.ToggleSwapCmdCtrl)
 							}
@@ -103,14 +111,14 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 		switch st.FullscreenHandleEdge {
 		case uibridge.FullscreenHandleEdgeLeft:
 			topY := uibridge.FullscreenSideCapsuleTop(st.FullscreenHandlePos, winH, 368)
-			renderPopBody(ui.Box(c).Absolute().Left(248).Top(topY).Width(width).ZIndex(11))
+			renderPopBody(ui.Box(c).Absolute().Left(248).Top(topY).Width(width).ZIndex(12))
 			return
 		case uibridge.FullscreenHandleEdgeRight:
 			topY := uibridge.FullscreenSideCapsuleTop(st.FullscreenHandlePos, winH, 368)
-			renderPopBody(ui.Box(c).Absolute().Right(248).Top(topY).Width(width).ZIndex(11))
+			renderPopBody(ui.Box(c).Absolute().Right(248).Top(topY).Width(width).ZIndex(12))
 			return
 		default:
-			ui.Column(c).Absolute().Top(50).Left(0).Right(0).AlignItems(ui.Center).ZIndex(11).PassThrough().Children(func() {
+			ui.Column(c).Absolute().Top(50).Left(0).Right(0).AlignItems(ui.Center).ZIndex(12).PassThrough().Children(func() {
 				renderPopBody(ui.Box(c).Width(width))
 			})
 			return

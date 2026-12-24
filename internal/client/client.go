@@ -1140,7 +1140,7 @@ func OverrideTurnIP(creds ICECredentials, ip string) ICECredentials {
 // ICE media and STUN traffic from being routed through a local proxy TUN.
 func RepairFakeTurnDNS(creds ICECredentials) ICECredentials {
 	return repairFakeTurnDNS(creds, func(host string) ([]net.IP, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
 		addrs, err := (&net.Resolver{}).LookupIPAddr(ctx, host)
 		if err != nil {
@@ -1155,22 +1155,38 @@ func RepairFakeTurnDNS(creds ICECredentials) ICECredentials {
 }
 
 func repairFakeTurnDNS(creds ICECredentials, lookup func(string) ([]net.IP, error)) ICECredentials {
-	replacements := make(map[string]string)
-	checked := make(map[string]bool)
+	var hosts []string
+	seen := make(map[string]bool)
 	for _, raw := range creds.URLs {
 		_, host, _, _, ok := parsePlainICEURL(raw)
-		if !ok || net.ParseIP(host) != nil || checked[host] {
+		if !ok || net.ParseIP(host) != nil || seen[host] {
 			continue
 		}
-		checked[host] = true
-		addresses, err := lookup(host)
-		if err != nil || !containsFakeIP(addresses) {
-			continue
-		}
-		if resolved := resolveSiblingRealIP(host, lookup); resolved != "" {
-			replacements[host] = resolved
-		}
+		seen[host] = true
+		hosts = append(hosts, host)
 	}
+	if len(hosts) == 0 {
+		return creds
+	}
+	replacements := make(map[string]string)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, host := range hosts {
+		wg.Add(1)
+		go func(h string) {
+			defer wg.Done()
+			addresses, err := lookup(h)
+			if err != nil || !containsFakeIP(addresses) {
+				return
+			}
+			if resolved := resolveSiblingRealIP(h, lookup); resolved != "" {
+				mu.Lock()
+				replacements[h] = resolved
+				mu.Unlock()
+			}
+		}(host)
+	}
+	wg.Wait()
 	if len(replacements) == 0 {
 		return creds
 	}
@@ -1248,12 +1264,8 @@ func rewritePlainICEHosts(creds ICECredentials, mapHost func(string) string) ICE
 	if len(creds.TurnNodes) > 0 {
 		out.TurnNodes = make([]TURNNode, 0, len(creds.TurnNodes))
 		for _, node := range creds.TurnNodes {
-			rewrittenNode := TURNNode{
-				Host:    node.Host,
-				Label:   node.Label,
-				URLs:    make([]string, 0, len(node.URLs)),
-				MaxKbps: node.MaxKbps,
-			}
+			rewrittenNode := node
+			rewrittenNode.URLs = make([]string, 0, len(node.URLs))
 			mappedHost := strings.TrimSpace(mapHost(node.Host))
 			if mappedHost != "" {
 				rewrittenNode.Host = strings.ToLower(strings.Trim(mappedHost, "[]"))

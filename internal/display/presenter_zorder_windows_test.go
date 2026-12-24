@@ -102,6 +102,20 @@ func TestResolvePresenterHostHWNDPrefersMyGoSurfaceChild(t *testing.T) {
 	if got := resolvePresenterHostHWND(parentHWND); got != surfaceHWND {
 		t.Fatalf("resolvePresenterHostHWND with MyGoSurface = 0x%x, want surface 0x%x", got, surfaceHWND)
 	}
+
+	// MyGoSurface is created without WS_CLIPCHILDREN; ensureHostClipsChildren
+	// must add the bit cleanly and stay idempotent on repeated calls.
+	if next, changed := withClipChildrenStyle(wsChild | wsClipSiblings); !changed || next&wsClipChildren == 0 {
+		t.Fatalf("withClipChildrenStyle(without bit) = (0x%x, %v), want WS_CLIPCHILDREN added", next, changed)
+	}
+	if next, changed := withClipChildrenStyle(wsChild | wsClipSiblings | wsClipChildren); changed || next&wsClipChildren == 0 {
+		t.Fatalf("withClipChildrenStyle(with bit) = (0x%x, %v), want unchanged", next, changed)
+	}
+	ensureHostClipsChildren(surfaceHWND)
+	styleAfter, _, _ := procGetWindowLongPtrW.Call(surfaceHWND, gwlStyleIndex())
+	if styleAfter&wsClipChildren == 0 {
+		t.Fatalf("MyGoSurface style after ensureHostClipsChildren = 0x%x, want WS_CLIPCHILDREN (0x%x) set", styleAfter, wsClipChildren)
+	}
 }
 
 func TestWindowsPresentSyncParamsNeverDoubleWaitVSync(t *testing.T) {
@@ -580,5 +594,184 @@ func TestWindowsPresenterRebindLocksOldAndNewDevicesSeparately(t *testing.T) {
 			"lock:old", "release:oldDev", "releaseOldLocker", "unlock:old",
 			"lock:new", "release:newFactory", "release:newCtx", "unlock:new",
 		})
+	})
+}
+
+func TestChildPresenterCreateStylesSelectsClickThroughLayeredForDComp(t *testing.T) {
+	exDComp, stDComp := childPresenterCreateStyles(true)
+	if exDComp&(wsExLayered|wsExTransparent) != (wsExLayered | wsExTransparent) {
+		t.Fatalf("DirectComposition exStyle = 0x%x, want WS_EX_LAYERED|WS_EX_TRANSPARENT", exDComp)
+	}
+	if stDComp&wsDisabled != 0 {
+		t.Fatalf("DirectComposition style = 0x%x must omit WS_DISABLED so WM_SETCURSOR delivers HTCLIENT", stDComp)
+	}
+	if stDComp&(wsChild|wsClipSiblings) != (wsChild | wsClipSiblings) {
+		t.Fatalf("DirectComposition style = 0x%x, want WS_CHILD|WS_CLIPSIBLINGS", stDComp)
+	}
+
+	exLegacy, stLegacy := childPresenterCreateStyles(false)
+	if exLegacy&wsExLayered != 0 {
+		t.Fatalf("legacy CreateSwapChainForHwnd fallback exStyle = 0x%x must omit WS_EX_LAYERED", exLegacy)
+	}
+	if stLegacy&wsDisabled == 0 {
+		t.Fatalf("legacy CreateSwapChainForHwnd fallback style = 0x%x must include WS_DISABLED", stLegacy)
+	}
+}
+
+func TestWindowsPresenterDirectCompositionTeardownAndFallback(t *testing.T) {
+	origDComp := createDirectCompositionSwapChainFn
+	origHWND := createSwapChainForChildHWNDFn
+	t.Cleanup(func() {
+		createDirectCompositionSwapChainFn = origDComp
+		createSwapChainForChildHWNDFn = origHWND
+	})
+
+	t.Run("DirectComposition release runs under device lock before swapChain", func(t *testing.T) {
+		var evMu sync.Mutex
+		var events []string
+		var locked bool
+		rec := func(name string) {
+			evMu.Lock()
+			if !locked {
+				t.Errorf("%s called outside DXGI device lock", name)
+			}
+			events = append(events, name)
+			evMu.Unlock()
+		}
+		dcomp := &dcompChildSurface{
+			visual: newFakeTestCOMObject(t, nil, func() { rec("release:dcompVisual") }),
+			target: newFakeTestCOMObject(t, nil, func() { rec("release:dcompTarget") }),
+			dev:    newFakeTestCOMObject(t, nil, func() { rec("release:dcompDev") }),
+		}
+		p := &windowsPresenter{
+			initialized: true,
+			dcomp:       dcomp,
+			swapChain:   newFakeTestCOMObject(t, nil, func() { rec("release:swapChain") }),
+			device:      newFakeTestCOMObject(t, nil, func() { rec("release:device") }),
+			devLocker:   &fakeCloseDXGIDeviceLocker{evMu: &evMu, events: &events, locked: &locked},
+		}
+		if err := p.Close(); err != nil {
+			t.Fatalf("Close() error = %v", err)
+		}
+		assertEventSliceEqual(t, "dcomp Close", events, []string{
+			"lock",
+			"release:dcompVisual",
+			"release:dcompTarget",
+			"release:dcompDev",
+			"release:swapChain",
+			"release:device",
+			"unlock",
+		})
+		if p.dcomp != nil {
+			t.Fatal("expected p.dcomp to be cleared on Close")
+		}
+	})
+
+	t.Run("failed DirectComposition switches childWin out of layered mode before HWND fallback", func(t *testing.T) {
+		exited := make(chan struct{})
+		close(exited)
+		cw := &childPresenterWindow{closing: make(chan struct{}), exited: exited}
+		cw.layered.Store(true)
+		p := &windowsPresenter{childWin: cw, childHWND: 1}
+		fallbackSC := newFakeTestCOMObject(t, nil, nil)
+		sawNonLayered := false
+		createDirectCompositionSwapChainFn = func(*comObject, *comObject, uintptr, int, int) (*comObject, *dcompChildSurface, uint32, error) {
+			return nil, nil, 0, errors.New("dcomp unavailable")
+		}
+		createSwapChainForChildHWNDFn = func(*comObject, *comObject, uintptr, int, int, bool) (*comObject, uint32, uintptr, bool, error) {
+			sawNonLayered = !cw.layered.Load()
+			return fallbackSC, 0, 0, false, nil
+		}
+		sc3, dcomp, _, _, _, err := p.createChildSwapChainLocked(newFakeTestCOMObject(t, nil, nil), newFakeTestCOMObject(t, nil, nil), 1920, 1080, false, nil, false, nil)
+		if err != nil {
+			t.Fatalf("createChildSwapChainLocked fallback error = %v", err)
+		}
+		if sc3 != fallbackSC || dcomp != nil || !sawNonLayered {
+			t.Fatalf("fallback state mismatch: scMatch=%v dcompNil=%v sawNonLayered=%v", sc3 == fallbackSC, dcomp == nil, sawNonLayered)
+		}
+	})
+
+	t.Run("rebind DirectComposition fallback releases device lock before EnsureLegacyFallbackStyle", func(t *testing.T) {
+		origInspect := inspectRebindD3D11DeviceFn
+		t.Cleanup(func() { inspectRebindD3D11DeviceFn = origInspect })
+
+		var evMu sync.Mutex
+		var events []string
+		var oldLocked, newLocked bool
+		record := func(ev string, wantOld, wantNew bool) {
+			evMu.Lock()
+			defer evMu.Unlock()
+			if oldLocked != wantOld || newLocked != wantNew {
+				t.Errorf("%s observed (oldLocked=%v, newLocked=%v), want (%v, %v)", ev, oldLocked, newLocked, wantOld, wantNew)
+			}
+			events = append(events, ev)
+		}
+
+		ops := make(chan func())
+		exited := make(chan struct{})
+		cw := &childPresenterWindow{ops: ops, closing: make(chan struct{}), exited: exited}
+		cw.layered.Store(true)
+		go func() {
+			defer close(exited)
+			for fn := range ops {
+				record("ensureLegacyFallback", false, false)
+				fn()
+			}
+		}()
+		t.Cleanup(func() {
+			close(ops)
+			<-exited
+		})
+
+		oldLocker := &fakeCloseDXGIDeviceLocker{evMu: &evMu, events: &events, label: "old", locked: &oldLocked}
+		newLocker := &fakeCloseDXGIDeviceLocker{evMu: &evMu, events: &events, label: "new", locked: &newLocked}
+		newDev := newFakeTestCOMObject(t, func() { record("addRef:newDev", false, true) }, nil)
+		newCtx := newFakeTestCOMObject(t, nil, nil)
+		newFactory := newFakeTestCOMObject(t, nil, nil)
+		fallbackSC := newFakeTestCOMObject(t, nil, nil)
+
+		inspectRebindD3D11DeviceFn = func(*comObject) (*comObject, *comObject, bool, error) {
+			record("inspectNew", false, true)
+			return newCtx, newFactory, false, nil
+		}
+		createDirectCompositionSwapChainFn = func(*comObject, *comObject, uintptr, int, int) (*comObject, *dcompChildSurface, uint32, error) {
+			record("dcompFail", false, true)
+			return nil, nil, 0, errors.New("dcomp unavailable on rebind")
+		}
+		createSwapChainForChildHWNDFn = func(*comObject, *comObject, uintptr, int, int, bool) (*comObject, uint32, uintptr, bool, error) {
+			record("hwndFallback", false, true)
+			if cw.layered.Load() {
+				t.Error("expected childWin layered cleared before HWND fallback")
+			}
+			return fallbackSC, 0, 0, false, nil
+		}
+
+		p := &windowsPresenter{
+			initialized:      true,
+			childWin:         cw,
+			childHWND:        1,
+			bufW:             1920,
+			bufH:             1080,
+			device:           newFakeTestCOMObject(t, nil, func() { record("release:oldDevice", true, false) }),
+			devLocker:        oldLocker,
+			releaseDevLocker: func() { record("releaseOldLocker", true, false) },
+		}
+		surf := &fakeLockableDecodedSurface{
+			fakeDecodedSurface: fakeDecodedSurface{w: 1920, h: 1080},
+			locker:             newLocker,
+		}
+		if err := p.rebindToDeviceLocked(newDev, surf); err != nil {
+			t.Fatalf("rebindToDeviceLocked() error = %v", err)
+		}
+		assertEventSliceEqual(t, "rebind dcomp fallback", events, []string{
+			"lock:new", "inspectNew", "unlock:new",
+			"lock:old", "release:oldDevice", "releaseOldLocker", "unlock:old",
+			"lock:new", "dcompFail", "unlock:new",
+			"ensureLegacyFallback",
+			"lock:new", "hwndFallback", "addRef:newDev", "unlock:new",
+		})
+		if p.swapChain != fallbackSC || p.dcomp != nil {
+			t.Fatalf("post-fallback presenter state mismatch: scMatch=%v dcompNil=%v", p.swapChain == fallbackSC, p.dcomp == nil)
+		}
 	})
 }

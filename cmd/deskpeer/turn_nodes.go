@@ -212,6 +212,16 @@ func (a *app) refreshTURNNodesAsync(force bool) {
 
 // turnNodeChoices returns the current TURN preference, discovered relay nodes
 // with probe latencies, the active session's TURN host (if any), and busy flag.
+func (a *app) isTURNProbeBusy() bool {
+	if a == nil {
+		return false
+	}
+	a.turnNodesMu.RLock()
+	busy := a.turnProbeBusy
+	a.turnNodesMu.RUnlock()
+	return busy
+}
+
 func (a *app) turnNodeChoices() (preferred string, choices []turnNodeChoice, activeHost string, probing bool) {
 	preferred = a.preferredTURNNode()
 	a.turnNodesMu.RLock()

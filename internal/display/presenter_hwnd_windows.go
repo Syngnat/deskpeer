@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -75,10 +76,30 @@ func ensurePresenterWindowClass() (*uint16, error) {
 type childPresenterWindow struct {
 	hwnd      uintptr
 	threadID  uintptr
+	layered   atomic.Bool
 	ops       chan func()
 	closing   chan struct{}
 	exited    chan struct{}
 	closeOnce sync.Once
+}
+
+func gwlExStyleIndex() uintptr {
+	idx := -20
+	return uintptr(idx)
+}
+
+// childPresenterCreateStyles selects the Win32 window styles for childHWND.
+// Under DirectComposition (Windows 8/10/11), WS_EX_LAYERED|WS_EX_TRANSPARENT
+// without WS_DISABLED makes Win32's kernel hit-test skip childHWND cleanly even
+// cross-thread so both mouse input AND WM_SETCURSOR(HTCLIENT) land directly on
+// MyGoSurface (allowing ui.CursorNone and synced cursor shapes instead of
+// WS_DISABLED forcing HTERROR -> IDC_ARROW). Legacy CreateSwapChainForHwnd
+// fallback cannot bind to a WS_EX_LAYERED HWND, so it falls back to WS_DISABLED.
+func childPresenterCreateStyles(useDirectComposition bool) (exStyle, style uintptr) {
+	if useDirectComposition {
+		return wsExNoNotify | wsExLayered | wsExTransparent, wsChild | wsClipSiblings
+	}
+	return wsExNoNotify, wsChild | wsClipSiblings | wsDisabled
 }
 
 func resolvePresenterHostHWND(parent uintptr) uintptr {
@@ -95,12 +116,43 @@ func resolvePresenterHostHWND(parent uintptr) uintptr {
 	//    preventing MyGoSurface from occluding the video with a black stage background.
 	// 2. MyGo's title-bar caption buttons and top resize edge stay above MyGoSurface,
 	//    so the video window can never cover window controls.
-	// 3. Because childHWND carries WS_DISABLED, Win32 routes all mouse/wheel input
-	//    directly to its immediate parent (MyGoSurface), keeping pointer/click input working.
+	// 3. Under DirectComposition, childHWND carries WS_EX_LAYERED|WS_EX_TRANSPARENT
+	//    (and falls back to WS_DISABLED for legacy HWND swapchains), so Win32 routes
+	//    all mouse/wheel input directly to its immediate parent (MyGoSurface),
+	//    keeping pointer/click input and cursor shape updates working.
 	if surfaceHWND, _, _ := procFindWindowExW.Call(parent, 0, uintptr(unsafe.Pointer(cls)), 0); surfaceHWND != 0 {
 		return surfaceHWND
 	}
 	return parent
+}
+
+func gwlStyleIndex() uintptr {
+	idx := -16
+	return uintptr(idx)
+}
+
+func withClipChildrenStyle(style uintptr) (next uintptr, changed bool) {
+	if style&wsClipChildren != 0 {
+		return style, false
+	}
+	return style | wsClipChildren, true
+}
+
+// ensureHostClipsChildren adds WS_CLIPCHILDREN to the parent HWND hosting
+// DeskPeerDirectDisplayChild (MyGoSurface omits WS_CLIPCHILDREN by default).
+// Without it, Win32 paint/invalidation on MyGoSurface (triggered by keyboard
+// input, cursor updates, or top-bar repaints) does not exclude childHWND's
+// client rectangle from the parent's update/clip region.
+func ensureHostClipsChildren(hostHWND uintptr) {
+	if hostHWND == 0 || procGetWindowLongPtrW.Find() != nil || procSetWindowLongPtrW.Find() != nil {
+		return
+	}
+	style, _, _ := procGetWindowLongPtrW.Call(hostHWND, gwlStyleIndex())
+	next, changed := withClipChildrenStyle(style)
+	if !changed {
+		return
+	}
+	_, _, _ = procSetWindowLongPtrW.Call(hostHWND, gwlStyleIndex(), next)
 }
 
 func presenterSetPosParams() (hwndAfter, flags uintptr) {
@@ -125,6 +177,7 @@ func newChildPresenterWindow(parent uintptr, w, h int) (*childPresenterWindow, e
 		return nil, fmt.Errorf("%w: invalid parent HWND", ErrPresenterUnavailable)
 	}
 	hostParent := resolvePresenterHostHWND(parent)
+	ensureHostClipsChildren(hostParent)
 	clsName, err := ensurePresenterWindowClass()
 	if err != nil {
 		return nil, err
@@ -138,9 +191,11 @@ func newChildPresenterWindow(parent uintptr, w, h int) (*childPresenterWindow, e
 	type initRes struct {
 		hwnd     uintptr
 		threadID uintptr
+		layered  bool
 		err      error
 	}
 	ready := make(chan initRes, 1)
+	wantDComp := directCompositionAvailable()
 
 	go func() {
 		// Keep this goroutine permanently bound to its Win32 GUI OS thread;
@@ -152,22 +207,52 @@ func newChildPresenterWindow(parent uintptr, w, h int) (*childPresenterWindow, e
 		tid, _, _ := procGetCurrentThreadId.Call()
 		hInst, _, _ := procGetModuleHandleW.Call(0)
 		// Omit WS_VISIBLE so the child surface starts hidden by default.
-		hwnd, _, cErr := procCreateWindowExW.Call(
-			wsExNoNotify,
-			uintptr(unsafe.Pointer(clsName)),
-			0,
-			wsChild|wsClipSiblings|wsDisabled,
-			0, 0, uintptr(w), uintptr(h),
-			hostParent,
-			0,
-			hInst,
-			0,
-		)
+		var hwnd uintptr
+		var cErr error
+		layered := false
+		if wantDComp {
+			exStyle, style := childPresenterCreateStyles(true)
+			hwnd, _, cErr = procCreateWindowExW.Call(
+				exStyle,
+				uintptr(unsafe.Pointer(clsName)),
+				0,
+				style,
+				0, 0, uintptr(w), uintptr(h),
+				hostParent,
+				0,
+				hInst,
+				0,
+			)
+			if hwnd != 0 {
+				// WS_EX_LAYERED windows remain invisible until initialized with
+				// SetLayeredWindowAttributes (or UpdateLayeredWindow).
+				if ok, _, _ := procSetLayeredWindowAttributes.Call(hwnd, 0, 255, lwaAlpha); ok != 0 {
+					layered = true
+				} else {
+					_, _, _ = procDestroyWindow.Call(hwnd)
+					hwnd = 0
+				}
+			}
+		}
+		if hwnd == 0 {
+			exStyle, style := childPresenterCreateStyles(false)
+			hwnd, _, cErr = procCreateWindowExW.Call(
+				exStyle,
+				uintptr(unsafe.Pointer(clsName)),
+				0,
+				style,
+				0, 0, uintptr(w), uintptr(h),
+				hostParent,
+				0,
+				hInst,
+				0,
+			)
+		}
 		if hwnd == 0 {
 			ready <- initRes{err: fmt.Errorf("%w: CreateWindowExW failed: %v", ErrPresenterUnavailable, cErr)}
 			return
 		}
-		ready <- initRes{hwnd: hwnd, threadID: tid}
+		ready <- initRes{hwnd: hwnd, threadID: tid, layered: layered}
 
 		var msg winMSG
 		for {
@@ -192,7 +277,29 @@ func newChildPresenterWindow(parent uintptr, w, h int) (*childPresenterWindow, e
 	}
 	cw.hwnd = res.hwnd
 	cw.threadID = res.threadID
+	cw.layered.Store(res.layered)
 	return cw, nil
+}
+
+// EnsureLegacyFallbackStyle switches a layered DirectComposition child HWND back
+// to non-layered WS_DISABLED before falling back to CreateSwapChainForHwnd
+// (DXGI rejects Flip-model CreateSwapChainForHwnd on WS_EX_LAYERED HWNDs).
+func (cw *childPresenterWindow) EnsureLegacyFallbackStyle() {
+	if cw == nil || !cw.layered.Load() {
+		return
+	}
+	cw.dispatchSync(func() {
+		if cw.hwnd == 0 {
+			return
+		}
+		exStyle, style := childPresenterCreateStyles(false)
+		if procSetWindowLongPtrW.Find() == nil {
+			_, _, _ = procSetWindowLongPtrW.Call(cw.hwnd, gwlExStyleIndex(), exStyle)
+			_, _, _ = procSetWindowLongPtrW.Call(cw.hwnd, gwlStyleIndex(), style)
+		}
+		_, _, _ = procSetWindowPos.Call(cw.hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
+	})
+	cw.layered.Store(false)
 }
 
 func (cw *childPresenterWindow) drainOps() {

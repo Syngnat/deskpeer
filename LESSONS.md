@@ -2115,3 +2115,76 @@
 - **证据**：2026-12-24 用户两张实机对比截图像素测量（`addBtn W=215 → 207`）；新增 `TestApplySurfaceFocusDoesNotShiftButtonWidth`（覆盖 12T / Minimal / N4 亮暗 6 套主题 × 7 种 SurfaceRole）及 `TestPortForwardWorkbenchTabSettingsPageAndModalOverrideAcrossThemes` 中点击「继承全局规则」前后按钮宽/坐标 `≤ 0.1px` 断言，修复后全量 PASS。
 - **Seen**：1×（2026-12-24；关联 `L-028`、`L-029`）
 - **正确做法**：凡为可聚焦元素添加焦点视觉反馈，优先使用零布局成本的 `FocusRingColor` / `FocusRing` / 既有同宽边框改色，绝不在 `Focused` 分支里更改 `BorderWidth`。
+
+### L-214 Windows 剪贴板写入图片必须同时发布 `PNG`、`CF_DIBV5` 与 `CF_DIB`（且在 `OpenClipboard` 前完成解码）
+
+- **规则**：
+  1. `internal/clipboard/clipboard_windows.go` 写入 `KindPNG` 时严禁只写入自定义注册格式 `"PNG"`；Windows 仅在 `CF_BITMAP` / `CF_DIB` / `CF_DIBV5` 之间自动合成，从不从自定义 `"PNG"` 合成标准位图格式。必须同时写入：原始 `"PNG"` 字节（保证本机 `readWindowsClipboard` 读回字节完全一致、SHA-256 防回环不失效）、`CF_DIBV5`（124 字节 `BITMAPV5HEADER`、bottom-up 32-bit `BI_BITFIELDS` BGRA `LCS_sRGB`，保留透明通道）与 `CF_DIB`（40 字节 `BITMAPINFOHEADER`、bottom-up 24-bit `BI_RGB` BGR、4 字节行对齐、非不透明像素叠白底，兼容微信/QQ/画图/Office/Snipaste 等所有 Win32/GDI 粘贴目标并自动触发 Windows 合成 `CF_BITMAP`）。
+  2. PNG→DIB 解码（`prepareWindowsClipboardImage`）必须在 `OpenClipboard()` / `EmptyClipboard()` 之前完成，避免持有全局剪贴板锁做解码或在损坏 PNG 上误清空用户既有剪贴板。
+  3. `decodeDIBToPNG` 同时兼容 `BITMAPV2INFOHEADER`（52B）与 `BITMAPV3INFOHEADER`（56B），并在默认压缩略超 `MaxBytes`（8 MiB）时自动用 `png.BestCompression` 重试一次。
+- **原因**：2026-12-24 用户反馈 Windows 控 Windows 时剪贴板里的图片无法粘贴使用。排查确认发送端能读取 `CF_DIB`/`CF_DIBV5` 并传出 `KindPNG`，但接收端 `writeClipboardPNG` 只调用了一次 `SetClipboardData(registerFormat("PNG"), ...)`，导致所有依赖 `CF_DIB`/`CF_DIBV5`/`CF_BITMAP` 的 Windows 应用全部把剪贴板视为空图片。
+- **证据**：2026-12-24 用户实机反馈 + `internal/clipboard/clipboard_windows.go` `writeClipboardPNG` 源码核实；新增 `TestEncodePNGToDIBFormatsAndRoundTrip`、`TestDecodeDIBV2AndV3Headers`、`TestPrepareAndWriteWindowsClipboardImagePublishesAllFormats` 全量覆盖。
+- **Seen**：1×（2026-12-24；关联 `L-053`）
+- **正确做法**：跨平台剪贴板图片写入必须满足目标 OS 生态的通用粘贴格式（Windows = `"PNG"` + `CF_DIBV5` + `CF_DIB`），同时保留原始 `"PNG"` 字节确保双向回环去重。
+
+### L-215 会话顶栏点击防闪：按压期须锁存遮挡防原生 presenter 反弹、窗口态须延后至 MyGo 呈现后隐藏、N4 弹窗遮罩不得盖住顶栏
+
+- **规则**：
+  1. **顶栏按压期遮挡锁存（`chromePressOcclusionHold`）**：当上一帧存在 `chromeTooltipVisible` 或会话弹窗（`displayPopoverOpen`/`audioPopoverOpen`/`actionsPopoverOpen`）且当前帧顶栏按钮处于 `Pressed()` 时，`finishSessionChromeOcclusionPass` 必须将 `chromePressOcclusionHold` 保持为 `true` 并纳入 `occlusionUIPart`。否则 `WM_LBUTTONDOWN` 立即关闭 Tooltip（`ui/tooltip.go`）或触发 12T 弹窗 `PressedOutside()` 时，`Clicked()` 要等到 `WM_LBUTTONUP` 才打开新弹窗，按压期间原生视频 presenter 会反弹回 `SetVisible(true)`、松手又立刻 `SetVisible(false)`，造成明显双闪。
+  2. **真实窗口下延后隐藏原生 presenter 至本帧 Present 之后（`scheduleOccludedPresenterHide`）**：直出视频期间 `MyGoSurface` 底层未绘制 `cs.bitmap`（呈纯黑舞台底色）；若在 `sessionView`/`renderN4SessionView` 构建阶段同步调用 Win32 `SetWindowPos(childHWND, ..., SWP_HIDEWINDOW)`，DWM 会在 MyGo 完成本帧布局、上传位图与 `SwapChain::Present` 前先暴露 1 帧黑屏。真实窗口（`sessionWin != nil`）须先刷新 `occludedUIPart`、同步 `cs.bitmap` 并让 `drawVideoStage` 绘制位图+弹窗，再通过 `go mygo.RunOnMain` 携带单调 `hideGen` 在 `WM_PAINT` 返回、MyGo 完成 `Present` 后的下一个主循环 tick 执行 `SetVisible(false)`；若期间已解除遮挡或关闭，则按 `hideGen` / `stageOccludedHot()` 丢弃过期回调。
+  3. **N4 弹窗背景遮罩（`session-pop-dismiss`）不得覆盖窗口顶栏与全屏浮窗胶囊**：窗口模式下 `session-pop-dismiss` 从顶栏底部开始（`Top(max(TitleBar.Height, 40) + 1)`，Agent 双栏 `+46`），全屏浮窗模式下胶囊置 `ZIndex(11)`、弹窗置 `ZIndex(12)`；同时 N4 非弹窗顶栏动作（诊断/全屏/文件/断开/切标签）统一先调用 `closeAllSessionPopovers()`，确保打开任一弹窗时点其他顶栏按钮一步生效而非被遮罩吞掉。全屏浮窗/侧边胶囊容器补 `.OnClick(func() {})` 防止空白处点击穿透到远端桌面。
+- **原因**：2026-12-24 用户反馈 Windows 控 Windows 时「上面的操作列点击就闪一下」。无头 UI 复现与代码排查同时确认三层叠加根因：（1）悬浮出现 Tooltip 或切换 12T 弹窗时，`WM_LBUTTONDOWN` 触发 `childHWND` `false→true→false` 闪烁；（2）`handleOccludedPresenterBeforeHide` 在 Build 阶段提前隐藏 `childHWND`，在 MyGo 完成首帧带位图+弹窗 Present 前暴露 1 帧纯黑 `MyGoSurface`；（3）N4 `session-pop-dismiss` 覆盖 `Top(0)`，开着弹窗点顶栏其他按钮只闪关弹窗不触发目标动作。
+- **证据**：2026-12-24 无头复现（`12t`/`minimal`/`n4` `visLog=[true false]` 与 N4 `Display->Controls` 失败）；新增 `TestSessionTopBarTooltipClickDoesNotBounceNativePresenter`、`TestSession12TPopoverSwitchPressDoesNotBounceNativePresenter`、`TestSessionN4TopBarControlsClickableWhilePopoverOpen` 与 `TestDeferredPresenterHideWaitsUntilAfterPaintPresent` 全量验证。
+- **Seen**：1×（2026-12-24；关联 `L-028`、`L-174`）
+- **正确做法**：凡管理顶栏悬浮/弹窗与原生视频直出层的切换，必须同时保证“按压期不断档、先同步并 Present 后隐藏、点击遮罩不越界覆盖操作栏”。
+
+### L-216 Windows 远控起手打字闪屏：隐藏原生 D3D11 子窗必须经主循环后置 + `DwmFlush` 合成栅栏，`MyGoSurface` 须加 `WS_CLIPCHILDREN` 且关弹窗须归还舞台焦点
+
+- **规则**：
+  1. **Windows 延后隐藏原生子窗必须采用两阶段“主循环后置 + `DwmFlush` 合成栅栏”**：`scheduleOccludedPresenterHide`（`cmd/deskpeer/video_presenter_bridge.go`、`video_presenter_compose*.go`）在真实窗口下先经 Stage 1（`go mygo.RunOnMain`）严格等待当前 `WM_PAINT`（含位图同步、首次 `sharpVideoShader` 编译与 `d3d11.Renderer.Render`）返回；随后在 Windows 上于后台协程执行 Stage 2（`awaitPresenterHideComposition`：`dwmapi.dll!DwmFlush`，区间 `[8.3ms, 45ms]`，若首次刷新 `< 8.3ms` 则补等一次刷新覆盖 120–240Hz 及 `presentLater`），待 DWM 将 `MyGoSurface` 新回退帧合成上屏后，再切回主线程校验 `hideGen`/`stageOccludedHot()` 并调用 `SetVisible(false)`。`nativeStageDrawHook` 末段命中晚到遮挡时同样必须先同步位图再走 `scheduleOccludedPresenterHide()`，严禁同步隐藏。
+  2. **附着 `DeskPeerDirectDisplayChild` 时必须为 `MyGoSurface` 补齐 `WS_CLIPCHILDREN`**：MyGo 创建 `MyGoSurface` 默认仅设 `WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS` 而缺少 `WS_CLIPCHILDREN`（`0x02000000`）；`internal/display/presenter_hwnd_windows.go` 的 `ensureHostClipsChildren(hostParent)` 须在挂载子 HWND 时为 `MyGoSurface` 补齐 `WS_CLIPCHILDREN`，确保键入、光标变更或顶栏重绘触发的 `MyGoSurface` `WM_PAINT` 不把子 HWND 区域纳入父窗绘制/裁剪区。
+  3. **远端输入法模式下丢弃的本地 `WM_CHAR`/`InputCompose` 须返回 `false`，且关闭顶栏弹窗须归还视频舞台键盘焦点**：`handleTextInput` 与无状态变更的 `handleComposeInput` 在 `useRemoteIME()` 下返回 `false`，避免每个按键在 `WM_KEYDOWN` 之外额外触发一次无意义的 `rt.requestFrame()` / `WM_PAINT`；`closeAllSessionPopovers()` 在关闭已打开弹窗时置位 `stageFocusPending`，防止焦点滞留在顶栏按钮上导致起手按空格/回车误触顶栏按钮并闪屏。
+- **原因**：2026-12-24 用户在 Windows 控 Windows 场景补充反馈「打字的时候会先闪一下」。排查确认三处根因：（1）本地 IME 首键起打触发 `childHWND` → `MyGoSurface` 切换（后续因 2.5s `imeComposeHoldDuration` 不再切换，恰好表现为“先闪一下”），即使延后到单次 `go mygo.RunOnMain`（~0.05ms），仍会抢在 DWM 合成 `MyGoSurface` 新帧与 `d3d11.Renderer` 异步 `presentLater` 之前隐藏 `childHWND`；（2）`MyGoSurface` 缺少 `WS_CLIPCHILDREN` 且远端输入法下丢弃 `WM_CHAR` 仍返回 `true` 反复触发 `WM_PAINT`；（3）关闭顶栏弹窗后键盘焦点未回到远控舞台。
+- **证据**：2026-12-24 用户实机反馈 + MyGo `d3d11/d3d11.go`（`presentLater`）与 `windows/surface.go`（`wsChild|wsVisible|wsClipSiblings`、`awaitComposition`）源码核实；新增 `TestAwaitPresenterHideCompositionWithBoundsAndSecondFlush`、`TestDeferredPresenterHideTwoStageDWMComposeBarrierAndFirstKeystrokeIME`、`TestClosingSessionPopoverRestoresStageKeyboardFocus`、`TestRemoteIMEForwardsPhysicalKeysImmediatelyAndDropsDuplicateTextOrCompose`（返回 `false` 断言）及 `internal/display` `TestPlatformPresenterZOrderContracts` / `TestResolvePresenterHostHWNDPrefersMyGoSurfaceChild`（`WS_CLIPCHILDREN` 断言）。
+- **Seen**：1×（2026-12-24；关联 `L-146`、`L-174`、`L-215`）
+- **正确做法**：Windows 平台隐藏覆盖在 MyGoSurface 上的原生 DXGI 子窗必须跨过 `WM_PAINT` 与 `DwmFlush` 两道边界；父容器托管原生 DXGI 子窗必须具备 `WS_CLIPCHILDREN`；不产生 UI 视觉变化的丢弃输入事件返回 `false`。
+
+### L-217 桌面端「本地光标」语义不可与 `HideRemoteCursor` 反转，且 Windows 原生直出子窗禁止用 `WS_DISABLED` 劫持 `WM_SETCURSOR`
+
+- **规则**：
+  1. `cmd/deskpeer/session_controller.go` 的 `currentVideoSettings()` 必须下发 `HideRemoteCursor: cs.showLocalCursor`（而非 `!cs.showLocalCursor`），`activePointerCursor()` 在 `!cs.showLocalCursor` 时必须无条件返回 `(ui.CursorNone, true)` 隐藏本地指针（仅显示视频流内远端光标，彻底杜绝 DWM 软件光标烘焙入 DXGI 帧时的永久双光标）；仅在 `cs.showLocalCursor == true` 时隐藏远端硬件光标并绘制零延迟同步本地光标（非支持平台退化为显示本地箭头），且 N4 `操作` 弹窗与 12T 保持对等提供 `Local cursor` 开关。
+  2. Windows `DeskPeerDirectDisplayChild`（`internal/display/presenter_hwnd_windows.go`）在 DirectComposition 模式下必须使用 `WS_EX_NOPARENTNOTIFY | WS_EX_LAYERED | WS_EX_TRANSPARENT` + `WS_CHILD | WS_CLIPSIBLINGS`（并立即 `SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)`）而**不得**挂载 `WS_DISABLED`。带 `WS_DISABLED` 的子 HWND 会令 Windows 向父窗 `MyGoSurface` 发送 `LOWORD(lParam) == HTERROR` 的 `WM_SETCURSOR`，绕过 MyGo `if loword(lp) == htClient` 并落入 `DefWindowProcW`，每帧鼠标移动均被强行重置为 `IDC_ARROW`，导致 `ui.CursorNone` 与同步光标形状在 Windows 上全部失效。
+- **原因**：2026-12-24 用户在 Windows 控 Windows 实测反馈「设置好像没用，没选显示光标结果还有光标」（同时 Mac 控 Windows 正常）。复盘录屏帧与源码确认双重根因：（1）`HideRemoteCursor: !cs.showLocalCursor` 导致开关关闭和开启时两端都会渲染本地光标，且被控端 DWM 软件光标烘焙入 DXGI 帧时彻底无法消除双光标；（2）Windows 端 `childHWND` 的 `WS_DISABLED` 破坏 `WM_SETCURSOR(HTCLIENT)`，使 `SetCursor(NULL)` 无法隐藏本地光标（macOS 用 `CAMetalLayer` 无子 HWND，故不受此影响）。
+- **证据**：2026-12-24 用户 Windows 录屏（`media_1798092930110_03d2430c.mp4` 帧 `15`/`135` 同时可见本地大箭头与远端 57% 缩放小箭头）与 `操作` 弹窗截图（`本地光标` 为关）；新增/更新 `TestSyncedNativeCursorShapeAndFallbackMode`、`TestChildPresenterCreateStylesSelectsClickThroughLayeredForDComp` 与 `TestPlatformPresenterZOrderContracts` 全量验证。
+- **Seen**：1×（2026-12-24；关联 `L-028`、`L-215`）
+- **正确做法**：本地光标开关关闭 = 绝对隐藏本地指针 + 显示远端光标，开启 = 隐藏远端光标 + 同步本地指针；Windows 鼠标穿透视频覆盖层优先采用 `WS_EX_LAYERED | WS_EX_TRANSPARENT` + DirectComposition 而非 `WS_DISABLED`。
+
+### L-218 Windows 原生视频直出子窗禁止与 `MyGoSurface` 嵌套双 `CreateSwapChainForHwnd` Flip 交换链，必须优先走 DirectComposition (`CreateSwapChainForComposition`)
+
+- **规则**：
+  1. `internal/display/presenter_com_windows.go` 与 `presenter_windows.go` 在 Windows 8/10/11 上必须优先通过 `dcomp.dll!DCompositionCreateDevice` + `IDXGIFactory2::CreateSwapChainForComposition`（`DXGI_ALPHA_MODE_IGNORE` 优先，回退 `PREMULTIPLIED`）+ `IDCompositionDevice::CreateTargetForHwnd(childHWND, TRUE)` + `IDCompositionVisual::SetContent` 合成视频帧，并在 `ResizeBuffers` 后调用 `Commit()`、销毁/重绑设备锁内先解除并释放 DirectComposition 对象再释放 `swapChain`。
+  2. 仅当 `dcomp.dll` 或 `CreateSwapChainForComposition` 不可用时才回退 `CreateSwapChainForHwnd`，且回退前必须经 `EnsureLegacyFallbackStyle()` 移除 `WS_EX_LAYERED`（DXGI 拒绝在 `WS_EX_LAYERED` 句柄上创建 Flip-model HWND 交换链）。
+- **原因**：2026-12-24 用户在 Windows 控 Windows 实测反馈「不动放着过一会也会闪」。排查确认即使无任何键鼠操作，`telemetryLoop` / `videoDisplayLoop` 仍会每 5s 在 RTT/FPS 波动 ≥ 3 时刷新顶栏并调用 `MyGoSurface` 的 `IDXGISwapChain1::Present1()`；当父窗 `MyGoSurface` 与子窗 `DeskPeerDirectDisplayChild` 各自持有 `CreateSwapChainForHwnd` Flip 交换链时，DWM 存在已知父子 Flip 合成 Z 序竞态，会短暂将父窗 `#121212` 背景闪到视频子窗之前。
+- **证据**：2026-12-24 用户 Windows 闲置闪屏反馈 + 录屏帧 `194`（顶栏正常、整个舞台单帧闪 `#121212`）+ Microsoft DWM/DXGI 文档核实；新增 `TestWindowsPresenterDirectCompositionTeardownAndFallback` 与 `TestPlatformPresenterZOrderContracts` 契约校验。
+- **Seen**：1×（2026-12-24；关联 `L-215`、`L-216`、`L-217`）
+- **正确做法**：凡在 `MyGoSurface` 上叠加 Windows 硬件直出视频子窗，必须通过 DirectComposition 视觉树解耦交换链重定向表面，避免父子双 HWND Flip 交换链互相闪覆。
+
+### L-219 高带宽 TURN 中继同样经由公网家庭上行，必须启用启动缓发与大关键帧速率上限，且 `rewritePlainICEHosts` 必须保留自定义节点凭据
+
+- **规则**：
+  1. `internal/agentapp/video_pacing.go` 对高带宽 TURN（`relay && !tightRelay`，如 200 Mbps 深圳中继）不得按 `2x` 无上限突发发送关键帧，必须与 WAN Direct 一致启用启动期缓发（前 4 帧 `<= 20 Mbps`）与大关键帧（`> 120 KB`）上限（`<= 28 Mbps`），同时保持普通 P 帧按完整 `rateBps` 低延迟发送；`video_rtcp.go` 对高码率中继链路在首轮持续 PLI 风暴即按 `70%` 阶梯降码率，避免无 RTCP 丢包上报时停留在高码率循环数分钟。
+  2. `internal/client/client.go` 的 `rewritePlainICEHosts` 重写 `TurnNodes` 时必须复制保留 `Username`、`Credential` 与 `Custom` 字段；`repairFakeTurnDNS` 对多主机 DNS 探测必须并发且限定短超时（1.5s），不得串行阻塞。
+- **原因**：2026-12-24 用户反馈经深圳 200 Mbps TURN（RTT ~100ms）连接长达三四分钟才出画。排查确认 `newRTPStreamPacerForTransport` 仅对 `!relay && wanDirect` 启用启动缓发与大帧限速，高带宽 TURN 的 `startupFrames = 0` 且 `rateBps = largeFrameRateBps = targetBps * 2`（1440p60 目标 66.4 Mbps 时瞬时突发 `132.8 Mbps`，上限仅被 94 Mbps 线速门挡住），直接打爆 30–50 Mbps 家宽上行导致首帧 IDR 持续丢包 `rtp_gap`、控制端永远卡在“等待首帧”，且首轮无丢包确认的 PLI 风暴不降码率，需要连续多轮 20–40s 周期逐步降到可过上行带宽后才出画；此外 `rewritePlainICEHosts` 在代理 Fake-IP 环境会清空自定义 TURN 凭据。
+- **证据**：2026-12-24 用户深圳 200M TURN 3–4 分钟连接反馈及前序诊断（`RTT 100.7 ms`、`target 66.4 Mbps`、`lastReason=rtp_gap`）；新增 `TestWideTURNStartupAndLargeKeyframePacingCapsResidentialUplinkBurst`、`TestHighBitrateRelayPLIStormStepsDownOnFirstStormWithoutReportedLoss`、`TestRewritePlainICEHostsPreservesCustomTurnNodeCredentials` 与 `TestRepairFakeTurnDNSRunsConcurrently`。
+- **Seen**：1×（2026-12-24；关联 `L-069`、`L-124`）
+- **正确做法**：凡走 TURN（无论中继节点带宽标称多高）均视为 WAN 公网路径，冷启动前若干帧与大 IDR 关键帧必须受家宽友好速率门控，ICE 凭据重写遵循整结构体拷贝防止漏字段。
+
+### L-220 Windows 11 DRR 刷新率探测不得被 `TargetInfo.RefreshRate` 60 Hz 闲置档位遮蔽 `vSyncFreq`，且多屏 DPI 需按物理边界并支持服务桌面切换
+
+- **规则**：
+  1. `internal/capture/refresh_windows_logic.go` 的 `buildCCDRefreshLookup` 对每条活动 CCD 路径必须取 `max(targetRate, vSyncFreq)`（而不能仅在 `targetRate == 0` 时才读 `vSyncFreq`）。
+  2. `internal/capture/refresh_windows.go` 查询 CCD 优先传 `QDC_ONLY_ACTIVE_PATHS | QDC_VIRTUAL_MODE_AWARE`（失败回退 `QDC_ONLY_ACTIVE_PATHS`）；通过 220 字节显示联合体 `winDisplayDevMode` 同时读取 `EnumDisplaySettingsExW` 的物理边界（与 `screenshot.GetDisplayBounds` 对齐，规避混 DPI 逻辑/物理坐标失配）和活动刷新率；当在 `LocalSystem` 服务非活动桌面下返回空或 ≤ 60 Hz 时，在独立 `LockOSThread` 协程中切入 `OpenInputDesktop` 重探。
+- **原因**：2026-12-24 升级 v0.1.53 后 165Hz 控制端远控 240Hz Windows 被控端仍锁 60fps。排查确认 Windows 11 动态刷新率（DRR）在桌面静止时会把 `DISPLAYCONFIG_PATH_TARGET_INFO.RefreshRate` 降到 `60 Hz`，而 `DISPLAYCONFIG_TARGET_MODE.targetVideoSignalInfo.vSyncFreq` 仍为真实物理高刷（165/240 Hz）；原代码 `if hz == 0` 写法导致非零的 60 Hz 直接遮蔽 165/240 Hz，使控制端 `localDisplayRefreshHz()` 或被控端 `monitor.RefreshRate` 仍回落 60 Hz。
+- **证据**：2026-12-24 用户 v0.1.53 实测反馈「帧数也没解决还是 60」；新增 `TestBuildCCDRefreshLookupPrefersHighVSyncOverDRR60HzFloor` 与 `winDisplayDevMode` ABI 偏移校验 `TestWindowsRefreshStructABISizes`。
+- **Seen**：2×（2026-12-24；延续 `L-212`）
+- **正确做法**：Windows 活动 CCD 刷新率一律取 `max(targetRate, vSyncFreq)` 并对齐 `DEVMODE` 物理坐标，避免 DRR 闲置 60 Hz 或混 DPI 错配静默锁死高刷会话。

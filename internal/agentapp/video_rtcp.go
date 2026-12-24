@@ -985,6 +985,9 @@ func (s *liveSession) requestKeyframe() {
 		case highBitrate && recentLoss:
 			next = max(minScale, current/2)
 			reason = "halving high video bitrate scale during sustained PLI storm"
+		case highBitrate && s.relayTransport.Load():
+			next = max(minScale, min(current-1, current*rtcpPLIStormHighStepNum/rtcpPLIStormStepDen))
+			reason = "stepping down high video bitrate scale during sustained relay PLI storm"
 		case stormCount >= rtcpPLIStormStepDownThreshold:
 			stepNum := rtcpPLIStormStepNum
 			if highBitrate {

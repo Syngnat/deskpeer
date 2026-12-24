@@ -101,9 +101,13 @@ func (cs *controllerSession) closeAllSessionPopovers() {
 	if cs == nil {
 		return
 	}
+	wasOpen := cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen
 	cs.displayPopoverOpen = false
 	cs.audioPopoverOpen = false
 	cs.actionsPopoverOpen = false
+	if wasOpen && !cs.closed.Load() && !cs.ended.Load() && !cs.isNonDesktopMode() && !cs.isFileManagerOpen() {
+		cs.stageFocusPending.Store(true)
+	}
 }
 
 func compactSessionMeta(cs *controllerSession) string {

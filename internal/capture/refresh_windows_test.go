@@ -14,6 +14,24 @@ func TestWindowsRefreshStructABISizes(t *testing.T) {
 	if got := unsafe.Sizeof(win.DEVMODE{}); got != 220 {
 		t.Fatalf("sizeof(win.DEVMODE) = %d, want 220", got)
 	}
+	if got := unsafe.Sizeof(winDisplayDevMode{}); got != 220 {
+		t.Fatalf("sizeof(winDisplayDevMode) = %d, want 220", got)
+	}
+	if got := unsafe.Offsetof(winDisplayDevMode{}.DmPositionX); got != 76 {
+		t.Fatalf("offsetof(winDisplayDevMode.DmPositionX) = %d, want 76", got)
+	}
+	if got := unsafe.Offsetof(winDisplayDevMode{}.DmPositionY); got != 80 {
+		t.Fatalf("offsetof(winDisplayDevMode.DmPositionY) = %d, want 80", got)
+	}
+	if got := unsafe.Offsetof(winDisplayDevMode{}.DmPelsWidth); got != 172 {
+		t.Fatalf("offsetof(winDisplayDevMode.DmPelsWidth) = %d, want 172", got)
+	}
+	if got := unsafe.Offsetof(winDisplayDevMode{}.DmPelsHeight); got != 176 {
+		t.Fatalf("offsetof(winDisplayDevMode.DmPelsHeight) = %d, want 176", got)
+	}
+	if got := unsafe.Offsetof(winDisplayDevMode{}.DmDisplayFrequency); got != 184 {
+		t.Fatalf("offsetof(winDisplayDevMode.DmDisplayFrequency) = %d, want 184", got)
+	}
 	if got := unsafe.Sizeof(ccdPathInfo{}); got != 72 {
 		t.Fatalf("sizeof(ccdPathInfo) = %d, want 72", got)
 	}

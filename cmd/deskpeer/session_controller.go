@@ -359,7 +359,13 @@ type controllerSession struct {
 	actionsPopoverOpen bool
 	// chromeTooltipVisible marks a MyGo tooltip in the current session view
 	// frame so the native video presenter yields before the tip is painted.
-	chromeTooltipVisible bool
+	// chromeButtonPressed and chromePressOcclusionHold latch occlusion across
+	// a top-bar press-down -> release click cycle so dismissing a tooltip or
+	// switching popovers on WM_LBUTTONDOWN never flashes the native presenter
+	// back on before WM_LBUTTONUP opens the target overlay.
+	chromeTooltipVisible     bool
+	chromeButtonPressed      bool
+	chromePressOcclusionHold bool
 	sessionToastText     string
 	// sessionToastTextAtomic mirrors sessionToastText (a plain string written on
 	// the UI thread) so lock-free hot-path readers such as isVideoStageOccluded
@@ -930,6 +936,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 		cs.mu.Lock()
 		prevShape := cs.remoteCursorShape
 		hidden := cs.remoteCursorHidden
+		showLocal := cs.showLocalCursor
 		if prevShape != message.Cursor {
 			cs.remoteCursorShape = message.Cursor
 		}
@@ -938,7 +945,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 		prevUI := mapRemoteCursorShape(prevShape)
 		cs.remoteCursorUIAtomic.Store(int32(nextUI))
 		cs.remoteCursorBound.Store(true)
-		if hidden && !cs.showLocalCursor && prevUI != nextUI {
+		if hidden && showLocal && prevUI != nextUI {
 			cs.requestCursorRedraw()
 		}
 	case protocol.ControlError:
@@ -1134,9 +1141,7 @@ func (a *app) sessionView(c *ui.Context) {
 	}
 	cs := a.session
 	cs.handleOccludedPresenterBeforeHide()
-	if cs != nil {
-		cs.chromeTooltipVisible = false
-	}
+	hadChromeOcclusion := cs.beginSessionChromeOcclusionPass()
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
 	// Follow the active light/dark appearance for tabs, toolbar, popovers, diagnostics,
 	// file transfer, and Agent CLI; only the remote desktop video canvas backdrop stays dark.
@@ -1226,9 +1231,7 @@ func (a *app) sessionView(c *ui.Context) {
 		cs.render12TSoftwareAV1PromptModal(c, p)
 		a.render12TCloseAllTabsModal(c, p)
 	})
-	if cs != nil {
-		cs.handleOccludedPresenterBeforeHide()
-	}
+	cs.finishSessionChromeOcclusionPass(hadChromeOcclusion)
 }
 func (cs *controllerSession) selectedMonitorInfo() (protocol.MonitorInfo, bool) {
 	for _, monitor := range cs.monitors {
@@ -1337,7 +1340,7 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 		Codec:             codecPref,
 		MaxBitrateKbps:    maxBitrateKbps,
 		ChromaSubsampling: chroma,
-		HideRemoteCursor:  !cs.showLocalCursor,
+		HideRemoteCursor:  cs.showLocalCursor,
 	}, true
 }
 
@@ -1687,7 +1690,9 @@ func (cs *controllerSession) toggleLocalCursor() {
 	if cs == nil {
 		return
 	}
+	cs.mu.Lock()
 	cs.showLocalCursor = !cs.showLocalCursor
+	cs.mu.Unlock()
 	cs.sendVideoSettings()
 	cs.updateSessionUI(func() {})
 }

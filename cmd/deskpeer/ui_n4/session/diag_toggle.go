@@ -25,7 +25,7 @@ func renderDesktopDiagToggle(c *ui.Context, tok styles.Tokens, label string, st 
 		fg = tok.ColorTextOnPrimary
 	}
 	if rtt == "" {
-		sessionTooltip(c, tok, act, renderToolbarToggleButton(c, tok, label, icons.Activity, 0, active, false, reduceMotion, act.ToggleDiagnostics).
+		sessionTooltip(c, tok, act, renderToolbarToggleButton(c, tok, act, label, icons.Activity, 0, active, false, reduceMotion, act.ToggleDiagnostics).
 			Label(act.Translate("Diagnostics")), act.Translate("Diagnostics"))
 		return
 	}

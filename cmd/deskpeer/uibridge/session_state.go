@@ -87,6 +87,7 @@ type SessionState struct {
 	MicSupported               bool
 	MicLabel                   string
 	ClipboardSync              bool
+	LocalCursor                bool
 	SwapCmdCtrlVisible         bool
 	SwapCmdCtrl                bool
 	RemoteIME                  bool
@@ -126,9 +127,10 @@ type SessionState struct {
 }
 
 type SessionActions struct {
-	Tr                        func(string) string
-	MarkTooltipVisible        func()
-	TogglePopover             func(name string)
+	Tr                      func(string) string
+	MarkTooltipVisible      func()
+	MarkChromeButtonPressed func()
+	TogglePopover           func(name string)
 	ClosePopovers             func()
 	SetFitMode                func(mode int)
 	SnapWindowToAspect        func()
@@ -150,6 +152,7 @@ type SessionActions struct {
 	ToggleAudio               func(bool)
 	ToggleMic                 func(bool)
 	ToggleClipboardSync       func(bool)
+	ToggleLocalCursor         func(bool)
 	ToggleSwapCmdCtrl         func(bool)
 	ToggleRemoteIME           func(bool)
 	ToggleLockOnDisconnect    func(bool)
@@ -199,6 +202,9 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.MarkTooltipVisible == nil {
 		out.MarkTooltipVisible = func() {}
+	}
+	if out.MarkChromeButtonPressed == nil {
+		out.MarkChromeButtonPressed = func() {}
 	}
 	if out.TogglePopover == nil {
 		out.TogglePopover = func(string) {}
@@ -265,6 +271,9 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.ToggleClipboardSync == nil {
 		out.ToggleClipboardSync = func(bool) {}
+	}
+	if out.ToggleLocalCursor == nil {
+		out.ToggleLocalCursor = func(bool) {}
 	}
 	if out.ToggleSwapCmdCtrl == nil {
 		out.ToggleSwapCmdCtrl = func(bool) {}

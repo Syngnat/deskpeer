@@ -444,3 +444,236 @@ func TestWindowsClipboardReadPrecedence(t *testing.T) {
 		}
 	})
 }
+
+func TestDecodeDIBV2AndV3Headers(t *testing.T) {
+	neg1 := int32(-1)
+	// BITMAPV2INFOHEADER (52B): RGB masks inline, no alpha mask.
+	v2 := make([]byte, dibHeaderV2Size+4)
+	binary.LittleEndian.PutUint32(v2[0:4], dibHeaderV2Size)
+	binary.LittleEndian.PutUint32(v2[4:8], 1)
+	binary.LittleEndian.PutUint32(v2[8:12], uint32(neg1))
+	binary.LittleEndian.PutUint16(v2[12:14], 1)
+	binary.LittleEndian.PutUint16(v2[14:16], 32)
+	binary.LittleEndian.PutUint32(v2[16:20], biBitfields)
+	binary.LittleEndian.PutUint32(v2[40:44], 0x00ff0000)
+	binary.LittleEndian.PutUint32(v2[44:48], 0x0000ff00)
+	binary.LittleEndian.PutUint32(v2[48:52], 0x000000ff)
+	copy(v2[52:56], []byte{0x11, 0x22, 0x33, 0x00})
+	outV2, err := decodeDIBToPNG(v2)
+	if err != nil {
+		t.Fatalf("decodeDIBToPNG(V2): %v", err)
+	}
+	if px := decodePNGNRGBA(t, outV2).NRGBAAt(0, 0); px != (color.NRGBA{R: 0x33, G: 0x22, B: 0x11, A: 0xff}) {
+		t.Fatalf("V2 pixel = %+v", px)
+	}
+
+	// BITMAPV3INFOHEADER (56B): RGBA masks inline, alpha preserved.
+	v3 := make([]byte, dibHeaderV3Size+4)
+	binary.LittleEndian.PutUint32(v3[0:4], dibHeaderV3Size)
+	binary.LittleEndian.PutUint32(v3[4:8], 1)
+	binary.LittleEndian.PutUint32(v3[8:12], uint32(neg1))
+	binary.LittleEndian.PutUint16(v3[12:14], 1)
+	binary.LittleEndian.PutUint16(v3[14:16], 32)
+	binary.LittleEndian.PutUint32(v3[16:20], biBitfields)
+	binary.LittleEndian.PutUint32(v3[40:44], 0x00ff0000)
+	binary.LittleEndian.PutUint32(v3[44:48], 0x0000ff00)
+	binary.LittleEndian.PutUint32(v3[48:52], 0x000000ff)
+	binary.LittleEndian.PutUint32(v3[52:56], 0xff000000)
+	copy(v3[56:60], []byte{0x44, 0x55, 0x66, 0x80})
+	outV3, err := decodeDIBToPNG(v3)
+	if err != nil {
+		t.Fatalf("decodeDIBToPNG(V3): %v", err)
+	}
+	if px := decodePNGNRGBA(t, outV3).NRGBAAt(0, 0); px != (color.NRGBA{R: 0x66, G: 0x55, B: 0x44, A: 0x80}) {
+		t.Fatalf("V3 pixel = %+v", px)
+	}
+}
+
+func TestEncodePNGToDIBFormatsAndRoundTrip(t *testing.T) {
+	// 3x2 image exercises odd-width 24-bit stride padding (9 -> 12 bytes/row),
+	// bottom-up row ordering, opaque pixels, full transparency, and 50% alpha.
+	src := image.NewNRGBA(image.Rect(0, 0, 3, 2))
+	src.SetNRGBA(0, 0, color.NRGBA{R: 0xaa, G: 0xbb, B: 0xcc, A: 0xff})
+	src.SetNRGBA(1, 0, color.NRGBA{R: 0x10, G: 0x20, B: 0x30, A: 0x00}) // fully transparent
+	src.SetNRGBA(2, 0, color.NRGBA{R: 0x00, G: 0x80, B: 0xff, A: 0x80}) // ~50% alpha
+	src.SetNRGBA(0, 1, color.NRGBA{R: 0x01, G: 0x02, B: 0x03, A: 0xff})
+	src.SetNRGBA(1, 1, color.NRGBA{R: 0x40, G: 0x50, B: 0x60, A: 0xff})
+	src.SetNRGBA(2, 1, color.NRGBA{R: 0xfe, G: 0xdc, B: 0xba, A: 0xff})
+
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, src); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+
+	dibV5, dib, err := encodePNGToDIBFormats(pngBuf.Bytes())
+	if err != nil {
+		t.Fatalf("encodePNGToDIBFormats: %v", err)
+	}
+
+	// Verify CF_DIBV5 header fields (124-byte BITMAPV5HEADER, bottom-up 32bpp BI_BITFIELDS sRGB).
+	if got := binary.LittleEndian.Uint32(dibV5[0:4]); got != dibHeaderV5Size {
+		t.Fatalf("dibV5 header size = %d, want %d", got, dibHeaderV5Size)
+	}
+	if got := int32(binary.LittleEndian.Uint32(dibV5[4:8])); got != 3 {
+		t.Fatalf("dibV5 width = %d, want 3", got)
+	}
+	if got := int32(binary.LittleEndian.Uint32(dibV5[8:12])); got != 2 {
+		t.Fatalf("dibV5 height = %d, want +2 (bottom-up)", got)
+	}
+	if got := binary.LittleEndian.Uint16(dibV5[14:16]); got != 32 {
+		t.Fatalf("dibV5 bpp = %d, want 32", got)
+	}
+	if got := binary.LittleEndian.Uint32(dibV5[16:20]); got != biBitfields {
+		t.Fatalf("dibV5 compression = %d, want BI_BITFIELDS", got)
+	}
+	if got := binary.LittleEndian.Uint32(dibV5[56:60]); got != dibLCSsRGB {
+		t.Fatalf("dibV5 CSType = 0x%x, want LCS_sRGB", got)
+	}
+	if len(dibV5) != dibHeaderV5Size+3*2*4 {
+		t.Fatalf("dibV5 len = %d, want %d", len(dibV5), dibHeaderV5Size+3*2*4)
+	}
+
+	// Verify CF_DIB header fields (40-byte BITMAPINFOHEADER, bottom-up 24bpp BI_RGB, 12B/row).
+	if got := binary.LittleEndian.Uint32(dib[0:4]); got != dibHeaderInfoSize {
+		t.Fatalf("dib header size = %d, want %d", got, dibHeaderInfoSize)
+	}
+	if got := int32(binary.LittleEndian.Uint32(dib[8:12])); got != 2 {
+		t.Fatalf("dib height = %d, want +2 (bottom-up)", got)
+	}
+	if got := binary.LittleEndian.Uint16(dib[14:16]); got != 24 {
+		t.Fatalf("dib bpp = %d, want 24", got)
+	}
+	if got := binary.LittleEndian.Uint32(dib[16:20]); got != biRGB {
+		t.Fatalf("dib compression = %d, want BI_RGB", got)
+	}
+	if len(dib) != dibHeaderInfoSize+12*2 {
+		t.Fatalf("dib len = %d, want %d", len(dib), dibHeaderInfoSize+12*2)
+	}
+
+	// Round-trip CF_DIBV5 preserves full RGBA pixels including alpha.
+	roundV5PNG, err := decodeDIBToPNG(dibV5)
+	if err != nil {
+		t.Fatalf("decodeDIBToPNG(dibV5): %v", err)
+	}
+	gotV5 := decodePNGNRGBA(t, roundV5PNG)
+	for y := 0; y < 2; y++ {
+		for x := 0; x < 3; x++ {
+			if got, want := gotV5.NRGBAAt(x, y), src.NRGBAAt(x, y); got != want {
+				t.Fatalf("dibV5 roundtrip (%d,%d) = %+v, want %+v", x, y, got, want)
+			}
+		}
+	}
+
+	// Round-trip CF_DIB preserves opaque pixels and composites alpha over white (never black).
+	roundDIBPNG, err := decodeDIBToPNG(dib)
+	if err != nil {
+		t.Fatalf("decodeDIBToPNG(dib): %v", err)
+	}
+	gotDIB := decodePNGNRGBA(t, roundDIBPNG)
+	if px := gotDIB.NRGBAAt(0, 0); px != (color.NRGBA{R: 0xaa, G: 0xbb, B: 0xcc, A: 0xff}) {
+		t.Fatalf("dib (0,0) = %+v", px)
+	}
+	if px := gotDIB.NRGBAAt(1, 0); px != (color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}) {
+		t.Fatalf("dib transparent pixel (1,0) = %+v, want white composite", px)
+	}
+	if px := gotDIB.NRGBAAt(2, 0); px.A != 0xff || px.R < 120 || px.R > 135 || px.B != 0xff {
+		t.Fatalf("dib semi-transparent pixel (2,0) = %+v, want blended over white", px)
+	}
+	if px := gotDIB.NRGBAAt(2, 1); px != (color.NRGBA{R: 0xfe, G: 0xdc, B: 0xba, A: 0xff}) {
+		t.Fatalf("dib (2,1) = %+v", px)
+	}
+}
+
+type fakeWindowsImageSink struct {
+	order    []string
+	pngData  []byte
+	dibV5    []byte
+	dib      []byte
+	pngErr   error
+	dibV5Err error
+	dibErr   error
+}
+
+func (f *fakeWindowsImageSink) WritePNG(data []byte) error {
+	f.order = append(f.order, "PNG")
+	if f.pngErr != nil {
+		return f.pngErr
+	}
+	f.pngData = append([]byte(nil), data...)
+	return nil
+}
+
+func (f *fakeWindowsImageSink) WriteDIBV5(data []byte) error {
+	f.order = append(f.order, "CF_DIBV5")
+	if f.dibV5Err != nil {
+		return f.dibV5Err
+	}
+	f.dibV5 = append([]byte(nil), data...)
+	return nil
+}
+
+func (f *fakeWindowsImageSink) WriteDIB(data []byte) error {
+	f.order = append(f.order, "CF_DIB")
+	if f.dibErr != nil {
+		return f.dibErr
+	}
+	f.dib = append([]byte(nil), data...)
+	return nil
+}
+
+func TestPrepareAndWriteWindowsClipboardImagePublishesAllFormats(t *testing.T) {
+	samplePNG := makeSamplePNG(t, color.NRGBA{R: 0x22, G: 0x88, B: 0xee, A: 0xff})
+	prepared, err := prepareWindowsClipboardImage(samplePNG)
+	if err != nil {
+		t.Fatalf("prepareWindowsClipboardImage: %v", err)
+	}
+	sink := &fakeWindowsImageSink{}
+	if err := writePreparedWindowsClipboardImage(sink, prepared); err != nil {
+		t.Fatalf("writePreparedWindowsClipboardImage: %v", err)
+	}
+	if !slices.Equal(sink.order, []string{"PNG", "CF_DIBV5", "CF_DIB"}) {
+		t.Fatalf("write order = %v, want [PNG CF_DIBV5 CF_DIB]", sink.order)
+	}
+	if !bytes.Equal(sink.pngData, samplePNG) {
+		t.Fatal("written PNG bytes must match input byte-for-byte for SHA-256 echo suppression")
+	}
+	if len(sink.dibV5) == 0 || len(sink.dib) == 0 {
+		t.Fatalf("expected non-empty CF_DIBV5 (%d) and CF_DIB (%d)", len(sink.dibV5), len(sink.dib))
+	}
+
+	// Reading back through readWindowsClipboard sees exact PNG bytes (no echo loop).
+	kind, readBack, err := readWindowsClipboard(&fakeWindowsClipboard{
+		hasPNG:    true,
+		pngData:   sink.pngData,
+		hasDIBV5:  true,
+		dibV5Data: sink.dibV5,
+		hasDIB:    true,
+		dibData:   sink.dib,
+	})
+	if err != nil || kind != KindPNG || !bytes.Equal(readBack, samplePNG) {
+		t.Fatalf("readback = (%d, len=%d, err=%v), want byte-identical KindPNG", kind, len(readBack), err)
+	}
+
+	// A Windows app that only reads CF_DIB (e.g., Paint, WeChat, QQ, Office) gets a valid bitmap.
+	kindDIB, dibPNG, err := readWindowsClipboard(&fakeWindowsClipboard{
+		hasDIB:  true,
+		dibData: sink.dib,
+	})
+	if err != nil || kindDIB != KindPNG {
+		t.Fatalf("CF_DIB-only read = (%d, err=%v), want KindPNG", kindDIB, err)
+	}
+	if px := decodePNGNRGBA(t, dibPNG).NRGBAAt(0, 0); px != (color.NRGBA{R: 0x22, G: 0x88, B: 0xee, A: 0xff}) {
+		t.Fatalf("CF_DIB-only pixel = %+v", px)
+	}
+
+	// Corrupt PNG is rejected before OpenClipboard/EmptyClipboard.
+	if _, err := prepareWindowsClipboardImage([]byte("\x89PNG\r\n\x1a\ncorrupt")); err == nil {
+		t.Fatal("expected corrupt PNG to fail prepareWindowsClipboardImage")
+	}
+
+	// Failing both CF_DIBV5 and CF_DIB returns an error instead of silently publishing PNG-only.
+	failBoth := &fakeWindowsImageSink{dibV5Err: errors.New("v5 fail"), dibErr: errors.New("dib fail")}
+	if err := writePreparedWindowsClipboardImage(failBoth, prepared); err == nil {
+		t.Fatal("expected error when both CF_DIBV5 and CF_DIB fail")
+	}
+}
