@@ -47,6 +47,7 @@ type LocalUIPrefs struct {
 	AutoLockOnDisconnect      bool                      `json:"auto_lock_on_disconnect"`
 	AutoLockScope             string                    `json:"auto_lock_scope,omitempty"`
 	CloseBehavior             string                    `json:"close_behavior,omitempty"`
+	ShowLocalCursor           *bool                     `json:"show_local_cursor,omitempty"`
 	SharpText444              bool                      `json:"sharp_text_444,omitempty"`
 	IMEInputMode              string                    `json:"ime_input_mode,omitempty"`
 	DecoderMode               string                    `json:"decoder_mode,omitempty"`
@@ -273,6 +274,17 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 		}
 	}
 	return p
+}
+
+func (p LocalUIPrefs) effectiveShowLocalCursor() bool {
+	return p.ShowLocalCursor == nil || *p.ShowLocalCursor
+}
+
+func (a *app) effectiveShowLocalCursor() bool {
+	if a == nil {
+		return true
+	}
+	return a.localPrefs.effectiveShowLocalCursor()
 }
 
 func recordRecentDial(list []RecentDialEntry, code, targetName, permMode string) []RecentDialEntry {

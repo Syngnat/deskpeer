@@ -751,6 +751,38 @@ func mapRemoteCursorShape(shape string) ui.Cursor {
 	}
 }
 
+func (cs *controllerSession) localCursorEnabled() bool {
+	if cs == nil {
+		return false
+	}
+	return cs.showLocalCursor.Load()
+}
+
+// toggleLocalCursor flips the local cursor preference atomically and sends
+// updated video settings. Must be invoked on the UI thread when cs.app != nil
+// because it updates cs.app.localPrefs and persists ui-prefs.json.
+func (cs *controllerSession) toggleLocalCursor() {
+	if cs == nil {
+		return
+	}
+	var next bool
+	for {
+		cur := cs.showLocalCursor.Load()
+		next = !cur
+		if cs.showLocalCursor.CompareAndSwap(cur, next) {
+			break
+		}
+	}
+	if cs.app != nil {
+		v := next
+		cs.app.localPrefs.ShowLocalCursor = &v
+		_ = saveLocalPrefs(cs.app.localPrefs)
+	}
+	cs.sendVideoSettings()
+	cs.requestCursorRedraw()
+	cs.updateSessionUI(func() {})
+}
+
 func (cs *controllerSession) activePointerCursor() (ui.Cursor, bool) {
 	if cs == nil {
 		return 0, false
@@ -766,7 +798,7 @@ func (cs *controllerSession) activePointerCursor() (ui.Cursor, bool) {
 	if !(cs.firstFrameReady.Load() && cs.inputChannelOpen() && cs.permissionSnapshot().Mouse) {
 		return 0, false
 	}
-	if !cs.showLocalCursor {
+	if !cs.showLocalCursor.Load() {
 		return ui.CursorNone, true
 	}
 	if cs.remoteCursorBound.Load() {

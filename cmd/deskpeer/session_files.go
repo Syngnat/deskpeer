@@ -223,7 +223,7 @@ func (cs *controllerSession) toggleFileManager() {
 	next := !fm.open.Load()
 	fm.open.Store(next)
 	if next {
-		cs.hideNativePresenter()
+		cs.handleOccludedPresenterBeforeHide()
 		cs.closeAllSessionPopovers()
 		cs.initLocalFilePaneIfNeeded()
 		if fm.fsSupported.Load() {

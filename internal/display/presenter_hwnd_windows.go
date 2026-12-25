@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -41,10 +42,38 @@ type winMSG struct {
 }
 
 var (
-	winClassOnce sync.Once
-	winClassName *uint16
-	winClassErr  error
+	winClassOnce         sync.Once
+	winClassName         *uint16
+	winClassErr          error
+	presenterWndProcOnce sync.Once
+	presenterWndProcCB   uintptr
 )
+
+func presenterChildWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	switch msg {
+	case wmEraseBkgnd:
+		return 1
+	case wmNcHitTest:
+		if procGetWindowLongPtrW.Find() == nil {
+			exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlExStyleIndex())
+			if exStyle&(wsExLayered|wsExTransparent) != 0 {
+				return htTransparent
+			}
+		}
+	}
+	ret, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+	return ret
+}
+
+func ensurePresenterWndProc() uintptr {
+	presenterWndProcOnce.Do(func() {
+		presenterWndProcCB = syscall.NewCallback(presenterChildWndProc)
+	})
+	if presenterWndProcCB != 0 {
+		return presenterWndProcCB
+	}
+	return procDefWindowProcW.Addr()
+}
 
 func ensurePresenterWindowClass() (*uint16, error) {
 	winClassOnce.Do(func() {
@@ -56,7 +85,7 @@ func ensurePresenterWindowClass() (*uint16, error) {
 		hInst, _, _ := procGetModuleHandleW.Call(0)
 		wc := wndClassExW{
 			CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
-			LpfnWndProc:   procDefWindowProcW.Addr(),
+			LpfnWndProc:   ensurePresenterWndProc(),
 			HInstance:     hInst,
 			LpszClassName: name,
 		}
@@ -74,13 +103,65 @@ func ensurePresenterWindowClass() (*uint16, error) {
 // goroutine with an active GetMessageW/TranslateMessage/DispatchMessageW loop
 // so cross-thread window messages never deadlock the host UI thread.
 type childPresenterWindow struct {
-	hwnd      uintptr
-	threadID  uintptr
-	layered   atomic.Bool
-	ops       chan func()
-	closing   chan struct{}
-	exited    chan struct{}
-	closeOnce sync.Once
+	hwnd                uintptr
+	hwndAtomic          atomic.Uintptr
+	hostParent          uintptr
+	x, y, w, h          int
+	visible             bool
+	threadID            uintptr
+	layered             atomic.Bool
+	noRedirectionBitmap atomic.Bool
+	ops                 chan func()
+	closing             chan struct{}
+	exited              chan struct{}
+	closeOnce           sync.Once
+}
+
+var recreateLegacyChildHWNDFn = recreateLegacyChildHWND
+
+func recreateLegacyChildHWND(oldHWND, parent uintptr, x, y, w, h int, visible bool) uintptr {
+	if parent == 0 && oldHWND != 0 && procGetParent.Find() == nil {
+		parent, _, _ = procGetParent.Call(oldHWND)
+	}
+	if !visible && oldHWND != 0 && procGetWindowLongPtrW.Find() == nil {
+		curStyle, _, _ := procGetWindowLongPtrW.Call(oldHWND, gwlStyleIndex())
+		visible = curStyle&wsVisible != 0
+	}
+	if w <= 0 {
+		w = 1
+	}
+	if h <= 0 {
+		h = 1
+	}
+	clsName, err := ensurePresenterWindowClass()
+	if err != nil || parent == 0 {
+		return 0
+	}
+	if oldHWND != 0 {
+		_, _, _ = procShowWindow.Call(oldHWND, swHide)
+		_, _, _ = procDestroyWindow.Call(oldHWND)
+	}
+	exStyle, style := childPresenterCreateStyles(false)
+	if visible {
+		style |= wsVisible
+	}
+	hInst, _, _ := procGetModuleHandleW.Call(0)
+	newHWND, _, _ := procCreateWindowExW.Call(
+		exStyle,
+		uintptr(unsafe.Pointer(clsName)),
+		0,
+		style,
+		uintptr(int32(x)), uintptr(int32(y)),
+		uintptr(int32(w)), uintptr(int32(h)),
+		parent,
+		0,
+		hInst,
+		0,
+	)
+	if newHWND != 0 {
+		_, _, _ = procSetWindowPos.Call(newHWND, hwndTop, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	}
+	return newHWND
 }
 
 func gwlExStyleIndex() uintptr {
@@ -89,15 +170,17 @@ func gwlExStyleIndex() uintptr {
 }
 
 // childPresenterCreateStyles selects the Win32 window styles for childHWND.
-// Under DirectComposition (Windows 8/10/11), WS_EX_LAYERED|WS_EX_TRANSPARENT
-// without WS_DISABLED makes Win32's kernel hit-test skip childHWND cleanly even
-// cross-thread so both mouse input AND WM_SETCURSOR(HTCLIENT) land directly on
-// MyGoSurface (allowing ui.CursorNone and synced cursor shapes instead of
-// WS_DISABLED forcing HTERROR -> IDC_ARROW). Legacy CreateSwapChainForHwnd
-// fallback cannot bind to a WS_EX_LAYERED HWND, so it falls back to WS_DISABLED.
+// Under DirectComposition (Windows 8/10/11), WS_EX_LAYERED|WS_EX_TRANSPARENT|
+// WS_EX_NOREDIRECTIONBITMAP without WS_DISABLED avoids allocating an opaque
+// black GDI redirection surface and makes Win32's kernel hit-test skip
+// childHWND cleanly even cross-thread so both mouse input AND
+// WM_SETCURSOR(HTCLIENT) land directly on MyGoSurface (allowing ui.CursorNone
+// and synced cursor shapes instead of WS_DISABLED forcing HTERROR -> IDC_ARROW).
+// Legacy CreateSwapChainForHwnd fallback cannot bind to a WS_EX_LAYERED HWND,
+// so it falls back to WS_DISABLED.
 func childPresenterCreateStyles(useDirectComposition bool) (exStyle, style uintptr) {
 	if useDirectComposition {
-		return wsExNoNotify | wsExLayered | wsExTransparent, wsChild | wsClipSiblings
+		return wsExNoNotify | wsExLayered | wsExTransparent | wsExNoRedirectionBitmap, wsChild | wsClipSiblings
 	}
 	return wsExNoNotify, wsChild | wsClipSiblings | wsDisabled
 }
@@ -192,6 +275,7 @@ func newChildPresenterWindow(parent uintptr, w, h int) (*childPresenterWindow, e
 		hwnd     uintptr
 		threadID uintptr
 		layered  bool
+		noRedir  bool
 		err      error
 	}
 	ready := make(chan initRes, 1)
@@ -210,6 +294,7 @@ func newChildPresenterWindow(parent uintptr, w, h int) (*childPresenterWindow, e
 		var hwnd uintptr
 		var cErr error
 		layered := false
+		noRedir := false
 		if wantDComp {
 			exStyle, style := childPresenterCreateStyles(true)
 			hwnd, _, cErr = procCreateWindowExW.Call(
@@ -224,13 +309,33 @@ func newChildPresenterWindow(parent uintptr, w, h int) (*childPresenterWindow, e
 				0,
 			)
 			if hwnd != 0 {
-				// WS_EX_LAYERED windows remain invisible until initialized with
-				// SetLayeredWindowAttributes (or UpdateLayeredWindow).
-				if ok, _, _ := procSetLayeredWindowAttributes.Call(hwnd, 0, 255, lwaAlpha); ok != 0 {
-					layered = true
-				} else {
-					_, _, _ = procDestroyWindow.Call(hwnd)
-					hwnd = 0
+				// Best-effort attribute initialization matching MyGo's topEdge /
+				// captionBar windows: on WS_EX_NOREDIRECTIONBITMAP windows, do not
+				// tear down the HWND if SetLayeredWindowAttributes returns 0.
+				_, _, _ = procSetLayeredWindowAttributes.Call(hwnd, 0, 255, lwaAlpha)
+				layered = true
+				noRedir = true
+			} else {
+				// Older Windows kernels without WS_EX_NOREDIRECTIONBITMAP: retry
+				// layered click-through without that extended style bit.
+				hwnd, _, cErr = procCreateWindowExW.Call(
+					exStyle &^ wsExNoRedirectionBitmap,
+					uintptr(unsafe.Pointer(clsName)),
+					0,
+					style,
+					0, 0, uintptr(w), uintptr(h),
+					hostParent,
+					0,
+					hInst,
+					0,
+				)
+				if hwnd != 0 {
+					if ok, _, _ := procSetLayeredWindowAttributes.Call(hwnd, 0, 255, lwaAlpha); ok != 0 {
+						layered = true
+					} else {
+						_, _, _ = procDestroyWindow.Call(hwnd)
+						hwnd = 0
+					}
 				}
 			}
 		}
@@ -252,7 +357,7 @@ func newChildPresenterWindow(parent uintptr, w, h int) (*childPresenterWindow, e
 			ready <- initRes{err: fmt.Errorf("%w: CreateWindowExW failed: %v", ErrPresenterUnavailable, cErr)}
 			return
 		}
-		ready <- initRes{hwnd: hwnd, threadID: tid, layered: layered}
+		ready <- initRes{hwnd: hwnd, threadID: tid, layered: layered, noRedir: noRedir}
 
 		var msg winMSG
 		for {
@@ -276,30 +381,70 @@ func newChildPresenterWindow(parent uintptr, w, h int) (*childPresenterWindow, e
 		return nil, res.err
 	}
 	cw.hwnd = res.hwnd
+	cw.hwndAtomic.Store(res.hwnd)
+	cw.hostParent = hostParent
+	cw.w = w
+	cw.h = h
 	cw.threadID = res.threadID
 	cw.layered.Store(res.layered)
+	cw.noRedirectionBitmap.Store(res.noRedir)
 	return cw, nil
 }
 
 // EnsureLegacyFallbackStyle switches a layered DirectComposition child HWND back
 // to non-layered WS_DISABLED before falling back to CreateSwapChainForHwnd
 // (DXGI rejects Flip-model CreateSwapChainForHwnd on WS_EX_LAYERED HWNDs).
-func (cw *childPresenterWindow) EnsureLegacyFallbackStyle() {
-	if cw == nil || !cw.layered.Load() {
-		return
+// Because WS_EX_NOREDIRECTIONBITMAP is immutable after CreateWindowExW on
+// Windows, when cw carries WS_EX_NOREDIRECTIONBITMAP this destroys and recreates
+// the child HWND on the same message-loop thread without WS_EX_NOREDIRECTIONBITMAP
+// or WS_EX_LAYERED (preserving parent, bounds, and visibility) and returns the
+// active HWND so callers update windowsPresenter.childHWND before swapchain creation.
+func (cw *childPresenterWindow) EnsureLegacyFallbackStyle() uintptr {
+	if cw == nil {
+		return 0
 	}
+	wasNoRedir := cw.noRedirectionBitmap.Load()
+	if !cw.layered.Load() && !wasNoRedir {
+		return cw.hwndAtomic.Load()
+	}
+	nextHWND := cw.hwndAtomic.Load()
+	ran := false
 	cw.dispatchSync(func() {
+		ran = true
 		if cw.hwnd == 0 {
+			nextHWND = 0
+			return
+		}
+		if cw.noRedirectionBitmap.Load() {
+			newHWND := recreateLegacyChildHWNDFn(cw.hwnd, cw.hostParent, cw.x, cw.y, cw.w, cw.h, cw.visible)
+			cw.hwnd = newHWND
+			cw.hwndAtomic.Store(newHWND)
+			cw.layered.Store(false)
+			cw.noRedirectionBitmap.Store(false)
+			if newHWND == 0 {
+				cw.visible = false
+			}
+			nextHWND = newHWND
 			return
 		}
 		exStyle, style := childPresenterCreateStyles(false)
+		if cw.visible {
+			style |= wsVisible
+		}
 		if procSetWindowLongPtrW.Find() == nil {
 			_, _, _ = procSetWindowLongPtrW.Call(cw.hwnd, gwlExStyleIndex(), exStyle)
 			_, _, _ = procSetWindowLongPtrW.Call(cw.hwnd, gwlStyleIndex(), style)
 		}
 		_, _, _ = procSetWindowPos.Call(cw.hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
+		cw.layered.Store(false)
+		nextHWND = cw.hwnd
 	})
-	cw.layered.Store(false)
+	if !wasNoRedir {
+		cw.layered.Store(false)
+	} else if !ran {
+		return 0
+	}
+	return nextHWND
 }
 
 func (cw *childPresenterWindow) drainOps() {
@@ -316,8 +461,8 @@ func (cw *childPresenterWindow) drainOps() {
 }
 
 func (cw *childPresenterWindow) wakeThread() bool {
-	if cw.hwnd != 0 {
-		ok, _, _ := procPostMessageW.Call(cw.hwnd, wmAppDispatch, 0, 0)
+	if hwnd := cw.hwndAtomic.Load(); hwnd != 0 {
+		ok, _, _ := procPostMessageW.Call(hwnd, wmAppDispatch, 0, 0)
 		if ok != 0 {
 			return true
 		}
@@ -363,6 +508,7 @@ func (cw *childPresenterWindow) dispatchSync(fn func()) {
 func (cw *childPresenterWindow) SetPos(x, y, w, h int) {
 	hwndAfter, flags := presenterSetPosParams()
 	cw.dispatchSync(func() {
+		cw.x, cw.y, cw.w, cw.h = x, y, w, h
 		if cw.hwnd != 0 {
 			_, _, _ = procSetWindowPos.Call(
 				cw.hwnd, hwndAfter,
@@ -377,6 +523,7 @@ func (cw *childPresenterWindow) SetPos(x, y, w, h int) {
 func (cw *childPresenterWindow) SetVisible(visible bool) {
 	hwndAfter, flags := presenterSetVisibleParams(visible)
 	cw.dispatchSync(func() {
+		cw.visible = visible
 		if cw.hwnd != 0 {
 			_, _, _ = procSetWindowPos.Call(
 				cw.hwnd, hwndAfter,
@@ -399,6 +546,7 @@ func (cw *childPresenterWindow) Close() {
 				_, _, _ = procShowWindow.Call(cw.hwnd, swHide)
 				_, _, _ = procDestroyWindow.Call(cw.hwnd)
 				cw.hwnd = 0
+				cw.hwndAtomic.Store(0)
 			}
 			_, _, _ = procPostQuitMessage.Call(0)
 		}:

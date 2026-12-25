@@ -241,7 +241,7 @@ func TestSessionToolbarPopoversAndCompactLayout(t *testing.T) {
 	if err := tt.Click("Local cursor"); err != nil {
 		t.Fatalf("click Local cursor: %v", err)
 	}
-	if !cs.showLocalCursor {
+	if !cs.showLocalCursor.Load() {
 		t.Fatal("expected showLocalCursor=true after clicking Local cursor")
 	}
 	if err := tt.Click("Send Ctrl+Alt+Del"); err != nil {

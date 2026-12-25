@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/pion/webrtc/v4"
 
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/display"
 	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/protocol"
@@ -553,6 +554,49 @@ func TestAwaitPresenterHideCompositionWithBoundsAndSecondFlush(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 120*time.Millisecond {
 		t.Fatalf("hung flush exceeded maxWait bound: elapsed=%v", elapsed)
 	}
+
+	// Drain order: first flush -> drain MyGo main queue -> second flush.
+	var seq []string
+	awaitPresenterHideCompositionWithDrain(
+		func() { seq = append(seq, "flush") },
+		func() { seq = append(seq, "drain") },
+		0,
+		60*time.Millisecond,
+	)
+	if len(seq) != 3 || seq[0] != "flush" || seq[1] != "drain" || seq[2] != "flush" {
+		t.Fatalf("awaitPresenterHideCompositionWithDrain order = %v, want [flush drain flush]", seq)
+	}
+
+	// High-refresh / fast flush (< minWait): repeats bounded drain+flush cycles
+	// rather than blind-sleeping after a single drain (closes waitThen race).
+	var fastDrainSeq atomic.Int32
+	var fastFlushSeq atomic.Int32
+	awaitPresenterHideCompositionWithDrain(
+		func() {
+			fastFlushSeq.Add(1)
+			time.Sleep(3 * time.Millisecond)
+		},
+		func() { fastDrainSeq.Add(1) },
+		14*time.Millisecond,
+		80*time.Millisecond,
+	)
+	if fastDrainSeq.Load() < 2 || fastFlushSeq.Load() < 3 {
+		t.Fatalf("fast drain+flush counts = (drains=%d, flushes=%d), want >= (2, 3)", fastDrainSeq.Load(), fastFlushSeq.Load())
+	}
+
+	// Hung main-thread drain: bounded strictly by maxWait/25ms cap.
+	releaseDrain := make(chan struct{})
+	defer close(releaseDrain)
+	start = time.Now()
+	awaitPresenterHideCompositionWithDrain(
+		func() {},
+		func() { <-releaseDrain },
+		1*time.Millisecond,
+		20*time.Millisecond,
+	)
+	if elapsed := time.Since(start); elapsed > 120*time.Millisecond {
+		t.Fatalf("hung drain exceeded maxWait bound: elapsed=%v", elapsed)
+	}
 }
 
 func TestDeferredPresenterHideTwoStageDWMComposeBarrierAndFirstKeystrokeIME(t *testing.T) {
@@ -790,4 +834,416 @@ func TestClosingSessionPopoverRestoresStageKeyboardFocus(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSessionMidBuildActionsDeferPresenterHideAndPreventStaleRePresent(t *testing.T) {
+	t.Run("PortForward_FileManager_and_FileDragOver_defer_presenter_hide_on_live_window", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			trigger func(a *app, cs *controllerSession)
+		}{
+			{
+				name: "PortForwardModal",
+				trigger: func(a *app, cs *controllerSession) {
+					a.openPortForwardModalWithOwner(client.Device{
+						ID:       cs.targetID,
+						Name:     cs.targetName,
+						Platform: "windows",
+						Online:   false,
+						Role:     "target",
+					}, a.sessionPortForwardOwner(cs))
+				},
+			},
+			{
+				name: "FileManagerToggle",
+				trigger: func(_ *app, cs *controllerSession) {
+					cs.toggleFileManager()
+				},
+			},
+			{
+				name: "FileDragOver",
+				trigger: func(_ *app, cs *controllerSession) {
+					cs.setFileDragOver(true)
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				a, cs, pres := newTopBarTooltipClickTestSession(t, PresetID12T)
+				pendingCh := make(chan func(), 8)
+				cs.presenterBridge.deferHidePostFn = func(fn func()) {
+					pendingCh <- fn
+				}
+				cs.presenterBridge.deferHideComposeWaitFn = func() {}
+
+				tt := ui.NewTester(a.sessionView, 1280, 800)
+				if !testFakePresenterVisible(pres) {
+					t.Fatal("presenter must start visible")
+				}
+
+				tc.trigger(a, cs)
+				if !testFakePresenterVisible(pres) {
+					t.Fatalf("%s hid native childHWND synchronously mid-build BEFORE MyGoSurface presented fallback frame (causes 1-frame #141117 black flash)", tc.name)
+				}
+				if tc.name == "FileDragOver" {
+					// ui.Tester has no active OS drag, so tt.Frame() would read
+					// target.FileDragOver()==false and legitimately cancel the hide.
+					// Simulate drawVideoStage completing the fallback frame while the drag remains active.
+					cs.markFallbackStageDrawn()
+				} else {
+					tt.Frame()
+				}
+				// Drain Stage 1 (which spawns the composeWait goroutine) and Stage 2
+				// (posted asynchronously after composeWait finishes).
+				deadline := time.NewTimer(2 * time.Second)
+				defer deadline.Stop()
+				for testFakePresenterVisible(pres) {
+					select {
+					case next := <-pendingCh:
+						next()
+					case <-deadline.C:
+						t.Fatalf("%s did not hide native childHWND after fallback paint + DWM barrier completed", tc.name)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("nativeStageDrawHook_idle_repaint_does_not_re_present_stale_frame_over_fast_path", func(t *testing.T) {
+		a, cs, pres := newTopBarTooltipClickTestSession(t, PresetID12T)
+		tt := ui.NewTester(a.sessionView, 1280, 800)
+		if !testFakePresenterVisible(pres) {
+			t.Fatal("presenter must start visible")
+		}
+
+		// Simulate videoDisplayLoop fast path presenting newerFrame and updating
+		// presenterBridge.presentedFrame right before swapping videoPresent.presented.
+		olderSurf := &r2FakeSurface{w: 64, h: 64}
+		olderFrame := &decodedVideoFrame{nativeSurface: olderSurf, sourceWidth: 64, sourceHeight: 64}
+		newerSurf := &r2FakeSurface{w: 64, h: 64}
+		newerFrame := &decodedVideoFrame{nativeSurface: newerSurf, sourceWidth: 64, sourceHeight: 64}
+
+		cs.remoteVideoWidth.Store(64)
+		cs.remoteVideoHeight.Store(64)
+		cs.videoPresent.mu.Lock()
+		cs.videoPresent.presented = olderFrame
+		cs.videoPresent.mu.Unlock()
+		if !cs.tryPresentNativeFastPath(newerFrame, "") {
+			t.Fatal("expected tryPresentNativeFastPath to succeed")
+		}
+		// Simulate the race window where videoPresent.presented temporarily still holds olderFrame
+		// while presenterBridge already presented newerFrame with a higher monotonic sequence.
+		cs.remoteVideoWidth.Store(64)
+		cs.remoteVideoHeight.Store(64)
+		cs.videoPresent.mu.Lock()
+		cs.videoPresent.presented = olderFrame
+		cs.videoPresent.mu.Unlock()
+
+		beforeCount := pres.Stats().PresentedFrames
+		// Ensure viewport matches existing cached VP (bounds, mode, pan) so vpChanged is false.
+		cs.presenterBridge.mu.Lock()
+		vp := cs.presenterBridge.lastVP
+		cs.presenterBridge.mu.Unlock()
+		stageRect := ui.Rect{X: float32(vp.X), Y: float32(vp.Y), W: float32(vp.W), H: float32(vp.H)}
+		if !cs.nativeStageDrawHook(stageRect, stageRect, 64, 64, 1.0, sessionFitContain, float32(vp.PanX), float32(vp.PanY)) {
+			t.Fatal("expected nativeStageDrawHook to stay active")
+		}
+		_ = tt
+		afterCount := pres.Stats().PresentedFrames
+		if afterCount != beforeCount {
+			t.Fatalf("idle nativeStageDrawHook re-presented stale frame over newer fast-path frame (%d -> %d)", beforeCount, afterCount)
+		}
+	})
+}
+
+func TestMidBuildOcclusionSyncsBitmapBeforeSchedulingHide(t *testing.T) {
+	cases := []struct {
+		name    string
+		trigger func(a *app, cs *controllerSession)
+	}{
+		{
+			name: "FileDragOver",
+			trigger: func(_ *app, cs *controllerSession) {
+				cs.setFileDragOver(true)
+			},
+		},
+		{
+			name: "PortForwardModal",
+			trigger: func(a *app, cs *controllerSession) {
+				a.openPortForwardModalWithOwner(client.Device{
+					ID:       cs.targetID,
+					Name:     cs.targetName,
+					Platform: "windows",
+					Online:   false,
+					Role:     "target",
+				}, a.sessionPortForwardOwner(cs))
+			},
+		},
+		{
+			name: "FileManagerToggle",
+			trigger: func(_ *app, cs *controllerSession) {
+				cs.toggleFileManager()
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, cs, pres := newTopBarTooltipClickTestSession(t, PresetID12T)
+			pendingCh := make(chan func(), 8)
+			cs.presenterBridge.deferHidePostFn = func(fn func()) {
+				pendingCh <- fn
+			}
+			cs.presenterBridge.deferHideComposeWaitFn = func() {}
+
+			tt := ui.NewTester(a.sessionView, 1280, 800)
+			if !testFakePresenterVisible(pres) {
+				t.Fatal("presenter must start visible")
+			}
+
+			surf := &r2FakeSurface{w: 64, h: 64}
+			cs.videoPresent.mu.Lock()
+			cs.videoPresent.presented = &decodedVideoFrame{
+				nativeSurface: surf,
+				sourceWidth:   64,
+				sourceHeight:  64,
+			}
+			cs.videoPresent.mu.Unlock()
+			cs.presenterBridge.mu.Lock()
+			cs.presenterBridge.bitmapSynced = false
+			cs.presenterBridge.mu.Unlock()
+			beforeGen := cs.bitmapFrameGen.Load()
+
+			tc.trigger(a, cs)
+
+			cs.presenterBridge.mu.Lock()
+			synced := cs.presenterBridge.bitmapSynced
+			cs.presenterBridge.mu.Unlock()
+			if !synced || cs.bitmapFrameGen.Load() <= beforeGen {
+				t.Fatalf("%s did not sync cs.bitmap before scheduling hide: bitmapSynced=%v frameGen=%d (before=%d)",
+					tc.name, synced, cs.bitmapFrameGen.Load(), beforeGen)
+			}
+			if !testFakePresenterVisible(pres) {
+				t.Fatalf("%s hid native presenter synchronously before fallback paint", tc.name)
+			}
+			_ = tt
+		})
+	}
+}
+
+func TestToggleFileManagerAsyncShortcutWaitsForUIPaintBeforeHiding(t *testing.T) {
+	t.Run("waits_for_WM_PAINT_when_stage1_beats_paint", func(t *testing.T) {
+		for _, preset := range []string{PresetID12T, PresetIDN4} {
+			t.Run(preset, func(t *testing.T) {
+				a, cs, pres := newTopBarTooltipClickTestSession(t, preset)
+				mainQ := make(chan func(), 8)
+				var invalidates atomic.Int32
+				var composeCalls atomic.Int32
+				cs.presenterBridge.deferHidePostFn = func(fn func()) {
+					mainQ <- fn
+				}
+				cs.presenterBridge.deferHideInvalidateFn = func() {
+					invalidates.Add(1)
+				}
+				cs.presenterBridge.deferHideComposeWaitFn = func() {
+					composeCalls.Add(1)
+				}
+
+				popMain := func() func() {
+					select {
+					case fn := <-mainQ:
+						return fn
+					case <-time.After(time.Second):
+						t.Fatal("timed out waiting for deferred hide callback")
+						return nil
+					}
+				}
+
+				tt := ui.NewTester(a.sessionView, 1280, 800)
+				if !testFakePresenterVisible(pres) {
+					t.Fatal("presenter must start visible")
+				}
+
+				// Simulate keyboard shortcut opening File Manager outside WM_PAINT.
+				cs.toggleFileManager()
+				if !cs.isFileManagerOpen() {
+					t.Fatal("expected File Manager open")
+				}
+
+				// Stage 1 arrives via high-priority wmAppDispatch BEFORE low-priority WM_PAINT.
+				stage1 := popMain()
+				stage1()
+				if got := invalidates.Load(); got != 1 {
+					t.Fatalf("%s: Stage 1 invalidate count = %d, want 1", preset, got)
+				}
+				if got := composeCalls.Load(); got != 0 {
+					t.Fatalf("%s: Stage 1 ran DWM barrier %d times before File Manager painted, want 0", preset, got)
+				}
+				if !testFakePresenterVisible(pres) {
+					t.Fatalf("%s: childHWND hid before File Manager view painted", preset)
+				}
+
+				// Now WM_PAINT renders the File Manager view and increments uiPaintGen.
+				tt.Frame()
+				if !testFakePresenterVisible(pres) {
+					t.Fatalf("%s: childHWND hid synchronously during File Manager WM_PAINT", preset)
+				}
+
+				// Retry Stage 1 sees uiPaintGen advanced and runs DWM barrier -> Stage 2 hides childHWND.
+				popMain()()
+				popMain()()
+				if got := composeCalls.Load(); got != 1 {
+					t.Fatalf("%s: DWM compose barrier calls = %d, want 1", preset, got)
+				}
+				if testFakePresenterVisible(pres) {
+					t.Fatalf("%s: childHWND did not hide after File Manager painted and DWM composed", preset)
+				}
+			})
+		}
+	})
+
+	t.Run("repaint_timeout_still_hides_non_video_occlusion_when_WM_PAINT_never_arrives", func(t *testing.T) {
+		a, cs, pres := newTopBarTooltipClickTestSession(t, PresetID12T)
+		mainQ := make(chan func(), 8)
+		var invalidates atomic.Int32
+		var composeCalls atomic.Int32
+		cs.presenterBridge.deferHidePostFn = func(fn func()) {
+			mainQ <- fn
+		}
+		cs.presenterBridge.deferHideInvalidateFn = func() {
+			invalidates.Add(1)
+		}
+		cs.presenterBridge.deferHideComposeWaitFn = func() {
+			composeCalls.Add(1)
+		}
+
+		tt := ui.NewTester(a.sessionView, 1280, 800)
+		_ = tt
+		cs.toggleFileManager()
+
+		// Capture gen assigned by toggleFileManager.
+		cs.presenterBridge.mu.Lock()
+		gen := cs.presenterBridge.hideGen
+		cs.presenterBridge.mu.Unlock()
+
+		// Stage 1 beats WM_PAINT and requests one repaint.
+		(<-mainQ)()
+		if invalidates.Load() != 1 || composeCalls.Load() != 0 || !testFakePresenterVisible(pres) {
+			t.Fatalf("expected wait for repaint: invalidates=%d compose=%d visible=%v",
+				invalidates.Load(), composeCalls.Load(), testFakePresenterVisible(pres))
+		}
+
+		// Simulate repaint timeout firing without any intervening WM_PAINT.
+		cs.retryDeferredHideAfterRepaintTimeout(gen)
+		(<-mainQ)()
+		(<-mainQ)()
+		if composeCalls.Load() != 1 || testFakePresenterVisible(pres) {
+			t.Fatalf("timeout fallback failed to hide presenter: compose=%d visible=%v",
+				composeCalls.Load(), testFakePresenterVisible(pres))
+		}
+	})
+
+	t.Run("canceling_before_WM_PAINT_resets_retry_so_reopen_still_waits_for_paint", func(t *testing.T) {
+		a, cs, pres := newTopBarTooltipClickTestSession(t, PresetID12T)
+		mainQ := make(chan func(), 8)
+		var invalidates atomic.Int32
+		var composeCalls atomic.Int32
+		cs.presenterBridge.deferHidePostFn = func(fn func()) {
+			mainQ <- fn
+		}
+		cs.presenterBridge.deferHideInvalidateFn = func() {
+			invalidates.Add(1)
+		}
+		cs.presenterBridge.deferHideComposeWaitFn = func() {
+			composeCalls.Add(1)
+		}
+
+		tt := ui.NewTester(a.sessionView, 1280, 800)
+		// First open: Stage 1 beats WM_PAINT and requests one repaint (sets hideFallbackRetries=1).
+		cs.toggleFileManager()
+		cs.presenterBridge.mu.Lock()
+		firstGen := cs.presenterBridge.hideGen
+		cs.presenterBridge.mu.Unlock()
+		(<-mainQ)()
+		if invalidates.Load() != 1 || composeCalls.Load() != 0 || !testFakePresenterVisible(pres) {
+			t.Fatalf("first open: expected wait for repaint, got invalidates=%d compose=%d visible=%v",
+				invalidates.Load(), composeCalls.Load(), testFakePresenterVisible(pres))
+		}
+
+		// User closes File Manager before WM_PAINT arrives; timeout sees !occluded and must reset retry budget.
+		cs.toggleFileManager()
+		if cs.isFileManagerOpen() {
+			t.Fatal("expected File Manager closed")
+		}
+		cs.retryDeferredHideAfterRepaintTimeout(firstGen)
+
+		// User immediately re-opens File Manager before any video frame re-presents:
+		// Stage 1 beating WM_PAINT must STILL request a repaint instead of hiding immediately.
+		cs.toggleFileManager()
+		(<-mainQ)()
+		if invalidates.Load() != 2 || composeCalls.Load() != 0 || !testFakePresenterVisible(pres) {
+			t.Fatalf("reopen after cancel: expected wait for repaint (retry budget reset), got invalidates=%d compose=%d visible=%v",
+				invalidates.Load(), composeCalls.Load(), testFakePresenterVisible(pres))
+		}
+
+		// Once WM_PAINT renders the File Manager view, retry proceeds through DWM barrier and hides childHWND.
+		tt.Frame()
+		(<-mainQ)()
+		(<-mainQ)()
+		if composeCalls.Load() != 1 || testFakePresenterVisible(pres) {
+			t.Fatalf("reopen after WM_PAINT: compose=%d visible=%v, want (1, false)",
+				composeCalls.Load(), testFakePresenterVisible(pres))
+		}
+	})
+
+	t.Run("canceling_during_composeWait_resets_retry_so_reopen_still_waits_for_paint", func(t *testing.T) {
+		a, cs, pres := newTopBarTooltipClickTestSession(t, PresetID12T)
+		mainQ := make(chan func(), 8)
+		var invalidates atomic.Int32
+		composeEntered := make(chan struct{}, 4)
+		composeRelease := make(chan struct{})
+		cs.presenterBridge.deferHidePostFn = func(fn func()) {
+			mainQ <- fn
+		}
+		cs.presenterBridge.deferHideInvalidateFn = func() {
+			invalidates.Add(1)
+		}
+		cs.presenterBridge.deferHideComposeWaitFn = func() {
+			composeEntered <- struct{}{}
+			<-composeRelease
+		}
+
+		tt := ui.NewTester(a.sessionView, 1280, 800)
+		// Open -> Stage 1 beats WM_PAINT -> requests repaint (hideFallbackRetries=1) -> WM_PAINT -> Stage 1 enters composeWait.
+		cs.toggleFileManager()
+		(<-mainQ)()
+		if invalidates.Load() != 1 {
+			t.Fatalf("expected 1 invalidate, got %d", invalidates.Load())
+		}
+		tt.Frame()
+		(<-mainQ)()
+		select {
+		case <-composeEntered:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for composeWait")
+		}
+
+		// User closes File Manager mid-composeWait; Stage 2 aborts without hiding and retry budget must be 0.
+		cs.toggleFileManager()
+		close(composeRelease)
+		(<-mainQ)()
+		if !testFakePresenterVisible(pres) {
+			t.Fatal("presenter must stay visible after cancel during composeWait")
+		}
+
+		// Immediately re-open File Manager before any video frame presents: Stage 1 must still wait for WM_PAINT.
+		cs.presenterBridge.deferHideComposeWaitFn = func() {}
+		cs.toggleFileManager()
+		(<-mainQ)()
+		if invalidates.Load() != 2 || !testFakePresenterVisible(pres) {
+			t.Fatalf("reopen after mid-compose cancel: invalidates=%d visible=%v, want (2, true)",
+				invalidates.Load(), testFakePresenterVisible(pres))
+		}
+	})
 }

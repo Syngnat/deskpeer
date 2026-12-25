@@ -170,7 +170,7 @@ func TestSessionHandleKeyInterceptsShortcutAndReleasesModifiers(t *testing.T) {
 	if !cs.handleKey(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyC, PhysicalKey: ui.KeyC, Code: ui.CodeKeyC, Mods: ui.Ctrl | ui.Alt}) {
 		t.Fatal("expected shortcut Ctrl+Alt+C to be handled")
 	}
-	if !cs.showLocalCursor {
+	if !cs.showLocalCursor.Load() {
 		t.Fatal("expected Ctrl+Alt+C to toggle cs.showLocalCursor=true")
 	}
 	if len(cs.heldKeys) != 0 {
@@ -199,11 +199,11 @@ func TestSessionHandleKeyInterceptsShortcutAndReleasesModifiers(t *testing.T) {
 	// Disabling session shortcuts disables interception so Ctrl+Alt+C passes through as a normal remote key.
 	disabled := false
 	a.localPrefs.Shortcuts.Enabled = &disabled
-	beforeCursor := cs.showLocalCursor
+	beforeCursor := cs.showLocalCursor.Load()
 	if !cs.handleKey(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyC, PhysicalKey: ui.KeyC, Code: ui.CodeKeyC, Mods: ui.Ctrl | ui.Alt}) {
 		t.Fatal("expected passthrough Ctrl+Alt+C to still be handled as remote key")
 	}
-	if cs.showLocalCursor != beforeCursor {
+	if cs.showLocalCursor.Load() != beforeCursor {
 		t.Fatal("disabled shortcuts must not intercept remote key presses")
 	}
 	if len(cs.heldKeys) == 0 {
@@ -370,20 +370,20 @@ func TestSessionWindowShortcutsWorkAcrossFocusAndPreConnectStates(t *testing.T) 
 		t.Fatalf("click toolbar Diagnostics / PIN: %v", err)
 	}
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyC)
-	if !cs.showLocalCursor {
+	if !cs.showLocalCursor.Load() {
 		t.Fatal("expected Ctrl+Alt+C to toggle local cursor while toolbar button holds focus")
 	}
 
 	// 3. Focus back on remote canvas (imageView): pressing Ctrl+Alt+C flips state ONCE (no double-trigger).
 	tt.ClickAt(640, 450)
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyC)
-	if cs.showLocalCursor {
+	if cs.showLocalCursor.Load() {
 		t.Fatal("expected Ctrl+Alt+C on focused canvas to toggle showLocalCursor back to false once (no double trigger)")
 	}
 
 	// 3b. macOS Option/Alt dead-key layout on focused canvas (Key=KeyUnknown, PhysicalKey=KeyC) also toggles cleanly.
 	tt.KeyAt(ui.Ctrl|ui.Alt, ui.KeyC)
-	if !cs.showLocalCursor {
+	if !cs.showLocalCursor.Load() {
 		t.Fatal("expected Ctrl+Alt+KeyAt(KeyC) to toggle showLocalCursor to true")
 	}
 
@@ -392,7 +392,7 @@ func TestSessionWindowShortcutsWorkAcrossFocusAndPreConnectStates(t *testing.T) 
 	a.localPrefs.Shortcuts.Enabled = &disabled
 	tt.Frame()
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyC)
-	if !cs.showLocalCursor {
+	if !cs.showLocalCursor.Load() {
 		t.Fatal("disabled shortcuts should not toggle showLocalCursor")
 	}
 

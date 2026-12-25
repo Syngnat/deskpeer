@@ -190,7 +190,7 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		audioSystem:                cs.audioSystemOn.Load(),
 		audioMic:                   cs.audioMicOn.Load(),
 		clipboardSync:              cs.clipboardSyncEnabled.Load(),
-		localCursor:                cs.showLocalCursor,
+		localCursor:                cs.localCursorEnabled(),
 		relayActive:                cs.videoRelayActive.Load(),
 		chroma444:                  cs.videoChroma444Active.Load(),
 		sharpText444:               cs.sharpText444Enabled(),
@@ -429,7 +429,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.MicEnabled = cs.audioMicOn.Load()
 	st.MicSupported = access.AudioMic
 	st.ClipboardSync = access.Clipboard && cs.clipboardSyncEnabled.Load()
-	st.LocalCursor = cs.showLocalCursor
+	st.LocalCursor = cs.localCursorEnabled()
 	st.SwapCmdCtrlVisible = runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl
 	st.SwapCmdCtrl = cs.swapCmdCtrl
 	st.RemoteIME = cs.useRemoteIME()
@@ -735,7 +735,7 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			}
 		},
 		ToggleLocalCursor: func(on bool) {
-			if cs != nil && cs.showLocalCursor != on {
+			if cs != nil && cs.localCursorEnabled() != on {
 				cs.toggleLocalCursor()
 			}
 		},

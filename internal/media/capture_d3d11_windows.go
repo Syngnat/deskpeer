@@ -64,6 +64,7 @@ type D3D11CaptureStream struct {
 	bgraInView         *comObject
 	cursorTex          *comObject
 	cursorView         *comObject
+	cursorComp         d3d11CursorCompositor
 	probeStaging       *comObject
 	probeStagingUsedAt time.Time
 	nv12Staging        [2]*comObject
@@ -798,10 +799,12 @@ func (s *D3D11CaptureStream) updatePointerTextureOnWorker(needed uint32) {
 	if !ok {
 		return
 	}
+	s.cursorComp.invalidateCursorSRV()
 	comRelease(s.cursorView)
 	s.cursorView = nil
 	comRelease(s.cursorTex)
 	s.cursorTex = nil
+	s.hasPointer = false
 
 	desc := d3d11Texture2DDesc{
 		Width:      uint32(cw),
@@ -815,16 +818,26 @@ func (s *D3D11CaptureStream) updatePointerTextureOnWorker(needed uint32) {
 	}
 	tex, err := createD3D11Texture2D(s.device, &desc)
 	if err != nil {
-		return
+		// The primary 3D cursor compositor only requires SHADER_RESOURCE.
+		desc.BindFlags = d3d11BindShaderRes
+		tex, err = createD3D11Texture2D(s.device, &desc)
+		if err != nil {
+			return
+		}
 	}
 	// ID3D11DeviceContext::UpdateSubresource is slot 48.
 	_, _, _ = syscall.SyscallN(s.devCtx.vtbl[48], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(tex)), 0, 0, uintptr(unsafe.Pointer(&s.cursorBGRA[0])), uintptr(cw*4), 0)
-	inDesc := d3d11VideoProcessorInputViewDesc{ViewDimension: 1}
+	// CreateVideoProcessorInputView is only needed for the optional 2-stream
+	// fallback; drivers that reject small cursor textures (e.g. 32x32) as VP
+	// inputs must still keep s.cursorTex so the primary 3D alpha compositor works.
 	var view *comObject
-	hr, _, _ = syscall.SyscallN(s.videoDev.vtbl[8], uintptr(unsafe.Pointer(s.videoDev)), uintptr(unsafe.Pointer(tex)), uintptr(unsafe.Pointer(s.vpEnum)), uintptr(unsafe.Pointer(&inDesc)), uintptr(unsafe.Pointer(&view)))
-	if !hresultOK(hr) || view == nil {
-		comRelease(tex)
-		return
+	if desc.BindFlags&d3d11BindRenderTarget != 0 && s.videoDev != nil && s.vpEnum != nil {
+		inDesc := d3d11VideoProcessorInputViewDesc{ViewDimension: 1}
+		hr, _, _ = syscall.SyscallN(s.videoDev.vtbl[8], uintptr(unsafe.Pointer(s.videoDev)), uintptr(unsafe.Pointer(tex)), uintptr(unsafe.Pointer(s.vpEnum)), uintptr(unsafe.Pointer(&inDesc)), uintptr(unsafe.Pointer(&view)))
+		if !hresultOK(hr) || view == nil {
+			comRelease(view)
+			view = nil
+		}
 	}
 	s.cursorTex = tex
 	s.cursorView = view
@@ -892,21 +905,30 @@ func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (Fra
 		PInputSurface: uintptr(unsafe.Pointer(s.bgraInView)),
 	}
 	streamCount := uintptr(1)
-	if !s.hideCursor && s.ptrVisible && s.hasPointer && s.cursorView != nil {
-		if sl, st, sr, sb, dl, dt, dr, db, ok := clipD3D11CursorRects(
-			s.ptrX, s.ptrY, s.ptrW, s.ptrH, s.srcWidth, s.srcHeight, s.Width, s.Height, s.Format == PixelFormatNV12,
-		); ok {
-			cursorSrcRect := d3d11Rect{Left: sl, Top: st, Right: sr, Bottom: sb}
-			cursorDstRect := d3d11Rect{Left: dl, Top: dt, Right: dr, Bottom: db}
-			// ID3D11VideoContext::VideoProcessorSetStreamSourceRect (30) & SetStreamDestRect (31).
-			// Stream alpha defaults to 1.0 (avoid passing float32 via integer SyscallN which breaks ARM64 S0 ABI).
-			_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[30], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), 1, 1, uintptr(unsafe.Pointer(&cursorSrcRect)))
-			_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[31], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), 1, 1, uintptr(unsafe.Pointer(&cursorDstRect)))
-			streams[1] = d3d11VideoProcessorStream{
-				Enable:        1,
-				PInputSurface: uintptr(unsafe.Pointer(s.cursorView)),
+	var restoreCursor func()
+	if !s.hideCursor && s.ptrVisible && s.hasPointer && s.cursorTex != nil {
+		if restore, blended := s.blendCursorOntoDesktopOnWorker(); blended {
+			restoreCursor = restore
+			defer func() {
+				if restoreCursor != nil {
+					restoreCursor()
+				}
+			}()
+		} else if s.cursorView != nil {
+			if sl, st, sr, sb, dl, dt, dr, db, ok := clipD3D11CursorRects(
+				s.ptrX, s.ptrY, s.ptrW, s.ptrH, s.srcWidth, s.srcHeight, s.Width, s.Height, s.Format == PixelFormatNV12,
+			); ok && videoProcessorEnableStreamAlpha(s.videoCtx, s.vp, 1) {
+				cursorSrcRect := d3d11Rect{Left: sl, Top: st, Right: sr, Bottom: sb}
+				cursorDstRect := d3d11Rect{Left: dl, Top: dt, Right: dr, Bottom: db}
+				// ID3D11VideoContext::VideoProcessorSetStreamSourceRect (30) & SetStreamDestRect (31).
+				_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[30], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), 1, 1, uintptr(unsafe.Pointer(&cursorSrcRect)))
+				_, _, _ = syscall.SyscallN(s.videoCtx.vtbl[31], uintptr(unsafe.Pointer(s.videoCtx)), uintptr(unsafe.Pointer(s.vp)), 1, 1, uintptr(unsafe.Pointer(&cursorDstRect)))
+				streams[1] = d3d11VideoProcessorStream{
+					Enable:        1,
+					PInputSurface: uintptr(unsafe.Pointer(s.cursorView)),
+				}
+				streamCount = 2
 			}
-			streamCount = 2
 		}
 	}
 
@@ -934,6 +956,10 @@ func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (Fra
 			1,
 			uintptr(unsafe.Pointer(&streams[0])),
 		)
+	}
+	if restoreCursor != nil {
+		restoreCursor()
+		restoreCursor = nil
 	}
 	if !hresultOK(hr) {
 		comRelease(outTex)
@@ -1122,6 +1148,7 @@ func (s *D3D11CaptureStream) releaseCOMOnWorker() {
 	s.outPool = nil
 	comRelease(s.probeStaging)
 	s.probeStaging = nil
+	s.cursorComp.release()
 	comRelease(s.cursorView)
 	s.cursorView = nil
 	comRelease(s.cursorTex)

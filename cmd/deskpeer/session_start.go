@@ -214,6 +214,7 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 		decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
 	}
 	cs.localViewOnly.Store(wantViewOnly)
+	cs.showLocalCursor.Store(a.effectiveShowLocalCursor())
 	cs.localIME.Store(normalizeIMEInputMode(a.localPrefs.IMEInputMode) == imeInputModeLocal)
 	cs.connecting.Store(true)
 	// Mirror fileMgr into the atomic pointer so isFileManagerOpen/isFilesMode can

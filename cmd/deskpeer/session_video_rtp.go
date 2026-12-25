@@ -2214,9 +2214,10 @@ type decodedVideoFrame struct {
 	onRecycle     func() // optional release callback when frame is dropped or retired
 	sourceWidth   int
 	sourceHeight  int
-	inUse         int  // active presenter/UI pins while videoPresent.mu is released (guarded by videoPresent.mu)
-	retired       bool // marked for recycle once inUse reaches 0 (guarded by videoPresent.mu)
-	keepBuffer    bool // cs.bitmap may still alias rgba/image slices; only invoke onRecycle, never return buffer to videoFree
+	inUse         int           // active presenter/UI pins while videoPresent.mu is released (guarded by videoPresent.mu)
+	retired       bool          // marked for recycle once inUse reaches 0 (guarded by videoPresent.mu)
+	keepBuffer    bool          // cs.bitmap may still alias rgba/image slices; only invoke onRecycle, never return buffer to videoFree
+	presentSeq    atomic.Uint64 // monotonic direct-present order so idle UI repaints never re-present stale frames
 }
 
 type videoPresentState struct {

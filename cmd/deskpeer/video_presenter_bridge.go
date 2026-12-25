@@ -27,6 +27,8 @@ type presenterBridgeState struct {
 	bitmapSynced   bool
 	needsPresent   bool
 	presentedFrame *decodedVideoFrame
+	presentedSeq   uint64
+	nextFrameSeq   atomic.Uint64
 	lastVP         display.ViewportState
 	hasVP          bool
 	lastVPErrLogAt time.Time
@@ -40,6 +42,8 @@ type presenterBridgeState struct {
 	deferredHide           bool
 	fallbackDrawn          bool
 	hideFallbackRetries    int
+	uiPaintGen             uint64
+	hideArmedPaintGen      uint64
 	deferHidePostFn        func(func()) // optional test hook overriding post-present hide dispatch
 	deferHideComposeWaitFn func()       // optional test hook overriding off-main-thread DWM compose barrier
 	deferHideInvalidateFn  func()       // optional test hook overriding fallback repaint invalidation
@@ -108,6 +112,7 @@ func (cs *controllerSession) closeNativePresenter() {
 	b.hasVP = false
 	b.needsPresent = true
 	b.presentedFrame = nil
+	b.presentedSeq = 0
 	b.hideGen++
 	b.deferredHide = false
 	b.fallbackDrawn = false
@@ -193,6 +198,7 @@ func (cs *controllerSession) scheduleOccludedPresenterHide() {
 		b.deferredHide = true
 		b.hideGen++
 		gen = b.hideGen
+		b.hideArmedPaintGen = b.uiPaintGen
 	}
 	b.mu.Unlock()
 	cs.setDirectDisplayActive(false)
@@ -212,12 +218,32 @@ func (cs *controllerSession) markFallbackStageDrawn() {
 	b.mu.Unlock()
 }
 
+func (cs *controllerSession) markUIFramePainted() {
+	if cs == nil {
+		return
+	}
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	b.uiPaintGen++
+	if b.uiPaintGen > b.hideArmedPaintGen {
+		b.hideFallbackRetries = 0
+	}
+	b.mu.Unlock()
+}
+
 func (cs *controllerSession) stageExpectsFallbackVideoDraw() bool {
 	if cs == nil || cs.closed.Load() || cs.ended.Load() || !cs.isActiveTab() ||
 		cs.isNonDesktopMode() || cs.isFileManagerOpen() || cs.bitmap == nil {
 		return false
 	}
 	return true
+}
+
+func (cs *controllerSession) stageExpectsNonVideoUIPaintBeforeHide() bool {
+	if cs == nil || cs.closed.Load() || cs.ended.Load() || !cs.isActiveTab() {
+		return false
+	}
+	return cs.isNonDesktopMode() || cs.isFileManagerOpen()
 }
 
 func (cs *controllerSession) prepareDeferredHideStage1(gen uint64, hasInvalidate bool) (proceed bool, needRepaint bool) {
@@ -232,12 +258,16 @@ func (cs *controllerSession) prepareDeferredHideStage1(gen uint64, hasInvalidate
 	}
 	if !cs.stageOccludedHot() {
 		b.deferredHide = false
+		b.hideFallbackRetries = 0
 		return false, false
 	}
 	// If occlusion engaged after drawVideoStage already skipped MyGo bitmap
-	// painting (or without a canvas paint), request one repaint first so
-	// MyGoSurface renders cs.bitmap instead of exposing #121212 behind overlays.
-	if !b.fallbackDrawn && cs.stageExpectsFallbackVideoDraw() && hasInvalidate && b.hideFallbackRetries == 0 {
+	// painting (or outside WM_PAINT, e.g. from a keyboard shortcut toggling
+	// File Manager where wmAppDispatch beats low-priority WM_PAINT), request
+	// one UI repaint before hiding childHWND.
+	needFallbackDraw := !b.fallbackDrawn && cs.stageExpectsFallbackVideoDraw()
+	needNonVideoPaint := b.uiPaintGen <= b.hideArmedPaintGen && cs.stageExpectsNonVideoUIPaintBeforeHide()
+	if (needFallbackDraw || needNonVideoPaint) && hasInvalidate && b.hideFallbackRetries == 0 {
 		b.deferredHide = false
 		b.hideFallbackRetries = 1
 		return false, true
@@ -252,8 +282,12 @@ func (cs *controllerSession) retryDeferredHideAfterRepaintTimeout(gen uint64) {
 	b := &cs.presenterBridge
 	b.mu.Lock()
 	stillWaiting := b.hideGen == gen && !b.deferredHide && b.hideFallbackRetries > 0 && b.presenter != nil && b.visible
+	occluded := cs.stageOccludedHot()
+	if stillWaiting && !occluded {
+		b.hideFallbackRetries = 0
+	}
 	b.mu.Unlock()
-	if !stillWaiting || !cs.stageOccludedHot() {
+	if !stillWaiting || !occluded {
 		return
 	}
 	cs.scheduleOccludedPresenterHide()
@@ -307,6 +341,7 @@ func (cs *controllerSession) completeDeferredPresenterHide(gen uint64) {
 		return
 	}
 	b.deferredHide = false
+	b.hideFallbackRetries = 0
 	p := b.presenter
 	if p == nil || !b.visible || !cs.stageOccludedHot() {
 		b.mu.Unlock()
@@ -502,6 +537,7 @@ func (cs *controllerSession) ensureNativePresenterLocked(physW, physH int) displ
 	b.visible = false
 	b.needsPresent = true
 	b.presentedFrame = nil
+	b.presentedSeq = 0
 	return p
 }
 
@@ -533,6 +569,20 @@ func (cs *controllerSession) setStageHole(x, y, w, h int) {
 	if hp, ok := p.(display.StageHolePresenter); ok {
 		hp.SetStageHole(x, y, w, h)
 	}
+}
+
+func (cs *controllerSession) ensureFramePresentSeq(frame *decodedVideoFrame) uint64 {
+	if cs == nil || frame == nil {
+		return 0
+	}
+	if seq := frame.presentSeq.Load(); seq != 0 {
+		return seq
+	}
+	next := cs.presenterBridge.nextFrameSeq.Add(1)
+	if frame.presentSeq.CompareAndSwap(0, next) {
+		return next
+	}
+	return frame.presentSeq.Load()
 }
 
 func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bool {
@@ -606,12 +656,16 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 		cs.setDirectDisplayActive(false)
 		return false
 	}
+	frameSeq := cs.ensureFramePresentSeq(frame)
 	b.mu.Lock()
 	if b.presenter != p {
 		b.mu.Unlock()
 		return false
 	}
 	b.visible, b.bitmapSynced, b.needsPresent, b.presentedFrame = true, false, false, frame
+	if frameSeq > b.presentedSeq {
+		b.presentedSeq = frameSeq
+	}
 	b.hideGen++
 	b.deferredHide = false
 	b.fallbackDrawn = false
@@ -651,10 +705,18 @@ func (cs *controllerSession) tryPresentNativeFastPath(frame *decodedVideoFrame, 
 
 	cs.videoPresent.mu.Lock()
 	hasPending := cs.videoPresent.pending != nil
+	prevPres := cs.videoPresent.presented
 	cs.videoPresent.mu.Unlock()
 	if hasPending {
 		return false
 	}
+	// Stamp the outgoing videoPresent.presented frame BEFORE this newer frame so
+	// an idle UI repaint hitting the window between b.presentedFrame update and
+	// videoPresent.presented swap cannot mistake prevPres for a newer frame.
+	if prevPres != nil {
+		cs.ensureFramePresentSeq(prevPres)
+	}
+	frameSeq := cs.ensureFramePresentSeq(frame)
 
 	stageAt := time.Now()
 	if err := p.PresentSurface(context.Background(), surf); err != nil {
@@ -668,6 +730,9 @@ func (cs *controllerSession) tryPresentNativeFastPath(frame *decodedVideoFrame, 
 		b.bitmapSynced = false
 		b.fallbackDrawn = false
 		b.presentedFrame = frame
+		if frameSeq > b.presentedSeq {
+			b.presentedSeq = frameSeq
+		}
 	}
 	b.mu.Unlock()
 	if !stillActive {
@@ -793,7 +858,7 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 	}
 	vpChanged := !b.hasVP || b.lastVP != vp
 	wasVisible := b.visible
-	needPresent, lastPresented := !wasVisible || b.needsPresent, b.presentedFrame
+	needPresent, lastPresented, lastPresentedSeq := !wasVisible || b.needsPresent, b.presentedFrame, b.presentedSeq
 	b.mu.Unlock()
 
 	vpApplied := false
@@ -829,9 +894,17 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 	}
 	var presentErr error
 	madeVisible := false
+	var presSeq uint64
+	if hasNative {
+		presSeq = pres.presentSeq.Load()
+	}
+	stalePresented := presSeq > 0 && lastPresentedSeq > 0 && presSeq < lastPresentedSeq
 	// Re-present whenever SetViewport succeeded (Windows ResizeBuffers clears
 	// swapchain back buffers), visibility transitioned, or a new frame arrived.
-	if hasNative && (needPresent || vpApplied || pres != lastPresented) {
+	// Do NOT re-present an older frame over a newer fast-path frame during an
+	// idle UI repaint race between b.presentedFrame and videoPresent.presented.
+	if hasNative && (needPresent || vpApplied || (pres != lastPresented && !stalePresented)) {
+		presSeq = cs.ensureFramePresentSeq(pres)
 		if !wasVisible {
 			if pp, ok := p.(display.PrimeablePresenter); ok {
 				presentErr = pp.PrimeSurface(context.Background(), surf)
@@ -891,7 +964,13 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 		b.mu.Unlock()
 		return false
 	}
-	b.visible, b.needsPresent, b.presentedFrame, b.bitmapSynced = true, false, pres, false
+	b.visible, b.needsPresent, b.bitmapSynced = true, false, false
+	if !stalePresented {
+		b.presentedFrame = pres
+		if presSeq > b.presentedSeq {
+			b.presentedSeq = presSeq
+		}
+	}
 	b.hideGen++
 	b.deferredHide = false
 	b.fallbackDrawn = false

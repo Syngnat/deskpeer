@@ -46,11 +46,13 @@ const (
 	wsChild         uintptr = 0x40000000
 	wsClipSiblings  uintptr = 0x04000000
 	wsClipChildren  uintptr = 0x02000000
-	wsDisabled      uintptr = 0x08000000
-	wsExNoNotify    uintptr = 0x00000004
-	wsExTransparent uintptr = 0x00000020
-	wsExLayered     uintptr = 0x00080000
-	lwaAlpha        uintptr = 0x00000002
+	wsDisabled              uintptr = 0x08000000
+	wsVisible               uintptr = 0x10000000
+	wsExNoNotify            uintptr = 0x00000004
+	wsExTransparent         uintptr = 0x00000020
+	wsExLayered             uintptr = 0x00080000
+	wsExNoRedirectionBitmap uintptr = 0x00200000
+	lwaAlpha                uintptr = 0x00000002
 
 	swHide   uintptr = 0
 	swShowNA uintptr = 8
@@ -66,6 +68,9 @@ const (
 	swpAsyncWindowPos uintptr = 0x4000
 	wmClose           uintptr = 0x0010
 	wmQuit            uintptr = 0x0012
+	wmEraseBkgnd      uintptr = 0x0014
+	wmNcHitTest       uintptr = 0x0084
+	htTransparent     uintptr = ^uintptr(0)
 	wmAppDispatch     uintptr = 0x8001
 )
 
@@ -74,6 +79,7 @@ var (
 	procRegisterClassExW   = modUser32.NewProc("RegisterClassExW")
 	procCreateWindowExW    = modUser32.NewProc("CreateWindowExW")
 	procFindWindowExW      = modUser32.NewProc("FindWindowExW")
+	procGetParent          = modUser32.NewProc("GetParent")
 	procGetWindowLongPtrW          = modUser32.NewProc("GetWindowLongPtrW")
 	procSetWindowLongPtrW          = modUser32.NewProc("SetWindowLongPtrW")
 	procSetLayeredWindowAttributes = modUser32.NewProc("SetLayeredWindowAttributes")
@@ -401,17 +407,36 @@ func createSwapChainForChildHWND(device, factory2 *comObject, hwnd uintptr, w, h
 // telemetry while idle, and lets childHWND carry WS_EX_LAYERED|WS_EX_TRANSPARENT
 // without WS_DISABLED so WM_SETCURSOR reaches MyGoSurface with HTCLIENT.
 type dcompChildSurface struct {
-	dev    *comObject
-	target *comObject
-	visual *comObject
+	dev         *comObject
+	target      *comObject
+	visual      *comObject
+	needsCommit bool
 }
 
-func (d *dcompChildSurface) commit() {
+func (d *dcompChildSurface) markNeedsCommit() {
+	if d != nil {
+		d.needsCommit = true
+	}
+}
+
+func (d *dcompChildSurface) commit() error {
 	if d == nil || d.dev == nil || d.dev.vtbl == nil || d.dev.vtbl[3] == 0 {
-		return
+		return nil
 	}
 	// IDCompositionDevice::Commit is slot 3.
-	_, _, _ = syscall.SyscallN(d.dev.vtbl[3], uintptr(unsafe.Pointer(d.dev)))
+	hr, _, _ := syscall.SyscallN(d.dev.vtbl[3], uintptr(unsafe.Pointer(d.dev)))
+	if !hresultOK(hr) {
+		return fmt.Errorf("IDCompositionDevice::Commit failed: 0x%08x", uint32(hr))
+	}
+	d.needsCommit = false
+	return nil
+}
+
+func (d *dcompChildSurface) commitIfNeeded() error {
+	if d == nil || !d.needsCommit {
+		return nil
+	}
+	return d.commit()
 }
 
 func (d *dcompChildSurface) release() {
@@ -426,7 +451,7 @@ func (d *dcompChildSurface) release() {
 		// IDCompositionTarget::SetRoot(NULL) is slot 3.
 		_, _, _ = syscall.SyscallN(d.target.vtbl[3], uintptr(unsafe.Pointer(d.target)), 0)
 	}
-	d.commit()
+	_ = d.commit()
 	comRelease(d.visual)
 	d.visual = nil
 	comRelease(d.target)
@@ -557,16 +582,8 @@ func createDirectCompositionSwapChain(device, factory2 *comObject, hwnd uintptr,
 		return nil, nil, 0, fmt.Errorf("%w: IDCompositionTarget::SetRoot failed: 0x%08x", ErrPresenterUnavailable, uint32(hr))
 	}
 
-	// IDCompositionDevice::Commit is slot 3.
-	hr, _, _ = syscall.SyscallN(dcompDev.vtbl[3], uintptr(unsafe.Pointer(dcompDev)))
-	if !hresultOK(hr) {
-		_, _, _ = syscall.SyscallN(visual.vtbl[15], uintptr(unsafe.Pointer(visual)), 0)
-		_, _, _ = syscall.SyscallN(target.vtbl[3], uintptr(unsafe.Pointer(target)), 0)
-		comRelease(visual)
-		comRelease(target)
-		comRelease(sc3)
-		comRelease(dcompDev)
-		return nil, nil, 0, fmt.Errorf("%w: IDCompositionDevice::Commit failed: 0x%08x", ErrPresenterUnavailable, uint32(hr))
-	}
-	return sc3, &dcompChildSurface{dev: dcompDev, target: target, visual: visual}, 0, nil
+	// Defer IDCompositionDevice::Commit until the first real frame is presented
+	// by presentSwapChainLocked() so DWM never composes an empty/zeroed swapchain
+	// buffer before PrimeSurface fills it.
+	return sc3, &dcompChildSurface{dev: dcompDev, target: target, visual: visual, needsCommit: true}, 0, nil
 }

@@ -5,12 +5,14 @@ package main
 import (
 	"syscall"
 	"time"
+
+	"github.com/egoist/mygo"
 )
 
 const (
 	presenterHideNeedsCompositionBarrier = true
-	presenterHideComposeMinWait          = time.Second / 120
-	presenterHideComposeMaxWait          = 45 * time.Millisecond
+	presenterHideComposeMinWait          = 20 * time.Millisecond
+	presenterHideComposeMaxWait          = 80 * time.Millisecond
 )
 
 var (
@@ -18,11 +20,16 @@ var (
 	procDwmFlushHide   = presenterDwmapiDLL.NewProc("DwmFlush")
 )
 
-// awaitPresenterHideComposition waits off the UI thread until Windows DWM has
-// composed the freshly presented MyGoSurface fallback frame onto the display
-// before hiding the native D3D11 child HWND.
+// awaitPresenterHideComposition waits off the UI thread until MyGo's deferred
+// presentPending queue drains (when d3d11.Renderer deferred Present1 because
+// !r.lat.ready()) and Windows DWM has composed the freshly presented
+// MyGoSurface fallback frame onto the display before hiding childHWND.
 func awaitPresenterHideComposition() {
-	awaitPresenterHideCompositionWith(dwmFlushOnce, presenterHideComposeMinWait, presenterHideComposeMaxWait)
+	awaitPresenterHideCompositionWithDrain(dwmFlushOnce, drainMyGoMainOnce, presenterHideComposeMinWait, presenterHideComposeMaxWait)
+}
+
+func drainMyGoMainOnce() {
+	mygo.RunOnMain(func() {})
 }
 
 func dwmFlushOnce() {

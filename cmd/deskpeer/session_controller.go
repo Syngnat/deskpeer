@@ -235,7 +235,7 @@ type controllerSession struct {
 	videoTimings             videoPipelineTimings
 	hasMeasuredFPS           atomic.Bool
 	telemetryVersion         atomic.Uint64
-	showLocalCursor          bool
+	showLocalCursor          atomic.Bool
 	sharpText444             bool
 	decoderMode              string
 	remoteCursorHidden       bool
@@ -936,11 +936,11 @@ func (cs *controllerSession) handleControl(data []byte) {
 		cs.mu.Lock()
 		prevShape := cs.remoteCursorShape
 		hidden := cs.remoteCursorHidden
-		showLocal := cs.showLocalCursor
 		if prevShape != message.Cursor {
 			cs.remoteCursorShape = message.Cursor
 		}
 		cs.mu.Unlock()
+		showLocal := cs.showLocalCursor.Load()
 		nextUI := mapRemoteCursorShape(message.Cursor)
 		prevUI := mapRemoteCursorShape(prevShape)
 		cs.remoteCursorUIAtomic.Store(int32(nextUI))
@@ -1340,7 +1340,7 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 		Codec:             codecPref,
 		MaxBitrateKbps:    maxBitrateKbps,
 		ChromaSubsampling: chroma,
-		HideRemoteCursor:  cs.showLocalCursor,
+		HideRemoteCursor:  cs.localCursorEnabled(),
 	}, true
 }
 
@@ -1686,17 +1686,6 @@ func (cs *controllerSession) activeRemoteWarning() (protocol.ErrorCode, string) 
 	return cs.remoteWarningCode, cs.remoteWarning
 }
 
-func (cs *controllerSession) toggleLocalCursor() {
-	if cs == nil {
-		return
-	}
-	cs.mu.Lock()
-	cs.showLocalCursor = !cs.showLocalCursor
-	cs.mu.Unlock()
-	cs.sendVideoSettings()
-	cs.updateSessionUI(func() {})
-}
-
 func (cs *controllerSession) toggleSharpText444() {
 	if cs == nil {
 		return
@@ -2035,7 +2024,7 @@ func (cs *controllerSession) executeSessionShortcut(actionID string) bool {
 		return true
 	case shortcutToggleLocalCursor:
 		cs.toggleLocalCursor()
-		if cs.showLocalCursor {
+		if cs.localCursorEnabled() {
 			cs.showSessionToast(tr("Local cursor shown"), badgeNeutral)
 		} else {
 			cs.showSessionToast(tr("Local cursor hidden"), badgeNeutral)
