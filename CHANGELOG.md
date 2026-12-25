@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.57
+
+### 中文
+
+- **修复**：修复 macOS 控制端在远控会话中点击顶部工具栏按钮（诊断、显示、操作、音频、文件传输、端口转发）以及打开或关闭弹窗与抽屉时偶发闪烁一下的问题。
+
+#### 技术细节
+
+- macOS `CAMetalLayer` 隐藏/缩窗合成栅栏、单事务原子显帧与失败回滚（`L-226`，`cmd/deskpeer/{video_presenter_compose_darwin.go,video_presenter_compose_other.go,video_presenter_bridge.go}`、`internal/display/{presenter.go,presenter_darwin.go,presenter_darwin_cgo.h,presenter_darwin_cgo.m}`）：新增 darwin 专用合成栅栏（`presenterHideNeedsCompositionBarrier = true`、`24–120ms` 至少 2 轮 `darwinVSyncWaitOnce + drainMyGoMainOnce`），确保 MyGo `metal.Renderer` 异步预取暂存帧（`finishPending`）排空并经 WindowServer 扫出后再隐藏直出层，同时启用诊断抽屉 `dispatchDeferredViewportShrink` 视口收缩延后提交；可见态 `SetViewport` 尺寸变化延迟至 `PresentSurface`，新增 `PrimeAndShowPresenter`（`PrimeAndShowSurface`）在主线程单个 `CATransaction` 内以 `presentsWithTransaction = YES` 原子提交几何、新帧与 `layer.hidden = NO`，提交后在独立显式 `CATransaction` 立即复位 `presentsWithTransaction = NO`（严禁非主线程改写 `CALayer` 属性），并在 `drawableSize`/`nextDrawable`/`commandBuffer` 失败时同事务回滚几何且不篡改 `p.vp*`，同时在 `SetVisible(false)` 与隐藏态同坐标 `SetViewport` 时立即冲刷残留 `pendingGeom`。
+
+### English
+
+- **Fixed**: Fixed occasional single-frame screen flashes on macOS when clicking session top-bar buttons or toggling popovers and drawers during remote control.
+
+#### Technical Details
+
+- macOS `CAMetalLayer` hide/shrink composition barrier, single-transaction atomic reveal & rollback (`L-226`, `cmd/deskpeer/{video_presenter_compose_darwin.go,video_presenter_compose_other.go,video_presenter_bridge.go}`, `internal/display/{presenter.go,presenter_darwin.go,presenter_darwin_cgo.h,presenter_darwin_cgo.m}`): enabled the darwin composition barrier (`presenterHideNeedsCompositionBarrier = true`, `24–120ms` with at least 2 `darwinVSyncWaitOnce + drainMyGoMainOnce` cycles) to drain MyGo `metal.Renderer` deferred `finishPending` frames and defer diagnostic drawer shrinks via `dispatchDeferredViewportShrink`; deferred visible `SetViewport` resizes until `PresentSurface`, added `PrimeAndShowPresenter` (`PrimeAndShowSurface`) to commit geometry, `[drawable present]`, and `layer.hidden = NO` in one `CATransaction` with `presentsWithTransaction = YES` followed by an explicit-transaction reset to `NO` (never mutating `CALayer` off the main thread), rolled back geometry atomically on `drawableSize`/`nextDrawable`/`commandBuffer` failure without mutating `p.vp*`, and flushed stale `pendingGeom` on `SetVisible(false)` and hidden `SetViewport`.
+
 ## 0.1.56
 
 ### 中文
