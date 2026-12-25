@@ -809,7 +809,7 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 					sessionPopoverToggleRow(
 						c, p, "Local cursor", "Show the local pointer over the remote screen when the remote cursor is hidden.",
 						shortcutHintLabel(scPrefs, shortcutToggleLocalCursor),
-						cs.showLocalCursor, false,
+						cs.localCursorEnabled(), false,
 						cs.toggleLocalCursor,
 					)
 					if runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl {

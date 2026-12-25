@@ -317,6 +317,11 @@ func (p *windowsPresenter) presentSwapChainLocked() error {
 		p.recordErrLocked("Present", err)
 		return err
 	}
+	if p.dcomp != nil {
+		if err := p.dcomp.commitIfNeeded(); err != nil {
+			p.recordErrLocked("DCompCommit", err)
+		}
+	}
 	return nil
 }
 

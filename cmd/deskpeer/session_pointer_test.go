@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"image"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -273,7 +275,7 @@ func TestSyncedNativeCursorShapeAndFallbackMode(t *testing.T) {
 		t.Fatal("N4 SessionState.LocalCursor = false, want true")
 	}
 	acts.ToggleLocalCursor(false)
-	if cs.showLocalCursor {
+	if cs.showLocalCursor.Load() {
 		t.Fatal("N4 ToggleLocalCursor(false) did not turn off showLocalCursor")
 	}
 	if a.buildN4SessionState(viewCtx, cs, sessionStageStatus{}).LocalCursor {
@@ -302,7 +304,7 @@ func TestToggleLocalCursorAndControlCursorAreRaceFree(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 400; i++ {
@@ -313,6 +315,14 @@ func TestToggleLocalCursorAndControlCursorAreRaceFree(t *testing.T) {
 		defer wg.Done()
 		for i := 0; i < 400; i++ {
 			cs.handleControl(msgs[i%len(msgs)])
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 400; i++ {
+			_ = cs.localCursorEnabled()
+			_, _ = cs.currentVideoSettings()
+			_, _ = cs.activePointerCursor()
 		}
 	}()
 	wg.Wait()
@@ -403,15 +413,15 @@ func TestPointerHotPathIsLockFreeOfSessionMutex(t *testing.T) {
 	done := make(chan struct{})
 	defer close(done)
 	cs := &controllerSession{
-		permissions:     protocol.AllPermissions(),
-		channels:        session.Channels{Pointer: dc, Input: dc},
-		showLocalCursor: true,
-		done:            done,
+		permissions: protocol.AllPermissions(),
+		channels:    session.Channels{Pointer: dc, Input: dc},
+		done:        done,
 	}
 	cs.bindAtomicInputChannels()
 	cs.setInputReady(true)
 	cs.setPointerReady(true)
 	cs.firstFrameReady.Store(true)
+	cs.showLocalCursor.Store(true)
 	cs.remoteCursorHiddenAtomic.Store(true)
 	cs.remoteCursorUIAtomic.Store(int32(ui.CursorPointer))
 	cs.remoteCursorBound.Store(true)
@@ -450,11 +460,11 @@ func TestOrderedAsyncInputPreservesFIFOOffUIThread(t *testing.T) {
 	done := make(chan struct{})
 	defer close(done)
 	cs := &controllerSession{
-		permissions:     protocol.AllPermissions(),
-		channels:        session.Channels{Pointer: dc, Input: dc},
-		showLocalCursor: true,
-		done:            done,
+		permissions: protocol.AllPermissions(),
+		channels:    session.Channels{Pointer: dc, Input: dc},
+		done:        done,
 	}
+	cs.showLocalCursor.Store(true)
 	cs.bindAtomicInputChannels()
 	cs.setInputReady(true)
 
@@ -483,7 +493,6 @@ func TestControlCursorSuppressesNoOpRedraws(t *testing.T) {
 	redraws := 0
 	cs := &controllerSession{
 		remoteCursorHidden: true,
-		showLocalCursor:    false,
 	}
 	cs.remoteCursorHiddenAtomic.Store(true)
 	cs.remoteCursorBound.Store(true)
@@ -503,7 +512,7 @@ func TestControlCursorSuppressesNoOpRedraws(t *testing.T) {
 		t.Fatalf("Local cursor OFF cursor shape caused %d redraws, want 0", redraws)
 	}
 	sendCursor("default")
-	cs.showLocalCursor = true
+	cs.showLocalCursor.Store(true)
 	// "" and "default" both map to ui.CursorDefault: must NOT trigger a redraw.
 	sendCursor("default")
 	if redraws != 0 {
@@ -831,5 +840,99 @@ verifyDrag:
 	case ev := <-ptrEvents:
 		t.Fatalf("drag move unexpectedly leaked onto unordered Pointer channel: %+v", ev)
 	case <-time.After(40 * time.Millisecond):
+	}
+}
+
+func TestNewDesktopSessionDefaultsLocalCursorOnAndPersistsToggle(t *testing.T) {
+	prefsFile := t.TempDir() + "/ui-prefs.json"
+	t.Setenv("DESKPEER_UI_PREFS_PATH", prefsFile)
+
+	// Simulate an existing v0.1.54 user's ui-prefs.json without show_local_cursor:
+	// loading prefs and starting a new desktop session MUST default to
+	// showLocalCursor=true (0ms synced local hardware cursor, HideRemoteCursor=true).
+	loaded := loadLocalPrefsFromPath(prefsFile)
+	rawStartSrc, err := json.Marshal(loaded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{localPrefs: loaded}
+	cs := &controllerSession{
+		app:               a,
+		monitors:          []protocol.MonitorInfo{{ID: 0, Width: 2560, Height: 1440, RefreshRate: 240, Primary: true}},
+		selectedMonitor:   0,
+		videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecHEVC},
+		permissions:       protocol.AllPermissions(),
+	}
+	cs.applyMonitorDefaults(cs.monitors[0])
+
+	// Verify session_start.go initializes showLocalCursor from app prefs (default true)
+	// rather than leaving it at Go's zero-value false.
+	startBytes, rErr := os.ReadFile("session_start.go")
+	if rErr != nil {
+		t.Fatalf("read session_start.go: %v", rErr)
+	}
+	if !strings.Contains(string(startBytes), "showLocalCursor.Store(a.effectiveShowLocalCursor())") {
+		t.Fatalf("session_start.go leaves controllerSession.showLocalCursor at false zero-value (prefs=%s); must initialize from effectiveShowLocalCursor() so new sessions get 0ms local hardware cursor", string(rawStartSrc))
+	}
+
+	readPersistedShowLocal := func() (bool, bool) {
+		data, err := os.ReadFile(prefsFile)
+		if err != nil {
+			return false, false
+		}
+		var m map[string]any
+		if err := json.Unmarshal(data, &m); err != nil {
+			return false, false
+		}
+		v, ok := m["show_local_cursor"].(bool)
+		return v, ok
+	}
+
+	defaultOn := loaded.effectiveShowLocalCursor()
+	if !defaultOn {
+		t.Fatal("missing show_local_cursor in ui-prefs.json must default to true")
+	}
+	cs.showLocalCursor.Store(defaultOn)
+	dc, _, cleanup := newLoopbackPointerChannels(t)
+	defer cleanup()
+	cs.channels = session.Channels{Pointer: dc, Input: dc}
+	cs.bindAtomicInputChannels()
+	cs.firstFrameReady.Store(true)
+	cs.setInputReady(true)
+	cs.remoteCursorHidden = true
+	cs.remoteCursorHiddenAtomic.Store(true)
+	cs.remoteCursorUIAtomic.Store(int32(ui.CursorDefault))
+	cs.remoteCursorBound.Store(true)
+	if cfg, ok := cs.currentVideoSettings(); !ok || !cfg.HideRemoteCursor {
+		t.Fatalf("default session currentVideoSettings().HideRemoteCursor = %v (ok=%v), want true for 0ms local cursor", cfg.HideRemoteCursor, ok)
+	}
+	if cur, ok := cs.activePointerCursor(); !ok || cur != ui.CursorDefault {
+		t.Fatalf("default session activePointerCursor() = (%v, %v), want (ui.CursorDefault, true)", cur, ok)
+	}
+
+	// Toggling Local cursor OFF must persist show_local_cursor=false and switch
+	// activePointerCursor() immediately to ui.CursorNone.
+	cs.toggleLocalCursor()
+	if got, ok := readPersistedShowLocal(); !ok || got {
+		t.Fatalf("after toggling Local cursor OFF, persisted show_local_cursor = (%v, %v), want (false, true)", got, ok)
+	}
+	if loadLocalPrefsFromPath(prefsFile).effectiveShowLocalCursor() {
+		t.Fatal("reloaded prefs after toggling Local cursor OFF returned effectiveShowLocalCursor()=true, want false")
+	}
+	if cur, ok := cs.activePointerCursor(); !ok || cur != ui.CursorNone {
+		t.Fatalf("after toggling Local cursor OFF, activePointerCursor() = (%v, %v), want (ui.CursorNone, true)", cur, ok)
+	}
+
+	// Toggling Local cursor back ON must persist show_local_cursor=true and restore
+	// 0ms local cursor.
+	cs.toggleLocalCursor()
+	if got, ok := readPersistedShowLocal(); !ok || !got {
+		t.Fatalf("after toggling Local cursor ON, persisted show_local_cursor = (%v, %v), want (true, true)", got, ok)
+	}
+	if !loadLocalPrefsFromPath(prefsFile).effectiveShowLocalCursor() {
+		t.Fatal("reloaded prefs after toggling Local cursor ON returned effectiveShowLocalCursor()=false, want true")
+	}
+	if cur, ok := cs.activePointerCursor(); !ok || cur != ui.CursorDefault {
+		t.Fatalf("after toggling Local cursor ON, activePointerCursor() = (%v, %v), want (ui.CursorDefault, true)", cur, ok)
 	}
 }

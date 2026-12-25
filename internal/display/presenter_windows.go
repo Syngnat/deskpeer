@@ -89,20 +89,37 @@ func (p *windowsPresenter) createChildSwapChainLocked(
 		}
 		fn()
 	}
-	if p.childWin != nil && p.childWin.layered.Load() {
-		withDeviceLock(func() {
-			sc3, dcomp, scFlags, err = createDirectCompositionSwapChainFn(device, factory2, p.childHWND, w, h)
-			if err == nil && sc3 != nil && addRefOnSuccess {
-				comAddRef(device)
+	if p.childWin != nil && (p.childWin.layered.Load() || p.childWin.noRedirectionBitmap.Load()) {
+		if p.childWin.layered.Load() {
+			withDeviceLock(func() {
+				sc3, dcomp, scFlags, err = createDirectCompositionSwapChainFn(device, factory2, p.childHWND, w, h)
+				if err == nil && sc3 != nil && addRefOnSuccess {
+					comAddRef(device)
+				}
+			})
+			if err == nil && sc3 != nil {
+				return sc3, dcomp, scFlags, 0, false, nil
 			}
-		})
-		if err == nil && sc3 != nil {
-			return sc3, dcomp, scFlags, 0, false, nil
 		}
-		// Switch childHWND out of WS_EX_LAYERED via cross-thread dispatchSync
-		// strictly OUTSIDE any shared MF DXGI device lock so a Win32 message-loop
-		// wait can never stall or deadlock against the decoder's MF device lock.
-		p.childWin.EnsureLegacyFallbackStyle()
+		// Switch childHWND out of WS_EX_LAYERED (destroying and recreating it if
+		// it carries immutable WS_EX_NOREDIRECTIONBITMAP) via cross-thread
+		// dispatchSync strictly OUTSIDE any shared MF DXGI device lock so a
+		// Win32 message-loop wait can never stall or deadlock against the
+		// decoder's MF device lock.
+		wasNoRedir := p.childWin.noRedirectionBitmap.Load()
+		newHWND := p.childWin.EnsureLegacyFallbackStyle()
+		if newHWND != 0 {
+			p.childHWND = newHWND
+		} else if wasNoRedir {
+			p.childHWND = 0
+		}
+		if p.childHWND == 0 {
+			err = fmt.Errorf("%w: failed to recreate child HWND without WS_EX_NOREDIRECTIONBITMAP", ErrPresenterUnavailable)
+			if onFailLocked != nil {
+				withDeviceLock(onFailLocked)
+			}
+			return nil, nil, 0, 0, false, err
+		}
 	}
 	withDeviceLock(func() {
 		sc3, scFlags, waitObj, usedTearing, err = createSwapChainForChildHWNDFn(device, factory2, p.childHWND, w, h, tearingOK)
@@ -308,7 +325,8 @@ func (p *windowsPresenter) SetViewport(x, y, w, h int, mode ScaleMode, panX, pan
 		p.bufW = w
 		p.bufH = h
 		if p.dcomp != nil {
-			p.dcomp.commit()
+			// Defer Commit until the next Present fills the resized backbuffer.
+			p.dcomp.markNeedsCommit()
 		}
 	}
 	return nil

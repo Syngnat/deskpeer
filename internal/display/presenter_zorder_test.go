@@ -75,3 +75,40 @@ func TestPlatformPresenterZOrderContracts(t *testing.T) {
 		}
 	}
 }
+
+// Regression guard for L-223: Windows DirectComposition child HWND must carry
+// WS_EX_NOREDIRECTIONBITMAP (0x00200000) so SetLayeredWindowAttributes never
+// allocates an opaque black GDI redirection surface behind the visual tree, and
+// DirectComposition Commit() must be deferred until after IDXGISwapChain::Present
+// fills the backbuffer (rather than committing an unpresented/resized zeroed swapchain).
+func TestWindowsDirectCompositionNoRedirectionBitmapAndDeferredCommit(t *testing.T) {
+	winSrc, err := os.ReadFile("presenter_hwnd_windows.go")
+	if err != nil {
+		t.Fatalf("read presenter_hwnd_windows.go: %v", err)
+	}
+	comSrc, err := os.ReadFile("presenter_com_windows.go")
+	if err != nil {
+		t.Fatalf("read presenter_com_windows.go: %v", err)
+	}
+	d3dSrc, err := os.ReadFile("presenter_d3d11_windows.go")
+	if err != nil {
+		t.Fatalf("read presenter_d3d11_windows.go: %v", err)
+	}
+
+	for _, want := range []string{
+		"wsExNoRedirectionBitmap",
+		"wmEraseBkgnd",
+		"wmNcHitTest",
+		"htTransparent",
+	} {
+		if !strings.Contains(string(winSrc), want) {
+			t.Fatalf("presenter_hwnd_windows.go missing %s (required to prevent black GDI redirection surface flash)", want)
+		}
+	}
+	if !strings.Contains(string(comSrc), "needsCommit") || !strings.Contains(string(comSrc), "commitIfNeeded") {
+		t.Fatal("presenter_com_windows.go must track needsCommit/commitIfNeeded instead of committing unpresented swapchain buffers")
+	}
+	if !strings.Contains(string(d3dSrc), "commitIfNeeded()") {
+		t.Fatal("presenter_d3d11_windows.go presentSwapChainLocked must call dcomp.commitIfNeeded() immediately after Present")
+	}
+}

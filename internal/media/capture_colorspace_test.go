@@ -206,3 +206,110 @@ func TestWindowsD3D11CaptureCursorRectClippingAndFallbackABI(t *testing.T) {
 		t.Fatal("convertBGRAtoOutputOnWorker must fall back to a 1-stream VideoProcessorBlt (vtbl[53]) if 2-stream cursor compositing fails")
 	}
 }
+
+// Regression guard for L-222 (user screenshot media_1798162071229_68ea3ce5.png:
+// 32x32 solid black square around white arrow cursor on dxgi-d3d11-zerocopy):
+// ID3D11VideoContext::VideoProcessorSetStreamAlpha defaults to Enable=FALSE,
+// causing 2-stream VideoProcessorBlt without explicit alpha enablement to blit
+// transparent (0,0,0,0) cursor pixels as opaque black, and some GPU drivers
+// lack D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ALPHA_STREAM altogether.
+// D3D11CaptureStream must blend the straight-alpha BGRA cursor via D3D11 3D
+// SRC_ALPHA/INV_SRC_ALPHA with patch save/restore (unbinding RTV before
+// VideoProcessorBlt) and enable VideoProcessorSetStreamAlpha (vtbl[32]) in the
+// 2-stream VideoProcessorBlt fallback.
+func TestWindowsD3D11CaptureCursorAlphaBlendingContract(t *testing.T) {
+	capBytes, err := os.ReadFile("capture_d3d11_windows.go")
+	if err != nil {
+		t.Fatalf("read capture_d3d11_windows.go: %v", err)
+	}
+	cursorBytes, _ := os.ReadFile("capture_d3d11_cursor_windows.go")
+	combined := string(capBytes) + "\n" + string(cursorBytes)
+
+	for _, required := range []string{
+		"blendCursorOntoDesktopOnWorker",
+		"SrcBlend:",
+		"DestBlend:",
+		"vtbl[46]", // CopySubresourceRegion save/restore of desktop patch under cursor
+		"vtbl[33]", // OMSetRenderTargets bind + explicit unbind before VideoProcessorBlt
+		"&& videoProcessorEnableStreamAlpha(",
+	} {
+		if !strings.Contains(combined, required) {
+			t.Fatalf("D3D11CaptureStream cursor alpha compositing missing required guard %q (causes solid black square around remote cursor)", required)
+		}
+	}
+	if strings.Contains(string(capBytes), "if !hresultOK(hr) || view == nil {\n\t\tcomRelease(tex)\n\t\treturn") {
+		t.Fatal("updatePointerTextureOnWorker must keep s.cursorTex when CreateVideoProcessorInputView fails so the 3D cursor compositor still renders")
+	}
+	amd64Bytes, err := os.ReadFile("ffi_guid_windows_amd64.go")
+	if err != nil {
+		t.Fatalf("read ffi_guid_windows_amd64.go: %v", err)
+	}
+	arm64Bytes, err := os.ReadFile("ffi_guid_windows_arm64.go")
+	if err != nil {
+		t.Fatalf("read ffi_guid_windows_arm64.go: %v", err)
+	}
+	if !strings.Contains(string(amd64Bytes), "func videoProcessorEnableStreamAlpha(videoCtx, vp *comObject, streamIndex uintptr) bool") {
+		t.Fatal("amd64 videoProcessorEnableStreamAlpha must return bool")
+	}
+	if !strings.Contains(string(arm64Bytes), "func videoProcessorEnableStreamAlpha(_, _ *comObject, _ uintptr) bool { return false }") {
+		t.Fatal("arm64 videoProcessorEnableStreamAlpha must return false so 2-stream VP fallback never draws an opaque black cursor box")
+	}
+}
+
+func TestD3D11CursorQuadUVAndStraightAlphaPatchBlend(t *testing.T) {
+	if _, ok := computeD3D11CursorQuadUV(0, 0, 32, 32, 0, 32); ok {
+		t.Fatal("expected zero cursorW to fail")
+	}
+	if _, ok := computeD3D11CursorQuadUV(-1, 0, 32, 32, 32, 32); ok {
+		t.Fatal("expected negative srcL to fail")
+	}
+	uv, ok := computeD3D11CursorQuadUV(8, 4, 32, 20, 32, 32)
+	if !ok || uv.U0 != 0.25 || uv.V0 != 0.125 || uv.U1 != 1.0 || uv.V1 != 0.625 {
+		t.Fatalf("computeD3D11CursorQuadUV = (%+v, %v), want (0.25,0.125,1.0,0.625,true)", uv, ok)
+	}
+
+	// Reproduce exact user screenshot scenario (media_1798162071229_68ea3ce5.png):
+	// 32x32 cursor with opaque white arrow at (0,0), 25% shadow at (1,0), and
+	// transparent (0,0,0,0) everywhere else over a light (249,251,252) desktop.
+	const dstW, dstH = 64, 64
+	dst := make([]byte, dstW*dstH*4)
+	for i := 0; i < len(dst); i += 4 {
+		dst[i+0] = 252 // B
+		dst[i+1] = 251 // G
+		dst[i+2] = 249 // R
+		dst[i+3] = 255 // A
+	}
+	cursor := make([]byte, 32*32*4) // default (0,0,0,0) transparent
+	// (0,0) = opaque white arrow tip
+	cursor[0], cursor[1], cursor[2], cursor[3] = 255, 255, 255, 255
+	// (1,0) = semi-transparent black shadow (alpha = 64)
+	cursor[4], cursor[5], cursor[6], cursor[7] = 0, 0, 0, 64
+
+	if !blendStraightAlphaCursorPatchBGRA(dst, dstW*4, dstW, dstH, cursor, 32, 32, 10, 12) {
+		t.Fatal("expected blendStraightAlphaCursorPatchBGRA to succeed")
+	}
+	// Arrow tip at (10,12) must be white (255,255,255,255).
+	tipOff := (12*dstW + 10) * 4
+	if dst[tipOff] != 255 || dst[tipOff+1] != 255 || dst[tipOff+2] != 255 || dst[tipOff+3] != 255 {
+		t.Fatalf("arrow tip BGRA = %v, want [255 255 255 255]", dst[tipOff:tipOff+4])
+	}
+	// Shadow pixel at (11,12) must blend smoothly (~189), never solid black 0 or untouched 252.
+	shOff := (12*dstW + 11) * 4
+	if dst[shOff] < 180 || dst[shOff] > 195 {
+		t.Fatalf("shadow pixel B = %d, want ~189 blended shadow", dst[shOff])
+	}
+	// Surrounding transparent cursor pixel at (25,25) inside the 32x32 box MUST
+	// remain light desktop (252,251,249,255), NEVER opaque black (0,0,0)!
+	bgOff := (25*dstW + 25) * 4
+	if dst[bgOff] != 252 || dst[bgOff+1] != 251 || dst[bgOff+2] != 249 || dst[bgOff+3] != 255 {
+		t.Fatalf("transparent cursor pixel turned into %v, want untouched desktop [252 251 249 255] (no 32x32 black square)", dst[bgOff:bgOff+4])
+	}
+
+	// Edge clipping (negative X/Y and off-screen) must not panic or write out-of-bounds.
+	if !blendStraightAlphaCursorPatchBGRA(dst, dstW*4, dstW, dstH, cursor, 32, 32, -8, dstH-4) {
+		t.Fatal("expected partially clipped edge cursor blend to succeed")
+	}
+	if blendStraightAlphaCursorPatchBGRA(dst, dstW*4, dstW, dstH, cursor, 32, 32, -40, -40) {
+		t.Fatal("expected completely off-screen cursor blend to report not visible")
+	}
+}

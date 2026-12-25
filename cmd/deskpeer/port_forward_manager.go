@@ -854,9 +854,12 @@ func (a *app) openPortForwardModalWithOwner(device client.Device, owner string) 
 	a.pfUI.editingGlobalRuleID = ""
 	a.pfUI.formErr = ""
 
-	// Hide Route B native direct display layer immediately if opened from a live session.
+	// Sync the presented GPU surface to cs.bitmap and defer hiding Route B's
+	// native direct display layer until MyGo paints and DWM composes the
+	// fallback frame on a live window (hides synchronously in headless tests
+	// where sessionWin is nil).
 	if a.session != nil && !a.session.closed.Load() {
-		a.session.hideNativePresenter()
+		a.session.handleOccludedPresenterBeforeHide()
 	}
 
 	mgr := a.ensurePortForwardManager()

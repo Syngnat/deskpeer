@@ -41,4 +41,5 @@ func (cs *controllerSession) finishSessionChromeOcclusionPass(hadChromeOcclusion
 	}
 	cs.chromePressOcclusionHold = hadChromeOcclusion && cs.chromeButtonPressed
 	cs.handleOccludedPresenterBeforeHide()
+	cs.markUIFramePainted()
 }

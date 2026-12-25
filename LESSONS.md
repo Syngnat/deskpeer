@@ -2188,3 +2188,34 @@
 - **证据**：2026-12-24 用户 v0.1.53 实测反馈「帧数也没解决还是 60」；新增 `TestBuildCCDRefreshLookupPrefersHighVSyncOverDRR60HzFloor` 与 `winDisplayDevMode` ABI 偏移校验 `TestWindowsRefreshStructABISizes`。
 - **Seen**：2×（2026-12-24；延续 `L-212`）
 - **正确做法**：Windows 活动 CCD 刷新率一律取 `max(targetRate, vSyncFreq)` 并对齐 `DEVMODE` 物理坐标，避免 DRR 闲置 60 Hz 或混 DPI 错配静默锁死高刷会话。
+
+### L-221 桌面端新会话「本地光标」必须默认开启并持久化，且 `showLocalCursor` 跨协程读写必须互斥防竞态
+
+- **规则**：
+  1. `cmd/deskpeer/local_prefs.go` 的 `LocalUIPrefs` 必须以 `ShowLocalCursor *bool`（缺省 `nil` 时默认 `true`）持久化用户「本地光标」开关；`cmd/deskpeer/session_start.go` 新建会话必须按 `a.effectiveShowLocalCursor()` 初始化 `showLocalCursor`（默认 `true`，即默认启用 `HideRemoteCursor: true` + 0 ms 本地同步硬件光标），用户手动关闭（如无物理鼠标宿主机存在 DWM 软件光标烘焙时）后跨会话保持 `false`。
+  2. `cs.showLocalCursor` 必须收敛为单一 `atomic.Bool` 事实源（`session_start.go` 通过 `cs.showLocalCursor.Store(a.effectiveShowLocalCursor())` 初始化，`toggleLocalCursor()` 通过 CAS 循环无锁翻转，`localCursorEnabled()`、`currentVideoSettings()`、`ControlCursor` 与指针热路径 `activePointerCursor()` 统一调用 `cs.showLocalCursor.Load()`），杜绝双字段脑裂并保持 `activePointerCursor()` 对 `cs.mu` 100% 无锁（受 `TestPointerHotPathIsLockFreeOfSessionMutex` 守卫）。
+- **原因**：`v0.1.54`（`08d2f6d5` / `L-217`）在反转 `HideRemoteCursor: cs.showLocalCursor` 极性后，遗漏了在 `session_start.go` 将新建会话的 `showLocalCursor` 默认设为 `true`（留作 Go 零值 `false`），导致所有桌面端会话默认隐藏 0 ms 本地硬件光标（`ui.CursorNone`）、退化为仅展示视频流回环光标；在 ~100 ms RTT 的 TURN 中继链路上光标滞后 120–160 ms，用户立即感到“鼠标没之前跟手了”，且同时触发宿主机 `HideRemoteCursor=false` 合成路径暴露光标黑块（见 `L-222`）。
+- **证据**：2026-12-25 用户升级 `v0.1.54` 实测反馈「鼠标也没之前跟手了」并附远端光标黑块截图；新增 `TestNewDesktopSessionDefaultsLocalCursorOnAndPersistsToggle`（旧代码 `FAIL`：新会话 `showLocalCursor` 为 `false` 且切换不落盘，修复后含 `-race` 全量 `PASS`）。
+- **Seen**：2×（2026-12-24、2026-12-25；延续 `L-217`）
+- **正确做法**：调整布尔开关极性时必须同步审查所有生产构造入口的默认初值与本地持久化兼容（`*bool` 缺省回落期望默认值），严禁让结构体零值悄悄翻转出厂默认体验。
+
+### L-222 Windows 零拷贝 `D3D11CaptureStream` 叠加远端光标禁止依赖默认关闭 Alpha 的 `VideoProcessorBlt` 子流，必须启用 3D `SRC_ALPHA/INV_SRC_ALPHA` 混合（并在子流回退显式开启 `VideoProcessorSetStreamAlpha`）
+
+- **规则**：
+  1. `internal/media/capture_d3d11_windows.go` 与 `capture_d3d11_cursor_windows.go` 在 `!s.hideCursor` 合成远端鼠标指针时，主路径必须在 `s.bgraTex` 进入单流 `VideoProcessorBlt` 之前，先用 `CopySubresourceRegion` 备份光标裁剪区底层桌面像素，再通过 D3D11 3D 管线（`D3D11_BLEND_SRC_ALPHA` / `D3D11_BLEND_INV_SRC_ALPHA`）将直通 Alpha 的 `s.cursorTex` 混合到 `s.bgraTex`、解绑 `OMSetRenderTargets` 执行 `VideoProcessorBlt`，随后立即还原备份块以保持 `s.bgraTex` 纯净。
+  2. 当 3D 光标着色器不可用回退至双流 `VideoProcessorBlt` 时，必须调用 `ID3D11VideoContext::VideoProcessorSetStreamAlpha(vp, 1, TRUE, 1.0f)`（`vtbl[32]`，`amd64` 经栈槽传递 `1.0f` 返回 `true`；`arm64` 因 AAPCS64 浮点寄存器 `S0` 限制返回 `false` 并跳过双流回退，严禁在未开启 Alpha 时挂载 `streams[1]`）。同时 `updatePointerTextureOnWorker` 在 `CreateVideoProcessorInputView` 失败时仍须保留 `s.cursorTex`（并允许回退仅 `D3D11_BIND_SHADER_RESOURCE`），保证 3D 光标合成不受小纹理 VP 限制影响。
+- **原因**：Direct3D 11 `ID3D11VideoContext::VideoProcessorSetStreamAlpha` 的 `Enable` 默认值为 `FALSE`（官方规范明示 *Alpha blending is disabled by default*）；原代码误以为平面 Alpha 默认 `1.0` 即可生效而跳过了 `VideoProcessorSetStreamAlpha`，导致 `ID3D11VideoProcessor` 将 `B8G8R8A8_UNORM` 光标纹理周围 `(0,0,0,0)` 透明像素当作不透明纯黑直接覆盖桌面，且部分显卡驱动根本不支持 `D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ALPHA_STREAM`。
+- **证据**：2026-12-25 用户 `v0.1.54` 实机截图（`media_1798162071229_68ea3ce5.png`：白色桌面上白色箭头光标四周出现 `32×32` 缩放后 `23×23` 的纯黑方块）；新增 `TestWindowsD3D11CaptureCursorAlphaBlendingContract` 与直通 Alpha 合成纯 Go 校验测试（旧代码 `FAIL`，修复后全平台及 `windows/{amd64,arm64}` 交叉测试编译全部 `PASS`）。
+- **Seen**：1×（2026-12-25）
+- **正确做法**：GPU 叠加带透明通道的 UI/光标图层优先走全显卡通用的 D3D11 3D `ID3D11BlendState`（配合裁剪块备份/恢复与 `OMSetRenderTargets` 解绑防读写冲突）；凡调用含浮点参数的 Windows COM 虚表方法须显式核对 `amd64` `XMM` 与 `arm64` `S/D` 寄存器 ABI。
+
+### L-223 Windows DirectComposition 视频子窗必须携带 `WS_EX_NOREDIRECTIONBITMAP` 并延后首次/缩放 `Commit()` 至 `Present` 之后，且遮挡隐藏必须排空 MyGo `presentLater` 队列与全部中段同步隐藏入口
+
+- **规则**：
+  1. `internal/display/presenter_hwnd_windows.go` 在 DirectComposition 模式下创建 `DeskPeerDirectDisplayChild` 必须包含 `WS_EX_NOREDIRECTIONBITMAP`（`0x00200000`，旧内核不支持时回退无该位），由自定义 `WndProc` 拦截 `WM_ERASEBKGND`（返回 `1`）与 `WM_NCHITTEST`（分层穿透态返回 `HTTRANSPARENT`），消除 `SetLayeredWindowAttributes(..., 255, LWA_ALPHA)` 分配的全尺寸纯黑 GDI 重定向位图；同时在 `WS_EX_NOREDIRECTIONBITMAP` 生效时不得因 `SetLayeredWindowAttributes` 返回 `0` 而误毁窗口。此外因 Windows 上 `WS_EX_NOREDIRECTIONBITMAP` 创建后不可通过 `SetWindowLongPtrW` 移除，回退 `CreateSwapChainForHwnd` 时 `EnsureLegacyFallbackStyle() uintptr` 必须在同一消息循环线程上销毁并重建不含 `WS_EX_NOREDIRECTIONBITMAP` / `WS_EX_LAYERED` 的子 HWND（保留父窗、边界与可见性）并返回新 `hwnd`，由 `windowsPresenter` 在创建交换链前更新 `childHWND`（重建失败时清零 `childHWND` 并报错）。
+  2. `internal/display/presenter_com_windows.go`、`presenter_windows.go` 与 `presenter_d3d11_windows.go` 不得在新建空白交换链或 `ResizeBuffers` 清零后台缓冲后立即调用 `IDCompositionDevice::Commit()`，必须标记 `needsCommit` 并在 `presentSwapChainLocked()` 完成 `IDXGISwapChain::Present` 后原子 `Commit()`（`Close` 拆除时仍立即提交解绑）。
+  3. `cmd/deskpeer/video_presenter_compose_windows.go` 的 `awaitPresenterHideComposition` 在首轮 `DwmFlush` 后必须经带超时的 `mygo.RunOnMain` 排空 MyGo `d3d11.Renderer` 因 `!r.lat.ready()` 延后投递的 `r.presentPending`（`Present1(1, 0)`），再等待至少两轮 DWM 合成（`minWait = 20ms`）后才允许隐藏 `childHWND`；同时端口转发弹窗（`openPortForwardModalWithOwner`）、文件拖拽悬停（`setFileDragOver`）与文件管理器切换（`toggleFileManager`）必须统一经 `handleOccludedPresenterBeforeHide()` 先将 GPU 表面同步至 `cs.bitmap` 再延后隐藏，非视频舞台遮挡（如快捷键在 `WM_PAINT` 外触发 `toggleFileManager()`）须经 `uiPaintGen`/`hideArmedPaintGen` 等待至少一轮 UI 帧绘制（受 `deferredHideFallbackRepaintTimeout` 兜底）后才允许 Stage 1 隐藏 `childHWND`；且 `nativeStageDrawHook` 禁止在空闲顶栏刷新时拿旧序号帧覆盖 `tryPresentNativeFastPath` 已上屏的新帧。
+- **原因**：`v0.1.54` 上线后用户反馈「还是会闪黑屏」。逐层核查确认四处残留黑闪缺口：（1）`WS_EX_LAYERED` 子窗缺少 `WS_EX_NOREDIRECTIONBITMAP` 会分配不透明纯黑 GDI 重定向位图，且新建/缩放空白交换链提前 `Commit()` 会在首帧上屏前暴露黑帧；（2）MyGo `d3d11.Renderer` 在顶栏悬停动效后 `!r.lat.ready()` 为真时将 `Present1(1, 0)` 推迟到下一 VSync 的主线程回调 `r.presentLater`，原 `8.3ms` `DwmFlush` 早于 `MyGoSurface` 回退画面上屏就隐藏了 `childHWND`（尤其在 Windows 11 DRR 60Hz 空闲档位需 ~33ms）；（3）端口转发、文件管理器与拖拽入口仍同步调用 `hideNativePresenter()` 裸露 `#141117` 舞台底色；（4）`tryPresentNativeFastPath` 先写 `b.presentedFrame` 后写 `videoPresent.presented` 的窗口期会让 `nativeStageDrawHook` 误触发重复重绘。
+- **证据**：2026-12-25 用户升级 `v0.1.54` 实测反馈「还是会闪黑屏」、前序录屏帧 `#141117`（灰度均值 `19.0`）核验及 MyGo `internal/gpu/d3d11/{d3d11,latency}.go` / `internal/windows/titlebar.go` 源码交叉验证；新增 `TestWindowsDirectCompositionNoRedirectionBitmapAndDeferredCommit` 与 `TestSessionMidBuildActionsDeferPresenterHideAndPreventStaleRePresent`（旧代码均真实 `FAIL`，修复后全量 `PASS`）。
+- **Seen**：2×（2026-12-24、2026-12-25；延续 `L-215`、`L-216`、`L-218`）
+- **正确做法**：Windows DirectComposition 子窗一律配齐 `WS_EX_NOREDIRECTIONBITMAP` 并把 `Commit()` 绑定到真实帧 `Present` 之后；任何从原生直显切换到宿主 UI 画布的隐藏栅栏，都必须严格跨过宿主渲染器的异步 `presentLater` 主线程队列与 DWM 物理扫描周期，且严禁业务按钮在中段绕过栅栏同步隐藏原生层。

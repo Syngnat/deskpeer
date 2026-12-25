@@ -22,7 +22,7 @@ func (cs *controllerSession) setFileDragOver(over bool) {
 	}
 	prev := cs.fileDragOver.Swap(over)
 	if over {
-		cs.hideNativePresenter()
+		cs.handleOccludedPresenterBeforeHide()
 	}
 	if prev != over {
 		cs.markUIStateDirty()

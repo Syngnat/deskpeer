@@ -45,3 +45,10 @@ func callNVEncGetEncodePresetConfigEx(fn uintptr, encoder uintptr, codecGUID, pr
 	)
 	return st
 }
+
+// videoProcessorEnableStreamAlpha returns false on ARM64 because AAPCS64 passes
+// the 5th COM argument (FLOAT Alpha) in S0 rather than X4. Returning false
+// ensures the 2-stream VideoProcessorBlt fallback never enables an
+// un-alpha-blended cursor stream (which would draw a solid black box); ARM64
+// cursor compositing runs through the primary D3D11 3D blend compositor instead.
+func videoProcessorEnableStreamAlpha(_, _ *comObject, _ uintptr) bool { return false }

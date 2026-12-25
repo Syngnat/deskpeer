@@ -599,8 +599,9 @@ func TestWindowsPresenterRebindLocksOldAndNewDevicesSeparately(t *testing.T) {
 
 func TestChildPresenterCreateStylesSelectsClickThroughLayeredForDComp(t *testing.T) {
 	exDComp, stDComp := childPresenterCreateStyles(true)
-	if exDComp&(wsExLayered|wsExTransparent) != (wsExLayered | wsExTransparent) {
-		t.Fatalf("DirectComposition exStyle = 0x%x, want WS_EX_LAYERED|WS_EX_TRANSPARENT", exDComp)
+	wantEx := wsExLayered | wsExTransparent | wsExNoRedirectionBitmap
+	if exDComp&wantEx != wantEx {
+		t.Fatalf("DirectComposition exStyle = 0x%x, want WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOREDIRECTIONBITMAP", exDComp)
 	}
 	if stDComp&wsDisabled != 0 {
 		t.Fatalf("DirectComposition style = 0x%x must omit WS_DISABLED so WM_SETCURSOR delivers HTCLIENT", stDComp)
@@ -610,8 +611,8 @@ func TestChildPresenterCreateStylesSelectsClickThroughLayeredForDComp(t *testing
 	}
 
 	exLegacy, stLegacy := childPresenterCreateStyles(false)
-	if exLegacy&wsExLayered != 0 {
-		t.Fatalf("legacy CreateSwapChainForHwnd fallback exStyle = 0x%x must omit WS_EX_LAYERED", exLegacy)
+	if exLegacy&(wsExLayered|wsExNoRedirectionBitmap) != 0 {
+		t.Fatalf("legacy CreateSwapChainForHwnd fallback exStyle = 0x%x must omit WS_EX_LAYERED and WS_EX_NOREDIRECTIONBITMAP", exLegacy)
 	}
 	if stLegacy&wsDisabled == 0 {
 		t.Fatalf("legacy CreateSwapChainForHwnd fallback style = 0x%x must include WS_DISABLED", stLegacy)
@@ -774,4 +775,262 @@ func TestWindowsPresenterDirectCompositionTeardownAndFallback(t *testing.T) {
 			t.Fatalf("post-fallback presenter state mismatch: scMatch=%v dcompNil=%v", p.swapChain == fallbackSC, p.dcomp == nil)
 		}
 	})
+}
+
+func TestDCompChildSurfaceDeferredCommit(t *testing.T) {
+	var commits int
+	vtbl := new([128]uintptr)
+	vtbl[3] = syscall.NewCallback(func(this uintptr) uintptr {
+		commits++
+		return 0 // S_OK
+	})
+	dev := &comObject{vtbl: vtbl}
+	defer runtime.KeepAlive(dev)
+	defer runtime.KeepAlive(vtbl)
+
+	d := &dcompChildSurface{dev: dev}
+	if err := d.commitIfNeeded(); err != nil || commits != 0 {
+		t.Fatalf("commitIfNeeded when clean = (%v, commits=%d), want (nil, 0)", err, commits)
+	}
+	d.markNeedsCommit()
+	if err := d.commitIfNeeded(); err != nil || commits != 1 {
+		t.Fatalf("commitIfNeeded after markNeedsCommit = (%v, commits=%d), want (nil, 1)", err, commits)
+	}
+	if err := d.commitIfNeeded(); err != nil || commits != 1 {
+		t.Fatalf("second commitIfNeeded = (%v, commits=%d), want (nil, 1)", err, commits)
+	}
+}
+
+func TestWindowsPresenterLegacyFallbackUpdatesChildHWNDBeforeSwapChain(t *testing.T) {
+	origDComp := createDirectCompositionSwapChainFn
+	origHWND := createSwapChainForChildHWNDFn
+	origRecreate := recreateLegacyChildHWNDFn
+	t.Cleanup(func() {
+		createDirectCompositionSwapChainFn = origDComp
+		createSwapChainForChildHWNDFn = origHWND
+		recreateLegacyChildHWNDFn = origRecreate
+	})
+
+	startFakeWindowLoop := func(t *testing.T, initialHWND uintptr) *childPresenterWindow {
+		t.Helper()
+		ops := make(chan func())
+		exited := make(chan struct{})
+		cw := &childPresenterWindow{
+			hwnd:       initialHWND,
+			hostParent: 0xAA00,
+			x:          12,
+			y:          24,
+			w:          640,
+			h:          360,
+			visible:    true,
+			ops:        ops,
+			closing:    make(chan struct{}),
+			exited:     exited,
+		}
+		cw.hwndAtomic.Store(initialHWND)
+		cw.layered.Store(true)
+		cw.noRedirectionBitmap.Store(true)
+		go func() {
+			defer close(exited)
+			for fn := range ops {
+				fn()
+			}
+		}()
+		t.Cleanup(func() {
+			close(ops)
+			<-exited
+		})
+		return cw
+	}
+
+	t.Run("recreates WS_EX_NOREDIRECTIONBITMAP HWND and updates childHWND before CreateSwapChainForHwnd", func(t *testing.T) {
+		const oldHWND uintptr = 0x1001
+		const newHWND uintptr = 0x2002
+		cw := startFakeWindowLoop(t, oldHWND)
+		p := &windowsPresenter{childWin: cw, childHWND: oldHWND}
+		fallbackSC := newFakeTestCOMObject(t, nil, nil)
+
+		var gotOld, gotParent uintptr
+		var gotX, gotY, gotW, gotH int
+		var gotVisible bool
+		var sawHWND uintptr
+		recreateLegacyChildHWNDFn = func(old, parent uintptr, x, y, w, h int, visible bool) uintptr {
+			gotOld, gotParent, gotX, gotY, gotW, gotH, gotVisible = old, parent, x, y, w, h, visible
+			return newHWND
+		}
+		createDirectCompositionSwapChainFn = func(*comObject, *comObject, uintptr, int, int) (*comObject, *dcompChildSurface, uint32, error) {
+			return nil, nil, 0, errors.New("dcomp unavailable")
+		}
+		createSwapChainForChildHWNDFn = func(_ *comObject, _ *comObject, hwnd uintptr, _, _ int, _ bool) (*comObject, uint32, uintptr, bool, error) {
+			sawHWND = hwnd
+			if p.childHWND != newHWND {
+				t.Errorf("p.childHWND during CreateSwapChainForHwnd = 0x%x, want 0x%x", p.childHWND, newHWND)
+			}
+			return fallbackSC, 0, 0, false, nil
+		}
+
+		sc3, dcomp, _, _, _, err := p.createChildSwapChainLocked(newFakeTestCOMObject(t, nil, nil), newFakeTestCOMObject(t, nil, nil), 640, 360, false, nil, false, nil)
+		if err != nil {
+			t.Fatalf("createChildSwapChainLocked error = %v", err)
+		}
+		if gotOld != oldHWND || gotParent != 0xAA00 || gotX != 12 || gotY != 24 || gotW != 640 || gotH != 360 || !gotVisible {
+			t.Fatalf("recreate args = (old=0x%x parent=0x%x rect=%d,%d %dx%d vis=%v), want (0x%x 0xAA00 12,24 640x360 true)",
+				gotOld, gotParent, gotX, gotY, gotW, gotH, gotVisible, oldHWND)
+		}
+		if sc3 != fallbackSC || dcomp != nil || sawHWND != newHWND || p.childHWND != newHWND {
+			t.Fatalf("post-fallback mismatch: scMatch=%v dcompNil=%v sawHWND=0x%x p.childHWND=0x%x",
+				sc3 == fallbackSC, dcomp == nil, sawHWND, p.childHWND)
+		}
+		if cw.layered.Load() || cw.noRedirectionBitmap.Load() {
+			t.Fatalf("expected layered and noRedirectionBitmap cleared, got layered=%v noRedir=%v",
+				cw.layered.Load(), cw.noRedirectionBitmap.Load())
+		}
+	})
+
+	t.Run("recreation failure clears childHWND and invokes onFailLocked without calling CreateSwapChainForHwnd", func(t *testing.T) {
+		const oldHWND uintptr = 0x3003
+		cw := startFakeWindowLoop(t, oldHWND)
+		p := &windowsPresenter{childWin: cw, childHWND: oldHWND}
+
+		recreateLegacyChildHWNDFn = func(uintptr, uintptr, int, int, int, int, bool) uintptr {
+			return 0
+		}
+		createDirectCompositionSwapChainFn = func(*comObject, *comObject, uintptr, int, int) (*comObject, *dcompChildSurface, uint32, error) {
+			return nil, nil, 0, errors.New("dcomp unavailable")
+		}
+		calledCreateSC := false
+		createSwapChainForChildHWNDFn = func(*comObject, *comObject, uintptr, int, int, bool) (*comObject, uint32, uintptr, bool, error) {
+			calledCreateSC = true
+			return nil, 0, 0, false, errors.New("should not be called")
+		}
+		calledOnFail := false
+		_, _, _, _, _, err := p.createChildSwapChainLocked(newFakeTestCOMObject(t, nil, nil), newFakeTestCOMObject(t, nil, nil), 640, 360, false, nil, false, func() {
+			calledOnFail = true
+		})
+		if !errors.Is(err, ErrPresenterUnavailable) {
+			t.Fatalf("error = %v, want ErrPresenterUnavailable", err)
+		}
+		if calledCreateSC || !calledOnFail || p.childHWND != 0 {
+			t.Fatalf("failure state = (calledCreateSC=%v calledOnFail=%v childHWND=0x%x), want (false, true, 0)",
+				calledCreateSC, calledOnFail, p.childHWND)
+		}
+	})
+
+	t.Run("closing childWin with WS_EX_NOREDIRECTIONBITMAP returns 0 instead of stale HWND", func(t *testing.T) {
+		const oldHWND uintptr = 0x4004
+		cw := startFakeWindowLoop(t, oldHWND)
+		close(cw.closing)
+		p := &windowsPresenter{childWin: cw, childHWND: oldHWND}
+
+		createDirectCompositionSwapChainFn = func(*comObject, *comObject, uintptr, int, int) (*comObject, *dcompChildSurface, uint32, error) {
+			return nil, nil, 0, errors.New("dcomp unavailable")
+		}
+		calledCreateSC := false
+		createSwapChainForChildHWNDFn = func(*comObject, *comObject, uintptr, int, int, bool) (*comObject, uint32, uintptr, bool, error) {
+			calledCreateSC = true
+			return nil, 0, 0, false, errors.New("should not be called with stale WS_EX_NOREDIRECTIONBITMAP HWND")
+		}
+		calledOnFail := false
+		_, _, _, _, _, err := p.createChildSwapChainLocked(newFakeTestCOMObject(t, nil, nil), newFakeTestCOMObject(t, nil, nil), 640, 360, false, nil, false, func() {
+			calledOnFail = true
+		})
+		if !errors.Is(err, ErrPresenterUnavailable) {
+			t.Fatalf("error = %v, want ErrPresenterUnavailable", err)
+		}
+		if calledCreateSC || !calledOnFail || p.childHWND != 0 {
+			t.Fatalf("closing state = (calledCreateSC=%v calledOnFail=%v childHWND=0x%x), want (false, true, 0)",
+				calledCreateSC, calledOnFail, p.childHWND)
+		}
+	})
+}
+
+func TestChildPresenterWindowEnsureLegacyFallbackRecreatesNoRedirectionBitmapHWND(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	hInst, _, _ := procGetModuleHandleW.Call(0)
+	parentCls, err := windows.UTF16PtrFromString("DeskPeerTestLegacyFallbackParent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wc := wndClassExW{
+		CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+		LpfnWndProc:   procDefWindowProcW.Addr(),
+		HInstance:     hInst,
+		LpszClassName: parentCls,
+	}
+	_, _, _ = procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+
+	parentHWND, _, _ := procCreateWindowExW.Call(
+		0, uintptr(unsafe.Pointer(parentCls)), 0,
+		0, 0, 0, 400, 300, 0, 0, hInst, 0,
+	)
+	if parentHWND == 0 {
+		t.Skip("headless Windows environment cannot create Win32 HWND")
+	}
+	defer procDestroyWindow.Call(parentHWND)
+
+	cw, err := newChildPresenterWindow(parentHWND, 320, 200)
+	if err != nil {
+		t.Fatalf("newChildPresenterWindow: %v", err)
+	}
+	defer cw.Close()
+	if !cw.noRedirectionBitmap.Load() {
+		t.Skip("OS/kernel did not create child HWND with WS_EX_NOREDIRECTIONBITMAP")
+	}
+
+	cw.SetPos(12, 24, 200, 150)
+	cw.SetVisible(true)
+
+	oldHWND := cw.hwnd
+	oldEx, _, _ := procGetWindowLongPtrW.Call(oldHWND, gwlExStyleIndex())
+	if oldEx&wsExNoRedirectionBitmap == 0 {
+		t.Fatalf("oldHWND exStyle = 0x%x, expected WS_EX_NOREDIRECTIONBITMAP set", oldEx)
+	}
+	getThreadID := modUser32.NewProc("GetWindowThreadProcessId")
+	getWindowRect := modUser32.NewProc("GetWindowRect")
+	screenToClient := modUser32.NewProc("ScreenToClient")
+	type winRect struct{ Left, Top, Right, Bottom int32 }
+	oldTID, _, _ := getThreadID.Call(oldHWND, 0)
+
+	newHWND := cw.EnsureLegacyFallbackStyle()
+	if newHWND == 0 || newHWND == oldHWND {
+		t.Fatalf("EnsureLegacyFallbackStyle() = 0x%x (old=0x%x), want distinct non-zero HWND", newHWND, oldHWND)
+	}
+	if newTID, _, _ := getThreadID.Call(newHWND, 0); newTID != oldTID || newTID != cw.threadID {
+		t.Fatalf("newHWND threadID = %d, want same message-loop thread %d (cw.threadID=%d)", newTID, oldTID, cw.threadID)
+	}
+	if alive, _, _ := procIsWindow.Call(oldHWND); alive != 0 {
+		t.Fatalf("oldHWND 0x%x is still valid after recreation", oldHWND)
+	}
+	if alive, _, _ := procIsWindow.Call(newHWND); alive == 0 {
+		t.Fatalf("newHWND 0x%x is not a valid window", newHWND)
+	}
+	newEx, _, _ := procGetWindowLongPtrW.Call(newHWND, gwlExStyleIndex())
+	if newEx&(wsExNoRedirectionBitmap|wsExLayered) != 0 {
+		t.Fatalf("newHWND exStyle = 0x%x must omit WS_EX_NOREDIRECTIONBITMAP and WS_EX_LAYERED", newEx)
+	}
+	newStyle, _, _ := procGetWindowLongPtrW.Call(newHWND, gwlStyleIndex())
+	if newStyle&wsDisabled == 0 || newStyle&wsVisible == 0 {
+		t.Fatalf("newHWND style = 0x%x must preserve WS_VISIBLE and set WS_DISABLED", newStyle)
+	}
+	if gotParent, _, _ := procGetParent.Call(newHWND); gotParent != parentHWND {
+		t.Fatalf("newHWND parent = 0x%x, want 0x%x", gotParent, parentHWND)
+	}
+	var rc winRect
+	if ok, _, _ := getWindowRect.Call(newHWND, uintptr(unsafe.Pointer(&rc))); ok != 0 {
+		tl := winPoint{X: rc.Left, Y: rc.Top}
+		br := winPoint{X: rc.Right, Y: rc.Bottom}
+		_, _, _ = screenToClient.Call(parentHWND, uintptr(unsafe.Pointer(&tl)))
+		_, _, _ = screenToClient.Call(parentHWND, uintptr(unsafe.Pointer(&br)))
+		if tl.X != 12 || tl.Y != 24 || br.X-tl.X != 200 || br.Y-tl.Y != 150 {
+			t.Fatalf("newHWND bounds = (%d,%d %dx%d), want (12,24 200x150)", tl.X, tl.Y, br.X-tl.X, br.Y-tl.Y)
+		}
+	}
+	if cw.layered.Load() || cw.noRedirectionBitmap.Load() {
+		t.Fatalf("expected layered=false and noRedirectionBitmap=false after recreation")
+	}
+	if again := cw.EnsureLegacyFallbackStyle(); again != newHWND {
+		t.Fatalf("idempotent second EnsureLegacyFallbackStyle() = 0x%x, want 0x%x", again, newHWND)
+	}
 }

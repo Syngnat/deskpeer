@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.55
+
+### 中文
+
+- **修复**：修复桌面端新建远控会话默认关闭「本地光标」导致高延迟网络下鼠标明显不跟手的问题，恢复默认开启本地硬件光标并支持跨会话记住开关偏好。
+- **修复**：修复 Windows 被控端开启远端画面光标显示时，鼠标箭头周围出现纯黑方块的问题，确保远端光标透明边缘清晰还原。
+- **修复**：进一步消除 Windows 远控期间切出弹窗、打开端口转发或文件管理器、拖拽文件、调整窗口尺寸及静置等待时残留的单帧闪黑屏问题。
+
+#### 技术细节
+
+- 本地光标默认开启、持久化与无锁同步（`L-221`，`cmd/deskpeer/{local_prefs.go,session_start.go,session_controller.go,session_pointer.go,session_toolbar.go,ui_bridge_session.go}`）：`LocalUIPrefs` 新增 `ShowLocalCursor *bool`（缺省 `nil` 时默认 `true`），新建桌面会话默认开启 `HideRemoteCursor: true` + 0 ms 本地同步光标并在切换时落盘；`cs.showLocalCursor` 收敛为单一 `atomic.Bool`，消除双字段分裂并保持 `activePointerCursor()` 热路径零 `cs.mu` 锁。
+- Windows 零拷贝光标直通 Alpha 混合（`L-222`，`internal/media/{capture_d3d11_cursor_windows.go,capture_d3d11_cursor_policy.go,capture_d3d11_cursor_windows_test.go,capture_d3d11_windows.go,ffi_guid_windows_amd64.go,ffi_guid_windows_arm64.go}`）：在单流 `VideoProcessorBlt` 前备份光标区域桌面块，使用 D3D11 3D 管线 `SRC_ALPHA / INV_SRC_ALPHA` 混合直通 Alpha 光标并立即还原桌面块，彻底消除 `VideoProcessorSetStreamAlpha` 默认关闭导致的纯黑光标底块；`updatePointerTextureOnWorker` 在 `CreateVideoProcessorInputView` 失败时仍保留 `s.cursorTex`（支持回退仅 `SHADER_RESOURCE`），并仅在 `videoProcessorEnableStreamAlpha()` 返回 `true`（`amd64`）时允许双流回退（`arm64` 禁用无 Alpha 双流）。
+- Windows DirectComposition 去重定向位图、延后提交与排空隐藏栅栏（`L-223`，`internal/display/{presenter_hwnd_windows.go,presenter_com_windows.go,presenter_windows.go,presenter_d3d11_windows.go}`、`cmd/deskpeer/{video_presenter_bridge.go,video_presenter_compose.go,video_presenter_compose_windows.go,port_forward_manager.go,session_drag_drop.go,session_files.go,session_chrome_tooltip.go,session_video_rtp.go}`）：DirectComposition 子窗启用 `WS_EX_NOREDIRECTIONBITMAP` + 自定义 `WndProc`（拦截 `WM_ERASEBKGND` / `WM_NCHITTEST`），回退旧版 `CreateSwapChainForHwnd` 时在同一消息线程重建非 layered 子 HWND 并置顶 `HWND_TOP`（`wakeThread()` 改用原子 `hwndAtomic`）；首次建链与 `ResizeBuffers` 后延后 `IDCompositionDevice::Commit()` 至 `presentSwapChainLocked()` 完成 `Present` 之后；隐藏栅栏升级为最多 3 轮有界 `drainMyGoMainOnce -> DwmFlush`（`minWait=20ms` / `maxWait=80ms`）以排空 MyGo `presentLater` 队列；端口转发、拖拽悬停与文件管理器统一改为同步位图 + 延迟隐藏，引入 `uiPaintGen` 守护异步快捷键重绘与 `presentSeq` 防止旧帧覆写直出新帧。
+
+### English
+
+- **Fixed**: Restored default-on local hardware cursor for new desktop remote sessions (with persistent toggle preference), fixing sluggish pointer feel over higher-latency connections.
+- **Fixed**: Fixed solid black squares appearing around the remote mouse cursor on Windows hosts when rendering the cursor into the remote video stream.
+- **Fixed**: Eliminated remaining single-frame black flashes on Windows when opening modals, toggling File Manager or Port Forwarding, dragging files, resizing windows, or idling.
+
+#### Technical Details
+
+- Default-on persisted local cursor (`L-221`, `cmd/deskpeer/{local_prefs.go,session_start.go,session_controller.go,session_pointer.go,session_toolbar.go,ui_bridge_session.go}`): added `ShowLocalCursor *bool` to `LocalUIPrefs` (defaulting to `true` when unset) and persisted user toggles; unified `cs.showLocalCursor` into a single `atomic.Bool` so `localCursorEnabled()`, `currentVideoSettings()`, `ControlCursor`, and lock-free `activePointerCursor()` never diverge.
+- Windows D3D11 3D straight-alpha cursor compositing (`L-222`, `internal/media/{capture_d3d11_cursor_windows.go,capture_d3d11_cursor_policy.go,capture_d3d11_cursor_windows_test.go,capture_d3d11_windows.go,ffi_guid_windows_amd64.go,ffi_guid_windows_arm64.go}`): added a D3D11 3D `SRC_ALPHA / INV_SRC_ALPHA` cursor compositor with desktop-patch save/restore before single-stream `VideoProcessorBlt`, eliminating opaque black cursor backgrounds caused by disabled stream alpha; preserved `s.cursorTex` (with `SHADER_RESOURCE`-only fallback) when `CreateVideoProcessorInputView` fails and gated the 2-stream fallback on `videoProcessorEnableStreamAlpha() == true` (`amd64` enabled, `arm64` returns `false`), with Windows ABI struct-size tests.
+- Windows DirectComposition no-redirection-bitmap, deferred commit & drained hide barrier (`L-223`, `internal/display/{presenter_hwnd_windows.go,presenter_com_windows.go,presenter_windows.go,presenter_d3d11_windows.go}`, `cmd/deskpeer/{video_presenter_bridge.go,video_presenter_compose.go,video_presenter_compose_windows.go,port_forward_manager.go,session_drag_drop.go,session_files.go,session_chrome_tooltip.go,session_video_rtp.go}`): enabled `WS_EX_NOREDIRECTIONBITMAP` with custom `WndProc` (`WM_ERASEBKGND`/`WM_NCHITTEST`) and safe same-thread HWND recreation + `HWND_TOP` ordering when falling back to `CreateSwapChainForHwnd` (atomic `hwndAtomic` in `wakeThread()`); deferred `IDCompositionDevice::Commit()` until `presentSwapChainLocked()` completes `Present`; upgraded the hide barrier to bounded multi-round `drainMyGoMainOnce -> DwmFlush` (`20–80ms`) to flush MyGo `presentLater`; routed Port Forward, drag-over, and File Manager through bitmap sync + deferred hide with `uiPaintGen` repaint guards and monotonic `presentSeq` anti-stale protection.
+
 ## 0.1.54
 
 ### 中文
