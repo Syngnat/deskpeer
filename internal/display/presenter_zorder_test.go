@@ -21,20 +21,49 @@ func TestPlatformPresenterZOrderContracts(t *testing.T) {
 	if !strings.Contains(darwinText, "layer.maximumDrawableCount = 2;") {
 		t.Fatal("presenter_darwin_cgo.m must set CAMetalLayer.maximumDrawableCount = 2 to avoid holding an extra 4K IOSurface")
 	}
+	for _, want := range []string{
+		"layer.presentsWithTransaction = YES;",
+		"[cmdBuf waitUntilScheduled];",
+		"[drawable present];",
+		"if (showInTx != 0)",
+		"layer.hidden = NO;",
+		"layer.presentsWithTransaction = NO;",
+		"if (geomAppliedEarly && oldW > 0 && oldH > 0)",
+		"if (onMain && layer.presentsWithTransaction)",
+	} {
+		if !strings.Contains(darwinText, want) {
+			t.Fatalf("presenter_darwin_cgo.m missing %s for atomic macOS prime/resize/rollback presentation", want)
+		}
+	}
+	darwinGoSrc, err := os.ReadFile("presenter_darwin.go")
+	if err != nil {
+		t.Fatalf("read presenter_darwin.go: %v", err)
+	}
+	for _, want := range []string{
+		"pendingGeom",
+		"PrimeAndShowSurface(",
+		"boundsChanged || (p.pendingGeom && !p.visible)",
+	} {
+		if !strings.Contains(string(darwinGoSrc), want) {
+			t.Fatalf("presenter_darwin.go missing %s for macOS deferred viewport and atomic prime-and-show", want)
+		}
+	}
 	for _, fn := range []string{
 		"\nvoid *deskpeer_display_create(",
 		"\nint deskpeer_display_set_viewport(",
 		"\nvoid deskpeer_display_set_visible(",
 		"\nint deskpeer_display_set_stage_hole(",
 		"\nint deskpeer_display_present_cvpixelbuffer(",
+		"\nint deskpeer_display_present_cvpixelbuffer_sync(",
 		"\nint deskpeer_display_present_bgra(",
+		"\nint deskpeer_display_present_bgra_sync(",
 		"\nvoid deskpeer_display_destroy(",
 	} {
 		idx := strings.Index(darwinText, fn)
 		if idx < 0 {
 			t.Fatalf("presenter_darwin_cgo.m missing expected entry point definition %q", strings.TrimSpace(fn))
 		}
-		window := darwinText[idx:min(len(darwinText), idx+600)]
+		window := darwinText[idx:min(len(darwinText), idx+800)]
 		if !strings.Contains(window, "@autoreleasepool") {
 			t.Fatalf("presenter_darwin_cgo.m entry point %q must wrap its body in @autoreleasepool for non-RunLoop Go worker threads", strings.TrimSpace(fn))
 		}

@@ -104,6 +104,10 @@ int deskpeer_display_has_avsamplebuffer_layer(void) {
 	return NSClassFromString(@"AVSampleBufferDisplayLayer") != nil ? 1 : 0;
 }
 
+int deskpeer_display_is_main_thread(void) {
+	return [NSThread isMainThread] ? 1 : 0;
+}
+
 // deskpeer_update_stage_hole_mask rebuilds the even-odd mask that keeps the
 // video layer opaque everywhere except a capsule-shaped cut-out. MyGo draws
 // the collapsed fullscreen pull handle on the surface *below* this layer, so
@@ -394,9 +398,13 @@ int deskpeer_display_set_stage_hole(void *handle, int x, int y, int w, int h) {
 	}
 }
 
-static int deskpeer_encode_and_present(
+static int deskpeer_encode_and_present_ex(
 	DeskPeerMetalPresenter *p, id<MTLTexture> tex0, id<MTLTexture> tex1, BOOL biplanar,
-	const DeskPeerUniforms *u, void (^onComplete)(void)
+	const DeskPeerUniforms *u,
+	int applyGeom, int geomX, int geomY, int geomW, int geomH,
+	int syncTx,
+	int showInTx,
+	void (^onComplete)(void)
 ) {
 	@autoreleasepool {
 		[p.layerLock lock];
@@ -406,14 +414,54 @@ static int deskpeer_encode_and_present(
 			if (onComplete) onComplete();
 			return -9;
 		}
+		BOOL onMain = [NSThread isMainThread];
+		BOOL wantGeom = (applyGeom != 0 && geomW > 0 && geomH > 0);
+		BOOL useTransaction = ((syncTx != 0 || showInTx != 0) && onMain);
+		int oldX = p.vpX, oldY = p.vpY, oldW = p.vpW, oldH = p.vpH;
+		BOOL geomAppliedEarly = NO;
+
+		if (useTransaction) {
+			[CATransaction begin];
+			[CATransaction setDisableActions:YES];
+			if (wantGeom) {
+				deskpeer_apply_layer_geometry(p, geomX, geomY, geomW, geomH);
+				geomAppliedEarly = YES;
+			}
+			layer.presentsWithTransaction = YES;
+		} else {
+			if (wantGeom && onMain) {
+				deskpeer_apply_layer_geometry(p, geomX, geomY, geomW, geomH);
+				geomAppliedEarly = YES;
+			}
+			if (onMain && layer.presentsWithTransaction) {
+				[CATransaction begin];
+				[CATransaction setDisableActions:YES];
+				layer.presentsWithTransaction = NO;
+				[CATransaction commit];
+			}
+		}
+
+		void (^abortPresent)(void) = ^{
+			if (useTransaction) {
+				if (geomAppliedEarly && oldW > 0 && oldH > 0) {
+					deskpeer_apply_layer_geometry(p, oldX, oldY, oldW, oldH);
+				}
+				layer.presentsWithTransaction = NO;
+				[CATransaction commit];
+			} else if (geomAppliedEarly && onMain && oldW > 0 && oldH > 0) {
+				deskpeer_apply_layer_geometry(p, oldX, oldY, oldW, oldH);
+			}
+			if (onComplete) onComplete();
+		};
+
 		CGSize dSize = layer.drawableSize;
 		if (dSize.width <= 0.0 || dSize.height <= 0.0) {
-			if (onComplete) onComplete();
+			abortPresent();
 			return -10;
 		}
 		id<CAMetalDrawable> drawable = [layer nextDrawable];
 		if (!drawable) {
-			if (onComplete) onComplete();
+			abortPresent();
 			return -10;
 		}
 		MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -424,7 +472,7 @@ static int deskpeer_encode_and_present(
 
 		id<MTLCommandBuffer> cmdBuf = [p.cmdQueue commandBuffer];
 		if (!cmdBuf) {
-			if (onComplete) onComplete();
+			abortPresent();
 			return -11;
 		}
 		id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:rpd];
@@ -439,13 +487,54 @@ static int deskpeer_encode_and_present(
 		[enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
 		[enc endEncoding];
 
-		[cmdBuf presentDrawable:drawable];
 		if (onComplete) {
 			[cmdBuf addCompletedHandler:^(__unused id<MTLCommandBuffer> cb) {
 				onComplete();
 			}];
 		}
+		if (useTransaction) {
+			[cmdBuf commit];
+			[cmdBuf waitUntilScheduled];
+			[drawable present];
+			if (showInTx != 0) {
+				layer.zPosition = DESKPEER_METAL_LAYER_ZPOSITION;
+				layer.hidden = NO;
+			}
+			[CATransaction commit];
+			// Reset presentsWithTransaction inside its own explicit transaction
+			// so the change commits immediately instead of lingering in the
+			// AppKit RunLoop's implicit transaction when background frames arrive.
+			[CATransaction begin];
+			[CATransaction setDisableActions:YES];
+			layer.presentsWithTransaction = NO;
+			[CATransaction commit];
+			if (wantGeom) {
+				p.vpX = geomX;
+				p.vpY = geomY;
+				p.vpW = geomW;
+				p.vpH = geomH;
+			}
+			return 0;
+		}
+		[cmdBuf presentDrawable:drawable];
 		[cmdBuf commit];
+		if (syncTx != 0 || showInTx != 0) {
+			[cmdBuf waitUntilCompleted];
+		}
+		if (wantGeom) {
+			p.vpX = geomX;
+			p.vpY = geomY;
+			p.vpW = geomW;
+			p.vpH = geomH;
+			if (!geomAppliedEarly) {
+				dispatch_async(dispatch_get_main_queue(), ^{
+					deskpeer_apply_layer_geometry(p, geomX, geomY, geomW, geomH);
+				});
+			}
+		}
+		if (showInTx != 0) {
+			deskpeer_display_set_visible((__bridge void *)p, 1);
+		}
 		return 0;
 	}
 }
@@ -542,10 +631,14 @@ static int deskpeer_bind_cvpixelbuffer_textures(
 	}
 }
 
-int deskpeer_display_present_cvpixelbuffer(
+int deskpeer_display_present_cvpixelbuffer_sync(
 	void *handle, uintptr_t pbHandle,
+	int vpW, int vpH,
 	int srcX, int srcY, int srcCropW, int srcCropH,
-	int dstX, int dstY, int dstW, int dstH, float sharpen
+	int dstX, int dstY, int dstW, int dstH, float sharpen,
+	int applyGeom, int geomX, int geomY, int geomW, int geomH,
+	int syncTx,
+	int showInTx
 ) {
 	if (!handle || pbHandle == 0) return -1;
 	// Go worker M threads have no AppKit RunLoop or outer autorelease pool;
@@ -565,18 +658,37 @@ int deskpeer_display_present_cvpixelbuffer(
 			return bindRC;
 		}
 		CFRetain(pb);
+		int uW = vpW > 0 ? vpW : ((applyGeom && geomW > 0) ? geomW : p.vpW);
+		int uH = vpH > 0 ? vpH : ((applyGeom && geomH > 0) ? geomH : p.vpH);
 		DeskPeerUniforms u;
-		deskpeer_fill_uniforms(&u, p.vpW, p.vpH, srcW, srcH, srcX, srcY, srcCropW, srcCropH, dstX, dstY, dstW, dstH, sharpen, isFull, isBT601);
-		return deskpeer_encode_and_present(p, tex0, tex1, biplanar, &u, ^{
+		deskpeer_fill_uniforms(&u, uW, uH, srcW, srcH, srcX, srcY, srcCropW, srcCropH, dstX, dstY, dstW, dstH, sharpen, isFull, isBT601);
+		return deskpeer_encode_and_present_ex(p, tex0, tex1, biplanar, &u, applyGeom, geomX, geomY, geomW, geomH, syncTx, showInTx, ^{
 			CFRelease(pb);
 		});
 	}
 }
 
-int deskpeer_display_present_bgra(
-	void *handle, const uint8_t *pixels, int stride, int srcW, int srcH,
+int deskpeer_display_present_cvpixelbuffer(
+	void *handle, uintptr_t pbHandle,
 	int srcX, int srcY, int srcCropW, int srcCropH,
 	int dstX, int dstY, int dstW, int dstH, float sharpen
+) {
+	@autoreleasepool {
+		return deskpeer_display_present_cvpixelbuffer_sync(
+			handle, pbHandle, 0, 0, srcX, srcY, srcCropW, srcCropH, dstX, dstY, dstW, dstH, sharpen,
+			0, 0, 0, 0, 0, 0, 0
+		);
+	}
+}
+
+int deskpeer_display_present_bgra_sync(
+	void *handle, const uint8_t *pixels, int stride, int srcW, int srcH,
+	int vpW, int vpH,
+	int srcX, int srcY, int srcCropW, int srcCropH,
+	int dstX, int dstY, int dstW, int dstH, float sharpen,
+	int applyGeom, int geomX, int geomY, int geomW, int geomH,
+	int syncTx,
+	int showInTx
 ) {
 	if (!handle || !pixels || srcW <= 0 || srcH <= 0 || stride < srcW * 4) return -1;
 	@autoreleasepool {
@@ -587,11 +699,26 @@ int deskpeer_display_present_bgra(
 
 		[uploadTex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)srcW, (NSUInteger)srcH) mipmapLevel:0 withBytes:pixels bytesPerRow:(NSUInteger)stride];
 
+		int uW = vpW > 0 ? vpW : ((applyGeom && geomW > 0) ? geomW : p.vpW);
+		int uH = vpH > 0 ? vpH : ((applyGeom && geomH > 0) ? geomH : p.vpH);
 		DeskPeerUniforms u;
-		deskpeer_fill_uniforms(&u, p.vpW, p.vpH, srcW, srcH, srcX, srcY, srcCropW, srcCropH, dstX, dstY, dstW, dstH, sharpen, 1, 0);
-		return deskpeer_encode_and_present(p, uploadTex, nil, NO, &u, ^{
+		deskpeer_fill_uniforms(&u, uW, uH, srcW, srcH, srcX, srcY, srcCropW, srcCropH, dstX, dstY, dstW, dstH, sharpen, 1, 0);
+		return deskpeer_encode_and_present_ex(p, uploadTex, nil, NO, &u, applyGeom, geomX, geomY, geomW, geomH, syncTx, showInTx, ^{
 			[p releaseUploadSlot:slot];
 		});
+	}
+}
+
+int deskpeer_display_present_bgra(
+	void *handle, const uint8_t *pixels, int stride, int srcW, int srcH,
+	int srcX, int srcY, int srcCropW, int srcCropH,
+	int dstX, int dstY, int dstW, int dstH, float sharpen
+) {
+	@autoreleasepool {
+		return deskpeer_display_present_bgra_sync(
+			handle, pixels, stride, srcW, srcH, 0, 0, srcX, srcY, srcCropW, srcCropH, dstX, dstY, dstW, dstH, sharpen,
+			0, 0, 0, 0, 0, 0, 0
+		);
 	}
 }
 
@@ -874,5 +1001,88 @@ int deskpeer_display_probe_present_memory_for_test(
 		CFRelease(pb);
 		deskpeer_display_destroy(handle);
 		return 0;
+	}
+}
+
+int deskpeer_display_probe_atomic_prime_and_resize_for_test(
+	int *primeRCOut,
+	int *hiddenAfterPrimeShowOut,
+	int *resizeRCOut,
+	int *finalDrawableWOut,
+	int *finalDrawableHOut,
+	int *syncFlagAfterOut
+) {
+	if (![NSThread isMainThread]) {
+		return -100;
+	}
+	@autoreleasepool {
+		NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 320, 180)];
+		[content setWantsLayer:YES];
+		int errCode = 0;
+		void *handle = deskpeer_display_create((uintptr_t)(__bridge void *)content, 320, 180, 1, &errCode);
+		if (!handle) {
+			return errCode != 0 ? errCode : -101;
+		}
+		CAMetalLayer *found = nil;
+		for (CALayer *sub in content.layer.sublayers) {
+			if ([sub isKindOfClass:[CAMetalLayer class]]) {
+				found = (CAMetalLayer *)sub;
+				break;
+			}
+		}
+		if (!found) {
+			deskpeer_display_destroy(handle);
+			return -102;
+		}
+
+		uint8_t bgra[64 * 64 * 4];
+		memset(bgra, 0x90, sizeof(bgra));
+
+		// 1. PrimeAndShow while hidden: presents drawable AND flips hidden=NO
+		// inside the exact same CATransaction (no separate SetVisible call).
+		int primeRC = deskpeer_display_present_bgra_sync(
+			handle, bgra, 64 * 4, 64, 64,
+			320, 180,
+			0, 0, 64, 64, 0, 0, 320, 180, 0.0f,
+			0, 0, 0, 0, 0, 1, 1
+		);
+		int hiddenAfterPrime = found.hidden ? 1 : 0;
+
+		// 2. Atomic deferred-geometry resize + present in one CATransaction.
+		int resizeRC = deskpeer_display_present_bgra_sync(
+			handle, bgra, 64 * 4, 64, 64,
+			200, 180,
+			0, 0, 64, 64, 0, 0, 200, 180, 0.0f,
+			1, 0, 0, 200, 180, 1, 0
+		);
+
+		if (primeRCOut) *primeRCOut = primeRC;
+		if (hiddenAfterPrimeShowOut) *hiddenAfterPrimeShowOut = hiddenAfterPrime;
+		if (resizeRCOut) *resizeRCOut = resizeRC;
+		if (finalDrawableWOut) *finalDrawableWOut = (int)llround(found.drawableSize.width);
+		if (finalDrawableHOut) *finalDrawableHOut = (int)llround(found.drawableSize.height);
+		if (syncFlagAfterOut) *syncFlagAfterOut = found.presentsWithTransaction ? 1 : 0;
+
+		deskpeer_display_destroy(handle);
+		return 0;
+	}
+}
+
+uintptr_t deskpeer_display_new_test_nsview_for_test(int w, int h) {
+	if (![NSThread isMainThread] || w <= 0 || h <= 0) {
+		return 0;
+	}
+	@autoreleasepool {
+		NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, (CGFloat)w, (CGFloat)h)];
+		[view setWantsLayer:YES];
+		return (uintptr_t)(__bridge_retained void *)view;
+	}
+}
+
+void deskpeer_display_release_test_nsview_for_test(uintptr_t viewHandle) {
+	if (viewHandle == 0) return;
+	@autoreleasepool {
+		NSView *view = (__bridge_transfer NSView *)(void *)viewHandle;
+		(void)view;
 	}
 }

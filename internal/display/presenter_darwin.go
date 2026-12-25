@@ -29,6 +29,13 @@ type darwinPresenter struct {
 	visible     bool
 	vrr         bool
 	vp          ViewportState
+	appliedW    int
+	appliedH    int
+	pendingGeom bool
+	pendingX    int
+	pendingY    int
+	pendingW    int
+	pendingH    int
 	rgbaScratch []byte
 	stats       PresenterStats
 }
@@ -74,6 +81,7 @@ func (p *darwinPresenter) Init(nativeHandle uintptr, w, h int, vrr bool) error {
 	p.visible = false
 	p.vrr = vrr
 	p.vp = ViewportState{W: w, H: h, Mode: ScaleModeFit}
+	p.appliedW, p.appliedH = w, h
 	p.stats = PresenterStats{
 		Backend:    "metal-cametallayer",
 		VRREnabled: vrr,
@@ -93,14 +101,28 @@ func (p *darwinPresenter) SetViewport(x, y, w, h int, mode ScaleMode, panX, panY
 	if !p.initialized || p.handle == nil {
 		return ErrPresenterNotInitialized
 	}
+	boundsChanged := p.vp.X != x || p.vp.Y != y || p.vp.W != w || p.vp.H != h
+	sizeChanged := p.vp.W != w || p.vp.H != h
 	p.vp = ViewportState{
 		X: x, Y: y, W: w, H: h,
 		Mode: mode,
 		PanX: clamp01(panX),
 		PanY: clamp01(panY),
 	}
-	if rc := C.deskpeer_display_set_viewport(p.handle, C.int(x), C.int(y), C.int(w), C.int(h)); rc != 0 {
-		return fmt.Errorf("Metal SetViewport failed (rc=%d)", int(rc))
+	if boundsChanged || (p.pendingGeom && !p.visible) {
+		if (sizeChanged || p.pendingGeom) && p.visible {
+			// Defer CAMetalLayer frame + drawableSize mutation until PresentSurface
+			// commits a matching drawable atomically inside the same CATransaction,
+			// eliminating stretched or cleared frames during drawer/window resizes.
+			p.pendingGeom = true
+			p.pendingX, p.pendingY, p.pendingW, p.pendingH = x, y, w, h
+			return nil
+		}
+		if rc := C.deskpeer_display_set_viewport(p.handle, C.int(x), C.int(y), C.int(w), C.int(h)); rc != 0 {
+			return fmt.Errorf("Metal SetViewport failed (rc=%d)", int(rc))
+		}
+		p.pendingGeom = false
+		p.appliedW, p.appliedH = w, h
 	}
 	return nil
 }
@@ -112,11 +134,25 @@ func (p *darwinPresenter) SetVisible(visible bool) {
 		return
 	}
 	p.visible = visible
+	if visible && p.pendingGeom {
+		if rc := C.deskpeer_display_set_viewport(p.handle, C.int(p.pendingX), C.int(p.pendingY), C.int(p.pendingW), C.int(p.pendingH)); rc == 0 {
+			p.appliedW, p.appliedH = p.pendingW, p.pendingH
+			p.pendingGeom = false
+		}
+	}
 	vis := C.int(0)
 	if visible {
 		vis = 1
 	}
 	C.deskpeer_display_set_visible(p.handle, vis)
+	if !visible && p.pendingGeom {
+		// Layer is now hidden: flush deferred resize immediately so any future
+		// off-main-thread PrimeSurface renders at the up-to-date drawableSize.
+		if rc := C.deskpeer_display_set_viewport(p.handle, C.int(p.pendingX), C.int(p.pendingY), C.int(p.pendingW), C.int(p.pendingH)); rc == 0 {
+			p.appliedW, p.appliedH = p.pendingW, p.pendingH
+			p.pendingGeom = false
+		}
+	}
 }
 
 // SetStageHole punches a transparent capsule-shaped rectangle through the
@@ -132,16 +168,23 @@ func (p *darwinPresenter) SetStageHole(x, y, w, h int) {
 }
 
 func (p *darwinPresenter) PresentSurface(ctx context.Context, surface media.DecodedSurface) error {
-	return p.presentSurface(ctx, surface, false)
+	return p.presentSurface(ctx, surface, false, false)
 }
 
 // PrimeSurface renders surface into the Metal layer while hidden so the next
 // SetVisible(true) reveals the live frame without flashing a stale buffer.
 func (p *darwinPresenter) PrimeSurface(ctx context.Context, surface media.DecodedSurface) error {
-	return p.presentSurface(ctx, surface, true)
+	return p.presentSurface(ctx, surface, true, false)
 }
 
-func (p *darwinPresenter) presentSurface(ctx context.Context, surface media.DecodedSurface, allowHidden bool) error {
+// PrimeAndShowSurface renders surface into the Metal layer and flips
+// layer.hidden = NO inside the same CATransaction so WindowServer reveals the
+// fresh frame atomically with zero inter-transaction gap.
+func (p *darwinPresenter) PrimeAndShowSurface(ctx context.Context, surface media.DecodedSurface) error {
+	return p.presentSurface(ctx, surface, true, true)
+}
+
+func (p *darwinPresenter) presentSurface(ctx context.Context, surface media.DecodedSurface, allowHidden, showInTx bool) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -169,18 +212,49 @@ func (p *darwinPresenter) presentSurface(ctx context.Context, surface media.Deco
 		return nil
 	}
 
-	srcRect, dstRect := computeBlitRects(w, h, p.vp.W, p.vp.H, p.vp.Mode, p.vp.PanX, p.vp.PanY)
+	applyGeom := p.pendingGeom && C.deskpeer_display_is_main_thread() != 0
+	gx, gy, gw, gh := p.pendingX, p.pendingY, p.pendingW, p.pendingH
+	blitW, blitH := p.vp.W, p.vp.H
+	if p.pendingGeom && !applyGeom && p.appliedW > 0 && p.appliedH > 0 {
+		// Background fast-path arrived between main-thread SetViewport and
+		// main-thread PresentSurface: keep rendering at the live layer size and
+		// leave pendingGeom intact for the imminent atomic main-thread commit.
+		blitW, blitH = p.appliedW, p.appliedH
+	}
+	srcRect, dstRect := computeBlitRects(w, h, blitW, blitH, p.vp.Mode, p.vp.PanX, p.vp.PanY)
 	sharpen := metalSharpenStrength(srcRect.W, srcRect.H, dstRect.W, dstRect.H)
+	syncTx := allowHidden || applyGeom || showInTx
+	applyGeomInt, syncTxInt, showInTxInt := C.int(0), C.int(0), C.int(0)
+	if applyGeom {
+		applyGeomInt = 1
+	}
+	if syncTx {
+		syncTxInt = 1
+	}
+	if showInTx {
+		showInTxInt = 1
+	}
 
 	if tex := surface.TextureHandle(); tex != 0 {
-		rc := C.deskpeer_display_present_cvpixelbuffer(
+		rc := C.deskpeer_display_present_cvpixelbuffer_sync(
 			p.handle,
 			C.uintptr_t(tex),
+			C.int(blitW), C.int(blitH),
 			C.int(srcRect.X), C.int(srcRect.Y), C.int(srcRect.W), C.int(srcRect.H),
 			C.int(dstRect.X), C.int(dstRect.Y), C.int(dstRect.W), C.int(dstRect.H),
 			C.float(sharpen),
+			applyGeomInt, C.int(gx), C.int(gy), C.int(gw), C.int(gh),
+			syncTxInt,
+			showInTxInt,
 		)
 		if rc == 0 {
+			if applyGeom {
+				p.appliedW, p.appliedH = gw, gh
+				p.pendingGeom = false
+			}
+			if showInTx {
+				p.visible = true
+			}
 			p.stats.ZeroCopyFrames++
 			p.stats.PresentedFrames++
 			return nil
@@ -194,18 +268,25 @@ func (p *darwinPresenter) presentSurface(ctx context.Context, surface media.Deco
 	}
 	switch surface.Format() {
 	case media.PixelFormatBGRA:
-		if err := p.presentBGRALocked(planes[0], strides[0], w, h, srcRect, dstRect, sharpen); err != nil {
+		if err := p.presentBGRASyncLocked(planes[0], strides[0], w, h, blitW, blitH, srcRect, dstRect, sharpen, applyGeom, gx, gy, gw, gh, syncTx, showInTx); err != nil {
 			p.stats.DroppedFrames++
 			return err
 		}
 	case media.PixelFormatRGBA:
-		if err := p.presentRGBALocked(planes[0], strides[0], w, h, srcRect, dstRect, sharpen); err != nil {
+		if err := p.presentRGBASyncLocked(planes[0], strides[0], w, h, blitW, blitH, srcRect, dstRect, sharpen, applyGeom, gx, gy, gw, gh, syncTx, showInTx); err != nil {
 			p.stats.DroppedFrames++
 			return err
 		}
 	default:
 		p.stats.DroppedFrames++
 		return fmt.Errorf("unsupported CPU surface format %s", surface.Format())
+	}
+	if applyGeom {
+		p.appliedW, p.appliedH = gw, gh
+		p.pendingGeom = false
+	}
+	if showInTx {
+		p.visible = true
 	}
 	p.stats.FallbackFrames++
 	p.stats.PresentedFrames++
@@ -236,11 +317,21 @@ func (p *darwinPresenter) PresentBGRA(ctx context.Context, pixels []byte, stride
 		p.stats.DroppedFrames++
 		return nil
 	}
-	srcRect, dstRect := computeBlitRects(w, h, p.vp.W, p.vp.H, p.vp.Mode, p.vp.PanX, p.vp.PanY)
+	applyGeom := p.pendingGeom && C.deskpeer_display_is_main_thread() != 0
+	gx, gy, gw, gh := p.pendingX, p.pendingY, p.pendingW, p.pendingH
+	blitW, blitH := p.vp.W, p.vp.H
+	if p.pendingGeom && !applyGeom && p.appliedW > 0 && p.appliedH > 0 {
+		blitW, blitH = p.appliedW, p.appliedH
+	}
+	srcRect, dstRect := computeBlitRects(w, h, blitW, blitH, p.vp.Mode, p.vp.PanX, p.vp.PanY)
 	sharpen := metalSharpenStrength(srcRect.W, srcRect.H, dstRect.W, dstRect.H)
-	if err := p.presentBGRALocked(pixels, stride, w, h, srcRect, dstRect, sharpen); err != nil {
+	if err := p.presentBGRASyncLocked(pixels, stride, w, h, blitW, blitH, srcRect, dstRect, sharpen, applyGeom, gx, gy, gw, gh, applyGeom, false); err != nil {
 		p.stats.DroppedFrames++
 		return err
+	}
+	if applyGeom {
+		p.appliedW, p.appliedH = gw, gh
+		p.pendingGeom = false
 	}
 	p.stats.FallbackFrames++
 	p.stats.PresentedFrames++
@@ -263,6 +354,7 @@ func (p *darwinPresenter) Close() error {
 	}
 	p.closed = true
 	p.visible = false
+	p.pendingGeom = false
 	if p.handle != nil {
 		C.deskpeer_display_destroy(p.handle)
 		p.handle = nil
@@ -270,18 +362,32 @@ func (p *darwinPresenter) Close() error {
 	return nil
 }
 
-func (p *darwinPresenter) presentBGRALocked(pixels []byte, stride, w, h int, srcRect, dstRect rectI, sharpen float32) error {
+func (p *darwinPresenter) presentBGRASyncLocked(pixels []byte, stride, w, h, vpW, vpH int, srcRect, dstRect rectI, sharpen float32, applyGeom bool, gx, gy, gw, gh int, syncTx, showInTx bool) error {
 	if err := validateBGRAFrame(pixels, stride, w, h); err != nil {
 		return err
 	}
-	rc := C.deskpeer_display_present_bgra(
+	applyGeomInt, syncTxInt, showInTxInt := C.int(0), C.int(0), C.int(0)
+	if applyGeom {
+		applyGeomInt = 1
+	}
+	if syncTx {
+		syncTxInt = 1
+	}
+	if showInTx {
+		showInTxInt = 1
+	}
+	rc := C.deskpeer_display_present_bgra_sync(
 		p.handle,
 		(*C.uint8_t)(unsafe.Pointer(&pixels[0])),
 		C.int(stride),
 		C.int(w), C.int(h),
+		C.int(vpW), C.int(vpH),
 		C.int(srcRect.X), C.int(srcRect.Y), C.int(srcRect.W), C.int(srcRect.H),
 		C.int(dstRect.X), C.int(dstRect.Y), C.int(dstRect.W), C.int(dstRect.H),
 		C.float(sharpen),
+		applyGeomInt, C.int(gx), C.int(gy), C.int(gw), C.int(gh),
+		syncTxInt,
+		showInTxInt,
 	)
 	if rc != 0 {
 		return fmt.Errorf("Metal PresentBGRA failed (rc=%d)", int(rc))
@@ -289,7 +395,7 @@ func (p *darwinPresenter) presentBGRALocked(pixels []byte, stride, w, h int, src
 	return nil
 }
 
-func (p *darwinPresenter) presentRGBALocked(pixels []byte, stride, w, h int, srcRect, dstRect rectI, sharpen float32) error {
+func (p *darwinPresenter) presentRGBASyncLocked(pixels []byte, stride, w, h, vpW, vpH int, srcRect, dstRect rectI, sharpen float32, applyGeom bool, gx, gy, gw, gh int, syncTx, showInTx bool) error {
 	if stride < w*4 || len(pixels) < stride*(h-1)+w*4 {
 		return errors.New("RGBA pixel buffer too small")
 	}
@@ -308,7 +414,7 @@ func (p *darwinPresenter) presentRGBALocked(pixels []byte, stride, w, h int, src
 			dstRow[x+3] = srcRow[x+3]
 		}
 	}
-	return p.presentBGRALocked(buf, w*4, w, h, srcRect, dstRect, sharpen)
+	return p.presentBGRASyncLocked(buf, w*4, w, h, vpW, vpH, srcRect, dstRect, sharpen, applyGeom, gx, gy, gw, gh, syncTx, showInTx)
 }
 
 func metalSharpenStrength(srcW, srcH, dstW, dstH int) float32 {
@@ -346,4 +452,25 @@ func probeDarwinPresenterMemoryForTest(cvIters, bgraIters int) (rc, maxDrawables
 		&cEscapedBytes,
 	))
 	return rc, int(cMaxDrawables), int(cCVPres), int(cBGRAPres), int64(cDeltaBlocks), int64(cDeltaBytes), int64(cEscapedBytes)
+}
+
+func probeDarwinPresenterAtomicPrimeAndResizeForTest() (rc, primeRC int, hiddenAfterPrimeShow bool, resizeRC, finalDrawableW, finalDrawableH int, syncFlagAfter bool) {
+	var cPrimeRC, cHiddenAfterPrime, cResizeRC, cFinalW, cFinalH, cSyncAfter C.int
+	rc = int(C.deskpeer_display_probe_atomic_prime_and_resize_for_test(
+		&cPrimeRC,
+		&cHiddenAfterPrime,
+		&cResizeRC,
+		&cFinalW,
+		&cFinalH,
+		&cSyncAfter,
+	))
+	return rc, int(cPrimeRC), cHiddenAfterPrime != 0, int(cResizeRC), int(cFinalW), int(cFinalH), cSyncAfter != 0
+}
+
+func newDarwinTestNSViewForTest(w, h int) uintptr {
+	return uintptr(C.deskpeer_display_new_test_nsview_for_test(C.int(w), C.int(h)))
+}
+
+func releaseDarwinTestNSViewForTest(handle uintptr) {
+	C.deskpeer_display_release_test_nsview_for_test(C.uintptr_t(handle))
 }
