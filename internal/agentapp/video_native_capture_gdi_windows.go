@@ -22,12 +22,14 @@ import (
 )
 
 const (
-	gdiSRCCOPY        = 0x00CC0020
-	gdiDIBRGBColors   = 0
-	gdiCursorShowing  = 0x00000001
-	gdiDINormal       = 0x0003
-	gdiDICompat       = 0x0004
-	gdiUOIDesktopName = 2
+	gdiSRCCOPY          = 0x00CC0020
+	gdiDIBRGBColors     = 0
+	gdiCursorShowing    = 0x00000001
+	gdiCursorSuppressed = 0x00000002
+	gdiIDCArrow         = 32512
+	gdiDINormal         = 0x0003
+	gdiDICompat         = 0x0004
+	gdiUOIDesktopName   = 2
 )
 
 var (
@@ -37,6 +39,7 @@ var (
 	procGDIReleaseDC        = gdiUser32DLL.NewProc("ReleaseDC")
 	procGDIGetCursorInfo    = gdiUser32DLL.NewProc("GetCursorInfo")
 	procGDIGetIconInfo      = gdiUser32DLL.NewProc("GetIconInfo")
+	procGDILoadCursorW      = gdiUser32DLL.NewProc("LoadCursorW")
 	procGDIDrawIconEx       = gdiUser32DLL.NewProc("DrawIconEx")
 	procGDIOpenInputDesktop = gdiUser32DLL.NewProc("OpenInputDesktop")
 	procGDIGetThreadDesktop = gdiUser32DLL.NewProc("GetThreadDesktop")
@@ -94,10 +97,10 @@ type gdiCaptureReq struct {
 }
 
 type gdiCaptureStream struct {
-	bounds     image.Rectangle
-	srcW       int
-	srcH       int
-	hideCursor bool
+	bounds           image.Rectangle
+	srcW             int
+	srcH             int
+	hideCursorAtomic atomic.Bool
 	desktop    string
 
 	mu         sync.Mutex
@@ -126,11 +129,11 @@ func startGDICaptureStream(monitor capture.Monitor, hideCursor bool) (*gdiCaptur
 		bounds:     monitor.Bounds,
 		srcW:       w,
 		srcH:       h,
-		hideCursor: hideCursor,
 		reqCh:      make(chan *gdiCaptureReq),
 		closeCh:    make(chan struct{}),
 		workerDone: make(chan struct{}),
 	}
+	s.hideCursorAtomic.Store(hideCursor)
 	initDone := make(chan error, 1)
 	go s.runWorker(initDone)
 	if err := <-initDone; err != nil {
@@ -298,7 +301,7 @@ func (s *gdiCaptureStream) captureOnWorker(convert func(bgra []byte, w, h int)) 
 	if ok == 0 {
 		return fmt.Errorf("%w: GDI BitBlt failed: %v", errVideoCaptureTransient, bltErr)
 	}
-	if !s.hideCursor {
+	if !s.hideCursorAtomic.Load() {
 		s.drawCursorOnWorker()
 	}
 	_, _, _ = procGDIFlush.Call()
@@ -312,12 +315,19 @@ func (s *gdiCaptureStream) drawCursorOnWorker() {
 	var ci gdiCursorInfo
 	ci.CbSize = uint32(unsafe.Sizeof(ci))
 	ok, _, _ := procGDIGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci)))
-	if ok == 0 || (ci.Flags&gdiCursorShowing) == 0 || ci.HCursor == 0 {
+	if ok == 0 || (ci.Flags&(gdiCursorShowing|gdiCursorSuppressed)) == 0 {
 		return
 	}
-	if ci.HCursor != s.lastCursor {
+	hCursor := ci.HCursor
+	if hCursor == 0 && procGDILoadCursorW.Find() == nil {
+		hCursor, _, _ = procGDILoadCursorW.Call(0, gdiIDCArrow)
+	}
+	if hCursor == 0 {
+		return
+	}
+	if hCursor != s.lastCursor {
 		var ii gdiIconInfo
-		if iok, _, _ := procGDIGetIconInfo.Call(ci.HCursor, uintptr(unsafe.Pointer(&ii))); iok != 0 {
+		if iok, _, _ := procGDIGetIconInfo.Call(hCursor, uintptr(unsafe.Pointer(&ii))); iok != 0 {
 			s.hotX = int(ii.XHotspot)
 			s.hotY = int(ii.YHotspot)
 			if ii.HbmMask != 0 {
@@ -330,7 +340,7 @@ func (s *gdiCaptureStream) drawCursorOnWorker() {
 			s.hotX = 0
 			s.hotY = 0
 		}
-		s.lastCursor = ci.HCursor
+		s.lastCursor = hCursor
 	}
 	x, y, vis := gdiCursorDrawPos(int(ci.PtScreenPos.X), int(ci.PtScreenPos.Y), s.hotX, s.hotY, s.bounds)
 	if !vis {
@@ -340,7 +350,7 @@ func (s *gdiCaptureStream) drawCursorOnWorker() {
 		s.memDC,
 		uintptr(x),
 		uintptr(y),
-		ci.HCursor,
+		hCursor,
 		0,
 		0,
 		0,
@@ -426,6 +436,12 @@ func openNativeGDIVideoCaptureSource(_ context.Context, monitor capture.Monitor,
 func (s *gdiNativeCaptureSource) SetPreferBGRA444(prefer bool) {
 	if s != nil {
 		s.preferBGRA444.Store(prefer)
+	}
+}
+
+func (s *gdiNativeCaptureSource) SetHideCursor(hide bool) {
+	if s != nil && s.stream != nil {
+		s.stream.hideCursorAtomic.Store(hide)
 	}
 }
 

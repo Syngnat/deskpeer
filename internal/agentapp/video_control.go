@@ -470,12 +470,15 @@ type videoEncoderFingerprint struct {
 }
 
 func (f videoEncoderFingerprint) sameNativeStructuralConfig(other videoEncoderFingerprint) bool {
+	return f.hideCursor == other.hideCursor && f.sameNativeStructuralConfigIgnoringHideCursor(other)
+}
+
+func (f videoEncoderFingerprint) sameNativeStructuralConfigIgnoringHideCursor(other videoEncoderFingerprint) bool {
 	return f.codec == other.codec &&
 		f.width == other.width &&
 		f.height == other.height &&
 		f.fps == other.fps &&
 		f.chroma444 == other.chroma444 &&
-		f.hideCursor == other.hideCursor &&
 		f.monitorID == other.monitorID &&
 		f.monitorBounds == other.monitorBounds &&
 		f.relay == other.relay &&

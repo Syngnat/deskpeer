@@ -317,8 +317,20 @@ func (p *windowsPresenter) presentSwapChainLocked() error {
 		p.recordErrLocked("Present", err)
 		return err
 	}
-	if p.dcomp != nil {
-		if err := p.dcomp.commitIfNeeded(); err != nil {
+	needFlush := !p.visible || p.pendingPos || (p.dcomp != nil && (p.dcomp.needsCommit || !p.dcomp.contentAttached))
+	if needFlush && p.devCtx != nil && p.devCtx.vtbl != nil && p.devCtx.vtbl[111] != 0 {
+		// ID3D11DeviceContext::Flush is slot 111: push primed/resized blit
+		// commands to the GPU before DirectComposition commits or SetPos runs.
+		_, _, _ = syscall.SyscallN(p.devCtx.vtbl[111], uintptr(unsafe.Pointer(p.devCtx)))
+	}
+	if p.dcomp != nil && p.visible {
+		var err error
+		if !p.dcomp.contentAttached {
+			err = p.dcomp.setContentVisible(p.swapChain, true)
+		} else {
+			err = p.dcomp.commitIfNeeded()
+		}
+		if err != nil {
 			p.recordErrLocked("DCompCommit", err)
 		}
 	}

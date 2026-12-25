@@ -145,27 +145,42 @@ type DXGIDisplayStream struct {
 	Height  int
 	Desktop string
 
-	mu          sync.Mutex
-	device      *comObject
-	devCtx      *comObject
-	dupl        *comObject
-	stagingTex  [2]*comObject
-	stagingIdx  int
-	hideCursor  bool
-	hasFrame      bool
-	lastBGRA      []byte
-	lastBGRAValid bool
-	pointerBuf    []byte
-	pointerInfo dxgiOutDuplPointerShapeInfo
-	pointerX    int
-	pointerY    int
-	pointerVis  bool
-	hasPointer  bool
-	reqCh              chan *dxgiReadReq
-	closeCh            chan struct{}
-	workerDone         chan struct{}
-	closed             atomic.Bool
-	lastFrameMaskedOut atomic.Bool
+	mu                sync.Mutex
+	bounds            image.Rectangle
+	device            *comObject
+	devCtx            *comObject
+	dupl              *comObject
+	stagingTex        [2]*comObject
+	stagingIdx        int
+	lastFilledStaging int
+	hideCursor        bool
+	hasFrame          bool
+	lastBGRA          []byte
+	lastBGRAValid     bool
+	pointerBuf        []byte
+	pointerInfo       dxgiOutDuplPointerShapeInfo
+	pointerX          int
+	pointerY          int
+	pointerVis        bool
+	hasPointer        bool
+	seenDXGIVisible   bool
+	fallbackVis       bool
+	fallbackX         int
+	fallbackY         int
+	fallbackW         int
+	fallbackH         int
+	fallbackBGRA      []byte
+	fallbackHandle    uintptr
+	fallbackBuiltin   bool
+	win32Cursor       dxgiWin32CursorCache
+
+	reqCh                   chan *dxgiReadReq
+	closeCh                 chan struct{}
+	workerDone              chan struct{}
+	closed                  atomic.Bool
+	hideCursorAtomic        atomic.Bool
+	cursorToggleEmitPending atomic.Bool
+	lastFrameMaskedOut      atomic.Bool
 }
 
 // ProtectedContentMaskedOut reports whether the most recently acquired DXGI
@@ -182,11 +197,13 @@ func StartDXGIDisplayStream(monitor Monitor, hideCursor bool) (*DXGIDisplayStrea
 	}
 
 	s := &DXGIDisplayStream{
-		hideCursor: hideCursor,
-		reqCh:      make(chan *dxgiReadReq),
-		closeCh:    make(chan struct{}),
-		workerDone: make(chan struct{}),
+		hideCursor:        hideCursor,
+		lastFilledStaging: -1,
+		reqCh:             make(chan *dxgiReadReq),
+		closeCh:           make(chan struct{}),
+		workerDone:        make(chan struct{}),
 	}
+	s.hideCursorAtomic.Store(hideCursor)
 	initDone := make(chan error, 1)
 	go s.runWorker(monitor, initDone)
 	if err := <-initDone; err != nil {
@@ -194,6 +211,17 @@ func StartDXGIDisplayStream(monitor Monitor, hideCursor bool) (*DXGIDisplayStrea
 		return nil, err
 	}
 	return s, nil
+}
+
+// SetHideCursor updates remote cursor compositing live without restarting
+// DXGI Desktop Duplication.
+func (s *DXGIDisplayStream) SetHideCursor(hide bool) {
+	if s == nil {
+		return
+	}
+	if s.hideCursorAtomic.Swap(hide) != hide {
+		s.cursorToggleEmitPending.Store(true)
+	}
 }
 
 func dxgiDesktopName(hDesk uintptr) string {
@@ -495,6 +523,7 @@ func (s *DXGIDisplayStream) initOnWorker(monitor Monitor) error {
 		return fmt.Errorf("invalid DXGI output dimensions %dx%d", w, h)
 	}
 
+	s.bounds = outBounds
 	s.Width = w
 	s.Height = h
 	s.device = device
@@ -546,6 +575,17 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 	if s.closed.Load() || s.dupl == nil || s.dupl.vtbl == nil {
 		return false, errors.New("DXGI stream closed")
 	}
+	s.hideCursor = s.hideCursorAtomic.Load()
+	toggleEmit := s.cursorToggleEmitPending.Swap(false)
+	if toggleEmit && !s.hideCursor {
+		// Invalidate any pre-hide cached pointer shape so revealing the remote
+		// cursor mid-session immediately refreshes via Win32 fallback if DXGI
+		// does not deliver a fresh shape on the next frame.
+		s.hasPointer = false
+		if !s.pointerVis {
+			s.seenDXGIVisible = false
+		}
+	}
 
 	var frameInfo dxgiOutDuplFrameInfo
 	var desktopRes *comObject
@@ -558,6 +598,24 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 		uintptr(unsafe.Pointer(&desktopRes)),
 	)
 	if uint32(hr) == dxgiErrWaitTimeout {
+		if s.hasFrame {
+			fallbackChanged := s.syncWin32CursorFallbackOnWorker()
+			if toggleEmit || (!s.hideCursor && fallbackChanged) {
+				if s.hydrateLastBGRAFromStagingLocked() {
+					copy(out, s.lastBGRA)
+					if !s.hideCursor {
+						if dxgiNeedsCursorComposite(s.hideCursor, s.pointerVis, s.hasPointer) {
+							compositeDXGIPointer(out, s.Width, s.Height, s.pointerX, s.pointerY, s.pointerInfo, s.pointerBuf)
+						} else if s.fallbackVis && len(s.fallbackBGRA) > 0 {
+							compositeStraightAlphaCursorBGRA(out, s.Width, s.Height, s.fallbackX, s.fallbackY, s.fallbackBGRA, s.fallbackW, s.fallbackH)
+						}
+					} else {
+						s.lastBGRAValid = false
+					}
+					return true, nil
+				}
+			}
+		}
 		return false, nil
 	}
 	if !hresultOK(hr) {
@@ -581,28 +639,40 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 	defer releaseAcquiredFrame()
 
 	pointerChanged := false
-	if !s.hideCursor && frameInfo.LastMouseUpdateTime != 0 {
+	if frameInfo.LastMouseUpdateTime != 0 {
 		newVis := frameInfo.PointerPosition.Visible != 0
 		newX := int(frameInfo.PointerPosition.Position.X)
 		newY := int(frameInfo.PointerPosition.Position.Y)
-		pointerChanged = dxgiPointerStateChanged(
-			s.pointerVis, newVis,
-			s.pointerX, s.pointerY, newX, newY,
-			frameInfo.PointerShapeBufferSize,
-		)
+		if !s.hideCursor {
+			pointerChanged = dxgiPointerStateChanged(
+				s.pointerVis, newVis,
+				s.pointerX, s.pointerY, newX, newY,
+				frameInfo.PointerShapeBufferSize,
+			)
+		}
+		if newVis {
+			s.seenDXGIVisible = true
+			if s.hasPointer {
+				s.fallbackVis = false
+			}
+		}
 		s.pointerVis = newVis
 		s.pointerX = newX
 		s.pointerY = newY
-		if frameInfo.PointerShapeBufferSize > 0 {
+		if !s.hideCursor && frameInfo.PointerShapeBufferSize > 0 {
 			s.updatePointerShape(frameInfo.PointerShapeBufferSize)
 		}
 	}
+	if s.syncWin32CursorFallbackOnWorker() {
+		pointerChanged = true
+	}
 
-	if shouldSkipDXGIUnchangedFrame(s.hideCursor, s.hasFrame, frameInfo.LastPresentTime, pointerChanged) {
+	if !toggleEmit && shouldSkipDXGIUnchangedFrame(s.hideCursor, s.hasFrame, frameInfo.LastPresentTime, pointerChanged) {
 		return false, nil
 	}
 
 	needsComposite := dxgiNeedsCursorComposite(s.hideCursor, s.pointerVis, s.hasPointer)
+	needsFallbackComposite := !s.hideCursor && !needsComposite && s.fallbackVis && len(s.fallbackBGRA) > 0
 	desktopUpdated := frameInfo.LastPresentTime != 0 || !s.hasFrame
 
 	if dxgiShouldBypassBackbuffer(s.hideCursor) {
@@ -620,6 +690,12 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 			s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
 			return true, nil
 		}
+		if toggleEmit && s.hydrateLastBGRAFromStagingLocked() {
+			releaseAcquiredFrame()
+			copy(out, s.lastBGRA)
+			s.lastBGRAValid = false
+			return true, nil
+		}
 		return false, nil
 	}
 
@@ -627,7 +703,7 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 	// even if the hardware cursor is transiently invisible so a subsequent
 	// hidden->visible pointer transition with LastPresentTime==0 (and possibly
 	// nil desktopRes) still has an up-to-date clean desktop to composite onto.
-	if desktopUpdated || !s.lastBGRAValid {
+	if desktopUpdated {
 		if desktopRes == nil {
 			return false, nil
 		}
@@ -639,6 +715,11 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 		}
 		s.hasFrame = true
 		s.lastBGRAValid = true
+	} else if !s.lastBGRAValid {
+		releaseAcquiredFrame()
+		if !s.hydrateLastBGRAFromStagingLocked() {
+			return false, nil
+		}
 	} else {
 		releaseAcquiredFrame()
 	}
@@ -650,6 +731,8 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 	copy(out, s.lastBGRA)
 	if needsComposite {
 		compositeDXGIPointer(out, s.Width, s.Height, s.pointerX, s.pointerY, s.pointerInfo, s.pointerBuf)
+	} else if needsFallbackComposite {
+		compositeStraightAlphaCursorBGRA(out, s.Width, s.Height, s.fallbackX, s.fallbackY, s.fallbackBGRA, s.fallbackW, s.fallbackH)
 	}
 	return true, nil
 }
@@ -700,9 +783,21 @@ func (s *DXGIDisplayStream) updatePointerShape(needed uint32) {
 		uintptr(unsafe.Pointer(&reqSize)),
 		uintptr(unsafe.Pointer(&info)),
 	)
+	if uint32(hr) == dxgiErrMoreData && reqSize > uint32(len(s.pointerBuf)) && reqSize <= 4<<20 {
+		s.pointerBuf = make([]byte, reqSize)
+		hr, _, _ = syscall.SyscallN(
+			s.dupl.vtbl[11],
+			uintptr(unsafe.Pointer(s.dupl)),
+			uintptr(len(s.pointerBuf)),
+			uintptr(unsafe.Pointer(&s.pointerBuf[0])),
+			uintptr(unsafe.Pointer(&reqSize)),
+			uintptr(unsafe.Pointer(&info)),
+		)
+	}
 	if hresultOK(hr) {
 		s.pointerInfo = info
 		s.hasPointer = true
+		s.fallbackVis = false
 	}
 }
 
@@ -744,6 +839,7 @@ func (s *DXGIDisplayStream) copyDesktopResourceIntoLocked(desktopRes *comObject,
 	// ID3D11DeviceContext::CopyResource is slot 47.
 	_, _, _ = syscall.SyscallN(s.devCtx.vtbl[47], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(staging)), uintptr(unsafe.Pointer(srcTex)))
 	comRelease(srcTex)
+	s.lastFilledStaging = slot
 	s.stagingIdx = (slot + 1) & 1
 
 	// Release desktopRes and dupl.ReleaseFrame() immediately after CopyResource
@@ -826,6 +922,7 @@ func (s *DXGIDisplayStream) Close() error {
 }
 
 func (s *DXGIDisplayStream) releaseCOMOnWorker() {
+	s.lastFilledStaging = -1
 	for i := range s.stagingTex {
 		comRelease(s.stagingTex[i])
 		s.stagingTex[i] = nil

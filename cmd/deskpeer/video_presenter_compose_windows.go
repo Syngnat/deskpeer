@@ -11,8 +11,8 @@ import (
 
 const (
 	presenterHideNeedsCompositionBarrier = true
-	presenterHideComposeMinWait          = 20 * time.Millisecond
-	presenterHideComposeMaxWait          = 80 * time.Millisecond
+	presenterHideComposeMinWait          = 24 * time.Millisecond
+	presenterHideComposeMaxWait          = 120 * time.Millisecond
 )
 
 var (

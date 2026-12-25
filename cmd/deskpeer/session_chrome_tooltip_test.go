@@ -3,6 +3,7 @@ package main
 import (
 	"image"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/display"
 	"syngnat.top/deskpeer/internal/input"
+	"syngnat.top/deskpeer/internal/media"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 )
@@ -1246,4 +1248,387 @@ func TestToggleFileManagerAsyncShortcutWaitsForUIPaintBeforeHiding(t *testing.T)
 				invalidates.Load(), testFakePresenterVisible(pres))
 		}
 	})
+}
+
+func TestAwaitPresenterHideComposition60HzRunsTwoDrainFlushRounds(t *testing.T) {
+	// Simulate Windows 11 DRR 60Hz (16ms/VSync): DwmFlush #1 + drain #1 +
+	// DwmFlush #2 already exceeds minWait (24ms), while MyGo's deferred
+	// r.presentLater callback only posts right after drain #1. Requiring at
+	// least 2 drain+flush rounds when minWait > 0 guarantees drain #2 executes
+	// presentLater and DwmFlush #3 composes it before hiding childHWND.
+	var drains atomic.Int32
+	var flushes atomic.Int32
+	var latePresentDrained atomic.Bool
+	awaitPresenterHideCompositionWithDrain(
+		func() {
+			flushes.Add(1)
+			time.Sleep(15 * time.Millisecond)
+		},
+		func() {
+			n := drains.Add(1)
+			if n >= 2 {
+				latePresentDrained.Store(true)
+			}
+		},
+		24*time.Millisecond,
+		120*time.Millisecond,
+	)
+	if !latePresentDrained.Load() || drains.Load() < 2 || flushes.Load() < 3 {
+		t.Fatalf("60Hz barrier = (drains=%d flushes=%d lateDrained=%v), want >= (2, 3, true)",
+			drains.Load(), flushes.Load(), latePresentDrained.Load())
+	}
+}
+
+func TestDeferredViewportShrinkWaitsForCompositionBeforeShrinkingNativePresenter(t *testing.T) {
+	a, cs, pres := newTopBarTooltipClickTestSession(t, PresetID12T)
+
+	var vpMu sync.Mutex
+	var lastW int
+	var vpCalls int
+	pres.setVPFn = func(_, _, w, _ int) error {
+		vpMu.Lock()
+		lastW = w
+		vpCalls++
+		vpMu.Unlock()
+		return nil
+	}
+
+	mainQ := make(chan func(), 8)
+	composeEntered := make(chan struct{}, 4)
+	composeRelease := make(chan struct{})
+	cs.presenterBridge.deferViewportPostFn = func(fn func()) {
+		mainQ <- fn
+	}
+	cs.presenterBridge.deferViewportComposeWaitFn = func() {
+		composeEntered <- struct{}{}
+		<-composeRelease
+	}
+
+	popMain := func(timeout time.Duration) func() {
+		select {
+		case fn := <-mainQ:
+			return fn
+		case <-time.After(timeout):
+			return nil
+		}
+	}
+
+	tt := ui.NewTester(a.sessionView, 1280, 800)
+	if !testFakePresenterVisible(pres) {
+		t.Fatal("presenter must start visible")
+	}
+	vpMu.Lock()
+	initialW := lastW
+	vpMu.Unlock()
+	if initialW <= 1000 {
+		t.Fatalf("initial stage width = %d, want full width > 1000", initialW)
+	}
+
+	// Opening the 368px Diagnostics drawer shrinks the video stage: SetViewport
+	// must be deferred until after MyGo paints the drawer + DWM composes it.
+	cs.diagnosticsOpen.Store(true)
+	cs.markUIStateDirty()
+	tt.Frame()
+
+	vpMu.Lock()
+	midPaintW := lastW
+	vpMu.Unlock()
+	if midPaintW != initialW {
+		t.Fatalf("SetViewport shrank synchronously during WM_PAINT (%d -> %d) before drawer composed", initialW, midPaintW)
+	}
+
+	stage1 := popMain(time.Second)
+	if stage1 == nil {
+		t.Fatal("expected Stage 1 deferred viewport-shrink callback")
+	}
+	stage1()
+	select {
+	case <-composeEntered:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for deferred viewport-shrink composeWait")
+	}
+
+	beforePresentCount := pres.Stats().PresentedFrames
+	close(composeRelease)
+	stage2 := popMain(time.Second)
+	if stage2 == nil {
+		t.Fatal("expected Stage 2 deferred viewport-shrink callback")
+	}
+	stage2()
+
+	vpMu.Lock()
+	shrunkW := lastW
+	vpMu.Unlock()
+	if shrunkW >= initialW-300 {
+		t.Fatalf("Stage 2 did not shrink viewport after composeWait: got %d (initial %d)", shrunkW, initialW)
+	}
+	if pres.Stats().PresentedFrames <= beforePresentCount {
+		t.Fatal("Stage 2 must call PresentSurface immediately after SetViewport to fill resized buffers")
+	}
+
+	// Closing the Diagnostics drawer grows the stage: must apply immediately without waiting.
+	cs.presenterBridge.deferViewportComposeWaitFn = func() {
+		t.Error("growing viewport must not block on deferred shrink composeWait")
+	}
+	cs.diagnosticsOpen.Store(false)
+	cs.markUIStateDirty()
+	tt.Frame()
+
+	vpMu.Lock()
+	restoredW := lastW
+	vpMu.Unlock()
+	if restoredW != initialW {
+		t.Fatalf("growing viewport did not apply immediately: got %d, want %d", restoredW, initialW)
+	}
+
+	// Stale cancellation: opening then closing Diagnostics before Stage 2 runs makes Stage 2 a no-op.
+	composeRelease2 := make(chan struct{})
+	cs.presenterBridge.deferViewportComposeWaitFn = func() {
+		<-composeRelease2
+	}
+	cs.diagnosticsOpen.Store(true)
+	cs.markUIStateDirty()
+	tt.Frame()
+	if fn := popMain(time.Second); fn != nil {
+		fn()
+	}
+	cs.diagnosticsOpen.Store(false)
+	cs.markUIStateDirty()
+	tt.Frame()
+	close(composeRelease2)
+	if fn := popMain(time.Second); fn != nil {
+		fn()
+	}
+	vpMu.Lock()
+	finalW := lastW
+	vpMu.Unlock()
+	if finalW != initialW {
+		t.Fatalf("stale deferred viewport shrink mutated restored width (%d != %d)", finalW, initialW)
+	}
+	_ = vpCalls
+}
+
+func TestChromeOverlayExitAndTooltipGapHoldOnLiveWindow(t *testing.T) {
+	t.Run("popover_close_holds_fallback_across_exit_animation_then_restores", func(t *testing.T) {
+		a, cs, pres := newTopBarTooltipClickTestSession(t, PresetID12T)
+		cs.presenterBridge.forceChromeExitHold = true
+
+		tt := ui.NewTester(a.sessionView, 1280, 800)
+		tt.Move(640, 420)
+		tt.Frame()
+		if !testFakePresenterVisible(pres) {
+			t.Fatal("presenter must start visible")
+		}
+
+		if err := tt.Click("Display settings"); err != nil {
+			t.Fatalf("open Display popover: %v", err)
+		}
+		if !cs.displayPopoverOpen || testFakePresenterVisible(pres) {
+			t.Fatalf("expected Display popover open and presenter hidden (open=%v vis=%v)",
+				cs.displayPopoverOpen, testFakePresenterVisible(pres))
+		}
+
+		// Closing popover arms the exit transition hold (~130ms) so Direct Display
+		// does not snap on top of the exiting popover on Frame 0.
+		cs.closeAllSessionPopovers()
+		cs.markUIStateDirty()
+		tt.Frame()
+		if !cs.presenterBridge.chromeExitHoldActive.Load() || testFakePresenterVisible(pres) {
+			t.Fatalf("presenter snapped ON immediately when popover closed (hold=%v vis=%v)",
+				cs.presenterBridge.chromeExitHoldActive.Load(), testFakePresenterVisible(pres))
+		}
+
+		tt.Advance(60 * time.Millisecond)
+		if testFakePresenterVisible(pres) {
+			t.Fatal("presenter restored before popover exit transition finished (60ms)")
+		}
+
+		tt.Advance(100 * time.Millisecond)
+		if cs.presenterBridge.chromeExitHoldActive.Load() || !testFakePresenterVisible(pres) {
+			t.Fatalf("presenter did not restore after popover exit hold expired (hold=%v vis=%v)",
+				cs.presenterBridge.chromeExitHoldActive.Load(), testFakePresenterVisible(pres))
+		}
+	})
+
+	t.Run("port_forward_modal_close_holds_fallback_across_pop_out_then_restores", func(t *testing.T) {
+		a, cs, pres := newTopBarTooltipClickTestSession(t, PresetID12T)
+		cs.presenterBridge.forceChromeExitHold = true
+
+		tt := ui.NewTester(a.sessionView, 1280, 800)
+		a.openPortForwardModalWithOwner(client.Device{
+			ID:       cs.targetID,
+			Name:     cs.targetName,
+			Platform: "windows",
+			Online:   true,
+			Role:     "target",
+		}, a.sessionPortForwardOwner(cs))
+		tt.Frame()
+		if testFakePresenterVisible(pres) {
+			t.Fatal("presenter must hide while Port Forward modal is open")
+		}
+
+		a.closePortForwardModal()
+		cs.markUIStateDirty()
+		tt.Frame()
+		if !cs.presenterBridge.chromeExitHoldActive.Load() || testFakePresenterVisible(pres) {
+			t.Fatalf("presenter snapped ON over exiting Port Forward modal (hold=%v vis=%v)",
+				cs.presenterBridge.chromeExitHoldActive.Load(), testFakePresenterVisible(pres))
+		}
+		tt.Advance(180 * time.Millisecond)
+		if cs.presenterBridge.chromeExitHoldActive.Load() || !testFakePresenterVisible(pres) {
+			t.Fatalf("presenter did not restore after modal exit hold expired (hold=%v vis=%v)",
+				cs.presenterBridge.chromeExitHoldActive.Load(), testFakePresenterVisible(pres))
+		}
+	})
+
+	t.Run("tooltip_gap_between_buttons_holds_fallback_without_bouncing_on", func(t *testing.T) {
+		a, cs, pres := newTopBarTooltipClickTestSession(t, PresetID12T)
+		cs.presenterBridge.forceChromeExitHold = true
+
+		tt := ui.NewTester(a.sessionView, 1280, 800)
+		dispRect, ok := tt.Find("Display")
+		if !ok {
+			t.Fatal("missing Display button")
+		}
+		ctrlRect, ok := tt.Find("Controls")
+		if !ok {
+			t.Fatal("missing Controls button")
+		}
+
+		// Hover Display until tooltip appears and hides Direct Display.
+		tt.Move(dispRect.X+dispRect.W/2, dispRect.Y+dispRect.H/2)
+		tt.Advance(2 * time.Second)
+		if testFakePresenterVisible(pres) {
+			t.Fatal("presenter should hide while Display tooltip is visible")
+		}
+
+		// Move across the 6px gap between Display and Controls: must NOT bounce ON.
+		testFakePresenterClearEvents(pres)
+		gapX := (dispRect.X + dispRect.W + ctrlRect.X) / 2
+		gapY := dispRect.Y + dispRect.H/2
+		tt.Move(gapX, gapY)
+		tt.Advance(40 * time.Millisecond)
+		if testFakePresenterVisible(pres) {
+			t.Fatalf("presenter bounced ON in the 6px gap between top-bar buttons; events=%v", testFakePresenterEvents(pres))
+		}
+		for _, ev := range testFakePresenterEvents(pres) {
+			if ev == "set_visible(true)" {
+				t.Fatalf("unexpected set_visible(true) bounce across tooltip gap: %v", testFakePresenterEvents(pres))
+			}
+		}
+
+		// Leaving the top bar altogether restores Direct Display cleanly once after the gap hold.
+		tt.Move(640, 420)
+		tt.Advance(200 * time.Millisecond)
+		if !testFakePresenterVisible(pres) {
+			t.Fatal("presenter did not restore after leaving top bar and gap hold expired")
+		}
+	})
+
+	t.Run("cancelled_pending_hide_while_visible_does_not_arm_exit_hold", func(t *testing.T) {
+		a, cs, pres := newTopBarTooltipClickTestSession(t, PresetID12T)
+		cs.presenterBridge.forceChromeExitHold = true
+		var pending []func()
+		cs.presenterBridge.deferHidePostFn = func(fn func()) {
+			pending = append(pending, fn)
+		}
+
+		tt := ui.NewTester(a.sessionView, 1280, 800)
+		cs.displayPopoverOpen = true
+		cs.markUIStateDirty()
+		tt.Frame()
+		if !testFakePresenterVisible(pres) {
+			t.Fatal("presenter should still be visible while deferred hide is pending")
+		}
+
+		// Popover closes before Stage 2 ever hid the presenter: must NOT arm exit hold.
+		cs.displayPopoverOpen = false
+		cs.markUIStateDirty()
+		tt.Frame()
+		if cs.presenterBridge.chromeExitHoldActive.Load() {
+			t.Fatal("exit hold armed even though presenter was never hidden (b.visible == true)")
+		}
+		for _, fn := range pending {
+			fn()
+		}
+		if !testFakePresenterVisible(pres) {
+			t.Fatal("cancelled pending hide unexpectedly hid visible presenter")
+		}
+	})
+}
+
+type flakyReadbackSurface struct {
+	r2FakeSurface
+	allowReadback atomic.Bool
+}
+
+func (s *flakyReadbackSurface) CPUPlanes() ([][]byte, []int, bool) {
+	if !s.allowReadback.Load() {
+		return nil, nil, false
+	}
+	return s.r2FakeSurface.CPUPlanes()
+}
+
+func TestSyncPresentedSurfaceToBitmapDoesNotLatchOnFailedReadback(t *testing.T) {
+	a, cs, _ := newTopBarTooltipClickTestSession(t, PresetID12T)
+	_ = a
+	surf := &flakyReadbackSurface{r2FakeSurface: r2FakeSurface{w: 64, h: 64}}
+	frame := &decodedVideoFrame{nativeSurface: surf, sourceWidth: 64, sourceHeight: 64}
+	cs.videoPresent.mu.Lock()
+	cs.videoPresent.presented = frame
+	cs.videoPresent.mu.Unlock()
+	cs.presenterBridge.mu.Lock()
+	cs.presenterBridge.bitmapSynced = false
+	cs.presenterBridge.mu.Unlock()
+
+	var _ media.DecodedSurface = surf
+	beforeGen := cs.bitmapFrameGen.Load()
+
+	// Failed CPUPlanes() must return false and leave bitmapSynced == false so the next frame retries.
+	cs.displayPopoverOpen = true
+	cs.handleOccludedPresenterBeforeHide()
+	cs.presenterBridge.mu.Lock()
+	syncedAfterFail := cs.presenterBridge.bitmapSynced
+	cs.presenterBridge.mu.Unlock()
+	if syncedAfterFail || cs.bitmapFrameGen.Load() != beforeGen {
+		t.Fatalf("failed readback latched bitmapSynced=%v frameGen=%d (before=%d)", syncedAfterFail, cs.bitmapFrameGen.Load(), beforeGen)
+	}
+
+	// Once CPUPlanes() succeeds, bitmapSynced latches true and frameGen advances.
+	surf.allowReadback.Store(true)
+	cs.handleOccludedPresenterBeforeHide()
+	cs.presenterBridge.mu.Lock()
+	syncedAfterOK := cs.presenterBridge.bitmapSynced
+	cs.presenterBridge.mu.Unlock()
+	if !syncedAfterOK || cs.bitmapFrameGen.Load() <= beforeGen {
+		t.Fatalf("successful readback did not latch bitmapSynced=%v frameGen=%d (before=%d)", syncedAfterOK, cs.bitmapFrameGen.Load(), beforeGen)
+	}
+}
+
+func TestChromeExitHoldConcurrentCloseNativePresenterRaceFree(t *testing.T) {
+	a, cs, _ := newTopBarTooltipClickTestSession(t, PresetID12T)
+	cs.presenterBridge.forceChromeExitHold = true
+	tt := ui.NewTester(a.sessionView, 1280, 800)
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				cs.closeNativePresenter()
+			}
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		cs.displayPopoverOpen = i%2 == 0
+		cs.markUIStateDirty()
+		tt.Frame()
+	}
+	close(stop)
+	wg.Wait()
 }

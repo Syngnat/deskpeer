@@ -24,11 +24,17 @@ type windowsPresenter struct {
 	visible     bool
 	vrr         bool
 
-	parentHWND uintptr
-	childWin   *childPresenterWindow
-	childHWND  uintptr
-	vp         ViewportState
-	bufW, bufH int
+	parentHWND     uintptr
+	childWin       *childPresenterWindow
+	childHWND      uintptr
+	childShownOnce bool
+	vp             ViewportState
+	bufW, bufH     int
+	pendingPos     bool
+	pendingX       int
+	pendingY       int
+	pendingW       int
+	pendingH       int
 
 	device           *comObject
 	devCtx           *comObject
@@ -110,6 +116,10 @@ func (p *windowsPresenter) createChildSwapChainLocked(
 		newHWND := p.childWin.EnsureLegacyFallbackStyle()
 		if newHWND != 0 {
 			p.childHWND = newHWND
+			if !p.visible && p.childShownOnce {
+				p.childWin.SetVisible(false)
+				p.childShownOnce = false
+			}
 		} else if wasNoRedir {
 			p.childHWND = 0
 		}
@@ -278,6 +288,21 @@ func (p *windowsPresenter) initDefaultDeviceLocked() error {
 	return nil
 }
 
+func (p *windowsPresenter) usesDCompVisibilityLocked() bool {
+	return p.dcomp != nil && p.childWin != nil && p.childWin.noRedirectionBitmap.Load()
+}
+
+// flushPendingPosLocked applies a deferred childHWND SetPos outside the shared
+// MF DXGI device lock after ResizeBuffers + Present + DComp Commit completed.
+func (p *windowsPresenter) flushPendingPosLocked() {
+	if !p.pendingPos || p.childWin == nil {
+		return
+	}
+	x, y, w, h := p.pendingX, p.pendingY, p.pendingW, p.pendingH
+	p.pendingPos = false
+	p.childWin.SetPos(x, y, w, h)
+}
+
 func (p *windowsPresenter) SetViewport(x, y, w, h int, mode ScaleMode, panX, panY float64) error {
 	if w <= 0 || h <= 0 {
 		return errors.New("invalid viewport dimensions")
@@ -291,6 +316,7 @@ func (p *windowsPresenter) SetViewport(x, y, w, h int, mode ScaleMode, panX, pan
 		return ErrPresenterNotInitialized
 	}
 	boundsChanged := p.vp.X != x || p.vp.Y != y || p.vp.W != w || p.vp.H != h
+	sizeChanged := (w != p.bufW || h != p.bufH) && p.swapChain != nil
 	p.vp = ViewportState{
 		X: x, Y: y, W: w, H: h,
 		Mode: mode,
@@ -298,12 +324,22 @@ func (p *windowsPresenter) SetViewport(x, y, w, h int, mode ScaleMode, panX, pan
 		PanY: clamp01(panY),
 	}
 	if boundsChanged && p.childWin != nil {
-		p.childWin.SetPos(x, y, w, h)
+		if (sizeChanged || p.pendingPos || (p.dcomp != nil && p.dcomp.needsCommit)) && p.visible {
+			// Defer SetPos until the resized swapchain backbuffer is rendered,
+			// presented, and committed so DXGI_SCALING_STRETCH never stretches
+			// the previous-size buffer or exposes cleared buffers during drawer
+			// or window resizes.
+			p.pendingPos = true
+			p.pendingX, p.pendingY, p.pendingW, p.pendingH = x, y, w, h
+		} else {
+			p.pendingPos = false
+			p.childWin.SetPos(x, y, w, h)
+		}
 	}
-	if (w != p.bufW || h != p.bufH) && p.swapChain != nil {
+	if sizeChanged {
 		unlockDev := p.lockSharedDeviceLocked()
 		defer unlockDev()
-		if p.devCtx != nil {
+		if p.devCtx != nil && p.devCtx.vtbl != nil && p.devCtx.vtbl[111] != 0 {
 			// ID3D11DeviceContext::Flush is slot 111.
 			_, _, _ = syscall.SyscallN(p.devCtx.vtbl[111], uintptr(unsafe.Pointer(p.devCtx)))
 		}
@@ -318,6 +354,7 @@ func (p *windowsPresenter) SetViewport(x, y, w, h int, mode ScaleMode, panX, pan
 			uintptr(p.swapFlags),
 		)
 		if !hresultOK(hr) {
+			p.pendingPos = false
 			err := fmt.Errorf("IDXGISwapChain::ResizeBuffers(%dx%d) failed: 0x%08x", w, h, uint32(hr))
 			p.recordErrLocked("SetViewport", err)
 			return err
@@ -339,8 +376,51 @@ func (p *windowsPresenter) SetVisible(visible bool) {
 		return
 	}
 	p.visible = visible
+	if p.usesDCompVisibilityLocked() {
+		if visible {
+			// Perform cross-thread Win32 SetPos / one-time SetVisible strictly
+			// OUTSIDE the shared MF DXGI device lock. Because childHWND carries
+			// WS_EX_NOREDIRECTIONBITMAP and visual content is still NULL, showing
+			// the HWND once reveals zero pixels until DComp Commit below.
+			p.flushPendingPosLocked()
+			if !p.childShownOnce {
+				p.childWin.SetVisible(true)
+				p.childShownOnce = true
+			}
+			var dcompErr error
+			func() {
+				unlockDev := p.lockSharedDeviceLocked()
+				defer unlockDev()
+				if p.devCtx != nil && p.devCtx.vtbl != nil && p.devCtx.vtbl[111] != 0 {
+					_, _, _ = syscall.SyscallN(p.devCtx.vtbl[111], uintptr(unsafe.Pointer(p.devCtx)))
+				}
+				dcompErr = p.dcomp.setContentVisible(p.swapChain, true)
+			}()
+			if dcompErr != nil {
+				p.recordErrLocked("DCompShow", dcompErr)
+				p.childWin.SetVisible(true)
+			}
+			return
+		}
+		var dcompErr error
+		func() {
+			unlockDev := p.lockSharedDeviceLocked()
+			defer unlockDev()
+			dcompErr = p.dcomp.setContentVisible(nil, false)
+		}()
+		if dcompErr != nil {
+			p.recordErrLocked("DCompHide", dcompErr)
+			p.childWin.SetVisible(false)
+			p.childShownOnce = false
+		}
+		return
+	}
 	if p.childWin != nil {
+		if visible {
+			p.flushPendingPosLocked()
+		}
 		p.childWin.SetVisible(visible)
+		p.childShownOnce = visible
 	}
 }
 
@@ -390,6 +470,7 @@ func (p *windowsPresenter) presentSurface(ctx context.Context, surface media.Dec
 
 	if texPtr := surface.TextureHandle(); texPtr != 0 {
 		if p.presentNativeTextureLocked(texPtr, surface, w, h, fullRange, bt601) == nil {
+			p.flushPendingPosLocked()
 			p.stats.ZeroCopyFrames++
 			p.stats.PresentedFrames++
 			p.stats.LastError = ""
@@ -408,51 +489,44 @@ func (p *windowsPresenter) presentSurface(ctx context.Context, surface media.Dec
 	}
 	// Re-acquire the shared MF DXGI device lock AFTER surface.CPUPlanes() returns
 	// (CPUPlanes acquires the lock internally) so CPU fallback uploads on an
-	// adopted MF device stay serialized with MF D3D11VA decoding.
-	unlockCPUDev := p.lockSharedDeviceLocked()
-	defer unlockCPUDev()
-	switch surface.Format() {
-	case media.PixelFormatBGRA:
-		if err := validateBGRAFrame(planes[0], strides[0], w, h); err != nil {
-			p.stats.DroppedFrames++
-			return err
+	// adopted MF device stay serialized with MF D3D11VA decoding; release it
+	// before flushing any deferred childHWND SetPos.
+	var cpuErr error
+	func() {
+		unlockCPUDev := p.lockSharedDeviceLocked()
+		defer unlockCPUDev()
+		switch surface.Format() {
+		case media.PixelFormatBGRA:
+			if err := validateBGRAFrame(planes[0], strides[0], w, h); err != nil {
+				cpuErr = err
+				return
+			}
+			cpuErr = p.presentBGRALocked(planes[0], strides[0], w, h)
+		case media.PixelFormatRGBA:
+			cpuErr = p.presentRGBALocked(planes[0], strides[0], w, h)
+		case media.PixelFormatNV12:
+			if len(planes) < 2 || len(strides) < 2 {
+				cpuErr = errors.New("NV12 surface missing UV plane")
+				return
+			}
+			cpuErr = p.presentNV12CPULocked(planes[0], strides[0], planes[1], strides[1], w, h, fullRange, bt601)
+		case media.PixelFormatAYUV:
+			cpuErr = p.presentAYUVCPULocked(planes[0], strides[0], w, h, fullRange, bt601)
+		case media.PixelFormatY444:
+			if len(planes) < 3 || len(strides) < 3 {
+				cpuErr = errors.New("Y444 surface requires 3 planes")
+				return
+			}
+			cpuErr = p.presentY444CPULocked(planes[0], strides[0], planes[1], strides[1], planes[2], strides[2], w, h, fullRange, bt601)
+		default:
+			cpuErr = fmt.Errorf("unsupported CPU surface format %s", surface.Format())
 		}
-		if err := p.presentBGRALocked(planes[0], strides[0], w, h); err != nil {
-			p.stats.DroppedFrames++
-			return err
-		}
-	case media.PixelFormatRGBA:
-		if err := p.presentRGBALocked(planes[0], strides[0], w, h); err != nil {
-			p.stats.DroppedFrames++
-			return err
-		}
-	case media.PixelFormatNV12:
-		if len(planes) < 2 || len(strides) < 2 {
-			p.stats.DroppedFrames++
-			return errors.New("NV12 surface missing UV plane")
-		}
-		if err := p.presentNV12CPULocked(planes[0], strides[0], planes[1], strides[1], w, h, fullRange, bt601); err != nil {
-			p.stats.DroppedFrames++
-			return err
-		}
-	case media.PixelFormatAYUV:
-		if err := p.presentAYUVCPULocked(planes[0], strides[0], w, h, fullRange, bt601); err != nil {
-			p.stats.DroppedFrames++
-			return err
-		}
-	case media.PixelFormatY444:
-		if len(planes) < 3 || len(strides) < 3 {
-			p.stats.DroppedFrames++
-			return errors.New("Y444 surface requires 3 planes")
-		}
-		if err := p.presentY444CPULocked(planes[0], strides[0], planes[1], strides[1], planes[2], strides[2], w, h, fullRange, bt601); err != nil {
-			p.stats.DroppedFrames++
-			return err
-		}
-	default:
+	}()
+	if cpuErr != nil {
 		p.stats.DroppedFrames++
-		return fmt.Errorf("unsupported CPU surface format %s", surface.Format())
+		return cpuErr
 	}
+	p.flushPendingPosLocked()
 	p.stats.FallbackFrames++
 	p.stats.PresentedFrames++
 	return nil
@@ -482,12 +556,17 @@ func (p *windowsPresenter) PresentBGRA(ctx context.Context, pixels []byte, strid
 		p.stats.DroppedFrames++
 		return nil
 	}
-	unlockDev := p.lockSharedDeviceLocked()
-	defer unlockDev()
-	if err := p.presentBGRALocked(pixels, stride, w, h); err != nil {
+	var bgraErr error
+	func() {
+		unlockDev := p.lockSharedDeviceLocked()
+		defer unlockDev()
+		bgraErr = p.presentBGRALocked(pixels, stride, w, h)
+	}()
+	if bgraErr != nil {
 		p.stats.DroppedFrames++
-		return err
+		return bgraErr
 	}
+	p.flushPendingPosLocked()
 	p.stats.FallbackFrames++
 	p.stats.PresentedFrames++
 	return nil
@@ -509,6 +588,8 @@ func (p *windowsPresenter) Close() error {
 	}
 	p.closed = true
 	p.visible = false
+	p.childShownOnce = false
+	p.pendingPos = false
 	// Serialize D3D11/DXGI resource teardown against concurrent MF D3D11VA
 	// decode/shutdown on the shared MF DXGI device, then release the device
 	// lock before cross-thread child HWND teardown. Safe even though

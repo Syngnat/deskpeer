@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.56
+
+### 中文
+
+- **修复**：修复在远控 Windows 电脑期间关闭「本地光标」后，远端画面中鼠标指针完全消失不见的问题，支持实时切换本地与远端光标且不中断画面。
+- **修复**：修复 Windows 控制端点击会话顶部工具栏按钮（诊断、显示、操作、音频、文件传输、端口转发）以及切换或关闭弹窗时画面依然闪烁的问题，并消除首次点击卡顿与黑边跳色。
+
+#### 技术细节
+
+- Windows 远端光标兜底、直通 Alpha 双路合成与热切换（`L-224`，`internal/media/{capture_d3d11_windows.go,capture_d3d11_cursor_windows.go,capture_d3d11_cursor_policy.go,capture_d3d11_win32cursor_windows.go,capture_d3d11_helpers_windows.go,com_windows.go}`、`internal/capture/{dxgi_windows.go,dxgi_cursor_policy.go,dxgi_win32cursor_windows.go}`、`internal/agentapp/{video_control.go,video_native_pipeline.go,video_native_capture_windows.go,video_native_capture_gdi_windows.go}`）：Windows `D3D11CaptureStream` 与 `DXGIDisplayStream` 补齐 Win32 `GetCursorInfo`/`GetIconInfo`/`GetDIBits`（含 `CURSOR_SUPPRESSED`、`LoadCursorW(IDC_ARROW)`、内置 16×16 箭头及 `DXGI_ERROR_MORE_DATA` 扩容重试）兜底，并在静置超时驱动光标更新；3D 光标着色器绘制前清理共享上下文 3D 状态并在不可用时回退至 ~4 KB CPU Staging 直通 Alpha 补丁混合，同时将单色 XOR 像素调为浅/深双底可见高对比中性灰；Windows 原生采集源新增 `SetHideCursor(bool)` 支持在 `runNativeMediaVideoRun` 中原位热切换而不重建 `DuplicateOutput` 与编码器。
+- Windows DirectComposition 视觉树原子显隐与顶栏零闪烁体系（`L-225`，`internal/display/{presenter_com_windows.go,presenter_windows.go,presenter_d3d11_windows.go}`、`cmd/deskpeer/{video_presenter_bridge.go,video_presenter_compose.go,video_presenter_compose_windows.go,session_chrome_tooltip.go,session_controller.go,ui_bridge_session.go,session_video_shader.go,session_video_scale.go}`）：`WS_EX_NOREDIRECTIONBITMAP` + DComp 子窗仅首次显示一次 `childWin`，后续显隐纯走 `ID3D11DeviceContext::Flush` + `IDCompositionVisual::SetContent(swapChain / NULL)` + `Commit()`；可见态 `SetViewport` 伴随缩放或未提交缓冲时将 `childWin.SetPos` 延后至 `ResizeBuffers + Present + Flush + Commit` 完成后在设备锁外落位；Windows 隐藏合成栅栏升级为 `24–120ms` 至少 2 轮 `drainMyGoMainOnce + DwmFlush`，实时窗口视口收缩经 `dispatchDeferredViewportShrink` 等抽屉绘制与 DWM 合成后再缩窗；新增受 `b.mu` 保护的浮层退出过渡与顶栏按钮间隙保持（`chromeExitHoldActive` + `c.After`）、会话启动异步预热 `sharpVideoShader`、`syncPresentedSurfaceToBitmap() bool` 失败不锁存及回退 `#000000` 黑边对齐。
+
+### English
+
+- **Fixed**: Fixed the remote mouse pointer disappearing on Windows hosts when turning off “Local cursor” mid-session, with seamless live switching and no stream interruption.
+- **Fixed**: Fixed screen flashing on Windows when clicking, switching, or closing session top-bar controls, and eliminated first-click stalls and letterbox color shifts.
+
+#### Technical Details
+
+- Windows remote cursor fallback, dual-path straight-alpha compositing & live toggling (`L-224`, `internal/media/{capture_d3d11_windows.go,capture_d3d11_cursor_windows.go,capture_d3d11_cursor_policy.go,capture_d3d11_win32cursor_windows.go,capture_d3d11_helpers_windows.go,com_windows.go}`, `internal/capture/{dxgi_windows.go,dxgi_cursor_policy.go,dxgi_win32cursor_windows.go}`, `internal/agentapp/{video_control.go,video_native_pipeline.go,video_native_capture_windows.go,video_native_capture_gdi_windows.go}`): added Win32 `GetCursorInfo`/`GetIconInfo`/`GetDIBits` cursor hydration (covering `CURSOR_SUPPRESSED`, `LoadCursorW(IDC_ARROW)`, built-in 16×16 fallback arrow, static timeout emissions, and `DXGI_ERROR_MORE_DATA` resize retry) for both `D3D11CaptureStream` and `DXGIDisplayStream`; sanitized shared 3D pipeline state before cursor shader draws with a ~4 KB CPU staging straight-alpha patch fallback and legible high-contrast monochrome XOR pixels; added in-place `SetHideCursor(bool)` live switching in `runNativeMediaVideoRun` without recreating `DuplicateOutput` or encoders.
+- Windows DirectComposition atomic visual visibility & top-bar anti-flicker pipeline (`L-225`, `internal/display/{presenter_com_windows.go,presenter_windows.go,presenter_d3d11_windows.go}`, `cmd/deskpeer/{video_presenter_bridge.go,video_presenter_compose.go,video_presenter_compose_windows.go,session_chrome_tooltip.go,session_controller.go,ui_bridge_session.go,session_video_shader.go,session_video_scale.go}`): switched DComp+`WS_EX_NOREDIRECTIONBITMAP` visibility toggling to one-time HWND reveal plus `ID3D11DeviceContext::Flush` + `IDCompositionVisual::SetContent(swapChain / NULL)` + `Commit()`; deferred `childWin.SetPos` on visible resizes (and follow-up moves while `needsCommit` is set) until `ResizeBuffers + Present + Flush + Commit` finish outside the DXGI device lock; hardened the Windows hide barrier to `24–120ms` with at least 2 `drainMyGoMainOnce + DwmFlush` cycles and deferred shrinking viewports until after drawer composition; added mutex-synchronized live-window overlay exit and button-gap holds (`chromeExitHoldActive` + `c.After`), async `sharpVideoShader` prewarming, `syncPresentedSurfaceToBitmap() bool` latch guard, and `#000000` fallback letterbox matching.
+
 ## 0.1.55
 
 ### 中文

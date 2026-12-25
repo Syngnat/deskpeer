@@ -450,6 +450,11 @@ func (cs *controllerSession) drawVideoStage(p *ui.Painter, r ui.Rect) {
 			actualDipW, actualDipH = cs.actualModeDipSize()
 		}
 		dstRect, clip := computeVideoStageDrawRect(r, srcW, srcH, cs.fitMode, actualDipW, actualDipH, cs.actualPanX, cs.actualPanY, dpr)
+		if dstRect.X > r.X || dstRect.Y > r.Y || dstRect.X+dstRect.W < r.X+r.W || dstRect.Y+dstRect.H < r.Y+r.H {
+			// Match Direct Display's #000000 letterbox bars so toggling popovers
+			// or tooltips never shifts empty bars between #000000 and theme StageBG.
+			p.Fill(r, ui.RGB(0, 0, 0), 0)
+		}
 		drawPhysW := float64(dstRect.W) * dpr
 		drawPhysH := float64(dstRect.H) * dpr
 		panel := cs.displayPanelInfo()

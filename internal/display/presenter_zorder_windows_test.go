@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"unsafe"
@@ -1033,4 +1034,316 @@ func TestChildPresenterWindowEnsureLegacyFallbackRecreatesNoRedirectionBitmapHWN
 	if again := cw.EnsureLegacyFallbackStyle(); again != newHWND {
 		t.Fatalf("idempotent second EnsureLegacyFallbackStyle() = 0x%x, want 0x%x", again, newHWND)
 	}
+}
+
+func TestDCompChildSurfaceSetContentVisibleAtomicToggle(t *testing.T) {
+	var events []string
+	var lastContent uintptr
+	var commitErr uintptr
+
+	visVtbl := new([128]uintptr)
+	visVtbl[15] = syscall.NewCallback(func(this, content uintptr) uintptr {
+		lastContent = content
+		if content == 0 {
+			events = append(events, "SetContent(nil)")
+		} else {
+			events = append(events, "SetContent(sc)")
+		}
+		return 0 // S_OK
+	})
+	devVtbl := new([128]uintptr)
+	devVtbl[3] = syscall.NewCallback(func(this uintptr) uintptr {
+		events = append(events, "Commit")
+		return commitErr
+	})
+	vis := &comObject{vtbl: visVtbl}
+	dev := &comObject{vtbl: devVtbl}
+	sc := &comObject{vtbl: new([128]uintptr)}
+	defer runtime.KeepAlive(vis)
+	defer runtime.KeepAlive(visVtbl)
+	defer runtime.KeepAlive(dev)
+	defer runtime.KeepAlive(devVtbl)
+	defer runtime.KeepAlive(sc)
+
+	d := &dcompChildSurface{dev: dev, visual: vis}
+
+	// Hide when already detached is a no-op.
+	if err := d.setContentVisible(nil, false); err != nil {
+		t.Fatalf("initial hide error = %v", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("initial hide events = %v, want none", events)
+	}
+
+	// Show attaches swapChain and commits atomically.
+	if err := d.setContentVisible(sc, true); err != nil {
+		t.Fatalf("show error = %v", err)
+	}
+	if !d.contentAttached || d.needsCommit || lastContent != uintptr(unsafe.Pointer(sc)) {
+		t.Fatalf("post-show state: attached=%v needsCommit=%v content=0x%x", d.contentAttached, d.needsCommit, lastContent)
+	}
+	assertEventSliceEqual(t, "show", events, []string{"SetContent(sc)", "Commit"})
+
+	// Repeated show when already attached and clean is a no-op.
+	if err := d.setContentVisible(sc, true); err != nil {
+		t.Fatalf("repeat show error = %v", err)
+	}
+	assertEventSliceEqual(t, "repeat show", events, []string{"SetContent(sc)", "Commit"})
+
+	// Hide detaches visual content and commits atomically.
+	if err := d.setContentVisible(nil, false); err != nil {
+		t.Fatalf("hide error = %v", err)
+	}
+	if d.contentAttached || d.needsCommit || lastContent != 0 {
+		t.Fatalf("post-hide state: attached=%v needsCommit=%v content=0x%x", d.contentAttached, d.needsCommit, lastContent)
+	}
+	assertEventSliceEqual(t, "hide", events, []string{"SetContent(sc)", "Commit", "SetContent(nil)", "Commit"})
+
+	// Failed Commit during hide must leave needsCommit=true so a retry commits cleanly.
+	if err := d.setContentVisible(sc, true); err != nil {
+		t.Fatalf("re-show error = %v", err)
+	}
+	commitErr = 0x80004005 // E_FAIL
+	if err := d.setContentVisible(nil, false); err == nil {
+		t.Fatal("expected hide Commit failure")
+	}
+	if d.contentAttached || !d.needsCommit {
+		t.Fatalf("failed hide Commit must keep needsCommit=true: attached=%v needsCommit=%v", d.contentAttached, d.needsCommit)
+	}
+	commitErr = 0
+	if err := d.setContentVisible(nil, false); err != nil {
+		t.Fatalf("retry hide after Commit failure error = %v", err)
+	}
+	if d.contentAttached || d.needsCommit {
+		t.Fatalf("post-retry hide state: attached=%v needsCommit=%v, want (false, false)", d.contentAttached, d.needsCommit)
+	}
+}
+
+func TestWindowsPresenterDCompVisibilityTogglesVisualWithoutHideWindowAndDefersResizeSetPos(t *testing.T) {
+	t.Run("SetVisible uses DComp SetContent+Commit without SWP_HIDEWINDOW and shows childWin once", func(t *testing.T) {
+		var evMu sync.Mutex
+		var events []string
+		var locked bool
+		rec := func(name string, wantLocked bool) {
+			evMu.Lock()
+			if locked != wantLocked {
+				t.Errorf("%s observed locked=%v, want %v", name, locked, wantLocked)
+			}
+			events = append(events, name)
+			evMu.Unlock()
+		}
+
+		var childOps atomic.Int32
+		opDone := make(chan struct{}, 8)
+		ops := make(chan func())
+		exited := make(chan struct{})
+		cw := &childPresenterWindow{ops: ops, closing: make(chan struct{}), exited: exited}
+		cw.noRedirectionBitmap.Store(true)
+		go func() {
+			defer close(exited)
+			for fn := range ops {
+				fn()
+				childOps.Add(1)
+				opDone <- struct{}{}
+			}
+		}()
+		t.Cleanup(func() {
+			close(ops)
+			<-exited
+		})
+
+		ctxVtbl := new([128]uintptr)
+		ctxVtbl[111] = syscall.NewCallback(func(this uintptr) uintptr {
+			rec("devCtx.Flush", true)
+			return 0
+		})
+		visVtbl := new([128]uintptr)
+		visVtbl[15] = syscall.NewCallback(func(this, content uintptr) uintptr {
+			if content == 0 {
+				rec("SetContent(nil)", true)
+			} else {
+				rec("SetContent(sc)", true)
+			}
+			return 0
+		})
+		devVtbl := new([128]uintptr)
+		devVtbl[3] = syscall.NewCallback(func(this uintptr) uintptr {
+			rec("DComp.Commit", true)
+			return 0
+		})
+		devCtx := &comObject{vtbl: ctxVtbl}
+		vis := &comObject{vtbl: visVtbl}
+		dcompDev := &comObject{vtbl: devVtbl}
+		sc := &comObject{vtbl: new([128]uintptr)}
+		defer runtime.KeepAlive(ctxVtbl)
+		defer runtime.KeepAlive(visVtbl)
+		defer runtime.KeepAlive(devVtbl)
+		defer runtime.KeepAlive(devCtx)
+		defer runtime.KeepAlive(vis)
+		defer runtime.KeepAlive(dcompDev)
+		defer runtime.KeepAlive(sc)
+
+		p := &windowsPresenter{
+			initialized: true,
+			childWin:    cw,
+			devCtx:      devCtx,
+			swapChain:   sc,
+			dcomp:       &dcompChildSurface{dev: dcompDev, visual: vis},
+			devLocker:   &fakeCloseDXGIDeviceLocker{evMu: &evMu, events: &events, locked: &locked},
+		}
+
+		// First show: reveals HWND once (while content is NULL), then flushes and attaches swapChain.
+		p.SetVisible(true)
+		<-opDone
+		if got := childOps.Load(); got != 1 || !p.childShownOnce {
+			t.Fatalf("first show childWin ops=%d childShownOnce=%v, want (1, true)", got, p.childShownOnce)
+		}
+
+		// Hide: detaches DComp content atomically with ZERO childWin SetWindowPos(SWP_HIDEWINDOW).
+		p.SetVisible(false)
+		if got := childOps.Load(); got != 1 {
+			t.Fatalf("hide invoked childWin ops=%d (expected 1; must not call SWP_HIDEWINDOW under DComp)", got)
+		}
+
+		// Second show: re-attaches DComp content atomically with ZERO additional childWin ops.
+		p.SetVisible(true)
+		if got := childOps.Load(); got != 1 {
+			t.Fatalf("second show invoked childWin ops=%d (expected 1; HWND already shown)", got)
+		}
+
+		evMu.Lock()
+		gotEvents := append([]string(nil), events...)
+		evMu.Unlock()
+		assertEventSliceEqual(t, "DComp visibility sequence", gotEvents, []string{
+			"lock", "devCtx.Flush", "SetContent(sc)", "DComp.Commit", "unlock",
+			"lock", "SetContent(nil)", "DComp.Commit", "unlock",
+			"lock", "devCtx.Flush", "SetContent(sc)", "DComp.Commit", "unlock",
+		})
+	})
+
+	t.Run("SetViewport while visible defers SetPos until Present completes ResizeBuffers+Present+Flush+Commit", func(t *testing.T) {
+		var evMu sync.Mutex
+		var events []string
+		var locked bool
+		rec := func(name string, wantLocked bool) {
+			evMu.Lock()
+			if locked != wantLocked {
+				t.Errorf("%s observed locked=%v, want %v", name, locked, wantLocked)
+			}
+			events = append(events, name)
+			evMu.Unlock()
+		}
+
+		var childOps atomic.Int32
+		opDone := make(chan struct{}, 8)
+		ops := make(chan func())
+		exited := make(chan struct{})
+		cw := &childPresenterWindow{ops: ops, closing: make(chan struct{}), exited: exited}
+		cw.noRedirectionBitmap.Store(true)
+		go func() {
+			defer close(exited)
+			for fn := range ops {
+				fn()
+				childOps.Add(1)
+				opDone <- struct{}{}
+			}
+		}()
+		t.Cleanup(func() {
+			close(ops)
+			<-exited
+		})
+
+		ctxVtbl := new([128]uintptr)
+		ctxVtbl[111] = syscall.NewCallback(func(this uintptr) uintptr {
+			rec("devCtx.Flush", true)
+			return 0
+		})
+		scVtbl := new([128]uintptr)
+		scVtbl[8] = syscall.NewCallback(func(this, syncInterval, flags uintptr) uintptr {
+			rec("SwapChain.Present", true)
+			return 0
+		})
+		scVtbl[13] = syscall.NewCallback(func(this, bufCount, w, h, format, flags uintptr) uintptr {
+			rec("SwapChain.ResizeBuffers", true)
+			return 0
+		})
+		devVtbl := new([128]uintptr)
+		devVtbl[3] = syscall.NewCallback(func(this uintptr) uintptr {
+			rec("DComp.Commit", true)
+			return 0
+		})
+		devCtx := &comObject{vtbl: ctxVtbl}
+		sc := &comObject{vtbl: scVtbl}
+		dcompDev := &comObject{vtbl: devVtbl}
+		dev := &comObject{vtbl: new([128]uintptr)}
+		defer runtime.KeepAlive(ctxVtbl)
+		defer runtime.KeepAlive(scVtbl)
+		defer runtime.KeepAlive(devVtbl)
+		defer runtime.KeepAlive(devCtx)
+		defer runtime.KeepAlive(sc)
+		defer runtime.KeepAlive(dcompDev)
+		defer runtime.KeepAlive(dev)
+
+		p := &windowsPresenter{
+			initialized: true,
+			visible:     true,
+			bufW:        1280,
+			bufH:        760,
+			vp:          ViewportState{X: 0, Y: 40, W: 1280, H: 760},
+			childWin:    cw,
+			device:      dev,
+			devCtx:      devCtx,
+			swapChain:   sc,
+			dcomp:       &dcompChildSurface{dev: dcompDev, contentAttached: true},
+			devLocker:   &fakeCloseDXGIDeviceLocker{evMu: &evMu, events: &events, locked: &locked},
+		}
+
+		if err := p.SetViewport(0, 40, 912, 760, ScaleModeFit, 0, 0); err != nil {
+			t.Fatalf("SetViewport error = %v", err)
+		}
+		if !p.pendingPos || p.pendingW != 912 || p.pendingH != 760 {
+			t.Fatalf("expected deferred pendingPos=(912x760), got pendingPos=%v (%dx%d)", p.pendingPos, p.pendingW, p.pendingH)
+		}
+		// A pure-move SetViewport before Present must keep deferring SetPos with updated coordinates.
+		if err := p.SetViewport(16, 48, 912, 760, ScaleModeFit, 0, 0); err != nil {
+			t.Fatalf("pure-move SetViewport error = %v", err)
+		}
+		if !p.pendingPos || p.pendingX != 16 || p.pendingY != 48 {
+			t.Fatalf("pure-move before Present lost deferred pendingPos: pendingPos=%v (%d,%d)", p.pendingPos, p.pendingX, p.pendingY)
+		}
+		if got := childOps.Load(); got != 0 {
+			t.Fatalf("SetViewport called childWin.SetPos eagerly (%d times) before Present filled resized buffers", got)
+		}
+		if !p.dcomp.needsCommit {
+			t.Fatal("expected dcomp.needsCommit=true after ResizeBuffers")
+		}
+
+		// Present fills the resized buffer, flushes GPU commands, and commits DComp;
+		// then flushPendingPosLocked moves childWin outside the shared DXGI device lock.
+		p.mu.Lock()
+		func() {
+			unlockDev := p.lockSharedDeviceLocked()
+			defer unlockDev()
+			if err := p.presentSwapChainLocked(); err != nil {
+				t.Fatalf("presentSwapChainLocked error = %v", err)
+			}
+		}()
+		p.flushPendingPosLocked()
+		p.mu.Unlock()
+		<-opDone
+
+		if p.pendingPos || childOps.Load() != 1 {
+			t.Fatalf("post-flush state: pendingPos=%v childOps=%d, want (false, 1)", p.pendingPos, childOps.Load())
+		}
+		if cw.x != 16 || cw.y != 48 || cw.w != 912 || cw.h != 760 {
+			t.Fatalf("childWin resized bounds = (%d,%d %dx%d), want (16,48 912x760)", cw.x, cw.y, cw.w, cw.h)
+		}
+		evMu.Lock()
+		gotEvents := append([]string(nil), events...)
+		evMu.Unlock()
+		assertEventSliceEqual(t, "deferred SetPos resize sequence", gotEvents, []string{
+			"lock", "devCtx.Flush", "SwapChain.ResizeBuffers", "unlock",
+			"lock", "SwapChain.Present", "devCtx.Flush", "DComp.Commit", "unlock",
+		})
+	})
 }

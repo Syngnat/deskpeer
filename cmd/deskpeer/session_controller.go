@@ -1231,7 +1231,7 @@ func (a *app) sessionView(c *ui.Context) {
 		cs.render12TSoftwareAV1PromptModal(c, p)
 		a.render12TCloseAllTabsModal(c, p)
 	})
-	cs.finishSessionChromeOcclusionPass(hadChromeOcclusion)
+	cs.finishSessionChromeOcclusionPass(c, hadChromeOcclusion)
 }
 func (cs *controllerSession) selectedMonitorInfo() (protocol.MonitorInfo, bool) {
 	for _, monitor := range cs.monitors {

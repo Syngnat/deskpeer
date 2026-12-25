@@ -407,10 +407,11 @@ func createSwapChainForChildHWND(device, factory2 *comObject, hwnd uintptr, w, h
 // telemetry while idle, and lets childHWND carry WS_EX_LAYERED|WS_EX_TRANSPARENT
 // without WS_DISABLED so WM_SETCURSOR reaches MyGoSurface with HTCLIENT.
 type dcompChildSurface struct {
-	dev         *comObject
-	target      *comObject
-	visual      *comObject
-	needsCommit bool
+	dev             *comObject
+	target          *comObject
+	visual          *comObject
+	needsCommit     bool
+	contentAttached bool
 }
 
 func (d *dcompChildSurface) markNeedsCommit() {
@@ -439,6 +440,43 @@ func (d *dcompChildSurface) commitIfNeeded() error {
 	return d.commit()
 }
 
+// setContentVisible attaches or detaches swapChain on the root visual and
+// commits atomically through DirectComposition so Windows overlay/popover
+// transitions never toggle childHWND via Win32 SetWindowPos(SWP_SHOWWINDOW /
+// SWP_HIDEWINDOW), eliminating cross-thread WS_CLIPCHILDREN invalidation and
+// DWM visibility node flicker on top-bar clicks.
+func (d *dcompChildSurface) setContentVisible(swapChain *comObject, visible bool) error {
+	if d == nil || d.visual == nil || d.visual.vtbl == nil || d.visual.vtbl[15] == 0 {
+		return nil
+	}
+	if visible {
+		if swapChain == nil {
+			return nil
+		}
+		if !d.contentAttached {
+			// IDCompositionVisual::SetContent(swapChain) is slot 15.
+			hr, _, _ := syscall.SyscallN(d.visual.vtbl[15], uintptr(unsafe.Pointer(d.visual)), uintptr(unsafe.Pointer(swapChain)))
+			if !hresultOK(hr) {
+				return fmt.Errorf("IDCompositionVisual::SetContent(swapChain) failed: 0x%08x", uint32(hr))
+			}
+			d.contentAttached = true
+			d.needsCommit = true
+		}
+		return d.commitIfNeeded()
+	}
+	if d.contentAttached || d.needsCommit {
+		// IDCompositionVisual::SetContent(NULL) is slot 15.
+		hr, _, _ := syscall.SyscallN(d.visual.vtbl[15], uintptr(unsafe.Pointer(d.visual)), 0)
+		if !hresultOK(hr) {
+			return fmt.Errorf("IDCompositionVisual::SetContent(NULL) failed: 0x%08x", uint32(hr))
+		}
+		d.contentAttached = false
+		d.needsCommit = true
+		return d.commit()
+	}
+	return nil
+}
+
 func (d *dcompChildSurface) release() {
 	if d == nil {
 		return
@@ -447,6 +485,7 @@ func (d *dcompChildSurface) release() {
 		// IDCompositionVisual::SetContent(NULL) is slot 15.
 		_, _, _ = syscall.SyscallN(d.visual.vtbl[15], uintptr(unsafe.Pointer(d.visual)), 0)
 	}
+	d.contentAttached = false
 	if d.target != nil && d.target.vtbl != nil && d.target.vtbl[3] != 0 {
 		// IDCompositionTarget::SetRoot(NULL) is slot 3.
 		_, _, _ = syscall.SyscallN(d.target.vtbl[3], uintptr(unsafe.Pointer(d.target)), 0)
@@ -582,8 +621,9 @@ func createDirectCompositionSwapChain(device, factory2 *comObject, hwnd uintptr,
 		return nil, nil, 0, fmt.Errorf("%w: IDCompositionTarget::SetRoot failed: 0x%08x", ErrPresenterUnavailable, uint32(hr))
 	}
 
-	// Defer IDCompositionDevice::Commit until the first real frame is presented
-	// by presentSwapChainLocked() so DWM never composes an empty/zeroed swapchain
-	// buffer before PrimeSurface fills it.
-	return sc3, &dcompChildSurface{dev: dcompDev, target: target, visual: visual, needsCommit: true}, 0, nil
+	// Detach swapchain content after verifying binding and defer Commit until
+	// SetVisible(true) / first visible Present fills the backbuffer so DWM never
+	// composes an empty/zeroed swapchain buffer before PrimeSurface renders it.
+	_, _, _ = syscall.SyscallN(visual.vtbl[15], uintptr(unsafe.Pointer(visual)), 0)
+	return sc3, &dcompChildSurface{dev: dcompDev, target: target, visual: visual, needsCommit: false, contentAttached: false}, 0, nil
 }

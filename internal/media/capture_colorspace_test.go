@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"image"
 	"os"
 	"strings"
 	"testing"
@@ -311,5 +312,131 @@ func TestD3D11CursorQuadUVAndStraightAlphaPatchBlend(t *testing.T) {
 	}
 	if blendStraightAlphaCursorPatchBGRA(dst, dstW*4, dstW, dstH, cursor, 32, 32, -40, -40) {
 		t.Fatal("expected completely off-screen cursor blend to report not visible")
+	}
+}
+
+func TestWindowsD3D11CursorWin32FallbackAndCPUStagingContract(t *testing.T) {
+	// 1. Cursor source policy covers DXGI live, missing DXGI shape, headless
+	// CURSOR_SUPPRESSED, fresh-duplication CURSOR_SHOWING, and explicit hide.
+	if got := resolveD3D11CursorSourceMode(true, true, true, true, true, win32CursorShowing); got != d3d11CursorDrawNone {
+		t.Fatalf("hideCursor=true mode = %v, want None", got)
+	}
+	if got := resolveD3D11CursorSourceMode(false, true, true, true, true, win32CursorShowing); got != d3d11CursorDrawDXGI {
+		t.Fatalf("dxgiVisible+hasShape mode = %v, want DXGI", got)
+	}
+	if got := resolveD3D11CursorSourceMode(false, true, false, true, true, win32CursorShowing); got != d3d11CursorDrawWin32ShapeAtDXGIPos {
+		t.Fatalf("dxgiVisible without shape mode = %v, want Win32ShapeAtDXGIPos", got)
+	}
+	if got := resolveD3D11CursorSourceMode(false, false, false, true, true, win32CursorSuppressed); got != d3d11CursorDrawWin32Full {
+		t.Fatalf("CURSOR_SUPPRESSED headless/SendInput mode = %v, want Win32Full", got)
+	}
+	if got := resolveD3D11CursorSourceMode(false, false, false, false, true, win32CursorShowing); got != d3d11CursorDrawWin32Full {
+		t.Fatalf("unseen DXGI + CURSOR_SHOWING mode = %v, want Win32Full", got)
+	}
+	if got := resolveD3D11CursorSourceMode(false, false, false, true, true, win32CursorShowing); got != d3d11CursorDrawNone {
+		t.Fatalf("seenDXGIVisible + dxgiVisible=false + CURSOR_SHOWING mode = %v, want None (avoid double software cursor)", got)
+	}
+	if got := resolveD3D11CursorSourceMode(false, false, false, false, true, 0); got != d3d11CursorDrawNone {
+		t.Fatalf("app-hidden flags=0 mode = %v, want None", got)
+	}
+
+	// 2. Multi-monitor hotspot coordinate mapping.
+	mon2 := image.Rect(1920, 0, 4480, 1440)
+	px, py, ok := mapWin32CursorToMonitor(2000, 100, 4, 6, 32, 32, mon2)
+	if !ok || px != 76 || py != 94 {
+		t.Fatalf("mapWin32CursorToMonitor(mon2) = (%d,%d,%v), want (76,94,true)", px, py, ok)
+	}
+	if _, _, ok := mapWin32CursorToMonitor(500, 100, 0, 0, 32, 32, mon2); ok {
+		t.Fatal("cursor on monitor 1 must not map onto monitor 2")
+	}
+
+	// 3. Premultiplied color cursor un-premultiplication and 1-bpp mask fallback.
+	premul := []byte{
+		64, 64, 64, 128, // premultiplied 50% gray -> straight ~128, alpha 128
+		0, 0, 0, 0,
+	}
+	dstColor := make([]byte, 8)
+	if !decodeWin32ColorCursorBGRA(dstColor, premul, nil, 2, 1, 0) {
+		t.Fatal("decodeWin32ColorCursorBGRA(premul) failed")
+	}
+	if dstColor[0] < 126 || dstColor[0] > 129 || dstColor[3] != 128 {
+		t.Fatalf("unpremul pixel 0 = %v, want [~128 ~128 ~128 128]", dstColor[:4])
+	}
+	noAlpha := []byte{
+		10, 20, 30, 0, // mask 0 -> opaque
+		0, 0, 0, 0, // mask 1 + rgb 0 -> transparent
+	}
+	mask := []byte{0x40, 0, 0, 0} // bit0=0, bit1=1
+	if !decodeWin32ColorCursorBGRA(dstColor, noAlpha, mask, 2, 1, 4) {
+		t.Fatal("decodeWin32ColorCursorBGRA(mask fallback) failed")
+	}
+	if dstColor[3] != 255 || dstColor[7] != 0 {
+		t.Fatalf("mask fallback alpha = (%d, %d), want (255, 0)", dstColor[3], dstColor[7])
+	}
+
+	// 4. Monochrome cursor decoding keeps XOR pixels visible on both white & black.
+	monoBits := []byte{
+		0x40, 0, 0, 0, // AND: px0=0, px1=1
+		0x40, 0, 0, 0, // XOR: px0=0 (black), px1=1 (XOR invert)
+	}
+	dstMono := make([]byte, 8)
+	if !decodeWin32MonoCursorBGRA(dstMono, monoBits, 2, 1, 4) {
+		t.Fatal("decodeWin32MonoCursorBGRA failed")
+	}
+	if dstMono[0] != 0 || dstMono[3] != 255 {
+		t.Fatalf("mono black pixel = %v, want [0 0 0 255]", dstMono[:4])
+	}
+	if dstMono[4] == 255 || dstMono[4] == 0 || dstMono[7] < 200 {
+		t.Fatalf("mono XOR pixel = %v, want mid-contrast non-white/non-black visible pixel", dstMono[4:8])
+	}
+
+	// 5. Builtin fallback arrow and subrect CPU staging patch blend.
+	arrow, aw, ah, _, _ := builtinFallbackArrowCursorBGRA()
+	if aw != 16 || ah != 16 || len(arrow) != 16*16*4 || arrow[3] != 255 {
+		t.Fatalf("builtinFallbackArrowCursorBGRA invalid: %dx%d len=%d tipAlpha=%d", aw, ah, len(arrow), arrow[3])
+	}
+	patch := make([]byte, 4*4*4)
+	for i := 0; i < len(patch); i += 4 {
+		patch[i], patch[i+1], patch[i+2], patch[i+3] = 240, 240, 240, 255
+	}
+	if !blendStraightAlphaCursorSubrectBGRA(patch, 4, 4, arrow, aw, ah, 0, 0) {
+		t.Fatal("blendStraightAlphaCursorSubrectBGRA failed")
+	}
+	if patch[0] != 0 || patch[1] != 0 || patch[2] != 0 || patch[3] != 255 {
+		t.Fatalf("blended arrow tip = %v, want black outline [0 0 0 255]", patch[:4])
+	}
+	// Transparent corner (3,0) in arrow must preserve desktop (240,240,240,255).
+	cOff := 3 * 4
+	if patch[cOff] != 240 || patch[cOff+1] != 240 || patch[cOff+2] != 240 {
+		t.Fatalf("transparent subrect corner = %v, want [240 240 240]", patch[cOff:cOff+3])
+	}
+
+	// 6. Static contract: live SetHideCursor, Win32 fallback, CPU staging-patch
+	// fallback, DXGI_ERROR_MORE_DATA retry, and 3D context state reset are wired.
+	capBytes, err := os.ReadFile("capture_d3d11_windows.go")
+	if err != nil {
+		t.Fatalf("read capture_d3d11_windows.go: %v", err)
+	}
+	curBytes, err := os.ReadFile("capture_d3d11_cursor_windows.go")
+	if err != nil {
+		t.Fatalf("read capture_d3d11_cursor_windows.go: %v", err)
+	}
+	win32Bytes, err := os.ReadFile("capture_d3d11_win32cursor_windows.go")
+	if err != nil {
+		t.Fatalf("read capture_d3d11_win32cursor_windows.go: %v", err)
+	}
+	combined := string(capBytes) + "\n" + string(curBytes) + "\n" + string(win32Bytes)
+	for _, needle := range []string{
+		"func (s *D3D11CaptureStream) SetHideCursor(",
+		"syncWin32CursorFallbackOnWorker()",
+		"blendCursorOntoDesktopCPUStagingOnWorker(",
+		"dxgiErrMoreData",
+		"s.devCtx.vtbl[23]", // GSSetShader(nil)
+		"s.devCtx.vtbl[36]", // OMSetDepthStencilState(nil, 0)
+		"s.devCtx.vtbl[45]", // RSSetScissorRects(0, nil)
+	} {
+		if !strings.Contains(combined, needle) {
+			t.Fatalf("D3D11CaptureStream cursor pipeline missing required safeguard %q", needle)
+		}
 	}
 }

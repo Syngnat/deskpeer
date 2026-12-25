@@ -101,10 +101,11 @@ func Fragment(dst vec4, pos vec2) vec4 {
 `
 
 var (
-	sharpVideoShaderOnce    sync.Once
-	sharpVideoShaderProg    *shader.Shader
-	sharpVideoShaderErr     error
-	sharpVideoSharpenHandle shader.Uniform
+	sharpVideoShaderOnce        sync.Once
+	sharpVideoShaderPrewarmOnce sync.Once
+	sharpVideoShaderProg        *shader.Shader
+	sharpVideoShaderErr         error
+	sharpVideoSharpenHandle     shader.Uniform
 )
 
 func getSharpVideoShader() (*shader.Shader, shader.Uniform, error) {
@@ -115,6 +116,18 @@ func getSharpVideoShader() (*shader.Shader, shader.Uniform, error) {
 		}
 	})
 	return sharpVideoShaderProg, sharpVideoSharpenHandle, sharpVideoShaderErr
+}
+
+// prewarmSharpVideoShaderAsync compiles sharpVideoShaderSource (and triggers
+// Windows d3d11.PrecompileEffect) on a background goroutine once per process
+// when a live GPU desktop session opens, preventing a 100ms-1s D3DCompile stall
+// on the very first top-bar click that falls back from Direct Display to MyGo.
+func prewarmSharpVideoShaderAsync() {
+	sharpVideoShaderPrewarmOnce.Do(func() {
+		go func() {
+			_, _, _ = getSharpVideoShader()
+		}()
+	})
 }
 
 // shouldUseSharpVideoShader reports whether the video frame should be rendered
