@@ -13,6 +13,16 @@ func VerifyActiveConsoleUserSID(_ string) error {
 	return nil
 }
 
+// ActiveConsoleUserSID is Windows-only and returns ErrUnsupported elsewhere.
+func ActiveConsoleUserSID() (string, error) {
+	return "", ErrUnsupported
+}
+
+// ActiveConsoleUserEnvVar is Windows-only and returns ErrUnsupported elsewhere.
+func ActiveConsoleUserEnvVar(_ string) (string, error) {
+	return "", ErrUnsupported
+}
+
 // ActiveConsoleUserPath is Windows-only and returns ErrUnsupported elsewhere.
 func ActiveConsoleUserPath() (string, error) {
 	return "", ErrUnsupported

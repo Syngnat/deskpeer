@@ -27,6 +27,7 @@ func createFakeExecutable(t *testing.T, dir, name string) string {
 }
 
 func TestDiscoveryFindsBinariesAndHonorsPolicyOverrides(t *testing.T) {
+	t.Setenv("CODEX_CLI_PATH", "")
 	binDir := t.TempDir()
 	agyBin := createFakeExecutable(t, binDir, "agy")
 	claudeBin := createFakeExecutable(t, binDir, "claude")
@@ -312,6 +313,7 @@ func TestDetectionCacheKeyCoversAllEditableFields(t *testing.T) {
 }
 
 func TestDetectBuiltInMarksBrokenBinaryUnavailableAndFallsThroughToWorkingCandidate(t *testing.T) {
+	t.Setenv("CODEX_CLI_PATH", "")
 	badDir := t.TempDir()
 	goodDir := t.TempDir()
 	badCodex := createFakeExecutable(t, badDir, "codex")
