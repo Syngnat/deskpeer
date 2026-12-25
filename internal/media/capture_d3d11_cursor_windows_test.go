@@ -22,6 +22,11 @@ func TestWindowsD3D11CursorCompositorStructABISizes(t *testing.T) {
 		{"d3d11CapRasterizerDesc", unsafe.Sizeof(d3d11CapRasterizerDesc{}), 40},
 		{"d3d11CapSamplerDesc", unsafe.Sizeof(d3d11CapSamplerDesc{}), 52},
 		{"d3d11CapViewport", unsafe.Sizeof(d3d11CapViewport{}), 24},
+		{"d3d11Win32CursorInfo", unsafe.Sizeof(d3d11Win32CursorInfo{}), 24},
+		{"d3d11Win32IconInfo", unsafe.Sizeof(d3d11Win32IconInfo{}), 32},
+		{"d3d11Win32Bitmap", unsafe.Sizeof(d3d11Win32Bitmap{}), 32},
+		{"d3d11Win32BitmapInfoHeader", unsafe.Sizeof(d3d11Win32BitmapInfoHeader{}), 40},
+		{"d3d11Win32MonoBitmapInfo", unsafe.Sizeof(d3d11Win32MonoBitmapInfo{}), 48},
 	}
 	for _, tc := range checks {
 		if tc.got != tc.want {

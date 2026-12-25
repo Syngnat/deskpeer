@@ -125,6 +125,12 @@ type nativeCurtainFrameObserver interface {
 	SampleFrameMostlyBlack(ctx context.Context) (isBlack bool, ok bool)
 }
 
+// nativeLiveHideCursorCapture is implemented by capture sources that can flip
+// remote cursor compositing in place without tearing down capture or encoders.
+type nativeLiveHideCursorCapture interface {
+	SetHideCursor(hide bool)
+}
+
 const nativeCurtainSampleInterval = 150 * time.Millisecond
 
 func isNativeOnlyPatentCodec(codec protocol.VideoCodec) bool {
@@ -465,21 +471,34 @@ func (s *liveSession) runNativeMediaVideoRun(
 			}
 			if !s.nativeCtrl.desktopSwitch.Swap(false) {
 				if curFP, hasCur := s.nativeCtrl.activeFingerprint(); hasCur {
-					if nextFP, ok := s.currentVideoEncoderFingerprint(); ok && nextFP.sameNativeStructuralConfig(curFP) {
-						bitrateOK := true
-						if nextFP.bitrateBps != curFP.bitrateBps {
-							if berr := s.nativeCtrl.setBitrate(int64(nextFP.bitrateBps), &nextFP); berr != nil {
-								bitrateOK = false
-							} else {
-								s.sendVideoPolicy()
+					if nextFP, ok := s.currentVideoEncoderFingerprint(); ok {
+						hideSetter, canLiveHide := src.(nativeLiveHideCursorCapture)
+						sameStruct := nextFP.sameNativeStructuralConfig(curFP)
+						liveHideOnly := !sameStruct && canLiveHide && nextFP.sameNativeStructuralConfigIgnoringHideCursor(curFP)
+						if sameStruct || liveHideOnly {
+							bitrateOK := true
+							bitrateSentPolicy := false
+							if nextFP.bitrateBps != curFP.bitrateBps {
+								if berr := s.nativeCtrl.setBitrate(int64(nextFP.bitrateBps), &nextFP); berr != nil {
+									bitrateOK = false
+								} else {
+									bitrateSentPolicy = true
+								}
 							}
-						}
-						if bitrateOK {
-							if urgent {
-								_ = s.nativeCtrl.forceIDR()
+							if bitrateOK {
+								if liveHideOnly {
+									hideSetter.SetHideCursor(nextFP.hideCursor)
+									s.nativeCtrl.updateFingerprint(nextFP)
+									s.sendVideoPolicy()
+								} else if bitrateSentPolicy {
+									s.sendVideoPolicy()
+								}
+								if urgent {
+									_ = s.nativeCtrl.forceIDR()
+								}
+								s.syncNativeIntraRefresh(nextFP.fps)
+								continue
 							}
-							s.syncNativeIntraRefresh(nextFP.fps)
-							continue
 						}
 					}
 				}

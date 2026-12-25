@@ -71,11 +71,31 @@ func (s *d3d11NativeCaptureSource) ReadSurface(ctx context.Context, timeoutMs ui
 	return surf, nil
 }
 
+func (s *d3d11NativeCaptureSource) SetHideCursor(hide bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.hideCur = hide
+	stream := s.stream
+	cpu := s.cpuSrc
+	s.mu.Unlock()
+	if stream != nil {
+		stream.SetHideCursor(hide)
+	}
+	if cpu != nil {
+		cpu.SetHideCursor(hide)
+	}
+}
+
 func (s *d3d11NativeCaptureSource) SwitchToCPU() bool {
 	if !s.switched.CompareAndSwap(false, true) {
 		return false
 	}
-	dxgi, err := capture.StartDXGIDisplayStream(s.monitor, s.hideCur)
+	s.mu.Lock()
+	hideCur := s.hideCur
+	s.mu.Unlock()
+	dxgi, err := capture.StartDXGIDisplayStream(s.monitor, hideCur)
 	if err != nil {
 		return false
 	}
@@ -210,6 +230,13 @@ func (s *dxgiScaledNativeSource) SetPreferBGRA444(prefer bool) {
 	s.mu.Lock()
 	s.preferBGRA444 = prefer
 	s.mu.Unlock()
+}
+
+func (s *dxgiScaledNativeSource) SetHideCursor(hide bool) {
+	if s == nil || s.stream == nil {
+		return
+	}
+	s.stream.SetHideCursor(hide)
 }
 
 func (s *dxgiScaledNativeSource) ReadSurface(ctx context.Context, timeoutMs uint32) (media.FrameSurface, error) {

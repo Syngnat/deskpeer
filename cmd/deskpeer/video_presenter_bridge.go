@@ -44,9 +44,18 @@ type presenterBridgeState struct {
 	hideFallbackRetries    int
 	uiPaintGen             uint64
 	hideArmedPaintGen      uint64
-	deferHidePostFn        func(func()) // optional test hook overriding post-present hide dispatch
-	deferHideComposeWaitFn func()       // optional test hook overriding off-main-thread DWM compose barrier
-	deferHideInvalidateFn  func()       // optional test hook overriding fallback repaint invalidation
+	deferHidePostFn            func(func()) // optional test hook overriding post-present hide dispatch
+	deferHideComposeWaitFn     func()       // optional test hook overriding off-main-thread DWM compose barrier
+	deferHideInvalidateFn      func()       // optional test hook overriding fallback repaint invalidation
+	pendingViewport            display.ViewportState
+	hasPendingViewport         bool
+	viewportGen                uint64
+	deferViewportPostFn        func(func()) // optional test hook overriding post-present viewport-shrink dispatch
+	deferViewportComposeWaitFn func()       // optional test hook overriding off-main-thread DWM barrier before viewport shrink
+	chromeExitHoldUntil        time.Time
+	chromeExitHoldActive       atomic.Bool
+	lastChromeOverlayMask      uint8
+	forceChromeExitHold        bool // optional test hook enabling live-window overlay exit holds without a real OS window
 }
 
 var (
@@ -59,6 +68,9 @@ func (cs *controllerSession) initNativePresenterBridge() {
 		return
 	}
 	cs.SetNativeStageHooks(cs.nativePresentFrameHook, cs.nativeStageDrawHook)
+	if cs.sharpVideoShaderAllowed() {
+		prewarmSharpVideoShaderAsync()
+	}
 }
 
 func (cs *controllerSession) nativePresenterUnavailable() bool {
@@ -117,6 +129,11 @@ func (cs *controllerSession) closeNativePresenter() {
 	b.deferredHide = false
 	b.fallbackDrawn = false
 	b.hideFallbackRetries = 0
+	b.hasPendingViewport = false
+	b.viewportGen++
+	b.chromeExitHoldUntil = time.Time{}
+	b.chromeExitHoldActive.Store(false)
+	b.lastChromeOverlayMask = 0
 	b.mu.Unlock()
 	b.directActive.Store(false)
 	if p != nil {
@@ -135,6 +152,8 @@ func (cs *controllerSession) hideNativePresenter() {
 	b.visible, b.needsPresent = false, true
 	b.hideGen++
 	b.deferredHide = false
+	b.hasPendingViewport = false
+	b.viewportGen++
 	b.mu.Unlock()
 	if p != nil {
 		b.directActive.Store(false)
@@ -187,6 +206,8 @@ func (cs *controllerSession) scheduleOccludedPresenterHide() {
 		b.visible = false
 		b.deferredHide = false
 		b.hideGen++
+		b.hasPendingViewport = false
+		b.viewportGen++
 		b.mu.Unlock()
 		cs.setDirectDisplayActive(false)
 		p.SetVisible(false)
@@ -199,6 +220,10 @@ func (cs *controllerSession) scheduleOccludedPresenterHide() {
 		b.hideGen++
 		gen = b.hideGen
 		b.hideArmedPaintGen = b.uiPaintGen
+	}
+	if b.hasPendingViewport {
+		b.hasPendingViewport = false
+		b.viewportGen++
 	}
 	b.mu.Unlock()
 	cs.setDirectDisplayActive(false)
@@ -349,9 +374,108 @@ func (cs *controllerSession) completeDeferredPresenterHide(gen uint64) {
 	}
 	b.visible = false
 	b.needsPresent = true
+	b.hasPendingViewport = false
+	b.viewportGen++
 	b.mu.Unlock()
 	cs.setDirectDisplayActive(false)
 	p.SetVisible(false)
+}
+
+// viewportShrinksCoveredRect reports whether moving from prev to next exposes
+// any pixels previously covered by the native child presenter (for example,
+// opening the 368px Diagnostics drawer or a top warning banner).
+func viewportShrinksCoveredRect(prev, next display.ViewportState) bool {
+	if prev.W <= 0 || prev.H <= 0 || next.W <= 0 || next.H <= 0 {
+		return false
+	}
+	return next.X > prev.X || next.Y > prev.Y ||
+		next.X+next.W < prev.X+prev.W || next.Y+next.H < prev.Y+prev.H
+}
+
+func (cs *controllerSession) dispatchDeferredViewportShrink(gen uint64, postFn func(func()), composeWait func()) {
+	postFn(func() {
+		if cs == nil {
+			return
+		}
+		b := &cs.presenterBridge
+		b.mu.Lock()
+		active := b.viewportGen == gen && b.hasPendingViewport && b.presenter != nil && b.visible && !cs.stageOccludedHot()
+		b.mu.Unlock()
+		if !active {
+			return
+		}
+		if composeWait == nil {
+			cs.applyDeferredViewportShrink(gen)
+			return
+		}
+		go func() {
+			composeWait()
+			postFn(func() {
+				cs.applyDeferredViewportShrink(gen)
+			})
+		}()
+	})
+}
+
+func (cs *controllerSession) applyDeferredViewportShrink(gen uint64) {
+	if cs == nil {
+		return
+	}
+	b := &cs.presenterBridge
+	b.mu.Lock()
+	if b.viewportGen != gen || !b.hasPendingViewport || b.presenter == nil || !b.visible || cs.stageOccludedHot() {
+		b.mu.Unlock()
+		return
+	}
+	p := b.presenter
+	vp := b.pendingViewport
+	b.hasPendingViewport = false
+	b.mu.Unlock()
+
+	pres := cs.pinPresentedFrame()
+	if pres == nil {
+		return
+	}
+	defer cs.unpinPresentedFrame(pres)
+	surf, ok := pres.nativeSurface.(media.DecodedSurface)
+	if !ok || surf == nil {
+		return
+	}
+
+	if vpErr := p.SetViewport(vp.X, vp.Y, vp.W, vp.H, vp.Mode, vp.PanX, vp.PanY); vpErr != nil {
+		b.mu.Lock()
+		now := time.Now()
+		if now.Sub(b.lastVPErrLogAt) >= 2*time.Second {
+			b.lastVPErrLogAt = now
+			log.Printf("session %s native presenter deferred SetViewport(%dx%d) failed: %v", cs.id, vp.W, vp.H, vpErr)
+		}
+		b.mu.Unlock()
+		return
+	}
+	b.mu.Lock()
+	if b.presenter == p {
+		b.lastVP, b.hasVP = vp, true
+	}
+	b.mu.Unlock()
+
+	presentSurf := surf
+	if latest := cs.pinPresentedFrame(); latest != nil {
+		if latest != pres {
+			defer cs.unpinPresentedFrame(latest)
+			if s2, ok2 := latest.nativeSurface.(media.DecodedSurface); ok2 && s2 != nil {
+				presentSurf = s2
+			}
+		} else {
+			cs.unpinPresentedFrame(latest)
+		}
+	}
+	if err := p.PresentSurface(context.Background(), presentSurf); err != nil {
+		b.mu.Lock()
+		if b.presenter == p {
+			b.needsPresent = true
+		}
+		b.mu.Unlock()
+	}
 }
 
 // handleOccludedPresenterBeforeHide refreshes the UI-thread occlusion cache and
@@ -368,9 +492,11 @@ func (cs *controllerSession) handleOccludedPresenterBeforeHide() {
 	needSync := b.presenter != nil && !b.bitmapSynced
 	b.mu.Unlock()
 	if needSync {
-		cs.syncPresentedSurfaceToBitmap()
+		synced := cs.syncPresentedSurfaceToBitmap()
 		b.mu.Lock()
-		b.bitmapSynced = true
+		if synced {
+			b.bitmapSynced = true
+		}
 		b.mu.Unlock()
 	}
 	cs.scheduleOccludedPresenterHide()
@@ -440,7 +566,7 @@ func occlusionUIPart(cs *controllerSession) bool {
 	if cs == nil {
 		return false
 	}
-	if cs.chromeTooltipVisible || cs.chromePressOcclusionHold || cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen || cs.codecPrompt.open ||
+	if cs.chromeTooltipVisible || cs.chromePressOcclusionHold || cs.presenterBridge.chromeExitHoldActive.Load() || cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen || cs.codecPrompt.open ||
 		(cs.app != nil && cs.app.pfUI.openAtomic.Load()) {
 		return true
 	}
@@ -533,6 +659,9 @@ func (cs *controllerSession) ensureNativePresenterLocked(physW, physH int) displ
 			hp.SetStageHole(b.holeX, b.holeY, b.holeW, b.holeH)
 		}
 	}
+	if cs.sharpVideoShaderAllowed() {
+		prewarmSharpVideoShaderAsync()
+	}
 	b.presenter = p
 	b.visible = false
 	b.needsPresent = true
@@ -613,9 +742,11 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 		b.mu.Unlock()
 		// Populate CPU planes FIRST while the native presenter is still visible
 		// so the GPU readback stall never exposes a blank/stale MyGo surface.
-		cs.populateFrameFromDecodedSurface(frame, surf)
+		synced := cs.populateFrameFromDecodedSurface(frame, surf)
 		b.mu.Lock()
-		b.bitmapSynced = true
+		if synced {
+			b.bitmapSynced = true
+		}
 		b.mu.Unlock()
 		cs.scheduleOccludedPresenterHide()
 		cs.setDirectDisplayActive(false)
@@ -806,11 +937,12 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 			// Sync the latest presented GPU surface into cs.bitmap BEFORE hiding
 			// the native presenter HWND so MyGo paints a fresh frame immediately
 			// instead of flashing blank/stale during GPU readback.
-			cs.syncPresentedSurfaceToBitmap()
+			if cs.syncPresentedSurfaceToBitmap() {
+				b.mu.Lock()
+				b.bitmapSynced = true
+				b.mu.Unlock()
+			}
 		}
-		b.mu.Lock()
-		b.bitmapSynced = true
-		b.mu.Unlock()
 		cs.scheduleOccludedPresenterHide()
 		cs.setDirectDisplayActive(false)
 		return false
@@ -859,10 +991,43 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 	vpChanged := !b.hasVP || b.lastVP != vp
 	wasVisible := b.visible
 	needPresent, lastPresented, lastPresentedSeq := !wasVisible || b.needsPresent, b.presentedFrame, b.presentedSeq
+	var vpDeferGen uint64
+	var vpPostFn func(func())
+	var vpComposeWait func()
+	vpDeferred := false
+	if vpChanged && wasVisible && b.hasVP && viewportShrinksCoveredRect(b.lastVP, vp) {
+		postFn := b.deferViewportPostFn
+		composeWait := b.deferViewportComposeWaitFn
+		if postFn == nil && presenterHideNeedsCompositionBarrier && cs.app != nil && cs.app.sessionWin.Load() != nil {
+			postFn = func(fn func()) { go mygo.RunOnMain(fn) }
+			if composeWait == nil {
+				composeWait = awaitPresenterHideComposition
+			}
+		}
+		if postFn != nil {
+			vpDeferred = true
+			alreadyPending := b.hasPendingViewport
+			b.pendingViewport = vp
+			b.hasPendingViewport = true
+			if !alreadyPending {
+				b.viewportGen++
+				vpDeferGen = b.viewportGen
+				vpPostFn = postFn
+				vpComposeWait = composeWait
+			}
+		}
+	} else if b.hasPendingViewport {
+		b.hasPendingViewport = false
+		b.viewportGen++
+	}
 	b.mu.Unlock()
 
+	if vpPostFn != nil {
+		cs.dispatchDeferredViewportShrink(vpDeferGen, vpPostFn, vpComposeWait)
+	}
+
 	vpApplied := false
-	if vpChanged {
+	if vpChanged && !vpDeferred {
 		if vpErr := p.SetViewport(vp.X, vp.Y, vp.W, vp.H, vp.Mode, vp.PanX, vp.PanY); vpErr == nil {
 			vpApplied = true
 			b.mu.Lock()
@@ -935,11 +1100,12 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 		}
 		b.mu.Unlock()
 		if needSync {
-			cs.syncPresentedSurfaceToBitmap()
+			if cs.syncPresentedSurfaceToBitmap() {
+				b.mu.Lock()
+				b.bitmapSynced = true
+				b.mu.Unlock()
+			}
 		}
-		b.mu.Lock()
-		b.bitmapSynced = true
-		b.mu.Unlock()
 		cs.scheduleOccludedPresenterHide()
 		cs.setDirectDisplayActive(false)
 		return false
@@ -983,13 +1149,13 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 	return true
 }
 
-func (cs *controllerSession) syncPresentedSurfaceToBitmap() {
+func (cs *controllerSession) syncPresentedSurfaceToBitmap() bool {
 	if cs == nil || cs.bitmap == nil {
-		return
+		return false
 	}
 	frame := cs.pinPresentedFrame()
 	if frame == nil {
-		return
+		return false
 	}
 	defer cs.unpinPresentedFrame(frame)
 	// Fast-path direct frames only carry nativeSurface; decode into an
@@ -1000,18 +1166,21 @@ func (cs *controllerSession) syncPresentedSurfaceToBitmap() {
 		if isYUV, synced := syncDecodedSurfaceToBitmap(cs.bitmap, surf); synced {
 			cs.bitmapIsYUV.Store(isYUV)
 			cs.bitmapFrameGen.Add(1)
-			return
+			return true
 		}
 	}
 	if frame.rgba != nil {
 		cs.bitmap.Update(frame.rgba)
 		cs.bitmapIsYUV.Store(false)
 		cs.bitmapFrameGen.Add(1)
+		return true
 	} else if frame.image != nil {
 		cs.bitmap.UpdateYUV(frame.image)
 		cs.bitmapIsYUV.Store(true)
 		cs.bitmapFrameGen.Add(1)
+		return true
 	}
+	return false
 }
 
 func syncDecodedSurfaceToBitmap(bitmap *ui.Bitmap, surf media.DecodedSurface) (isYUV bool, ok bool) {

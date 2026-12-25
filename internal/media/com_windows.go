@@ -32,6 +32,7 @@ const (
 	dxgiFormatAYUV           uint32 = 100
 
 	dxgiErrInvalidCall         uint32 = 0x887A0001
+	dxgiErrMoreData            uint32 = 0x887A0003
 	dxgiErrNotAvailable        uint32 = 0x887A0022
 	dxgiErrWaitTimeout         uint32 = 0x887A0027
 	dxgiErrAccessLost          uint32 = 0x887A0026

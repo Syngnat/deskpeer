@@ -7,6 +7,7 @@ import (
 	"image"
 	"io"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -637,5 +638,178 @@ func TestRTPVideoLoopReleasesCaptureCacheBeforeNativeMediaEncode(t *testing.T) {
 
 	if len(events) < 2 || events[0] != "release_cache" || events[1] != "open_native_capture" {
 		t.Fatalf("event order = %v, want [release_cache open_native_capture] (warm VP9 DXGI/SCK cache must close before native HEVC/H.264 capture opens)", events)
+	}
+}
+
+type fakeLiveHideCursorCapture struct {
+	mu        sync.Mutex
+	hideCalls []bool
+	closed    atomic.Bool
+	frameCh   chan struct{}
+}
+
+func (f *fakeLiveHideCursorCapture) SetHideCursor(hide bool) {
+	f.mu.Lock()
+	f.hideCalls = append(f.hideCalls, hide)
+	f.mu.Unlock()
+}
+
+func (f *fakeLiveHideCursorCapture) ReadSurface(ctx context.Context, _ uint32) (media.FrameSurface, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-f.frameCh:
+		return &media.CPUFrameSurface{
+			Width:    1280,
+			Height:   720,
+			PixelFmt: media.PixelFormatNV12,
+			PTS:      time.Duration(time.Now().UnixNano()),
+			Planes:   [][]byte{make([]byte, 1280*720), make([]byte, 1280*720/2)},
+			Strides:  []int{1280, 1280},
+		}, nil
+	case <-time.After(10 * time.Millisecond):
+		return nil, nil
+	}
+}
+func (f *fakeLiveHideCursorCapture) DeviceHandle() uintptr { return 0 }
+func (f *fakeLiveHideCursorCapture) Backend() string       { return "dxgi" }
+func (f *fakeLiveHideCursorCapture) Desktop() string       { return "" }
+func (f *fakeLiveHideCursorCapture) Close() error {
+	f.closed.Store(true)
+	return nil
+}
+
+type fakeNoopNativeEncoder struct{}
+
+func (fakeNoopNativeEncoder) Encode(_ context.Context, frame media.FrameSurface) (media.EncodedPacket, error) {
+	return media.EncodedPacket{
+		Data:       []byte{0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1f, 0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80, 0, 0, 0, 1, 0x65, 0x88},
+		PTS:        frame.Timestamp(),
+		IsKeyframe: true,
+		Release:    func() {},
+	}, nil
+}
+func (fakeNoopNativeEncoder) SetBitrate(int64) error     { return nil }
+func (fakeNoopNativeEncoder) SetIntraRefresh(int) error  { return nil }
+func (fakeNoopNativeEncoder) ForceIDR() error            { return nil }
+func (fakeNoopNativeEncoder) Backend() string        { return "fake-nvenc" }
+func (fakeNoopNativeEncoder) Close() error           { return nil }
+
+func TestRunNativeMediaVideoRunAppliesHideCursorLiveWithoutRestart(t *testing.T) {
+	origProbe := probeNativeVideoEncoderFn
+	origOpen := openNativeVideoCaptureSourceFn
+	origNewEnc := newNativeVideoEncoderFn
+	origQuiet := videoReconfigureQuiet
+	origMaxDelay := videoReconfigureMaxDelay
+	t.Cleanup(func() {
+		probeNativeVideoEncoderFn = origProbe
+		openNativeVideoCaptureSourceFn = origOpen
+		newNativeVideoEncoderFn = origNewEnc
+		videoReconfigureQuiet = origQuiet
+		videoReconfigureMaxDelay = origMaxDelay
+	})
+
+	videoReconfigureQuiet = 10 * time.Millisecond
+	videoReconfigureMaxDelay = 30 * time.Millisecond
+	probeNativeVideoEncoderFn = func(media.Codec, bool) (string, bool) { return "fake-nvenc", true }
+	newNativeVideoEncoderFn = func(media.EncoderConfig) (media.VideoEncoder, error) { return fakeNoopNativeEncoder{}, nil }
+
+	src := &fakeLiveHideCursorCapture{frameCh: make(chan struct{}, 4)}
+	src.frameCh <- struct{}{}
+	var openCount atomic.Int32
+	openNativeVideoCaptureSourceFn = func(_ context.Context, _ capture.Monitor, _, _, _ int, _, _ bool) (nativeVideoCaptureSource, error) {
+		openCount.Add(1)
+		return src, nil
+	}
+
+	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
+		MimeType:  webrtc.MimeTypeH264,
+		ClockRate: 90000,
+	}, "video-h264", "deskpeer")
+	if err != nil {
+		t.Fatalf("NewTrackLocalStaticRTP: %v", err)
+	}
+	packetizer, err := videostream.NewPacketizer(protocol.VideoCodecH264, 60)
+	if err != nil {
+		t.Fatalf("NewPacketizer: %v", err)
+	}
+
+	mon := capture.Monitor{ID: 0, Bounds: image.Rect(0, 0, 1280, 720), RefreshRate: 60, Primary: true}
+	s := newMonitorTestSession([]capture.Monitor{mon})
+	s.videoTracks = map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP{protocol.VideoCodecH264: track}
+	s.videoPacketizers = map[protocol.VideoCodec]*videostream.Packetizer{protocol.VideoCodecH264: packetizer}
+	s.setVideoCodec(protocol.VideoCodecH264)
+	s.videoSettings.Store(&protocol.VideoSettings{
+		Width:                 1280,
+		Height:                720,
+		FPS:                   60,
+		Codec:                 protocol.VideoCodecH264,
+		ForceHideRemoteCursor: true,
+		HideRemoteCursor:      true,
+	})
+	activeFP, ok := s.currentVideoEncoderFingerprint()
+	if !ok || !activeFP.hideCursor {
+		t.Fatalf("initial fingerprint = (%+v, %v), want hideCursor=true", activeFP, ok)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- s.runNativeMediaVideoRun(ctx, protocol.VideoCodecH264, mon, 1280, 720, 60, activeFP.bitrateBps, false, true, false, 0, activeFP, track, packetizer)
+	}()
+
+	// Wait until pipeline registers activeFP.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if s.nativeCtrl.hasActive() {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !s.nativeCtrl.hasActive() {
+		t.Fatal("native pipeline did not become active")
+	}
+
+	// Toggle Local cursor OFF -> HideRemoteCursor=false: must apply live without restarting.
+	s.videoSettings.Store(&protocol.VideoSettings{
+		Width:                 1280,
+		Height:                720,
+		FPS:                   60,
+		Codec:                 protocol.VideoCodecH264,
+		ForceHideRemoteCursor: false,
+		HideRemoteCursor:      false,
+	})
+	s.videoChanged <- struct{}{}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		src.mu.Lock()
+		n := len(src.hideCalls)
+		src.mu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	src.mu.Lock()
+	calls := append([]bool(nil), src.hideCalls...)
+	src.mu.Unlock()
+	if len(calls) != 1 || calls[0] != false {
+		t.Fatalf("live hideCursor calls = %v, want [false]", calls)
+	}
+	if src.closed.Load() {
+		t.Fatal("live HideRemoteCursor toggle must not close/restart capture source")
+	}
+	if fp, ok := s.nativeCtrl.activeFingerprint(); !ok || fp.hideCursor {
+		t.Fatalf("updated active fingerprint = (%+v, %v), want hideCursor=false", fp, ok)
+	}
+	if openCount.Load() != 1 {
+		t.Fatalf("openCount = %d, want 1", openCount.Load())
+	}
+
+	cancel()
+	if runErr := <-runDone; runErr != nil {
+		t.Fatalf("runNativeMediaVideoRun exit err = %v, want nil on cancel", runErr)
 	}
 }

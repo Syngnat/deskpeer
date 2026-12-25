@@ -112,3 +112,52 @@ func TestWindowsDirectCompositionNoRedirectionBitmapAndDeferredCommit(t *testing
 		t.Fatal("presenter_d3d11_windows.go presentSwapChainLocked must call dcomp.commitIfNeeded() immediately after Present")
 	}
 }
+
+// Regression guard for L-225: DirectComposition visibility toggles must attach
+// and detach IDCompositionVisual::SetContent + Commit atomically without
+// invoking cross-thread SetWindowPos(SWP_HIDEWINDOW) on WS_EX_NOREDIRECTIONBITMAP
+// child HWNDs, and visible SetViewport resizes must defer childWin.SetPos until
+// after ResizeBuffers + Present + ID3D11DeviceContext::Flush + DComp Commit.
+func TestWindowsDirectCompositionAtomicVisualToggleAndDeferredSetPos(t *testing.T) {
+	comSrc, err := os.ReadFile("presenter_com_windows.go")
+	if err != nil {
+		t.Fatalf("read presenter_com_windows.go: %v", err)
+	}
+	winSrc, err := os.ReadFile("presenter_windows.go")
+	if err != nil {
+		t.Fatalf("read presenter_windows.go: %v", err)
+	}
+	d3dSrc, err := os.ReadFile("presenter_d3d11_windows.go")
+	if err != nil {
+		t.Fatalf("read presenter_d3d11_windows.go: %v", err)
+	}
+
+	for _, want := range []string{
+		"contentAttached",
+		"setContentVisible(",
+	} {
+		if !strings.Contains(string(comSrc), want) {
+			t.Fatalf("presenter_com_windows.go missing %s for atomic DComp visual toggle", want)
+		}
+	}
+	for _, want := range []string{
+		"usesDCompVisibilityLocked()",
+		"childShownOnce",
+		"pendingPos",
+		"flushPendingPosLocked()",
+		"dcomp.setContentVisible(nil, false)",
+		"dcomp.setContentVisible(p.swapChain, true)",
+	} {
+		if !strings.Contains(string(winSrc), want) {
+			t.Fatalf("presenter_windows.go missing %s for flicker-free DComp visibility/resize", want)
+		}
+	}
+	for _, want := range []string{
+		"p.devCtx.vtbl[111]",
+		"p.dcomp.setContentVisible(p.swapChain, true)",
+	} {
+		if !strings.Contains(string(d3dSrc), want) {
+			t.Fatalf("presenter_d3d11_windows.go missing %s to flush GPU commands before DComp commit", want)
+		}
+	}
+}

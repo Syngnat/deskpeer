@@ -46,6 +46,7 @@ type D3D11CaptureStream struct {
 	Format  PixelFormat
 	Desktop string
 
+	srcBounds   image.Rectangle
 	srcWidth    int
 	srcHeight   int
 	adapterName string
@@ -72,27 +73,34 @@ type D3D11CaptureStream struct {
 	outPool            []d3d11CapturePoolSlot
 	poolIdx            int
 
-	hideCursor bool
-	chroma444  bool
-	fps        int
-	hasFrame   bool
-	metaBuf    []byte
-	pointerBuf []byte
-	cursorBGRA []byte
-	ptrInfo    dxgiOutDuplPointerShapeInfo
-	ptrX, ptrY int
-	ptrW, ptrH int
-	ptrVisible bool
-	hasPointer bool
+	hideCursor      bool
+	chroma444       bool
+	fps             int
+	hasFrame        bool
+	metaBuf         []byte
+	pointerBuf      []byte
+	cursorBGRA      []byte
+	ptrInfo         dxgiOutDuplPointerShapeInfo
+	ptrX, ptrY      int
+	ptrW, ptrH      int
+	ptrVisible      bool
+	hasPointer      bool
+	seenDXGIVisible bool
+	fallbackVisible bool
+	fallbackX       int
+	fallbackY       int
+	win32Cursor     d3d11Win32CursorCache
 
-	reqCh              chan *d3d11ReadReq
-	nv12ReqCh          chan *d3d11NV12ReadReq
-	probeCh            chan *d3d11BlackProbeReq
-	closeCh            chan struct{}
-	workerDone         chan struct{}
-	closed              atomic.Bool
-	deviceHandle        atomic.Uintptr
-	lastFrameMaskedOut  atomic.Bool
+	reqCh                   chan *d3d11ReadReq
+	nv12ReqCh               chan *d3d11NV12ReadReq
+	probeCh                 chan *d3d11BlackProbeReq
+	closeCh                 chan struct{}
+	workerDone              chan struct{}
+	closed                  atomic.Bool
+	hideCursorAtomic        atomic.Bool
+	cursorToggleEmitPending atomic.Bool
+	deviceHandle            atomic.Uintptr
+	lastFrameMaskedOut      atomic.Bool
 	acquireWaitTimeouts atomic.Uint64
 	acquireZeroPresent  atomic.Uint64
 	acquireEmitted      atomic.Uint64
@@ -196,6 +204,7 @@ func StartD3D11CaptureStreamWithOptions(opts D3D11CaptureOptions) (*D3D11Capture
 		closeCh:    make(chan struct{}),
 		workerDone: make(chan struct{}),
 	}
+	s.hideCursorAtomic.Store(opts.HideCursor)
 	initDone := make(chan error, 1)
 	go s.runWorker(opts, initDone)
 	if err := <-initDone; err != nil {
@@ -203,6 +212,17 @@ func StartD3D11CaptureStreamWithOptions(opts D3D11CaptureOptions) (*D3D11Capture
 		return nil, err
 	}
 	return s, nil
+}
+
+// SetHideCursor updates remote cursor compositing live without tearing down
+// IDXGIOutputDuplication or resetting downstream NVENC / MFT encoders.
+func (s *D3D11CaptureStream) SetHideCursor(hide bool) {
+	if s == nil {
+		return
+	}
+	if s.hideCursorAtomic.Swap(hide) != hide {
+		s.cursorToggleEmitPending.Store(true)
+	}
 }
 
 // DeviceHandle returns the underlying *ID3D11Device pointer so encoders can
@@ -559,6 +579,7 @@ func (s *D3D11CaptureStream) initCOMOnWorker(opts D3D11CaptureOptions) error {
 		return fmt.Errorf("%w: DuplicateOutput failed: 0x%08x", ErrNativeUnavailable, uint32(hr))
 	}
 	s.dupl = dupl
+	s.srcBounds = selBounds
 	s.srcWidth = selBounds.Dx()
 	s.srcHeight = selBounds.Dy()
 	if s.srcWidth <= 0 || s.srcHeight <= 0 {
@@ -668,6 +689,19 @@ func (s *D3D11CaptureStream) initVideoProcessorOnWorker() error {
 }
 
 func (s *D3D11CaptureStream) captureFrameOnWorker(timeoutMs uint32) (FrameSurface, error) {
+	s.hideCursor = s.hideCursorAtomic.Load()
+	toggleEmit := s.cursorToggleEmitPending.Swap(false)
+	if toggleEmit && !s.hideCursor {
+		// Invalidate any pre-hide cached pointer texture so revealing the
+		// remote cursor mid-session immediately refreshes the live OS cursor
+		// shape (and allows Win32 fallback hydration if DXGI hasn't reported
+		// a visible hardware sprite yet).
+		s.hasPointer = false
+		s.win32Cursor.resetUpload()
+		if !s.ptrVisible {
+			s.seenDXGIVisible = false
+		}
+	}
 	if s.probeStaging != nil && !s.probeStagingUsedAt.IsZero() && time.Since(s.probeStagingUsedAt) > 5*time.Second {
 		comRelease(s.probeStaging)
 		s.probeStaging = nil
@@ -684,6 +718,16 @@ func (s *D3D11CaptureStream) captureFrameOnWorker(timeoutMs uint32) (FrameSurfac
 	)
 	if uint32(hr) == dxgiErrWaitTimeout {
 		s.acquireWaitTimeouts.Add(1)
+		if s.hasFrame {
+			fallbackChanged := s.syncWin32CursorFallbackOnWorker()
+			if toggleEmit || (!s.hideCursor && fallbackChanged) {
+				surf, err := s.convertBGRAtoOutputOnWorker(nil)
+				if err == nil && surf != nil {
+					s.acquireEmitted.Add(1)
+				}
+				return surf, err
+			}
+		}
 		return nil, nil
 	}
 	if !hresultOK(hr) {
@@ -702,19 +746,26 @@ func (s *D3D11CaptureStream) captureFrameOnWorker(timeoutMs uint32) (FrameSurfac
 		}
 	}
 	pointerChanged := false
-	if !s.hideCursor && frameInfo.LastMouseUpdateTime != 0 {
+	if frameInfo.LastMouseUpdateTime != 0 {
 		newVis := frameInfo.PointerPosition.Visible != 0
 		newX := int(frameInfo.PointerPosition.Position.X)
 		newY := int(frameInfo.PointerPosition.Position.Y)
-		if frameInfo.PointerShapeBufferSize > 0 || newVis != s.ptrVisible || (newVis && (newX != s.ptrX || newY != s.ptrY)) {
+		if !s.hideCursor && (frameInfo.PointerShapeBufferSize > 0 || newVis != s.ptrVisible || (newVis && (newX != s.ptrX || newY != s.ptrY))) {
 			pointerChanged = true
+		}
+		if newVis {
+			s.seenDXGIVisible = true
+			s.fallbackVisible = false
 		}
 		s.ptrVisible = newVis
 		s.ptrX = newX
 		s.ptrY = newY
-		if frameInfo.PointerShapeBufferSize > 0 {
+		if !s.hideCursor && frameInfo.PointerShapeBufferSize > 0 {
 			s.updatePointerTextureOnWorker(frameInfo.PointerShapeBufferSize)
 		}
+	}
+	if s.syncWin32CursorFallbackOnWorker() {
+		pointerChanged = true
 	}
 
 	shouldCopyDesktop, shouldEmit := classifyD3D11AcquireFrame(
@@ -724,6 +775,9 @@ func (s *D3D11CaptureStream) captureFrameOnWorker(timeoutMs uint32) (FrameSurfac
 		s.hideCursor,
 		pointerChanged,
 	)
+	if toggleEmit && s.hasFrame {
+		shouldEmit = true
+	}
 
 	var copyErr error
 	if shouldCopyDesktop && desktopRes != nil {
@@ -785,6 +839,17 @@ func (s *D3D11CaptureStream) updatePointerTextureOnWorker(needed uint32) {
 		uintptr(unsafe.Pointer(&reqSize)),
 		uintptr(unsafe.Pointer(&s.ptrInfo)),
 	)
+	if uint32(hr) == dxgiErrMoreData && reqSize > uint32(len(s.pointerBuf)) && reqSize <= 4<<20 {
+		s.pointerBuf = make([]byte, reqSize)
+		hr, _, _ = syscall.SyscallN(
+			s.dupl.vtbl[11],
+			uintptr(unsafe.Pointer(s.dupl)),
+			uintptr(len(s.pointerBuf)),
+			uintptr(unsafe.Pointer(&s.pointerBuf[0])),
+			uintptr(unsafe.Pointer(&reqSize)),
+			uintptr(unsafe.Pointer(&s.ptrInfo)),
+		)
+	}
 	if !hresultOK(hr) {
 		return
 	}
@@ -799,51 +864,8 @@ func (s *D3D11CaptureStream) updatePointerTextureOnWorker(needed uint32) {
 	if !ok {
 		return
 	}
-	s.cursorComp.invalidateCursorSRV()
-	comRelease(s.cursorView)
-	s.cursorView = nil
-	comRelease(s.cursorTex)
-	s.cursorTex = nil
-	s.hasPointer = false
-
-	desc := d3d11Texture2DDesc{
-		Width:      uint32(cw),
-		Height:     uint32(ch),
-		MipLevels:  1,
-		ArraySize:  1,
-		Format:     dxgiFormatBGRA8UNorm,
-		SampleDesc: dxgiSampleDesc{Count: 1},
-		Usage:      d3d11UsageDefault,
-		BindFlags:  d3d11BindShaderRes | d3d11BindRenderTarget,
-	}
-	tex, err := createD3D11Texture2D(s.device, &desc)
-	if err != nil {
-		// The primary 3D cursor compositor only requires SHADER_RESOURCE.
-		desc.BindFlags = d3d11BindShaderRes
-		tex, err = createD3D11Texture2D(s.device, &desc)
-		if err != nil {
-			return
-		}
-	}
-	// ID3D11DeviceContext::UpdateSubresource is slot 48.
-	_, _, _ = syscall.SyscallN(s.devCtx.vtbl[48], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(tex)), 0, 0, uintptr(unsafe.Pointer(&s.cursorBGRA[0])), uintptr(cw*4), 0)
-	// CreateVideoProcessorInputView is only needed for the optional 2-stream
-	// fallback; drivers that reject small cursor textures (e.g. 32x32) as VP
-	// inputs must still keep s.cursorTex so the primary 3D alpha compositor works.
-	var view *comObject
-	if desc.BindFlags&d3d11BindRenderTarget != 0 && s.videoDev != nil && s.vpEnum != nil {
-		inDesc := d3d11VideoProcessorInputViewDesc{ViewDimension: 1}
-		hr, _, _ = syscall.SyscallN(s.videoDev.vtbl[8], uintptr(unsafe.Pointer(s.videoDev)), uintptr(unsafe.Pointer(tex)), uintptr(unsafe.Pointer(s.vpEnum)), uintptr(unsafe.Pointer(&inDesc)), uintptr(unsafe.Pointer(&view)))
-		if !hresultOK(hr) || view == nil {
-			comRelease(view)
-			view = nil
-		}
-	}
-	s.cursorTex = tex
-	s.cursorView = view
-	s.ptrW = cw
-	s.ptrH = ch
-	s.hasPointer = true
+	s.win32Cursor.resetUpload()
+	_ = s.uploadCursorBGRATextureOnWorker(s.cursorBGRA[:cw*ch*4], cw, ch)
 }
 
 func (s *D3D11CaptureStream) acquireOutputSlotOnWorker() (tex *comObject, outView *comObject, releaseView bool, onRelease func(), err error) {
@@ -906,8 +928,25 @@ func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (Fra
 	}
 	streamCount := uintptr(1)
 	var restoreCursor func()
-	if !s.hideCursor && s.ptrVisible && s.hasPointer && s.cursorTex != nil {
-		if restore, blended := s.blendCursorOntoDesktopOnWorker(); blended {
+	drawCursor := false
+	cx, cy := s.ptrX, s.ptrY
+	if !s.hideCursor && s.hasPointer && s.cursorTex != nil {
+		if s.ptrVisible {
+			drawCursor = true
+		} else if s.fallbackVisible {
+			drawCursor = true
+			cx, cy = s.fallbackX, s.fallbackY
+		}
+	}
+	if drawCursor {
+		if restore, blended := s.blendCursorOntoDesktopOnWorker(cx, cy, s.ptrW, s.ptrH); blended {
+			restoreCursor = restore
+			defer func() {
+				if restoreCursor != nil {
+					restoreCursor()
+				}
+			}()
+		} else if restore, blended := s.blendCursorOntoDesktopCPUStagingOnWorker(cx, cy, s.ptrW, s.ptrH); blended {
 			restoreCursor = restore
 			defer func() {
 				if restoreCursor != nil {
@@ -916,7 +955,7 @@ func (s *D3D11CaptureStream) convertBGRAtoOutputOnWorker(rects []DirtyRect) (Fra
 			}()
 		} else if s.cursorView != nil {
 			if sl, st, sr, sb, dl, dt, dr, db, ok := clipD3D11CursorRects(
-				s.ptrX, s.ptrY, s.ptrW, s.ptrH, s.srcWidth, s.srcHeight, s.Width, s.Height, s.Format == PixelFormatNV12,
+				cx, cy, s.ptrW, s.ptrH, s.srcWidth, s.srcHeight, s.Width, s.Height, s.Format == PixelFormatNV12,
 			); ok && videoProcessorEnableStreamAlpha(s.videoCtx, s.vp, 1) {
 				cursorSrcRect := d3d11Rect{Left: sl, Top: st, Right: sr, Bottom: sb}
 				cursorDstRect := d3d11Rect{Left: dl, Top: dt, Right: dr, Bottom: db}
@@ -1149,6 +1188,7 @@ func (s *D3D11CaptureStream) releaseCOMOnWorker() {
 	comRelease(s.probeStaging)
 	s.probeStaging = nil
 	s.cursorComp.release()
+	s.win32Cursor.resetUpload()
 	comRelease(s.cursorView)
 	s.cursorView = nil
 	comRelease(s.cursorTex)

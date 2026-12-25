@@ -137,7 +137,7 @@ func (a *app) renderN4SessionView(c *ui.Context) {
 			cs.renderVideoStageImage(c, !stageStatus.Visible)
 		}
 	})
-	cs.finishSessionChromeOcclusionPass(hadChromeOcclusion)
+	cs.finishSessionChromeOcclusionPass(c, hadChromeOcclusion)
 }
 
 func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage sessionStageStatus) uibridge.SessionState {

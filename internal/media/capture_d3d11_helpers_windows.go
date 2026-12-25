@@ -190,7 +190,10 @@ func convertPointerShapeToBGRA(info dxgiOutDuplPointerShapeInfo, shape []byte, d
 						dst[off], dst[off+1], dst[off+2], dst[off+3] = 0, 0, 0, 255
 					}
 				} else if xorBit {
-					dst[off], dst[off+1], dst[off+2], dst[off+3] = 255, 255, 255, 192
+					// High-contrast neutral slate stays clearly visible on both
+					// light (white IDE/browser) and dark backgrounds when
+					// composited with straight alpha.
+					dst[off], dst[off+1], dst[off+2], dst[off+3] = 96, 96, 96, 235
 				} else {
 					dst[off], dst[off+1], dst[off+2], dst[off+3] = 0, 0, 0, 0
 				}
