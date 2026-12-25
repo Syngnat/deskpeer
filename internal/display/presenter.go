@@ -117,6 +117,14 @@ type PrimeablePresenter interface {
 	PrimeSurface(ctx context.Context, surface media.DecodedSurface) error
 }
 
+// PrimeAndShowPresenter is implemented by native presenters (such as macOS
+// CAMetalLayer with CATransaction + presentsWithTransaction) that can present
+// a decoded surface and flip layer visibility in a single atomic compositor
+// transaction, avoiding any two-transaction gap between prime and show.
+type PrimeAndShowPresenter interface {
+	PrimeAndShowSurface(ctx context.Context, surface media.DecodedSurface) error
+}
+
 // IsNativeDisabled reports whether direct-to-display native presentation is
 // disabled via DESKPEER_DISPLAY_NATIVE=0.
 func IsNativeDisabled() bool {

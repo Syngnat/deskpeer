@@ -758,7 +758,12 @@ func (cs *controllerSession) nativePresentFrameHook(frame *decodedVideoFrame) bo
 	var presentErr error
 	madeVisible := false
 	if !wasVisible {
-		if pp, ok := p.(display.PrimeablePresenter); ok {
+		if psp, ok := p.(display.PrimeAndShowPresenter); ok {
+			presentErr = psp.PrimeAndShowSurface(context.Background(), surf)
+			if presentErr == nil {
+				madeVisible = true
+			}
+		} else if pp, ok := p.(display.PrimeablePresenter); ok {
 			presentErr = pp.PrimeSurface(context.Background(), surf)
 			if presentErr == nil {
 				p.SetVisible(true)
@@ -1071,7 +1076,12 @@ func (cs *controllerSession) nativeStageDrawHook(r, dstRect ui.Rect, srcW, srcH 
 	if hasNative && (needPresent || vpApplied || (pres != lastPresented && !stalePresented)) {
 		presSeq = cs.ensureFramePresentSeq(pres)
 		if !wasVisible {
-			if pp, ok := p.(display.PrimeablePresenter); ok {
+			if psp, ok := p.(display.PrimeAndShowPresenter); ok {
+				presentErr = psp.PrimeAndShowSurface(context.Background(), surf)
+				if presentErr == nil {
+					madeVisible = true
+				}
+			} else if pp, ok := p.(display.PrimeablePresenter); ok {
 				presentErr = pp.PrimeSurface(context.Background(), surf)
 				if presentErr == nil {
 					p.SetVisible(true)

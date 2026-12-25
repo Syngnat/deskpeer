@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"image"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1631,4 +1633,90 @@ func TestChromeExitHoldConcurrentCloseNativePresenterRaceFree(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
+}
+
+func TestPlatformCompositionBarrierEnabledOnDarwinAndWindows(t *testing.T) {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		if !presenterHideNeedsCompositionBarrier {
+			t.Fatalf("presenterHideNeedsCompositionBarrier = false on %s, want true to drain MyGo async present queue before hiding native layer", runtime.GOOS)
+		}
+	}
+}
+
+type fakePrimeAndShowPresenter struct {
+	mu           sync.Mutex
+	visible      bool
+	primeAndShow int
+	primeOnly    int
+	setVisTrue   int
+	presentOnly  int
+}
+
+func (f *fakePrimeAndShowPresenter) Init(uintptr, int, int, bool) error { return nil }
+func (f *fakePrimeAndShowPresenter) SetViewport(int, int, int, int, display.ScaleMode, float64, float64) error {
+	return nil
+}
+func (f *fakePrimeAndShowPresenter) SetVisible(v bool) {
+	f.mu.Lock()
+	f.visible = v
+	if v {
+		f.setVisTrue++
+	}
+	f.mu.Unlock()
+}
+func (f *fakePrimeAndShowPresenter) PresentSurface(context.Context, media.DecodedSurface) error {
+	f.mu.Lock()
+	f.presentOnly++
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakePrimeAndShowPresenter) PrimeSurface(context.Context, media.DecodedSurface) error {
+	f.mu.Lock()
+	f.primeOnly++
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakePrimeAndShowPresenter) PrimeAndShowSurface(context.Context, media.DecodedSurface) error {
+	f.mu.Lock()
+	f.primeAndShow++
+	f.visible = true
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakePrimeAndShowPresenter) PresentBGRA(context.Context, []byte, int, int, int) error {
+	return nil
+}
+func (f *fakePrimeAndShowPresenter) SupportsZeroCopy() bool          { return true }
+func (f *fakePrimeAndShowPresenter) Stats() display.PresenterStats { return display.PresenterStats{} }
+func (f *fakePrimeAndShowPresenter) Close() error                  { return nil }
+
+func TestNativeStageDrawHookPrefersAtomicPrimeAndShowPresenter(t *testing.T) {
+	_, cs, _ := newTopBarTooltipClickTestSession(t, PresetID12T)
+	fp := &fakePrimeAndShowPresenter{}
+	var _ display.PrimeAndShowPresenter = fp
+	surf := &r2FakeSurface{w: 64, h: 64}
+	frame := &decodedVideoFrame{nativeSurface: surf, sourceWidth: 64, sourceHeight: 64}
+	cs.videoPresent.mu.Lock()
+	cs.videoPresent.presented = frame
+	cs.videoPresent.mu.Unlock()
+
+	cs.presenterBridge.mu.Lock()
+	cs.presenterBridge.presenter = fp
+	cs.presenterBridge.visible = false
+	cs.presenterBridge.needsPresent = true
+	cs.presenterBridge.mu.Unlock()
+
+	rect := ui.Rect{X: 0, Y: 34, W: 640, H: 360}
+	if ok := cs.nativeStageDrawHook(rect, rect, 64, 64, 1.0, sessionFitContain, 0.5, 0.5); !ok {
+		t.Fatal("nativeStageDrawHook returned false, want true")
+	}
+	fp.mu.Lock()
+	defer fp.mu.Unlock()
+	if fp.primeAndShow != 1 || !fp.visible {
+		t.Fatalf("PrimeAndShowSurface count=%d visible=%v, want 1 / true", fp.primeAndShow, fp.visible)
+	}
+	if fp.primeOnly != 0 || fp.setVisTrue != 0 {
+		t.Fatalf("expected atomic PrimeAndShow without separate PrimeSurface/SetVisible(true), got primeOnly=%d setVisTrue=%d",
+			fp.primeOnly, fp.setVisTrue)
+	}
 }
