@@ -535,7 +535,10 @@ done
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 
-	ls, dc, ch, cleanup := newAgentLoopbackPair(t, ag, "ctrl-1", true)
+	// Non-owner sessions constrained by explicit AllowedRoots must enforce both
+	// mid-session per-agent disable and per-root removal (trusted owners always
+	// retain in-memory local host drive access via ExpandOwnerPolicyForHostDrives).
+	ls, dc, ch, cleanup := newAgentLoopbackPair(t, ag, "ctrl-1", false)
 	defer cleanup()
 
 	if m := recvAgentWire(t, ch); m.Type != protocol.AgentMsgCatalog {
@@ -1051,5 +1054,58 @@ func TestResolveAddRootHomeLocalSystemFailClosed(t *testing.T) {
 	got, err = resolveAddRootHomeFor("windows", "/override/home", true, sysProfile, noConsole)
 	if err != nil || got != "/override/home" {
 		t.Fatalf("override home = (%q, %v), want (/override/home, nil)", got, err)
+	}
+}
+
+func TestEvaluateAgentPolicyStillAllowedOwnerVsConstrainedSession(t *testing.T) {
+	base := t.TempDir()
+	rootA := filepath.Join(base, "root-a")
+	rootB := filepath.Join(base, "root-b")
+	for _, d := range []string{rootA, rootB} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	policyPath := filepath.Join(base, "agent-cli-policy.json")
+	pol := agentcli.DefaultPolicy()
+	pol.Enabled = true
+	if _, err := pol.AddAllowedRoot(rootA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pol.AddAllowedRoot(rootB); err != nil {
+		t.Fatal(err)
+	}
+	if err := agentcli.SavePolicy(policyPath, pol); err != nil {
+		t.Fatal(err)
+	}
+	ag := &agent{
+		agentPolicyPath: policyPath,
+		agentNativeHome: filepath.Join(base, "empty-home"),
+		log:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	owner := &liveSession{agent: ag, controllerID: "ctrl-owner", trusted: true}
+	constrained := &liveSession{agent: ag, controllerID: "ctrl-attended", trusted: false}
+
+	if code, msg, ok := constrained.evaluateAgentPolicyStillAllowed(agentcli.KindAgy, rootA); !ok {
+		t.Fatalf("constrained initial rootA = (%q, %q, %v), want allowed", code, msg, ok)
+	}
+	pol.RemoveAllowedRoot(rootA)
+	if err := agentcli.SavePolicy(policyPath, pol); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, ok := constrained.evaluateAgentPolicyStillAllowed(agentcli.KindAgy, rootA); ok || code != "workspace_not_allowed" {
+		t.Fatalf("constrained after RemoveAllowedRoot(rootA) = (%q, %v), want workspace_not_allowed", code, ok)
+	}
+	if code, msg, ok := owner.evaluateAgentPolicyStillAllowed(agentcli.KindAgy, rootA); !ok {
+		t.Fatalf("trusted owner must retain host drive access after legacy root removal, got (%q, %q, %v)", code, msg, ok)
+	}
+	if err := pol.SetAgentEnabled(agentcli.KindAgy, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := agentcli.SavePolicy(policyPath, pol); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, ok := owner.evaluateAgentPolicyStillAllowed(agentcli.KindAgy, rootA); ok || code != "agent_not_allowed" {
+		t.Fatalf("trusted owner per-agent disable = (%q, %v), want agent_not_allowed", code, ok)
 	}
 }
