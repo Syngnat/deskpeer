@@ -35,7 +35,7 @@ func (cs *controllerSession) renderLegacyNonVideoStage(c *ui.Context, p palette)
 func (a *app) legacyConnectCTALabel() string {
 	switch a.connectSessionKind {
 	case 1:
-		return "Connect Agent CLI"
+		return "Connect AI Agent"
 	case 2:
 		return "Connect Remote Shell"
 	case 3:
@@ -47,7 +47,7 @@ func (a *app) legacyConnectCTALabel() string {
 
 func (a *app) renderLegacyWorkbenchChannelsRow(c *ui.Context, p palette) {
 	if a.connectSessionKind == 1 {
-		tText(c, "Agent CLI only — no screen sharing or free shell.").FontSize(10.5).TextColor(p.TextMuted).Shrink(0)
+		tText(c, "AI Agent only — no screen sharing or free shell.").FontSize(10.5).TextColor(p.TextMuted).Shrink(0)
 		return
 	}
 	if a.connectSessionKind == 2 {
@@ -207,7 +207,7 @@ func (a *app) renderLegacyWorkbenchActionDock(c *ui.Context, p palette, device c
 	winW, _ := c.Size()
 	if winW == 0 || winW >= 1240 {
 		ui.Row(c).WidthPercent(100).Height(52).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
-			craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
+			craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "AI Agent", "Remote Shell", "File Transfer")
 			ui.Box(c).Grow(1)
 			renderOptionsBtn()
 			renderPortForwardBtn()
@@ -218,7 +218,7 @@ func (a *app) renderLegacyWorkbenchActionDock(c *ui.Context, p palette, device c
 	}
 
 	ui.Row(c).WidthPercent(100).Height(44).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
-		craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
+		craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "AI Agent", "Remote Shell", "File Transfer")
 		ui.Box(c).Grow(1)
 		renderOptionsBtn()
 	})
@@ -242,11 +242,11 @@ func (a *app) renderLegacyQuickConnectSessionControls(c *ui.Context, p palette, 
 	ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
 		ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
 			tText(c, "Session kind").FontSize(10.5).FontWeight(700).TextColor(p.Text)
-			craftedSegmentedFull(c, p, &a.quickConnectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
+			craftedSegmentedFull(c, p, &a.quickConnectSessionKind, tr("Session kind"), "Remote Desktop", "AI Agent", "Remote Shell", "File Transfer")
 		})
 		if a.quickConnectSessionKind == 1 {
 			ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).AlignItems(ui.Center).Gap(7).Children(func() {
-				tText(c, "Agent CLI only — no screen sharing or free shell.").FontSize(10.5).TextColor(p.Text).Grow(1)
+				tText(c, "AI Agent only — no screen sharing or free shell.").FontSize(10.5).TextColor(p.Text).Grow(1)
 			})
 		} else if a.quickConnectSessionKind == 2 {
 			ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).AlignItems(ui.Center).Gap(7).Children(func() {
@@ -272,7 +272,7 @@ func (a *app) renderLegacyQuickConnectSessionControls(c *ui.Context, p palette, 
 
 	connectLabel := "Request connection"
 	if a.quickConnectSessionKind == 1 {
-		connectLabel = "Connect Agent CLI"
+		connectLabel = "Connect AI Agent"
 	} else if a.quickConnectSessionKind == 2 {
 		connectLabel = "Connect Remote Shell"
 	} else if a.quickConnectSessionKind == 3 {
@@ -298,7 +298,7 @@ func (cs *controllerSession) renderLegacyAgentStage(c *ui.Context, p palette) {
 				ui.Row(c).Key("legacy-agent-unavail-banner").WidthPercent(100).Padding(8, 16).Gap(10).Background(p.WarningSoft).AlignItems(ui.Center).Shrink(0).Children(func() {
 					ui.Icon(c, icons.SVG(icons.Alert)).Size(16, 16).TextColor(p.Warning)
 					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						tText(c, "No enabled Agent CLIs available").FontSize(12).FontWeight(700).TextColor(p.Warning)
+						tText(c, "No enabled AI Agents available").FontSize(12).FontWeight(700).TextColor(p.Warning)
 						ui.Text(c, legacyUnavailableAgentsSummary(st.Agents)).FontSize(12).TextColor(p.TextMuted)
 					})
 					legacyAgentIconButton(c, p, icons.Refresh, tr("Refresh"), agentBtnSubtle, false, 26, cs.refreshAgentCatalog)
@@ -673,7 +673,7 @@ func (cs *controllerSession) renderLegacyAgentHistory(c *ui.Context, p palette, 
 						})
 						return
 					}
-					tText(c, "No recent Agent CLI conversations on this host yet.").FontSize(13).TextColor(p.TextMuted)
+					tText(c, "No recent AI Agent conversations on this host yet.").FontSize(13).TextColor(p.TextMuted)
 					return
 				}
 				for _, item := range filtered.Items {
@@ -851,6 +851,7 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 		ui.Column(c).Width(920).MaxWidthPercent(100).Padding(10, 14, 10, 14).Gap(8).Radius(14).
 			Background(p.CardBG).Border(1, p.BorderStrong).Shadow(0, 4, 16, 0, p.CardShadow).Children(func() {
 			cs.renderLegacyAgentComposerExtras(c, p, st)
+			cs.renderLegacyAgentQueueStrip(c, p, st)
 			cs.renderLegacyAgentModelEffortPanels(c, p, st, activeOpt, hasOpt)
 			if len(st.PendingAttachments) > 0 {
 				stripH := float32(34)
@@ -909,7 +910,7 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 			ui.Box(c).Key("legacy-agent-composer-box").WidthPercent(100).Children(func() {
 				ta := ui.TextAreaBase(c, &draft).
 					Label(tr("Prompt")).
-					Placeholder(tr("Ask the remote Agent CLI… (/ for commands, @ for files)")).
+					Placeholder(tr("Ask the remote AI Agent… (/ for commands, @ for files)")).
 					Lines(2, 5).
 					WidthPercent(100).
 					FocusRing(false).
@@ -974,6 +975,7 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 				}
 				cs.renderLegacyAgentAttachMenuButton(c, p, !agentReadyToSend)
 				legacyAgentIconOnlyButton(c, p, icons.Camera, peekLbl, false, st.Cockpit.SnapshotLoading || !st.Ready, 26, cs.captureHostSnapshot)
+				cs.renderLegacyAgentWorktreeToggle(c, p, st)
 				if hasOpt && (st.SelectedAgentID != "" || len(activeOpt.Modes) > 0) {
 					ui.Box(c).Width(1).Height(16).Background(p.Border)
 					cs.renderLegacyAgentModelEffortChips(c, p, st, activeOpt, hasOpt, 26, true)
@@ -1053,6 +1055,19 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 				ui.Box(c).Grow(1).MinWidth(6)
 
 				if st.Running {
+					uAct := cs.upgradeActions12T()
+					if strings.TrimSpace(draft) != "" {
+						legacyAgentIconButton(c, p, icons.Plus, tr("Queue"), agentBtnSubtle, false, 28, func() {
+							if uAct.EnqueuePrompt != nil {
+								uAct.EnqueuePrompt(draft)
+							}
+						})
+						legacyAgentIconButton(c, p, icons.ArrowRight, tr("Steer"), agentBtnSoftAccent, false, 28, func() {
+							if uAct.SteerPrompt != nil {
+								uAct.SteerPrompt(draft)
+							}
+						})
+					}
 					legacyAgentIconButton(c, p, icons.Close, tr("Stop"), agentBtnDanger, false, 28, cs.cancelAgentRun)
 				} else {
 					disabled := (strings.TrimSpace(draft) == "" && !hasReadyAtt) || hasUploadingAtt || !agentReadyToSend
@@ -1361,7 +1376,7 @@ func (cs *controllerSession) renderLegacyAgentPTYBody(c *ui.Context, p palette, 
 	ptyScroll.Children(func() {
 		spans := uibridge.BuildTerminalRichSpans(st.PtyStyledLines, st.PtyLines, st.PtyCurRow, st.PtyCurCol, st.PtyReady && !st.PtyExited, st.PtySelection, p.Dark, p.Text, p.CardBG)
 		if len(spans) == 0 {
-			ui.Text(c, tr("Waiting for Agent CLI terminal…")).Font(styles.TerminalFontFamily).FontSize(12.5).LineHeight(1.4).TextColor(p.TextMuted)
+			ui.Text(c, tr("Waiting for CLI terminal…")).Font(styles.TerminalFontFamily).FontSize(12.5).LineHeight(1.4).TextColor(p.TextMuted)
 		} else {
 			ui.RichText(c, spans...).Font(styles.TerminalFontFamily).FontSize(12.5).LineHeight(1.4).TextColor(p.Text)
 		}
@@ -1370,8 +1385,8 @@ func (cs *controllerSession) renderLegacyAgentPTYBody(c *ui.Context, p palette, 
 	ui.Row(c).Key("legacy-agent-pty-input-row").WidthPercent(100).Gap(8).AlignItems(ui.End).Shrink(0).Children(func() {
 		ui.Box(c).Key("legacy-agent-pty-input-box").Grow(1).MinWidth(0).MinHeight(34).Padding(6, 10).Radius(6).Background(p.CardBG).Border(1, p.Border).Children(func() {
 			ta := ui.TextAreaBase(c, &draft).
-				Label(tr("Send input to Agent CLI…")).
-				Placeholder(tr("Send input to Agent CLI…")).
+				Label(tr("Send input to CLI terminal…")).
+				Placeholder(tr("Send input to CLI terminal…")).
 				Lines(1, 6).
 				WidthPercent(100).
 				FocusRing(false).
@@ -1457,7 +1472,7 @@ func legacyUnavailableAgentsSummary(agents []uibridge.AgentOption) string {
 		parts = append(parts, item.Name+": "+reason)
 	}
 	if len(parts) == 0 {
-		return tr("Enable at least one detected Agent CLI in DeskPeer Settings on the remote host, then click Refresh.")
+		return tr("Enable at least one detected AI Agent in DeskPeer Settings on the remote host, then click Refresh.")
 	}
 	return strings.Join(parts, " · ")
 }

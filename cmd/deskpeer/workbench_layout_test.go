@@ -74,7 +74,7 @@ func TestWorkbenchConnectButtonVisibleAndDuplicateTURNPillsRemoved(t *testing.T)
 			width:     1060,
 			height:    700,
 			transport: 1,
-			mustFit:   []string{"接入桌面", "文件传输", "远程 Shell", "Agent CLI", "设备详情", "选项 · TURN", "TURN 手动开启"},
+			mustFit:   []string{"接入桌面", "文件传输", "远程 Shell", "AI Agent", "设备详情", "选项 · TURN", "TURN 手动开启"},
 			forbid:    []string{"TURN 中继就绪", "TURN 中继 · 已开启", "TURN 中继 · 未开启", "P2P 直连就绪", "P2P 直连", "TURN 中继", "无人值守 PIN", "本机 · "},
 		},
 		{
@@ -83,7 +83,7 @@ func TestWorkbenchConnectButtonVisibleAndDuplicateTURNPillsRemoved(t *testing.T)
 			width:     1280,
 			height:    800,
 			transport: 0,
-			mustFit:   []string{"接入桌面", "文件传输", "远程 Shell", "Agent CLI", "设备详情", "选项", "P2P 直连"},
+			mustFit:   []string{"接入桌面", "文件传输", "远程 Shell", "AI Agent", "设备详情", "选项", "P2P 直连"},
 			forbid:    []string{"TURN 中继就绪", "TURN 中继 · 已开启", "TURN 中继 · 未开启", "P2P 直连就绪", "TURN 中继", "TURN 手动开启", "无人值守 PIN", "本机 · "},
 		},
 		{
@@ -92,7 +92,7 @@ func TestWorkbenchConnectButtonVisibleAndDuplicateTURNPillsRemoved(t *testing.T)
 			width:     1060,
 			height:    700,
 			transport: 1,
-			mustFit:   []string{"Connect Desktop", "File Transfer", "Remote Shell", "Agent CLI", "Device details", "Options · TURN", "TURN Manual"},
+			mustFit:   []string{"Connect Desktop", "File Transfer", "Remote Shell", "AI Agent", "Device details", "Options · TURN", "TURN Manual"},
 			forbid:    []string{"TURN Ready", "TURN · On", "TURN · Off", "P2P Ready", "P2P Direct", "TURN relay", "Unattended", "Local · "},
 		},
 	}
@@ -158,7 +158,7 @@ func TestWorkbenchSessionModeSwitchKeepsBottomDockStable(t *testing.T) {
 		clickTab string
 		wantCTA  string
 	}{
-		{"Agent CLI", "连接 Agent CLI"},
+		{"AI Agent", "连接 AI Agent"},
 		{"远程 Shell", "连接远程 Shell"},
 		{"文件传输", "连接文件传输"},
 		{"远程桌面", "接入桌面"},

@@ -81,7 +81,7 @@ func (a *app) renderLegacyAgentCLISettingsCard(c *ui.Context, p palette) {
 
 	elevatedCard(c, p, 16, 18, 12, func() {
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-			tText(c, "Remote Agent CLI").FontSize(13).FontWeight(700).TextColor(p.Text)
+			tText(c, "Remote AI Agent").FontSize(13).FontWeight(700).TextColor(p.Text)
 			ui.Box(c).Grow(1)
 			if s.Enabled {
 				ringStatusBadge(c, p, "Enabled", true)
@@ -95,7 +95,7 @@ func (a *app) renderLegacyAgentCLISettingsCard(c *ui.Context, p palette) {
 			secondaryButton(c, p, detLbl, refreshSVG, s.Detecting, act.Redetect).Height(26)
 		})
 
-		tText(c, "Allow whitelisted AI coding CLIs to run remotely with zero screen streaming and strict workspace boundaries.").
+		tText(c, "Allow whitelisted AI Agents to run remotely with zero screen streaming and strict workspace boundaries.").
 			FontSize(10.5).TextColor(p.TextMuted)
 
 		if s.Error != "" {
@@ -105,20 +105,20 @@ func (a *app) renderLegacyAgentCLISettingsCard(c *ui.Context, p palette) {
 		}
 
 		enabled := s.Enabled
-		compactToggleRowDisabled(c, p, "Enable Remote Agent CLI",
+		compactToggleRowDisabled(c, p, "Enable Remote AI Agent",
 			"Accept agent-only connections without screen capture, mouse/keyboard injection, or unrestricted shell access.",
 			&enabled, false, act.SetEnabled)
 
 		allowGuest := s.AllowExternalGuest
 		compactToggleRowDisabled(c, p, "Allow external guest access",
-			"When off, only trusted devices signed into your account or locally approved requests can run Agent CLIs.",
+			"When off, only trusted devices signed into your account or locally approved requests can run AI Agents.",
 			&allowGuest, !s.Enabled, act.SetAllowExternalGuest)
 
 		if s.Enabled && len(s.AllowedRoots) == 0 {
 			ui.Row(c).WidthPercent(100).Padding(8, 10).Gap(8).Radius(8).Background(p.WarningSoft).Border(1, p.WarningBorder).AlignItems(ui.Center).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					tText(c, "Workspace directory required").FontSize(11).FontWeight(700).TextColor(p.Warning)
-					tText(c, "Remote Agent CLI is enabled, but no workspace directories are configured yet. Add at least one directory below before connecting.").
+					tText(c, "Remote AI Agent is enabled, but no workspace directories are configured yet. Add at least one directory below before connecting.").
 						FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
 				})
 				secondaryButton(c, p, "Add directory", nil, false, act.PickAllowedDir).Height(26)
@@ -127,10 +127,10 @@ func (a *app) renderLegacyAgentCLISettingsCard(c *ui.Context, p palette) {
 
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
-		// Whitelisted Agent CLIs
+		// Whitelisted AI Agents
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-			tText(c, "Whitelisted Agent CLIs").FontSize(12).FontWeight(650).TextColor(p.Text).Grow(1)
-			addLbl := "Add custom CLI"
+			tText(c, "Whitelisted AI Agents").FontSize(12).FontWeight(650).TextColor(p.Text).Grow(1)
+			addLbl := "Add custom Agent"
 			if s.AddFormOpen {
 				addLbl = "Cancel"
 			}
@@ -255,9 +255,9 @@ func (a *app) renderLegacyAgentConfigEditor(c *ui.Context, p palette, s uibridge
 					OnChange: func() { act.SetEditDefaultModel(model) },
 				})
 			})
-			renderLegacyLabeledField(c, p, "Extra CLI arguments (optional)", 1, func() {
+			renderLegacyLabeledField(c, p, "Extra arguments (optional)", 1, func() {
 				textInputField(c, p, &extra, textInputOptions{
-					Label: "Extra CLI arguments (optional)", Placeholder: "--verbose", Height: 30,
+					Label: "Extra arguments (optional)", Placeholder: "--verbose", Height: 30,
 					OnChange: func() { act.SetEditExtraArgs(extra) },
 				})
 			})
@@ -281,7 +281,7 @@ func (a *app) renderLegacyCustomAgentConfigEditor(c *ui.Context, p palette, s ui
 		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.End).Children(func() {
 			renderLegacyLabeledField(c, p, "Display name", 1, func() {
 				textInputField(c, p, &name, textInputOptions{
-					Label: "Display name", Placeholder: "My Custom CLI", Height: 30,
+					Label: "Display name", Placeholder: "My Custom Agent", Height: 30,
 					OnChange: func() { act.SetEditName(name) },
 				})
 			})
@@ -294,13 +294,19 @@ func (a *app) renderLegacyCustomAgentConfigEditor(c *ui.Context, p palette, s ui
 			secondaryButton(c, p, "Browse…", nil, false, act.PickEditBinaryPath).Height(30)
 		})
 		tText(c, "Execution mode").FontSize(10.5).FontWeight(650).TextColor(p.TextMuted)
-		if craftedSegmentedFull(c, p, &mode, tr("Execution mode"), "PTY only", "Prompt flag") {
+		if craftedSegmentedFull(c, p, &mode, tr("Execution mode"), "PTY only", "Prompt flag", "ACP") {
 			act.SetEditCustomMode(mode)
 		}
-		if mode == 1 {
-			renderLegacyLabeledField(c, p, "Prompt arguments", 0, func() {
+		if mode == 1 || mode == 2 {
+			lbl := "Prompt arguments"
+			ph := "-p {{prompt}} --output-format stream-json"
+			if mode == 2 {
+				lbl = "ACP arguments (optional)"
+				ph = "acp"
+			}
+			renderLegacyLabeledField(c, p, lbl, 0, func() {
 				textInputField(c, p, &pArgs, textInputOptions{
-					Label: "Prompt arguments", Placeholder: "-p {{prompt}} --output-format stream-json", Height: 30,
+					Label: lbl, Placeholder: ph, Height: 30,
 					OnChange: func() { act.SetEditPromptArgs(pArgs) },
 				})
 			})
@@ -312,9 +318,9 @@ func (a *app) renderLegacyCustomAgentConfigEditor(c *ui.Context, p palette, s ui
 					OnChange: func() { act.SetEditPtyArgs(ptyArgs) },
 				})
 			})
-			renderLegacyLabeledField(c, p, "Extra CLI arguments (optional)", 1, func() {
+			renderLegacyLabeledField(c, p, "Extra arguments (optional)", 1, func() {
 				textInputField(c, p, &extra, textInputOptions{
-					Label: "Extra CLI arguments (optional)", Placeholder: "--verbose", Height: 30,
+					Label: "Extra arguments (optional)", Placeholder: "--verbose", Height: 30,
 					OnChange: func() { act.SetEditExtraArgs(extra) },
 				})
 			})
@@ -337,7 +343,7 @@ func (a *app) renderLegacyAgentCustomForm(c *ui.Context, p palette, s uibridge.A
 		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.End).Children(func() {
 			renderLegacyLabeledField(c, p, "Display name", 1, func() {
 				textInputField(c, p, &name, textInputOptions{
-					Label: "Display name", Placeholder: "My Custom CLI", Height: 30,
+					Label: "Display name", Placeholder: "My Custom Agent", Height: 30,
 					OnChange: func() { act.SetDraftName(name) },
 				})
 			})
@@ -350,13 +356,19 @@ func (a *app) renderLegacyAgentCustomForm(c *ui.Context, p palette, s uibridge.A
 			secondaryButton(c, p, "Browse…", nil, false, act.PickDraftBinary).Height(30)
 		})
 		tText(c, "Execution mode").FontSize(10.5).FontWeight(650).TextColor(p.TextMuted)
-		if craftedSegmentedFull(c, p, &mode, tr("Execution mode"), "PTY only", "Prompt flag") {
+		if craftedSegmentedFull(c, p, &mode, tr("Execution mode"), "PTY only", "Prompt flag", "ACP") {
 			act.SetDraftMode(mode)
 		}
-		if mode == 1 {
-			renderLegacyLabeledField(c, p, "Prompt arguments", 0, func() {
+		if mode == 1 || mode == 2 {
+			lbl := "Prompt arguments"
+			ph := "-p {{prompt}} --output-format stream-json"
+			if mode == 2 {
+				lbl = "ACP arguments (optional)"
+				ph = "acp"
+			}
+			renderLegacyLabeledField(c, p, lbl, 0, func() {
 				textInputField(c, p, &pArgs, textInputOptions{
-					Label: "Prompt arguments", Placeholder: "-p {{prompt}} --output-format stream-json", Height: 30,
+					Label: lbl, Placeholder: ph, Height: 30,
 					OnChange: func() { act.SetDraftPromptArgs(pArgs) },
 				})
 			})
@@ -369,7 +381,7 @@ func (a *app) renderLegacyAgentCustomForm(c *ui.Context, p palette, s uibridge.A
 		})
 		ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
 			secondaryButton(c, p, "Cancel", nil, false, func() { act.SetAddFormOpen(false) }).Height(28)
-			primaryButton(c, p, "Add CLI", nil, strings.TrimSpace(name) == "" || strings.TrimSpace(bin) == "", act.AddCustomAgent).Height(28)
+			primaryButton(c, p, "Add Agent", nil, strings.TrimSpace(name) == "" || strings.TrimSpace(bin) == "", act.AddCustomAgent).Height(28)
 		})
 	})
 }
@@ -389,7 +401,7 @@ func (a *app) renderLegacyAgentAllowedRoots(c *ui.Context, p palette, s uibridge
 		primaryButton(c, p, "Add path", nil, strings.TrimSpace(draftRoot) == "", act.AddDraftRootPath).Height(30)
 	})
 	if len(s.AllowedRoots) == 0 {
-		tText(c, "Add at least one folder before running remote Agent CLIs. Home and root directories are never exposed automatically.").
+		tText(c, "Add at least one folder before running Remote AI Agents. Home and root directories are never exposed automatically.").
 			FontSize(10.5).TextColor(p.Warning)
 	} else {
 		for _, rootPath := range s.AllowedRoots {

@@ -241,6 +241,7 @@ func (cs *controllerSession) renderLegacyAgentHeaderCard(c *ui.Context, p palett
 					Tooltip(nonEmptyString(st.CurrentCwd, tr("Select workspace")))
 			}
 			legacyAgentIconOnlyButton(c, p, icons.Refresh, tr("Refresh catalog"), false, false, 28, cs.refreshAgentCatalog)
+			cs.renderLegacyAgentHeaderUpgradeButtons(c, p, st)
 
 			ui.Box(c).Grow(1).MinWidth(8)
 
@@ -288,7 +289,7 @@ func (cs *controllerSession) renderLegacyAgentEmptyReplyNotice(c *ui.Context, p 
 	border := p.Border
 	fg := p.TextMuted
 	if !st.Cockpit.SupportsTasks {
-		msgText = tr("No text reply received — the remote host is running an older DeskPeer version that does not parse this CLI's streaming output yet. Update DeskPeer on the remote host or switch to Raw CLI Terminal.")
+		msgText = tr("No text reply received — the remote host is running an older DeskPeer version that does not parse this Agent's streaming output yet. Update DeskPeer on the remote host or switch to Raw CLI Terminal.")
 		bg = p.WarningSoft
 		border = p.WarningBorder
 		fg = p.Warning

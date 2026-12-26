@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 const (
@@ -86,11 +87,30 @@ const (
 	AgentMsgTaskCancel         = "task_cancel"
 	AgentMsgTaskDelete         = "task_delete"
 	AgentMsgTaskUpdate         = "task_update"
-	AgentMsgHandoff            = "agent_handoff"
-	AgentMsgHandoffResult      = "agent_handoff_result"
-	AgentMsgCrossReview        = "agent_cross_review"
-	AgentMsgReviewResult       = "review_result"
-	AgentMsgError              = "error"
+	AgentMsgHandoff                = "agent_handoff"
+	AgentMsgHandoffResult          = "agent_handoff_result"
+	AgentMsgCrossReview            = "agent_cross_review"
+	AgentMsgReviewResult           = "review_result"
+	AgentMsgManageAgent            = "manage_agent"
+	AgentMsgManageAgentResult      = "manage_agent_result"
+	AgentMsgGitStatus              = "git_status"
+	AgentMsgGitStatusResult        = "git_status_result"
+	AgentMsgGitStage               = "git_stage"
+	AgentMsgGitCommit              = "git_commit"
+	AgentMsgGitCheckout            = "git_checkout"
+	AgentMsgGitActionResult        = "git_action_result"
+	AgentMsgArenaRun               = "arena_run"
+	AgentMsgArenaResult            = "arena_result"
+	AgentMsgWorktreeList           = "worktree_list"
+	AgentMsgWorktreeListResult     = "worktree_list_result"
+	AgentMsgWorktreeApply          = "worktree_apply"
+	AgentMsgWorktreeRemove         = "worktree_remove"
+	AgentMsgWorktreeActionResult   = "worktree_action_result"
+	AgentMsgWorkspaceContext       = "workspace_context"
+	AgentMsgWorkspaceContextResult = "workspace_context_result"
+	AgentMsgSessionMetaUpdate      = "session_meta_update"
+	AgentMsgSessionMetaResult      = "session_meta_result"
+	AgentMsgError                  = "error"
 )
 
 const (
@@ -160,11 +180,30 @@ var validAgentMessageTypes = map[string]struct{}{
 	AgentMsgTaskCancel:         {},
 	AgentMsgTaskDelete:         {},
 	AgentMsgTaskUpdate:         {},
-	AgentMsgHandoff:            {},
-	AgentMsgHandoffResult:      {},
-	AgentMsgCrossReview:        {},
-	AgentMsgReviewResult:       {},
-	AgentMsgError:              {},
+	AgentMsgHandoff:                {},
+	AgentMsgHandoffResult:          {},
+	AgentMsgCrossReview:            {},
+	AgentMsgReviewResult:           {},
+	AgentMsgManageAgent:            {},
+	AgentMsgManageAgentResult:      {},
+	AgentMsgGitStatus:              {},
+	AgentMsgGitStatusResult:        {},
+	AgentMsgGitStage:               {},
+	AgentMsgGitCommit:              {},
+	AgentMsgGitCheckout:            {},
+	AgentMsgGitActionResult:        {},
+	AgentMsgArenaRun:               {},
+	AgentMsgArenaResult:            {},
+	AgentMsgWorktreeList:           {},
+	AgentMsgWorktreeListResult:     {},
+	AgentMsgWorktreeApply:          {},
+	AgentMsgWorktreeRemove:         {},
+	AgentMsgWorktreeActionResult:   {},
+	AgentMsgWorkspaceContext:       {},
+	AgentMsgWorkspaceContextResult: {},
+	AgentMsgSessionMetaUpdate:      {},
+	AgentMsgSessionMetaResult:      {},
+	AgentMsgError:                  {},
 }
 
 var validAgentEventKinds = map[string]struct{}{
@@ -222,6 +261,16 @@ type AgentDescriptor struct {
 	StatusReason     string                  `json:"status_reason,omitempty"`
 	SupportsStream   bool                    `json:"supports_stream"`
 	SupportsPty      bool                    `json:"supports_pty"`
+	SupportsACP      bool                    `json:"supports_acp,omitempty"`
+	SupportsImages   bool                    `json:"supports_images,omitempty"`
+	InstallHint      string                  `json:"install_hint,omitempty"`
+	Custom           bool                    `json:"custom,omitempty"`
+	CustomMode       string                  `json:"custom_mode,omitempty"`
+	BinaryPath       string                  `json:"binary_path,omitempty"`
+	PromptArgs       []string                `json:"prompt_args,omitempty"`
+	PTYArgs          []string                `json:"pty_args,omitempty"`
+	ACPArgs          []string                `json:"acp_args,omitempty"`
+	ExtraArgs        []string                `json:"extra_args,omitempty"`
 	Modes            []string                `json:"modes,omitempty"`
 	DefaultMode      string                  `json:"default_mode,omitempty"`
 	Models           []AgentModelOption      `json:"models,omitempty"`
@@ -251,6 +300,9 @@ type AgentCatalog struct {
 	RecentSessions        []AgentHistoryItem         `json:"recent_sessions,omitempty"`
 	DiscoveredWorkspaces  []AgentDiscoveredWorkspace `json:"discovered_workspaces,omitempty"`
 	CanManageRoots        bool                       `json:"can_manage_roots,omitempty"`
+	CanManageAgents       bool                       `json:"can_manage_agents,omitempty"`
+	AllowExternalGuest    bool                       `json:"allow_external_guest,omitempty"`
+	AgentEnabled          bool                       `json:"agent_enabled,omitempty"`
 	DefaultApprovalPolicy string                     `json:"default_approval_policy,omitempty"`
 	SupportsSnapshot      bool                       `json:"supports_snapshot,omitempty"`
 	SupportsTasks         bool                       `json:"supports_tasks,omitempty"`
@@ -297,6 +349,7 @@ type AgentHistoryItem struct {
 	Source         string `json:"source,omitempty"`
 	Origin         string `json:"origin,omitempty"`
 	Archived       bool   `json:"archived,omitempty"`
+	Pinned         bool   `json:"pinned,omitempty"`
 }
 
 // AgentHistoryToolItem summarizes one completed tool invocation restored from
@@ -428,10 +481,28 @@ type AgentMessage struct {
 	Tasks           []AgentTaskSummary    `json:"tasks,omitempty"`
 	Task            *AgentTaskSummary     `json:"task,omitempty"`
 	Review          *AgentReviewResult    `json:"review,omitempty"`
-	RestoredFiles   []string              `json:"restored_files,omitempty"`
-	RemovedFiles    []string              `json:"removed_files,omitempty"`
-	Error           string                `json:"error,omitempty"`
-	ErrorCode       string                `json:"error_code,omitempty"`
+	RestoredFiles    []string               `json:"restored_files,omitempty"`
+	RemovedFiles     []string               `json:"removed_files,omitempty"`
+	UseWorktree      bool                   `json:"use_worktree,omitempty"`
+	AgentIDs         []string               `json:"agent_ids,omitempty"`
+	ManageAction     string                 `json:"manage_action,omitempty"`
+	ManagePayload    *AgentManagePayload    `json:"manage_payload,omitempty"`
+	Branch           string                 `json:"branch,omitempty"`
+	CreateBranch     bool                   `json:"create_branch,omitempty"`
+	Staged           bool                   `json:"staged,omitempty"`
+	CommitMessage    string                 `json:"commit_message,omitempty"`
+	CommitSHA        string                 `json:"commit_sha,omitempty"`
+	GitStatus        *AgentGitStatus        `json:"git_status,omitempty"`
+	WorktreePath     string                 `json:"worktree_path,omitempty"`
+	Worktrees        []AgentWorktreeInfo    `json:"worktrees,omitempty"`
+	ArenaID          string                 `json:"arena_id,omitempty"`
+	ArenaEntries     []AgentArenaEntry      `json:"arena_entries,omitempty"`
+	WorkspaceContext *AgentWorkspaceContext `json:"workspace_context,omitempty"`
+	Pinned           *bool                  `json:"pinned,omitempty"`
+	Deleted          *bool                  `json:"deleted,omitempty"`
+	Title            string                 `json:"title,omitempty"`
+	Error            string                 `json:"error,omitempty"`
+	ErrorCode        string                 `json:"error_code,omitempty"`
 }
 
 // EncodeAgentUploadData encodes raw attachment chunk bytes into base64 for
@@ -692,6 +763,36 @@ func ValidateAgentMessage(msg AgentMessage) error {
 		}
 		if msg.ApprovalPolicy != "" && !IsValidAgentApprovalPolicy(msg.ApprovalPolicy) {
 			return fmt.Errorf("unknown agent approval_policy %q", msg.ApprovalPolicy)
+		}
+	case AgentMsgManageAgent:
+		if strings.TrimSpace(msg.ManageAction) == "" {
+			return errors.New("agent manage_agent requires manage_action")
+		}
+	case AgentMsgGitCommit:
+		if strings.TrimSpace(msg.CommitMessage) == "" {
+			return errors.New("agent git_commit requires commit_message")
+		}
+	case AgentMsgGitCheckout:
+		if strings.TrimSpace(msg.Branch) == "" {
+			return errors.New("agent git_checkout requires branch")
+		}
+	case AgentMsgArenaRun:
+		if strings.TrimSpace(msg.Prompt) == "" {
+			return errors.New("agent arena_run requires prompt")
+		}
+		if len(msg.AgentIDs) < 2 || len(msg.AgentIDs) > 8 {
+			return errors.New("agent arena_run requires 2..8 agent_ids")
+		}
+		if msg.ApprovalPolicy != "" && !IsValidAgentApprovalPolicy(msg.ApprovalPolicy) {
+			return fmt.Errorf("unknown agent approval_policy %q", msg.ApprovalPolicy)
+		}
+	case AgentMsgWorktreeApply, AgentMsgWorktreeRemove:
+		if strings.TrimSpace(msg.WorktreePath) == "" {
+			return fmt.Errorf("agent %s requires worktree_path", msg.Type)
+		}
+	case AgentMsgSessionMetaUpdate:
+		if strings.TrimSpace(msg.ConversationID) == "" {
+			return errors.New("agent session_meta_update requires conversation_id")
 		}
 	}
 	return nil

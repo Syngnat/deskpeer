@@ -144,7 +144,7 @@ struct N4AgentListSection: View {
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
             DeskPeerSectionLabel(text: L10n.t("可用 Agent"))
             if st.agents.isEmpty {
-                Text(L10n.t("未检测到可用的 Agent CLI，请点击左上角刷新重试。"))
+                Text(L10n.t("未检测到可用的 AI Agent，请点击左上角刷新重试。"))
                     .font(.system(size: N4TokensGen.textSm))
                     .foregroundStyle(n4.textMuted)
             } else {

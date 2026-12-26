@@ -26,6 +26,15 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 	trimmedTaskID := strings.TrimSpace(taskID)
 
 	as.mu.Lock()
+	if arenaMatched, refreshWT := cs.handleArenaStreamEventLocked(as, trimmedRunID, ev); arenaMatched {
+		as.mu.Unlock()
+		if refreshWT {
+			cs.requestAgentWorktrees()
+			cs.refreshAgentTasks()
+		}
+		cs.updateSessionUI(func() {})
+		return
+	}
 	if trimmedRunID != "" && as.isRunDiscardedLocked(trimmedRunID) {
 		as.mu.Unlock()
 		return
@@ -189,6 +198,9 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		}
 		as.statusBanner = ""
 		as.chatScrollSeq++
+		if nextQueued := cs.popNextQueuedOrSteerPromptLocked(cancelled); nextQueued != "" {
+			go cs.sendAgentPromptWith(nextQueued, nil, false)
+		}
 	case protocol.AgentEventError:
 		errText := strings.TrimSpace(ev.Error)
 		if errText == "" {
@@ -208,6 +220,9 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		}
 		as.statusBanner = ""
 		as.chatScrollSeq++
+		if nextQueued := cs.popNextQueuedOrSteerPromptLocked(false); nextQueued != "" {
+			go cs.sendAgentPromptWith(nextQueued, nil, false)
+		}
 	}
 	as.mu.Unlock()
 
@@ -446,6 +461,7 @@ func (cs *controllerSession) selectAgent(agentID string) {
 	as.selectedMode = resolveAgentMode(*desc, "")
 	if changed {
 		cancelRunID = as.discardActiveRunLocked()
+		as.clearQueueAndSteerLocked()
 		as.conversationID = ""
 		as.historyLoadReqID = ""
 		as.historyLoading = false
@@ -746,6 +762,7 @@ func (cs *controllerSession) sendAgentPromptWith(
 	model := as.currentSelectedModelLocked()
 	effort := as.currentSelectedEffortLocked()
 	policy := as.ensureCockpitLocked().approvalPolicy
+	useWT := as.ensureCockpitLocked().ensureUpgradeLocked().useWorktree
 	sendFn := as.sendFn
 	as.mu.Unlock()
 
@@ -762,6 +779,7 @@ func (cs *controllerSession) sendAgentPromptWith(
 		ReasoningEffort: effort,
 		ApprovalPolicy:  policy,
 		AttachmentIDs:   readyIDs,
+		UseWorktree:     useWT,
 	}
 	wire, err := cs.validateAgentMsgWire(msg, sendFn)
 	if err != nil {
@@ -842,11 +860,18 @@ func (cs *controllerSession) sendAgentPromptWith(
 }
 
 func (cs *controllerSession) cancelAgentRun() {
+	cs.cancelAgentRunInternal(false)
+}
+
+func (cs *controllerSession) cancelAgentRunInternal(fromSteer bool) {
 	as := cs.ensureAgentState()
 	if as == nil {
 		return
 	}
 	as.mu.Lock()
+	if !fromSteer && as.cockpit != nil && as.cockpit.upgrade != nil {
+		as.cockpit.upgrade.steerPending = ""
+	}
 	runID := as.activeRunID
 	if runID == "" {
 		as.mu.Unlock()

@@ -337,7 +337,7 @@ public enum AgentErrorText {
         let normCode = code?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         switch normCode {
         case "disabled":
-            return CoreL10n.t("目标设备已关闭远程 Agent CLI 或禁止访客访问，请在电脑端检查设置。")
+            return CoreL10n.t("目标设备已关闭远程 AI Agent 或禁止访客访问，请在电脑端检查设置。")
         case "forbidden":
             return CoreL10n.t("当前会话没有执行该操作的权限。")
         case "frame_too_large":
@@ -351,11 +351,11 @@ public enum AgentErrorText {
         case "workspace_not_allowed":
             return CoreL10n.t("所选目录不在被控端允许的工作目录白名单内。")
         case "agent_not_allowed":
-            return CoreL10n.t("所选 Agent CLI 未启用或不在白名单内。")
+            return CoreL10n.t("所选 AI Agent 未启用或不在白名单内。")
         case "stream_not_supported":
-            return CoreL10n.t("当前 Agent CLI 不支持结构化对话模式，请切换至终端模式。")
+            return CoreL10n.t("当前 AI Agent 不支持结构化对话模式，请切换至终端模式。")
         case "pty_not_supported":
-            return CoreL10n.t("当前 Agent CLI 不支持交互终端模式，请切换至对话模式。")
+            return CoreL10n.t("当前 AI Agent 不支持交互终端模式，请切换至对话模式。")
         case "run_already_active":
             return CoreL10n.t("当前已有正在执行的任务，请等待完成或先停止。")
         case "pty_not_active":
@@ -367,9 +367,9 @@ public enum AgentErrorText {
         case "invalid_workspace":
             return CoreL10n.t("工作目录路径无效或不存在，请检查路径后重试。")
         case "policy_error":
-            return CoreL10n.t("无法加载目标设备的 Agent CLI 策略配置，请检查电脑端配置后重试。")
+            return CoreL10n.t("无法加载目标设备的 AI Agent 策略配置，请检查电脑端配置后重试。")
         case "agent_not_enabled":
-            return CoreL10n.t("目标设备已关闭远程 Agent CLI 模式或无权访问，请检查账号登录或宿主机策略后重试。")
+            return CoreL10n.t("目标设备已关闭远程 AI Agent 模式或无权访问，请检查账号登录或宿主机策略后重试。")
         case "invalid_message":
             return CoreL10n.t("消息格式无效，请升级两侧 DeskPeer 后重试。")
         case "pty_resize_failed":
@@ -409,7 +409,7 @@ public enum AgentErrorText {
         case "task_limit":
             return CoreL10n.t("被控端后台任务数量已达上限，请先清理已完成任务。")
         case "no_reviewer_available":
-            return CoreL10n.t("没有可用于交叉审查的其他已启用 Agent CLI。")
+            return CoreL10n.t("没有可用于交叉审查的其他已启用 AI Agent。")
         case "browse_failed":
             return CoreL10n.t("无法打开远端目录。")
         case "path_forbidden":
@@ -418,7 +418,7 @@ public enum AgentErrorText {
             return CoreL10n.t("所选远端文件无法作为附件添加。")
         default:
             let trimmed = fallback?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return trimmed.isEmpty ? CoreL10n.t("远程 Agent CLI 发生错误") : trimmed
+            return trimmed.isEmpty ? CoreL10n.t("远程 AI Agent 发生错误") : trimmed
         }
     }
 
@@ -503,6 +503,27 @@ public struct AgentSessionState: Equatable, Sendable {
     public var hostBrowseTruncated: Bool
     public var hostBrowseError: String?
     public var pendingHostBrowseRequestId: String?
+    public var canManageAgents: Bool
+    public var allowExternalGuest: Bool
+    public var agentEnabled: Bool
+    public var manageBusy: Bool
+    public var manageStatus: String
+    public var manageError: String?
+    public var queuedPrompts: [String]
+    public var pendingSteerPrompt: String
+    public var useWorktree: Bool
+    public var gitStatus: AgentGitStatus?
+    public var isLoadingGitStatus: Bool
+    public var gitActionBusy: Bool
+    public var gitActionNotice: String
+    public var worktrees: [AgentWorktreeInfo]
+    public var isLoadingWorktrees: Bool
+    public var worktreeActionBusy: Bool
+    public var arenaRunning: Bool
+    public var arenaEntries: [AgentArenaEntry]
+    public var arenaError: String?
+    public var workspaceContext: AgentWorkspaceContext?
+    public var isLoadingWorkspaceContext: Bool
 
     public init(
         catalogLoaded: Bool = false,
@@ -572,7 +593,28 @@ public struct AgentSessionState: Equatable, Sendable {
         isLoadingHostBrowse: Bool = false,
         hostBrowseTruncated: Bool = false,
         hostBrowseError: String? = nil,
-        pendingHostBrowseRequestId: String? = nil
+        pendingHostBrowseRequestId: String? = nil,
+        canManageAgents: Bool = false,
+        allowExternalGuest: Bool = false,
+        agentEnabled: Bool = false,
+        manageBusy: Bool = false,
+        manageStatus: String = "",
+        manageError: String? = nil,
+        queuedPrompts: [String] = [],
+        pendingSteerPrompt: String = "",
+        useWorktree: Bool = false,
+        gitStatus: AgentGitStatus? = nil,
+        isLoadingGitStatus: Bool = false,
+        gitActionBusy: Bool = false,
+        gitActionNotice: String = "",
+        worktrees: [AgentWorktreeInfo] = [],
+        isLoadingWorktrees: Bool = false,
+        worktreeActionBusy: Bool = false,
+        arenaRunning: Bool = false,
+        arenaEntries: [AgentArenaEntry] = [],
+        arenaError: String? = nil,
+        workspaceContext: AgentWorkspaceContext? = nil,
+        isLoadingWorkspaceContext: Bool = false
     ) {
         self.catalogLoaded = catalogLoaded
         self.agents = agents
@@ -644,6 +686,27 @@ public struct AgentSessionState: Equatable, Sendable {
         self.hostBrowseTruncated = hostBrowseTruncated
         self.hostBrowseError = hostBrowseError
         self.pendingHostBrowseRequestId = pendingHostBrowseRequestId
+        self.canManageAgents = canManageAgents
+        self.allowExternalGuest = allowExternalGuest
+        self.agentEnabled = agentEnabled
+        self.manageBusy = manageBusy
+        self.manageStatus = manageStatus
+        self.manageError = manageError
+        self.queuedPrompts = queuedPrompts
+        self.pendingSteerPrompt = pendingSteerPrompt
+        self.useWorktree = useWorktree
+        self.gitStatus = gitStatus
+        self.isLoadingGitStatus = isLoadingGitStatus
+        self.gitActionBusy = gitActionBusy
+        self.gitActionNotice = gitActionNotice
+        self.worktrees = worktrees
+        self.isLoadingWorktrees = isLoadingWorktrees
+        self.worktreeActionBusy = worktreeActionBusy
+        self.arenaRunning = arenaRunning
+        self.arenaEntries = arenaEntries
+        self.arenaError = arenaError
+        self.workspaceContext = workspaceContext
+        self.isLoadingWorkspaceContext = isLoadingWorkspaceContext
     }
 
     public var isRunning: Bool { activeRunId != nil }
@@ -805,7 +868,7 @@ public enum AgentStreamReducer {
             }
 
         case AgentMessage.typeHistory:
-            next.recentSessions = message.sessions ?? []
+            next.recentSessions = sortHistoryPinnedFirst(message.sessions ?? [])
 
         case AgentMessage.typeHistoryMessages:
             let msgReqId = message.requestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -892,7 +955,15 @@ public enum AgentStreamReducer {
              AgentMessage.typeTaskUpdate,
              AgentMessage.typeHandoffResult,
              AgentMessage.typeReviewResult,
-             AgentMessage.typeHostBrowseResult:
+             AgentMessage.typeHostBrowseResult,
+             AgentMessage.typeManageAgentResult,
+             AgentMessage.typeGitStatusResult,
+             AgentMessage.typeGitActionResult,
+             AgentMessage.typeArenaResult,
+             AgentMessage.typeWorktreeListResult,
+             AgentMessage.typeWorktreeActionResult,
+             AgentMessage.typeWorkspaceContextResult,
+             AgentMessage.typeSessionMetaResult:
             AgentCockpitReducer.reduce(message: message, state: &next)
 
         case AgentMessage.typeError:
@@ -980,6 +1051,11 @@ public enum AgentStreamReducer {
                 return next
             }
             if !rawRunId.isEmpty {
+                if let arenaIdx = next.arenaEntries.firstIndex(where: { $0.runId == rawRunId || $0.taskId == rawRunId }) {
+                    next.arenaEntries[arenaIdx].status = "error"
+                    next.arenaEntries[arenaIdx].error = resolved
+                    return next
+                }
                 recordDiscardedRunId(rawRunId, in: &next)
                 if let idx = next.messages.lastIndex(where: { $0.role == .assistant && $0.runId == rawRunId }) {
                     next.messages[idx].isStreaming = false
@@ -993,6 +1069,20 @@ public enum AgentStreamReducer {
                     next.activeRunId = nil
                 }
             } else {
+                next.manageBusy = false
+                next.isLoadingGitStatus = false
+                next.gitActionBusy = false
+                next.arenaRunning = false
+                next.isLoadingWorktrees = false
+                next.worktreeActionBusy = false
+                next.isLoadingWorkspaceContext = false
+                if msgReqId.hasPrefix("mgr-") {
+                    next.manageError = resolved
+                } else if msgReqId.hasPrefix("git-") {
+                    next.diffError = resolved
+                } else if msgReqId.hasPrefix("arn-") || msgReqId.hasPrefix("wkt-") {
+                    next.arenaError = resolved
+                }
                 next.errorBanner = resolved
                 let errCode = message.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
                 let isTransientPty = Self.transientPtyErrorCodes.contains(errCode)
@@ -1118,6 +1208,15 @@ public enum AgentStreamReducer {
         next.addingRootPath = nil
         next.pendingAddRootRequestId = nil
         next.pendingAttachments = []
+        next.queuedPrompts = []
+        next.pendingSteerPrompt = ""
+        next.manageBusy = false
+        next.isLoadingGitStatus = false
+        next.gitActionBusy = false
+        next.arenaRunning = false
+        next.isLoadingWorktrees = false
+        next.worktreeActionBusy = false
+        next.isLoadingWorkspaceContext = false
         next.errorBanner = nil
         return next
     }
@@ -1164,6 +1263,8 @@ public enum AgentStreamReducer {
             discardActiveRunInPlace(&next, messageError: nil)
             next.conversationId = ""
             next.pendingHistoryLoadRequestId = nil
+            next.queuedPrompts = []
+            next.pendingSteerPrompt = ""
             next.errorBanner = nil
         }
         return next
@@ -1180,6 +1281,8 @@ public enum AgentStreamReducer {
             next.conversationId = ""
             next.pendingHistoryLoadRequestId = nil
             next.pendingAttachments = []
+            next.queuedPrompts = []
+            next.pendingSteerPrompt = ""
             next.errorBanner = nil
         }
         return next
@@ -1277,6 +1380,8 @@ public enum AgentStreamReducer {
         next.pendingHistoryLoadRequestId = nil
         next.messages = []
         next.pendingAttachments = []
+        next.queuedPrompts = []
+        next.pendingSteerPrompt = ""
         next.activeRunId = nil
         next.errorBanner = nil
         next.statusBanner = item.title.isEmpty ? nil : item.title
@@ -1293,6 +1398,8 @@ public enum AgentStreamReducer {
         next.pendingHistoryLoadRequestId = nil
         next.messages = []
         next.pendingAttachments = []
+        next.queuedPrompts = []
+        next.pendingSteerPrompt = ""
         next.activeRunId = nil
         next.errorBanner = nil
         next.statusBanner = nil
@@ -1376,6 +1483,17 @@ public enum AgentStreamReducer {
         state.activeRunId = nil
     }
 
+    internal static func sortHistoryPinnedFirst(_ items: [AgentHistoryItem]) -> [AgentHistoryItem] {
+        items.sorted { lhs, rhs in
+            if lhs.pinned != rhs.pinned { return lhs.pinned }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+    }
+
+    internal static func applyCatalogFromManage(_ catalog: AgentCatalog, to state: inout AgentSessionState) {
+        applyCatalog(catalog, requestId: "", to: &state)
+    }
+
     private static func applyCatalog(_ catalog: AgentCatalog, requestId: String, to state: inout AgentSessionState) {
         let prevAgentId = state.selectedAgentId
         let prevCwd = state.selectedCwd
@@ -1392,7 +1510,10 @@ public enum AgentStreamReducer {
         state.allowedRoots = catalog.allowedRoots
         state.discoveredWorkspaces = catalog.discoveredWorkspaces
         state.canManageRoots = catalog.canManageRoots
-        state.recentSessions = AgentHistoryMerge.mergeCatalog(catalog.recentSessions, existing: state.recentSessions)
+        state.canManageAgents = catalog.canManageAgents
+        state.allowExternalGuest = catalog.allowExternalGuest
+        state.agentEnabled = catalog.agentEnabled
+        state.recentSessions = sortHistoryPinnedFirst(AgentHistoryMerge.mergeCatalog(catalog.recentSessions, existing: state.recentSessions))
         if (!wasLoaded || state.approvalPolicy.isEmpty) && !catalog.defaultApprovalPolicy.isEmpty {
             state.approvalPolicy = AgentCockpitPolicy.normalizeApprovalPolicy(catalog.defaultApprovalPolicy)
         }
@@ -1480,6 +1601,10 @@ public enum AgentStreamReducer {
         if agentChanged || cwdChanged {
             state.conversationId = ""
         }
+        if agentChanged || cwdChanged || catalog.allowedRoots.isEmpty {
+            state.queuedPrompts = []
+            state.pendingSteerPrompt = ""
+        }
         if cwdChanged || catalog.allowedRoots.isEmpty {
             state.pendingAttachments = []
         }
@@ -1528,6 +1653,27 @@ public enum AgentStreamReducer {
             return
         }
         if !replay && state.discardedRunIds.contains(resolvedRunId) {
+            return
+        }
+        if let arenaIdx = state.arenaEntries.firstIndex(where: { $0.runId == resolvedRunId || $0.taskId == resolvedRunId }) {
+            let arenaKind = ev.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if arenaKind == AgentStreamEvent.kindTurnDone {
+                let cancelled = ev.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "cancelled"
+                if cancelled {
+                    state.arenaEntries[arenaIdx].status = "cancelled"
+                } else if ev.exitCode != 0 || !ev.error.isEmpty {
+                    state.arenaEntries[arenaIdx].status = "error"
+                    state.arenaEntries[arenaIdx].error = ev.error
+                } else {
+                    state.arenaEntries[arenaIdx].status = "done"
+                }
+            } else if arenaKind == AgentStreamEvent.kindError {
+                state.arenaEntries[arenaIdx].status = "error"
+                state.arenaEntries[arenaIdx].error = !ev.error.isEmpty ? ev.error : ev.text
+            }
+            return
+        }
+        if resolvedRunId.hasPrefix("arena-") && resolvedRunId != state.activeRunId {
             return
         }
         if !replay, let active = state.activeRunId, !active.isEmpty, resolvedRunId != active {
@@ -1742,7 +1888,7 @@ public enum AgentStreamReducer {
             }
 
         case AgentStreamEvent.kindError:
-            let errText = !ev.error.isEmpty ? ev.error : (!ev.text.isEmpty ? ev.text : CoreL10n.t("远程 Agent CLI 执行失败"))
+            let errText = !ev.error.isEmpty ? ev.error : (!ev.text.isEmpty ? ev.text : CoreL10n.t("远程 AI Agent 执行失败"))
             recordDiscardedRunId(resolvedRunId, in: &state)
             state.messages[msgIndex].isStreaming = false
             state.messages[msgIndex].statusText = ""

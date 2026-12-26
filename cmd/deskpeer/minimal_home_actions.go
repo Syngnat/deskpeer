@@ -32,7 +32,7 @@ func (a *app) minimalActionBar(c *ui.Context, p palette, device client.Device) {
 			a.connectViewOnly = false
 			a.connectWorkbenchDevice(device)
 		}).Grow(1)
-		minimalActionChip(c, p, "Agent CLI", icons.SVG(icons.Terminal), disabled, func() {
+		minimalActionChip(c, p, "AI Agent", icons.SVG(icons.Terminal), disabled, func() {
 			a.connectSessionKind = 1
 			a.connectViewOnly = false
 			a.connectWorkbenchDevice(device)

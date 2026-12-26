@@ -305,8 +305,8 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 			bannerTitle := tr("Remote session active")
 			sub := tr("Another device is controlling this PC. You can stop it here.")
 			if isAgent {
-				bannerTitle = tr("Remote Agent CLI active")
-				sub = tr("Whitelisted AI CLIs in allowed workspaces · No screen/input/shell")
+				bannerTitle = tr("Remote AI Agent active")
+				sub = tr("Whitelisted AI Agents in allowed workspaces · No screen/input/shell")
 			} else if isShell {
 				bannerTitle = tr("Remote Shell active")
 				sub = tr("Interactive command-line shell · No screen/mouse/keyboard/files")
@@ -505,8 +505,8 @@ func (a *app) showHostSessionNotification() {
 	noteTitle := tr("Remote session active")
 	noteBody := tr("Another device is controlling this PC. Open DeskPeer to stop it.")
 	if a.hostSession.IsAgentCLI() {
-		noteTitle = tr("Remote Agent CLI active")
-		noteBody = tr("Another device is running Remote Agent CLI on this PC. Open DeskPeer to stop it.")
+		noteTitle = tr("Remote AI Agent active")
+		noteBody = tr("Another device is running Remote AI Agent on this PC. Open DeskPeer to stop it.")
 	} else if a.hostSession.IsShell() {
 		noteTitle = tr("Remote Shell active")
 		noteBody = tr("Another device is running a Remote Shell on this PC. Open DeskPeer to stop it.")

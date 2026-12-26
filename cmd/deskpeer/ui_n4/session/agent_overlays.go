@@ -38,4 +38,5 @@ func renderAgentOverlays(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 	if st.Agent.Cockpit.HostFilePicker.Open {
 		renderAgentHostFileModal(c, tok, st.Agent.Cockpit.HostFilePicker, act, reduceMotion)
 	}
+	renderAgentUpgradeOverlays(c, tok, st.Agent, act, reduceMotion)
 }

@@ -483,7 +483,7 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 	dot, _, iconColor, borderColor, badgeBG, badgeBorder := a.hostOverlayStatusVisual(p, hc)
 	titleKey := "Remote session active"
 	if isAgent {
-		titleKey = "Remote Agent CLI active"
+		titleKey = "Remote AI Agent active"
 	} else if isShell {
 		titleKey = "Remote Shell active"
 	} else if isFiles {
@@ -528,7 +528,7 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 		// Action toolbar rows
 		ui.Column(c).WidthPercent(100).Padding(12, 14).Gap(10).Children(func() {
 			if nonDesktop {
-				scopeDesc := "Whitelisted AI CLIs in allowed workspaces · No screen/input/shell"
+				scopeDesc := "Whitelisted AI Agents in allowed workspaces · No screen/input/shell"
 				if isShell {
 					scopeDesc = "Interactive command-line shell · No screen/mouse/keyboard/files"
 				} else if isFiles {

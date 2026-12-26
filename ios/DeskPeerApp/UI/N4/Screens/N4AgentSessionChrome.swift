@@ -14,6 +14,8 @@ struct N4AgentTopBar: View {
     let onOpenDiff: () -> Void
     let onOpenReview: () -> Void
     let onOpenHandoff: () -> Void
+    var onOpenUpgradeSheet: (N4AgentUpgradeSheet) -> Void = { _ in }
+    var onExportMarkdown: () -> Void = {}
     let onSelectApprovalPolicy: (String) -> Void
     let onEscalate: (SessionKind) -> Void
     let onDisconnect: () -> Void
@@ -103,6 +105,20 @@ struct N4AgentTopBar: View {
                     Button(action: onOpenHandoff) {
                         Label(L10n.t("交接给其他 Agent"), systemImage: "arrow.triangle.branch")
                     }
+                    Button { onOpenUpgradeSheet(.arena) } label: {
+                        Label(L10n.t("多 Agent 竞技场"), systemImage: "square.grid.2x2")
+                    }
+                }
+                if agentState.canManageAgents {
+                    Button { onOpenUpgradeSheet(.manage) } label: {
+                        Label(L10n.t("管理远端 Agent"), systemImage: "slider.horizontal.3")
+                    }
+                }
+                Button { onOpenUpgradeSheet(.context) } label: {
+                    Label(L10n.t("工作区上下文"), systemImage: "info.circle")
+                }
+                Button(action: onExportMarkdown) {
+                    Label(L10n.t("导出 Markdown"), systemImage: "doc.on.doc")
                 }
             }
             Menu {
@@ -177,6 +193,11 @@ struct N4AgentChatComposer: View {
     let onToggleDictation: () -> Void
     let onSend: () -> Void
     let onCancel: () -> Void
+    var onEnqueue: () -> Void = {}
+    var onSteer: () -> Void = {}
+    var onRemoveQueued: (Int) -> Void = { _ in }
+    var onClearQueue: () -> Void = {}
+    var onToggleWorktree: (Bool) -> Void = { _ in }
     @FocusState private var composerFocused: Bool
 
     var body: some View {
@@ -200,6 +221,16 @@ struct N4AgentChatComposer: View {
             N4AgentPendingAttachmentStrip(
                 attachments: pendingAttachments,
                 onRemove: onRemoveAttachment
+            )
+
+            N4AgentQueueAndSteerStrip(
+                agentState: agentState,
+                promptText: promptText,
+                onEnqueue: onEnqueue,
+                onSteer: onSteer,
+                onRemoveQueued: onRemoveQueued,
+                onClearQueue: onClearQueue,
+                onToggleWorktree: onToggleWorktree
             )
 
             // AGY floating rounded composer card

@@ -90,6 +90,9 @@ object Wire {
     const val CONTROL_SCREEN_LOCK_STATE = "screen.lock_state"
     const val CONTROL_VIDEO_STATS = "video.stats"
     const val CONTROL_LOCK_ON_DISCONNECT = "session.lock_on_disconnect"
+    const val CONTROL_SCREENSHOT_REQUEST = "screen.snapshot.request"
+    const val CONTROL_SCREENSHOT_CHUNK = "screen.snapshot.chunk"
+    const val CONTROL_SCREENSHOT_ERROR = "screen.snapshot.error"
     const val ERROR_CODE_AGENT_CLI = "agent_cli_failed"
     const val ERROR_CODE_FILE_TRANSFER = "file_transfer_failed"
     const val ERROR_CODE_PORT_FORWARD = "port_forward_failed"
@@ -160,7 +163,34 @@ object Wire {
     const val AGENT_MSG_HOST_BROWSE = "host_browse"
     const val AGENT_MSG_HOST_BROWSE_RESULT = "host_browse_result"
     const val AGENT_MSG_ATTACH_HOST_FILE = "attach_host_file"
+    const val AGENT_MSG_MANAGE_AGENT = "manage_agent"
+    const val AGENT_MSG_MANAGE_AGENT_RESULT = "manage_agent_result"
+    const val AGENT_MSG_GIT_STATUS = "git_status"
+    const val AGENT_MSG_GIT_STATUS_RESULT = "git_status_result"
+    const val AGENT_MSG_GIT_STAGE = "git_stage"
+    const val AGENT_MSG_GIT_COMMIT = "git_commit"
+    const val AGENT_MSG_GIT_CHECKOUT = "git_checkout"
+    const val AGENT_MSG_GIT_ACTION_RESULT = "git_action_result"
+    const val AGENT_MSG_ARENA_RUN = "arena_run"
+    const val AGENT_MSG_ARENA_RESULT = "arena_result"
+    const val AGENT_MSG_WORKTREE_LIST = "worktree_list"
+    const val AGENT_MSG_WORKTREE_LIST_RESULT = "worktree_list_result"
+    const val AGENT_MSG_WORKTREE_APPLY = "worktree_apply"
+    const val AGENT_MSG_WORKTREE_REMOVE = "worktree_remove"
+    const val AGENT_MSG_WORKTREE_ACTION_RESULT = "worktree_action_result"
+    const val AGENT_MSG_WORKSPACE_CONTEXT = "workspace_context"
+    const val AGENT_MSG_WORKSPACE_CONTEXT_RESULT = "workspace_context_result"
+    const val AGENT_MSG_SESSION_META_UPDATE = "session_meta_update"
+    const val AGENT_MSG_SESSION_META_RESULT = "session_meta_result"
     const val AGENT_MSG_ERROR = "error"
+
+    const val AGENT_MANAGE_TOGGLE_AGENT = "toggle_agent"
+    const val AGENT_MANAGE_UPSERT_OVERRIDE = "upsert_override"
+    const val AGENT_MANAGE_UPSERT_CUSTOM = "upsert_custom"
+    const val AGENT_MANAGE_REMOVE_CUSTOM = "remove_custom"
+    const val AGENT_MANAGE_SET_POLICY = "set_policy"
+    const val AGENT_MANAGE_REMOVE_ROOT = "remove_root"
+    const val AGENT_MANAGE_REDETECT = "redetect"
 
     const val AGENT_EVENT_SESSION_INIT = "session_init"
     const val AGENT_EVENT_THINKING_DELTA = "thinking_delta"
@@ -900,6 +930,16 @@ data class AgentDescriptor(
     @SerialName("status_reason") val statusReason: String = "",
     @SerialName("supports_stream") val supportsStream: Boolean = false,
     @SerialName("supports_pty") val supportsPty: Boolean = false,
+    @SerialName("supports_acp") val supportsAcp: Boolean = false,
+    @SerialName("supports_images") val supportsImages: Boolean = false,
+    @SerialName("install_hint") val installHint: String = "",
+    val custom: Boolean = false,
+    @SerialName("custom_mode") val customMode: String = "",
+    @SerialName("binary_path") val binaryPath: String = "",
+    @SerialName("prompt_args") val promptArgs: List<String> = emptyList(),
+    @SerialName("pty_args") val ptyArgs: List<String> = emptyList(),
+    @SerialName("acp_args") val acpArgs: List<String> = emptyList(),
+    @SerialName("extra_args") val extraArgs: List<String> = emptyList(),
     val modes: List<String> = emptyList(),
     @SerialName("default_mode") val defaultMode: String = "",
     val models: List<AgentModelOption> = emptyList(),
@@ -992,6 +1032,7 @@ data class AgentHistoryItem(
     @SerialName("source") val source: String = "",
     @SerialName("origin") val origin: String = "",
     val archived: Boolean = false,
+    val pinned: Boolean = false,
 ) {
     val effectiveOrigin: String
         get() = when (origin.trim().lowercase()) {
@@ -1183,6 +1224,83 @@ data class AgentEscalateHint(
 )
 
 @Serializable
+data class AgentManagePayload(
+    @SerialName("agent_id") val agentId: String = "",
+    val name: String = "",
+    val enabled: Boolean? = null,
+    @SerialName("binary_path") val binaryPath: String = "",
+    @SerialName("custom_mode") val customMode: String = "",
+    @SerialName("prompt_args") val promptArgs: List<String> = emptyList(),
+    @SerialName("pty_args") val ptyArgs: List<String> = emptyList(),
+    @SerialName("acp_args") val acpArgs: List<String> = emptyList(),
+    @SerialName("default_mode") val defaultMode: String = "",
+    @SerialName("default_model") val defaultModel: String = "",
+    @SerialName("extra_args") val extraArgs: List<String> = emptyList(),
+    @SerialName("allow_external_guest") val allowExternalGuest: Boolean? = null,
+    @SerialName("policy_enabled") val policyEnabled: Boolean? = null,
+    @SerialName("root_path") val rootPath: String = "",
+)
+
+@Serializable
+data class AgentGitStatus(
+    @SerialName("is_git_repo") val isGitRepo: Boolean = false,
+    val branch: String = "",
+    @SerialName("head_sha") val headSha: String = "",
+    val branches: List<String> = emptyList(),
+    @SerialName("staged_files") val stagedFiles: List<String> = emptyList(),
+    @SerialName("modified_files") val modifiedFiles: List<String> = emptyList(),
+    @SerialName("untracked_files") val untrackedFiles: List<String> = emptyList(),
+    val ahead: Int = 0,
+    val behind: Int = 0,
+    val dirty: Boolean = false,
+)
+
+@Serializable
+data class AgentWorktreeInfo(
+    val id: String = "",
+    val path: String = "",
+    val branch: String = "",
+    @SerialName("agent_id") val agentId: String = "",
+    @SerialName("created_at") val createdAt: Long = 0L,
+    @SerialName("changed_files") val changedFiles: Int = 0,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val summary: String = "",
+)
+
+@Serializable
+data class AgentArenaEntry(
+    @SerialName("agent_id") val agentId: String = "",
+    @SerialName("agent_name") val agentName: String = "",
+    @SerialName("task_id") val taskId: String = "",
+    @SerialName("run_id") val runId: String = "",
+    @SerialName("worktree_path") val worktreePath: String = "",
+    val branch: String = "",
+    val status: String = "",
+    val error: String = "",
+)
+
+@Serializable
+data class AgentWorkspaceRuleFile(
+    val name: String = "",
+    @SerialName("rel_path") val relPath: String = "",
+    val size: Long = 0L,
+)
+
+@Serializable
+data class AgentWorkspaceContext(
+    val cwd: String = "",
+    @SerialName("is_git_repo") val isGitRepo: Boolean = false,
+    val branch: String = "",
+    @SerialName("head_sha") val headSha: String = "",
+    val dirty: Boolean = false,
+    @SerialName("rule_files") val ruleFiles: List<AgentWorkspaceRuleFile> = emptyList(),
+    @SerialName("mcp_server_names") val mcpServerNames: List<String> = emptyList(),
+    val skills: List<String> = emptyList(),
+    @SerialName("slash_commands") val slashCommands: List<AgentSlashCommandInfo> = emptyList(),
+)
+
+@Serializable
 data class AgentCatalog(
     val agents: List<AgentDescriptor> = emptyList(),
     @SerialName("allowed_roots") val allowedRoots: List<String> = emptyList(),
@@ -1191,6 +1309,9 @@ data class AgentCatalog(
     @SerialName("recent_sessions") val recentSessions: List<AgentHistoryItem> = emptyList(),
     @SerialName("discovered_workspaces") val discoveredWorkspaces: List<AgentDiscoveredWorkspace> = emptyList(),
     @SerialName("can_manage_roots") val canManageRoots: Boolean = false,
+    @SerialName("can_manage_agents") val canManageAgents: Boolean = false,
+    @SerialName("allow_external_guest") val allowExternalGuest: Boolean = false,
+    @SerialName("agent_enabled") val agentEnabled: Boolean = false,
     @SerialName("default_approval_policy") val defaultApprovalPolicy: String = "",
     @SerialName("supports_snapshot") val supportsSnapshot: Boolean = false,
     @SerialName("supports_tasks") val supportsTasks: Boolean = false,
@@ -1348,6 +1469,24 @@ data class AgentMessage(
     val review: AgentReviewResult? = null,
     @SerialName("restored_files") val restoredFiles: List<String>? = null,
     @SerialName("removed_files") val removedFiles: List<String>? = null,
+    @SerialName("use_worktree") val useWorktree: Boolean? = null,
+    @SerialName("agent_ids") val agentIds: List<String>? = null,
+    @SerialName("manage_action") val manageAction: String? = null,
+    @SerialName("manage_payload") val managePayload: AgentManagePayload? = null,
+    val branch: String? = null,
+    @SerialName("create_branch") val createBranch: Boolean? = null,
+    val staged: Boolean? = null,
+    @SerialName("commit_message") val commitMessage: String? = null,
+    @SerialName("commit_sha") val commitSha: String? = null,
+    @SerialName("git_status") val gitStatus: AgentGitStatus? = null,
+    @SerialName("worktree_path") val worktreePath: String? = null,
+    val worktrees: List<AgentWorktreeInfo>? = null,
+    @SerialName("arena_id") val arenaId: String? = null,
+    @SerialName("arena_entries") val arenaEntries: List<AgentArenaEntry>? = null,
+    @SerialName("workspace_context") val workspaceContext: AgentWorkspaceContext? = null,
+    val pinned: Boolean? = null,
+    val deleted: Boolean? = null,
+    val title: String? = null,
     val error: String? = null,
     @SerialName("error_code") val errorCode: String? = null,
     @SerialName("refresh") val refresh: Boolean? = null,
@@ -1507,6 +1646,15 @@ data class ControlMessage(
     @SerialName("clipboard_hash") val clipboardHash: String? = null,
     @SerialName("clipboard_files") val clipboardFiles: List<ClipboardFileMeta>? = null,
     val cursor: String? = null,
+    @SerialName("request_id") val requestId: String? = null,
+    @SerialName("max_width") val maxWidth: Int? = null,
+    val quality: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    @SerialName("mime_type") val mimeType: String? = null,
+    @SerialName("chunk_idx") val chunkIdx: Int? = null,
+    @SerialName("chunk_cnt") val chunkCnt: Int? = null,
+    val data: String? = null,
 )
 
 @Serializable

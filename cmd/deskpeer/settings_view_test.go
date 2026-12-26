@@ -66,10 +66,11 @@ func TestNormalizeSettingsCategory(t *testing.T) {
 		{settingsCatNetwork, settingsCatNetwork},
 		{settingsCatSecurity, settingsCatSecurity},
 		{settingsCatPortForward, settingsCatPortForward},
+		{settingsCatAIAgent, settingsCatAIAgent},
 		{settingsCatMacPermissions, settingsCatMacPermissions},
 		{-1, settingsCatAppearance},
 		{-99, settingsCatAppearance},
-		{6, settingsCatAppearance},
+		{7, settingsCatAppearance},
 		{99, settingsCatAppearance},
 	} {
 		if got := normalizeSettingsCategory(tc.in); got != tc.want {

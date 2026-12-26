@@ -132,17 +132,17 @@ func renderAgentModelPickerPanel(
 
 		ui.Scroll(c).WidthPercent(100).MaxHeight(200).KeepScrollbars(true).ScrollbarStyle(styles.ScrollbarStyle(tok, false)).Children(func() {
 			ui.Column(c).WidthPercent(100).Gap(3).Children(func() {
-				if lowerQuery == "" || strings.Contains(strings.ToLower(act.Translate("CLI Default")), lowerQuery) || strings.Contains("default", lowerQuery) {
-					defSub := act.Translate("Follow remote CLI default configuration")
+				if lowerQuery == "" || strings.Contains(strings.ToLower(act.Translate("Agent Default")), lowerQuery) || strings.Contains("default", lowerQuery) {
+					defSub := act.Translate("Follow remote Agent default configuration")
 					if strings.TrimSpace(opt.DefaultModel) != "" {
-						defSub = fmt.Sprintf("%s · %s", act.Translate("CLI Default"), opt.DefaultModel)
+						defSub = fmt.Sprintf("%s · %s", act.Translate("Agent Default"), opt.DefaultModel)
 					}
 					ui.Box(c).Key("agent-model-opt-default").WidthPercent(100).Children(func() {
-						kit.ListRow(c, tok, act.Translate("CLI Default"), ag.SelectedModel == "", func() {
+						kit.ListRow(c, tok, act.Translate("Agent Default"), ag.SelectedModel == "", func() {
 							aAct.SelectModel("")
 						}, func() {
 							ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-								ui.Text(c, act.Translate("CLI Default")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary)
+								ui.Text(c, act.Translate("Agent Default")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary)
 								ui.Text(c, defSub).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
 							})
 							if ag.SelectedModel == "" {
@@ -254,7 +254,7 @@ func renderAgentEffortPickerPanel(
 		})
 
 		ui.Row(c).WidthPercent(100).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-			defLabel := act.Translate("CLI Default")
+			defLabel := act.Translate("Agent Default")
 			if defEffort != "" {
 				defLabel = fmt.Sprintf("%s (%s)", act.Translate("Default"), uibridge.FormatAgentEffortLabel(defEffort, act.Translate))
 			}

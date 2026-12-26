@@ -42,7 +42,7 @@ struct SessionKindGridPicker: View {
             DeskPeerChip(label: L10n.t("文件管理"), selected: selection == .files, style: .filled) {
                 selection = .files
             }
-            DeskPeerChip(label: "Agent CLI", selected: selection == .agent, style: .filled) {
+            DeskPeerChip(label: "AI Agent", selected: selection == .agent, style: .filled) {
                 selection = .agent
             }
             DeskPeerChip(label: L10n.t("远程 Shell"), selected: selection == .shell, style: .filled) {

@@ -216,6 +216,96 @@ public enum AgentCockpitReducer {
             state.hostBrowseEntries = message.hostEntries ?? []
             state.hostBrowseTruncated = message.truncated ?? false
 
+        case AgentMessage.typeManageAgentResult:
+            if let cat = message.catalog {
+                AgentStreamReducer.applyCatalogFromManage(cat, to: &state)
+            }
+            state.manageBusy = false
+            if message.ok == false {
+                let err = message.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    ?? message.message?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    ?? ""
+                state.manageError = err.isEmpty ? CoreL10n.t("更新远端 Agent 设置失败") : err
+                state.manageStatus = ""
+            } else {
+                state.manageError = nil
+                state.manageStatus = message.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+
+        case AgentMessage.typeGitStatusResult:
+            state.isLoadingGitStatus = false
+            state.gitStatus = message.gitStatus
+
+        case AgentMessage.typeGitActionResult:
+            state.gitActionBusy = false
+            if let st = message.gitStatus {
+                state.gitStatus = st
+            }
+            if message.ok == false {
+                let err = message.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    ?? message.message?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    ?? ""
+                state.diffError = err.isEmpty ? CoreL10n.t("Git 操作失败") : err
+                state.gitActionNotice = ""
+            } else {
+                state.diffError = nil
+                state.gitActionNotice = message.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+
+        case AgentMessage.typeArenaResult:
+            state.arenaRunning = false
+            state.arenaEntries = message.arenaEntries ?? []
+            if message.ok == false {
+                let err = message.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    ?? message.message?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    ?? ""
+                state.arenaError = err.isEmpty ? CoreL10n.t("竞技场启动失败") : err
+            } else {
+                state.arenaError = nil
+            }
+
+        case AgentMessage.typeWorktreeListResult:
+            state.isLoadingWorktrees = false
+            state.worktrees = message.worktrees ?? []
+
+        case AgentMessage.typeWorktreeActionResult:
+            state.worktreeActionBusy = false
+            if message.ok == false {
+                let err = message.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    ?? message.message?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    ?? ""
+                state.errorBanner = err.isEmpty ? CoreL10n.t("工作树操作失败") : err
+            } else if let msg = message.message?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty {
+                state.cockpitNotice = msg
+            }
+
+        case AgentMessage.typeWorkspaceContextResult:
+            state.isLoadingWorkspaceContext = false
+            state.workspaceContext = message.workspaceContext
+
+        case AgentMessage.typeSessionMetaResult:
+            let convId = message.conversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let agId = message.agentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !convId.isEmpty else { break }
+            if message.deleted == true {
+                state.recentSessions.removeAll { item in
+                    item.conversationId == convId && (agId.isEmpty || item.agentId.caseInsensitiveCompare(agId) == .orderedSame)
+                }
+            } else {
+                for idx in state.recentSessions.indices {
+                    if state.recentSessions[idx].conversationId == convId &&
+                        (agId.isEmpty || state.recentSessions[idx].agentId.caseInsensitiveCompare(agId) == .orderedSame) {
+                        if let pinned = message.pinned {
+                            state.recentSessions[idx].pinned = pinned
+                        }
+                        if let title = message.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                            state.recentSessions[idx].title = title
+                        }
+                    }
+                }
+                state.recentSessions = AgentStreamReducer.sortHistoryPinnedFirst(state.recentSessions)
+            }
+
         default:
             break
         }
@@ -554,5 +644,56 @@ public final class AgentArtifactAssembler: @unchecked Sendable {
                 data: entry.buffer
             )
         )
+    }
+}
+
+public enum AgentTranscriptFormatter {
+    public static func markdown(from state: AgentSessionState) -> String {
+        var lines: [String] = ["# DeskPeer AI Agent Transcript", ""]
+        let agentName = (state.selectedAgent?.name.isEmpty == false) ? state.selectedAgent!.name : state.selectedAgentId
+        if !agentName.isEmpty { lines.append("- **Agent**: \(agentName)") }
+        if !state.selectedCwd.isEmpty { lines.append("- **Workspace**: `\(state.selectedCwd)`") }
+        if !state.conversationId.isEmpty { lines.append("- **Conversation**: `\(state.conversationId)`") }
+        lines.append("")
+        for msg in state.messages {
+            switch msg.role {
+            case .user:
+                lines.append("## User")
+                lines.append("")
+                lines.append(msg.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                lines.append("")
+            case .assistant:
+                let title = msg.agentName.isEmpty ? (agentName.isEmpty ? "Assistant" : agentName) : msg.agentName
+                lines.append("## \(title)")
+                lines.append("")
+                if !msg.thinking.isEmpty {
+                    lines.append("<details><summary>Thinking</summary>")
+                    lines.append("")
+                    lines.append(msg.thinking.trimmingCharacters(in: .whitespacesAndNewlines))
+                    lines.append("")
+                    lines.append("</details>")
+                    lines.append("")
+                }
+                if !msg.text.isEmpty {
+                    lines.append(msg.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                    lines.append("")
+                }
+                if !msg.tools.isEmpty {
+                    lines.append("### Tools")
+                    for tool in msg.tools {
+                        let summary = tool.summary.isEmpty ? "" : ": \(tool.summary)"
+                        lines.append("- **\(tool.name)**\(summary) (\(tool.status.rawValue))")
+                    }
+                    lines.append("")
+                }
+                if let err = msg.error, !err.isEmpty {
+                    lines.append("> Error: \(err)")
+                    lines.append("")
+                }
+            case .system:
+                break
+            }
+        }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

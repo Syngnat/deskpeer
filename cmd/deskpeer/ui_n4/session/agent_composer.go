@@ -64,6 +64,11 @@ func renderAgentComposer(
 					renderAgentPendingAttachmentsStrip(c, tok, ag.PendingAttachments, act, reduceMotion)
 				})
 			}
+			if len(ag.Cockpit.Upgrade.Queue) > 0 || ag.Cockpit.Upgrade.SteerPending {
+				ui.Box(c).Key("n4-agent-queue-strip").WidthPercent(100).Children(func() {
+					renderAgentQueueStrip(c, tok, ag.Cockpit.Upgrade, aAct.Cockpit.Upgrade, act.Translate, reduceMotion)
+				})
+			}
 
 			// Explicit key on the wrapper guarantees TextAreaBase keeps a stable
 			// element ID even when slash/@ menus or attachment strips toggle above it.
@@ -71,7 +76,7 @@ func renderAgentComposer(
 			styles.ApplySurface(box, tok, styles.SurfaceGroove, false, box.FocusWithin()).Children(func() {
 				ta := ui.TextAreaBase(c, &draft).
 					Label(act.Translate("Prompt")).
-					Placeholder(act.Translate("Ask the remote Agent CLI… (/ for commands, @ for files)")).
+					Placeholder(act.Translate("Ask the remote AI Agent… (/ for commands, @ for files)")).
 					Lines(2, 5).
 					WidthPercent(100).
 					FocusRing(false).
@@ -148,6 +153,7 @@ func renderAgentComposerFooterRow(
 	ui.Row(c).Key("n4-agent-composer-actions").WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 		renderAgentAttachMenuButton(c, tok, attachDisabled, act, reduceMotion)
 		renderAgentComposerCockpitTools(c, tok, ag, agentReadyToSend, act, reduceMotion)
+		renderAgentWorktreeToggle(c, tok, ag.Cockpit.Upgrade, aAct.Cockpit.Upgrade, act.Translate, reduceMotion)
 
 		if hasOpt && (ag.SelectedAgentID != "" || len(opt.Modes) > 0) {
 			kit.VerticalDivider(c, tok, 16)
@@ -157,6 +163,18 @@ func renderAgentComposerFooterRow(
 
 		ui.Box(c).Grow(1).MinWidth(4)
 		if ag.Running {
+			hasDraft := strings.TrimSpace(draft) != ""
+			if hasDraft {
+				kit.KeycapButton(c, tok, act.Translate("Queue"), kit.ButtonOpts{
+					Height:       28,
+					ReduceMotion: reduceMotion,
+				}, func() { aAct.Cockpit.Upgrade.EnqueuePrompt(draft) })
+				kit.PrimaryButton(c, tok, act.Translate("Steer"), kit.ButtonOpts{
+					Icon:         icons.ArrowRight,
+					Height:       28,
+					ReduceMotion: reduceMotion,
+				}, func() { aAct.Cockpit.Upgrade.SteerPrompt(draft) })
+			}
 			kit.DangerButton(c, tok, act.Translate("Stop"), true, kit.ButtonOpts{
 				Height:       28,
 				ReduceMotion: reduceMotion,

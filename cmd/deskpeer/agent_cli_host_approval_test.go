@@ -43,7 +43,7 @@ func TestAgentCLIHostApprovalModalHidesDesktopControlsAndNeverSetsScreen(t *test
 	// 1. N4 Approval Modal: shows Agent CLI copy/scope, hides desktop toggles, Trust, View only
 	a.accountPrefs.ThemePreset = PresetIDN4
 	ttN4 := ui.NewTester(a.view, 1060, 700)
-	for _, want := range []string{"Remote Agent CLI request", "Allow this device to run Agent CLIs?", "Whitelisted AI CLIs in allowed workspaces · No screen/input/shell", "Allow Agent CLI", "Decline"} {
+	for _, want := range []string{"Remote AI Agent request", "Allow this device to run AI Agents?", "Whitelisted AI Agents in allowed workspaces · No screen/input/shell", "Allow AI Agent", "Decline"} {
 		if !ttN4.HasText(want) {
 			t.Fatalf("N4 Agent CLI approval modal missing %q; texts=%v", want, ttN4.Texts())
 		}
@@ -68,7 +68,7 @@ func TestAgentCLIHostApprovalModalHidesDesktopControlsAndNeverSetsScreen(t *test
 	// 2. Legacy 12T Approval Modal: shows Agent CLI copy/scope, hides desktop toggles, Trust, View only
 	a.accountPrefs.ThemePreset = "12t"
 	ttClassic := ui.NewTester(a.view, 1060, 700)
-	for _, want := range []string{"Remote Agent CLI request", "Allow this device to run Agent CLIs?", "Whitelisted AI CLIs in allowed workspaces · No screen/input/shell", "Allow Agent CLI", "Decline Access"} {
+	for _, want := range []string{"Remote AI Agent request", "Allow this device to run AI Agents?", "Whitelisted AI Agents in allowed workspaces · No screen/input/shell", "Allow AI Agent", "Decline Access"} {
 		if !ttClassic.HasText(want) {
 			t.Fatalf("Classic Agent CLI approval modal missing %q; texts=%v", want, ttClassic.Texts())
 		}
@@ -79,9 +79,9 @@ func TestAgentCLIHostApprovalModalHidesDesktopControlsAndNeverSetsScreen(t *test
 		}
 	}
 
-	// Clicking "Allow Agent CLI" writes strictly AgentOnlyPermissions (Screen=false, TrustController=false)
-	if err := ttClassic.Click("Allow Agent CLI"); err != nil {
-		t.Fatalf("Click(Allow Agent CLI): %v", err)
+	// Clicking "Allow AI Agent" writes strictly AgentOnlyPermissions (Screen=false, TrustController=false)
+	if err := ttClassic.Click("Allow AI Agent"); err != nil {
+		t.Fatalf("Click(Allow AI Agent): %v", err)
 	}
 	cmd, err := hostsession.LoadApprovalCommand(cmdPath)
 	if err != nil {
@@ -122,7 +122,7 @@ func TestAgentCLIActiveHostBannerAndFloatingOverlayHideDesktopControls(t *testin
 	// 1. N4 Active Host Banner + Floating Overlay
 	a.accountPrefs.ThemePreset = PresetIDN4
 	ttN4Banner := ui.NewTester(a.view, 1200, 760)
-	if !ttN4Banner.HasText("Remote Agent CLI active") || !ttN4Banner.HasText("Kill Switch") {
+	if !ttN4Banner.HasText("Remote AI Agent active") || !ttN4Banner.HasText("Kill Switch") {
 		t.Fatalf("N4 active Agent CLI host banner missing status/disconnect; texts=%v", ttN4Banner.Texts())
 	}
 	for _, forbid := range []string{"Pause input", "Send file…"} {
@@ -132,7 +132,7 @@ func TestAgentCLIActiveHostBannerAndFloatingOverlayHideDesktopControls(t *testin
 	}
 
 	ttN4Overlay := ui.NewTester(a.renderN4HostOverlay, 660, 82)
-	if !ttN4Overlay.HasText("Remote Agent CLI active") || !ttN4Overlay.HasText("Kill Switch") {
+	if !ttN4Overlay.HasText("Remote AI Agent active") || !ttN4Overlay.HasText("Kill Switch") {
 		t.Fatalf("N4 Agent CLI floating overlay missing status/disconnect; texts=%v", ttN4Overlay.Texts())
 	}
 	for _, forbid := range []string{"Pause", "Send file", "Shield", "Privacy curtain", "Local input priority"} {
@@ -144,7 +144,7 @@ func TestAgentCLIActiveHostBannerAndFloatingOverlayHideDesktopControls(t *testin
 	// 2. Legacy 12T Active Host Banner + Expanded Floating Dock
 	a.accountPrefs.ThemePreset = "12t"
 	ttClassicBanner := ui.NewTester(a.view, 1200, 760)
-	if !ttClassicBanner.HasText("Remote Agent CLI active") || !ttClassicBanner.HasText("Kill Switch") {
+	if !ttClassicBanner.HasText("Remote AI Agent active") || !ttClassicBanner.HasText("Kill Switch") {
 		t.Fatalf("Classic active Agent CLI host banner missing status/disconnect; texts=%v", ttClassicBanner.Texts())
 	}
 	for _, forbid := range []string{"Pause Remote Input", "Send file…"} {
@@ -155,7 +155,7 @@ func TestAgentCLIActiveHostBannerAndFloatingOverlayHideDesktopControls(t *testin
 
 	a.hostOverlayExpanded = true
 	ttClassicDock := ui.NewTester(a.hostSessionOverlayView, hostSessionPanelWidth, hostSessionPanelCompactHeight)
-	if !ttClassicDock.HasText("Remote Agent CLI active") || !ttClassicDock.HasText("Kill Switch") {
+	if !ttClassicDock.HasText("Remote AI Agent active") || !ttClassicDock.HasText("Kill Switch") {
 		t.Fatalf("Classic Agent CLI expanded overlay missing status/disconnect; texts=%v", ttClassicDock.Texts())
 	}
 	for _, forbid := range []string{"Pause Remote Input", "Send file…", "Expand Shield", "Privacy Curtain", "Local Input Priority"} {

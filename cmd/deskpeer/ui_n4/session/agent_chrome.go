@@ -58,7 +58,7 @@ func formatUnavailableAgentsSummary(agents []uibridge.AgentOption, tr func(strin
 		}
 	}
 	if len(parts) == 0 {
-		return tr("Install at least one supported Agent CLI (Antigravity, Codex, Claude Code, DeepSeek Harness, Grok Build, or Gemini CLI) on the remote host, then click Refresh.")
+		return tr("Install at least one supported AI Agent (Antigravity, Codex, Claude Code, DeepSeek Harness, Grok Build, or Gemini CLI) on the remote host, then click Refresh.")
 	}
 	return strings.Join(parts, " · ")
 }
@@ -90,7 +90,7 @@ func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 			})
 			ui.Column(c).Gap(1).Children(func() {
 				ui.Text(c, st.DeviceName).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
-				convTitle := uibridge.CurrentConversationTitle(ag, act.Translate("Remote Agent CLI"))
+				convTitle := uibridge.CurrentConversationTitle(ag, act.Translate("Remote AI Agent"))
 				ui.Text(c, convTitle).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle().MaxWidth(220)
 			})
 		})
@@ -163,6 +163,21 @@ func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 
 		kit.IconKeycap(c, tok, icons.Refresh, act.Translate("Refresh catalog"), 30, false, false, reduceMotion, aAct.RefreshCatalog).
 			Tooltip(act.Translate("Refresh catalog"))
+
+		up := ag.Cockpit.Upgrade
+		uAct := aAct.Cockpit.Upgrade
+		if up.CanManageAgents {
+			kit.IconKeycap(c, tok, icons.Sliders, act.Translate("Manage Host AI Agents"), 30, false, up.ManageOpen, reduceMotion, uAct.OpenManager).
+				Tooltip(act.Translate("Manage Host AI Agents"))
+		}
+		if ag.ViewMode == 0 {
+			kit.IconKeycap(c, tok, icons.Grid, act.Translate("Multi-Agent Arena"), 30, false, up.ArenaOpen, reduceMotion, uAct.OpenArena).
+				Tooltip(act.Translate("Multi-Agent Arena"))
+			kit.IconKeycap(c, tok, icons.FileCode, act.Translate("Workspace Context"), 30, false, up.ContextOpen, reduceMotion, uAct.OpenContext).
+				Tooltip(act.Translate("Workspace Context"))
+			kit.IconKeycap(c, tok, icons.Download, act.Translate("Export Markdown"), 30, false, false, reduceMotion, uAct.ExportMarkdown).
+				Tooltip(act.Translate("Export Markdown"))
+		}
 
 		if ag.ViewMode == 1 {
 			histTip := act.Translate("History")

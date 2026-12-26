@@ -49,7 +49,7 @@ func TestAgentSessionConsentDoesNotEscalateToScreenOrTrust(t *testing.T) {
 	}
 
 	zh := promptText(req)
-	for _, want := range []string{"Agent CLI", "无屏幕画面", "无自由终端"} {
+	for _, want := range []string{"AI Agent", "无屏幕画面", "无自由终端"} {
 		if !strings.Contains(zh, want) {
 			t.Fatalf("zh agent prompt missing %q: %q", want, zh)
 		}
@@ -60,7 +60,7 @@ func TestAgentSessionConsentDoesNotEscalateToScreenOrTrust(t *testing.T) {
 
 	t.Setenv("DESKPEER_CONSENT_LANGUAGE", "en")
 	en := promptText(req)
-	for _, want := range []string{"Agent CLI only", "no screen", "no free shell"} {
+	for _, want := range []string{"AI Agent only", "no screen", "no free shell"} {
 		if !strings.Contains(en, want) {
 			t.Fatalf("en agent prompt missing %q: %q", want, en)
 		}

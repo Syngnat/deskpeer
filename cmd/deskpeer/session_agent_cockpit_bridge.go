@@ -120,6 +120,7 @@ func (cs *controllerSession) cockpitSnapshotLocked(as *sessionAgentState) uibrid
 		}
 	}
 	out.HostFilePicker = cs.hostFilePickerSnapshotLocked(as)
+	out.Upgrade = cs.buildAgentUpgradeSnapshotLocked(as)
 	return out
 }
 
@@ -168,5 +169,6 @@ func (a *app) buildAgentCockpitActions(cs *controllerSession) uibridge.AgentCock
 		ChangeHostFileQuery:    func(q string) { cs.setAgentHostFileQuery(q) },
 		AttachHostFile:         func(p string) { cs.attachAgentHostFile(p) },
 		EscalateSession:        func(target string) { cs.escalateAgentSession(target) },
+		Upgrade:                a.buildAgentUpgradeActions(cs),
 	}
 }

@@ -29,6 +29,9 @@ struct N4AgentDiffSheet: View {
                         .padding(N4TokensGen.spaceS3)
                     } else if let diff = st.latestDiff {
                         diffSummaryHeader(diff)
+                        if diff.isGitRepo {
+                            N4AgentGitActionsPanel(agentStore: agentStore)
+                        }
                         if !diff.isGitRepo {
                             diffBanner(text: L10n.t("当前目录不是 Git 仓库，无变更差异可展示。"), isError: false)
                         } else if diff.files.isEmpty {
@@ -51,6 +54,7 @@ struct N4AgentDiffSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button {
                         agentStore.requestGitDiff()
+                        agentStore.requestGitStatus()
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .foregroundStyle(n4.focusRing)
@@ -86,6 +90,7 @@ struct N4AgentDiffSheet: View {
             if !st.isLoadingDiff {
                 agentStore.requestGitDiff()
             }
+            agentStore.requestGitStatus()
             if let first = st.latestDiff?.files.first {
                 expandedFiles.insert(first.path)
             }
@@ -175,6 +180,18 @@ struct N4AgentDiffSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(L10n.t("预览文件"))
+
+                Button {
+                    agentStore.stageGitFile(path: file.path, staged: true)
+                } label: {
+                    Text(L10n.t("暂存"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(n4.focusRing)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(n4.grooveStart, in: Capsule())
+                }
+                .buttonStyle(.plain)
 
                 Button {
                     confirmRevertPath = file.path

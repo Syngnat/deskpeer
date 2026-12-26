@@ -56,6 +56,7 @@ fun N4AgentSessionScreen(
     val activity = remember(context) { context.findN4Activity() }
     val ioScope = rememberCoroutineScope()
     val copiedLabel = stringResource(R.string.agent_copied)
+    val exportCopiedLabel = stringResource(R.string.agent_export_markdown_copied)
     val noCheckpointMsg = stringResource(R.string.agent_checkpoint_none)
     val savedNoticeFmt = stringResource(R.string.agent_artifact_saved_notice)
     val saveFailedMsg = stringResource(R.string.agent_artifact_save_failed)
@@ -69,6 +70,7 @@ fun N4AgentSessionScreen(
     var showCollab by rememberSaveable { mutableStateOf(false) }
     var showModelSheet by rememberSaveable { mutableStateOf(false) }
     var showHostFiles by rememberSaveable { mutableStateOf(false) }
+    var upgradeSheet by rememberSaveable { mutableStateOf("") }
     var collabInitialTab by rememberSaveable { mutableIntStateOf(0) }
     var annotateTarget by remember { mutableStateOf<N4AnnotateTarget?>(null) }
     var pendingAnnotateAttachmentId by remember { mutableStateOf<String?>(null) }
@@ -104,6 +106,7 @@ fun N4AgentSessionScreen(
     BackHandler {
         when {
             annotateTarget != null -> annotateTarget = null
+            upgradeSheet.isNotEmpty() -> upgradeSheet = ""
             showHostFiles -> showHostFiles = false
             showModelSheet -> showModelSheet = false
             showCollab -> showCollab = false
@@ -208,18 +211,17 @@ fun N4AgentSessionScreen(
             onOpenDiff = {
                 showDiff = true
                 viewModel.requestAgentGitDiff()
+                viewModel.requestAgentGitStatus()
             },
             onOpenTasks = { showTasks = true },
-            onOpenCollab = {
-                collabInitialTab = 0
-                showCollab = true
+            onOpenCollab = { collabInitialTab = 0; showCollab = true },
+            onOpenUpgradeSheet = { upgradeSheet = it },
+            onExportMarkdown = {
+                val md = viewModel.formatAgentTranscriptMarkdown()
+                if (md.isNotBlank()) { clipboard.setText(AnnotatedString(md)); viewModel.showNotice(exportCopiedLabel) }
             },
-            onCycleApprovalPolicy = {
-                viewModel.setAgentApprovalPolicy(nextApprovalPolicy(agentState.approvalPolicy))
-            },
-            onEscalate = { targetKind ->
-                viewModel.escalateAgentSession(targetKind, agentState.selectedCwd)
-            },
+            onCycleApprovalPolicy = { viewModel.setAgentApprovalPolicy(nextApprovalPolicy(agentState.approvalPolicy)) },
+            onEscalate = { targetKind -> viewModel.escalateAgentSession(targetKind, agentState.selectedCwd) },
             onExit = onExit,
         )
         HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
@@ -358,6 +360,7 @@ fun N4AgentSessionScreen(
                         }
                     },
                     onStop = viewModel::cancelAgentRun,
+                    queueBar = { N4AgentQueueBarBinding(viewModel, agentState, prompt) { prompt = "" } },
                 )
             }
         }
@@ -381,6 +384,8 @@ fun N4AgentSessionScreen(
         onDismissModelSheet = { showModelSheet = false },
         showHostFiles = showHostFiles,
         onDismissHostFiles = { showHostFiles = false },
+        upgradeSheet = upgradeSheet,
+        onDismissUpgradeSheet = { upgradeSheet = "" },
         annotateTarget = annotateTarget,
         onDismissAnnotate = { annotateTarget = null },
         onCopyText = ::copyToClipboard,

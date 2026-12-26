@@ -92,7 +92,7 @@ func renderAgentChatBanners(
 	if ag.CatalogLoaded && !hasSelectableAgent(ag.Agents) {
 		ui.Box(c).Key("n4-agent-unavail-banner").WidthPercent(100).Shrink(0).Children(func() {
 			kit.Banner(c, tok, icons.Alert,
-				act.Translate("No enabled Agent CLIs available"),
+				act.Translate("No enabled AI Agents available"),
 				formatUnavailableAgentsSummary(ag.Agents, act.Translate),
 				styles.ToneWarning,
 				func() {
@@ -131,7 +131,7 @@ func renderAgentChatBanners(
 
 	if ag.ErrorText != "" {
 		ui.Box(c).Key("n4-agent-status-banner").WidthPercent(100).Shrink(0).Children(func() {
-			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI error"), ag.ErrorText, styles.ToneDanger, func() {
+			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("AI Agent error"), ag.ErrorText, styles.ToneDanger, func() {
 				kit.IconKeycap(c, tok, icons.Close, act.Translate("Close"), 24, true, false, reduceMotion, aAct.DismissError)
 			})
 		})
@@ -272,7 +272,7 @@ func renderAgentEmptyReplyNotice(
 	detail := act.Translate("Turn completed with no text output.")
 	if !ag.Cockpit.SupportsTasks {
 		tone = styles.ToneWarning
-		detail = act.Translate("No text reply received — the remote host is running an older DeskPeer version that does not parse this CLI's streaming output yet. Update DeskPeer on the remote host or switch to Raw CLI Terminal.")
+		detail = act.Translate("No text reply received — the remote host is running an older DeskPeer version that does not parse this Agent's streaming output yet. Update DeskPeer on the remote host or switch to Raw CLI Terminal.")
 	}
 	kit.Banner(c, tok, icons.Alert, detail, "", tone, func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {

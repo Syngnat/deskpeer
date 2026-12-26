@@ -50,7 +50,7 @@ struct N4BottomBar: View {
     }
 }
 
-/// 2x2 Ceramic mode selector for Desktop / File Transfer / Agent CLI / Remote Shell without cramped clipping.
+/// 2x2 Ceramic mode selector for Desktop / File Transfer / AI Agent / Remote Shell without cramped clipping.
 struct N4SessionKindPicker: View {
     @Environment(\.n4Palette) private var n4
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
@@ -60,7 +60,7 @@ struct N4SessionKindPicker: View {
         [
             (.desktop, L10n.t("远程桌面"), "desktopcomputer"),
             (.files, L10n.t("文件管理"), "folder.badge.gearshape"),
-            (.agent, "Agent CLI", "sparkles"),
+            (.agent, "AI Agent", "sparkles"),
             (.shell, L10n.t("远程 Shell"), "terminal"),
         ]
     }

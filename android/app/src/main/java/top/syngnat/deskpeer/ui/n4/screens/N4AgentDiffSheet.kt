@@ -51,6 +51,11 @@ internal fun N4AgentDiffSheet(
     state: AgentSessionState,
     onRefresh: () -> Unit,
     onRevertFile: (String) -> Unit,
+    onStageFile: (String, Boolean) -> Unit = { _, _ -> },
+    onStageAll: () -> Unit = {},
+    onUnstageAll: () -> Unit = {},
+    onCommit: (String) -> Unit = {},
+    onCheckoutBranch: (String, Boolean) -> Unit = { _, _ -> },
     onOpenFile: (String) -> Unit,
     onRollbackCheckpoint: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -163,14 +168,24 @@ internal fun N4AgentDiffSheet(
                     )
                 }
                 else -> {
+                    if (diff.isGitRepo) {
+                        N4AgentGitActionsPanel(
+                            state = state,
+                            onStageAll = onStageAll,
+                            onUnstageAll = onUnstageAll,
+                            onCommit = onCommit,
+                            onCheckoutBranch = onCheckoutBranch,
+                        )
+                    }
                     LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
                     ) {
                         items(diff.files, key = { it.path }) { file ->
                             N4AgentDiffFileCard(
                                 file = file,
                                 reverting = state.revertingPath == file.path,
+                                onStage = { onStageFile(file.path, true) },
                                 onRevert = { onRevertFile(file.path) },
                                 onOpenFile = { onOpenFile(file.path) },
                             )
@@ -186,6 +201,7 @@ internal fun N4AgentDiffSheet(
 private fun N4AgentDiffFileCard(
     file: AgentGitFileDiff,
     reverting: Boolean,
+    onStage: () -> Unit,
     onRevert: () -> Unit,
     onOpenFile: () -> Unit,
 ) {
@@ -235,6 +251,17 @@ private fun N4AgentDiffFileCard(
                 fontFamily = FontFamily.Monospace,
             )
             val revShape = RoundedCornerShape(N4TokensGen.RadiusXs)
+            Text(
+                text = stringResource(R.string.agent_git_stage_file),
+                color = n4.stageAccent,
+                fontSize = N4TokensGen.TextXs,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(revShape)
+                    .background(n4.stageAccent.copy(alpha = 0.14f), revShape)
+                    .clickable(role = Role.Button, onClick = onStage)
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+            )
             Text(
                 text = stringResource(if (reverting) R.string.agent_diff_reverting else R.string.agent_diff_revert),
                 color = n4.stageDanger,

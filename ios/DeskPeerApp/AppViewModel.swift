@@ -297,6 +297,33 @@ final class SessionAgentStore: ObservableObject {
         engine?.runAgentCrossReview(reviewerAgentId: reviewerAgentId, prompt: prompt)
     }
     func clearCockpitNotice() { engine?.clearAgentCockpitNotice() }
+    func showCockpitNotice(_ text: String) { engine?.showAgentCockpitNotice(text) }
+    @discardableResult
+    func enqueuePrompt(_ prompt: String) -> Bool { engine?.enqueueAgentPrompt(prompt) ?? false }
+    func removeQueuedPrompt(at index: Int) { engine?.removeQueuedAgentPrompt(at: index) }
+    func clearQueuedPrompts() { engine?.clearQueuedAgentPrompts() }
+    @discardableResult
+    func steerPrompt(_ prompt: String) -> Bool { engine?.steerAgentPrompt(prompt) ?? false }
+    func setUseWorktree(_ enabled: Bool) { engine?.setAgentUseWorktree(enabled) }
+    func manageToggleAgent(_ agentId: String, enabled: Bool) { engine?.manageToggleAgent(agentId, enabled: enabled) }
+    func manageAddCustomAgent(name: String, binaryPath: String, mode: String, argsRaw: String) {
+        engine?.manageAddCustomAgent(name: name, binaryPath: binaryPath, customMode: mode, argsRaw: argsRaw)
+    }
+    func manageRemoveCustomAgent(_ agentId: String) { engine?.manageRemoveCustomAgent(agentId) }
+    func manageSetExternalGuest(_ allow: Bool) { engine?.manageSetExternalGuest(allow) }
+    func manageRedetect() { engine?.manageRedetectAgents() }
+    func requestGitStatus() { engine?.requestAgentGitStatus() }
+    func stageGitFile(path: String, staged: Bool) { engine?.stageAgentGitFile(path: path, staged: staged) }
+    func commitGit(message: String) { engine?.commitAgentGit(message: message) }
+    func checkoutGitBranch(_ branch: String, create: Bool) { engine?.checkoutAgentGitBranch(branch, create: create) }
+    func launchArena(agentIds: [String], prompt: String) { engine?.launchAgentArena(agentIds: agentIds, prompt: prompt) }
+    func requestWorktrees() { engine?.requestAgentWorktrees() }
+    func applyWorktree(path: String) { engine?.applyAgentWorktree(path: path) }
+    func removeWorktree(path: String) { engine?.removeAgentWorktree(path: path) }
+    func requestWorkspaceContext() { engine?.requestAgentWorkspaceContext() }
+    func togglePinSession(_ item: AgentHistoryItem) { engine?.togglePinAgentSession(item) }
+    func deleteSession(_ item: AgentHistoryItem) { engine?.deleteAgentSession(item) }
+    func formatTranscriptMarkdown() -> String { engine?.formatAgentTranscriptMarkdown() ?? "" }
 }
 
 @MainActor

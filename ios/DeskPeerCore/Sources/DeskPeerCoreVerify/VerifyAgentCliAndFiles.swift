@@ -180,8 +180,8 @@ extension DeskPeerCoreVerify {
         titleScreen.reset()
         expect(titleScreen.snapshot().title.isEmpty, "TerminalScreen.reset clears OSC title")
 
-        // 10. SignalErrorFormatter localizes Agent CLI & Remote Shell host rejections
-        expect(SignalErrorFormatter.format("Remote Agent CLI mode is not enabled on this device.").contains("Agent CLI"), "SignalErrorFormatter localizes disabled Agent CLI")
+        // 10. SignalErrorFormatter localizes AI Agent & Remote Shell host rejections
+        expect(SignalErrorFormatter.format("Remote Agent CLI mode is not enabled on this device.").contains("AI Agent"), "SignalErrorFormatter localizes disabled AI Agent")
         expect(SignalErrorFormatter.format("External guest access to Agent CLI is disabled on this device.").contains("外部访客"), "SignalErrorFormatter localizes guest Agent CLI denial")
         expect(SignalErrorFormatter.format("No enabled and available Agent CLIs on this device.").contains("白名单"), "SignalErrorFormatter localizes no enabled Agent CLI")
         expect(SignalErrorFormatter.format("Agent CLI policy could not be loaded on this device.").contains("策略配置"), "SignalErrorFormatter localizes Agent CLI policy load error")

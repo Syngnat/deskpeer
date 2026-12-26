@@ -138,7 +138,7 @@ struct N4GuestCodeView: View {
                             .foregroundStyle(n4.textSecondary)
                     } else if sessionKind == .agent {
                         Spacer().frame(height: N4TokensGen.spaceS2)
-                        Text(L10n.t("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。"))
+                        Text(L10n.t("零画面纯加密通道，仅可调用白名单 AI Agent 与允许目录。"))
                             .font(.system(size: N4TokensGen.textXs))
                             .foregroundStyle(n4.textSecondary)
                     } else {
@@ -170,7 +170,7 @@ struct N4GuestCodeView: View {
                     let primaryTitle: String = {
                         switch sessionKind {
                         case .files: return L10n.t("连接文件传输")
-                        case .agent: return L10n.t("连接 Agent CLI")
+                        case .agent: return L10n.t("连接 AI Agent")
                         case .shell: return L10n.t("连接远程 Shell")
                         case .desktop: return connectMode == 0 ? L10n.t("发起连接请求") : L10n.t("PIN 免确认连接")
                         }

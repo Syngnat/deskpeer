@@ -918,6 +918,75 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun fixAgentReviewFindings(findings: List<top.syngnat.deskpeer.core.model.AgentReviewFinding>): Boolean =
         sessionEngine?.fixAgentReviewFindings(findings) ?: false
 
+    fun enqueueAgentPrompt(prompt: String): Boolean =
+        sessionEngine?.enqueueAgentPrompt(prompt) ?: false
+
+    fun removeQueuedAgentPrompt(index: Int) {
+        sessionEngine?.removeQueuedAgentPrompt(index)
+    }
+
+    fun clearQueuedAgentPrompts() {
+        sessionEngine?.clearQueuedAgentPrompts()
+    }
+
+    fun steerAgentPrompt(prompt: String): Boolean =
+        sessionEngine?.steerAgentPrompt(prompt) ?: false
+
+    fun setAgentUseWorktree(enabled: Boolean) {
+        sessionEngine?.setAgentUseWorktree(enabled)
+    }
+
+    fun manageAgentToggle(agentId: String, enabled: Boolean): Boolean =
+        sessionEngine?.manageAgentToggle(agentId, enabled) ?: false
+
+    fun manageAgentAddCustom(name: String, binaryPath: String, mode: String, argsRaw: String): Boolean =
+        sessionEngine?.manageAgentAddCustom(name, binaryPath, mode, argsRaw) ?: false
+
+    fun manageAgentRemoveCustom(agentId: String): Boolean =
+        sessionEngine?.manageAgentRemoveCustom(agentId) ?: false
+
+    fun manageAgentSetExternalGuest(allow: Boolean): Boolean =
+        sessionEngine?.manageAgentSetExternalGuest(allow) ?: false
+
+    fun manageAgentRedetect(): Boolean =
+        sessionEngine?.manageAgentRedetect() ?: false
+
+    fun requestAgentGitStatus(): Boolean =
+        sessionEngine?.requestAgentGitStatus() ?: false
+
+    fun stageAgentGitFile(path: String, staged: Boolean): Boolean =
+        sessionEngine?.stageAgentGitFile(path, staged) ?: false
+
+    fun commitAgentGit(message: String): Boolean =
+        sessionEngine?.commitAgentGit(message) ?: false
+
+    fun checkoutAgentGitBranch(branch: String, create: Boolean): Boolean =
+        sessionEngine?.checkoutAgentGitBranch(branch, create) ?: false
+
+    fun launchAgentArena(agentIds: List<String>, prompt: String): Boolean =
+        sessionEngine?.launchAgentArena(agentIds, prompt) ?: false
+
+    fun requestAgentWorktrees(): Boolean =
+        sessionEngine?.requestAgentWorktrees() ?: false
+
+    fun applyAgentWorktree(path: String): Boolean =
+        sessionEngine?.applyAgentWorktree(path) ?: false
+
+    fun removeAgentWorktree(path: String): Boolean =
+        sessionEngine?.removeAgentWorktree(path) ?: false
+
+    fun requestAgentWorkspaceContext(): Boolean =
+        sessionEngine?.requestAgentWorkspaceContext() ?: false
+
+    fun togglePinAgentSession(item: top.syngnat.deskpeer.core.model.AgentHistoryItem): Boolean =
+        sessionEngine?.togglePinAgentSession(item) ?: false
+
+    fun deleteAgentSession(item: top.syngnat.deskpeer.core.model.AgentHistoryItem): Boolean =
+        sessionEngine?.deleteAgentSession(item) ?: false
+
+    fun formatAgentTranscriptMarkdown(): String =
+        sessionEngine?.formatAgentTranscriptMarkdown() ?: ""
+
     fun uploadAgentBytes(name: String, mimeType: String, bytes: ByteArray) {
         val engine = sessionEngine ?: return
         viewModelScope.launch(Dispatchers.IO) {

@@ -288,7 +288,7 @@ func sessionModeItems(act uibridge.Actions) []kit.SegmentItem {
 	}
 	return []kit.SegmentItem{
 		item("Remote Desktop", "Desktop", icons.Monitor),
-		item("Agent CLI", "Agent CLI", icons.Cpu),
+		item("AI Agent", "AI Agent", icons.Cpu),
 		item("Remote Shell", "Shell", icons.Terminal),
 		item("File Transfer", "Files", icons.Folder),
 	}
@@ -312,7 +312,7 @@ func connectCTALabel(st uibridge.AppState, dev uibridge.DeviceSummary, act uibri
 	}
 	switch st.Connect.SessionKind {
 	case 1:
-		return act.Translate("Connect Agent CLI")
+		return act.Translate("Connect AI Agent")
 	case 2:
 		return act.Translate("Connect Remote Shell")
 	case 3:

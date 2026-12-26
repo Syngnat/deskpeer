@@ -856,7 +856,7 @@ func TestAgentModelAndReasoningEffortSelectionSendsInRunAndPTYAcrossN4And12T(t *
 			tt := ui.NewTester(a.sessionView, 1280, 820)
 			cs.toggleAgentModelPicker()
 			tt.Frame()
-			if !tt.HasText("GPT-5.4 Mini") || !tt.HasText("CLI Default") {
+			if !tt.HasText("GPT-5.4 Mini") || !tt.HasText("Agent Default") {
 				t.Fatalf("%s: expected model picker rows visible, texts=%v", tc.name, tt.Texts())
 			}
 			cs.toggleAgentEffortPicker()

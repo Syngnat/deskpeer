@@ -153,8 +153,8 @@ func TestBuildSessionStageStatusUsesModeSpecificCopyForNonDesktopSessions(t *tes
 			makeSession: func() *controllerSession {
 				return &controllerSession{targetName: "Work-PC", agent: newSessionAgentStateForKind(protocol.SessionKindAgent)}
 			},
-			wantKeyword:  "agent cli",
-			wantTitleCon: "Connecting Agent CLI channel…",
+			wantKeyword:  "ai agent",
+			wantTitleCon: "Connecting AI Agent channel…",
 		},
 	}
 	phases := []string{

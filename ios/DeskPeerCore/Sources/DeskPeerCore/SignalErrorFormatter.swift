@@ -31,19 +31,23 @@ public enum SignalErrorFormatter {
             return CoreL10n.t("目标设备登录凭证已过期，请在目标电脑上重新登录 DeskPeer 后再连接。")
         }
         if lower.contains("remote agent cli mode is not enabled") ||
-            lower.contains("agent cli mode is disabled") {
-            return CoreL10n.t("目标设备已关闭远程 Agent CLI 模式或无权访问，请检查账号登录或宿主机策略后重试。")
+            lower.contains("agent cli mode is disabled") ||
+            lower.contains("remote ai agent mode is not enabled") {
+            return CoreL10n.t("目标设备已关闭远程 AI Agent 模式或无权访问，请检查账号登录或宿主机策略后重试。")
         }
         if lower.contains("external guest access to agent cli is disabled") ||
-            lower.contains("external guest agent cli access is disabled") {
-            return CoreL10n.t("目标设备已禁止外部访客访问远程 Agent CLI，请登录同一账号或在电脑端开启访客权限。")
+            lower.contains("external guest agent cli access is disabled") ||
+            lower.contains("external guest access to ai agent is disabled") {
+            return CoreL10n.t("目标设备已禁止外部访客访问远程 AI Agent，请登录同一账号或在电脑端开启访客权限。")
         }
         if lower.contains("no enabled and available agent clis") ||
-            lower.contains("no enabled agent clis available") {
-            return CoreL10n.t("目标设备暂无已启用且可用的 Agent CLI，请在电脑端检查 CLI 安装与白名单配置。")
+            lower.contains("no enabled agent clis available") ||
+            lower.contains("no enabled and available ai agents") {
+            return CoreL10n.t("目标设备暂无已启用且可用的 AI Agent，请在电脑端检查安装与白名单配置。")
         }
-        if lower.contains("agent cli policy could not be loaded") {
-            return CoreL10n.t("无法加载目标设备的 Agent CLI 策略配置，请检查电脑端配置后重试。")
+        if lower.contains("agent cli policy could not be loaded") ||
+            lower.contains("ai agent policy could not be loaded") {
+            return CoreL10n.t("无法加载目标设备的 AI Agent 策略配置，请检查电脑端配置后重试。")
         }
         if lower.contains("remote shell mode is not enabled") ||
             lower.contains("shell mode is disabled") ||

@@ -67,6 +67,8 @@ fun N4AgentPickerSheet(
     onSelectWorkspace: (String) -> Unit,
     onAddRoot: (String) -> Unit,
     onOpenConversation: (AgentHistoryItem) -> Boolean,
+    onTogglePinSession: (AgentHistoryItem) -> Unit = {},
+    onDeleteSession: (AgentHistoryItem) -> Unit = {},
     onNewConversation: () -> Unit,
     onRefreshHistory: () -> Unit,
     onClearError: () -> Unit,
@@ -197,6 +199,8 @@ fun N4AgentPickerSheet(
                             onDismiss()
                         }
                     },
+                    onTogglePin = onTogglePinSession,
+                    onDeleteSession = onDeleteSession,
                 )
             }
             Spacer(Modifier.height(N4TokensGen.SpaceS4))

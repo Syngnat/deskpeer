@@ -477,6 +477,10 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 		s.handleAgentTaskDelete(msg)
 	case protocol.AgentMsgGitDiff,
 		protocol.AgentMsgGitRevertFile,
+		protocol.AgentMsgGitStatus,
+		protocol.AgentMsgGitStage,
+		protocol.AgentMsgGitCommit,
+		protocol.AgentMsgGitCheckout,
 		protocol.AgentMsgReadFile,
 		protocol.AgentMsgSearchFiles,
 		protocol.AgentMsgHostBrowse,
@@ -487,7 +491,14 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 		protocol.AgentMsgTaskList,
 		protocol.AgentMsgTaskSubscribe,
 		protocol.AgentMsgHandoff,
-		protocol.AgentMsgCrossReview:
+		protocol.AgentMsgCrossReview,
+		protocol.AgentMsgManageAgent,
+		protocol.AgentMsgArenaRun,
+		protocol.AgentMsgWorktreeList,
+		protocol.AgentMsgWorktreeApply,
+		protocol.AgentMsgWorktreeRemove,
+		protocol.AgentMsgWorkspaceContext,
+		protocol.AgentMsgSessionMetaUpdate:
 		if !s.tryAcquireAgentReqSlot() {
 			s.sendAgentError(msg.RequestID, "", msg.AgentID, "too_many_requests", "too many concurrent agent requests")
 			return
@@ -527,6 +538,28 @@ func (s *liveSession) dispatchAgentCockpitReq(msg protocol.AgentMessage) {
 		s.handleAgentHandoff(msg)
 	case protocol.AgentMsgCrossReview:
 		s.handleAgentCrossReview(msg)
+	case protocol.AgentMsgManageAgent:
+		s.handleAgentManage(msg)
+	case protocol.AgentMsgGitStatus:
+		s.handleAgentGitStatus(msg)
+	case protocol.AgentMsgGitStage:
+		s.handleAgentGitStage(msg)
+	case protocol.AgentMsgGitCommit:
+		s.handleAgentGitCommit(msg)
+	case protocol.AgentMsgGitCheckout:
+		s.handleAgentGitCheckout(msg)
+	case protocol.AgentMsgArenaRun:
+		s.handleAgentArenaRun(msg)
+	case protocol.AgentMsgWorktreeList:
+		s.handleAgentWorktreeList(msg)
+	case protocol.AgentMsgWorktreeApply:
+		s.handleAgentWorktreeApply(msg)
+	case protocol.AgentMsgWorktreeRemove:
+		s.handleAgentWorktreeRemove(msg)
+	case protocol.AgentMsgWorkspaceContext:
+		s.handleAgentWorkspaceContext(msg)
+	case protocol.AgentMsgSessionMetaUpdate:
+		s.handleAgentSessionMetaUpdate(msg)
 	}
 }
 
@@ -568,8 +601,12 @@ func (s *liveSession) sendAgentCatalog(requestID string, forceRefresh bool) {
 	var history []protocol.AgentHistoryItem
 	if !s.isExternalGuest() {
 		history = s.agent.agentHistoryStore().ListActiveWithNative(policy, "", agentcli.MaxCatalogHistoryItems)
+		history = s.applySessionMetaToHistory(history)
 	}
 	catalog := agentcli.BuildCatalogWithWorkspaces(policy, detected, history, discovered, canManage, canManage)
+	catalog.CanManageAgents = canManage
+	catalog.AllowExternalGuest = rawPolicy.AllowExternalGuest
+	catalog.AgentEnabled = rawPolicy.Enabled
 	if len(rawPolicy.AllowedRoots) == 0 && len(catalog.DiscoveredWorkspaces) > 0 && catalog.DiscoveredWorkspaces[0].Allowed {
 		catalog.DefaultCwd = catalog.DiscoveredWorkspaces[0].Path
 	}
@@ -664,6 +701,7 @@ func (s *liveSession) handleAgentHistoryList(msg protocol.AgentMessage) {
 		limit = agentcli.MaxHistoryPerAgent
 	}
 	filtered := s.agent.agentHistoryStore().ListWithNativeFiltered(policy, msg.AgentID, msg.Cwd, limit)
+	filtered = s.applySessionMetaToHistory(filtered)
 	filtered = fitAgentHistoryToFrame(filtered, msg.RequestID, msg.AgentID, msg.Cwd)
 	s.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgHistory,
@@ -817,10 +855,48 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		s.sendAgentError(msg.RequestID, runID, msg.AgentID, agentCLIErrorCode(err), err.Error())
 		return
 	}
-	stagedAttachments, err := s.resolveStagedAttachments(msg.AttachmentIDs, realCwd)
+	origCwd := realCwd
+	stagedAttachments, err := s.resolveStagedAttachments(msg.AttachmentIDs, origCwd)
 	if err != nil {
 		s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, "attachment_not_found", err.Error())
 		return
+	}
+	if msg.UseWorktree && s.canManageAgentRoots() {
+		wtCtx, wtCancel := context.WithTimeout(s.sessionContext(), 20*time.Second)
+		wtInfo, wtRunCwd, wtErr := agentcli.CreateTaskWorktreeInRoots(wtCtx, origCwd, resolvedAgent.ID, policy.AllowedRoots)
+		wtCancel()
+		if wtErr != nil {
+			code := agentCLIErrorCode(wtErr)
+			if code == string(protocol.ErrorCodeAgentCLI) {
+				code = "worktree_error"
+			}
+			s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, code, wtErr.Error())
+			return
+		}
+		if len(stagedAttachments) > 0 {
+			mirrored, mErr := s.mirrorAttachmentsIntoWorktree(stagedAttachments, wtRunCwd)
+			if mErr != nil {
+				rmCtx, rmCancel := context.WithTimeout(s.sessionContext(), 10*time.Second)
+				_ = agentcli.RemoveTaskWorktreeInRoots(rmCtx, origCwd, wtInfo.Path, policy.AllowedRoots)
+				rmCancel()
+				s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, "attachment_not_found", mErr.Error())
+				return
+			}
+			stagedAttachments = mirrored
+		}
+		realCwd = wtRunCwd
+		s.sendAgentMsg(protocol.AgentMessage{
+			Type:         protocol.AgentMsgEvent,
+			RunID:        runID,
+			AgentID:      resolvedAgent.ID,
+			Cwd:          realCwd,
+			WorktreePath: wtInfo.Path,
+			Branch:       wtInfo.Branch,
+			Event: &protocol.AgentStreamEvent{
+				Kind:   protocol.AgentEventStatus,
+				Status: "Isolated Git worktree ready: " + wtInfo.Branch,
+			},
+		})
 	}
 	runCtx, cleanupRun, ok := s.beginAgentPendingRun(runID, runGen)
 	if !ok {
@@ -924,7 +1000,7 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 	}
 	cpCancel()
 
-	s.addHostAudit("agent", fmt.Sprintf("正在远程使用 Agent CLI（%s）", resolvedAgent.ID))
+	s.addHostAudit("agent", fmt.Sprintf("正在远程使用 AI Agent（%s）", resolvedAgent.ID))
 	s.publishHostPresence()
 
 	historyPath := s.agent.effectiveAgentHistoryPath()

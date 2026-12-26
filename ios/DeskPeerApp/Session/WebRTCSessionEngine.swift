@@ -1602,7 +1602,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 return
             }
             if sessionKind == .agent && payload?.isAgentSession != true {
-                fail(L10n.t("目标设备的 DeskPeer 版本过旧，暂不支持远程 Agent CLI，请升级被控端后重试。"), canRetryWithTurn: false)
+                fail(L10n.t("目标设备的 DeskPeer 版本过旧，暂不支持远程 AI Agent，请升级被控端后重试。"), canRetryWithTurn: false)
                 return
             }
             if sessionKind == .shell && payload?.isShellSession != true && payload?.headless != true {
@@ -1661,7 +1661,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     $0.sessionKind = .files
                 }
                 if isAgent {
-                    $0.statusDetail = L10n.t("对端已同意，正在建立 Agent CLI 安全通道…")
+                    $0.statusDetail = L10n.t("对端已同意，正在建立 AI Agent 安全通道…")
                 } else if isShell {
                     $0.statusDetail = L10n.t("对端已同意，正在建立远程 Shell 安全通道…")
                 } else if isFiles {
@@ -1832,7 +1832,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 }
                 if isAgentMode {
                     next.agentMode = true
-                    next.statusDetail = self.forceTurn ? L10n.t("正在建立 TURN Agent CLI 安全通道…") : L10n.t("正在建立 WebRTC P2P Agent CLI 通道…")
+                    next.statusDetail = self.forceTurn ? L10n.t("正在建立 TURN AI Agent 安全通道…") : L10n.t("正在建立 WebRTC P2P AI Agent 通道…")
                 } else if isShellMode {
                     next.shellMode = true
                     next.statusDetail = self.forceTurn ? L10n.t("正在建立 TURN 远程 Shell 安全通道…") : L10n.t("正在建立 WebRTC P2P 远程 Shell 通道…")

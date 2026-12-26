@@ -24,58 +24,51 @@ const (
 )
 
 type builtInSpec struct {
-	ID             string
-	Name           string
-	BinaryName     string
-	SupportsStream bool
-	SupportsPTY    bool
-	Modes          []string
-	DefaultMode    string
+	ID              string
+	Name            string
+	BinaryName      string
+	AltBinaryNames  []string
+	SupportsStream  bool
+	SupportsPTY     bool
+	SupportsACP     bool
+	SupportsImages  bool
+	InstallHint     string
+	Modes           []string
+	DefaultMode     string
 }
 
 var builtInSpecs = []builtInSpec{
 	{
 		ID:             KindAgy,
-		Name:           "Antigravity CLI",
+		Name:           "Antigravity",
 		BinaryName:     "agy",
 		SupportsStream: true,
 		SupportsPTY:    true,
+		SupportsACP:    true,
+		SupportsImages: true,
+		InstallHint:    "Install Antigravity CLI (agy) via Google Antigravity",
 		Modes:          UnifiedAgentModes(),
 		DefaultMode:    ModeAsk,
 	},
 	{
 		ID:             KindCodex,
-		Name:           "OpenAI Codex CLI",
+		Name:           "OpenAI Codex",
 		BinaryName:     "codex",
 		SupportsStream: true,
 		SupportsPTY:    true,
+		SupportsImages: true,
+		InstallHint:    "npm i -g @openai/codex",
 		Modes:          UnifiedAgentModes(),
 		DefaultMode:    ModeAsk,
 	},
 	{
 		ID:             KindClaude,
-		Name:           "Claude Code CLI",
+		Name:           "Claude Code",
 		BinaryName:     "claude",
 		SupportsStream: true,
 		SupportsPTY:    true,
-		Modes:          UnifiedAgentModes(),
-		DefaultMode:    ModeAsk,
-	},
-	{
-		ID:             KindDeepSeek,
-		Name:           "DeepSeek Harness",
-		BinaryName:     "dsh",
-		SupportsStream: true,
-		SupportsPTY:    true,
-		Modes:          UnifiedAgentModes(),
-		DefaultMode:    ModeAsk,
-	},
-	{
-		ID:             KindGrok,
-		Name:           "Grok Build",
-		BinaryName:     "grok",
-		SupportsStream: true,
-		SupportsPTY:    true,
+		SupportsImages: true,
+		InstallHint:    "npm i -g @anthropic-ai/claude-code",
 		Modes:          UnifiedAgentModes(),
 		DefaultMode:    ModeAsk,
 	},
@@ -85,6 +78,119 @@ var builtInSpecs = []builtInSpec{
 		BinaryName:     "gemini",
 		SupportsStream: true,
 		SupportsPTY:    true,
+		SupportsACP:    true,
+		SupportsImages: true,
+		InstallHint:    "npm i -g @google/gemini-cli",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
+	},
+	{
+		ID:             KindOpenCode,
+		Name:           "OpenCode",
+		BinaryName:     "opencode",
+		SupportsStream: true,
+		SupportsPTY:    true,
+		SupportsACP:    true,
+		SupportsImages: true,
+		InstallHint:    "curl -fsSL https://opencode.ai/install | bash",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
+	},
+	{
+		ID:             KindCursor,
+		Name:           "Cursor Agent",
+		BinaryName:     "cursor-agent",
+		AltBinaryNames: []string{"agent"},
+		SupportsStream: true,
+		SupportsPTY:    true,
+		SupportsACP:    true,
+		InstallHint:    "curl https://cursor.com/install -fsS | bash",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
+	},
+	{
+		ID:             KindCopilot,
+		Name:           "GitHub Copilot",
+		BinaryName:     "copilot",
+		SupportsStream: true,
+		SupportsPTY:    true,
+		SupportsACP:    true,
+		InstallHint:    "npm i -g @github/copilot",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
+	},
+	{
+		ID:             KindKimi,
+		Name:           "Kimi Code",
+		BinaryName:     "kimi",
+		SupportsStream: true,
+		SupportsPTY:    true,
+		SupportsACP:    true,
+		InstallHint:    "uv tool install kimi-cli",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
+	},
+	{
+		ID:             KindQwen,
+		Name:           "Qwen Code",
+		BinaryName:     "qwen",
+		SupportsStream: true,
+		SupportsPTY:    true,
+		SupportsACP:    true,
+		InstallHint:    "npm i -g @qwen-code/qwen-code",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
+	},
+	{
+		ID:             KindDeepSeek,
+		Name:           "DeepSeek Harness",
+		BinaryName:     "dsh",
+		SupportsStream: true,
+		SupportsPTY:    true,
+		InstallHint:    "Install DeepSeek Harness (dsh)",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
+	},
+	{
+		ID:             KindGrok,
+		Name:           "Grok Build",
+		BinaryName:     "grok",
+		SupportsStream: true,
+		SupportsPTY:    true,
+		InstallHint:    "Install Grok Build CLI (grok)",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
+	},
+	{
+		ID:             KindGoose,
+		Name:           "Goose",
+		BinaryName:     "goose",
+		SupportsStream: true,
+		SupportsPTY:    true,
+		SupportsACP:    true,
+		InstallHint:    "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | bash",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
+	},
+	{
+		ID:             KindKiro,
+		Name:           "Kiro",
+		BinaryName:     "kiro-cli",
+		AltBinaryNames: []string{"kiro"},
+		SupportsStream: true,
+		SupportsPTY:    true,
+		SupportsACP:    true,
+		InstallHint:    "curl -fsSL https://cli.kiro.dev/install | bash",
+		Modes:          UnifiedAgentModes(),
+		DefaultMode:    ModeAsk,
+	},
+	{
+		ID:             KindAider,
+		Name:           "Aider",
+		BinaryName:     "aider",
+		SupportsStream: true,
+		SupportsPTY:    true,
+		InstallHint:    "uv tool install aider-chat",
 		Modes:          UnifiedAgentModes(),
 		DefaultMode:    ModeAsk,
 	},
@@ -104,6 +210,9 @@ type DetectedAgent struct {
 	DisabledByPolicy    bool                        `json:"-"`
 	SupportsStream      bool                        `json:"supports_stream"`
 	SupportsPTY         bool                        `json:"supports_pty"`
+	SupportsACP         bool                        `json:"supports_acp,omitempty"`
+	SupportsImages      bool                        `json:"supports_images,omitempty"`
+	InstallHint         string                      `json:"install_hint,omitempty"`
 	Modes               []string                    `json:"modes,omitempty"`
 	DefaultMode         string                      `json:"default_mode,omitempty"`
 	Models              []protocol.AgentModelOption `json:"models,omitempty"`
@@ -115,6 +224,7 @@ type DetectedAgent struct {
 	CustomMode          string                      `json:"custom_mode,omitempty"`
 	PromptArgs          []string                    `json:"prompt_args,omitempty"`
 	PTYArgs             []string                    `json:"pty_args,omitempty"`
+	ACPArgs             []string                    `json:"acp_args,omitempty"`
 	ExtraArgs           []string                    `json:"extra_args,omitempty"`
 	Capabilities        CLICapabilities             `json:"-"`
 }
@@ -149,6 +259,16 @@ func (d DetectedAgent) ToDescriptor() protocol.AgentDescriptor {
 		StatusReason:     reason,
 		SupportsStream:   d.SupportsStream,
 		SupportsPty:      d.SupportsPTY,
+		SupportsACP:      d.SupportsACP,
+		SupportsImages:   d.SupportsImages,
+		InstallHint:      d.InstallHint,
+		Custom:           d.Custom,
+		CustomMode:       d.CustomMode,
+		BinaryPath:       d.BinaryPath,
+		PromptArgs:       append([]string(nil), d.PromptArgs...),
+		PTYArgs:          append([]string(nil), d.PTYArgs...),
+		ACPArgs:          append([]string(nil), d.ACPArgs...),
+		ExtraArgs:        append([]string(nil), d.ExtraArgs...),
 		Modes:            append([]string(nil), d.Modes...),
 		DefaultMode:      d.DefaultMode,
 		Models:           modelsCopy,
@@ -233,6 +353,9 @@ func detectBuiltIn(ctx context.Context, spec builtInSpec, cfg *AgentConfig, sear
 		Kind:           spec.ID,
 		SupportsStream: spec.SupportsStream,
 		SupportsPTY:    spec.SupportsPTY,
+		SupportsACP:    spec.SupportsACP,
+		SupportsImages: spec.SupportsImages,
+		InstallHint:    spec.InstallHint,
 		Modes:          append([]string(nil), spec.Modes...),
 		DefaultMode:    spec.DefaultMode,
 	}
@@ -264,6 +387,9 @@ func detectBuiltIn(ctx context.Context, spec builtInSpec, cfg *AgentConfig, sear
 		}
 	} else {
 		found := findBinaryCandidates(spec.BinaryName, searchDirs, goos)
+		for _, alt := range spec.AltBinaryNames {
+			found = mergeUniqueCandidates(found, findBinaryCandidates(alt, searchDirs, goos), goos)
+		}
 		if spec.ID == KindCodex {
 			candidates = mergeUniqueCandidates(
 				codexExplicitEnvCandidates(codexCLIPathEnv(), goos),
@@ -364,8 +490,9 @@ func detectCustom(ctx context.Context, cfg AgentConfig, searchDirs []string, goo
 		BinaryPath:       cfg.BinaryPath,
 		Enabled:          cfg.Enabled,
 		DisabledByPolicy: !cfg.Enabled,
-		SupportsStream:   mode == CustomModePromptFlag,
+		SupportsStream:   mode == CustomModePromptFlag || mode == CustomModeACP,
 		SupportsPTY:      true,
+		SupportsACP:      mode == CustomModeACP,
 		Modes:            UnifiedAgentModes(),
 		DefaultMode:      customDefaultMode,
 		DefaultModel:     cfg.DefaultModel,
@@ -373,6 +500,7 @@ func detectCustom(ctx context.Context, cfg AgentConfig, searchDirs []string, goo
 		CustomMode:       mode,
 		PromptArgs:       append([]string(nil), cfg.PromptArgs...),
 		PTYArgs:          append([]string(nil), cfg.PTYArgs...),
+		ACPArgs:          append([]string(nil), cfg.ACPArgs...),
 		ExtraArgs:        append([]string(nil), cfg.ExtraArgs...),
 	}
 	if cfg.BinaryPath != "" && filepath.IsAbs(cfg.BinaryPath) && isExecutableFile(cfg.BinaryPath, goos) {

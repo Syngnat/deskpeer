@@ -32,6 +32,7 @@ import (
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/input"
+	"syngnat.top/deskpeer/internal/mcpsrv"
 	"syngnat.top/deskpeer/internal/natmap"
 	"syngnat.top/deskpeer/internal/natprobe"
 	"syngnat.top/deskpeer/internal/permission"
@@ -468,6 +469,8 @@ type liveSession struct {
 	lastCursorTrackAt      atomic.Int64
 	cursorTrackStale       atomic.Bool
 	cursorPosFn            func() (float64, float64, bool)
+	screenshotInFlight     atomic.Bool
+	controlSendMu          sync.Mutex
 	cursorTrackMu          sync.Mutex
 	lastCursorX            float64
 	lastCursorY            float64
@@ -572,6 +575,16 @@ func Run(rawArgs []string) {
 			os.Exit(1)
 		}
 		return
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "mcp", "mcp-login", "mcp-install", "mcp-uninstall", "mcp-status":
+			if err := mcpsrv.RunCLI(args[0], args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+				fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
+				os.Exit(1)
+			}
+			return
+		}
 	}
 	if len(args) > 0 {
 		fmt.Fprintf(os.Stderr, "deskpeer-agent: unknown command %q\n", args[0])
@@ -1578,7 +1591,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		audioCancels:          make(map[audio.Source]audioCaptureHandle),
 	}
 	if agentOnly {
-		ls.addHostAudit("session", "已建立端到端加密远程 Agent CLI 会话（无画面/无自由 Shell）")
+		ls.addHostAudit("session", "已建立端到端加密远程 AI Agent 会话（无画面/无自由 Shell）")
 	} else if shellOnly {
 		ls.addHostAudit("session", "已建立端到端加密远程 Shell 终端会话（无画面）")
 	} else if filesOnly {
@@ -2194,6 +2207,8 @@ func (s *liveSession) handleControl(data []byte) {
 		s.agent.log.Debug("controller file status", "file_id", message.FileID, "name", message.FileName, "sent", message.Sent, "total", message.Total)
 	case protocol.ControlSystemAction:
 		s.handleSystemAction(message.Action)
+	case protocol.ControlScreenshotRequest:
+		go s.handleControlScreenshotRequest(message)
 	case protocol.ControlLockOnDisconnect:
 		if message.Enabled != nil && s.currentPermissions().Keyboard {
 			if *message.Enabled {

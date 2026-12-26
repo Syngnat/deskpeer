@@ -23,7 +23,7 @@ func renderAgentAllowedRoots(
 	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, act.Translate("Allowed Workspace Directories")).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary)
-			ui.Text(c, fmt.Sprintf("%s (%d)", act.Translate("Remote Agent CLIs may only run inside these folders."), len(ag.AllowedRoots))).
+			ui.Text(c, fmt.Sprintf("%s (%d)", act.Translate("Remote AI Agents may only run inside these folders."), len(ag.AllowedRoots))).
 				FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
 		})
 		kit.KeycapButton(c, tok, act.Translate("Add directory"), kit.ButtonOpts{
@@ -56,7 +56,7 @@ func renderAgentAllowedRoots(
 	if len(ag.AllowedRoots) == 0 {
 		kit.Banner(c, tok, icons.Alert,
 			act.Translate("No workspace directories added yet"),
-			act.Translate("Add at least one folder before running remote Agent CLIs. Home and root directories are never exposed automatically."),
+			act.Translate("Add at least one folder before running Remote AI Agents. Home and root directories are never exposed automatically."),
 			styles.ToneWarning, nil,
 		)
 	} else {

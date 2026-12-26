@@ -234,26 +234,48 @@ func (cs *controllerSession) renderLegacySidebarProjectGroup(c *ui.Context, p pa
 				rowFG = p.Text
 				weight = 650
 			}
-			row := ui.ButtonBase(c).
-				Key("legacy-sb-sess-"+h.AgentID+"-"+h.ConversationID).
-				Label(title).
-				Tooltip(tooltip).
-				WidthPercent(100).Height(25).Padding(0, 8, 0, 22).Gap(6).Radius(6).Background(bg).AlignItems(ui.Center)
-			if !active && row.Hovered() {
-				row.Background(p.SurfaceHover)
-			}
-			row.Children(func() {
-				ui.Text(c, title).FontSize(12).FontWeight(weight).TextColor(rowFG).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
-				if h.Archived {
-					ui.Icon(c, icons.SVG(icons.FileArchive)).Size(11, 11).TextColor(p.TextMuted).Shrink(0)
+			ui.Row(c).Key("legacy-sb-sess-wrap-"+h.AgentID+"-"+h.ConversationID).WidthPercent(100).Gap(2).AlignItems(ui.Center).Children(func() {
+				row := ui.ButtonBase(c).
+					Key("legacy-sb-sess-"+h.AgentID+"-"+h.ConversationID).
+					Label(title).
+					Tooltip(tooltip).
+					Grow(1).MinWidth(0).Height(25).Padding(0, 6, 0, 22).Gap(5).Radius(6).Background(bg).AlignItems(ui.Center)
+				if !active && row.Hovered() {
+					row.Background(p.SurfaceHover)
 				}
-				if age != "" {
-					ui.Text(c, age).FontSize(11).TextColor(p.TextMuted).Shrink(0)
+				row.Children(func() {
+					if h.Pinned {
+						ui.Icon(c, icons.SVG(icons.StarFilled)).Size(10, 10).TextColor(p.Accent).Shrink(0)
+					}
+					ui.Text(c, title).FontSize(12).FontWeight(weight).TextColor(rowFG).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+					if h.Archived {
+						ui.Icon(c, icons.SVG(icons.FileArchive)).Size(11, 11).TextColor(p.TextMuted).Shrink(0)
+					}
+					if age != "" {
+						ui.Text(c, age).FontSize(11).TextColor(p.TextMuted).Shrink(0)
+					}
+				})
+				if row.Clicked() {
+					cs.selectAgentHistoryFor(h.AgentID, h.ConversationID)
 				}
+				pinIcon := icons.Star
+				if h.Pinned {
+					pinIcon = icons.StarFilled
+				}
+				agID := nonEmptyString(h.AgentID, st.SelectedAgentID)
+				legacyAgentIconOnlyButton(c, p, pinIcon, tr("Pin"), h.Pinned, false, 20, func() {
+					uAct := cs.upgradeActions12T()
+					if uAct.TogglePinSession != nil {
+						uAct.TogglePinSession(agID, h.ConversationID, !h.Pinned)
+					}
+				})
+				legacyAgentIconOnlyButton(c, p, icons.Trash, tr("Delete"), false, false, 20, func() {
+					uAct := cs.upgradeActions12T()
+					if uAct.DeleteSession != nil {
+						uAct.DeleteSession(agID, h.ConversationID)
+					}
+				})
 			})
-			if row.Clicked() {
-				cs.selectAgentHistoryFor(h.AgentID, h.ConversationID)
-			}
 		}
 		if hasOverflow {
 			lbl := tr("Show more")

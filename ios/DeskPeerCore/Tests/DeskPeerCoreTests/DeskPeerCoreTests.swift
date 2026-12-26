@@ -3470,8 +3470,8 @@ final class DeskPeerCoreTests: XCTestCase {
         screen.reset()
         XCTAssertEqual(screen.snapshot().title, "")
 
-        // 9. SignalErrorFormatter localizes Agent CLI & Remote Shell host rejections
-        XCTAssertTrue(SignalErrorFormatter.format("Remote Agent CLI mode is not enabled on this device.").contains("Agent CLI"))
+        // 9. SignalErrorFormatter localizes AI Agent & Remote Shell host rejections
+        XCTAssertTrue(SignalErrorFormatter.format("Remote Agent CLI mode is not enabled on this device.").contains("AI Agent"))
         XCTAssertTrue(SignalErrorFormatter.format("External guest access to Agent CLI is disabled on this device.").contains("外部访客"))
         XCTAssertTrue(SignalErrorFormatter.format("No enabled and available Agent CLIs on this device.").contains("白名单"))
         XCTAssertTrue(SignalErrorFormatter.format("Agent CLI policy could not be loaded on this device.").contains("策略配置"))
@@ -5729,6 +5729,146 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertTrue(ring.activate(replacement))
         XCTAssertEqual(ring.activeSlot, replacement)
         XCTAssertEqual(ring.freeSlotCount, 2)
+    }
+
+    func testAgentUpgradeProtocolAndReducerRoundTrip() throws {
+        let catalogJson = Data("""
+        {
+          "type": "catalog",
+          "catalog": {
+            "agents": [
+              {"id": "opencode", "name": "OpenCode", "kind": "opencode", "available": true, "supports_stream": true, "supports_acp": true, "supports_images": true},
+              {"id": "claude", "name": "Claude Code", "kind": "claude", "available": true, "supports_stream": true}
+            ],
+            "allowed_roots": ["/repo"],
+            "default_agent_id": "opencode",
+            "default_cwd": "/repo",
+            "can_manage_agents": true,
+            "allow_external_guest": false,
+            "agent_enabled": true,
+            "recent_sessions": [
+              {"agent_id": "opencode", "cwd": "/repo", "conversation_id": "c1", "title": "Older", "updated_at": 100},
+              {"agent_id": "opencode", "cwd": "/repo", "conversation_id": "c2", "title": "Newer", "updated_at": 200}
+            ]
+          }
+        }
+        """.utf8)
+        let catMsg = try Wire.decoder.decode(AgentMessage.self, from: catalogJson)
+        var st = AgentStreamReducer.reduce(state: AgentSessionState(), message: catMsg)
+        XCTAssertTrue(st.canManageAgents)
+        XCTAssertEqual(st.selectedAgentId, "opencode")
+        XCTAssertEqual(st.agents.first?.supportsAcp, true)
+
+        let manageRes = AgentMessage(type: AgentMessage.typeManageAgentResult, ok: true, message: "Saved")
+        st = AgentStreamReducer.reduce(state: st, message: manageRes)
+        XCTAssertFalse(st.manageBusy)
+        XCTAssertEqual(st.manageStatus, "Saved")
+
+        let gitStatusMsg = AgentMessage(
+            type: AgentMessage.typeGitStatusResult,
+            gitStatus: AgentGitStatus(isGitRepo: true, branch: "feat", stagedFiles: ["a.swift"], dirty: true)
+        )
+        st = AgentStreamReducer.reduce(state: st, message: gitStatusMsg)
+        XCTAssertEqual(st.gitStatus?.stagedFiles, ["a.swift"])
+
+        let arenaMsg = AgentMessage(
+            type: AgentMessage.typeArenaResult,
+            ok: true,
+            arenaEntries: [AgentArenaEntry(agentId: "opencode", branch: "deskpeer/wt-1", status: "running")]
+        )
+        st = AgentStreamReducer.reduce(state: st, message: arenaMsg)
+        XCTAssertEqual(st.arenaEntries.count, 1)
+
+        let wtMsg = AgentMessage(
+            type: AgentMessage.typeWorktreeListResult,
+            worktrees: [AgentWorktreeInfo(id: "wt1", path: "/repo/.wt/1", branch: "deskpeer/wt-1", additions: 5)]
+        )
+        st = AgentStreamReducer.reduce(state: st, message: wtMsg)
+        XCTAssertEqual(st.worktrees.first?.additions, 5)
+
+        let ctxMsg = AgentMessage(
+            type: AgentMessage.typeWorkspaceContextResult,
+            workspaceContext: AgentWorkspaceContext(
+                cwd: "/repo",
+                isGitRepo: true,
+                branch: "feat",
+                ruleFiles: [AgentWorkspaceRuleFile(name: "AGENTS.md", relPath: "AGENTS.md")],
+                mcpServerNames: ["deskpeer"],
+                skills: ["deskpeer"]
+            )
+        )
+        st = AgentStreamReducer.reduce(state: st, message: ctxMsg)
+        XCTAssertEqual(st.workspaceContext?.mcpServerNames, ["deskpeer"])
+
+        let pinMsg = AgentMessage(
+            type: AgentMessage.typeSessionMetaResult,
+            agentId: "opencode",
+            conversationId: "c1",
+            pinned: true
+        )
+        st = AgentStreamReducer.reduce(state: st, message: pinMsg)
+        XCTAssertEqual(st.recentSessions.first?.conversationId, "c1")
+        XCTAssertEqual(st.recentSessions.first?.pinned, true)
+
+        let delMsg = AgentMessage(
+            type: AgentMessage.typeSessionMetaResult,
+            agentId: "opencode",
+            conversationId: "c2",
+            deleted: true
+        )
+        st = AgentStreamReducer.reduce(state: st, message: delMsg)
+        XCTAssertEqual(st.recentSessions.count, 1)
+
+        let md = AgentTranscriptFormatter.markdown(from: st)
+        XCTAssertTrue(md.contains("# DeskPeer AI Agent Transcript"))
+
+        // Generic AgentMsgError resets modal busy/loading flags & routes modal errors by requestId prefix.
+        st.manageBusy = true
+        st.isLoadingGitStatus = true
+        st.gitActionBusy = true
+        st.arenaRunning = true
+        st.isLoadingWorktrees = true
+        st.worktreeActionBusy = true
+        st.isLoadingWorkspaceContext = true
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(type: AgentMessage.typeError, requestId: "mgr-abc", error: "Owner only", errorCode: "forbidden")
+        )
+        XCTAssertFalse(st.manageBusy)
+        XCTAssertFalse(st.isLoadingGitStatus)
+        XCTAssertFalse(st.gitActionBusy)
+        XCTAssertFalse(st.arenaRunning)
+        XCTAssertFalse(st.isLoadingWorktrees)
+        XCTAssertFalse(st.worktreeActionBusy)
+        XCTAssertFalse(st.isLoadingWorkspaceContext)
+        XCTAssertNotNil(st.manageError)
+
+        // Arena contestant turn_done updates arenaEntries without adding main chat bubbles.
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeArenaResult,
+                ok: true,
+                arenaEntries: [AgentArenaEntry(agentId: "opencode", taskId: "arena-1-oc", runId: "arena-1-oc", status: "running")]
+            )
+        )
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "arena-1-oc",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, exitCode: 0)
+            )
+        )
+        XCTAssertEqual(st.arenaEntries.first?.status, "done")
+        XCTAssertTrue(st.messages.isEmpty)
+
+        // Context reset clears queuedPrompts & pendingSteerPrompt.
+        st.queuedPrompts = ["q1"]
+        st.pendingSteerPrompt = "s1"
+        st = AgentStreamReducer.startNewConversation(state: st)
+        XCTAssertTrue(st.queuedPrompts.isEmpty)
+        XCTAssertEqual(st.pendingSteerPrompt, "")
     }
 
 }

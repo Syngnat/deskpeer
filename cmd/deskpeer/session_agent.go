@@ -337,8 +337,8 @@ func (cs *controllerSession) applySessionAcceptPayload(payload protocol.SessionA
 	if cs.isAgentMode() {
 		if acceptedKind != protocol.SessionKindAgent {
 			cs.failActiveSession(
-				tr("Remote host needs an update to support Remote Agent CLI."),
-				tr("Agent CLI unsupported"),
+				tr("Remote host needs an update to support Remote AI Agent."),
+				tr("AI Agent unsupported"),
 			)
 			return false
 		}
@@ -391,7 +391,7 @@ func (cs *controllerSession) applyConnectedStatus() {
 	}
 	if cs.isAgentMode() {
 		if !cs.isAgentReady() {
-			cs.status = tr("Connected; loading remote Agent CLI catalog…")
+			cs.status = tr("Connected; loading remote AI Agent catalog…")
 		}
 		return
 	}
@@ -501,7 +501,7 @@ func (cs *controllerSession) handleAgentModeControl(message protocol.ControlMess
 		cs.hideNativePresenter()
 		cs.updateSessionUI(func() {
 			if cs.status == "" || strings.Contains(cs.status, "waiting for screen") {
-				cs.status = tr("Remote Agent CLI")
+				cs.status = tr("Remote AI Agent")
 			}
 		})
 	}
@@ -602,7 +602,7 @@ func (cs *controllerSession) refreshAgentCatalog() {
 		return
 	}
 	as.mu.Lock()
-	as.statusBanner = tr("Refreshing remote Agent CLI catalog…")
+	as.statusBanner = tr("Refreshing remote AI Agent catalog…")
 	as.errText = ""
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
@@ -890,6 +890,7 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	var cancelUploads []string
 	if agentChanged || cwdChanged || lostSelection {
 		cancelRunID = as.discardActiveRunLocked()
+		as.clearQueueAndSteerLocked()
 		as.conversationID = ""
 		as.historyLoadReqID = ""
 		as.historyLoading = false
@@ -938,9 +939,9 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	}
 	cs.updateSessionUI(func() {
 		if statusTitle != "" {
-			cs.status = "Agent CLI · " + statusTitle
+			cs.status = "AI Agent · " + statusTitle
 		} else {
-			cs.status = tr("Remote Agent CLI")
+			cs.status = tr("Remote AI Agent")
 		}
 	})
 }
@@ -972,7 +973,7 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 	}
 	errText := localizeAgentUploadErrorCode(msg.ErrorCode, msg.Error)
 	if errText == "" {
-		errText = tr("Remote Agent CLI reported an error.")
+		errText = tr("Remote AI Agent reported an error.")
 	}
 	targetRunID := strings.TrimSpace(msg.RunID)
 	reqID := strings.TrimSpace(msg.RequestID)
@@ -1013,6 +1014,11 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 		}
 	}
 	if targetRunID != "" {
+		if cs.handleArenaRunErrorLocked(as, targetRunID, errText) {
+			as.mu.Unlock()
+			cs.updateSessionUI(func() {})
+			return
+		}
 		if m := as.findMessageByRunLocked(targetRunID); m != nil {
 			m.streaming = false
 			m.errorText = errText

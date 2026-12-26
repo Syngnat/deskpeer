@@ -82,7 +82,7 @@ func renderAgentPTYStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 		ptyScroll.Children(func() {
 			spans := uibridge.BuildTerminalRichSpans(ag.PtyStyledLines, ag.PtyLines, ag.PtyCurRow, ag.PtyCurCol, ag.PtyReady && !ag.PtyExited, ag.PtySelection, true, tok.ColorStageText, tok.ColorStageSurface)
 			if len(spans) == 0 {
-				ui.Text(c, act.Translate("Waiting for Agent CLI terminal…")).Font(styles.TerminalFontFamily).FontSize(styles.TextSM).LineHeight(1.45).TextColor(tok.ColorStageMuted)
+				ui.Text(c, act.Translate("Waiting for CLI terminal…")).Font(styles.TerminalFontFamily).FontSize(styles.TextSM).LineHeight(1.45).TextColor(tok.ColorStageMuted)
 			} else {
 				ui.RichText(c, spans...).Font(styles.TerminalFontFamily).FontSize(styles.TextSM).LineHeight(1.45).TextColor(tok.ColorStageText)
 			}
@@ -91,7 +91,7 @@ func renderAgentPTYStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionSt
 		ui.Row(c).Key("n4-agent-pty-input-row").WidthPercent(100).Gap(8).AlignItems(ui.End).Shrink(0).Children(func() {
 			ui.Box(c).Key("n4-agent-pty-input-box").Grow(1).MinWidth(0).Children(func() {
 				kit.CommandTextArea(c, tok, ag.PtyDraft, kit.CommandTextAreaOpts{
-					Placeholder: act.Translate("Send input to Agent CLI…"),
+					Placeholder: act.Translate("Send input to CLI terminal…"),
 					Font:        styles.TerminalFontFamily,
 					MinLines:    1,
 					MaxLines:    6,
@@ -222,7 +222,7 @@ func renderAgentPTYBanners(
 ) {
 	if ag.CatalogLoaded && !hasSelectableAgent(ag.Agents) {
 		kit.Banner(c, tok, icons.Alert,
-			act.Translate("No enabled Agent CLIs available"),
+			act.Translate("No enabled AI Agents available"),
 			formatUnavailableAgentsSummary(ag.Agents, act.Translate),
 			styles.ToneWarning,
 			func() {
@@ -275,7 +275,7 @@ func renderAgentPTYBanners(
 		errBanner = ag.ErrorText
 	}
 	if errBanner != "" {
-		kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI error"), errBanner, styles.ToneDanger, nil)
+		kit.Banner(c, tok, icons.ShieldAlert, act.Translate("AI Agent error"), errBanner, styles.ToneDanger, nil)
 	} else if ag.StatusBanner != "" && !ag.DirPickerOpen && !ag.HistoryOpen {
 		kit.Banner(c, tok, icons.Info, act.Translate("Status"), ag.StatusBanner, styles.ToneNeutral, nil)
 	}

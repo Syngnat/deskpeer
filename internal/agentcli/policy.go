@@ -27,12 +27,21 @@ const (
 	KindDeepSeek = "deepseek"
 	KindGrok     = "grok"
 	KindGemini   = "gemini"
+	KindOpenCode = "opencode"
+	KindCursor   = "cursor"
+	KindCopilot  = "copilot"
+	KindKimi     = "kimi"
+	KindQwen     = "qwen"
+	KindGoose    = "goose"
+	KindKiro     = "kiro"
+	KindAider    = "aider"
 	KindCustom   = "custom"
 )
 
 const (
 	CustomModePTYOnly    = "pty_only"
 	CustomModePromptFlag = "prompt_flag"
+	CustomModeACP        = "acp"
 )
 
 var (
@@ -55,6 +64,7 @@ type AgentConfig struct {
 	CustomMode   string   `json:"custom_mode,omitempty"`
 	PromptArgs   []string `json:"prompt_args,omitempty"`
 	PTYArgs      []string `json:"pty_args,omitempty"`
+	ACPArgs      []string `json:"acp_args,omitempty"`
 	DefaultMode  string   `json:"default_mode,omitempty"`
 	DefaultModel string   `json:"default_model,omitempty"`
 	ExtraArgs    []string `json:"extra_args,omitempty"`
@@ -258,13 +268,20 @@ func normalizePolicy(p Policy) Policy {
 	return p
 }
 
-func isBuiltInKind(kind string) bool {
-	switch kind {
-	case KindAgy, KindCodex, KindClaude, KindDeepSeek, KindGrok, KindGemini:
+// IsBuiltInKind reports whether kind matches any of the 14 built-in AI Agent
+// adapters supported by DeskPeer.
+func IsBuiltInKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case KindAgy, KindCodex, KindClaude, KindDeepSeek, KindGrok, KindGemini,
+		KindOpenCode, KindCursor, KindCopilot, KindKimi, KindQwen, KindGoose, KindKiro, KindAider:
 		return true
 	default:
 		return false
 	}
+}
+
+func isBuiltInKind(kind string) bool {
+	return IsBuiltInKind(kind)
 }
 
 func pathDedupKey(p string) string {
@@ -410,6 +427,12 @@ func (p *Policy) UpsertCustomAgent(cfg AgentConfig) error {
 	cfg.BinaryPath = filepath.Clean(cfg.BinaryPath)
 	switch cfg.CustomMode {
 	case CustomModePTYOnly:
+	case CustomModeACP:
+		for _, arg := range cfg.ACPArgs {
+			if strings.ContainsRune(arg, 0) {
+				return errors.New("acp_args contains invalid NUL byte")
+			}
+		}
 	case CustomModePromptFlag:
 		hasPlaceholder := false
 		for _, arg := range cfg.PromptArgs {
@@ -424,7 +447,7 @@ func (p *Policy) UpsertCustomAgent(cfg AgentConfig) error {
 			return errors.New(`prompt_flag mode requires an exact "{{prompt}}" or "--flag={{prompt}}" element in prompt_args`)
 		}
 	default:
-		return fmt.Errorf("unsupported custom_mode %q (want %q or %q)", cfg.CustomMode, CustomModePTYOnly, CustomModePromptFlag)
+		return fmt.Errorf("unsupported custom_mode %q (want %q, %q, or %q)", cfg.CustomMode, CustomModePTYOnly, CustomModePromptFlag, CustomModeACP)
 	}
 	for _, arg := range cfg.PTYArgs {
 		if strings.ContainsRune(arg, 0) {

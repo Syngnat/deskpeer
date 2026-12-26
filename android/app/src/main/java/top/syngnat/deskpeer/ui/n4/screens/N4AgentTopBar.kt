@@ -22,15 +22,19 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOff
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material.icons.outlined.Workspaces
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -71,6 +75,8 @@ internal fun N4AgentTopBar(
     onOpenDiff: () -> Unit,
     onOpenTasks: () -> Unit,
     onOpenCollab: () -> Unit,
+    onOpenUpgradeSheet: (String) -> Unit = {},
+    onExportMarkdown: () -> Unit = {},
     onCycleApprovalPolicy: () -> Unit,
     onEscalate: (String) -> Unit,
     onExit: () -> Unit,
@@ -144,6 +150,28 @@ internal fun N4AgentTopBar(
                     text = { Text(stringResource(R.string.agent_collab_title), color = n4.stageText, fontSize = N4TokensGen.TextSm) },
                     leadingIcon = { Icon(Icons.Outlined.SwapHoriz, null, tint = n4.stageAccent, modifier = Modifier.size(18.dp)) },
                     onClick = { moreOpen = false; onOpenCollab() },
+                )
+                if (agentState.canManageAgents) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.agent_manage_menu), color = n4.stageText, fontSize = N4TokensGen.TextSm) },
+                        leadingIcon = { Icon(Icons.Outlined.Tune, null, tint = n4.stageAccent, modifier = Modifier.size(18.dp)) },
+                        onClick = { moreOpen = false; onOpenUpgradeSheet("manage") },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.agent_arena_menu), color = n4.stageText, fontSize = N4TokensGen.TextSm) },
+                    leadingIcon = { Icon(Icons.Outlined.Workspaces, null, tint = n4.stageAccent, modifier = Modifier.size(18.dp)) },
+                    onClick = { moreOpen = false; onOpenUpgradeSheet("arena") },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.agent_context_menu), color = n4.stageText, fontSize = N4TokensGen.TextSm) },
+                    leadingIcon = { Icon(Icons.Outlined.Info, null, tint = n4.stageAccent, modifier = Modifier.size(18.dp)) },
+                    onClick = { moreOpen = false; onOpenUpgradeSheet("context") },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.agent_export_markdown), color = n4.stageText, fontSize = N4TokensGen.TextSm) },
+                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, tint = n4.stageAccent, modifier = Modifier.size(18.dp)) },
+                    onClick = { moreOpen = false; onExportMarkdown() },
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(policyLabelRes), color = n4.stageText, fontSize = N4TokensGen.TextSm) },

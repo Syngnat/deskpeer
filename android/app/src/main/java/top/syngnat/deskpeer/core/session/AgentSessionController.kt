@@ -8,6 +8,7 @@ import kotlinx.serialization.decodeFromString
 import top.syngnat.deskpeer.core.model.AgentApprovalRequest
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.model.AgentHostEntry
+import top.syngnat.deskpeer.core.model.AgentManagePayload
 import top.syngnat.deskpeer.core.model.AgentMessage
 import top.syngnat.deskpeer.core.model.AgentQuestionAnswerItem
 import top.syngnat.deskpeer.core.model.AgentReviewFinding
@@ -22,11 +23,11 @@ internal class AgentSessionController(
     private val sendRaw: (ByteArray) -> Boolean,
     private val postDelayedMain: (Long, () -> Unit) -> Unit,
     initialSnapshot: AgentSessionSnapshot? = null,
-    private val genericErrorMessage: () -> String = { "Agent CLI error." },
+    private val genericErrorMessage: () -> String = { "AI Agent error." },
     private val channelClosedErrorMessage: () -> String = { "Agent channel is not ready." },
     private val promptTooLargeErrorMessage: () -> String = { "Message exceeds the single-frame limit (58 KB)." },
     private val workspaceRequiredErrorMessage: () -> String = { "Select an allowed workspace directory first." },
-    private val agentUnavailableErrorMessage: () -> String = { "Selected Agent CLI is not available." },
+    private val agentUnavailableErrorMessage: () -> String = { "Selected AI Agent is not available." },
     private val attachmentTooLargeErrorMessage: () -> String = { "Attachment exceeds the 20 MB limit." },
     private val attachmentLimitErrorMessage: () -> String = { "You can attach up to 8 files per message." },
     private val attachmentsUploadingErrorMessage: () -> String = { "Wait for attachments to finish uploading before sending." },
@@ -516,17 +517,50 @@ internal class AgentSessionController(
             Wire.AGENT_MSG_EVENT -> {
                 val prev = stateFlow.value
                 val incomingRunId = msg.runId?.takeIf { it.isNotBlank() }
+                val kind = msg.event?.kind?.trim()?.lowercase()
+                val isArenaEntry = incomingRunId != null && (
+                    prev.arenaEntries.any { it.runId == incomingRunId || it.taskId == incomingRunId } ||
+                        (incomingRunId.startsWith("arena-") && incomingRunId != prev.activeRunId)
+                    )
+                if (isArenaEntry) {
+                    val ev = msg.event
+                    if (ev != null && (kind == Wire.AGENT_EVENT_TURN_DONE || kind == Wire.AGENT_EVENT_ERROR)) {
+                        val cancelled = ev.status.trim().equals("cancelled", ignoreCase = true)
+                        val nextStatus = when {
+                            cancelled -> Wire.AGENT_TASK_STATUS_CANCELLED
+                            kind == Wire.AGENT_EVENT_ERROR || ev.exitCode != 0 || ev.error.isNotBlank() -> Wire.AGENT_TASK_STATUS_ERROR
+                            else -> Wire.AGENT_TASK_STATUS_DONE
+                        }
+                        val errMsg = ev.error.ifBlank { if (kind == Wire.AGENT_EVENT_ERROR) ev.text else "" }
+                        stateFlow.update { st ->
+                            st.copy(
+                                arenaEntries = st.arenaEntries.map { entry ->
+                                    if (entry.runId == incomingRunId || entry.taskId == incomingRunId) {
+                                        entry.copy(status = nextStatus, error = errMsg.ifBlank { entry.error })
+                                    } else {
+                                        entry
+                                    }
+                                },
+                            )
+                        }
+                        requestWorktrees()
+                    }
+                    return
+                }
                 val ignored = incomingRunId != null &&
                     (incomingRunId in prev.discardedRunIds || (prev.activeRunId != null && incomingRunId != prev.activeRunId))
                 if (ignored) return
                 stateFlow.update {
                     AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
                 }
-                val kind = msg.event?.kind?.trim()?.lowercase()
                 if (kind == Wire.AGENT_EVENT_APPROVAL_REQUEST) {
                     msg.event?.approval?.let { req -> onApprovalRequested?.invoke(req) }
                 } else if (kind == Wire.AGENT_EVENT_TURN_DONE) {
+                    val wasCancelled = msg.event?.status?.trim().equals("cancelled", ignoreCase = true)
                     refreshHistory()
+                    drainNextQueuedOrSteerPrompt(wasCancelled = wasCancelled)
+                } else if (kind == Wire.AGENT_EVENT_ERROR) {
+                    drainNextQueuedOrSteerPrompt(wasCancelled = false)
                 }
             }
             Wire.AGENT_MSG_ARTIFACT_META -> handleArtifactMeta(msg)
@@ -628,6 +662,12 @@ internal class AgentSessionController(
                     msg.ok != false &&
                     stateFlow.value.gitDiff != null
                 ) {
+                    requestGitDiff()
+                } else if (lowerType == Wire.AGENT_MSG_GIT_ACTION_RESULT && msg.ok != false) {
+                    requestGitDiff()
+                    requestGitStatus()
+                } else if (lowerType == Wire.AGENT_MSG_WORKTREE_ACTION_RESULT && msg.ok != false) {
+                    requestWorktrees()
                     requestGitDiff()
                 }
             }
@@ -970,6 +1010,7 @@ internal class AgentSessionController(
             reasoningEffort = cur.selectedEffort.ifEmpty { null },
             approvalPolicy = cur.approvalPolicy.ifEmpty { null },
             attachmentIds = attachmentIds.takeIf { it.isNotEmpty() },
+            useWorktree = cur.useWorktree.takeIf { it },
         )
         val payload = encodeChecked(msg)
         if (payload == null) {
@@ -1007,7 +1048,7 @@ internal class AgentSessionController(
     fun cancelAgentRun() {
         if (isClosed()) return
         val activeRun = stateFlow.value.activeRunId ?: return
-        stateFlow.update { AgentStreamReducer.onCancelRequested(it) }
+        stateFlow.update { AgentStreamReducer.onCancelRequested(it).copy(pendingSteerPrompt = "") }
         val sent = sendMessage(
             AgentMessage(
                 type = Wire.AGENT_MSG_CANCEL,
@@ -1765,6 +1806,316 @@ internal class AgentSessionController(
         if (prompt.isEmpty()) return false
         return sendAgentPrompt(prompt)
     }
+
+    fun enqueuePrompt(prompt: String): Boolean {
+        if (isClosed()) return false
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty()) return false
+        if (!stateFlow.value.isRunning) {
+            return sendAgentPrompt(trimmed)
+        }
+        stateFlow.update { st ->
+            if (st.queuedPrompts.size >= 8) st else st.copy(queuedPrompts = st.queuedPrompts + trimmed)
+        }
+        return true
+    }
+
+    fun removeQueuedPrompt(index: Int) {
+        stateFlow.update { st ->
+            if (index !in st.queuedPrompts.indices) st
+            else st.copy(queuedPrompts = st.queuedPrompts.toMutableList().apply { removeAt(index) })
+        }
+    }
+
+    fun clearQueuedPrompts() {
+        stateFlow.update { it.copy(queuedPrompts = emptyList(), pendingSteerPrompt = "") }
+    }
+
+    fun steerPrompt(prompt: String): Boolean {
+        if (isClosed()) return false
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty()) return false
+        val activeRun = stateFlow.value.activeRunId
+        if (activeRun.isNullOrBlank()) {
+            return sendAgentPrompt(trimmed)
+        }
+        // Keep activeRunId intact until the host acknowledges cancel via turn_done/error
+        // so the steered run never races with the host's in-flight teardown (run_already_active).
+        stateFlow.update { it.copy(pendingSteerPrompt = trimmed) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_CANCEL,
+                requestId = Wire.newId(),
+                runId = activeRun,
+            ),
+        )
+        if (!sent) {
+            stateFlow.update {
+                AgentStreamReducer.onCancelRequested(it).copy(
+                    pendingSteerPrompt = "",
+                    error = channelClosedErrorMessage(),
+                )
+            }
+        }
+        return sent
+    }
+
+    private fun drainNextQueuedOrSteerPrompt(wasCancelled: Boolean = false) {
+        if (isClosed() || !isChannelOpen()) return
+        val cur = stateFlow.value
+        if (cur.isRunning) return
+        val nextPrompt: String? = when {
+            cur.pendingSteerPrompt.isNotBlank() -> {
+                val p = cur.pendingSteerPrompt
+                stateFlow.update { it.copy(pendingSteerPrompt = "") }
+                p
+            }
+            !wasCancelled && cur.queuedPrompts.isNotEmpty() -> {
+                val p = cur.queuedPrompts.first()
+                stateFlow.update { it.copy(queuedPrompts = it.queuedPrompts.drop(1)) }
+                p
+            }
+            else -> null
+        }
+        if (!nextPrompt.isNullOrBlank()) {
+            sendAgentPrompt(nextPrompt)
+        }
+    }
+
+    fun setUseWorktree(enabled: Boolean) {
+        stateFlow.update { it.copy(useWorktree = enabled) }
+    }
+
+    fun manageAgent(action: String, payload: AgentManagePayload? = null): Boolean {
+        if (isClosed()) return false
+        if (!isChannelOpen()) {
+            stateFlow.update { it.copy(manageBusy = false, manageError = channelClosedErrorMessage()) }
+            return false
+        }
+        stateFlow.update { it.copy(manageBusy = true, manageError = null, manageStatus = "") }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_MANAGE_AGENT,
+                requestId = "mgr-" + Wire.newId().take(12),
+                manageAction = action,
+                managePayload = payload,
+            ),
+        )
+        if (!sent) {
+            stateFlow.update { it.copy(manageBusy = false, manageError = channelClosedErrorMessage()) }
+        }
+        return sent
+    }
+
+    fun manageToggleAgent(agentId: String, enabled: Boolean): Boolean =
+        manageAgent(Wire.AGENT_MANAGE_TOGGLE_AGENT, AgentManagePayload(agentId = agentId, enabled = enabled))
+
+    fun manageAddCustomAgent(name: String, binaryPath: String, customMode: String, argsRaw: String): Boolean {
+        val cleanName = name.trim()
+        val cleanBin = binaryPath.trim()
+        if (cleanName.isEmpty() || cleanBin.isEmpty()) return false
+        val tokens = argsRaw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val payload = when (customMode.trim().lowercase()) {
+            "acp" -> AgentManagePayload(name = cleanName, binaryPath = cleanBin, customMode = "acp", acpArgs = tokens, enabled = true)
+            "prompt_flag" -> AgentManagePayload(name = cleanName, binaryPath = cleanBin, customMode = "prompt_flag", promptArgs = tokens, enabled = true)
+            else -> AgentManagePayload(name = cleanName, binaryPath = cleanBin, customMode = "pty_only", ptyArgs = tokens, enabled = true)
+        }
+        return manageAgent(Wire.AGENT_MANAGE_UPSERT_CUSTOM, payload)
+    }
+
+    fun manageRemoveCustomAgent(agentId: String): Boolean =
+        manageAgent(Wire.AGENT_MANAGE_REMOVE_CUSTOM, AgentManagePayload(agentId = agentId))
+
+    fun manageSetExternalGuest(allow: Boolean): Boolean =
+        manageAgent(Wire.AGENT_MANAGE_SET_POLICY, AgentManagePayload(allowExternalGuest = allow))
+
+    fun manageRedetect(): Boolean = manageAgent(Wire.AGENT_MANAGE_REDETECT, null)
+
+    fun requestGitStatus(): Boolean {
+        if (isClosed() || !isChannelOpen()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        if (cwd.isEmpty()) return false
+        stateFlow.update { it.copy(gitStatusLoading = true) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_GIT_STATUS,
+                requestId = "git-" + Wire.newId().take(12),
+                cwd = cwd,
+            ),
+        )
+        if (!sent) stateFlow.update { it.copy(gitStatusLoading = false) }
+        return sent
+    }
+
+    fun stageGitFile(path: String, staged: Boolean): Boolean {
+        if (isClosed() || !isChannelOpen()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        if (cwd.isEmpty()) return false
+        stateFlow.update { it.copy(gitActionBusy = true, gitActionNotice = "", error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_GIT_STAGE,
+                requestId = "git-" + Wire.newId().take(12),
+                cwd = cwd,
+                path = path.trim().ifEmpty { null },
+                staged = staged,
+            ),
+        )
+        if (!sent) stateFlow.update { it.copy(gitActionBusy = false, error = channelClosedErrorMessage()) }
+        return sent
+    }
+
+    fun commitGit(message: String): Boolean {
+        if (isClosed() || !isChannelOpen()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        val clean = message.trim()
+        if (cwd.isEmpty() || clean.isEmpty()) return false
+        stateFlow.update { it.copy(gitActionBusy = true, gitActionNotice = "", error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_GIT_COMMIT,
+                requestId = "git-" + Wire.newId().take(12),
+                cwd = cwd,
+                commitMessage = clean,
+            ),
+        )
+        if (!sent) stateFlow.update { it.copy(gitActionBusy = false, error = channelClosedErrorMessage()) }
+        return sent
+    }
+
+    fun checkoutGitBranch(branch: String, create: Boolean): Boolean {
+        if (isClosed() || !isChannelOpen()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        val clean = branch.trim()
+        if (cwd.isEmpty() || clean.isEmpty()) return false
+        stateFlow.update { it.copy(gitActionBusy = true, gitActionNotice = "", error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_GIT_CHECKOUT,
+                requestId = "git-" + Wire.newId().take(12),
+                cwd = cwd,
+                branch = clean,
+                createBranch = create,
+            ),
+        )
+        if (!sent) stateFlow.update { it.copy(gitActionBusy = false, error = channelClosedErrorMessage()) }
+        return sent
+    }
+
+    fun launchArena(agentIds: List<String>, prompt: String): Boolean {
+        if (isClosed() || !isChannelOpen()) return false
+        val cur = stateFlow.value
+        val cwd = cur.selectedCwd.trim()
+        val cleanPrompt = prompt.trim()
+        if (cwd.isEmpty() || cleanPrompt.isEmpty() || agentIds.size < 2) return false
+        stateFlow.update { it.copy(arenaRunning = true, arenaError = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_ARENA_RUN,
+                requestId = "arn-" + Wire.newId().take(12),
+                cwd = cwd,
+                agentIds = agentIds,
+                prompt = cleanPrompt,
+                approvalPolicy = cur.approvalPolicy.ifBlank { null },
+            ),
+        )
+        if (!sent) stateFlow.update { it.copy(arenaRunning = false, arenaError = channelClosedErrorMessage()) }
+        return sent
+    }
+
+    fun requestWorktrees(): Boolean {
+        if (isClosed() || !isChannelOpen()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        if (cwd.isEmpty()) return false
+        stateFlow.update { it.copy(worktreesLoading = true) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_WORKTREE_LIST,
+                requestId = "wkt-" + Wire.newId().take(12),
+                cwd = cwd,
+            ),
+        )
+        if (!sent) stateFlow.update { it.copy(worktreesLoading = false) }
+        return sent
+    }
+
+    fun applyWorktree(path: String): Boolean {
+        if (isClosed() || !isChannelOpen() || path.isBlank()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        if (cwd.isEmpty()) return false
+        stateFlow.update { it.copy(worktreeActionBusy = true, error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_WORKTREE_APPLY,
+                requestId = "wkt-" + Wire.newId().take(12),
+                cwd = cwd,
+                worktreePath = path,
+            ),
+        )
+        if (!sent) stateFlow.update { it.copy(worktreeActionBusy = false, error = channelClosedErrorMessage()) }
+        return sent
+    }
+
+    fun removeWorktree(path: String): Boolean {
+        if (isClosed() || !isChannelOpen() || path.isBlank()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        if (cwd.isEmpty()) return false
+        stateFlow.update { it.copy(worktreeActionBusy = true, error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_WORKTREE_REMOVE,
+                requestId = "wkt-" + Wire.newId().take(12),
+                cwd = cwd,
+                worktreePath = path,
+            ),
+        )
+        if (!sent) stateFlow.update { it.copy(worktreeActionBusy = false, error = channelClosedErrorMessage()) }
+        return sent
+    }
+
+    fun requestWorkspaceContext(): Boolean {
+        if (isClosed() || !isChannelOpen()) return false
+        val cwd = stateFlow.value.selectedCwd.trim()
+        if (cwd.isEmpty()) return false
+        stateFlow.update { it.copy(workspaceContextLoading = true) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_WORKSPACE_CONTEXT,
+                requestId = "ctx-" + Wire.newId().take(12),
+                cwd = cwd,
+            ),
+        )
+        if (!sent) stateFlow.update { it.copy(workspaceContextLoading = false) }
+        return sent
+    }
+
+    fun togglePinSession(item: AgentHistoryItem): Boolean {
+        if (isClosed() || !isChannelOpen() || item.conversationId.isBlank()) return false
+        return sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_SESSION_META_UPDATE,
+                requestId = Wire.newId(),
+                agentId = item.agentId.ifBlank { stateFlow.value.selectedAgentId },
+                conversationId = item.conversationId,
+                pinned = !item.pinned,
+            ),
+        )
+    }
+
+    fun deleteSession(item: AgentHistoryItem): Boolean {
+        if (isClosed() || !isChannelOpen() || item.conversationId.isBlank()) return false
+        return sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_SESSION_META_UPDATE,
+                requestId = Wire.newId(),
+                agentId = item.agentId.ifBlank { stateFlow.value.selectedAgentId },
+                conversationId = item.conversationId,
+                deleted = true,
+            ),
+        )
+    }
+
+    fun formatTranscriptMarkdown(): String = formatAgentTranscriptMarkdown(stateFlow.value)
 
     private fun handleArtifactMeta(msg: AgentMessage) {
         val dl = synchronized(lock) { artifactAssembler.onMeta(msg) } ?: return

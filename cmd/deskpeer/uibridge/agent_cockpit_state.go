@@ -190,6 +190,7 @@ type AgentCockpitState struct {
 	Review           AgentReviewState
 	HostFilePicker   AgentHostFilePickerState
 	CanEscalate      bool
+	Upgrade          AgentUpgradeState
 }
 
 // AgentCockpitActions exposes nil-safe callbacks for all 6-pillar Cockpit features.
@@ -237,6 +238,7 @@ type AgentCockpitActions struct {
 	ChangeHostFileQuery    func(query string)
 	AttachHostFile         func(path string)
 	EscalateSession        func(target string) // "desktop", "files", "shell"
+	Upgrade                AgentUpgradeActions
 }
 
 // Safe returns a copy of AgentCockpitActions with all nil callbacks replaced by no-ops.
@@ -359,5 +361,6 @@ func (a AgentCockpitActions) Safe() AgentCockpitActions {
 		out.EscalateSession = func(string) {}
 	}
 	fillHostFilePickerActionDefaults(&out)
+	out.Upgrade = out.Upgrade.Safe()
 	return out
 }

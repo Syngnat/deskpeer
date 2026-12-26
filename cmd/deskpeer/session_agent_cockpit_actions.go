@@ -40,6 +40,7 @@ func (cs *controllerSession) openAgentDiffDrawer() {
 	ck.diffErr = ""
 	as.mu.Unlock()
 	cs.requestAgentDiff()
+	cs.requestAgentGitStatus()
 }
 
 func (cs *controllerSession) closeAgentDiffDrawer() {

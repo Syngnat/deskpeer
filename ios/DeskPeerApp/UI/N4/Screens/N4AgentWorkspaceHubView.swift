@@ -33,7 +33,7 @@ struct N4AgentWorkspaceHubView: View {
         if !st.selectedAgentId.isEmpty {
             return st.selectedAgentId
         }
-        return "Agent CLI"
+        return "AI Agent"
     }
 
     private var hasClientHistory: Bool {
