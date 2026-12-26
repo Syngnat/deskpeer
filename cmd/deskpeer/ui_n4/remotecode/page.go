@@ -244,10 +244,10 @@ func renderDialRightWing(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 			kit.Banner(c, tok, icons.Alert, act.Translate("Connection failed"), dial.ErrorText, styles.ToneDanger, nil)
 		}
 
-		// Session Kind Groove: Remote Desktop vs Agent CLI vs Remote Shell vs File Transfer
+		// Session Kind Groove: Remote Desktop vs AI Agent vs Remote Shell vs File Transfer
 		kit.SegmentedGroove(c, tok, []kit.SegmentItem{
 			{Label: act.Translate("Remote Desktop"), Icon: icons.Monitor},
-			{Label: act.Translate("Agent CLI"), Icon: icons.Cpu},
+			{Label: act.Translate("AI Agent"), Icon: icons.Cpu},
 			{Label: act.Translate("Remote Shell"), Icon: icons.Terminal},
 			{Label: act.Translate("File Transfer"), Icon: icons.Folder},
 		}, dial.SessionKind, true, false, reduceMotion, act.SetDialSessionKind)
@@ -278,7 +278,7 @@ func renderDialAccessHint(c *ui.Context, tok styles.Tokens, dial uibridge.Remote
 	case 1:
 		kit.GrooveRow(c, tok, 8, 12, 8, styles.RadiusMD, func() {
 			ui.Icon(c, icons.SVG(icons.Cpu)).Size(float32(icons.SizeXS), float32(icons.SizeXS)).TextColor(tok.ColorFocusRingSolid)
-			ui.Text(c, act.Translate("Agent CLI only — no screen sharing or free shell.")).
+			ui.Text(c, act.Translate("AI Agent only — no screen sharing or free shell.")).
 				FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
 		})
 	case 2:
@@ -314,7 +314,7 @@ func dialCTALabel(dial uibridge.RemoteDialState, act uibridge.Actions) string {
 	}
 	switch dial.SessionKind {
 	case 1:
-		return act.Translate("Connect Agent CLI")
+		return act.Translate("Connect AI Agent")
 	case 2:
 		return act.Translate("Connect Remote Shell")
 	case 3:

@@ -50,7 +50,7 @@ func renderAgentDirPickerModal(c *ui.Context, tok styles.Tokens, ag uibridge.Age
 			})
 
 			if ag.ErrorText != "" {
-				kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI error"), ag.ErrorText, styles.ToneDanger, nil)
+				kit.Banner(c, tok, icons.ShieldAlert, act.Translate("AI Agent error"), ag.ErrorText, styles.ToneDanger, nil)
 			} else if ag.StatusBanner != "" {
 				kit.Banner(c, tok, icons.Info, act.Translate("Status"), ag.StatusBanner, styles.ToneNeutral, nil)
 			}

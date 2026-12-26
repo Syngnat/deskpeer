@@ -19,9 +19,9 @@ struct N4AgentHandoffSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
-                    DeskPeerSectionLabel(text: L10n.t("选择接力 Agent CLI"))
+                    DeskPeerSectionLabel(text: L10n.t("选择接力 AI Agent"))
                     if candidateAgents.isEmpty {
-                        Text(L10n.t("暂无其他可用的对话型 Agent CLI。"))
+                        Text(L10n.t("暂无其他可用的对话型 AI Agent。"))
                             .font(.system(size: N4TokensGen.textSm))
                             .foregroundStyle(n4.textMuted)
                     } else {

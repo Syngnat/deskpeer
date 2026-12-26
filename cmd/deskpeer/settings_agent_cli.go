@@ -194,7 +194,7 @@ func (a *app) detectAgentCLIsAsync(force bool) {
 						avail++
 					}
 				}
-				st.statusText = trf("Detected %d Agent CLI(s) on this device.", avail)
+				st.statusText = trf("Detected %d AI Agent(s) on this device.", avail)
 				st.errText = ""
 			}
 			st.mu.Unlock()
@@ -252,9 +252,9 @@ func (a *app) mutateAgentCLIPolicy(mutate func(*agentcli.Policy) error, statusMs
 }
 
 func (a *app) setAgentCLIEnabled(on bool) {
-	msg := tr("Remote Agent CLI disabled.")
+	msg := tr("Remote AI Agent disabled.")
 	if on {
-		msg = tr("Remote Agent CLI enabled.")
+		msg = tr("Remote AI Agent enabled.")
 	}
 	a.mutateAgentCLIPolicy(func(p *agentcli.Policy) error {
 		p.Enabled = on
@@ -266,9 +266,9 @@ func (a *app) setAgentCLIEnabled(on bool) {
 }
 
 func (a *app) setAgentCLIAllowExternalGuest(on bool) {
-	msg := tr("External guest Agent CLI access disabled.")
+	msg := tr("External guest AI Agent access disabled.")
 	if on {
-		msg = tr("External guest Agent CLI access enabled.")
+		msg = tr("External guest AI Agent access enabled.")
 	}
 	a.mutateAgentCLIPolicy(func(p *agentcli.Policy) error {
 		p.AllowExternalGuest = on
@@ -279,7 +279,7 @@ func (a *app) setAgentCLIAllowExternalGuest(on bool) {
 func (a *app) toggleAgentCLIEntry(id string, on bool) {
 	a.mutateAgentCLIPolicy(func(p *agentcli.Policy) error {
 		return p.SetAgentEnabled(id, on)
-	}, tr("Agent CLI whitelist updated."), false)
+	}, tr("AI Agent whitelist updated."), false)
 }
 
 func (a *app) removeCustomAgentCLI(id string) {
@@ -288,7 +288,7 @@ func (a *app) removeCustomAgentCLI(id string) {
 			return fmt.Errorf("custom agent %q not found", id)
 		}
 		return nil
-	}, tr("Custom Agent CLI removed."), true)
+	}, tr("Custom AI Agent removed."), true)
 }
 
 func (a *app) startEditAgentCLI(id string) {
@@ -321,8 +321,14 @@ func (a *app) startEditAgentCLI(id string) {
 		st.editDefaultModel = cfg.DefaultModel
 		if cfg.CustomMode == agentcli.CustomModePromptFlag {
 			st.editCustomMode = 1
+		} else if cfg.CustomMode == agentcli.CustomModeACP {
+			st.editCustomMode = 2
 		}
-		st.editPromptArgs = joinArgvTokens(cfg.PromptArgs)
+		if cfg.CustomMode == agentcli.CustomModeACP {
+			st.editPromptArgs = joinArgvTokens(cfg.ACPArgs)
+		} else {
+			st.editPromptArgs = joinArgvTokens(cfg.PromptArgs)
+		}
 		st.editPtyArgs = joinArgvTokens(cfg.PTYArgs)
 		st.editExtraArgs = joinArgvTokens(cfg.ExtraArgs)
 	} else {
@@ -333,6 +339,8 @@ func (a *app) startEditAgentCLI(id string) {
 				st.editDefaultModel = d.DefaultModel
 				if d.CustomMode == agentcli.CustomModePromptFlag {
 					st.editCustomMode = 1
+				} else if d.CustomMode == agentcli.CustomModeACP {
+					st.editCustomMode = 2
 				}
 				st.editExtraArgs = joinArgvTokens(d.ExtraArgs)
 				break
@@ -381,10 +389,14 @@ func (a *app) saveAgentCLIConfig() {
 	}
 	extraArgs := splitArgvTokens(extraRaw)
 	customMode := agentcli.CustomModePTYOnly
-	var promptArgs []string
-	if customModeIdx == 1 {
+	var promptArgs, acpArgs []string
+	switch customModeIdx {
+	case 1:
 		customMode = agentcli.CustomModePromptFlag
 		promptArgs = splitArgvTokens(promptArgsRaw)
+	case 2:
+		customMode = agentcli.CustomModeACP
+		acpArgs = splitArgvTokens(promptArgsRaw)
 	}
 	ptyArgs := splitArgvTokens(ptyArgsRaw)
 
@@ -397,6 +409,7 @@ func (a *app) saveAgentCLIConfig() {
 			existing.BinaryPath = bin
 			existing.CustomMode = customMode
 			existing.PromptArgs = promptArgs
+			existing.ACPArgs = acpArgs
 			existing.PTYArgs = ptyArgs
 			existing.ExtraArgs = extraArgs
 			return p.UpsertCustomAgent(existing)
@@ -417,7 +430,7 @@ func (a *app) saveAgentCLIConfig() {
 			override.Enabled = true
 		}
 		return p.UpsertAgentOverride(override)
-	}, tr("Agent CLI configuration saved."), true)
+	}, tr("AI Agent configuration saved."), true)
 
 	st.mu.Lock()
 	if st.errText == "" {
@@ -437,7 +450,7 @@ func (a *app) pickAgentBinaryFile(apply func(string)) {
 		picker = func() ([]string, error) {
 			return mygo.Dialog.Open(mygo.OpenDialogOptions{
 				Parent: parent,
-				Title:  tr("Select Agent CLI executable"),
+				Title:  tr("Select AI Agent executable"),
 			})
 		}
 	}
@@ -477,10 +490,14 @@ func (a *app) addCustomAgentCLI() {
 	st.mu.Unlock()
 
 	customMode := agentcli.CustomModePTYOnly
-	var promptArgs []string
-	if modeIdx == 1 {
+	var promptArgs, acpArgs []string
+	switch modeIdx {
+	case 1:
 		customMode = agentcli.CustomModePromptFlag
 		promptArgs = splitArgvTokens(promptArgsRaw)
+	case 2:
+		customMode = agentcli.CustomModeACP
+		acpArgs = splitArgvTokens(promptArgsRaw)
 	}
 	ptyArgs := splitArgvTokens(ptyArgsRaw)
 
@@ -491,11 +508,12 @@ func (a *app) addCustomAgentCLI() {
 		BinaryPath: bin,
 		CustomMode: customMode,
 		PromptArgs: promptArgs,
+		ACPArgs:    acpArgs,
 		PTYArgs:    ptyArgs,
 	}
 	a.mutateAgentCLIPolicy(func(p *agentcli.Policy) error {
 		return p.UpsertCustomAgent(cfg)
-	}, tr("Custom Agent CLI added."), true)
+	}, tr("Custom AI Agent added."), true)
 
 	st.mu.Lock()
 	if st.errText == "" {

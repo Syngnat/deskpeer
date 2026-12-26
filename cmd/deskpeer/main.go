@@ -31,6 +31,7 @@ import (
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	_ "syngnat.top/deskpeer/internal/locales"
+	"syngnat.top/deskpeer/internal/mcpsrv"
 	"syngnat.top/deskpeer/internal/natmap"
 	"syngnat.top/deskpeer/internal/natprobe"
 	"syngnat.top/deskpeer/internal/netlink"
@@ -207,6 +208,7 @@ type app struct {
 	customICE                      *customICEState
 	updateProxy                    *updateProxyUIState
 	agentCLI                       *agentCLISettingsState
+	mcp                            *mcpSettingsState
 	turnNodes                      []client.TURNNode
 	turnProbes                     map[string]client.TURNProbeResult
 	turnProbedAt                   time.Time
@@ -374,10 +376,33 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "--agent":
+			if len(os.Args) > 2 {
+				switch os.Args[2] {
+				case "status", "agents", "login", "help", "--help", "-h", "version", "--version":
+					attachParentConsoleIfUnredirected()
+				case "mcp":
+					if len(os.Args) > 3 {
+						attachParentConsoleIfUnredirected()
+					}
+				}
+			}
 			agentapp.Run(os.Args[2:])
 			return
 		case "lock-screen":
 			agentapp.Run(os.Args[1:])
+			return
+		case "--mcp":
+			if err := mcpsrv.RunCLI(os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+				fmt.Fprintln(os.Stderr, "deskpeer:", err)
+				os.Exit(1)
+			}
+			return
+		case "--mcp-login", "--mcp-install", "--mcp-uninstall", "--mcp-status":
+			attachParentConsoleIfUnredirected()
+			if err := mcpsrv.RunCLI(os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+				fmt.Fprintln(os.Stderr, "deskpeer:", err)
+				os.Exit(1)
+			}
 			return
 		}
 	}

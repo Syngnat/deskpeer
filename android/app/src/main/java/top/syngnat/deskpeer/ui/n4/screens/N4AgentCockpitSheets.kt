@@ -31,6 +31,8 @@ internal fun N4AgentCockpitSheets(
     onDismissModelSheet: () -> Unit,
     showHostFiles: Boolean,
     onDismissHostFiles: () -> Unit,
+    upgradeSheet: String = "",
+    onDismissUpgradeSheet: () -> Unit = {},
     annotateTarget: N4AnnotateTarget?,
     onDismissAnnotate: () -> Unit,
     onCopyText: (String) -> Unit,
@@ -45,6 +47,8 @@ internal fun N4AgentCockpitSheets(
             onSelectWorkspace = viewModel::selectAgentWorkspace,
             onAddRoot = { viewModel.addAgentRoot(it) },
             onOpenConversation = viewModel::openAgentConversation,
+            onTogglePinSession = { viewModel.togglePinAgentSession(it) },
+            onDeleteSession = { viewModel.deleteAgentSession(it) },
             onNewConversation = viewModel::newAgentConversation,
             onRefreshHistory = viewModel::refreshAgentHistory,
             onClearError = viewModel::clearAgentError,
@@ -55,8 +59,16 @@ internal fun N4AgentCockpitSheets(
     if (showDiff) {
         N4AgentDiffSheet(
             state = agentState,
-            onRefresh = { viewModel.requestAgentGitDiff() },
+            onRefresh = {
+                viewModel.requestAgentGitDiff()
+                viewModel.requestAgentGitStatus()
+            },
             onRevertFile = { path -> viewModel.revertAgentGitFile(path) },
+            onStageFile = { path, staged -> viewModel.stageAgentGitFile(path, staged) },
+            onStageAll = { viewModel.stageAgentGitFile("", true) },
+            onUnstageAll = { viewModel.stageAgentGitFile("", false) },
+            onCommit = { msg -> viewModel.commitAgentGit(msg) },
+            onCheckoutBranch = { br, create -> viewModel.checkoutAgentGitBranch(br, create) },
             onOpenFile = { path ->
                 onDismissDiff()
                 viewModel.readAgentWorkspaceFile(path, startLine = 1, maxLines = 200)
@@ -120,6 +132,31 @@ internal fun N4AgentCockpitSheets(
             onBrowse = { path, allDisks -> viewModel.browseAgentHostFiles(path, allDisks) },
             onAttach = { entry -> viewModel.attachAgentHostFile(entry) },
             onDismiss = onDismissHostFiles,
+        )
+    }
+
+    when (upgradeSheet) {
+        "manage" -> N4AgentManageSheet(
+            state = agentState,
+            onToggleAgent = { id, on -> viewModel.manageAgentToggle(id, on) },
+            onAddCustom = { n, b, m, a -> viewModel.manageAgentAddCustom(n, b, m, a) },
+            onRemoveCustom = { id -> viewModel.manageAgentRemoveCustom(id) },
+            onSetExternalGuest = { allow -> viewModel.manageAgentSetExternalGuest(allow) },
+            onRedetect = { viewModel.manageAgentRedetect() },
+            onDismiss = onDismissUpgradeSheet,
+        )
+        "arena" -> N4AgentArenaSheet(
+            state = agentState,
+            onLaunchArena = { ids, p -> viewModel.launchAgentArena(ids, p) },
+            onRefreshWorktrees = { viewModel.requestAgentWorktrees() },
+            onApplyWorktree = { path -> viewModel.applyAgentWorktree(path) },
+            onRemoveWorktree = { path -> viewModel.removeAgentWorktree(path) },
+            onDismiss = onDismissUpgradeSheet,
+        )
+        "context" -> N4AgentContextSheet(
+            state = agentState,
+            onRefresh = { viewModel.requestAgentWorkspaceContext() },
+            onDismiss = onDismissUpgradeSheet,
         )
     }
 

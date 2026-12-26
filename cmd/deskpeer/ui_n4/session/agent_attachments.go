@@ -181,7 +181,7 @@ func renderAgentAssistantErrorBanner(
 		return
 	}
 	aAct := act.Agent
-	kit.Banner(c, tok, icons.Alert, act.Translate("Agent CLI error"), msg.ErrorText, styles.ToneDanger, func() {
+	kit.Banner(c, tok, icons.Alert, act.Translate("AI Agent error"), msg.ErrorText, styles.ToneDanger, func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 			kit.KeycapButton(c, tok, act.Translate("Copy"), kit.ButtonOpts{
 				Icon:         icons.Copy,

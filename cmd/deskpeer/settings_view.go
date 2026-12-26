@@ -21,6 +21,7 @@ const (
 	settingsCatNetwork               // Network & Window
 	settingsCatSecurity              // Security & Host
 	settingsCatPortForward           // Port forwarding
+	settingsCatAIAgent               // AI Agent & MCP
 	settingsCatMacPermissions        // macOS permissions (darwin only)
 )
 
@@ -43,6 +44,7 @@ var settingsCategoryList = []settingsCategoryMeta{
 	{settingsCatNetwork, "Network & Window", "Configure signaling server, custom relay, update proxy, and tray behavior.", serverSVG},
 	{settingsCatSecurity, "Security & Host", "Manage node identity key, unattended PIN, privacy blackout, and startup options.", shieldSVG},
 	{settingsCatPortForward, "Port forwarding", "Manage host forwarding permissions, active tunnels, and global mapping rules.", icons.SVG(icons.PortForward)},
+	{settingsCatAIAgent, "AI Agent", "Configure DeskPeer MCP server, official Agent Skill, and local host AI Agents.", icons.SVG(icons.Cpu)},
 	{settingsCatMacPermissions, "macOS permissions", "Check and authorize Screen Recording, Accessibility, Input Monitoring, and Full Disk Access.", shieldSVG},
 }
 
@@ -50,7 +52,7 @@ func normalizeSettingsCategory(cat int) int {
 	if cat == settingsCatMacPermissions && isDarwinSettings() {
 		return settingsCatMacPermissions
 	}
-	if cat < settingsCatAppearance || cat > settingsCatPortForward {
+	if cat < settingsCatAppearance || cat > settingsCatAIAgent {
 		return settingsCatAppearance
 	}
 	return cat
@@ -164,6 +166,14 @@ func (a *app) settingsSidebar(c *ui.Context, p palette, activeCat int, fp string
 							if mgr := a.portForwardManagerIfCreated(); mgr != nil && len(mgr.activeTunnelOverviews()) > 0 {
 								mgr.startMetricsPoller()
 							}
+						})
+						aiMeta, aiTone := a.aiAgentSidebarMeta()
+						settingsNavItem(c, p, icons.SVG(icons.Cpu), "AI Agent", aiMeta, aiTone, activeCat == settingsCatAIAgent, func() {
+							a.settingsCategory = settingsCatAIAgent
+							a.recordingShortcutID = ""
+							a.shortcutEditErr = ""
+							a.refreshMCPSettingsAsync()
+							a.detectAgentCLIsAsync(false)
 						})
 						if isDarwinSettings() {
 							permMeta, permTone := a.macPermissionSidebarMeta()
@@ -316,7 +326,7 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, autoBitrateM
 				motion.ApplyTextSwap(tText(c, meta.title).FontSize(18).FontWeight(700).TextColor(p.Text), rm)
 				motion.ApplyTextSwap(tText(c, meta.subtitle).FontSize(11.5).TextColor(p.TextMuted), rm)
 			})
-			if cat != settingsCatMacPermissions && cat != settingsCatPortForward {
+			if cat != settingsCatMacPermissions && cat != settingsCatPortForward && cat != settingsCatAIAgent {
 				ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
 					secondaryButton(c, p, "Reset Defaults", refreshSVG, false, func() {
 						if cat == settingsCatShortcuts {
@@ -354,6 +364,8 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, autoBitrateM
 					a.settingsSecurityPanel(c, p, fp, autoStatus, autoErr, autostartOn)
 				case settingsCatPortForward:
 					a.settingsPortForwardPanel(c, p)
+				case settingsCatAIAgent:
+					a.settingsAIAgentPanel(c, p)
 				case settingsCatMacPermissions:
 					a.settingsMacPermissionsPanel(c, p)
 				default:

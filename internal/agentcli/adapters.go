@@ -46,6 +46,22 @@ func AdapterFor(agent DetectedAgent) (Adapter, error) {
 		return grokAdapter{}, nil
 	case KindGemini:
 		return geminiAdapter{}, nil
+	case KindOpenCode:
+		return openCodeAdapter{}, nil
+	case KindCursor:
+		return cursorAdapter{}, nil
+	case KindCopilot:
+		return copilotAdapter{}, nil
+	case KindKimi:
+		return kimiAdapter{}, nil
+	case KindQwen:
+		return qwenAdapter{}, nil
+	case KindGoose:
+		return gooseAdapter{}, nil
+	case KindKiro:
+		return kiroAdapter{}, nil
+	case KindAider:
+		return aiderAdapter{}, nil
 	case KindCustom:
 		return customAdapter{mode: agent.CustomMode}, nil
 	default:
@@ -699,7 +715,8 @@ type customAdapter struct {
 func (customAdapter) Kind() string { return KindCustom }
 
 func (c customAdapter) SupportsStream() bool {
-	return strings.EqualFold(strings.TrimSpace(c.mode), CustomModePromptFlag)
+	m := strings.ToLower(strings.TrimSpace(c.mode))
+	return m == CustomModePromptFlag || m == CustomModeACP
 }
 
 func (customAdapter) SupportsPTY() bool { return true }

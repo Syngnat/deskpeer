@@ -26,16 +26,33 @@ const (
 )
 
 func shouldUseInteractiveStream(req StreamRunRequest) bool {
-	if req.OnApproval == nil && req.OnQuestion == nil {
-		return false
+	kind := strings.ToLower(strings.TrimSpace(req.Agent.Kind))
+	if kind == KindCustom && strings.EqualFold(strings.TrimSpace(req.Agent.CustomMode), CustomModeACP) {
+		return true
 	}
-	switch strings.ToLower(strings.TrimSpace(req.Agent.Kind)) {
+	if req.OnApproval == nil && req.OnQuestion == nil {
+		// ACP-native agents can still run via ACP when available, falling back
+		// seamlessly to one-shot BuildStreamCmd on errInteractiveFallback.
+		switch kind {
+		case KindOpenCode, KindCopilot, KindKimi, KindQwen, KindGoose, KindKiro:
+			return req.Agent.Capabilities.GenericACP
+		case KindGemini:
+			return req.Agent.Capabilities.GeminiACP || req.Agent.Capabilities.GeminiExperimentalACP
+		default:
+			return false
+		}
+	}
+	switch kind {
 	case KindAgy:
 		return req.Agent.Capabilities.AgyACP
 	case KindClaude:
 		return req.Agent.Capabilities.ClaudeInteractiveStream
 	case KindCodex:
 		return req.Agent.Capabilities.CodexAppServer
+	case KindGemini:
+		return req.Agent.Capabilities.GeminiACP || req.Agent.Capabilities.GeminiExperimentalACP
+	case KindOpenCode, KindCursor, KindCopilot, KindKimi, KindQwen, KindGoose, KindKiro:
+		return req.Agent.Capabilities.GenericACP
 	default:
 		return false
 	}
@@ -154,6 +171,8 @@ func (r *Runner) launchInteractiveStream(
 		return r.runClaudeInteractiveStream(ctx, req, realCwd)
 	case KindCodex:
 		return r.runCodexAppServerStream(ctx, req, realCwd)
+	case KindGemini, KindOpenCode, KindCursor, KindCopilot, KindKimi, KindQwen, KindGoose, KindKiro, KindCustom:
+		return r.runGenericACPStream(ctx, req, realCwd)
 	default:
 		return StreamRunResult{}, errInteractiveFallback
 	}

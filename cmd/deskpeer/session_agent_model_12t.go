@@ -140,12 +140,12 @@ func (cs *controllerSession) renderLegacyAgentModelPicker(
 
 		ui.Scroll(c).WidthPercent(100).MaxHeight(190).KeepScrollbars(true).Children(func() {
 			ui.Column(c).WidthPercent(100).Gap(3).Children(func() {
-				if lowerQuery == "" || strings.Contains(strings.ToLower(tr("CLI Default")), lowerQuery) || strings.Contains("default", lowerQuery) {
-					defSub := tr("Follow remote CLI default configuration")
+				if lowerQuery == "" || strings.Contains(strings.ToLower(tr("Agent Default")), lowerQuery) || strings.Contains("default", lowerQuery) {
+					defSub := tr("Follow remote Agent default configuration")
 					if strings.TrimSpace(opt.DefaultModel) != "" {
-						defSub = fmt.Sprintf("%s · %s", tr("CLI Default"), opt.DefaultModel)
+						defSub = fmt.Sprintf("%s · %s", tr("Agent Default"), opt.DefaultModel)
 					}
-					cs.renderLegacyModelOptionRow(c, p, "default", tr("CLI Default"), "", defSub, st.SelectedModel == "", false, func() {
+					cs.renderLegacyModelOptionRow(c, p, "default", tr("Agent Default"), "", defSub, st.SelectedModel == "", false, func() {
 						cs.selectAgentModel("")
 					})
 				}
@@ -244,7 +244,7 @@ func (cs *controllerSession) renderLegacyAgentEffortPicker(
 			legacyAgentIconButton(c, p, 0, tr("Close"), agentBtnGhost, false, 22, cs.toggleAgentEffortPicker)
 		})
 		ui.Row(c).WidthPercent(100).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-			defLabel := tr("CLI Default")
+			defLabel := tr("Agent Default")
 			if defEffort != "" {
 				defLabel = fmt.Sprintf("%s (%s)", tr("Default"), uibridge.FormatAgentEffortLabel(defEffort, tr))
 			}

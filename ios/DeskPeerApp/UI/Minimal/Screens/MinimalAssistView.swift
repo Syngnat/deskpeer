@@ -46,7 +46,7 @@ struct MinimalAssistView: View {
     private var connectTitle: String {
         switch sessionKind {
         case .files: return L10n.t("连接文件传输")
-        case .agent: return L10n.t("连接 Agent CLI")
+        case .agent: return L10n.t("连接 AI Agent")
         case .shell: return L10n.t("连接远程 Shell")
         case .desktop: return connectMode == 0 ? L10n.t("发起连接请求") : L10n.t("PIN 免确认连接")
         }
@@ -63,7 +63,7 @@ struct MinimalAssistView: View {
     private let modes: [(kind: SessionKind, title: String, icon: String)] = [
         (.desktop, L10n.t("远程桌面"), "desktopcomputer"),
         (.files, L10n.t("文件管理"), "folder.badge.gearshape"),
-        (.agent, "Agent CLI", "sparkles"),
+        (.agent, "AI Agent", "sparkles"),
         (.shell, L10n.t("远程 Shell"), "terminal"),
     ]
 

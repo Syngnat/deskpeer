@@ -1,0 +1,1116 @@
+package mcpsrv
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/pion/webrtc/v4"
+
+	"syngnat.top/deskpeer/internal/clipboard"
+	"syngnat.top/deskpeer/internal/filetransfer"
+	"syngnat.top/deskpeer/internal/input"
+	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/session"
+)
+
+func (b *LiveBackend) Screenshot(ctx context.Context, req ScreenshotRequest) (ScreenshotResponse, error) {
+	s, err := b.getSession(req.SessionID)
+	if err != nil {
+		return ScreenshotResponse{}, err
+	}
+	if s.kind != protocol.SessionKindDesktop {
+		return ScreenshotResponse{}, fmt.Errorf("deskpeer_screenshot requires a 'desktop' session (current kind: %s)", s.kind)
+	}
+	if s.channels.Control == nil || s.channels.Control.ReadyState() != webrtc.DataChannelStateOpen {
+		return ScreenshotResponse{}, errors.New("control channel is not open")
+	}
+
+	reqID := "shot-" + protocol.NewID()[:12]
+	waiter := make(chan screenshotOutcome, 1)
+	s.mu.Lock()
+	s.shotWaiters[reqID] = waiter
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.shotWaiters, reqID)
+		delete(s.shotAssemblies, reqID)
+		s.mu.Unlock()
+	}()
+
+	err = session.SendControl(s.channels.Control, protocol.ControlMessage{
+		Type:      protocol.ControlScreenshotRequest,
+		RequestID: reqID,
+		MonitorID: req.MonitorID,
+		MaxWidth:  req.MaxWidth,
+		Quality:   req.Quality,
+	})
+	if err != nil {
+		return ScreenshotResponse{}, fmt.Errorf("request screenshot: %w", err)
+	}
+
+	shotCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	select {
+	case out := <-waiter:
+		return out.resp, out.err
+	case <-s.ctx.Done():
+		return ScreenshotResponse{}, errors.New("remote session disconnected while waiting for screenshot")
+	case <-shotCtx.Done():
+		return ScreenshotResponse{}, errors.New("screenshot timed out waiting for remote host (ensure remote DeskPeer supports screen.snapshot.request and screen permission is enabled)")
+	}
+}
+
+func (b *LiveBackend) SelectMonitor(ctx context.Context, sessionID string, monitorID int) (map[string]any, error) {
+	s, err := b.getSession(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if s.kind != protocol.SessionKindDesktop {
+		return nil, errors.New("deskpeer_select_monitor requires a 'desktop' session")
+	}
+	if monitorID <= 0 {
+		return nil, errors.New("monitor_id must be a positive integer")
+	}
+	if err := session.SendControl(s.channels.Control, protocol.ControlMessage{
+		Type:      protocol.ControlSelectMonitor,
+		MonitorID: monitorID,
+	}); err != nil {
+		return nil, err
+	}
+	select {
+	case <-time.After(150 * time.Millisecond):
+	case <-ctx.Done():
+	}
+	s.mu.Lock()
+	monitors := append([]protocol.MonitorInfo(nil), s.monitors...)
+	s.mu.Unlock()
+	return map[string]any{"ok": true, "monitor_id": monitorID, "monitors": monitors}, nil
+}
+
+func (s *mcpSession) resolveCoords(x, y, px, py *float64) (float64, float64, error) {
+	if x != nil && y != nil {
+		return clamp01(*x), clamp01(*y), nil
+	}
+	if px != nil && py != nil {
+		s.mu.Lock()
+		w, h := s.lastShotWidth, s.lastShotHeight
+		if (w <= 0 || h <= 0) && len(s.monitors) > 0 {
+			w, h = s.monitors[0].Width, s.monitors[0].Height
+		}
+		s.mu.Unlock()
+		if w <= 0 || h <= 0 {
+			return 0, 0, errors.New("pixel coordinates (px, py) require a prior deskpeer_screenshot (or pass normalized x, y in 0..1)")
+		}
+		return clamp01(*px / float64(w)), clamp01(*py / float64(h)), nil
+	}
+	return 0, 0, errors.New("provide either normalized (x, y) in [0, 1] or pixel (px, py) coordinates")
+}
+
+func clamp01(v float64) float64 {
+	if math.IsNaN(v) || v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func (s *mcpSession) sendInputEvent(ev input.Event) error {
+	if s.viewOnly {
+		return errors.New("session is view-only; input injection is disabled")
+	}
+	if err := ev.Validate(); err != nil {
+		return err
+	}
+	dc := s.channels.Input
+	if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
+		return errors.New("input channel is not open")
+	}
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	return dc.Send(payload)
+}
+
+func (b *LiveBackend) MouseMove(_ context.Context, req MousePointRequest) error {
+	s, err := b.getSession(req.SessionID)
+	if err != nil {
+		return err
+	}
+	nx, ny, err := s.resolveCoords(req.X, req.Y, req.PX, req.PY)
+	if err != nil {
+		return err
+	}
+	return s.sendInputEvent(input.Event{Type: "mouse", Action: "move", X: nx, Y: ny})
+}
+
+func (b *LiveBackend) MouseClick(_ context.Context, req MouseClickRequest) error {
+	s, err := b.getSession(req.SessionID)
+	if err != nil {
+		return err
+	}
+	nx, ny, err := s.resolveCoords(req.X, req.Y, req.PX, req.PY)
+	if err != nil {
+		return err
+	}
+	btn := normalizeButton(req.Button)
+	clicks := req.Clicks
+	if clicks <= 0 {
+		clicks = 1
+	} else if clicks > 3 {
+		clicks = 3
+	}
+	mods := normalizeKeyList(req.Modifiers)
+	for _, m := range mods {
+		if err := s.sendInputEvent(keyEvent("down", m)); err != nil {
+			return err
+		}
+	}
+	defer func() {
+		for i := len(mods) - 1; i >= 0; i-- {
+			_ = s.sendInputEvent(keyEvent("up", mods[i]))
+		}
+	}()
+
+	if err := s.sendInputEvent(input.Event{Type: "mouse", Action: "move", X: nx, Y: ny}); err != nil {
+		return err
+	}
+	for i := 0; i < clicks; i++ {
+		if i > 0 {
+			time.Sleep(45 * time.Millisecond)
+		}
+		if err := s.sendInputEvent(input.Event{Type: "mouse", Action: "down", X: nx, Y: ny, Button: btn}); err != nil {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+		if err := s.sendInputEvent(input.Event{Type: "mouse", Action: "up", X: nx, Y: ny, Button: btn}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *LiveBackend) MouseDrag(_ context.Context, req MouseDragRequest) error {
+	s, err := b.getSession(req.SessionID)
+	if err != nil {
+		return err
+	}
+	sx, sy, err := s.resolveCoords(req.StartX, req.StartY, req.StartPX, req.StartPY)
+	if err != nil {
+		return fmt.Errorf("start coordinates: %w", err)
+	}
+	ex, ey, err := s.resolveCoords(req.EndX, req.EndY, req.EndPX, req.EndPY)
+	if err != nil {
+		return fmt.Errorf("end coordinates: %w", err)
+	}
+	btn := normalizeButton(req.Button)
+	steps := req.Steps
+	if steps <= 0 {
+		steps = 10
+	} else if steps > 40 {
+		steps = 40
+	}
+	if err := s.sendInputEvent(input.Event{Type: "mouse", Action: "move", X: sx, Y: sy}); err != nil {
+		return err
+	}
+	if err := s.sendInputEvent(input.Event{Type: "mouse", Action: "down", X: sx, Y: sy, Button: btn}); err != nil {
+		return err
+	}
+	for i := 1; i <= steps; i++ {
+		t := float64(i) / float64(steps)
+		nx := sx + (ex-sx)*t
+		ny := sy + (ey-sy)*t
+		time.Sleep(15 * time.Millisecond)
+		if err := s.sendInputEvent(input.Event{Type: "mouse", Action: "move", X: nx, Y: ny}); err != nil {
+			_ = s.sendInputEvent(input.Event{Type: "mouse", Action: "up", X: nx, Y: ny, Button: btn})
+			return err
+		}
+	}
+	return s.sendInputEvent(input.Event{Type: "mouse", Action: "up", X: ex, Y: ey, Button: btn})
+}
+
+func (b *LiveBackend) MouseScroll(_ context.Context, req MouseScrollRequest) error {
+	s, err := b.getSession(req.SessionID)
+	if err != nil {
+		return err
+	}
+	if req.DeltaY == 0 && req.DeltaX == 0 {
+		return errors.New("delta_y or delta_x must be non-zero")
+	}
+	if (req.X != nil && req.Y != nil) || (req.PX != nil && req.PY != nil) {
+		nx, ny, err := s.resolveCoords(req.X, req.Y, req.PX, req.PY)
+		if err != nil {
+			return err
+		}
+		if err := s.sendInputEvent(input.Event{Type: "mouse", Action: "move", X: nx, Y: ny}); err != nil {
+			return err
+		}
+	}
+	return s.sendInputEvent(input.Event{Type: "mouse", Action: "wheel", Delta: req.DeltaY, DeltaX: req.DeltaX})
+}
+
+func (b *LiveBackend) KeyboardType(_ context.Context, req KeyboardTypeRequest) error {
+	s, err := b.getSession(req.SessionID)
+	if err != nil {
+		return err
+	}
+	if req.Text == "" && !req.PressEnter {
+		return errors.New("text is required")
+	}
+	runes := []rune(req.Text)
+	const chunkRunes = 256
+	for start := 0; start < len(runes); start += chunkRunes {
+		end := min(start+chunkRunes, len(runes))
+		chunk := string(runes[start:end])
+		if err := s.sendInputEvent(input.Event{Type: "text", Text: chunk}); err != nil {
+			return err
+		}
+		if end < len(runes) {
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	if req.PressEnter {
+		if err := s.sendInputEvent(keyEvent("down", "enter")); err != nil {
+			return err
+		}
+		time.Sleep(15 * time.Millisecond)
+		if err := s.sendInputEvent(keyEvent("up", "enter")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *LiveBackend) KeyboardPress(_ context.Context, req KeyboardPressRequest) error {
+	s, err := b.getSession(req.SessionID)
+	if err != nil {
+		return err
+	}
+	key, mods, err := parseKeyCombo(req.Combo, req.Key, req.Modifiers)
+	if err != nil {
+		return err
+	}
+	for _, m := range mods {
+		if err := s.sendInputEvent(keyEvent("down", m)); err != nil {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := s.sendInputEvent(keyEvent("down", key)); err != nil {
+		for i := len(mods) - 1; i >= 0; i-- {
+			_ = s.sendInputEvent(keyEvent("up", mods[i]))
+		}
+		return err
+	}
+	time.Sleep(20 * time.Millisecond)
+	_ = s.sendInputEvent(keyEvent("up", key))
+	for i := len(mods) - 1; i >= 0; i-- {
+		time.Sleep(10 * time.Millisecond)
+		_ = s.sendInputEvent(keyEvent("up", mods[i]))
+	}
+	return nil
+}
+
+func (b *LiveBackend) SystemAction(_ context.Context, sessionID, action string) error {
+	s, err := b.getSession(sessionID)
+	if err != nil {
+		return err
+	}
+	action = strings.TrimSpace(action)
+	if !protocol.IsValidSystemAction(action) {
+		return fmt.Errorf("unsupported system action %q (supported: %s)", action, strings.Join(protocol.SupportedSystemActions(), ", "))
+	}
+	return session.SendControl(s.channels.Control, protocol.ControlMessage{
+		Type:   protocol.ControlSystemAction,
+		Action: action,
+	})
+}
+
+func (b *LiveBackend) ClipboardGet(_ context.Context, sessionID string) (map[string]any, error) {
+	s, err := b.getSession(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	text := s.lastClipText
+	at := s.lastClipAt
+	s.mu.Unlock()
+	res := map[string]any{
+		"text": text,
+	}
+	if !at.IsZero() {
+		res["updated_at"] = at.UTC().Format(time.RFC3339)
+	}
+	return res, nil
+}
+
+func (b *LiveBackend) ClipboardSet(ctx context.Context, sessionID, text string) error {
+	s, err := b.getSession(sessionID)
+	if err != nil {
+		return err
+	}
+	if s.channels.Clipboard == nil || s.channels.Clipboard.ReadyState() != webrtc.DataChannelStateOpen {
+		return errors.New("clipboard channel is not open")
+	}
+	payload := []byte(text)
+	h := sha256.New()
+	h.Write([]byte{byte(clipboard.KindText)})
+	h.Write(payload)
+	hashHex := hex.EncodeToString(h.Sum(nil))
+	ackCh := make(chan bool, 1)
+	s.mu.Lock()
+	s.clipAppliedCh[hashHex] = ackCh
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.clipAppliedCh, hashHex)
+		s.mu.Unlock()
+	}()
+
+	if err := session.SendBoundedFrame(s.channels.Clipboard, byte(clipboard.KindText), payload); err != nil {
+		return fmt.Errorf("send clipboard: %w", err)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	select {
+	case ok := <-ackCh:
+		if !ok {
+			return errors.New("remote host failed to apply clipboard")
+		}
+		return nil
+	case <-s.ctx.Done():
+		return errors.New("remote session disconnected")
+	case <-waitCtx.Done():
+		return nil // Host may be an older version without clipboard.applied ack; frame was delivered.
+	}
+}
+
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\r`)
+
+func (s *mcpSession) isWindowsCmdShell(requestedShellID string) bool {
+	s.termMu.Lock()
+	active := strings.ToLower(strings.TrimSpace(s.termActiveShell))
+	shells := append([]protocol.ShellProfile(nil), s.termShells...)
+	s.termMu.Unlock()
+
+	candidate := strings.ToLower(strings.TrimSpace(requestedShellID))
+	if active != "" {
+		candidate = active
+	}
+	if candidate != "" {
+		if strings.Contains(candidate, "cmd") {
+			return true
+		}
+		if strings.Contains(candidate, "pwsh") || strings.Contains(candidate, "powershell") || strings.Contains(candidate, "bash") || strings.Contains(candidate, "wsl") {
+			return false
+		}
+	}
+	for _, sp := range shells {
+		if sp.IsDefault {
+			idLower := strings.ToLower(sp.ID + " " + sp.Name + " " + sp.Path)
+			if strings.Contains(idLower, "cmd") {
+				return true
+			}
+			if strings.Contains(idLower, "pwsh") || strings.Contains(idLower, "powershell") {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+func (b *LiveBackend) ShellExec(ctx context.Context, req ShellExecRequest) (ShellExecResponse, error) {
+	s, err := b.getSession(req.SessionID)
+	if err != nil {
+		return ShellExecResponse{}, err
+	}
+	if s.kind != protocol.SessionKindShell {
+		return ShellExecResponse{}, fmt.Errorf("deskpeer_shell_exec requires a 'shell' session (current kind: %s)", s.kind)
+	}
+	cmdText := strings.TrimSpace(req.Command)
+	if cmdText == "" {
+		return ShellExecResponse{}, errors.New("command is required")
+	}
+	if s.channels.Terminal == nil || s.channels.Terminal.ReadyState() != webrtc.DataChannelStateOpen {
+		return ShellExecResponse{}, errors.New("terminal channel is not open")
+	}
+
+	s.termExecMu.Lock()
+	defer s.termExecMu.Unlock()
+
+	s.termMu.Lock()
+	isReady := s.termReady
+	var waitReadyCh chan struct{}
+	if !isReady {
+		waitReadyCh = make(chan struct{})
+		s.termReadyCh = waitReadyCh
+		s.termLastErr = ""
+	}
+	s.termMu.Unlock()
+
+	if !isReady {
+		openMsg, _ := json.Marshal(protocol.TerminalMessage{
+			Type:    protocol.TerminalMsgOpen,
+			Cols:    160,
+			Rows:    48,
+			Cwd:     strings.TrimSpace(req.Cwd),
+			ShellID: strings.TrimSpace(req.ShellID),
+		})
+		if err := s.channels.Terminal.SendText(string(openMsg)); err != nil {
+			return ShellExecResponse{}, fmt.Errorf("open remote shell: %w", err)
+		}
+		readyCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		select {
+		case <-waitReadyCh:
+			s.termMu.Lock()
+			nowReady := s.termReady
+			lastErr := s.termLastErr
+			s.termMu.Unlock()
+			if !nowReady {
+				if lastErr == "" {
+					lastErr = "remote shell failed to open"
+				}
+				return ShellExecResponse{}, errors.New(lastErr)
+			}
+		case <-s.ctx.Done():
+			return ShellExecResponse{}, errors.New("remote session disconnected while opening shell")
+		case <-readyCtx.Done():
+			return ShellExecResponse{}, errors.New("remote shell failed to become ready in time")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+
+	// Drain banner/previous output before injecting sentinel-wrapped command.
+	s.termMu.Lock()
+	s.termOutput.Reset()
+	s.termMu.Unlock()
+
+	token := protocol.NewID()[:10]
+	startMark := "__DPMCP_BEGIN_" + token + "__"
+	endMark := "__DPMCP_END_" + token + "__"
+
+	isWindows := strings.EqualFold(s.device.Platform, "windows")
+	var wrapped string
+	if isWindows {
+		// Use separate CRLF lines so trailing comments (# or REM) never swallow the end sentinel.
+		if s.isWindowsCmdShell(req.ShellID) {
+			wrapped = fmt.Sprintf("echo %s\r\n%s\r\necho %s%%ERRORLEVEL%%\r\n", startMark, cmdText, endMark)
+		} else {
+			wrapped = fmt.Sprintf("Write-Output '%s'\r\n$LASTEXITCODE = 0\r\n%s\r\n$__dp_ec = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { $LASTEXITCODE } elseif ($?) { 0 } else { 1 }\r\nWrite-Output ('%s' + $__dp_ec)\r\n", startMark, cmdText, endMark)
+		}
+	} else {
+		wrapped = fmt.Sprintf("printf '\\n%s\\n'\n%s\nprintf '\\n%s%%d\\n' \"$?\"\n", startMark, cmdText, endMark)
+	}
+	inputMsg, _ := json.Marshal(protocol.TerminalMessage{
+		Type: protocol.TerminalMsgInput,
+		Data: protocol.EncodeTerminalData([]byte(wrapped)),
+	})
+	started := time.Now()
+	if err := s.channels.Terminal.SendText(string(inputMsg)); err != nil {
+		return ShellExecResponse{}, fmt.Errorf("send shell command: %w", err)
+	}
+
+	timeout := time.Duration(req.TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	} else if timeout > 300*time.Second {
+		timeout = 300 * time.Second
+	}
+	execCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	parseOutput := func(raw string) (out string, exitCode int, done bool) {
+		clean := ansiEscapeRe.ReplaceAllString(raw, "")
+		// Find the echoed output marker (not the echoed input line). Requiring an
+		// integer exit-code suffix after endMark prevents matching echoed cmd.exe
+		// `%ERRORLEVEL%` input lines.
+		lines := strings.Split(clean, "\n")
+		startIdx := -1
+		endIdx := -1
+		code := 0
+		for i, line := range lines {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == startMark {
+				startIdx = i + 1
+				continue
+			}
+			if startIdx >= 0 && strings.HasPrefix(trimmed, endMark) {
+				suffix := strings.TrimSpace(strings.TrimPrefix(trimmed, endMark))
+				if n, err := strconv.Atoi(suffix); err == nil {
+					endIdx = i
+					code = n
+					break
+				}
+			}
+		}
+		if startIdx >= 0 && endIdx >= startIdx {
+			return strings.TrimSpace(strings.Join(lines[startIdx:endIdx], "\n")), code, true
+		}
+		return strings.TrimSpace(clean), -1, false
+	}
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		s.termMu.Lock()
+		snap := s.termOutput.String()
+		stillReady := s.termReady
+		exitCode := s.termExitCode
+		lastErr := s.termLastErr
+		s.termMu.Unlock()
+		if out, code, done := parseOutput(snap); done {
+			return ShellExecResponse{
+				Output:     out,
+				ExitCode:   code,
+				DurationMs: time.Since(started).Milliseconds(),
+			}, nil
+		}
+		if !stillReady {
+			clean := strings.TrimSpace(ansiEscapeRe.ReplaceAllString(snap, ""))
+			if clean == "" && lastErr != "" {
+				return ShellExecResponse{}, errors.New(lastErr)
+			}
+			return ShellExecResponse{
+				Output:     clean,
+				ExitCode:   exitCode,
+				DurationMs: time.Since(started).Milliseconds(),
+			}, nil
+		}
+		select {
+		case <-s.termNotifyCh:
+		case <-ticker.C:
+		case <-s.ctx.Done():
+			return ShellExecResponse{}, errors.New("remote session disconnected during shell execution")
+		case <-execCtx.Done():
+			s.termMu.Lock()
+			snap = s.termOutput.String()
+			s.termMu.Unlock()
+			clean := strings.TrimSpace(ansiEscapeRe.ReplaceAllString(snap, ""))
+			return ShellExecResponse{
+				Output:     clean,
+				ExitCode:   -1,
+				TimedOut:   true,
+				DurationMs: time.Since(started).Milliseconds(),
+			}, nil
+		}
+	}
+}
+
+func (s *mcpSession) sendFSAndWait(ctx context.Context, msg filetransfer.FSMessage) (filetransfer.FSMessage, error) {
+	if s.channels.FS == nil || s.channels.FS.ReadyState() != webrtc.DataChannelStateOpen {
+		return filetransfer.FSMessage{}, errors.New("fs channel is not open")
+	}
+	if msg.RequestID == "" {
+		msg.RequestID = "fs-" + protocol.NewID()[:12]
+	}
+	ch := make(chan filetransfer.FSMessage, 1)
+	s.mu.Lock()
+	s.fsWaiters[msg.RequestID] = ch
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.fsWaiters, msg.RequestID)
+		s.mu.Unlock()
+	}()
+	raw, err := filetransfer.EncodeFSMessage(msg)
+	if err != nil {
+		return filetransfer.FSMessage{}, err
+	}
+	if err := s.channels.FS.Send(raw); err != nil {
+		return filetransfer.FSMessage{}, err
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	select {
+	case resp := <-ch:
+		if !resp.OK && resp.Error != "" {
+			return resp, errors.New(resp.Error)
+		}
+		return resp, nil
+	case <-s.ctx.Done():
+		return filetransfer.FSMessage{}, errors.New("remote session disconnected")
+	case <-waitCtx.Done():
+		return filetransfer.FSMessage{}, errors.New("remote filesystem request timed out")
+	}
+}
+
+func (b *LiveBackend) FilesList(ctx context.Context, sessionID, path string) (map[string]any, error) {
+	s, err := b.getSession(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		resp, err := s.sendFSAndWait(ctx, filetransfer.FSMessage{Type: filetransfer.FSMsgRoots})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"home_dir":     resp.HomeDir,
+			"download_dir": resp.DownloadDir,
+			"separator":    resp.Separator,
+			"roots":        resp.Roots,
+		}, nil
+	}
+	resp, err := s.sendFSAndWait(ctx, filetransfer.FSMessage{Type: filetransfer.FSMsgList, Path: path})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"path":    resp.Path,
+		"parent":  resp.Parent,
+		"count":   len(resp.Entries),
+		"entries": resp.Entries,
+	}, nil
+}
+
+func (b *LiveBackend) FilesMkdir(ctx context.Context, sessionID, path string) error {
+	s, err := b.getSession(sessionID)
+	if err != nil {
+		return err
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return errors.New("path is required")
+	}
+	_, err = s.sendFSAndWait(ctx, filetransfer.FSMessage{Type: filetransfer.FSMsgMkdir, Path: path})
+	return err
+}
+
+func (b *LiveBackend) FilesDownload(ctx context.Context, req FilesDownloadRequest) (map[string]any, error) {
+	s, err := b.getSession(req.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	remotePath := strings.TrimSpace(req.RemotePath)
+	if remotePath == "" {
+		return nil, errors.New("remote_path is required")
+	}
+	s.mu.Lock()
+	if s.fileRx == nil {
+		tmpDir, mErr := os.MkdirTemp("", "deskpeer-mcp-rx-*")
+		if mErr != nil {
+			s.mu.Unlock()
+			return nil, mErr
+		}
+		rx, rErr := filetransfer.NewReceiver(tmpDir)
+		if rErr != nil {
+			_ = os.RemoveAll(tmpDir)
+			s.mu.Unlock()
+			return nil, rErr
+		}
+		s.fileRxDir = tmpDir
+		s.fileRx = rx
+	}
+	transferID := "dl-" + protocol.NewID()[:12]
+	doneCh := make(chan filetransfer.Event, 1)
+	s.fileDoneCh[transferID] = doneCh
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.fileDoneCh, transferID)
+		s.mu.Unlock()
+	}()
+
+	_, err = s.sendFSAndWait(ctx, filetransfer.FSMessage{
+		Type:       filetransfer.FSMsgDownload,
+		Paths:      []string{remotePath},
+		TransferID: transferID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	dlCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	var ev filetransfer.Event
+	select {
+	case ev = <-doneCh:
+	case <-s.ctx.Done():
+		return nil, errors.New("remote session disconnected during file download")
+	case <-dlCtx.Done():
+		return nil, errors.New("file download timed out")
+	}
+	if ev.Type == "cancel" {
+		return nil, errors.New("file download was canceled by remote host")
+	}
+	savedPath := ev.Path
+	if dst := strings.TrimSpace(req.LocalPath); dst != "" {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return nil, err
+		}
+		data, rErr := os.ReadFile(savedPath)
+		if rErr != nil {
+			return nil, rErr
+		}
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			return nil, err
+		}
+		savedPath = dst
+	}
+	result := map[string]any{
+		"ok":          true,
+		"remote_path": remotePath,
+		"local_path":  savedPath,
+		"name":        ev.Manifest.Name,
+		"size":        ev.Manifest.Size,
+		"sha256":      ev.Manifest.SHA256,
+	}
+	if req.InlineMaxBytes > 0 {
+		limit := min(req.InlineMaxBytes, 256*1024)
+		data, rErr := os.ReadFile(savedPath)
+		if rErr == nil {
+			truncated := false
+			if len(data) > limit {
+				data = data[:limit]
+				truncated = true
+			}
+			if utf8.Valid(data) {
+				result["content"] = string(data)
+				result["truncated"] = truncated
+			} else {
+				result["binary"] = true
+			}
+		}
+	}
+	return result, nil
+}
+
+func (b *LiveBackend) FilesUpload(ctx context.Context, req FilesUploadRequest) (map[string]any, error) {
+	s, err := b.getSession(req.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if s.channels.Files == nil || s.channels.Files.ReadyState() != webrtc.DataChannelStateOpen {
+		return nil, errors.New("files channel is not open")
+	}
+	remoteDir := strings.TrimSpace(req.RemoteDir)
+	if remoteDir == "" {
+		return nil, errors.New("remote_dir is required")
+	}
+
+	srcPath := strings.TrimSpace(req.LocalPath)
+	cleanupTmp := ""
+	if srcPath == "" {
+		name := filepath.Base(strings.TrimSpace(req.FileName))
+		if name == "" || name == "." || name == "/" {
+			return nil, errors.New("provide local_path or both content and file_name")
+		}
+		tmpDir, mErr := os.MkdirTemp("", "deskpeer-mcp-tx-*")
+		if mErr != nil {
+			return nil, mErr
+		}
+		cleanupTmp = tmpDir
+		srcPath = filepath.Join(tmpDir, name)
+		if wErr := os.WriteFile(srcPath, []byte(req.Content), 0o600); wErr != nil {
+			_ = os.RemoveAll(tmpDir)
+			return nil, wErr
+		}
+	}
+	if cleanupTmp != "" {
+		defer os.RemoveAll(cleanupTmp)
+	}
+
+	uploadCtx, uploadCancel := context.WithCancel(ctx)
+	defer uploadCancel()
+	go func() {
+		select {
+		case <-s.ctx.Done():
+			uploadCancel()
+		case <-uploadCtx.Done():
+		}
+	}()
+	manifest, err := filetransfer.SendFileWithOptions(
+		uploadCtx.Done(),
+		srcPath,
+		s.channels.Files.Send,
+		s.channels.Files.BufferedAmount,
+		nil,
+		filetransfer.SendOptions{
+			DestDir:    remoteDir,
+			TransferID: "ul-" + protocol.NewID()[:12],
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("upload file: %w", err)
+	}
+	return map[string]any{
+		"ok":         true,
+		"name":       manifest.Name,
+		"size":       manifest.Size,
+		"sha256":     manifest.SHA256,
+		"remote_dir": remoteDir,
+	}, nil
+}
+
+func (s *mcpSession) sendAgentMsg(msg protocol.AgentMessage) error {
+	if s.channels.Agent == nil || s.channels.Agent.ReadyState() != webrtc.DataChannelStateOpen {
+		return errors.New("agent channel is not open")
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	s.agentSendMu.Lock()
+	defer s.agentSendMu.Unlock()
+	return s.channels.Agent.SendText(string(raw))
+}
+
+func (b *LiveBackend) AgentList(ctx context.Context, sessionID string) (map[string]any, error) {
+	s, err := b.getSession(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if s.kind != protocol.SessionKindAgent {
+		return nil, fmt.Errorf("deskpeer_agent_list requires an 'agent' session (current kind: %s)", s.kind)
+	}
+	ch := make(chan *protocol.AgentCatalog, 1)
+	s.agentMu.Lock()
+	if s.agentCatalog != nil {
+		cat := *s.agentCatalog
+		s.agentMu.Unlock()
+		return map[string]any{"catalog": cat}, nil
+	}
+	s.agentCatWaiter = append(s.agentCatWaiter, ch)
+	s.agentMu.Unlock()
+
+	_ = s.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCatalog, RequestID: "cat-" + protocol.NewID()[:8]})
+	waitCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	select {
+	case cat := <-ch:
+		return map[string]any{"catalog": cat}, nil
+	case <-s.ctx.Done():
+		return nil, errors.New("remote session disconnected while waiting for AI Agent catalog")
+	case <-waitCtx.Done():
+		return nil, errors.New("timed out waiting for remote AI Agent catalog")
+	}
+}
+
+func (b *LiveBackend) AgentRun(ctx context.Context, req AgentRunRequest) (map[string]any, error) {
+	s, err := b.getSession(req.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if s.kind != protocol.SessionKindAgent {
+		return nil, fmt.Errorf("deskpeer_agent_run requires an 'agent' session (current kind: %s)", s.kind)
+	}
+	agentID := strings.TrimSpace(req.AgentID)
+	prompt := strings.TrimSpace(req.Prompt)
+	if agentID == "" || prompt == "" {
+		return nil, errors.New("agent_id and prompt are required")
+	}
+
+	runID := "run-" + protocol.NewID()[:12]
+	col := &agentRunCollector{
+		runID:  runID,
+		doneCh: make(chan agentRunOutcome, 1),
+	}
+	s.agentMu.Lock()
+	if s.agentRunActive != nil {
+		s.agentMu.Unlock()
+		return nil, errors.New("another remote AI Agent run is already in progress on this session")
+	}
+	s.agentRunActive = col
+	s.agentMu.Unlock()
+
+	sendErr := s.sendAgentMsg(protocol.AgentMessage{
+		Type:           protocol.AgentMsgRun,
+		RequestID:      "req-" + protocol.NewID()[:8],
+		RunID:          runID,
+		AgentID:        agentID,
+		Cwd:            strings.TrimSpace(req.Cwd),
+		Prompt:         prompt,
+		Model:          strings.TrimSpace(req.Model),
+		Mode:           strings.TrimSpace(req.PermissionMode),
+		ConversationID: strings.TrimSpace(req.RemoteSessionID),
+		UseWorktree:    req.UseWorktree,
+	})
+	if sendErr != nil {
+		s.agentMu.Lock()
+		if s.agentRunActive == col {
+			s.agentRunActive = nil
+		}
+		s.agentMu.Unlock()
+		return nil, sendErr
+	}
+
+	timeout := time.Duration(req.TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 180 * time.Second
+	} else if timeout > 600*time.Second {
+		timeout = 600 * time.Second
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	select {
+	case out := <-col.doneCh:
+		if out.errMsg != "" {
+			return nil, errors.New(out.errMsg)
+		}
+		return map[string]any{
+			"ok":                true,
+			"run_id":            runID,
+			"agent_id":          agentID,
+			"remote_session_id": out.remoteSessionID,
+			"exit_code":         out.exitCode,
+			"output":            out.text,
+			"thinking":          truncateText(out.thinking, 2000),
+			"tools":             out.tools,
+		}, nil
+	case <-s.ctx.Done():
+		s.agentMu.Lock()
+		if s.agentRunActive == col {
+			s.agentRunActive = nil
+		}
+		s.agentMu.Unlock()
+		return nil, errors.New("remote session disconnected during AI Agent execution")
+	case <-runCtx.Done():
+		_ = s.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: runID})
+		s.agentMu.Lock()
+		if s.agentRunActive == col {
+			s.agentRunActive = nil
+		}
+		partial := col.text.String()
+		s.agentMu.Unlock()
+		return map[string]any{
+			"ok":             false,
+			"timed_out":      true,
+			"run_id":         runID,
+			"partial_output": partial,
+		}, nil
+	}
+}
+
+func normalizeButton(btn string) string {
+	switch strings.ToLower(strings.TrimSpace(btn)) {
+	case "right", "secondary":
+		return "right"
+	case "middle", "wheel":
+		return "middle"
+	default:
+		return "left"
+	}
+}
+
+func normalizeKeyList(keys []string) []string {
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if n := normalizeKeyName(k); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func normalizeKeyName(raw string) string {
+	k := strings.ToLower(strings.TrimSpace(raw))
+	switch k {
+	case "control", "ctrl", "lctrl", "rctrl":
+		return "ctrl"
+	case "shift", "lshift", "rshift":
+		return "shift"
+	case "alt", "option", "opt", "lalt", "ralt":
+		return "alt"
+	case "meta", "win", "windows", "super", "cmd", "command", "gui":
+		return "meta"
+	case "return", "enter":
+		return "enter"
+	case "esc", "escape":
+		return "escape"
+	case "spacebar", "space", " ":
+		return "space"
+	case "bs", "backspace":
+		return "backspace"
+	case "del", "delete":
+		return "delete"
+	case "ins", "insert":
+		return "insert"
+	case "pgup", "pageup", "page_up":
+		return "pageup"
+	case "pgdn", "pagedown", "page_down":
+		return "pagedown"
+	case "arrowup", "up":
+		return "up"
+	case "arrowdown", "down":
+		return "down"
+	case "arrowleft", "left":
+		return "left"
+	case "arrowright", "right":
+		return "right"
+	default:
+		return k
+	}
+}
+
+func parseKeyCombo(combo, key string, modifiers []string) (string, []string, error) {
+	if strings.TrimSpace(combo) != "" {
+		parts := strings.Split(combo, "+")
+		var mods []string
+		var mainKey string
+		for i, p := range parts {
+			n := normalizeKeyName(p)
+			if n == "" {
+				continue
+			}
+			if i < len(parts)-1 && (n == "ctrl" || n == "shift" || n == "alt" || n == "meta") {
+				mods = append(mods, n)
+			} else {
+				mainKey = n
+			}
+		}
+		if mainKey == "" {
+			return "", nil, fmt.Errorf("invalid key combo %q", combo)
+		}
+		return mainKey, mods, nil
+	}
+	mainKey := normalizeKeyName(key)
+	if mainKey == "" {
+		return "", nil, errors.New("key or combo is required")
+	}
+	return mainKey, normalizeKeyList(modifiers), nil
+}
+
+var keyNameToHID = map[string]uint32{
+	"enter": 0x28, "escape": 0x29, "backspace": 0x2a, "tab": 0x2b, "space": 0x2c,
+	"-": 0x2d, "=": 0x2e, "[": 0x2f, "]": 0x30, "\\": 0x31, ";": 0x33, "'": 0x34, "`": 0x35,
+	",": 0x36, ".": 0x37, "/": 0x38,
+	"f1": 0x3a, "f2": 0x3b, "f3": 0x3c, "f4": 0x3d, "f5": 0x3e, "f6": 0x3f,
+	"f7": 0x40, "f8": 0x41, "f9": 0x42, "f10": 0x43, "f11": 0x44, "f12": 0x45,
+	"insert": 0x49, "home": 0x4a, "pageup": 0x4b, "delete": 0x4c, "end": 0x4d, "pagedown": 0x4e,
+	"right": 0x4f, "left": 0x50, "down": 0x51, "up": 0x52,
+	"ctrl": 0xe0, "shift": 0xe1, "alt": 0xe2, "meta": 0xe3,
+}
+
+func keyEvent(action, key string) input.Event {
+	key = normalizeKeyName(key)
+	var hid uint32
+	if code, ok := keyNameToHID[key]; ok {
+		hid = code
+	} else if len([]rune(key)) == 1 {
+		r := []rune(key)[0]
+		if r >= 'a' && r <= 'z' {
+			hid = 0x04 + uint32(r-'a')
+		} else if r >= '1' && r <= '9' {
+			hid = 0x1e + uint32(r-'1')
+		} else if r == '0' {
+			hid = 0x27
+		}
+	}
+	return input.Event{Type: "key", Action: action, Key: key, Code: hid}
+}

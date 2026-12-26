@@ -215,6 +215,22 @@ extension DeskPeerCoreVerify {
         for code in ["not_git_repo", "file_not_found", "checkpoint_not_found", "task_limit", "no_reviewer_available"] {
             expect(AgentErrorText.localized(code: code, fallback: "RAW") != "RAW", "Cockpit error code \(code) localized")
         }
+
+        // Verify upgrade reducers (manage, git status, arena, worktrees, workspace context, session meta, markdown export)
+        cockpitSt = AgentStreamReducer.reduce(
+            state: cockpitSt,
+            message: AgentMessage(type: AgentMessage.typeManageAgentResult, ok: true, message: "OK")
+        )
+        expect(!cockpitSt.manageBusy && cockpitSt.manageStatus == "OK", "Manage result updates status")
+        cockpitSt = AgentStreamReducer.reduce(
+            state: cockpitSt,
+            message: AgentMessage(
+                type: AgentMessage.typeWorkspaceContextResult,
+                workspaceContext: AgentWorkspaceContext(cwd: "/work/repo", isGitRepo: true, branch: "main", mcpServerNames: ["deskpeer"])
+            )
+        )
+        expect(cockpitSt.workspaceContext?.mcpServerNames == ["deskpeer"], "Workspace context reducer stores MCP server names")
+        expect(AgentTranscriptFormatter.markdown(from: cockpitSt).contains("# DeskPeer AI Agent Transcript"), "Markdown exporter emits transcript header")
     }
 
     static func verifyUpdateMirrorPolicy() async throws {

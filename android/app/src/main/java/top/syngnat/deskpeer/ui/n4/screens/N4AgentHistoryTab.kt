@@ -17,8 +17,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -75,6 +78,8 @@ internal fun N4HistoryListTab(
     activeConversationId: String,
     onNewChat: () -> Unit,
     onOpen: (AgentHistoryItem) -> Unit,
+    onTogglePin: (AgentHistoryItem) -> Unit = {},
+    onDeleteSession: (AgentHistoryItem) -> Unit = {},
 ) {
     val n4 = LocalN4Palette.current
     var scopeIdx by rememberSaveable(selectedAgentId) { mutableIntStateOf(0) }
@@ -268,6 +273,14 @@ internal fun N4HistoryListTab(
                                 backgroundColor = originBg,
                                 dot = false,
                             )
+                            if (item.pinned) {
+                                DesignStatusPill(
+                                    text = stringResource(R.string.agent_session_pinned_badge),
+                                    foregroundColor = n4.warning,
+                                    backgroundColor = n4.warningSoft,
+                                    dot = false,
+                                )
+                            }
                             if (item.archived) {
                                 DesignStatusPill(
                                     text = stringResource(R.string.agent_history_filter_archived),
@@ -325,6 +338,22 @@ internal fun N4HistoryListTab(
                     }
                     if (isActive) {
                         Icon(Icons.Outlined.Check, contentDescription = null, tint = n4.focusRing, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = { onTogglePin(item) }, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            imageVector = Icons.Outlined.PushPin,
+                            contentDescription = stringResource(if (item.pinned) R.string.agent_session_unpin else R.string.agent_session_pin),
+                            tint = if (item.pinned) n4.warning else n4.textMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    IconButton(onClick = { onDeleteSession(item) }, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = stringResource(R.string.agent_session_delete),
+                            tint = n4.danger,
+                            modifier = Modifier.size(16.dp),
+                        )
                     }
                 }
             }

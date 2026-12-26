@@ -117,7 +117,7 @@ func ValidateReasoningEffort(kind, raw string) (string, error) {
 		case "none", "low", "medium", "high", "xhigh", "max":
 			return effort, nil
 		}
-	case KindGemini, KindCustom:
+	case KindGemini, KindOpenCode, KindCursor, KindCopilot, KindKimi, KindQwen, KindGoose, KindKiro, KindAider, KindCustom:
 		// Ignore unsupported effort silently for kinds without an effort flag,
 		// while still rejecting any unsafe/malformed token.
 		if _, ok := effortRank[effort]; ok {
@@ -268,6 +268,8 @@ func DiscoverAgentModelsForHome(
 		return discoverGrokModels(ctx, home, agent, probeAgyModelsFn)
 	case KindGemini:
 		return discoverGeminiModels(home)
+	case KindOpenCode, KindCursor, KindCopilot, KindKimi, KindQwen, KindGoose, KindKiro, KindAider:
+		return discoverExtendedModels(kind, home)
 	default:
 		return AgentModelCatalog{}
 	}

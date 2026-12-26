@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.59
+
+### 中文
+
+- **新增**：内置 MCP 服务与官方 AI 技能包，支持将 DeskPeer 一键接入主流 AI 编程助手，让 AI 通过端到端加密通道远程截屏、键鼠控制、传输文件、执行终端与跨设备委派任务。
+- **新增**：远程 AI Agent 模式扩展至 14 款主流内置智能体与通用双向协议自定义接入，新增多智能体隔离分支并行对比竞技场、运行中消息排队与即时打断转向功能。
+- **新增**：远程 AI Agent 会话内置完整代码暂存、提交与切分支面板、远端主机智能体管理、脱敏工作区上下文检视、历史会话置顶删除及对话导出能力。
+- **优化**：全平台统一更名为「远程 AI Agent」，并在桌面端设置中新增独立「AI Agent」配置页，跨桌面与移动端操作更直观一致。
+
+#### 技术细节
+
+- DeskPeer MCP Server、官方 Agent Skill 与按需屏幕快照控制通道（`internal/mcpsrv/*`、`skills/deskpeer/SKILL.md`、`internal/agentapp/control_screenshot.go`、`cmd/deskpeer/{settings_mcp*,console_windows.go,ui_n4/settings/panels_mcp_ai_agent.go}`）：新增零 UI 纯 Go JSON-RPC 2.0 stdio MCP 服务（`DeskPeer --mcp` / `deskpeer-agent mcp`，提供 21 个工具与 `deskpeer://devices`、`deskpeer://sessions`、`deskpeer://skill` 3 个资源），支持 Claude Code、OpenAI Codex、Antigravity、Cursor、Gemini CLI、OpenCode 六大客户端无损配置合并安装/卸载与 `--read-only` / `--allow-devices` 门禁；`AuthManager` 通过 `/api/v1/auth/agent-session` 派生独立 `deskpeer-mcp-session.json` 会话（遵循 `L-070` 不抢占桌面端单次刷新令牌）；`ControlScreenshotRequest/Chunk/Error` 受 `permissions.Screen` 与隐私屏保护并以 32 KiB 原始分块传输（低于 SCTP 64 KiB 上限，重组端设活跃 waiter 校验与 8 MiB / 256 片安全上限）；Windows `-H=windowsgui` 交互式 `--mcp-*` 命令按需 `AttachConsole(ATTACH_PARENT_PROCESS)` 挂载父终端且不干扰管道。
+- 14 款内置 AI Agent、通用 ACP 2.0 双向引擎与全三端会话全面升级（`internal/protocol/{agent_cli.go,agent_cli_upgrade.go,datachannel.go}`、`internal/agentcli/{adapters_extended.go,interactive_acp.go,git_actions.go,git_worktree.go,workspace_context.go,session_meta.go}`、`internal/agentapp/agent_cli_{manage,git_worktree,context_meta,session,uploads}.go`、Desktop 12T+N4、Android `ProtocolModels.kt`+N4、iOS `ProtocolModels.swift`+N4）：扩展内置适配 OpenCode、Cursor、GitHub Copilot、Kimi、Qwen Code、Goose、Kiro、Aider 及自定义 `acp` 模式；新增消息排队与无竞态取消转向（Queue & Steer）、同账号可信主人远程管理主机 Agent（含 `agentPolicyMu`、`LocalSystem` 活跃用户守卫与实时吊销）、完整 Git 暂存/提交/消歧切分支、子目录白名单校验的 Git Worktree 隔离（含附件镜像与 `merge-base` 提交补丁捕获）及多 Agent 竞技场（Arena）、仅暴露服务名零密钥泄露的 `workspace_context`（`L-076`，对非信任会话屏蔽宿主 Home 目录）以及会话置顶/软删与 Markdown 导出。
+
+### English
+
+- **New**: Built-in MCP server and official AI Skill with one-click setup for major AI coding tools, enabling encrypted remote screenshots, mouse and keyboard actions, file transfer, and remote tasks.
+- **New**: Expanded Remote AI Agent mode to 14 built-in agents plus universal custom agent support, adding isolated worktree Multi-Agent Arena comparisons, message queuing, and live turn steering.
+- **New**: Added in-session staging, commit, and branch switching, remote host agent management, sanitized workspace context inspection, session pinning and deletion, and transcript export.
+- **Improved**: Renamed the remote agent mode to Remote AI Agent across Desktop, Android, and iOS, and added a dedicated AI Agent tab in Desktop Settings.
+
+#### Technical Details
+
+- DeskPeer MCP Server, Official Agent Skill & on-demand screenshot RPC (`internal/mcpsrv/*`, `skills/deskpeer/SKILL.md`, `internal/agentapp/control_screenshot.go`, `cmd/deskpeer/{settings_mcp*,console_windows.go,ui_n4/settings/panels_mcp_ai_agent.go}`): implemented a pure-Go zero-UI JSON-RPC 2.0 stdio MCP server (`DeskPeer --mcp` / `deskpeer-agent mcp`) with 21 tools and 3 resources (`deskpeer://devices`, `deskpeer://sessions`, `deskpeer://skill`), non-destructive 6-client installer/uninstaller (Claude Code, Codex, Antigravity, Cursor, Gemini CLI, OpenCode), `--read-only` / `--allow-devices` policy gates, isolated `/api/v1/auth/agent-session` token minting (`deskpeer-mcp-session.json`, preserving `L-070`), `permissions.Screen`-gated 32 KiB chunked JPEG snapshot capture with 8 MiB / 256-chunk bounds, multi-line `cmd.exe`/PowerShell sentinel wrapping, and Windows `-H=windowsgui` parent-console attachment for interactive CLI flags.
+- 14 Built-in AI Agents, Universal ACP 2.0 engine & 3-client session upgrades (`internal/protocol/{agent_cli.go,agent_cli_upgrade.go,datachannel.go}`, `internal/agentcli/{adapters_extended.go,interactive_acp.go,git_actions.go,git_worktree.go,workspace_context.go,session_meta.go}`, `internal/agentapp/agent_cli_{manage,git_worktree,context_meta,session,uploads}.go`, Desktop 12T+N4, Android Compose, iOS SwiftUI): added built-in adapters for OpenCode, Cursor, Copilot, Kimi, Qwen, Goose, Kiro, and Aider plus custom `acp` mode; implemented race-free Queue & Steer, owner-gated remote host agent management (`canManageAgentRoots` + `agentPolicyMu` + live workload revocation), Git stage/commit/disambiguated branch checkout, `AllowedRoots`-validated Git worktree isolation with staged attachment mirroring, `merge-base` committed-diff capture, and Multi-Agent Arena, secret-free Workspace Context Inspector (`L-076` with owner-home isolation), session pin/soft-delete metadata, and Markdown transcript export.
+
 ## 0.1.58
 
 ### 中文

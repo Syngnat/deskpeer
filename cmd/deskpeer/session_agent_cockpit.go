@@ -82,6 +82,7 @@ type agentCockpitState struct {
 	hostPickerTruncated bool
 	hostPickerRoots     []protocol.AgentHostRoot
 	hostPickerEntries   []protocol.AgentHostEntry
+	upgrade             *agentUpgradeState
 }
 
 func newAgentCockpitState() *agentCockpitState {
@@ -115,6 +116,7 @@ func (cs *controllerSession) handleAgentCockpitCatalogLocked(cat *protocol.Agent
 	if len(cat.ActiveTasks) > 0 {
 		ck.tasks = append([]protocol.AgentTaskSummary(nil), cat.ActiveTasks...)
 	}
+	cs.handleAgentUpgradeCatalogLocked(cat)
 }
 
 func (cs *controllerSession) handleAgentCockpitMessage(msg protocol.AgentMessage) bool {
@@ -152,7 +154,7 @@ func (cs *controllerSession) handleAgentCockpitMessage(msg protocol.AgentMessage
 	case protocol.AgentMsgHostBrowseResult:
 		cs.handleHostBrowseResult(msg)
 	default:
-		return false
+		return cs.handleAgentUpgradeMessage(msg)
 	}
 	return true
 }
@@ -655,6 +657,9 @@ func (cs *controllerSession) handleAgentCockpitErrorLocked(msg protocol.AgentMes
 			return false, nil
 		}
 	}
+	if cs.handleAgentUpgradeErrorLocked(msg, errText) {
+		return true, nil
+	}
 	return false, nil
 }
 
@@ -671,7 +676,7 @@ func localizeCockpitError(code, fallback string) string {
 	case "snapshot_unavailable":
 		return tr("Host screen snapshot is unavailable right now.")
 	case "no_reviewer_available":
-		return tr("No other enabled Agent CLI is available for cross-review.")
+		return tr("No other enabled AI Agent is available for cross-review.")
 	case "task_limit":
 		return tr("Maximum concurrent background tasks reached.")
 	case "browse_failed":

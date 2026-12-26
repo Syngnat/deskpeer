@@ -76,7 +76,7 @@ func Test12TMyDevicesOmitsImmediateConnectAndFourModes(t *testing.T) {
 	tt := ui.NewTesterWith(a.view, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	for _, forbidden := range []string{
 		tr("Remote Desktop"),
-		tr("Agent CLI"),
+		tr("AI Agent"),
 		tr("Remote Shell"),
 		tr("File Transfer"),
 		tr("Connect Desktop"),

@@ -86,7 +86,7 @@ func renderAgentHistoryDrawer(c *ui.Context, tok styles.Tokens, ag uibridge.Agen
 		})
 
 		if ag.ErrorText != "" {
-			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI error"), ag.ErrorText, styles.ToneDanger, nil)
+			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("AI Agent error"), ag.ErrorText, styles.ToneDanger, nil)
 		}
 
 		ui.Scroll(c).Key("n4-hist-list-scroll").WidthPercent(100).Grow(1).MinHeight(0).
@@ -181,7 +181,7 @@ func renderAgentHistoryEmpty(
 			})
 			return
 		}
-		ui.Text(c, act.Translate("No recent Agent CLI conversations on this host yet.")).FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
+		ui.Text(c, act.Translate("No recent AI Agent conversations on this host yet.")).FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
 	})
 }
 
@@ -209,16 +209,30 @@ func renderAgentHistoryRow(
 	}
 
 	ui.Box(c).Key("hist-" + h.AgentID + "-" + h.ConversationID).WidthPercent(100).Children(func() {
+		uAct := aAct.Cockpit.Upgrade
 		kit.ListRow(c, tok, title, active, func() {
 			aAct.SelectHistory(h.AgentID, h.ConversationID)
 		}, func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, title).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
+					if h.Pinned {
+						kit.StatusPill(c, tok, act.Translate("Pinned"), styles.ToneAccent, false)
+					}
 					if h.Archived {
 						kit.StatusPill(c, tok, act.Translate("Archived"), styles.ToneNeutral, false)
 					}
 					kit.StatusPill(c, tok, originLabel, originTone, false)
+					pinIcon := icons.Star
+					if h.Pinned {
+						pinIcon = icons.StarFilled
+					}
+					kit.IconKeycap(c, tok, pinIcon, act.Translate("Pin session"), 22, true, h.Pinned, false, func() {
+						uAct.TogglePinSession(h.AgentID, h.ConversationID, !h.Pinned)
+					})
+					kit.IconKeycap(c, tok, icons.Trash, act.Translate("Delete"), 22, true, false, false, func() {
+						uAct.DeleteSession(h.AgentID, h.ConversationID)
+					})
 				})
 				meta := uibridge.ShortPathLabel(h.Cwd)
 				if h.UpdatedLabel != "" {

@@ -412,6 +412,45 @@ func (s *liveSession) lookupStagedAttachment(id, realCwd string) (agentcli.Stage
 	return entry.att, true
 }
 
+func (s *liveSession) mirrorAttachmentsIntoWorktree(src []agentcli.StagedAttachment, targetCwd string) ([]agentcli.StagedAttachment, error) {
+	if len(src) == 0 || strings.TrimSpace(targetCwd) == "" {
+		return src, nil
+	}
+	attDir := filepath.Join(targetCwd, agentcli.AttachmentsDirName)
+	out := make([]agentcli.StagedAttachment, 0, len(src))
+	if err := agentcli.WithActiveConsoleUserFS(func() error {
+		if err := ensureSafeAttachmentsDir(targetCwd, attDir); err != nil {
+			return err
+		}
+		for _, att := range src {
+			raw, rErr := os.ReadFile(att.AbsPath)
+			if rErr != nil {
+				return fmt.Errorf("read staged attachment %q: %w", att.Name, rErr)
+			}
+			diskName := filepath.Base(att.AbsPath)
+			dstAbs := filepath.Join(attDir, diskName)
+			if err := winlock.RejectReparsePointPath(dstAbs); err != nil {
+				return err
+			}
+			if wErr := os.WriteFile(dstAbs, raw, 0o600); wErr != nil {
+				return wErr
+			}
+			cp := att
+			cp.AbsPath = dstAbs
+			cp.RelPath = filepath.ToSlash(filepath.Join(agentcli.AttachmentsDirName, diskName))
+			out = append(out, cp)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	store := s.ensureAgentUploads()
+	store.mu.Lock()
+	store.dirsTouched[attDir] = struct{}{}
+	store.mu.Unlock()
+	return out, nil
+}
+
 func (s *liveSession) stageGeneratedAttachment(realCwd, attID, fileName, mimeType string, raw []byte) (agentcli.StagedAttachment, error) {
 	safeName := agentcli.SanitizeAttachmentName(fileName)
 	diskName := shortUploadPrefix(attID) + "_" + safeName

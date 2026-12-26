@@ -63,7 +63,7 @@ func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) se
 	} else if cs.isShellMode() || cs.isHeadlessMode() {
 		out.TargetName = tr("Remote Shell")
 	} else if cs.isAgentMode() {
-		out.TargetName = tr("Agent CLI")
+		out.TargetName = tr("AI Agent")
 	}
 	if cs.forceRelay || cs.videoRelayActive.Load() {
 		out.ForceRelay = true
@@ -127,7 +127,7 @@ func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) se
 func sessionReadyDetailForMode(cs *controllerSession) string {
 	switch {
 	case cs.isAgentMode():
-		return tr("Encrypted channel is ready. Loading remote Agent CLI workspace…")
+		return tr("Encrypted channel is ready. Loading remote AI Agent workspace…")
 	case cs.isShellMode() || cs.isHeadlessMode():
 		return tr("Encrypted channel is ready. Starting remote shell…")
 	case cs.isFilesMode():
@@ -140,7 +140,7 @@ func sessionReadyDetailForMode(cs *controllerSession) string {
 func sessionEstablishingDetailForMode(cs *controllerSession) string {
 	switch {
 	case cs.isAgentMode():
-		return tr("Establishing encrypted Agent CLI session…")
+		return tr("Establishing encrypted AI Agent session…")
 	case cs.isShellMode() || cs.isHeadlessMode():
 		return tr("Establishing encrypted Remote Shell session…")
 	case cs.isFilesMode():
@@ -153,7 +153,7 @@ func sessionEstablishingDetailForMode(cs *controllerSession) string {
 func sessionNegotiatingDetailForMode(cs *controllerSession) string {
 	switch {
 	case cs.isAgentMode():
-		return tr("Negotiating peer-to-peer path and encrypted Agent CLI channel…")
+		return tr("Negotiating peer-to-peer path and encrypted AI Agent channel…")
 	case cs.isShellMode() || cs.isHeadlessMode():
 		return tr("Negotiating peer-to-peer path and encrypted Remote Shell channel…")
 	case cs.isFilesMode():
@@ -173,7 +173,7 @@ func buildModeAwareConnectingStage(cs *controllerSession, rawStatus string) (tit
 		case cs.isShellMode() || cs.isHeadlessMode():
 			return tr("Connecting Remote Shell…"), sessionNegotiatingDetailForMode(cs), tone, true
 		case cs.isAgentMode():
-			return tr("Connecting Agent CLI…"), sessionNegotiatingDetailForMode(cs), tone, true
+			return tr("Connecting AI Agent…"), sessionNegotiatingDetailForMode(cs), tone, true
 		default:
 			return tr("Negotiating…"), sessionNegotiatingDetailForMode(cs), tone, true
 		}
@@ -184,7 +184,7 @@ func buildModeAwareConnectingStage(cs *controllerSession, rawStatus string) (tit
 		case cs.isShellMode() || cs.isHeadlessMode():
 			return tr("Waiting for remote approval…"), tr("Confirm the Remote Shell request on the remote computer. The terminal will start automatically once approved."), tone, true
 		case cs.isAgentMode():
-			return tr("Waiting for remote approval…"), tr("Confirm the Agent CLI request on the remote computer. The workspace will load automatically once approved."), tone, true
+			return tr("Waiting for remote approval…"), tr("Confirm the AI Agent request on the remote computer. The workspace will load automatically once approved."), tone, true
 		default:
 			return tr("Waiting for remote approval…"), tr("Confirm the request on the remote computer. The screen will appear automatically once approved."), tone, true
 		}
@@ -195,7 +195,7 @@ func buildModeAwareConnectingStage(cs *controllerSession, rawStatus string) (tit
 		case cs.isShellMode() || cs.isHeadlessMode():
 			return tr("Negotiating unattended access…"), tr("Verifying encrypted unattended PIN and starting Remote Shell…"), tone, true
 		case cs.isAgentMode():
-			return tr("Negotiating unattended access…"), tr("Verifying encrypted unattended PIN and starting Agent CLI…"), tone, true
+			return tr("Negotiating unattended access…"), tr("Verifying encrypted unattended PIN and starting AI Agent…"), tone, true
 		default:
 			return tr("Negotiating unattended access…"), tr("Verifying encrypted unattended PIN and establishing the session…"), tone, true
 		}
@@ -206,7 +206,7 @@ func buildModeAwareConnectingStage(cs *controllerSession, rawStatus string) (tit
 		case cs.isShellMode() || cs.isHeadlessMode():
 			return tr("Connecting directly…"), tr("Trusted same-account session detected. Opening Remote Shell without manual approval…"), tone, true
 		case cs.isAgentMode():
-			return tr("Connecting directly…"), tr("Trusted same-account session detected. Opening Agent CLI without manual approval…"), tone, true
+			return tr("Connecting directly…"), tr("Trusted same-account session detected. Opening AI Agent without manual approval…"), tone, true
 		default:
 			return tr("Connecting directly…"), tr("Trusted same-account session detected. Connecting without manual approval…"), tone, true
 		}
@@ -217,7 +217,7 @@ func buildModeAwareConnectingStage(cs *controllerSession, rawStatus string) (tit
 		case cs.isShellMode() || cs.isHeadlessMode():
 			return tr("Request accepted"), tr("Building encrypted Remote Shell channel…"), tone, true
 		case cs.isAgentMode():
-			return tr("Request accepted"), tr("Building encrypted Agent CLI channel…"), tone, true
+			return tr("Request accepted"), tr("Building encrypted AI Agent channel…"), tone, true
 		default:
 			return tr("Request accepted"), tr("Building encrypted WebRTC media path…"), tone, true
 		}
@@ -230,7 +230,7 @@ func buildModeAwareConnectingStage(cs *controllerSession, rawStatus string) (tit
 		case cs.isShellMode() || cs.isHeadlessMode():
 			return tr("Connecting Remote Shell channel…"), tr("Establishing encrypted Remote Shell session…"), tone, true
 		case cs.isAgentMode():
-			return tr("Connecting Agent CLI channel…"), tr("Establishing encrypted Agent CLI session…"), tone, true
+			return tr("Connecting AI Agent channel…"), tr("Establishing encrypted AI Agent session…"), tone, true
 		default:
 			return tr("Connecting media…"), tr("Establishing encrypted media stream…"), tone, true
 		}
@@ -241,7 +241,7 @@ func buildModeAwareConnectingStage(cs *controllerSession, rawStatus string) (tit
 		case cs.isShellMode() || cs.isHeadlessMode():
 			return tr("Connected — starting remote shell…"), sessionReadyDetailForMode(cs), badgeSuccess, true
 		case cs.isAgentMode():
-			return tr("Connected — loading Agent CLI…"), sessionReadyDetailForMode(cs), badgeSuccess, true
+			return tr("Connected — loading AI Agent…"), sessionReadyDetailForMode(cs), badgeSuccess, true
 		default:
 			return tr("Connected — waiting for first video frame…"), sessionReadyDetailForMode(cs), badgeSuccess, true
 		}

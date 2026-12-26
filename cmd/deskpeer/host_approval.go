@@ -85,7 +85,7 @@ func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 	isPF := a.hostApproval.IsPortForward()
 	dialogLabel := tr("Remote control request")
 	if isAgent {
-		dialogLabel = tr("Remote Agent CLI request")
+		dialogLabel = tr("Remote AI Agent request")
 	} else if isShell {
 		dialogLabel = tr("Remote Shell request")
 	} else if isFiles {
@@ -160,8 +160,8 @@ func approvalBrandPanel(c *ui.Context, _ palette, isAgent, isShell, isFiles, isP
 			ui.Column(c).Gap(7).Children(func() {
 				ui.Text(c, tr("ZERO-TRUST ENCLAVE")).FontSize(9).FontWeight(700).LetterSpacing(1.4).TextColor(rose)
 				if isAgent {
-					tText(c, "Remote Agent CLI request").FontSize(22).FontWeight(700).LineHeight(1.22).TextColor(textPrimary)
-					tText(c, "Another device wants to run whitelisted AI CLIs in your allowed workspaces.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
+					tText(c, "Remote AI Agent request").FontSize(22).FontWeight(700).LineHeight(1.22).TextColor(textPrimary)
+					tText(c, "Another device wants to run whitelisted AI Agents in your allowed workspaces.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
 				} else if isShell {
 					tText(c, "Remote Shell request (video-free command line)").FontSize(20).FontWeight(700).LineHeight(1.25).TextColor(textPrimary)
 					tText(c, "Another device wants to open an interactive command-line shell on this PC without screen sharing.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
@@ -261,7 +261,7 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, submitting, isAgent,
 
 			ui.Box(c).Height(12).Shrink(0)
 			if isAgent {
-				tText(c, "Allow this device to run Agent CLIs?").FontSize(18).FontWeight(700).TextColor(p.Text)
+				tText(c, "Allow this device to run AI Agents?").FontSize(18).FontWeight(700).TextColor(p.Text)
 				ui.Box(c).Height(10).Shrink(0)
 				ui.Column(c).
 					WidthPercent(100).
@@ -271,8 +271,8 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, submitting, isAgent,
 					Border(1, p.AccentSoftBorder).
 					Radius(12).
 					Children(func() {
-						tText(c, "Remote Agent CLI scope").FontSize(12).FontWeight(700).TextColor(p.Accent)
-						tText(c, "Whitelisted AI CLIs in allowed workspaces · No screen/input/shell").FontSize(11.5).LineHeight(1.45).TextColor(p.Text)
+						tText(c, "Remote AI Agent scope").FontSize(12).FontWeight(700).TextColor(p.Accent)
+						tText(c, "Whitelisted AI Agents in allowed workspaces · No screen/input/shell").FontSize(11.5).LineHeight(1.45).TextColor(p.Text)
 					})
 			} else if isShell {
 				tText(c, "Allow this device to open a Remote Shell?").FontSize(18).FontWeight(700).TextColor(p.Text)
@@ -354,7 +354,7 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, submitting, isAgent,
 				}).Height(36)
 				ui.Box(c).Grow(1)
 				if isAgent {
-					primaryButton(c, p, "Allow Agent CLI", arrowRightSVG, submitting, func() {
+					primaryButton(c, p, "Allow AI Agent", arrowRightSVG, submitting, func() {
 						a.decideHostApproval(true)
 					}).Height(36)
 				} else if isShell {

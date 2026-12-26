@@ -28,7 +28,7 @@ func RenderApprovalModal(c *ui.Context, tok styles.Tokens, st uibridge.HostState
 	isPF := st.ApprovalPortForward()
 	modalLabel := act.Translate("Remote control request")
 	if isAgent {
-		modalLabel = act.Translate("Remote Agent CLI request")
+		modalLabel = act.Translate("Remote AI Agent request")
 	} else if isShell {
 		modalLabel = act.Translate("Remote Shell request")
 	} else if isFiles {
@@ -55,8 +55,8 @@ func renderApprovalBrandSidebar(c *ui.Context, tok styles.Tokens, act uibridge.A
 			ui.Text(c, "DeskPeer").FontSize(styles.TextMD).FontWeight(700).TextColor(tok.ColorStageText)
 		})
 		if isAgent {
-			ui.Text(c, act.Translate("Remote Agent CLI request")).FontSize(styles.TextLG).FontWeight(700).TextColor(tok.ColorStageText)
-			ui.Text(c, act.Translate("Another device wants to run whitelisted AI CLIs in your allowed workspaces.")).
+			ui.Text(c, act.Translate("Remote AI Agent request")).FontSize(styles.TextLG).FontWeight(700).TextColor(tok.ColorStageText)
+			ui.Text(c, act.Translate("Another device wants to run whitelisted AI Agents in your allowed workspaces.")).
 				FontSize(styles.TextSM).TextColor(tok.ColorStageMuted).LineHeight(1.45)
 		} else if isShell {
 			ui.Text(c, act.Translate("Remote Shell request (video-free command line)")).FontSize(styles.TextLG).FontWeight(700).TextColor(tok.ColorStageText)
@@ -104,7 +104,7 @@ func renderApprovalDecisionPanel(c *ui.Context, tok styles.Tokens, st uibridge.H
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
 			heading := act.Translate("Allow this device to control your PC?")
 			if isAgent {
-				heading = act.Translate("Allow this device to run Agent CLIs?")
+				heading = act.Translate("Allow this device to run AI Agents?")
 			} else if isShell {
 				heading = act.Translate("Allow this device to open a Remote Shell?")
 			} else if isFiles {
@@ -163,8 +163,8 @@ func renderApprovalDecisionPanel(c *ui.Context, tok styles.Tokens, st uibridge.H
 func renderApprovalScopeBody(c *ui.Context, tok styles.Tokens, st uibridge.HostState, act uibridge.Actions, isAgent, isShell, isFiles, isPF, reduceMotion bool) {
 	if isAgent {
 		kit.Banner(c, tok, icons.Shield,
-			act.Translate("Remote Agent CLI scope"),
-			act.Translate("Whitelisted AI CLIs in allowed workspaces · No screen/input/shell"),
+			act.Translate("Remote AI Agent scope"),
+			act.Translate("Whitelisted AI Agents in allowed workspaces · No screen/input/shell"),
 			styles.ToneAccent, nil,
 		)
 		ui.Box(c).Grow(1)
@@ -239,7 +239,7 @@ func renderApprovalDecisionButtons(c *ui.Context, tok styles.Tokens, st uibridge
 		}, act.Host.RejectApproval)
 		ui.Box(c).Grow(1)
 		if isAgent {
-			kit.PrimaryButton(c, tok, act.Translate("Allow Agent CLI"), kit.ButtonOpts{
+			kit.PrimaryButton(c, tok, act.Translate("Allow AI Agent"), kit.ButtonOpts{
 				Icon:         icons.Check,
 				Height:       38,
 				Disabled:     st.ApprovalSubmitting,

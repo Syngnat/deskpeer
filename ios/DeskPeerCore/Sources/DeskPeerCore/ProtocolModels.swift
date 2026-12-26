@@ -66,6 +66,9 @@ public enum Wire {
     public static let controlCursorShape = "cursor.shape"
     public static let controlTextInputFocus = "input.text_focus"
     public static let controlScreenLockState = "screen.lock_state"
+    public static let controlScreenshotRequest = "screen.snapshot.request"
+    public static let controlScreenshotChunk = "screen.snapshot.chunk"
+    public static let controlScreenshotError = "screen.snapshot.error"
     public static let controlVideoStats = "video.stats"
     public static let controlLockOnDisconnect = "session.lock_on_disconnect"
     public static let errorCodeAgentCLI = "agent_cli_failed"
@@ -2237,9 +2240,18 @@ public struct ControlMessage: Codable, Sendable {
     public var permissions: Permissions?
     public var action: String?
     public var systemActions: [String]?
+    public var requestId: String?
+    public var maxWidth: Int?
+    public var quality: Int?
+    public var width: Int?
+    public var height: Int?
+    public var mimeType: String?
+    public var chunkIdx: Int?
+    public var chunkCnt: Int?
+    public var data: String?
 
     enum CodingKeys: String, CodingKey {
-        case type, monitors, enabled, locked, video, transport, relay, codec, codecs, message, code, sent, total, permissions, action
+        case type, monitors, enabled, locked, video, transport, relay, codec, codecs, message, code, sent, total, permissions, action, quality, width, height, data
         case monitorId = "monitor_id"
         case videoCaps = "video_caps"
         case hostVideoStats = "host_video_stats"
@@ -2254,6 +2266,11 @@ public struct ControlMessage: Codable, Sendable {
         case clipboardFiles = "clipboard_files"
         case cursor
         case systemActions = "system_actions"
+        case requestId = "request_id"
+        case maxWidth = "max_width"
+        case mimeType = "mime_type"
+        case chunkIdx = "chunk_idx"
+        case chunkCnt = "chunk_cnt"
     }
 
     public init(
@@ -2285,7 +2302,16 @@ public struct ControlMessage: Codable, Sendable {
         clipboardBatchId: String? = nil,
         clipboardHash: String? = nil,
         clipboardFiles: [ClipboardFileMeta]? = nil,
-        cursor: String? = nil
+        cursor: String? = nil,
+        requestId: String? = nil,
+        maxWidth: Int? = nil,
+        quality: Int? = nil,
+        width: Int? = nil,
+        height: Int? = nil,
+        mimeType: String? = nil,
+        chunkIdx: Int? = nil,
+        chunkCnt: Int? = nil,
+        data: String? = nil
     ) {
         self.type = type
         self.monitors = monitors
@@ -2316,6 +2342,15 @@ public struct ControlMessage: Codable, Sendable {
         self.action = action
         self.systemActions = systemActions
         self.cursor = cursor
+        self.requestId = requestId
+        self.maxWidth = maxWidth
+        self.quality = quality
+        self.width = width
+        self.height = height
+        self.mimeType = mimeType
+        self.chunkIdx = chunkIdx
+        self.chunkCnt = chunkCnt
+        self.data = data
     }
 
     public init(from decoder: Decoder) throws {
@@ -2349,6 +2384,15 @@ public struct ControlMessage: Codable, Sendable {
         action = try c.decodeIfPresent(String.self, forKey: .action)
         systemActions = try c.decodeIfPresent([String].self, forKey: .systemActions)
         cursor = try c.decodeIfPresent(String.self, forKey: .cursor)
+        requestId = try c.decodeIfPresent(String.self, forKey: .requestId)
+        maxWidth = try c.decodeIfPresent(Int.self, forKey: .maxWidth)
+        quality = try c.decodeIfPresent(Int.self, forKey: .quality)
+        width = try c.decodeIfPresent(Int.self, forKey: .width)
+        height = try c.decodeIfPresent(Int.self, forKey: .height)
+        mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType)
+        chunkIdx = try c.decodeIfPresent(Int.self, forKey: .chunkIdx)
+        chunkCnt = try c.decodeIfPresent(Int.self, forKey: .chunkCnt)
+        data = try c.decodeIfPresent(String.self, forKey: .data)
     }
 }
 
@@ -2686,6 +2730,16 @@ public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
     public var statusReason: String
     public var supportsStream: Bool
     public var supportsPty: Bool
+    public var supportsAcp: Bool
+    public var supportsImages: Bool
+    public var installHint: String
+    public var custom: Bool
+    public var customMode: String
+    public var binaryPath: String
+    public var promptArgs: [String]
+    public var ptyArgs: [String]
+    public var acpArgs: [String]
+    public var extraArgs: [String]
     public var modes: [String]
     public var defaultMode: String
     public var models: [AgentModelOption]
@@ -2772,10 +2826,19 @@ public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, kind, version, available, disabled, modes, models
+        case id, name, kind, version, available, disabled, modes, models, custom
         case statusReason = "status_reason"
         case supportsStream = "supports_stream"
         case supportsPty = "supports_pty"
+        case supportsAcp = "supports_acp"
+        case supportsImages = "supports_images"
+        case installHint = "install_hint"
+        case customMode = "custom_mode"
+        case binaryPath = "binary_path"
+        case promptArgs = "prompt_args"
+        case ptyArgs = "pty_args"
+        case acpArgs = "acp_args"
+        case extraArgs = "extra_args"
         case defaultMode = "default_mode"
         case defaultModel = "default_model"
         case reasoningEfforts = "reasoning_efforts"
@@ -2793,6 +2856,16 @@ public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
         statusReason: String = "",
         supportsStream: Bool = false,
         supportsPty: Bool = false,
+        supportsAcp: Bool = false,
+        supportsImages: Bool = false,
+        installHint: String = "",
+        custom: Bool = false,
+        customMode: String = "",
+        binaryPath: String = "",
+        promptArgs: [String] = [],
+        ptyArgs: [String] = [],
+        acpArgs: [String] = [],
+        extraArgs: [String] = [],
         modes: [String] = [],
         defaultMode: String = "",
         models: [AgentModelOption] = [],
@@ -2810,6 +2883,16 @@ public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
         self.statusReason = statusReason
         self.supportsStream = supportsStream
         self.supportsPty = supportsPty
+        self.supportsAcp = supportsAcp
+        self.supportsImages = supportsImages
+        self.installHint = installHint
+        self.custom = custom
+        self.customMode = customMode
+        self.binaryPath = binaryPath
+        self.promptArgs = promptArgs
+        self.ptyArgs = ptyArgs
+        self.acpArgs = acpArgs
+        self.extraArgs = extraArgs
         self.modes = modes
         self.defaultMode = defaultMode
         self.models = models
@@ -2830,6 +2913,16 @@ public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
         statusReason = try c.decodeIfPresent(String.self, forKey: .statusReason) ?? ""
         supportsStream = try c.decodeIfPresent(Bool.self, forKey: .supportsStream) ?? false
         supportsPty = try c.decodeIfPresent(Bool.self, forKey: .supportsPty) ?? false
+        supportsAcp = try c.decodeIfPresent(Bool.self, forKey: .supportsAcp) ?? false
+        supportsImages = try c.decodeIfPresent(Bool.self, forKey: .supportsImages) ?? false
+        installHint = try c.decodeIfPresent(String.self, forKey: .installHint) ?? ""
+        custom = try c.decodeIfPresent(Bool.self, forKey: .custom) ?? false
+        customMode = try c.decodeIfPresent(String.self, forKey: .customMode) ?? ""
+        binaryPath = try c.decodeIfPresent(String.self, forKey: .binaryPath) ?? ""
+        promptArgs = try c.decodeIfPresent([String].self, forKey: .promptArgs) ?? []
+        ptyArgs = try c.decodeIfPresent([String].self, forKey: .ptyArgs) ?? []
+        acpArgs = try c.decodeIfPresent([String].self, forKey: .acpArgs) ?? []
+        extraArgs = try c.decodeIfPresent([String].self, forKey: .extraArgs) ?? []
         modes = try c.decodeIfPresent([String].self, forKey: .modes) ?? []
         defaultMode = try c.decodeIfPresent(String.self, forKey: .defaultMode) ?? ""
         models = try c.decodeIfPresent([AgentModelOption].self, forKey: .models) ?? []
@@ -2915,6 +3008,7 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
     public var source: String
     public var origin: String
     public var archived: Bool
+    public var pinned: Bool
 
     public var id: String { "\(agentId)|\(cwd)|\(conversationId)" }
 
@@ -2929,7 +3023,7 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case cwd, title, source, origin, archived
+        case cwd, title, source, origin, archived, pinned
         case agentId = "agent_id"
         case conversationId = "conversation_id"
         case updatedAt = "updated_at"
@@ -2943,7 +3037,8 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
         updatedAt: Int64 = 0,
         source: String = "",
         origin: String = "",
-        archived: Bool = false
+        archived: Bool = false,
+        pinned: Bool = false
     ) {
         self.agentId = agentId
         self.cwd = cwd
@@ -2953,6 +3048,7 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
         self.source = source
         self.origin = origin
         self.archived = archived
+        self.pinned = pinned
     }
 
     public init(from decoder: Decoder) throws {
@@ -2965,6 +3061,7 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
         source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
         origin = try c.decodeIfPresent(String.self, forKey: .origin) ?? ""
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
     }
 }
 
@@ -3025,6 +3122,339 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
     }
 }
 
+public struct AgentManagePayload: Codable, Equatable, Sendable {
+    public var agentId: String
+    public var name: String
+    public var enabled: Bool?
+    public var binaryPath: String
+    public var customMode: String
+    public var promptArgs: [String]
+    public var ptyArgs: [String]
+    public var acpArgs: [String]
+    public var defaultMode: String
+    public var defaultModel: String
+    public var extraArgs: [String]
+    public var allowExternalGuest: Bool?
+    public var policyEnabled: Bool?
+    public var rootPath: String
+
+    enum CodingKeys: String, CodingKey {
+        case name, enabled
+        case agentId = "agent_id"
+        case binaryPath = "binary_path"
+        case customMode = "custom_mode"
+        case promptArgs = "prompt_args"
+        case ptyArgs = "pty_args"
+        case acpArgs = "acp_args"
+        case defaultMode = "default_mode"
+        case defaultModel = "default_model"
+        case extraArgs = "extra_args"
+        case allowExternalGuest = "allow_external_guest"
+        case policyEnabled = "policy_enabled"
+        case rootPath = "root_path"
+    }
+
+    public init(
+        agentId: String = "",
+        name: String = "",
+        enabled: Bool? = nil,
+        binaryPath: String = "",
+        customMode: String = "",
+        promptArgs: [String] = [],
+        ptyArgs: [String] = [],
+        acpArgs: [String] = [],
+        defaultMode: String = "",
+        defaultModel: String = "",
+        extraArgs: [String] = [],
+        allowExternalGuest: Bool? = nil,
+        policyEnabled: Bool? = nil,
+        rootPath: String = ""
+    ) {
+        self.agentId = agentId
+        self.name = name
+        self.enabled = enabled
+        self.binaryPath = binaryPath
+        self.customMode = customMode
+        self.promptArgs = promptArgs
+        self.ptyArgs = ptyArgs
+        self.acpArgs = acpArgs
+        self.defaultMode = defaultMode
+        self.defaultModel = defaultModel
+        self.extraArgs = extraArgs
+        self.allowExternalGuest = allowExternalGuest
+        self.policyEnabled = policyEnabled
+        self.rootPath = rootPath
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled)
+        binaryPath = try c.decodeIfPresent(String.self, forKey: .binaryPath) ?? ""
+        customMode = try c.decodeIfPresent(String.self, forKey: .customMode) ?? ""
+        promptArgs = try c.decodeIfPresent([String].self, forKey: .promptArgs) ?? []
+        ptyArgs = try c.decodeIfPresent([String].self, forKey: .ptyArgs) ?? []
+        acpArgs = try c.decodeIfPresent([String].self, forKey: .acpArgs) ?? []
+        defaultMode = try c.decodeIfPresent(String.self, forKey: .defaultMode) ?? ""
+        defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel) ?? ""
+        extraArgs = try c.decodeIfPresent([String].self, forKey: .extraArgs) ?? []
+        allowExternalGuest = try c.decodeIfPresent(Bool.self, forKey: .allowExternalGuest)
+        policyEnabled = try c.decodeIfPresent(Bool.self, forKey: .policyEnabled)
+        rootPath = try c.decodeIfPresent(String.self, forKey: .rootPath) ?? ""
+    }
+}
+
+public struct AgentGitStatus: Codable, Equatable, Sendable {
+    public var isGitRepo: Bool
+    public var branch: String
+    public var headSha: String
+    public var branches: [String]
+    public var stagedFiles: [String]
+    public var modifiedFiles: [String]
+    public var untrackedFiles: [String]
+    public var ahead: Int
+    public var behind: Int
+    public var dirty: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case branch, branches, ahead, behind, dirty
+        case isGitRepo = "is_git_repo"
+        case headSha = "head_sha"
+        case stagedFiles = "staged_files"
+        case modifiedFiles = "modified_files"
+        case untrackedFiles = "untracked_files"
+    }
+
+    public init(
+        isGitRepo: Bool = false,
+        branch: String = "",
+        headSha: String = "",
+        branches: [String] = [],
+        stagedFiles: [String] = [],
+        modifiedFiles: [String] = [],
+        untrackedFiles: [String] = [],
+        ahead: Int = 0,
+        behind: Int = 0,
+        dirty: Bool = false
+    ) {
+        self.isGitRepo = isGitRepo
+        self.branch = branch
+        self.headSha = headSha
+        self.branches = branches
+        self.stagedFiles = stagedFiles
+        self.modifiedFiles = modifiedFiles
+        self.untrackedFiles = untrackedFiles
+        self.ahead = ahead
+        self.behind = behind
+        self.dirty = dirty
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isGitRepo = try c.decodeIfPresent(Bool.self, forKey: .isGitRepo) ?? false
+        branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? ""
+        headSha = try c.decodeIfPresent(String.self, forKey: .headSha) ?? ""
+        branches = try c.decodeIfPresent([String].self, forKey: .branches) ?? []
+        stagedFiles = try c.decodeIfPresent([String].self, forKey: .stagedFiles) ?? []
+        modifiedFiles = try c.decodeIfPresent([String].self, forKey: .modifiedFiles) ?? []
+        untrackedFiles = try c.decodeIfPresent([String].self, forKey: .untrackedFiles) ?? []
+        ahead = try c.decodeIfPresent(Int.self, forKey: .ahead) ?? 0
+        behind = try c.decodeIfPresent(Int.self, forKey: .behind) ?? 0
+        dirty = try c.decodeIfPresent(Bool.self, forKey: .dirty) ?? false
+    }
+}
+
+public struct AgentWorktreeInfo: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var path: String
+    public var branch: String
+    public var agentId: String
+    public var createdAt: Int64
+    public var changedFiles: Int
+    public var additions: Int
+    public var deletions: Int
+    public var summary: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, path, branch, additions, deletions, summary
+        case agentId = "agent_id"
+        case createdAt = "created_at"
+        case changedFiles = "changed_files"
+    }
+
+    public init(
+        id: String = "",
+        path: String = "",
+        branch: String = "",
+        agentId: String = "",
+        createdAt: Int64 = 0,
+        changedFiles: Int = 0,
+        additions: Int = 0,
+        deletions: Int = 0,
+        summary: String = ""
+    ) {
+        self.id = id
+        self.path = path
+        self.branch = branch
+        self.agentId = agentId
+        self.createdAt = createdAt
+        self.changedFiles = changedFiles
+        self.additions = additions
+        self.deletions = deletions
+        self.summary = summary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? ""
+        agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? ""
+        createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
+        changedFiles = try c.decodeIfPresent(Int.self, forKey: .changedFiles) ?? 0
+        additions = try c.decodeIfPresent(Int.self, forKey: .additions) ?? 0
+        deletions = try c.decodeIfPresent(Int.self, forKey: .deletions) ?? 0
+        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+    }
+}
+
+public struct AgentArenaEntry: Codable, Identifiable, Equatable, Sendable {
+    public var agentId: String
+    public var agentName: String
+    public var taskId: String
+    public var runId: String
+    public var worktreePath: String
+    public var branch: String
+    public var status: String
+    public var error: String
+
+    public var id: String { "\(agentId)|\(taskId)|\(runId)" }
+
+    enum CodingKeys: String, CodingKey {
+        case branch, status, error
+        case agentId = "agent_id"
+        case agentName = "agent_name"
+        case taskId = "task_id"
+        case runId = "run_id"
+        case worktreePath = "worktree_path"
+    }
+
+    public init(
+        agentId: String = "",
+        agentName: String = "",
+        taskId: String = "",
+        runId: String = "",
+        worktreePath: String = "",
+        branch: String = "",
+        status: String = "",
+        error: String = ""
+    ) {
+        self.agentId = agentId
+        self.agentName = agentName
+        self.taskId = taskId
+        self.runId = runId
+        self.worktreePath = worktreePath
+        self.branch = branch
+        self.status = status
+        self.error = error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? ""
+        agentName = try c.decodeIfPresent(String.self, forKey: .agentName) ?? ""
+        taskId = try c.decodeIfPresent(String.self, forKey: .taskId) ?? ""
+        runId = try c.decodeIfPresent(String.self, forKey: .runId) ?? ""
+        worktreePath = try c.decodeIfPresent(String.self, forKey: .worktreePath) ?? ""
+        branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
+}
+
+public struct AgentWorkspaceRuleFile: Codable, Identifiable, Equatable, Sendable {
+    public var name: String
+    public var relPath: String
+    public var size: Int64
+
+    public var id: String { relPath }
+
+    enum CodingKeys: String, CodingKey {
+        case name, size
+        case relPath = "rel_path"
+    }
+
+    public init(name: String = "", relPath: String = "", size: Int64 = 0) {
+        self.name = name
+        self.relPath = relPath
+        self.size = size
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        relPath = try c.decodeIfPresent(String.self, forKey: .relPath) ?? ""
+        size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+    }
+}
+
+public struct AgentWorkspaceContext: Codable, Equatable, Sendable {
+    public var cwd: String
+    public var isGitRepo: Bool
+    public var branch: String
+    public var headSha: String
+    public var dirty: Bool
+    public var ruleFiles: [AgentWorkspaceRuleFile]
+    public var mcpServerNames: [String]
+    public var skills: [String]
+    public var slashCommands: [AgentSlashCommandInfo]
+
+    enum CodingKeys: String, CodingKey {
+        case cwd, branch, dirty, skills
+        case isGitRepo = "is_git_repo"
+        case headSha = "head_sha"
+        case ruleFiles = "rule_files"
+        case mcpServerNames = "mcp_server_names"
+        case slashCommands = "slash_commands"
+    }
+
+    public init(
+        cwd: String = "",
+        isGitRepo: Bool = false,
+        branch: String = "",
+        headSha: String = "",
+        dirty: Bool = false,
+        ruleFiles: [AgentWorkspaceRuleFile] = [],
+        mcpServerNames: [String] = [],
+        skills: [String] = [],
+        slashCommands: [AgentSlashCommandInfo] = []
+    ) {
+        self.cwd = cwd
+        self.isGitRepo = isGitRepo
+        self.branch = branch
+        self.headSha = headSha
+        self.dirty = dirty
+        self.ruleFiles = ruleFiles
+        self.mcpServerNames = mcpServerNames
+        self.skills = skills
+        self.slashCommands = slashCommands
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        isGitRepo = try c.decodeIfPresent(Bool.self, forKey: .isGitRepo) ?? false
+        branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? ""
+        headSha = try c.decodeIfPresent(String.self, forKey: .headSha) ?? ""
+        dirty = try c.decodeIfPresent(Bool.self, forKey: .dirty) ?? false
+        ruleFiles = try c.decodeIfPresent([AgentWorkspaceRuleFile].self, forKey: .ruleFiles) ?? []
+        mcpServerNames = try c.decodeIfPresent([String].self, forKey: .mcpServerNames) ?? []
+        skills = try c.decodeIfPresent([String].self, forKey: .skills) ?? []
+        slashCommands = try c.decodeIfPresent([AgentSlashCommandInfo].self, forKey: .slashCommands) ?? []
+    }
+}
+
 public struct AgentCatalog: Codable, Equatable, Sendable {
     public var agents: [AgentDescriptor]
     public var allowedRoots: [String]
@@ -3033,6 +3463,9 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
     public var recentSessions: [AgentHistoryItem]
     public var discoveredWorkspaces: [AgentDiscoveredWorkspace]
     public var canManageRoots: Bool
+    public var canManageAgents: Bool
+    public var allowExternalGuest: Bool
+    public var agentEnabled: Bool
     public var defaultApprovalPolicy: String
     public var supportsSnapshot: Bool
     public var supportsTasks: Bool
@@ -3046,6 +3479,9 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         case recentSessions = "recent_sessions"
         case discoveredWorkspaces = "discovered_workspaces"
         case canManageRoots = "can_manage_roots"
+        case canManageAgents = "can_manage_agents"
+        case allowExternalGuest = "allow_external_guest"
+        case agentEnabled = "agent_enabled"
         case defaultApprovalPolicy = "default_approval_policy"
         case supportsSnapshot = "supports_snapshot"
         case supportsTasks = "supports_tasks"
@@ -3060,6 +3496,9 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         recentSessions: [AgentHistoryItem] = [],
         discoveredWorkspaces: [AgentDiscoveredWorkspace] = [],
         canManageRoots: Bool = false,
+        canManageAgents: Bool = false,
+        allowExternalGuest: Bool = false,
+        agentEnabled: Bool = false,
         defaultApprovalPolicy: String = "",
         supportsSnapshot: Bool = false,
         supportsTasks: Bool = false,
@@ -3072,6 +3511,9 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         self.recentSessions = recentSessions
         self.discoveredWorkspaces = discoveredWorkspaces
         self.canManageRoots = canManageRoots
+        self.canManageAgents = canManageAgents
+        self.allowExternalGuest = allowExternalGuest
+        self.agentEnabled = agentEnabled
         self.defaultApprovalPolicy = defaultApprovalPolicy
         self.supportsSnapshot = supportsSnapshot
         self.supportsTasks = supportsTasks
@@ -3087,6 +3529,9 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         recentSessions = try c.decodeIfPresent([AgentHistoryItem].self, forKey: .recentSessions) ?? []
         discoveredWorkspaces = try c.decodeIfPresent([AgentDiscoveredWorkspace].self, forKey: .discoveredWorkspaces) ?? []
         canManageRoots = try c.decodeIfPresent(Bool.self, forKey: .canManageRoots) ?? false
+        canManageAgents = try c.decodeIfPresent(Bool.self, forKey: .canManageAgents) ?? false
+        allowExternalGuest = try c.decodeIfPresent(Bool.self, forKey: .allowExternalGuest) ?? false
+        agentEnabled = try c.decodeIfPresent(Bool.self, forKey: .agentEnabled) ?? false
         defaultApprovalPolicy = try c.decodeIfPresent(String.self, forKey: .defaultApprovalPolicy) ?? ""
         supportsSnapshot = try c.decodeIfPresent(Bool.self, forKey: .supportsSnapshot) ?? false
         supportsTasks = try c.decodeIfPresent(Bool.self, forKey: .supportsTasks) ?? false
@@ -3398,6 +3843,25 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public static let typeHostBrowse = "host_browse"
     public static let typeHostBrowseResult = "host_browse_result"
     public static let typeAttachHostFile = "attach_host_file"
+    public static let typeManageAgent = "manage_agent"
+    public static let typeManageAgentResult = "manage_agent_result"
+    public static let typeGitStatus = "git_status"
+    public static let typeGitStatusResult = "git_status_result"
+    public static let typeGitStage = "git_stage"
+    public static let typeGitCommit = "git_commit"
+    public static let typeGitCheckout = "git_checkout"
+    public static let typeGitActionResult = "git_action_result"
+    public static let typeArenaRun = "arena_run"
+    public static let typeArenaResult = "arena_result"
+    public static let typeWorktreeList = "worktree_list"
+    public static let typeWorktreeListResult = "worktree_list_result"
+    public static let typeWorktreeApply = "worktree_apply"
+    public static let typeWorktreeRemove = "worktree_remove"
+    public static let typeWorktreeActionResult = "worktree_action_result"
+    public static let typeWorkspaceContext = "workspace_context"
+    public static let typeWorkspaceContextResult = "workspace_context_result"
+    public static let typeSessionMetaUpdate = "session_meta_update"
+    public static let typeSessionMetaResult = "session_meta_result"
     public static let typeError = "error"
 
     public var type: String
@@ -3468,11 +3932,29 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public var review: AgentReviewResult?
     public var restoredFiles: [String]?
     public var removedFiles: [String]?
+    public var useWorktree: Bool?
+    public var agentIds: [String]?
+    public var manageAction: String?
+    public var managePayload: AgentManagePayload?
+    public var branch: String?
+    public var createBranch: Bool?
+    public var staged: Bool?
+    public var commitMessage: String?
+    public var commitSha: String?
+    public var gitStatus: AgentGitStatus?
+    public var worktreePath: String?
+    public var worktrees: [AgentWorktreeInfo]?
+    public var arenaId: String?
+    public var arenaEntries: [AgentArenaEntry]?
+    public var workspaceContext: AgentWorkspaceContext?
+    public var pinned: Bool?
+    public var deleted: Bool?
+    public var title: String?
     public var error: String?
     public var errorCode: String?
 
     enum CodingKeys: String, CodingKey {
-        case type, cwd, prompt, mode, model, refresh, catalog, dirs, event, sessions, messages, data, cols, rows, size, offset, sha256, attachment, replay, path, query, limit, decision, answers, cancelled, ok, message, truncated, files, artifact, tasks, task, review, error
+        case type, cwd, prompt, mode, model, refresh, catalog, dirs, event, sessions, messages, data, cols, rows, size, offset, sha256, attachment, replay, path, query, limit, decision, answers, cancelled, ok, message, truncated, files, artifact, tasks, task, review, error, branch, staged, worktrees, pinned, deleted, title
         case reasoningEffort = "reasoning_effort"
         case hasMore = "has_more"
         case totalMessages = "total_messages"
@@ -3508,6 +3990,18 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         case hostEntries = "host_entries"
         case restoredFiles = "restored_files"
         case removedFiles = "removed_files"
+        case useWorktree = "use_worktree"
+        case agentIds = "agent_ids"
+        case manageAction = "manage_action"
+        case managePayload = "manage_payload"
+        case createBranch = "create_branch"
+        case commitMessage = "commit_message"
+        case commitSha = "commit_sha"
+        case gitStatus = "git_status"
+        case worktreePath = "worktree_path"
+        case arenaId = "arena_id"
+        case arenaEntries = "arena_entries"
+        case workspaceContext = "workspace_context"
         case errorCode = "error_code"
     }
 
@@ -3580,6 +4074,24 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         review: AgentReviewResult? = nil,
         restoredFiles: [String]? = nil,
         removedFiles: [String]? = nil,
+        useWorktree: Bool? = nil,
+        agentIds: [String]? = nil,
+        manageAction: String? = nil,
+        managePayload: AgentManagePayload? = nil,
+        branch: String? = nil,
+        createBranch: Bool? = nil,
+        staged: Bool? = nil,
+        commitMessage: String? = nil,
+        commitSha: String? = nil,
+        gitStatus: AgentGitStatus? = nil,
+        worktreePath: String? = nil,
+        worktrees: [AgentWorktreeInfo]? = nil,
+        arenaId: String? = nil,
+        arenaEntries: [AgentArenaEntry]? = nil,
+        workspaceContext: AgentWorkspaceContext? = nil,
+        pinned: Bool? = nil,
+        deleted: Bool? = nil,
+        title: String? = nil,
         error: String? = nil,
         errorCode: String? = nil
     ) {
@@ -3651,6 +4163,24 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         self.review = review
         self.restoredFiles = restoredFiles
         self.removedFiles = removedFiles
+        self.useWorktree = useWorktree
+        self.agentIds = agentIds
+        self.manageAction = manageAction
+        self.managePayload = managePayload
+        self.branch = branch
+        self.createBranch = createBranch
+        self.staged = staged
+        self.commitMessage = commitMessage
+        self.commitSha = commitSha
+        self.gitStatus = gitStatus
+        self.worktreePath = worktreePath
+        self.worktrees = worktrees
+        self.arenaId = arenaId
+        self.arenaEntries = arenaEntries
+        self.workspaceContext = workspaceContext
+        self.pinned = pinned
+        self.deleted = deleted
+        self.title = title
         self.error = error
         self.errorCode = errorCode
     }
@@ -3725,6 +4255,24 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         review = try c.decodeIfPresent(AgentReviewResult.self, forKey: .review)
         restoredFiles = try c.decodeIfPresent([String].self, forKey: .restoredFiles)
         removedFiles = try c.decodeIfPresent([String].self, forKey: .removedFiles)
+        useWorktree = try c.decodeIfPresent(Bool.self, forKey: .useWorktree)
+        agentIds = try c.decodeIfPresent([String].self, forKey: .agentIds)
+        manageAction = try c.decodeIfPresent(String.self, forKey: .manageAction)
+        managePayload = try c.decodeIfPresent(AgentManagePayload.self, forKey: .managePayload)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        createBranch = try c.decodeIfPresent(Bool.self, forKey: .createBranch)
+        staged = try c.decodeIfPresent(Bool.self, forKey: .staged)
+        commitMessage = try c.decodeIfPresent(String.self, forKey: .commitMessage)
+        commitSha = try c.decodeIfPresent(String.self, forKey: .commitSha)
+        gitStatus = try c.decodeIfPresent(AgentGitStatus.self, forKey: .gitStatus)
+        worktreePath = try c.decodeIfPresent(String.self, forKey: .worktreePath)
+        worktrees = try c.decodeIfPresent([AgentWorktreeInfo].self, forKey: .worktrees)
+        arenaId = try c.decodeIfPresent(String.self, forKey: .arenaId)
+        arenaEntries = try c.decodeIfPresent([AgentArenaEntry].self, forKey: .arenaEntries)
+        workspaceContext = try c.decodeIfPresent(AgentWorkspaceContext.self, forKey: .workspaceContext)
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned)
+        deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
         error = try c.decodeIfPresent(String.self, forKey: .error)
         errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
     }

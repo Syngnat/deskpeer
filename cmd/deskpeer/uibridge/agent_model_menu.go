@@ -116,9 +116,9 @@ func PopulateAgentModelEffortMenu(
 	}
 
 	m.Separator()
-	defModelTitle := tr("CLI Default")
+	defModelTitle := tr("Agent Default")
 	if strings.TrimSpace(opt.DefaultModel) != "" {
-		defModelTitle = fmt.Sprintf("%s (%s)", tr("CLI Default"), FormatSelectedAgentModelLabel(opt, opt.DefaultModel, tr))
+		defModelTitle = fmt.Sprintf("%s (%s)", tr("Agent Default"), FormatSelectedAgentModelLabel(opt, opt.DefaultModel, tr))
 	}
 	defEfforts, defDefaultEff := EffectiveAgentModelEfforts(opt, "")
 	if len(defEfforts) > 0 {
@@ -166,7 +166,7 @@ func populateEffortSubmenu(
 		}
 	}
 	sm.Separator()
-	defLbl := tr("CLI Default")
+	defLbl := tr("Agent Default")
 	if strings.TrimSpace(defEff) != "" {
 		defLbl = fmt.Sprintf("%s (%s)", tr("Default"), FormatAgentEffortLabel(defEff, tr))
 	}

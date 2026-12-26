@@ -178,11 +178,11 @@ struct N4AgentModelEffortSheet: View {
                 if lowerQuery.isEmpty {
                     let (defEfforts, defDefaultEff) = N4AgentModelLabelHelper.efforts(for: agent, modelId: "")
                     let sub = (agent?.defaultModel.isEmpty == false)
-                        ? L10n.f("跟随远程 CLI 默认（%@）", agent!.defaultModel)
-                        : L10n.t("跟随远程主机 CLI 默认配置")
+                        ? L10n.f("跟随远程默认（%@）", agent!.defaultModel)
+                        : L10n.t("跟随远程主机默认配置")
                     expandableModelRow(
                         key: "__default__",
-                        title: L10n.t("跟随 CLI 默认"),
+                        title: L10n.t("跟随 Agent 默认"),
                         monoId: "",
                         subtitle: sub,
                         selected: st.selectedModel.isEmpty,
@@ -311,7 +311,7 @@ struct N4AgentModelEffortSheet: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             let defLbl = defaultEffort.isEmpty
-                                ? L10n.t("跟随 CLI 默认")
+                                ? L10n.t("跟随 Agent 默认")
                                 : L10n.f("默认（%@）", AgentEffortLabel.localized(for: defaultEffort))
                             effortPill(label: defLbl, active: selected && st.selectedEffort.isEmpty) {
                                 onPickEffort("")

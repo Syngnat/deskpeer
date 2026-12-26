@@ -1081,6 +1081,31 @@ class SessionEngine(
     fun clearAgentReviewResult() = agentController.clearReviewResult()
     fun fixAgentReviewFindings(findings: List<top.syngnat.deskpeer.core.model.AgentReviewFinding>): Boolean =
         agentController.fixReviewFindings(findings)
+    fun enqueueAgentPrompt(prompt: String): Boolean = agentController.enqueuePrompt(prompt)
+    fun removeQueuedAgentPrompt(index: Int) = agentController.removeQueuedPrompt(index)
+    fun clearQueuedAgentPrompts() = agentController.clearQueuedPrompts()
+    fun steerAgentPrompt(prompt: String): Boolean = agentController.steerPrompt(prompt)
+    fun setAgentUseWorktree(enabled: Boolean) = agentController.setUseWorktree(enabled)
+    fun manageAgentToggle(agentId: String, enabled: Boolean): Boolean = agentController.manageToggleAgent(agentId, enabled)
+    fun manageAgentAddCustom(name: String, binaryPath: String, mode: String, argsRaw: String): Boolean =
+        agentController.manageAddCustomAgent(name, binaryPath, mode, argsRaw)
+    fun manageAgentRemoveCustom(agentId: String): Boolean = agentController.manageRemoveCustomAgent(agentId)
+    fun manageAgentSetExternalGuest(allow: Boolean): Boolean = agentController.manageSetExternalGuest(allow)
+    fun manageAgentRedetect(): Boolean = agentController.manageRedetect()
+    fun requestAgentGitStatus(): Boolean = agentController.requestGitStatus()
+    fun stageAgentGitFile(path: String, staged: Boolean): Boolean = agentController.stageGitFile(path, staged)
+    fun commitAgentGit(message: String): Boolean = agentController.commitGit(message)
+    fun checkoutAgentGitBranch(branch: String, create: Boolean): Boolean = agentController.checkoutGitBranch(branch, create)
+    fun launchAgentArena(agentIds: List<String>, prompt: String): Boolean = agentController.launchArena(agentIds, prompt)
+    fun requestAgentWorktrees(): Boolean = agentController.requestWorktrees()
+    fun applyAgentWorktree(path: String): Boolean = agentController.applyWorktree(path)
+    fun removeAgentWorktree(path: String): Boolean = agentController.removeWorktree(path)
+    fun requestAgentWorkspaceContext(): Boolean = agentController.requestWorkspaceContext()
+    fun togglePinAgentSession(item: top.syngnat.deskpeer.core.model.AgentHistoryItem): Boolean =
+        agentController.togglePinSession(item)
+    fun deleteAgentSession(item: top.syngnat.deskpeer.core.model.AgentHistoryItem): Boolean =
+        agentController.deleteSession(item)
+    fun formatAgentTranscriptMarkdown(): String = agentController.formatTranscriptMarkdown()
 
     fun close(userInitiated: Boolean = true) {
         if (!closed.compareAndSet(false, true)) return

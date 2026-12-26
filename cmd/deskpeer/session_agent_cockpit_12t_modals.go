@@ -67,6 +67,9 @@ func renderLegacyCenteredModal(c *ui.Context, p palette, width float32, onClose 
 }
 
 func (cs *controllerSession) renderLegacyAgentCockpitPanels(c *ui.Context, p palette, st uibridge.AgentSessionState) {
+	if cs.renderLegacyAgentUpgradeModals(c, p, st) {
+		return
+	}
 	ck := st.Cockpit
 	if st.DirPickerOpen {
 		renderLegacySideDrawer(c, p, 460, cs.toggleAgentDirPicker, func() {
@@ -142,6 +145,7 @@ func (cs *controllerSession) renderLegacyAgentDiffPanel(c *ui.Context, p palette
 		tText(c, "Loading diff…").FontSize(12).TextColor(p.TextMuted)
 		return
 	}
+	cs.renderLegacyAgentGitLoopBar(c, p, st)
 	if len(diff.Files) == 0 {
 		tText(c, "Working tree is clean.").FontSize(13).TextColor(p.TextMuted)
 		return
@@ -156,6 +160,22 @@ func (cs *controllerSession) renderLegacyAgentDiffPanel(c *ui.Context, p palette
 						ui.Text(c, file.Path).Font("monospace").FontSize(12).FontWeight(600).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
 						ui.Text(c, fmt.Sprintf("+%d", file.Additions)).Font("monospace").FontSize(12).TextColor(p.Success)
 						ui.Text(c, fmt.Sprintf("-%d", file.Deletions)).Font("monospace").FontSize(12).TextColor(p.Danger)
+						isStaged := false
+						if gs := st.Cockpit.Upgrade.GitStatus; gs != nil {
+							for _, sf := range gs.StagedFiles {
+								if sf == file.Path {
+									isStaged = true
+									break
+								}
+							}
+						}
+						stageLbl := tr("Stage")
+						if isStaged {
+							stageLbl = tr("Unstage")
+						}
+						legacyAgentIconButton(c, p, 0, stageLbl, agentBtnSubtle, st.Cockpit.Upgrade.GitBusy, 24, func() {
+							cs.stageAgentGitFile(file.Path, !isStaged)
+						})
 						legacyAgentIconButton(c, p, icons.RotateCcw, tr("Revert"), agentBtnSubtle, false, 24, func() { cs.revertAgentDiffFile(file.Path) })
 					})
 					if file.Binary {
@@ -297,7 +317,7 @@ func (cs *controllerSession) renderLegacyAgentHandoffPanel(c *ui.Context, p pale
 		tText(c, "Handoff to Agent").FontSize(15).FontWeight(700).TextColor(p.Text).Grow(1)
 		legacyAgentIconOnlyButton(c, p, icons.Close, tr("Close"), false, false, 28, cs.closeAgentHandoffModal)
 	})
-	tText(c, "Packages current goal, recent summary, Git diff, and errors into a target Agent CLI.").FontSize(12).TextColor(p.TextMuted).LineHeight(1.45)
+	tText(c, "Packages current goal, recent summary, Git diff, and errors into a target AI Agent.").FontSize(12).TextColor(p.TextMuted).LineHeight(1.45)
 	textInputField(c, p, &note, textInputOptions{
 		Placeholder: "Optional handoff note or instruction…", Height: 34,
 		OnChange: func() { cs.setAgentHandoffNote(note) },
@@ -315,7 +335,7 @@ func (cs *controllerSession) renderLegacyAgentHandoffPanel(c *ui.Context, p pale
 			})
 		}
 		if count == 0 {
-			tText(c, "No other enabled Agent CLIs available for handoff.").FontSize(12).TextColor(p.TextMuted)
+			tText(c, "No other enabled AI Agents available for handoff.").FontSize(12).TextColor(p.TextMuted)
 		}
 	})
 }

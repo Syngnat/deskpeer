@@ -267,3 +267,53 @@ fun normalizeApprovalPolicy(raw: String?): String = when (raw?.trim()?.lowercase
     Wire.AGENT_APPROVAL_POLICY_STRICT -> Wire.AGENT_APPROVAL_POLICY_STRICT
     else -> Wire.AGENT_APPROVAL_POLICY_BALANCED
 }
+
+fun formatAgentTranscriptMarkdown(state: AgentSessionState): String = buildString {
+    val agentName = state.selectedAgent?.name?.ifBlank { state.selectedAgentId } ?: state.selectedAgentId
+    appendLine("# DeskPeer AI Agent Transcript")
+    appendLine()
+    if (agentName.isNotBlank()) appendLine("- **Agent**: $agentName")
+    if (state.selectedCwd.isNotBlank()) appendLine("- **Workspace**: `${state.selectedCwd}`")
+    if (state.conversationId.isNotBlank()) appendLine("- **Conversation**: `${state.conversationId}`")
+    appendLine()
+    state.messages.forEach { msg ->
+        when (msg.role) {
+            AgentMessageRole.USER -> {
+                appendLine("## User")
+                appendLine()
+                appendLine(msg.text.trim())
+                appendLine()
+            }
+            AgentMessageRole.ASSISTANT -> {
+                val label = msg.agentName.ifBlank { agentName.ifBlank { "Assistant" } }
+                appendLine("## $label")
+                appendLine()
+                if (msg.thinking.isNotBlank()) {
+                    appendLine("<details><summary>Thinking</summary>")
+                    appendLine()
+                    appendLine(msg.thinking.trim())
+                    appendLine()
+                    appendLine("</details>")
+                    appendLine()
+                }
+                if (msg.text.isNotBlank()) {
+                    appendLine(msg.text.trim())
+                    appendLine()
+                }
+                if (msg.tools.isNotEmpty()) {
+                    appendLine("### Tools")
+                    msg.tools.forEach { t ->
+                        append("- **${t.name}**")
+                        if (t.summary.isNotBlank()) append(": ${t.summary}")
+                        appendLine(" (${t.status.name.lowercase()})")
+                    }
+                    appendLine()
+                }
+                if (!msg.error.isNullOrBlank()) {
+                    appendLine("> Error: ${msg.error}")
+                    appendLine()
+                }
+            }
+        }
+    }
+}.trim()

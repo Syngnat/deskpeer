@@ -60,7 +60,14 @@ const (
 	// "setting changes and input all silently dead, picture fine").
 	ControlPing  ControlType = "session.ping"
 	ControlPong  ControlType = "session.pong"
-	ControlError ControlType = "error"
+	// ControlScreenshotRequest/Chunk/Error provide on-demand JPEG snapshots
+	// over the Control DataChannel (e.g. for headless MCP AI Computer Use
+	// sessions that stop the continuous RTP video track). Strictly gated by
+	// permissions.Screen on the host.
+	ControlScreenshotRequest ControlType = "screen.snapshot.request"
+	ControlScreenshotChunk   ControlType = "screen.snapshot.chunk"
+	ControlScreenshotError   ControlType = "screen.snapshot.error"
+	ControlError             ControlType = "error"
 )
 
 const (
@@ -185,4 +192,13 @@ type ControlMessage struct {
 	Permissions      *Permissions            `json:"permissions,omitempty"`
 	Action           string                  `json:"action,omitempty"`
 	SystemActions    []string                `json:"system_actions,omitempty"`
+	RequestID        string                  `json:"request_id,omitempty"`
+	MaxWidth         int                     `json:"max_width,omitempty"`
+	Quality          int                     `json:"quality,omitempty"`
+	Width            int                     `json:"width,omitempty"`
+	Height           int                     `json:"height,omitempty"`
+	MimeType         string                  `json:"mime_type,omitempty"`
+	ChunkIdx         int                     `json:"chunk_idx,omitempty"`
+	ChunkCnt         int                     `json:"chunk_cnt,omitempty"`
+	Data             string                  `json:"data,omitempty"`
 }

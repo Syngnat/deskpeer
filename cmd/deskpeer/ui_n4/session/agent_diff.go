@@ -38,6 +38,8 @@ func renderAgentDiffDrawer(
 			kit.Banner(c, tok, icons.Info, act.Translate("Loading diff…"), "", styles.ToneNeutral, nil)
 		}
 
+		renderAgentGitLoopBar(c, tok, ag.Cockpit.Upgrade, cAct.Upgrade, act.Translate, reduceMotion)
+
 		if diff.TotalFiles > 0 {
 			kit.GrooveRow(c, tok, 8, 12, 8, styles.RadiusSM, func() {
 				summary := fmt.Sprintf(act.Translate("%d files changed (+%d / -%d)"), diff.TotalFiles, diff.TotalAdditions, diff.TotalDeletions)
@@ -82,6 +84,12 @@ func renderAgentDiffFileCard(
 			ui.Text(c, file.Path).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
 			ui.Text(c, fmt.Sprintf("+%d", file.Additions)).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorSuccess)
 			ui.Text(c, fmt.Sprintf("-%d", file.Deletions)).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorDanger)
+			kit.KeycapButton(c, tok, act.Translate("Stage"), kit.ButtonOpts{
+				Height:       22,
+				ReduceMotion: reduceMotion,
+			}, func() {
+				cAct.Upgrade.StageGitFile(file.Path, true)
+			})
 			kit.KeycapButton(c, tok, act.Translate("Preview"), kit.ButtonOpts{
 				Height:       22,
 				ReduceMotion: reduceMotion,

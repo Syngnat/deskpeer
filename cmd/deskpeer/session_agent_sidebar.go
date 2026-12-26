@@ -360,6 +360,9 @@ func (cs *controllerSession) startNewAgentChatInWorkspace(cwd string) {
 		as.dirPickerOpen = false
 	}
 	cancelRunID = as.discardActiveRunLocked()
+	if cwdChanged {
+		as.clearQueueAndSteerLocked()
+	}
 	cancelUploads = cs.clearAgentPendingAttachmentsLocked()
 	as.conversationID = ""
 	as.historyLoadReqID = ""

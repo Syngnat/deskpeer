@@ -142,7 +142,7 @@ func renderAgentHandoffModal(
 				ui.Text(c, act.Translate("Handoff to Agent")).FontSize(styles.TextMD).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1)
 				kit.IconKeycap(c, tok, icons.Close, act.Translate("Close"), 28, true, false, reduceMotion, cAct.CloseHandoffModal)
 			})
-			ui.Text(c, act.Translate("Packages current goal, recent summary, Git diff, and errors into a target Agent CLI.")).
+			ui.Text(c, act.Translate("Packages current goal, recent summary, Git diff, and errors into a target AI Agent.")).
 				FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).LineHeight(1.4)
 
 			note := ag.Cockpit.HandoffNote
@@ -173,7 +173,7 @@ func renderAgentHandoffModal(
 					})
 				}
 				if !hasTarget {
-					ui.Text(c, act.Translate("No other enabled Agent CLIs available for handoff.")).
+					ui.Text(c, act.Translate("No other enabled AI Agents available for handoff.")).
 						FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
 				}
 			})

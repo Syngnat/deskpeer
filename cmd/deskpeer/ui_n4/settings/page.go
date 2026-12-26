@@ -100,6 +100,21 @@ func renderSidebar(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act u
 					kit.SidebarNavItem(c, tok, icons.PortForward, act.Translate("Port forwarding"), pfBadge, pfTone, s.Category == 4, reduceMotion, func() {
 						act.Settings.SelectCategory(4)
 					})
+					aiBadge := "MCP"
+					aiTone := styles.ToneAccent
+					mcpInstalled := 0
+					for _, cl := range s.MCP.Clients {
+						if cl.MCPInstalled {
+							mcpInstalled++
+						}
+					}
+					if mcpInstalled > 0 {
+						aiBadge = fmt.Sprintf("%d MCP", mcpInstalled)
+						aiTone = styles.ToneSuccess
+					}
+					kit.SidebarNavItem(c, tok, icons.Cpu, act.Translate("AI Agent"), aiBadge, aiTone, s.Category == 5, reduceMotion, func() {
+						act.Settings.SelectCategory(5)
+					})
 				})
 			})
 
@@ -148,6 +163,8 @@ func renderRightPane(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act
 				renderSecurityPanel(c, tok, st, act, reduceMotion)
 			case 4:
 				renderPortForwardPanel(c, tok, st, act, reduceMotion)
+			case 5:
+				renderAIAgentPanel(c, tok, st, act, reduceMotion)
 			default:
 				renderAppearancePanel(c, tok, st, act, reduceMotion)
 			}

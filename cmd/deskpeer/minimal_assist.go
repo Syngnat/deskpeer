@@ -55,7 +55,7 @@ func (a *app) minimalAssistPage(c *ui.Context, p palette) {
 							minimalChoiceChip(c, p, "Remote desktop", a.quickConnectSessionKind == 0, func() {
 								a.quickConnectSessionKind = 0
 							})
-							minimalChoiceChip(c, p, "Agent CLI", a.quickConnectSessionKind == 1, func() {
+							minimalChoiceChip(c, p, "AI Agent", a.quickConnectSessionKind == 1, func() {
 								a.quickConnectSessionKind = 1
 							})
 							minimalChoiceChip(c, p, "Remote Shell", a.quickConnectSessionKind == 2, func() {

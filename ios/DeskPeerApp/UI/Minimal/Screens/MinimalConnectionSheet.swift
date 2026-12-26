@@ -23,7 +23,7 @@ struct MinimalConnectionSheet: View {
     private var connectTitle: String {
         switch sessionKind {
         case .files: return L10n.t("连接文件传输")
-        case .agent: return L10n.t("连接 Agent CLI")
+        case .agent: return L10n.t("连接 AI Agent")
         case .shell: return L10n.t("连接远程 Shell")
         case .desktop: return pin.isEmpty ? L10n.t("立即连接") : L10n.t("使用 PIN 直连")
         }
@@ -40,7 +40,7 @@ struct MinimalConnectionSheet: View {
     private let modes: [(kind: SessionKind, title: String, icon: String)] = [
         (.desktop, L10n.t("远程桌面"), "desktopcomputer"),
         (.files, L10n.t("文件管理"), "folder.badge.gearshape"),
-        (.agent, "Agent CLI", "sparkles"),
+        (.agent, "AI Agent", "sparkles"),
         (.shell, L10n.t("远程 Shell"), "terminal"),
     ]
 
@@ -83,7 +83,7 @@ struct MinimalConnectionSheet: View {
                 if sessionKind == .files {
                     hintRow(icon: "folder.badge.gearshape", text: L10n.t("零画面纯加密文件通道，支持双向浏览、文件夹上传下载与实时传输队列。"))
                 } else if sessionKind == .agent {
-                    hintRow(icon: "terminal", text: L10n.t("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。"))
+                    hintRow(icon: "terminal", text: L10n.t("零画面纯加密通道，仅可调用白名单 AI Agent 与允许目录。"))
                 } else if sessionKind == .shell {
                     hintRow(icon: "terminal", text: L10n.t("零画面远程命令行通道，支持切换主机 Shell 环境并收发剪贴板。"))
                 }

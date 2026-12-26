@@ -26,6 +26,11 @@ type AgentOption struct {
 	StatusReason     string
 	SupportsStream   bool
 	SupportsPty      bool
+	SupportsACP      bool
+	SupportsImages   bool
+	InstallHint      string
+	Custom           bool
+	CustomMode       string
 	Modes            []string
 	DefaultMode      string
 	Models           []AgentModelOption
@@ -58,6 +63,7 @@ type AgentHistoryOption struct {
 	Source         string // "deskpeer" or "native"
 	Origin         string // "deskpeer", "cli", or "client"
 	Archived       bool
+	Pinned         bool
 }
 
 // AgentToolCardState describes a single tool call inside an assistant turn.

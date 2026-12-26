@@ -367,7 +367,7 @@ struct N4SessionLifecycleOverlay: View {
     }
 
     private func terminalTitle(isError: Bool) -> String {
-        if chrome.agentMode { return isError ? L10n.t("Agent CLI 连接中断或未建立") : L10n.t("Agent CLI 会话已结束") }
+        if chrome.agentMode { return isError ? L10n.t("AI Agent 连接中断或未建立") : L10n.t("AI Agent 会话已结束") }
         if chrome.filesMode { return isError ? L10n.t("文件传输连接中断或未建立") : L10n.t("文件传输会话已结束") }
         if chrome.shellMode { return isError ? L10n.t("远程 Shell 连接中断或未建立") : L10n.t("远程 Shell 会话已结束") }
         return isError ? L10n.t("连接中断或未建立") : L10n.t("远程会话已结束")
@@ -376,17 +376,17 @@ struct N4SessionLifecycleOverlay: View {
     private var phaseTitle: String {
         switch chrome.phase {
         case .waitingApproval:
-            if chrome.agentMode { return L10n.t("等待对方允许 Agent CLI 接入") }
+            if chrome.agentMode { return L10n.t("等待对方允许 AI Agent 接入") }
             if chrome.filesMode { return L10n.t("等待对方允许文件传输接入") }
             if chrome.shellMode { return L10n.t("等待对方允许远程 Shell 接入") }
             return L10n.t("等待对方电脑确认")
         case .negotiating:
-            if chrome.agentMode { return L10n.t("正在建立 Agent CLI 安全通道") }
+            if chrome.agentMode { return L10n.t("正在建立 AI Agent 安全通道") }
             if chrome.filesMode { return L10n.t("正在建立文件传输安全通道") }
             if chrome.shellMode { return L10n.t("正在建立远程 Shell 安全通道") }
             return L10n.t("正在建立安全媒体通道")
         default:
-            if chrome.agentMode { return L10n.t("正在连接远程 Agent CLI…") }
+            if chrome.agentMode { return L10n.t("正在连接远程 AI Agent…") }
             if chrome.filesMode { return L10n.t("正在连接文件传输…") }
             if chrome.shellMode { return L10n.t("正在连接远程 Shell…") }
             return L10n.t("正在恢复安全会话…")

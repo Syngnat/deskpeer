@@ -50,6 +50,10 @@ type CLICapabilities struct {
 	GrokPermissionMode        bool `json:"grok_permission_mode,omitempty"`
 	GrokAlwaysApprove         bool `json:"grok_always_approve,omitempty"`
 	GrokEffortFlag            bool `json:"grok_effort_flag,omitempty"`
+	GeminiACP                 bool `json:"gemini_acp,omitempty"`
+	GeminiExperimentalACP     bool `json:"gemini_experimental_acp,omitempty"`
+	GenericACP                bool `json:"generic_acp,omitempty"`
+	GenericACPFlag            bool `json:"generic_acp_flag,omitempty"` // true => "--acp", false => "acp"
 }
 
 type helpCacheKey struct {
@@ -105,6 +109,24 @@ func ParseCLICapabilitiesFromHelp(kind, helpText string) CLICapabilities {
 	case KindGemini:
 		caps.GeminiApprovalMode = strings.Contains(helpText, "--approval-mode")
 		caps.GeminiYoloFlag = strings.Contains(helpText, "--yolo")
+		caps.GeminiACP = strings.Contains(helpText, "--acp")
+		caps.GeminiExperimentalACP = strings.Contains(helpText, "--experimental-acp")
+	case KindOpenCode, KindCursor, KindKimi, KindGoose, KindKiro:
+		lower := strings.ToLower(helpText)
+		if strings.Contains(lower, "--acp") {
+			caps.GenericACP = true
+			caps.GenericACPFlag = true
+		} else if strings.Contains(lower, " acp") || strings.Contains(lower, "\nacp") || strings.Contains(lower, "agent client protocol") {
+			caps.GenericACP = true
+		}
+	case KindCopilot, KindQwen:
+		lower := strings.ToLower(helpText)
+		if strings.Contains(lower, "--acp") {
+			caps.GenericACP = true
+			caps.GenericACPFlag = true
+		} else if strings.Contains(lower, " acp") || strings.Contains(lower, "agent client protocol") {
+			caps.GenericACP = true
+		}
 	case KindDeepSeek:
 		caps.DeepSeekJSONFlag = strings.Contains(helpText, "--json")
 		caps.DeepSeekResumeFlag = strings.Contains(helpText, "--resume")
@@ -150,7 +172,8 @@ func helpArgsForKind(kind string) []string {
 		return []string{"exec", "--help"}
 	case KindDeepSeek:
 		return []string{"--profile", "headless", "--help"}
-	case KindAgy, KindClaude, KindGrok, KindGemini:
+	case KindAgy, KindClaude, KindGrok, KindGemini,
+		KindOpenCode, KindCursor, KindCopilot, KindKimi, KindQwen, KindGoose, KindKiro, KindAider:
 		return []string{"--help"}
 	default:
 		return nil

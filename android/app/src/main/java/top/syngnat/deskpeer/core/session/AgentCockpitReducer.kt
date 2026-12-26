@@ -158,6 +158,100 @@ internal object AgentCockpitReducer {
             hostBrowseTruncated = message.truncated == true,
             hostBrowseError = null,
         )
+        Wire.AGENT_MSG_MANAGE_AGENT_RESULT -> {
+            val base = message.catalog?.let { AgentStreamReducer.applyCatalog(state, it) } ?: state
+            if (message.ok == false) {
+                val err = message.error?.takeIf { it.isNotBlank() }
+                    ?: message.message?.takeIf { it.isNotBlank() }
+                    ?: defaultErrorMessage
+                base.copy(manageBusy = false, manageError = err, manageStatus = "")
+            } else {
+                base.copy(
+                    manageBusy = false,
+                    manageError = null,
+                    manageStatus = message.message.orEmpty(),
+                )
+            }
+        }
+        Wire.AGENT_MSG_GIT_STATUS_RESULT -> state.copy(
+            gitStatus = message.gitStatus,
+            gitStatusLoading = false,
+        )
+        Wire.AGENT_MSG_GIT_ACTION_RESULT -> {
+            val err = if (message.ok == false) {
+                message.error?.takeIf { it.isNotBlank() }
+                    ?: message.message?.takeIf { it.isNotBlank() }
+                    ?: defaultErrorMessage
+            } else {
+                null
+            }
+            state.copy(
+                gitActionBusy = false,
+                gitStatus = message.gitStatus ?: state.gitStatus,
+                gitActionNotice = if (err == null) message.message.orEmpty() else "",
+                error = err ?: state.error,
+            )
+        }
+        Wire.AGENT_MSG_ARENA_RESULT -> {
+            val err = if (message.ok == false) {
+                message.error?.takeIf { it.isNotBlank() }
+                    ?: message.message?.takeIf { it.isNotBlank() }
+                    ?: defaultErrorMessage
+            } else {
+                null
+            }
+            state.copy(
+                arenaRunning = false,
+                arenaEntries = message.arenaEntries.orEmpty(),
+                arenaError = err,
+            )
+        }
+        Wire.AGENT_MSG_WORKTREE_LIST_RESULT -> state.copy(
+            worktrees = message.worktrees.orEmpty(),
+            worktreesLoading = false,
+        )
+        Wire.AGENT_MSG_WORKTREE_ACTION_RESULT -> {
+            val err = if (message.ok == false) {
+                message.error?.takeIf { it.isNotBlank() }
+                    ?: message.message?.takeIf { it.isNotBlank() }
+                    ?: defaultErrorMessage
+            } else {
+                null
+            }
+            state.copy(
+                worktreeActionBusy = false,
+                gitActionNotice = if (err == null) message.message.orEmpty() else state.gitActionNotice,
+                error = err ?: state.error,
+            )
+        }
+        Wire.AGENT_MSG_WORKSPACE_CONTEXT_RESULT -> state.copy(
+            workspaceContext = message.workspaceContext,
+            workspaceContextLoading = false,
+        )
+        Wire.AGENT_MSG_SESSION_META_RESULT -> {
+            val convId = message.conversationId.orEmpty()
+            val agId = message.agentId.orEmpty()
+            if (convId.isBlank()) {
+                state
+            } else if (message.deleted == true) {
+                val filtered = state.history.filterNot {
+                    it.conversationId == convId && (agId.isBlank() || it.agentId.equals(agId, ignoreCase = true))
+                }
+                state.copy(history = filtered)
+            } else {
+                val updated = state.history.map { item ->
+                    if (item.conversationId == convId && (agId.isBlank() || item.agentId.equals(agId, ignoreCase = true))) {
+                        item.copy(
+                            pinned = message.pinned ?: item.pinned,
+                            title = message.title?.takeIf { it.isNotBlank() } ?: item.title,
+                        )
+                    } else {
+                        item
+                    }
+                }
+                state.copy(history = AgentStreamReducer.sortHistoryPinnedFirst(updated))
+            }
+        }
         else -> null
     }
 

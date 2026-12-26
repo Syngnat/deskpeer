@@ -20,8 +20,8 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 	titlePrefix := act.Translate("Remote session active")
 	sub := act.Translate("Another device is controlling this PC. You can pause input or disconnect anytime.")
 	if st.IsAgentCLI {
-		titlePrefix = act.Translate("Remote Agent CLI active")
-		sub = act.Translate("Whitelisted AI CLIs in allowed workspaces · No screen/input/shell")
+		titlePrefix = act.Translate("Remote AI Agent active")
+		sub = act.Translate("Whitelisted AI Agents in allowed workspaces · No screen/input/shell")
 	} else if st.IsShell {
 		titlePrefix = act.Translate("Remote Shell active")
 		sub = act.Translate("Interactive command-line shell · No screen/mouse/keyboard/files")
@@ -111,7 +111,7 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					overlayTitle := act.Translate("Being controlled")
 					if st.IsAgentCLI {
-						overlayTitle = act.Translate("Remote Agent CLI active")
+						overlayTitle = act.Translate("Remote AI Agent active")
 					} else if st.IsShell {
 						overlayTitle = act.Translate("Remote Shell active")
 					} else if st.IsFiles {

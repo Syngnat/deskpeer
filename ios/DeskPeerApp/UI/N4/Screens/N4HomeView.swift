@@ -274,7 +274,7 @@ private struct N4ConnectionPrepSheet: View {
                         .font(.system(size: N4TokensGen.textXs))
                         .foregroundStyle(n4.textSecondary)
                 } else if sessionKind == .agent {
-                    Text(L10n.t("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。"))
+                    Text(L10n.t("零画面纯加密通道，仅可调用白名单 AI Agent 与允许目录。"))
                         .font(.system(size: N4TokensGen.textXs))
                         .foregroundStyle(n4.textSecondary)
                 } else if sessionKind == .shell {
@@ -322,7 +322,7 @@ private struct N4ConnectionPrepSheet: View {
                     case .files:
                         return L10n.t("连接文件传输")
                     case .agent:
-                        return L10n.t("连接 Agent CLI")
+                        return L10n.t("连接 AI Agent")
                     case .shell:
                         return L10n.t("连接远程 Shell")
                     case .desktop:

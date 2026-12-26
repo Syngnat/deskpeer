@@ -28,13 +28,13 @@ func (cs *controllerSession) switchAgentViewMode(nextMode int) {
 	}
 	desc := findAgentDescriptor(as.agents, as.selectedAgentID)
 	if nextMode == 0 && desc != nil && !desc.SupportsStream {
-		as.errText = tr("This Agent CLI only supports Raw CLI Terminal mode.")
+		as.errText = tr("This AI Agent only supports Raw CLI Terminal mode.")
 		as.mu.Unlock()
 		cs.updateSessionUI(func() {})
 		return
 	}
 	if nextMode == 1 && desc != nil && !desc.SupportsPty {
-		as.errText = tr("This Agent CLI only supports Chat Stream mode.")
+		as.errText = tr("This AI Agent only supports Chat Stream mode.")
 		as.mu.Unlock()
 		cs.updateSessionUI(func() {})
 		return
@@ -445,6 +445,11 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			StatusReason:     a.StatusReason,
 			SupportsStream:   a.SupportsStream,
 			SupportsPty:      a.SupportsPty,
+			SupportsACP:      a.SupportsACP,
+			SupportsImages:   a.SupportsImages,
+			InstallHint:      a.InstallHint,
+			Custom:           a.Custom,
+			CustomMode:       a.CustomMode,
 			Modes:            append([]string(nil), a.Modes...),
 			DefaultMode:      a.DefaultMode,
 			Models:           models,
@@ -488,6 +493,7 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			Source:         h.Source,
 			Origin:         h.Origin,
 			Archived:       h.Archived,
+			Pinned:         h.Pinned,
 		})
 	}
 	msgs := make([]uibridge.AgentChatMessageState, 0, len(as.messages))
@@ -858,6 +864,7 @@ func (cs *controllerSession) selectAgentCwd(path string) {
 	var cancelUploads []string
 	if changed {
 		cancelRunID = as.discardActiveRunLocked()
+		as.clearQueueAndSteerLocked()
 		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
 		as.conversationID = ""
 		as.historyLoadReqID = ""
@@ -1135,6 +1142,7 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 			return
 		}
 		cancelRunID = as.discardActiveRunLocked()
+		as.clearQueueAndSteerLocked()
 		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
 		as.discardVisibleRunsLocked()
 		if h.AgentID != "" {
@@ -1224,6 +1232,7 @@ func (cs *controllerSession) startNewAgentChat() {
 	}
 	as.mu.Lock()
 	cancelRunID := as.discardActiveRunLocked()
+	as.clearQueueAndSteerLocked()
 	cancelUploads := cs.clearAgentPendingAttachmentsLocked()
 	as.discardVisibleRunsLocked()
 	inPTY := as.viewMode == 1

@@ -1,7 +1,9 @@
 package top.syngnat.deskpeer.core.session
 
 import top.syngnat.deskpeer.core.model.AgentApprovalRequest
+import top.syngnat.deskpeer.core.model.AgentArenaEntry
 import top.syngnat.deskpeer.core.model.AgentArtifact
+import top.syngnat.deskpeer.core.model.AgentCatalog
 import top.syngnat.deskpeer.core.model.AgentDescriptor
 import top.syngnat.deskpeer.core.model.AgentDirEntry
 import top.syngnat.deskpeer.core.model.AgentDiscoveredWorkspace
@@ -9,6 +11,7 @@ import top.syngnat.deskpeer.core.model.AgentEscalateHint
 import top.syngnat.deskpeer.core.model.AgentFileMatch
 import top.syngnat.deskpeer.core.model.AgentFilePreview
 import top.syngnat.deskpeer.core.model.AgentGitDiff
+import top.syngnat.deskpeer.core.model.AgentGitStatus
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.model.AgentHostEntry
 import top.syngnat.deskpeer.core.model.AgentHostRoot
@@ -17,6 +20,8 @@ import top.syngnat.deskpeer.core.model.AgentQuestionRequest
 import top.syngnat.deskpeer.core.model.AgentReviewResult
 import top.syngnat.deskpeer.core.model.AgentStreamEvent
 import top.syngnat.deskpeer.core.model.AgentTaskSummary
+import top.syngnat.deskpeer.core.model.AgentWorkspaceContext
+import top.syngnat.deskpeer.core.model.AgentWorktreeInfo
 import top.syngnat.deskpeer.core.model.Wire
 
 enum class AgentInteractionMode {
@@ -163,6 +168,27 @@ data class AgentSessionState(
     val hostBrowseLoading: Boolean = false,
     val hostBrowseTruncated: Boolean = false,
     val hostBrowseError: String? = null,
+    val canManageAgents: Boolean = false,
+    val allowExternalGuest: Boolean = false,
+    val agentEnabled: Boolean = false,
+    val manageBusy: Boolean = false,
+    val manageStatus: String = "",
+    val manageError: String? = null,
+    val queuedPrompts: List<String> = emptyList(),
+    val pendingSteerPrompt: String = "",
+    val useWorktree: Boolean = false,
+    val gitStatus: AgentGitStatus? = null,
+    val gitStatusLoading: Boolean = false,
+    val gitActionBusy: Boolean = false,
+    val gitActionNotice: String = "",
+    val worktrees: List<AgentWorktreeInfo> = emptyList(),
+    val worktreesLoading: Boolean = false,
+    val worktreeActionBusy: Boolean = false,
+    val arenaRunning: Boolean = false,
+    val arenaEntries: List<AgentArenaEntry> = emptyList(),
+    val arenaError: String? = null,
+    val workspaceContext: AgentWorkspaceContext? = null,
+    val workspaceContextLoading: Boolean = false,
 ) {
     val selectedAgent: AgentDescriptor?
         get() = agents.firstOrNull { it.id == selectedAgentId }
@@ -293,7 +319,7 @@ object AgentStreamReducer {
                 )
             }
             Wire.AGENT_MSG_HISTORY -> state.copy(
-                history = message.sessions.orEmpty(),
+                history = sortHistoryPinnedFirst(message.sessions.orEmpty()),
             )
             Wire.AGENT_MSG_HISTORY_MESSAGES -> reduceHistoryMessages(state, message)
             Wire.AGENT_MSG_EVENT -> reduceEvent(state, message, defaultErrorMessage)
@@ -422,6 +448,8 @@ object AgentStreamReducer {
             selectedAgentId = target.id,
             selectedMode = nextMode,
             conversationId = if (changed) "" else base.conversationId,
+            queuedPrompts = if (changed) emptyList() else base.queuedPrompts,
+            pendingSteerPrompt = if (changed) "" else base.pendingSteerPrompt,
             interactionMode = nextInteractionMode,
             error = null,
         )
@@ -477,6 +505,8 @@ object AgentStreamReducer {
             browsingDir = trimmed,
             conversationId = if (changed) "" else base.conversationId,
             pendingAttachments = if (changed) emptyList() else base.pendingAttachments,
+            queuedPrompts = if (changed) emptyList() else base.queuedPrompts,
+            pendingSteerPrompt = if (changed) "" else base.pendingSteerPrompt,
             error = null,
         )
     }
@@ -525,6 +555,8 @@ object AgentStreamReducer {
             interactionMode = nextInteractionMode,
             messages = emptyList(),
             pendingAttachments = emptyList(),
+            queuedPrompts = emptyList(),
+            pendingSteerPrompt = "",
             activeRunId = null,
             status = "",
             error = null,
@@ -537,6 +569,8 @@ object AgentStreamReducer {
             conversationId = "",
             messages = emptyList(),
             pendingAttachments = emptyList(),
+            queuedPrompts = emptyList(),
+            pendingSteerPrompt = "",
             activeRunId = null,
             status = "",
             error = null,
@@ -615,6 +649,15 @@ object AgentStreamReducer {
             catalogLoading = false,
             addingRootPath = null,
             hostBrowseLoading = false,
+            queuedPrompts = emptyList(),
+            pendingSteerPrompt = "",
+            manageBusy = false,
+            gitStatusLoading = false,
+            gitActionBusy = false,
+            arenaRunning = false,
+            worktreesLoading = false,
+            worktreeActionBusy = false,
+            workspaceContextLoading = false,
         )
     }
 
@@ -662,6 +705,19 @@ object AgentStreamReducer {
         }
         return next
     }
+
+    internal fun applyCatalog(
+        state: AgentSessionState,
+        catalog: AgentCatalog,
+        preferredAddedRoot: String? = null,
+    ): AgentSessionState = reduceCatalog(
+        state = state,
+        message = AgentMessage(type = Wire.AGENT_MSG_CATALOG, catalog = catalog),
+        preferredAddedRoot = preferredAddedRoot,
+    )
+
+    internal fun sortHistoryPinnedFirst(items: List<AgentHistoryItem>): List<AgentHistoryItem> =
+        items.sortedWith(compareByDescending<AgentHistoryItem> { it.pinned }.thenByDescending { it.updatedAt })
 
     private fun reduceCatalog(
         state: AgentSessionState,
@@ -728,7 +784,7 @@ object AgentStreamReducer {
         } else {
             state.tasks
         }
-        val mergedHistory = mergeCatalogHistory(catalog.recentSessions, state.history)
+        val mergedHistory = sortHistoryPinnedFirst(mergeCatalogHistory(catalog.recentSessions, state.history))
         return state.copy(
             catalogLoaded = true,
             catalogLoading = false,
@@ -737,6 +793,9 @@ object AgentStreamReducer {
             allowedRoots = roots,
             discoveredWorkspaces = catalog.discoveredWorkspaces,
             canManageRoots = catalog.canManageRoots,
+            canManageAgents = catalog.canManageAgents,
+            allowExternalGuest = catalog.allowExternalGuest,
+            agentEnabled = catalog.agentEnabled,
             addingRootPath = null,
             dirs = nextDirs,
             dirsLoadedFor = "",
@@ -747,6 +806,8 @@ object AgentStreamReducer {
             selectedMode = nextMode,
             conversationId = if (agentChanged || cwdChanged) "" else state.conversationId,
             pendingAttachments = if (cwdChanged || roots.isEmpty()) emptyList() else state.pendingAttachments,
+            queuedPrompts = if (agentChanged || cwdChanged || roots.isEmpty()) emptyList() else state.queuedPrompts,
+            pendingSteerPrompt = if (agentChanged || cwdChanged || roots.isEmpty()) "" else state.pendingSteerPrompt,
             interactionMode = nextInteractionMode,
             approvalPolicy = nextApprovalPolicy,
             supportsSnapshot = catalog.supportsSnapshot,
@@ -1127,6 +1188,17 @@ object AgentStreamReducer {
             ?: message.errorCode?.takeIf { it.isNotBlank() }
             ?: defaultErrorMessage
         val resolvedErr = errText.ifBlank { state.error }
+        if (incomingRunId != null && state.arenaEntries.any { it.runId == incomingRunId || it.taskId == incomingRunId }) {
+            return state.copy(
+                arenaEntries = state.arenaEntries.map { entry ->
+                    if (entry.runId == incomingRunId || entry.taskId == incomingRunId) {
+                        entry.copy(status = Wire.AGENT_TASK_STATUS_ERROR, error = errText)
+                    } else {
+                        entry
+                    }
+                },
+            )
+        }
         val matchesActive = incomingRunId != null &&
             state.activeRunId != null &&
             incomingRunId == state.activeRunId
@@ -1184,6 +1256,7 @@ object AgentStreamReducer {
                 hostBrowseError = formatHostBrowseError(message, resolvedErr.orEmpty(), resolveErrorCode),
             )
         }
+        val reqId = message.requestId?.trim().orEmpty()
         return state.copy(
             dirsLoading = if (effectiveMatch.matchesListDirs) false else state.dirsLoading,
             addingRootPath = if (effectiveMatch.matchesAddRoot) null else state.addingRootPath,
@@ -1200,6 +1273,15 @@ object AgentStreamReducer {
             tasksLoading = if (isRunLess) false else state.tasksLoading,
             reviewLoading = if (isRunLess) false else state.reviewLoading,
             handoffLoading = if (isRunLess) false else state.handoffLoading,
+            manageBusy = if (isRunLess) false else state.manageBusy,
+            manageError = if (isRunLess && reqId.startsWith("mgr-")) resolvedErr else state.manageError,
+            gitStatusLoading = if (isRunLess) false else state.gitStatusLoading,
+            gitActionBusy = if (isRunLess) false else state.gitActionBusy,
+            arenaRunning = if (isRunLess) false else state.arenaRunning,
+            arenaError = if (isRunLess && (reqId.startsWith("arn-") || reqId.startsWith("wkt-"))) resolvedErr else state.arenaError,
+            worktreesLoading = if (isRunLess) false else state.worktreesLoading,
+            worktreeActionBusy = if (isRunLess) false else state.worktreeActionBusy,
+            workspaceContextLoading = if (isRunLess) false else state.workspaceContextLoading,
             error = resolvedErr,
         )
     }

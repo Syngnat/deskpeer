@@ -52,7 +52,11 @@ DeskPeer 覆盖 **Windows / macOS / Linux（桌面 & 纯 CLI 服务器）/ Andro
 - 为无显卡/无显示器的 Linux 云主机与 ARM64 设备提供独立 `deskpeer-agent` 包（`linux/amd64`、`linux/arm64`），免 GUI 直接 `deskpeer-agent login` 登录注册并获取永久设备码。
 - 检测到无 `DISPLAY`/`WAYLAND_DISPLAY` 时自动跳过视频采集，零 CGO 纯 Go PTY 桥接 WebRTC `terminal` DataChannel，支持桌面端、Android、iOS 直接打开交互式终端与传输文件；如需虚拟图形桌面亦可用内置 `deskpeer-xvfb.sh` 一键启动。
 
-### 5. 本地安全边界、隐私黑屏、Windows 锁屏控制与跨公网唤醒（WoL）
+### 5. 内置 MCP Server、官方 Agent Skill 与远程 AI Agent 模式（14 款内置 + 通用 ACP）
+- **让外部 AI 通过 MCP 远程操控电脑（`DeskPeer --mcp` / `deskpeer-agent mcp`）**：内置 21 个端到端加密远程工具（实时截屏、键鼠与剪贴板 Computer Use、远程 Shell、文件浏览与收发、跨公网 Wake-on-LAN 及跨机委派 AI Agent）与 3 个资源；在桌面端 **设置 → AI Agent**（或 `--mcp-install`）可一键无损为 Claude Code、OpenAI Codex、Antigravity、Cursor、Gemini CLI、OpenCode 安装 MCP 与官方 Skill，支持 `--readonly` 只读模式、`--allow-devices` 设备白名单、防递归自控护栏与独立 `mcp-session.json` 认证隔离。
+- **全端远程 AI Agent 驾驶舱（桌面端 / Android / iOS）**：零画面沙箱会话内置 **14 款主流 AI Agent**（Claude Code、Codex、Gemini CLI、Antigravity、DeepSeek Harness、Grok Build、OpenCode、Cursor Agent、GitHub Copilot、Kimi Code、Qwen Code、Goose、Kiro、Aider）及自定义 **ACP** / 参数流式 / PTY 接入，提供运行中消息队列与即时转向（Queue & Steer）、会话内远端主机 Agent 管理、完整 Git 暂存/提交/分支闭环、多 Agent 隔离 Worktree 平行竞技场、脱敏工作区上下文检查（仅名称不含密钥）、会话置顶/删除与 Markdown 导出。
+
+### 6. 本地安全边界、隐私黑屏、Windows 锁屏控制与跨公网唤醒（WoL）
 - **三种授权边界**：9 位临时远控码（需本地弹窗同意）、永久 9 位固定设备码 + 6 位无人值守 PIN、同账号可信直连。
 - **本地 + 跨公网代理唤醒（Wake-on-LAN）**：被控端上线自动上报物理有线网卡 MAC（绝不覆盖手动修改）；桌面端（12T / N4）、Android 与 iOS 均支持一键唤醒离线电脑，在家里 OpenWrt / iStoreOS 软路由部署轻量 `--wol-relay` 网关即可在外网/5G 远程开机（仅出站连信令、无需公网 IP 或端口映射）。
 - **跨端隐私黑屏**：Windows（Win10 2004+ 按物理屏独立 `WDA_EXCLUDEFROMCAPTURE` 黑屏窗 + 回读校验，防多屏误黑远控）、macOS（CoreGraphics Gamma LUT）、Linux X11（XRandR Gamma LUT），紧急快捷键 `Ctrl+Alt+P` / `Control+Option+P` 随时恢复。

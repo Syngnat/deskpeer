@@ -214,6 +214,7 @@ internal fun N4AgentComposerBar(
     canAttach: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
+    queueBar: @Composable () -> Unit = {},
 ) {
     val n4 = LocalN4Palette.current
     val inputShape = RoundedCornerShape(N4TokensGen.RadiusMd)
@@ -264,6 +265,7 @@ internal fun N4AgentComposerBar(
             onAnnotate = onAnnotateAttachment,
             onRemove = onRemoveAttachment,
         )
+        queueBar()
         val cardShape = RoundedCornerShape(N4TokensGen.RadiusLg)
         Column(
             modifier = Modifier

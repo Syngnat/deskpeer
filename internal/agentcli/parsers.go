@@ -170,6 +170,10 @@ func (p *StreamParser) ParseLineWithMeta(rawLine string, truncated bool) []proto
 		return p.trackParsedEvents(p.parseDeepSeek(obj, line))
 	case KindGrok:
 		return p.trackParsedEvents(p.parseGrok(obj, line))
+	case KindOpenCode:
+		return p.trackParsedEvents(p.parseOpenCode(obj, line))
+	case KindCursor, KindCopilot, KindKimi, KindQwen, KindGoose, KindKiro:
+		return p.trackParsedEvents(p.parseExtendedStreamJSON(obj, line))
 	default:
 		return p.trackParsedEvents(p.parseGenericJSON(obj, line))
 	}

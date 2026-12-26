@@ -44,8 +44,8 @@ func renderAgentCLICard(c *ui.Context, tok styles.Tokens, s uibridge.SettingsSta
 			detectLbl = act.Translate("Detecting…")
 		}
 		kit.SectionHeader(c, tok,
-			act.Translate("Remote Agent CLI"),
-			act.Translate("Allow whitelisted AI coding CLIs to run remotely with zero screen streaming and strict workspace boundaries."),
+			act.Translate("Remote AI Agent"),
+			act.Translate("Allow whitelisted AI Agents to run remotely with zero screen streaming and strict workspace boundaries."),
 			func() {
 				kit.StatusPill(c, tok, statusLbl, statusTone, ag.Enabled)
 				kit.KeycapButton(c, tok, detectLbl, kit.ButtonOpts{
@@ -58,26 +58,26 @@ func renderAgentCLICard(c *ui.Context, tok styles.Tokens, s uibridge.SettingsSta
 		)
 
 		if ag.Error != "" {
-			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI settings error"), ag.Error, styles.ToneDanger, nil)
+			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("AI Agent settings error"), ag.Error, styles.ToneDanger, nil)
 		} else if ag.Status != "" {
 			kit.Banner(c, tok, icons.Check, ag.Status, "", styles.ToneSuccess, nil)
 		}
 
 		kit.ToggleRow(c, tok,
-			act.Translate("Enable Remote Agent CLI"),
+			act.Translate("Enable Remote AI Agent"),
 			act.Translate("Accept agent-only connections without screen capture, mouse/keyboard injection, or unrestricted shell access."),
 			ag.Enabled, false, reduceMotion, aAct.SetEnabled,
 		)
 		kit.ToggleRow(c, tok,
 			act.Translate("Allow external guest access"),
-			act.Translate("When off, only trusted devices signed into your account or locally approved requests can run Agent CLIs."),
+			act.Translate("When off, only trusted devices signed into your account or locally approved requests can run AI Agents."),
 			ag.AllowExternalGuest, !ag.Enabled, reduceMotion, aAct.SetAllowExternalGuest,
 		)
 
 		if ag.Enabled && len(ag.AllowedRoots) == 0 {
 			kit.Banner(c, tok, icons.Alert,
 				act.Translate("Workspace directory required"),
-				act.Translate("Remote Agent CLI is enabled, but no workspace directories are configured yet. Add at least one directory below before connecting."),
+				act.Translate("Remote AI Agent is enabled, but no workspace directories are configured yet. Add at least one directory below before connecting."),
 				styles.ToneWarning,
 				func() {
 					kit.KeycapButton(c, tok, act.Translate("Add directory"), kit.ButtonOpts{
@@ -107,10 +107,10 @@ func renderAgentCLIList(
 ) {
 	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, act.Translate("Whitelisted Agent CLIs")).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary)
-			ui.Text(c, act.Translate("Only enabled binaries below can be launched in remote Agent CLI sessions.")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
+			ui.Text(c, act.Translate("Whitelisted AI Agents")).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary)
+			ui.Text(c, act.Translate("Only enabled entries below can be launched in Remote AI Agent sessions.")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
 		})
-		addLbl := act.Translate("Add custom CLI")
+		addLbl := act.Translate("Add custom Agent")
 		addIcon := icons.Plus
 		if ag.AddFormOpen {
 			addLbl = act.Translate("Cancel")
@@ -133,7 +133,7 @@ func renderAgentCLIList(
 	}
 
 	if len(ag.Agents) == 0 {
-		kit.Banner(c, tok, icons.Info, act.Translate("No Agent CLIs detected yet"), act.Translate("Install agy, codex, claude, or gemini, or add a custom CLI binary above."), styles.ToneNeutral, nil)
+		kit.Banner(c, tok, icons.Info, act.Translate("No AI Agents detected yet"), act.Translate("Install Antigravity, Codex, Claude Code, or Gemini CLI, or add a custom Agent above."), styles.ToneNeutral, nil)
 		return
 	}
 

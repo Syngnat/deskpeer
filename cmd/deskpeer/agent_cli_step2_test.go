@@ -160,10 +160,10 @@ func TestAgentStep2DisabledAgentsAndRefreshCatalog(t *testing.T) {
 		drain()
 		a.renderN4SessionView(c)
 	}, 1180, 760)
-	if !ttNoSel.HasText("No enabled Agent CLIs available") {
-		t.Fatalf("expected N4 warning banner when no enabled Agent CLIs are available; texts=%v", ttNoSel.Texts())
+	if !ttNoSel.HasText("No enabled AI Agents available") {
+		t.Fatalf("expected N4 warning banner when no enabled AI Agents are available; texts=%v", ttNoSel.Texts())
 	}
-	if ttNoSel.HasText("OpenAI Codex CLI · Ready") {
+	if ttNoSel.HasText("OpenAI Codex · Ready") {
 		t.Fatalf("expected N4 empty card NOT to falsely claim Ready when agent is disabled")
 	}
 
@@ -171,8 +171,8 @@ func TestAgentStep2DisabledAgentsAndRefreshCatalog(t *testing.T) {
 		drain()
 		cs.renderLegacyAgentStage(c, a.resolvePalette(c, false))
 	}, 1180, 760)
-	if !ttNoSelLegacy.HasText("No enabled Agent CLIs available") {
-		t.Fatalf("expected Legacy warning banner when no enabled Agent CLIs are available; texts=%v", ttNoSelLegacy.Texts())
+	if !ttNoSelLegacy.HasText("No enabled AI Agents available") {
+		t.Fatalf("expected Legacy warning banner when no enabled AI Agents are available; texts=%v", ttNoSelLegacy.Texts())
 	}
 }
 

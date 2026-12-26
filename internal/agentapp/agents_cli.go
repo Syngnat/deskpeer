@@ -53,7 +53,7 @@ func runAgentsCommand(args []string, out io.Writer) error {
 				Agents:     detected,
 			})
 		}
-		fmt.Fprintf(out, "Agent CLI Mode: %s (allow_external_guest=%t)\n", boolLabel(policy.Enabled, "enabled", "disabled"), policy.AllowExternalGuest)
+		fmt.Fprintf(out, "AI Agent Mode:  %s (allow_external_guest=%t)\n", boolLabel(policy.Enabled, "enabled", "disabled"), policy.AllowExternalGuest)
 		fmt.Fprintf(out, "Policy Path:    %s\n", policyPath)
 		if len(policy.AllowedRoots) == 0 {
 			fmt.Fprintln(out, "Allowed Roots:  (none; add with `deskpeer-agent agents allow-dir <path>`)")
@@ -96,7 +96,7 @@ func runAgentsCommand(args []string, out io.Writer) error {
 			if err := agentcli.SavePolicy(policyPath, policy); err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "Agent CLI mode %s.\n", boolLabel(enable, "enabled", "disabled"))
+			fmt.Fprintf(out, "AI Agent mode %s.\n", boolLabel(enable, "enabled", "disabled"))
 			return nil
 		}
 		agentID := strings.ToLower(strings.TrimSpace(rest[0]))
@@ -165,7 +165,7 @@ func runAgentsCommand(args []string, out io.Writer) error {
 		if err := agentcli.SavePolicy(policyPath, policy); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "External guest Agent CLI access %s.\n", boolLabel(allow, "enabled", "disabled"))
+		fmt.Fprintf(out, "External guest AI Agent access %s.\n", boolLabel(allow, "enabled", "disabled"))
 		return nil
 
 	default:

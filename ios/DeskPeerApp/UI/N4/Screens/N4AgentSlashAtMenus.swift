@@ -168,7 +168,7 @@ struct N4AgentChatEmptyState: View {
                     }
                 }
             } else if !agentState.hasSelectableAgent {
-                Text(L10n.t("被控端暂未检测到可用的 Agent CLI，请确认已安装 CLI 或点击刷新重试。"))
+                Text(L10n.t("被控端暂未检测到可用的 AI Agent，请确认已安装或点击刷新重试。"))
                     .font(.system(size: N4TokensGen.textSm))
                     .foregroundStyle(n4.stageMuted)
                 HStack(spacing: N4TokensGen.spaceS2) {

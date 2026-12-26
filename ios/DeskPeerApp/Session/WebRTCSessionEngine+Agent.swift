@@ -348,7 +348,8 @@ extension WebRTCSessionEngine {
             reasoningEffort: current.selectedEffort.isEmpty ? nil : current.selectedEffort,
             attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds,
             taskId: taskId,
-            approvalPolicy: current.approvalPolicy
+            approvalPolicy: current.approvalPolicy,
+            useWorktree: current.useWorktree ? true : nil
         )
         switch sendAgentMessage(msg) {
         case .success:
@@ -507,6 +508,7 @@ extension WebRTCSessionEngine {
                 errText = nil
             }
             var next = self.state
+            next.agentState.pendingSteerPrompt = ""
             next.agentState = AgentStreamReducer.discardActiveRun(state: next.agentState, error: errText)
             self.state = next
         }
@@ -963,6 +965,13 @@ extension WebRTCSessionEngine {
                 reduced.isCapturingSnapshot = false
                 reduced.isLoadingTasks = false
                 reduced.isRunningReview = false
+                reduced.manageBusy = false
+                reduced.isLoadingGitStatus = false
+                reduced.gitActionBusy = false
+                reduced.arenaRunning = false
+                reduced.isLoadingWorktrees = false
+                reduced.worktreeActionBusy = false
+                reduced.isLoadingWorkspaceContext = false
                 if capturedPtyFailure {
                     reduced.ptyReady = false
                     if reduced.interactionMode == .pty {
@@ -1020,6 +1029,29 @@ extension WebRTCSessionEngine {
                       msg.ok == true,
                       self.state.agentState.latestDiff != nil {
                 self.requestAgentGitDiff()
+            } else if msgType == AgentMessage.typeGitActionResult, msg.ok == true {
+                self.requestAgentGitDiff()
+                self.requestAgentGitStatus()
+            } else if msgType == AgentMessage.typeWorktreeActionResult, msg.ok == true {
+                self.requestAgentWorktrees()
+                self.requestAgentGitDiff()
+            } else if msgType == AgentMessage.typeEvent, let ev = msg.event {
+                let kind = ev.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let evRunId = msg.runId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let isArenaRun = !evRunId.isEmpty &&
+                    (self.state.agentState.arenaEntries.contains(where: { $0.runId == evRunId || $0.taskId == evRunId }) ||
+                        (evRunId.hasPrefix("arena-") && evRunId != self.state.agentState.activeRunId))
+                if isArenaRun {
+                    if kind == AgentStreamEvent.kindTurnDone || kind == AgentStreamEvent.kindError {
+                        self.requestAgentWorktrees()
+                    }
+                } else if kind == AgentStreamEvent.kindTurnDone {
+                    let wasCancelled = ev.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "cancelled"
+                    self.requestAgentHistory()
+                    self.drainNextQueuedOrSteerAgentPromptOnMain(wasCancelled: wasCancelled)
+                } else if kind == AgentStreamEvent.kindError {
+                    self.drainNextQueuedOrSteerAgentPromptOnMain(wasCancelled: false)
+                }
             }
         }
     }

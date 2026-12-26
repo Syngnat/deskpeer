@@ -76,9 +76,9 @@ func renderAgentConfigEditor(
 					},
 				})
 			})
-			renderLabeledAgentField(c, tok, act.Translate("Extra CLI arguments (optional)"), 1, func() {
+			renderLabeledAgentField(c, tok, act.Translate("Extra arguments (optional)"), 1, func() {
 				kit.TextField(c, tok, editExtra, kit.TextFieldOpts{
-					Label:       act.Translate("Extra CLI arguments (optional)"),
+					Label:       act.Translate("Extra arguments (optional)"),
 					Placeholder: "--verbose",
 					Height:      36,
 					OnChange: func(v string) {
@@ -124,7 +124,7 @@ func renderCustomAgentConfigEditor(
 			renderLabeledAgentField(c, tok, act.Translate("Display name"), 1, func() {
 				kit.TextField(c, tok, editName, kit.TextFieldOpts{
 					Label:       act.Translate("Display name"),
-					Placeholder: "My Custom CLI",
+					Placeholder: "My Custom Agent",
 					Height:      36,
 					OnChange: func(v string) {
 						editName = v
@@ -155,16 +155,23 @@ func renderCustomAgentConfigEditor(
 			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
 				{Label: act.Translate("PTY only")},
 				{Label: act.Translate("Prompt flag")},
+				{Label: act.Translate("ACP")},
 			}, editMode, false, true, reduceMotion, func(m int) {
 				editMode = m
 				aAct.SetEditCustomMode(m)
 			})
 		})
-		if editMode == 1 {
-			renderLabeledAgentField(c, tok, act.Translate("Prompt arguments"), 0, func() {
+		if editMode == 1 || editMode == 2 {
+			lbl := act.Translate("Prompt arguments")
+			ph := "-p {{prompt}} --output-format stream-json"
+			if editMode == 2 {
+				lbl = act.Translate("ACP arguments (optional)")
+				ph = "acp"
+			}
+			renderLabeledAgentField(c, tok, lbl, 0, func() {
 				kit.TextField(c, tok, editPromptArgs, kit.TextFieldOpts{
-					Label:       act.Translate("Prompt arguments"),
-					Placeholder: "-p {{prompt}} --output-format stream-json",
+					Label:       lbl,
+					Placeholder: ph,
 					Height:      36,
 					OnChange: func(v string) {
 						editPromptArgs = v
@@ -185,9 +192,9 @@ func renderCustomAgentConfigEditor(
 					},
 				})
 			})
-			renderLabeledAgentField(c, tok, act.Translate("Extra CLI arguments (optional)"), 1, func() {
+			renderLabeledAgentField(c, tok, act.Translate("Extra arguments (optional)"), 1, func() {
 				kit.TextField(c, tok, editExtra, kit.TextFieldOpts{
-					Label:       act.Translate("Extra CLI arguments (optional)"),
+					Label:       act.Translate("Extra arguments (optional)"),
 					Placeholder: "--verbose",
 					Height:      36,
 					OnChange: func(v string) {
@@ -227,12 +234,12 @@ func renderAgentCustomForm(
 	draftPtyArgs := ag.DraftPtyArgs
 
 	kit.Groove(c, tok, 12, 14, 10, styles.RadiusMD, func() {
-		ui.Text(c, act.Translate("Add custom Agent CLI")).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary)
+		ui.Text(c, act.Translate("Add custom AI Agent")).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary)
 		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.End).Children(func() {
 			renderLabeledAgentField(c, tok, act.Translate("Display name"), 1, func() {
 				kit.TextField(c, tok, draftName, kit.TextFieldOpts{
 					Label:       act.Translate("Display name"),
-					Placeholder: "My Custom CLI",
+					Placeholder: "My Custom Agent",
 					Height:      36,
 					OnChange: func(v string) {
 						draftName = v
@@ -264,17 +271,24 @@ func renderAgentCustomForm(
 			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
 				{Label: act.Translate("PTY only")},
 				{Label: act.Translate("Prompt flag")},
+				{Label: act.Translate("ACP")},
 			}, draftMode, false, true, reduceMotion, func(m int) {
 				draftMode = m
 				aAct.SetDraftMode(m)
 			})
 		})
 
-		if draftMode == 1 {
-			renderLabeledAgentField(c, tok, act.Translate("Prompt arguments"), 0, func() {
+		if draftMode == 1 || draftMode == 2 {
+			lbl := act.Translate("Prompt arguments")
+			ph := "-p {{prompt}} --output-format stream-json"
+			if draftMode == 2 {
+				lbl = act.Translate("ACP arguments (optional)")
+				ph = "acp"
+			}
+			renderLabeledAgentField(c, tok, lbl, 0, func() {
 				kit.TextField(c, tok, draftPromptArgs, kit.TextFieldOpts{
-					Label:       act.Translate("Prompt arguments"),
-					Placeholder: "-p {{prompt}} --output-format stream-json",
+					Label:       lbl,
+					Placeholder: ph,
 					Height:      36,
 					OnChange: func(v string) {
 						draftPromptArgs = v
@@ -303,7 +317,7 @@ func renderAgentCustomForm(
 			}, func() {
 				aAct.SetAddFormOpen(false)
 			})
-			kit.PrimaryButton(c, tok, act.Translate("Add CLI"), kit.ButtonOpts{
+			kit.PrimaryButton(c, tok, act.Translate("Add Agent"), kit.ButtonOpts{
 				Icon:         icons.Plus,
 				Height:       32,
 				Disabled:     strings.TrimSpace(draftName) == "" || strings.TrimSpace(draftBinary) == "",

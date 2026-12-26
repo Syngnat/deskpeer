@@ -193,54 +193,87 @@ struct N4AgentHistorySection: View {
         let badgeFG = origin == "client" ? n4.success : (origin == "cli" ? n4.focusRing : n4.textSecondary)
         let badgeBG = origin == "client" ? n4.successSoft : n4.grooveStart
 
-        return Button {
-            agentStore.openHistory(item)
-            if !unavailable {
-                onSelected()
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(item.title.isEmpty ? item.conversationId : item.title)
-                        .font(.system(size: N4TokensGen.textSm, weight: .semibold))
-                        .foregroundStyle(n4.textPrimary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if isActive {
-                        Text(L10n.t("当前"))
-                            .font(.system(size: N4TokensGen.textXs, weight: .bold))
-                            .foregroundStyle(n4.success)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(n4.successSoft, in: Capsule())
-                    }
-                    if item.archived {
-                        Text(L10n.t("已归档"))
-                            .font(.system(size: N4TokensGen.textXs, weight: .medium))
-                            .foregroundStyle(n4.focusRing)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(n4.grooveStart, in: Capsule())
-                    }
-                    Text(badgeLabel)
-                        .font(.system(size: N4TokensGen.textXs, weight: .medium))
-                        .foregroundStyle(badgeFG)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(badgeBG, in: Capsule())
+        return HStack(spacing: 6) {
+            Button {
+                agentStore.openHistory(item)
+                if !unavailable {
+                    onSelected()
                 }
-                Text("\(item.agentId) · \(item.cwd)")
-                    .font(.system(size: N4TokensGen.textXs, design: .monospaced))
-                    .foregroundStyle(n4.textMuted)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(item.title.isEmpty ? item.conversationId : item.title)
+                            .font(.system(size: N4TokensGen.textSm, weight: .semibold))
+                            .foregroundStyle(n4.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if item.pinned {
+                            Text(L10n.t("已置顶"))
+                                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                                .foregroundStyle(n4.warning)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(n4.warningSoft, in: Capsule())
+                        }
+                        if isActive {
+                            Text(L10n.t("当前"))
+                                .font(.system(size: N4TokensGen.textXs, weight: .bold))
+                                .foregroundStyle(n4.success)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(n4.successSoft, in: Capsule())
+                        }
+                        if item.archived {
+                            Text(L10n.t("已归档"))
+                                .font(.system(size: N4TokensGen.textXs, weight: .medium))
+                                .foregroundStyle(n4.focusRing)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(n4.grooveStart, in: Capsule())
+                        }
+                        Text(badgeLabel)
+                            .font(.system(size: N4TokensGen.textXs, weight: .medium))
+                            .foregroundStyle(badgeFG)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(badgeBG, in: Capsule())
+                    }
+                    Text("\(item.agentId) · \(item.cwd)")
+                        .font(.system(size: N4TokensGen.textXs, design: .monospaced))
+                        .foregroundStyle(n4.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(N4TokensGen.spaceS3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(n4.raisedGradient, in: shape)
-            .overlay(shape.stroke(isActive ? n4.focusRing : n4.divider, lineWidth: isActive ? 1.5 : 1))
-            .opacity(unavailable ? 0.6 : 1.0)
+            .buttonStyle(.plain)
+
+            Button {
+                agentStore.togglePinSession(item)
+            } label: {
+                Image(systemName: item.pinned ? "pin.fill" : "pin")
+                    .font(.system(size: 13))
+                    .foregroundStyle(item.pinned ? n4.warning : n4.textMuted)
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.pinned ? L10n.t("取消置顶") : L10n.t("置顶会话"))
+
+            Button(role: .destructive) {
+                agentStore.deleteSession(item)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 13))
+                    .foregroundStyle(n4.danger)
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.t("删除会话"))
         }
-        .buttonStyle(.plain)
+        .padding(N4TokensGen.spaceS3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(n4.raisedGradient, in: shape)
+        .overlay(shape.stroke(isActive ? n4.focusRing : n4.divider, lineWidth: isActive ? 1.5 : 1))
+        .opacity(unavailable ? 0.6 : 1.0)
     }
 }

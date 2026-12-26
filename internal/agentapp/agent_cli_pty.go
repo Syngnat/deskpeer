@@ -215,7 +215,7 @@ func (s *liveSession) execAgentPtyOpen(op agentPtyOp) {
 		return
 	}
 
-	s.addHostAudit("agent", fmt.Sprintf("正在远程使用 Agent CLI 终端（%s）", resolvedAgent.ID))
+	s.addHostAudit("agent", fmt.Sprintf("正在远程使用 AI Agent 终端（%s）", resolvedAgent.ID))
 	s.publishHostPresence()
 
 	s.sendAgentMsg(protocol.AgentMessage{

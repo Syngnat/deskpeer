@@ -99,6 +99,7 @@ type SettingsState struct {
 	HostShells              []ShellOption
 	HostDefaultShell        string
 	AgentCLI                AgentCLISettingsState
+	MCP                     MCPSettingsState
 	IncomingGrants          []IncomingGrantItem
 	IncomingGrantsBusy      bool
 
@@ -163,6 +164,7 @@ type SettingsActions struct {
 	RefreshIncomingGrants     func()
 	RevokeIncomingGrant       func(grantID, controllerUserID string)
 	AgentCLI                  AgentCLISettingsActions
+	MCP                       MCPSettingsActions
 }
 
 func (a SettingsActions) safe() SettingsActions {
@@ -303,6 +305,7 @@ func (a SettingsActions) safe() SettingsActions {
 	out.CustomICE = out.CustomICE.safe()
 	out.UpdateProxy = out.UpdateProxy.safe()
 	out.AgentCLI = out.AgentCLI.safe()
+	out.MCP = out.MCP.Safe()
 	out.PortForward = out.PortForward.Safe()
 	return out
 }

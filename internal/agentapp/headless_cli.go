@@ -196,7 +196,7 @@ func runStatusCommand(args []string, out io.Writer) error {
 	fmt.Fprintf(out, "Session:      %s\n", boolLabel(rep.SessionSaved, "signed in (saved)", "not signed in"))
 	if !rep.WoLRelay {
 		fmt.Fprintf(out, "Unattended:   %s (allow_external=%t)\n", boolLabel(rep.UnattendedEnabled, "enabled", "disabled"), rep.AllowExternal)
-		fmt.Fprintf(out, "Agent CLI:    %s\n", boolLabel(rep.AgentCLIEnabled, "enabled", "disabled"))
+		fmt.Fprintf(out, "AI Agent:     %s\n", boolLabel(rep.AgentCLIEnabled, "enabled", "disabled"))
 	}
 	fmt.Fprintf(out, "Display Mode: %s\n", modeDesc)
 	if rep.WoLInterface != "" {

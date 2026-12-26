@@ -390,7 +390,7 @@ func (s *liveSession) handleAgentAddRoot(msg protocol.AgentMessage) {
 
 	agentcli.InvalidateDetectCache()
 	s.agent.invalidateAgentWorkspacesCache()
-	s.addHostAudit("agent", fmt.Sprintf("已添加 Agent CLI 允许目录：%s", addedRoot))
+	s.addHostAudit("agent", fmt.Sprintf("已添加 AI Agent 允许目录：%s", addedRoot))
 	s.publishHostPresence()
 	s.sendAgentCatalog(msg.RequestID, true)
 }
@@ -616,12 +616,7 @@ func (s *liveSession) sendAgentCancelledTurnDone(runID, agentID, conversationID 
 }
 
 func isBuiltInAgentID(id string) bool {
-	switch strings.ToLower(strings.TrimSpace(id)) {
-	case agentcli.KindAgy, agentcli.KindCodex, agentcli.KindClaude, agentcli.KindGemini:
-		return true
-	default:
-		return false
-	}
+	return agentcli.IsBuiltInKind(id)
 }
 
 func (s *liveSession) evaluateAgentPolicyStillAllowed(agentID, cwd string) (code, errMsg string, ok bool) {

@@ -24,6 +24,7 @@ struct N4AgentSessionView: View {
     @State var showHandoffSheet: Bool = false
     @State var showCrossReviewSheet: Bool = false
     @State var showModelSheet: Bool = false
+    @State var upgradeSheet: N4AgentUpgradeSheet? = nil
     @State var previewFileTarget: AgentFileReference? = nil
     @State var pendingAnnotation: N4AgentPendingImageAnnotation? = nil
     @State var autoFollowBottom: Bool = true
@@ -49,7 +50,7 @@ struct N4AgentSessionView: View {
         if !agentState.selectedAgentId.isEmpty {
             return agentState.selectedAgentId
         }
-        return "Agent CLI"
+        return "AI Agent"
     }
 
     private var activeWorkspaceShort: String {
@@ -106,6 +107,8 @@ struct N4AgentSessionView: View {
                         onOpenDiff: { showDiffSheet = true },
                         onOpenReview: { showCrossReviewSheet = true },
                         onOpenHandoff: { showHandoffSheet = true },
+                        onOpenUpgradeSheet: { upgradeSheet = $0 },
+                        onExportMarkdown: exportTranscriptMarkdown,
                         onSelectApprovalPolicy: { agentStore.setApprovalPolicy($0) },
                         onEscalate: { kind in
                             onEscalate(kind, agentState.selectedCwd.isEmpty ? nil : agentState.selectedCwd)
@@ -172,7 +175,12 @@ struct N4AgentSessionView: View {
                                 }
                             },
                             onSend: { submitPrompt() },
-                            onCancel: { agentStore.cancelRun() }
+                            onCancel: { agentStore.cancelRun() },
+                            onEnqueue: { if agentStore.enqueuePrompt(promptText) { promptText = "" } },
+                            onSteer: { if agentStore.steerPrompt(promptText) { promptText = "" } },
+                            onRemoveQueued: { agentStore.removeQueuedPrompt(at: $0) },
+                            onClearQueue: { agentStore.clearQueuedPrompts() },
+                            onToggleWorktree: { agentStore.setUseWorktree($0) }
                         )
                     }
                 }
@@ -214,8 +222,10 @@ struct N4AgentSessionView: View {
                 .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showModelSheet) {
-            N4AgentModelEffortSheet(agentStore: agentStore)
-                .presentationDetents([.medium, .large])
+            N4AgentModelEffortSheet(agentStore: agentStore).presentationDetents([.medium, .large])
+        }
+        .sheet(item: $upgradeSheet) { sheet in
+            upgradeSheetView(sheet).presentationDetents([.medium, .large])
         }
         .sheet(item: $pendingAnnotation) { pending in
             N4AgentImageAnnotator(pending: pending) { annotatedData, name, mime in
@@ -227,15 +237,9 @@ struct N4AgentSessionView: View {
                 agentStore.searchWorkspaceFiles(query: q, limit: 20)
             }
         }
-        .onAppear {
-            AppOrientationController.shared.resetToDefault()
-        }
-        .onDisappear {
-            AppOrientationController.shared.resetToDefault()
-        }
-        .onChange(of: scenePhase) { newPhase in
-            engine.setBackgrounded(newPhase != .active)
-        }
+        .onAppear { AppOrientationController.shared.resetToDefault() }
+        .onDisappear { AppOrientationController.shared.resetToDefault() }
+        .onChange(of: scenePhase) { newPhase in engine.setBackgrounded(newPhase != .active) }
         .onChange(of: pickedPhotoItems) { items in
             guard !items.isEmpty else { return }
             pickedPhotoItems = []

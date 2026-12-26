@@ -187,4 +187,23 @@ extension N4AgentSessionView {
             }
         }
     }
+
+    @ViewBuilder
+    func upgradeSheetView(_ sheet: N4AgentUpgradeSheet) -> some View {
+        switch sheet {
+        case .manage:
+            N4AgentManageSheet(agentStore: agentStore)
+        case .arena:
+            N4AgentArenaSheet(agentStore: agentStore)
+        case .context:
+            N4AgentContextSheet(agentStore: agentStore)
+        }
+    }
+
+    func exportTranscriptMarkdown() {
+        let md = agentStore.formatTranscriptMarkdown()
+        guard !md.isEmpty else { return }
+        UIPasteboard.general.string = md
+        agentStore.showCockpitNotice(L10n.t("对话记录已导出为 Markdown 并复制"))
+    }
 }

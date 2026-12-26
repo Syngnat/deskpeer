@@ -77,6 +77,16 @@ func DiscoverSlashCommandsForHome(home, kind string) []protocol.AgentSlashComman
 			}
 		case KindGrok:
 			discovered = append(discovered, scanMarkdownSlashDir(filepath.Join(home, ".grok", "commands"), "/")...)
+		case KindOpenCode:
+			discovered = append(discovered, scanMarkdownSlashDir(filepath.Join(home, ".config", "opencode", "commands"), "/")...)
+		case KindCursor:
+			discovered = append(discovered, scanMarkdownSlashDir(filepath.Join(home, ".cursor", "commands"), "/")...)
+		case KindQwen:
+			discovered = append(discovered, scanMarkdownSlashDir(filepath.Join(home, ".qwen", "commands"), "/")...)
+		case KindKimi:
+			discovered = append(discovered, scanMarkdownSlashDir(filepath.Join(home, ".kimi", "commands"), "/")...)
+		case KindKiro:
+			discovered = append(discovered, scanMarkdownSlashDir(filepath.Join(home, ".kiro", "prompts"), "/")...)
 		}
 		return nil
 	})
@@ -153,6 +163,64 @@ func builtinSlashCommands(kind string) []protocol.AgentSlashCommandInfo {
 			{Command: "/tools", Description: "List available CLI tools"},
 			{Command: "/stats", Description: "Show session statistics"},
 			{Command: "/help", Description: "Show Gemini CLI commands"},
+		}
+	case KindOpenCode:
+		return []protocol.AgentSlashCommandInfo{
+			{Command: "/compact", Description: "Compact session history"},
+			{Command: "/new", Description: "Start a new OpenCode session"},
+			{Command: "/models", Description: "Switch active OpenCode model"},
+			{Command: "/init", Description: "Generate project AGENTS.md"},
+			{Command: "/undo", Description: "Revert last agent edit"},
+			{Command: "/help", Description: "Show OpenCode commands"},
+		}
+	case KindCursor:
+		return []protocol.AgentSlashCommandInfo{
+			{Command: "/model", Description: "Switch Cursor Agent model"},
+			{Command: "/compress", Description: "Compress session context"},
+			{Command: "/clear", Description: "Clear current session"},
+			{Command: "/help", Description: "Show Cursor Agent commands"},
+		}
+	case KindCopilot:
+		return []protocol.AgentSlashCommandInfo{
+			{Command: "/model", Description: "Select Copilot model"},
+			{Command: "/clear", Description: "Reset current session"},
+			{Command: "/compact", Description: "Compact conversation history"},
+			{Command: "/help", Description: "Show GitHub Copilot CLI commands"},
+		}
+	case KindKimi:
+		return []protocol.AgentSlashCommandInfo{
+			{Command: "/clear", Description: "Reset Kimi conversation"},
+			{Command: "/compact", Description: "Compact conversation context"},
+			{Command: "/model", Description: "Switch Kimi model"},
+			{Command: "/help", Description: "Show Kimi Code commands"},
+		}
+	case KindQwen:
+		return []protocol.AgentSlashCommandInfo{
+			{Command: "/compress", Description: "Compress conversation context"},
+			{Command: "/clear", Description: "Clear current conversation"},
+			{Command: "/model", Description: "Switch Qwen model"},
+			{Command: "/tools", Description: "List available CLI tools"},
+			{Command: "/help", Description: "Show Qwen Code commands"},
+		}
+	case KindGoose:
+		return []protocol.AgentSlashCommandInfo{
+			{Command: "/help", Description: "Show Goose session commands"},
+			{Command: "/exit", Description: "End current Goose session"},
+		}
+	case KindKiro:
+		return []protocol.AgentSlashCommandInfo{
+			{Command: "/clear", Description: "Clear Kiro chat history"},
+			{Command: "/model", Description: "Select Kiro model"},
+			{Command: "/tools", Description: "Inspect active MCP and CLI tools"},
+			{Command: "/help", Description: "Show Kiro CLI commands"},
+		}
+	case KindAider:
+		return []protocol.AgentSlashCommandInfo{
+			{Command: "/diff", Description: "Show changes since last message"},
+			{Command: "/undo", Description: "Undo last Aider commit"},
+			{Command: "/commit", Description: "Commit edits with message"},
+			{Command: "/clear", Description: "Clear chat history"},
+			{Command: "/help", Description: "Show Aider commands"},
 		}
 	default:
 		return nil

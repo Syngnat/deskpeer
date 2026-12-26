@@ -138,17 +138,17 @@ func TestAgentCLIHostSettingsCardClassicAndN4(t *testing.T) {
 		a.view(c)
 	}
 	ttN4 := ui.NewTester(view, 1280, 1500)
-	for _, forbidden := range []string{"Remote Agent CLI", "Enable Remote Agent CLI"} {
+	for _, forbidden := range []string{"Remote AI Agent", "Enable Remote AI Agent", "Remote Agent CLI", "Enable Remote Agent CLI"} {
 		if ttN4.HasText(forbidden) {
 			t.Fatalf("N4 Security & Host settings must not render %q; texts=%v", forbidden, ttN4.Texts())
 		}
 	}
 
-	// 2. Classic 12T Security Panel also omits Remote Agent CLI configuration card.
+	// 2. Classic 12T Security Panel also omits Remote AI Agent configuration card.
 	a.accountPrefs.ThemePreset = "12t"
 	a.appearance = appearanceDark
 	ttClassic := ui.NewTester(view, 1280, 1600)
-	for _, forbidden := range []string{"Remote Agent CLI", "Enable Remote Agent CLI"} {
+	for _, forbidden := range []string{"Remote AI Agent", "Enable Remote AI Agent", "Remote Agent CLI", "Enable Remote Agent CLI"} {
 		if ttClassic.HasText(forbidden) {
 			t.Fatalf("12T Security & Host settings must not render %q; texts=%v", forbidden, ttClassic.Texts())
 		}
@@ -191,25 +191,25 @@ func TestAgentCLIConnectionModeSelectionClassicAndN4(t *testing.T) {
 	a.activeNav = navWorkspace
 	a.fleetListView = false
 	ttCarousel := ui.NewTester(a.view, 1280, 800)
-	if !ttCarousel.HasText("Remote Desktop") || !ttCarousel.HasText("Agent CLI") {
-		t.Fatalf("expected Remote Desktop | Agent CLI selector in N4 carousel; texts=%v", ttCarousel.Texts())
+	if !ttCarousel.HasText("Remote Desktop") || !ttCarousel.HasText("AI Agent") {
+		t.Fatalf("expected Remote Desktop | AI Agent selector in N4 carousel; texts=%v", ttCarousel.Texts())
 	}
-	if err := ttCarousel.Click("Agent CLI"); err != nil {
-		t.Fatalf("click Agent CLI in N4 carousel: %v", err)
+	if err := ttCarousel.Click("AI Agent"); err != nil {
+		t.Fatalf("click AI Agent in N4 carousel: %v", err)
 	}
 	if a.connectSessionKind != 1 {
 		t.Fatalf("connectSessionKind = %d, want 1", a.connectSessionKind)
 	}
-	if !ttCarousel.HasText("Connect Agent CLI") {
-		t.Fatal("expected CTA label to switch to Connect Agent CLI")
+	if !ttCarousel.HasText("Connect AI Agent") {
+		t.Fatal("expected CTA label to switch to Connect AI Agent")
 	}
 
 	// 2. N4 List inspector keeps selection synced
 	a.fleetListView = true
 	a.activeNav = navFleet
 	ttList := ui.NewTester(a.view, 1280, 800)
-	if !ttList.HasText("Connect Agent CLI") {
-		t.Fatal("expected N4 list inspector to reflect Agent CLI selection")
+	if !ttList.HasText("Connect AI Agent") {
+		t.Fatal("expected N4 list inspector to reflect AI Agent selection")
 	}
 	if err := ttList.Click("Remote Desktop"); err != nil {
 		t.Fatalf("click Remote Desktop in N4 list inspector: %v", err)
@@ -222,11 +222,11 @@ func TestAgentCLIConnectionModeSelectionClassicAndN4(t *testing.T) {
 	a.accountPrefs.ThemePreset = "12t"
 	a.activeNav = navWorkspace
 	ttClassic := ui.NewTester(a.view, 1280, 800)
-	if err := ttClassic.Click("Agent CLI"); err != nil {
-		t.Fatalf("click Agent CLI in 12T workbench: %v", err)
+	if err := ttClassic.Click("AI Agent"); err != nil {
+		t.Fatalf("click AI Agent in 12T workbench: %v", err)
 	}
-	if a.connectSessionKind != 1 || !ttClassic.HasText("Connect Agent CLI") {
-		t.Fatalf("expected 12T workbench connectSessionKind=1 and Connect Agent CLI button")
+	if a.connectSessionKind != 1 || !ttClassic.HasText("Connect AI Agent") {
+		t.Fatalf("expected 12T workbench connectSessionKind=1 and Connect AI Agent button")
 	}
 
 	// 4. Verify request payload & video transceiver skip for Agent CLI mode
@@ -448,7 +448,7 @@ func TestAgentSessionStreamingChatToolCardAndModeSwitchLayoutStability(t *testin
 		drain()
 		a.sessionView(c)
 	}, 1280, 800)
-	for _, want := range []string{"Agent CLI", "Antigravity CLI", "read_file", "Chat Stream", "Raw CLI Terminal"} {
+	for _, want := range []string{"AI Agent", "Antigravity CLI", "read_file", "Chat Stream", "Raw CLI Terminal"} {
 		if !ttClassic.HasText(want) {
 			t.Fatalf("Classic agent session missing %q", want)
 		}
@@ -598,7 +598,7 @@ func TestDumpN4AgentCLIScreenshots(t *testing.T) {
 					"/Users/dev/Downloads/WorkSpace/deskpeer",
 					"/Users/dev/Projects/services",
 				},
-				Status: trf("Detected %d Agent CLI(s) on this device.", 3),
+				Status: trf("Detected %d AI Agent(s) on this device.", 3),
 			},
 		},
 	}
@@ -1029,15 +1029,15 @@ func TestAgentRemoteCodeDecoupledAndMidFlightRedetect(t *testing.T) {
 	if !ttN4.HasText("Requested access") || !ttN4.HasText("Connect remote desktop") {
 		t.Fatalf("expected N4 Remote Code to default to Remote Desktop; texts=%v", ttN4.Texts())
 	}
-	if err := ttN4.Click("Agent CLI"); err != nil {
-		t.Fatalf("click Agent CLI on N4 Remote Code: %v", err)
+	if err := ttN4.Click("AI Agent"); err != nil {
+		t.Fatalf("click AI Agent on N4 Remote Code: %v", err)
 	}
 	ttN4.Frame()
 	if a.quickConnectSessionKind != 1 || a.selectedQuickConnectSessionKind() != protocol.SessionKindAgent {
 		t.Fatalf("expected quickConnectSessionKind=1 after click, got %d", a.quickConnectSessionKind)
 	}
-	if ttN4.HasText("Requested access") || !ttN4.HasText("Connect Agent CLI") {
-		t.Fatalf("expected N4 Remote Code Agent CLI mode to hide Requested access and show Connect Agent CLI")
+	if ttN4.HasText("Requested access") || !ttN4.HasText("Connect AI Agent") {
+		t.Fatalf("expected N4 Remote Code AI Agent mode to hide Requested access and show Connect AI Agent")
 	}
 
 	// P2-4: Mid-flight redetect queues pending re-run with updated policy + selectNav(navSettings) on category 4 triggers detect

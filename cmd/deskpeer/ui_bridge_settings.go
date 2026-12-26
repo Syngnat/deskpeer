@@ -137,6 +137,7 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		HostShells:              a.buildBridgeHostShellOptions(),
 		HostDefaultShell:        a.hostDefaultShell,
 		AgentCLI:                a.buildBridgeAgentCLISettingsState(),
+		MCP:                     a.buildBridgeMCPSettingsState(),
 		IncomingGrants:          a.buildBridgeIncomingGrants(),
 		IncomingGrantsBusy:      a.incomingGrantsBusy,
 
@@ -165,6 +166,9 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 				if mgr := a.portForwardManagerIfCreated(); mgr != nil && len(mgr.activeTunnelOverviews()) > 0 {
 					mgr.startMetricsPoller()
 				}
+			} else if a.settingsCategory == settingsCatAIAgent {
+				a.refreshMCPSettingsAsync()
+				a.detectAgentCLIsAsync(false)
 			}
 		},
 		SetShowMacPermsPage: func(show bool) {
@@ -274,6 +278,7 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 		RefreshIncomingGrants: a.loadIncomingGrantsAsync,
 		RevokeIncomingGrant:   a.revokeIncomingGrant,
 		AgentCLI:              a.buildBridgeAgentCLISettingsActions(),
+		MCP:                   a.buildBridgeMCPSettingsActions(),
 	}
 }
 

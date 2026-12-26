@@ -1108,7 +1108,7 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 				ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(p.Text).SingleLine().TruncateMiddle().MaxWidth(180)
 			})
 			if cs != nil && cs.isAgentMode() {
-				pillBadge(c, p, tr("Agent CLI"), badgeAccent)
+				pillBadge(c, p, tr("AI Agent"), badgeAccent)
 				if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
 					pillBadge(c, p, fmt.Sprintf("%.0f ms", tel.RTTMs), badgeSuccess)
 				}
