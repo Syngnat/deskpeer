@@ -5832,7 +5832,7 @@ final class DeskPeerCoreTests: XCTestCase {
         st.isLoadingWorkspaceContext = true
         st = AgentStreamReducer.reduce(
             state: st,
-            message: AgentMessage(type: AgentMessage.typeError, requestId: "mgr-abc", errorCode: "forbidden", error: "Owner only")
+            message: AgentMessage(type: AgentMessage.typeError, requestId: "mgr-abc", error: "Owner only", errorCode: "forbidden")
         )
         XCTAssertFalse(st.manageBusy)
         XCTAssertFalse(st.isLoadingGitStatus)
