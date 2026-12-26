@@ -95,7 +95,7 @@ func (a *app) renderLegacyAgentCLISettingsCard(c *ui.Context, p palette) {
 			secondaryButton(c, p, detLbl, refreshSVG, s.Detecting, act.Redetect).Height(26)
 		})
 
-		tText(c, "Allow whitelisted AI Agents to run remotely with zero screen streaming and strict workspace boundaries.").
+		tText(c, "Allow whitelisted AI Agents to run remotely over an encrypted channel with zero screen streaming. Choose any host directory directly during a session.").
 			FontSize(10.5).TextColor(p.TextMuted)
 
 		if s.Error != "" {
@@ -113,17 +113,6 @@ func (a *app) renderLegacyAgentCLISettingsCard(c *ui.Context, p palette) {
 		compactToggleRowDisabled(c, p, "Allow external guest access",
 			"When off, only trusted devices signed into your account or locally approved requests can run AI Agents.",
 			&allowGuest, !s.Enabled, act.SetAllowExternalGuest)
-
-		if s.Enabled && len(s.AllowedRoots) == 0 {
-			ui.Row(c).WidthPercent(100).Padding(8, 10).Gap(8).Radius(8).Background(p.WarningSoft).Border(1, p.WarningBorder).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					tText(c, "Workspace directory required").FontSize(11).FontWeight(700).TextColor(p.Warning)
-					tText(c, "Remote AI Agent is enabled, but no workspace directories are configured yet. Add at least one directory below before connecting.").
-						FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
-				})
-				secondaryButton(c, p, "Add directory", nil, false, act.PickAllowedDir).Height(26)
-			})
-		}
 
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
@@ -145,9 +134,6 @@ func (a *app) renderLegacyAgentCLISettingsCard(c *ui.Context, p palette) {
 			item := entry
 			a.renderLegacyAgentCLIRow(c, p, s, item, act)
 		}
-
-		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-		a.renderLegacyAgentAllowedRoots(c, p, s, act)
 	})
 }
 
@@ -384,64 +370,4 @@ func (a *app) renderLegacyAgentCustomForm(c *ui.Context, p palette, s uibridge.A
 			primaryButton(c, p, "Add Agent", nil, strings.TrimSpace(name) == "" || strings.TrimSpace(bin) == "", act.AddCustomAgent).Height(28)
 		})
 	})
-}
-
-func (a *app) renderLegacyAgentAllowedRoots(c *ui.Context, p palette, s uibridge.AgentCLISettingsState, act uibridge.AgentCLISettingsActions) {
-	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-		tText(c, "Allowed Workspace Directories").FontSize(12).FontWeight(650).TextColor(p.Text).Grow(1)
-		secondaryButton(c, p, "Add directory", nil, false, act.PickAllowedDir).Height(26)
-	})
-	draftRoot := s.DraftRootPath
-	ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-		textInputField(c, p, &draftRoot, textInputOptions{
-			Placeholder: "Enter workspace path (e.g. ~/Projects/app)", Height: 30,
-			OnChange: func() { act.SetDraftRootPath(draftRoot) },
-			OnSubmit: act.AddDraftRootPath,
-		}).Grow(1)
-		primaryButton(c, p, "Add path", nil, strings.TrimSpace(draftRoot) == "", act.AddDraftRootPath).Height(30)
-	})
-	if len(s.AllowedRoots) == 0 {
-		tText(c, "Add at least one folder before running Remote AI Agents. Home and root directories are never exposed automatically.").
-			FontSize(10.5).TextColor(p.Warning)
-	} else {
-		for _, rootPath := range s.AllowedRoots {
-			dir := rootPath
-			ui.Row(c).Key("legacy-allowed-"+dir).WidthPercent(100).Padding(6, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, dir).Font("monospace").FontSize(10.5).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
-				secondaryButton(c, p, "Remove", nil, false, func() { act.RemoveAllowedDir(dir) }).Height(24)
-			})
-		}
-	}
-	if len(s.DiscoveredWorkspaces) > 0 {
-		a.renderLegacyAgentDiscoveredWorkspaces(c, p, s, act)
-	}
-}
-
-func (a *app) renderLegacyAgentDiscoveredWorkspaces(c *ui.Context, p palette, s uibridge.AgentCLISettingsState, act uibridge.AgentCLISettingsActions) {
-	ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-	tText(c, "Discovered Agent Workspaces").FontSize(12).FontWeight(650).TextColor(p.Text)
-	tText(c, "Recent project folders detected from Claude Code, Codex, and Antigravity on this device.").FontSize(10.5).TextColor(p.TextMuted)
-	for _, item := range s.DiscoveredWorkspaces {
-		ws := item
-		ui.Row(c).Key("legacy-disc-ws-"+ws.Path).WidthPercent(100).Padding(6, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, ws.Path).Font("monospace").FontSize(10.5).TextColor(p.Text).SingleLine().TruncateMiddle()
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					for _, aid := range ws.AgentIDs {
-						pillBadge(c, p, aid, badgeNeutral)
-					}
-					if ws.SessionCount == 1 {
-						tText(c, "1 session").FontSize(9.5).TextColor(p.TextMuted)
-					} else if ws.SessionCount > 1 {
-						ui.Text(c, trf("%d sessions", ws.SessionCount)).FontSize(9.5).TextColor(p.TextMuted)
-					}
-				})
-			})
-			if ws.Allowed {
-				pillBadge(c, p, tr("Allowed"), badgeSuccess)
-			} else {
-				primaryButton(c, p, "Add", nil, false, func() { act.AddAllowedDirPath(ws.Path) }).Height(24)
-			}
-		})
-	}
 }

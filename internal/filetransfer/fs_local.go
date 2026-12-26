@@ -117,6 +117,33 @@ func ListRoots(homeDir, downloadDir string) []FSRoot {
 	return roots
 }
 
+// ListLocalDriveRoots returns canonical paths of all locally mounted OS drives
+// or volumes (e.g. ["C:\\", "D:\\"] on Windows; ["/", "/Volumes/Data"] on
+// macOS; ["/", "/mnt/data"] on Linux), skipping mapped remote network drives so
+// synchronous stat/symlink validation never blocks on disconnected SMB shares.
+func ListLocalDriveRoots() []string {
+	drives := listOSDrives()
+	out := make([]string, 0, len(drives))
+	seen := make(map[string]bool, len(drives))
+	for _, d := range drives {
+		p := strings.TrimSpace(d.Path)
+		if p == "" {
+			continue
+		}
+		if runtime.GOOS == "windows" && strings.HasPrefix(d.Label, "Network Drive (") {
+			continue
+		}
+		cleaned := filepath.Clean(p)
+		key := canonicalPathKey(cleaned)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, cleaned)
+	}
+	return out
+}
+
 // ListDir returns the sorted entries of path (or mounted drives when path=="").
 func ListDir(path, homeDir, downloadDir string) (resolved, parent string, entries []FSEntry, err error) {
 	trimmed := strings.TrimSpace(path)

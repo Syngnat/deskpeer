@@ -656,7 +656,7 @@
     <string name="agent_badge_unavailable">不可用</string>
     <string name="agent_badge_stream">对话流</string>
     <string name="agent_badge_pty">终端</string>
-    <string name="agent_workspace_roots">允许根目录</string>
+    <string name="agent_workspace_roots">主机磁盘与目录</string>
     <string name="agent_workspace_parent">上一级</string>
     <string name="agent_workspace_use_this">使用当前目录</string>
     <string name="agent_workspace_empty_dirs">无子目录</string>
@@ -727,7 +727,7 @@
     <string name="agent_error_code_invalid_message">被控端拒绝了格式无效的 AI Agent 请求。</string>
     <string name="agent_error_code_pty_resize_failed">调整远程 Agent 终端尺寸失败。</string>
     <string name="agent_error_code_invalid_pty_input">被控端拒绝了无效的终端输入数据。</string>
-    <string name="agent_workspace_add_root_title">添加工作目录</string>
+    <string name="agent_workspace_add_root_title">打开远端目录路径</string>
     <string name="agent_workspace_add_root_placeholder">远端绝对路径（如 /Users/you/repo 或 C:\\Code\\app）</string>
     <string name="agent_workspace_no_roots_manage_hint">暂无工作目录，请在上方输入远端路径添加。</string>
     <string name="agent_projects_heading">工作区</string>

@@ -68,6 +68,13 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 		if external || payload.ExternalGrant || !a.loadHostPolicySafe().EffectivePortForwardEnabled() {
 			reqPerms.PortForward = false
 		}
+		if external || payload.ExternalGrant || isViewOnlyPermissions(reqPerms) {
+			reqPerms.AgentCLI = false
+		} else if reqPerms.AgentCLI {
+			if policy, err := a.loadAgentCLIPolicy(); err != nil || !policy.Enabled {
+				reqPerms.AgentCLI = false
+			}
+		}
 		perms = reqPerms
 	}
 	if !agentOnly && !shellOnly && !filesOnly && !portForwardOnly {

@@ -12,6 +12,7 @@ import (
 
 type mcpSettingsState struct {
 	mu              sync.Mutex
+	selfHealOnce    sync.Once
 	loaded          bool
 	loading         bool
 	busy            bool
@@ -24,6 +25,10 @@ type mcpSettingsState struct {
 	status          string
 	errText         string
 	clients         []mcpsrv.ClientTarget
+
+	testHomeDir    string
+	testAppDataDir string
+	testExecutable string
 }
 
 func (a *app) ensureMCPSettingsState() *mcpSettingsState {
@@ -33,20 +38,57 @@ func (a *app) ensureMCPSettingsState() *mcpSettingsState {
 	return a.mcp
 }
 
-func (a *app) refreshMCPSettings() {
+func (a *app) runMCPSelfHealOnce() {
+	st := a.ensureMCPSettingsState()
+	st.selfHealOnce.Do(func() {
+		st.mu.Lock()
+		opts := mcpsrv.InstallOptions{
+			HomeDir:    st.testHomeDir,
+			AppDataDir: st.testAppDataDir,
+			Executable: st.testExecutable,
+		}
+		st.mu.Unlock()
+		_, _ = mcpsrv.SelfHealInstalledClients(opts)
+	})
+}
+
+func (a *app) mcpInstallOptions(ro bool) (string, []string, mcpsrv.InstallOptions) {
 	st := a.ensureMCPSettingsState()
 	st.mu.Lock()
-	ro := st.readOnly
+	homeOverride := st.testHomeDir
+	appDataOverride := st.testAppDataDir
+	exeOverride := st.testExecutable
 	st.mu.Unlock()
 
-	exe, args := mcpsrv.DefaultExecutableAndArgs(ro)
-	cmdLine := exe + " " + strings.Join(args, " ")
-	opts := mcpsrv.InstallOptions{
+	var (
+		exe  string
+		args []string
+	)
+	if strings.TrimSpace(exeOverride) != "" {
+		exe, args = mcpsrv.ExecutableAndArgsForPath(exeOverride, ro)
+	} else {
+		exe, args = mcpsrv.DefaultExecutableAndArgs(ro)
+	}
+	return exe, args, mcpsrv.InstallOptions{
+		HomeDir:    homeOverride,
+		AppDataDir: appDataOverride,
 		Executable: exe,
 		Args:       args,
 		ReadOnly:   ro,
 		WithSkill:  true,
 	}
+}
+
+func (a *app) refreshMCPSettings() {
+	a.runMCPSelfHealOnce()
+
+	st := a.ensureMCPSettingsState()
+	st.mu.Lock()
+	ro := st.readOnly
+	st.mu.Unlock()
+
+	exe, args, opts := a.mcpInstallOptions(ro)
+	cmdLine := exe + " " + strings.Join(args, " ")
 	targets := mcpsrv.AllClientTargets(opts)
 	snippet := mcpsrv.GenericMCPSnippet(opts)
 	mcpReady, desktopMintable := mcpsrv.HasActiveSessionFile()
@@ -85,7 +127,7 @@ func (a *app) setMCPReadOnly(ro bool) {
 
 	go func() {
 		if len(installedIDs) > 0 {
-			opts := mcpsrv.InstallOptions{ReadOnly: ro, WithSkill: true}
+			_, _, opts := a.mcpInstallOptions(ro)
 			for _, id := range installedIDs {
 				_, _ = mcpsrv.InstallClient(id, opts)
 			}
@@ -109,7 +151,7 @@ func (a *app) installMCPClientAsync(clientID string, install bool) {
 	st.mu.Unlock()
 
 	go func() {
-		opts := mcpsrv.InstallOptions{ReadOnly: ro, WithSkill: true}
+		_, _, opts := a.mcpInstallOptions(ro)
 		var (
 			res mcpsrv.ClientTarget
 			err error
@@ -149,7 +191,7 @@ func (a *app) installAllDetectedMCPClientsAsync() {
 	st.mu.Unlock()
 
 	go func() {
-		opts := mcpsrv.InstallOptions{ReadOnly: ro, WithSkill: true}
+		_, _, opts := a.mcpInstallOptions(ro)
 		targets := mcpsrv.AllClientTargets(opts)
 		installed := 0
 		var lastErr error

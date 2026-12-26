@@ -17,6 +17,11 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 		return
 	}
 	nonDesktop := st.IsAgentCLI || st.IsShell || st.IsFiles || st.IsPortForward
+	registerHostPauseShortcut(c, st, act, nonDesktop)
+	if !nonDesktop && st.IsAIMCP {
+		renderAIMCPActiveBanner(c, tok, st, act, reduceMotion)
+		return
+	}
 	titlePrefix := act.Translate("Remote session active")
 	sub := act.Translate("Another device is controlling this PC. You can pause input or disconnect anytime.")
 	if st.IsAgentCLI {
@@ -48,7 +53,7 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 			}
 			kit.Banner(c, tok, bannerIcon, title, sub, styles.ToneDanger, func() {
 				if st.TransportLabel != "" {
-					kit.StatusPill(c, tok, st.TransportLabel, styles.ToneNeutral, false)
+					kit.StatusPill(c, tok, act.Translate(st.TransportLabel), styles.ToneNeutral, false)
 				}
 				if st.OverlayHidden {
 					kit.KeycapButton(c, tok, act.Translate("Show floating dock"), kit.ButtonOpts{
@@ -61,11 +66,7 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 					if st.Paused {
 						pauseLbl = act.Translate("Resume input")
 					}
-					kit.KeycapButton(c, tok, pauseLbl, kit.ButtonOpts{
-						Height:       30,
-						Disabled:     st.Disconnecting,
-						ReduceMotion: reduceMotion,
-					}, act.Host.TogglePause)
+					renderPauseControlButton(c, tok, pauseLbl, st, act, 30, reduceMotion)
 					kit.KeycapButton(c, tok, act.Translate("Send file…"), kit.ButtonOpts{
 						Icon:         icons.FileUpload,
 						Height:       30,
@@ -73,7 +74,7 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 						ReduceMotion: reduceMotion,
 					}, act.Host.SendFile)
 				}
-				kit.DangerButton(c, tok, st.DisconnectLabel, true, kit.ButtonOpts{
+				kit.DangerButton(c, tok, act.Translate(st.DisconnectLabel), true, kit.ButtonOpts{
 					Height:       30,
 					Disabled:     st.Disconnecting,
 					ReduceMotion: reduceMotion,
@@ -91,49 +92,59 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 	}
 
 	nonDesktop := st.IsAgentCLI || st.IsShell || st.IsFiles || st.IsPortForward
+	isAIMCP := !nonDesktop && st.IsAIMCP
+	registerHostPauseShortcut(c, st, act, nonDesktop)
+	rowH := float32(74)
+	rowPadV := float32(10)
+	rowGap := float32(10)
+	if isAIMCP {
+		rowH = 78
+		rowPadV = 7
+		rowGap = 8
+	}
 	root := ui.Column(c).Fill().Background(tok.ColorCanvasBG)
 	styles.ApplySurface(root, tok, styles.SurfaceHero, false, false).Children(func() {
-		ui.Row(c).WidthPercent(100).Height(74).Padding(10, 14).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Row(c).Grow(1).MinWidth(0).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
-				badge := ui.Column(c).Width(36).Height(36).Radius(styles.RadiusPill).Center().Shrink(0)
-				tp := styles.ResolveTone(tok, styles.ToneDanger)
-				ic := icons.Shield
-				if st.IsFiles {
-					ic = icons.Folder
-				} else if st.IsPortForward {
-					ic = icons.PortForward
-				} else if nonDesktop {
-					ic = icons.Terminal
-				}
-				badge.Background(tp.BG).Border(1, tp.Border).Children(func() {
-					ui.Icon(c, icons.SVG(ic)).Size(float32(icons.SizeMD), float32(icons.SizeMD)).TextColor(tp.FG)
-				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					overlayTitle := act.Translate("Being controlled")
-					if st.IsAgentCLI {
-						overlayTitle = act.Translate("Remote AI Agent active")
-					} else if st.IsShell {
-						overlayTitle = act.Translate("Remote Shell active")
-					} else if st.IsFiles {
-						overlayTitle = act.Translate("Remote File Transfer active")
+		ui.Row(c).WidthPercent(100).Height(rowH).Padding(rowPadV, 14).Gap(rowGap).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if isAIMCP {
+				renderAIMCPFloatingHeader(c, tok, st, act, statusText)
+			} else {
+				ui.Row(c).Grow(1).MinWidth(0).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
+					badge := ui.Column(c).Width(36).Height(36).Radius(styles.RadiusPill).Center().Shrink(0)
+					tp := styles.ResolveTone(tok, styles.ToneDanger)
+					ic := icons.Shield
+					if st.IsFiles {
+						ic = icons.Folder
 					} else if st.IsPortForward {
-						overlayTitle = act.Translate("Port Forwarding active")
+						ic = icons.PortForward
+					} else if nonDesktop {
+						ic = icons.Terminal
 					}
-					ui.Text(c, overlayTitle).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
-					ui.Text(c, statusText).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
+					badge.Background(tp.BG).Border(1, tp.Border).Children(func() {
+						ui.Icon(c, icons.SVG(ic)).Size(float32(icons.SizeMD), float32(icons.SizeMD)).TextColor(tp.FG)
+					})
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						overlayTitle := act.Translate("Being controlled")
+						if st.IsAgentCLI {
+							overlayTitle = act.Translate("Remote AI Agent active")
+						} else if st.IsShell {
+							overlayTitle = act.Translate("Remote Shell active")
+						} else if st.IsFiles {
+							overlayTitle = act.Translate("Remote File Transfer active")
+						} else if st.IsPortForward {
+							overlayTitle = act.Translate("Port Forwarding active")
+						}
+						ui.Text(c, overlayTitle).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
+						ui.Text(c, statusText).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
+					})
 				})
-			})
+			}
 
 			if !nonDesktop {
 				pauseLbl := act.Translate("Pause")
 				if st.Paused {
 					pauseLbl = act.Translate("Resume")
 				}
-				kit.KeycapButton(c, tok, pauseLbl, kit.ButtonOpts{
-					Height:       32,
-					Disabled:     st.Disconnecting,
-					ReduceMotion: reduceMotion,
-				}, act.Host.TogglePause)
+				renderPauseControlButton(c, tok, pauseLbl, st, act, 32, reduceMotion)
 				kit.KeycapButton(c, tok, act.Translate("Send file"), kit.ButtonOpts{
 					Icon:         icons.FileUpload,
 					Height:       32,
@@ -152,7 +163,7 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 				}, act.Host.ToggleShieldExpand)
 			}
 
-			kit.DangerButton(c, tok, st.DisconnectLabel, true, kit.ButtonOpts{
+			kit.DangerButton(c, tok, act.Translate(st.DisconnectLabel), true, kit.ButtonOpts{
 				Height:       32,
 				Disabled:     st.Disconnecting,
 				ReduceMotion: reduceMotion,

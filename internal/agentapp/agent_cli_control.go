@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"syngnat.top/deskpeer/internal/agentcli"
+	"syngnat.top/deskpeer/internal/filetransfer"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/winlock"
 )
@@ -84,16 +85,38 @@ func (a *agent) discoverNativeWorkspacesCached(policy agentcli.Policy, forceRefr
 	return found
 }
 
-// loadEffectiveAgentPolicy loads host policy and, for trusted same-account
-// owner sessions, automatically expands AllowedRoots to include the user's
-// home directory and discovered native workspaces so Remote Agent works with
-// zero manual pre-authorization in Settings. Guests and untrusted sessions
-// receive the raw fail-closed policy untouched.
+// loadEffectiveAgentPolicy loads host policy and expands AllowedRoots in-memory
+// to cover the user's home directory and local OS drives so Remote AI Agent
+// sessions can browse and select any host directory directly without manual
+// whitelist setup or auto-discovering local IDE/CLI workspace history.
 func (s *liveSession) loadEffectiveAgentPolicy() (agentcli.Policy, []protocol.AgentDiscoveredWorkspace, error) {
 	return s.loadEffectiveAgentPolicyWithRefresh(false)
 }
 
-func (s *liveSession) loadEffectiveAgentPolicyWithRefresh(forceRefresh bool) (agentcli.Policy, []protocol.AgentDiscoveredWorkspace, error) {
+func (s *liveSession) transientAgentRoots() []string {
+	if s == nil {
+		return nil
+	}
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	return append([]string(nil), s.agentTransientRoots...)
+}
+
+func (s *liveSession) addTransientAgentRoot(realDir string) {
+	if s == nil || strings.TrimSpace(realDir) == "" {
+		return
+	}
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	for _, r := range s.agentTransientRoots {
+		if strings.EqualFold(r, realDir) {
+			return
+		}
+	}
+	s.agentTransientRoots = append(s.agentTransientRoots, realDir)
+}
+
+func (s *liveSession) loadEffectiveAgentPolicyWithRefresh(_ bool) (agentcli.Policy, []protocol.AgentDiscoveredWorkspace, error) {
 	if s == nil || s.agent == nil {
 		return agentcli.Policy{}, nil, errors.New("agent session is unavailable")
 	}
@@ -101,29 +124,19 @@ func (s *liveSession) loadEffectiveAgentPolicyWithRefresh(forceRefresh bool) (ag
 	if err != nil {
 		return agentcli.Policy{}, nil, err
 	}
-	if s.isExternalGuest() {
+	home := s.agent.effectiveAgentNativeHome()
+	if s.canManageAgentRoots() {
+		extra := append(filetransfer.ListLocalDriveRoots(), s.transientAgentRoots()...)
+		effective := agentcli.ExpandOwnerPolicyForHostDrives(rawPolicy, home, extra)
+		return effective, nil, nil
+	}
+	if len(rawPolicy.AllowedRoots) > 0 {
 		return rawPolicy, nil, nil
 	}
-	discovered := s.agent.discoverNativeWorkspacesCached(rawPolicy, forceRefresh)
-	if !s.canManageAgentRoots() {
-		for i := range discovered {
-			discovered[i].Allowed = false
-			if len(rawPolicy.AllowedRoots) > 0 {
-				if _, vErr := agentcli.ValidateWorkspaceDir(discovered[i].Path, rawPolicy.AllowedRoots); vErr == nil {
-					discovered[i].Allowed = true
-				}
-			}
-		}
-		return rawPolicy, discovered, nil
+	if s.isExternalGuest() {
+		return agentcli.ExpandOwnerPolicyForHostDrives(rawPolicy, home, nil), nil, nil
 	}
-	effective := agentcli.ExpandOwnerPolicyForHome(rawPolicy, s.agent.effectiveAgentNativeHome(), discovered)
-	for i := range discovered {
-		discovered[i].Allowed = false
-		if _, vErr := agentcli.ValidateWorkspaceDir(discovered[i].Path, effective.AllowedRoots); vErr == nil {
-			discovered[i].Allowed = true
-		}
-	}
-	return effective, discovered, nil
+	return agentcli.ExpandOwnerPolicyForHostDrives(rawPolicy, home, filetransfer.ListLocalDriveRoots()), nil, nil
 }
 
 func (a *agent) discoverNativeWorkspaces(policy agentcli.Policy) []protocol.AgentDiscoveredWorkspace {
@@ -355,14 +368,10 @@ func (s *liveSession) handleAgentAddRoot(msg protocol.AgentMessage) {
 			errText = err.Error()
 			return err
 		}
-		root, err := policy.AddAllowedRoot(realDir)
+		var tmpPol agentcli.Policy
+		root, err := tmpPol.AddAllowedRoot(realDir)
 		if err != nil {
 			errCode = "invalid_workspace"
-			errText = err.Error()
-			return err
-		}
-		if err := agentcli.SavePolicy(policyPath, policy); err != nil {
-			errCode = "policy_error"
 			errText = err.Error()
 			return err
 		}
@@ -388,10 +397,9 @@ func (s *liveSession) handleAgentAddRoot(msg protocol.AgentMessage) {
 		return
 	}
 
-	agentcli.InvalidateDetectCache()
+	s.addTransientAgentRoot(addedRoot)
 	s.agent.invalidateAgentWorkspacesCache()
-	s.addHostAudit("agent", fmt.Sprintf("已添加 AI Agent 允许目录：%s", addedRoot))
-	s.publishHostPresence()
+	s.addHostAudit("agent", fmt.Sprintf("已切换 AI Agent 工作目录：%s", addedRoot))
 	s.sendAgentCatalog(msg.RequestID, true)
 }
 
@@ -401,6 +409,7 @@ func (s *liveSession) stopAgentCLI() {
 	}
 	s.agentMu.Lock()
 	s.agentClosed = true
+	s.agentTransientRoots = nil
 	s.agentPtyOps = nil
 	s.agentPtySeq++
 	s.agentPtyCutoffEpoch = s.agentPtySeq

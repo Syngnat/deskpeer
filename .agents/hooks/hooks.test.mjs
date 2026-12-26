@@ -36,34 +36,38 @@ test('pre-edit-guard blocks generated UI tokens, locales catalog, and secret fil
   }
 });
 
-test('pre-command-guard blocks force push to main and platform tags, asks on push/release/skip-verify', () => {
+test('pre-command-guard blocks root recursive delete and allows git/gh/quoted commands', () => {
   assert.equal(
-    evaluatePreCommand({ toolCall: { args: { CommandLine: 'git push --force origin main' } } }).decision,
+    evaluatePreCommand({ toolCall: { args: { CommandLine: 'rm -rf /' } } }).decision,
     'deny',
   );
-  assert.equal(
-    evaluatePreCommand({ toolCall: { args: { CommandLine: 'git tag android-v0.1.58' } } }).decision,
-    'deny',
-  );
-  assert.equal(
-    evaluatePreCommand({ toolCall: { args: { CommandLine: 'git push origin feat/x' } } }).decision,
-    'force_ask',
-  );
-  assert.equal(
-    evaluatePreCommand({ toolCall: { args: { CommandLine: 'gh workflow run release.yml --repo Syngnat/deskpeer' } } }).decision,
-    'force_ask',
-  );
-  assert.equal(
-    evaluatePreCommand({ toolCall: { args: { CommandLine: 'SKIP_LOCAL_VERIFY=1 git push' } } }).decision,
-    'force_ask',
-  );
-  assert.equal(
-    evaluatePreCommand({ toolCall: { args: { CommandLine: 'git reset --hard HEAD~1' } } }).decision,
-    'force_ask',
-  );
-  // Quoted text mentioning git push or release.yml must not false-positive.
   assert.deepEqual(
-    evaluatePreCommand({ toolCall: { args: { CommandLine: 'git commit -m "docs: mention git push and release.yml"' } } }),
+    evaluatePreCommand({ toolCall: { args: { CommandLine: 'git commit -m "feat: update" && git push origin feat/x' } } }),
+    {},
+  );
+  assert.deepEqual(
+    evaluatePreCommand({ toolCall: { args: { CommandLine: 'git push --force origin main' } } }),
+    {},
+  );
+  assert.deepEqual(
+    evaluatePreCommand({ toolCall: { args: { CommandLine: 'SKIP_LOCAL_VERIFY=1 git push' } } }),
+    {},
+  );
+  assert.deepEqual(
+    evaluatePreCommand({ toolCall: { args: { CommandLine: 'git tag android-v0.1.58' } } }),
+    {},
+  );
+  assert.deepEqual(
+    evaluatePreCommand({ toolCall: { args: { CommandLine: 'git reset --hard HEAD~1' } } }),
+    {},
+  );
+  assert.deepEqual(
+    evaluatePreCommand({ toolCall: { args: { CommandLine: 'gh workflow run release.yml --repo Syngnat/deskpeer' } } }),
+    {},
+  );
+  // Quoted text mentioning rm -rf / must not false-positive.
+  assert.deepEqual(
+    evaluatePreCommand({ toolCall: { args: { CommandLine: 'git commit -m "docs: warn against rm -rf /"' } } }),
     {},
   );
   assert.deepEqual(

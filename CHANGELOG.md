@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.60
+
+### 中文
+
+- **新增**：内置 MCP 服务升级支持窗口列表与聚焦、原生界面控件树、局部高清裁剪与光标定位截屏、多步动作批量执行及加密端口转发。
+- **新增**：MCP 一键配置扩展至 13 款主流 AI 编程工具并支持更新后自动修复启动路径，被控端新增 AI 实时控制悬浮提示与快捷键紧急暂停。
+- **优化**：MCP 支持单会话同时操作画面、终端、文件、智能体与端口转发并按设备名称自动复用连接，大幅减少多轮操作耗时。
+- **优化**：远程 AI Agent 模式支持免配目录白名单直接浏览并选择被控电脑的磁盘与文件夹，连接即用更省心。
+
+#### 技术细节
+
+- 远程 AI Agent 免手动白名单直选宿主机磁盘/目录与零磁盘策略污染（`internal/agentcli/policy.go`、`internal/filetransfer/fs_local.go`、`internal/agentapp/{agent_cli_control.go,approval.go,unattended_request.go}`、Desktop `12T`+`N4` 设置与会话工作区弹窗、Android `AgentProjectTree.kt`、iOS `AgentProjectTree.swift`+`N4`）：受信任机主与获批会话通过 `ExpandOwnerPolicyForHostDrives` + `ListLocalDriveRoots`（Windows 下启用 `SEM_FAILCRITICALERRORS` 跳过 `DRIVE_REMOTE` 网络映射盘并在 `LocalSystem` 下模拟活动控制台用户）在内存中直接开放本机盘符与目录树浏览，`add_root` 仅在会话内存态生效、绝不反写污染磁盘 `agent-cli-policy.json`，停用后台自动扫描 `DiscoveredWorkspaces` 并移除全三端冗余手动目录白名单配置区。
+- DeskPeer MCP P0+P1 原生控件树、批处理、全通道复用、13 客户端自愈安装器与被控端 AI 实时状态栏（`internal/protocol/{datachannel.go,uiauto.go}`、`internal/uiauto/*`、`internal/agentapp/{control_screenshot.go,control_uiauto.go,main.go,agent_cli_session.go,terminal_session.go}`、`internal/mcpsrv/{types.go,tools_schema.go,tools_exec.go,sessions.go,sessions_ops.go,sessions_power.go,installer.go,installer_selfheal.go,skill_deskpeer.md}`、`skills/deskpeer/SKILL.md`、`internal/hostsession/ai_mcp.go`、`cmd/deskpeer/{host_session.go,host_overlay_dock.go,host_overlay_ai.go,settings_mcp.go}`、`cmd/deskpeer/ui_n4/host/{overlay.go,overlay_ai.go}`）：新增跨平台顶层窗口列举/唤醒与有界无障碍 UI 控件树（`deskpeer_list_windows`、`deskpeer_focus_window`、`deskpeer_ui_tree`，单帧严格 `≤ 48 KiB`、`LocalSystem` Session 0/`Winlogon` fail-closed、密码框脱敏，并在全屏缩放截图后自动经 `syncNativeCoordinateSpace` 恢复原生显示器像素坐标基准）；`deskpeer_screenshot` 支持原生 1:1 局部裁剪（`crop_x/y/w/h`）与高对比光标准星（`draw_cursor`）；新增遇错即停的 `deskpeer_batch_actions` 与动作后延时回传截图 `after_screenshot_ms`；打通 `desktop`/`omni` 单会话全通道（屏幕键鼠 + PTY Shell + 文件 + 远程 AI Agent + 基于 `portforward.Mux` 仅绑定 `127.0.0.1` 的加密 `deskpeer_port_forward_start/list/stop`）及 `device_name`/`device_id` 会话自动复用、`privacy_curtain` 与 `virtual_display` 建连开关（`--readonly` 全量拦截写工具并强制 `ViewOnly`）；一键无损安装扩展至 13 款客户端（Claude Code、Claude Desktop、Codex、Antigravity、Cursor、Windsurf、VS Code Copilot、Zed、Cline、Roo Code、Continue、Gemini CLI、OpenCode）并在桌面端启动时自动自愈版本化可执行路径漂移；被控端 `12T` 与 `N4` 悬浮窗新增 AI MCP 实时状态徽标、最近动作摘要及 `Ctrl+Alt+P` 紧急暂停输入。
+
+### English
+
+- **New**: Upgraded built-in MCP server with window listing and focusing, native UI control tree inspection, region-cropped cursor screenshots, batch actions, and encrypted port forwarding.
+- **New**: Expanded one-click MCP and Skill setup to 13 AI coding tools with automatic path self-healing across app updates, plus a live host AI control HUD with instant hotkey input pause.
+- **Improved**: Enabled single-session multi-channel MCP control across desktop, shell, files, AI agents, and port forwarding with automatic session reuse by device name.
+- **Improved**: Simplified Remote AI Agent workspace selection with direct host drive and folder browsing, removing manual directory whitelist setup.
+
+#### Technical Details
+
+- Zero-manual-whitelist Remote AI Agent host drive/folder browsing & policy hygiene (`internal/agentcli/policy.go`, `internal/filetransfer/fs_local.go`, `internal/agentapp/{agent_cli_control.go,approval.go,unattended_request.go}`, Desktop `12T`+`N4` settings and workspace modal, Android `AgentProjectTree.kt`, iOS `AgentProjectTree.swift`+`N4`): expanded in-memory host local drive roots for authorized sessions (`ExpandOwnerPolicyForHostDrives` + `ListLocalDriveRoots`, skipping `DRIVE_REMOTE` SMB shares with `SEM_FAILCRITICALERRORS` and console-user impersonation under `LocalSystem`), kept `add_root` transient in memory without polluting `agent-cli-policy.json` on disk, disabled `DiscoveredWorkspaces` auto-scanning, and removed manual directory whitelist cards across Desktop, Android, and iOS.
+- DeskPeer MCP P0+P1 UI Accessibility Tree, Batch Actions, Omni Multi-Channel, 13-Client Self-Healing Installer & Host AI HUD (`internal/protocol/{datachannel.go,uiauto.go}`, `internal/uiauto/*`, `internal/agentapp/{control_screenshot.go,control_uiauto.go,main.go,agent_cli_session.go,terminal_session.go}`, `internal/mcpsrv/{types.go,tools_schema.go,tools_exec.go,sessions.go,sessions_ops.go,sessions_power.go,installer.go,installer_selfheal.go,skill_deskpeer.md}`, `skills/deskpeer/SKILL.md`, `internal/hostsession/ai_mcp.go`, `cmd/deskpeer/{host_session.go,host_overlay_dock.go,host_overlay_ai.go,settings_mcp.go}`, `cmd/deskpeer/ui_n4/host/{overlay.go,overlay_ai.go}`): implemented OS window listing/focusing and bounded UI accessibility tree inspection (`deskpeer_list_windows`, `deskpeer_focus_window`, `deskpeer_ui_tree` with 48 KiB SCTP frame cap, `LocalSystem` Session 0/`Winlogon` fail-closed guards, password field redaction, and `syncNativeCoordinateSpace` native coordinate reset after downscaled full screenshots); added native 1:1 region cropping (`crop_x/y/w/h`) and high-contrast cursor reticle (`draw_cursor`) to `deskpeer_screenshot`; added sequential early-stop `deskpeer_batch_actions` and `after_screenshot_ms`; unified `desktop`/`omni` multi-channel sessions (screen/input + PTY shell + files + Remote AI Agent + `127.0.0.1`-only E2EE `deskpeer_port_forward_start/list/stop` via `portforward.Mux`) with `device_name`/`device_id` session auto-reuse and `privacy_curtain` / `virtual_display` connect options (strictly gated under `--readonly`); expanded non-destructive MCP & Skill installer to 13 AI clients with startup binary-path self-healing across Squirrel/AppTranslocation updates; added host `12T` & `N4` live AI MCP status HUD with recent action summary and `Ctrl+Alt+P` emergency input pause.
+
 ## 0.1.59
 
 ### 中文

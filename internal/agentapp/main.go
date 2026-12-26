@@ -44,6 +44,7 @@ import (
 	"syngnat.top/deskpeer/internal/session"
 	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/terminal"
+	"syngnat.top/deskpeer/internal/uiauto"
 	"syngnat.top/deskpeer/internal/unattended"
 	"syngnat.top/deskpeer/internal/updatecache"
 	"syngnat.top/deskpeer/internal/videostream"
@@ -82,6 +83,10 @@ type agent struct {
 	agentBgCancel               context.CancelFunc
 	agentDetectFn               func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
 	snapshotCaptureFn           func() capture.Backend
+	uiListWindowsFn             func(context.Context) ([]protocol.UIWindowInfo, error)
+	uiFocusWindowFn             func(context.Context, string, string) (protocol.UIWindowInfo, error)
+	uiInspectTreeFn             func(context.Context, uiauto.TreeOptions) ([]protocol.UITreeNode, error)
+	uiCursorPosFn               func() (int, int, bool)
 	shellDiscoverFn             func(defaultShellID string) []protocol.ShellProfile
 	terminalStartFn             func(cols, rows int, shellPath string, shellArgs []string) (*terminal.Session, error)
 	curtainOpMu                 sync.Mutex
@@ -334,6 +339,7 @@ type liveSession struct {
 	agentCancelledRuns   map[string]struct{}
 	agentCancelledOrder  []string
 	agentPendingRuns     map[string]context.CancelFunc
+	agentTransientRoots  []string
 	agentReqSem          chan struct{}
 	agentGuestConvs      map[string]bool
 	agentUploads         *agentUploadStore
@@ -470,6 +476,7 @@ type liveSession struct {
 	cursorTrackStale       atomic.Bool
 	cursorPosFn            func() (float64, float64, bool)
 	screenshotInFlight     atomic.Bool
+	lastMCPInputAuditNs    atomic.Int64
 	controlSendMu          sync.Mutex
 	cursorTrackMu          sync.Mutex
 	lastCursorX            float64
@@ -1804,6 +1811,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		s.agent.log.Info("input channel attached", "mouse", perms.Mouse, "keyboard", perms.Keyboard)
 		s.ensureInputQueue()
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+			s.maybeRecordMCPInputAudit(msg.Data)
 			s.handleInputChannelMessage(msg.Data)
 		})
 	case protocol.DataChannelPointer:
@@ -2209,6 +2217,16 @@ func (s *liveSession) handleControl(data []byte) {
 		s.handleSystemAction(message.Action)
 	case protocol.ControlScreenshotRequest:
 		go s.handleControlScreenshotRequest(message)
+	case protocol.ControlUIWindowsRequest:
+		go s.handleControlUIWindowsRequest(message)
+	case protocol.ControlUIFocusWindow:
+		go s.handleControlUIFocusWindow(message)
+	case protocol.ControlUITreeRequest:
+		go s.handleControlUITreeRequest(message)
+	case protocol.ControlPrivacyCurtain:
+		go s.handleControlPrivacyCurtain(message)
+	case protocol.ControlVirtualDisplay:
+		go s.handleControlVirtualDisplay(message)
 	case protocol.ControlLockOnDisconnect:
 		if message.Enabled != nil && s.currentPermissions().Keyboard {
 			if *message.Enabled {

@@ -860,13 +860,8 @@ func TestAgentCatalogDiscoveredWorkspacesSecurityAddRootAndNativeHistory(t *test
 		if !catMsg.Catalog.CanManageRoots {
 			t.Fatal("trusted owner should receive CanManageRoots=true")
 		}
-		if len(catMsg.Catalog.DiscoveredWorkspaces) != 2 {
-			t.Fatalf("trusted owner discovered workspaces = %+v, want 2", catMsg.Catalog.DiscoveredWorkspaces)
-		}
-		for _, ws := range catMsg.Catalog.DiscoveredWorkspaces {
-			if !ws.Allowed {
-				t.Fatalf("trusted owner discovered workspace %s should be allowed by default: %+v", ws.Path, ws)
-			}
+		if len(catMsg.Catalog.DiscoveredWorkspaces) != 0 {
+			t.Fatalf("discovered workspaces auto-scan must stay disabled, got %+v", catMsg.Catalog.DiscoveredWorkspaces)
 		}
 		// RecentSessions includes both native sessions under fakeHome immediately.
 		if len(catMsg.Catalog.RecentSessions) != 2 {
@@ -907,6 +902,14 @@ func TestAgentCatalogDiscoveredWorkspacesSecurityAddRootAndNativeHistory(t *test
 		}
 		if !sawExtraRoot {
 			t.Fatalf("AllowedRoots after add_root = %+v, want %s included", freshCat.Catalog.AllowedRoots, realExtra)
+		}
+		// Verify add_root did NOT pollute agent-cli-policy.json on disk.
+		diskPolAfterAdd, err := agentcli.LoadPolicy(policyPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(diskPolAfterAdd.AllowedRoots) != 1 || diskPolAfterAdd.AllowedRoots[0] != realAllowed {
+			t.Fatalf("add_root must stay transient in memory and not write extra roots to disk policy, got %+v", diskPolAfterAdd.AllowedRoots)
 		}
 
 		// Disabling policy mid-session blocks subsequent add_root with forbidden.

@@ -26,35 +26,55 @@ import (
 )
 
 func (b *LiveBackend) Screenshot(ctx context.Context, req ScreenshotRequest) (ScreenshotResponse, error) {
-	s, err := b.getSession(req.SessionID)
+	s, err := b.resolveOrReuseSession(ctx, req.SessionID, req.DeviceID, req.DeviceName, protocol.SessionKindDesktop, false)
 	if err != nil {
 		return ScreenshotResponse{}, err
 	}
-	if s.kind != protocol.SessionKindDesktop {
-		return ScreenshotResponse{}, fmt.Errorf("deskpeer_screenshot requires a 'desktop' session (current kind: %s)", s.kind)
+	if !s.isDesktopLike() {
+		return ScreenshotResponse{}, fmt.Errorf("deskpeer_screenshot requires a 'desktop' or 'omni' session (current kind: %s)", s.kind)
 	}
-	if s.channels.Control == nil || s.channels.Control.ReadyState() != webrtc.DataChannelStateOpen {
-		return ScreenshotResponse{}, errors.New("control channel is not open")
+	if req.CropX < 0 || req.CropY < 0 || req.CropW < 0 || req.CropH < 0 || ((req.CropW > 0) != (req.CropH > 0)) {
+		return ScreenshotResponse{}, errors.New("crop_w and crop_h must both be positive (with crop_x, crop_y >= 0) when cropping")
 	}
 
 	reqID := "shot-" + protocol.NewID()[:12]
 	waiter := make(chan screenshotOutcome, 1)
 	s.mu.Lock()
+	if s.shotWaiters == nil {
+		s.shotWaiters = make(map[string]chan screenshotOutcome)
+	}
+	if s.shotReqMeta == nil {
+		s.shotReqMeta = make(map[string]screenshotRequestMeta)
+	}
 	s.shotWaiters[reqID] = waiter
+	s.shotReqMeta[reqID] = screenshotRequestMeta{
+		cropped:    req.CropW > 0 && req.CropH > 0,
+		cropX:      req.CropX,
+		cropY:      req.CropY,
+		cropW:      req.CropW,
+		cropH:      req.CropH,
+		drawCursor: req.DrawCursor,
+	}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.shotWaiters, reqID)
+		delete(s.shotReqMeta, reqID)
 		delete(s.shotAssemblies, reqID)
 		s.mu.Unlock()
 	}()
 
-	err = session.SendControl(s.channels.Control, protocol.ControlMessage{
-		Type:      protocol.ControlScreenshotRequest,
-		RequestID: reqID,
-		MonitorID: req.MonitorID,
-		MaxWidth:  req.MaxWidth,
-		Quality:   req.Quality,
+	err = s.sendControlMessage(ctx, protocol.ControlMessage{
+		Type:       protocol.ControlScreenshotRequest,
+		RequestID:  reqID,
+		MonitorID:  req.MonitorID,
+		MaxWidth:   req.MaxWidth,
+		Quality:    req.Quality,
+		CropX:      req.CropX,
+		CropY:      req.CropY,
+		CropW:      req.CropW,
+		CropH:      req.CropH,
+		DrawCursor: req.DrawCursor,
 	})
 	if err != nil {
 		return ScreenshotResponse{}, fmt.Errorf("request screenshot: %w", err)
@@ -65,7 +85,7 @@ func (b *LiveBackend) Screenshot(ctx context.Context, req ScreenshotRequest) (Sc
 	select {
 	case out := <-waiter:
 		return out.resp, out.err
-	case <-s.ctx.Done():
+	case <-s.doneCh():
 		return ScreenshotResponse{}, errors.New("remote session disconnected while waiting for screenshot")
 	case <-shotCtx.Done():
 		return ScreenshotResponse{}, errors.New("screenshot timed out waiting for remote host (ensure remote DeskPeer supports screen.snapshot.request and screen permission is enabled)")
@@ -77,18 +97,21 @@ func (b *LiveBackend) SelectMonitor(ctx context.Context, sessionID string, monit
 	if err != nil {
 		return nil, err
 	}
-	if s.kind != protocol.SessionKindDesktop {
-		return nil, errors.New("deskpeer_select_monitor requires a 'desktop' session")
+	if !s.isDesktopLike() {
+		return nil, errors.New("deskpeer_select_monitor requires a 'desktop' or 'omni' session")
 	}
 	if monitorID <= 0 {
 		return nil, errors.New("monitor_id must be a positive integer")
 	}
-	if err := session.SendControl(s.channels.Control, protocol.ControlMessage{
+	if err := s.sendControlMessage(ctx, protocol.ControlMessage{
 		Type:      protocol.ControlSelectMonitor,
 		MonitorID: monitorID,
 	}); err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	s.activeMonitorID = monitorID
+	s.mu.Unlock()
 	select {
 	case <-time.After(150 * time.Millisecond):
 	case <-ctx.Done():
@@ -106,12 +129,12 @@ func (s *mcpSession) resolveCoords(x, y, px, py *float64) (float64, float64, err
 	if px != nil && py != nil {
 		s.mu.Lock()
 		w, h := s.lastShotWidth, s.lastShotHeight
-		if (w <= 0 || h <= 0) && len(s.monitors) > 0 {
-			w, h = s.monitors[0].Width, s.monitors[0].Height
+		if w <= 0 || h <= 0 {
+			w, h = s.monitorDimensionsLocked(0)
 		}
 		s.mu.Unlock()
 		if w <= 0 || h <= 0 {
-			return 0, 0, errors.New("pixel coordinates (px, py) require a prior deskpeer_screenshot (or pass normalized x, y in 0..1)")
+			return 0, 0, errors.New("pixel coordinates (px, py) require a prior deskpeer_screenshot or monitor metadata (or pass normalized x, y in 0..1)")
 		}
 		return clamp01(*px / float64(w)), clamp01(*py / float64(h)), nil
 	}
@@ -135,6 +158,9 @@ func (s *mcpSession) sendInputEvent(ev input.Event) error {
 	if err := ev.Validate(); err != nil {
 		return err
 	}
+	if s.inputSendFn != nil {
+		return s.inputSendFn(ev)
+	}
 	dc := s.channels.Input
 	if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
 		return errors.New("input channel is not open")
@@ -146,8 +172,8 @@ func (s *mcpSession) sendInputEvent(ev input.Event) error {
 	return dc.Send(payload)
 }
 
-func (b *LiveBackend) MouseMove(_ context.Context, req MousePointRequest) error {
-	s, err := b.getSession(req.SessionID)
+func (b *LiveBackend) MouseMove(ctx context.Context, req MousePointRequest) error {
+	s, err := b.resolveOrReuseSession(ctx, req.SessionID, req.DeviceID, req.DeviceName, protocol.SessionKindDesktop, true)
 	if err != nil {
 		return err
 	}
@@ -158,8 +184,8 @@ func (b *LiveBackend) MouseMove(_ context.Context, req MousePointRequest) error 
 	return s.sendInputEvent(input.Event{Type: "mouse", Action: "move", X: nx, Y: ny})
 }
 
-func (b *LiveBackend) MouseClick(_ context.Context, req MouseClickRequest) error {
-	s, err := b.getSession(req.SessionID)
+func (b *LiveBackend) MouseClick(ctx context.Context, req MouseClickRequest) error {
+	s, err := b.resolveOrReuseSession(ctx, req.SessionID, req.DeviceID, req.DeviceName, protocol.SessionKindDesktop, true)
 	if err != nil {
 		return err
 	}
@@ -204,8 +230,8 @@ func (b *LiveBackend) MouseClick(_ context.Context, req MouseClickRequest) error
 	return nil
 }
 
-func (b *LiveBackend) MouseDrag(_ context.Context, req MouseDragRequest) error {
-	s, err := b.getSession(req.SessionID)
+func (b *LiveBackend) MouseDrag(ctx context.Context, req MouseDragRequest) error {
+	s, err := b.resolveOrReuseSession(ctx, req.SessionID, req.DeviceID, req.DeviceName, protocol.SessionKindDesktop, true)
 	if err != nil {
 		return err
 	}
@@ -243,8 +269,8 @@ func (b *LiveBackend) MouseDrag(_ context.Context, req MouseDragRequest) error {
 	return s.sendInputEvent(input.Event{Type: "mouse", Action: "up", X: ex, Y: ey, Button: btn})
 }
 
-func (b *LiveBackend) MouseScroll(_ context.Context, req MouseScrollRequest) error {
-	s, err := b.getSession(req.SessionID)
+func (b *LiveBackend) MouseScroll(ctx context.Context, req MouseScrollRequest) error {
+	s, err := b.resolveOrReuseSession(ctx, req.SessionID, req.DeviceID, req.DeviceName, protocol.SessionKindDesktop, true)
 	if err != nil {
 		return err
 	}
@@ -263,8 +289,8 @@ func (b *LiveBackend) MouseScroll(_ context.Context, req MouseScrollRequest) err
 	return s.sendInputEvent(input.Event{Type: "mouse", Action: "wheel", Delta: req.DeltaY, DeltaX: req.DeltaX})
 }
 
-func (b *LiveBackend) KeyboardType(_ context.Context, req KeyboardTypeRequest) error {
-	s, err := b.getSession(req.SessionID)
+func (b *LiveBackend) KeyboardType(ctx context.Context, req KeyboardTypeRequest) error {
+	s, err := b.resolveOrReuseSession(ctx, req.SessionID, req.DeviceID, req.DeviceName, protocol.SessionKindDesktop, true)
 	if err != nil {
 		return err
 	}
@@ -295,8 +321,8 @@ func (b *LiveBackend) KeyboardType(_ context.Context, req KeyboardTypeRequest) e
 	return nil
 }
 
-func (b *LiveBackend) KeyboardPress(_ context.Context, req KeyboardPressRequest) error {
-	s, err := b.getSession(req.SessionID)
+func (b *LiveBackend) KeyboardPress(ctx context.Context, req KeyboardPressRequest) error {
+	s, err := b.resolveOrReuseSession(ctx, req.SessionID, req.DeviceID, req.DeviceName, protocol.SessionKindDesktop, true)
 	if err != nil {
 		return err
 	}
@@ -325,16 +351,19 @@ func (b *LiveBackend) KeyboardPress(_ context.Context, req KeyboardPressRequest)
 	return nil
 }
 
-func (b *LiveBackend) SystemAction(_ context.Context, sessionID, action string) error {
+func (b *LiveBackend) SystemAction(ctx context.Context, sessionID, action string) error {
 	s, err := b.getSession(sessionID)
 	if err != nil {
 		return err
+	}
+	if s.viewOnly {
+		return errors.New("session is view-only; system actions are disabled")
 	}
 	action = strings.TrimSpace(action)
 	if !protocol.IsValidSystemAction(action) {
 		return fmt.Errorf("unsupported system action %q (supported: %s)", action, strings.Join(protocol.SupportedSystemActions(), ", "))
 	}
-	return session.SendControl(s.channels.Control, protocol.ControlMessage{
+	return s.sendControlMessage(ctx, protocol.ControlMessage{
 		Type:   protocol.ControlSystemAction,
 		Action: action,
 	})
@@ -363,8 +392,11 @@ func (b *LiveBackend) ClipboardSet(ctx context.Context, sessionID, text string) 
 	if err != nil {
 		return err
 	}
-	if s.channels.Clipboard == nil || s.channels.Clipboard.ReadyState() != webrtc.DataChannelStateOpen {
-		return errors.New("clipboard channel is not open")
+	if s.viewOnly {
+		return errors.New("session is view-only; clipboard modification is disabled")
+	}
+	if err := s.waitForChannelOpen(ctx, s.channels.Clipboard, "clipboard", 3*time.Second); err != nil {
+		return err
 	}
 	payload := []byte(text)
 	h := sha256.New()
@@ -392,7 +424,7 @@ func (b *LiveBackend) ClipboardSet(ctx context.Context, sessionID, text string) 
 			return errors.New("remote host failed to apply clipboard")
 		}
 		return nil
-	case <-s.ctx.Done():
+	case <-s.doneCh():
 		return errors.New("remote session disconnected")
 	case <-waitCtx.Done():
 		return nil // Host may be an older version without clipboard.applied ack; frame was delivered.
@@ -433,20 +465,35 @@ func (s *mcpSession) isWindowsCmdShell(requestedShellID string) bool {
 	return false
 }
 
+func (s *mcpSession) sendTerminalText(ctx context.Context, raw string) error {
+	if s.terminalSendFn != nil {
+		return s.terminalSendFn(raw)
+	}
+	if err := s.waitForChannelOpen(ctx, s.channels.Terminal, "terminal", 3*time.Second); err != nil {
+		return err
+	}
+	return s.channels.Terminal.SendText(raw)
+}
+
 func (b *LiveBackend) ShellExec(ctx context.Context, req ShellExecRequest) (ShellExecResponse, error) {
-	s, err := b.getSession(req.SessionID)
+	s, err := b.resolveOrReuseSession(ctx, req.SessionID, req.DeviceID, req.DeviceName, protocol.SessionKindShell, true)
 	if err != nil {
 		return ShellExecResponse{}, err
 	}
-	if s.kind != protocol.SessionKindShell {
-		return ShellExecResponse{}, fmt.Errorf("deskpeer_shell_exec requires a 'shell' session (current kind: %s)", s.kind)
+	if s.viewOnly {
+		return ShellExecResponse{}, errors.New("session is view-only; shell execution is disabled")
+	}
+	if s.kind != protocol.SessionKindShell && !s.isDesktopLike() {
+		return ShellExecResponse{}, fmt.Errorf("deskpeer_shell_exec requires a 'shell', 'desktop', or 'omni' session (current kind: %s)", s.kind)
 	}
 	cmdText := strings.TrimSpace(req.Command)
 	if cmdText == "" {
 		return ShellExecResponse{}, errors.New("command is required")
 	}
-	if s.channels.Terminal == nil || s.channels.Terminal.ReadyState() != webrtc.DataChannelStateOpen {
-		return ShellExecResponse{}, errors.New("terminal channel is not open")
+	if s.terminalSendFn == nil {
+		if err := s.waitForChannelOpen(ctx, s.channels.Terminal, "terminal", 3*time.Second); err != nil {
+			return ShellExecResponse{}, err
+		}
 	}
 
 	s.termExecMu.Lock()
@@ -470,7 +517,7 @@ func (b *LiveBackend) ShellExec(ctx context.Context, req ShellExecRequest) (Shel
 			Cwd:     strings.TrimSpace(req.Cwd),
 			ShellID: strings.TrimSpace(req.ShellID),
 		})
-		if err := s.channels.Terminal.SendText(string(openMsg)); err != nil {
+		if err := s.sendTerminalText(ctx, string(openMsg)); err != nil {
 			return ShellExecResponse{}, fmt.Errorf("open remote shell: %w", err)
 		}
 		readyCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -487,7 +534,7 @@ func (b *LiveBackend) ShellExec(ctx context.Context, req ShellExecRequest) (Shel
 				}
 				return ShellExecResponse{}, errors.New(lastErr)
 			}
-		case <-s.ctx.Done():
+		case <-s.doneCh():
 			return ShellExecResponse{}, errors.New("remote session disconnected while opening shell")
 		case <-readyCtx.Done():
 			return ShellExecResponse{}, errors.New("remote shell failed to become ready in time")
@@ -521,7 +568,7 @@ func (b *LiveBackend) ShellExec(ctx context.Context, req ShellExecRequest) (Shel
 		Data: protocol.EncodeTerminalData([]byte(wrapped)),
 	})
 	started := time.Now()
-	if err := s.channels.Terminal.SendText(string(inputMsg)); err != nil {
+	if err := s.sendTerminalText(ctx, string(inputMsg)); err != nil {
 		return ShellExecResponse{}, fmt.Errorf("send shell command: %w", err)
 	}
 
@@ -594,7 +641,7 @@ func (b *LiveBackend) ShellExec(ctx context.Context, req ShellExecRequest) (Shel
 		select {
 		case <-s.termNotifyCh:
 		case <-ticker.C:
-		case <-s.ctx.Done():
+		case <-s.doneCh():
 			return ShellExecResponse{}, errors.New("remote session disconnected during shell execution")
 		case <-execCtx.Done():
 			s.termMu.Lock()
@@ -612,8 +659,8 @@ func (b *LiveBackend) ShellExec(ctx context.Context, req ShellExecRequest) (Shel
 }
 
 func (s *mcpSession) sendFSAndWait(ctx context.Context, msg filetransfer.FSMessage) (filetransfer.FSMessage, error) {
-	if s.channels.FS == nil || s.channels.FS.ReadyState() != webrtc.DataChannelStateOpen {
-		return filetransfer.FSMessage{}, errors.New("fs channel is not open")
+	if err := s.waitForChannelOpen(ctx, s.channels.FS, "fs", 3*time.Second); err != nil {
+		return filetransfer.FSMessage{}, err
 	}
 	if msg.RequestID == "" {
 		msg.RequestID = "fs-" + protocol.NewID()[:12]
@@ -642,7 +689,7 @@ func (s *mcpSession) sendFSAndWait(ctx context.Context, msg filetransfer.FSMessa
 			return resp, errors.New(resp.Error)
 		}
 		return resp, nil
-	case <-s.ctx.Done():
+	case <-s.doneCh():
 		return filetransfer.FSMessage{}, errors.New("remote session disconnected")
 	case <-waitCtx.Done():
 		return filetransfer.FSMessage{}, errors.New("remote filesystem request timed out")
@@ -684,6 +731,9 @@ func (b *LiveBackend) FilesMkdir(ctx context.Context, sessionID, path string) er
 	if err != nil {
 		return err
 	}
+	if s.viewOnly {
+		return errors.New("session is view-only; creating directories is disabled")
+	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return errors.New("path is required")
@@ -693,7 +743,7 @@ func (b *LiveBackend) FilesMkdir(ctx context.Context, sessionID, path string) er
 }
 
 func (b *LiveBackend) FilesDownload(ctx context.Context, req FilesDownloadRequest) (map[string]any, error) {
-	s, err := b.getSession(req.SessionID)
+	s, err := b.resolveOrReuseSession(ctx, req.SessionID, req.DeviceID, req.DeviceName, protocol.SessionKindFiles, false)
 	if err != nil {
 		return nil, err
 	}
@@ -740,7 +790,7 @@ func (b *LiveBackend) FilesDownload(ctx context.Context, req FilesDownloadReques
 	var ev filetransfer.Event
 	select {
 	case ev = <-doneCh:
-	case <-s.ctx.Done():
+	case <-s.doneCh():
 		return nil, errors.New("remote session disconnected during file download")
 	case <-dlCtx.Done():
 		return nil, errors.New("file download timed out")
@@ -791,12 +841,15 @@ func (b *LiveBackend) FilesDownload(ctx context.Context, req FilesDownloadReques
 }
 
 func (b *LiveBackend) FilesUpload(ctx context.Context, req FilesUploadRequest) (map[string]any, error) {
-	s, err := b.getSession(req.SessionID)
+	s, err := b.resolveOrReuseSession(ctx, req.SessionID, req.DeviceID, req.DeviceName, protocol.SessionKindFiles, true)
 	if err != nil {
 		return nil, err
 	}
-	if s.channels.Files == nil || s.channels.Files.ReadyState() != webrtc.DataChannelStateOpen {
-		return nil, errors.New("files channel is not open")
+	if s.viewOnly {
+		return nil, errors.New("session is view-only; uploading files is disabled")
+	}
+	if err := s.waitForChannelOpen(ctx, s.channels.Files, "files", 3*time.Second); err != nil {
+		return nil, err
 	}
 	remoteDir := strings.TrimSpace(req.RemoteDir)
 	if remoteDir == "" {
@@ -829,7 +882,7 @@ func (b *LiveBackend) FilesUpload(ctx context.Context, req FilesUploadRequest) (
 	defer uploadCancel()
 	go func() {
 		select {
-		case <-s.ctx.Done():
+		case <-s.doneCh():
 			uploadCancel()
 		case <-uploadCtx.Done():
 		}
@@ -857,12 +910,17 @@ func (b *LiveBackend) FilesUpload(ctx context.Context, req FilesUploadRequest) (
 	}, nil
 }
 
-func (s *mcpSession) sendAgentMsg(msg protocol.AgentMessage) error {
-	if s.channels.Agent == nil || s.channels.Agent.ReadyState() != webrtc.DataChannelStateOpen {
-		return errors.New("agent channel is not open")
-	}
+func (s *mcpSession) sendAgentMsg(ctx context.Context, msg protocol.AgentMessage) error {
 	raw, err := json.Marshal(msg)
 	if err != nil {
+		return err
+	}
+	if s.agentSendFn != nil {
+		s.agentSendMu.Lock()
+		defer s.agentSendMu.Unlock()
+		return s.agentSendFn(string(raw))
+	}
+	if err := s.waitForChannelOpen(ctx, s.channels.Agent, "agent", 3*time.Second); err != nil {
 		return err
 	}
 	s.agentSendMu.Lock()
@@ -875,8 +933,13 @@ func (b *LiveBackend) AgentList(ctx context.Context, sessionID string) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	if s.kind != protocol.SessionKindAgent {
-		return nil, fmt.Errorf("deskpeer_agent_list requires an 'agent' session (current kind: %s)", s.kind)
+	if s.kind != protocol.SessionKindAgent && !s.isDesktopLike() {
+		return nil, fmt.Errorf("deskpeer_agent_list requires an 'agent', 'desktop', or 'omni' session (current kind: %s)", s.kind)
+	}
+	if s.agentSendFn == nil {
+		if err := s.waitForChannelOpen(ctx, s.channels.Agent, "agent", 3*time.Second); err != nil {
+			return nil, err
+		}
 	}
 	ch := make(chan *protocol.AgentCatalog, 1)
 	s.agentMu.Lock()
@@ -888,13 +951,13 @@ func (b *LiveBackend) AgentList(ctx context.Context, sessionID string) (map[stri
 	s.agentCatWaiter = append(s.agentCatWaiter, ch)
 	s.agentMu.Unlock()
 
-	_ = s.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCatalog, RequestID: "cat-" + protocol.NewID()[:8]})
+	_ = s.sendAgentMsg(ctx, protocol.AgentMessage{Type: protocol.AgentMsgCatalog, RequestID: "cat-" + protocol.NewID()[:8]})
 	waitCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	select {
 	case cat := <-ch:
 		return map[string]any{"catalog": cat}, nil
-	case <-s.ctx.Done():
+	case <-s.doneCh():
 		return nil, errors.New("remote session disconnected while waiting for AI Agent catalog")
 	case <-waitCtx.Done():
 		return nil, errors.New("timed out waiting for remote AI Agent catalog")
@@ -902,12 +965,15 @@ func (b *LiveBackend) AgentList(ctx context.Context, sessionID string) (map[stri
 }
 
 func (b *LiveBackend) AgentRun(ctx context.Context, req AgentRunRequest) (map[string]any, error) {
-	s, err := b.getSession(req.SessionID)
+	s, err := b.resolveOrReuseSession(ctx, req.SessionID, req.DeviceID, req.DeviceName, protocol.SessionKindAgent, true)
 	if err != nil {
 		return nil, err
 	}
-	if s.kind != protocol.SessionKindAgent {
-		return nil, fmt.Errorf("deskpeer_agent_run requires an 'agent' session (current kind: %s)", s.kind)
+	if s.viewOnly {
+		return nil, errors.New("session is view-only; remote AI Agent execution is disabled")
+	}
+	if s.kind != protocol.SessionKindAgent && !s.isDesktopLike() {
+		return nil, fmt.Errorf("deskpeer_agent_run requires an 'agent', 'desktop', or 'omni' session (current kind: %s)", s.kind)
 	}
 	agentID := strings.TrimSpace(req.AgentID)
 	prompt := strings.TrimSpace(req.Prompt)
@@ -928,7 +994,7 @@ func (b *LiveBackend) AgentRun(ctx context.Context, req AgentRunRequest) (map[st
 	s.agentRunActive = col
 	s.agentMu.Unlock()
 
-	sendErr := s.sendAgentMsg(protocol.AgentMessage{
+	sendErr := s.sendAgentMsg(ctx, protocol.AgentMessage{
 		Type:           protocol.AgentMsgRun,
 		RequestID:      "req-" + protocol.NewID()[:8],
 		RunID:          runID,
@@ -973,7 +1039,7 @@ func (b *LiveBackend) AgentRun(ctx context.Context, req AgentRunRequest) (map[st
 			"thinking":          truncateText(out.thinking, 2000),
 			"tools":             out.tools,
 		}, nil
-	case <-s.ctx.Done():
+	case <-s.doneCh():
 		s.agentMu.Lock()
 		if s.agentRunActive == col {
 			s.agentRunActive = nil
@@ -981,7 +1047,7 @@ func (b *LiveBackend) AgentRun(ctx context.Context, req AgentRunRequest) (map[st
 		s.agentMu.Unlock()
 		return nil, errors.New("remote session disconnected during AI Agent execution")
 	case <-runCtx.Done():
-		_ = s.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: runID})
+		_ = s.sendAgentMsg(context.Background(), protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: runID})
 		s.agentMu.Lock()
 		if s.agentRunActive == col {
 			s.agentRunActive = nil

@@ -602,6 +602,48 @@ func EffectiveUserHomeDir() string {
 	return effectiveUserHomeDir()
 }
 
+// ExpandOwnerPolicyForHostDrives enriches policy.AllowedRoots in-memory with
+// the active user's home directory (placed ahead of bare drive roots so
+// DefaultCwd stays on $HOME) and all locally mounted OS drive/volume roots so
+// authorized Remote AI Agent sessions can browse and select any host directory
+// directly without manual whitelist configuration or auto-persisting roots.
+func ExpandOwnerPolicyForHostDrives(policy Policy, home string, driveRoots []string) Policy {
+	out := policy
+	capHint := len(policy.AllowedRoots) + len(driveRoots) + 1
+	roots := make([]string, 0, capHint)
+	seen := make(map[string]struct{}, capHint)
+	appendRoot := func(raw string) {
+		canon, ok := canonicalExistingDir(raw)
+		if !ok {
+			return
+		}
+		key := pathDedupKey(canon)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		roots = append(roots, canon)
+	}
+	for _, r := range policy.AllowedRoots {
+		appendRoot(r)
+	}
+	_ = withConsoleUserImpersonation(func() error {
+		if strings.TrimSpace(home) != "" {
+			appendRoot(home)
+		}
+		for _, dr := range driveRoots {
+			if strings.TrimSpace(dr) != "" {
+				appendRoot(dr)
+			}
+		}
+		return nil
+	})
+	if len(roots) > 0 {
+		out.AllowedRoots = roots
+	}
+	return out
+}
+
 // ExpandOwnerPolicyForHome enriches policy.AllowedRoots for trusted
 // same-account owner sessions so remote Agent CLI works out-of-the-box without
 // manual pre-authorization in Settings. Explicit roots come first, followed by

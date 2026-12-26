@@ -23,7 +23,7 @@ struct N4AgentManualRootSection: View {
     var body: some View {
         if st.canManageRoots {
             VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
-                DeskPeerSectionLabel(text: L10n.t("手动授权目录"))
+                DeskPeerSectionLabel(text: L10n.t("打开远端目录路径"))
                 DeskPeerFieldChrome(label: L10n.t("输入远端目录绝对路径"), focused: pathFocused) {
                     TextField(L10n.t("例如 /Users/name/repo 或 C:\\work\\repo"), text: $manualPath)
                         .font(.system(size: N4TokensGen.textSm, design: .monospaced))
@@ -36,7 +36,7 @@ struct N4AgentManualRootSection: View {
                         }
                 }
                 HStack(spacing: N4TokensGen.spaceS2) {
-                    Text(L10n.t("仅可信同账号机主可动态授权并持久化该目录。"))
+                    Text(L10n.t("直接切换至远端主机上的指定目录，无需在电脑端预先配置白名单。"))
                         .font(.system(size: N4TokensGen.textXs))
                         .foregroundStyle(n4.textMuted)
                         .lineLimit(2)
@@ -51,7 +51,7 @@ struct N4AgentManualRootSection: View {
                                 .padding(.horizontal, 12)
                                 .frame(minHeight: 34)
                         } else {
-                            Text(L10n.t("授权并使用"))
+                            Text(L10n.t("打开目录"))
                                 .font(.system(size: N4TokensGen.textXs, weight: .bold))
                                 .foregroundStyle(n4.textOnPrimary)
                                 .lineLimit(1)

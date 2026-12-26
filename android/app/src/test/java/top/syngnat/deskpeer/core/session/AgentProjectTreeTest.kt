@@ -50,7 +50,7 @@ class AgentProjectTreeTest {
         val state = AgentSessionState(
             selectedAgentId = "agy",
             canManageRoots = true,
-            allowedRoots = listOf("/work/alpha", "/work/beta"),
+            allowedRoots = listOf("/work/alpha", "/work/beta", "C:\\", "D:\\", "/"),
             discoveredWorkspaces = emptyList(),
         )
         val groups = buildAgentProjectTree(state)

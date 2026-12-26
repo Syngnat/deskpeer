@@ -138,7 +138,7 @@ struct N4AgentAllowedWorkspaceSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
-            DeskPeerSectionLabel(text: L10n.t("允许的工作目录"))
+            DeskPeerSectionLabel(text: L10n.t("主机磁盘与目录"))
             if st.allowedRoots.isEmpty {
                 Text(L10n.t("被控端尚未配置允许的工作目录。"))
                     .font(.system(size: N4TokensGen.textSm))

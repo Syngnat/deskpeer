@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,17 +20,33 @@ import (
 )
 
 type fakeScreenshotCapture struct {
-	img image.Image
+	img    image.Image
+	bounds image.Rectangle
+}
+
+func (f fakeScreenshotCapture) effectiveBounds() image.Rectangle {
+	if !f.bounds.Empty() {
+		return f.bounds
+	}
+	return f.img.Bounds()
 }
 
 func (f fakeScreenshotCapture) Monitors() []capture.Monitor {
-	return []capture.Monitor{{ID: 1, Name: "Display 1", Bounds: f.img.Bounds(), PixelWidth: f.img.Bounds().Dx(), PixelHeight: f.img.Bounds().Dy(), Primary: true}}
+	b := f.effectiveBounds()
+	return []capture.Monitor{{
+		ID:          1,
+		Name:        "Display 1",
+		Bounds:      b,
+		PixelWidth:  f.img.Bounds().Dx(),
+		PixelHeight: f.img.Bounds().Dy(),
+		Primary:     true,
+	}}
 }
 
 func (f fakeScreenshotCapture) Capture(_ context.Context, _ int) (capture.Frame, error) {
 	return capture.Frame{
 		MonitorID: 1,
-		Bounds:    f.img.Bounds(),
+		Bounds:    f.effectiveBounds(),
 		Image:     f.img,
 	}, nil
 }
@@ -109,6 +126,43 @@ func newLoopbackControlPair(t *testing.T) (*webrtc.DataChannel, *webrtc.DataChan
 	}
 }
 
+func collectScreenshotChunks(t *testing.T, recvCh <-chan protocol.ControlMessage, wantReqID string) (image.Image, int) {
+	t.Helper()
+	chunks := make(map[int][]byte)
+	var chunkCnt, gotW, gotH int
+	deadline := time.After(5 * time.Second)
+	for chunkCnt == 0 || len(chunks) < chunkCnt {
+		select {
+		case cm := <-recvCh:
+			if cm.Type != protocol.ControlScreenshotChunk || cm.RequestID != wantReqID {
+				t.Fatalf("unexpected chunk message for %s: %+v", wantReqID, cm)
+			}
+			raw, err := base64.StdEncoding.DecodeString(cm.Data)
+			if err != nil {
+				t.Fatalf("base64 decode chunk %d: %v", cm.ChunkIdx, err)
+			}
+			chunks[cm.ChunkIdx] = raw
+			chunkCnt = cm.ChunkCnt
+			gotW = cm.Width
+			gotH = cm.Height
+		case <-deadline:
+			t.Fatalf("timed out assembling chunks for %s (%d/%d)", wantReqID, len(chunks), chunkCnt)
+		}
+	}
+	var merged []byte
+	for i := 0; i < chunkCnt; i++ {
+		merged = append(merged, chunks[i]...)
+	}
+	decoded, err := jpeg.Decode(bytes.NewReader(merged))
+	if err != nil {
+		t.Fatalf("decoded JPEG invalid: %v", err)
+	}
+	if decoded.Bounds().Dx() != gotW || decoded.Bounds().Dy() != gotH {
+		t.Fatalf("JPEG bounds %v != chunk metadata %dx%d", decoded.Bounds(), gotW, gotH)
+	}
+	return decoded, chunkCnt
+}
+
 func TestHandleControlScreenshotRequest_SuccessAndPermissionGate(t *testing.T) {
 	ctrlDC, hostDC, cleanup := newLoopbackControlPair(t)
 	defer cleanup()
@@ -173,42 +227,133 @@ func TestHandleControlScreenshotRequest_SuccessAndPermissionGate(t *testing.T) {
 		Quality:   85,
 	})
 
-	chunks := make(map[int][]byte)
-	var chunkCnt, gotW, gotH int
-	deadline := time.After(5 * time.Second)
-	for chunkCnt == 0 || len(chunks) < chunkCnt {
-		select {
-		case cm := <-recvCh:
-			if cm.Type != protocol.ControlScreenshotChunk || cm.RequestID != "req-ok" {
-				t.Fatalf("unexpected chunk message: %+v", cm)
-			}
-			raw, err := base64.StdEncoding.DecodeString(cm.Data)
-			if err != nil {
-				t.Fatalf("base64 decode chunk %d: %v", cm.ChunkIdx, err)
-			}
-			chunks[cm.ChunkIdx] = raw
-			chunkCnt = cm.ChunkCnt
-			gotW = cm.Width
-			gotH = cm.Height
-		case <-deadline:
-			t.Fatalf("timed out assembling chunks (%d/%d)", len(chunks), chunkCnt)
-		}
-	}
+	decoded, chunkCnt := collectScreenshotChunks(t, recvCh, "req-ok")
 	if chunkCnt < 2 {
 		t.Fatalf("expected multi-chunk screenshot for noisy 960px image, got %d chunk(s)", chunkCnt)
 	}
-	if gotW != 960 || gotH != 540 {
-		t.Fatalf("expected 960x540 downscaled image, got %dx%d", gotW, gotH)
-	}
-	var merged []byte
-	for i := 0; i < chunkCnt; i++ {
-		merged = append(merged, chunks[i]...)
-	}
-	decoded, err := jpeg.Decode(bytes.NewReader(merged))
-	if err != nil {
-		t.Fatalf("decoded JPEG invalid: %v", err)
-	}
 	if decoded.Bounds().Dx() != 960 || decoded.Bounds().Dy() != 540 {
-		t.Fatalf("JPEG bounds mismatch: %v", decoded.Bounds())
+		t.Fatalf("expected 960x540 downscaled image, got %v", decoded.Bounds())
+	}
+}
+
+func TestHandleControlScreenshotRequest_NativeCropClampAndCursorReticle(t *testing.T) {
+	ctrlDC, hostDC, cleanup := newLoopbackControlPair(t)
+	defer cleanup()
+
+	// Uniform dark navy 1920x1080 monitor frame positioned on a secondary monitor at origin (1920, 0).
+	src := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
+	navy := color.RGBA{R: 12, G: 20, B: 36, A: 255}
+	for y := 0; y < 1080; y++ {
+		for x := 0; x < 1920; x++ {
+			src.SetRGBA(x, y, navy)
+		}
+	}
+
+	recvCh := make(chan protocol.ControlMessage, 32)
+	ctrlDC.OnMessage(func(msg webrtc.DataChannelMessage) {
+		cm, err := session.DecodeControl(msg.Data)
+		if err != nil {
+			t.Errorf("decode control: %v", err)
+			return
+		}
+		recvCh <- cm
+	})
+
+	// Place global cursor at (1920+400, 300) => local pixel (400, 300) on secondary monitor.
+	sess := &liveSession{
+		id:             "test-shot-crop-cursor",
+		controllerName: "DeskPeer MCP (workstation)",
+		ctx:            context.Background(),
+		done:           make(chan struct{}),
+		permissions:    protocol.Permissions{Screen: true},
+		agent: &agent{
+			snapshotCaptureFn: func() capture.Backend {
+				return fakeScreenshotCapture{
+					img:    src,
+					bounds: image.Rect(1920, 0, 3840, 1080),
+				}
+			},
+			uiCursorPosFn: func() (int, int, bool) { return 1920 + 400, 300, true },
+		},
+		channels: session.Channels{Control: hostDC},
+	}
+
+	// 1. Native 1:1 crop around cursor (360, 260, 80, 80) with DrawCursor=true and MaxWidth=640:
+	// because crop occurs BEFORE downscale, output must remain exact 80x80 (1:1 native pixels)
+	// and contain high-contrast red/white reticle pixels around local center (40, 40)!
+	sess.handleControlScreenshotRequest(protocol.ControlMessage{
+		Type:       protocol.ControlScreenshotRequest,
+		RequestID:  "req-crop-reticle",
+		MaxWidth:   640,
+		Quality:    95,
+		CropX:      360,
+		CropY:      260,
+		CropW:      80,
+		CropH:      80,
+		DrawCursor: true,
+	})
+	croppedImg, _ := collectScreenshotChunks(t, recvCh, "req-crop-reticle")
+	if croppedImg.Bounds().Dx() != 80 || croppedImg.Bounds().Dy() != 80 {
+		t.Fatalf("expected native 1:1 80x80 crop without premature downscale, got %v", croppedImg.Bounds())
+	}
+	var sawBrightReticle bool
+	for y := 25; y <= 55; y++ {
+		for x := 25; x <= 55; x++ {
+			r, g, b, _ := croppedImg.At(x, y).RGBA()
+			r8, g8, b8 := r>>8, g>>8, b>>8
+			if r8 > 180 || (r8 > 150 && g8 > 150 && b8 > 150) {
+				sawBrightReticle = true
+				break
+			}
+		}
+	}
+	if !sawBrightReticle {
+		t.Fatal("expected high-contrast cursor reticle pixels inside cropped region around cursor")
+	}
+
+	// 2. Partially overflowing crop near bottom-right corner must clamp cleanly to (1800..1920, 1000..1080) = 120x80.
+	sess.handleControlScreenshotRequest(protocol.ControlMessage{
+		Type:      protocol.ControlScreenshotRequest,
+		RequestID: "req-crop-clamp",
+		CropX:     1800,
+		CropY:     1000,
+		CropW:     500,
+		CropH:     400,
+	})
+	clampedImg, _ := collectScreenshotChunks(t, recvCh, "req-crop-clamp")
+	if clampedImg.Bounds().Dx() != 120 || clampedImg.Bounds().Dy() != 80 {
+		t.Fatalf("expected clamped 120x80 crop, got %v", clampedImg.Bounds())
+	}
+
+	// 3. Completely out-of-bounds crop must emit ControlScreenshotError.
+	sess.handleControlScreenshotRequest(protocol.ControlMessage{
+		Type:      protocol.ControlScreenshotRequest,
+		RequestID: "req-crop-oob",
+		CropX:     2500,
+		CropY:     100,
+		CropW:     100,
+		CropH:     100,
+	})
+	select {
+	case cm := <-recvCh:
+		if cm.Type != protocol.ControlScreenshotError || cm.RequestID != "req-crop-oob" {
+			t.Fatalf("expected ControlScreenshotError for out-of-bounds crop, got %+v", cm)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for out-of-bounds crop error")
+	}
+
+	// 4. Verify MCP audit log captured screenshot entries for MCP controller.
+	sess.auditMu.Lock()
+	auditCount := len(sess.auditEvents)
+	var hasMCPKind bool
+	for _, ev := range sess.auditEvents {
+		if ev.Kind == "mcp" && strings.Contains(ev.Summary, "MCP") {
+			hasMCPKind = true
+		}
+	}
+	sess.auditMu.Unlock()
+	if auditCount == 0 || !hasMCPKind {
+		t.Fatalf("expected MCP audit event on screenshot, got %d events (%+v)", auditCount, sess.auditEvents)
 	}
 }

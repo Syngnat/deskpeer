@@ -396,7 +396,7 @@ func (cs *controllerSession) renderLegacyAgentDirPicker(c *ui.Context, p palette
 	agentName := legacySelectedAgentDisplayName(st)
 	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
 		ui.Icon(c, icons.SVG(icons.Folder)).Size(16, 16).TextColor(p.Text)
-		tText(c, "Allowed Workspace Directories").FontSize(15).FontWeight(700).TextColor(p.Text).Grow(1)
+		tText(c, "Select workspace directory").FontSize(15).FontWeight(700).TextColor(p.Text).Grow(1)
 		if agentName != "" {
 			pillBadge(c, p, agentName, badgeAccent)
 		}
@@ -498,7 +498,7 @@ func (cs *controllerSession) renderLegacyAgentDirPicker(c *ui.Context, p palette
 						tText(c, emptyDesc).FontSize(12).LineHeight(1.4).TextColor(p.TextMuted)
 					})
 				} else {
-					tText(c, "Allowed roots").FontSize(12).FontWeight(600).TextColor(p.TextMuted)
+					tText(c, "Host drives & folders").FontSize(12).FontWeight(600).TextColor(p.TextMuted)
 					needle := strings.ToLower(strings.TrimSpace(st.WorkspaceQuery))
 					for _, root := range st.AllowedRoots {
 						r := root

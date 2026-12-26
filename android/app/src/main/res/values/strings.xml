@@ -656,7 +656,7 @@
     <string name="agent_badge_unavailable">Unavailable</string>
     <string name="agent_badge_stream">Chat</string>
     <string name="agent_badge_pty">PTY</string>
-    <string name="agent_workspace_roots">Allowed roots</string>
+    <string name="agent_workspace_roots">Host drives &amp; folders</string>
     <string name="agent_workspace_parent">Up one level</string>
     <string name="agent_workspace_use_this">Use this folder</string>
     <string name="agent_workspace_empty_dirs">No subdirectories</string>
@@ -727,7 +727,7 @@
     <string name="agent_error_code_invalid_message">The host rejected a malformed AI Agent request.</string>
     <string name="agent_error_code_pty_resize_failed">Failed to resize the remote Agent terminal.</string>
     <string name="agent_error_code_invalid_pty_input">Invalid terminal input payload was rejected by the host.</string>
-    <string name="agent_workspace_add_root_title">Add workspace directory</string>
+    <string name="agent_workspace_add_root_title">Open remote directory path</string>
     <string name="agent_workspace_add_root_placeholder">Remote path (e.g. /Users/you/repo or C:\\Code\\app)</string>
     <string name="agent_workspace_no_roots_manage_hint">No workspace directories yet. Enter a remote path above to add one.</string>
     <string name="agent_projects_heading">Projects</string>
