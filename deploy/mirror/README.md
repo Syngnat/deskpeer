@@ -50,21 +50,59 @@ bash deploy/mirror/sync-deskpeer-mirror.sh v0.1.8
 
 ```bash
 mkdir -p /srv/deskpeer-mirror/Syngnat/{deskpeer,deskpeer-updates}/releases/{download,latest/download}
-# nginx：把 deploy/mirror/deskpeer-download.conf 放进 /etc/nginx/snippets/，
-#        并在 :8443 的 server 块内 include（不要放进 :80 重定向块）
+mkdir -p /var/cache/nginx/deskpeer-nas && chown -R www-data:www-data /var/cache/nginx/deskpeer-nas
+# nginx：
+#   1. 把 deploy/mirror/deskpeer-nas-cache.conf 放进 /etc/nginx/conf.d/00-deskpeer-nas-cache.conf（http 上下文）
+#   2. 把 deploy/mirror/deskpeer-download.conf 放进 /etc/nginx/snippets/，并在 :8443 的 server 块内 include
 nginx -t && systemctl reload nginx
 curl -fsS https://<mirror-host>:8443/deskpeer-mirror/health
+curl -fsS https://<mirror-host>:8443/deskpeer-mirror/nas-health
 ```
 
 `deskpeer-download.conf` 已包含：`releases/latest/` 不缓存、`releases/download/`
-长缓存 + `Accept-Ranges`、只允许 GET、`/deskpeer-mirror/health` 健康检查。
+长缓存 + `Accept-Ranges`、只允许 GET、`/deskpeer-mirror/health` 与 `/deskpeer-mirror/nas-health` 健康检查，
+以及本地 SSD 未命中时无缝回源 NAS 归档（`@deskpeer_nas_nocache` / `@deskpeer_nas_cached` + 1.5 GB 本地热缓存）。
+
+## NAS 归档回源（可选，保留最新 5 版，纯国内直连）
+
+当镜像机本地盘空间紧张（如 40 GB 仅留最新 2 个版本）时，可挂载一台同区域大盘 NAS 作为只读历史归档源，无需改动任何客户端代码或新增公网安全组端口：
+
+1. **镜像机最小权限隧道账号**（无 Shell、禁用密码、仅允许绑定 `127.0.0.1:18080`，45 秒自动清理僵死隧道）：
+   ```bash
+   useradd -m -s /usr/sbin/nologin nas-tunnel
+   # /home/nas-tunnel/.ssh/authorized_keys:
+   #   restrict,port-forwarding,permitlisten="127.0.0.1:18080" ssh-ed25519 <nas-tunnel-pubkey>
+   # /etc/ssh/sshd_config.d/99-nas-tunnel.conf:
+   #   Match User nas-tunnel
+   #       PasswordAuthentication no
+   #       PubkeyAuthentication yes
+   #       AllowTcpForwarding remote
+   #       GatewayPorts no
+   #       PermitOpen none
+   #       PermitListen 127.0.0.1:18080
+   #       X11Forwarding no
+   #       AllowAgentForwarding no
+   #       PermitTTY no
+   #       ClientAliveInterval 15
+   #       ClientAliveCountMax 3
+   sshd -t && systemctl reload ssh
+   ```
+2. **NAS 侧隔离只读容器栈**：
+   - 使用 `deploy/mirror/nas-origin-nginx.conf` 启动 `nginx:alpine`（仅挂载只读镜像目录、仅监听私有 Docker bridge 网络，零宿主机端口暴露）；
+   - 同网络下运行 `alpine:3.21` 反向 SSH 隧道容器（`-N -T -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 127.0.0.1:18080:deskpeer-mirror-nginx:80 nas-tunnel@<mirror-host>`）。
+3. **NAS 自动跟进发版归档（每 15 分钟轮询，保留最新 5 版）**：
+   ```bash
+   # crontab -e
+   */15 * * * * DESKPEER_MIRROR_BASE_URL=https://<mirror-host>:8443 DESKPEER_NAS_ROOT=<nas-mirror-root>/Syngnat DESKPEER_NAS_KEEP_TAGS=5 /path/to/sync-nas-from-mirror.sh >> /var/log/deskpeer-nas-sync.log 2>&1
+   ```
 
 ## 校验
 
 ```bash
-curl -sI https://<mirror-host>:8443/Syngnat/deskpeer-updates/releases/latest/download/update-darwin-arm64.json | head -1   # 200
+curl -sI https://<mirror-host>:8443/Syngnat/deskpeer-updates/releases/latest/download/update-darwin-arm64.json | head -1   # 200 (X-DeskPeer-Origin: local)
 curl -s -o /dev/null -w '%{http_code} %{size_download}\n' -r 0-1048575 \
   https://<mirror-host>:8443/Syngnat/deskpeer/releases/download/v0.1.8/deskpeer-android-0.1.8-arm64-v8a.apk                  # 206 1048576
+curl -fsS https://<mirror-host>:8443/deskpeer-mirror/nas-health                                                            # {"ok":true,"origin":"nas",...}
 ```
 
 ## TURN（同一台机器）
