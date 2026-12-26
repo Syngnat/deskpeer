@@ -165,14 +165,14 @@ func (a *app) detectAgentCLIsAsync(force bool) {
 	if detectFn == nil {
 		detectFn = agentcli.DetectCached
 	}
-	if discoverFn == nil {
-		discoverFn = agentcli.DiscoverNativeWorkspaces
-	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		found := detectFn(ctx, pol, force)
-		workspaces := discoverFn(pol)
+		var workspaces []protocol.AgentDiscoveredWorkspace
+		if discoverFn != nil {
+			workspaces = discoverFn(pol)
+		}
 		a.update(func() {
 			st.mu.Lock()
 			reconcileDetectedWithPolicy(found, st.policy)

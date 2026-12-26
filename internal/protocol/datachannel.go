@@ -67,7 +67,18 @@ const (
 	ControlScreenshotRequest ControlType = "screen.snapshot.request"
 	ControlScreenshotChunk   ControlType = "screen.snapshot.chunk"
 	ControlScreenshotError   ControlType = "screen.snapshot.error"
-	ControlError             ControlType = "error"
+	// ControlUIWindowsRequest/Result, ControlUIFocusWindow/Result, and
+	// ControlUITreeRequest/Result support on-demand OS window management and
+	// accessibility UI control-tree inspection over the Control DataChannel.
+	ControlUIWindowsRequest ControlType = "ui.windows.request"
+	ControlUIWindowsResult  ControlType = "ui.windows.result"
+	ControlUIFocusWindow    ControlType = "ui.window.focus"
+	ControlUIFocusResult    ControlType = "ui.window.focus.result"
+	ControlUITreeRequest    ControlType = "ui.tree.request"
+	ControlUITreeResult     ControlType = "ui.tree.result"
+	ControlPrivacyCurtain   ControlType = "privacy.curtain"
+	ControlVirtualDisplay   ControlType = "display.virtual"
+	ControlError            ControlType = "error"
 )
 
 const (
@@ -201,4 +212,16 @@ type ControlMessage struct {
 	ChunkIdx         int                     `json:"chunk_idx,omitempty"`
 	ChunkCnt         int                     `json:"chunk_cnt,omitempty"`
 	Data             string                  `json:"data,omitempty"`
+	CropX            int                     `json:"crop_x,omitempty"`
+	CropY            int                     `json:"crop_y,omitempty"`
+	CropW            int                     `json:"crop_w,omitempty"`
+	CropH            int                     `json:"crop_h,omitempty"`
+	DrawCursor       bool                    `json:"draw_cursor,omitempty"`
+	WindowID         string                  `json:"window_id,omitempty"`
+	WindowQuery      string                  `json:"window_query,omitempty"`
+	MaxDepth         int                     `json:"max_depth,omitempty"`
+	MaxNodes         int                     `json:"max_nodes,omitempty"`
+	InteractiveOnly  bool                    `json:"interactive_only,omitempty"`
+	UIWindows        []UIWindowInfo          `json:"ui_windows,omitempty"`
+	UINodes          []UITreeNode            `json:"ui_nodes,omitempty"`
 }

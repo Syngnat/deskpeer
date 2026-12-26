@@ -148,7 +148,7 @@ public enum AgentProjectTreeBuilder {
             }
         }
         if archive != "archived" && !hasAgentProjects && state.discoveredWorkspaces.isEmpty {
-            for root in state.allowedRoots {
+            for root in state.allowedRoots where !isBareFilesystemRootPath(root) {
                 ensure(rawPath: root, allowed: true, lastUsedAt: 0, sessionCount: 0)
             }
         }
@@ -257,6 +257,15 @@ public enum AgentProjectTreeBuilder {
         case "all": return true
         default: return !archived
         }
+    }
+
+    private static func isBareFilesystemRootPath(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty || s == "/" || s == "\\" { return true }
+        let chars = Array(s)
+        let isDrive = chars.count >= 2 && chars[1] == ":" && chars[0].isLetter
+        if chars.count == 2 && isDrive { return true }
+        return chars.count == 3 && isDrive && (chars[2] == "\\" || chars[2] == "/")
     }
 
     private static func hasAnyChildProjectPath(parentPath: String, allPaths: [String]) -> Bool {

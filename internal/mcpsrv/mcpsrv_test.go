@@ -20,6 +20,11 @@ type stubBackend struct {
 	lastConnect ConnectRequest
 	clicked     []MouseClickRequest
 	typed       []KeyboardTypeRequest
+	pressed     []KeyboardPressRequest
+	focused     []FocusWindowRequest
+	batched     []BatchActionsRequest
+	pfStarted   []PortForwardStartRequest
+	pfStopped   []PortForwardStopRequest
 	closed      bool
 }
 
@@ -56,15 +61,55 @@ func (s *stubBackend) Connect(_ context.Context, req ConnectRequest) (ConnectRes
 	}, nil
 }
 func (s *stubBackend) Disconnect(string) error { return nil }
-func (s *stubBackend) Screenshot(_ context.Context, _ ScreenshotRequest) (ScreenshotResponse, error) {
+func (s *stubBackend) ResolveSessionID(_ context.Context, sessionID, deviceID, deviceName, _ string, _ bool) (string, error) {
+	if strings.TrimSpace(sessionID) != "" {
+		return sessionID, nil
+	}
+	if strings.TrimSpace(deviceID) != "" || strings.TrimSpace(deviceName) != "" {
+		return "sess-1", nil
+	}
+	return "", nil
+}
+func (s *stubBackend) ListWindows(_ context.Context, _ ListWindowsRequest) (ListWindowsResponse, error) {
+	return ListWindowsResponse{
+		SessionID: "sess-1",
+		Count:     1,
+		Windows:   []protocol.UIWindowInfo{{ID: "0x100", Title: "Terminal", Width: 800, Height: 600, Focused: true}},
+	}, nil
+}
+func (s *stubBackend) FocusWindow(_ context.Context, req FocusWindowRequest) (FocusWindowResponse, error) {
+	s.focused = append(s.focused, req)
+	return FocusWindowResponse{OK: true, SessionID: "sess-1"}, nil
+}
+func (s *stubBackend) UITree(_ context.Context, _ UITreeRequest) (UITreeResponse, error) {
+	return UITreeResponse{
+		SessionID:       "sess-1",
+		Count:           1,
+		MaxDepth:        6,
+		MaxNodes:        120,
+		InteractiveOnly: true,
+		Nodes:           []protocol.UITreeNode{{ID: "btn-1", Role: "button", Name: "OK", CenterX: 400, CenterY: 300, Enabled: true}},
+	}, nil
+}
+func (s *stubBackend) Screenshot(_ context.Context, req ScreenshotRequest) (ScreenshotResponse, error) {
+	w, h := 1280, 720
+	if req.CropW > 0 && req.CropH > 0 {
+		w, h = req.CropW, req.CropH
+	}
 	return ScreenshotResponse{
-		MimeType:  "image/jpeg",
-		Base64:    "/9j/4AAQSkZJRg==",
-		Width:     1280,
-		Height:    720,
-		Bytes:     12,
-		MonitorID: 1,
-		Monitors:  []protocol.MonitorInfo{{ID: 1, Name: "Primary", Width: 1920, Height: 1080, Primary: true}},
+		SessionID:  firstNonEmpty(req.SessionID, "sess-1"),
+		MimeType:   "image/jpeg",
+		Base64:     "/9j/4AAQSkZJRg==",
+		Width:      w,
+		Height:     h,
+		Bytes:      12,
+		MonitorID:  1,
+		Monitors:   []protocol.MonitorInfo{{ID: 1, Name: "Primary", Width: 1920, Height: 1080, Primary: true}},
+		CropX:      req.CropX,
+		CropY:      req.CropY,
+		CropW:      req.CropW,
+		CropH:      req.CropH,
+		DrawCursor: req.DrawCursor,
 	}, nil
 }
 func (s *stubBackend) SelectMonitor(_ context.Context, _ string, mon int) (map[string]any, error) {
@@ -81,8 +126,20 @@ func (s *stubBackend) KeyboardType(_ context.Context, req KeyboardTypeRequest) e
 	s.typed = append(s.typed, req)
 	return nil
 }
-func (s *stubBackend) KeyboardPress(_ context.Context, _ KeyboardPressRequest) error { return nil }
-func (s *stubBackend) SystemAction(_ context.Context, _, _ string) error             { return nil }
+func (s *stubBackend) KeyboardPress(_ context.Context, req KeyboardPressRequest) error {
+	s.pressed = append(s.pressed, req)
+	return nil
+}
+func (s *stubBackend) BatchActions(_ context.Context, req BatchActionsRequest) (BatchActionsResponse, error) {
+	s.batched = append(s.batched, req)
+	return BatchActionsResponse{
+		OK:             true,
+		SessionID:      "sess-1",
+		CompletedSteps: len(req.Actions),
+		TotalSteps:     len(req.Actions),
+	}, nil
+}
+func (s *stubBackend) SystemAction(_ context.Context, _, _ string) error { return nil }
 func (s *stubBackend) ClipboardGet(_ context.Context, _ string) (map[string]any, error) {
 	return map[string]any{"text": "hello"}, nil
 }
@@ -106,6 +163,26 @@ func (s *stubBackend) AgentList(_ context.Context, _ string) (map[string]any, er
 func (s *stubBackend) AgentRun(_ context.Context, _ AgentRunRequest) (map[string]any, error) {
 	return map[string]any{"ok": true, "output": "done"}, nil
 }
+func (s *stubBackend) PortForwardStart(_ context.Context, req PortForwardStartRequest) (PortForwardRuleInfo, error) {
+	s.pfStarted = append(s.pfStarted, req)
+	return PortForwardRuleInfo{
+		RuleID:     "pf-1",
+		SessionID:  "sess-1",
+		LocalAddr:  "127.0.0.1:50000",
+		LocalPort:  50000,
+		RemoteAddr: "127.0.0.1:5432",
+		RemoteHost: "127.0.0.1",
+		RemotePort: req.RemotePort,
+		State:      "listening",
+	}, nil
+}
+func (s *stubBackend) PortForwardList(_ context.Context, _ PortForwardListRequest) ([]PortForwardRuleInfo, error) {
+	return []PortForwardRuleInfo{}, nil
+}
+func (s *stubBackend) PortForwardStop(_ context.Context, req PortForwardStopRequest) (PortForwardStopResponse, error) {
+	s.pfStopped = append(s.pfStopped, req)
+	return PortForwardStopResponse{OK: true, SessionID: "sess-1", RuleID: req.RuleID, LocalPort: req.LocalPort}, nil
+}
 func (s *stubBackend) Close() { s.closed = true }
 
 func TestEmbeddedSkillMatchesRepoSkillFile(t *testing.T) {
@@ -114,9 +191,9 @@ func TestEmbeddedSkillMatchesRepoSkillFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read repo SKILL.md: %v", err)
 	}
-	norm := func(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
-	if norm(string(diskBytes)) != norm(OfficialSkillMarkdown()) {
-		t.Fatal("internal/mcpsrv/skill_deskpeer.md is out of sync with skills/deskpeer/SKILL.md")
+	embeddedBytes := []byte(OfficialSkillMarkdown())
+	if !bytes.Equal(diskBytes, embeddedBytes) {
+		t.Fatal("internal/mcpsrv/skill_deskpeer.md must remain byte-for-byte identical to skills/deskpeer/SKILL.md")
 	}
 }
 
@@ -128,7 +205,7 @@ func TestServerStdioProtocolAndReadOnlyGate(t *testing.T) {
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"deskpeer_connect","arguments":{"device_name":"Workstation"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"deskpeer_connect","arguments":{"device_name":"Workstation","privacy_curtain":true,"virtual_display":true}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"deskpeer_screenshot","arguments":{"session_id":"sess-1"}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"deskpeer_mouse_click","arguments":{"session_id":"sess-1","x":0.5,"y":0.5}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"deskpeer://skill"}}`,
@@ -141,8 +218,8 @@ func TestServerStdioProtocolAndReadOnlyGate(t *testing.T) {
 	if !be.closed {
 		t.Fatal("expected backend.Close() on stdin EOF")
 	}
-	if !be.lastConnect.ViewOnly {
-		t.Fatal("expected --readonly mode to force ViewOnly=true on deskpeer_connect")
+	if !be.lastConnect.ViewOnly || be.lastConnect.PrivacyCurtain || be.lastConnect.VirtualDisplay {
+		t.Fatalf("expected --readonly mode to force ViewOnly=true and disable curtain/vdd: %+v", be.lastConnect)
 	}
 
 	byID := make(map[string]map[string]any)
@@ -161,11 +238,11 @@ func TestServerStdioProtocolAndReadOnlyGate(t *testing.T) {
 		t.Fatalf("unexpected protocolVersion: %v", initRes["protocolVersion"])
 	}
 
-	// Verify tools/list exposes >= 20 tools
+	// Verify tools/list exposes >= 28 tools
 	toolsRes := byID["2"]["result"].(map[string]any)
 	tools := toolsRes["tools"].([]any)
-	if len(tools) < 20 {
-		t.Fatalf("expected >= 20 MCP tools, got %d", len(tools))
+	if len(tools) < 28 {
+		t.Fatalf("expected >= 28 MCP tools, got %d", len(tools))
 	}
 
 	// Verify screenshot returned image + text metadata blocks
@@ -365,6 +442,7 @@ func TestParseKeyComboAndCoords(t *testing.T) {
 func TestScreenshotChunkBoundsAndTerminalLifecycle(t *testing.T) {
 	sess := &mcpSession{
 		shotWaiters:    make(map[string]chan screenshotOutcome),
+		shotReqMeta:    make(map[string]screenshotRequestMeta),
 		shotAssemblies: make(map[string]*screenshotAssembly),
 		termNotifyCh:   make(chan struct{}, 1),
 	}

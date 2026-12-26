@@ -45,7 +45,7 @@ func renderAgentCLICard(c *ui.Context, tok styles.Tokens, s uibridge.SettingsSta
 		}
 		kit.SectionHeader(c, tok,
 			act.Translate("Remote AI Agent"),
-			act.Translate("Allow whitelisted AI Agents to run remotely with zero screen streaming and strict workspace boundaries."),
+			act.Translate("Allow whitelisted AI Agents to run remotely over an encrypted channel with zero screen streaming. Choose any host directory directly during a session."),
 			func() {
 				kit.StatusPill(c, tok, statusLbl, statusTone, ag.Enabled)
 				kit.KeycapButton(c, tok, detectLbl, kit.ButtonOpts{
@@ -74,26 +74,8 @@ func renderAgentCLICard(c *ui.Context, tok styles.Tokens, s uibridge.SettingsSta
 			ag.AllowExternalGuest, !ag.Enabled, reduceMotion, aAct.SetAllowExternalGuest,
 		)
 
-		if ag.Enabled && len(ag.AllowedRoots) == 0 {
-			kit.Banner(c, tok, icons.Alert,
-				act.Translate("Workspace directory required"),
-				act.Translate("Remote AI Agent is enabled, but no workspace directories are configured yet. Add at least one directory below before connecting."),
-				styles.ToneWarning,
-				func() {
-					kit.KeycapButton(c, tok, act.Translate("Add directory"), kit.ButtonOpts{
-						Icon:         icons.Folder,
-						Height:       28,
-						ReduceMotion: reduceMotion,
-					}, aAct.PickAllowedDir)
-				},
-			)
-		}
-
 		kit.Divider(c, tok)
 		renderAgentCLIList(c, tok, ag, act, aAct, reduceMotion)
-
-		kit.Divider(c, tok)
-		renderAgentAllowedRoots(c, tok, ag, act, aAct, reduceMotion)
 	})
 }
 

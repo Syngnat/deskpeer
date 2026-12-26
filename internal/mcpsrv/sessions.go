@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"runtime"
 	"strings"
@@ -20,7 +21,9 @@ import (
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/filetransfer"
+	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/natprobe"
+	"syngnat.top/deskpeer/internal/portforward"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/securemsg"
 	"syngnat.top/deskpeer/internal/session"
@@ -33,8 +36,8 @@ const (
 	maxScreenshotBytes  = 8 << 20 // 8 MiB max reassembled screenshot
 )
 
-// LiveBackend implements Backend over DeskPeer's real signaling API and E2EE
-// WebRTC DataChannels.
+// LiveBackend implements PowerBackend over DeskPeer's real signaling API and
+// E2EE WebRTC DataChannels.
 type LiveBackend struct {
 	auth         *AuthManager
 	cfg          ServerConfig
@@ -42,10 +45,22 @@ type LiveBackend struct {
 	log          *slog.Logger
 	allowDevices map[string]bool
 
+	autoConnectMu sync.Mutex
+	connectFn     func(ctx context.Context, req ConnectRequest) (ConnectResponse, error)
+
 	mu       sync.Mutex
 	sessions map[string]*mcpSession
 	stopCh   chan struct{}
 	closed   atomic.Bool
+}
+
+type screenshotRequestMeta struct {
+	cropped    bool
+	cropX      int
+	cropY      int
+	cropW      int
+	cropH      int
+	drawCursor bool
 }
 
 type screenshotAssembly struct {
@@ -86,11 +101,13 @@ type agentRunOutcome struct {
 }
 
 type mcpSession struct {
-	id         string
-	device     client.Device
-	kind       string
-	viewOnly   bool
-	connectedAt time.Time
+	id             string
+	device         client.Device
+	kind           string
+	viewOnly       bool
+	privacyCurtain bool
+	virtualDisplay bool
+	connectedAt    time.Time
 
 	peer     *session.Peer
 	channels session.Channels
@@ -99,29 +116,40 @@ type mcpSession struct {
 	cancel   context.CancelFunc
 	closed   atomic.Bool
 
-	mu              sync.Mutex
-	lastActive      time.Time
-	transport       string
-	permissions     protocol.Permissions
-	monitors        []protocol.MonitorInfo
-	lastShotWidth   int
-	lastShotHeight  int
-	lastClipText    string
-	lastClipAt      time.Time
-	clipAppliedCh   map[string]chan bool
-	clipChunks      session.ChunkAssembler
-	shotWaiters     map[string]chan screenshotOutcome
-	shotAssemblies  map[string]*screenshotAssembly
+	// Optional transport hooks used in deterministic unit tests.
+	controlSendFn  func(protocol.ControlMessage) error
+	inputSendFn    func(input.Event) error
+	terminalSendFn func(string) error
+	agentSendFn    func(string) error
+	pfTransport    portforward.Transport
+
+	mu                  sync.Mutex
+	lastActive          time.Time
+	transport           string
+	permissions         protocol.Permissions
+	permissionsReceived bool
+	monitors            []protocol.MonitorInfo
+	activeMonitorID     int
+	lastShotWidth       int
+	lastShotHeight      int
+	lastClipText        string
+	lastClipAt          time.Time
+	clipAppliedCh       map[string]chan bool
+	clipChunks          session.ChunkAssembler
+	shotWaiters         map[string]chan screenshotOutcome
+	shotReqMeta         map[string]screenshotRequestMeta
+	shotAssemblies      map[string]*screenshotAssembly
+	ctrlWaiters         map[string]chan protocol.ControlMessage
 
 	// FS & Files state
-	fsAssembler    filetransfer.FSListAssembler
-	fsWaiters      map[string]chan filetransfer.FSMessage
-	fsHello        *filetransfer.FSMessage
-	fsHelloCh      chan struct{}
-	fsHelloOnce    sync.Once
-	fileRx         *filetransfer.Receiver
-	fileRxDir      string
-	fileDoneCh     map[string]chan filetransfer.Event
+	fsAssembler filetransfer.FSListAssembler
+	fsWaiters   map[string]chan filetransfer.FSMessage
+	fsHello     *filetransfer.FSMessage
+	fsHelloCh   chan struct{}
+	fsHelloOnce sync.Once
+	fileRx      *filetransfer.Receiver
+	fileRxDir   string
+	fileDoneCh  map[string]chan filetransfer.Event
 
 	// Terminal state
 	termMu          sync.Mutex
@@ -141,6 +169,34 @@ type mcpSession struct {
 	agentCatWaiter []chan *protocol.AgentCatalog
 	agentRunActive *agentRunCollector
 	agentSendMu    sync.Mutex
+
+	// Port-Forwarding state
+	pfMu         sync.Mutex
+	pfClosed     bool
+	pfMux        *portforward.Mux
+	pfRules      []portforward.Rule
+	pfPreboundLn map[string]net.Listener
+}
+
+func normalizeMCPSessionKind(raw string) (mcpKind string, wireKind string) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case SessionKindOmni:
+		return SessionKindOmni, protocol.SessionKindDesktop
+	case protocol.SessionKindShell:
+		return protocol.SessionKindShell, protocol.SessionKindShell
+	case protocol.SessionKindFiles:
+		return protocol.SessionKindFiles, protocol.SessionKindFiles
+	case protocol.SessionKindAgent:
+		return protocol.SessionKindAgent, protocol.SessionKindAgent
+	case protocol.SessionKindPortForward, "port-forward":
+		return protocol.SessionKindPortForward, protocol.SessionKindPortForward
+	default:
+		return protocol.SessionKindDesktop, protocol.SessionKindDesktop
+	}
+}
+
+func (s *mcpSession) isDesktopLike() bool {
+	return s != nil && (s.kind == protocol.SessionKindDesktop || s.kind == SessionKindOmni)
 }
 
 // NewLiveBackend constructs a production DeskPeer MCP backend.
@@ -305,24 +361,35 @@ func (b *LiveBackend) WakeDevice(ctx context.Context, deviceID, macAddress strin
 
 func (b *LiveBackend) ListSessions() []SessionSummary {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	now := time.Now()
-	out := make([]SessionSummary, 0, len(b.sessions))
+	sessions := make([]*mcpSession, 0, len(b.sessions))
 	for _, s := range b.sessions {
+		sessions = append(sessions, s)
+	}
+	b.mu.Unlock()
+
+	now := time.Now()
+	out := make([]SessionSummary, 0, len(sessions))
+	for _, s := range sessions {
+		openChans := s.openChannelLabels()
+		pfCount := s.activePortForwardCount()
 		s.mu.Lock()
 		summary := SessionSummary{
-			SessionID:   s.id,
-			DeviceID:    s.device.ID,
-			DeviceName:  s.device.Name,
-			Platform:    s.device.Platform,
-			Kind:        s.kind,
-			Transport:   s.transport,
-			Connected:   !s.closed.Load(),
-			ViewOnly:    s.viewOnly,
-			Permissions: s.permissions,
-			Monitors:    append([]protocol.MonitorInfo(nil), s.monitors...),
-			IdleSeconds: int64(now.Sub(s.lastActive).Seconds()),
-			ConnectedAt: s.connectedAt,
+			SessionID:          s.id,
+			DeviceID:           s.device.ID,
+			DeviceName:         s.device.Name,
+			Platform:           s.device.Platform,
+			Kind:               s.kind,
+			Transport:          s.transport,
+			Connected:          !s.closed.Load(),
+			ViewOnly:           s.viewOnly,
+			PrivacyCurtain:     s.privacyCurtain,
+			VirtualDisplay:     s.virtualDisplay,
+			OpenChannels:       openChans,
+			ActivePortForwards: pfCount,
+			Permissions:        s.permissions,
+			Monitors:           append([]protocol.MonitorInfo(nil), s.monitors...),
+			IdleSeconds:        int64(now.Sub(s.lastActive).Seconds()),
+			ConnectedAt:        s.connectedAt,
 		}
 		s.mu.Unlock()
 		out = append(out, summary)
@@ -378,6 +445,9 @@ func (b *LiveBackend) resolveTargetDevice(ctx context.Context, deviceID, deviceN
 }
 
 func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectResponse, error) {
+	if b.connectFn != nil {
+		return b.connectFn(ctx, req)
+	}
 	user, err := b.auth.EnsureAuthenticated(ctx)
 	if err != nil {
 		return ConnectResponse{}, err
@@ -402,7 +472,7 @@ func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 		return ConnectResponse{}, fmt.Errorf("device %q (%s) is offline; call deskpeer_wake_device first if it supports Wake-on-LAN", dev.Name, dev.ID)
 	}
 
-	kind := protocol.NormalizeSessionKind(req.Kind)
+	mcpKind, wireKind := normalizeMCPSessionKind(req.Kind)
 	timeout := time.Duration(req.TimeoutSec) * time.Second
 	if timeout <= 0 {
 		timeout = 35 * time.Second
@@ -435,11 +505,21 @@ func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 	} else {
 		hostName = "DeskPeer MCP (" + hostName + ")"
 	}
+	allCaps := []string{
+		"screen",
+		"input",
+		"clipboard",
+		"files",
+		protocol.CapabilityShell,
+		protocol.CapabilityFiles,
+		protocol.CapabilityAgentCLI,
+		protocol.CapabilityPortForward,
+	}
 	hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", localID, "", protocol.ClientHelloPayload{
 		Platform:     runtime.GOOS,
 		DeviceName:   hostName,
 		AppVersion:   buildinfo.NormalizeVersion(b.cfg.Version),
-		Capabilities: []string{"screen", "input", "clipboard", "files", protocol.CapabilityShell, protocol.CapabilityFiles, protocol.CapabilityAgentCLI},
+		Capabilities: allCaps,
 	})
 	if err != nil || ws.Send(dialCtx, hello) != nil {
 		_ = ws.Close()
@@ -463,12 +543,15 @@ func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 		return ConnectResponse{}, fmt.Errorf("open data channels: %w", err)
 	}
 
+	viewOnly := req.ViewOnly || b.cfg.ReadOnly
 	sessCtx, sessCancel := context.WithCancel(context.Background())
 	s := &mcpSession{
 		id:             protocol.NewID(),
 		device:         dev,
-		kind:           kind,
-		viewOnly:       req.ViewOnly || b.cfg.ReadOnly,
+		kind:           mcpKind,
+		viewOnly:       viewOnly,
+		privacyCurtain: !viewOnly && req.PrivacyCurtain,
+		virtualDisplay: !viewOnly && req.VirtualDisplay,
 		connectedAt:    time.Now(),
 		lastActive:     time.Now(),
 		peer:           peer,
@@ -478,12 +561,15 @@ func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 		cancel:         sessCancel,
 		clipAppliedCh:  make(map[string]chan bool),
 		shotWaiters:    make(map[string]chan screenshotOutcome),
+		shotReqMeta:    make(map[string]screenshotRequestMeta),
 		shotAssemblies: make(map[string]*screenshotAssembly),
+		ctrlWaiters:    make(map[string]chan protocol.ControlMessage),
 		fsWaiters:      make(map[string]chan filetransfer.FSMessage),
 		fsHelloCh:      make(chan struct{}),
 		fileDoneCh:     make(map[string]chan filetransfer.Event),
 		termReadyCh:    make(chan struct{}),
 		termNotifyCh:   make(chan struct{}, 1),
+		pfPreboundLn:   make(map[string]net.Listener),
 	}
 
 	readyCh := make(chan struct{})
@@ -492,7 +578,12 @@ func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 	s.bindDataChannels(markReady)
 
 	// Build E2EE session request payload respecting trusted / unattended PIN / attended consent.
+	// In desktop / omni mode (non-view-only), also request Terminal, AgentCLI, and PortForward
+	// so one unified session serves GUI, Shell, Files, AI Agent, and TCP tunnels.
 	perms := protocol.AllPermissions()
+	perms.Terminal = true
+	perms.AgentCLI = true
+	perms.PortForward = true
 	if s.viewOnly {
 		perms.Mouse = false
 		perms.Keyboard = false
@@ -502,19 +593,24 @@ func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 		perms.AudioSystem = false
 		perms.AudioMic = false
 		perms.Terminal = false
+		perms.AgentCLI = false
+		perms.PortForward = false
 	}
-	if kind == protocol.SessionKindShell {
-		perms = protocol.Permissions{Terminal: !s.viewOnly}
-	} else if kind == protocol.SessionKindFiles {
+	switch wireKind {
+	case protocol.SessionKindShell:
+		perms = protocol.Permissions{Clipboard: true, Terminal: !s.viewOnly}
+	case protocol.SessionKindFiles:
 		perms = protocol.Permissions{Files: true}
-	} else if kind == protocol.SessionKindAgent {
-		perms = protocol.Permissions{Terminal: true}
+	case protocol.SessionKindAgent:
+		perms = protocol.Permissions{AgentCLI: true, Terminal: !s.viewOnly}
+	case protocol.SessionKindPortForward:
+		perms = protocol.Permissions{PortForward: !s.viewOnly}
 	}
 
 	reqPayload := protocol.SessionRequestPayload{
 		Mode:                 protocol.SessionModeAttended,
-		SessionKind:          kind,
-		Capabilities:         []string{"screen", "input", "clipboard", "files", protocol.CapabilityShell, protocol.CapabilityFiles, protocol.CapabilityAgentCLI},
+		SessionKind:          wireKind,
+		Capabilities:         allCaps,
 		RequestedPermissions: &perms,
 		ControllerName:       hostName,
 		ControllerOS:         runtime.GOOS,
@@ -785,16 +881,20 @@ func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 	b.sessions[s.id] = s
 	b.mu.Unlock()
 
+	openChans := s.openChannelLabels()
 	s.mu.Lock()
 	resp := ConnectResponse{
-		SessionID:   s.id,
-		DeviceID:    dev.ID,
-		DeviceName:  dev.Name,
-		Platform:    dev.Platform,
-		Kind:        s.kind,
-		Transport:   s.transport,
-		Permissions: s.permissions,
-		Monitors:    append([]protocol.MonitorInfo(nil), s.monitors...),
+		SessionID:      s.id,
+		DeviceID:       dev.ID,
+		DeviceName:     dev.Name,
+		Platform:       dev.Platform,
+		Kind:           s.kind,
+		Transport:      s.transport,
+		PrivacyCurtain: s.privacyCurtain,
+		VirtualDisplay: s.virtualDisplay,
+		OpenChannels:   openChans,
+		Permissions:    s.permissions,
+		Monitors:       append([]protocol.MonitorInfo(nil), s.monitors...),
 	}
 	s.mu.Unlock()
 	if resp.Transport == "" {
@@ -844,6 +944,7 @@ func (s *mcpSession) close() {
 	if !s.closed.CompareAndSwap(false, true) {
 		return
 	}
+	s.closePortForward()
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -864,13 +965,27 @@ func (s *mcpSession) close() {
 func (s *mcpSession) bindDataChannels(markReady func()) {
 	if s.channels.Control != nil {
 		s.channels.Control.OnOpen(func() {
-			if s.kind == protocol.SessionKindDesktop {
+			if s.isDesktopLike() {
 				// Stop continuous RTP video immediately so host wastes zero CPU/GPU;
 				// deskpeer_screenshot captures crisp on-demand JPEG snapshots over Control!
 				_ = session.SendControl(s.channels.Control, protocol.ControlMessage{
 					Type:    protocol.ControlVideoStop,
 					Message: "mcp headless snapshot mode",
 				})
+				if !s.viewOnly && s.virtualDisplay {
+					en := true
+					_ = session.SendControl(s.channels.Control, protocol.ControlMessage{
+						Type:    protocol.ControlVirtualDisplay,
+						Enabled: &en,
+					})
+				}
+				if !s.viewOnly && s.privacyCurtain {
+					en := true
+					_ = session.SendControl(s.channels.Control, protocol.ControlMessage{
+						Type:    protocol.ControlPrivacyCurtain,
+						Enabled: &en,
+					})
+				}
 				markReady()
 			}
 		})
@@ -918,6 +1033,45 @@ func (s *mcpSession) bindDataChannels(markReady func()) {
 			s.handleAgentMessage(msg.Data)
 		})
 	}
+	if s.channels.PortForward != nil {
+		s.channels.PortForward.OnOpen(func() {
+			if s.kind == protocol.SessionKindPortForward {
+				markReady()
+			}
+		})
+		s.channels.PortForward.OnMessage(func(msg webrtc.DataChannelMessage) {
+			s.handlePortForwardMessage(msg.Data)
+		})
+		s.channels.PortForward.OnClose(func() {
+			s.closePortForward()
+		})
+	}
+}
+
+func (s *mcpSession) monitorDimensionsLocked(monitorID int) (int, int) {
+	if monitorID > 0 {
+		for _, m := range s.monitors {
+			if m.ID == monitorID && m.Width > 0 && m.Height > 0 {
+				return m.Width, m.Height
+			}
+		}
+	}
+	if s.activeMonitorID > 0 {
+		for _, m := range s.monitors {
+			if m.ID == s.activeMonitorID && m.Width > 0 && m.Height > 0 {
+				return m.Width, m.Height
+			}
+		}
+	}
+	for _, m := range s.monitors {
+		if m.Primary && m.Width > 0 && m.Height > 0 {
+			return m.Width, m.Height
+		}
+	}
+	if len(s.monitors) > 0 && s.monitors[0].Width > 0 && s.monitors[0].Height > 0 {
+		return s.monitors[0].Width, s.monitors[0].Height
+	}
+	return 0, 0
 }
 
 func (s *mcpSession) handleControlMessage(data []byte) {
@@ -929,11 +1083,15 @@ func (s *mcpSession) handleControlMessage(data []byte) {
 	case protocol.ControlMonitors:
 		s.mu.Lock()
 		s.monitors = append([]protocol.MonitorInfo(nil), msg.Monitors...)
+		if msg.MonitorID > 0 {
+			s.activeMonitorID = msg.MonitorID
+		}
 		s.mu.Unlock()
 	case protocol.ControlPermissions:
 		if msg.Permissions != nil {
 			s.mu.Lock()
 			s.permissions = *msg.Permissions
+			s.permissionsReceived = true
 			s.mu.Unlock()
 		}
 	case protocol.ControlClipboardApplied:
@@ -950,10 +1108,55 @@ func (s *mcpSession) handleControlMessage(data []byte) {
 				}
 			}
 		}
+	case protocol.ControlUIWindowsResult, protocol.ControlUIFocusResult, protocol.ControlUITreeResult:
+		reqID := strings.TrimSpace(msg.RequestID)
+		if reqID == "" {
+			return
+		}
+		s.mu.Lock()
+		ch := s.ctrlWaiters[reqID]
+		delete(s.ctrlWaiters, reqID)
+		s.mu.Unlock()
+		if ch != nil {
+			select {
+			case ch <- msg:
+			default:
+			}
+		}
+	case protocol.ControlError:
+		reqID := strings.TrimSpace(msg.RequestID)
+		if reqID == "" {
+			return
+		}
+		s.mu.Lock()
+		ctrlCh := s.ctrlWaiters[reqID]
+		delete(s.ctrlWaiters, reqID)
+		shotCh := s.shotWaiters[reqID]
+		delete(s.shotWaiters, reqID)
+		delete(s.shotReqMeta, reqID)
+		delete(s.shotAssemblies, reqID)
+		s.mu.Unlock()
+		if ctrlCh != nil {
+			select {
+			case ctrlCh <- msg:
+			default:
+			}
+		}
+		if shotCh != nil {
+			errText := strings.TrimSpace(msg.Message)
+			if errText == "" {
+				errText = "remote control operation failed"
+			}
+			select {
+			case shotCh <- screenshotOutcome{err: errors.New(errText)}:
+			default:
+			}
+		}
 	case protocol.ControlScreenshotError:
 		s.mu.Lock()
 		waiter := s.shotWaiters[msg.RequestID]
 		delete(s.shotWaiters, msg.RequestID)
+		delete(s.shotReqMeta, msg.RequestID)
 		delete(s.shotAssemblies, msg.RequestID)
 		s.mu.Unlock()
 		if waiter != nil {
@@ -983,11 +1186,13 @@ func (s *mcpSession) handleControlMessage(data []byte) {
 		if waiter == nil {
 			// Request already timed out or was cancelled; drop late chunk to prevent memory leaks.
 			delete(s.shotAssemblies, msg.RequestID)
+			delete(s.shotReqMeta, msg.RequestID)
 			s.mu.Unlock()
 			return
 		}
 		if chunkCnt > maxScreenshotChunks || msg.ChunkIdx < 0 || msg.ChunkIdx >= chunkCnt || (msg.Total > maxScreenshotBytes) {
 			delete(s.shotWaiters, msg.RequestID)
+			delete(s.shotReqMeta, msg.RequestID)
 			delete(s.shotAssemblies, msg.RequestID)
 			s.mu.Unlock()
 			select {
@@ -1020,6 +1225,7 @@ func (s *mcpSession) handleControlMessage(data []byte) {
 		asm.receivedBytes += len(raw)
 		if asm.receivedBytes > maxScreenshotBytes {
 			delete(s.shotWaiters, msg.RequestID)
+			delete(s.shotReqMeta, msg.RequestID)
 			delete(s.shotAssemblies, msg.RequestID)
 			s.mu.Unlock()
 			select {
@@ -1032,15 +1238,27 @@ func (s *mcpSession) handleControlMessage(data []byte) {
 		complete := len(asm.chunks) >= asm.chunkCnt
 		var outcome screenshotOutcome
 		if complete {
+			meta := s.shotReqMeta[msg.RequestID]
 			delete(s.shotAssemblies, msg.RequestID)
 			delete(s.shotWaiters, msg.RequestID)
+			delete(s.shotReqMeta, msg.RequestID)
 			merged := make([]byte, 0, asm.receivedBytes)
 			for i := 0; i < asm.chunkCnt; i++ {
 				merged = append(merged, asm.chunks[i]...)
 			}
-			if asm.width > 0 && asm.height > 0 {
-				s.lastShotWidth = asm.width
-				s.lastShotHeight = asm.height
+			if asm.monitorID > 0 {
+				s.activeMonitorID = asm.monitorID
+			}
+			if !meta.cropped {
+				if asm.width > 0 && asm.height > 0 {
+					s.lastShotWidth = asm.width
+					s.lastShotHeight = asm.height
+				}
+			} else if mw, mh := s.monitorDimensionsLocked(asm.monitorID); mw > 0 && mh > 0 {
+				// Keep full-screen coordinate reference aligned with native 1:1 monitor
+				// pixels so (crop_x + local_px, crop_y + local_py) clicks land accurately.
+				s.lastShotWidth = mw
+				s.lastShotHeight = mh
 			}
 			mt := asm.mimeType
 			if mt == "" {
@@ -1048,13 +1266,19 @@ func (s *mcpSession) handleControlMessage(data []byte) {
 			}
 			outcome = screenshotOutcome{
 				resp: ScreenshotResponse{
-					MimeType:  mt,
-					Base64:    base64.StdEncoding.EncodeToString(merged),
-					Width:     asm.width,
-					Height:    asm.height,
-					Bytes:     len(merged),
-					MonitorID: asm.monitorID,
-					Monitors:  asm.monitors,
+					SessionID:  s.id,
+					MimeType:   mt,
+					Base64:     base64.StdEncoding.EncodeToString(merged),
+					Width:      asm.width,
+					Height:     asm.height,
+					Bytes:      len(merged),
+					MonitorID:  asm.monitorID,
+					Monitors:   asm.monitors,
+					CropX:      meta.cropX,
+					CropY:      meta.cropY,
+					CropW:      meta.cropW,
+					CropH:      meta.cropH,
+					DrawCursor: meta.drawCursor,
 				},
 			}
 		}

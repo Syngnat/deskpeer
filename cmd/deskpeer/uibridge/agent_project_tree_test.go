@@ -52,11 +52,11 @@ func TestBuildAgentProjectTreeScopesWorkspacesToSelectedAgent(t *testing.T) {
 }
 
 func TestBuildAgentProjectTreeFallsBackToAllowedRootsWhenCatalogHasNoDiscoveredWorkspaces(t *testing.T) {
-	allowedRoots := []string{`D:\Work\CodeRepos\alpha`, `D:\Work\CodeRepos\beta`}
+	allowedRoots := []string{`D:\Work\CodeRepos\alpha`, `D:\Work\CodeRepos\beta`, `C:\`, `D:\`, `/`}
 	groups := BuildAgentProjectTree("agy", "", nil, allowedRoots, nil, "", "")
 	names := groupNames(groups)
 	if len(groups) != 2 || !names["alpha"] || !names["beta"] {
-		t.Fatalf("fallback groups = %+v, want only allowed roots alpha and beta", groups)
+		t.Fatalf("fallback groups = %+v, want only non-drive allowed roots alpha and beta", groups)
 	}
 }
 

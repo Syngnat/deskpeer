@@ -9,6 +9,8 @@ type HostPermissionToggle struct {
 
 type HostState struct {
 	Active              bool
+	IsAIMCP             bool
+	LatestAIActivity    string
 	IsAgentCLI          bool
 	IsShell               bool
 	IsFiles               bool

@@ -24,7 +24,7 @@ func renderAgentDirPickerModal(c *ui.Context, tok styles.Tokens, ag uibridge.Age
 		kit.HeroCard(c, tok, 20, 22, 12, func() {
 			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Icon(c, icons.SVG(icons.Folder)).Size(18, 18).TextColor(tok.ColorTextPrimary)
-				ui.Text(c, act.Translate("Allowed Workspace Directories")).FontSize(styles.TextMD).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1)
+				ui.Text(c, act.Translate("Select workspace directory")).FontSize(styles.TextMD).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1)
 				if agentLabel != "" {
 					kit.StatusPill(c, tok, agentLabel, styles.ToneAccent, false)
 				}
@@ -184,7 +184,7 @@ func renderAgentAllowedRootsSection(c *ui.Context, tok styles.Tokens, ag uibridg
 	if len(ag.DiscoveredWorkspaces) > 0 {
 		kit.Divider(c, tok)
 	}
-	ui.Text(c, act.Translate("Allowed roots")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted)
+	ui.Text(c, act.Translate("Host drives & folders")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted)
 	ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
 		for _, root := range ag.AllowedRoots {
 			r := root

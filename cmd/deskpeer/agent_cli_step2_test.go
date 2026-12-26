@@ -381,8 +381,8 @@ func TestAgentStep2HostSettingsNativeWorkspacesAndUpsertOverride(t *testing.T) {
 			},
 		}.Safe(), true)
 	}, 1180, 960)
-	if !ttN4.HasText("Discovered Agent Workspaces") {
-		t.Fatalf("expected N4 Settings to display Discovered Agent Workspaces even when AllowedRoots is empty; texts=%v", ttN4.Texts())
+	if ttN4.HasText("Discovered Agent Workspaces") || ttN4.HasText("Allowed Workspace Directories") || ttN4.HasText("Workspace directory required") {
+		t.Fatalf("expected N4 Settings to omit manual workspace whitelist and discovered workspaces; texts=%v", ttN4.Texts())
 	}
 	if !ttN4.HasText("Custom binary probe failed") {
 		t.Fatalf("expected N4 Settings to display agent StatusReason; texts=%v", ttN4.Texts())
@@ -391,8 +391,8 @@ func TestAgentStep2HostSettingsNativeWorkspacesAndUpsertOverride(t *testing.T) {
 	ttLegacy := ui.NewTester(func(c *ui.Context) {
 		a.renderLegacyAgentCLISettingsCard(c, a.resolvePalette(c, false))
 	}, 1180, 960)
-	if !ttLegacy.HasText("Discovered Agent Workspaces") {
-		t.Fatalf("expected Legacy Settings to display Discovered Agent Workspaces; texts=%v", ttLegacy.Texts())
+	if ttLegacy.HasText("Discovered Agent Workspaces") || ttLegacy.HasText("Allowed Workspace Directories") || ttLegacy.HasText("Workspace directory required") {
+		t.Fatalf("expected Legacy Settings to omit manual workspace whitelist and discovered workspaces; texts=%v", ttLegacy.Texts())
 	}
 	if !ttLegacy.HasText("Custom binary probe failed") {
 		t.Fatalf("expected Legacy Settings to display agent StatusReason; texts=%v", ttLegacy.Texts())

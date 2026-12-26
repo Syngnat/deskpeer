@@ -5341,7 +5341,7 @@ final class DeskPeerCoreTests: XCTestCase {
 
         let emptyAgy = AgentSessionState(
             catalogLoaded: true,
-            allowedRoots: ["/Users/alice/work/alpha", "/Users/alice/work/beta"],
+            allowedRoots: ["/Users/alice/work/alpha", "/Users/alice/work/beta", "C:\\", "D:\\", "/"],
             discoveredWorkspaces: [],
             selectedAgentId: "agy"
         )

@@ -1549,6 +1549,7 @@ var zhHansMessages = map[string]string{
 	"No allowed directories on host": "宿主机尚未配置允许目录",
 	"Add at least one workspace directory in DeskPeer Settings on the remote host.": "请先在远程主机的 DeskPeer 设置中添加至少一个允许的工作目录。",
 	"Allowed roots":                     "允许根目录",
+	"Host drives & folders":             "主机磁盘与目录",
 	"Browse":                            "浏览",
 	"Current":                           "当前",
 	"Use this folder":                   "使用此目录",
@@ -1563,6 +1564,7 @@ var zhHansMessages = map[string]string{
 	"Re-detect":                     "重新检测",
 	"Detecting…":                    "正在检测…",
 	"Allow whitelisted AI Agents to run remotely with zero screen streaming and strict workspace boundaries.": "允许远端在零画面传输与严格目录隔离边界内运行白名单 AI Agent。",
+	"Allow whitelisted AI Agents to run remotely over an encrypted channel with zero screen streaming. Choose any host directory directly during a session.": "允许白名单内的 AI Agent 通过纯加密通道远程运行（零画面传输），会话中可直接浏览并选择主机任意目录。",
 	"AI Agent settings error": "AI Agent 设置错误",
 	"Enable Remote AI Agent":  "启用远程 AI Agent",
 	"Accept agent-only connections without screen capture, mouse/keyboard injection, or unrestricted shell access.": "接受仅限 Agent 的连接，不采集屏幕画面、不注入键鼠，也禁用自由登录 Shell。",
@@ -2778,6 +2780,14 @@ var zhHansMessages = map[string]string{
 	"Pin session":                                                                                                             "置顶会话",
 	"ACP":                                                                                                                     "ACP",
 	"ACP arguments (optional)":                                                                                                "ACP 启动参数（可选）",
+	"AI MCP":                                                                                                                  "AI MCP",
+	"AI MCP controlling":                                                                                                      "AI 正在远程操作",
+	"AI MCP input paused":                                                                                                     "AI 键鼠操作已暂停",
+	"End-to-end encrypted AI automation · Press Ctrl+Alt+P to pause input":                                                    "端到端加密 AI 自动控制 · 按 Ctrl+Alt+P 一键暂停键鼠",
+	"Remote AI mouse & keyboard paused · Press Ctrl+Alt+P to resume":                                                          "AI 键鼠操作已暂停 · 按 Ctrl+Alt+P 恢复控制",
+	"Pause remote mouse & keyboard input (Ctrl+Alt+P)":                                                                        "暂停远端键鼠输入（Ctrl+Alt+P）",
+	"Resume remote mouse & keyboard input (Ctrl+Alt+P)":                                                                       "恢复远端键鼠输入（Ctrl+Alt+P）",
+	"An AI MCP client is controlling this PC. Press Ctrl+Alt+P in DeskPeer to pause input or open DeskPeer to stop it.":       "外部 AI MCP 客户端正在操作本机，可在 DeskPeer 按 Ctrl+Alt+P 暂停键鼠或随时断开。",
 }
 
 var (

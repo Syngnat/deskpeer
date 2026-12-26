@@ -64,7 +64,6 @@
 "主题与外观模式（账号同步）" = "Theme & appearance (account sync)";
 "主题与布局偏好已与账号实时同步" = "Theme & layout synced with account";
 "人工确认" = "Manual approval";
-"仅可信同账号机主可动态授权并持久化该目录。" = "Only trusted same-account owners can dynamically authorize and persist this folder.";
 "仅对话" = "Chat only";
 "仅用自建" = "Custom only";
 "仅终端" = "PTY only";
@@ -100,7 +99,10 @@
 "信令连接已关闭" = "Signaling connection closed";
 "信令连接已断开，当前远控通道保持运行" = "Signaling disconnected; remote control channel remains active";
 "停止" = "Stop";
-"允许的工作目录" = "Allowed workspaces";
+"主机磁盘与目录" = "Host drives & folders";
+"打开远端目录路径" = "Open remote directory path";
+"直接切换至远端主机上的指定目录，无需在电脑端预先配置白名单。" = "Switch directly to any directory on the remote host without pre-configuring a whitelist.";
+"打开目录" = "Open folder";
 "修改后立即生效，并与同账号的桌面端、安卓端保持一致。" = "Takes effect immediately and syncs across Desktop and Android on the same account.";
 "全部 (%ld)" = "All (%ld)";
 "共享密钥 static-auth-secret（必填）" = "Shared Secret · static-auth-secret (Required)";
@@ -225,7 +227,6 @@
 "思考中…" = "Thinking…";
 "思考过程" = "Thinking";
 "或粘贴授权链接 / ID" = "Or paste authorization link / ID";
-"手动授权目录" = "Authorize Folder Manually";
 "手动输入授权码" = "Enter code manually";
 "手动输入授权链接 / ID" = "Enter authorization link / ID manually";
 "手势" = "Gestures";

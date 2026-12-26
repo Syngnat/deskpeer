@@ -306,8 +306,15 @@ func (s *liveSession) sendAgentMode() {
 	})
 }
 
+func (s *liveSession) agentChannelAllowed() bool {
+	if s == nil || s.shellOnly || s.filesOnly || s.portForwardOnly {
+		return false
+	}
+	return (s.agentOnly || s.canManageAgentRoots()) && s.currentPermissions().AgentCLI
+}
+
 func (s *liveSession) attachAgentChannel(dc *webrtc.DataChannel) {
-	if !s.agentOnly || !s.currentPermissions().AgentCLI {
+	if !s.agentChannelAllowed() {
 		dc.OnMessage(func(webrtc.DataChannelMessage) {
 			s.sendAgentRawError(dc, "", "", "agent_not_enabled", "Agent CLI channel is only available in agent sessions.")
 		})
@@ -372,7 +379,7 @@ func (s *liveSession) sendAgentError(reqID, runID, agentID, code, errText string
 }
 
 func (s *liveSession) handleAgentMessage(raw []byte) {
-	if !s.agentOnly || !s.currentPermissions().AgentCLI || s.isAgentClosed() {
+	if !s.agentChannelAllowed() || s.isAgentClosed() {
 		return
 	}
 	msg, err := protocol.UnmarshalAgentMessage(raw)

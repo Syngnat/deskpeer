@@ -49,7 +49,7 @@ func (s *liveSession) terminalAllowed() bool {
 	if !s.currentPermissions().Terminal {
 		return false
 	}
-	return s.shellOnly || s.headless || envFlag("DESKPEER_ALLOW_TERMINAL")
+	return s.shellOnly || s.headless || s.canManageShells() || envFlag("DESKPEER_ALLOW_TERMINAL")
 }
 
 func (s *liveSession) canManageShells() bool {

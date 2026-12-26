@@ -292,16 +292,30 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 	isFiles := a.hostSession.IsFiles()
 	isPF := a.hostSession.IsPortForward()
 	nonDesktop := isAgent || isShell || isFiles || isPF
+	isAIMCP := !nonDesktop && a.hostIsAIMCP()
+	if !nonDesktop {
+		a.registerHostInputPauseShortcut(c)
+	}
+	bannerBG := p.DangerSoft
+	bannerBorder := p.DangerBorder
+	dotColor := p.Danger
+	textColor := p.Danger
+	if isAIMCP && a.hostSession.Paused {
+		bannerBG = p.WarningSoft
+		bannerBorder = p.WarningBorder
+		dotColor = p.Warning
+		textColor = p.Warning
+	}
 	banner := ui.Row(c).
 		WidthPercent(100).
 		Padding(7, 18).
 		Gap(10).
 		AlignItems(ui.Center).
-		Background(p.DangerSoft).
-		Border(1, p.DangerBorder)
+		Background(bannerBG).
+		Border(1, bannerBorder)
 	motion.ApplyCollapseTransition(banner, "12t-host-session-banner", reduceMotion12T(c)).Children(func() {
-		ui.Box(c).Width(8).Height(8).Radius(4).Background(p.Danger).Shrink(0)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+		ui.Box(c).Width(8).Height(8).Radius(4).Background(dotColor).Shrink(0)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			bannerTitle := tr("Remote session active")
 			sub := tr("Another device is controlling this PC. You can stop it here.")
 			if isAgent {
@@ -316,11 +330,20 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 			} else if isPF {
 				bannerTitle = tr("Port Forwarding active")
 				sub = tr("Bidirectional TCP port forwarding · No screen/mouse/keyboard/files")
+			} else if isAIMCP {
+				bannerTitle, sub = a.hostAIMCPBannerCopy()
 			} else if a.hostSession.Paused {
 				sub = tr("Remote mouse & keyboard input paused")
 			}
-			ui.Text(c, bannerTitle+" · "+caller+" · "+elapsed).FontSize(12).FontWeight(650).TextColor(p.Danger).SingleLine().TruncateMiddle()
-			ui.Text(c, sub).FontSize(11).TextColor(p.Danger).SingleLine().TruncateMiddle()
+			ui.Row(c).WidthPercent(100).Height(20).Gap(6).AlignItems(ui.Center).Children(func() {
+				if isAIMCP {
+					hostAIMCPPill12T(c, p, a.hostSession.Paused)
+				}
+				ui.Text(c, bannerTitle+" · "+caller+" · "+elapsed).FontSize(12).FontWeight(650).TextColor(textColor).SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
+			})
+			ui.Row(c).WidthPercent(100).Height(16).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, sub).FontSize(12).TextColor(textColor).SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
+			})
 		})
 		if transport := hostSessionTransport(a.hostSession.Transport); transport != "" {
 			pillBadge(c, p, transport, badgeNeutral)
@@ -332,7 +355,7 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 			}
 			sessionToolButton(c, p, pauseLabel, a.hostSession.Paused, false, a.hostSessionDisconnecting, func() {
 				a.toggleHostInputPause(!a.hostSession.Paused)
-			}).Height(28)
+			}).Height(28).Tooltip(a.hostPauseButtonTooltip())
 			sessionToolButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).Height(28)
 		}
 		if a.hostSessionOverlayHiddenID == a.hostSession.SessionID && a.hostSession.SessionID != "" {
@@ -360,13 +383,32 @@ func hostSessionElapsed(state hostsession.State) string {
 	return fmt.Sprintf("%02d:%02d", m, s)
 }
 
+func (a *app) hostIsAIMCP() bool {
+	if a == nil || !a.hostSessionActive {
+		return false
+	}
+	return a.hostSession.IsAIMCP()
+}
+
+func (a *app) hostLatestAIActivity() string {
+	if a == nil || !a.hostSessionActive {
+		return ""
+	}
+	st := a.hostSession
+	st.Active = true
+	return hostsession.LatestActivitySummary(st)
+}
+
 func (a *app) toggleHostInputPause(pause bool) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() || a.hostSession.IsPortForward() {
+	if !a.hostSessionActive || a.hostSessionDisconnecting || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() || a.hostSession.IsPortForward() {
 		return
 	}
 	if err := hostsession.EnqueuePauseInput(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, pause); err != nil {
 		a.showToast(readableError(err), badgeDanger)
+		return
 	}
+	a.hostSession.Paused = pause
+	a.refreshHostSessionSurfaces()
 }
 
 func (a *app) toggleHostPrivacyCurtain(enable bool) {
@@ -516,6 +558,9 @@ func (a *app) showHostSessionNotification() {
 	} else if a.hostSession.IsPortForward() {
 		noteTitle = tr("Port Forwarding active")
 		noteBody = tr("Another device is forwarding TCP ports through this PC. Open DeskPeer to stop it.")
+	} else if a.hostSession.IsAIMCP() {
+		noteTitle = tr("AI MCP controlling")
+		noteBody = tr("An AI MCP client is controlling this PC. Press Ctrl+Alt+P in DeskPeer to pause input or open DeskPeer to stop it.")
 	}
 	note := mygo.NewNotification(mygo.NotificationOptions{
 		ID:    hostSessionNotificationID,

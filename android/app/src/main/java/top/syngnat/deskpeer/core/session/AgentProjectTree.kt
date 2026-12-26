@@ -102,7 +102,9 @@ fun buildAgentProjectTree(
     }
     if (archive != "archived" && !hasAgentProjects && state.discoveredWorkspaces.isEmpty()) {
         state.allowedRoots.forEach { root ->
-            ensure(root, allowed = true, lastUsedAt = 0L, sessionCount = 0)
+            if (!isBareFilesystemRootPath(root)) {
+                ensure(root, allowed = true, lastUsedAt = 0L, sessionCount = 0)
+            }
         }
     }
 
@@ -187,6 +189,14 @@ private fun normalizeArchiveFilter(raw: String): String = when (raw.trim().lower
     "archived" -> "archived"
     "all" -> "all"
     else -> "active"
+}
+
+private fun isBareFilesystemRootPath(raw: String): Boolean {
+    val s = raw.trim()
+    if (s.isEmpty() || s == "/" || s == "\\") return true
+    val isDrive = s.length >= 2 && s[1] == ':' && s[0].isLetter()
+    if (s.length == 2 && isDrive) return true
+    return s.length == 3 && isDrive && (s[2] == '\\' || s[2] == '/')
 }
 
 private fun matchesArchiveFilter(archived: Boolean, filter: String): Boolean = when (filter) {

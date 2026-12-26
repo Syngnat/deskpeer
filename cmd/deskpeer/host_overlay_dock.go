@@ -385,6 +385,7 @@ func (a *app) hostOverlayStatusVisual(p palette, highContrast bool) (dot, dotHal
 // hostSessionOverlayView renders either the compact side-edge floating dock
 // (default) or the on-demand expanded session/shield control panel.
 func (a *app) hostSessionOverlayView(c *ui.Context) {
+	a.registerHostInputPauseShortcut(c)
 	if a.hostOverlayExpanded && c.Shortcut(0, ui.KeyEscape) {
 		a.collapseHostSessionOverlay()
 	}
@@ -469,10 +470,7 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 		caller = approvalShortID(a.hostSession.ControllerID)
 	}
 	elapsed := hostSessionElapsed(a.hostSession)
-	statusText := caller + " · " + elapsed
-	if a.hostSession.RTTMs > 0 {
-		statusText += fmt.Sprintf(" · %.0fms", a.hostSession.RTTMs)
-	}
+	statusText := formatHostOverlayStatusLine(caller, elapsed, a.hostSession.RTTMs)
 
 	hc := c.Preferences().HighContrast
 	isAgent := a.hostSession.IsAgentCLI()
@@ -480,7 +478,17 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 	isFiles := a.hostSession.IsFiles()
 	isPF := a.hostSession.IsPortForward()
 	nonDesktop := isAgent || isShell || isFiles || isPF
+	isAIMCP := !nonDesktop && a.hostIsAIMCP()
 	dot, _, iconColor, borderColor, badgeBG, badgeBorder := a.hostOverlayStatusVisual(p, hc)
+	if isAIMCP && !a.hostSession.Paused && !a.hostSessionDisconnecting {
+		dot, iconColor = p.Danger, p.Danger
+		badgeBG, badgeBorder = p.DangerSoft, p.DangerBorder
+		if hc {
+			borderColor = p.Danger
+		} else {
+			borderColor = p.DangerBorder
+		}
+	}
 	titleKey := "Remote session active"
 	if isAgent {
 		titleKey = "Remote AI Agent active"
@@ -501,32 +509,44 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 	}
 
 	ui.Column(c).Fill().Radius(radius).Background(p.CardBG).Border(1, borderColor).Children(func() {
-		// Header row: draggable session status + collapse & hide controls.
-		ui.Row(c).WidthPercent(100).Padding(12, 14).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Grow(1).MinWidth(0).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
-				ui.Column(c).Width(36).Height(36).Radius(10).Background(badgeBG).Border(1, badgeBorder).Center().Shrink(0).Children(func() {
-					ui.Icon(c, deskpeerLogoSVG).Size(20, 20).TextColor(iconColor)
-				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					tText(c, titleKey).FontSize(14).FontWeight(700).TextColor(p.Text).SingleLine()
-					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Width(8).Height(8).Radius(4).Background(dot).Shrink(0)
-						ui.Text(c, statusText).FontSize(12).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
+		if isAIMCP {
+			a.renderHostExpandedHeaderAI(c, p, dot, iconColor, badgeBG, badgeBorder, statusText, collapseChevron)
+		} else {
+			// Header row: draggable session status + collapse & hide controls.
+			ui.Row(c).WidthPercent(100).Padding(12, 14).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Grow(1).MinWidth(0).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
+					ui.Column(c).Width(36).Height(36).Radius(10).Background(badgeBG).Border(1, badgeBorder).Center().Shrink(0).Children(func() {
+						ui.Icon(c, deskpeerLogoSVG).Size(20, 20).TextColor(iconColor)
+					})
+					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+						tText(c, titleKey).FontSize(14).FontWeight(700).TextColor(p.Text).SingleLine()
+						ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Box(c).Width(8).Height(8).Radius(4).Background(dot).Shrink(0)
+							ui.Text(c, statusText).FontSize(12).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
+						})
 					})
 				})
-			})
 
-			hostOverlayIconButton(c, p, collapseChevron, "Collapse to side edge", a.collapseHostSessionOverlay)
-			hostOverlayIconButton(c, p, eyeOffSVG, "Hide floating dock", func() {
-				a.hideCurrentHostSessionOverlay()
-				a.showToast(tr("Side dock hidden. Restore it anytime from the tray menu."), badgeNeutral)
+				hostOverlayIconButton(c, p, collapseChevron, "Collapse to side edge", a.collapseHostSessionOverlay)
+				hostOverlayIconButton(c, p, eyeOffSVG, "Hide floating dock", func() {
+					a.hideCurrentHostSessionOverlay()
+					a.showToast(tr("Side dock hidden. Restore it anytime from the tray menu."), badgeNeutral)
+				})
 			})
-		})
+		}
 
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
 		// Action toolbar rows
-		ui.Column(c).WidthPercent(100).Padding(12, 14).Gap(10).Children(func() {
+		toolbarPadV := float32(12)
+		toolbarGap := float32(10)
+		btnH := float32(36)
+		if isAIMCP {
+			toolbarPadV = 9
+			toolbarGap = 8
+			btnH = 34
+		}
+		ui.Column(c).WidthPercent(100).Padding(toolbarPadV, 14).Gap(toolbarGap).Children(func() {
 			if nonDesktop {
 				scopeDesc := "Whitelisted AI Agents in allowed workspaces · No screen/input/shell"
 				if isShell {
@@ -548,9 +568,9 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 			ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
 				hostOverlayActionButton(c, p, pauseLabel, a.hostSession.Paused, false, a.hostSessionDisconnecting, func() {
 					a.toggleHostInputPause(!a.hostSession.Paused)
-				}).Grow(1).Basis(0).MinWidth(0)
+				}).Height(btnH).Tooltip(a.hostPauseButtonTooltip()).Grow(1).Basis(0).MinWidth(0)
 				hostOverlayActionButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).
-					Grow(1).Basis(0).MinWidth(0)
+					Height(btnH).Grow(1).Basis(0).MinWidth(0)
 			})
 
 			shieldBtnLabel := "Expand Shield"
@@ -559,9 +579,9 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 			}
 			ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
 				hostOverlayActionButton(c, p, shieldBtnLabel, a.hostShieldExpanded, false, false, a.toggleHostShieldExpanded).
-					Grow(1).Basis(0).MinWidth(0)
+					Height(btnH).Grow(1).Basis(0).MinWidth(0)
 				hostOverlayActionButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).
-					Grow(1).Basis(0).MinWidth(0)
+					Height(btnH).Grow(1).Basis(0).MinWidth(0)
 			})
 		})
 

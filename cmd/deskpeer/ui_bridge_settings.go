@@ -320,6 +320,8 @@ func (a *app) buildN4HostState() uibridge.HostState {
 	}
 	return uibridge.HostState{
 		Active:                a.hostSessionActive,
+		IsAIMCP:               a.hostIsAIMCP(),
+		LatestAIActivity:      a.hostLatestAIActivity(),
 		IsAgentCLI:            activeAgent,
 		IsShell:               activeShell,
 		IsFiles:               activeFiles,

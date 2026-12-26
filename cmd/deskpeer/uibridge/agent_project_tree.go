@@ -203,10 +203,27 @@ func collectAgentProjectGroups(
 	}
 	if archive != "archived" && !hasAgentProjects && len(discovered) == 0 {
 		for _, r := range allowedRoots {
+			if isBareFilesystemRoot(r) {
+				continue
+			}
 			ensureGroup(r, true, 0, 0)
 		}
 	}
 	return order
+}
+
+func isBareFilesystemRoot(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "/" || s == `\` {
+		return true
+	}
+	if len(s) == 2 && isWindowsPath(s) {
+		return true
+	}
+	if len(s) == 3 && isWindowsPath(s) && (s[2] == '\\' || s[2] == '/') {
+		return true
+	}
+	return false
 }
 
 func filterAndSortProjectGroups(order []*projectGroupAccum, query string, hideEmpty bool) []AgentProjectGroup {

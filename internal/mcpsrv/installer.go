@@ -1,12 +1,14 @@
 package mcpsrv
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -15,33 +17,71 @@ import (
 type ClientID string
 
 const (
-	ClientClaudeCode  ClientID = "claude"
-	ClientCodex       ClientID = "codex"
-	ClientAntigravity ClientID = "antigravity"
-	ClientCursor      ClientID = "cursor"
-	ClientGeminiCLI   ClientID = "gemini"
-	ClientOpenCode    ClientID = "opencode"
+	ClientClaudeCode    ClientID = "claude"
+	ClientCodex         ClientID = "codex"
+	ClientAntigravity   ClientID = "antigravity"
+	ClientCursor        ClientID = "cursor"
+	ClientGeminiCLI     ClientID = "gemini"
+	ClientOpenCode      ClientID = "opencode"
+	ClientClaudeDesktop ClientID = "claude-desktop"
+	ClientWindsurf      ClientID = "windsurf"
+	ClientVSCode        ClientID = "vscode"
+	ClientCline         ClientID = "cline"
+	ClientRooCode       ClientID = "roocode"
+	ClientKiro          ClientID = "kiro"
+	ClientZed           ClientID = "zed"
+)
+
+const (
+	FormatJSONMCPServers     = "json_mcpServers"
+	FormatTOMLCodex          = "toml_codex"
+	FormatJSONOpenCode       = "json_opencode"
+	FormatJSONVSCodeServers  = "json_vscode_servers"
+	FormatJSONZedContextSrvs = "json_zed_context_servers"
 )
 
 // ClientTarget describes a client's MCP config file and official Skill path.
 type ClientTarget struct {
-	ID            ClientID `json:"id"`
-	Name          string   `json:"name"`
-	ConfigPath    string   `json:"config_path"`
-	SkillPath     string   `json:"skill_path"`
-	Format        string   `json:"format"` // "json_mcpServers" | "toml_codex" | "json_opencode"
-	ClientPresent bool     `json:"client_present"`
-	MCPInstalled  bool     `json:"mcp_installed"`
-	SkillInstalled bool    `json:"skill_installed"`
+	ID             ClientID `json:"id"`
+	Name           string   `json:"name"`
+	ConfigPath     string   `json:"config_path"`
+	SkillPath      string   `json:"skill_path"`
+	Format         string   `json:"format"` // "json_mcpServers" | "toml_codex" | "json_opencode" | "json_vscode_servers" | "json_zed_context_servers"
+	ClientPresent  bool     `json:"client_present"`
+	MCPInstalled   bool     `json:"mcp_installed"`
+	SkillInstalled bool     `json:"skill_installed"`
 }
 
 // InstallOptions controls how DeskPeer MCP and Skill entries are generated.
 type InstallOptions struct {
 	HomeDir    string
+	AppDataDir string
+	GOOS       string
 	Executable string
 	Args       []string
 	ReadOnly   bool
 	WithSkill  bool
+}
+
+// ExecutableAndArgsForPath returns the normalized executable path and matching
+// MCP server arguments ("--mcp" for DeskPeer GUI binary, "mcp" for deskpeer-agent).
+func ExecutableAndArgsForPath(exe string, readOnly bool) (string, []string) {
+	if strings.TrimSpace(exe) == "" {
+		exe = "DeskPeer"
+	}
+	args := []string{expectedMCPEntrypointArg(exe)}
+	if readOnly {
+		args = append(args, "--readonly")
+	}
+	return exe, args
+}
+
+func expectedMCPEntrypointArg(exe string) string {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(exe)))
+	if strings.Contains(base, "deskpeer-agent") {
+		return "mcp"
+	}
+	return "--mcp"
 }
 
 // DefaultExecutableAndArgs resolves the running DeskPeer binary and the exact
@@ -53,33 +93,57 @@ func DefaultExecutableAndArgs(readOnly bool) (string, []string) {
 	} else if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
 		exe = resolved
 	}
-	base := strings.ToLower(filepath.Base(exe))
-	var args []string
-	if strings.Contains(base, "deskpeer-agent") {
-		args = []string{"mcp"}
-	} else {
-		args = []string{"--mcp"}
-	}
-	if readOnly {
-		args = append(args, "--readonly")
-	}
-	return exe, args
+	return ExecutableAndArgsForPath(exe, readOnly)
 }
 
 func resolveInstallOptions(opts InstallOptions) InstallOptions {
-	if strings.TrimSpace(opts.HomeDir) == "" {
+	explicitHome := strings.TrimSpace(opts.HomeDir) != ""
+	if !explicitHome {
 		if h, err := os.UserHomeDir(); err == nil {
 			opts.HomeDir = h
 		}
 	}
-	if strings.TrimSpace(opts.Executable) == "" || len(opts.Args) == 0 {
-		exe, args := DefaultExecutableAndArgs(opts.ReadOnly)
-		if strings.TrimSpace(opts.Executable) == "" {
-			opts.Executable = exe
+	goos := strings.ToLower(strings.TrimSpace(opts.GOOS))
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	opts.GOOS = goos
+
+	if strings.TrimSpace(opts.AppDataDir) == "" {
+		switch goos {
+		case "windows":
+			if !explicitHome {
+				if envAppData := strings.TrimSpace(os.Getenv("APPDATA")); envAppData != "" {
+					opts.AppDataDir = envAppData
+				}
+			}
+			if strings.TrimSpace(opts.AppDataDir) == "" && strings.TrimSpace(opts.HomeDir) != "" {
+				opts.AppDataDir = filepath.Join(opts.HomeDir, "AppData", "Roaming")
+			}
+		case "darwin":
+			if strings.TrimSpace(opts.HomeDir) != "" {
+				opts.AppDataDir = filepath.Join(opts.HomeDir, "Library", "Application Support")
+			}
+		default:
+			if !explicitHome {
+				if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+					opts.AppDataDir = xdg
+				}
+			}
+			if strings.TrimSpace(opts.AppDataDir) == "" && strings.TrimSpace(opts.HomeDir) != "" {
+				opts.AppDataDir = filepath.Join(opts.HomeDir, ".config")
+			}
 		}
+	}
+
+	if strings.TrimSpace(opts.Executable) == "" {
+		exe, args := DefaultExecutableAndArgs(opts.ReadOnly)
+		opts.Executable = exe
 		if len(opts.Args) == 0 {
 			opts.Args = args
 		}
+	} else if len(opts.Args) == 0 {
+		_, opts.Args = ExecutableAndArgsForPath(opts.Executable, opts.ReadOnly)
 	}
 	return opts
 }
@@ -88,65 +152,122 @@ func resolveInstallOptions(opts InstallOptions) InstallOptions {
 func AllClientTargets(opts InstallOptions) []ClientTarget {
 	opts = resolveInstallOptions(opts)
 	home := opts.HomeDir
+	userCfgDir := opts.AppDataDir
+	vscodeUserDir := filepath.Join(userCfgDir, "Code", "User")
+
+	var zedConfigPath string
+	switch opts.GOOS {
+	case "windows":
+		zedConfigPath = filepath.Join(userCfgDir, "Zed", "settings.json")
+	case "darwin":
+		zedConfigPath = filepath.Join(home, ".config", "zed", "settings.json")
+	default:
+		zedConfigPath = filepath.Join(userCfgDir, "zed", "settings.json")
+	}
+
 	targets := []ClientTarget{
 		{
 			ID:         ClientClaudeCode,
 			Name:       "Claude Code",
 			ConfigPath: filepath.Join(home, ".claude.json"),
 			SkillPath:  filepath.Join(home, ".claude", "skills", "deskpeer", "SKILL.md"),
-			Format:     "json_mcpServers",
+			Format:     FormatJSONMCPServers,
 		},
 		{
 			ID:         ClientCodex,
 			Name:       "OpenAI Codex",
 			ConfigPath: filepath.Join(home, ".codex", "config.toml"),
 			SkillPath:  filepath.Join(home, ".codex", "skills", "deskpeer", "SKILL.md"),
-			Format:     "toml_codex",
+			Format:     FormatTOMLCodex,
 		},
 		{
 			ID:         ClientAntigravity,
 			Name:       "Antigravity",
 			ConfigPath: filepath.Join(home, ".gemini", "antigravity", "mcp_config.json"),
 			SkillPath:  filepath.Join(home, ".gemini", "config", "skills", "deskpeer", "SKILL.md"),
-			Format:     "json_mcpServers",
+			Format:     FormatJSONMCPServers,
 		},
 		{
 			ID:         ClientCursor,
 			Name:       "Cursor",
 			ConfigPath: filepath.Join(home, ".cursor", "mcp.json"),
 			SkillPath:  filepath.Join(home, ".cursor", "skills", "deskpeer", "SKILL.md"),
-			Format:     "json_mcpServers",
+			Format:     FormatJSONMCPServers,
 		},
 		{
 			ID:         ClientGeminiCLI,
 			Name:       "Gemini CLI",
 			ConfigPath: filepath.Join(home, ".gemini", "settings.json"),
 			SkillPath:  filepath.Join(home, ".gemini", "skills", "deskpeer", "SKILL.md"),
-			Format:     "json_mcpServers",
+			Format:     FormatJSONMCPServers,
 		},
 		{
 			ID:         ClientOpenCode,
 			Name:       "OpenCode",
 			ConfigPath: filepath.Join(home, ".config", "opencode", "opencode.json"),
 			SkillPath:  filepath.Join(home, ".config", "opencode", "skills", "deskpeer", "SKILL.md"),
-			Format:     "json_opencode",
+			Format:     FormatJSONOpenCode,
+		},
+		{
+			ID:         ClientClaudeDesktop,
+			Name:       "Claude Desktop",
+			ConfigPath: filepath.Join(userCfgDir, "Claude", "claude_desktop_config.json"),
+			Format:     FormatJSONMCPServers,
+		},
+		{
+			ID:         ClientWindsurf,
+			Name:       "Windsurf",
+			ConfigPath: filepath.Join(home, ".codeium", "windsurf", "mcp_config.json"),
+			SkillPath:  filepath.Join(home, ".codeium", "windsurf", "skills", "deskpeer", "SKILL.md"),
+			Format:     FormatJSONMCPServers,
+		},
+		{
+			ID:         ClientVSCode,
+			Name:       "VS Code (Copilot MCP)",
+			ConfigPath: filepath.Join(vscodeUserDir, "mcp.json"),
+			Format:     FormatJSONVSCodeServers,
+		},
+		{
+			ID:         ClientCline,
+			Name:       "Cline",
+			ConfigPath: filepath.Join(vscodeUserDir, "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"),
+			Format:     FormatJSONMCPServers,
+		},
+		{
+			ID:         ClientRooCode,
+			Name:       "Roo Code",
+			ConfigPath: filepath.Join(vscodeUserDir, "globalStorage", "rooveterinaryinc.roo-cline", "settings", "mcp_settings.json"),
+			Format:     FormatJSONMCPServers,
+		},
+		{
+			ID:         ClientKiro,
+			Name:       "Kiro",
+			ConfigPath: filepath.Join(home, ".kiro", "settings", "mcp.json"),
+			SkillPath:  filepath.Join(home, ".kiro", "skills", "deskpeer", "SKILL.md"),
+			Format:     FormatJSONMCPServers,
+		},
+		{
+			ID:         ClientZed,
+			Name:       "Zed",
+			ConfigPath: zedConfigPath,
+			Format:     FormatJSONZedContextSrvs,
 		},
 	}
 	for i := range targets {
 		t := &targets[i]
-		t.ClientPresent = detectClientPresent(home, *t)
+		t.ClientPresent = detectClientPresent(home, userCfgDir, *t)
 		t.MCPInstalled = isMCPInstalled(*t)
-		t.SkillInstalled = fileExists(t.SkillPath)
+		t.SkillInstalled = t.SkillPath != "" && fileExists(t.SkillPath)
 	}
 	return targets
 }
 
-func detectClientPresent(home string, t ClientTarget) bool {
+func detectClientPresent(home, userCfgDir string, t ClientTarget) bool {
 	if fileExists(t.ConfigPath) {
 		return true
 	}
 	parent := filepath.Dir(t.ConfigPath)
-	if parent != home && dirExists(parent) {
+	if parent != home && parent != userCfgDir && dirExists(parent) {
 		return true
 	}
 	switch t.ID {
@@ -154,18 +275,42 @@ func detectClientPresent(home string, t ClientTarget) bool {
 		return dirExists(filepath.Join(home, ".claude"))
 	case ClientAntigravity:
 		return dirExists(filepath.Join(home, ".gemini", "antigravity"))
+	case ClientKiro:
+		return dirExists(filepath.Join(home, ".kiro"))
+	case ClientCline, ClientRooCode:
+		extDir := filepath.Dir(parent)
+		return extDir != home && extDir != userCfgDir && dirExists(extDir)
 	}
 	return false
 }
 
 func fileExists(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
 	info, err := os.Stat(p)
 	return err == nil && !info.IsDir()
 }
 
 func dirExists(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
+}
+
+func jsonContainerKeyForFormat(format string) string {
+	switch format {
+	case FormatJSONOpenCode:
+		return "mcp"
+	case FormatJSONVSCodeServers:
+		return "servers"
+	case FormatJSONZedContextSrvs:
+		return "context_servers"
+	default:
+		return "mcpServers"
+	}
 }
 
 func isMCPInstalled(t ClientTarget) bool {
@@ -173,26 +318,16 @@ func isMCPInstalled(t ClientTarget) bool {
 	if err != nil {
 		return false
 	}
-	switch t.Format {
-	case "toml_codex":
+	if t.Format == FormatTOMLCodex {
 		return codexSectionHeaderRe.Match(data)
-	case "json_opencode":
-		var root map[string]any
-		if json.Unmarshal(data, &root) != nil {
-			return false
-		}
-		mcpMap, _ := root["mcp"].(map[string]any)
-		_, ok := mcpMap["deskpeer"]
-		return ok
-	default:
-		var root map[string]any
-		if json.Unmarshal(data, &root) != nil {
-			return false
-		}
-		servers, _ := root["mcpServers"].(map[string]any)
-		_, ok := servers["deskpeer"]
-		return ok
 	}
+	root, err := parseJSONObject(data, true)
+	if err != nil {
+		return false
+	}
+	section, _ := root[jsonContainerKeyForFormat(t.Format)].(map[string]any)
+	_, ok := section["deskpeer"]
+	return ok
 }
 
 // InstallClient registers the DeskPeer MCP Server (and optionally official Skill)
@@ -206,14 +341,14 @@ func InstallClient(id ClientID, opts InstallOptions) (ClientTarget, error) {
 	if err := installMCPConfig(target, opts); err != nil {
 		return target, err
 	}
-	if opts.WithSkill {
+	if opts.WithSkill && strings.TrimSpace(target.SkillPath) != "" {
 		if err := installSkillFile(target.SkillPath); err != nil {
 			return target, err
 		}
 	}
 	target.ClientPresent = true
 	target.MCPInstalled = true
-	target.SkillInstalled = fileExists(target.SkillPath)
+	target.SkillInstalled = target.SkillPath != "" && fileExists(target.SkillPath)
 	return target, nil
 }
 
@@ -227,12 +362,12 @@ func UninstallClient(id ClientID, opts InstallOptions) (ClientTarget, error) {
 	if err := uninstallMCPConfig(target); err != nil {
 		return target, err
 	}
-	if opts.WithSkill {
+	if opts.WithSkill && strings.TrimSpace(target.SkillPath) != "" {
 		_ = os.Remove(target.SkillPath)
 		_ = os.Remove(filepath.Dir(target.SkillPath))
 	}
 	target.MCPInstalled = isMCPInstalled(target)
-	target.SkillInstalled = fileExists(target.SkillPath)
+	target.SkillInstalled = target.SkillPath != "" && fileExists(target.SkillPath)
 	return target, nil
 }
 
@@ -242,6 +377,9 @@ func InstallSkillOnly(id ClientID, opts InstallOptions) (string, error) {
 	target, ok := findClientTarget(id, opts)
 	if !ok {
 		return "", fmt.Errorf("unknown MCP client %q", id)
+	}
+	if strings.TrimSpace(target.SkillPath) == "" {
+		return "", fmt.Errorf("MCP client %q does not support SKILL.md installation", id)
 	}
 	if err := installSkillFile(target.SkillPath); err != nil {
 		return "", err
@@ -274,6 +412,9 @@ func findClientTarget(id ClientID, opts InstallOptions) (ClientTarget, bool) {
 }
 
 func installSkillFile(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create skill dir: %w", err)
 	}
@@ -282,9 +423,9 @@ func installSkillFile(path string) error {
 
 func installMCPConfig(target ClientTarget, opts InstallOptions) error {
 	switch target.Format {
-	case "toml_codex":
+	case FormatTOMLCodex:
 		return upsertCodexTOML(target.ConfigPath, opts.Executable, opts.Args)
-	case "json_opencode":
+	case FormatJSONOpenCode:
 		cmd := append([]string{opts.Executable}, opts.Args...)
 		entry := map[string]any{
 			"type":    "local",
@@ -292,6 +433,21 @@ func installMCPConfig(target ClientTarget, opts InstallOptions) error {
 			"enabled": true,
 		}
 		return upsertJSONSection(target.ConfigPath, "mcp", "deskpeer", entry)
+	case FormatJSONVSCodeServers:
+		entry := map[string]any{
+			"type":    "stdio",
+			"command": opts.Executable,
+			"args":    opts.Args,
+		}
+		return upsertJSONSection(target.ConfigPath, "servers", "deskpeer", entry)
+	case FormatJSONZedContextSrvs:
+		entry := map[string]any{
+			"command": map[string]any{
+				"path": opts.Executable,
+				"args": opts.Args,
+			},
+		}
+		return upsertJSONSection(target.ConfigPath, "context_servers", "deskpeer", entry)
 	default:
 		entry := map[string]any{
 			"command": opts.Executable,
@@ -305,29 +461,70 @@ func uninstallMCPConfig(target ClientTarget) error {
 	if !fileExists(target.ConfigPath) {
 		return nil
 	}
-	switch target.Format {
-	case "toml_codex":
+	if target.Format == FormatTOMLCodex {
 		return removeCodexTOML(target.ConfigPath)
-	case "json_opencode":
-		return removeJSONSection(target.ConfigPath, "mcp", "deskpeer")
-	default:
-		return removeJSONSection(target.ConfigPath, "mcpServers", "deskpeer")
 	}
+	return removeJSONSection(target.ConfigPath, jsonContainerKeyForFormat(target.Format), "deskpeer")
 }
 
 func upsertJSONSection(path, containerKey, itemKey string, entry map[string]any) error {
 	root := make(map[string]any)
-	if data, err := os.ReadFile(path); err == nil && len(strings.TrimSpace(string(data))) > 0 {
-		if err := json.Unmarshal(data, &root); err != nil {
-			return fmt.Errorf("parse existing %s: %w", path, err)
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil {
+		parsed, pErr := parseJSONObject(data, true)
+		if pErr != nil {
+			return fmt.Errorf("parse existing %s: %w", path, pErr)
+		}
+		root = parsed
+	}
+	var section map[string]any
+	if rawSection, exists := root[containerKey]; exists && rawSection != nil {
+		var ok bool
+		section, ok = rawSection.(map[string]any)
+		if !ok {
+			return fmt.Errorf("existing %q in %s is not a JSON object", containerKey, path)
 		}
 	}
-	section, _ := root[containerKey].(map[string]any)
 	if section == nil {
 		section = make(map[string]any)
 	}
 	section[itemKey] = entry
 	root[containerKey] = section
+	return writeFormattedJSONObject(path, root)
+}
+
+func removeJSONSection(path, containerKey, itemKey string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	root, pErr := parseJSONObject(data, true)
+	if pErr != nil {
+		return fmt.Errorf("parse existing %s: %w", path, pErr)
+	}
+	rawSection, exists := root[containerKey]
+	if !exists || rawSection == nil {
+		return nil
+	}
+	section, ok := rawSection.(map[string]any)
+	if !ok {
+		return fmt.Errorf("existing %q in %s is not a JSON object", containerKey, path)
+	}
+	if _, hasItem := section[itemKey]; !hasItem {
+		return nil
+	}
+	delete(section, itemKey)
+	root[containerKey] = section
+	return writeFormattedJSONObject(path, root)
+}
+
+func writeFormattedJSONObject(path string, root map[string]any) error {
 	encoded, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
 		return err
@@ -339,33 +536,131 @@ func upsertJSONSection(path, containerKey, itemKey string, entry map[string]any)
 	return atomicWriteFile(path, encoded, 0o600)
 }
 
-func removeJSONSection(path, containerKey, itemKey string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+// parseJSONObject parses a JSON (or JSONC with // line comments, closed /* */
+// block comments, and trailing commas) object while failing closed on any
+// non-standard comment syntax (such as # comments or unterminated /*) or
+// malformed JSON so user configuration is never corrupted.
+func parseJSONObject(data []byte, allowJSONC bool) (map[string]any, error) {
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	cleaned := data
+	if allowJSONC {
+		var err error
+		cleaned, err = sanitizeJSONC(data)
+		if err != nil {
+			return nil, err
 		}
-		return err
 	}
-	root := make(map[string]any)
-	if err := json.Unmarshal(data, &root); err != nil {
-		return fmt.Errorf("parse existing %s: %w", path, err)
+	if len(bytes.TrimSpace(cleaned)) == 0 {
+		return make(map[string]any), nil
 	}
-	section, _ := root[containerKey].(map[string]any)
-	if section == nil {
-		return nil
+	var root map[string]any
+	if err := json.Unmarshal(cleaned, &root); err != nil {
+		return nil, err
 	}
-	if _, exists := section[itemKey]; !exists {
-		return nil
+	if root == nil {
+		root = make(map[string]any)
 	}
-	delete(section, itemKey)
-	root[containerKey] = section
-	encoded, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return err
+	return root, nil
+}
+
+func sanitizeJSONC(src []byte) ([]byte, error) {
+	noComments := make([]byte, 0, len(src))
+	inString := false
+	escaped := false
+	for i := 0; i < len(src); i++ {
+		ch := src[i]
+		if inString {
+			noComments = append(noComments, ch)
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inString = true
+			noComments = append(noComments, ch)
+			continue
+		}
+		if ch == '/' && i+1 < len(src) && src[i+1] == '/' {
+			i += 2
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			if i < len(src) && src[i] == '\n' {
+				noComments = append(noComments, '\n')
+			}
+			continue
+		}
+		if ch == '/' && i+1 < len(src) && src[i+1] == '*' {
+			i += 2
+			closed := false
+			for i+1 < len(src) {
+				if src[i] == '\n' {
+					noComments = append(noComments, '\n')
+				}
+				if src[i] == '*' && src[i+1] == '/' {
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return nil, errors.New("unterminated block comment in JSONC")
+			}
+			continue
+		}
+		noComments = append(noComments, ch)
 	}
-	encoded = append(encoded, '\n')
-	return atomicWriteFile(path, encoded, 0o600)
+	if inString {
+		return nil, errors.New("unterminated string literal in JSONC")
+	}
+
+	// Strip valid JSONC trailing commas before '}' or ']' outside string literals.
+	out := make([]byte, 0, len(noComments))
+	var prevNonWS byte
+	for i := 0; i < len(noComments); i++ {
+		ch := noComments[i]
+		if inString {
+			out = append(out, ch)
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+				prevNonWS = '"'
+			}
+			continue
+		}
+		if ch == '"' {
+			inString = true
+			out = append(out, ch)
+			continue
+		}
+		if ch == ',' && prevNonWS != 0 && prevNonWS != '{' && prevNonWS != '[' && prevNonWS != ',' {
+			j := i + 1
+			for j < len(noComments) && isJSONWhitespace(noComments[j]) {
+				j++
+			}
+			if j < len(noComments) && (noComments[j] == '}' || noComments[j] == ']') {
+				continue
+			}
+		}
+		out = append(out, ch)
+		if !isJSONWhitespace(ch) {
+			prevNonWS = ch
+		}
+	}
+	return out, nil
+}
+
+func isJSONWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
 }
 
 var codexSectionHeaderRe = regexp.MustCompile(`(?m)^\s*\[mcp_servers\.deskpeer\]\s*$`)
@@ -388,7 +683,11 @@ func strconvQuoteTOML(s string) string {
 
 func upsertCodexTOML(path, exe string, args []string) error {
 	existing := ""
-	if data, err := os.ReadFile(path); err == nil {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil {
 		existing = string(data)
 	}
 	cleaned := stripCodexDeskPeerSection(existing)

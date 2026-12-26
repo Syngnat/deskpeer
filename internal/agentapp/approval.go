@@ -387,6 +387,7 @@ func intersectPermissions(base protocol.Permissions, requested *protocol.Permiss
 		AudioMic:       b.AudioMic && r.AudioMic,
 		ClipboardFiles: b.ClipboardFiles && r.ClipboardFiles,
 		Terminal:       b.Terminal && r.Terminal,
+		AgentCLI:       b.AgentCLI && r.AgentCLI,
 		PortForward:    b.PortForward && r.PortForward,
 	}
 }
@@ -682,6 +683,14 @@ func (a *agent) acceptTrustedRequestWithPayload(env protocol.Envelope, mode stri
 	baseDesktopPerms := protocol.DefaultAttendedPermissions()
 	if isSameAccountTrusted && a.loadHostPolicySafe().EffectivePortForwardEnabled() {
 		baseDesktopPerms.PortForward = true
+	}
+	if isSameAccountTrusted && req.RequestedPermissions != nil && !isViewOnlyPermissions(*req.RequestedPermissions) {
+		baseDesktopPerms.Terminal = true
+		if req.RequestedPermissions.AgentCLI {
+			if policy, err := a.loadAgentCLIPolicy(); err == nil && policy.Enabled {
+				baseDesktopPerms.AgentCLI = true
+			}
+		}
 	}
 	perms := intersectPermissions(baseDesktopPerms, req.RequestedPermissions)
 	trusted := !isGuest && !req.ExternalGrant
