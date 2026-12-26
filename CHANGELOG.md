@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.58
+
+### 中文
+
+- **修复**：修复 Windows 被控端仅安装 Codex 桌面客户端（未单独安装命令行工具）时，远端 Agent 模式无法选择 Codex 的问题，自动识别桌面客户端内置版本并在更新后保持可用。
+
+#### 技术细节
+
+- Windows/跨平台 Codex Desktop 内置 CLI 发现与服务模式安全加固（`L-227`，`internal/agentcli/{discovery.go,discovery_catalog.go,discovery_codex.go,discovery_codex_paths.go,discovery_codex_windows.go,discovery_codex_other.go,discovery_paths.go}`、`internal/winlock/{console_user_windows.go,console_user_other.go}`）：`DeskPeerService`（`LocalSystem`）下通过 `ActiveConsoleUserSID()` / `ServiceOwnerSID()`（大小写无关去重）直接读取 `HKEY_USERS\<SID>_Classes\Local Settings\...\AppModel\Repository\Packages`（兼容非 C 盘与变体包名，严格排除 `OpenAI.CodexPrimaryRuntime*`），结合 `ProgramFiles\WindowsApps`、`codex://` 协议与卸载项、独立桌面安装目录（`Programs\OpenAI\Codex`、`Codex\app-*\resources`）以及用户目录解压副本（`%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>` 按修改时间倒序与 `LocalCache`），并补充 macOS `Contents/Resources/bin`、Linux 桌面目录、`CODEX_CLI_PATH`（含 `LocalSystem` 活动控制台用户环境 `ActiveConsoleUserEnvVar`）及失效旧版 `WindowsApps\OpenAI.Codex_*` 显式路径自动回退；所有注册表/环境变量路径严格拒绝 UNC（`\\...`、`//...`、`\\?\UNC\...`）与相对路径，用户可写目录与文件读取统一经控制台用户模拟 + `RejectReparsePointPath` 防护；将版本探测超时调整为 `3s` 并为发现期 Codex 能力探测加 `2s` 子预算；同时拆分 `discovery_catalog.go` 与 `discovery_codex_paths.go` 守住单文件行数红线。
+
+### English
+
+- **Fixed**: Fixed Codex showing as unavailable in Remote Agent mode on Windows hosts with only Codex Desktop installed, automatically detecting the bundled binary across service mode and app updates.
+
+#### Technical Details
+
+- Windows & cross-platform Codex Desktop bundled CLI discovery and LocalSystem hardening (`L-227`, `internal/agentcli/{discovery.go,discovery_catalog.go,discovery_codex.go,discovery_codex_paths.go,discovery_codex_windows.go,discovery_codex_other.go,discovery_paths.go}`, `internal/winlock/{console_user_windows.go,console_user_other.go}`): queried `HKEY_USERS\<SID>_Classes\Local Settings\...\AppModel\Repository\Packages` via deduplicated `ActiveConsoleUserSID()` / `ServiceOwnerSID()` when running under `DeskPeerService` (`LocalSystem`), expanded MSIX/standalone/Squirrel/user-relocated (`%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>` ordered newest-mtime first and `LocalCache`) candidates plus macOS `Contents/Resources/bin`, Linux desktop paths, `CODEX_CLI_PATH` (via `ActiveConsoleUserEnvVar`), and automatic fallback recovery for stale versioned `WindowsApps\OpenAI.Codex_*` overrides; strictly rejected UNC (`\\...`, `//...`, `\\?\UNC\...`) and relative paths, wrapped user-writable path reads in console-user impersonation + `RejectReparsePointPath`, tuned version probe timeout to `3s` with a `2s` discovery capability sub-budget, and split `discovery_catalog.go` and `discovery_codex_paths.go` to stay cleanly within file-size guardrails.
+
 ## 0.1.57
 
 ### 中文

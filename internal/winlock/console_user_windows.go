@@ -114,10 +114,14 @@ func openVerifiedThreadOrConsoleUserToken() (windows.Token, error) {
 	return queryVerifiedConsoleUserToken()
 }
 
-// ActiveConsoleUserPath returns the expanded PATH value from the active
-// interactive console user's environment block (including HKCU\Environment\Path),
-// after verifying the console user matches DeskPeerService's SCM owner SID.
-func ActiveConsoleUserPath() (string, error) {
+// ActiveConsoleUserEnvVar returns the expanded value of envName from the active
+// interactive console user's environment block, after verifying the console
+// user matches DeskPeerService's SCM owner SID.
+func ActiveConsoleUserEnvVar(envName string) (string, error) {
+	needle := strings.TrimSpace(envName)
+	if needle == "" {
+		return "", nil
+	}
 	userToken, err := openVerifiedThreadOrConsoleUserToken()
 	if err != nil {
 		return "", err
@@ -129,11 +133,18 @@ func ActiveConsoleUserPath() (string, error) {
 		return "", fmt.Errorf("create console user environment: %w", err)
 	}
 	for _, kv := range env {
-		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "PATH") {
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, needle) {
 			return v, nil
 		}
 	}
 	return "", nil
+}
+
+// ActiveConsoleUserPath returns the expanded PATH value from the active
+// interactive console user's environment block (including HKCU\Environment\Path),
+// after verifying the console user matches DeskPeerService's SCM owner SID.
+func ActiveConsoleUserPath() (string, error) {
+	return ActiveConsoleUserEnvVar("PATH")
 }
 
 // isReparseTagNameSurrogate implements the Win32 IsReparseTagNameSurrogate

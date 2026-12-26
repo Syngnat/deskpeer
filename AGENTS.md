@@ -1,51 +1,25 @@
-# DeskPeer repository rules
+# DeskPeer Repository Rules
 
-## Product
+> **Lean index**: high-frequency red lines and entrypoints only. Detailed workflows live in `.agents/skills/` (loaded on demand) and automated guardrails run via [`.agents/hooks.json`](./.agents/hooks.json) + `internal/repoguard/`.
 
-DeskPeer is a self-hosted, P2P-first remote desktop application. Read `docs/architecture.md` before changing protocol, security, deployment, or media behavior.
+## 1. Product & Pre-Read Order (`syngnat.top/deskpeer`)
 
-## Agent workflow
+Self-hosted, P2P-first remote desktop (Go + MyGo native desktop UI, Android Compose, iOS SwiftUI). Before editing code, read in order:
 
-Before changing code, read in order:
+1. [`LESSONS.md`](./LESSONS.md) (error ledger; record new recurring pitfalls with evidence & `Seen` date; promote after 3 distinct dates to `docs/code-standards.md` + `internal/repoguard/`)
+2. [`docs/code-standards.md`](./docs/code-standards.md) (acceptance / merge / release contract)
+3. [`docs/subsystems/README.md`](./docs/subsystems/README.md) & [`docs/architecture.md`](./docs/architecture.md)
 
-1. [`LESSONS.md`](./LESSONS.md): error ledger ("错题本/记账本") of recurring engineering lessons;
-2. [`docs/code-standards.md`](./docs/code-standards.md): merge/release acceptance standards;
-3. [`docs/subsystems/README.md`](./docs/subsystems/README.md) and [`docs/architecture.md`](./docs/architecture.md): current subsystem boundaries and architecture.
+## 2. Non-Negotiable Red Lines
 
-- When fixing or discovering a recurring or error-prone pitfall, record it in [`LESSONS.md`](./LESSONS.md) with concrete evidence (commit / PR / CI run / issue) and date (`Seen`). Once seen on **3 distinct dates**, promote it to [`docs/code-standards.md`](./docs/code-standards.md) and add a guard test in `internal/repoguard/` or CI check when automatable.
-- PRs must use [`.github/pull_request_template.md`](./.github/pull_request_template.md) with falsifiable test evidence (old code fail + new code pass). PRs opened at the owner's direct request must be created as **Ready (non-Draft)** with GitHub auto-merge enabled (`gh pr merge --auto --merge`) so they merge automatically once `CI Gate` is green; unattended/scheduled background loop PRs (`docs/agents/loops.md`) still open as Draft and never auto-merge or auto-release.
-- Recurring loop templates are in [`docs/agents/loops.md`](./docs/agents/loops.md); branch protection setup is in [`docs/branch-protection.md`](./docs/branch-protection.md).
+- **UI & tokens**: Desktop UI is MyGo native (no WebView; external `modern-web-guidance` skill unused). Read `LESSONS.md` UI entries (`L-027`/`L-028`/`L-029`+) before UI edits and include `### UI Lessons` in the final reply. Token source of truth is [`ui-spec/README.md`](./ui-spec/README.md); never hand-edit generated files (`*_gen.go`, `*Gen.kt`, `*Gen.swift`); obey [`internal/repoguard/ui_architecture_test.go`](./internal/repoguard/ui_architecture_test.go).
+- **Engineering & verification**: Enable hooks once per clone (`git config core.hooksPath .githooks`). Run `go test ./...`, `go vet ./...`, and `bash tools/verify-local.sh` (`--all` before release/cross-platform changes); if a target compiler is unavailable locally (e.g. Xcode on Windows/CLT-only Mac), verify via PR `CI Gate` before merging to `main`.
+- **PRs & releases**: Use [`.github/pull_request_template.md`](./.github/pull_request_template.md) with falsifiable old-fail/new-pass evidence. Owner-requested PRs open **Ready** with `gh pr merge --auto --merge`; background loop PRs ([`docs/agents/loops.md`](./docs/agents/loops.md)) stay Draft. Never trigger `release.yml` until `CI Gate` is green. Do not commit or push unless explicitly asked. See [`docs/branch-protection.md`](./docs/branch-protection.md).
+- **Secrets & Cloudflare**: Keep keys, tokens, TURN secrets, keystores, P12, and `.db` files out of the repo and output. Prefer `cf` CLI (`cf-cli`/`cloudflare` skills); `turn`/`stun` MUST stay DNS-only (grey cloud); `signal` may enable Cloudflare Proxy only with `DESKPEER_TRUST_CF_PROXY=1`.
 
-## UI work
+## 3. On-Demand Project Skills (`.agents/skills/`)
 
-UI design and interaction guidance lives in the error ledger [`LESSONS.md`](./LESSONS.md) (the external `modern-web-guidance` skill is no longer used). The desktop UI is rendered with MyGo native widgets rather than HTML.
-
-Before changing a window, dialog, form, list, navigation, theme, accessibility behavior, or interaction state:
-
-1. Read every UI entry in [`LESSONS.md`](./LESSONS.md) (currently `L-027` architecture & guardrails, `L-028` layout stability & motion, `L-029` visual quality & legibility).
-2. Apply them to MyGo native UI without adding a WebView.
-3. When the change reveals a new UI pitfall, record it in [`LESSONS.md`](./LESSONS.md) first, then fix it.
-4. In the final response, include a `### UI Lessons` disclosure listing which `L-xxx` entries shaped the change.
-
-Frontend architecture & automated guardrails (enforced by [`internal/repoguard/ui_architecture_test.go`](./internal/repoguard/ui_architecture_test.go)):
-
-- Read [`ui-spec/README.md`](./ui-spec/README.md), [`ui-spec/motion/README.md`](./ui-spec/motion/README.md), and [`docs/plans/2026-12-03-ui-standards-and-refactor.md`](./docs/plans/2026-12-03-ui-standards-and-refactor.md) before modifying N4 UI or shared tokens.
-- Keep `ui-spec/` as the single cross-platform token source of truth; never hand-edit generated files (`*_gen.go`, `*Gen.kt`, `*Gen.swift`). Regenerate via `go run ./tools/gen-ui-spec` (or `-target all`) and verify with `go run ./tools/gen-ui-spec -check`.
-- Preserve four-layer physical isolation and legacy fallback: place new N4 UI in `cmd/deskpeer/ui_n4/`, `android/.../ui/n4/`, and `ios/.../UI/N4/` while sharing one business/media core (via `cmd/deskpeer/uibridge` snapshots/actions on desktop).
-- Obey AST guardrails: zero business imports in `internal/ui/desktop/`; no raw color (`ui.Hex`/`RGB`/`RGBA`/`Oklch` or mobile hex literals) outside `styles`; no raw SVG parsing outside `icons`; no raw `.Shadow`/`.InsetShadow`/`.LinearGradient`/`.BorderLinearGradient`/`.Animate`/`.AnimateTo`/`.Spring` or cross-feature imports in `cmd/deskpeer/ui_n4/`; handwritten new UI files `≤ 400` lines and functions `≤ 150` lines; do not grow legacy desktop UI files past `TestLegacyUIFilesDoNotBloat` caps.
-- Verify every UI change with `go test -count=1 ./internal/repoguard` (in addition to `go test ./...` and `bash tools/verify-local.sh`).
-
-## Engineering
-
-- Go module: `syngnat.top/deskpeer`.
-- Keep secrets, private keys, Cloudflare tokens, TURN secrets, and database files out of the repository.
-- Enable the repo Git hook once per clone: `git config core.hooksPath .githooks`.
-- Run `go test ./...` and `go vet ./...` before completing Go changes, and run `bash tools/verify-local.sh` (or `bash tools/verify-local.sh --all` before release or cross-platform changes) before every commit and push — never treat GitHub Actions as the first compiler.
-- When modifying a platform whose full local compiler is unavailable (for example `ios/` on a CommandLineTools-only Mac without Xcode), push to a PR branch and let `CI Gate` pass before merging to `main`.
-- Never trigger `release.yml` until `CI Gate` is green on the target commit.
-- Do not commit or push unless the user explicitly asks.
-## Cloudflare
-
-- Use the `cf-cli` and `cloudflare` skills for Cloudflare work; prefer `cf` over hand-written API calls.
-- `turn` and `stun` records must stay DNS-only (grey cloud). Never enable the Cloudflare proxy for TURN/STUN. `signal` may enable Cloudflare Proxy (orange cloud or Cloudflare for SaaS optimized CNAME on `:8443` with `SSL/TLS: Full (strict)` and `WebSockets: On`) only after `DESKPEER_TRUST_CF_PROXY=1` is enabled on `deskpeer-server`.
-- Keep Cloudflare tokens out of the repository and out of command output.
+- Release / 6-place version sync / user-facing `CHANGELOG.md` / Ready PR + `CI Gate` → `.agents/skills/deskpeer-release-workflow`
+- Desktop MyGo & Mobile N4 UI / `ui-spec` token generation / `### UI Lessons` → `.agents/skills/deskpeer-ui-n4`
+- Cross-platform wire protocol (`Go` / `Android` / `iOS`) & sibling OS parity → `.agents/skills/deskpeer-cross-platform-protocol`
+- Minimal royalty-free FFmpeg / Windows VDD (IddCx 1.2) / capture & privacy curtain → `.agents/skills/deskpeer-media-ffmpeg-vdd`

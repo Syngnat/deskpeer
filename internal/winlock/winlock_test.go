@@ -40,6 +40,27 @@ func TestCredentialPathEnvOverrideAndStubBehavior(t *testing.T) {
 		if _, err := ActiveConsoleUserHomeDir(); err != ErrUnsupported {
 			t.Fatalf("ActiveConsoleUserHomeDir off Windows = %v, want ErrUnsupported", err)
 		}
+		if _, err := ActiveConsoleUserSID(); err != ErrUnsupported {
+			t.Fatalf("ActiveConsoleUserSID off Windows = %v, want ErrUnsupported", err)
+		}
+		if _, err := ActiveConsoleUserEnvVar("CODEX_CLI_PATH"); err != ErrUnsupported {
+			t.Fatalf("ActiveConsoleUserEnvVar off Windows = %v, want ErrUnsupported", err)
+		}
+	}
+}
+
+func TestActiveConsoleUserEnvVarEmptyName(t *testing.T) {
+	for _, name := range []string{"", "   "} {
+		val, err := ActiveConsoleUserEnvVar(name)
+		if runtime.GOOS == "windows" {
+			if err != nil || val != "" {
+				t.Fatalf("ActiveConsoleUserEnvVar(%q) on Windows = (%q, %v), want (\"\", nil)", name, val, err)
+			}
+		} else {
+			if err != ErrUnsupported || val != "" {
+				t.Fatalf("ActiveConsoleUserEnvVar(%q) off Windows = (%q, %v), want (\"\", ErrUnsupported)", name, val, err)
+			}
+		}
 	}
 }
 

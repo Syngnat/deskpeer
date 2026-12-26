@@ -115,6 +115,20 @@ func candidateSearchDirsFor(goos, pathEnv, homeDir, localAppData, appData string
 }
 
 func extraSearchDirsFor(goos, homeDir, localAppData, appData string) []string {
+	return extraSearchDirsForWithWindows(
+		goos,
+		homeDir,
+		localAppData,
+		appData,
+		os.Getenv("ProgramFiles"),
+		windowsCodexAppxResourceDirs,
+	)
+}
+
+func extraSearchDirsForWithWindows(
+	goos, homeDir, localAppData, appData, programFiles string,
+	appxDirsFn func(string) []string,
+) []string {
 	home := strings.TrimSpace(homeDir)
 	if goos == "windows" {
 		var dirs []string
@@ -137,12 +151,6 @@ func extraSearchDirsFor(goos, homeDir, localAppData, appData string) []string {
 				filepath.Join(la, "Volta", "bin"),
 				filepath.Join(la, "mise", "shims"),
 			)
-			dirs = append(dirs,
-				filepath.Join(la, "Programs", "Codex", "resources"),
-				filepath.Join(la, "Programs", "Codex", "app", "resources"),
-				filepath.Join(la, "Codex", "resources"),
-				filepath.Join(la, "Codex", "app", "resources"),
-			)
 			dirs = append(dirs, latestVersionedSubdirs(filepath.Join(la, "fnm", "node-versions"), "installation")...)
 		}
 		if ad := strings.TrimSpace(appData); ad != "" {
@@ -153,9 +161,9 @@ func extraSearchDirsFor(goos, homeDir, localAppData, appData string) []string {
 			)
 			dirs = append(dirs, latestVersionedSubdirs(filepath.Join(ad, "fnm", "node-versions"), "installation")...)
 		}
-		if pf := strings.TrimSpace(os.Getenv("ProgramFiles")); pf != "" {
+		pf := strings.TrimSpace(programFiles)
+		if pf != "" {
 			dirs = append(dirs, filepath.Join(pf, "nodejs"))
-			dirs = append(dirs, windowsCodexAppxResourceDirs(pf)...)
 		}
 		if home != "" {
 			dirs = append(dirs,
@@ -176,6 +184,15 @@ func extraSearchDirsFor(goos, homeDir, localAppData, appData string) []string {
 				filepath.Join(home, ".yarn", "bin"),
 			)
 		}
+		// Codex Desktop bundled CLI discovery order:
+		// 1) Newest MSIX package (HKCU / LocalSystem HKU\<SID>_Classes / WindowsApps)
+		// 2) Standalone Desktop installs (Programs\OpenAI\Codex, Squirrel app-*, Program Files)
+		// 3) User-profile relocated/unpacked binaries (%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>, LocalCache)
+		if appxDirsFn != nil {
+			dirs = append(dirs, appxDirsFn(pf)...)
+		}
+		dirs = append(dirs, windowsCodexStandaloneDirs(localAppData, pf)...)
+		dirs = append(dirs, windowsCodexUserRelocatedDirs(localAppData)...)
 		return dirs
 	}
 
@@ -186,7 +203,17 @@ func extraSearchDirsFor(goos, homeDir, localAppData, appData string) []string {
 	if goos == "darwin" {
 		dirs = append(dirs,
 			"/Applications/Codex.app/Contents/Resources",
+			"/Applications/Codex.app/Contents/Resources/bin",
+			"/Applications/ChatGPT.app/Contents/Resources",
+			"/Applications/ChatGPT.app/Contents/Resources/bin",
 			"/Applications/Antigravity.app/Contents/Resources/app/bin",
+		)
+	} else if goos == "linux" {
+		dirs = append(dirs,
+			"/opt/Codex/resources",
+			"/opt/Codex/resources/bin",
+			"/usr/lib/codex/resources",
+			"/usr/lib/codex/resources/bin",
 		)
 	}
 	if home != "" {
@@ -206,11 +233,19 @@ func extraSearchDirsFor(goos, homeDir, localAppData, appData string) []string {
 				filepath.Join(home, "Library", "pnpm"),
 				filepath.Join(home, "Library", "Application Support", "fnm", "aliases", "default", "bin"),
 				filepath.Join(home, "Applications", "Codex.app", "Contents", "Resources"),
+				filepath.Join(home, "Applications", "Codex.app", "Contents", "Resources", "bin"),
+				filepath.Join(home, "Applications", "ChatGPT.app", "Contents", "Resources"),
+				filepath.Join(home, "Applications", "ChatGPT.app", "Contents", "Resources", "bin"),
 			)
 			dirs = append(dirs, latestVersionedSubdirs(
 				filepath.Join(home, "Library", "Application Support", "fnm", "node-versions"),
 				filepath.Join("installation", "bin"),
 			)...)
+		} else if goos == "linux" {
+			dirs = append(dirs,
+				filepath.Join(home, ".local", "share", "codex", "bin"),
+				filepath.Join(home, ".local", "share", "openai", "codex", "bin"),
+			)
 		}
 		dirs = append(dirs,
 			filepath.Join(home, ".npm-global", "bin"),
