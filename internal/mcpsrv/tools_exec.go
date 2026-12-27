@@ -13,23 +13,34 @@ import (
 const maxAfterScreenshotMs = 5000
 
 var mutatingTools = map[string]bool{
-	"deskpeer_wake_device":        true,
-	"deskpeer_focus_window":       true,
-	"deskpeer_mouse_move":         true,
-	"deskpeer_mouse_click":        true,
-	"deskpeer_mouse_drag":         true,
-	"deskpeer_mouse_scroll":       true,
-	"deskpeer_keyboard_type":      true,
-	"deskpeer_keyboard_press":     true,
-	"deskpeer_batch_actions":      true,
-	"deskpeer_system_action":      true,
-	"deskpeer_clipboard_set":      true,
-	"deskpeer_shell_exec":         true,
-	"deskpeer_files_mkdir":        true,
-	"deskpeer_files_upload":       true,
-	"deskpeer_agent_run":          true,
-	"deskpeer_port_forward_start": true,
-	"deskpeer_port_forward_stop":  true,
+	"deskpeer_wake_device":           true,
+	"deskpeer_focus_window":          true,
+	"deskpeer_move_window_to_monitor": true,
+	"deskpeer_ui_action":             true,
+	"deskpeer_mouse_move":            true,
+	"deskpeer_mouse_click":           true,
+	"deskpeer_mouse_drag":            true,
+	"deskpeer_mouse_scroll":          true,
+	"deskpeer_keyboard_type":         true,
+	"deskpeer_keyboard_press":        true,
+	"deskpeer_batch_actions":         true,
+	"deskpeer_system_action":         true,
+	"deskpeer_clipboard_set":         true,
+	"deskpeer_shell_exec":            true,
+	"deskpeer_shell_start":           true,
+	"deskpeer_shell_write":           true,
+	"deskpeer_shell_close":           true,
+	"deskpeer_files_mkdir":           true,
+	"deskpeer_files_upload":          true,
+	"deskpeer_files_move":            true,
+	"deskpeer_files_patch":           true,
+	"deskpeer_files_delete":          true,
+	"deskpeer_agent_run":             true,
+	"deskpeer_job_start":             true,
+	"deskpeer_job_cancel":            true,
+	"deskpeer_port_forward_start":    true,
+	"deskpeer_port_forward_stop":     true,
+	"deskpeer_mobile_action":         true,
 }
 
 func clampAfterScreenshotMs(ms int) int {
@@ -72,6 +83,18 @@ func buildScreenshotMetadata(res ScreenshotResponse, extra map[string]any) map[s
 	if res.DrawCursor {
 		meta["draw_cursor"] = true
 	}
+	if res.DiffOnly {
+		meta["diff_only"] = true
+	}
+	if res.Changed != nil {
+		meta["changed"] = *res.Changed
+	}
+	if res.ChangeRatio > 0 {
+		meta["change_ratio"] = res.ChangeRatio
+	}
+	if res.MobileSerial != "" {
+		meta["mobile_serial"] = res.MobileSerial
+	}
 	if res.CropW > 0 && res.CropH > 0 {
 		note := fmt.Sprintf(
 			"Cropped 1:1 region at offset (%d, %d); full-screen pixel is (%d + local_px, %d + local_py).",
@@ -94,6 +117,16 @@ func buildScreenshotMetadata(res ScreenshotResponse, extra map[string]any) map[s
 
 func formatScreenshotToolResult(res ScreenshotResponse, extra map[string]any) ToolResult {
 	metaJSON, _ := json.MarshalIndent(buildScreenshotMetadata(res, extra), "", "  ")
+	if strings.TrimSpace(res.Base64) == "" {
+		return ToolResult{
+			Content: []ToolContent{
+				{
+					Type: "text",
+					Text: string(metaJSON),
+				},
+			},
+		}
+	}
 	mime := res.MimeType
 	if mime == "" {
 		mime = "image/jpeg"
@@ -108,6 +141,30 @@ func formatScreenshotToolResult(res ScreenshotResponse, extra map[string]any) To
 			{
 				Type: "text",
 				Text: string(metaJSON),
+			},
+		},
+	}
+}
+
+func formatWaitForToolResult(res WaitForResponse) ToolResult {
+	if res.Screenshot == nil || strings.TrimSpace(res.Screenshot.Base64) == "" {
+		return toolJSON(res)
+	}
+	raw, _ := json.MarshalIndent(res, "", "  ")
+	mime := res.Screenshot.MimeType
+	if mime == "" {
+		mime = "image/jpeg"
+	}
+	return ToolResult{
+		Content: []ToolContent{
+			{
+				Type:     "image",
+				Data:     res.Screenshot.Base64,
+				MimeType: mime,
+			},
+			{
+				Type: "text",
+				Text: string(raw),
 			},
 		},
 	}
@@ -170,6 +227,10 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 	requirePower := func() (PowerBackend, bool) {
 		pb, ok := s.backend.(PowerBackend)
 		return pb, ok
+	}
+	requireP2 := func() (P2Backend, bool) {
+		p2, ok := s.backend.(P2Backend)
+		return p2, ok
 	}
 
 	switch name {
@@ -641,6 +702,368 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			return toolError("invalid arguments: " + err.Error())
 		}
 		res, err := pb.PortForwardStop(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_ocr":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_ocr is not supported by this backend")
+		}
+		var args OCRRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.OCR(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_wait_for":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_wait_for is not supported by this backend")
+		}
+		var args WaitForRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.WaitFor(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return formatWaitForToolResult(res)
+
+	case "deskpeer_move_window_to_monitor":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_move_window_to_monitor is not supported by this backend")
+		}
+		var args MoveWindowRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.MoveWindowToMonitor(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_ui_action":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_ui_action is not supported by this backend")
+		}
+		var args UIActionRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.UIAction(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_shell_start":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_shell_start is not supported by this backend")
+		}
+		var args ShellStartRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.ShellStart(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_shell_write":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_shell_write is not supported by this backend")
+		}
+		var args ShellWriteRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.ShellWrite(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_shell_read":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_shell_read is not supported by this backend")
+		}
+		var args ShellReadRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.ShellRead(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_shell_close":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_shell_close is not supported by this backend")
+		}
+		var args ShellCloseRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.ShellClose(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_files_stat":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_files_stat is not supported by this backend")
+		}
+		var args FilesStatRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.FilesStat(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_files_search":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_files_search is not supported by this backend")
+		}
+		var args FilesSearchRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.FilesSearch(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_files_move":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_files_move is not supported by this backend")
+		}
+		var args FilesMoveRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.FilesMove(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_files_patch":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_files_patch is not supported by this backend")
+		}
+		var args FilesPatchRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.FilesPatch(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_files_delete":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_files_delete is not supported by this backend")
+		}
+		var args FilesDeleteRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		if !args.Confirm {
+			return toolError("deskpeer_files_delete requires explicit confirm=true")
+		}
+		res, err := p2.FilesDelete(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_job_start":
+		var args JobStartRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		kind := strings.ToLower(strings.TrimSpace(args.Kind))
+		switch kind {
+		case "shell_exec":
+			if strings.TrimSpace(args.Command) == "" {
+				return toolError("command is required when kind='shell_exec'")
+			}
+			sid, err := s.resolveSessionArg(ctx, args.SessionID, args.DeviceID, args.DeviceName, protocol.SessionKindShell, true)
+			if err != nil {
+				return toolError(err.Error())
+			}
+			args.SessionID = sid
+			job, err := s.ensureJobs().start(kind, AsyncJobInfo{
+				SessionID:  sid,
+				DeviceID:   args.DeviceID,
+				DeviceName: args.DeviceName,
+				Command:    args.Command,
+			}, func(jobCtx context.Context) (any, error) {
+				return s.backend.ShellExec(jobCtx, ShellExecRequest{
+					SessionID:  args.SessionID,
+					DeviceID:   args.DeviceID,
+					DeviceName: args.DeviceName,
+					Command:    args.Command,
+					Cwd:        args.Cwd,
+					ShellID:    args.ShellID,
+					TimeoutSec: args.TimeoutSec,
+				})
+			})
+			if err != nil {
+				return toolError(err.Error())
+			}
+			return toolJSON(job)
+		case "agent_run":
+			if strings.TrimSpace(args.AgentID) == "" || strings.TrimSpace(args.Prompt) == "" {
+				return toolError("agent_id and prompt are required when kind='agent_run'")
+			}
+			sid, err := s.resolveSessionArg(ctx, args.SessionID, args.DeviceID, args.DeviceName, protocol.SessionKindAgent, true)
+			if err != nil {
+				return toolError(err.Error())
+			}
+			args.SessionID = sid
+			job, err := s.ensureJobs().start(kind, AsyncJobInfo{
+				SessionID:  sid,
+				DeviceID:   args.DeviceID,
+				DeviceName: args.DeviceName,
+				AgentID:    args.AgentID,
+			}, func(jobCtx context.Context) (any, error) {
+				return s.backend.AgentRun(jobCtx, AgentRunRequest{
+					SessionID:       args.SessionID,
+					DeviceID:        args.DeviceID,
+					DeviceName:      args.DeviceName,
+					AgentID:         args.AgentID,
+					Cwd:             args.Cwd,
+					Prompt:          args.Prompt,
+					Model:           args.Model,
+					PermissionMode:  args.PermissionMode,
+					RemoteSessionID: args.RemoteSessionID,
+					UseWorktree:     args.UseWorktree,
+					TimeoutSec:      args.TimeoutSec,
+				})
+			})
+			if err != nil {
+				return toolError(err.Error())
+			}
+			return toolJSON(job)
+		default:
+			return toolError("deskpeer_job_start kind must be 'shell_exec' or 'agent_run'")
+		}
+
+	case "deskpeer_job_status":
+		var args struct {
+			JobID  string `json:"job_id"`
+			WaitMs int    `json:"wait_ms"`
+		}
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		if strings.TrimSpace(args.JobID) == "" {
+			jobs := s.ensureJobs().list()
+			return toolJSON(map[string]any{"count": len(jobs), "jobs": jobs})
+		}
+		job, err := s.ensureJobs().get(ctx, args.JobID, args.WaitMs)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(job)
+
+	case "deskpeer_job_cancel":
+		var args struct {
+			JobID string `json:"job_id"`
+		}
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		job, err := s.ensureJobs().cancel(args.JobID)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(job)
+
+	case "deskpeer_mobile_list":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_mobile_list is not supported by this backend")
+		}
+		var args MobileListRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.MobileList(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_mobile_screenshot":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_mobile_screenshot is not supported by this backend")
+		}
+		var args MobileScreenshotRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.MobileScreenshot(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return formatScreenshotToolResult(res, nil)
+
+	case "deskpeer_mobile_ui_tree":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_mobile_ui_tree is not supported by this backend")
+		}
+		var args MobileUITreeRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.MobileUITree(ctx, args)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		return toolJSON(res)
+
+	case "deskpeer_mobile_action":
+		p2, ok := requireP2()
+		if !ok {
+			return toolError("deskpeer_mobile_action is not supported by this backend")
+		}
+		var args MobileActionRequest
+		if err := unmarshal(&args); err != nil {
+			return toolError("invalid arguments: " + err.Error())
+		}
+		res, err := p2.MobileAction(ctx, args)
 		if err != nil {
 			return toolError(err.Error())
 		}

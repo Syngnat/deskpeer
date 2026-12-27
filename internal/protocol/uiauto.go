@@ -30,3 +30,41 @@ type UITreeNode struct {
 	Focused bool   `json:"focused,omitempty"`
 	Depth   int    `json:"depth,omitempty"`
 }
+
+// OCRTextBlock describes a single text line or block recognized by host-native
+// OCR with pixel coordinates relative to the full active monitor frame.
+type OCRTextBlock struct {
+	Text       string  `json:"text"`
+	X          int     `json:"x"`
+	Y          int     `json:"y"`
+	Width      int     `json:"width"`
+	Height     int     `json:"height"`
+	CenterX    int     `json:"center_x"`
+	CenterY    int     `json:"center_y"`
+	Confidence float64 `json:"confidence,omitempty"`
+}
+
+// UIActionResult describes the outcome of a semantic background UI automation
+// action (invoke, set_value, toggle, select, focus) executed via native OS
+// accessibility patterns.
+type UIActionResult struct {
+	OK         bool   `json:"ok"`
+	NodeID     string `json:"node_id,omitempty"`
+	Action     string `json:"action,omitempty"`
+	Role       string `json:"role,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Value      string `json:"value,omitempty"`
+	Background bool   `json:"background,omitempty"`
+	Message    string `json:"message,omitempty"`
+}
+
+// MobileDeviceInfo describes an Android device attached via USB/Wi-Fi ADB to
+// a remote DeskPeer host.
+type MobileDeviceInfo struct {
+	Serial    string `json:"serial"`
+	State     string `json:"state"`
+	Model     string `json:"model,omitempty"`
+	Product   string `json:"product,omitempty"`
+	Device    string `json:"device,omitempty"`
+	Transport string `json:"transport,omitempty"`
+}

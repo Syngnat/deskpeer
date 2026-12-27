@@ -70,15 +70,25 @@ const (
 	// ControlUIWindowsRequest/Result, ControlUIFocusWindow/Result, and
 	// ControlUITreeRequest/Result support on-demand OS window management and
 	// accessibility UI control-tree inspection over the Control DataChannel.
-	ControlUIWindowsRequest ControlType = "ui.windows.request"
-	ControlUIWindowsResult  ControlType = "ui.windows.result"
-	ControlUIFocusWindow    ControlType = "ui.window.focus"
-	ControlUIFocusResult    ControlType = "ui.window.focus.result"
-	ControlUITreeRequest    ControlType = "ui.tree.request"
-	ControlUITreeResult     ControlType = "ui.tree.result"
-	ControlPrivacyCurtain   ControlType = "privacy.curtain"
-	ControlVirtualDisplay   ControlType = "display.virtual"
-	ControlError            ControlType = "error"
+	ControlUIWindowsRequest   ControlType = "ui.windows.request"
+	ControlUIWindowsResult    ControlType = "ui.windows.result"
+	ControlUIFocusWindow      ControlType = "ui.window.focus"
+	ControlUIFocusResult      ControlType = "ui.window.focus.result"
+	ControlUIMoveWindow       ControlType = "ui.window.move"
+	ControlUIMoveResult       ControlType = "ui.window.move.result"
+	ControlUITreeRequest      ControlType = "ui.tree.request"
+	ControlUITreeResult       ControlType = "ui.tree.result"
+	ControlUIActionRequest    ControlType = "ui.action.request"
+	ControlUIActionResult     ControlType = "ui.action.result"
+	ControlOCRRequest         ControlType = "screen.ocr.request"
+	ControlOCRResult          ControlType = "screen.ocr.result"
+	ControlMobileListRequest  ControlType = "mobile.devices.request"
+	ControlMobileListResult   ControlType = "mobile.devices.result"
+	ControlMobileActionRequest ControlType = "mobile.action.request"
+	ControlMobileActionResult  ControlType = "mobile.action.result"
+	ControlPrivacyCurtain     ControlType = "privacy.curtain"
+	ControlVirtualDisplay     ControlType = "display.virtual"
+	ControlError              ControlType = "error"
 )
 
 const (
@@ -137,6 +147,7 @@ const (
 	ErrorCodeTerminal                  ErrorCode = "terminal_failed"
 	ErrorCodeAgentCLI                  ErrorCode = "agent_cli_failed"
 	ErrorCodePortForward               ErrorCode = "port_forward_failed"
+	ErrorCodePolicyBlocked             ErrorCode = "policy_blocked"
 )
 
 type MonitorInfo struct {
@@ -214,14 +225,26 @@ type ControlMessage struct {
 	Data             string                  `json:"data,omitempty"`
 	CropX            int                     `json:"crop_x,omitempty"`
 	CropY            int                     `json:"crop_y,omitempty"`
-	CropW            int                     `json:"crop_w,omitempty"`
-	CropH            int                     `json:"crop_h,omitempty"`
-	DrawCursor       bool                    `json:"draw_cursor,omitempty"`
-	WindowID         string                  `json:"window_id,omitempty"`
-	WindowQuery      string                  `json:"window_query,omitempty"`
-	MaxDepth         int                     `json:"max_depth,omitempty"`
-	MaxNodes         int                     `json:"max_nodes,omitempty"`
-	InteractiveOnly  bool                    `json:"interactive_only,omitempty"`
-	UIWindows        []UIWindowInfo          `json:"ui_windows,omitempty"`
-	UINodes          []UITreeNode            `json:"ui_nodes,omitempty"`
+	CropW           int                `json:"crop_w,omitempty"`
+	CropH           int                `json:"crop_h,omitempty"`
+	DrawCursor      bool               `json:"draw_cursor,omitempty"`
+	DiffOnly        bool               `json:"diff_only,omitempty"`
+	Changed         *bool              `json:"changed,omitempty"`
+	ChangeRatio     float64            `json:"change_ratio,omitempty"`
+	WindowID        string             `json:"window_id,omitempty"`
+	WindowQuery     string             `json:"window_query,omitempty"`
+	NodeID          string             `json:"node_id,omitempty"`
+	UIAction        string             `json:"ui_action,omitempty"`
+	UIValue         string             `json:"ui_value,omitempty"`
+	UIActionResult  *UIActionResult    `json:"ui_action_result,omitempty"`
+	MaxDepth        int                `json:"max_depth,omitempty"`
+	MaxNodes        int                `json:"max_nodes,omitempty"`
+	InteractiveOnly bool               `json:"interactive_only,omitempty"`
+	UIWindows       []UIWindowInfo     `json:"ui_windows,omitempty"`
+	UINodes         []UITreeNode       `json:"ui_nodes,omitempty"`
+	OCRLanguage     string             `json:"ocr_language,omitempty"`
+	OCRBlocks       []OCRTextBlock     `json:"ocr_blocks,omitempty"`
+	MobileSerial    string             `json:"mobile_serial,omitempty"`
+	MobileDevices   []MobileDeviceInfo `json:"mobile_devices,omitempty"`
+	MobilePayload   string             `json:"mobile_payload,omitempty"`
 }

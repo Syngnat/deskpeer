@@ -12,6 +12,7 @@ import (
 
 func (a *app) settingsAIAgentPanel(c *ui.Context, p palette) {
 	a.renderLegacyMCPSettingsCard(c, p)
+	a.renderLegacyMCPGuardrailsCard(c, p)
 	a.renderLegacyAgentCLISettingsCard(c, p)
 }
 

@@ -15,6 +15,7 @@ import (
 
 func renderAIAgentPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act uibridge.Actions, reduceMotion bool) {
 	renderMCPSettingsCard(c, tok, st.Settings, act, reduceMotion)
+	renderMCPGuardrailsCard(c, tok, st.Settings, act, reduceMotion)
 	renderAgentCLICard(c, tok, st.Settings, act, reduceMotion)
 }
 

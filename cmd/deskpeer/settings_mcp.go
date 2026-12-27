@@ -10,6 +10,7 @@ import (
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/agentcli"
 	"syngnat.top/deskpeer/internal/clipboard"
+	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/mcpsrv"
 )
 
@@ -31,9 +32,19 @@ type mcpSettingsState struct {
 	errText         string
 	clients         []mcpsrv.ClientTarget
 
-	testHomeDir    string
-	testAppDataDir string
-	testExecutable string
+	testHomeDir       string
+	testAppDataDir    string
+	testExecutable    string
+	testGuardrailPath string
+	testAuditPath     string
+
+	guardrailsLoaded  bool
+	guardrailPolicy   hostsession.MCPGuardrailPolicy
+	guardrailDraft    string
+	guardrailStatus   string
+	guardrailError    string
+	auditEntries      []hostsession.MCPAuditEntry
+	showAuditTimeline bool
 }
 
 func (a *app) ensureMCPSettingsState() *mcpSettingsState {
@@ -135,6 +146,7 @@ func (a *app) refreshMCPSettings() {
 	st.snippet = snippet
 	st.clients = targets
 	st.mu.Unlock()
+	a.reloadMCPGuardrailsAndAudit(st)
 }
 
 func (a *app) refreshMCPSettingsAsync() {
@@ -306,7 +318,7 @@ func (a *app) buildBridgeMCPSettingsState() uibridge.MCPSettingsState {
 	sort.SliceStable(items, func(i, j int) bool {
 		return mcpClientSortRank(items[i]) < mcpClientSortRank(items[j])
 	})
-	return uibridge.MCPSettingsState{
+	out := uibridge.MCPSettingsState{
 		CommandLine:     st.commandLine,
 		ServerURL:       st.serverURL,
 		MCPAuthReady:    st.mcpAuthReady,
@@ -320,6 +332,8 @@ func (a *app) buildBridgeMCPSettingsState() uibridge.MCPSettingsState {
 		ShowUndetected:  st.showUndetected,
 		Clients:         items,
 	}
+	a.populateMCPGuardrailBridgeStateLocked(&out, st)
+	return out
 }
 
 func mcpClientSortRank(item uibridge.MCPClientItem) int {
@@ -381,6 +395,15 @@ func (a *app) buildBridgeMCPSettingsActions() uibridge.MCPSettingsActions {
 				a.showToast(tr("MCP JSON config copied"), badgeSuccess)
 			}
 		},
+		SetGuardrailMode:      a.setMCPGuardrailMode,
+		SetAllowDestructiveFS: a.setMCPAllowDestructiveFS,
+		SetGuardrailRuleDraft: a.setMCPGuardrailRuleDraft,
+		AddGuardrailRule:      a.addMCPGuardrailRule,
+		RemoveGuardrailRule:   a.removeMCPGuardrailRule,
+		ResetGuardrails:       a.resetMCPGuardrails,
+		SetShowAuditTimeline:  a.setMCPShowAuditTimeline,
+		RefreshAudit:          a.refreshMCPAudit,
+		ClearAudit:            a.clearMCPAudit,
 	}
 }
 

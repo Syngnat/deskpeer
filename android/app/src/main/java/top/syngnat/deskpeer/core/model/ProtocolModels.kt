@@ -93,9 +93,26 @@ object Wire {
     const val CONTROL_SCREENSHOT_REQUEST = "screen.snapshot.request"
     const val CONTROL_SCREENSHOT_CHUNK = "screen.snapshot.chunk"
     const val CONTROL_SCREENSHOT_ERROR = "screen.snapshot.error"
+    const val CONTROL_UI_WINDOWS_REQUEST = "ui.windows.request"
+    const val CONTROL_UI_WINDOWS_RESULT = "ui.windows.result"
+    const val CONTROL_UI_FOCUS_WINDOW = "ui.window.focus"
+    const val CONTROL_UI_FOCUS_RESULT = "ui.window.focus.result"
+    const val CONTROL_UI_MOVE_WINDOW = "ui.window.move"
+    const val CONTROL_UI_MOVE_RESULT = "ui.window.move.result"
+    const val CONTROL_UI_TREE_REQUEST = "ui.tree.request"
+    const val CONTROL_UI_TREE_RESULT = "ui.tree.result"
+    const val CONTROL_UI_ACTION_REQUEST = "ui.action.request"
+    const val CONTROL_UI_ACTION_RESULT = "ui.action.result"
+    const val CONTROL_OCR_REQUEST = "screen.ocr.request"
+    const val CONTROL_OCR_RESULT = "screen.ocr.result"
+    const val CONTROL_MOBILE_LIST_REQUEST = "mobile.devices.request"
+    const val CONTROL_MOBILE_LIST_RESULT = "mobile.devices.result"
+    const val CONTROL_MOBILE_ACTION_REQUEST = "mobile.action.request"
+    const val CONTROL_MOBILE_ACTION_RESULT = "mobile.action.result"
     const val ERROR_CODE_AGENT_CLI = "agent_cli_failed"
     const val ERROR_CODE_FILE_TRANSFER = "file_transfer_failed"
     const val ERROR_CODE_PORT_FORWARD = "port_forward_failed"
+    const val ERROR_CODE_POLICY_BLOCKED = "policy_blocked"
 
     const val AGENT_MAX_MESSAGE_BYTES = 58 * 1024
     const val AGENT_MAX_PTY_CHUNK = 42 * 1024
@@ -1617,6 +1634,71 @@ data class HostVideoStats(
 )
 
 @Serializable
+data class UIWindowInfo(
+    val id: String = "",
+    val title: String = "",
+    val app: String = "",
+    val pid: Int = 0,
+    val x: Int = 0,
+    val y: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    val focused: Boolean = false,
+    val minimized: Boolean = false,
+)
+
+@Serializable
+data class UITreeNode(
+    val id: String = "",
+    val role: String = "",
+    val name: String = "",
+    val value: String = "",
+    val x: Int = 0,
+    val y: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    @SerialName("center_x") val centerX: Int = 0,
+    @SerialName("center_y") val centerY: Int = 0,
+    val enabled: Boolean = false,
+    val focused: Boolean = false,
+    val depth: Int = 0,
+)
+
+@Serializable
+data class OCRTextBlock(
+    val text: String = "",
+    val x: Int = 0,
+    val y: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    @SerialName("center_x") val centerX: Int = 0,
+    @SerialName("center_y") val centerY: Int = 0,
+    val confidence: Double = 0.0,
+)
+
+@Serializable
+data class UIActionResult(
+    val ok: Boolean = false,
+    @SerialName("node_id") val nodeId: String = "",
+    val action: String = "",
+    val role: String = "",
+    val name: String = "",
+    val value: String = "",
+    val background: Boolean = false,
+    val message: String = "",
+)
+
+@Serializable
+data class MobileDeviceInfo(
+    val serial: String = "",
+    val state: String = "",
+    val model: String = "",
+    val product: String = "",
+    val device: String = "",
+    val transport: String = "",
+)
+
+@Serializable
 data class ControlMessage(
     val type: String,
     val monitors: List<MonitorInfo>? = null,
@@ -1655,6 +1737,30 @@ data class ControlMessage(
     @SerialName("chunk_idx") val chunkIdx: Int? = null,
     @SerialName("chunk_cnt") val chunkCnt: Int? = null,
     val data: String? = null,
+    @SerialName("crop_x") val cropX: Int? = null,
+    @SerialName("crop_y") val cropY: Int? = null,
+    @SerialName("crop_w") val cropW: Int? = null,
+    @SerialName("crop_h") val cropH: Int? = null,
+    @SerialName("draw_cursor") val drawCursor: Boolean? = null,
+    @SerialName("diff_only") val diffOnly: Boolean? = null,
+    val changed: Boolean? = null,
+    @SerialName("change_ratio") val changeRatio: Double? = null,
+    @SerialName("window_id") val windowId: String? = null,
+    @SerialName("window_query") val windowQuery: String? = null,
+    @SerialName("node_id") val nodeId: String? = null,
+    @SerialName("ui_action") val uiAction: String? = null,
+    @SerialName("ui_value") val uiValue: String? = null,
+    @SerialName("ui_action_result") val uiActionResult: UIActionResult? = null,
+    @SerialName("max_depth") val maxDepth: Int? = null,
+    @SerialName("max_nodes") val maxNodes: Int? = null,
+    @SerialName("interactive_only") val interactiveOnly: Boolean? = null,
+    @SerialName("ui_windows") val uiWindows: List<UIWindowInfo>? = null,
+    @SerialName("ui_nodes") val uiNodes: List<UITreeNode>? = null,
+    @SerialName("ocr_language") val ocrLanguage: String? = null,
+    @SerialName("ocr_blocks") val ocrBlocks: List<OCRTextBlock>? = null,
+    @SerialName("mobile_serial") val mobileSerial: String? = null,
+    @SerialName("mobile_devices") val mobileDevices: List<MobileDeviceInfo>? = null,
+    @SerialName("mobile_payload") val mobilePayload: String? = null,
 )
 
 @Serializable

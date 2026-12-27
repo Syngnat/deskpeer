@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"log/slog"
 	"math"
 	"net/http"
@@ -33,8 +34,10 @@ import (
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/mcpsrv"
+	"syngnat.top/deskpeer/internal/mobilebridge"
 	"syngnat.top/deskpeer/internal/natmap"
 	"syngnat.top/deskpeer/internal/natprobe"
+	"syngnat.top/deskpeer/internal/ocr"
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/portforward"
 	"syngnat.top/deskpeer/internal/privacycurtain"
@@ -85,8 +88,16 @@ type agent struct {
 	snapshotCaptureFn           func() capture.Backend
 	uiListWindowsFn             func(context.Context) ([]protocol.UIWindowInfo, error)
 	uiFocusWindowFn             func(context.Context, string, string) (protocol.UIWindowInfo, error)
+	uiMoveWindowFn              func(context.Context, string, string, image.Rectangle) (protocol.UIWindowInfo, error)
 	uiInspectTreeFn             func(context.Context, uiauto.TreeOptions) ([]protocol.UITreeNode, error)
+	uiPerformActionFn           func(context.Context, uiauto.ActionOptions) (protocol.UIActionResult, error)
+	uiForegroundWinFn           func(context.Context) (protocol.UIWindowInfo, bool)
 	uiCursorPosFn               func() (int, int, bool)
+	ocrRecognizeFn              func(context.Context, image.Image, ocr.Options) ([]protocol.OCRTextBlock, error)
+	mobileListFn                func(context.Context) ([]protocol.MobileDeviceInfo, error)
+	mobileActionFn              func(context.Context, string, mobilebridge.ActionRequest) (mobilebridge.ActionResponse, error)
+	mcpGuardrailPath            string
+	mcpAuditPath                string
 	shellDiscoverFn             func(defaultShellID string) []protocol.ShellProfile
 	terminalStartFn             func(cols, rows int, shellPath string, shellArgs []string) (*terminal.Session, error)
 	curtainOpMu                 sync.Mutex
@@ -477,6 +488,16 @@ type liveSession struct {
 	cursorPosFn            func() (float64, float64, bool)
 	screenshotInFlight     atomic.Bool
 	lastMCPInputAuditNs    atomic.Int64
+	lastShotMu             sync.Mutex
+	lastShotMonitorID      int
+	lastShotRGBA           *image.RGBA
+	guardrailMu            sync.Mutex
+	guardrailAt            time.Time
+	guardrailPolicy        hostsession.MCPGuardrailPolicy
+	fgWinAt                time.Time
+	fgWinCached            protocol.UIWindowInfo
+	fgWinCachedOK          bool
+	lastGuardrailBlock     atomic.Int64
 	controlSendMu          sync.Mutex
 	cursorTrackMu          sync.Mutex
 	lastCursorX            float64
@@ -1811,6 +1832,9 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		s.agent.log.Info("input channel attached", "mouse", perms.Mouse, "keyboard", perms.Keyboard)
 		s.ensureInputQueue()
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+			if s.isMCPInputBlockedByGuardrail(msg.Data) {
+				return
+			}
 			s.maybeRecordMCPInputAudit(msg.Data)
 			s.handleInputChannelMessage(msg.Data)
 		})
@@ -2221,8 +2245,18 @@ func (s *liveSession) handleControl(data []byte) {
 		go s.handleControlUIWindowsRequest(message)
 	case protocol.ControlUIFocusWindow:
 		go s.handleControlUIFocusWindow(message)
+	case protocol.ControlUIMoveWindow:
+		go s.handleControlUIMoveWindow(message)
 	case protocol.ControlUITreeRequest:
 		go s.handleControlUITreeRequest(message)
+	case protocol.ControlUIActionRequest:
+		go s.handleControlUIActionRequest(message)
+	case protocol.ControlOCRRequest:
+		go s.handleControlOCRRequest(message)
+	case protocol.ControlMobileListRequest:
+		go s.handleControlMobileListRequest(message)
+	case protocol.ControlMobileActionRequest:
+		go s.handleControlMobileActionRequest(message)
 	case protocol.ControlPrivacyCurtain:
 		go s.handleControlPrivacyCurtain(message)
 	case protocol.ControlVirtualDisplay:

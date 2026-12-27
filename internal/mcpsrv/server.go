@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"syngnat.top/deskpeer/internal/buildinfo"
+	"syngnat.top/deskpeer/internal/hostsession"
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 const (
@@ -23,12 +25,14 @@ const (
 
 // ServerConfig controls DeskPeer MCP server runtime policy.
 type ServerConfig struct {
-	ServerURL    string
-	ReadOnly     bool
-	AllowDevices []string
-	AllowSelf    bool
-	Version      string
-	Logger       *slog.Logger
+	ServerURL     string
+	ReadOnly      bool
+	AllowDevices  []string
+	AllowSelf     bool
+	Version       string
+	GuardrailPath string
+	AuditPath     string
+	Logger        *slog.Logger
 }
 
 // ToolContent represents a single MCP content item returned from tools/call.
@@ -113,6 +117,7 @@ type Server struct {
 	cfg     ServerConfig
 	backend Backend
 	log     *slog.Logger
+	jobs    *jobManager
 
 	writeMu sync.Mutex
 	out     io.Writer
@@ -134,8 +139,30 @@ func NewServer(cfg ServerConfig, backend Backend) *Server {
 		cfg:      cfg,
 		backend:  backend,
 		log:      logger,
+		jobs:     newJobManager(),
 		inFlight: make(map[string]context.CancelFunc),
 	}
+}
+
+func (s *Server) ensureJobs() *jobManager {
+	if s.jobs == nil {
+		s.jobs = newJobManager()
+	}
+	return s.jobs
+}
+
+func (s *Server) effectiveGuardrailPath() string {
+	if p := strings.TrimSpace(s.cfg.GuardrailPath); p != "" {
+		return p
+	}
+	return hostsession.EffectiveMCPGuardrailPolicyPath()
+}
+
+func (s *Server) effectiveAuditPath() string {
+	if p := strings.TrimSpace(s.cfg.AuditPath); p != "" {
+		return p
+	}
+	return hostsession.EffectiveMCPAuditTimelinePath()
 }
 
 // Serve runs the JSON-RPC 2.0 stdio loop until stdin reaches EOF or ctx cancels.
@@ -144,6 +171,9 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	s.out = out
 	defer func() {
 		s.cancelAllInFlight()
+		if s.jobs != nil {
+			s.jobs.cancelAll()
+		}
 		if s.backend != nil {
 			s.backend.Close()
 		}
@@ -325,12 +355,13 @@ func (s *Server) handleRequest(parent context.Context, req rpcRequest) {
 			"capabilities": map[string]any{
 				"tools":     map[string]any{"listChanged": false},
 				"resources": map[string]any{"subscribe": false, "listChanged": false},
+				"prompts":   map[string]any{"listChanged": false},
 			},
 			"serverInfo": map[string]any{
 				"name":    "deskpeer",
 				"version": s.cfg.Version,
 			},
-			"instructions": "DeskPeer MCP Server gives you end-to-end encrypted remote desktop control (screenshots, mouse, keyboard, clipboard), remote shell execution, remote file management, Wake-on-LAN, and cross-machine AI Agent delegation. Call deskpeer_list_devices first, connect with deskpeer_connect, and always observe via deskpeer_screenshot before clicking GUI elements.",
+			"instructions": "DeskPeer MCP Server gives you end-to-end encrypted remote desktop control (UI tree, host OCR, diff screenshots, smart wait_for, background semantic ui_action, virtual-display window routing, batched mouse/keyboard, clipboard), persistent interactive PTY shells, extended file operations (stat/search/move/patch/trash-safe delete), async background jobs, Android ADB host bridge control, TCP port forwarding, Wake-on-LAN, and cross-machine AI Agent delegation while honoring host AI app guardrails and audit logging.",
 		})
 	case "ping":
 		s.sendResult(req.ID, map[string]any{})
@@ -349,6 +380,28 @@ func (s *Server) handleRequest(parent context.Context, req rpcRequest) {
 		}
 		res := s.callTool(reqCtx, strings.TrimSpace(params.Name), params.Arguments)
 		s.sendResult(req.ID, res)
+	case "prompts/list":
+		s.sendResult(req.ID, map[string]any{
+			"prompts": builtInPrompts(),
+		})
+	case "prompts/get":
+		var params struct {
+			Name      string            `json:"name"`
+			Arguments map[string]string `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			s.sendError(req.ID, -32602, "Invalid params: "+err.Error())
+			return
+		}
+		desc, messages, err := renderPrompt(params.Name, params.Arguments)
+		if err != nil {
+			s.sendError(req.ID, -32602, err.Error())
+			return
+		}
+		s.sendResult(req.ID, map[string]any{
+			"description": desc,
+			"messages":    messages,
+		})
 	case "resources/list":
 		s.sendResult(req.ID, map[string]any{
 			"resources": []ResourceDefinition{
@@ -365,9 +418,33 @@ func (s *Server) handleRequest(parent context.Context, req rpcRequest) {
 					MimeType:    "application/json",
 				},
 				{
+					URI:         "deskpeer://windows",
+					Name:        "Active Remote Windows",
+					Description: "Visible top-level windows across all currently connected desktop/omni sessions.",
+					MimeType:    "application/json",
+				},
+				{
+					URI:         "deskpeer://jobs",
+					Name:        "Async Background Jobs",
+					Description: "Running and recently finished asynchronous remote shell and AI Agent jobs.",
+					MimeType:    "application/json",
+				},
+				{
+					URI:         "deskpeer://audit",
+					Name:        "AI Audit Timeline",
+					Description: "Recent host-local AI MCP operation and guardrail block audit entries.",
+					MimeType:    "application/json",
+				},
+				{
+					URI:         "deskpeer://guardrails",
+					Name:        "AI App Guardrail Policy",
+					Description: "Current host-local AI app blacklist/whitelist and destructive filesystem guardrail settings.",
+					MimeType:    "application/json",
+				},
+				{
 					URI:         "deskpeer://skill",
 					Name:        "DeskPeer Official Agent Skill",
-					Description: "Best-practice workflow instructions for AI Computer Use, Shell, Files, WoL, and cross-machine AI Agent delegation.",
+					Description: "Best-practice workflow instructions for AI Computer Use, OCR, PTY Shell, Files, Jobs, Android ADB, and cross-machine AI Agent delegation.",
 					MimeType:    "text/markdown",
 				},
 			},
@@ -416,6 +493,97 @@ func (s *Server) handleReadResource(ctx context.Context, id json.RawMessage, uri
 			return
 		}
 		data, _ := json.MarshalIndent(devs, "", "  ")
+		s.sendResult(id, map[string]any{
+			"contents": []map[string]any{
+				{
+					"uri":      uri,
+					"mimeType": "application/json",
+					"text":     string(data),
+				},
+			},
+		})
+	case "deskpeer://jobs":
+		jobs := s.ensureJobs().list()
+		data, _ := json.MarshalIndent(map[string]any{
+			"count": len(jobs),
+			"jobs":  jobs,
+		}, "", "  ")
+		s.sendResult(id, map[string]any{
+			"contents": []map[string]any{
+				{
+					"uri":      uri,
+					"mimeType": "application/json",
+					"text":     string(data),
+				},
+			},
+		})
+	case "deskpeer://audit":
+		entries, err := hostsession.LoadMCPAuditTimeline(s.effectiveAuditPath(), 50)
+		if err != nil {
+			s.sendError(id, -32000, err.Error())
+			return
+		}
+		if entries == nil {
+			entries = []hostsession.MCPAuditEntry{}
+		}
+		data, _ := json.MarshalIndent(map[string]any{
+			"count":   len(entries),
+			"entries": entries,
+		}, "", "  ")
+		s.sendResult(id, map[string]any{
+			"contents": []map[string]any{
+				{
+					"uri":      uri,
+					"mimeType": "application/json",
+					"text":     string(data),
+				},
+			},
+		})
+	case "deskpeer://guardrails":
+		pol, err := hostsession.LoadMCPGuardrailPolicy(s.effectiveGuardrailPath())
+		if err != nil {
+			s.sendError(id, -32000, err.Error())
+			return
+		}
+		data, _ := json.MarshalIndent(pol, "", "  ")
+		s.sendResult(id, map[string]any{
+			"contents": []map[string]any{
+				{
+					"uri":      uri,
+					"mimeType": "application/json",
+					"text":     string(data),
+				},
+			},
+		})
+	case "deskpeer://windows":
+		pb, _ := s.backend.(PowerBackend)
+		sessions := s.backend.ListSessions()
+		var snapshots []map[string]any
+		for _, sess := range sessions {
+			if sess.Kind != protocol.SessionKindDesktop && sess.Kind != SessionKindOmni {
+				continue
+			}
+			item := map[string]any{
+				"session_id":  sess.SessionID,
+				"device_id":   sess.DeviceID,
+				"device_name": sess.DeviceName,
+			}
+			if pb != nil {
+				if wRes, wErr := pb.ListWindows(ctx, ListWindowsRequest{SessionID: sess.SessionID}); wErr == nil {
+					item["count"] = wRes.Count
+					item["windows"] = wRes.Windows
+				} else {
+					item["error"] = wErr.Error()
+				}
+			}
+			snapshots = append(snapshots, item)
+		}
+		if snapshots == nil {
+			snapshots = []map[string]any{}
+		}
+		data, _ := json.MarshalIndent(map[string]any{
+			"sessions": snapshots,
+		}, "", "  ")
 		s.sendResult(id, map[string]any{
 			"contents": []map[string]any{
 				{

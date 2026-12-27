@@ -1,7 +1,7 @@
 <div align="center">
   <img src="resources/icon.png" alt="DeskPeer logo" width="88" />
   <h1>DeskPeer</h1>
-  <p><strong>Native, P2P-first, self-hostable remote desktop & headless CLI across Desktop, Android, and iOS — zero WebView.</strong></p>
+  <p><strong>Native, P2P-first, self-hostable remote desktop, Remote AI Agent Cockpit &amp; MCP Computer-Use Server across Desktop, Android, and iOS — zero WebView.</strong></p>
   <p>
     <a href="https://github.com/Syngnat/deskpeer/releases/latest">
       <img src="https://img.shields.io/github/v/release/Syngnat/deskpeer?style=flat-square&label=release&color=D97736" alt="Latest Release" />
@@ -52,11 +52,33 @@ DeskPeer spans **Windows, macOS, Linux (Desktop & Headless CLI), Android, and iO
 - Standalone `deskpeer-agent` packages (`linux/amd64` & `linux/arm64`) with `deskpeer-agent login` and `deskpeer-agent status` for servers without a display.
 - Automatically skips video capture when no `DISPLAY`/`WAYLAND_DISPLAY` is present, bridging a zero-CGO pure-Go PTY over the WebRTC `terminal` DataChannel (plus `files` transfer) across Desktop, Android, and iOS — or launches an on-demand virtual X11 desktop via `deskpeer-xvfb.sh`.
 
-### 5. Built-in MCP Server, Official Agent Skill & Remote AI Agent Mode (14 Built-in Agents + Universal ACP)
-- **Let any AI control your remote machines via MCP (`DeskPeer --mcp` / `deskpeer-agent mcp`)**: Exposes 21 encrypted remote tools (live JPEG desktop screenshots, mouse/keyboard/clipboard Computer Use, remote shell, file browser/transfer, cross-network Wake-on-LAN, and remote AI Agent delegation) + 3 resources, with **one-click non-destructive MCP + Skill installation** for Claude Code, OpenAI Codex, Antigravity, Cursor, Gemini CLI, and OpenCode in **Settings → AI Agent** (or `--mcp-install`), supporting `--readonly`, `--allow-devices`, self-control guard, and isolated `mcp-session.json` auth.
-- **Remote AI Agent Cockpit across Desktop, Android, and iOS**: Zero-video sandboxed sessions supporting **14 built-in AI Agents** (Claude Code, Codex, Gemini CLI, Antigravity, DeepSeek Harness, Grok Build, OpenCode, Cursor Agent, GitHub Copilot, Kimi Code, Qwen Code, Goose, Kiro, Aider) plus custom **ACP** / prompt-flag / PTY agents, with Running Message Queue & Steer, In-Session Remote Host Agent Manager, Full Git Stage/Commit/Branch loop, Multi-Agent Parallel Arena in isolated Git worktrees, Sanitized Workspace Context Inspector (MCP server names only — zero secrets), Session Pin/Delete, and Markdown export.
+### 5. Built-in MCP Server & Official Agent Skill (49 E2EE Tools · 13 Clients 1-Click Install)
 
-### 6. Privacy Curtain, Trust Boundaries, Windows Lock-Screen Control & Remote Wake-on-LAN
+<p align="center">
+  <img src="docs/assets/mcp-computer-use-en.png" alt="DeskPeer MCP Server & Official Agent Skill Architecture" width="100%" />
+</p>
+
+Turn any external AI (**Claude Code, OpenAI Codex, Antigravity, Cursor, Gemini CLI, OpenCode, Claude Desktop, Windsurf, VS Code Copilot, Cline, Roo Code, Trae, Zed**) into an end-to-end encrypted cross-machine operator via `DeskPeer --mcp` / `deskpeer-agent mcp` — installed in **one non-destructive click** from **Settings → AI Agent** (or `--mcp-install`):
+
+- **Vision & Zero-Poll Waiting**: Host-native zero-CGO OCR (`deskpeer_ocr` — Windows WinRT OCR, macOS Apple Vision, Linux Tesseract), token-saving diff screenshots (`deskpeer_screenshot(diff_only=true)` — 0 vision tokens when unchanged, auto-cropped diff bounds on partial updates, 1:1 crop & cursor reticle), and smart `deskpeer_wait_for` (`ui_node` / `ocr_text` / `screen_change` / `screen_stable`).
+- **Virtual-Display Sandbox & Background Semantic UI**: Inspect OS windows and accessibility trees (`deskpeer_list_windows`, `deskpeer_ui_tree`), isolate automated apps onto a virtual or secondary display (`deskpeer_move_window_to_monitor` with Windows IddCx 1.2 VDD), and trigger native background semantic controls (`deskpeer_ui_action`: `invoke` / `set_value` / `toggle` / `select` / `focus`) without stealing the user's cursor, alongside batched GUI sequences (`deskpeer_batch_actions`).
+- **Persistent Interactive PTY & Extended File Suite**: One-shot `deskpeer_shell_exec` plus persistent interactive PTY sessions (`deskpeer_shell_start` / `write` / `read` / `close` with signals & resize), and rich remote file operations (`list`, `stat` with SHA-256, `search`, `mkdir`, `move`, atomic `patch`, `upload`, `download`, and `confirm=true` OS Trash/Recycle-Bin `delete`).
+- **Multi-Machine Async Jobs, Encrypted TCP Tunnels & Android ADB Bridge**: Run parallel background shell/agent jobs across devices (`deskpeer_job_start` / `status` / `cancel`), expose remote DBs/APIs locally over E2EE TCP (`deskpeer_port_forward_*`), wake sleeping PCs (`deskpeer_wake_device`), and inspect/automate USB/wireless ADB Android devices attached to remote hosts (`deskpeer_mobile_list` / `screenshot` / `ui_tree` with password redaction / `action`).
+- **AI App Guardrails, Audit Timeline, 7 MCP Resources & 4 Workflow Prompts**: Built-in editable sensitive-app blacklist (password managers, WeChat/Alipay/Telegram, crypto wallets/banks) + toggleable strict whitelist mode, persistent 200-entry host audit timeline in **Settings → AI Agent** (both 12T and N4 themes), `--readonly` / `--allow-devices` / self-control protection, isolated `mcp-session.json` auth, live `deskpeer://*` resources (`devices`, `sessions`, `windows`, `jobs`, `audit`, `guardrails`, `skill`), and built-in prompts (`cross_machine_qa`, `gui_app_automation`, `remote_db_tunnel`, `remote_support_readonly`).
+
+### 6. Remote AI Agent Cockpit (14 Built-in Agents + Universal ACP · Zero Video)
+
+<p align="center">
+  <img src="docs/assets/remote-ai-agent-en.png" alt="DeskPeer Remote AI Agent Cockpit Architecture" width="100%" />
+</p>
+
+- **Drive remote AI coding & ops from Desktop, Android, or iOS** over a zero-video sandboxed WebRTC `agent` DataChannel — no screen streaming, no unintended mouse/keyboard access.
+- **14 Built-in AI Agents + Custom ACP / PTY**: Claude Code, OpenAI Codex, Gemini CLI, Antigravity, DeepSeek Harness, Grok Build, OpenCode, Cursor Agent, GitHub Copilot, Kimi Code, Qwen Code, Goose, Kiro, and Aider, plus custom ACP / prompt-flag / PTY agents managed directly in-session.
+- **Power Workflows**: Running Message Queue & live Steer, **Multi-Agent Parallel Arena** (dispatch 2–4 agents into isolated Git worktrees, compare diffs, apply the winner in one click), full Git Stage / Commit / Branch loop, Sanitized Workspace Context Inspector (MCP server names only — zero secrets), Session Pin/Delete, and Markdown transcript export.
+
+### 7. Encrypted TCP Port Forwarding, Virtual Display, Privacy Curtain, Lock-Screen Control & WoL
+- **E2EE TCP Port Forwarding**: Forward remote databases, SSH, or internal dev servers over the encrypted WebRTC `port_forward` Mux (standalone or alongside desktop sessions) from Desktop, Android, iOS, or MCP — no public exposure needed.
+- **Windows Virtual Display Driver (IddCx 1.2)**: On-demand headless virtual display for lid-closed laptops, headless hosts, or isolated AI automation monitors.
 - **Three trust models**: Temporary 9-digit Remote Code (local approval required), permanent 9-digit Device Code + 6-digit unattended PIN, or same-account trusted access.
 - **Local + Cross-Network Relay Wake-on-LAN**: Target agents auto-report their physical wired NIC MAC address (never overwriting manual overrides). Run the ultra-lightweight `--wol-relay` gateway on an **OpenWrt / iStoreOS** router (outbound encrypted signaling only — no public IP or port forwarding) to wake sleeping/powered-off home PCs remotely from Desktop, Android, or iOS over 5G.
 - **Local privacy curtain**: Per-monitor `WDA_EXCLUDEFROMCAPTURE` overlay with read-back verification on Windows 10 2004+ (dual-GPU/multi-monitor safe), CoreGraphics Gamma LUT on macOS, and XRandR Gamma LUT on Linux X11 (emergency restore `Ctrl+Alt+P` / `Control+Option+P`).
