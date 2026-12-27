@@ -19,39 +19,193 @@ import (
 )
 
 const (
-	maxAntigravitySummaryRows = 400
-	maxAntigravitySummaryBlob = 4096
+	maxAntigravitySummaryRows     = 400
+	maxAntigravitySQLScanRows     = 4000
+	maxAntigravitySummaryBlob     = 4096
+	maxAntigravityAnnotationBytes = 64 * 1024
 )
+
+type agyScannedCandidate struct {
+	convID        string
+	dirs          []string
+	cleanTitle    string
+	explicitTitle bool
+	annHasTitle   bool
+	ts            int64
+	origin        string
+	archived      bool
+}
 
 // scanAntigravityMetadata scans Antigravity (agy) local metadata under home:
 // both CLI sessions (~/.gemini/antigravity-cli/conversation_summaries.db) and
 // Antigravity Desktop/IDE Client sessions (~/.gemini/antigravity/conversation_summaries.db),
 // plus legacy JSON workspace manifests when wantWorkspaces is true.
-func scanAntigravityMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, wantSessions bool) {
+func scanAntigravityMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, wantSessions, includeArchived bool) {
 	if wantWorkspaces {
 		scanAntigravityGeminiWorkspaces(home, res)
 	}
+	annCache := make(map[string]agyAnnotationMeta)
+	hiddenIDs := make(map[string]struct{})
+	var candidates []agyScannedCandidate
 	for _, sub := range []string{"antigravity-cli", "antigravity"} {
-		dbPath := filepath.Join(home, ".gemini", sub, "conversation_summaries.db")
-		scanAntigravityConversationDB(home, dbPath, res, wantWorkspaces, wantSessions)
+		rows := scanAntigravityConversationDB(home, sub, includeArchived, annCache, hiddenIDs)
+		candidates = append(candidates, rows...)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	type explicitTitleChoice struct {
+		title      string
+		fromAnn    bool
+		updatedAt  int64
+	}
+	bestTitles := make(map[string]explicitTitleChoice)
+	for _, c := range candidates {
+		if _, hidden := hiddenIDs[c.convID]; hidden {
+			continue
+		}
+		if !c.explicitTitle || c.cleanTitle == "" || strings.EqualFold(c.cleanTitle, "(untitled)") {
+			continue
+		}
+		prev, exists := bestTitles[c.convID]
+		if !exists || (c.annHasTitle && !prev.fromAnn) || (c.annHasTitle == prev.fromAnn && c.ts > prev.updatedAt) {
+			bestTitles[c.convID] = explicitTitleChoice{
+				title:     c.cleanTitle,
+				fromAnn:   c.annHasTitle,
+				updatedAt: c.ts,
+			}
+		}
+	}
+
+	for _, c := range candidates {
+		if _, hidden := hiddenIDs[c.convID]; hidden {
+			continue
+		}
+		if wantSessions {
+			if best, ok := bestTitles[c.convID]; ok {
+				res.setExplicitTitle(KindAgy, c.convID, best.title)
+			}
+		}
+		seenDirs := make(map[string]struct{}, len(c.dirs))
+		for _, dir := range c.dirs {
+			key := pathDedupKey(dir)
+			if _, dup := seenDirs[key]; dup {
+				continue
+			}
+			seenDirs[key] = struct{}{}
+			if wantWorkspaces && !c.archived {
+				res.addWorkspace(dir, KindAgy, c.convID, c.ts)
+			}
+			if wantSessions {
+				res.sessions = append(res.sessions, protocol.AgentHistoryItem{
+					AgentID:        KindAgy,
+					Cwd:            dir,
+					ConversationID: c.convID,
+					Title:          c.cleanTitle,
+					UpdatedAt:      c.ts,
+					Source:         HistorySourceNative,
+					Origin:         c.origin,
+					Archived:       c.archived,
+				})
+			}
+		}
 	}
 }
 
-func scanAntigravityConversationDB(home, dbPath string, res *nativeDiscoveryResult, wantWorkspaces, wantSessions bool) {
-	info, err := os.Stat(dbPath)
-	if err != nil || info.IsDir() {
-		return
+func scanAntigravityConversationDB(home, storeSubDir string, includeArchived bool, annCache map[string]agyAnnotationMeta, hiddenIDs map[string]struct{}) []agyScannedCandidate {
+	storeDir, ok := verifySafeDirChainUnderHome(home, ".gemini", storeSubDir)
+	if !ok {
+		return nil
+	}
+	dbPath := filepath.Join(storeDir, "conversation_summaries.db")
+	if _, ok := lstatRegularNoReparse(dbPath); !ok {
+		return nil
+	}
+	for _, sidecar := range []string{dbPath + "-wal", dbPath + "-shm"} {
+		if pathExistsLstat(sidecar) {
+			if _, ok := lstatRegularNoReparse(sidecar); !ok {
+				return nil
+			}
+		}
 	}
 
 	db, err := openReadOnlySQLite(dbPath)
 	if err != nil {
-		return
+		return nil
 	}
 	defer db.Close()
 
+	summaryCols, err := sqliteTableColumns(db, "conversation_summaries")
+	if err != nil || len(summaryCols) == 0 {
+		return nil
+	}
+	parentCols, err := sqliteTableColumns(db, "conversation_parents")
+	if err != nil {
+		return nil
+	}
+
 	appDataDirExpr := `''`
-	if sqliteTableHasColumn(db, "conversation_summaries", "app_data_dir") {
+	if summaryCols["app_data_dir"] {
 		appDataDirExpr = `COALESCE(app_data_dir, '')`
+	}
+
+	var whereParts []string
+	if summaryCols["nesting_depth"] {
+		whereParts = append(whereParts, `COALESCE(nesting_depth, 0) = 0`)
+	}
+	if summaryCols["killed"] {
+		whereParts = append(whereParts, `COALESCE(killed, 0) = 0`)
+	}
+	// Workflow/subagent/swarm worker conversations (e.g. run_workflow "research"/"self",
+	// browser subagents, swarm workers) can have nesting_depth=0 and empty parent_conversation_id,
+	// yet are hidden from Antigravity's conversation sidebar via non-empty agent_name,
+	// parent/spawner links, non_top_level, or conversation_parents rows.
+	if summaryCols["agent_name"] {
+		whereParts = append(whereParts, `TRIM(COALESCE(agent_name, '')) = ''`)
+	}
+	if summaryCols["parent_conversation_id"] {
+		whereParts = append(whereParts, `TRIM(COALESCE(parent_conversation_id, '')) = ''`)
+	}
+	if summaryCols["non_top_level"] {
+		whereParts = append(whereParts, `LOWER(TRIM(COALESCE(CAST(non_top_level AS TEXT), '0'))) IN ('0', 'false', '')`)
+	}
+	if summaryCols["spawner_conversation_id"] {
+		whereParts = append(whereParts, `TRIM(COALESCE(spawner_conversation_id, '')) = ''`)
+	}
+	if parentCols["conversation_id"] {
+		whereParts = append(whereParts, `NOT EXISTS (SELECT 1 FROM conversation_parents cp WHERE cp.conversation_id = conversation_summaries.conversation_id)`)
+	}
+
+	visibleCond := `1 = 1`
+	if len(whereParts) > 0 {
+		visibleCond = strings.Join(whereParts, "\n\t\t  AND ")
+
+		// Collect hidden conversation IDs so mirrored rows in the peer DB cannot leak them.
+		hiddenQuery := `
+		SELECT conversation_id
+		FROM conversation_summaries
+		WHERE NOT (` + visibleCond + `)
+		LIMIT ?
+	`
+		hRows, err := db.Query(hiddenQuery, maxAntigravitySQLScanRows)
+		if err != nil {
+			return nil
+		}
+		for hRows.Next() {
+			var hid string
+			if err := hRows.Scan(&hid); err != nil {
+				continue
+			}
+			if hid = strings.TrimSpace(hid); hid != "" {
+				hiddenIDs[hid] = struct{}{}
+			}
+		}
+		if err := hRows.Err(); err != nil {
+			_ = hRows.Close()
+			return nil
+		}
+		_ = hRows.Close()
 	}
 
 	query := `
@@ -65,17 +219,19 @@ func scanAntigravityConversationDB(home, dbPath string, res *nativeDiscoveryResu
 			` + appDataDirExpr + `,
 			raw_summary
 		FROM conversation_summaries
-		WHERE COALESCE(nesting_depth, 0) = 0
-		  AND COALESCE(killed, 0) = 0
+		WHERE ` + visibleCond + `
 		ORDER BY last_modified_time DESC
 		LIMIT ?
 	`
-	rows, err := db.Query(query, maxAntigravitySummaryRows)
+	rows, err := db.Query(query, maxAntigravitySQLScanRows)
 	if err != nil {
-		return
+		return nil
 	}
 	defer rows.Close()
 
+	var out []agyScannedCandidate
+	activeCount := 0
+	archivedCount := 0
 	for rows.Next() {
 		var convID, title, preview, wsURIs, source, appDataDir string
 		var rawTime any
@@ -87,9 +243,38 @@ func scanAntigravityConversationDB(home, dbPath string, res *nativeDiscoveryResu
 		if convID == "" {
 			continue
 		}
+		dirs := decodeAntigravityWorkspaceURIs(wsURIs)
+		if len(dirs) == 0 {
+			continue
+		}
+		ann, cached := annCache[convID]
+		if !cached {
+			ann = readAntigravityAnnotation(home, convID)
+			annCache[convID] = ann
+		}
+		archived := ann.archived
+		if archived {
+			if !includeArchived || archivedCount >= maxAntigravitySummaryRows {
+				continue
+			}
+			archivedCount++
+		} else {
+			if activeCount >= maxAntigravitySummaryRows {
+				if !includeArchived || archivedCount >= maxAntigravitySummaryRows {
+					break
+				}
+				continue
+			}
+			activeCount++
+		}
+
 		ts := parseSQLiteTimestamp(rawTime)
 		origin := classifyAntigravityOrigin(home, convID, source, appDataDir)
 		cleanTitle := sanitizeHistoryTitle(title)
+		annHasTitle := ann.title != ""
+		if annHasTitle {
+			cleanTitle = ann.title
+		}
 		explicitTitle := cleanTitle != ""
 		if cleanTitle == "" {
 			cleanTitle = sanitizeHistoryTitle(preview)
@@ -102,44 +287,33 @@ func scanAntigravityConversationDB(home, dbPath string, res *nativeDiscoveryResu
 			explicitTitle = cleanTitle != ""
 		}
 
-		dirs := decodeAntigravityWorkspaceURIs(wsURIs)
-		if len(dirs) == 0 {
-			continue
-		}
-		if wantSessions && explicitTitle && !strings.EqualFold(cleanTitle, "(untitled)") {
-			res.setExplicitTitle(KindAgy, convID, cleanTitle)
-		}
-		seenDirs := make(map[string]struct{}, len(dirs))
-		for _, dir := range dirs {
-			key := pathDedupKey(dir)
-			if _, dup := seenDirs[key]; dup {
-				continue
-			}
-			seenDirs[key] = struct{}{}
-			if wantWorkspaces {
-				res.addWorkspace(dir, KindAgy, convID, ts)
-			}
-			if wantSessions {
-				res.sessions = append(res.sessions, protocol.AgentHistoryItem{
-					AgentID:        KindAgy,
-					Cwd:            dir,
-					ConversationID: convID,
-					Title:          cleanTitle,
-					UpdatedAt:      ts,
-					Source:         HistorySourceNative,
-					Origin:         origin,
-				})
-			}
+		out = append(out, agyScannedCandidate{
+			convID:        convID,
+			dirs:          dirs,
+			cleanTitle:    cleanTitle,
+			explicitTitle: explicitTitle,
+			annHasTitle:   annHasTitle,
+			ts:            ts,
+			origin:        origin,
+			archived:      archived,
+		})
+		if activeCount >= maxAntigravitySummaryRows && (!includeArchived || archivedCount >= maxAntigravitySummaryRows) {
+			break
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil
+	}
+	return out
 }
 
-func sqliteTableHasColumn(db *sql.DB, tableName, colName string) bool {
+func sqliteTableColumns(db *sql.DB, tableName string) (map[string]bool, error) {
 	rows, err := db.Query("PRAGMA table_info(" + tableName + ")")
 	if err != nil {
-		return false
+		return nil, err
 	}
 	defer rows.Close()
+	cols := make(map[string]bool)
 	for rows.Next() {
 		var cid int
 		var name, colType string
@@ -149,11 +323,22 @@ func sqliteTableHasColumn(db *sql.DB, tableName, colName string) bool {
 		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(name), colName) {
-			return true
+		if clean := strings.ToLower(strings.TrimSpace(name)); clean != "" {
+			cols[clean] = true
 		}
 	}
-	return false
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return cols, nil
+}
+
+func sqliteTableHasColumn(db *sql.DB, tableName, colName string) bool {
+	cols, err := sqliteTableColumns(db, tableName)
+	if err != nil {
+		return false
+	}
+	return cols[strings.ToLower(strings.TrimSpace(colName))]
 }
 
 func openReadOnlySQLite(dbPath string) (*sql.DB, error) {

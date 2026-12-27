@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.62
+
+### 中文
+
+- **修复**：修复远程 AI Agent 模式下 Antigravity 会话列表混入大量隐藏的后台工作流与子代理任务的问题，列表与电脑端保持一致。
+- **修复**：修复 Antigravity 已归档会话仍显示在活跃列表中的问题，现可准确同步归档与取消归档状态及重命名标题，支持按活跃与已归档筛选查看。
+
+#### 技术细节
+
+- Antigravity 会话发现与归档注解同步（`internal/agentcli/{native_agy.go,native_agy_annotations.go,native_agy_pbtxt.go,native_agy_import.go,native_workspaces.go,history.go}`）：`scanAntigravityConversationDB` 经单次 fail-closed `sqliteTableColumns` 探测后过滤非空 `agent_name`、`parent_conversation_id`、`spawner_conversation_id`、文本/整数形态的 `non_top_level` 与 `NULL` 安全的 `NOT EXISTS (... conversation_parents)`，跨 `antigravity`/`antigravity-cli` 共享 `hiddenIDs` 防止旧镜像行回流，并以独立活跃/归档配额消除大库截断饿死；新增无依赖 `.pbtxt` 顶层词法解析器读取 `annotations/<id>.pbtxt` 中的 `archived`、`title` 与 `(seconds, nanos)` 归档时间戳，按 `archival_status_timestamp` → `modTime`（导入快照 `os.Chtimes` 保源时间）→ `last_user_view_time` 合并双库注解，统一目录/文件非符号链接与非重解析点校验及打开后 `os.SameFile`/64 KiB 超长拦截，并对落单 DeskPeer `agy` 历史记录补齐归档状态对齐。
+
+### English
+
+- **Fixed**: Filtered hidden background workflow and subagent conversations out of the Remote AI Agent Antigravity session list so it matches the desktop sidebar.
+- **Fixed**: Synced Antigravity archived, unarchived, and renamed conversation metadata so archived chats move out of Active and work cleanly with Active and Archived filters.
+
+#### Technical Details
+
+- Antigravity session filtering & annotation archive sync (`internal/agentcli/{native_agy.go,native_agy_annotations.go,native_agy_pbtxt.go,native_agy_import.go,native_workspaces.go,history.go}`): hardened `scanAntigravityConversationDB` with single-pass fail-closed `sqliteTableColumns` checks, filtering non-empty `agent_name`, `parent_conversation_id`, `spawner_conversation_id`, text/int `non_top_level`, and NULL-safe `NOT EXISTS` against `conversation_parents`, sharing `hiddenIDs` across `antigravity`/`antigravity-cli` DBs and tracking independent active/archived quotas to prevent starvation; added a zero-dependency top-level `.pbtxt` scanner for `annotations/<id>.pbtxt` (`archived`, sanitized `title`, `(seconds, nanos)` timestamps) with symmetric non-symlink/non-reparse validation, post-open `os.SameFile` + 64 KiB truncation guards, `ModTime`-preserving import snapshots, and direct DeskPeer-only history reconciliation.
+
 ## 0.1.61
 
 ### 中文

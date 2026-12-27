@@ -122,10 +122,19 @@ func EnsureAgyConversationImported(home, convID string) error {
 			_ = copyDirAtomicSafe(srcBrain, dstBrain, agyImportMaxBrainBytes, agyImportMaxBrainFiles)
 		}
 
-		srcAnn := filepath.Join(clientDir, "annotations", safeID+".pbtxt")
-		dstAnn := filepath.Join(cliDir, "annotations", safeID+".pbtxt")
-		if isRegularFileNoSymlink(srcAnn) && !pathExistsLstat(dstAnn) {
-			_ = copyFileAtomic(srcAnn, dstAnn, 0o600)
+		if srcAnnDir, ok := verifySafeDirChainUnderHome(home, ".gemini", "antigravity", "annotations"); ok {
+			srcAnn := filepath.Join(srcAnnDir, safeID+".pbtxt")
+			dstAnnDir := filepath.Join(cliDir, "annotations")
+			dstAnn := filepath.Join(dstAnnDir, safeID+".pbtxt")
+			if srcInfo, ok := lstatRegularNoReparse(srcAnn); ok &&
+				(!pathExistsLstat(dstAnnDir) || isDirNoSymlink(dstAnnDir)) &&
+				!pathExistsLstat(dstAnn) {
+				if err := copyFileAtomic(srcAnn, dstAnn, 0o600); err == nil {
+					// Preserve source mtime so the one-time CLI snapshot never spuriously
+					// outranks subsequent Desktop Client edits or unarchives.
+					_ = os.Chtimes(dstAnn, srcInfo.ModTime(), srcInfo.ModTime())
+				}
+			}
 		}
 	}
 	return nil

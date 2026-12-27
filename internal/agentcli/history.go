@@ -370,9 +370,6 @@ func listHistoryWithNativeFilteredForHome(
 				if item.AgentID == "" || item.ConversationID == "" {
 					continue
 				}
-				if !includeArchived && item.Archived {
-					continue
-				}
 				if filterAgent != "" && item.AgentID != filterAgent {
 					continue
 				}
@@ -401,13 +398,15 @@ func listHistoryWithNativeFilteredForHome(
 		}
 	}
 
-	nativeLimit := max(limit*3, MaxCatalogHistoryItems*2)
+	nativeLimit := max(limit*4, MaxCatalogHistoryItems*4)
 	nativeItems := DiscoverNativeSessions(home, policy, filterAgent, nativeLimit)
+	seenNative := make(map[string]bool, len(nativeItems))
 	for _, item := range nativeItems {
 		if !matchesCwd(item.Cwd) {
 			continue
 		}
 		k := item.AgentID + "\x00" + item.ConversationID
+		seenNative[k] = true
 		if prev, exists := merged[k]; exists {
 			// Keep DeskPeer attribution while adopting newer timestamp, real native title, or native CLI/Client origin.
 			if item.UpdatedAt > prev.UpdatedAt {
@@ -426,6 +425,32 @@ func listHistoryWithNativeFilteredForHome(
 		item.Source = HistorySourceNative
 		item.Origin = normalizeHistoryOrigin(item.Origin, HistoryOriginCLI)
 		merged[k] = item
+	}
+
+	// Reconcile DeskPeer-only Antigravity entries (e.g. older than nativeLimit)
+	// directly against local annotations/*.pbtxt so archive/unarchive state never goes stale.
+	if strings.TrimSpace(home) != "" {
+		var agyOnlyKeys []string
+		for k, item := range merged {
+			if item.AgentID == KindAgy && !seenNative[k] {
+				agyOnlyKeys = append(agyOnlyKeys, k)
+			}
+		}
+		if len(agyOnlyKeys) > 0 {
+			_ = withConsoleUserImpersonation(func() error {
+				for _, k := range agyOnlyKeys {
+					item := merged[k]
+					if ann := readAntigravityAnnotation(home, item.ConversationID); ann.found {
+						item.Archived = ann.archived
+						if ann.title != "" {
+							item.Title = ann.title
+						}
+						merged[k] = item
+					}
+				}
+				return nil
+			})
+		}
 	}
 
 	if len(merged) == 0 {
