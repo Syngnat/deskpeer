@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.63
+
+### 中文
+
+- **新增**：内置 MCP 服务全面升级，新增宿主机本地文字识别、差异省流量截屏与智能等待，让外部 AI 更省算力且无需盲等。
+- **新增**：支持将远端应用窗口隔屏移动至虚拟显示器，并新增不抢占物理鼠标焦点的后台语义控件操作与持久化交互式终端。
+- **新增**：扩展远程文件套件（详情校验、递归搜索、移动重命名、原地文本替换与回收站安全删除）及多机异步并发后台任务编排。
+- **新增**：新增宿主机 Android 设备桥接控制，外部 AI 可直接查看并操作连接在远端电脑上的测试手机与模拟器。
+- **安全**：桌面端设置新增应用级安全围栏（默认拦截密码管理器、聊天与钱包类敏感应用，支持切换严格白名单）及本地 AI 操作审计时间线。
+
+#### 技术细节
+
+- DeskPeer MCP + Skill P2+ 全栈升级与三视角零偏见 CR 加固（`internal/protocol/{datachannel.go,uiauto.go}`、`android/.../ProtocolModels.kt`、`ios/.../ProtocolModels.swift`、`internal/ocr/*`、`internal/uiauto/uiauto_actions*`、`internal/mobilebridge/adb.go`、`internal/filetransfer/{fs_protocol.go,fs_extended.go,fs_trash_*}`、`internal/hostsession/{mcp_guardrails.go,mcp_audit.go}`、`internal/agentapp/{main.go,control_p2.go,control_screenshot.go,control_uiauto.go,files_fs.go}`、`internal/mcpsrv/{server.go,types.go,sessions.go,sessions_ops.go,sessions_power.go,sessions_p2.go,shell_pty.go,jobs.go,prompts.go,tools_schema.go,tools_exec.go,skill_deskpeer.md}`、`skills/deskpeer/SKILL.md`、`cmd/deskpeer/{uibridge/mcp_settings_state.go,settings_mcp.go,settings_mcp_guardrails*.go,settings_mcp_view.go,ui_n4/settings/panels_mcp_*,i18n.go}`、`README.md`、`README.zh-CN.md`）：新增 20 个 MCP 工具（总计 49 工具）、4 个实时资源（`deskpeer://audit`、`guardrails`、`jobs`、`windows`）与 4 套内置 Prompt 剧本；实现三端零 CGO 原生 OCR（WinRT OCR / Apple Vision / Tesseract）、`diff_only` 0 视觉 Token / 1:1 裁剪坐标对齐与 `wait_for`（含超时不误报回归）；实现 Windows（Win32 + UIA 回退、`GetAncestor` 窗口归属校验、`runtime.KeepAlive`、自动复选框单次切换）/ macOS（AXUIElement + PID 归属校验）/ Linux（`atspi:` 路径树与操作 + 密码脱敏）后台移窗与语义 UI 操控；补齐持久化 256 KiB 滚动缓存 PTY 状态机与 `RequestID` 隔离、跨平台祖先软链拒绝与无静默永久降级的回收站安全删除、`fitMobileActionControlMessage` 48 KiB 外层 SCTP 帧裁剪、ADB 参数正则防注入与 `LocalSystem` / `SanitizeChildEnv` 加固、桌面端 12T/N4 浅深双主题围栏与审计 UI（含真实点击测试），以及双语 README 与四张架构图更新。
+
+### English
+
+- **New**: Upgraded the built-in MCP server with native host OCR, token-saving diff screenshots, and smart waiting so external AI assistants work faster without blind polling.
+- **New**: Added window routing onto virtual or secondary displays, background semantic UI control actions that do not steal the physical cursor, and persistent interactive PTY shells.
+- **New**: Added extended remote file tools (metadata with checksums, recursive search, move, atomic text patching, and trash-safe deletion) plus parallel multi-machine async jobs.
+- **New**: Added a host Android device bridge so external AI tools can inspect screens, redacted UI trees, and control phones or emulators attached to a remote computer.
+- **Security**: Added editable AI app guardrails (default sensitive-app blacklist plus strict whitelist mode) and a local AI action audit timeline in Desktop Settings.
+
+#### Technical Details
+
+- DeskPeer MCP + Skill P2+ full-stack upgrade & 3-angle zero-bias CR hardening (`internal/protocol/{datachannel.go,uiauto.go}`, `android/.../ProtocolModels.kt`, `ios/.../ProtocolModels.swift`, `internal/ocr/*`, `internal/uiauto/uiauto_actions*`, `internal/mobilebridge/adb.go`, `internal/filetransfer/{fs_protocol.go,fs_extended.go,fs_trash_*}`, `internal/hostsession/{mcp_guardrails.go,mcp_audit.go}`, `internal/agentapp/{main.go,control_p2.go,control_screenshot.go,control_uiauto.go,files_fs.go}`, `internal/mcpsrv/{server.go,types.go,sessions.go,sessions_ops.go,sessions_power.go,sessions_p2.go,shell_pty.go,jobs.go,prompts.go,tools_schema.go,tools_exec.go,skill_deskpeer.md}`, `skills/deskpeer/SKILL.md`, `cmd/deskpeer/{uibridge/mcp_settings_state.go,settings_mcp.go,settings_mcp_guardrails*.go,settings_mcp_view.go,ui_n4/settings/panels_mcp_*,i18n.go}`, `README.md`, `README.zh-CN.md`): added 20 MCP tools (49 total), 4 live MCP resources (`deskpeer://audit`, `guardrails`, `jobs`, `windows`), and 4 workflow prompts; implemented zero-CGO native OCR (WinRT OCR / Apple Vision / Tesseract), `diff_only` zero-vision-token snapshots with strict 1:1 crop math, and `wait_for` with timeout regression guards; added Windows (Win32 + UIA fallback, `GetAncestor` containment, `runtime.KeepAlive`, auto-checkbox single-toggle), macOS (AXUIElement + PID containment), and Linux (`atspi:` path tree + action + password redaction) background window routing and semantic UI actions; hardened persistent PTY (`RequestID` matching, `termExecMu` serialization, single-side resize), symlink-chain rejection and non-silent trash delete (`EXDEV` safe cross-device copy), 48 KiB outer SCTP framing (`fitMobileActionControlMessage`), strict ADB injection regex + `LocalSystem`/`SanitizeChildEnv` guards, Desktop 12T/N4 guardrails & audit UI with real `ui.Tester.Click` tests, and bilingual READMEs with 4 architecture illustrations.
+
 ## 0.1.62
 
 ### 中文
