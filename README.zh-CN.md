@@ -200,7 +200,11 @@ tools/                  精简 FFmpeg 构建脚本、Token 生成器与 verify-l
 
 - **部署与运维**：[自部署与自建中继指南（路线 A/B/C）](docs/self-hosting.md) · [Docker 部署说明](deploy/docker/README.zh-CN.md) · [无桌面 Linux Agent 指南](docs/agent.md)
 - **架构与平台**：[系统架构设计](docs/architecture.md) · [子系统索引](docs/subsystems/README.md) · [Android 说明](docs/android.md) · [macOS / Linux 说明](docs/platforms.md) · [当前实现与验收状态](docs/implementation-status.md)
-- **工程与发版**：[发布与应用内更新](docs/release.md) · [变更验收标准](docs/code-standards.md) · [工程规范](AGENTS.md) · [错题本（LESSONS）](LESSONS.md) · [第三方组件声明](THIRD_PARTY_NOTICES.md)
+- **工程与发版**：[发布与应用内更新](docs/release.md) · [代码签名政策](CODE-SIGNING-POLICY.md) · [变更验收标准](docs/code-standards.md) · [工程规范](AGENTS.md) · [错题本（LESSONS）](LESSONS.md) · [第三方组件声明](THIRD_PARTY_NOTICES.md)
+
+## 代码签名政策
+
+Windows 官方发布版本的代码签名申请并遵循 [SignPath.io](https://signpath.io/) 免费开源代码签名服务与 [SignPath Foundation](https://signpath.org/) 证书规范（Free code signing provided by SignPath.io, certificate by SignPath Foundation）。签名产物范围、GitHub Actions 构建溯源、团队审批角色与隐私说明详见 [CODE-SIGNING-POLICY.md](CODE-SIGNING-POLICY.md)。
 
 ## 许可证
 

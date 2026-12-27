@@ -197,7 +197,11 @@ tools/                  Minimal FFmpeg build scripts, token generator, verify-lo
 
 - **Deployment & Ops**: [Self-Hosting & Custom Relay Guide (Routes A/B/C)](docs/self-hosting.en.md) · [Docker Deployment](deploy/docker/README.md) · [Headless Linux Agent Guide](docs/agent.en.md)
 - **Architecture & Platforms**: [Architecture](docs/architecture.md) · [Subsystems Index](docs/subsystems/README.md) · [Android](docs/android.md) · [macOS & Linux](docs/platforms.md) · [Implementation Status](docs/implementation-status.md)
-- **Engineering & Releases**: [Release & Updates](docs/release.md) · [Code Standards](docs/code-standards.md) · [Agent Rules](AGENTS.md) · [Lessons Ledger](LESSONS.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)
+- **Engineering & Releases**: [Release & Updates](docs/release.md) · [Code Signing Policy](CODE-SIGNING-POLICY.md) · [Code Standards](docs/code-standards.md) · [Agent Rules](AGENTS.md) · [Lessons Ledger](LESSONS.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See [CODE-SIGNING-POLICY.md](CODE-SIGNING-POLICY.md) for the list of signed Windows artifacts, build provenance, team roles, and privacy policy.
 
 ## License
 
