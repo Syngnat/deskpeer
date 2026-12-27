@@ -113,6 +113,8 @@ type agentRunOutcome struct {
 type mcpSession struct {
 	id             string
 	device         client.Device
+	dialCode       string
+	guestMode      bool
 	kind           string
 	viewOnly       bool
 	privacyCurtain bool
@@ -230,6 +232,9 @@ func NewLiveBackend(cfg ServerConfig, idleTimeout time.Duration) *LiveBackend {
 		id = strings.TrimSpace(id)
 		if id != "" {
 			allow[strings.ToLower(id)] = true
+			if norm := strings.ToLower(normalizeDeviceCodeKey(id)); norm != "" {
+				allow[norm] = true
+			}
 		}
 	}
 	b := &LiveBackend{
@@ -292,12 +297,7 @@ func (b *LiveBackend) reapIdleLoop() {
 }
 
 func (b *LiveBackend) deviceAllowed(dev client.Device) bool {
-	if len(b.allowDevices) == 0 {
-		return true
-	}
-	return b.allowDevices[strings.ToLower(dev.ID)] ||
-		b.allowDevices[strings.ToLower(dev.Name)] ||
-		(dev.DeviceCode != "" && b.allowDevices[strings.ToLower(dev.DeviceCode)])
+	return b.deviceAllowedWithCode(dev, "", false)
 }
 
 func (b *LiveBackend) ListDevices(ctx context.Context, onlineOnly bool, query string) ([]DeviceSummary, error) {
@@ -425,13 +425,13 @@ func (b *LiveBackend) resolveTargetDevice(ctx context.Context, deviceID, deviceN
 		return client.Device{}, errors.New("either device_id or device_name is required")
 	}
 	if idKey != "" {
-		normCode := strings.ReplaceAll(strings.ToUpper(idKey), "-", "")
+		normCode := normalizeDeviceCodeKey(idKey)
 		for _, d := range devices {
-			if d.ID == idKey || (d.DeviceCode != "" && strings.ReplaceAll(strings.ToUpper(d.DeviceCode), "-", "") == normCode) {
+			if d.ID == idKey || (d.DeviceCode != "" && normalizeDeviceCodeKey(d.DeviceCode) == normCode) {
 				return d, nil
 			}
 		}
-		return client.Device{}, fmt.Errorf("device %q not found", idKey)
+		return client.Device{}, deviceNotFoundError{key: idKey, kind: "id"}
 	}
 	var exact []client.Device
 	var partial []client.Device
@@ -458,26 +458,28 @@ func (b *LiveBackend) resolveTargetDevice(ctx context.Context, deviceID, deviceN
 	if len(partial) > 1 {
 		return client.Device{}, fmt.Errorf("ambiguous device_name %q matched %d devices; specify device_id", nameKey, len(partial))
 	}
-	return client.Device{}, fmt.Errorf("no device matching %q found", nameKey)
+	return client.Device{}, deviceNotFoundError{key: nameKey, kind: "name"}
 }
 
 func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectResponse, error) {
 	if b.connectFn != nil {
 		return b.connectFn(ctx, req)
 	}
-	user, err := b.auth.EnsureAuthenticated(ctx)
+	target, err := b.resolveConnectTarget(ctx, req)
 	if err != nil {
 		return ConnectResponse{}, err
 	}
-	localID, id, err := b.auth.EnsureControllerDevice(ctx)
-	if err != nil {
-		return ConnectResponse{}, err
+	if target.guestMode && target.signalClient != nil {
+		defer target.signalClient.SetTokens("", "")
 	}
-	dev, err := b.resolveTargetDevice(ctx, req.DeviceID, req.DeviceName)
-	if err != nil {
-		return ConnectResponse{}, err
-	}
-	if !b.deviceAllowed(dev) {
+	dev := target.device
+	localID := target.localID
+	id := target.identity
+	sigClient := target.signalClient
+	if !b.deviceAllowedWithCode(dev, target.dialCode, target.guestMode) {
+		if target.guestMode {
+			return ConnectResponse{}, fmt.Errorf("remote code %q is blocked by --allow-devices policy", target.dialCode)
+		}
 		return ConnectResponse{}, fmt.Errorf("device %q (%s) is blocked by --allow-devices policy", dev.Name, dev.ID)
 	}
 	if !b.cfg.AllowSelf {
@@ -486,20 +488,27 @@ func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 		}
 	}
 	if !dev.Online {
+		if target.guestMode {
+			return ConnectResponse{}, fmt.Errorf("device %q (%s) is offline", dev.Name, dev.ID)
+		}
 		return ConnectResponse{}, fmt.Errorf("device %q (%s) is offline; call deskpeer_wake_device first if it supports Wake-on-LAN", dev.Name, dev.ID)
 	}
 
 	mcpKind, wireKind := normalizeMCPSessionKind(req.Kind)
 	timeout := time.Duration(req.TimeoutSec) * time.Second
 	if timeout <= 0 {
-		timeout = 35 * time.Second
+		if (target.guestMode || (dev.IsExternal() && !dev.IsTrustedExternal())) && unattended.NormalizePIN(req.PIN) == "" {
+			timeout = defaultAttendedTimeout
+		} else {
+			timeout = 35 * time.Second
+		}
 	} else if timeout > 120*time.Second {
 		timeout = 120 * time.Second
 	}
 	dialCtx, dialCancel := context.WithTimeout(ctx, timeout)
 	defer dialCancel()
 
-	creds, err := b.auth.Client().ICE(dialCtx)
+	creds, err := sigClient.ICE(dialCtx)
 	if err != nil {
 		return ConnectResponse{}, fmt.Errorf("fetch ICE credentials: %w", err)
 	}
@@ -511,7 +520,7 @@ func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 		localNAT = natprobe.Default().WaitOrCached(dialCtx, creds.URLs, 1000*time.Millisecond)
 	}
 
-	ws, err := b.auth.Client().DialSignal(dialCtx)
+	ws, err := sigClient.DialSignal(dialCtx)
 	if err != nil {
 		return ConnectResponse{}, fmt.Errorf("dial signaling: %w", err)
 	}
@@ -565,6 +574,8 @@ func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 	s := &mcpSession{
 		id:             protocol.NewID(),
 		device:         dev,
+		dialCode:       target.dialCode,
+		guestMode:      target.guestMode,
 		kind:           mcpKind,
 		viewOnly:       viewOnly,
 		privacyCurtain: !viewOnly && req.PrivacyCurtain,
@@ -631,7 +642,7 @@ func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 		RequestedPermissions: &perms,
 		ControllerName:       hostName,
 		ControllerOS:         runtime.GOOS,
-		ControllerEmail:      user.Email,
+		ControllerEmail:      target.controllerEmail,
 		InitialCwd:           strings.TrimSpace(req.InitialCwd),
 		Transport:            protocol.SessionTransportP2P,
 	}
@@ -642,11 +653,15 @@ func (b *LiveBackend) Connect(ctx context.Context, req ConnectRequest) (ConnectR
 		reqPayload.NATType = localNAT.Type
 		reqPayload.NATPortStep = localNAT.PortStep
 	}
-	trusted := !dev.IsExternal() || dev.IsTrustedExternal()
+	trusted := !target.guestMode && (!dev.IsExternal() || dev.IsTrustedExternal())
 	if trusted {
 		reqPayload.Mode = protocol.SessionModeTrusted
 	}
 	if pin := unattended.NormalizePIN(req.PIN); pin != "" {
+		if target.guestMode && !target.allowUnattended {
+			s.close()
+			return ConnectResponse{}, errors.New("that is a temporary guest code and does not support unattended PIN; use the target's permanent 9-digit device code or omit pin for manual approval")
+		}
 		if err := unattended.ValidatePIN(pin); err != nil {
 			s.close()
 			return ConnectResponse{}, fmt.Errorf("invalid unattended PIN: %w", err)
@@ -1501,6 +1516,9 @@ func (s *mcpSession) handleTerminalMessage(data []byte) {
 		}
 		if msg.Rows > 0 {
 			s.termRows = msg.Rows
+		}
+		if msg.Shells != nil {
+			s.termShells = append([]protocol.ShellProfile(nil), msg.Shells...)
 		}
 		if strings.TrimSpace(msg.ShellID) != "" {
 			s.termActiveShell = strings.TrimSpace(msg.ShellID)

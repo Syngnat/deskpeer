@@ -5,7 +5,6 @@ package ocr
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"fmt"
 	"image"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf16"
 
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/terminal"
@@ -108,16 +106,6 @@ try {
 }
 `
 
-func encodePowerShellUTF16LE(script string) string {
-	u16 := utf16.Encode([]rune(script))
-	raw := make([]byte, len(u16)*2)
-	for i, v := range u16 {
-		raw[i*2] = byte(v)
-		raw[i*2+1] = byte(v >> 8)
-	}
-	return base64.StdEncoding.EncodeToString(raw)
-}
-
 func windowsPowerShellBinary() string {
 	root := strings.TrimSpace(os.Getenv("SystemRoot"))
 	if root == "" {
@@ -128,6 +116,20 @@ func windowsPowerShellBinary() string {
 		return cand
 	}
 	return `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`
+}
+
+func wrapPowerShellStdinScript(script string) string {
+	var b strings.Builder
+	b.WriteString("& {\n")
+	for _, rawLine := range strings.Split(strings.ReplaceAll(script, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(rawLine) == "" {
+			continue
+		}
+		b.WriteString(rawLine)
+		b.WriteByte('\n')
+	}
+	b.WriteString("}\n\n")
+	return b.String()
 }
 
 func recognizeImageOS(parent context.Context, img image.Image, opts Options) ([]protocol.OCRTextBlock, error) {
@@ -144,11 +146,11 @@ func recognizeImageOS(parent context.Context, img image.Image, opts Options) ([]
 	defer cancel()
 
 	// Windows WinRT OCR relies on .NET Framework's System.Runtime.WindowsRuntime in Windows PowerShell 5.1.
+	// Wrap the readable script into a single blank-line-free & { ... } block over stdin -Command -
+	// so $ErrorActionPreference = 'Stop' and exit halt atomically without base64 or dynamic ScriptBlock creation.
 	psBin := windowsPowerShellBinary()
-	cmd := exec.CommandContext(ctx, psBin,
-		"-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-		"-EncodedCommand", encodePowerShellUTF16LE(winrtOCRScript),
-	)
+	cmd := exec.CommandContext(ctx, psBin, "-NoProfile", "-NonInteractive", "-Command", "-")
+	cmd.Stdin = strings.NewReader(wrapPowerShellStdinScript(winrtOCRScript))
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.Env = append(terminal.SanitizeChildEnv(os.Environ()),
 		"OCR_IMAGE_PATH="+tmpPath,

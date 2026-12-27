@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -103,6 +104,7 @@ func TestBuildWindowsHelpersEmbedsPEResources(t *testing.T) {
 	workspace := t.TempDir()
 	for _, dir := range []string{
 		filepath.Join(workspace, "resources"),
+		filepath.Join(workspace, "cmd", "deskpeer"),
 		filepath.Join(workspace, "cmd", "deskpeer-agent"),
 		filepath.Join(workspace, "cmd", "deskpeer-service"),
 	} {
@@ -120,6 +122,9 @@ func TestBuildWindowsHelpersEmbedsPEResources(t *testing.T) {
 		t.Fatal(err)
 	}
 	const stubMain = "package main\n\nfunc main() {}\n"
+	if err := os.WriteFile(filepath.Join(workspace, "cmd", "deskpeer", "main.go"), []byte(stubMain), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(workspace, "cmd", "deskpeer-agent", "main.go"), []byte(stubMain), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -169,6 +174,26 @@ func TestBuildWindowsHelpersEmbedsPEResources(t *testing.T) {
 
 			verifyLinkedPE(t, filepath.Join("resources", "windows-"+tc.arch, "deskpeer-agent.exe"), tc.machine, cfg, wantVersionParts, agentWinresSpec(cfg))
 			verifyLinkedPE(t, filepath.Join("resources", "windows-"+tc.arch, "deskpeer-service.exe"), tc.machine, cfg, wantVersionParts, serviceWinresSpec(cfg))
+
+			if err := writeDesktopWindowsResources([]buildTarget{{goos: "windows", goarch: tc.arch}}); err != nil {
+				t.Fatalf("writeDesktopWindowsResources(%s): %v", tc.arch, err)
+			}
+			desktopOut := filepath.Join("build", "windows-"+tc.arch, "DeskPeer.exe")
+			if err := os.MkdirAll(filepath.Dir(desktopOut), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -H=windowsgui -s=false -w=false", "-o", desktopOut, "./cmd/deskpeer")
+			cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+tc.arch, "CGO_ENABLED=0")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("build stub DeskPeer.exe (%s): %v\n%s", tc.arch, err, string(out))
+			}
+			if err := cleanDesktopWindowsResources(); err != nil {
+				t.Fatalf("cleanDesktopWindowsResources: %v", err)
+			}
+			if leftovers, err := filepath.Glob(filepath.Join("cmd", "deskpeer", "*.syso")); err != nil || len(leftovers) != 0 {
+				t.Fatalf("cmd/deskpeer left behind .syso files: %v (err=%v)", leftovers, err)
+			}
+			verifyLinkedPE(t, desktopOut, tc.machine, cfg, wantVersionParts, desktopWinresSpec(cfg))
 		})
 	}
 }
@@ -296,6 +321,27 @@ func verifyLinkedPE(t *testing.T, exePath string, wantMachine uint16, cfg buildC
 		if !strings.Contains(manifestText, needle) {
 			t.Fatalf("%s RT_MANIFEST missing %q:\n%s", exePath, needle, manifestText)
 		}
+	}
+
+	if spec.MyGoIdentifier != "" {
+		for _, langKey := range []string{"040904b0", "080404b0"} {
+			if got := tables[langKey]["MyGoIdentifier"]; got != spec.MyGoIdentifier {
+				t.Fatalf("%s [%s] MyGoIdentifier = %q, want %q", exePath, langKey, got, spec.MyGoIdentifier)
+			}
+		}
+	}
+	if spec.IncludeCommonControls && !strings.Contains(manifestText, "Microsoft.Windows.Common-Controls") {
+		t.Fatalf("%s RT_MANIFEST missing Microsoft.Windows.Common-Controls:\n%s", exePath, manifestText)
+	}
+	hasDebugInfo := false
+	for _, sec := range f.Sections {
+		if sec.Name == ".zdebug_info" || sec.Name == ".debug_info" {
+			hasDebugInfo = true
+			break
+		}
+	}
+	if !hasDebugInfo || len(f.Symbols) == 0 {
+		t.Fatalf("%s missing unstripped symbols/DWARF (symbols=%d hasDebugInfo=%v; Windows binaries must retain symbols/DWARF to reduce AV false positives)", exePath, len(f.Symbols), hasDebugInfo)
 	}
 
 	// 3. Verify RT_GROUP_ICON + every RT_ICON PNG frame

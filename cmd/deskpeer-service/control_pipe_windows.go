@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -368,19 +367,6 @@ func executeSession0LockConsole(cfg serviceConfig, logger *slog.Logger) (string,
 							errs = append(errs, "agent-helper exited 0 but session stayed unlocked")
 						}
 					}
-				}
-				sysDir, err := windows.GetSystemDirectory()
-				if err != nil || sysDir == "" {
-					sysDir = `C:\Windows\System32`
-				}
-				rundll := filepath.Join(sysDir, "rundll32.exe")
-				if err := launchSession0UserLockHelper(primary, env, rundll, `"`+rundll+`" user32.dll,LockWorkStation`); err != nil {
-					errs = append(errs, fmt.Sprintf("rundll32: %v", err))
-				} else if waitConsoleSessionLocked(sessionID, 1500*time.Millisecond) {
-					logger.Info("Session 0 locked console via rundll32 LockWorkStation", "session", sessionID)
-					return "rundll32_lock", nil
-				} else {
-					errs = append(errs, "rundll32 exited 0 but session stayed unlocked")
 				}
 			} else {
 				errs = append(errs, fmt.Sprintf("CreateEnvironmentBlock: %v", envErr))

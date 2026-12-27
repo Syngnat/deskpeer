@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"syngnat.top/deskpeer/internal/vdd"
+	"syngnat.top/deskpeer/internal/vdd/vddsetup"
 )
 
 func installVDD(args []string) error {
@@ -23,11 +24,11 @@ func installVDD(args []string) error {
 			return fmt.Errorf("unknown vdd-install argument %q", args[i])
 		}
 	}
-	trustedDir, err := vdd.ValidateTrustedDriverDir(dir)
+	trustedDir, err := vddsetup.ValidateTrustedDriverDir(dir)
 	if err != nil {
 		return err
 	}
-	if err := vdd.InstallDriver(trustedDir); err != nil {
+	if err := vddsetup.InstallDriver(trustedDir); err != nil {
 		return err
 	}
 	fmt.Println("DeskPeer Virtual Display Driver installed")
@@ -35,7 +36,7 @@ func installVDD(args []string) error {
 }
 
 func uninstallVDD() error {
-	if err := vdd.UninstallDriver(); err != nil {
+	if err := vddsetup.UninstallDriver(); err != nil {
 		return err
 	}
 	fmt.Println("DeskPeer Virtual Display Driver removed")

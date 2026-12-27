@@ -374,4 +374,100 @@ class TerminalSessionControllerTest {
         assertFalse(controller.state.value.ready)
         assertFalse(controller.sendText("after-close\r"))
     }
+
+    @Test fun desktopSessionDoesNotPromoteToHeadlessOnUnsolicitedShellsFrame() {
+        val controller = TerminalSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { true },
+            postDelayedMain = { _, block -> block() },
+        )
+
+        // Receiving unsolicited `shells` catalog on a desktop session must NOT flip ready or promote to headless mode.
+        controller.handleRawMessage(
+            encode(
+                TerminalMessage(
+                    type = Wire.TERMINAL_MSG_SHELLS,
+                    shells = listOf(pwsh, cmd),
+                    defaultShell = "pwsh",
+                    canManageShells = true,
+                ),
+            ),
+        )
+        assertFalse(controller.state.value.ready)
+        assertTrue(controller.state.value.lines.isEmpty())
+        assertFalse(
+            shouldPromoteDesktopToHeadlessOnTerminalState(
+                shellMode = false,
+                agentMode = false,
+                filesMode = false,
+                state = controller.state.value,
+            ),
+        )
+
+        // An actual active PTY `ready` frame still allows legacy headless promotion when not in shell/agent/files mode.
+        controller.handleRawMessage(
+            encode(TerminalMessage(type = Wire.TERMINAL_MSG_READY, shell = "/bin/bash", cols = 80, rows = 24)),
+        )
+        assertTrue(
+            shouldPromoteDesktopToHeadlessOnTerminalState(
+                shellMode = false,
+                agentMode = false,
+                filesMode = false,
+                state = controller.state.value,
+            ),
+        )
+        assertFalse(
+            shouldPromoteDesktopToHeadlessOnTerminalState(
+                shellMode = true,
+                agentMode = false,
+                filesMode = false,
+                state = controller.state.value,
+            ),
+        )
+        assertFalse(
+            shouldPromoteDesktopToHeadlessOnTerminalState(
+                shellMode = false,
+                agentMode = true,
+                filesMode = false,
+                state = controller.state.value,
+            ),
+        )
+        assertFalse(
+            shouldPromoteDesktopToHeadlessOnTerminalState(
+                shellMode = false,
+                agentMode = false,
+                filesMode = true,
+                state = controller.state.value,
+            ),
+        )
+
+        // Non-empty terminal output lines without ready=true still promote desktop sessions,
+        // while keeping dedicated shell/agent/files modes isolated.
+        val outputOnlyState = TerminalSessionState(ready = false, lines = listOf("user@host:~$ "))
+        assertTrue(
+            shouldPromoteDesktopToHeadlessOnTerminalState(
+                shellMode = false,
+                agentMode = false,
+                filesMode = false,
+                state = outputOnlyState,
+            ),
+        )
+        assertFalse(
+            shouldPromoteDesktopToHeadlessOnTerminalState(
+                shellMode = false,
+                agentMode = true,
+                filesMode = false,
+                state = outputOnlyState,
+            ),
+        )
+        assertFalse(
+            shouldPromoteDesktopToHeadlessOnTerminalState(
+                shellMode = false,
+                agentMode = false,
+                filesMode = true,
+                state = outputOnlyState,
+            ),
+        )
+    }
 }

@@ -351,9 +351,21 @@ jobs:
           $sha = ((Get-Content -LiteralPath ($zip + '.sha256') -TotalCount 1).Trim().Split()[0])
           $vddZip = Join-Path $env:RUNNER_TEMP 'windows-vdd\deskpeer-vdd-win64.zip'
           $vddSha = ((Get-Content -LiteralPath ($vddZip + '.sha256') -TotalCount 1).Trim().Split()[0])
-          go run ./cmd/deskpeer-buildprep -targets windows/amd64,windows/arm64 -windows-ffmpeg-archive $zip -windows-ffmpeg-sha256 $sha -windows-vdd-archive $vddZip -windows-vdd-sha256 $vddSha
+          go run ./cmd/deskpeer-buildprep -targets windows/amd64,windows/arm64 -desktop-winres -windows-ffmpeg-archive $zip -windows-ffmpeg-sha256 $sha -windows-vdd-archive $vddZip -windows-vdd-sha256 $vddSha
       - name: Build signed Windows assets
-        run: go tool mygo build -platform windows/amd64,windows/arm64 -skip-build-command
+        shell: pwsh
+        env:
+          # Override mygo's default -s -w on Windows so DeskPeer.exe retains its
+          # Go symbol table and DWARF sections, reducing stripped-Go antivirus
+          # heuristic false positives (matching deskpeer-service.exe).
+          MYGO_LDFLAGS: "-s=false -w=false"
+        run: |
+          try {
+            go tool mygo build -platform windows/amd64,windows/arm64 -skip-build-command
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            go run ./cmd/deskpeer-buildprep -clean-desktop-winres
+          }
       - name: Verify Windows architecture payloads
         shell: bash
         env:
@@ -448,6 +460,30 @@ jobs:
               }
               Write-Host "PE OK [$arch] $($item.File): Product=$($vi.ProductName) Company=$($vi.CompanyName) Version=$($vi.FileVersion) Desc=$($vi.FileDescription)"
             }
+
+            $desktopPath = Join-Path "build/windows-$arch" 'DeskPeer.exe'
+            $rawBytes = [System.IO.File]::ReadAllBytes($desktopPath)
+            $ascii = [System.Text.Encoding]::ASCII.GetString($rawBytes)
+            foreach ($need in @('level="asInvoker"', 'Microsoft.Windows.Common-Controls', '.zdebug_info')) {
+              if (-not $ascii.Contains($need)) {
+                throw "$desktopPath missing required PE hygiene marker: $need"
+              }
+            }
+            foreach ($forbidden in @('-EncodedCommand', 'rundll32.exe', 'CertAddEncodedCertificateToStore', 'pnputil.exe', 'SeTcbPrivilege', 'internal/vdd/vddsetup')) {
+              if ($ascii.Contains($forbidden)) {
+                throw "$desktopPath contains forbidden AV-trigger string: $forbidden"
+              }
+            }
+            $nmOut = (& go tool nm $desktopPath | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $nmOut.Length -lt 1024) {
+              throw "$desktopPath missing non-empty Go symbol table (go tool nm failed)"
+            }
+            foreach ($badSym in @('procReadProcessMem', 'ReadProcessMemory', 'internal/vdd/vddsetup', 'CertAddEncoded')) {
+              if ($nmOut.Contains($badSym)) {
+                throw "$desktopPath links forbidden symbol: $badSym"
+              }
+            }
+            Write-Host "AV Hygiene OK [$arch] DeskPeer.exe: asInvoker + Common-Controls + unstripped DWARF/symbols + zero forbidden LOLBin/cert/memory markers"
           }
       - name: Upload Windows update assets to updates repository
         shell: bash

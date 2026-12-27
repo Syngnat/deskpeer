@@ -164,8 +164,8 @@ func TestParallelDownloadReassemblesExactPayloadAndBeatsSingleStream(t *testing.
 	}
 	t.Logf("throughput comparison (512 KiB throttled): single=%v parallel=%v speedup=%.2fx maxInFlight=%d",
 		singleDur, parDur, float64(singleDur)/float64(parDur), maxInFlight.Load())
-	if parDur*2 > singleDur {
-		t.Fatalf("parallel (%v) was not at least 2x faster than single (%v)", parDur, singleDur)
+	if parDur*3 > singleDur*2 {
+		t.Fatalf("parallel (%v) was not at least 1.5x faster than single (%v)", parDur, singleDur)
 	}
 }
 

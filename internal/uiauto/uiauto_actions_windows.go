@@ -5,7 +5,6 @@ package uiauto
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +16,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -406,16 +404,6 @@ switch ($action) {
 } | ConvertTo-Json -Compress
 `
 
-func encodeUIAUTF16LE(script string) string {
-	u16 := utf16.Encode([]rune(script))
-	raw := make([]byte, len(u16)*2)
-	for i, v := range u16 {
-		raw[i*2] = byte(v)
-		raw[i*2+1] = byte(v >> 8)
-	}
-	return base64.StdEncoding.EncodeToString(raw)
-}
-
 func windowsUIAHostPowerShell() string {
 	root := strings.TrimSpace(os.Getenv("SystemRoot"))
 	if root == "" {
@@ -426,6 +414,20 @@ func windowsUIAHostPowerShell() string {
 		return cand
 	}
 	return `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`
+}
+
+func wrapPowerShellStdinScript(script string) string {
+	var b strings.Builder
+	b.WriteString("& {\n")
+	for _, rawLine := range strings.Split(strings.ReplaceAll(script, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(rawLine) == "" {
+			continue
+		}
+		b.WriteString(rawLine)
+		b.WriteByte('\n')
+	}
+	b.WriteString("}\n\n")
+	return b.String()
 }
 
 func performWindowsUIAAction(parent context.Context, opts ActionOptions) (protocol.UIActionResult, error) {
@@ -443,10 +445,8 @@ func performWindowsUIAAction(parent context.Context, opts ActionOptions) (protoc
 	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, windowsUIAHostPowerShell(),
-		"-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-		"-EncodedCommand", encodeUIAUTF16LE(winUIAActionScript),
-	)
+	cmd := exec.CommandContext(ctx, windowsUIAHostPowerShell(), "-NoProfile", "-NonInteractive", "-Command", "-")
+	cmd.Stdin = strings.NewReader(wrapPowerShellStdinScript(winUIAActionScript))
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.Env = append(terminal.SanitizeChildEnv(os.Environ()),
 		"UIA_WIN_HWND="+winHWND,
@@ -557,10 +557,8 @@ func inspectWindowsUIAFallback(parent context.Context, winHWNDHex string, opts T
 	if opts.InteractiveOnly {
 		inter = "1"
 	}
-	cmd := exec.CommandContext(ctx, windowsUIAHostPowerShell(),
-		"-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-		"-EncodedCommand", encodeUIAUTF16LE(winUIATreeWalkScript),
-	)
+	cmd := exec.CommandContext(ctx, windowsUIAHostPowerShell(), "-NoProfile", "-NonInteractive", "-Command", "-")
+	cmd.Stdin = strings.NewReader(wrapPowerShellStdinScript(winUIATreeWalkScript))
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	cmd.Env = append(terminal.SanitizeChildEnv(os.Environ()),
 		"UIA_WIN_HWND="+winHWNDHex,

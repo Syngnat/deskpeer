@@ -340,6 +340,9 @@ extension WebRTCSessionEngine {
                       TerminalFramePolicy.shouldAcceptFrame(messageRequestId: msgReqId, activeRequestId: terminalActiveRequestId) else {
                     return (false, nil, nil, terminalGeneration)
                 }
+                if !shellModeFlag && !agentModeFlag && !filesModeFlag {
+                    headlessMode = true
+                }
                 if let sid = msg.shellId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
                     terminalRequestedShellId = sid
                 }
@@ -389,7 +392,7 @@ extension WebRTCSessionEngine {
                 let curGen = self.withStateLock { self.terminalGeneration }
                 guard curGen == gen else { return }
                 var next = self.state
-                if !next.shellMode && !next.agentMode {
+                if !next.shellMode && !next.agentMode && !next.filesMode {
                     next.headlessMode = true
                 }
                 next.terminalReady = true

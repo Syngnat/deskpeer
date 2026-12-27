@@ -101,7 +101,7 @@ func (s *Server) toolDefinitions() []ToolDefinition {
 			Name:        "deskpeer_connect",
 			Description: "Open an end-to-end encrypted WebRTC remote session to a target DeskPeer device. Choose kind='desktop' or 'omni' for unified multi-channel GUI + shell + files + AI Agent + port-forwarding over one session, or narrow modes 'shell', 'files', 'agent', or 'port_forward'.",
 			InputSchema: obj(map[string]any{
-				"device_id":       str("Target device ID or device code (optional if device_name is given)."),
+				"device_id":       str("Target device ID, or any 9-digit permanent device code / temporary guest code (supports cross-account devices via remote approval or 6-digit unattended PIN; optional if device_name is given)."),
 				"device_name":     str("Target device name (exact or unique substring match if device_id is omitted)."),
 				"kind":            str("Session mode: 'desktop' (default, multi-channel), 'omni' (explicit multi-channel alias), 'shell', 'files', 'agent', or 'port_forward'."),
 				"pin":             str("Optional 6-digit unattended PIN (encrypted E2EE via target X25519 key)."),

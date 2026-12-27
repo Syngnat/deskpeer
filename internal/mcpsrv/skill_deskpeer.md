@@ -20,8 +20,10 @@ data channels while honoring host consent, unattended PINs, AI app guardrails, a
 
 ## 1. Unified Multi-Channel Sessions & Device Auto-Resolution
 
-1. **Discover targets**: Call `deskpeer_list_devices` (or read `deskpeer://devices`) to inspect
-   device IDs, names, OS platform, online state, and access scope (`owned` vs `external`).
+1. **Discover targets or dial 9-digit codes**: Call `deskpeer_list_devices` (or read `deskpeer://devices`) to inspect
+   owned and granted external devices. To connect to a cross-account machine not in your device list,
+   call `deskpeer_connect(device_id="<9-digit permanent or temporary code>", ...)` directly (requires
+   manual host approval or a 6-digit unattended `pin` for permanent device codes).
 2. **One session, all channels (`desktop` / `omni`)**:
    - Calling `deskpeer_connect(device_name=..., kind="desktop")` (or `kind="omni"`) opens a single
      multi-channel WebRTC session supporting **GUI Computer Use**, **Host OCR**, **UI Tree &

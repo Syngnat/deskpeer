@@ -27,6 +27,18 @@ internal data class TerminalSessionState(
 )
 
 /**
+ * Only an active PTY (`ready` or non-empty terminal output) may promote a desktop session into
+ * legacy headless terminal mode. Passive metadata pushes such as `shells` on `Wire.CHANNEL_TERMINAL`
+ * must never hijack an active Remote Desktop session into Shell/CLI mode.
+ */
+internal fun shouldPromoteDesktopToHeadlessOnTerminalState(
+    shellMode: Boolean,
+    agentMode: Boolean,
+    filesMode: Boolean,
+    state: TerminalSessionState,
+): Boolean = !shellMode && !agentMode && !filesMode && (state.ready || state.lines.isNotEmpty())
+
+/**
  * Pure JVM state controller for Remote Shell (`session_kind="shell"`) and headless terminal
  * sessions over the `"terminal"` DataChannel. Tracks active `request_id` generations (L-054)
  * to drop stale `output`/`exit`/`ready` frames across shell switches and restarts, supports

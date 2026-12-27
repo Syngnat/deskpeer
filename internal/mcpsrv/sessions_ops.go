@@ -1066,13 +1066,30 @@ func (b *LiveBackend) AgentRun(ctx context.Context, req AgentRunRequest) (map[st
 			s.agentRunActive = nil
 		}
 		partial := col.text.String()
+		thinking := truncateText(col.thinking.String(), 2000)
+		tools := append([]map[string]any(nil), col.tools...)
+		statusMsg := col.statusMsg
+		remoteSessID := col.remoteSessionID
 		s.agentMu.Unlock()
-		return map[string]any{
+		resp := map[string]any{
 			"ok":             false,
 			"timed_out":      true,
 			"run_id":         runID,
 			"partial_output": partial,
-		}, nil
+		}
+		if remoteSessID != "" {
+			resp["remote_session_id"] = remoteSessID
+		}
+		if statusMsg != "" {
+			resp["status"] = statusMsg
+		}
+		if thinking != "" {
+			resp["thinking"] = thinking
+		}
+		if len(tools) > 0 {
+			resp["tools"] = tools
+		}
+		return resp, nil
 	}
 }
 

@@ -123,7 +123,7 @@ func (s *liveSession) sendTerminalMode() {
 }
 
 func (s *liveSession) pushInitialTerminalShells() {
-	if !s.terminalAllowed() {
+	if s == nil || (!s.shellOnly && !s.headless) || !s.terminalAllowed() {
 		return
 	}
 	dc := s.terminalChannel()

@@ -35,16 +35,29 @@ const (
 var windowsIconSizes = []int{16, 24, 32, 48, 64, 128, 256}
 
 type winresSpec struct {
-	AssemblyName      string
-	CompanyName       string
-	ProductName       string
-	FileDescriptionEN string
-	FileDescriptionZH string
-	Version           string
-	InternalName      string
-	OriginalFilename  string
-	LegalCopyright    string
-	IconPath          string
+	AssemblyName          string
+	CompanyName           string
+	ProductName           string
+	FileDescriptionEN     string
+	FileDescriptionZH     string
+	Version               string
+	InternalName          string
+	OriginalFilename      string
+	LegalCopyright        string
+	MyGoIdentifier        string
+	IconPath              string
+	IncludeCommonControls bool
+}
+
+func desktopWinresSpec(cfg buildConfig) winresSpec {
+	spec := buildHelperWinresSpec(cfg, "", "DeskPeer.exe", "DeskPeer", "DeskPeer 远程桌面")
+	spec.AssemblyName = strings.TrimSpace(cfg.Identifier)
+	if spec.AssemblyName == "" {
+		spec.AssemblyName = "top.syngnat.deskpeer"
+	}
+	spec.MyGoIdentifier = spec.AssemblyName
+	spec.IncludeCommonControls = true
+	return spec
 }
 
 func agentWinresSpec(cfg buildConfig) winresSpec {
@@ -127,6 +140,58 @@ func withWindowsResources(pkgDir, goarch string, spec winresSpec, buildFn func()
 	}
 	defer func() { _ = os.Remove(sysoPath) }()
 	return buildFn()
+}
+
+func writeDesktopWindowsResources(targets []buildTarget) error {
+	var arches []string
+	seen := make(map[string]bool)
+	for _, t := range targets {
+		if t.goos != "windows" || seen[t.goarch] {
+			continue
+		}
+		seen[t.goarch] = true
+		arches = append(arches, t.goarch)
+	}
+	if len(arches) == 0 {
+		return nil
+	}
+	cfg, err := projectBuildConfig()
+	if err != nil {
+		return err
+	}
+	pkgDir := filepath.Join("cmd", "deskpeer")
+	if err := cleanDesktopWindowsResources(); err != nil {
+		return err
+	}
+	spec := desktopWinresSpec(cfg)
+	for _, arch := range arches {
+		sysoBytes, err := buildWinresCOFF(spec, arch)
+		if err != nil {
+			_ = cleanDesktopWindowsResources()
+			return fmt.Errorf("build desktop Windows resource (%s): %w", arch, err)
+		}
+		sysoPath := filepath.Join(pkgDir, managedWinresPrefix+arch+".syso")
+		if err := os.WriteFile(sysoPath, sysoBytes, 0o644); err != nil {
+			_ = cleanDesktopWindowsResources()
+			return fmt.Errorf("write desktop Windows resource %s: %w", sysoPath, err)
+		}
+		fmt.Println("DeskPeer Desktop Windows resources ready:", sysoPath)
+	}
+	return nil
+}
+
+func cleanDesktopWindowsResources() error {
+	pkgDir := filepath.Join("cmd", "deskpeer")
+	matches, err := filepath.Glob(filepath.Join(pkgDir, managedWinresPrefix+"*.syso"))
+	if err != nil {
+		return fmt.Errorf("list desktop Windows resources: %w", err)
+	}
+	for _, p := range matches {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove desktop Windows resource %s: %w", p, err)
+		}
+	}
+	return nil
 }
 
 func isManagedWinresSyso(name string) bool {
@@ -317,11 +382,21 @@ func buildWindowsManifest(spec winresSpec) string {
 	var descBuf bytes.Buffer
 	_ = xml.EscapeText(&descBuf, []byte(spec.FileDescriptionEN))
 
+	commonControls := ""
+	if spec.IncludeCommonControls {
+		commonControls = `  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+`
+	}
+
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="%s" version="%d.%d.%d.%d" processorArchitecture="*"/>
   <description>%s</description>
-  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+%s  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
         <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
@@ -342,7 +417,7 @@ func buildWindowsManifest(spec winresSpec) string {
     </windowsSettings>
   </application>
 </assembly>
-`, assemblyName, v[0], v[1], v[2], v[3], descBuf.String())
+`, assemblyName, v[0], v[1], v[2], v[3], descBuf.String(), commonControls)
 }
 
 func buildVersionInfo(spec winresSpec) []byte {
@@ -380,6 +455,7 @@ func buildVersionInfo(spec winresSpec) []byte {
 			{"OriginalFilename", spec.OriginalFilename},
 			{"ProductName", spec.ProductName},
 			{"ProductVersion", spec.Version},
+			{"MyGoIdentifier", spec.MyGoIdentifier},
 		} {
 			if pair[1] == "" {
 				continue
