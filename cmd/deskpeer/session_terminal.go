@@ -646,7 +646,6 @@ func (cs *controllerSession) handleTerminalMessage(raw []byte) {
 	}
 	switch msg.Type {
 	case protocol.TerminalMsgShells:
-		ts.headless.Store(true)
 		ts.mu.Lock()
 		if msg.Shells != nil {
 			ts.shells = append([]protocol.ShellProfile(nil), msg.Shells...)
@@ -660,7 +659,6 @@ func (cs *controllerSession) handleTerminalMessage(raw []byte) {
 	case protocol.TerminalMsgReady:
 		var needResize bool
 		var targetCols, targetRows int
-		ts.headless.Store(true)
 		ts.mu.Lock()
 		if msg.RequestID != "" && ts.activeRequestID != "" && msg.RequestID != ts.activeRequestID {
 			ts.mu.Unlock()
@@ -698,6 +696,9 @@ func (cs *controllerSession) handleTerminalMessage(raw []byte) {
 		displayShell := resolveTerminalShellLabel(ts.shellID, ts.shell, ts.shells)
 		isShell := ts.shellMode.Load()
 		ts.mu.Unlock()
+		if !cs.isNonDesktopMode() {
+			ts.headless.Store(true)
+		}
 		if needResize {
 			cs.scheduleTerminalResize(targetCols, targetRows)
 		}
@@ -725,7 +726,9 @@ func (cs *controllerSession) handleTerminalMessage(raw []byte) {
 		if err != nil || len(data) == 0 {
 			return
 		}
-		ts.headless.Store(true)
+		if !cs.isNonDesktopMode() {
+			ts.headless.Store(true)
+		}
 		wasReady := ts.ready.Swap(true)
 		ts.screen.Write(data)
 		ts.mu.Lock()

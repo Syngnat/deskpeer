@@ -2283,3 +2283,29 @@
 - **证据**：2026-12-27 用户双端实机对比截图（`media_1798356789949_830b90d0.jpg`、`media_1798356792712_cdc816cb.jpg`）与本机真实 SQLite/annotations 逐行核验（修复后 `Origin=client` 活跃会话与桌面端侧边栏实时 1:1 吻合，`Origin=cli` 3 条 CLI 会话可按来源筛选，隐藏评审子代理 0 条泄漏，已归档会话精确落入 `Archived: true`）；新增回归测试 `TestDiscoverNativeAgyFiltersHiddenWorkflowSubagentsAndRespectsAnnotationsArchive`、`TestAgyAnnotationPBTXTScannerAndMergeHardening` 与 `TestDiscoverNativeAgyCRHardeningNullParentsCrossDBHiddenStarvationAndOversizedAnn`。
 - **Seen**：1×（2026-12-27；关联 `L-056`、`L-227`）
 - **正确做法**：对接任意宿主 AI 客户端本地数据库时，须以真实本地数据库核对所有隐藏子代理/工作流列与独立注解/归档文件，确保 `ListActiveWithNative`、`DiscoverNativeWorkspaces` 与 `history_list` 严格对齐客户端侧边栏语义，且 DB 与注解共享对称的目录边界校验与 `NULL` 安全谓词。
+
+### L-230 同账号桌面会话放开 `Terminal` 权限后，被控端严禁在桌面模式主动推送 `TerminalMsgShells`，客户端严禁因收到 `shells` 元数据帧误切 `headlessMode`；MCP 9 位设备码必须支持跨账号 `JoinGuest` 回退
+
+- **规则**：
+  1. **被控端仅限纯 Shell / 无头模式主动推送 `TerminalMsgShells`**：`internal/agentapp/terminal_session.go` 的 `pushInitialTerminalShells()` 必须要求 `s.shellOnly || s.headless`，禁止在普通桌面会话（`!s.shellOnly && !s.headless`）的 `terminal` DataChannel 打开时主动下发 `TerminalMsgShells`；MCP `desktop`/`omni` 单会话按需发送 `TerminalMsgShells` 或 `TerminalMsgOpen` 时照常响应。
+  2. **客户端收到 `shells` 元数据不得劫持桌面模式**：Android `SessionEngine.kt` 的 `Wire.CHANNEL_TERMINAL` 分支与 Desktop Go `cmd/deskpeer/session_terminal.go` 的 `case protocol.TerminalMsgShells:` 严禁直接置 `headlessMode = true` / `ts.headless.Store(true)`，仅在真正收到无头 `SessionAcceptPayload.headless`、`ControlTerminalMode` 或活跃 PTY `ready`/`output` 时才进入无头终端视图（iOS `WebRTCSessionEngine+Terminal.swift` 同步守卫 `!next.filesMode`）。
+  3. **MCP 9 位设备码支持跨账号 `JoinGuest` 回退且严格非 `trusted`**：`internal/mcpsrv/guest_connect.go` 在本账号 `ListDevices()` 未命中且目标为 9 位永久设备码/临时访客码时，必须使用独立 per-session `client.Client` 调用 `/api/v1/guest/join`（不污染账号 Token，强制 `trusted = false`，支持手动审批或 6 位 PIN 无人值守，保留 `dialCode` 以复用会话并守住 `--allow-devices` / `--allow-self`）。
+- **原因**：`v0.1.60`（`3318d835`）为 MCP `desktop`/`omni` 放开了同账号桌面会话的 `baseDesktopPerms.Terminal = true` 与 `terminalAllowed()` 中的 `s.canManageShells()`，导致被控端在 Android/Desktop 发起**远程桌面**连接时也在 `terminal` 通道打开瞬间主动推送 `TerminalMsgShells`；Android 桌面端默认请求 `terminal = true` 并在 `Wire.CHANNEL_TERMINAL` 收到任意帧时直接把 `headlessMode` 置为 `true`，导致同账号桌面连接一进就被锁死在 Shell 界面且切换无效；同时 MCP `resolveTargetDevice` 此前仅查 `ListDevices()`，输入朋友的 9 位永久设备码直接报 `device not found`。
+- **证据**：2026-12-27 用户真机联调（OPPO Find X9S Pro Android 控同账号 Windows `v0.1.62` 选远程桌面被强切 Shell 且切不回；本机 Antigravity MCP 直连朋友 9 位永久设备码 `502296441` 报 `device "502296441" not found`）；新增可证伪回归测试 `TestDesktopTrustedSessionDoesNotPushUnsolicitedTerminalShells`、`TestDesktopSessionIgnoresUnsolicitedTerminalShellsWithoutEnteringHeadless`、`desktopSessionDoesNotPromoteToHeadlessOnUnsolicitedShellsFrame` 与 `internal/mcpsrv/guest_connect_test.go`（7 项）。
+- **Seen**：1×（2026-12-27；关联 `L-002`、`L-054`）
+- **正确做法**：给桌面模式叠加全通道按需能力（PTY/Agent/PF）时，所有通道默认保持被动响应（request-driven），禁止在桌面通道打开时发送历史上仅属于专用模式（`shellOnly`/`headless`）的初始化推送帧，且各端状态机不得因纯元数据帧篡改会话主模式。
+
+### L-231 Windows 主程序 `DeskPeer.exe` 必须保留 Go 符号与完整 `asInvoker` PE 清单，严禁混入 `ReadProcessMemory`、PowerShell `-EncodedCommand`、`rundll32.exe`、`SeTcbPrivilege` 与 `crypt32`/`pnputil` 驱动安装代码
+
+- **规则**：
+  1. **保留 Go 符号表与 DWARF 并嵌入完整 `asInvoker` 清单**：`.github/workflows/release.yml` 构建 Windows `DeskPeer.exe` 时必须经 `cmd/deskpeer-buildprep -desktop-winres` 生成含 `<trustInfo requestedExecutionLevel="asInvoker"/>`、`Common-Controls 6.0`、`PerMonitorV2`、`longPathAware`、双语 `VS_VERSION_INFO` 与 `MyGoIdentifier` 的 COFF `.syso`（构建结束后通过 `-clean-desktop-winres` 清理），并设置 `MYGO_LDFLAGS="-s=false -w=false"` 覆盖上游 `mygo build` 默认的 `-s -w`（对齐 `deskpeer-service.exe`）；`Verify Windows PE metadata` 步骤须直接扫描产物确认存在 `level="asInvoker"`、`Common-Controls`、`.zdebug_info` 且零高危特征字符串。
+  2. **彻底清理主程序内的高危静态与 LOLBin 特征**：
+     - `internal/display/presenter_com_windows.go` 严禁为本进程 COM 虚表指针解引用导入 `ReadProcessMemory`；
+     - `internal/ocr/ocr_windows.go` 与 `internal/uiauto/uiauto_actions_windows.go` 调用内置 Windows PowerShell 时必须用明文脚本经 `stdin` + `-NoProfile -NonInteractive -Command -`（仅靠 `SysProcAttr{HideWindow: true}`），严禁出现 `-WindowStyle Hidden`、`-EncodedCommand` 或 Base64 UTF-16LE 载荷；
+     - `internal/screenlock/lock_windows.go` 与 `cmd/deskpeer-service/control_pipe_windows.go` 严禁调用 `rundll32.exe user32.dll,LockWorkStation`，且主程序 `screenlock` 不得引入 `SeTcbPrivilege`/`AdjustTokenPrivileges`（统一委托 Session 0 服务锁屏并直接回退 `WTSDisconnectSession`）；
+     - 虚拟显示器驱动的根证书导入（`crypt32.dll` `CertAddEncodedCertificateToStore`）与 `pnputil.exe` 必须隔离在 `internal/vdd/vddsetup` 子包内，仅供提权辅助程序 `cmd/deskpeer-service` 导入，严禁进入 `cmd/deskpeer` 依赖图。
+  3. **契约守卫**：`internal/repoguard/windows_av_hygiene_test.go`（`TestWindowsDesktopAVHygieneContract`）永久锁定 `go list -deps ./cmd/deskpeer`（`GOOS=windows`）不含 `internal/vdd/vddsetup`、主程序源码零上述高危标记且 `release.yml` 保持上述构建门禁。
+- **原因**：2026-12-27 用户反馈火绒（`Backdoor/Agent.oi`）与冰盾等国产安全软件持续误报 `DeskPeer.exe`。实机审计确认主程序同时叠满多项高权重启发式与 LOLBin 特征：（1）上游 `mygo build` 对主程序硬编码 `-s -w` 剥离符号表且自动生成的 manifest 缺失 `<trustInfo>` `asInvoker`；（2）`internal/vdd` 同包把仅服务进程才调用的 `CertAddEncodedCertificateToStore` 与 `pnputil.exe` 链接进了主程序；（3）`presenter_com_windows.go` 为读自己进程的 COM vtable 导入了 `ReadProcessMemory`；（4）OCR/UIA 使用了 `-WindowStyle Hidden -EncodedCommand <base64>`；（5）`screenlock` 残留 `rundll32.exe` 与 `SeTcbPrivilege`。
+- **证据**：2026-12-27 火绒 `Backdoor/Agent.oi` 实时监控截图、`cmd/deskpeer-buildprep/{winres,winres_test,main}.go`、`internal/vdd/vddsetup/`、`internal/display/presenter_com_windows.go`、`internal/ocr/ocr_windows.go`、`internal/uiauto/uiauto_actions_windows.go`、`internal/screenlock/lock_windows.go`、`cmd/deskpeer-service/control_pipe_windows.go`、`internal/repoguard/windows_av_hygiene_test.go`、`.github/workflows/release.yml` 及本地实编 `DeskPeer.exe` PE/字节扫描零命中验证。
+- **Seen**：1×（2026-12-27；关联 `L-154`）
+- **正确做法**：面向 Windows 普通用户的无签名/待签名 Go 远程桌面程序严禁走 `-s -w` 剥离符号、严禁使用 `-EncodedCommand`/`rundll32.exe` 等 LOLBin 写法，必须把驱动证书/特权操作隔离在独立服务子包中，并用 `repoguard` + CI 编译后 PE 扫描双保险锁死。

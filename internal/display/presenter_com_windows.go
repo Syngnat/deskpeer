@@ -99,7 +99,6 @@ var (
 	modKernel32            = windows.NewLazySystemDLL("kernel32.dll")
 	procGetModuleHandleW   = modKernel32.NewProc("GetModuleHandleW")
 	procGetCurrentThreadId = modKernel32.NewProc("GetCurrentThreadId")
-	procReadProcessMem     = modKernel32.NewProc("ReadProcessMemory")
 
 	modD3D11              = windows.NewLazySystemDLL("d3d11.dll")
 	procD3D11CreateDevice = modD3D11.NewProc("D3D11CreateDevice")
@@ -237,25 +236,66 @@ func comRelease(obj *comObject) {
 	}
 }
 
+func isReadableNativeWord(addr uintptr) bool {
+	wordSize := unsafe.Sizeof(uintptr(0))
+	if addr < 0x10000 || addr&(wordSize-1) != 0 || addr > ^uintptr(0)-wordSize {
+		return false
+	}
+	var mbi windows.MemoryBasicInformation
+	if err := windows.VirtualQuery(addr, &mbi, unsafe.Sizeof(mbi)); err != nil {
+		return false
+	}
+	if mbi.State != windows.MEM_COMMIT {
+		return false
+	}
+	if mbi.Protect&(windows.PAGE_GUARD|windows.PAGE_NOACCESS) != 0 {
+		return false
+	}
+	switch mbi.Protect & 0xff {
+	case windows.PAGE_READONLY,
+		windows.PAGE_READWRITE,
+		windows.PAGE_WRITECOPY,
+		windows.PAGE_EXECUTE_READ,
+		windows.PAGE_EXECUTE_READWRITE,
+		windows.PAGE_EXECUTE_WRITECOPY:
+	default:
+		return false
+	}
+	regionEnd := mbi.BaseAddress + mbi.RegionSize
+	if addr < mbi.BaseAddress || regionEnd < mbi.BaseAddress || addr+wordSize > regionEnd {
+		return false
+	}
+	return true
+}
+
+// readNativeUintptr reads one machine word from an in-process COM object or
+// vtable pointer. Callers must hold the presenter mutex and retain the owning
+// DXGI device/surface reference so the target memory cannot be concurrently
+// unmapped between VirtualQuery and dereference.
+func readNativeUintptr(addr uintptr) (uintptr, bool) {
+	if !isReadableNativeWord(addr) {
+		return 0, false
+	}
+	ptr := *(**uintptr)(unsafe.Pointer(&addr))
+	return *ptr, true
+}
+
 func readCOMSlot(objPtr uintptr, slot int) (uintptr, bool) {
-	if objPtr == 0 || slot < 0 || slot >= 128 {
+	// Validate committed, readable, aligned memory via VirtualQuery before
+	// reading individual in-process COM vtable words directly.
+	if objPtr < 0x10000 || slot < 0 || slot >= 128 {
 		return 0, false
 	}
-	const currentProc = ^uintptr(0)
-	var vtblPtr uintptr
-	ok, _, _ := procReadProcessMem.Call(
-		currentProc, objPtr,
-		uintptr(unsafe.Pointer(&vtblPtr)), unsafe.Sizeof(vtblPtr), 0,
-	)
-	if ok == 0 || vtblPtr == 0 {
+	vtblPtr, ok := readNativeUintptr(objPtr)
+	if !ok || vtblPtr < 0x10000 {
 		return 0, false
 	}
-	var fnPtr uintptr
-	ok, _, _ = procReadProcessMem.Call(
-		currentProc, vtblPtr+uintptr(slot)*unsafe.Sizeof(fnPtr),
-		uintptr(unsafe.Pointer(&fnPtr)), unsafe.Sizeof(fnPtr), 0,
-	)
-	if ok == 0 || fnPtr == 0 {
+	slotOffset := uintptr(slot) * unsafe.Sizeof(uintptr(0))
+	if vtblPtr > ^uintptr(0)-slotOffset {
+		return 0, false
+	}
+	fnPtr, ok := readNativeUintptr(vtblPtr + slotOffset)
+	if !ok || fnPtr == 0 {
 		return 0, false
 	}
 	return fnPtr, true

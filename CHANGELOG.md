@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.64
+
+### 中文
+
+- **优化**：大幅降低 Windows 主程序在火绒、冰盾、Defender 等安全软件中的静态与行为误报特征，补齐应用权限清单与完整符号信息，并将虚拟显示器驱动安装权限彻底隔离到系统服务。
+- **修复**：修复同账号在手机或桌面端发起远程桌面连接时，偶发被误切入远程终端页面且无法切回桌面的问题。
+- **新增**：MCP 连接支持直接输入远端 9 位设备码或临时访客码跨账号发起连接（按需走远端弹窗审批或 6 位无人值守密码，并完整遵循设备白名单与防自控保护）。
+- **安全**：新增开源代码签名政策声明，为后续接入 SignPath Foundation 官方免费代码签名证书做好准备。
+
+#### 技术细节
+
+- Windows 防误报二进制卫生加固与三视角 CR 修复（`.github/workflows/release.yml`、`cmd/deskpeer-buildprep/{main.go,winres.go,winres_test.go}`、`cmd/deskpeer-service/{control_pipe_windows.go,setup_install_windows.go,vdd_windows.go}`、`internal/vdd/*`、`internal/vdd/vddsetup/*`、`internal/display/presenter_com_windows.go`、`internal/ocr/ocr_windows.go`、`internal/uiauto/{uiauto_actions_windows.go,uiauto_actions_windows_test.go}`、`internal/screenlock/lock_windows.go`、`internal/repoguard/windows_av_hygiene_test.go`、`CODE-SIGNING-POLICY.md`、`README.md`、`README.zh-CN.md`）：Windows 发布构建为 `DeskPeer.exe` 生成含 `<trustInfo requestedExecutionLevel="asInvoker"/>`、`Common-Controls 6.0`、双语 `VS_VERSION_INFO` 与 `MyGoIdentifier` 的 COFF `.syso` 并注入 `MYGO_LDFLAGS="-s=false -w=false"` 保留符号表与 `.zdebug_info`；将 `crypt32.dll` 证书写入与 `pnputil.exe` 拆入 `internal/vdd/vddsetup` 仅由 `cmd/deskpeer-service` 导入；移除 `ReadProcessMemory`、`rundll32.exe`、主程序冗余 `SeTcbPrivilege`/`AdjustTokenPrivileges` 以及 PowerShell `-WindowStyle Hidden -EncodedCommand` / `[ScriptBlock]::Create`，统一改为去空行 `& { ... }` 单脚本块 `stdin` 原子执行；新增 `repoguard` 传递依赖扫描与 `release.yml` PE/符号扫描门禁。
+- 同账号桌面防误切无头终端与 MCP 9 位设备码回退（`L-230`：`internal/agentapp/{terminal_session.go,remote_shell_test.go}`、`cmd/deskpeer/{session_terminal.go,remote_shell_desktop_test.go}`、`android/.../{SessionEngine.kt,TerminalSessionController.kt,TerminalSessionControllerTest.kt}`、`ios/.../WebRTCSessionEngine+Terminal.swift`、`internal/mcpsrv/{guest_connect.go,guest_connect_test.go,sessions.go,sessions_ops.go,sessions_power.go,tools_schema.go,skill_deskpeer.md}`、`skills/deskpeer/SKILL.md`）：被控端仅在 `shellOnly`/`headless` 主动推送 `TerminalMsgShells`，三端客户端仅在收到活跃 PTY `ready`/输出时才提升无头态（同步对齐 iOS 锁内 `headlessMode`）；MCP 在账号设备未命中时对 9 位设备码/访客码走独立非 `trusted` `/api/v1/guest/join` 会话并严格守住 `--allow-devices`/`--allow-self` 与零 Token 泄漏；修复 `internal/updatecache/parallel_test.go` 在高负载 CI runner 上的阈值抖动。
+
+### English
+
+- **Improved**: Greatly reduced Windows antivirus false positives (Huorong, Bingdun, Defender) with a full app manifest, retained symbols, cleaner commands, and service-isolated driver setup.
+- **Fixed**: Prevented same-account Remote Desktop sessions on Android, iOS, and Desktop from being hijacked into headless terminal mode when passive shell metadata arrives.
+- **New**: Added cross-account 9-digit device code and temporary guest code fallback to MCP connections with host approval or unattended PIN support while honoring device allowlists and self-control guards.
+- **Security**: Published DeskPeer's open-source Code Signing Policy to prepare for SignPath Foundation Authenticode signing.
+
+#### Technical Details
+
+- Windows AV hygiene hardening & 3-angle CR fixes (`.github/workflows/release.yml`, `cmd/deskpeer-buildprep/{main.go,winres.go,winres_test.go}`, `cmd/deskpeer-service/{control_pipe_windows.go,setup_install_windows.go,vdd_windows.go}`, `internal/vdd/*`, `internal/vdd/vddsetup/*`, `internal/display/presenter_com_windows.go`, `internal/ocr/ocr_windows.go`, `internal/uiauto/{uiauto_actions_windows.go,uiauto_actions_windows_test.go}`, `internal/screenlock/lock_windows.go`, `internal/repoguard/windows_av_hygiene_test.go`, `CODE-SIGNING-POLICY.md`, `README.md`, `README.zh-CN.md`): embedded a full COFF `.syso` (`asInvoker` `trustInfo`, `Common-Controls 6.0`, bilingual `VS_VERSION_INFO`, `MyGoIdentifier`) into `DeskPeer.exe` and enabled `MYGO_LDFLAGS="-s=false -w=false"` on Windows releases; isolated `crypt32.dll` certificate store writes and `pnputil.exe` into `internal/vdd/vddsetup` (imported only by `cmd/deskpeer-service`); removed `ReadProcessMemory`, `rundll32.exe`, `SeTcbPrivilege`/`AdjustTokenPrivileges` from `DeskPeer.exe`, and replaced PowerShell `-WindowStyle Hidden -EncodedCommand` / `[ScriptBlock]::Create` with atomic single-block `& { ... }` stdin execution; enforced via `repoguard` transitive dependency scans and `release.yml` post-build PE/symbol checks.
+- Desktop headless-hijack prevention & MCP 9-digit guest fallback (`L-230`: `internal/agentapp/{terminal_session.go,remote_shell_test.go}`, `cmd/deskpeer/{session_terminal.go,remote_shell_desktop_test.go}`, `android/.../{SessionEngine.kt,TerminalSessionController.kt,TerminalSessionControllerTest.kt}`, `ios/.../WebRTCSessionEngine+Terminal.swift`, `internal/mcpsrv/{guest_connect.go,guest_connect_test.go,sessions.go,sessions_ops.go,sessions_power.go,tools_schema.go,skill_deskpeer.md}`, `skills/deskpeer/SKILL.md`): gated unsolicited `TerminalMsgShells` pushes to `shellOnly`/`headless` sessions, required active PTY `ready`/output on all 3 clients before headless promotion (syncing iOS lock-protected `headlessMode`), added isolated non-`trusted` `/api/v1/guest/join` fallback in `mcpsrv` honoring `--allow-devices`/`--allow-self`, and stabilized `internal/updatecache/parallel_test.go` on noisy CI runners.
+
 ## 0.1.63
 
 ### 中文

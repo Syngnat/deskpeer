@@ -221,8 +221,8 @@ func deviceMatchesIDOrCode(d client.Device, idKey string) bool {
 	if d.ID == idKey {
 		return true
 	}
-	norm := strings.ReplaceAll(strings.ToUpper(idKey), "-", "")
-	return d.DeviceCode != "" && strings.ReplaceAll(strings.ToUpper(d.DeviceCode), "-", "") == norm
+	norm := normalizeDeviceCodeKey(idKey)
+	return d.DeviceCode != "" && normalizeDeviceCodeKey(d.DeviceCode) == norm
 }
 
 func pickBestSession(candidates []*mcpSession, requiredKind string) *mcpSession {
@@ -249,11 +249,12 @@ func (b *LiveBackend) findOpenSessionsMatchingLocked(deviceID, deviceName string
 	byDevice = make(map[string][]*mcpSession)
 
 	if idKey != "" {
+		normDigits := normalizeRemoteCodeDigits(idKey)
 		for _, s := range b.sessions {
 			if s == nil || s.closed.Load() {
 				continue
 			}
-			if deviceMatchesIDOrCode(s.device, idKey) {
+			if deviceMatchesIDOrCode(s.device, idKey) || (normDigits != "" && s.dialCode == normDigits) {
 				if _, seen := byDevice[s.device.ID]; !seen {
 					matchedDeviceIDs = append(matchedDeviceIDs, s.device.ID)
 				}
@@ -265,6 +266,23 @@ func (b *LiveBackend) findOpenSessionsMatchingLocked(deviceID, deviceName string
 
 	if nameKey == "" {
 		return nil, byDevice
+	}
+
+	if normDigits := normalizeRemoteCodeDigits(nameKey); normDigits != "" {
+		for _, s := range b.sessions {
+			if s == nil || s.closed.Load() {
+				continue
+			}
+			if deviceMatchesIDOrCode(s.device, nameKey) || s.dialCode == normDigits {
+				if _, seen := byDevice[s.device.ID]; !seen {
+					matchedDeviceIDs = append(matchedDeviceIDs, s.device.ID)
+				}
+				byDevice[s.device.ID] = append(byDevice[s.device.ID], s)
+			}
+		}
+		if len(matchedDeviceIDs) > 0 {
+			return matchedDeviceIDs, byDevice
+		}
 	}
 
 	// Prefer exact case-insensitive device name match before falling back to substring.
@@ -384,11 +402,18 @@ func (b *LiveBackend) resolveOrReuseSession(ctx context.Context, sessionID, devi
 	if b.auth == nil {
 		return nil, errors.New("no active session found for target device; call deskpeer_connect first")
 	}
+	codeDigits := remoteCodeFromTarget(idKey, nameKey)
 	if _, err := b.auth.EnsureAuthenticated(ctx); err != nil {
+		if codeDigits != "" {
+			return nil, fmt.Errorf("remote code %q is not connected yet; call deskpeer_connect first (requires remote approval or unattended PIN)", codeDigits)
+		}
 		return nil, err
 	}
 	dev, err := b.resolveTargetDevice(ctx, idKey, nameKey)
 	if err != nil {
+		if codeDigits != "" && errors.Is(err, errDeviceNotFound) {
+			return nil, fmt.Errorf("remote code %q is not in your account device list; call deskpeer_connect first (requires remote approval or unattended PIN)", codeDigits)
+		}
 		return nil, err
 	}
 

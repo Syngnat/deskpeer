@@ -25,8 +25,16 @@ func main() {
 	windowsFFmpegSHA256 := flag.String("windows-ffmpeg-sha256", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_FFMPEG_SHA256")), "optional SHA-256 checksum for -windows-ffmpeg-archive")
 	windowsVDDArchive := flag.String("windows-vdd-archive", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_VDD_ARCHIVE")), "optional Windows Virtual Display Driver (DeskPeerIddDriver) zip archive to embed in resources/windows-amd64/vdd")
 	windowsVDDSHA256 := flag.String("windows-vdd-sha256", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_VDD_SHA256")), "optional SHA-256 checksum for -windows-vdd-archive")
+	desktopWinres := flag.Bool("desktop-winres", false, "write managed Windows COFF .syso resources (asInvoker manifest, Common-Controls, bilingual version info, icon) into cmd/deskpeer for Windows targets")
+	cleanDesktopWinres := flag.Bool("clean-desktop-winres", false, "remove managed desktop Windows COFF .syso resources from cmd/deskpeer and exit")
 	mirrorOnly := flag.Bool("mirror-only", false, "only generate internal/updatecache/mirror_base_build.go from DESKPEER_MIRROR_BASE and skip media/service preparation")
 	flag.Parse()
+	if *cleanDesktopWinres {
+		if err := cleanDesktopWindowsResources(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *mirrorOnly {
 		if err := writeMirrorBaseSource(strings.TrimSpace(os.Getenv("DESKPEER_MIRROR_BASE"))); err != nil {
 			log.Fatal(err)
@@ -39,6 +47,11 @@ func main() {
 	}
 	if err := prepareTargets(targets, *macOSFFmpegRoot, *linuxFFmpegRoot, *windowsFFmpegArchive, *windowsFFmpegSHA256, *windowsVDDArchive, *windowsVDDSHA256); err != nil {
 		log.Fatal(err)
+	}
+	if *desktopWinres {
+		if err := writeDesktopWindowsResources(targets); err != nil {
+			log.Fatal(err)
+		}
 	}
 	if err := writeMirrorBaseSource(strings.TrimSpace(os.Getenv("DESKPEER_MIRROR_BASE"))); err != nil {
 		log.Fatal(err)
@@ -354,7 +367,8 @@ func buildAgent(goos, goarch string) error {
 	runBuild := func() error {
 		ldflags := "-s -w"
 		if goos == "windows" {
-			ldflags = "-s -w -H=windowsgui"
+			// Retain Go symbol table on Windows to reduce stripped-Go AV false positives.
+			ldflags = "-H=windowsgui"
 		}
 		command := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", output, "./cmd/deskpeer-agent")
 		command.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0")

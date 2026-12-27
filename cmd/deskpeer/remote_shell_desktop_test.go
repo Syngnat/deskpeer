@@ -482,3 +482,85 @@ func TestRemoteShellCR3StaleReadySetDefaultErrorAndRequestID(t *testing.T) {
 		t.Fatal("switchRemoteShell must clear ts.ready until the new shell emits Ready")
 	}
 }
+
+func TestDesktopSessionIgnoresUnsolicitedTerminalShellsWithoutEnteringHeadless(t *testing.T) {
+	cs := &controllerSession{
+		done: make(chan struct{}),
+		term: newSessionTerminalStateForKind(protocol.SessionKindDesktop, ""),
+	}
+	shellsRaw, _ := json.Marshal(protocol.TerminalMessage{
+		Type:            protocol.TerminalMsgShells,
+		DefaultShell:    "pwsh",
+		CanManageShells: true,
+		Shells: []protocol.ShellProfile{
+			{ID: "pwsh", Name: "PowerShell 7", IsDefault: true},
+		},
+	})
+	cs.handleTerminalMessage(shellsRaw)
+	if cs.isHeadlessMode() || cs.isShellMode() {
+		t.Fatalf("unsolicited TerminalMsgShells must never hijack a desktop session into headless/shell mode (headless=%v shell=%v)", cs.isHeadlessMode(), cs.isShellMode())
+	}
+	cs.term.mu.Lock()
+	gotDefault := cs.term.defaultShell
+	gotManage := cs.term.canManageShells
+	gotShellCount := len(cs.term.shells)
+	cs.term.activeRequestID = "req-active"
+	cs.term.mu.Unlock()
+	if gotDefault != "pwsh" || !gotManage || gotShellCount != 1 {
+		t.Fatalf("shells catalog metadata was not retained: default=%q canManage=%v count=%d", gotDefault, gotManage, gotShellCount)
+	}
+
+	// Stale TerminalMsgReady must be discarded without flipping headless mode.
+	staleReadyRaw, _ := json.Marshal(protocol.TerminalMessage{
+		Type:      protocol.TerminalMsgReady,
+		RequestID: "req-stale",
+		Shell:     "/bin/bash",
+	})
+	cs.handleTerminalMessage(staleReadyRaw)
+	if cs.isHeadlessMode() {
+		t.Fatal("stale TerminalMsgReady must not flip ts.headless to true")
+	}
+
+	// Dedicated agentMode and filesMode sessions must never flip ts.headless on Ready or Output.
+	readyRaw, _ := json.Marshal(protocol.TerminalMessage{
+		Type:      protocol.TerminalMsgReady,
+		RequestID: "req-active",
+		Shell:     "/bin/bash",
+	})
+	outputRaw, _ := json.Marshal(protocol.TerminalMessage{
+		Type:      protocol.TerminalMsgOutput,
+		RequestID: "req-active",
+		Data:      protocol.EncodeTerminalData([]byte("hello\r\n")),
+	})
+
+	agentCS := &controllerSession{
+		done:  make(chan struct{}),
+		term:  newSessionTerminalStateForKind(protocol.SessionKindDesktop, ""),
+		agent: newSessionAgentState(),
+	}
+	agentCS.agent.active.Store(true)
+	agentCS.handleTerminalMessage(readyRaw)
+	agentCS.handleTerminalMessage(outputRaw)
+	if agentCS.isHeadlessMode() {
+		t.Fatal("agentMode session must not enter headless mode on TerminalMsgReady/TerminalMsgOutput")
+	}
+
+	filesCS := &controllerSession{
+		done:    make(chan struct{}),
+		term:    newSessionTerminalStateForKind(protocol.SessionKindDesktop, ""),
+		fileMgr: &sessionFileManager{},
+	}
+	filesCS.fileMgr.standalone.Store(true)
+	filesCS.fileMgrPtr.Store(filesCS.fileMgr)
+	filesCS.handleTerminalMessage(readyRaw)
+	filesCS.handleTerminalMessage(outputRaw)
+	if filesCS.isHeadlessMode() {
+		t.Fatal("filesMode session must not enter headless mode on TerminalMsgReady/TerminalMsgOutput")
+	}
+
+	// A matching active TerminalMsgReady on a pure desktop session still promotes to legacy headless CLI mode.
+	cs.handleTerminalMessage(readyRaw)
+	if !cs.isHeadlessMode() {
+		t.Fatal("matching TerminalMsgReady on a desktop session should promote to headless mode")
+	}
+}

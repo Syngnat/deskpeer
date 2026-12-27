@@ -22,16 +22,6 @@ func FindBundledDriverDir() string {
 	return ""
 }
 
-// InstallDriver returns ErrUnsupported on non-Windows platforms.
-func InstallDriver(string) error {
-	return ErrUnsupported
-}
-
-// UninstallDriver returns ErrUnsupported on non-Windows platforms.
-func UninstallDriver() error {
-	return ErrUnsupported
-}
-
 // HeadlessSession is a no-op stub on non-Windows platforms.
 type HeadlessSession struct{}
 

@@ -809,3 +809,113 @@ func TestTerminalErrorCodeMapsLocalSystemErrors(t *testing.T) {
 		t.Fatalf("ErrReparsePointPath -> %q", got)
 	}
 }
+
+func TestDesktopTrustedSessionDoesNotPushUnsolicitedTerminalShells(t *testing.T) {
+	policyPath := filepath.Join(t.TempDir(), "host-policy.json")
+	var discoverCalls atomic.Int32
+	discoverMock := func(defaultShell string) []protocol.ShellProfile {
+		discoverCalls.Add(1)
+		return []protocol.ShellProfile{
+			{ID: "pwsh", Name: "PowerShell 7", Path: "pwsh", IsDefault: true},
+		}
+	}
+	ag := &agent{
+		hostPolicyPath:  policyPath,
+		shellDiscoverFn: discoverMock,
+		log:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	pcCtrl, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcCtrl.Close()
+	pcAgent, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcAgent.Close()
+
+	lsCtx, lsCancel := context.WithCancel(context.Background())
+	perms := protocol.DefaultAttendedPermissions()
+	perms.Terminal = true
+	ls := &liveSession{
+		agent:        ag,
+		id:           "sess-desktop-trusted-" + protocol.NewID(),
+		controllerID: "ctrl-owner-1",
+		trusted:      true,
+		headless:     false,
+		shellOnly:    false,
+		permissions:  perms,
+		ctx:          lsCtx,
+		cancel:       lsCancel,
+		done:         make(chan struct{}),
+	}
+	defer ls.close()
+	pcAgent.OnDataChannel(ls.attachDataChannel)
+
+	dcTerm, err := pcCtrl.CreateDataChannel(protocol.DataChannelTerminal, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	termCh := make(chan protocol.TerminalMessage, 8)
+	dcTerm.OnMessage(func(msg webrtc.DataChannelMessage) {
+		var tm protocol.TerminalMessage
+		if err := json.Unmarshal(msg.Data, &tm); err == nil {
+			termCh <- tm
+		}
+	})
+	termOpen := make(chan struct{}, 1)
+	dcTerm.OnOpen(func() { termOpen <- struct{}{} })
+
+	offer, err := pcCtrl.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g1 := webrtc.GatheringCompletePromise(pcCtrl)
+	if err := pcCtrl.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	<-g1
+	if err := pcAgent.SetRemoteDescription(*pcCtrl.LocalDescription()); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := pcAgent.CreateAnswer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2 := webrtc.GatheringCompletePromise(pcAgent)
+	if err := pcAgent.SetLocalDescription(answer); err != nil {
+		t.Fatal(err)
+	}
+	<-g2
+	if err := pcCtrl.SetRemoteDescription(*pcAgent.LocalDescription()); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-termOpen:
+	case <-time.After(8 * time.Second):
+		t.Fatal("timed out waiting for terminal DataChannel open")
+	}
+
+	// Same-account trusted Desktop session MUST NOT push unsolicited TerminalMsgShells on open
+	// (otherwise mobile/desktop clients interpret it as headless CLI mode), while an explicit
+	// on-demand shells request (e.g. MCP desktop/omni) MUST still be honored. Because the
+	// terminal DataChannel is ordered, asserting that the very first frame carries mcp-list-1
+	// and discoverCalls == 1 deterministically proves zero unsolicited push occurred.
+	raw, _ := json.Marshal(protocol.TerminalMessage{Type: protocol.TerminalMsgShells, RequestID: "mcp-list-1"})
+	if err := dcTerm.SendText(string(raw)); err != nil {
+		t.Fatalf("send explicit shells request: %v", err)
+	}
+	select {
+	case reply := <-termCh:
+		if reply.Type != protocol.TerminalMsgShells || reply.RequestID != "mcp-list-1" || len(reply.Shells) != 1 {
+			t.Fatalf("first terminal frame must be the explicit mcp-list-1 reply (no unsolicited push), got: %+v", reply)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for explicit shells reply on trusted desktop session")
+	}
+	if got := discoverCalls.Load(); got != 1 {
+		t.Fatalf("shellDiscoverFn calls = %d, want 1 (explicit request only, no unsolicited OnOpen push)", got)
+	}
+}

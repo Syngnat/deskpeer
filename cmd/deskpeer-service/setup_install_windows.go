@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"syngnat.top/deskpeer/internal/vdd"
+	"syngnat.top/deskpeer/internal/vdd/vddsetup"
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
@@ -54,8 +55,8 @@ func setupInstall(args []string) error {
 	if !skipVDD && vdd.SupportsHostOS() {
 		if vdd.IsDriverInstalled() {
 			fmt.Println("DeskPeer Virtual Display Driver already installed.")
-		} else if trustedDir, dirErr := vdd.ValidateTrustedDriverDir(""); dirErr == nil {
-			if vddErr := vdd.InstallDriver(trustedDir); vddErr != nil {
+		} else if trustedDir, dirErr := vddsetup.ValidateTrustedDriverDir(""); dirErr == nil {
+			if vddErr := vddsetup.InstallDriver(trustedDir); vddErr != nil {
 				fmt.Fprintf(os.Stderr, "deskpeer-service: warning: install virtual display driver failed: %v\n", vddErr)
 			} else {
 				fmt.Println("DeskPeer Virtual Display Driver installed.")
@@ -75,7 +76,7 @@ func setupUninstall() error {
 		fmt.Fprintf(os.Stderr, "deskpeer-service: warning: uninstall service: %v\n", err)
 	}
 	if vdd.SupportsHostOS() && vdd.IsDriverInstalled() {
-		if err := vdd.UninstallDriver(); err != nil {
+		if err := vddsetup.UninstallDriver(); err != nil {
 			fmt.Fprintf(os.Stderr, "deskpeer-service: warning: uninstall virtual display driver: %v\n", err)
 		}
 	}

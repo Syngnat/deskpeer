@@ -1657,10 +1657,6 @@ class SessionEngine(
                     Wire.CHANNEL_TERMINAL -> if (!agentMode && !filesMode) {
                         val bytes = copyBytesWithLimit(buffer.data, Wire.TERMINAL_MAX_CHUNK + 16 * 1024)
                         if (bytes != null) {
-                            if (!shellMode && !headlessMode) {
-                                headlessMode = true
-                                stateFlow.update { it.copy(headlessMode = true) }
-                            }
                             terminalController.handleRawMessage(String(bytes, Charsets.UTF_8))
                         }
                     }
@@ -2462,9 +2458,18 @@ class SessionEngine(
     }
 
     private fun syncTerminalStateToUi(tState: TerminalSessionState) {
+        val promoteHeadless = shouldPromoteDesktopToHeadlessOnTerminalState(
+            shellMode = shellMode,
+            agentMode = agentMode,
+            filesMode = filesMode,
+            state = tState,
+        )
+        if (promoteHeadless && !headlessMode) {
+            headlessMode = true
+        }
         stateFlow.update {
             it.copy(
-                headlessMode = if (!shellMode && !agentMode && !filesMode) it.headlessMode || tState.ready || tState.lines.isNotEmpty() else it.headlessMode,
+                headlessMode = if (promoteHeadless) true else it.headlessMode,
                 terminalLines = tState.lines,
                 terminalShell = tState.shell,
                 terminalRequestId = tState.requestId,
