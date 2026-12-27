@@ -274,7 +274,7 @@ func scanNativeHomeForAgent(home, filterAgent string, wantWorkspaces, wantSessio
 			scanCodexMetadata(home, res, wantWorkspaces, wantSessions, includeArchived)
 		}
 		if scanAll || agent == KindAgy {
-			scanAntigravityMetadata(home, res, wantWorkspaces, wantSessions)
+			scanAntigravityMetadata(home, res, wantWorkspaces, wantSessions, includeArchived)
 		}
 		if scanAll || agent == KindGrok {
 			scanGrokMetadata(home, res, wantWorkspaces, wantSessions)
