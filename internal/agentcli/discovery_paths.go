@@ -115,19 +115,34 @@ func candidateSearchDirsFor(goos, pathEnv, homeDir, localAppData, appData string
 }
 
 func extraSearchDirsFor(goos, homeDir, localAppData, appData string) []string {
-	return extraSearchDirsForWithWindows(
+	var nvmHome, nvmSymlink string
+	if goos == "windows" {
+		nvmHome = activeConsoleUserOrEnv("NVM_HOME")
+		nvmSymlink = activeConsoleUserOrEnv("NVM_SYMLINK")
+	}
+	return extraSearchDirsForWithWindowsNVM(
 		goos,
 		homeDir,
 		localAppData,
 		appData,
 		os.Getenv("ProgramFiles"),
 		windowsCodexAppxResourceDirs,
+		nvmHome,
+		nvmSymlink,
 	)
 }
 
 func extraSearchDirsForWithWindows(
 	goos, homeDir, localAppData, appData, programFiles string,
 	appxDirsFn func(string) []string,
+) []string {
+	return extraSearchDirsForWithWindowsNVM(goos, homeDir, localAppData, appData, programFiles, appxDirsFn, "", "")
+}
+
+func extraSearchDirsForWithWindowsNVM(
+	goos, homeDir, localAppData, appData, programFiles string,
+	appxDirsFn func(string) []string,
+	nvmHome, nvmSymlink string,
 ) []string {
 	home := strings.TrimSpace(homeDir)
 	if goos == "windows" {
@@ -148,6 +163,8 @@ func extraSearchDirsForWithWindows(
 				filepath.Join(la, "pnpm"),
 				filepath.Join(la, "fnm", "aliases", "default"),
 				filepath.Join(la, "Antigravity", "bin"),
+				filepath.Join(la, "cursor-agent"),
+				filepath.Join(la, "cursor-agent", "bin"),
 				filepath.Join(la, "Volta", "bin"),
 				filepath.Join(la, "mise", "shims"),
 			)
@@ -169,6 +186,8 @@ func extraSearchDirsForWithWindows(
 			dirs = append(dirs,
 				filepath.Join(home, "scoop", "shims"),
 				filepath.Join(home, ".local", "bin"),
+				filepath.Join(home, ".claude", "local"),
+				filepath.Join(home, ".opencode", "bin"),
 				filepath.Join(home, "bin"),
 				filepath.Join(home, "go", "bin"),
 				filepath.Join(home, ".antigravity", "bin"),
@@ -193,6 +212,10 @@ func extraSearchDirsForWithWindows(
 		}
 		dirs = append(dirs, windowsCodexStandaloneDirs(localAppData, pf)...)
 		dirs = append(dirs, windowsCodexUserRelocatedDirs(localAppData)...)
+		// Scan nvm-windows active symlink and versioned Node directories as fallback
+		// after Desktop MSIX/standalone installs so inactive older nvm versions do not
+		// shadow newer Desktop CLIs while still discovering CLIs installed in other Node versions.
+		dirs = append(dirs, windowsNVMDirs(localAppData, appData, nvmHome, nvmSymlink)...)
 		return dirs
 	}
 
@@ -219,6 +242,8 @@ func extraSearchDirsForWithWindows(
 	if home != "" {
 		dirs = append(dirs,
 			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".claude", "local"),
+			filepath.Join(home, ".opencode", "bin"),
 			filepath.Join(home, "bin"),
 			filepath.Join(home, "go", "bin"),
 			filepath.Join(home, ".antigravity", "bin"),
@@ -277,6 +302,170 @@ func extraSearchDirsForWithWindows(
 
 func latestNVMNodeBinDirs(home string) []string {
 	return latestVersionedSubdirs(filepath.Join(home, ".nvm", "versions", "node"), "bin")
+}
+
+func activeConsoleUserOrEnv(envName string) string {
+	if runtime.GOOS == "windows" && winlock.IsRunningAsSystem() {
+		val, err := winlock.ActiveConsoleUserEnvVar(envName)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(val)
+	}
+	return strings.TrimSpace(os.Getenv(envName))
+}
+
+func windowsNVMDirs(localAppData, appData, nvmHome, nvmSymlink string) []string {
+	var roots []string
+	if trimmed := strings.TrimSpace(nvmHome); trimmed != "" {
+		roots = append(roots, trimmed)
+	}
+	if ad := strings.TrimSpace(appData); ad != "" {
+		roots = append(roots, filepath.Join(ad, "nvm"))
+	}
+	if la := strings.TrimSpace(localAppData); la != "" {
+		roots = append(roots, filepath.Join(la, "nvm"))
+	}
+	return windowsNVMVersionDirsFromRoots(nvmSymlink, roots)
+}
+
+func windowsNVMVersionDirsFromRoots(nvmSymlink string, roots []string) []string {
+	var validRoots []string
+	var versionDirs []string
+	var resolvedSymlink string
+	seenRoots := make(map[string]struct{}, len(roots))
+	_ = withConsoleUserImpersonation(func() error {
+		for _, rawRoot := range roots {
+			raw := stripWindowsVerbatimPrefix(strings.TrimSpace(strings.Trim(rawRoot, `"`)))
+			if !isWindowsLocalDrivePath(raw) {
+				continue
+			}
+			root := filepath.Clean(raw)
+			if !isWindowsLocalDrivePath(root) || isWindowsDriveRoot(root) {
+				continue
+			}
+			key := strings.ToLower(trimTrailingPathSep(root))
+			if _, dup := seenRoots[key]; dup {
+				continue
+			}
+			seenRoots[key] = struct{}{}
+			if err := winlock.RejectReparsePointPath(root); err != nil {
+				continue
+			}
+			// Canonicalize Windows 8.3 short names (e.g. YANGGU~1 -> yangguofeng) after
+			// reparse-point rejection so validRoots, versionDirs, and EvalSymlinks(nvmSymlink)
+			// always compare in the same canonical namespace.
+			if canonRoot, err := filepath.EvalSymlinks(root); err == nil {
+				canonRoot = stripWindowsVerbatimPrefix(filepath.Clean(canonRoot))
+				if isWindowsLocalDrivePath(canonRoot) && !isWindowsDriveRoot(canonRoot) && winlock.RejectReparsePointPath(canonRoot) == nil {
+					root = canonRoot
+				}
+			}
+			validRoots = append(validRoots, root)
+			for _, sub := range latestSemverVersionedSubdirs(root, "") {
+				if err := winlock.RejectReparsePointPath(sub); err != nil {
+					continue
+				}
+				versionDirs = append(versionDirs, sub)
+			}
+		}
+		if len(validRoots) == 0 {
+			return nil
+		}
+		link := stripWindowsVerbatimPrefix(strings.TrimSpace(strings.Trim(nvmSymlink, `"`)))
+		if !isWindowsLocalDrivePath(link) || isWindowsDriveRoot(link) {
+			return nil
+		}
+		resolved, err := filepath.EvalSymlinks(link)
+		if err != nil {
+			return nil
+		}
+		resolved = stripWindowsVerbatimPrefix(filepath.Clean(resolved))
+		if !isWindowsLocalDrivePath(resolved) || isWindowsDriveRoot(resolved) {
+			return nil
+		}
+		if err := winlock.RejectReparsePointPath(resolved); err != nil {
+			return nil
+		}
+		for _, vr := range validRoots {
+			if isPathWithinRootForOS("windows", vr, resolved) {
+				resolvedSymlink = resolved
+				break
+			}
+		}
+		return nil
+	})
+	out := make([]string, 0, len(versionDirs)+1)
+	seenOut := make(map[string]struct{}, len(versionDirs)+1)
+	appendUnique := func(d string) {
+		if d == "" {
+			return
+		}
+		k := strings.ToLower(trimTrailingPathSep(d))
+		if _, dup := seenOut[k]; dup {
+			return
+		}
+		seenOut[k] = struct{}{}
+		out = append(out, d)
+	}
+	appendUnique(resolvedSymlink)
+	for _, d := range versionDirs {
+		appendUnique(d)
+	}
+	return out
+}
+
+func isSemverDirName(name string) bool {
+	s := strings.TrimPrefix(strings.TrimSpace(name), "v")
+	if idx := strings.IndexAny(s, "-+"); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return false
+	}
+	for _, p := range parts {
+		if len(p) == 0 {
+			return false
+		}
+		for i := 0; i < len(p); i++ {
+			if p[i] < '0' || p[i] > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func latestSemverVersionedSubdirs(rootDir, suffixRel string) []string {
+	entries, err := os.ReadDir(rootDir)
+	if err != nil {
+		return nil
+	}
+	type verDir struct {
+		name string
+		ver  [3]int
+	}
+	var list []verDir
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !isSemverDirName(entry.Name()) {
+			continue
+		}
+		list = append(list, verDir{name: entry.Name(), ver: parseSemverTriple(entry.Name())})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		for k := 0; k < 3; k++ {
+			if list[i].ver[k] != list[j].ver[k] {
+				return list[i].ver[k] > list[j].ver[k]
+			}
+		}
+		return list[i].name > list[j].name
+	})
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		out = append(out, filepath.Join(rootDir, item.name, suffixRel))
+	}
+	return out
 }
 
 func latestVersionedSubdirs(rootDir, suffixRel string) []string {

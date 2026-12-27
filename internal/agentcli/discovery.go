@@ -407,6 +407,9 @@ func detectBuiltIn(ctx context.Context, spec builtInSpec, cfg *AgentConfig, sear
 		if !isExecutableFile(cand, goos) {
 			continue
 		}
+		if explicitPath == "" && isCandidatePathExcludedForBuiltIn(spec, cand, goos) {
+			continue
+		}
 		if goos == "windows" && isWindowsBatchExt(cand) {
 			if _, _, err := ResolveWindowsNpmShim(cand, searchDirs); err != nil {
 				if firstFailedPath == "" {
@@ -420,6 +423,9 @@ func detectBuiltIn(ctx context.Context, spec builtInSpec, cfg *AgentConfig, sear
 		}
 		verOrReason, ok := prober(ctx, cand)
 		if ok {
+			if explicitPath == "" && !isVersionCompatibleWithBuiltIn(spec, cand, verOrReason, goos) {
+				continue
+			}
 			agent.BinaryPath = cand
 			agent.Version = verOrReason
 			agent.Available = true
@@ -558,6 +564,132 @@ func isExecutableFile(path, goos string) bool {
 		return true
 	}
 	return info.Mode()&0o111 != 0
+}
+
+func candidateBaseNameNoExt(candPath, goos string) string {
+	norm := strings.ReplaceAll(strings.TrimSpace(candPath), `\`, `/`)
+	base := norm
+	if idx := strings.LastIndexByte(norm, '/'); idx >= 0 {
+		base = norm[idx+1:]
+	}
+	base = strings.ToLower(base)
+	if goos == "windows" {
+		for _, ext := range []string{".exe", ".com", ".cmd", ".bat"} {
+			if strings.HasSuffix(base, ext) {
+				base = strings.TrimSuffix(base, ext)
+				break
+			}
+		}
+	}
+	return base
+}
+
+var cursorGenericAgentExcludedDirs = map[string]struct{}{
+	".grok":     {},
+	"grok":      {},
+	".dsh":      {},
+	"dsh":       {},
+	"datadog":   {},
+	"grafana":   {},
+	"zabbix":    {},
+	"puppet":    {},
+	"buildkite": {},
+	"teamcity":  {},
+	"consul":    {},
+	"vault":     {},
+	"newrelic":  {},
+	"elastic":   {},
+	"gnupg":     {},
+	"openssh":   {},
+}
+
+var cursorGenericAgentExcludedVersionBrands = map[string]struct{}{
+	"grok":        {},
+	"datadog":     {},
+	"grafana":     {},
+	"zabbix":      {},
+	"puppet":      {},
+	"buildkite":   {},
+	"teamcity":    {},
+	"consul":      {},
+	"vault":       {},
+	"newrelic":    {},
+	"elastic":     {},
+	"ssh":         {},
+	"gpg":         {},
+	"ssh-agent":   {},
+	"gpg-agent":   {},
+	"codex":       {},
+	"codex-cli":   {},
+	"claude":      {},
+	"gemini":      {},
+	"opencode":    {},
+	"copilot":     {},
+	"kimi":        {},
+	"qwen":        {},
+	"aider":       {},
+	"kiro":        {},
+	"goose":       {},
+	"antigravity": {},
+	"agy":         {},
+}
+
+// isCandidatePathExcludedForBuiltIn prevents generic fallback aliases (such as
+// Cursor Agent's fallback binary name "agent") from hijacking unrelated CLIs
+// installed in other tools' directories (e.g. ~/.grok/bin/agent.exe).
+func isCandidatePathExcludedForBuiltIn(spec builtInSpec, candPath, goos string) bool {
+	if spec.ID != KindCursor || candidateBaseNameNoExt(candPath, goos) != "agent" {
+		return false
+	}
+	paths := []string{candPath}
+	if resolved, err := filepath.EvalSymlinks(candPath); err == nil && resolved != "" && resolved != candPath {
+		paths = append(paths, resolved)
+	}
+	for _, p := range paths {
+		norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), `\`, `/`))
+		segs := strings.Split(norm, "/")
+		if len(segs) <= 1 {
+			continue
+		}
+		// Inspect only the binary's immediate parent (and the parent of a trailing
+		// bin/shims/scripts folder) so an unrelated ancestor such as C:\Users\grok\...
+		// never excludes a genuine Cursor Agent binary under .local/bin/agent.
+		parent := segs[len(segs)-2]
+		if _, blocked := cursorGenericAgentExcludedDirs[parent]; blocked {
+			return true
+		}
+		if len(segs) >= 3 && (parent == "bin" || parent == "shims" || parent == "scripts") {
+			if _, blocked := cursorGenericAgentExcludedDirs[segs[len(segs)-3]]; blocked {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isVersionCompatibleWithBuiltIn rejects generic-alias binaries whose --version
+// banner clearly identifies a different product (for example Grok Build's
+// "grok 1.0.112 ..." returned by ~/.grok/bin/agent.exe).
+func isVersionCompatibleWithBuiltIn(spec builtInSpec, candPath, versionLine, goos string) bool {
+	if spec.ID != KindCursor || candidateBaseNameNoExt(candPath, goos) != "agent" {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(versionLine))
+	if lower == "" {
+		return true
+	}
+	if strings.Contains(lower, "cursor") {
+		return true
+	}
+	tokens := strings.FieldsFunc(lower, func(r rune) bool {
+		return unicode.IsSpace(r) || r == '(' || r == ')' || r == '[' || r == ']' || r == '/' || r == ':' || r == ',' || r == '-' || r == '_'
+	})
+	for _, tok := range tokens {
+		if _, blocked := cursorGenericAgentExcludedVersionBrands[tok]; blocked {
+			return false
+		}
+	}
+	return true
 }
 
 type versionExecFunc func(ctx context.Context, execBin string, execArgs []string) (string, bool)

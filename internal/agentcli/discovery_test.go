@@ -443,3 +443,173 @@ func TestDetectCachedSingleflightCoalescesAndInvalidates(t *testing.T) {
 		t.Fatalf("calls after forceRefresh = %d, want 3", got)
 	}
 }
+
+func TestDetectCursorAgentSkipsGrokGenericAgentBinaryAndFindsGrok(t *testing.T) {
+	t.Setenv("CODEX_CLI_PATH", "")
+	base := t.TempDir()
+	grokBinDir := filepath.Join(base, ".grok", "bin")
+	genericBinDir := filepath.Join(base, "generic-bin")
+	for _, d := range []string{grokBinDir, genericBinDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grokAgentBin := createFakeExecutable(t, grokBinDir, "agent")
+	grokExe := createFakeExecutable(t, grokBinDir, "grok")
+	misplacedGrokAgent := createFakeExecutable(t, genericBinDir, "agent")
+
+	probed := make(map[string]int)
+	var probeMu sync.Mutex
+	prober := func(_ context.Context, binPath string) (string, bool) {
+		probeMu.Lock()
+		probed[binPath]++
+		probeMu.Unlock()
+		switch binPath {
+		case grokAgentBin, grokExe, misplacedGrokAgent:
+			return "grok 1.0.112 (87734434fd21) [stable]", true
+		default:
+			return "", false
+		}
+	}
+
+	detected := detectWithSearchDirs(context.Background(), DefaultPolicy(), []string{grokBinDir, genericBinDir}, prober)
+	byID := make(map[string]DetectedAgent, len(detected))
+	for _, a := range detected {
+		byID[a.ID] = a
+	}
+
+	// Cursor MUST NOT match ~/.grok/bin/agent (excluded pre-probe) nor generic-bin/agent returning grok banner.
+	if got := byID[KindCursor]; got.Available || got.BinaryPath != "" || got.StatusReason != "Not found in PATH" {
+		t.Fatalf("Cursor Agent falsely matched Grok agent binary: %+v", got)
+	}
+	if probed[grokAgentBin] != 0 {
+		t.Fatalf("expected ~/.grok/bin/agent to be excluded before version probe, probed=%d", probed[grokAgentBin])
+	}
+	// Grok Build MUST still be detected via grok binary.
+	if got := byID[KindGrok]; !got.Available || got.BinaryPath != grokExe {
+		t.Fatalf("expected Grok Build detected via %q, got %+v", grokExe, got)
+	}
+
+	// A genuine Cursor agent binary under a user home named "grok" (e.g. .../grok/.local/bin/agent)
+	// MUST NOT be excluded by the ancestor username, while hyphenated/underscored foreign banners are rejected.
+	cursorDir := filepath.Join(base, "grok", ".local", "bin")
+	if err := os.MkdirAll(cursorDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realCursorAgent := createFakeExecutable(t, cursorDir, "agent")
+	detectedWithCursor := detectWithSearchDirs(context.Background(), DefaultPolicy(), []string{grokBinDir, cursorDir}, func(_ context.Context, binPath string) (string, bool) {
+		switch binPath {
+		case grokExe:
+			return "grok 1.0.112 (87734434fd21) [stable]", true
+		case realCursorAgent:
+			return "2026.02.15-9f8a7c1", true
+		default:
+			return "", false
+		}
+	})
+	for _, a := range detectedWithCursor {
+		if a.ID == KindCursor {
+			if !a.Available || a.BinaryPath != realCursorAgent {
+				t.Fatalf("expected genuine Cursor agent %q detected under user dir 'grok', got %+v", realCursorAgent, a)
+			}
+		}
+	}
+
+	// Hyphenated and underscored foreign version banners must be rejected for generic "agent" alias.
+	cursorSpec := builtInSpec{ID: KindCursor, BinaryName: "cursor-agent", AltBinaryNames: []string{"agent"}}
+	for _, badBanner := range []string{
+		"datadog-agent 7.50.0",
+		"grafana-agent v0.42.0",
+		"elastic-agent 8.15.0",
+		"buildkite-agent 3.70.0",
+		"grok-cli 1.0.0",
+		"claude-code 2.0.0",
+		"zabbix_agentd 6.4.0",
+		"OpenSSH ssh-agent 9.6",
+	} {
+		if isVersionCompatibleWithBuiltIn(cursorSpec, realCursorAgent, badBanner, runtime.GOOS) {
+			t.Fatalf("expected foreign banner %q to be rejected for Cursor generic 'agent' alias", badBanner)
+		}
+	}
+
+	// Explicit user binary override must bypass auto-discovery exclusion.
+	explicitPol := DefaultPolicy()
+	if err := explicitPol.UpsertAgentOverride(AgentConfig{ID: KindCursor, Kind: KindCursor, Enabled: true, BinaryPath: grokAgentBin}); err != nil {
+		t.Fatal(err)
+	}
+	detectedExplicit := detectWithSearchDirs(context.Background(), explicitPol, []string{grokBinDir}, func(_ context.Context, binPath string) (string, bool) {
+		if binPath == grokAgentBin {
+			return "grok 1.0.112", true
+		}
+		return "", false
+	})
+	for _, a := range detectedExplicit {
+		if a.ID == KindCursor && (!a.Available || a.BinaryPath != grokAgentBin) {
+			t.Fatalf("explicit Cursor BinaryPath override must be honored, got %+v", a)
+		}
+	}
+}
+
+func TestWindowsNVMVersionDirsSemverAndSecurity(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		// Still verify UNC/relative/bare-drive rejection on all platforms.
+		dirs := windowsNVMVersionDirsFromRoots(`\\evil\share\nodejs`, []string{`\\evil\share\nvm`, `relative\nvm`, `C:\`})
+		if len(dirs) != 0 {
+			t.Fatalf("expected UNC/relative/drive-root NVM roots rejected, got %v", dirs)
+		}
+		return
+	}
+	base := t.TempDir()
+	nvmRoot := filepath.Join(base, "nvm")
+	outsideDir := filepath.Join(base, "outside-node")
+	for _, d := range []string{
+		filepath.Join(nvmRoot, "v20.19.0"),
+		filepath.Join(nvmRoot, "v22.16.0"),
+		filepath.Join(nvmRoot, "v22.18.0"),
+		filepath.Join(nvmRoot, "2024-backup"),
+		filepath.Join(nvmRoot, "temp"),
+		filepath.Join(nvmRoot, "elevate"),
+		outsideDir,
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Rejects UNC, bare drive root C:\, non-semver dirs (2024-backup, temp), and deduplicates roots case-insensitively.
+	canonNVMRoot, err := filepath.EvalSymlinks(nvmRoot)
+	if err != nil {
+		canonNVMRoot = nvmRoot
+	}
+	dirs := windowsNVMVersionDirsFromRoots(outsideDir, []string{`\\evil\share\nvm`, `C:\`, nvmRoot, strings.ToUpper(nvmRoot)})
+	want := []string{
+		filepath.Join(canonNVMRoot, "v22.18.0"),
+		filepath.Join(canonNVMRoot, "v22.16.0"),
+		filepath.Join(canonNVMRoot, "v20.19.0"),
+	}
+	if len(dirs) != len(want) {
+		t.Fatalf("windowsNVMVersionDirsFromRoots = %v, want %v (outside NVM_SYMLINK must be rejected)", dirs, want)
+	}
+	for i := range want {
+		if dirs[i] != want[i] {
+			t.Fatalf("dirs[%d] = %q, want %q (all=%v)", i, dirs[i], want[i], dirs)
+		}
+	}
+
+	// 2. Valid NVM_SYMLINK resolving INSIDE nvmRoot (e.g. pointing to v20.19.0) is placed first without duplicating.
+	activeTarget := filepath.Join(nvmRoot, "v20.19.0")
+	dirsActive := windowsNVMVersionDirsFromRoots(activeTarget, []string{nvmRoot})
+	wantActive := []string{
+		filepath.Join(canonNVMRoot, "v20.19.0"),
+		filepath.Join(canonNVMRoot, "v22.18.0"),
+		filepath.Join(canonNVMRoot, "v22.16.0"),
+	}
+	if len(dirsActive) != len(wantActive) {
+		t.Fatalf("windowsNVMVersionDirsFromRoots(active) = %v, want %v", dirsActive, wantActive)
+	}
+	for i := range wantActive {
+		if dirsActive[i] != wantActive[i] {
+			t.Fatalf("dirsActive[%d] = %q, want %q (all=%v)", i, dirsActive[i], wantActive[i], dirsActive)
+		}
+	}
+}

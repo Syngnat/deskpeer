@@ -54,13 +54,14 @@ type ClientTarget struct {
 
 // InstallOptions controls how DeskPeer MCP and Skill entries are generated.
 type InstallOptions struct {
-	HomeDir    string
-	AppDataDir string
-	GOOS       string
-	Executable string
-	Args       []string
-	ReadOnly   bool
-	WithSkill  bool
+	HomeDir      string
+	AppDataDir   string
+	GOOS         string
+	Executable   string
+	Args         []string
+	ReadOnly     bool
+	WithSkill    bool
+	DetectedCLIs map[ClientID]bool
 }
 
 // ExecutableAndArgsForPath returns the normalized executable path and matching
@@ -255,16 +256,31 @@ func AllClientTargets(opts InstallOptions) []ClientTarget {
 	}
 	for i := range targets {
 		t := &targets[i]
-		t.ClientPresent = detectClientPresent(home, userCfgDir, *t)
+		t.ClientPresent = detectClientPresent(home, userCfgDir, *t, opts.DetectedCLIs)
 		t.MCPInstalled = isMCPInstalled(*t)
 		t.SkillInstalled = t.SkillPath != "" && fileExists(t.SkillPath)
 	}
 	return targets
 }
 
-func detectClientPresent(home, userCfgDir string, t ClientTarget) bool {
+func detectClientPresent(home, userCfgDir string, t ClientTarget, detectedCLIs map[ClientID]bool) bool {
+	if detectedCLIs != nil && detectedCLIs[t.ID] {
+		return true
+	}
 	if fileExists(t.ConfigPath) {
 		return true
+	}
+	// Gemini CLI shares ~/.gemini with Antigravity (~/.gemini/antigravity,
+	// ~/.gemini/config, etc.), so the parent ~/.gemini directory alone must not
+	// mark Gemini CLI as installed.
+	if t.ID == ClientGeminiCLI {
+		geminiDir := filepath.Join(home, ".gemini")
+		for _, marker := range []string{"oauth_creds.json", "google_accounts.json", "GEMINI.md", "installation_id"} {
+			if fileExists(filepath.Join(geminiDir, marker)) {
+				return true
+			}
+		}
+		return false
 	}
 	parent := filepath.Dir(t.ConfigPath)
 	if parent != home && parent != userCfgDir && dirExists(parent) {

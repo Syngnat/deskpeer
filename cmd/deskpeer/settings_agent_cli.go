@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -52,11 +53,19 @@ type agentCLISettingsState struct {
 }
 
 func (a *app) ensureAgentCLISettingsState() *agentCLISettingsState {
+	a.settingsStateMu.Lock()
+	defer a.settingsStateMu.Unlock()
 	if a.agentCLI == nil {
 		a.agentCLI = &agentCLISettingsState{
 			policy: agentcli.DefaultPolicy(),
 		}
 	}
+	return a.agentCLI
+}
+
+func (a *app) getAgentCLISettingsState() *agentCLISettingsState {
+	a.settingsStateMu.Lock()
+	defer a.settingsStateMu.Unlock()
 	return a.agentCLI
 }
 
@@ -200,6 +209,13 @@ func (a *app) detectAgentCLIsAsync(force bool) {
 			st.mu.Unlock()
 			if pending {
 				a.detectAgentCLIsAsync(pendingForce)
+			} else if mcpSt := a.getMCPSettingsState(); mcpSt != nil {
+				mcpSt.mu.Lock()
+				shouldSyncMCP := (mcpSt.loaded || mcpSt.loading) && strings.TrimSpace(mcpSt.testHomeDir) == ""
+				mcpSt.mu.Unlock()
+				if shouldSyncMCP {
+					a.refreshMCPSettingsAsync()
+				}
 			}
 		})
 	}()
@@ -706,6 +722,9 @@ func (a *app) buildBridgeAgentCLISettingsState() uibridge.AgentCLISettingsState 
 			StatusReason:         d.StatusReason,
 		})
 	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return agentCLISettingsSortRank(items[i]) < agentCLISettingsSortRank(items[j])
+	})
 	discovered := make([]uibridge.AgentDiscoveredWorkspaceOption, 0, len(st.discoveredWorkspaces))
 	for _, ws := range st.discoveredWorkspaces {
 		discovered = append(discovered, uibridge.AgentDiscoveredWorkspaceOption{
@@ -848,5 +867,18 @@ func (a *app) buildBridgeAgentCLISettingsActions() uibridge.AgentCLISettingsActi
 		AddDraftRootPath:  a.addDraftAllowedAgentDir,
 		AddAllowedDirPath: a.addAllowedAgentDir,
 		RemoveAllowedDir:  a.removeAllowedAgentDir,
+	}
+}
+
+func agentCLISettingsSortRank(item uibridge.AgentCLISettingsItem) int {
+	switch {
+	case item.Detected && item.Enabled:
+		return 0
+	case item.Detected:
+		return 1
+	case item.Custom:
+		return 2
+	default:
+		return 3
 	}
 }

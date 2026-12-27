@@ -1,10 +1,14 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"syngnat.top/deskpeer/internal/agentcli"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -15,6 +19,9 @@ func TestSettingsAIAgentCategoryShowsMCPCardIn12TAndN4(t *testing.T) {
 		a := newSettingsTestApp(appearanceLight)
 		a.accountPrefs.ThemePreset = preset
 		a.settingsCategory = settingsCatAIAgent
+		a.ensureMCPSettingsState().testHomeDir = t.TempDir()
+		a.ensureMCPSettingsState().testAppDataDir = t.TempDir()
+		a.refreshMCPSettings()
 		tt := ui.NewTester(a.view, 1280, 800)
 
 		if !tt.HasText("DeskPeer MCP Server & Agent Skill") {
@@ -25,6 +32,207 @@ func TestSettingsAIAgentCategoryShowsMCPCardIn12TAndN4(t *testing.T) {
 		}
 		if !tt.HasText("Remote AI Agent") {
 			t.Fatalf("preset=%s: missing Remote AI Agent host settings card", preset)
+		}
+	}
+}
+
+func TestSettingsMCPCardGatingSortingLabelsAndUndetectedCollapseIn12TAndN4(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+
+	home := t.TempDir()
+	appData := t.TempDir()
+	// Seed Antigravity (~/.gemini/antigravity), Claude Desktop, and VS Code ONLY.
+	// Notably ~/.gemini exists via Antigravity, so Gemini CLI must remain UNDETECTED.
+	for _, dir := range []string{
+		filepath.Join(home, ".gemini", "antigravity"),
+		filepath.Join(home, ".gemini", "config"),
+		filepath.Join(appData, "Claude"),
+		filepath.Join(appData, "Code", "User"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, preset := range []string{"12t", "n4"} {
+		a := newSettingsTestApp(appearanceLight)
+		a.accountPrefs.ThemePreset = preset
+		a.settingsCategory = settingsCatAIAgent
+		st := a.ensureMCPSettingsState()
+		st.testHomeDir = home
+		st.testAppDataDir = appData
+		st.testExecutable = "/opt/deskpeer/DeskPeer"
+		a.refreshMCPSettings()
+
+		snap := a.buildBridgeMCPSettingsState()
+		if len(snap.Clients) != 13 {
+			t.Fatalf("preset=%s: expected 13 clients, got %d", preset, len(snap.Clients))
+		}
+		// Detected clients MUST sort first (Antigravity, Claude Desktop, VS Code).
+		for i := 0; i < 3; i++ {
+			if !snap.Clients[i].ClientPresent {
+				t.Fatalf("preset=%s: expected Clients[%d] (%s) to be detected and sorted first", preset, i, snap.Clients[i].ID)
+			}
+		}
+		for i := 3; i < len(snap.Clients); i++ {
+			if snap.Clients[i].ClientPresent {
+				t.Fatalf("preset=%s: unexpected detected client %s at index %d (Gemini CLI must not false-positive)", preset, snap.Clients[i].ID, i)
+			}
+		}
+
+		tt := ui.NewTester(a.view, 1280, 960)
+		if !tt.HasText("Antigravity") || !tt.HasText("Claude Desktop") || !tt.HasText("VS Code (Copilot MCP)") {
+			t.Fatalf("preset=%s: detected MCP clients missing from primary list", preset)
+		}
+		// Exact text counts (avoiding substring tautology where "Install MCP + Skill" matches "Install MCP").
+		// Note: each MyGo ButtonBase emits both its accessibility Label and inner Text node in tt.Texts() (2 entries/button).
+		countExactText := func(texts []string, exact string) int {
+			n := 0
+			for _, s := range texts {
+				if s == exact {
+					n++
+				}
+			}
+			return n
+		}
+		texts := tt.Texts()
+		wantSkillEntries := countExactText(texts, "Install MCP + Skill")
+		wantMCPOnlyEntries := countExactText(texts, "Install MCP")
+		if wantSkillEntries == 0 || wantMCPOnlyEntries != 2*wantSkillEntries {
+			t.Fatalf("preset=%s: expected 1x 'Install MCP + Skill' and 2x 'Install MCP' buttons (ratio 1:2), got skill=%d mcpOnly=%d (texts=%v)",
+				preset, wantSkillEntries, wantMCPOnlyEntries, texts)
+		}
+		// Undetected clients (10 of 13) MUST be collapsed by default behind the toggle.
+		if !tt.HasText("Show undetected clients (10)") {
+			t.Fatalf("preset=%s: expected Show undetected clients (10) collapse toggle", preset)
+		}
+		if tt.HasText("Windsurf") || tt.HasText("Cline") {
+			t.Fatalf("preset=%s: undetected clients should be collapsed by default", preset)
+		}
+
+		// Click the real UI toggle button to expand undetected clients.
+		if err := tt.Click("Show undetected clients (10)"); err != nil {
+			t.Fatalf("preset=%s: click Show undetected clients toggle failed: %v", preset, err)
+		}
+		tt = ui.NewTester(a.view, 1280, 1400)
+		if !tt.HasText("Hide undetected clients (10)") || !tt.HasText("Not detected") || !tt.HasText("Gemini CLI") {
+			t.Fatalf("preset=%s: expanded undetected clients missing expected labels", preset)
+		}
+		// Undetected rows MUST NOT add any clickable Install MCP / Install MCP + Skill buttons.
+		expandedTexts := tt.Texts()
+		if got := countExactText(expandedTexts, "Install MCP + Skill"); got != wantSkillEntries {
+			t.Fatalf("preset=%s: undetected rows must not add Install MCP + Skill buttons, got %d want %d", preset, got, wantSkillEntries)
+		}
+		if got := countExactText(expandedTexts, "Install MCP"); got != wantMCPOnlyEntries {
+			t.Fatalf("preset=%s: undetected rows must not add Install MCP buttons, got %d want %d", preset, got, wantMCPOnlyEntries)
+		}
+		// Clicking a disabled "Not detected" button must be a no-op (never creates Gemini settings.json).
+		_ = tt.Click("Not detected")
+		if _, err := os.Stat(filepath.Join(home, ".gemini", "settings.json")); !os.IsNotExist(err) {
+			t.Fatalf("preset=%s: clicking disabled Not detected row unexpectedly created Gemini settings.json", preset)
+		}
+	}
+
+	// Single-client status copy differentiates Skill-less vs Skill-capable clients,
+	// and bulk install on Skill-less clients omits "+ Skill".
+	waitMCPIdle := func(st *mcpSettingsState) {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			st.mu.Lock()
+			busy := st.busy
+			status := st.status
+			st.mu.Unlock()
+			if !busy && status != "" {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	skillLessHome := t.TempDir()
+	skillLessAppData := t.TempDir()
+	for _, dir := range []string{
+		filepath.Join(skillLessAppData, "Claude"),
+		filepath.Join(skillLessAppData, "Code", "User"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aSkillLess := newSettingsTestApp(appearanceLight)
+	stSL := aSkillLess.ensureMCPSettingsState()
+	stSL.testHomeDir = skillLessHome
+	stSL.testAppDataDir = skillLessAppData
+	stSL.testExecutable = "/opt/deskpeer/DeskPeer"
+	aSkillLess.refreshMCPSettings()
+	aSkillLess.installMCPClientAsync("claude-desktop", true)
+	waitMCPIdle(stSL)
+	if snap := aSkillLess.buildBridgeMCPSettingsState(); snap.Status != "Installed DeskPeer MCP for Claude Desktop." || snap.StatusNeutral {
+		t.Fatalf("unexpected single Skill-less install status: %q neutral=%v", snap.Status, snap.StatusNeutral)
+	}
+	aSkillLess.installAllDetectedMCPClientsAsync()
+	waitMCPIdle(stSL)
+	if snap := aSkillLess.buildBridgeMCPSettingsState(); snap.Status != "Installed DeskPeer MCP for 2 AI clients." || snap.StatusNeutral {
+		t.Fatalf("unexpected bulk Skill-less install status: %q neutral=%v", snap.Status, snap.StatusNeutral)
+	}
+
+	// On a clean host with zero detected clients, InstallAllDetected MUST NOT create any config files
+	// and reports neutral status copy.
+	emptyHome := t.TempDir()
+	emptyAppData := t.TempDir()
+	a := newSettingsTestApp(appearanceLight)
+	st := a.ensureMCPSettingsState()
+	st.testHomeDir = emptyHome
+	st.testAppDataDir = emptyAppData
+	st.testExecutable = "/opt/deskpeer/DeskPeer"
+	a.refreshMCPSettings()
+	a.installAllDetectedMCPClientsAsync()
+	waitMCPIdle(st)
+	if snap := a.buildBridgeMCPSettingsState(); snap.Status != "No supported AI clients detected on this device." || !snap.StatusNeutral {
+		t.Fatalf("unexpected clean-host bulk install status: %q neutral=%v", snap.Status, snap.StatusNeutral)
+	}
+	if entries, err := os.ReadDir(emptyHome); err != nil || len(entries) != 0 {
+		t.Fatalf("InstallAllDetected polluted empty home dir: entries=%v err=%v", entries, err)
+	}
+
+	// Concurrent initialization of MCP and AgentCLI settings states must be race-free.
+	aRace := newSettingsTestApp(appearanceLight)
+	doneCh := make(chan struct{}, 2)
+	go func() {
+		_ = aRace.ensureMCPSettingsState()
+		_ = aRace.getAgentCLISettingsState()
+		doneCh <- struct{}{}
+	}()
+	go func() {
+		_ = aRace.ensureAgentCLISettingsState()
+		_ = aRace.getMCPSettingsState()
+		doneCh <- struct{}{}
+	}()
+	<-doneCh
+	<-doneCh
+}
+
+func TestSettingsWhitelistedAgentsSortsDetectedFirst(t *testing.T) {
+	a := newSettingsTestApp(appearanceLight)
+	st := a.ensureAgentCLISettingsLoaded()
+	st.mu.Lock()
+	st.detected = []agentcli.DetectedAgent{
+		{ID: agentcli.KindClaude, Name: "Claude Code", Available: false, Enabled: false},
+		{ID: agentcli.KindGemini, Name: "Gemini CLI", Available: false, Enabled: false},
+		{ID: agentcli.KindGrok, Name: "Grok Build", Available: true, Enabled: true, BinaryPath: "/bin/grok"},
+		{ID: agentcli.KindAgy, Name: "Antigravity", Available: true, Enabled: false, BinaryPath: "/bin/agy"},
+		{ID: "my-custom", Name: "Custom", Custom: true, Available: false, Enabled: false},
+	}
+	st.mu.Unlock()
+
+	snap := a.buildBridgeAgentCLISettingsState()
+	wantOrder := []string{agentcli.KindGrok, agentcli.KindAgy, "my-custom", agentcli.KindClaude, agentcli.KindGemini}
+	if len(snap.Agents) != len(wantOrder) {
+		t.Fatalf("agents len = %d, want %d", len(snap.Agents), len(wantOrder))
+	}
+	for i, want := range wantOrder {
+		if snap.Agents[i].ID != want {
+			t.Fatalf("agents[%d] = %q, want %q (all=%+v)", i, snap.Agents[i].ID, want, snap.Agents)
 		}
 	}
 }

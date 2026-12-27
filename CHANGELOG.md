@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.61
+
+### 中文
+
+- **修复**：修复 Windows 上部分智能体工具漏检（包括通过多版本节点管理器安装的工具）以及错误识别其他同名程序的问题。
+- **修复**：修复安装 Antigravity 后误报已安装 Gemini 命令行工具的问题，并统一桌面端与命令行工具的客户端检测结果。
+- **优化**：优化桌面端 MCP 一键安装界面，未检测到的客户端默认折叠并禁用安装按钮，仅支持 MCP 的工具不再误标技能包。
+- **优化**：白名单智能体与 MCP 客户端列表改为优先置顶已检测项目，状态一目了然。
+
+#### 技术细节
+
+- Windows AI Agent 发现与垫片安全加固（`internal/agentcli/{discovery.go,discovery_paths.go,win_shim.go}`）：`ResolveWindowsNpmShim` 新增对现代原生 `.exe` npm 垫片（如 `@anthropic-ai/claude-code` 2.x 的 `"%dp0%\node_modules\...\claude.exe" %*`）的零 `cmd /c` 直接解包，精确校验前缀、`node_modules` 锚定、`Mode().IsRegular()` 与本地盘符路径；`extraSearchDirsForWithWindowsNVM` 补充 `NVM_SYMLINK` / `NVM_HOME` / `%APPDATA%\nvm` 语义化降序版本目录回退扫描（排在 Codex Desktop MSIX 之后以免旧 nvm 覆盖新版 Desktop CLI，含 `LocalSystem` fail-closed 环境变量读取、8.3 短路径规范化、裸盘符与重解析点拦截）；`KindCursor` 通用别名 `agent` 增加相邻父目录与版本横幅分词校验，阻止 `~/.grok/bin/agent.exe`（`grok`）与 `datadog-agent`/`grafana-agent`/`ssh-agent` 等误识别，同时避免按祖先用户名误杀。
+- MCP 客户端检测精度、桌面 12T/N4 门控交互与 CLI 对齐（`internal/mcpsrv/{installer.go,cli.go}`、`cmd/deskpeer/{main.go,settings_mcp.go,settings_mcp_view.go,settings_agent_cli.go,ui_n4/settings/panels_mcp_ai_agent.go,uibridge/mcp_settings_state.go,i18n.go}`）：`detectClientPresent` 移除 `ClientGeminiCLI` 对共享 `~/.gemini` 父目录的误判，改用 Gemini CLI 专属配置/凭据标记与公共 `DetectedCLIsFromAgents`/`DetectHostCLIs` 联动；`Install All Detected` 与 `--mcp-install --client=detected` 在零检出时 fail-closed 不再伪造默认配置；桌面 12T/N4 按「已安装 → 已检测 → 未检测到」稳定排序、默认折叠未检测客户端并禁用其安装按钮、无 `SkillPath` 客户端按钮与单/批量成功文案统一区分 `Install MCP` vs `Install MCP + Skill`、零检出提示改用中性态，并同步按已检测优先排序白名单 AI Agent；新增 `settingsStateMu` 消除 `a.agentCLI`/`a.mcp` 跨协程初始化竞态并消除 MCP `Refresh` 双重刷新。
+
+### English
+
+- **Fixed**: Fixed missing AI agent detection on Windows (including tools installed via multi-version Node managers) and prevented unrelated binaries with generic names from being misidentified as Cursor Agent.
+- **Fixed**: Stopped reporting Gemini CLI as detected solely because Antigravity created a shared config folder, keeping desktop and CLI client detection consistent.
+- **Improved**: Refined the Desktop MCP setup panel so undetected clients collapse by default with disabled buttons, and MCP-only tools no longer show Skill labels.
+- **Improved**: Sorted detected entries to the top in both the MCP client installer and the Whitelisted AI Agents list for faster scanning.
+
+#### Technical Details
+
+- Windows AI Agent discovery & native npm shim hardening (`internal/agentcli/{discovery.go,discovery_paths.go,win_shim.go}`): extended `ResolveWindowsNpmShim` to unwrap direct native `.exe` npm shims (such as `@anthropic-ai/claude-code` 2.x `"%dp0%\node_modules\...\claude.exe" %*`) without `cmd /c` while enforcing exact prefix matching, `node_modules` directory-tree anchoring, `Mode().IsRegular()`, and local-drive checks; added `NVM_SYMLINK`/`NVM_HOME`/`%APPDATA%\nvm` semver fallback discovery after Codex Desktop MSIX (with `LocalSystem` fail-closed env lookup, Windows 8.3 short-path canonicalization, bare-drive rejection, and reparse-point guards); added immediate-parent and hyphen/underscore-aware version banner filtering for Cursor's generic `agent` alias to block `~/.grok/bin/agent.exe` and other non-Cursor agents without false-excluding matching ancestor usernames.
+- Accurate MCP client presence, Desktop 12T/N4 gating & CLI parity (`internal/mcpsrv/{installer.go,cli.go}`, `cmd/deskpeer/{main.go,settings_mcp.go,settings_mcp_view.go,settings_agent_cli.go,ui_n4/settings/panels_mcp_ai_agent.go,uibridge/mcp_settings_state.go,i18n.go}`): stopped `detectClientPresent` from treating the shared `~/.gemini` parent folder as Gemini CLI, unified host CLI detection via `DetectedCLIsFromAgents`/`DetectHostCLIs` across Desktop and `--mcp-install`/`--mcp-status`, made zero-detected bulk install fail-closed, sorted installed/detected clients and whitelisted agents first, collapsed undetected MCP clients behind a toggle with disabled buttons, distinguished `Install MCP` vs `Install MCP + Skill` labels/messages (with neutral empty-result banners), and synchronized `a.agentCLI`/`a.mcp` access with `settingsStateMu` plus single-flight refresh chaining.
+
 ## 0.1.60
 
 ### 中文
