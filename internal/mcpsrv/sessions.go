@@ -61,6 +61,8 @@ type screenshotRequestMeta struct {
 	cropW      int
 	cropH      int
 	drawCursor bool
+	diffOnly   bool
+	isMobile   bool
 }
 
 type screenshotAssembly struct {
@@ -74,6 +76,14 @@ type screenshotAssembly struct {
 	chunkCnt      int
 	receivedBytes int
 	chunks        map[int][]byte
+	diffOnly      bool
+	changed       *bool
+	changeRatio   float64
+	cropX         int
+	cropY         int
+	cropW         int
+	cropH         int
+	mobileSerial  string
 }
 
 type screenshotOutcome struct {
@@ -119,6 +129,7 @@ type mcpSession struct {
 	// Optional transport hooks used in deterministic unit tests.
 	controlSendFn  func(protocol.ControlMessage) error
 	inputSendFn    func(input.Event) error
+	fsSendFn       func([]byte) error
 	terminalSendFn func(string) error
 	agentSendFn    func(string) error
 	pfTransport    portforward.Transport
@@ -153,13 +164,19 @@ type mcpSession struct {
 
 	// Terminal state
 	termMu          sync.Mutex
+	termID          string
 	termReady       bool
 	termReadyCh     chan struct{}
 	termShells      []protocol.ShellProfile
 	termActiveShell string
+	termCols        int
+	termRows        int
 	termLastErr     string
 	termExitCode    int
 	termOutput      strings.Builder
+	termBuf         []byte
+	termBufBase     int64
+	termReadCursor  int64
 	termNotifyCh    chan struct{}
 	termExecMu      sync.Mutex
 
@@ -1108,7 +1125,9 @@ func (s *mcpSession) handleControlMessage(data []byte) {
 				}
 			}
 		}
-	case protocol.ControlUIWindowsResult, protocol.ControlUIFocusResult, protocol.ControlUITreeResult:
+	case protocol.ControlUIWindowsResult, protocol.ControlUIFocusResult, protocol.ControlUITreeResult,
+		protocol.ControlUIMoveResult, protocol.ControlUIActionResult, protocol.ControlOCRResult,
+		protocol.ControlMobileListResult, protocol.ControlMobileActionResult:
 		reqID := strings.TrimSpace(msg.RequestID)
 		if reqID == "" {
 			return
@@ -1116,10 +1135,27 @@ func (s *mcpSession) handleControlMessage(data []byte) {
 		s.mu.Lock()
 		ch := s.ctrlWaiters[reqID]
 		delete(s.ctrlWaiters, reqID)
+		var shotCh chan screenshotOutcome
+		if msg.Type == protocol.ControlMobileActionResult && msg.Enabled != nil && !*msg.Enabled {
+			shotCh = s.shotWaiters[reqID]
+			delete(s.shotWaiters, reqID)
+			delete(s.shotReqMeta, reqID)
+			delete(s.shotAssemblies, reqID)
+		}
 		s.mu.Unlock()
 		if ch != nil {
 			select {
 			case ch <- msg:
+			default:
+			}
+		}
+		if shotCh != nil {
+			errText := strings.TrimSpace(msg.Message)
+			if errText == "" {
+				errText = "remote mobile screenshot failed"
+			}
+			select {
+			case shotCh <- screenshotOutcome{err: errors.New(errText)}:
 			default:
 			}
 		}
@@ -1173,6 +1209,48 @@ func (s *mcpSession) handleControlMessage(data []byte) {
 		if strings.TrimSpace(msg.RequestID) == "" {
 			return
 		}
+		// Unchanged diff_only reply carries 0 bytes and Changed=false.
+		if msg.Total == 0 && msg.Changed != nil && !*msg.Changed {
+			s.mu.Lock()
+			waiter := s.shotWaiters[msg.RequestID]
+			meta := s.shotReqMeta[msg.RequestID]
+			delete(s.shotWaiters, msg.RequestID)
+			delete(s.shotReqMeta, msg.RequestID)
+			delete(s.shotAssemblies, msg.RequestID)
+			if len(msg.Monitors) > 0 {
+				s.monitors = append([]protocol.MonitorInfo(nil), msg.Monitors...)
+			}
+			if msg.MonitorID > 0 {
+				s.activeMonitorID = msg.MonitorID
+			}
+			s.mu.Unlock()
+			if waiter != nil {
+				changedVal := *msg.Changed
+				mt := msg.MimeType
+				if mt == "" {
+					mt = "image/jpeg"
+				}
+				select {
+				case waiter <- screenshotOutcome{
+					resp: ScreenshotResponse{
+						SessionID:   s.id,
+						MimeType:    mt,
+						Width:       msg.Width,
+						Height:      msg.Height,
+						Bytes:       0,
+						MonitorID:   msg.MonitorID,
+						Monitors:    append([]protocol.MonitorInfo(nil), msg.Monitors...),
+						DrawCursor:  meta.drawCursor,
+						DiffOnly:    true,
+						Changed:     &changedVal,
+						ChangeRatio: msg.ChangeRatio,
+					},
+				}:
+				default:
+				}
+			}
+			return
+		}
 		raw, decErr := base64.StdEncoding.DecodeString(msg.Data)
 		if decErr != nil {
 			return
@@ -1203,15 +1281,28 @@ func (s *mcpSession) handleControlMessage(data []byte) {
 		}
 		asm := s.shotAssemblies[msg.RequestID]
 		if asm == nil {
+			var changedCopy *bool
+			if msg.Changed != nil {
+				v := *msg.Changed
+				changedCopy = &v
+			}
 			asm = &screenshotAssembly{
-				reqID:     msg.RequestID,
-				monitorID: msg.MonitorID,
-				width:     msg.Width,
-				height:    msg.Height,
-				mimeType:  msg.MimeType,
-				total:     msg.Total,
-				chunkCnt:  chunkCnt,
-				chunks:    make(map[int][]byte, chunkCnt),
+				reqID:        msg.RequestID,
+				monitorID:    msg.MonitorID,
+				width:        msg.Width,
+				height:       msg.Height,
+				mimeType:     msg.MimeType,
+				total:        msg.Total,
+				chunkCnt:     chunkCnt,
+				chunks:       make(map[int][]byte, chunkCnt),
+				diffOnly:     msg.DiffOnly,
+				changed:      changedCopy,
+				changeRatio:  msg.ChangeRatio,
+				cropX:        msg.CropX,
+				cropY:        msg.CropY,
+				cropW:        msg.CropW,
+				cropH:        msg.CropH,
+				mobileSerial: strings.TrimSpace(msg.MobileSerial),
 			}
 			s.shotAssemblies[msg.RequestID] = asm
 		}
@@ -1246,19 +1337,26 @@ func (s *mcpSession) handleControlMessage(data []byte) {
 			for i := 0; i < asm.chunkCnt; i++ {
 				merged = append(merged, asm.chunks[i]...)
 			}
-			if asm.monitorID > 0 {
-				s.activeMonitorID = asm.monitorID
+			effCropX, effCropY, effCropW, effCropH := meta.cropX, meta.cropY, meta.cropW, meta.cropH
+			if asm.cropW > 0 && asm.cropH > 0 {
+				effCropX, effCropY, effCropW, effCropH = asm.cropX, asm.cropY, asm.cropW, asm.cropH
 			}
-			if !meta.cropped {
-				if asm.width > 0 && asm.height > 0 {
-					s.lastShotWidth = asm.width
-					s.lastShotHeight = asm.height
+			isCropped := meta.cropped || (effCropW > 0 && effCropH > 0)
+			if !meta.isMobile && asm.mobileSerial == "" {
+				if asm.monitorID > 0 {
+					s.activeMonitorID = asm.monitorID
 				}
-			} else if mw, mh := s.monitorDimensionsLocked(asm.monitorID); mw > 0 && mh > 0 {
-				// Keep full-screen coordinate reference aligned with native 1:1 monitor
-				// pixels so (crop_x + local_px, crop_y + local_py) clicks land accurately.
-				s.lastShotWidth = mw
-				s.lastShotHeight = mh
+				if !isCropped {
+					if asm.width > 0 && asm.height > 0 {
+						s.lastShotWidth = asm.width
+						s.lastShotHeight = asm.height
+					}
+				} else if mw, mh := s.monitorDimensionsLocked(asm.monitorID); mw > 0 && mh > 0 {
+					// Keep full-screen coordinate reference aligned with native 1:1 monitor
+					// pixels so (crop_x + local_px, crop_y + local_py) clicks land accurately.
+					s.lastShotWidth = mw
+					s.lastShotHeight = mh
+				}
 			}
 			mt := asm.mimeType
 			if mt == "" {
@@ -1266,19 +1364,23 @@ func (s *mcpSession) handleControlMessage(data []byte) {
 			}
 			outcome = screenshotOutcome{
 				resp: ScreenshotResponse{
-					SessionID:  s.id,
-					MimeType:   mt,
-					Base64:     base64.StdEncoding.EncodeToString(merged),
-					Width:      asm.width,
-					Height:     asm.height,
-					Bytes:      len(merged),
-					MonitorID:  asm.monitorID,
-					Monitors:   asm.monitors,
-					CropX:      meta.cropX,
-					CropY:      meta.cropY,
-					CropW:      meta.cropW,
-					CropH:      meta.cropH,
-					DrawCursor: meta.drawCursor,
+					SessionID:    s.id,
+					MimeType:     mt,
+					Base64:       base64.StdEncoding.EncodeToString(merged),
+					Width:        asm.width,
+					Height:       asm.height,
+					Bytes:        len(merged),
+					MonitorID:    asm.monitorID,
+					Monitors:     asm.monitors,
+					CropX:        effCropX,
+					CropY:        effCropY,
+					CropW:        effCropW,
+					CropH:        effCropH,
+					DrawCursor:   meta.drawCursor,
+					DiffOnly:     asm.diffOnly || meta.diffOnly,
+					Changed:      asm.changed,
+					ChangeRatio:  asm.changeRatio,
+					MobileSerial: asm.mobileSerial,
 				},
 			}
 		}
@@ -1384,8 +1486,22 @@ func (s *mcpSession) handleTerminalMessage(data []byte) {
 		s.termMu.Unlock()
 	case protocol.TerminalMsgReady:
 		s.termMu.Lock()
+		reqID := strings.TrimSpace(msg.RequestID)
+		if reqID != "" && s.termID != "" && reqID != s.termID {
+			s.termMu.Unlock()
+			return
+		}
 		s.termReady = true
 		s.termLastErr = ""
+		if reqID != "" {
+			s.termID = reqID
+		}
+		if msg.Cols > 0 {
+			s.termCols = msg.Cols
+		}
+		if msg.Rows > 0 {
+			s.termRows = msg.Rows
+		}
 		if strings.TrimSpace(msg.ShellID) != "" {
 			s.termActiveShell = strings.TrimSpace(msg.ShellID)
 		} else if strings.TrimSpace(msg.Shell) != "" {
@@ -1401,6 +1517,7 @@ func (s *mcpSession) handleTerminalMessage(data []byte) {
 		if raw, err := protocol.DecodeTerminalData(msg.Data); err == nil && len(raw) > 0 {
 			s.termMu.Lock()
 			s.termOutput.Write(raw)
+			s.appendPTYBytesLocked(raw)
 			s.termMu.Unlock()
 			select {
 			case s.termNotifyCh <- struct{}{}:
@@ -1409,6 +1526,11 @@ func (s *mcpSession) handleTerminalMessage(data []byte) {
 		}
 	case protocol.TerminalMsgExit:
 		s.termMu.Lock()
+		reqID := strings.TrimSpace(msg.RequestID)
+		if reqID != "" && s.termID != "" && reqID != s.termID {
+			s.termMu.Unlock()
+			return
+		}
 		s.termReady = false
 		s.termExitCode = msg.Code
 		s.termLastErr = fmt.Sprintf("remote shell exited (code %d)", msg.Code)
@@ -1424,6 +1546,11 @@ func (s *mcpSession) handleTerminalMessage(data []byte) {
 		}
 	case protocol.TerminalMsgError:
 		s.termMu.Lock()
+		reqID := strings.TrimSpace(msg.RequestID)
+		if reqID != "" && s.termID != "" && reqID != s.termID {
+			s.termMu.Unlock()
+			return
+		}
 		s.termReady = false
 		errText := strings.TrimSpace(msg.Error)
 		if errText == "" {

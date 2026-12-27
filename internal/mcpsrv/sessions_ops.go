@@ -54,6 +54,7 @@ func (b *LiveBackend) Screenshot(ctx context.Context, req ScreenshotRequest) (Sc
 		cropW:      req.CropW,
 		cropH:      req.CropH,
 		drawCursor: req.DrawCursor,
+		diffOnly:   req.DiffOnly,
 	}
 	s.mu.Unlock()
 	defer func() {
@@ -75,6 +76,7 @@ func (b *LiveBackend) Screenshot(ctx context.Context, req ScreenshotRequest) (Sc
 		CropW:      req.CropW,
 		CropH:      req.CropH,
 		DrawCursor: req.DrawCursor,
+		DiffOnly:   req.DiffOnly,
 	})
 	if err != nil {
 		return ScreenshotResponse{}, fmt.Errorf("request screenshot: %w", err)
@@ -659,14 +661,19 @@ func (b *LiveBackend) ShellExec(ctx context.Context, req ShellExecRequest) (Shel
 }
 
 func (s *mcpSession) sendFSAndWait(ctx context.Context, msg filetransfer.FSMessage) (filetransfer.FSMessage, error) {
-	if err := s.waitForChannelOpen(ctx, s.channels.FS, "fs", 3*time.Second); err != nil {
-		return filetransfer.FSMessage{}, err
+	if s.fsSendFn == nil {
+		if err := s.waitForChannelOpen(ctx, s.channels.FS, "fs", 3*time.Second); err != nil {
+			return filetransfer.FSMessage{}, err
+		}
 	}
 	if msg.RequestID == "" {
 		msg.RequestID = "fs-" + protocol.NewID()[:12]
 	}
 	ch := make(chan filetransfer.FSMessage, 1)
 	s.mu.Lock()
+	if s.fsWaiters == nil {
+		s.fsWaiters = make(map[string]chan filetransfer.FSMessage)
+	}
 	s.fsWaiters[msg.RequestID] = ch
 	s.mu.Unlock()
 	defer func() {
@@ -678,8 +685,14 @@ func (s *mcpSession) sendFSAndWait(ctx context.Context, msg filetransfer.FSMessa
 	if err != nil {
 		return filetransfer.FSMessage{}, err
 	}
-	if err := s.channels.FS.Send(raw); err != nil {
-		return filetransfer.FSMessage{}, err
+	if s.fsSendFn != nil {
+		if err := s.fsSendFn(raw); err != nil {
+			return filetransfer.FSMessage{}, err
+		}
+	} else {
+		if err := s.channels.FS.Send(raw); err != nil {
+			return filetransfer.FSMessage{}, err
+		}
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

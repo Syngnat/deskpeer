@@ -618,6 +618,11 @@ func inspectTreeOS(ctx context.Context, opts TreeOptions) ([]protocol.UITreeNode
 		delete(childEnumMap, slot)
 		enumMu.Unlock()
 
+		if len(col.nodes) == 0 && (len(targets) == 1 || w.Focused) {
+			// Modern WPF/WinUI/Electron/Chromium apps expose no Win32 child HWNDs;
+			// fall back to UI Automation descendant inspection for the focused/targeted window.
+			col.nodes = inspectWindowsUIAFallback(ctx, w.ID, opts, opts.MaxNodes-len(nodes))
+		}
 		nodes = append(nodes, col.nodes...)
 	}
 	return nodes, nil

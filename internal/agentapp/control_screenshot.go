@@ -254,18 +254,21 @@ func (s *liveSession) handleControlScreenshotRequest(msg protocol.ControlMessage
 	}
 
 	workImg := frame.Image
-	if msg.DrawCursor {
-		if cx, cy, ok := s.screenshotCursorPosition(); ok {
-			if px, py, inside := mapCursorToFramePixel(cx, cy, frame.Bounds, frame.Image.Bounds()); inside {
-				rgba := cloneToRGBA(workImg)
-				drawCursorReticle(rgba, px, py)
-				workImg = rgba
+	var diffChanged *bool
+	var diffRatio float64
+	effCropX, effCropY, effCropW, effCropH := msg.CropX, msg.CropY, msg.CropW, msg.CropH
+	cropped := false
+
+	if msg.CropW > 0 && msg.CropH > 0 {
+		if msg.DrawCursor {
+			if cx, cy, ok := s.screenshotCursorPosition(); ok {
+				if px, py, inside := mapCursorToFramePixel(cx, cy, frame.Bounds, frame.Image.Bounds()); inside {
+					rgba := cloneToRGBA(workImg)
+					drawCursorReticle(rgba, px, py)
+					workImg = rgba
+				}
 			}
 		}
-	}
-
-	cropped := false
-	if msg.CropW > 0 && msg.CropH > 0 {
 		sub, ok := cropImageNative(workImg, msg.CropX, msg.CropY, msg.CropW, msg.CropH)
 		if !ok {
 			s.sendControlScreenshotError(reqID, protocol.ErrorCodeScreenCapture, "Requested crop region is outside captured monitor bounds.")
@@ -273,9 +276,109 @@ func (s *liveSession) handleControlScreenshotRequest(msg protocol.ControlMessage
 		}
 		workImg = sub
 		cropped = true
+	} else {
+		curRGBA := cloneToRGBA(frame.Image)
+		if msg.DiffOnly {
+			s.lastShotMu.Lock()
+			prev := s.lastShotRGBA
+			prevMon := s.lastShotMonitorID
+			s.lastShotRGBA = curRGBA
+			s.lastShotMonitorID = targetMonID
+			s.lastShotMu.Unlock()
+
+			if prev != nil && prevMon == targetMonID && prev.Bounds().Dx() == curRGBA.Bounds().Dx() && prev.Bounds().Dy() == curRGBA.Bounds().Dy() {
+				changed, ratio, diffRect := computeImageDiffRegion(prev, curRGBA)
+				diffRatio = ratio
+				if !changed {
+					falseVal := false
+					diffChanged = &falseVal
+					protoMonitors := buildProtoMonitors(monitors)
+					_ = s.sendControlSerialized(protocol.ControlMessage{
+						Type:        protocol.ControlScreenshotChunk,
+						RequestID:   reqID,
+						MonitorID:   targetMonID,
+						Width:       curRGBA.Bounds().Dx(),
+						Height:      curRGBA.Bounds().Dy(),
+						MimeType:    "image/jpeg",
+						Total:       0,
+						ChunkIdx:    0,
+						ChunkCnt:    1,
+						DiffOnly:    true,
+						Changed:     diffChanged,
+						ChangeRatio: 0,
+						Monitors:    protoMonitors,
+					})
+					return
+				}
+				trueVal := true
+				diffChanged = &trueVal
+				if ratio < 0.65 && diffRect.Dx() > 0 && diffRect.Dx() <= maxWidth && diffRect.Dy() > 0 {
+					workImg = curRGBA
+					if msg.DrawCursor {
+						if cx, cy, ok := s.screenshotCursorPosition(); ok {
+							if px, py, inside := mapCursorToFramePixel(cx, cy, frame.Bounds, curRGBA.Bounds()); inside {
+								annotated := cloneToRGBA(curRGBA)
+								drawCursorReticle(annotated, px, py)
+								workImg = annotated
+							}
+						}
+					}
+					if sub, ok := cropImageNative(workImg, diffRect.Min.X, diffRect.Min.Y, diffRect.Dx(), diffRect.Dy()); ok {
+						workImg = sub
+						effCropX, effCropY, effCropW, effCropH = diffRect.Min.X, diffRect.Min.Y, diffRect.Dx(), diffRect.Dy()
+						cropped = true
+					}
+				} else {
+					workImg = curRGBA
+					if msg.DrawCursor {
+						if cx, cy, ok := s.screenshotCursorPosition(); ok {
+							if px, py, inside := mapCursorToFramePixel(cx, cy, frame.Bounds, curRGBA.Bounds()); inside {
+								annotated := cloneToRGBA(curRGBA)
+								drawCursorReticle(annotated, px, py)
+								workImg = annotated
+							}
+						}
+					}
+				}
+			} else {
+				trueVal := true
+				diffChanged = &trueVal
+				diffRatio = 1.0
+				workImg = curRGBA
+				if msg.DrawCursor {
+					if cx, cy, ok := s.screenshotCursorPosition(); ok {
+						if px, py, inside := mapCursorToFramePixel(cx, cy, frame.Bounds, curRGBA.Bounds()); inside {
+							annotated := cloneToRGBA(curRGBA)
+							drawCursorReticle(annotated, px, py)
+							workImg = annotated
+						}
+					}
+				}
+			}
+		} else {
+			s.lastShotMu.Lock()
+			s.lastShotRGBA = curRGBA
+			s.lastShotMonitorID = targetMonID
+			s.lastShotMu.Unlock()
+			workImg = curRGBA
+			if msg.DrawCursor {
+				if cx, cy, ok := s.screenshotCursorPosition(); ok {
+					if px, py, inside := mapCursorToFramePixel(cx, cy, frame.Bounds, curRGBA.Bounds()); inside {
+						annotated := cloneToRGBA(curRGBA)
+						drawCursorReticle(annotated, px, py)
+						workImg = annotated
+					}
+				}
+			}
+		}
 	}
 
-	img := downscaleImageWidth(workImg, maxWidth)
+	// Keep explicit 1:1 crops and bounded diff crops unscaled so (crop_x + local_px, crop_y + local_py)
+	// always maps 1:1 into native monitor pixel coordinates.
+	img := workImg
+	if !cropped {
+		img = downscaleImageWidth(workImg, maxWidth)
+	}
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 		s.sendControlScreenshotError(reqID, protocol.ErrorCodeScreenCapture, "Encode screenshot: "+err.Error())
@@ -289,11 +392,49 @@ func (s *liveSession) handleControlScreenshotRequest(msg protocol.ControlMessage
 
 	bounds := img.Bounds()
 	if cropped {
-		s.recordMCPAudit(fmt.Sprintf("MCP 截取了区域快照（%d×%d）", bounds.Dx(), bounds.Dy()))
+		s.recordMCPAuditWithDetail("mcp", "", fmt.Sprintf("MCP captured cropped screenshot (%dx%d)", bounds.Dx(), bounds.Dy()), false)
 	} else {
-		s.recordMCPAudit(fmt.Sprintf("MCP 截取了屏幕快照（%d×%d）", bounds.Dx(), bounds.Dy()))
+		s.recordMCPAuditWithDetail("mcp", "", fmt.Sprintf("MCP captured screenshot (%dx%d)", bounds.Dx(), bounds.Dy()), false)
 	}
 
+	protoMonitors := buildProtoMonitors(monitors)
+
+	totalChunks := (len(raw) + controlScreenshotChunkBytes - 1) / controlScreenshotChunkBytes
+	for idx := 0; idx < totalChunks; idx++ {
+		start := idx * controlScreenshotChunkBytes
+		end := start + controlScreenshotChunkBytes
+		if end > len(raw) {
+			end = len(raw)
+		}
+		chunkMsg := protocol.ControlMessage{
+			Type:        protocol.ControlScreenshotChunk,
+			RequestID:   reqID,
+			MonitorID:   targetMonID,
+			Width:       bounds.Dx(),
+			Height:      bounds.Dy(),
+			MimeType:    "image/jpeg",
+			Total:       int64(len(raw)),
+			ChunkIdx:    idx,
+			ChunkCnt:    totalChunks,
+			Data:        base64.StdEncoding.EncodeToString(raw[start:end]),
+			DiffOnly:    msg.DiffOnly,
+			Changed:     diffChanged,
+			ChangeRatio: diffRatio,
+			CropX:       effCropX,
+			CropY:       effCropY,
+			CropW:       effCropW,
+			CropH:       effCropH,
+		}
+		if idx == 0 {
+			chunkMsg.Monitors = protoMonitors
+		}
+		if err := s.sendControlSerialized(chunkMsg); err != nil {
+			return
+		}
+	}
+}
+
+func buildProtoMonitors(monitors []capture.Monitor) []protocol.MonitorInfo {
 	protoMonitors := make([]protocol.MonitorInfo, 0, len(monitors))
 	for _, m := range monitors {
 		protoMonitors = append(protoMonitors, protocol.MonitorInfo{
@@ -305,31 +446,67 @@ func (s *liveSession) handleControlScreenshotRequest(msg protocol.ControlMessage
 			Primary:     m.Primary,
 		})
 	}
+	return protoMonitors
+}
 
-	totalChunks := (len(raw) + controlScreenshotChunkBytes - 1) / controlScreenshotChunkBytes
-	for idx := 0; idx < totalChunks; idx++ {
-		start := idx * controlScreenshotChunkBytes
-		end := start + controlScreenshotChunkBytes
-		if end > len(raw) {
-			end = len(raw)
-		}
-		chunkMsg := protocol.ControlMessage{
-			Type:      protocol.ControlScreenshotChunk,
-			RequestID: reqID,
-			MonitorID: targetMonID,
-			Width:     bounds.Dx(),
-			Height:    bounds.Dy(),
-			MimeType:  "image/jpeg",
-			Total:     int64(len(raw)),
-			ChunkIdx:  idx,
-			ChunkCnt:  totalChunks,
-			Data:      base64.StdEncoding.EncodeToString(raw[start:end]),
-		}
-		if idx == 0 {
-			chunkMsg.Monitors = protoMonitors
-		}
-		if err := s.sendControlSerialized(chunkMsg); err != nil {
-			return
+// computeImageDiffRegion compares two same-sized RGBA images with small-noise
+// tolerance and returns whether meaningful pixels changed, the changed ratio,
+// and a padded bounding rectangle around changed pixels.
+func computeImageDiffRegion(prev, cur *image.RGBA) (bool, float64, image.Rectangle) {
+	w, h := cur.Bounds().Dx(), cur.Bounds().Dy()
+	if w <= 0 || h <= 0 || prev == nil || prev.Bounds().Dx() != w || prev.Bounds().Dy() != h {
+		return true, 1.0, image.Rect(0, 0, w, h)
+	}
+	const noiseThreshold = 8
+	const padPx = 16
+	minX, minY := w, h
+	maxX, maxY := -1, -1
+	changedPixels := 0
+	totalPixels := w * h
+	for y := 0; y < h; y++ {
+		pRow := prev.Pix[y*prev.Stride:]
+		cRow := cur.Pix[y*cur.Stride:]
+		for x := 0; x < w; x++ {
+			off := x * 4
+			dr := int(cRow[off]) - int(pRow[off])
+			dg := int(cRow[off+1]) - int(pRow[off+1])
+			db := int(cRow[off+2]) - int(pRow[off+2])
+			if dr < 0 {
+				dr = -dr
+			}
+			if dg < 0 {
+				dg = -dg
+			}
+			if db < 0 {
+				db = -db
+			}
+			if dr > noiseThreshold || dg > noiseThreshold || db > noiseThreshold {
+				changedPixels++
+				if x < minX {
+					minX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if x > maxX {
+					maxX = x
+				}
+				if y > maxY {
+					maxY = y
+				}
+			}
 		}
 	}
+	if changedPixels == 0 || maxX < minX || maxY < minY {
+		return false, 0, image.Rectangle{}
+	}
+	ratio := float64(changedPixels) / float64(totalPixels)
+	if ratio < 0.0002 && changedPixels < 12 {
+		return false, ratio, image.Rectangle{}
+	}
+	rx0 := clampInt(minX-padPx, 0, w)
+	ry0 := clampInt(minY-padPx, 0, h)
+	rx1 := clampInt(maxX+1+padPx, 0, w)
+	ry1 := clampInt(maxY+1+padPx, 0, h)
+	return true, ratio, image.Rect(rx0, ry0, rx1, ry1)
 }

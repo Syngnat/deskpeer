@@ -25,11 +25,7 @@ func (s *liveSession) isMCPController() bool {
 }
 
 func (s *liveSession) recordMCPAudit(summary string) {
-	if !s.isMCPController() || strings.TrimSpace(summary) == "" {
-		return
-	}
-	s.addHostAudit("mcp", summary)
-	s.publishHostPresence()
+	s.recordMCPAuditWithDetail("mcp", "", summary, false)
 }
 
 func (s *liveSession) maybeRecordMCPInputAudit(raw []byte) {
@@ -225,7 +221,58 @@ func (s *liveSession) handleControlUIFocusWindow(msg protocol.ControlMessage) {
 	ctx, cancel := context.WithTimeout(s.sessionContext(), 5*time.Second)
 	defer cancel()
 
-	win, err := s.focusHostUIWindow(ctx, msg.WindowID, msg.WindowQuery)
+	// Check AI app guardrail BEFORE foregrounding a restricted window (fail closed on lookup errors).
+	focusWinID := msg.WindowID
+	focusWinQuery := msg.WindowQuery
+	if s.isMCPController() {
+		wins, lErr := s.listHostUIWindows(ctx)
+		if lErr != nil {
+			s.recordMCPAuditWithDetail("guardrail", "window", "Guardrail failed closed on focus_window: unable to enumerate windows", true)
+			okFalse := false
+			_ = s.sendControlSerialized(protocol.ControlMessage{
+				Type:      protocol.ControlUIFocusResult,
+				RequestID: reqID,
+				Enabled:   &okFalse,
+				Code:      protocol.ErrorCodePolicyBlocked,
+				Message:   "Unable to verify target window against AI app guardrail policy.",
+			})
+			return
+		}
+		candidate, ok := uiauto.MatchWindow(wins, msg.WindowID, msg.WindowQuery)
+		if !ok {
+			okFalse := false
+			_ = s.sendControlSerialized(protocol.ControlMessage{
+				Type:      protocol.ControlUIFocusResult,
+				RequestID: reqID,
+				Enabled:   &okFalse,
+				Code:      protocol.ErrorCodeInput,
+				Message:   "Target window not found.",
+			})
+			return
+		}
+		if allowed, rule := s.checkMCPWindowGuardrail(candidate.App, candidate.Title); !allowed {
+			label := candidate.App
+			if label == "" {
+				label = candidate.Title
+			}
+			s.recordMCPAuditWithDetail("guardrail", label, fmt.Sprintf("Guardrail blocked focus_window on %s (rule: %s)", uiauto.TruncateRunes(label, 48), rule), true)
+			okFalse := false
+			_ = s.sendControlSerialized(protocol.ControlMessage{
+				Type:      protocol.ControlUIFocusResult,
+				RequestID: reqID,
+				Enabled:   &okFalse,
+				Code:      protocol.ErrorCodePolicyBlocked,
+				Message:   fmt.Sprintf("Blocked by host AI app guardrail policy (%s): %s", rule, label),
+			})
+			return
+		}
+		if candidate.ID != "" {
+			focusWinID = candidate.ID
+			focusWinQuery = ""
+		}
+	}
+
+	win, err := s.focusHostUIWindow(ctx, focusWinID, focusWinQuery)
 	if err != nil {
 		ok := false
 		_ = s.sendControlSerialized(protocol.ControlMessage{
@@ -242,7 +289,7 @@ func (s *liveSession) handleControlUIFocusWindow(msg protocol.ControlMessage) {
 	if label == "" {
 		label = win.App
 	}
-	s.recordMCPAudit("MCP 切换焦点至窗口：" + uiauto.TruncateRunes(label, 48))
+	s.recordMCPAuditWithDetail("ui", win.App, fmt.Sprintf("Focused window %q", uiauto.TruncateRunes(label, 48)), false)
 
 	ok := true
 	_ = s.sendControlSerialized(protocol.ControlMessage{
@@ -267,6 +314,31 @@ func (s *liveSession) handleControlUITreeRequest(msg protocol.ControlMessage) {
 	ctx, cancel := context.WithTimeout(s.sessionContext(), 6*time.Second)
 	defer cancel()
 
+	// Enforce AI app guardrails before inspecting a targeted or foreground window's UI tree.
+	if s.isMCPController() {
+		var app, title string
+		if msg.WindowID != "" || msg.WindowQuery != "" {
+			if wins, lErr := s.listHostUIWindows(ctx); lErr == nil {
+				if cand, ok := uiauto.MatchWindow(wins, msg.WindowID, msg.WindowQuery); ok {
+					app, title = cand.App, cand.Title
+				}
+			}
+		} else if fg, ok := s.activeForegroundWindowFresh(ctx); ok {
+			app, title = fg.App, fg.Title
+		}
+		if app != "" || title != "" {
+			if allowed, rule := s.checkMCPWindowGuardrail(app, title); !allowed {
+				label := app
+				if label == "" {
+					label = title
+				}
+				s.recordMCPAuditWithDetail("guardrail", label, fmt.Sprintf("Guardrail blocked ui_tree on %s (rule: %s)", uiauto.TruncateRunes(label, 48), rule), true)
+				s.sendControlRequestError(reqID, protocol.ErrorCodePolicyBlocked, fmt.Sprintf("Blocked by host AI app guardrail policy (%s): %s", rule, label))
+				return
+			}
+		}
+	}
+
 	opts := uiauto.NormalizeTreeOptions(uiauto.TreeOptions{
 		WindowID:        msg.WindowID,
 		WindowQuery:     msg.WindowQuery,
@@ -280,7 +352,7 @@ func (s *liveSession) handleControlUITreeRequest(msg protocol.ControlMessage) {
 		return
 	}
 	fitted := fitUITreeControlMessage(reqID, nodes)
-	s.recordMCPAudit(fmt.Sprintf("MCP 读取了界面控件树（%d 个节点）", len(fitted.UINodes)))
+	s.recordMCPAuditWithDetail("ui", "", fmt.Sprintf("Inspected UI tree (%d nodes)", len(fitted.UINodes)), false)
 	_ = s.sendControlSerialized(fitted)
 }
 
@@ -289,8 +361,9 @@ func (s *liveSession) handleControlPrivacyCurtain(msg protocol.ControlMessage) {
 		return
 	}
 	reqID := strings.TrimSpace(msg.RequestID)
-	if !s.currentPermissions().Screen {
-		s.sendControlRequestError(reqID, protocol.ErrorCodeScreenPermission, "Screen permission is required to control privacy curtain.")
+	perms := s.currentPermissions()
+	if !perms.Screen || (!perms.Mouse && !perms.Keyboard) {
+		s.sendControlRequestError(reqID, protocol.ErrorCodeScreenPermission, "Screen and input control permissions are required to toggle privacy curtain.")
 		return
 	}
 	if s.isExternalGuest() {
@@ -303,9 +376,9 @@ func (s *liveSession) handleControlPrivacyCurtain(msg protocol.ControlMessage) {
 	enabled := msg.Enabled != nil && *msg.Enabled
 	s.agent.setHostPrivacyCurtain(s.id, enabled)
 	if enabled {
-		s.recordMCPAudit("MCP 开启了本机防窥隐私黑屏")
+		s.recordMCPAuditWithDetail("mcp", "", "Enabled host privacy curtain", false)
 	} else {
-		s.recordMCPAudit("MCP 关闭了本机防窥隐私黑屏")
+		s.recordMCPAuditWithDetail("mcp", "", "Disabled host privacy curtain", false)
 	}
 }
 
@@ -314,8 +387,9 @@ func (s *liveSession) handleControlVirtualDisplay(msg protocol.ControlMessage) {
 		return
 	}
 	reqID := strings.TrimSpace(msg.RequestID)
-	if !s.currentPermissions().Screen {
-		s.sendControlRequestError(reqID, protocol.ErrorCodeScreenPermission, "Screen permission is required to control virtual display.")
+	perms := s.currentPermissions()
+	if !perms.Screen || (!perms.Mouse && !perms.Keyboard) {
+		s.sendControlRequestError(reqID, protocol.ErrorCodeDesktopUnavailable, "Screen and input control permissions are required to toggle virtual display.")
 		return
 	}
 	if s.isExternalGuest() {
@@ -333,7 +407,7 @@ func (s *liveSession) handleControlVirtualDisplay(msg protocol.ControlMessage) {
 			s.sendControlRequestError(reqID, protocol.ErrorCodeDesktopUnavailable, "Virtual display activation failed: "+err.Error())
 			return
 		}
-		s.recordMCPAudit("MCP 挂载了虚拟显示器")
+		s.recordMCPAuditWithDetail("mcp", "", "Enabled host virtual display", false)
 		return
 	}
 	if s.agent != nil && s.agent.isHeadlessVDDActive() {
@@ -342,6 +416,6 @@ func (s *liveSession) handleControlVirtualDisplay(msg protocol.ControlMessage) {
 		s.releaseCachedVideoCapture()
 		s.monitorID.Store(-1)
 		s.sendMonitors()
-		s.recordMCPAudit("MCP 卸载了虚拟显示器")
+		s.recordMCPAuditWithDetail("mcp", "", "Disabled host virtual display", false)
 	}
 }

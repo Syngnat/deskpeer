@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 
@@ -179,6 +180,8 @@ func (s *liveSession) runFSMutWorker() {
 			s.handleFSMkdir(req)
 		case filetransfer.FSMsgRename:
 			s.handleFSRename(req)
+		case filetransfer.FSMsgPatch:
+			s.handleFSPatch(req)
 		case filetransfer.FSMsgDelete:
 			s.handleFSDelete(req)
 		}
@@ -317,7 +320,19 @@ func (s *liveSession) handleFSMessage(data []byte) {
 	}
 
 	switch req.Type {
-	case filetransfer.FSMsgMkdir, filetransfer.FSMsgRename, filetransfer.FSMsgDelete:
+	case filetransfer.FSMsgMkdir, filetransfer.FSMsgRename, filetransfer.FSMsgPatch, filetransfer.FSMsgDelete:
+		perms := s.currentPermissions()
+		if !s.filesOnly && perms.Screen && !perms.Mouse && !perms.Keyboard && !perms.Terminal {
+			_ = s.sendFSMessage(filetransfer.FSMessage{
+				Type:      req.Type,
+				RequestID: req.RequestID,
+				Path:      req.Path,
+				OK:        false,
+				Error:     "File mutations are disabled in view-only desktop sessions.",
+				ErrorCode: string(protocol.ErrorCodePolicyBlocked),
+			})
+			return
+		}
 		if !s.enqueueFSMutOp(req) {
 			_ = s.sendFSMessage(filetransfer.FSMessage{
 				Type:      req.Type,
@@ -328,6 +343,38 @@ func (s *liveSession) handleFSMessage(data []byte) {
 				ErrorCode: "too_many_requests",
 			})
 		}
+	case filetransfer.FSMsgStat:
+		if !s.tryAcquireFSReadSlot() {
+			_ = s.sendFSMessage(filetransfer.FSMessage{
+				Type:      filetransfer.FSMsgStat,
+				RequestID: req.RequestID,
+				Path:      req.Path,
+				OK:        false,
+				Error:     "too many concurrent file requests",
+				ErrorCode: "too_many_requests",
+			})
+			return
+		}
+		go func() {
+			defer s.releaseFSReadSlot()
+			s.handleFSStat(req)
+		}()
+	case filetransfer.FSMsgSearch:
+		if !s.tryAcquireFSReadSlot() {
+			_ = s.sendFSMessage(filetransfer.FSMessage{
+				Type:      filetransfer.FSMsgSearch,
+				RequestID: req.RequestID,
+				Path:      req.Path,
+				OK:        false,
+				Error:     "too many concurrent file requests",
+				ErrorCode: "too_many_requests",
+			})
+			return
+		}
+		go func() {
+			defer s.releaseFSReadSlot()
+			s.handleFSSearch(req)
+		}()
 	case filetransfer.FSMsgHello, filetransfer.FSMsgRoots:
 		if !s.tryAcquireFSReadSlot() {
 			_ = s.sendFSMessage(filetransfer.FSMessage{
@@ -508,6 +555,11 @@ func (s *liveSession) handleFSRename(req filetransfer.FSMessage) {
 	}
 	var newPath string
 	err = winlock.WithActiveConsoleUserFS(func() error {
+		if dst := strings.TrimSpace(req.NewPath); dst != "" && strings.TrimSpace(req.Name) == "" {
+			var merr error
+			newPath, merr = filetransfer.MoveHostPath(req.Path, dst, homeDir)
+			return merr
+		}
 		cleanedOld, verr := filetransfer.ValidateAbsoluteHostPath(req.Path)
 		if verr != nil {
 			return verr
@@ -534,17 +586,130 @@ func (s *liveSession) handleFSRename(req filetransfer.FSMessage) {
 			RequestID: req.RequestID,
 			Path:      req.Path,
 			Name:      req.Name,
+			NewPath:   req.NewPath,
 			OK:        false,
 			Error:     err.Error(),
 		})
 		return
 	}
 	s.addHostAudit("file", fmt.Sprintf("重命名 %s → %s", req.Path, newPath))
+	if s.isMCPController() {
+		s.recordMCPAuditWithDetail("file", "", fmt.Sprintf("Moved/renamed %s -> %s", req.Path, newPath), false)
+	}
 	_ = s.sendFSMessage(filetransfer.FSMessage{
 		Type:      filetransfer.FSMsgRename,
 		RequestID: req.RequestID,
 		Path:      req.Path,
 		NewPath:   newPath,
+		OK:        true,
+	})
+}
+
+func (s *liveSession) handleFSStat(req filetransfer.FSMessage) {
+	var res filetransfer.StatResult
+	err := winlock.WithActiveConsoleUserFS(func() error {
+		var sErr error
+		res, sErr = filetransfer.StatHostPath(req.Path, true)
+		return sErr
+	})
+	if err != nil {
+		_ = s.sendFSMessage(filetransfer.FSMessage{
+			Type:      filetransfer.FSMsgStat,
+			RequestID: req.RequestID,
+			Path:      req.Path,
+			OK:        false,
+			Error:     err.Error(),
+		})
+		return
+	}
+	entryCopy := res.Entry
+	_ = s.sendFSMessage(filetransfer.FSMessage{
+		Type:      filetransfer.FSMsgStat,
+		RequestID: req.RequestID,
+		Path:      res.Entry.Path,
+		Entry:     &entryCopy,
+		SHA256:    res.SHA256,
+		OK:        true,
+	})
+}
+
+func (s *liveSession) handleFSSearch(req filetransfer.FSMessage) {
+	ctx, cancel := context.WithTimeout(s.sessionContext(), 10*time.Second)
+	defer cancel()
+	var (
+		entries []filetransfer.FSEntry
+		err     error
+	)
+	if wErr := winlock.WithActiveConsoleUserFS(func() error {
+		entries, _, err = filetransfer.SearchHostFiles(ctx, req.Path, req.Query, req.MaxResults)
+		return err
+	}); wErr != nil && err == nil {
+		err = wErr
+	}
+	if err != nil {
+		_ = s.sendFSMessage(filetransfer.FSMessage{
+			Type:      filetransfer.FSMsgSearch,
+			RequestID: req.RequestID,
+			Path:      req.Path,
+			Query:     req.Query,
+			OK:        false,
+			Error:     err.Error(),
+		})
+		return
+	}
+	// Cap entries to fit safely inside a single 52 KiB FSMessage frame.
+	reply := filetransfer.FSMessage{
+		Type:      filetransfer.FSMsgSearch,
+		RequestID: req.RequestID,
+		Path:      req.Path,
+		Query:     req.Query,
+		Entries:   entries,
+		OK:        true,
+	}
+	for len(reply.Entries) > 0 {
+		raw, mErr := filetransfer.EncodeFSMessage(reply)
+		if mErr == nil && len(raw) <= filetransfer.MaxFSFrameBytes {
+			break
+		}
+		reply.Entries = reply.Entries[:len(reply.Entries)*3/4]
+	}
+	_ = s.sendFSMessage(reply)
+}
+
+func (s *liveSession) handleFSPatch(req filetransfer.FSMessage) {
+	var (
+		stat    filetransfer.StatResult
+		matches int
+		err     error
+	)
+	if wErr := winlock.WithActiveConsoleUserFS(func() error {
+		stat, matches, err = filetransfer.PatchTextFile(req.Path, req.OldText, req.NewText, req.ReplaceAll)
+		return err
+	}); wErr != nil && err == nil {
+		err = wErr
+	}
+	if err != nil {
+		_ = s.sendFSMessage(filetransfer.FSMessage{
+			Type:      filetransfer.FSMsgPatch,
+			RequestID: req.RequestID,
+			Path:      req.Path,
+			OK:        false,
+			Error:     err.Error(),
+		})
+		return
+	}
+	s.addHostAudit("file", fmt.Sprintf("修补远端文本文件 %s（%d 处）", stat.Entry.Path, matches))
+	if s.isMCPController() {
+		s.recordMCPAuditWithDetail("file", "", fmt.Sprintf("Patched text file %s (%d matches)", stat.Entry.Path, matches), false)
+	}
+	entryCopy := stat.Entry
+	_ = s.sendFSMessage(filetransfer.FSMessage{
+		Type:      filetransfer.FSMsgPatch,
+		RequestID: req.RequestID,
+		Path:      stat.Entry.Path,
+		Entry:     &entryCopy,
+		Matches:   matches,
+		SHA256:    stat.SHA256,
 		OK:        true,
 	})
 }
@@ -560,7 +725,39 @@ func (s *liveSession) handleFSDelete(req filetransfer.FSMessage) {
 		})
 		return
 	}
+	if s.isMCPController() {
+		if !req.Confirm {
+			s.recordMCPAuditWithDetail("guardrail", "files", "Guardrail blocked unconfirmed file delete request", true)
+			_ = s.sendFSMessage(filetransfer.FSMessage{
+				Type:      filetransfer.FSMsgDelete,
+				RequestID: req.RequestID,
+				OK:        false,
+				Error:     "Destructive file deletion from MCP requires explicit confirm=true.",
+				ErrorCode: string(protocol.ErrorCodePolicyBlocked),
+			})
+			return
+		}
+		if pol := s.loadSessionMCPGuardrailPolicy(); !pol.EffectiveAllowDestructiveFS() {
+			s.recordMCPAuditWithDetail("guardrail", "files", "Guardrail blocked file delete (AllowDestructiveFS disabled)", true)
+			_ = s.sendFSMessage(filetransfer.FSMessage{
+				Type:      filetransfer.FSMsgDelete,
+				RequestID: req.RequestID,
+				OK:        false,
+				Error:     "File deletion is disabled by host AI guardrail policy.",
+				ErrorCode: string(protocol.ErrorCodePolicyBlocked),
+			})
+			return
+		}
+	}
 	err = winlock.WithActiveConsoleUserFS(func() error {
+		if s.isMCPController() || req.UseTrash {
+			for _, p := range req.Paths {
+				if _, derr := filetransfer.SafeDeleteHostPath(p, homeDir, req.UseTrash); derr != nil {
+					return derr
+				}
+			}
+			return nil
+		}
 		if winlock.IsRunningAsSystem() {
 			for _, p := range req.Paths {
 				cleaned, verr := filetransfer.ValidateAbsoluteHostPath(p)
@@ -584,6 +781,9 @@ func (s *liveSession) handleFSDelete(req filetransfer.FSMessage) {
 		return
 	}
 	s.addHostAudit("file", fmt.Sprintf("删除 %d 个远端项目", len(req.Paths)))
+	if s.isMCPController() {
+		s.recordMCPAuditWithDetail("file", "", fmt.Sprintf("Deleted %d remote item(s) (use_trash=%v)", len(req.Paths), req.UseTrash), false)
+	}
 	_ = s.sendFSMessage(filetransfer.FSMessage{
 		Type:      filetransfer.FSMsgDelete,
 		RequestID: req.RequestID,

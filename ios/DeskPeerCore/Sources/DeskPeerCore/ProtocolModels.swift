@@ -69,11 +69,28 @@ public enum Wire {
     public static let controlScreenshotRequest = "screen.snapshot.request"
     public static let controlScreenshotChunk = "screen.snapshot.chunk"
     public static let controlScreenshotError = "screen.snapshot.error"
+    public static let controlUIWindowsRequest = "ui.windows.request"
+    public static let controlUIWindowsResult = "ui.windows.result"
+    public static let controlUIFocusWindow = "ui.window.focus"
+    public static let controlUIFocusResult = "ui.window.focus.result"
+    public static let controlUIMoveWindow = "ui.window.move"
+    public static let controlUIMoveResult = "ui.window.move.result"
+    public static let controlUITreeRequest = "ui.tree.request"
+    public static let controlUITreeResult = "ui.tree.result"
+    public static let controlUIActionRequest = "ui.action.request"
+    public static let controlUIActionResult = "ui.action.result"
+    public static let controlOCRRequest = "screen.ocr.request"
+    public static let controlOCRResult = "screen.ocr.result"
+    public static let controlMobileListRequest = "mobile.devices.request"
+    public static let controlMobileListResult = "mobile.devices.result"
+    public static let controlMobileActionRequest = "mobile.action.request"
+    public static let controlMobileActionResult = "mobile.action.result"
     public static let controlVideoStats = "video.stats"
     public static let controlLockOnDisconnect = "session.lock_on_disconnect"
     public static let errorCodeAgentCLI = "agent_cli_failed"
     public static let errorCodeFileTransfer = "file_transfer_failed"
     public static let errorCodePortForward = "port_forward_failed"
+    public static let errorCodePolicyBlocked = "policy_blocked"
 
     public static func newId() -> String {
         var bytes = [UInt8](repeating: 0, count: 16)
@@ -2210,6 +2227,193 @@ public struct HostVideoStats: Codable, Sendable, Equatable {
     }
 }
 
+public struct UIWindowInfo: Codable, Sendable {
+    public var id: String
+    public var title: String
+    public var app: String
+    public var pid: Int
+    public var x: Int
+    public var y: Int
+    public var width: Int
+    public var height: Int
+    public var focused: Bool
+    public var minimized: Bool
+
+    public init(
+        id: String = "",
+        title: String = "",
+        app: String = "",
+        pid: Int = 0,
+        x: Int = 0,
+        y: Int = 0,
+        width: Int = 0,
+        height: Int = 0,
+        focused: Bool = false,
+        minimized: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.app = app
+        self.pid = pid
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.focused = focused
+        self.minimized = minimized
+    }
+}
+
+public struct UITreeNode: Codable, Sendable {
+    public var id: String
+    public var role: String
+    public var name: String
+    public var value: String
+    public var x: Int
+    public var y: Int
+    public var width: Int
+    public var height: Int
+    public var centerX: Int
+    public var centerY: Int
+    public var enabled: Bool
+    public var focused: Bool
+    public var depth: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, name, value, x, y, width, height, enabled, focused, depth
+        case centerX = "center_x"
+        case centerY = "center_y"
+    }
+
+    public init(
+        id: String = "",
+        role: String = "",
+        name: String = "",
+        value: String = "",
+        x: Int = 0,
+        y: Int = 0,
+        width: Int = 0,
+        height: Int = 0,
+        centerX: Int = 0,
+        centerY: Int = 0,
+        enabled: Bool = false,
+        focused: Bool = false,
+        depth: Int = 0
+    ) {
+        self.id = id
+        self.role = role
+        self.name = name
+        self.value = value
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.centerX = centerX
+        self.centerY = centerY
+        self.enabled = enabled
+        self.focused = focused
+        self.depth = depth
+    }
+}
+
+public struct OCRTextBlock: Codable, Sendable {
+    public var text: String
+    public var x: Int
+    public var y: Int
+    public var width: Int
+    public var height: Int
+    public var centerX: Int
+    public var centerY: Int
+    public var confidence: Double
+
+    enum CodingKeys: String, CodingKey {
+        case text, x, y, width, height, confidence
+        case centerX = "center_x"
+        case centerY = "center_y"
+    }
+
+    public init(
+        text: String = "",
+        x: Int = 0,
+        y: Int = 0,
+        width: Int = 0,
+        height: Int = 0,
+        centerX: Int = 0,
+        centerY: Int = 0,
+        confidence: Double = 0
+    ) {
+        self.text = text
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.centerX = centerX
+        self.centerY = centerY
+        self.confidence = confidence
+    }
+}
+
+public struct UIActionResult: Codable, Sendable {
+    public var ok: Bool
+    public var nodeId: String
+    public var action: String
+    public var role: String
+    public var name: String
+    public var value: String
+    public var background: Bool
+    public var message: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok, action, role, name, value, background, message
+        case nodeId = "node_id"
+    }
+
+    public init(
+        ok: Bool = false,
+        nodeId: String = "",
+        action: String = "",
+        role: String = "",
+        name: String = "",
+        value: String = "",
+        background: Bool = false,
+        message: String = ""
+    ) {
+        self.ok = ok
+        self.nodeId = nodeId
+        self.action = action
+        self.role = role
+        self.name = name
+        self.value = value
+        self.background = background
+        self.message = message
+    }
+}
+
+public struct MobileDeviceInfo: Codable, Sendable {
+    public var serial: String
+    public var state: String
+    public var model: String
+    public var product: String
+    public var device: String
+    public var transport: String
+
+    public init(
+        serial: String = "",
+        state: String = "",
+        model: String = "",
+        product: String = "",
+        device: String = "",
+        transport: String = ""
+    ) {
+        self.serial = serial
+        self.state = state
+        self.model = model
+        self.product = product
+        self.device = device
+        self.transport = transport
+    }
+}
+
 public struct ControlMessage: Codable, Sendable {
     public var type: String
     public var monitors: [MonitorInfo]?
@@ -2249,9 +2453,33 @@ public struct ControlMessage: Codable, Sendable {
     public var chunkIdx: Int?
     public var chunkCnt: Int?
     public var data: String?
+    public var cropX: Int?
+    public var cropY: Int?
+    public var cropW: Int?
+    public var cropH: Int?
+    public var drawCursor: Bool?
+    public var diffOnly: Bool?
+    public var changed: Bool?
+    public var changeRatio: Double?
+    public var windowId: String?
+    public var windowQuery: String?
+    public var nodeId: String?
+    public var uiAction: String?
+    public var uiValue: String?
+    public var uiActionResult: UIActionResult?
+    public var maxDepth: Int?
+    public var maxNodes: Int?
+    public var interactiveOnly: Bool?
+    public var uiWindows: [UIWindowInfo]?
+    public var uiNodes: [UITreeNode]?
+    public var ocrLanguage: String?
+    public var ocrBlocks: [OCRTextBlock]?
+    public var mobileSerial: String?
+    public var mobileDevices: [MobileDeviceInfo]?
+    public var mobilePayload: String?
 
     enum CodingKeys: String, CodingKey {
-        case type, monitors, enabled, locked, video, transport, relay, codec, codecs, message, code, sent, total, permissions, action, quality, width, height, data
+        case type, monitors, enabled, locked, video, transport, relay, codec, codecs, message, code, sent, total, permissions, action, quality, width, height, data, changed
         case monitorId = "monitor_id"
         case videoCaps = "video_caps"
         case hostVideoStats = "host_video_stats"
@@ -2271,6 +2499,29 @@ public struct ControlMessage: Codable, Sendable {
         case mimeType = "mime_type"
         case chunkIdx = "chunk_idx"
         case chunkCnt = "chunk_cnt"
+        case cropX = "crop_x"
+        case cropY = "crop_y"
+        case cropW = "crop_w"
+        case cropH = "crop_h"
+        case drawCursor = "draw_cursor"
+        case diffOnly = "diff_only"
+        case changeRatio = "change_ratio"
+        case windowId = "window_id"
+        case windowQuery = "window_query"
+        case nodeId = "node_id"
+        case uiAction = "ui_action"
+        case uiValue = "ui_value"
+        case uiActionResult = "ui_action_result"
+        case maxDepth = "max_depth"
+        case maxNodes = "max_nodes"
+        case interactiveOnly = "interactive_only"
+        case uiWindows = "ui_windows"
+        case uiNodes = "ui_nodes"
+        case ocrLanguage = "ocr_language"
+        case ocrBlocks = "ocr_blocks"
+        case mobileSerial = "mobile_serial"
+        case mobileDevices = "mobile_devices"
+        case mobilePayload = "mobile_payload"
     }
 
     public init(
@@ -2311,7 +2562,31 @@ public struct ControlMessage: Codable, Sendable {
         mimeType: String? = nil,
         chunkIdx: Int? = nil,
         chunkCnt: Int? = nil,
-        data: String? = nil
+        data: String? = nil,
+        cropX: Int? = nil,
+        cropY: Int? = nil,
+        cropW: Int? = nil,
+        cropH: Int? = nil,
+        drawCursor: Bool? = nil,
+        diffOnly: Bool? = nil,
+        changed: Bool? = nil,
+        changeRatio: Double? = nil,
+        windowId: String? = nil,
+        windowQuery: String? = nil,
+        nodeId: String? = nil,
+        uiAction: String? = nil,
+        uiValue: String? = nil,
+        uiActionResult: UIActionResult? = nil,
+        maxDepth: Int? = nil,
+        maxNodes: Int? = nil,
+        interactiveOnly: Bool? = nil,
+        uiWindows: [UIWindowInfo]? = nil,
+        uiNodes: [UITreeNode]? = nil,
+        ocrLanguage: String? = nil,
+        ocrBlocks: [OCRTextBlock]? = nil,
+        mobileSerial: String? = nil,
+        mobileDevices: [MobileDeviceInfo]? = nil,
+        mobilePayload: String? = nil
     ) {
         self.type = type
         self.monitors = monitors
@@ -2351,6 +2626,30 @@ public struct ControlMessage: Codable, Sendable {
         self.chunkIdx = chunkIdx
         self.chunkCnt = chunkCnt
         self.data = data
+        self.cropX = cropX
+        self.cropY = cropY
+        self.cropW = cropW
+        self.cropH = cropH
+        self.drawCursor = drawCursor
+        self.diffOnly = diffOnly
+        self.changed = changed
+        self.changeRatio = changeRatio
+        self.windowId = windowId
+        self.windowQuery = windowQuery
+        self.nodeId = nodeId
+        self.uiAction = uiAction
+        self.uiValue = uiValue
+        self.uiActionResult = uiActionResult
+        self.maxDepth = maxDepth
+        self.maxNodes = maxNodes
+        self.interactiveOnly = interactiveOnly
+        self.uiWindows = uiWindows
+        self.uiNodes = uiNodes
+        self.ocrLanguage = ocrLanguage
+        self.ocrBlocks = ocrBlocks
+        self.mobileSerial = mobileSerial
+        self.mobileDevices = mobileDevices
+        self.mobilePayload = mobilePayload
     }
 
     public init(from decoder: Decoder) throws {
@@ -2393,6 +2692,30 @@ public struct ControlMessage: Codable, Sendable {
         chunkIdx = try c.decodeIfPresent(Int.self, forKey: .chunkIdx)
         chunkCnt = try c.decodeIfPresent(Int.self, forKey: .chunkCnt)
         data = try c.decodeIfPresent(String.self, forKey: .data)
+        cropX = try c.decodeIfPresent(Int.self, forKey: .cropX)
+        cropY = try c.decodeIfPresent(Int.self, forKey: .cropY)
+        cropW = try c.decodeIfPresent(Int.self, forKey: .cropW)
+        cropH = try c.decodeIfPresent(Int.self, forKey: .cropH)
+        drawCursor = try c.decodeIfPresent(Bool.self, forKey: .drawCursor)
+        diffOnly = try c.decodeIfPresent(Bool.self, forKey: .diffOnly)
+        changed = try c.decodeIfPresent(Bool.self, forKey: .changed)
+        changeRatio = try c.decodeIfPresent(Double.self, forKey: .changeRatio)
+        windowId = try c.decodeIfPresent(String.self, forKey: .windowId)
+        windowQuery = try c.decodeIfPresent(String.self, forKey: .windowQuery)
+        nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
+        uiAction = try c.decodeIfPresent(String.self, forKey: .uiAction)
+        uiValue = try c.decodeIfPresent(String.self, forKey: .uiValue)
+        uiActionResult = try c.decodeIfPresent(UIActionResult.self, forKey: .uiActionResult)
+        maxDepth = try c.decodeIfPresent(Int.self, forKey: .maxDepth)
+        maxNodes = try c.decodeIfPresent(Int.self, forKey: .maxNodes)
+        interactiveOnly = try c.decodeIfPresent(Bool.self, forKey: .interactiveOnly)
+        uiWindows = try c.decodeIfPresent([UIWindowInfo].self, forKey: .uiWindows)
+        uiNodes = try c.decodeIfPresent([UITreeNode].self, forKey: .uiNodes)
+        ocrLanguage = try c.decodeIfPresent(String.self, forKey: .ocrLanguage)
+        ocrBlocks = try c.decodeIfPresent([OCRTextBlock].self, forKey: .ocrBlocks)
+        mobileSerial = try c.decodeIfPresent(String.self, forKey: .mobileSerial)
+        mobileDevices = try c.decodeIfPresent([MobileDeviceInfo].self, forKey: .mobileDevices)
+        mobilePayload = try c.decodeIfPresent(String.self, forKey: .mobilePayload)
     }
 }
 

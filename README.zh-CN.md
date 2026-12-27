@@ -1,7 +1,7 @@
 <div align="center">
   <img src="resources/icon.png" alt="DeskPeer logo" width="88" />
   <h1>DeskPeer</h1>
-  <p><strong>轻量原生、P2P 优先、可完全自托管的跨端远程桌面与无头终端（零 WebView）</strong></p>
+  <p><strong>轻量原生、P2P 优先、可完全自托管的跨端远程桌面、远程 AI Agent 驾驶舱与 MCP 电脑自动化平台（零 WebView）</strong></p>
   <p>
     <a href="https://github.com/Syngnat/deskpeer/releases/latest">
       <img src="https://img.shields.io/github/v/release/Syngnat/deskpeer?style=flat-square&label=release&color=D97736" alt="Latest Release" />
@@ -52,11 +52,33 @@ DeskPeer 覆盖 **Windows / macOS / Linux（桌面 & 纯 CLI 服务器）/ Andro
 - 为无显卡/无显示器的 Linux 云主机与 ARM64 设备提供独立 `deskpeer-agent` 包（`linux/amd64`、`linux/arm64`），免 GUI 直接 `deskpeer-agent login` 登录注册并获取永久设备码。
 - 检测到无 `DISPLAY`/`WAYLAND_DISPLAY` 时自动跳过视频采集，零 CGO 纯 Go PTY 桥接 WebRTC `terminal` DataChannel，支持桌面端、Android、iOS 直接打开交互式终端与传输文件；如需虚拟图形桌面亦可用内置 `deskpeer-xvfb.sh` 一键启动。
 
-### 5. 内置 MCP Server、官方 Agent Skill 与远程 AI Agent 模式（14 款内置 + 通用 ACP）
-- **让外部 AI 通过 MCP 远程操控电脑（`DeskPeer --mcp` / `deskpeer-agent mcp`）**：内置 21 个端到端加密远程工具（实时截屏、键鼠与剪贴板 Computer Use、远程 Shell、文件浏览与收发、跨公网 Wake-on-LAN 及跨机委派 AI Agent）与 3 个资源；在桌面端 **设置 → AI Agent**（或 `--mcp-install`）可一键无损为 Claude Code、OpenAI Codex、Antigravity、Cursor、Gemini CLI、OpenCode 安装 MCP 与官方 Skill，支持 `--readonly` 只读模式、`--allow-devices` 设备白名单、防递归自控护栏与独立 `mcp-session.json` 认证隔离。
-- **全端远程 AI Agent 驾驶舱（桌面端 / Android / iOS）**：零画面沙箱会话内置 **14 款主流 AI Agent**（Claude Code、Codex、Gemini CLI、Antigravity、DeepSeek Harness、Grok Build、OpenCode、Cursor Agent、GitHub Copilot、Kimi Code、Qwen Code、Goose、Kiro、Aider）及自定义 **ACP** / 参数流式 / PTY 接入，提供运行中消息队列与即时转向（Queue & Steer）、会话内远端主机 Agent 管理、完整 Git 暂存/提交/分支闭环、多 Agent 隔离 Worktree 平行竞技场、脱敏工作区上下文检查（仅名称不含密钥）、会话置顶/删除与 Markdown 导出。
+### 5. 内置 MCP Server 与官方 Agent Skill（49 个端到端加密工具 · 13 款 AI 客户端一键安装）
 
-### 6. 本地安全边界、隐私黑屏、Windows 锁屏控制与跨公网唤醒（WoL）
+<p align="center">
+  <img src="docs/assets/mcp-computer-use-zh.png" alt="DeskPeer MCP 服务与官方 Agent Skill 架构图" width="100%" />
+</p>
+
+通过 `DeskPeer --mcp` / `deskpeer-agent mcp`，让任意外部 AI（**Claude Code、OpenAI Codex、Antigravity、Cursor、Gemini CLI、OpenCode、Claude Desktop、Windsurf、VS Code Copilot、Cline、Roo Code、Trae、Zed**）经端到端加密通道直接操控你的跨平台设备；在桌面端 **设置 → AI Agent**（或 `--mcp-install`）即可一键无损完成 MCP + 官方 Skill 安装：
+
+- **视觉加速与零盲等**：宿主机原生零 CGO OCR（`deskpeer_ocr` — Windows WinRT OCR / macOS Apple Vision / Linux Tesseract）、省 Token 差异截屏（`deskpeer_screenshot(diff_only=true)` — 画面未变 0 视觉 Token、局部变化自动裁切并支持 1:1 局部放大与光标准星）以及智能条件等待 `deskpeer_wait_for`（`ui_node` / `ocr_text` / `screen_change` / `screen_stable`）。
+- **虚拟屏沙箱隔离与后台语义操控**：窗口列表与系统无障碍控件树（`deskpeer_list_windows`、`deskpeer_ui_tree`）、将目标应用隔离至虚拟屏或副屏（`deskpeer_move_window_to_monitor`，联动 Windows IddCx 1.2 虚拟显示器），并支持不抢占物理鼠标焦点的后台语义操控（`deskpeer_ui_action`：`invoke` / `set_value` / `toggle` / `select` / `focus`）以及多步原子批处理（`deskpeer_batch_actions`）。
+- **持久化交互式 PTY 与扩展文件套件**：支持单次命令 `deskpeer_shell_exec` 与持久化交互式 PTY 终端（`deskpeer_shell_start` / `write` / `read` / `close`，支持 `Ctrl+C` 等信号与窗口尺寸调整），以及完整远程文件套件（`list`、含 SHA-256 的 `stat`、有界递归 `search`、`mkdir`、`move`、原子文本 `patch`、`upload` / `download` 与强制 `confirm=true` 且默认移入回收站/废纸篓的 `delete`）。
+- **多机异步编排、加密 TCP 隧道与 Android ADB 桥接**：跨设备并发启动异步构建/测试或 Agent 任务（`deskpeer_job_start` / `status` / `cancel`）、本地零暴露映射远端数据库/内网服务（`deskpeer_port_forward_*`）、跨网唤醒离线电脑（`deskpeer_wake_device`），并可直接操控连接在远端电脑上的 USB / 无线 ADB Android 手机与模拟器（`deskpeer_mobile_list` / `screenshot` / 密码自动脱敏 `ui_tree` / `action`）。
+- **应用级安全围栏、审计时间线、7 类资源与 4 套内置剧本**：内置可编辑的敏感应用黑名单（密码管理器、微信/支付宝/Telegram、钱包与银行）及严格白名单模式，提供 200 条持久化本地 AI 操作审计时间线（桌面端 12T / N4 设置页原生可视化配置），叠加 `--readonly`、`--allow-devices`、防递归自控护栏与独立 `mcp-session.json` 凭据隔离；同时暴露 7 类实时 MCP Resource（`deskpeer://devices`、`sessions`、`windows`、`jobs`、`audit`、`guardrails`、`skill`）与 4 套高频 Prompt 剧本（`cross_machine_qa`、`gui_app_automation`、`remote_db_tunnel`、`remote_support_readonly`）。
+
+### 6. 全端远程 AI Agent 驾驶舱（14 款内置 + 通用 ACP · 零视频流沙箱）
+
+<p align="center">
+  <img src="docs/assets/remote-ai-agent-zh.png" alt="DeskPeer 远程 AI Agent 驾驶舱架构图" width="100%" />
+</p>
+
+- **桌面端 / Android / iOS 随时驱动远端电脑 AI 编程与运维**：纯数据通道（`agent` DataChannel）零画面传输、不暴露桌面视频或键鼠权限，手机上也能流畅指挥家里/公司主力机写代码、跑测试、排故障。
+- **14 款内置主流 AI Agent + 自定义 ACP / PTY**：开箱支持 Claude Code、OpenAI Codex、Gemini CLI、Antigravity、DeepSeek Harness、Grok Build、OpenCode、Cursor Agent、GitHub Copilot、Kimi Code、Qwen Code、Goose、Kiro、Aider，以及通用 **ACP** / 参数流式 / 交互 PTY 自定义 Agent，并支持会话内直接管理宿主机 Agent 白名单。
+- **工程级协作闭环**：提供运行中消息队列与即时转向（Queue & Steer）、**多 Agent 平行竞技场**（2–4 个 Agent 在独立 Git Worktree 中并发实现同一任务、直观对比 Diff 并一键应用胜出方案）、完整 Git 暂存/提交/切换与新建分支闭环、脱敏工作区上下文检查（仅展示 MCP 名称，绝不泄露密钥）、会话置顶/删除与 Markdown 导出。
+
+### 7. 加密 TCP 端口转发、虚拟显示器、隐私黑屏、Windows 锁屏控制与跨公网唤醒（WoL）
+- **端到端加密 TCP 端口转发**：桌面端、Android、iOS 与 MCP 均可经 WebRTC `port_forward` 多路复用隧道把远端数据库、SSH 或内网开发服务映射至本地 `127.0.0.1`，无需公网暴露任何端口。
+- **Windows 虚拟显示器驱动（IddCx 1.2）**：合盖笔记本、无头主机或 AI 后台自动化场景可按需一键挂载虚拟屏。
 - **三种授权边界**：9 位临时远控码（需本地弹窗同意）、永久 9 位固定设备码 + 6 位无人值守 PIN、同账号可信直连。
 - **本地 + 跨公网代理唤醒（Wake-on-LAN）**：被控端上线自动上报物理有线网卡 MAC（绝不覆盖手动修改）；桌面端（12T / N4）、Android 与 iOS 均支持一键唤醒离线电脑，在家里 OpenWrt / iStoreOS 软路由部署轻量 `--wol-relay` 网关即可在外网/5G 远程开机（仅出站连信令、无需公网 IP 或端口映射）。
 - **跨端隐私黑屏**：Windows（Win10 2004+ 按物理屏独立 `WDA_EXCLUDEFROMCAPTURE` 黑屏窗 + 回读校验，防多屏误黑远控）、macOS（CoreGraphics Gamma LUT）、Linux X11（XRandR Gamma LUT），紧急快捷键 `Ctrl+Alt+P` / `Control+Option+P` 随时恢复。

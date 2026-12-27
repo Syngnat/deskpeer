@@ -13,8 +13,11 @@ const (
 	FSMsgHello          = "hello"
 	FSMsgRoots          = "roots"
 	FSMsgList           = "list"
+	FSMsgStat           = "stat"
+	FSMsgSearch         = "search"
 	FSMsgMkdir          = "mkdir"
 	FSMsgRename         = "rename"
+	FSMsgPatch          = "patch"
 	FSMsgDelete         = "delete"
 	FSMsgDownload       = "download"
 	FSMsgDownloadAck    = "download_ack"
@@ -95,6 +98,15 @@ type FSMessage struct {
 	FileCount   int       `json:"file_count,omitempty"`
 	TotalBytes  int64     `json:"total_bytes,omitempty"`
 	EmptyDirs   []string  `json:"empty_dirs,omitempty"`
+	Query       string    `json:"query,omitempty"`
+	MaxResults  int       `json:"max_results,omitempty"`
+	OldText     string    `json:"old_text,omitempty"`
+	NewText     string    `json:"new_text,omitempty"`
+	ReplaceAll  bool      `json:"replace_all,omitempty"`
+	Matches     int       `json:"matches,omitempty"`
+	UseTrash    bool      `json:"use_trash,omitempty"`
+	Confirm     bool      `json:"confirm,omitempty"`
+	SHA256      string    `json:"sha256,omitempty"`
 }
 
 func EncodeFSMessage(msg FSMessage) ([]byte, error) {

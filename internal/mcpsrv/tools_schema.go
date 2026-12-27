@@ -146,7 +146,7 @@ func (s *Server) toolDefinitions() []ToolDefinition {
 		},
 		{
 			Name:        "deskpeer_screenshot",
-			Description: "Capture an on-demand JPEG screenshot of the remote desktop over the encrypted Control channel, with optional native 1:1 region crop (crop_x/y/w/h) and cursor crosshair reticle (draw_cursor). Returns image + coordinate metadata.",
+			Description: "Capture an on-demand JPEG screenshot of the remote desktop over the encrypted Control channel, with optional native 1:1 region crop (crop_x/y/w/h), cursor crosshair reticle (draw_cursor), and token-saving diff mode (diff_only). Returns image + coordinate metadata (or metadata-only when diff_only finds no screen change).",
 			InputSchema: obj(withSessionTarget(map[string]any{
 				"monitor_id":  integer("Optional monitor ID (0 = active monitor)."),
 				"max_width":   integer("Max JPEG width in pixels (320-1920, default 1280)."),
@@ -156,6 +156,7 @@ func (s *Server) toolDefinitions() []ToolDefinition {
 				"crop_w":      integer("Optional native 1:1 crop width in monitor pixels (must pair with crop_h > 0)."),
 				"crop_h":      integer("Optional native 1:1 crop height in monitor pixels (must pair with crop_w > 0)."),
 				"draw_cursor": boolean("When true, draw a high-contrast crosshair + ring reticle at the remote cursor position."),
+				"diff_only":   boolean("When true, compare against the previous screenshot on the same monitor: if unchanged, returns metadata with changed=false and zero image bytes; if partially changed (<65%), crops automatically to the changed region."),
 			}, "Active 'desktop' or 'omni' session ID")),
 		},
 		{
@@ -355,6 +356,221 @@ func (s *Server) toolDefinitions() []ToolDefinition {
 				"rule_id":    str("Rule ID returned by deskpeer_port_forward_start."),
 				"local_port": integer("Local TCP port of the tunnel to stop (alternative to rule_id)."),
 			}, "Optional session ID filter")),
+		},
+		{
+			Name:        "deskpeer_ocr",
+			Description: "Run host-native OS OCR (Windows WinRT OCR, macOS Apple Vision, Linux Tesseract) on the remote screen or a cropped region, returning recognized text blocks with exact full-screen pixel bounds and center_x/center_y without consuming vision tokens. Read-only safe.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"monitor_id": integer("Optional monitor ID (0 = active monitor)."),
+				"crop_x":     integer("Optional native crop X origin in monitor pixels."),
+				"crop_y":     integer("Optional native crop Y origin in monitor pixels."),
+				"crop_w":     integer("Optional native crop width in monitor pixels."),
+				"crop_h":     integer("Optional native crop height in monitor pixels."),
+				"language":   str("Optional BCP-47 language hint (e.g. 'zh-Hans', 'en-US')."),
+				"max_blocks": integer("Maximum returned text blocks (default 200, max 500)."),
+			}, "Active 'desktop' or 'omni' session ID")),
+		},
+		{
+			Name:        "deskpeer_wait_for",
+			Description: "Smart zero-guesswork waiting on the remote desktop: wait until a UI accessibility node appears ('ui_node'), OCR text appears ('ocr_text'), the screen changes ('screen_change'), or animations/loads finish and the screen stays unchanged ('screen_stable'). Read-only safe.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"mode":              str("Wait condition: 'ui_node', 'ocr_text', 'screen_change', or 'screen_stable'."),
+				"query":             str("Case-insensitive substring to match (required for 'ui_node' and 'ocr_text')."),
+				"role":              str("Optional UI role filter for 'ui_node' (e.g. 'button', 'edit')."),
+				"window_id":         str("Optional window ID scope for 'ui_node'."),
+				"window_query":      str("Optional window title/app substring scope for 'ui_node'."),
+				"monitor_id":        integer("Optional monitor ID for 'ocr_text', 'screen_change', or 'screen_stable'."),
+				"crop_x":            integer("Optional crop X for 'ocr_text'."),
+				"crop_y":            integer("Optional crop Y for 'ocr_text'."),
+				"crop_w":            integer("Optional crop width for 'ocr_text'."),
+				"crop_h":            integer("Optional crop height for 'ocr_text'."),
+				"language":          str("Optional OCR language hint for 'ocr_text'."),
+				"timeout_ms":        integer("Maximum wait time in ms (500-60000, default 10000)."),
+				"poll_ms":           integer("Poll interval in ms (250-5000, default 500)."),
+				"stable_ms":         integer("Required quiet period in ms for 'screen_stable' (400-15000, default 1200)."),
+				"min_change_ratio":  num("Optional minimum pixel change ratio [0..1] for 'screen_change'."),
+				"baseline_first":    boolean("When true in 'screen_change' mode, capture a fresh baseline before waiting for subsequent change."),
+				"return_screenshot": boolean("When true, capture and attach a screenshot when the condition matches."),
+			}, "Active 'desktop' or 'omni' session ID"), "mode"),
+		},
+		{
+			Name:        "deskpeer_move_window_to_monitor",
+			Description: "Move a remote OS window onto a specific monitor (such as a DeskPeer virtual display) without stealing foreground focus from the user's primary display. Respects host AI app guardrails.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"window_id":  str("Exact window ID from deskpeer_list_windows."),
+				"query":      str("Case-insensitive window title or app substring (if window_id is omitted)."),
+				"monitor_id": integer("Target monitor ID from deskpeer_connect / deskpeer_screenshot."),
+			}, "Active 'desktop' or 'omni' session ID"), "monitor_id"),
+		},
+		{
+			Name:        "deskpeer_ui_action",
+			Description: "Invoke a native background semantic accessibility action ('invoke', 'set_value', 'toggle', 'select', or 'focus') directly on a UI node from deskpeer_ui_tree without moving the physical mouse cursor. Respects host AI app guardrails.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"window_id":    str("Optional window ID containing the target node."),
+				"window_query": str("Optional window title/app substring."),
+				"node_id":      str("Node ID returned by deskpeer_ui_tree."),
+				"action":       str("Semantic UI action: 'invoke', 'set_value', 'toggle', 'select', or 'focus'."),
+				"value":        str("Text value for 'set_value' or item text for 'select'."),
+			}, "Active 'desktop' or 'omni' session ID"), "node_id", "action"),
+		},
+		{
+			Name:        "deskpeer_shell_start",
+			Description: "Start a persistent interactive PTY shell session (for SSH, Python/Node REPL, interactive CLI prompts, or long-running dev servers) and return a term_id for deskpeer_shell_write/read/close.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"cwd":             str("Optional initial working directory."),
+				"shell_id":        str("Optional shell profile ID (e.g. 'pwsh', 'bash', 'zsh')."),
+				"cols":            integer("Terminal columns (default 140)."),
+				"rows":            integer("Terminal rows (default 40)."),
+				"initial_wait_ms": integer("Milliseconds to wait for initial shell banner/prompt (default 250, max 5000)."),
+				"strip_ansi":      boolean("When true (default), strip ANSI escape sequences from returned output."),
+			}, "Active 'shell', 'desktop', or 'omni' session ID")),
+		},
+		{
+			Name:        "deskpeer_shell_write",
+			Description: "Write keystrokes, commands, control signals ('ctrl_c', 'ctrl_d', 'ctrl_z'), or terminal resize events to an active persistent PTY started by deskpeer_shell_start, and return incremental output.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"term_id":    str("Terminal ID returned by deskpeer_shell_start (optional if only one active PTY on the session)."),
+				"input":      str("UTF-8 input text to write to the PTY stdin."),
+				"send_enter": boolean("When true, append newline/CRLF after input."),
+				"signal":     str("Optional control signal to send: 'ctrl_c', 'ctrl_d', or 'ctrl_z'."),
+				"cols":       integer("Optional new terminal columns to resize."),
+				"rows":       integer("Optional new terminal rows to resize."),
+				"wait_ms":    integer("Milliseconds to wait before collecting incremental output (default 200, max 10000)."),
+				"strip_ansi": boolean("When true (default), strip ANSI escape sequences."),
+			}, "Active 'shell', 'desktop', or 'omni' session ID")),
+		},
+		{
+			Name:        "deskpeer_shell_read",
+			Description: "Read unread incremental output (or the full rolling 256 KiB buffer when from_start=true) from a persistent PTY session, optionally waiting up to wait_ms for new output. Read-only safe.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"term_id":    str("Terminal ID returned by deskpeer_shell_start."),
+				"wait_ms":    integer("Optional wait time in ms for unread output to arrive (0-15000)."),
+				"from_start": boolean("When true, return the entire retained rolling buffer instead of unread delta."),
+				"strip_ansi": boolean("When true (default), strip ANSI escape sequences."),
+			}, "Active 'shell', 'desktop', or 'omni' session ID")),
+		},
+		{
+			Name:        "deskpeer_shell_close",
+			Description: "Close an active persistent PTY session on the remote host.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"term_id": str("Terminal ID returned by deskpeer_shell_start."),
+			}, "Active 'shell', 'desktop', or 'omni' session ID")),
+		},
+		{
+			Name:        "deskpeer_files_stat",
+			Description: "Inspect metadata (size, mod_time, is_dir, read_only, and SHA-256 for regular files <= 16 MiB) of a remote file or directory. Read-only safe.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"path": str("Absolute path on the remote machine."),
+			}, "Active 'desktop', 'omni', or 'files' session ID"), "path"),
+		},
+		{
+			Name:        "deskpeer_files_search",
+			Description: "Recursively search for files/directories under a remote directory by substring or glob pattern (bounded depth & count, symlink-safe). Read-only safe.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"path":        str("Absolute remote root directory to search."),
+				"query":       str("Case-insensitive name/path substring or glob (e.g. '*.go', 'config')."),
+				"max_results": integer("Maximum matched entries to return (default 50, max 200)."),
+			}, "Active 'desktop', 'omni', or 'files' session ID"), "path", "query"),
+		},
+		{
+			Name:        "deskpeer_files_move",
+			Description: "Move or rename a remote file or directory safely without overwriting existing targets.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"path":     str("Existing absolute remote file or directory path."),
+				"new_path": str("Full destination absolute path (for moving across directories or renaming)."),
+				"new_name": str("Alternative new basename inside the same directory (if new_path is omitted)."),
+			}, "Active 'desktop', 'omni', or 'files' session ID"), "path"),
+		},
+		{
+			Name:        "deskpeer_files_patch",
+			Description: "Atomically search-and-replace text inside a remote UTF-8 text file (<= 2 MiB, refuses binary files) without full download/upload round-trips.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"path":        str("Absolute remote path of the text file to patch."),
+				"old_text":    str("Exact existing text snippet to match."),
+				"new_text":    str("Replacement text."),
+				"replace_all": boolean("When true, replace every occurrence; default false replaces only the first match."),
+			}, "Active 'desktop', 'omni', or 'files' session ID"), "path", "old_text", "new_text"),
+		},
+		{
+			Name:        "deskpeer_files_delete",
+			Description: "Delete one or more remote files/directories. Requires explicit confirm=true, refuses roots/home/OS system paths, respects host guardrail AllowDestructiveFS, and moves to OS Trash/Recycle Bin by default (use_trash=true).",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"path":      str("Single remote absolute path to delete (optional if paths is given)."),
+				"paths":     strArr("List of remote absolute paths to delete."),
+				"confirm":   boolean("MUST be explicitly set to true to execute deletion."),
+				"use_trash": boolean("When true (default), move to OS Recycle Bin / Trash instead of permanent removal."),
+			}, "Active 'desktop', 'omni', or 'files' session ID"), "confirm"),
+		},
+		{
+			Name:        "deskpeer_job_start",
+			Description: "Launch a long-running remote 'shell_exec' or 'agent_run' task asynchronously in the background so you can orchestrate multiple machines in parallel and poll via deskpeer_job_status.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"kind":              str("Job kind: 'shell_exec' or 'agent_run'."),
+				"command":           str("Shell command (required when kind='shell_exec')."),
+				"cwd":               str("Optional remote working directory."),
+				"shell_id":          str("Optional shell profile ID (for kind='shell_exec')."),
+				"agent_id":          str("Remote agent ID (required when kind='agent_run')."),
+				"prompt":            str("Agent prompt (required when kind='agent_run')."),
+				"model":             str("Optional model ID (for kind='agent_run')."),
+				"permission_mode":   str("Optional permission mode (for kind='agent_run')."),
+				"remote_session_id": str("Optional conversation ID to resume (for kind='agent_run')."),
+				"use_worktree":      boolean("Optional Git worktree isolation (for kind='agent_run')."),
+				"timeout_sec":       integer("Optional timeout in seconds."),
+			}, "Active session ID (optional if device_id or device_name is given)"), "kind"),
+		},
+		{
+			Name:        "deskpeer_job_status",
+			Description: "Check the status/result of a background job by job_id (optionally waiting up to wait_ms for completion), or list all jobs when job_id is omitted. Read-only safe.",
+			InputSchema: obj(map[string]any{
+				"job_id":  str("Job ID returned by deskpeer_job_start (omit to list all jobs)."),
+				"wait_ms": integer("Optional milliseconds (0-15000) to wait for job completion before returning."),
+			}),
+		},
+		{
+			Name:        "deskpeer_job_cancel",
+			Description: "Cancel a running asynchronous background job by job_id.",
+			InputSchema: obj(map[string]any{
+				"job_id": str("Job ID returned by deskpeer_job_start."),
+			}, "job_id"),
+		},
+		{
+			Name:        "deskpeer_mobile_list",
+			Description: "List Android phones/tablets/emulators attached to the remote host via ADB (USB or wireless ADB). Read-only safe.",
+			InputSchema: obj(withSessionTarget(map[string]any{}, "Active 'desktop' or 'omni' session ID")),
+		},
+		{
+			Name:        "deskpeer_mobile_screenshot",
+			Description: "Capture a compressed JPEG screenshot of an Android device connected to the remote host via ADB. Read-only safe.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"serial":    str("Optional Android ADB serial (auto-selects when exactly one device is online)."),
+				"max_width": integer("Optional max JPEG width (default 720, range 240-1440)."),
+				"quality":   integer("Optional JPEG quality (default 75, range 35-95)."),
+			}, "Active 'desktop' or 'omni' session ID")),
+		},
+		{
+			Name:        "deskpeer_mobile_ui_tree",
+			Description: "Inspect the Android UI-Automator accessibility hierarchy on an ADB-connected phone/emulator, returning controls with exact pixel center_x/center_y and password fields redacted. Read-only safe.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"serial":    str("Optional Android ADB serial."),
+				"max_nodes": integer("Maximum UI nodes to return (default 150, max 400)."),
+			}, "Active 'desktop' or 'omni' session ID")),
+		},
+		{
+			Name:        "deskpeer_mobile_action",
+			Description: "Execute an Android ADB control action ('tap', 'swipe', 'type', 'key', 'launch_app', or 'shell') on a phone/emulator attached to the remote host.",
+			InputSchema: obj(withSessionTarget(map[string]any{
+				"serial":      str("Optional Android ADB serial."),
+				"action":      str("Action: 'tap', 'swipe', 'type', 'key', 'launch_app', or 'shell'."),
+				"x":           integer("X pixel coordinate for 'tap' or 'swipe' start."),
+				"y":           integer("Y pixel coordinate for 'tap' or 'swipe' start."),
+				"end_x":       integer("End X pixel coordinate for 'swipe'."),
+				"end_y":       integer("End Y pixel coordinate for 'swipe'."),
+				"duration_ms": integer("Swipe duration in ms (default 300)."),
+				"text":        str("Text to type for 'type'."),
+				"key":         str("Android key name or keycode for 'key' (e.g. 'home', 'back', 'enter', 'power', 'recents')."),
+				"package":     str("Android package name for 'launch_app' (e.g. 'com.android.settings')."),
+				"command":     str("ADB shell command for 'shell' (trusted sessions only)."),
+			}, "Active 'desktop' or 'omni' session ID"), "action"),
 		},
 	}
 }

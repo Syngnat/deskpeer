@@ -188,7 +188,7 @@ func (s *mcpSession) isCompatibleFor(requiredKind string, needWrite bool) bool {
 		if permsKnown && !perms.Files {
 			return false
 		}
-		return channelUsable(s.channels.FS) || channelUsable(s.channels.Files)
+		return s.fsSendFn != nil || channelUsable(s.channels.FS) || channelUsable(s.channels.Files)
 	case protocol.SessionKindAgent:
 		if s.kind == protocol.SessionKindAgent {
 			return true
