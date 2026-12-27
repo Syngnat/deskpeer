@@ -68,6 +68,10 @@ func TestExtendedFileOpsStatSearchPatchAndSafeDelete(t *testing.T) {
 		{"linux", `/home/dev`, `/home/dev`},
 		{"darwin", `/System`, `/Users/dev`},
 		{"darwin", `/System/Library/CoreServices`, `/Users/dev`},
+		{"darwin", `/private/etc/passwd`, `/Users/dev`},
+		{"darwin", `/private/var`, `/Users/dev`},
+		{"darwin", `/tmp`, `/Users/dev`},
+		{"darwin", `/private/tmp`, `/Users/dev`},
 	} {
 		if _, err := ValidateSafeDeletePathForOS(bad.goos, bad.p, bad.home); err == nil {
 			t.Fatalf("expected protected path (%s %q) rejected", bad.goos, bad.p)
@@ -105,5 +109,48 @@ func TestExtendedFileOpsStatSearchPatchAndSafeDelete(t *testing.T) {
 	}
 	if _, err := os.Stat(delPath); !os.IsNotExist(err) {
 		t.Fatalf("expected deleted file removed, stat err=%v", err)
+	}
+}
+
+func TestIsDarwinOSRootSymlinkTargetAndAncestorSymlinkRejection(t *testing.T) {
+	cases := []struct {
+		goos, cur, target string
+		want              bool
+	}{
+		{"darwin", "/var", "private/var", true},
+		{"darwin", "/var", "/private/var", true},
+		{"darwin", "/tmp", "private/tmp", true},
+		{"darwin", "/tmp", "/private/tmp", true},
+		{"darwin", "/var", "/etc", false},
+		{"darwin", "/etc", "private/etc", false},
+		{"darwin", "/var/folders", "private/var/folders", false},
+		{"linux", "/var", "private/var", false},
+		{"windows", "/tmp", "private/tmp", false},
+	}
+	for _, tc := range cases {
+		if got := isDarwinOSRootSymlinkTarget(tc.goos, tc.cur, tc.target); got != tc.want {
+			t.Fatalf("isDarwinOSRootSymlinkTarget(%q, %q, %q) = %v, want %v", tc.goos, tc.cur, tc.target, got, tc.want)
+		}
+	}
+
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realFile := filepath.Join(realDir, "secret.txt")
+	if err := os.WriteFile(realFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(root, "escape")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlink creation unavailable in test environment: %v", err)
+	}
+	throughLink := filepath.Join(linkDir, "secret.txt")
+	if _, err := StatHostPath(throughLink, false); err == nil {
+		t.Fatalf("expected StatHostPath to reject symlink ancestor path %q", throughLink)
+	}
+	if _, err := SafeDeleteHostPath(throughLink, root, false); err == nil {
+		t.Fatalf("expected SafeDeleteHostPath to reject symlink ancestor path %q", throughLink)
 	}
 }

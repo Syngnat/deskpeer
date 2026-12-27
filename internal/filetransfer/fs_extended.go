@@ -32,8 +32,36 @@ type StatResult struct {
 	SHA256 string
 }
 
+func isDarwinOSRootSymlinkTarget(goos, cur, target string) bool {
+	if goos != "darwin" {
+		return false
+	}
+	switch cur {
+	case "/var":
+		return target == "private/var" || target == "/private/var"
+	case "/tmp":
+		return target == "private/tmp" || target == "/private/tmp"
+	default:
+		return false
+	}
+}
+
+func isDarwinOSRootSymlink(cur string) bool {
+	if runtime.GOOS != "darwin" || (cur != "/var" && cur != "/tmp") {
+		return false
+	}
+	target, err := os.Readlink(cur)
+	if err != nil {
+		return false
+	}
+	return isDarwinOSRootSymlinkTarget(runtime.GOOS, cur, target)
+}
+
 // rejectSymlinkOrReparseChain verifies that neither clean nor any existing
 // ancestor directory component is a symlink (Unix/Windows) or NTFS junction.
+// macOS standard OS root symlinks (/var -> private/var, /tmp -> private/tmp)
+// are permitted solely as ancestor directories so paths under t.TempDir() and
+// /tmp remain usable while still blocking all user-created symlinks.
 func rejectSymlinkOrReparseChain(clean string) error {
 	if err := winlock.RejectReparsePointPath(clean); err != nil {
 		return err
@@ -43,7 +71,9 @@ func rejectSymlinkOrReparseChain(clean string) error {
 		info, err := os.Lstat(cur)
 		if err == nil {
 			if info.Mode()&os.ModeSymlink != 0 {
-				return fmt.Errorf("symlink path component is not allowed: %s", cur)
+				if cur == clean || !isDarwinOSRootSymlink(cur) {
+					return fmt.Errorf("symlink path component is not allowed: %s", cur)
+				}
 			}
 		} else if !os.IsNotExist(err) {
 			return err
@@ -318,7 +348,7 @@ func ValidateSafeDeletePathForOS(goos, rawPath, homeDir string) (string, error) 
 		}
 	} else {
 		for _, prefixProtected := range []string{
-			"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64",
+			"/etc", "/private/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64",
 			"/boot", "/dev", "/proc", "/sys", "/system",
 		} {
 			if norm == prefixProtected || strings.HasPrefix(norm, prefixProtected+"/") {
@@ -326,7 +356,7 @@ func ValidateSafeDeletePathForOS(goos, rawPath, homeDir string) (string, error) 
 			}
 		}
 		for _, exactProtected := range []string{
-			"/var", "/library", "/applications", "/users", "/home", "/root",
+			"/var", "/private/var", "/tmp", "/private/tmp", "/library", "/applications", "/users", "/home", "/root",
 		} {
 			if norm == exactProtected {
 				return "", fmt.Errorf("refusing to delete protected system path: %s", clean)
@@ -405,7 +435,13 @@ func MoveHostPath(rawOld, rawNew, homeDir string) (string, error) {
 	if _, statErr := os.Lstat(cleanNew); statErr == nil {
 		return "", errors.New("destination path already exists")
 	}
-	parentInfo, err := os.Lstat(filepath.Dir(cleanNew))
+	parentDir := filepath.Dir(cleanNew)
+	var parentInfo os.FileInfo
+	if isDarwinOSRootSymlink(parentDir) {
+		parentInfo, err = os.Stat(parentDir)
+	} else {
+		parentInfo, err = os.Lstat(parentDir)
+	}
 	if err != nil || !parentInfo.IsDir() {
 		return "", errors.New("destination parent directory does not exist")
 	}
