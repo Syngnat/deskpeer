@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -18,6 +19,8 @@ var (
 	ErrUnsupportedWindowsShim = errors.New("unsupported Windows .cmd/.bat shim (cmd /c is forbidden)")
 
 	npmShimLineRe = regexp.MustCompile(`(?i)(?:"%_prog%"|"%~dp0\\?node\.exe"|"%dp0%\\node\.exe"|\bnode(?:\.exe)?\b)((?:\s+--?[A-Za-z0-9_-]+)*)\s+"((?:%dp0%[\\/]|%~dp0[\\/]?)+[^"]+)"\s+%\*\s*$`)
+
+	npmDirectExeShimLineRe = regexp.MustCompile(`(?i)"((?:%dp0%[\\/]|%~dp0[\\/]?)+[^"]+\.exe)"\s+%\*\s*$`)
 
 	allowedShimNodeFlags = map[string]struct{}{
 		"--no-warnings":    {},
@@ -68,8 +71,14 @@ func ResolveWindowsNpmShim(shimPath string, searchDirs []string) (string, []stri
 		return "", nil, fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, err)
 	}
 	relScript, nodeFlags, ok := parseNpmShimInvocation(string(raw))
+	directExe := false
 	if !ok {
-		return "", nil, ErrUnsupportedWindowsShim
+		relExe, exeOK := parseNpmDirectExeShimInvocation(string(raw))
+		if !exeOK {
+			return "", nil, ErrUnsupportedWindowsShim
+		}
+		relScript = relExe
+		directExe = true
 	}
 
 	shimDir := filepath.Dir(trimmed)
@@ -84,7 +93,12 @@ func ResolveWindowsNpmShim(shimPath string, searchDirs []string) (string, []stri
 	}
 	realShimDir = stripWindowsVerbatimPrefix(realShimDir)
 
-	allowedRoot, err := resolveShimAllowedRoot(realShimDir, relScript)
+	var allowedRoot string
+	if directExe {
+		allowedRoot, err = resolveDirectExeShimAllowedRoot(realShimDir, relScript)
+	} else {
+		allowedRoot, err = resolveShimAllowedRoot(realShimDir, relScript)
+	}
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, err)
 	}
@@ -104,8 +118,17 @@ func ResolveWindowsNpmShim(shimPath string, searchDirs []string) (string, []stri
 		return "", nil, fmt.Errorf("%w: shim target escapes allowed directory", ErrUnsupportedWindowsShim)
 	}
 	scriptInfo, err := os.Stat(realScript)
-	if err != nil || scriptInfo.IsDir() {
+	if err != nil || !scriptInfo.Mode().IsRegular() {
 		return "", nil, fmt.Errorf("%w: shim target is not a regular file", ErrUnsupportedWindowsShim)
+	}
+	if runtime.GOOS == "windows" && !isWindowsLocalDrivePath(realScript) {
+		return "", nil, fmt.Errorf("%w: shim target must be a local drive path", ErrUnsupportedWindowsShim)
+	}
+	if directExe {
+		if !strings.EqualFold(filepath.Ext(realScript), ".exe") {
+			return "", nil, fmt.Errorf("%w: direct shim target extension is not .exe", ErrUnsupportedWindowsShim)
+		}
+		return realScript, nil, nil
 	}
 	if !isAllowedNodeScriptExt(realScript) {
 		return "", nil, fmt.Errorf("%w: shim target extension is not .js/.mjs/.cjs", ErrUnsupportedWindowsShim)
@@ -119,6 +142,85 @@ func ResolveWindowsNpmShim(shimPath string, searchDirs []string) (string, []stri
 	prefixArgs = append(prefixArgs, nodeFlags...)
 	prefixArgs = append(prefixArgs, realScript)
 	return nodeExe, prefixArgs, nil
+}
+
+func resolveDirectExeShimAllowedRoot(realShimDir, relExe string) (string, error) {
+	lowerRel := strings.ToLower(relExe)
+	var candidateRoot string
+	var parentAnchor string
+	switch {
+	case strings.HasPrefix(lowerRel, "node_modules/"):
+		candidateRoot = filepath.Join(realShimDir, "node_modules")
+		parentAnchor = realShimDir
+	case strings.HasPrefix(lowerRel, "../node_modules/"):
+		parentAnchor = filepath.Dir(realShimDir)
+		candidateRoot = filepath.Join(parentAnchor, "node_modules")
+	case strings.HasPrefix(lowerRel, "../") &&
+		strings.EqualFold(filepath.Base(realShimDir), ".bin") &&
+		strings.EqualFold(filepath.Base(filepath.Dir(realShimDir)), "node_modules"):
+		parentAnchor = filepath.Dir(realShimDir)
+		candidateRoot = parentAnchor
+	default:
+		return "", errors.New("direct exe shim target must reside inside node_modules")
+	}
+	realAllowed, err := filepath.EvalSymlinks(filepath.Clean(candidateRoot))
+	if err != nil {
+		return "", fmt.Errorf("resolve allowed node_modules root: %w", err)
+	}
+	realAllowed = stripWindowsVerbatimPrefix(realAllowed)
+	realAllowed, err = filepath.Abs(filepath.Clean(realAllowed))
+	if err != nil {
+		return "", fmt.Errorf("abs allowed node_modules root: %w", err)
+	}
+	realAllowed = stripWindowsVerbatimPrefix(realAllowed)
+	if !isPathWithinRoot(parentAnchor, realAllowed) {
+		return "", errors.New("node_modules root escapes shim directory tree")
+	}
+	if runtime.GOOS == "windows" && !isWindowsLocalDrivePath(realAllowed) {
+		return "", errors.New("node_modules root must be a local drive path")
+	}
+	return realAllowed, nil
+}
+
+func parseNpmDirectExeShimInvocation(content string) (string, bool) {
+	lines := strings.Split(content, "\n")
+	var matched string
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(strings.TrimRight(rawLine, "\r"))
+		if line == "" || isBenignNpmDirectExeBoilerplateLine(line) {
+			continue
+		}
+		m := npmDirectExeShimLineRe.FindStringSubmatch(line)
+		if len(m) != 2 {
+			return "", false
+		}
+		prefix := strings.TrimSpace(line[:strings.Index(line, m[0])])
+		if !isAllowedNpmShimPrefix(prefix) {
+			return "", false
+		}
+		rel, ok := sanitizeNpmShimRelPathForExts(m[1], false)
+		if !ok {
+			return "", false
+		}
+		lowerRel := strings.ToLower(rel)
+		if !strings.HasPrefix(lowerRel, "node_modules/") && !strings.HasPrefix(lowerRel, "../") {
+			return "", false
+		}
+		if matched != "" && matched != rel {
+			return "", false
+		}
+		matched = rel
+	}
+	return matched, matched != ""
+}
+
+func isBenignNpmDirectExeBoilerplateLine(line string) bool {
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "@echo off", "echo off", "goto start", ":find_dp0", "set dp0=%~dp0", "exit /b", ":start", "setlocal", "call :find_dp0", "endlocal":
+		return true
+	default:
+		return false
+	}
 }
 
 func resolveShimAllowedRoot(realShimDir, relScript string) (string, error) {
@@ -239,12 +341,16 @@ func isAllowedNpmShimPrefix(prefix string) bool {
 	if trimmed == "" || trimmed == "@" {
 		return true
 	}
-	lower := strings.ToLower(trimmed)
-	return strings.HasPrefix(lower, "endlocal & goto #_undefined_# 2>nul || title %comspec% &") ||
-		strings.HasPrefix(lower, "@endlocal & goto #_undefined_# 2>nul || title %comspec% &")
+	normalized := strings.ToLower(strings.Join(strings.Fields(trimmed), " "))
+	return normalized == "endlocal & goto #_undefined_# 2>nul || title %comspec% &" ||
+		normalized == "@endlocal & goto #_undefined_# 2>nul || title %comspec% &"
 }
 
 func sanitizeNpmShimRelPath(token string) (string, bool) {
+	return sanitizeNpmShimRelPathForExts(token, true)
+}
+
+func sanitizeNpmShimRelPathForExts(token string, nodeScriptOnly bool) (string, bool) {
 	lower := strings.ToLower(token)
 	var rest string
 	switch {
@@ -278,7 +384,11 @@ func sanitizeNpmShimRelPath(token string) (string, bool) {
 			}
 		}
 	}
-	if !isAllowedNodeScriptExt(normalized) {
+	if nodeScriptOnly {
+		if !isAllowedNodeScriptExt(normalized) {
+			return "", false
+		}
+	} else if !strings.EqualFold(filepath.Ext(normalized), ".exe") {
 		return "", false
 	}
 	return normalized, true

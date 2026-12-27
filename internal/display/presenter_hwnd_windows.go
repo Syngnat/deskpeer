@@ -490,7 +490,7 @@ func (cw *childPresenterWindow) dispatchSync(fn func()) {
 		return
 	case cw.ops <- wrapped:
 	}
-	if !cw.wakeThread() {
+	if cw.threadID != 0 && !cw.wakeThread() {
 		// Thread already gone or invalid; don't block forever.
 		select {
 		case <-done:

@@ -1,11 +1,15 @@
 package settings
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 	"syngnat.top/deskpeer/internal/ui/desktop/kit"
+	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
@@ -14,9 +18,21 @@ func renderAIAgentPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState, 
 	renderAgentCLICard(c, tok, st.Settings, act, reduceMotion)
 }
 
+func splitN4MCPClients(clients []uibridge.MCPClientItem) (detected, undetected []uibridge.MCPClientItem) {
+	for _, cl := range clients {
+		if cl.MCPInstalled || cl.ClientPresent {
+			detected = append(detected, cl)
+		} else {
+			undetected = append(undetected, cl)
+		}
+	}
+	return detected, undetected
+}
+
 func renderMCPSettingsCard(c *ui.Context, tok styles.Tokens, s uibridge.SettingsState, act uibridge.Actions, reduceMotion bool) {
 	m := s.MCP
 	mAct := act.Settings.MCP
+	detected, undetected := splitN4MCPClients(m.Clients)
 
 	kit.Card(c, tok, 20, 22, 14, func() {
 		authLbl := act.Translate("Sign in required")
@@ -39,7 +55,7 @@ func renderMCPSettingsCard(c *ui.Context, tok styles.Tokens, s uibridge.Settings
 				kit.PrimaryButton(c, tok, act.Translate("Install All Detected"), kit.ButtonOpts{
 					Icon:         icons.Check,
 					Height:       30,
-					Disabled:     m.Busy,
+					Disabled:     m.Busy || len(detected) == 0,
 					ReduceMotion: reduceMotion,
 				}, mAct.InstallAllDetected)
 			},
@@ -48,7 +64,13 @@ func renderMCPSettingsCard(c *ui.Context, tok styles.Tokens, s uibridge.Settings
 		if m.Error != "" {
 			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("MCP install error"), m.Error, styles.ToneDanger, nil)
 		} else if m.Status != "" {
-			kit.Banner(c, tok, icons.Check, m.Status, "", styles.ToneSuccess, nil)
+			statusIcon := icons.Check
+			statusTone := styles.ToneSuccess
+			if m.StatusNeutral {
+				statusIcon = icons.Info
+				statusTone = styles.ToneNeutral
+			}
+			kit.Banner(c, tok, statusIcon, m.Status, "", statusTone, nil)
 		}
 
 		kit.GrooveRow(c, tok, 10, 12, 10, styles.RadiusSM, func() {
@@ -76,12 +98,45 @@ func renderMCPSettingsCard(c *ui.Context, tok styles.Tokens, s uibridge.Settings
 
 		kit.Divider(c, tok)
 
-		ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
-			for _, cl := range m.Clients {
-				item := cl
-				renderMCPClientRow(c, tok, item, m.Busy, act, mAct, reduceMotion)
+		if len(detected) == 0 {
+			kit.Banner(c, tok, icons.Info,
+				act.Translate("No supported AI clients detected on this device."),
+				act.Translate("No supported AI clients detected yet. Install a client and click Refresh, or copy the MCP config above."),
+				styles.ToneNeutral, nil,
+			)
+		} else {
+			ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+				for _, cl := range detected {
+					renderMCPClientRow(c, tok, cl, m.Busy, act, mAct, reduceMotion)
+				}
+			})
+		}
+
+		if len(undetected) > 0 {
+			toggleLbl := fmt.Sprintf(act.Translate("Show undetected clients (%d)"), len(undetected))
+			toggleIcon := icons.ChevronRight
+			if m.ShowUndetected {
+				toggleLbl = fmt.Sprintf(act.Translate("Hide undetected clients (%d)"), len(undetected))
+				toggleIcon = icons.ChevronDown
 			}
-		})
+			ui.Row(c).Key("n4-mcp-undetected-toggle").WidthPercent(100).AlignItems(ui.Center).Children(func() {
+				kit.KeycapButton(c, tok, toggleLbl, kit.ButtonOpts{
+					Icon:         toggleIcon,
+					Height:       28,
+					ReduceMotion: reduceMotion,
+				}, func() {
+					mAct.SetShowUndetected(!m.ShowUndetected)
+				})
+			})
+			if m.ShowUndetected {
+				wrap := ui.Column(c).Key("n4-mcp-undetected-list").WidthPercent(100).Gap(8)
+				motion.ApplyCollapseTransition(wrap, "n4-mcp-undetected-collapse", reduceMotion).Children(func() {
+					for _, cl := range undetected {
+						renderMCPClientRow(c, tok, cl, m.Busy, act, mAct, reduceMotion)
+					}
+				})
+			}
+		}
 	})
 }
 
@@ -94,11 +149,20 @@ func renderMCPClientRow(
 	mAct uibridge.MCPSettingsActions,
 	reduceMotion bool,
 ) {
+	detected := item.ClientPresent || item.MCPInstalled
+	nameColor := tok.ColorTextPrimary
+	if !detected {
+		nameColor = tok.ColorTextMuted
+	}
+	installLbl := act.Translate("Install MCP")
+	if strings.TrimSpace(item.SkillPath) != "" {
+		installLbl = act.Translate("Install MCP + Skill")
+	}
 	ui.Box(c).Key("n4-mcp-client-" + item.ID).WidthPercent(100).Children(func() {
 		kit.GrooveRow(c, tok, 10, 12, 10, styles.RadiusSM, func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, item.Name).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
+					ui.Text(c, item.Name).FontSize(styles.TextSM).FontWeight(600).TextColor(nameColor).SingleLine()
 					if item.MCPInstalled {
 						kit.StatusPill(c, tok, "MCP", styles.ToneSuccess, true)
 					}
@@ -106,12 +170,16 @@ func renderMCPClientRow(
 						kit.StatusPill(c, tok, "Skill", styles.ToneAccent, false)
 					}
 					if !item.MCPInstalled && item.ClientPresent {
-						kit.StatusPill(c, tok, act.Translate("Detected"), styles.ToneNeutral, false)
+						kit.StatusPill(c, tok, act.Translate("Detected"), styles.ToneSuccess, false)
+					}
+					if !detected {
+						kit.StatusPill(c, tok, act.Translate("Not detected"), styles.ToneNeutral, false)
 					}
 				})
 				ui.Text(c, item.ConfigPath).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
 			})
-			if item.MCPInstalled {
+			switch {
+			case item.MCPInstalled:
 				kit.KeycapButton(c, tok, act.Translate("Reinstall"), kit.ButtonOpts{
 					Height:       28,
 					Disabled:     busy,
@@ -122,13 +190,19 @@ func renderMCPClientRow(
 					Disabled:     busy,
 					ReduceMotion: reduceMotion,
 				}, func() { mAct.UninstallClient(item.ID) })
-			} else {
-				kit.PrimaryButton(c, tok, act.Translate("Install MCP + Skill"), kit.ButtonOpts{
+			case item.ClientPresent:
+				kit.PrimaryButton(c, tok, installLbl, kit.ButtonOpts{
 					Icon:         icons.Plus,
 					Height:       28,
 					Disabled:     busy,
 					ReduceMotion: reduceMotion,
 				}, func() { mAct.InstallClient(item.ID) })
+			default:
+				kit.KeycapButton(c, tok, act.Translate("Not detected"), kit.ButtonOpts{
+					Height:       28,
+					Disabled:     true,
+					ReduceMotion: reduceMotion,
+				}, nil)
 			}
 		})
 	})

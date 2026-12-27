@@ -526,3 +526,66 @@ func TestSelfHealInstalledClientsPreservesFlagsRefreshesSkillAndSkipsUninstalled
 		t.Fatalf("unexpected codex command after agent binary switch: exe=%q args=%v", gotCodexExe, gotCodexArgs)
 	}
 }
+
+func TestDetectClientPresentDoesNotFalsePositiveGeminiCLIOnAntigravityDir(t *testing.T) {
+	home := t.TempDir()
+	// Antigravity creates ~/.gemini/antigravity and ~/.gemini/config without installing Gemini CLI.
+	for _, sub := range []string{
+		filepath.Join(home, ".gemini", "antigravity"),
+		filepath.Join(home, ".gemini", "config"),
+		filepath.Join(home, ".gemini", "sandbox"),
+	} {
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	opts := InstallOptions{
+		HomeDir:    home,
+		GOOS:       "windows",
+		Executable: `C:\DeskPeer\DeskPeer.exe`,
+	}
+	byID := func(targets []ClientTarget) map[ClientID]ClientTarget {
+		m := make(map[ClientID]ClientTarget, len(targets))
+		for _, ct := range targets {
+			m[ct.ID] = ct
+		}
+		return m
+	}
+
+	got := byID(AllClientTargets(opts))
+	if !got[ClientAntigravity].ClientPresent {
+		t.Fatal("expected Antigravity ClientPresent=true when ~/.gemini/antigravity exists")
+	}
+	if got[ClientGeminiCLI].ClientPresent {
+		t.Fatal("Gemini CLI MUST NOT be marked ClientPresent=true merely because Antigravity created ~/.gemini")
+	}
+
+	// Host CLI detection hint marks Gemini CLI present even before ~/.gemini/settings.json exists.
+	optsWithHint := opts
+	optsWithHint.DetectedCLIs = map[ClientID]bool{ClientGeminiCLI: true}
+	if !byID(AllClientTargets(optsWithHint))[ClientGeminiCLI].ClientPresent {
+		t.Fatal("expected Gemini CLI ClientPresent=true when DetectedCLIs reports gemini CLI installed")
+	}
+
+	// Gemini CLI's own settings.json, oauth_creds.json, GEMINI.md, or installation_id marks it present
+	// even when DetectedCLIs explicitly maps ClientGeminiCLI to false.
+	for _, marker := range []string{"settings.json", "oauth_creds.json", "GEMINI.md", "installation_id"} {
+		markerHome := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(markerHome, ".gemini", "antigravity"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(markerHome, ".gemini", marker), []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mOpts := InstallOptions{
+			HomeDir:      markerHome,
+			GOOS:         "windows",
+			Executable:   `C:\DeskPeer\DeskPeer.exe`,
+			DetectedCLIs: map[ClientID]bool{ClientGeminiCLI: false},
+		}
+		if !byID(AllClientTargets(mOpts))[ClientGeminiCLI].ClientPresent {
+			t.Fatalf("expected Gemini CLI ClientPresent=true when ~/.gemini/%s exists (even with DetectedCLIs[gemini]=false)", marker)
+		}
+	}
+}

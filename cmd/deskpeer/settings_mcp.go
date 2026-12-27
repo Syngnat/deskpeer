@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
+	"syngnat.top/deskpeer/internal/agentcli"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/mcpsrv"
 )
@@ -17,12 +20,14 @@ type mcpSettingsState struct {
 	loading         bool
 	busy            bool
 	readOnly        bool
+	showUndetected  bool
 	commandLine     string
 	serverURL       string
 	mcpAuthReady    bool
 	desktopMintable bool
 	snippet         string
 	status          string
+	statusNeutral   bool
 	errText         string
 	clients         []mcpsrv.ClientTarget
 
@@ -32,9 +37,17 @@ type mcpSettingsState struct {
 }
 
 func (a *app) ensureMCPSettingsState() *mcpSettingsState {
+	a.settingsStateMu.Lock()
+	defer a.settingsStateMu.Unlock()
 	if a.mcp == nil {
 		a.mcp = &mcpSettingsState{}
 	}
+	return a.mcp
+}
+
+func (a *app) getMCPSettingsState() *mcpSettingsState {
+	a.settingsStateMu.Lock()
+	defer a.settingsStateMu.Unlock()
 	return a.mcp
 }
 
@@ -50,6 +63,19 @@ func (a *app) runMCPSelfHealOnce() {
 		st.mu.Unlock()
 		_, _ = mcpsrv.SelfHealInstalledClients(opts)
 	})
+}
+
+func (a *app) detectedMCPClientMap() map[mcpsrv.ClientID]bool {
+	if agSt := a.getAgentCLISettingsState(); agSt != nil {
+		agSt.mu.Lock()
+		if agSt.detectedOnce && !agSt.detecting && len(agSt.detected) > 0 {
+			snap := append([]agentcli.DetectedAgent(nil), agSt.detected...)
+			agSt.mu.Unlock()
+			return mcpsrv.DetectedCLIsFromAgents(snap)
+		}
+		agSt.mu.Unlock()
+	}
+	return mcpsrv.DetectHostCLIs(context.Background())
 }
 
 func (a *app) mcpInstallOptions(ro bool) (string, []string, mcpsrv.InstallOptions) {
@@ -69,13 +95,18 @@ func (a *app) mcpInstallOptions(ro bool) (string, []string, mcpsrv.InstallOption
 	} else {
 		exe, args = mcpsrv.DefaultExecutableAndArgs(ro)
 	}
+	var detectedCLIs map[mcpsrv.ClientID]bool
+	if strings.TrimSpace(homeOverride) == "" {
+		detectedCLIs = a.detectedMCPClientMap()
+	}
 	return exe, args, mcpsrv.InstallOptions{
-		HomeDir:    homeOverride,
-		AppDataDir: appDataOverride,
-		Executable: exe,
-		Args:       args,
-		ReadOnly:   ro,
-		WithSkill:  true,
+		HomeDir:      homeOverride,
+		AppDataDir:   appDataOverride,
+		Executable:   exe,
+		Args:         args,
+		ReadOnly:     ro,
+		WithSkill:    true,
+		DetectedCLIs: detectedCLIs,
 	}
 }
 
@@ -147,6 +178,7 @@ func (a *app) installMCPClientAsync(clientID string, install bool) {
 	st.busy = true
 	st.errText = ""
 	st.status = ""
+	st.statusNeutral = false
 	ro := st.readOnly
 	st.mu.Unlock()
 
@@ -165,12 +197,21 @@ func (a *app) installMCPClientAsync(clientID string, install bool) {
 		a.update(func() {
 			st.mu.Lock()
 			st.busy = false
+			st.statusNeutral = false
 			if err != nil {
 				st.errText = err.Error()
 			} else if install {
-				st.status = trf("Installed DeskPeer MCP + Skill for %s.", res.Name)
+				if strings.TrimSpace(res.SkillPath) != "" {
+					st.status = trf("Installed DeskPeer MCP + Skill for %s.", res.Name)
+				} else {
+					st.status = trf("Installed DeskPeer MCP for %s.", res.Name)
+				}
 			} else {
-				st.status = trf("Removed DeskPeer MCP + Skill from %s.", res.Name)
+				if strings.TrimSpace(res.SkillPath) != "" {
+					st.status = trf("Removed DeskPeer MCP + Skill from %s.", res.Name)
+				} else {
+					st.status = trf("Removed DeskPeer MCP from %s.", res.Name)
+				}
 			}
 			st.mu.Unlock()
 		})
@@ -187,6 +228,7 @@ func (a *app) installAllDetectedMCPClientsAsync() {
 	st.busy = true
 	st.errText = ""
 	st.status = ""
+	st.statusNeutral = false
 	ro := st.readOnly
 	st.mu.Unlock()
 
@@ -194,21 +236,18 @@ func (a *app) installAllDetectedMCPClientsAsync() {
 		_, _, opts := a.mcpInstallOptions(ro)
 		targets := mcpsrv.AllClientTargets(opts)
 		installed := 0
+		installedWithSkill := 0
 		var lastErr error
 		for _, t := range targets {
-			if !t.ClientPresent {
+			if !t.ClientPresent && !t.MCPInstalled {
 				continue
 			}
-			if _, err := mcpsrv.InstallClient(t.ID, opts); err != nil {
+			if res, err := mcpsrv.InstallClient(t.ID, opts); err != nil {
 				lastErr = err
 			} else {
 				installed++
-			}
-		}
-		if installed == 0 && lastErr == nil {
-			for _, id := range []mcpsrv.ClientID{mcpsrv.ClientClaudeCode, mcpsrv.ClientCodex, mcpsrv.ClientAntigravity} {
-				if _, err := mcpsrv.InstallClient(id, opts); err == nil {
-					installed++
+				if strings.TrimSpace(res.SkillPath) != "" {
+					installedWithSkill++
 				}
 			}
 		}
@@ -217,8 +256,16 @@ func (a *app) installAllDetectedMCPClientsAsync() {
 			st.mu.Lock()
 			st.busy = false
 			if lastErr != nil {
+				st.statusNeutral = false
 				st.errText = lastErr.Error()
+			} else if installed == 0 {
+				st.statusNeutral = true
+				st.status = tr("No supported AI clients detected on this device.")
+			} else if installedWithSkill == 0 {
+				st.statusNeutral = false
+				st.status = trf("Installed DeskPeer MCP for %d AI clients.", installed)
 			} else {
+				st.statusNeutral = false
 				st.status = trf("Installed DeskPeer MCP + Skill for %d AI clients.", installed)
 			}
 			st.mu.Unlock()
@@ -256,6 +303,9 @@ func (a *app) buildBridgeMCPSettingsState() uibridge.MCPSettingsState {
 			SkillInstalled: c.SkillInstalled,
 		})
 	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return mcpClientSortRank(items[i]) < mcpClientSortRank(items[j])
+	})
 	return uibridge.MCPSettingsState{
 		CommandLine:     st.commandLine,
 		ServerURL:       st.serverURL,
@@ -264,16 +314,52 @@ func (a *app) buildBridgeMCPSettingsState() uibridge.MCPSettingsState {
 		ReadOnly:        st.readOnly,
 		Busy:            st.busy,
 		Status:          st.status,
+		StatusNeutral:   st.statusNeutral,
 		Error:           st.errText,
 		Snippet:         st.snippet,
+		ShowUndetected:  st.showUndetected,
 		Clients:         items,
+	}
+}
+
+func mcpClientSortRank(item uibridge.MCPClientItem) int {
+	switch {
+	case item.MCPInstalled:
+		return 0
+	case item.ClientPresent:
+		return 1
+	default:
+		return 2
 	}
 }
 
 func (a *app) buildBridgeMCPSettingsActions() uibridge.MCPSettingsActions {
 	return uibridge.MCPSettingsActions{
-		Refresh:     a.refreshMCPSettingsAsync,
+		Refresh: func() {
+			st := a.ensureMCPSettingsState()
+			st.mu.Lock()
+			isTest := strings.TrimSpace(st.testHomeDir) != ""
+			if !isTest {
+				st.loading = true
+			}
+			st.mu.Unlock()
+			if !isTest {
+				agentcli.InvalidateDetectCache()
+				// Trigger a single fresh host CLI detection; its completion callback
+				// refreshes the MCP card with the updated DetectedCLIs snapshot.
+				a.ensureAgentCLISettingsState()
+				a.detectAgentCLIsAsync(true)
+				return
+			}
+			a.refreshMCPSettingsAsync()
+		},
 		SetReadOnly: a.setMCPReadOnly,
+		SetShowUndetected: func(show bool) {
+			st := a.ensureMCPSettingsState()
+			st.mu.Lock()
+			st.showUndetected = show
+			st.mu.Unlock()
+		},
 		InstallClient: func(id string) {
 			a.installMCPClientAsync(id, true)
 		},

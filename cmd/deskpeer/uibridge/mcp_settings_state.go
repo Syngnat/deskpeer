@@ -22,8 +22,10 @@ type MCPSettingsState struct {
 	ReadOnly        bool
 	Busy            bool
 	Status          string
+	StatusNeutral   bool
 	Error           string
 	Snippet         string
+	ShowUndetected  bool
 	Clients         []MCPClientItem
 }
 
@@ -31,6 +33,7 @@ type MCPSettingsState struct {
 type MCPSettingsActions struct {
 	Refresh            func()
 	SetReadOnly        func(bool)
+	SetShowUndetected  func(bool)
 	InstallClient      func(clientID string)
 	UninstallClient    func(clientID string)
 	InstallAllDetected func()
@@ -45,6 +48,9 @@ func (a MCPSettingsActions) Safe() MCPSettingsActions {
 	}
 	if out.SetReadOnly == nil {
 		out.SetReadOnly = func(bool) {}
+	}
+	if out.SetShowUndetected == nil {
+		out.SetShowUndetected = func(bool) {}
 	}
 	if out.InstallClient == nil {
 		out.InstallClient = func(string) {}

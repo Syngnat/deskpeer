@@ -207,6 +207,7 @@ type app struct {
 	turnNodesMu                    sync.RWMutex
 	customICE                      *customICEState
 	updateProxy                    *updateProxyUIState
+	settingsStateMu                sync.Mutex
 	agentCLI                       *agentCLISettingsState
 	mcp                            *mcpSettingsState
 	turnNodes                      []client.TURNNode

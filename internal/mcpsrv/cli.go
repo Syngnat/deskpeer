@@ -14,7 +14,51 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"syngnat.top/deskpeer/internal/agentcli"
 )
+
+// DetectedCLIsFromAgents maps detected host Agent CLIs into MCP ClientID presence hints.
+func DetectedCLIsFromAgents(detected []agentcli.DetectedAgent) map[ClientID]bool {
+	out := make(map[ClientID]bool)
+	for _, ag := range detected {
+		if !ag.Available {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(ag.ID)) {
+		case agentcli.KindClaude:
+			out[ClientClaudeCode] = true
+		case agentcli.KindCodex:
+			out[ClientCodex] = true
+		case agentcli.KindAgy:
+			out[ClientAntigravity] = true
+		case agentcli.KindCursor:
+			out[ClientCursor] = true
+		case agentcli.KindGemini:
+			out[ClientGeminiCLI] = true
+		case agentcli.KindOpenCode:
+			out[ClientOpenCode] = true
+		case agentcli.KindKiro:
+			out[ClientKiro] = true
+		}
+	}
+	return out
+}
+
+// DetectHostCLIs discovers locally installed AI Agent CLIs using the cached
+// agentcli detector so CLI and Desktop MCP client detection stay in sync.
+func DetectHostCLIs(ctx context.Context) map[ClientID]bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pol := agentcli.DefaultPolicy()
+	if loaded, err := agentcli.LoadPolicy(agentcli.PolicyPath()); err == nil {
+		pol = loaded
+	}
+	detectCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return DetectedCLIsFromAgents(agentcli.DetectCached(detectCtx, pol, false))
+}
 
 // RunCLI executes DeskPeer MCP subcommands for both `DeskPeer --mcp*` and
 // `deskpeer-agent mcp*`.
@@ -139,7 +183,7 @@ func runLogin(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 func runInstall(args []string, stdout, stderr io.Writer, install bool) error {
 	fs := flag.NewFlagSet("deskpeer-mcp-install", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	clientArg := fs.String("client", "detected", "Target client: detected, all, claude, codex, antigravity, cursor, gemini, opencode")
+	clientArg := fs.String("client", "detected", "Target client: detected, all, claude, codex, antigravity, cursor, gemini, opencode, claude-desktop, windsurf, vscode, cline, roocode, kiro, zed")
 	withSkill := fs.Bool("with-skill", true, "Also install/remove the official DeskPeer Agent Skill (SKILL.md)")
 	readOnly := fs.Bool("readonly", false, "Configure MCP server in --readonly mode")
 	if err := fs.Parse(args); err != nil {
@@ -147,8 +191,9 @@ func runInstall(args []string, stdout, stderr io.Writer, install bool) error {
 	}
 
 	opts := InstallOptions{
-		ReadOnly:  *readOnly,
-		WithSkill: *withSkill,
+		ReadOnly:     *readOnly,
+		WithSkill:    *withSkill,
+		DetectedCLIs: DetectHostCLIs(context.Background()),
 	}
 	targets := AllClientTargets(opts)
 	selected := make([]ClientID, 0, len(targets))
@@ -164,9 +209,13 @@ func runInstall(args []string, stdout, stderr io.Writer, install bool) error {
 				selected = append(selected, t.ID)
 			}
 		}
-		if len(selected) == 0 && install {
-			// Default to Claude Code + Codex + Antigravity when none pre-exist.
-			selected = []ClientID{ClientClaudeCode, ClientCodex, ClientAntigravity}
+		if len(selected) == 0 {
+			if install {
+				fmt.Fprintln(stdout, "No supported AI clients detected on this device. Use --client=<name> or --client=all to install explicitly.")
+			} else {
+				fmt.Fprintln(stdout, "No installed DeskPeer MCP clients found on this device.")
+			}
+			return nil
 		}
 	default:
 		for _, p := range strings.Split(arg, ",") {
@@ -195,7 +244,7 @@ func runInstall(args []string, stdout, stderr io.Writer, install bool) error {
 			verb = "Removed"
 		}
 		fmt.Fprintf(stdout, "[OK] %s DeskPeer MCP for %s (%s)", verb, res.Name, res.ConfigPath)
-		if *withSkill {
+		if *withSkill && res.SkillPath != "" {
 			fmt.Fprintf(stdout, " + Skill (%s)", res.SkillPath)
 		}
 		fmt.Fprintln(stdout)
@@ -211,7 +260,9 @@ func runStatus(args []string, stdout io.Writer) error {
 	}
 	exe, mcpArgs := DefaultExecutableAndArgs(false)
 	mcpReady, desktopMintable := HasActiveSessionFile()
-	targets := AllClientTargets(InstallOptions{})
+	targets := AllClientTargets(InstallOptions{
+		DetectedCLIs: DetectHostCLIs(context.Background()),
+	})
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -236,15 +287,22 @@ func runStatus(args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "  Auth:     %s\n\n", authLabel)
 	fmt.Fprintf(stdout, "Clients:\n")
 	for _, t := range targets {
+		clientState := "not detected"
+		if t.ClientPresent || t.MCPInstalled {
+			clientState = "detected"
+		}
 		mcpState := "not configured"
 		if t.MCPInstalled {
 			mcpState = "installed"
 		}
-		skillState := "not installed"
-		if t.SkillInstalled {
-			skillState = "installed"
+		skillState := "n/a"
+		if strings.TrimSpace(t.SkillPath) != "" {
+			skillState = "not installed"
+			if t.SkillInstalled {
+				skillState = "installed"
+			}
 		}
-		fmt.Fprintf(stdout, "  %-13s MCP: %-14s  Skill: %-13s  (%s)\n", t.Name, mcpState, skillState, t.ConfigPath)
+		fmt.Fprintf(stdout, "  %-22s Client: %-12s  MCP: %-14s  Skill: %-13s  (%s)\n", t.Name, clientState, mcpState, skillState, t.ConfigPath)
 	}
 	return nil
 }
