@@ -8,8 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"sync"
+	"time"
 )
+
+var atomicWriteMu sync.Mutex
 
 func upsertJSONSection(path, containerKey, itemKey string, entry map[string]any) error {
 	root := make(map[string]any)
@@ -288,6 +293,9 @@ func stripCodexDeskPeerSection(src string) string {
 }
 
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	atomicWriteMu.Lock()
+	defer atomicWriteMu.Unlock()
+
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -312,9 +320,22 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 		cleanup()
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		cleanup()
-		return err
+	var renameErr error
+	attempts := 1
+	if runtime.GOOS == "windows" {
+		// Windows NTFS MoveFileExW can transiently fail with ERROR_ACCESS_DENIED
+		// or sharing violation when another process (e.g., Magpie, Defender)
+		// briefly inspects the target file.
+		attempts = 6
 	}
-	return nil
+	for i := 0; i < attempts; i++ {
+		if renameErr = os.Rename(tmp, path); renameErr == nil {
+			return nil
+		}
+		if i+1 < attempts {
+			time.Sleep(time.Duration(i+1) * 15 * time.Millisecond)
+		}
+	}
+	cleanup()
+	return renameErr
 }
