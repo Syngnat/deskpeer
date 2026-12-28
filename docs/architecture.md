@@ -450,7 +450,7 @@ type Frame struct {
 
 ### 8.9 DeskPeer MCP Server 与官方 Agent Skill
 
-`internal/mcpsrv/` 与 `skills/deskpeer/SKILL.md` 将 DeskPeer 的端到端加密远控、远程 Shell、文件传输、Wake-on-LAN 与跨机 AI Agent 能力封装为纯 Go、零界面依赖的标准 MCP（JSON-RPC 2.0 over stdio）服务端（`DeskPeer --mcp` / `deskpeer-agent mcp`，共 21 个工具与 3 个资源），并在桌面端 **设置 → AI Agent** 提供面向 Claude Code、OpenAI Codex、Antigravity、Cursor、Gemini CLI、OpenCode 的一键无损安装卡片。独立会话 `mcp-session.json` 通过 `IssueAgentSessionWithToken` 签发，绝不消费桌面端单次 refresh token（`L-070`），内置 `--readonly` 只读模式、设备白名单、自控防护与被控端 `permissions.Screen` 门禁下的 32 KiB 分片 JPEG 截屏 RPC（详见 [docs/subsystems/mcp-and-skill.md](subsystems/mcp-and-skill.md)）。
+`internal/mcpsrv/` 与 `skills/deskpeer/SKILL.md` 将 DeskPeer 的端到端加密远控、远程 Shell、文件传输、Wake-on-LAN 与跨机 AI Agent 能力封装为纯 Go、零界面依赖的标准 MCP（JSON-RPC 2.0 over stdio）服务端（跨平台 `PATH` 命令 `deskpeer --mcp` / 无头 `deskpeer-agent mcp`），并在桌面端 **设置 → AI Agent** 提供面向 Magpie、Claude Code、OpenAI Codex、Antigravity、Cursor、Gemini CLI、OpenCode、Claude Desktop、Windsurf、VS Code、Cline、Roo Code、Kiro、Zed 共 14 款客户端的一键无损安装、Magpie 托管感知与跨系统路径自愈卡片。独立会话 `mcp-session.json` 通过 `IssueAgentSessionWithToken` 签发，绝不消费桌面端单次 refresh token（`L-070`），内置 `--readonly` 只读模式、设备白名单、自控防护与被控端 `permissions.Screen` 门禁下的 32 KiB 分片 JPEG 截屏 RPC（详见 [docs/subsystems/mcp-and-skill.md](subsystems/mcp-and-skill.md)）。
 
 ## 9. 安全模型
 

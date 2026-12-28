@@ -22,13 +22,28 @@ func EmbeddedSkillMarkdown() string {
 // drifted SKILL.md files. It never installs into clients that do not already
 // have DeskPeer MCP configured.
 func SelfHealInstalledClients(opts InstallOptions) ([]ClientID, error) {
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
+
 	explicitExe := strings.TrimSpace(opts.Executable) != ""
 	explicitArgs := len(opts.Args) > 0 || opts.ReadOnly
+
+	// Never auto-rewrite real user PATH or MCP configs with an ephemeral
+	// `go test` / dev binary when Executable was not explicitly supplied.
+	if !explicitExe {
+		actual := ResolvedActualExecutable()
+		if isEphemeralOrDevExecutable(actual) {
+			return nil, nil
+		}
+		_, _ = EnsureCLIOnPath(PathCLIOptions{
+			HomeDir:    opts.HomeDir,
+			GOOS:       opts.GOOS,
+			Executable: actual,
+		})
+	}
 	opts = resolveInstallOptions(opts)
 
-	// Never auto-rewrite real user MCP configs with an ephemeral `go test` binary
-	// when Executable was not explicitly supplied by the caller.
-	if !explicitExe && isTestBinaryExecutable(opts.Executable) {
+	if !explicitExe && isEphemeralOrDevExecutable(opts.Executable) {
 		return nil, nil
 	}
 
@@ -62,7 +77,9 @@ func SelfHealInstalledClients(opts InstallOptions) ([]ClientID, error) {
 		exeDrifted := strings.TrimSpace(configuredExe) != strings.TrimSpace(opts.Executable)
 		entryDrifted := len(configuredArgs) == 0 ||
 			(configuredArgs[0] != expectedEntry && (configuredArgs[0] == "--mcp" || configuredArgs[0] == "mcp"))
-		configNeedsHeal := exeDrifted || entryDrifted
+		mergedArgs := mergeSelfHealArgs(opts.Executable, extraRequestedArgs, configuredArgs)
+		sharedCleanup := t.Format == FormatJSONMagpieLibrary && magpieNeedsRedundantSharedCleanup(t.ConfigPath, opts.Executable, mergedArgs)
+		configNeedsHeal := exeDrifted || entryDrifted || sharedCleanup
 
 		skillNeedsHeal := false
 		if strings.TrimSpace(t.SkillPath) != "" && t.SkillInstalled {
@@ -78,8 +95,7 @@ func SelfHealInstalledClients(opts InstallOptions) ([]ClientID, error) {
 
 		clientHealed := false
 		if configNeedsHeal {
-			mergedArgs := mergeSelfHealArgs(opts.Executable, extraRequestedArgs, configuredArgs)
-			if err := selfHealMCPConfig(t, opts.Executable, mergedArgs); err != nil {
+			if err := selfHealMCPConfig(t, opts.GOOS, opts.Executable, mergedArgs); err != nil {
 				errs = append(errs, fmt.Errorf("heal %s config (%s): %w", t.ID, t.ConfigPath, err))
 				continue
 			}
@@ -97,6 +113,64 @@ func SelfHealInstalledClients(opts InstallOptions) ([]ClientID, error) {
 		}
 	}
 	return healed, errors.Join(errs...)
+}
+
+// SetClientReadOnly non-destructively adds or removes `--readonly` on an
+// already-installed MCP client entry while preserving custom flags (such as
+// `--allow-devices` / `--allow-self`), Magpie's `shared` / `disabled` / `off`
+// fields, and skipping non-stdio entries.
+func SetClientReadOnly(id ClientID, readOnly bool, opts InstallOptions) error {
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
+
+	opts = resolveInstallOptions(opts)
+	target, ok := findClientTarget(id, opts)
+	if !ok {
+		return fmt.Errorf("unknown MCP client %q", id)
+	}
+	if !target.MCPInstalled {
+		return nil
+	}
+	configuredExe, configuredArgs, found, err := readInstalledMCPCommand(target)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return nil
+	}
+	exe := strings.TrimSpace(configuredExe)
+	if exe == "" {
+		exe = opts.Executable
+	}
+	updatedArgs := updateReadOnlyFlag(exe, configuredArgs, readOnly)
+	if slices.Equal(updatedArgs, configuredArgs) && exe == configuredExe {
+		return nil
+	}
+	return selfHealMCPConfig(target, opts.GOOS, exe, updatedArgs)
+}
+
+func updateReadOnlyFlag(exe string, existingArgs []string, readOnly bool) []string {
+	entry := expectedMCPEntrypointArg(exe)
+	out := make([]string, 0, len(existingArgs)+2)
+	hasEntry := false
+	for _, a := range existingArgs {
+		if a == "--readonly" {
+			continue
+		}
+		if len(out) == 0 && (a == "--mcp" || a == "mcp") {
+			hasEntry = true
+			out = append(out, a)
+			continue
+		}
+		out = append(out, a)
+	}
+	if !hasEntry {
+		out = append([]string{entry}, out...)
+	}
+	if readOnly {
+		out = append(out, "--readonly")
+	}
+	return out
 }
 
 func isTestBinaryExecutable(exe string) bool {
@@ -127,6 +201,9 @@ func mergeSelfHealArgs(newExe string, requestedArgs, configuredArgs []string) []
 }
 
 func readInstalledMCPCommand(t ClientTarget) (exe string, args []string, found bool, err error) {
+	if t.Format == FormatJSONMagpieLibrary {
+		return readMagpieDeskPeerCommand(t.ConfigPath)
+	}
 	data, err := os.ReadFile(t.ConfigPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -178,7 +255,10 @@ func readInstalledMCPCommand(t ClientTarget) (exe string, args []string, found b
 	}
 }
 
-func selfHealMCPConfig(t ClientTarget, newExe string, newArgs []string) error {
+func selfHealMCPConfig(t ClientTarget, goos, newExe string, newArgs []string) error {
+	if t.Format == FormatJSONMagpieLibrary {
+		return upsertMagpieLibrary(t.ConfigPath, goos, newExe, newArgs, nil, true)
+	}
 	if t.Format == FormatTOMLCodex {
 		return selfHealCodexTOML(t.ConfigPath, newExe, newArgs)
 	}

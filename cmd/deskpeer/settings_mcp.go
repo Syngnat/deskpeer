@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ type mcpSettingsState struct {
 	readOnly        bool
 	showUndetected  bool
 	commandLine     string
+	portableCommand bool
 	serverURL       string
 	mcpAuthReady    bool
 	desktopMintable bool
@@ -32,11 +34,14 @@ type mcpSettingsState struct {
 	errText         string
 	clients         []mcpsrv.ClientTarget
 
-	testHomeDir       string
-	testAppDataDir    string
-	testExecutable    string
-	testGuardrailPath string
-	testAuditPath     string
+	testHomeDir           string
+	testAppDataDir        string
+	testGOOS              string
+	testExecutable        string
+	testPathCandidateDirs []string
+	testSkipSelfHeal      bool
+	testGuardrailPath     string
+	testAuditPath         string
 
 	guardrailsLoaded  bool
 	guardrailPolicy   hostsession.MCPGuardrailPolicy
@@ -66,12 +71,17 @@ func (a *app) runMCPSelfHealOnce() {
 	st := a.ensureMCPSettingsState()
 	st.selfHealOnce.Do(func() {
 		st.mu.Lock()
+		skip := st.testSkipSelfHeal
 		opts := mcpsrv.InstallOptions{
 			HomeDir:    st.testHomeDir,
 			AppDataDir: st.testAppDataDir,
+			GOOS:       st.testGOOS,
 			Executable: st.testExecutable,
 		}
 		st.mu.Unlock()
+		if skip {
+			return
+		}
 		_, _ = mcpsrv.SelfHealInstalledClients(opts)
 	})
 }
@@ -89,35 +99,44 @@ func (a *app) detectedMCPClientMap() map[mcpsrv.ClientID]bool {
 	return mcpsrv.DetectHostCLIs(context.Background())
 }
 
-func (a *app) mcpInstallOptions(ro bool) (string, []string, mcpsrv.InstallOptions) {
+func (a *app) mcpInstallOptions(ro bool) (string, []string, bool, mcpsrv.InstallOptions) {
 	st := a.ensureMCPSettingsState()
 	st.mu.Lock()
 	homeOverride := st.testHomeDir
 	appDataOverride := st.testAppDataDir
+	goosOverride := st.testGOOS
 	exeOverride := st.testExecutable
+	pathDirsOverride := append([]string(nil), st.testPathCandidateDirs...)
 	st.mu.Unlock()
 
 	var (
-		exe  string
-		args []string
+		exe      string
+		args     []string
+		portable bool
 	)
 	if strings.TrimSpace(exeOverride) != "" {
 		exe, args = mcpsrv.ExecutableAndArgsForPath(exeOverride, ro)
+		portable = mcpsrv.IsPortableCommand(exe)
 	} else {
-		exe, args = mcpsrv.DefaultExecutableAndArgs(ro)
+		exe, args, portable = mcpsrv.PreferredExecutableAndArgs(ro)
 	}
 	var detectedCLIs map[mcpsrv.ClientID]bool
 	if strings.TrimSpace(homeOverride) == "" {
 		detectedCLIs = a.detectedMCPClientMap()
+	} else if len(pathDirsOverride) == 0 {
+		// Isolate test PATH probing away from host /opt/homebrew/bin & /usr/local/bin.
+		pathDirsOverride = []string{filepath.Join(homeOverride, ".local", "bin")}
 	}
-	return exe, args, mcpsrv.InstallOptions{
-		HomeDir:      homeOverride,
-		AppDataDir:   appDataOverride,
-		Executable:   exe,
-		Args:         args,
-		ReadOnly:     ro,
-		WithSkill:    true,
-		DetectedCLIs: detectedCLIs,
+	return exe, args, portable, mcpsrv.InstallOptions{
+		HomeDir:           homeOverride,
+		AppDataDir:        appDataOverride,
+		GOOS:              goosOverride,
+		Executable:        exe,
+		Args:              args,
+		ReadOnly:          ro,
+		WithSkill:         true,
+		DetectedCLIs:      detectedCLIs,
+		PathCandidateDirs: pathDirsOverride,
 	}
 }
 
@@ -129,7 +148,7 @@ func (a *app) refreshMCPSettings() {
 	ro := st.readOnly
 	st.mu.Unlock()
 
-	exe, args, opts := a.mcpInstallOptions(ro)
+	exe, args, portable, opts := a.mcpInstallOptions(ro)
 	cmdLine := exe + " " + strings.Join(args, " ")
 	targets := mcpsrv.AllClientTargets(opts)
 	snippet := mcpsrv.GenericMCPSnippet(opts)
@@ -140,6 +159,7 @@ func (a *app) refreshMCPSettings() {
 	st.loaded = true
 	st.loading = false
 	st.commandLine = cmdLine
+	st.portableCommand = portable
 	st.serverURL = serverURL
 	st.mcpAuthReady = mcpReady
 	st.desktopMintable = desktopMintable
@@ -159,24 +179,37 @@ func (a *app) refreshMCPSettingsAsync() {
 func (a *app) setMCPReadOnly(ro bool) {
 	st := a.ensureMCPSettingsState()
 	st.mu.Lock()
-	st.readOnly = ro
-	installedIDs := make([]mcpsrv.ClientID, 0, len(st.clients))
-	for _, c := range st.clients {
-		if c.MCPInstalled {
-			installedIDs = append(installedIDs, c.ID)
-		}
+	if st.busy {
+		st.mu.Unlock()
+		return
 	}
+	st.busy = true
+	st.readOnly = ro
+	st.errText = ""
 	st.mu.Unlock()
 
 	go func() {
-		if len(installedIDs) > 0 {
-			_, _, opts := a.mcpInstallOptions(ro)
-			for _, id := range installedIDs {
-				_, _ = mcpsrv.InstallClient(id, opts)
+		a.runMCPSelfHealOnce()
+		_, _, _, opts := a.mcpInstallOptions(ro)
+		targets := mcpsrv.AllClientTargets(opts)
+		var lastErr error
+		for _, t := range targets {
+			if !t.MCPInstalled || t.ManagedBy != "" {
+				continue
+			}
+			if err := mcpsrv.SetClientReadOnly(t.ID, ro, opts); err != nil {
+				lastErr = err
 			}
 		}
 		a.refreshMCPSettings()
-		a.update(func() {})
+		a.update(func() {
+			st.mu.Lock()
+			st.busy = false
+			if lastErr != nil {
+				st.errText = lastErr.Error()
+			}
+			st.mu.Unlock()
+		})
 	}()
 }
 
@@ -195,7 +228,14 @@ func (a *app) installMCPClientAsync(clientID string, install bool) {
 	st.mu.Unlock()
 
 	go func() {
-		_, _, opts := a.mcpInstallOptions(ro)
+		a.runMCPSelfHealOnce()
+		st.mu.Lock()
+		isTest := strings.TrimSpace(st.testHomeDir) != "" || strings.TrimSpace(st.testExecutable) != ""
+		st.mu.Unlock()
+		if install && !isTest {
+			_, _ = mcpsrv.EnsureCLIOnPath(mcpsrv.PathCLIOptions{})
+		}
+		_, _, _, opts := a.mcpInstallOptions(ro)
 		var (
 			res mcpsrv.ClientTarget
 			err error
@@ -245,12 +285,25 @@ func (a *app) installAllDetectedMCPClientsAsync() {
 	st.mu.Unlock()
 
 	go func() {
-		_, _, opts := a.mcpInstallOptions(ro)
+		a.runMCPSelfHealOnce()
+		st.mu.Lock()
+		isTest := strings.TrimSpace(st.testHomeDir) != "" || strings.TrimSpace(st.testExecutable) != ""
+		st.mu.Unlock()
+		if !isTest {
+			_, _ = mcpsrv.EnsureCLIOnPath(mcpsrv.PathCLIOptions{})
+		}
+		_, _, _, opts := a.mcpInstallOptions(ro)
 		targets := mcpsrv.AllClientTargets(opts)
 		installed := 0
 		installedWithSkill := 0
+		skippedManaged := 0
+		magpieManaged := make(map[mcpsrv.ClientID]bool)
 		var lastErr error
 		for _, t := range targets {
+			if t.ManagedBy != "" || magpieManaged[t.ID] {
+				skippedManaged++
+				continue
+			}
 			if !t.ClientPresent && !t.MCPInstalled {
 				continue
 			}
@@ -261,6 +314,11 @@ func (a *app) installAllDetectedMCPClientsAsync() {
 				if strings.TrimSpace(res.SkillPath) != "" {
 					installedWithSkill++
 				}
+				if t.ID == mcpsrv.ClientMagpie {
+					for _, cid := range res.ManagedClients {
+						magpieManaged[cid] = true
+					}
+				}
 			}
 		}
 		a.refreshMCPSettings()
@@ -270,6 +328,9 @@ func (a *app) installAllDetectedMCPClientsAsync() {
 			if lastErr != nil {
 				st.statusNeutral = false
 				st.errText = lastErr.Error()
+			} else if installed == 0 && skippedManaged > 0 {
+				st.statusNeutral = true
+				st.status = tr("Detected clients are already managed by Magpie.")
 			} else if installed == 0 {
 				st.statusNeutral = true
 				st.status = tr("No supported AI clients detected on this device.")
@@ -290,8 +351,9 @@ func (a *app) buildBridgeMCPSettingsState() uibridge.MCPSettingsState {
 	st.mu.Lock()
 	if !st.loaded && !st.loading {
 		st.loading = true
-		exe, args := mcpsrv.DefaultExecutableAndArgs(st.readOnly)
+		exe, args, portable := mcpsrv.PreferredExecutableAndArgs(st.readOnly)
 		st.commandLine = exe + " " + strings.Join(args, " ")
+		st.portableCommand = portable
 		st.snippet = mcpsrv.GenericMCPSnippet(mcpsrv.InstallOptions{
 			Executable: exe,
 			Args:       args,
@@ -306,13 +368,17 @@ func (a *app) buildBridgeMCPSettingsState() uibridge.MCPSettingsState {
 	items := make([]uibridge.MCPClientItem, 0, len(st.clients))
 	for _, c := range st.clients {
 		items = append(items, uibridge.MCPClientItem{
-			ID:             string(c.ID),
-			Name:           c.Name,
-			ConfigPath:     c.ConfigPath,
-			SkillPath:      c.SkillPath,
-			ClientPresent:  c.ClientPresent,
-			MCPInstalled:   c.MCPInstalled,
-			SkillInstalled: c.SkillInstalled,
+			ID:                string(c.ID),
+			Name:              c.Name,
+			ConfigPath:        c.ConfigPath,
+			SkillPath:         c.SkillPath,
+			ClientPresent:     c.ClientPresent,
+			MCPInstalled:      c.MCPInstalled,
+			SkillInstalled:    c.SkillInstalled,
+			ManagedBy:         c.ManagedBy,
+			ManagedCount:      len(c.ManagedClients),
+			ConfigIssue:       c.ConfigIssue,
+			ConfiguredCommand: c.ConfiguredCommand,
 		})
 	}
 	sort.SliceStable(items, func(i, j int) bool {
@@ -320,6 +386,7 @@ func (a *app) buildBridgeMCPSettingsState() uibridge.MCPSettingsState {
 	})
 	out := uibridge.MCPSettingsState{
 		CommandLine:     st.commandLine,
+		PortableCommand: st.portableCommand,
 		ServerURL:       st.serverURL,
 		MCPAuthReady:    st.mcpAuthReady,
 		DesktopMintable: st.desktopMintable,
@@ -338,12 +405,18 @@ func (a *app) buildBridgeMCPSettingsState() uibridge.MCPSettingsState {
 
 func mcpClientSortRank(item uibridge.MCPClientItem) int {
 	switch {
-	case item.MCPInstalled:
+	case item.ID == string(mcpsrv.ClientMagpie) && item.MCPInstalled:
 		return 0
-	case item.ClientPresent:
+	case item.MCPInstalled:
 		return 1
-	default:
+	case item.ManagedBy != "":
 		return 2
+	case item.ID == string(mcpsrv.ClientMagpie) && item.ClientPresent:
+		return 3
+	case item.ClientPresent:
+		return 4
+	default:
+		return 5
 	}
 }
 
@@ -410,12 +483,19 @@ func (a *app) buildBridgeMCPSettingsActions() uibridge.MCPSettingsActions {
 func (a *app) aiAgentSidebarMeta() (string, badgeTone) {
 	st := a.buildBridgeMCPSettingsState()
 	installed := 0
+	hasIssue := false
 	for _, c := range st.Clients {
 		if c.MCPInstalled {
 			installed++
+			if c.ConfigIssue != "" {
+				hasIssue = true
+			}
 		}
 	}
 	if installed > 0 {
+		if hasIssue {
+			return fmt.Sprintf("%d MCP", installed), badgeDanger
+		}
 		return fmt.Sprintf("%d MCP", installed), badgeSuccess
 	}
 	return tr("MCP"), badgeAccent

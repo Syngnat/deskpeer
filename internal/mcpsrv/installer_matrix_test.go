@@ -10,7 +10,8 @@ import (
 	"testing"
 )
 
-var allExpected13Clients = []ClientID{
+var allExpected14Clients = []ClientID{
+	ClientMagpie,
 	ClientClaudeCode,
 	ClientCodex,
 	ClientAntigravity,
@@ -26,7 +27,7 @@ var allExpected13Clients = []ClientID{
 	ClientZed,
 }
 
-func TestInstallerMatrixAll13ClientsAcrossOSLayouts(t *testing.T) {
+func TestInstallerMatrixAll14ClientsAcrossOSLayouts(t *testing.T) {
 	// Poison host APPDATA & XDG_CONFIG_HOME to prove explicit HomeDir never leaks outside TempDir.
 	poisonDir := filepath.Join(t.TempDir(), "DO_NOT_TOUCH_HOST_APPDATA")
 	t.Setenv("APPDATA", poisonDir)
@@ -44,8 +45,8 @@ func TestInstallerMatrixAll13ClientsAcrossOSLayouts(t *testing.T) {
 			}
 
 			initialTargets := AllClientTargets(opts)
-			if len(initialTargets) != 13 {
-				t.Fatalf("GOOS=%s: expected 13 client targets, got %d", goos, len(initialTargets))
+			if len(initialTargets) != 14 {
+				t.Fatalf("GOOS=%s: expected 14 client targets, got %d", goos, len(initialTargets))
 			}
 
 			gotIDs := make([]ClientID, 0, len(initialTargets))
@@ -58,7 +59,7 @@ func TestInstallerMatrixAll13ClientsAcrossOSLayouts(t *testing.T) {
 					t.Fatalf("GOOS=%s client=%s: expected clean empty initial state, got %+v", goos, ct.ID, ct)
 				}
 			}
-			for _, wantID := range allExpected13Clients {
+			for _, wantID := range allExpected14Clients {
 				if !slices.Contains(gotIDs, wantID) {
 					t.Fatalf("GOOS=%s: missing expected ClientID %q in %v", goos, wantID, gotIDs)
 				}
@@ -116,6 +117,8 @@ func TestInstallerMatrixAll13ClientsAcrossOSLayouts(t *testing.T) {
 				}
 				var seed string
 				switch ct.Format {
+				case FormatJSONMagpieLibrary:
+					seed = `{"mcpHub":true,"instructions":"keep-me","mcp":[{"name":"context7","transport":"http","url":"https://mcp.context7.com/mcp","agents":["claude"]}]}`
 				case FormatTOMLCodex:
 					seed = "model = \"gpt-5\"\n\n[mcp_servers.other_tool]\ncommand = \"uvx\"\nargs = [\"mcp-other\"]\n"
 				case FormatJSONOpenCode:
@@ -156,6 +159,27 @@ func TestInstallerMatrixAll13ClientsAcrossOSLayouts(t *testing.T) {
 				if res.SkillInstalled != wantSkill {
 					t.Fatalf("GOOS=%s client=%s: SkillInstalled=%v, want %v (SkillPath=%q)", goos, ct.ID, res.SkillInstalled, wantSkill, ct.SkillPath)
 				}
+			}
+
+			// Inspect Magpie, VS Code & Zed schemas specifically.
+			magpieRaw, err := os.ReadFile(initMap[ClientMagpie].ConfigPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var magpieRoot map[string]any
+			if err := json.Unmarshal(magpieRaw, &magpieRoot); err != nil {
+				t.Fatalf("magpie library.json invalid JSON: %v", err)
+			}
+			if magpieRoot["instructions"] != "keep-me" || magpieRoot["mcpHub"] != true {
+				t.Fatalf("magpie top-level fields clobbered: %+v", magpieRoot)
+			}
+			magpieMCP, _ := magpieRoot["mcp"].([]any)
+			if len(magpieMCP) != 2 {
+				t.Fatalf("expected 2 magpie mcp servers (context7 + deskpeer), got %d", len(magpieMCP))
+			}
+			magpieDP := magpieMCP[1].(map[string]any)
+			if magpieDP["name"] != "deskpeer" || magpieDP["transport"] != "stdio" || magpieDP["command"] != opts.Executable {
+				t.Fatalf("unexpected magpie deskpeer entry: %+v", magpieDP)
 			}
 
 			// Inspect VS Code & Zed schemas specifically.
@@ -226,6 +250,18 @@ func TestInstallerMatrixAll13ClientsAcrossOSLayouts(t *testing.T) {
 					t.Fatalf("read %s after uninstall: %v", ct.ConfigPath, err)
 				}
 				switch ct.Format {
+				case FormatJSONMagpieLibrary:
+					var obj map[string]any
+					if err := json.Unmarshal(raw, &obj); err != nil {
+						t.Fatal(err)
+					}
+					if obj["instructions"] != "keep-me" || obj["mcpHub"] != true {
+						t.Fatalf("magpie sibling fields lost: %+v", obj)
+					}
+					mcpArr, _ := obj["mcp"].([]any)
+					if len(mcpArr) != 1 {
+						t.Fatalf("magpie sibling mcp list corrupted after uninstall: %+v", mcpArr)
+					}
 				case FormatTOMLCodex:
 					s := string(raw)
 					if !strings.Contains(s, `model = "gpt-5"`) || !strings.Contains(s, `[mcp_servers.other_tool]`) {

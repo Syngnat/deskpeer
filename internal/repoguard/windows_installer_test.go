@@ -231,21 +231,29 @@ func TestWindowsInstallerConfiguresFirewallRules(t *testing.T) {
 		`Delete "$INSTDIR\deskpeer-agent.exe"`,
 		`netsh advfirewall firewall add rule name="DeskPeer" dir=in action=allow program="$INSTDIR\DeskPeer.exe"`,
 		`netsh advfirewall firewall delete rule name="DeskPeer Agent"`,
+		`nsExec::ExecToStack '"$INSTDIR\DeskPeer.exe" --mcp-path-sync'`,
 	} {
 		if !strings.Contains(customInstallBody, want) {
-			t.Errorf("customInstall missing firewall/upgrade cleanup rule %q", want)
+			t.Errorf("customInstall missing firewall/upgrade/PATH rule %q", want)
 		}
 	}
 	if strings.Contains(customInstallBody, `add rule name="DeskPeer Agent"`) {
 		t.Errorf("customInstall should no longer register retired standalone deskpeer-agent.exe firewall rule")
 	}
 	for _, want := range []string{
+		`IfFileExists "$INSTDIR\DeskPeer.exe" 0 done_path_remove`,
+		`nsExec::ExecToStack '"$INSTDIR\DeskPeer.exe" --mcp-path-remove'`,
+		`done_path_remove:`,
 		`netsh advfirewall firewall delete rule name="DeskPeer"`,
 		`netsh advfirewall firewall delete rule name="DeskPeer Agent"`,
 	} {
 		if !strings.Contains(customUnInstallBody, want) {
-			t.Errorf("customUnInstall missing firewall cleanup %q", want)
+			t.Errorf("customUnInstall missing PATH/firewall cleanup %q", want)
 		}
+	}
+	// Verify every nsExec::ExecToStack in customUnInstall has two matching Pop cleanups.
+	if gotExec, gotPop := strings.Count(customUnInstallBody, "nsExec::ExecToStack"), strings.Count(customUnInstallBody, "Pop $"); gotPop < gotExec*2 {
+		t.Errorf("customUnInstall stack imbalance: %d nsExec::ExecToStack calls but only %d Pop instructions", gotExec, gotPop)
 	}
 }
 

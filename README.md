@@ -52,13 +52,13 @@ DeskPeer spans **Windows, macOS, Linux (Desktop & Headless CLI), Android, and iO
 - Standalone `deskpeer-agent` packages (`linux/amd64` & `linux/arm64`) with `deskpeer-agent login` and `deskpeer-agent status` for servers without a display.
 - Automatically skips video capture when no `DISPLAY`/`WAYLAND_DISPLAY` is present, bridging a zero-CGO pure-Go PTY over the WebRTC `terminal` DataChannel (plus `files` transfer) across Desktop, Android, and iOS — or launches an on-demand virtual X11 desktop via `deskpeer-xvfb.sh`.
 
-### 5. Built-in MCP Server & Official Agent Skill (49 E2EE Tools · 13 Clients 1-Click Install)
+### 5. Built-in MCP Server & Official Agent Skill (50 E2EE Tools · 14 Clients 1-Click Install)
 
 <p align="center">
   <img src="docs/assets/mcp-computer-use-en.png" alt="DeskPeer MCP Server & Official Agent Skill Architecture" width="100%" />
 </p>
 
-Turn any external AI (**Claude Code, OpenAI Codex, Antigravity, Cursor, Gemini CLI, OpenCode, Claude Desktop, Windsurf, VS Code Copilot, Cline, Roo Code, Trae, Zed**) into an end-to-end encrypted cross-machine operator via `DeskPeer --mcp` / `deskpeer-agent mcp` — installed in **one non-destructive click** from **Settings → AI Agent** (or `--mcp-install`):
+Turn any external AI (**Magpie, Claude Code, OpenAI Codex, Antigravity, Cursor, Gemini CLI, OpenCode, Claude Desktop, Windsurf, VS Code Copilot, Cline, Roo Code, Kiro, Zed**) into an end-to-end encrypted cross-machine operator via portable cross-OS `deskpeer --mcp` (auto-registered on user `PATH` across Windows/macOS/Linux; `deskpeer-agent mcp` / `--mcp` on headless Linux) — installed in **one non-destructive click** from **Settings → AI Agent** (or `--mcp-install`), with Magpie router awareness and cross-OS sync self-healing:
 
 - **Vision & Zero-Poll Waiting**: Host-native zero-CGO OCR (`deskpeer_ocr` — Windows WinRT OCR, macOS Apple Vision, Linux Tesseract), token-saving diff screenshots (`deskpeer_screenshot(diff_only=true)` — 0 vision tokens when unchanged, auto-cropped diff bounds on partial updates, 1:1 crop & cursor reticle), and smart `deskpeer_wait_for` (`ui_node` / `ocr_text` / `screen_change` / `screen_stable`).
 - **Virtual-Display Sandbox & Background Semantic UI**: Inspect OS windows and accessibility trees (`deskpeer_list_windows`, `deskpeer_ui_tree`), isolate automated apps onto a virtual or secondary display (`deskpeer_move_window_to_monitor` with Windows IddCx 1.2 VDD), and trigger native background semantic controls (`deskpeer_ui_action`: `invoke` / `set_value` / `toggle` / `select` / `focus`) without stealing the user's cursor, alongside batched GUI sequences (`deskpeer_batch_actions`).

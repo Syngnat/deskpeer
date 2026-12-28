@@ -5,16 +5,21 @@ const (
 	GuardrailModeWhitelist = "whitelist"
 )
 
-// MCPClientItem describes one external AI client target (Claude Code, Codex,
-// Antigravity, Cursor, Gemini CLI, OpenCode) for one-click DeskPeer MCP & Skill setup.
+// MCPClientItem describes one external AI client target (Magpie, Claude Code,
+// Codex, Antigravity, Cursor, Gemini CLI, OpenCode, etc.) for one-click
+// DeskPeer MCP & Skill setup.
 type MCPClientItem struct {
-	ID             string
-	Name           string
-	ConfigPath     string
-	SkillPath      string
-	ClientPresent  bool
-	MCPInstalled   bool
-	SkillInstalled bool
+	ID                string
+	Name              string
+	ConfigPath        string
+	SkillPath         string
+	ClientPresent     bool
+	MCPInstalled      bool
+	SkillInstalled    bool
+	ManagedBy         string
+	ManagedCount      int
+	ConfigIssue       string
+	ConfiguredCommand string
 }
 
 // MCPAuditItem is one formatted host-local AI MCP audit entry shown in the
@@ -32,6 +37,7 @@ type MCPAuditItem struct {
 // Skill configuration card inside Settings -> AI Agent.
 type MCPSettingsState struct {
 	CommandLine        string
+	PortableCommand    bool
 	ServerURL          string
 	MCPAuthReady       bool
 	DesktopMintable    bool

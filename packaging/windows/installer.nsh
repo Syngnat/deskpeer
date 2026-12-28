@@ -159,6 +159,11 @@ FunctionEnd
   nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer Agent"'
   Pop $0
   Pop $0
+  ; Register $INSTDIR on user PATH (HKCU\Environment\Path) so cross-OS MCP
+  ; configs using `deskpeer --mcp` work immediately without drive-letter paths.
+  nsExec::ExecToStack '"$INSTDIR\DeskPeer.exe" --mcp-path-sync'
+  Pop $0
+  Pop $0
   IfFileExists "$INSTDIR\deskpeer-service.exe" 0 fallback_service_start
   nsExec::ExecToStack '"$INSTDIR\deskpeer-service.exe" setup-install'
   Pop $0
@@ -178,6 +183,11 @@ done_service_setup:
 
 !macro customUnInstall
   !insertmacro StopDeskPeerProcesses uninstall
+  IfFileExists "$INSTDIR\DeskPeer.exe" 0 done_path_remove
+  nsExec::ExecToStack '"$INSTDIR\DeskPeer.exe" --mcp-path-remove'
+  Pop $0
+  Pop $0
+done_path_remove:
   nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer"'
   Pop $0
   Pop $0

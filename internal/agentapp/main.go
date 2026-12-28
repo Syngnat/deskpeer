@@ -606,7 +606,7 @@ func Run(rawArgs []string) {
 	}
 	if len(args) > 0 {
 		switch args[0] {
-		case "mcp", "mcp-login", "mcp-install", "mcp-uninstall", "mcp-status":
+		case "mcp", "--mcp", "mcp-login", "--mcp-login", "mcp-install", "--mcp-install", "mcp-uninstall", "--mcp-uninstall", "mcp-status", "--mcp-status", "mcp-path-sync", "--mcp-path-sync", "mcp-path-remove", "--mcp-path-remove":
 			if err := mcpsrv.RunCLI(args[0], args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 				fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
 				os.Exit(1)

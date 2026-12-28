@@ -103,14 +103,22 @@ func renderSidebar(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act u
 					aiBadge := "MCP"
 					aiTone := styles.ToneAccent
 					mcpInstalled := 0
+					mcpHasIssue := false
 					for _, cl := range s.MCP.Clients {
 						if cl.MCPInstalled {
 							mcpInstalled++
+							if cl.ConfigIssue != "" {
+								mcpHasIssue = true
+							}
 						}
 					}
 					if mcpInstalled > 0 {
 						aiBadge = fmt.Sprintf("%d MCP", mcpInstalled)
-						aiTone = styles.ToneSuccess
+						if mcpHasIssue {
+							aiTone = styles.ToneDanger
+						} else {
+							aiTone = styles.ToneSuccess
+						}
 					}
 					kit.SidebarNavItem(c, tok, icons.Cpu, act.Translate("AI Agent"), aiBadge, aiTone, s.Category == 5, reduceMotion, func() {
 						act.Settings.SelectCategory(5)

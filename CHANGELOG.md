@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.65
+
+### 中文
+
+- **新增**：跨平台自动将命令行工具注册至用户环境路径，新增与复制的 MCP 启动配置优先采用跨系统通用命令，在 Windows、macOS 与 Linux 之间通过网盘或同步工具共享配置时不再因盘符或安装目录差异报错。
+- **新增**：内置对 Magpie 配置库的一键接入、跨系统失效路径诊断与自动修复，并可自动感知已由 Magpie 统一托管的外部 AI 客户端，避免重复安装冲突。
+- **优化**：大幅提升 Windows 被控端关闭本地光标时的远端鼠标跟手度与刷新帧率，消除静态桌面移动指针时的采集超时卡顿。
+- **修复**：修复关闭本地光标后首帧画面残留本地指针，以及无物理鼠标 Windows 主机上的光标形状隐现抖动问题。
+
+#### 技术细节
+
+- 跨平台 `deskpeer` PATH 注册、Magpie 一等集成与三视角零偏见 CR 加固（`L-233`：`internal/mcpsrv/{path_cli.go,path_cli_unix.go,path_cli_windows.go,path_cli_test.go,installer.go,installer_formats.go,installer_magpie.go,installer_magpie_test.go,installer_selfheal.go,installer_matrix_test.go,cli.go}`、`cmd/deskpeer/{main.go,settings_mcp.go,settings_mcp_view.go,settings_mcp_magpie_test.go,agent_upgrade_ui_test.go,i18n.go,uibridge/mcp_settings_state.go,ui_n4/settings/page.go,ui_n4/settings/panels_mcp_ai_agent.go}`、`internal/agentapp/main.go`、`packaging/windows/installer.nsh`、`internal/repoguard/windows_installer_test.go`、`docs/subsystems/mcp-and-skill.md`、`docs/architecture.md`、`README.md`、`README.zh-CN.md`）：macOS/Linux 自动在可写标准 bin 目录原子维护 `deskpeer` 软链（拒覆盖第三方文件/软链、前置第三方 `PATH` 遮蔽回退绝对路径），Windows 通过 `HKCU\Environment\Path` + `WM_SETTINGCHANGE` 与 NSIS `--mcp-path-sync`/`--mcp-path-remove` 注册 `$INSTDIR`（零额外 `.cmd`/未签名 `.exe`，守住 `L-231`）；支持 `ClientMagpie`（14 客户端矩阵，含 Antigravity `~/.gemini/config/mcp_config.json` 迁移路径），启动后台静默自愈外系统路径并保留 Magpie `shared` 本机覆写（兼容非 `stdio`、保留 `shared` 额外键、双端收敛自动清理），在 12T/N4 与 `--mcp-status` 识别 `ManagedBy="magpie"`、禁用重复直装、跳过一键全装/无损 `SetClientReadOnly` 并在双主题侧边栏同步高亮 `ConfigIssue`。
+- Windows 远端光标切片轮询与首帧光标重绘修复（`L-232`，PR #199：`cmd/deskpeer/{session_video_rtp.go,session_pointer_test.go}`、`internal/capture/{dxgi_windows.go,dxgi_cursor_policy.go,dxgi_win32cursor_windows.go,dxgi_cursor_acquire_test.go,dxgi_windows_test.go}`、`internal/media/{capture_d3d11_windows.go,capture_d3d11_cursor_policy.go,capture_d3d11_win32cursor_windows.go,capture_d3d11_cursor_acquire_test.go,capture_d3d11_cursor_windows_test.go}`、`internal/input/{cursor_shape.go,cursor_shape_windows.go,cursor_shape_test.go,cursor_shape_windows_test.go}`）：`D3D11CaptureStream` 与 `DXGIDisplayStream` 在 Win32 光标兜底激活时改用 `0ms` 探测 + `2ms/10ms` 自适应切片轮询并双路径降级陈旧 DXGI 指针；首帧 `firstFrameReady` 翻转补调 `requestCursorRedraw()`；Windows 光标形状查询对称放行 `CURSOR_SUPPRESSED (0x2)`。
+
+### English
+
+- **New**: Automatically registers the DeskPeer CLI on the user PATH across Windows, macOS, and Linux so synced MCP configurations use a portable cross-OS command without drive letters or app bundle paths.
+- **New**: Added native Magpie library integration with cross-OS path diagnostics, automatic self-healing, and managed-client detection to prevent duplicate direct MCP installs.
+- **Improved**: Dramatically improved remote cursor responsiveness and frame pacing on Windows hosts when Local Cursor is turned off, eliminating timeout stalls during static desktop cursor movement.
+- **Fixed**: Resolved stale local cursor arrows lingering on the first frame when Local Cursor is disabled, as well as cursor visibility flicker on headless or mouse-less Windows hosts.
+
+#### Technical Details
+
+- Cross-platform `deskpeer` PATH CLI registration, first-class Magpie support & 3-angle zero-bias CR hardening (`L-233`: `internal/mcpsrv/{path_cli*.go,installer*.go,cli.go}`, `cmd/deskpeer/{main.go,settings_mcp*.go,agent_upgrade_ui_test.go,i18n.go,uibridge/mcp_settings_state.go,ui_n4/settings/{page.go,panels_mcp_ai_agent.go}}`, `internal/agentapp/main.go`, `packaging/windows/installer.nsh`, `internal/repoguard/windows_installer_test.go`, `docs/subsystems/mcp-and-skill.md`, `docs/architecture.md`, `README*.md`): manages atomic `deskpeer` symlinks on macOS/Linux (never clobbering third-party files/links, falling back if shadowed earlier in `PATH`) and `HKCU\Environment\Path` + `WM_SETTINGCHANGE` + NSIS `--mcp-path-sync`/`--mcp-path-remove` on Windows (zero extra `.cmd`/unsigned `.exe`, honoring `L-231`); adds `ClientMagpie` (14-client matrix plus migrated Antigravity config path), serialized startup self-heal (`configWriteMu -> pathCLIMu`, `os.CreateTemp`) preserving Magpie `shared` overrides and non-`stdio` entries, `ManagedBy="magpie"` detection with disabled direct-install buttons, non-destructive `SetClientReadOnly`, and 12T/N4 sidebar `ConfigIssue` parity.
+- Windows remote cursor sliced-acquire polling & first-frame cursor redraw (`L-232`, PR #199: `cmd/deskpeer/session_video_rtp.go`, `internal/capture/dxgi_*`, `internal/media/capture_d3d11_*`, `internal/input/cursor_shape*`): replaces full-frame `AcquireNextFrame` timeout blocking with `0ms` probe + adaptive `2ms/10ms` Win32 cursor polling and stale DXGI pointer fallback on both timeout and active-frame paths, triggers `requestCursorRedraw()` on `firstFrameReady` flip, and treats `CURSOR_SUPPRESSED (0x2)` as visible in cursor shape queries.
+
 ## 0.1.64
 
 ### 中文
