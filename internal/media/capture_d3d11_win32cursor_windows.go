@@ -328,6 +328,42 @@ func (s *D3D11CaptureStream) uploadCursorBGRATextureOnWorker(bgra []byte, cw, ch
 	return true
 }
 
+func (s *D3D11CaptureStream) queryCursorInfoOnWorker() (d3d11Win32CursorInfo, bool) {
+	if s.queryCursorFn != nil {
+		return s.queryCursorFn()
+	}
+	return queryWin32CursorInfo()
+}
+
+// checkStaleDXGIPointerAndSyncFallbackOnWorker detects a stale DXGI hardware
+// pointer (ptrVisible=true with no LastMouseUpdateTime while Win32 cursor
+// coordinates keep moving) and refreshes Win32 cursor fallback in a single
+// GetCursorInfo call. Called both on AcquireNextFrame timeouts and on active
+// desktop frames where LastMouseUpdateTime == 0.
+func (s *D3D11CaptureStream) checkStaleDXGIPointerAndSyncFallbackOnWorker() (demoted, fallbackChanged bool) {
+	if !s.hideCursor && s.ptrVisible && s.hasFrame {
+		ci, ok := s.queryCursorInfoOnWorker()
+		if s.staleDXGIPtr.observeNoDXGIMouseUpdate(s.ptrVisible, ok, ci.Flags, int(ci.PtScreenPos.X), int(ci.PtScreenPos.Y)) {
+			s.ptrVisible = false
+			s.seenDXGIVisible = false
+			s.hasPointer = false
+			s.win32Cursor.resetUpload()
+			demoted = true
+			fallbackChanged = s.syncWin32CursorFallbackWithInfoOnWorker(ci, ok)
+			return demoted, fallbackChanged
+		}
+		if s.hasPointer && s.cursorTex != nil {
+			if s.fallbackVisible {
+				s.fallbackVisible = false
+				return false, true
+			}
+			return false, false
+		}
+		return false, s.syncWin32CursorFallbackWithInfoOnWorker(ci, ok)
+	}
+	return false, s.syncWin32CursorFallbackOnWorker()
+}
+
 // syncWin32CursorFallbackOnWorker hydrates missing DXGI pointer shapes or
 // suppressed/unreported DXGI pointers from Win32 GetCursorInfo + GetIconInfo
 // so remote sessions never lose the cursor after mid-session HideCursor toggles,
@@ -347,7 +383,11 @@ func (s *D3D11CaptureStream) syncWin32CursorFallbackOnWorker() (changed bool) {
 		}
 		return false
 	}
-	ci, ok := queryWin32CursorInfo()
+	ci, ok := s.queryCursorInfoOnWorker()
+	return s.syncWin32CursorFallbackWithInfoOnWorker(ci, ok)
+}
+
+func (s *D3D11CaptureStream) syncWin32CursorFallbackWithInfoOnWorker(ci d3d11Win32CursorInfo, ok bool) (changed bool) {
 	mode := resolveD3D11CursorSourceMode(
 		s.hideCursor,
 		s.ptrVisible,

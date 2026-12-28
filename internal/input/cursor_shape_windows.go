@@ -12,7 +12,6 @@ import (
 )
 
 const (
-	winCursorShowing   uint32  = 0x00000001
 	winImageCursor     uintptr = 2
 	winLRDefaultSize   uintptr = 0x00000040
 	winLRShared        uintptr = 0x00008000
@@ -201,13 +200,32 @@ func queryCursorShapeOnDesktop(
 	stdFingerprints map[uint64]string,
 	resolvedCache map[uintptr]string,
 ) (string, bool) {
-	var ci winCursorInfo
-	ci.cbSize = uint32(unsafe.Sizeof(ci))
-	ok, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci)))
-	if ok == 0 {
+	return queryCursorShapeOnDesktopWith(
+		func() (winCursorInfo, bool) {
+			var ci winCursorInfo
+			ci.cbSize = uint32(unsafe.Sizeof(ci))
+			ok, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci)))
+			return ci, ok != 0
+		},
+		stdHandles,
+		stdFingerprints,
+		resolvedCache,
+		cursorHandleFingerprintWin,
+	)
+}
+
+func queryCursorShapeOnDesktopWith(
+	getCursorInfo func() (winCursorInfo, bool),
+	stdHandles map[uintptr]string,
+	stdFingerprints map[uint64]string,
+	resolvedCache map[uintptr]string,
+	fingerprintFn func(uintptr) (uint64, bool),
+) (string, bool) {
+	ci, ok := getCursorInfo()
+	if !ok {
 		return "", false
 	}
-	showing := ci.flags&winCursorShowing != 0
+	showing := win32CursorFlagsVisible(ci.flags)
 	if !showing {
 		return CursorNone, true
 	}
@@ -219,7 +237,7 @@ func queryCursorShapeOnDesktop(
 			return shape, true
 		}
 	}
-	shape := resolveCursorShape(true, ci.hCursor, stdHandles, cursorHandleFingerprintWin, stdFingerprints)
+	shape := resolveCursorShape(true, ci.hCursor, stdHandles, fingerprintFn, stdFingerprints)
 	if ci.hCursor != 0 {
 		if len(resolvedCache) >= maxCursorCacheSize {
 			clear(resolvedCache)

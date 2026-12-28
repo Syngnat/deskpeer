@@ -306,6 +306,41 @@ func (s *DXGIDisplayStream) hydrateLastBGRAFromStagingLocked() bool {
 	return true
 }
 
+func (s *DXGIDisplayStream) queryCursorInfoOnWorker() (dxgiWin32CursorInfo, bool) {
+	if s.queryCursorFn != nil {
+		return s.queryCursorFn()
+	}
+	return queryDXGIWin32CursorInfo()
+}
+
+// checkStaleDXGIPointerAndSyncFallbackOnWorker detects a stale DXGI hardware
+// pointer (pointerVis=true with no LastMouseUpdateTime while Win32 cursor
+// coordinates keep moving) and refreshes Win32 cursor fallback in a single
+// GetCursorInfo call. Called both on AcquireNextFrame timeouts and on active
+// desktop frames where LastMouseUpdateTime == 0.
+func (s *DXGIDisplayStream) checkStaleDXGIPointerAndSyncFallbackOnWorker() (demoted, fallbackChanged bool) {
+	if !s.hideCursor && s.pointerVis && s.hasFrame {
+		ci, ok := s.queryCursorInfoOnWorker()
+		if s.staleDXGIPtr.observeNoDXGIMouseUpdate(s.pointerVis, ok, ci.Flags, int(ci.PtScreenPos.X), int(ci.PtScreenPos.Y)) {
+			s.pointerVis = false
+			s.seenDXGIVisible = false
+			s.hasPointer = false
+			demoted = true
+			fallbackChanged = s.syncWin32CursorFallbackWithInfoOnWorker(ci, ok)
+			return demoted, fallbackChanged
+		}
+		if s.hasPointer {
+			if s.fallbackVis {
+				s.fallbackVis = false
+				return false, true
+			}
+			return false, false
+		}
+		return false, s.syncWin32CursorFallbackWithInfoOnWorker(ci, ok)
+	}
+	return false, s.syncWin32CursorFallbackOnWorker()
+}
+
 func (s *DXGIDisplayStream) syncWin32CursorFallbackOnWorker() (changed bool) {
 	if s.hideCursor {
 		if s.fallbackVis {
@@ -321,7 +356,11 @@ func (s *DXGIDisplayStream) syncWin32CursorFallbackOnWorker() (changed bool) {
 		}
 		return false
 	}
-	ci, ok := queryDXGIWin32CursorInfo()
+	ci, ok := s.queryCursorInfoOnWorker()
+	return s.syncWin32CursorFallbackWithInfoOnWorker(ci, ok)
+}
+
+func (s *DXGIDisplayStream) syncWin32CursorFallbackWithInfoOnWorker(ci dxgiWin32CursorInfo, ok bool) (changed bool) {
 	mode := resolveDXGICursorSourceMode(
 		s.hideCursor,
 		s.pointerVis,

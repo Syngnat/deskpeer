@@ -172,7 +172,10 @@ type DXGIDisplayStream struct {
 	fallbackBGRA      []byte
 	fallbackHandle    uintptr
 	fallbackBuiltin   bool
-	win32Cursor       dxgiWin32CursorCache
+	win32Cursor           dxgiWin32CursorCache
+	staleDXGIPtr          dxgiStalePointerTracker
+	lastWin32CursorMoveAt time.Time
+	queryCursorFn         func() (dxgiWin32CursorInfo, bool)
 
 	reqCh                   chan *dxgiReadReq
 	closeCh                 chan struct{}
@@ -585,156 +588,209 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 		if !s.pointerVis {
 			s.seenDXGIVisible = false
 		}
+		s.lastWin32CursorMoveAt = time.Now()
 	}
 
-	var frameInfo dxgiOutDuplFrameInfo
-	var desktopRes *comObject
-	// IDXGIOutputDuplication::AcquireNextFrame is slot 8.
-	hr, _, _ := syscall.SyscallN(
-		s.dupl.vtbl[8],
-		uintptr(unsafe.Pointer(s.dupl)),
-		uintptr(timeoutMs),
-		uintptr(unsafe.Pointer(&frameInfo)),
-		uintptr(unsafe.Pointer(&desktopRes)),
+	if s.hideCursor {
+		s.staleDXGIPtr.reset()
+	}
+
+	sliced := shouldUseSlicedAcquireForDXGIWin32Cursor(
+		s.hideCursor,
+		s.hasFrame,
+		toggleEmit,
+		s.pointerVis,
+		s.seenDXGIVisible,
+		s.fallbackVis,
 	)
-	if uint32(hr) == dxgiErrWaitTimeout {
-		if s.hasFrame {
-			fallbackChanged := s.syncWin32CursorFallbackOnWorker()
-			if toggleEmit || (!s.hideCursor && fallbackChanged) {
-				if s.hydrateLastBGRAFromStagingLocked() {
-					copy(out, s.lastBGRA)
-					if !s.hideCursor {
-						if dxgiNeedsCursorComposite(s.hideCursor, s.pointerVis, s.hasPointer) {
-							compositeDXGIPointer(out, s.Width, s.Height, s.pointerX, s.pointerY, s.pointerInfo, s.pointerBuf)
-						} else if s.fallbackVis && len(s.fallbackBGRA) > 0 {
-							compositeStraightAlphaCursorBGRA(out, s.Width, s.Height, s.fallbackX, s.fallbackY, s.fallbackBGRA, s.fallbackW, s.fallbackH)
-						}
-					} else {
-						s.lastBGRAValid = false
-					}
-					return true, nil
+	sliceMs := selectDXGIWin32CursorAcquireSliceMs(time.Now(), s.lastWin32CursorMoveAt, toggleEmit)
+
+	tryAcquire := func(waitMs uint32) (dxgiAcquireAttemptOutcome, error) {
+		var frameInfo dxgiOutDuplFrameInfo
+		var desktopRes *comObject
+		// IDXGIOutputDuplication::AcquireNextFrame is slot 8.
+		hr, _, _ := syscall.SyscallN(
+			s.dupl.vtbl[8],
+			uintptr(unsafe.Pointer(s.dupl)),
+			uintptr(waitMs),
+			uintptr(unsafe.Pointer(&frameInfo)),
+			uintptr(unsafe.Pointer(&desktopRes)),
+		)
+		if uint32(hr) == dxgiErrWaitTimeout {
+			return dxgiAcquireTimeout, nil
+		}
+		if !hresultOK(hr) {
+			return dxgiAcquireError, classifyDXGIHRESULT("AcquireNextFrame", uint32(hr))
+		}
+		frameReleased := false
+		releaseAcquiredFrame := func() {
+			if frameReleased {
+				return
+			}
+			frameReleased = true
+			if desktopRes != nil {
+				comRelease(desktopRes)
+				desktopRes = nil
+			}
+			// IDXGIOutputDuplication::ReleaseFrame is slot 14.
+			if s.dupl != nil && s.dupl.vtbl != nil {
+				_, _, _ = syscall.SyscallN(s.dupl.vtbl[14], uintptr(unsafe.Pointer(s.dupl)))
+			}
+		}
+		defer releaseAcquiredFrame()
+
+		pointerChanged := false
+		if frameInfo.LastMouseUpdateTime != 0 {
+			s.staleDXGIPtr.reset()
+			newVis := frameInfo.PointerPosition.Visible != 0
+			newX := int(frameInfo.PointerPosition.Position.X)
+			newY := int(frameInfo.PointerPosition.Position.Y)
+			if !s.hideCursor {
+				pointerChanged = dxgiPointerStateChanged(
+					s.pointerVis, newVis,
+					s.pointerX, s.pointerY, newX, newY,
+					frameInfo.PointerShapeBufferSize,
+				)
+			}
+			if newVis {
+				s.seenDXGIVisible = true
+				if s.hasPointer {
+					s.fallbackVis = false
 				}
 			}
-		}
-		return false, nil
-	}
-	if !hresultOK(hr) {
-		return false, classifyDXGIHRESULT("AcquireNextFrame", uint32(hr))
-	}
-	frameReleased := false
-	releaseAcquiredFrame := func() {
-		if frameReleased {
-			return
-		}
-		frameReleased = true
-		if desktopRes != nil {
-			comRelease(desktopRes)
-			desktopRes = nil
-		}
-		// IDXGIOutputDuplication::ReleaseFrame is slot 14.
-		if s.dupl != nil && s.dupl.vtbl != nil {
-			_, _, _ = syscall.SyscallN(s.dupl.vtbl[14], uintptr(unsafe.Pointer(s.dupl)))
-		}
-	}
-	defer releaseAcquiredFrame()
-
-	pointerChanged := false
-	if frameInfo.LastMouseUpdateTime != 0 {
-		newVis := frameInfo.PointerPosition.Visible != 0
-		newX := int(frameInfo.PointerPosition.Position.X)
-		newY := int(frameInfo.PointerPosition.Position.Y)
-		if !s.hideCursor {
-			pointerChanged = dxgiPointerStateChanged(
-				s.pointerVis, newVis,
-				s.pointerX, s.pointerY, newX, newY,
-				frameInfo.PointerShapeBufferSize,
-			)
-		}
-		if newVis {
-			s.seenDXGIVisible = true
-			if s.hasPointer {
-				s.fallbackVis = false
+			s.pointerVis = newVis
+			s.pointerX = newX
+			s.pointerY = newY
+			if !s.hideCursor && frameInfo.PointerShapeBufferSize > 0 {
+				s.updatePointerShape(frameInfo.PointerShapeBufferSize)
+			}
+			if s.syncWin32CursorFallbackOnWorker() {
+				pointerChanged = true
+				s.lastWin32CursorMoveAt = time.Now()
+			}
+		} else {
+			demoted, fbChanged := s.checkStaleDXGIPointerAndSyncFallbackOnWorker()
+			if demoted || fbChanged {
+				pointerChanged = true
+				s.lastWin32CursorMoveAt = time.Now()
 			}
 		}
-		s.pointerVis = newVis
-		s.pointerX = newX
-		s.pointerY = newY
-		if !s.hideCursor && frameInfo.PointerShapeBufferSize > 0 {
-			s.updatePointerShape(frameInfo.PointerShapeBufferSize)
+
+		if !toggleEmit && shouldSkipDXGIUnchangedFrame(s.hideCursor, s.hasFrame, frameInfo.LastPresentTime, pointerChanged) {
+			return dxgiAcquireSkipped, nil
 		}
-	}
-	if s.syncWin32CursorFallbackOnWorker() {
-		pointerChanged = true
-	}
 
-	if !toggleEmit && shouldSkipDXGIUnchangedFrame(s.hideCursor, s.hasFrame, frameInfo.LastPresentTime, pointerChanged) {
-		return false, nil
-	}
+		needsComposite := dxgiNeedsCursorComposite(s.hideCursor, s.pointerVis, s.hasPointer)
+		needsFallbackComposite := !s.hideCursor && !needsComposite && s.fallbackVis && len(s.fallbackBGRA) > 0
+		desktopUpdated := frameInfo.LastPresentTime != 0 || !s.hasFrame
 
-	needsComposite := dxgiNeedsCursorComposite(s.hideCursor, s.pointerVis, s.hasPointer)
-	needsFallbackComposite := !s.hideCursor && !needsComposite && s.fallbackVis && len(s.fallbackBGRA) > 0
-	desktopUpdated := frameInfo.LastPresentTime != 0 || !s.hasFrame
+		if dxgiShouldBypassBackbuffer(s.hideCursor) {
+			// Fast path: hideCursor=true never needs cursor compositing, so copy
+			// directly into caller-owned out without allocating s.lastBGRA.
+			if desktopUpdated {
+				if desktopRes == nil {
+					return dxgiAcquireSkipped, nil
+				}
+				if err := s.copyDesktopResourceIntoLocked(desktopRes, out, releaseAcquiredFrame); err != nil {
+					return dxgiAcquireError, err
+				}
+				s.hasFrame = true
+				s.lastBGRAValid = false
+				toggleEmit = false
+				s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
+				return dxgiAcquireProduced, nil
+			}
+			if toggleEmit && s.hydrateLastBGRAFromStagingLocked() {
+				toggleEmit = false
+				releaseAcquiredFrame()
+				copy(out, s.lastBGRA)
+				s.lastBGRAValid = false
+				return dxgiAcquireProduced, nil
+			}
+			return dxgiAcquireSkipped, nil
+		}
 
-	if dxgiShouldBypassBackbuffer(s.hideCursor) {
-		// Fast path: hideCursor=true never needs cursor compositing, so copy
-		// directly into caller-owned out without allocating s.lastBGRA.
+		// When hideCursor=false, always maintain s.lastBGRA on desktop presents
+		// even if the hardware cursor is transiently invisible so a subsequent
+		// hidden->visible pointer transition with LastPresentTime==0 (and possibly
+		// nil desktopRes) still has an up-to-date clean desktop to composite onto.
 		if desktopUpdated {
 			if desktopRes == nil {
-				return false, nil
+				return dxgiAcquireSkipped, nil
 			}
-			if err := s.copyDesktopResourceIntoLocked(desktopRes, out, releaseAcquiredFrame); err != nil {
-				return false, err
+			if len(s.lastBGRA) < s.FrameSize() {
+				s.lastBGRA = make([]byte, s.FrameSize())
+			}
+			if err := s.copyDesktopResourceIntoLocked(desktopRes, s.lastBGRA, releaseAcquiredFrame); err != nil {
+				return dxgiAcquireError, err
 			}
 			s.hasFrame = true
-			s.lastBGRAValid = false
-			s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
-			return true, nil
-		}
-		if toggleEmit && s.hydrateLastBGRAFromStagingLocked() {
+			s.lastBGRAValid = true
+		} else if !s.lastBGRAValid {
 			releaseAcquiredFrame()
-			copy(out, s.lastBGRA)
-			s.lastBGRAValid = false
-			return true, nil
+			if !s.hydrateLastBGRAFromStagingLocked() {
+				return dxgiAcquireSkipped, nil
+			}
+		} else {
+			releaseAcquiredFrame()
+		}
+
+		if !s.hasFrame {
+			return dxgiAcquireSkipped, nil
+		}
+		toggleEmit = false
+		s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
+		copy(out, s.lastBGRA)
+		if needsComposite {
+			compositeDXGIPointer(out, s.Width, s.Height, s.pointerX, s.pointerY, s.pointerInfo, s.pointerBuf)
+		} else if needsFallbackComposite {
+			compositeStraightAlphaCursorBGRA(out, s.Width, s.Height, s.fallbackX, s.fallbackY, s.fallbackBGRA, s.fallbackW, s.fallbackH)
+		}
+		return dxgiAcquireProduced, nil
+	}
+
+	onTimeout := func() (bool, error) {
+		if !s.hasFrame {
+			return false, nil
+		}
+		demoted, fallbackChanged := s.checkStaleDXGIPointerAndSyncFallbackOnWorker()
+		if demoted || fallbackChanged {
+			s.lastWin32CursorMoveAt = time.Now()
+		}
+		if toggleEmit || (!s.hideCursor && (demoted || fallbackChanged)) {
+			if s.hydrateLastBGRAFromStagingLocked() {
+				toggleEmit = false
+				copy(out, s.lastBGRA)
+				if !s.hideCursor {
+					if dxgiNeedsCursorComposite(s.hideCursor, s.pointerVis, s.hasPointer) {
+						compositeDXGIPointer(out, s.Width, s.Height, s.pointerX, s.pointerY, s.pointerInfo, s.pointerBuf)
+					} else if s.fallbackVis && len(s.fallbackBGRA) > 0 {
+						compositeStraightAlphaCursorBGRA(out, s.Width, s.Height, s.fallbackX, s.fallbackY, s.fallbackBGRA, s.fallbackW, s.fallbackH)
+					}
+				} else {
+					s.lastBGRAValid = false
+				}
+				return true, nil
+			}
 		}
 		return false, nil
 	}
 
-	// When hideCursor=false, always maintain s.lastBGRA on desktop presents
-	// even if the hardware cursor is transiently invisible so a subsequent
-	// hidden->visible pointer transition with LastPresentTime==0 (and possibly
-	// nil desktopRes) still has an up-to-date clean desktop to composite onto.
-	if desktopUpdated {
-		if desktopRes == nil {
-			return false, nil
-		}
-		if len(s.lastBGRA) < s.FrameSize() {
-			s.lastBGRA = make([]byte, s.FrameSize())
-		}
-		if err := s.copyDesktopResourceIntoLocked(desktopRes, s.lastBGRA, releaseAcquiredFrame); err != nil {
-			return false, err
-		}
-		s.hasFrame = true
-		s.lastBGRAValid = true
-	} else if !s.lastBGRAValid {
-		releaseAcquiredFrame()
-		if !s.hydrateLastBGRAFromStagingLocked() {
-			return false, nil
-		}
-	} else {
-		releaseAcquiredFrame()
+	produced, err := runDXGISlicedAcquire(
+		timeoutMs,
+		sliced,
+		sliceMs,
+		time.Now,
+		s.closed.Load,
+		tryAcquire,
+		onTimeout,
+	)
+	if !produced && err == nil && toggleEmit && s.hasFrame {
+		// Preserve a live HideCursor toggle across transient staging-map failure
+		// or skip limits so the next ReadFrame retries immediately.
+		s.cursorToggleEmitPending.Store(true)
 	}
-
-	if !s.hasFrame {
-		return false, nil
-	}
-	s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
-	copy(out, s.lastBGRA)
-	if needsComposite {
-		compositeDXGIPointer(out, s.Width, s.Height, s.pointerX, s.pointerY, s.pointerInfo, s.pointerBuf)
-	} else if needsFallbackComposite {
-		compositeStraightAlphaCursorBGRA(out, s.Width, s.Height, s.fallbackX, s.fallbackY, s.fallbackBGRA, s.fallbackW, s.fallbackH)
-	}
-	return true, nil
+	return produced, err
 }
 
 func dxgiShouldBypassBackbuffer(hideCursor bool) bool {

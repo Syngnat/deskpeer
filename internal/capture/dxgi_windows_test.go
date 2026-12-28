@@ -146,3 +146,47 @@ func TestDXGISkipUnchangedFrameAndPointerState(t *testing.T) {
 		t.Fatal("hideCursor=false must keep s.lastBGRA updated even when cursor is transiently hidden")
 	}
 }
+
+func TestDXGICheckStaleDXGIPointerAndSyncFallbackSingleQueryAndDemotion(t *testing.T) {
+	queries := 0
+	cur := dxgiWin32CursorInfo{
+		Flags:       dxgiWin32CursorShowing,
+		PtScreenPos: dxgiPoint{X: 400, Y: 300},
+	}
+	s := &DXGIDisplayStream{
+		Width:           1920,
+		Height:          1080,
+		bounds:          image.Rect(0, 0, 1920, 1080),
+		hasFrame:        true,
+		pointerVis:      true,
+		seenDXGIVisible: true,
+		hasPointer:      true,
+		queryCursorFn: func() (dxgiWin32CursorInfo, bool) {
+			queries++
+			return cur, true
+		},
+	}
+
+	// 1. Baseline observation: single query, no demotion.
+	demoted, fbChanged := s.checkStaleDXGIPointerAndSyncFallbackOnWorker()
+	if demoted || fbChanged || queries != 1 || !s.pointerVis {
+		t.Fatalf("baseline call = (demoted=%v fbChanged=%v queries=%d ptrVis=%v), want (false false 1 true)", demoted, fbChanged, queries, s.pointerVis)
+	}
+
+	// 2. Stationary cursor: single query, no demotion.
+	demoted, fbChanged = s.checkStaleDXGIPointerAndSyncFallbackOnWorker()
+	if demoted || fbChanged || queries != 2 || !s.pointerVis {
+		t.Fatalf("stationary call = (demoted=%v fbChanged=%v queries=%d ptrVis=%v), want (false false 2 true)", demoted, fbChanged, queries, s.pointerVis)
+	}
+
+	// 3. Win32 cursor moves on-monitor with CURSOR_SUPPRESSED (0x2): demotes stale
+	// DXGI pointer and populates Win32 fallback in ONE GetCursorInfo query.
+	cur = dxgiWin32CursorInfo{
+		Flags:       dxgiWin32CursorSuppressed,
+		PtScreenPos: dxgiPoint{X: 460, Y: 320},
+	}
+	demoted, fbChanged = s.checkStaleDXGIPointerAndSyncFallbackOnWorker()
+	if !demoted || !fbChanged || queries != 3 || s.pointerVis || s.seenDXGIVisible || s.hasPointer || !s.fallbackVis || len(s.fallbackBGRA) == 0 {
+		t.Fatalf("demote call = (demoted=%v fbChanged=%v queries=%d ptrVis=%v seen=%v hasPtr=%v fbVis=%v bgraLen=%d)", demoted, fbChanged, queries, s.pointerVis, s.seenDXGIVisible, s.hasPointer, s.fallbackVis, len(s.fallbackBGRA))
+	}
+}
