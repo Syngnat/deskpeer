@@ -1,13 +1,10 @@
 package mcpsrv
 
 import (
-	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 )
@@ -17,6 +14,7 @@ import (
 type ClientID string
 
 const (
+	ClientMagpie        ClientID = "magpie"
 	ClientClaudeCode    ClientID = "claude"
 	ClientCodex         ClientID = "codex"
 	ClientAntigravity   ClientID = "antigravity"
@@ -38,30 +36,36 @@ const (
 	FormatJSONOpenCode       = "json_opencode"
 	FormatJSONVSCodeServers  = "json_vscode_servers"
 	FormatJSONZedContextSrvs = "json_zed_context_servers"
+	FormatJSONMagpieLibrary  = "json_magpie_library"
 )
 
 // ClientTarget describes a client's MCP config file and official Skill path.
 type ClientTarget struct {
-	ID             ClientID `json:"id"`
-	Name           string   `json:"name"`
-	ConfigPath     string   `json:"config_path"`
-	SkillPath      string   `json:"skill_path"`
-	Format         string   `json:"format"` // "json_mcpServers" | "toml_codex" | "json_opencode" | "json_vscode_servers" | "json_zed_context_servers"
-	ClientPresent  bool     `json:"client_present"`
-	MCPInstalled   bool     `json:"mcp_installed"`
-	SkillInstalled bool     `json:"skill_installed"`
+	ID                ClientID   `json:"id"`
+	Name              string     `json:"name"`
+	ConfigPath        string     `json:"config_path"`
+	SkillPath         string     `json:"skill_path"`
+	Format            string     `json:"format"` // "json_mcpServers" | "toml_codex" | "json_opencode" | "json_vscode_servers" | "json_zed_context_servers" | "json_magpie_library"
+	ClientPresent     bool       `json:"client_present"`
+	MCPInstalled      bool       `json:"mcp_installed"`
+	SkillInstalled    bool       `json:"skill_installed"`
+	ManagedBy         string     `json:"managed_by,omitempty"`
+	ManagedClients    []ClientID `json:"managed_clients,omitempty"`
+	ConfigIssue       string     `json:"config_issue,omitempty"`
+	ConfiguredCommand string     `json:"configured_command,omitempty"`
 }
 
 // InstallOptions controls how DeskPeer MCP and Skill entries are generated.
 type InstallOptions struct {
-	HomeDir      string
-	AppDataDir   string
-	GOOS         string
-	Executable   string
-	Args         []string
-	ReadOnly     bool
-	WithSkill    bool
-	DetectedCLIs map[ClientID]bool
+	HomeDir           string
+	AppDataDir        string
+	GOOS              string
+	Executable        string
+	Args              []string
+	ReadOnly          bool
+	WithSkill         bool
+	DetectedCLIs      map[ClientID]bool
+	PathCandidateDirs []string
 }
 
 // ExecutableAndArgsForPath returns the normalized executable path and matching
@@ -85,16 +89,13 @@ func expectedMCPEntrypointArg(exe string) string {
 	return "--mcp"
 }
 
-// DefaultExecutableAndArgs resolves the running DeskPeer binary and the exact
-// MCP server arguments ("--mcp" for DeskPeer GUI binary, "mcp" for deskpeer-agent).
+// DefaultExecutableAndArgs resolves the preferred DeskPeer MCP command and
+// exact entrypoint arguments ("--mcp" for DeskPeer GUI / portable `deskpeer`,
+// "mcp" for standalone deskpeer-agent). When the cross-platform `deskpeer`
+// command is registered on PATH, it returns ("deskpeer", ["--mcp"...]).
 func DefaultExecutableAndArgs(readOnly bool) (string, []string) {
-	exe, err := os.Executable()
-	if err != nil || strings.TrimSpace(exe) == "" {
-		exe = "DeskPeer"
-	} else if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
-		exe = resolved
-	}
-	return ExecutableAndArgsForPath(exe, readOnly)
+	exe, args, _ := PreferredExecutableAndArgs(readOnly)
+	return exe, args
 }
 
 func resolveInstallOptions(opts InstallOptions) InstallOptions {
@@ -166,7 +167,22 @@ func AllClientTargets(opts InstallOptions) []ClientTarget {
 		zedConfigPath = filepath.Join(userCfgDir, "zed", "settings.json")
 	}
 
+	magpieCfgPath := magpieConfigPath(home, userCfgDir, opts.GOOS)
+	magpieSkillPath := filepath.Join(filepath.Dir(magpieCfgPath), "library", "skills", "deskpeer", "SKILL.md")
+
+	agyConfigPath := filepath.Join(home, ".gemini", "antigravity", "mcp_config.json")
+	if migrated := filepath.Join(home, ".gemini", "config", "mcp_config.json"); fileExists(migrated) && !fileExists(agyConfigPath) {
+		agyConfigPath = migrated
+	}
+
 	targets := []ClientTarget{
+		{
+			ID:         ClientMagpie,
+			Name:       "Magpie",
+			ConfigPath: magpieCfgPath,
+			SkillPath:  magpieSkillPath,
+			Format:     FormatJSONMagpieLibrary,
+		},
 		{
 			ID:         ClientClaudeCode,
 			Name:       "Claude Code",
@@ -184,7 +200,7 @@ func AllClientTargets(opts InstallOptions) []ClientTarget {
 		{
 			ID:         ClientAntigravity,
 			Name:       "Antigravity",
-			ConfigPath: filepath.Join(home, ".gemini", "antigravity", "mcp_config.json"),
+			ConfigPath: agyConfigPath,
 			SkillPath:  filepath.Join(home, ".gemini", "config", "skills", "deskpeer", "SKILL.md"),
 			Format:     FormatJSONMCPServers,
 		},
@@ -254,11 +270,59 @@ func AllClientTargets(opts InstallOptions) []ClientTarget {
 			Format:     FormatJSONZedContextSrvs,
 		},
 	}
+	magpieSnap, _ := inspectMagpieLibrary(magpieCfgPath)
+	magpieManaged := make(map[ClientID]bool, len(magpieSnap.ManagedClientIDs))
+	if magpieSnap.DeskPeerFound && magpieSnap.DeskPeerActive {
+		for _, cid := range magpieSnap.ManagedClientIDs {
+			magpieManaged[cid] = true
+		}
+	}
+
+	var (
+		magpieIdx      = -1
+		magpieIssue    string
+		locallyManaged []ClientID
+	)
 	for i := range targets {
 		t := &targets[i]
 		t.ClientPresent = detectClientPresent(home, userCfgDir, *t, opts.DetectedCLIs)
 		t.MCPInstalled = isMCPInstalled(*t)
 		t.SkillInstalled = t.SkillPath != "" && fileExists(t.SkillPath)
+		if t.MCPInstalled {
+			if cfgExe, _, found, rErr := readInstalledMCPCommand(*t); rErr == nil && found {
+				t.ConfiguredCommand = cfgExe
+				t.ConfigIssue = diagnoseConfiguredCommand(opts.GOOS, cfgExe, opts)
+			}
+		}
+		if t.ID == ClientMagpie {
+			magpieIdx = i
+			if magpieSnap.DeskPeerFound && magpieSnap.DeskPeerActive {
+				magpieIssue = t.ConfigIssue
+			}
+		}
+	}
+	if len(magpieManaged) > 0 {
+		for i := range targets {
+			t := &targets[i]
+			if t.ID == ClientMagpie {
+				continue
+			}
+			if magpieManaged[t.ID] && (t.ClientPresent || t.MCPInstalled) {
+				t.ManagedBy = string(ClientMagpie)
+				locallyManaged = append(locallyManaged, t.ID)
+				if !t.MCPInstalled && magpieIssue != "" {
+					t.ConfigIssue = magpieIssue
+					t.ConfiguredCommand = magpieSnap.Command
+				}
+			}
+		}
+	}
+	if magpieIdx >= 0 && magpieSnap.DeskPeerFound && magpieSnap.DeskPeerActive {
+		if len(locallyManaged) > 0 {
+			targets[magpieIdx].ManagedClients = locallyManaged
+		} else if len(magpieSnap.ManagedClientIDs) > 0 {
+			targets[magpieIdx].ManagedClients = append([]ClientID(nil), magpieSnap.ManagedClientIDs...)
+		}
 	}
 	return targets
 }
@@ -330,6 +394,10 @@ func jsonContainerKeyForFormat(format string) string {
 }
 
 func isMCPInstalled(t ClientTarget) bool {
+	if t.Format == FormatJSONMagpieLibrary {
+		snap, err := inspectMagpieLibrary(t.ConfigPath)
+		return err == nil && snap.DeskPeerFound
+	}
 	data, err := os.ReadFile(t.ConfigPath)
 	if err != nil {
 		return false
@@ -349,18 +417,38 @@ func isMCPInstalled(t ClientTarget) bool {
 // InstallClient registers the DeskPeer MCP Server (and optionally official Skill)
 // for a single external AI client without disturbing any other settings.
 func InstallClient(id ClientID, opts InstallOptions) (ClientTarget, error) {
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
+
+	if strings.TrimSpace(opts.Executable) == "" {
+		_, _ = EnsureCLIOnPath(PathCLIOptions{HomeDir: opts.HomeDir, GOOS: opts.GOOS})
+	}
 	opts = resolveInstallOptions(opts)
-	target, ok := findClientTarget(id, opts)
+	allTargets := AllClientTargets(opts)
+	var (
+		target ClientTarget
+		ok     bool
+	)
+	for _, t := range allTargets {
+		if t.ID == id {
+			target = t
+			ok = true
+			break
+		}
+	}
 	if !ok {
 		return ClientTarget{}, fmt.Errorf("unknown MCP client %q", id)
 	}
-	if err := installMCPConfig(target, opts); err != nil {
+	if err := installMCPConfig(target, opts, allTargets); err != nil {
 		return target, err
 	}
 	if opts.WithSkill && strings.TrimSpace(target.SkillPath) != "" {
 		if err := installSkillFile(target.SkillPath); err != nil {
 			return target, err
 		}
+	}
+	if updated, found := findClientTarget(id, opts); found {
+		return updated, nil
 	}
 	target.ClientPresent = true
 	target.MCPInstalled = true
@@ -370,6 +458,9 @@ func InstallClient(id ClientID, opts InstallOptions) (ClientTarget, error) {
 
 // UninstallClient removes only DeskPeer's MCP entry and Skill file for the client.
 func UninstallClient(id ClientID, opts InstallOptions) (ClientTarget, error) {
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
+
 	opts = resolveInstallOptions(opts)
 	target, ok := findClientTarget(id, opts)
 	if !ok {
@@ -437,8 +528,10 @@ func installSkillFile(path string) error {
 	return atomicWriteFile(path, []byte(OfficialSkillMarkdown()), 0o644)
 }
 
-func installMCPConfig(target ClientTarget, opts InstallOptions) error {
+func installMCPConfig(target ClientTarget, opts InstallOptions, allTargets []ClientTarget) error {
 	switch target.Format {
+	case FormatJSONMagpieLibrary:
+		return upsertMagpieLibrary(target.ConfigPath, opts.GOOS, opts.Executable, opts.Args, defaultMagpieAgentsForDetected(allTargets), false)
 	case FormatTOMLCodex:
 		return upsertCodexTOML(target.ConfigPath, opts.Executable, opts.Args)
 	case FormatJSONOpenCode:
@@ -477,296 +570,11 @@ func uninstallMCPConfig(target ClientTarget) error {
 	if !fileExists(target.ConfigPath) {
 		return nil
 	}
+	if target.Format == FormatJSONMagpieLibrary {
+		return removeMagpieLibrary(target.ConfigPath)
+	}
 	if target.Format == FormatTOMLCodex {
 		return removeCodexTOML(target.ConfigPath)
 	}
 	return removeJSONSection(target.ConfigPath, jsonContainerKeyForFormat(target.Format), "deskpeer")
-}
-
-func upsertJSONSection(path, containerKey, itemKey string, entry map[string]any) error {
-	root := make(map[string]any)
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err == nil {
-		parsed, pErr := parseJSONObject(data, true)
-		if pErr != nil {
-			return fmt.Errorf("parse existing %s: %w", path, pErr)
-		}
-		root = parsed
-	}
-	var section map[string]any
-	if rawSection, exists := root[containerKey]; exists && rawSection != nil {
-		var ok bool
-		section, ok = rawSection.(map[string]any)
-		if !ok {
-			return fmt.Errorf("existing %q in %s is not a JSON object", containerKey, path)
-		}
-	}
-	if section == nil {
-		section = make(map[string]any)
-	}
-	section[itemKey] = entry
-	root[containerKey] = section
-	return writeFormattedJSONObject(path, root)
-}
-
-func removeJSONSection(path, containerKey, itemKey string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	root, pErr := parseJSONObject(data, true)
-	if pErr != nil {
-		return fmt.Errorf("parse existing %s: %w", path, pErr)
-	}
-	rawSection, exists := root[containerKey]
-	if !exists || rawSection == nil {
-		return nil
-	}
-	section, ok := rawSection.(map[string]any)
-	if !ok {
-		return fmt.Errorf("existing %q in %s is not a JSON object", containerKey, path)
-	}
-	if _, hasItem := section[itemKey]; !hasItem {
-		return nil
-	}
-	delete(section, itemKey)
-	root[containerKey] = section
-	return writeFormattedJSONObject(path, root)
-}
-
-func writeFormattedJSONObject(path string, root map[string]any) error {
-	encoded, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return err
-	}
-	encoded = append(encoded, '\n')
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return atomicWriteFile(path, encoded, 0o600)
-}
-
-// parseJSONObject parses a JSON (or JSONC with // line comments, closed /* */
-// block comments, and trailing commas) object while failing closed on any
-// non-standard comment syntax (such as # comments or unterminated /*) or
-// malformed JSON so user configuration is never corrupted.
-func parseJSONObject(data []byte, allowJSONC bool) (map[string]any, error) {
-	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
-	cleaned := data
-	if allowJSONC {
-		var err error
-		cleaned, err = sanitizeJSONC(data)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(bytes.TrimSpace(cleaned)) == 0 {
-		return make(map[string]any), nil
-	}
-	var root map[string]any
-	if err := json.Unmarshal(cleaned, &root); err != nil {
-		return nil, err
-	}
-	if root == nil {
-		root = make(map[string]any)
-	}
-	return root, nil
-}
-
-func sanitizeJSONC(src []byte) ([]byte, error) {
-	noComments := make([]byte, 0, len(src))
-	inString := false
-	escaped := false
-	for i := 0; i < len(src); i++ {
-		ch := src[i]
-		if inString {
-			noComments = append(noComments, ch)
-			if escaped {
-				escaped = false
-			} else if ch == '\\' {
-				escaped = true
-			} else if ch == '"' {
-				inString = false
-			}
-			continue
-		}
-		if ch == '"' {
-			inString = true
-			noComments = append(noComments, ch)
-			continue
-		}
-		if ch == '/' && i+1 < len(src) && src[i+1] == '/' {
-			i += 2
-			for i < len(src) && src[i] != '\n' {
-				i++
-			}
-			if i < len(src) && src[i] == '\n' {
-				noComments = append(noComments, '\n')
-			}
-			continue
-		}
-		if ch == '/' && i+1 < len(src) && src[i+1] == '*' {
-			i += 2
-			closed := false
-			for i+1 < len(src) {
-				if src[i] == '\n' {
-					noComments = append(noComments, '\n')
-				}
-				if src[i] == '*' && src[i+1] == '/' {
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return nil, errors.New("unterminated block comment in JSONC")
-			}
-			continue
-		}
-		noComments = append(noComments, ch)
-	}
-	if inString {
-		return nil, errors.New("unterminated string literal in JSONC")
-	}
-
-	// Strip valid JSONC trailing commas before '}' or ']' outside string literals.
-	out := make([]byte, 0, len(noComments))
-	var prevNonWS byte
-	for i := 0; i < len(noComments); i++ {
-		ch := noComments[i]
-		if inString {
-			out = append(out, ch)
-			if escaped {
-				escaped = false
-			} else if ch == '\\' {
-				escaped = true
-			} else if ch == '"' {
-				inString = false
-				prevNonWS = '"'
-			}
-			continue
-		}
-		if ch == '"' {
-			inString = true
-			out = append(out, ch)
-			continue
-		}
-		if ch == ',' && prevNonWS != 0 && prevNonWS != '{' && prevNonWS != '[' && prevNonWS != ',' {
-			j := i + 1
-			for j < len(noComments) && isJSONWhitespace(noComments[j]) {
-				j++
-			}
-			if j < len(noComments) && (noComments[j] == '}' || noComments[j] == ']') {
-				continue
-			}
-		}
-		out = append(out, ch)
-		if !isJSONWhitespace(ch) {
-			prevNonWS = ch
-		}
-	}
-	return out, nil
-}
-
-func isJSONWhitespace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
-}
-
-var codexSectionHeaderRe = regexp.MustCompile(`(?m)^\s*\[mcp_servers\.deskpeer\]\s*$`)
-
-func renderCodexSection(exe string, args []string) string {
-	quotedArgs := make([]string, 0, len(args))
-	for _, a := range args {
-		quotedArgs = append(quotedArgs, strconvQuoteTOML(a))
-	}
-	return fmt.Sprintf("[mcp_servers.deskpeer]\ncommand = %s\nargs = [%s]\n",
-		strconvQuoteTOML(exe),
-		strings.Join(quotedArgs, ", "),
-	)
-}
-
-func strconvQuoteTOML(s string) string {
-	b, _ := json.Marshal(s)
-	return string(b)
-}
-
-func upsertCodexTOML(path, exe string, args []string) error {
-	existing := ""
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err == nil {
-		existing = string(data)
-	}
-	cleaned := stripCodexDeskPeerSection(existing)
-	section := renderCodexSection(exe, args)
-	var out string
-	if strings.TrimSpace(cleaned) == "" {
-		out = section
-	} else {
-		out = strings.TrimRight(cleaned, "\r\n") + "\n\n" + section
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return atomicWriteFile(path, []byte(out), 0o600)
-}
-
-func removeCodexTOML(path string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	cleaned := stripCodexDeskPeerSection(string(data))
-	if cleaned == string(data) {
-		return nil
-	}
-	return atomicWriteFile(path, []byte(cleaned), 0o600)
-}
-
-func stripCodexDeskPeerSection(src string) string {
-	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
-	var out []string
-	skipping := false
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-			if trimmed == "[mcp_servers.deskpeer]" || strings.HasPrefix(trimmed, "[mcp_servers.deskpeer.") {
-				skipping = true
-				continue
-			}
-			skipping = false
-		}
-		if !skipping {
-			out = append(out, line)
-		}
-	}
-	res := strings.TrimRight(strings.Join(out, "\n"), "\n")
-	if res != "" {
-		res += "\n"
-	}
-	return res
-}
-
-func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return os.WriteFile(path, data, perm)
-	}
-	return nil
 }

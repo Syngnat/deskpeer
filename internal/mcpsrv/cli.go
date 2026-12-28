@@ -62,7 +62,8 @@ func DetectHostCLIs(ctx context.Context) map[ClientID]bool {
 
 // RunCLI executes DeskPeer MCP subcommands for both `DeskPeer --mcp*` and
 // `deskpeer-agent mcp*`.
-// Supported commands: "mcp", "mcp-login", "mcp-install", "mcp-uninstall", "mcp-status".
+// Supported commands: "mcp", "mcp-login", "mcp-install", "mcp-uninstall",
+// "mcp-status", "mcp-path-sync", "mcp-path-remove".
 func RunCLI(command string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if stdin == nil {
 		stdin = os.Stdin
@@ -84,6 +85,18 @@ func RunCLI(command string, args []string, stdin io.Reader, stdout, stderr io.Wr
 		return runInstall(args, stdout, stderr, false)
 	case "mcp-status":
 		return runStatus(args, stdout)
+	case "mcp-path-sync":
+		st, err := EnsureCLIOnPath(PathCLIOptions{})
+		if err != nil {
+			return err
+		}
+		if st.Available {
+			fmt.Fprintf(stdout, "DeskPeer CLI registered on PATH (%s -> %s).\n", st.Command, st.InstalledPath)
+		}
+		return nil
+	case "mcp-path-remove":
+		_, err := RemoveCLIFromPath(PathCLIOptions{})
+		return err
 	default:
 		return fmt.Errorf("unknown mcp command %q", command)
 	}
@@ -183,11 +196,14 @@ func runLogin(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 func runInstall(args []string, stdout, stderr io.Writer, install bool) error {
 	fs := flag.NewFlagSet("deskpeer-mcp-install", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	clientArg := fs.String("client", "detected", "Target client: detected, all, claude, codex, antigravity, cursor, gemini, opencode, claude-desktop, windsurf, vscode, cline, roocode, kiro, zed")
+	clientArg := fs.String("client", "detected", "Target client: detected, all, magpie, claude, codex, antigravity, cursor, gemini, opencode, claude-desktop, windsurf, vscode, cline, roocode, kiro, zed")
 	withSkill := fs.Bool("with-skill", true, "Also install/remove the official DeskPeer Agent Skill (SKILL.md)")
 	readOnly := fs.Bool("readonly", false, "Configure MCP server in --readonly mode")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if install {
+		_, _ = EnsureCLIOnPath(PathCLIOptions{})
 	}
 
 	opts := InstallOptions{
@@ -205,6 +221,11 @@ func runInstall(args []string, stdout, stderr io.Writer, install bool) error {
 		}
 	case "detected", "":
 		for _, t := range targets {
+			if install && t.ManagedBy != "" {
+				// Skip clients already routed/managed by Magpie so bulk install
+				// does not create duplicate direct entries bypassing Magpie.
+				continue
+			}
 			if t.ClientPresent || (!install && (t.MCPInstalled || t.SkillInstalled)) {
 				selected = append(selected, t.ID)
 			}
@@ -225,7 +246,11 @@ func runInstall(args []string, stdout, stderr io.Writer, install bool) error {
 		}
 	}
 
+	magpieManaged := make(map[ClientID]bool)
 	for _, id := range selected {
+		if install && (arg == "detected" || arg == "") && magpieManaged[id] {
+			continue
+		}
 		var (
 			res ClientTarget
 			err error
@@ -238,6 +263,11 @@ func runInstall(args []string, stdout, stderr io.Writer, install bool) error {
 		if err != nil {
 			fmt.Fprintf(stderr, "[ERROR] %s: %v\n", id, err)
 			continue
+		}
+		if install && id == ClientMagpie {
+			for _, cid := range res.ManagedClients {
+				magpieManaged[cid] = true
+			}
 		}
 		verb := "Installed"
 		if !install {
@@ -258,7 +288,8 @@ func runStatus(args []string, stdout io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	exe, mcpArgs := DefaultExecutableAndArgs(false)
+	exe, mcpArgs, portable := PreferredExecutableAndArgs(false)
+	pathStatus := InspectCLIOnPath(PathCLIOptions{Executable: ResolvedActualExecutable()})
 	mcpReady, desktopMintable := HasActiveSessionFile()
 	targets := AllClientTargets(InstallOptions{
 		DetectedCLIs: DetectHostCLIs(context.Background()),
@@ -267,16 +298,23 @@ func runStatus(args []string, stdout io.Writer) error {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(map[string]any{
-			"executable":       exe,
-			"args":             mcpArgs,
-			"server_url":       ResolveServerURL(""),
+			"executable":        exe,
+			"args":              mcpArgs,
+			"portable_command":  portable,
+			"cli_path":          pathStatus,
+			"server_url":        ResolveServerURL(""),
 			"mcp_session_ready": mcpReady,
-			"desktop_mintable": desktopMintable,
-			"clients":          targets,
+			"desktop_mintable":  desktopMintable,
+			"clients":           targets,
 		})
 	}
 	fmt.Fprintf(stdout, "DeskPeer MCP Server\n")
 	fmt.Fprintf(stdout, "  Command:  %s %s\n", exe, strings.Join(mcpArgs, " "))
+	if pathStatus.Available {
+		fmt.Fprintf(stdout, "  CLI PATH: ready (%s)\n", pathStatus.InstalledPath)
+	} else {
+		fmt.Fprintf(stdout, "  CLI PATH: not linked (using absolute executable path)\n")
+	}
 	fmt.Fprintf(stdout, "  Server:   %s\n", ResolveServerURL(""))
 	authLabel := "not signed in (open DeskPeer Desktop or run --mcp-login)"
 	if mcpReady {
@@ -288,12 +326,24 @@ func runStatus(args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "Clients:\n")
 	for _, t := range targets {
 		clientState := "not detected"
-		if t.ClientPresent || t.MCPInstalled {
+		if t.ClientPresent || t.MCPInstalled || t.ManagedBy != "" {
 			clientState = "detected"
 		}
 		mcpState := "not configured"
 		if t.MCPInstalled {
 			mcpState = "installed"
+			if t.ConfigIssue != "" {
+				mcpState = "issue:" + t.ConfigIssue
+			} else if len(t.ManagedClients) > 0 {
+				mcpState = fmt.Sprintf("installed (%d routed)", len(t.ManagedClients))
+			} else if t.ManagedBy != "" {
+				mcpState = "installed (" + t.ManagedBy + ")"
+			}
+		} else if t.ManagedBy != "" {
+			mcpState = "managed (" + t.ManagedBy + ")"
+			if t.ConfigIssue != "" {
+				mcpState += " [issue:" + t.ConfigIssue + "]"
+			}
 		}
 		skillState := "n/a"
 		if strings.TrimSpace(t.SkillPath) != "" {
@@ -302,7 +352,7 @@ func runStatus(args []string, stdout io.Writer) error {
 				skillState = "installed"
 			}
 		}
-		fmt.Fprintf(stdout, "  %-22s Client: %-12s  MCP: %-14s  Skill: %-13s  (%s)\n", t.Name, clientState, mcpState, skillState, t.ConfigPath)
+		fmt.Fprintf(stdout, "  %-22s Client: %-12s  MCP: %-22s  Skill: %-13s  (%s)\n", t.Name, clientState, mcpState, skillState, t.ConfigPath)
 	}
 	return nil
 }

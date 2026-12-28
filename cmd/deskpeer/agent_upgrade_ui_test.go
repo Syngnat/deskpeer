@@ -65,8 +65,8 @@ func TestSettingsMCPCardGatingSortingLabelsAndUndetectedCollapseIn12TAndN4(t *te
 		a.refreshMCPSettings()
 
 		snap := a.buildBridgeMCPSettingsState()
-		if len(snap.Clients) != 13 {
-			t.Fatalf("preset=%s: expected 13 clients, got %d", preset, len(snap.Clients))
+		if len(snap.Clients) != 14 {
+			t.Fatalf("preset=%s: expected 14 clients, got %d", preset, len(snap.Clients))
 		}
 		// Detected clients MUST sort first (Antigravity, Claude Desktop, VS Code).
 		for i := 0; i < 3; i++ {
@@ -102,20 +102,20 @@ func TestSettingsMCPCardGatingSortingLabelsAndUndetectedCollapseIn12TAndN4(t *te
 			t.Fatalf("preset=%s: expected 1x 'Install MCP + Skill' and 2x 'Install MCP' buttons (ratio 1:2), got skill=%d mcpOnly=%d (texts=%v)",
 				preset, wantSkillEntries, wantMCPOnlyEntries, texts)
 		}
-		// Undetected clients (10 of 13) MUST be collapsed by default behind the toggle.
-		if !tt.HasText("Show undetected clients (10)") {
-			t.Fatalf("preset=%s: expected Show undetected clients (10) collapse toggle", preset)
+		// Undetected clients (11 of 14) MUST be collapsed by default behind the toggle.
+		if !tt.HasText("Show undetected clients (11)") {
+			t.Fatalf("preset=%s: expected Show undetected clients (11) collapse toggle", preset)
 		}
 		if tt.HasText("Windsurf") || tt.HasText("Cline") {
 			t.Fatalf("preset=%s: undetected clients should be collapsed by default", preset)
 		}
 
 		// Click the real UI toggle button to expand undetected clients.
-		if err := tt.Click("Show undetected clients (10)"); err != nil {
+		if err := tt.Click("Show undetected clients (11)"); err != nil {
 			t.Fatalf("preset=%s: click Show undetected clients toggle failed: %v", preset, err)
 		}
 		tt = ui.NewTester(a.view, 1280, 1400)
-		if !tt.HasText("Hide undetected clients (10)") || !tt.HasText("Not detected") || !tt.HasText("Gemini CLI") {
+		if !tt.HasText("Hide undetected clients (11)") || !tt.HasText("Not detected") || !tt.HasText("Gemini CLI") {
 			t.Fatalf("preset=%s: expanded undetected clients missing expected labels", preset)
 		}
 		// Undetected rows MUST NOT add any clickable Install MCP / Install MCP + Skill buttons.

@@ -52,13 +52,13 @@ DeskPeer 覆盖 **Windows / macOS / Linux（桌面 & 纯 CLI 服务器）/ Andro
 - 为无显卡/无显示器的 Linux 云主机与 ARM64 设备提供独立 `deskpeer-agent` 包（`linux/amd64`、`linux/arm64`），免 GUI 直接 `deskpeer-agent login` 登录注册并获取永久设备码。
 - 检测到无 `DISPLAY`/`WAYLAND_DISPLAY` 时自动跳过视频采集，零 CGO 纯 Go PTY 桥接 WebRTC `terminal` DataChannel，支持桌面端、Android、iOS 直接打开交互式终端与传输文件；如需虚拟图形桌面亦可用内置 `deskpeer-xvfb.sh` 一键启动。
 
-### 5. 内置 MCP Server 与官方 Agent Skill（49 个端到端加密工具 · 13 款 AI 客户端一键安装）
+### 5. 内置 MCP Server 与官方 Agent Skill（50 个端到端加密工具 · 14 款 AI 客户端一键安装）
 
 <p align="center">
   <img src="docs/assets/mcp-computer-use-zh.png" alt="DeskPeer MCP 服务与官方 Agent Skill 架构图" width="100%" />
 </p>
 
-通过 `DeskPeer --mcp` / `deskpeer-agent mcp`，让任意外部 AI（**Claude Code、OpenAI Codex、Antigravity、Cursor、Gemini CLI、OpenCode、Claude Desktop、Windsurf、VS Code Copilot、Cline、Roo Code、Trae、Zed**）经端到端加密通道直接操控你的跨平台设备；在桌面端 **设置 → AI Agent**（或 `--mcp-install`）即可一键无损完成 MCP + 官方 Skill 安装：
+通过跨系统通用的 `deskpeer --mcp`（自动注册至 Windows/macOS/Linux 用户 `PATH`，无桌面 Linux 支持 `deskpeer-agent mcp` / `--mcp`），让任意外部 AI（**Magpie、Claude Code、OpenAI Codex、Antigravity、Cursor、Gemini CLI、OpenCode、Claude Desktop、Windsurf、VS Code Copilot、Cline、Roo Code、Kiro、Zed**）经端到端加密通道直接操控你的跨平台设备；在桌面端 **设置 → AI Agent**（或 `--mcp-install`）即可一键无损完成 MCP + 官方 Skill 安装，并内置 Magpie 托管感知与跨系统 WebDAV 同步路径自愈：
 
 - **视觉加速与零盲等**：宿主机原生零 CGO OCR（`deskpeer_ocr` — Windows WinRT OCR / macOS Apple Vision / Linux Tesseract）、省 Token 差异截屏（`deskpeer_screenshot(diff_only=true)` — 画面未变 0 视觉 Token、局部变化自动裁切并支持 1:1 局部放大与光标准星）以及智能条件等待 `deskpeer_wait_for`（`ui_node` / `ocr_text` / `screen_change` / `screen_stable`）。
 - **虚拟屏沙箱隔离与后台语义操控**：窗口列表与系统无障碍控件树（`deskpeer_list_windows`、`deskpeer_ui_tree`）、将目标应用隔离至虚拟屏或副屏（`deskpeer_move_window_to_monitor`，联动 Windows IddCx 1.2 虚拟显示器），并支持不抢占物理鼠标焦点的后台语义操控（`deskpeer_ui_action`：`invoke` / `set_value` / `toggle` / `select` / `focus`）以及多步原子批处理（`deskpeer_batch_actions`）。

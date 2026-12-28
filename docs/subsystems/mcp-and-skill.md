@@ -7,7 +7,7 @@
     - **高精度 Computer Use**：OS 顶层窗口列举与聚焦唤醒（`deskpeer_list_windows`、`deskpeer_focus_window`）、原生无障碍 UI 控件树提取（`deskpeer_ui_tree`，返回精确像素 `center_x`/`center_y`）、支持原生 1:1 局部裁剪（`crop_x/y/w/h`）与光标准星（`draw_cursor`）的按需 JPEG 截屏（`deskpeer_screenshot`）、单往返多步批量执行与动作后自动回传截图（`deskpeer_batch_actions`、`after_screenshot_ms`）、多屏切换、键鼠与剪贴板读写，以及建连时按需开启被控端隐私黑屏（`privacy_curtain`）与虚拟显示器（`virtual_display`）；
     - **远程 Shell、文件、AI Agent 与加密端口转发**：跨平台 PTY 命令执行（`deskpeer_shell_exec`）、远端目录浏览与上传下载（`deskpeer_files_*`）、跨机委派 14+ 种 AI Agent（`deskpeer_agent_*`）、端到端加密本地 `127.0.0.1` TCP 端口转发隧道（`deskpeer_port_forward_start/list/stop`，基于 `internal/portforward.Mux`）以及跨公网 Wake-on-LAN（`deskpeer_wake_device`）。
   - 所有会话级工具支持省略 `session_id` 并通过 `device_id` / `device_name` 自动复用已打开的兼容会话（或在同账号/受信任免 PIN 且目标唯一时自动建连）。
-  - 提供官方嵌入式 Agent Skill（`skills/deskpeer/SKILL.md` / `internal/mcpsrv/skill_deskpeer.md`，字节级完全一致）与无损安装器（桌面端 **设置 → AI Agent** 或 CLI `--mcp-install` / `deskpeer-agent mcp install`），支持 `--readonly`、`--allow-devices` 与防自控环路（`--allow-self`）。
+  - 提供官方嵌入式 Agent Skill（`skills/deskpeer/SKILL.md` / `internal/mcpsrv/skill_deskpeer.md`，字节级完全一致）与无损安装器（桌面端 **设置 → AI Agent** 或 CLI `--mcp-install` / `deskpeer-agent mcp install`），支持 `--readonly`、`--allow-devices` 与防自控环路（`--allow-self`）；在 Windows（用户 `HKCU\Environment\Path`）/ macOS（`/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin` 软链）/ Linux（`~/.local/bin`、`/usr/local/bin` 软链）自动注册跨平台 `deskpeer` CLI 命令，优先输出跨系统通用的 `deskpeer --mcp` 配置；内置 **Magpie**（`~/.config/magpie/library.json`）客户端支持、托管客户端感知（`ManagedBy: "magpie"`，禁用重复直装且一键全装自动跳过）及启动期跨系统路径自愈（保留 Magpie `shared` 本机覆写语义防止破坏尚未升级的对端 WebDAV 同步）。
 - 不负责：
   - 不托管或代理第三方大模型 API Key，也不启动任何图形界面/WebView（`internal/mcpsrv` 零 MyGo/purego 依赖，静态 Linux `deskpeer-agent` 同样可用）。
   - 不绕过 DeskPeer 既有的账号信任、Ed25519 身份绑定、权限审批、宿主端口转发策略（`host-policy.json`）与 `permissions.Screen` / `Mouse` / `Keyboard` 门禁。
@@ -19,11 +19,11 @@
   - `internal/mcpsrv/types.go`、`internal/mcpsrv/tools_schema.go`、`internal/mcpsrv/tools_exec.go`（28 个 MCP 工具 + 3 个只读资源 `deskpeer://devices`、`deskpeer://sessions`、`deskpeer://skill`）
   - `internal/mcpsrv/auth.go`（独立会话凭据 `mcp-session.json`、身份 `mcp-identity.json` 与设备注册 `mcp-device.json`）
   - `internal/mcpsrv/sessions.go`、`internal/mcpsrv/sessions_ops.go`、`internal/mcpsrv/sessions_power.go`（Pion WebRTC 多通道连接池、`resolveOrReuseSession` 自动复用/建连、窗口与 UI 树控制 RPC、批量动作引擎、截图裁剪坐标保护、`portforward.Mux` 本地 `127.0.0.1` 隧道生命周期管理）
-  - `internal/mcpsrv/installer.go`、`internal/mcpsrv/installer_selfheal.go`、`internal/mcpsrv/cli.go`（13 大 AI 客户端配置与 Skill 无损安装/卸载/状态探测及启动路径漂移自愈）
+  - `internal/mcpsrv/installer.go`、`internal/mcpsrv/installer_formats.go`、`internal/mcpsrv/installer_magpie.go`、`internal/mcpsrv/installer_selfheal.go`、`internal/mcpsrv/path_cli*.go`、`internal/mcpsrv/cli.go`（14 大 AI 客户端含 Magpie 配置与 Skill 无损安装/卸载/托管感知/跨系统路径诊断、全平台 `deskpeer` PATH 注册及启动路径漂移自愈）
   - `skills/deskpeer/SKILL.md` & `internal/mcpsrv/skill_deskpeer.md`（官方 Agent Skill，随二进制 `//go:embed` 内嵌，单测强制字节一致）
 - 入口与宿主机协同：
-  - 桌面端入口：`cmd/deskpeer/main.go`（`--mcp`、`--mcp-login`、`--mcp-install`、`--mcp-uninstall`、`--mcp-status`）与设置卡片 `cmd/deskpeer/settings_mcp*.go`、`cmd/deskpeer/ui_n4/settings/panels_mcp_ai_agent.go`
-  - 无头被控端入口：`internal/agentapp/main.go`（`deskpeer-agent mcp [login|install|uninstall|status]`）
+  - 桌面端入口：`cmd/deskpeer/main.go`（`--mcp`、`--mcp-login`、`--mcp-install`、`--mcp-uninstall`、`--mcp-status`、`--mcp-path-sync`、`--mcp-path-remove`）与设置卡片 `cmd/deskpeer/settings_mcp*.go`、`cmd/deskpeer/ui_n4/settings/panels_mcp_ai_agent.go`
+  - 无头被控端入口：`internal/agentapp/main.go`（`deskpeer-agent mcp|mcp-login|mcp-install|mcp-uninstall|mcp-status|mcp-path-sync|mcp-path-remove`，均兼容 `--mcp*` 别名）
   - 宿主机按需截屏、窗口/UI 控件树与黑屏/虚拟屏控制 RPC：`internal/protocol/{datachannel,uiauto}.go`、`internal/agentapp/control_screenshot.go`、`internal/agentapp/control_uiauto.go`、`internal/uiauto/`
 
 ## 运行时路径

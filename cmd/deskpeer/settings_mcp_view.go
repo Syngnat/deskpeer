@@ -18,13 +18,51 @@ func (a *app) settingsAIAgentPanel(c *ui.Context, p palette) {
 
 func splitMCPClients(clients []uibridge.MCPClientItem) (detected, undetected []uibridge.MCPClientItem) {
 	for _, cl := range clients {
-		if cl.MCPInstalled || cl.ClientPresent {
+		if cl.MCPInstalled || cl.ManagedBy != "" || cl.ClientPresent {
 			detected = append(detected, cl)
 		} else {
 			undetected = append(undetected, cl)
 		}
 	}
 	return detected, undetected
+}
+
+func hasBulkInstallableMCPClient(detected []uibridge.MCPClientItem) bool {
+	for _, cl := range detected {
+		if cl.ManagedBy != "" {
+			continue
+		}
+		if cl.ClientPresent || cl.MCPInstalled {
+			return true
+		}
+	}
+	return false
+}
+
+func legacyMCPConfigIssueLabel(issue string) string {
+	switch issue {
+	case "foreign_os_path":
+		return tr("Cross-OS path error")
+	case "missing_executable":
+		return tr("Path not found")
+	case "command_not_in_path":
+		return tr("Not in PATH")
+	default:
+		return tr("Invalid MCP path")
+	}
+}
+
+func legacyMCPConfigIssueDetail(issue, cmd string) string {
+	switch issue {
+	case "foreign_os_path":
+		return trf("Synced command belongs to another OS: %s", cmd)
+	case "missing_executable":
+		return trf("Configured executable not found: %s", cmd)
+	case "command_not_in_path":
+		return trf("CLI command not found on PATH: %s", cmd)
+	default:
+		return trf("Invalid MCP command: %s", cmd)
+	}
 }
 
 func (a *app) renderLegacyMCPSettingsCard(c *ui.Context, p palette) {
@@ -42,7 +80,7 @@ func (a *app) renderLegacyMCPSettingsCard(c *ui.Context, p palette) {
 				ringStatusBadge(c, p, "Sign in required", false)
 			}
 			secondaryButton(c, p, "Refresh", refreshSVG, s.Busy, act.Refresh).Height(26)
-			primaryButton(c, p, "Install All Detected", checkSVG, s.Busy || len(detected) == 0, act.InstallAllDetected).Height(26)
+			primaryButton(c, p, "Install All Detected", checkSVG, s.Busy || !hasBulkInstallableMCPClient(detected), act.InstallAllDetected).Height(26)
 		})
 
 		tText(c, "Expose DeskPeer's encrypted remote desktop (screenshots, mouse, keyboard, clipboard), shell, files, Wake-on-LAN, and remote AI Agents to external AI clients via MCP + official Skill.").
@@ -60,7 +98,12 @@ func (a *app) renderLegacyMCPSettingsCard(c *ui.Context, p palette) {
 
 		ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				tText(c, "Stdio MCP Command").FontSize(10.5).FontWeight(650).TextColor(p.TextMuted)
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					tText(c, "Stdio MCP Command").FontSize(10.5).FontWeight(650).TextColor(p.TextMuted)
+					if s.PortableCommand {
+						pillBadge(c, p, tr("Cross-OS PATH"), badgeSuccess)
+					}
+				})
 				ui.Text(c, s.CommandLine).FontSize(11).TextColor(p.Text).SingleLine().TruncateMiddle()
 			})
 			secondaryButton(c, p, "Copy Command", icons.SVG(icons.Copy), false, act.CopyCommand).Height(26)
@@ -110,7 +153,7 @@ func (a *app) renderLegacyMCPSettingsCard(c *ui.Context, p palette) {
 }
 
 func (a *app) renderLegacyMCPClientRow(c *ui.Context, p palette, item uibridge.MCPClientItem, busy bool, act uibridge.MCPSettingsActions) {
-	detected := item.ClientPresent || item.MCPInstalled
+	detected := item.ClientPresent || item.MCPInstalled || item.ManagedBy != ""
 	nameColor := p.Text
 	if !detected {
 		nameColor = p.TextMuted
@@ -124,12 +167,26 @@ func (a *app) renderLegacyMCPClientRow(c *ui.Context, p palette, item uibridge.M
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, item.Name).FontSize(11.5).FontWeight(650).TextColor(nameColor)
 				if item.MCPInstalled {
-					pillBadge(c, p, "MCP", badgeSuccess)
+					if item.ConfigIssue != "" {
+						pillBadge(c, p, legacyMCPConfigIssueLabel(item.ConfigIssue), badgeDanger)
+					} else {
+						pillBadge(c, p, "MCP", badgeSuccess)
+					}
 				}
 				if item.SkillInstalled {
 					pillBadge(c, p, "Skill", badgeAccent)
 				}
-				if !item.MCPInstalled && item.ClientPresent {
+				if item.ID == "magpie" && item.ManagedCount > 0 {
+					pillBadge(c, p, trf("Routing %d clients", item.ManagedCount), badgeAccent)
+				}
+				if item.ManagedBy != "" {
+					tone := badgeAccent
+					if item.ConfigIssue != "" {
+						tone = badgeDanger
+					}
+					pillBadge(c, p, tr("Managed by Magpie"), tone)
+				}
+				if !item.MCPInstalled && item.ManagedBy == "" && item.ClientPresent {
 					pillBadge(c, p, tr("Detected"), badgeSuccess)
 				}
 				if !detected {
@@ -137,11 +194,22 @@ func (a *app) renderLegacyMCPClientRow(c *ui.Context, p palette, item uibridge.M
 				}
 			})
 			ui.Text(c, item.ConfigPath).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+			if item.MCPInstalled && item.ConfigIssue != "" && strings.TrimSpace(item.ConfiguredCommand) != "" {
+				ui.Text(c, legacyMCPConfigIssueDetail(item.ConfigIssue, item.ConfiguredCommand)).FontSize(10).TextColor(p.Danger).SingleLine().TruncateMiddle()
+			}
 		})
 		switch {
+		case item.MCPInstalled && item.ManagedBy != "":
+			secondaryButton(c, p, "Managed by Magpie", nil, true, nil).Height(26)
+			dangerButton(c, p, "Remove", nil, busy, func() { act.UninstallClient(item.ID) }).Height(26)
+		case item.MCPInstalled && item.ConfigIssue != "":
+			primaryButton(c, p, "Repair", nil, busy, func() { act.InstallClient(item.ID) }).Height(26)
+			dangerButton(c, p, "Remove", nil, busy, func() { act.UninstallClient(item.ID) }).Height(26)
 		case item.MCPInstalled:
 			secondaryButton(c, p, "Reinstall", nil, busy, func() { act.InstallClient(item.ID) }).Height(26)
 			dangerButton(c, p, "Remove", nil, busy, func() { act.UninstallClient(item.ID) }).Height(26)
+		case item.ManagedBy != "":
+			secondaryButton(c, p, "Managed by Magpie", nil, true, nil).Height(26)
 		case item.ClientPresent:
 			primaryButton(c, p, installLbl, nil, busy, func() { act.InstallClient(item.ID) }).Height(26)
 		default:

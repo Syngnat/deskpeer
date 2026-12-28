@@ -405,6 +405,12 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "--mcp-path-sync", "--mcp-path-remove":
+			if err := mcpsrv.RunCLI(os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+				fmt.Fprintln(os.Stderr, "deskpeer:", err)
+				os.Exit(1)
+			}
+			return
 		}
 	}
 	applyDefaultDesktopMemoryLimit(os.Getenv, debug.SetMemoryLimit)
@@ -511,6 +517,9 @@ func main() {
 		// Migrate legacy Windows Run / macOS LaunchAgent / Linux systemd autostart
 		// entries off retired standalone deskpeer-agent / DeskPeerAgent.app on boot.
 		app.refreshAutostartStatusAsync()
+		// Register portable `deskpeer` CLI on PATH and heal stale/cross-OS MCP
+		// entries (including Magpie WebDAV-synced paths) silently on startup.
+		go app.runMCPSelfHealOnce()
 		app.onboardingOpen = !app.localPrefs.OnboardingDismissed
 		app.mainUpdates.start(mygo.RunOnMain)
 		app.createMainWindowFn = app.newMainWindow
