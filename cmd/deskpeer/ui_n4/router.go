@@ -2,6 +2,7 @@ package uin4
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -176,7 +177,8 @@ func renderUnifiedTopBar(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 				kit.SearchPill(c, tok, st.DeviceQuery, act.Translate("Search devices…"), searchW, act.SetDeviceQuery)
 			}
 			if st.Update.HasUpdate {
-				kit.KeycapButton(c, tok, "v"+st.Update.AvailableVersion, kit.ButtonOpts{
+				avail := strings.TrimLeft(strings.TrimSpace(st.Update.AvailableVersion), "vV")
+				kit.KeycapButton(c, tok, "v"+avail, kit.ButtonOpts{
 					Icon:         icons.Download,
 					Height:       30,
 					ReduceMotion: reduceMotion,

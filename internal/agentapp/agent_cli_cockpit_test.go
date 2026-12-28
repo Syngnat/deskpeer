@@ -603,3 +603,52 @@ func TestAgentAutoApprovePolicyHelperSkipsPromptForAutoModeAndSafeAuto(t *testin
 		t.Fatal("expected high-risk cli_permission to require manual approval even under auto-approve")
 	}
 }
+
+func TestAgentTaskManagerRejectsDuplicateActiveConversationAcrossReconnects(t *testing.T) {
+	dir := t.TempDir()
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag, ls, _ := newTestCockpitAgentSession(t, realDir, false)
+	mgr := ag.ensureAgentTaskManager()
+
+	task1, _, err := mgr.CreateTask(
+		ag.backgroundContext(), "t-conv-1", "codex", "Codex", realDir, "01a2ba58-57af-7903-a52d-766a2a0ad706", "Turn 1", "approve-for-me",
+		protocol.AgentApprovalPolicyBalanced, ls.id, false,
+	)
+	if err != nil {
+		t.Fatalf("first CreateTask failed: %v", err)
+	}
+
+	// Simulate another WebRTC session attempting to resume the SAME active Codex conversation.
+	if _, _, dupErr := mgr.CreateTask(
+		ag.backgroundContext(), "t-conv-2", "codex", "Codex", realDir, "01a2ba58-57af-7903-a52d-766a2a0ad706", "Turn 2", "approve-for-me",
+		protocol.AgentApprovalPolicyBalanced, "sess-reconnected-2", false,
+	); !errors.Is(dupErr, errAgentConversationBusy) {
+		t.Fatalf("expected errAgentConversationBusy for concurrent same-conversation run, got %v", dupErr)
+	}
+
+	// Parallel tasks on a different conversation or new chat (empty convID) must still succeed.
+	if _, _, diffErr := mgr.CreateTask(
+		ag.backgroundContext(), "t-conv-other", "codex", "Codex", realDir, "01a2ba58-other", "Other chat", "approve-for-me",
+		protocol.AgentApprovalPolicyBalanced, "sess-reconnected-2", false,
+	); diffErr != nil {
+		t.Fatalf("different conversation should be allowed in parallel: %v", diffErr)
+	}
+	if _, _, emptyErr := mgr.CreateTask(
+		ag.backgroundContext(), "t-conv-new", "codex", "Codex", realDir, "", "New chat", "approve-for-me",
+		protocol.AgentApprovalPolicyBalanced, "sess-reconnected-2", false,
+	); emptyErr != nil {
+		t.Fatalf("new chat with empty convID should be allowed in parallel: %v", emptyErr)
+	}
+
+	// Once task1 finishes, reusing that conversationID succeeds again.
+	task1.UpdateStatus(mgr, protocol.AgentTaskStatusDone, "", nil)
+	if _, _, afterErr := mgr.CreateTask(
+		ag.backgroundContext(), "t-conv-3", "codex", "Codex", realDir, "01a2ba58-57af-7903-a52d-766a2a0ad706", "Turn 3", "approve-for-me",
+		protocol.AgentApprovalPolicyBalanced, "sess-reconnected-2", false,
+	); afterErr != nil {
+		t.Fatalf("expected reuse after completion to succeed, got %v", afterErr)
+	}
+}

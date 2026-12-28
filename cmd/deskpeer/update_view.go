@@ -210,7 +210,10 @@ func (a *app) updateDrawerCopy() (string, string, string) {
 	case updateAvailable:
 		version := a.availableUpdateVersion
 		if version == "" && a.updates.release != nil {
-			version = "v" + strings.TrimPrefix(a.updates.release.Version, "v")
+			version = a.updates.release.Version
+		}
+		if trimmed := strings.TrimLeft(strings.TrimSpace(version), "vV"); trimmed != "" {
+			version = "v" + trimmed
 		}
 		return "UPDATE AVAILABLE", tr("A new version is available"), trf("DeskPeer %s is ready to download.", version)
 	case updateDownloading:
@@ -238,7 +241,10 @@ func (a *app) updateDrawerCopy() (string, string, string) {
 func (a *app) updateVersionCard(c *ui.Context, p palette) {
 	version := a.availableUpdateVersion
 	if version == "" && a.updates.release != nil {
-		version = "v" + strings.TrimPrefix(a.updates.release.Version, "v")
+		version = a.updates.release.Version
+	}
+	if trimmed := strings.TrimLeft(strings.TrimSpace(version), "vV"); trimmed != "" {
+		version = "v" + trimmed
 	}
 	ui.Column(c).
 		WidthPercent(100).

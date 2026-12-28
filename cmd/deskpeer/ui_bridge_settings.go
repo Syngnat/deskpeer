@@ -428,14 +428,14 @@ func (a *app) buildN4UpdateState() uibridge.UpdateState {
 	notes := ""
 	var items []uibridge.ReleaseNoteItem
 	techNotes := ""
-	avail := a.availableUpdateVersion
+	avail := strings.TrimLeft(strings.TrimSpace(a.availableUpdateVersion), "vV")
 	if a.updates.release != nil {
 		parsed := parseReleaseNotes(a.updates.release.Notes, appLocale())
 		notes = parsed.PlainText
 		items = parsed.Items
 		techNotes = parsed.TechnicalNotes
 		if avail == "" {
-			avail = a.updates.release.Version
+			avail = strings.TrimLeft(strings.TrimSpace(a.updates.release.Version), "vV")
 		}
 	}
 	progDetail := ""

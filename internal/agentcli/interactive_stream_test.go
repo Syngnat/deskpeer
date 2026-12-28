@@ -437,6 +437,31 @@ func TestInteractiveFakeCLIHelper(t *testing.T) {
 		runFakeCodexAppServer()
 	case "codex-app-server-auto":
 		runFakeCodexAppServerAuto()
+	case "codex-app-server-transient-lock":
+		if len(cliArgs) > 0 && cliArgs[0] == "app-server" {
+			runFakeCodexAppServerLockBehavior(2, false)
+		} else {
+			fmt.Fprintln(os.Stderr, "UNEXPECTED_CODEX_EXEC_FALLBACK")
+			os.Exit(9)
+		}
+	case "codex-app-server-persistent-lock-fork":
+		if len(cliArgs) > 0 && cliArgs[0] == "app-server" {
+			runFakeCodexAppServerLockBehavior(99, true)
+		} else {
+			fmt.Fprintln(os.Stderr, "UNEXPECTED_CODEX_EXEC_FALLBACK")
+			os.Exit(9)
+		}
+	case "codex-app-server-lock-fork-fail":
+		if len(cliArgs) > 0 && cliArgs[0] == "app-server" {
+			runFakeCodexAppServerLockBehavior(99, false)
+		} else {
+			fmt.Fprintln(os.Stderr, "UNEXPECTED_CODEX_EXEC_FALLBACK")
+			os.Exit(9)
+		}
+	case "codex-oneshot-lock-fork":
+		runFakeCodexOneShotLockFork(cliArgs)
+	case "codex-oneshot-lock-fork-fail":
+		runFakeCodexOneShotLockForkFail(cliArgs)
 	}
 	os.Exit(0)
 }
@@ -862,5 +887,519 @@ func runFakeCodexAppServerAuto() {
 			"threadId": "thread-codex-auto",
 			"turn":     map[string]any{"id": "turn-auto", "status": "completed"},
 		},
+	})
+}
+
+func runFakeCodexAppServerLockBehavior(failResumeCount int, allowFork bool) {
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	writeJSON := func(v any) {
+		b, _ := json.Marshal(v)
+		fmt.Println(string(b))
+	}
+	readObj := func() (map[string]any, bool) {
+		if !sc.Scan() {
+			return nil, false
+		}
+		var m map[string]any
+		_ = json.Unmarshal(sc.Bytes(), &m)
+		return m, true
+	}
+
+	initReq, ok := readObj()
+	if !ok {
+		os.Exit(2)
+	}
+	writeJSON(map[string]any{"id": initReq["id"], "result": map[string]any{"userAgent": "codex-test"}})
+	_, _ = readObj() // initialized
+
+	resumeAttempts := 0
+	for {
+		req, ok := readObj()
+		if !ok {
+			return
+		}
+		method, _ := req["method"].(string)
+		params, _ := req["params"].(map[string]any)
+		switch method {
+		case "thread/resume":
+			resumeAttempts++
+			tid, _ := params["threadId"].(string)
+			if resumeAttempts <= failResumeCount {
+				writeJSON(map[string]any{
+					"id": req["id"],
+					"error": map[string]any{
+						"code":    -32600,
+						"message": fmt.Sprintf("thread/resume failed: thread %s already has an active writer", tid),
+					},
+				})
+				continue
+			}
+			writeJSON(map[string]any{
+				"id":     req["id"],
+				"result": map[string]any{"thread": map[string]any{"id": tid}},
+			})
+		case "thread/fork":
+			tid, _ := params["threadId"].(string)
+			if !allowFork {
+				writeJSON(map[string]any{
+					"id": req["id"],
+					"error": map[string]any{
+						"code":    -32600,
+						"message": fmt.Sprintf("no rollout found for thread id %s", tid),
+					},
+				})
+				continue
+			}
+			writeJSON(map[string]any{
+				"id":     req["id"],
+				"result": map[string]any{"thread": map[string]any{"id": tid + "-forked"}},
+			})
+		case "turn/start":
+			tid, _ := params["threadId"].(string)
+			writeJSON(map[string]any{
+				"id":     req["id"],
+				"result": map[string]any{"turn": map[string]any{"id": "turn-lock-1", "status": "inProgress"}},
+			})
+			writeJSON(map[string]any{
+				"method": "item/agentMessage/delta",
+				"params": map[string]any{
+					"threadId": tid,
+					"turnId":   "turn-lock-1",
+					"itemId":   "msg-lock-1",
+					"delta":    fmt.Sprintf("CODEX_LOCK_RECOVERED:%s:attempts=%d", tid, resumeAttempts),
+				},
+			})
+			writeJSON(map[string]any{
+				"method": "turn/completed",
+				"params": map[string]any{
+					"threadId": tid,
+					"turn":     map[string]any{"id": "turn-lock-1", "status": "completed"},
+				},
+			})
+		case "thread/unsubscribe":
+			writeJSON(map[string]any{
+				"id":     req["id"],
+				"result": map[string]any{"status": "unsubscribed"},
+			})
+			return
+		}
+	}
+}
+
+func runFakeCodexOneShotLockFork(cliArgs []string) {
+	isFork := false
+	targetID := ""
+	for i, arg := range cliArgs {
+		if arg == "fork" && i+1 < len(cliArgs) {
+			isFork = true
+			targetID = cliArgs[i+1]
+			break
+		}
+		if arg == "resume" && i+1 < len(cliArgs) {
+			targetID = cliArgs[i+1]
+			break
+		}
+	}
+	if !isFork {
+		fmt.Fprintln(os.Stderr, "Reading additional input from stdin. Close stdin to start the turn.")
+		fmt.Fprintf(os.Stderr, "2026-12-28T08:32:14.220168Z ERROR codex_core::session::session: failed to initialize thread persistence: thread-store conflict: thread %s already has an active writer\n", targetID)
+		fmt.Fprintf(os.Stderr, "Error: thread/resume: thread/resume failed: thread %s already has an active writer (code -32600)\n", targetID)
+		os.Exit(1)
+	}
+	fmt.Fprintln(os.Stderr, "Reading additional input from stdin. Close stdin to start the turn.")
+	fmt.Printf("{\"type\":\"thread.started\",\"thread_id\":\"%s-oneshot-forked\"}\n", targetID)
+	fmt.Println(`{"type":"turn.started"}`)
+	fmt.Printf("{\"type\":\"item.completed\",\"item\":{\"id\":\"msg-1\",\"type\":\"agent_message\",\"text\":\"CODEX_ONESHOT_FORK_OK:%s\"}}\n", targetID)
+	fmt.Println(`{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}`)
+}
+
+func runFakeCodexOneShotLockForkFail(cliArgs []string) {
+	isFork := false
+	targetID := ""
+	for i, arg := range cliArgs {
+		if arg == "fork" && i+1 < len(cliArgs) {
+			isFork = true
+			targetID = cliArgs[i+1]
+			break
+		}
+		if arg == "resume" && i+1 < len(cliArgs) {
+			targetID = cliArgs[i+1]
+			break
+		}
+	}
+	if isFork {
+		fmt.Fprintln(os.Stderr, "error: unrecognized subcommand 'fork'")
+		os.Exit(2)
+	}
+	fmt.Fprintln(os.Stderr, "Reading additional input from stdin. Close stdin to start the turn.")
+	fmt.Fprintf(os.Stderr, "Error: thread/resume: thread/resume failed: thread %s already has an active writer (code -32600)\n", targetID)
+	os.Exit(1)
+}
+
+func TestInteractiveCodexAppServerTransientLockRetryResumesSameThread(t *testing.T) {
+	wrapper := writeFakeCLIWrapper(t, "codex", "codex-app-server-transient-lock")
+	cwd := t.TempDir()
+	runner := NewRunner()
+	runner.codexRetryDelays = []time.Duration{5 * time.Millisecond, 5 * time.Millisecond, 5 * time.Millisecond}
+
+	var text strings.Builder
+	var events []protocol.AgentStreamEvent
+	res, err := runner.RunStream(context.Background(), StreamRunRequest{
+		Agent: DetectedAgent{
+			ID:             KindCodex,
+			Kind:           KindCodex,
+			Name:           "Codex",
+			BinaryPath:     wrapper,
+			Available:      true,
+			Enabled:        true,
+			SupportsStream: true,
+			Capabilities:   CLICapabilities{Probed: true, CodexAppServer: true},
+		},
+		Cwd:            cwd,
+		AllowedRoots:   []string{cwd},
+		ConversationID: "01a2ba58-57af-7903-a52d-766a2a0ad706",
+		Prompt:         "还有别的问题吗",
+		OnApproval: func(_ context.Context, _ protocol.AgentApprovalRequest) (string, string, error) {
+			return protocol.AgentApprovalAllowOnce, "", nil
+		},
+		OnEvent: func(ev protocol.AgentStreamEvent) {
+			events = append(events, ev)
+			if ev.Kind == protocol.AgentEventTextDelta {
+				text.WriteString(ev.Text)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunStream transient lock failed: %v", err)
+	}
+	if res.ExitCode != 0 || res.ConversationID != "01a2ba58-57af-7903-a52d-766a2a0ad706" {
+		t.Fatalf("expected same thread resumed cleanly, got res=%+v text=%q", res, text.String())
+	}
+	if !strings.Contains(text.String(), "CODEX_LOCK_RECOVERED:01a2ba58-57af-7903-a52d-766a2a0ad706:attempts=3") {
+		t.Fatalf("expected 3 resume attempts without fork, got %q", text.String())
+	}
+	for _, ev := range events {
+		if ev.Kind == protocol.AgentEventError {
+			t.Fatalf("unexpected error event during transient retry: %+v", ev)
+		}
+		if ev.Status == codexAutoForkStatusNotice {
+			t.Fatalf("transient retry must not emit auto-fork notice: %+v", ev)
+		}
+	}
+}
+
+func TestInteractiveCodexAppServerPersistentLockAutoForks(t *testing.T) {
+	wrapper := writeFakeCLIWrapper(t, "codex", "codex-app-server-persistent-lock-fork")
+	cwd := t.TempDir()
+	runner := NewRunner()
+	runner.codexRetryDelays = []time.Duration{5 * time.Millisecond, 5 * time.Millisecond}
+
+	var text strings.Builder
+	var sawStatus, sawInitFork, sawTurnDoneFork bool
+	res, err := runner.RunStream(context.Background(), StreamRunRequest{
+		Agent: DetectedAgent{
+			ID:             KindCodex,
+			Kind:           KindCodex,
+			Name:           "Codex",
+			BinaryPath:     wrapper,
+			Available:      true,
+			Enabled:        true,
+			SupportsStream: true,
+			Capabilities:   CLICapabilities{Probed: true, CodexAppServer: true},
+		},
+		Cwd:            cwd,
+		AllowedRoots:   []string{cwd},
+		ConversationID: "01a2ba58-57af-7903-a52d-766a2a0ad706",
+		Prompt:         "还有别的问题吗",
+		OnApproval: func(_ context.Context, _ protocol.AgentApprovalRequest) (string, string, error) {
+			return protocol.AgentApprovalAllowOnce, "", nil
+		},
+		OnEvent: func(ev protocol.AgentStreamEvent) {
+			switch ev.Kind {
+			case protocol.AgentEventTextDelta:
+				text.WriteString(ev.Text)
+			case protocol.AgentEventStatus:
+				if ev.Status == codexAutoForkStatusNotice {
+					sawStatus = true
+				}
+			case protocol.AgentEventSessionInit:
+				if ev.ConversationID == "01a2ba58-57af-7903-a52d-766a2a0ad706-forked" && ev.Status == codexAutoForkStatusNotice {
+					sawInitFork = true
+				}
+			case protocol.AgentEventTurnDone:
+				if ev.ConversationID == "01a2ba58-57af-7903-a52d-766a2a0ad706-forked" && ev.Status == codexAutoForkStatusNotice {
+					sawTurnDoneFork = true
+				}
+			case protocol.AgentEventError:
+				t.Errorf("unexpected error event on auto-fork: %+v", ev)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunStream auto-fork failed: %v", err)
+	}
+	wantConv := "01a2ba58-57af-7903-a52d-766a2a0ad706-forked"
+	if res.ExitCode != 0 || !res.ConfirmedConversationID || res.ConversationID != wantConv {
+		t.Fatalf("unexpected auto-fork result: %+v", res)
+	}
+	if !sawStatus || !sawInitFork || !sawTurnDoneFork {
+		t.Fatalf("missing auto-fork events: status=%v init=%v turnDone=%v", sawStatus, sawInitFork, sawTurnDoneFork)
+	}
+	if !strings.Contains(text.String(), "CODEX_LOCK_RECOVERED:"+wantConv) {
+		t.Fatalf("unexpected forked output: %q", text.String())
+	}
+}
+
+func TestInteractiveCodexAppServerLockForkFailureReturnsActionableErrorWithoutExecFallback(t *testing.T) {
+	wrapper := writeFakeCLIWrapper(t, "codex", "codex-app-server-lock-fork-fail")
+	cwd := t.TempDir()
+	runner := NewRunner()
+	runner.codexRetryDelays = []time.Duration{5 * time.Millisecond}
+
+	var errText string
+	var turnDoneEv *protocol.AgentStreamEvent
+	res, err := runner.RunStream(context.Background(), StreamRunRequest{
+		Agent: DetectedAgent{
+			ID:             KindCodex,
+			Kind:           KindCodex,
+			Name:           "Codex",
+			BinaryPath:     wrapper,
+			Available:      true,
+			Enabled:        true,
+			SupportsStream: true,
+			Capabilities:   CLICapabilities{Probed: true, CodexAppServer: true},
+		},
+		Cwd:            cwd,
+		AllowedRoots:   []string{cwd},
+		ConversationID: "01a2ba58-57af-7903-a52d-766a2a0ad706",
+		Prompt:         "还有别的问题吗",
+		OnApproval: func(_ context.Context, _ protocol.AgentApprovalRequest) (string, string, error) {
+			return protocol.AgentApprovalAllowOnce, "", nil
+		},
+		OnEvent: func(ev protocol.AgentStreamEvent) {
+			if ev.Kind == protocol.AgentEventError {
+				errText = ev.Error
+			}
+			if ev.Kind == protocol.AgentEventTurnDone {
+				cp := ev
+				turnDoneEv = &cp
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected structured failure result, got Go error: %v", err)
+	}
+	if res.ExitCode != 1 || res.ConversationID != "" || res.ConfirmedConversationID {
+		t.Fatalf("failed lock run must not confirm convID: %+v", res)
+	}
+	if strings.Contains(errText, "UNEXPECTED_CODEX_EXEC_FALLBACK") || strings.Contains(errText, "Reading additional input from stdin") {
+		t.Fatalf("must not fall back to codex exec on writer conflict: %q", errText)
+	}
+	if !strings.Contains(errText, "locked by another active Codex process") {
+		t.Fatalf("expected actionable writer-lock message, got %q", errText)
+	}
+	if turnDoneEv == nil || turnDoneEv.ExitCode != 1 || turnDoneEv.ConversationID != "" {
+		t.Fatalf("unexpected turn_done on lock failure: %+v", turnDoneEv)
+	}
+}
+
+func TestOneShotCodexExecLockRetryAndAutoFork(t *testing.T) {
+	wrapper := writeFakeCLIWrapper(t, "codex", "codex-oneshot-lock-fork")
+	cwd := t.TempDir()
+	runner := NewRunner()
+	runner.codexRetryDelays = []time.Duration{5 * time.Millisecond}
+
+	var text strings.Builder
+	var sawStatus, sawInitFork, sawTurnDoneFork bool
+	res, err := runner.RunStream(context.Background(), StreamRunRequest{
+		Agent: DetectedAgent{
+			ID:             KindCodex,
+			Kind:           KindCodex,
+			Name:           "Codex",
+			BinaryPath:     wrapper,
+			Available:      true,
+			Enabled:        true,
+			SupportsStream: true,
+			Capabilities:   CLICapabilities{Probed: true, CodexExecFork: true},
+		},
+		Cwd:            cwd,
+		AllowedRoots:   []string{cwd},
+		ConversationID: "01a2ba58-57af-7903-a52d-766a2a0ad706",
+		Prompt:         "还有别的问题吗",
+		OnEvent: func(ev protocol.AgentStreamEvent) {
+			switch ev.Kind {
+			case protocol.AgentEventTextDelta:
+				text.WriteString(ev.Text)
+			case protocol.AgentEventStatus:
+				if ev.Status == codexAutoForkStatusNotice {
+					sawStatus = true
+				}
+			case protocol.AgentEventSessionInit:
+				if ev.ConversationID == "01a2ba58-57af-7903-a52d-766a2a0ad706-oneshot-forked" && ev.Status == codexAutoForkStatusNotice {
+					sawInitFork = true
+				}
+			case protocol.AgentEventTurnDone:
+				if ev.ConversationID == "01a2ba58-57af-7903-a52d-766a2a0ad706-oneshot-forked" && ev.Status == codexAutoForkStatusNotice {
+					sawTurnDoneFork = true
+				}
+			case protocol.AgentEventError:
+				t.Errorf("unexpected error during one-shot codex lock fork: %+v", ev)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("one-shot codex lock fork failed: %v", err)
+	}
+	wantConv := "01a2ba58-57af-7903-a52d-766a2a0ad706-oneshot-forked"
+	if res.ExitCode != 0 || res.ConversationID != wantConv || !res.ConfirmedConversationID {
+		t.Fatalf("unexpected one-shot fork result: %+v", res)
+	}
+	if !sawStatus || !sawInitFork || !sawTurnDoneFork {
+		t.Fatalf("missing one-shot fork notices: status=%v init=%v turnDone=%v", sawStatus, sawInitFork, sawTurnDoneFork)
+	}
+	if !strings.Contains(text.String(), "CODEX_ONESHOT_FORK_OK:01a2ba58-57af-7903-a52d-766a2a0ad706") {
+		t.Fatalf("unexpected one-shot fork output: %q", text.String())
+	}
+}
+
+func TestCodexExecForkCapabilityAndStderrNoiseCleanup(t *testing.T) {
+	caps := ParseCLICapabilitiesFromHelp(KindCodex, "Commands:\n  resume  Resume a previous session\n  fork    Fork a previous session by id\n")
+	if !caps.CodexExecFork {
+		t.Fatalf("expected CodexExecFork=true, got %+v", caps)
+	}
+	oldCaps := ParseCLICapabilitiesFromHelp(KindCodex, "Commands:\n  resume  Resume a previous session\n")
+	if oldCaps.CodexExecFork {
+		t.Fatalf("expected CodexExecFork=false for old codex help, got %+v", oldCaps)
+	}
+
+	gotAuth := formatStderrFailure("Reading additional input from stdin. Close stdin to start the turn.\nError: Not logged in.", 1, nil)
+	if strings.Contains(gotAuth, "Reading additional input from stdin") || !strings.Contains(gotAuth, "Not logged in") {
+		t.Fatalf("expected benign stdin notice stripped, got %q", gotAuth)
+	}
+
+	gotLock := formatStderrFailure(
+		"Reading additional input from stdin. Close stdin to start the turn.\n"+
+			"2026-12-28T08:32:14.220168Z ERROR codex_core::session::session: failed to initialize thread persistence: thread-store conflict: thread 01a2ba58 already has an active writer\n"+
+			"Error: thread/resume: thread/resume failed: thread 01a2ba58 already has an active writer (code -32600)",
+		1, nil,
+	)
+	if strings.Contains(gotLock, "Reading additional input from stdin") || !strings.Contains(gotLock, "locked by another active Codex process") {
+		t.Fatalf("expected friendly writer-lock message, got %q", gotLock)
+	}
+}
+
+func TestOneShotCodexExecLockForkFailOrDisabledAndCancelDuringBackoff(t *testing.T) {
+	cwd := t.TempDir()
+
+	// 1. CodexExecFork=false -> returns friendly writer-lock error without false auto-fork status.
+	t.Run("fork_disabled", func(t *testing.T) {
+		wrapper := writeFakeCLIWrapper(t, "codex", "codex-oneshot-lock-fork-fail")
+		runner := NewRunner()
+		runner.codexRetryDelays = []time.Duration{5 * time.Millisecond}
+		var errText string
+		var sawAutoForkStatus bool
+		res, err := runner.RunStream(context.Background(), StreamRunRequest{
+			Agent: DetectedAgent{
+				ID: KindCodex, Kind: KindCodex, Name: "Codex", BinaryPath: wrapper,
+				Available: true, Enabled: true, SupportsStream: true,
+				Capabilities: CLICapabilities{Probed: true, CodexExecFork: false},
+			},
+			Cwd: cwd, AllowedRoots: []string{cwd},
+			ConversationID: "01a2ba58-no-fork", Prompt: "hi",
+			OnEvent: func(ev protocol.AgentStreamEvent) {
+				if ev.Status == codexAutoForkStatusNotice {
+					sawAutoForkStatus = true
+				}
+				if ev.Kind == protocol.AgentEventError {
+					errText = ev.Error
+				}
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected Go error: %v", err)
+		}
+		if res.ExitCode == 0 || res.ConversationID != "" || res.ConfirmedConversationID {
+			t.Fatalf("expected failed unconfirmed result, got %+v", res)
+		}
+		if sawAutoForkStatus {
+			t.Fatal("must not emit auto-fork status when fork is disabled")
+		}
+		if !strings.Contains(errText, "locked by another active Codex process") {
+			t.Fatalf("expected actionable writer-lock error, got %q", errText)
+		}
+	})
+
+	// 2. CodexExecFork=true but `codex exec fork` exits non-zero before output ->
+	// must NOT emit false auto-fork notice and must fall back to actionable writer-lock error.
+	t.Run("fork_fails_before_output", func(t *testing.T) {
+		wrapper := writeFakeCLIWrapper(t, "codex", "codex-oneshot-lock-fork-fail")
+		runner := NewRunner()
+		runner.codexRetryDelays = []time.Duration{5 * time.Millisecond}
+		var errText string
+		var sawAutoForkStatus bool
+		res, err := runner.RunStream(context.Background(), StreamRunRequest{
+			Agent: DetectedAgent{
+				ID: KindCodex, Kind: KindCodex, Name: "Codex", BinaryPath: wrapper,
+				Available: true, Enabled: true, SupportsStream: true,
+				Capabilities: CLICapabilities{Probed: true, CodexExecFork: true},
+			},
+			Cwd: cwd, AllowedRoots: []string{cwd},
+			ConversationID: "01a2ba58-fork-err", Prompt: "hi",
+			OnEvent: func(ev protocol.AgentStreamEvent) {
+				if ev.Status == codexAutoForkStatusNotice {
+					sawAutoForkStatus = true
+				}
+				if ev.Kind == protocol.AgentEventError {
+					errText = ev.Error
+				}
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected Go error: %v", err)
+		}
+		if res.ExitCode == 0 || res.ConversationID != "" || res.ConfirmedConversationID {
+			t.Fatalf("expected failed unconfirmed result, got %+v", res)
+		}
+		if sawAutoForkStatus {
+			t.Fatal("must not emit auto-fork status when codex exec fork fails before output")
+		}
+		if !strings.Contains(errText, "locked by another active Codex process") {
+			t.Fatalf("expected actionable writer-lock error, got %q", errText)
+		}
+	})
+
+	// 3. Runner.Cancel(runID) during retry backoff sleep MUST cancel RunStream immediately.
+	t.Run("cancel_during_retry_backoff", func(t *testing.T) {
+		wrapper := writeFakeCLIWrapper(t, "codex", "codex-oneshot-lock-fork-fail")
+		runner := NewRunner()
+		runner.codexRetryDelays = []time.Duration{5 * time.Second}
+		done := make(chan StreamRunResult, 1)
+		go func() {
+			res, _ := runner.RunStream(context.Background(), StreamRunRequest{
+				RunID: "run-retry-cancel",
+				Agent: DetectedAgent{
+					ID: KindCodex, Kind: KindCodex, Name: "Codex", BinaryPath: wrapper,
+					Available: true, Enabled: true, SupportsStream: true,
+					Capabilities: CLICapabilities{Probed: true, CodexExecFork: false},
+				},
+				Cwd: cwd, AllowedRoots: []string{cwd},
+				ConversationID: "01a2ba58-cancel-sleep", Prompt: "hi",
+			})
+			done <- res
+		}()
+		// Wait until attempt 1 has failed and RunStream is inside the 5s retry sleep.
+		time.Sleep(120 * time.Millisecond)
+		if !runner.Cancel("run-retry-cancel") {
+			t.Fatal("Runner.Cancel returned false while RunStream was in retry backoff")
+		}
+		select {
+		case res := <-done:
+			if !res.Cancelled {
+				t.Fatalf("expected Cancelled=true after Runner.Cancel during retry backoff, got %+v", res)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("RunStream did not abort promptly on Runner.Cancel during retry backoff")
+		}
 	})
 }

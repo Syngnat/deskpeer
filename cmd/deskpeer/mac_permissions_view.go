@@ -43,7 +43,7 @@ func (a *app) settingsMacPermissionsPanel(c *ui.Context, p palette) {
 			if a.macPermissions.CaptureOK {
 				captureVal = trf("OK (%dx%d)", a.macPermissions.CaptureWidth, a.macPermissions.CaptureHeight)
 			} else if a.macPermissions.CaptureError != "" {
-				captureVal = tr("Failed")
+				captureVal = tr("Check failed")
 			}
 			inputVal := tr("Probe pending")
 			if a.macPermissions.InputOK {

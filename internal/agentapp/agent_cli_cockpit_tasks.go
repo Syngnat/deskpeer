@@ -394,7 +394,8 @@ func (s *liveSession) executeManagedTaskRun(
 
 	if res.ConversationID != "" && (res.ConfirmedConversationID || (!res.Cancelled && res.ExitCode == 0)) && !s.isExternalGuest() {
 		historyTitle := ""
-		if strings.TrimSpace(msg.ConversationID) == "" {
+		reqConvID := strings.TrimSpace(msg.ConversationID)
+		if reqConvID == "" || res.ConversationID != reqConvID {
 			historyTitle = fmt.Sprintf("%s", truncateTaskTitle(msg.Prompt, 80))
 		}
 		_, _ = agentcli.RecordHistory(s.agent.effectiveAgentHistoryPath(), protocol.AgentHistoryItem{

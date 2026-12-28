@@ -57,6 +57,9 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		if strings.TrimSpace(ev.Model) != "" {
 			msg.model = strings.TrimSpace(ev.Model)
 		}
+		if st := strings.TrimSpace(ev.Status); st != "" {
+			msg.statusText = tr(st)
+		}
 	case protocol.AgentEventThinkingDelta:
 		msg.thinking += ev.Text
 		as.chatScrollSeq++
@@ -100,6 +103,9 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		txt := strings.TrimSpace(ev.Status)
 		if txt == "" {
 			txt = strings.TrimSpace(ev.Text)
+		}
+		if txt != "" {
+			txt = tr(txt)
 		}
 		msg.statusText = txt
 		as.statusBanner = txt
@@ -166,6 +172,8 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		cancelled := strings.EqualFold(strings.TrimSpace(ev.Status), "cancelled")
 		if cancelled {
 			msg.statusText = tr("Cancelled")
+		} else if st := strings.TrimSpace(ev.Status); st != "" && !isGenericAgentTurnDoneStatus(st) {
+			msg.statusText = tr(st)
 		} else {
 			msg.statusText = ""
 		}
@@ -1041,4 +1049,13 @@ func (cs *controllerSession) copyAgentText(text string) {
 		return
 	}
 	cs.showSessionToast(tr("Copied"), badgeSuccess)
+}
+
+func isGenericAgentTurnDoneStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "", "completed", "complete", "success", "ok", "done", "error", "failed", "cancelled", "canceled":
+		return true
+	default:
+		return false
+	}
 }

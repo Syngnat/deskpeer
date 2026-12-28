@@ -13,6 +13,57 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
+const (
+	codexAutoForkStatusNotice = "Original Codex thread is busy in another app; forked with full history to continue."
+	codexUnsubscribeGrace     = 200 * time.Millisecond
+)
+
+var defaultCodexThreadResumeRetryDelays = []time.Duration{
+	200 * time.Millisecond,
+	400 * time.Millisecond,
+	600 * time.Millisecond,
+}
+
+func isCodexThreadWriterConflict(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "already has an active writer") ||
+		strings.Contains(lower, "thread-store conflict") ||
+		strings.Contains(lower, "is closing; retry thread/resume")
+}
+
+func formatCodexWriterConflictError(convID, detail string) string {
+	idPart := ""
+	if trimmed := strings.TrimSpace(convID); trimmed != "" {
+		idPart = " (" + trimmed + ")"
+	}
+	msg := fmt.Sprintf("Codex thread%s is currently locked by another active Codex process (for example Codex Desktop in the system tray, an IDE extension, or another CLI terminal). Close the other Codex instance and retry, or start a new chat.", idPart)
+	if cleaned := strings.TrimSpace(detail); cleaned != "" {
+		msg += " [" + cleaned + "]"
+	}
+	return msg
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx == nil || ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	if ctx == nil {
+		<-timer.C
+		return true
+	}
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunRequest, realCwd string) (StreamRunResult, error) {
 	bin, err := validateBinaryPath(req.Agent)
 	if err != nil {
@@ -267,25 +318,83 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 		threadParams["model"] = model
 	}
 
-	tCtx, tCancel := context.WithTimeout(mp.runCtx, interactiveRPCInitTimeout)
-	var tResp map[string]any
+	callThreadRPC := func(method string, params map[string]any) (map[string]any, error) {
+		callCtx, callCancel := context.WithTimeout(mp.runCtx, interactiveRPCInitTimeout)
+		defer callCancel()
+		reqID, ch, sendErr := sendRPC(method, params)
+		if sendErr != nil {
+			return nil, sendErr
+		}
+		return waitRPC(callCtx, reqID, ch)
+	}
+
+	var (
+		tResp            map[string]any
+		forkedFromLocked bool
+	)
 	if convID != "" {
 		threadParams["threadId"] = convID
-		tID, tCh, tErr := sendRPC("thread/resume", threadParams)
-		if tErr == nil {
-			tResp, err = waitRPC(tCtx, tID, tCh)
-		} else {
-			err = tErr
+		tResp, err = callThreadRPC("thread/resume", threadParams)
+		if err == nil && getMap(tResp, "error") != nil {
+			_, rpcMsg := rpcErrorMessage(getMap(tResp, "error"))
+			if isCodexThreadWriterConflict(rpcMsg) {
+				for _, delay := range r.effectiveCodexRetryDelays() {
+					if !sleepWithContext(mp.runCtx, delay) {
+						err = mp.runCtx.Err()
+						break
+					}
+					tResp, err = callThreadRPC("thread/resume", threadParams)
+					if err != nil || getMap(tResp, "error") == nil {
+						break
+					}
+					_, rpcMsg = rpcErrorMessage(getMap(tResp, "error"))
+					if !isCodexThreadWriterConflict(rpcMsg) {
+						break
+					}
+				}
+			}
+			// If the thread is still locked by an external live writer (e.g.
+			// Codex Desktop in Windows system tray), fork it on the same
+			// app-server session so the user keeps full history seamlessly.
+			if err == nil && getMap(tResp, "error") != nil {
+				_, rpcMsg = rpcErrorMessage(getMap(tResp, "error"))
+				if isCodexThreadWriterConflict(rpcMsg) {
+					forkParams := map[string]any{
+						"threadId":       convID,
+						"cwd":            realCwd,
+						"approvalPolicy": approvalPolicy,
+						"sandbox":        sandboxMode,
+					}
+					if model != "" {
+						forkParams["model"] = model
+					}
+					forkResp, forkErr := callThreadRPC("thread/fork", forkParams)
+					if forkErr == nil && getMap(forkResp, "error") == nil {
+						forkedTID := strings.TrimSpace(getString(getMap(getMap(forkResp, "result"), "thread"), "id"))
+						if forkedTID != "" {
+							tResp = forkResp
+							err = nil
+							forkedFromLocked = true
+						}
+					}
+					if !forkedFromLocked {
+						wasCancelled := mp.runCtx.Err() != nil
+						_, _ = cleanup(true)
+						if wasCancelled {
+							return StreamRunResult{Cancelled: true, DurationMs: time.Since(startedAt).Milliseconds()}, context.Canceled
+						}
+						friendlyErr := formatCodexWriterConflictError(convID, rpcMsg)
+						durMs := time.Since(startedAt).Milliseconds()
+						emit(protocol.AgentStreamEvent{Kind: protocol.AgentEventError, Error: friendlyErr, ExitCode: 1})
+						emit(protocol.AgentStreamEvent{Kind: protocol.AgentEventTurnDone, Error: friendlyErr, ExitCode: 1, DurationMs: durMs})
+						return StreamRunResult{ExitCode: 1, DurationMs: durMs}, nil
+					}
+				}
+			}
 		}
 	} else {
-		tID, tCh, tErr := sendRPC("thread/start", threadParams)
-		if tErr == nil {
-			tResp, err = waitRPC(tCtx, tID, tCh)
-		} else {
-			err = tErr
-		}
+		tResp, err = callThreadRPC("thread/start", threadParams)
 	}
-	tCancel()
 	if err != nil || getMap(tResp, "error") != nil {
 		wasCancelled := mp.runCtx.Err() != nil
 		_, _ = cleanup(true)
@@ -303,11 +412,20 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 	threadID = resolvedTID
 	stateMu.Unlock()
 
+	initStatus := ""
+	if forkedFromLocked {
+		initStatus = codexAutoForkStatusNotice
+		emit(protocol.AgentStreamEvent{
+			Kind:   protocol.AgentEventStatus,
+			Status: codexAutoForkStatusNotice,
+		})
+	}
 	emittedAny.Store(true)
 	emit(protocol.AgentStreamEvent{
 		Kind:           protocol.AgentEventSessionInit,
 		ConversationID: resolvedTID,
 		Model:          model,
+		Status:         initStatus,
 	})
 
 	inputItems := []map[string]any{
@@ -333,13 +451,11 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 	}
 
 	turnCtx, turnCancel := context.WithTimeout(mp.runCtx, interactiveRPCInitTimeout)
+	var turnResp map[string]any
 	turnRPCID, turnCh, err := sendRPC("turn/start", turnParams)
-	if err != nil {
-		turnCancel()
-		_, _ = cleanup(true)
-		return StreamRunResult{}, err
+	if err == nil {
+		turnResp, err = waitRPC(turnCtx, turnRPCID, turnCh)
 	}
-	turnResp, err := waitRPC(turnCtx, turnRPCID, turnCh)
 	turnCancel()
 	if err != nil || getMap(turnResp, "error") != nil {
 		errMsg := ""
@@ -379,6 +495,17 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 	}
 
 	cancelled := mp.runCtx.Err() != nil
+	if !cancelled && resolvedTID != "" {
+		select {
+		case <-stdoutDone:
+		default:
+			if unsubID, unsubCh, unsubErr := sendRPC("thread/unsubscribe", map[string]any{"threadId": resolvedTID}); unsubErr == nil {
+				uCtx, uCancel := context.WithTimeout(mp.runCtx, codexUnsubscribeGrace)
+				_, _ = waitRPC(uCtx, unsubID, unsubCh)
+				uCancel()
+			}
+		}
+	}
 	exitCode, waitErr := cleanup(cancelled)
 	durMs := time.Since(startedAt).Milliseconds()
 
@@ -396,6 +523,8 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 			status = "cancelled"
 		} else if completion.errMsg != "" {
 			code = 1
+		} else if forkedFromLocked {
+			status = codexAutoForkStatusNotice
 		}
 		emit(protocol.AgentStreamEvent{
 			Kind:           protocol.AgentEventTurnDone,

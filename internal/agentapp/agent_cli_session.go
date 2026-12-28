@@ -940,7 +940,11 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		s.isExternalGuest(),
 	)
 	if taskErr != nil {
-		s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, "task_limit", taskErr.Error())
+		errCode := "task_limit"
+		if errors.Is(taskErr, errAgentConversationBusy) {
+			errCode = "run_already_active"
+		}
+		s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, errCode, taskErr.Error())
 		return
 	}
 	// Tie explicit cancel/policy revocation on runCtx to taskCtx, while letting
@@ -1023,7 +1027,8 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			return
 		}
 		historyTitle := ""
-		if strings.TrimSpace(msg.ConversationID) == "" {
+		reqConvID := strings.TrimSpace(msg.ConversationID)
+		if reqConvID == "" || convID != reqConvID {
 			historyTitle = strings.TrimSpace(msg.Prompt)
 			if historyTitle == "" && len(stagedAttachments) > 0 {
 				historyTitle = "📎 " + stagedAttachments[0].Name
@@ -1220,7 +1225,7 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		releaseInFlight()
 	}
 	if finalTurnDone != nil {
-		if runRevoked.Load() && finalTurnDone.Status == "" {
+		if runRevoked.Load() {
 			finalTurnDone.Status = "cancelled"
 		}
 		finalTurnDone.CheckpointID = cpID
@@ -1274,7 +1279,7 @@ func agentCLIErrorCode(err error) string {
 		return "stream_not_supported"
 	case errors.Is(err, agentcli.ErrPTYNotSupported):
 		return "pty_not_supported"
-	case errors.Is(err, agentcli.ErrRunAlreadyActive):
+	case errors.Is(err, agentcli.ErrRunAlreadyActive), errors.Is(err, errAgentConversationBusy):
 		return "run_already_active"
 	case errors.Is(err, agentcli.ErrPTYNotActive):
 		return "pty_not_active"

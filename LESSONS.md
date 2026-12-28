@@ -2330,3 +2330,24 @@
 - **证据**：2026-12-28 用户 macOS Magpie 报错截图（`media_1798428053136_72838659.jpg`）与本机 `~/.config/magpie/library.json` 现场核验；实机验证 macOS 软链 + `magpie library mcp here deskpeer -- deskpeer --mcp` 后 Magpie MCP Hub 成功加载全部 50 个工具；新增 `internal/mcpsrv/path_cli_test.go`、`internal/mcpsrv/installer_magpie_test.go`、`cmd/deskpeer/settings_mcp_magpie_test.go`、NSIS `--mcp-path-sync`/`--mcp-path-remove` 守卫与 14 客户端跨系统矩阵测试全量通过。
 - **Seen**：1×（2026-12-28；关联 `L-228`、`L-231`）
 - **正确做法**：任何跨设备同步的 MCP/Skill 配置优先采用 `PATH` 便携命令，且对 Magpie 等中央 MCP 路由层做到「识别托管态 + 禁止重复直装 + 保留 `shared` 无损跨系统自愈 + 并发串行原子写」。
+
+### L-234 Codex 单写者线程锁冲突（`already has an active writer`）严禁盲目回退 `codex exec resume`，须短重试 + 自动 `thread/fork` 继承上下文，并加固 Windows Job 排空、宿主机同会话并发防重与 `"Failed"` i18n 分离
+
+- **规则**：
+  1. **Codex `app-server` 与 `codex exec` 遇到单写者锁冲突（`already has an active writer` / `thread-store conflict` / `is closing; retry thread/resume`）的统一处置**：禁止把 `thread/resume` 的写锁冲突当作通用握手失败盲目 `errInteractiveFallback` 到 `codex exec resume`（那只会再撞同一把锁并泄漏 `Reading additional input from stdin. Close stdin to start the turn.` 噪音）；必须先短退避重试（3 次共 ~1.2s，吸收 PTY→Chat 切换或 Windows 句柄回收竞态）；若仍被外部活进程（如 Windows 系统托盘里的 Codex 桌面端、VS Code 插件或本地终端）占锁，自动在同一连接调用 `thread/fork`（或 one-shot 路径在探测到 `CodexExecFork` 后调用 `codex exec fork`）继承完整对话历史切至新线程并经 `status`/`session_init`/`turn_done` 告知用户；仅当分叉也失败时返回面向用户的中文/英文排查报错且不污染未确认 `ConversationID`。正常轮次结束前尽力发送 `thread/unsubscribe`。
+  2. **Windows 进程树排空与宿主机同会话防重**：`internal/agentcli/runner_windows.go` 的 `windowsExecStreamProcess`/`windowsUserStreamProcess` 在 `reap()` 关闭 Job Object 前须显式 `TerminateJobObject` 并通过 `QueryInformationJobObject(JobObjectBasicAccountingInformation)` 短轮询等待 `ActiveProcesses == 0`（上限 450ms），确保 npm `node.exe` 壳下派生的 `codex.exe` 孙进程及 OS 文件锁全部释放后 `Wait()` 才返回（且 `Terminate()` 调用 `TerminateJobObject` 时必须持 `p.mu` 防止与 `reap()` 并发 `CloseHandle` 句柄竞态）；`internal/agentapp/agent_cli_tasks.go` 的 `CreateTask` 必须拒绝针对同一非空 `(agentID, conversationID)` 的重复活跃任务，防止断线重连后与宿主机后台任务自相争锁；分叉产生新 `ConversationID` 时需同步写入历史标题，且 `runRevoked` 必须无条件覆盖 `finalTurnDone.Status = "cancelled"`。
+  3. **禁止跨语义复用 `"Failed"` 翻译键**：`cmd/deskpeer/i18n.go` 中 `"Failed"` 用于 AI Agent 失败状态徽章与附件失败，必须译为 `"失败"`；macOS 权限检测 [mac_permissions_view.go](cmd/deskpeer/mac_permissions_view.go) 的探针失败独立使用 `"Check failed": "检测失败"`，严禁导致 Agent 聊天报错显示「检测失败」。
+- **原因**：2026-12-28 用户反馈 Windows 控 Windows 使用 Codex 续聊报 `agent exited with code 1: Reading additional input from stdin... thread 01a2ba58-... already has an active writer (code -32600)`，且聊天失败徽章显示误导性的「检测失败」。本机 `codex-cli 0.180.0` 实测确认：新版 Codex 在 `~/.codex/thread-writer-locks/<id>.lock` 强制单写者锁，而 Codex 桌面端即使收进托盘仍持有线程写锁；与此同时 `thread/fork` 与 `codex exec fork` 可在原线程加锁时安全继承完整历史并继续对话。
+- **证据**：2026-12-28 本机 `codex-cli 0.180.0` 实机复现完全一致的 4 行报错并验证 `thread/fork` 与 `codex exec fork` 继承历史上下文成功；新增回归测试 `TestInteractiveCodexAppServerTransientLockRetryResumesSameThread`、`TestInteractiveCodexAppServerPersistentLockAutoForks`、`TestInteractiveCodexAppServerLockForkFailureReturnsActionableErrorWithoutExecFallback`、`TestOneShotCodexExecLockRetryAndAutoFork`、`TestCodexExecForkCapabilityAndStderrNoiseCleanup`、`TestAgentTaskManagerRejectsDuplicateActiveConversationAcrossReconnects`、`TestAgentFailureBadgeTranslationAndCodexAutoForkNotice`。
+- **Seen**：1×（2026-12-28；关联 `L-027`、`L-075`、`L-228`）
+- **正确做法**：所有外部 Agent CLI 的会话锁/状态冲突都应在交互协议层精准识别并做「瞬时重试 → 无损分叉/降级 → 清洗噪音的可操作报错」，且 Windows Job Object 退出回收必须确认子进程树完全排空。
+
+### L-235 Magpie 托管的 MCP 客户端须收纳进 Magpie 主卡片内紧凑展示，严禁平铺重复「由 Magpie 托管」大行或对 Magpie 直写型客户端（如 Claude Desktop）渲染冲突的「移除」与重复侧边栏计数
+
+- **规则**：
+  1. **Magpie 托管客户端卡片收纳**：当 Magpie 已接入 DeskPeer MCP 时，12T（`cmd/deskpeer/settings_mcp_view.go`）与 N4（`cmd/deskpeer/ui_n4/settings/panels_mcp_ai_agent.go`）必须将所有 `ManagedBy == "magpie"` 的客户端（包含 Magpie 直接同步写入 `claude_desktop_config.json` 的 Claude Desktop）统一收纳进 Magpie 卡片内部的紧凑芯片区（`Managed via Magpie` / `已由 Magpie 统一接入`），严禁平铺为多条同级大行并在左右两侧重复渲染「由 Magpie 托管」或渲染会与 Magpie 同步打架的红色「移除」按钮；下方仅单独列出未被 Magpie 托管的独立已检测客户端（`Other detected clients` / `其他已检测客户端`）。
+  2. **侧边栏有效客户端计数单一事实源**：12T 与 N4 侧边栏统一复用 `uibridge.EffectiveMCPClientCount(clients)` 统计实际已生效的 AI 客户端数（Magpie 计为其托管客户端数 `ManagedCount`，无托管客户端时计 1；已由 Magpie 托管的子客户端不再重复加 1），避免出现「Magpie 托管 6 个客户端但侧边栏只显示 `2 MCP`」的自相矛盾。
+- **原因**：2026-12-28 用户升级 `v0.1.65` 后反馈设置页「看不懂，非常迷惑」：Magpie 同步 Claude Desktop 时直接把 `deskpeer` 写进 `claude_desktop_config.json`，导致 Claude Desktop 同时出现绿色 `MCP`、蓝色 `由 Magpie 托管`、灰色禁用 `由 Magpie 托管` 与红色 `移除` 按钮，左侧边栏还把 Magpie + Claude Desktop 算成 `2 MCP`；同时下方 6 行各重复两次「由 Magpie 托管」且 Skill/MCP 徽章参差不齐。
+- **证据**：2026-12-28 用户 macOS `v0.1.65` 设置页截图（`media_1798448088350_51ab5876.jpg`）及本机 `claude_desktop_config.json` / `~/.config/magpie/library.json` 现场比对；更新 `TestSettingsMCPMagpieManagedAwarenessBrokenPathRepairAndBulkSkipIn12TAndN4` 覆盖 12T 与 N4 收纳主卡、Claude Desktop 去重与侧边栏有效计数。
+- **Seen**：1×（2026-12-28；关联 `L-027`、`L-029`、`L-228`、`L-233`）
+- **正确做法**：中央路由型工具（如 Magpie）与其托管的子客户端在 UI 上必须呈现明确的父子归属关系与单一操作入口，计数口径与主界面展示严格一致。

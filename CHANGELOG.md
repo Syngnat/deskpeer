@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.66
+
+### 中文
+
+- **修复**：修复 Windows 远控使用 Codex 续聊时因本机桌面端或旧进程占用会话锁而报错中断的问题，支持短暂重试并在持续占用时自动继承历史上下文分叉继续对话，同时加固进程退出清理与宿主机同会话并发防重。
+- **优化**：重构设置页的 Magpie 托管卡片与侧边栏计数，将由 Magpie 统一接入的客户端收纳进主卡内清晰展示（超过 6 个自动折叠并支持一键展开），消除重复托管提示及与本地直写配置冲突的移除按钮。
+- **修复**：修复 AI Agent 聊天报错徽章误显示为「检测失败」的问题，以及 N4 主题顶部更新提示和更新抽屉中版本号重复出现两个 v 的显示问题。
+
+#### 技术细节
+
+- Codex 单写者线程锁自动重试、自动分叉、Windows Job 排空与宿主机并发防重（`L-234`：`internal/agentcli/{interactive_codex.go,runner.go,runner_windows.go,adapters.go,capabilities.go,interactive_stream_test.go}`、`internal/agentapp/{agent_cli_tasks.go,agent_cli_session.go,agent_cli_cockpit_tasks.go,agent_cli_cockpit_test.go}`）：识别 `already has an active writer` / `thread-store conflict` / `is closing; retry thread/resume`，禁止盲目 `errInteractiveFallback` 到 `codex exec resume`；在 `app-server` 与 one-shot `codex exec` 双路径实现 3 次短退避重试（全程持有统一 `activeRunState` 保证 `Cancel`/`Close`/`OpenPTY` 互斥）+ 自动 `thread/fork` / `codex exec fork` 继承完整上下文并在确认分叉后发出状态提示，正常轮次结束前尽力发送 `thread/unsubscribe`，清洗 `Reading additional input from stdin` 噪音并加固 `turn/start` 取消收尾；`runner_windows.go` 在 `reap()` 中经 `terminateAndDrainJob` 显式调用 `TerminateJobObject` 并轮询 `QueryInformationJobObject(JobObjectBasicAccountingInformation)` 排空活跃子进程；`agentTaskManager.CreateTask` 拦截同 `(agentID, conversationID)` 活跃并发任务。
+- 12T / N4 Magpie 托管主卡重构、超 6 项折叠展开与 UI 文案/版本前缀修复（`L-235`：`cmd/deskpeer/{uibridge/mcp_settings_state.go,settings_mcp.go,settings_mcp_view.go,settings_mcp_magpie_test.go,ui_n4/settings/panels_mcp_magpie.go,ui_n4/settings/panels_mcp_ai_agent.go,ui_n4/settings/page.go,ui_n4/router.go,ui_n4/updater/drawer.go,ui_bridge_settings.go,update_controller.go,update_view.go,remote_update_host.go,update_view_test.go,mac_permissions_view.go,session_agent_chat.go,agent_cli_ui_test.go,i18n.go}`）：新增 `uibridge.EffectiveMCPClientCount` 统一双主题侧边栏有效客户端计数；将健康 `ManagedBy == "magpie"` 客户端收纳至 Magpie 卡片白底描边子面板（> 6 项默认折叠为 `+N 展开 / 收起`，独立局部异常子项仍保留可修复行）；分离 `"Failed"`（「失败」）与 `"Check failed"`（「检测失败」），并统一去重前导 `v/V` 消除 N4 顶部栏与更新抽屉 `vv` 前缀。
+
+### English
+
+- **Fixed**: Resolved Codex thread-writer lock errors on Windows with brief retry, automatic context-preserving fork continuation, cleaner process cleanup, and host same-conversation concurrency protection.
+- **Improved**: Redesigned the Settings Magpie card and sidebar count to group managed clients inside the Magpie card (with +N expand/collapse beyond 6 clients) and remove redundant badges or conflicting buttons.
+- **Fixed**: Fixed AI Agent error badges showing an incorrect probe-failed Chinese label and eliminated duplicate "vv" version prefixes in the N4 update button and update drawer.
+
+#### Technical Details
+
+- Codex single-writer lock retry, auto-fork, Windows Job Object drain & host task dedup (`L-234`: `internal/agentcli/{interactive_codex.go,runner.go,runner_windows.go,adapters.go,capabilities.go,interactive_stream_test.go}`, `internal/agentapp/{agent_cli_tasks.go,agent_cli_session.go,agent_cli_cockpit_tasks.go,agent_cli_cockpit_test.go}`): detects `already has an active writer` / `thread-store conflict` / `is closing; retry thread/resume`, prevents blind `errInteractiveFallback` to `codex exec resume`, holds a single `activeRunState` across one-shot retry/fork backoff, performs 3 bounded retries before auto-forking via `thread/fork` or `codex exec fork` (deferring the fork notice until thread confirmation), sends best-effort `thread/unsubscribe`, strips benign stdin stderr noise, drains Windows Job Objects via `TerminateJobObject` + `QueryInformationJobObject(JobObjectBasicAccountingInformation)` in `reap()`, and rejects duplicate active `(agentID, conversationID)` runs in `agentTaskManager.CreateTask`.
+- 12T / N4 Magpie Hub Card redesign, >6 overflow collapse/expand, i18n separation & version prefix cleanup (`L-235`: `cmd/deskpeer/{uibridge/mcp_settings_state.go,settings_mcp*.go,ui_n4/settings/{panels_mcp_magpie.go,panels_mcp_ai_agent.go,page.go},ui_n4/router.go,ui_n4/updater/drawer.go,ui_bridge_settings.go,update_controller.go,update_view*.go,remote_update_host.go,mac_permissions_view.go,session_agent_chat.go,agent_cli_ui_test.go,i18n.go}`): adds shared `EffectiveMCPClientCount` for deduplicated sidebar counts, folds healthy Magpie-managed clients into a crisp bordered sub-panel with `MaxCollapsedMagpieClients = 6` toggle while surfacing independent local child `ConfigIssue` rows with Repair, separates `"Failed"` from `"Check failed"`, and trims leading `v/V` consistently across N4 and 12T update surfaces.
+
 ## 0.1.65
 
 ### 中文

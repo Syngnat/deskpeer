@@ -382,6 +382,17 @@ func (codexAdapter) SupportsStream() bool { return true }
 func (codexAdapter) SupportsPTY() bool    { return true }
 
 func (codexAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (string, []string, error) {
+	return buildCodexStreamCmd(agent, req, "resume")
+}
+
+func buildCodexForkStreamCmd(agent DetectedAgent, req CommandRequest) (string, []string, error) {
+	if strings.TrimSpace(req.ConversationID) == "" {
+		return "", nil, errors.New("codex fork requires conversation_id")
+	}
+	return buildCodexStreamCmd(agent, req, "fork")
+}
+
+func buildCodexStreamCmd(agent DetectedAgent, req CommandRequest, threadSubcmd string) (string, []string, error) {
 	bin, err := validateBinaryPath(agent)
 	if err != nil {
 		return "", nil, err
@@ -433,7 +444,10 @@ func (codexAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (str
 	args = append(args, extra...)
 	imagePaths := ImageAttachmentPaths(req.Attachments)
 	if convID != "" {
-		args = append(args, "resume")
+		if strings.TrimSpace(threadSubcmd) == "" {
+			threadSubcmd = "resume"
+		}
+		args = append(args, threadSubcmd)
 		if !agent.Capabilities.Probed || agent.Capabilities.CodexImageFlag {
 			for _, imgPath := range imagePaths {
 				args = append(args, "-i", imgPath)

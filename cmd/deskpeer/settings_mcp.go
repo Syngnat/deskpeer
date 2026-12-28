@@ -21,9 +21,10 @@ type mcpSettingsState struct {
 	loaded          bool
 	loading         bool
 	busy            bool
-	readOnly        bool
-	showUndetected  bool
-	commandLine     string
+	readOnly             bool
+	showUndetected       bool
+	showAllMagpieManaged bool
+	commandLine          string
 	portableCommand bool
 	serverURL       string
 	mcpAuthReady    bool
@@ -300,7 +301,7 @@ func (a *app) installAllDetectedMCPClientsAsync() {
 		magpieManaged := make(map[mcpsrv.ClientID]bool)
 		var lastErr error
 		for _, t := range targets {
-			if t.ManagedBy != "" || magpieManaged[t.ID] {
+			if (t.ManagedBy != "" || magpieManaged[t.ID]) && !(t.MCPInstalled && t.ConfigIssue != "") {
 				skippedManaged++
 				continue
 			}
@@ -365,20 +366,36 @@ func (a *app) buildBridgeMCPSettingsState() uibridge.MCPSettingsState {
 		st.mu.Lock()
 	}
 	defer st.mu.Unlock()
+	nameByID := make(map[mcpsrv.ClientID]string, len(st.clients))
+	for _, c := range st.clients {
+		nameByID[c.ID] = c.Name
+	}
 	items := make([]uibridge.MCPClientItem, 0, len(st.clients))
 	for _, c := range st.clients {
+		var managedNames []string
+		if len(c.ManagedClients) > 0 {
+			managedNames = make([]string, 0, len(c.ManagedClients))
+			for _, cid := range c.ManagedClients {
+				if nm := strings.TrimSpace(nameByID[cid]); nm != "" {
+					managedNames = append(managedNames, nm)
+				} else {
+					managedNames = append(managedNames, string(cid))
+				}
+			}
+		}
 		items = append(items, uibridge.MCPClientItem{
-			ID:                string(c.ID),
-			Name:              c.Name,
-			ConfigPath:        c.ConfigPath,
-			SkillPath:         c.SkillPath,
-			ClientPresent:     c.ClientPresent,
-			MCPInstalled:      c.MCPInstalled,
-			SkillInstalled:    c.SkillInstalled,
-			ManagedBy:         c.ManagedBy,
-			ManagedCount:      len(c.ManagedClients),
-			ConfigIssue:       c.ConfigIssue,
-			ConfiguredCommand: c.ConfiguredCommand,
+			ID:                 string(c.ID),
+			Name:               c.Name,
+			ConfigPath:         c.ConfigPath,
+			SkillPath:          c.SkillPath,
+			ClientPresent:      c.ClientPresent,
+			MCPInstalled:       c.MCPInstalled,
+			SkillInstalled:     c.SkillInstalled,
+			ManagedBy:          c.ManagedBy,
+			ManagedCount:       len(c.ManagedClients),
+			ManagedClientNames: managedNames,
+			ConfigIssue:        c.ConfigIssue,
+			ConfiguredCommand:  c.ConfiguredCommand,
 		})
 	}
 	sort.SliceStable(items, func(i, j int) bool {
@@ -395,9 +412,10 @@ func (a *app) buildBridgeMCPSettingsState() uibridge.MCPSettingsState {
 		Status:          st.status,
 		StatusNeutral:   st.statusNeutral,
 		Error:           st.errText,
-		Snippet:         st.snippet,
-		ShowUndetected:  st.showUndetected,
-		Clients:         items,
+		Snippet:              st.snippet,
+		ShowUndetected:       st.showUndetected,
+		ShowAllMagpieManaged: st.showAllMagpieManaged,
+		Clients:              items,
 	}
 	a.populateMCPGuardrailBridgeStateLocked(&out, st)
 	return out
@@ -447,6 +465,12 @@ func (a *app) buildBridgeMCPSettingsActions() uibridge.MCPSettingsActions {
 			st.showUndetected = show
 			st.mu.Unlock()
 		},
+		SetShowAllMagpieManaged: func(show bool) {
+			st := a.ensureMCPSettingsState()
+			st.mu.Lock()
+			st.showAllMagpieManaged = show
+			st.mu.Unlock()
+		},
 		InstallClient: func(id string) {
 			a.installMCPClientAsync(id, true)
 		},
@@ -482,16 +506,7 @@ func (a *app) buildBridgeMCPSettingsActions() uibridge.MCPSettingsActions {
 
 func (a *app) aiAgentSidebarMeta() (string, badgeTone) {
 	st := a.buildBridgeMCPSettingsState()
-	installed := 0
-	hasIssue := false
-	for _, c := range st.Clients {
-		if c.MCPInstalled {
-			installed++
-			if c.ConfigIssue != "" {
-				hasIssue = true
-			}
-		}
-	}
+	installed, hasIssue := uibridge.EffectiveMCPClientCount(st.Clients)
 	if installed > 0 {
 		if hasIssue {
 			return fmt.Sprintf("%d MCP", installed), badgeDanger

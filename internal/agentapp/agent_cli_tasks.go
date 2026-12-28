@@ -37,8 +37,9 @@ type registeredArtifact struct {
 }
 
 var (
-	errAgentTaskNotFound = errors.New("agent task not found")
-	errAgentTaskLimit    = errors.New("maximum concurrent background agent tasks reached")
+	errAgentTaskNotFound     = errors.New("agent task not found")
+	errAgentTaskLimit        = errors.New("maximum concurrent background agent tasks reached")
+	errAgentConversationBusy = errors.New("this conversation already has an active run in progress on the host")
 )
 
 type bufferedTaskEvent struct {
@@ -257,12 +258,19 @@ func (m *agentTaskManager) CreateTask(
 	if m.closed {
 		return nil, nil, errors.New("task manager closed")
 	}
+	normAgentID := strings.TrimSpace(agentID)
+	normConvID := strings.TrimSpace(convID)
 	runningCount := 0
 	for _, t := range m.tasks {
 		t.mu.Lock()
 		st := t.summary.Status
+		tAgent := strings.TrimSpace(t.summary.AgentID)
+		tConv := strings.TrimSpace(t.summary.ConversationID)
 		t.mu.Unlock()
 		if isAgentTaskActiveStatus(st) {
+			if normConvID != "" && tConv == normConvID && strings.EqualFold(tAgent, normAgentID) {
+				return nil, nil, errAgentConversationBusy
+			}
 			runningCount++
 		}
 	}

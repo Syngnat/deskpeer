@@ -797,10 +797,21 @@ func TestUpdateDrawerN4And12THideRawMarkdownAndOtherLocale(t *testing.T) {
 			if !tt.HasText("查看技术细节") {
 				t.Fatalf("%s: expected collapsed technical details toggle button", preset)
 			}
-			for _, forbidden := range []string{"### 中文", "### English", "Cross-network Wake-on-LAN", "AF_PACKET", "internal/wol/l2_linux.go", "**"} {
+			for _, forbidden := range []string{"### 中文", "### English", "Cross-network Wake-on-LAN", "AF_PACKET", "internal/wol/l2_linux.go", "**", "vv0.0.66"} {
 				if tt.HasText(forbidden) {
-					t.Fatalf("%s: update drawer leaked raw markdown / other locale / dev token %q", preset, forbidden)
+					t.Fatalf("%s: update drawer leaked raw markdown / other locale / dev token / double-v %q", preset, forbidden)
 				}
+			}
+			if preset == PresetIDN4 {
+				if !tt.HasText("v0.0.66") {
+					t.Fatalf("n4: expected single-v update badge v0.0.66, texts=%v", tt.Texts())
+				}
+				a.updates.phase = updateDownloading
+				ttDL := ui.NewTesterWith(func(c *ui.Context) { a.renderN4View(c) }, 1280, 800, ui.TesterOptions{})
+				if ttDL.HasText("vv0.0.66") || !ttDL.HasText("v0.0.66") {
+					t.Fatalf("n4 downloading: expected single-v v0.0.66 without vv0.0.66, texts=%v", ttDL.Texts())
+				}
+				a.updates.phase = updateAvailable
 			}
 
 			// Expanding technical details should reveal them on demand.

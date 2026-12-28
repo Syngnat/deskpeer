@@ -1,8 +1,9 @@
 package uibridge
 
 const (
-	GuardrailModeBlacklist = "blacklist"
-	GuardrailModeWhitelist = "whitelist"
+	GuardrailModeBlacklist    = "blacklist"
+	GuardrailModeWhitelist    = "whitelist"
+	MaxCollapsedMagpieClients = 6
 )
 
 // MCPClientItem describes one external AI client target (Magpie, Claude Code,
@@ -16,10 +17,46 @@ type MCPClientItem struct {
 	ClientPresent     bool
 	MCPInstalled      bool
 	SkillInstalled    bool
-	ManagedBy         string
-	ManagedCount      int
-	ConfigIssue       string
-	ConfiguredCommand string
+	ManagedBy          string
+	ManagedCount       int
+	ManagedClientNames []string
+	ConfigIssue        string
+	ConfiguredCommand  string
+}
+
+// EffectiveMCPClientCount returns the deduplicated number of AI clients that
+// currently receive DeskPeer MCP (counting Magpie's routed clients once rather
+// than double-counting Magpie plus locally synced entries such as Claude
+// Desktop) and whether any active client/router has a configuration issue.
+func EffectiveMCPClientCount(clients []MCPClientItem) (count int, hasIssue bool) {
+	for _, cl := range clients {
+		if cl.ID == "magpie" {
+			if cl.MCPInstalled {
+				if cl.ConfigIssue != "" {
+					hasIssue = true
+				}
+				if cl.ManagedCount > 0 {
+					count += cl.ManagedCount
+				} else {
+					count++
+				}
+			}
+			continue
+		}
+		if cl.ManagedBy != "" {
+			if cl.ConfigIssue != "" {
+				hasIssue = true
+			}
+			continue
+		}
+		if cl.MCPInstalled {
+			count++
+			if cl.ConfigIssue != "" {
+				hasIssue = true
+			}
+		}
+	}
+	return count, hasIssue
 }
 
 // MCPAuditItem is one formatted host-local AI MCP audit entry shown in the
@@ -46,9 +83,10 @@ type MCPSettingsState struct {
 	Status             string
 	StatusNeutral      bool
 	Error              string
-	Snippet            string
-	ShowUndetected     bool
-	Clients            []MCPClientItem
+	Snippet              string
+	ShowUndetected       bool
+	ShowAllMagpieManaged bool
+	Clients              []MCPClientItem
 	GuardrailMode      string
 	BlockedApps        []string
 	AllowedApps        []string
@@ -65,6 +103,7 @@ type MCPSettingsActions struct {
 	Refresh               func()
 	SetReadOnly           func(bool)
 	SetShowUndetected     func(bool)
+	SetShowAllMagpieManaged func(bool)
 	InstallClient         func(clientID string)
 	UninstallClient       func(clientID string)
 	InstallAllDetected    func()
@@ -91,6 +130,9 @@ func (a MCPSettingsActions) Safe() MCPSettingsActions {
 	}
 	if out.SetShowUndetected == nil {
 		out.SetShowUndetected = func(bool) {}
+	}
+	if out.SetShowAllMagpieManaged == nil {
+		out.SetShowAllMagpieManaged = func(bool) {}
 	}
 	if out.InstallClient == nil {
 		out.InstallClient = func(string) {}
