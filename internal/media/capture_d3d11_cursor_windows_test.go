@@ -3,6 +3,7 @@
 package media
 
 import (
+	"image"
 	"testing"
 	"unsafe"
 )
@@ -32,5 +33,51 @@ func TestWindowsD3D11CursorCompositorStructABISizes(t *testing.T) {
 		if tc.got != tc.want {
 			t.Errorf("sizeof(%s) = %d, want %d", tc.name, tc.got, tc.want)
 		}
+	}
+}
+
+func TestD3D11CheckStaleDXGIPointerAndSyncFallbackSingleQueryAndDemotion(t *testing.T) {
+	queries := 0
+	cur := d3d11Win32CursorInfo{
+		Flags:       win32CursorShowing,
+		PtScreenPos: d3d11Point{X: 300, Y: 200},
+	}
+	s := &D3D11CaptureStream{
+		srcBounds:       image.Rect(0, 0, 1920, 1080),
+		srcWidth:        1920,
+		srcHeight:       1080,
+		hasFrame:        true,
+		ptrVisible:      true,
+		seenDXGIVisible: true,
+		hasPointer:      true,
+		cursorTex:       &comObject{},
+		queryCursorFn: func() (d3d11Win32CursorInfo, bool) {
+			queries++
+			return cur, true
+		},
+	}
+
+	// 1. First observation records baseline with a single GetCursorInfo call.
+	demoted, fbChanged := s.checkStaleDXGIPointerAndSyncFallbackOnWorker()
+	if demoted || fbChanged || queries != 1 || !s.ptrVisible {
+		t.Fatalf("baseline call = (demoted=%v fbChanged=%v queries=%d ptrVisible=%v), want (false false 1 true)", demoted, fbChanged, queries, s.ptrVisible)
+	}
+
+	// 2. Stationary cursor does not demote and still uses a single query.
+	demoted, fbChanged = s.checkStaleDXGIPointerAndSyncFallbackOnWorker()
+	if demoted || fbChanged || queries != 2 || !s.ptrVisible {
+		t.Fatalf("stationary call = (demoted=%v fbChanged=%v queries=%d ptrVisible=%v), want (false false 2 true)", demoted, fbChanged, queries, s.ptrVisible)
+	}
+
+	// 3. Moving off-monitor with CURSOR_SUPPRESSED demotes stale DXGI pointer in a
+	// single GetCursorInfo call (no duplicate syscall) and clears ptrVisible/hasPointer
+	// so the caller emits a clean frame erasing the ghost cursor.
+	cur = d3d11Win32CursorInfo{
+		Flags:       win32CursorSuppressed,
+		PtScreenPos: d3d11Point{X: 2500, Y: 200},
+	}
+	demoted, fbChanged = s.checkStaleDXGIPointerAndSyncFallbackOnWorker()
+	if !demoted || fbChanged || queries != 3 || s.ptrVisible || s.seenDXGIVisible || s.hasPointer {
+		t.Fatalf("demote call = (demoted=%v fbChanged=%v queries=%d ptrVis=%v seen=%v hasPtr=%v), want (true false 3 false false false)", demoted, fbChanged, queries, s.ptrVisible, s.seenDXGIVisible, s.hasPointer)
 	}
 }

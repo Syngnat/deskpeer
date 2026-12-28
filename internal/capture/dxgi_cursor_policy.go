@@ -1,10 +1,17 @@
 package capture
 
-import "image"
+import (
+	"image"
+	"time"
+)
 
 const (
-	dxgiWin32CursorShowing    uint32 = 0x00000001
-	dxgiWin32CursorSuppressed uint32 = 0x00000002
+	dxgiWin32CursorShowing        uint32 = 0x00000001
+	dxgiWin32CursorSuppressed     uint32 = 0x00000002
+	dxgiWin32CursorAcquireSliceMs uint32 = 2
+	dxgiWin32CursorIdleSliceMs    uint32 = 10
+	dxgiWin32CursorActiveWindow          = 250 * time.Millisecond
+	dxgiMaxSlicedAcquireSkips            = 2
 )
 
 type dxgiCursorSourceMode uint8
@@ -15,6 +22,168 @@ const (
 	dxgiCursorDrawWin32ShapeAtDXGIPos
 	dxgiCursorDrawWin32Full
 )
+
+type dxgiAcquireAttemptOutcome uint8
+
+const (
+	dxgiAcquireTimeout dxgiAcquireAttemptOutcome = iota
+	dxgiAcquireProduced
+	dxgiAcquireSkipped
+	dxgiAcquireError
+)
+
+// shouldUseSlicedAcquireForDXGIWin32Cursor mirrors D3D11CaptureStream:
+// when Win32 GetCursorInfo drives remote cursor compositing (or a live
+// HideCursor toggle just occurred), probe AcquireNextFrame(0) immediately and
+// slice any remaining wait into dxgiWin32CursorAcquireSliceMs intervals so
+// SendInput mouse moves on Windows 10/11 never stall for 21–38 ms waiting for
+// DXGI_ERROR_WAIT_TIMEOUT.
+func shouldUseSlicedAcquireForDXGIWin32Cursor(
+	hideCursor bool,
+	hasFrame bool,
+	toggleEmit bool,
+	dxgiVisible bool,
+	seenDXGIVisible bool,
+	fallbackVisible bool,
+) bool {
+	if !hasFrame {
+		return false
+	}
+	if toggleEmit {
+		return true
+	}
+	if hideCursor || dxgiVisible {
+		return false
+	}
+	return fallbackVisible || !seenDXGIVisible
+}
+
+// selectDXGIWin32CursorAcquireSliceMs mirrors D3D11CaptureStream: active cursor
+// motion and live HideCursor toggles use 2 ms slices for 0–2 ms latency, while
+// a stationary cursor backs off to 10 ms after 250 ms to avoid 500 Hz idle wakeups.
+func selectDXGIWin32CursorAcquireSliceMs(now, lastCursorMoveAt time.Time, toggleEmit bool) uint32 {
+	if toggleEmit {
+		return dxgiWin32CursorAcquireSliceMs
+	}
+	if !lastCursorMoveAt.IsZero() && now.Sub(lastCursorMoveAt) < dxgiWin32CursorActiveWindow {
+		return dxgiWin32CursorAcquireSliceMs
+	}
+	return dxgiWin32CursorIdleSliceMs
+}
+
+// dxgiStalePointerTracker detects when DXGI reported a visible hardware cursor
+// earlier (dxgiVisible=true) but stopped delivering LastMouseUpdateTime while
+// Win32 GetCursorInfo keeps moving across timeouts or active desktop updates
+// with LastMouseUpdateTime == 0.
+type dxgiStalePointerTracker struct {
+	hasBaseline bool
+	baseX       int
+	baseY       int
+}
+
+func (t *dxgiStalePointerTracker) reset() {
+	t.hasBaseline = false
+	t.baseX = 0
+	t.baseY = 0
+}
+
+func (t *dxgiStalePointerTracker) observeNoDXGIMouseUpdate(
+	dxgiVisible bool,
+	win32OK bool,
+	win32Flags uint32,
+	screenX, screenY int,
+) bool {
+	if !dxgiVisible || !win32OK || win32Flags&(dxgiWin32CursorShowing|dxgiWin32CursorSuppressed) == 0 {
+		t.reset()
+		return false
+	}
+	if !t.hasBaseline {
+		t.hasBaseline = true
+		t.baseX = screenX
+		t.baseY = screenY
+		return false
+	}
+	if screenX != t.baseX || screenY != t.baseY {
+		t.reset()
+		return true
+	}
+	return false
+}
+
+func runDXGISlicedAcquire(
+	timeoutMs uint32,
+	sliced bool,
+	sliceMs uint32,
+	now func() time.Time,
+	isClosed func() bool,
+	tryAcquire func(waitMs uint32) (dxgiAcquireAttemptOutcome, error),
+	onTimeout func() (bool, error),
+) (produced bool, err error) {
+	if !sliced {
+		outcome, aerr := tryAcquire(timeoutMs)
+		switch outcome {
+		case dxgiAcquireProduced:
+			return true, nil
+		case dxgiAcquireError:
+			return false, aerr
+		case dxgiAcquireSkipped:
+			return false, nil
+		default:
+			return onTimeout()
+		}
+	}
+	if sliceMs == 0 {
+		sliceMs = dxgiWin32CursorAcquireSliceMs
+	}
+	if now == nil {
+		now = time.Now
+	}
+	deadline := now().Add(time.Duration(timeoutMs) * time.Millisecond)
+	skippedCount := 0
+	for attempt := 0; ; attempt++ {
+		if isClosed != nil && isClosed() {
+			return false, nil
+		}
+		var waitMs uint32
+		if attempt == 0 {
+			waitMs = 0
+		} else {
+			rem := deadline.Sub(now())
+			if rem <= 0 {
+				return false, nil
+			}
+			remMs := uint32((rem + time.Millisecond - 1) / time.Millisecond)
+			if remMs > sliceMs {
+				remMs = sliceMs
+			}
+			waitMs = remMs
+		}
+		outcome, aerr := tryAcquire(waitMs)
+		switch outcome {
+		case dxgiAcquireProduced:
+			return true, nil
+		case dxgiAcquireError:
+			return false, aerr
+		case dxgiAcquireTimeout:
+			skippedCount = 0
+			emitted, terr := onTimeout()
+			if terr != nil {
+				return false, terr
+			}
+			if emitted {
+				return true, nil
+			}
+			if timeoutMs == 0 {
+				return false, nil
+			}
+		case dxgiAcquireSkipped:
+			skippedCount++
+			if timeoutMs == 0 || skippedCount >= dxgiMaxSlicedAcquireSkips {
+				return false, nil
+			}
+		}
+	}
+}
 
 // resolveDXGICursorSourceMode chooses between DXGI pointer metadata and Win32
 // GetCursorInfo fallback for DXGIDisplayStream (matching D3D11CaptureStream).

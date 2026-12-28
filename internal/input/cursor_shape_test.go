@@ -73,3 +73,18 @@ func TestResolveCursorShapeFallsBackToFingerprintForCustomNonSharedHandle(t *tes
 		t.Fatalf("resolveCursorShape(unknown) = %q, want %q", got, CursorDefault)
 	}
 }
+
+func TestWin32CursorFlagsVisibleTreatsSuppressedAsVisible(t *testing.T) {
+	if win32CursorFlagsVisible(0) {
+		t.Fatal("flags=0 (app-hidden cursor) must not be treated as visible")
+	}
+	if !win32CursorFlagsVisible(win32CursorFlagShowing) {
+		t.Fatal("CURSOR_SHOWING (0x1) must be treated as visible")
+	}
+	if !win32CursorFlagsVisible(win32CursorFlagSuppressed) {
+		t.Fatal("CURSOR_SUPPRESSED (0x2) must be treated as visible to match L-224")
+	}
+	if !win32CursorFlagsVisible(win32CursorFlagShowing | win32CursorFlagSuppressed) {
+		t.Fatal("CURSOR_SHOWING|CURSOR_SUPPRESSED must be treated as visible")
+	}
+}

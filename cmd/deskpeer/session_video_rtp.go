@@ -2937,6 +2937,11 @@ func (cs *controllerSession) commitPendingVideoFrame() bool {
 	cs.firstFrameOnce.Do(func() {
 		if !cs.firstFrameReady.Swap(true) {
 			cs.markUIStateDirty()
+			// Schedule one follow-up UI build after firstFrameReady flips during
+			// Paint so renderVideoStageImage transitions interactive=false->true
+			// and applies ui.CursorNone / synced cursor shapes immediately even
+			// when tryPresentNativeFastPath handles all subsequent frames.
+			cs.requestCursorRedraw()
 		}
 		log.Printf("session %s first video frame after %s", cs.id, time.Since(cs.startedAt))
 	})

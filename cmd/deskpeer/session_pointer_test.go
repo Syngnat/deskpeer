@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -934,5 +935,93 @@ func TestNewDesktopSessionDefaultsLocalCursorOnAndPersistsToggle(t *testing.T) {
 	}
 	if cur, ok := cs.activePointerCursor(); !ok || cur != ui.CursorDefault {
 		t.Fatalf("after toggling Local cursor ON, activePointerCursor() = (%v, %v), want (ui.CursorDefault, true)", cur, ok)
+	}
+}
+
+func TestFirstFrameCommitTriggersRedrawToApplyLocalCursorOff(t *testing.T) {
+	dc, _, cleanup := newLoopbackPointerChannels(t)
+	defer cleanup()
+
+	var (
+		invalidateCount          atomic.Int32
+		redrawQueuedAtInvalidate atomic.Bool
+		cursorAtInvalidate       ui.Cursor
+		tt                       *ui.Tester
+	)
+	cs := &controllerSession{
+		id:                "first-frame-cursor-off",
+		bitmap:            ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1280, 720))),
+		monitors:          []protocol.MonitorInfo{{ID: 0, Width: 1280, Height: 720, Primary: true}},
+		selectedMonitor:   0,
+		videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecHEVC},
+		permissions:       protocol.AllPermissions(),
+		channels:          session.Channels{Pointer: dc, Input: dc},
+		inputReady:        true,
+	}
+	cs.activeTab.Store(true)
+	cs.mediaConnected.Store(true)
+	cs.showLocalCursor.Store(false) // Local cursor OFF
+	cs.bindAtomicInputChannels()
+	cs.setInputReady(true)
+	cs.applyMonitorDefaults(cs.monitors[0])
+	cs.videoPresent.invalidateFn = func() {
+		invalidateCount.Add(1)
+		redrawQueuedAtInvalidate.Store(cs.videoPresent.redrawQueued.Load())
+		if tt != nil {
+			cursorAtInvalidate = tt.Cursor()
+		}
+	}
+	a := &app{session: cs}
+	cs.app = a
+
+	// 1. Cold start before Frame 0 arrives: firstFrameReady is false, so hovering
+	// the stage keeps the default cursor (not ui.CursorNone) and no redraw is queued.
+	tt = ui.NewTester(a.sessionView, 1280, 800)
+	tt.Move(640, 450)
+	if cs.firstFrameReady.Load() {
+		t.Fatal("expected firstFrameReady=false before any decoded frame is staged")
+	}
+	if got := tt.Cursor(); got == ui.CursorNone {
+		t.Fatalf("expected pre-first-frame cursor to stay visible (non-none), got %v", got)
+	}
+	if invalidateCount.Load() != 0 {
+		t.Fatalf("expected 0 invalidations before Frame 0, got %d", invalidateCount.Load())
+	}
+
+	// 2. Stage Frame 0 and render: Frame 1 Build runs while firstFrameReady == false
+	// (cursor is still non-none), then Paint commits Frame 0, flipping
+	// firstFrameReady false -> true. Commit MUST call requestCursorRedraw()
+	// (latching redrawQueued=true and invoking Invalidate) so MyGo rebuilds
+	// interactive=true and applies ui.CursorNone even when Direct Display fast-path
+	// handles all subsequent video frames.
+	frame0 := &decodedVideoFrame{
+		rgba:         image.NewRGBA(image.Rect(0, 0, 1280, 720)),
+		sourceWidth:  1280,
+		sourceHeight: 720,
+	}
+	cs.videoPresent.mu.Lock()
+	cs.videoPresent.pending = frame0
+	cs.pendingVideoFrameFlag.Store(true)
+	cs.videoPresent.mu.Unlock()
+
+	tt.Frame()
+	if !cs.firstFrameReady.Load() {
+		t.Fatal("expected Frame 1 paint to commit pending frame and set firstFrameReady=true")
+	}
+	if invalidateCount.Load() == 0 {
+		t.Fatal("firstFrameReady false->true transition during Paint did not request a follow-up UI redraw to apply ui.CursorNone")
+	}
+	if !redrawQueuedAtInvalidate.Load() {
+		t.Fatal("expected requestCursorRedraw() to latch redrawQueued=true when scheduling follow-up UI build")
+	}
+	if cursorAtInvalidate == ui.CursorNone {
+		t.Fatalf("expected cursor during Frame 1 Paint (before follow-up rebuild) to remain non-none, got %v", cursorAtInvalidate)
+	}
+
+	// 3. Follow-up frame triggered by Invalidate applies ui.CursorNone over the canvas.
+	tt.Frame()
+	tt.Move(640, 450)
+	if got := tt.Cursor(); got != ui.CursorNone {
+		t.Fatalf("cursor after first-frame follow-up rebuild = %v, want ui.CursorNone", got)
 	}
 }

@@ -1,10 +1,17 @@
 package media
 
-import "image"
+import (
+	"image"
+	"time"
+)
 
 const (
-	win32CursorShowing    uint32 = 0x00000001
-	win32CursorSuppressed uint32 = 0x00000002
+	win32CursorShowing             uint32 = 0x00000001
+	win32CursorSuppressed          uint32 = 0x00000002
+	d3d11Win32CursorAcquireSliceMs uint32 = 2
+	d3d11Win32CursorIdleSliceMs    uint32 = 10
+	d3d11Win32CursorActiveWindow          = 250 * time.Millisecond
+	d3d11MaxSlicedAcquireSkips            = 2
 )
 
 type d3d11CursorSourceMode uint8
@@ -15,6 +22,182 @@ const (
 	d3d11CursorDrawWin32ShapeAtDXGIPos
 	d3d11CursorDrawWin32Full
 )
+
+type d3d11AcquireAttemptOutcome uint8
+
+const (
+	d3d11AcquireTimeout d3d11AcquireAttemptOutcome = iota
+	d3d11AcquireProduced
+	d3d11AcquireSkipped
+	d3d11AcquireError
+)
+
+// shouldUseSlicedAcquireForWin32Cursor reports whether captureFrameOnWorker
+// should poll AcquireNextFrame(0) immediately and slice any remaining wait into
+// d3d11Win32CursorAcquireSliceMs steps to check Win32 GetCursorInfo.
+// On Windows 10/11 hosts driven via SendInput/SetCursorPos (or with suppressed
+// hardware cursor sprites), IDXGIOutputDuplication::AcquireNextFrame does not
+// wake on pointer-only moves and otherwise blocks for the full timeoutMs
+// (21–38 ms), slashing remote cursor FPS and adding 20–40 ms of input lag.
+func shouldUseSlicedAcquireForWin32Cursor(
+	hideCursor bool,
+	hasFrame bool,
+	toggleEmit bool,
+	dxgiVisible bool,
+	seenDXGIVisible bool,
+	fallbackVisible bool,
+) bool {
+	if !hasFrame {
+		return false
+	}
+	if toggleEmit {
+		return true
+	}
+	if hideCursor || dxgiVisible {
+		return false
+	}
+	return fallbackVisible || !seenDXGIVisible
+}
+
+// selectD3D11Win32CursorAcquireSliceMs picks the per-slice wait duration for
+// sliced AcquireNextFrame polling. Active cursor motion and live HideCursor
+// toggles use a 2 ms slice for 0–2 ms responsiveness; a stationary cursor backs
+// off to 10 ms after 250 ms so an idle desktop does not wake the GPU/CPU at
+// 500 Hz.
+func selectD3D11Win32CursorAcquireSliceMs(now, lastCursorMoveAt time.Time, toggleEmit bool) uint32 {
+	if toggleEmit {
+		return d3d11Win32CursorAcquireSliceMs
+	}
+	if !lastCursorMoveAt.IsZero() && now.Sub(lastCursorMoveAt) < d3d11Win32CursorActiveWindow {
+		return d3d11Win32CursorAcquireSliceMs
+	}
+	return d3d11Win32CursorIdleSliceMs
+}
+
+// d3d11StaleDXGIPointerTracker detects when DXGI previously reported a visible
+// hardware cursor (dxgiVisible=true) but stopped emitting LastMouseUpdateTime
+// while Win32 GetCursorInfo coordinates keep moving (e.g. remote SendInput
+// after an earlier physical mouse touch on Windows 11), whether on capture
+// timeouts or during active desktop animations with LastMouseUpdateTime == 0.
+// Stationary cursors or active DXGI mouse streams never trigger demotion.
+type d3d11StaleDXGIPointerTracker struct {
+	hasBaseline bool
+	baseX       int
+	baseY       int
+}
+
+func (t *d3d11StaleDXGIPointerTracker) reset() {
+	t.hasBaseline = false
+	t.baseX = 0
+	t.baseY = 0
+}
+
+func (t *d3d11StaleDXGIPointerTracker) observeNoDXGIMouseUpdate(
+	dxgiVisible bool,
+	win32OK bool,
+	win32Flags uint32,
+	screenX, screenY int,
+) bool {
+	if !dxgiVisible || !win32OK || win32Flags&(win32CursorShowing|win32CursorSuppressed) == 0 {
+		t.reset()
+		return false
+	}
+	if !t.hasBaseline {
+		t.hasBaseline = true
+		t.baseX = screenX
+		t.baseY = screenY
+		return false
+	}
+	if screenX != t.baseX || screenY != t.baseY {
+		t.reset()
+		return true
+	}
+	return false
+}
+
+// runD3D11SlicedAcquire executes AcquireNextFrame with an instant 0 ms probe
+// and short Win32-cursor polling slices when sliced is true, or a single direct
+// AcquireNextFrame(timeoutMs) call when sliced is false.
+func runD3D11SlicedAcquire(
+	timeoutMs uint32,
+	sliced bool,
+	sliceMs uint32,
+	now func() time.Time,
+	isClosed func() bool,
+	tryAcquire func(waitMs uint32) (d3d11AcquireAttemptOutcome, error),
+	onTimeout func() (bool, error),
+) (produced bool, timedOutAll bool, err error) {
+	if !sliced {
+		outcome, aerr := tryAcquire(timeoutMs)
+		switch outcome {
+		case d3d11AcquireProduced:
+			return true, false, nil
+		case d3d11AcquireError:
+			return false, false, aerr
+		case d3d11AcquireSkipped:
+			return false, false, nil
+		default:
+			emitted, terr := onTimeout()
+			if terr != nil {
+				return false, false, terr
+			}
+			return emitted, !emitted, nil
+		}
+	}
+	if sliceMs == 0 {
+		sliceMs = d3d11Win32CursorAcquireSliceMs
+	}
+	if now == nil {
+		now = time.Now
+	}
+	deadline := now().Add(time.Duration(timeoutMs) * time.Millisecond)
+	sawTimeout := false
+	skippedCount := 0
+	for attempt := 0; ; attempt++ {
+		if isClosed != nil && isClosed() {
+			return false, false, nil
+		}
+		var waitMs uint32
+		if attempt == 0 {
+			waitMs = 0
+		} else {
+			rem := deadline.Sub(now())
+			if rem <= 0 {
+				return false, sawTimeout, nil
+			}
+			remMs := uint32((rem + time.Millisecond - 1) / time.Millisecond)
+			if remMs > sliceMs {
+				remMs = sliceMs
+			}
+			waitMs = remMs
+		}
+		outcome, aerr := tryAcquire(waitMs)
+		switch outcome {
+		case d3d11AcquireProduced:
+			return true, false, nil
+		case d3d11AcquireError:
+			return false, false, aerr
+		case d3d11AcquireTimeout:
+			sawTimeout = true
+			skippedCount = 0
+			emitted, terr := onTimeout()
+			if terr != nil {
+				return false, false, terr
+			}
+			if emitted {
+				return true, false, nil
+			}
+			if timeoutMs == 0 {
+				return false, true, nil
+			}
+		case d3d11AcquireSkipped:
+			skippedCount++
+			if timeoutMs == 0 || skippedCount >= d3d11MaxSlicedAcquireSkips {
+				return false, false, nil
+			}
+		}
+	}
+}
 
 // resolveD3D11CursorSourceMode decides how D3D11CaptureStream should source the
 // remote cursor bitmap and position on a frame.

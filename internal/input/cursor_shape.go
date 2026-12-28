@@ -16,7 +16,19 @@ const (
 	CursorWait       = "wait"
 	CursorHelp       = "help"
 	CursorNone       = "none"
+
+	win32CursorFlagShowing    uint32 = 0x00000001
+	win32CursorFlagSuppressed uint32 = 0x00000002
 )
+
+// win32CursorFlagsVisible reports whether Windows GetCursorInfo().flags
+// indicates a visible OS cursor. Treating CURSOR_SUPPRESSED (0x2, reported on
+// headless / lid-closed / no-physical-mouse hosts driven by SendInput) as
+// visible matches D3D11CaptureStream / DXGIDisplayStream (L-224) and keeps the
+// synced local cursor from flickering invisible when Local cursor is enabled.
+func win32CursorFlagsVisible(flags uint32) bool {
+	return flags&(win32CursorFlagShowing|win32CursorFlagSuppressed) != 0
+}
 
 // mapCursorHandle resolves a native cursor visibility flag and handle into a
 // platform-neutral DeskPeer cursor shape token.

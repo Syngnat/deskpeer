@@ -89,7 +89,10 @@ type D3D11CaptureStream struct {
 	fallbackVisible bool
 	fallbackX       int
 	fallbackY       int
-	win32Cursor     d3d11Win32CursorCache
+	win32Cursor           d3d11Win32CursorCache
+	staleDXGIPtr          d3d11StaleDXGIPointerTracker
+	lastWin32CursorMoveAt time.Time
+	queryCursorFn         func() (d3d11Win32CursorInfo, bool)
 
 	reqCh                   chan *d3d11ReadReq
 	nv12ReqCh               chan *d3d11NV12ReadReq
@@ -701,126 +704,198 @@ func (s *D3D11CaptureStream) captureFrameOnWorker(timeoutMs uint32) (FrameSurfac
 		if !s.ptrVisible {
 			s.seenDXGIVisible = false
 		}
+		s.lastWin32CursorMoveAt = time.Now()
+	}
+	if s.hideCursor {
+		s.staleDXGIPtr.reset()
 	}
 	if s.probeStaging != nil && !s.probeStagingUsedAt.IsZero() && time.Since(s.probeStagingUsedAt) > 5*time.Second {
 		comRelease(s.probeStaging)
 		s.probeStaging = nil
 		s.probeStagingUsedAt = time.Time{}
 	}
-	var frameInfo dxgiOutDuplFrameInfo
-	var desktopRes *comObject
-	hr, _, _ := syscall.SyscallN(
-		s.dupl.vtbl[8],
-		uintptr(unsafe.Pointer(s.dupl)),
-		uintptr(timeoutMs),
-		uintptr(unsafe.Pointer(&frameInfo)),
-		uintptr(unsafe.Pointer(&desktopRes)),
-	)
-	if uint32(hr) == dxgiErrWaitTimeout {
-		s.acquireWaitTimeouts.Add(1)
-		if s.hasFrame {
-			fallbackChanged := s.syncWin32CursorFallbackOnWorker()
-			if toggleEmit || (!s.hideCursor && fallbackChanged) {
-				surf, err := s.convertBGRAtoOutputOnWorker(nil)
-				if err == nil && surf != nil {
-					s.acquireEmitted.Add(1)
-				}
-				return surf, err
-			}
-		}
-		return nil, nil
-	}
-	if !hresultOK(hr) {
-		code := uint32(hr)
-		if isTransientD3D11CaptureHRESULT("AcquireNextFrame", code) {
-			return nil, fmt.Errorf("%w: AcquireNextFrame: 0x%08x", ErrScreenLocked, code)
-		}
-		return nil, fmt.Errorf("AcquireNextFrame failed: 0x%08x", code)
-	}
 
-	var rects []DirtyRect
-	if frameInfo.TotalMetadataBufferSize > 0 {
-		rects = extractDXGIDirtyAndMoveRects(s.dupl, &s.metaBuf, frameInfo.TotalMetadataBufferSize, s.srcWidth, s.srcHeight)
-		if s.Width != s.srcWidth || s.Height != s.srcHeight {
-			rects = scaleD3D11DirtyRects(rects, s.srcWidth, s.srcHeight, s.Width, s.Height)
-		}
-	}
-	pointerChanged := false
-	if frameInfo.LastMouseUpdateTime != 0 {
-		newVis := frameInfo.PointerPosition.Visible != 0
-		newX := int(frameInfo.PointerPosition.Position.X)
-		newY := int(frameInfo.PointerPosition.Position.Y)
-		if !s.hideCursor && (frameInfo.PointerShapeBufferSize > 0 || newVis != s.ptrVisible || (newVis && (newX != s.ptrX || newY != s.ptrY))) {
-			pointerChanged = true
-		}
-		if newVis {
-			s.seenDXGIVisible = true
-			s.fallbackVisible = false
-		}
-		s.ptrVisible = newVis
-		s.ptrX = newX
-		s.ptrY = newY
-		if !s.hideCursor && frameInfo.PointerShapeBufferSize > 0 {
-			s.updatePointerTextureOnWorker(frameInfo.PointerShapeBufferSize)
-		}
-	}
-	if s.syncWin32CursorFallbackOnWorker() {
-		pointerChanged = true
-	}
-
-	shouldCopyDesktop, shouldEmit := classifyD3D11AcquireFrame(
-		s.hasFrame,
-		frameInfo.LastPresentTime,
-		frameInfo.AccumulatedFrames,
+	sliced := shouldUseSlicedAcquireForWin32Cursor(
 		s.hideCursor,
-		pointerChanged,
+		s.hasFrame,
+		toggleEmit,
+		s.ptrVisible,
+		s.seenDXGIVisible,
+		s.fallbackVisible,
 	)
-	if toggleEmit && s.hasFrame {
-		shouldEmit = true
-	}
+	sliceMs := selectD3D11Win32CursorAcquireSliceMs(time.Now(), s.lastWin32CursorMoveAt, toggleEmit)
 
-	var copyErr error
-	if shouldCopyDesktop && desktopRes != nil {
-		if srcTex, qhr := comQueryInterface(desktopRes, &iidID3D11Texture2D); hresultOK(qhr) && srcTex != nil {
-			var srcDesc d3d11Texture2DDesc
-			// ID3D11Texture2D::GetDesc is slot 10.
-			_, _, _ = syscall.SyscallN(srcTex.vtbl[10], uintptr(unsafe.Pointer(srcTex)), uintptr(unsafe.Pointer(&srcDesc)))
-			switch {
-			case srcDesc.Width == 0 || srcDesc.Height == 0:
-				copyErr = errors.New("DXGI frame texture has zero size")
-			case srcDesc.Format != dxgiFormatBGRA8UNorm && srcDesc.Format != dxgiFormatBGRA8UNormSRGB:
-				copyErr = fmt.Errorf("%w: unsupported DXGI desktop pixel format %d", ErrNativeUnavailable, srcDesc.Format)
-			case int(srcDesc.Width) != s.srcWidth || int(srcDesc.Height) != s.srcHeight:
-				copyErr = fmt.Errorf("DXGI output dimensions changed (%dx%d -> %dx%d)", s.srcWidth, s.srcHeight, srcDesc.Width, srcDesc.Height)
-			default:
-				// ID3D11DeviceContext::CopyResource is slot 47.
-				_, _, _ = syscall.SyscallN(s.devCtx.vtbl[47], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(s.bgraTex)), uintptr(unsafe.Pointer(srcTex)))
-				s.hasFrame = true
-				s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
-			}
-			comRelease(srcTex)
+	var resultSurf FrameSurface
+	tryAcquire := func(waitMs uint32) (d3d11AcquireAttemptOutcome, error) {
+		var frameInfo dxgiOutDuplFrameInfo
+		var desktopRes *comObject
+		hr, _, _ := syscall.SyscallN(
+			s.dupl.vtbl[8],
+			uintptr(unsafe.Pointer(s.dupl)),
+			uintptr(waitMs),
+			uintptr(unsafe.Pointer(&frameInfo)),
+			uintptr(unsafe.Pointer(&desktopRes)),
+		)
+		if uint32(hr) == dxgiErrWaitTimeout {
+			return d3d11AcquireTimeout, nil
 		}
-	} else if frameInfo.ProtectedContentMaskedOut != 0 {
-		s.lastFrameMaskedOut.Store(true)
-	}
-	if desktopRes != nil {
-		comRelease(desktopRes)
-	}
-	// ReleaseFrame IMMEDIATELY before GPU color-space VideoProcessorBlt!
-	_, _, _ = syscall.SyscallN(s.dupl.vtbl[14], uintptr(unsafe.Pointer(s.dupl)))
+		if !hresultOK(hr) {
+			code := uint32(hr)
+			if isTransientD3D11CaptureHRESULT("AcquireNextFrame", code) {
+				return d3d11AcquireError, fmt.Errorf("%w: AcquireNextFrame: 0x%08x", ErrScreenLocked, code)
+			}
+			return d3d11AcquireError, fmt.Errorf("AcquireNextFrame failed: 0x%08x", code)
+		}
 
-	if copyErr != nil {
-		return nil, copyErr
-	}
-	if !s.hasFrame || !shouldEmit {
-		s.acquireZeroPresent.Add(1)
-		return nil, nil
-	}
-	surf, err := s.convertBGRAtoOutputOnWorker(rects)
-	if err == nil && surf != nil {
+		var rects []DirtyRect
+		if frameInfo.TotalMetadataBufferSize > 0 {
+			rects = extractDXGIDirtyAndMoveRects(s.dupl, &s.metaBuf, frameInfo.TotalMetadataBufferSize, s.srcWidth, s.srcHeight)
+			if s.Width != s.srcWidth || s.Height != s.srcHeight {
+				rects = scaleD3D11DirtyRects(rects, s.srcWidth, s.srcHeight, s.Width, s.Height)
+			}
+		}
+		pointerChanged := false
+		if frameInfo.LastMouseUpdateTime != 0 {
+			s.staleDXGIPtr.reset()
+			newVis := frameInfo.PointerPosition.Visible != 0
+			newX := int(frameInfo.PointerPosition.Position.X)
+			newY := int(frameInfo.PointerPosition.Position.Y)
+			if !s.hideCursor && (frameInfo.PointerShapeBufferSize > 0 || newVis != s.ptrVisible || (newVis && (newX != s.ptrX || newY != s.ptrY))) {
+				pointerChanged = true
+			}
+			if newVis {
+				s.seenDXGIVisible = true
+				s.fallbackVisible = false
+			}
+			s.ptrVisible = newVis
+			s.ptrX = newX
+			s.ptrY = newY
+			if !s.hideCursor && frameInfo.PointerShapeBufferSize > 0 {
+				s.updatePointerTextureOnWorker(frameInfo.PointerShapeBufferSize)
+			}
+			if s.syncWin32CursorFallbackOnWorker() {
+				pointerChanged = true
+				s.lastWin32CursorMoveAt = time.Now()
+			}
+		} else {
+			demoted, fbChanged := s.checkStaleDXGIPointerAndSyncFallbackOnWorker()
+			if demoted || fbChanged {
+				pointerChanged = true
+				s.lastWin32CursorMoveAt = time.Now()
+			}
+		}
+
+		shouldCopyDesktop, shouldEmit := classifyD3D11AcquireFrame(
+			s.hasFrame,
+			frameInfo.LastPresentTime,
+			frameInfo.AccumulatedFrames,
+			s.hideCursor,
+			pointerChanged,
+		)
+		if toggleEmit && s.hasFrame {
+			shouldEmit = true
+		}
+
+		var copyErr error
+		if shouldCopyDesktop && desktopRes != nil {
+			if srcTex, qhr := comQueryInterface(desktopRes, &iidID3D11Texture2D); hresultOK(qhr) && srcTex != nil {
+				var srcDesc d3d11Texture2DDesc
+				// ID3D11Texture2D::GetDesc is slot 10.
+				_, _, _ = syscall.SyscallN(srcTex.vtbl[10], uintptr(unsafe.Pointer(srcTex)), uintptr(unsafe.Pointer(&srcDesc)))
+				switch {
+				case srcDesc.Width == 0 || srcDesc.Height == 0:
+					copyErr = errors.New("DXGI frame texture has zero size")
+				case srcDesc.Format != dxgiFormatBGRA8UNorm && srcDesc.Format != dxgiFormatBGRA8UNormSRGB:
+					copyErr = fmt.Errorf("%w: unsupported DXGI desktop pixel format %d", ErrNativeUnavailable, srcDesc.Format)
+				case int(srcDesc.Width) != s.srcWidth || int(srcDesc.Height) != s.srcHeight:
+					copyErr = fmt.Errorf("DXGI output dimensions changed (%dx%d -> %dx%d)", s.srcWidth, s.srcHeight, srcDesc.Width, srcDesc.Height)
+				default:
+					// ID3D11DeviceContext::CopyResource is slot 47.
+					_, _, _ = syscall.SyscallN(s.devCtx.vtbl[47], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(s.bgraTex)), uintptr(unsafe.Pointer(srcTex)))
+					s.hasFrame = true
+					s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
+				}
+				comRelease(srcTex)
+			}
+		} else if frameInfo.ProtectedContentMaskedOut != 0 {
+			s.lastFrameMaskedOut.Store(true)
+		}
+		if desktopRes != nil {
+			comRelease(desktopRes)
+		}
+		// ReleaseFrame IMMEDIATELY before GPU color-space VideoProcessorBlt!
+		_, _, _ = syscall.SyscallN(s.dupl.vtbl[14], uintptr(unsafe.Pointer(s.dupl)))
+
+		if copyErr != nil {
+			return d3d11AcquireError, copyErr
+		}
+		if !s.hasFrame || !shouldEmit {
+			s.acquireZeroPresent.Add(1)
+			return d3d11AcquireSkipped, nil
+		}
+		surf, err := s.convertBGRAtoOutputOnWorker(rects)
+		if err != nil {
+			return d3d11AcquireError, err
+		}
+		if surf == nil {
+			return d3d11AcquireSkipped, nil
+		}
+		toggleEmit = false
+		resultSurf = surf
 		s.acquireEmitted.Add(1)
+		return d3d11AcquireProduced, nil
 	}
-	return surf, err
+
+	onTimeout := func() (bool, error) {
+		if !s.hasFrame {
+			return false, nil
+		}
+		demoted, fallbackChanged := s.checkStaleDXGIPointerAndSyncFallbackOnWorker()
+		if demoted || fallbackChanged {
+			s.lastWin32CursorMoveAt = time.Now()
+		}
+		if toggleEmit || (!s.hideCursor && (demoted || fallbackChanged)) {
+			surf, err := s.convertBGRAtoOutputOnWorker(nil)
+			if err != nil {
+				return false, err
+			}
+			if surf != nil {
+				toggleEmit = false
+				resultSurf = surf
+				s.acquireEmitted.Add(1)
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+
+	produced, timedOutAll, err := runD3D11SlicedAcquire(
+		timeoutMs,
+		sliced,
+		sliceMs,
+		time.Now,
+		s.closed.Load,
+		tryAcquire,
+		onTimeout,
+	)
+	if err != nil {
+		if resultSurf != nil {
+			resultSurf.Release()
+		}
+		return nil, err
+	}
+	if produced {
+		return resultSurf, nil
+	}
+	if toggleEmit && s.hasFrame {
+		// Preserve a live HideCursor toggle across transient pool exhaustion
+		// or skip limits so the next ReadSurface retries immediately.
+		s.cursorToggleEmitPending.Store(true)
+	}
+	if timedOutAll {
+		s.acquireWaitTimeouts.Add(1)
+	}
+	return nil, nil
 }
 
 func (s *D3D11CaptureStream) updatePointerTextureOnWorker(needed uint32) {
