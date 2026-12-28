@@ -35,7 +35,7 @@ func renderSidebar(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act u
 			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Padding(0, 4).Children(func() {
 				ui.Text(c, act.Translate("Settings")).FontSize(styles.TextMD).FontWeight(600).TextColor(tok.ColorTextPrimary)
 				ui.Box(c).Grow(1)
-				ui.Text(c, "v"+st.Version).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted)
+				ui.Text(c, "v"+strings.TrimLeft(strings.TrimSpace(st.Version), "vV")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted)
 			})
 
 			// Account / Node Summary Groove
@@ -102,16 +102,7 @@ func renderSidebar(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act u
 					})
 					aiBadge := "MCP"
 					aiTone := styles.ToneAccent
-					mcpInstalled := 0
-					mcpHasIssue := false
-					for _, cl := range s.MCP.Clients {
-						if cl.MCPInstalled {
-							mcpInstalled++
-							if cl.ConfigIssue != "" {
-								mcpHasIssue = true
-							}
-						}
-					}
+					mcpInstalled, mcpHasIssue := uibridge.EffectiveMCPClientCount(s.MCP.Clients)
 					if mcpInstalled > 0 {
 						aiBadge = fmt.Sprintf("%d MCP", mcpInstalled)
 						if mcpHasIssue {

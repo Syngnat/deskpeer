@@ -19,29 +19,6 @@ func renderAIAgentPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState, 
 	renderAgentCLICard(c, tok, st.Settings, act, reduceMotion)
 }
 
-func splitN4MCPClients(clients []uibridge.MCPClientItem) (detected, undetected []uibridge.MCPClientItem) {
-	for _, cl := range clients {
-		if cl.MCPInstalled || cl.ManagedBy != "" || cl.ClientPresent {
-			detected = append(detected, cl)
-		} else {
-			undetected = append(undetected, cl)
-		}
-	}
-	return detected, undetected
-}
-
-func hasN4BulkInstallableMCPClient(detected []uibridge.MCPClientItem) bool {
-	for _, cl := range detected {
-		if cl.ManagedBy != "" {
-			continue
-		}
-		if cl.ClientPresent || cl.MCPInstalled {
-			return true
-		}
-	}
-	return false
-}
-
 func n4MCPConfigIssueLabel(act uibridge.Actions, issue string) string {
 	switch issue {
 	case "foreign_os_path":
@@ -71,7 +48,7 @@ func n4MCPConfigIssueDetail(act uibridge.Actions, issue, cmd string) string {
 func renderMCPSettingsCard(c *ui.Context, tok styles.Tokens, s uibridge.SettingsState, act uibridge.Actions, reduceMotion bool) {
 	m := s.MCP
 	mAct := act.Settings.MCP
-	detected, undetected := splitN4MCPClients(m.Clients)
+	magpieHub, standalone, undetected := splitN4MCPClients(m.Clients)
 
 	kit.Card(c, tok, 20, 22, 14, func() {
 		authLbl := act.Translate("Sign in required")
@@ -94,7 +71,7 @@ func renderMCPSettingsCard(c *ui.Context, tok styles.Tokens, s uibridge.Settings
 				kit.PrimaryButton(c, tok, act.Translate("Install All Detected"), kit.ButtonOpts{
 					Icon:         icons.Check,
 					Height:       30,
-					Disabled:     m.Busy || !hasN4BulkInstallableMCPClient(detected),
+					Disabled:     m.Busy || !hasN4BulkInstallableMCPClient(magpieHub, standalone),
 					ReduceMotion: reduceMotion,
 				}, mAct.InstallAllDetected)
 			},
@@ -142,7 +119,7 @@ func renderMCPSettingsCard(c *ui.Context, tok styles.Tokens, s uibridge.Settings
 
 		kit.Divider(c, tok)
 
-		if len(detected) == 0 {
+		if magpieHub == nil && len(standalone) == 0 {
 			kit.Banner(c, tok, icons.Info,
 				act.Translate("No supported AI clients detected on this device."),
 				act.Translate("No supported AI clients detected yet. Install a client and click Refresh, or copy the MCP config above."),
@@ -150,7 +127,15 @@ func renderMCPSettingsCard(c *ui.Context, tok styles.Tokens, s uibridge.Settings
 			)
 		} else {
 			ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
-				for _, cl := range detected {
+				if magpieHub != nil {
+					renderN4MagpieHubCard(c, tok, *magpieHub, m.ShowAllMagpieManaged, m.Busy, act, mAct, reduceMotion)
+				}
+				if magpieHub != nil && len(standalone) > 0 {
+					ui.Row(c).WidthPercent(100).Padding(4, 2, 0, 2).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, act.Translate("Other detected clients")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary)
+					})
+				}
+				for _, cl := range standalone {
 					renderMCPClientRow(c, tok, cl, m.Busy, act, mAct, reduceMotion)
 				}
 			})
@@ -240,17 +225,6 @@ func renderMCPClientRow(
 				}
 			})
 			switch {
-			case item.MCPInstalled && item.ManagedBy != "":
-				kit.KeycapButton(c, tok, act.Translate("Managed by Magpie"), kit.ButtonOpts{
-					Height:       28,
-					Disabled:     true,
-					ReduceMotion: reduceMotion,
-				}, nil)
-				kit.DangerButton(c, tok, act.Translate("Remove"), false, kit.ButtonOpts{
-					Height:       28,
-					Disabled:     busy,
-					ReduceMotion: reduceMotion,
-				}, func() { mAct.UninstallClient(item.ID) })
 			case item.MCPInstalled && item.ConfigIssue != "":
 				kit.PrimaryButton(c, tok, act.Translate("Repair"), kit.ButtonOpts{
 					Icon:         icons.Refresh,
@@ -258,6 +232,17 @@ func renderMCPClientRow(
 					Disabled:     busy,
 					ReduceMotion: reduceMotion,
 				}, func() { mAct.InstallClient(item.ID) })
+				kit.DangerButton(c, tok, act.Translate("Remove"), false, kit.ButtonOpts{
+					Height:       28,
+					Disabled:     busy,
+					ReduceMotion: reduceMotion,
+				}, func() { mAct.UninstallClient(item.ID) })
+			case item.MCPInstalled && item.ManagedBy != "":
+				kit.KeycapButton(c, tok, act.Translate("Managed by Magpie"), kit.ButtonOpts{
+					Height:       28,
+					Disabled:     true,
+					ReduceMotion: reduceMotion,
+				}, nil)
 				kit.DangerButton(c, tok, act.Translate("Remove"), false, kit.ButtonOpts{
 					Height:       28,
 					Disabled:     busy,

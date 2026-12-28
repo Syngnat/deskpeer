@@ -1093,3 +1093,102 @@ func TestAgentRemoteCodeDecoupledAndMidFlightRedetect(t *testing.T) {
 	}
 	t.Fatalf("mid-flight redetect dropped custom CLI; calls=%d agents=%+v", calls.Load(), a.buildBridgeAgentCLISettingsState().Agents)
 }
+
+func TestAgentFailureBadgeTranslationAndCodexAutoForkNotice(t *testing.T) {
+	setupSettingsTestLocale(t, "zh-Hans")
+	isolateThemeHooksForTest(t)
+
+	if got := tr("Failed"); got != "失败" {
+		t.Fatalf("tr(\"Failed\") = %q, want \"失败\" (must not say 检测失败)", got)
+	}
+	if got := tr("Check failed"); got != "检测失败" {
+		t.Fatalf("tr(\"Check failed\") = %q, want \"检测失败\"", got)
+	}
+
+	a, cs, drain, _, _ := newTestCockpitSession(t, "zh-Hans", appearanceLight)
+	cs.targetName = "WinHost"
+	catWire, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+		Type: protocol.AgentMsgCatalog,
+		Catalog: &protocol.AgentCatalog{
+			DefaultAgentID: "codex",
+			DefaultCwd:     `C:\repo`,
+			AllowedRoots:   []string{`C:\repo`},
+			Agents:         []protocol.AgentDescriptor{{ID: "codex", Name: "OpenAI Codex", Available: true, SupportsStream: true}},
+		},
+	})
+	cs.handleAgentMessage(catWire)
+	drain()
+
+	cs.agent.mu.Lock()
+	cs.agent.conversationID = "01a2ba58-57af-7903-a52d-766a2a0ad706"
+	cs.agent.mu.Unlock()
+	cs.setAgentDraft("还有别的问题吗")
+	cs.sendAgentPrompt()
+	drain()
+	cs.agent.mu.Lock()
+	runID := cs.agent.activeRunID
+	cs.agent.mu.Unlock()
+
+	const rawForkNotice = "Original Codex thread is busy in another app; forked with full history to continue."
+	for _, ev := range []protocol.AgentStreamEvent{
+		{Kind: protocol.AgentEventStatus, Status: rawForkNotice},
+		{Kind: protocol.AgentEventSessionInit, ConversationID: "01a2ba58-forked", Status: rawForkNotice},
+		{Kind: protocol.AgentEventTextDelta, Text: "已继续回答"},
+		{Kind: protocol.AgentEventTurnDone, ConversationID: "01a2ba58-forked", Status: rawForkNotice},
+	} {
+		evCopy := ev
+		wire, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+			Type:  protocol.AgentMsgEvent,
+			RunID: runID,
+			Event: &evCopy,
+		})
+		cs.handleAgentMessage(wire)
+	}
+	drain()
+
+	st := cs.agentSnapshot()
+	if st.ConversationID != "01a2ba58-forked" {
+		t.Fatalf("expected forked conversationID adopted, got %q", st.ConversationID)
+	}
+	if len(st.Messages) < 2 {
+		t.Fatalf("expected user + assistant messages, got %d", len(st.Messages))
+	}
+	last := st.Messages[len(st.Messages)-1]
+	wantZhNotice := "原 Codex 会话正被其他应用占用，已自动继承历史上下文分叉为新会话继续。"
+	if last.StatusText != wantZhNotice {
+		t.Fatalf("expected localized fork notice preserved after turn_done, got %q", last.StatusText)
+	}
+
+	// Render both 12T and N4 failure badge + localized fork notice end-to-end.
+	cs.setAgentDraft("触发报错")
+	cs.sendAgentPrompt()
+	drain()
+	cs.agent.mu.Lock()
+	errRunID := cs.agent.activeRunID
+	cs.agent.mu.Unlock()
+	errEv, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+		Type:  protocol.AgentMsgEvent,
+		RunID: errRunID,
+		Event: &protocol.AgentStreamEvent{Kind: protocol.AgentEventTurnDone, ExitCode: 1, Error: "simulated error"},
+	})
+	cs.handleAgentMessage(errEv)
+	drain()
+
+	for _, preset := range []string{"12t", PresetIDN4} {
+		a.accountPrefs.ThemePreset = preset
+		tt := ui.NewTester(func(c *ui.Context) {
+			drain()
+			if preset == PresetIDN4 {
+				a.renderN4SessionView(c)
+			} else {
+				a.sessionView(c)
+			}
+		}, 1220, 820)
+		if !tt.HasText("失败") || tt.HasText("检测失败") {
+			t.Fatalf("preset=%s: expected Agent error badge '失败' (never '检测失败'), texts=%v", preset, tt.Texts())
+		}
+		if !tt.HasText(wantZhNotice) {
+			t.Fatalf("preset=%s: expected rendered localized Codex auto-fork notice %q", preset, wantZhNotice)
+		}
+	}
+}

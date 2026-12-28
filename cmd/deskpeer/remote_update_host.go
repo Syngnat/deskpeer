@@ -195,7 +195,7 @@ func (a *app) executeRemoteHostUpdate(cmd hostsession.RemoteUpdateCommand) {
 		a.updates.signedManifest = manifest
 		a.updates.phase = updateReady
 		a.updates.busyPhase.Store(true)
-		a.availableUpdateVersion = "v" + targetVer
+		a.availableUpdateVersion = "v" + strings.TrimLeft(strings.TrimSpace(targetVer), "vV")
 	})
 
 	a.writeRemoteHostUpdateStatus(cmd.RequestID, protocol.RemoteUpdatePhaseRestarting, targetVer, 100, "")

@@ -42,9 +42,53 @@ var (
 )
 
 const (
-	createNoWindowFlag            = 0x08000000
-	procThreadAttributeHandleList = 0x00020002
+	createNoWindowFlag                 = 0x08000000
+	procThreadAttributeHandleList      = 0x00020002
+	jobObjectBasicAccountingInfoClass  = 1
+	windowsJobDrainTimeout             = 450 * time.Millisecond
+	windowsJobDrainPollInterval        = 15 * time.Millisecond
 )
+
+// winJobBasicAccountingInfo matches Win32 JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.
+type winJobBasicAccountingInfo struct {
+	TotalUserTime             int64
+	TotalKernelTime           int64
+	ThisPeriodTotalUserTime   int64
+	ThisPeriodTotalKernelTime int64
+	TotalPageFaultCount       uint32
+	TotalProcesses            uint32
+	ActiveProcesses           uint32
+	TotalTerminatedProcesses  uint32
+}
+
+// terminateAndDrainJob ensures all surviving child/grandchild processes inside
+// a Windows Job Object (such as codex.exe spawned under an npm node.exe shim)
+// are terminated and their OS handles (including Codex thread-writer locks) are
+// closed before Wait() returns.
+func terminateAndDrainJob(job windows.Handle) {
+	if job == 0 {
+		return
+	}
+	defer func() { _ = windows.CloseHandle(job) }()
+	_ = windows.TerminateJobObject(job, 1)
+	deadline := time.Now().Add(windowsJobDrainTimeout)
+	for {
+		var info winJobBasicAccountingInfo
+		if err := windows.QueryInformationJobObject(
+			job,
+			jobObjectBasicAccountingInfoClass,
+			uintptr(unsafe.Pointer(&info)),
+			uint32(unsafe.Sizeof(info)),
+			nil,
+		); err != nil || info.ActiveProcesses == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(windowsJobDrainPollInterval)
+	}
+}
 
 // AcquireActiveConsoleUserToken obtains a primary token for the currently
 // logged-in Windows interactive console user so LocalSystem services NEVER
@@ -247,7 +291,7 @@ func (p *windowsExecStreamProcess) reap() {
 		p.job = 0
 		p.mu.Unlock()
 		if job != 0 {
-			_ = windows.CloseHandle(job)
+			terminateAndDrainJob(job)
 		}
 		close(p.waitDone)
 	}()
@@ -280,14 +324,12 @@ func (p *windowsExecStreamProcess) Terminate() {
 			_ = p.stdin.Close()
 		}
 		p.mu.Lock()
-		job := p.job
-		p.job = 0
-		p.mu.Unlock()
-		if job != 0 {
-			_ = windows.TerminateJobObject(job, 1)
-			_ = windows.CloseHandle(job)
+		if p.job != 0 {
+			_ = windows.TerminateJobObject(p.job, 1)
+			p.mu.Unlock()
 			return
 		}
+		p.mu.Unlock()
 		if p.cmd != nil && p.cmd.Process != nil {
 			_ = p.cmd.Process.Kill()
 		}
@@ -535,7 +577,7 @@ func (p *windowsUserStreamProcess) reap() {
 			_ = windows.CloseHandle(proc)
 		}
 		if job != 0 {
-			_ = windows.CloseHandle(job)
+			terminateAndDrainJob(job)
 		}
 		close(p.waitDone)
 	}()

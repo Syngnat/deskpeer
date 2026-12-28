@@ -250,7 +250,7 @@ func (a *app) applyUpdateCheckWithManifest(release *mygo.Update, manifest *updat
 		a.updates.release = release
 		a.updates.signedManifest = manifest
 		a.updates.errorText = ""
-		a.availableUpdateVersion = "v" + strings.TrimPrefix(strings.TrimSpace(release.Version), "v")
+		a.availableUpdateVersion = "v" + strings.TrimLeft(strings.TrimSpace(release.Version), "vV")
 	}
 }
 

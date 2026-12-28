@@ -31,6 +31,7 @@ type CLICapabilities struct {
 	CodexBypassSandbox        bool `json:"codex_bypass_sandbox,omitempty"`
 	CodexImageFlag            bool `json:"codex_image_flag,omitempty"`
 	CodexAppServer            bool `json:"codex_app_server,omitempty"`
+	CodexExecFork             bool `json:"codex_exec_fork,omitempty"`
 	ClaudeAutoMode            bool `json:"claude_auto_mode,omitempty"`
 	ClaudeBypassPermissions   bool `json:"claude_bypass_permissions,omitempty"`
 	ClaudeSkipPermissions     bool `json:"claude_skip_permissions,omitempty"`
@@ -91,6 +92,7 @@ func ParseCLICapabilitiesFromHelp(kind, helpText string) CLICapabilities {
 		caps.CodexBypassSandbox = strings.Contains(helpText, "--dangerously-bypass-approvals-and-sandbox")
 		caps.CodexImageFlag = strings.Contains(helpText, "--image")
 		caps.CodexAppServer = strings.Contains(helpText, "app-server")
+		caps.CodexExecFork = hasCLIHelpSubcommand(helpText, "fork")
 	case KindClaude:
 		caps.ClaudeEffortFlag = strings.Contains(helpText, "--effort")
 		caps.ClaudeSkipPermissions = strings.Contains(helpText, "--dangerously-skip-permissions")
@@ -164,6 +166,26 @@ func ApplyCLICapabilities(agent *DetectedAgent, caps CLICapabilities) {
 			agent.DefaultMode = ModeAsk
 		}
 	}
+}
+
+func hasCLIHelpSubcommand(helpText, subcmd string) bool {
+	if strings.TrimSpace(helpText) == "" || strings.TrimSpace(subcmd) == "" {
+		return false
+	}
+	for _, rawLine := range strings.Split(helpText, "\n") {
+		trimmed := strings.TrimSpace(strings.TrimRight(rawLine, "\r"))
+		if trimmed == subcmd {
+			return true
+		}
+		if strings.HasPrefix(trimmed, subcmd+" ") || strings.HasPrefix(trimmed, subcmd+"\t") {
+			// Ensure line was indented (subcommand listing under Commands:),
+			// avoiding prose lines starting with the word.
+			if len(rawLine) > 0 && (rawLine[0] == ' ' || rawLine[0] == '\t') {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func helpArgsForKind(kind string) []string {

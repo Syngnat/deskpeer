@@ -97,11 +97,19 @@ type activeRunState struct {
 // Runner manages the mutually exclusive lifecycle of one active stream run OR
 // one active restricted Agent PTY inside a single remote Agent CLI session.
 type Runner struct {
-	startMu   sync.Mutex
-	mu        sync.Mutex
-	closed    bool
-	activeRun *activeRunState
-	ptySess   *terminal.Session
+	startMu          sync.Mutex
+	mu               sync.Mutex
+	closed           bool
+	activeRun        *activeRunState
+	ptySess          *terminal.Session
+	codexRetryDelays []time.Duration
+}
+
+func (r *Runner) effectiveCodexRetryDelays() []time.Duration {
+	if r != nil && r.codexRetryDelays != nil {
+		return r.codexRetryDelays
+	}
+	return defaultCodexThreadResumeRetryDelays
 }
 
 // NewRunner creates a Runner for one remote session.
@@ -141,7 +149,7 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 			return res, iErr
 		}
 	}
-	absBin, args, err := adapter.BuildStreamCmd(req.Agent, CommandRequest{
+	cmdReq := CommandRequest{
 		Cwd:             realCwd,
 		Prompt:          req.Prompt,
 		ConversationID:  req.ConversationID,
@@ -149,7 +157,8 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 		Model:           req.Model,
 		ReasoningEffort: req.ReasoningEffort,
 		Attachments:     req.Attachments,
-	})
+	}
+	absBin, args, err := adapter.BuildStreamCmd(req.Agent, cmdReq)
 	if err != nil {
 		return StreamRunResult{}, err
 	}
@@ -161,6 +170,9 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 		_ = ensureAgyConversationImportedForActiveUser(req.HomeDir, req.ConversationID)
 	}
 
+	// Acquire and hold a single parent activeRunState across the entire
+	// one-shot execution (including any Codex lock retries and auto-fork) so
+	// Cancel(), Close(), and OpenPTY() mutual exclusion remain atomic throughout.
 	runCtx, cancel := context.WithCancel(ctx)
 	runState := &activeRunState{
 		runID:  strings.TrimSpace(req.RunID),
@@ -205,19 +217,6 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 		cancel()
 		return StreamRunResult{}, err
 	}
-
-	proc, err := startStreamProcess(execBin, execArgs, realCwd, enrichedEnv())
-	if err != nil {
-		r.mu.Lock()
-		if r.activeRun == runState {
-			r.activeRun = nil
-		}
-		r.mu.Unlock()
-		close(runState.done)
-		r.startMu.Unlock()
-		cancel()
-		return StreamRunResult{}, err
-	}
 	r.startMu.Unlock()
 
 	defer func() {
@@ -230,14 +229,147 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 		close(runState.done)
 	}()
 
+	isCodexResume := strings.EqualFold(req.Agent.Kind, KindCodex) && strings.TrimSpace(req.ConversationID) != ""
+	attempt, err := r.runOneShotStreamAttempt(runCtx, req, realCwd, execBin, execArgs, req.ConversationID, "", isCodexResume, false)
+	if err != nil {
+		return StreamRunResult{}, err
+	}
+	if !attempt.retryableCodexLock {
+		return attempt.res, nil
+	}
+
+	// Transient retry for Codex thread writer lock (e.g. PTY -> Chat handoff or
+	// previous Windows process handle teardown).
+	for _, delay := range r.effectiveCodexRetryDelays() {
+		if !sleepWithContext(runCtx, delay) {
+			return r.emitOneShotCancelled(req, attempt.startedAt), nil
+		}
+		attempt, err = r.runOneShotStreamAttempt(runCtx, req, realCwd, execBin, execArgs, req.ConversationID, "", true, false)
+		if err != nil {
+			return StreamRunResult{}, err
+		}
+		if !attempt.retryableCodexLock {
+			return attempt.res, nil
+		}
+	}
+
+	// Thread is still locked by an external live writer (e.g. Codex Desktop in
+	// Windows system tray). Fork into a fresh thread preserving full history
+	// when `codex exec fork` is available. Defer the fork status notice until
+	// the forked process confirms a thread, and fall back to the friendly
+	// writer-conflict error if `codex exec fork` fails before producing output.
+	if !req.Agent.Capabilities.Probed || req.Agent.Capabilities.CodexExecFork {
+		if forkBin, forkArgs, fErr := buildCodexForkStreamCmd(req.Agent, cmdReq); fErr == nil {
+			if forkExecBin, forkExecArgs, lErr := resolveLaunchTarget(runtime.GOOS, forkBin, forkArgs, candidateSearchDirs()); lErr == nil {
+				forkAttempt, forkRunErr := r.runOneShotStreamAttempt(runCtx, req, realCwd, forkExecBin, forkExecArgs, "", codexAutoForkStatusNotice, false, true)
+				if forkRunErr == nil && !forkAttempt.failedBeforeOutput {
+					return forkAttempt.res, nil
+				}
+			}
+		}
+	}
+
+	// Unable to fork: surface a clear, actionable lock conflict error without
+	// echoing an unconfirmed ConversationID into history.
+	durMs := time.Since(attempt.startedAt).Milliseconds()
+	errMsg := formatCodexWriterConflictError(req.ConversationID, extractCodexWriterConflictReason(attempt.stderrStr))
+	if req.OnEvent != nil {
+		for _, ev := range []protocol.AgentStreamEvent{
+			{Kind: protocol.AgentEventError, Error: errMsg, ExitCode: attempt.res.ExitCode},
+			{Kind: protocol.AgentEventTurnDone, DurationMs: durMs, ExitCode: attempt.res.ExitCode, Error: errMsg},
+		} {
+			for _, chunk := range SplitStreamEvent(ev, safeEventChunkBytes) {
+				req.OnEvent(chunk)
+			}
+		}
+	}
+	return StreamRunResult{
+		ExitCode:   attempt.res.ExitCode,
+		DurationMs: durMs,
+	}, nil
+}
+
+type oneShotAttemptOutcome struct {
+	res                StreamRunResult
+	startedAt          time.Time
+	stderrStr          string
+	retryableCodexLock bool
+	failedBeforeOutput bool
+}
+
+func (r *Runner) emitOneShotCancelled(req StreamRunRequest, startedAt time.Time) StreamRunResult {
+	durMs := time.Since(startedAt).Milliseconds()
+	if req.OnEvent != nil {
+		for _, chunk := range SplitStreamEvent(protocol.AgentStreamEvent{
+			Kind:       protocol.AgentEventTurnDone,
+			Status:     "cancelled",
+			DurationMs: durMs,
+		}, safeEventChunkBytes) {
+			req.OnEvent(chunk)
+		}
+	}
+	return StreamRunResult{
+		Cancelled:  true,
+		DurationMs: durMs,
+	}
+}
+
+func (r *Runner) runOneShotStreamAttempt(
+	runCtx context.Context,
+	req StreamRunRequest,
+	realCwd string,
+	execBin string,
+	execArgs []string,
+	seedConvID string,
+	forkNotice string,
+	suppressCodexLockTerminal bool,
+	suppressEmptyFailureTerminal bool,
+) (oneShotAttemptOutcome, error) {
+	if err := runCtx.Err(); err != nil {
+		return oneShotAttemptOutcome{}, err
+	}
+
+	proc, err := startStreamProcess(execBin, execArgs, realCwd, enrichedEnv())
+	if err != nil {
+		return oneShotAttemptOutcome{}, err
+	}
+
 	startedAt := time.Now()
-	emit := func(ev protocol.AgentStreamEvent) {
+	emittedAny := false
+	forkNoticeEmitted := false
+	emitRaw := func(ev protocol.AgentStreamEvent) {
 		if req.OnEvent == nil {
 			return
 		}
 		for _, chunk := range SplitStreamEvent(ev, safeEventChunkBytes) {
 			req.OnEvent(chunk)
 		}
+	}
+	emit := func(ev protocol.AgentStreamEvent) {
+		if forkNotice != "" {
+			if ev.Kind == protocol.AgentEventSessionInit {
+				if !forkNoticeEmitted {
+					forkNoticeEmitted = true
+					emitRaw(protocol.AgentStreamEvent{
+						Kind:   protocol.AgentEventStatus,
+						Status: forkNotice,
+					})
+				}
+				if strings.TrimSpace(ev.Status) == "" {
+					ev.Status = forkNotice
+				}
+			} else if ev.Kind == protocol.AgentEventTurnDone && strings.TrimSpace(ev.Status) == "" && strings.TrimSpace(ev.Error) == "" && ev.ExitCode == 0 {
+				if !forkNoticeEmitted {
+					forkNoticeEmitted = true
+					emitRaw(protocol.AgentStreamEvent{
+						Kind:   protocol.AgentEventStatus,
+						Status: forkNotice,
+					})
+				}
+				ev.Status = forkNotice
+			}
+		}
+		emitRaw(ev)
 	}
 
 	stopTermWatch := make(chan struct{})
@@ -252,8 +384,8 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 	}()
 
 	parser := NewStreamParser(req.Agent.Kind)
-	if strings.TrimSpace(req.ConversationID) != "" {
-		parser.seedConversationID(req.ConversationID)
+	if strings.TrimSpace(seedConvID) != "" {
+		parser.seedConversationID(seedConvID)
 	}
 
 	var stderrBuf bytes.Buffer
@@ -294,6 +426,7 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 			defer closeStdout()
 			readStreamLines(stdout, maxStreamLineBytes, func(line string, truncated bool) {
 				for _, ev := range parser.ParseLineWithMeta(line, truncated) {
+					emittedAny = true
 					emit(ev)
 				}
 			})
@@ -335,6 +468,30 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 	if confirmedConvID {
 		convID = parser.ConversationID()
 	}
+	stderrStr := strings.TrimSpace(stderrBuf.String())
+
+	if suppressCodexLockTerminal && !cancelled && !parser.SawTurnDone() && !emittedAny && (exitCode != 0 || waitErr != nil) && isCodexThreadWriterConflict(stderrStr) {
+		return oneShotAttemptOutcome{
+			res: StreamRunResult{
+				ExitCode:   exitCode,
+				DurationMs: durMs,
+			},
+			startedAt:          startedAt,
+			stderrStr:          stderrStr,
+			retryableCodexLock: true,
+		}, nil
+	}
+	if suppressEmptyFailureTerminal && !cancelled && !parser.SawTurnDone() && !emittedAny && (exitCode != 0 || waitErr != nil) {
+		return oneShotAttemptOutcome{
+			res: StreamRunResult{
+				ExitCode:   exitCode,
+				DurationMs: durMs,
+			},
+			startedAt:          startedAt,
+			stderrStr:          stderrStr,
+			failedBeforeOutput: true,
+		}, nil
+	}
 
 	if !parser.SawTurnDone() {
 		if cancelled {
@@ -346,7 +503,6 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 				ExitCode:       exitCode,
 			})
 		} else if exitCode != 0 || waitErr != nil {
-			stderrStr := strings.TrimSpace(stderrBuf.String())
 			priorErr := parser.LastError()
 			errMsg := priorErr
 			if stderrStr != "" {
@@ -373,7 +529,7 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 				Error:          errMsg,
 			})
 		} else {
-			if stderrText := strings.TrimSpace(stderrBuf.String()); stderrText != "" {
+			if stderrText := strings.TrimSpace(stripBenignCodexStderrNoise(stderrStr)); stderrText != "" && forkNotice == "" {
 				emit(protocol.AgentStreamEvent{
 					Kind:   protocol.AgentEventStatus,
 					Status: truncateStderr(stderrText),
@@ -382,18 +538,23 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 			emit(protocol.AgentStreamEvent{
 				Kind:           protocol.AgentEventTurnDone,
 				ConversationID: convID,
+				Status:         forkNotice,
 				DurationMs:     durMs,
 				ExitCode:       0,
 			})
 		}
 	}
 
-	return StreamRunResult{
-		ConversationID:          convID,
-		ConfirmedConversationID: confirmedConvID,
-		ExitCode:                exitCode,
-		Cancelled:               cancelled,
-		DurationMs:              durMs,
+	return oneShotAttemptOutcome{
+		res: StreamRunResult{
+			ConversationID:          convID,
+			ConfirmedConversationID: confirmedConvID,
+			ExitCode:                exitCode,
+			Cancelled:               cancelled,
+			DurationMs:              durMs,
+		},
+		startedAt: startedAt,
+		stderrStr: stderrStr,
 	}, nil
 }
 
@@ -633,10 +794,50 @@ func readStreamLines(r io.Reader, maxLineBytes int, onLine func(string, bool)) {
 	}
 }
 
+func stripBenignCodexStderrNoise(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	lines := strings.Split(raw, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, rawLine := range lines {
+		line := strings.TrimRight(rawLine, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "Reading additional input from stdin. Close stdin to start the turn." ||
+			trimmed == "Reading prompt from stdin..." {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+func extractCodexWriterConflictReason(raw string) string {
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "Error:") && isCodexThreadWriterConflict(line) {
+			return strings.TrimSpace(strings.TrimPrefix(line, "Error:"))
+		}
+	}
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if isCodexThreadWriterConflict(line) {
+			return line
+		}
+	}
+	return ""
+}
+
 func formatStderrFailure(stderr string, exitCode int, waitErr error) string {
-	cleaned := stripANSISequences(stderr)
+	cleaned := stripBenignCodexStderrNoise(stripANSISequences(stderr))
 	if agyMsg := parseAgyErrorLine(cleaned); agyMsg != "" {
 		return agyMsg
+	}
+	if isCodexThreadWriterConflict(cleaned) {
+		return formatCodexWriterConflictError("", extractCodexWriterConflictReason(cleaned))
 	}
 	trimmed := truncateStderr(cleaned)
 	if trimmed != "" {

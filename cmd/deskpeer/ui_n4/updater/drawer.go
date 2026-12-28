@@ -12,6 +12,14 @@ import (
 	"syngnat.top/deskpeer/internal/ui/desktop/styles"
 )
 
+func formatDrawerVersionTag(raw string) string {
+	trimmed := strings.TrimLeft(strings.TrimSpace(raw), "vV")
+	if trimmed == "" {
+		return ""
+	}
+	return "v" + trimmed
+}
+
 // RenderDrawer draws D10: right-side N4 ceramic software update drawer covering all 4+ states.
 func RenderDrawer(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, act uibridge.Actions, reduceMotion bool) {
 	if !st.Open {
@@ -21,7 +29,7 @@ func RenderDrawer(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, act
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Text(c, act.Translate("Software updates")).FontSize(styles.TextLG).FontWeight(700).TextColor(tok.ColorTextPrimary)
-				ui.Text(c, fmt.Sprintf("%s v%s", act.Translate("Current version"), st.CurrentVersion)).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
+				ui.Text(c, fmt.Sprintf("%s %s", act.Translate("Current version"), formatDrawerVersionTag(st.CurrentVersion))).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
 			})
 			kit.IconKeycap(c, tok, icons.Close, act.Translate("Close"), 30, true, false, reduceMotion, act.Update.Close)
 		})
@@ -48,14 +56,14 @@ func renderPhaseBody(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState, 
 		})
 
 	case uibridge.UpdatePhaseAvailable:
-		kit.StatusPill(c, tok, fmt.Sprintf("v%s %s", st.AvailableVersion, act.Translate("Available")), styles.ToneSuccess, true)
+		kit.StatusPill(c, tok, fmt.Sprintf("%s %s", formatDrawerVersionTag(st.AvailableVersion), act.Translate("Available")), styles.ToneSuccess, true)
 		renderNotesBox(c, tok, st, act, reduceMotion, act.Translate("A signed update package is ready to download."))
 
 	case uibridge.UpdatePhaseDownloading:
 		pct := int(st.Progress * 100)
 		kit.StatusPill(c, tok, fmt.Sprintf("%s %d%%", act.Translate("Downloading"), pct), styles.ToneAccent, true)
 		kit.Groove(c, tok, 14, 14, 10, styles.RadiusMD, func() {
-			ui.Text(c, fmt.Sprintf("%s v%s", act.Translate("Downloading update"), st.AvailableVersion)).
+			ui.Text(c, fmt.Sprintf("%s %s", act.Translate("Downloading update"), formatDrawerVersionTag(st.AvailableVersion))).
 				FontSize(styles.TextBase).FontWeight(700).TextColor(tok.ColorTextPrimary)
 			kit.ProgressBar(c, tok, st.Progress, styles.ToneNeutral)
 			if st.ProgressDetail != "" {
