@@ -122,7 +122,13 @@ func (cs *controllerSession) startUploadPathsToRemote(paths []string, remoteDir 
 	}
 
 	go func() {
-		items, totalBytes, err := filetransfer.CollectTransferItems(paths)
+		maxFileLimit := filetransfer.MaxFileSize
+		maxBatchLimit := filetransfer.MaxFolderTransferBytes
+		if !cs.peerHasFSCap(filetransfer.FSCapLargeFiles) {
+			maxFileLimit = filetransfer.LegacyMaxFileSize
+			maxBatchLimit = filetransfer.LegacyMaxFolderTransferBytes
+		}
+		items, totalBytes, err := filetransfer.CollectTransferItemsWithLimits(nil, paths, maxFileLimit, maxBatchLimit)
 		if err != nil {
 			msg := localizeFileTransferError(err)
 			if !cs.isFileManagerOpen() {
@@ -271,16 +277,17 @@ func (cs *controllerSession) startDownloadRemoteEntries(selected []filetransfer.
 
 	taskID := protocol.NewID()
 	task := &fileTransferTask{
-		id:        taskID,
-		direction: "download",
-		name:      displayName,
-		targetDir: localDir,
-		localPath: localDir,
-		status:    "active",
-		detail:    tr("Requesting download from remote device…"),
-		tone:      badgeAccent,
-		cancelCh:  make(chan struct{}),
-		destDir:   localDir,
+		id:          taskID,
+		direction:   "download",
+		name:        displayName,
+		targetDir:   localDir,
+		localPath:   localDir,
+		status:      "active",
+		detail:      tr("Requesting download from remote device…"),
+		tone:        badgeAccent,
+		cancelCh:    make(chan struct{}),
+		remotePaths: append([]string(nil), paths...),
+		destDir:     localDir,
 	}
 
 	fm.mu.Lock()

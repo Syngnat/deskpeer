@@ -309,10 +309,13 @@ type liveSession struct {
 	pfMux                *portforward.Mux
 	fsMu                 sync.Mutex
 	fsClosed             bool
+	fsRemoteCaps         []string
 	fsMutOps             []filetransfer.FSMessage
 	fsMutRunning         bool
 	fsReadSem            chan struct{}
 	fsSendMu             sync.Mutex
+	fsResumeMu           sync.Mutex
+	fsResumeWaiters      map[string]chan filetransfer.FSMessage
 	fsDownloadMu         sync.Mutex
 	fsDownloadSeq        uint64
 	fsDownloadCancels    map[string]fsDownloadHandle
@@ -1905,6 +1908,10 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		dc.OnOpen(func() { s.filesReady.Store(true) })
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 			s.handleFile(msg.Data)
+		})
+		dc.OnClose(func() {
+			s.filesReady.Store(false)
+			go s.flushFileReceiverOnDisconnect()
 		})
 	case protocol.DataChannelFS:
 		s.attachFSChannel(dc)

@@ -1,0 +1,280 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+
+	"syngnat.top/deskpeer/internal/filetransfer"
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
+func TestControllerResumeQuerySecurityBoundaryAndMultiTaskResumeAll(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	isolateThemeHooksForTest(t)
+
+	a, _ := makeTestAppWithUpdateQueue(t, appearanceLight)
+	approvedDir := t.TempDir()
+	evilDir := t.TempDir()
+
+	// Seed a real resumable partial inside evilDir so if handleFSResumeQuery ever
+	// trusted req.DestDir, it would leak evilDir's offset!
+	payload := bytes.Repeat([]byte("BOUNDARY-CHECK-0123456789\n"), 6000)
+	srcFile := filepath.Join(t.TempDir(), "secret.bin")
+	if err := os.WriteFile(srcFile, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fp, size, err := filetransfer.FastFingerprintFile(srcFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	evilProbe, err := filetransfer.ProbeResume(evilDir, "secret.bin", "secret.bin", size, fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rxEvil, err := filetransfer.NewReceiver(evilDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mEvil, _ := filetransfer.EncodeManifest(filetransfer.Manifest{
+		ID:          "11111111111111111111111111111111",
+		Name:        "secret.bin",
+		Size:        size,
+		RelPath:     "secret.bin",
+		ResumeKey:   evilProbe.ResumeKey,
+		Fingerprint: fp,
+	})
+	if _, err := rxEvil.Handle(mEvil); err != nil {
+		t.Fatal(err)
+	}
+	cEvil, _ := filetransfer.EncodeChunk("11111111111111111111111111111111", 0, payload[:filetransfer.ChunkSize])
+	if _, err := rxEvil.Handle(cEvil); err != nil {
+		t.Fatal(err)
+	}
+	_ = rxEvil.Close()
+
+	// Set up in-memory WebRTC FS channel pair to capture controller's outbound FS messages.
+	pcCtrl, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcCtrl.Close()
+	pcPeer, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcPeer.Close()
+
+	sentFS := make(chan filetransfer.FSMessage, 32)
+	pcPeer.OnDataChannel(func(dc *webrtc.DataChannel) {
+		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+			if m, derr := filetransfer.DecodeFSMessage(msg.Data); derr == nil {
+				sentFS <- m
+			}
+		})
+	})
+	dcFS, err := pcCtrl.CreateDataChannel(protocol.DataChannelFS, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dcFiles, err := pcCtrl.CreateDataChannel(protocol.DataChannelFiles, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dcOpen := make(chan struct{})
+	dcFS.OnOpen(func() { close(dcOpen) })
+	dcFilesOpen := make(chan struct{})
+	dcFiles.OnOpen(func() { close(dcFilesOpen) })
+
+	offer, _ := pcCtrl.CreateOffer(nil)
+	_ = pcCtrl.SetLocalDescription(offer)
+	<-webrtc.GatheringCompletePromise(pcCtrl)
+	_ = pcPeer.SetRemoteDescription(*pcCtrl.LocalDescription())
+	answer, _ := pcPeer.CreateAnswer(nil)
+	_ = pcPeer.SetLocalDescription(answer)
+	<-webrtc.GatheringCompletePromise(pcPeer)
+	_ = pcCtrl.SetRemoteDescription(*pcPeer.LocalDescription())
+	<-dcOpen
+	<-dcFilesOpen
+
+	cs := &controllerSession{
+		app:                    a,
+		targetName:             "RemotePC",
+		permissions:            protocol.FilesOnlyPermissions(),
+		term:                   newSessionTerminalStateForKind(protocol.SessionKindFiles, ""),
+		heldKeys:               make(map[heldKey]bool),
+		suppressedShortcutKeys: make(map[uint32]bool),
+		done:                   make(chan struct{}),
+		filesReady:             true,
+	}
+	cs.channels.FS = dcFS
+	cs.channels.Files = dcFiles
+	cs.filesReadyAtomic.Store(true)
+	fm := cs.ensureFileManager()
+	fm.fsReady.Store(true)
+
+	// 1. Unauthorized transfer_id must be rejected even if DestDir points to a valid directory.
+	cs.handleFSResumeQuery(filetransfer.FSMessage{
+		Type:        filetransfer.FSMsgResumeQuery,
+		RequestID:   "rq-unauth",
+		TransferID:  "dl-unauth",
+		Name:        "secret.bin",
+		RelPath:     "secret.bin",
+		DestDir:     evilDir,
+		FileSize:    size,
+		Fingerprint: fp,
+	})
+	select {
+	case ack := <-sentFS:
+		if ack.Type != filetransfer.FSMsgResumeAck || ack.RequestID != "rq-unauth" || ack.OK {
+			t.Fatalf("expected unauthorized resume_ack ok=false, got %+v", ack)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for unauthorized resume_ack")
+	}
+
+	// 2. Authorized transfer_id MUST ignore remote DestDir=evilDir and probe approvedDir (offset 0).
+	fm.mu.Lock()
+	fm.approvedDownloadDirs["dl-ok"] = approvedDir
+	fm.mu.Unlock()
+	cs.handleFSResumeQuery(filetransfer.FSMessage{
+		Type:        filetransfer.FSMsgResumeQuery,
+		RequestID:   "rq-ok",
+		TransferID:  "dl-ok",
+		Name:        "secret.bin",
+		RelPath:     "secret.bin",
+		DestDir:     evilDir,
+		FileSize:    size,
+		Fingerprint: fp,
+	})
+	select {
+	case ack := <-sentFS:
+		if !ack.OK || ack.ResumeOffset != 0 || ack.ResumeKey == evilProbe.ResumeKey {
+			t.Fatalf("controller leaked evilDir instead of probing approvedDir: %+v", ack)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for authorized resume_ack")
+	}
+
+	// 3. Disconnect preserves resumable partial and marks multiple upload/download tasks resumable;
+	// explicit cancel deletes partial and marks non-resumable.
+	rxCtrl, err := filetransfer.NewReceiver(approvedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rxCtrl.SetDestResolver(cs.resolveControllerDownloadDir)
+	cs.fileMu.Lock()
+	cs.fileRx = rxCtrl
+	cs.fileMu.Unlock()
+
+	okProbe, _ := filetransfer.ProbeResume(approvedDir, "secret.bin", "secret.bin", size, fp)
+	mOk, _ := filetransfer.EncodeManifest(filetransfer.Manifest{
+		ID:          "22222222222222222222222222222222",
+		Name:        "secret.bin",
+		Size:        size,
+		RelPath:     "secret.bin",
+		TransferID:  "dl-ok",
+		ResumeKey:   okProbe.ResumeKey,
+		Fingerprint: fp,
+	})
+	if _, err := rxCtrl.Handle(mOk); err != nil {
+		t.Fatal(err)
+	}
+	cOk, _ := filetransfer.EncodeChunk("22222222222222222222222222222222", 0, payload[:filetransfer.ChunkSize])
+	if _, err := rxCtrl.Handle(cOk); err != nil {
+		t.Fatal(err)
+	}
+
+	dlTask := &fileTransferTask{
+		id:          "dl-ok",
+		direction:   "download",
+		name:        "secret.bin",
+		targetDir:   approvedDir,
+		localPath:   approvedDir,
+		status:      "active",
+		totalBytes:  size,
+		cancelCh:    make(chan struct{}),
+		remotePaths: []string{"/remote/secret.bin"},
+		destDir:     approvedDir,
+	}
+	upTask := &fileTransferTask{
+		id:         "up-ok",
+		direction:  "upload",
+		name:       "secret.bin",
+		targetDir:  "/remote",
+		status:     "queued",
+		totalBytes: size,
+		cancelCh:   make(chan struct{}),
+		items:      []filetransfer.TransferItem{{LocalPath: srcFile, RelPath: "secret.bin", Size: size}},
+		destDir:    "/remote",
+	}
+	fm.mu.Lock()
+	fm.tasks = []*fileTransferTask{dlTask, upTask}
+	fm.tasksByID[dlTask.id] = dlTask
+	fm.tasksByID[upTask.id] = upTask
+	fm.mu.Unlock()
+
+	cs.handleFilesChannelClosed()
+
+	// Partial file in approvedDir MUST survive disconnect!
+	afterDisconnectProbe, err := filetransfer.ProbeResume(approvedDir, "secret.bin", "secret.bin", size, fp)
+	if err != nil || afterDisconnectProbe.ResumeOffset != filetransfer.ChunkSize {
+		t.Fatalf("expected partial preserved at %d after disconnect, got %+v err=%v", filetransfer.ChunkSize, afterDisconnectProbe, err)
+	}
+	fm.mu.Lock()
+	if !dlTask.resumable || !upTask.resumable || dlTask.status != "failed" || upTask.status != "failed" {
+		fm.mu.Unlock()
+		t.Fatalf("expected both tasks failed+resumable after disconnect: dl=%+v up=%+v", dlTask, upTask)
+	}
+	fm.mu.Unlock()
+
+	// While disconnected, resumeAllFileTasks() must safely no-op.
+	if whileClosed := cs.resumeAllFileTasks(); whileClosed != 0 {
+		t.Fatalf("resumeAllFileTasks() while disconnected = %d, want 0", whileClosed)
+	}
+
+	// 4. Reconnect + one-click resumeAllFileTasks() resumes both download & upload tasks!
+	cs.mu.Lock()
+	cs.filesReady = true
+	cs.mu.Unlock()
+	cs.filesReadyAtomic.Store(true)
+	resumed := cs.resumeAllFileTasks()
+	if resumed != 2 {
+		t.Fatalf("resumeAllFileTasks() = %d, want 2", resumed)
+	}
+	// Download task re-issued FSMsgDownload and restored approvedDownloadDirs.
+	select {
+	case msg := <-sentFS:
+		if msg.Type != filetransfer.FSMsgDownload || msg.TransferID != "dl-ok" || len(msg.Paths) != 1 || msg.Paths[0] != "/remote/secret.bin" {
+			t.Fatalf("unexpected resumed download FS message: %+v", msg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for resumed download FS request")
+	}
+	fm.mu.Lock()
+	if fm.approvedDownloadDirs["dl-ok"] != approvedDir {
+		fm.mu.Unlock()
+		t.Fatalf("approvedDownloadDirs not restored on download resume")
+	}
+	fm.mu.Unlock()
+
+	// Calling resumeAllFileTasks() again while active/queued is idempotent (0 resumed).
+	if again := cs.resumeAllFileTasks(); again != 0 {
+		t.Fatalf("second resumeAllFileTasks() = %d, want 0", again)
+	}
+
+	// Explicit cancelFileTask marks non-resumable.
+	cs.cancelFileTask("dl-ok")
+	fm.mu.Lock()
+	if dlTask.status != "canceled" || dlTask.resumable {
+		fm.mu.Unlock()
+		t.Fatalf("explicit cancel must clear resumable: status=%q resumable=%v", dlTask.status, dlTask.resumable)
+	}
+	fm.mu.Unlock()
+	close(cs.done)
+}

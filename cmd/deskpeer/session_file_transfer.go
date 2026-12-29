@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"syngnat.top/deskpeer/internal/filetransfer"
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
@@ -272,6 +274,12 @@ func formatTransferProgress(sent, total int64) string {
 func localizeFileTransferError(err error) string {
 	if err == nil {
 		return ""
+	}
+	if errors.Is(err, filetransfer.ErrInsufficientDiskSpace) {
+		return tr("Insufficient disk space for file transfer.")
+	}
+	if errors.Is(err, filetransfer.ErrResumeConflict) {
+		return tr("Another transfer for this file is already active.")
 	}
 	msg := strings.TrimSpace(err.Error())
 	switch msg {
