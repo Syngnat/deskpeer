@@ -34,8 +34,8 @@ android {
         applicationId = "top.syngnat.deskpeer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 167
-        versionName = "0.1.67"
+        versionCode = 168
+        versionName = "0.1.68"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://43.139.148.5\"")

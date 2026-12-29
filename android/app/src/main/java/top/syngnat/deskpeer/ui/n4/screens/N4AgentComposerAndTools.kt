@@ -207,7 +207,6 @@ internal fun N4AgentComposerBar(
     onPeekHostSnapshot: () -> Unit,
     onAttachHostSnapshot: () -> Unit,
     onDismissHostSnapshot: () -> Unit,
-    onVoiceUnavailable: (String) -> Unit,
     onSelectMode: (String) -> Unit,
     onToggleWorktree: (Boolean) -> Unit,
     isRunning: Boolean,
@@ -348,41 +347,25 @@ internal fun N4AgentComposerBar(
                         onToggle = { onToggleWorktree(!agentState.useWorktree) },
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                val actionColor = if (isRunning) n4.stageDanger else n4.stageAccent
+                val actionEnabled = isRunning || (canSend && (prompt.isNotBlank() || hasReadyAttachments))
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (actionEnabled) actionColor else n4.stageRaised, CircleShape)
+                        .clickable(enabled = actionEnabled, role = Role.Button) {
+                            if (isRunning) onStop() else onSend()
+                        }
+                        .semantics { contentDescription = sendDesc },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    N4AgentVoiceInputButton(
-                        enabled = !isRunning,
-                        onTranscribed = { spoken ->
-                            val sep = if (prompt.isNotBlank() && !prompt.endsWith(' ')) " " else ""
-                            onPromptChange(prompt + sep + spoken)
-                        },
-                        onUnavailable = { msg ->
-                            runCatching { focusRequester.requestFocus() }
-                            onVoiceUnavailable(msg)
-                        },
+                    Icon(
+                        imageVector = if (isRunning) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.Send,
+                        contentDescription = null,
+                        tint = if (actionEnabled) n4.stageAccentText else n4.stageMuted,
+                        modifier = Modifier.size(18.dp),
                     )
-                    val actionColor = if (isRunning) n4.stageDanger else n4.stageAccent
-                    val actionEnabled = isRunning || (canSend && (prompt.isNotBlank() || hasReadyAttachments))
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(if (actionEnabled) actionColor else n4.stageRaised, CircleShape)
-                            .clickable(enabled = actionEnabled, role = Role.Button) {
-                                if (isRunning) onStop() else onSend()
-                            }
-                            .semantics { contentDescription = sendDesc },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (isRunning) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.Send,
-                            contentDescription = null,
-                            tint = if (actionEnabled) n4.stageAccentText else n4.stageMuted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
                 }
             }
         }

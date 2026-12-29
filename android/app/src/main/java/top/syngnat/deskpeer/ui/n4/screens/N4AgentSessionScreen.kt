@@ -345,7 +345,6 @@ fun N4AgentSessionScreen(
                         viewModel.attachAgentHostSnapshot()
                     },
                     onDismissHostSnapshot = viewModel::clearAgentPendingHostSnapshot,
-                    onVoiceUnavailable = { msg -> viewModel.showNotice(msg) },
                     onSelectMode = viewModel::selectAgentMode,
                     onToggleWorktree = viewModel::setAgentUseWorktree,
                     isRunning = agentState.isRunning,
