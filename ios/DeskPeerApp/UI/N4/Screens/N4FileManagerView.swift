@@ -1,7 +1,7 @@
 import DeskPeerCore
+import PhotosUI
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 struct N4FileManagerView: View {
     let presentation: N4FileManagerPresentation
@@ -19,6 +19,7 @@ struct N4FileManagerView: View {
     @State private var activeNarrowTab: FilePaneSide = .remote
     @State private var showFileImporter = false
     @State private var importAutoUpload = false
+    @State private var photoPickerItems: [PhotosPickerItem] = []
     @State private var activeSheet: FileManagerSheet?
     @State private var deletePrompt: N4FileManagerDeletePrompt?
 
@@ -63,17 +64,12 @@ struct N4FileManagerView: View {
                 engine.setBackgrounded(phase != .active)
             }
         }
-        .background(
-            Color.clear
-                .fileImporter(
-                    isPresented: $showFileImporter,
-                    allowedContentTypes: [.item],
-                    allowsMultipleSelection: true
-                ) { result in
-                    if case .success(let urls) = result {
-                        fileStore.importLocalFiles(urls: urls, autoUpload: importAutoUpload)
-                    }
-                }
+        .fileManagerImportPickers(
+            showFileImporter: $showFileImporter,
+            importAutoUpload: importAutoUpload,
+            photoPickerItems: $photoPickerItems,
+            transferEnabled: fileStore.state.fsReady && fileStore.state.filesChannelReady && snapshot.permissions.files,
+            fileStore: fileStore
         )
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
@@ -303,6 +299,7 @@ struct N4FileManagerView: View {
                 importAutoUpload = false
                 showFileImporter = true
             },
+            photoPickerItems: $photoPickerItems,
             onCreateFolder: {
                 activeSheet = .name(N4FileManagerNamePrompt(
                     action: .createLocalDir,

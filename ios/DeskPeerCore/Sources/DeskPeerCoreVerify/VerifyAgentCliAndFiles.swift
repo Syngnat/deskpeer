@@ -528,6 +528,21 @@ extension DeskPeerCoreVerify {
             rqState.markResuming(transferId: "job-r1")
             expect(!rqState.hasResumableJobs && rqState.jobs[0].status == .queued && rqState.jobs[0].error == nil, "markResuming transitions job back to queued cleanly")
 
+            // Media import filename normalization (preserves existing ext, appends fallback ext, sanitizes invalid names)
+            expect(
+                FileTransferSafety.normalizedMediaImportName(rawName: "IMG_1024.HEIC", fallbackPrefix: "photo", fallbackExtension: "jpg") == "IMG_1024.HEIC",
+                "normalizedMediaImportName preserves existing extension"
+            )
+            expect(
+                FileTransferSafety.normalizedMediaImportName(rawName: "clip_4k", fallbackPrefix: "video", fallbackExtension: ".MOV") == "clip_4k.mov",
+                "normalizedMediaImportName appends lowercase fallback extension"
+            )
+            let fallbackMedia = FileTransferSafety.normalizedMediaImportName(rawName: "../bad", fallbackPrefix: "photo", fallbackExtension: "jpg")
+            expect(
+                fallbackMedia.hasPrefix("photo-") && fallbackMedia.hasSuffix(".jpg") && !fallbackMedia.contains("/"),
+                "normalizedMediaImportName rejects traversal with safe fallback"
+            )
+
             // Chunked list reassembly (out-of-order + interleaved request IDs)
             var assembler = FSListAssembler()
             let e0 = FSEntry(name: "a.txt", path: "/a.txt", isDir: false, size: 1, modTime: 1)

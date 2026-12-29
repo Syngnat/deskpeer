@@ -1,5 +1,6 @@
 import DeskPeerCore
 import Foundation
+import PhotosUI
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -362,6 +363,7 @@ final class SessionFileManagerStore: ObservableObject {
     func renameLocal(path: String, newName: String) { engine?.renameLocal(path: path, newName: newName) }
     func deleteLocal(paths: [String]) { engine?.deleteLocal(paths: paths) }
     func importLocalFiles(urls: [URL], autoUpload: Bool = false) { engine?.importLocalFiles(urls: urls, autoUpload: autoUpload) }
+    func importPhotoPickerItems(_ items: [PhotosPickerItem], autoUpload: Bool = true) { engine?.importPhotoPickerItems(items, autoUpload: autoUpload) }
     func uploadSelectedLocal() { engine?.uploadSelectedLocal() }
 
     func listRemoteDir(_ path: String) { engine?.listRemoteDir(path) }

@@ -717,6 +717,32 @@ public enum FileTransferSafety {
         }
         return directory.appendingPathComponent("\(stem)-\(Wire.newId().prefix(8))\(ext.isEmpty ? "" : ".\(ext)")")
     }
+
+    public static func normalizedMediaImportName(
+        rawName: String,
+        fallbackPrefix: String = "media",
+        fallbackExtension: String = ""
+    ) -> String {
+        let cleanPrefix = safeName(fallbackPrefix) ?? "media"
+        let cleanExt = fallbackExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        let validExt = (!cleanExt.isEmpty && cleanExt.count <= 8 && cleanExt.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) })
+            ? cleanExt
+            : ""
+        let extSuffix = validExt.isEmpty ? "" : ".\(validExt)"
+
+        guard let cleaned = safeName(rawName) else {
+            return "\(cleanPrefix)-\(Wire.newId().prefix(8))\(extSuffix)"
+        }
+        if let dotIdx = cleaned.lastIndex(of: "."),
+           dotIdx > cleaned.startIndex,
+           cleaned.index(after: dotIdx) < cleaned.endIndex {
+            return cleaned
+        }
+        return "\(cleaned)\(extSuffix)"
+    }
 }
 
 // MARK: - Breadcrumbs & Formatting Helpers

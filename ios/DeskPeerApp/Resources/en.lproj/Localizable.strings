@@ -553,6 +553,7 @@
 "图片" = "Pictures";
 "大小" = "Size";
 "导入文件" = "Import";
+"相册" = "Photos";
 "导入文件失败，请确认文件可读。" = "Failed to import files. Make sure the files are readable.";
 "对端已同意，正在建立文件传输安全通道…" = "Accepted by remote peer. Setting up secure file transfer channel…";
 "已加入上传队列（%ld 个文件）" = "Queued for upload (%ld files)";

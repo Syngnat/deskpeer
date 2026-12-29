@@ -1,4 +1,5 @@
 import DeskPeerCore
+import PhotosUI
 import SwiftUI
 
 enum FilePaneSide {
@@ -26,6 +27,7 @@ struct N4FileManagerPane: View {
     let onOpenDirectory: (FSEntry) -> Void
     let onPrimaryTransfer: () -> Void
     let onImportLocal: (() -> Void)?
+    var photoPickerItems: Binding<[PhotosPickerItem]>? = nil
     let onCreateFolder: () -> Void
     let onRenameSingle: (FSEntry) -> Void
     let onDeleteSelected: ([String]) -> Void
@@ -103,6 +105,17 @@ struct N4FileManagerPane: View {
             HStack(spacing: 6) {
                 if side == .local {
                     N4FileManagerToolButton(title: L10n.t("上传 →"), icon: "arrow.up.circle.fill", accent: true, disabled: !transferEnabled, action: onPrimaryTransfer)
+                    if let photoPickerItems {
+                        PhotosPicker(
+                            selection: photoPickerItems,
+                            maxSelectionCount: PhotoLibraryFileImporter.maxSelectionCount,
+                            matching: .any(of: [.images, .videos])
+                        ) {
+                            N4FileManagerToolLabel(title: L10n.t("相册"), icon: "photo.on.rectangle", disabled: !transferEnabled)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!transferEnabled)
+                    }
                     if let onImportLocal {
                         N4FileManagerToolButton(title: L10n.t("导入文件"), icon: "square.and.arrow.down", action: onImportLocal)
                     }

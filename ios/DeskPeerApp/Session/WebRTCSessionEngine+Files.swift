@@ -1632,28 +1632,40 @@ extension WebRTCSessionEngine {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self, !self.isClosed() else { return }
                 let result = LocalSandboxFS.importExternalURLs(urls, into: targetLocalDir)
-                let importedPaths = result.importedPaths
-                let firstErr = result.firstErrorMessage
-                if !importedPaths.isEmpty {
-                    self.loadLocalDir(targetLocalDir)
-                    if autoUpload {
-                        self.uploadLocalPaths(importedPaths)
-                        if let firstErr {
-                            self.updateState { $0.fileManagerState.bannerError = firstErr }
-                        }
-                    } else {
-                        let notice = String(format: FileManagerErrorText.importedNoticeFormat, importedPaths.count)
-                        self.updateState {
-                            $0.fileManagerState.local.selectedPaths = Set(importedPaths)
-                            $0.fileManagerState.bannerNotice = notice
-                            $0.fileManagerState.bannerError = firstErr
-                        }
-                    }
-                } else {
-                    self.updateState {
-                        $0.fileManagerState.bannerError = firstErr ?? FileManagerErrorText.localImportFailed
-                    }
+                self.applyImportedLocalPaths(
+                    result.importedPaths,
+                    in: targetLocalDir,
+                    firstErrorMessage: result.firstErrorMessage,
+                    autoUpload: autoUpload
+                )
+            }
+        }
+    }
+
+    internal func applyImportedLocalPaths(
+        _ importedPaths: [String],
+        in targetLocalDir: String,
+        firstErrorMessage: String?,
+        autoUpload: Bool
+    ) {
+        if !importedPaths.isEmpty {
+            self.loadLocalDir(targetLocalDir)
+            if autoUpload {
+                self.uploadLocalPaths(importedPaths)
+                if let firstErrorMessage {
+                    self.updateState { $0.fileManagerState.bannerError = firstErrorMessage }
                 }
+            } else {
+                let notice = String(format: FileManagerErrorText.importedNoticeFormat, importedPaths.count)
+                self.updateState {
+                    $0.fileManagerState.local.selectedPaths = Set(importedPaths)
+                    $0.fileManagerState.bannerNotice = notice
+                    $0.fileManagerState.bannerError = firstErrorMessage
+                }
+            }
+        } else {
+            self.updateState {
+                $0.fileManagerState.bannerError = firstErrorMessage ?? FileManagerErrorText.localImportFailed
             }
         }
     }

@@ -1,4 +1,5 @@
 import DeskPeerCore
+import PhotosUI
 import SwiftUI
 
 struct ClassicFileManagerTopBar: View {
@@ -90,6 +91,7 @@ struct ClassicFileManagerPane: View {
     let onOpenDirectory: (FSEntry) -> Void
     let onPrimaryTransfer: () -> Void
     let onImportLocal: (() -> Void)?
+    var photoPickerItems: Binding<[PhotosPickerItem]>? = nil
     let onCreateFolder: () -> Void
     let onRenameSingle: (FSEntry) -> Void
     let onDeleteSelected: ([String]) -> Void
@@ -150,6 +152,17 @@ struct ClassicFileManagerPane: View {
                 HStack(spacing: 6) {
                     if side == .local {
                         toolBtn(title: L10n.t("上传 →"), icon: "arrow.up.circle.fill", accent: true, disabled: !transferEnabled, action: onPrimaryTransfer)
+                        if let photoPickerItems {
+                            PhotosPicker(
+                                selection: photoPickerItems,
+                                maxSelectionCount: PhotoLibraryFileImporter.maxSelectionCount,
+                                matching: .any(of: [.images, .videos])
+                            ) {
+                                toolLabel(title: L10n.t("相册"), icon: "photo.on.rectangle", disabled: !transferEnabled)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!transferEnabled)
+                        }
                         if let onImportLocal {
                             toolBtn(title: L10n.t("导入文件"), icon: "square.and.arrow.down", disabled: false, action: onImportLocal)
                         }
@@ -417,22 +430,26 @@ struct ClassicFileManagerPane: View {
         }
     }
 
-    private func toolBtn(title: String, icon: String, accent: Bool = false, danger: Bool = false, disabled: Bool, action: @escaping () -> Void) -> some View {
+    private func toolLabel(title: String, icon: String, accent: Bool = false, danger: Bool = false, disabled: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         let fg: Color = danger ? p.stageDanger : (accent ? p.stageAccentText : p.stageText)
         let bg: Color = danger ? p.stageDanger.opacity(0.16) : (accent ? p.stageAccent : p.stageRaised)
         let border: Color = danger ? p.stageDanger.opacity(0.45) : (accent ? p.stageAccent : p.stageBorder)
-        return Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 12, weight: .semibold))
-                Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-            }
-            .foregroundStyle(fg)
-            .padding(.horizontal, 8)
-            .frame(minHeight: 32)
-            .background(bg, in: shape)
-            .overlay(shape.stroke(border, lineWidth: 1))
-            .opacity(disabled ? 0.42 : 1.0)
+        return HStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 12, weight: .semibold))
+            Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+        }
+        .foregroundStyle(fg)
+        .padding(.horizontal, 8)
+        .frame(minHeight: 32)
+        .background(bg, in: shape)
+        .overlay(shape.stroke(border, lineWidth: 1))
+        .opacity(disabled ? 0.42 : 1.0)
+    }
+
+    private func toolBtn(title: String, icon: String, accent: Bool = false, danger: Bool = false, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            toolLabel(title: title, icon: icon, accent: accent, danger: danger, disabled: disabled)
         }
         .buttonStyle(.plain)
         .disabled(disabled)
