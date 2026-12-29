@@ -1013,6 +1013,90 @@ class FileManagerControllerTest {
         }
     }
 
+    @Test
+    fun resumableWireModelsRoundTripAndOmitemptySafe() {
+        val hello = FsMessage(
+            type = FileTransferWire.FS_MSG_HELLO,
+            ok = true,
+            capabilities = listOf(
+                FileTransferWire.FS_CAP_RESUME_V1,
+                FileTransferWire.FS_CAP_STREAMING_SHA256,
+                FileTransferWire.FS_CAP_LARGE_FILES,
+            ),
+        )
+        val decHello = FsMessage.decode(hello.encode())
+        assertEquals(hello.capabilities, decHello.capabilities)
+
+        val legacyHello = FsMessage.decode("""{"type":"hello","ok":true}""".toByteArray(Charsets.UTF_8))
+        assertNull(legacyHello.capabilities)
+
+        val query = FsMessage(
+            type = FileTransferWire.FS_MSG_RESUME_QUERY,
+            requestId = "rq-1",
+            transferId = "tx-1",
+            name = "archive.iso",
+            relPath = "iso/archive.iso",
+            destDir = "/tmp/dest",
+            fileSize = 5L * 1024L * 1024L * 1024L,
+            fingerprint = "dp-fp-v1:0123456789abcdef",
+            resumeKey = "abcdef0123456789abcdef0123456789",
+        )
+        val decQuery = FsMessage.decode(query.encode())
+        assertEquals(query.fileSize, decQuery.fileSize)
+        assertEquals(query.fingerprint, decQuery.fingerprint)
+        assertEquals(query.resumeKey, decQuery.resumeKey)
+        assertEquals(query.destDir, decQuery.destDir)
+        assertEquals(query.relPath, decQuery.relPath)
+
+        val ack = FsMessage(
+            type = FileTransferWire.FS_MSG_RESUME_ACK,
+            requestId = "rq-1",
+            ok = true,
+            resumeKey = query.resumeKey,
+            resumeOffset = 4L * 1024L * 1024L,
+            tailSha256 = "b".repeat(64),
+        )
+        val decAck = FsMessage.decode(ack.encode())
+        assertEquals(ack.resumeOffset, decAck.resumeOffset)
+        assertEquals(ack.tailSha256, decAck.tailSha256)
+
+        val mFrame = FileTransferCodec.encodeManifest(
+            FileManifest(
+                id = "c".repeat(32),
+                name = "video.mkv",
+                size = 4L * 1024L * 1024L * 1024L,
+                offset = 8L * 1024L * 1024L,
+                resumeKey = query.resumeKey,
+                fingerprint = query.fingerprint,
+            ),
+        )
+        val decM = FileTransferCodec.decode(mFrame) as DecodedFileFrame.Manifest
+        assertEquals("", decM.manifest.sha256)
+        assertEquals(8L * 1024L * 1024L, decM.manifest.resolvedOffset)
+        assertEquals(query.resumeKey, decM.manifest.resumeKey)
+        assertEquals(query.fingerprint, decM.manifest.fingerprint)
+
+        // Go omitempty manifest without sha256 or offset decodes safely
+        val minimalManifestFrame = byteArrayOf(FileTransferWire.FRAME_MANIFEST) +
+            """{"id":"${"c".repeat(32)}","name":"a.bin","size":1024}""".toByteArray(Charsets.UTF_8)
+        val decMinM = FileTransferCodec.decode(minimalManifestFrame) as DecodedFileFrame.Manifest
+        assertEquals("", decMinM.manifest.sha256)
+        assertEquals(0L, decMinM.manifest.resolvedOffset)
+
+        val cFrame = FileTransferCodec.encodeComplete(
+            FileComplete(id = "c".repeat(32), sha256 = "1".repeat(64), rangeSha256 = "2".repeat(64)),
+        )
+        val decC = FileTransferCodec.decode(cFrame) as DecodedFileFrame.Complete
+        assertEquals("1".repeat(64), decC.complete.sha256)
+        assertEquals("2".repeat(64), decC.complete.rangeSha256)
+
+        val legacyCFrame = byteArrayOf(FileTransferWire.FRAME_COMPLETE) +
+            """{"id":"${"d".repeat(32)}"}""".toByteArray(Charsets.UTF_8)
+        val decLegacyC = FileTransferCodec.decode(legacyCFrame) as DecodedFileFrame.Complete
+        assertNull(decLegacyC.complete.sha256)
+        assertNull(decLegacyC.complete.rangeSha256)
+    }
+
     private fun newController(
         dlDir: File,
         sentFs: CopyOnWriteArrayList<FsMessage>,

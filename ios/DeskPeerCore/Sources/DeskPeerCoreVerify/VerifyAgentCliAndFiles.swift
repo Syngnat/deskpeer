@@ -392,6 +392,67 @@ extension DeskPeerCoreVerify {
                 expect(false, "Expected cancel frame")
             }
 
+            // Resumable large-file wire models round-trip + Go omitempty tolerance
+            let capHello = FSMessage(
+                type: FSMessageType.hello,
+                ok: true,
+                capabilities: [FSCapability.resumeV1, FSCapability.streamingSHA256, FSCapability.largeFiles]
+            )
+            let capHelloDec = try Wire.decoder.decode(FSMessage.self, from: try Wire.encoder.encode(capHello))
+            expect(capHelloDec.capabilities == capHello.capabilities, "FSMessage hello round-trips capabilities")
+            let rqMsg = FSMessage(
+                type: FSMessageType.resumeQuery,
+                requestId: "rq-1",
+                name: "archive.iso",
+                transferId: "tx-1",
+                resumeKey: "abcdef0123456789abcdef0123456789",
+                fingerprint: "dp-fp-v1:0123456789abcdef",
+                fileSize: Int64(5) << 30,
+                destDir: "/tmp/dest",
+                relPath: "iso/archive.iso"
+            )
+            let rqDec = try Wire.decoder.decode(FSMessage.self, from: try Wire.encoder.encode(rqMsg))
+            expect(rqDec == rqMsg && rqDec.fileSize == Int64(5) << 30 && rqDec.resumeKey == rqMsg.resumeKey, "FSMessage resume_query round-trips")
+            let raMsg = FSMessage(
+                type: FSMessageType.resumeAck,
+                requestId: "rq-1",
+                ok: true,
+                resumeKey: rqMsg.resumeKey,
+                resumeOffset: Int64(4) << 20,
+                tailSha256: String(repeating: "b", count: 64)
+            )
+            let raDec = try Wire.decoder.decode(FSMessage.self, from: try Wire.encoder.encode(raMsg))
+            expect(raDec == raMsg && raDec.resumeOffset == Int64(4) << 20 && raDec.tailSha256 == raMsg.tailSha256, "FSMessage resume_ack round-trips")
+            let streamManifestFrame = try FileTransferWire.encodeManifest(FileTransferManifest(
+                id: fileId,
+                name: "video.mkv",
+                size: Int64(4) << 30,
+                offset: Int64(8) << 20,
+                resumeKey: rqMsg.resumeKey,
+                fingerprint: rqMsg.fingerprint
+            ))
+            if case .manifest(let smDec) = try FileTransferWire.decodeFrame(streamManifestFrame) {
+                expect(smDec.sha256.isEmpty && smDec.resolvedOffset == Int64(8) << 20 && smDec.resumeKey == rqMsg.resumeKey && smDec.fingerprint == rqMsg.fingerprint, "Streaming FileTransferManifest round-trips resume fields")
+            } else {
+                expect(false, "Expected streaming manifest frame")
+            }
+            let minManifestData = Data([FileTransferWire.frameManifest]) + Data(#"{"id":"0123456789abcdef0123456789abcdef","name":"a.bin","size":1024}"#.utf8)
+            if case .manifest(let minMDec) = try FileTransferWire.decodeFrame(minManifestData) {
+                expect(minMDec.sha256.isEmpty && minMDec.resolvedOffset == 0 && minMDec.resumeKey == nil, "FileTransferManifest decodes Go omitempty sha256 safely")
+            } else {
+                expect(false, "Expected minimal manifest frame")
+            }
+            let rangeCompFrame = try FileTransferWire.encodeComplete(FileTransferComplete(
+                id: fileId,
+                sha256: String(repeating: "1", count: 64),
+                rangeSha256: String(repeating: "2", count: 64)
+            ))
+            if case .complete(let rcDec) = try FileTransferWire.decodeFrame(rangeCompFrame) {
+                expect(rcDec.sha256 == String(repeating: "1", count: 64) && rcDec.rangeSha256 == String(repeating: "2", count: 64), "FileTransferComplete round-trips sha256 and range_sha256")
+            } else {
+                expect(false, "Expected complete frame with range_sha256")
+            }
+
             // Chunked list reassembly (out-of-order + interleaved request IDs)
             var assembler = FSListAssembler()
             let e0 = FSEntry(name: "a.txt", path: "/a.txt", isDir: false, size: 1, modTime: 1)

@@ -12,6 +12,14 @@ public enum FSMessageType {
     public static let download = "download"
     public static let downloadAck = "download_ack"
     public static let cancelTransfer = "cancel_transfer"
+    public static let resumeQuery = "resume_query"
+    public static let resumeAck = "resume_ack"
+}
+
+public enum FSCapability {
+    public static let resumeV1 = "resume_v1"
+    public static let streamingSHA256 = "streaming_sha256"
+    public static let largeFiles = "large_files"
 }
 
 public struct FSRoot: Codable, Identifiable, Equatable, Sendable {
@@ -161,6 +169,14 @@ public struct FSMessage: Codable, Equatable, Sendable {
     public var fileCount: Int?
     public var totalBytes: Int64?
     public var emptyDirs: [String]?
+    public var capabilities: [String]?
+    public var resumeKey: String?
+    public var fingerprint: String?
+    public var fileSize: Int64?
+    public var destDir: String?
+    public var relPath: String?
+    public var resumeOffset: Int64?
+    public var tailSha256: String?
 
     public var isOK: Bool { ok == true }
     public var resolvedChunkIdx: Int { chunkIdx ?? 0 }
@@ -168,6 +184,7 @@ public struct FSMessage: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case type, path, name, paths, ok, error, platform, separator, roots, parent, entries, entry
+        case capabilities, fingerprint
         case requestId = "request_id"
         case newPath = "new_path"
         case transferId = "transfer_id"
@@ -180,6 +197,12 @@ public struct FSMessage: Codable, Equatable, Sendable {
         case fileCount = "file_count"
         case totalBytes = "total_bytes"
         case emptyDirs = "empty_dirs"
+        case resumeKey = "resume_key"
+        case fileSize = "file_size"
+        case destDir = "dest_dir"
+        case relPath = "rel_path"
+        case resumeOffset = "resume_offset"
+        case tailSha256 = "tail_sha256"
     }
 
     public init(
@@ -206,7 +229,15 @@ public struct FSMessage: Codable, Equatable, Sendable {
         chunkCnt: Int? = nil,
         fileCount: Int? = nil,
         totalBytes: Int64? = nil,
-        emptyDirs: [String]? = nil
+        emptyDirs: [String]? = nil,
+        capabilities: [String]? = nil,
+        resumeKey: String? = nil,
+        fingerprint: String? = nil,
+        fileSize: Int64? = nil,
+        destDir: String? = nil,
+        relPath: String? = nil,
+        resumeOffset: Int64? = nil,
+        tailSha256: String? = nil
     ) {
         self.type = type
         self.requestId = requestId
@@ -232,6 +263,14 @@ public struct FSMessage: Codable, Equatable, Sendable {
         self.fileCount = fileCount
         self.totalBytes = totalBytes
         self.emptyDirs = emptyDirs
+        self.capabilities = capabilities
+        self.resumeKey = resumeKey
+        self.fingerprint = fingerprint
+        self.fileSize = fileSize
+        self.destDir = destDir
+        self.relPath = relPath
+        self.resumeOffset = resumeOffset
+        self.tailSha256 = tailSha256
     }
 
     public init(from decoder: Decoder) throws {
@@ -260,6 +299,14 @@ public struct FSMessage: Codable, Equatable, Sendable {
         fileCount = try c.decodeIfPresent(Int.self, forKey: .fileCount)
         totalBytes = try c.decodeIfPresent(Int64.self, forKey: .totalBytes)
         emptyDirs = try c.decodeIfPresent([String].self, forKey: .emptyDirs)
+        capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities)
+        resumeKey = try c.decodeIfPresent(String.self, forKey: .resumeKey)
+        fingerprint = try c.decodeIfPresent(String.self, forKey: .fingerprint)
+        fileSize = try c.decodeIfPresent(Int64.self, forKey: .fileSize)
+        destDir = try c.decodeIfPresent(String.self, forKey: .destDir)
+        relPath = try c.decodeIfPresent(String.self, forKey: .relPath)
+        resumeOffset = try c.decodeIfPresent(Int64.self, forKey: .resumeOffset)
+        tailSha256 = try c.decodeIfPresent(String.self, forKey: .tailSha256)
     }
 }
 
@@ -337,22 +384,28 @@ public struct FileTransferManifest: Codable, Equatable, Sendable {
     public var destDir: String?
     public var relPath: String?
     public var transferId: String?
+    public var offset: Int64?
+    public var resumeKey: String?
+    public var fingerprint: String?
+
+    public var resolvedOffset: Int64 { offset ?? 0 }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, size, sha256, modified, purpose
+        case id, name, size, sha256, modified, purpose, offset, fingerprint
         case batchId = "batch_id"
         case batchIndex = "batch_index"
         case batchCount = "batch_count"
         case destDir = "dest_dir"
         case relPath = "rel_path"
         case transferId = "transfer_id"
+        case resumeKey = "resume_key"
     }
 
     public init(
         id: String,
         name: String,
         size: Int64,
-        sha256: String,
+        sha256: String = "",
         modified: String? = nil,
         purpose: String? = nil,
         batchId: String? = nil,
@@ -360,7 +413,10 @@ public struct FileTransferManifest: Codable, Equatable, Sendable {
         batchCount: Int? = nil,
         destDir: String? = nil,
         relPath: String? = nil,
-        transferId: String? = nil
+        transferId: String? = nil,
+        offset: Int64? = nil,
+        resumeKey: String? = nil,
+        fingerprint: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -374,6 +430,9 @@ public struct FileTransferManifest: Codable, Equatable, Sendable {
         self.destDir = destDir
         self.relPath = relPath
         self.transferId = transferId
+        self.offset = offset
+        self.resumeKey = resumeKey
+        self.fingerprint = fingerprint
     }
 
     public init(from decoder: Decoder) throws {
@@ -390,19 +449,33 @@ public struct FileTransferManifest: Codable, Equatable, Sendable {
         destDir = try c.decodeIfPresent(String.self, forKey: .destDir)
         relPath = try c.decodeIfPresent(String.self, forKey: .relPath)
         transferId = try c.decodeIfPresent(String.self, forKey: .transferId)
+        offset = try c.decodeIfPresent(Int64.self, forKey: .offset)
+        resumeKey = try c.decodeIfPresent(String.self, forKey: .resumeKey)
+        fingerprint = try c.decodeIfPresent(String.self, forKey: .fingerprint)
     }
 }
 
 public struct FileTransferComplete: Codable, Equatable, Sendable {
     public var id: String
+    public var sha256: String?
+    public var rangeSha256: String?
 
-    public init(id: String) {
+    enum CodingKeys: String, CodingKey {
+        case id, sha256
+        case rangeSha256 = "range_sha256"
+    }
+
+    public init(id: String, sha256: String? = nil, rangeSha256: String? = nil) {
         self.id = id
+        self.sha256 = sha256
+        self.rangeSha256 = rangeSha256
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        sha256 = try c.decodeIfPresent(String.self, forKey: .sha256)
+        rangeSha256 = try c.decodeIfPresent(String.self, forKey: .rangeSha256)
     }
 }
 
