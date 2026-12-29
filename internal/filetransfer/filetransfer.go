@@ -30,7 +30,7 @@ const (
 	ChunkSize                  = 60 << 10
 	MaxChunkFrameSize          = ChunkSize + chunkHeaderSize
 	maxBufferedBytes           = 512 << 10
-	MaxFileSize                = int64(2 << 30)
+	MaxFileSize                = int64(64) << 30
 	MaxClipboardFiles          = 32
 	MaxClipboardPasteFiles     = 256
 	MaxClipboardBatchBytes     = int64(2 << 30)
@@ -69,13 +69,19 @@ type Manifest struct {
 }
 
 type SendOptions struct {
-	Purpose    string
-	BatchID    string
-	BatchIndex int
-	BatchCount int
-	DestDir    string
-	RelPath    string
-	TransferID string
+	Purpose         string
+	BatchID         string
+	BatchIndex      int
+	BatchCount      int
+	DestDir         string
+	RelPath         string
+	TransferID      string
+	StreamingSHA256 bool
+	ResumeOffset    int64
+	ResumeKey       string
+	Fingerprint     string
+	MaxFileSize     int64
+	CancelReason    func() string
 }
 
 type Complete struct {
@@ -199,46 +205,82 @@ func SendOpenedFileWithOptions(ctxDone <-chan struct{}, file *os.File, displayNa
 	if !info.Mode().IsRegular() {
 		return Manifest{}, errors.New("only regular files can be sent")
 	}
-	if info.Size() > MaxFileSize {
-		return Manifest{}, errors.New("file exceeds 2 GiB")
+	isClipboard := options.Purpose == PurposeClipboard || options.Purpose == PurposeClipboardPaste
+	limit := options.MaxFileSize
+	if limit <= 0 || limit > MaxFileSize {
+		limit = MaxFileSize
 	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return Manifest{}, err
-	}
-	hash := sha256.New()
-	hashBuf := make([]byte, ChunkSize)
-	hashReader := io.LimitReader(file, info.Size())
-	var hashed int64
-	for {
-		select {
-		case <-ctxDone:
-			return Manifest{}, errors.New("file transfer canceled")
-		default:
+	if isClipboard {
+		if limit > MaxClipboardBatchBytes {
+			limit = MaxClipboardBatchBytes
 		}
-		n, readErr := hashReader.Read(hashBuf)
-		if n > 0 {
-			_, _ = hash.Write(hashBuf[:n])
-			hashed += int64(n)
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return Manifest{}, readErr
+		if options.StreamingSHA256 || options.ResumeOffset != 0 || strings.TrimSpace(options.ResumeKey) != "" {
+			return Manifest{}, errors.New("clipboard transfers do not support streaming or resume")
 		}
 	}
-	if hashed != info.Size() {
-		return Manifest{}, errors.New("file size changed during hashing")
+	if info.Size() > limit {
+		return Manifest{}, fmt.Errorf("file exceeds %s limit", formatByteLimit(limit))
 	}
 	name := strings.TrimSpace(displayName)
 	if name == "" {
 		name = filepath.Base(file.Name())
 	}
+
+	var precomputedSHA string
+	var startOffset int64
+	var resumeKey string
+	var fingerprint string
+	if options.StreamingSHA256 {
+		if options.ResumeOffset < 0 || options.ResumeOffset > info.Size() {
+			return Manifest{}, errors.New("resume offset is outside file size")
+		}
+		startOffset = options.ResumeOffset
+		resumeKey = strings.ToLower(strings.TrimSpace(options.ResumeKey))
+		fingerprint = strings.TrimSpace(options.Fingerprint)
+		if startOffset > 0 && !IsValidResumeKey(resumeKey) {
+			return Manifest{}, errors.New("resumed transfer requires a valid resume key")
+		}
+		if resumeKey != "" && !IsValidResumeKey(resumeKey) {
+			return Manifest{}, errors.New("invalid resume key")
+		}
+	} else {
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return Manifest{}, err
+		}
+		h := sha256.New()
+		hashBuf := make([]byte, ChunkSize)
+		hashReader := io.LimitReader(file, info.Size())
+		var hashed int64
+		for {
+			select {
+			case <-ctxDone:
+				return Manifest{}, errors.New("file transfer canceled")
+			default:
+			}
+			n, readErr := hashReader.Read(hashBuf)
+			if n > 0 {
+				_, _ = h.Write(hashBuf[:n])
+				hashed += int64(n)
+			}
+			if readErr == io.EOF {
+				break
+			}
+			if readErr != nil {
+				return Manifest{}, readErr
+			}
+		}
+		if hashed != info.Size() {
+			return Manifest{}, errors.New("file size changed during hashing")
+		}
+		precomputedSHA = hex.EncodeToString(h.Sum(nil))
+	}
+
 	manifest = Manifest{
 		ID: randomID(), Name: name, Size: info.Size(),
-		SHA256: hex.EncodeToString(hash.Sum(nil)), Modified: info.ModTime().UTC(),
+		SHA256: precomputedSHA, Modified: info.ModTime().UTC(),
 		Purpose: options.Purpose, BatchID: options.BatchID, BatchIndex: options.BatchIndex, BatchCount: options.BatchCount,
 		DestDir: strings.TrimSpace(options.DestDir), RelPath: strings.TrimSpace(options.RelPath), TransferID: strings.TrimSpace(options.TransferID),
+		Offset: startOffset, ResumeKey: resumeKey, Fingerprint: fingerprint,
 	}
 	frame, err := EncodeManifest(manifest)
 	if err != nil {
@@ -249,21 +291,33 @@ func SendOpenedFileWithOptions(ctxDone <-chan struct{}, file *os.File, displayNa
 	}
 	manifestSent := true
 	if progress != nil {
-		progress(Event{Type: "start", Manifest: manifest, Sent: 0, Total: manifest.Size})
+		progress(Event{Type: "start", Manifest: manifest, Sent: startOffset, Total: manifest.Size})
 	}
 	defer func() {
 		if err != nil && manifestSent {
-			if cancelFrame, cancelErr := EncodeCancel(Cancel{ID: manifest.ID, Reason: err.Error()}); cancelErr == nil {
-				_ = send(cancelFrame)
+			reason := err.Error()
+			if options.CancelReason != nil {
+				if custom := strings.TrimSpace(options.CancelReason()); custom != "" {
+					reason = custom
+				}
+			}
+			if reason != CancelReasonDisconnect {
+				if cancelFrame, cancelErr := EncodeCancel(Cancel{ID: manifest.ID, Reason: reason}); cancelErr == nil {
+					_ = send(cancelFrame)
+				}
 			}
 		}
 	}()
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
+	if _, err := file.Seek(startOffset, io.SeekStart); err != nil {
 		return manifest, err
 	}
 	buf := make([]byte, ChunkSize)
-	chunkReader := io.LimitReader(file, manifest.Size)
-	var offset int64
+	chunkReader := io.LimitReader(file, manifest.Size-startOffset)
+	var rangeHasher hash.Hash
+	if options.StreamingSHA256 {
+		rangeHasher = sha256.New()
+	}
+	offset := startOffset
 	for {
 		select {
 		case <-ctxDone:
@@ -286,6 +340,9 @@ func SendOpenedFileWithOptions(ctxDone <-chan struct{}, file *os.File, displayNa
 			if err := send(frame); err != nil {
 				return manifest, err
 			}
+			if rangeHasher != nil {
+				_, _ = rangeHasher.Write(buf[:n])
+			}
 			offset += int64(n)
 			if progress != nil {
 				progress(Event{Type: "progress", Manifest: manifest, Sent: offset, Total: manifest.Size})
@@ -301,7 +358,17 @@ func SendOpenedFileWithOptions(ctxDone <-chan struct{}, file *os.File, displayNa
 	if offset != manifest.Size {
 		return manifest, errors.New("file size changed during transfer")
 	}
-	complete, err := EncodeComplete(Complete{ID: manifest.ID})
+	comp := Complete{ID: manifest.ID}
+	if rangeHasher != nil {
+		digest := hex.EncodeToString(rangeHasher.Sum(nil))
+		if startOffset == 0 {
+			comp.SHA256 = digest
+			manifest.SHA256 = digest
+		} else {
+			comp.RangeSHA256 = digest
+		}
+	}
+	complete, err := EncodeComplete(comp)
 	if err != nil {
 		return manifest, err
 	}
@@ -409,7 +476,7 @@ func SendClipboardBatchWithOpener(ctxDone <-chan struct{}, paths []string, openF
 		if !info.Mode().IsRegular() {
 			return errors.New("clipboard item must be a regular file")
 		}
-		if info.Size() > MaxFileSize {
+		if info.Size() > MaxClipboardBatchBytes {
 			return errors.New("clipboard file exceeds 2 GiB")
 		}
 		total += info.Size()
@@ -429,13 +496,18 @@ func SendClipboardBatchWithOpener(ctxDone <-chan struct{}, paths []string, openF
 }
 
 type incoming struct {
-	manifest Manifest
-	destDir  string
-	fileName string
-	tempPath string
-	file     *os.File
-	received int64
-	hasher   hash.Hash
+	manifest       Manifest
+	destDir        string
+	fileName       string
+	tempPath       string
+	metaPath       string
+	resumeKey      string
+	file           *os.File
+	startOffset    int64
+	received       int64
+	lastCheckpoint int64
+	streamingHash  bool
+	hasher         hash.Hash
 }
 
 type receiverBatch struct {
@@ -444,14 +516,15 @@ type receiverBatch struct {
 }
 
 type Receiver struct {
-	mu                  sync.Mutex
-	closed              bool
-	baseDir             string
-	files               map[string]*incoming
-	batches             map[string]*receiverBatch
-	batchOrder          []string
-	rejectedClipboard   map[string]struct{}
-	rejectedOrder       []string
+	mu                   sync.Mutex
+	closed               bool
+	baseDir              string
+	files                map[string]*incoming
+	activeResumeKeys     map[string]string
+	batches              map[string]*receiverBatch
+	batchOrder           []string
+	rejectedClipboard    map[string]struct{}
+	rejectedOrder        []string
 	rejectedTransfers    map[string]struct{}
 	rejectedTransOrder   []string
 	authorizedPaste      map[string]string
@@ -459,6 +532,60 @@ type Receiver struct {
 	allowClipboardFiles  atomic.Bool
 	allowDestDir         atomic.Bool
 	destResolver         func(Manifest) (string, error)
+	freeSpaceFn          func(string) (int64, error)
+	nowFn                func() time.Time
+}
+
+// SetFreeSpaceFunc overrides free-disk-space inspection (for deterministic unit
+// tests without filling a real volume). Passing nil restores AvailableDiskSpace.
+func (r *Receiver) SetFreeSpaceFunc(fn func(string) (int64, error)) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if fn == nil {
+		r.freeSpaceFn = AvailableDiskSpace
+	} else {
+		r.freeSpaceFn = fn
+	}
+	r.mu.Unlock()
+}
+
+// SetNowFunc overrides the wall clock used when writing resume checkpoint
+// timestamps (for deterministic tests). Passing nil restores time.Now.
+func (r *Receiver) SetNowFunc(fn func() time.Time) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if fn == nil {
+		r.nowFn = time.Now
+	} else {
+		r.nowFn = fn
+	}
+	r.mu.Unlock()
+}
+
+// ActiveResumeKeys returns a snapshot of resume keys currently held open by
+// in-flight incoming transfers so stale sweeps never delete active partials.
+func (r *Receiver) ActiveResumeKeys() map[string]struct{} {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]struct{}, len(r.activeResumeKeys))
+	for k := range r.activeResumeKeys {
+		out[k] = struct{}{}
+	}
+	return out
+}
+
+func (r *Receiver) now() time.Time {
+	if r != nil && r.nowFn != nil {
+		return r.nowFn()
+	}
+	return time.Now()
 }
 
 // SetAllowDestDir controls whether non-clipboard manifests may specify an
@@ -502,9 +629,12 @@ func NewReceiver(baseDir string) (*Receiver, error) {
 		return nil, err
 	}
 	return &Receiver{
-		baseDir: baseDir,
-		files:   make(map[string]*incoming),
-		batches: make(map[string]*receiverBatch),
+		baseDir:          baseDir,
+		files:            make(map[string]*incoming),
+		activeResumeKeys: make(map[string]string),
+		batches:          make(map[string]*receiverBatch),
+		freeSpaceFn:      AvailableDiskSpace,
+		nowFn:            time.Now,
 	}, nil
 }
 
@@ -512,7 +642,7 @@ func (r *Receiver) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.closed = true
-	errs := r.cancelAllLocked(false)
+	errs := r.closeAllLocked(true)
 	clear(r.rejectedClipboard)
 	r.rejectedOrder = nil
 	clear(r.rejectedTransfers)
@@ -548,32 +678,39 @@ func (r *Receiver) CancelByTransferID(transferID string) error {
 		if strings.TrimSpace(state.manifest.TransferID) != transferID {
 			continue
 		}
-		if state.file != nil {
-			if err := state.file.Close(); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		if err := os.Remove(state.tempPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, err)
-		}
-		delete(r.files, id)
+		errs = append(errs, r.deleteIncomingLocked(id, state)...)
 		r.recordRejectedTransferID(id)
 	}
 	return errors.Join(errs...)
 }
 
+func (r *Receiver) closeAllLocked(preserveResumable bool) []error {
+	var errs []error
+	for id, state := range r.files {
+		if preserveResumable && state.resumeKey != "" && state.received > 0 {
+			if err := r.checkpointLocked(state); err != nil {
+				errs = append(errs, err)
+			}
+			if state.file != nil {
+				if err := state.file.Close(); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			delete(r.files, id)
+			delete(r.activeResumeKeys, state.resumeKey)
+			continue
+		}
+		errs = append(errs, r.deleteIncomingLocked(id, state)...)
+	}
+	clear(r.batches)
+	r.batchOrder = nil
+	return errs
+}
+
 func (r *Receiver) cancelAllLocked(recordRejected bool) []error {
 	var errs []error
 	for id, state := range r.files {
-		if state.file != nil {
-			if err := state.file.Close(); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		if err := os.Remove(state.tempPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, err)
-		}
-		delete(r.files, id)
+		errs = append(errs, r.deleteIncomingLocked(id, state)...)
 		if recordRejected {
 			r.recordRejectedTransferID(id)
 		}
@@ -581,6 +718,62 @@ func (r *Receiver) cancelAllLocked(recordRejected bool) []error {
 	clear(r.batches)
 	r.batchOrder = nil
 	return errs
+}
+
+func (r *Receiver) deleteIncomingLocked(id string, state *incoming) []error {
+	var errs []error
+	delete(r.files, id)
+	if state == nil {
+		return nil
+	}
+	if state.resumeKey != "" {
+		delete(r.activeResumeKeys, state.resumeKey)
+	}
+	if state.file != nil {
+		if err := state.file.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if state.tempPath != "" {
+		if err := os.Remove(state.tempPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	if state.metaPath != "" {
+		if err := os.Remove(state.metaPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
+func (r *Receiver) checkpointLocked(state *incoming) error {
+	if state == nil || state.resumeKey == "" || state.file == nil || state.metaPath == "" {
+		return nil
+	}
+	if err := state.file.Sync(); err != nil {
+		return err
+	}
+	tail, err := TailSHA256(state.file, state.received)
+	if err != nil {
+		return err
+	}
+	meta := ResumeMeta{
+		Version:     resumeMetaVersion,
+		ResumeKey:   state.resumeKey,
+		Name:        state.fileName,
+		RelPath:     strings.TrimSpace(state.manifest.RelPath),
+		Size:        state.manifest.Size,
+		Fingerprint: strings.TrimSpace(state.manifest.Fingerprint),
+		Received:    state.received,
+		TailSHA256:  tail,
+		UpdatedAt:   r.now().UTC().Unix(),
+	}
+	if err := writeResumeMetaAtomic(state.metaPath, meta); err != nil {
+		return err
+	}
+	state.lastCheckpoint = state.received
+	return nil
 }
 
 func (r *Receiver) recordRejectedTransferID(id string) {
@@ -693,14 +886,17 @@ func (r *Receiver) start(manifest Manifest) (Event, error) {
 	if len(r.files) >= maxActiveTransfers {
 		return Event{}, errors.New("too many concurrent file transfers")
 	}
-	var activeBytes int64
-	for _, state := range r.files {
-		activeBytes += state.manifest.Size
-	}
-	if activeBytes+manifest.Size > MaxClipboardBatchBytes {
-		return Event{}, errors.New("active incoming file transfers exceed 2 GiB")
-	}
-	if manifest.Purpose == PurposeClipboard || manifest.Purpose == PurposeClipboardPaste {
+	isClipboard := manifest.Purpose == PurposeClipboard || manifest.Purpose == PurposeClipboardPaste
+	if isClipboard {
+		var activeClipboardBytes int64
+		for _, state := range r.files {
+			if state.manifest.Purpose == PurposeClipboard || state.manifest.Purpose == PurposeClipboardPaste {
+				activeClipboardBytes += state.manifest.Size
+			}
+		}
+		if activeClipboardBytes+manifest.Size > MaxClipboardBatchBytes {
+			return Event{}, errors.New("active incoming clipboard transfers exceed 2 GiB")
+		}
 		if r.batches == nil {
 			r.batches = make(map[string]*receiverBatch)
 		}
@@ -785,32 +981,156 @@ func (r *Receiver) start(manifest Manifest) (Event, error) {
 			fileName = resolvedName
 		}
 	}
-	temp, err := os.CreateTemp(targetDir, ".deskpeer-*.part")
-	if err != nil {
-		r.recordRejectedTransferID(manifest.ID)
-		return Event{Manifest: manifest}, err
+	if !isClipboard {
+		var pendingBytes int64
+		for _, state := range r.files {
+			if rem := state.manifest.Size - state.received; rem > 0 {
+				pendingBytes += rem
+			}
+		}
+		needed := (manifest.Size - manifest.Offset) + pendingBytes
+		if err := checkVolumeFreeSpace(r.freeSpaceFn, targetDir, needed); err != nil {
+			r.recordRejectedTransferID(manifest.ID)
+			return Event{Manifest: manifest}, err
+		}
 	}
+
+	var (
+		temp           *os.File
+		tempPath       string
+		metaPath       string
+		resumeKey      string
+		startOffset    int64
+		lastCheckpoint int64
+	)
+	isResumable := !isClipboard && (strings.TrimSpace(manifest.ResumeKey) != "" || strings.TrimSpace(manifest.Fingerprint) != "")
+	if isResumable {
+		reqKey := strings.ToLower(strings.TrimSpace(manifest.ResumeKey))
+		fp := strings.TrimSpace(manifest.Fingerprint)
+		if fp != "" {
+			canonicalKey := ComputeResumeKey(targetDir, fileName, manifest.Size, fp)
+			if reqKey != "" && reqKey != canonicalKey {
+				if manifest.Offset > 0 {
+					r.recordRejectedTransferID(manifest.ID)
+					return Event{Manifest: manifest}, errors.New("resume key does not match target path and fingerprint")
+				}
+				reqKey = canonicalKey
+			} else if reqKey == "" {
+				reqKey = canonicalKey
+			}
+		}
+		if !IsValidResumeKey(reqKey) {
+			r.recordRejectedTransferID(manifest.ID)
+			return Event{Manifest: manifest}, errors.New("invalid resume key")
+		}
+		if r.activeResumeKeys == nil {
+			r.activeResumeKeys = make(map[string]string)
+		}
+		if _, busy := r.activeResumeKeys[reqKey]; busy {
+			r.recordRejectedTransferID(manifest.ID)
+			return Event{Manifest: manifest}, ErrResumeConflict
+		}
+		var perr error
+		tempPath, perr = resumePartPath(targetDir, reqKey)
+		if perr != nil {
+			r.recordRejectedTransferID(manifest.ID)
+			return Event{Manifest: manifest}, perr
+		}
+		metaPath, perr = resumeMetaPath(targetDir, reqKey)
+		if perr != nil {
+			r.recordRejectedTransferID(manifest.ID)
+			return Event{Manifest: manifest}, perr
+		}
+		if manifest.Offset > 0 {
+			partInfo, statErr := os.Lstat(tempPath)
+			if statErr != nil || partInfo.Mode()&os.ModeSymlink != 0 || !partInfo.Mode().IsRegular() {
+				r.recordRejectedTransferID(manifest.ID)
+				return Event{Manifest: manifest}, errors.New("resume partial file is unavailable")
+			}
+			meta, mErr := readResumeMeta(metaPath)
+			if mErr != nil || meta.Version != resumeMetaVersion || !strings.EqualFold(meta.ResumeKey, reqKey) || meta.Size != manifest.Size || meta.Fingerprint != fp || meta.Received < manifest.Offset || partInfo.Size() < manifest.Offset {
+				r.recordRejectedTransferID(manifest.ID)
+				return Event{Manifest: manifest}, errors.New("resume metadata does not match manifest")
+			}
+			f, openErr := os.OpenFile(tempPath, os.O_RDWR, 0o600)
+			if openErr != nil {
+				r.recordRejectedTransferID(manifest.ID)
+				return Event{Manifest: manifest}, openErr
+			}
+			if partInfo.Size() > manifest.Offset {
+				if truncErr := f.Truncate(manifest.Offset); truncErr != nil {
+					_ = f.Close()
+					r.recordRejectedTransferID(manifest.ID)
+					return Event{Manifest: manifest}, truncErr
+				}
+			}
+			temp = f
+			startOffset = manifest.Offset
+			lastCheckpoint = manifest.Offset
+		} else {
+			if info, statErr := os.Lstat(tempPath); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+				r.recordRejectedTransferID(manifest.ID)
+				return Event{Manifest: manifest}, errors.New("refusing to overwrite symlink partial file")
+			}
+			if info, statErr := os.Lstat(metaPath); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+				r.recordRejectedTransferID(manifest.ID)
+				return Event{Manifest: manifest}, errors.New("refusing to overwrite symlink metadata file")
+			}
+			f, openErr := os.OpenFile(tempPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+			if openErr != nil {
+				r.recordRejectedTransferID(manifest.ID)
+				return Event{Manifest: manifest}, openErr
+			}
+			temp = f
+			initMeta := ResumeMeta{
+				Version:     resumeMetaVersion,
+				ResumeKey:   reqKey,
+				Name:        fileName,
+				RelPath:     strings.TrimSpace(manifest.RelPath),
+				Size:        manifest.Size,
+				Fingerprint: fp,
+				Received:    0,
+				UpdatedAt:   r.now().UTC().Unix(),
+			}
+			if mErr := writeResumeMetaAtomic(metaPath, initMeta); mErr != nil {
+				_ = temp.Close()
+				_ = os.Remove(tempPath)
+				r.recordRejectedTransferID(manifest.ID)
+				return Event{Manifest: manifest}, mErr
+			}
+		}
+		resumeKey = reqKey
+		r.activeResumeKeys[resumeKey] = manifest.ID
+	} else {
+		var cerr error
+		temp, cerr = os.CreateTemp(targetDir, ".deskpeer-*.part")
+		if cerr != nil {
+			r.recordRejectedTransferID(manifest.ID)
+			return Event{Manifest: manifest}, cerr
+		}
+		tempPath = temp.Name()
+	}
+
 	hasher := sha256.New()
 	r.files[manifest.ID] = &incoming{
-		manifest: manifest,
-		destDir:  targetDir,
-		fileName: fileName,
-		tempPath: temp.Name(),
-		file:     temp,
-		hasher:   hasher,
+		manifest:       manifest,
+		destDir:        targetDir,
+		fileName:       fileName,
+		tempPath:       tempPath,
+		metaPath:       metaPath,
+		resumeKey:      resumeKey,
+		file:           temp,
+		startOffset:    startOffset,
+		received:       startOffset,
+		lastCheckpoint: lastCheckpoint,
+		streamingHash:  strings.TrimSpace(manifest.SHA256) == "",
+		hasher:         hasher,
 	}
-	return Event{Type: "start", Manifest: manifest, Path: filepath.Join(targetDir, fileName), Total: manifest.Size}, nil
+	return Event{Type: "start", Manifest: manifest, Path: filepath.Join(targetDir, fileName), Sent: startOffset, Total: manifest.Size}, nil
 }
 
 func (r *Receiver) cleanupIncoming(id string, state *incoming) {
-	delete(r.files, id)
-	if state == nil {
-		return
-	}
-	if state.file != nil {
-		_ = state.file.Close()
-	}
-	_ = os.Remove(state.tempPath)
+	_ = r.deleteIncomingLocked(id, state)
 }
 
 func ensureSafeDirectoryTarget(dir string) error {
@@ -851,6 +1171,13 @@ func (r *Receiver) chunk(id string, offset int64, payload []byte) (Event, error)
 		return Event{Manifest: state.manifest}, err
 	}
 	state.received += int64(len(payload))
+	if state.resumeKey != "" && state.received-state.lastCheckpoint >= ResumeCheckpointBytes {
+		if err := r.checkpointLocked(state); err != nil {
+			r.cleanupIncoming(id, state)
+			r.recordRejectedTransferID(id)
+			return Event{Manifest: state.manifest}, err
+		}
+	}
 	return Event{Type: "progress", Manifest: state.manifest, Sent: state.received, Total: state.manifest.Size}, nil
 }
 
@@ -868,19 +1195,52 @@ func (r *Receiver) complete(complete Complete) (Event, error) {
 		return Event{}, errors.New("unknown file id")
 	}
 	delete(r.files, complete.ID)
+	if state.resumeKey != "" {
+		delete(r.activeResumeKeys, state.resumeKey)
+	}
+	removePartAndMeta := func() {
+		if state.tempPath != "" {
+			_ = os.Remove(state.tempPath)
+		}
+		if state.metaPath != "" {
+			_ = os.Remove(state.metaPath)
+		}
+	}
 	if state.received != state.manifest.Size {
 		_ = state.file.Close()
-		_ = os.Remove(state.tempPath)
+		removePartAndMeta()
 		return Event{Manifest: state.manifest}, errors.New("file is incomplete")
 	}
+	if state.resumeKey != "" {
+		if err := state.file.Sync(); err != nil {
+			_ = state.file.Close()
+			removePartAndMeta()
+			return Event{Manifest: state.manifest}, err
+		}
+	}
 	if err := state.file.Close(); err != nil {
-		_ = os.Remove(state.tempPath)
+		removePartAndMeta()
 		return Event{Manifest: state.manifest}, err
 	}
 	sum := fmt.Sprintf("%x", state.hasher.Sum(nil))
-	if !strings.EqualFold(sum, state.manifest.SHA256) {
-		_ = os.Remove(state.tempPath)
-		return Event{Manifest: state.manifest}, errors.New("file checksum mismatch")
+	if !state.streamingHash {
+		if !strings.EqualFold(sum, state.manifest.SHA256) {
+			removePartAndMeta()
+			return Event{Manifest: state.manifest}, errors.New("file checksum mismatch")
+		}
+	} else if state.startOffset == 0 {
+		expected := strings.TrimSpace(complete.SHA256)
+		if !isValidSHA256Hex(expected) || !strings.EqualFold(sum, expected) {
+			removePartAndMeta()
+			return Event{Manifest: state.manifest}, errors.New("file checksum mismatch")
+		}
+		state.manifest.SHA256 = expected
+	} else {
+		expectedRange := strings.TrimSpace(complete.RangeSHA256)
+		if !isValidSHA256Hex(expectedRange) || !strings.EqualFold(sum, expectedRange) {
+			removePartAndMeta()
+			return Event{Manifest: state.manifest}, errors.New("file range checksum mismatch")
+		}
 	}
 	destDir := state.destDir
 	if destDir == "" {
@@ -891,14 +1251,17 @@ func (r *Receiver) complete(complete Complete) (Event, error) {
 		var err error
 		name, err = SafeName(state.manifest.Name)
 		if err != nil {
-			_ = os.Remove(state.tempPath)
+			removePartAndMeta()
 			return Event{Manifest: state.manifest}, err
 		}
 	}
 	dest, err := linkOrRenameUnique(state.tempPath, destDir, name)
 	if err != nil {
-		_ = os.Remove(state.tempPath)
+		removePartAndMeta()
 		return Event{Manifest: state.manifest}, err
+	}
+	if state.metaPath != "" {
+		_ = os.Remove(state.metaPath)
 	}
 	return Event{Type: "complete", Manifest: state.manifest, Path: dest, Sent: state.received, Total: state.manifest.Size}, nil
 }
@@ -916,7 +1279,6 @@ func (r *Receiver) cancel(cancel Cancel) (Event, error) {
 	if !ok {
 		return Event{}, nil
 	}
-	delete(r.files, cancel.ID)
 	if state.manifest.Purpose == PurposeClipboard || state.manifest.Purpose == PurposeClipboardPaste {
 		if batch := r.batches[state.manifest.BatchID]; batch != nil {
 			batch.bytes -= state.manifest.Size
@@ -925,10 +1287,16 @@ func (r *Receiver) cancel(cancel Cancel) (Event, error) {
 			}
 		}
 	}
-	if state.file != nil {
-		_ = state.file.Close()
+	if strings.TrimSpace(cancel.Reason) == CancelReasonDisconnect && state.resumeKey != "" && state.received > 0 {
+		_ = r.checkpointLocked(state)
+		if state.file != nil {
+			_ = state.file.Close()
+		}
+		delete(r.files, cancel.ID)
+		delete(r.activeResumeKeys, state.resumeKey)
+		return Event{Type: "cancel", Manifest: state.manifest}, nil
 	}
-	_ = os.Remove(state.tempPath)
+	_ = r.deleteIncomingLocked(cancel.ID, state)
 	return Event{Type: "cancel", Manifest: state.manifest}, nil
 }
 
@@ -936,6 +1304,7 @@ func validateManifest(manifest Manifest) error {
 	if manifest.Purpose != "" && manifest.Purpose != PurposeClipboard && manifest.Purpose != PurposeClipboardPaste {
 		return errors.New("unknown file transfer purpose")
 	}
+	isClipboard := manifest.Purpose == PurposeClipboard || manifest.Purpose == PurposeClipboardPaste
 	if manifest.Purpose == PurposeClipboard {
 		if len(manifest.BatchID) != 32 || manifest.BatchCount < 1 || manifest.BatchCount > MaxClipboardFiles || manifest.BatchIndex < 0 || manifest.BatchIndex >= manifest.BatchCount {
 			return errors.New("clipboard batch metadata is invalid")
@@ -967,11 +1336,36 @@ func validateManifest(manifest Manifest) error {
 	if manifest.Size < 0 || manifest.Size > MaxFileSize {
 		return errors.New("file size is outside the allowed range")
 	}
-	if len(manifest.SHA256) != 64 {
-		return errors.New("file checksum must be SHA-256 hex")
-	}
-	if _, err := hex.DecodeString(manifest.SHA256); err != nil {
-		return errors.New("file checksum is invalid")
+	if isClipboard {
+		if manifest.Size > MaxClipboardBatchBytes {
+			return errors.New("clipboard file exceeds 2 GiB")
+		}
+		if manifest.Offset != 0 || strings.TrimSpace(manifest.ResumeKey) != "" || strings.TrimSpace(manifest.Fingerprint) != "" {
+			return errors.New("clipboard transfer must not specify resume metadata")
+		}
+		if !isValidSHA256Hex(manifest.SHA256) {
+			return errors.New("file checksum must be SHA-256 hex")
+		}
+	} else {
+		if manifest.Offset < 0 || manifest.Offset > manifest.Size {
+			return errors.New("file resume offset is outside file size")
+		}
+		if rk := strings.TrimSpace(manifest.ResumeKey); rk != "" && !IsValidResumeKey(rk) {
+			return errors.New("invalid resume key")
+		}
+		if fp := strings.TrimSpace(manifest.Fingerprint); fp != "" && (!strings.HasPrefix(fp, ResumeFingerprintPrefix) || len(fp) != len(ResumeFingerprintPrefix)+64) {
+			return errors.New("invalid file fingerprint")
+		}
+		if manifest.Offset > 0 {
+			if strings.TrimSpace(manifest.ResumeKey) == "" || strings.TrimSpace(manifest.Fingerprint) == "" {
+				return errors.New("resumed transfer requires resume_key and fingerprint")
+			}
+			if strings.TrimSpace(manifest.SHA256) != "" {
+				return errors.New("resumed transfer must use streaming range checksum")
+			}
+		} else if strings.TrimSpace(manifest.SHA256) != "" && !isValidSHA256Hex(manifest.SHA256) {
+			return errors.New("file checksum must be SHA-256 hex")
+		}
 	}
 	_, err := SafeName(manifest.Name)
 	return err
