@@ -1055,6 +1055,31 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 	if st, _ := env.request(http.MethodPatch, "/api/v1/devices/"+tgt.ID, tok, updateDeviceRequest{MACCandidates: &badCands}); st != http.StatusBadRequest {
 		t.Fatalf("invalid mac_candidates status = %d, want 400", st)
 	}
+	for _, blankName := range []string{"", "   "} {
+		n := blankName
+		st, body := env.request(http.MethodPatch, "/api/v1/devices/"+tgt.ID, tok, updateDeviceRequest{Name: &n})
+		if st != http.StatusBadRequest {
+			t.Fatalf("blank device name %q status = %d body=%s, want 400", blankName, st, body)
+		}
+	}
+	for _, wantCodec := range []string{"h264", "hevc"} {
+		c := wantCodec
+		st, patchCodecBody := env.request(http.MethodPatch, "/api/v1/devices/"+tgt.ID, tok, updateDeviceRequest{PreferredCodec: &c})
+		if st != http.StatusOK {
+			t.Fatalf("patch preferred_codec=%q status = %d body=%s", wantCodec, st, patchCodecBody)
+		}
+		st, getBody := env.request(http.MethodGet, "/api/v1/devices/"+tgt.ID, tok, nil)
+		if st != http.StatusOK {
+			t.Fatalf("get device after preferred_codec=%q status = %d body=%s", wantCodec, st, getBody)
+		}
+		var got deviceJSON
+		if err := json.Unmarshal(getBody, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.PreferredCodec != wantCodec {
+			t.Fatalf("GET device after PATCH preferred_codec=%q returned %q, want %q", wantCodec, got.PreferredCodec, wantCodec)
+		}
+	}
 
 	// PATCH device metadata & verify auth_policy=pin rejects SessionModeTrusted
 	grp := "深圳机房"
