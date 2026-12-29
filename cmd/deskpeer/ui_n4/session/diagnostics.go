@@ -31,6 +31,21 @@ func renderDiagnosticsDrawer(c *ui.Context, tok styles.Tokens, d uibridge.Sessio
 						metricWell(c, tok, act.Translate("Loss"), fmt.Sprintf("%.2f%%", d.PacketLoss), styles.ToneNeutral, reduceMotion)
 						metricWell(c, tok, act.Translate("Bitrate"), fmt.Sprintf("%.1f Mbps", d.BitrateMbps), styles.ToneAccent, reduceMotion)
 					})
+					if d.CursorHint != "" {
+						cursorWrap := ui.Column(c).WidthPercent(100)
+						motion.ApplyCollapseTransition(cursorWrap, "n4-diag-cursor-hint", reduceMotion).Children(func() {
+							kit.Groove(c, tok, 10, 12, 8, styles.RadiusMD, func() {
+								ui.Text(c, act.Translate("Local cursor is off")).FontSize(styles.TextXS).FontWeight(700).TextColor(styles.ResolveTone(tok, styles.ToneWarning).FG)
+								ui.Text(c, d.CursorHint).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).LineHeight(1.4)
+								kit.PrimaryButton(c, tok, act.Translate("Enable local cursor"), kit.ButtonOpts{
+									Key:          "n4-diag-enable-local-cursor-btn",
+									Height:       30,
+									FullWidth:    true,
+									ReduceMotion: reduceMotion,
+								}, act.EnableLocalCursor)
+							})
+						})
+					}
 					kit.Groove(c, tok, 12, 12, 8, styles.RadiusMD, func() {
 						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, act.Translate("RTT jitter trend")).FontSize(styles.TextXS).FontWeight(700).TextColor(tok.ColorTextSecondary).Grow(1)

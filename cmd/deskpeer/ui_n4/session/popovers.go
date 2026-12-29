@@ -53,7 +53,7 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 							kit.KeycapButton(c, tok, "Ctrl + Alt + Del", kit.ButtonOpts{Icon: icons.Keyboard, FullWidth: true, Height: 34, Disabled: !canKey, ReduceMotion: reduceMotion}, act.SendCtrlAltDel)
 							kit.KeycapButton(c, tok, act.Translate("Lock remote screen"), kit.ButtonOpts{Icon: icons.Lock, FullWidth: true, Height: 34, Disabled: !canKey, ReduceMotion: reduceMotion}, act.SendLockScreen)
 							kit.ToggleRow(c, tok, act.Translate("Clipboard sync"), "", st.ClipboardSync, false, reduceMotion, act.ToggleClipboardSync)
-							kit.ToggleRow(c, tok, act.Translate("Local cursor"), act.Translate("Show the local pointer over the remote screen when the remote cursor is hidden."), st.LocalCursor, false, reduceMotion, act.ToggleLocalCursor)
+							kit.ToggleRow(c, tok, act.Translate("Local cursor"), act.Translate("Recommended: 0 ms local hardware pointer. Turning off adds link lag over relay."), st.LocalCursor, false, reduceMotion, act.ToggleLocalCursor)
 							if st.SwapCmdCtrlVisible {
 								kit.ToggleRow(c, tok, act.Translate("Cmd↔Ctrl"), act.Translate("Swap Command and Control keys across macOS and Windows/Linux."), st.SwapCmdCtrl, false, reduceMotion, act.ToggleSwapCmdCtrl)
 							}

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.70
+
+### 中文
+
+- **优化**：重写桌面端「本地光标」开关说明，明确标注 0 ms 硬件指针跟手优势及关闭后在高延迟下的卡顿影响。
+- **新增**：经中继节点或高延迟连接且本地光标处于关闭状态时，在会话顶部横幅与实时诊断抽屉主动提示并提供一键开启按钮，帮助老用户快速恢复跟手体验。
+
+#### 技术细节
+
+- 桌面端本地光标清晰文案与中继/高延迟一键开启引导（`L-239`：`cmd/deskpeer/{session_local_cursor_hint.go,session_local_cursor_hint_test.go,session_controller.go,session_toolbar.go,session_diagnostics.go,ui_bridge_session.go,i18n.go}`、`cmd/deskpeer/uibridge/session_state.go`、`cmd/deskpeer/ui_n4/session/{popovers.go,lock_banner.go,window.go,diagnostics.go}`）：
+  - 在 12T 与 N4 操作浮窗中将「本地光标」说明收紧为紧凑两行并直白揭示关闭后的高延迟发粘代价（避免撑破 296px 浮窗可视区）。
+  - 在可交互桌面会话（非只看、非相对鼠标锁定）中检测到 `local=false` 且经 TURN 中继或 `RTT >= 50 ms` 时，通过 12T/N4 顶部可关闭横幅（自动避让锁屏横幅）及诊断抽屉置顶提示卡提供「一键开启本地光标」按钮，点击后持久化 `show_local_cursor=true` 并立即收起提示；Markdown 诊断同步输出 `Cursor Hint`。
+
+### English
+
+- **Improved**: Clarified the desktop Local cursor setting description to highlight its 0 ms hardware pointer feel and the latency impact of turning it off.
+- **New**: Added a dismissible top banner and diagnostics card with a one-click enable button when Local cursor is turned off over relay or higher-latency links.
+
+#### Technical Details
+
+- Desktop Local cursor copy upgrade & high-latency/relay one-click enable guidance (`L-239`: `cmd/deskpeer/{session_local_cursor_hint.go,session_local_cursor_hint_test.go,session_controller.go,session_toolbar.go,session_diagnostics.go,ui_bridge_session.go,i18n.go}`, `cmd/deskpeer/uibridge/session_state.go`, `cmd/deskpeer/ui_n4/session/{popovers.go,lock_banner.go,window.go,diagnostics.go}`):
+  - Replaces the old Local cursor toggle subtitle in both 12T and N4 popovers with a compact two-line explanation of its 0 ms hardware pointer advantage vs relay video-cursor lag.
+  - Detects `local=false` on interactive desktop sessions over TURN relay or `RTT >= 50 ms` (excluding view-only and relative-mouse lock) and surfaces a dismissible top banner (yielding to the remote screen-lock banner) plus an above-the-fold diagnostics drawer card with one-click enable that persists `show_local_cursor=true`; exports `Cursor Hint` in Markdown diagnostics.
+
 ## 0.1.69
 
 ### 中文

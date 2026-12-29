@@ -378,6 +378,9 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	if hint := cs.clarityDiagnosticHint(int(cs.lastRenderScalePct.Load())); hint != "" {
 		b.WriteString(fmt.Sprintf("- **Clarity Hint**: %s\n", hint))
 	}
+	if hint := cs.localCursorDiagnosticHint(); hint != "" {
+		b.WriteString(fmt.Sprintf("- **Cursor Hint**: %s\n", hint))
+	}
 	if snap.LocalCandidate != "" || snap.RemoteCandidate != "" {
 		b.WriteString(fmt.Sprintf("- **Selected ICE Pair**: `%s` <-> `%s`\n", snap.LocalCandidate, snap.RemoteCandidate))
 	}
@@ -506,6 +509,7 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 	scalePct, drawW, drawH := cs.renderScaleSnapshot(c)
 	scaleLabel := formatRenderScaleLabel(scalePct, drawW, drawH)
 	clarityHint := cs.clarityDiagnosticHint(scalePct)
+	cursorHint := cs.localCursorDiagnosticHint()
 	lossPct := 0.0
 	if total := float64(snap.PacketsReceived) + float64(snap.PacketsLost); total > 0 {
 		lossPct = float64(snap.PacketsLost) * 100.0 / total
@@ -543,6 +547,16 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 					diagMetricCard(c, p, "Packet Loss", fmt.Sprintf("%.2f%%", lossPct), p.Text)
 					diagMetricCard(c, p, "Bitrate", fmt.Sprintf("%.1f Mbps", mbps), p.Success)
 				})
+				if cursorHint != "" {
+					cursorWrap := ui.Column(c).WidthPercent(100)
+					motion.ApplyCollapseTransition(cursorWrap, "12t-diag-cursor-hint", reduceMotion12T(c)).Children(func() {
+						elevatedCard(c, p, 10, 12, 6, func() {
+							tText(c, "Local cursor is off").FontSize(12).FontWeight(700).TextColor(p.Warning)
+							ui.Text(c, cursorHint).FontSize(12).LineHeight(1.4).TextColor(p.TextMuted)
+							sessionToolButton(c, p, tr("Enable local cursor"), true, false, false, cs.enableLocalCursorFromHint).Height(28)
+						})
+					})
+				}
 
 				// 60s Live RTT Sparkline
 				elevatedCard(c, p, 10, 12, 6, func() {
