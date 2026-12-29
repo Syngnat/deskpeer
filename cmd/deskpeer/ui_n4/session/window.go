@@ -284,6 +284,7 @@ func renderAlertBanners(c *ui.Context, tok styles.Tokens, st uibridge.SessionSta
 		})
 	}
 	renderScreenLockBanner(c, tok, st, act, reduceMotion)
+	renderLocalCursorHintBanner(c, tok, st, act, reduceMotion)
 }
 
 func renderWaitingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {

@@ -807,7 +807,7 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 				tText(c, "Input options").FontSize(11).FontWeight(700).TextColor(p.TextMuted)
 				ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
 					sessionPopoverToggleRow(
-						c, p, "Local cursor", "Show the local pointer over the remote screen when the remote cursor is hidden.",
+						c, p, "Local cursor", localCursorToggleSubtitle,
 						shortcutHintLabel(scPrefs, shortcutToggleLocalCursor),
 						cs.localCursorEnabled(), false,
 						cs.toggleLocalCursor,

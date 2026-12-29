@@ -236,6 +236,7 @@ type controllerSession struct {
 	hasMeasuredFPS           atomic.Bool
 	telemetryVersion         atomic.Uint64
 	showLocalCursor          atomic.Bool
+	localCursorHintDismissed atomic.Bool
 	sharpText444             bool
 	decoderMode              string
 	remoteCursorHidden       bool
@@ -1181,6 +1182,7 @@ func (a *app) sessionView(c *ui.Context) {
 					}
 				}
 				cs.render12TRemoteScreenLockBanner(c, p, stageStatus.Visible)
+				cs.render12TLocalCursorHintBanner(c, p, stageStatus.Visible)
 			}
 			stageKey := "12t-stage-empty"
 			if cs != nil {

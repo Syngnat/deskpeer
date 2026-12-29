@@ -24,6 +24,7 @@ type SessionDiagnosticsState struct {
 	RefreshLabel string
 	ScaleLabel   string
 	ClarityHint  string
+	CursorHint   string
 	PathLabel   string
 	DecodeMode  string
 	RTTHistory  []float64
@@ -88,6 +89,7 @@ type SessionState struct {
 	MicLabel                   string
 	ClipboardSync              bool
 	LocalCursor                bool
+	LocalCursorHintText        string
 	SwapCmdCtrlVisible         bool
 	SwapCmdCtrl                bool
 	RemoteIME                  bool
@@ -153,6 +155,8 @@ type SessionActions struct {
 	ToggleMic                 func(bool)
 	ToggleClipboardSync       func(bool)
 	ToggleLocalCursor         func(bool)
+	EnableLocalCursor         func()
+	DismissLocalCursorHint    func()
 	ToggleSwapCmdCtrl         func(bool)
 	ToggleRemoteIME           func(bool)
 	ToggleLockOnDisconnect    func(bool)
@@ -274,6 +278,12 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.ToggleLocalCursor == nil {
 		out.ToggleLocalCursor = func(bool) {}
+	}
+	if out.EnableLocalCursor == nil {
+		out.EnableLocalCursor = func() {}
+	}
+	if out.DismissLocalCursorHint == nil {
+		out.DismissLocalCursorHint = func() {}
 	}
 	if out.ToggleSwapCmdCtrl == nil {
 		out.ToggleSwapCmdCtrl = func(bool) {}

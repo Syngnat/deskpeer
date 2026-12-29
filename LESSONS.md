@@ -2384,3 +2384,13 @@
 - **证据**：2026-12-29 用户 `v0.1.68` 诊断报告（Session `7b1e6e9448893c7f7bd715ef57433128`）与中继首帧等待截图（`media_1798531808738_307448ad.png`）；新增回归测试 `TestRelayAcceptanceMinWaitForOptionsSkipsDelayOnForceRelay`、`TestNativeStartupForceIDRBypasses3sSettleWithoutCountingPLIStorm`、`TestPendingKeyframeFlushIgnoresStaleEncoderGeneration`、`TestWideTURNStartupCalmSurvivesPFramesAndBoundsHeavyBurstsOnResidentialUplink`、`TestPooledSmallKeyframeAndFECParityHonorStartupAndBurstPacing`、`TestWatchdogColdStartPLIRetriesFasterBeforeFirstFrame`。
 - **Seen**：1×（2026-12-29；关联 `L-104`、`L-156`、`L-237`）
 - **正确做法**：凡是按“帧数”设定的冷启动平滑窗口都必须按关键帧/突发帧或时间边界计费，不能被 60/120 fps 小 P 帧瞬间耗尽；任何覆盖底层库默认值（如 Pion `SetRelayAcceptanceMinWait`）的配置都必须核查 `ForceRelay` 等特例分支是否反伤性能。
+
+### L-239 持久化关闭「本地光标」在高延迟/中继下易让用户误以为整机卡顿，开关说明须直白标注 0 ms 优势并在高延迟/中继下提供一键开启引导
+
+- **规则**：
+  1. 桌面端 12T（`cmd/deskpeer/session_toolbar.go`）与 N4（`cmd/deskpeer/ui_n4/session/popovers.go`）的「本地光标」开关说明必须直白说明推荐开启（0 ms 本机硬件指针并同步远端形状）以及关闭后的代价（改用视频流远端光标，高延迟下会明显发粘），严禁仅写晦涩的「当远端隐藏系统光标时显示本地指针」。
+  2. 在可交互桌面会话中，当 `local=false` 且处于 TURN 中继或实测 `RTT >= 50 ms`（且非只看、非相对鼠标锁定）时，12T 与 N4 必须在会话顶部横幅（可单会话关闭、且不与锁屏横幅叠层、不遮挡视频或覆盖文件传输卡）及实时诊断抽屉中给出明确提示与「一键开启本地光标」按钮，点击后立刻开启本地光标、持久化 `show_local_cursor=true` 并收起提示；Markdown 诊断报告同步输出 `Cursor Hint`。
+- **原因**：2026-12-29 用户升级 `v0.1.69` 实测深圳 200M TURN（`121.8 ms` RTT、165 Hz 显示器）仍觉卡顿，按指引按 `Ctrl+Alt+C` 将持久化停留在 `local=false` 的本地光标切回 `local=true` 后瞬间恢复丝滑；证明历史误关 `show_local_cursor=false` 后缺乏明确文案与高延迟自检提示，极易让老用户误以为版本退化。
+- **证据**：2026-12-29 用户实测反馈与 `v0.1.68` 诊断报告（`Cursor Mode: local=false, remoteHidden=false, relative=false`）；新增 12T + N4 回归测试 `TestLocalCursorLagHintPolicy` 与 `TestLocalCursorHighLatencyBannerAndDiagnosticsOneClickEnableIn12TAndN4`。
+- **Seen**：1×（2026-12-29；关联 `L-010`、`L-027`、`L-028`、`L-029`、`L-237`）
+- **正确做法**：所有会被持久化且显著影响核心延迟体验的开关（如本地光标）都必须提供后果直白的说明，并在高延迟等高敏工况下给出低打扰、可关闭、可一键恢复的引导。
