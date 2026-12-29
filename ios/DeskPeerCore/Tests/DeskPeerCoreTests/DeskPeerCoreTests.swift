@@ -5875,12 +5875,12 @@ final class DeskPeerCoreTests: XCTestCase {
         let claude = AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true)
         let full = AgentSessionState(
             agents: [claude],
-            selectedAgentId: "claude",
-            selectedCwd: "/work/deskpeer",
-            conversationId: "c1",
             recentSessions: [
                 AgentHistoryItem(agentId: "claude", cwd: "/work/deskpeer", conversationId: "c1", title: "Fix layout", updatedAt: 100)
-            ]
+            ],
+            selectedAgentId: "claude",
+            selectedCwd: "/work/deskpeer",
+            conversationId: "c1"
         )
         XCTAssertEqual(AgentProjectTreeBuilder.currentTopBarSubtitle(state: full), "Claude Code · deskpeer")
 
