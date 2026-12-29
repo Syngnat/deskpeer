@@ -27,6 +27,11 @@ object FileTransferWire {
     const val FS_CAP_RESUME_V1 = "resume_v1"
     const val FS_CAP_STREAMING_SHA256 = "streaming_sha256"
     const val FS_CAP_LARGE_FILES = "large_files"
+    val DEFAULT_FS_CAPABILITIES: List<String> = listOf(
+        FS_CAP_RESUME_V1,
+        FS_CAP_STREAMING_SHA256,
+        FS_CAP_LARGE_FILES,
+    )
 
     const val MAX_FS_FRAME_BYTES = 52 * 1024
     const val MAX_FS_INCOMING_BYTES = 64 * 1024
@@ -34,9 +39,17 @@ object FileTransferWire {
     const val CHUNK_SIZE = 60 * 1024
     const val CHUNK_HEADER_SIZE = 1 + 32 + 8
     const val MAX_BUFFERED_BYTES = 512L * 1024L
-    const val MAX_FILE_SIZE = 2L * 1024L * 1024L * 1024L
+    const val LEGACY_MAX_FILE_SIZE = 2L * 1024L * 1024L * 1024L
+    const val MAX_FILE_SIZE = 64L * 1024L * 1024L * 1024L
     const val MAX_FOLDER_TRANSFER_FILES = 2000
-    const val MAX_FOLDER_TRANSFER_BYTES = 8L * 1024L * 1024L * 1024L
+    const val LEGACY_MAX_FOLDER_TRANSFER_BYTES = 8L * 1024L * 1024L * 1024L
+    const val MAX_FOLDER_TRANSFER_BYTES = 256L * 1024L * 1024L * 1024L
+    const val RESUME_CHECKPOINT_BYTES = 4L * 1024L * 1024L
+    const val RESUME_TAIL_VERIFY_BYTES = 64L * 1024L
+    const val RESUME_FREE_SPACE_HEADROOM = 128L * 1024L * 1024L
+    const val RESUME_TTL_MS = 72L * 60L * 60L * 1000L
+    const val RESUME_FINGERPRINT_PREFIX = "dp-fp-v1:"
+    const val CANCEL_REASON_DISCONNECT = "disconnect"
     const val PURPOSE_CLIPBOARD = "clipboard"
 
     const val FRAME_MANIFEST: Byte = 1

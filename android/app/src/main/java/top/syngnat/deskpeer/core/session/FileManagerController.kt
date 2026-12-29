@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import top.syngnat.deskpeer.core.model.ControlMessage
 import top.syngnat.deskpeer.core.model.FileCancel
 import top.syngnat.deskpeer.core.model.FileComplete
@@ -31,6 +32,7 @@ import top.syngnat.deskpeer.core.model.FsMessage
 import top.syngnat.deskpeer.core.model.FsRoot
 import top.syngnat.deskpeer.core.model.Wire
 import java.io.File
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
@@ -51,12 +53,16 @@ data class TransferTask(
     val status: TransferStatus = TransferStatus.QUEUED,
     val detail: String = "",
     val error: String? = null,
+    val resumable: Boolean = false,
 ) {
     val isTerminal: Boolean
         get() = status == TransferStatus.COMPLETED || status == TransferStatus.CANCELED || status == TransferStatus.FAILED
 
     val isActiveOrQueued: Boolean
         get() = status == TransferStatus.QUEUED || status == TransferStatus.ACTIVE
+
+    val canResume: Boolean
+        get() = status == TransferStatus.FAILED && resumable
 
     val progressFraction: Float
         get() = when {
@@ -105,6 +111,9 @@ data class FileManagerUiState(
 ) {
     val activeTransferCount: Int
         get() = transfers.count { it.isActiveOrQueued }
+
+    val resumableTransferCount: Int
+        get() = transfers.count { it.canResume }
 }
 
 class FileManagerController(
@@ -128,6 +137,7 @@ class FileManagerController(
         data class Files(val bytes: ByteArray) : IncomingFrame
         data class CancelTransfer(val transferId: String) : IncomingFrame
         data object CancelAllActive : IncomingFrame
+        data object FlushPreserveResumable : IncomingFrame
         data class Barrier(val done: CompletableDeferred<Unit>) : IncomingFrame
     }
 
@@ -140,6 +150,17 @@ class FileManagerController(
         val transferId: String,
         val destDir: String,
         val payload: UploadPayload,
+    )
+
+    private data class ResumableUploadSpec(
+        val destDir: String,
+        val payload: UploadPayload,
+        val completedRelPaths: MutableSet<String> = ConcurrentHashMap.newKeySet(),
+    )
+
+    private data class ResumableDownloadSpec(
+        val remotePaths: List<String>,
+        val localDir: File,
     )
 
     private data class DownloadTracking(
@@ -158,10 +179,16 @@ class FileManagerController(
     private val incomingChannel = Channel<IncomingFrame>(Channel.UNLIMITED)
     private val uploadChannel = Channel<UploadJobRequest>(Channel.UNLIMITED)
     private val approvedDownloads = ConcurrentHashMap<String, DownloadTracking>()
+    private val resumableDownloads = ConcurrentHashMap<String, ResumableDownloadSpec>()
+    private val resumableUploads = ConcurrentHashMap<String, ResumableUploadSpec>()
     private val canceledTransfers = ConcurrentHashMap.newKeySet<String>()
+    private val disconnectInterruptedTransfers = ConcurrentHashMap.newKeySet<String>()
     private val batchMkdirRequestIds = ConcurrentHashMap.newKeySet<String>()
+    private val resumeWaiters = ConcurrentHashMap<String, CompletableDeferred<FsMessage>>()
     private val lastProgressEmitMs = ConcurrentHashMap<String, Long>()
 
+    @Volatile
+    private var remoteCapabilities: Set<String> = emptySet()
     @Volatile
     private var latestRemoteListRequestId: String = ""
     @Volatile
@@ -209,6 +236,9 @@ class FileManagerController(
             val activeIds = prev.transfers.filter { it.isActiveOrQueued }
             for (task in activeIds) {
                 canceledTransfers.add(task.id)
+                disconnectInterruptedTransfers.remove(task.id)
+                resumableUploads.remove(task.id)
+                resumableDownloads.remove(task.id)
                 if (task.direction == TransferDirection.DOWNLOAD) {
                     approvedDownloads.remove(task.id)
                     lastProgressEmitMs.remove(task.id)
@@ -218,6 +248,9 @@ class FileManagerController(
                 }
             }
             approvedDownloads.clear()
+            resumableUploads.clear()
+            resumableDownloads.clear()
+            failAllResumeWaiters()
             enqueueReceiverCancelAll()
             stateFlow.update { st ->
                 st.copy(
@@ -229,9 +262,9 @@ class FileManagerController(
                     ),
                     transfers = st.transfers.map { task ->
                         if (task.isActiveOrQueued) {
-                            task.copy(status = TransferStatus.CANCELED, error = disabledMsg)
+                            task.copy(status = TransferStatus.CANCELED, error = disabledMsg, resumable = false)
                         } else {
-                            task
+                            task.copy(resumable = false)
                         }
                     },
                 )
@@ -255,11 +288,26 @@ class FileManagerController(
     fun onFsChannelOpen() {
         if (isClosed()) return
         stateFlow.update { it.copy(fsReady = true) }
+        if (isFsOpen() && stateFlow.value.filePermissionGranted) {
+            sendFs(
+                FsMessage(
+                    type = FileTransferWire.FS_MSG_HELLO,
+                    requestId = Wire.newId(),
+                    capabilities = FileTransferWire.DEFAULT_FS_CAPABILITIES,
+                ),
+            )
+        }
         helloFallbackJob?.cancel()
         helloFallbackJob = scope.launch {
             delay(450L)
             if (!isClosed() && isFsOpen() && stateFlow.value.filePermissionGranted && stateFlow.value.remotePane.roots.isEmpty()) {
-                sendFs(FsMessage(type = FileTransferWire.FS_MSG_HELLO, requestId = Wire.newId()))
+                sendFs(
+                    FsMessage(
+                        type = FileTransferWire.FS_MSG_HELLO,
+                        requestId = Wire.newId(),
+                        capabilities = FileTransferWire.DEFAULT_FS_CAPABILITIES,
+                    ),
+                )
             }
         }
     }
@@ -269,6 +317,7 @@ class FileManagerController(
         helloFallbackJob = null
         listAssembler.clear()
         batchMkdirRequestIds.clear()
+        failAllResumeWaiters()
         stateFlow.update { it.copy(fsReady = false) }
     }
 
@@ -281,20 +330,25 @@ class FileManagerController(
         val errMsg = errorText(FileManagerErrorCode.FILES_CHANNEL_NOT_READY)
         val pendingTasks = stateFlow.value.transfers.filter { it.isActiveOrQueued }
         for (task in pendingTasks) {
+            disconnectInterruptedTransfers.add(task.id)
             if (task.direction == TransferDirection.DOWNLOAD) {
-                canceledTransfers.add(task.id)
                 approvedDownloads.remove(task.id)
                 lastProgressEmitMs.remove(task.id)
             }
         }
         approvedDownloads.clear()
-        enqueueReceiverCancelAll()
+        failAllResumeWaiters()
+        enqueueReceiverFlushPreservePartials()
         stateFlow.update { st ->
             st.copy(
                 filesReady = false,
                 transfers = st.transfers.map { task ->
                     if (task.isActiveOrQueued) {
-                        task.copy(status = TransferStatus.FAILED, error = errMsg)
+                        task.copy(
+                            status = TransferStatus.FAILED,
+                            error = errMsg,
+                            resumable = isTaskResumable(task.id),
+                        )
                     } else {
                         task
                     }
@@ -377,6 +431,7 @@ class FileManagerController(
                     is IncomingFrame.Files -> processFilesBinaryFrame(frame.bytes)
                     is IncomingFrame.CancelTransfer -> receiver.cancelByTransferId(frame.transferId)
                     IncomingFrame.CancelAllActive -> receiver.cancelAllActive()
+                    IncomingFrame.FlushPreserveResumable -> receiver.flushPreserveResumable()
                     is IncomingFrame.Barrier -> frame.done.complete(Unit)
                 }
             }
@@ -393,6 +448,8 @@ class FileManagerController(
             FileTransferWire.FS_MSG_RENAME -> handleFsMutationResponse(msg, refreshRemote = true)
             FileTransferWire.FS_MSG_DELETE -> handleFsMutationResponse(msg, refreshRemote = true)
             FileTransferWire.FS_MSG_DOWNLOAD_ACK -> handleFsDownloadAck(msg)
+            FileTransferWire.FS_MSG_RESUME_QUERY -> handleFsResumeQuery(msg)
+            FileTransferWire.FS_MSG_RESUME_ACK -> handleFsResumeAck(msg)
         }
     }
 
@@ -684,7 +741,9 @@ class FileManagerController(
             ),
         )
         stateFlow.update { it.copy(localPane = it.localPane.copy(selectedPaths = emptySet())) }
-        uploadChannel.trySend(UploadJobRequest(tid, destDir, UploadPayload.LocalPaths(selected)))
+        val payload = UploadPayload.LocalPaths(selected)
+        resumableUploads[tid] = ResumableUploadSpec(destDir = destDir, payload = payload)
+        uploadChannel.trySend(UploadJobRequest(tid, destDir, payload))
     }
 
     fun uploadExternalFiles(sources: List<ExternalUploadSource>) {
@@ -732,7 +791,9 @@ class FileManagerController(
                 detail = destDir,
             ),
         )
-        uploadChannel.trySend(UploadJobRequest(tid, destDir, UploadPayload.ExternalSources(sources)))
+        val payload = UploadPayload.ExternalSources(sources)
+        resumableUploads[tid] = ResumableUploadSpec(destDir = destDir, payload = payload)
+        uploadChannel.trySend(UploadJobRequest(tid, destDir, payload))
     }
 
     fun downloadSelectedRemoteToLocal() {
@@ -755,6 +816,7 @@ class FileManagerController(
             ?: selected.first().substringAfterLast('/').substringAfterLast('\\')
         val title = if (selected.size == 1) firstName else "$firstName (+${selected.size - 1})"
         approvedDownloads[tid] = DownloadTracking(approvedLocalDir = targetLocalDir)
+        resumableDownloads[tid] = ResumableDownloadSpec(remotePaths = selected, localDir = targetLocalDir)
         enqueueTask(
             TransferTask(
                 id = tid,
@@ -777,15 +839,96 @@ class FileManagerController(
         if (!sent) {
             approvedDownloads.remove(tid)
             updateTask(tid) {
-                it.copy(status = TransferStatus.FAILED, error = errorText(FileManagerErrorCode.FS_CHANNEL_NOT_READY))
+                it.copy(
+                    status = TransferStatus.FAILED,
+                    error = errorText(FileManagerErrorCode.FS_CHANNEL_NOT_READY),
+                    resumable = true,
+                )
             }
         }
+    }
+
+    fun resumeTransfer(transferId: String): Boolean {
+        val st = stateFlow.value
+        if (!st.filePermissionGranted) {
+            showBanner(errorText(FileManagerErrorCode.PERMISSION_DISABLED), isError = true)
+            return false
+        }
+        if (!isFilesOpen()) {
+            showBanner(errorText(FileManagerErrorCode.FILES_CHANNEL_NOT_READY), isError = true)
+            return false
+        }
+        val task = st.transfers.firstOrNull { it.id == transferId } ?: return false
+        if (!task.canResume) return false
+
+        canceledTransfers.remove(transferId)
+        disconnectInterruptedTransfers.remove(transferId)
+
+        if (task.direction == TransferDirection.UPLOAD) {
+            val spec = resumableUploads[transferId] ?: return false
+            updateTask(transferId) {
+                it.copy(
+                    status = TransferStatus.QUEUED,
+                    error = null,
+                    resumable = false,
+                )
+            }
+            uploadChannel.trySend(UploadJobRequest(transferId, spec.destDir, spec.payload))
+            return true
+        }
+
+        if (!isFsOpen()) {
+            showBanner(errorText(FileManagerErrorCode.FS_CHANNEL_NOT_READY), isError = true)
+            return false
+        }
+        val spec = resumableDownloads[transferId] ?: return false
+        if (!spec.localDir.exists()) spec.localDir.mkdirs()
+        approvedDownloads[transferId] = DownloadTracking(approvedLocalDir = spec.localDir)
+        updateTask(transferId) {
+            it.copy(
+                status = TransferStatus.ACTIVE,
+                error = null,
+                resumable = false,
+            )
+        }
+        val sent = sendFs(
+            FsMessage(
+                type = FileTransferWire.FS_MSG_DOWNLOAD,
+                requestId = Wire.newId(),
+                transferId = transferId,
+                paths = spec.remotePaths,
+            ),
+        )
+        if (!sent) {
+            approvedDownloads.remove(transferId)
+            updateTask(transferId) {
+                it.copy(
+                    status = TransferStatus.FAILED,
+                    error = errorText(FileManagerErrorCode.FS_CHANNEL_NOT_READY),
+                    resumable = true,
+                )
+            }
+            return false
+        }
+        return true
+    }
+
+    fun resumeAllTransfers(): Int {
+        val ids = stateFlow.value.transfers.filter { it.canResume }.map { it.id }
+        var resumed = 0
+        for (id in ids) {
+            if (resumeTransfer(id)) resumed++
+        }
+        return resumed
     }
 
     fun cancelTransfer(transferId: String) {
         val task = stateFlow.value.transfers.firstOrNull { it.id == transferId } ?: return
         if (task.isTerminal) return
         canceledTransfers.add(transferId)
+        disconnectInterruptedTransfers.remove(transferId)
+        resumableUploads.remove(transferId)
+        resumableDownloads.remove(transferId)
         if (task.direction == TransferDirection.DOWNLOAD) {
             approvedDownloads.remove(transferId)
             enqueueReceiverCancel(transferId)
@@ -793,10 +936,16 @@ class FileManagerController(
         } else if (activeUploadTransferId == transferId) {
             activeUploadJob?.cancel()
         }
-        updateTask(transferId) { it.copy(status = TransferStatus.CANCELED) }
+        updateTask(transferId) { it.copy(status = TransferStatus.CANCELED, resumable = false) }
     }
 
     fun clearCompletedTransfers() {
+        val removedIds = stateFlow.value.transfers.filter { it.isTerminal }.map { it.id }
+        for (id in removedIds) {
+            resumableUploads.remove(id)
+            resumableDownloads.remove(id)
+            disconnectInterruptedTransfers.remove(id)
+        }
         stateFlow.update { st ->
             st.copy(transfers = st.transfers.filterNot { it.isTerminal })
         }
@@ -813,11 +962,14 @@ class FileManagerController(
     fun close() {
         helloFallbackJob?.cancel()
         activeUploadJob?.cancel()
+        failAllResumeWaiters()
         incomingChannel.close()
         uploadChannel.close()
         scope.cancel()
         receiver.close()
         approvedDownloads.clear()
+        resumableDownloads.clear()
+        resumableUploads.clear()
         batchMkdirRequestIds.clear()
         listAssembler.clear()
     }
@@ -846,6 +998,12 @@ class FileManagerController(
         val home = msg.homeDir.orEmpty()
         val dl = msg.downloadDir.orEmpty()
         val roots = msg.roots.orEmpty()
+        if (msg.type.equals(FileTransferWire.FS_MSG_HELLO, ignoreCase = true)) {
+            remoteCapabilities = msg.capabilities.orEmpty()
+                .map { it.trim().lowercase(Locale.US) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        }
         stateFlow.update { st ->
             st.copy(
                 filePermissionGranted = true,
@@ -1027,16 +1185,20 @@ class FileManagerController(
         val tracking = approvedDownloads[tid]
         when (event.type) {
             "start" -> {
-                if (tracking != null) {
+                val bytesNow = if (tracking != null) {
                     synchronized(lock) {
-                        tracking.activeFileBytes = 0L
+                        tracking.activeFileBytes = event.received
                         if (tracking.ackReceived && tracking.expectedFiles == 0) tracking.expectedFiles = 1
                         if (tracking.totalBytes == 0L) tracking.totalBytes = event.total
+                        tracking.completedBytes + tracking.activeFileBytes
                     }
+                } else {
+                    event.received
                 }
                 updateTask(tid) {
                     it.copy(
                         status = TransferStatus.ACTIVE,
+                        bytesTransferred = maxOf(it.bytesTransferred, bytesNow),
                         totalBytes = if (it.totalBytes > 0L) it.totalBytes else event.total,
                     )
                 }
@@ -1072,6 +1234,7 @@ class FileManagerController(
                 }
                 if (allDone) {
                     approvedDownloads.remove(tid)
+                    resumableDownloads.remove(tid)
                     lastProgressEmitMs.remove(tid)
                 }
                 updateTask(tid) {
@@ -1183,7 +1346,14 @@ class FileManagerController(
 
             var completedBytes = 0L
             var completedFiles = 0
+            val completedRelSet = resumableUploads[tid]?.completedRelPaths
             for (item in fileItems) {
+                val cleanRel = FileTransferPaths.safeRelPath(item.relPath)
+                if (completedRelSet != null && completedRelSet.contains(cleanRel)) {
+                    completedBytes += item.size.coerceAtLeast(0L)
+                    completedFiles += 1
+                    continue
+                }
                 checkUploadNotCanceled(tid)
                 val sentSize = sendSingleUploadItem(
                     transferId = tid,
@@ -1196,7 +1366,8 @@ class FileManagerController(
                             (dynamicBatchTotal - prevKnown + exactSize).coerceAtLeast(0L),
                             completedBytes + exactSize,
                         )
-                        if (dynamicBatchTotal > FileTransferWire.MAX_FOLDER_TRANSFER_BYTES) {
+                        val batchLimit = effectiveBatchLimitBytes()
+                        if (dynamicBatchTotal > batchLimit) {
                             throw FileManagerException(FileManagerErrorCode.BATCH_TOO_LARGE)
                         }
                         updateTask(tid) { task ->
@@ -1205,6 +1376,7 @@ class FileManagerController(
                         dynamicBatchTotal
                     },
                 )
+                completedRelSet?.add(cleanRel)
                 completedBytes += sentSize
                 completedFiles += 1
                 updateTask(tid) {
@@ -1217,25 +1389,39 @@ class FileManagerController(
             }
 
             lastProgressEmitMs.remove(tid)
+            resumableUploads.remove(tid)
+            disconnectInterruptedTransfers.remove(tid)
             updateTask(tid) {
                 it.copy(
                     completedFiles = completedFiles,
                     bytesTransferred = completedBytes,
                     totalBytes = maxOf(it.totalBytes, dynamicBatchTotal, completedBytes),
                     status = TransferStatus.COMPLETED,
+                    resumable = false,
                 )
             }
             refreshRemoteIfReady()
         } catch (_: CancellationException) {
             lastProgressEmitMs.remove(tid)
+            val interruptedByDisconnect = disconnectInterruptedTransfers.contains(tid)
             updateTask(tid) { task ->
-                if (task.isTerminal) task else task.copy(status = TransferStatus.CANCELED)
+                when {
+                    task.isTerminal -> task
+                    interruptedByDisconnect -> task.copy(
+                        status = TransferStatus.FAILED,
+                        error = errorText(FileManagerErrorCode.FILES_CHANNEL_NOT_READY),
+                        resumable = isTaskResumable(tid),
+                    )
+                    else -> task.copy(status = TransferStatus.CANCELED, resumable = false)
+                }
             }
         } catch (err: Throwable) {
             lastProgressEmitMs.remove(tid)
             val msg = localizeThrowable(err, FileManagerErrorCode.UPLOAD_FAILED)
+            val canRetry = isTaskResumable(tid) && err !is FileManagerException ||
+                (err is FileManagerException && err.code in RECOVERABLE_UPLOAD_ERROR_CODES && isTaskResumable(tid))
             updateTask(tid) { task ->
-                if (task.isTerminal) task else task.copy(status = TransferStatus.FAILED, error = msg)
+                if (task.isTerminal) task else task.copy(status = TransferStatus.FAILED, error = msg, resumable = canRetry)
             }
             showBanner(msg, isError = true)
         }
@@ -1251,8 +1437,137 @@ class FileManagerController(
         val open = item.openStream ?: throw FileManagerException(FileManagerErrorCode.READ_FILE_FAILED, arg = item.relPath)
         val cleanRel = FileTransferPaths.safeRelPath(item.relPath)
         val leafName = cleanRel.substringAfterLast('/')
+        val fileLimit = effectiveFileLimitBytes()
+        val localFile = item.localPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile }
+        val useStreaming = peerSupports(FileTransferWire.FS_CAP_STREAMING_SHA256) &&
+            (localFile != null || item.size >= 0L)
 
-        // Pass 1: Hash & determine exact byte count
+        if (useStreaming) {
+            val exactSize = localFile?.length() ?: item.size
+            if (exactSize < 0L || exactSize > fileLimit) {
+                throw FileManagerException(FileManagerErrorCode.FILE_TOO_LARGE, arg = leafName)
+            }
+            val effectiveBatchTotal = resolveBatchTotalAfterHash(exactSize)
+            var fingerprint = ""
+            var resumeKey = ""
+            var startOffset = 0L
+            if (localFile != null) {
+                fingerprint = FileTransferResume.fastFingerprint(localFile, exactSize)
+                if (exactSize > 0L && peerSupports(FileTransferWire.FS_CAP_RESUME_V1)) {
+                    val probe = queryResumeFromAgent(transferId, destDir, cleanRel, leafName, exactSize, fingerprint)
+                    if (probe != null) {
+                        resumeKey = probe.resumeKey
+                        if (probe.resumeOffset in 1L until exactSize && probe.tailSha256.isNotEmpty()) {
+                            val localTail = runCatching {
+                                FileTransferResume.tailSha256(localFile, probe.resumeOffset)
+                            }.getOrDefault("")
+                            if (localTail.equals(probe.tailSha256, ignoreCase = true)) {
+                                startOffset = probe.resumeOffset
+                            }
+                        }
+                    }
+                }
+            }
+            val fileId = Wire.newId()
+            val manifest = FileManifest(
+                id = fileId,
+                name = leafName,
+                size = exactSize,
+                sha256 = "",
+                modified = Instant.now().toString(),
+                destDir = destDir,
+                relPath = cleanRel,
+                transferId = transferId,
+                offset = startOffset.takeIf { it > 0L },
+                resumeKey = resumeKey.takeIf { it.isNotEmpty() },
+                fingerprint = fingerprint.takeIf { it.isNotEmpty() },
+            )
+            var manifestSent = false
+            try {
+                if (!isFilesOpen() || !sendFilesBinary(FileTransferCodec.encodeManifest(manifest))) {
+                    throw FileManagerException(FileManagerErrorCode.FILES_CHANNEL_NOT_READY)
+                }
+                manifestSent = true
+                if (startOffset > 0L) {
+                    val initialSent = baseBytesCompleted + startOffset
+                    updateTask(transferId) {
+                        it.copy(
+                            bytesTransferred = maxOf(it.bytesTransferred, initialSent),
+                            totalBytes = maxOf(it.totalBytes, effectiveBatchTotal, initialSent),
+                        )
+                    }
+                }
+                val rangeDigest = MessageDigest.getInstance("SHA-256")
+                val sendBuf = ByteArray(FileTransferWire.CHUNK_SIZE)
+                var offset = startOffset
+                if (localFile != null) {
+                    RandomAccessFile(localFile, "r").use { raf ->
+                        raf.seek(startOffset)
+                        while (offset < exactSize) {
+                            checkUploadNotCanceled(transferId)
+                            val remaining = (exactSize - offset).coerceAtMost(sendBuf.size.toLong()).toInt()
+                            val n = raf.read(sendBuf, 0, remaining)
+                            if (n < 0) break
+                            if (n > 0) {
+                                waitBackpressure(transferId)
+                                val chunkFrame = FileTransferCodec.encodeChunk(fileId, offset, sendBuf, n)
+                                if (!sendFilesBinary(chunkFrame)) {
+                                    throw FileManagerException(FileManagerErrorCode.FILES_CHANNEL_NOT_READY)
+                                }
+                                rangeDigest.update(sendBuf, 0, n)
+                                offset += n.toLong()
+                                emitUploadProgress(transferId, baseBytesCompleted + offset, effectiveBatchTotal)
+                            }
+                        }
+                    }
+                } else {
+                    open().use { input ->
+                        while (offset < exactSize) {
+                            checkUploadNotCanceled(transferId)
+                            val remaining = (exactSize - offset).coerceAtMost(sendBuf.size.toLong()).toInt()
+                            val n = input.read(sendBuf, 0, remaining)
+                            if (n < 0) break
+                            if (n > 0) {
+                                waitBackpressure(transferId)
+                                val chunkFrame = FileTransferCodec.encodeChunk(fileId, offset, sendBuf, n)
+                                if (!sendFilesBinary(chunkFrame)) {
+                                    throw FileManagerException(FileManagerErrorCode.FILES_CHANNEL_NOT_READY)
+                                }
+                                rangeDigest.update(sendBuf, 0, n)
+                                offset += n.toLong()
+                                emitUploadProgress(transferId, baseBytesCompleted + offset, effectiveBatchTotal)
+                            }
+                        }
+                    }
+                }
+                if (offset != exactSize) {
+                    throw FileManagerException(FileManagerErrorCode.FILE_SIZE_CHANGED)
+                }
+                val digestHex = rangeDigest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                val completeFrame = FileTransferCodec.encodeComplete(
+                    FileComplete(
+                        id = fileId,
+                        sha256 = if (startOffset == 0L) digestHex else null,
+                        rangeSha256 = if (startOffset > 0L) digestHex else null,
+                    ),
+                )
+                if (!isFilesOpen() || !sendFilesBinary(completeFrame)) {
+                    throw FileManagerException(FileManagerErrorCode.FILES_CHANNEL_NOT_READY)
+                }
+                manifestSent = false
+                return exactSize
+            } catch (err: Throwable) {
+                val isDisconnect = disconnectInterruptedTransfers.contains(transferId) || !isFilesOpen()
+                if (manifestSent && isFilesOpen() && !isDisconnect) {
+                    runCatching {
+                        sendFilesBinary(FileTransferCodec.encodeCancel(FileCancel(id = fileId, reason = err.message ?: "canceled")))
+                    }
+                }
+                throw err
+            }
+        }
+
+        // Legacy 2-pass pre-hash path for older hosts or unknown-size SAF streams.
         val digest = MessageDigest.getInstance("SHA-256")
         val hashBuf = ByteArray(FileTransferWire.CHUNK_SIZE)
         var exactSize = 0L
@@ -1264,7 +1579,7 @@ class FileManagerController(
                 if (n > 0) {
                     digest.update(hashBuf, 0, n)
                     exactSize += n.toLong()
-                    if (exactSize > FileTransferWire.MAX_FILE_SIZE) {
+                    if (exactSize > fileLimit) {
                         throw FileManagerException(FileManagerErrorCode.FILE_TOO_LARGE, arg = leafName)
                     }
                 }
@@ -1298,30 +1613,13 @@ class FileManagerController(
                     val n = input.read(sendBuf, 0, remaining)
                     if (n < 0) break
                     if (n > 0) {
-                        while (filesBufferedAmount() > FileTransferWire.MAX_BUFFERED_BYTES) {
-                            checkUploadNotCanceled(transferId)
-                            if (!isFilesOpen()) {
-                                throw FileManagerException(FileManagerErrorCode.FILES_CHANNEL_NOT_READY)
-                            }
-                            delay(10L)
-                        }
-                        if (!isFilesOpen()) {
-                            throw FileManagerException(FileManagerErrorCode.FILES_CHANNEL_NOT_READY)
-                        }
+                        waitBackpressure(transferId)
                         val chunkFrame = FileTransferCodec.encodeChunk(fileId, offset, sendBuf, n)
                         if (!sendFilesBinary(chunkFrame)) {
                             throw FileManagerException(FileManagerErrorCode.FILES_CHANNEL_NOT_READY)
                         }
                         offset += n.toLong()
-                        val overallSent = baseBytesCompleted + offset
-                        if (shouldEmitProgress(transferId, overallSent, maxOf(effectiveBatchTotal, overallSent))) {
-                            updateTask(transferId) {
-                                it.copy(
-                                    bytesTransferred = overallSent,
-                                    totalBytes = maxOf(it.totalBytes, effectiveBatchTotal, overallSent),
-                                )
-                            }
-                        }
+                        emitUploadProgress(transferId, baseBytesCompleted + offset, effectiveBatchTotal)
                     }
                 }
             }
@@ -1334,7 +1632,7 @@ class FileManagerController(
             manifestSent = false
             return exactSize
         } catch (err: Throwable) {
-            if (manifestSent && isFilesOpen()) {
+            if (manifestSent && isFilesOpen() && !disconnectInterruptedTransfers.contains(transferId)) {
                 runCatching {
                     sendFilesBinary(FileTransferCodec.encodeCancel(FileCancel(id = fileId, reason = err.message ?: "canceled")))
                 }
@@ -1342,6 +1640,163 @@ class FileManagerController(
             throw err
         }
     }
+
+    private suspend fun waitBackpressure(transferId: String) {
+        while (filesBufferedAmount() > FileTransferWire.MAX_BUFFERED_BYTES) {
+            checkUploadNotCanceled(transferId)
+            if (!isFilesOpen()) {
+                throw FileManagerException(FileManagerErrorCode.FILES_CHANNEL_NOT_READY)
+            }
+            delay(10L)
+        }
+        if (!isFilesOpen()) {
+            throw FileManagerException(FileManagerErrorCode.FILES_CHANNEL_NOT_READY)
+        }
+    }
+
+    private fun emitUploadProgress(transferId: String, overallSent: Long, effectiveBatchTotal: Long) {
+        if (shouldEmitProgress(transferId, overallSent, maxOf(effectiveBatchTotal, overallSent))) {
+            updateTask(transferId) {
+                it.copy(
+                    bytesTransferred = overallSent,
+                    totalBytes = maxOf(it.totalBytes, effectiveBatchTotal, overallSent),
+                )
+            }
+        }
+    }
+
+    private fun handleFsResumeQuery(msg: FsMessage) {
+        val reqId = msg.requestId?.trim().orEmpty()
+        val tid = msg.transferId?.trim().orEmpty()
+        // Security boundary: NEVER trust remote msg.destDir; resolve strictly from approvedDownloads[tid].
+        val approvedDir = approvedDownloads[tid]?.approvedLocalDir
+        if (tid.isEmpty() || approvedDir == null) {
+            sendFs(
+                FsMessage(
+                    type = FileTransferWire.FS_MSG_RESUME_ACK,
+                    requestId = reqId,
+                    transferId = tid,
+                    ok = false,
+                    error = "download transfer is not authorized",
+                ),
+            )
+            return
+        }
+        FileTransferResume.sweepStaleResumes(
+            dir = approvedDir,
+            nowMs = nowMs(),
+            activeKeys = receiver.activeResumeKeys(),
+        )
+        val probed = FileTransferResume.probeResume(
+            approvedRoot = approvedDir,
+            relPath = msg.relPath,
+            name = msg.name.orEmpty(),
+            size = msg.fileSize ?: -1L,
+            fingerprint = msg.fingerprint.orEmpty(),
+            nowSec = nowMs() / 1000L,
+        )
+        probed.fold(
+            onSuccess = { res ->
+                sendFs(
+                    FsMessage(
+                        type = FileTransferWire.FS_MSG_RESUME_ACK,
+                        requestId = reqId,
+                        transferId = tid,
+                        ok = true,
+                        resumeKey = res.resumeKey,
+                        resumeOffset = res.resumeOffset,
+                        tailSha256 = res.tailSha256.takeIf { it.isNotEmpty() },
+                    ),
+                )
+            },
+            onFailure = { err ->
+                sendFs(
+                    FsMessage(
+                        type = FileTransferWire.FS_MSG_RESUME_ACK,
+                        requestId = reqId,
+                        transferId = tid,
+                        ok = false,
+                        error = err.message ?: "resume probe failed",
+                    ),
+                )
+            },
+        )
+    }
+
+    private fun handleFsResumeAck(msg: FsMessage) {
+        val reqId = msg.requestId?.trim().orEmpty()
+        if (reqId.isEmpty()) return
+        resumeWaiters.remove(reqId)?.complete(msg)
+    }
+
+    private suspend fun queryResumeFromAgent(
+        transferId: String,
+        destDir: String,
+        relPath: String,
+        name: String,
+        size: Long,
+        fingerprint: String,
+    ): ResumeProbeResult? {
+        if (!isFsOpen()) return null
+        val reqId = Wire.newId()
+        val deferred = CompletableDeferred<FsMessage>()
+        resumeWaiters[reqId] = deferred
+        val sent = sendFs(
+            FsMessage(
+                type = FileTransferWire.FS_MSG_RESUME_QUERY,
+                requestId = reqId,
+                transferId = transferId,
+                name = name,
+                relPath = relPath,
+                destDir = destDir,
+                fileSize = size,
+                fingerprint = fingerprint,
+            ),
+        )
+        if (!sent) {
+            resumeWaiters.remove(reqId)
+            return null
+        }
+        val ack = try {
+            withTimeoutOrNull(RESUME_QUERY_TIMEOUT_MS) { deferred.await() }
+        } finally {
+            resumeWaiters.remove(reqId)
+        } ?: return null
+        val key = ack.resumeKey?.trim().orEmpty()
+        if (!ack.isOk || !FileTransferPaths.isValidHexId(key, 32)) return null
+        return ResumeProbeResult(
+            resumeKey = key,
+            resumeOffset = (ack.resumeOffset ?: 0L).coerceAtLeast(0L),
+            tailSha256 = ack.tailSha256.orEmpty(),
+        )
+    }
+
+    private fun failAllResumeWaiters() {
+        val keys = resumeWaiters.keys.toList()
+        for (k in keys) {
+            resumeWaiters.remove(k)?.cancel()
+        }
+    }
+
+    private fun peerSupports(cap: String): Boolean =
+        FileTransferResume.hasCapability(remoteCapabilities, cap)
+
+    private fun effectiveFileLimitBytes(): Long =
+        if (peerSupports(FileTransferWire.FS_CAP_LARGE_FILES)) {
+            FileTransferWire.MAX_FILE_SIZE
+        } else {
+            FileTransferWire.LEGACY_MAX_FILE_SIZE
+        }
+
+    private fun effectiveBatchLimitBytes(): Long =
+        if (peerSupports(FileTransferWire.FS_CAP_LARGE_FILES)) {
+            FileTransferWire.MAX_FOLDER_TRANSFER_BYTES
+        } else {
+            FileTransferWire.LEGACY_MAX_FOLDER_TRANSFER_BYTES
+        }
+
+    private fun isTaskResumable(transferId: String): Boolean =
+        resumableUploads.containsKey(transferId) || resumableDownloads.containsKey(transferId)
 
     private suspend fun createRemoteRelativeDirsBatch(
         transferId: String,
@@ -1452,6 +1907,14 @@ class FileManagerController(
         }
     }
 
+    private fun enqueueReceiverFlushPreservePartials() {
+        if (syncIncomingForTest) {
+            receiver.flushPreserveResumable()
+        } else {
+            incomingChannel.trySend(IncomingFrame.FlushPreserveResumable)
+        }
+    }
+
     private fun refreshRemoteIfReady() {
         if (isFsOpen() && stateFlow.value.filePermissionGranted) {
             navigateRemote(stateFlow.value.remotePane.currentPath)
@@ -1492,5 +1955,13 @@ class FileManagerController(
 
     private companion object {
         const val PROGRESS_THROTTLE_MS = 80L
+        const val RESUME_QUERY_TIMEOUT_MS = 5_000L
+        val RECOVERABLE_UPLOAD_ERROR_CODES = setOf(
+            FileManagerErrorCode.FILES_CHANNEL_NOT_READY,
+            FileManagerErrorCode.FS_CHANNEL_NOT_READY,
+            FileManagerErrorCode.INSUFFICIENT_DISK_SPACE,
+            FileManagerErrorCode.RESUME_CONFLICT,
+            FileManagerErrorCode.UPLOAD_FAILED,
+        )
     }
 }

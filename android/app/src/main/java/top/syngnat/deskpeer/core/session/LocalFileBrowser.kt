@@ -116,7 +116,9 @@ open class JvmLocalFsProvider(
                 error = FileManagerErrorCode.PERMISSION_DENIED.defaultEnglishMessage(),
                 errorCode = FileManagerErrorCode.PERMISSION_DENIED,
             )
-        val entries = children.map { child ->
+        val entries = children
+            .filterNot { FileTransferResume.isTemporaryTransferArtifact(it.name) }
+            .map { child ->
             val isDir = child.isDirectory
             FsEntry(
                 name = child.name,
@@ -236,7 +238,7 @@ open class JvmLocalFsProvider(
                     continue
                 }
                 for (child in children) {
-                    if (isSymlink(child)) continue
+                    if (isSymlink(child) || FileTransferResume.isTemporaryTransferArtifact(child.name)) continue
                     val childRel = runCatching {
                         FileTransferPaths.safeRelPath("$relPrefix/${child.name}")
                     }.getOrNull() ?: continue

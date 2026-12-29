@@ -911,10 +911,10 @@
     <string name="files_error_no_items_selected">No items selected.</string>
     <string name="files_error_file_not_found">File not found.</string>
     <string name="files_error_file_not_found_item">File not found: %1$s</string>
-    <string name="files_error_file_too_large">File exceeds the 2 GiB size limit.</string>
-    <string name="files_error_file_too_large_item">%1$s exceeds the 2 GiB size limit.</string>
+    <string name="files_error_file_too_large">File exceeds the 64 GiB size limit.</string>
+    <string name="files_error_file_too_large_item">%1$s exceeds the 64 GiB size limit.</string>
     <string name="files_error_batch_too_many_files">Too many files in transfer batch (limit 2,000).</string>
-    <string name="files_error_batch_too_large">Transfer batch exceeds the 8 GiB limit.</string>
+    <string name="files_error_batch_too_large">Transfer batch exceeds the 256 GiB limit.</string>
     <string name="files_error_no_transferable_files">No transferable files found.</string>
     <string name="files_error_read_file_failed">Unable to read the selected file.</string>
     <string name="files_error_read_file_failed_item">Unable to read file: %1$s</string>
@@ -926,6 +926,8 @@
     <string name="files_error_file_incomplete">Received file is incomplete.</string>
     <string name="files_error_checksum_mismatch">File verification failed (checksum mismatch).</string>
     <string name="files_error_save_failed">Failed to save received file.</string>
+    <string name="files_error_insufficient_disk_space">Insufficient storage space for file transfer.</string>
+    <string name="files_error_resume_conflict">Another transfer for this file is already active.</string>
     <string name="files_error_remote_list_failed">Failed to load remote folder.</string>
     <string name="files_error_remote_op_failed">Remote file operation failed.</string>
     <string name="files_error_remote_download_failed">Remote file download failed.</string>

@@ -911,10 +911,10 @@
     <string name="files_error_no_items_selected">未选择任何项目。</string>
     <string name="files_error_file_not_found">找不到文件。</string>
     <string name="files_error_file_not_found_item">找不到文件：%1$s</string>
-    <string name="files_error_file_too_large">文件超过单文件 2 GiB 上限。</string>
-    <string name="files_error_file_too_large_item">%1$s 超过单文件 2 GiB 上限。</string>
+    <string name="files_error_file_too_large">文件超过单文件 64 GiB 上限。</string>
+    <string name="files_error_file_too_large_item">%1$s 超过单文件 64 GiB 上限。</string>
     <string name="files_error_batch_too_many_files">单次传输文件数超过上限（2,000 个）。</string>
-    <string name="files_error_batch_too_large">单次传输总大小超过 8 GiB 上限。</string>
+    <string name="files_error_batch_too_large">单次传输总大小超过 256 GiB 上限。</string>
     <string name="files_error_no_transferable_files">未找到可传输的文件。</string>
     <string name="files_error_read_file_failed">无法读取所选文件。</string>
     <string name="files_error_read_file_failed_item">无法读取文件：%1$s</string>
@@ -926,6 +926,8 @@
     <string name="files_error_file_incomplete">接收的文件不完整。</string>
     <string name="files_error_checksum_mismatch">文件校验失败（SHA-256 不一致）。</string>
     <string name="files_error_save_failed">保存接收的文件失败。</string>
+    <string name="files_error_insufficient_disk_space">本地存储剩余空间不足，无法完成文件传输。</string>
+    <string name="files_error_resume_conflict">该文件已有正在进行的传输任务。</string>
     <string name="files_error_remote_list_failed">读取远端目录失败。</string>
     <string name="files_error_remote_op_failed">远端文件操作失败。</string>
     <string name="files_error_remote_download_failed">远端文件下载失败。</string>
