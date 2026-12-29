@@ -1099,7 +1099,8 @@ func (cs *controllerSession) fileManagerSnapshot() uibridge.FileManagerState {
 	fsReady := fm.fsSupported.Load() && filesReady
 
 	tasks := make([]uibridge.FileTransferTaskState, 0, len(fm.tasks))
-	activeCnt, queuedCnt, doneCnt := 0, 0, 0
+	activeCnt, queuedCnt, doneCnt, resumableCnt := 0, 0, 0, 0
+	fsChannelOpen := fm.fsReady.Load()
 	for i := len(fm.tasks) - 1; i >= 0; i-- {
 		t := fm.tasks[i]
 		switch t.status {
@@ -1110,6 +1111,11 @@ func (cs *controllerSession) fileManagerSnapshot() uibridge.FileManagerState {
 		case "done":
 			doneCnt++
 		}
+		isResumable := t.status == "failed" && t.resumable
+		if isResumable {
+			resumableCnt++
+		}
+		canResumeRow := isResumable && filesReady && (t.direction == "upload" || fsChannelOpen)
 		progress := 0.0
 		if t.totalBytes > 0 {
 			progress = float64(min(t.sentBytes, t.totalBytes)) / float64(t.totalBytes)
@@ -1129,6 +1135,7 @@ func (cs *controllerSession) fileManagerSnapshot() uibridge.FileManagerState {
 			TotalBytes: t.totalBytes,
 			Tone:       mapBadgeTone(t.tone),
 			CanCancel:  t.status == "active" || t.status == "queued",
+			CanResume:  canResumeRow,
 			CanOpenDir: t.direction == "download" && t.status == "done" && t.localPath != "",
 		})
 	}
@@ -1137,7 +1144,9 @@ func (cs *controllerSession) fileManagerSnapshot() uibridge.FileManagerState {
 		summary = fmt.Sprintf(tr("%d active · %d queued · %d done"), activeCnt, queuedCnt, doneCnt)
 	} else if len(tasks) > 0 {
 		summary = fmt.Sprintf(tr("%d completed"), doneCnt)
-		if failed := len(tasks) - doneCnt; failed > 0 {
+		if resumableCnt > 0 {
+			summary = fmt.Sprintf(tr("%d done · %d paused"), doneCnt, resumableCnt)
+		} else if failed := len(tasks) - doneCnt; failed > 0 {
 			summary = fmt.Sprintf(tr("%d done · %d stopped"), doneCnt, failed)
 		}
 	}
@@ -1154,6 +1163,8 @@ func (cs *controllerSession) fileManagerSnapshot() uibridge.FileManagerState {
 		ActiveTaskCount:  activeCnt,
 		QueuedTaskCount:  queuedCnt,
 		DoneTaskCount:    doneCnt,
+		ResumableCount:   resumableCnt,
+		CanResumeAll:     resumableCnt > 0 && filesReady,
 		QueueSummaryText: summary,
 		Tasks:            tasks,
 		Modal: uibridge.FileManagerModalState{

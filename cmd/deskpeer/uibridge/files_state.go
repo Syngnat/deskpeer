@@ -70,6 +70,7 @@ type FileTransferTaskState struct {
 	TotalBytes int64
 	Tone       ToastTone
 	CanCancel  bool
+	CanResume  bool
 	CanOpenDir bool
 }
 
@@ -99,6 +100,8 @@ type FileManagerState struct {
 	ActiveTaskCount  int
 	QueuedTaskCount  int
 	DoneTaskCount    int
+	ResumableCount   int
+	CanResumeAll     bool
 	QueueSummaryText string
 	Tasks            []FileTransferTaskState
 	Modal            FileManagerModalState
@@ -128,6 +131,8 @@ type FileManagerActions struct {
 	ToggleQueue      func()
 	ClearCompleted   func()
 	CancelTask       func(id string)
+	ResumeTask       func(id string)
+	ResumeAllTasks   func()
 	OpenLocalPath          func(path string)
 	QuickSendLegacy        func()
 	DropLocalFilesToRemote func(paths []string)
@@ -202,6 +207,12 @@ func (a FileManagerActions) Safe() FileManagerActions {
 	}
 	if out.CancelTask == nil {
 		out.CancelTask = func(string) {}
+	}
+	if out.ResumeTask == nil {
+		out.ResumeTask = func(string) {}
+	}
+	if out.ResumeAllTasks == nil {
+		out.ResumeAllTasks = func() {}
 	}
 	if out.OpenLocalPath == nil {
 		out.OpenLocalPath = func(string) {}

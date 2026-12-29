@@ -482,6 +482,13 @@ func (cs *controllerSession) renderLegacyFileQueueBar(c *ui.Context, p palette, 
 					ui.Text(c, fm.QueueSummaryText).FontSize(11).FontWeight(600).TextColor(fg).SingleLine()
 				})
 				ui.Box(c).Grow(1)
+				if fm.ResumableCount > 0 {
+					ui.Box(c).Key("12t-files-resume-all").Shrink(0).Children(func() {
+						legacyFilePrimaryButton(c, p, tr("Resume all"), !fm.CanResumeAll, func() {
+							cs.resumeAllFileTasks()
+						}).Height(28)
+					})
+				}
 				legacyFileOutlineButton(c, p, 0, "Clear completed", false, len(fm.Tasks) == fm.ActiveTaskCount+fm.QueuedTaskCount, cs.clearCompletedFileTasks).Height(28)
 				toggleLabel := "Expand"
 				toggleIcon := icons.ChevronUp
@@ -555,6 +562,23 @@ func (cs *controllerSession) renderLegacyFileQueueTaskRow(c *ui.Context, p palet
 			detailColor = p.Danger
 		}
 		ui.Text(c, t.Detail).FontSize(11).FontWeight(500).TextColor(detailColor).Shrink(0).SingleLine()
+		if t.CanResume {
+			resumeBtn := ui.ButtonBase(c).Label(tr("Resume")).Height(24).Padding(0, 8).Radius(6).Gap(4).Center().Background(p.AccentSoft).Border(1, p.AccentBorder).Shrink(0)
+			if resumeBtn.Hovered() {
+				resumeBtn.Background(p.Accent)
+			}
+			resumeBtn.Children(func() {
+				fg := p.AccentOnSurface
+				if resumeBtn.Hovered() {
+					fg = p.AccentText
+				}
+				ui.Icon(c, icons.SVG(icons.Play)).Size(11, 11).TextColor(fg)
+				ui.Text(c, tr("Resume")).FontSize(11).FontWeight(600).TextColor(fg).SingleLine()
+			})
+			if resumeBtn.Clicked() {
+				cs.resumeFileTask(tid)
+			}
+		}
 		if t.CanOpenDir {
 			openBtn := ui.ButtonBase(c).Label(tr("Open folder")).Height(24).Padding(0, 8).Radius(6).Center().Shrink(0)
 			if openBtn.Hovered() {

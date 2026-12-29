@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/filetransfer"
@@ -277,4 +278,152 @@ func TestControllerResumeQuerySecurityBoundaryAndMultiTaskResumeAll(t *testing.T
 	}
 	fm.mu.Unlock()
 	close(cs.done)
+}
+
+func TestDualPaneFileManagerResumeButtons12TAndN4(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	isolateThemeHooksForTest(t)
+
+	for _, preset := range []string{PresetIDN4, "12t", PresetIDMinimal} {
+		t.Run(preset, func(t *testing.T) {
+			a, drain := makeTestAppWithUpdateQueue(t, appearanceLight)
+			a.accountPrefs.ThemePreset = preset
+
+			localDir := t.TempDir()
+			srcFile := filepath.Join(localDir, "movie.mkv")
+			if err := os.WriteFile(srcFile, []byte("sample-data"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			pcCtrl, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pcCtrl.Close()
+			pcPeer, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pcPeer.Close()
+			pcPeer.OnDataChannel(func(dc *webrtc.DataChannel) {
+				dc.OnMessage(func(webrtc.DataChannelMessage) {})
+			})
+
+			dcFS, _ := pcCtrl.CreateDataChannel(protocol.DataChannelFS, nil)
+			dcFiles, _ := pcCtrl.CreateDataChannel(protocol.DataChannelFiles, nil)
+			fsOpen := make(chan struct{})
+			filesOpen := make(chan struct{})
+			dcFS.OnOpen(func() { close(fsOpen) })
+			dcFiles.OnOpen(func() { close(filesOpen) })
+
+			offer, _ := pcCtrl.CreateOffer(nil)
+			_ = pcCtrl.SetLocalDescription(offer)
+			<-webrtc.GatheringCompletePromise(pcCtrl)
+			_ = pcPeer.SetRemoteDescription(*pcCtrl.LocalDescription())
+			answer, _ := pcPeer.CreateAnswer(nil)
+			_ = pcPeer.SetLocalDescription(answer)
+			<-webrtc.GatheringCompletePromise(pcPeer)
+			_ = pcCtrl.SetRemoteDescription(*pcPeer.LocalDescription())
+			<-fsOpen
+			<-filesOpen
+
+			cs := &controllerSession{
+				app:                    a,
+				targetName:             "Workstation",
+				permissions:            protocol.FilesOnlyPermissions(),
+				term:                   newSessionTerminalStateForKind(protocol.SessionKindFiles, ""),
+				heldKeys:               make(map[heldKey]bool),
+				suppressedShortcutKeys: make(map[uint32]bool),
+				done:                   make(chan struct{}),
+				filesReady:             true,
+			}
+			defer close(cs.done)
+			cs.mediaConnected.Store(true)
+			cs.filesReadyAtomic.Store(true)
+			cs.channels.FS = dcFS
+			cs.channels.Files = dcFiles
+			cs.enableFilesMode()
+
+			fm := cs.ensureFileManager()
+			fm.fsSupported.Store(true)
+			fm.fsReady.Store(true)
+			fm.ready.Store(true)
+			fm.mu.Lock()
+			fm.queueExpanded = true
+			t1 := &fileTransferTask{
+				id:          "dl-ui-1",
+				direction:   "download",
+				name:        "iso-a.bin",
+				targetDir:   localDir,
+				localPath:   localDir,
+				status:      "failed",
+				detail:      tr("File transfer channel disconnected"),
+				totalBytes:  1024,
+				sentBytes:   512,
+				tone:        badgeDanger,
+				resumable:   true,
+				cancelCh:    make(chan struct{}),
+				remotePaths: []string{"/remote/iso-a.bin"},
+				destDir:     localDir,
+			}
+			t2 := &fileTransferTask{
+				id:          "dl-ui-2",
+				direction:   "download",
+				name:        "iso-b.bin",
+				targetDir:   localDir,
+				localPath:   localDir,
+				status:      "failed",
+				detail:      tr("File transfer channel disconnected"),
+				totalBytes:  2048,
+				sentBytes:   1024,
+				tone:        badgeDanger,
+				resumable:   true,
+				cancelCh:    make(chan struct{}),
+				remotePaths: []string{"/remote/iso-b.bin"},
+				destDir:     localDir,
+			}
+			fm.tasks = []*fileTransferTask{t1, t2}
+			fm.tasksByID[t1.id] = t1
+			fm.tasksByID[t2.id] = t2
+			fm.mu.Unlock()
+			a.session = cs
+
+			tt := ui.NewTester(func(c *ui.Context) {
+				drain()
+				a.sessionView(c)
+			}, 1280, 780)
+			if !tt.HasText("Resume all") {
+				t.Fatalf("preset %s missing queue header 'Resume all'; texts=%v", preset, tt.Texts())
+			}
+			if !tt.HasText("Resume") {
+				t.Fatalf("preset %s missing per-task 'Resume'; texts=%v", preset, tt.Texts())
+			}
+
+			// Click single-row Resume first -> only 1 of 2 tasks resumes.
+			if err := tt.Click("Resume"); err != nil {
+				t.Fatalf("preset %s click single Resume: %v", preset, err)
+			}
+			tt.Frame()
+			snap := cs.fileManagerSnapshot()
+			if snap.ResumableCount != 1 {
+				t.Fatalf("preset %s after single Resume: ResumableCount=%d, want 1; tasks=%+v", preset, snap.ResumableCount, snap.Tasks)
+			}
+			if !tt.HasText("Resume all") {
+				t.Fatalf("preset %s should still show 'Resume all' while 1 resumable task remains", preset)
+			}
+
+			// Click queue-header Resume all -> remaining task resumes and 'Resume all' disappears.
+			if err := tt.Click("Resume all"); err != nil {
+				t.Fatalf("preset %s click Resume all: %v", preset, err)
+			}
+			tt.Frame()
+			snap = cs.fileManagerSnapshot()
+			if snap.ResumableCount != 0 || snap.ActiveTaskCount != 2 {
+				t.Fatalf("preset %s after Resume all: ResumableCount=%d ActiveTaskCount=%d, want 0/2", preset, snap.ResumableCount, snap.ActiveTaskCount)
+			}
+			if tt.HasText("Resume all") {
+				t.Fatalf("preset %s should hide 'Resume all' when no resumable failed tasks remain", preset)
+			}
+		})
+	}
 }

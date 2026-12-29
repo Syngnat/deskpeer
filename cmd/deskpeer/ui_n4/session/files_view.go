@@ -76,6 +76,16 @@ func renderFileTransferQueueBar(c *ui.Context, tok styles.Tokens, fm uibridge.Fi
 			}
 			kit.StatusPill(c, tok, fm.QueueSummaryText, summaryTone, fm.ActiveTaskCount > 0)
 			ui.Box(c).Grow(1)
+			if fm.ResumableCount > 0 {
+				ui.Box(c).Key("files-resume-all").Shrink(0).Children(func() {
+					kit.PrimaryButton(c, tok, act.Translate("Resume all"), kit.ButtonOpts{
+						Icon:         icons.Play,
+						Height:       28,
+						Disabled:     !fm.CanResumeAll,
+						ReduceMotion: reduceMotion,
+					}, act.Files.ResumeAllTasks)
+				})
+			}
 			kit.KeycapButton(c, tok, act.Translate("Clear completed"), kit.ButtonOpts{
 				Height:       28,
 				Disabled:     len(fm.Tasks) == 0 || (len(fm.Tasks) == fm.ActiveTaskCount+fm.QueuedTaskCount),
@@ -141,6 +151,13 @@ func renderFileQueueTaskRow(c *ui.Context, tok styles.Tokens, t uibridge.FileTra
 				detailCol = styles.ResolveTone(tok, styles.ToneDanger).FG
 			}
 			ui.Text(c, t.Detail).FontSize(styles.TextXS).TextColor(detailCol).Shrink(0).SingleLine()
+			if t.CanResume {
+				kit.KeycapButton(c, tok, act.Translate("Resume"), kit.ButtonOpts{
+					Icon:         icons.Play,
+					Height:       24,
+					ReduceMotion: reduceMotion,
+				}, func() { act.Files.ResumeTask(taskID) })
+			}
 			if t.CanOpenDir {
 				kit.KeycapButton(c, tok, act.Translate("Open folder"), kit.ButtonOpts{
 					Height:       24,
