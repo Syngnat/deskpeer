@@ -36,7 +36,7 @@ const (
 	// MaxFolderTransferFiles and MaxFolderTransferBytes cap recursive directory
 	// expansion for a single upload/download action to keep memory bounded.
 	MaxFolderTransferFiles = 2000
-	MaxFolderTransferBytes = int64(8) << 30
+	MaxFolderTransferBytes = int64(256) << 30
 
 	maxPendingFSListAssemblies = 8
 )
