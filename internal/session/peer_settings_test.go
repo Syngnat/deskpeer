@@ -21,3 +21,13 @@ func TestRelayAcceptanceMinWait(t *testing.T) {
 		t.Fatalf("invalid relay wait = %s, want 1s", got)
 	}
 }
+
+func TestRelayAcceptanceMinWaitForOptionsSkipsDelayOnForceRelay(t *testing.T) {
+	t.Setenv("DESKPEER_RELAY_ACCEPTANCE_MS", "")
+	if got := relayAcceptanceMinWaitForOptions(true); got != 0 {
+		t.Fatalf("ForceRelay wait = %s, want 0 (no P2P candidates to wait for)", got)
+	}
+	if got := relayAcceptanceMinWaitForOptions(false); got != time.Second {
+		t.Fatalf("auto transport relay wait = %s, want 1s", got)
+	}
+}

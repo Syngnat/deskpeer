@@ -327,7 +327,7 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	// above the largest single message until the clipboard is chunked.
 	settingEngine.SetSCTPMaxReceiveBufferSize(16 << 20)
 	settingEngine.SetSCTPRTOMax(400 * time.Millisecond)
-	settingEngine.SetRelayAcceptanceMinWait(relayAcceptanceMinWait())
+	settingEngine.SetRelayAcceptanceMinWait(relayAcceptanceMinWaitForOptions(options.ForceRelay))
 	// Match the 8192-packet NACK window so up to 100 Mbps 1440p60 keyframes
 	// (~10,500 pkt/s, giving ~780 ms recovery headroom) retransmitted on the
 	// primary SSRC are not silently rejected by RFC 3711's default 64-packet
@@ -750,6 +750,16 @@ func natPunchDisabledByEnv() bool {
 
 func natMapDisabledByEnv() bool {
 	return envBoolTrue("DESKPEER_DISABLE_NAT_MAP")
+}
+
+func relayAcceptanceMinWaitForOptions(forceRelay bool) time.Duration {
+	// In ForceRelay (ICETransportPolicyRelay) mode, local non-relay candidates
+	// cannot be gathered; waiting 1s for P2P candidates to arrive only stalls
+	// TURN connection startup by a full second.
+	if forceRelay {
+		return 0
+	}
+	return relayAcceptanceMinWait()
 }
 
 func relayAcceptanceMinWait() time.Duration {

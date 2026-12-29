@@ -1,5 +1,77 @@
 # Changelog
 
+## 0.1.70
+
+### 中文
+
+- **优化**：重写桌面端「本地光标」开关说明，明确标注 0 ms 硬件指针跟手优势及关闭后在高延迟下的卡顿影响。
+- **新增**：经中继节点或高延迟连接且本地光标处于关闭状态时，在会话顶部横幅与实时诊断抽屉主动提示并提供一键开启按钮，帮助老用户快速恢复跟手体验。
+
+#### 技术细节
+
+- 桌面端本地光标清晰文案与中继/高延迟一键开启引导（`L-239`：`cmd/deskpeer/{session_local_cursor_hint.go,session_local_cursor_hint_test.go,session_controller.go,session_toolbar.go,session_diagnostics.go,ui_bridge_session.go,i18n.go}`、`cmd/deskpeer/uibridge/session_state.go`、`cmd/deskpeer/ui_n4/session/{popovers.go,lock_banner.go,window.go,diagnostics.go}`）：
+  - 在 12T 与 N4 操作浮窗中将「本地光标」说明收紧为紧凑两行并直白揭示关闭后的高延迟发粘代价（避免撑破 296px 浮窗可视区）。
+  - 在可交互桌面会话（非只看、非相对鼠标锁定）中检测到 `local=false` 且经 TURN 中继或 `RTT >= 50 ms` 时，通过 12T/N4 顶部可关闭横幅（自动避让锁屏横幅）及诊断抽屉置顶提示卡提供「一键开启本地光标」按钮，点击后持久化 `show_local_cursor=true` 并立即收起提示；Markdown 诊断同步输出 `Cursor Hint`。
+
+### English
+
+- **Improved**: Clarified the desktop Local cursor setting description to highlight its 0 ms hardware pointer feel and the latency impact of turning it off.
+- **New**: Added a dismissible top banner and diagnostics card with a one-click enable button when Local cursor is turned off over relay or higher-latency links.
+
+#### Technical Details
+
+- Desktop Local cursor copy upgrade & high-latency/relay one-click enable guidance (`L-239`: `cmd/deskpeer/{session_local_cursor_hint.go,session_local_cursor_hint_test.go,session_controller.go,session_toolbar.go,session_diagnostics.go,ui_bridge_session.go,i18n.go}`, `cmd/deskpeer/uibridge/session_state.go`, `cmd/deskpeer/ui_n4/session/{popovers.go,lock_banner.go,window.go,diagnostics.go}`):
+  - Replaces the old Local cursor toggle subtitle in both 12T and N4 popovers with a compact two-line explanation of its 0 ms hardware pointer advantage vs relay video-cursor lag.
+  - Detects `local=false` on interactive desktop sessions over TURN relay or `RTT >= 50 ms` (excluding view-only and relative-mouse lock) and surfaces a dismissible top banner (yielding to the remote screen-lock banner) plus an above-the-fold diagnostics drawer card with one-click enable that persists `show_local_cursor=true`; exports `Cursor Hint` in Markdown diagnostics.
+
+## 0.1.69
+
+### 中文
+
+- **优化**：显著加快中继连接首帧出画速度，消除强制中继模式下的额外等待与硬件编码冷启动延迟，大幅缩短停留在「等待远端主机推送画面」的时间。
+- **修复**：修复经高带宽中继节点远控时突发大帧与关键帧易触发家用宽带上行丢包并反复冻帧的问题，提升中继链路画面流畅度与指针跟手性。
+
+#### 技术细节
+
+- 中继首帧建连加速与高带宽 TURN 家用上行微突发抑制（`L-238`：`internal/session/peer.go`、`internal/agentapp/{video_rtcp.go,video_pacing.go,video_rtp_common.go}`、`cmd/deskpeer/session_video_watchdog.go`）：
+  - `ForceRelay`（`ICETransportPolicyRelay`）经 `relayAcceptanceMinWaitForOptions(true) == 0` 消除 1 s 冗余 ICE 接受等待（自动 P2P+TURN 模式维持 1 s 直连优先）。
+  - 为活跃原生硬件编码器（无限 GOP、零重启 `ForceIDR`）引入 `rtcpNativeStartupForceIDRWindow = 800 ms`（带 `videoEncoderRunGen` 代际防陈旧守卫），在不计入 PLI 风暴或触发 ABR 降码率的前提下快速响应首帧 PLI（软件编码器维持 3 s `rtcpEncoderSettleWindow`）；控制端 `runVideoDecoderWatchdog` 在首帧未解码前以 `500 ms` 节奏重试首包 PLI，首帧就绪后切回 `1050 ms`。
+  - `rtpStreamPacer` 冷启动平滑计数（`rtpStartupCalmMaxWindow = 6 s`）改为仅在关键帧或突发帧时递减，避免 60 fps 小 P 帧在 50 ms 内烧光配额；高带宽 TURN 冷启动限速 `16 Mbps`，大关键帧与 `> 48 KB / > 40 pkts` 重突发 P 帧及 catch-up 统一限速 `22 Mbps`，且 `paceParity` 通过 `parityRateBps()` 跟随当前帧限速，消除 50–94 Mbps 微突发导致的 `Loss=0.00%` 却反复 `reason=rtp_gap` 冻帧。
+
+### English
+
+- **Improved**: Significantly sped up first-frame startup over relay connections by removing unnecessary relay wait time and hardware encoder cold-start delays before the first screen appears.
+- **Fixed**: Fixed intermittent video freezes and pointer sluggishness over high-bandwidth relay nodes caused by large frame and keyframe micro-bursts overflowing residential uplinks.
+
+#### Technical Details
+
+- Faster TURN first-frame startup & wide-TURN residential uplink micro-burst mitigation (`L-238`: `internal/session/peer.go`, `internal/agentapp/{video_rtcp.go,video_pacing.go,video_rtp_common.go}`, `cmd/deskpeer/session_video_watchdog.go`):
+  - `relayAcceptanceMinWaitForOptions(true)` sets `0` wait in `ForceRelay` (`ICETransportPolicyRelay`) mode while keeping the `1 s` direct-preference window on Auto P2P+TURN sessions.
+  - Introduces `rtcpNativeStartupForceIDRWindow = 800 ms` (with `videoEncoderRunGen` stale-callback protection in `armPendingKeyframeFlush`) so active native hardware encoders serve cold-start PLIs promptly without inflating `pliBurstCount` or triggering ABR halving, while software encoders retain the full `3 s` `rtcpEncoderSettleWindow`; controller `runVideoDecoderWatchdog` retries waiting PLIs every `500 ms` until the first frame decodes, then reverts to `1050 ms`.
+  - Counts `startupFramesLeft` strictly on keyframes/burst frames (bounded by `rtpStartupCalmMaxWindow = 6 s`) so 60 fps small P-frames no longer exhaust cold-start calming in 50 ms; caps wide-TURN startup at `16 Mbps`, heavy `> 48 KB / > 40 pkts` P-frame bursts, large keyframes, and catch-up at `22 Mbps`, and aligns `paceParity` with `parityRateBps()` to eliminate mid-stream `rtp_gap` freezes on residential uplinks.
+
+## 0.1.68
+
+### 中文
+
+- **修复**：修复经中继节点且延迟较高时鼠标指针仍被误限频导致的移动发黏、手感沉重问题，无发送积压时恢复原生高刷指针上报并同步提升诊断报告对指针通道与光标模式的可见性。
+- **优化**：精简手机端远程 Agent 输入底栏，移除冗余的应用内语音识别按钮及相关麦克风与语音权限申请，统一复用系统输入法自带的语音输入能力。
+
+#### 技术细节
+
+- 桌面控制端高 RTT 无拥塞 TURN 指针节拍修复与光标诊断补全（`L-237`：`cmd/deskpeer/{session_pointer.go,session_diagnostics.go,display_wake_pointer_regression_test.go}`）：将 `pointerMoveCadenceForLink` 替换为按实际 SCTP 发送积压门控的 `pointerMoveCadenceForState`，在 `Pointer` / 拖拽 `Input` 通道 `BufferedAmount <= 4 KiB` 时无论是否走 TURN 或高 RTT 均保持 `4 ms`（250 Hz）/ `2 ms`（≥90 fps 500 Hz），消除 `113.5 ms` 无丢包 TURN 链路下 `12 ms` 节流引入的 `0–12 ms` 合并延迟与 `12 ms` vs `16.67 ms` 拍频抖动，仅在真实出现 `> 4 KiB` / `> 8 KiB` 积压或回退可靠 `Input` 通道时阶梯退避至 `8–16 ms`；诊断报告新增 `Pointer Channel`（打开态与 `input-fallback` 原始通道状态及当前节拍）与 `Cursor Mode`（`local` / `remoteHidden` / `relative`），并以伪时钟 `queueDragMove` 及真实 loopback `Pointer` DataChannel 回归测试锁定。
+- Android / iOS 远程 Agent 应用内语音识别完整移除（`L-156`、`L-236`：删除 `android/app/src/main/java/top/syngnat/deskpeer/ui/n4/screens/N4AgentVoiceInput.kt` 与 `ios/DeskPeerApp/UI/N4/Screens/N4AgentVoiceDictation.swift`，清理 `N4AgentComposerAndTools.kt`、`N4AgentSessionScreen.kt`、`N4AgentSessionChrome.swift`、`N4AgentSessionView.swift`、`AndroidManifest.xml` 中 `RECORD_AUDIO` / 语音 `<queries>`、`Info.plist` 中 `NSMicrophoneUsageDescription` / `NSSpeechRecognitionUsageDescription` 及双端本地化字符串）：避免与系统输入法自带语音重复并移除不必要权限。
+
+### English
+
+- **Fixed**: Fixed sluggish and heavy pointer feel over higher-latency relay links by keeping full native pointer reporting whenever the channel has no send backlog, and added pointer channel and cursor mode details to session diagnostics.
+- **Improved**: Streamlined the mobile remote Agent composer on Android and iOS by removing the redundant in-app voice button and its microphone/speech permissions in favor of system keyboard dictation.
+
+#### Technical Details
+
+- Desktop pointer cadence fix on uncongested high-RTT TURN links & cursor diagnostics (`L-237`: `cmd/deskpeer/{session_pointer.go,session_diagnostics.go,display_wake_pointer_regression_test.go}`): replaces RTT/relay-only throttling (`pointerMoveCadenceForLink`) with SCTP send-backlog-gated `pointerMoveCadenceForState`, preserving native `4 ms` (250 Hz) / `2 ms` (500 Hz at >=90 fps) cadence whenever `BufferedAmount <= 4 KiB` and stepping down to `8-16 ms` strictly under real send congestion or ordered `Input` fallback; adds `Pointer Channel` (including raw channel state on fallback and active cadence) and `Cursor Mode` (`local`, `remoteHidden`, `relative`) to session diagnostics with fake-clock `queueDragMove` and loopback `Pointer` DataChannel regression tests.
+- Mobile remote Agent in-app voice dictation removal (`L-156`, `L-236`: removes `N4AgentVoiceInput.kt`, `N4AgentVoiceDictation.swift`, composer callbacks/buttons, Android `RECORD_AUDIO` / speech `<queries>`, iOS `NSMicrophoneUsageDescription` / `NSSpeechRecognitionUsageDescription`, and localized voice strings across Android and iOS).
+
 ## 0.1.67
 
 ### 中文

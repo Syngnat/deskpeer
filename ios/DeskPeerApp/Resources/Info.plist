@@ -31,10 +31,6 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>DeskPeer uses the camera to scan desktop sign-in authorization QR codes.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>DeskPeer uses the microphone for voice dictation into remote AI prompts.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>DeskPeer uses speech recognition to transcribe your voice into remote AI prompts.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>DeskPeer discovers local peers over WebRTC P2P direct connections.</string>
 	<key>UILaunchScreen</key>

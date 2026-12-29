@@ -114,13 +114,22 @@ const (
 	rtcpNoLossP2PPLIFloorBps = 5_000_000
 )
 
-// rtcpEncoderSettleWindow ignores loss reports and PLIs right after each
-// encoder (re)start. Receiver reports lag by ~1 s and describe the previous
-// process; the controller also PLIs while it waits for the first keyframe.
-// Field logs showed every session declaring a "PLI storm" 2.3–2.9 s after
-// the encoder started, restarting it and halving the bitrate.
+// rtcpEncoderSettleWindow ignores loss reports and software-encoder PLI storms
+// right after each encoder (re)start. Receiver reports lag by ~1 s and describe
+// the previous process; the controller also PLIs while it waits for the first
+// keyframe. Field logs showed every session declaring a "PLI storm" 2.3–2.9 s
+// after the encoder started, restarting it and halving the bitrate.
 // It is a var so tests can exercise settle-expiry flush without sleeping 3s.
 var rtcpEncoderSettleWindow = 3 * time.Second
+
+// rtcpNativeStartupForceIDRWindow bounds how long a freshly started native
+// hardware encoder (infinite GOP, ~2 ms in-place ForceIDR with zero restart)
+// defers an early cold-start PLI. Keeping 800 ms lets Frame #0 plus one WAN
+// NACK round finish without colliding back-to-back IDRs, while avoiding a full
+// 3 s blank-screen stall on TURN/WAN links when Frame #0 arrives before the
+// controller starts reading RTP. Startup ForceIDRs inside rtcpEncoderSettleWindow
+// never count toward PLI storms or ABR halving.
+var rtcpNativeStartupForceIDRWindow = 800 * time.Millisecond
 
 func (s *liveSession) resetAdaptiveBitrateCeiling() {
 	if s == nil {
@@ -216,6 +225,21 @@ func (s *liveSession) encoderSettled() bool {
 	}
 	firstFrameAt := s.videoFrameAt.Load()
 	return firstFrameAt != 0 && time.Since(time.Unix(0, firstFrameAt)) >= rtcpEncoderSettleWindow
+}
+
+func (s *liveSession) nativeStartupForceIDRWindow() time.Duration {
+	if rtcpNativeStartupForceIDRWindow > 0 && rtcpNativeStartupForceIDRWindow < rtcpEncoderSettleWindow {
+		return rtcpNativeStartupForceIDRWindow
+	}
+	return rtcpEncoderSettleWindow
+}
+
+func (s *liveSession) nativeStartupSettled() bool {
+	if !s.videoFrameSent.Load() {
+		return false
+	}
+	firstFrameAt := s.videoFrameAt.Load()
+	return firstFrameAt != 0 && time.Since(time.Unix(0, firstFrameAt)) >= s.nativeStartupForceIDRWindow()
 }
 
 func (s *liveSession) currentBaseBitrateBps() int {
@@ -571,6 +595,7 @@ func (s *liveSession) armPendingKeyframeFlush(wait time.Duration) {
 	if s.pendingKeyframeTimer != nil {
 		return
 	}
+	armedGen := s.videoEncoderRunGen.Load()
 	s.pendingKeyframeTimer = time.AfterFunc(wait, func() {
 		s.pendingKeyframeMu.Lock()
 		s.pendingKeyframeTimer = nil
@@ -580,14 +605,24 @@ func (s *liveSession) armPendingKeyframeFlush(wait time.Duration) {
 			return
 		default:
 		}
+		// Match armKeyframeRescue: if an encoder restart already advanced
+		// videoEncoderRunGen before stopPendingKeyframeTimer ran, this callback
+		// belongs to the previous encoder run and must not fire or clear the
+		// new run's pendingKeyframe.
+		if s.videoEncoderRunGen.Load() != armedGen {
+			return
+		}
 		if !s.pendingKeyframe.Load() {
 			return
 		}
-		// Check settle status BEFORE consuming pendingKeyframe: OS timer jitter
-		// can wake slightly early; re-arm instead of dropping the deferred PLI.
-		if !s.encoderSettled() {
-			if firstFrameAt := s.videoFrameAt.Load(); firstFrameAt != 0 && s.nativeCtrl.hasActive() {
-				rem := rtcpEncoderSettleWindow - time.Since(time.Unix(0, firstFrameAt))
+		// Check native startup guard BEFORE consuming pendingKeyframe: OS timer
+		// jitter can wake slightly early; re-arm instead of dropping the deferred PLI.
+		if !s.nativeCtrl.hasActive() {
+			return
+		}
+		if !s.nativeStartupSettled() {
+			if firstFrameAt := s.videoFrameAt.Load(); firstFrameAt != 0 {
+				rem := s.nativeStartupForceIDRWindow() - time.Since(time.Unix(0, firstFrameAt))
 				if rem < time.Millisecond {
 					rem = time.Millisecond
 				}
@@ -863,23 +898,38 @@ func (s *liveSession) requestKeyframe() {
 		return
 	}
 	if !s.encoderSettled() {
-		// The fresh encoder run is still delivering its first keyframe; a
-		// ForceIDR or restart now would only emit another keyframe burst.
-		// Remember the request so it is served as soon as the window ends;
-		// dropping it left the first screen blank for the whole settle window
-		// plus the next PLI round (6–11 s).
+		// The fresh encoder run is still delivering its first keyframe.
+		// Software encoders defer for the full 3s settle window to prevent
+		// restart storms; native hardware encoders (infinite GOP, ~2 ms
+		// in-place ForceIDR) only defer through the short startup guard
+		// (800 ms) and then serve a rate-limited ForceIDR without counting
+		// toward PLI storms or ABR halving.
 		if firstFrameAt := s.videoFrameAt.Load(); firstFrameAt != 0 && s.nativeCtrl.hasActive() {
-			if rem := rtcpEncoderSettleWindow - time.Since(time.Unix(0, firstFrameAt)); rem > 0 {
+			nativeWindow := s.nativeStartupForceIDRWindow()
+			if rem := nativeWindow - time.Since(time.Unix(0, firstFrameAt)); rem > 0 {
 				s.pendingKeyframe.Store(true)
 				s.armPendingKeyframeFlush(rem + 2*time.Millisecond)
 				return
 			}
-			// Settle window just expired between encoderSettled() and now;
-			// fall through and serve this PLI immediately.
-		} else {
-			s.pendingKeyframe.Store(true)
+			s.pendingKeyframe.Swap(false)
+			s.stopPendingKeyframeTimer()
+			nativeActive, nativeTriggered, nativeErr := s.nativeCtrl.tryForceIDRRateLimited(time.Now(), rtcpNativeForceIDRCooldown)
+			if nativeActive && nativeTriggered && s.agent != nil {
+				s.agent.log.Debug(
+					"native video encoder startup ForceIDR triggered by PLI",
+					"codec", s.currentVideoCodec(),
+				)
+			} else if nativeActive && nativeErr != nil && s.agent != nil {
+				s.agent.log.Debug(
+					"native video encoder startup ForceIDR failed",
+					"codec", s.currentVideoCodec(),
+					"err", nativeErr,
+				)
+			}
 			return
 		}
+		s.pendingKeyframe.Store(true)
+		return
 	}
 	// A PLI that arrived during the settle window is served now.
 	wasPending := s.pendingKeyframe.Swap(false)

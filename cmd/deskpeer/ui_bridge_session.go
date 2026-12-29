@@ -44,6 +44,9 @@ type n4SessionCacheKey struct {
 	audioMic                   bool
 	clipboardSync              bool
 	localCursor                bool
+	localCursorHintDismissed   bool
+	localCursorHintBanner      string
+	localCursorHintDiag        string
 	relayActive                bool
 	chroma444                  bool
 	sharpText444               bool
@@ -191,6 +194,9 @@ func (a *app) cachedN4SessionState(c *ui.Context, cs *controllerSession, stage s
 		audioMic:                   cs.audioMicOn.Load(),
 		clipboardSync:              cs.clipboardSyncEnabled.Load(),
 		localCursor:                cs.localCursorEnabled(),
+		localCursorHintDismissed:   cs.localCursorHintDismissed.Load(),
+		localCursorHintBanner:      cs.localCursorBannerHint(),
+		localCursorHintDiag:        cs.localCursorDiagnosticHint(),
 		relayActive:                cs.videoRelayActive.Load(),
 		chroma444:                  cs.videoChroma444Active.Load(),
 		sharpText444:               cs.sharpText444Enabled(),
@@ -430,6 +436,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.MicSupported = access.AudioMic
 	st.ClipboardSync = access.Clipboard && cs.clipboardSyncEnabled.Load()
 	st.LocalCursor = cs.localCursorEnabled()
+	st.LocalCursorHintText = cs.localCursorBannerHint()
 	st.SwapCmdCtrlVisible = runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl
 	st.SwapCmdCtrl = cs.swapCmdCtrl
 	st.RemoteIME = cs.useRemoteIME()
@@ -548,6 +555,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 			RefreshLabel: cs.displayRefreshDrawerLabel(),
 			ScaleLabel:   formatRenderScaleLabel(scalePct, drawW, drawH),
 			ClarityHint:  cs.clarityDiagnosticHint(scalePct),
+			CursorHint:   cs.localCursorDiagnosticHint(),
 			PathLabel:   pathLbl,
 			DecodeMode:  cs.decoderModeDiagnostic(),
 			RTTHistory:  rttHist,
@@ -737,6 +745,16 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		ToggleLocalCursor: func(on bool) {
 			if cs != nil && cs.localCursorEnabled() != on {
 				cs.toggleLocalCursor()
+			}
+		},
+		EnableLocalCursor: func() {
+			if cs != nil {
+				cs.enableLocalCursorFromHint()
+			}
+		},
+		DismissLocalCursorHint: func() {
+			if cs != nil {
+				cs.dismissLocalCursorHint()
 			}
 		},
 		ToggleSwapCmdCtrl: func(on bool) {

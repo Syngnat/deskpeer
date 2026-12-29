@@ -1039,11 +1039,6 @@
     <string name="agent_annotate_save_attach">上传标注图</string>
     <string name="agent_annotate_hint">在图片上自由涂鸦圈出重点区域</string>
 
-    <string name="agent_voice_hold_desc">语音输入</string>
-    <string name="agent_voice_listening">正在聆听…点击停止</string>
-    <string name="agent_voice_unavailable">未检测到系统语音识别服务，可直接点击键盘上的麦克风键语音输入</string>
-    <string name="agent_voice_permission_denied">请允许麦克风权限以使用语音输入</string>
-
     <string name="agent_slash_trigger_label">命令</string>
     <string name="agent_model_effort_sheet_title">模型与推理强度</string>
     <string name="agent_effort_section_title">推理强度</string>

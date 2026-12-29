@@ -1039,11 +1039,6 @@
     <string name="agent_annotate_save_attach">Attach Annotated</string>
     <string name="agent_annotate_hint">Draw highlights or circles on the image</string>
 
-    <string name="agent_voice_hold_desc">Voice input</string>
-    <string name="agent_voice_listening">Listening… tap to stop</string>
-    <string name="agent_voice_unavailable">No system speech service found. You can use the microphone key on your keyboard instead.</string>
-    <string name="agent_voice_permission_denied">Microphone permission is required for voice input</string>
-
     <string name="agent_slash_trigger_label">Commands</string>
     <string name="agent_model_effort_sheet_title">Model &amp; Reasoning Effort</string>
     <string name="agent_effort_section_title">Reasoning Effort</string>

@@ -187,7 +187,6 @@ struct N4AgentChatComposer: View {
     let searchFilesResults: [AgentFileMatch]
     let isSearchingFiles: Bool
     let isCapturingSnapshot: Bool
-    let isDictating: Bool
     let hasAgent: Bool
     let hasWorkspace: Bool
     let isRunning: Bool
@@ -202,7 +201,6 @@ struct N4AgentChatComposer: View {
     let onSelectSlashSuggestion: (AgentSlashSuggestion) -> Void
     let onSelectAtFile: (AgentFileMatch) -> Void
     let onPeekHost: () -> Void
-    let onToggleDictation: () -> Void
     let onSend: () -> Void
     let onCancel: () -> Void
     var onEnqueue: () -> Void = {}
@@ -281,25 +279,6 @@ struct N4AgentChatComposer: View {
                     }
 
                     Spacer(minLength: 4)
-
-                    Button(action: onToggleDictation) {
-                        Image(systemName: isDictating ? "mic.fill" : "mic")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(isDictating ? n4.stageDanger : (ready ? n4.stageMuted : n4.stageMuted.opacity(0.45)))
-                            .frame(width: 32, height: 32)
-                            .background(
-                                isDictating ? n4.stageDanger.opacity(0.18) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
-                                    .strokeBorder(isDictating ? n4.stageDanger : Color.clear, lineWidth: 1)
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!ready || isRunning)
-                    .accessibilityLabel(L10n.t("语音输入"))
 
                     if isRunning {
                         Button(action: onCancel) {

@@ -15,7 +15,6 @@ struct N4AgentSessionView: View {
 
     @Environment(\.n4Palette) var n4
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject var dictation = N4AgentVoiceDictationController()
     @State var promptText: String = ""
     @State var showWorkspaceHub: Bool = false
     @State var showWorkspaceSheet: Bool = false
@@ -146,7 +145,6 @@ struct N4AgentSessionView: View {
                             searchFilesResults: agentState.searchFilesResults,
                             isSearchingFiles: agentState.isSearchingFiles,
                             isCapturingSnapshot: agentState.isCapturingSnapshot,
-                            isDictating: dictation.isRecording,
                             hasAgent: agentState.hasSelectableAgent,
                             hasWorkspace: hasWorkspace,
                             isRunning: agentState.isRunning,
@@ -169,11 +167,6 @@ struct N4AgentSessionView: View {
                                 promptText = AgentSlashCommand.replacingActiveAtQuery(in: promptText, with: file.path)
                             },
                             onPeekHost: { agentStore.requestHostSnapshot() },
-                            onToggleDictation: {
-                                dictation.toggle(currentText: promptText) { updated in
-                                    promptText = updated
-                                }
-                            },
                             onSend: { submitPrompt() },
                             onCancel: { agentStore.cancelRun() },
                             onEnqueue: { if agentStore.enqueuePrompt(promptText) { promptText = "" } },
@@ -276,9 +269,6 @@ struct N4AgentSessionView: View {
                 return (err, true)
             }
         }
-        if let dictErr = dictation.errorMessage, !dictErr.isEmpty {
-            return (dictErr, true)
-        }
         if let warn = warning, !warn.isEmpty {
             return (warn, false)
         }
@@ -379,7 +369,6 @@ struct N4AgentSessionView: View {
     }
 
     private func submitPrompt() {
-        dictation.stop()
         let trimmed = AgentSlashCommand.normalizeSlashInput(promptText)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let cmd = AgentSlashCommand(rawValue: trimmed.lowercased()), !agentState.hasReadyAttachments {
