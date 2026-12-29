@@ -82,7 +82,7 @@ internal fun N4AgentModePickerChip(
                 .background(if (isFullAccess) n4.warningSoft else n4.stageRaised, chipShape)
                 .border(1.dp, if (isFullAccess) n4.warning else n4.stageBorder, chipShape)
                 .clickable(enabled = !disabled, role = Role.Button) { expanded = true }
-                .padding(horizontal = 9.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -91,6 +91,7 @@ internal fun N4AgentModePickerChip(
                 color = if (isFullAccess) n4.warning else n4.stageText,
                 fontSize = N4TokensGen.TextXs,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
             )
             Icon(
                 imageVector = Icons.Outlined.KeyboardArrowDown,

@@ -84,7 +84,7 @@ struct N4AgentPendingAttachmentStrip: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .background(bgColor, in: shape)
-        .overlay(shape.stroke(borderColor, lineWidth: 1))
+        .overlay(shape.strokeBorder(borderColor, lineWidth: 1))
     }
 
     private func subtitle(for att: AgentAttachmentItem, hasError: Bool) -> String {
@@ -181,7 +181,7 @@ struct N4AgentAttachButtons: View {
                     .foregroundStyle(enabled ? n4.stageText : n4.stageMuted)
                     .frame(width: 38, height: 42)
                     .background(n4.stageBg, in: shape)
-                    .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+                    .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
             }
             .disabled(!enabled)
             .accessibilityLabel(L10n.t("相册图片 / 截图"))
@@ -192,7 +192,7 @@ struct N4AgentAttachButtons: View {
                     .foregroundStyle(enabled ? n4.stageText : n4.stageMuted)
                     .frame(width: 38, height: 42)
                     .background(n4.stageBg, in: shape)
-                    .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+                    .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
             }
             .buttonStyle(.plain)
             .disabled(!enabled)
@@ -232,7 +232,7 @@ struct N4AgentErrorCard: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(n4.stageDanger.opacity(0.18), in: btnShape)
-                        .overlay(btnShape.stroke(n4.stageDanger.opacity(0.5), lineWidth: 1))
+                        .overlay(btnShape.strokeBorder(n4.stageDanger.opacity(0.5), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                 }
@@ -253,7 +253,7 @@ struct N4AgentErrorCard: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(n4.stageRaised, in: btnShape)
-                    .overlay(btnShape.stroke(n4.stageBorder, lineWidth: 1))
+                    .overlay(btnShape.strokeBorder(n4.stageBorder, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
             }
@@ -261,6 +261,6 @@ struct N4AgentErrorCard: View {
         .padding(N4TokensGen.spaceS2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(n4.stageDanger.opacity(0.14), in: shape)
-        .overlay(shape.stroke(n4.stageDanger.opacity(0.45), lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.stageDanger.opacity(0.45), lineWidth: 1))
     }
 }

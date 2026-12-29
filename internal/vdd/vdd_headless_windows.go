@@ -49,11 +49,11 @@ func StartHeadlessSession(preferred Mode) (*HeadlessSession, error) {
 		snap = existing
 	}
 
-	mode := preferred
-	if (mode.Width < 640 || mode.Height < 480) && snap != nil && snap.PrimaryMode.Width >= 640 && snap.PrimaryMode.Height >= 480 {
-		mode = snap.PrimaryMode
+	var primarySnap Mode
+	if snap != nil {
+		primarySnap = snap.PrimaryMode
 	}
-	mode = clampMode(mode)
+	mode := SelectHeadlessMode(preferred, primarySnap)
 
 	adapter, err := OpenAdapter(10 * time.Second)
 	if err != nil {
@@ -73,7 +73,8 @@ func StartHeadlessSession(preferred Mode) (*HeadlessSession, error) {
 	if err := adapter.PlugIn(0, edid); err != nil {
 		return nil, err
 	}
-	_ = adapter.UpdateModes(0, NormalizeDesiredModes(mode))
+	desiredModes := NormalizeDesiredModes(mode)
+	updateErr := updateMonitorModesWithRetry(adapter, 0, desiredModes, 3)
 
 	vddPath, found, err := findVirtualDisplayPath(6 * time.Second)
 	if err != nil {
@@ -81,6 +82,11 @@ func StartHeadlessSession(preferred Mode) (*HeadlessSession, error) {
 	}
 	if !found {
 		return nil, errors.New("DeskPeer virtual display did not enumerate in Windows Display Config")
+	}
+	if updateErr != nil {
+		// IddCxMonitorUpdateModes can race monitor arrival right after PlugIn;
+		// retry once Windows Display Config reports the virtual target available.
+		_ = updateMonitorModesWithRetry(adapter, 0, desiredModes, 3)
 	}
 
 	if err := switchToVirtualOnly(vddPath, mode); err != nil {

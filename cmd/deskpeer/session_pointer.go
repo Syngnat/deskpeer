@@ -16,10 +16,13 @@ import (
 )
 
 const (
-	pointerMoveIntervalDefault  = 4 * time.Millisecond
-	pointerMoveIntervalHighFPS  = 2 * time.Millisecond
-	pointerMoveIntervalFallback = 12 * time.Millisecond
-	pointerBackpressureBytes    = 16 << 10
+	pointerMoveIntervalDefault     = 4 * time.Millisecond
+	pointerMoveIntervalHighFPS     = 2 * time.Millisecond
+	pointerMoveIntervalRelay       = 8 * time.Millisecond
+	pointerMoveIntervalHighRTT     = 12 * time.Millisecond
+	pointerMoveIntervalFallback    = 12 * time.Millisecond
+	pointerMoveIntervalFallbackRTT = 16 * time.Millisecond
+	pointerBackpressureBytes       = 16 << 10
 	// inputSendBackpressureBytes is the SCTP buffered-amount threshold above which
 	// a pure pointer-move may be skipped instead of letting a blocking reliable
 	// Send stall the whole ordered input drain loop (key/up releases included).
@@ -54,6 +57,31 @@ func pointerMoveCadence(usePointerChannel bool, targetFPS int) time.Duration {
 		return pointerMoveIntervalHighFPS
 	}
 	return pointerMoveIntervalDefault
+}
+
+// pointerMoveCadenceForLink adapts bare pointer-move frequency for TURN relays
+// and elevated WAN RTTs while keeping LAN/low-RTT P2P at full 250-500 Hz.
+// On a ~50 ms TURN relay, capping bare moves to 125 Hz (8 ms, still >2x a
+// 60 fps frame interval) halves SCTP/TURN control-packet overhead and host
+// SendInput/DXGI wakeups without hurting first-move responsiveness.
+func pointerMoveCadenceForLink(usePointerChannel bool, targetFPS int, relay bool, rttMs int) time.Duration {
+	base := pointerMoveCadence(usePointerChannel, targetFPS)
+	if !usePointerChannel {
+		if relay && rttMs >= 80 {
+			return max(base, pointerMoveIntervalFallbackRTT)
+		}
+		return base
+	}
+	if relay {
+		if rttMs >= 80 {
+			return max(base, pointerMoveIntervalHighRTT)
+		}
+		return max(base, pointerMoveIntervalRelay)
+	}
+	if rttMs >= 60 {
+		return max(base, pointerMoveIntervalRelay)
+	}
+	return base
 }
 
 func sameRemotePointerPixel(x1, y1, x2, y2 float64, width, height int) bool {
@@ -152,7 +180,9 @@ func (cs *controllerSession) currentPointerMoveInterval(usePointer bool) time.Du
 	if cs == nil {
 		return pointerMoveCadence(usePointer, 60)
 	}
-	return pointerMoveCadence(usePointer, int(cs.targetVideoFPSAtomic.Load()))
+	relay := cs.forceRelay || cs.videoRelayActive.Load()
+	rttMs := compactSessionRTTMillis(cs.measuredRTTMicros.Load())
+	return pointerMoveCadenceForLink(usePointer, int(cs.targetVideoFPSAtomic.Load()), relay, rttMs)
 }
 
 func (cs *controllerSession) remotePointerDimensions() (int, int) {

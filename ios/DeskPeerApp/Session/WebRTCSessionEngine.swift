@@ -3025,6 +3025,7 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
             if let monitors = msg.monitors {
                 let hadMonitors = !self.state.monitors.isEmpty
                 let previousSelected = self.state.selectedMonitor
+                let previousMonitor = self.state.monitors.first { $0.id == previousSelected }
                 var next = self.state
                 next.monitors = monitors
                 let resolved = RemoteSessionPolicy.resolveSelectedMonitor(
@@ -3033,11 +3034,15 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                     reportedMonitorId: msg.monitorId
                 )
                 next.selectedMonitor = resolved.selectedId
+                let nextMonitor = monitors.first { $0.id == resolved.selectedId }
+                let selectedGeometryChanged = previousMonitor?.width != nextMonitor?.width ||
+                    previousMonitor?.height != nextMonitor?.height ||
+                    previousMonitor?.refreshRate != nextMonitor?.refreshRate
                 self.state = next
                 if resolved.shouldRequestSelect, let selectedId = resolved.selectedId {
                     self.sendControl(ControlMessage(type: "monitor.select", monitorId: selectedId))
                 }
-                if (!hadMonitors || previousSelected != resolved.selectedId) && self.state.controlReady {
+                if !monitors.isEmpty && (!hadMonitors || previousSelected != resolved.selectedId || selectedGeometryChanged) && self.state.controlReady {
                     self.sendVideoSettings()
                 }
             }

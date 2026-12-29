@@ -935,6 +935,16 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			}
 			return fmt.Errorf("%w: %w", errVideoCaptureTransient, errNoMonitorAvailable)
 		}
+		if s.hasMonitorWatchBaseline() || s.reexpandVideoOnNextMonitor.Load() {
+			if s.syncMonitorsTopology(false) {
+				// Re-resolve monitor and drop the self-queued videoChanged
+				// token before launching capture with the refreshed settings.
+				if updated, ok2 := s.currentMonitor(); ok2 {
+					monitor = updated
+				}
+				s.drainVideoChanged()
+			}
+		}
 		settings := s.currentVideoSettings()
 		relay := s.relayTransport.Load()
 		relayCapKbps := int(s.relayMaxBitrateKbps.Load())
@@ -1118,9 +1128,11 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			ticker := time.NewTicker(1 * time.Second)
 			defer ticker.Stop()
 			statsWindowAt := time.Now()
+			lastMonitorCheckAt := statsWindowAt
 			var statsWindowFrames uint64
 			var statsWindowPipeDrops uint64
 			var lastThroughputPipeDrops uint64
+			nativeHealthyMarked := false
 			encoderLabel := encoder
 			if encoderSpeed != "" {
 				encoderLabel = encoder + "/" + wireEncoderSpeedActive(encoderSpeed)
@@ -1132,6 +1144,19 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 				case now := <-ticker.C:
 					if !firstFrameSeen.Load() {
 						continue
+					}
+					if !nativeHealthyMarked && isNativeCaptureBackend(captureBackend) {
+						nativeHealthyMarked = true
+						s.markNativeCaptureHealthy()
+					}
+					if s.hasMonitorWatchBaseline() && now.Sub(lastMonitorCheckAt) >= s.monitorWatchInterval(monitor) {
+						lastMonitorCheckAt = now
+						if s.syncMonitorsTopology(true) {
+							s.requestUrgentVideoReconfigure()
+						}
+					}
+					if !isNativeCaptureBackend(captureBackend) && s.tryAutoRecoverNativeCapture(now) {
+						s.requestUrgentVideoReconfigure()
 					}
 					last := lastFrameAt.Load()
 					if last <= 0 {
@@ -1245,7 +1270,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			if err == nil {
 				err = waitErr
 			}
-			isTransient := errors.Is(err, errVideoCaptureTransient) || errors.Is(err, capture.ErrDXGIAccessLost) || errors.Is(waitErr, capture.ErrDXGIAccessLost) || errors.Is(waitErr, media.ErrScreenLocked) || isTransientNativePipelineError(err) || isTransientCaptureStderr(stderrText)
+			isTransient := errors.Is(err, errVideoCaptureTransient) || errors.Is(err, capture.ErrDXGIAccessLost) || errors.Is(waitErr, capture.ErrDXGIAccessLost) || errors.Is(waitErr, media.ErrScreenLocked) || isTransientNativePipelineError(err) || isTransientNativePipelineError(waitErr) || isTransientCaptureStderr(stderrText)
 			if firstFrameTimedOut.Load() {
 				captureDiag := nativeCaptureDiagnostics(proc)
 				if isNativeCaptureBackend(captureBackend) {
@@ -1261,7 +1286,8 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 				if isTransient || sessionLocked {
 					return fmt.Errorf("%w: %s encoder produced no frames within %s; %s", errVideoCaptureTransient, codec, firstFrameTimeout, stderrText)
 				}
-				if shouldDisableNativeCaptureOnFirstFrameTimeout(captureBackend, isTransient, sessionLocked) && !s.disableNativeCapture.Swap(true) {
+				if shouldDisableNativeCaptureOnFirstFrameTimeout(captureBackend, isTransient, sessionLocked) && !s.disableNativeCapture.Load() {
+					s.markNativeCaptureDisabled(false)
 					if logger := s.agent.loggerOrNil(); logger != nil {
 						logger.Warn("native capture timed out before first frame; falling back to legacy capture", "codec", codec, "backend", captureBackend, "capture_diag", captureDiag)
 					}
@@ -1283,7 +1309,8 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 				return fmt.Errorf("%w: %s capture blocked: %v; %s", errVideoCaptureTransient, codec, err, stderrText)
 			}
 			if !firstFrameSeen.Load() {
-				if isNativeCaptureBackend(captureBackend) && !s.disableNativeCapture.Swap(true) {
+				if isNativeCaptureBackend(captureBackend) && !s.disableNativeCapture.Load() {
+					s.markNativeCaptureDisabled(isPermanentNativeCaptureError(err) || isPermanentNativeCaptureError(waitErr))
 					if logger := s.agent.loggerOrNil(); logger != nil {
 						logger.Warn("native capture failed before first frame; falling back to legacy capture", "codec", codec, "backend", captureBackend, "err", err)
 					}
@@ -1339,7 +1366,8 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 func (s *liveSession) handleMidStreamStall(codec protocol.VideoCodec, encoder, captureBackend string, hasAltEncoder bool) error {
 	stalls := s.videoMidStreamStalls.Add(1)
 	if stalls >= 2 {
-		if isNativeCaptureBackend(captureBackend) && !s.disableNativeCapture.Swap(true) {
+		if isNativeCaptureBackend(captureBackend) && !s.disableNativeCapture.Load() {
+			s.markNativeCaptureDisabled(false)
 			if logger := s.agent.loggerOrNil(); logger != nil {
 				logger.Warn("native capture stalled repeatedly mid-stream; falling back to legacy capture", "codec", codec, "encoder", encoder, "backend", captureBackend)
 			}

@@ -363,10 +363,17 @@ type liveSession struct {
 	done                 chan struct{}
 	hostStartedAt        atomic.Int64
 
-	monitorID  atomic.Int32
-	monitorsMu sync.RWMutex
-	monitors   []capture.Monitor
-	monitorsAt time.Time
+	monitorID                  atomic.Int32
+	monitorsMu                 sync.RWMutex
+	monitors                   []capture.Monitor
+	monitorsAt                 time.Time
+	monitorsProviderFn         func() []capture.Monitor
+	lastSentMonitorsMu         sync.Mutex
+	lastSentMonitors           []protocol.MonitorInfo
+	lastSentMonitorID          int
+	hasSentMonitors            atomic.Bool
+	reexpandVideoOnNextMonitor atomic.Bool
+	lastLowResWakeAt           atomic.Int64
 
 	clipboardOnce       sync.Once
 	clipboardMu         sync.Mutex
@@ -403,8 +410,11 @@ type liveSession struct {
 	transportState           sessionTransportState
 	captureCache             sessionVideoCaptureCache
 	iceCreds                 client.ICECredentials
-	videoSettings            atomic.Pointer[protocol.VideoSettings]
-	videoSettingsMon         atomic.Int32 // monitor ID the stored videoSettings were normalized for
+	videoSettings          atomic.Pointer[protocol.VideoSettings]
+	videoSettingsMon       atomic.Int32 // monitor ID the stored videoSettings were normalized for
+	videoSettingsWasNative atomic.Bool  // true when stored videoSettings matched monitor's native dimensions
+	videoSettingsNativeW   atomic.Int32
+	videoSettingsNativeH   atomic.Int32
 	videoChanged             chan struct{}
 	urgentVideoRestart       atomic.Bool
 	videoBitrateScale        atomic.Uint32
@@ -464,8 +474,11 @@ type liveSession struct {
 	videoPolicyMu          sync.Mutex
 	activeCaptureBackend   atomic.Value
 	curtainGuard           curtainBlackFrameGuard
-	disableNativeCapture   atomic.Bool
-	disableNativeEncoder   atomic.Bool
+	disableNativeCapture    atomic.Bool
+	nativeCaptureFallbackAt atomic.Int64
+	nativeCapturePermanent  atomic.Bool
+	nativeCaptureRetryCount atomic.Int32
+	disableNativeEncoder    atomic.Bool
 	hevc444TrackNegotiated atomic.Bool
 	remoteVideoCaps        *protocol.VideoCodecCapabilities
 	localVideoCaps         *protocol.VideoCodecCapabilities
@@ -1942,18 +1955,17 @@ func (s *liveSession) sendMonitors() {
 	}
 	monitors := s.monitorList()
 	activeID := 0
-	if mon, ok := s.resolveMonitorLocked(monitors); ok {
-		activeID = mon.ID
+	activeMon, hasActive := s.resolveMonitorLocked(monitors)
+	if hasActive {
+		activeID = activeMon.ID
 	}
-	out := make([]protocol.MonitorInfo, 0, len(monitors))
-	for _, monitor := range monitors {
-		out = append(out, protocol.MonitorInfo{
-			ID: monitor.ID, Name: monitor.Name, Width: monitor.CaptureWidth(), Height: monitor.CaptureHeight(), RefreshRate: monitor.RefreshRate, Primary: monitor.Primary,
-		})
+	out := monitorInfosFromCapture(monitors)
+	s.recordPublishedMonitors(out, activeID)
+	if len(monitors) > 0 && hasActive && s.reexpandVideoOnNextMonitor.Swap(false) {
+		s.reexpandVideoSettingsForMonitor(activeMon, true)
 	}
-	if err := session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlMonitors, Monitors: out, MonitorID: activeID}); err != nil {
-		s.agent.log.Debug("send monitors", "err", err)
-	}
+	s.sendMonitorSnapshot(out, activeID)
+	s.maybeWakeSimulatedMonitor(monitors)
 }
 
 func (s *liveSession) acceptPointerSeq(seq uint64) bool {
@@ -2159,7 +2171,11 @@ func (s *liveSession) handleControl(data []byte) {
 	case protocol.ControlSelectMonitor:
 		monitors := s.refreshMonitorList()
 		if _, err := capture.SelectMonitor(monitors, message.MonitorID); err == nil {
-			s.monitorID.Store(int32(message.MonitorID))
+			prevID := s.monitorID.Swap(int32(message.MonitorID))
+			if prevID != int32(message.MonitorID) {
+				s.resetNativeCaptureFallbackState()
+				s.releaseCachedVideoCapture()
+			}
 			var preserved *protocol.VideoSettings
 			if prev := s.videoSettings.Load(); prev != nil {
 				preserved = &protocol.VideoSettings{
@@ -2875,7 +2891,7 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		}
 		if active != prevCodec {
 			s.setVideoCodec(active)
-			s.disableNativeCapture.Store(false)
+			s.resetNativeCaptureFallbackState()
 			s.resetVideoCodecStreamState()
 		}
 		normalized.Codec = active
@@ -2886,11 +2902,19 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 	// monitors with the same mode used to normalize to identical settings and
 	// return early, so the encoder kept capturing the old monitor while input
 	// was already mapped to the new one.
+	nativeW, nativeH := monitor.CaptureWidth(), monitor.CaptureHeight()
+	wasNative := normalized.Width == nativeW && normalized.Height == nativeH
 	sameMonitor := s.videoSettingsMon.Load() == int32(monitor.ID)
 	if previous != nil && *previous == normalized && sameCodec && sameMonitor {
+		s.videoSettingsWasNative.Store(wasNative)
+		s.videoSettingsNativeW.Store(int32(nativeW))
+		s.videoSettingsNativeH.Store(int32(nativeH))
 		return normalized
 	}
 	s.videoSettingsMon.Store(int32(monitor.ID))
+	s.videoSettingsWasNative.Store(wasNative)
+	s.videoSettingsNativeW.Store(int32(nativeW))
+	s.videoSettingsNativeH.Store(int32(nativeH))
 	s.videoSettings.Store(&normalized)
 	if previous == nil || !sameCodec || !sameMonitor ||
 		previous.Width != normalized.Width || previous.Height != normalized.Height ||
@@ -3247,6 +3271,13 @@ func unattendedPath() string {
 
 const monitorCacheTTL = 5 * time.Second
 
+func (s *liveSession) fetchMonitors() []capture.Monitor {
+	if s != nil && s.monitorsProviderFn != nil {
+		return s.monitorsProviderFn()
+	}
+	return capture.EnsureMonitors(s.ctx, capture.New(), 2*time.Second)
+}
+
 func (s *liveSession) monitorList() []capture.Monitor {
 	s.monitorsMu.Lock()
 	if len(s.monitors) > 0 && time.Since(s.monitorsAt) < monitorCacheTTL {
@@ -3256,7 +3287,7 @@ func (s *liveSession) monitorList() []capture.Monitor {
 	}
 	s.monitorsMu.Unlock()
 
-	monitors := capture.EnsureMonitors(s.ctx, capture.New(), 2*time.Second)
+	monitors := s.fetchMonitors()
 
 	s.monitorsMu.Lock()
 	s.monitors = monitors
@@ -3267,7 +3298,7 @@ func (s *liveSession) monitorList() []capture.Monitor {
 }
 
 func (s *liveSession) refreshMonitorList() []capture.Monitor {
-	monitors := capture.EnsureMonitors(s.ctx, capture.New(), 2*time.Second)
+	monitors := s.fetchMonitors()
 
 	s.monitorsMu.Lock()
 	s.monitors = monitors
@@ -3299,7 +3330,12 @@ func (s *liveSession) mapInput(event input.Event) (input.Event, error) {
 	s.monitorsMu.RLock()
 	if len(s.monitors) == 0 {
 		s.monitorsMu.RUnlock()
-		fetched := capture.New().Monitors()
+		var fetched []capture.Monitor
+		if s.monitorsProviderFn != nil {
+			fetched = s.monitorsProviderFn()
+		} else {
+			fetched = capture.New().Monitors()
+		}
 		s.monitorsMu.Lock()
 		if len(s.monitors) == 0 {
 			s.monitors = fetched

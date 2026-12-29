@@ -1088,6 +1088,8 @@
 "正在打断并转向下一轮…" = "Steering next turn…";
 "隔离分支已开" = "Worktree ON";
 "隔离分支" = "Worktree";
+"隔离" = "Worktree";
+"对话" = "Chat";
 "加入队列" = "Queue";
 "立即转向" = "Steer";
 "待发队列 (%ld)" = "Queued (%ld)";

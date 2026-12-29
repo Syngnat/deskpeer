@@ -159,4 +159,52 @@ class AgentProjectTreeTest {
         val groups = buildAgentProjectTree(state, hideEmptyWorkspaces = true)
         assertEquals(listOf("has-history"), groups.map { it.name })
     }
+
+    @Test
+    fun buildsTopBarSubtitleWithAgentAndWorkspaceAndSuppressesDuplicates() {
+        val claude = top.syngnat.deskpeer.core.model.AgentDescriptor(
+            id = "claude",
+            name = "Claude Code",
+            available = true,
+            supportsStream = true,
+        )
+        val full = AgentSessionState(
+            agents = listOf(claude),
+            selectedAgentId = "claude",
+            selectedCwd = "/work/deskpeer",
+            conversationId = "c1",
+            history = listOf(
+                AgentHistoryItem(agentId = "claude", cwd = "/work/deskpeer", conversationId = "c1", title = "Fix layout", updatedAt = 100),
+            ),
+        )
+        assertEquals("Claude Code · deskpeer", currentAgentTopBarSubtitle(full))
+
+        val agentOnly = AgentSessionState(
+            agents = listOf(claude),
+            selectedAgentId = "claude",
+            selectedCwd = "",
+            messages = listOf(AgentChatMessage(id = "u1", role = AgentMessageRole.USER, text = "Hello")),
+        )
+        assertEquals("Claude Code", currentAgentTopBarSubtitle(agentOnly))
+
+        val agentFallbackTitle = AgentSessionState(
+            agents = listOf(claude),
+            selectedAgentId = "claude",
+            selectedCwd = "",
+        )
+        assertEquals("", currentAgentTopBarSubtitle(agentFallbackTitle))
+
+        val workspaceFallbackTitle = AgentSessionState(
+            selectedAgentId = "",
+            selectedCwd = "/work/deskpeer",
+        )
+        assertEquals("", currentAgentTopBarSubtitle(workspaceFallbackTitle))
+
+        val workspaceWithChatTitle = AgentSessionState(
+            selectedAgentId = "",
+            selectedCwd = "/work/deskpeer",
+            messages = listOf(AgentChatMessage(id = "u1", role = AgentMessageRole.USER, text = "Inspect tests")),
+        )
+        assertEquals("deskpeer", currentAgentTopBarSubtitle(workspaceWithChatTitle))
+    }
 }

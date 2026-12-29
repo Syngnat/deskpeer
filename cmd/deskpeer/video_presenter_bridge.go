@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"image"
 	"log"
 	"math"
@@ -21,6 +22,10 @@ type presenterBridgeState struct {
 	mu             sync.Mutex
 	presenter      display.VideoPresenter
 	initAttempted  bool
+	initRetryCount int
+	initRetryAfter time.Time
+	nativeHandleFn func() uintptr   // optional test hook overriding sessionWin.NativeHandle()
+	initNowFn      func() time.Time // optional test hook overriding wall clock for init retry cooldown
 	unavailable    atomic.Bool
 	visible        bool
 	directActive   atomic.Bool
@@ -61,6 +66,8 @@ type presenterBridgeState struct {
 var (
 	newVideoPresenterFn                  = display.NewVideoPresenter
 	deferredHideFallbackRepaintTimeout = 50 * time.Millisecond
+	nativePresenterTransientRetryMax     = 3
+	nativePresenterTransientRetryCooldown = time.Second
 )
 
 func (cs *controllerSession) initNativePresenterBridge() {
@@ -120,6 +127,9 @@ func (cs *controllerSession) closeNativePresenter() {
 	b.mu.Lock()
 	p := b.presenter
 	b.presenter = nil
+	b.initAttempted = false
+	b.initRetryCount = 0
+	b.initRetryAfter = time.Time{}
 	b.visible = false
 	b.hasVP = false
 	b.needsPresent = true
@@ -629,28 +639,50 @@ func (cs *controllerSession) ensureNativePresenterLocked(physW, physH int) displ
 	if b.presenter != nil {
 		return b.presenter
 	}
+	now := time.Now()
+	if b.initNowFn != nil {
+		now = b.initNowFn()
+	}
+	if !b.initRetryAfter.IsZero() && now.Before(b.initRetryAfter) {
+		return nil
+	}
 	if b.initAttempted {
 		return nil
 	}
 	b.initAttempted = true
-	if cs.app == nil {
-		b.unavailable.Store(true)
-		return nil
+	var handle uintptr
+	if b.nativeHandleFn != nil {
+		handle = b.nativeHandleFn()
+	} else {
+		if cs.app == nil {
+			b.unavailable.Store(true)
+			return nil
+		}
+		win := cs.app.sessionWin.Load()
+		if win == nil || win.IsDestroyed() {
+			b.initAttempted = false
+			return nil
+		}
+		handle = win.NativeHandle()
 	}
-	win := cs.app.sessionWin.Load()
-	if win == nil || win.IsDestroyed() {
-		b.initAttempted = false
-		return nil
-	}
-	handle := win.NativeHandle()
 	if handle == 0 {
-		b.unavailable.Store(true)
+		// Window HWND/NSView may not be realized on the very first paint;
+		// defer without permanently latching Direct Display unavailable.
+		b.initAttempted = false
 		return nil
 	}
 	p := newVideoPresenterFn()
 	if err := p.Init(handle, max(1, physW), max(1, physH), true); err != nil {
 		_ = p.Close()
-		b.unavailable.Store(true)
+		if errors.Is(err, display.ErrPresenterUnavailable) || b.initRetryCount >= nativePresenterTransientRetryMax {
+			b.unavailable.Store(true)
+			return nil
+		}
+		b.initRetryCount++
+		b.initRetryAfter = now.Add(nativePresenterTransientRetryCooldown)
+		b.initAttempted = false
+		log.Printf("session %s native presenter transient init failure (attempt %d/%d): %v",
+			cs.id, b.initRetryCount, nativePresenterTransientRetryMax, err)
 		return nil
 	}
 	p.SetVisible(false)
@@ -663,6 +695,8 @@ func (cs *controllerSession) ensureNativePresenterLocked(physW, physH int) displ
 		prewarmSharpVideoShaderAsync()
 	}
 	b.presenter = p
+	b.initRetryCount = 0
+	b.initRetryAfter = time.Time{}
 	b.visible = false
 	b.needsPresent = true
 	b.presentedFrame = nil

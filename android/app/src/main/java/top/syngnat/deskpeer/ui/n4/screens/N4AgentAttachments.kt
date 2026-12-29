@@ -81,16 +81,14 @@ internal fun N4AgentAttachButton(
 ) {
     val n4 = LocalN4Palette.current
     var menuExpanded by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(N4TokensGen.RadiusMd)
+    val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
     val attachDesc = stringResource(R.string.agent_attach_button)
 
     Box {
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(36.dp)
                 .clip(shape)
-                .background(n4.stageRaised, shape)
-                .border(1.dp, n4.stageBorder, shape)
                 .clickable(enabled = enabled, role = Role.Button) { menuExpanded = true }
                 .semantics { contentDescription = attachDesc },
             contentAlignment = Alignment.Center,
@@ -98,7 +96,7 @@ internal fun N4AgentAttachButton(
             Icon(
                 imageVector = Icons.Outlined.AttachFile,
                 contentDescription = null,
-                tint = if (enabled) n4.stageText else n4.stageMuted,
+                tint = if (enabled) n4.stageMuted else n4.stageMuted.copy(alpha = 0.45f),
                 modifier = Modifier.size(19.dp),
             )
         }

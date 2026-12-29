@@ -41,6 +41,7 @@ Thumbs.db
 /android/*.jks
 /android/*.keystore
 /android/.idea/
+/.openidea/
 /android/**/*.iml
 /ios/DeskPeerCore/.build/
 /ios/.build/

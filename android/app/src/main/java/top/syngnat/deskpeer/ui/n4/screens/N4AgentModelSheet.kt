@@ -9,10 +9,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +28,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -77,6 +83,7 @@ internal fun N4AgentModelEffortSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
                 .padding(horizontal = N4TokensGen.SpaceS4)
                 .padding(bottom = N4TokensGen.SpaceS5),
             verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS3),
@@ -271,28 +278,23 @@ private fun ExpandableModelOptionRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+                Text(
+                    text = title,
+                    color = n4.stageText,
+                    fontSize = N4TokensGen.TextSm,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (monoId.isNotEmpty()) {
                     Text(
-                        text = title,
-                        color = n4.stageText,
-                        fontSize = N4TokensGen.TextSm,
-                        fontWeight = FontWeight.SemiBold,
+                        text = monoId,
+                        color = n4.stageMuted,
+                        fontSize = N4TokensGen.TextXs,
+                        fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (monoId.isNotEmpty()) {
-                        Text(
-                            text = monoId,
-                            color = n4.stageMuted,
-                            fontSize = N4TokensGen.TextXs,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
                 if (subtitle.isNotBlank()) {
                     Text(
@@ -305,13 +307,20 @@ private fun ExpandableModelOptionRow(
                 }
             }
             if (trailingEffort.isNotEmpty()) {
-                Text(
-                    text = trailingEffort,
-                    color = if (selected) n4.stageAccent else n4.stageMuted,
-                    fontSize = N4TokensGen.TextXs,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(chipShape)
+                        .background(if (selected) n4.stageAccent.copy(alpha = 0.16f) else n4.stageSurface, chipShape)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = trailingEffort,
+                        color = if (selected) n4.stageAccent else n4.stageMuted,
+                        fontSize = N4TokensGen.TextXs,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
             }
             if (efforts.isNotEmpty()) {
                 Icon(
@@ -326,6 +335,7 @@ private fun ExpandableModelOptionRow(
         }
 
         if (expanded && efforts.isNotEmpty()) {
+            HorizontalDivider(color = n4.stageBorder.copy(alpha = 0.5f), thickness = 1.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

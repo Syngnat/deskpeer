@@ -643,6 +643,8 @@
     <string name="agent_meta_duration_s">%1$.1fs</string>
     <string name="agent_meta_tokens">%1$d in · %2$d out</string>
     <string name="agent_pty_back_to_chat">Back to Chat</string>
+    <string name="agent_pty_back_short">Chat</string>
+    <string name="agent_pty_copy_output">Copy output</string>
     <string name="agent_pty_starting">Starting %1$s terminal…</string>
     <string name="agent_pty_exited_code">Agent process exited (code %1$d)</string>
     <string name="agent_pty_restart">Restart</string>
@@ -1257,6 +1259,7 @@
     <string name="agent_queue_steering_status">Steering next turn…</string>
     <string name="agent_worktree_toggle">Worktree</string>
     <string name="agent_worktree_active">Worktree ON</string>
+    <string name="agent_worktree_short_active">Worktree</string>
     <string name="agent_git_actions_title">Git Actions</string>
     <string name="agent_git_stage_all">Stage all</string>
     <string name="agent_git_unstage_all">Unstage all</string>

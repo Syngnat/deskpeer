@@ -131,6 +131,44 @@ func NormalizeDesiredModes(preferred Mode) []Mode {
 	return out
 }
 
+// IsLowResFallbackMode reports whether m looks like a Windows simulated or
+// Microsoft Basic Display Adapter fallback resolution (for example 1024x768,
+// 800x600, or 640x480) that should not be cloned onto a headless virtual
+// display. Standard HD and laptop panels (>= 1280x720, including 1366x768) are
+// preserved.
+func IsLowResFallbackMode(m Mode) bool {
+	return m.Width < 1280 || m.Height < 720
+}
+
+// SelectHeadlessMode chooses the virtual display mode for a headless /
+// lid-closed Windows session. It prefers preferred, then primarySnapshot, while
+// rejecting invalid or low-resolution simulated-display fallback modes
+// (<= 1024x768) in favor of 1920x1080 (preserving any valid >= 60 Hz refresh
+// preference).
+func SelectHeadlessMode(preferred, primarySnapshot Mode) Mode {
+	syncHz := uint32(60)
+	if preferred.Sync >= 60 {
+		syncHz = preferred.Sync
+	} else if primarySnapshot.Sync >= 60 {
+		syncHz = primarySnapshot.Sync
+	}
+	if !IsLowResFallbackMode(preferred) {
+		m := preferred
+		if m.Sync < 60 {
+			m.Sync = syncHz
+		}
+		return clampMode(m)
+	}
+	if !IsLowResFallbackMode(primarySnapshot) {
+		m := primarySnapshot
+		if m.Sync < 60 {
+			m.Sync = syncHz
+		}
+		return clampMode(m)
+	}
+	return clampMode(Mode{Width: 1920, Height: 1080, Sync: syncHz})
+}
+
 func clampMode(m Mode) Mode {
 	if m.Width < 640 || m.Height < 480 {
 		return Mode{Width: 1920, Height: 1080, Sync: 60}

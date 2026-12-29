@@ -382,6 +382,9 @@ func (s *liveSession) refreshAfterDisplayTopologyChange() {
 	} else {
 		<-timer.C
 	}
+	s.resetNativeCaptureFallbackState()
+	s.releaseCachedVideoCapture()
+	s.reexpandVideoOnNextMonitor.Store(true)
 	s.refreshMonitorList()
 	s.sendMonitors()
 	s.requestVideoReconfigure()

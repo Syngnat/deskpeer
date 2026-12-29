@@ -5871,4 +5871,46 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(st.pendingSteerPrompt, "")
     }
 
+    func testAgentTopBarSubtitleFormatsContextWithoutDuplicatingTitle() {
+        let claude = AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true)
+        let full = AgentSessionState(
+            agents: [claude],
+            selectedAgentId: "claude",
+            selectedCwd: "/work/deskpeer",
+            conversationId: "c1",
+            recentSessions: [
+                AgentHistoryItem(agentId: "claude", cwd: "/work/deskpeer", conversationId: "c1", title: "Fix layout", updatedAt: 100)
+            ]
+        )
+        XCTAssertEqual(AgentProjectTreeBuilder.currentTopBarSubtitle(state: full), "Claude Code · deskpeer")
+
+        let agentOnly = AgentSessionState(
+            agents: [claude],
+            selectedAgentId: "claude",
+            selectedCwd: "",
+            messages: [AgentChatMessage(id: "u1", role: .user, text: "Hello")]
+        )
+        XCTAssertEqual(AgentProjectTreeBuilder.currentTopBarSubtitle(state: agentOnly), "Claude Code")
+
+        let agentFallbackTitle = AgentSessionState(
+            agents: [claude],
+            selectedAgentId: "claude",
+            selectedCwd: ""
+        )
+        XCTAssertEqual(AgentProjectTreeBuilder.currentTopBarSubtitle(state: agentFallbackTitle), "")
+
+        let workspaceFallback = AgentSessionState(
+            selectedAgentId: "",
+            selectedCwd: "/work/deskpeer"
+        )
+        XCTAssertEqual(AgentProjectTreeBuilder.currentTopBarSubtitle(state: workspaceFallback), "")
+
+        let workspaceWithTitle = AgentSessionState(
+            selectedAgentId: "",
+            selectedCwd: "/work/deskpeer",
+            messages: [AgentChatMessage(id: "u1", role: .user, text: "Inspect tests")]
+        )
+        XCTAssertEqual(AgentProjectTreeBuilder.currentTopBarSubtitle(state: workspaceWithTitle), "deskpeer")
+    }
+
 }

@@ -14,7 +14,11 @@ import (
 	"syngnat.top/deskpeer/internal/videostream"
 )
 
-const serializedMaxEarlyNilRetries = 2
+const (
+	serializedMaxEarlyNilRetries = 2
+	serializedMaxTimedNilRetries = 8
+	serializedFastNilThreshold   = time.Millisecond
+)
 
 // nativeEncodeStatsRecorder receives per-frame capture and encode telemetry
 // from runNativeEncodeLoop without coupling the hot loop to wire formatting.
@@ -223,7 +227,7 @@ func (s *liveSession) readNativeSurfaceTimed(
 			return nil, nil
 		}
 		if errors.Is(err, media.ErrNativeUnavailable) {
-			s.disableNativeCapture.Store(true)
+			s.markNativeCaptureDisabled(isPermanentNativeCaptureError(err))
 			err = fmt.Errorf("%w: %w", errNativeCaptureUnavailable, err)
 		}
 		return nil, err
@@ -320,7 +324,8 @@ func (s *liveSession) runNativeEncodeLoopSerialized(
 
 		deadline := serializedRepeatDeadline(st.pacer)
 		var pendingSurf media.FrameSurface
-		earlyNilCount := 0
+		fastNilCount := 0
+		timedNilCount := 0
 		for ctx.Err() == nil {
 			now := time.Now()
 			rem := deadline.Sub(now)
@@ -334,7 +339,7 @@ func (s *liveSession) runNativeEncodeLoopSerialized(
 				pendingSurf = surf
 				break
 			}
-			if rem < time.Millisecond || earlyNilCount >= serializedMaxEarlyNilRetries {
+			if rem < time.Millisecond || fastNilCount >= serializedMaxEarlyNilRetries || timedNilCount >= serializedMaxTimedNilRetries {
 				if !sleepUntil(rem) {
 					return false, nil
 				}
@@ -347,6 +352,7 @@ func (s *liveSession) runNativeEncodeLoopSerialized(
 			}
 
 			timeoutMs := serializedReadTimeoutMs(rem, st.maxTimeoutMs)
+			readStart := now
 			surf, rerr := s.readNativeSurfaceTimed(ctx, src, timeoutMs, st.stats)
 			if rerr != nil {
 				return false, rerr
@@ -361,7 +367,16 @@ func (s *liveSession) runNativeEncodeLoopSerialized(
 				pendingSurf = surf
 				break
 			}
-			earlyNilCount++
+			// Distinguish tight <1ms nil spins (which trip the anti-spin cap
+			// after 2 calls) from real timed DXGI wakes on mouse-only moves
+			// (LastMouseUpdateTime != 0, LastPresentTime == 0 with hideCursor),
+			// so rapid mouse movement does not blindly sleep 10-15ms past real
+			// DWM desktop presents.
+			if time.Since(readStart) < serializedFastNilThreshold {
+				fastNilCount++
+			} else {
+				timedNilCount++
+			}
 			if !time.Now().Before(deadline) {
 				break
 			}

@@ -84,6 +84,9 @@ func (s *liveSession) videoLoop(ctx context.Context) {
 			transientSince = time.Time{}
 			transientWarned = false
 			transientAttempts = 0
+			if s.hasMonitorWatchBaseline() {
+				s.syncMonitorsTopology(false)
+			}
 			continue
 		}
 		if errors.Is(err, errVideoCaptureTransient) {
@@ -97,7 +100,9 @@ func (s *liveSession) videoLoop(ctx context.Context) {
 			if shouldWakeDisplayOnTransientRetry(transientAttempts) {
 				go wakeDisplayForCaptureFn()
 			}
-			if transientAttempts == headlessTransientTriggerThreshold-1 {
+			if s.hasMonitorWatchBaseline() {
+				s.syncMonitorsTopology(true)
+			} else if transientAttempts == headlessTransientTriggerThreshold-1 {
 				s.invalidateMonitorCache()
 			}
 			if transientAttempts >= headlessTransientTriggerThreshold {

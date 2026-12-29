@@ -66,6 +66,8 @@ func isTransientNativePipelineError(err error) bool {
 		"0x80070005", // E_ACCESSDENIED (secure desktop)
 		"0xc00d6d76", // MF_E_DXGI_DEVICE_RESET
 		"access is denied",
+		"dxgi output dimensions changed",
+		"dxgi frame texture has zero size",
 	} {
 		if strings.Contains(msg, needle) {
 			return true
@@ -203,7 +205,7 @@ func (s *liveSession) runNativeMediaVideoRun(
 			!screenLockedCheckFn() &&
 			supportsNativeGDICaptureFallbackFn() {
 			if fallbackSrc, ferr := openNativeVideoCaptureFallbackFn(procCtx, monitor, width, height, fps, chroma444, hideCursor); ferr == nil {
-				s.disableNativeCapture.Store(true)
+				s.markNativeCaptureDisabled(isPermanentNativeCaptureError(err))
 				if s.agent != nil && s.agent.log != nil {
 					s.agent.log.Warn("native DXGI capture open unavailable; using GDI capture with native hardware encoder", "codec", codec, "err", err)
 				}
@@ -263,6 +265,10 @@ func (s *liveSession) runNativeMediaVideoRun(
 	serializedMode := shouldSerializeNativeCaptureAndEncode(src)
 	hostStats := newHostVideoStatsTracker(enc.Backend(), captureMode, serializedMode, fps, pacingBps)
 
+	// Keep activeFP.allowNative aligned with actual runtime fallback state
+	// (e.g. inline DXGI -> GDI fallback above) so later auto-recovery clearing
+	// disableNativeCapture is always recognized as a structural change.
+	activeFP.allowNative = !s.disableNativeCapture.Load()
 	var pendingPacerBps atomic.Int64
 	s.nativeCtrl.setActive(enc, activeFP, intraRefresh, func(bps int64) {
 		pendingPacerBps.Store(bps)
@@ -309,7 +315,9 @@ func (s *liveSession) runNativeMediaVideoRun(
 		defer ticker.Stop()
 		runStartedAt := time.Now()
 		lastStatsAt := runStartedAt
+		lastMonitorCheckAt := runStartedAt
 		var lastSlowWarnAt time.Time
+		nativeHealthyMarked := false
 		for {
 			select {
 			case <-procCtx.Done():
@@ -317,6 +325,19 @@ func (s *liveSession) runNativeMediaVideoRun(
 			case now := <-ticker.C:
 				if !firstFrameSeen.Load() {
 					continue
+				}
+				if !nativeHealthyMarked && isNativeCaptureBackend(captureBackend) {
+					nativeHealthyMarked = true
+					s.markNativeCaptureHealthy()
+				}
+				if s.hasMonitorWatchBaseline() && now.Sub(lastMonitorCheckAt) >= s.monitorWatchInterval(monitor) {
+					lastMonitorCheckAt = now
+					if s.syncMonitorsTopology(true) {
+						s.requestUrgentVideoReconfigure()
+					}
+				}
+				if !isNativeCaptureBackend(captureBackend) && s.tryAutoRecoverNativeCapture(now) {
+					s.requestUrgentVideoReconfigure()
 				}
 				last := lastFrameAt.Load()
 				if last <= 0 {
@@ -410,7 +431,7 @@ func (s *liveSession) runNativeMediaVideoRun(
 				return fmt.Errorf("%w: %v", errVideoCaptureTransient, runErr)
 			}
 			if errors.Is(runErr, errNativeCaptureUnavailable) && isNativeCaptureBackend(captureBackend) && supportsNativeGDICaptureFallbackFn() {
-				s.disableNativeCapture.Store(true)
+				s.markNativeCaptureDisabled(isPermanentNativeCaptureError(runErr))
 				if s.agent != nil && s.agent.log != nil {
 					s.agent.log.Warn("native DXGI capture unsupported; switching native encoder to GDI capture fallback",
 						"codec", codec, "backend", enc.Backend(), "capture", captureBackend, "err", runErr, "capture_diag", captureDiag)
@@ -429,14 +450,14 @@ func (s *liveSession) runNativeMediaVideoRun(
 			if firstFrameTimedOut.Load() {
 				if isNativeCaptureBackend(captureBackend) {
 					if activated, vddErr := s.tryActivateHeadlessVDD("native_first_frame_timeout"); activated {
-						s.disableNativeCapture.Store(false)
+						s.resetNativeCaptureFallbackState()
 						return errVideoReconfigure
 					} else if vddErr != nil && !errors.Is(vddErr, errHeadlessVDDCooldown) && s.agent != nil && s.agent.log != nil {
 						s.agent.log.Warn("headless virtual display unavailable on native first-frame timeout",
 							"codec", codec, "backend", enc.Backend(), "capture", captureBackend, "vdd_err", vddErr, "capture_diag", captureDiag)
 					}
 					if supportsNativeGDICaptureFallbackFn() {
-						s.disableNativeCapture.Store(true)
+						s.markNativeCaptureDisabled(false)
 						if s.agent != nil && s.agent.log != nil {
 							s.agent.log.Warn("native DXGI capture timed out before first frame; switching native encoder to GDI capture fallback",
 								"codec", codec, "backend", enc.Backend(), "capture", captureBackend, "capture_diag", captureDiag)
@@ -744,7 +765,7 @@ func (s *liveSession) runNativeEncodeLoopPipelined(
 					return
 				}
 				if errors.Is(rerr, media.ErrNativeUnavailable) {
-					s.disableNativeCapture.Store(true)
+					s.markNativeCaptureDisabled(isPermanentNativeCaptureError(rerr))
 					rerr = fmt.Errorf("%w: %w", errNativeCaptureUnavailable, rerr)
 				}
 				select {

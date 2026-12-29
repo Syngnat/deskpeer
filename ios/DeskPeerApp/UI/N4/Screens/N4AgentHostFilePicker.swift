@@ -146,7 +146,7 @@ private struct N4AgentHostFileSheet: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(active ? n4.stageAccent : n4.stageRaised, in: Capsule())
-                            .overlay(Capsule().stroke(active ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+                            .overlay(Capsule().strokeBorder(active ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                 }
@@ -168,7 +168,7 @@ private struct N4AgentHostFileSheet: View {
                     .foregroundStyle(canGoUp ? n4.stageText : n4.stageMuted)
                     .frame(width: 32, height: 32)
                     .background(n4.stageRaised, in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous).stroke(n4.stageBorder, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous).strokeBorder(n4.stageBorder, lineWidth: 1))
             }
             .buttonStyle(.plain)
             .disabled(!canGoUp)
@@ -188,7 +188,7 @@ private struct N4AgentHostFileSheet: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(n4.stageRaised, in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous).stroke(n4.stageBorder, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous).strokeBorder(n4.stageBorder, lineWidth: 1))
         }
     }
 
@@ -206,7 +206,7 @@ private struct N4AgentHostFileSheet: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(n4.stageRaised, in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous).stroke(n4.stageBorder, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous).strokeBorder(n4.stageBorder, lineWidth: 1))
     }
 
     private func errorRow(_ message: String) -> some View {
@@ -222,7 +222,7 @@ private struct N4AgentHostFileSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(n4.stageDanger.opacity(0.14), in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous).stroke(n4.stageDanger, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous).strokeBorder(n4.stageDanger, lineWidth: 1))
     }
 
     @ViewBuilder
@@ -301,7 +301,7 @@ private struct N4AgentHostFileSheet: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
             .background(n4.stageRaised, in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous).stroke(isAttached ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous).strokeBorder(isAttached ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

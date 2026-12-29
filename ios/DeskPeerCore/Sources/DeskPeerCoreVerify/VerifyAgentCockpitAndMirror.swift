@@ -1049,5 +1049,28 @@ extension DeskPeerCoreVerify {
             uploadRing.freeSlotCount == 2,
             "replacing idle active upload slot frees it immediately"
         )
+
+        // Mobile Agent top bar subtitle combines Agent and workspace without duplicating fallback title.
+        let claudeDesc = AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true)
+        let subFull = AgentSessionState(
+            agents: [claudeDesc],
+            selectedAgentId: "claude",
+            selectedCwd: "/work/deskpeer",
+            messages: [AgentChatMessage(id: "u1", role: .user, text: "Fix layout")]
+        )
+        expect(
+            AgentProjectTreeBuilder.currentTopBarSubtitle(state: subFull) == "Claude Code · deskpeer",
+            "top bar subtitle formats agent name and workspace"
+        )
+        let subDup = AgentSessionState(selectedAgentId: "", selectedCwd: "/work/deskpeer")
+        expect(
+            AgentProjectTreeBuilder.currentTopBarSubtitle(state: subDup).isEmpty,
+            "top bar subtitle suppresses duplicate workspace fallback title"
+        )
+        let subAgentFallback = AgentSessionState(agents: [claudeDesc], selectedAgentId: "claude", selectedCwd: "")
+        expect(
+            AgentProjectTreeBuilder.currentTopBarSubtitle(state: subAgentFallback).isEmpty,
+            "top bar subtitle suppresses duplicate agent fallback title when cwd and messages are empty"
+        )
     }
 }

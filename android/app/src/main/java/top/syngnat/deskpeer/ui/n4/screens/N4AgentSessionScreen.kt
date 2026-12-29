@@ -259,6 +259,7 @@ fun N4AgentSessionScreen(
                     onResize = viewModel::resizeAgentPty,
                     onClear = viewModel::clearAgentPty,
                     onRestart = viewModel::restartAgentPty,
+                    onCopyOutput = ::copyToClipboard,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -346,6 +347,7 @@ fun N4AgentSessionScreen(
                     onDismissHostSnapshot = viewModel::clearAgentPendingHostSnapshot,
                     onVoiceUnavailable = { msg -> viewModel.showNotice(msg) },
                     onSelectMode = viewModel::selectAgentMode,
+                    onToggleWorktree = viewModel::setAgentUseWorktree,
                     isRunning = agentState.isRunning,
                     canSend = agentState.canSend,
                     hasReadyAttachments = agentState.hasReadyAttachments,

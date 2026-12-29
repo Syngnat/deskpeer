@@ -159,9 +159,17 @@ func (s *liveSession) preferredHeadlessVDDMode() vdd.Mode {
 		return mode
 	}
 	settings := s.currentVideoSettings()
-	if settings.Width >= 640 && settings.Height >= 480 {
-		mode.Width = uint32(settings.Width)
-		mode.Height = uint32(settings.Height)
+	if settings.Width > 0 && settings.Height > 0 {
+		candidate := vdd.Mode{
+			Width:  uint32(settings.Width),
+			Height: uint32(settings.Height),
+		}
+		// Never clone Windows's low-res simulated fallback display (e.g.
+		// 1024x768) onto a newly created headless virtual display.
+		if !vdd.IsLowResFallbackMode(candidate) {
+			mode.Width = candidate.Width
+			mode.Height = candidate.Height
+		}
 	}
 	if settings.FPS >= 60 {
 		mode.Sync = uint32(settings.FPS)
@@ -197,6 +205,8 @@ func (s *liveSession) tryActivateHeadlessVDD(reason string) (bool, error) {
 	s.invalidateMonitorCache()
 	s.releaseCachedVideoCapture()
 	s.monitorID.Store(-1)
+	s.resetNativeCaptureFallbackState()
+	s.reexpandVideoOnNextMonitor.Store(true)
 	s.sendMonitors()
 	s.addHostAudit("display", "检测到合盖或无可用物理显示器，已自动挂载 DeskPeer 虚拟显示器")
 	if s.agent.log != nil {
