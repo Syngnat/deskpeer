@@ -457,7 +457,12 @@ extension DeskPeerCoreVerify {
             let resumeDir = FileManager.default.temporaryDirectory.appendingPathComponent("dp-resume-verify-\(Wire.newId().prefix(8))", isDirectory: true)
             try FileManager.default.createDirectory(at: resumeDir, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: resumeDir) }
-            let sampleData = Data((0..<(256 * 1024)).map { UInt8(($0 * 31 + ($0 >> 8) * 17) & 0xff) })
+            var sampleBytes = [UInt8](repeating: 0, count: 256 * 1024)
+            for idx in 0..<sampleBytes.count {
+                let mixed = (idx * 31) + ((idx >> 8) * 17)
+                sampleBytes[idx] = UInt8(truncatingIfNeeded: mixed)
+            }
+            let sampleData = Data(sampleBytes)
             let sampleSrc = resumeDir.appendingPathComponent("sample.bin")
             try sampleData.write(to: sampleSrc)
             let sampleFP = try FileTransferResume.fastFingerprint(url: sampleSrc, expectedSize: Int64(sampleData.count))
