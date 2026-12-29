@@ -987,6 +987,16 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 					cs.cancelFileTask(id)
 				}
 			},
+			ResumeTask: func(id string) {
+				if cs != nil {
+					cs.resumeFileTask(id)
+				}
+			},
+			ResumeAllTasks: func() {
+				if cs != nil {
+					cs.resumeAllFileTasks()
+				}
+			},
 			OpenLocalPath: openLocalPathInOS,
 			QuickSendLegacy: func() {
 				if cs != nil {
