@@ -489,7 +489,7 @@ func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request)
 		}
 		if req.DefaultCodec != nil {
 			dc := strings.ToLower(strings.TrimSpace(*req.DefaultCodec))
-			if dc != "auto" && dc != "av1" && dc != "hevc" && dc != "h264" && dc != "vp9" && dc != "vp8" {
+			if !store.IsValidVideoCodec(dc) {
 				badCode, badMsg = "invalid_default_codec", "unsupported default video codec"
 				return errInvalidPreferenceField
 			}
@@ -619,9 +619,16 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if req.Name != nil && len(strings.TrimSpace(*req.Name)) > maxDeviceNameLength {
-		writeError(w, http.StatusBadRequest, "invalid_request", "device name exceeds maximum length")
-		return
+	if req.Name != nil {
+		trimmed := strings.TrimSpace(*req.Name)
+		if trimmed == "" {
+			writeError(w, http.StatusBadRequest, "invalid_request", "device name cannot be empty")
+			return
+		}
+		if len(trimmed) > maxDeviceNameLength {
+			writeError(w, http.StatusBadRequest, "invalid_request", "device name exceeds maximum length")
+			return
+		}
 	}
 	if req.GroupName != nil && len(strings.TrimSpace(*req.GroupName)) > maxDeviceGroupLen {
 		writeError(w, http.StatusBadRequest, "invalid_request", "group_name exceeds maximum length")
@@ -633,14 +640,14 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.AuthPolicy != nil {
 		pol := strings.ToLower(strings.TrimSpace(*req.AuthPolicy))
-		if pol != "trusted" && pol != "pin" && pol != "attended" {
+		if !store.IsValidAuthPolicy(pol) {
 			writeError(w, http.StatusBadRequest, "invalid_request", "auth_policy must be trusted, pin, or attended")
 			return
 		}
 	}
 	if req.PreferredCodec != nil {
 		c := strings.ToLower(strings.TrimSpace(*req.PreferredCodec))
-		if c != "" && c != "auto" && c != "av1" && c != "hevc" && c != "h264" && c != "vp9" && c != "vp8" {
+		if !store.IsValidDevicePreferredCodec(c) {
 			writeError(w, http.StatusBadRequest, "invalid_request", "preferred_codec must be av1, hevc, h264, vp9, vp8, or auto")
 			return
 		}
