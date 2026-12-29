@@ -239,50 +239,84 @@ func findVirtualDisplayPath(timeout time.Duration) (displayConfigPathInfo, bool,
 	return displayConfigPathInfo{}, false, nil
 }
 
+func updateMonitorModesWithRetry(adapter *Adapter, connectorIndex uint32, modes []Mode, attempts int) error {
+	if adapter == nil || len(modes) == 0 {
+		return nil
+	}
+	if attempts < 1 {
+		attempts = 1
+	}
+	var lastErr error
+	for i := 0; i < attempts; i++ {
+		if err := adapter.UpdateModes(connectorIndex, modes); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		if i+1 < attempts {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	return lastErr
+}
+
+func trySwitchVirtualExplicitMode(vddPath displayConfigPathInfo, mode Mode, validateFlags, applyFlags uint32) bool {
+	if mode.Width < 640 || mode.Height < 480 {
+		return false
+	}
+	target := vddPath
+	target.Flags = displayConfigPathActive
+	target.SourceInfo.ModeInfoIdx = 0
+	target.TargetInfo.ModeInfoIdx = displayConfigPathModeIdxInvalid
+
+	var srcMode displayConfigModeInfo
+	srcMode.InfoType = displayConfigModeInfoTypeSource
+	srcMode.Id = vddPath.SourceInfo.Id
+	srcMode.AdapterId = vddPath.SourceInfo.AdapterId
+	binary.LittleEndian.PutUint32(srcMode.Data[0:4], mode.Width)
+	binary.LittleEndian.PutUint32(srcMode.Data[4:8], mode.Height)
+	binary.LittleEndian.PutUint32(srcMode.Data[8:12], displayConfigPixelFormat32BPP)
+	// Position (0, 0) leaves bytes [12:20] zeroed.
+
+	single := []displayConfigPathInfo{target}
+	modes := []displayConfigModeInfo{srcMode}
+	ret, _, _ := procSetDisplayConfig.Call(
+		uintptr(len(single)),
+		uintptr(unsafe.Pointer(&single[0])),
+		uintptr(len(modes)),
+		uintptr(unsafe.Pointer(&modes[0])),
+		uintptr(validateFlags),
+	)
+	if ret != 0 {
+		return false
+	}
+	ret, _, _ = procSetDisplayConfig.Call(
+		uintptr(len(single)),
+		uintptr(unsafe.Pointer(&single[0])),
+		uintptr(len(modes)),
+		uintptr(unsafe.Pointer(&modes[0])),
+		uintptr(applyFlags),
+	)
+	return ret == 0
+}
+
 // switchToVirtualOnly activates ONLY vddPath and deactivates all physical displays
 // without saving to Windows's persistent display database (no SDC_SAVE_TO_DATABASE),
 // so crashes/reboots automatically fall back to the physical monitors.
-// It first attempts an explicit source mode matching preferred so desktop windows
-// preserve their layout, falling back to OS-selected mode if validation declines it.
+// It first attempts an explicit source mode matching preferred (and then
+// 1920x1080 as a high-res fallback) so Windows CCD never drops a virtual
+// monitor down to a 1024x768 fallback mode when validation declines an exotic
+// preferred mode.
 func switchToVirtualOnly(vddPath displayConfigPathInfo, preferred Mode) error {
 	validateFlags := uint32(sdcValidate | sdcUseSuppliedDisplayCfg | sdcAllowChanges)
 	applyFlags := uint32(sdcApply | sdcUseSuppliedDisplayCfg | sdcAllowChanges | sdcNoOptimization)
 
-	if preferred.Width >= 640 && preferred.Height >= 480 {
-		target := vddPath
-		target.Flags = displayConfigPathActive
-		target.SourceInfo.ModeInfoIdx = 0
-		target.TargetInfo.ModeInfoIdx = displayConfigPathModeIdxInvalid
-
-		var srcMode displayConfigModeInfo
-		srcMode.InfoType = displayConfigModeInfoTypeSource
-		srcMode.Id = vddPath.SourceInfo.Id
-		srcMode.AdapterId = vddPath.SourceInfo.AdapterId
-		binary.LittleEndian.PutUint32(srcMode.Data[0:4], preferred.Width)
-		binary.LittleEndian.PutUint32(srcMode.Data[4:8], preferred.Height)
-		binary.LittleEndian.PutUint32(srcMode.Data[8:12], displayConfigPixelFormat32BPP)
-		// Position (0, 0) leaves bytes [12:20] zeroed.
-
-		single := []displayConfigPathInfo{target}
-		modes := []displayConfigModeInfo{srcMode}
-		ret, _, _ := procSetDisplayConfig.Call(
-			uintptr(len(single)),
-			uintptr(unsafe.Pointer(&single[0])),
-			uintptr(len(modes)),
-			uintptr(unsafe.Pointer(&modes[0])),
-			uintptr(validateFlags),
-		)
-		if ret == 0 {
-			ret, _, _ = procSetDisplayConfig.Call(
-				uintptr(len(single)),
-				uintptr(unsafe.Pointer(&single[0])),
-				uintptr(len(modes)),
-				uintptr(unsafe.Pointer(&modes[0])),
-				uintptr(applyFlags),
-			)
-			if ret == 0 {
-				return nil
-			}
+	if trySwitchVirtualExplicitMode(vddPath, preferred, validateFlags, applyFlags) {
+		return nil
+	}
+	if preferred.Width != 1920 || preferred.Height != 1080 {
+		if trySwitchVirtualExplicitMode(vddPath, Mode{Width: 1920, Height: 1080, Sync: 60}, validateFlags, applyFlags) {
+			return nil
 		}
 	}
 
@@ -392,14 +426,16 @@ func StartPrivacySession() (*PrivacySession, error) {
 		}
 	}()
 
+	mode := SelectHeadlessMode(Mode{}, snap.PrimaryMode)
 	edid := EDIDStandardFHD
-	if snap.PrimaryMode.Width >= 2560 || snap.PrimaryMode.Height >= 1440 {
+	if mode.Width >= 2560 || mode.Height >= 1440 {
 		edid = EDIDStandardQHD
 	}
 	if err := adapter.PlugIn(0, edid); err != nil {
 		return nil, err
 	}
-	_ = adapter.UpdateModes(0, NormalizeDesiredModes(snap.PrimaryMode))
+	desiredModes := NormalizeDesiredModes(mode)
+	updateErr := updateMonitorModesWithRetry(adapter, 0, desiredModes, 3)
 
 	vddPath, found, err := findVirtualDisplayPath(6 * time.Second)
 	if err != nil {
@@ -408,8 +444,11 @@ func StartPrivacySession() (*PrivacySession, error) {
 	if !found {
 		return nil, errors.New("DeskPeer virtual display did not enumerate in Windows Display Config")
 	}
+	if updateErr != nil {
+		_ = updateMonitorModesWithRetry(adapter, 0, desiredModes, 3)
+	}
 
-	if err := switchToVirtualOnly(vddPath, snap.PrimaryMode); err != nil {
+	if err := switchToVirtualOnly(vddPath, mode); err != nil {
 		return nil, err
 	}
 

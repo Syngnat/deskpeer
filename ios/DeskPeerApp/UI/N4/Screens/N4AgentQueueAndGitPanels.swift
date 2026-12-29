@@ -17,55 +17,48 @@ struct N4AgentQueueAndSteerStrip: View {
     let onSteer: () -> Void
     let onRemoveQueued: (Int) -> Void
     let onClearQueue: () -> Void
-    let onToggleWorktree: (Bool) -> Void
 
     var body: some View {
         let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
-        VStack(alignment: .leading, spacing: 5) {
-            if !agentState.pendingSteerPrompt.isEmpty {
-                Text(L10n.t("正在打断并转向下一轮…") + " " + agentState.pendingSteerPrompt)
-                    .font(.system(size: N4TokensGen.textXs))
-                    .foregroundStyle(n4.stageWarning)
-                    .lineLimit(1)
-            }
-            if !agentState.queuedPrompts.isEmpty {
-                queuedBox
-            }
-            HStack(spacing: 6) {
-                Button {
-                    onToggleWorktree(!agentState.useWorktree)
-                } label: {
-                    Text(agentState.useWorktree ? L10n.t("隔离分支已开") : L10n.t("隔离分支"))
-                        .font(.system(size: N4TokensGen.textXs, weight: .medium))
-                        .foregroundStyle(agentState.useWorktree ? n4.stageAccentText : n4.stageMuted)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(agentState.useWorktree ? n4.stageAccent : n4.stageSurface, in: Capsule())
+        let showRunningActions = agentState.isRunning && !trimmed.isEmpty
+        if !agentState.pendingSteerPrompt.isEmpty || !agentState.queuedPrompts.isEmpty || showRunningActions {
+            VStack(alignment: .leading, spacing: 5) {
+                if !agentState.pendingSteerPrompt.isEmpty {
+                    Text(L10n.t("正在打断并转向下一轮…") + " " + agentState.pendingSteerPrompt)
+                        .font(.system(size: N4TokensGen.textXs))
+                        .foregroundStyle(n4.stageWarning)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-
-                if agentState.isRunning && !trimmed.isEmpty {
-                    Button(action: onEnqueue) {
-                        Text(L10n.t("加入队列"))
-                            .font(.system(size: N4TokensGen.textXs, weight: .medium))
-                            .foregroundStyle(n4.stageText)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(n4.stageRaised, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button(action: onSteer) {
-                        Text(L10n.t("立即转向"))
-                            .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                            .foregroundStyle(n4.stageWarning)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(n4.stageWarning.opacity(0.16), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
+                if !agentState.queuedPrompts.isEmpty {
+                    queuedBox
                 }
-                Spacer(minLength: 0)
+                if showRunningActions {
+                    HStack(spacing: 6) {
+                        Button(action: onEnqueue) {
+                            Text(L10n.t("加入队列"))
+                                .font(.system(size: N4TokensGen.textXs, weight: .medium))
+                                .foregroundStyle(n4.stageText)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(n4.stageRaised, in: Capsule())
+                                .overlay(Capsule().strokeBorder(n4.stageBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(action: onSteer) {
+                            Text(L10n.t("立即转向"))
+                                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                                .foregroundStyle(n4.stageWarning)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(n4.stageWarning.opacity(0.16), in: Capsule())
+                                .overlay(Capsule().strokeBorder(n4.stageWarning.opacity(0.55), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer(minLength: 0)
+                    }
+                }
             }
         }
     }
@@ -104,7 +97,7 @@ struct N4AgentQueueAndSteerStrip: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(n4.stageSurface, in: shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
     }
 }
 
@@ -181,6 +174,6 @@ struct N4AgentGitActionsPanel: View {
         }
         .padding(N4TokensGen.spaceS3)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(n4.divider, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.divider, lineWidth: 1))
     }
 }

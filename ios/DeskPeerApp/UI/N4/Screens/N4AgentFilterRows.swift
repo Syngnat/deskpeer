@@ -26,7 +26,7 @@ struct N4AgentArchiveFilterChip: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(background, in: Capsule())
-                .overlay(Capsule().stroke(border, lineWidth: 1))
+                .overlay(Capsule().strokeBorder(border, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -114,7 +114,7 @@ struct N4AgentWorkspaceEmptyState: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
                         .background(n4.stageRaised, in: Capsule())
-                        .overlay(Capsule().stroke(n4.stageBorder, lineWidth: 1))
+                        .overlay(Capsule().strokeBorder(n4.stageBorder, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
             }

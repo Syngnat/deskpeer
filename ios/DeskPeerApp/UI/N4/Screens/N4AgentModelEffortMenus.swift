@@ -25,13 +25,11 @@ enum N4AgentModelLabelHelper {
     }
 }
 
-struct N4AgentModelEffortChips: View {
+struct N4AgentModelEffortPill: View {
     @Environment(\.n4Palette) private var n4
     let agentState: AgentSessionState
     let disabled: Bool
-    let showSlashTrigger: Bool
-    let onInsertSlash: () -> Void
-    let onOpenSheet: () -> Void
+    let onTap: () -> Void
 
     var body: some View {
         let agent = agentState.selectedAgent
@@ -43,41 +41,55 @@ struct N4AgentModelEffortChips: View {
             ? modelLabel
             : "\(modelLabel) · \(AgentEffortLabel.localized(for: activeEffort))"
 
-        if showSlashTrigger {
-            Button(action: onInsertSlash) {
-                Text("/ " + L10n.t("命令"))
+        Button(action: onTap) {
+            HStack(spacing: 5) {
+                Image(systemName: "cpu")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(combinedLabel)
                     .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                    .foregroundStyle(n4.stageAccent)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(n4.stageRaised, in: Capsule())
-                    .overlay(Capsule().stroke(n4.stageBorder, lineWidth: 1))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(hasOverride ? n4.stageAccent : n4.stageMuted)
             }
-            .buttonStyle(.plain)
-            .disabled(disabled)
+            .foregroundStyle(hasOverride ? n4.stageAccent : n4.stageText)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(hasOverride ? n4.stageAccent.opacity(0.16) : n4.stageRaised, in: Capsule())
+            .overlay(Capsule().strokeBorder(hasOverride ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
         }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
+    }
+}
 
-        if agent != nil {
-            // Unified AGY-style Model · Effort trigger pill
-            Button(action: onOpenSheet) {
-                HStack(spacing: 4) {
-                    Image(systemName: "cpu")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text(combinedLabel)
-                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(n4.stageMuted)
-                }
-                .foregroundStyle(hasOverride ? n4.stageAccent : n4.stageText)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(hasOverride ? n4.stageAccent.opacity(0.16) : n4.stageRaised, in: Capsule())
-                .overlay(Capsule().stroke(hasOverride ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+struct N4AgentComposerConfigRow: View {
+    let agentState: AgentSessionState
+    let modes: [String]
+    let selectedMode: String
+    let disabled: Bool
+    let onOpenModelSheet: () -> Void
+    let onSelectMode: (String) -> Void
+
+    var body: some View {
+        if agentState.selectedAgent != nil {
+            HStack(spacing: 8) {
+                N4AgentModelEffortPill(
+                    agentState: agentState,
+                    disabled: disabled,
+                    onTap: onOpenModelSheet
+                )
+                Spacer(minLength: 0)
+                N4AgentModePickerButton(
+                    modes: modes,
+                    selectedMode: selectedMode,
+                    disabled: disabled,
+                    onSelectMode: onSelectMode
+                )
+                .layoutPriority(1)
             }
-            .buttonStyle(.plain)
-            .disabled(disabled)
         }
     }
 }
@@ -156,7 +168,7 @@ struct N4AgentModelEffortSheet: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 9)
                 .background(n4.stageRaised, in: fieldShape)
-                .overlay(fieldShape.stroke(n4.stageBorder, lineWidth: 1))
+                .overlay(fieldShape.strokeBorder(n4.stageBorder, lineWidth: 1))
 
                 if !trimmedQuery.isEmpty {
                     Button {
@@ -261,17 +273,15 @@ struct N4AgentModelEffortSheet: View {
             } label: {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(title)
-                                .font(.system(size: N4TokensGen.textSm, weight: .semibold))
-                                .foregroundStyle(n4.stageText)
+                        Text(title)
+                            .font(.system(size: N4TokensGen.textSm, weight: .semibold))
+                            .foregroundStyle(n4.stageText)
+                            .lineLimit(1)
+                        if !monoId.isEmpty {
+                            Text(monoId)
+                                .font(.system(size: N4TokensGen.textXs, design: .monospaced))
+                                .foregroundStyle(n4.stageMuted)
                                 .lineLimit(1)
-                            if !monoId.isEmpty {
-                                Text(monoId)
-                                    .font(.system(size: N4TokensGen.textXs, design: .monospaced))
-                                    .foregroundStyle(n4.stageMuted)
-                                    .lineLimit(1)
-                            }
                         }
                         if !subtitle.isEmpty {
                             Text(subtitle)
@@ -283,9 +293,13 @@ struct N4AgentModelEffortSheet: View {
                     Spacer(minLength: 4)
                     if !trailingEffort.isEmpty {
                         Text(trailingEffort)
-                            .font(.system(size: N4TokensGen.textXs, weight: .medium))
+                            .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                             .foregroundStyle(selected ? n4.stageAccent : n4.stageMuted)
                             .lineLimit(1)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(selected ? n4.stageAccent.opacity(0.16) : n4.stageSurface, in: Capsule())
+                            .fixedSize()
                     }
                     if !efforts.isEmpty {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
@@ -304,37 +318,37 @@ struct N4AgentModelEffortSheet: View {
             .buttonStyle(.plain)
 
             if expanded {
-                VStack(alignment: .leading, spacing: 6) {
+                Rectangle().fill(n4.stageBorder.opacity(0.5)).frame(height: 1)
+                VStack(alignment: .leading, spacing: 8) {
                     Text(L10n.t("推理强度"))
                         .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                         .foregroundStyle(n4.stageMuted)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            let defLbl = defaultEffort.isEmpty
-                                ? L10n.t("跟随 Agent 默认")
-                                : L10n.f("默认（%@）", AgentEffortLabel.localized(for: defaultEffort))
-                            effortPill(label: defLbl, active: selected && st.selectedEffort.isEmpty) {
-                                onPickEffort("")
-                            }
-                            ForEach(efforts, id: \.self) { eff in
-                                effortPill(
-                                    label: AgentEffortLabel.localized(for: eff),
-                                    active: selected && st.selectedEffort.caseInsensitiveCompare(eff) == .orderedSame
-                                ) {
-                                    onPickEffort(eff)
-                                }
+                    N4AgentWrapLayout(spacing: 6, lineSpacing: 6) {
+                        let defLbl = defaultEffort.isEmpty
+                            ? L10n.t("跟随 Agent 默认")
+                            : L10n.f("默认（%@）", AgentEffortLabel.localized(for: defaultEffort))
+                        effortPill(label: defLbl, active: selected && st.selectedEffort.isEmpty) {
+                            onPickEffort("")
+                        }
+                        ForEach(efforts, id: \.self) { eff in
+                            effortPill(
+                                label: AgentEffortLabel.localized(for: eff),
+                                active: selected && st.selectedEffort.caseInsensitiveCompare(eff) == .orderedSame
+                            ) {
+                                onPickEffort(eff)
                             }
                         }
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(n4.stageBg.opacity(0.6))
             }
         }
         .background(selected ? n4.stageAccent.opacity(0.14) : n4.stageRaised, in: shape)
         .clipShape(shape)
-        .overlay(shape.stroke((selected || expanded) ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+        .overlay(shape.strokeBorder((selected || expanded) ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
     }
 
     private func effortPill(label: String, active: Bool, action: @escaping () -> Void) -> some View {
@@ -345,7 +359,7 @@ struct N4AgentModelEffortSheet: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(active ? n4.stageAccent : n4.stageRaised, in: Capsule())
-                .overlay(Capsule().stroke(active ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+                .overlay(Capsule().strokeBorder(active ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }

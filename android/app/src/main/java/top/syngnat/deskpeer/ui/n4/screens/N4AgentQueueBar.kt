@@ -50,7 +50,6 @@ internal fun N4AgentQueueBarBinding(
         onSteer = { if (viewModel.steerAgentPrompt(prompt)) onClearPrompt() },
         onRemoveQueued = viewModel::removeQueuedAgentPrompt,
         onClearQueue = viewModel::clearQueuedAgentPrompts,
-        onToggleWorktree = viewModel::setAgentUseWorktree,
     )
 }
 
@@ -62,8 +61,11 @@ internal fun N4AgentQueueAndSteerStrip(
     onSteer: () -> Unit,
     onRemoveQueued: (Int) -> Unit,
     onClearQueue: () -> Unit,
-    onToggleWorktree: (Boolean) -> Unit,
 ) {
+    val showRunningActions = state.isRunning && prompt.isNotBlank()
+    if (state.pendingSteerPrompt.isBlank() && state.queuedPrompts.isEmpty() && !showRunningActions) {
+        return
+    }
     val n4 = LocalN4Palette.current
     val chipShape = RoundedCornerShape(N4TokensGen.RadiusPill)
 
@@ -136,24 +138,12 @@ internal fun N4AgentQueueAndSteerStrip(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(if (state.useWorktree) R.string.agent_worktree_active else R.string.agent_worktree_toggle),
-                color = if (state.useWorktree) n4.stageAccentText else n4.stageMuted,
-                fontSize = N4TokensGen.TextXs,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .clip(chipShape)
-                    .background(if (state.useWorktree) n4.stageAccent else n4.stageSurface, chipShape)
-                    .border(1.dp, if (state.useWorktree) n4.stageAccent else n4.stageBorder, chipShape)
-                    .clickable(role = Role.Button) { onToggleWorktree(!state.useWorktree) }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-            if (state.isRunning && prompt.isNotBlank()) {
+        if (showRunningActions) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     text = stringResource(R.string.agent_queue_add),
                     color = n4.stageText,
@@ -164,7 +154,7 @@ internal fun N4AgentQueueAndSteerStrip(
                         .background(n4.stageRaised, chipShape)
                         .border(1.dp, n4.stageBorder, chipShape)
                         .clickable(role = Role.Button, onClick = onEnqueue)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
                 Text(
                     text = stringResource(R.string.agent_queue_steer),
@@ -176,7 +166,7 @@ internal fun N4AgentQueueAndSteerStrip(
                         .background(n4.warning.copy(alpha = 0.16f), chipShape)
                         .border(1.dp, n4.warning.copy(alpha = 0.5f), chipShape)
                         .clickable(role = Role.Button, onClick = onSteer)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
         }

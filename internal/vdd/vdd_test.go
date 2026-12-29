@@ -119,3 +119,67 @@ func TestAdapterAndDriverPackageMatching(t *testing.T) {
 		t.Fatal("physical AMD GPU path must not match virtual adapter")
 	}
 }
+
+func TestSelectHeadlessModeRejectsLowResSimulatedFallback(t *testing.T) {
+	if !IsLowResFallbackMode(Mode{Width: 1024, Height: 768, Sync: 60}) {
+		t.Fatal("1024x768 must be classified as low-res simulated fallback")
+	}
+	if !IsLowResFallbackMode(Mode{Width: 800, Height: 600, Sync: 60}) {
+		t.Fatal("800x600 must be classified as low-res simulated fallback")
+	}
+	if IsLowResFallbackMode(Mode{Width: 1280, Height: 720, Sync: 60}) {
+		t.Fatal("1280x720 must not be classified as low-res fallback")
+	}
+	if IsLowResFallbackMode(Mode{Width: 1366, Height: 768, Sync: 60}) {
+		t.Fatal("1366x768 laptop panel must not be classified as low-res fallback")
+	}
+
+	cases := []struct {
+		name      string
+		preferred Mode
+		snapshot  Mode
+		want      Mode
+	}{
+		{
+			name:      "both simulated 1024x768 falls back to 1080p60",
+			preferred: Mode{Width: 1024, Height: 768, Sync: 60},
+			snapshot:  Mode{Width: 1024, Height: 768, Sync: 60},
+			want:      Mode{Width: 1920, Height: 1080, Sync: 60},
+		},
+		{
+			name:      "simulated preferred uses valid physical snapshot",
+			preferred: Mode{Width: 1024, Height: 768, Sync: 60},
+			snapshot:  Mode{Width: 2560, Height: 1440, Sync: 120},
+			want:      Mode{Width: 2560, Height: 1440, Sync: 120},
+		},
+		{
+			name:      "empty preferred and simulated snapshot falls back to 1080p60",
+			preferred: Mode{},
+			snapshot:  Mode{Width: 1024, Height: 768, Sync: 60},
+			want:      Mode{Width: 1920, Height: 1080, Sync: 60},
+		},
+		{
+			name:      "simulated preferred preserves high refresh on 1080p fallback",
+			preferred: Mode{Width: 1024, Height: 768, Sync: 120},
+			snapshot:  Mode{Width: 800, Height: 600, Sync: 60},
+			want:      Mode{Width: 1920, Height: 1080, Sync: 120},
+		},
+		{
+			name:      "valid QHD preferred beats simulated snapshot",
+			preferred: Mode{Width: 2560, Height: 1440, Sync: 60},
+			snapshot:  Mode{Width: 1024, Height: 768, Sync: 60},
+			want:      Mode{Width: 2560, Height: 1440, Sync: 60},
+		},
+		{
+			name:      "real 1366x768 laptop panel preserved",
+			preferred: Mode{Width: 1366, Height: 768, Sync: 60},
+			snapshot:  Mode{},
+			want:      Mode{Width: 1366, Height: 768, Sync: 60},
+		},
+	}
+	for _, tc := range cases {
+		if got := SelectHeadlessMode(tc.preferred, tc.snapshot); got != tc.want {
+			t.Errorf("%s: SelectHeadlessMode(%+v, %+v) = %+v, want %+v", tc.name, tc.preferred, tc.snapshot, got, tc.want)
+		}
+	}
+}

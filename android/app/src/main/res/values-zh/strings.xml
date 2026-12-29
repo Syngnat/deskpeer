@@ -643,6 +643,8 @@
     <string name="agent_meta_duration_s">%1$.1fs</string>
     <string name="agent_meta_tokens">输入 %1$d · 输出 %2$d</string>
     <string name="agent_pty_back_to_chat">返回对话</string>
+    <string name="agent_pty_back_short">对话</string>
+    <string name="agent_pty_copy_output">复制输出</string>
     <string name="agent_pty_starting">正在启动 %1$s 终端…</string>
     <string name="agent_pty_exited_code">Agent 进程已退出（退出码 %1$d）</string>
     <string name="agent_pty_restart">重启</string>
@@ -1257,6 +1259,7 @@
     <string name="agent_queue_steering_status">正在打断并转向下一轮…</string>
     <string name="agent_worktree_toggle">隔离分支</string>
     <string name="agent_worktree_active">隔离分支已开</string>
+    <string name="agent_worktree_short_active">隔离</string>
     <string name="agent_git_actions_title">Git 提交与分支</string>
     <string name="agent_git_stage_all">全部暂存</string>
     <string name="agent_git_unstage_all">全部取消暂存</string>

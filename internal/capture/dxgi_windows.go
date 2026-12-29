@@ -868,7 +868,7 @@ func (s *DXGIDisplayStream) copyDesktopResourceIntoLocked(desktopRes *comObject,
 	_, _, _ = syscall.SyscallN(srcTex.vtbl[10], uintptr(unsafe.Pointer(srcTex)), uintptr(unsafe.Pointer(&srcDesc)))
 	if srcDesc.Width == 0 || srcDesc.Height == 0 {
 		comRelease(srcTex)
-		return errors.New("DXGI frame texture has zero size")
+		return fmt.Errorf("%w: DXGI frame texture has zero size", ErrDXGIAccessLost)
 	}
 	if srcDesc.Format != dxgiFormatBGRA8UNorm && srcDesc.Format != dxgiFormatBGRA8UNormSRGB {
 		comRelease(srcTex)

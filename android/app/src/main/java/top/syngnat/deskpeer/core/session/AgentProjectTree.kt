@@ -167,6 +167,20 @@ fun currentAgentConversationTitle(state: AgentSessionState): String {
     return shortPathLabel(state.selectedCwd)
 }
 
+fun currentAgentTopBarSubtitle(state: AgentSessionState): String {
+    val agentLabel = state.selectedAgent?.name?.trim()?.ifBlank { null }
+        ?: state.selectedAgentId.trim().ifBlank { null }
+        ?: ""
+    val workspaceLabel = shortPathLabel(state.selectedCwd).trim()
+    val title = currentAgentConversationTitle(state).trim()
+    return when {
+        agentLabel.isNotEmpty() && workspaceLabel.isNotEmpty() -> "$agentLabel · $workspaceLabel"
+        agentLabel.isNotEmpty() && title.isNotEmpty() && !agentLabel.equals(title, ignoreCase = true) -> agentLabel
+        workspaceLabel.isNotEmpty() && !workspaceLabel.equals(title, ignoreCase = true) -> workspaceLabel
+        else -> ""
+    }
+}
+
 fun formatRelativeAge(unixSec: Long, nowSec: Long = System.currentTimeMillis() / 1000L): String {
     if (unixSec <= 0L) return ""
     val diff = (nowSec - unixSec).coerceAtLeast(0L)

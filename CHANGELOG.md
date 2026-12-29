@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.67
+
+### 中文
+
+- **修复**：修复 Windows 被控端息屏或合盖状态下连接后分辨率被锁死在 1024×768 的问题，支持屏幕唤醒后自动恢复原生分辨率，且虚拟显示器不再克隆低分辨率模拟屏。
+- **优化**：优化 Windows 远控在经过中继节点或屏幕唤醒后的鼠标跟手度与画面流畅度，自动恢复零拷贝采集与直出渲染，避免指针进入被控端后持续卡顿。
+- **优化**：重构手机端远程 Agent 输入底栏与模型选择器布局，拆分为独立配置行与无框图标操作栏并改用内描边与自动换行，彻底消除窄屏下的胶囊边框裁切与半截横滑问题。
+
+#### 技术细节
+
+- Windows 息屏/合盖 1024×768 锁死根治、无头/防窥 VDD 防低分克隆与会话级锁存自愈（`L-237`：`internal/vdd/{vdd.go,vdd_headless_windows.go,vdd_ccd_windows.go,vdd_test.go}`、`internal/agentapp/{monitor_sync.go,headless_vdd.go,main.go,video_loop.go,video_rtp_common.go,video_native_pipeline.go,video_native_loop_serialized.go,control_uiauto.go,host_session.go,display_wake_regression_test.go}`、`internal/capture/dxgi_windows.go`、`cmd/deskpeer/{session_controller.go,video_presenter_bridge.go,session_pointer.go,display_wake_pointer_regression_test.go}`、`ios/DeskPeerApp/Session/WebRTCSessionEngine.swift`）：新增主机显示器拓扑动态重同步（含 0 屏建连基线、低分模拟屏异步唤醒与 `gdi-cpu` 运行期 watchdog 轮询），唤醒后自动重展原生 `videoSettings`、清零旧采集回退态并重推 `ControlMonitors`；桌面端 `applyMonitorDefaultsPreservingResolution` 保持 `Native` 随升级不误锁 `720p`，iOS 端在非空显示器同 ID 几何变更时重发设置；`vdd.SelectHeadlessMode` 拒绝 `< 1280×720` 模拟屏并覆盖 `StartHeadlessSession` 与 `StartPrivacySession`，`UpdateModes` 补到达重试且 `switchToVirtualOnly` 先尝试显式 `1920×1080`；将 `DXGI output dimensions changed` 与零尺寸帧归类暂态，区分永久像素格式不兼容与暂态 GDI 回退并支持有界冷却自动恢复 DXGI；串行采集循环区分 `< 1ms` 空转自旋与真实鼠标定时唤醒避免盲睡整帧；控制端 `ensureNativePresenterLocked` 延迟零句柄并支持暂态冷却重试，TURN / 高 RTT 链路自适应 `8–12ms` 指针发送间隔。
+- Android / iOS 远程 Agent 窄屏零裁切布局与内描边重构（`L-236`：`android/app/src/main/java/top/syngnat/deskpeer/{core/session/AgentProjectTree.kt,ui/n4/screens/N4Agent*.kt}`、`android/app/src/main/res/{values,values-zh}/strings.xml`、`android/app/src/test/.../AgentProjectTreeTest.kt`、`ios/DeskPeerApp/{Resources/en.lproj/Localizable.strings,UI/N4/Screens/N4Agent*.swift}`、`ios/DeskPeerCore/...`、`internal/repoguard/mobile_agent_layout_test.go`）：将移动端 Agent 输入区拆分为全宽配置行（模型·推理强度 + 权限模式）与无框图标操作行，移除空闲外挂隔离分支条并改用自动换行推理强度胶囊与 SwiftUI 内描边 `strokeBorder`，重构 iOS PTY 顶栏并补齐跨平台 repoguard 守卫。
+
+### English
+
+- **Fixed**: Resolved Windows hosts getting stuck at 1024x768 after display sleep or lid closure; native resolution now recovers automatically on wake and virtual displays avoid low-res fallback modes.
+- **Improved**: Improved Windows pointer responsiveness over relay links and after display wake by auto-recovering zero-copy capture and direct rendering instead of locking into slow fallbacks.
+- **Improved**: Redesigned the mobile remote Agent composer and model picker into a two-row zero-clipping layout with inset borders and wrapping effort chips on Android and iOS.
+
+#### Technical Details
+
+- Windows sleep/lid-closed 1024x768 recovery, VDD low-res fallback rejection & session-latch self-healing (`L-237`: `internal/vdd/{vdd.go,vdd_headless_windows.go,vdd_ccd_windows.go,vdd_test.go}`, `internal/agentapp/{monitor_sync.go,headless_vdd.go,main.go,video_loop.go,video_rtp_common.go,video_native_pipeline.go,video_native_loop_serialized.go,control_uiauto.go,host_session.go,display_wake_regression_test.go}`, `internal/capture/dxgi_windows.go`, `cmd/deskpeer/{session_controller.go,video_presenter_bridge.go,session_pointer.go,display_wake_pointer_regression_test.go}`, `ios/DeskPeerApp/Session/WebRTCSessionEngine.swift`): adds host display topology re-sync (0-monitor baseline, async wake on simulated `< 1280x720` displays, live watchdog polling during `gdi-cpu`), re-expands native `videoSettings` and pushes `ControlMonitors` on wake, preserves `Native` on desktop monitor upgrades and non-empty same-ID geometry updates on iOS, filters simulated fallback modes in `vdd.SelectHeadlessMode` for both `StartHeadlessSession` and `StartPrivacySession` with `UpdateModes` arrival retries and explicit `1920x1080` CCD fallback, classifies DXGI dimension-change/zero-size errors as transient, adds bounded cooldown auto-recovery from transient GDI fallback, separates `< 1ms` fast-nil spins from timed mouse-move DXGI wakes in serialized capture, defers zero-handle and retries transient Direct Display presenter init, and adapts pointer cadence (`8-12ms`) over TURN/high-RTT links.
+- Mobile remote Agent zero-clipping composer & inset-border layout redesign (`L-236`: Android `N4Agent*.kt` + `AgentProjectTree.kt`, iOS `N4Agent*.swift` + `DeskPeerCore`, `internal/repoguard/mobile_agent_layout_test.go`): splits composer into a full-width config row and borderless icon action row, replaces clipped horizontal chip bars with wrapping effort chips and SwiftUI `strokeBorder`, restructures the iOS PTY bar, and adds repoguard layout contracts.
+
 ## 0.1.66
 
 ### 中文

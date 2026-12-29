@@ -230,6 +230,26 @@ public enum AgentProjectTreeBuilder {
         return last.isEmpty ? state.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines) : last
     }
 
+    public static func currentTopBarSubtitle(state: AgentSessionState) -> String {
+        let agentName = state.selectedAgent?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let agentId = state.selectedAgentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let agentLabel = agentName.isEmpty ? agentId : agentName
+        let cwd = state.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        let last = AgentPathHelper.lastComponent(of: cwd)
+        let workspaceLabel = last.isEmpty ? cwd : last
+        let title = currentConversationTitle(state: state).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !agentLabel.isEmpty && !workspaceLabel.isEmpty {
+            return "\(agentLabel) · \(workspaceLabel)"
+        }
+        if !agentLabel.isEmpty && !title.isEmpty && agentLabel.caseInsensitiveCompare(title) != .orderedSame {
+            return agentLabel
+        }
+        if !workspaceLabel.isEmpty && workspaceLabel.caseInsensitiveCompare(title) != .orderedSame {
+            return workspaceLabel
+        }
+        return ""
+    }
+
     public static func formatRelativeAge(
         unixSec: Int64,
         nowSec: Int64 = Int64(Date().timeIntervalSince1970)

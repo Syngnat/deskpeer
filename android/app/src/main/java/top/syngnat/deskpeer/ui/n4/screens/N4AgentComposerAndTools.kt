@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.ScreenshotMonitor
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -208,6 +209,7 @@ internal fun N4AgentComposerBar(
     onDismissHostSnapshot: () -> Unit,
     onVoiceUnavailable: (String) -> Unit,
     onSelectMode: (String) -> Unit,
+    onToggleWorktree: (Boolean) -> Unit,
     isRunning: Boolean,
     canSend: Boolean,
     hasReadyAttachments: Boolean,
@@ -217,7 +219,7 @@ internal fun N4AgentComposerBar(
     queueBar: @Composable () -> Unit = {},
 ) {
     val n4 = LocalN4Palette.current
-    val inputShape = RoundedCornerShape(N4TokensGen.RadiusMd)
+    val iconShape = RoundedCornerShape(N4TokensGen.RadiusSm)
     val focusRequester = remember { FocusRequester() }
     val sendDesc = stringResource(if (isRunning) R.string.agent_stop else R.string.agent_send)
     val placeholder = if (agentName.isNotBlank()) {
@@ -294,74 +296,93 @@ internal fun N4AgentComposerBar(
                     modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
                 )
             }
+            if (agentState.selectedAgent != null) {
+                N4AgentComposerConfigRow(
+                    agentState = agentState,
+                    availableModes = availableModes,
+                    selectedMode = selectedMode,
+                    isRunning = isRunning,
+                    onOpenModelSheet = onOpenModelSheet,
+                    onSelectMode = onSelectMode,
+                )
+            }
+            HorizontalDivider(color = n4.stageBorder.copy(alpha = 0.45f), thickness = 1.dp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                N4AgentAttachButton(
-                    enabled = canAttach,
-                    onPickPhotos = onPickPhotos,
-                    onPickFiles = onPickFiles,
-                    onPickRemoteFiles = onPickRemoteFiles,
-                )
-                if (supportsSnapshot) {
-                    val snapDesc = stringResource(R.string.agent_snapshot_button)
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(inputShape)
-                            .clickable(enabled = !snapshotLoading, role = Role.Button, onClick = onPeekHostSnapshot)
-                            .semantics { contentDescription = snapDesc },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Outlined.ScreenshotMonitor, contentDescription = null, tint = n4.stageMuted, modifier = Modifier.size(19.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    N4AgentAttachButton(
+                        enabled = canAttach,
+                        onPickPhotos = onPickPhotos,
+                        onPickFiles = onPickFiles,
+                        onPickRemoteFiles = onPickRemoteFiles,
+                    )
+                    if (supportsSnapshot) {
+                        val snapDesc = stringResource(R.string.agent_snapshot_button)
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(iconShape)
+                                .clickable(enabled = !snapshotLoading, role = Role.Button, onClick = onPeekHostSnapshot)
+                                .semantics { contentDescription = snapDesc },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.ScreenshotMonitor, contentDescription = null, tint = n4.stageMuted, modifier = Modifier.size(19.dp))
+                        }
                     }
-                }
-                Box(modifier = Modifier.weight(1f)) {
-                    N4AgentComposerChipStrip(
-                        agentState = agentState,
-                        availableModes = availableModes,
-                        selectedMode = selectedMode,
-                        isRunning = isRunning,
-                        onInsertSlash = {
+                    N4AgentSlashTriggerButton(
+                        disabled = isRunning,
+                        onClick = {
                             onPromptChange("/")
                             runCatching { focusRequester.requestFocus() }
                         },
-                        onOpenModelSheet = onOpenModelSheet,
-                        onSelectMode = onSelectMode,
+                    )
+                    N4AgentWorktreeToggleButton(
+                        active = agentState.useWorktree,
+                        disabled = isRunning,
+                        onToggle = { onToggleWorktree(!agentState.useWorktree) },
                     )
                 }
-                N4AgentVoiceInputButton(
-                    enabled = !isRunning,
-                    onTranscribed = { spoken ->
-                        val sep = if (prompt.isNotBlank() && !prompt.endsWith(' ')) " " else ""
-                        onPromptChange(prompt + sep + spoken)
-                    },
-                    onUnavailable = { msg ->
-                        runCatching { focusRequester.requestFocus() }
-                        onVoiceUnavailable(msg)
-                    },
-                )
-                val actionColor = if (isRunning) n4.stageDanger else n4.stageAccent
-                val actionEnabled = isRunning || (canSend && (prompt.isNotBlank() || hasReadyAttachments))
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(if (actionEnabled) actionColor else n4.stageRaised, CircleShape)
-                        .clickable(enabled = actionEnabled, role = Role.Button) {
-                            if (isRunning) onStop() else onSend()
-                        }
-                        .semantics { contentDescription = sendDesc },
-                    contentAlignment = Alignment.Center,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = if (isRunning) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.Send,
-                        contentDescription = null,
-                        tint = if (actionEnabled) n4.stageAccentText else n4.stageMuted,
-                        modifier = Modifier.size(18.dp),
+                    N4AgentVoiceInputButton(
+                        enabled = !isRunning,
+                        onTranscribed = { spoken ->
+                            val sep = if (prompt.isNotBlank() && !prompt.endsWith(' ')) " " else ""
+                            onPromptChange(prompt + sep + spoken)
+                        },
+                        onUnavailable = { msg ->
+                            runCatching { focusRequester.requestFocus() }
+                            onVoiceUnavailable(msg)
+                        },
                     )
+                    val actionColor = if (isRunning) n4.stageDanger else n4.stageAccent
+                    val actionEnabled = isRunning || (canSend && (prompt.isNotBlank() || hasReadyAttachments))
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (actionEnabled) actionColor else n4.stageRaised, CircleShape)
+                            .clickable(enabled = actionEnabled, role = Role.Button) {
+                                if (isRunning) onStop() else onSend()
+                            }
+                            .semantics { contentDescription = sendDesc },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isRunning) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.Send,
+                            contentDescription = null,
+                            tint = if (actionEnabled) n4.stageAccentText else n4.stageMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }

@@ -844,8 +844,11 @@ func (cs *controllerSession) handleControl(data []byte) {
 		if message.Video != nil {
 			cs.videoSettings = *message.Video
 			if message.Video.Width > 0 && message.Video.Height > 0 {
-				cs.remoteVideoWidth.Store(int32(message.Video.Width))
-				cs.remoteVideoHeight.Store(int32(message.Video.Height))
+				if cs.remoteVideoWidth.Load() == 0 || cs.remoteVideoHeight.Load() == 0 ||
+					(oldWidth > 0 && oldHeight > 0 && (oldWidth != message.Video.Width || oldHeight != message.Video.Height)) {
+					cs.remoteVideoWidth.Store(int32(message.Video.Width))
+					cs.remoteVideoHeight.Store(int32(message.Video.Height))
+				}
 			}
 			if message.Video.FPS > 0 {
 				cs.targetVideoFPSAtomic.Store(int32(message.Video.FPS))
@@ -1254,7 +1257,7 @@ func (cs *controllerSession) applyMonitorDefaultsPreservingResolution(monitor pr
 		}
 	}
 	var prevW, prevH int
-	if preserveResolution && cs.videoResolutionIndex >= 0 && cs.videoResolutionIndex < len(cs.resolutionPresets) {
+	if preserveResolution && cs.videoResolutionIndex > 0 && cs.videoResolutionIndex < len(cs.resolutionPresets) {
 		prevW = cs.resolutionPresets[cs.videoResolutionIndex].Width
 		prevH = cs.resolutionPresets[cs.videoResolutionIndex].Height
 	}

@@ -186,20 +186,25 @@ internal fun N4AgentVoiceInputButton(
         }
     }
 
-    val shape = RoundedCornerShape(N4TokensGen.RadiusMd)
-    val bgColor = if (listening) n4.stageDanger.copy(alpha = 0.22f) else n4.stageRaised
-    val borderColor = if (listening) n4.stageDanger else n4.stageBorder
+    val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
     val tintColor = when {
         listening -> n4.stageDanger
-        enabled -> n4.stageText
-        else -> n4.stageMuted
+        enabled -> n4.stageMuted
+        else -> n4.stageMuted.copy(alpha = 0.45f)
     }
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(36.dp)
             .clip(shape)
-            .background(bgColor, shape)
-            .border(1.dp, borderColor, shape)
+            .then(
+                if (listening) {
+                    Modifier
+                        .background(n4.stageDanger.copy(alpha = 0.2f), shape)
+                        .border(1.dp, n4.stageDanger, shape)
+                } else {
+                    Modifier
+                },
+            )
             .clickable(enabled = enabled || listening, role = Role.Button) { triggerVoiceInput() }
             .semantics { contentDescription = if (listening) listeningDesc else voiceDesc },
         contentAlignment = Alignment.Center,

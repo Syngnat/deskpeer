@@ -31,6 +31,10 @@ struct N4AgentTopBar: View {
         return title.isEmpty ? activeAgentTitle : title
     }
 
+    private var headerSubtitle: String {
+        AgentProjectTreeBuilder.currentTopBarSubtitle(state: agentState)
+    }
+
     var body: some View {
         let inPty = agentState.interactionMode == .pty
         // AGY mobile single-row conversation header: ← | Title | ⋮ | Terminal | + New Chat
@@ -46,13 +50,21 @@ struct N4AgentTopBar: View {
             .accessibilityLabel(L10n.t("返回工作区"))
 
             Button(action: onBackToWorkspaces) {
-                Text(headerTitle)
-                    .font(.system(size: N4TokensGen.textBase, weight: .semibold))
-                    .foregroundStyle(n4.stageText)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 6)
-                    .contentShape(Rectangle())
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(headerTitle)
+                        .font(.system(size: N4TokensGen.textBase, weight: .semibold))
+                        .foregroundStyle(n4.stageText)
+                        .lineLimit(1)
+                    if !headerSubtitle.isEmpty {
+                        Text(headerSubtitle)
+                            .font(.system(size: N4TokensGen.textXs))
+                            .foregroundStyle(n4.stageMuted)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
@@ -229,11 +241,10 @@ struct N4AgentChatComposer: View {
                 onEnqueue: onEnqueue,
                 onSteer: onSteer,
                 onRemoveQueued: onRemoveQueued,
-                onClearQueue: onClearQueue,
-                onToggleWorktree: onToggleWorktree
+                onClearQueue: onClearQueue
             )
 
-            // AGY floating rounded composer card
+            // Zero-clipping two-row composer card
             VStack(alignment: .leading, spacing: 8) {
                 TextField(placeholder, text: $promptText, axis: .vertical)
                     .font(.system(size: N4TokensGen.textBase))
@@ -243,37 +254,47 @@ struct N4AgentChatComposer: View {
                     .disabled(!ready && !isRunning)
                     .frame(minHeight: 30, alignment: .leading)
 
-                HStack(spacing: 6) {
-                    compactAttachControls
+                if hasAgent {
+                    N4AgentComposerConfigRow(
+                        agentState: agentState,
+                        modes: modes,
+                        selectedMode: selectedMode,
+                        disabled: isRunning,
+                        onOpenModelSheet: onOpenModelSheet,
+                        onSelectMode: onSelectMode
+                    )
+                }
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            N4AgentModelEffortChips(
-                                agentState: agentState,
-                                disabled: isRunning,
-                                showSlashTrigger: true,
-                                onInsertSlash: {
-                                    promptText = "/"
-                                    composerFocused = true
-                                },
-                                onOpenSheet: onOpenModelSheet
-                            )
-                            if hasAgent {
-                                N4AgentModePickerButton(
-                                    modes: modes,
-                                    selectedMode: selectedMode,
-                                    disabled: isRunning,
-                                    onSelectMode: onSelectMode
-                                )
-                            }
-                        }
+                Rectangle().fill(n4.stageBorder.opacity(0.45)).frame(height: 1)
+
+                HStack(spacing: 4) {
+                    compactAttachControls
+                    N4AgentSlashTriggerButton(disabled: !ready || isRunning) {
+                        promptText = "/"
+                        composerFocused = true
                     }
+                    N4AgentWorktreeToggleButton(
+                        active: agentState.useWorktree,
+                        disabled: !ready || isRunning
+                    ) {
+                        onToggleWorktree(!agentState.useWorktree)
+                    }
+
+                    Spacer(minLength: 4)
 
                     Button(action: onToggleDictation) {
                         Image(systemName: isDictating ? "mic.fill" : "mic")
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(isDictating ? n4.stageDanger : (ready ? n4.stageMuted : n4.stageMuted.opacity(0.45)))
                             .frame(width: 32, height: 32)
+                            .background(
+                                isDictating ? n4.stageDanger.opacity(0.18) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
+                                    .strokeBorder(isDictating ? n4.stageDanger : Color.clear, lineWidth: 1)
+                            )
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -310,7 +331,7 @@ struct N4AgentChatComposer: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .background(n4.stageSurface, in: cardShape)
-            .overlay(cardShape.stroke(composerFocused ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+            .overlay(cardShape.strokeBorder(composerFocused ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)

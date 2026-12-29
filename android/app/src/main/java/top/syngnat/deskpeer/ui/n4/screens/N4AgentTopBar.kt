@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -63,6 +64,7 @@ import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.session.AgentInteractionMode
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.core.session.currentAgentConversationTitle
+import top.syngnat.deskpeer.core.session.currentAgentTopBarSubtitle
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
@@ -89,6 +91,9 @@ internal fun N4AgentTopBar(
         agentState.selectedAgent?.name?.ifBlank { agentState.selectedAgentId }
             ?: stringResource(R.string.session_kind_agent)
     }
+    val subtitle = remember(agentState.selectedAgent, agentState.selectedAgentId, agentState.selectedCwd, agentState.conversationId, agentState.history, agentState.messages) {
+        currentAgentTopBarSubtitle(agentState)
+    }
     val inPty = agentState.interactionMode == AgentInteractionMode.PTY
     val policyLabelRes = when (agentState.approvalPolicy) {
         Wire.AGENT_APPROVAL_POLICY_SAFE_AUTO -> R.string.agent_policy_safe_auto
@@ -112,18 +117,31 @@ internal fun N4AgentTopBar(
             tint = n4.stageText,
             onClick = onBackToWorkspaces,
         )
-        Text(
-            text = title,
-            color = n4.stageText,
-            fontSize = N4TokensGen.TextBase,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Column(
             modifier = Modifier
                 .weight(1f)
                 .clickable(role = Role.Button, onClick = onBackToWorkspaces)
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-        )
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = title,
+                color = n4.stageText,
+                fontSize = N4TokensGen.TextBase,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    color = n4.stageMuted,
+                    fontSize = N4TokensGen.TextXs,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         Box {
             N4AgentTopIconButton(
                 icon = Icons.Outlined.MoreVert,

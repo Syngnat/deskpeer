@@ -26,7 +26,12 @@ struct N4AgentPtyView: View {
         let t = st.ptyTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if !t.isEmpty { return t }
         if st.ptyReady {
-            return "\(activeAgentName) · \(workspaceLabel)"
+            let parts = [activeAgentName, workspaceLabel]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !parts.isEmpty {
+                return parts.joined(separator: " · ")
+            }
         }
         return L10n.t("正在启动远程 Agent 终端…")
     }
@@ -63,41 +68,18 @@ struct N4AgentPtyView: View {
     }
 
     private var subHeaderBar: some View {
-        HStack(spacing: 6) {
-            Text(subtitleText)
-                .font(.system(size: N4TokensGen.textXs, design: .monospaced))
-                .foregroundStyle(n4.stageMuted)
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
-            if st.selectedAgent != nil {
-                let modelChip = N4AgentModelLabelHelper.chipLabel(agent: st.selectedAgent, selectedModel: st.selectedModel)
-                actionChip(
-                    icon: "cpu",
-                    label: modelChip,
-                    tint: (!st.selectedModel.isEmpty || !st.selectedEffort.isEmpty) ? n4.stageAccent : n4.stageText,
-                    action: onOpenModelSheet
-                )
-            }
-            if st.canUseChat {
-                actionChip(icon: "bubble.left.and.bubble.right", label: L10n.t("返回对话"), tint: n4.stageAccent) {
-                    agentStore.switchMode(.chat)
-                }
-            }
-            actionChip(icon: copiedFeedback ? "checkmark" : "doc.on.doc", label: copiedFeedback ? L10n.t("已复制") : L10n.t("复制"), tint: copiedFeedback ? n4.stageAccent : n4.stageText) {
-                copyOutput()
-            }
-            actionChip(icon: "arrow.clockwise", label: L10n.t("重启"), tint: n4.stageText) {
-                agentStore.restartPty()
-            }
-        }
-        .padding(.horizontal, N4TokensGen.spaceS3)
-        .padding(.vertical, 6)
-        .background(n4.stageSurface)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(n4.stageBorder).frame(height: 1)
-        }
+        let canRestart = st.hasSelectableAgent && !st.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return N4AgentPtySubHeaderBar(
+            agentState: st,
+            subtitleText: subtitleText,
+            copiedFeedback: copiedFeedback,
+            hasOutput: !renderedOutput.isEmpty,
+            canRestart: canRestart,
+            onBackToChat: { agentStore.switchMode(.chat) },
+            onOpenModelSheet: onOpenModelSheet,
+            onCopyOutput: copyOutput,
+            onRestart: { agentStore.restartPty() }
+        )
     }
 
     @ViewBuilder
@@ -145,7 +127,7 @@ struct N4AgentPtyView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(n4.stageRaised, in: Capsule())
-                    .overlay(Capsule().stroke(n4.stageBorder, lineWidth: 1))
+                    .overlay(Capsule().strokeBorder(n4.stageBorder, lineWidth: 1))
             }
             .buttonStyle(.plain)
         }
@@ -256,7 +238,7 @@ struct N4AgentPtyView: View {
                 .padding(.horizontal, 11)
                 .frame(minWidth: 44, minHeight: 36)
                 .background(n4.stageRaised, in: shape)
-                .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+                .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -295,7 +277,7 @@ struct N4AgentPtyView: View {
                 .padding(.horizontal, N4TokensGen.spaceS3)
                 .frame(minHeight: 44)
                 .background(n4.stageBg, in: fieldShape)
-                .overlay(fieldShape.stroke(inputFocused ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+                .overlay(fieldShape.strokeBorder(inputFocused ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
 
             Button {
                 submitLine()
@@ -317,22 +299,6 @@ struct N4AgentPtyView: View {
         .overlay(alignment: .top) {
             Rectangle().fill(n4.stageBorder).frame(height: 1)
         }
-    }
-
-    private func actionChip(icon: String, label: String, tint: Color, action: @escaping () -> Void) -> some View {
-        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
-        return Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
-                Text(label).font(.system(size: N4TokensGen.textXs, weight: .semibold))
-            }
-            .foregroundStyle(tint)
-            .padding(.horizontal, 8)
-            .frame(minHeight: 30)
-            .background(n4.stageRaised, in: shape)
-            .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
     }
 
     private func submitLine() {

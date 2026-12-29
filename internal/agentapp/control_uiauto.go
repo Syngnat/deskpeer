@@ -415,7 +415,10 @@ func (s *liveSession) handleControlVirtualDisplay(msg protocol.ControlMessage) {
 		s.invalidateMonitorCache()
 		s.releaseCachedVideoCapture()
 		s.monitorID.Store(-1)
+		s.resetNativeCaptureFallbackState()
+		s.reexpandVideoOnNextMonitor.Store(true)
 		s.sendMonitors()
+		s.requestVideoReconfigure()
 		s.recordMCPAuditWithDetail("mcp", "", "Disabled host virtual display", false)
 	}
 }
