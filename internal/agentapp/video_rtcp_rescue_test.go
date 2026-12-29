@@ -456,3 +456,121 @@ func TestZeroLossP2PPLIStormRespectsBitrateFloor(t *testing.T) {
 			effectiveAfterRealLoss, scaleAfterRealLoss, rtcpNoLossP2PPLIFloorBps)
 	}
 }
+
+func TestNativeStartupForceIDRBypasses3sSettleWithoutCountingPLIStorm(t *testing.T) {
+	prevStartup := rtcpNativeStartupForceIDRWindow
+	rtcpNativeStartupForceIDRWindow = 40 * time.Millisecond
+	t.Cleanup(func() { rtcpNativeStartupForceIDRWindow = prevStartup })
+
+	// Keep the full 3s rtcpEncoderSettleWindow intact to verify native encoders
+	// recover cold-start PLIs in ~40ms instead of stalling 3s while software
+	// encoders remain protected for the full 3s window.
+	if rtcpEncoderSettleWindow < 2*time.Second {
+		t.Fatalf("unexpected rtcpEncoderSettleWindow=%s", rtcpEncoderSettleWindow)
+	}
+
+	s := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		videoChanged: make(chan struct{}, 4),
+	}
+	t.Cleanup(s.stopPendingKeyframeTimer)
+	s.setVideoCodec(protocol.VideoCodecHEVC)
+	s.videoBitrateScale.Store(100)
+	enc := &fakeNativePLIEncoder{}
+	s.nativeCtrl.setActive(enc, videoEncoderFingerprint{codec: protocol.VideoCodecHEVC, width: 2560, height: 1440, fps: 60}, 120, nil)
+
+	s.videoFrameSent.Store(true)
+	s.videoFrameAt.Store(time.Now().UnixNano())
+
+	// Inside the short native startup guard, PLI defers and flushes on guard expiry.
+	s.requestKeyframe()
+	if got := enc.forceIDRCount.Load(); got != 0 {
+		t.Fatalf("ForceIDR fired inside native startup guard: count=%d, want 0", got)
+	}
+	if !s.pendingKeyframe.Load() {
+		t.Fatal("expected pendingKeyframe=true inside native startup guard")
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if enc.forceIDRCount.Load() == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := enc.forceIDRCount.Load(); got != 1 {
+		t.Fatalf("ForceIDR count after native startup guard expiry = %d, want 1 (well before 3s settle)", got)
+	}
+
+	// A PLI arriving past the native startup guard (e.g. 1s after Frame #0) while
+	// still inside the 3s settle window serves ForceIDR immediately once cooldown
+	// allows, without incrementing pliBurstCount or triggering ABR/reconfigure.
+	s.videoFrameAt.Store(time.Now().Add(-1 * time.Second).UnixNano())
+	s.nativeCtrl.lastForceIDR.Store(time.Now().Add(-(rtcpNativeForceIDRCooldown + 50*time.Millisecond)).UnixNano())
+	s.requestKeyframe()
+	if got := enc.forceIDRCount.Load(); got != 2 {
+		t.Fatalf("ForceIDR count after post-guard startup PLI = %d, want 2", got)
+	}
+	s.pliMu.Lock()
+	burstCount := s.pliBurstCount
+	s.pliMu.Unlock()
+	if burstCount != 0 {
+		t.Fatalf("startup ForceIDR incremented pliBurstCount to %d, want 0", burstCount)
+	}
+	if got := int(s.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("startup ForceIDR altered videoBitrateScale to %d, want 100", got)
+	}
+	select {
+	case <-s.videoChanged:
+		t.Fatal("startup native ForceIDR triggered unexpected encoder reconfigure")
+	default:
+	}
+
+	// Software encoder (no active nativeCtrl) must still defer for the full 3s settle window.
+	s.nativeCtrl.clearActive(enc)
+	s.pendingKeyframe.Store(false)
+	s.videoFrameAt.Store(time.Now().Add(-1 * time.Second).UnixNano())
+	s.requestKeyframe()
+	if !s.pendingKeyframe.Load() {
+		t.Fatal("software encoder failed to defer PLI during 3s settle window")
+	}
+	select {
+	case <-s.videoChanged:
+		t.Fatal("software encoder unexpectedly reconfigured during 3s settle window")
+	default:
+	}
+}
+
+func TestPendingKeyframeFlushIgnoresStaleEncoderGeneration(t *testing.T) {
+	prevStartup := rtcpNativeStartupForceIDRWindow
+	rtcpNativeStartupForceIDRWindow = 30 * time.Millisecond
+	t.Cleanup(func() { rtcpNativeStartupForceIDRWindow = prevStartup })
+
+	s := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		videoChanged: make(chan struct{}, 4),
+	}
+	t.Cleanup(s.stopPendingKeyframeTimer)
+	s.setVideoCodec(protocol.VideoCodecHEVC)
+	enc := &fakeNativePLIEncoder{}
+	s.nativeCtrl.setActive(enc, videoEncoderFingerprint{codec: protocol.VideoCodecHEVC, width: 2560, height: 1440, fps: 60}, 120, nil)
+
+	s.videoEncoderRunGen.Store(1)
+	s.videoFrameSent.Store(true)
+	s.videoFrameAt.Store(time.Now().UnixNano())
+	s.pendingKeyframe.Store(true)
+
+	// Arm a deferred flush for generation 1, then simulate an encoder restart
+	// bumping videoEncoderRunGen to 2 before the timer callback executes.
+	s.armPendingKeyframeFlush(35 * time.Millisecond)
+	s.videoEncoderRunGen.Store(2)
+	s.videoFrameAt.Store(time.Now().Add(-100 * time.Millisecond).UnixNano())
+
+	time.Sleep(80 * time.Millisecond)
+	if got := enc.forceIDRCount.Load(); got != 0 {
+		t.Fatalf("stale generation flush fired ForceIDR: count=%d, want 0", got)
+	}
+	if !s.pendingKeyframe.Load() {
+		t.Fatal("stale generation flush cleared pendingKeyframe belonging to newer encoder run")
+	}
+}

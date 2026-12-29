@@ -13,9 +13,13 @@ const (
 	// 24 frames (~200 ms at 120 fps, ~400 ms at 60 fps) absorbs 2K/4K 120fps
 	// software/4:4:4 burst decode jitter without tripping a spurious P-frame
 	// drop -> waitingForKeyframe -> 3-PLI FFmpeg restart (1 FPS freeze loop).
-	videoIVFFrameQueueCap         = 60
+	videoIVFFrameQueueCap     = 60
+	videoWatchdogTickInterval = 250 * time.Millisecond
+)
+
+var (
+	videoColdStartPLIInterval     = 500 * time.Millisecond
 	videoKeyframeRetryPLIInterval = 1050 * time.Millisecond
-	videoWatchdogTickInterval     = 250 * time.Millisecond
 )
 
 type queuedIVFFrame struct {
@@ -141,6 +145,16 @@ type videoWatchdogConfig struct {
 	cancel             context.CancelFunc
 }
 
+func videoWatchdogPLIInterval(waiting, firstReady, customWaiting bool, pliWaiting, pliIdle time.Duration) time.Duration {
+	if !waiting {
+		return pliIdle
+	}
+	if !firstReady && !customWaiting {
+		return min(pliWaiting, videoColdStartPLIInterval)
+	}
+	return pliWaiting
+}
+
 func runVideoDecoderWatchdog(ctx context.Context, counters *videoFeedCounters, cfg videoWatchdogConfig) {
 	tickInterval := cfg.tickInterval
 	if tickInterval <= 0 {
@@ -159,6 +173,7 @@ func runVideoDecoderWatchdog(ctx context.Context, counters *videoFeedCounters, c
 		outputTimeout = videoDecoderStallTimeout
 	}
 	pliWaiting := cfg.pliWaitingInterval
+	pliWaitingCustom := pliWaiting > 0
 	if pliWaiting <= 0 {
 		pliWaiting = videoKeyframeRetryPLIInterval
 	}
@@ -208,10 +223,7 @@ func runVideoDecoderWatchdog(ctx context.Context, counters *videoFeedCounters, c
 			needPLI := shouldRequestPeriodicPLI(waiting, firstReady, sinceProgress) ||
 				(!firstReady && framesWritten > 0 && sinceFirstWrite >= videoRenderStallPLIThreshold)
 			if needPLI && cfg.requestPLI != nil {
-				interval := pliIdle
-				if waiting {
-					interval = pliWaiting
-				}
+				interval := videoWatchdogPLIInterval(waiting, firstReady, pliWaitingCustom, pliWaiting, pliIdle)
 				if now.Sub(lastPLIAt) >= interval {
 					lastPLIAt = now
 					cfg.requestPLI()

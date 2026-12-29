@@ -740,3 +740,220 @@ func TestWideTURNStartupAndLargeKeyframePacingCapsResidentialUplinkBurst(t *test
 		t.Fatalf("wide TURN normal P-frame rate = %d bps, want in [%d, 94000000]", got, targetBps)
 	}
 }
+
+func TestWideTURNStartupCalmSurvivesPFramesAndBoundsHeavyBurstsOnResidentialUplink(t *testing.T) {
+	// Reproduces 2026-12-29 Shenzhen 200 Mbps TURN diagnostics (2560x1440@60 HEVC,
+	// 100M slider -> 66.4 Mbps target / 33.2 Mbps after ABR, 121.8 ms RTT,
+	// rtp_gap / truncated_frame stalls on 20-30 Mbps residential uplinks):
+	// 1. 60 fps small P-frames must NOT burn out startupFramesLeft in 50 ms before
+	//    the first PLI recovery IDR arrives.
+	// 2. Post-startup heavy P-frame bursts (> 48 KB / > 40 pkts) must pace at
+	//    <= rtpWideRelayLargeFrameMaxPacingBps (22 Mbps) instead of 50-94 Mbps.
+	// 3. Wide-TURN catch-up rate must stay capped at <= 22 Mbps (never 40 Mbps).
+	const (
+		targetBps        = 66_355_200
+		relayNodeMaxKbps = 200_000
+		fps              = 60
+	)
+	pacer := newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps, true, false)
+	if !pacer.wideRelay {
+		t.Fatal("expected 200M TURN pacer to set wideRelay=true")
+	}
+
+	makePkts := func(count, payloadBytes int) []*rtp.Packet {
+		pkts := make([]*rtp.Packet, count)
+		for i := range pkts {
+			pkts[i] = &rtp.Packet{Payload: make([]byte, payloadBytes)}
+		}
+		return pkts
+	}
+	smallP := makePkts(14, 1100)  // ~16 KB steady desktop P-frame
+	heavyP := makePkts(60, 1160)  // ~73 KB window-scroll P-frame (< 120 KB, > 48 KB)
+	largeIDR := makePkts(190, 1160) // ~233 KB 1440p HEVC IDR
+
+	t0 := time.Unix(1_700_000_000, 0)
+	// Frame #0 (IDR) consumes 1 of 4 startup calm slots at <= 16 Mbps.
+	if got := pacer.selectFrameRateBps(t0, largeIDR); got > rtpWideRelayStartupMaxRateBps {
+		t.Fatalf("Frame #0 IDR rate = %d bps, want <= %d bps", got, rtpWideRelayStartupMaxRateBps)
+	}
+	if pacer.startupFramesLeft != rtpWideRelayStartupCalmFrames-1 {
+		t.Fatalf("startupFramesLeft after Frame #0 = %d, want %d", pacer.startupFramesLeft, rtpWideRelayStartupCalmFrames-1)
+	}
+
+	// 47 small 60 fps P-frames (~783 ms) must NOT consume remaining startup slots.
+	for i := 1; i <= 47; i++ {
+		got := pacer.selectFrameRateBps(t0.Add(time.Duration(i)*time.Second/fps), smallP)
+		if got > rtpWideRelayStartupMaxRateBps {
+			t.Fatalf("startup P-frame #%d rate = %d bps, want <= %d bps", i, got, rtpWideRelayStartupMaxRateBps)
+		}
+	}
+	if pacer.startupFramesLeft != rtpWideRelayStartupCalmFrames-1 {
+		t.Fatalf("small P-frames burned startupFramesLeft down to %d, want %d", pacer.startupFramesLeft, rtpWideRelayStartupCalmFrames-1)
+	}
+
+	// PLI recovery IDR at t = 800 ms must STILL get the calm 16 Mbps startup rate.
+	if got := pacer.selectFrameRateBps(t0.Add(800*time.Millisecond), largeIDR); got > rtpWideRelayStartupMaxRateBps {
+		t.Fatalf("recovery IDR at 800ms rate = %d bps, want <= %d bps", got, rtpWideRelayStartupMaxRateBps)
+	}
+	if got := pacer.catchupRateBps(rtpWideRelayStartupMaxRateBps); got > rtpWideRelayLargeFrameMaxPacingBps {
+		t.Fatalf("wide-TURN catchup rate = %d bps, want <= %d bps (must not jump to 40 Mbps)", got, rtpWideRelayLargeFrameMaxPacingBps)
+	}
+
+	// After the 6 s startup calm window expires, startup calming ends automatically:
+	// small P-frames drain at full rateBps while heavy 73 KB P-frames stay <= 22 Mbps.
+	postStartup := t0.Add(rtpStartupCalmMaxWindow + time.Second)
+	if got := pacer.selectFrameRateBps(postStartup, smallP); got < targetBps {
+		t.Fatalf("post-startup small P-frame rate = %d bps, want >= %d bps", got, targetBps)
+	}
+	if got := pacer.selectFrameRateBps(postStartup.Add(time.Second), heavyP); got > rtpWideRelayLargeFrameMaxPacingBps {
+		t.Fatalf("post-startup heavy 73 KB P-frame rate = %d bps, want <= %d bps", got, rtpWideRelayLargeFrameMaxPacingBps)
+	}
+
+	// Dynamic bitrate update must preserve wideRelay classification and caps.
+	updateStreamPacerRate(pacer, 33_177_600, relayNodeMaxKbps, fps, true)
+	if !pacer.wideRelay || pacer.largeFrameRateBps > rtpWideRelayLargeFrameMaxPacingBps {
+		t.Fatalf("after dynamic ABR update: wideRelay=%v largeFrameRateBps=%d", pacer.wideRelay, pacer.largeFrameRateBps)
+	}
+
+	// End-to-end 20 Mbps / 50 ms residential uplink simulation: Frame #0 IDR,
+	// 47 steady 15 KB P-frames, 800ms recovery IDR, and post-startup 80 KB
+	// window-scroll P-frames must all clear with 0 dropped packets.
+	simPacer := newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps, true, false)
+	link := &dropTailLink{rateBps: 20_000_000, bufferBytes: 20_000_000 / 8 * 50 / 1000}
+	interval := time.Second / fps
+	var cursor time.Time
+	sendFrame := func(at time.Time, frameBytes int) {
+		if at.After(cursor) {
+			cursor = at
+		}
+		sizes := packetSizesForFrame(frameBytes, 1160)
+		pkts := make([]*rtp.Packet, len(sizes))
+		for i, sz := range sizes {
+			pkts[i] = &rtp.Packet{Payload: make([]byte, sz)}
+		}
+		rate := simPacer.selectFrameRateBps(cursor, pkts)
+		for _, pkt := range pkts {
+			wire := pkt.MarshalSize() + rtpWireOverheadBytes
+			sendAt := simPacer.schedulePacketAtRate(cursor, wire, rate)
+			if sendAt.After(cursor) {
+				cursor = sendAt
+			}
+			link.offer(cursor.Sub(t0), wire)
+		}
+	}
+	for frame := 0; frame < fps*8; frame++ {
+		at := t0.Add(time.Duration(frame) * interval)
+		switch {
+		case frame == 0 || frame == 48:
+			sendFrame(at, 220_000) // cold-start IDR + 800ms recovery IDR
+		case frame == fps*7 || frame == fps*7+15:
+			sendFrame(at, 80_000) // post-startup heavy desktop P-frames
+		default:
+			sendFrame(at, 15_000) // ~7.2 Mbps steady desktop motion
+		}
+	}
+	if link.lost != 0 {
+		t.Fatalf("20 Mbps / 50 ms residential uplink dropped %d/%d packets on wide TURN", link.lost, link.sent)
+	}
+}
+
+func TestPooledSmallKeyframeAndFECParityHonorStartupAndBurstPacing(t *testing.T) {
+	const (
+		targetBps        = 66_355_200
+		relayNodeMaxKbps = 200_000
+		fps              = 60
+	)
+	pool := videostream.NewPacketPool(256)
+	makePooled := func(count, payloadLen int) []*videostream.PooledPacket {
+		pkts := make([]*videostream.PooledPacket, count)
+		for i := range pkts {
+			p := pool.Acquire()
+			p.PayloadLen = payloadLen
+			pkts[i] = p
+		}
+		return pkts
+	}
+
+	pacer := newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps, true, false)
+	defer pacer.stop()
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// Small non-keyframe (10 pkts <= 40, ~11 KB <= 48 KB): paces at startup cap
+	// (16 Mbps) WITHOUT decrementing startupFramesLeft.
+	smallP := makePooled(10, 1000)
+	defer videostream.ReleaseAll(smallP)
+	if got := selectPooledFrameRateBpsWithKey(pacer, t0, smallP, false); got != rtpWideRelayStartupMaxRateBps {
+		t.Fatalf("small startup P-frame rate = %d, want %d", got, rtpWideRelayStartupMaxRateBps)
+	}
+	if pacer.startupFramesLeft != rtpWideRelayStartupCalmFrames {
+		t.Fatalf("small non-keyframe decremented startupFramesLeft to %d, want %d", pacer.startupFramesLeft, rtpWideRelayStartupCalmFrames)
+	}
+	if got := pacer.parityRateBps(); got != rtpWideRelayStartupMaxRateBps {
+		t.Fatalf("startup parityRateBps = %d, want %d", got, rtpWideRelayStartupMaxRateBps)
+	}
+
+	// Small keyframe (10 pkts <= 40, ~11 KB <= 48 KB, isKeyframe=true): MUST
+	// decrement startupFramesLeft while still pacing at 16 Mbps.
+	if got := selectPooledFrameRateBpsWithKey(pacer, t0.Add(16*time.Millisecond), smallP, true); got != rtpWideRelayStartupMaxRateBps {
+		t.Fatalf("small startup keyframe rate = %d, want %d", got, rtpWideRelayStartupMaxRateBps)
+	}
+	if pacer.startupFramesLeft != rtpWideRelayStartupCalmFrames-1 {
+		t.Fatalf("small keyframe startupFramesLeft = %d, want %d", pacer.startupFramesLeft, rtpWideRelayStartupCalmFrames-1)
+	}
+
+	// Drive runPooledPacerLoopWithWriter end-to-end with small keyframe + small
+	// P-frame batches to verify writePooledFrameWithKey propagates batch.isKeyframe
+	// and keeps parityRateBps pinned to startup rate during onBlock execution.
+	loopPacer := newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps, true, false)
+	ls := &liveSession{}
+	q := make(chan pooledFrameBatch, 4)
+	rec := make(chan []*videostream.PooledPacket, 4)
+	doneCh := make(chan error, 1)
+	q <- pooledFrameBatch{packets: makePooled(4, 500), isKeyframe: false}
+	q <- pooledFrameBatch{packets: makePooled(4, 500), isKeyframe: true}
+	close(q)
+	ls.runPooledPacerLoopWithWriter(context.Background(), protocol.VideoCodecHEVC, loopPacer, pool, q, rec, nil, true, relayNodeMaxKbps, fps, func(*rtp.Packet) error { return nil }, doneCh)
+	if loopPacer.startupFramesLeft != rtpWideRelayStartupCalmFrames-1 {
+		t.Fatalf("runPooledPacerLoopWithWriter startupFramesLeft = %d, want %d (1 keyframe decremented, 1 P-frame preserved)",
+			loopPacer.startupFramesLeft, rtpWideRelayStartupCalmFrames-1)
+	}
+	if got := loopPacer.parityRateBps(); got != rtpWideRelayStartupMaxRateBps {
+		t.Fatalf("runPooledPacerLoopWithWriter active parityRateBps = %d, want %d", got, rtpWideRelayStartupMaxRateBps)
+	}
+
+	// Verify writePooledFrameWithKey invokes onBlock while parityRateBps reflects
+	// startup rate (16 Mbps), post-startup heavy burst rate (22 Mbps), and
+	// post-startup small P-frame rate (>= targetBps).
+	var scratch rtp.Packet
+	hookPacer := newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps, true, false)
+	defer hookPacer.stop()
+	var observedStartupParity int
+	if err := writePooledFrameWithKey(hookPacer, context.Background(), smallP[:4], true, &scratch, func(*rtp.Packet) error { return nil }, func(int, int) {
+		observedStartupParity = hookPacer.parityRateBps()
+	}, nil); err != nil {
+		t.Fatalf("writePooledFrameWithKey startup: %v", err)
+	}
+	if observedStartupParity != rtpWideRelayStartupMaxRateBps {
+		t.Fatalf("onBlock startup parityRateBps = %d, want %d", observedStartupParity, rtpWideRelayStartupMaxRateBps)
+	}
+
+	// Post-startup heavy 55-pkt burst P-frame (~64 KB > 48 KB): parityRateBps must cap at 22 Mbps.
+	hookPacer.startupFramesLeft = 0
+	heavyP := makePooled(55, 1100)
+	defer videostream.ReleaseAll(heavyP)
+	if got := selectPooledFrameRateBpsWithKey(hookPacer, time.Now(), heavyP, false); got != rtpWideRelayLargeFrameMaxPacingBps {
+		t.Fatalf("post-startup heavy pooled P-frame rate = %d, want %d", got, rtpWideRelayLargeFrameMaxPacingBps)
+	}
+	if got := hookPacer.parityRateBps(); got != rtpWideRelayLargeFrameMaxPacingBps {
+		t.Fatalf("post-startup heavy burst parityRateBps = %d, want %d", got, rtpWideRelayLargeFrameMaxPacingBps)
+	}
+
+	// Once debt clears, small pooled P-frame resumes full rateBps and parityRateBps follows.
+	hookPacer.debtEnd = time.Time{}
+	if got := selectPooledFrameRateBpsWithKey(hookPacer, time.Now(), smallP, false); got < targetBps {
+		t.Fatalf("post-startup small pooled P-frame rate = %d, want >= %d", got, targetBps)
+	}
+	if got := hookPacer.parityRateBps(); got < targetBps {
+		t.Fatalf("post-startup small P-frame parityRateBps = %d, want >= %d", got, targetBps)
+	}
+}

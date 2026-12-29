@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.69
+
+### 中文
+
+- **优化**：显著加快中继连接首帧出画速度，消除强制中继模式下的额外等待与硬件编码冷启动延迟，大幅缩短停留在「等待远端主机推送画面」的时间。
+- **修复**：修复经高带宽中继节点远控时突发大帧与关键帧易触发家用宽带上行丢包并反复冻帧的问题，提升中继链路画面流畅度与指针跟手性。
+
+#### 技术细节
+
+- 中继首帧建连加速与高带宽 TURN 家用上行微突发抑制（`L-238`：`internal/session/peer.go`、`internal/agentapp/{video_rtcp.go,video_pacing.go,video_rtp_common.go}`、`cmd/deskpeer/session_video_watchdog.go`）：
+  - `ForceRelay`（`ICETransportPolicyRelay`）经 `relayAcceptanceMinWaitForOptions(true) == 0` 消除 1 s 冗余 ICE 接受等待（自动 P2P+TURN 模式维持 1 s 直连优先）。
+  - 为活跃原生硬件编码器（无限 GOP、零重启 `ForceIDR`）引入 `rtcpNativeStartupForceIDRWindow = 800 ms`（带 `videoEncoderRunGen` 代际防陈旧守卫），在不计入 PLI 风暴或触发 ABR 降码率的前提下快速响应首帧 PLI（软件编码器维持 3 s `rtcpEncoderSettleWindow`）；控制端 `runVideoDecoderWatchdog` 在首帧未解码前以 `500 ms` 节奏重试首包 PLI，首帧就绪后切回 `1050 ms`。
+  - `rtpStreamPacer` 冷启动平滑计数（`rtpStartupCalmMaxWindow = 6 s`）改为仅在关键帧或突发帧时递减，避免 60 fps 小 P 帧在 50 ms 内烧光配额；高带宽 TURN 冷启动限速 `16 Mbps`，大关键帧与 `> 48 KB / > 40 pkts` 重突发 P 帧及 catch-up 统一限速 `22 Mbps`，且 `paceParity` 通过 `parityRateBps()` 跟随当前帧限速，消除 50–94 Mbps 微突发导致的 `Loss=0.00%` 却反复 `reason=rtp_gap` 冻帧。
+
+### English
+
+- **Improved**: Significantly sped up first-frame startup over relay connections by removing unnecessary relay wait time and hardware encoder cold-start delays before the first screen appears.
+- **Fixed**: Fixed intermittent video freezes and pointer sluggishness over high-bandwidth relay nodes caused by large frame and keyframe micro-bursts overflowing residential uplinks.
+
+#### Technical Details
+
+- Faster TURN first-frame startup & wide-TURN residential uplink micro-burst mitigation (`L-238`: `internal/session/peer.go`, `internal/agentapp/{video_rtcp.go,video_pacing.go,video_rtp_common.go}`, `cmd/deskpeer/session_video_watchdog.go`):
+  - `relayAcceptanceMinWaitForOptions(true)` sets `0` wait in `ForceRelay` (`ICETransportPolicyRelay`) mode while keeping the `1 s` direct-preference window on Auto P2P+TURN sessions.
+  - Introduces `rtcpNativeStartupForceIDRWindow = 800 ms` (with `videoEncoderRunGen` stale-callback protection in `armPendingKeyframeFlush`) so active native hardware encoders serve cold-start PLIs promptly without inflating `pliBurstCount` or triggering ABR halving, while software encoders retain the full `3 s` `rtcpEncoderSettleWindow`; controller `runVideoDecoderWatchdog` retries waiting PLIs every `500 ms` until the first frame decodes, then reverts to `1050 ms`.
+  - Counts `startupFramesLeft` strictly on keyframes/burst frames (bounded by `rtpStartupCalmMaxWindow = 6 s`) so 60 fps small P-frames no longer exhaust cold-start calming in 50 ms; caps wide-TURN startup at `16 Mbps`, heavy `> 48 KB / > 40 pkts` P-frame bursts, large keyframes, and catch-up at `22 Mbps`, and aligns `paceParity` with `parityRateBps()` to eliminate mid-stream `rtp_gap` freezes on residential uplinks.
+
 ## 0.1.68
 
 ### 中文
