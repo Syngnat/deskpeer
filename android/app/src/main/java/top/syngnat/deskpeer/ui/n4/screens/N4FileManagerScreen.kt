@@ -352,8 +352,11 @@ fun N4FileManagerScreen(
         N4FileTransferQueueBar(
             transfers = fmState.transfers,
             expanded = fmState.queueExpanded,
+            canResume = transferReady,
             onToggleExpanded = controller::toggleQueueExpanded,
             onCancelTransfer = controller::cancelTransfer,
+            onResumeTransfer = { controller.resumeTransfer(it) },
+            onResumeAll = { controller.resumeAllTransfers() },
             onClearCompleted = controller::clearCompletedTransfers,
         )
     }

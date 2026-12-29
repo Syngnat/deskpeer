@@ -872,7 +872,10 @@
     <string name="files_queue_empty">暂无任务</string>
     <string name="files_queue_summary_active">进行中 %1$d · 共 %2$d 项</string>
     <string name="files_queue_summary_done">共 %1$d 项</string>
+    <string name="files_queue_summary_paused">可续传 %1$d · 共 %2$d 项</string>
     <string name="files_queue_clear_done">清空已完成</string>
+    <string name="files_queue_resume">恢复</string>
+    <string name="files_queue_resume_all">继续全部</string>
     <string name="files_queue_expand">展开</string>
     <string name="files_queue_collapse">收起</string>
     <string name="files_queue_cancel">取消</string>
