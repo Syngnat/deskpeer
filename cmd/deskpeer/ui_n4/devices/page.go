@@ -143,7 +143,7 @@ func formatPlatformSpec(dev uibridge.DeviceSummary) string {
 
 func displayAuthPolicy(policy string, act uibridge.Actions) string {
 	switch strings.ToLower(strings.TrimSpace(policy)) {
-	case "unattended":
+	case "pin", "unattended":
 		return act.Translate("Unattended")
 	case "trusted":
 		return act.Translate("Trusted")
