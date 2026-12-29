@@ -339,6 +339,22 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	}
 	b.WriteString(fmt.Sprintf("- **Input / Control Channel**: %s / %s; control pong %s\n",
 		channelState(cs.channels.Input), channelState(cs.channels.Control), pongState))
+	ptrCh, usePointer := cs.pointerMoveChannel()
+	ptrBuf := uint64(0)
+	if ptrCh != nil {
+		ptrBuf = ptrCh.BufferedAmount()
+	}
+	ptrCadence := cs.currentPointerMoveInterval(usePointer, ptrBuf)
+	if usePointer {
+		b.WriteString(fmt.Sprintf("- **Pointer Channel**: %s (pointer, cadence %s)\n",
+			channelState(ptrCh), ptrCadence))
+	} else {
+		rawPtr := cs.rawPointerDataChannel()
+		b.WriteString(fmt.Sprintf("- **Pointer Channel**: %s (input-fallback via %s, cadence %s)\n",
+			channelState(rawPtr), channelState(ptrCh), ptrCadence))
+	}
+	b.WriteString(fmt.Sprintf("- **Cursor Mode**: local=%t, remoteHidden=%t, relative=%t\n",
+		cs.localCursorEnabled(), cs.remoteCursorHiddenSnapshot(), cs.isRelativeMouseLocked()))
 	// P0: per-stage inbound latency, mean / p95. This is what turns "it feels
 	// laggy" into a specific hop to attack.
 	if timings := cs.videoTimings.snapshot(); timings.Samples > 0 {

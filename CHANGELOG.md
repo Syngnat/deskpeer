@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.68
+
+### 中文
+
+- **修复**：修复经中继节点且延迟较高时鼠标指针仍被误限频导致的移动发黏、手感沉重问题，无发送积压时恢复原生高刷指针上报并同步提升诊断报告对指针通道与光标模式的可见性。
+- **优化**：精简手机端远程 Agent 输入底栏，移除冗余的应用内语音识别按钮及相关麦克风与语音权限申请，统一复用系统输入法自带的语音输入能力。
+
+#### 技术细节
+
+- 桌面控制端高 RTT 无拥塞 TURN 指针节拍修复与光标诊断补全（`L-237`：`cmd/deskpeer/{session_pointer.go,session_diagnostics.go,display_wake_pointer_regression_test.go}`）：将 `pointerMoveCadenceForLink` 替换为按实际 SCTP 发送积压门控的 `pointerMoveCadenceForState`，在 `Pointer` / 拖拽 `Input` 通道 `BufferedAmount <= 4 KiB` 时无论是否走 TURN 或高 RTT 均保持 `4 ms`（250 Hz）/ `2 ms`（≥90 fps 500 Hz），消除 `113.5 ms` 无丢包 TURN 链路下 `12 ms` 节流引入的 `0–12 ms` 合并延迟与 `12 ms` vs `16.67 ms` 拍频抖动，仅在真实出现 `> 4 KiB` / `> 8 KiB` 积压或回退可靠 `Input` 通道时阶梯退避至 `8–16 ms`；诊断报告新增 `Pointer Channel`（打开态与 `input-fallback` 原始通道状态及当前节拍）与 `Cursor Mode`（`local` / `remoteHidden` / `relative`），并以伪时钟 `queueDragMove` 及真实 loopback `Pointer` DataChannel 回归测试锁定。
+- Android / iOS 远程 Agent 应用内语音识别完整移除（`L-156`、`L-236`：删除 `android/app/src/main/java/top/syngnat/deskpeer/ui/n4/screens/N4AgentVoiceInput.kt` 与 `ios/DeskPeerApp/UI/N4/Screens/N4AgentVoiceDictation.swift`，清理 `N4AgentComposerAndTools.kt`、`N4AgentSessionScreen.kt`、`N4AgentSessionChrome.swift`、`N4AgentSessionView.swift`、`AndroidManifest.xml` 中 `RECORD_AUDIO` / 语音 `<queries>`、`Info.plist` 中 `NSMicrophoneUsageDescription` / `NSSpeechRecognitionUsageDescription` 及双端本地化字符串）：避免与系统输入法自带语音重复并移除不必要权限。
+
+### English
+
+- **Fixed**: Fixed sluggish and heavy pointer feel over higher-latency relay links by keeping full native pointer reporting whenever the channel has no send backlog, and added pointer channel and cursor mode details to session diagnostics.
+- **Improved**: Streamlined the mobile remote Agent composer on Android and iOS by removing the redundant in-app voice button and its microphone/speech permissions in favor of system keyboard dictation.
+
+#### Technical Details
+
+- Desktop pointer cadence fix on uncongested high-RTT TURN links & cursor diagnostics (`L-237`: `cmd/deskpeer/{session_pointer.go,session_diagnostics.go,display_wake_pointer_regression_test.go}`): replaces RTT/relay-only throttling (`pointerMoveCadenceForLink`) with SCTP send-backlog-gated `pointerMoveCadenceForState`, preserving native `4 ms` (250 Hz) / `2 ms` (500 Hz at >=90 fps) cadence whenever `BufferedAmount <= 4 KiB` and stepping down to `8-16 ms` strictly under real send congestion or ordered `Input` fallback; adds `Pointer Channel` (including raw channel state on fallback and active cadence) and `Cursor Mode` (`local`, `remoteHidden`, `relative`) to session diagnostics with fake-clock `queueDragMove` and loopback `Pointer` DataChannel regression tests.
+- Mobile remote Agent in-app voice dictation removal (`L-156`, `L-236`: removes `N4AgentVoiceInput.kt`, `N4AgentVoiceDictation.swift`, composer callbacks/buttons, Android `RECORD_AUDIO` / speech `<queries>`, iOS `NSMicrophoneUsageDescription` / `NSSpeechRecognitionUsageDescription`, and localized voice strings across Android and iOS).
+
 ## 0.1.67
 
 ### 中文

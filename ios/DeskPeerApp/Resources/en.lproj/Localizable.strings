@@ -829,9 +829,7 @@
 "被控端后台任务数量已达上限，请先清理已完成任务。" = "Host background task limit reached. Clean up completed tasks first.";
 "让 Agent 运行项目测试" = "Ask Agent to run project tests";
 "该审批请求已失效或已处理。" = "Approval request has expired or was already handled.";
-"语音输入" = "Voice Dictation";
 "请修复以下交叉审查发现的问题：\n%@" = "Please fix the following cross-review findings:\n%@";
-"请在系统设置中允许语音识别权限。" = "Please enable Speech Recognition permission in Settings.";
 "请运行当前工作区的测试套件并汇报结果。" = "Please run the test suite in the current workspace and report the results.";
 "运行中" = "Running";
 "还原" = "Revert";
@@ -1011,9 +1009,6 @@
 "跟随远程默认（%@）" = "Follow remote Agent default (%@)";
 "跟随远程主机默认配置" = "Follow remote Agent default configuration";
 "模型或推理强度已变更，重启终端即可生效。" = "Model or effort changed. Restart terminal to apply.";
-"请在系统设置中允许麦克风权限。" = "Please enable Microphone permission in Settings.";
-"当前设备语音识别暂不可用，可直接点击键盘麦克风键输入。" = "System speech recognition is unavailable. You can use the microphone key on your keyboard instead.";
-"无法初始化麦克风音频输入，请重试。" = "Unable to initialize microphone audio input. Please try again.";
 "返回工作区" = "Back to workspaces";
 "切换终端模式" = "Toggle terminal";
 "更多操作" = "More actions";

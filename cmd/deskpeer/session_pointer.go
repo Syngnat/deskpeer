@@ -18,10 +18,12 @@ import (
 const (
 	pointerMoveIntervalDefault     = 4 * time.Millisecond
 	pointerMoveIntervalHighFPS     = 2 * time.Millisecond
-	pointerMoveIntervalRelay       = 8 * time.Millisecond
-	pointerMoveIntervalHighRTT     = 12 * time.Millisecond
+	pointerMoveIntervalCongested   = 8 * time.Millisecond
+	pointerMoveIntervalHighBacklog = 12 * time.Millisecond
 	pointerMoveIntervalFallback    = 12 * time.Millisecond
 	pointerMoveIntervalFallbackRTT = 16 * time.Millisecond
+	pointerCongestionThrottleBytes = 4 << 10
+	pointerHighBacklogBytes        = 8 << 10
 	pointerBackpressureBytes       = 16 << 10
 	// inputSendBackpressureBytes is the SCTP buffered-amount threshold above which
 	// a pure pointer-move may be skipped instead of letting a blocking reliable
@@ -59,29 +61,28 @@ func pointerMoveCadence(usePointerChannel bool, targetFPS int) time.Duration {
 	return pointerMoveIntervalDefault
 }
 
-// pointerMoveCadenceForLink adapts bare pointer-move frequency for TURN relays
-// and elevated WAN RTTs while keeping LAN/low-RTT P2P at full 250-500 Hz.
-// On a ~50 ms TURN relay, capping bare moves to 125 Hz (8 ms, still >2x a
-// 60 fps frame interval) halves SCTP/TURN control-packet overhead and host
-// SendInput/DXGI wakeups without hurting first-move responsiveness.
-func pointerMoveCadenceForLink(usePointerChannel bool, targetFPS int, relay bool, rttMs int) time.Duration {
+// pointerMoveCadenceForState preserves full 250-500 Hz pointer cadence whenever
+// the active channel is uncongested (<= 4 KiB SCTP send backlog), regardless of
+// TURN relay or RTT. Throttling an uncongested unordered Pointer channel on high
+// RTT TURN (~113 ms, 0 B buffered, 0% loss) saves negligible bandwidth (~15 KB/s)
+// while adding 0-12 ms send delay and a 12 ms vs 16.67 ms (60 fps) beat stutter.
+// Backoff engages strictly when real SCTP send backlog builds up or when falling
+// back to the reliable ordered Input channel.
+func pointerMoveCadenceForState(usePointerChannel bool, targetFPS int, buffered uint64, relay bool, rttMs int) time.Duration {
 	base := pointerMoveCadence(usePointerChannel, targetFPS)
 	if !usePointerChannel {
-		if relay && rttMs >= 80 {
+		if buffered > pointerCongestionThrottleBytes {
 			return max(base, pointerMoveIntervalFallbackRTT)
 		}
 		return base
 	}
-	if relay {
-		if rttMs >= 80 {
-			return max(base, pointerMoveIntervalHighRTT)
-		}
-		return max(base, pointerMoveIntervalRelay)
+	if buffered <= pointerCongestionThrottleBytes {
+		return base
 	}
-	if rttMs >= 60 {
-		return max(base, pointerMoveIntervalRelay)
+	if buffered > pointerHighBacklogBytes || (relay && rttMs >= 80) {
+		return max(base, pointerMoveIntervalHighBacklog)
 	}
-	return base
+	return max(base, pointerMoveIntervalCongested)
 }
 
 func sameRemotePointerPixel(x1, y1, x2, y2 float64, width, height int) bool {
@@ -146,6 +147,19 @@ func (cs *controllerSession) inputDataChannel() *webrtc.DataChannel {
 	return ch
 }
 
+func (cs *controllerSession) rawPointerDataChannel() *webrtc.DataChannel {
+	if cs == nil {
+		return nil
+	}
+	if cs.channelsBound.Load() {
+		return cs.pointerChAtomic.Load()
+	}
+	cs.mu.Lock()
+	ch := cs.channels.Pointer
+	cs.mu.Unlock()
+	return ch
+}
+
 func (cs *controllerSession) pointerMoveChannel() (*webrtc.DataChannel, bool) {
 	if cs == nil {
 		return nil, false
@@ -176,13 +190,21 @@ func (cs *controllerSession) pointerBufferedAmountAndMode() (uint64, bool) {
 	return ch.BufferedAmount(), usePointer
 }
 
-func (cs *controllerSession) currentPointerMoveInterval(usePointer bool) time.Duration {
+func (cs *controllerSession) inputBufferedAmount() uint64 {
+	ch := cs.inputDataChannel()
+	if ch == nil {
+		return 0
+	}
+	return ch.BufferedAmount()
+}
+
+func (cs *controllerSession) currentPointerMoveInterval(usePointer bool, buffered uint64) time.Duration {
 	if cs == nil {
 		return pointerMoveCadence(usePointer, 60)
 	}
 	relay := cs.forceRelay || cs.videoRelayActive.Load()
 	rttMs := compactSessionRTTMillis(cs.measuredRTTMicros.Load())
-	return pointerMoveCadenceForLink(usePointer, int(cs.targetVideoFPSAtomic.Load()), relay, rttMs)
+	return pointerMoveCadenceForState(usePointer, int(cs.targetVideoFPSAtomic.Load()), buffered, relay, rttMs)
 }
 
 func (cs *controllerSession) remotePointerDimensions() (int, int) {
@@ -455,7 +477,7 @@ func (cs *controllerSession) queueDragMove(x, y float64) {
 		cs.pointerMu.Unlock()
 		return
 	}
-	if cs.dragState.lastSentAt.IsZero() || now.Sub(cs.dragState.lastSentAt) >= cs.currentPointerMoveInterval(true) {
+	if cs.dragState.lastSentAt.IsZero() || now.Sub(cs.dragState.lastSentAt) >= cs.currentPointerMoveInterval(true, cs.inputBufferedAmount()) {
 		cs.dragState.pending = false
 		cs.dragState.hasSent = true
 		cs.dragState.lastSentX = x
@@ -627,7 +649,7 @@ func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 
 		var waitDur time.Duration
 		if dragPending && cs.heldMouseButtonsCount.Load() > 0 && !cs.closed.Load() {
-			dragInterval := cs.currentPointerMoveInterval(true)
+			dragInterval := cs.currentPointerMoveInterval(true, cs.inputBufferedAmount())
 			now := time.Now()
 			elapsed := now.Sub(dragLastSent)
 			if !dragLastSent.IsZero() && elapsed < dragInterval {
@@ -661,7 +683,7 @@ func (cs *controllerSession) pointerSendLoop(notify <-chan struct{}) {
 
 		if pending && !cs.closed.Load() {
 			buffered, usePointer := cs.pointerBufferedAmountAndMode()
-			interval := cs.currentPointerMoveInterval(usePointer)
+			interval := cs.currentPointerMoveInterval(usePointer, buffered)
 			now := time.Now()
 			elapsed := now.Sub(lastSent)
 			switch {
@@ -786,6 +808,19 @@ func (cs *controllerSession) localCursorEnabled() bool {
 		return false
 	}
 	return cs.showLocalCursor.Load()
+}
+
+func (cs *controllerSession) remoteCursorHiddenSnapshot() bool {
+	if cs == nil {
+		return false
+	}
+	if cs.remoteCursorBound.Load() {
+		return cs.remoteCursorHiddenAtomic.Load()
+	}
+	cs.mu.Lock()
+	hidden := cs.remoteCursorHidden
+	cs.mu.Unlock()
+	return hidden
 }
 
 // toggleLocalCursor flips the local cursor preference atomically and sends
