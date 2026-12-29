@@ -73,15 +73,12 @@ func (s *Server) withToken(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) handleWebPage(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	custom := s.webHandler
-	name := s.deviceName
 	s.mu.RUnlock()
 	if custom != nil {
 		custom.ServeHTTP(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprintf(w, "<!doctype html><meta charset=\"utf-8\"><title>DeskPeer LAN Share</title><h1>DeskPeer LAN Share (%s)</h1>", htmlEscape(name))
+	defaultWebHandler().ServeHTTP(w, r)
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, _ *http.Request) {
@@ -409,9 +406,4 @@ func writeJSONError(w http.ResponseWriter, status int, code, msg string) {
 			"message": msg,
 		},
 	})
-}
-
-func htmlEscape(s string) string {
-	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#39;")
-	return r.Replace(s)
 }
