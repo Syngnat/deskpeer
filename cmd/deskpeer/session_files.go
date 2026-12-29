@@ -37,27 +37,31 @@ type filePaneModel struct {
 }
 
 type fileTransferTask struct {
-	id         string
-	direction  string // "upload" | "download"
-	name       string
-	targetDir  string
-	localPath  string
-	status     string // "queued" | "active" | "done" | "failed" | "canceled"
-	detail     string
-	sentBytes  int64
-	totalBytes int64
-	fileCount   int
-	filesDone   int
-	ackReceived bool
-	baseSent    int64 // cumulative completed bytes across prior files in batch
-	curFileID  string
-	curSent    int64
-	tone       badgeTone
-	cancelCh   chan struct{}
-	cancelOnce sync.Once
-	items      []filetransfer.TransferItem
-	emptyDirs  []string
-	destDir    string
+	id                 string
+	direction          string // "upload" | "download"
+	name               string
+	targetDir          string
+	localPath          string
+	status             string // "queued" | "active" | "done" | "failed" | "canceled"
+	detail             string
+	sentBytes          int64
+	totalBytes         int64
+	fileCount          int
+	filesDone          int
+	ackReceived        bool
+	baseSent           int64 // cumulative completed bytes across prior files in batch
+	curFileID          string
+	curSent            int64
+	tone               badgeTone
+	resumable          bool
+	disconnectCanceled atomic.Bool
+	cancelCh           chan struct{}
+	cancelOnce         sync.Once
+	items              []filetransfer.TransferItem
+	completedRelPaths  map[string]bool
+	remotePaths        []string
+	emptyDirs          []string
+	destDir            string
 }
 
 func (t *fileTransferTask) cancel() {
@@ -97,6 +101,8 @@ type sessionFileManager struct {
 	tasksByID            map[string]*fileTransferTask
 	approvedDownloadDirs map[string]string
 	internalMkdirReqs    map[string]struct{}
+	remoteCaps           []string
+	resumeWaiters        map[string]chan filetransfer.FSMessage
 	lastDownloadUIAt     atomic.Int64
 	uploadQueue          chan string
 	uploadWorkerOnce     sync.Once
@@ -263,8 +269,9 @@ func (cs *controllerSession) bindFSChannel() {
 		fm.fsReady.Store(true)
 		cs.initLocalFilePaneIfNeeded()
 		_ = cs.sendFSMessage(filetransfer.FSMessage{
-			Type:      filetransfer.FSMsgHello,
-			RequestID: protocol.NewID(),
+			Type:         filetransfer.FSMsgHello,
+			RequestID:    protocol.NewID(),
+			Capabilities: filetransfer.DefaultFSCapabilities(),
 		})
 	})
 	cs.channels.FS.OnMessage(func(msg webrtc.DataChannelMessage) {
@@ -281,12 +288,14 @@ func (cs *controllerSession) bindFSChannel() {
 			fm.modal.errText = tr("File transfer channel disconnected")
 		}
 		clear(fm.internalMkdirReqs)
+		fm.failAllResumeWaitersLocked()
 		for _, t := range fm.tasks {
 			if t.direction == "download" && (t.status == "active" || t.status == "queued") {
 				t.status = "failed"
 				t.tone = badgeDanger
 				t.detail = tr("File transfer channel disconnected")
-				t.cancel()
+				t.resumable = len(t.remotePaths) > 0 && strings.TrimSpace(t.destDir) != ""
+				t.markDisconnectCancel()
 				delete(fm.approvedDownloadDirs, t.id)
 			}
 		}
@@ -404,6 +413,9 @@ func (cs *controllerSession) handleFSMessage(data []byte) {
 		fm.remote.homeDir = msg.HomeDir
 		fm.remote.downloadDir = msg.DownloadDir
 		fm.remote.roots = msg.Roots
+		if msg.Type == filetransfer.FSMsgHello {
+			fm.remoteCaps = append([]string(nil), msg.Capabilities...)
+		}
 		initialPath := fm.remote.currentPath
 		needInitialList := len(fm.remote.entries) == 0 && !fm.remote.loading
 		if needInitialList && initialPath == "" {
@@ -489,6 +501,10 @@ func (cs *controllerSession) handleFSMessage(data []byte) {
 
 	case filetransfer.FSMsgDownloadAck:
 		cs.handleFSDownloadAck(msg)
+	case filetransfer.FSMsgResumeQuery:
+		go cs.handleFSResumeQuery(msg)
+	case filetransfer.FSMsgResumeAck:
+		cs.handleFSResumeAck(msg)
 	}
 }
 
