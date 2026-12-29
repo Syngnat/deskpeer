@@ -376,6 +376,8 @@ final class SessionFileManagerStore: ObservableObject {
     func downloadSelectedRemote() { engine?.downloadSelectedRemote() }
 
     func cancelTransfer(id: String) { engine?.cancelFileTransfer(id: id) }
+    func resumeTransfer(id: String) { _ = engine?.resumeFileTransfer(id: id) }
+    func resumeAllTransfers() { _ = engine?.resumeAllFileTransfers() }
     func clearCompletedTransfers() { engine?.clearCompletedTransfers() }
     func setQueueExpanded(_ expanded: Bool) { engine?.setTransferQueueExpanded(expanded) }
     func dismissBanner() { engine?.dismissFileManagerBanner() }

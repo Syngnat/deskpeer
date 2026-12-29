@@ -20,6 +20,13 @@ public enum FSCapability {
     public static let resumeV1 = "resume_v1"
     public static let streamingSHA256 = "streaming_sha256"
     public static let largeFiles = "large_files"
+    public static let defaults: [String] = [resumeV1, streamingSHA256, largeFiles]
+
+    public static func has(_ caps: [String]?, _ cap: String) -> Bool {
+        guard let caps, !caps.isEmpty else { return false }
+        let target = cap.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return caps.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target }
+    }
 }
 
 public struct FSRoot: Codable, Identifiable, Equatable, Sendable {
@@ -514,9 +521,17 @@ public enum FileTransferWireError: Error, Equatable, Sendable {
 public enum FileTransferWire {
     public static let chunkSize = 60 * 1024
     public static let maxBufferedBytes: UInt64 = 512 * 1024
-    public static let maxFileSize: Int64 = 2 * 1024 * 1024 * 1024
+    public static let legacyMaxFileSize: Int64 = 2 * 1024 * 1024 * 1024
+    public static let maxFileSize: Int64 = 64 * 1024 * 1024 * 1024
     public static let maxFolderTransferFiles = 2000
-    public static let maxFolderTransferBytes: Int64 = 8 * 1024 * 1024 * 1024
+    public static let legacyMaxFolderTransferBytes: Int64 = 8 * 1024 * 1024 * 1024
+    public static let maxFolderTransferBytes: Int64 = 256 * 1024 * 1024 * 1024
+    public static let resumeCheckpointBytes: Int64 = 4 * 1024 * 1024
+    public static let resumeTailVerifyBytes: Int64 = 64 * 1024
+    public static let resumeFreeSpaceHeadroom: Int64 = 128 * 1024 * 1024
+    public static let resumeTTLSeconds: Int64 = 72 * 3600
+    public static let resumeFingerprintPrefix = "dp-fp-v1:"
+    public static let cancelReasonDisconnect = "disconnect"
     public static let maxFSFrameBytes = 52 * 1024
     public static let purposeClipboard = "clipboard"
 
@@ -880,6 +895,7 @@ public struct FileTransferJob: Identifiable, Equatable, Sendable {
     public var destSummary: String
     public var status: FileTransferStatus
     public var error: String?
+    public var resumable: Bool
     public var createdAt: Int64
 
     public init(
@@ -894,6 +910,7 @@ public struct FileTransferJob: Identifiable, Equatable, Sendable {
         destSummary: String = "",
         status: FileTransferStatus = .queued,
         error: String? = nil,
+        resumable: Bool = false,
         createdAt: Int64 = Wire.nowSeconds()
     ) {
         self.id = id
@@ -907,6 +924,7 @@ public struct FileTransferJob: Identifiable, Equatable, Sendable {
         self.destSummary = destSummary
         self.status = status
         self.error = error
+        self.resumable = resumable
         self.createdAt = createdAt
     }
 
@@ -916,6 +934,10 @@ public struct FileTransferJob: Identifiable, Equatable, Sendable {
 
     public var isActive: Bool {
         status == .queued || status == .running
+    }
+
+    public var canResume: Bool {
+        status == .failed && resumable
     }
 
     public var progress: Double {
@@ -951,6 +973,14 @@ public struct FileTransferQueueState: Equatable, Sendable {
 
     public var hasClearableJobs: Bool {
         jobs.contains(where: \.isTerminal)
+    }
+
+    public var resumableCount: Int {
+        jobs.filter(\.canResume).count
+    }
+
+    public var hasResumableJobs: Bool {
+        jobs.contains(where: \.canResume)
     }
 
     public mutating func enqueue(_ job: FileTransferJob) {
@@ -1041,22 +1071,33 @@ public struct FileTransferQueueState: Equatable, Sendable {
         }
     }
 
-    public mutating func markFailed(transferId: String, error: String) {
+    public mutating func markFailed(transferId: String, error: String, resumable: Bool = false) {
         guard let idx = jobs.firstIndex(where: { $0.id == transferId }), !jobs[idx].isTerminal else { return }
         jobs[idx].status = .failed
         jobs[idx].error = error
+        jobs[idx].resumable = resumable
     }
 
     public mutating func markCanceled(transferId: String) {
         guard let idx = jobs.firstIndex(where: { $0.id == transferId }), !jobs[idx].isTerminal else { return }
         jobs[idx].status = .canceled
+        jobs[idx].resumable = false
     }
 
-    public mutating func failAllActive(direction: FileTransferDirection? = nil, error: String) {
+    public mutating func markResuming(transferId: String) {
+        guard let idx = jobs.firstIndex(where: { $0.id == transferId }), jobs[idx].canResume else { return }
+        jobs[idx].status = .queued
+        jobs[idx].error = nil
+        jobs[idx].resumable = false
+        jobs[idx].completedFiles = 0
+    }
+
+    public mutating func failAllActive(direction: FileTransferDirection? = nil, error: String, resumable: Bool = false) {
         for idx in jobs.indices where jobs[idx].isActive {
             if let direction, jobs[idx].direction != direction { continue }
             jobs[idx].status = .failed
             jobs[idx].error = error
+            jobs[idx].resumable = resumable
         }
     }
 
@@ -1166,6 +1207,8 @@ public enum FileManagerErrorText {
     public static var invalidRelPath: String { CoreL10n.t("检测到非法相对路径，已拒绝保存。") }
     public static var checksumMismatch: String { CoreL10n.t("文件校验失败（SHA-256 不匹配）。") }
     public static var fileIncomplete: String { CoreL10n.t("文件传输未完成。") }
+    public static var insufficientDiskSpace: String { CoreL10n.t("本地存储剩余空间不足，无法完成文件传输。") }
+    public static var resumeConflict: String { CoreL10n.t("该文件已有正在进行的传输任务。") }
     public static var protectedPath: String { CoreL10n.t("无法删除或重命名受保护的根目录。") }
     public static var fileAlreadyExists: String { CoreL10n.t("目标目录已存在同名文件或文件夹。") }
     public static var importedNoticeFormat: String { CoreL10n.t("已导入 %ld 个文件到本机目录") }
@@ -1196,6 +1239,18 @@ public enum FileManagerErrorText {
         }
         if lowerMsg.contains("protected path") || lowerMsg.contains("cannot rename this path") {
             return protectedPath
+        }
+        if lowerMsg.contains("insufficient disk space") {
+            return insufficientDiskSpace
+        }
+        if lowerMsg.contains("resume is already active") {
+            return resumeConflict
+        }
+        if lowerMsg.contains("exceeds 64 gib") {
+            return CoreL10n.t("单个文件大小不能超过 64 GiB。")
+        }
+        if lowerMsg.contains("exceeds 256 gib") {
+            return CoreL10n.t("单次批量传输总大小不能超过 256 GiB。")
         }
         if lowerMsg.contains("exceeds 2 gib") {
             return CoreL10n.t("单个文件大小不能超过 2 GiB。")

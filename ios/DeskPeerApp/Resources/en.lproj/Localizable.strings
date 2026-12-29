@@ -542,8 +542,12 @@
 "分享" = "Share";
 "删除" = "Delete";
 "单次批量传输总大小不能超过 8 GiB。" = "Total batch transfer size cannot exceed 8 GiB.";
+"单次批量传输总大小不能超过 256 GiB。" = "Total batch transfer size cannot exceed 256 GiB.";
 "单次批量传输最多支持 2000 个文件。" = "Batch transfer supports at most 2,000 files.";
 "单个文件大小不能超过 2 GiB。" = "Single file size cannot exceed 2 GiB.";
+"单个文件大小不能超过 64 GiB。" = "Single file size cannot exceed 64 GiB.";
+"本地存储剩余空间不足，无法完成文件传输。" = "Insufficient storage space for file transfer.";
+"该文件已有正在进行的传输任务。" = "Another transfer for this file is already active.";
 "名称" = "Name";
 "名称不能为空且不能包含路径分隔符。" = "Name cannot be empty or contain path separators.";
 "图片" = "Pictures";

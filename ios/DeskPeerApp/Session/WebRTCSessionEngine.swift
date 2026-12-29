@@ -154,6 +154,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     var fsHelloRequested: Bool = false
     var fsHelloReceived: Bool = false
     var fsHelloTimeoutWorkItem: DispatchWorkItem?
+    var fsRemoteCapabilities: [String] = []
     var fsInternalBatchMkdirIds: Set<String> = []
     var fsInternalBatchMkdirOrder: [String] = []
     var fileTransferCoordinator: FileTransferCoordinator?
@@ -642,6 +643,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             fsHelloReceived = false
             fsHelloTimeoutWorkItem?.cancel()
             fsHelloTimeoutWorkItem = nil
+            fsRemoteCapabilities.removeAll()
             fsInternalBatchMkdirIds.removeAll()
             fsInternalBatchMkdirOrder.removeAll()
             fsPendingListRequestId = nil
