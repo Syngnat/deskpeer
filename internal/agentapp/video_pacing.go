@@ -87,14 +87,20 @@ const (
 	rtpWANLargeFrameMaxPacingBps       = 24_000_000
 	rtpP2PStartupCalmFrames            = 3
 	rtpWANStartupMaxRateBps            = 32_000_000
-	// Wide TURN relays (e.g. 200 Mbps Shenzhen relay at ~100 ms RTT) still
-	// traverse residential WAN uplinks. Calm the initial keyframes at <= 20 Mbps
-	// and cap large keyframes (> 120 KB) at <= 28 Mbps so high targets (e.g.
-	// 66.4 Mbps 1440p60) do not burst at 132 Mbps into a 30-50 Mbps home upload
-	// and stall first-frame delivery into multi-minute PLI storms.
+	// Wide TURN relays (e.g. 200 Mbps Shenzhen relay at ~120 ms RTT) still
+	// traverse residential WAN uplinks (typically 15-35 Mbps cross-ISP upload).
+	// Calm initial keyframes at <= 16 Mbps (wide TURN) / <= 32 Mbps (WAN P2P),
+	// counting only keyframes/burst frames over at most rtpStartupCalmMaxWindow
+	// (6 s) rather than burning out in 50 ms on tiny 60 fps P-frames, and cap
+	// wide-TURN heavy P-frame bursts (> 48 KB / > 40 pkts) + large keyframes at
+	// <= 22 Mbps so high targets (e.g. 33-66 Mbps 1440p60) do not burst at
+	// 50-94 Mbps into home routers and trigger rtp_gap / truncated_frame stalls.
 	rtpWideRelayStartupCalmFrames      = 4
-	rtpWideRelayStartupMaxRateBps      = 20_000_000
-	rtpWideRelayLargeFrameMaxPacingBps = 28_000_000
+	rtpStartupCalmMaxWindow            = 6 * time.Second
+	rtpWideRelayStartupMaxRateBps      = 16_000_000
+	rtpWideRelayLargeFrameMaxPacingBps = 22_000_000
+	rtpWideRelayBurstFrameWireBytes    = 48 * 1024
+	rtpWideRelayBurstFramePackets      = 40
 )
 
 // rtpStreamPacer is a stateful inter-frame leaky-bucket wire pacer. Unlike
@@ -105,9 +111,12 @@ type rtpStreamPacer struct {
 	targetBps            int
 	rateBps              int
 	largeFrameRateBps    int
+	activeFrameRateBps   int
 	startupFramesLeft    int
 	startupMaxRateBps    int
+	startupCalmStarted   time.Time
 	wanDirect            bool
+	wideRelay            bool
 	burstWindow          time.Duration
 	maxBacklog           time.Duration
 	largeFrameMaxBacklog time.Duration
@@ -196,6 +205,7 @@ func newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps int, relay, 
 		startupFramesLeft:    startupFrames,
 		startupMaxRateBps:    startupMaxRateBps,
 		wanDirect:            wanDirect && !relay,
+		wideRelay:            relay && !tightRelay,
 		burstWindow:          burstWindow,
 		maxBacklog:           maxBacklog,
 		largeFrameMaxBacklog: max(maxBacklog, rtpRelayFrameSendWindowCap),
@@ -204,7 +214,11 @@ func newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps int, relay, 
 }
 
 func isLargeRTPFrame(packets []*rtp.Packet) bool {
-	if len(packets) > rtpLargeFramePackets {
+	return exceedsRTPFrameThreshold(packets, rtpLargeFramePackets, rtpLargeFrameWireBytes)
+}
+
+func exceedsRTPFrameThreshold(packets []*rtp.Packet, maxPackets, maxWireBytes int) bool {
+	if len(packets) > maxPackets {
 		return true
 	}
 	wireBytes := 0
@@ -213,53 +227,111 @@ func isLargeRTPFrame(packets []*rtp.Packet) bool {
 			continue
 		}
 		wireBytes += packet.MarshalSize() + rtpWireOverheadBytes
-		if wireBytes > rtpLargeFrameWireBytes {
+		if wireBytes > maxWireBytes {
 			return true
 		}
 	}
 	return false
 }
 
+func (p *rtpStreamPacer) isBurstRTPFrame(packets []*rtp.Packet) bool {
+	if p != nil && p.wideRelay {
+		return exceedsRTPFrameThreshold(packets, rtpWideRelayBurstFramePackets, rtpWideRelayBurstFrameWireBytes)
+	}
+	return isLargeRTPFrame(packets)
+}
+
 func (p *rtpStreamPacer) frameRateBps(packets []*rtp.Packet) int {
 	if p == nil {
 		return 0
 	}
-	if p.largeFrameRateBps > 0 && p.largeFrameRateBps < p.rateBps && isLargeRTPFrame(packets) {
+	if p.largeFrameRateBps > 0 && p.largeFrameRateBps < p.rateBps && p.isBurstRTPFrame(packets) {
 		return p.largeFrameRateBps
 	}
 	return p.rateBps
 }
 
-// selectFrameRateBps picks the pacing rate for a frame arriving at now.
-// Large keyframes (> 120 KB / > 100 pkts) drop to 2x and hold 2x while their
-// backlog drains (now < debtEnd) so queued catch-up P-frames do not burst at
-// 3x into an already-warm 20-30 Mbps home uplink buffer; once debtEnd clears,
-// all normal motion P-frames immediately resume 3x low-latency drain.
-func (p *rtpStreamPacer) selectFrameRateBps(now time.Time, packets []*rtp.Packet) int {
+// selectRateForFrame picks the pacing rate for a frame arriving at now.
+// Large keyframes (and heavy >48 KB bursts on wide TURN relays) drop to
+// largeFrameRateBps and hold it while their backlog drains (now < debtEnd) so
+// queued catch-up P-frames do not burst into an already-warm home uplink buffer;
+// once debtEnd clears, normal small P-frames resume full low-latency drain.
+// For both wide TURN (<= 16 Mbps) and WAN direct P2P (<= 32 Mbps), startup
+// calming counts only keyframes/burst frames (bounded by rtpStartupCalmMaxWindow
+// = 6 s) so tiny 60 fps P-frames do not burn out the startup calm window in
+// 50 ms before the first PLI recovery IDR even fires.
+func (p *rtpStreamPacer) selectRateForFrame(now time.Time, isBurst, isKeyframe bool) int {
 	if p == nil {
 		return 0
 	}
 	if !now.Before(p.debtEnd) {
 		p.largeBurstActive = false
 	}
-	if !p.tightRelay && isLargeRTPFrame(packets) {
+	if !p.tightRelay && isBurst {
 		p.largeBurstActive = true
 	}
 	if p.startupFramesLeft > 0 {
-		p.startupFramesLeft--
+		if p.startupCalmStarted.IsZero() {
+			p.startupCalmStarted = now
+		} else if now.Sub(p.startupCalmStarted) >= rtpStartupCalmMaxWindow {
+			p.startupFramesLeft = 0
+		}
+	}
+	if p.startupFramesLeft > 0 {
+		if isBurst || isKeyframe {
+			p.startupFramesLeft--
+		}
 		capRate := p.startupMaxRateBps
 		if capRate <= 0 {
 			capRate = rtpWANStartupMaxRateBps
 		}
+		var rate int
 		if p.largeFrameRateBps > 0 {
-			return min(p.largeFrameRateBps, capRate)
+			rate = min(p.largeFrameRateBps, capRate)
+		} else {
+			rate = min(p.rateBps, capRate)
 		}
-		return min(p.rateBps, capRate)
+		p.activeFrameRateBps = rate
+		return rate
 	}
+	rate := p.rateBps
 	if p.largeBurstActive && p.largeFrameRateBps > 0 && p.largeFrameRateBps < p.rateBps {
-		return p.largeFrameRateBps
+		rate = p.largeFrameRateBps
 	}
-	return p.rateBps
+	p.activeFrameRateBps = rate
+	return rate
+}
+
+func (p *rtpStreamPacer) parityRateBps() int {
+	if p == nil {
+		return 0
+	}
+	if p.activeFrameRateBps > 0 {
+		return p.activeFrameRateBps
+	}
+	rateBps := p.rateBps
+	if p.largeBurstActive && p.largeFrameRateBps > 0 && p.largeFrameRateBps < rateBps {
+		rateBps = p.largeFrameRateBps
+	}
+	return rateBps
+}
+
+func (p *rtpStreamPacer) selectFrameRateBps(now time.Time, packets []*rtp.Packet) int {
+	if p == nil {
+		return 0
+	}
+	return p.selectRateForFrame(now, p.isBurstRTPFrame(packets), false)
+}
+
+func (p *rtpStreamPacer) catchupRateBps(rateBps int) int {
+	catchup := rtpCatchupPacingRateBps(rateBps)
+	if p != nil && p.wideRelay && p.largeFrameRateBps > 0 {
+		capRate := max(rateBps, p.largeFrameRateBps)
+		if catchup > capRate {
+			return capRate
+		}
+	}
+	return catchup
 }
 
 func (p *rtpStreamPacer) schedulePacket(now time.Time, wireBytes int) time.Time {
@@ -377,7 +449,7 @@ func (p *rtpStreamPacer) writeFrame(ctx context.Context, packets []*rtp.Packet, 
 		}
 	}
 	catchupActive := false
-	catchupRateBps := rtpCatchupPacingRateBps(rateBps)
+	catchupRateBps := p.catchupRateBps(rateBps)
 	for _, packet := range packets {
 		if packet == nil {
 			continue

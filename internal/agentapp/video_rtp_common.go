@@ -403,7 +403,11 @@ func (t *videoWireSeqTracker) next(codec protocol.VideoCodec) uint16 {
 }
 
 func isLargePooledFrame(packets []*videostream.PooledPacket) bool {
-	if len(packets) > rtpLargeFramePackets {
+	return exceedsPooledFrameThreshold(packets, rtpLargeFramePackets, rtpLargeFrameWireBytes)
+}
+
+func exceedsPooledFrameThreshold(packets []*videostream.PooledPacket, maxPackets, maxWireBytes int) bool {
+	if len(packets) > maxPackets {
 		return true
 	}
 	wireBytes := 0
@@ -412,38 +416,29 @@ func isLargePooledFrame(packets []*videostream.PooledPacket) bool {
 			continue
 		}
 		wireBytes += pkt.Header.MarshalSize() + pkt.PayloadLen + rtpWireOverheadBytes
-		if wireBytes > rtpLargeFrameWireBytes {
+		if wireBytes > maxWireBytes {
 			return true
 		}
 	}
 	return false
 }
 
+func isBurstPooledFrame(p *rtpStreamPacer, packets []*videostream.PooledPacket) bool {
+	if p != nil && p.wideRelay {
+		return exceedsPooledFrameThreshold(packets, rtpWideRelayBurstFramePackets, rtpWideRelayBurstFrameWireBytes)
+	}
+	return isLargePooledFrame(packets)
+}
+
 func selectPooledFrameRateBps(p *rtpStreamPacer, now time.Time, packets []*videostream.PooledPacket) int {
+	return selectPooledFrameRateBpsWithKey(p, now, packets, false)
+}
+
+func selectPooledFrameRateBpsWithKey(p *rtpStreamPacer, now time.Time, packets []*videostream.PooledPacket, isKeyframe bool) int {
 	if p == nil {
 		return 0
 	}
-	if !now.Before(p.debtEnd) {
-		p.largeBurstActive = false
-	}
-	if !p.tightRelay && isLargePooledFrame(packets) {
-		p.largeBurstActive = true
-	}
-	if p.startupFramesLeft > 0 {
-		p.startupFramesLeft--
-		capRate := p.startupMaxRateBps
-		if capRate <= 0 {
-			capRate = rtpWANStartupMaxRateBps
-		}
-		if p.largeFrameRateBps > 0 {
-			return min(p.largeFrameRateBps, capRate)
-		}
-		return min(p.rateBps, capRate)
-	}
-	if p.largeBurstActive && p.largeFrameRateBps > 0 && p.largeFrameRateBps < p.rateBps {
-		return p.largeFrameRateBps
-	}
-	return p.rateBps
+	return p.selectRateForFrame(now, isBurstPooledFrame(p, packets), isKeyframe)
 }
 
 func updateStreamPacerRate(p *rtpStreamPacer, targetBps, relayCapKbps, fps int, relay bool) {
@@ -467,6 +462,7 @@ func updateStreamPacerRateForTransport(p *rtpStreamPacer, targetBps, relayCapKbp
 	p.largeFrameMaxBacklog = updated.largeFrameMaxBacklog
 	p.tightRelay = updated.tightRelay
 	p.wanDirect = updated.wanDirect
+	p.wideRelay = updated.wideRelay
 }
 
 func writePooledFrame(p *rtpStreamPacer, ctx context.Context, packets []*videostream.PooledPacket, rtpPkt *rtp.Packet, write func(*rtp.Packet) error) error {
@@ -478,8 +474,12 @@ func writePooledFrameWithBlockHook(p *rtpStreamPacer, ctx context.Context, packe
 }
 
 func writePooledFrameWithBlockHookAndSeq(p *rtpStreamPacer, ctx context.Context, packets []*videostream.PooledPacket, rtpPkt *rtp.Packet, write func(*rtp.Packet) error, onBlock func(blockStart, blockEnd int), assignSeq func() uint16) error {
+	return writePooledFrameWithKey(p, ctx, packets, false, rtpPkt, write, onBlock, assignSeq)
+}
+
+func writePooledFrameWithKey(p *rtpStreamPacer, ctx context.Context, packets []*videostream.PooledPacket, isKeyframe bool, rtpPkt *rtp.Packet, write func(*rtp.Packet) error, onBlock func(blockStart, blockEnd int), assignSeq func() uint16) error {
 	frameStart := time.Now()
-	rateBps := selectPooledFrameRateBps(p, frameStart, packets)
+	rateBps := selectPooledFrameRateBpsWithKey(p, frameStart, packets, isKeyframe)
 	var frameDeadline time.Time
 	if !p.tightRelay {
 		if capWindow := p.frameBacklogCap(); capWindow > 0 {
@@ -487,7 +487,7 @@ func writePooledFrameWithBlockHookAndSeq(p *rtpStreamPacer, ctx context.Context,
 		}
 	}
 	catchupActive := false
-	catchupRateBps := rtpCatchupPacingRateBps(rateBps)
+	catchupRateBps := p.catchupRateBps(rateBps)
 	blockStart := 0
 	for i, pkt := range packets {
 		if pkt != nil {
@@ -584,10 +584,7 @@ func (s *liveSession) runPooledPacerLoopWithWriter(
 	var rtpScratch rtp.Packet
 	paceParity := func(wireBytes int) error {
 		now := time.Now()
-		rateBps := streamPacer.rateBps
-		if streamPacer.largeBurstActive && streamPacer.largeFrameRateBps > 0 && streamPacer.largeFrameRateBps < rateBps {
-			rateBps = streamPacer.largeFrameRateBps
-		}
+		rateBps := streamPacer.parityRateBps()
 		sendAt := streamPacer.schedulePacketAtRate(now, wireBytes, rateBps)
 		if wait := sendAt.Sub(now); wait >= rtpPacingMinSleep {
 			return streamPacer.sleep(ctx, wait)
@@ -637,7 +634,7 @@ func (s *liveSession) runPooledPacerLoopWithWriter(
 				}
 			}
 		}
-		if err := writePooledFrameWithBlockHookAndSeq(streamPacer, ctx, batch.packets, &rtpScratch, writeRTP, onBlock, assignSeq); err != nil {
+		if err := writePooledFrameWithKey(streamPacer, ctx, batch.packets, batch.isKeyframe, &rtpScratch, writeRTP, onBlock, assignSeq); err != nil {
 			pool.ReleaseAll(batch.packets)
 			if ctx.Err() == nil {
 				done <- err

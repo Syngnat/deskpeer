@@ -159,6 +159,98 @@ func TestEnqueueIVFFrameOverflowDropsNonKeyframeAndPreservesKeyframe(t *testing.
 	releaseIVFFrameBuf(got.buf)
 }
 
+func TestWatchdogColdStartPLIRetriesFasterBeforeFirstFrame(t *testing.T) {
+	// Before the first decoded frame arrives, waiting PLIs retry every 500 ms so
+	// an initial PLI that raced ahead of the host's Frame #0 recovers promptly.
+	if got := videoWatchdogPLIInterval(true, false, false, videoKeyframeRetryPLIInterval, videoPeriodicPLIInterval); got != videoColdStartPLIInterval {
+		t.Fatalf("cold-start waiting PLI interval = %s, want %s", got, videoColdStartPLIInterval)
+	}
+	// Once the first frame is ready, steady-state waiting reverts to 1050 ms.
+	if got := videoWatchdogPLIInterval(true, true, false, videoKeyframeRetryPLIInterval, videoPeriodicPLIInterval); got != videoKeyframeRetryPLIInterval {
+		t.Fatalf("steady waiting PLI interval = %s, want %s", got, videoKeyframeRetryPLIInterval)
+	}
+	// Explicit custom waiting interval overrides cold-start shorthand.
+	if got := videoWatchdogPLIInterval(true, false, true, 30*time.Millisecond, videoPeriodicPLIInterval); got != 30*time.Millisecond {
+		t.Fatalf("custom waiting PLI interval = %s, want 30ms", got)
+	}
+	// Non-waiting falls back to idle periodic PLI interval.
+	if got := videoWatchdogPLIInterval(false, true, false, videoKeyframeRetryPLIInterval, videoPeriodicPLIInterval); got != videoPeriodicPLIInterval {
+		t.Fatalf("idle PLI interval = %s, want %s", got, videoPeriodicPLIInterval)
+	}
+
+	// End-to-end live watchdog loop with default pliWaitingInterval == 0:
+	// fires rapidly on videoColdStartPLIInterval before the first frame, then
+	// backs off to videoKeyframeRetryPLIInterval once firstFrameReady flips true.
+	prevCold := videoColdStartPLIInterval
+	prevRetry := videoKeyframeRetryPLIInterval
+	videoColdStartPLIInterval = 35 * time.Millisecond
+	videoKeyframeRetryPLIInterval = 180 * time.Millisecond
+	t.Cleanup(func() {
+		videoColdStartPLIInterval = prevCold
+		videoKeyframeRetryPLIInterval = prevRetry
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var counters videoFeedCounters
+	counters.waitingForKeyframe.Store(true)
+	var firstReady atomic.Bool
+	var decoded atomic.Int64
+	var pliCount atomic.Int32
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runVideoDecoderWatchdog(ctx, &counters, videoWatchdogConfig{
+			hardware:        true,
+			tickInterval:    10 * time.Millisecond,
+			startupTimeout:  2 * time.Second,
+			outputTimeout:   2 * time.Second,
+			pliIdleInterval: 2 * time.Second,
+			firstFrameReady: firstReady.Load,
+			decodedCount:    decoded.Load,
+			requestPLI:      func() { pliCount.Add(1) },
+			cancel:          cancel,
+		})
+	}()
+
+	// Within 135 ms (< 180 ms steady retry interval), cold-start must fire >= 2 PLIs.
+	deadline := time.Now().Add(135 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if pliCount.Load() >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	coldPLIs := pliCount.Load()
+	if coldPLIs < 2 {
+		t.Fatalf("cold-start watchdog fired %d PLIs within 135ms, want >= 2 (cold=%s steady=%s)",
+			coldPLIs, videoColdStartPLIInterval, videoKeyframeRetryPLIInterval)
+	}
+
+	// Mark first frame decoded while keeping waiting=true (simulating mid-stream rtp_gap):
+	// over the next 110 ms (< 180 ms steady retry), at most 1 PLI may fire (never 3+ at 35ms).
+	decoded.Store(1)
+	firstReady.Store(true)
+	// Wait one tick so the watchdog observes firstReady=true and settles after the last cold PLI.
+	time.Sleep(15 * time.Millisecond)
+	basePLIs := pliCount.Load()
+	time.Sleep(110 * time.Millisecond)
+	steadyDelta := pliCount.Load() - basePLIs
+	if steadyDelta > 1 {
+		t.Fatalf("post-first-frame watchdog fired %d PLIs in 110ms (want <= 1 at %s steady interval)",
+			steadyDelta, videoKeyframeRetryPLIInterval)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("watchdog did not exit on cancel")
+	}
+}
+
 // --- P0-7 & P1-13 tests ---
 
 func TestCompute444PrescaleTargetAvoidsHalveIntoAndHasHysteresis(t *testing.T) {
