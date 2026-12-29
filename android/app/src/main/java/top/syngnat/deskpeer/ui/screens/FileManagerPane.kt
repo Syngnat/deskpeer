@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Smartphone
@@ -86,6 +87,7 @@ internal fun ClassicFileManagerPane(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
     onPickSystemFiles: (() -> Unit)? = null,
+    onPickMedia: (() -> Unit)? = null,
 ) {
     val p = LocalDeskPeerPalette.current
     val paneInteractive = channelReady && permissionGranted
@@ -150,6 +152,14 @@ internal fun ClassicFileManagerPane(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onPickMedia != null) {
+                ClassicPaneActionBtn(
+                    label = stringResource(R.string.files_action_pick_media_short),
+                    icon = Icons.Outlined.PhotoLibrary,
+                    enabled = transferEnabled,
+                    onClick = onPickMedia,
+                )
+            }
             if (onPickSystemFiles != null) {
                 ClassicPaneActionBtn(
                     label = stringResource(R.string.files_action_pick_system_short),

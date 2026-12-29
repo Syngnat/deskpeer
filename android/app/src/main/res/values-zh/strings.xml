@@ -856,6 +856,7 @@
     <string name="files_action_download_count">← 下载 (%1$d)</string>
     <string name="files_action_pick_system">从系统选择文件上传</string>
     <string name="files_action_pick_system_short">系统文件</string>
+    <string name="files_action_pick_media_short">相册</string>
     <string name="files_filter_placeholder">筛选…</string>
     <string name="files_scoped_storage_hint">受 Android 分区存储限制，可直接浏览 DeskPeer 下载目录，或一键从系统选择任意文件上传。</string>
     <string name="files_empty_folder">当前目录为空</string>

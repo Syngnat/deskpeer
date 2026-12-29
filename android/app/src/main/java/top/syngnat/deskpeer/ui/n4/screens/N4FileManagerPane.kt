@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material3.HorizontalDivider
@@ -65,6 +66,7 @@ internal fun N4FileManagerPane(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
     onPickSystemFiles: (() -> Unit)? = null,
+    onPickMedia: (() -> Unit)? = null,
 ) {
     val n4 = LocalN4Palette.current
     val paneInteractive = channelReady && permissionGranted
@@ -133,6 +135,14 @@ internal fun N4FileManagerPane(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onPickMedia != null) {
+                N4PaneActionButton(
+                    label = stringResource(R.string.files_action_pick_media_short),
+                    icon = Icons.Outlined.PhotoLibrary,
+                    enabled = transferEnabled,
+                    onClick = onPickMedia,
+                )
+            }
             if (onPickSystemFiles != null) {
                 N4PaneActionButton(
                     label = stringResource(R.string.files_action_pick_system_short),

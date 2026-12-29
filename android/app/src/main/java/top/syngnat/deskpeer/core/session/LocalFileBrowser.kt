@@ -404,6 +404,7 @@ class AndroidLocalFsProvider(
 
         fun resolveExternalSources(context: Context, uris: List<Uri>): List<ExternalUploadSource> {
             val resolver = context.contentResolver
+            val usedLowerNames = mutableSetOf<String>()
             return uris.mapNotNull { uri ->
                 var displayName = ""
                 var size = -1L
@@ -417,12 +418,20 @@ class AndroidLocalFsProvider(
                         }
                     }
                 }
+                val resolvedSize = MediaPickerSupport.queryAssetSizeFallback(resolver, uri, size)
+                val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
                 val fallbackName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "file" } ?: "file"
-                val safeName = runCatching { FileTransferPaths.safeName(displayName.ifBlank { fallbackName }) }
-                    .getOrDefault("file_${System.currentTimeMillis()}")
+                val namedWithExt = MediaPickerSupport.ensureExtensionForMime(
+                    name = displayName.ifBlank { fallbackName },
+                    mimeType = mimeType,
+                )
+                val safeName = MediaPickerSupport.deduplicateBatchFileName(
+                    candidate = namedWithExt,
+                    usedLowerNames = usedLowerNames,
+                )
                 ExternalUploadSource(
                     name = safeName,
-                    size = size,
+                    size = resolvedSize,
                     openStream = {
                         resolver.openInputStream(uri)
                             ?: throw FileManagerException(FileManagerErrorCode.READ_FILE_FAILED, arg = safeName)

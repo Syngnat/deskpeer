@@ -5,8 +5,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,7 +42,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,12 +58,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import top.syngnat.deskpeer.R
-import top.syngnat.deskpeer.core.session.AndroidLocalFsProvider
 import top.syngnat.deskpeer.core.session.SessionEngine
+import top.syngnat.deskpeer.ui.components.rememberFileUploadPickers
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
@@ -81,8 +75,8 @@ fun FileManagerScreen(
     val p = LocalDeskPeerPalette.current
     val context = LocalContext.current
     val activity = remember(context) { context.findFileManagerActivity() }
-    val coroutineScope = rememberCoroutineScope()
     val controller = remember(engine) { engine.fileManager() }
+    val uploadPickers = rememberFileUploadPickers(controller)
     val sessionState by engine.state.collectAsStateWithLifecycle()
     val fmState by controller.state.collectAsStateWithLifecycle()
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
@@ -92,22 +86,6 @@ fun FileManagerScreen(
         if (isOverlay || activity == null) return@DisposableEffect onDispose { }
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-    }
-
-    val pickFilesLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            val appCtx = context.applicationContext
-            coroutineScope.launch {
-                val sources = withContext(Dispatchers.IO) {
-                    AndroidLocalFsProvider.resolveExternalSources(appCtx, uris)
-                }
-                if (sources.isNotEmpty()) {
-                    controller.uploadExternalFiles(sources)
-                }
-            }
-        }
     }
 
     BackHandler {
@@ -239,7 +217,8 @@ fun FileManagerScreen(
                         onToggleSelect = controller::toggleLocalSelect,
                         onToggleSelectAll = controller::toggleLocalSelectAll,
                         onPrimaryTransfer = controller::uploadSelectedLocalToRemote,
-                        onPickSystemFiles = { pickFilesLauncher.launch(arrayOf("*/*")) },
+                        onPickSystemFiles = uploadPickers.pickSystemFiles,
+                        onPickMedia = uploadPickers.pickMedia,
                         onNewFolder = { dialog = ClassicFileDialogState.NewFolder(false) },
                         onRename = { e -> dialog = ClassicFileDialogState.Rename(false, e.path, e.name) },
                         onDelete = { dialog = ClassicFileDialogState.DeleteConfirm(false, fmState.localPane.selectedPaths.size) },
@@ -302,7 +281,8 @@ fun FileManagerScreen(
                             onToggleSelect = controller::toggleLocalSelect,
                             onToggleSelectAll = controller::toggleLocalSelectAll,
                             onPrimaryTransfer = controller::uploadSelectedLocalToRemote,
-                            onPickSystemFiles = { pickFilesLauncher.launch(arrayOf("*/*")) },
+                            onPickSystemFiles = uploadPickers.pickSystemFiles,
+                            onPickMedia = uploadPickers.pickMedia,
                             onNewFolder = { dialog = ClassicFileDialogState.NewFolder(false) },
                             onRename = { e -> dialog = ClassicFileDialogState.Rename(false, e.path, e.name) },
                             onDelete = { dialog = ClassicFileDialogState.DeleteConfirm(false, fmState.localPane.selectedPaths.size) },

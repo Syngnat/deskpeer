@@ -856,6 +856,7 @@
     <string name="files_action_download_count">← Download (%1$d)</string>
     <string name="files_action_pick_system">Pick System Files to Upload</string>
     <string name="files_action_pick_system_short">Pick</string>
+    <string name="files_action_pick_media_short">Photos</string>
     <string name="files_filter_placeholder">Filter…</string>
     <string name="files_scoped_storage_hint">Android limits direct browsing of shared folders. Browse DeskPeer Downloads or pick any system file to upload.</string>
     <string name="files_empty_folder">This folder is empty</string>
