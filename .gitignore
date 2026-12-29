@@ -57,3 +57,9 @@ Thumbs.db
 
 # Ephemeral Windows COFF resources materialized by deskpeer-buildprep during builds
 deskpeer_winres_windows_*.syso
+
+# Ignore untracked markdown docs, evaluations, audits, and local verification skill files
+# (Already-tracked repository docs remain versioned; new local docs will not pollute commits/PRs.)
+*.md
+/.agents/skills/verify/
+/.audit/
