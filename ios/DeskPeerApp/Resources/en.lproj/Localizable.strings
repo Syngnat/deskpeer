@@ -589,6 +589,9 @@
 "正在连接文件传输…" = "Connecting to File Transfer…";
 "没有匹配的文件" = "No matching files";
 "清空已完成" = "Clear Completed";
+"恢复" = "Resume";
+"继续全部" = "Resume All";
+"可续传 %ld" = "%ld paused";
 "目标目录已存在同名文件或文件夹。" = "A file or folder with that name already exists.";
 "目标设备已关闭文件传输权限，请在电脑端开启后重试。" = "File transfer permission is disabled on the remote device. Enable it on the desktop host and try again.";
 "目标设备的 DeskPeer 版本过旧，暂不支持文件传输模式，请升级被控端后重试。" = "The remote DeskPeer version is too old for File Transfer mode. Update the host and try again.";

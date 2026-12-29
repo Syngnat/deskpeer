@@ -168,9 +168,12 @@ struct ClassicFileManagerView: View {
 
             ClassicFileManagerQueueBar(
                 queue: fm.queue,
+                canResume: canTransfer,
                 onToggleExpanded: { fileStore.setQueueExpanded(!fm.queue.expanded) },
                 onClearCompleted: { fileStore.clearCompletedTransfers() },
-                onCancelJob: { fileStore.cancelTransfer(id: $0) }
+                onCancelJob: { fileStore.cancelTransfer(id: $0) },
+                onResumeJob: { fileStore.resumeTransfer(id: $0) },
+                onResumeAll: { fileStore.resumeAllTransfers() }
             )
         }
     }
