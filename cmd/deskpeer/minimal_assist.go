@@ -26,6 +26,7 @@ func (a *app) minimalAssistPage(c *ui.Context, p palette) {
 							ui.Text(c, tr("Start assisting")).FontSize(21).FontWeight(700).TextColor(p.Text)
 							ui.Text(c, tr("Enter the 9-digit code shown on the other device.")).FontSize(12).TextColor(p.TextMuted)
 						})
+						ui.Button(c, tr("LAN Quick Share")).Height(32).Padding(0, 12).Radius(8).OnClick(a.openLANShareModal)
 					})
 
 					textInputField(c, p, &a.guestCodeInput, textInputOptions{

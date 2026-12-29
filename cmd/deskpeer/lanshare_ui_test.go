@@ -1,0 +1,112 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func TestLANShareModalRendersAndDrivesLiveServerAcrossAllThemes(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	isolateThemeHooksForTest(t)
+
+	httpClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			Proxy: nil,
+		},
+	}
+
+	for _, preset := range []string{"12t", PresetIDN4, PresetIDMinimal} {
+		t.Run(preset, func(t *testing.T) {
+			a, drain := makeTestAppWithUpdateQueue(t, appearanceLight)
+			a.activeNav = navQuickConnect
+			a.accountPrefs.ThemePreset = preset
+			a.lanShare.dir = t.TempDir()
+			a.lanShare.listenAddr = "127.0.0.1:0"
+			a.lanShare.selectedIP = "127.0.0.1"
+			defer a.stopLANShare()
+
+			// 1. Default state is closed and server is stopped.
+			st0 := a.buildBridgeLANShareState()
+			if st0.Open || st0.Running {
+				t.Fatalf("expected closed/stopped initial state, got %+v", st0)
+			}
+
+			// 2. Open modal and render stopped state across the active theme.
+			a.openLANShareModal()
+			tt := ui.NewTester(func(c *ui.Context) {
+				drain()
+				a.view(c)
+			}, 1200, 800)
+			if !tt.HasText("LAN Quick Share") {
+				t.Fatalf("preset=%s: expected LAN Quick Share header in stopped modal; texts=%v", preset, tt.Texts())
+			}
+			if !tt.HasText("Start LAN Share") {
+				t.Fatalf("preset=%s: expected Start LAN Share button in stopped modal; texts=%v", preset, tt.Texts())
+			}
+
+			// 3. Click real MyGo Start button to launch live HTTP server.
+			if err := tt.Click("Start LAN Share"); err != nil {
+				t.Fatalf("preset=%s: click Start LAN Share: %v", preset, err)
+			}
+			tt.Frame()
+			st1 := a.buildBridgeLANShareState()
+			if !st1.Running || st1.URL == "" || len(st1.QRMatrix) == 0 {
+				t.Fatalf("preset=%s: expected running server with QR matrix, got running=%v url=%q qr=%d", preset, st1.Running, st1.URL, len(st1.QRMatrix))
+			}
+
+			// 4. Verify live HTTP endpoint serves /api/info JSON.
+			resp, err := httpClient.Get(st1.URL + "/api/info")
+			if err != nil {
+				t.Fatalf("preset=%s: GET /api/info failed: %v", preset, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"allow_upload":true`) {
+				t.Fatalf("preset=%s: unexpected /api/info status=%d body=%s", preset, resp.StatusCode, string(body))
+			}
+
+			// 5. Verify running controls are rendered in the active theme.
+			if !tt.HasText(st1.URL) {
+				t.Fatalf("preset=%s: expected live URL %q rendered in running modal; texts=%v", preset, st1.URL, tt.Texts())
+			}
+			if !tt.HasText("Reset link") || !tt.HasText("Stop") {
+				t.Fatalf("preset=%s: expected Reset link and Stop controls; texts=%v", preset, tt.Texts())
+			}
+
+			// 6. Click Reset link via real UI -> old URL immediately returns 401.
+			oldURL := st1.URL
+			if err := tt.Click("Reset link"); err != nil {
+				t.Fatalf("preset=%s: click Reset link: %v", preset, err)
+			}
+			tt.Frame()
+			st2 := a.buildBridgeLANShareState()
+			if st2.URL == oldURL || st2.URL == "" {
+				t.Fatalf("preset=%s: token rotation did not update URL", preset)
+			}
+			respOld, err := httpClient.Get(oldURL + "/api/info")
+			if err != nil {
+				t.Fatalf("preset=%s: GET old URL failed: %v", preset, err)
+			}
+			_, _ = io.Copy(io.Discard, respOld.Body)
+			_ = respOld.Body.Close()
+			if respOld.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("preset=%s: old URL status=%d, want 401", preset, respOld.StatusCode)
+			}
+
+			// 7. Click Stop via real UI -> server shuts down cleanly.
+			if err := tt.Click("Stop"); err != nil {
+				t.Fatalf("preset=%s: click Stop: %v", preset, err)
+			}
+			tt.Frame()
+			if a.buildBridgeLANShareState().Running {
+				t.Fatalf("preset=%s: expected server stopped after clicking Stop", preset)
+			}
+		})
+	}
+}

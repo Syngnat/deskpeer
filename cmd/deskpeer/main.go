@@ -273,6 +273,7 @@ type app struct {
 	hostDefaultShell               string
 	pfMgrMu                        sync.Mutex
 	pfMgr                          atomic.Pointer[portForwardManager]
+	lanShare                       lanShareUIState
 	pfUI                           portForwardUIState
 	pfGlobalUI                     portForwardGlobalUIState
 	hostShells                     []protocol.ShellProfile
@@ -633,6 +634,7 @@ func (a *app) view(c *ui.Context) {
 		a.onboardingGuideModal(c, p)
 		a.addExternalDeviceModal(c, p)
 		a.portForwardModal(c, p)
+		a.lanShareModal(c, p)
 		a.updateDrawerView(c, p)
 		a.toastOverlay(c, p)
 	})
@@ -1268,6 +1270,7 @@ func (a *app) shutdown() {
 	a.shutdownOnce.Do(func() {
 		a.flushPendingSidebarWidth()
 		a.closeAllPortForwards()
+		a.stopLANShare()
 		a.closeAllSessions()
 		a.stopAccountSync()
 		a.cancelQRPolling()
