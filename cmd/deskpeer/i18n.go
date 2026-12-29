@@ -1245,7 +1245,7 @@ var zhHansMessages = map[string]string{
 	"Color mode":                                "外观模式",
 	"Synced with your account preference.":      "已与你的账号偏好自动同步。",
 	"Applies immediately across all panels.":    "切换后立即生效于所有窗口与面板。",
-	"Switch live between 12T Optical and N4 Ceramic surfaces.": "在 12T 光学工作台与 N4 柔光陶瓷界面之间实时无缝切换。",
+	"Switch live between 12T Optical, N4 Ceramic, and Minimal surfaces.": "在 12T 光学工作台、N4 柔光陶瓷与极简界面之间实时无缝切换。",
 	"System":                                "系统",
 	"Live diagnostics":                      "实时链路诊断",
 	"RTT jitter trend":                      "延迟抖动趋势",
