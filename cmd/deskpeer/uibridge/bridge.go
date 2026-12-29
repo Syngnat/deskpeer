@@ -270,6 +270,7 @@ type AppState struct {
 	ClosePromptOpen     bool
 	ActiveSessionsCount int
 	PortForward         PortForwardState
+	LANShare            LANShareState
 
 	Busy       bool
 	StatusText string

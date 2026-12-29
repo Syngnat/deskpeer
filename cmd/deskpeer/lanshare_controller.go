@@ -1,0 +1,315 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
+	"syngnat.top/deskpeer/internal/clipboard"
+	"syngnat.top/deskpeer/internal/lanshare"
+)
+
+type lanShareUIState struct {
+	mu             sync.Mutex
+	srv            *lanshare.Server
+	open           bool
+	dir            string
+	allowUpload    bool
+	allowDownload  bool
+	prefsInit      bool
+	selectedIP     string
+	listenAddr     string // optional override for tests (defaults to ":0")
+	urlCopied      string
+	errText        string
+}
+
+func (a *app) ensureLANShareInit() *lanshare.Server {
+	a.lanShare.mu.Lock()
+	defer a.lanShare.mu.Unlock()
+	if !a.lanShare.prefsInit {
+		a.lanShare.prefsInit = true
+		a.lanShare.allowUpload = true
+		a.lanShare.allowDownload = true
+	}
+	if strings.TrimSpace(a.lanShare.dir) == "" {
+		a.lanShare.dir = defaultLANShareDir()
+	}
+	if a.lanShare.srv == nil {
+		a.lanShare.srv = lanshare.NewServer()
+	}
+	return a.lanShare.srv
+}
+
+func defaultLANShareDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return filepath.Join(os.TempDir(), "DeskPeer LAN Share")
+	}
+	return filepath.Join(home, "Downloads", "DeskPeer LAN Share")
+}
+
+func (a *app) openLANShareModal() {
+	a.ensureLANShareInit()
+	a.lanShare.mu.Lock()
+	a.lanShare.open = true
+	a.lanShare.errText = ""
+	a.lanShare.mu.Unlock()
+}
+
+func (a *app) closeLANShareModal() {
+	a.lanShare.mu.Lock()
+	a.lanShare.open = false
+	a.lanShare.mu.Unlock()
+}
+
+func (a *app) startLANShare() {
+	srv := a.ensureLANShareInit()
+	a.lanShare.mu.Lock()
+	dir := a.lanShare.dir
+	allowUp := a.lanShare.allowUpload
+	allowDown := a.lanShare.allowDownload
+	selectedIP := a.lanShare.selectedIP
+	listenAddr := a.lanShare.listenAddr
+	a.lanShare.errText = ""
+	a.lanShare.urlCopied = ""
+	a.lanShare.mu.Unlock()
+
+	snap, err := srv.Start(lanshare.Config{
+		Dir:           dir,
+		DeviceName:    localHostName(),
+		ListenAddr:    listenAddr,
+		TTL:           lanshare.DefaultTTL,
+		AllowUpload:   allowUp,
+		AllowDownload: allowDown,
+		SelectedIP:    selectedIP,
+		OnChange: func(_ lanshare.Snapshot) {
+			a.update(func() {})
+		},
+	})
+	if err != nil {
+		a.lanShare.mu.Lock()
+		a.lanShare.errText = err.Error()
+		a.lanShare.mu.Unlock()
+		a.showToast(readableError(err), badgeDanger)
+		return
+	}
+	a.lanShare.mu.Lock()
+	a.lanShare.selectedIP = snap.SelectedIP
+	a.lanShare.errText = ""
+	a.lanShare.mu.Unlock()
+	a.showToast(tr("LAN Quick Share started"), badgeSuccess)
+}
+
+func (a *app) stopLANShare() {
+	a.lanShare.mu.Lock()
+	srv := a.lanShare.srv
+	a.lanShare.urlCopied = ""
+	a.lanShare.errText = ""
+	a.lanShare.mu.Unlock()
+	if srv == nil {
+		return
+	}
+	_ = srv.Stop()
+	if !a.quitting.Load() {
+		a.showToast(tr("LAN Quick Share stopped"), badgeAccent)
+	}
+}
+
+func (a *app) rotateLANShareToken() {
+	srv := a.ensureLANShareInit()
+	if _, err := srv.RotateToken(); err != nil {
+		a.lanShare.mu.Lock()
+		a.lanShare.errText = err.Error()
+		a.lanShare.mu.Unlock()
+		return
+	}
+	a.lanShare.mu.Lock()
+	a.lanShare.urlCopied = ""
+	a.lanShare.errText = ""
+	a.lanShare.mu.Unlock()
+	a.showToast(tr("LAN share link rotated"), badgeSuccess)
+}
+
+func (a *app) extendLANShareTTL() {
+	srv := a.ensureLANShareInit()
+	if _, err := srv.ExtendTTL(lanshare.DefaultTTL); err != nil {
+		a.lanShare.mu.Lock()
+		a.lanShare.errText = err.Error()
+		a.lanShare.mu.Unlock()
+		return
+	}
+	a.showToast(tr("Extended LAN share by 30 minutes"), badgeSuccess)
+}
+
+func (a *app) setLANShareAllowUpload(on bool) {
+	srv := a.ensureLANShareInit()
+	a.lanShare.mu.Lock()
+	a.lanShare.allowUpload = on
+	allowDown := a.lanShare.allowDownload
+	a.lanShare.mu.Unlock()
+	srv.SetPermissions(on, allowDown)
+}
+
+func (a *app) setLANShareAllowDownload(on bool) {
+	srv := a.ensureLANShareInit()
+	a.lanShare.mu.Lock()
+	a.lanShare.allowDownload = on
+	allowUp := a.lanShare.allowUpload
+	a.lanShare.mu.Unlock()
+	srv.SetPermissions(allowUp, on)
+}
+
+func (a *app) selectLANShareIP(ip string) {
+	srv := a.ensureLANShareInit()
+	a.lanShare.mu.Lock()
+	a.lanShare.selectedIP = strings.TrimSpace(ip)
+	a.lanShare.urlCopied = ""
+	a.lanShare.mu.Unlock()
+	srv.SelectIP(ip)
+}
+
+func (a *app) copyLANShareURL() {
+	srv := a.ensureLANShareInit()
+	snap := srv.Snapshot()
+	if snap.URL == "" {
+		return
+	}
+	_ = clipboard.New().Write(clipboard.KindText, []byte(snap.URL))
+	a.lanShare.mu.Lock()
+	a.lanShare.urlCopied = snap.URL
+	a.lanShare.mu.Unlock()
+	a.showToast(tr("LAN share link copied"), badgeSuccess)
+}
+
+func (a *app) openLANShareDir() {
+	a.ensureLANShareInit()
+	a.lanShare.mu.Lock()
+	dir := a.lanShare.dir
+	a.lanShare.mu.Unlock()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		a.showToast(readableError(err), badgeDanger)
+		return
+	}
+	if err := openFolderInOS(dir); err != nil {
+		a.showToast(readableError(err), badgeDanger)
+	}
+}
+
+func (a *app) buildBridgeLANShareState() uibridge.LANShareState {
+	srv := a.ensureLANShareInit()
+	snap := srv.Snapshot()
+
+	a.lanShare.mu.Lock()
+	open := a.lanShare.open
+	dir := a.lanShare.dir
+	allowUp := a.lanShare.allowUpload
+	allowDown := a.lanShare.allowDownload
+	urlCopied := a.lanShare.urlCopied != "" && a.lanShare.urlCopied == snap.URL
+	errText := a.lanShare.errText
+	a.lanShare.mu.Unlock()
+
+	if snap.Running {
+		dir = snap.Dir
+		allowUp = snap.AllowUpload
+		allowDown = snap.AllowDownload
+	}
+
+	var qrGrid [][]bool
+	if snap.Running && snap.URL != "" {
+		qm := encodeQRMatrix(snap.URL)
+		if qm.Size > 0 {
+			qrGrid = make([][]bool, qm.Size)
+			for r := 0; r < qm.Size; r++ {
+				row := make([]bool, qm.Size)
+				for col := 0; col < qm.Size; col++ {
+					row[col] = qm.At(r, col)
+				}
+				qrGrid[r] = row
+			}
+		}
+	}
+
+	remText := ""
+	if snap.Running && !snap.ExpiresAt.IsZero() {
+		rem := time.Until(snap.ExpiresAt)
+		if rem < 0 {
+			rem = 0
+		}
+		sec := int(rem.Seconds())
+		remText = fmt.Sprintf("%02d:%02d", sec/60, sec%60)
+	}
+
+	addrs := make([]uibridge.LANShareAddressItem, 0, len(snap.Addresses))
+	for _, item := range snap.Addresses {
+		addrs = append(addrs, uibridge.LANShareAddressItem{
+			IP:            item.IP,
+			InterfaceName: item.InterfaceName,
+			Virtual:       item.Virtual,
+			Selected:      item.IP == snap.SelectedIP,
+		})
+	}
+
+	events := make([]uibridge.LANShareEventItem, 0, len(snap.RecentEvents))
+	for _, ev := range snap.RecentEvents {
+		events = append(events, uibridge.LANShareEventItem{
+			Direction: ev.Direction,
+			FileName:  ev.FileName,
+			SizeText:  formatLANBytes(ev.Size),
+			ClientIP:  ev.ClientIP,
+			TimeText:  ev.Timestamp.Local().Format("15:04:05"),
+		})
+	}
+
+	return uibridge.LANShareState{
+		Open:          open,
+		Running:       snap.Running,
+		Dir:           dir,
+		URL:           snap.URL,
+		SelectedIP:    snap.SelectedIP,
+		Addresses:     addrs,
+		AllowUpload:   allowUp,
+		AllowDownload: allowDown,
+		RemainingText: remText,
+		URLCopied:     urlCopied,
+		ErrorText:     errText,
+		QRMatrix:      qrGrid,
+		RecentEvents:  events,
+	}
+}
+
+func (a *app) buildBridgeLANShareActions() uibridge.LANShareActions {
+	return uibridge.LANShareActions{
+		Open:             a.openLANShareModal,
+		Close:            a.closeLANShareModal,
+		Start:            a.startLANShare,
+		Stop:             a.stopLANShare,
+		RotateToken:      a.rotateLANShareToken,
+		ExtendTTL:        a.extendLANShareTTL,
+		CopyURL:          a.copyLANShareURL,
+		OpenDir:          a.openLANShareDir,
+		SetAllowUpload:   a.setLANShareAllowUpload,
+		SetAllowDownload: a.setLANShareAllowDownload,
+		SelectIP:         a.selectLANShareIP,
+	}
+}
+
+func formatLANBytes(n int64) string {
+	if n < 0 {
+		return "0 B"
+	}
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for v := n / unit; v >= unit && exp < 4; v /= unit {
+		div *= unit
+		exp++
+	}
+	suffixes := []string{"KB", "MB", "GB", "TB", "PB"}
+	return fmt.Sprintf("%.1f %s", float64(n)/float64(div), suffixes[exp])
+}

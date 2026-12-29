@@ -276,6 +276,7 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 		ClosePromptOpen:     a.closePromptOpen,
 		ActiveSessionsCount: a.totalSessionCount(),
 		PortForward:         a.buildBridgePortForwardState(),
+		LANShare:            a.buildBridgeLANShareState(),
 
 		Busy:       a.busy,
 		StatusText: a.status,
@@ -667,6 +668,7 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 		Update:      a.buildN4UpdateActions(),
 		MacInstall:  a.buildN4MacInstallActions(),
 		PortForward: a.buildBridgePortForwardActions(),
+		LANShare:    a.buildBridgeLANShareActions(),
 	}
 }
 
