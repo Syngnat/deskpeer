@@ -693,13 +693,9 @@ func (cs *controllerSession) handleFile(data []byte) {
 			return
 		}
 		log.Printf("session %s file receive failed: %v", cs.id, err)
-		localizedErr := localizeFileTransferError(err)
-		if strings.TrimSpace(event.Manifest.TransferID) != "" {
-			if isRecoverableTransferError(err) {
-				cs.failResumableFileTask(event.Manifest.TransferID, localizedErr)
-			} else {
-				cs.failFileTask(event.Manifest.TransferID, localizedErr)
-			}
+		localizedErr, alreadyHandled := cs.handleDownloadReceiveError(event.Manifest.TransferID, err)
+		if alreadyHandled {
+			return
 		}
 		_ = cs.sendControlMsg(protocol.ControlMessage{Type: protocol.ControlError, Code: protocol.ErrorCodeFileTransfer, Message: "File receive failed: " + err.Error()})
 		cs.updateFileTransfer("receive", "", tr("File transfer"), localizedErr, 0, 0, false, badgeDanger, 0)

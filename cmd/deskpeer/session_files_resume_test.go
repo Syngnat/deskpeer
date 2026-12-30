@@ -783,3 +783,132 @@ func TestRound2ControllerResumeHardening(t *testing.T) {
 	}
 	fm.mu.Unlock()
 }
+
+func TestDownloadReceiveDiskFullEmitsCancelTransferAndStaysResumable(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	dlDir := t.TempDir()
+
+	pcCtrl, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcCtrl.Close()
+	pcPeer, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcPeer.Close()
+
+	sentFS := make(chan filetransfer.FSMessage, 16)
+	pcPeer.OnDataChannel(func(dc *webrtc.DataChannel) {
+		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+			if m, derr := filetransfer.DecodeFSMessage(msg.Data); derr == nil {
+				sentFS <- m
+			}
+		})
+	})
+	dcFS, err := pcCtrl.CreateDataChannel(protocol.DataChannelFS, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsOpen := make(chan struct{})
+	dcFS.OnOpen(func() { close(fsOpen) })
+
+	offer, _ := pcCtrl.CreateOffer(nil)
+	_ = pcCtrl.SetLocalDescription(offer)
+	<-webrtc.GatheringCompletePromise(pcCtrl)
+	_ = pcPeer.SetRemoteDescription(*pcCtrl.LocalDescription())
+	answer, _ := pcPeer.CreateAnswer(nil)
+	_ = pcPeer.SetLocalDescription(answer)
+	<-webrtc.GatheringCompletePromise(pcPeer)
+	_ = pcCtrl.SetRemoteDescription(*pcPeer.LocalDescription())
+	select {
+	case <-fsOpen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fs channel open timeout")
+	}
+
+	cs := &controllerSession{
+		id:          "sess-disk-full-cancel",
+		done:        make(chan struct{}),
+		permissions: protocol.FilesOnlyPermissions(),
+		filesReady:  true,
+	}
+	defer close(cs.done)
+	cs.channels.FS = dcFS
+	cs.filesReadyAtomic.Store(true)
+	fm := cs.ensureFileManager()
+	fm.fsReady.Store(true)
+
+	rx, err := filetransfer.NewReceiver(dlDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rx.Close()
+	rx.SetDestResolver(cs.resolveControllerDownloadDir)
+	rx.SetFreeSpaceFunc(func(string) (int64, error) { return 1024, nil })
+	cs.fileMu.Lock()
+	cs.fileRx = rx
+	cs.fileMu.Unlock()
+
+	task := &fileTransferTask{
+		id:          "dl-diskfull-1",
+		direction:   "download",
+		name:        "huge.iso",
+		status:      "active",
+		remotePaths: []string{"/remote/huge.iso"},
+		destDir:     dlDir,
+		cancelCh:    make(chan struct{}),
+	}
+	fm.mu.Lock()
+	fm.approvedDownloadDirs[task.id] = dlDir
+	fm.tasks = []*fileTransferTask{task}
+	fm.tasksByID[task.id] = task
+	fm.mu.Unlock()
+
+	mf, err := filetransfer.EncodeManifest(filetransfer.Manifest{
+		ID:          "55555555555555555555555555555555",
+		Name:        "huge.iso",
+		Size:        1 << 20,
+		TransferID:  task.id,
+		Fingerprint: filetransfer.ResumeFingerprintPrefix + strings.Repeat("a", 64),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs.handleFile(mf)
+
+	select {
+	case msg := <-sentFS:
+		if msg.Type != filetransfer.FSMsgCancelTransfer || msg.TransferID != task.id {
+			t.Fatalf("expected FSMsgCancelTransfer for %q, got %+v", task.id, msg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for FSMsgCancelTransfer after ErrInsufficientDiskSpace")
+	}
+
+	fm.mu.Lock()
+	status := task.status
+	resumable := task.resumable
+	detail := task.detail
+	fm.mu.Unlock()
+	if status != "failed" || !resumable || !strings.Contains(detail, "Insufficient disk space") {
+		t.Fatalf("task state = status=%q resumable=%v detail=%q", status, resumable, detail)
+	}
+
+	// Subsequent pipelined file manifest for the same failed TransferID must not overwrite status/detail.
+	mf2, _ := filetransfer.EncodeManifest(filetransfer.Manifest{
+		ID:          "66666666666666666666666666666666",
+		Name:        "second.iso",
+		Size:        1 << 20,
+		TransferID:  task.id,
+		Fingerprint: filetransfer.ResumeFingerprintPrefix + strings.Repeat("b", 64),
+	})
+	cs.handleFile(mf2)
+	fm.mu.Lock()
+	detailAfter := task.detail
+	fm.mu.Unlock()
+	if detailAfter != detail {
+		t.Fatalf("pipelined file error overwrote detail from %q to %q", detail, detailAfter)
+	}
+}

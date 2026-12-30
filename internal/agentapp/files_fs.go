@@ -897,6 +897,7 @@ func (s *liveSession) startFSDownload(req filetransfer.FSMessage) {
 			TransferID: transferID,
 			OK:         false,
 			Error:      "transfer id is already active",
+			ErrorCode:  "resume_conflict",
 		})
 		return
 	}

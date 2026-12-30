@@ -449,6 +449,38 @@ func (cs *controllerSession) failUploadTaskForGen(taskID string, gen uint64, rea
 	return updated
 }
 
+func (cs *controllerSession) handleDownloadReceiveError(transferID string, err error) (localizedErr string, alreadyHandled bool) {
+	localizedErr = localizeFileTransferError(err)
+	transferID = strings.TrimSpace(transferID)
+	if cs == nil || transferID == "" {
+		return localizedErr, false
+	}
+	fm := cs.ensureFileManager()
+	if fm != nil {
+		fm.mu.Lock()
+		task := fm.tasksByID[transferID]
+		if task != nil && (task.status == "failed" || task.status == "canceled" || task.status == "done") {
+			alreadyHandled = true
+		}
+		fm.mu.Unlock()
+	}
+	if alreadyHandled {
+		return localizedErr, true
+	}
+	if isRecoverableTransferError(err) {
+		cs.failResumableFileTask(transferID, localizedErr)
+	} else {
+		cs.failFileTask(transferID, localizedErr)
+	}
+	// Stop the remote Agent sender in ordered FS channel order so it releases
+	// sendFilesMu and fsDownloadCancels[transferID] before any subsequent Resume.
+	_ = cs.sendFSMessage(filetransfer.FSMessage{
+		Type:       filetransfer.FSMsgCancelTransfer,
+		TransferID: transferID,
+	})
+	return localizedErr, false
+}
+
 func isRecoverableDownloadErrorCode(code string) bool {
 	switch strings.ToLower(strings.TrimSpace(code)) {
 	case "too_many_requests", "resume_conflict", "resume_probe_transient", "insufficient_disk_space":

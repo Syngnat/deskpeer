@@ -586,6 +586,7 @@ var zhHansMessages = map[string]string{
 	"Insufficient disk space for file transfer.":                                             "目标磁盘剩余空间不足，无法完成文件传输。",
 	"Another transfer for this file is already active.":                                      "该文件已有正在进行的传输任务。",
 	"File transfer canceled.":                                                                "文件传输已取消。",
+	"File transfer failed":                                                                   "文件传输失败",
 	"Transfer failed · %s":                                                                   "传输失败 · %s",
 	"Receiving · %s":                                                                         "正在接收 · %s",
 	"Received · %s":                                                                          "已接收 · %s",
