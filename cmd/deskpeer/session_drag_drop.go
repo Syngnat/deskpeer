@@ -161,6 +161,7 @@ func (cs *controllerSession) startUploadPathsToRemote(paths []string, remoteDir 
 			totalBytes: totalBytes,
 			fileCount:  len(fileItems),
 			tone:       badgeAccent,
+			runGen:     1,
 			cancelCh:   make(chan struct{}),
 			items:      fileItems,
 			emptyDirs:  emptyDirs,
@@ -171,6 +172,7 @@ func (cs *controllerSession) startUploadPathsToRemote(paths []string, remoteDir 
 		fm.tasksByID[taskID] = task
 		fm.queueExpanded = true
 		fm.local.selected = make(map[string]bool)
+		gen := task.runGen
 		fm.mu.Unlock()
 		cs.updateSessionUI(func() {})
 
@@ -178,7 +180,7 @@ func (cs *controllerSession) startUploadPathsToRemote(paths []string, remoteDir 
 			go cs.runUploadWorker()
 		})
 		select {
-		case fm.uploadQueue <- taskID:
+		case fm.uploadQueue <- uploadQueueItem{taskID: taskID, gen: gen}:
 		case <-cs.done:
 		}
 	}()

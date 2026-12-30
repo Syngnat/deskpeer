@@ -525,3 +525,93 @@ func TestSweepStaleResumesVirtualClock(t *testing.T) {
 		t.Fatal("active partial should have been preserved")
 	}
 }
+
+func TestProbeResumeWithActiveKeysRejectsInFlightWriteWithoutTouchingPart(t *testing.T) {
+	dir := t.TempDir()
+	srcPath := filepath.Join(t.TempDir(), "active.bin")
+	payload := bytes.Repeat([]byte("ACTIVE-KEY-CONFLICT-0123456789\n"), 4096)
+	if err := os.WriteFile(srcPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fp, size, err := FastFingerprintFile(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := ComputeResumeKey(dir, "active.bin", size, fp)
+	partPath, err := resumePartPath(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaPath, err := resumeMetaPath(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirtyBytes := []byte("in-flight-partial-bytes-do-not-truncate")
+	if err := os.WriteFile(partPath, dirtyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeResumeMetaAtomic(metaPath, ResumeMeta{
+		Version:     resumeMetaVersion,
+		ResumeKey:   key,
+		Name:        "active.bin",
+		Size:        size,
+		Fingerprint: fp,
+		Received:    int64(len(dirtyBytes)),
+		UpdatedAt:   time.Now().Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = ProbeResumeWithActiveKeys(dir, "", "active.bin", size, fp, map[string]struct{}{key: {}})
+	if !errors.Is(err, ErrResumeConflict) {
+		t.Fatalf("ProbeResumeWithActiveKeys err = %v, want ErrResumeConflict", err)
+	}
+	got, rerr := os.ReadFile(partPath)
+	if rerr != nil || !bytes.Equal(got, dirtyBytes) {
+		t.Fatalf("active .part file was modified or removed: err=%v len=%d", rerr, len(got))
+	}
+}
+
+func TestReceiverCancelPropagatesCancelReason(t *testing.T) {
+	dir := t.TempDir()
+	rx, err := NewReceiver(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rx.Close()
+
+	fp := ResumeFingerprintPrefix + strings.Repeat("a", 64)
+	key := ComputeResumeKey(dir, "cut.bin", 128<<10, fp)
+	m := Manifest{
+		ID:          strings.Repeat("1", 32),
+		Name:        "cut.bin",
+		Size:        128 << 10,
+		ResumeKey:   key,
+		Fingerprint: fp,
+	}
+	mf, err := EncodeManifest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rx.Handle(mf); err != nil {
+		t.Fatal(err)
+	}
+	cf, err := EncodeChunk(m.ID, 0, bytes.Repeat([]byte("z"), 4096))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rx.Handle(cf); err != nil {
+		t.Fatal(err)
+	}
+	cancelFrame, err := EncodeCancel(Cancel{ID: m.ID, Reason: CancelReasonDisconnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, err := rx.Handle(cancelFrame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Type != "cancel" || ev.CancelReason != CancelReasonDisconnect {
+		t.Fatalf("cancel event = %+v, want Type=cancel CancelReason=%q", ev, CancelReasonDisconnect)
+	}
+}

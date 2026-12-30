@@ -319,7 +319,20 @@ func resolveResumeLocation(baseDir, relPath, name string) (targetDir, fileName s
 // verified resumable .part/.meta pair matching (name, size, fingerprint).
 // It truncates dirty crash tails to the last valid offset, removes corrupt
 // sidecars, and returns ResumeOffset=0 when no valid partial exists.
+//
+// Verification boundary (resume_v1): resume validates the 64 KiB overlap window
+// ending at ResumeOffset (TailSHA256) plus the resumed suffix RangeSHA256
+// covering [ResumeOffset, Size). Silent on-disk bitrot strictly before
+// (ResumeOffset - 64 KiB) is intentionally outside resume_v1 scope so 64 GiB
+// transfers can resume without re-hashing tens of gigabytes on reconnect.
 func ProbeResume(baseDir, relPath, name string, size int64, fingerprint string) (ResumeProbeResult, error) {
+	return ProbeResumeWithActiveKeys(baseDir, relPath, name, size, fingerprint, nil)
+}
+
+// ProbeResumeWithActiveKeys behaves like ProbeResume, but rejects any computed
+// resume key present in activeKeys with ErrResumeConflict before inspecting,
+// truncating, or deleting the active .part/.meta files.
+func ProbeResumeWithActiveKeys(baseDir, relPath, name string, size int64, fingerprint string, activeKeys map[string]struct{}) (ResumeProbeResult, error) {
 	if size < 0 || size > MaxFileSize {
 		return ResumeProbeResult{}, errors.New("file size is outside the allowed range")
 	}
@@ -332,6 +345,9 @@ func ProbeResume(baseDir, relPath, name string, size int64, fingerprint string) 
 		return ResumeProbeResult{}, err
 	}
 	key := ComputeResumeKey(targetDir, fileName, size, fingerprint)
+	if _, busy := activeKeys[key]; busy {
+		return ResumeProbeResult{}, ErrResumeConflict
+	}
 	if !dirExists || size == 0 {
 		return ResumeProbeResult{ResumeKey: key}, nil
 	}

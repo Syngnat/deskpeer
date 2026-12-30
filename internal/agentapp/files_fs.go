@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -888,14 +889,23 @@ func (s *liveSession) startFSDownload(req filetransfer.FSMessage) {
 		return
 	}
 
+	var releaseWalkOnce sync.Once
+	releaseWalkSlot := func() {
+		releaseWalkOnce.Do(func() {
+			s.releaseFSReadSlot()
+		})
+	}
 	go func() {
-		defer s.releaseFSReadSlot()
-		s.runFSDownload(req, transferID, dc, dlCtx, cleanupHandle)
+		defer releaseWalkSlot()
+		s.runFSDownload(req, transferID, dc, dlCtx, cleanupHandle, releaseWalkSlot)
 	}()
 }
 
-func (s *liveSession) runFSDownload(req filetransfer.FSMessage, transferID string, dc *webrtc.DataChannel, dlCtx context.Context, cleanupHandle func()) {
+func (s *liveSession) runFSDownload(req filetransfer.FSMessage, transferID string, dc *webrtc.DataChannel, dlCtx context.Context, cleanupHandle func(), releaseWalkSlot func()) {
 	defer cleanupHandle()
+	if releaseWalkSlot != nil {
+		defer releaseWalkSlot()
+	}
 
 	var (
 		items      []filetransfer.TransferItem
@@ -923,6 +933,11 @@ func (s *liveSession) runFSDownload(req filetransfer.FSMessage, transferID strin
 		items, totalBytes, cerr = filetransfer.CollectTransferItemsWithLimits(dlCtx, req.Paths, maxFileLimit, maxBatchLimit)
 		return cerr
 	})
+	// Release the fsReadSem slot as soon as directory collection completes so
+	// long-running streaming downloads never starve FSMsgList/FSMsgResumeQuery.
+	if releaseWalkSlot != nil {
+		releaseWalkSlot()
+	}
 	if err != nil {
 		if dlCtx.Err() != nil {
 			return
@@ -1013,16 +1028,19 @@ func (s *liveSession) runFSDownload(req filetransfer.FSMessage, transferID strin
 		opened, sendErr := s.openUserFileSafe(item.LocalPath)
 		if sendErr == nil {
 			displayName := filepath.Base(item.LocalPath)
-			sendOpts := s.prepareDownloadSendOptions(dlCtx, opened, transferID, displayName, item.RelPath)
-			_, sendErr = filetransfer.SendOpenedFileWithOptions(
-				combinedDone,
-				opened,
-				displayName,
-				dc.Send,
-				dc.BufferedAmount,
-				nil,
-				sendOpts,
-			)
+			var sendOpts filetransfer.SendOptions
+			sendOpts, sendErr = s.prepareDownloadSendOptions(dlCtx, opened, transferID, displayName, item.RelPath)
+			if sendErr == nil {
+				_, sendErr = filetransfer.SendOpenedFileWithOptions(
+					combinedDone,
+					opened,
+					displayName,
+					dc.Send,
+					dc.BufferedAmount,
+					nil,
+					sendOpts,
+				)
+			}
 			_ = opened.Close()
 		}
 		if sendErr != nil {

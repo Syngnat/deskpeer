@@ -54,6 +54,7 @@ type fileTransferTask struct {
 	curSent            int64
 	tone               badgeTone
 	resumable          bool
+	runGen             uint64
 	disconnectCanceled atomic.Bool
 	cancelCh           chan struct{}
 	cancelOnce         sync.Once
@@ -83,6 +84,11 @@ type fileManagerModal struct {
 	pendingReq  string
 }
 
+type uploadQueueItem struct {
+	taskID string
+	gen    uint64
+}
+
 type sessionFileManager struct {
 	mu                   sync.Mutex
 	standalone           atomic.Bool
@@ -104,7 +110,7 @@ type sessionFileManager struct {
 	remoteCaps           []string
 	resumeWaiters        map[string]chan filetransfer.FSMessage
 	lastDownloadUIAt     atomic.Int64
-	uploadQueue          chan string
+	uploadQueue          chan uploadQueueItem
 	uploadWorkerOnce     sync.Once
 	modal                fileManagerModal
 	fsSendMu             sync.Mutex
@@ -124,7 +130,7 @@ func newSessionFileManager(standalone bool) *sessionFileManager {
 		tasksByID:            make(map[string]*fileTransferTask),
 		approvedDownloadDirs: make(map[string]string),
 		internalMkdirReqs:    make(map[string]struct{}),
-		uploadQueue:          make(chan string, 64),
+		uploadQueue:          make(chan uploadQueueItem, 64),
 	}
 	if standalone {
 		fm.standalone.Store(true)

@@ -2,6 +2,8 @@ package agentapp
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -12,6 +14,8 @@ import (
 )
 
 const fsResumeQueryTimeout = 5 * time.Second
+
+var errResumeProbeTransient = errors.New("resume probe did not complete")
 
 func (s *liveSession) setFSRemoteCaps(caps []string) {
 	if s == nil {
@@ -81,16 +85,21 @@ func (s *liveSession) handleFSResumeQuery(req filetransfer.FSMessage) {
 		}
 		s.fileMu.Unlock()
 		filetransfer.SweepStaleResumes(baseDir, time.Now(), filetransfer.ResumeTTL, activeKeys)
-		res, rerr = filetransfer.ProbeResume(baseDir, req.RelPath, req.Name, req.FileSize, req.Fingerprint)
+		res, rerr = filetransfer.ProbeResumeWithActiveKeys(baseDir, req.RelPath, req.Name, req.FileSize, req.Fingerprint, activeKeys)
 		return rerr
 	})
 	if err != nil {
+		errCode := ""
+		if errors.Is(err, filetransfer.ErrResumeConflict) {
+			errCode = "resume_conflict"
+		}
 		_ = s.sendFSMessage(filetransfer.FSMessage{
 			Type:       filetransfer.FSMsgResumeAck,
 			RequestID:  req.RequestID,
 			TransferID: req.TransferID,
 			OK:         false,
 			Error:      err.Error(),
+			ErrorCode:  errCode,
 		})
 		return
 	}
@@ -123,9 +132,9 @@ func (s *liveSession) handleFSResumeAck(msg filetransfer.FSMessage) {
 	}
 }
 
-func (s *liveSession) queryResumeFromController(ctx context.Context, transferID, name, relPath string, size int64, fingerprint string) (filetransfer.ResumeProbeResult, bool) {
+func (s *liveSession) queryResumeFromController(ctx context.Context, transferID, name, relPath string, size int64, fingerprint string) (filetransfer.ResumeProbeResult, error) {
 	if s == nil || !s.peerHasFSCap(filetransfer.FSCapResumeV1) {
-		return filetransfer.ResumeProbeResult{}, false
+		return filetransfer.ResumeProbeResult{}, nil
 	}
 	reqID := protocol.NewID()
 	ch := make(chan filetransfer.FSMessage, 1)
@@ -152,34 +161,47 @@ func (s *liveSession) queryResumeFromController(ctx context.Context, transferID,
 		Fingerprint: fingerprint,
 	}); err != nil {
 		cleanup()
-		return filetransfer.ResumeProbeResult{}, false
+		return filetransfer.ResumeProbeResult{}, fmt.Errorf("%w: %v", errResumeProbeTransient, err)
 	}
 
 	timer := time.NewTimer(fsResumeQueryTimeout)
 	defer timer.Stop()
 	select {
 	case ack, ok := <-ch:
-		if !ok || !ack.OK || !filetransfer.IsValidResumeKey(ack.ResumeKey) {
-			return filetransfer.ResumeProbeResult{}, false
+		if !ok {
+			return filetransfer.ResumeProbeResult{}, errResumeProbeTransient
+		}
+		if !ack.OK {
+			if strings.EqualFold(strings.TrimSpace(ack.ErrorCode), "resume_conflict") {
+				return filetransfer.ResumeProbeResult{}, filetransfer.ErrResumeConflict
+			}
+			msg := strings.TrimSpace(ack.Error)
+			if msg == "" {
+				msg = ack.ErrorCode
+			}
+			return filetransfer.ResumeProbeResult{}, fmt.Errorf("%w: %s", errResumeProbeTransient, msg)
+		}
+		if !filetransfer.IsValidResumeKey(ack.ResumeKey) {
+			return filetransfer.ResumeProbeResult{}, fmt.Errorf("%w: invalid resume key", errResumeProbeTransient)
 		}
 		return filetransfer.ResumeProbeResult{
 			ResumeKey:    ack.ResumeKey,
 			ResumeOffset: ack.ResumeOffset,
 			TailSHA256:   ack.TailSHA256,
-		}, true
+		}, nil
 	case <-ctx.Done():
 		cleanup()
-		return filetransfer.ResumeProbeResult{}, false
+		return filetransfer.ResumeProbeResult{}, ctx.Err()
 	case <-s.done:
 		cleanup()
-		return filetransfer.ResumeProbeResult{}, false
+		return filetransfer.ResumeProbeResult{}, errResumeProbeTransient
 	case <-timer.C:
 		cleanup()
-		return filetransfer.ResumeProbeResult{}, false
+		return filetransfer.ResumeProbeResult{}, fmt.Errorf("%w: timeout", errResumeProbeTransient)
 	}
 }
 
-func (s *liveSession) prepareDownloadSendOptions(ctx context.Context, opened *os.File, transferID, displayName, relPath string) filetransfer.SendOptions {
+func (s *liveSession) prepareDownloadSendOptions(ctx context.Context, opened *os.File, transferID, displayName, relPath string) (filetransfer.SendOptions, error) {
 	opts := filetransfer.SendOptions{
 		RelPath:    relPath,
 		TransferID: transferID,
@@ -202,24 +224,24 @@ func (s *liveSession) prepareDownloadSendOptions(ctx context.Context, opened *os
 		opts.MaxFileSize = filetransfer.LegacyMaxFileSize
 	}
 	if !s.peerHasFSCap(filetransfer.FSCapStreamingSHA256) || opened == nil {
-		return opts
+		return opts, nil
 	}
 	info, err := opened.Stat()
 	if err != nil {
-		return opts
+		return opts, nil
 	}
 	opts.StreamingSHA256 = true
 	fp, fpErr := filetransfer.FastFingerprint(opened, info.Size())
 	if fpErr != nil {
-		return opts
+		return opts, nil
 	}
 	opts.Fingerprint = fp
 	if info.Size() == 0 || !s.peerHasFSCap(filetransfer.FSCapResumeV1) {
-		return opts
+		return opts, nil
 	}
-	probe, ok := s.queryResumeFromController(ctx, transferID, displayName, relPath, info.Size(), fp)
-	if !ok {
-		return opts
+	probe, probeErr := s.queryResumeFromController(ctx, transferID, displayName, relPath, info.Size(), fp)
+	if probeErr != nil {
+		return opts, probeErr
 	}
 	opts.ResumeKey = probe.ResumeKey
 	if probe.ResumeOffset > 0 && probe.ResumeOffset < info.Size() && probe.TailSHA256 != "" {
@@ -227,5 +249,5 @@ func (s *liveSession) prepareDownloadSendOptions(ctx context.Context, opened *os
 			opts.ResumeOffset = probe.ResumeOffset
 		}
 	}
-	return opts
+	return opts, nil
 }

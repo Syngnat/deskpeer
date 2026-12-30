@@ -370,3 +370,156 @@ func TestAgentFSResumeEndToEndUploadAndDownload(t *testing.T) {
 		t.Fatal("timed out waiting for resumed download completion")
 	}
 }
+
+func TestFSDownloadReleasesFSReadSemBeforeStreamingSoResumeQueryIsNotStarved(t *testing.T) {
+	remoteDir := t.TempDir()
+	t.Setenv("DESKPEER_DOWNLOAD_DIR", remoteDir)
+	t.Setenv("DESKPEER_DEVICE_NAME", "SemTestHost")
+
+	dlFile := filepath.Join(remoteDir, "large.bin")
+	if err := os.WriteFile(dlFile, bytes.Repeat([]byte("S"), 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fp, size, err := filetransfer.FastFingerprintFile(dlFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pcCtrl, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcCtrl.Close()
+	pcAgent, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcAgent.Close()
+
+	ls := &liveSession{
+		agent:       &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		id:          "sess-fs-sem",
+		filesOnly:   true,
+		headless:    true,
+		permissions: protocol.FilesOnlyPermissions(),
+		done:        make(chan struct{}),
+		fsReadSem:   make(chan struct{}, fsMaxConcurrentReadReqs),
+	}
+	defer close(ls.done)
+
+	ackCh := make(chan filetransfer.FSMessage, 32)
+	ordered := true
+	ctrlFS, err := pcCtrl.CreateDataChannel(protocol.DataChannelFS, &webrtc.DataChannelInit{Ordered: &ordered})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrlFiles, err := pcCtrl.CreateDataChannel(protocol.DataChannelFiles, &webrtc.DataChannelInit{Ordered: &ordered})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrlFSReady := make(chan struct{})
+	ctrlFilesReady := make(chan struct{})
+	ctrlFS.OnOpen(func() { close(ctrlFSReady) })
+	ctrlFiles.OnOpen(func() { close(ctrlFilesReady) })
+	ctrlFS.OnMessage(func(m webrtc.DataChannelMessage) {
+		if msg, err := filetransfer.DecodeFSMessage(m.Data); err == nil {
+			ackCh <- msg
+		}
+	})
+	pcAgent.OnDataChannel(func(dc *webrtc.DataChannel) {
+		ls.attachDataChannel(dc)
+	})
+
+	pcCtrl.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c != nil {
+			_ = pcAgent.AddICECandidate(c.ToJSON())
+		}
+	})
+	pcAgent.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c != nil {
+			_ = pcCtrl.AddICECandidate(c.ToJSON())
+		}
+	})
+	offer, err := pcCtrl.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pcCtrl.SetLocalDescription(offer)
+	_ = pcAgent.SetRemoteDescription(offer)
+	answer, err := pcAgent.CreateAnswer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pcAgent.SetLocalDescription(answer)
+	_ = pcCtrl.SetRemoteDescription(answer)
+
+	select {
+	case <-ctrlFSReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fs channel timeout")
+	}
+	select {
+	case <-ctrlFilesReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("files channel timeout")
+	}
+
+	// Block sendFilesMu so 4 concurrent download goroutines stay parked waiting to stream.
+	ls.sendFilesMu.Lock()
+	defer ls.sendFilesMu.Unlock()
+
+	for i := 0; i < fsMaxConcurrentReadReqs; i++ {
+		raw, _ := filetransfer.EncodeFSMessage(filetransfer.FSMessage{
+			Type:       filetransfer.FSMsgDownload,
+			RequestID:  protocol.NewID(),
+			TransferID: protocol.NewID(),
+			Paths:      []string{dlFile},
+		})
+		if err := ctrlFS.Send(raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Wait for all 4 download_acks (meaning all 4 downloads finished directory walk and are blocked on sendFilesMu).
+	dlAcks := 0
+	deadline := time.After(5 * time.Second)
+	for dlAcks < fsMaxConcurrentReadReqs {
+		select {
+		case msg := <-ackCh:
+			if msg.Type == filetransfer.FSMsgDownloadAck && msg.OK {
+				dlAcks++
+			}
+		case <-deadline:
+			t.Fatalf("only received %d/%d download_acks", dlAcks, fsMaxConcurrentReadReqs)
+		}
+	}
+
+	// Now send FSMsgResumeQuery while all 4 downloads are blocked in streaming phase.
+	// fsReadSem must NOT be starved (must succeed with OK=true, never too_many_requests).
+	reqID := protocol.NewID()
+	rqRaw, _ := filetransfer.EncodeFSMessage(filetransfer.FSMessage{
+		Type:        filetransfer.FSMsgResumeQuery,
+		RequestID:   reqID,
+		TransferID:  "up-sem-1",
+		Name:        "large.bin",
+		DestDir:     remoteDir,
+		FileSize:    size,
+		Fingerprint: fp,
+	})
+	if err := ctrlFS.Send(rqRaw); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case msg := <-ackCh:
+			if msg.Type == filetransfer.FSMsgResumeAck && msg.RequestID == reqID {
+				if !msg.OK {
+					t.Fatalf("FSMsgResumeQuery starved while 4 downloads blocked: error_code=%q err=%q", msg.ErrorCode, msg.Error)
+				}
+				return
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for FSMsgResumeAck")
+		}
+	}
+}

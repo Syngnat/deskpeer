@@ -79,6 +79,7 @@ func (cs *controllerSession) handleFilesChannelClosed() {
 		fm.failAllResumeWaitersLocked()
 		for _, t := range fm.tasks {
 			if t.status == "active" || t.status == "queued" {
+				t.runGen++
 				t.status = "failed"
 				t.tone = badgeDanger
 				t.detail = tr("File transfer channel disconnected")
@@ -110,6 +111,7 @@ func (cs *controllerSession) handleFilesPermissionRevoked() {
 	for _, t := range fm.tasks {
 		t.resumable = false
 		if t.status == "active" || t.status == "queued" {
+			t.runGen++
 			t.status = "canceled"
 			t.tone = badgeNeutral
 			t.detail = tr("File transfer is disabled on the remote device.")
@@ -139,6 +141,7 @@ func (cs *controllerSession) cancelFileTask(id string) {
 		return
 	}
 	dir := task.direction
+	task.runGen++
 	task.status = "canceled"
 	task.resumable = false
 	task.detail = tr("Canceled")
@@ -206,22 +209,29 @@ func (cs *controllerSession) runUploadWorker() {
 		select {
 		case <-cs.done:
 			return
-		case taskID := <-fm.uploadQueue:
-			cs.executeUploadTask(taskID)
+		case qItem := <-fm.uploadQueue:
+			cs.executeUploadTask(qItem)
 		}
 	}
 }
 
-func (cs *controllerSession) executeUploadTask(taskID string) {
+func (cs *controllerSession) executeUploadTask(qItem uploadQueueItem) {
+	taskID := qItem.taskID
 	fm := cs.ensureFileManager()
 	if fm == nil {
 		return
 	}
 	fm.mu.Lock()
 	task := fm.tasksByID[taskID]
-	if task == nil || task.status == "canceled" {
+	if task == nil || task.status != "queued" || task.runGen != qItem.gen || task.cancelCh == nil {
 		fm.mu.Unlock()
 		return
+	}
+	select {
+	case <-task.cancelCh:
+		fm.mu.Unlock()
+		return
+	default:
 	}
 	task.status = "active"
 	task.detail = tr("Preparing upload…")
@@ -335,7 +345,23 @@ func (cs *controllerSession) executeUploadTask(taskID string) {
 			cs.failResumableFileTask(taskID, tr("File transfer channel disconnected"))
 			return
 		}
-		sendOpts := cs.prepareUploadSendOptions(combinedDone, task, item, destDir)
+		sendOpts, probeErr := cs.prepareUploadSendOptions(combinedDone, task, item, destDir)
+		if probeErr != nil {
+			if !task.disconnectCanceled.Load() {
+				select {
+				case <-cancelCh:
+					return
+				default:
+				}
+			}
+			msg := localizeFileTransferError(probeErr)
+			if isRecoverableTransferError(probeErr) {
+				cs.failResumableFileTask(taskID, msg)
+			} else {
+				cs.failFileTask(taskID, msg)
+			}
+			return
+		}
 		_, err := filetransfer.SendFileWithOptions(
 			combinedDone,
 			item.LocalPath,
@@ -608,7 +634,7 @@ func (cs *controllerSession) updateDownloadTaskFromEvent(ev filetransfer.Event) 
 			task.detail = formatTransferProgress(task.sentBytes, task.totalBytes)
 		}
 	case "cancel":
-		if !cs.filesReadyAtomic.Load() {
+		if ev.CancelReason == filetransfer.CancelReasonDisconnect || !cs.filesReadyAtomic.Load() {
 			task.status = "failed"
 			task.tone = badgeDanger
 			task.detail = tr("File transfer channel disconnected")

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,8 @@ import (
 )
 
 const controllerResumeQueryTimeout = 5 * time.Second
+
+var errControllerResumeProbeTransient = errors.New("resume probe did not complete")
 
 func (t *fileTransferTask) markDisconnectCancel() {
 	if t == nil {
@@ -105,14 +108,19 @@ func (cs *controllerSession) handleFSResumeQuery(req filetransfer.FSMessage) {
 	cs.fileMu.Unlock()
 	filetransfer.SweepStaleResumes(localDir, time.Now(), filetransfer.ResumeTTL, activeKeys)
 
-	res, err := filetransfer.ProbeResume(localDir, req.RelPath, req.Name, req.FileSize, req.Fingerprint)
+	res, err := filetransfer.ProbeResumeWithActiveKeys(localDir, req.RelPath, req.Name, req.FileSize, req.Fingerprint, activeKeys)
 	if err != nil {
+		errCode := ""
+		if errors.Is(err, filetransfer.ErrResumeConflict) {
+			errCode = "resume_conflict"
+		}
 		_ = cs.sendFSMessage(filetransfer.FSMessage{
 			Type:       filetransfer.FSMsgResumeAck,
 			RequestID:  req.RequestID,
 			TransferID: req.TransferID,
 			OK:         false,
 			Error:      err.Error(),
+			ErrorCode:  errCode,
 		})
 		return
 	}
@@ -146,10 +154,13 @@ func (cs *controllerSession) handleFSResumeAck(msg filetransfer.FSMessage) {
 	}
 }
 
-func (cs *controllerSession) queryResumeFromAgent(ctxDone <-chan struct{}, transferID, destDir, relPath, name string, size int64, fingerprint string) (filetransfer.ResumeProbeResult, bool) {
+func (cs *controllerSession) queryResumeFromAgent(ctxDone <-chan struct{}, transferID, destDir, relPath, name string, size int64, fingerprint string) (filetransfer.ResumeProbeResult, error) {
 	fm := cs.ensureFileManager()
-	if fm == nil || !fm.fsReady.Load() || !cs.peerHasFSCap(filetransfer.FSCapResumeV1) {
-		return filetransfer.ResumeProbeResult{}, false
+	if fm == nil || !cs.peerHasFSCap(filetransfer.FSCapResumeV1) {
+		return filetransfer.ResumeProbeResult{}, nil
+	}
+	if !fm.fsReady.Load() {
+		return filetransfer.ResumeProbeResult{}, errControllerResumeProbeTransient
 	}
 	reqID := protocol.NewID()
 	ch := make(chan filetransfer.FSMessage, 1)
@@ -177,34 +188,47 @@ func (cs *controllerSession) queryResumeFromAgent(ctxDone <-chan struct{}, trans
 		Fingerprint: fingerprint,
 	}); err != nil {
 		cleanup()
-		return filetransfer.ResumeProbeResult{}, false
+		return filetransfer.ResumeProbeResult{}, fmt.Errorf("%w: %v", errControllerResumeProbeTransient, err)
 	}
 
 	timer := time.NewTimer(controllerResumeQueryTimeout)
 	defer timer.Stop()
 	select {
 	case ack, ok := <-ch:
-		if !ok || !ack.OK || !filetransfer.IsValidResumeKey(ack.ResumeKey) {
-			return filetransfer.ResumeProbeResult{}, false
+		if !ok {
+			return filetransfer.ResumeProbeResult{}, errControllerResumeProbeTransient
+		}
+		if !ack.OK {
+			if strings.EqualFold(strings.TrimSpace(ack.ErrorCode), "resume_conflict") {
+				return filetransfer.ResumeProbeResult{}, filetransfer.ErrResumeConflict
+			}
+			msg := strings.TrimSpace(ack.Error)
+			if msg == "" {
+				msg = ack.ErrorCode
+			}
+			return filetransfer.ResumeProbeResult{}, fmt.Errorf("%w: %s", errControllerResumeProbeTransient, msg)
+		}
+		if !filetransfer.IsValidResumeKey(ack.ResumeKey) {
+			return filetransfer.ResumeProbeResult{}, fmt.Errorf("%w: invalid resume key", errControllerResumeProbeTransient)
 		}
 		return filetransfer.ResumeProbeResult{
 			ResumeKey:    ack.ResumeKey,
 			ResumeOffset: ack.ResumeOffset,
 			TailSHA256:   ack.TailSHA256,
-		}, true
+		}, nil
 	case <-ctxDone:
 		cleanup()
-		return filetransfer.ResumeProbeResult{}, false
+		return filetransfer.ResumeProbeResult{}, errControllerResumeProbeTransient
 	case <-cs.done:
 		cleanup()
-		return filetransfer.ResumeProbeResult{}, false
+		return filetransfer.ResumeProbeResult{}, errControllerResumeProbeTransient
 	case <-timer.C:
 		cleanup()
-		return filetransfer.ResumeProbeResult{}, false
+		return filetransfer.ResumeProbeResult{}, fmt.Errorf("%w: timeout", errControllerResumeProbeTransient)
 	}
 }
 
-func (cs *controllerSession) prepareUploadSendOptions(ctxDone <-chan struct{}, task *fileTransferTask, item filetransfer.TransferItem, destDir string) filetransfer.SendOptions {
+func (cs *controllerSession) prepareUploadSendOptions(ctxDone <-chan struct{}, task *fileTransferTask, item filetransfer.TransferItem, destDir string) (filetransfer.SendOptions, error) {
 	opts := filetransfer.SendOptions{
 		DestDir:    destDir,
 		RelPath:    item.RelPath,
@@ -228,29 +252,29 @@ func (cs *controllerSession) prepareUploadSendOptions(ctxDone <-chan struct{}, t
 		opts.MaxFileSize = filetransfer.LegacyMaxFileSize
 	}
 	if !cs.peerHasFSCap(filetransfer.FSCapStreamingSHA256) {
-		return opts
+		return opts, nil
 	}
 	f, err := os.Open(item.LocalPath)
 	if err != nil {
-		return opts
+		return opts, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return opts
+		return opts, err
 	}
 	opts.StreamingSHA256 = true
 	fp, fpErr := filetransfer.FastFingerprint(f, info.Size())
 	if fpErr != nil {
-		return opts
+		return opts, fpErr
 	}
 	opts.Fingerprint = fp
 	if info.Size() == 0 || !cs.peerHasFSCap(filetransfer.FSCapResumeV1) {
-		return opts
+		return opts, nil
 	}
-	probe, ok := cs.queryResumeFromAgent(ctxDone, task.id, destDir, item.RelPath, filepath.Base(item.LocalPath), info.Size(), fp)
-	if !ok {
-		return opts
+	probe, probeErr := cs.queryResumeFromAgent(ctxDone, task.id, destDir, item.RelPath, filepath.Base(item.LocalPath), info.Size(), fp)
+	if probeErr != nil {
+		return opts, probeErr
 	}
 	opts.ResumeKey = probe.ResumeKey
 	if probe.ResumeOffset > 0 && probe.ResumeOffset < info.Size() && probe.TailSHA256 != "" {
@@ -258,7 +282,7 @@ func (cs *controllerSession) prepareUploadSendOptions(ctxDone <-chan struct{}, t
 			opts.ResumeOffset = probe.ResumeOffset
 		}
 	}
-	return opts
+	return opts, nil
 }
 
 func (cs *controllerSession) resumeFileTask(id string) bool {
@@ -287,6 +311,8 @@ func (cs *controllerSession) resumeFileTask(id string) bool {
 			return false
 		}
 		task.resetForResume()
+		task.runGen++
+		gen := task.runGen
 		task.status = "queued"
 		task.tone = badgeAccent
 		task.detail = tr("Resuming…")
@@ -299,7 +325,7 @@ func (cs *controllerSession) resumeFileTask(id string) bool {
 		})
 		go func() {
 			select {
-			case fm.uploadQueue <- id:
+			case fm.uploadQueue <- uploadQueueItem{taskID: id, gen: gen}:
 			case <-cs.done:
 			}
 		}()
@@ -393,8 +419,25 @@ func isRecoverableTransferError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, filetransfer.ErrInsufficientDiskSpace) || errors.Is(err, filetransfer.ErrResumeConflict) {
+	if errors.Is(err, filetransfer.ErrFileRejectedOrCanceled) ||
+		errors.Is(err, filetransfer.ErrClipboardFilesDisabled) ||
+		errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, errors.ErrUnsupported) {
+		return false
+	}
+	if errors.Is(err, filetransfer.ErrInsufficientDiskSpace) ||
+		errors.Is(err, filetransfer.ErrResumeConflict) ||
+		errors.Is(err, errControllerResumeProbeTransient) {
 		return true
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "exceeds") ||
+		strings.Contains(lower, "invalid file") ||
+		strings.Contains(lower, "outside") ||
+		strings.Contains(lower, "path traversal") ||
+		strings.Contains(lower, "symlink") {
+		return false
 	}
 	return true
 }

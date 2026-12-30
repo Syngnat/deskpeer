@@ -427,3 +427,186 @@ func TestDualPaneFileManagerResumeButtons12TAndN4(t *testing.T) {
 		})
 	}
 }
+
+func TestQueuedUploadDisconnectDoesNotStickActiveAndPreservesResumable(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	srcDir := t.TempDir()
+	srcFile := filepath.Join(srcDir, "queued.bin")
+	if err := os.WriteFile(srcFile, []byte("queued-upload-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cs := &controllerSession{
+		id:   "sess-queued-disc",
+		done: make(chan struct{}),
+	}
+	defer close(cs.done)
+	fm := cs.ensureFileManager()
+
+	task := &fileTransferTask{
+		id:         "up-queued-1",
+		direction:  "upload",
+		name:       "queued.bin",
+		status:     "queued",
+		runGen:     1,
+		cancelCh:   make(chan struct{}),
+		items:      []filetransfer.TransferItem{{LocalPath: srcFile, RelPath: "queued.bin", Size: 18}},
+		destDir:    "/remote/downloads",
+		totalBytes: 18,
+		fileCount:  1,
+	}
+	fm.mu.Lock()
+	fm.tasks = []*fileTransferTask{task}
+	fm.tasksByID[task.id] = task
+	fm.mu.Unlock()
+
+	// Disconnect while still queued -> task becomes failed + resumable and bumps runGen.
+	cs.handleFilesChannelClosed()
+
+	// Stale queue entry with old generation popped by upload worker must be ignored,
+	// never transitioning the failed task back to stuck "active".
+	cs.executeUploadTask(uploadQueueItem{taskID: task.id, gen: 1})
+
+	fm.mu.Lock()
+	status := task.status
+	resumable := task.resumable
+	fm.mu.Unlock()
+	if status != "failed" || !resumable {
+		t.Fatalf("after stale queue pop: status=%q resumable=%v, want failed/true", status, resumable)
+	}
+}
+
+func TestUploadResumeProbeTransientFailureNeverDowngradesToTruncate(t *testing.T) {
+	srcDir := t.TempDir()
+	srcFile := filepath.Join(srcDir, "probe.bin")
+	if err := os.WriteFile(srcFile, bytes.Repeat([]byte("P"), 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pcCtrl, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcCtrl.Close()
+	pcAgent, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcAgent.Close()
+
+	cs := &controllerSession{
+		id:          "sess-probe-transient",
+		done:        make(chan struct{}),
+		permissions: protocol.FilesOnlyPermissions(),
+	}
+	defer close(cs.done)
+	cs.filesReadyAtomic.Store(true)
+	fm := cs.ensureFileManager()
+	fm.mu.Lock()
+	fm.remoteCaps = filetransfer.DefaultFSCapabilities()
+	fm.mu.Unlock()
+
+	fsOpen := make(chan struct{})
+	ctrlFS, err := pcCtrl.CreateDataChannel(protocol.DataChannelFS, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrlFS.OnOpen(func() {
+		cs.channels.FS = ctrlFS
+		fm.fsReady.Store(true)
+		close(fsOpen)
+	})
+	ctrlFS.OnMessage(func(m webrtc.DataChannelMessage) {
+		if msg, derr := filetransfer.DecodeFSMessage(m.Data); derr == nil && msg.Type == filetransfer.FSMsgResumeAck {
+			cs.handleFSResumeAck(msg)
+		}
+	})
+	pcAgent.OnDataChannel(func(dc *webrtc.DataChannel) {
+		dc.OnMessage(func(m webrtc.DataChannelMessage) {
+			if msg, derr := filetransfer.DecodeFSMessage(m.Data); derr == nil && msg.Type == filetransfer.FSMsgResumeQuery {
+				raw, _ := filetransfer.EncodeFSMessage(filetransfer.FSMessage{
+					Type:       filetransfer.FSMsgResumeAck,
+					RequestID:  msg.RequestID,
+					TransferID: msg.TransferID,
+					OK:         false,
+					Error:      "too many concurrent file requests",
+					ErrorCode:  "too_many_requests",
+				})
+				_ = dc.Send(raw)
+			}
+		})
+	})
+
+	offer, err := pcCtrl.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pcCtrl.SetLocalDescription(offer)
+	<-webrtc.GatheringCompletePromise(pcCtrl)
+	_ = pcAgent.SetRemoteDescription(*pcCtrl.LocalDescription())
+	answer, err := pcAgent.CreateAnswer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pcAgent.SetLocalDescription(answer)
+	<-webrtc.GatheringCompletePromise(pcAgent)
+	_ = pcCtrl.SetRemoteDescription(*pcAgent.LocalDescription())
+	select {
+	case <-fsOpen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fs channel open timeout")
+	}
+
+	task := &fileTransferTask{id: "up-probe-1", direction: "upload", cancelCh: make(chan struct{})}
+	item := filetransfer.TransferItem{LocalPath: srcFile, RelPath: "probe.bin", Size: 4096}
+	_, err = cs.prepareUploadSendOptions(cs.done, task, item, "/remote")
+	if err == nil {
+		t.Fatal("expected prepareUploadSendOptions to return error on transient too_many_requests ack instead of silently downgrading to Offset=0")
+	}
+	if !isRecoverableTransferError(err) {
+		t.Fatalf("expected transient probe error to be recoverable, got %v", err)
+	}
+}
+
+func TestDownloadCancelDisconnectReasonMarksResumableEvenWhileFilesReady(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	cs := &controllerSession{
+		id:   "sess-dl-cancel-reason",
+		done: make(chan struct{}),
+	}
+	defer close(cs.done)
+	// Simulate fs closing/disconnect cancel arriving while filesReadyAtomic is still true.
+	cs.filesReadyAtomic.Store(true)
+	fm := cs.ensureFileManager()
+	task := &fileTransferTask{
+		id:          "dl-reason-1",
+		direction:   "download",
+		name:        "video.mp4",
+		status:      "active",
+		remotePaths: []string{"/remote/video.mp4"},
+		destDir:     t.TempDir(),
+		cancelCh:    make(chan struct{}),
+	}
+	fm.mu.Lock()
+	fm.tasks = []*fileTransferTask{task}
+	fm.tasksByID[task.id] = task
+	fm.mu.Unlock()
+
+	cs.updateDownloadTaskFromEvent(filetransfer.Event{
+		Type:         "cancel",
+		CancelReason: filetransfer.CancelReasonDisconnect,
+		Manifest:     filetransfer.Manifest{TransferID: task.id, Name: "video.mp4"},
+	})
+
+	fm.mu.Lock()
+	status := task.status
+	resumable := task.resumable
+	fm.mu.Unlock()
+	if status != "failed" || !resumable {
+		t.Fatalf("disconnect cancel while filesReady=true: status=%q resumable=%v, want failed/true", status, resumable)
+	}
+	if isRecoverableTransferError(os.ErrNotExist) || isRecoverableTransferError(filetransfer.ErrFileRejectedOrCanceled) {
+		t.Fatal("permanent transfer errors must not be marked recoverable")
+	}
+	if !isRecoverableTransferError(filetransfer.ErrInsufficientDiskSpace) || !isRecoverableTransferError(filetransfer.ErrResumeConflict) {
+		t.Fatal("transient disk/conflict errors must remain recoverable")
+	}
+}

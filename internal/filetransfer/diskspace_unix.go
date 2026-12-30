@@ -23,6 +23,9 @@ func AvailableDiskSpace(dir string) (int64, error) {
 	if stat.Bsize <= 0 {
 		return 0, errors.New("invalid filesystem block size")
 	}
+	if stat.Bavail <= 0 {
+		return 0, nil
+	}
 	bavail := uint64(stat.Bavail)
 	bsize := uint64(stat.Bsize)
 	if bavail > uint64(math.MaxInt64)/bsize {
