@@ -136,7 +136,13 @@ func SummarizeToolsHeader(tools []AgentToolCardState, tr func(string) string) st
 	}
 	if running > 0 {
 		last := visible[len(visible)-1]
-		if clean := CleanAgentToolSummary(last.Summary); clean != "" {
+		for i := len(visible) - 1; i >= 0; i-- {
+			if visible[i].Status == "running" {
+				last = visible[i]
+				break
+			}
+		}
+		if clean := UnwrapAgentShellCommand(CleanAgentToolSummary(last.Summary)); clean != "" {
 			return fmt.Sprintf("%s · %s", fmt.Sprintf(tr("%d actions"), len(visible)), clean)
 		}
 		return fmt.Sprintf(tr("Running %s (%d actions)"), last.Name, len(visible))
@@ -177,7 +183,7 @@ func FormatAgentToolActivityHeader(tc AgentToolCardState, tr func(string) string
 	lower := strings.ToLower(name)
 	summary := CleanAgentToolSummary(tc.Summary)
 	switch lower {
-	case "read", "read_file", "view_file", "view_file_outline", "view_code_item", "open_file":
+	case "read", "read_file", "view_file", "view_file_outline", "view_code_item", "open_file", "imageview":
 		if summary != "" {
 			if short := ShortPathLabel(summary); short != "" {
 				return tr("Analyzed"), short
@@ -185,23 +191,27 @@ func FormatAgentToolActivityHeader(tc AgentToolCardState, tr func(string) string
 			return tr("Analyzed"), summary
 		}
 	case "edit", "edit_file", "write", "write_file", "replace_file_content", "multi_replace_file_content",
-		"multiedit", "notebookedit", "file_change", "apply_patch", "str_replace_editor":
+		"multiedit", "notebookedit", "file_change", "filechange", "apply_patch", "str_replace_editor":
 		if summary != "" {
-			if short := ShortPathLabel(summary); short != "" {
-				return tr("Edited"), short
+			if !strings.Contains(summary, ",") {
+				if short := ShortPathLabel(summary); short != "" {
+					return tr("Edited"), short
+				}
 			}
 			return tr("Edited"), summary
 		}
 	case "bash", "shell", "run_command", "exec", "execute",
-		"command_execution", "exec_command", "shell_command", "local_shell":
-		if summary != "" {
-			return tr("Ran"), summary
+		"command_execution", "commandexecution", "exec_command", "shell_command", "local_shell":
+		if unwrapped := UnwrapAgentShellCommand(summary); unwrapped != "" {
+			return tr("Ran"), unwrapped
 		}
 	case "grep", "grep_search", "search", "find_by_name", "glob", "list_dir",
-		"ls", "list_files", "web_search", "websearch", "webfetch", "fetch":
+		"ls", "list_files", "listfiles", "web_search", "websearch", "webfetch", "fetch":
 		if summary != "" {
 			return tr("Searched"), summary
 		}
+	case "contextcompaction", "context_compaction":
+		return tr("Compacted"), summary
 	}
 	return name, summary
 }

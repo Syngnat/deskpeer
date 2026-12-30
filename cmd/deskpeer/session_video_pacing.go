@@ -57,14 +57,23 @@ func (p *videoPlayoutPacer) push(frame *decodedVideoFrame) (dropped *decodedVide
 }
 
 func (p *videoPlayoutPacer) nextAction(now time.Time, targetFPS int, hasPending bool) (ready bool, wait time.Duration) {
+	return p.nextActionForMode(now, targetFPS, hasPending, false)
+}
+
+// nextActionForMode schedules frame presentation. On MyGo's VSync fallback
+// (directDisplay == false), videoPresent.pending holds the previous frame
+// until VSync Draw, so depth 1 with !hasPending presents immediately. On
+// Direct Display (d3d11-dxgi / metal), tryPresentNativeFastPath calls
+// non-blocking Present(0, 0) in ~0.2 ms with hasPending always false: without
+// a depth-1 pace floor, network/encode jitter or post-NACK bursts on high-Hz
+// monitors (e.g. 60 fps stream on 240 Hz display) overwrite earlier frames in
+// <1 ms and render with uneven refresh cadence. Holding burst arrivals to
+// videoPlayoutBurstPacePct (75%: 12.5 ms @ 60 fps, 6.25 ms @ 120 fps) while
+// keeping idle wakeups and on-time frames at 0 delay eliminates sub-millisecond
+// clobbering without adding latency during normal flow.
+func (p *videoPlayoutPacer) nextActionForMode(now time.Time, targetFPS int, hasPending, directDisplay bool) (ready bool, wait time.Duration) {
 	if p.count == 0 {
 		return false, 0
-	}
-	// Never add artificial pacing delay when there is only a single newest frame
-	// and nothing waiting in videoPresent.pending; VSync Draw consumes cleanly at
-	// 1 frame per refresh.
-	if p.count == 1 && !hasPending {
-		return true, 0
 	}
 	// When videoPresent.pending holds an unconsumed frame and only 1 frame is
 	// queued in the pacer, wait for commitPendingVideoFrame() to signal
@@ -73,6 +82,11 @@ func (p *videoPlayoutPacer) nextAction(now time.Time, targetFPS int, hasPending 
 	// frames back up in the pacer.
 	if p.count == 1 && hasPending {
 		return false, 0
+	}
+	// Never add artificial pacing delay when there is only a single newest frame
+	// and MyGo's VSync Draw path consumes cleanly at 1 frame per refresh.
+	if p.count == 1 && !directDisplay {
+		return true, 0
 	}
 	interval := playoutFrameInterval(targetFPS)
 	if p.lastPresentedAt.IsZero() || now.Sub(p.lastPresentedAt) >= videoPlayoutIdleMultiples*interval {

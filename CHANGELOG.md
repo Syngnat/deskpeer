@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.73
+
+### 中文
+
+- **修复**：修复远程 AI Agent 运行 Codex 时看不到当前执行命令、输出内容、思考进度以及任务是否仍在运行或已停止的问题，桌面端、Android 与 iOS 同步展示实时进度与终态。
+- **优化**：优化 Windows 跨网直连 macOS 与高刷新率显示器直显场景下的画面流畅度，消除周期性关键帧突刺与微丢包导致的间歇顿挫。
+- **修复**：修复远控 macOS 时鼠标拖拽发卡、不跟手的问题，补齐拖拽位移与点击状态传递并消除后台权限复查造成的偶发卡顿。
+
+#### 技术细节
+
+- Codex 远程 AI Agent 运行中实时进度可见性（`L-242`：`internal/agentcli/{capabilities.go,codex_format.go,interactive_codex.go,parser_codex.go,parsers.go}`、`internal/agentapp/agent_cli_session.go`、`cmd/deskpeer/{session_agent*.go,i18n.go,uibridge/agent_*,ui_n4/session/agent_*}`、`android/.../{AgentCockpitModels.kt,AgentStreamReducer.kt,N4AgentLiveProgress.kt,N4AgentToolGroupCard.kt,N4AgentSessionComponents.kt,N4AgentComposerAndTools.kt}`、`ios/DeskPeerCore/.../{AgentLiveProgressHelpers.swift,AgentCockpitHelpers.swift,AgentSessionState.swift}`、`ios/DeskPeerApp/UI/N4/Screens/{N4AgentLiveProgressViews.swift,N4AgentChatComponents.swift,N4AgentSessionView.swift}`）：
+  - 移除 `codex app-server` 不兼容旧版 CLI 的硬传 `--stdio` 参数，通过 `CodexRootHelpProbed` 阻止 2s 发现期超时写永久负缓存；解包 `pwsh`/`cmd`/`bash -lc` 外壳还原真实命令、格式化 `fileChange` 路径、补齐多段 `reasoning`/`plan` 分段与 `turn/plan/updated`、`item/mcpToolCall/progress`、`error(willRetry)` 等事件转发及 `finalTurnDone` 兜底；三端在运行中自动展开执行步骤、展示运行中命令尾部输出、思考实时预览与底部活动状态+计时，完成后自动折叠并显示明确终态（已完成/已停止/失败）。
+- Windows 240 Hz 跨网远控 macOS 画面流畅度与鼠标拖拽修复（`L-243`：`internal/media/{gop_policy.go,darwin_vt.go,encoder_d3d11_mft_windows.go}`、`internal/agentapp/{video_pacing.go,video_rtp_common.go}`、`cmd/deskpeer/{session_video_pacing.go,session_video_rtp.go}`、`internal/input/{darwin_mouse_delta.go,input_darwin.go}`）：
+  - 将 GOP-only 硬编（VideoToolbox `MaxKeyFrameInterval` 与 Windows MFT `CODECAPI_AVEncMPVGOPSize`）从 2s 全帧 IDR 调整为稳态 20s 长 GOP（高丢包 ≥5% 缩为 5s）；跨网直连（`wanDirect`）家宽场景封顶突发速率 ≤ 24 Mbps（高速对称光纤持续高码率自适应放行，关键帧仍 ≤ 24 Mbps）并对 ≥ 16 包运动/拖拽 P 帧附带 1 个轻量化 XOR FEC 包实现 0 ms 尾丢包恢复；Direct Display 快路径接入 `nextActionForMode(..., directDisplay)` 消除高刷屏子毫秒覆写；macOS 绝对/相对拖拽补齐无漂移整数 `kCGMouseEventDeltaX/Y` 与 `kCGMouseEventClickState`，`Reset()` 清零残留坐标与点击态，并将 `AXIsProcessTrusted()` 过期复查改为后台异步刷新。
+
+### English
+
+- **Fixed**: Restored live command execution, streaming output, thinking progress, and clear running or stopped indicators for Codex in Remote AI Agent across Desktop, Android, and iOS.
+- **Improved**: Improved cross-ISP direct connection smoothness and high-refresh Direct Display frame pacing when controlling macOS from Windows, eliminating periodic keyframe spikes and micro-loss hitches.
+- **Fixed**: Fixed laggy mouse dragging on macOS hosts by preserving drag motion deltas and click state and moving periodic accessibility refreshes off the input path.
+
+#### Technical Details
+
+- Remote AI Agent Codex live progress across Go, Desktop, Android, and iOS (`L-242`: `internal/agentcli/{capabilities.go,codex_format.go,interactive_codex.go,parser_codex.go,parsers.go}`, `internal/agentapp/agent_cli_session.go`, `cmd/deskpeer/{session_agent*.go,i18n.go,uibridge/agent_*,ui_n4/session/agent_*}`, `android/.../{AgentCockpitModels.kt,AgentStreamReducer.kt,N4AgentLiveProgress.kt,N4AgentToolGroupCard.kt,N4AgentSessionComponents.kt,N4AgentComposerAndTools.kt}`, `ios/DeskPeerCore/.../{AgentLiveProgressHelpers.swift,AgentCockpitHelpers.swift,AgentSessionState.swift}`, `ios/DeskPeerApp/UI/N4/Screens/{N4AgentLiveProgressViews.swift,N4AgentChatComponents.swift,N4AgentSessionView.swift}`):
+  - Drops the incompatible `--stdio` flag on `codex app-server`, prevents 2s discovery timeouts from poisoning capability caches via `CodexRootHelpProbed`, unwraps `pwsh`/`cmd`/`bash -lc` command wrappers, formats `fileChange` paths, preserves multi-part reasoning/plan paragraphs, forwards plan/MCP/retry/status notifications with `finalTurnDone` fallback, and aligns Desktop/Android/iOS live expanded steps, live command tail output, live thinking preview, bottom status/elapsed timer, and settled auto-collapse + terminal badges.
+- Windows -> macOS cross-ISP smoothness, Direct Display high-Hz pacing & macOS drag fidelity (`L-243`: `internal/media/{gop_policy.go,darwin_vt.go,encoder_d3d11_mft_windows.go}`, `internal/agentapp/{video_pacing.go,video_rtp_common.go}`, `cmd/deskpeer/{session_video_pacing.go,session_video_rtp.go}`, `internal/input/{darwin_mouse_delta.go,input_darwin.go}`):
+  - Maps GOP-only hardware encoders (VideoToolbox and Windows MFT) from 2s full-IDR intervals to a calm 20s periodic GOP (5s under ≥5% loss); caps residential `wanDirect` burst/keyframe pacing at ≤ 24 Mbps while unlocking sustained high-rate non-keyframe flow on fast symmetric fiber and adds 1 lightweight XOR FEC shard to ≥ 16-packet WAN drag/motion P-frames; wires `videoPlayoutPacer.nextActionForMode(..., directDisplay)` to stop sub-millisecond `Present(0, 0)` clobbering on 240 Hz displays; and populates drift-free `kCGMouseEventDeltaX/Y` + `kCGMouseEventClickState` on macOS absolute/relative drags with clean `Reset()` hygiene and async `AXIsProcessTrusted()` refreshes.
+
 ## 0.1.72
 
 ### 中文

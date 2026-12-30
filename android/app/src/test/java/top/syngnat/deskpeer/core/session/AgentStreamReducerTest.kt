@@ -1004,4 +1004,55 @@ class AgentStreamReducerTest {
             ),
         )
     }
+
+    @Test fun liveProgressPhaseCancellationAndToolHelpersWork() {
+        val base = AgentSessionState(
+            catalogLoaded = true,
+            agents = listOf(agyAgent),
+            allowedRoots = listOf("/work"),
+            selectedAgentId = "agy",
+            selectedCwd = "/work",
+        )
+        var st = AgentStreamReducer.onPromptSubmitted(base, "run-live", "Check repo")
+        assertEquals("starting", st.messages.last().activePhase)
+        assertTrue(st.messages.last().startedAtMs > 0L)
+
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(type = Wire.AGENT_MSG_EVENT, runId = "run-live", event = AgentStreamEvent(kind = Wire.AGENT_EVENT_STATUS, status = "Thinking…")),
+        )
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(type = Wire.AGENT_MSG_EVENT, runId = "run-live", event = AgentStreamEvent(kind = Wire.AGENT_EVENT_THINKING_DELTA, text = "Inspecting files")),
+        )
+        assertEquals("thinking", st.messages.last().activePhase)
+        assertEquals("", st.messages.last().statusText)
+
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-live",
+                event = AgentStreamEvent(
+                    kind = Wire.AGENT_EVENT_TOOL_START,
+                    toolId = "c1",
+                    toolName = "commandExecution",
+                    toolSummary = "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -Command 'git status'",
+                ),
+            ),
+        )
+        assertEquals("tool", st.messages.last().activePhase)
+        val (toolName, toolSummary) = formatAgentToolDisplay(st.messages.last().tools.single())
+        assertEquals("Shell", toolName)
+        assertEquals("git status", toolSummary)
+
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(type = Wire.AGENT_MSG_EVENT, runId = "run-live", event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TURN_DONE, status = "cancelled")),
+        )
+        assertFalse(st.messages.last().streaming)
+        assertEquals("", st.messages.last().activePhase)
+        assertTrue(st.messages.last().cancelled)
+        assertEquals(AgentToolStatus.ERROR, st.messages.last().tools.single().status)
+    }
 }

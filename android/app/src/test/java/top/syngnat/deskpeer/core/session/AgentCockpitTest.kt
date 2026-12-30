@@ -536,4 +536,27 @@ class AgentCockpitTest {
         assertEquals("r-q", controller.state.value.activeRunId)
         assertEquals("q-replay", controller.state.value.messages.last().pendingQuestion?.id)
     }
+
+    @Test fun codexToolClassificationUnwrapPreviewAndElapsedHelpersWork() {
+        assertEquals(AgentToolCategory.EDIT, classifyAgentTool(AgentToolCard(id = "1", name = "fileChange")))
+        assertEquals(AgentToolCategory.RUN, classifyAgentTool(AgentToolCard(id = "2", name = "commandExecution")))
+        assertEquals(AgentToolCategory.READ, classifyAgentTool(AgentToolCard(id = "3", name = "imageView")))
+        assertEquals(AgentToolCategory.SEARCH, classifyAgentTool(AgentToolCard(id = "4", name = "webSearch")))
+
+        assertEquals(
+            "git rev-parse --short HEAD",
+            unwrapAgentShellCommand("\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -Command 'git rev-parse --short HEAD'"),
+        )
+        assertEquals("go test ./...", unwrapAgentShellCommand("/bin/zsh -lc 'go test ./...'"))
+        assertEquals("dir /b", unwrapAgentShellCommand("cmd.exe /d /c \"dir /b\""))
+
+        val preview = liveTailPreview("l1\nl2\nl3\nl4\nl5", maxLines = 2, maxChars = 100)
+        assertTrue(preview.startsWith("… "))
+        assertTrue(preview.contains("l4") && preview.contains("l5") && !preview.contains("l2"))
+
+        assertEquals("", formatAgentElapsed(400L))
+        assertEquals("9s", formatAgentElapsed(9_000L))
+        assertEquals("1m 05s", formatAgentElapsed(65_000L))
+        assertEquals("1h 02m", formatAgentElapsed(3_720_000L))
+    }
 }

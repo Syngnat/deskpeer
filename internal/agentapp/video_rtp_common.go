@@ -170,8 +170,9 @@ type pooledFrameBatch struct {
 const (
 	fecActiveLossThreshold = 0.002 // >0.2% loss enables per-frame P-frame FEC
 	fecHighLossThreshold   = 0.03  // >=3% loss upgrades large keyframes to 3 RS shards
-	fecMinPFrameBurstPkts  = 5     // single 0%-loss storm: skip tiny 1..4 pkt P-frames
-	fecMinPFrameStormPkts  = 2     // repeated PLI storms (NACK-masked loss): protect small desktop P-frames too
+	fecMinPFrameBurstPkts    = 5  // single 0%-loss storm: skip tiny 1..4 pkt P-frames
+	fecMinPFrameStormPkts    = 2  // repeated PLI storms (NACK-masked loss): protect small desktop P-frames too
+	fecMinWANBurstPFramePkts = 16 // cross-ISP WAN/wide-TURN motion P-frames: 1 XOR shard (<=6% overhead, 0ms tail-loss recovery)
 )
 
 // shouldEmitVideoFrameFEC gates auxiliary FEC emission so healthy zero-loss P2P
@@ -195,6 +196,18 @@ func shouldEmitVideoFrameFEC(isKeyframe bool, packetCount int, lossRate float64,
 		return true
 	}
 	return false
+}
+
+// shouldEmitVideoFrameFECForTransport additionally enables lightweight 1-shard
+// XOR parity on multi-packet motion/drag P-frames (>= 16 pkts) over cross-ISP
+// WAN direct (srflx/prflx) and wide TURN links so isolated 0.02% tail-dropped
+// packets recover in 0 ms without SkipLastN(2)/NACK/rtp_gap freezes, while
+// keeping LAN P2P and small P-frames at 0% FEC overhead.
+func shouldEmitVideoFrameFECForTransport(isKeyframe bool, packetCount int, lossRate float64, recentPLIStorms int, wanDirect, wideRelay bool) bool {
+	if shouldEmitVideoFrameFEC(isKeyframe, packetCount, lossRate, recentPLIStorms) {
+		return true
+	}
+	return (wanDirect || wideRelay) && packetCount >= fecMinWANBurstPFramePkts
 }
 
 func fecMinParityForFrame(isKeyframe bool, packetCount int, lossRate float64, recentPLIStorms int) int {
@@ -424,7 +437,7 @@ func exceedsPooledFrameThreshold(packets []*videostream.PooledPacket, maxPackets
 }
 
 func isBurstPooledFrame(p *rtpStreamPacer, packets []*videostream.PooledPacket) bool {
-	if p != nil && p.wideRelay {
+	if p != nil && (p.wideRelay || p.wanDirect) {
 		return exceedsPooledFrameThreshold(packets, rtpWideRelayBurstFramePackets, rtpWideRelayBurstFrameWireBytes)
 	}
 	return isLargePooledFrame(packets)
@@ -434,11 +447,22 @@ func selectPooledFrameRateBps(p *rtpStreamPacer, now time.Time, packets []*video
 	return selectPooledFrameRateBpsWithKey(p, now, packets, false)
 }
 
+func pooledPacketsWireBytes(packets []*videostream.PooledPacket) int64 {
+	var total int64
+	for _, pkt := range packets {
+		if pkt == nil {
+			continue
+		}
+		total += int64(pkt.Header.MarshalSize() + pkt.PayloadLen + rtpWireOverheadBytes)
+	}
+	return total
+}
+
 func selectPooledFrameRateBpsWithKey(p *rtpStreamPacer, now time.Time, packets []*videostream.PooledPacket, isKeyframe bool) int {
 	if p == nil {
 		return 0
 	}
-	return p.selectRateForFrame(now, isBurstPooledFrame(p, packets), isKeyframe)
+	return p.selectRateForFrameWithBytes(now, pooledPacketsWireBytes(packets), isBurstPooledFrame(p, packets), isKeyframe)
 }
 
 func updateStreamPacerRate(p *rtpStreamPacer, targetBps, relayCapKbps, fps int, relay bool) {
@@ -456,6 +480,7 @@ func updateStreamPacerRateForTransport(p *rtpStreamPacer, targetBps, relayCapKbp
 	p.targetBps = updated.targetBps
 	p.rateBps = updated.rateBps
 	p.largeFrameRateBps = updated.largeFrameRateBps
+	p.sustainedFloorBps = updated.sustainedFloorBps
 	p.startupMaxRateBps = updated.startupMaxRateBps
 	p.burstWindow = updated.burstWindow
 	p.maxBacklog = updated.maxBacklog
@@ -612,7 +637,7 @@ func (s *liveSession) runPooledPacerLoopWithWriter(
 		if s.fecSender != nil && s.peer != nil && s.peer.ShouldEmitVideoFEC() && len(batch.packets) > 0 {
 			lossRate := s.currentPacketLossRate()
 			recentStorms := s.recentPLIStormCount(time.Now())
-			if shouldEmitVideoFrameFEC(batch.isKeyframe, len(batch.packets), lossRate, recentStorms) {
+			if shouldEmitVideoFrameFECForTransport(batch.isKeyframe, len(batch.packets), lossRate, recentStorms, streamPacer.wanDirect, streamPacer.wideRelay) {
 				minParity := fecMinParityForFrame(batch.isKeyframe, len(batch.packets), lossRate, recentStorms)
 				totalPkts := len(batch.packets)
 				onBlock = func(blockStart, blockEnd int) {

@@ -1006,6 +1006,20 @@
     <string name="agent_tool_group_search">Searching %1$d queries</string>
     <string name="agent_tool_group_run">Running %1$d commands</string>
     <string name="agent_tool_group_other">Running %1$d tools</string>
+    <string name="agent_tool_group_done_read">Read %1$d files</string>
+    <string name="agent_tool_group_done_edit">Edited %1$d files</string>
+    <string name="agent_tool_group_done_search">Searched %1$d queries</string>
+    <string name="agent_tool_group_done_run">Ran %1$d commands</string>
+    <string name="agent_tool_group_done_other">Ran %1$d tools</string>
+    <string name="agent_status_completed">Completed</string>
+    <string name="agent_status_stopped">Stopped</string>
+    <string name="agent_status_failed">Failed</string>
+    <string name="agent_phase_thinking">Thinking…</string>
+    <string name="agent_phase_writing">Writing response…</string>
+    <string name="agent_phase_waiting_approval">Waiting for approval</string>
+    <string name="agent_phase_waiting_answer">Waiting for your answer</string>
+    <string name="agent_phase_running_cmd">Running: %1$s</string>
+    <string name="agent_phase_starting">Waiting for agent output…</string>
 
     <string name="agent_diff_title">Workspace Diff</string>
     <string name="agent_diff_empty">No uncommitted changes in this workspace.</string>

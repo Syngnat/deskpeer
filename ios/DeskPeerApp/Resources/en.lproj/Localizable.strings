@@ -1112,3 +1112,8 @@
 "置顶会话" = "Pin session";
 "取消置顶" = "Unpin session";
 "删除会话" = "Delete session";
+"已停止" = "Stopped";
+"等待审批确认" = "Waiting for approval";
+"等待你的回答" = "Waiting for your answer";
+"正在执行：%@" = "Running: %@";
+"正在等待 Agent 响应…" = "Waiting for agent output…";

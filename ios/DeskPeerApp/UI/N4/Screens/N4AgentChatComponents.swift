@@ -16,8 +16,6 @@ struct N4AgentMessageRow: View {
     let onDownloadArtifact: (AgentArtifact) -> Void
     let onEscalateHint: (AgentEscalateHint) -> Void
 
-    @State private var thinkingExpanded: Bool = false
-
     var body: some View {
         if message.role == .user {
             userBubble
@@ -85,7 +83,12 @@ struct N4AgentMessageRow: View {
             }
 
             if !message.thinking.isEmpty {
-                thinkingCard
+                N4AgentLiveThinkingCard(
+                    messageId: message.id,
+                    thinking: message.thinking,
+                    isStreaming: message.isStreaming,
+                    activePhase: message.activePhase
+                )
             }
 
             if !message.tools.isEmpty {
@@ -166,7 +169,9 @@ struct N4AgentMessageRow: View {
                 )
             }
 
-            if !message.isStreaming && hasMeta {
+            if message.isStreaming {
+                N4AgentLiveActivityFooter(message: message)
+            } else {
                 metaFooter
             }
             }
@@ -174,7 +179,7 @@ struct N4AgentMessageRow: View {
         .padding(N4TokensGen.spaceS3)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(n4.stageSurface, in: shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
     }
 
     private var checkpointChip: some View {
@@ -215,7 +220,7 @@ struct N4AgentMessageRow: View {
         .padding(.horizontal, N4TokensGen.spaceS2)
         .padding(.vertical, 6)
         .background(n4.stageRaised, in: shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
     }
 
     private func escalateChip(_ hint: AgentEscalateHint) -> some View {
@@ -237,46 +242,9 @@ struct N4AgentMessageRow: View {
         .buttonStyle(.plain)
     }
 
-    private var thinkingCard: some View {
-        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
-        return VStack(alignment: .leading, spacing: 6) {
-            Button {
-                thinkingExpanded.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "brain")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(n4.stageMuted)
-                    Text(L10n.t("思考过程"))
-                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                        .foregroundStyle(n4.stageMuted)
-                    Spacer()
-                    Image(systemName: thinkingExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(n4.stageMuted)
-                }
-            }
-            .buttonStyle(.plain)
-
-            if thinkingExpanded {
-                Text(message.thinking)
-                    .font(.system(size: N4TokensGen.textXs, design: .monospaced))
-                    .foregroundStyle(n4.stageMuted)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .padding(N4TokensGen.spaceS2)
-        .background(n4.stageRaised, in: shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
-    }
-
-    private var hasMeta: Bool {
-        message.durationMs > 0 || message.inputTokens > 0 || message.outputTokens > 0 || (message.exitCode != nil && message.exitCode != 0)
-    }
-
     private var metaFooter: some View {
         HStack(spacing: N4TokensGen.spaceS2) {
+            N4AgentTerminalStatusPill(message: message)
             if message.durationMs > 0 {
                 let dur = message.durationMs >= 1000
                     ? String(format: "%.1fs", Double(message.durationMs) / 1000.0)
@@ -301,6 +269,7 @@ private struct N4AgentToolCard: View {
     @Environment(\.n4Palette) private var n4
     let tool: AgentToolItem
     @State private var expanded: Bool = false
+    @State private var userToggled: Bool = false
 
     private var statusColor: Color {
         switch tool.status {
@@ -320,8 +289,13 @@ private struct N4AgentToolCard: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
+        let display = AgentLiveProgressHelper.displayTool(tool)
+        let livePreview = (tool.status == .running && !tool.output.isEmpty && !expanded && !userToggled)
+            ? AgentLiveProgressHelper.liveTailPreview(tool.output, maxLines: 6, maxChars: 480)
+            : ""
         VStack(alignment: .leading, spacing: 6) {
             Button {
+                userToggled = true
                 expanded.toggle()
             } label: {
                 HStack(spacing: 6) {
@@ -332,15 +306,15 @@ private struct N4AgentToolCard: View {
                             .font(.system(size: 12))
                             .foregroundStyle(statusColor)
                     }
-                    Text(tool.name)
+                    Text(display.name)
                         .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
                         .foregroundStyle(n4.stageText)
                         .lineLimit(1)
-                    if !tool.summary.isEmpty {
-                        Text(tool.summary)
-                            .font(.system(size: N4TokensGen.textXs))
+                    if !display.summary.isEmpty {
+                        Text(display.summary)
+                            .font(.system(size: N4TokensGen.textXs, design: .monospaced))
                             .foregroundStyle(n4.stageMuted)
-                            .lineLimit(1)
+                            .lineLimit(tool.status == .running ? 2 : 1)
                     }
                     Spacer(minLength: 4)
                     Text(statusLabel)
@@ -352,6 +326,16 @@ private struct N4AgentToolCard: View {
                 }
             }
             .buttonStyle(.plain)
+
+            if !livePreview.isEmpty {
+                Text(livePreview)
+                    .font(.system(size: N4TokensGen.textXs, design: .monospaced))
+                    .foregroundStyle(n4.stageMuted)
+                    .lineLimit(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(N4TokensGen.spaceS2)
+                    .background(n4.stageBg, in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous))
+            }
 
             if expanded {
                 Text(tool.output.isEmpty ? L10n.t("暂无输出") : tool.output)
@@ -365,6 +349,6 @@ private struct N4AgentToolCard: View {
         }
         .padding(N4TokensGen.spaceS2)
         .background(n4.stageRaised, in: shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
     }
 }

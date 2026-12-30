@@ -26,12 +26,13 @@ const (
 )
 
 type agentChatTool struct {
-	id       string
-	name     string
-	summary  string
-	output   string
-	status   string // "running", "success", "error"
-	expanded bool
+	id          string
+	name        string
+	summary     string
+	output      string
+	status      string // "running", "success", "error"
+	expanded    bool
+	userToggled bool
 }
 
 type agentMessageBlock struct {
@@ -50,14 +51,19 @@ type agentChatMessage struct {
 	agentName        string
 	text             string
 	attachments      []uibridge.AgentAttachmentState
-	thinking         string
-	thinkingExpanded bool
-	tools            []*agentChatTool
-	toolsExpanded    bool
-	blocks           []agentMessageBlock
-	needTextBreak    bool
-	streaming        bool
-	model            string
+	thinking            string
+	thinkingExpanded    bool
+	thinkingUserToggled bool
+	tools               []*agentChatTool
+	toolsExpanded       bool
+	toolsUserToggled    bool
+	blocks              []agentMessageBlock
+	needTextBreak       bool
+	streaming           bool
+	activePhase         string // "starting", "thinking", "tool", "text"
+	startedAt           time.Time
+	cancelled           bool
+	model               string
 	statusText       string
 	errorText        string
 	durationMs       int64
@@ -85,6 +91,7 @@ type sessionAgentState struct {
 	mu                    sync.Mutex
 	catalogLoaded         bool
 	catalogFallbackTimer  *time.Timer
+	elapsedTickerStop     chan struct{}
 	viewMode              int // 0=chat stream, 1=raw CLI PTY
 	agents                []protocol.AgentDescriptor
 	selectedAgentID       string
@@ -455,6 +462,7 @@ func (cs *controllerSession) handleAgentChannelClosed() {
 		as.discardRunLocked(runID)
 		if m := as.findMessageByRunLocked(runID); m != nil {
 			m.streaming = false
+			m.activePhase = ""
 			if m.errorText == "" {
 				m.errorText = tr("Agent channel is not open. Wait for the connection to recover or reconnect.")
 			}
@@ -462,6 +470,7 @@ func (cs *controllerSession) handleAgentChannelClosed() {
 		}
 		as.activeRunID = ""
 		as.statusBanner = ""
+		as.stopElapsedTickerLocked()
 	}
 	for _, att := range as.pendingAttachments {
 		if att.uploading {
@@ -492,7 +501,52 @@ func (cs *controllerSession) cleanupAgentTimers() {
 		as.ptyResizeTimer.Stop()
 		as.ptyResizeTimer = nil
 	}
+	as.stopElapsedTickerLocked()
 	as.mu.Unlock()
+}
+
+func (as *sessionAgentState) stopElapsedTickerLocked() {
+	if as != nil && as.elapsedTickerStop != nil {
+		close(as.elapsedTickerStop)
+		as.elapsedTickerStop = nil
+	}
+}
+
+func (cs *controllerSession) startAgentElapsedTickerLocked(as *sessionAgentState) {
+	if cs == nil || as == nil || as.elapsedTickerStop != nil || cs.closed.Load() {
+		return
+	}
+	stopCh := make(chan struct{})
+	as.elapsedTickerStop = stopCh
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				if cs.closed.Load() {
+					return
+				}
+				as.mu.Lock()
+				stillActive := as.activeRunID != "" && as.elapsedTickerStop == stopCh
+				if !stillActive {
+					if as.elapsedTickerStop == stopCh {
+						close(as.elapsedTickerStop)
+						as.elapsedTickerStop = nil
+					}
+					as.mu.Unlock()
+					return
+				}
+				as.mu.Unlock()
+				// Respect L-027: only refresh UI when a session window is actually present.
+				if cs.app != nil && cs.app.sessionWin.Load() != nil {
+					cs.updateSessionUI(func() {})
+				}
+			}
+		}
+	}()
 }
 
 func (cs *controllerSession) handleAgentModeControl(message protocol.ControlMessage) {

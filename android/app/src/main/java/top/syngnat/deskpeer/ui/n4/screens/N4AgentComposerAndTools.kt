@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.ScreenshotMonitor
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -68,6 +69,7 @@ import top.syngnat.deskpeer.core.session.AgentSlashCommand
 import top.syngnat.deskpeer.core.session.AgentSlashSuggestion
 import top.syngnat.deskpeer.core.session.AgentToolCard
 import top.syngnat.deskpeer.core.session.AgentToolStatus
+import top.syngnat.deskpeer.core.session.formatAgentToolDisplay
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
@@ -79,7 +81,9 @@ internal fun N4AgentToolCallCard(
 ) {
     val n4 = LocalN4Palette.current
     var expanded by remember(tool.id) { mutableStateOf(false) }
+    var userToggled by remember(tool.id) { mutableStateOf(false) }
     val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
+    val (displayToolName, displaySummary) = formatAgentToolDisplay(tool, stringResource(R.string.agent_tool_fallback))
     val badgeFg = when (tool.status) {
         AgentToolStatus.RUNNING -> n4.warning
         AgentToolStatus.DONE -> n4.stageAccent
@@ -99,7 +103,10 @@ internal fun N4AgentToolCallCard(
             .clip(shape)
             .background(n4.stageRaised, shape)
             .border(1.dp, n4.stageBorder, shape)
-            .clickable { expanded = !expanded }
+            .clickable {
+                userToggled = true
+                expanded = !expanded
+            }
             .padding(horizontal = N4TokensGen.SpaceS2, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -108,8 +115,11 @@ internal fun N4AgentToolCallCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            val displayToolName = tool.name.ifBlank { stringResource(R.string.agent_tool_fallback) }
-            Icon(Icons.Outlined.Build, contentDescription = null, tint = badgeFg, modifier = Modifier.size(14.dp))
+            if (tool.status == AgentToolStatus.RUNNING) {
+                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp, color = badgeFg)
+            } else {
+                Icon(Icons.Outlined.Build, contentDescription = null, tint = badgeFg, modifier = Modifier.size(14.dp))
+            }
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
@@ -123,14 +133,15 @@ internal fun N4AgentToolCallCard(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = if (tool.summary.isNotBlank()) Modifier.widthIn(max = 140.dp) else Modifier,
+                    modifier = if (displaySummary.isNotBlank()) Modifier.widthIn(max = 120.dp) else Modifier,
                 )
-                if (tool.summary.isNotBlank()) {
+                if (displaySummary.isNotBlank()) {
                     Text(
-                        text = tool.summary,
+                        text = displaySummary,
                         color = n4.stageMuted,
                         fontSize = N4TokensGen.TextXs,
-                        maxLines = 1,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = if (tool.status == AgentToolStatus.RUNNING) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
@@ -149,10 +160,13 @@ internal fun N4AgentToolCallCard(
                 modifier = Modifier.size(16.dp),
             )
         }
+        if (tool.status == AgentToolStatus.RUNNING && tool.output.isNotBlank() && !expanded && !userToggled) {
+            N4AgentLiveToolOutputPreview(output = tool.output)
+        }
         AnimatedVisibility(visible = expanded) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 4.dp)) {
-                if (tool.summary.isNotBlank()) {
-                    Text(tool.summary, color = n4.stageMuted, fontSize = N4TokensGen.TextXs, fontFamily = FontFamily.Monospace)
+                if (displaySummary.isNotBlank()) {
+                    Text(displaySummary, color = n4.stageMuted, fontSize = N4TokensGen.TextXs, fontFamily = FontFamily.Monospace)
                 }
                 val outputText = tool.output.trim()
                 if (outputText.isEmpty()) {

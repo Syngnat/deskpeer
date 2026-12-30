@@ -31,6 +31,7 @@ type CLICapabilities struct {
 	CodexBypassSandbox        bool `json:"codex_bypass_sandbox,omitempty"`
 	CodexImageFlag            bool `json:"codex_image_flag,omitempty"`
 	CodexAppServer            bool `json:"codex_app_server,omitempty"`
+	CodexRootHelpProbed       bool `json:"codex_root_help_probed,omitempty"`
 	CodexExecFork             bool `json:"codex_exec_fork,omitempty"`
 	ClaudeAutoMode            bool `json:"claude_auto_mode,omitempty"`
 	ClaudeBypassPermissions   bool `json:"claude_bypass_permissions,omitempty"`
@@ -92,6 +93,9 @@ func ParseCLICapabilitiesFromHelp(kind, helpText string) CLICapabilities {
 		caps.CodexBypassSandbox = strings.Contains(helpText, "--dangerously-bypass-approvals-and-sandbox")
 		caps.CodexImageFlag = strings.Contains(helpText, "--image")
 		caps.CodexAppServer = strings.Contains(helpText, "app-server")
+		if caps.CodexAppServer {
+			caps.CodexRootHelpProbed = true
+		}
 		caps.CodexExecFork = hasCLIHelpSubcommand(helpText, "fork")
 	case KindClaude:
 		caps.ClaudeEffortFlag = strings.Contains(helpText, "--effort")
@@ -245,8 +249,9 @@ func probeAgentCapabilitiesInDirs(ctx context.Context, kind, binPath string, sea
 		return CLICapabilities{}
 	}
 	caps := ParseCLICapabilitiesFromHelp(kind, helpText)
+	incompleteCodexRootProbe := false
 	if strings.EqualFold(strings.TrimSpace(kind), KindCodex) && !caps.CodexAppServer {
-		if rootHelp, rootOK := probeBinaryHelpWithPolicy(
+		rootHelp, rootOK := probeBinaryHelpWithPolicy(
 			ctx,
 			goos,
 			binPath,
@@ -259,13 +264,23 @@ func probeAgentCapabilitiesInDirs(ctx context.Context, kind, binPath string, sea
 			func(c context.Context, execBin string, execArgs []string) (string, bool) {
 				return probeCommandOutputAsConsoleUser(c, execBin, execArgs, maxHelpProbeBytes)
 			},
-		); rootOK && strings.Contains(rootHelp, "app-server") {
-			caps.CodexAppServer = true
+		)
+		if rootOK {
+			caps.CodexRootHelpProbed = true
+			if strings.Contains(rootHelp, "app-server") {
+				caps.CodexAppServer = true
+			}
+		} else if ctx.Err() != nil {
+			// Discovery sub-budget (e.g. 2s) expired after `exec --help`
+			// finished; do not poison the process cache with CodexAppServer=false.
+			incompleteCodexRootProbe = true
 		}
 	}
-	helpCapsMu.Lock()
-	helpCapsCache[key] = caps
-	helpCapsMu.Unlock()
+	if !incompleteCodexRootProbe {
+		helpCapsMu.Lock()
+		helpCapsCache[key] = caps
+		helpCapsMu.Unlock()
+	}
 	return caps
 }
 
@@ -302,10 +317,17 @@ func ensureAgentCapabilities(ctx context.Context, agent *DetectedAgent) {
 }
 
 func ensureAgentCapabilitiesForRequest(ctx context.Context, agent *DetectedAgent, reasoningEffort string, needInteractive bool) {
-	if agent == nil || agent.Capabilities.Probed {
+	if agent == nil {
 		return
 	}
 	kind := strings.ToLower(strings.TrimSpace(agent.Kind))
+	if agent.Capabilities.Probed {
+		// Re-probe Codex root --help if discovery-time probing ran out of budget
+		// before verifying app-server support (L-242).
+		if !(kind == KindCodex && needInteractive && !agent.Capabilities.CodexAppServer && !agent.Capabilities.CodexRootHelpProbed) {
+			return
+		}
+	}
 	if !isBuiltInKind(kind) {
 		return
 	}

@@ -135,7 +135,8 @@ fun classifyAgentTool(tool: AgentToolCard): AgentToolCategory {
     return when {
         name.contains("read") || name.contains("view") || name.contains("cat") || name.contains("open") ->
             AgentToolCategory.READ
-        name.contains("edit") || name.contains("write") || name.contains("patch") || name.contains("replace") ->
+        name.contains("edit") || name.contains("write") || name.contains("patch") || name.contains("replace") ||
+            name.contains("filechange") || name.contains("file_change") ->
             AgentToolCategory.EDIT
         name.contains("grep") || name.contains("glob") || name.contains("search") || name.contains("find") || name.contains("list") ->
             AgentToolCategory.SEARCH
@@ -143,6 +144,169 @@ fun classifyAgentTool(tool: AgentToolCard): AgentToolCategory {
             AgentToolCategory.RUN
         else -> AgentToolCategory.OTHER
     }
+}
+
+fun unwrapAgentShellCommand(raw: String): String {
+    val s = raw.trim()
+    if (s.isEmpty()) return ""
+    val (exe, rest) = splitLeadingCmdToken(s) ?: return s
+    var base = exe.replace('\\', '/').substringAfterLast('/').lowercase()
+    var args = rest
+    if (base == "env") {
+        val (nextExe, nextRest) = splitLeadingCmdToken(args) ?: return s
+        base = nextExe.replace('\\', '/').substringAfterLast('/').lowercase()
+        args = nextRest
+    }
+    return when (base) {
+        "pwsh", "pwsh.exe", "powershell", "powershell.exe" -> extractPowerShellCommand(args) ?: s
+        "cmd", "cmd.exe" -> extractWindowsCmdCommand(args) ?: s
+        "sh", "bash", "zsh", "fish", "dash", "ksh", "ash" -> extractUnixShellCommand(args) ?: s
+        else -> s
+    }
+}
+
+private fun splitLeadingCmdToken(s: String): Pair<String, String>? {
+    val trimmed = s.trimStart(' ', '\t')
+    if (trimmed.isEmpty()) return null
+    val first = trimmed[0]
+    if (first == '"' || first == '\'') {
+        var i = 1
+        while (i < trimmed.length) {
+            if (trimmed[i] == '\\' && first == '"' && i + 1 < trimmed.length) {
+                i += 2
+                continue
+            }
+            if (trimmed[i] == first) {
+                return trimmed.substring(1, i) to trimmed.substring(i + 1).trimStart(' ', '\t')
+            }
+            i++
+        }
+        return null
+    }
+    val idx = trimmed.indexOfFirst { it == ' ' || it == '\t' }
+    if (idx < 0) return trimmed to ""
+    return trimmed.substring(0, idx) to trimmed.substring(idx + 1).trimStart(' ', '\t')
+}
+
+private fun trimOuterShellQuotes(s: String): String {
+    val trimmed = s.trim()
+    if (trimmed.length < 2) return trimmed
+    val first = trimmed.first()
+    val last = trimmed.last()
+    if ((first == '\'' && last == '\'') || (first == '"' && last == '"')) {
+        val inner = trimmed.substring(1, trimmed.length - 1).trim()
+        if (inner.isNotEmpty()) {
+            return if (first == '"') inner.replace("\\\"", "\"") else inner.replace("''", "'")
+        }
+    }
+    return trimmed
+}
+
+private fun extractPowerShellCommand(rest: String): String? {
+    var cur = rest
+    while (cur.isNotEmpty()) {
+        val (tok, next) = splitLeadingCmdToken(cur) ?: return null
+        when (tok.lowercase()) {
+            "-command", "-c" -> {
+                val inner = trimOuterShellQuotes(next)
+                return if (inner.isNotEmpty() && inner != "-") inner else null
+            }
+            "-nologo", "-noprofile", "-noninteractive", "-sta", "-mta", "-nop", "-nol", "-noni" -> cur = next
+            "-executionpolicy", "-ep", "-windowstyle", "-w", "-inputformat", "-outputformat", "-workingdirectory" -> {
+                val (_, next2) = splitLeadingCmdToken(next) ?: return null
+                cur = next2
+            }
+            else -> return null
+        }
+    }
+    return null
+}
+
+private fun extractWindowsCmdCommand(rest: String): String? {
+    var cur = rest
+    while (cur.isNotEmpty()) {
+        val (tok, next) = splitLeadingCmdToken(cur) ?: return null
+        when (tok.lowercase()) {
+            "/c", "/k" -> {
+                val inner = trimOuterShellQuotes(next)
+                return inner.ifEmpty { null }
+            }
+            "/s", "/d", "/q", "/u", "/a", "/v:on", "/v:off", "/e:on", "/e:off" -> cur = next
+            else -> return null
+        }
+    }
+    return null
+}
+
+private fun extractUnixShellCommand(rest: String): String? {
+    var cur = rest
+    while (cur.isNotEmpty()) {
+        val (tok, next) = splitLeadingCmdToken(cur) ?: return null
+        when (tok) {
+            "-c", "-lc", "-cl", "-ic", "-ci", "-ec", "-ce", "-lce", "-elc" -> {
+                val inner = trimOuterShellQuotes(next)
+                return inner.ifEmpty { null }
+            }
+            "-l", "-i", "-e", "-u", "-x", "--login", "--noprofile", "--norc" -> cur = next
+            else -> return null
+        }
+    }
+    return null
+}
+
+fun formatAgentToolDisplay(tool: AgentToolCard, fallbackName: String = "Tool"): Pair<String, String> {
+    val rawName = tool.name.trim()
+    val normName = rawName.lowercase()
+    val displayName = when (normName) {
+        "commandexecution", "command_execution" -> "Shell"
+        "filechange", "file_change" -> "Edit"
+        "mcptoolcall", "mcp_tool_call" -> "MCP"
+        "websearch", "web_search" -> "Web Search"
+        "collabagenttoolcall", "collab_agent_tool_call" -> "Sub-agent"
+        "imageview", "image_view" -> "View Image"
+        "contextcompaction", "context_compaction" -> "Context"
+        else -> rawName.ifBlank { fallbackName }
+    }
+    val rawSummary = tool.summary.trim()
+    val displaySummary = if (rawSummary.isNotEmpty() && classifyAgentTool(tool) == AgentToolCategory.RUN) {
+        unwrapAgentShellCommand(rawSummary)
+    } else {
+        rawSummary
+    }
+    return displayName to displaySummary
+}
+
+fun liveTailPreview(raw: String, maxLines: Int = 5, maxChars: Int = 360): String {
+    val norm = raw.replace("\r\n", "\n").trim()
+    if (norm.isEmpty()) return ""
+    val limitLines = if (maxLines > 0) maxLines else 5
+    val limitChars = if (maxChars > 0) maxChars else 360
+    val lines = norm.split('\n')
+    var truncated = false
+    val tailLines = if (lines.size > limitLines) {
+        truncated = true
+        lines.takeLast(limitLines)
+    } else {
+        lines
+    }
+    var joined = tailLines.joinToString("\n").trim()
+    if (joined.length > limitChars) {
+        joined = joined.takeLast(limitChars).trim()
+        truncated = true
+    }
+    return if (truncated && !joined.startsWith("…")) "… $joined" else joined
+}
+
+fun formatAgentElapsed(elapsedMs: Long): String {
+    if (elapsedMs < 1000L) return ""
+    val secs = elapsedMs / 1000L
+    if (secs < 60L) return "${secs}s"
+    val mins = secs / 60L
+    val remSecs = secs % 60L
+    if (mins < 60L) return "%dm %02ds".format(mins, remSecs)
+    val hours = mins / 60L
+    val remMins = mins % 60L
+    return "%dh %02dm".format(hours, remMins)
 }
 
 fun groupAgentTools(tools: List<AgentToolCard>): List<AgentToolGroup> {

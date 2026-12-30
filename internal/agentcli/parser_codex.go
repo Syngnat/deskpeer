@@ -103,33 +103,67 @@ func (p *StreamParser) parseCodexItem(item map[string]any, phase string) []proto
 	case "reasoning", "thinking":
 		text := getString(item, "text", "summary")
 		if text == "" {
-			text = extractContentText(item["summary"])
+			text = joinReasoningParts(item["summary"])
 		}
 		if text == "" {
-			text = extractContentText(item["content"])
+			text = joinReasoningParts(item["content"])
 		}
 		delta := p.codexDelta(id, text)
 		if delta == "" {
+			if phase == "started" {
+				return []protocol.AgentStreamEvent{{
+					Kind:   protocol.AgentEventStatus,
+					Status: "Thinking…",
+				}}
+			}
 			return nil
+		}
+		prefix := ""
+		if p.codexHasThinking && (id == "" || (p.codexLastReasoningID != "" && id != p.codexLastReasoningID)) {
+			prefix = "\n\n"
+		}
+		p.codexHasThinking = true
+		if id != "" {
+			p.codexLastReasoningID = id
 		}
 		return []protocol.AgentStreamEvent{{
 			Kind: protocol.AgentEventThinkingDelta,
-			Text: delta,
+			Text: prefix + delta,
 		}}
 
-	case "command_execution", "mcp_tool_call", "file_change", "web_search", "function_call", "custom_tool_call", "tool_call":
-		toolName := getString(item, "tool", "name")
-		if toolName == "" {
-			toolName = itemType
+	case "plan":
+		text := strings.TrimSpace(getString(item, "text"))
+		delta := p.codexDelta(id+":plan", text)
+		if delta == "" {
+			if phase == "started" {
+				return []protocol.AgentStreamEvent{{
+					Kind:   protocol.AgentEventStatus,
+					Status: "Planning…",
+				}}
+			}
+			return nil
 		}
-		summary := getString(item, "command", "query", "summary")
-		if summary == "" {
-			summary = summarizeAny(item["arguments"])
+		prefix := ""
+		if p.codexHasThinking && (id == "" || (p.codexLastReasoningID != "" && id != p.codexLastReasoningID)) {
+			prefix = "\n\n"
 		}
-		if summary == "" {
-			summary = summarizeAny(item["changes"])
+		p.codexHasThinking = true
+		if id != "" {
+			p.codexLastReasoningID = id
 		}
-		output := getString(item, "aggregated_output", "output")
+		return []protocol.AgentStreamEvent{{
+			Kind: protocol.AgentEventThinkingDelta,
+			Text: prefix + delta,
+		}}
+
+	case "command_execution", "commandexecution", "mcp_tool_call", "mcptoolcall",
+		"file_change", "filechange", "web_search", "websearch",
+		"collab_agent_tool_call", "collabagenttoolcall",
+		"image_view", "imageview",
+		"context_compaction", "contextcompaction",
+		"function_call", "custom_tool_call", "tool_call":
+		toolName, summary := formatCodexToolNameAndSummary(item, itemType)
+		output := getString(item, "aggregated_output", "aggregatedOutput", "output")
 		if output == "" {
 			output = extractContentText(firstNonNil(item["result"], item["output"]))
 		}
@@ -220,7 +254,8 @@ func (p *StreamParser) parseCodexItem(item map[string]any, phase string) []proto
 func isBenignCodexWarningItem(msg string) bool {
 	lower := strings.ToLower(msg)
 	return strings.Contains(lower, "under-development features enabled") ||
-		strings.Contains(lower, "suppress_unstable_features_warning")
+		strings.Contains(lower, "suppress_unstable_features_warning") ||
+		strings.Contains(lower, "unrecognized configuration settings")
 }
 
 func (p *StreamParser) codexDelta(id, full string) string {

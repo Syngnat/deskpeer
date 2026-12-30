@@ -1192,3 +1192,122 @@ func TestAgentFailureBadgeTranslationAndCodexAutoForkNotice(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentSessionCodexLiveProgressVisibilityDuringStreamingAndSettle(t *testing.T) {
+	a, cs, drain, _, _ := newTestCockpitSession(t, "en", appearanceLight)
+	cs.targetName = "WinHost"
+	catWire, _ := protocol.MarshalAgentMessage(protocol.AgentMessage{
+		Type: protocol.AgentMsgCatalog,
+		Catalog: &protocol.AgentCatalog{
+			DefaultAgentID: "codex",
+			DefaultCwd:     `C:\repo`,
+			AllowedRoots:   []string{`C:\repo`},
+			Agents:         []protocol.AgentDescriptor{{ID: "codex", Name: "OpenAI Codex", Available: true, SupportsStream: true}},
+		},
+	})
+	cs.handleAgentMessage(catWire)
+	drain()
+
+	cs.setAgentDraft("Inspect repo and run tests")
+	cs.sendAgentPrompt()
+	drain()
+	cs.agent.mu.Lock()
+	runID := cs.agent.activeRunID
+	cs.agent.mu.Unlock()
+
+	sendEv := func(ev protocol.AgentStreamEvent) {
+		wire, err := protocol.MarshalAgentMessage(protocol.AgentMessage{
+			Type:  protocol.AgentMsgEvent,
+			RunID: runID,
+			Event: &ev,
+		})
+		if err != nil {
+			t.Fatalf("marshal event: %v", err)
+		}
+		cs.handleAgentMessage(wire)
+		drain()
+	}
+
+	okTrue := true
+	sendEv(protocol.AgentStreamEvent{Kind: protocol.AgentEventThinkingDelta, Text: "Checking git status first.\n\nPreparing to run tests."})
+	sendEv(protocol.AgentStreamEvent{
+		Kind:        protocol.AgentEventToolStart,
+		ToolID:      "c1",
+		ToolName:    "commandExecution",
+		ToolSummary: `"C:\Program Files\PowerShell\7\pwsh.exe" -Command 'git status'`,
+	})
+	sendEv(protocol.AgentStreamEvent{
+		Kind:        protocol.AgentEventToolEnd,
+		ToolID:      "c1",
+		ToolName:    "commandExecution",
+		ToolOutput:  "On branch main\n",
+		ToolSuccess: &okTrue,
+	})
+	sendEv(protocol.AgentStreamEvent{
+		Kind:        protocol.AgentEventToolStart,
+		ToolID:      "c2",
+		ToolName:    "commandExecution",
+		ToolSummary: `"C:\Program Files\PowerShell\7\pwsh.exe" -Command 'go test ./internal/agentcli'`,
+	})
+	sendEv(protocol.AgentStreamEvent{
+		Kind:       protocol.AgentEventToolUpdate,
+		ToolID:     "c2",
+		ToolOutput: "=== RUN TestCodex\nPASS ok agentcli\n",
+	})
+
+	// While streaming with 2+ tools, BOTH N4 and 12T must visibly show:
+	// - live thinking tail preview without clicking
+	// - unwrapped commands without clicking
+	// - live running command output tail without clicking
+	// - bottom live activity status naming the active command
+	for _, preset := range []string{PresetIDN4, "12t"} {
+		a.accountPrefs.ThemePreset = preset
+		tt := ui.NewTester(func(c *ui.Context) {
+			drain()
+			if preset == PresetIDN4 {
+				a.renderN4SessionView(c)
+			} else {
+				a.sessionView(c)
+			}
+		}, 1280, 900)
+		for _, want := range []string{"Preparing to run tests.", "git status", "go test ./internal/agentcli", "PASS ok agentcli", "Running: go test ./internal/agentcli"} {
+			if !tt.HasText(want) {
+				t.Fatalf("preset=%s streaming: missing live progress text %q; texts=%v", preset, want, tt.Texts())
+			}
+		}
+	}
+
+	// Settle turn -> non-user-toggled tools/thinking auto-collapse and explicit "Completed" badge renders.
+	sendEv(protocol.AgentStreamEvent{Kind: protocol.AgentEventToolEnd, ToolID: "c2", ToolName: "commandExecution", ToolSuccess: &okTrue})
+	sendEv(protocol.AgentStreamEvent{Kind: protocol.AgentEventTextDelta, Text: "All checks passed."})
+	sendEv(protocol.AgentStreamEvent{Kind: protocol.AgentEventTurnDone, DurationMs: 2400})
+
+	a.accountPrefs.ThemePreset = PresetIDN4
+	ttDone := ui.NewTester(func(c *ui.Context) {
+		drain()
+		a.renderN4SessionView(c)
+	}, 1280, 900)
+	if !ttDone.HasText("Completed") {
+		t.Fatalf("expected Completed badge after turn_done; texts=%v", ttDone.Texts())
+	}
+	if ttDone.HasText("PASS ok agentcli") {
+		t.Fatalf("expected non-user-toggled tool output to collapse after turn_done")
+	}
+
+	// Cancelled turn explicitly renders "Stopped".
+	cs.setAgentDraft("Long command")
+	cs.sendAgentPrompt()
+	drain()
+	cs.agent.mu.Lock()
+	runID = cs.agent.activeRunID
+	cs.agent.mu.Unlock()
+	sendEv(protocol.AgentStreamEvent{Kind: protocol.AgentEventTurnDone, Status: "cancelled"})
+
+	ttStopped := ui.NewTester(func(c *ui.Context) {
+		drain()
+		a.renderN4SessionView(c)
+	}, 1280, 900)
+	if !ttStopped.HasText("Stopped") {
+		t.Fatalf("expected Stopped badge after cancelled turn; texts=%v", ttStopped.Texts())
+	}
+}

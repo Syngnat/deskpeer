@@ -190,7 +190,9 @@ public enum AgentCockpitReducer {
                         role: .assistant,
                         isStreaming: true,
                         agentId: targetAgent,
-                        agentName: aname
+                        agentName: aname,
+                        activePhase: "starting",
+                        startedAt: Date()
                     )
                 )
                 state.activeRunId = newRunId

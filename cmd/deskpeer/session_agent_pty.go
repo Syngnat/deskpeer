@@ -501,12 +501,13 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		tools := make([]uibridge.AgentToolCardState, 0, len(m.tools))
 		for _, tc := range m.tools {
 			tools = append(tools, uibridge.AgentToolCardState{
-				ID:       tc.id,
-				Name:     tc.name,
-				Summary:  tc.summary,
-				Output:   tc.output,
-				Status:   tc.status,
-				Expanded: tc.expanded,
+				ID:          tc.id,
+				Name:        tc.name,
+				Summary:     tc.summary,
+				Output:      tc.output,
+				Status:      tc.status,
+				Expanded:    tc.expanded,
+				UserToggled: tc.userToggled,
 			})
 		}
 		blocks := make([]uibridge.AgentMessageBlock, 0, len(m.blocks))
@@ -552,20 +553,29 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			cp := *m.escalateHint
 			hintCopy = &cp
 		}
+		elapsedMs := int64(0)
+		if m.streaming && !m.startedAt.IsZero() {
+			elapsedMs = time.Since(m.startedAt).Milliseconds()
+		}
 		msgs = append(msgs, uibridge.AgentChatMessageState{
-			ID:               m.id,
-			Role:             m.role,
-			AgentID:          m.agentID,
-			AgentName:        m.agentName,
-			Text:             m.text,
-			Attachments:      append([]uibridge.AgentAttachmentState(nil), m.attachments...),
-			Thinking:         m.thinking,
-			ThinkingExpanded: m.thinkingExpanded,
-			Tools:            tools,
-			ToolsExpanded:    m.toolsExpanded,
-			Blocks:           blocks,
-			Streaming:        m.streaming,
-			Model:            m.model,
+			ID:                  m.id,
+			Role:                m.role,
+			AgentID:             m.agentID,
+			AgentName:           m.agentName,
+			Text:                m.text,
+			Attachments:         append([]uibridge.AgentAttachmentState(nil), m.attachments...),
+			Thinking:            m.thinking,
+			ThinkingExpanded:    m.thinkingExpanded,
+			ThinkingUserToggled: m.thinkingUserToggled,
+			Tools:               tools,
+			ToolsExpanded:       m.toolsExpanded,
+			ToolsUserToggled:    m.toolsUserToggled,
+			Blocks:              blocks,
+			Streaming:           m.streaming,
+			ActivePhase:         m.activePhase,
+			ElapsedMs:           elapsedMs,
+			Cancelled:           m.cancelled,
+			Model:               m.model,
 			StatusText:       m.statusText,
 			ErrorText:        m.errorText,
 			DurationMs:       m.durationMs,

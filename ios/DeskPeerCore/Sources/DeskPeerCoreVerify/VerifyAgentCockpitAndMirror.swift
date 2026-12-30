@@ -231,6 +231,17 @@ extension DeskPeerCoreVerify {
         )
         expect(cockpitSt.workspaceContext?.mcpServerNames == ["deskpeer"], "Workspace context reducer stores MCP server names")
         expect(AgentTranscriptFormatter.markdown(from: cockpitSt).contains("# DeskPeer AI Agent Transcript"), "Markdown exporter emits transcript header")
+
+        // Live progress helpers & cancelled turn status
+        expect(
+            AgentLiveProgressHelper.unwrapShellCommand(#""C:\Program Files\PowerShell\7\pwsh.exe" -Command 'git status'"#) == "git status",
+            "AgentLiveProgressHelper unwraps Windows PowerShell command"
+        )
+        expect(AgentLiveProgressHelper.formatElapsed(seconds: 75) == "1m 15s", "AgentLiveProgressHelper formats elapsed duration")
+        let dispTool = AgentLiveProgressHelper.displayTool(AgentToolItem(id: "c1", name: "commandExecution", summary: #"/bin/bash -lc 'ls -la'"#, status: .running))
+        expect(dispTool.name == "Shell" && dispTool.summary == "ls -la", "AgentLiveProgressHelper formats Codex commandExecution")
+        let liveMsg = AgentChatMessage(id: "m-live", role: .assistant, tools: [AgentToolItem(id: "c1", name: "commandExecution", summary: "git status", status: .running)], isStreaming: true, activePhase: "tool")
+        expect(AgentLiveProgressHelper.liveActivityText(for: liveMsg).contains("git status"), "AgentLiveProgressHelper reports active command")
     }
 
     static func verifyUpdateMirrorPolicy() async throws {

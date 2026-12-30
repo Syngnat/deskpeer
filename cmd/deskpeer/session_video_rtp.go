@@ -3100,13 +3100,15 @@ func (cs *controllerSession) videoDisplayLoop() {
 	schedulePlayout := func() {
 		targetFPS := int(cs.targetVideoFPSAtomic.Load())
 		now := time.Now()
-		ready, wait := pacer.nextAction(now, targetFPS, cs.hasPendingVideoFrame())
+		ready, wait := pacer.nextActionForMode(now, targetFPS, cs.hasPendingVideoFrame(), cs.directDisplayActive())
 		if ready {
 			stopPaceTimer()
 			presentNext(now)
 			if pacer.len() > 0 {
-				if _, nextWait := pacer.nextAction(now, targetFPS, cs.hasPendingVideoFrame()); nextWait > 0 {
+				if nextReady, nextWait := pacer.nextActionForMode(time.Now(), targetFPS, cs.hasPendingVideoFrame(), cs.directDisplayActive()); nextWait > 0 {
 					armPaceTimer(nextWait)
+				} else if nextReady {
+					armPaceTimer(500 * time.Microsecond)
 				}
 			}
 			return
