@@ -421,6 +421,55 @@ func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
 	}
 }
 
+func TestUpdateDeviceMetadataPersistsAllSupportedPreferredCodecs(t *testing.T) {
+	s, err := Open(t.TempDir() + "/test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	ctx := context.Background()
+	u, err := s.CreateUser(ctx, "codec@example.com", "hash", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := s.CreateDevice(ctx, u.ID, "Codec-Host", "windows", "pub-codec", DeviceRoleTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, codec := range []string{"h264", "hevc", "av1", "vp9", "vp8", "auto", ""} {
+		c := codec
+		updated, err := s.UpdateDeviceMetadata(ctx, u.ID, dev.ID, DevicePatch{PreferredCodec: &c})
+		if err != nil {
+			t.Fatalf("UpdateDeviceMetadata(%q) err = %v", codec, err)
+		}
+		if updated.PreferredCodec != codec {
+			t.Fatalf("UpdateDeviceMetadata(%q) returned preferred_codec = %q, want %q", codec, updated.PreferredCodec, codec)
+		}
+		reloaded, err := s.GetDevice(ctx, dev.ID)
+		if err != nil {
+			t.Fatalf("GetDevice after %q err = %v", codec, err)
+		}
+		if reloaded.PreferredCodec != codec {
+			t.Fatalf("GetDevice after %q preferred_codec = %q, want %q", codec, reloaded.PreferredCodec, codec)
+		}
+	}
+	for _, blank := range []string{"", "   "} {
+		b := blank
+		if _, err := s.UpdateDeviceMetadata(ctx, u.ID, dev.ID, DevicePatch{Name: &b}); !errors.Is(err, ErrInvalidDeviceName) {
+			t.Fatalf("UpdateDeviceMetadata(blank name %q) err = %v, want ErrInvalidDeviceName", blank, err)
+		}
+	}
+	reloaded, err := s.GetDevice(ctx, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Name != "Codec-Host" {
+		t.Fatalf("blank-name rejection mutated device name to %q, want Codec-Host", reloaded.Name)
+	}
+}
+
 func TestUserPreferencesLanguageColumnMigration(t *testing.T) {
 	dbPath := t.TempDir() + "/legacy.db"
 	rawDB, err := sql.Open("sqlite", dbPath)

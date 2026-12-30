@@ -1,0 +1,36 @@
+package store
+
+import (
+	"errors"
+	"strings"
+)
+
+var ErrInvalidDeviceName = errors.New("device name cannot be empty")
+
+func NormalizeAuthPolicy(raw string) (string, bool) {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	switch p {
+	case "trusted", "pin", "attended":
+		return p, true
+	default:
+		return "", false
+	}
+}
+
+func NormalizeVideoCodec(raw string) (string, bool) {
+	c := strings.ToLower(strings.TrimSpace(raw))
+	switch c {
+	case "auto", "av1", "hevc", "h264", "vp9", "vp8":
+		return c, true
+	default:
+		return "", false
+	}
+}
+
+func NormalizeDevicePreferredCodec(raw string) (string, bool) {
+	c := strings.ToLower(strings.TrimSpace(raw))
+	if c == "" {
+		return "", true
+	}
+	return NormalizeVideoCodec(c)
+}

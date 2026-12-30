@@ -17,7 +17,7 @@ func renderAppearancePanel(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 	kit.Card(c, tok, 20, 22, 14, func() {
 		kit.SectionHeader(c, tok,
 			act.Translate("Theme Preset & Account Sync"),
-			act.Translate("Switch live between 12T Optical and N4 Ceramic surfaces."),
+			act.Translate("Switch live between 12T Optical, N4 Ceramic, and Minimal surfaces."),
 			func() {
 				kit.StatusPill(c, tok, fmt.Sprintf("%s · %s", strings.ToUpper(st.ActivePresetID), act.Translate("Active")), styles.ToneSuccess, true)
 			},

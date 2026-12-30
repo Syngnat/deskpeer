@@ -240,3 +240,76 @@ func Test12TAndN4MyDevicesAliasSaveAndAutoManualMAC(t *testing.T) {
 		t.Fatalf("N4 inspector edit form missing Alias / Auto-detect / Manual input; texts=%v", tt.Texts())
 	}
 }
+
+func TestDeviceAuthPolicyLabelsRenderedIn12TAndN4(t *testing.T) {
+	isolateThemeHooksForTest(t)
+
+	for _, locale := range []string{"en", "zh-Hans"} {
+		for _, preset := range []string{PresetID12T, PresetIDN4} {
+			for _, tc := range []struct {
+				policy string
+				wantEn string
+				wantZh string
+			}{
+				{policy: "pin", wantEn: "Unattended", wantZh: "无人值守 PIN"},
+				{policy: "attended", wantEn: "Approval", wantZh: "需确认"},
+				{policy: "trusted", wantEn: "Trusted", wantZh: "信任直连"},
+				{policy: "", wantEn: "Trusted", wantZh: "信任直连"},
+			} {
+				name := locale + "/" + preset + "/" + tc.policy
+				if tc.policy == "" {
+					name += "empty"
+				}
+				t.Run(name, func(t *testing.T) {
+					setupSettingsTestLocale(t, locale)
+					a := newTestWorkbenchApp(t, locale)
+					a.accountPrefs.ThemePreset = preset
+					a.activeNav = navFleet
+					a.fleetListView = preset == PresetIDN4
+					a.devices = []client.Device{
+						{ID: "dev-1", Name: "PolicyHost", Platform: "linux", Role: "target", Online: true, AuthPolicy: tc.policy},
+					}
+					if preset == PresetIDN4 {
+						a.selected = "dev-1"
+					} else {
+						a.selected = ""
+					}
+
+					tt := ui.NewTesterWith(a.view, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+					want := tc.wantEn
+					if locale == "zh-Hans" {
+						want = tc.wantZh
+					}
+					texts := tt.Texts()
+					if preset == PresetID12T {
+						onlineLabel := "Online"
+						if locale == "zh-Hans" {
+							onlineLabel = "在线"
+						}
+						foundCardBadge := false
+						for i := 0; i+2 < len(texts); i++ {
+							if texts[i] == "Ed25519" && texts[i+1] == want && texts[i+2] == onlineLabel {
+								foundCardBadge = true
+								break
+							}
+						}
+						if !foundCardBadge {
+							t.Fatalf("locale=%s 12t policy=%q missing exact card footer badge [Ed25519 %q %q]; texts=%v", locale, tc.policy, want, onlineLabel, texts)
+						}
+					} else {
+						foundExact := false
+						for _, s := range texts {
+							if s == want {
+								foundExact = true
+								break
+							}
+						}
+						if !foundExact {
+							t.Fatalf("locale=%s n4 policy=%q missing exact rendered label %q; texts=%v", locale, tc.policy, want, texts)
+						}
+					}
+				})
+			}
+		}
+	}
+}

@@ -488,8 +488,8 @@ func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		if req.DefaultCodec != nil {
-			dc := strings.ToLower(strings.TrimSpace(*req.DefaultCodec))
-			if dc != "auto" && dc != "av1" && dc != "hevc" && dc != "h264" && dc != "vp9" && dc != "vp8" {
+			dc, ok := store.NormalizeVideoCodec(*req.DefaultCodec)
+			if !ok {
 				badCode, badMsg = "invalid_default_codec", "unsupported default video codec"
 				return errInvalidPreferenceField
 			}
@@ -632,15 +632,13 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.AuthPolicy != nil {
-		pol := strings.ToLower(strings.TrimSpace(*req.AuthPolicy))
-		if pol != "trusted" && pol != "pin" && pol != "attended" {
+		if _, ok := store.NormalizeAuthPolicy(*req.AuthPolicy); !ok {
 			writeError(w, http.StatusBadRequest, "invalid_request", "auth_policy must be trusted, pin, or attended")
 			return
 		}
 	}
 	if req.PreferredCodec != nil {
-		c := strings.ToLower(strings.TrimSpace(*req.PreferredCodec))
-		if c != "" && c != "auto" && c != "av1" && c != "hevc" && c != "h264" && c != "vp9" && c != "vp8" {
+		if _, ok := store.NormalizeDevicePreferredCodec(*req.PreferredCodec); !ok {
 			writeError(w, http.StatusBadRequest, "invalid_request", "preferred_codec must be av1, hevc, h264, vp9, vp8, or auto")
 			return
 		}
@@ -729,6 +727,10 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		Tags:           req.Tags,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidDeviceName) {
+			writeError(w, http.StatusBadRequest, "invalid_request", "device name cannot be empty")
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			if grant, gErr := s.store.UpdateExternalGrantMetadata(r.Context(), user.ID, deviceID, req.Name, req.GroupName, req.Favorite); gErr == nil {
 				if target, _, tErr := s.lookupTargetDeviceAny(r.Context(), deviceID); tErr == nil {

@@ -433,7 +433,8 @@ func (b *LiveBackend) resolveOrReuseSession(ctx context.Context, sessionID, devi
 	}
 	b.mu.Unlock()
 
-	if strings.EqualFold(strings.TrimSpace(dev.AuthPolicy), protocol.SessionModeUnattended) {
+	policy := strings.ToLower(strings.TrimSpace(dev.AuthPolicy))
+	if policy == "pin" || policy == protocol.SessionModeUnattended {
 		return nil, fmt.Errorf("device %q requires an unattended PIN; call deskpeer_connect with pin first", dev.Name)
 	}
 	if dev.IsExternal() && !dev.IsTrustedExternal() {

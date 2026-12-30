@@ -926,9 +926,11 @@ func (s *Store) UpdateDeviceMetadata(ctx context.Context, userID, deviceID strin
 		return Device{}, ErrNotFound
 	}
 	if patch.Name != nil {
-		if trimmed := strings.TrimSpace(*patch.Name); trimmed != "" {
-			device.Name = trimmed
+		trimmed := strings.TrimSpace(*patch.Name)
+		if trimmed == "" {
+			return Device{}, ErrInvalidDeviceName
 		}
+		device.Name = trimmed
 	}
 	if patch.GroupName != nil {
 		device.GroupName = strings.TrimSpace(*patch.GroupName)
@@ -937,8 +939,7 @@ func (s *Store) UpdateDeviceMetadata(ctx context.Context, userID, deviceID strin
 		device.Favorite = *patch.Favorite
 	}
 	if patch.AuthPolicy != nil {
-		p := strings.ToLower(strings.TrimSpace(*patch.AuthPolicy))
-		if p == "trusted" || p == "pin" || p == "attended" {
+		if p, ok := NormalizeAuthPolicy(*patch.AuthPolicy); ok {
 			device.AuthPolicy = p
 		}
 	}
@@ -952,8 +953,7 @@ func (s *Store) UpdateDeviceMetadata(ctx context.Context, userID, deviceID strin
 		device.LastIP = strings.TrimSpace(*patch.LastIP)
 	}
 	if patch.PreferredCodec != nil {
-		c := strings.ToLower(strings.TrimSpace(*patch.PreferredCodec))
-		if c == "" || c == "auto" || c == "vp8" || c == "vp9" || c == "av1" {
+		if c, ok := NormalizeDevicePreferredCodec(*patch.PreferredCodec); ok {
 			device.PreferredCodec = c
 		}
 	}
