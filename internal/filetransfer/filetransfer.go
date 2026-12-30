@@ -51,18 +51,21 @@ const (
 )
 
 type Manifest struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	Size       int64     `json:"size"`
-	SHA256     string    `json:"sha256"`
-	Modified   time.Time `json:"modified,omitempty"`
-	Purpose    string    `json:"purpose,omitempty"`
-	BatchID    string    `json:"batch_id,omitempty"`
-	BatchIndex int       `json:"batch_index,omitempty"`
-	BatchCount int       `json:"batch_count,omitempty"`
-	DestDir    string    `json:"dest_dir,omitempty"`
-	RelPath    string    `json:"rel_path,omitempty"`
-	TransferID string    `json:"transfer_id,omitempty"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Size        int64     `json:"size"`
+	SHA256      string    `json:"sha256,omitempty"`
+	Modified    time.Time `json:"modified,omitempty"`
+	Purpose     string    `json:"purpose,omitempty"`
+	BatchID     string    `json:"batch_id,omitempty"`
+	BatchIndex  int       `json:"batch_index,omitempty"`
+	BatchCount  int       `json:"batch_count,omitempty"`
+	DestDir     string    `json:"dest_dir,omitempty"`
+	RelPath     string    `json:"rel_path,omitempty"`
+	TransferID  string    `json:"transfer_id,omitempty"`
+	Offset      int64     `json:"offset,omitempty"`
+	ResumeKey   string    `json:"resume_key,omitempty"`
+	Fingerprint string    `json:"fingerprint,omitempty"`
 }
 
 type SendOptions struct {
@@ -76,7 +79,9 @@ type SendOptions struct {
 }
 
 type Complete struct {
-	ID string `json:"id"`
+	ID          string `json:"id"`
+	SHA256      string `json:"sha256,omitempty"`
+	RangeSHA256 string `json:"range_sha256,omitempty"`
 }
 
 type Cancel struct {

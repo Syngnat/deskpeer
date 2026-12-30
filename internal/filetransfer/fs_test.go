@@ -394,3 +394,116 @@ func TestReceiverSymlinkSubdirRejectionAndCancelByTransferID(t *testing.T) {
 		t.Fatal("assembler must reject oversized ChunkCnt")
 	}
 }
+
+func TestResumableWireModelsRoundTripAndOmitempty(t *testing.T) {
+	hello := FSMessage{
+		Type:         FSMsgHello,
+		OK:           true,
+		Capabilities: []string{FSCapResumeV1, FSCapStreamingSHA256, FSCapLargeFiles},
+	}
+	rawHello, err := EncodeFSMessage(hello)
+	if err != nil {
+		t.Fatalf("EncodeFSMessage hello: %v", err)
+	}
+	decHello, err := DecodeFSMessage(rawHello)
+	if err != nil {
+		t.Fatalf("DecodeFSMessage hello: %v", err)
+	}
+	if len(decHello.Capabilities) != 3 || decHello.Capabilities[0] != FSCapResumeV1 {
+		t.Fatalf("decoded capabilities = %v, want %v", decHello.Capabilities, hello.Capabilities)
+	}
+
+	// Legacy hello without capabilities must decode cleanly.
+	legacyHello, err := DecodeFSMessage([]byte(`{"type":"hello","ok":true}`))
+	if err != nil {
+		t.Fatalf("DecodeFSMessage legacy hello: %v", err)
+	}
+	if len(legacyHello.Capabilities) != 0 {
+		t.Fatalf("legacy hello capabilities = %v, want empty", legacyHello.Capabilities)
+	}
+
+	query := FSMessage{
+		Type:        FSMsgResumeQuery,
+		RequestID:   "rq-1",
+		TransferID:  "tx-1",
+		Name:        "archive.iso",
+		RelPath:     "iso/archive.iso",
+		DestDir:     "/tmp/dest",
+		FileSize:    int64(5) << 30,
+		Fingerprint: "dp-fp-v1:0123456789abcdef",
+		ResumeKey:   "abcdef0123456789abcdef0123456789",
+	}
+	rawQuery, err := EncodeFSMessage(query)
+	if err != nil {
+		t.Fatalf("EncodeFSMessage resume_query: %v", err)
+	}
+	decQuery, err := DecodeFSMessage(rawQuery)
+	if err != nil {
+		t.Fatalf("DecodeFSMessage resume_query: %v", err)
+	}
+	if decQuery.Type != FSMsgResumeQuery || decQuery.FileSize != query.FileSize || decQuery.Fingerprint != query.Fingerprint || decQuery.ResumeKey != query.ResumeKey || decQuery.DestDir != query.DestDir || decQuery.RelPath != query.RelPath {
+		t.Fatalf("decoded resume_query mismatch: %+v", decQuery)
+	}
+
+	ack := FSMessage{
+		Type:         FSMsgResumeAck,
+		RequestID:    "rq-1",
+		OK:           true,
+		ResumeKey:    query.ResumeKey,
+		ResumeOffset: int64(4) << 20,
+		TailSHA256:   strings.Repeat("b", 64),
+	}
+	rawAck, err := EncodeFSMessage(ack)
+	if err != nil {
+		t.Fatalf("EncodeFSMessage resume_ack: %v", err)
+	}
+	decAck, err := DecodeFSMessage(rawAck)
+	if err != nil {
+		t.Fatalf("DecodeFSMessage resume_ack: %v", err)
+	}
+	if decAck.ResumeOffset != ack.ResumeOffset || decAck.TailSHA256 != ack.TailSHA256 || !decAck.OK {
+		t.Fatalf("decoded resume_ack mismatch: %+v", decAck)
+	}
+
+	// Streaming Manifest omits empty SHA256 and round-trips resume metadata.
+	mFrame, err := EncodeManifest(Manifest{
+		ID:          strings.Repeat("c", 32),
+		Name:        "video.mkv",
+		Size:        int64(4) << 30,
+		Offset:      int64(8) << 20,
+		ResumeKey:   query.ResumeKey,
+		Fingerprint: query.Fingerprint,
+	})
+	if err != nil {
+		t.Fatalf("EncodeManifest: %v", err)
+	}
+	if strings.Contains(string(mFrame[1:]), `"sha256"`) {
+		t.Fatalf("streaming manifest should omit empty sha256: %s", string(mFrame[1:]))
+	}
+	typ, decM, _, _, _, _, _, err := Decode(mFrame)
+	if err != nil || typ != "manifest" {
+		t.Fatalf("Decode manifest: typ=%q err=%v", typ, err)
+	}
+	if decM.SHA256 != "" || decM.Offset != int64(8)<<20 || decM.ResumeKey != query.ResumeKey || decM.Fingerprint != query.Fingerprint {
+		t.Fatalf("decoded manifest mismatch: %+v", decM)
+	}
+
+	// Complete supports both SHA256 / RangeSHA256 and legacy minimal {"id":...}.
+	cFrame, err := EncodeComplete(Complete{
+		ID:          strings.Repeat("c", 32),
+		SHA256:      strings.Repeat("1", 64),
+		RangeSHA256: strings.Repeat("2", 64),
+	})
+	if err != nil {
+		t.Fatalf("EncodeComplete: %v", err)
+	}
+	typ, _, decC, _, _, _, _, err := Decode(cFrame)
+	if err != nil || typ != "complete" || decC.SHA256 != strings.Repeat("1", 64) || decC.RangeSHA256 != strings.Repeat("2", 64) {
+		t.Fatalf("Decode complete mismatch: typ=%q comp=%+v err=%v", typ, decC, err)
+	}
+	legacyCFrame := append([]byte{frameComplete}, []byte(`{"id":"`+strings.Repeat("d", 32)+`"}`)...)
+	typ, _, decLegacyC, _, _, _, _, err := Decode(legacyCFrame)
+	if err != nil || typ != "complete" || decLegacyC.SHA256 != "" || decLegacyC.RangeSHA256 != "" {
+		t.Fatalf("Decode legacy complete mismatch: typ=%q comp=%+v err=%v", typ, decLegacyC, err)
+	}
+}

@@ -22,6 +22,12 @@ const (
 	FSMsgDownload       = "download"
 	FSMsgDownloadAck    = "download_ack"
 	FSMsgCancelTransfer = "cancel_transfer"
+	FSMsgResumeQuery    = "resume_query"
+	FSMsgResumeAck      = "resume_ack"
+
+	FSCapResumeV1        = "resume_v1"
+	FSCapStreamingSHA256 = "streaming_sha256"
+	FSCapLargeFiles      = "large_files"
 
 	// MaxFSFrameBytes keeps every JSON message sent over DataChannelFS strictly
 	// under the 64 KiB WebRTC SCTP safe single-message payload budget (L-051).
@@ -104,9 +110,17 @@ type FSMessage struct {
 	NewText     string    `json:"new_text,omitempty"`
 	ReplaceAll  bool      `json:"replace_all,omitempty"`
 	Matches     int       `json:"matches,omitempty"`
-	UseTrash    bool      `json:"use_trash,omitempty"`
-	Confirm     bool      `json:"confirm,omitempty"`
-	SHA256      string    `json:"sha256,omitempty"`
+	UseTrash     bool      `json:"use_trash,omitempty"`
+	Confirm      bool      `json:"confirm,omitempty"`
+	SHA256       string    `json:"sha256,omitempty"`
+	Capabilities []string  `json:"capabilities,omitempty"`
+	ResumeKey    string    `json:"resume_key,omitempty"`
+	Fingerprint  string    `json:"fingerprint,omitempty"`
+	FileSize     int64     `json:"file_size,omitempty"`
+	DestDir      string    `json:"dest_dir,omitempty"`
+	RelPath      string    `json:"rel_path,omitempty"`
+	ResumeOffset int64     `json:"resume_offset,omitempty"`
+	TailSHA256   string    `json:"tail_sha256,omitempty"`
 }
 
 func EncodeFSMessage(msg FSMessage) ([]byte, error) {
