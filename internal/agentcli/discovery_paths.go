@@ -147,18 +147,9 @@ func extraSearchDirsForWithWindowsNVM(
 	home := strings.TrimSpace(homeDir)
 	if goos == "windows" {
 		var dirs []string
+		var programSubdirs []string
+		var programBinDirs []string
 		if la := strings.TrimSpace(localAppData); la != "" {
-			programs := filepath.Join(la, "Programs")
-			dirs = append(dirs, programs)
-			if entries, err := os.ReadDir(programs); err == nil {
-				for _, entry := range entries {
-					if !entry.IsDir() {
-						continue
-					}
-					sub := filepath.Join(programs, entry.Name())
-					dirs = append(dirs, sub, filepath.Join(sub, "bin"))
-				}
-			}
 			dirs = append(dirs,
 				filepath.Join(la, "pnpm"),
 				filepath.Join(la, "fnm", "aliases", "default"),
@@ -169,6 +160,18 @@ func extraSearchDirsForWithWindowsNVM(
 				filepath.Join(la, "mise", "shims"),
 			)
 			dirs = append(dirs, latestVersionedSubdirs(filepath.Join(la, "fnm", "node-versions"), "installation")...)
+			programs := filepath.Join(la, "Programs")
+			programBinDirs = append(programBinDirs, programs)
+			if entries, err := os.ReadDir(programs); err == nil {
+				for _, entry := range entries {
+					if !entry.IsDir() {
+						continue
+					}
+					sub := filepath.Join(programs, entry.Name())
+					programBinDirs = append(programBinDirs, filepath.Join(sub, "bin"))
+					programSubdirs = append(programSubdirs, sub)
+				}
+			}
 		}
 		if ad := strings.TrimSpace(appData); ad != "" {
 			dirs = append(dirs,
@@ -203,6 +206,11 @@ func extraSearchDirsForWithWindowsNVM(
 				filepath.Join(home, ".yarn", "bin"),
 			)
 		}
+		// Scan %LOCALAPPDATA%\Programs\<App>\bin before bare <App> roots, and
+		// keep both after dedicated CLI bin directories so standalone CLIs take
+		// precedence over desktop-app install roots.
+		dirs = append(dirs, programBinDirs...)
+		dirs = append(dirs, programSubdirs...)
 		// Codex Desktop bundled CLI discovery order:
 		// 1) Newest MSIX package (HKCU / LocalSystem HKU\<SID>_Classes / WindowsApps)
 		// 2) Standalone Desktop installs (Programs\OpenAI\Codex, Squirrel app-*, Program Files)

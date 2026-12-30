@@ -581,6 +581,11 @@ func TestWindowsInstallerStopsServiceWithPollingAndConditionallyRestarts(t *test
 		if len(shellWaits) != 0 {
 			t.Fatalf("unexpected runas UAC prompt when already elevated: %v", shellWaits)
 		}
+		for _, c := range cmds {
+			if strings.HasPrefix(strings.ToLower(c), "netsh ") {
+				t.Fatalf("elevated setup-install should not flash duplicate raw netsh via nsExec: %v", cmds)
+			}
+		}
 	})
 
 	t.Run("silent_non_elevated_install_does_not_block_on_uac", func(t *testing.T) {

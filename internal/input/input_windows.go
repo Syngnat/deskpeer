@@ -219,8 +219,12 @@ func (w *windowsInjector) Inject(event Event) error {
 			return w.injectKeyTracked(event)
 		})
 	case "text":
+		// Refresh desktop attachment before classifying Winlogon/UAC vs normal
+		// desktop so freshly locked sessions or UAC prompts (where session-lock
+		// hints stay false) never wait out the 200ms desktop recheck interval.
+		w.forceDesktopCheck.Store(true)
 		return w.runOnInputDesktop(func() error {
-			return injectText(event.Text)
+			return w.injectTextForCurrentDesktop(event.Text)
 		})
 	default:
 		return ErrUnsupported
@@ -513,6 +517,7 @@ func injectKey(event Event) error {
 	var ki win.KEYBD_INPUT
 	ki.Type = win.INPUT_KEYBOARD
 	ki.Ki.WVk = vk
+	ki.Ki.WScan = scanCodeForVK(vk)
 	if isExtendedVK(vk) {
 		ki.Ki.DwFlags |= win.KEYEVENTF_EXTENDEDKEY
 	}
@@ -923,12 +928,4 @@ func virtualKey(key string) (uint16, bool) {
 	}
 	vk, ok := keys[strings.ToLower(key)]
 	return vk, ok
-}
-
-func utf16Units(r rune) []uint16 {
-	if r <= 0xffff {
-		return []uint16{uint16(r)}
-	}
-	r -= 0x10000
-	return []uint16{uint16(0xd800 + (r >> 10)), uint16(0xdc00 + (r & 0x3ff))}
 }

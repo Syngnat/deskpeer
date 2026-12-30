@@ -447,7 +447,10 @@ func performWindowsUIAAction(parent context.Context, opts ActionOptions) (protoc
 
 	cmd := exec.CommandContext(ctx, windowsUIAHostPowerShell(), "-NoProfile", "-NonInteractive", "-Command", "-")
 	cmd.Stdin = strings.NewReader(wrapPowerShellStdinScript(winUIAActionScript))
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
 	cmd.Env = append(terminal.SanitizeChildEnv(os.Environ()),
 		"UIA_WIN_HWND="+winHWND,
 		"UIA_NODE="+opts.NodeID,
@@ -559,7 +562,10 @@ func inspectWindowsUIAFallback(parent context.Context, winHWNDHex string, opts T
 	}
 	cmd := exec.CommandContext(ctx, windowsUIAHostPowerShell(), "-NoProfile", "-NonInteractive", "-Command", "-")
 	cmd.Stdin = strings.NewReader(wrapPowerShellStdinScript(winUIATreeWalkScript))
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
 	cmd.Env = append(terminal.SanitizeChildEnv(os.Environ()),
 		"UIA_WIN_HWND="+winHWNDHex,
 		fmt.Sprintf("UIA_MAX_DEPTH=%d", opts.MaxDepth),

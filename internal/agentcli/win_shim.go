@@ -36,17 +36,29 @@ func isWindowsBatchExt(path string) bool {
 // resolveLaunchTarget prepares the exact executable and argv for direct OS
 // process creation (never using sh -c or cmd /c). On Windows, standard npm
 // .cmd/.bat shims are unwrapped to (node.exe, [<realScript>, args...]);
-// non-npm or unsafe batch files are rejected.
+// non-npm or unsafe batch files, UNC paths, and Windows GUI PE executables
+// (IMAGE_SUBSYSTEM_WINDOWS_GUI) are rejected uniformly.
 func resolveLaunchTarget(goos, absBin string, args []string, searchDirs []string) (string, []string, error) {
-	if goos == "windows" && isWindowsBatchExt(absBin) {
-		nodeExe, prefixArgs, err := ResolveWindowsNpmShim(absBin, searchDirs)
-		if err != nil {
+	if goos == "windows" {
+		if isWindowsUNCPath(absBin) {
+			return "", nil, ErrWindowsUNCExecutable
+		}
+		if isWindowsBatchExt(absBin) {
+			targetExe, prefixArgs, err := ResolveWindowsNpmShim(absBin, searchDirs)
+			if err != nil {
+				return "", nil, err
+			}
+			if err := validateWindowsLaunchExecutable(targetExe); err != nil {
+				return "", nil, err
+			}
+			combined := make([]string, 0, len(prefixArgs)+len(args))
+			combined = append(combined, prefixArgs...)
+			combined = append(combined, args...)
+			return targetExe, combined, nil
+		}
+		if err := validateWindowsLaunchExecutable(absBin); err != nil {
 			return "", nil, err
 		}
-		combined := make([]string, 0, len(prefixArgs)+len(args))
-		combined = append(combined, prefixArgs...)
-		combined = append(combined, args...)
-		return nodeExe, combined, nil
 	}
 	return absBin, args, nil
 }

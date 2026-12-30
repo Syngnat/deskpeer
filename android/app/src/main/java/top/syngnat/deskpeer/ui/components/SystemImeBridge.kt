@@ -3,13 +3,16 @@ package top.syngnat.deskpeer.ui.components
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
 import android.view.KeyEvent
 import android.view.Window
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.TextAttribute
 import android.widget.EditText
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -22,8 +25,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import top.syngnat.deskpeer.core.session.ImeConnectionState
+import top.syngnat.deskpeer.core.session.ImePassthroughKeyTracker
 import top.syngnat.deskpeer.core.session.LiveInputAction
 import top.syngnat.deskpeer.core.session.RemoteImeInputPolicy
+import top.syngnat.deskpeer.core.session.RemoteImeKeyEventMapper
+import top.syngnat.deskpeer.core.session.RemoteImeReplaceTextPolicy
 
 /**
  * Transparent native Android EditText that connects directly to the user's
@@ -37,6 +43,7 @@ class RemoteImeEditText(context: Context) : EditText(context) {
     var onImeDismissedByBack: () -> Unit = {}
 
     private val imeState = ImeConnectionState()
+    private val passthroughKeys = ImePassthroughKeyTracker()
     private var modifiersLatched = false
     private var directInput = false
     private var pendingShow = false
@@ -70,6 +77,7 @@ class RemoteImeEditText(context: Context) : EditText(context) {
         val nowRaw = RemoteImeInputPolicy.isRawKeyMode(modifiersLatched, directInput)
         if (wasRaw == nowRaw) return
         imeState.reset()
+        passthroughKeys.clear()
         editableText?.clear()
         imeOptions = RemoteImeInputPolicy.imeOptions(modifiersLatched, directInput)
         // TextView.setInputType restarts the active InputConnection itself.
@@ -87,12 +95,22 @@ class RemoteImeEditText(context: Context) : EditText(context) {
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         val base = super.onCreateInputConnection(outAttrs) ?: return null
+        passthroughKeys.clear()
         outAttrs.inputType = RemoteImeInputPolicy.inputType(modifiersLatched, directInput)
         outAttrs.imeOptions = RemoteImeInputPolicy.imeOptions(modifiersLatched, directInput)
         return object : InputConnectionWrapper(base, true) {
             override fun setComposingRegion(start: Int, end: Int): Boolean {
                 // Keep flushed text cleared so IMEs cannot re-open candidates over
                 // already-transmitted password characters.
+                return true
+            }
+
+            @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+            override fun setComposingRegion(
+                start: Int,
+                end: Int,
+                textAttribute: TextAttribute?,
+            ): Boolean {
                 return true
             }
 
@@ -110,6 +128,25 @@ class RemoteImeEditText(context: Context) : EditText(context) {
                 return super.setComposingText(text, newCursorPosition)
             }
 
+            @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+            override fun setComposingText(
+                text: CharSequence,
+                newCursorPosition: Int,
+                textAttribute: TextAttribute?,
+            ): Boolean {
+                // InputConnectionWrapper's API 33 overload delegates directly to mTarget,
+                // bypassing our 2-arg override unless explicitly intercepted here.
+                val shortcut = imeState.onSetComposingText(text, hasActiveModifiers())
+                if (shortcut != null) {
+                    onLiveAction(shortcut)
+                    super.setComposingText("", 1)
+                    val ok = super.finishComposingText()
+                    clearEditableAndSyncIme(restartInput = true)
+                    return ok
+                }
+                return super.setComposingText(text, newCursorPosition, textAttribute)
+            }
+
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 val action = imeState.onCommitText(text, hasActiveModifiers())
                 if (action.textToSend != null || action.shortcutKey != null || action.sendEnter) {
@@ -120,6 +157,39 @@ class RemoteImeEditText(context: Context) : EditText(context) {
                 val ok = super.commitText("", 1)
                 clearEditableAndSyncIme(restartInput = false)
                 return ok
+            }
+
+            @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+            override fun commitText(
+                text: CharSequence,
+                newCursorPosition: Int,
+                textAttribute: TextAttribute?,
+            ): Boolean {
+                return commitText(text, newCursorPosition)
+            }
+
+            @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+            override fun replaceText(
+                start: Int,
+                end: Int,
+                text: CharSequence,
+                newCursorPosition: Int,
+                textAttribute: TextAttribute?,
+            ): Boolean {
+                // Android 14+ IMEs may commit, autocorrect, or delete text via replaceText.
+                val backspaces = RemoteImeReplaceTextPolicy.backspaceCountForEmptyReplace(
+                    start = start,
+                    end = end,
+                    text = text,
+                    isComposing = imeState.isComposing(),
+                    editableHasText = editableText?.isNotEmpty() == true,
+                    imeState = imeState,
+                )
+                if (backspaces > 0) {
+                    repeat(backspaces) { onSpecialKey("backspace") }
+                    return true
+                }
+                return commitText(text, newCursorPosition)
             }
 
             override fun finishComposingText(): Boolean {
@@ -156,15 +226,13 @@ class RemoteImeEditText(context: Context) : EditText(context) {
 
             override fun sendKeyEvent(event: KeyEvent): Boolean {
                 if (imeState.isComposing()) {
+                    passthroughKeys.record(event.eventTime, event.action, event.keyCode)
                     return super.sendKeyEvent(event)
                 }
-                val mapped = mapAndroidKeyCode(event.keyCode)
-                if (mapped != null) {
-                    if (event.action == KeyEvent.ACTION_DOWN) {
-                        onSpecialKey(mapped)
-                    }
+                if (handleRemoteKeyEvent(event)) {
                     return true
                 }
+                passthroughKeys.record(event.eventTime, event.action, event.keyCode)
                 return super.sendKeyEvent(event)
             }
 
@@ -177,6 +245,70 @@ class RemoteImeEditText(context: Context) : EditText(context) {
                 return true
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun handleRemoteKeyEvent(event: KeyEvent): Boolean {
+        val result = RemoteImeKeyEventMapper.mapKeyEvent(
+            action = event.action,
+            keyCode = event.keyCode,
+            unicodeChar = event.unicodeChar,
+            characters = event.characters,
+            repeatCount = event.repeatCount,
+            isShiftPressed = event.isShiftPressed,
+            isCapsLockOn = event.isCapsLockOn,
+            hasActiveModifiers = hasActiveModifiers(),
+            imeState = imeState,
+            isCtrlPressed = event.isCtrlPressed,
+            isAltPressed = event.isAltPressed,
+            isMetaPressed = event.isMetaPressed,
+        )
+        if (!result.handled) {
+            return false
+        }
+        result.specialKey?.let { key ->
+            repeat(result.repeatCount) { onSpecialKey(key) }
+        }
+        result.liveAction?.let { action ->
+            if (action.textToSend != null || action.shortcutKey != null || action.sendEnter) {
+                repeat(result.repeatCount) { onLiveAction(action) }
+            }
+        }
+        if (editableText?.isNotEmpty() == true) {
+            clearEditableAndSyncIme(restartInput = false)
+        }
+        return true
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event != null && passthroughKeys.consume(event.eventTime, event.action, keyCode)) {
+            return super.onKeyDown(keyCode, event)
+        }
+        if (event != null && keyCode != KeyEvent.KEYCODE_BACK && !imeState.isComposing() && handleRemoteKeyEvent(event)) {
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event != null && passthroughKeys.consume(event.eventTime, event.action, keyCode)) {
+            return super.onKeyUp(keyCode, event)
+        }
+        if (event != null && keyCode != KeyEvent.KEYCODE_BACK && !imeState.isComposing() && handleRemoteKeyEvent(event)) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onKeyMultiple(keyCode: Int, repeatCount: Int, event: KeyEvent?): Boolean {
+        if (event != null && passthroughKeys.consume(event.eventTime, event.action, keyCode)) {
+            return super.onKeyMultiple(keyCode, repeatCount, event)
+        }
+        if (event != null && keyCode != KeyEvent.KEYCODE_BACK && !imeState.isComposing() && handleRemoteKeyEvent(event)) {
+            return true
+        }
+        return super.onKeyMultiple(keyCode, repeatCount, event)
     }
 
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent?): Boolean {
@@ -287,19 +419,6 @@ class RemoteImeEditText(context: Context) : EditText(context) {
         }
         clearFocus()
     }
-}
-
-private fun mapAndroidKeyCode(keyCode: Int): String? = when (keyCode) {
-    KeyEvent.KEYCODE_DEL -> "backspace"
-    KeyEvent.KEYCODE_FORWARD_DEL -> "delete"
-    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "enter"
-    KeyEvent.KEYCODE_TAB -> "tab"
-    KeyEvent.KEYCODE_ESCAPE -> "escape"
-    KeyEvent.KEYCODE_DPAD_LEFT -> "left"
-    KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
-    KeyEvent.KEYCODE_DPAD_UP -> "up"
-    KeyEvent.KEYCODE_DPAD_DOWN -> "down"
-    else -> null
 }
 
 @Composable

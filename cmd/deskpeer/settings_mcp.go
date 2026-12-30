@@ -348,9 +348,13 @@ func (a *app) installAllDetectedMCPClientsAsync() {
 }
 
 func (a *app) buildBridgeMCPSettingsState() uibridge.MCPSettingsState {
+	return a.buildBridgeMCPSettingsStateWithAutoLoad(true)
+}
+
+func (a *app) buildBridgeMCPSettingsStateWithAutoLoad(autoLoad bool) uibridge.MCPSettingsState {
 	st := a.ensureMCPSettingsState()
 	st.mu.Lock()
-	if !st.loaded && !st.loading {
+	if autoLoad && !st.loaded && !st.loading {
 		st.loading = true
 		exe, args, portable := mcpsrv.PreferredExecutableAndArgs(st.readOnly)
 		st.commandLine = exe + " " + strings.Join(args, " ")
@@ -505,7 +509,7 @@ func (a *app) buildBridgeMCPSettingsActions() uibridge.MCPSettingsActions {
 }
 
 func (a *app) aiAgentSidebarMeta() (string, badgeTone) {
-	st := a.buildBridgeMCPSettingsState()
+	st := a.buildBridgeMCPSettingsStateWithAutoLoad(false)
 	installed, hasIssue := uibridge.EffectiveMCPClientCount(st.Clients)
 	if installed > 0 {
 		if hasIssue {

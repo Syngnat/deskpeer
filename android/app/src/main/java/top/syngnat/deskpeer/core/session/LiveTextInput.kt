@@ -1,5 +1,8 @@
 package top.syngnat.deskpeer.core.session
 
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+
 data class LiveInputAction(
     val nextText: String,
     val textToSend: String? = null,
@@ -177,5 +180,245 @@ object RemoteImeInputPolicy {
                 android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         }
         return opts
+    }
+}
+
+data class RemoteImeKeyResult(
+    val handled: Boolean = false,
+    val specialKey: String? = null,
+    val liveAction: LiveInputAction? = null,
+    val repeatCount: Int = 1,
+)
+
+/**
+ * Pure KeyEvent -> remote key/text mapper used by RemoteImeEditText so
+ * printable characters delivered via InputConnection.sendKeyEvent (e.g. digits
+ * 0-9 or password keys via InputMethodService.sendKeyChar / hardware keyboards)
+ * and ACTION_MULTIPLE payloads are forwarded to the remote host instead of
+ * being silently swallowed into the hidden EditText buffer.
+ */
+object RemoteImeKeyEventMapper {
+    fun mapSpecialKeyCode(keyCode: Int): String? = when (keyCode) {
+        KeyEvent.KEYCODE_DEL -> "backspace"
+        KeyEvent.KEYCODE_FORWARD_DEL -> "delete"
+        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "enter"
+        KeyEvent.KEYCODE_TAB -> "tab"
+        KeyEvent.KEYCODE_ESCAPE -> "escape"
+        KeyEvent.KEYCODE_DPAD_LEFT -> "left"
+        KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
+        KeyEvent.KEYCODE_DPAD_UP -> "up"
+        KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+        else -> null
+    }
+
+    fun extractPrintableText(
+        keyCode: Int,
+        unicodeChar: Int,
+        isShiftPressed: Boolean,
+        isCapsLockOn: Boolean,
+        allowKeyCodeFallback: Boolean = true,
+    ): String? {
+        if ((unicodeChar and KeyCharacterMap.COMBINING_ACCENT) != 0) {
+            return null
+        }
+        if (unicodeChar > 0) {
+            if (unicodeChar == '\n'.code || unicodeChar == '\r'.code) {
+                return "\n"
+            }
+            if (unicodeChar >= 0x20 && unicodeChar != 0x7F) {
+                return String(Character.toChars(unicodeChar))
+            }
+        }
+        if (!allowKeyCodeFallback) {
+            return null
+        }
+        return fallbackTextForKeyCode(keyCode, isShiftPressed, isCapsLockOn)
+    }
+
+    private fun fallbackTextForKeyCode(
+        keyCode: Int,
+        isShiftPressed: Boolean,
+        isCapsLockOn: Boolean,
+    ): String? = when (keyCode) {
+        in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
+            val digit = keyCode - KeyEvent.KEYCODE_0
+            if (isShiftPressed) ")!@#$%^&*("[digit].toString() else ('0' + digit).toString()
+        }
+        in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 ->
+            ('0' + (keyCode - KeyEvent.KEYCODE_NUMPAD_0)).toString()
+        in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> {
+            val base = if (isShiftPressed xor isCapsLockOn) 'A' else 'a'
+            (base + (keyCode - KeyEvent.KEYCODE_A)).toString()
+        }
+        KeyEvent.KEYCODE_SPACE -> " "
+        KeyEvent.KEYCODE_MINUS -> if (isShiftPressed) "_" else "-"
+        KeyEvent.KEYCODE_EQUALS -> if (isShiftPressed) "+" else "="
+        KeyEvent.KEYCODE_LEFT_BRACKET -> if (isShiftPressed) "{" else "["
+        KeyEvent.KEYCODE_RIGHT_BRACKET -> if (isShiftPressed) "}" else "]"
+        KeyEvent.KEYCODE_BACKSLASH -> if (isShiftPressed) "|" else "\\"
+        KeyEvent.KEYCODE_SEMICOLON -> if (isShiftPressed) ":" else ";"
+        KeyEvent.KEYCODE_APOSTROPHE -> if (isShiftPressed) "\"" else "'"
+        KeyEvent.KEYCODE_GRAVE -> if (isShiftPressed) "~" else "`"
+        KeyEvent.KEYCODE_COMMA -> if (isShiftPressed) "<" else ","
+        KeyEvent.KEYCODE_PERIOD -> if (isShiftPressed) ">" else "."
+        KeyEvent.KEYCODE_SLASH -> if (isShiftPressed) "?" else "/"
+        KeyEvent.KEYCODE_AT -> "@"
+        KeyEvent.KEYCODE_POUND -> "#"
+        KeyEvent.KEYCODE_STAR -> "*"
+        KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_NUMPAD_ADD -> "+"
+        KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> "-"
+        KeyEvent.KEYCODE_NUMPAD_MULTIPLY -> "*"
+        KeyEvent.KEYCODE_NUMPAD_DIVIDE -> "/"
+        KeyEvent.KEYCODE_NUMPAD_DOT -> "."
+        KeyEvent.KEYCODE_NUMPAD_COMMA -> ","
+        KeyEvent.KEYCODE_NUMPAD_EQUALS -> "="
+        else -> null
+    }
+
+    @Suppress("DEPRECATION")
+    fun mapKeyEvent(
+        action: Int,
+        keyCode: Int,
+        unicodeChar: Int,
+        characters: String?,
+        repeatCount: Int,
+        isShiftPressed: Boolean,
+        isCapsLockOn: Boolean,
+        hasActiveModifiers: Boolean,
+        imeState: ImeConnectionState,
+        isCtrlPressed: Boolean = false,
+        isAltPressed: Boolean = false,
+        isMetaPressed: Boolean = false,
+    ): RemoteImeKeyResult {
+        // Never flatten hardware Ctrl/Meta shortcuts (e.g. Ctrl+C, Meta+L) into
+        // plain characters or bare special keys.
+        if (isCtrlPressed || isMetaPressed) {
+            return RemoteImeKeyResult(handled = false)
+        }
+        val special = mapSpecialKeyCode(keyCode)
+        if (special != null) {
+            if (isAltPressed) {
+                return RemoteImeKeyResult(handled = false)
+            }
+            return when (action) {
+                KeyEvent.ACTION_DOWN -> RemoteImeKeyResult(handled = true, specialKey = special)
+                KeyEvent.ACTION_UP -> RemoteImeKeyResult(handled = true)
+                KeyEvent.ACTION_MULTIPLE -> RemoteImeKeyResult(
+                    handled = true,
+                    specialKey = special,
+                    repeatCount = repeatCount.coerceIn(1, 16),
+                )
+                else -> RemoteImeKeyResult(handled = false)
+            }
+        }
+        // When Alt is held (e.g. AltGr on European layouts), allow only a genuine
+        // framework-resolved Unicode character; never fall back to raw keyCode text
+        // (which would turn Alt+F into plain "f").
+        val allowFallback = !isAltPressed
+        if (action == KeyEvent.ACTION_MULTIPLE) {
+            if (keyCode == KeyEvent.KEYCODE_UNKNOWN && !characters.isNullOrEmpty()) {
+                return RemoteImeKeyResult(
+                    handled = true,
+                    liveAction = imeState.onCommitText(characters, hasActiveModifiers),
+                )
+            }
+            val text = extractPrintableText(
+                keyCode = keyCode,
+                unicodeChar = unicodeChar,
+                isShiftPressed = isShiftPressed,
+                isCapsLockOn = isCapsLockOn,
+                allowKeyCodeFallback = allowFallback,
+            ) ?: return RemoteImeKeyResult(handled = false)
+            return RemoteImeKeyResult(
+                handled = true,
+                liveAction = imeState.onCommitText(text, hasActiveModifiers),
+                repeatCount = repeatCount.coerceIn(1, 16),
+            )
+        }
+        val text = extractPrintableText(
+            keyCode = keyCode,
+            unicodeChar = unicodeChar,
+            isShiftPressed = isShiftPressed,
+            isCapsLockOn = isCapsLockOn,
+            allowKeyCodeFallback = allowFallback,
+        ) ?: return RemoteImeKeyResult(handled = false)
+        return when (action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (text == "\n") {
+                    RemoteImeKeyResult(handled = true, specialKey = "enter")
+                } else {
+                    RemoteImeKeyResult(
+                        handled = true,
+                        liveAction = imeState.onCommitText(text, hasActiveModifiers),
+                    )
+                }
+            }
+            KeyEvent.ACTION_UP -> RemoteImeKeyResult(handled = true)
+            else -> RemoteImeKeyResult(handled = false)
+        }
+    }
+}
+
+/**
+ * Tracks KeyEvents forwarded from InputConnectionWrapper.sendKeyEvent to
+ * super.sendKeyEvent (which posts MSG_DISPATCH_KEY_FROM_IME asynchronously to
+ * ViewRootImpl). If composition finishes before the posted KeyEvent arrives at
+ * View.onKeyDown/onKeyUp/onKeyMultiple, the View callback consumes this marker
+ * instead of double-dispatching the key to the remote host.
+ */
+class ImePassthroughKeyTracker(private val maxEntries: Int = 16) {
+    private data class Entry(val eventTime: Long, val action: Int, val keyCode: Int)
+
+    private val entries = ArrayDeque<Entry>()
+
+    fun record(eventTime: Long, action: Int, keyCode: Int) {
+        pruneStale(eventTime)
+        while (entries.size >= maxEntries) {
+            entries.removeFirst()
+        }
+        entries.addLast(Entry(eventTime, action, keyCode))
+    }
+
+    fun consume(eventTime: Long, action: Int, keyCode: Int): Boolean {
+        pruneStale(eventTime)
+        val idx = entries.indexOfFirst {
+            it.eventTime == eventTime && it.action == action && it.keyCode == keyCode
+        }
+        if (idx < 0) return false
+        entries.removeAt(idx)
+        return true
+    }
+
+    fun clear() {
+        entries.clear()
+    }
+
+    private fun pruneStale(nowEventTime: Long) {
+        while (entries.isNotEmpty() && nowEventTime - entries.first().eventTime > 1000L) {
+            entries.removeFirst()
+        }
+    }
+}
+
+/**
+ * Pure decision helper for Android 14+ InputConnection.replaceText.
+ */
+object RemoteImeReplaceTextPolicy {
+    fun backspaceCountForEmptyReplace(
+        start: Int,
+        end: Int,
+        text: CharSequence,
+        isComposing: Boolean,
+        editableHasText: Boolean,
+        imeState: ImeConnectionState,
+    ): Int {
+        if (text.isNotEmpty() || isComposing || editableHasText) {
+            return 0
+        }
+        val span = end - start
+        if (span <= 0) {
+            return 0
+        }
+        return imeState.onDeleteSurrounding(span)
     }
 }

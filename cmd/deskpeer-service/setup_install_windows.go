@@ -102,6 +102,9 @@ func deleteFirewallRule(name string) {
 
 func runHiddenNetsh(args ...string) {
 	cmd := exec.Command("netsh", args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
 	_ = cmd.Run()
 }

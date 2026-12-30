@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.1.71
+
+### 中文
+
+- **修复**：修复 Windows 安装、升级或重启时闪现黑色命令行窗口，以及重启后误唤醒 OpenCode 等桌面应用随即自动关闭的问题。
+- **修复**：修复手机端控制 Windows 时在锁屏界面或部分安卓系统输入法下打字无响应、无法输入密码或 PIN 解锁的问题。
+
+#### 技术细节
+
+- Windows 后台子进程消黑窗与 GUI 应用探测防护（`L-240`：`internal/agentcli/{pe_subsystem.go,win_shim.go,discovery.go,discovery_paths.go,capabilities.go,probe_windows.go,runner_windows.go}`、`cmd/deskpeer/{ui_bridge_settings.go,settings_mcp.go,guest_client.go}`、`cmd/deskpeer-service/setup_install_windows.go`、`packaging/windows/installer.nsh`、`internal/{vdd/vddsetup/install_windows.go,ocr/ocr_windows.go,uiauto/uiauto_actions_windows.go,mobilebridge/adb.go,agentapp/doctor.go}`、`internal/repoguard/windows_subprocess_test.go`）：
+  - 在 `resolveLaunchTarget`、`detectBuiltIn` 与 `detectCustom` 统一经 `debug/pe` 拦截 `IMAGE_SUBSYSTEM_WINDOWS_GUI`（含 PE32/PE32+ 与 `.cmd`/`.bat` 解包目标）及 UNC 网络路径，并将专用 CLI 目录排在 `%LOCALAPPDATA%\Programs\<App>` 之前；`probeCommandOutputDirectWithDirs` 挂接 `KILL_ON_JOB_CLOSE` Job Object 并在 `cmd.Cancel` 主动终止子进程树；桌面设置页仅在进入「设置 → AI Agent」时懒加载 MCP/CLI 探测。
+  - 为全部 Windows 后台生产 `exec.Command*` 补齐 `CREATE_NO_WINDOW` / `mediaexec.ConfigureProcess`，并将 `installer.nsh` 防火墙规则优先收口至 `-H=windowsgui` 的 `deskpeer-service.exe setup-install/setup-uninstall`，辅以全量 `repoguard` AST 门禁。
+- 移动端控制 Windows 锁屏输入与 Android 13/14+ IME 桥接修复（`L-241`：`internal/input/{win_text_policy.go,text_windows.go,input_windows.go,lock_enter.go,system_action_windows.go}`、`internal/winlock/winlock_{windows,other}.go`、`android/.../{LiveTextInput.kt,SystemImeBridge.kt}`）：
+  - Windows `injectText` 在收到文本事件时先刷新桌面附着态；解锁桌面维持 `KEYEVENTF_UNICODE` 防中文输入法劫持，在 `Winlogon` 锁屏/UAC 安全桌面改走前台 `HKL` 的 `VkKeyScanExW` + `MapVirtualKeyExW` 硬件扫描码（含 Caps Lock 补偿、AZERTY 等布局兼容、已按修饰键隔离与长批次睡眠上限），`injectKey` 补齐 `WScan`，`ActionRevealPasswordPrompt` 在 `LocalSystem + DisableCAD == 0` 下经 `trySendSAS()` 解除 Ctrl+Alt+Del 屏保。
+  - Android `RemoteImeEditText` 补齐 API 33/34 `commitText(..., TextAttribute?)`、`setComposingText(..., TextAttribute?)`、`setComposingRegion(..., TextAttribute?)` 与 `replaceText(...)` 覆写，经 `RemoteImeKeyEventMapper` 与 `ImePassthroughKeyTracker` 转发可打印 `KeyEvent` 同时拦截死键与硬件 `Ctrl`/`Meta`/`Alt` 组合键并消除异步双发。
+
+### English
+
+- **Fixed**: Prevented black console window flashes during Windows installation, upgrade, and restart, and stopped startup checks from waking and closing OpenCode or other desktop apps.
+- **Fixed**: Fixed mobile typing and lock-screen PIN or password unlock on Windows, including newer Android keyboards and locked sign-in screens.
+
+#### Technical Details
+
+- Windows console-flash elimination & GUI PE probe protection (`L-240`: `internal/agentcli/{pe_subsystem.go,win_shim.go,discovery.go,discovery_paths.go,capabilities.go,probe_windows.go,runner_windows.go}`, `cmd/deskpeer/{ui_bridge_settings.go,settings_mcp.go,guest_client.go}`, `cmd/deskpeer-service/setup_install_windows.go`, `packaging/windows/installer.nsh`, `internal/{vdd/vddsetup/install_windows.go,ocr/ocr_windows.go,uiauto/uiauto_actions_windows.go,mobilebridge/adb.go,agentapp/doctor.go}`, `internal/repoguard/windows_subprocess_test.go`):
+  - Rejects `IMAGE_SUBSYSTEM_WINDOWS_GUI` PE32/PE32+ executables (including `.cmd`/`.bat` unwrapped targets) and UNC paths uniformly across `resolveLaunchTarget`, `detectBuiltIn`, and `detectCustom`; prioritizes CLI bin directories over bare `%LOCALAPPDATA%\Programs\<App>`; attaches a `KILL_ON_JOB_CLOSE` Job Object with `cmd.Cancel` termination to direct Windows probes; and defers MCP/CLI probing until Settings -> AI Agent is opened.
+  - Enforces `CREATE_NO_WINDOW` / `mediaexec.ConfigureProcess` across all production Windows background subprocesses with an AST repoguard and delegates installer firewall setup/cleanup to `-H=windowsgui` `deskpeer-service.exe` before falling back to raw `netsh`.
+- Mobile-to-Windows lock-screen typing & Android 13/14+ IME bridge fixes (`L-241`: `internal/input/{win_text_policy.go,text_windows.go,input_windows.go,lock_enter.go,system_action_windows.go}`, `internal/winlock/winlock_{windows,other}.go`, `android/.../{LiveTextInput.kt,SystemImeBridge.kt}`):
+  - Refreshes active desktop attachment on `"text"` events, preserves `KEYEVENTF_UNICODE` on normal unlocked desktops, and translates `Winlogon`/Lock Screen/UAC text via foreground-HKL `VkKeyScanExW` + `MapVirtualKeyExW` hardware scan codes with Caps Lock compensation, held-modifier isolation, bounded settle delays, `WScan` in `injectKey`, and `trySendSAS()` on `ActionRevealPasswordPrompt` when `DisableCAD == 0`.
+  - Overrides Android API 33/34 `commitText`, `setComposingText`, `setComposingRegion`, and `replaceText` on `RemoteImeEditText`, forwards printable soft/numeric `KeyEvent`s while keeping dead keys and hardware `Ctrl`/`Meta`/`Alt` chords intact, and deduplicates async `sendKeyEvent` -> `onKeyDown` passthrough events.
+
 ## 0.1.70
 
 ### 中文
