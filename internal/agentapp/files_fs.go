@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -20,8 +21,10 @@ import (
 )
 
 const (
-	fsMaxMutOpQueue         = 64
-	fsMaxConcurrentReadReqs = 4
+	fsMaxMutOpQueue           = 64
+	fsMaxConcurrentReadReqs   = 4
+	fsMaxConcurrentDownloads  = 32
+	fsDownloadReadSlotTimeout = 2 * time.Second
 )
 
 type fsDownloadHandle struct {
@@ -101,6 +104,7 @@ func (s *liveSession) stopFS() {
 	s.fsClosed = true
 	s.fsMutOps = nil
 	s.fsMu.Unlock()
+	s.failAllFSResumeWaiters()
 	s.cancelFSDownload("")
 }
 
@@ -119,6 +123,40 @@ func (s *liveSession) tryAcquireFSReadSlot() bool {
 	case sem <- struct{}{}:
 		return true
 	default:
+		return false
+	}
+}
+
+func (s *liveSession) acquireFSReadSlot(ctx context.Context, timeout time.Duration) bool {
+	s.fsMu.Lock()
+	if s.fsClosed {
+		s.fsMu.Unlock()
+		return false
+	}
+	if s.fsReadSem == nil {
+		s.fsReadSem = make(chan struct{}, fsMaxConcurrentReadReqs)
+	}
+	sem := s.fsReadSem
+	s.fsMu.Unlock()
+
+	select {
+	case sem <- struct{}{}:
+		return true
+	default:
+	}
+	if timeout <= 0 {
+		return false
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case sem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-s.done:
+		return false
+	case <-timer.C:
 		return false
 	}
 }
@@ -275,16 +313,17 @@ func (s *liveSession) sendFSHello(requestID string) {
 	}
 	name := deviceName()
 	_ = s.sendFSMessage(filetransfer.FSMessage{
-		Type:        filetransfer.FSMsgHello,
-		RequestID:   requestID,
-		OK:          true,
-		Path:        initialPath,
-		Platform:    runtime.GOOS,
-		DeviceName:  name,
-		Separator:   string(filepath.Separator),
-		HomeDir:     homeDir,
-		DownloadDir: dlDir,
-		Roots:       roots,
+		Type:         filetransfer.FSMsgHello,
+		RequestID:    requestID,
+		OK:           true,
+		Path:         initialPath,
+		Platform:     runtime.GOOS,
+		DeviceName:   name,
+		Separator:    string(filepath.Separator),
+		HomeDir:      homeDir,
+		DownloadDir:  dlDir,
+		Roots:        roots,
+		Capabilities: filetransfer.DefaultFSCapabilities(),
 	})
 }
 
@@ -306,6 +345,8 @@ func (s *liveSession) handleFSMessage(data []byte) {
 		replyType := req.Type
 		if replyType == filetransfer.FSMsgDownload {
 			replyType = filetransfer.FSMsgDownloadAck
+		} else if replyType == filetransfer.FSMsgResumeQuery {
+			replyType = filetransfer.FSMsgResumeAck
 		}
 		_ = s.sendFSMessage(filetransfer.FSMessage{
 			Type:       replyType,
@@ -376,6 +417,9 @@ func (s *liveSession) handleFSMessage(data []byte) {
 			s.handleFSSearch(req)
 		}()
 	case filetransfer.FSMsgHello, filetransfer.FSMsgRoots:
+		if req.Type == filetransfer.FSMsgHello && len(req.Capabilities) > 0 {
+			s.setFSRemoteCaps(req.Capabilities)
+		}
 		if !s.tryAcquireFSReadSlot() {
 			_ = s.sendFSMessage(filetransfer.FSMessage{
 				Type:      req.Type,
@@ -390,6 +434,24 @@ func (s *liveSession) handleFSMessage(data []byte) {
 			defer s.releaseFSReadSlot()
 			s.sendFSHello(req.RequestID)
 		}()
+	case filetransfer.FSMsgResumeQuery:
+		if !s.tryAcquireFSReadSlot() {
+			_ = s.sendFSMessage(filetransfer.FSMessage{
+				Type:       filetransfer.FSMsgResumeAck,
+				RequestID:  req.RequestID,
+				TransferID: req.TransferID,
+				OK:         false,
+				Error:      "too many concurrent file requests",
+				ErrorCode:  "too_many_requests",
+			})
+			return
+		}
+		go func() {
+			defer s.releaseFSReadSlot()
+			s.handleFSResumeQuery(req)
+		}()
+	case filetransfer.FSMsgResumeAck:
+		s.handleFSResumeAck(req)
 	case filetransfer.FSMsgList:
 		if !s.tryAcquireFSReadSlot() {
 			_ = s.sendFSMessage(filetransfer.FSMessage{
@@ -835,6 +897,20 @@ func (s *liveSession) startFSDownload(req filetransfer.FSMessage) {
 			TransferID: transferID,
 			OK:         false,
 			Error:      "transfer id is already active",
+			ErrorCode:  "resume_conflict",
+		})
+		return
+	}
+	if len(s.fsDownloadCancels) >= fsMaxConcurrentDownloads {
+		s.fsDownloadMu.Unlock()
+		dlCancel()
+		_ = s.sendFSMessage(filetransfer.FSMessage{
+			Type:       filetransfer.FSMsgDownloadAck,
+			RequestID:  req.RequestID,
+			TransferID: transferID,
+			OK:         false,
+			Error:      "too many concurrent file requests",
+			ErrorCode:  "too_many_requests",
 		})
 		return
 	}
@@ -852,32 +928,49 @@ func (s *liveSession) startFSDownload(req filetransfer.FSMessage) {
 		s.fsDownloadMu.Unlock()
 	}
 
-	if !s.tryAcquireFSReadSlot() {
-		cleanupHandle()
-		_ = s.sendFSMessage(filetransfer.FSMessage{
-			Type:       filetransfer.FSMsgDownloadAck,
-			RequestID:  req.RequestID,
-			TransferID: transferID,
-			OK:         false,
-			Error:      "too many concurrent file requests",
-			ErrorCode:  "too_many_requests",
-		})
-		return
-	}
-
 	go func() {
-		defer s.releaseFSReadSlot()
-		s.runFSDownload(req, transferID, dc, dlCtx, cleanupHandle)
+		if !s.acquireFSReadSlot(dlCtx, fsDownloadReadSlotTimeout) {
+			cleanupHandle()
+			if dlCtx.Err() == nil && s.filesReady.Load() {
+				_ = s.sendFSMessage(filetransfer.FSMessage{
+					Type:       filetransfer.FSMsgDownloadAck,
+					RequestID:  req.RequestID,
+					TransferID: transferID,
+					OK:         false,
+					Error:      "too many concurrent file requests",
+					ErrorCode:  "too_many_requests",
+				})
+			}
+			return
+		}
+		var releaseWalkOnce sync.Once
+		releaseWalkSlot := func() {
+			releaseWalkOnce.Do(func() {
+				s.releaseFSReadSlot()
+			})
+		}
+		defer releaseWalkSlot()
+		s.runFSDownload(req, transferID, dc, dlCtx, cleanupHandle, releaseWalkSlot)
 	}()
 }
 
-func (s *liveSession) runFSDownload(req filetransfer.FSMessage, transferID string, dc *webrtc.DataChannel, dlCtx context.Context, cleanupHandle func()) {
+func classifyFSDownloadError(err error) (errCode string, recoverable bool) {
+	switch {
+	case errors.Is(err, filetransfer.ErrResumeConflict):
+		return "resume_conflict", true
+	case errors.Is(err, filetransfer.ErrResumeProbeTransient):
+		return "resume_probe_transient", true
+	case errors.Is(err, filetransfer.ErrInsufficientDiskSpace):
+		return "insufficient_disk_space", true
+	default:
+		return string(protocol.ErrorCodeFileTransfer), false
+	}
+}
+
+func (s *liveSession) runFSDownload(req filetransfer.FSMessage, transferID string, dc *webrtc.DataChannel, dlCtx context.Context, cleanupHandle func(), releaseWalkSlot func()) {
 	defer cleanupHandle()
 
-	var (
-		items      []filetransfer.TransferItem
-		totalBytes int64
-	)
+	var items []filetransfer.TransferItem
 	err := winlock.WithActiveConsoleUserFS(func() error {
 		if winlock.IsRunningAsSystem() {
 			for _, p := range req.Paths {
@@ -890,10 +983,21 @@ func (s *liveSession) runFSDownload(req filetransfer.FSMessage, transferID strin
 				}
 			}
 		}
+		maxFileLimit := filetransfer.MaxFileSize
+		maxBatchLimit := filetransfer.MaxFolderTransferBytes
+		if !s.peerHasFSCap(filetransfer.FSCapLargeFiles) {
+			maxFileLimit = filetransfer.LegacyMaxFileSize
+			maxBatchLimit = filetransfer.LegacyMaxFolderTransferBytes
+		}
 		var cerr error
-		items, totalBytes, cerr = filetransfer.CollectTransferItemsContext(dlCtx, req.Paths)
+		items, _, cerr = filetransfer.CollectTransferItemsWithLimits(dlCtx, req.Paths, maxFileLimit, maxBatchLimit)
 		return cerr
 	})
+	// Release the fsReadSem slot as soon as directory collection completes so
+	// long-running streaming downloads never starve FSMsgList/FSMsgResumeQuery.
+	if releaseWalkSlot != nil {
+		releaseWalkSlot()
+	}
 	if err != nil {
 		if dlCtx.Err() != nil {
 			return
@@ -909,14 +1013,26 @@ func (s *liveSession) runFSDownload(req filetransfer.FSMessage, transferID strin
 		return
 	}
 
+	skipRelSet := make(map[string]struct{}, len(req.SkipRelPaths))
+	for _, rawSkip := range req.SkipRelPaths {
+		if safeRel, serr := filetransfer.SafeRelPath(rawSkip); serr == nil {
+			skipRelSet[safeRel] = struct{}{}
+		}
+	}
+
 	var fileItems []filetransfer.TransferItem
 	var emptyDirs []string
+	var remainingBytes int64
 	for _, it := range items {
 		if it.IsDir {
 			emptyDirs = append(emptyDirs, it.RelPath)
-		} else {
-			fileItems = append(fileItems, it)
+			continue
 		}
+		if _, skip := skipRelSet[it.RelPath]; skip {
+			continue
+		}
+		fileItems = append(fileItems, it)
+		remainingBytes += it.Size
 	}
 
 	if err := s.sendFSMessage(filetransfer.FSMessage{
@@ -925,7 +1041,7 @@ func (s *liveSession) runFSDownload(req filetransfer.FSMessage, transferID strin
 		TransferID: transferID,
 		OK:         true,
 		FileCount:  len(fileItems),
-		TotalBytes: totalBytes,
+		TotalBytes: remainingBytes,
 		EmptyDirs:  emptyDirs,
 	}); err != nil {
 		_ = s.sendFSMessage(filetransfer.FSMessage{
@@ -959,16 +1075,21 @@ func (s *liveSession) runFSDownload(req filetransfer.FSMessage, transferID strin
 	s.setOutgoingFileActive(true)
 	defer s.setOutgoingFileActive(false)
 
-	failDownload := func(errMsg string) {
+	failDownload := func(errCode string, recoverable bool, errMsg string) {
+		if errCode == "" {
+			errCode = string(protocol.ErrorCodeFileTransfer)
+		}
 		_ = s.sendFSMessage(filetransfer.FSMessage{
 			Type:       filetransfer.FSMsgDownloadAck,
 			RequestID:  req.RequestID,
 			TransferID: transferID,
 			OK:         false,
 			Error:      errMsg,
-			ErrorCode:  string(protocol.ErrorCodeFileTransfer),
+			ErrorCode:  errCode,
 		})
-		s.sendControlError(protocol.ErrorCodeFileTransfer, errMsg)
+		if !recoverable {
+			s.sendControlError(protocol.ErrorCodeFileTransfer, errMsg)
+		}
 	}
 
 	for _, item := range fileItems {
@@ -978,32 +1099,36 @@ func (s *liveSession) runFSDownload(req filetransfer.FSMessage, transferID strin
 		default:
 		}
 		if !s.currentPermissions().Files {
-			failDownload("File transfer is disabled on the remote device.")
+			failDownload(string(protocol.ErrorCodeFileTransfer), false, "File transfer is disabled on the remote device.")
 			return
 		}
 		opened, sendErr := s.openUserFileSafe(item.LocalPath)
 		if sendErr == nil {
-			_, sendErr = filetransfer.SendOpenedFileWithOptions(
-				combinedDone,
-				opened,
-				filepath.Base(item.LocalPath),
-				dc.Send,
-				dc.BufferedAmount,
-				nil,
-				filetransfer.SendOptions{
-					RelPath:    item.RelPath,
-					TransferID: transferID,
-				},
-			)
+			displayName := filepath.Base(item.LocalPath)
+			var sendOpts filetransfer.SendOptions
+			sendOpts, sendErr = s.prepareDownloadSendOptions(dlCtx, opened, transferID, displayName, item.RelPath)
+			if sendErr == nil {
+				_, sendErr = filetransfer.SendOpenedFileWithOptions(
+					combinedDone,
+					opened,
+					displayName,
+					dc.Send,
+					dc.BufferedAmount,
+					nil,
+					sendOpts,
+				)
+			}
 			_ = opened.Close()
 		}
 		if sendErr != nil {
-			if dlCtx.Err() == nil && s.agent != nil && s.agent.log != nil {
+			if dlCtx.Err() != nil || !s.filesReady.Load() {
+				return
+			}
+			if s.agent != nil && s.agent.log != nil {
 				s.agent.log.Warn("remote download file failed", "path", item.LocalPath, "transfer_id", transferID, "err", sendErr)
 			}
-			if dlCtx.Err() == nil {
-				failDownload(fmt.Sprintf("Download %s failed: %v", item.RelPath, sendErr))
-			}
+			errCode, recoverable := classifyFSDownloadError(sendErr)
+			failDownload(errCode, recoverable, fmt.Sprintf("Download %s failed: %v", item.RelPath, sendErr))
 			return
 		}
 	}

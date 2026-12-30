@@ -309,10 +309,12 @@ type liveSession struct {
 	pfMux                *portforward.Mux
 	fsMu                 sync.Mutex
 	fsClosed             bool
+	fsRemoteCaps         []string
 	fsMutOps             []filetransfer.FSMessage
 	fsMutRunning         bool
 	fsReadSem            chan struct{}
 	fsSendMu             sync.Mutex
+	fsResumeBroker       filetransfer.ResumeQueryBroker
 	fsDownloadMu         sync.Mutex
 	fsDownloadSeq        uint64
 	fsDownloadCancels    map[string]fsDownloadHandle
@@ -1906,6 +1908,11 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 			s.handleFile(msg.Data)
 		})
+		dc.OnClose(func() {
+			s.filesReady.Store(false)
+			s.cancelFSDownload("")
+			go s.flushFileReceiverOnDisconnect()
+		})
 	case protocol.DataChannelFS:
 		s.attachFSChannel(dc)
 	case protocol.DataChannelAudioSystem:
@@ -2505,7 +2512,7 @@ func (s *liveSession) handleFile(data []byte) {
 		if !isClipboardFile {
 			if control := s.controlChannel(); control != nil {
 				_ = session.SendControl(control, protocol.ControlMessage{
-					Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, Sent: 0, Total: event.Total,
+					Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, Sent: event.Sent, Total: event.Total,
 				})
 			}
 		}
@@ -2706,11 +2713,15 @@ func (s *liveSession) sendFileToController(path string) {
 	opened, err := s.openUserFileSafe(path)
 	var manifest filetransfer.Manifest
 	if err == nil {
+		sendOpts := filetransfer.SendOptions{}
+		if !s.peerHasFSCap(filetransfer.FSCapLargeFiles) {
+			sendOpts.MaxFileSize = filetransfer.LegacyMaxFileSize
+		}
 		manifest, err = filetransfer.SendOpenedFileWithOptions(s.done, opened, filepath.Base(path), filesCh.Send, filesCh.BufferedAmount, func(event filetransfer.Event) {
 			if s.agent != nil && s.agent.log != nil {
 				s.agent.log.Debug("file send progress", "name", event.Manifest.Name, "sent", event.Sent, "total", event.Total)
 			}
-		}, filetransfer.SendOptions{})
+		}, sendOpts)
 		_ = opened.Close()
 	}
 	if err != nil {

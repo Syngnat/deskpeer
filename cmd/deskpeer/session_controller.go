@@ -624,7 +624,11 @@ func (cs *controllerSession) chooseAndSendFile() {
 
 		cs.sendFilesMu.Lock()
 		defer cs.sendFilesMu.Unlock()
-		manifest, err := filetransfer.SendFile(cs.done, path, cs.channels.Files.Send, cs.channels.Files.BufferedAmount, func(event filetransfer.Event) {
+		sendOpts := filetransfer.SendOptions{}
+		if !cs.peerHasFSCap(filetransfer.FSCapLargeFiles) {
+			sendOpts.MaxFileSize = filetransfer.LegacyMaxFileSize
+		}
+		manifest, err := filetransfer.SendFileWithOptions(cs.done, path, cs.channels.Files.Send, cs.channels.Files.BufferedAmount, func(event filetransfer.Event) {
 			if cs.isFileTransferCompleted(event.Manifest.ID) {
 				return
 			}
@@ -636,7 +640,7 @@ func (cs *controllerSession) chooseAndSendFile() {
 					cs.status = fmt.Sprintf(tr("Sending %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
 				})
 			}
-		})
+		}, sendOpts)
 		if err != nil {
 			log.Printf("session %s file send failed (%s): %v", cs.id, path, err)
 			errMsg := err.Error()
@@ -689,13 +693,14 @@ func (cs *controllerSession) handleFile(data []byte) {
 			return
 		}
 		log.Printf("session %s file receive failed: %v", cs.id, err)
-		if strings.TrimSpace(event.Manifest.TransferID) != "" {
-			cs.failFileTask(event.Manifest.TransferID, err.Error())
+		localizedErr, alreadyHandled := cs.handleDownloadReceiveError(event.Manifest.TransferID, err)
+		if alreadyHandled {
+			return
 		}
 		_ = cs.sendControlMsg(protocol.ControlMessage{Type: protocol.ControlError, Code: protocol.ErrorCodeFileTransfer, Message: "File receive failed: " + err.Error()})
-		cs.updateFileTransfer("receive", "", tr("File transfer"), err.Error(), 0, 0, false, badgeDanger, 0)
+		cs.updateFileTransfer("receive", "", tr("File transfer"), localizedErr, 0, 0, false, badgeDanger, 0)
 		cs.updateSessionUI(func() {
-			cs.status = tr("File receive failed: ") + err.Error()
+			cs.status = tr("File receive failed: ") + localizedErr
 		})
 		return
 	}

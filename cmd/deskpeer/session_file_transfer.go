@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"syngnat.top/deskpeer/internal/filetransfer"
 	"syngnat.top/deskpeer/internal/ui/desktop/motion"
 )
 
@@ -273,6 +275,12 @@ func localizeFileTransferError(err error) string {
 	if err == nil {
 		return ""
 	}
+	if errors.Is(err, filetransfer.ErrInsufficientDiskSpace) {
+		return tr("Insufficient disk space for file transfer.")
+	}
+	if errors.Is(err, filetransfer.ErrResumeConflict) {
+		return tr("Another transfer for this file is already active.")
+	}
 	msg := strings.TrimSpace(err.Error())
 	switch msg {
 	case "only regular files can be sent":
@@ -282,6 +290,12 @@ func localizeFileTransferError(err error) string {
 	case "file transfer canceled":
 		return tr("File transfer canceled.")
 	default:
+		if strings.HasPrefix(msg, "file exceeds ") && strings.HasSuffix(msg, " limit") {
+			limitStr := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(msg, "file exceeds "), " limit"))
+			if limitStr != "" {
+				return fmt.Sprintf(tr("File exceeds the %s transfer limit."), limitStr)
+			}
+		}
 		return msg
 	}
 }

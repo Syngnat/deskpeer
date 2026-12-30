@@ -361,8 +361,21 @@ func CollectTransferItems(paths []string) ([]TransferItem, int64, error) {
 // while respecting ctx cancellation and counting empty directories against the
 // batch item cap.
 func CollectTransferItemsContext(ctx context.Context, paths []string) ([]TransferItem, int64, error) {
+	return CollectTransferItemsWithLimits(ctx, paths, MaxFileSize, MaxFolderTransferBytes)
+}
+
+// CollectTransferItemsWithLimits expands selected regular files and directories
+// enforcing caller-chosen single-file and total-batch byte limits (e.g.
+// LegacyMaxFileSize / LegacyMaxFolderTransferBytes for legacy peers).
+func CollectTransferItemsWithLimits(ctx context.Context, paths []string, maxFileBytes, maxBatchBytes int64) ([]TransferItem, int64, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if maxFileBytes <= 0 || maxFileBytes > MaxFileSize {
+		maxFileBytes = MaxFileSize
+	}
+	if maxBatchBytes <= 0 || maxBatchBytes > MaxFolderTransferBytes {
+		maxBatchBytes = MaxFolderTransferBytes
 	}
 	if len(paths) == 0 {
 		return nil, 0, errors.New("no files selected")
@@ -395,15 +408,15 @@ func CollectTransferItemsContext(ctx context.Context, paths []string) ([]Transfe
 			return nil, 0, err
 		}
 		if info.Mode().IsRegular() {
-			if info.Size() > MaxFileSize {
-				return nil, 0, fmt.Errorf("%s: file exceeds 2 GiB", baseName)
+			if info.Size() > maxFileBytes {
+				return nil, 0, fmt.Errorf("%s: file exceeds %s limit", baseName, formatByteLimit(maxFileBytes))
 			}
 			totalBytes += info.Size()
 			if len(items)+1 > MaxFolderTransferFiles {
 				return nil, 0, errors.New("too many files in transfer batch")
 			}
-			if totalBytes > MaxFolderTransferBytes {
-				return nil, 0, errors.New("transfer batch exceeds 8 GiB limit")
+			if totalBytes > maxBatchBytes {
+				return nil, 0, fmt.Errorf("transfer batch exceeds %s limit", formatByteLimit(maxBatchBytes))
 			}
 			items = append(items, TransferItem{
 				LocalPath: cleaned,
@@ -463,15 +476,15 @@ func CollectTransferItemsContext(ctx context.Context, paths []string) ([]Transfe
 			if err != nil || !fi.Mode().IsRegular() {
 				return nil
 			}
-			if fi.Size() > MaxFileSize {
-				return fmt.Errorf("%s: file exceeds 2 GiB", safeRel)
+			if fi.Size() > maxFileBytes {
+				return fmt.Errorf("%s: file exceeds %s limit", safeRel, formatByteLimit(maxFileBytes))
 			}
 			totalBytes += fi.Size()
 			if len(items)+1 > MaxFolderTransferFiles {
 				return errors.New("too many files in transfer batch")
 			}
-			if totalBytes > MaxFolderTransferBytes {
-				return errors.New("transfer batch exceeds 8 GiB limit")
+			if totalBytes > maxBatchBytes {
+				return fmt.Errorf("transfer batch exceeds %s limit", formatByteLimit(maxBatchBytes))
 			}
 			foundAnyInDir = true
 			items = append(items, TransferItem{
