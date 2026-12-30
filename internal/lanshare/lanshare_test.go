@@ -5,12 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -273,26 +276,306 @@ func TestServerUploadDownloadRangeSecurityAndPermissions(t *testing.T) {
 	}
 }
 
-func TestServerAutoExpiresAfterTTL(t *testing.T) {
+type fakeTimer struct {
+	mu      sync.Mutex
+	fn      func()
+	stopped bool
+}
+
+func (ft *fakeTimer) Stop() bool {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	wasActive := !ft.stopped
+	ft.stopped = true
+	return wasActive
+}
+
+func (ft *fakeTimer) fire() {
+	ft.mu.Lock()
+	fn := ft.fn
+	ft.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func TestServerAutoExpiresAfterTTLAndGenerationGuardsStaleTimers(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	var timersMu sync.Mutex
+	var timers []*fakeTimer
+
 	srv := NewServer()
+	srv.nowFunc = func() time.Time { return now }
+	srv.afterFunc = func(_ time.Duration, fn func()) timerHandle {
+		ft := &fakeTimer{fn: fn}
+		timersMu.Lock()
+		timers = append(timers, ft)
+		timersMu.Unlock()
+		return ft
+	}
+
 	snap, err := srv.Start(Config{
 		Dir:           t.TempDir(),
 		ListenAddr:    "127.0.0.1:0",
 		AllowUpload:   true,
 		AllowDownload: true,
-		TTL:           150 * time.Millisecond,
+		TTL:           30 * time.Minute,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = srv.Stop() }()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if !srv.Snapshot().Running {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
+	// Extend TTL schedules a second generation timer; firing the stale first timer must NOT stop the server.
+	if _, err := srv.ExtendTTL(30 * time.Minute); err != nil {
+		t.Fatalf("ExtendTTL: %v", err)
 	}
-	t.Fatalf("server did not auto-stop after TTL (url=%s)", snap.URL)
+	timersMu.Lock()
+	if len(timers) != 2 {
+		timersMu.Unlock()
+		t.Fatalf("expected 2 scheduled timers, got %d", len(timers))
+	}
+	staleTimer := timers[0]
+	liveTimer := timers[1]
+	timersMu.Unlock()
+
+	staleTimer.fire()
+	if !srv.Snapshot().Running {
+		t.Fatalf("stale pre-ExtendTTL timer stopped running server (url=%s)", snap.URL)
+	}
+
+	// Firing the current generation timer stops the server deterministically without wall-clock sleeps.
+	liveTimer.fire()
+	if srv.Snapshot().Running {
+		t.Fatalf("current generation expiry timer did not stop server (url=%s)", snap.URL)
+	}
+}
+
+func TestServerConcurrentSameFilenameUploadsDoNotOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	srv := NewServer()
+	snap, err := srv.Start(Config{
+		Dir:           dir,
+		ListenAddr:    "127.0.0.1:0",
+		AllowUpload:   true,
+		AllowDownload: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Stop() }()
+
+	const workers = 4
+	startGate := make(chan struct{})
+	var wg sync.WaitGroup
+	savedNames := make([]string, workers)
+	wantPayloads := make(map[string]bool, workers)
+	errs := make([]error, workers)
+
+	for i := 0; i < workers; i++ {
+		payload := fmt.Sprintf("unique-phone-photo-payload-%d-0123456789", i)
+		wantPayloads[payload] = true
+		wg.Add(1)
+		go func(idx int, body string) {
+			defer wg.Done()
+			<-startGate
+			client := directHTTPClient()
+			req, _ := http.NewRequest(http.MethodPost, snap.URL+"/api/upload?name=IMG_0001.JPG", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/octet-stream")
+			resp, err := client.Do(req)
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusCreated {
+				raw, _ := io.ReadAll(resp.Body)
+				errs[idx] = fmt.Errorf("status=%d body=%s", resp.StatusCode, string(raw))
+				return
+			}
+			var out struct {
+				Files []uploadedItemJSON `json:"files"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+				errs[idx] = err
+				return
+			}
+			if len(out.Files) != 1 {
+				errs[idx] = fmt.Errorf("unexpected files count: %+v", out.Files)
+				return
+			}
+			savedNames[idx] = out.Files[0].Name
+		}(i, payload)
+	}
+	close(startGate)
+	wg.Wait()
+
+	seenNames := make(map[string]bool, workers)
+	seenPayloads := make(map[string]bool, workers)
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("worker %d failed: %v", i, errs[i])
+		}
+		if seenNames[savedNames[i]] {
+			t.Fatalf("duplicate saved filename %q across concurrent uploads: %v", savedNames[i], savedNames)
+		}
+		seenNames[savedNames[i]] = true
+		data, err := os.ReadFile(filepath.Join(dir, savedNames[i]))
+		if err != nil {
+			t.Fatalf("read saved file %q: %v", savedNames[i], err)
+		}
+		seenPayloads[string(data)] = true
+	}
+	for want := range wantPayloads {
+		if !seenPayloads[want] {
+			t.Fatalf("concurrent upload payload lost/overwritten: missing %q; savedNames=%v", want, savedNames)
+		}
+	}
+}
+
+func TestPickSelectedIPDropsStaleIPAfterNetworkChange(t *testing.T) {
+	addrs := []LANAddress{
+		{IP: "10.0.0.5", InterfaceName: "Wi-Fi"},
+		{IP: "172.16.0.9", InterfaceName: "Ethernet"},
+	}
+	if got := pickSelectedIP("192.168.1.99", addrs, nil); got != "10.0.0.5" {
+		t.Fatalf("stale preferred IP kept = %q, want fallback 10.0.0.5", got)
+	}
+	if got := pickSelectedIP("172.16.0.9", addrs, nil); got != "172.16.0.9" {
+		t.Fatalf("valid preferred IP = %q, want 172.16.0.9", got)
+	}
+}
+
+func TestAuthFailureBucketEvictsExpiredAndCapsSize(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	srv := NewServer()
+	srv.nowFunc = func() time.Time { return now }
+
+	for i := 0; i < maxTrackedFailIPs+50; i++ {
+		srv.recordAuthFailure(fmt.Sprintf("10.0.%d.%d", i/256, i%256))
+	}
+	srv.failMu.Lock()
+	size := len(srv.authFails)
+	srv.failMu.Unlock()
+	if size > maxTrackedFailIPs {
+		t.Fatalf("authFails size = %d exceeds cap %d", size, maxTrackedFailIPs)
+	}
+
+	now = now.Add(authFailureWindow + time.Second)
+	if !srv.allowAuthAttempt("10.0.0.0") {
+		t.Fatal("expected expired auth failure bucket to allow attempt")
+	}
+	srv.clearAuthFailures()
+	srv.failMu.Lock()
+	cleared := len(srv.authFails)
+	srv.failMu.Unlock()
+	if cleared != 0 {
+		t.Fatalf("expected authFails cleared, got %d", cleared)
+	}
+}
+
+func TestStartSweepsCrashLeftoverPartFiles(t *testing.T) {
+	dir := t.TempDir()
+	stalePart := filepath.Join(dir, uploadTempPrefix+"crash123.part")
+	userFile := filepath.Join(dir, "keep.txt")
+	if err := os.WriteFile(stalePart, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer()
+	if _, err := srv.Start(Config{
+		Dir:           dir,
+		ListenAddr:    "127.0.0.1:0",
+		AllowUpload:   true,
+		AllowDownload: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Stop() }()
+
+	if _, err := os.Stat(stalePart); !os.IsNotExist(err) {
+		t.Fatalf("expected stale crash .part file removed on Start, stat err=%v", err)
+	}
+	if _, err := os.Stat(userFile); err != nil {
+		t.Fatalf("expected regular user file preserved, stat err=%v", err)
+	}
+}
+
+func TestUploadConcurrencyLimitAndStreamingDiskSpaceGuard(t *testing.T) {
+	dir := t.TempDir()
+	srv := NewServer()
+
+	// 1. Streaming disk space guard aborts with 507 when free space drops below headroom mid-stream.
+	var diskCalls atomic.Int32
+	srv.availableDisk = func(string) (int64, error) {
+		if diskCalls.Add(1) == 1 {
+			return freeSpaceHeadroom + (64 << 20), nil
+		}
+		return freeSpaceHeadroom - 1, nil
+	}
+	snap, err := srv.Start(Config{
+		Dir:           dir,
+		ListenAddr:    "127.0.0.1:0",
+		AllowUpload:   true,
+		AllowDownload: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Stop() }()
+
+	// Stream slightly more than diskCheckInterval (16 MiB) with unknown Content-Length (-1) via io.Pipe.
+	pr, pw := io.Pipe()
+	go func() {
+		chunk := bytes.Repeat([]byte("A"), 1<<20)
+		for i := 0; i < 18; i++ {
+			if _, wErr := pw.Write(chunk); wErr != nil {
+				_ = pw.CloseWithError(wErr)
+				return
+			}
+		}
+		_ = pw.Close()
+	}()
+	client := directHTTPClient()
+	req, _ := http.NewRequest(http.MethodPost, snap.URL+"/api/upload?name=stream-full.bin", pr)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("streaming disk guard request failed: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusInsufficientStorage {
+		t.Fatalf("mid-stream disk exhaustion status = %d, want 507", resp.StatusCode)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, ent := range entries {
+		if strings.HasPrefix(ent.Name(), uploadTempPrefix) {
+			t.Fatalf("stray temp .part left after 507 abort: %s", ent.Name())
+		}
+	}
+
+	// 2. Upload concurrency semaphore returns 429 when all slots are occupied.
+	for i := 0; i < maxConcurrentUploads; i++ {
+		srv.uploadSem <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < maxConcurrentUploads; i++ {
+			<-srv.uploadSem
+		}
+	}()
+	req2, _ := http.NewRequest(http.MethodPost, snap.URL+"/api/upload?name=blocked.bin", strings.NewReader("hi"))
+	req2.Header.Set("Content-Type", "application/octet-stream")
+	resp2, err := client.Do(req2)
+	if err != nil {
+		t.Fatalf("saturated upload request failed: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp2.Body)
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusTooManyRequests || resp2.Header.Get("Retry-After") == "" {
+		t.Fatalf("saturated upload status=%d Retry-After=%q, want 429 with Retry-After", resp2.StatusCode, resp2.Header.Get("Retry-After"))
+	}
 }

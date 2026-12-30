@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"syngnat.top/deskpeer/internal/filetransfer"
 )
@@ -31,6 +30,8 @@ type uploadedItemJSON struct {
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
 }
+
+var errInsufficientDiskSpace = errors.New("insufficient disk space on host")
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
@@ -190,7 +191,7 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 			FileName:  safeName,
 			Size:      lstat.Size(),
 			ClientIP:  extractClientIP(r),
-			Timestamp: time.Now().UTC(),
+			Timestamp: s.nowUTC(),
 		})
 	}
 }
@@ -203,6 +204,15 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	s.mu.RUnlock()
 	if !allowUpload {
 		writeJSONError(w, http.StatusForbidden, "upload_disabled", "uploads are disabled for this session")
+		return
+	}
+
+	select {
+	case s.uploadSem <- struct{}{}:
+		defer func() { <-s.uploadSem }()
+	default:
+		w.Header().Set("Retry-After", "2")
+		writeJSONError(w, http.StatusTooManyRequests, "too_many_uploads", "too many concurrent uploads")
 		return
 	}
 
@@ -242,7 +252,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 				FileName:  item.Name,
 				Size:      item.Size,
 				ClientIP:  clientIP,
-				Timestamp: time.Now().UTC(),
+				Timestamp: s.nowUTC(),
 			})
 		}
 		if len(uploaded) == 0 {
@@ -277,9 +287,47 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		FileName:  item.Name,
 		Size:      item.Size,
 		ClientIP:  clientIP,
-		Timestamp: time.Now().UTC(),
+		Timestamp: s.nowUTC(),
 	})
 	writeJSON(w, http.StatusCreated, map[string]any{"files": []uploadedItemJSON{item}})
+}
+
+func (s *Server) checkDiskHeadroom(dir string, extraBytes int64) error {
+	diskFn := s.availableDisk
+	if diskFn == nil {
+		diskFn = availableDiskSpace
+	}
+	freeBytes, err := diskFn(dir)
+	if err != nil {
+		return nil
+	}
+	need := freeSpaceHeadroom
+	if extraBytes > 0 {
+		need += extraBytes
+	}
+	if freeBytes < need {
+		return errInsufficientDiskSpace
+	}
+	return nil
+}
+
+type periodicDiskWriter struct {
+	w             io.Writer
+	dir           string
+	checkFn       func(string, int64) error
+	sinceLastChk  int64
+	checkInterval int64
+}
+
+func (pw *periodicDiskWriter) Write(p []byte) (int, error) {
+	pw.sinceLastChk += int64(len(p))
+	if pw.sinceLastChk >= pw.checkInterval {
+		pw.sinceLastChk = 0
+		if err := pw.checkFn(pw.dir, 0); err != nil {
+			return 0, err
+		}
+	}
+	return pw.w.Write(p)
 }
 
 func (s *Server) streamSaveUpload(
@@ -296,14 +344,8 @@ func (s *Server) streamSaveUpload(
 	if declaredSize > maxFileSize {
 		return uploadedItemJSON{}, http.StatusRequestEntityTooLarge, "file_too_large", "file exceeds maximum allowed size"
 	}
-	if freeBytes, err := filetransfer.AvailableDiskSpace(dir); err == nil {
-		need := int64(filetransfer.ResumeFreeSpaceHeadroom)
-		if declaredSize > 0 {
-			need += declaredSize
-		}
-		if freeBytes < need {
-			return uploadedItemJSON{}, http.StatusInsufficientStorage, "insufficient_disk_space", "insufficient disk space on host"
-		}
+	if err := s.checkDiskHeadroom(dir, declaredSize); err != nil {
+		return uploadedItemJSON{}, http.StatusInsufficientStorage, "insufficient_disk_space", "insufficient disk space on host"
 	}
 
 	tmp, err := os.CreateTemp(dir, uploadTempPrefix+"*.part")
@@ -317,10 +359,19 @@ func (s *Server) streamSaveUpload(
 	}
 
 	hasher := sha256.New()
+	guarded := &periodicDiskWriter{
+		w:             tmp,
+		dir:           dir,
+		checkFn:       s.checkDiskHeadroom,
+		checkInterval: diskCheckInterval,
+	}
 	limited := io.LimitReader(src, maxFileSize+1)
-	written, copyErr := io.Copy(io.MultiWriter(tmp, hasher), limited)
+	written, copyErr := io.Copy(io.MultiWriter(guarded, hasher), limited)
 	if copyErr != nil {
 		cleanupTemp()
+		if errors.Is(copyErr, errInsufficientDiskSpace) {
+			return uploadedItemJSON{}, http.StatusInsufficientStorage, "insufficient_disk_space", "insufficient disk space on host"
+		}
 		return uploadedItemJSON{}, http.StatusBadRequest, "upload_interrupted", "upload stream interrupted"
 	}
 	if written > maxFileSize {
@@ -332,7 +383,7 @@ func (s *Server) streamSaveUpload(
 		return uploadedItemJSON{}, http.StatusInternalServerError, "io_error", "failed to finalize file"
 	}
 
-	finalName, err := commitUniqueFile(dir, tmpPath, safeName)
+	finalName, err := s.commitUniqueFile(dir, tmpPath, safeName)
 	if err != nil {
 		_ = os.Remove(tmpPath)
 		return uploadedItemJSON{}, http.StatusInternalServerError, "io_error", "failed to save uploaded file"
@@ -344,11 +395,32 @@ func (s *Server) streamSaveUpload(
 	}, 0, "", ""
 }
 
-func commitUniqueFile(dir, tmpPath, safeName string) (string, error) {
+func (s *Server) commitUniqueFile(dir, tmpPath, safeName string) (string, error) {
 	ext := filepath.Ext(safeName)
 	stem := strings.TrimSuffix(safeName, ext)
 	for attempt := 0; attempt < 1000; attempt++ {
 		candidate := safeName
+		if attempt > 0 {
+			candidate = fmt.Sprintf("%s (%d)%s", stem, attempt+1, ext)
+		}
+		dest := filepath.Join(dir, candidate)
+		if err := os.Link(tmpPath, dest); err == nil {
+			_ = os.Remove(tmpPath)
+			return candidate, nil
+		} else if errors.Is(err, os.ErrExist) {
+			continue
+		} else {
+			return s.commitUniqueRenameLocked(dir, tmpPath, stem, ext)
+		}
+	}
+	return "", errors.New("could not allocate unique destination filename")
+}
+
+func (s *Server) commitUniqueRenameLocked(dir, tmpPath, stem, ext string) (string, error) {
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
+	for attempt := 0; attempt < 1000; attempt++ {
+		candidate := stem + ext
 		if attempt > 0 {
 			candidate = fmt.Sprintf("%s (%d)%s", stem, attempt+1, ext)
 		}

@@ -99,7 +99,13 @@ func TestLANShareModalRendersAndDrivesLiveServerAcrossAllThemes(t *testing.T) {
 				t.Fatalf("preset=%s: old URL status=%d, want 401", preset, respOld.StatusCode)
 			}
 
-			// 7. Click Stop via real UI -> server shuts down cleanly.
+			// 7. Verify QR matrix is cached across frames for the same URL and ticker stops on Stop.
+			st2Again := a.buildBridgeLANShareState()
+			if len(st2Again.QRMatrix) != len(st2.QRMatrix) || a.lanShare.cachedQRURL != st2.URL {
+				t.Fatalf("preset=%s: expected cached QR for %q, got %q", preset, st2.URL, a.lanShare.cachedQRURL)
+			}
+
+			// 8. Click Stop via real UI -> server and countdown ticker shut down cleanly.
 			if err := tt.Click("Stop"); err != nil {
 				t.Fatalf("preset=%s: click Stop: %v", preset, err)
 			}
@@ -107,6 +113,41 @@ func TestLANShareModalRendersAndDrivesLiveServerAcrossAllThemes(t *testing.T) {
 			if a.buildBridgeLANShareState().Running {
 				t.Fatalf("preset=%s: expected server stopped after clicking Stop", preset)
 			}
+			a.lanShare.mu.Lock()
+			tickerActive := a.lanShare.tickerStop != nil
+			a.lanShare.mu.Unlock()
+			if tickerActive {
+				t.Fatalf("preset=%s: expected countdown ticker stopped after Stop", preset)
+			}
 		})
 	}
+
+	t.Run("n4_dark_qr_renders_cleanly", func(t *testing.T) {
+		a, drain := makeTestAppWithUpdateQueue(t, appearanceDark)
+		a.activeNav = navQuickConnect
+		a.accountPrefs.ThemePreset = PresetIDN4
+		a.accountPrefs.ColorMode = "dark"
+		a.lanShare.dir = t.TempDir()
+		a.lanShare.listenAddr = "127.0.0.1:0"
+		a.lanShare.selectedIP = "127.0.0.1"
+		defer a.stopLANShare()
+
+		a.openLANShareModal()
+		a.startLANShare()
+		tt := ui.NewTester(func(c *ui.Context) {
+			drain()
+			a.view(c)
+		}, 1200, 800)
+		st := a.buildBridgeLANShareState()
+		if !st.Running || len(st.QRMatrix) == 0 || !tt.HasText(st.URL) {
+			t.Fatalf("expected N4 dark modal to render running QR and URL; running=%v qr=%d", st.Running, len(st.QRMatrix))
+		}
+		a.closeLANShareModal()
+		a.lanShare.mu.Lock()
+		tickerAfterClose := a.lanShare.tickerStop != nil
+		a.lanShare.mu.Unlock()
+		if tickerAfterClose {
+			t.Fatal("expected countdown ticker stopped when modal closes")
+		}
+	})
 }

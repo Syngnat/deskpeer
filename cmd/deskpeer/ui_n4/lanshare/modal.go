@@ -275,13 +275,16 @@ func renderQRMatrix(c *ui.Context, tok styles.Tokens, matrix [][]bool) {
 	if cell < 3 {
 		cell = 3
 	}
-	ui.Column(c).Padding(10).Radius(styles.RadiusMD).Background(tok.SurfaceHeroCard.From).Children(func() {
+	quietZone := cell * 4
+	lightCol := tok.ColorStageText // #F4F6FA bright white in both N4 light and dark modes
+	darkCol := tok.ColorStageBG    // #15171C / #0E1014 near-black in both modes
+	ui.Column(c).Padding(quietZone).Radius(styles.RadiusMD).Background(lightCol).Children(func() {
 		for _, row := range matrix {
 			ui.Row(c).Children(func() {
 				for _, darkCell := range row {
-					col := tok.SurfaceHeroCard.From
+					col := lightCol
 					if darkCell {
-						col = tok.ColorStageBG
+						col = darkCol
 					}
 					ui.Box(c).Width(cell).Height(cell).Background(col)
 				}

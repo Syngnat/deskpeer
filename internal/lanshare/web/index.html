@@ -209,6 +209,8 @@
       var info = null;
       var uploadTasks = [];
       var activeUpload = false;
+      var sessionExpired = false;
+      var nextTaskId = 1;
 
       var elDeviceTitle = document.getElementById("deviceTitle");
       var elExpiry = document.getElementById("expiryText");
@@ -269,88 +271,119 @@
           elMaxSizeHint.textContent = info.max_file_size ? (t("maxSizePrefix") + formatBytes(info.max_file_size)) : "";
           elExpiry.textContent = formatRemaining(info.expires_at);
         }
-        renderQueue();
+        uploadTasks.forEach(updateTaskRow);
       }
 
-      function renderQueue() {
-        elUploadQueue.textContent = "";
-        uploadTasks.forEach(function (task) {
-          var row = document.createElement("div");
-          row.className = "row";
+      function createTaskRow(task) {
+        var row = document.createElement("div");
+        row.className = "row";
 
-          var main = document.createElement("div");
-          main.className = "row-main";
+        var main = document.createElement("div");
+        main.className = "row-main";
 
-          var nameEl = document.createElement("div");
-          nameEl.className = "fname";
-          nameEl.textContent = task.savedName || task.file.name;
-          main.appendChild(nameEl);
+        var nameEl = document.createElement("div");
+        nameEl.className = "fname";
+        main.appendChild(nameEl);
 
-          var meta = document.createElement("div");
-          meta.className = "fmeta";
-          if (task.state === "done") {
-            meta.className += " status-ok";
-            meta.textContent = t("done") + " · " + formatBytes(task.file.size);
-          } else if (task.state === "error") {
-            meta.className += " status-err";
-            meta.textContent = t("failed") + (task.error || "");
-          } else if (task.state === "canceled") {
-            meta.textContent = t("canceled");
-          } else if (task.state === "uploading") {
-            meta.textContent = t("uploading") + task.pct + "% · " + formatBytes(task.loaded) + " / " + formatBytes(task.file.size);
-          } else {
-            meta.textContent = t("queued") + " · " + formatBytes(task.file.size);
-          }
-          main.appendChild(meta);
+        var metaEl = document.createElement("div");
+        metaEl.className = "fmeta";
+        main.appendChild(metaEl);
 
-          if (task.state === "uploading" || task.state === "queued") {
-            var track = document.createElement("div");
-            track.className = "progress-track";
-            var fill = document.createElement("div");
-            fill.className = "progress-fill";
-            fill.style.width = task.pct + "%";
-            track.appendChild(fill);
-            main.appendChild(track);
-          }
+        var trackEl = document.createElement("div");
+        trackEl.className = "progress-track";
+        var fillEl = document.createElement("div");
+        fillEl.className = "progress-fill";
+        trackEl.appendChild(fillEl);
+        main.appendChild(trackEl);
 
-          row.appendChild(main);
+        row.appendChild(main);
 
-          if (task.state === "uploading" || task.state === "queued") {
-            var cancelBtn = document.createElement("button");
-            cancelBtn.type = "button";
-            cancelBtn.className = "small";
-            cancelBtn.textContent = t("cancel");
-            cancelBtn.addEventListener("click", function () {
-              task.state = "canceled";
-              if (task.xhr) task.xhr.abort();
-              renderQueue();
-            });
-            row.appendChild(cancelBtn);
-          }
-
-          elUploadQueue.appendChild(row);
+        var cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "small";
+        cancelBtn.addEventListener("click", function () {
+          task.state = "canceled";
+          if (task.xhr) task.xhr.abort();
+          updateTaskRow(task);
         });
+        row.appendChild(cancelBtn);
+
+        task.els = {
+          row: row,
+          nameEl: nameEl,
+          metaEl: metaEl,
+          trackEl: trackEl,
+          fillEl: fillEl,
+          cancelBtn: cancelBtn
+        };
+        updateTaskRow(task);
+        return row;
+      }
+
+      function updateTaskRow(task) {
+        if (!task.els) return;
+        var els = task.els;
+        els.nameEl.textContent = task.savedName || task.file.name;
+        els.metaEl.className = "fmeta";
+        if (task.state === "done") {
+          els.metaEl.className = "fmeta status-ok";
+          els.metaEl.textContent = t("done") + " · " + formatBytes(task.file.size);
+        } else if (task.state === "error") {
+          els.metaEl.className = "fmeta status-err";
+          els.metaEl.textContent = t("failed") + (task.error || "");
+        } else if (task.state === "canceled") {
+          els.metaEl.textContent = t("canceled");
+        } else if (task.state === "uploading") {
+          els.metaEl.textContent = t("uploading") + task.pct + "% · " + formatBytes(task.loaded) + " / " + formatBytes(task.file.size);
+        } else {
+          els.metaEl.textContent = t("queued") + " · " + formatBytes(task.file.size);
+        }
+        var active = task.state === "uploading" || task.state === "queued";
+        els.trackEl.classList.toggle("hidden", !active);
+        els.fillEl.style.width = task.pct + "%";
+        els.cancelBtn.classList.toggle("hidden", !active);
+        els.cancelBtn.textContent = t("cancel");
       }
 
       function enqueueFiles(fileList) {
-        if (!fileList || !fileList.length) return;
+        if (!fileList || !fileList.length || sessionExpired) return;
         for (var i = 0; i < fileList.length; i++) {
-          uploadTasks.unshift({
+          var task = {
+            id: nextTaskId++,
             file: fileList[i],
             state: "queued",
             pct: 0,
             loaded: 0,
             savedName: "",
             error: "",
-            xhr: null
-          });
+            xhr: null,
+            els: null
+          };
+          uploadTasks.unshift(task);
+          var row = createTaskRow(task);
+          if (elUploadQueue.firstChild) {
+            elUploadQueue.insertBefore(row, elUploadQueue.firstChild);
+          } else {
+            elUploadQueue.appendChild(row);
+          }
         }
-        renderQueue();
         pumpUploads();
       }
 
+      function markSessionExpired() {
+        sessionExpired = true;
+        showError(t("expired"));
+        uploadTasks.forEach(function (item) {
+          if (item.state === "queued") {
+            item.state = "error";
+            item.error = t("expired");
+            updateTaskRow(item);
+          }
+        });
+      }
+
       function pumpUploads() {
-        if (activeUpload) return;
+        if (activeUpload || sessionExpired) return;
         var next = null;
         for (var i = uploadTasks.length - 1; i >= 0; i--) {
           if (uploadTasks[i].state === "queued") { next = uploadTasks[i]; break; }
@@ -359,16 +392,17 @@
 
         activeUpload = true;
         next.state = "uploading";
-        renderQueue();
+        updateTaskRow(next);
 
         var xhr = new XMLHttpRequest();
         next.xhr = xhr;
         xhr.open("POST", basePath + "/api/upload?name=" + encodeURIComponent(next.file.name), true);
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
         xhr.upload.onprogress = function (ev) {
           if (ev.lengthComputable && ev.total > 0) {
             next.loaded = ev.loaded;
             next.pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
-            renderQueue();
+            updateTaskRow(next);
           }
         };
         xhr.onload = function () {
@@ -383,7 +417,7 @@
                 next.savedName = body.files[0].name;
               }
             } catch (_) {}
-            renderQueue();
+            updateTaskRow(next);
             if (info && info.allow_download) loadFiles();
           } else {
             next.state = "error";
@@ -393,8 +427,11 @@
             } catch (_) {
               next.error = "HTTP " + xhr.status;
             }
-            if (xhr.status === 401) showError(t("expired"));
-            renderQueue();
+            updateTaskRow(next);
+            if (xhr.status === 401) {
+              markSessionExpired();
+              return;
+            }
           }
           pumpUploads();
         };
@@ -405,14 +442,14 @@
             next.state = "error";
             next.error = "network error";
           }
-          renderQueue();
+          updateTaskRow(next);
           pumpUploads();
         };
         xhr.onabort = function () {
           activeUpload = false;
           next.xhr = null;
           next.state = "canceled";
-          renderQueue();
+          updateTaskRow(next);
           pumpUploads();
         };
         xhr.send(next.file);
@@ -473,10 +510,11 @@
           });
       }
 
-      function loadInfo() {
+      function loadInfo(refreshFiles) {
+        if (sessionExpired) return Promise.resolve();
         return fetch(basePath + "/api/info", { cache: "no-store" })
           .then(function (r) {
-            if (r.status === 401) { showError(t("expired")); return null; }
+            if (r.status === 401) { markSessionExpired(); return null; }
             if (!r.ok) throw new Error("HTTP " + r.status);
             return r.json();
           })
@@ -487,10 +525,10 @@
             elUploadCard.classList.toggle("hidden", !data.allow_upload);
             elDownloadCard.classList.toggle("hidden", !data.allow_download);
             applyLocale();
-            if (data.allow_download) loadFiles();
+            if (refreshFiles && data.allow_download) loadFiles();
           })
           .catch(function () {
-            showError(t("loadFailed"));
+            if (refreshFiles) showError(t("loadFailed"));
           });
       }
 
@@ -525,10 +563,13 @@
       });
 
       applyLocale();
-      loadInfo();
+      loadInfo(true);
       setInterval(function () {
-        if (info) elExpiry.textContent = formatRemaining(info.expires_at);
+        if (info && !sessionExpired) elExpiry.textContent = formatRemaining(info.expires_at);
       }, 1000);
+      setInterval(function () {
+        if (!sessionExpired && !document.hidden) loadInfo(false);
+      }, 30000);
     })();
   </script>
 </body>

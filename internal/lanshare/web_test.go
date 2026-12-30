@@ -48,6 +48,9 @@ func TestEmbeddedWebPageCSPAndUTF8StreamingUploadDownload(t *testing.T) {
 		if !strings.Contains(html, "DeskPeer LAN Share") || !strings.Contains(html, "mediaInput") {
 			t.Fatalf("embedded web HTML missing expected app controls")
 		}
+		if !strings.Contains(html, "updateTaskRow") || !strings.Contains(html, "application/octet-stream") || !strings.Contains(html, "markSessionExpired") {
+			t.Fatalf("embedded web HTML missing in-place progress update, octet-stream header, or 401 expiry guard")
+		}
 		if strings.Contains(html, dir) {
 			t.Fatalf("web HTML leaked host filesystem path %q", dir)
 		}

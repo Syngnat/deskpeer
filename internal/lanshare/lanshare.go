@@ -14,20 +14,27 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"syngnat.top/deskpeer/internal/filetransfer"
 )
 
 const (
-	DefaultTTL         = 30 * time.Minute
-	MinTTL             = 1 * time.Minute
-	MaxTTL             = 4 * time.Hour
-	MaxRecentEvents    = 32
-	uploadTempPrefix   = ".deskpeer-lan-upload-"
-	maxAuthFailures    = 30
-	authFailureWindow  = 2 * time.Minute
-	tokenRandomBytes   = 16 // 128 bits -> 22 base64url chars
+	DefaultTTL           = 30 * time.Minute
+	MinTTL               = 1 * time.Minute
+	MaxTTL               = 4 * time.Hour
+	DefaultMaxFileSize   = int64(64 << 30) // 64 GiB streaming cap
+	freeSpaceHeadroom    = int64(128 << 20)
+	MaxRecentEvents      = 32
+	uploadTempPrefix     = ".deskpeer-lan-upload-"
+	maxAuthFailures      = 30
+	authFailureWindow    = 2 * time.Minute
+	maxTrackedFailIPs    = 1024
+	maxConcurrentUploads = 4
+	diskCheckInterval    = 16 << 20 // 16 MiB periodic free-space check during streaming
+	tokenRandomBytes     = 16       // 128 bits -> 22 base64url chars
 )
+
+type timerHandle interface {
+	Stop() bool
+}
 
 type Config struct {
 	Dir           string
@@ -36,7 +43,7 @@ type Config struct {
 	TTL           time.Duration
 	AllowUpload   bool
 	AllowDownload bool
-	MaxFileSize   int64 // default filetransfer.MaxFileSize (64 GiB)
+	MaxFileSize   int64 // default DefaultMaxFileSize (64 GiB)
 	SelectedIP    string
 	Addresses     []LANAddress
 	WebHandler    http.Handler
@@ -72,7 +79,10 @@ type authFailBucket struct {
 }
 
 type Server struct {
+	opMu sync.Mutex // serializes Start/Stop lifecycle transitions
+
 	mu            sync.RWMutex
+	gen           uint64
 	running       bool
 	dir           string
 	deviceName    string
@@ -90,18 +100,46 @@ type Server struct {
 
 	httpSrv     *http.Server
 	listener    net.Listener
-	expiryTimer *time.Timer
-	failMu      sync.Mutex
-	authFails   map[string]authFailBucket
+	expiryTimer timerHandle
+	uploadSem   chan struct{}
+	commitMu    sync.Mutex
+
+	failMu    sync.Mutex
+	authFails map[string]authFailBucket
+
+	nowFunc       func() time.Time
+	afterFunc     func(time.Duration, func()) timerHandle
+	availableDisk func(string) (int64, error)
 }
 
 func NewServer() *Server {
 	return &Server{
-		authFails: make(map[string]authFailBucket),
+		uploadSem:     make(chan struct{}, maxConcurrentUploads),
+		authFails:     make(map[string]authFailBucket),
+		nowFunc:       time.Now,
+		afterFunc:     func(d time.Duration, fn func()) timerHandle { return time.AfterFunc(d, fn) },
+		availableDisk: availableDiskSpace,
 	}
 }
 
+func (s *Server) nowUTC() time.Time {
+	if s.nowFunc != nil {
+		return s.nowFunc().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *Server) scheduleAfter(d time.Duration, fn func()) timerHandle {
+	if s.afterFunc != nil {
+		return s.afterFunc(d, fn)
+	}
+	return time.AfterFunc(d, fn)
+}
+
 func (s *Server) Start(cfg Config) (Snapshot, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
 	dir := strings.TrimSpace(cfg.Dir)
 	if dir == "" {
 		return Snapshot{}, errors.New("share directory is required")
@@ -125,8 +163,8 @@ func (s *Server) Start(cfg Config) (Snapshot, error) {
 		ttl = MaxTTL
 	}
 	maxSize := cfg.MaxFileSize
-	if maxSize <= 0 || maxSize > filetransfer.MaxFileSize {
-		maxSize = filetransfer.MaxFileSize
+	if maxSize <= 0 || maxSize > DefaultMaxFileSize {
+		maxSize = DefaultMaxFileSize
 	}
 
 	token, err := generateToken()
@@ -138,6 +176,11 @@ func (s *Server) Start(cfg Config) (Snapshot, error) {
 	if listenAddr == "" {
 		listenAddr = ":0"
 	}
+
+	// Stop any previous active server before sweeping temp uploads and binding.
+	_ = s.stopLocked(0)
+	sweepStaleTempUploads(absDir)
+
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("listen %s: %w", listenAddr, err)
@@ -171,11 +214,12 @@ func (s *Server) Start(cfg Config) (Snapshot, error) {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	// Stop any previous active server cleanly before replacing state.
-	_ = s.Stop()
+	s.clearAuthFailures()
 
-	now := time.Now().UTC()
+	now := s.nowUTC()
 	s.mu.Lock()
+	s.gen++
+	gen := s.gen
 	s.running = true
 	s.dir = absDir
 	s.deviceName = deviceName
@@ -192,8 +236,8 @@ func (s *Server) Start(cfg Config) (Snapshot, error) {
 	s.onChange = cfg.OnChange
 	s.httpSrv = srv
 	s.listener = ln
-	s.expiryTimer = time.AfterFunc(ttl, func() {
-		_ = s.Stop()
+	s.expiryTimer = s.scheduleAfter(ttl, func() {
+		_ = s.stopIfGeneration(gen)
 	})
 	snap := s.snapshotLocked()
 	cb := s.onChange
@@ -210,11 +254,26 @@ func (s *Server) Start(cfg Config) (Snapshot, error) {
 }
 
 func (s *Server) Stop() error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	return s.stopLocked(0)
+}
+
+func (s *Server) stopIfGeneration(expectedGen uint64) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	return s.stopLocked(expectedGen)
+}
+
+// stopLocked shuts down the active HTTP server. When expectedGen > 0, it only
+// stops if the current server generation still matches expectedGen.
+func (s *Server) stopLocked(expectedGen uint64) error {
 	s.mu.Lock()
-	if !s.running {
+	if !s.running || (expectedGen != 0 && s.gen != expectedGen) {
 		s.mu.Unlock()
 		return nil
 	}
+	s.gen++
 	s.running = false
 	s.token = ""
 	if s.expiryTimer != nil {
@@ -228,6 +287,8 @@ func (s *Server) Stop() error {
 	snap := s.snapshotLocked()
 	cb := s.onChange
 	s.mu.Unlock()
+
+	s.clearAuthFailures()
 
 	var shutdownErr error
 	if srv != nil {
@@ -275,17 +336,20 @@ func (s *Server) ExtendTTL(ttl time.Duration) (Snapshot, error) {
 	if ttl > MaxTTL {
 		ttl = MaxTTL
 	}
+	now := s.nowUTC()
 	s.mu.Lock()
 	if !s.running {
 		s.mu.Unlock()
 		return Snapshot{}, errors.New("lan share server is not running")
 	}
-	s.expiresAt = time.Now().UTC().Add(ttl)
+	s.gen++
+	gen := s.gen
+	s.expiresAt = now.Add(ttl)
 	if s.expiryTimer != nil {
 		s.expiryTimer.Stop()
 	}
-	s.expiryTimer = time.AfterFunc(ttl, func() {
-		_ = s.Stop()
+	s.expiryTimer = s.scheduleAfter(ttl, func() {
+		_ = s.stopIfGeneration(gen)
 	})
 	snap := s.snapshotLocked()
 	cb := s.onChange
@@ -365,8 +429,9 @@ func (s *Server) recordEvent(ev TransferEvent) {
 }
 
 func (s *Server) verifyToken(candidate string) bool {
+	now := s.nowUTC()
 	s.mu.RLock()
-	active := s.running && s.token != "" && time.Now().UTC().Before(s.expiresAt)
+	active := s.running && s.token != "" && now.Before(s.expiresAt)
 	expected := s.token
 	s.mu.RUnlock()
 	if !active || len(candidate) != len(expected) {
@@ -375,27 +440,79 @@ func (s *Server) verifyToken(candidate string) bool {
 	return subtle.ConstantTimeCompare([]byte(candidate), []byte(expected)) == 1
 }
 
+func (s *Server) clearAuthFailures() {
+	s.failMu.Lock()
+	clear(s.authFails)
+	s.failMu.Unlock()
+}
+
+func (s *Server) pruneAuthFailuresLocked(now time.Time) {
+	for ip, bucket := range s.authFails {
+		if now.After(bucket.resetAt) {
+			delete(s.authFails, ip)
+		}
+	}
+	for len(s.authFails) >= maxTrackedFailIPs {
+		var oldestIP string
+		var oldestReset time.Time
+		for ip, bucket := range s.authFails {
+			if oldestIP == "" || bucket.resetAt.Before(oldestReset) {
+				oldestIP = ip
+				oldestReset = bucket.resetAt
+			}
+		}
+		if oldestIP == "" {
+			break
+		}
+		delete(s.authFails, oldestIP)
+	}
+}
+
 func (s *Server) allowAuthAttempt(remoteIP string) bool {
+	now := s.nowUTC()
 	s.failMu.Lock()
 	defer s.failMu.Unlock()
-	now := time.Now()
 	b, ok := s.authFails[remoteIP]
-	if !ok || now.After(b.resetAt) {
+	if !ok {
+		return true
+	}
+	if now.After(b.resetAt) {
+		delete(s.authFails, remoteIP)
 		return true
 	}
 	return b.count < maxAuthFailures
 }
 
 func (s *Server) recordAuthFailure(remoteIP string) {
+	now := s.nowUTC()
 	s.failMu.Lock()
 	defer s.failMu.Unlock()
-	now := time.Now()
 	b, ok := s.authFails[remoteIP]
 	if !ok || now.After(b.resetAt) {
+		if !ok && len(s.authFails) >= maxTrackedFailIPs {
+			s.pruneAuthFailuresLocked(now)
+		}
 		b = authFailBucket{count: 0, resetAt: now.Add(authFailureWindow)}
 	}
 	b.count++
 	s.authFails[remoteIP] = b
+}
+
+func sweepStaleTempUploads(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if !strings.HasPrefix(name, uploadTempPrefix) || !strings.HasSuffix(name, ".part") {
+			continue
+		}
+		if ent.Type()&os.ModeSymlink != 0 || ent.IsDir() {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, name))
+	}
 }
 
 func generateToken() (string, error) {
@@ -409,7 +526,16 @@ func generateToken() (string, error) {
 func pickSelectedIP(preferred string, addrs []LANAddress, boundIP net.IP) string {
 	preferred = strings.TrimSpace(preferred)
 	if preferred != "" {
-		return preferred
+		for _, a := range addrs {
+			if a.IP == preferred {
+				return preferred
+			}
+		}
+		if boundIP != nil && !boundIP.IsUnspecified() {
+			if ip4 := boundIP.To4(); ip4 != nil && ip4.String() == preferred {
+				return preferred
+			}
+		}
 	}
 	if boundIP != nil && !boundIP.IsUnspecified() {
 		if ip4 := boundIP.To4(); ip4 != nil {

@@ -25,6 +25,9 @@ type lanShareUIState struct {
 	listenAddr     string // optional override for tests (defaults to ":0")
 	urlCopied      string
 	errText        string
+	cachedQRURL    string
+	cachedQRGrid   [][]bool
+	tickerStop     chan struct{}
 }
 
 func (a *app) ensureLANShareInit() *lanshare.Server {
@@ -53,17 +56,69 @@ func defaultLANShareDir() string {
 }
 
 func (a *app) openLANShareModal() {
-	a.ensureLANShareInit()
+	srv := a.ensureLANShareInit()
 	a.lanShare.mu.Lock()
 	a.lanShare.open = true
 	a.lanShare.errText = ""
 	a.lanShare.mu.Unlock()
+	if srv.Snapshot().Running {
+		a.startLANShareCountdownTicker()
+	}
 }
 
 func (a *app) closeLANShareModal() {
 	a.lanShare.mu.Lock()
 	a.lanShare.open = false
 	a.lanShare.mu.Unlock()
+	a.stopLANShareCountdownTicker()
+}
+
+func (a *app) startLANShareCountdownTicker() {
+	a.lanShare.mu.Lock()
+	if a.lanShare.tickerStop != nil || !a.lanShare.open || a.quitting.Load() {
+		a.lanShare.mu.Unlock()
+		return
+	}
+	stopCh := make(chan struct{})
+	a.lanShare.tickerStop = stopCh
+	a.lanShare.mu.Unlock()
+
+	go func() {
+		tk := time.NewTicker(time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-tk.C:
+				if a.quitting.Load() {
+					a.stopLANShareCountdownTicker()
+					return
+				}
+				a.lanShare.mu.Lock()
+				open := a.lanShare.open
+				srv := a.lanShare.srv
+				a.lanShare.mu.Unlock()
+				if !open || srv == nil || !srv.Snapshot().Running {
+					a.stopLANShareCountdownTicker()
+					return
+				}
+				if a.isUIVisible() {
+					a.update(func() {})
+				}
+			}
+		}
+	}()
+}
+
+func (a *app) stopLANShareCountdownTicker() {
+	a.lanShare.mu.Lock()
+	stopCh := a.lanShare.tickerStop
+	a.lanShare.tickerStop = nil
+	a.lanShare.mu.Unlock()
+	if stopCh != nil {
+		close(stopCh)
+	}
 }
 
 func (a *app) startLANShare() {
@@ -101,14 +156,18 @@ func (a *app) startLANShare() {
 	a.lanShare.selectedIP = snap.SelectedIP
 	a.lanShare.errText = ""
 	a.lanShare.mu.Unlock()
+	a.startLANShareCountdownTicker()
 	a.showToast(tr("LAN Quick Share started"), badgeSuccess)
 }
 
 func (a *app) stopLANShare() {
+	a.stopLANShareCountdownTicker()
 	a.lanShare.mu.Lock()
 	srv := a.lanShare.srv
 	a.lanShare.urlCopied = ""
 	a.lanShare.errText = ""
+	a.lanShare.cachedQRURL = ""
+	a.lanShare.cachedQRGrid = nil
 	a.lanShare.mu.Unlock()
 	if srv == nil {
 		return
@@ -220,15 +279,26 @@ func (a *app) buildBridgeLANShareState() uibridge.LANShareState {
 
 	var qrGrid [][]bool
 	if snap.Running && snap.URL != "" {
-		qm := encodeQRMatrix(snap.URL)
-		if qm.Size > 0 {
-			qrGrid = make([][]bool, qm.Size)
-			for r := 0; r < qm.Size; r++ {
-				row := make([]bool, qm.Size)
-				for col := 0; col < qm.Size; col++ {
-					row[col] = qm.At(r, col)
+		a.lanShare.mu.Lock()
+		if a.lanShare.cachedQRURL == snap.URL && len(a.lanShare.cachedQRGrid) > 0 {
+			qrGrid = a.lanShare.cachedQRGrid
+		}
+		a.lanShare.mu.Unlock()
+		if len(qrGrid) == 0 {
+			qm := encodeQRMatrix(snap.URL)
+			if qm.Size > 0 {
+				qrGrid = make([][]bool, qm.Size)
+				for r := 0; r < qm.Size; r++ {
+					row := make([]bool, qm.Size)
+					for col := 0; col < qm.Size; col++ {
+						row[col] = qm.At(r, col)
+					}
+					qrGrid[r] = row
 				}
-				qrGrid[r] = row
+				a.lanShare.mu.Lock()
+				a.lanShare.cachedQRURL = snap.URL
+				a.lanShare.cachedQRGrid = qrGrid
+				a.lanShare.mu.Unlock()
 			}
 		}
 	}
