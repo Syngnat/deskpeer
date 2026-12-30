@@ -1062,7 +1062,7 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 			t.Fatalf("blank device name %q status = %d body=%s, want 400", blankName, st, body)
 		}
 	}
-	for _, wantCodec := range []string{"h264", "hevc"} {
+	for _, wantCodec := range []string{"h264", "hevc", "auto", ""} {
 		c := wantCodec
 		st, patchCodecBody := env.request(http.MethodPatch, "/api/v1/devices/"+tgt.ID, tok, updateDeviceRequest{PreferredCodec: &c})
 		if st != http.StatusOK {

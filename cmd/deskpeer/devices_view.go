@@ -363,11 +363,7 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 				ui.Box(c).Padding(2, 6).Radius(5).Background(p.AmethystSoft).Border(1, p.AmethystBorder).Children(func() {
 					ui.Text(c, "Ed25519").FontSize(10).FontWeight(650).TextColor(p.Amethyst)
 				})
-				policy := device.AuthPolicy
-				if policy == "" {
-					policy = "trusted"
-				}
-				pillBadge(c, p, strings.ToUpper(policy), badgeNeutral)
+				pillBadge(c, p, displayDeviceAuthPolicyLabel(device.AuthPolicy), badgeNeutral)
 				a.renderFleetDeviceUpdatePill(c, p, device)
 				ui.Box(c).Grow(1)
 				if !isRemoteControllableDevice(device) {

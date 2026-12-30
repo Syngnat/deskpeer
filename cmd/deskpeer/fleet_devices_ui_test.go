@@ -240,3 +240,23 @@ func Test12TAndN4MyDevicesAliasSaveAndAutoManualMAC(t *testing.T) {
 		t.Fatalf("N4 inspector edit form missing Alias / Auto-detect / Manual input; texts=%v", tt.Texts())
 	}
 }
+
+func TestDisplayDeviceAuthPolicyLabel12T(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	cases := []struct {
+		policy string
+		want   string
+	}{
+		{policy: "pin", want: "Unattended"},
+		{policy: "PIN", want: "Unattended"},
+		{policy: "unattended", want: "Unattended"},
+		{policy: "attended", want: "Approval"},
+		{policy: "trusted", want: "Trusted"},
+		{policy: "", want: "Trusted"},
+	}
+	for _, tc := range cases {
+		if got := displayDeviceAuthPolicyLabel(tc.policy); got != tc.want {
+			t.Errorf("displayDeviceAuthPolicyLabel(%q) = %q, want %q", tc.policy, got, tc.want)
+		}
+	}
+}
