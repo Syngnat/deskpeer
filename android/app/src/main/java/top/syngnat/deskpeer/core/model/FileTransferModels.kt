@@ -21,6 +21,17 @@ object FileTransferWire {
     const val FS_MSG_DOWNLOAD = "download"
     const val FS_MSG_DOWNLOAD_ACK = "download_ack"
     const val FS_MSG_CANCEL_TRANSFER = "cancel_transfer"
+    const val FS_MSG_RESUME_QUERY = "resume_query"
+    const val FS_MSG_RESUME_ACK = "resume_ack"
+
+    const val FS_CAP_RESUME_V1 = "resume_v1"
+    const val FS_CAP_STREAMING_SHA256 = "streaming_sha256"
+    const val FS_CAP_LARGE_FILES = "large_files"
+    val DEFAULT_FS_CAPABILITIES: List<String> = listOf(
+        FS_CAP_RESUME_V1,
+        FS_CAP_STREAMING_SHA256,
+        FS_CAP_LARGE_FILES,
+    )
 
     const val MAX_FS_FRAME_BYTES = 52 * 1024
     const val MAX_FS_INCOMING_BYTES = 64 * 1024
@@ -28,9 +39,17 @@ object FileTransferWire {
     const val CHUNK_SIZE = 60 * 1024
     const val CHUNK_HEADER_SIZE = 1 + 32 + 8
     const val MAX_BUFFERED_BYTES = 512L * 1024L
-    const val MAX_FILE_SIZE = 2L * 1024L * 1024L * 1024L
+    const val LEGACY_MAX_FILE_SIZE = 2L * 1024L * 1024L * 1024L
+    const val MAX_FILE_SIZE = 64L * 1024L * 1024L * 1024L
     const val MAX_FOLDER_TRANSFER_FILES = 2000
-    const val MAX_FOLDER_TRANSFER_BYTES = 8L * 1024L * 1024L * 1024L
+    const val LEGACY_MAX_FOLDER_TRANSFER_BYTES = 8L * 1024L * 1024L * 1024L
+    const val MAX_FOLDER_TRANSFER_BYTES = 256L * 1024L * 1024L * 1024L
+    const val RESUME_CHECKPOINT_BYTES = 4L * 1024L * 1024L
+    const val RESUME_TAIL_VERIFY_BYTES = 64L * 1024L
+    const val RESUME_FREE_SPACE_HEADROOM = 128L * 1024L * 1024L
+    const val RESUME_TTL_MS = 72L * 60L * 60L * 1000L
+    const val RESUME_FINGERPRINT_PREFIX = "dp-fp-v1:"
+    const val CANCEL_REASON_DISCONNECT = "disconnect"
     const val PURPOSE_CLIPBOARD = "clipboard"
 
     const val FRAME_MANIFEST: Byte = 1
@@ -91,6 +110,15 @@ data class FsMessage(
     @SerialName("file_count") val fileCount: Int? = null,
     @SerialName("total_bytes") val totalBytes: Long? = null,
     @SerialName("empty_dirs") val emptyDirs: List<String>? = null,
+    val capabilities: List<String>? = null,
+    @SerialName("resume_key") val resumeKey: String? = null,
+    val fingerprint: String? = null,
+    @SerialName("file_size") val fileSize: Long? = null,
+    @SerialName("dest_dir") val destDir: String? = null,
+    @SerialName("rel_path") val relPath: String? = null,
+    @SerialName("resume_offset") val resumeOffset: Long? = null,
+    @SerialName("tail_sha256") val tailSha256: String? = null,
+    @SerialName("skip_rel_paths") val skipRelPaths: List<String>? = null,
 ) {
     val isOk: Boolean get() = ok == true
 
@@ -123,11 +151,18 @@ data class FileManifest(
     @SerialName("dest_dir") val destDir: String? = null,
     @SerialName("rel_path") val relPath: String? = null,
     @SerialName("transfer_id") val transferId: String? = null,
-)
+    val offset: Long? = null,
+    @SerialName("resume_key") val resumeKey: String? = null,
+    val fingerprint: String? = null,
+) {
+    val resolvedOffset: Long get() = offset ?: 0L
+}
 
 @Serializable
 data class FileComplete(
     val id: String = "",
+    val sha256: String? = null,
+    @SerialName("range_sha256") val rangeSha256: String? = null,
 )
 
 @Serializable

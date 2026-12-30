@@ -1,5 +1,6 @@
 import DeskPeerCore
 import Foundation
+import PhotosUI
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -362,6 +363,7 @@ final class SessionFileManagerStore: ObservableObject {
     func renameLocal(path: String, newName: String) { engine?.renameLocal(path: path, newName: newName) }
     func deleteLocal(paths: [String]) { engine?.deleteLocal(paths: paths) }
     func importLocalFiles(urls: [URL], autoUpload: Bool = false) { engine?.importLocalFiles(urls: urls, autoUpload: autoUpload) }
+    func importPhotoPickerItems(_ items: [PhotosPickerItem], autoUpload: Bool = true) { engine?.importPhotoPickerItems(items, autoUpload: autoUpload) }
     func uploadSelectedLocal() { engine?.uploadSelectedLocal() }
 
     func listRemoteDir(_ path: String) { engine?.listRemoteDir(path) }
@@ -376,6 +378,8 @@ final class SessionFileManagerStore: ObservableObject {
     func downloadSelectedRemote() { engine?.downloadSelectedRemote() }
 
     func cancelTransfer(id: String) { engine?.cancelFileTransfer(id: id) }
+    func resumeTransfer(id: String) { _ = engine?.resumeFileTransfer(id: id) }
+    func resumeAllTransfers() { _ = engine?.resumeAllFileTransfers() }
     func clearCompletedTransfers() { engine?.clearCompletedTransfers() }
     func setQueueExpanded(_ expanded: Bool) { engine?.setTransferQueueExpanded(expanded) }
     func dismissBanner() { engine?.dismissFileManagerBanner() }
@@ -1984,7 +1988,14 @@ final class AppViewModel: ObservableObject {
 
     private func attachSession(_ engine: WebRTCSessionEngine, isGuest: Bool, resetAutoRetry: Bool = true) {
         stopAccountSyncLoop()
+        let preservedResumeSnapshot: FileTransferReconnectSnapshot? =
+            (activeSessionEngine?.targetDeviceId == engine.targetDeviceId)
+            ? activeSessionEngine?.captureFileTransferResumeSnapshot()
+            : nil
         disconnectSession(clearGuest: !isGuest, resumeSync: false, resetAutoRetry: resetAutoRetry)
+        if let preservedResumeSnapshot {
+            engine.restoreFileTransferResumeSnapshot(preservedResumeSnapshot)
+        }
         engine.onForegroundReconnectNeeded = { [weak self, weak engine] in
             Task { @MainActor [weak self, weak engine] in
                 guard let self, let engine, self.activeSessionEngine === engine else { return }

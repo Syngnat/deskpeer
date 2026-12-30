@@ -392,6 +392,206 @@ extension DeskPeerCoreVerify {
                 expect(false, "Expected cancel frame")
             }
 
+            // Resumable large-file wire models round-trip + Go omitempty tolerance
+            let capHello = FSMessage(
+                type: FSMessageType.hello,
+                ok: true,
+                capabilities: [FSCapability.resumeV1, FSCapability.streamingSHA256, FSCapability.largeFiles]
+            )
+            let capHelloDec = try Wire.decoder.decode(FSMessage.self, from: try Wire.encoder.encode(capHello))
+            expect(capHelloDec.capabilities == capHello.capabilities, "FSMessage hello round-trips capabilities")
+            let rqMsg = FSMessage(
+                type: FSMessageType.resumeQuery,
+                requestId: "rq-1",
+                name: "archive.iso",
+                transferId: "tx-1",
+                resumeKey: "abcdef0123456789abcdef0123456789",
+                fingerprint: "dp-fp-v1:0123456789abcdef",
+                fileSize: Int64(5) << 30,
+                destDir: "/tmp/dest",
+                relPath: "iso/archive.iso"
+            )
+            let rqDec = try Wire.decoder.decode(FSMessage.self, from: try Wire.encoder.encode(rqMsg))
+            expect(rqDec == rqMsg && rqDec.fileSize == Int64(5) << 30 && rqDec.resumeKey == rqMsg.resumeKey, "FSMessage resume_query round-trips")
+            let raMsg = FSMessage(
+                type: FSMessageType.resumeAck,
+                requestId: "rq-1",
+                ok: true,
+                resumeKey: rqMsg.resumeKey,
+                resumeOffset: Int64(4) << 20,
+                tailSha256: String(repeating: "b", count: 64)
+            )
+            let raDec = try Wire.decoder.decode(FSMessage.self, from: try Wire.encoder.encode(raMsg))
+            expect(raDec == raMsg && raDec.resumeOffset == Int64(4) << 20 && raDec.tailSha256 == raMsg.tailSha256, "FSMessage resume_ack round-trips")
+            let streamManifestFrame = try FileTransferWire.encodeManifest(FileTransferManifest(
+                id: fileId,
+                name: "video.mkv",
+                size: Int64(4) << 30,
+                offset: Int64(8) << 20,
+                resumeKey: rqMsg.resumeKey,
+                fingerprint: rqMsg.fingerprint
+            ))
+            if case .manifest(let smDec) = try FileTransferWire.decodeFrame(streamManifestFrame) {
+                expect(smDec.sha256.isEmpty && smDec.resolvedOffset == Int64(8) << 20 && smDec.resumeKey == rqMsg.resumeKey && smDec.fingerprint == rqMsg.fingerprint, "Streaming FileTransferManifest round-trips resume fields")
+            } else {
+                expect(false, "Expected streaming manifest frame")
+            }
+            let minManifestData = Data([FileTransferWire.frameManifest]) + Data(#"{"id":"0123456789abcdef0123456789abcdef","name":"a.bin","size":1024}"#.utf8)
+            if case .manifest(let minMDec) = try FileTransferWire.decodeFrame(minManifestData) {
+                expect(minMDec.sha256.isEmpty && minMDec.resolvedOffset == 0 && minMDec.resumeKey == nil, "FileTransferManifest decodes Go omitempty sha256 safely")
+            } else {
+                expect(false, "Expected minimal manifest frame")
+            }
+            let rangeCompFrame = try FileTransferWire.encodeComplete(FileTransferComplete(
+                id: fileId,
+                sha256: String(repeating: "1", count: 64),
+                rangeSha256: String(repeating: "2", count: 64)
+            ))
+            if case .complete(let rcDec) = try FileTransferWire.decodeFrame(rangeCompFrame) {
+                expect(rcDec.sha256 == String(repeating: "1", count: 64) && rcDec.rangeSha256 == String(repeating: "2", count: 64), "FileTransferComplete round-trips sha256 and range_sha256")
+            } else {
+                expect(false, "Expected complete frame with range_sha256")
+            }
+
+            // FileTransferResume primitives: FastFingerprint, dirty-tail truncation, corrupt wipe, stale sweep, and queue resume state
+            let resumeDir = FileManager.default.temporaryDirectory.appendingPathComponent("dp-resume-verify-\(Wire.newId().prefix(8))", isDirectory: true)
+            try FileManager.default.createDirectory(at: resumeDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: resumeDir) }
+            var sampleBytes = [UInt8](repeating: 0, count: 256 * 1024)
+            for idx in 0..<sampleBytes.count {
+                let mixed = (idx * 31) + ((idx >> 8) * 17)
+                sampleBytes[idx] = UInt8(truncatingIfNeeded: mixed)
+            }
+            let sampleData = Data(sampleBytes)
+            let sampleSrc = resumeDir.appendingPathComponent("sample.bin")
+            try sampleData.write(to: sampleSrc)
+            let sampleFP = try FileTransferResume.fastFingerprint(url: sampleSrc, expectedSize: Int64(sampleData.count))
+            expect(FileTransferResume.isValidFingerprint(sampleFP), "FastFingerprint produces valid dp-fp-v1 fingerprint")
+
+            let dstSubDir = resumeDir.appendingPathComponent("dst", isDirectory: true)
+            try FileManager.default.createDirectory(at: dstSubDir, withIntermediateDirectories: true)
+            let probe0 = try FileTransferResume.probeResume(
+                approvedBase: dstSubDir,
+                relPath: "sub/sample.bin",
+                name: "sample.bin",
+                size: Int64(sampleData.count),
+                fingerprint: sampleFP
+            )
+            expect(probe0.resumeOffset == 0 && FileTransferSafety.isValidFileId(probe0.resumeKey), "Initial probe returns offset=0 and valid key")
+
+            // Seed committed 128 KiB + 8 KiB dirty crash tail -> probeResume truncates cleanly to 128 KiB
+            let subDst = dstSubDir.appendingPathComponent("sub", isDirectory: true)
+            try FileManager.default.createDirectory(at: subDst, withIntermediateDirectories: true)
+            let committed = Int64(128 * 1024)
+            let partURL = FileTransferResume.partURL(in: subDst, resumeKey: probe0.resumeKey)!
+            let metaURL = FileTransferResume.metaURL(in: subDst, resumeKey: probe0.resumeKey)!
+            var dirty = Data(sampleData.prefix(Int(committed)))
+            dirty.append(Data(repeating: 0xEE, count: 8192))
+            try dirty.write(to: partURL)
+            let expectedTail = try FileTransferResume.tailSHA256(url: sampleSrc, endOffset: committed)
+            try FileTransferResume.writeMetaAtomic(
+                ResumeMeta(
+                    resumeKey: probe0.resumeKey,
+                    name: "sample.bin",
+                    relPath: "sub/sample.bin",
+                    size: Int64(sampleData.count),
+                    fingerprint: sampleFP,
+                    received: committed,
+                    tailSha256: expectedTail,
+                    updatedAt: 1_700_000_000
+                ),
+                to: metaURL
+            )
+            let probe1 = try FileTransferResume.probeResume(
+                approvedBase: dstSubDir,
+                relPath: "sub/sample.bin",
+                name: "sample.bin",
+                size: Int64(sampleData.count),
+                fingerprint: sampleFP,
+                nowSeconds: 1_700_000_100
+            )
+            expect(probe1.resumeOffset == committed && probe1.tailSha256 == expectedTail, "probeResume truncates dirty tail and verifies TailSHA256")
+
+            // Active resume key must be rejected with resumeConflict before touching disk
+            var conflictHit = false
+            do {
+                _ = try FileTransferResume.probeResume(
+                    approvedBase: dstSubDir,
+                    relPath: "sub/sample.bin",
+                    name: "sample.bin",
+                    size: Int64(sampleData.count),
+                    fingerprint: sampleFP,
+                    activeKeys: [probe0.resumeKey]
+                )
+            } catch FileTransferResumeError.resumeConflict {
+                conflictHit = true
+            }
+            expect(conflictHit, "probeResume rejects activeKeys with resumeConflict")
+
+            // Backdate both .part and .meta mtimes to match meta.updatedAt (mirrors Go os.Chtimes)
+            let staleDate = Date(timeIntervalSince1970: 1_700_000_000)
+            try FileManager.default.setAttributes([.modificationDate: staleDate], ofItemAtPath: partURL.path)
+            try FileManager.default.setAttributes([.modificationDate: staleDate], ofItemAtPath: metaURL.path)
+
+            // Virtual-clock recursive stale sweep from parent dstSubDir skips active keys and deletes expired nested partials
+            let keptActive = FileTransferResume.sweepStaleResumes(
+                in: dstSubDir,
+                nowSeconds: 1_700_000_000 + FileTransferWire.resumeTTLSeconds + 3600,
+                activeKeys: [probe0.resumeKey]
+            )
+            expect(keptActive == 0 && FileManager.default.fileExists(atPath: partURL.path), "sweepStaleResumes skips active resume keys")
+            let swept = FileTransferResume.sweepStaleResumes(
+                in: dstSubDir,
+                nowSeconds: 1_700_000_000 + FileTransferWire.resumeTTLSeconds + 3600
+            )
+            expect(swept == 1 && !FileManager.default.fileExists(atPath: partURL.path), "sweepStaleResumes removes expired partial and meta")
+
+            // FSMessage skip_rel_paths round-trip and omitempty safety
+            let dlSkipMsg = FSMessage(
+                type: FSMessageType.download,
+                requestId: "dl-skip-1",
+                paths: ["/remote/folder"],
+                transferId: "dl-skip-1",
+                skipRelPaths: ["folder/done.bin"]
+            )
+            let dlSkipDec = try Wire.decoder.decode(FSMessage.self, from: try Wire.encoder.encode(dlSkipMsg))
+            expect(dlSkipDec.skipRelPaths == ["folder/done.bin"], "FSMessage round-trips skip_rel_paths")
+
+            // FileTransferQueueState resumable state transitions & multi-file resumed out-of-order ack
+            var rqState = FileTransferQueueState()
+            rqState.enqueue(FileTransferJob(id: "job-r1", direction: .download, title: "folder", fileCount: 2, totalBytes: 300, status: .running))
+            rqState.markFileCompleted(transferId: "job-r1", completedBytesTotal: 100)
+            rqState.markFailed(transferId: "job-r1", error: "disconnected", resumable: true)
+            expect(rqState.hasResumableJobs && rqState.resumableCount == 1 && rqState.jobs[0].canResume, "Failed resumable job exposes canResume")
+            rqState.markResuming(transferId: "job-r1")
+            expect(!rqState.hasResumableJobs && rqState.jobs[0].status == .queued && rqState.jobs[0].error == nil && rqState.jobs[0].completedFiles == 1, "markResuming preserves completedFiles for downloads")
+            rqState.markFileCompleted(transferId: "job-r1", completedBytesTotal: 300)
+            rqState.markDownloadAck(
+                transferId: "job-r1",
+                fileCount: 1,
+                totalBytes: 200,
+                ok: true,
+                error: nil,
+                baseCompletedFiles: 1,
+                baseCompletedBytes: 100
+            )
+            expect(rqState.jobs[0].status == .completed && rqState.jobs[0].fileCount == 2 && rqState.jobs[0].totalBytes == 300, "Out-of-order resumed download_ack uses baseCompletedFiles without double-counting")
+
+            // Media import filename normalization (preserves existing ext, appends fallback ext, sanitizes invalid names)
+            expect(
+                FileTransferSafety.normalizedMediaImportName(rawName: "IMG_1024.HEIC", fallbackPrefix: "photo", fallbackExtension: "jpg") == "IMG_1024.HEIC",
+                "normalizedMediaImportName preserves existing extension"
+            )
+            expect(
+                FileTransferSafety.normalizedMediaImportName(rawName: "clip_4k", fallbackPrefix: "video", fallbackExtension: ".MOV") == "clip_4k.mov",
+                "normalizedMediaImportName appends lowercase fallback extension"
+            )
+            let fallbackMedia = FileTransferSafety.normalizedMediaImportName(rawName: "../bad", fallbackPrefix: "photo", fallbackExtension: "jpg")
+            expect(
+                fallbackMedia.hasPrefix("photo-") && fallbackMedia.hasSuffix(".jpg") && !fallbackMedia.contains("/"),
+                "normalizedMediaImportName rejects traversal with safe fallback"
+            )
+
             // Chunked list reassembly (out-of-order + interleaved request IDs)
             var assembler = FSListAssembler()
             let e0 = FSEntry(name: "a.txt", path: "/a.txt", isDir: false, size: 1, modTime: 1)

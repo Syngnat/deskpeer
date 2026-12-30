@@ -32,11 +32,11 @@ enum LocalSandboxFSError: LocalizedError {
         case .noTransferableFiles:
             return FileManagerErrorText.selectFilesFirst
         case .fileTooLarge:
-            return FileManagerErrorText.localized(code: nil, fallback: "file exceeds 2 GiB")
+            return FileManagerErrorText.localized(code: nil, fallback: "file exceeds 64 GiB")
         case .tooManyFiles:
             return FileManagerErrorText.localized(code: nil, fallback: "too many files")
         case .batchTooLarge:
-            return FileManagerErrorText.localized(code: nil, fallback: "exceeds 8 GiB")
+            return FileManagerErrorText.localized(code: nil, fallback: "exceeds 256 GiB")
         case .ioFailed(let detail):
             return detail.isEmpty ? FileManagerErrorText.localized(code: nil, fallback: nil) : detail
         }
@@ -63,6 +63,17 @@ enum LocalSandboxFS {
             try? fm.createDirectory(at: dl, withIntermediateDirectories: true)
         }
         return dl
+    }
+
+    static var photoStageRootURL: URL {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("deskpeer-photo-stage", isDirectory: true)
+            .standardizedFileURL
+        if !fm.fileExists(atPath: root.path) {
+            try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+        }
+        return root
     }
 
     static func roots() -> [FSRoot] {
@@ -173,7 +184,7 @@ enum LocalSandboxFS {
         entries.reserveCapacity(urls.count)
         for item in urls {
             let name = item.lastPathComponent
-            if name.hasPrefix(".deskpeer-") && name.hasSuffix(".part") { continue }
+            if FileTransferResume.isTemporaryTransferArtifact(name) { continue }
             if name == ".Trash" || name == ".DS_Store" { continue }
             let vals = try? item.resourceValues(forKeys: Set(keys))
             let isDir = vals?.isDirectory ?? false
@@ -265,7 +276,7 @@ enum LocalSandboxFS {
     }
 
     private static func isTemporaryPartFile(_ name: String) -> Bool {
-        name.hasPrefix(".deskpeer-") && name.hasSuffix(".part")
+        FileTransferResume.isTemporaryTransferArtifact(name)
     }
 
     static func importExternalURLs(_ urls: [URL], into preferredDirPath: String) -> (importedPaths: [String], firstErrorMessage: String?) {
@@ -306,7 +317,11 @@ enum LocalSandboxFS {
         return (imported, firstErrorMessage)
     }
 
-    static func collectTransferItems(paths: [String]) throws -> (items: [LocalTransferItem], totalBytes: Int64) {
+    static func collectTransferItems(
+        paths: [String],
+        maxFileSize: Int64 = FileTransferWire.maxFileSize,
+        maxFolderBytes: Int64 = FileTransferWire.maxFolderTransferBytes
+    ) throws -> (items: [LocalTransferItem], totalBytes: Int64) {
         guard !paths.isEmpty else { throw LocalSandboxFSError.noTransferableFiles }
         let fm = FileManager.default
         var items: [LocalTransferItem] = []
@@ -314,7 +329,9 @@ enum LocalSandboxFS {
 
         for raw in paths {
             let url = URL(fileURLWithPath: raw).standardizedFileURL
-            guard FileTransferSafety.isPathInsideContainer(url, container: documentsURL) else {
+            let inDocs = FileTransferSafety.isPathInsideContainer(url, container: documentsURL)
+            let inPhotoStage = FileTransferSafety.isPathInsideContainer(url, container: photoStageRootURL)
+            guard inDocs || inPhotoStage else {
                 throw LocalSandboxFSError.outsideSandbox
             }
             let vals = try url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey])
@@ -326,10 +343,10 @@ enum LocalSandboxFS {
             }
             if vals.isRegularFile == true {
                 let sz = Int64(vals.fileSize ?? 0)
-                if sz > FileTransferWire.maxFileSize { throw LocalSandboxFSError.fileTooLarge(baseName) }
+                if sz > maxFileSize { throw LocalSandboxFSError.fileTooLarge(baseName) }
                 totalBytes += sz
                 if items.count + 1 > FileTransferWire.maxFolderTransferFiles { throw LocalSandboxFSError.tooManyFiles }
-                if totalBytes > FileTransferWire.maxFolderTransferBytes { throw LocalSandboxFSError.batchTooLarge }
+                if totalBytes > maxFolderBytes { throw LocalSandboxFSError.batchTooLarge }
                 items.append(LocalTransferItem(localPath: url.path, relPath: baseName, size: sz, isDir: false))
                 continue
             }
@@ -371,10 +388,10 @@ enum LocalSandboxFS {
                     }
                     guard curVals?.isRegularFile == true else { continue }
                     let sz = Int64(curVals?.fileSize ?? 0)
-                    if sz > FileTransferWire.maxFileSize { throw LocalSandboxFSError.fileTooLarge(safeRel) }
+                    if sz > maxFileSize { throw LocalSandboxFSError.fileTooLarge(safeRel) }
                     totalBytes += sz
                     if items.count + 1 > FileTransferWire.maxFolderTransferFiles { throw LocalSandboxFSError.tooManyFiles }
-                    if totalBytes > FileTransferWire.maxFolderTransferBytes { throw LocalSandboxFSError.batchTooLarge }
+                    if totalBytes > maxFolderBytes { throw LocalSandboxFSError.batchTooLarge }
                     foundAny = true
                     items.append(LocalTransferItem(localPath: curURL.path, relPath: safeRel, size: sz, isDir: false))
                 }

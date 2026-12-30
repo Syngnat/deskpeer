@@ -216,8 +216,36 @@ struct N4FileManagerNameSheet: View {
     }
 }
 
-struct N4FileManagerToolButton: View {
+struct N4FileManagerToolLabel: View {
     @Environment(\.n4Palette) private var n4
+    let title: String
+    let icon: String
+    var accent: Bool = false
+    var danger: Bool = false
+    var disabled: Bool = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
+        let fg: Color = danger ? n4.stageDanger : (accent ? n4.stageAccentText : n4.stageText)
+        let bg: Color = danger ? n4.stageDanger.opacity(0.16) : (accent ? n4.stageAccent : n4.stageRaised)
+        let border: Color = danger ? n4.stageDanger.opacity(0.45) : (accent ? n4.stageAccent : n4.stageBorder)
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+            Text(title)
+                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(fg)
+        .padding(.horizontal, N4TokensGen.spaceS2)
+        .frame(minHeight: 32)
+        .background(bg, in: shape)
+        .overlay(shape.stroke(border, lineWidth: 1))
+        .opacity(disabled ? 0.42 : 1.0)
+    }
+}
+
+struct N4FileManagerToolButton: View {
     let title: String
     let icon: String
     var accent: Bool = false
@@ -226,24 +254,8 @@ struct N4FileManagerToolButton: View {
     let action: () -> Void
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
-        let fg: Color = danger ? n4.stageDanger : (accent ? n4.stageAccentText : n4.stageText)
-        let bg: Color = danger ? n4.stageDanger.opacity(0.16) : (accent ? n4.stageAccent : n4.stageRaised)
-        let border: Color = danger ? n4.stageDanger.opacity(0.45) : (accent ? n4.stageAccent : n4.stageBorder)
         Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                Text(title)
-                    .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(fg)
-            .padding(.horizontal, N4TokensGen.spaceS2)
-            .frame(minHeight: 32)
-            .background(bg, in: shape)
-            .overlay(shape.stroke(border, lineWidth: 1))
-            .opacity(disabled ? 0.42 : 1.0)
+            N4FileManagerToolLabel(title: title, icon: icon, accent: accent, danger: danger, disabled: disabled)
         }
         .buttonStyle(.plain)
         .disabled(disabled)
