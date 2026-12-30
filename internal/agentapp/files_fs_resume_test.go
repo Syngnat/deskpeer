@@ -173,11 +173,16 @@ func TestAgentFSResumeEndToEndUploadAndDownload(t *testing.T) {
 	// Wait until Agent has written the chunks, then tear down session 1.
 	deadline := time.Now().Add(3 * time.Second)
 	partPath := filepath.Join(remoteDir, ".deskpeer-resume-"+ack1.ResumeKey+".part")
+	wroteCut := false
 	for time.Now().Before(deadline) {
 		if info, err := os.Stat(partPath); err == nil && info.Size() >= cutBytes {
+			wroteCut = true
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
+	}
+	if !wroteCut {
+		t.Fatalf("timed out waiting for %s to reach %d bytes", partPath, cutBytes)
 	}
 	ls1.close()
 	_ = pcCtrl1.Close()
@@ -520,6 +525,205 @@ func TestFSDownloadReleasesFSReadSemBeforeStreamingSoResumeQueryIsNotStarved(t *
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for FSMsgResumeAck")
+		}
+	}
+}
+
+func TestFSDownloadSkipRelPathsBurstOver4AndDisabledResumeQueryAck(t *testing.T) {
+	remoteDir := t.TempDir()
+	localDlDir := t.TempDir()
+	t.Setenv("DESKPEER_DOWNLOAD_DIR", remoteDir)
+	t.Setenv("DESKPEER_DEVICE_NAME", "SkipBurstHost")
+
+	folder := filepath.Join(remoteDir, "bundle")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	doneBytes := []byte("already-downloaded-file")
+	pendingBytes := []byte("remaining-file-content")
+	if err := os.WriteFile(filepath.Join(folder, "done.bin"), doneBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "pending.bin"), pendingBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pcCtrl, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcCtrl.Close()
+	pcAgent, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pcAgent.Close()
+
+	ls := &liveSession{
+		agent:       &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		id:          "sess-skip-burst",
+		filesOnly:   true,
+		headless:    true,
+		permissions: protocol.FilesOnlyPermissions(),
+		done:        make(chan struct{}),
+		fsReadSem:   make(chan struct{}, fsMaxConcurrentReadReqs),
+	}
+	defer close(ls.done)
+
+	ackCh := make(chan filetransfer.FSMessage, 64)
+	receivedRelPaths := make(chan string, 16)
+	rxCtrl, err := filetransfer.NewReceiver(localDlDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rxCtrl.Close()
+	rxCtrl.SetDestResolver(func(filetransfer.Manifest) (string, error) { return localDlDir, nil })
+
+	ordered := true
+	ctrlFS, err := pcCtrl.CreateDataChannel(protocol.DataChannelFS, &webrtc.DataChannelInit{Ordered: &ordered})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrlFiles, err := pcCtrl.CreateDataChannel(protocol.DataChannelFiles, &webrtc.DataChannelInit{Ordered: &ordered})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrlFSReady := make(chan struct{})
+	ctrlFilesReady := make(chan struct{})
+	ctrlFS.OnOpen(func() { close(ctrlFSReady) })
+	ctrlFiles.OnOpen(func() { close(ctrlFilesReady) })
+	ctrlFS.OnMessage(func(m webrtc.DataChannelMessage) {
+		if msg, err := filetransfer.DecodeFSMessage(m.Data); err == nil {
+			ackCh <- msg
+		}
+	})
+	ctrlFiles.OnMessage(func(m webrtc.DataChannelMessage) {
+		if ev, err := rxCtrl.Handle(m.Data); err == nil && ev.Type == "complete" {
+			receivedRelPaths <- ev.Manifest.RelPath
+		}
+	})
+	pcAgent.OnDataChannel(func(dc *webrtc.DataChannel) {
+		ls.attachDataChannel(dc)
+	})
+	pcCtrl.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c != nil {
+			_ = pcAgent.AddICECandidate(c.ToJSON())
+		}
+	})
+	pcAgent.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c != nil {
+			_ = pcCtrl.AddICECandidate(c.ToJSON())
+		}
+	})
+	offer, _ := pcCtrl.CreateOffer(nil)
+	_ = pcCtrl.SetLocalDescription(offer)
+	_ = pcAgent.SetRemoteDescription(offer)
+	answer, _ := pcAgent.CreateAnswer(nil)
+	_ = pcAgent.SetLocalDescription(answer)
+	_ = pcCtrl.SetRemoteDescription(answer)
+	select {
+	case <-ctrlFSReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fs channel timeout")
+	}
+	select {
+	case <-ctrlFilesReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("files channel timeout")
+	}
+
+	// 1. Download with SkipRelPaths=["bundle/done.bin"] must skip done.bin and only send pending.bin.
+	skipReq, _ := filetransfer.EncodeFSMessage(filetransfer.FSMessage{
+		Type:         filetransfer.FSMsgDownload,
+		RequestID:    "dl-skip-1",
+		TransferID:   "dl-skip-1",
+		Paths:        []string{folder},
+		SkipRelPaths: []string{"bundle/done.bin"},
+	})
+	if err := ctrlFS.Send(skipReq); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(5 * time.Second)
+	gotSkipAck := false
+	for !gotSkipAck {
+		select {
+		case msg := <-ackCh:
+			if msg.Type == filetransfer.FSMsgDownloadAck && msg.TransferID == "dl-skip-1" {
+				if !msg.OK || msg.FileCount != 1 || msg.TotalBytes != int64(len(pendingBytes)) {
+					t.Fatalf("skip download_ack = %+v, want OK=true FileCount=1 TotalBytes=%d", msg, len(pendingBytes))
+				}
+				gotSkipAck = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for skip download_ack")
+		}
+	}
+	select {
+	case rel := <-receivedRelPaths:
+		if rel != "bundle/pending.bin" {
+			t.Fatalf("received relPath = %q, want bundle/pending.bin", rel)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for pending.bin completion")
+	}
+	if _, err := os.Stat(filepath.Join(localDlDir, "bundle", "done.bin")); !os.IsNotExist(err) {
+		t.Fatalf("skipped file done.bin should not have been re-sent, stat err=%v", err)
+	}
+
+	// 2. Burst of 6 concurrent FSMsgDownload requests (> fsMaxConcurrentReadReqs=4) all succeed without too_many_requests.
+	const burstCount = 6
+	for i := 0; i < burstCount; i++ {
+		id := protocol.NewID()
+		raw, _ := filetransfer.EncodeFSMessage(filetransfer.FSMessage{
+			Type:       filetransfer.FSMsgDownload,
+			RequestID:  id,
+			TransferID: id,
+			Paths:      []string{filepath.Join(folder, "pending.bin")},
+		})
+		if err := ctrlFS.Send(raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	burstOK := 0
+	burstDeadline := time.After(6 * time.Second)
+	for burstOK < burstCount {
+		select {
+		case msg := <-ackCh:
+			if msg.Type == filetransfer.FSMsgDownloadAck {
+				if !msg.OK {
+					t.Fatalf("burst download failed: %+v", msg)
+				}
+				burstOK++
+			}
+		case <-burstDeadline:
+			t.Fatalf("only %d/%d burst downloads succeeded", burstOK, burstCount)
+		}
+	}
+
+	// 3. When Files permission is disabled, FSMsgResumeQuery must reply with FSMsgResumeAck (OK=false).
+	ls.permsMu.Lock()
+	ls.permissions.Files = false
+	ls.permsMu.Unlock()
+	disabledReq, _ := filetransfer.EncodeFSMessage(filetransfer.FSMessage{
+		Type:       filetransfer.FSMsgResumeQuery,
+		RequestID:  "rq-disabled-1",
+		TransferID: "tx-disabled-1",
+		Name:       "pending.bin",
+	})
+	if err := ctrlFS.Send(disabledReq); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case msg := <-ackCh:
+			if msg.RequestID == "rq-disabled-1" {
+				if msg.Type != filetransfer.FSMsgResumeAck || msg.OK {
+					t.Fatalf("disabled resume query reply = %+v, want Type=%q OK=false", msg, filetransfer.FSMsgResumeAck)
+				}
+				return
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for disabled FSMsgResumeAck")
 		}
 	}
 }

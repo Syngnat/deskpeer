@@ -121,6 +121,7 @@ type FSMessage struct {
 	RelPath      string    `json:"rel_path,omitempty"`
 	ResumeOffset int64     `json:"resume_offset,omitempty"`
 	TailSHA256   string    `json:"tail_sha256,omitempty"`
+	SkipRelPaths []string  `json:"skip_rel_paths,omitempty"`
 }
 
 func EncodeFSMessage(msg FSMessage) ([]byte, error) {

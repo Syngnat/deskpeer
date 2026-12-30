@@ -450,7 +450,13 @@ func ProbeResumeWithActiveKeys(baseDir, relPath, name string, size int64, finger
 	}, nil
 }
 
-// SweepStaleResumes deletes resumable .part and .meta files in dir older than
+const (
+	maxSweepDepth = 16
+	maxSweepDirs  = 256
+)
+
+// SweepStaleResumes deletes resumable .part and .meta files in dir and nested
+// non-symlink subdirectories (bounded by depth and directory count) older than
 // ttl relative to now, skipping any resume key present in activeKeys.
 func SweepStaleResumes(dir string, now time.Time, ttl time.Duration, activeKeys map[string]struct{}) int {
 	if strings.TrimSpace(dir) == "" {
@@ -462,13 +468,32 @@ func SweepStaleResumes(dir string, now time.Time, ttl time.Duration, activeKeys 
 	if ttl <= 0 {
 		ttl = ResumeTTL
 	}
+	visited := 0
+	return sweepStaleResumesDir(dir, now, ttl, activeKeys, 0, &visited)
+}
+
+func sweepStaleResumesDir(dir string, now time.Time, ttl time.Duration, activeKeys map[string]struct{}, depth int, visited *int) int {
+	if depth > maxSweepDepth || *visited >= maxSweepDirs {
+		return 0
+	}
+	if err := ensureSafeDirectoryTarget(dir); err != nil {
+		return 0
+	}
+	*visited++
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0
 	}
 	keys := make(map[string]struct{})
+	var subdirs []string
 	for _, entry := range entries {
 		name := entry.Name()
+		if entry.IsDir() {
+			if entry.Type()&os.ModeSymlink == 0 && depth < maxSweepDepth && *visited+len(subdirs) < maxSweepDirs {
+				subdirs = append(subdirs, filepath.Join(dir, name))
+			}
+			continue
+		}
 		if !strings.HasPrefix(name, resumePartPrefix) {
 			continue
 		}
@@ -515,6 +540,12 @@ func SweepStaleResumes(dir string, now time.Time, ttl time.Duration, activeKeys 
 				removed++
 			}
 		}
+	}
+	for _, sub := range subdirs {
+		if *visited >= maxSweepDirs {
+			break
+		}
+		removed += sweepStaleResumesDir(sub, now, ttl, activeKeys, depth+1, visited)
 	}
 	return removed
 }

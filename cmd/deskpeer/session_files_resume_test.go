@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -609,4 +611,175 @@ func TestDownloadCancelDisconnectReasonMarksResumableEvenWhileFilesReady(t *test
 	if !isRecoverableTransferError(filetransfer.ErrInsufficientDiskSpace) || !isRecoverableTransferError(filetransfer.ErrResumeConflict) {
 		t.Fatal("transient disk/conflict errors must remain recoverable")
 	}
+}
+
+func TestRound2ControllerResumeHardening(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+
+	// 1. Dynamic file size limit localization in both English and Chinese.
+	if got := localizeFileTransferError(errors.New("file exceeds 64.0 GB limit")); got != "File exceeds the 64.0 GB transfer limit." {
+		t.Fatalf("en localize = %q", got)
+	}
+	setupSettingsTestLocale(t, "zh")
+	if got := localizeFileTransferError(errors.New("file exceeds 64.0 GB limit")); !strings.Contains(got, "64.0 GB") || !strings.Contains(got, "传输限制") {
+		t.Fatalf("zh localize = %q", got)
+	}
+	setupSettingsTestLocale(t, "en")
+
+	// 2. Recoverable download_ack preserves partial on receiver and marks task resumable.
+	dlDir := t.TempDir()
+	payload := bytes.Repeat([]byte("HARDEN-"), 20000)
+	srcPath := filepath.Join(t.TempDir(), "part.bin")
+	if err := os.WriteFile(srcPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fp, size, err := filetransfer.FastFingerprintFile(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := &controllerSession{
+		id:          "sess-round2",
+		done:        make(chan struct{}),
+		permissions: protocol.FilesOnlyPermissions(),
+		filesReady:  true,
+	}
+	defer close(cs.done)
+	cs.filesReadyAtomic.Store(true)
+	fm := cs.ensureFileManager()
+
+	rx, err := filetransfer.NewReceiver(dlDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rx.Close()
+	rx.SetDestResolver(cs.resolveControllerDownloadDir)
+	cs.fileMu.Lock()
+	cs.fileRx = rx
+	cs.fileMu.Unlock()
+
+	fm.mu.Lock()
+	fm.approvedDownloadDirs["dl-rec"] = dlDir
+	dlTask := &fileTransferTask{
+		id:          "dl-rec",
+		direction:   "download",
+		name:        "part.bin",
+		status:      "active",
+		remotePaths: []string{"/remote/part.bin"},
+		destDir:     dlDir,
+		cancelCh:    make(chan struct{}),
+	}
+	fm.tasks = []*fileTransferTask{dlTask}
+	fm.tasksByID[dlTask.id] = dlTask
+	fm.mu.Unlock()
+
+	probe0, _ := filetransfer.ProbeResume(dlDir, "part.bin", "part.bin", size, fp)
+	mf, _ := filetransfer.EncodeManifest(filetransfer.Manifest{
+		ID:          "33333333333333333333333333333333",
+		Name:        "part.bin",
+		Size:        size,
+		RelPath:     "part.bin",
+		TransferID:  "dl-rec",
+		ResumeKey:   probe0.ResumeKey,
+		Fingerprint: fp,
+	})
+	if _, err := rx.Handle(mf); err != nil {
+		t.Fatal(err)
+	}
+	cf, _ := filetransfer.EncodeChunk("33333333333333333333333333333333", 0, payload[:filetransfer.ChunkSize])
+	if _, err := rx.Handle(cf); err != nil {
+		t.Fatal(err)
+	}
+
+	cs.handleFSDownloadAck(filetransfer.FSMessage{
+		Type:       filetransfer.FSMsgDownloadAck,
+		TransferID: "dl-rec",
+		OK:         false,
+		Error:      "file resume is already active",
+		ErrorCode:  "resume_conflict",
+	})
+	fm.mu.Lock()
+	if dlTask.status != "failed" || !dlTask.resumable {
+		fm.mu.Unlock()
+		t.Fatalf("recoverable download_ack must keep resumable=true: status=%q resumable=%v", dlTask.status, dlTask.resumable)
+	}
+	fm.mu.Unlock()
+	if _, active := rx.ActiveResumeKeys()[probe0.ResumeKey]; !active {
+		t.Fatal("recoverable download_ack must NOT call cancelReceivingTransfer and wipe active partial")
+	}
+
+	// 3. CanResumeAll must be false when filesReady=true, fsReady=false, and only downloads are resumable.
+	fm.fsReady.Store(false)
+	snap := cs.fileManagerSnapshot()
+	if snap.CanResumeAll {
+		t.Fatalf("CanResumeAll = true while fsReady=false and only download task is resumable")
+	}
+
+	// 4. Stale upload worker generation must NOT clobber a resumed task with a newer runGen.
+	upTask := &fileTransferTask{
+		id:        "up-gen",
+		direction: "upload",
+		name:      "a.bin",
+		status:    "active",
+		runGen:    2,
+		items:     []filetransfer.TransferItem{{LocalPath: srcPath, RelPath: "a.bin", Size: size}},
+		cancelCh:  make(chan struct{}),
+	}
+	fm.mu.Lock()
+	fm.tasks = append(fm.tasks, upTask)
+	fm.tasksByID[upTask.id] = upTask
+	fm.mu.Unlock()
+	if cs.failUploadTaskForGen("up-gen", 1, "stale failure", false) {
+		t.Fatal("stale generation 1 must not modify task at runGen 2")
+	}
+	fm.mu.Lock()
+	if upTask.status != "active" {
+		fm.mu.Unlock()
+		t.Fatalf("upTask status clobbered to %q by stale generation", upTask.status)
+	}
+	fm.mu.Unlock()
+
+	// 5. Multi-file download resume preserves completedRelPaths, filesDone, baseSent and sends SkipRelPaths.
+	multiTask := &fileTransferTask{
+		id:          "dl-multi",
+		direction:   "download",
+		name:        "folder",
+		targetDir:   dlDir,
+		status:      "active",
+		fileCount:   2,
+		totalBytes:  300,
+		ackReceived: true,
+		remotePaths: []string{"/remote/folder"},
+		destDir:     dlDir,
+		cancelCh:    make(chan struct{}),
+	}
+	fm.mu.Lock()
+	fm.tasks = append(fm.tasks, multiTask)
+	fm.tasksByID[multiTask.id] = multiTask
+	fm.mu.Unlock()
+
+	cs.updateDownloadTaskFromEvent(filetransfer.Event{
+		Type:     "complete",
+		Total:    100,
+		Manifest: filetransfer.Manifest{ID: "44444444444444444444444444444444", TransferID: "dl-multi", Name: "first.bin", RelPath: "folder/first.bin"},
+	})
+	cs.failResumableFileTask("dl-multi", "File transfer channel disconnected")
+	fm.fsReady.Store(true)
+	_, dlMsg, ok := cs.prepareResumeFileTask("dl-multi", false)
+	if !ok || dlMsg == nil || len(dlMsg.SkipRelPaths) != 1 || dlMsg.SkipRelPaths[0] != "folder/first.bin" {
+		t.Fatalf("prepareResumeFileTask SkipRelPaths = %+v, ok=%v", dlMsg, ok)
+	}
+	// Agent replies with only the 1 remaining file (200 bytes).
+	cs.handleFSDownloadAck(filetransfer.FSMessage{
+		Type:       filetransfer.FSMsgDownloadAck,
+		TransferID: "dl-multi",
+		OK:         true,
+		FileCount:  1,
+		TotalBytes: 200,
+	})
+	fm.mu.Lock()
+	if multiTask.fileCount != 2 || multiTask.totalBytes != 300 || multiTask.filesDone != 1 || multiTask.baseSent != 100 {
+		fm.mu.Unlock()
+		t.Fatalf("resumed multi-file totals wrong: count=%d total=%d done=%d base=%d", multiTask.fileCount, multiTask.totalBytes, multiTask.filesDone, multiTask.baseSent)
+	}
+	fm.mu.Unlock()
 }

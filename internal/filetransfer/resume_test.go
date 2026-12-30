@@ -2,6 +2,7 @@ package filetransfer
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -202,7 +203,7 @@ func TestResumableDisconnectAndResumeRoundTrip(t *testing.T) {
 	const payloadSize = (5 << 20) + 200*1024
 	content := make([]byte, payloadSize)
 	for i := range content {
-		content[i] = byte((i*31 + (i >> 8)*17 + (i >> 16)*13) & 0xff)
+		content[i] = byte((i*31 + (i>>8)*17 + (i>>16)*13) & 0xff)
 	}
 	srcPath := filepath.Join(srcDir, "archive.tar")
 	if err := os.WriteFile(srcPath, content, 0o600); err != nil {
@@ -613,5 +614,152 @@ func TestReceiverCancelPropagatesCancelReason(t *testing.T) {
 	}
 	if ev.Type != "cancel" || ev.CancelReason != CancelReasonDisconnect {
 		t.Fatalf("cancel event = %+v, want Type=cancel CancelReason=%q", ev, CancelReasonDisconnect)
+	}
+}
+
+func TestResumeQueryBrokerTimeoutConflictCancelAndFailAll(t *testing.T) {
+	broker := &ResumeQueryBroker{Timeout: 40 * time.Millisecond}
+
+	// 1. Timeout returns ErrResumeProbeTransient.
+	_, err := broker.Query(nil, nil, FSMessage{RequestID: "rq-timeout"}, func(FSMessage) error { return nil })
+	if !errors.Is(err, ErrResumeProbeTransient) {
+		t.Fatalf("timeout err = %v, want ErrResumeProbeTransient", err)
+	}
+
+	// 2. resume_conflict ack returns ErrResumeConflict.
+	_, err = broker.Query(nil, nil, FSMessage{RequestID: "rq-conflict"}, func(req FSMessage) error {
+		go broker.DeliverAck(FSMessage{
+			Type:      FSMsgResumeAck,
+			RequestID: req.RequestID,
+			OK:        false,
+			Error:     "busy",
+			ErrorCode: "resume_conflict",
+		})
+		return nil
+	})
+	if !errors.Is(err, ErrResumeConflict) {
+		t.Fatalf("conflict err = %v, want ErrResumeConflict", err)
+	}
+
+	// 3. ctxDone returns context.Canceled.
+	ctxDone := make(chan struct{})
+	close(ctxDone)
+	_, err = broker.Query(ctxDone, nil, FSMessage{RequestID: "rq-cancel"}, func(FSMessage) error { return nil })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ctxDone err = %v, want context.Canceled", err)
+	}
+
+	// 4. FailAll wakes pending waiter with ErrResumeProbeTransient.
+	brokerLong := &ResumeQueryBroker{Timeout: 2 * time.Second}
+	_, err = brokerLong.Query(nil, nil, FSMessage{RequestID: "rq-failall"}, func(FSMessage) error {
+		go func() {
+			time.Sleep(15 * time.Millisecond)
+			brokerLong.FailAll()
+		}()
+		return nil
+	})
+	if !errors.Is(err, ErrResumeProbeTransient) {
+		t.Fatalf("FailAll err = %v, want ErrResumeProbeTransient", err)
+	}
+}
+
+func TestPrepareStreamingSendOptionsRejectsNonRegularAndPropagatesTailError(t *testing.T) {
+	caps := DefaultFSCapabilities()
+
+	// 1. Directory handle must return an error, never nil.
+	dirHandle, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dirHandle.Close()
+	if _, err := PrepareStreamingSendOptions(dirHandle, caps, SendOptions{}, nil); err == nil {
+		t.Fatal("expected PrepareStreamingSendOptions to reject directory handle")
+	}
+
+	// 2. Local I/O error during TailSHA256 must return error instead of downgrading to Offset=0.
+	srcPath := filepath.Join(t.TempDir(), "tail-err.bin")
+	if err := os.WriteFile(srcPath, bytes.Repeat([]byte("T"), 128<<10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = PrepareStreamingSendOptions(f, caps, SendOptions{}, func(size int64, fp string) (ResumeProbeResult, error) {
+		// Force TailSHA256 to hit an I/O error on the opened handle.
+		_ = f.Close()
+		return ResumeProbeResult{
+			ResumeKey:    strings.Repeat("a", 32),
+			ResumeOffset: 64 << 10,
+			TailSHA256:   strings.Repeat("b", 64),
+		}, nil
+	})
+	if err == nil {
+		t.Fatal("expected PrepareStreamingSendOptions to propagate TailSHA256 I/O error instead of silently resetting offset to 0")
+	}
+}
+
+func TestReceiverSynchronizedProbeResumeAndRecursiveSweep(t *testing.T) {
+	dir := t.TempDir()
+	rx, err := NewReceiver(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rx.Close()
+
+	// Active transfer blocks rx.ProbeResume with ErrResumeConflict.
+	fp := ResumeFingerprintPrefix + strings.Repeat("d", 64)
+	subDir := filepath.Join(dir, "project", "sub")
+	if err := os.MkdirAll(subDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	activeKey := ComputeResumeKey(subDir, "active.bin", 128<<10, fp)
+	mf, _ := EncodeManifest(Manifest{
+		ID:          strings.Repeat("5", 32),
+		Name:        "active.bin",
+		RelPath:     "project/sub/active.bin",
+		Size:        128 << 10,
+		ResumeKey:   activeKey,
+		Fingerprint: fp,
+	})
+	if _, err := rx.Handle(mf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rx.ProbeResume(dir, "project/sub/active.bin", "active.bin", 128<<10, fp); !errors.Is(err, ErrResumeConflict) {
+		t.Fatalf("rx.ProbeResume on active key = %v, want ErrResumeConflict", err)
+	}
+
+	// Place a stale partial in nested directory project/sub alongside the active key.
+	staleKey := strings.Repeat("e", 32)
+	stalePart, _ := resumePartPath(subDir, staleKey)
+	staleMeta, _ := resumeMetaPath(subDir, staleKey)
+	oldTime := time.Now().Add(-96 * time.Hour)
+	if err := os.WriteFile(stalePart, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeResumeMetaAtomic(staleMeta, ResumeMeta{
+		Version:     resumeMetaVersion,
+		ResumeKey:   staleKey,
+		Name:        "old.bin",
+		Size:        1024,
+		Fingerprint: fp,
+		Received:    5,
+		UpdatedAt:   oldTime.UTC().Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(stalePart, oldTime, oldTime)
+	_ = os.Chtimes(staleMeta, oldTime, oldTime)
+
+	removed := rx.SweepStaleResumes(dir, time.Now(), ResumeTTL)
+	if removed != 1 {
+		t.Fatalf("recursive SweepStaleResumes removed %d, want 1", removed)
+	}
+	if _, err := os.Stat(stalePart); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected nested stale .part removed, err=%v", err)
+	}
+	activePart, _ := resumePartPath(subDir, activeKey)
+	if _, err := os.Stat(activePart); err != nil {
+		t.Fatalf("expected active nested .part preserved, err=%v", err)
 	}
 }

@@ -81,35 +81,11 @@ func SendOpenedFileWithOptions(ctxDone <-chan struct{}, file *os.File, displayNa
 			return Manifest{}, errors.New("invalid resume key")
 		}
 	} else {
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return Manifest{}, err
+		var hashErr error
+		precomputedSHA, hashErr = hashFilePrefix(ctxDone, file, info.Size())
+		if hashErr != nil {
+			return Manifest{}, hashErr
 		}
-		h := sha256.New()
-		hashBuf := make([]byte, ChunkSize)
-		hashReader := io.LimitReader(file, info.Size())
-		var hashed int64
-		for {
-			select {
-			case <-ctxDone:
-				return Manifest{}, errors.New("file transfer canceled")
-			default:
-			}
-			n, readErr := hashReader.Read(hashBuf)
-			if n > 0 {
-				_, _ = h.Write(hashBuf[:n])
-				hashed += int64(n)
-			}
-			if readErr == io.EOF {
-				break
-			}
-			if readErr != nil {
-				return Manifest{}, readErr
-			}
-		}
-		if hashed != info.Size() {
-			return Manifest{}, errors.New("file size changed during hashing")
-		}
-		precomputedSHA = hex.EncodeToString(h.Sum(nil))
 	}
 
 	manifest = Manifest{
@@ -138,10 +114,8 @@ func SendOpenedFileWithOptions(ctxDone <-chan struct{}, file *os.File, displayNa
 					reason = custom
 				}
 			}
-			if reason != CancelReasonDisconnect {
-				if cancelFrame, cancelErr := EncodeCancel(Cancel{ID: manifest.ID, Reason: reason}); cancelErr == nil {
-					_ = send(cancelFrame)
-				}
+			if cancelFrame, cancelErr := EncodeCancel(Cancel{ID: manifest.ID, Reason: reason}); cancelErr == nil {
+				_ = send(cancelFrame)
 			}
 		}
 	}()
@@ -214,6 +188,38 @@ func SendOpenedFileWithOptions(ctxDone <-chan struct{}, file *os.File, displayNa
 	}
 	manifestSent = false
 	return manifest, nil
+}
+
+func hashFilePrefix(ctxDone <-chan struct{}, file *os.File, size int64) (string, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	hashBuf := make([]byte, ChunkSize)
+	hashReader := io.LimitReader(file, size)
+	var hashed int64
+	for {
+		select {
+		case <-ctxDone:
+			return "", errors.New("file transfer canceled")
+		default:
+		}
+		n, readErr := hashReader.Read(hashBuf)
+		if n > 0 {
+			_, _ = h.Write(hashBuf[:n])
+			hashed += int64(n)
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return "", readErr
+		}
+	}
+	if hashed != size {
+		return "", errors.New("file size changed during hashing")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 type clipboardBatchEntry struct {
@@ -331,4 +337,3 @@ func SendClipboardBatchWithOpener(ctxDone <-chan struct{}, paths []string, openF
 	}
 	return nil
 }
-

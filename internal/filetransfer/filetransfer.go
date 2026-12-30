@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-
 var (
 	ErrClipboardFilesDisabled = errors.New("clipboard file transfers are disabled")
 	ErrFileRejectedOrCanceled = errors.New("file transfer was rejected or canceled")
@@ -294,8 +293,8 @@ func SafeName(name string) (string, error) {
 	stem = strings.TrimRight(stem, " ")
 	switch stem {
 	case "CON", "PRN", "AUX", "NUL",
-		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM鹿", "COM虏", "COM鲁",
-		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT鹿", "LPT虏", "LPT鲁":
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³":
 		return "", errors.New("reserved file name")
 	}
 	return name, nil

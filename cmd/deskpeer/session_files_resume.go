@@ -2,9 +2,9 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -12,10 +12,6 @@ import (
 	"syngnat.top/deskpeer/internal/filetransfer"
 	"syngnat.top/deskpeer/internal/protocol"
 )
-
-const controllerResumeQueryTimeout = 5 * time.Second
-
-var errControllerResumeProbeTransient = errors.New("resume probe did not complete")
 
 func (t *fileTransferTask) markDisconnectCancel() {
 	if t == nil {
@@ -33,34 +29,71 @@ func (t *fileTransferTask) resetForResume() {
 	t.cancelCh = make(chan struct{})
 	t.cancelOnce = sync.Once{}
 	t.ackReceived = false
-	t.baseSent = 0
 	t.curFileID = ""
 	t.curSent = 0
-	t.filesDone = 0
 	t.resumable = false
+	if t.direction == "download" {
+		// Preserve completed files and byte totals across multi-file download
+		// resume so already-finished files are skipped via SkipRelPaths.
+		t.sentBytes = t.baseSent
+	} else {
+		t.baseSent = 0
+		t.filesDone = 0
+	}
+}
+
+func (cs *controllerSession) fsRemoteCapsSnapshot() []string {
+	if cs == nil {
+		return nil
+	}
+	fm := cs.fileManager()
+	if fm == nil {
+		return nil
+	}
+	fm.mu.Lock()
+	caps := append([]string(nil), fm.remoteCaps...)
+	fm.mu.Unlock()
+	return caps
 }
 
 func (cs *controllerSession) peerHasFSCap(capName string) bool {
-	if cs == nil {
-		return false
+	return filetransfer.HasCapability(cs.fsRemoteCapsSnapshot(), capName)
+}
+
+func (fm *sessionFileManager) failAllResumeWaiters() {
+	if fm == nil {
+		return
 	}
-	fm := cs.fileManager()
+	fm.resumeBroker.FailAll()
+}
+
+func (fm *sessionFileManager) tryAcquireResumeQuerySlot() bool {
 	if fm == nil {
 		return false
 	}
 	fm.mu.Lock()
-	caps := fm.remoteCaps
+	if fm.resumeQuerySem == nil {
+		fm.resumeQuerySem = make(chan struct{}, 4)
+	}
+	sem := fm.resumeQuerySem
 	fm.mu.Unlock()
-	return filetransfer.HasCapability(caps, capName)
+	select {
+	case sem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
 }
 
-func (fm *sessionFileManager) failAllResumeWaitersLocked() {
+func (fm *sessionFileManager) releaseResumeQuerySlot() {
 	if fm == nil {
 		return
 	}
-	for reqID, ch := range fm.resumeWaiters {
-		close(ch)
-		delete(fm.resumeWaiters, reqID)
+	fm.mu.Lock()
+	sem := fm.resumeQuerySem
+	fm.mu.Unlock()
+	if sem != nil {
+		<-sem
 	}
 }
 
@@ -100,15 +133,19 @@ func (cs *controllerSession) handleFSResumeQuery(req filetransfer.FSMessage) {
 		return
 	}
 
-	var activeKeys map[string]struct{}
-	cs.fileMu.Lock()
-	if cs.fileRx != nil {
-		activeKeys = cs.fileRx.ActiveResumeKeys()
+	rx := cs.fileReceiver()
+	if rx == nil {
+		_ = cs.sendFSMessage(filetransfer.FSMessage{
+			Type:       filetransfer.FSMsgResumeAck,
+			RequestID:  req.RequestID,
+			TransferID: req.TransferID,
+			OK:         false,
+			Error:      "file receiver is closed",
+		})
+		return
 	}
-	cs.fileMu.Unlock()
-	filetransfer.SweepStaleResumes(localDir, time.Now(), filetransfer.ResumeTTL, activeKeys)
-
-	res, err := filetransfer.ProbeResumeWithActiveKeys(localDir, req.RelPath, req.Name, req.FileSize, req.Fingerprint, activeKeys)
+	rx.SweepStaleResumes(localDir, time.Now(), filetransfer.ResumeTTL)
+	res, err := rx.ProbeResume(localDir, req.RelPath, req.Name, req.FileSize, req.Fingerprint)
 	if err != nil {
 		errCode := ""
 		if errors.Is(err, filetransfer.ErrResumeConflict) {
@@ -137,21 +174,10 @@ func (cs *controllerSession) handleFSResumeQuery(req filetransfer.FSMessage) {
 
 func (cs *controllerSession) handleFSResumeAck(msg filetransfer.FSMessage) {
 	fm := cs.fileManager()
-	if fm == nil || strings.TrimSpace(msg.RequestID) == "" {
+	if fm == nil {
 		return
 	}
-	fm.mu.Lock()
-	ch, ok := fm.resumeWaiters[msg.RequestID]
-	if ok {
-		delete(fm.resumeWaiters, msg.RequestID)
-	}
-	fm.mu.Unlock()
-	if ok {
-		select {
-		case ch <- msg:
-		default:
-		}
-	}
+	fm.resumeBroker.DeliverAck(msg)
 }
 
 func (cs *controllerSession) queryResumeFromAgent(ctxDone <-chan struct{}, transferID, destDir, relPath, name string, size int64, fingerprint string) (filetransfer.ResumeProbeResult, error) {
@@ -160,76 +186,22 @@ func (cs *controllerSession) queryResumeFromAgent(ctxDone <-chan struct{}, trans
 		return filetransfer.ResumeProbeResult{}, nil
 	}
 	if !fm.fsReady.Load() {
-		return filetransfer.ResumeProbeResult{}, errControllerResumeProbeTransient
+		return filetransfer.ResumeProbeResult{}, filetransfer.ErrResumeProbeTransient
 	}
-	reqID := protocol.NewID()
-	ch := make(chan filetransfer.FSMessage, 1)
-	fm.mu.Lock()
-	if fm.resumeWaiters == nil {
-		fm.resumeWaiters = make(map[string]chan filetransfer.FSMessage)
-	}
-	fm.resumeWaiters[reqID] = ch
-	fm.mu.Unlock()
-
-	cleanup := func() {
-		fm.mu.Lock()
-		delete(fm.resumeWaiters, reqID)
-		fm.mu.Unlock()
-	}
-
-	if err := cs.sendFSMessage(filetransfer.FSMessage{
-		Type:        filetransfer.FSMsgResumeQuery,
-		RequestID:   reqID,
+	return fm.resumeBroker.Query(ctxDone, cs.done, filetransfer.FSMessage{
+		RequestID:   protocol.NewID(),
 		TransferID:  transferID,
 		Name:        name,
 		RelPath:     relPath,
 		DestDir:     destDir,
 		FileSize:    size,
 		Fingerprint: fingerprint,
-	}); err != nil {
-		cleanup()
-		return filetransfer.ResumeProbeResult{}, fmt.Errorf("%w: %v", errControllerResumeProbeTransient, err)
-	}
-
-	timer := time.NewTimer(controllerResumeQueryTimeout)
-	defer timer.Stop()
-	select {
-	case ack, ok := <-ch:
-		if !ok {
-			return filetransfer.ResumeProbeResult{}, errControllerResumeProbeTransient
-		}
-		if !ack.OK {
-			if strings.EqualFold(strings.TrimSpace(ack.ErrorCode), "resume_conflict") {
-				return filetransfer.ResumeProbeResult{}, filetransfer.ErrResumeConflict
-			}
-			msg := strings.TrimSpace(ack.Error)
-			if msg == "" {
-				msg = ack.ErrorCode
-			}
-			return filetransfer.ResumeProbeResult{}, fmt.Errorf("%w: %s", errControllerResumeProbeTransient, msg)
-		}
-		if !filetransfer.IsValidResumeKey(ack.ResumeKey) {
-			return filetransfer.ResumeProbeResult{}, fmt.Errorf("%w: invalid resume key", errControllerResumeProbeTransient)
-		}
-		return filetransfer.ResumeProbeResult{
-			ResumeKey:    ack.ResumeKey,
-			ResumeOffset: ack.ResumeOffset,
-			TailSHA256:   ack.TailSHA256,
-		}, nil
-	case <-ctxDone:
-		cleanup()
-		return filetransfer.ResumeProbeResult{}, errControllerResumeProbeTransient
-	case <-cs.done:
-		cleanup()
-		return filetransfer.ResumeProbeResult{}, errControllerResumeProbeTransient
-	case <-timer.C:
-		cleanup()
-		return filetransfer.ResumeProbeResult{}, fmt.Errorf("%w: timeout", errControllerResumeProbeTransient)
-	}
+	}, cs.sendFSMessage)
 }
 
 func (cs *controllerSession) prepareUploadSendOptions(ctxDone <-chan struct{}, task *fileTransferTask, item filetransfer.TransferItem, destDir string) (filetransfer.SendOptions, error) {
-	opts := filetransfer.SendOptions{
+	caps := cs.fsRemoteCapsSnapshot()
+	baseOpts := filetransfer.SendOptions{
 		DestDir:    destDir,
 		RelPath:    item.RelPath,
 		TransferID: task.id,
@@ -248,41 +220,92 @@ func (cs *controllerSession) prepareUploadSendOptions(ctxDone <-chan struct{}, t
 			return ""
 		},
 	}
-	if !cs.peerHasFSCap(filetransfer.FSCapLargeFiles) {
-		opts.MaxFileSize = filetransfer.LegacyMaxFileSize
-	}
-	if !cs.peerHasFSCap(filetransfer.FSCapStreamingSHA256) {
-		return opts, nil
+	if !filetransfer.HasCapability(caps, filetransfer.FSCapStreamingSHA256) {
+		if !filetransfer.HasCapability(caps, filetransfer.FSCapLargeFiles) {
+			baseOpts.MaxFileSize = filetransfer.LegacyMaxFileSize
+		}
+		return baseOpts, nil
 	}
 	f, err := os.Open(item.LocalPath)
 	if err != nil {
-		return opts, err
+		return baseOpts, err
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return opts, err
+	return filetransfer.PrepareStreamingSendOptions(
+		f,
+		caps,
+		baseOpts,
+		func(size int64, fingerprint string) (filetransfer.ResumeProbeResult, error) {
+			return cs.queryResumeFromAgent(ctxDone, task.id, destDir, item.RelPath, filepath.Base(item.LocalPath), size, fingerprint)
+		},
+	)
+}
+
+func (cs *controllerSession) prepareResumeFileTask(id string, showUnavailableToast bool) (*uploadQueueItem, *filetransfer.FSMessage, bool) {
+	fm := cs.ensureFileManager()
+	if fm == nil || strings.TrimSpace(id) == "" {
+		return nil, nil, false
 	}
-	opts.StreamingSHA256 = true
-	fp, fpErr := filetransfer.FastFingerprint(f, info.Size())
-	if fpErr != nil {
-		return opts, fpErr
+	fm.mu.Lock()
+	task := fm.tasksByID[id]
+	if task == nil || task.status != "failed" || !task.resumable {
+		fm.mu.Unlock()
+		return nil, nil, false
 	}
-	opts.Fingerprint = fp
-	if info.Size() == 0 || !cs.peerHasFSCap(filetransfer.FSCapResumeV1) {
-		return opts, nil
-	}
-	probe, probeErr := cs.queryResumeFromAgent(ctxDone, task.id, destDir, item.RelPath, filepath.Base(item.LocalPath), info.Size(), fp)
-	if probeErr != nil {
-		return opts, probeErr
-	}
-	opts.ResumeKey = probe.ResumeKey
-	if probe.ResumeOffset > 0 && probe.ResumeOffset < info.Size() && probe.TailSHA256 != "" {
-		if srcTail, terr := filetransfer.TailSHA256(f, probe.ResumeOffset); terr == nil && strings.EqualFold(srcTail, probe.TailSHA256) {
-			opts.ResumeOffset = probe.ResumeOffset
+	direction := task.direction
+	if direction == "upload" {
+		if len(task.items) == 0 {
+			fm.mu.Unlock()
+			return nil, nil, false
 		}
+		task.resetForResume()
+		task.runGen++
+		gen := task.runGen
+		task.status = "queued"
+		task.tone = badgeAccent
+		task.detail = tr("Resuming…")
+		fm.queueExpanded = true
+		fm.mu.Unlock()
+		return &uploadQueueItem{taskID: id, gen: gen}, nil, true
 	}
-	return opts, nil
+
+	if direction == "download" {
+		if !fm.fsReady.Load() || len(task.remotePaths) == 0 || strings.TrimSpace(task.destDir) == "" {
+			fm.mu.Unlock()
+			if showUnavailableToast && !fm.fsReady.Load() {
+				cs.showSessionToast(tr("File transfer is unavailable for this session"), badgeNeutral)
+			}
+			return nil, nil, false
+		}
+		paths := append([]string(nil), task.remotePaths...)
+		var skipRelPaths []string
+		if len(task.completedRelPaths) > 0 {
+			skipRelPaths = make([]string, 0, len(task.completedRelPaths))
+			for rel := range task.completedRelPaths {
+				skipRelPaths = append(skipRelPaths, rel)
+			}
+			sort.Strings(skipRelPaths)
+		}
+		localDir := task.destDir
+		task.resetForResume()
+		task.runGen++
+		task.status = "active"
+		task.tone = badgeAccent
+		task.detail = tr("Resuming…")
+		fm.approvedDownloadDirs[id] = localDir
+		fm.queueExpanded = true
+		fm.mu.Unlock()
+		return nil, &filetransfer.FSMessage{
+			Type:         filetransfer.FSMsgDownload,
+			RequestID:    id,
+			TransferID:   id,
+			Paths:        paths,
+			SkipRelPaths: skipRelPaths,
+		}, true
+	}
+
+	fm.mu.Unlock()
+	return nil, nil, false
 }
 
 func (cs *controllerSession) resumeFileTask(id string) bool {
@@ -297,73 +320,30 @@ func (cs *controllerSession) resumeFileTask(id string) bool {
 		cs.showSessionToast(tr("File transfer is unavailable for this session"), badgeNeutral)
 		return false
 	}
-
-	fm.mu.Lock()
-	task := fm.tasksByID[id]
-	if task == nil || task.status != "failed" || !task.resumable {
-		fm.mu.Unlock()
+	upItem, dlMsg, ok := cs.prepareResumeFileTask(id, true)
+	if !ok {
 		return false
 	}
-	direction := task.direction
-	if direction == "upload" {
-		if len(task.items) == 0 {
-			fm.mu.Unlock()
-			return false
-		}
-		task.resetForResume()
-		task.runGen++
-		gen := task.runGen
-		task.status = "queued"
-		task.tone = badgeAccent
-		task.detail = tr("Resuming…")
-		fm.queueExpanded = true
-		fm.mu.Unlock()
-		cs.updateSessionUI(func() {})
-
+	cs.updateSessionUI(func() {})
+	if upItem != nil {
 		fm.uploadWorkerOnce.Do(func() {
 			go cs.runUploadWorker()
 		})
-		go func() {
+		go func(item uploadQueueItem) {
 			select {
-			case fm.uploadQueue <- uploadQueueItem{taskID: id, gen: gen}:
+			case fm.uploadQueue <- item:
 			case <-cs.done:
 			}
-		}()
+		}(*upItem)
 		return true
 	}
-
-	if direction == "download" {
-		if !fm.fsReady.Load() || len(task.remotePaths) == 0 || strings.TrimSpace(task.destDir) == "" {
-			fm.mu.Unlock()
-			if !fm.fsReady.Load() {
-				cs.showSessionToast(tr("File transfer is unavailable for this session"), badgeNeutral)
-			}
-			return false
-		}
-		paths := append([]string(nil), task.remotePaths...)
-		localDir := task.destDir
-		task.resetForResume()
-		task.status = "active"
-		task.tone = badgeAccent
-		task.detail = tr("Resuming…")
-		fm.approvedDownloadDirs[id] = localDir
-		fm.queueExpanded = true
-		fm.mu.Unlock()
-		cs.updateSessionUI(func() {})
-
-		if err := cs.sendFSMessage(filetransfer.FSMessage{
-			Type:       filetransfer.FSMsgDownload,
-			RequestID:  id,
-			TransferID: id,
-			Paths:      paths,
-		}); err != nil {
-			cs.failResumableFileTask(id, err.Error())
+	if dlMsg != nil {
+		if err := cs.sendFSMessage(*dlMsg); err != nil {
+			cs.failResumableFileTask(id, localizeFileTransferError(err))
 			return false
 		}
 		return true
 	}
-
-	fm.mu.Unlock()
 	return false
 }
 
@@ -388,11 +368,43 @@ func (cs *controllerSession) resumeAllFileTasks() int {
 	}
 	fm.mu.Unlock()
 
-	resumed := 0
+	var uploadItems []uploadQueueItem
+	var downloadMsgs []filetransfer.FSMessage
 	for _, id := range ids {
-		if cs.resumeFileTask(id) {
-			resumed++
+		upItem, dlMsg, ok := cs.prepareResumeFileTask(id, false)
+		if !ok {
+			continue
 		}
+		if upItem != nil {
+			uploadItems = append(uploadItems, *upItem)
+		} else if dlMsg != nil {
+			downloadMsgs = append(downloadMsgs, *dlMsg)
+		}
+	}
+	resumed := len(uploadItems)
+	if len(uploadItems) > 0 || len(downloadMsgs) > 0 {
+		cs.updateSessionUI(func() {})
+	}
+	if len(uploadItems) > 0 {
+		fm.uploadWorkerOnce.Do(func() {
+			go cs.runUploadWorker()
+		})
+		go func(batch []uploadQueueItem) {
+			for _, item := range batch {
+				select {
+				case fm.uploadQueue <- item:
+				case <-cs.done:
+					return
+				}
+			}
+		}(uploadItems)
+	}
+	for _, msg := range downloadMsgs {
+		if err := cs.sendFSMessage(msg); err != nil {
+			cs.failResumableFileTask(msg.TransferID, localizeFileTransferError(err))
+			continue
+		}
+		resumed++
 	}
 	return resumed
 }
@@ -404,6 +416,7 @@ func (cs *controllerSession) failResumableFileTask(taskID, reason string) {
 	}
 	fm.mu.Lock()
 	if task := fm.tasksByID[taskID]; task != nil && task.status != "canceled" && task.status != "done" {
+		task.runGen++
 		task.status = "failed"
 		task.tone = badgeDanger
 		task.detail = reason
@@ -413,6 +426,49 @@ func (cs *controllerSession) failResumableFileTask(taskID, reason string) {
 	delete(fm.approvedDownloadDirs, taskID)
 	fm.mu.Unlock()
 	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) failUploadTaskForGen(taskID string, gen uint64, reason string, resumable bool) bool {
+	fm := cs.ensureFileManager()
+	if fm == nil || taskID == "" {
+		return false
+	}
+	updated := false
+	fm.mu.Lock()
+	if task := fm.tasksByID[taskID]; task != nil && task.runGen == gen && task.status != "canceled" && task.status != "done" {
+		task.status = "failed"
+		task.tone = badgeDanger
+		task.detail = reason
+		task.resumable = resumable && len(task.items) > 0
+		updated = true
+	}
+	fm.mu.Unlock()
+	if updated {
+		cs.updateSessionUI(func() {})
+	}
+	return updated
+}
+
+func isRecoverableDownloadErrorCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "too_many_requests", "resume_conflict", "resume_probe_transient", "insufficient_disk_space":
+		return true
+	default:
+		return false
+	}
+}
+
+func localizeDownloadAckError(code, msg string) string {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "resume_conflict":
+		return tr("Another transfer for this file is already active.")
+	case "insufficient_disk_space":
+		return tr("Insufficient disk space for file transfer.")
+	}
+	if strings.TrimSpace(msg) != "" {
+		return localizeFileTransferError(errors.New(msg))
+	}
+	return tr("File transfer failed")
 }
 
 func isRecoverableTransferError(err error) bool {
@@ -428,7 +484,7 @@ func isRecoverableTransferError(err error) bool {
 	}
 	if errors.Is(err, filetransfer.ErrInsufficientDiskSpace) ||
 		errors.Is(err, filetransfer.ErrResumeConflict) ||
-		errors.Is(err, errControllerResumeProbeTransient) {
+		errors.Is(err, filetransfer.ErrResumeProbeTransient) {
 		return true
 	}
 	lower := strings.ToLower(err.Error())

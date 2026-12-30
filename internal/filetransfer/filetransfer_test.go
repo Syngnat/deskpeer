@@ -12,13 +12,17 @@ import (
 )
 
 func TestSafeNameRejectsTraversalAndReservedNames(t *testing.T) {
-	bad := []string{"", ".", "..", "../secret.txt", `..\\secret.txt`, `C:\\Windows\\win.ini`, "CON", "nul.txt", "CON.tar.gz", "CON .txt", "a/b.txt"}
+	bad := []string{
+		"", ".", "..", "../secret.txt", `..\\secret.txt`, `C:\\Windows\\win.ini`,
+		"CON", "nul.txt", "CON.tar.gz", "CON .txt", "a/b.txt",
+		"COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
+	}
 	for _, name := range bad {
 		if _, err := SafeName(name); err == nil {
 			t.Fatalf("SafeName(%q) was accepted", name)
 		}
 	}
-	for _, name := range []string{"report.txt", "a..b.txt", "屏幕截图.png"} {
+	for _, name := range []string{"report.txt", "a..b.txt", "屏幕截图.png", "COM鹿.txt"} {
 		if got, err := SafeName(name); err != nil || got != name {
 			t.Fatalf("SafeName(%q) = %q, %v", name, got, err)
 		}

@@ -75,8 +75,8 @@ func (cs *controllerSession) handleFilesChannelClosed() {
 	cs.mu.Unlock()
 	cs.flushReceivingTransfersPreservePartials()
 	if fm != nil {
+		fm.failAllResumeWaiters()
 		fm.mu.Lock()
-		fm.failAllResumeWaitersLocked()
 		for _, t := range fm.tasks {
 			if t.status == "active" || t.status == "queued" {
 				t.runGen++
@@ -106,8 +106,8 @@ func (cs *controllerSession) handleFilesPermissionRevoked() {
 	if fm == nil {
 		return
 	}
+	fm.failAllResumeWaiters()
 	fm.mu.Lock()
-	fm.failAllResumeWaitersLocked()
 	for _, t := range fm.tasks {
 		t.resumable = false
 		if t.status == "active" || t.status == "queued" {
@@ -316,7 +316,10 @@ func (cs *controllerSession) executeUploadTask(qItem uploadQueueItem) {
 				fm.mu.Lock()
 				delete(fm.internalMkdirReqs, reqID)
 				fm.mu.Unlock()
-				cs.failFileTask(taskID, err.Error())
+				if task.disconnectCanceled.Load() {
+					return
+				}
+				cs.failUploadTaskForGen(taskID, qItem.gen, localizeFileTransferError(err), isRecoverableTransferError(err))
 				return
 			}
 		}
@@ -342,24 +345,23 @@ func (cs *controllerSession) executeUploadTask(qItem uploadQueueItem) {
 		default:
 		}
 		if !cs.filesAvailable() {
-			cs.failResumableFileTask(taskID, tr("File transfer channel disconnected"))
+			if !task.disconnectCanceled.Load() {
+				cs.failUploadTaskForGen(taskID, qItem.gen, tr("File transfer channel disconnected"), true)
+			}
 			return
 		}
 		sendOpts, probeErr := cs.prepareUploadSendOptions(combinedDone, task, item, destDir)
 		if probeErr != nil {
-			if !task.disconnectCanceled.Load() {
-				select {
-				case <-cancelCh:
-					return
-				default:
-				}
+			if task.disconnectCanceled.Load() {
+				return
+			}
+			select {
+			case <-cancelCh:
+				return
+			default:
 			}
 			msg := localizeFileTransferError(probeErr)
-			if isRecoverableTransferError(probeErr) {
-				cs.failResumableFileTask(taskID, msg)
-			} else {
-				cs.failFileTask(taskID, msg)
-			}
+			cs.failUploadTaskForGen(taskID, qItem.gen, msg, isRecoverableTransferError(probeErr))
 			return
 		}
 		_, err := filetransfer.SendFileWithOptions(
@@ -376,7 +378,7 @@ func (cs *controllerSession) executeUploadTask(qItem uploadQueueItem) {
 						detail = fmt.Sprintf("(%d/%d) %s", idx+1, len(items), detail)
 					}
 					fm.mu.Lock()
-					if t := fm.tasksByID[taskID]; t != nil && t.status == "active" {
+					if t := fm.tasksByID[taskID]; t != nil && t.status == "active" && t.runGen == qItem.gen {
 						t.sentBytes = curSent
 						t.detail = detail
 					}
@@ -391,21 +393,17 @@ func (cs *controllerSession) executeUploadTask(qItem uploadQueueItem) {
 			sendOpts,
 		)
 		if err != nil {
-			if !task.disconnectCanceled.Load() {
-				select {
-				case <-cancelCh:
-					return
-				default:
-				}
+			if task.disconnectCanceled.Load() {
+				return
+			}
+			select {
+			case <-cancelCh:
+				return
+			default:
 			}
 			log.Printf("session %s upload failed (%s): %v", cs.id, item.LocalPath, err)
 			msg := localizeFileTransferError(err)
-			if isRecoverableTransferError(err) {
-				cs.failResumableFileTask(taskID, msg)
-			} else {
-				cs.failFileTask(taskID, msg)
-			}
-			if !cs.isFileManagerOpen() {
+			if cs.failUploadTaskForGen(taskID, qItem.gen, msg, isRecoverableTransferError(err)) && !cs.isFileManagerOpen() {
 				cs.updateFileTransfer("send", taskID, task.name, msg, 0, 0, false, badgeDanger, 0)
 			}
 			return
@@ -413,7 +411,7 @@ func (cs *controllerSession) executeUploadTask(qItem uploadQueueItem) {
 		baseSent += item.Size
 		completedCount++
 		fm.mu.Lock()
-		if t := fm.tasksByID[taskID]; t != nil && t.status == "active" {
+		if t := fm.tasksByID[taskID]; t != nil && t.status == "active" && t.runGen == qItem.gen {
 			if t.completedRelPaths == nil {
 				t.completedRelPaths = make(map[string]bool)
 			}
@@ -428,7 +426,7 @@ func (cs *controllerSession) executeUploadTask(qItem uploadQueueItem) {
 	refreshRemote := ""
 	taskName := ""
 	completed := false
-	if t := fm.tasksByID[taskID]; t != nil && t.status == "active" {
+	if t := fm.tasksByID[taskID]; t != nil && t.status == "active" && t.runGen == qItem.gen {
 		completed = true
 		taskName = t.name
 		t.status = "done"
@@ -487,7 +485,11 @@ func (cs *controllerSession) handleFSDownloadAck(msg filetransfer.FSMessage) {
 		taskID = strings.TrimSpace(msg.RequestID)
 	}
 	if !msg.OK {
-		cs.failFileTask(taskID, msg.Error)
+		if isRecoverableDownloadErrorCode(msg.ErrorCode) {
+			cs.failResumableFileTask(taskID, localizeDownloadAckError(msg.ErrorCode, msg.Error))
+			return
+		}
+		cs.failFileTask(taskID, localizeDownloadAckError(msg.ErrorCode, msg.Error))
 		return
 	}
 
@@ -499,8 +501,8 @@ func (cs *controllerSession) handleFSDownloadAck(msg filetransfer.FSMessage) {
 		return
 	}
 	task.ackReceived = true
-	task.fileCount = msg.FileCount
-	task.totalBytes = msg.TotalBytes
+	task.fileCount = task.filesDone + msg.FileCount
+	task.totalBytes = task.baseSent + msg.TotalBytes
 	fm.mu.Unlock()
 
 	// Create any empty folders returned in the download plan safely inside localDir.
@@ -524,7 +526,7 @@ func (cs *controllerSession) handleFSDownloadAck(msg filetransfer.FSMessage) {
 	fm.mu.Lock()
 	refreshLocal := ""
 	completedNow := false
-	if t := fm.tasksByID[taskID]; t != nil && t.status == "active" && (msg.FileCount == 0 || t.filesDone >= msg.FileCount) {
+	if t := fm.tasksByID[taskID]; t != nil && t.status == "active" && (t.fileCount == 0 || t.filesDone >= t.fileCount) {
 		t.status = "done"
 		t.tone = badgeSuccess
 		if t.totalBytes < t.sentBytes {
@@ -617,6 +619,17 @@ func (cs *controllerSession) updateDownloadTaskFromEvent(ev filetransfer.Event) 
 		task.curFileID = ""
 		task.filesDone++
 		task.sentBytes = task.baseSent
+		if rel := strings.TrimSpace(ev.Manifest.RelPath); rel != "" {
+			if task.completedRelPaths == nil {
+				task.completedRelPaths = make(map[string]bool)
+			}
+			task.completedRelPaths[rel] = true
+		} else if name := strings.TrimSpace(ev.Manifest.Name); name != "" {
+			if task.completedRelPaths == nil {
+				task.completedRelPaths = make(map[string]bool)
+			}
+			task.completedRelPaths[name] = true
+		}
 		if task.ackReceived && task.filesDone >= task.fileCount {
 			task.status = "done"
 			task.tone = badgeSuccess
@@ -690,16 +703,29 @@ func (cs *controllerSession) failActiveFileManagerTasks(reason string) {
 	}
 	var failedDownloads []string
 	changed := false
+	lowerReason := strings.ToLower(reason)
+	recoverable := strings.Contains(lowerReason, "insufficient disk space") ||
+		strings.Contains(lowerReason, "resume is already active")
 	fm.mu.Lock()
 	for _, t := range fm.tasks {
 		if t.status == "active" {
+			t.runGen++
 			t.status = "failed"
 			t.tone = badgeDanger
 			t.detail = reason
-			t.cancel()
+			if recoverable {
+				t.resumable = (t.direction == "upload" && len(t.items) > 0) ||
+					(t.direction == "download" && len(t.remotePaths) > 0 && strings.TrimSpace(t.destDir) != "")
+				t.markDisconnectCancel()
+			} else {
+				t.resumable = false
+				t.cancel()
+			}
 			if t.direction == "download" {
 				delete(fm.approvedDownloadDirs, t.id)
-				failedDownloads = append(failedDownloads, t.id)
+				if !recoverable {
+					failedDownloads = append(failedDownloads, t.id)
+				}
 			}
 			changed = true
 		}

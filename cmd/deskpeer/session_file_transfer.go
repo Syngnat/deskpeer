@@ -290,6 +290,12 @@ func localizeFileTransferError(err error) string {
 	case "file transfer canceled":
 		return tr("File transfer canceled.")
 	default:
+		if strings.HasPrefix(msg, "file exceeds ") && strings.HasSuffix(msg, " limit") {
+			limitStr := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(msg, "file exceeds "), " limit"))
+			if limitStr != "" {
+				return fmt.Sprintf(tr("File exceeds the %s transfer limit."), limitStr)
+			}
+		}
 		return msg
 	}
 }

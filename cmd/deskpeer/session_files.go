@@ -108,7 +108,8 @@ type sessionFileManager struct {
 	approvedDownloadDirs map[string]string
 	internalMkdirReqs    map[string]struct{}
 	remoteCaps           []string
-	resumeWaiters        map[string]chan filetransfer.FSMessage
+	resumeBroker         filetransfer.ResumeQueryBroker
+	resumeQuerySem       chan struct{}
 	lastDownloadUIAt     atomic.Int64
 	uploadQueue          chan uploadQueueItem
 	uploadWorkerOnce     sync.Once
@@ -130,6 +131,7 @@ func newSessionFileManager(standalone bool) *sessionFileManager {
 		tasksByID:            make(map[string]*fileTransferTask),
 		approvedDownloadDirs: make(map[string]string),
 		internalMkdirReqs:    make(map[string]struct{}),
+		resumeQuerySem:       make(chan struct{}, 4),
 		uploadQueue:          make(chan uploadQueueItem, 64),
 	}
 	if standalone {
@@ -247,7 +249,11 @@ func (cs *controllerSession) toggleFileManager() {
 				cs.navigateFilePane("remote", remotePath)
 			}
 		} else if fm.fsReady.Load() {
-			_ = cs.sendFSMessage(filetransfer.FSMessage{Type: filetransfer.FSMsgHello, RequestID: protocol.NewID()})
+			_ = cs.sendFSMessage(filetransfer.FSMessage{
+				Type:         filetransfer.FSMsgHello,
+				RequestID:    protocol.NewID(),
+				Capabilities: filetransfer.DefaultFSCapabilities(),
+			})
 		}
 	}
 	cs.updateSessionUI(func() {})
@@ -285,6 +291,8 @@ func (cs *controllerSession) bindFSChannel() {
 	})
 	cs.channels.FS.OnClose(func() {
 		fm.fsReady.Store(false)
+		cs.flushReceivingTransfersPreservePartials()
+		fm.failAllResumeWaiters()
 		fm.mu.Lock()
 		fm.remote.loading = false
 		fm.remote.pendingReqID = ""
@@ -294,9 +302,9 @@ func (cs *controllerSession) bindFSChannel() {
 			fm.modal.errText = tr("File transfer channel disconnected")
 		}
 		clear(fm.internalMkdirReqs)
-		fm.failAllResumeWaitersLocked()
 		for _, t := range fm.tasks {
 			if t.direction == "download" && (t.status == "active" || t.status == "queued") {
+				t.runGen++
 				t.status = "failed"
 				t.tone = badgeDanger
 				t.detail = tr("File transfer channel disconnected")
@@ -508,7 +516,21 @@ func (cs *controllerSession) handleFSMessage(data []byte) {
 	case filetransfer.FSMsgDownloadAck:
 		cs.handleFSDownloadAck(msg)
 	case filetransfer.FSMsgResumeQuery:
-		go cs.handleFSResumeQuery(msg)
+		if !fm.tryAcquireResumeQuerySlot() {
+			_ = cs.sendFSMessage(filetransfer.FSMessage{
+				Type:       filetransfer.FSMsgResumeAck,
+				RequestID:  msg.RequestID,
+				TransferID: msg.TransferID,
+				OK:         false,
+				Error:      "too many concurrent file requests",
+				ErrorCode:  "too_many_requests",
+			})
+			return
+		}
+		go func() {
+			defer fm.releaseResumeQuerySlot()
+			cs.handleFSResumeQuery(msg)
+		}()
 	case filetransfer.FSMsgResumeAck:
 		cs.handleFSResumeAck(msg)
 	}
@@ -1105,7 +1127,7 @@ func (cs *controllerSession) fileManagerSnapshot() uibridge.FileManagerState {
 	fsReady := fm.fsSupported.Load() && filesReady
 
 	tasks := make([]uibridge.FileTransferTaskState, 0, len(fm.tasks))
-	activeCnt, queuedCnt, doneCnt, resumableCnt := 0, 0, 0, 0
+	activeCnt, queuedCnt, doneCnt, resumableCnt, canResumeCnt := 0, 0, 0, 0, 0
 	fsChannelOpen := fm.fsReady.Load()
 	for i := len(fm.tasks) - 1; i >= 0; i-- {
 		t := fm.tasks[i]
@@ -1122,6 +1144,9 @@ func (cs *controllerSession) fileManagerSnapshot() uibridge.FileManagerState {
 			resumableCnt++
 		}
 		canResumeRow := isResumable && filesReady && (t.direction == "upload" || fsChannelOpen)
+		if canResumeRow {
+			canResumeCnt++
+		}
 		progress := 0.0
 		if t.totalBytes > 0 {
 			progress = float64(min(t.sentBytes, t.totalBytes)) / float64(t.totalBytes)
@@ -1170,7 +1195,7 @@ func (cs *controllerSession) fileManagerSnapshot() uibridge.FileManagerState {
 		QueuedTaskCount:  queuedCnt,
 		DoneTaskCount:    doneCnt,
 		ResumableCount:   resumableCnt,
-		CanResumeAll:     resumableCnt > 0 && filesReady,
+		CanResumeAll:     canResumeCnt > 0,
 		QueueSummaryText: summary,
 		Tasks:            tasks,
 		Modal: uibridge.FileManagerModalState{

@@ -89,68 +89,10 @@ func (r *Receiver) start(manifest Manifest) (Event, error) {
 		}
 		batch.bytes += manifest.Size
 	}
-	name, err := SafeName(manifest.Name)
+	targetDir, fileName, err := r.resolveTarget(manifest, pasteStageDir)
 	if err != nil {
-		return Event{}, err
-	}
-	targetDir := r.baseDir
-	fileName := name
-	if manifest.Purpose == PurposeClipboardPaste {
-		targetDir = pasteStageDir
-		if err := ensureSafeDirectoryTarget(targetDir); err != nil {
-			r.recordRejectedTransferID(manifest.ID)
-			return Event{Manifest: manifest}, err
-		}
-		if rel := strings.TrimSpace(manifest.RelPath); rel != "" {
-			resolvedDir, resolvedName, rerr := prepareRelSubdirs(targetDir, rel)
-			if rerr != nil {
-				r.recordRejectedTransferID(manifest.ID)
-				return Event{Manifest: manifest}, rerr
-			}
-			targetDir = resolvedDir
-			fileName = resolvedName
-		}
-	} else if manifest.Purpose != PurposeClipboard {
-		if r.destResolver != nil {
-			resolved, err := r.destResolver(manifest)
-			if err != nil {
-				r.recordRejectedTransferID(manifest.ID)
-				return Event{Manifest: manifest}, err
-			}
-			if strings.TrimSpace(resolved) != "" {
-				cleanDest, vErr := ValidateAbsoluteHostPath(resolved)
-				if vErr != nil {
-					r.recordRejectedTransferID(manifest.ID)
-					return Event{Manifest: manifest}, vErr
-				}
-				targetDir = cleanDest
-			}
-		} else if destDir := strings.TrimSpace(manifest.DestDir); destDir != "" && r.allowDestDir.Load() {
-			cleanDest, vErr := ValidateAbsoluteHostPath(destDir)
-			if vErr != nil {
-				r.recordRejectedTransferID(manifest.ID)
-				return Event{Manifest: manifest}, vErr
-			}
-			info, err := os.Stat(cleanDest)
-			if err != nil || !info.IsDir() {
-				r.recordRejectedTransferID(manifest.ID)
-				return Event{Manifest: manifest}, errors.New("destination directory is unavailable")
-			}
-			targetDir = cleanDest
-		}
-		if err := ensureSafeDirectoryTarget(targetDir); err != nil {
-			r.recordRejectedTransferID(manifest.ID)
-			return Event{Manifest: manifest}, err
-		}
-		if rel := strings.TrimSpace(manifest.RelPath); rel != "" {
-			resolvedDir, resolvedName, rerr := prepareRelSubdirs(targetDir, rel)
-			if rerr != nil {
-				r.recordRejectedTransferID(manifest.ID)
-				return Event{Manifest: manifest}, rerr
-			}
-			targetDir = resolvedDir
-			fileName = resolvedName
-		}
+		r.recordRejectedTransferID(manifest.ID)
+		return Event{Manifest: manifest}, err
 	}
 	if !isClipboard {
 		var pendingBytes int64
@@ -166,120 +108,10 @@ func (r *Receiver) start(manifest Manifest) (Event, error) {
 		}
 	}
 
-	var (
-		temp           *os.File
-		tempPath       string
-		metaPath       string
-		resumeKey      string
-		startOffset    int64
-		lastCheckpoint int64
-	)
-	isResumable := !isClipboard && (strings.TrimSpace(manifest.ResumeKey) != "" || strings.TrimSpace(manifest.Fingerprint) != "")
-	if isResumable {
-		reqKey := strings.ToLower(strings.TrimSpace(manifest.ResumeKey))
-		fp := strings.TrimSpace(manifest.Fingerprint)
-		if fp != "" {
-			canonicalKey := ComputeResumeKey(targetDir, fileName, manifest.Size, fp)
-			if reqKey != "" && reqKey != canonicalKey {
-				if manifest.Offset > 0 {
-					r.recordRejectedTransferID(manifest.ID)
-					return Event{Manifest: manifest}, errors.New("resume key does not match target path and fingerprint")
-				}
-				reqKey = canonicalKey
-			} else if reqKey == "" {
-				reqKey = canonicalKey
-			}
-		}
-		if !IsValidResumeKey(reqKey) {
-			r.recordRejectedTransferID(manifest.ID)
-			return Event{Manifest: manifest}, errors.New("invalid resume key")
-		}
-		if r.activeResumeKeys == nil {
-			r.activeResumeKeys = make(map[string]string)
-		}
-		if _, busy := r.activeResumeKeys[reqKey]; busy {
-			r.recordRejectedTransferID(manifest.ID)
-			return Event{Manifest: manifest}, ErrResumeConflict
-		}
-		var perr error
-		tempPath, perr = resumePartPath(targetDir, reqKey)
-		if perr != nil {
-			r.recordRejectedTransferID(manifest.ID)
-			return Event{Manifest: manifest}, perr
-		}
-		metaPath, perr = resumeMetaPath(targetDir, reqKey)
-		if perr != nil {
-			r.recordRejectedTransferID(manifest.ID)
-			return Event{Manifest: manifest}, perr
-		}
-		if manifest.Offset > 0 {
-			partInfo, statErr := os.Lstat(tempPath)
-			if statErr != nil || partInfo.Mode()&os.ModeSymlink != 0 || !partInfo.Mode().IsRegular() {
-				r.recordRejectedTransferID(manifest.ID)
-				return Event{Manifest: manifest}, errors.New("resume partial file is unavailable")
-			}
-			meta, mErr := readResumeMeta(metaPath)
-			if mErr != nil || meta.Version != resumeMetaVersion || !strings.EqualFold(meta.ResumeKey, reqKey) || meta.Size != manifest.Size || meta.Fingerprint != fp || meta.Received < manifest.Offset || partInfo.Size() < manifest.Offset {
-				r.recordRejectedTransferID(manifest.ID)
-				return Event{Manifest: manifest}, errors.New("resume metadata does not match manifest")
-			}
-			f, openErr := os.OpenFile(tempPath, os.O_RDWR, 0o600)
-			if openErr != nil {
-				r.recordRejectedTransferID(manifest.ID)
-				return Event{Manifest: manifest}, openErr
-			}
-			if partInfo.Size() > manifest.Offset {
-				if truncErr := f.Truncate(manifest.Offset); truncErr != nil {
-					_ = f.Close()
-					r.recordRejectedTransferID(manifest.ID)
-					return Event{Manifest: manifest}, truncErr
-				}
-			}
-			temp = f
-			startOffset = manifest.Offset
-			lastCheckpoint = manifest.Offset
-		} else {
-			if info, statErr := os.Lstat(tempPath); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-				r.recordRejectedTransferID(manifest.ID)
-				return Event{Manifest: manifest}, errors.New("refusing to overwrite symlink partial file")
-			}
-			if info, statErr := os.Lstat(metaPath); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-				r.recordRejectedTransferID(manifest.ID)
-				return Event{Manifest: manifest}, errors.New("refusing to overwrite symlink metadata file")
-			}
-			f, openErr := os.OpenFile(tempPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
-			if openErr != nil {
-				r.recordRejectedTransferID(manifest.ID)
-				return Event{Manifest: manifest}, openErr
-			}
-			temp = f
-			initMeta := ResumeMeta{
-				Version:     resumeMetaVersion,
-				ResumeKey:   reqKey,
-				Name:        fileName,
-				RelPath:     strings.TrimSpace(manifest.RelPath),
-				Size:        manifest.Size,
-				Fingerprint: fp,
-				Received:    0,
-				UpdatedAt:   r.now().UTC().Unix(),
-			}
-			if mErr := writeResumeMetaAtomic(metaPath, initMeta); mErr != nil {
-				_ = temp.Close()
-				_ = os.Remove(tempPath)
-				r.recordRejectedTransferID(manifest.ID)
-				return Event{Manifest: manifest}, mErr
-			}
-		}
-		resumeKey = reqKey
-		r.activeResumeKeys[resumeKey] = manifest.ID
-	} else {
-		var cerr error
-		temp, cerr = os.CreateTemp(targetDir, ".deskpeer-*.part")
-		if cerr != nil {
-			r.recordRejectedTransferID(manifest.ID)
-			return Event{Manifest: manifest}, cerr
-		}
-		tempPath = temp.Name()
+	temp, tempPath, metaPath, resumeKey, startOffset, lastCheckpoint, err := r.openIncomingFile(manifest, targetDir, fileName, isClipboard)
+	if err != nil {
+		r.recordRejectedTransferID(manifest.ID)
+		return Event{Manifest: manifest}, err
 	}
 
 	hasher := sha256.New()
@@ -298,6 +130,152 @@ func (r *Receiver) start(manifest Manifest) (Event, error) {
 		hasher:         hasher,
 	}
 	return Event{Type: "start", Manifest: manifest, Path: filepath.Join(targetDir, fileName), Sent: startOffset, Total: manifest.Size}, nil
+}
+
+func (r *Receiver) resolveTarget(manifest Manifest, pasteStageDir string) (string, string, error) {
+	name, err := SafeName(manifest.Name)
+	if err != nil {
+		return "", "", err
+	}
+	targetDir := r.baseDir
+	fileName := name
+	if manifest.Purpose == PurposeClipboardPaste {
+		targetDir = pasteStageDir
+		if err := ensureSafeDirectoryTarget(targetDir); err != nil {
+			return "", "", err
+		}
+		if rel := strings.TrimSpace(manifest.RelPath); rel != "" {
+			return prepareRelSubdirs(targetDir, rel)
+		}
+		return targetDir, fileName, nil
+	}
+	if manifest.Purpose == PurposeClipboard {
+		return targetDir, fileName, nil
+	}
+	if r.destResolver != nil {
+		resolved, err := r.destResolver(manifest)
+		if err != nil {
+			return "", "", err
+		}
+		if strings.TrimSpace(resolved) != "" {
+			cleanDest, vErr := ValidateAbsoluteHostPath(resolved)
+			if vErr != nil {
+				return "", "", vErr
+			}
+			targetDir = cleanDest
+		}
+	} else if destDir := strings.TrimSpace(manifest.DestDir); destDir != "" && r.allowDestDir.Load() {
+		cleanDest, vErr := ValidateAbsoluteHostPath(destDir)
+		if vErr != nil {
+			return "", "", vErr
+		}
+		info, err := os.Stat(cleanDest)
+		if err != nil || !info.IsDir() {
+			return "", "", errors.New("destination directory is unavailable")
+		}
+		targetDir = cleanDest
+	}
+	if err := ensureSafeDirectoryTarget(targetDir); err != nil {
+		return "", "", err
+	}
+	if rel := strings.TrimSpace(manifest.RelPath); rel != "" {
+		return prepareRelSubdirs(targetDir, rel)
+	}
+	return targetDir, fileName, nil
+}
+
+func (r *Receiver) openIncomingFile(manifest Manifest, targetDir, fileName string, isClipboard bool) (temp *os.File, tempPath, metaPath, resumeKey string, startOffset, lastCheckpoint int64, err error) {
+	isResumable := !isClipboard && (strings.TrimSpace(manifest.ResumeKey) != "" || strings.TrimSpace(manifest.Fingerprint) != "")
+	if !isResumable {
+		temp, err = os.CreateTemp(targetDir, ".deskpeer-*.part")
+		if err != nil {
+			return nil, "", "", "", 0, 0, err
+		}
+		return temp, temp.Name(), "", "", 0, 0, nil
+	}
+	reqKey := strings.ToLower(strings.TrimSpace(manifest.ResumeKey))
+	fp := strings.TrimSpace(manifest.Fingerprint)
+	if fp != "" {
+		canonicalKey := ComputeResumeKey(targetDir, fileName, manifest.Size, fp)
+		if reqKey != "" && reqKey != canonicalKey {
+			if manifest.Offset > 0 {
+				return nil, "", "", "", 0, 0, errors.New("resume key does not match target path and fingerprint")
+			}
+			reqKey = canonicalKey
+		} else if reqKey == "" {
+			reqKey = canonicalKey
+		}
+	}
+	if !IsValidResumeKey(reqKey) {
+		return nil, "", "", "", 0, 0, errors.New("invalid resume key")
+	}
+	if r.activeResumeKeys == nil {
+		r.activeResumeKeys = make(map[string]string)
+	}
+	if _, busy := r.activeResumeKeys[reqKey]; busy {
+		return nil, "", "", "", 0, 0, ErrResumeConflict
+	}
+	tempPath, err = resumePartPath(targetDir, reqKey)
+	if err != nil {
+		return nil, "", "", "", 0, 0, err
+	}
+	metaPath, err = resumeMetaPath(targetDir, reqKey)
+	if err != nil {
+		return nil, "", "", "", 0, 0, err
+	}
+	if manifest.Offset > 0 {
+		partInfo, statErr := os.Lstat(tempPath)
+		if statErr != nil || partInfo.Mode()&os.ModeSymlink != 0 || !partInfo.Mode().IsRegular() {
+			return nil, "", "", "", 0, 0, errors.New("resume partial file is unavailable")
+		}
+		meta, mErr := readResumeMeta(metaPath)
+		if mErr != nil || meta.Version != resumeMetaVersion || !strings.EqualFold(meta.ResumeKey, reqKey) || meta.Size != manifest.Size || meta.Fingerprint != fp || meta.Received < manifest.Offset || partInfo.Size() < manifest.Offset {
+			return nil, "", "", "", 0, 0, errors.New("resume metadata does not match manifest")
+		}
+		f, openErr := os.OpenFile(tempPath, os.O_RDWR, 0o600)
+		if openErr != nil {
+			return nil, "", "", "", 0, 0, openErr
+		}
+		if partInfo.Size() > manifest.Offset {
+			if truncErr := f.Truncate(manifest.Offset); truncErr != nil {
+				_ = f.Close()
+				return nil, "", "", "", 0, 0, truncErr
+			}
+		}
+		temp = f
+		startOffset = manifest.Offset
+		lastCheckpoint = manifest.Offset
+	} else {
+		if info, statErr := os.Lstat(tempPath); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, "", "", "", 0, 0, errors.New("refusing to overwrite symlink partial file")
+		}
+		if info, statErr := os.Lstat(metaPath); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, "", "", "", 0, 0, errors.New("refusing to overwrite symlink metadata file")
+		}
+		f, openErr := os.OpenFile(tempPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+		if openErr != nil {
+			return nil, "", "", "", 0, 0, openErr
+		}
+		temp = f
+		initMeta := ResumeMeta{
+			Version:     resumeMetaVersion,
+			ResumeKey:   reqKey,
+			Name:        fileName,
+			RelPath:     strings.TrimSpace(manifest.RelPath),
+			Size:        manifest.Size,
+			Fingerprint: fp,
+			Received:    0,
+			UpdatedAt:   r.now().UTC().Unix(),
+		}
+		if mErr := writeResumeMetaAtomic(metaPath, initMeta); mErr != nil {
+			_ = temp.Close()
+			_ = os.Remove(tempPath)
+			return nil, "", "", "", 0, 0, mErr
+		}
+	}
+	resumeKey = reqKey
+	r.activeResumeKeys[resumeKey] = manifest.ID
+	return temp, tempPath, metaPath, resumeKey, startOffset, lastCheckpoint, nil
 }
 
 func (r *Receiver) cleanupIncoming(id string, state *incoming) {
@@ -471,4 +449,3 @@ func (r *Receiver) cancel(cancel Cancel) (Event, error) {
 	_ = r.deleteIncomingLocked(cancel.ID, state)
 	return Event{Type: "cancel", Manifest: state.manifest, CancelReason: reason}, nil
 }
-

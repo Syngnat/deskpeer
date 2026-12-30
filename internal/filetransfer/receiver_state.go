@@ -4,10 +4,13 @@ import (
 	"errors"
 	"hash"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 type incoming struct {
@@ -89,11 +92,38 @@ func (r *Receiver) ActiveResumeKeys() map[string]struct{} {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.activeResumeKeysLocked()
+}
+
+func (r *Receiver) activeResumeKeysLocked() map[string]struct{} {
 	out := make(map[string]struct{}, len(r.activeResumeKeys))
 	for k := range r.activeResumeKeys {
 		out[k] = struct{}{}
 	}
 	return out
+}
+
+// ProbeResume holds the receiver mutex across active-key inspection and disk
+// probing so an incoming manifest cannot race with a resume query to open or
+// truncate the same .part/.meta files.
+func (r *Receiver) ProbeResume(baseDir, relPath, name string, size int64, fingerprint string) (ResumeProbeResult, error) {
+	if r == nil {
+		return ProbeResume(baseDir, relPath, name, size, fingerprint)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return ProbeResumeWithActiveKeys(baseDir, relPath, name, size, fingerprint, r.activeResumeKeysLocked())
+}
+
+// SweepStaleResumes holds the receiver mutex across active-key inspection and
+// stale-partial cleanup so active transfers are never touched mid-start.
+func (r *Receiver) SweepStaleResumes(dir string, now time.Time, ttl time.Duration) int {
+	if r == nil {
+		return SweepStaleResumes(dir, now, ttl, nil)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return SweepStaleResumes(dir, now, ttl, r.activeResumeKeysLocked())
 }
 
 func (r *Receiver) now() time.Time {
@@ -249,14 +279,21 @@ func (r *Receiver) deleteIncomingLocked(id string, state *incoming) []error {
 			errs = append(errs, err)
 		}
 	}
-	if state.tempPath != "" {
-		if err := os.Remove(state.tempPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, err)
-		}
-	}
-	if state.metaPath != "" {
-		if err := os.Remove(state.metaPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, err)
+	if state.tempPath != "" || state.metaPath != "" {
+		if impErr := winlock.WithActiveConsoleUserFS(func() error {
+			if state.tempPath != "" {
+				if err := os.Remove(state.tempPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					errs = append(errs, err)
+				}
+			}
+			if state.metaPath != "" {
+				if err := os.Remove(state.metaPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					errs = append(errs, err)
+				}
+			}
+			return nil
+		}); impErr != nil {
+			errs = append(errs, impErr)
 		}
 	}
 	return errs
@@ -284,7 +321,12 @@ func (r *Receiver) checkpointLocked(state *incoming) error {
 		TailSHA256:  tail,
 		UpdatedAt:   r.now().UTC().Unix(),
 	}
-	if err := writeResumeMetaAtomic(state.metaPath, meta); err != nil {
+	if err := winlock.WithActiveConsoleUserFS(func() error {
+		if err := ensureSafeDirectoryTarget(filepath.Dir(state.metaPath)); err != nil {
+			return err
+		}
+		return writeResumeMetaAtomic(state.metaPath, meta)
+	}); err != nil {
 		return err
 	}
 	state.lastCheckpoint = state.received
@@ -354,4 +396,3 @@ func (r *Receiver) evictRejectedClipboardID(id string) {
 		}
 	}
 }
-

@@ -582,6 +582,7 @@ var zhHansMessages = map[string]string{
 	"File transfer is disabled on the remote device.":    "远端设备已关闭文件传输权限。",
 	"Only regular files can be sent (folders and macOS app packages are not supported yet).": "仅支持发送普通文件（暂不支持文件夹或 macOS 应用包）。",
 	"File exceeds the 2 GiB transfer limit.":                                                 "文件大小超出 2 GiB 传输限制。",
+	"File exceeds the %s transfer limit.":                                                    "文件大小超出 %s 传输限制。",
 	"Insufficient disk space for file transfer.":                                             "目标磁盘剩余空间不足，无法完成文件传输。",
 	"Another transfer for this file is already active.":                                      "该文件已有正在进行的传输任务。",
 	"File transfer canceled.":                                                                "文件传输已取消。",
