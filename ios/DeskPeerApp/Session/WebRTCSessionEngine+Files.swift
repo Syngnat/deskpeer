@@ -943,7 +943,7 @@ extension WebRTCSessionEngine {
                     }
                 }
             }
-            let resumeBase = fileTransferCoordinator?.downloadResumeBase(for: tid) ?? (0, 0)
+            let resumeBase: (files: Int, bytes: Int64) = fileTransferCoordinator?.downloadResumeBase(for: tid) ?? (files: 0, bytes: 0)
             updateState {
                 $0.fileManagerState.queue.markDownloadAck(
                     transferId: tid,
