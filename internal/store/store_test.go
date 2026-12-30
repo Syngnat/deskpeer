@@ -455,6 +455,19 @@ func TestUpdateDeviceMetadataPersistsAllSupportedPreferredCodecs(t *testing.T) {
 			t.Fatalf("GetDevice after %q preferred_codec = %q, want %q", codec, reloaded.PreferredCodec, codec)
 		}
 	}
+	for _, blank := range []string{"", "   "} {
+		b := blank
+		if _, err := s.UpdateDeviceMetadata(ctx, u.ID, dev.ID, DevicePatch{Name: &b}); !errors.Is(err, ErrInvalidDeviceName) {
+			t.Fatalf("UpdateDeviceMetadata(blank name %q) err = %v, want ErrInvalidDeviceName", blank, err)
+		}
+	}
+	reloaded, err := s.GetDevice(ctx, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Name != "Codec-Host" {
+		t.Fatalf("blank-name rejection mutated device name to %q, want Codec-Host", reloaded.Name)
+	}
 }
 
 func TestUserPreferencesLanguageColumnMigration(t *testing.T) {

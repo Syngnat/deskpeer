@@ -1062,6 +1062,50 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 			t.Fatalf("blank device name %q status = %d body=%s, want 400", blankName, st, body)
 		}
 	}
+	if st, getBody := env.request(http.MethodGet, "/api/v1/devices/"+tgt.ID, tok, nil); st != http.StatusOK {
+		t.Fatalf("get device after blank name rejection status = %d body=%s", st, getBody)
+	} else {
+		var afterBlank deviceJSON
+		if err := json.Unmarshal(getBody, &afterBlank); err != nil {
+			t.Fatal(err)
+		}
+		if afterBlank.Name != tgt.Name {
+			t.Fatalf("blank name rejection mutated device name to %q, want %q", afterBlank.Name, tgt.Name)
+		}
+	}
+	// External device grant alias can still be cleared back to the target's real name via PATCH {"name":""}.
+	stReg, regBody := env.request(http.MethodPost, "/api/v1/auth/register", "", map[string]string{
+		"email":    "ext-alias@example.com",
+		"password": "password123",
+	})
+	if stReg != http.StatusCreated {
+		t.Fatalf("register ext-alias user status = %d body=%s", stReg, regBody)
+	}
+	var extAuth struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(regBody, &extAuth); err != nil {
+		t.Fatal(err)
+	}
+	extTok := extAuth.AccessToken
+	if st, addBody := env.request(http.MethodPost, "/api/v1/devices/external", extTok, map[string]string{
+		"code":  tgt.DeviceCode,
+		"alias": "Custom Alias",
+	}); st != http.StatusCreated && st != http.StatusOK {
+		t.Fatalf("add external device status = %d body=%s", st, addBody)
+	}
+	emptyAlias := ""
+	if st, clearBody := env.request(http.MethodPatch, "/api/v1/devices/"+tgt.ID, extTok, updateDeviceRequest{Name: &emptyAlias}); st != http.StatusOK {
+		t.Fatalf("clear external alias status = %d body=%s, want 200", st, clearBody)
+	} else {
+		var cleared deviceJSON
+		if err := json.Unmarshal(clearBody, &cleared); err != nil {
+			t.Fatal(err)
+		}
+		if cleared.Name != tgt.Name {
+			t.Fatalf("cleared external alias name = %q, want target real name %q", cleared.Name, tgt.Name)
+		}
+	}
 	for _, wantCodec := range []string{"h264", "hevc", "auto", ""} {
 		c := wantCodec
 		st, patchCodecBody := env.request(http.MethodPatch, "/api/v1/devices/"+tgt.ID, tok, updateDeviceRequest{PreferredCodec: &c})

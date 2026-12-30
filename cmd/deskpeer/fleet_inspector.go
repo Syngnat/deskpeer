@@ -278,14 +278,3 @@ func (a *app) saveDeviceMetadata(deviceID string) bool {
 	}()
 	return true
 }
-
-func displayDeviceAuthPolicyLabel(policy string) string {
-	switch strings.ToLower(strings.TrimSpace(policy)) {
-	case "pin", "unattended":
-		return tr("Unattended")
-	case "attended":
-		return tr("Approval")
-	default:
-		return tr("Trusted")
-	}
-}

@@ -121,29 +121,6 @@ type DevicePatch struct {
 	Tags           *string
 }
 
-func IsValidAuthPolicy(policy string) bool {
-	switch strings.ToLower(strings.TrimSpace(policy)) {
-	case "trusted", "pin", "attended":
-		return true
-	default:
-		return false
-	}
-}
-
-func IsValidVideoCodec(codec string) bool {
-	switch strings.ToLower(strings.TrimSpace(codec)) {
-	case "auto", "av1", "hevc", "h264", "vp9", "vp8":
-		return true
-	default:
-		return false
-	}
-}
-
-func IsValidDevicePreferredCodec(codec string) bool {
-	c := strings.ToLower(strings.TrimSpace(codec))
-	return c == "" || IsValidVideoCodec(c)
-}
-
 func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("database path is required")
@@ -949,9 +926,11 @@ func (s *Store) UpdateDeviceMetadata(ctx context.Context, userID, deviceID strin
 		return Device{}, ErrNotFound
 	}
 	if patch.Name != nil {
-		if trimmed := strings.TrimSpace(*patch.Name); trimmed != "" {
-			device.Name = trimmed
+		trimmed := strings.TrimSpace(*patch.Name)
+		if trimmed == "" {
+			return Device{}, ErrInvalidDeviceName
 		}
+		device.Name = trimmed
 	}
 	if patch.GroupName != nil {
 		device.GroupName = strings.TrimSpace(*patch.GroupName)
@@ -960,8 +939,7 @@ func (s *Store) UpdateDeviceMetadata(ctx context.Context, userID, deviceID strin
 		device.Favorite = *patch.Favorite
 	}
 	if patch.AuthPolicy != nil {
-		p := strings.ToLower(strings.TrimSpace(*patch.AuthPolicy))
-		if IsValidAuthPolicy(p) {
+		if p, ok := NormalizeAuthPolicy(*patch.AuthPolicy); ok {
 			device.AuthPolicy = p
 		}
 	}
@@ -975,8 +953,7 @@ func (s *Store) UpdateDeviceMetadata(ctx context.Context, userID, deviceID strin
 		device.LastIP = strings.TrimSpace(*patch.LastIP)
 	}
 	if patch.PreferredCodec != nil {
-		c := strings.ToLower(strings.TrimSpace(*patch.PreferredCodec))
-		if IsValidDevicePreferredCodec(c) {
+		if c, ok := NormalizeDevicePreferredCodec(*patch.PreferredCodec); ok {
 			device.PreferredCodec = c
 		}
 	}

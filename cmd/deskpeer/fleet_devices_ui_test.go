@@ -241,22 +241,46 @@ func Test12TAndN4MyDevicesAliasSaveAndAutoManualMAC(t *testing.T) {
 	}
 }
 
-func TestDisplayDeviceAuthPolicyLabel12T(t *testing.T) {
-	setupSettingsTestLocale(t, "en")
-	cases := []struct {
-		policy string
-		want   string
-	}{
-		{policy: "pin", want: "Unattended"},
-		{policy: "PIN", want: "Unattended"},
-		{policy: "unattended", want: "Unattended"},
-		{policy: "attended", want: "Approval"},
-		{policy: "trusted", want: "Trusted"},
-		{policy: "", want: "Trusted"},
-	}
-	for _, tc := range cases {
-		if got := displayDeviceAuthPolicyLabel(tc.policy); got != tc.want {
-			t.Errorf("displayDeviceAuthPolicyLabel(%q) = %q, want %q", tc.policy, got, tc.want)
+func TestDeviceAuthPolicyLabelsRenderedIn12TAndN4(t *testing.T) {
+	isolateThemeHooksForTest(t)
+
+	for _, locale := range []string{"en", "zh-Hans"} {
+		for _, preset := range []string{PresetID12T, PresetIDN4} {
+			for _, tc := range []struct {
+				policy string
+				wantEn string
+				wantZh string
+			}{
+				{policy: "pin", wantEn: "Unattended", wantZh: "无人值守 PIN"},
+				{policy: "attended", wantEn: "Approval", wantZh: "需确认"},
+				{policy: "trusted", wantEn: "Trusted", wantZh: "信任直连"},
+				{policy: "", wantEn: "Trusted", wantZh: "信任直连"},
+			} {
+				name := locale + "/" + preset + "/" + tc.policy
+				if tc.policy == "" {
+					name += "empty"
+				}
+				t.Run(name, func(t *testing.T) {
+					setupSettingsTestLocale(t, locale)
+					a := newTestWorkbenchApp(t, locale)
+					a.accountPrefs.ThemePreset = preset
+					a.activeNav = navFleet
+					a.fleetListView = preset == PresetIDN4
+					a.devices = []client.Device{
+						{ID: "dev-1", Name: "PolicyHost", Platform: "linux", Role: "target", Online: true, AuthPolicy: tc.policy},
+					}
+					a.selected = "dev-1"
+
+					tt := ui.NewTesterWith(a.view, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+					want := tc.wantEn
+					if locale == "zh-Hans" {
+						want = tc.wantZh
+					}
+					if !tt.HasText(want) {
+						t.Fatalf("locale=%s preset=%s policy=%q missing rendered label %q; texts=%v", locale, preset, tc.policy, want, tt.Texts())
+					}
+				})
+			}
 		}
 	}
 }

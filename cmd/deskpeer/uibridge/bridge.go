@@ -1,6 +1,21 @@
 package uibridge
 
-import "github.com/egoist/mygo/ui"
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func AuthPolicyLabelKey(policy string) string {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case "pin", "unattended":
+		return "Unattended"
+	case "attended":
+		return "Approval"
+	default:
+		return "Trusted"
+	}
+}
 
 type TopTab uint8
 

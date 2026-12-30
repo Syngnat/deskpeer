@@ -119,6 +119,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	user, err := s.store.GetUserByEmail(r.Context(), email)
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidDeviceName) {
+			writeError(w, http.StatusBadRequest, "invalid_request", "device name cannot be empty")
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			if s.acquireArgon(r.Context()) {
 				if dummy := s.dummyPassword(); dummy != "" {
@@ -263,6 +267,10 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	access, refresh, user, err := s.store.RotateRefreshToken(r.Context(), req.RefreshToken, s.cfg.AccessTTL, s.cfg.RefreshTTL)
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidDeviceName) {
+			writeError(w, http.StatusBadRequest, "invalid_request", "device name cannot be empty")
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusUnauthorized, "invalid_refresh_token", "refresh token is invalid or expired")
 			return
@@ -488,8 +496,8 @@ func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		if req.DefaultCodec != nil {
-			dc := strings.ToLower(strings.TrimSpace(*req.DefaultCodec))
-			if !store.IsValidVideoCodec(dc) {
+			dc, ok := store.NormalizeVideoCodec(*req.DefaultCodec)
+			if !ok {
 				badCode, badMsg = "invalid_default_codec", "unsupported default video codec"
 				return errInvalidPreferenceField
 			}
@@ -619,16 +627,9 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if req.Name != nil {
-		trimmed := strings.TrimSpace(*req.Name)
-		if trimmed == "" {
-			writeError(w, http.StatusBadRequest, "invalid_request", "device name cannot be empty")
-			return
-		}
-		if len(trimmed) > maxDeviceNameLength {
-			writeError(w, http.StatusBadRequest, "invalid_request", "device name exceeds maximum length")
-			return
-		}
+	if req.Name != nil && len(strings.TrimSpace(*req.Name)) > maxDeviceNameLength {
+		writeError(w, http.StatusBadRequest, "invalid_request", "device name exceeds maximum length")
+		return
 	}
 	if req.GroupName != nil && len(strings.TrimSpace(*req.GroupName)) > maxDeviceGroupLen {
 		writeError(w, http.StatusBadRequest, "invalid_request", "group_name exceeds maximum length")
@@ -639,15 +640,13 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.AuthPolicy != nil {
-		pol := strings.ToLower(strings.TrimSpace(*req.AuthPolicy))
-		if !store.IsValidAuthPolicy(pol) {
+		if _, ok := store.NormalizeAuthPolicy(*req.AuthPolicy); !ok {
 			writeError(w, http.StatusBadRequest, "invalid_request", "auth_policy must be trusted, pin, or attended")
 			return
 		}
 	}
 	if req.PreferredCodec != nil {
-		c := strings.ToLower(strings.TrimSpace(*req.PreferredCodec))
-		if !store.IsValidDevicePreferredCodec(c) {
+		if _, ok := store.NormalizeDevicePreferredCodec(*req.PreferredCodec); !ok {
 			writeError(w, http.StatusBadRequest, "invalid_request", "preferred_codec must be av1, hevc, h264, vp9, vp8, or auto")
 			return
 		}
@@ -736,6 +735,10 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		Tags:           req.Tags,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidDeviceName) {
+			writeError(w, http.StatusBadRequest, "invalid_request", "device name cannot be empty")
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			if grant, gErr := s.store.UpdateExternalGrantMetadata(r.Context(), user.ID, deviceID, req.Name, req.GroupName, req.Favorite); gErr == nil {
 				if target, _, tErr := s.lookupTargetDeviceAny(r.Context(), deviceID); tErr == nil {

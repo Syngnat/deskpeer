@@ -593,3 +593,34 @@ func TestTerminalReadySyncsShellsAndAgentRunTimeoutReportsProgress(t *testing.T)
 		t.Fatalf("expected tool telemetry on timeout, got %+v", resp["tools"])
 	}
 }
+
+func TestEnsureSessionRejectsCanonicalPINPolicyWithoutExplicitConnect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"user": map[string]any{"id": "user-1", "email": "tester@example.com"},
+			})
+		case "/api/v1/devices":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"devices": []client.Device{
+					{ID: "pin-host-1", Name: "LabPINHost", Platform: "linux", Role: "target", Online: true, AuthPolicy: "pin"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	am := newTestAuthManagerForURL(t, srv.URL, true)
+	be := newTestLiveBackendWithAuth(t, am, nil, false)
+
+	_, err := be.ResolveSessionID(context.Background(), "", "pin-host-1", "", protocol.SessionKindDesktop, false)
+	if err == nil {
+		t.Fatal("expected ResolveSessionID to reject auth_policy=pin without explicit deskpeer_connect")
+	}
+	if !strings.Contains(err.Error(), "requires an unattended PIN") {
+		t.Fatalf("unexpected error for auth_policy=pin: %v", err)
+	}
+}

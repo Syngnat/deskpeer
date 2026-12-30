@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 )
@@ -363,7 +364,7 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 				ui.Box(c).Padding(2, 6).Radius(5).Background(p.AmethystSoft).Border(1, p.AmethystBorder).Children(func() {
 					ui.Text(c, "Ed25519").FontSize(10).FontWeight(650).TextColor(p.Amethyst)
 				})
-				pillBadge(c, p, displayDeviceAuthPolicyLabel(device.AuthPolicy), badgeNeutral)
+				pillBadge(c, p, uibridge.AuthPolicyLabelKey(device.AuthPolicy), badgeNeutral)
 				a.renderFleetDeviceUpdatePill(c, p, device)
 				ui.Box(c).Grow(1)
 				if !isRemoteControllableDevice(device) {
