@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.1.72
+
+### 中文
+
+- **新增**：桌面端、Android 与 iOS 全面支持大文件流式传输与双向断点续传，单文件上限提升至 64 GiB，支持断线恢复与一键继续全部任务。
+- **新增**：桌面端新增「局域网快传」，开启后生成高对比度二维码与临时访问链接，同一 Wi-Fi 或手机热点下的任意浏览器免装 App 即可互传文件。
+- **新增**：Android 与 iOS 文件管理页新增「相册」批量上传入口，一次可选多达 100 张照片或视频直接流式传输，并支持断线续传。
+- **修复**：修复设备偏好编码设为 H.264 或 HEVC 时保存丢失的问题，拦截空白设备名修改，并统一桌面端各主题的无人值守授权策略显示文案。
+
+#### 技术细节
+
+- 大文件流式传输与双向断点续传（PR #210、PR #211：`internal/filetransfer/{filetransfer.go,sender.go,receiver.go,receiver_state.go,resume.go,resume_rpc.go,fs_protocol.go,diskspace_*.go}`、`internal/agentapp/{files_fs.go,files_fs_resume.go}`、`cmd/deskpeer/{session_files*.go,ui_n4/session/files_view.go}`、`android/.../core/session/{FileTransferResume.kt,FileTransferReceiver.kt,FileTransferUploadRunner.kt,FileManagerController.kt}`、`ios/DeskPeerCore/.../{FileManagerState.swift,FileTransferResume.swift}`、`ios/DeskPeerApp/Session/{FileTransferCoordinator*.swift,WebRTCSessionEngine+Files.swift}`）：
+  - 新增 `fs` 通道能力协商（`resume_v1`、`streaming_sha256`、`large_files`）及向旧端自动回退；单文件上限 64 GiB、文件夹批次 256 GiB，引入 `FastFingerprint`、`ResumeKey`、4 MiB 周期检查点、64 KiB 尾窗校验、磁盘剩余空间预检（+128 MiB 余量）、`skip_rel_paths` 多文件续传去重与 72 小时过期清理，且控制端 `resume_query` 严禁信任远端 `dest_dir`。
+- 移动端 100 项批量相册与视频流式上传（PR #211：`android/.../{MediaPickerSupport.kt,FileUploadPickers.kt,LocalFileBrowser.kt}`、`ios/DeskPeerApp/Session/PhotoLibraryFileImporter.swift`）：
+  - Android 接入 `PickMultipleVisualMedia` 并实现 `content://` 可寻址 `FileChannel` 断点续传与重名去重；iOS 接入 `PhotosPicker(maxSelectionCount: 100)` 与 `FileRepresentation` 临时分期目录流式上传及退出清理。
+- 局域网扫码免装 App 快传与统一矢量二维码（PR #209：`internal/lanshare/*`、`internal/ui/desktop/kit/qrcode.go`、`internal/ui/desktop/styles/palette.go`、`cmd/deskpeer/{lanshare_controller.go,lanshare_view.go,ui_n4/lanshare/modal.go}`）：
+  - 默认关闭、随机端口、128-bit 常量时间比对 Token、IP 限流、30 分钟 TTL 自动停服与累加续期、`os.OpenRoot` 下载沙盒、原子 `os.Link` 去重落盘与 4 并发/16 MiB 周期磁盘守卫；内嵌零依赖移动端网页（严格 CSP、`textContent` 防 XSS、原地更新进度条）；桌面端 12T/N4/极简三主题接入弹窗与高对比度单画布矢量 `kit.QRCode`。
+- 设备元数据校验收敛、MCP 守卫与桌面策略文案统一（PR #208：`internal/store/{validation.go,store.go}`、`internal/server/handlers.go`、`internal/mcpsrv/sessions_power.go`、`cmd/deskpeer/{uibridge/bridge.go,devices_view.go,ui_n4/devices/page.go,ui_n4/settings/panels_core.go}`）：
+  - 收敛 `NormalizeAuthPolicy` / `NormalizeVideoCodec` / `NormalizeDevicePreferredCodec` 与 `ErrInvalidDeviceName`，修复 `h264`/`hevc` 偏好编码丢失并保留外部授权清空别名能力；补齐 `mcpsrv` 对服务端标准值 `"pin"` 的前置守卫，并经 `uibridge.AuthPolicyLabelKey` 对齐 12T/N4 策略展示。
+
+### English
+
+- **New**: Added streaming large-file transfers up to 64 GiB and bidirectional resume across Desktop, Android, and iOS, with per-task Resume and one-click Resume all.
+- **New**: Added desktop LAN Quick Share with high-contrast QR codes and temporary browser links for app-free file sharing over local Wi-Fi or phone hotspots.
+- **New**: Added batch Photos and Videos upload for up to 100 items in Android and iOS file managers, streaming directly with resumable transfer support.
+- **Fixed**: Fixed H.264 and HEVC preferred codec settings not persisting on devices, rejected blank device names, and unified unattended policy labels across desktop themes.
+
+#### Technical Details
+
+- Large-file streaming & bidirectional resume (PR #210, PR #211: `internal/filetransfer/{filetransfer.go,sender.go,receiver.go,receiver_state.go,resume.go,resume_rpc.go,fs_protocol.go,diskspace_*.go}`, `internal/agentapp/{files_fs.go,files_fs_resume.go}`, `cmd/deskpeer/{session_files*.go,ui_n4/session/files_view.go}`, `android/.../core/session/{FileTransferResume.kt,FileTransferReceiver.kt,FileTransferUploadRunner.kt,FileManagerController.kt}`, `ios/DeskPeerCore/.../{FileManagerState.swift,FileTransferResume.swift}`, `ios/DeskPeerApp/Session/{FileTransferCoordinator*.swift,WebRTCSessionEngine+Files.swift}`):
+  - Negotiates `resume_v1`, `streaming_sha256`, and `large_files` via `fs` hello with legacy fallback; raises caps to 64 GiB per file / 256 GiB per folder batch; adds `FastFingerprint`, `ResumeKey`, 4 MiB checkpoints, 64 KiB tail checks, +128 MiB free-space guards, `skip_rel_paths` multi-file dedup, 72 h stale cleanup, and strict controller-side `approvedDownloadDirs` isolation on `resume_query`.
+- Mobile 100-item batch photo/video streaming upload (PR #211: `android/.../{MediaPickerSupport.kt,FileUploadPickers.kt,LocalFileBrowser.kt}`, `ios/DeskPeerApp/Session/PhotoLibraryFileImporter.swift`):
+  - Adds `PickMultipleVisualMedia` with seekable `content://` `FileChannel` resume on Android and `PhotosPicker(maxSelectionCount: 100)` with temporary `FileRepresentation` staging and cleanup on iOS.
+- LAN Quick Share & unified vector QR code (PR #209: `internal/lanshare/*`, `internal/ui/desktop/kit/qrcode.go`, `internal/ui/desktop/styles/palette.go`, `cmd/deskpeer/{lanshare_controller.go,lanshare_view.go,ui_n4/lanshare/modal.go}`):
+  - Opt-in temporary LAN HTTP server with 128-bit constant-time token auth, per-IP rate limiting, 30-minute auto-expiry with additive renewal, `os.OpenRoot` download sandboxing, atomic `os.Link` unique commits, 4-concurrency & 16 MiB periodic disk checks, embedded CSP-hardened mobile web UI, and high-contrast single-canvas vector `kit.QRCode` across 12T, N4, and Minimal desktop themes.
+- Device metadata validation, MCP `"pin"` guard & 12T/N4 policy labels (PR #208: `internal/store/{validation.go,store.go}`, `internal/server/handlers.go`, `internal/mcpsrv/sessions_power.go`, `cmd/deskpeer/{uibridge/bridge.go,devices_view.go,ui_n4/devices/page.go,ui_n4/settings/panels_core.go}`):
+  - Consolidates `NormalizeAuthPolicy` / `NormalizeVideoCodec` / `NormalizeDevicePreferredCodec` and `ErrInvalidDeviceName`, persists `h264`/`hevc` preferred codecs while preserving external grant alias clearing, guards canonical `"pin"` in `mcpsrv`, and shares `uibridge.AuthPolicyLabelKey` across 12T and N4 views.
+
 ## 0.1.71
 
 ### 中文
