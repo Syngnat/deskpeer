@@ -17,11 +17,6 @@ func NormalizeAuthPolicy(raw string) (string, bool) {
 	}
 }
 
-func IsValidAuthPolicy(policy string) bool {
-	_, ok := NormalizeAuthPolicy(policy)
-	return ok
-}
-
 func NormalizeVideoCodec(raw string) (string, bool) {
 	c := strings.ToLower(strings.TrimSpace(raw))
 	switch c {
@@ -32,20 +27,10 @@ func NormalizeVideoCodec(raw string) (string, bool) {
 	}
 }
 
-func IsValidVideoCodec(codec string) bool {
-	_, ok := NormalizeVideoCodec(codec)
-	return ok
-}
-
 func NormalizeDevicePreferredCodec(raw string) (string, bool) {
 	c := strings.ToLower(strings.TrimSpace(raw))
 	if c == "" {
 		return "", true
 	}
 	return NormalizeVideoCodec(c)
-}
-
-func IsValidDevicePreferredCodec(codec string) bool {
-	_, ok := NormalizeDevicePreferredCodec(codec)
-	return ok
 }

@@ -269,15 +269,44 @@ func TestDeviceAuthPolicyLabelsRenderedIn12TAndN4(t *testing.T) {
 					a.devices = []client.Device{
 						{ID: "dev-1", Name: "PolicyHost", Platform: "linux", Role: "target", Online: true, AuthPolicy: tc.policy},
 					}
-					a.selected = "dev-1"
+					if preset == PresetIDN4 {
+						a.selected = "dev-1"
+					} else {
+						a.selected = ""
+					}
 
 					tt := ui.NewTesterWith(a.view, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 					want := tc.wantEn
 					if locale == "zh-Hans" {
 						want = tc.wantZh
 					}
-					if !tt.HasText(want) {
-						t.Fatalf("locale=%s preset=%s policy=%q missing rendered label %q; texts=%v", locale, preset, tc.policy, want, tt.Texts())
+					texts := tt.Texts()
+					if preset == PresetID12T {
+						onlineLabel := "Online"
+						if locale == "zh-Hans" {
+							onlineLabel = "在线"
+						}
+						foundCardBadge := false
+						for i := 0; i+2 < len(texts); i++ {
+							if texts[i] == "Ed25519" && texts[i+1] == want && texts[i+2] == onlineLabel {
+								foundCardBadge = true
+								break
+							}
+						}
+						if !foundCardBadge {
+							t.Fatalf("locale=%s 12t policy=%q missing exact card footer badge [Ed25519 %q %q]; texts=%v", locale, tc.policy, want, onlineLabel, texts)
+						}
+					} else {
+						foundExact := false
+						for _, s := range texts {
+							if s == want {
+								foundExact = true
+								break
+							}
+						}
+						if !foundExact {
+							t.Fatalf("locale=%s n4 policy=%q missing exact rendered label %q; texts=%v", locale, tc.policy, want, texts)
+						}
 					}
 				})
 			}

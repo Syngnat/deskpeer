@@ -119,10 +119,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	user, err := s.store.GetUserByEmail(r.Context(), email)
 	if err != nil {
-		if errors.Is(err, store.ErrInvalidDeviceName) {
-			writeError(w, http.StatusBadRequest, "invalid_request", "device name cannot be empty")
-			return
-		}
 		if errors.Is(err, store.ErrNotFound) {
 			if s.acquireArgon(r.Context()) {
 				if dummy := s.dummyPassword(); dummy != "" {
@@ -267,10 +263,6 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	access, refresh, user, err := s.store.RotateRefreshToken(r.Context(), req.RefreshToken, s.cfg.AccessTTL, s.cfg.RefreshTTL)
 	if err != nil {
-		if errors.Is(err, store.ErrInvalidDeviceName) {
-			writeError(w, http.StatusBadRequest, "invalid_request", "device name cannot be empty")
-			return
-		}
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusUnauthorized, "invalid_refresh_token", "refresh token is invalid or expired")
 			return
