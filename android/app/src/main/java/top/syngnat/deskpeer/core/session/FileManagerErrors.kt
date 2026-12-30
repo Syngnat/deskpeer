@@ -35,6 +35,8 @@ enum class FileManagerErrorCode {
     FILE_INCOMPLETE,
     CHECKSUM_MISMATCH,
     SAVE_FAILED,
+    INSUFFICIENT_DISK_SPACE,
+    RESUME_CONFLICT,
     REMOTE_LIST_FAILED,
     REMOTE_OP_FAILED,
     REMOTE_DOWNLOAD_FAILED,
@@ -61,9 +63,9 @@ enum class FileManagerErrorCode {
             DELETE_FAILED -> if (cleanArg.isNotEmpty()) "Failed to delete $cleanArg" else "Failed to delete selected items"
             NO_ITEMS_SELECTED -> "No items selected"
             FILE_NOT_FOUND -> if (cleanArg.isNotEmpty()) "File not found: $cleanArg" else "File not found"
-            FILE_TOO_LARGE -> if (cleanArg.isNotEmpty()) "$cleanArg exceeds the 2 GiB file size limit" else "File exceeds the 2 GiB size limit"
+            FILE_TOO_LARGE -> if (cleanArg.isNotEmpty()) "$cleanArg exceeds the 64 GiB file size limit" else "File exceeds the 64 GiB size limit"
             BATCH_TOO_MANY_FILES -> "Too many files in transfer batch (limit 2,000)"
-            BATCH_TOO_LARGE -> "Transfer batch exceeds the 8 GiB limit"
+            BATCH_TOO_LARGE -> "Transfer batch exceeds the 256 GiB limit"
             NO_TRANSFERABLE_FILES -> "No transferable files found"
             READ_FILE_FAILED -> if (cleanArg.isNotEmpty()) "Unable to read file: $cleanArg" else "Unable to read selected file"
             UPLOAD_PREPARE_FAILED -> "Failed to prepare files for upload"
@@ -74,6 +76,8 @@ enum class FileManagerErrorCode {
             FILE_INCOMPLETE -> "Received file is incomplete"
             CHECKSUM_MISMATCH -> "File verification failed (checksum mismatch)"
             SAVE_FAILED -> "Failed to save received file"
+            INSUFFICIENT_DISK_SPACE -> "Insufficient storage space for file transfer"
+            RESUME_CONFLICT -> "Another transfer for this file is already active"
             REMOTE_LIST_FAILED -> "Failed to list remote directory"
             REMOTE_OP_FAILED -> "Remote file operation failed"
             REMOTE_DOWNLOAD_FAILED -> "Remote file download failed"
@@ -147,6 +151,8 @@ internal fun fileManagerErrorStringRes(code: FileManagerErrorCode, hasArg: Boole
     FileManagerErrorCode.FILE_INCOMPLETE -> R.string.files_error_file_incomplete
     FileManagerErrorCode.CHECKSUM_MISMATCH -> R.string.files_error_checksum_mismatch
     FileManagerErrorCode.SAVE_FAILED -> R.string.files_error_save_failed
+    FileManagerErrorCode.INSUFFICIENT_DISK_SPACE -> R.string.files_error_insufficient_disk_space
+    FileManagerErrorCode.RESUME_CONFLICT -> R.string.files_error_resume_conflict
     FileManagerErrorCode.REMOTE_LIST_FAILED -> R.string.files_error_remote_list_failed
     FileManagerErrorCode.REMOTE_OP_FAILED -> R.string.files_error_remote_op_failed
     FileManagerErrorCode.REMOTE_DOWNLOAD_FAILED -> R.string.files_error_remote_download_failed

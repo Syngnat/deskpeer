@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,13 +61,17 @@ import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 internal fun N4FileTransferQueueBar(
     transfers: List<TransferTask>,
     expanded: Boolean,
+    canResume: Boolean = true,
     onToggleExpanded: () -> Unit,
     onCancelTransfer: (String) -> Unit,
+    onResumeTransfer: (String) -> Unit = {},
+    onResumeAll: () -> Unit = {},
     onClearCompleted: () -> Unit,
 ) {
     val n4 = LocalN4Palette.current
     val reduced = rememberN4ReducedMotion()
     val activeCount = transfers.count { it.isActiveOrQueued }
+    val resumableCount = transfers.count { it.canResume }
     val hasTerminal = transfers.any { it.isTerminal }
 
     Column(
@@ -99,16 +104,43 @@ internal fun N4FileTransferQueueBar(
             val summary = when {
                 transfers.isEmpty() -> stringResource(R.string.files_queue_empty)
                 activeCount > 0 -> stringResource(R.string.files_queue_summary_active, activeCount, transfers.size)
+                resumableCount > 0 -> stringResource(R.string.files_queue_summary_paused, resumableCount, transfers.size)
                 else -> stringResource(R.string.files_queue_summary_done, transfers.size)
             }
             Text(
                 text = summary,
-                color = if (activeCount > 0) n4.focusRing else n4.textMuted,
+                color = if (activeCount > 0 || resumableCount > 0) n4.focusRing else n4.textMuted,
                 fontSize = N4TokensGen.TextXs,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (resumableCount > 0) {
+                val resumeShape = RoundedCornerShape(N4TokensGen.RadiusSm)
+                Row(
+                    modifier = Modifier
+                        .clip(resumeShape)
+                        .background(if (canResume) n4.primaryStart else n4.grooveStart, resumeShape)
+                        .border(1.dp, if (canResume) n4.primaryStart else n4.divider, resumeShape)
+                        .clickable(enabled = canResume, role = Role.Button, onClick = onResumeAll)
+                        .padding(horizontal = N4TokensGen.SpaceS2, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        tint = if (canResume) n4.textOnPrimary else n4.textMuted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.files_queue_resume_all),
+                        color = if (canResume) n4.textOnPrimary else n4.textMuted,
+                        fontSize = N4TokensGen.TextXs,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
             if (hasTerminal) {
                 val pillShape = RoundedCornerShape(N4TokensGen.RadiusSm)
                 Text(
@@ -164,7 +196,12 @@ internal fun N4FileTransferQueueBar(
                     verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
                 ) {
                     items(transfers, key = { it.id }) { task ->
-                        N4TransferTaskRow(task = task, onCancel = { onCancelTransfer(task.id) })
+                        N4TransferTaskRow(
+                            task = task,
+                            canResume = canResume,
+                            onCancel = { onCancelTransfer(task.id) },
+                            onResume = { onResumeTransfer(task.id) },
+                        )
                     }
                 }
             }
@@ -175,7 +212,9 @@ internal fun N4FileTransferQueueBar(
 @Composable
 private fun N4TransferTaskRow(
     task: TransferTask,
+    canResume: Boolean,
     onCancel: () -> Unit,
+    onResume: () -> Unit,
 ) {
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
@@ -222,6 +261,32 @@ private fun N4TransferTaskRow(
                 backgroundColor = statusBg,
                 dot = false,
             )
+            if (task.canResume && canResume) {
+                val btnShape = RoundedCornerShape(N4TokensGen.RadiusSm)
+                Row(
+                    modifier = Modifier
+                        .clip(btnShape)
+                        .background(n4.thumbStart, btnShape)
+                        .border(1.dp, n4.focusRing, btnShape)
+                        .clickable(role = Role.Button, onClick = onResume)
+                        .padding(horizontal = N4TokensGen.SpaceS2, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        tint = n4.focusRing,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.files_queue_resume),
+                        color = n4.focusRing,
+                        fontSize = N4TokensGen.TextXs,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
             if (task.isActiveOrQueued) {
                 Icon(
                     imageVector = Icons.Outlined.Close,

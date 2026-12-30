@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -89,12 +90,16 @@ internal fun classicLocalizedRootLabel(root: FsRoot): String = when (root.id) {
 internal fun ClassicFileTransferQueueBar(
     transfers: List<TransferTask>,
     expanded: Boolean,
+    canResume: Boolean = true,
     onToggleExpanded: () -> Unit,
     onCancelTransfer: (String) -> Unit,
+    onResumeTransfer: (String) -> Unit = {},
+    onResumeAll: () -> Unit = {},
     onClearCompleted: () -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
     val activeCount = transfers.count { it.isActiveOrQueued }
+    val resumableCount = transfers.count { it.canResume }
     val hasTerminal = transfers.any { it.isTerminal }
 
     Column(
@@ -126,16 +131,42 @@ internal fun ClassicFileTransferQueueBar(
             val summary = when {
                 transfers.isEmpty() -> stringResource(R.string.files_queue_empty)
                 activeCount > 0 -> stringResource(R.string.files_queue_summary_active, activeCount, transfers.size)
+                resumableCount > 0 -> stringResource(R.string.files_queue_summary_paused, resumableCount, transfers.size)
                 else -> stringResource(R.string.files_queue_summary_done, transfers.size)
             }
             Text(
                 text = summary,
-                color = if (activeCount > 0) p.accent else p.textMuted,
+                color = if (activeCount > 0 || resumableCount > 0) p.accent else p.textMuted,
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (resumableCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (canResume) p.accent else p.surfaceAlt)
+                        .border(1.dp, if (canResume) p.accentBorder else p.border, CircleShape)
+                        .clickable(enabled = canResume, role = Role.Button, onClick = onResumeAll)
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        tint = if (canResume) p.accentText else p.textMuted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.files_queue_resume_all),
+                        color = if (canResume) p.accentText else p.textMuted,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
             if (hasTerminal) {
                 Text(
                     text = stringResource(R.string.files_queue_clear_done),
@@ -188,7 +219,12 @@ internal fun ClassicFileTransferQueueBar(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(transfers, key = { it.id }) { task ->
-                        ClassicTransferTaskRow(task = task, onCancel = { onCancelTransfer(task.id) })
+                        ClassicTransferTaskRow(
+                            task = task,
+                            canResume = canResume,
+                            onCancel = { onCancelTransfer(task.id) },
+                            onResume = { onResumeTransfer(task.id) },
+                        )
                     }
                 }
             }
@@ -199,7 +235,9 @@ internal fun ClassicFileTransferQueueBar(
 @Composable
 private fun ClassicTransferTaskRow(
     task: TransferTask,
+    canResume: Boolean,
     onCancel: () -> Unit,
+    onResume: () -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
     val shape = RoundedCornerShape(12.dp)
@@ -241,6 +279,31 @@ private fun ClassicTransferTaskRow(
                 modifier = Modifier.weight(1f),
             )
             DesignStatusPill(text = stringResource(statusRes), tint = statusColor)
+            if (task.canResume && canResume) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(p.accentSoft)
+                        .border(1.dp, p.accentBorder, CircleShape)
+                        .clickable(role = Role.Button, onClick = onResume)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        tint = p.accent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.files_queue_resume),
+                        color = p.accent,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
             if (task.isActiveOrQueued) {
                 Icon(
                     imageVector = Icons.Outlined.Close,

@@ -31,6 +31,7 @@ import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.model.Wire
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
@@ -1008,6 +1009,556 @@ class FileManagerControllerTest {
 
             controller.renameLocal(dotDotForm, "bad")
             waitUntil { controller.state.value.bannerMessage == "LOC:CANNOT_RENAME_PROTECTED:" }
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun resumableWireModelsRoundTripAndOmitemptySafe() {
+        val hello = FsMessage(
+            type = FileTransferWire.FS_MSG_HELLO,
+            ok = true,
+            capabilities = listOf(
+                FileTransferWire.FS_CAP_RESUME_V1,
+                FileTransferWire.FS_CAP_STREAMING_SHA256,
+                FileTransferWire.FS_CAP_LARGE_FILES,
+            ),
+        )
+        val decHello = FsMessage.decode(hello.encode())
+        assertEquals(hello.capabilities, decHello.capabilities)
+
+        val legacyHello = FsMessage.decode("""{"type":"hello","ok":true}""".toByteArray(Charsets.UTF_8))
+        assertNull(legacyHello.capabilities)
+
+        val query = FsMessage(
+            type = FileTransferWire.FS_MSG_RESUME_QUERY,
+            requestId = "rq-1",
+            transferId = "tx-1",
+            name = "archive.iso",
+            relPath = "iso/archive.iso",
+            destDir = "/tmp/dest",
+            fileSize = 5L * 1024L * 1024L * 1024L,
+            fingerprint = "dp-fp-v1:0123456789abcdef",
+            resumeKey = "abcdef0123456789abcdef0123456789",
+        )
+        val decQuery = FsMessage.decode(query.encode())
+        assertEquals(query.fileSize, decQuery.fileSize)
+        assertEquals(query.fingerprint, decQuery.fingerprint)
+        assertEquals(query.resumeKey, decQuery.resumeKey)
+        assertEquals(query.destDir, decQuery.destDir)
+        assertEquals(query.relPath, decQuery.relPath)
+
+        val ack = FsMessage(
+            type = FileTransferWire.FS_MSG_RESUME_ACK,
+            requestId = "rq-1",
+            ok = true,
+            resumeKey = query.resumeKey,
+            resumeOffset = 4L * 1024L * 1024L,
+            tailSha256 = "b".repeat(64),
+        )
+        val decAck = FsMessage.decode(ack.encode())
+        assertEquals(ack.resumeOffset, decAck.resumeOffset)
+        assertEquals(ack.tailSha256, decAck.tailSha256)
+
+        val mFrame = FileTransferCodec.encodeManifest(
+            FileManifest(
+                id = "c".repeat(32),
+                name = "video.mkv",
+                size = 4L * 1024L * 1024L * 1024L,
+                offset = 8L * 1024L * 1024L,
+                resumeKey = query.resumeKey,
+                fingerprint = query.fingerprint,
+            ),
+        )
+        val decM = FileTransferCodec.decode(mFrame) as DecodedFileFrame.Manifest
+        assertEquals("", decM.manifest.sha256)
+        assertEquals(8L * 1024L * 1024L, decM.manifest.resolvedOffset)
+        assertEquals(query.resumeKey, decM.manifest.resumeKey)
+        assertEquals(query.fingerprint, decM.manifest.fingerprint)
+
+        // Go omitempty manifest without sha256 or offset decodes safely
+        val minimalManifestFrame = byteArrayOf(FileTransferWire.FRAME_MANIFEST) +
+            """{"id":"${"c".repeat(32)}","name":"a.bin","size":1024}""".toByteArray(Charsets.UTF_8)
+        val decMinM = FileTransferCodec.decode(minimalManifestFrame) as DecodedFileFrame.Manifest
+        assertEquals("", decMinM.manifest.sha256)
+        assertEquals(0L, decMinM.manifest.resolvedOffset)
+
+        val cFrame = FileTransferCodec.encodeComplete(
+            FileComplete(id = "c".repeat(32), sha256 = "1".repeat(64), rangeSha256 = "2".repeat(64)),
+        )
+        val decC = FileTransferCodec.decode(cFrame) as DecodedFileFrame.Complete
+        assertEquals("1".repeat(64), decC.complete.sha256)
+        assertEquals("2".repeat(64), decC.complete.rangeSha256)
+
+        val legacyCFrame = byteArrayOf(FileTransferWire.FRAME_COMPLETE) +
+            """{"id":"${"d".repeat(32)}"}""".toByteArray(Charsets.UTF_8)
+        val decLegacyC = FileTransferCodec.decode(legacyCFrame) as DecodedFileFrame.Complete
+        assertNull(decLegacyC.complete.sha256)
+        assertNull(decLegacyC.complete.rangeSha256)
+    }
+
+    @Test
+    fun resumableReceiverLargeFileDiskSpaceAndDisconnectResumeRoundTrip() {
+        val dstDir = tempFolder.newFolder("rx_resume")
+        val srcFile = File(tempFolder.newFolder("rx_src"), "archive.bin").apply {
+            val data = ByteArray(256 * 1024) { idx -> ((idx * 31 + (idx shr 8) * 17) and 0xff).toByte() }
+            writeBytes(data)
+        }
+        val payload = srcFile.readBytes()
+        val fp = FileTransferResume.fastFingerprint(srcFile)
+
+        // 1. >2 GiB manifest accepted when free space is sufficient, rejected when low.
+        val space = AtomicLong(20L * 1024L * 1024L * 1024L)
+        val capRx = FileTransferReceiver(baseDir = dstDir, freeSpaceProvider = { space.get() })
+        try {
+            val big3GiB = 3L * 1024L * 1024L * 1024L
+            val m1 = FileTransferCodec.encodeManifest(
+                FileManifest(id = "1".repeat(32), name = "m1.mkv", size = big3GiB, fingerprint = fp),
+            )
+            assertTrue(capRx.handle(m1).isSuccess)
+            space.set(64L * 1024L * 1024L)
+            val m2 = FileTransferCodec.encodeManifest(
+                FileManifest(id = "2".repeat(32), name = "m2.mkv", size = 1024L, fingerprint = fp),
+            )
+            val lowErr = capRx.handle(m2).exceptionOrNull() as? FileReceiveException
+            assertEquals(FileManagerErrorCode.INSUFFICIENT_DISK_SPACE, lowErr?.code)
+        } finally {
+            capRx.cancelAllActive()
+        }
+
+        // 2. Partial resumable receive -> flushPreserveResumable() -> probeResume -> resume with rangeSha256.
+        val probe0 = FileTransferResume.probeResume(dstDir, "sub/archive.bin", "archive.bin", payload.size.toLong(), fp).getOrThrow()
+        assertEquals(0L, probe0.resumeOffset)
+
+        val rx1 = FileTransferReceiver(baseDir = dstDir)
+        val id1 = "a".repeat(32)
+        assertTrue(
+            rx1.handle(
+                FileTransferCodec.encodeManifest(
+                    FileManifest(
+                        id = id1,
+                        name = "archive.bin",
+                        size = payload.size.toLong(),
+                        relPath = "sub/archive.bin",
+                        resumeKey = probe0.resumeKey,
+                        fingerprint = fp,
+                    ),
+                ),
+            ).isSuccess,
+        )
+        val cut = 120 * 1024
+        assertTrue(rx1.handle(FileTransferCodec.encodeChunk(id1, 0L, payload.copyOfRange(0, 60 * 1024))).isSuccess)
+        assertTrue(rx1.handle(FileTransferCodec.encodeChunk(id1, 60L * 1024L, payload.copyOfRange(60 * 1024, cut))).isSuccess)
+        rx1.flushPreserveResumable()
+
+        val probe1 = FileTransferResume.probeResume(dstDir, "sub/archive.bin", "archive.bin", payload.size.toLong(), fp).getOrThrow()
+        assertEquals(probe0.resumeKey, probe1.resumeKey)
+        assertEquals(cut.toLong(), probe1.resumeOffset)
+        assertEquals(FileTransferResume.tailSha256(srcFile, cut.toLong()), probe1.tailSha256)
+
+        val rx2 = FileTransferReceiver(baseDir = dstDir)
+        val id2 = "b".repeat(32)
+        val startEv = rx2.handle(
+            FileTransferCodec.encodeManifest(
+                FileManifest(
+                    id = id2,
+                    name = "archive.bin",
+                    size = payload.size.toLong(),
+                    relPath = "sub/archive.bin",
+                    offset = probe1.resumeOffset,
+                    resumeKey = probe1.resumeKey,
+                    fingerprint = fp,
+                ),
+            ),
+        ).getOrThrow()
+        assertEquals(cut.toLong(), startEv?.received)
+
+        val remainder = payload.copyOfRange(cut, payload.size)
+        var off = cut
+        while (off < payload.size) {
+            val end = minOf(off + FileTransferWire.CHUNK_SIZE, payload.size)
+            assertTrue(rx2.handle(FileTransferCodec.encodeChunk(id2, off.toLong(), payload.copyOfRange(off, end))).isSuccess)
+            off = end
+        }
+        val compEv = rx2.handle(
+            FileTransferCodec.encodeComplete(FileComplete(id = id2, rangeSha256 = sha256Hex(remainder))),
+        ).getOrThrow()
+        assertEquals("complete", compEv?.type)
+        assertTrue(File(compEv!!.path).readBytes().contentEquals(payload))
+    }
+
+    @Test
+    fun controllerResumeQuerySecurityBoundaryAndResumeAllWork() = runBlocking {
+        val approvedDir = tempFolder.newFolder("ctrl_approved")
+        val evilDir = tempFolder.newFolder("ctrl_evil")
+        val srcFile = File(approvedDir, "movie.bin").apply {
+            writeBytes(ByteArray(150 * 1024) { idx -> (idx and 0xff).toByte() })
+        }
+        val fp = FileTransferResume.fastFingerprint(srcFile)
+        val filesOpen = AtomicBoolean(true)
+        val sentFs = CopyOnWriteArrayList<FsMessage>()
+        val controller = FileManagerController(
+            localFs = JvmLocalFsProvider(downloadDir = approvedDir),
+            isClosed = { false },
+            isFsOpen = { true },
+            isFilesOpen = { filesOpen.get() },
+            sendFsRaw = { bytes -> sentFs.add(FsMessage.decode(bytes)); true },
+            sendFilesBinary = { filesOpen.get() },
+            filesBufferedAmount = { 0L },
+            ioDispatcher = Dispatchers.IO,
+            syncIncomingForTest = true,
+        )
+        try {
+            controller.onFsChannelOpen()
+            controller.onFilesChannelOpen()
+            controller.handleFsRawMessage(
+                FsMessage(
+                    type = FileTransferWire.FS_MSG_HELLO,
+                    ok = true,
+                    platform = "windows",
+                    separator = "\\",
+                    homeDir = "C:\\Users\\Dev",
+                    downloadDir = "C:\\Users\\Dev\\Downloads",
+                    capabilities = FileTransferWire.DEFAULT_FS_CAPABILITIES,
+                ).encode(),
+            )
+            controller.handleFsRawMessage(
+                FsMessage(
+                    type = FileTransferWire.FS_MSG_LIST,
+                    path = "C:\\Users\\Dev",
+                    ok = true,
+                    entries = listOf(FsEntry(name = "remote.bin", path = "C:\\Users\\Dev\\remote.bin", size = srcFile.length())),
+                ).encode(),
+            )
+
+            // Unauthorized resume_query rejected.
+            controller.handleFsRawMessage(
+                FsMessage(
+                    type = FileTransferWire.FS_MSG_RESUME_QUERY,
+                    requestId = "rq-unauth",
+                    transferId = "forged-tid",
+                    name = "movie.bin",
+                    destDir = evilDir.absolutePath,
+                    fileSize = srcFile.length(),
+                    fingerprint = fp,
+                ).encode(),
+            )
+            val unauthAck = sentFs.last { it.type == FileTransferWire.FS_MSG_RESUME_ACK }
+            assertFalse(unauthAck.isOk)
+
+            // Start a download, then drop channel -> task becomes FAILED + resumable.
+            controller.toggleRemoteSelect("C:\\Users\\Dev\\remote.bin")
+            controller.downloadSelectedRemoteToLocal()
+            val dlId = sentFs.last { it.type == FileTransferWire.FS_MSG_DOWNLOAD }.transferId!!
+            filesOpen.set(false)
+            controller.onFilesChannelClosed()
+            assertEquals(1, controller.state.value.resumableTransferCount)
+            assertTrue(controller.state.value.transfers.first { it.id == dlId }.canResume)
+
+            // Reconnect -> resumeAllTransfers() re-issues download cleanly and is idempotent.
+            filesOpen.set(true)
+            controller.onFilesChannelOpen()
+            assertEquals(1, controller.resumeAllTransfers())
+            assertEquals(0, controller.resumeAllTransfers())
+            assertEquals(TransferStatus.ACTIVE, controller.state.value.transfers.first { it.id == dlId }.status)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun externalSeekableContentSourceResumesFromOffsetAndTransientProbeErrorDoesNotTruncate() = runBlocking {
+        val dlDir = tempFolder.newFolder("ext_seek_dl")
+        val backingFile = File(tempFolder.newFolder("ext_seek_src"), "photo.heic").apply {
+            writeBytes(ByteArray(180 * 1024) { idx -> ((idx * 17 + (idx shr 8) * 13) and 0xff).toByte() })
+        }
+        val payload = backingFile.readBytes()
+        val expectedFp = FileTransferResume.fastFingerprint(backingFile)
+        val resumeOffset = 120L * 1024L
+        val expectedTail = FileTransferResume.tailSha256(backingFile, resumeOffset)
+        val resumeKey = "abcdef0123456789abcdef0123456789"
+
+        val sentFs = CopyOnWriteArrayList<FsMessage>()
+        val sentFrames = CopyOnWriteArrayList<ByteArray>()
+        val probeMode = AtomicReference("transient_error")
+        lateinit var controller: FileManagerController
+        controller = FileManagerController(
+            localFs = JvmLocalFsProvider(downloadDir = dlDir),
+            isClosed = { false },
+            isFsOpen = { true },
+            isFilesOpen = { true },
+            sendFsRaw = { bytes ->
+                val msg = FsMessage.decode(bytes)
+                sentFs.add(msg)
+                if (msg.type == FileTransferWire.FS_MSG_RESUME_QUERY) {
+                    val ack = when (probeMode.get()) {
+                        "transient_error" -> FsMessage(
+                            type = FileTransferWire.FS_MSG_RESUME_ACK,
+                            requestId = msg.requestId,
+                            transferId = msg.transferId,
+                            ok = false,
+                            error = "too many concurrent file requests",
+                            errorCode = "too_many_requests",
+                        )
+                        else -> FsMessage(
+                            type = FileTransferWire.FS_MSG_RESUME_ACK,
+                            requestId = msg.requestId,
+                            transferId = msg.transferId,
+                            ok = true,
+                            resumeKey = resumeKey,
+                            resumeOffset = resumeOffset,
+                            tailSha256 = expectedTail,
+                        )
+                    }
+                    controller.handleFsRawMessage(ack.encode())
+                }
+                true
+            },
+            sendFilesBinary = { frame -> sentFrames.add(frame); true },
+            filesBufferedAmount = { 0L },
+            ioDispatcher = Dispatchers.IO,
+            syncIncomingForTest = true,
+        )
+        try {
+            controller.onFsChannelOpen()
+            controller.onFilesChannelOpen()
+            controller.handleFsRawMessage(
+                FsMessage(
+                    type = FileTransferWire.FS_MSG_HELLO,
+                    ok = true,
+                    platform = "linux",
+                    separator = "/",
+                    homeDir = "/remote",
+                    capabilities = FileTransferWire.DEFAULT_FS_CAPABILITIES,
+                ).encode(),
+            )
+            controller.handleFsRawMessage(
+                FsMessage(type = FileTransferWire.FS_MSG_LIST, path = "/remote", ok = true, entries = emptyList()).encode(),
+            )
+
+            val contentSource = ExternalUploadSource(
+                name = "photo.heic",
+                size = payload.size.toLong(),
+                openStream = { ByteArrayInputStream(payload) },
+                openSeekableChannel = {
+                    val raf = RandomAccessFile(backingFile, "r")
+                    CloseableFileChannel(raf.channel) { runCatching { raf.close() } }
+                },
+            )
+
+            // 1. Transient too_many_requests ack must fail recoverably without sending an Offset=0 Manifest (O_TRUNC).
+            controller.uploadExternalFiles(listOf(contentSource))
+            waitUntil { controller.state.value.transfers.firstOrNull()?.status == TransferStatus.FAILED }
+            val failedTask = controller.state.value.transfers.first()
+            assertTrue("transient probe failure must remain resumable", failedTask.canResume)
+            assertTrue("must not send Manifest at offset 0 on transient probe failure", sentFrames.isEmpty())
+            val rq = sentFs.last { it.type == FileTransferWire.FS_MSG_RESUME_QUERY }
+            assertEquals(expectedFp, rq.fingerprint)
+
+            // 2. Resume after transient error -> resumes at 120 KiB and sends range_sha256 for remaining 60 KiB.
+            probeMode.set("resume_ok")
+            assertTrue(controller.resumeTransfer(failedTask.id))
+            waitUntil { controller.state.value.transfers.firstOrNull()?.status == TransferStatus.COMPLETED }
+
+            val decoded = sentFrames.map { FileTransferCodec.decode(it) }
+            val manifest = decoded.filterIsInstance<DecodedFileFrame.Manifest>().single().manifest
+            assertEquals(resumeOffset, manifest.resolvedOffset)
+            assertEquals(resumeKey, manifest.resumeKey)
+            assertEquals(expectedFp, manifest.fingerprint)
+            val firstChunk = decoded.filterIsInstance<DecodedFileFrame.Chunk>().first()
+            assertEquals(resumeOffset, firstChunk.offset)
+            val complete = decoded.filterIsInstance<DecodedFileFrame.Complete>().single().complete
+            assertNull(complete.sha256)
+            assertEquals(sha256Hex(payload.copyOfRange(resumeOffset.toInt(), payload.size)), complete.rangeSha256)
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
+    fun receiverZeroFreeSpaceActiveKeyConflictDanglingSymlinkAndMultiFileDownloadResume() = runBlocking {
+        val dstDir = tempFolder.newFolder("rx_hardening")
+        val payload = ByteArray(128 * 1024) { idx -> (idx and 0xff).toByte() }
+        val srcFile = File(tempFolder.newFolder("rx_hardening_src"), "clip.bin").apply { writeBytes(payload) }
+        val fp = FileTransferResume.fastFingerprint(srcFile)
+
+        // 1. Free space == 0L must reject with INSUFFICIENT_DISK_SPACE (never bypass as Long.MAX_VALUE).
+        val zeroSpaceRx = FileTransferReceiver(baseDir = dstDir, freeSpaceProvider = { 0L })
+        val zeroErr = zeroSpaceRx.handle(
+            FileTransferCodec.encodeManifest(
+                FileManifest(id = "1".repeat(32), name = "clip.bin", size = 1024L, fingerprint = fp),
+            ),
+        ).exceptionOrNull() as? FileReceiveException
+        assertEquals(FileManagerErrorCode.INSUFFICIENT_DISK_SPACE, zeroErr?.code)
+
+        // 2. Synchronized receiver.probeResume rejects active resume key with RESUME_CONFLICT.
+        val rx = FileTransferReceiver(baseDir = dstDir)
+        try {
+            val probe0 = rx.probeResume(dstDir, "nested/clip.bin", "clip.bin", payload.size.toLong(), fp).getOrThrow()
+            assertTrue(
+                rx.handle(
+                    FileTransferCodec.encodeManifest(
+                        FileManifest(
+                            id = "2".repeat(32),
+                            name = "clip.bin",
+                            size = payload.size.toLong(),
+                            relPath = "nested/clip.bin",
+                            resumeKey = probe0.resumeKey,
+                            fingerprint = fp,
+                        ),
+                    ),
+                ).isSuccess,
+            )
+            val conflictErr = rx.probeResume(dstDir, "nested/clip.bin", "clip.bin", payload.size.toLong(), fp)
+                .exceptionOrNull() as? FileManagerException
+            assertEquals(FileManagerErrorCode.RESUME_CONFLICT, conflictErr?.code)
+
+            // Recursive sweep cleans expired nested partials while keeping active ones intact.
+            val nestedDir = File(dstDir, "nested")
+            val staleKey = "9".repeat(32)
+            val stalePart = FileTransferResume.partFile(nestedDir, staleKey).apply {
+                writeBytes(byteArrayOf(1, 2, 3))
+                setLastModified(1_000L)
+            }
+            val staleMeta = FileTransferResume.metaFile(nestedDir, staleKey)
+            FileTransferResume.writeMetaAtomic(
+                staleMeta,
+                ResumeMeta(
+                    resumeKey = staleKey,
+                    name = "old.bin",
+                    size = 100L,
+                    fingerprint = fp,
+                    received = 3L,
+                    updatedAt = 1L,
+                ),
+            )
+            staleMeta.setLastModified(1_000L)
+            val swept = rx.sweepStaleResumes(dstDir)
+            assertEquals(1, swept)
+            assertFalse(stalePart.exists())
+            assertTrue(FileTransferResume.partFile(nestedDir, probe0.resumeKey).exists())
+        } finally {
+            rx.cancelAllActive()
+        }
+
+        // 3. Dangling symlink on .part must be rejected even though File.exists() returns false.
+        if (File.separatorChar == '/') {
+            val linkKey = "7".repeat(32)
+            val partLink = FileTransferResume.partFile(dstDir, linkKey)
+            val created = runCatching {
+                Files.createSymbolicLink(partLink.toPath(), File(dstDir, "does-not-exist-target").toPath())
+                true
+            }.getOrDefault(false)
+            if (created) {
+                assertFalse("dangling symlink has exists() == false", partLink.exists())
+                assertTrue("isSymlink detects dangling symlink", FileTransferResume.isSymlink(partLink))
+                val symRx = FileTransferReceiver(baseDir = dstDir)
+                val symErr = symRx.handle(
+                    FileTransferCodec.encodeManifest(
+                        FileManifest(
+                            id = "3".repeat(32),
+                            name = "sym.bin",
+                            size = 100L,
+                            resumeKey = linkKey,
+                        ),
+                    ),
+                ).exceptionOrNull() as? FileReceiveException
+                assertEquals(FileManagerErrorCode.INVALID_PATH, symErr?.code)
+            }
+        }
+
+        // 4. Multi-file download resume sends skip_rel_paths and avoids double-counting out-of-order download_ack.
+        val sentFs = CopyOnWriteArrayList<FsMessage>()
+        val filesOpen = AtomicBoolean(true)
+        val controller = FileManagerController(
+            localFs = JvmLocalFsProvider(downloadDir = dstDir),
+            isClosed = { false },
+            isFsOpen = { true },
+            isFilesOpen = { filesOpen.get() },
+            sendFsRaw = { bytes -> sentFs.add(FsMessage.decode(bytes)); true },
+            sendFilesBinary = { true },
+            filesBufferedAmount = { 0L },
+            ioDispatcher = Dispatchers.IO,
+            syncIncomingForTest = true,
+        )
+        try {
+            controller.onFsChannelOpen()
+            controller.onFilesChannelOpen()
+            controller.handleFsRawMessage(
+                FsMessage(
+                    type = FileTransferWire.FS_MSG_LIST,
+                    path = "/remote",
+                    ok = true,
+                    entries = listOf(FsEntry(name = "bundle", path = "/remote/bundle", isDir = true)),
+                ).encode(),
+            )
+            controller.toggleRemoteSelect("/remote/bundle")
+            controller.downloadSelectedRemoteToLocal()
+            val dlId = sentFs.last { it.type == FileTransferWire.FS_MSG_DOWNLOAD }.transferId!!
+
+            // File 1 completes, then channel disconnects.
+            val f1Data = "file-one-bytes".toByteArray(Charsets.UTF_8)
+            val f1Id = "4".repeat(32)
+            controller.handleFilesBinaryFrame(
+                FileTransferCodec.encodeManifest(
+                    FileManifest(
+                        id = f1Id,
+                        name = "one.bin",
+                        size = f1Data.size.toLong(),
+                        sha256 = sha256Hex(f1Data),
+                        relPath = "bundle/one.bin",
+                        transferId = dlId,
+                    ),
+                ),
+            )
+            controller.handleFilesBinaryFrame(FileTransferCodec.encodeChunk(f1Id, 0L, f1Data))
+            controller.handleFilesBinaryFrame(FileTransferCodec.encodeComplete(FileComplete(id = f1Id)))
+
+            filesOpen.set(false)
+            controller.onFilesChannelClosed()
+            assertTrue(controller.state.value.transfers.first { it.id == dlId }.canResume)
+
+            // Reconnect and resume -> FS_MSG_DOWNLOAD includes skip_rel_paths=["bundle/one.bin"].
+            filesOpen.set(true)
+            controller.onFilesChannelOpen()
+            assertTrue(controller.resumeTransfer(dlId))
+            val resumedReq = sentFs.last { it.type == FileTransferWire.FS_MSG_DOWNLOAD }
+            assertEquals(listOf("bundle/one.bin"), resumedReq.skipRelPaths)
+
+            // File 2 completes on DataChannelFiles BEFORE resumed download_ack arrives on DataChannelFS!
+            val f2Data = "file-two-bytes-longer".toByteArray(Charsets.UTF_8)
+            val f2Id = "5".repeat(32)
+            controller.handleFilesBinaryFrame(
+                FileTransferCodec.encodeManifest(
+                    FileManifest(
+                        id = f2Id,
+                        name = "two.bin",
+                        size = f2Data.size.toLong(),
+                        sha256 = sha256Hex(f2Data),
+                        relPath = "bundle/two.bin",
+                        transferId = dlId,
+                    ),
+                ),
+            )
+            controller.handleFilesBinaryFrame(FileTransferCodec.encodeChunk(f2Id, 0L, f2Data))
+            controller.handleFilesBinaryFrame(FileTransferCodec.encodeComplete(FileComplete(id = f2Id)))
+
+            // Late download_ack reporting the 1 remaining file must complete cleanly without double-counting.
+            controller.handleFsRawMessage(
+                FsMessage(
+                    type = FileTransferWire.FS_MSG_DOWNLOAD_ACK,
+                    transferId = dlId,
+                    ok = true,
+                    fileCount = 1,
+                    totalBytes = f2Data.size.toLong(),
+                ).encode(),
+            )
+            val doneTask = controller.state.value.transfers.first { it.id == dlId }
+            assertEquals(TransferStatus.COMPLETED, doneTask.status)
+            assertEquals(2, doneTask.fileCount)
+            assertEquals(2, doneTask.completedFiles)
+            assertEquals((f1Data.size + f2Data.size).toLong(), doneTask.totalBytes)
         } finally {
             controller.close()
         }

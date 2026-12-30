@@ -8,12 +8,24 @@ import top.syngnat.deskpeer.core.model.FileTransferPaths
 import top.syngnat.deskpeer.core.model.FileTransferWire
 import top.syngnat.deskpeer.core.model.FsEntry
 import top.syngnat.deskpeer.core.model.FsRoot
+import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.util.Locale
+
+class CloseableFileChannel(
+    val channel: FileChannel,
+    private val closeAction: () -> Unit,
+) : Closeable {
+    override fun close() {
+        runCatching { channel.close() }
+        runCatching { closeAction() }
+    }
+}
 
 data class LocalListResult(
     val resolvedPath: String,
@@ -29,12 +41,14 @@ data class LocalTransferItem(
     val isDir: Boolean = false,
     val localPath: String = "",
     val openStream: (() -> InputStream)? = null,
+    val openSeekableChannel: (() -> CloseableFileChannel?)? = null,
 )
 
 data class ExternalUploadSource(
     val name: String,
     val size: Long,
     val openStream: () -> InputStream,
+    val openSeekableChannel: (() -> CloseableFileChannel?)? = null,
 )
 
 interface LocalFsProvider {
@@ -116,7 +130,9 @@ open class JvmLocalFsProvider(
                 error = FileManagerErrorCode.PERMISSION_DENIED.defaultEnglishMessage(),
                 errorCode = FileManagerErrorCode.PERMISSION_DENIED,
             )
-        val entries = children.map { child ->
+        val entries = children
+            .filterNot { FileTransferResume.isTemporaryTransferArtifact(it.name) }
+            .map { child ->
             val isDir = child.isDirectory
             FsEntry(
                 name = child.name,
@@ -236,7 +252,7 @@ open class JvmLocalFsProvider(
                     continue
                 }
                 for (child in children) {
-                    if (isSymlink(child)) continue
+                    if (isSymlink(child) || FileTransferResume.isTemporaryTransferArtifact(child.name)) continue
                     val childRel = runCatching {
                         FileTransferPaths.safeRelPath("$relPrefix/${child.name}")
                     }.getOrNull() ?: continue
@@ -402,6 +418,7 @@ class AndroidLocalFsProvider(
 
         fun resolveExternalSources(context: Context, uris: List<Uri>): List<ExternalUploadSource> {
             val resolver = context.contentResolver
+            val usedLowerNames = mutableSetOf<String>()
             return uris.mapNotNull { uri ->
                 var displayName = ""
                 var size = -1L
@@ -415,15 +432,54 @@ class AndroidLocalFsProvider(
                         }
                     }
                 }
+                val resolvedSize = MediaPickerSupport.queryAssetSizeFallback(resolver, uri, size)
+                val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
                 val fallbackName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "file" } ?: "file"
-                val safeName = runCatching { FileTransferPaths.safeName(displayName.ifBlank { fallbackName }) }
-                    .getOrDefault("file_${System.currentTimeMillis()}")
+                val namedWithExt = MediaPickerSupport.ensureExtensionForMime(
+                    name = displayName.ifBlank { fallbackName },
+                    mimeType = mimeType,
+                )
+                val safeName = MediaPickerSupport.deduplicateBatchFileName(
+                    candidate = namedWithExt,
+                    usedLowerNames = usedLowerNames,
+                )
                 ExternalUploadSource(
                     name = safeName,
-                    size = size,
+                    size = resolvedSize,
                     openStream = {
                         resolver.openInputStream(uri)
                             ?: throw FileManagerException(FileManagerErrorCode.READ_FILE_FAILED, arg = safeName)
+                    },
+                    openSeekableChannel = {
+                        val pfd = runCatching { resolver.openFileDescriptor(uri, "r") }.getOrNull()
+                        if (pfd == null) {
+                            null
+                        } else {
+                            var fis: FileInputStream? = null
+                            try {
+                                val stream = FileInputStream(pfd.fileDescriptor)
+                                fis = stream
+                                val ch = stream.channel
+                                // Verify random-access seekability; pipe-backed or virtual providers fail
+                                // position(0) or report inconsistent size and fall back smoothly to openStream.
+                                ch.position(0L)
+                                val chSize = ch.size()
+                                if (chSize < 0L || (resolvedSize > 0L && chSize == 0L)) {
+                                    runCatching { stream.close() }
+                                    runCatching { pfd.close() }
+                                    null
+                                } else {
+                                    CloseableFileChannel(ch) {
+                                        runCatching { stream.close() }
+                                        runCatching { pfd.close() }
+                                    }
+                                }
+                            } catch (_: Throwable) {
+                                runCatching { fis?.close() }
+                                runCatching { pfd.close() }
+                                null
+                            }
+                        }
                     },
                 )
             }

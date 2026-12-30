@@ -4,9 +4,12 @@ import SwiftUI
 struct N4FileManagerQueueBar: View {
     @Environment(\.n4Palette) private var n4
     let queue: FileTransferQueueState
+    let canResume: Bool
     let onToggleExpanded: () -> Void
     let onClearCompleted: () -> Void
     let onCancelJob: (String) -> Void
+    let onResumeJob: (String) -> Void
+    let onResumeAll: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -58,6 +61,25 @@ struct N4FileManagerQueueBar: View {
 
             Spacer(minLength: 4)
 
+            if queue.hasResumableJobs {
+                let chipShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
+                Button(action: onResumeAll) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(L10n.t("继续全部"))
+                            .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                    }
+                    .foregroundStyle(canResume ? n4.stageAccentText : n4.stageMuted)
+                    .padding(.horizontal, N4TokensGen.spaceS2)
+                    .frame(minHeight: 28)
+                    .background(canResume ? n4.stageAccent : n4.stageRaised, in: chipShape)
+                    .overlay(chipShape.stroke(canResume ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canResume)
+            }
+
             if queue.hasClearableJobs {
                 let chipShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
                 Button(action: onClearCompleted) {
@@ -93,10 +115,12 @@ struct N4FileManagerQueueBar: View {
         let text: String = {
             if queue.jobs.isEmpty { return L10n.t("暂无任务") }
             if queue.activeCount > 0 { return L10n.f("进行中 %ld", queue.activeCount) }
+            if queue.resumableCount > 0 { return L10n.f("可续传 %ld", queue.resumableCount) }
             return L10n.f("共 %ld 项", queue.jobs.count)
         }()
-        let fg = queue.activeCount > 0 ? n4.stageAccent : n4.stageMuted
-        let bg = queue.activeCount > 0 ? n4.stageAccent.opacity(0.16) : n4.stageRaised
+        let highlight = queue.activeCount > 0 || queue.resumableCount > 0
+        let fg = highlight ? n4.stageAccent : n4.stageMuted
+        let bg = highlight ? n4.stageAccent.opacity(0.16) : n4.stageRaised
         return Text(text)
             .font(.system(size: N4TokensGen.textXs, weight: .semibold))
             .foregroundStyle(fg)
@@ -138,6 +162,27 @@ struct N4FileManagerQueueBar: View {
                 Spacer(minLength: 4)
 
                 jobStatusBadge(job)
+
+                if job.canResume && canResume {
+                    let chipShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
+                    Button {
+                        onResumeJob(job.id)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(L10n.t("恢复"))
+                                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                        }
+                        .foregroundStyle(n4.stageAccent)
+                        .padding(.horizontal, N4TokensGen.spaceS2)
+                        .frame(minHeight: 26)
+                        .background(n4.stageAccent.opacity(0.14), in: chipShape)
+                        .overlay(chipShape.stroke(n4.stageAccent.opacity(0.45), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("恢复"))
+                }
 
                 if job.isActive {
                     Button {

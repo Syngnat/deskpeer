@@ -1,4 +1,5 @@
 import DeskPeerCore
+import PhotosUI
 import SwiftUI
 
 struct ClassicFileManagerTopBar: View {
@@ -90,6 +91,7 @@ struct ClassicFileManagerPane: View {
     let onOpenDirectory: (FSEntry) -> Void
     let onPrimaryTransfer: () -> Void
     let onImportLocal: (() -> Void)?
+    var photoPickerItems: Binding<[PhotosPickerItem]>? = nil
     let onCreateFolder: () -> Void
     let onRenameSingle: (FSEntry) -> Void
     let onDeleteSelected: ([String]) -> Void
@@ -150,6 +152,17 @@ struct ClassicFileManagerPane: View {
                 HStack(spacing: 6) {
                     if side == .local {
                         toolBtn(title: L10n.t("上传 →"), icon: "arrow.up.circle.fill", accent: true, disabled: !transferEnabled, action: onPrimaryTransfer)
+                        if let photoPickerItems {
+                            PhotosPicker(
+                                selection: photoPickerItems,
+                                maxSelectionCount: PhotoLibraryFileImporter.maxSelectionCount,
+                                matching: .any(of: [.images, .videos])
+                            ) {
+                                toolLabel(title: L10n.t("相册"), icon: "photo.on.rectangle", disabled: !transferEnabled)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!transferEnabled)
+                        }
                         if let onImportLocal {
                             toolBtn(title: L10n.t("导入文件"), icon: "square.and.arrow.down", disabled: false, action: onImportLocal)
                         }
@@ -417,22 +430,26 @@ struct ClassicFileManagerPane: View {
         }
     }
 
-    private func toolBtn(title: String, icon: String, accent: Bool = false, danger: Bool = false, disabled: Bool, action: @escaping () -> Void) -> some View {
+    private func toolLabel(title: String, icon: String, accent: Bool = false, danger: Bool = false, disabled: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         let fg: Color = danger ? p.stageDanger : (accent ? p.stageAccentText : p.stageText)
         let bg: Color = danger ? p.stageDanger.opacity(0.16) : (accent ? p.stageAccent : p.stageRaised)
         let border: Color = danger ? p.stageDanger.opacity(0.45) : (accent ? p.stageAccent : p.stageBorder)
-        return Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 12, weight: .semibold))
-                Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-            }
-            .foregroundStyle(fg)
-            .padding(.horizontal, 8)
-            .frame(minHeight: 32)
-            .background(bg, in: shape)
-            .overlay(shape.stroke(border, lineWidth: 1))
-            .opacity(disabled ? 0.42 : 1.0)
+        return HStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 12, weight: .semibold))
+            Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+        }
+        .foregroundStyle(fg)
+        .padding(.horizontal, 8)
+        .frame(minHeight: 32)
+        .background(bg, in: shape)
+        .overlay(shape.stroke(border, lineWidth: 1))
+        .opacity(disabled ? 0.42 : 1.0)
+    }
+
+    private func toolBtn(title: String, icon: String, accent: Bool = false, danger: Bool = false, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            toolLabel(title: title, icon: icon, accent: accent, danger: danger, disabled: disabled)
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -442,9 +459,12 @@ struct ClassicFileManagerPane: View {
 struct ClassicFileManagerQueueBar: View {
     @Environment(\.deskPeerPalette) private var p
     let queue: FileTransferQueueState
+    let canResume: Bool
     let onToggleExpanded: () -> Void
     let onClearCompleted: () -> Void
     let onCancelJob: (String) -> Void
+    let onResumeJob: (String) -> Void
+    let onResumeAll: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -462,19 +482,40 @@ struct ClassicFileManagerQueueBar: View {
                         let summary: String = {
                             if queue.jobs.isEmpty { return L10n.t("暂无任务") }
                             if queue.activeCount > 0 { return L10n.f("进行中 %ld", queue.activeCount) }
+                            if queue.resumableCount > 0 { return L10n.f("可续传 %ld", queue.resumableCount) }
                             return L10n.f("共 %ld 项", queue.jobs.count)
                         }()
+                        let highlight = queue.activeCount > 0 || queue.resumableCount > 0
                         Text(summary)
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(queue.activeCount > 0 ? p.stageAccent : p.stageMuted)
+                            .foregroundStyle(highlight ? p.stageAccent : p.stageMuted)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(queue.activeCount > 0 ? p.stageAccent.opacity(0.16) : p.stageRaised, in: Capsule())
+                            .background(highlight ? p.stageAccent.opacity(0.16) : p.stageRaised, in: Capsule())
                     }
                 }
                 .buttonStyle(.plain)
 
                 Spacer(minLength: 4)
+
+                if queue.hasResumableJobs {
+                    let chip = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    Button(action: onResumeAll) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(L10n.t("继续全部"))
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(canResume ? p.stageAccentText : p.stageMuted)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 28)
+                        .background(canResume ? p.stageAccent : p.stageRaised, in: chip)
+                        .overlay(chip.stroke(canResume ? p.stageAccent : p.stageBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canResume)
+                }
 
                 if queue.hasClearableJobs {
                     let chip = RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -562,6 +603,24 @@ struct ClassicFileManagerQueueBar: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
+                if job.canResume && canResume {
+                    let chip = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    Button { onResumeJob(job.id) } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(L10n.t("恢复"))
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(p.stageAccent)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 26)
+                        .background(p.stageAccent.opacity(0.14), in: chip)
+                        .overlay(chip.stroke(p.stageAccent.opacity(0.45), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("恢复"))
+                }
                 if job.isActive {
                     Button { onCancelJob(job.id) } label: {
                         Image(systemName: "xmark.circle.fill")

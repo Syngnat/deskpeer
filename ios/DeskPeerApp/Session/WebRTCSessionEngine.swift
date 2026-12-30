@@ -107,6 +107,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private let api: ApiClient
     private let identity: GeneratedIdentity
     private let target: Device
+    var targetDeviceId: String { target.id }
     private let controllerName: String
     private let controllerEmail: String?
     private let pin: String?
@@ -154,9 +155,11 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     var fsHelloRequested: Bool = false
     var fsHelloReceived: Bool = false
     var fsHelloTimeoutWorkItem: DispatchWorkItem?
+    var fsRemoteCapabilities: [String] = []
     var fsInternalBatchMkdirIds: Set<String> = []
     var fsInternalBatchMkdirOrder: [String] = []
     var fileTransferCoordinator: FileTransferCoordinator?
+    var photoImportTasks: [UUID: Task<Void, Never>] = [:]
     var terminalOpenSent: Bool = false
     var terminalActiveRequestId: String = ""
     var terminalRequestedShellId: String = ""
@@ -596,9 +599,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     public func close() {
-        let (wasClosed, socket, pc, runningStats, devId, bgCoordinator, openAgentPtyChannel, openTerminalCloseSpec) = withStateLock { () -> (Bool, SignalSocket?, RTCPeerConnection?, Task<Void, Never>?, String, SessionBackgroundCoordinator?, RTCDataChannel?, (RTCDataChannel, String)?) in
+        let (wasClosed, socket, pc, runningStats, devId, bgCoordinator, openAgentPtyChannel, openTerminalCloseSpec, activePhotoImports) = withStateLock { () -> (Bool, SignalSocket?, RTCPeerConnection?, Task<Void, Never>?, String, SessionBackgroundCoordinator?, RTCDataChannel?, (RTCDataChannel, String)?, [Task<Void, Never>]) in
             if closed {
-                return (true, nil, nil, nil, "", nil, nil, nil)
+                return (true, nil, nil, nil, "", nil, nil, nil, [])
             }
             closed = true
             let coord = backgroundCoordinator
@@ -642,6 +645,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             fsHelloReceived = false
             fsHelloTimeoutWorkItem?.cancel()
             fsHelloTimeoutWorkItem = nil
+            fsRemoteCapabilities.removeAll()
             fsInternalBatchMkdirIds.removeAll()
             fsInternalBatchMkdirOrder.removeAll()
             fsPendingListRequestId = nil
@@ -667,11 +671,14 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             videoTransceivers.removeAll()
             pendingLocalIceCandidates.removeAll()
             pendingIceCandidates.removeAll()
-            return (false, s, p, runningStats, localDeviceId, coord, closingAgentCh, closingTermSpec)
+            let photoImports = Array(photoImportTasks.values)
+            photoImportTasks.removeAll()
+            return (false, s, p, runningStats, localDeviceId, coord, closingAgentCh, closingTermSpec, photoImports)
         }
         guard !wasClosed else { return }
 
         bgCoordinator?.stop()
+        activePhotoImports.forEach { $0.cancel() }
         fileTransferCoordinator?.close()
 
         runTask?.cancel()
@@ -3113,7 +3120,7 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
             case "error":
                 let text = RemoteSessionPolicy.localizedRemoteError(code: msg.code, message: msg.message)
                 if msg.code == Wire.errorCodeFileTransfer {
-                    self.fileTransferCoordinator?.handleRemoteTransferError(text)
+                    self.fileTransferCoordinator?.handleRemoteTransferError(text, rawMessage: msg.message)
                     var next = self.state
                     next.fileManagerState.bannerError = text
                     next.warning = text

@@ -12,6 +12,21 @@ public enum FSMessageType {
     public static let download = "download"
     public static let downloadAck = "download_ack"
     public static let cancelTransfer = "cancel_transfer"
+    public static let resumeQuery = "resume_query"
+    public static let resumeAck = "resume_ack"
+}
+
+public enum FSCapability {
+    public static let resumeV1 = "resume_v1"
+    public static let streamingSHA256 = "streaming_sha256"
+    public static let largeFiles = "large_files"
+    public static let defaults: [String] = [resumeV1, streamingSHA256, largeFiles]
+
+    public static func has(_ caps: [String]?, _ cap: String) -> Bool {
+        guard let caps, !caps.isEmpty else { return false }
+        let target = cap.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return caps.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target }
+    }
 }
 
 public struct FSRoot: Codable, Identifiable, Equatable, Sendable {
@@ -161,6 +176,15 @@ public struct FSMessage: Codable, Equatable, Sendable {
     public var fileCount: Int?
     public var totalBytes: Int64?
     public var emptyDirs: [String]?
+    public var capabilities: [String]?
+    public var resumeKey: String?
+    public var fingerprint: String?
+    public var fileSize: Int64?
+    public var destDir: String?
+    public var relPath: String?
+    public var resumeOffset: Int64?
+    public var tailSha256: String?
+    public var skipRelPaths: [String]?
 
     public var isOK: Bool { ok == true }
     public var resolvedChunkIdx: Int { chunkIdx ?? 0 }
@@ -168,6 +192,7 @@ public struct FSMessage: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case type, path, name, paths, ok, error, platform, separator, roots, parent, entries, entry
+        case capabilities, fingerprint
         case requestId = "request_id"
         case newPath = "new_path"
         case transferId = "transfer_id"
@@ -180,6 +205,13 @@ public struct FSMessage: Codable, Equatable, Sendable {
         case fileCount = "file_count"
         case totalBytes = "total_bytes"
         case emptyDirs = "empty_dirs"
+        case resumeKey = "resume_key"
+        case fileSize = "file_size"
+        case destDir = "dest_dir"
+        case relPath = "rel_path"
+        case resumeOffset = "resume_offset"
+        case tailSha256 = "tail_sha256"
+        case skipRelPaths = "skip_rel_paths"
     }
 
     public init(
@@ -206,7 +238,16 @@ public struct FSMessage: Codable, Equatable, Sendable {
         chunkCnt: Int? = nil,
         fileCount: Int? = nil,
         totalBytes: Int64? = nil,
-        emptyDirs: [String]? = nil
+        emptyDirs: [String]? = nil,
+        capabilities: [String]? = nil,
+        resumeKey: String? = nil,
+        fingerprint: String? = nil,
+        fileSize: Int64? = nil,
+        destDir: String? = nil,
+        relPath: String? = nil,
+        resumeOffset: Int64? = nil,
+        tailSha256: String? = nil,
+        skipRelPaths: [String]? = nil
     ) {
         self.type = type
         self.requestId = requestId
@@ -232,6 +273,15 @@ public struct FSMessage: Codable, Equatable, Sendable {
         self.fileCount = fileCount
         self.totalBytes = totalBytes
         self.emptyDirs = emptyDirs
+        self.capabilities = capabilities
+        self.resumeKey = resumeKey
+        self.fingerprint = fingerprint
+        self.fileSize = fileSize
+        self.destDir = destDir
+        self.relPath = relPath
+        self.resumeOffset = resumeOffset
+        self.tailSha256 = tailSha256
+        self.skipRelPaths = skipRelPaths
     }
 
     public init(from decoder: Decoder) throws {
@@ -260,6 +310,15 @@ public struct FSMessage: Codable, Equatable, Sendable {
         fileCount = try c.decodeIfPresent(Int.self, forKey: .fileCount)
         totalBytes = try c.decodeIfPresent(Int64.self, forKey: .totalBytes)
         emptyDirs = try c.decodeIfPresent([String].self, forKey: .emptyDirs)
+        capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities)
+        resumeKey = try c.decodeIfPresent(String.self, forKey: .resumeKey)
+        fingerprint = try c.decodeIfPresent(String.self, forKey: .fingerprint)
+        fileSize = try c.decodeIfPresent(Int64.self, forKey: .fileSize)
+        destDir = try c.decodeIfPresent(String.self, forKey: .destDir)
+        relPath = try c.decodeIfPresent(String.self, forKey: .relPath)
+        resumeOffset = try c.decodeIfPresent(Int64.self, forKey: .resumeOffset)
+        tailSha256 = try c.decodeIfPresent(String.self, forKey: .tailSha256)
+        skipRelPaths = try c.decodeIfPresent([String].self, forKey: .skipRelPaths)
     }
 }
 
@@ -337,22 +396,28 @@ public struct FileTransferManifest: Codable, Equatable, Sendable {
     public var destDir: String?
     public var relPath: String?
     public var transferId: String?
+    public var offset: Int64?
+    public var resumeKey: String?
+    public var fingerprint: String?
+
+    public var resolvedOffset: Int64 { offset ?? 0 }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, size, sha256, modified, purpose
+        case id, name, size, sha256, modified, purpose, offset, fingerprint
         case batchId = "batch_id"
         case batchIndex = "batch_index"
         case batchCount = "batch_count"
         case destDir = "dest_dir"
         case relPath = "rel_path"
         case transferId = "transfer_id"
+        case resumeKey = "resume_key"
     }
 
     public init(
         id: String,
         name: String,
         size: Int64,
-        sha256: String,
+        sha256: String = "",
         modified: String? = nil,
         purpose: String? = nil,
         batchId: String? = nil,
@@ -360,7 +425,10 @@ public struct FileTransferManifest: Codable, Equatable, Sendable {
         batchCount: Int? = nil,
         destDir: String? = nil,
         relPath: String? = nil,
-        transferId: String? = nil
+        transferId: String? = nil,
+        offset: Int64? = nil,
+        resumeKey: String? = nil,
+        fingerprint: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -374,6 +442,9 @@ public struct FileTransferManifest: Codable, Equatable, Sendable {
         self.destDir = destDir
         self.relPath = relPath
         self.transferId = transferId
+        self.offset = offset
+        self.resumeKey = resumeKey
+        self.fingerprint = fingerprint
     }
 
     public init(from decoder: Decoder) throws {
@@ -390,19 +461,33 @@ public struct FileTransferManifest: Codable, Equatable, Sendable {
         destDir = try c.decodeIfPresent(String.self, forKey: .destDir)
         relPath = try c.decodeIfPresent(String.self, forKey: .relPath)
         transferId = try c.decodeIfPresent(String.self, forKey: .transferId)
+        offset = try c.decodeIfPresent(Int64.self, forKey: .offset)
+        resumeKey = try c.decodeIfPresent(String.self, forKey: .resumeKey)
+        fingerprint = try c.decodeIfPresent(String.self, forKey: .fingerprint)
     }
 }
 
 public struct FileTransferComplete: Codable, Equatable, Sendable {
     public var id: String
+    public var sha256: String?
+    public var rangeSha256: String?
 
-    public init(id: String) {
+    enum CodingKeys: String, CodingKey {
+        case id, sha256
+        case rangeSha256 = "range_sha256"
+    }
+
+    public init(id: String, sha256: String? = nil, rangeSha256: String? = nil) {
         self.id = id
+        self.sha256 = sha256
+        self.rangeSha256 = rangeSha256
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        sha256 = try c.decodeIfPresent(String.self, forKey: .sha256)
+        rangeSha256 = try c.decodeIfPresent(String.self, forKey: .rangeSha256)
     }
 }
 
@@ -441,9 +526,17 @@ public enum FileTransferWireError: Error, Equatable, Sendable {
 public enum FileTransferWire {
     public static let chunkSize = 60 * 1024
     public static let maxBufferedBytes: UInt64 = 512 * 1024
-    public static let maxFileSize: Int64 = 2 * 1024 * 1024 * 1024
+    public static let legacyMaxFileSize: Int64 = 2 * 1024 * 1024 * 1024
+    public static let maxFileSize: Int64 = 64 * 1024 * 1024 * 1024
     public static let maxFolderTransferFiles = 2000
-    public static let maxFolderTransferBytes: Int64 = 8 * 1024 * 1024 * 1024
+    public static let legacyMaxFolderTransferBytes: Int64 = 8 * 1024 * 1024 * 1024
+    public static let maxFolderTransferBytes: Int64 = 256 * 1024 * 1024 * 1024
+    public static let resumeCheckpointBytes: Int64 = 4 * 1024 * 1024
+    public static let resumeTailVerifyBytes: Int64 = 64 * 1024
+    public static let resumeFreeSpaceHeadroom: Int64 = 128 * 1024 * 1024
+    public static let resumeTTLSeconds: Int64 = 72 * 3600
+    public static let resumeFingerprintPrefix = "dp-fp-v1:"
+    public static let cancelReasonDisconnect = "disconnect"
     public static let maxFSFrameBytes = 52 * 1024
     public static let purposeClipboard = "clipboard"
 
@@ -629,6 +722,32 @@ public enum FileTransferSafety {
         }
         return directory.appendingPathComponent("\(stem)-\(Wire.newId().prefix(8))\(ext.isEmpty ? "" : ".\(ext)")")
     }
+
+    public static func normalizedMediaImportName(
+        rawName: String,
+        fallbackPrefix: String = "media",
+        fallbackExtension: String = ""
+    ) -> String {
+        let cleanPrefix = safeName(fallbackPrefix) ?? "media"
+        let cleanExt = fallbackExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        let validExt = (!cleanExt.isEmpty && cleanExt.count <= 8 && cleanExt.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) })
+            ? cleanExt
+            : ""
+        let extSuffix = validExt.isEmpty ? "" : ".\(validExt)"
+
+        guard let cleaned = safeName(rawName) else {
+            return "\(cleanPrefix)-\(Wire.newId().prefix(8))\(extSuffix)"
+        }
+        if let dotIdx = cleaned.lastIndex(of: "."),
+           dotIdx > cleaned.startIndex,
+           cleaned.index(after: dotIdx) < cleaned.endIndex {
+            return cleaned
+        }
+        return "\(cleaned)\(extSuffix)"
+    }
 }
 
 // MARK: - Breadcrumbs & Formatting Helpers
@@ -807,6 +926,7 @@ public struct FileTransferJob: Identifiable, Equatable, Sendable {
     public var destSummary: String
     public var status: FileTransferStatus
     public var error: String?
+    public var resumable: Bool
     public var createdAt: Int64
 
     public init(
@@ -821,6 +941,7 @@ public struct FileTransferJob: Identifiable, Equatable, Sendable {
         destSummary: String = "",
         status: FileTransferStatus = .queued,
         error: String? = nil,
+        resumable: Bool = false,
         createdAt: Int64 = Wire.nowSeconds()
     ) {
         self.id = id
@@ -834,6 +955,7 @@ public struct FileTransferJob: Identifiable, Equatable, Sendable {
         self.destSummary = destSummary
         self.status = status
         self.error = error
+        self.resumable = resumable
         self.createdAt = createdAt
     }
 
@@ -843,6 +965,10 @@ public struct FileTransferJob: Identifiable, Equatable, Sendable {
 
     public var isActive: Bool {
         status == .queued || status == .running
+    }
+
+    public var canResume: Bool {
+        status == .failed && resumable
     }
 
     public var progress: Double {
@@ -880,6 +1006,14 @@ public struct FileTransferQueueState: Equatable, Sendable {
         jobs.contains(where: \.isTerminal)
     }
 
+    public var resumableCount: Int {
+        jobs.filter(\.canResume).count
+    }
+
+    public var hasResumableJobs: Bool {
+        jobs.contains(where: \.canResume)
+    }
+
     public mutating func enqueue(_ job: FileTransferJob) {
         jobs.insert(job, at: 0)
         if jobs.count > Self.maxRetainedJobs {
@@ -903,7 +1037,9 @@ public struct FileTransferQueueState: Equatable, Sendable {
         fileCount: Int,
         totalBytes: Int64,
         ok: Bool,
-        error: String?
+        error: String?,
+        baseCompletedFiles: Int = 0,
+        baseCompletedBytes: Int64 = 0
     ) {
         guard let idx = jobs.firstIndex(where: { $0.id == transferId }), !jobs[idx].isTerminal else { return }
         if !ok {
@@ -911,16 +1047,18 @@ public struct FileTransferQueueState: Equatable, Sendable {
             jobs[idx].error = FileManagerErrorText.localized(code: nil, fallback: error)
             return
         }
-        jobs[idx].fileCount = max(0, fileCount)
-        jobs[idx].totalBytes = max(0, totalBytes)
-        if fileCount == 0 {
+        let totalFiles = max(0, baseCompletedFiles) + max(0, fileCount)
+        let totalExpectedBytes = max(0, baseCompletedBytes) + max(0, totalBytes)
+        jobs[idx].fileCount = totalFiles
+        jobs[idx].totalBytes = max(jobs[idx].totalBytes, totalExpectedBytes)
+        if totalFiles == 0 {
             jobs[idx].status = .completed
             jobs[idx].completedFiles = 0
-            jobs[idx].transferredBytes = totalBytes
-        } else if jobs[idx].completedFiles >= fileCount {
+            jobs[idx].transferredBytes = totalExpectedBytes
+        } else if jobs[idx].completedFiles >= totalFiles {
             jobs[idx].status = .completed
-            if totalBytes > 0 {
-                jobs[idx].transferredBytes = totalBytes
+            if totalExpectedBytes > 0 {
+                jobs[idx].transferredBytes = max(jobs[idx].transferredBytes, totalExpectedBytes)
             }
         } else {
             jobs[idx].status = .running
@@ -968,22 +1106,35 @@ public struct FileTransferQueueState: Equatable, Sendable {
         }
     }
 
-    public mutating func markFailed(transferId: String, error: String) {
+    public mutating func markFailed(transferId: String, error: String, resumable: Bool = false) {
         guard let idx = jobs.firstIndex(where: { $0.id == transferId }), !jobs[idx].isTerminal else { return }
         jobs[idx].status = .failed
         jobs[idx].error = error
+        jobs[idx].resumable = resumable
     }
 
     public mutating func markCanceled(transferId: String) {
         guard let idx = jobs.firstIndex(where: { $0.id == transferId }), !jobs[idx].isTerminal else { return }
         jobs[idx].status = .canceled
+        jobs[idx].resumable = false
     }
 
-    public mutating func failAllActive(direction: FileTransferDirection? = nil, error: String) {
+    public mutating func markResuming(transferId: String) {
+        guard let idx = jobs.firstIndex(where: { $0.id == transferId }), jobs[idx].canResume else { return }
+        jobs[idx].status = .queued
+        jobs[idx].error = nil
+        jobs[idx].resumable = false
+        if jobs[idx].direction != .download {
+            jobs[idx].completedFiles = 0
+        }
+    }
+
+    public mutating func failAllActive(direction: FileTransferDirection? = nil, error: String, resumable: Bool = false) {
         for idx in jobs.indices where jobs[idx].isActive {
             if let direction, jobs[idx].direction != direction { continue }
             jobs[idx].status = .failed
             jobs[idx].error = error
+            jobs[idx].resumable = resumable
         }
     }
 
@@ -1093,6 +1244,8 @@ public enum FileManagerErrorText {
     public static var invalidRelPath: String { CoreL10n.t("检测到非法相对路径，已拒绝保存。") }
     public static var checksumMismatch: String { CoreL10n.t("文件校验失败（SHA-256 不匹配）。") }
     public static var fileIncomplete: String { CoreL10n.t("文件传输未完成。") }
+    public static var insufficientDiskSpace: String { CoreL10n.t("本地存储剩余空间不足，无法完成文件传输。") }
+    public static var resumeConflict: String { CoreL10n.t("该文件已有正在进行的传输任务。") }
     public static var protectedPath: String { CoreL10n.t("无法删除或重命名受保护的根目录。") }
     public static var fileAlreadyExists: String { CoreL10n.t("目标目录已存在同名文件或文件夹。") }
     public static var importedNoticeFormat: String { CoreL10n.t("已导入 %ld 个文件到本机目录") }
@@ -1123,6 +1276,18 @@ public enum FileManagerErrorText {
         }
         if lowerMsg.contains("protected path") || lowerMsg.contains("cannot rename this path") {
             return protectedPath
+        }
+        if lowerMsg.contains("insufficient disk space") {
+            return insufficientDiskSpace
+        }
+        if lowerMsg.contains("resume is already active") {
+            return resumeConflict
+        }
+        if lowerMsg.contains("exceeds 64 gib") {
+            return CoreL10n.t("单个文件大小不能超过 64 GiB。")
+        }
+        if lowerMsg.contains("exceeds 256 gib") {
+            return CoreL10n.t("单次批量传输总大小不能超过 256 GiB。")
         }
         if lowerMsg.contains("exceeds 2 gib") {
             return CoreL10n.t("单个文件大小不能超过 2 GiB。")
