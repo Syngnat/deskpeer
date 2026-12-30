@@ -100,6 +100,7 @@ type Actions struct {
 	Update      UpdateActions
 	MacInstall  MacInstallActions
 	PortForward PortForwardActions
+	LANShare    LANShareActions
 }
 
 func (a Actions) Translate(key string) string {
@@ -121,6 +122,7 @@ func (a Actions) Safe() Actions {
 	out.Update = out.Update.safe()
 	out.MacInstall = out.MacInstall.safe()
 	out.PortForward = out.PortForward.Safe()
+	out.LANShare = out.LANShare.Safe()
 	return out
 }
 

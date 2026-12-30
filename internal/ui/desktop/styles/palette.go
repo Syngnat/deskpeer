@@ -80,6 +80,12 @@ func BackdropColor(t Tokens) ui.Color {
 	return t.ColorStageBG.Alpha(0.42)
 }
 
+// QRColors returns high-contrast (bright background, dark module) colors for
+// scannable QR codes regardless of light/dark appearance or theme preset.
+func QRColors(_ Tokens) (bg, fg ui.Color) {
+	return ui.Hex("#FFFFFF"), ui.Hex("#141117")
+}
+
 func Resolve(dark, highContrast bool) Tokens {
 	if dark {
 		return darkTokens(highContrast)

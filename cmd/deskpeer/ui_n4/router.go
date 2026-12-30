@@ -9,6 +9,7 @@ import (
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/auth"
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/devices"
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/host"
+	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/lanshare"
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/portforward"
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/remotecode"
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/session"
@@ -74,6 +75,7 @@ func RenderMainWindow(c *ui.Context, st uibridge.AppState, rawActions uibridge.A
 			if st.PortForward.Owner == "" || st.PortForward.Owner == "main" {
 				portforward.RenderModal(c, tok, st.PortForward, act.PortForward, act.Translate, reduceMotion)
 			}
+			lanshare.RenderModal(c, tok, st.LANShare, act.LANShare, act.Translate, reduceMotion)
 			updater.RenderDrawer(c, tok, st.Update, act, reduceMotion)
 		}
 		if st.ToastText != "" {

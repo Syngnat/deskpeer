@@ -1,0 +1,582 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>DeskPeer LAN Share</title>
+  <style>
+    :root {
+      --bg: #f5f6f8;
+      --card: #ffffff;
+      --surface: #eef1f6;
+      --text: #141821;
+      --muted: #5d6678;
+      --border: #dde2ec;
+      --accent: #2563eb;
+      --accent-text: #ffffff;
+      --warn-bg: #fff7ed;
+      --warn-border: #fed7aa;
+      --warn-text: #9a3412;
+      --ok: #15803d;
+      --danger: #dc2626;
+      --radius: 14px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1218;
+        --card: #171c26;
+        --surface: #202736;
+        --text: #eef2f8;
+        --muted: #98a4ba;
+        --border: #2a3346;
+        --accent: #3b82f6;
+        --accent-text: #ffffff;
+        --warn-bg: #2c1d11;
+        --warn-border: #6c3b14;
+        --warn-text: #fdba74;
+        --ok: #4ade80;
+        --danger: #f87171;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      padding: env(safe-area-inset-top) 14px calc(24px + env(safe-area-inset-bottom));
+    }
+    .wrap { max-width: 720px; margin: 14px auto 0; display: flex; flex-direction: column; gap: 12px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+    .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .title { font-size: 18px; font-weight: 700; margin: 0; }
+    .sub { font-size: 13px; color: var(--muted); margin-top: 2px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 12px; font-weight: 600;
+      padding: 5px 10px; border-radius: 999px;
+      background: var(--surface); color: var(--text); border: 1px solid var(--border);
+    }
+    .notice {
+      background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn-text);
+      border-radius: 12px; padding: 10px 12px; font-size: 12.5px;
+    }
+    .error-banner {
+      background: rgba(220, 38, 38, 0.12); border: 1px solid rgba(220, 38, 38, 0.35); color: var(--danger);
+      border-radius: 12px; padding: 10px 12px; font-size: 13px; display: none;
+    }
+    .section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+    .section-title { font-size: 15px; font-weight: 700; margin: 0; }
+    .dropzone {
+      border: 1.5px dashed var(--border); border-radius: 12px; padding: 18px 14px;
+      text-align: center; background: var(--surface); transition: border-color 0.12s;
+    }
+    .dropzone.drag { border-color: var(--accent); }
+    .actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 10px; }
+    button, .btn {
+      appearance: none; border: 1px solid var(--border); background: var(--card); color: var(--text);
+      border-radius: 10px; padding: 10px 14px; min-height: 44px; font-size: 14px; font-weight: 600;
+      cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    button.primary, .btn.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+    button.small, .btn.small { min-height: 36px; padding: 6px 12px; font-size: 13px; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .list { display: flex; flex-direction: column; gap: 8px; }
+    .row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border);
+    }
+    .row-main { min-width: 0; flex: 1; }
+    .fname { font-size: 14px; font-weight: 600; word-break: break-all; }
+    .fmeta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .progress-track { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; margin-top: 6px; }
+    .progress-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.1s linear; }
+    .status-ok { color: var(--ok); font-weight: 600; }
+    .status-err { color: var(--danger); font-weight: 600; }
+    .empty { font-size: 13px; color: var(--muted); text-align: center; padding: 16px 0; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="card">
+      <div class="header">
+        <div>
+          <h1 class="title" id="deviceTitle">DeskPeer LAN Share</h1>
+          <div class="sub" id="expiryText"></div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <span class="pill" id="modeBadge">LAN HTTP</span>
+          <button type="button" class="small" id="langToggle">EN</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="notice" id="lanWarning"></div>
+    <div class="error-banner" id="errorBanner"></div>
+
+    <section class="card" id="uploadCard">
+      <div class="section-head">
+        <h2 class="section-title" id="uploadHeading"></h2>
+        <span class="sub" id="maxSizeHint"></span>
+      </div>
+      <div class="dropzone" id="dropzone">
+        <div class="sub" id="dropHint"></div>
+        <div class="actions">
+          <button type="button" class="primary" id="pickMediaBtn"></button>
+          <button type="button" id="pickFilesBtn"></button>
+        </div>
+        <input type="file" id="mediaInput" accept="image/*,video/*" multiple class="hidden">
+        <input type="file" id="fileInput" multiple class="hidden">
+      </div>
+      <div class="list" id="uploadQueue" style="margin-top:12px;"></div>
+    </section>
+
+    <section class="card" id="downloadCard">
+      <div class="section-head">
+        <h2 class="section-title" id="downloadHeading"></h2>
+        <button type="button" class="small" id="refreshBtn"></button>
+      </div>
+      <div class="list" id="fileList"></div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var I18N = {
+        zh: {
+          toggle: "EN",
+          warning: "提示：当前通过局域网明文 HTTP 直连传输，仅限在可信局域网或手机热点下使用。链接到期或主机关闭后将自动失效。",
+          uploadHeading: "上传到电脑",
+          dropHint: "选择手机相册照片/视频，或拖拽文件到此区域直接传输",
+          pickMedia: "选照片 / 视频",
+          pickFiles: "选文件",
+          downloadHeading: "从电脑下载",
+          refresh: "刷新",
+          download: "下载",
+          cancel: "取消",
+          emptyFiles: "共享目录暂无文件",
+          expiresIn: "剩余有效时间：",
+          expired: "分享链接已失效或已关闭，请在电脑端重新开启。",
+          maxSizePrefix: "单文件上限 ",
+          queued: "等待上传",
+          uploading: "上传中 ",
+          done: "已完成",
+          canceled: "已取消",
+          failed: "失败：",
+          loadFailed: "无法读取服务端信息，请确认仍在同一局域网且链接未失效。"
+        },
+        en: {
+          toggle: "中文",
+          warning: "Notice: This link uses plain HTTP on your local network or hotspot. Use only on trusted LANs. Access stops automatically when expired or closed on the host.",
+          uploadHeading: "Upload to Host",
+          dropHint: "Choose photos/videos from your library or drop files here to stream directly",
+          pickMedia: "Photos & Videos",
+          pickFiles: "Choose Files",
+          downloadHeading: "Download from Host",
+          refresh: "Refresh",
+          download: "Download",
+          cancel: "Cancel",
+          emptyFiles: "No files in shared folder yet",
+          expiresIn: "Expires in ",
+          expired: "This share link has expired or been stopped on the host.",
+          maxSizePrefix: "Max per file ",
+          queued: "Queued",
+          uploading: "Uploading ",
+          done: "Completed",
+          canceled: "Canceled",
+          failed: "Failed: ",
+          loadFailed: "Unable to reach host. Confirm you are on the same LAN and the link is active."
+        }
+      };
+
+      var lang = (navigator.language || "").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
+      function t(key) { return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key; }
+
+      var basePath = window.location.pathname.replace(/\/+$/, "");
+      var info = null;
+      var uploadTasks = [];
+      var activeUpload = false;
+      var sessionExpired = false;
+      var nextTaskId = 1;
+
+      var elDeviceTitle = document.getElementById("deviceTitle");
+      var elExpiry = document.getElementById("expiryText");
+      var elLangToggle = document.getElementById("langToggle");
+      var elWarning = document.getElementById("lanWarning");
+      var elError = document.getElementById("errorBanner");
+      var elUploadCard = document.getElementById("uploadCard");
+      var elUploadHeading = document.getElementById("uploadHeading");
+      var elMaxSizeHint = document.getElementById("maxSizeHint");
+      var elDropzone = document.getElementById("dropzone");
+      var elDropHint = document.getElementById("dropHint");
+      var elPickMediaBtn = document.getElementById("pickMediaBtn");
+      var elPickFilesBtn = document.getElementById("pickFilesBtn");
+      var elMediaInput = document.getElementById("mediaInput");
+      var elFileInput = document.getElementById("fileInput");
+      var elUploadQueue = document.getElementById("uploadQueue");
+      var elDownloadCard = document.getElementById("downloadCard");
+      var elDownloadHeading = document.getElementById("downloadHeading");
+      var elRefreshBtn = document.getElementById("refreshBtn");
+      var elFileList = document.getElementById("fileList");
+
+      function formatBytes(n) {
+        if (typeof n !== "number" || !isFinite(n) || n < 0) return "0 B";
+        var units = ["B", "KB", "MB", "GB", "TB"];
+        var v = n, idx = 0;
+        while (v >= 1024 && idx < units.length - 1) { v /= 1024; idx++; }
+        return (idx === 0 ? String(Math.round(v)) : v.toFixed(v >= 100 ? 0 : 1)) + " " + units[idx];
+      }
+
+      function formatRemaining(expiresAtSec) {
+        var diff = Math.max(0, Math.floor(expiresAtSec - Date.now() / 1000));
+        if (diff <= 0) return t("expired");
+        var mins = Math.floor(diff / 60);
+        var secs = diff % 60;
+        return t("expiresIn") + mins + "m " + (secs < 10 ? "0" : "") + secs + "s";
+      }
+
+      function showError(msg) {
+        if (!msg) {
+          elError.style.display = "none";
+          elError.textContent = "";
+          return;
+        }
+        elError.textContent = msg;
+        elError.style.display = "block";
+      }
+
+      function applyLocale() {
+        elLangToggle.textContent = t("toggle");
+        elWarning.textContent = t("warning");
+        elUploadHeading.textContent = t("uploadHeading");
+        elDropHint.textContent = t("dropHint");
+        elPickMediaBtn.textContent = t("pickMedia");
+        elPickFilesBtn.textContent = t("pickFiles");
+        elDownloadHeading.textContent = t("downloadHeading");
+        elRefreshBtn.textContent = t("refresh");
+        if (info) {
+          elMaxSizeHint.textContent = info.max_file_size ? (t("maxSizePrefix") + formatBytes(info.max_file_size)) : "";
+          elExpiry.textContent = formatRemaining(info.expires_at);
+        }
+        uploadTasks.forEach(updateTaskRow);
+      }
+
+      function createTaskRow(task) {
+        var row = document.createElement("div");
+        row.className = "row";
+
+        var main = document.createElement("div");
+        main.className = "row-main";
+
+        var nameEl = document.createElement("div");
+        nameEl.className = "fname";
+        main.appendChild(nameEl);
+
+        var metaEl = document.createElement("div");
+        metaEl.className = "fmeta";
+        main.appendChild(metaEl);
+
+        var trackEl = document.createElement("div");
+        trackEl.className = "progress-track";
+        var fillEl = document.createElement("div");
+        fillEl.className = "progress-fill";
+        trackEl.appendChild(fillEl);
+        main.appendChild(trackEl);
+
+        row.appendChild(main);
+
+        var cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "small";
+        cancelBtn.addEventListener("click", function () {
+          task.state = "canceled";
+          if (task.xhr) task.xhr.abort();
+          updateTaskRow(task);
+        });
+        row.appendChild(cancelBtn);
+
+        task.els = {
+          row: row,
+          nameEl: nameEl,
+          metaEl: metaEl,
+          trackEl: trackEl,
+          fillEl: fillEl,
+          cancelBtn: cancelBtn
+        };
+        updateTaskRow(task);
+        return row;
+      }
+
+      function updateTaskRow(task) {
+        if (!task.els) return;
+        var els = task.els;
+        els.nameEl.textContent = task.savedName || task.file.name;
+        els.metaEl.className = "fmeta";
+        if (task.state === "done") {
+          els.metaEl.className = "fmeta status-ok";
+          els.metaEl.textContent = t("done") + " · " + formatBytes(task.file.size);
+        } else if (task.state === "error") {
+          els.metaEl.className = "fmeta status-err";
+          els.metaEl.textContent = t("failed") + (task.error || "");
+        } else if (task.state === "canceled") {
+          els.metaEl.textContent = t("canceled");
+        } else if (task.state === "uploading") {
+          els.metaEl.textContent = t("uploading") + task.pct + "% · " + formatBytes(task.loaded) + " / " + formatBytes(task.file.size);
+        } else {
+          els.metaEl.textContent = t("queued") + " · " + formatBytes(task.file.size);
+        }
+        var active = task.state === "uploading" || task.state === "queued";
+        els.trackEl.classList.toggle("hidden", !active);
+        els.fillEl.style.width = task.pct + "%";
+        els.cancelBtn.classList.toggle("hidden", !active);
+        els.cancelBtn.textContent = t("cancel");
+      }
+
+      function enqueueFiles(fileList) {
+        if (!fileList || !fileList.length || sessionExpired) return;
+        for (var i = 0; i < fileList.length; i++) {
+          var task = {
+            id: nextTaskId++,
+            file: fileList[i],
+            state: "queued",
+            pct: 0,
+            loaded: 0,
+            savedName: "",
+            error: "",
+            xhr: null,
+            els: null
+          };
+          uploadTasks.unshift(task);
+          var row = createTaskRow(task);
+          if (elUploadQueue.firstChild) {
+            elUploadQueue.insertBefore(row, elUploadQueue.firstChild);
+          } else {
+            elUploadQueue.appendChild(row);
+          }
+        }
+        pumpUploads();
+      }
+
+      function markSessionExpired() {
+        sessionExpired = true;
+        elExpiry.textContent = t("expired");
+        elPickMediaBtn.disabled = true;
+        elPickFilesBtn.disabled = true;
+        elRefreshBtn.disabled = true;
+        showError(t("expired"));
+        uploadTasks.forEach(function (item) {
+          if (item.state === "queued") {
+            item.state = "error";
+            item.error = t("expired");
+            updateTaskRow(item);
+          }
+        });
+      }
+
+      function pumpUploads() {
+        if (activeUpload || sessionExpired) return;
+        var next = null;
+        for (var i = uploadTasks.length - 1; i >= 0; i--) {
+          if (uploadTasks[i].state === "queued") { next = uploadTasks[i]; break; }
+        }
+        if (!next) return;
+
+        activeUpload = true;
+        next.state = "uploading";
+        updateTaskRow(next);
+
+        var xhr = new XMLHttpRequest();
+        next.xhr = xhr;
+        xhr.open("POST", basePath + "/api/upload?name=" + encodeURIComponent(next.file.name), true);
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+        xhr.upload.onprogress = function (ev) {
+          if (ev.lengthComputable && ev.total > 0) {
+            next.loaded = ev.loaded;
+            next.pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+            updateTaskRow(next);
+          }
+        };
+        xhr.onload = function () {
+          activeUpload = false;
+          next.xhr = null;
+          if (xhr.status >= 200 && xhr.status < 300) {
+            next.state = "done";
+            next.pct = 100;
+            try {
+              var body = JSON.parse(xhr.responseText);
+              if (body && body.files && body.files[0] && body.files[0].name) {
+                next.savedName = body.files[0].name;
+              }
+            } catch (_) {}
+            updateTaskRow(next);
+            if (info && info.allow_download) loadFiles();
+          } else {
+            next.state = "error";
+            try {
+              var errBody = JSON.parse(xhr.responseText);
+              next.error = (errBody && errBody.error && errBody.error.message) || ("HTTP " + xhr.status);
+            } catch (_) {
+              next.error = "HTTP " + xhr.status;
+            }
+            updateTaskRow(next);
+            if (xhr.status === 401) {
+              markSessionExpired();
+              return;
+            }
+          }
+          pumpUploads();
+        };
+        xhr.onerror = function () {
+          activeUpload = false;
+          next.xhr = null;
+          if (next.state !== "canceled") {
+            next.state = "error";
+            next.error = "network error";
+          }
+          updateTaskRow(next);
+          pumpUploads();
+        };
+        xhr.onabort = function () {
+          activeUpload = false;
+          next.xhr = null;
+          next.state = "canceled";
+          updateTaskRow(next);
+          pumpUploads();
+        };
+        xhr.send(next.file);
+      }
+
+      function renderFiles(files) {
+        elFileList.textContent = "";
+        if (!files || !files.length) {
+          var empty = document.createElement("div");
+          empty.className = "empty";
+          empty.textContent = t("emptyFiles");
+          elFileList.appendChild(empty);
+          return;
+        }
+        files.forEach(function (item) {
+          var row = document.createElement("div");
+          row.className = "row";
+
+          var main = document.createElement("div");
+          main.className = "row-main";
+
+          var nameEl = document.createElement("div");
+          nameEl.className = "fname";
+          nameEl.textContent = item.name;
+          main.appendChild(nameEl);
+
+          var meta = document.createElement("div");
+          meta.className = "fmeta";
+          var dateStr = item.mod_time ? new Date(item.mod_time * 1000).toLocaleString() : "";
+          meta.textContent = formatBytes(item.size) + (dateStr ? (" · " + dateStr) : "");
+          main.appendChild(meta);
+
+          var link = document.createElement("a");
+          link.className = "btn small primary";
+          link.href = basePath + "/api/files/" + encodeURIComponent(item.name);
+          link.setAttribute("download", item.name);
+          link.textContent = t("download");
+
+          row.appendChild(main);
+          row.appendChild(link);
+          elFileList.appendChild(row);
+        });
+      }
+
+      function loadFiles() {
+        if (sessionExpired) return Promise.resolve();
+        return fetch(basePath + "/api/files", { cache: "no-store" })
+          .then(function (r) {
+            if (r.status === 401) { markSessionExpired(); return null; }
+            if (r.status === 403) { elDownloadCard.classList.add("hidden"); return null; }
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            return r.json();
+          })
+          .then(function (data) {
+            if (data) {
+              showError("");
+              renderFiles(data.files || []);
+            }
+          })
+          .catch(function () {
+            showError(t("loadFailed"));
+          });
+      }
+
+      function loadInfo(refreshFiles) {
+        if (sessionExpired) return Promise.resolve();
+        return fetch(basePath + "/api/info", { cache: "no-store" })
+          .then(function (r) {
+            if (r.status === 401) { markSessionExpired(); return null; }
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            return r.json();
+          })
+          .then(function (data) {
+            if (!data) return;
+            var prevAllowDownload = info ? !!info.allow_download : false;
+            info = data;
+            showError("");
+            elDeviceTitle.textContent = (data.device_name || "DeskPeer") + " · LAN Share";
+            elUploadCard.classList.toggle("hidden", !data.allow_upload);
+            elDownloadCard.classList.toggle("hidden", !data.allow_download);
+            applyLocale();
+            if (data.allow_download && (refreshFiles || !prevAllowDownload)) loadFiles();
+          })
+          .catch(function () {
+            if (refreshFiles) showError(t("loadFailed"));
+          });
+      }
+
+      elLangToggle.addEventListener("click", function () {
+        lang = lang === "zh" ? "en" : "zh";
+        applyLocale();
+        if (info && info.allow_download) loadFiles();
+      });
+      elPickMediaBtn.addEventListener("click", function () { elMediaInput.click(); });
+      elPickFilesBtn.addEventListener("click", function () { elFileInput.click(); });
+      elMediaInput.addEventListener("change", function () {
+        enqueueFiles(elMediaInput.files);
+        elMediaInput.value = "";
+      });
+      elFileInput.addEventListener("change", function () {
+        enqueueFiles(elFileInput.files);
+        elFileInput.value = "";
+      });
+      elRefreshBtn.addEventListener("click", loadFiles);
+
+      elDropzone.addEventListener("dragover", function (ev) {
+        ev.preventDefault();
+        elDropzone.classList.add("drag");
+      });
+      elDropzone.addEventListener("dragleave", function () {
+        elDropzone.classList.remove("drag");
+      });
+      elDropzone.addEventListener("drop", function (ev) {
+        ev.preventDefault();
+        elDropzone.classList.remove("drag");
+        if (ev.dataTransfer && ev.dataTransfer.files) enqueueFiles(ev.dataTransfer.files);
+      });
+
+      applyLocale();
+      loadInfo(true);
+      setInterval(function () {
+        if (info && !sessionExpired) elExpiry.textContent = formatRemaining(info.expires_at);
+      }, 1000);
+      setInterval(function () {
+        if (!sessionExpired && !document.hidden) loadInfo(false);
+      }, 30000);
+    })();
+  </script>
+</body>
+</html>

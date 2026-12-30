@@ -26,6 +26,19 @@ func Render(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act uibridge
 				}
 				kit.StatusPill(c, tok, lbl, tone, true)
 				ui.Box(c).Grow(1)
+				if st.LANShare.Running {
+					kit.PrimaryButton(c, tok, act.Translate("LAN Quick Share"), kit.ButtonOpts{
+						Icon:         icons.QrCode,
+						Height:       26,
+						ReduceMotion: reduceMotion,
+					}, act.LANShare.Open)
+				} else {
+					kit.KeycapButton(c, tok, act.Translate("LAN Quick Share"), kit.ButtonOpts{
+						Icon:         icons.QrCode,
+						Height:       26,
+						ReduceMotion: reduceMotion,
+					}, act.LANShare.Open)
+				}
 				ui.Icon(c, icons.SVG(icons.Shield)).Size(float32(icons.SizeXS), float32(icons.SizeXS)).TextColor(tok.ColorSuccess)
 				ui.Text(c, fmt.Sprintf("X25519 · %s", nonEmpty(st.LocalShare.Fingerprint, "VERIFIED"))).
 					FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextSecondary).SingleLine()

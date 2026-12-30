@@ -83,6 +83,10 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 			ui.Box(c).Width(6).Height(6).Radius(3).Background(meshDot)
 			ui.Text(c, meshLabel).FontSize(10).FontWeight(700).TextColor(meshDot)
 			ui.Box(c).Grow(1)
+			lanBtn := ui.Button(c, tr("LAN Quick Share")).Height(22).Padding(0, 8).Radius(6).OnClick(a.openLANShareModal)
+			if a.isLANShareRunning() {
+				lanBtn.Border(1, p.Success)
+			}
 			ui.Text(c, tr("X25519 Ephemeral Key Valid")).FontSize(10).FontWeight(600).TextColor(p.Accent)
 		})
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)

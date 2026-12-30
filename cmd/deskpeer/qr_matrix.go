@@ -256,9 +256,23 @@ func qrReedSolomon(data []byte, ecLen int) []byte {
 	return rem[len(data):]
 }
 
-// qrCodeWidget renders a crisp vector QR matrix with a full ISO/IEC 18004 4-module quiet zone.
-func qrCodeWidget(c *ui.Context, p palette, payload string, boxSize float32) {
-	mat := encodeQRMatrix(payload)
+func (m qrMatrix) BoolGrid() [][]bool {
+	if m.Size <= 0 {
+		return nil
+	}
+	grid := make([][]bool, m.Size)
+	for r := 0; r < m.Size; r++ {
+		row := make([]bool, m.Size)
+		for col := 0; col < m.Size; col++ {
+			row[col] = m.At(r, col)
+		}
+		grid[r] = row
+	}
+	return grid
+}
+
+// qrMatrixWidget renders a pre-encoded QR matrix with a full ISO/IEC 18004 4-module quiet zone.
+func qrMatrixWidget(c *ui.Context, p palette, matrix [][]bool, boxSize float32) {
 	ui.Column(c).
 		Width(boxSize).
 		Height(boxSize).
@@ -269,18 +283,19 @@ func qrCodeWidget(c *ui.Context, p palette, payload string, boxSize float32) {
 		Center().
 		Children(func() {
 			ui.Box(c).Fill().Draw(func(painter *ui.Painter, rect ui.Rect) {
-				if mat.Size <= 0 {
+				n := len(matrix)
+				if n == 0 {
 					return
 				}
 				const quietModules = 4
-				totalModules := float32(mat.Size + quietModules*2)
+				totalModules := float32(n + quietModules*2)
 				cell := min(rect.W, rect.H) / totalModules
-				ox := rect.X + (rect.W-cell*float32(mat.Size))*0.5
-				oy := rect.Y + (rect.H-cell*float32(mat.Size))*0.5
+				ox := rect.X + (rect.W-cell*float32(n))*0.5
+				oy := rect.Y + (rect.H-cell*float32(n))*0.5
 				fg := ui.Hex("#141117")
-				for r := 0; r < mat.Size; r++ {
-					for col := 0; col < mat.Size; col++ {
-						if mat.At(r, col) {
+				for r, row := range matrix {
+					for col, dark := range row {
+						if dark {
 							painter.Fill(ui.Rect{
 								X: ox + float32(col)*cell,
 								Y: oy + float32(r)*cell,
@@ -292,4 +307,9 @@ func qrCodeWidget(c *ui.Context, p palette, payload string, boxSize float32) {
 				}
 			})
 		})
+}
+
+// qrCodeWidget renders a crisp vector QR matrix with a full ISO/IEC 18004 4-module quiet zone.
+func qrCodeWidget(c *ui.Context, p palette, payload string, boxSize float32) {
+	qrMatrixWidget(c, p, encodeQRMatrix(payload).BoolGrid(), boxSize)
 }
