@@ -1063,8 +1063,8 @@ func TestAgentRemoteCodeDecoupledAndMidFlightRedetect(t *testing.T) {
 		return out
 	}
 
-	a.settingsCategory = settingsCatSecurity
-	a.selectNav(navSettings) // triggers first detection automatically on category 4
+	a.settingsCategory = settingsCatAIAgent
+	a.selectNav(navSettings) // triggers first detection automatically on AI Agent category
 	<-firstEntered
 
 	// While first detection is in-flight, add a custom CLI (triggers force re-detect)

@@ -32,6 +32,18 @@ func (c *lockScreenProbeCache) ShouldTryManualUnlock(
 	if !isLocalSystem {
 		return false
 	}
+	return c.IsLocked(desktopIsWinlogon, now, probeLocked)
+}
+
+// IsLocked reports whether the host is currently on a Windows Winlogon secure
+// desktop (lock screen or UAC prompt) or locked console session, preferring
+// desktop attachment and pushed lock-state hints before falling back to a
+// TTL-cached OS probe.
+func (c *lockScreenProbeCache) IsLocked(
+	desktopIsWinlogon bool,
+	now time.Time,
+	probeLocked func() bool,
+) bool {
 	if desktopIsWinlogon {
 		return true
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/lxn/win"
 	"syngnat.top/deskpeer/internal/capture"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 func buildWindowsSystemActionInputs(action string) ([]win.KEYBD_INPUT, error) {
@@ -50,6 +51,12 @@ func (w *windowsInjector) PerformSystemAction(action string) error {
 		}
 		if switched && refreshedViaSAS {
 			return nil
+		}
+		if shouldSendSASForRevealPasswordPrompt(currentProcessIsLocalSystem(), winlock.IsCADRequired(), isSessionLockedForEnter()) {
+			w.forceDesktopCheck.Store(true)
+			if err := trySendSAS(); err == nil {
+				return nil
+			}
 		}
 	}
 	// Inject the entire chord (e.g. LWIN down, TAB down, TAB up, LWIN up) in one

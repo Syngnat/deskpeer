@@ -112,7 +112,10 @@ func InstallDriver(driverDir string) error {
 
 	pnpUtil := system32Exe("pnputil.exe")
 	cmd := exec.Command(pnpUtil, "/add-driver", infPath, "/install")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
 	out, runErr := cmd.CombinedOutput()
 	if runErr != nil {
 		var exitErr *exec.ExitError
@@ -136,13 +139,19 @@ func InstallDriver(driverDir string) error {
 func UninstallDriver() error {
 	pnpUtil := system32Exe("pnputil.exe")
 	enumCmd := exec.Command(pnpUtil, "/enum-drivers")
-	enumCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	enumCmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
 	out, enumErr := enumCmd.CombinedOutput()
 	var deleteErr error
 	if enumErr == nil {
 		for _, oemInf := range ParseOEMInfNamesFromPnpUtil(string(out)) {
 			delCmd := exec.Command(pnpUtil, "/delete-driver", oemInf, "/uninstall", "/force")
-			delCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+			delCmd.SysProcAttr = &syscall.SysProcAttr{
+				HideWindow:    true,
+				CreationFlags: windows.CREATE_NO_WINDOW,
+			}
 			if delOut, err := delCmd.CombinedOutput(); err != nil && deleteErr == nil {
 				deleteErr = fmt.Errorf("pnputil /delete-driver %s: %w (%s)", oemInf, err, strings.TrimSpace(string(delOut)))
 			}

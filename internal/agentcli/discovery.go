@@ -3,6 +3,7 @@ package agentcli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -410,13 +411,15 @@ func detectBuiltIn(ctx context.Context, spec builtInSpec, cfg *AgentConfig, sear
 		if explicitPath == "" && isCandidatePathExcludedForBuiltIn(spec, cand, goos) {
 			continue
 		}
-		if goos == "windows" && isWindowsBatchExt(cand) {
-			if _, _, err := ResolveWindowsNpmShim(cand, searchDirs); err != nil {
-				if firstFailedPath == "" {
-					firstFailedPath = cand
-				}
-				if firstFailureReason == "" {
-					firstFailureReason = err.Error()
+		if goos == "windows" {
+			if err := validateWindowsCandidateExecutable(cand, searchDirs); err != nil {
+				if !errors.Is(err, ErrWindowsGUIBinary) || explicitPath != "" {
+					if firstFailedPath == "" {
+						firstFailedPath = cand
+					}
+					if firstFailureReason == "" {
+						firstFailureReason = err.Error()
+					}
 				}
 				continue
 			}
@@ -510,8 +513,8 @@ func detectCustom(ctx context.Context, cfg AgentConfig, searchDirs []string, goo
 		ExtraArgs:        append([]string(nil), cfg.ExtraArgs...),
 	}
 	if cfg.BinaryPath != "" && filepath.IsAbs(cfg.BinaryPath) && isExecutableFile(cfg.BinaryPath, goos) {
-		if goos == "windows" && isWindowsBatchExt(cfg.BinaryPath) {
-			if _, _, err := ResolveWindowsNpmShim(cfg.BinaryPath, searchDirs); err != nil {
+		if goos == "windows" {
+			if err := validateWindowsCandidateExecutable(cfg.BinaryPath, searchDirs); err != nil {
 				agent.StatusReason = formatProbeStatusReason(err.Error())
 				return agent
 			}

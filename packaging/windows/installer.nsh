@@ -150,20 +150,14 @@ FunctionEnd
   CreateShortCut "$SMPROGRAMS\Uninstall DeskPeer.lnk" "$INSTDIR\Uninstall.exe"
   ; Remove retired standalone deskpeer-agent.exe on upgrade (now built into DeskPeer.exe --agent).
   Delete "$INSTDIR\deskpeer-agent.exe"
-  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer"'
-  Pop $0
-  Pop $0
-  nsExec::ExecToStack 'netsh advfirewall firewall add rule name="DeskPeer" dir=in action=allow program="$INSTDIR\DeskPeer.exe" enable=yes profile=any'
-  Pop $0
-  Pop $0
-  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer Agent"'
-  Pop $0
-  Pop $0
   ; Register $INSTDIR on user PATH (HKCU\Environment\Path) so cross-OS MCP
   ; configs using `deskpeer --mcp` work immediately without drive-letter paths.
   nsExec::ExecToStack '"$INSTDIR\DeskPeer.exe" --mcp-path-sync'
   Pop $0
   Pop $0
+  ; Prefer GUI-subsystem deskpeer-service.exe setup-install (which applies the
+  ; DeskPeer firewall rules via CREATE_NO_WINDOW without flashing console windows
+  ; on Windows 11 Terminal); only fall back to raw netsh if setup-install cannot run.
   IfFileExists "$INSTDIR\deskpeer-service.exe" 0 fallback_service_start
   nsExec::ExecToStack '"$INSTDIR\deskpeer-service.exe" setup-install'
   Pop $0
@@ -174,6 +168,15 @@ FunctionEnd
   ExecShellWait "runas" "$INSTDIR\deskpeer-service.exe" "setup-install" SW_HIDE
   IfErrors fallback_service_start done_service_setup
 fallback_service_start:
+  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer"'
+  Pop $0
+  Pop $0
+  nsExec::ExecToStack 'netsh advfirewall firewall add rule name="DeskPeer" dir=in action=allow program="$INSTDIR\DeskPeer.exe" enable=yes profile=any'
+  Pop $0
+  Pop $0
+  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer Agent"'
+  Pop $0
+  Pop $0
   StrCmp $DeskPeerServiceWasRunning "1" 0 done_service_setup
   nsExec::ExecToStack 'sc.exe start DeskPeerService'
   Pop $0
@@ -188,12 +191,8 @@ done_service_setup:
   Pop $0
   Pop $0
 done_path_remove:
-  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer"'
-  Pop $0
-  Pop $0
-  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer Agent"'
-  Pop $0
-  Pop $0
+  ; Prefer GUI-subsystem deskpeer-service.exe setup-uninstall (which cleans up
+  ; DeskPeer firewall rules via CREATE_NO_WINDOW without flashing console windows).
   IfFileExists "$INSTDIR\deskpeer-service.exe" 0 fallback_service_uninstall
   nsExec::ExecToStack '"$INSTDIR\deskpeer-service.exe" setup-uninstall'
   Pop $0
@@ -204,6 +203,12 @@ done_path_remove:
   ExecShellWait "runas" "$INSTDIR\deskpeer-service.exe" "setup-uninstall" SW_HIDE
   IfErrors fallback_service_uninstall done_service_uninstall
 fallback_service_uninstall:
+  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer"'
+  Pop $0
+  Pop $0
+  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer Agent"'
+  Pop $0
+  Pop $0
   nsExec::ExecToStack 'sc.exe delete DeskPeerService'
   Pop $0
   Pop $0

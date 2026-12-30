@@ -285,7 +285,9 @@ func ffmpegReport() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	out, _ := exec.Command(path, "-hide_banner", "-encoders").Output()
+	cmd := exec.Command(path, "-hide_banner", "-encoders")
+	mediaexec.ConfigureProcess(cmd)
+	out, _ := cmd.Output()
 	text := string(out)
 	var encoders []string
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux" {

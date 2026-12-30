@@ -56,7 +56,7 @@ func (a *app) selectNav(nav int) {
 		a.refreshHostShellOptions()
 		if a.settingsCategory == settingsCatNetwork {
 			a.probeUpdateSourcesAsync(false)
-		} else if a.settingsCategory == settingsCatSecurity {
+		} else if a.settingsCategory == settingsCatAIAgent {
 			a.detectAgentCLIsAsync(false)
 		}
 	}

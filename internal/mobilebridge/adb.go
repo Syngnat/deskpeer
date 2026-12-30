@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/terminal"
 	"syngnat.top/deskpeer/internal/uiauto"
@@ -106,6 +107,7 @@ func defaultRunner(parent context.Context, args ...string) ([]byte, error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, bin, args...)
+	mediaexec.ConfigureProcess(cmd)
 	cmd.Env = terminal.SanitizeChildEnv(os.Environ())
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

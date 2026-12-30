@@ -392,6 +392,10 @@ func IsSessionLocked() bool {
 	return false
 }
 
+func IsCADRequired() bool {
+	return isCADRequiredOnSystem()
+}
+
 func isCADRequiredOnSystem() bool {
 	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, registry.QUERY_VALUE)
 	if err != nil {

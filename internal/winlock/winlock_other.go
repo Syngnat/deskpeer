@@ -52,6 +52,10 @@ func IsSessionLocked() bool {
 	return false
 }
 
+func IsCADRequired() bool {
+	return false
+}
+
 func UnlockLockScreen(secret string) error {
 	return ErrUnsupported
 }

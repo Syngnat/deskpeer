@@ -3,8 +3,6 @@
 package agentcli
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,12 +10,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -660,147 +656,4 @@ func extractPathOnlyOverlay(env []string) []string {
 		}
 	}
 	return nil
-}
-
-func probeVersionDirect(ctx context.Context, execBin string, execArgs []string) (string, bool) {
-	return probeVersionDirectWithDirs(ctx, execBin, execArgs, nil)
-}
-
-func probeVersionDirectWithDirs(ctx context.Context, execBin string, execArgs []string, searchDirs []string) (string, bool) {
-	out, ok := probeCommandOutputDirectWithDirs(ctx, execBin, execArgs, searchDirs, maxVersionProbeBytes)
-	if !ok {
-		return out, false
-	}
-	return cleanVersionLine(out), true
-}
-
-func probeCommandOutputDirectWithDirs(ctx context.Context, execBin string, execArgs []string, searchDirs []string, maxBytes int) (string, bool) {
-	if maxBytes <= 0 {
-		maxBytes = maxVersionProbeBytes
-	}
-	cmd := exec.CommandContext(ctx, execBin, execArgs...)
-	extraDirs := candidateSearchDirs()
-	if len(searchDirs) > 0 {
-		combined := make([]string, 0, len(searchDirs)+len(extraDirs))
-		combined = append(combined, searchDirs...)
-		combined = append(combined, extraDirs...)
-		extraDirs = combined
-	}
-	cmd.Env = mergePathIntoEnv(terminal.SanitizeChildEnv(os.Environ()), extraDirs)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: createNoWindowFlag,
-	}
-	cmd.WaitDelay = 250 * time.Millisecond
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &limitedBuffer{buf: &outBuf, max: maxBytes}
-	cmd.Stderr = &limitedBuffer{buf: &errBuf, max: maxBytes}
-	if err := cmd.Run(); err != nil {
-		return sanitizeProbeFailure(errBuf.String(), outBuf.String(), ctx.Err(), err), false
-	}
-	if outBuf.Len() == 0 && errBuf.Len() > 0 {
-		return errBuf.String(), true
-	}
-	return outBuf.String(), true
-}
-
-// probeVersionAsConsoleUser executes the --version probe strictly under the
-// active interactive console user's token (via CreateProcessAsUser + Job Object)
-// so a LocalSystem DeskPeerService NEVER executes user-writable binaries as
-// NT AUTHORITY\SYSTEM. If no interactive console user session exists, it
-// returns ("", false) without launching anything.
-func probeVersionAsConsoleUser(ctx context.Context, execBin string, execArgs []string) (string, bool) {
-	out, ok := probeCommandOutputAsConsoleUser(ctx, execBin, execArgs, maxVersionProbeBytes)
-	if !ok {
-		return out, false
-	}
-	return cleanVersionLine(out), true
-}
-
-func probeCommandOutputAsConsoleUser(ctx context.Context, execBin string, execArgs []string, maxBytes int) (string, bool) {
-	if maxBytes <= 0 {
-		maxBytes = maxVersionProbeBytes
-	}
-	cwd := filepath.Dir(execBin)
-	proc, err := startStreamProcessAsConsoleUser(execBin, execArgs, cwd)
-	if err != nil {
-		return sanitizeProbeFailure("", "", ctx.Err(), err), false
-	}
-	stopWatch := make(chan struct{})
-	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
-		select {
-		case <-ctx.Done():
-			proc.Terminate()
-		case <-stopWatch:
-		}
-	}()
-
-	var outBuf, errBuf bytes.Buffer
-	var wg sync.WaitGroup
-	if stdout := proc.Stdout(); stdout != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer stdout.Close()
-			_, _ = io.Copy(&limitedBuffer{buf: &outBuf, max: maxBytes}, stdout)
-		}()
-	}
-	if stderr := proc.Stderr(); stderr != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer stderr.Close()
-			_, _ = io.Copy(&limitedBuffer{buf: &errBuf, max: maxBytes}, stderr)
-		}()
-	}
-	wg.Wait()
-	code, waitErr := proc.Wait()
-	close(stopWatch)
-	<-watchDone
-	if ctx.Err() != nil || waitErr != nil || code != 0 {
-		runErr := waitErr
-		if runErr == nil && code != 0 {
-			runErr = fmt.Errorf("exit status %d", code)
-		}
-		return sanitizeProbeFailure(errBuf.String(), outBuf.String(), ctx.Err(), runErr), false
-	}
-	if outBuf.Len() == 0 && errBuf.Len() > 0 {
-		return errBuf.String(), true
-	}
-	return outBuf.String(), true
-}
-
-func buildWindowsMergedEnvUTF16(base, extra []string) []uint16 {
-	entries := make(map[string]string, len(base)+len(extra))
-	var order []string
-	put := func(kv string) {
-		k, _, ok := strings.Cut(kv, "=")
-		if !ok || k == "" {
-			return
-		}
-		upper := strings.ToUpper(k)
-		if _, exists := entries[upper]; !exists {
-			order = append(order, upper)
-		}
-		entries[upper] = kv
-	}
-	for _, kv := range base {
-		put(kv)
-	}
-	for _, kv := range extra {
-		put(kv)
-	}
-	sort.Strings(order)
-	if len(order) == 0 {
-		return []uint16{0, 0}
-	}
-	var out []uint16
-	for _, k := range order {
-		out = append(out, utf16.Encode([]rune(entries[k]))...)
-		out = append(out, 0)
-	}
-	out = append(out, 0)
-	return out
 }

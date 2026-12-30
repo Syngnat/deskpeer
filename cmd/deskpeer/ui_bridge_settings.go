@@ -137,7 +137,7 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		HostShells:              a.buildBridgeHostShellOptions(),
 		HostDefaultShell:        a.hostDefaultShell,
 		AgentCLI:                a.buildBridgeAgentCLISettingsState(),
-		MCP:                     a.buildBridgeMCPSettingsState(),
+		MCP:                     a.buildBridgeMCPSettingsStateWithAutoLoad(a.activeNav == navSettings && a.settingsCategory == settingsCatAIAgent),
 		IncomingGrants:          a.buildBridgeIncomingGrants(),
 		IncomingGrantsBusy:      a.incomingGrantsBusy,
 

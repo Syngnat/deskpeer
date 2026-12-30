@@ -19,7 +19,10 @@ import (
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
-const winrtOCRTimeout = 10 * time.Second
+const (
+	winrtOCRTimeout    = 10 * time.Second
+	createNoWindowFlag = 0x08000000
+)
 
 // winrtOCRScript invokes the built-in Windows 10/11 Windows.Media.Ocr.OcrEngine
 // without external binaries or CGO. Paths and language tags are passed via
@@ -151,7 +154,10 @@ func recognizeImageOS(parent context.Context, img image.Image, opts Options) ([]
 	psBin := windowsPowerShellBinary()
 	cmd := exec.CommandContext(ctx, psBin, "-NoProfile", "-NonInteractive", "-Command", "-")
 	cmd.Stdin = strings.NewReader(wrapPowerShellStdinScript(winrtOCRScript))
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindowFlag,
+	}
 	cmd.Env = append(terminal.SanitizeChildEnv(os.Environ()),
 		"OCR_IMAGE_PATH="+tmpPath,
 		"OCR_LANG_TAG="+strings.TrimSpace(opts.Language),
