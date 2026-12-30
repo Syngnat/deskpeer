@@ -436,7 +436,8 @@ func TestDarwinAccessibilityCacheRefreshesAsyncWithoutBlockingDrag(t *testing.T)
 	var calls atomic.Int32
 	gate := make(chan struct{})
 	refreshDone := make(chan struct{})
-	trusted := true
+	var trusted atomic.Bool
+	trusted.Store(true)
 	inj := &darwinInjector{
 		lastClickBtn: -1,
 		trustCheckFn: func() bool {
@@ -444,9 +445,11 @@ func TestDarwinAccessibilityCacheRefreshesAsyncWithoutBlockingDrag(t *testing.T)
 			if n == 1 {
 				return true
 			}
-			<-gate
-			defer close(refreshDone)
-			return trusted
+			if n == 2 {
+				<-gate
+				defer close(refreshDone)
+			}
+			return trusted.Load()
 		},
 	}
 	if err := inj.checkAccessibility(); err != nil {
@@ -464,7 +467,7 @@ func TestDarwinAccessibilityCacheRefreshesAsyncWithoutBlockingDrag(t *testing.T)
 		t.Fatalf("expired checkAccessibility blocked input hot path for %v", elapsed)
 	}
 
-	trusted = false
+	trusted.Store(false)
 	close(gate)
 	select {
 	case <-refreshDone:
