@@ -31,21 +31,21 @@ func TestLANShareModalRendersAndDrivesLiveServerAcrossAllThemes(t *testing.T) {
 			a.lanShare.selectedIP = "127.0.0.1"
 			defer a.stopLANShare()
 
-			// 1. Default state is closed and server is stopped.
+			// 1. Default state is closed and server is stopped without eagerly allocating srv.
 			st0 := a.buildBridgeLANShareState()
-			if st0.Open || st0.Running {
-				t.Fatalf("expected closed/stopped initial state, got %+v", st0)
+			if st0.Open || st0.Running || a.lanShare.srv != nil {
+				t.Fatalf("expected closed/stopped/unallocated initial state, got st=%+v srv=%v", st0, a.lanShare.srv)
 			}
 
-			// 2. Open modal and render stopped state across the active theme.
-			a.openLANShareModal()
+			// 2. Click the real "LAN Quick Share" entrypoint button to open the modal across each theme.
 			tt := ui.NewTester(func(c *ui.Context) {
 				drain()
 				a.view(c)
 			}, 1200, 800)
-			if !tt.HasText("LAN Quick Share") {
-				t.Fatalf("preset=%s: expected LAN Quick Share header in stopped modal; texts=%v", preset, tt.Texts())
+			if err := tt.Click("LAN Quick Share"); err != nil {
+				t.Fatalf("preset=%s: click LAN Quick Share entrypoint: %v; texts=%v", preset, err, tt.Texts())
 			}
+			tt.Frame()
 			if !tt.HasText("Start LAN Share") {
 				t.Fatalf("preset=%s: expected Start LAN Share button in stopped modal; texts=%v", preset, tt.Texts())
 			}
@@ -60,7 +60,7 @@ func TestLANShareModalRendersAndDrivesLiveServerAcrossAllThemes(t *testing.T) {
 				t.Fatalf("preset=%s: expected running server with QR matrix, got running=%v url=%q qr=%d", preset, st1.Running, st1.URL, len(st1.QRMatrix))
 			}
 
-			// 4. Verify live HTTP endpoint serves /api/info JSON.
+			// 4. Verify live HTTP endpoint serves /api/info JSON, and +30 min extends cumulatively.
 			resp, err := httpClient.Get(st1.URL + "/api/info")
 			if err != nil {
 				t.Fatalf("preset=%s: GET /api/info failed: %v", preset, err)
@@ -70,8 +70,28 @@ func TestLANShareModalRendersAndDrivesLiveServerAcrossAllThemes(t *testing.T) {
 			if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"allow_upload":true`) {
 				t.Fatalf("preset=%s: unexpected /api/info status=%d body=%s", preset, resp.StatusCode, string(body))
 			}
+			if err := tt.Click("+30 min"); err != nil {
+				t.Fatalf("preset=%s: click +30 min: %v", preset, err)
+			}
+			tt.Frame()
+			if rem := time.Until(a.lanShare.srv.Snapshot().ExpiresAt); rem < 50*time.Minute {
+				t.Fatalf("preset=%s: expected +30 min cumulative extension >= 50m remaining, got %v", preset, rem)
+			}
 
-			// 5. Verify running controls are rendered in the active theme.
+			// 5. Verify toggling upload/download permissions enforces 403 live over HTTP.
+			a.setLANShareAllowDownload(false)
+			resp403, err := httpClient.Get(st1.URL + "/api/files")
+			if err != nil {
+				t.Fatalf("preset=%s: GET /api/files failed: %v", preset, err)
+			}
+			_, _ = io.Copy(io.Discard, resp403.Body)
+			_ = resp403.Body.Close()
+			if resp403.StatusCode != http.StatusForbidden {
+				t.Fatalf("preset=%s: download disabled status=%d, want 403", preset, resp403.StatusCode)
+			}
+			a.setLANShareAllowDownload(true)
+
+			// 6. Verify running controls are rendered in the active theme.
 			if !tt.HasText(st1.URL) {
 				t.Fatalf("preset=%s: expected live URL %q rendered in running modal; texts=%v", preset, st1.URL, tt.Texts())
 			}

@@ -3,13 +3,20 @@
 package lanshare
 
 import (
+	"errors"
 	"syscall"
 	"unsafe"
 )
 
 var (
-	kernel32DLL         = syscall.NewLazyDLL("kernel32.dll")
-	procGetDiskFreeExW  = kernel32DLL.NewProc("GetDiskFreeSpaceExW")
+	kernel32DLL        = syscall.NewLazyDLL("kernel32.dll")
+	procGetDiskFreeExW = kernel32DLL.NewProc("GetDiskFreeSpaceExW")
+)
+
+const (
+	winErrInvalidFunction syscall.Errno = 1
+	winErrNotSameDevice   syscall.Errno = 17
+	winErrNotSupported    syscall.Errno = 50
 )
 
 func availableDiskSpace(dir string) (int64, error) {
@@ -33,4 +40,18 @@ func availableDiskSpace(dir string) (int64, error) {
 		return int64(^uint64(0) >> 1), nil
 	}
 	return int64(freeBytesAvailable), nil
+}
+
+func isHardlinkUnsupported(err error) bool {
+	if errors.Is(err, errors.ErrUnsupported) {
+		return true
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		switch errno {
+		case winErrInvalidFunction, winErrNotSameDevice, winErrNotSupported:
+			return true
+		}
+	}
+	return false
 }

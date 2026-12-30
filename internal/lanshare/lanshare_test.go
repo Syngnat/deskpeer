@@ -326,17 +326,33 @@ func TestServerAutoExpiresAfterTTLAndGenerationGuardsStaleTimers(t *testing.T) {
 	}
 	defer func() { _ = srv.Stop() }()
 
-	// Extend TTL schedules a second generation timer; firing the stale first timer must NOT stop the server.
-	if _, err := srv.ExtendTTL(30 * time.Minute); err != nil {
-		t.Fatalf("ExtendTTL: %v", err)
+	// Extend TTL adds cumulatively (30m -> 60m) and schedules a new generation timer;
+	// firing the stale first timer must NOT stop the server.
+	ext1, err := srv.ExtendTTL(30 * time.Minute)
+	if err != nil {
+		t.Fatalf("ExtendTTL #1: %v", err)
+	}
+	if !ext1.ExpiresAt.Equal(now.Add(60 * time.Minute)) {
+		t.Fatalf("ExtendTTL #1 ExpiresAt = %v, want %v (cumulative 60m)", ext1.ExpiresAt, now.Add(60*time.Minute))
+	}
+	// Repeated extensions clamp strictly at now + MaxTTL (4h).
+	var extMax Snapshot
+	for i := 0; i < 10; i++ {
+		extMax, err = srv.ExtendTTL(30 * time.Minute)
+		if err != nil {
+			t.Fatalf("ExtendTTL #%d: %v", i+2, err)
+		}
+	}
+	if !extMax.ExpiresAt.Equal(now.Add(MaxTTL)) {
+		t.Fatalf("clamped ExpiresAt = %v, want %v (MaxTTL)", extMax.ExpiresAt, now.Add(MaxTTL))
 	}
 	timersMu.Lock()
-	if len(timers) != 2 {
+	if len(timers) < 2 {
 		timersMu.Unlock()
-		t.Fatalf("expected 2 scheduled timers, got %d", len(timers))
+		t.Fatalf("expected >= 2 scheduled timers, got %d", len(timers))
 	}
 	staleTimer := timers[0]
-	liveTimer := timers[1]
+	liveTimer := timers[len(timers)-1]
 	timersMu.Unlock()
 
 	staleTimer.fire()
@@ -344,10 +360,185 @@ func TestServerAutoExpiresAfterTTLAndGenerationGuardsStaleTimers(t *testing.T) {
 		t.Fatalf("stale pre-ExtendTTL timer stopped running server (url=%s)", snap.URL)
 	}
 
+	// Advancing virtual clock past ExpiresAt rejects token before timer fires.
+	now = extMax.ExpiresAt.Add(time.Second)
+	if srv.verifyToken(snap.Token) {
+		t.Fatal("expected verifyToken to reject expired token before timer fires")
+	}
+
 	// Firing the current generation timer stops the server deterministically without wall-clock sleeps.
 	liveTimer.fire()
 	if srv.Snapshot().Running {
 		t.Fatalf("current generation expiry timer did not stop server (url=%s)", snap.URL)
+	}
+	if _, err := srv.RotateToken(); err == nil {
+		t.Fatal("expected RotateToken to error when stopped")
+	}
+	if _, err := srv.ExtendTTL(DefaultTTL); err == nil {
+		t.Fatal("expected ExtendTTL to error when stopped")
+	}
+}
+
+func TestOnChangeCallingStopDoesNotDeadlock(t *testing.T) {
+	srv := NewServer()
+	done := make(chan struct{})
+	var called atomic.Bool
+	_, err := srv.Start(Config{
+		Dir:        t.TempDir(),
+		ListenAddr: "127.0.0.1:0",
+		OnChange: func(snap Snapshot) {
+			if snap.Running && called.CompareAndSwap(false, true) {
+				_ = srv.Stop()
+				close(done)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("OnChange calling Stop deadlocked under opMu")
+	}
+	if srv.Snapshot().Running {
+		t.Fatal("expected server stopped after OnChange called Stop")
+	}
+}
+
+func TestDownloadSafetyHEADSkippingRateLimitRecoveryAndIPValidation(t *testing.T) {
+	dir := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("outside-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "doc.txt"), []byte("hello-doc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkCreated := os.Symlink(outsideFile, filepath.Join(dir, "escape.txt")) == nil
+
+	// Non-mutating validation preserves POSIX colon filenames while rejecting traversal & DOS stems.
+	if !isValidDownloadFileName("backup-2026:10:30.tar.gz") {
+		t.Fatal("expected POSIX colon filename to be valid for download without mutation")
+	}
+	for _, bad := range []string{"", ".", "..", "a/b", `a\b`, ".hidden", "CON", "NUL.txt", "bad\x00name"} {
+		if isValidDownloadFileName(bad) {
+			t.Fatalf("expected invalid download name %q to be rejected", bad)
+		}
+	}
+
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	srv := NewServer()
+	srv.nowFunc = func() time.Time { return now }
+	snap, err := srv.Start(Config{
+		Dir:           dir,
+		ListenAddr:    "127.0.0.1:0",
+		AllowUpload:   true,
+		AllowDownload: true,
+		Addresses: []LANAddress{
+			{IP: "127.0.0.1", InterfaceName: "lo"},
+			{IP: "192.168.1.42", InterfaceName: "Wi-Fi"},
+		},
+		SelectedIP: "127.0.0.1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Stop() }()
+
+	// SelectIP ignores invalid or unlisted IPs and accepts listed ones.
+	afterBadIP := srv.SelectIP("not-an-ip;rm")
+	if afterBadIP.SelectedIP != "127.0.0.1" {
+		t.Fatalf("invalid SelectIP mutated selectedIP to %q", afterBadIP.SelectedIP)
+	}
+	afterUnlisted := srv.SelectIP("10.99.99.99")
+	if afterUnlisted.SelectedIP != "127.0.0.1" {
+		t.Fatalf("unlisted SelectIP mutated selectedIP to %q", afterUnlisted.SelectedIP)
+	}
+	// IPv6 URL formatting uses net.JoinHostPort brackets.
+	srv.mu.Lock()
+	srv.selectedIP = "::1"
+	ipv6URL := srv.snapshotLocked().URL
+	srv.selectedIP = "127.0.0.1"
+	srv.mu.Unlock()
+	if !strings.HasPrefix(ipv6URL, "http://[::1]:") {
+		t.Fatalf("expected bracketed IPv6 URL, got %q", ipv6URL)
+	}
+
+	client := directHTTPClient()
+
+	// HEAD does not record a download event.
+	headResp, err := client.Head(snap.URL + "/api/files/doc.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	headResp.Body.Close()
+	if headResp.StatusCode != http.StatusOK {
+		t.Fatalf("HEAD status = %d, want 200", headResp.StatusCode)
+	}
+	if len(srv.Snapshot().RecentEvents) != 0 {
+		t.Fatalf("HEAD request recorded download event: %+v", srv.Snapshot().RecentEvents)
+	}
+
+	// Symlink escape returns 404 when symlinks can be created on the host.
+	if symlinkCreated {
+		escResp, err := client.Get(snap.URL + "/api/files/escape.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, escResp.Body)
+		escResp.Body.Close()
+		if escResp.StatusCode != http.StatusNotFound {
+			t.Fatalf("symlink escape download status = %d, want 404", escResp.StatusCode)
+		}
+	}
+
+	// Declared Content-Length pre-check returns 507 without creating any temp file.
+	srv.availableDisk = func(string) (int64, error) { return freeSpaceHeadroom + 512, nil }
+	reqFull, _ := http.NewRequest(http.MethodPost, snap.URL+"/api/upload?name=precheck.bin", bytes.NewReader(bytes.Repeat([]byte("X"), 2048)))
+	reqFull.Header.Set("Content-Type", "application/octet-stream")
+	respFull, err := client.Do(reqFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, respFull.Body)
+	respFull.Body.Close()
+	if respFull.StatusCode != http.StatusInsufficientStorage {
+		t.Fatalf("declaredSize pre-check status = %d, want 507", respFull.StatusCode)
+	}
+
+	// HTTP 429 rate-limit lockout after maxAuthFailures and recovery after virtual clock window.
+	badURL := strings.Replace(snap.URL, snap.Token, "bad-token-000000000000", 1) + "/api/info"
+	for i := 0; i < maxAuthFailures; i++ {
+		r, err := client.Get(badURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		r.Body.Close()
+		if r.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status = %d, want 401", i+1, r.StatusCode)
+		}
+	}
+	r429, err := client.Get(badURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, r429.Body)
+	r429.Body.Close()
+	if r429.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("post-limit status = %d, want 429", r429.StatusCode)
+	}
+	now = now.Add(authFailureWindow + time.Second)
+	rRec, err := client.Get(snap.URL + "/api/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, rRec.Body)
+	rRec.Body.Close()
+	if rRec.StatusCode != http.StatusOK {
+		t.Fatalf("post-window recovery status = %d, want 200", rRec.StatusCode)
 	}
 }
 

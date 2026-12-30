@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +20,6 @@ import (
 
 const (
 	DefaultTTL           = 30 * time.Minute
-	MinTTL               = 1 * time.Minute
 	MaxTTL               = 4 * time.Hour
 	DefaultMaxFileSize   = int64(64 << 30) // 64 GiB streaming cap
 	freeSpaceHeadroom    = int64(128 << 20)
@@ -73,13 +74,8 @@ type Snapshot struct {
 	RecentEvents  []TransferEvent `json:"recent_events"`
 }
 
-type authFailBucket struct {
-	count   int
-	resetAt time.Time
-}
-
 type Server struct {
-	opMu sync.Mutex // serializes Start/Stop lifecycle transitions
+	opMu sync.Mutex // serializes Start/Stop lifecycle transitions; never held across OnChange
 
 	mu            sync.RWMutex
 	gen           uint64
@@ -87,6 +83,7 @@ type Server struct {
 	dir           string
 	deviceName    string
 	port          int
+	boundIP       net.IP
 	selectedIP    string
 	addresses     []LANAddress
 	token         string
@@ -137,57 +134,37 @@ func (s *Server) scheduleAfter(d time.Duration, fn func()) timerHandle {
 }
 
 func (s *Server) Start(cfg Config) (Snapshot, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
-
-	dir := strings.TrimSpace(cfg.Dir)
-	if dir == "" {
-		return Snapshot{}, errors.New("share directory is required")
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return Snapshot{}, fmt.Errorf("create share directory: %w", err)
-	}
-	absDir, err := filepath.Abs(dir)
+	dir, err := resolveShareDir(cfg.Dir)
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("resolve share directory: %w", err)
+		return Snapshot{}, err
 	}
-	if resolved, err := filepath.EvalSymlinks(absDir); err == nil {
-		absDir = resolved
-	}
-
-	ttl := cfg.TTL
-	if ttl <= 0 {
-		ttl = DefaultTTL
-	}
-	if ttl > MaxTTL {
-		ttl = MaxTTL
-	}
+	ttl := clampTTL(cfg.TTL)
 	maxSize := cfg.MaxFileSize
 	if maxSize <= 0 || maxSize > DefaultMaxFileSize {
 		maxSize = DefaultMaxFileSize
 	}
-
 	token, err := generateToken()
 	if err != nil {
 		return Snapshot{}, err
 	}
-
 	listenAddr := strings.TrimSpace(cfg.ListenAddr)
 	if listenAddr == "" {
 		listenAddr = ":0"
 	}
 
-	// Stop any previous active server before sweeping temp uploads and binding.
-	_ = s.stopLocked(0)
-	sweepStaleTempUploads(absDir)
+	s.opMu.Lock()
+	_, _, _ = s.stopLocked(0)
+	sweepStaleTempUploads(dir)
 
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
+		s.opMu.Unlock()
 		return Snapshot{}, fmt.Errorf("listen %s: %w", listenAddr, err)
 	}
 	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
 	if !ok {
 		_ = ln.Close()
+		s.opMu.Unlock()
 		return Snapshot{}, errors.New("unexpected listener address")
 	}
 
@@ -198,16 +175,7 @@ func (s *Server) Start(cfg Config) (Snapshot, error) {
 		addrs = RankLANAddresses(addrs)
 	}
 	selectedIP := pickSelectedIP(cfg.SelectedIP, addrs, tcpAddr.IP)
-
-	deviceName := strings.TrimSpace(cfg.DeviceName)
-	if deviceName == "" {
-		if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
-			deviceName = strings.TrimSpace(h)
-		} else {
-			deviceName = "DeskPeer"
-		}
-	}
-
+	deviceName := resolveDeviceName(cfg.DeviceName)
 	srv := &http.Server{
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 15 * time.Second,
@@ -221,9 +189,10 @@ func (s *Server) Start(cfg Config) (Snapshot, error) {
 	s.gen++
 	gen := s.gen
 	s.running = true
-	s.dir = absDir
+	s.dir = dir
 	s.deviceName = deviceName
 	s.port = tcpAddr.Port
+	s.boundIP = tcpAddr.IP
 	s.selectedIP = selectedIP
 	s.addresses = append([]LANAddress(nil), addrs...)
 	s.token = token
@@ -242,6 +211,7 @@ func (s *Server) Start(cfg Config) (Snapshot, error) {
 	snap := s.snapshotLocked()
 	cb := s.onChange
 	s.mu.Unlock()
+	s.opMu.Unlock()
 
 	go func() {
 		_ = srv.Serve(ln)
@@ -255,23 +225,29 @@ func (s *Server) Start(cfg Config) (Snapshot, error) {
 
 func (s *Server) Stop() error {
 	s.opMu.Lock()
-	defer s.opMu.Unlock()
-	return s.stopLocked(0)
+	snap, cb, err := s.stopLocked(0)
+	s.opMu.Unlock()
+	if cb != nil {
+		cb(snap)
+	}
+	return err
 }
 
 func (s *Server) stopIfGeneration(expectedGen uint64) error {
 	s.opMu.Lock()
-	defer s.opMu.Unlock()
-	return s.stopLocked(expectedGen)
+	snap, cb, err := s.stopLocked(expectedGen)
+	s.opMu.Unlock()
+	if cb != nil {
+		cb(snap)
+	}
+	return err
 }
 
-// stopLocked shuts down the active HTTP server. When expectedGen > 0, it only
-// stops if the current server generation still matches expectedGen.
-func (s *Server) stopLocked(expectedGen uint64) error {
+func (s *Server) stopLocked(expectedGen uint64) (Snapshot, func(Snapshot), error) {
 	s.mu.Lock()
 	if !s.running || (expectedGen != 0 && s.gen != expectedGen) {
 		s.mu.Unlock()
-		return nil
+		return Snapshot{}, nil, nil
 	}
 	s.gen++
 	s.running = false
@@ -302,11 +278,7 @@ func (s *Server) stopLocked(expectedGen uint64) error {
 	} else if ln != nil {
 		_ = ln.Close()
 	}
-
-	if cb != nil {
-		cb(snap)
-	}
-	return shutdownErr
+	return snap, cb, shutdownErr
 }
 
 func (s *Server) RotateToken() (Snapshot, error) {
@@ -330,25 +302,33 @@ func (s *Server) RotateToken() (Snapshot, error) {
 }
 
 func (s *Server) ExtendTTL(ttl time.Duration) (Snapshot, error) {
-	if ttl <= 0 {
-		ttl = DefaultTTL
-	}
-	if ttl > MaxTTL {
-		ttl = MaxTTL
-	}
+	add := clampTTL(ttl)
 	now := s.nowUTC()
 	s.mu.Lock()
 	if !s.running {
 		s.mu.Unlock()
 		return Snapshot{}, errors.New("lan share server is not running")
 	}
+	base := s.expiresAt
+	if base.Before(now) {
+		base = now
+	}
+	next := base.Add(add)
+	maxExpiry := now.Add(MaxTTL)
+	if next.After(maxExpiry) {
+		next = maxExpiry
+	}
+	remaining := next.Sub(now)
+	if remaining < 0 {
+		remaining = 0
+	}
 	s.gen++
 	gen := s.gen
-	s.expiresAt = now.Add(ttl)
+	s.expiresAt = next
 	if s.expiryTimer != nil {
 		s.expiryTimer.Stop()
 	}
-	s.expiryTimer = s.scheduleAfter(ttl, func() {
+	s.expiryTimer = s.scheduleAfter(remaining, func() {
 		_ = s.stopIfGeneration(gen)
 	})
 	snap := s.snapshotLocked()
@@ -374,10 +354,25 @@ func (s *Server) SetPermissions(allowUpload, allowDownload bool) Snapshot {
 }
 
 func (s *Server) SelectIP(ip string) Snapshot {
-	s.mu.Lock()
 	trimmed := strings.TrimSpace(ip)
-	if trimmed != "" {
-		s.selectedIP = trimmed
+	parsed, parseErr := netip.ParseAddr(trimmed)
+
+	s.mu.Lock()
+	if parseErr == nil {
+		norm := parsed.String()
+		allowed := len(s.addresses) == 0
+		for _, item := range s.addresses {
+			if item.IP == norm {
+				allowed = true
+				break
+			}
+		}
+		if !allowed && s.boundIP != nil && !s.boundIP.IsUnspecified() && s.boundIP.String() == norm {
+			allowed = true
+		}
+		if allowed {
+			s.selectedIP = norm
+		}
 	}
 	snap := s.snapshotLocked()
 	cb := s.onChange
@@ -409,7 +404,8 @@ func (s *Server) snapshotLocked() Snapshot {
 		RecentEvents:  append([]TransferEvent(nil), s.events...),
 	}
 	if s.running && s.selectedIP != "" && s.port > 0 && s.token != "" {
-		snap.URL = fmt.Sprintf("http://%s:%d/s/%s", s.selectedIP, s.port, s.token)
+		hostPort := net.JoinHostPort(s.selectedIP, strconv.Itoa(s.port))
+		snap.URL = fmt.Sprintf("http://%s/s/%s", hostPort, s.token)
 	}
 	return snap
 }
@@ -440,62 +436,42 @@ func (s *Server) verifyToken(candidate string) bool {
 	return subtle.ConstantTimeCompare([]byte(candidate), []byte(expected)) == 1
 }
 
-func (s *Server) clearAuthFailures() {
-	s.failMu.Lock()
-	clear(s.authFails)
-	s.failMu.Unlock()
+func clampTTL(ttl time.Duration) time.Duration {
+	if ttl <= 0 {
+		return DefaultTTL
+	}
+	if ttl > MaxTTL {
+		return MaxTTL
+	}
+	return ttl
 }
 
-func (s *Server) pruneAuthFailuresLocked(now time.Time) {
-	for ip, bucket := range s.authFails {
-		if now.After(bucket.resetAt) {
-			delete(s.authFails, ip)
-		}
+func resolveShareDir(raw string) (string, error) {
+	dir := strings.TrimSpace(raw)
+	if dir == "" {
+		return "", errors.New("share directory is required")
 	}
-	for len(s.authFails) >= maxTrackedFailIPs {
-		var oldestIP string
-		var oldestReset time.Time
-		for ip, bucket := range s.authFails {
-			if oldestIP == "" || bucket.resetAt.Before(oldestReset) {
-				oldestIP = ip
-				oldestReset = bucket.resetAt
-			}
-		}
-		if oldestIP == "" {
-			break
-		}
-		delete(s.authFails, oldestIP)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("create share directory: %w", err)
 	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve share directory: %w", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(absDir); err == nil {
+		absDir = resolved
+	}
+	return absDir, nil
 }
 
-func (s *Server) allowAuthAttempt(remoteIP string) bool {
-	now := s.nowUTC()
-	s.failMu.Lock()
-	defer s.failMu.Unlock()
-	b, ok := s.authFails[remoteIP]
-	if !ok {
-		return true
+func resolveDeviceName(raw string) string {
+	if name := strings.TrimSpace(raw); name != "" {
+		return name
 	}
-	if now.After(b.resetAt) {
-		delete(s.authFails, remoteIP)
-		return true
+	if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
+		return strings.TrimSpace(h)
 	}
-	return b.count < maxAuthFailures
-}
-
-func (s *Server) recordAuthFailure(remoteIP string) {
-	now := s.nowUTC()
-	s.failMu.Lock()
-	defer s.failMu.Unlock()
-	b, ok := s.authFails[remoteIP]
-	if !ok || now.After(b.resetAt) {
-		if !ok && len(s.authFails) >= maxTrackedFailIPs {
-			s.pruneAuthFailuresLocked(now)
-		}
-		b = authFailBucket{count: 0, resetAt: now.Add(authFailureWindow)}
-	}
-	b.count++
-	s.authFails[remoteIP] = b
+	return "DeskPeer"
 }
 
 func sweepStaleTempUploads(dir string) {
@@ -531,16 +507,15 @@ func pickSelectedIP(preferred string, addrs []LANAddress, boundIP net.IP) string
 				return preferred
 			}
 		}
-		if boundIP != nil && !boundIP.IsUnspecified() {
-			if ip4 := boundIP.To4(); ip4 != nil && ip4.String() == preferred {
-				return preferred
-			}
+		if boundIP != nil && !boundIP.IsUnspecified() && boundIP.String() == preferred {
+			return preferred
 		}
 	}
 	if boundIP != nil && !boundIP.IsUnspecified() {
 		if ip4 := boundIP.To4(); ip4 != nil {
 			return ip4.String()
 		}
+		return boundIP.String()
 	}
 	if len(addrs) > 0 {
 		return addrs[0].IP

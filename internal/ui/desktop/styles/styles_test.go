@@ -73,6 +73,17 @@ func TestN4PaletteWCAGContrast(t *testing.T) {
 				t.Errorf("[%s] %s contrast = %.2f, want >= %.2f", m.name, ch.label, got, ch.min)
 			}
 		}
+
+		qrBG, qrFG := QRColors(tok)
+		if lum := relativeLuminance(qrBG); lum < 0.7 {
+			t.Errorf("[%s] QR background luminance = %.2f, want >= 0.70 (bright white)", m.name, lum)
+		}
+		if lum := relativeLuminance(qrFG); lum > 0.1 {
+			t.Errorf("[%s] QR foreground luminance = %.2f, want <= 0.10 (dark)", m.name, lum)
+		}
+		if ratio := contrastRatio(qrFG, qrBG); ratio < 7.0 {
+			t.Errorf("[%s] QR contrast = %.2f, want >= 7.0", m.name, ratio)
+		}
 	}
 }
 

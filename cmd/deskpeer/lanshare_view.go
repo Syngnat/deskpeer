@@ -54,16 +54,16 @@ func (a *app) renderLegacyLANShareHeader(c *ui.Context, p palette, st uibridge.L
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, tr("LAN Quick Share")).FontSize(17).FontWeight(700).TextColor(p.Text)
 			ui.Text(c, tr("Transfer files with any phone or browser on the same Wi-Fi or hotspot.")).
-				FontSize(11.5).TextColor(p.TextMuted).SingleLine()
+				FontSize(12).TextColor(p.TextMuted).SingleLine()
 		})
 		if st.Running {
 			lbl := tr("Running")
 			if st.RemainingText != "" {
 				lbl = fmt.Sprintf("%s · %s", lbl, st.RemainingText)
 			}
-			ui.Text(c, lbl).FontSize(11.5).FontWeight(600).TextColor(p.Success).Padding(4, 10).Radius(999).Background(p.SuccessSoft)
+			ui.Text(c, lbl).FontSize(12).FontWeight(600).TextColor(p.Success).Padding(4, 10).Radius(999).Background(p.SuccessSoft)
 		} else {
-			ui.Text(c, tr("Stopped")).FontSize(11.5).FontWeight(600).TextColor(p.TextMuted).Padding(4, 10).Radius(999).Background(p.SurfaceSubtle)
+			ui.Text(c, tr("Stopped")).FontSize(12).FontWeight(600).TextColor(p.TextMuted).Padding(4, 10).Radius(999).Background(p.SurfaceSubtle)
 		}
 		ui.Button(c, tr("Close")).Height(30).Padding(0, 12).Radius(8).OnClick(func() { act.Close() })
 	})
@@ -73,11 +73,11 @@ func (a *app) renderLegacyLANShareBanner(c *ui.Context, p palette, st uibridge.L
 	ui.Row(c).WidthPercent(100).Padding(8, 12).Radius(10).Gap(8).AlignItems(ui.Center).Background(p.SurfaceSubtle).Border(1, p.Border).Shrink(0).Children(func() {
 		ui.Icon(c, icons.SVG(icons.Shield)).Size(14, 14).TextColor(p.Warning)
 		ui.Text(c, tr("Plain HTTP on local LAN or phone hotspot only. Stops automatically when expired or closed.")).
-			FontSize(11.5).TextColor(p.TextMuted).Grow(1)
+			FontSize(12).TextColor(p.TextMuted).Grow(1)
 	})
 	if st.ErrorText != "" {
 		ui.Row(c).WidthPercent(100).Padding(8, 12).Radius(10).Gap(8).AlignItems(ui.Center).Background(p.DangerSoft).Shrink(0).Children(func() {
-			ui.Text(c, st.ErrorText).FontSize(11.5).TextColor(p.Danger).Grow(1)
+			ui.Text(c, st.ErrorText).FontSize(12).TextColor(p.Danger).Grow(1)
 		})
 	}
 }
@@ -85,15 +85,15 @@ func (a *app) renderLegacyLANShareBanner(c *ui.Context, p palette, st uibridge.L
 func (a *app) renderLegacyLANShareQR(c *ui.Context, p palette, st uibridge.LANShareState, act uibridge.LANShareActions) {
 	ui.Column(c).Width(256).Shrink(0).Gap(10).Children(func() {
 		ui.Column(c).WidthPercent(100).Padding(14).Radius(12).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(10).Children(func() {
-			if st.Running && st.URL != "" {
-				qrCodeWidget(c, p, st.URL, 168)
-				ui.Text(c, st.URL).FontSize(11).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+			if st.Running && len(st.QRMatrix) > 0 {
+				qrMatrixWidget(c, p, st.QRMatrix, 168)
+				ui.Text(c, st.URL).FontSize(12).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
 			} else {
 				ui.Box(c).Width(168).Height(168).Radius(10).Background(p.CardBG).Center().Children(func() {
 					ui.Icon(c, icons.SVG(icons.QrCode)).Size(56, 56).TextColor(p.TextMuted)
 				})
 				ui.Text(c, tr("Off by default. Start to generate a temporary QR code and link.")).
-					FontSize(11.5).TextColor(p.TextMuted)
+					FontSize(12).TextColor(p.TextMuted)
 			}
 		})
 
@@ -124,7 +124,7 @@ func (a *app) renderLegacyLANShareControls(c *ui.Context, p palette, st uibridge
 					ui.Text(c, tr("Shared folder")).FontSize(12).FontWeight(600).TextColor(p.TextMuted).Grow(1)
 					ui.Button(c, tr("Open folder")).Height(26).Padding(0, 10).Radius(6).OnClick(func() { act.OpenDir() })
 				})
-				ui.Text(c, st.Dir).FontSize(11.5).TextColor(p.Text).SingleLine().TruncateMiddle()
+				ui.Text(c, st.Dir).FontSize(12).TextColor(p.Text).SingleLine().TruncateMiddle()
 			})
 
 			ui.Column(c).WidthPercent(100).Padding(10, 12).Radius(10).Background(p.SurfaceSubtle).Border(1, p.Border).Gap(8).Children(func() {
@@ -159,7 +159,7 @@ func (a *app) renderLegacyLANShareControls(c *ui.Context, p palette, st uibridge
 			ui.Column(c).WidthPercent(100).Padding(10, 12).Radius(10).Background(p.SurfaceSubtle).Border(1, p.Border).Gap(6).Children(func() {
 				ui.Text(c, tr("Recent activity")).FontSize(12).FontWeight(600).TextColor(p.TextMuted)
 				if len(st.RecentEvents) == 0 {
-					ui.Text(c, tr("No transfers yet")).FontSize(11.5).TextColor(p.TextMuted)
+					ui.Text(c, tr("No transfers yet")).FontSize(12).TextColor(p.TextMuted)
 					return
 				}
 				for _, ev := range st.RecentEvents {
@@ -168,8 +168,8 @@ func (a *app) renderLegacyLANShareControls(c *ui.Context, p palette, st uibridge
 						arrow = "↑"
 					}
 					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-						ui.Text(c, fmt.Sprintf("%s %s", arrow, ev.FileName)).FontSize(11.5).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
-						ui.Text(c, fmt.Sprintf("%s · %s", ev.SizeText, ev.TimeText)).FontSize(11).TextColor(p.TextMuted).SingleLine()
+						ui.Text(c, fmt.Sprintf("%s %s", arrow, ev.FileName)).FontSize(12).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
+						ui.Text(c, fmt.Sprintf("%s · %s", ev.SizeText, ev.TimeText)).FontSize(12).TextColor(p.TextMuted).SingleLine()
 					})
 				}
 			})

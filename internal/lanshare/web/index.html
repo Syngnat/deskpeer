@@ -172,9 +172,7 @@
           done: "已完成",
           canceled: "已取消",
           failed: "失败：",
-          loadFailed: "无法读取服务端信息，请确认仍在同一局域网且链接未失效。",
-          uploadDisabled: "主机已关闭上传权限",
-          downloadDisabled: "主机已关闭下载权限"
+          loadFailed: "无法读取服务端信息，请确认仍在同一局域网且链接未失效。"
         },
         en: {
           toggle: "中文",
@@ -196,9 +194,7 @@
           done: "Completed",
           canceled: "Canceled",
           failed: "Failed: ",
-          loadFailed: "Unable to reach host. Confirm you are on the same LAN and the link is active.",
-          uploadDisabled: "Uploads are disabled by the host",
-          downloadDisabled: "Downloads are disabled by the host"
+          loadFailed: "Unable to reach host. Confirm you are on the same LAN and the link is active."
         }
       };
 
@@ -372,6 +368,10 @@
 
       function markSessionExpired() {
         sessionExpired = true;
+        elExpiry.textContent = t("expired");
+        elPickMediaBtn.disabled = true;
+        elPickFilesBtn.disabled = true;
+        elRefreshBtn.disabled = true;
         showError(t("expired"));
         uploadTasks.forEach(function (item) {
           if (item.state === "queued") {
@@ -495,15 +495,19 @@
       }
 
       function loadFiles() {
+        if (sessionExpired) return Promise.resolve();
         return fetch(basePath + "/api/files", { cache: "no-store" })
           .then(function (r) {
-            if (r.status === 401) { showError(t("expired")); return null; }
+            if (r.status === 401) { markSessionExpired(); return null; }
             if (r.status === 403) { elDownloadCard.classList.add("hidden"); return null; }
             if (!r.ok) throw new Error("HTTP " + r.status);
             return r.json();
           })
           .then(function (data) {
-            if (data) renderFiles(data.files || []);
+            if (data) {
+              showError("");
+              renderFiles(data.files || []);
+            }
           })
           .catch(function () {
             showError(t("loadFailed"));
@@ -520,12 +524,14 @@
           })
           .then(function (data) {
             if (!data) return;
+            var prevAllowDownload = info ? !!info.allow_download : false;
             info = data;
+            showError("");
             elDeviceTitle.textContent = (data.device_name || "DeskPeer") + " · LAN Share";
             elUploadCard.classList.toggle("hidden", !data.allow_upload);
             elDownloadCard.classList.toggle("hidden", !data.allow_download);
             applyLocale();
-            if (refreshFiles && data.allow_download) loadFiles();
+            if (data.allow_download && (refreshFiles || !prevAllowDownload)) loadFiles();
           })
           .catch(function () {
             if (refreshFiles) showError(t("loadFailed"));
