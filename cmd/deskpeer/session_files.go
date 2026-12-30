@@ -48,8 +48,10 @@ type fileTransferTask struct {
 	totalBytes         int64
 	fileCount          int
 	filesDone          int
+	resumeBaseFiles    int
 	ackReceived        bool
 	baseSent           int64 // cumulative completed bytes across prior files in batch
+	resumeBaseBytes    int64 // snapshot of baseSent at the start of the current resume run
 	curFileID          string
 	curSent            int64
 	tone               badgeTone

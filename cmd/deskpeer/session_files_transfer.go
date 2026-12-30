@@ -501,8 +501,8 @@ func (cs *controllerSession) handleFSDownloadAck(msg filetransfer.FSMessage) {
 		return
 	}
 	task.ackReceived = true
-	task.fileCount = task.filesDone + msg.FileCount
-	task.totalBytes = task.baseSent + msg.TotalBytes
+	task.fileCount = task.resumeBaseFiles + msg.FileCount
+	task.totalBytes = task.resumeBaseBytes + msg.TotalBytes
 	fm.mu.Unlock()
 
 	// Create any empty folders returned in the download plan safely inside localDir.

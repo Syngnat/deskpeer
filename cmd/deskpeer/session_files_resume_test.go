@@ -768,7 +768,12 @@ func TestRound2ControllerResumeHardening(t *testing.T) {
 	if !ok || dlMsg == nil || len(dlMsg.SkipRelPaths) != 1 || dlMsg.SkipRelPaths[0] != "folder/first.bin" {
 		t.Fatalf("prepareResumeFileTask SkipRelPaths = %+v, ok=%v", dlMsg, ok)
 	}
-	// Agent replies with only the 1 remaining file (200 bytes).
+	// Agent replies with only the 1 remaining file (200 bytes) AFTER File 2 already completed on DataChannelFiles!
+	cs.updateDownloadTaskFromEvent(filetransfer.Event{
+		Type:     "complete",
+		Total:    200,
+		Manifest: filetransfer.Manifest{ID: "77777777777777777777777777777777", TransferID: "dl-multi", Name: "second.bin", RelPath: "folder/second.bin"},
+	})
 	cs.handleFSDownloadAck(filetransfer.FSMessage{
 		Type:       filetransfer.FSMsgDownloadAck,
 		TransferID: "dl-multi",
@@ -777,9 +782,24 @@ func TestRound2ControllerResumeHardening(t *testing.T) {
 		TotalBytes: 200,
 	})
 	fm.mu.Lock()
-	if multiTask.fileCount != 2 || multiTask.totalBytes != 300 || multiTask.filesDone != 1 || multiTask.baseSent != 100 {
+	if multiTask.status != "done" || multiTask.fileCount != 2 || multiTask.totalBytes != 300 || multiTask.filesDone != 2 || multiTask.baseSent != 300 {
 		fm.mu.Unlock()
-		t.Fatalf("resumed multi-file totals wrong: count=%d total=%d done=%d base=%d", multiTask.fileCount, multiTask.totalBytes, multiTask.filesDone, multiTask.baseSent)
+		t.Fatalf("out-of-order resumed multi-file ack wrong: status=%q count=%d total=%d done=%d base=%d", multiTask.status, multiTask.fileCount, multiTask.totalBytes, multiTask.filesDone, multiTask.baseSent)
+	}
+	fm.mu.Unlock()
+
+	// 6. Late recoverable download_ack must not clobber an already-failed task's detail.
+	cs.handleFSDownloadAck(filetransfer.FSMessage{
+		Type:       filetransfer.FSMsgDownloadAck,
+		TransferID: "dl-rec",
+		OK:         false,
+		Error:      "download transfer is not authorized",
+		ErrorCode:  "resume_probe_transient",
+	})
+	fm.mu.Lock()
+	if dlTask.detail != "Another transfer for this file is already active." {
+		fm.mu.Unlock()
+		t.Fatalf("late recoverable download_ack clobbered detail to %q", dlTask.detail)
 	}
 	fm.mu.Unlock()
 }

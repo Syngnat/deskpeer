@@ -33,12 +33,17 @@ func (t *fileTransferTask) resetForResume() {
 	t.curSent = 0
 	t.resumable = false
 	if t.direction == "download" {
-		// Preserve completed files and byte totals across multi-file download
-		// resume so already-finished files are skipped via SkipRelPaths.
+		// Snapshot prior-run completed counts/bytes so out-of-order file
+		// completions on DataChannelFiles before FSMsgDownloadAck arrives on
+		// DataChannelFS never double-count the current run's totals.
+		t.resumeBaseFiles = t.filesDone
+		t.resumeBaseBytes = t.baseSent
 		t.sentBytes = t.baseSent
 	} else {
 		t.baseSent = 0
 		t.filesDone = 0
+		t.resumeBaseFiles = 0
+		t.resumeBaseBytes = 0
 	}
 }
 
@@ -415,7 +420,7 @@ func (cs *controllerSession) failResumableFileTask(taskID, reason string) {
 		return
 	}
 	fm.mu.Lock()
-	if task := fm.tasksByID[taskID]; task != nil && task.status != "canceled" && task.status != "done" {
+	if task := fm.tasksByID[taskID]; task != nil && task.status != "canceled" && task.status != "done" && task.status != "failed" {
 		task.runGen++
 		task.status = "failed"
 		task.tone = badgeDanger
