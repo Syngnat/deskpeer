@@ -1250,7 +1250,28 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		})
 		task.UpdateStatus(mgr, protocol.AgentTaskStatusCancelled, "", nil)
 	} else {
-		task.UpdateStatus(mgr, protocol.AgentTaskStatusDone, "", nil)
+		synth := protocol.AgentStreamEvent{
+			Kind:           protocol.AgentEventTurnDone,
+			ConversationID: res.ConversationID,
+			DurationMs:     res.DurationMs,
+			ExitCode:       res.ExitCode,
+			CheckpointID:   cpID,
+			ChangedFiles:   diff.TotalFiles,
+			Additions:      diff.TotalAdditions,
+			Deletions:      diff.TotalDeletions,
+			Artifacts:      collectTurnOutputArtifacts(mgr, realCwd, cpObj, diff, s.id, s.isExternalGuest()),
+		}
+		if res.Cancelled {
+			synth.Status = "cancelled"
+		}
+		task.EmitEvent(mgr, synth)
+		if res.Cancelled {
+			task.UpdateStatus(mgr, protocol.AgentTaskStatusCancelled, "", nil)
+		} else if res.ExitCode != 0 {
+			task.UpdateStatus(mgr, protocol.AgentTaskStatusError, "", nil)
+		} else {
+			task.UpdateStatus(mgr, protocol.AgentTaskStatusDone, "", nil)
+		}
 	}
 }
 

@@ -37,6 +37,8 @@ type StreamParser struct {
 	claudeToolByIndex       map[int]string
 	seenToolStart           map[string]bool
 	codexStreamedLen        map[string]int
+	codexHasThinking        bool
+	codexLastReasoningID    string
 }
 
 // NewStreamParser creates a per-run parser for the specified agent kind.

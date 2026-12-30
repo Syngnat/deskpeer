@@ -254,6 +254,9 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
     public var question: AgentQuestionRequest?
     public var artifacts: [AgentArtifact]
     public var escalateHint: AgentEscalateHint?
+    public var activePhase: String
+    public var startedAt: Date?
+    public var isCancelled: Bool
 
     public init(
         id: String,
@@ -280,7 +283,10 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
         approval: AgentApprovalRequest? = nil,
         question: AgentQuestionRequest? = nil,
         artifacts: [AgentArtifact] = [],
-        escalateHint: AgentEscalateHint? = nil
+        escalateHint: AgentEscalateHint? = nil,
+        activePhase: String = "",
+        startedAt: Date? = nil,
+        isCancelled: Bool = false
     ) {
         self.id = id
         self.runId = runId
@@ -307,6 +313,9 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
         self.question = question
         self.artifacts = artifacts
         self.escalateHint = escalateHint
+        self.activePhase = activePhase
+        self.startedAt = startedAt
+        self.isCancelled = isCancelled
     }
 }
 
@@ -1059,6 +1068,7 @@ public enum AgentStreamReducer {
                 recordDiscardedRunId(rawRunId, in: &next)
                 if let idx = next.messages.lastIndex(where: { $0.role == .assistant && $0.runId == rawRunId }) {
                     next.messages[idx].isStreaming = false
+                    next.messages[idx].activePhase = ""
                     next.messages[idx].statusText = ""
                     next.messages[idx].error = resolved
                     finishRunningTools(in: &next.messages[idx], failed: true)
@@ -1171,7 +1181,9 @@ public enum AgentStreamReducer {
             text: "",
             isStreaming: true,
             agentId: aid,
-            agentName: aname
+            agentName: aname,
+            activePhase: "starting",
+            startedAt: Date()
         )
         next.messages.append(userMsg)
         next.messages.append(assistantMsg)
@@ -1474,9 +1486,12 @@ public enum AgentStreamReducer {
         recordDiscardedRunId(active, in: &state)
         if let idx = state.messages.lastIndex(where: { $0.role == .assistant && $0.runId == active }) {
             state.messages[idx].isStreaming = false
+            state.messages[idx].activePhase = ""
             state.messages[idx].statusText = ""
             if let messageError, !messageError.isEmpty {
                 state.messages[idx].error = messageError
+            } else {
+                state.messages[idx].isCancelled = true
             }
             finishRunningTools(in: &state.messages[idx], failed: true)
         }
@@ -1700,7 +1715,9 @@ public enum AgentStreamReducer {
                     role: .assistant,
                     isStreaming: true,
                     agentId: aid,
-                    agentName: aname
+                    agentName: aname,
+                    activePhase: "starting",
+                    startedAt: Date()
                 )
             )
             msgIndex = state.messages.count - 1
@@ -1718,12 +1735,19 @@ public enum AgentStreamReducer {
             if !ev.status.isEmpty {
                 state.messages[msgIndex].statusText = ev.status
             }
+            if state.messages[msgIndex].startedAt == nil {
+                state.messages[msgIndex].startedAt = Date()
+            }
 
         case AgentStreamEvent.kindThinkingDelta:
             appendCappedHead(&state.messages[msgIndex].thinking, delta: ev.text, maxBytes: maxThinkingBytes)
+            state.messages[msgIndex].activePhase = "thinking"
+            clearTransientStatus(&state.messages[msgIndex].statusText)
 
         case AgentStreamEvent.kindTextDelta:
             appendCappedHead(&state.messages[msgIndex].text, delta: ev.text, maxBytes: maxMessageTextBytes)
+            state.messages[msgIndex].activePhase = "text"
+            clearTransientStatus(&state.messages[msgIndex].statusText)
 
         case AgentStreamEvent.kindToolStart:
             let tid = ev.toolId.isEmpty ? "tool-\(state.messages[msgIndex].tools.count + 1)" : ev.toolId
@@ -1749,6 +1773,8 @@ public enum AgentStreamReducer {
                     )
                 )
             }
+            state.messages[msgIndex].activePhase = "tool"
+            clearTransientStatus(&state.messages[msgIndex].statusText)
 
         case AgentStreamEvent.kindToolUpdate:
             let delta = !ev.toolOutput.isEmpty ? ev.toolOutput : ev.text
@@ -1776,6 +1802,7 @@ public enum AgentStreamReducer {
                     )
                 )
             }
+            state.messages[msgIndex].activePhase = "tool"
 
         case AgentStreamEvent.kindToolEnd:
             let finalStatus: AgentToolStatus = (ev.toolSuccess == false) ? .failed : .succeeded
@@ -1808,6 +1835,7 @@ public enum AgentStreamReducer {
                     )
                 )
             }
+            state.messages[msgIndex].activePhase = state.messages[msgIndex].tools.contains(where: { $0.status == .running }) ? "tool" : ""
 
         case AgentStreamEvent.kindStatus:
             let statusLine = !ev.status.isEmpty ? ev.status : ev.text
@@ -1842,7 +1870,10 @@ public enum AgentStreamReducer {
             }
 
         case AgentStreamEvent.kindTurnDone:
+            let cancelled = ev.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "cancelled"
             state.messages[msgIndex].isStreaming = false
+            state.messages[msgIndex].activePhase = ""
+            state.messages[msgIndex].isCancelled = cancelled
             state.messages[msgIndex].statusText = ""
             if !ev.conversationId.isEmpty {
                 state.conversationId = ev.conversationId
@@ -1881,7 +1912,7 @@ public enum AgentStreamReducer {
             if !ev.error.isEmpty {
                 state.messages[msgIndex].error = ev.error
             }
-            finishRunningTools(in: &state.messages[msgIndex], failed: ev.exitCode != 0 || !ev.error.isEmpty)
+            finishRunningTools(in: &state.messages[msgIndex], failed: cancelled || ev.exitCode != 0 || !ev.error.isEmpty)
             recordDiscardedRunId(resolvedRunId, in: &state)
             if state.activeRunId == resolvedRunId {
                 state.activeRunId = nil
@@ -1891,6 +1922,7 @@ public enum AgentStreamReducer {
             let errText = !ev.error.isEmpty ? ev.error : (!ev.text.isEmpty ? ev.text : CoreL10n.t("远程 AI Agent 执行失败"))
             recordDiscardedRunId(resolvedRunId, in: &state)
             state.messages[msgIndex].isStreaming = false
+            state.messages[msgIndex].activePhase = ""
             state.messages[msgIndex].statusText = ""
             state.messages[msgIndex].error = errText
             finishRunningTools(in: &state.messages[msgIndex], failed: true)
@@ -1997,6 +2029,13 @@ public enum AgentStreamReducer {
     private static func finishRunningTools(in message: inout AgentChatMessage, failed: Bool) {
         for idx in message.tools.indices where message.tools[idx].status == .running {
             message.tools[idx].status = failed ? .failed : .succeeded
+        }
+    }
+
+    private static func clearTransientStatus(_ statusText: inout String) {
+        let norm = statusText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if norm == "running" || norm == "running…" || norm == "thinking…" || norm == "planning…" {
+            statusText = ""
         }
     }
 }

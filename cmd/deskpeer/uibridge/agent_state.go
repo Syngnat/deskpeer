@@ -72,8 +72,9 @@ type AgentToolCardState struct {
 	Name     string
 	Summary  string
 	Output   string
-	Status   string // "running", "success", "error"
-	Expanded bool
+	Status      string // "running", "success", "error"
+	Expanded    bool
+	UserToggled bool
 }
 
 // AgentMessageBlock preserves the chronological interleaved order of text,
@@ -110,13 +111,18 @@ type AgentChatMessageState struct {
 	AgentName        string
 	Text             string
 	Attachments      []AgentAttachmentState
-	Thinking         string
-	ThinkingExpanded bool
-	Tools            []AgentToolCardState
-	ToolsExpanded    bool
-	Blocks           []AgentMessageBlock
-	Streaming        bool
-	Model            string
+	Thinking            string
+	ThinkingExpanded    bool
+	ThinkingUserToggled bool
+	Tools               []AgentToolCardState
+	ToolsExpanded       bool
+	ToolsUserToggled    bool
+	Blocks              []AgentMessageBlock
+	Streaming           bool
+	ActivePhase         string // "starting", "thinking", "tool", "text"
+	ElapsedMs           int64
+	Cancelled           bool
+	Model               string
 	StatusText       string
 	ErrorText        string
 	DurationMs       int64

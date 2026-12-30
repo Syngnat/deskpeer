@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
@@ -62,10 +63,14 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		}
 	case protocol.AgentEventThinkingDelta:
 		msg.thinking += ev.Text
+		msg.activePhase = "thinking"
+		clearTransientAgentStatusLocked(msg)
 		as.chatScrollSeq++
 		throttle = true
 	case protocol.AgentEventTextDelta:
 		appendAssistantTextLocked(msg, ev.Text)
+		msg.activePhase = "text"
+		clearTransientAgentStatusLocked(msg)
 		as.chatScrollSeq++
 		throttle = true
 	case protocol.AgentEventToolStart:
@@ -74,6 +79,11 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 			tc.summary = strings.TrimSpace(ev.ToolSummary)
 		}
 		tc.status = "running"
+		msg.activePhase = "tool"
+		if !msg.toolsUserToggled {
+			msg.toolsExpanded = true
+		}
+		clearTransientAgentStatusLocked(msg)
 		as.chatScrollSeq++
 	case protocol.AgentEventToolUpdate:
 		tc := findOrAddToolLocked(msg, ev.ToolID, ev.ToolName)
@@ -82,6 +92,10 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		}
 		if ev.ToolOutput != "" {
 			tc.output = appendBoundedText(tc.output, ev.ToolOutput, maxAgentToolOutputBytes)
+		}
+		msg.activePhase = "tool"
+		if !msg.toolsUserToggled {
+			msg.toolsExpanded = true
 		}
 		as.chatScrollSeq++
 		throttle = true
@@ -98,6 +112,12 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		} else {
 			tc.status = "success"
 		}
+		if !tc.userToggled {
+			tc.expanded = false
+		}
+		if !hasRunningAgentToolLocked(msg) {
+			msg.activePhase = ""
+		}
 		as.chatScrollSeq++
 	case protocol.AgentEventStatus:
 		txt := strings.TrimSpace(ev.Status)
@@ -105,7 +125,7 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 			txt = strings.TrimSpace(ev.Text)
 		}
 		if txt != "" {
-			txt = tr(txt)
+			txt = uibridge.LocalizeAgentStatus(txt, tr)
 		}
 		msg.statusText = txt
 		as.statusBanner = txt
@@ -129,6 +149,18 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		}
 	case protocol.AgentEventTurnDone:
 		msg.streaming = false
+		msg.activePhase = ""
+		if !msg.toolsUserToggled {
+			msg.toolsExpanded = false
+		}
+		if !msg.thinkingUserToggled {
+			msg.thinkingExpanded = false
+		}
+		for _, tc := range msg.tools {
+			if !tc.userToggled {
+				tc.expanded = false
+			}
+		}
 		if strings.TrimSpace(ev.CheckpointID) != "" {
 			msg.checkpointID = strings.TrimSpace(ev.CheckpointID)
 		}
@@ -170,6 +202,7 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 			}
 		}
 		cancelled := strings.EqualFold(strings.TrimSpace(ev.Status), "cancelled")
+		msg.cancelled = cancelled
 		if cancelled {
 			msg.statusText = tr("Cancelled")
 		} else if st := strings.TrimSpace(ev.Status); st != "" && !isGenericAgentTurnDoneStatus(st) {
@@ -203,6 +236,7 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		settleRunningToolsLocked(msg, finalStatus)
 		if as.activeRunID == trimmedRunID || trimmedRunID == "" {
 			as.activeRunID = ""
+			as.stopElapsedTickerLocked()
 		}
 		as.statusBanner = ""
 		as.chatScrollSeq++
@@ -219,12 +253,14 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		}
 		msg.errorText = errText
 		msg.streaming = false
+		msg.activePhase = ""
 		settleRunningToolsLocked(msg, "error")
 		if trimmedRunID != "" {
 			as.discardRunLocked(trimmedRunID)
 		}
 		if as.activeRunID == trimmedRunID || trimmedRunID == "" {
 			as.activeRunID = ""
+			as.stopElapsedTickerLocked()
 		}
 		as.statusBanner = ""
 		as.chatScrollSeq++
@@ -280,10 +316,13 @@ func (as *sessionAgentState) discardActiveRunLocked() string {
 	as.discardRunLocked(runID)
 	if m := as.findMessageByRunLocked(runID); m != nil {
 		m.streaming = false
+		m.activePhase = ""
+		m.cancelled = true
 		settleRunningToolsLocked(m, "error")
 	}
 	as.activeRunID = ""
 	as.statusBanner = ""
+	as.stopElapsedTickerLocked()
 	return runID
 }
 
@@ -322,15 +361,41 @@ func (as *sessionAgentState) ensureAssistantMessageLocked(runID string) *agentCh
 	as.msgSeq++
 	agentID, agentName := as.currentAgentIdentityLocked()
 	m := &agentChatMessage{
-		id:        fmt.Sprintf("a-%d", as.msgSeq),
-		runID:     runID,
-		role:      "assistant",
-		agentID:   agentID,
-		agentName: agentName,
-		streaming: true,
+		id:            fmt.Sprintf("a-%d", as.msgSeq),
+		runID:         runID,
+		role:          "assistant",
+		agentID:       agentID,
+		agentName:     agentName,
+		toolsExpanded: true,
+		streaming:     true,
+		activePhase:   "starting",
+		startedAt:     time.Now(),
 	}
 	as.messages = append(as.messages, m)
 	return m
+}
+
+func hasRunningAgentToolLocked(m *agentChatMessage) bool {
+	if m == nil {
+		return false
+	}
+	for _, tc := range m.tools {
+		if tc.status == "running" {
+			return true
+		}
+	}
+	return false
+}
+
+func clearTransientAgentStatusLocked(m *agentChatMessage) {
+	if m == nil {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(m.statusText)) {
+	case "running", "running…", "thinking…", "planning…",
+		strings.ToLower(tr("Running…")), strings.ToLower(tr("Thinking…")), strings.ToLower(tr("Planning…")):
+		m.statusText = ""
+	}
 }
 
 func (as *sessionAgentState) currentAgentIdentityLocked() (id, name string) {
@@ -829,15 +894,19 @@ func (cs *controllerSession) sendAgentPromptWith(
 	})
 	as.msgSeq++
 	as.messages = append(as.messages, &agentChatMessage{
-		id:        fmt.Sprintf("a-%d", as.msgSeq),
-		runID:     runID,
-		role:      "assistant",
-		agentID:   agentID,
-		agentName: agentName,
-		streaming: true,
+		id:            fmt.Sprintf("a-%d", as.msgSeq),
+		runID:         runID,
+		role:          "assistant",
+		agentID:       agentID,
+		agentName:     agentName,
+		toolsExpanded: true,
+		streaming:     true,
+		activePhase:   "starting",
+		startedAt:     time.Now(),
 	})
 	as.chatScrollSeq++
 	as.chatForceScrollBottom = true
+	cs.startAgentElapsedTickerLocked(as)
 	as.mu.Unlock()
 
 	var sendErr error
@@ -919,6 +988,7 @@ func (cs *controllerSession) toggleAgentToolCard(msgID, toolID string) {
 		if m.id == msgID {
 			for _, tc := range m.tools {
 				if tc.id == toolID {
+					tc.userToggled = true
 					tc.expanded = !tc.expanded
 					break
 				}
@@ -938,6 +1008,7 @@ func (cs *controllerSession) toggleAgentThinking(msgID string) {
 	as.mu.Lock()
 	for _, m := range as.messages {
 		if m.id == msgID {
+			m.thinkingUserToggled = true
 			m.thinkingExpanded = !m.thinkingExpanded
 			break
 		}

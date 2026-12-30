@@ -178,12 +178,14 @@ func renderAgentMessage(
 		row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
 	}
 	row.Children(func() {
-		if msg.Streaming || msg.ErrorText != "" {
+		if msg.Streaming || msg.ErrorText != "" || msg.Cancelled {
 			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
 				if msg.Streaming {
 					kit.StatusPill(c, tok, act.Translate("Streaming…"), styles.ToneAccent, true)
 				} else if msg.ErrorText != "" {
 					kit.StatusPill(c, tok, act.Translate("Failed"), styles.ToneDanger, true)
+				} else if msg.Cancelled {
+					kit.StatusPill(c, tok, act.Translate("Stopped"), styles.ToneNeutral, true)
 				}
 			})
 		}
@@ -218,11 +220,11 @@ func renderAgentMessage(
 		renderAgentCheckpointRow(c, tok, msg, act, reduceMotion)
 		renderAgentEscalateHint(c, tok, msg.EscalateHint, act, reduceMotion)
 
-		if strings.TrimSpace(msg.StatusText) != "" {
+		if msg.Streaming {
+			renderAgentLiveActivityFooter(c, tok, msg, act)
+		} else if strings.TrimSpace(msg.StatusText) != "" && !msg.Cancelled {
 			ui.Text(c, msg.StatusText).FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
-		} else if strings.TrimSpace(msg.Text) == "" && msg.Streaming && len(msg.Tools) == 0 && msg.Thinking == "" && !uibridge.HasInteractivePrompt(msg) {
-			ui.Text(c, act.Translate("Waiting for agent output…")).FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
-		} else if !msg.Streaming && strings.TrimSpace(msg.Text) == "" && len(msg.Tools) == 0 && strings.TrimSpace(msg.ErrorText) == "" && !uibridge.HasInteractivePrompt(msg) && len(msg.Artifacts) == 0 {
+		} else if !msg.Streaming && strings.TrimSpace(msg.Text) == "" && len(msg.Tools) == 0 && strings.TrimSpace(msg.ErrorText) == "" && !msg.Cancelled && !uibridge.HasInteractivePrompt(msg) && len(msg.Artifacts) == 0 {
 			renderAgentEmptyReplyNotice(c, tok, ag, msg, act, reduceMotion)
 		}
 
@@ -231,31 +233,77 @@ func renderAgentMessage(
 		}
 
 		meta := formatAgentTurnFooter(msg, act)
-		if !msg.Streaming && (strings.TrimSpace(msg.Text) != "" || meta != "") {
-			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
-				if strings.TrimSpace(msg.Text) != "" {
-					copyBtn := ui.ButtonBase(c).
-						Key("msg-copy-" + msg.ID).
-						Label(act.Translate("Copy")).
-						Tooltip(act.Translate("Copy")).
-						Width(24).
-						Height(24).
-						Radius(styles.RadiusXS).
-						Center()
-					if copyBtn.Hovered() {
-						copyBtn.Background(tok.ColorCanvasBG)
-					}
-					copyBtn.Children(func() {
-						ui.Icon(c, icons.SVG(icons.Copy)).Size(13, 13).TextColor(tok.ColorTextMuted)
-					})
-					if copyBtn.Clicked() {
-						aAct.CopyText(msg.Text)
-					}
-				}
-				if meta != "" {
-					ui.Text(c, meta).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
-				}
+		if !msg.Streaming {
+			renderAgentSettledFooter(c, tok, msg, meta, aAct, act)
+		}
+	})
+}
+
+func renderAgentLiveActivityFooter(
+	c *ui.Context,
+	tok styles.Tokens,
+	msg uibridge.AgentChatMessageState,
+	act uibridge.SessionActions,
+) {
+	activity := uibridge.FormatAgentLiveActivity(msg, act.Translate)
+	elapsed := uibridge.FormatAgentElapsed(msg.ElapsedMs)
+	ui.Row(c).Key("msg-live-activity-"+msg.ID).WidthPercent(100).Padding(6, 10).Gap(8).
+		Radius(styles.RadiusSM).Background(tok.ColorCanvasBG).Border(1, tok.ColorDivider).AlignItems(ui.Center).Children(func() {
+		ui.Box(c).Width(7).Height(7).Radius(4).Background(tok.ColorFocusRingSolid).Shrink(0)
+		ui.Text(c, activity).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextPrimary).
+			Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+		if elapsed != "" {
+			ui.Text(c, elapsed).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().Shrink(0)
+		}
+	})
+}
+
+func renderAgentSettledFooter(
+	c *ui.Context,
+	tok styles.Tokens,
+	msg uibridge.AgentChatMessageState,
+	meta string,
+	aAct uibridge.AgentSessionActions,
+	act uibridge.SessionActions,
+) {
+	statusLbl, statusTone := uibridge.FormatAgentTerminalStatus(msg, act.Translate)
+	if strings.TrimSpace(msg.Text) == "" && meta == "" && statusLbl == "" {
+		return
+	}
+	dotColor := tok.ColorSuccess
+	if statusTone == "danger" {
+		dotColor = tok.ColorDanger
+	} else if statusTone == "neutral" {
+		dotColor = tok.ColorTextMuted
+	}
+	ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
+		if strings.TrimSpace(msg.Text) != "" {
+			copyBtn := ui.ButtonBase(c).
+				Key("msg-copy-" + msg.ID).
+				Label(act.Translate("Copy")).
+				Tooltip(act.Translate("Copy")).
+				Width(24).
+				Height(24).
+				Radius(styles.RadiusXS).
+				Center()
+			if copyBtn.Hovered() {
+				copyBtn.Background(tok.ColorCanvasBG)
+			}
+			copyBtn.Children(func() {
+				ui.Icon(c, icons.SVG(icons.Copy)).Size(13, 13).TextColor(tok.ColorTextMuted)
 			})
+			if copyBtn.Clicked() {
+				aAct.CopyText(msg.Text)
+			}
+		}
+		if statusLbl != "" {
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Box(c).Width(6).Height(6).Radius(3).Background(dotColor).Shrink(0)
+				ui.Text(c, statusLbl).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted).SingleLine()
+			})
+		}
+		if meta != "" {
+			ui.Text(c, meta).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
 		}
 	})
 }

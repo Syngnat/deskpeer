@@ -470,8 +470,10 @@ func (cs *controllerSession) handleTaskSubscribed(msg protocol.AgentMessage) {
 			msg.Task.Status == protocol.AgentTaskStatusAwaitingApproval ||
 			msg.Task.Status == protocol.AgentTaskStatusAwaitingInput) {
 			as.activeRunID = msg.Task.RunID
+			cs.startAgentElapsedTickerLocked(as)
 		} else {
 			as.activeRunID = ""
+			as.stopElapsedTickerLocked()
 		}
 		if msg.Task.PendingApproval != nil {
 			runID := nonEmptyString(strings.TrimSpace(msg.Task.RunID), msg.Task.TaskID)
@@ -540,15 +542,19 @@ func (cs *controllerSession) handleHandoffResult(msg protocol.AgentMessage) {
 		agentID, agentName := as.currentAgentIdentityLocked()
 		as.msgSeq++
 		as.messages = append(as.messages, &agentChatMessage{
-			id:        fmt.Sprintf("a-%d", as.msgSeq),
-			runID:     runID,
-			role:      "assistant",
-			agentID:   agentID,
-			agentName: agentName,
-			streaming: true,
+			id:            fmt.Sprintf("a-%d", as.msgSeq),
+			runID:         runID,
+			role:          "assistant",
+			agentID:       agentID,
+			agentName:     agentName,
+			toolsExpanded: true,
+			streaming:     true,
+			activePhase:   "starting",
+			startedAt:     time.Now(),
 		})
 		as.chatScrollSeq++
 		as.chatForceScrollBottom = true
+		cs.startAgentElapsedTickerLocked(as)
 	}
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})

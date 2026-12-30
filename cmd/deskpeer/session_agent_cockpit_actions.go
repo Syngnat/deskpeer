@@ -21,6 +21,7 @@ func (cs *controllerSession) toggleAgentToolsGroup(msgID string) {
 	as.mu.Lock()
 	for _, m := range as.messages {
 		if m.id == msgID {
+			m.toolsUserToggled = true
 			m.toolsExpanded = !m.toolsExpanded
 			break
 		}

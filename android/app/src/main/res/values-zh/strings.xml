@@ -1006,6 +1006,20 @@
     <string name="agent_tool_group_search">正在检索 %1$d 项</string>
     <string name="agent_tool_group_run">正在执行 %1$d 条命令</string>
     <string name="agent_tool_group_other">正在执行 %1$d 个工具</string>
+    <string name="agent_tool_group_done_read">已读取 %1$d 个文件</string>
+    <string name="agent_tool_group_done_edit">已修改 %1$d 个文件</string>
+    <string name="agent_tool_group_done_search">已检索 %1$d 项</string>
+    <string name="agent_tool_group_done_run">已执行 %1$d 条命令</string>
+    <string name="agent_tool_group_done_other">已执行 %1$d 个工具</string>
+    <string name="agent_status_completed">已完成</string>
+    <string name="agent_status_stopped">已停止</string>
+    <string name="agent_status_failed">失败</string>
+    <string name="agent_phase_thinking">正在思考…</string>
+    <string name="agent_phase_writing">正在生成回复…</string>
+    <string name="agent_phase_waiting_approval">等待审批确认</string>
+    <string name="agent_phase_waiting_answer">等待你的回答</string>
+    <string name="agent_phase_running_cmd">正在执行：%1$s</string>
+    <string name="agent_phase_starting">正在等待 Agent 响应…</string>
 
     <string name="agent_diff_title">工作区变更 Diff</string>
     <string name="agent_diff_empty">当前工作区暂无未提交变更。</string>

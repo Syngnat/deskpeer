@@ -62,7 +62,7 @@ struct N4AgentSessionView: View {
     private var scrollToken: String {
         let last = agentState.messages.last
         let toolWeight = last?.tools.reduce(0) { $0 + $1.output.count + ($1.status == .running ? 1 : 2) } ?? 0
-        return "\(agentState.messages.count):\(last?.text.count ?? 0):\(last?.thinking.count ?? 0):\(last?.tools.count ?? 0):\(toolWeight):\(last?.statusText.count ?? 0):\(last?.approval?.id ?? ""):\(last?.approval?.decision ?? ""):\(last?.question?.id ?? ""):\(last?.question?.status ?? ""):\(last?.error?.count ?? 0):\(last?.isStreaming ?? false)"
+        return "\(agentState.messages.count):\(last?.text.count ?? 0):\(last?.thinking.count ?? 0):\(last?.tools.count ?? 0):\(toolWeight):\(last?.statusText.count ?? 0):\(last?.activePhase ?? ""):\(last?.isCancelled ?? false):\(last?.approval?.id ?? ""):\(last?.approval?.decision ?? ""):\(last?.question?.id ?? ""):\(last?.question?.status ?? ""):\(last?.error?.count ?? 0):\(last?.isStreaming ?? false)"
     }
 
     var body: some View {

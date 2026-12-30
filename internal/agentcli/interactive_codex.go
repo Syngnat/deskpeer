@@ -102,7 +102,10 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 		return StreamRunResult{}, err
 	}
 
-	args := append([]string{"app-server", "--stdio"}, extra...)
+	// Omit --stdio because `codex app-server` defaults --listen to stdio:// across
+	// all releases, whereas codex-cli <= 0.130 rejects --stdio with exit code 2
+	// and would silently downgrade to non-streaming `codex exec --json` (L-242).
+	args := append([]string{"app-server"}, extra...)
 	mp, err := r.startManagedInteractiveProcess(ctx, req, bin, args, realCwd)
 	if err != nil {
 		return StreamRunResult{}, err
@@ -120,14 +123,13 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 		reqWG         sync.WaitGroup
 		emittedAny    atomic.Bool
 		stateMu       sync.Mutex
-		threadID      string
-		turnID        string
-		inTokens      int
-		outTokens     int
-		streamedItems = make(map[string]bool)
-		seenTools     = make(map[string]bool)
-		turnDoneCh    = make(chan codexTurnCompletion, 1)
-		stdoutDone    = make(chan struct{})
+		threadID    string
+		turnID      string
+		inTokens    int
+		outTokens   int
+		streamState = newCodexAppServerStreamState()
+		turnDoneCh  = make(chan codexTurnCompletion, 1)
+		stdoutDone  = make(chan struct{})
 	)
 
 	sendRPC := func(method string, params any) (string, <-chan map[string]any, error) {
@@ -232,7 +234,7 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 				if p, ok := raw["params"]; ok {
 					_ = json.Unmarshal(p, &params)
 				}
-				evs, inTok, outTok, done := parseCodexAppServerNotification(method, params, streamedItems, seenTools)
+				evs, inTok, outTok, done := streamState.parseNotification(method, params)
 				if inTok > 0 || outTok > 0 {
 					stateMu.Lock()
 					if inTok > 0 {
@@ -564,6 +566,9 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 	}
 
 	errMsg := formatStderrFailure(strings.TrimSpace(mp.stderrBuf.String()), exitCode, waitErr)
+	if nonRetryErr := streamState.lastNonRetryError(); nonRetryErr != "" && (strings.TrimSpace(mp.stderrBuf.String()) == "" || exitCode == 0) {
+		errMsg = nonRetryErr
+	}
 	if !emittedAny.Load() && exitCode != 0 {
 		return StreamRunResult{}, errInteractiveFallback
 	}
@@ -607,32 +612,101 @@ func mapCodexAppServerMode(mode string) (sandbox, approvalPolicy string) {
 	}
 }
 
+type codexAppServerStreamState struct {
+	mu                sync.Mutex
+	streamedItems     map[string]bool
+	seenTools         map[string]bool
+	hasThinking       bool
+	lastReasoningID   string
+	hasTurnContent    bool
+	lastNonRetryErr   string
+}
+
+func newCodexAppServerStreamState() *codexAppServerStreamState {
+	return &codexAppServerStreamState{
+		streamedItems: make(map[string]bool),
+		seenTools:     make(map[string]bool),
+	}
+}
+
+func (st *codexAppServerStreamState) lastNonRetryError() string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.lastNonRetryErr
+}
+
+func (st *codexAppServerStreamState) emitThinkingDelta(itemID, delta string) []protocol.AgentStreamEvent {
+	if delta == "" {
+		return nil
+	}
+	prefix := ""
+	if st.hasThinking && itemID != "" && st.lastReasoningID != "" && itemID != st.lastReasoningID {
+		prefix = "\n\n"
+	}
+	st.hasThinking = true
+	st.hasTurnContent = true
+	if itemID != "" {
+		st.lastReasoningID = itemID
+		st.streamedItems[itemID] = true
+	}
+	return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventThinkingDelta, Text: prefix + delta}}
+}
+
 func parseCodexAppServerNotification(
 	method string,
 	params map[string]any,
 	streamedItems map[string]bool,
 	seenTools map[string]bool,
 ) ([]protocol.AgentStreamEvent, int, int, *codexTurnCompletion) {
+	st := &codexAppServerStreamState{
+		streamedItems: streamedItems,
+		seenTools:     seenTools,
+	}
+	return st.parseNotification(method, params)
+}
+
+func (st *codexAppServerStreamState) parseNotification(
+	method string,
+	params map[string]any,
+) ([]protocol.AgentStreamEvent, int, int, *codexTurnCompletion) {
 	switch method {
+	case "turn/started":
+		return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventStatus, Status: "Running…"}}, 0, 0, nil
+
+	case "mcpServer/startupStatus/updated":
+		if st.hasTurnContent {
+			return nil, 0, 0, nil
+		}
+		if strings.EqualFold(getString(params, "status"), "starting") {
+			name := strings.TrimSpace(getString(params, "name"))
+			if name != "" {
+				return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventStatus, Status: "Starting MCP server: " + name}}, 0, 0, nil
+			}
+		}
+		return nil, 0, 0, nil
+
 	case "item/agentMessage/delta":
 		delta := getString(params, "delta")
 		if delta == "" {
 			return nil, 0, 0, nil
 		}
+		st.hasTurnContent = true
 		if id := getString(params, "itemId"); id != "" {
-			streamedItems[id] = true
+			st.streamedItems[id] = true
 		}
 		return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventTextDelta, Text: delta}}, 0, 0, nil
 
+	case "item/reasoning/summaryPartAdded":
+		if st.hasThinking && getInt(params, "summaryIndex") > 0 {
+			return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventThinkingDelta, Text: "\n\n"}}, 0, 0, nil
+		}
+		return nil, 0, 0, nil
+
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
-		delta := getString(params, "delta")
-		if delta == "" {
-			return nil, 0, 0, nil
-		}
-		if id := getString(params, "itemId"); id != "" {
-			streamedItems[id] = true
-		}
-		return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventThinkingDelta, Text: delta}}, 0, 0, nil
+		return st.emitThinkingDelta(getString(params, "itemId"), getString(params, "delta")), 0, 0, nil
+
+	case "item/plan/delta":
+		return st.emitThinkingDelta(getString(params, "itemId"), getString(params, "delta")), 0, 0, nil
 
 	case "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
 		delta := getString(params, "delta")
@@ -640,8 +714,9 @@ func parseCodexAppServerNotification(
 		if delta == "" {
 			return nil, 0, 0, nil
 		}
+		st.hasTurnContent = true
 		if id != "" {
-			streamedItems[id+":out"] = true
+			st.streamedItems[id+":out"] = true
 		}
 		return []protocol.AgentStreamEvent{{
 			Kind:       protocol.AgentEventToolUpdate,
@@ -649,11 +724,85 @@ func parseCodexAppServerNotification(
 			ToolOutput: delta,
 		}}, 0, 0, nil
 
+	case "item/commandExecution/terminalInteraction":
+		id := getString(params, "itemId")
+		stdin := strings.TrimSpace(getString(params, "stdin"))
+		if stdin == "" {
+			return nil, 0, 0, nil
+		}
+		st.hasTurnContent = true
+		if id != "" {
+			st.streamedItems[id+":out"] = true
+		}
+		return []protocol.AgentStreamEvent{{
+			Kind:       protocol.AgentEventToolUpdate,
+			ToolID:     id,
+			ToolOutput: "\n> " + stdin + "\n",
+		}}, 0, 0, nil
+
+	case "item/fileChange/patchUpdated":
+		id := getString(params, "itemId")
+		summary := formatCodexFileChangeSummary(params["changes"])
+		if summary == "" {
+			return nil, 0, 0, nil
+		}
+		st.hasTurnContent = true
+		return []protocol.AgentStreamEvent{{
+			Kind:        protocol.AgentEventToolUpdate,
+			ToolID:      id,
+			ToolName:    "fileChange",
+			ToolSummary: summary,
+		}}, 0, 0, nil
+
+	case "item/mcpToolCall/progress":
+		id := getString(params, "itemId")
+		msg := strings.TrimSpace(getString(params, "message"))
+		if msg == "" {
+			return nil, 0, 0, nil
+		}
+		st.hasTurnContent = true
+		if id != "" {
+			st.streamedItems[id+":out"] = true
+		}
+		return []protocol.AgentStreamEvent{
+			{Kind: protocol.AgentEventToolUpdate, ToolID: id, ToolName: "mcpToolCall", ToolOutput: msg + "\n"},
+			{Kind: protocol.AgentEventStatus, Status: msg},
+		}, 0, 0, nil
+
+	case "turn/plan/updated":
+		if status := formatCodexPlanStatus(params); status != "" {
+			st.hasTurnContent = true
+			return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventStatus, Status: status}}, 0, 0, nil
+		}
+		return nil, 0, 0, nil
+
+	case "item/autoApprovalReview/started":
+		return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventStatus, Status: "Reviewing action approval…"}}, 0, 0, nil
+
 	case "item/started":
-		return parseCodexV2Item(getMap(params, "item"), false, streamedItems, seenTools), 0, 0, nil
+		return st.parseV2Item(getMap(params, "item"), false), 0, 0, nil
 
 	case "item/completed":
-		return parseCodexV2Item(getMap(params, "item"), true, streamedItems, seenTools), 0, 0, nil
+		return st.parseV2Item(getMap(params, "item"), true), 0, 0, nil
+
+	case "error":
+		msg := strings.TrimSpace(extractErrorMessage(params))
+		if msg == "" {
+			return nil, 0, 0, nil
+		}
+		if getBool(params, "willRetry") {
+			return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventStatus, Status: "Retrying: " + msg}}, 0, 0, nil
+		}
+		st.mu.Lock()
+		st.lastNonRetryErr = msg
+		st.mu.Unlock()
+		return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventStatus, Status: msg}}, 0, 0, nil
+
+	case "thread/status/changed":
+		if strings.EqualFold(getString(getMap(params, "status"), "type"), "systemError") {
+			return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventStatus, Status: "Codex thread error"}}, 0, 0, nil
+		}
+		return nil, 0, 0, nil
 
 	case "thread/tokenUsage/updated":
 		total := getMap(getMap(params, "tokenUsage"), "total")
@@ -671,6 +820,9 @@ func parseCodexAppServerNotification(
 		if status == "failed" || hasErrorField(turn) {
 			comp.errMsg = strings.TrimSpace(extractContentText(turn["error"]))
 			if comp.errMsg == "" {
+				comp.errMsg = st.lastNonRetryError()
+			}
+			if comp.errMsg == "" {
 				comp.errMsg = "Codex turn failed"
 			}
 		}
@@ -680,6 +832,14 @@ func parseCodexAppServerNotification(
 }
 
 func parseCodexV2Item(item map[string]any, completed bool, streamedItems, seenTools map[string]bool) []protocol.AgentStreamEvent {
+	st := &codexAppServerStreamState{
+		streamedItems: streamedItems,
+		seenTools:     seenTools,
+	}
+	return st.parseV2Item(item, completed)
+}
+
+func (st *codexAppServerStreamState) parseV2Item(item map[string]any, completed bool) []protocol.AgentStreamEvent {
 	if item == nil {
 		return nil
 	}
@@ -687,35 +847,48 @@ func parseCodexV2Item(item map[string]any, completed bool, streamedItems, seenTo
 	id := strings.TrimSpace(getString(item, "id"))
 	switch itemType {
 	case "agentMessage":
-		if !completed || (id != "" && streamedItems[id]) {
+		if !completed {
+			return nil
+		}
+		if id != "" && st.streamedItems[id] {
 			return nil
 		}
 		if txt := getString(item, "text"); txt != "" {
+			st.hasTurnContent = true
 			return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventTextDelta, Text: txt}}
 		}
 	case "reasoning":
-		if !completed || (id != "" && streamedItems[id]) {
+		if !completed {
+			st.hasTurnContent = true
+			return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventStatus, Status: "Thinking…"}}
+		}
+		if id != "" && st.streamedItems[id] {
 			return nil
 		}
-		txt := strings.TrimSpace(extractContentText(item["summary"]))
+		txt := strings.TrimSpace(joinReasoningParts(item["summary"]))
 		if txt == "" {
-			txt = strings.TrimSpace(extractContentText(item["content"]))
+			txt = strings.TrimSpace(joinReasoningParts(item["content"]))
 		}
 		if txt != "" {
-			return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventThinkingDelta, Text: txt}}
+			return st.emitThinkingDelta(id, txt)
 		}
-	case "commandExecution", "fileChange", "mcpToolCall", "webSearch", "dynamicToolCall":
-		toolName := getString(item, "tool", "name")
-		if toolName == "" {
-			toolName = itemType
+	case "plan":
+		if !completed {
+			return []protocol.AgentStreamEvent{{Kind: protocol.AgentEventStatus, Status: "Planning…"}}
 		}
-		summary := getString(item, "command", "query")
-		if summary == "" {
-			summary = summarizeAny(firstNonNil(item["changes"], item["arguments"]))
+		if id != "" && st.streamedItems[id] {
+			return nil
 		}
+		if txt := strings.TrimSpace(getString(item, "text")); txt != "" {
+			return st.emitThinkingDelta(id, txt)
+		}
+	case "commandExecution", "fileChange", "mcpToolCall", "webSearch", "dynamicToolCall",
+		"collabAgentToolCall", "imageView", "contextCompaction":
+		toolName, summary := formatCodexToolNameAndSummary(item, itemType)
+		st.hasTurnContent = true
 		if !completed {
 			if id != "" {
-				seenTools[id] = true
+				st.seenTools[id] = true
 			}
 			return []protocol.AgentStreamEvent{{
 				Kind:        protocol.AgentEventToolStart,
@@ -725,9 +898,9 @@ func parseCodexV2Item(item map[string]any, completed bool, streamedItems, seenTo
 			}}
 		}
 		var out []protocol.AgentStreamEvent
-		if id == "" || !seenTools[id] {
+		if id == "" || !st.seenTools[id] {
 			if id != "" {
-				seenTools[id] = true
+				st.seenTools[id] = true
 			}
 			out = append(out, protocol.AgentStreamEvent{
 				Kind:        protocol.AgentEventToolStart,
@@ -737,16 +910,23 @@ func parseCodexV2Item(item map[string]any, completed bool, streamedItems, seenTo
 			})
 		}
 		toolOut := ""
-		if id == "" || !streamedItems[id+":out"] {
+		if id == "" || !st.streamedItems[id+":out"] {
 			toolOut = getString(item, "aggregatedOutput", "output")
 			if toolOut == "" {
-				toolOut = extractContentText(firstNonNil(item["result"], item["output"]))
+				toolOut = extractContentText(firstNonNil(item["result"], item["output"], item["contentItems"]))
 			}
 		}
 		status := strings.ToLower(getString(item, "status"))
-		success := status != "failed" && status != "error" && status != "declined" && status != "cancelled" && status != "canceled" && !hasErrorField(item)
+		hasErr := hasErrorField(item)
+		success := status != "failed" && status != "error" && status != "declined" && status != "cancelled" && status != "canceled" && !hasErr
 		if code, ok := getOptionalInt(item, "exitCode"); ok {
 			success = success && code == 0
+		}
+		if okFlag, hasOK := getOptionalBool(item, "success"); hasOK {
+			success = success && okFlag
+		}
+		if toolOut == "" && hasErr {
+			toolOut = extractContentText(item["error"])
 		}
 		out = append(out, protocol.AgentStreamEvent{
 			Kind:        protocol.AgentEventToolEnd,
@@ -759,6 +939,20 @@ func parseCodexV2Item(item map[string]any, completed bool, streamedItems, seenTo
 		return out
 	}
 	return nil
+}
+
+func joinReasoningParts(val any) string {
+	arr, ok := val.([]any)
+	if !ok {
+		return extractContentText(val)
+	}
+	parts := make([]string, 0, len(arr))
+	for _, elem := range arr {
+		if t := strings.TrimSpace(extractContentText(elem)); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 func handleCodexServerRequest(

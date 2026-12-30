@@ -1084,12 +1084,14 @@ func (cs *controllerSession) renderLegacyAssistantMessage(c *ui.Context, p palet
 		row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
 	}
 	row.Children(func() {
-		if m.Streaming || m.ErrorText != "" {
+		if m.Streaming || m.ErrorText != "" || m.Cancelled {
 			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
 				if m.Streaming {
 					pillBadge(c, p, tr("Streaming…"), badgeAccent)
 				} else if m.ErrorText != "" {
 					pillBadge(c, p, tr("Failed"), badgeDanger)
+				} else if m.Cancelled {
+					pillBadge(c, p, tr("Stopped"), badgeNeutral)
 				}
 			})
 		}
@@ -1098,6 +1100,7 @@ func (cs *controllerSession) renderLegacyAssistantMessage(c *ui.Context, p palet
 			if m.ThinkingExpanded {
 				chev = icons.ChevronDown
 			}
+			showLiveThinking := m.Streaming && !m.ThinkingExpanded && !m.ThinkingUserToggled
 			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
 				btn := ui.ButtonBase(c).
 					Key("legacy-think-btn-"+m.ID).
@@ -1110,6 +1113,9 @@ func (cs *controllerSession) renderLegacyAssistantMessage(c *ui.Context, p palet
 					btn.Background(p.SurfaceHover)
 				}
 				btn.Children(func() {
+					if m.Streaming && m.ActivePhase == "thinking" {
+						ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Accent).Shrink(0)
+					}
 					ui.Text(c, tr("Thinking")).FontSize(12).FontWeight(500).TextColor(p.TextMuted)
 					ui.Icon(c, icons.SVG(chev)).Size(12, 12).TextColor(p.TextMuted)
 				})
@@ -1123,6 +1129,13 @@ func (cs *controllerSession) renderLegacyAssistantMessage(c *ui.Context, p palet
 						ui.Text(c, para).FontSize(12.5).LineHeight(1.55).TextColor(p.TextMuted).Selectable()
 					}
 				})
+			} else if showLiveThinking {
+				if preview := uibridge.LiveThinkingPreview(m.Thinking, 5, 420); preview != "" {
+					ui.Column(c).Key("legacy-think-live-"+m.ID).WidthPercent(100).Padding(6, 10).Radius(8).
+						Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
+						ui.Text(c, preview).FontSize(12).LineHeight(1.5).TextColor(p.TextMuted).Selectable()
+					})
+				}
 			}
 		}
 		if len(m.Tools) > 0 {
@@ -1145,11 +1158,20 @@ func (cs *controllerSession) renderLegacyAssistantMessage(c *ui.Context, p palet
 			}
 		}
 		cs.renderLegacyAgentMessageExtras(c, p, st.CurrentCwd, m)
-		if strings.TrimSpace(m.StatusText) != "" {
+		if m.Streaming {
+			activity := uibridge.FormatAgentLiveActivity(m, tr)
+			elapsed := uibridge.FormatAgentElapsed(m.ElapsedMs)
+			ui.Row(c).Key("legacy-live-activity-"+m.ID).WidthPercent(100).Padding(6, 10).Gap(8).
+				Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Width(7).Height(7).Radius(4).Background(p.Accent).Shrink(0)
+				ui.Text(c, activity).FontSize(12).FontWeight(500).TextColor(p.Text).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+				if elapsed != "" {
+					ui.Text(c, elapsed).Font("monospace").FontSize(11.5).TextColor(p.TextMuted).SingleLine().Shrink(0)
+				}
+			})
+		} else if strings.TrimSpace(m.StatusText) != "" && !m.Cancelled {
 			ui.Text(c, m.StatusText).FontSize(12).TextColor(p.TextMuted)
-		} else if m.Streaming && strings.TrimSpace(m.Text) == "" && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" && !uibridge.HasInteractivePrompt(m) {
-			ui.Text(c, tr("Waiting for agent output…")).FontSize(12).TextColor(p.TextMuted)
-		} else if !m.Streaming && strings.TrimSpace(m.Text) == "" && len(m.Tools) == 0 && strings.TrimSpace(m.ErrorText) == "" && !uibridge.HasInteractivePrompt(m) && len(m.Artifacts) == 0 {
+		} else if !m.Streaming && strings.TrimSpace(m.Text) == "" && len(m.Tools) == 0 && strings.TrimSpace(m.ErrorText) == "" && !m.Cancelled && !uibridge.HasInteractivePrompt(m) && len(m.Artifacts) == 0 {
 			cs.renderLegacyAgentEmptyReplyNotice(c, p, st, m)
 		}
 		if m.ErrorText != "" {
@@ -1164,15 +1186,30 @@ func (cs *controllerSession) renderLegacyAssistantMessage(c *ui.Context, p palet
 			})
 		}
 		meta := formatLegacyAgentTurnFooter(m)
-		if !m.Streaming && (strings.TrimSpace(m.Text) != "" || meta != "") {
-			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
-				if strings.TrimSpace(m.Text) != "" {
-					legacyAgentIconOnlyButton(c, p, icons.Copy, tr("Copy"), false, false, 24, func() { cs.copyAgentText(m.Text) })
+		if !m.Streaming {
+			statusLbl, statusTone := uibridge.FormatAgentTerminalStatus(m, tr)
+			if strings.TrimSpace(m.Text) != "" || meta != "" || statusLbl != "" {
+				dotCol := p.Success
+				if statusTone == "danger" {
+					dotCol = p.Danger
+				} else if statusTone == "neutral" {
+					dotCol = p.TextMuted
 				}
-				if meta != "" {
-					ui.Text(c, meta).FontSize(11.5).TextColor(p.TextMuted)
-				}
-			})
+				ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Padding(2, 0, 0, 0).Children(func() {
+					if strings.TrimSpace(m.Text) != "" {
+						legacyAgentIconOnlyButton(c, p, icons.Copy, tr("Copy"), false, false, 24, func() { cs.copyAgentText(m.Text) })
+					}
+					if statusLbl != "" {
+						ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+							ui.Box(c).Width(6).Height(6).Radius(3).Background(dotCol).Shrink(0)
+							ui.Text(c, statusLbl).FontSize(11.5).FontWeight(500).TextColor(p.TextMuted).SingleLine()
+						})
+					}
+					if meta != "" {
+						ui.Text(c, meta).FontSize(11.5).TextColor(p.TextMuted)
+					}
+				})
+			}
 		}
 	})
 }
@@ -1209,7 +1246,9 @@ func (cs *controllerSession) renderLegacyAgentToolCard(c *ui.Context, p palette,
 					if detail != "" {
 						ui.Text(c, detail).FontSize(12).TextColor(p.Text).SingleLine().TruncateMiddle().MinWidth(0)
 					}
-					if tc.Status == "error" {
+					if tc.Status == "running" {
+						ui.Text(c, "· "+tr("Running…")).FontSize(12).TextColor(p.AccentOnSurface).SingleLine().Shrink(0)
+					} else if tc.Status == "error" {
 						ui.Text(c, "· "+statusLbl).FontSize(12).TextColor(p.Danger).SingleLine().Shrink(0)
 					}
 				})
@@ -1236,7 +1275,9 @@ func (cs *controllerSession) renderLegacyAgentToolCard(c *ui.Context, p palette,
 				if detail != "" {
 					ui.Text(c, detail).FontSize(12).TextColor(p.Text).SingleLine().TruncateMiddle().MinWidth(0)
 				}
-				if tc.Status == "error" {
+				if tc.Status == "running" {
+					ui.Text(c, "· "+tr("Running…")).FontSize(12).TextColor(p.AccentOnSurface).SingleLine().Shrink(0)
+				} else if tc.Status == "error" {
 					ui.Text(c, "· "+statusLbl).FontSize(12).TextColor(p.Danger).SingleLine().Shrink(0)
 				}
 				if expandable {
@@ -1262,6 +1303,14 @@ func (cs *controllerSession) renderLegacyAgentToolCard(c *ui.Context, p palette,
 					ui.Text(c, bodyText).Font("monospace").FontSize(11.5).LineHeight(1.45).TextColor(p.TextMuted).Selectable()
 				})
 			})
+		} else if tc.Status == "running" && expandable && !tc.UserToggled {
+			if liveTail := uibridge.LiveToolOutputPreview(tc.Output, 8, 1200); liveTail != "" {
+				ui.Box(c).Key("legacy-tool-live-"+msgID+"-"+tc.ID).WidthPercent(100).Padding(2, 0, 4, 16).Children(func() {
+					ui.Column(c).WidthPercent(100).Padding(7, 10).Gap(4).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
+						ui.Text(c, liveTail).Font("monospace").FontSize(11.5).LineHeight(1.45).TextColor(p.TextMuted).Selectable()
+					})
+				})
+			}
 		}
 	})
 }

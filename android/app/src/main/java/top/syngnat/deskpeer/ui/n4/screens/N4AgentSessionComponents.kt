@@ -1,10 +1,7 @@
 package top.syngnat.deskpeer.ui.n4.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,28 +10,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -221,7 +207,12 @@ private fun N4AgentAssistantCard(
         }
 
         if (message.thinking.isNotBlank()) {
-            N4AgentThinkingSection(thinking = message.thinking)
+            N4AgentThinkingSection(
+                messageId = message.id,
+                thinking = message.thinking,
+                streaming = message.streaming,
+                activePhase = message.activePhase,
+            )
         }
 
         if (toolGroups.isNotEmpty()) {
@@ -295,13 +286,15 @@ private fun N4AgentAssistantCard(
             )
         }
 
-        val hasMeta = !message.streaming && (message.durationMs > 0L || message.inputTokens > 0 || message.outputTokens > 0)
-        if (hasMeta) {
+        if (message.streaming) {
+            N4AgentLiveActivityFooter(message = message)
+        } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                N4AgentTerminalStatusBadge(message = message)
                 if (message.durationMs > 0L) {
                     val durationText = if (message.durationMs >= 1000L) {
                         stringResource(R.string.agent_meta_duration_s, message.durationMs / 1000.0)
@@ -318,50 +311,6 @@ private fun N4AgentAssistantCard(
                         fontFamily = FontFamily.Monospace,
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun N4AgentThinkingSection(thinking: String) {
-    val n4 = LocalN4Palette.current
-    var expanded by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(n4.stageRaised, shape)
-            .border(1.dp, n4.stageBorder, shape)
-            .clickable { expanded = !expanded }
-            .padding(horizontal = N4TokensGen.SpaceS2, vertical = 6.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Outlined.Psychology, contentDescription = null, tint = n4.stageMuted, modifier = Modifier.size(15.dp))
-                Text(stringResource(R.string.agent_thinking_label), color = n4.stageMuted, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.Medium)
-            }
-            Icon(
-                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                contentDescription = null,
-                tint = n4.stageMuted,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        AnimatedVisibility(visible = expanded) {
-            SelectionContainer {
-                Text(
-                    text = thinking.trim(),
-                    color = n4.stageMuted,
-                    fontSize = N4TokensGen.TextXs,
-                    lineHeight = 17.sp,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
             }
         }
     }

@@ -102,9 +102,9 @@ func AgentToolTooltip(tc AgentToolCardState) string {
 // tc is a file read/edit tool with a concrete path summary.
 func ExtractToolFilePath(tc AgentToolCardState, cwd string) string {
 	switch strings.ToLower(strings.TrimSpace(tc.Name)) {
-	case "read", "read_file", "view_file", "view_file_outline", "view_code_item", "open_file",
+	case "read", "read_file", "view_file", "view_file_outline", "view_code_item", "open_file", "imageview",
 		"edit", "edit_file", "write", "write_file", "replace_file_content", "multi_replace_file_content",
-		"multiedit", "notebookedit", "file_change", "apply_patch", "str_replace_editor":
+		"multiedit", "notebookedit", "file_change", "filechange", "apply_patch", "str_replace_editor":
 	default:
 		return ""
 	}

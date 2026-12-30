@@ -87,6 +87,9 @@ data class AgentChatMessage(
     val pendingQuestion: AgentQuestionRequest? = null,
     val artifacts: List<AgentArtifact> = emptyList(),
     val escalateHint: AgentEscalateHint? = null,
+    val activePhase: String = "",
+    val startedAtMs: Long = 0L,
+    val cancelled: Boolean = false,
 )
 
 data class AgentSessionSnapshot(
@@ -259,6 +262,7 @@ object AgentStreamReducer {
             if (msg.streaming) {
                 msg.copy(
                     streaming = false,
+                    activePhase = "",
                     statusText = "",
                     tools = msg.tools.map { t ->
                         if (t.status == AgentToolStatus.RUNNING) t.copy(status = AgentToolStatus.ERROR) else t
@@ -416,6 +420,8 @@ object AgentStreamReducer {
             agentId = agentId,
             agentName = agentName,
             streaming = true,
+            activePhase = "starting",
+            startedAtMs = System.currentTimeMillis(),
         )
         return state.copy(
             messages = state.messages + userMsg + assistantMsg,
@@ -610,6 +616,7 @@ object AgentStreamReducer {
                 if (isTarget) {
                     msg.copy(
                         streaming = false,
+                        activePhase = "",
                         statusText = "",
                         error = msg.error?.takeIf { it.isNotBlank() } ?: errText,
                         tools = msg.tools.map { t ->
@@ -677,6 +684,8 @@ object AgentStreamReducer {
             if (msg.runId == active && msg.streaming) {
                 msg.copy(
                     streaming = false,
+                    activePhase = "",
+                    cancelled = true,
                     statusText = "",
                     tools = msg.tools.map { t ->
                         if (t.status == AgentToolStatus.RUNNING) t.copy(status = AgentToolStatus.ERROR) else t
@@ -878,6 +887,7 @@ object AgentStreamReducer {
                     msg.copy(
                         model = event.model.ifBlank { msg.model },
                         statusText = event.status.ifBlank { msg.statusText },
+                        startedAtMs = if (msg.startedAtMs > 0L) msg.startedAtMs else System.currentTimeMillis(),
                         streaming = true,
                     )
                 }
@@ -894,6 +904,8 @@ object AgentStreamReducer {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
                     msg.copy(
                         thinking = appendCappedHead(msg.thinking, event.text, MAX_THINKING_BYTES),
+                        activePhase = "thinking",
+                        statusText = clearTransientStatus(msg.statusText),
                         streaming = true,
                     )
                 }
@@ -903,6 +915,8 @@ object AgentStreamReducer {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
                     msg.copy(
                         text = appendCappedHead(msg.text, event.text, MAX_MESSAGE_TEXT_BYTES),
+                        activePhase = "text",
+                        statusText = clearTransientStatus(msg.statusText),
                         streaming = true,
                     )
                 }
@@ -912,6 +926,8 @@ object AgentStreamReducer {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
                     msg.copy(
                         tools = upsertToolStart(msg.tools, event),
+                        activePhase = "tool",
+                        statusText = clearTransientStatus(msg.statusText),
                         streaming = true,
                     )
                 }
@@ -921,6 +937,7 @@ object AgentStreamReducer {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
                     msg.copy(
                         tools = updateToolProgress(msg.tools, event),
+                        activePhase = "tool",
                         streaming = true,
                     )
                 }
@@ -928,8 +945,10 @@ object AgentStreamReducer {
             }
             Wire.AGENT_EVENT_TOOL_END -> {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
+                    val finished = finishTool(msg.tools, event)
                     msg.copy(
-                        tools = finishTool(msg.tools, event),
+                        tools = finished,
+                        activePhase = if (finished.any { it.status == AgentToolStatus.RUNNING }) "tool" else "",
                         streaming = true,
                     )
                 }
@@ -1019,8 +1038,9 @@ object AgentStreamReducer {
                 )
             }
             Wire.AGENT_EVENT_TURN_DONE -> {
+                val isCancelled = event.status.trim().equals("cancelled", ignoreCase = true)
                 val turnError = event.error.takeIf { it.isNotBlank() }
-                val failed = event.exitCode != 0 || turnError != null
+                val failed = isCancelled || event.exitCode != 0 || turnError != null
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
                     val settledTools = msg.tools.map { tool ->
                         if (tool.status == AgentToolStatus.RUNNING) {
@@ -1049,6 +1069,8 @@ object AgentStreamReducer {
                         artifacts = if (event.artifacts.isNotEmpty()) event.artifacts else msg.artifacts,
                         escalateHint = event.escalateHint ?: msg.escalateHint,
                         error = turnError ?: msg.error,
+                        activePhase = "",
+                        cancelled = isCancelled,
                         statusText = "",
                         streaming = false,
                     )
@@ -1086,6 +1108,7 @@ object AgentStreamReducer {
                     msg.copy(
                         tools = settledTools,
                         error = errText.ifBlank { msg.error },
+                        activePhase = "",
                         statusText = "",
                         streaming = false,
                     )
@@ -1214,6 +1237,7 @@ object AgentStreamReducer {
             ) { msg ->
                 msg.copy(
                     error = errText.ifBlank { msg.error },
+                    activePhase = "",
                     statusText = "",
                     streaming = false,
                     tools = msg.tools.map { t ->
@@ -1328,9 +1352,16 @@ object AgentStreamReducer {
                 agentId = agentId,
                 agentName = agentName,
                 streaming = true,
+                activePhase = "starting",
+                startedAtMs = System.currentTimeMillis(),
             ),
         )
         return messages + created
+    }
+
+    private fun clearTransientStatus(cur: String): String {
+        val norm = cur.trim().lowercase()
+        return if (norm == "running" || norm == "running…" || norm == "thinking…" || norm == "planning…") "" else cur
     }
 
     private fun upsertToolStart(

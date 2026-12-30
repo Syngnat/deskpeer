@@ -5913,4 +5913,70 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(AgentProjectTreeBuilder.currentTopBarSubtitle(state: workspaceWithTitle), "deskpeer")
     }
 
+    func testAgentLiveProgressHelpersAndCancelledTurnState() {
+        XCTAssertEqual(
+            AgentLiveProgressHelper.unwrapShellCommand(#""C:\Program Files\PowerShell\7\pwsh.exe" -Command 'git status'"#),
+            "git status"
+        )
+        XCTAssertEqual(
+            AgentLiveProgressHelper.unwrapShellCommand(#"/bin/zsh -lc 'go test ./...'"#),
+            "go test ./..."
+        )
+        let disp = AgentLiveProgressHelper.displayTool(
+            AgentToolItem(
+                id: "c1",
+                name: "commandExecution",
+                summary: #"cmd.exe /c "git diff --stat""#,
+                status: .running
+            )
+        )
+        XCTAssertEqual(disp.name, "Shell")
+        XCTAssertEqual(disp.summary, "git diff --stat")
+
+        let preview = AgentLiveProgressHelper.liveTailPreview("a\nb\nc\nd\ne", maxLines: 2, maxChars: 80)
+        XCTAssertTrue(preview.hasPrefix("… "))
+        XCTAssertTrue(preview.contains("d") && preview.contains("e") && !preview.contains("b"))
+        XCTAssertEqual(AgentLiveProgressHelper.formatElapsed(seconds: 0), "")
+        XCTAssertEqual(AgentLiveProgressHelper.formatElapsed(seconds: 12), "12s")
+        XCTAssertEqual(AgentLiveProgressHelper.formatElapsed(seconds: 65), "1m 05s")
+
+        let codex = AgentDescriptor(id: "codex", name: "Codex", available: true, supportsStream: true)
+        var st = AgentSessionState(agents: [codex], selectedAgentId: "codex", selectedCwd: "/work")
+        st = AgentStreamReducer.appendUserPrompt(state: st, runId: "r-live", prompt: "Check repo")
+        XCTAssertEqual(st.messages.last?.activePhase, "starting")
+        XCTAssertNotNil(st.messages.last?.startedAt)
+
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindThinkingDelta, text: "Inspecting"))
+        )
+        XCTAssertEqual(st.messages.last?.activePhase, "thinking")
+        XCTAssertTrue(AgentLiveProgressHelper.liveActivityText(for: st.messages.last!).contains("思考"))
+
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "r-live",
+                event: AgentStreamEvent(
+                    kind: AgentStreamEvent.kindToolStart,
+                    toolId: "t1",
+                    toolName: "commandExecution",
+                    toolSummary: #""C:\Program Files\PowerShell\7\pwsh.exe" -Command 'git status'"#
+                )
+            )
+        )
+        XCTAssertEqual(st.messages.last?.activePhase, "tool")
+        XCTAssertTrue(AgentLiveProgressHelper.liveActivityText(for: st.messages.last!).contains("git status"))
+
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, status: "cancelled"))
+        )
+        XCTAssertFalse(st.messages.last!.isStreaming)
+        XCTAssertEqual(st.messages.last?.activePhase, "")
+        XCTAssertTrue(st.messages.last!.isCancelled)
+        XCTAssertEqual(st.messages.last?.tools.first?.status, .failed)
+    }
+
 }

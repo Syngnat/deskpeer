@@ -15,9 +15,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,18 +47,34 @@ internal fun N4AgentToolGroupCard(
     }
     val n4 = LocalN4Palette.current
     var expanded by remember(group.id) { mutableStateOf(group.isRunning || group.hasError) }
+    var userToggled by remember(group.id) { mutableStateOf(false) }
+    LaunchedEffect(group.isRunning, group.hasError) {
+        if (!userToggled) {
+            expanded = group.isRunning || group.hasError
+        }
+    }
     val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
     val badgeFg = when {
         group.hasError -> n4.stageDanger
         group.isRunning -> n4.warning
         else -> n4.stageAccent
     }
-    val summaryRes = when (group.category) {
-        AgentToolCategory.READ -> R.string.agent_tool_group_read
-        AgentToolCategory.EDIT -> R.string.agent_tool_group_edit
-        AgentToolCategory.SEARCH -> R.string.agent_tool_group_search
-        AgentToolCategory.RUN -> R.string.agent_tool_group_run
-        AgentToolCategory.OTHER -> R.string.agent_tool_group_other
+    val summaryRes = if (group.isRunning) {
+        when (group.category) {
+            AgentToolCategory.READ -> R.string.agent_tool_group_read
+            AgentToolCategory.EDIT -> R.string.agent_tool_group_edit
+            AgentToolCategory.SEARCH -> R.string.agent_tool_group_search
+            AgentToolCategory.RUN -> R.string.agent_tool_group_run
+            AgentToolCategory.OTHER -> R.string.agent_tool_group_other
+        }
+    } else {
+        when (group.category) {
+            AgentToolCategory.READ -> R.string.agent_tool_group_done_read
+            AgentToolCategory.EDIT -> R.string.agent_tool_group_done_edit
+            AgentToolCategory.SEARCH -> R.string.agent_tool_group_done_search
+            AgentToolCategory.RUN -> R.string.agent_tool_group_done_run
+            AgentToolCategory.OTHER -> R.string.agent_tool_group_done_other
+        }
     }
     Column(
         modifier = Modifier
@@ -64,7 +82,10 @@ internal fun N4AgentToolGroupCard(
             .clip(shape)
             .background(n4.stageRaised, shape)
             .border(1.dp, n4.stageBorder, shape)
-            .clickable { expanded = !expanded }
+            .clickable {
+                userToggled = true
+                expanded = !expanded
+            }
             .padding(horizontal = N4TokensGen.SpaceS2, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -73,7 +94,11 @@ internal fun N4AgentToolGroupCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(Icons.Outlined.Build, contentDescription = null, tint = badgeFg, modifier = Modifier.size(14.dp))
+            if (group.isRunning) {
+                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp, color = badgeFg)
+            } else {
+                Icon(Icons.Outlined.Build, contentDescription = null, tint = badgeFg, modifier = Modifier.size(14.dp))
+            }
             Text(
                 text = stringResource(summaryRes, group.tools.size),
                 color = n4.stageText,

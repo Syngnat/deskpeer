@@ -18,6 +18,7 @@ func renderThinkingBlock(c *ui.Context, tok styles.Tokens, msg uibridge.AgentCha
 	if msg.ThinkingExpanded {
 		ic = icons.ChevronDown
 	}
+	showLivePreview := msg.Streaming && !msg.ThinkingExpanded && !msg.ThinkingUserToggled
 	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
 		btn := ui.ButtonBase(c).
 			Key("think-btn-"+msg.ID).
@@ -30,6 +31,9 @@ func renderThinkingBlock(c *ui.Context, tok styles.Tokens, msg uibridge.AgentCha
 			btn.Background(tok.ColorCanvasBG)
 		}
 		btn.Children(func() {
+			if msg.Streaming && msg.ActivePhase == "thinking" {
+				ui.Box(c).Width(6).Height(6).Radius(3).Background(tok.ColorFocusRingSolid).Shrink(0)
+			}
 			ui.Text(c, act.Translate("Thinking")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted)
 			ui.Icon(c, icons.SVG(ic)).Size(12, 12).TextColor(tok.ColorTextMuted)
 		})
@@ -44,6 +48,13 @@ func renderThinkingBlock(c *ui.Context, tok styles.Tokens, msg uibridge.AgentCha
 				ui.Text(c, para).FontSize(styles.TextSM).LineHeight(1.55).TextColor(tok.ColorTextSecondary).Selectable()
 			}
 		})
+	} else if showLivePreview {
+		if preview := uibridge.LiveThinkingPreview(msg.Thinking, 5, 420); preview != "" {
+			ui.Column(c).Key("think-live-"+msg.ID).WidthPercent(100).Padding(6, 10).Radius(styles.RadiusSM).
+				Background(tok.ColorCanvasBG).Border(1, tok.ColorDivider).Children(func() {
+				ui.Text(c, preview).FontSize(styles.TextXS).LineHeight(1.5).TextColor(tok.ColorTextSecondary).Selectable()
+			})
+		}
 	}
 }
 
@@ -80,7 +91,9 @@ func renderAgentToolCard(c *ui.Context, tok styles.Tokens, cwd, msgID string, tc
 					if detail != "" {
 						ui.Text(c, detail).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle().MinWidth(0)
 					}
-					if tc.Status == "error" {
+					if tc.Status == "running" {
+						ui.Text(c, "· "+act.Translate("Running…")).FontSize(styles.TextXS).TextColor(tok.ColorFocusRingSolid).SingleLine().Shrink(0)
+					} else if tc.Status == "error" {
 						ui.Text(c, "· "+statusLbl).FontSize(styles.TextXS).TextColor(tok.ColorDanger).SingleLine().Shrink(0)
 					}
 				})
@@ -107,7 +120,9 @@ func renderAgentToolCard(c *ui.Context, tok styles.Tokens, cwd, msgID string, tc
 				if detail != "" {
 					ui.Text(c, detail).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle().MinWidth(0)
 				}
-				if tc.Status == "error" {
+				if tc.Status == "running" {
+					ui.Text(c, "· "+act.Translate("Running…")).FontSize(styles.TextXS).TextColor(tok.ColorFocusRingSolid).SingleLine().Shrink(0)
+				} else if tc.Status == "error" {
 					ui.Text(c, "· "+statusLbl).FontSize(styles.TextXS).TextColor(tok.ColorDanger).SingleLine().Shrink(0)
 				}
 				if expandable {
@@ -136,6 +151,14 @@ func renderAgentToolCard(c *ui.Context, tok styles.Tokens, cwd, msgID string, tc
 					ui.Text(c, bodyText).Font(styles.FontMono).FontSize(styles.TextXS).LineHeight(1.45).TextColor(tok.ColorTextSecondary).Selectable()
 				})
 			})
+		} else if tc.Status == "running" && expandable && !tc.UserToggled {
+			if liveTail := uibridge.LiveToolOutputPreview(tc.Output, 8, 1200); liveTail != "" {
+				ui.Box(c).Key("tool-live-"+msgID+"-"+tc.ID).WidthPercent(100).Padding(2, 0, 4, 16).Children(func() {
+					ui.Column(c).WidthPercent(100).Padding(7, 10).Gap(4).Radius(styles.RadiusSM).Background(tok.ColorCanvasBG).Border(1, tok.ColorDivider).Children(func() {
+						ui.Text(c, liveTail).Font(styles.FontMono).FontSize(styles.TextXS).LineHeight(1.45).TextColor(tok.ColorTextSecondary).Selectable()
+					})
+				})
+			}
 		}
 	})
 }
