@@ -98,6 +98,7 @@ func newPlatformVideoEncoder(cfg EncoderConfig) (VideoEncoder, error) {
 		lowLat = 1
 	}
 	var st C.int
+	gopFrames := gopSizeForPeriodicIntraRefresh(cfg.FPS, cfg.IntraRefreshFrames, true)
 	h := C.deskpeer_vt_encoder_create(
 		codecID,
 		C.int(cfg.Width),
@@ -107,7 +108,7 @@ func newPlatformVideoEncoder(cfg EncoderConfig) (VideoEncoder, error) {
 		C.int64_t(cfg.MaxBitrateBps),
 		chroma444,
 		lowLat,
-		C.int(cfg.IntraRefreshFrames),
+		C.int(gopFrames),
 		&st,
 	)
 	if h == nil {
@@ -164,7 +165,8 @@ func (e *darwinVTEncoder) SetIntraRefresh(periodFrames int) error {
 		return errEncoderClosed
 	}
 	e.intraRefresh.Store(int32(periodFrames))
-	if rc := C.deskpeer_vt_encoder_set_max_keyframe_interval(e.handle, C.int(periodFrames)); rc != 0 {
+	gopFrames := gopSizeForPeriodicIntraRefresh(e.cfg.FPS, periodFrames, true)
+	if rc := C.deskpeer_vt_encoder_set_max_keyframe_interval(e.handle, C.int(gopFrames)); rc != 0 {
 		return fmt.Errorf("VideoToolbox SetIntraRefresh failed: %d", int(rc))
 	}
 	return nil

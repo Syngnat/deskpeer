@@ -83,10 +83,10 @@ const (
 	// bursts so residential WAN uplinks are not hammered at 50-75 Mbps.
 	rtpP2PMaxBurstPacingBps      = 48_000_000
 	rtpP2PLargeFrameMaxPacingBps = 48_000_000
-	rtpWANMaxBurstPacingBps            = 36_000_000
-	rtpWANLargeFrameMaxPacingBps       = 24_000_000
-	rtpP2PStartupCalmFrames            = 3
-	rtpWANStartupMaxRateBps            = 32_000_000
+	rtpWANMaxBurstPacingBps      = 36_000_000
+	rtpWANLargeFrameMaxPacingBps = 24_000_000
+	rtpP2PStartupCalmFrames      = 3
+	rtpWANStartupMaxRateBps      = 24_000_000
 	// Wide TURN relays (e.g. 200 Mbps Shenzhen relay at ~120 ms RTT) still
 	// traverse residential WAN uplinks (typically 15-35 Mbps cross-ISP upload).
 	// Calm initial keyframes at <= 16 Mbps (wide TURN) / <= 32 Mbps (WAN P2P),
@@ -111,10 +111,14 @@ type rtpStreamPacer struct {
 	targetBps            int
 	rateBps              int
 	largeFrameRateBps    int
+	sustainedFloorBps    int
 	activeFrameRateBps   int
 	startupFramesLeft    int
 	startupMaxRateBps    int
 	startupCalmStarted   time.Time
+	rateWindowStart      time.Time
+	rateWindowBytes      int64
+	sustainedBps         int
 	wanDirect            bool
 	wideRelay            bool
 	burstWindow          time.Duration
@@ -166,6 +170,7 @@ func newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps int, relay, 
 	tightRelay := isTightRelayPacingForCap(relayNodeMaxKbps, relay)
 	rateBps := rtpStreamPacingRateBps(targetBps, relayNodeMaxKbps, relay)
 	largeRateBps := rateBps
+	sustainedFloorBps := 0
 	startupFrames := 0
 	startupMaxRateBps := 0
 	if !relay {
@@ -174,14 +179,13 @@ func newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps int, relay, 
 			largeCandidate = max(rtpP2PLargeFrameMaxPacingBps, targetBps*5/4)
 		}
 		if wanDirect {
-			wanBurstCap := max(rtpWANMaxBurstPacingBps, targetBps*3/2)
-			if rateBps > wanBurstCap {
-				rateBps = wanBurstCap
+			if rateBps > rtpWANMaxBurstPacingBps {
+				rateBps = rtpWANMaxBurstPacingBps
 			}
-			wanLargeCap := max(rtpWANLargeFrameMaxPacingBps, targetBps*5/4)
-			if largeCandidate > wanLargeCap {
-				largeCandidate = wanLargeCap
+			if largeCandidate > rtpWANLargeFrameMaxPacingBps {
+				largeCandidate = rtpWANLargeFrameMaxPacingBps
 			}
+			sustainedFloorBps = min(max(rtpWANLargeFrameMaxPacingBps, targetBps*11/10), rtpP2PMaxBurstPacingBps)
 			startupFrames = rtpP2PStartupCalmFrames
 			startupMaxRateBps = rtpWANStartupMaxRateBps
 		}
@@ -202,6 +206,7 @@ func newRTPStreamPacerForTransport(targetBps, relayNodeMaxKbps, fps int, relay, 
 		targetBps:            targetBps,
 		rateBps:              rateBps,
 		largeFrameRateBps:    largeRateBps,
+		sustainedFloorBps:    sustainedFloorBps,
 		startupFramesLeft:    startupFrames,
 		startupMaxRateBps:    startupMaxRateBps,
 		wanDirect:            wanDirect && !relay,
@@ -235,7 +240,7 @@ func exceedsRTPFrameThreshold(packets []*rtp.Packet, maxPackets, maxWireBytes in
 }
 
 func (p *rtpStreamPacer) isBurstRTPFrame(packets []*rtp.Packet) bool {
-	if p != nil && p.wideRelay {
+	if p != nil && (p.wideRelay || p.wanDirect) {
 		return exceedsRTPFrameThreshold(packets, rtpWideRelayBurstFramePackets, rtpWideRelayBurstFrameWireBytes)
 	}
 	return isLargeRTPFrame(packets)
@@ -260,6 +265,40 @@ func (p *rtpStreamPacer) frameRateBps(packets []*rtp.Packet) int {
 // calming counts only keyframes/burst frames (bounded by rtpStartupCalmMaxWindow
 // = 6 s) so tiny 60 fps P-frames do not burn out the startup calm window in
 // 50 ms before the first PLI recovery IDR even fires.
+func (p *rtpStreamPacer) observeFrameBytes(now time.Time, wireBytes int64) {
+	if p == nil || wireBytes <= 0 || !p.wanDirect {
+		return
+	}
+	const (
+		sustainedWindow = 500 * time.Millisecond
+		sustainedReset  = 2 * time.Second
+	)
+	if p.rateWindowStart.IsZero() || now.Sub(p.rateWindowStart) > sustainedReset {
+		p.rateWindowStart = now
+		p.rateWindowBytes = wireBytes
+		p.sustainedBps = 0
+		return
+	}
+	p.rateWindowBytes += wireBytes
+	if elapsed := now.Sub(p.rateWindowStart); elapsed >= sustainedWindow {
+		p.sustainedBps = int(p.rateWindowBytes * 8 * int64(time.Second) / int64(elapsed))
+		p.rateWindowStart = now
+		p.rateWindowBytes = 0
+	}
+}
+
+func (p *rtpStreamPacer) wanSustainedHighRateActive() bool {
+	if p == nil || !p.wanDirect || p.sustainedFloorBps <= p.largeFrameRateBps {
+		return false
+	}
+	return p.sustainedBps > rtpWANLargeFrameMaxPacingBps*85/100
+}
+
+func (p *rtpStreamPacer) selectRateForFrameWithBytes(now time.Time, wireBytes int64, isBurst, isKeyframe bool) int {
+	p.observeFrameBytes(now, wireBytes)
+	return p.selectRateForFrame(now, isBurst, isKeyframe)
+}
+
 func (p *rtpStreamPacer) selectRateForFrame(now time.Time, isBurst, isKeyframe bool) int {
 	if p == nil {
 		return 0
@@ -267,7 +306,8 @@ func (p *rtpStreamPacer) selectRateForFrame(now time.Time, isBurst, isKeyframe b
 	if !now.Before(p.debtEnd) {
 		p.largeBurstActive = false
 	}
-	if !p.tightRelay && isBurst {
+	sustainedHigh := !isKeyframe && p.wanSustainedHighRateActive()
+	if !p.tightRelay && (isKeyframe || (isBurst && !sustainedHigh)) {
 		p.largeBurstActive = true
 	}
 	if p.startupFramesLeft > 0 {
@@ -295,7 +335,11 @@ func (p *rtpStreamPacer) selectRateForFrame(now time.Time, isBurst, isKeyframe b
 		return rate
 	}
 	rate := p.rateBps
-	if p.largeBurstActive && p.largeFrameRateBps > 0 && p.largeFrameRateBps < p.rateBps {
+	if isKeyframe && p.wanDirect && p.largeFrameRateBps > 0 && p.largeFrameRateBps < rate {
+		rate = p.largeFrameRateBps
+	} else if sustainedHigh {
+		rate = max(rate, p.sustainedFloorBps)
+	} else if p.largeBurstActive && p.largeFrameRateBps > 0 && p.largeFrameRateBps < p.rateBps {
 		rate = p.largeFrameRateBps
 	}
 	p.activeFrameRateBps = rate
@@ -316,17 +360,39 @@ func (p *rtpStreamPacer) parityRateBps() int {
 	return rateBps
 }
 
+func rtpPacketsWireBytes(packets []*rtp.Packet) int64 {
+	var total int64
+	for _, packet := range packets {
+		if packet == nil {
+			continue
+		}
+		total += int64(packet.MarshalSize() + rtpWireOverheadBytes)
+	}
+	return total
+}
+
 func (p *rtpStreamPacer) selectFrameRateBps(now time.Time, packets []*rtp.Packet) int {
 	if p == nil {
 		return 0
 	}
-	return p.selectRateForFrame(now, p.isBurstRTPFrame(packets), false)
+	return p.selectRateForFrameWithBytes(now, rtpPacketsWireBytes(packets), p.isBurstRTPFrame(packets), false)
 }
 
 func (p *rtpStreamPacer) catchupRateBps(rateBps int) int {
 	catchup := rtpCatchupPacingRateBps(rateBps)
 	if p != nil && p.wideRelay && p.largeFrameRateBps > 0 {
 		capRate := max(rateBps, p.largeFrameRateBps)
+		if catchup > capRate {
+			return capRate
+		}
+	}
+	if p != nil && p.wanDirect && p.largeFrameRateBps > 0 {
+		capRate := max(rateBps, p.largeFrameRateBps)
+		if p.wanSustainedHighRateActive() && p.sustainedFloorBps > capRate {
+			capRate = p.sustainedFloorBps
+		} else if !p.largeBurstActive && rateBps > p.largeFrameRateBps && p.rateBps > capRate {
+			capRate = p.rateBps
+		}
 		if catchup > capRate {
 			return capRate
 		}

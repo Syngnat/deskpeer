@@ -340,3 +340,148 @@ func TestDarwinSecureInputPostsKeysAndSynthesizesASCIIForLockScreen(t *testing.T
 		t.Fatalf("normal text should use postUnicode directly; keys=%+v unicode=%+v", posted, postedUnicode)
 	}
 }
+
+func TestDarwinMouseDragEventPopulatesDeltasAndClickState(t *testing.T) {
+	const cgEventLeftMouseDragged uint32 = 6
+	evType, _, dx, dy, clickState := darwinInspectCreatedMouseMoveEvent(420, 310, 14, -9, 0, 0, 2)
+	if evType != cgEventLeftMouseDragged {
+		t.Fatalf("drag event type = %d, want kCGEventLeftMouseDragged (%d)", evType, cgEventLeftMouseDragged)
+	}
+	if dx != 14 || dy != -9 {
+		t.Fatalf("drag event deltas = (%d, %d), want (14, -9)", dx, dy)
+	}
+	if clickState != 2 {
+		t.Fatalf("drag event clickState = %d, want 2", clickState)
+	}
+
+	// Sibling relative-mouse drag event must also populate kCGMouseEventClickState.
+	relType, _, relDX, relDY, relClick := darwinInspectCreatedRelativeMouseEvent(420, 310, 7, -4, 0, 0, 2)
+	if relType != cgEventLeftMouseDragged || relDX != 7 || relDY != -4 || relClick != 2 {
+		t.Fatalf("relative drag event = (type=%d dx=%.1f dy=%.1f click=%d), want (6, 7, -4, 2)", relType, relDX, relDY, relClick)
+	}
+}
+
+func TestDarwinInjectorDragDeltaClickStateRelativeAndReset(t *testing.T) {
+	type moveCall struct {
+		x, y       float64
+		dx, dy     int64
+		held       int
+		clickState int64
+	}
+	type btnCall struct {
+		button     int
+		down       bool
+		clickState int64
+	}
+	type relCall struct {
+		dx, dy     float64
+		held       int
+		clickState int64
+	}
+	var moves []moveCall
+	var btns []btnCall
+	var rels []relCall
+
+	inj := &darwinInjector{
+		lastClickBtn: -1,
+		trustedUntil: time.Now().Add(time.Minute),
+		fetchBounds:  func() image.Rectangle { return image.Rect(0, 0, 1001, 1001) },
+		postMouseMoveFn: func(x, y float64, dx, dy int64, held int, _ uint64, clickState int64) {
+			moves = append(moves, moveCall{x: x, y: y, dx: dx, dy: dy, held: held, clickState: clickState})
+		},
+		postMouseBtnFn: func(button int, down bool, _, _ float64, _ uint64, clickState int64) {
+			btns = append(btns, btnCall{button: button, down: down, clickState: clickState})
+		},
+		postRelMouseFn: func(_, _, dx, dy float64, held int, _ uint64, clickState int64) {
+			rels = append(rels, relCall{dx: dx, dy: dy, held: held, clickState: clickState})
+		},
+	}
+
+	// Double-click hold (down -> up -> down) sets clickState=2, then absolute + relative drags carry clickState=2 and exact deltas.
+	for _, ev := range []Event{
+		{Type: "mouse", Action: "down", Button: "left", X: 0.1, Y: 0.2},
+		{Type: "mouse", Action: "up", Button: "left", X: 0.1, Y: 0.2},
+		{Type: "mouse", Action: "down", Button: "left", X: 0.1, Y: 0.2},
+		{Type: "mouse", Action: "move", X: 0.15, Y: 0.22},
+	} {
+		if err := inj.Inject(ev); err != nil {
+			t.Fatalf("Inject(%+v): %v", ev, err)
+		}
+	}
+	if len(moves) != 1 || moves[0].dx != 50 || moves[0].dy != 20 || moves[0].held != 0 || moves[0].clickState != 2 {
+		t.Fatalf("absolute drag move = %+v, want dx=50 dy=20 held=0 clickState=2", moves)
+	}
+	if err := inj.InjectRelativeMouse(12, -5); err != nil {
+		t.Fatalf("InjectRelativeMouse: %v", err)
+	}
+	if len(rels) != 1 || rels[0].dx != 12 || rels[0].dy != -5 || rels[0].held != 0 || rels[0].clickState != 2 {
+		t.Fatalf("relative drag move = %+v, want dx=12 dy=-5 held=0 clickState=2", rels)
+	}
+
+	// Reset releases held left button with tracked clickState=2 and clears hasLastPos/clickState
+	// so the first post-reset move produces zero jump delta.
+	inj.Reset()
+	if len(btns) != 4 || btns[3].down || btns[3].clickState != 2 {
+		t.Fatalf("Reset release button = %+v, want up with clickState=2", btns)
+	}
+	if err := inj.Inject(Event{Type: "mouse", Action: "move", X: 0.8, Y: 0.9}); err != nil {
+		t.Fatalf("post-reset move: %v", err)
+	}
+	if len(moves) != 2 || moves[1].dx != 0 || moves[1].dy != 0 || moves[1].held != -1 || moves[1].clickState != 0 {
+		t.Fatalf("post-reset move = %+v, want zero jump delta (0, 0) and hover clickState=0", moves[1])
+	}
+}
+
+func TestDarwinAccessibilityCacheRefreshesAsyncWithoutBlockingDrag(t *testing.T) {
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	refreshDone := make(chan struct{})
+	trusted := true
+	inj := &darwinInjector{
+		lastClickBtn: -1,
+		trustCheckFn: func() bool {
+			n := calls.Add(1)
+			if n == 1 {
+				return true
+			}
+			<-gate
+			defer close(refreshDone)
+			return trusted
+		},
+	}
+	if err := inj.checkAccessibility(); err != nil {
+		t.Fatalf("cold checkAccessibility = %v, want nil", err)
+	}
+	inj.mu.Lock()
+	inj.trustedUntil = time.Now().Add(-time.Second)
+	inj.mu.Unlock()
+
+	start := time.Now()
+	if err := inj.checkAccessibility(); err != nil {
+		t.Fatalf("expired trusted checkAccessibility = %v, want nil", err)
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Millisecond {
+		t.Fatalf("expired checkAccessibility blocked input hot path for %v", elapsed)
+	}
+
+	trusted = false
+	close(gate)
+	select {
+	case <-refreshDone:
+	case <-time.After(time.Second):
+		t.Fatal("async accessibility refresh did not complete")
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		inj.mu.Lock()
+		refreshing := inj.trustRefreshing
+		inj.mu.Unlock()
+		if !refreshing {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if err := inj.checkAccessibility(); err == nil {
+		t.Fatal("revoked accessibility must fail closed after async refresh")
+	}
+}
