@@ -157,8 +157,10 @@ extension WebRTCSessionEngine {
             let taskKey = UUID()
             let importTask = Task(priority: .userInitiated) { [weak self] in
                 defer {
-                    self?.withStateLock {
-                        self?.photoImportTasks.removeValue(forKey: taskKey)
+                    if let self {
+                        self.withStateLock {
+                            _ = self.photoImportTasks.removeValue(forKey: taskKey)
+                        }
                     }
                 }
                 guard let self, !self.isClosed() else { return }

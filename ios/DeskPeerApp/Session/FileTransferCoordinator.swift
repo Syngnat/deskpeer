@@ -3,7 +3,7 @@ import DeskPeerCore
 import Foundation
 import WebRTC
 
-struct FileTransferReconnectSnapshot {
+struct FileTransferReconnectSnapshot: Sendable {
     let jobs: [FileTransferJob]
     let uploads: [String: FileTransferCoordinator.ResumableUploadSpec]
     let downloads: [String: FileTransferCoordinator.ResumableDownloadSpec]
@@ -36,7 +36,7 @@ final class FileTransferCoordinator: @unchecked Sendable {
         let stagedCleanupDir: String?
     }
 
-    struct ResumableUploadSpec {
+    struct ResumableUploadSpec: Sendable {
         let items: [LocalTransferItem]
         let remoteDestDir: String
         let remoteSeparator: String
@@ -46,7 +46,7 @@ final class FileTransferCoordinator: @unchecked Sendable {
         var stagedCleanupDir: String?
     }
 
-    struct ResumableDownloadSpec {
+    struct ResumableDownloadSpec: Sendable {
         let remotePaths: [String]
         let localDir: URL
         var completedRelPaths: Set<String>
@@ -214,7 +214,8 @@ final class FileTransferCoordinator: @unchecked Sendable {
                 if job.direction == .upload, var spec = resumableUploads[job.id] {
                     spec.runGen &+= 1
                     capturedUploads[job.id] = spec
-                    // Transfer ownership of staged photo directory so old engine close() does not delete it.
+                    // Transfer ownership of staged photo directory and bump old runGen so old engine close()/completion cannot delete it.
+                    resumableUploads[job.id]?.runGen &+= 1
                     resumableUploads[job.id]?.stagedCleanupDir = nil
                     var paused = job
                     paused.status = .failed
@@ -294,9 +295,15 @@ final class FileTransferCoordinator: @unchecked Sendable {
         abortAllActiveTransfers(reason: reason, notifyHostForDownloads: false, preserveResumable: true)
     }
 
-    func handleRemoteTransferError(_ errorText: String) {
-        let lower = errorText.lowercased()
-        let recoverable = lower.contains("insufficient disk space") || lower.contains("resume is already active")
+    func handleRemoteTransferError(_ errorText: String, rawMessage: String? = nil) {
+        let rawLower = (rawMessage ?? "").lowercased()
+        let localizedLower = errorText.lowercased()
+        let recoverable = rawLower.contains("insufficient disk space") ||
+            rawLower.contains("resume is already active") ||
+            localizedLower.contains("insufficient disk space") ||
+            localizedLower.contains("resume is already active") ||
+            errorText == FileManagerErrorText.insufficientDiskSpace ||
+            errorText == FileManagerErrorText.resumeConflict
         abortAllActiveTransfers(reason: errorText, notifyHostForDownloads: false, preserveResumable: recoverable)
     }
 
@@ -394,9 +401,10 @@ final class FileTransferCoordinator: @unchecked Sendable {
             }
         }
         guard let engine else { return }
-        var seen = Set<String>()
+        var seenIds = Set<String>()
+        let uniqueAborted = abortedItems.filter { seenIds.insert($0.0).inserted }
         engine.updateState {
-            for (tid, canRes) in abortedItems where seen.insert(tid).inserted {
+            for (tid, canRes) in uniqueAborted {
                 $0.fileManagerState.queue.markFailed(transferId: tid, error: reason, resumable: canRes)
             }
             $0.fileManagerState.queue.failAllActive(error: reason, resumable: false)

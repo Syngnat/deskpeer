@@ -210,7 +210,7 @@ extension FileTransferCoordinator {
         let completedCleanupDir: String? = lock.withLock {
             let removed = resumableUploads.removeValue(forKey: tid)
             disconnectInterruptedIds.remove(tid)
-            return removed?.stagedCleanupDir ?? batch.stagedCleanupDir
+            return removed?.stagedCleanupDir
         }
         PhotoLibraryFileImporter.removeStagedBatchDirectoryIfSafe(completedCleanupDir)
         engine.updateState {
@@ -295,7 +295,10 @@ extension FileTransferCoordinator {
         let ack: FSMessage? = await withTaskCancellationHandler {
             await withCheckedContinuation { cont in
                 let registered: Bool = lock.withLock {
-                    guard !closed, !canceledTransferIds.contains(transferId), !Task.isCancelled else {
+                    guard !closed,
+                          !canceledTransferIds.contains(transferId),
+                          !disconnectInterruptedIds.contains(transferId),
+                          !Task.isCancelled else {
                         return false
                     }
                     resumeWaiters[reqId] = ResumeWaiter(transferId: transferId, continuation: cont)
@@ -448,10 +451,11 @@ extension FileTransferCoordinator {
         }
 
         if isCurrentUploadGen(transferId, gen: runGen) {
+            let initialTransferred = completedBytesBeforeCurrent + startOffset
             engine.updateState {
                 $0.fileManagerState.queue.updateProgress(
                     transferId: transferId,
-                    transferredBytes: completedBytesBeforeCurrent + startOffset,
+                    transferredBytes: initialTransferred,
                     totalBytes: batchTotalBytes,
                     currentFileName: fileName
                 )

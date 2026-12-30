@@ -455,23 +455,27 @@ class AndroidLocalFsProvider(
                         if (pfd == null) {
                             null
                         } else {
+                            var fis: FileInputStream? = null
                             try {
-                                val fis = FileInputStream(pfd.fileDescriptor)
-                                val ch = fis.channel
-                                // Verify random-access seekability; pipe-backed providers fail
-                                // position(0)/size() and fall back smoothly to openStream.
+                                val stream = FileInputStream(pfd.fileDescriptor)
+                                fis = stream
+                                val ch = stream.channel
+                                // Verify random-access seekability; pipe-backed or virtual providers fail
+                                // position(0) or report inconsistent size and fall back smoothly to openStream.
                                 ch.position(0L)
-                                if (ch.size() < 0L) {
-                                    runCatching { fis.close() }
+                                val chSize = ch.size()
+                                if (chSize < 0L || (resolvedSize > 0L && chSize == 0L)) {
+                                    runCatching { stream.close() }
                                     runCatching { pfd.close() }
                                     null
                                 } else {
                                     CloseableFileChannel(ch) {
-                                        runCatching { fis.close() }
+                                        runCatching { stream.close() }
                                         runCatching { pfd.close() }
                                     }
                                 }
                             } catch (_: Throwable) {
+                                runCatching { fis?.close() }
                                 runCatching { pfd.close() }
                                 null
                             }

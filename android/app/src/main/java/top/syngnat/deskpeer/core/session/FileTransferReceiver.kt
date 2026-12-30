@@ -9,7 +9,6 @@ import top.syngnat.deskpeer.core.model.FileTransferPaths
 import top.syngnat.deskpeer.core.model.FileTransferWire
 import java.io.File
 import java.io.RandomAccessFile
-import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -128,6 +127,21 @@ class FileTransferReceiver(
         for ((id, state) in entries) {
             deleteIncomingLocked(state)
             recordRejected(id)
+        }
+    }
+
+    fun flushPreserveByTransferId(transferId: String) = synchronized(lock) {
+        if (transferId.isBlank()) return@synchronized
+        val matching = active.entries.filter { it.value.transferKey == transferId }.map { it.key }
+        for (id in matching) {
+            val state = active.remove(id) ?: continue
+            if (state.resumeKey.isNotEmpty() && state.received > 0L) {
+                runCatching { checkpointLocked(state) }
+                runCatching { state.raf.close() }
+                activeResumeKeys.remove(state.resumeKey)
+            } else {
+                deleteIncomingLocked(state)
+            }
         }
     }
 
@@ -251,6 +265,16 @@ class FileTransferReceiver(
                 var dir = approvedRoot
                 for (seg in parts.dropLast(1)) {
                     dir = File(dir, seg)
+                    if (FileTransferResume.isSymlink(dir)) {
+                        recordRejected(manifest.id)
+                        return Result.failure(
+                            FileReceiveException(
+                                FileManagerErrorCode.INVALID_PATH,
+                                transferId = transferKey,
+                                message = "refusing to write through symlink directory",
+                            ),
+                        )
+                    }
                 }
                 val rootCanon = approvedRoot.canonicalFile
                 val dirCanon = dir.canonicalFile
@@ -730,20 +754,16 @@ class FileTransferReceiver(
 
     private fun uniqueDestination(dir: File, name: String): File {
         val first = File(dir, name)
-        if (!first.exists()) return first
+        if (!first.exists() && !FileTransferResume.isSymlink(first)) return first
         val dot = name.lastIndexOf('.')
         val stem = if (dot > 0) name.substring(0, dot) else name
         val ext = if (dot > 0) name.substring(dot) else ""
         for (i in 1 until 10_000) {
             val candidate = File(dir, "$stem ($i)$ext")
-            if (!candidate.exists()) return candidate
+            if (!candidate.exists() && !FileTransferResume.isSymlink(candidate)) return candidate
         }
         return File(dir, "$stem-${System.nanoTime()}$ext")
     }
-
-    private fun isSymlink(file: File): Boolean = runCatching {
-        Files.isSymbolicLink(file.toPath())
-    }.getOrDefault(false)
 
     private companion object {
         const val MAX_ACTIVE_TRANSFERS = 16

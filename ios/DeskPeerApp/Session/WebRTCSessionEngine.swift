@@ -3120,7 +3120,7 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
             case "error":
                 let text = RemoteSessionPolicy.localizedRemoteError(code: msg.code, message: msg.message)
                 if msg.code == Wire.errorCodeFileTransfer {
-                    self.fileTransferCoordinator?.handleRemoteTransferError(text)
+                    self.fileTransferCoordinator?.handleRemoteTransferError(text, rawMessage: msg.message)
                     var next = self.state
                     next.fileManagerState.bannerError = text
                     next.warning = text

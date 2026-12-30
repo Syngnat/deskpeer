@@ -217,13 +217,25 @@ internal class FileTransferUploadRunner(
             val fileItems = items.filterNot { it.isDir }
             val emptyDirItems = items.filter { it.isDir }
             var dynamicBatchTotal = totalBytes
+            val completedRelSet = resumableUploads[tid]?.completedRelPaths
+            var preCompletedBytes = 0L
+            var preCompletedFiles = 0
+            if (completedRelSet != null && completedRelSet.isNotEmpty()) {
+                for (item in fileItems) {
+                    val rel = runCatching { FileTransferPaths.safeRelPath(item.relPath) }.getOrNull()
+                    if (rel != null && completedRelSet.contains(rel)) {
+                        preCompletedBytes += item.size.coerceAtLeast(0L)
+                        preCompletedFiles += 1
+                    }
+                }
+            }
             if (!isCurrentGen(tid, req.gen)) return
             updateTask(tid) {
                 it.copy(
                     fileCount = fileItems.size,
-                    completedFiles = 0,
-                    bytesTransferred = 0L,
-                    totalBytes = dynamicBatchTotal,
+                    completedFiles = preCompletedFiles,
+                    bytesTransferred = maxOf(it.bytesTransferred, preCompletedBytes),
+                    totalBytes = maxOf(dynamicBatchTotal, it.totalBytes),
                     status = TransferStatus.ACTIVE,
                 )
             }
@@ -235,7 +247,6 @@ internal class FileTransferUploadRunner(
 
             var completedBytes = 0L
             var completedFiles = 0
-            val completedRelSet = resumableUploads[tid]?.completedRelPaths
             for (item in fileItems) {
                 val cleanRel = FileTransferPaths.safeRelPath(item.relPath)
                 if (completedRelSet != null && completedRelSet.contains(cleanRel)) {

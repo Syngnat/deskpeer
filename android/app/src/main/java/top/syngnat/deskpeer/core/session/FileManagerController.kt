@@ -124,6 +124,7 @@ class FileManagerController(
         data class Fs(val bytes: ByteArray) : IncomingFrame
         data class Files(val bytes: ByteArray) : IncomingFrame
         data class CancelTransfer(val transferId: String) : IncomingFrame
+        data class FlushPreserveTransfer(val transferId: String) : IncomingFrame
         data object CancelAllActive : IncomingFrame
         data class FilesChannelClosed(val errMsg: String) : IncomingFrame
         data class Barrier(val done: CompletableDeferred<Unit>) : IncomingFrame
@@ -356,7 +357,7 @@ class FileManagerController(
         approvedDownloads.clear()
         stateFlow.update { st ->
             st.copy(
-                filesReady = false,
+                filesReady = isFilesOpen(),
                 transfers = st.transfers.map { task ->
                     if (task.isActiveOrQueued) {
                         task.copy(
@@ -378,13 +379,18 @@ class FileManagerController(
         if (isClosed()) return
         val errMsg = message.trim().ifEmpty { errorText(FileManagerErrorCode.REMOTE_OP_FAILED) }
         val lower = errMsg.lowercase(Locale.US)
-        val recoverable = "insufficient disk space" in lower || "resume is already active" in lower
+        val recoverable = "insufficient disk space" in lower ||
+            "resume is already active" in lower ||
+            errMsg == errorText(FileManagerErrorCode.INSUFFICIENT_DISK_SPACE) ||
+            errMsg == errorText(FileManagerErrorCode.RESUME_CONFLICT)
         val activeTasks = stateFlow.value.transfers.filter { it.status == TransferStatus.ACTIVE }
         for (task in activeTasks) {
             if (task.direction == TransferDirection.DOWNLOAD) {
                 approvedDownloads.remove(task.id)
                 lastProgressEmitMs.remove(task.id)
-                if (!recoverable) {
+                if (recoverable) {
+                    enqueueReceiverFlushPreserve(task.id)
+                } else {
                     canceledTransfers.add(task.id)
                     enqueueReceiverCancel(task.id)
                 }
@@ -452,6 +458,7 @@ class FileManagerController(
                     is IncomingFrame.Fs -> processFsRawMessage(frame.bytes)
                     is IncomingFrame.Files -> processFilesBinaryFrame(frame.bytes)
                     is IncomingFrame.CancelTransfer -> receiver.cancelByTransferId(frame.transferId)
+                    is IncomingFrame.FlushPreserveTransfer -> receiver.flushPreserveByTransferId(frame.transferId)
                     IncomingFrame.CancelAllActive -> receiver.cancelAllActive()
                     is IncomingFrame.FilesChannelClosed -> processFilesChannelClosedOnActor(frame.errMsg)
                     is IncomingFrame.Barrier -> frame.done.complete(Unit)
@@ -1408,6 +1415,7 @@ class FileManagerController(
         }
         approvedDownloads.remove(tid)
         lastProgressEmitMs.remove(tid)
+        receiver.flushPreserveByTransferId(tid)
         if (notifyRemoteCancel && isFsOpen()) {
             sendFs(FsMessage(type = FileTransferWire.FS_MSG_CANCEL_TRANSFER, transferId = tid))
         }
@@ -1464,6 +1472,14 @@ class FileManagerController(
             receiver.cancelByTransferId(transferId)
         } else {
             incomingChannel.trySend(IncomingFrame.CancelTransfer(transferId))
+        }
+    }
+
+    private fun enqueueReceiverFlushPreserve(transferId: String) {
+        if (syncIncomingForTest) {
+            receiver.flushPreserveByTransferId(transferId)
+        } else {
+            incomingChannel.trySend(IncomingFrame.FlushPreserveTransfer(transferId))
         }
     }
 
