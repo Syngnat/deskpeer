@@ -212,7 +212,7 @@ func TestLoadConversationTranscriptClaudeAndCodexFilterNoiseAndRespectBudget(t *
 			Text: strings.Repeat("a", 2500),
 		})
 	}
-	packed := packTranscriptMessages(many, false, 40, 12*1024)
+	packed := packTranscriptMessages(many, false, false, 40, 12*1024)
 	if !packed.HasMore || packed.TotalMessages != 30 || len(packed.Messages) == 0 || len(packed.Messages) >= 30 {
 		t.Fatalf("unexpected packed result: total=%d kept=%d hasMore=%v", packed.TotalMessages, len(packed.Messages), packed.HasMore)
 	}

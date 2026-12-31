@@ -1250,6 +1250,8 @@ func (cs *controllerSession) renderLegacyAgentToolCard(c *ui.Context, p palette,
 						ui.Text(c, "· "+tr("Running…")).FontSize(12).TextColor(p.AccentOnSurface).SingleLine().Shrink(0)
 					} else if tc.Status == "error" {
 						ui.Text(c, "· "+statusLbl).FontSize(12).TextColor(p.Danger).SingleLine().Shrink(0)
+					} else if tc.Status == "running" {
+						ui.Text(c, "· "+statusLbl).FontSize(12).TextColor(p.Accent).SingleLine().Shrink(0)
 					}
 				})
 				return
@@ -1279,6 +1281,8 @@ func (cs *controllerSession) renderLegacyAgentToolCard(c *ui.Context, p palette,
 					ui.Text(c, "· "+tr("Running…")).FontSize(12).TextColor(p.AccentOnSurface).SingleLine().Shrink(0)
 				} else if tc.Status == "error" {
 					ui.Text(c, "· "+statusLbl).FontSize(12).TextColor(p.Danger).SingleLine().Shrink(0)
+				} else if tc.Status == "running" {
+					ui.Text(c, "· "+statusLbl).FontSize(12).TextColor(p.Accent).SingleLine().Shrink(0)
 				}
 				if expandable {
 					ui.Icon(c, icons.SVG(chev)).Size(11, 11).TextColor(p.TextMuted).Shrink(0)

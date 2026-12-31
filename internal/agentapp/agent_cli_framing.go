@@ -199,7 +199,31 @@ func splitAgentMessageToFit(msg protocol.AgentMessage, maxBytes int) [][]byte {
 		}
 		if len(trimmed.Messages) == 1 {
 			last := trimmed.Messages[0]
+			if len(last.Tools) > 0 {
+				toolsCopy := append([]protocol.AgentHistoryToolItem(nil), last.Tools...)
+				for i := range toolsCopy {
+					toolsCopy[i].Output = ""
+				}
+				last.Tools = toolsCopy
+				trimmed.Messages = []protocol.AgentHistoryMessage{last}
+				trimmed.HasMore = true
+				if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+					return [][]byte{wire}
+				}
+			}
 			last.Thinking = ""
+			trimmed.Messages = []protocol.AgentHistoryMessage{last}
+			trimmed.HasMore = true
+			if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+				return [][]byte{wire}
+			}
+			for len(last.Tools) > 1 {
+				last.Tools = last.Tools[len(last.Tools)/2:]
+				trimmed.Messages = []protocol.AgentHistoryMessage{last}
+				if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+					return [][]byte{wire}
+				}
+			}
 			last.Tools = nil
 			capBytes := maxBytes / 2
 			for capBytes >= 128 {

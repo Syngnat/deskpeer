@@ -1020,6 +1020,14 @@
     <string name="agent_phase_waiting_answer">Waiting for your answer</string>
     <string name="agent_phase_running_cmd">Running: %1$s</string>
     <string name="agent_phase_starting">Waiting for agent output…</string>
+    <string name="agent_activity_running">Running</string>
+    <string name="agent_activity_edited_one">Edited 1 file</string>
+    <string name="agent_activity_edited_many">Edited %1$d files</string>
+    <string name="agent_activity_ran_one">Ran 1 command</string>
+    <string name="agent_activity_ran_many">Ran %1$d commands</string>
+    <string name="agent_activity_actions_count">%1$d actions</string>
+    <string name="agent_activity_actions_completed">%1$d actions completed</string>
+    <string name="agent_activity_actions_failed">%1$d actions (%2$d failed)</string>
 
     <string name="agent_diff_title">Workspace Diff</string>
     <string name="agent_diff_empty">No uncommitted changes in this workspace.</string>

@@ -352,24 +352,25 @@ type AgentHistoryItem struct {
 	Pinned         bool   `json:"pinned,omitempty"`
 }
 
-// AgentHistoryToolItem summarizes one completed tool invocation restored from
-// a host-local historical Agent CLI conversation transcript.
+// AgentHistoryToolItem summarizes one tool invocation restored from
+// a host-local Agent CLI conversation transcript.
 type AgentHistoryToolItem struct {
 	Name    string `json:"name"`
 	Summary string `json:"summary,omitempty"`
 	Output  string `json:"output,omitempty"`
-	Status  string `json:"status,omitempty"` // "success" or "error"
+	Status  string `json:"status,omitempty"` // "running", "success", or "error"
 }
 
 // AgentHistoryMessage represents one restored user or assistant message turn
 // loaded from a host-local Agent CLI conversation transcript.
 type AgentHistoryMessage struct {
-	Role      string                 `json:"role"` // "user" or "assistant"
-	Text      string                 `json:"text,omitempty"`
-	Thinking  string                 `json:"thinking,omitempty"`
-	Model     string                 `json:"model,omitempty"`
-	Timestamp int64                  `json:"timestamp,omitempty"`
-	Tools     []AgentHistoryToolItem `json:"tools,omitempty"`
+	Role       string                 `json:"role"` // "user" or "assistant"
+	Text       string                 `json:"text,omitempty"`
+	Thinking   string                 `json:"thinking,omitempty"`
+	Model      string                 `json:"model,omitempty"`
+	Timestamp  int64                  `json:"timestamp,omitempty"`
+	Tools      []AgentHistoryToolItem `json:"tools,omitempty"`
+	InProgress bool                   `json:"in_progress,omitempty"`
 }
 
 // AgentStreamEvent normalizes streaming NDJSON and plain-text output from
@@ -433,6 +434,7 @@ type AgentMessage struct {
 	Messages        []AgentHistoryMessage `json:"messages,omitempty"`
 	HasMore         bool                  `json:"has_more,omitempty"`
 	TotalMessages   int                   `json:"total_messages,omitempty"`
+	InProgress      bool                  `json:"in_progress,omitempty"`
 	Data            string                `json:"data,omitempty"`
 	Cols            int                   `json:"cols,omitempty"`
 	Rows            int                   `json:"rows,omitempty"`

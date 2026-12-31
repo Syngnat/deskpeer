@@ -356,6 +356,8 @@ type liveSession struct {
 	agentReqSem          chan struct{}
 	agentGuestConvs      map[string]bool
 	agentUploads         *agentUploadStore
+	agentHistoryWatch    *agentHistoryWatcher
+	agentHistoryWatchSeq uint64
 	agentPolicyChkAt     atomic.Int64
 	agentPolicyChkMu     sync.Mutex
 	agentSendMu          sync.Mutex

@@ -5179,6 +5179,108 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(restored.messages[1].text, "Installed cleanly.")
         XCTAssertEqual(restored.messages[1].tools.count, 1)
 
+        // Live server-pushed refresh updates active external conversation in-place with streaming & running tool status.
+        let liveRaw = Data("""
+        {
+          "type": "history_messages",
+          "refresh": true,
+          "in_progress": true,
+          "agent_id": "codex",
+          "conversation_id": "conv-agy-1",
+          "messages": [
+            {"role": "user", "text": "Pull code and install DeskPeer"},
+            {
+              "role": "assistant",
+              "text": "Running tests…",
+              "in_progress": true,
+              "tools": [
+                {"name": "file_change", "summary": "main.go", "status": "success"},
+                {"name": "commandExecution", "summary": "go test ./...", "status": "running"}
+              ]
+            }
+          ]
+        }
+        """.utf8)
+        let liveMsg = try Wire.decoder.decode(AgentMessage.self, from: liveRaw)
+        XCTAssertEqual(liveMsg.inProgress, true)
+        let omittedInProgress = try Wire.decoder.decode(AgentMessage.self, from: Data(#"{"type":"history_messages","conversation_id":"conv-agy-1"}"#.utf8))
+        XCTAssertNil(omittedInProgress.inProgress)
+
+        // Mismatched non-refresh response (different conversationId, nil requestId) must NOT clear pendingHistoryLoadRequestId.
+        let wrongConvInit = AgentStreamReducer.reduce(state: st, message: AgentMessage(
+            type: AgentMessage.typeHistoryMessages,
+            conversationId: "other-conv",
+            messages: [AgentHistoryMessage(role: "user", text: "wrong")]
+        ))
+        XCTAssertEqual(wrongConvInit.pendingHistoryLoadRequestId, "req-hl-9")
+        XCTAssertTrue(wrongConvInit.messages.isEmpty)
+
+        let refreshed = AgentStreamReducer.reduce(state: restored, message: liveMsg)
+        XCTAssertEqual(refreshed.messages.count, 2)
+        XCTAssertTrue(refreshed.messages[1].isStreaming)
+        XCTAssertEqual(refreshed.messages[1].text, "Running tests…")
+        XCTAssertEqual(refreshed.messages[1].tools[1].status, .running)
+        let summary = AgentToolActivityHelper.summarize(tools: refreshed.messages[1].tools, isStreaming: true)
+        XCTAssertTrue(summary.contains("运行中") && summary.contains("已编辑 1 个文件") && summary.contains("已运行 1 条命令"))
+
+        // Multi-file comma-joined summary counts distinct files and filters internal meta-tools.
+        let multiTools = [
+            AgentToolItem(id: "m1", name: "update_focus", summary: "focus", status: .succeeded),
+            AgentToolItem(id: "m2", name: "update_steps", summary: "steps", status: .succeeded),
+            AgentToolItem(id: "e1", name: "fileChange", summary: "a.go, b.go", status: .succeeded),
+        ]
+        XCTAssertEqual(AgentToolActivityHelper.visibleTools(multiTools).count, 1)
+        let multiSummary = AgentToolActivityHelper.summarize(tools: multiTools, isStreaming: false)
+        XCTAssertTrue(multiSummary.contains("已编辑 2 个文件"))
+
+        // Trailing-user in_progress=true synthesizes hist-live placeholder and anchors IDs to totalMessages.
+        let userOnlyActive = AgentStreamReducer.reduce(state: refreshed, message: AgentMessage(
+            type: AgentMessage.typeHistoryMessages,
+            agentId: "codex",
+            conversationId: "conv-agy-1",
+            refresh: true,
+            messages: [AgentHistoryMessage(role: "user", text: "Next task")],
+            totalMessages: 10,
+            inProgress: true
+        ))
+        XCTAssertEqual(userOnlyActive.messages.count, 2)
+        XCTAssertEqual(userOnlyActive.messages[0].id, "hist-10")
+        XCTAssertEqual(userOnlyActive.messages[1].id, "hist-live")
+        XCTAssertTrue(userOnlyActive.messages[1].isStreaming)
+
+        // Completion push settles streaming=false.
+        let settled = AgentStreamReducer.reduce(state: userOnlyActive, message: AgentMessage(
+            type: AgentMessage.typeHistoryMessages,
+            agentId: "codex",
+            conversationId: "conv-agy-1",
+            refresh: true,
+            messages: [
+                AgentHistoryMessage(role: "user", text: "Next task"),
+                AgentHistoryMessage(role: "assistant", text: "Done.", inProgress: false),
+            ],
+            totalMessages: 11,
+            inProgress: false
+        ))
+        XCTAssertFalse(settled.messages[1].isStreaming)
+
+        // Active run & mismatched conversationId reject refresh pushes.
+        var runningSt = settled
+        runningSt.activeRunId = "run-local-1"
+        XCTAssertEqual(AgentStreamReducer.reduce(state: runningSt, message: liveMsg).messages.count, settled.messages.count)
+        let wrongConvRefresh = AgentStreamReducer.reduce(state: settled, message: AgentMessage(
+            type: AgentMessage.typeHistoryMessages,
+            conversationId: "wrong-conv",
+            refresh: true,
+            messages: [AgentHistoryMessage(role: "user", text: "leak")],
+            inProgress: true
+        ))
+        XCTAssertEqual(wrongConvRefresh.messages[1].text, "Done.")
+
+        // Starting a new chat ignores late refresh pushes from the previous conversation.
+        let freshChat = AgentStreamReducer.startNewConversation(state: refreshed)
+        let afterStaleRefresh = AgentStreamReducer.reduce(state: freshChat, message: liveMsg)
+        XCTAssertTrue(afterStaleRefresh.messages.isEmpty)
+
         // Older host returning invalid_message for pending history_load is ignored silently.
         var oldHost = st
         oldHost = AgentStreamReducer.reduce(state: oldHost, message: AgentMessage(

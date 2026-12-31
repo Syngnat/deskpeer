@@ -117,6 +117,13 @@ func ApplyAtCompletion(draft, filePath string) string {
 
 // SummarizeToolsHeader builds a concise grouped tool summary for collapsible action streams.
 func SummarizeToolsHeader(tools []AgentToolCardState, tr func(string) string) string {
+	return SummarizeToolsActivity(tools, false, tr)
+}
+
+// SummarizeToolsActivity builds a structured grouped tool summary showing
+// active vs completed status plus edited file and command counts so users can
+// immediately see file edits and shell commands without expanding every card.
+func SummarizeToolsActivity(tools []AgentToolCardState, streaming bool, tr func(string) string) string {
 	if tr == nil {
 		tr = func(s string) string { return s }
 	}
@@ -126,29 +133,94 @@ func SummarizeToolsHeader(tools []AgentToolCardState, tr func(string) string) st
 	}
 	running := 0
 	failed := 0
-	for _, tc := range visible {
+	commandsRun := 0
+	editActions := 0
+	editedFilesSet := make(map[string]struct{})
+	unlabelledEdits := 0
+	var activeTool *AgentToolCardState
+
+	for i := range visible {
+		tc := visible[i]
 		switch tc.Status {
 		case "running":
 			running++
+			activeTool = &visible[i]
 		case "error":
 			failed++
 		}
+		switch ClassifyAgentToolKind(tc.Name) {
+		case "edit":
+			editActions++
+			if clean := CleanAgentToolSummary(tc.Summary); clean != "" {
+				added := 0
+				for _, part := range strings.Split(clean, ", ") {
+					p := strings.TrimSpace(part)
+					if p == "" {
+						continue
+					}
+					key := strings.ToLower(normalizeSlashPath(p))
+					editedFilesSet[key] = struct{}{}
+					added++
+				}
+				if added == 0 {
+					unlabelledEdits++
+				}
+			} else {
+				unlabelledEdits++
+			}
+		case "run":
+			commandsRun++
+		}
 	}
-	if running > 0 {
-		last := visible[len(visible)-1]
-		for i := len(visible) - 1; i >= 0; i-- {
-			if visible[i].Status == "running" {
-				last = visible[i]
-				break
+	editedFiles := len(editedFilesSet) + unlabelledEdits
+
+	var detailParts []string
+	if editedFiles == 1 {
+		detailParts = append(detailParts, tr("Edited 1 file"))
+	} else if editedFiles > 1 {
+		detailParts = append(detailParts, fmt.Sprintf(tr("Edited %d files"), editedFiles))
+	}
+	if commandsRun == 1 {
+		detailParts = append(detailParts, tr("Ran 1 command"))
+	} else if commandsRun > 1 {
+		detailParts = append(detailParts, fmt.Sprintf(tr("Ran %d commands"), commandsRun))
+	}
+	breakdown := strings.Join(detailParts, " · ")
+
+	if running > 0 || streaming {
+		var parts []string
+		parts = append(parts, tr("Running"))
+		if breakdown != "" {
+			parts = append(parts, breakdown)
+		} else {
+			parts = append(parts, fmt.Sprintf(tr("%d actions"), len(visible)))
+		}
+		if activeTool != nil {
+			clean := CleanAgentToolSummary(activeTool.Summary)
+			if ClassifyAgentToolKind(activeTool.Name) == "run" {
+				clean = UnwrapAgentShellCommand(clean)
+			}
+			if clean != "" {
+				parts = append(parts, clean)
+			} else if strings.TrimSpace(activeTool.Name) != "" && breakdown == "" {
+				return fmt.Sprintf(tr("Running %s (%d actions)"), activeTool.Name, len(visible))
 			}
 		}
-		if clean := UnwrapAgentShellCommand(CleanAgentToolSummary(last.Summary)); clean != "" {
-			return fmt.Sprintf("%s · %s", fmt.Sprintf(tr("%d actions"), len(visible)), clean)
-		}
-		return fmt.Sprintf(tr("Running %s (%d actions)"), last.Name, len(visible))
+		return strings.Join(parts, " · ")
 	}
 	if failed > 0 {
-		return fmt.Sprintf(tr("%d actions (%d failed)"), len(visible), failed)
+		base := fmt.Sprintf(tr("%d actions (%d failed)"), len(visible), failed)
+		if breakdown != "" {
+			return base + " · " + breakdown
+		}
+		return base
+	}
+	if breakdown != "" {
+		otherActions := len(visible) - editActions - commandsRun
+		if otherActions > 0 {
+			return fmt.Sprintf(tr("%d actions completed"), len(visible)) + " · " + breakdown
+		}
+		return breakdown
 	}
 	return fmt.Sprintf(tr("%d actions completed"), len(visible))
 }
@@ -180,18 +252,20 @@ func FormatAgentToolActivityHeader(tc AgentToolCardState, tr func(string) string
 		tr = func(s string) string { return s }
 	}
 	name := strings.TrimSpace(tc.Name)
-	lower := strings.ToLower(name)
 	summary := CleanAgentToolSummary(tc.Summary)
-	switch lower {
-	case "read", "read_file", "view_file", "view_file_outline", "view_code_item", "open_file", "imageview":
+	lower := strings.ToLower(name)
+	if lower == "contextcompaction" || lower == "context_compaction" {
+		return tr("Compacted"), summary
+	}
+	switch ClassifyAgentToolKind(name) {
+	case "read":
 		if summary != "" {
 			if short := ShortPathLabel(summary); short != "" {
 				return tr("Analyzed"), short
 			}
 			return tr("Analyzed"), summary
 		}
-	case "edit", "edit_file", "write", "write_file", "replace_file_content", "multi_replace_file_content",
-		"multiedit", "notebookedit", "file_change", "filechange", "apply_patch", "str_replace_editor":
+	case "edit":
 		if summary != "" {
 			if !strings.Contains(summary, ",") {
 				if short := ShortPathLabel(summary); short != "" {
@@ -200,18 +274,14 @@ func FormatAgentToolActivityHeader(tc AgentToolCardState, tr func(string) string
 			}
 			return tr("Edited"), summary
 		}
-	case "bash", "shell", "run_command", "exec", "execute",
-		"command_execution", "commandexecution", "exec_command", "shell_command", "local_shell":
+	case "run":
 		if unwrapped := UnwrapAgentShellCommand(summary); unwrapped != "" {
 			return tr("Ran"), unwrapped
 		}
-	case "grep", "grep_search", "search", "find_by_name", "glob", "list_dir",
-		"ls", "list_files", "listfiles", "web_search", "websearch", "webfetch", "fetch":
+	case "search":
 		if summary != "" {
 			return tr("Searched"), summary
 		}
-	case "contextcompaction", "context_compaction":
-		return tr("Compacted"), summary
 	}
 	return name, summary
 }
@@ -222,7 +292,7 @@ func FormatAgentActivitySummary(msg AgentChatMessageState, tr func(string) strin
 	if tr == nil {
 		tr = func(s string) string { return s }
 	}
-	toolsSummary := SummarizeToolsHeader(msg.Tools, tr)
+	toolsSummary := SummarizeToolsActivity(msg.Tools, msg.Streaming, tr)
 	if !msg.Streaming && msg.DurationMs >= 1000 {
 		secs := int((msg.DurationMs + 500) / 1000)
 		dur := fmt.Sprintf(tr("Worked for %ds"), secs)

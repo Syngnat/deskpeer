@@ -180,6 +180,16 @@ func (a *agent) loadAgentConversationTranscript(
 	)
 }
 
+func (a *agent) fingerprintAgentConversationTranscript(
+	policy agentcli.Policy,
+	agentKind, cwd, convID string,
+) string {
+	if a != nil && strings.TrimSpace(a.agentNativeHome) != "" {
+		return agentcli.TranscriptFingerprintForHome(a.agentNativeHome, policy, agentKind, cwd, convID)
+	}
+	return agentcli.TranscriptFingerprint(policy, agentKind, cwd, convID)
+}
+
 func (a *agent) populateCatalogSlashCommands(cat *protocol.AgentCatalog) {
 	if cat == nil {
 		return
@@ -449,6 +459,7 @@ func (s *liveSession) stopAgentCLI() {
 		mgr.DetachSession(s.id)
 	}
 	s.cleanupAgentUploads()
+	s.stopAgentHistoryWatch()
 }
 
 // stopActiveAgentWorkload terminates any running stream process and active PTY
@@ -475,7 +486,13 @@ func (s *liveSession) stopActiveAgentWorkload() {
 	runner := s.agentRunner
 	writer := s.agentPtyWriter
 	s.agentPtyWriter = nil
+	s.agentHistoryWatchSeq++
+	histWatch := s.agentHistoryWatch
+	s.agentHistoryWatch = nil
 	s.agentMu.Unlock()
+	if histWatch != nil && histWatch.cancel != nil {
+		histWatch.cancel()
+	}
 	for _, fn := range pendingCancels {
 		fn()
 	}

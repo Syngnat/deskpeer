@@ -1024,25 +1024,87 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 	}
 	reqID := strings.TrimSpace(msg.RequestID)
 	convID := strings.TrimSpace(msg.ConversationID)
+	isRefresh := msg.Refresh
 
 	as.mu.Lock()
-	if reqID != "" && as.historyLoadReqID != "" && reqID != as.historyLoadReqID {
-		as.mu.Unlock()
-		return
-	}
-	if convID != "" && as.conversationID != "" && convID != as.conversationID {
-		as.mu.Unlock()
-		return
+	if isRefresh {
+		// Server-pushed or manual live refresh snapshots must strictly match the
+		// currently active conversation and never clobber an active DeskPeer run.
+		if convID == "" || as.conversationID == "" || convID != as.conversationID || as.activeRunID != "" {
+			as.mu.Unlock()
+			return
+		}
+		if reqID != "" && as.historyLoadReqID != "" && reqID != as.historyLoadReqID {
+			as.mu.Unlock()
+			return
+		}
+	} else {
+		if reqID != "" && as.historyLoadReqID != "" && reqID != as.historyLoadReqID {
+			as.mu.Unlock()
+			return
+		}
+		if convID != "" && as.conversationID != "" && convID != as.conversationID {
+			as.mu.Unlock()
+			return
+		}
+		if convID != "" && as.conversationID == "" {
+			as.mu.Unlock()
+			return
+		}
 	}
 	if reqID == "" || reqID == as.historyLoadReqID {
-		as.historyLoadReqID = ""
-		as.historyLoading = false
+		if !isRefresh || reqID == as.historyLoadReqID {
+			as.historyLoadReqID = ""
+			as.historyLoading = false
+		}
 	}
-	// Do not overwrite messages if the user has already started sending in this conversation.
-	if len(as.messages) > 0 || as.activeRunID != "" {
+	// Do not overwrite messages on an initial non-refresh load if the user has
+	// already started sending or messages were already populated.
+	if (!isRefresh && len(as.messages) > 0) || as.activeRunID != "" {
 		as.mu.Unlock()
 		return
 	}
+
+	// Preserve user disclosure state and live timer across live refreshes so
+	// expanding/collapsing Thinking or Actions does not flicker on 1.5s updates (L-028, L-242).
+	type prevExpandState struct {
+		thinking        bool
+		thinkingToggled bool
+		tools           bool
+		toolsToggled    bool
+		startedAt       time.Time
+		toolExp         map[string]bool
+		toolToggled     map[string]bool
+	}
+	prevByMsgID := make(map[string]prevExpandState, len(as.messages))
+	for _, old := range as.messages {
+		if old == nil {
+			continue
+		}
+		te := make(map[string]bool, len(old.tools))
+		tt := make(map[string]bool, len(old.tools))
+		for _, ot := range old.tools {
+			if ot == nil {
+				continue
+			}
+			if ot.expanded {
+				te[ot.id] = true
+			}
+			if ot.userToggled {
+				tt[ot.id] = true
+			}
+		}
+		prevByMsgID[old.id] = prevExpandState{
+			thinking:        old.thinkingExpanded,
+			thinkingToggled: old.thinkingUserToggled,
+			tools:           old.toolsExpanded,
+			toolsToggled:    old.toolsUserToggled,
+			startedAt:       old.startedAt,
+			toolExp:         te,
+			toolToggled:     tt,
+		}
+	}
+
 	agentID, agentName := as.currentAgentIdentityLocked()
 	if aid := strings.TrimSpace(msg.AgentID); aid != "" {
 		agentID = aid
@@ -1053,40 +1115,75 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 		}
 	}
 
-	restored := make([]*agentChatMessage, 0, len(msg.Messages))
-	for _, hm := range msg.Messages {
+	lastAssistantIdx := -1
+	for i := len(msg.Messages) - 1; i >= 0; i-- {
+		if !strings.EqualFold(strings.TrimSpace(msg.Messages[i].Role), "user") {
+			lastAssistantIdx = i
+			break
+		}
+	}
+
+	msgBaseOffset := max(0, msg.TotalMessages-len(msg.Messages))
+	restored := make([]*agentChatMessage, 0, len(msg.Messages)+1)
+	for i, hm := range msg.Messages {
 		role := strings.ToLower(strings.TrimSpace(hm.Role))
 		if role != "user" {
 			role = "assistant"
 		}
 		text := strings.TrimSpace(hm.Text)
 		thinking := strings.TrimSpace(hm.Thinking)
-		if text == "" && thinking == "" && len(hm.Tools) == 0 {
+		isStreaming := role == "assistant" && (hm.InProgress || (msg.InProgress && i == lastAssistantIdx))
+		if text == "" && thinking == "" && len(hm.Tools) == 0 && !isStreaming {
 			continue
 		}
-		as.msgSeq++
+		absNum := msgBaseOffset + i + 1
+		msgID := fmt.Sprintf("hist-%d", absNum)
+		prevExp, hasPrev := prevByMsgID[msgID]
+		if !hasPrev && role == "assistant" && i == lastAssistantIdx {
+			if livePrev, ok := prevByMsgID["hist-live"]; ok {
+				prevExp = livePrev
+			}
+		}
+		startedAt := prevExp.startedAt
+		if isStreaming && startedAt.IsZero() {
+			if hm.Timestamp > 0 {
+				startedAt = time.Unix(hm.Timestamp, 0)
+			} else {
+				startedAt = time.Now()
+			}
+		}
 		m := &agentChatMessage{
-			id:        fmt.Sprintf("hist-%d", as.msgSeq),
-			role:      role,
-			agentID:   agentID,
-			agentName: agentName,
-			text:      text,
-			thinking:  thinking,
-			model:     strings.TrimSpace(hm.Model),
-			streaming: false,
+			id:                  msgID,
+			role:                role,
+			agentID:             agentID,
+			agentName:           agentName,
+			text:                text,
+			thinking:            thinking,
+			thinkingExpanded:    prevExp.thinking,
+			thinkingUserToggled: prevExp.thinkingToggled,
+			toolsExpanded:       prevExp.tools,
+			toolsUserToggled:    prevExp.toolsToggled,
+			startedAt:           startedAt,
+			model:               strings.TrimSpace(hm.Model),
+			streaming:           isStreaming,
 		}
 		if role == "assistant" {
 			for idx, ht := range hm.Tools {
 				status := strings.ToLower(strings.TrimSpace(ht.Status))
-				if status != "error" {
+				switch status {
+				case "error", "running":
+				default:
 					status = "success"
 				}
+				toolID := fmt.Sprintf("ht-%d-%d", absNum, idx+1)
 				tc := &agentChatTool{
-					id:      fmt.Sprintf("ht-%d-%d", as.msgSeq, idx+1),
-					name:    strings.TrimSpace(ht.Name),
-					summary: strings.TrimSpace(ht.Summary),
-					output:  strings.TrimSpace(ht.Output),
-					status:  status,
+					id:          toolID,
+					name:        strings.TrimSpace(ht.Name),
+					summary:     strings.TrimSpace(ht.Summary),
+					output:      strings.TrimSpace(ht.Output),
+					status:      status,
+					expanded:    prevExp.toolExp[toolID],
+					userToggled: prevExp.toolToggled[toolID],
 				}
 				if tc.name == "" {
 					tc.name = "tool"
@@ -1101,11 +1198,33 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 		restored = append(restored, m)
 	}
 
+	if msg.InProgress && (len(restored) == 0 || restored[len(restored)-1].role == "user") {
+		livePrev := prevByMsgID["hist-live"]
+		startedAt := livePrev.startedAt
+		if startedAt.IsZero() {
+			startedAt = time.Now()
+		}
+		restored = append(restored, &agentChatMessage{
+			id:                  "hist-live",
+			role:                "assistant",
+			agentID:             agentID,
+			agentName:           agentName,
+			thinkingExpanded:    livePrev.thinking,
+			thinkingUserToggled: livePrev.thinkingToggled,
+			toolsExpanded:       livePrev.tools,
+			toolsUserToggled:    livePrev.toolsToggled,
+			startedAt:           startedAt,
+			streaming:           true,
+		})
+	}
+
 	as.messages = restored
 	as.historyHasMore = msg.HasMore
 	if len(restored) > 0 {
 		as.chatScrollSeq++
-		as.chatForceScrollBottom = true
+		if !isRefresh {
+			as.chatForceScrollBottom = true
+		}
 	}
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})

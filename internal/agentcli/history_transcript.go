@@ -20,8 +20,8 @@ const (
 	maxTranscriptScanLineBytes  = 512 * 1024
 	maxTranscriptMsgTextBytes   = 6 * 1024
 	maxTranscriptMsgThinkBytes  = 1536
-	maxTranscriptToolsPerMsg    = 12
-	maxTranscriptToolSumBytes   = 140
+	maxTranscriptToolsPerMsg    = 80
+	maxTranscriptToolSumBytes   = 160
 	maxTranscriptToolOutBytes   = 1024
 	maxTranscriptCodexScanFiles = 120
 )
@@ -32,6 +32,13 @@ type TranscriptResult struct {
 	Messages      []protocol.AgentHistoryMessage
 	TotalMessages int
 	HasMore       bool
+	InProgress    bool
+}
+
+// TranscriptFingerprint returns a fast stat-only fingerprint for the backing
+// files of convID under the effective user home directory.
+func TranscriptFingerprint(policy Policy, agentID, cwd, convID string) string {
+	return TranscriptFingerprintForHome(effectiveUserHomeDir(), policy, agentID, cwd, convID)
 }
 
 // LoadConversationTranscript reads the recent historical turns for a host-local
@@ -74,33 +81,32 @@ func LoadConversationTranscriptForHome(
 	}
 
 	kind := strings.ToLower(strings.TrimSpace(agentID))
-	var rawMsgs []protocol.AgentHistoryMessage
-	var fileTruncated bool
+	var loaded rawTranscriptLoad
 
 	err = withConsoleUserImpersonation(func() error {
 		switch kind {
 		case KindAgy:
-			rawMsgs, fileTruncated = loadAgyTranscript(home, policy, safeID)
+			loaded = loadAgyTranscript(home, policy, safeID)
 		case KindClaude:
-			rawMsgs, fileTruncated = loadClaudeTranscript(home, policy, safeID)
+			loaded = loadClaudeTranscript(home, policy, safeID)
 		case KindCodex:
-			rawMsgs, fileTruncated = loadCodexTranscript(home, policy, safeID)
+			loaded = loadCodexTranscript(home, policy, safeID)
 		case KindGrok:
-			rawMsgs, fileTruncated = loadGrokTranscript(home, policy, safeID)
+			loaded = loadGrokTranscript(home, policy, safeID)
 		case KindDeepSeek:
-			rawMsgs, fileTruncated = loadDeepSeekTranscript(home, policy, safeID)
+			loaded = loadDeepSeekTranscript(home, policy, safeID)
 		default:
 			// Custom or unrecognized agent: try built-in stores if matching ID exists.
-			if msgs, trunc := loadAgyTranscript(home, policy, safeID); len(msgs) > 0 {
-				rawMsgs, fileTruncated = msgs, trunc
-			} else if msgs, trunc := loadClaudeTranscript(home, policy, safeID); len(msgs) > 0 {
-				rawMsgs, fileTruncated = msgs, trunc
-			} else if msgs, trunc := loadCodexTranscript(home, policy, safeID); len(msgs) > 0 {
-				rawMsgs, fileTruncated = msgs, trunc
-			} else if msgs, trunc := loadGrokTranscript(home, policy, safeID); len(msgs) > 0 {
-				rawMsgs, fileTruncated = msgs, trunc
-			} else if msgs, trunc := loadDeepSeekTranscript(home, policy, safeID); len(msgs) > 0 {
-				rawMsgs, fileTruncated = msgs, trunc
+			if res := loadAgyTranscript(home, policy, safeID); len(res.messages) > 0 {
+				loaded = res
+			} else if res := loadClaudeTranscript(home, policy, safeID); len(res.messages) > 0 {
+				loaded = res
+			} else if res := loadCodexTranscript(home, policy, safeID); len(res.messages) > 0 {
+				loaded = res
+			} else if res := loadGrokTranscript(home, policy, safeID); len(res.messages) > 0 {
+				loaded = res
+			} else if res := loadDeepSeekTranscript(home, policy, safeID); len(res.messages) > 0 {
+				loaded = res
 			}
 		}
 		return nil
@@ -108,12 +114,12 @@ func LoadConversationTranscriptForHome(
 	if err != nil {
 		return TranscriptResult{}, err
 	}
-	return packTranscriptMessages(rawMsgs, fileTruncated, maxMessages, maxBytes), nil
+	return packTranscriptMessages(loaded.messages, loaded.fileTruncated, loaded.inProgress, maxMessages, maxBytes), nil
 }
 
-func loadAgyTranscript(home string, policy Policy, convID string) ([]protocol.AgentHistoryMessage, bool) {
+func loadAgyTranscript(home string, policy Policy, convID string) rawTranscriptLoad {
 	if !agySessionAllowedByPolicy(home, convID, policy) {
-		return nil, false
+		return rawTranscriptLoad{}
 	}
 	candidates := []string{
 		filepath.Join(home, ".gemini", "antigravity-cli", "brain", convID, ".system_generated", "logs", "transcript.jsonl"),
@@ -136,12 +142,12 @@ func loadAgyTranscript(home string, policy Policy, convID string) ([]protocol.Ag
 		}
 	}
 	if bestPath == "" {
-		return nil, false
+		return rawTranscriptLoad{}
 	}
 
 	data, fileTruncated, err := readBoundedTailWithFlag(bestPath, maxTranscriptTailBytes)
 	if err != nil || len(data) == 0 {
-		return nil, false
+		return rawTranscriptLoad{}
 	}
 
 	var msgs []protocol.AgentHistoryMessage
@@ -149,6 +155,12 @@ func loadAgyTranscript(home string, policy Policy, convID string) ([]protocol.Ag
 	var pendingToolIdx []int
 	var fullContentByStep map[int]string
 	fullLoaded := false
+	var latestTS int64
+	var lastSigType string
+	var sawRunningGenericInTurn bool
+	var untrackedGenericRunning bool
+	var hasPendingVisibleTools bool
+
 	lookupFullContent := func(stepIdx int) string {
 		if !fullLoaded {
 			fullLoaded = true
@@ -157,8 +169,18 @@ func loadAgyTranscript(home string, policy Policy, convID string) ([]protocol.Ag
 		}
 		return fullContentByStep[stepIdx]
 	}
+	settlePending := func() {
+		if curAssistant != nil {
+			for _, idx := range pendingToolIdx {
+				if idx >= 0 && idx < len(curAssistant.Tools) && curAssistant.Tools[idx].Status == "running" {
+					curAssistant.Tools[idx].Status = "success"
+				}
+			}
+		}
+		pendingToolIdx = pendingToolIdx[:0]
+	}
 	flushAssistant := func() {
-		pendingToolIdx = nil
+		settlePending()
 		if curAssistant == nil {
 			return
 		}
@@ -193,13 +215,20 @@ func loadAgyTranscript(home string, policy Policy, convID string) ([]protocol.Ag
 			return
 		}
 		ts := parseFlexibleTimestamp(row.CreatedAt)
-		switch strings.ToUpper(strings.TrimSpace(row.Type)) {
+		if ts > latestTS {
+			latestTS = ts
+		}
+		rowType := strings.ToUpper(strings.TrimSpace(row.Type))
+		switch rowType {
 		case "USER_INPUT":
 			text := extractAgyUserRequestText(row.Content)
 			if text == "" {
 				return
 			}
 			flushAssistant()
+			sawRunningGenericInTurn = false
+			untrackedGenericRunning = false
+			lastSigType = "USER_INPUT"
 			msgs = append(msgs, protocol.AgentHistoryMessage{
 				Role:      "user",
 				Text:      text,
@@ -219,6 +248,9 @@ func loadAgyTranscript(home string, policy Policy, convID string) ([]protocol.Ag
 			if curAssistant == nil {
 				curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
 			}
+			settlePending()
+			sawRunningGenericInTurn = false
+			untrackedGenericRunning = false
 			if strings.TrimSpace(row.Model) != "" {
 				curAssistant.Model = strings.TrimSpace(row.Model)
 			}
@@ -228,28 +260,53 @@ func loadAgyTranscript(home string, policy Policy, convID string) ([]protocol.Ag
 			if thinking != "" {
 				curAssistant.Thinking = appendTranscriptSection(curAssistant.Thinking, thinking, "\n\n", maxTranscriptMsgThinkBytes)
 			}
-			pendingToolIdx = pendingToolIdx[:0]
 			for _, tc := range row.ToolCalls {
 				name := strings.TrimSpace(tc.Name)
 				if name == "" || isInternalAgyMetaTool(name) {
 					pendingToolIdx = append(pendingToolIdx, -1)
 					continue
 				}
-				if len(curAssistant.Tools) >= maxTranscriptToolsPerMsg {
-					pendingToolIdx = append(pendingToolIdx, -1)
-					continue
-				}
-				curAssistant.Tools = append(curAssistant.Tools, protocol.AgentHistoryToolItem{
+				evicted := len(curAssistant.Tools) >= maxTranscriptToolsPerMsg
+				idx := appendBoundedAssistantTool(curAssistant, protocol.AgentHistoryToolItem{
 					Name:    name,
 					Summary: summarizeToolArgsMap(tc.Args),
-					Status:  "success",
+					Status:  "running",
 				})
-				pendingToolIdx = append(pendingToolIdx, len(curAssistant.Tools)-1)
+				if evicted {
+					shiftPendingToolIndices(pendingToolIdx)
+				}
+				pendingToolIdx = append(pendingToolIdx, idx)
 			}
 			if content != "" {
 				curAssistant.Text = appendTranscriptSection(curAssistant.Text, content, "\n\n", maxTranscriptMsgTextBytes*2)
 			}
+			if len(row.ToolCalls) == 0 {
+				lastSigType = "PLANNER_FINAL"
+			} else {
+				lastSigType = "PLANNER_TOOLS"
+			}
 		case "GENERIC":
+			rowStatus := strings.ToUpper(strings.TrimSpace(row.Status))
+			lastSigType = "GENERIC"
+			if rowStatus == "RUNNING" {
+				sawRunningGenericInTurn = true
+				if curAssistant == nil || len(pendingToolIdx) == 0 {
+					untrackedGenericRunning = true
+					return
+				}
+				// Peek in-place without popping so a subsequent DONE/ERROR row
+				// maps back to the same tool call.
+				idx := pendingToolIdx[0]
+				if idx < 0 || idx >= len(curAssistant.Tools) {
+					return
+				}
+				if out := cleanHistoryToolOutput(row.Content); out != "" {
+					curAssistant.Tools[idx].Output = truncateUTF8Transcript(out, maxTranscriptToolOutBytes)
+				}
+				curAssistant.Tools[idx].Status = "running"
+				return
+			}
+			untrackedGenericRunning = false
 			if curAssistant == nil || len(pendingToolIdx) == 0 {
 				return
 			}
@@ -261,13 +318,50 @@ func loadAgyTranscript(home string, policy Policy, convID string) ([]protocol.Ag
 			if out := cleanHistoryToolOutput(row.Content); out != "" {
 				curAssistant.Tools[idx].Output = truncateUTF8Transcript(out, maxTranscriptToolOutBytes)
 			}
-			if strings.EqualFold(strings.TrimSpace(row.Status), "ERROR") {
+			switch rowStatus {
+			case "ERROR", "CANCELED", "CANCELLED":
 				curAssistant.Tools[idx].Status = "error"
+			default:
+				curAssistant.Tools[idx].Status = "success"
 			}
 		}
 	})
-	flushAssistant()
-	return msgs, fileTruncated
+
+	for _, idx := range pendingToolIdx {
+		if idx >= 0 {
+			hasPendingVisibleTools = true
+			break
+		}
+	}
+	hasRunningVisibleTool := false
+	if curAssistant != nil {
+		for _, tc := range curAssistant.Tools {
+			if tc.Status == "running" {
+				hasRunningVisibleTool = true
+				break
+			}
+		}
+		curAssistant.Text = strings.TrimSpace(curAssistant.Text)
+		curAssistant.Thinking = strings.TrimSpace(curAssistant.Thinking)
+		if curAssistant.Text != "" || curAssistant.Thinking != "" || len(curAssistant.Tools) > 0 {
+			msgs = append(msgs, *curAssistant)
+		}
+		curAssistant = nil
+	}
+
+	hasExplicitRunning := untrackedGenericRunning || (sawRunningGenericInTurn && hasRunningVisibleTool)
+	lastActivity := maxUnixTime(unixSecToTime(latestTS), fileModTime(bestPath))
+	inProgress := (hasExplicitRunning && isRecentForWindow(lastActivity, transcriptExplicitActiveMaxAge)) ||
+		(hasPendingVisibleTools && isRecentForWindow(lastActivity, transcriptOpenToolMaxAge)) ||
+		((lastSigType == "USER_INPUT" || lastSigType == "GENERIC" || lastSigType == "PLANNER_TOOLS") &&
+			isRecentForWindow(lastActivity, transcriptImplicitTurnMaxAge))
+	msgs, inProgress = finalizeTranscriptActiveState(msgs, inProgress)
+	return rawTranscriptLoad{
+		messages:      msgs,
+		fileTruncated: fileTruncated,
+		inProgress:    inProgress,
+		latestTS:      max(latestTS, latestTranscriptTimestamp(msgs)),
+	}
 }
 
 func isInternalAgyMetaTool(name string) bool {
@@ -389,11 +483,11 @@ func stripXMLTagBlock(s, tag string) string {
 	}
 }
 
-func loadClaudeTranscript(home string, policy Policy, convID string) ([]protocol.AgentHistoryMessage, bool) {
+func findClaudeTranscriptPath(home string, policy Policy, convID string) string {
 	projectsDir := filepath.Join(home, ".claude", "projects")
 	entries, err := os.ReadDir(projectsDir)
 	if err != nil {
-		return nil, false
+		return ""
 	}
 	targetFile := convID + ".jsonl"
 	var bestPath string
@@ -416,20 +510,30 @@ func loadClaudeTranscript(home string, policy Policy, convID string) ([]protocol
 			bestMtime = mt
 		}
 	}
+	return bestPath
+}
+
+func loadClaudeTranscript(home string, policy Policy, convID string) rawTranscriptLoad {
+	bestPath := findClaudeTranscriptPath(home, policy, convID)
 	if bestPath == "" {
-		return nil, false
+		return rawTranscriptLoad{}
 	}
 
 	data, fileTruncated, err := readBoundedTailWithFlag(bestPath, maxTranscriptTailBytes)
 	if err != nil || len(data) == 0 {
-		return nil, false
+		return rawTranscriptLoad{}
 	}
 
 	var msgs []protocol.AgentHistoryMessage
 	var curAssistant *protocol.AgentHistoryMessage
 	toolIdxByID := make(map[string]int)
+	openToolIDs := make(map[string]struct{})
+	var latestTS int64
+	var lastEventKind string
+
 	flushAssistant := func() {
 		clear(toolIdxByID)
+		clear(openToolIDs)
 		if curAssistant == nil {
 			return
 		}
@@ -447,34 +551,56 @@ func loadClaudeTranscript(home string, policy Policy, convID string) ([]protocol
 		}
 		var row struct {
 			Type        string          `json:"type"`
+			Subtype     string          `json:"subtype"`
 			IsSidechain bool            `json:"isSidechain"`
 			IsMeta      bool            `json:"isMeta"`
 			Timestamp   json.RawMessage `json:"timestamp"`
 			Message     *struct {
-				Role    string          `json:"role"`
-				Model   string          `json:"model"`
-				Content json.RawMessage `json:"content"`
+				Role       string          `json:"role"`
+				Model      string          `json:"model"`
+				StopReason string          `json:"stop_reason"`
+				Content    json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
-		if err := json.Unmarshal(line, &row); err != nil || row.IsSidechain || row.IsMeta || row.Message == nil {
+		if err := json.Unmarshal(line, &row); err != nil || row.IsSidechain || row.IsMeta {
+			return
+		}
+		ts := parseFlexibleTimestamp(row.Timestamp)
+		if ts > latestTS {
+			latestTS = ts
+		}
+		rowType := strings.ToLower(strings.TrimSpace(row.Type))
+		if rowType == "system" {
+			sub := strings.ToLower(strings.TrimSpace(row.Subtype))
+			if sub == "turn_duration" || sub == "stop_hook_summary" {
+				lastEventKind = "system_turn_end"
+				clear(openToolIDs)
+			}
+			return
+		}
+		if row.Message == nil {
 			return
 		}
 		role := strings.ToLower(strings.TrimSpace(row.Message.Role))
 		if role == "" {
-			role = strings.ToLower(strings.TrimSpace(row.Type))
+			role = rowType
 		}
-		ts := parseFlexibleTimestamp(row.Timestamp)
 
 		switch role {
 		case "user":
-			if curAssistant != nil && len(toolIdxByID) > 0 {
-				applyClaudeToolResults(row.Message.Content, curAssistant, toolIdxByID)
+			appliedResults := false
+			if curAssistant != nil && (len(toolIdxByID) > 0 || len(openToolIDs) > 0) {
+				appliedResults = applyClaudeToolResults(row.Message.Content, curAssistant, toolIdxByID, openToolIDs)
 			}
 			text := extractClaudeUserMessageText(row.Message.Content)
 			if text == "" {
+				if appliedResults {
+					lastEventKind = "tool_result"
+				}
 				return
 			}
 			flushAssistant()
+			lastEventKind = "user_prompt"
 			msgs = append(msgs, protocol.AgentHistoryMessage{
 				Role:      "user",
 				Text:      text,
@@ -498,21 +624,55 @@ func loadClaudeTranscript(home string, policy Policy, convID string) ([]protocol
 				curAssistant.Thinking = appendTranscriptSection(curAssistant.Thinking, thinking, "\n\n", maxTranscriptMsgThinkBytes)
 			}
 			for i, tc := range tools {
-				if len(curAssistant.Tools) >= maxTranscriptToolsPerMsg {
-					break
+				var tid string
+				if i < len(toolIDs) {
+					tid = strings.TrimSpace(toolIDs[i])
 				}
-				curAssistant.Tools = append(curAssistant.Tools, tc)
-				if i < len(toolIDs) && toolIDs[i] != "" {
-					toolIdxByID[toolIDs[i]] = len(curAssistant.Tools) - 1
+				appendToolTrackedByID(curAssistant, toolIdxByID, tid, tc)
+				if tid != "" {
+					openToolIDs[tid] = struct{}{}
 				}
 			}
 			if text != "" {
 				curAssistant.Text = appendTranscriptSection(curAssistant.Text, text, "\n\n", maxTranscriptMsgTextBytes*2)
 			}
+			stopReason := strings.ToLower(strings.TrimSpace(row.Message.StopReason))
+			switch {
+			case stopReason == "end_turn" || stopReason == "stop_sequence" || stopReason == "max_tokens":
+				lastEventKind = "assistant_end_turn"
+				clear(openToolIDs)
+			case len(tools) > 0 || stopReason == "tool_use":
+				lastEventKind = "assistant_tool_use"
+			case text != "" && stopReason == "":
+				// Older Claude Code logs without stop_reason on final text replies.
+				lastEventKind = "assistant_text_unknown"
+			default:
+				lastEventKind = "assistant_partial"
+			}
 		}
 	})
-	flushAssistant()
-	return msgs, fileTruncated
+
+	hasOpenTools := len(openToolIDs) > 0
+	if curAssistant != nil {
+		curAssistant.Text = strings.TrimSpace(curAssistant.Text)
+		curAssistant.Thinking = strings.TrimSpace(curAssistant.Thinking)
+		if curAssistant.Text != "" || curAssistant.Thinking != "" || len(curAssistant.Tools) > 0 {
+			msgs = append(msgs, *curAssistant)
+		}
+		curAssistant = nil
+	}
+
+	lastActivity := maxUnixTime(unixSecToTime(latestTS), fileModTime(bestPath))
+	inProgress := (hasOpenTools && isRecentForWindow(lastActivity, transcriptOpenToolMaxAge)) ||
+		((lastEventKind == "user_prompt" || lastEventKind == "tool_result" || lastEventKind == "assistant_tool_use" || lastEventKind == "assistant_partial") &&
+			isRecentForWindow(lastActivity, transcriptImplicitTurnMaxAge))
+	msgs, inProgress = finalizeTranscriptActiveState(msgs, inProgress)
+	return rawTranscriptLoad{
+		messages:      msgs,
+		fileTruncated: fileTruncated,
+		inProgress:    inProgress,
+		latestTS:      max(latestTS, latestTranscriptTimestamp(msgs)),
+	}
 }
 
 func claudeSessionFileAllowed(filePath string, policy Policy) bool {
@@ -618,7 +778,7 @@ func extractClaudeAssistantContent(raw json.RawMessage) (string, string, []proto
 				tools = append(tools, protocol.AgentHistoryToolItem{
 					Name:    name,
 					Summary: summarizeToolArgsMap(b.Input),
-					Status:  "success",
+					Status:  "running",
 				})
 				toolIDs = append(toolIDs, strings.TrimSpace(b.ID))
 			}
@@ -630,10 +790,10 @@ func extractClaudeAssistantContent(raw json.RawMessage) (string, string, []proto
 		toolIDs
 }
 
-func applyClaudeToolResults(raw json.RawMessage, cur *protocol.AgentHistoryMessage, toolIdxByID map[string]int) {
+func applyClaudeToolResults(raw json.RawMessage, cur *protocol.AgentHistoryMessage, toolIdxByID map[string]int, openToolIDs map[string]struct{}) bool {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed[0] != '[' {
-		return
+		return false
 	}
 	var blocks []struct {
 		Type      string          `json:"type"`
@@ -642,18 +802,26 @@ func applyClaudeToolResults(raw json.RawMessage, cur *protocol.AgentHistoryMessa
 		Content   json.RawMessage `json:"content"`
 	}
 	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return
+		return false
 	}
+	applied := false
 	for _, b := range blocks {
 		if !strings.EqualFold(strings.TrimSpace(b.Type), "tool_result") {
 			continue
 		}
-		idx, ok := toolIdxByID[strings.TrimSpace(b.ToolUseID)]
+		applied = true
+		tid := strings.TrimSpace(b.ToolUseID)
+		if tid != "" && openToolIDs != nil {
+			delete(openToolIDs, tid)
+		}
+		idx, ok := toolIdxByID[tid]
 		if !ok || idx < 0 || idx >= len(cur.Tools) {
 			continue
 		}
 		if b.IsError {
 			cur.Tools[idx].Status = "error"
+		} else {
+			cur.Tools[idx].Status = "success"
 		}
 		var out string
 		cStr := strings.TrimSpace(string(b.Content))
@@ -677,6 +845,7 @@ func applyClaudeToolResults(raw json.RawMessage, cur *protocol.AgentHistoryMessa
 			cur.Tools[idx].Output = truncateUTF8Transcript(cleaned, maxTranscriptToolOutBytes)
 		}
 	}
+	return applied
 }
 
 func cleanHistoryToolOutput(raw string) string {
@@ -685,174 +854,6 @@ func cleanHistoryToolOutput(raw string) string {
 		return ""
 	}
 	return s
-}
-
-func loadCodexTranscript(home string, policy Policy, convID string) ([]protocol.AgentHistoryMessage, bool) {
-	sessionsDir := filepath.Join(home, ".codex", "sessions")
-	filePath := findCodexSessionFile(sessionsDir, policy, convID)
-	if filePath == "" {
-		filePath = findCodexSessionFile(filepath.Join(home, ".codex", "archived_sessions"), policy, convID)
-	}
-	if filePath == "" {
-		return loadCodexSQLiteTranscript(home, policy, convID)
-	}
-	if isZstdPath(filePath) {
-		if msgs, truncated := loadCodexSQLiteTranscript(home, policy, convID); len(msgs) > 0 {
-			return msgs, truncated
-		}
-	}
-
-	data, fileTruncated, err := readBoundedTailWithFlag(filePath, maxTranscriptTailBytes)
-	if err != nil || len(data) == 0 {
-		return loadCodexSQLiteTranscript(home, policy, convID)
-	}
-
-	var msgs []protocol.AgentHistoryMessage
-	var fallbackMsgs []protocol.AgentHistoryMessage
-	var curAssistant *protocol.AgentHistoryMessage
-	codexToolByCallID := make(map[string]int)
-	flushAssistant := func() {
-		clear(codexToolByCallID)
-		if curAssistant == nil {
-			return
-		}
-		curAssistant.Text = strings.TrimSpace(curAssistant.Text)
-		curAssistant.Thinking = strings.TrimSpace(curAssistant.Thinking)
-		if curAssistant.Text != "" || curAssistant.Thinking != "" || len(curAssistant.Tools) > 0 {
-			msgs = append(msgs, *curAssistant)
-		}
-		curAssistant = nil
-	}
-
-	scanLinesSkippingOversized(data, maxTranscriptScanLineBytes, func(line []byte) {
-		if len(line) == 0 || line[0] != '{' {
-			return
-		}
-		var env struct {
-			Type      string          `json:"type"`
-			Timestamp json.RawMessage `json:"timestamp"`
-			Payload   struct {
-				Type      string          `json:"type"`
-				Role      string          `json:"role"`
-				CallID    string          `json:"call_id"`
-				Name      string          `json:"name"`
-				Arguments string          `json:"arguments"`
-				Output    string          `json:"output"`
-				Message   string          `json:"message"`
-				Content   json.RawMessage `json:"content"`
-				Summary   json.RawMessage `json:"summary"`
-			} `json:"payload"`
-		}
-		if err := json.Unmarshal(line, &env); err != nil {
-			return
-		}
-		ts := parseFlexibleTimestamp(env.Timestamp)
-		evType := strings.ToLower(strings.TrimSpace(env.Type))
-		plType := strings.ToLower(strings.TrimSpace(env.Payload.Type))
-
-		if evType == "event_msg" {
-			switch plType {
-			case "user_message":
-				if txt := filterCodexUserText(env.Payload.Message); txt != "" {
-					fallbackMsgs = append(fallbackMsgs, protocol.AgentHistoryMessage{Role: "user", Text: txt, Timestamp: ts})
-				}
-			case "agent_message":
-				if txt := strings.TrimSpace(env.Payload.Message); txt != "" {
-					fallbackMsgs = append(fallbackMsgs, protocol.AgentHistoryMessage{Role: "assistant", Text: txt, Timestamp: ts})
-				}
-			}
-			return
-		}
-		if evType != "response_item" {
-			return
-		}
-
-		switch plType {
-		case "message":
-			role := strings.ToLower(strings.TrimSpace(env.Payload.Role))
-			switch role {
-			case "user":
-				txt := extractCodexMessageContent(env.Payload.Content, true)
-				if txt == "" {
-					return
-				}
-				flushAssistant()
-				msgs = append(msgs, protocol.AgentHistoryMessage{
-					Role:      "user",
-					Text:      txt,
-					Timestamp: ts,
-				})
-			case "assistant":
-				txt := extractCodexMessageContent(env.Payload.Content, false)
-				if txt == "" {
-					return
-				}
-				if curAssistant == nil {
-					curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
-				}
-				if ts > curAssistant.Timestamp {
-					curAssistant.Timestamp = ts
-				}
-				curAssistant.Text = appendTranscriptSection(curAssistant.Text, txt, "\n\n", maxTranscriptMsgTextBytes*2)
-			}
-		case "function_call":
-			name := strings.TrimSpace(env.Payload.Name)
-			if name == "" {
-				return
-			}
-			if curAssistant == nil {
-				curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
-			}
-			if ts > curAssistant.Timestamp {
-				curAssistant.Timestamp = ts
-			}
-			if len(curAssistant.Tools) < maxTranscriptToolsPerMsg {
-				curAssistant.Tools = append(curAssistant.Tools, protocol.AgentHistoryToolItem{
-					Name:    name,
-					Summary: summarizeToolArgsJSON(env.Payload.Arguments),
-					Status:  "success",
-				})
-				if cid := strings.TrimSpace(env.Payload.CallID); cid != "" {
-					codexToolByCallID[cid] = len(curAssistant.Tools) - 1
-				}
-			}
-		case "function_call_output":
-			if curAssistant == nil || len(curAssistant.Tools) == 0 {
-				return
-			}
-			idx := len(curAssistant.Tools) - 1
-			if cid := strings.TrimSpace(env.Payload.CallID); cid != "" {
-				if mapped, ok := codexToolByCallID[cid]; ok {
-					idx = mapped
-				}
-			}
-			if idx >= 0 && idx < len(curAssistant.Tools) {
-				if out := cleanHistoryToolOutput(env.Payload.Output); out != "" {
-					curAssistant.Tools[idx].Output = truncateUTF8Transcript(out, maxTranscriptToolOutBytes)
-				}
-			}
-		case "reasoning":
-			txt := extractCodexReasoningSummary(env.Payload.Summary)
-			if txt == "" {
-				return
-			}
-			if curAssistant == nil {
-				curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
-			}
-			if ts > curAssistant.Timestamp {
-				curAssistant.Timestamp = ts
-			}
-			curAssistant.Thinking = appendTranscriptSection(curAssistant.Thinking, txt, "\n\n", maxTranscriptMsgThinkBytes)
-		}
-	})
-	flushAssistant()
-	if len(msgs) == 0 && len(fallbackMsgs) > 0 {
-		return fallbackMsgs, fileTruncated
-	}
-	if len(msgs) == 0 {
-		return loadCodexSQLiteTranscript(home, policy, convID)
-	}
-	return msgs, fileTruncated
 }
 
 func findCodexSessionFile(sessionsDir string, policy Policy, convID string) string {
@@ -1087,8 +1088,9 @@ func summarizeToolArgsMap(args map[string]any) string {
 	}
 	for _, key := range []string{
 		"CommandLine", "command", "cmd",
-		"Path", "TargetFile", "AbsolutePath", "file_path", "path", "file", "filename", "target",
-		"Query", "query", "pattern", "Description", "Role", "url", "workdir",
+		"Path", "TargetFile", "AbsolutePath", "file_path", "notebook_path", "path", "file", "filename", "target",
+		"Query", "query", "Pattern", "pattern", "SearchPath", "DirectoryPath",
+		"Description", "Role", "url", "workdir", "chars",
 	} {
 		val, ok := args[key]
 		if !ok || val == nil {
@@ -1189,11 +1191,12 @@ func readBoundedTailWithFlag(path string, maxBytes int64) ([]byte, bool, error) 
 func packTranscriptMessages(
 	all []protocol.AgentHistoryMessage,
 	fileTruncated bool,
+	inProgress bool,
 	maxMessages, maxBytes int,
 ) TranscriptResult {
 	total := len(all)
 	if total == 0 {
-		return TranscriptResult{HasMore: fileTruncated}
+		return TranscriptResult{HasMore: fileTruncated, InProgress: inProgress}
 	}
 
 	selected := make([]protocol.AgentHistoryMessage, 0, min(total, maxMessages))
@@ -1203,7 +1206,9 @@ func packTranscriptMessages(
 		m.Text = truncateUTF8Transcript(strings.TrimSpace(m.Text), maxTranscriptMsgTextBytes)
 		m.Thinking = truncateUTF8Transcript(strings.TrimSpace(m.Thinking), maxTranscriptMsgThinkBytes)
 		if len(m.Tools) > maxTranscriptToolsPerMsg {
-			m.Tools = append([]protocol.AgentHistoryToolItem(nil), m.Tools[:maxTranscriptToolsPerMsg]...)
+			// Retain the most recent tools (including active/latest edits & commands).
+			start := len(m.Tools) - maxTranscriptToolsPerMsg
+			m.Tools = append([]protocol.AgentHistoryToolItem(nil), m.Tools[start:]...)
 		} else if len(m.Tools) > 0 {
 			m.Tools = append([]protocol.AgentHistoryToolItem(nil), m.Tools...)
 		}
@@ -1216,17 +1221,56 @@ func packTranscriptMessages(
 			continue
 		}
 		cost := len(wire) + 2
+		// If a turn with verbose tool outputs exceeds remaining budget, shed older
+		// tool outputs first so command & file-edit headers stay intact.
+		if usedBytes+cost > maxBytes && len(m.Tools) > 0 {
+			keepTailOutputs := 4
+			for j := 0; j < len(m.Tools)-keepTailOutputs; j++ {
+				m.Tools[j].Output = ""
+			}
+			if w, wErr := json.Marshal(m); wErr == nil {
+				cost = len(w) + 2
+			}
+			if usedBytes+cost > maxBytes {
+				for j := range m.Tools {
+					m.Tools[j].Output = ""
+				}
+				if w, wErr := json.Marshal(m); wErr == nil {
+					cost = len(w) + 2
+				}
+			}
+		}
 		if len(selected) > 0 && usedBytes+cost > maxBytes {
 			break
 		}
 		if len(selected) == 0 && cost > maxBytes {
-			// Ensure at least the most recent turn fits safely inside maxBytes.
-			budget := max(512, maxBytes-512)
+			// Ensure at least the most recent turn fits safely inside maxBytes while
+			// preserving its tool summary list before dropping tools as a last resort.
 			m.Thinking = ""
-			m.Tools = nil
-			m.Text = truncateUTF8Transcript(m.Text, budget)
-			if w2, err2 := json.Marshal(m); err2 == nil {
-				cost = len(w2) + 2
+			if w, wErr := json.Marshal(m); wErr == nil {
+				cost = len(w) + 2
+			}
+			if cost > maxBytes {
+				budget := max(512, maxBytes/2)
+				m.Text = truncateUTF8Transcript(m.Text, budget)
+				if w, wErr := json.Marshal(m); wErr == nil {
+					cost = len(w) + 2
+				}
+			}
+			for cost > maxBytes && len(m.Tools) > 1 {
+				m.Tools = m.Tools[len(m.Tools)/2:]
+				if w, wErr := json.Marshal(m); wErr == nil {
+					cost = len(w) + 2
+				} else {
+					break
+				}
+			}
+			if cost > maxBytes {
+				m.Tools = nil
+				m.Text = truncateUTF8Transcript(m.Text, max(512, maxBytes-512))
+				if w2, err2 := json.Marshal(m); err2 == nil {
+					cost = len(w2) + 2
+				}
 			}
 		}
 		selected = append(selected, m)
@@ -1242,5 +1286,6 @@ func packTranscriptMessages(
 		Messages:      selected,
 		TotalMessages: total,
 		HasMore:       fileTruncated || len(selected) < total,
+		InProgress:    inProgress,
 	}
 }
