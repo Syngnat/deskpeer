@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -392,7 +393,7 @@ func TestAllOtherAgentsActiveDetectionAndToolParsing(t *testing.T) {
 	// 3. Grok Build: uncompleted tool_call -> InProgress=true + running; tool_call_update + turn_done -> false.
 	t.Run("grok", func(t *testing.T) {
 		conv := "grok-live-1"
-		encodedProj := strings.ReplaceAll(proj, "/", "%2F")
+		encodedProj := strings.ReplaceAll(url.PathEscape(filepath.ToSlash(proj)), ":", "%3A")
 		f := filepath.Join(home, ".grok", "sessions", encodedProj, conv, "updates.jsonl")
 		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
 			t.Fatal(err)
