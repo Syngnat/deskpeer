@@ -17,6 +17,7 @@ struct N4AgentMessageRow: View {
     let onEscalateHint: (AgentEscalateHint) -> Void
 
     @State private var thinkingExpanded: Bool = false
+    @State private var toolsExpanded: Bool = false
 
     var body: some View {
         if message.role == .user {
@@ -88,10 +89,24 @@ struct N4AgentMessageRow: View {
                 thinkingCard
             }
 
-            if !message.tools.isEmpty {
-                VStack(spacing: 6) {
-                    ForEach(message.tools) { tool in
-                        N4AgentToolCard(tool: tool)
+            let visibleTools = AgentToolActivityHelper.visibleTools(message.tools)
+            if !visibleTools.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    if visibleTools.count > 1 {
+                        let summary = AgentToolActivityHelper.summarize(tools: visibleTools, isStreaming: message.isStreaming)
+                        Button { toolsExpanded.toggle() } label: {
+                            HStack(spacing: 6) {
+                                Text(summary).font(.system(size: N4TokensGen.textXs, weight: .medium)).foregroundStyle(n4.stageMuted).lineLimit(1)
+                                Spacer(minLength: 4)
+                                Image(systemName: toolsExpanded ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(n4.stageMuted)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if visibleTools.count == 1 || toolsExpanded {
+                        ForEach(visibleTools) { tool in
+                            N4AgentToolCard(tool: tool)
+                        }
                     }
                 }
             }

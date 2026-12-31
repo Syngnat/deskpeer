@@ -872,51 +872,92 @@ public enum AgentStreamReducer {
 
         case AgentMessage.typeHistoryMessages:
             let msgReqId = message.requestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if let pending = next.pendingHistoryLoadRequestId, !pending.isEmpty, !msgReqId.isEmpty, pending != msgReqId {
-                return next
-            }
-            if msgReqId.isEmpty || msgReqId == next.pendingHistoryLoadRequestId {
-                next.pendingHistoryLoadRequestId = nil
-            }
             let incomingConv = message.conversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !incomingConv.isEmpty && !next.conversationId.isEmpty && incomingConv != next.conversationId {
-                return next
-            }
-            if !next.messages.isEmpty || next.isRunning {
-                return next
+            let isRefresh = message.refresh == true
+            if isRefresh {
+                if incomingConv.isEmpty || next.conversationId.isEmpty || incomingConv != next.conversationId || next.isRunning {
+                    return next
+                }
+                if let pending = next.pendingHistoryLoadRequestId, !pending.isEmpty, !msgReqId.isEmpty, pending != msgReqId {
+                    return next
+                }
+                if !msgReqId.isEmpty && msgReqId == next.pendingHistoryLoadRequestId {
+                    next.pendingHistoryLoadRequestId = nil
+                }
+            } else {
+                if let pending = next.pendingHistoryLoadRequestId, !pending.isEmpty, !msgReqId.isEmpty, pending != msgReqId {
+                    return next
+                }
+                if !incomingConv.isEmpty && !next.conversationId.isEmpty && incomingConv != next.conversationId {
+                    return next
+                }
+                if !incomingConv.isEmpty && next.conversationId.isEmpty {
+                    return next
+                }
+                if msgReqId.isEmpty || msgReqId == next.pendingHistoryLoadRequestId {
+                    next.pendingHistoryLoadRequestId = nil
+                }
+                if !next.messages.isEmpty || next.isRunning {
+                    return next
+                }
             }
             let aid = message.agentId?.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolvedAgentId = (aid?.isEmpty == false) ? aid! : next.selectedAgentId
             let resolvedAgentName = resolvedAgentDisplayName(in: next, agentId: resolvedAgentId)
+            let rawMessages = message.messages ?? []
+            let msgBaseOffset = max(0, (message.totalMessages ?? rawMessages.count) - rawMessages.count)
+            let lastAssistantIdx = rawMessages.lastIndex(where: { $0.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "user" })
+            let convInProgress = message.inProgress == true
             var restored: [AgentChatMessage] = []
-            for (idx, hm) in (message.messages ?? []).enumerated() {
+            for (idx, hm) in rawMessages.enumerated() {
+                let absNum = msgBaseOffset + idx + 1
                 let role: AgentMessageRole = hm.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "user" ? .user : .assistant
                 let text = hm.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 let thinking = hm.thinking.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isStreaming = role == .assistant && (hm.inProgress || (convInProgress && idx == lastAssistantIdx))
                 let tools: [AgentToolItem] = role == .assistant ? hm.tools.enumerated().map { tIdx, t in
-                    let status: AgentToolStatus = t.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "error" ? .failed : .succeeded
+                    let rawStatus = t.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let status: AgentToolStatus
+                    switch rawStatus {
+                    case "error":
+                        status = .failed
+                    case "running":
+                        status = .running
+                    default:
+                        status = .succeeded
+                    }
                     let name = t.name.trimmingCharacters(in: .whitespacesAndNewlines)
                     return AgentToolItem(
-                        id: "ht-\(idx)-\(tIdx)",
+                        id: "ht-\(absNum)-\(tIdx + 1)",
                         name: name.isEmpty ? "tool" : name,
                         summary: t.summary.trimmingCharacters(in: .whitespacesAndNewlines),
                         output: t.output.trimmingCharacters(in: .whitespacesAndNewlines),
                         status: status
                     )
                 } : []
-                if text.isEmpty && thinking.isEmpty && tools.isEmpty {
+                if text.isEmpty && thinking.isEmpty && tools.isEmpty && !isStreaming {
                     continue
                 }
                 restored.append(AgentChatMessage(
-                    id: "hist-\(idx + 1)",
+                    id: "hist-\(absNum)",
                     role: role,
                     text: text,
                     thinking: thinking,
                     tools: tools,
                     model: hm.model.trimmingCharacters(in: .whitespacesAndNewlines),
-                    isStreaming: false,
+                    isStreaming: isStreaming,
                     agentId: role == .assistant ? resolvedAgentId : "",
                     agentName: role == .assistant ? resolvedAgentName : ""
+                ))
+            }
+            if convInProgress && (restored.isEmpty || restored.last?.role == .user) {
+                restored.append(AgentChatMessage(
+                    id: "hist-live",
+                    role: .assistant,
+                    text: "",
+                    isStreaming: true,
+                    agentId: resolvedAgentId,
+                    agentName: resolvedAgentName
                 ))
             }
             next.messages = restored

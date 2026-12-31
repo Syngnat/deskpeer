@@ -500,10 +500,15 @@ internal class AgentSessionController(
                 val accepted = synchronized(lock) {
                     val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
                     val expectedReq = pendingHistoryLoadRequestId
+                    val isRefresh = msg.refresh == true
+                    val incomingConv = msg.conversationId?.trim().orEmpty()
+                    val currentConv = stateFlow.value.conversationId.trim()
                     if (expectedReq != null && incomingReq != null && incomingReq != expectedReq) {
                         false
+                    } else if (!isRefresh && incomingConv.isNotEmpty() && currentConv.isNotEmpty() && incomingConv != currentConv) {
+                        false
                     } else {
-                        if (expectedReq != null && (incomingReq == null || incomingReq == expectedReq)) {
+                        if (expectedReq != null && ((!isRefresh && incomingReq == null) || incomingReq == expectedReq)) {
                             pendingHistoryLoadRequestId = null
                         }
                         true

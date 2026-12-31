@@ -82,6 +82,8 @@ func renderAgentToolCard(c *ui.Context, tok styles.Tokens, cwd, msgID string, tc
 					}
 					if tc.Status == "error" {
 						ui.Text(c, "· "+statusLbl).FontSize(styles.TextXS).TextColor(tok.ColorDanger).SingleLine().Shrink(0)
+					} else if tc.Status == "running" {
+						ui.Text(c, "· "+statusLbl).FontSize(styles.TextXS).TextColor(tok.ColorFocusRingSolid).SingleLine().Shrink(0)
 					}
 				})
 				return
@@ -109,6 +111,8 @@ func renderAgentToolCard(c *ui.Context, tok styles.Tokens, cwd, msgID string, tc
 				}
 				if tc.Status == "error" {
 					ui.Text(c, "· "+statusLbl).FontSize(styles.TextXS).TextColor(tok.ColorDanger).SingleLine().Shrink(0)
+				} else if tc.Status == "running" {
+					ui.Text(c, "· "+statusLbl).FontSize(styles.TextXS).TextColor(tok.ColorFocusRingSolid).SingleLine().Shrink(0)
 				}
 				if expandable {
 					ui.Icon(c, icons.SVG(chev)).Size(11, 11).TextColor(tok.ColorTextMuted).Shrink(0)

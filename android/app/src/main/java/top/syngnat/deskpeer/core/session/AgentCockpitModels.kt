@@ -133,20 +133,114 @@ data class AgentToolGroup(
 fun classifyAgentTool(tool: AgentToolCard): AgentToolCategory {
     val name = tool.name.trim().lowercase()
     return when {
-        name.contains("read") || name.contains("view") || name.contains("cat") || name.contains("open") ->
+        name == "write_stdin" || name == "terminal" ->
+            AgentToolCategory.RUN
+        name == "get_file" || name.contains("read") || name.contains("view") || name.contains("cat") || name.contains("open") ->
             AgentToolCategory.READ
-        name.contains("edit") || name.contains("write") || name.contains("patch") || name.contains("replace") ->
+        name.contains("edit") || name.contains("write") || name.contains("patch") || name.contains("replace") ||
+            name == "file_change" || name == "filechange" ||
+            name == "create_file" || name == "delete_file" || name == "save_file" ||
+            name == "update_file" || name == "modify_file" ->
             AgentToolCategory.EDIT
-        name.contains("grep") || name.contains("glob") || name.contains("search") || name.contains("find") || name.contains("list") ->
+        name.contains("grep") || name.contains("glob") || name.contains("search") || name.contains("find") ||
+            name.contains("list") || name.contains("fetch") ->
             AgentToolCategory.SEARCH
-        name.contains("bash") || name.contains("exec") || name.contains("run") || name.contains("shell") || name.contains("test") || name.contains("cmd") ->
+        name.contains("bash") || name.contains("exec") || name.contains("run") || name.contains("shell") ||
+            name.contains("test") || name.contains("cmd") || name.contains("command") ->
             AgentToolCategory.RUN
         else -> AgentToolCategory.OTHER
     }
 }
 
+data class AgentToolActivitySummary(
+    val visibleCount: Int = 0,
+    val editedFiles: Int = 0,
+    val editActions: Int = 0,
+    val commandsRun: Int = 0,
+    val runningCount: Int = 0,
+    val failedCount: Int = 0,
+    val isActive: Boolean = false,
+    val activeToolSummary: String = "",
+    val activeToolName: String = "",
+)
+
+fun cleanAgentToolSummary(raw: String): String {
+    var s = raw.trim()
+    if (s.isEmpty()) return ""
+    if (s.length >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+        s = s.substring(1, s.length - 1)
+            .replace("\\\\", "\\")
+            .replace("\\\"", "\"")
+    }
+    return s.replace('\r', ' ').replace('\n', ' ').trim()
+}
+
+fun summarizeAgentToolActivity(
+    tools: List<AgentToolCard>,
+    streaming: Boolean = false,
+): AgentToolActivitySummary {
+    val visible = tools.filterNot {
+        val n = it.name.trim().lowercase()
+        n == "update_focus" || n == "update_steps"
+    }
+    if (visible.isEmpty()) return AgentToolActivitySummary()
+    var running = 0
+    var failed = 0
+    var commandsRun = 0
+    var editActions = 0
+    val editedFilesSet = HashSet<String>()
+    var unlabelledEdits = 0
+    var activeTool: AgentToolCard? = null
+
+    for (tc in visible) {
+        when (tc.status) {
+            AgentToolStatus.RUNNING -> {
+                running++
+                activeTool = tc
+            }
+            AgentToolStatus.ERROR -> failed++
+            AgentToolStatus.DONE -> Unit
+        }
+        when (classifyAgentTool(tc)) {
+            AgentToolCategory.EDIT -> {
+                editActions++
+                val clean = cleanAgentToolSummary(tc.summary)
+                if (clean.isNotEmpty()) {
+                    var added = 0
+                    for (part in clean.split(", ")) {
+                        val p = part.trim()
+                        if (p.isEmpty()) continue
+                        editedFilesSet += p.replace('\\', '/').removePrefix("./").lowercase()
+                        added++
+                    }
+                    if (added == 0) unlabelledEdits++
+                } else {
+                    unlabelledEdits++
+                }
+            }
+            AgentToolCategory.RUN -> commandsRun++
+            else -> Unit
+        }
+    }
+    return AgentToolActivitySummary(
+        visibleCount = visible.size,
+        editedFiles = editedFilesSet.size + unlabelledEdits,
+        editActions = editActions,
+        commandsRun = commandsRun,
+        runningCount = running,
+        failedCount = failed,
+        isActive = running > 0 || streaming,
+        activeToolSummary = activeTool?.let { cleanAgentToolSummary(it.summary) }.orEmpty(),
+        activeToolName = activeTool?.name?.trim().orEmpty(),
+    )
+}
+
 fun groupAgentTools(tools: List<AgentToolCard>): List<AgentToolGroup> {
-    if (tools.isEmpty()) return emptyList()
+    val visible = tools.filterNot {
+        val n = it.name.trim().lowercase()
+        n == "update_focus" || n == "update_steps"
+    }
+    if (visible.isEmpty()) return emptyList()
     val groups = mutableListOf<AgentToolGroup>()
     var currentCategory: AgentToolCategory? = null
     val bucket = mutableListOf<AgentToolCard>()
@@ -162,7 +256,7 @@ fun groupAgentTools(tools: List<AgentToolCard>): List<AgentToolGroup> {
         bucket.clear()
     }
 
-    for (tool in tools) {
+    for (tool in visible) {
         val cat = classifyAgentTool(tool)
         if (cat != currentCategory && bucket.isNotEmpty()) {
             flush()

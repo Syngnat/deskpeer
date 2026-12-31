@@ -98,18 +98,43 @@ func AgentToolTooltip(tc AgentToolCardState) string {
 	return strings.TrimSpace(tc.Name) + " " + clean
 }
 
+// ClassifyAgentToolKind normalizes tool names emitted across all supported
+// Agent CLIs (Codex, Claude, Antigravity, OpenCode, Cursor, DeepSeek, Grok,
+// etc.) into a concise category: "edit", "run", "read", "search", or "other".
+func ClassifyAgentToolKind(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "edit", "edit_file", "write", "write_file", "write_to_file",
+		"replace_file_content", "multi_replace_file_content",
+		"multiedit", "notebookedit", "file_change", "filechange",
+		"apply_patch", "patch", "str_replace_editor", "str_replace",
+		"create_file", "delete_file", "save_file", "update_file", "modify_file":
+		return "edit"
+	case "bash", "shell", "run_command", "exec", "execute",
+		"command_execution", "commandexecution", "exec_command", "shell_command",
+		"local_shell", "local_shell_call", "run_shell_command", "execute_command",
+		"terminal", "write_stdin", "command", "cmd":
+		return "run"
+	case "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+		"open_file", "view_image", "imageview", "cat", "get_file":
+		return "read"
+	case "grep", "grep_search", "search", "find_by_name", "glob", "list_dir",
+		"ls", "list_files", "web_search", "websearch", "web_search_call",
+		"webfetch", "fetch", "search_web":
+		return "search"
+	default:
+		return "other"
+	}
+}
+
 // ExtractToolFilePath returns a workspace-relative (or clean) file path when
 // tc is a file read/edit tool with a concrete path summary.
 func ExtractToolFilePath(tc AgentToolCardState, cwd string) string {
-	switch strings.ToLower(strings.TrimSpace(tc.Name)) {
-	case "read", "read_file", "view_file", "view_file_outline", "view_code_item", "open_file",
-		"edit", "edit_file", "write", "write_file", "replace_file_content", "multi_replace_file_content",
-		"multiedit", "notebookedit", "file_change", "apply_patch", "str_replace_editor":
-	default:
+	kind := ClassifyAgentToolKind(tc.Name)
+	if kind != "read" && kind != "edit" {
 		return ""
 	}
 	clean := CleanAgentToolSummary(tc.Summary)
-	if clean == "" || strings.Contains(clean, "…") {
+	if clean == "" || strings.Contains(clean, "…") || strings.Contains(clean, ", ") {
 		return ""
 	}
 	return RelativizeWorkspacePath(cwd, clean)

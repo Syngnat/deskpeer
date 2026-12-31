@@ -1396,6 +1396,7 @@ data class AgentHistoryMessage(
     val model: String = "",
     val timestamp: Long = 0L,
     val tools: List<AgentHistoryToolItem> = emptyList(),
+    @SerialName("in_progress") val inProgress: Boolean = false,
 )
 
 @Serializable
@@ -1507,6 +1508,7 @@ data class AgentMessage(
     val error: String? = null,
     @SerialName("error_code") val errorCode: String? = null,
     @SerialName("refresh") val refresh: Boolean? = null,
+    @SerialName("in_progress") val inProgress: Boolean? = null,
 ) {
     companion object {
         fun encodePtyData(raw: ByteArray): String =

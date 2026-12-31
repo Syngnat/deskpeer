@@ -158,15 +158,12 @@ func readGrokSummaryJSON(path string) (string, int64) {
 	return title, ts
 }
 
-// loadGrokTranscript restores a Grok Build conversation from
-// ~/.grok/sessions/<encoded-cwd>/<convID>/updates.jsonl.
-func loadGrokTranscript(home string, policy Policy, convID string) ([]protocol.AgentHistoryMessage, bool) {
+func findGrokTranscriptPath(home string, policy Policy, convID string) string {
 	sessionsRoot := filepath.Join(home, ".grok", "sessions")
 	projEntries, err := os.ReadDir(sessionsRoot)
 	if err != nil {
-		return nil, false
+		return ""
 	}
-	var updatesPath string
 	for _, pe := range projEntries {
 		if !pe.IsDir() || pe.Type()&os.ModeSymlink != 0 {
 			continue
@@ -185,23 +182,32 @@ func loadGrokTranscript(home string, policy Policy, convID string) ([]protocol.A
 				continue
 			}
 		}
-		updatesPath = cand
-		break
+		return cand
 	}
+	return ""
+}
+
+// loadGrokTranscript restores a Grok Build conversation from
+// ~/.grok/sessions/<encoded-cwd>/<convID>/updates.jsonl.
+func loadGrokTranscript(home string, policy Policy, convID string) rawTranscriptLoad {
+	updatesPath := findGrokTranscriptPath(home, policy, convID)
 	if updatesPath == "" {
-		return nil, false
+		return rawTranscriptLoad{}
 	}
 
 	data, fileTruncated, err := readBoundedTailWithFlag(updatesPath, maxTranscriptTailBytes)
 	if err != nil || len(data) == 0 {
-		return nil, false
+		return rawTranscriptLoad{}
 	}
 
 	var msgs []protocol.AgentHistoryMessage
 	var curAssistant *protocol.AgentHistoryMessage
 	toolIdxByID := make(map[string]int)
+	openToolIDs := make(map[string]struct{})
+	var lastEventKind string
 	flushAssistant := func() {
 		clear(toolIdxByID)
+		clear(openToolIDs)
 		if curAssistant == nil {
 			return
 		}
@@ -233,6 +239,7 @@ func loadGrokTranscript(home string, policy Policy, convID string) ([]protocol.A
 				return
 			}
 			flushAssistant()
+			lastEventKind = "user"
 			msgs = append(msgs, protocol.AgentHistoryMessage{Role: "user", Text: txt})
 		case "agent_thought_chunk", "thought", "thinking":
 			txt := extractGrokChunkText(update)
@@ -242,6 +249,7 @@ func loadGrokTranscript(home string, policy Policy, convID string) ([]protocol.A
 			if curAssistant == nil {
 				curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
 			}
+			lastEventKind = "thinking"
 			curAssistant.Thinking = appendTranscriptSection(curAssistant.Thinking, txt, "", maxTranscriptMsgThinkBytes)
 		case "agent_message_chunk", "message_chunk", "assistant":
 			txt := extractGrokChunkText(update)
@@ -251,33 +259,42 @@ func loadGrokTranscript(home string, policy Policy, convID string) ([]protocol.A
 			if curAssistant == nil {
 				curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
 			}
+			lastEventKind = "message"
 			curAssistant.Text = appendTranscriptSection(curAssistant.Text, txt, "", maxTranscriptMsgTextBytes*2)
 		case "tool_call":
 			if curAssistant == nil {
 				curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
 			}
-			if len(curAssistant.Tools) >= maxTranscriptToolsPerMsg {
-				return
-			}
-			id := getString(update, "toolCallId", "tool_call_id", "id")
+			id := strings.TrimSpace(getString(update, "toolCallId", "tool_call_id", "id"))
 			name := nonEmptyStr(getString(update, "kind", "tool", "name"), nonEmptyStr(getString(update, "title"), "tool"))
 			summary := summarizeAny(firstNonNil(update["rawInput"], update["raw_input"], update["input"], update["arguments"]))
 			if summary == "" {
 				summary = getString(update, "title")
 			}
-			curAssistant.Tools = append(curAssistant.Tools, protocol.AgentHistoryToolItem{
+			st := normalizeTranscriptToolStatus(getString(update, "status"), "running")
+			appendToolTrackedByID(curAssistant, toolIdxByID, id, protocol.AgentHistoryToolItem{
 				Name:    name,
 				Summary: truncateUTF8Transcript(summary, maxTranscriptToolSumBytes),
-				Status:  "success",
+				Status:  st,
 			})
-			if id != "" {
-				toolIdxByID[id] = len(curAssistant.Tools) - 1
+			if id != "" && st == "running" {
+				openToolIDs[id] = struct{}{}
 			}
+			lastEventKind = "tool_call"
 		case "tool_call_update":
 			if curAssistant == nil {
 				return
 			}
-			id := getString(update, "toolCallId", "tool_call_id", "id")
+			id := strings.TrimSpace(getString(update, "toolCallId", "tool_call_id", "id"))
+			status := strings.ToLower(getString(update, "status"))
+			if isErrorToolStatus(status) || isTerminalToolStatus(status) {
+				if id != "" {
+					delete(openToolIDs, id)
+				}
+				lastEventKind = "tool_update"
+			} else if isRunningToolStatus(status) {
+				lastEventKind = "tool_running"
+			}
 			idx, ok := toolIdxByID[id]
 			if !ok || idx < 0 || idx >= len(curAssistant.Tools) {
 				return
@@ -285,14 +302,40 @@ func loadGrokTranscript(home string, policy Policy, convID string) ([]protocol.A
 			if out := cleanHistoryToolOutput(extractGrokToolOutput(update)); out != "" {
 				curAssistant.Tools[idx].Output = truncateUTF8Transcript(out, maxTranscriptToolOutBytes)
 			}
-			status := strings.ToLower(getString(update, "status"))
-			if status == "failed" || status == "error" || status == "cancelled" {
+			if isErrorToolStatus(status) {
 				curAssistant.Tools[idx].Status = "error"
+			} else if isTerminalToolStatus(status) {
+				curAssistant.Tools[idx].Status = "success"
+			} else if isRunningToolStatus(status) {
+				curAssistant.Tools[idx].Status = "running"
 			}
+		case "turn_done", "done", "result", "stop", "turn_complete", "error", "cancelled", "canceled":
+			clear(openToolIDs)
+			lastEventKind = "done"
 		}
 	})
-	flushAssistant()
-	return msgs, fileTruncated
+
+	hasOpenTools := len(openToolIDs) > 0
+	if curAssistant != nil {
+		curAssistant.Text = strings.TrimSpace(curAssistant.Text)
+		curAssistant.Thinking = strings.TrimSpace(curAssistant.Thinking)
+		if curAssistant.Text != "" || curAssistant.Thinking != "" || len(curAssistant.Tools) > 0 {
+			msgs = append(msgs, *curAssistant)
+		}
+		curAssistant = nil
+	}
+
+	mtime := fileModTime(updatesPath)
+	inProgress := (hasOpenTools && isRecentForWindow(mtime, transcriptOpenToolMaxAge)) ||
+		((lastEventKind == "user" || lastEventKind == "thinking" || lastEventKind == "tool_call" || lastEventKind == "tool_running" || lastEventKind == "tool_update") &&
+			isRecentForWindow(mtime, transcriptImplicitTurnMaxAge))
+	msgs, inProgress = finalizeTranscriptActiveState(msgs, inProgress)
+	return rawTranscriptLoad{
+		messages:      msgs,
+		fileTruncated: fileTruncated,
+		inProgress:    inProgress,
+		latestTS:      max(mtime.Unix(), latestTranscriptTimestamp(msgs)),
+	}
 }
 
 // scanDeepSeekMetadata scans DeepSeek Harness's durable session store under
@@ -416,10 +459,10 @@ func readDeepSeekSessionHeader(path string) (cwd, title string, ts int64) {
 	return cwd, title, ts
 }
 
-func loadDeepSeekTranscript(home string, policy Policy, convID string) ([]protocol.AgentHistoryMessage, bool) {
+func findDeepSeekTranscriptPath(home string, policy Policy, convID string) string {
 	dshHome := deepSeekHomeDir(home)
 	if dshHome == "" {
-		return nil, false
+		return ""
 	}
 	sessDir := filepath.Join(dshHome, "sessions")
 	candidates := []string{
@@ -436,59 +479,221 @@ func loadDeepSeekTranscript(home string, policy Policy, convID string) ([]protoc
 		}
 	}
 	if target == "" {
-		return nil, false
+		return ""
 	}
 	cwd, _, _ := readDeepSeekSessionHeader(target)
-	if cwd != "" && len(policy.AllowedRoots) > 0 {
-		if _, err := ValidateWorkspaceDir(cwd, policy.AllowedRoots); err != nil {
-			return nil, false
+	if len(policy.AllowedRoots) > 0 {
+		if cwd == "" {
+			return ""
 		}
+		if _, err := ValidateWorkspaceDir(cwd, policy.AllowedRoots); err != nil {
+			return ""
+		}
+	}
+	return target
+}
+
+func loadDeepSeekTranscript(home string, policy Policy, convID string) rawTranscriptLoad {
+	target := findDeepSeekTranscriptPath(home, policy, convID)
+	if target == "" {
+		return rawTranscriptLoad{}
 	}
 	data, fileTruncated, err := readBoundedTailWithFlag(target, maxTranscriptTailBytes)
 	if err != nil || len(data) == 0 {
-		return nil, false
+		return rawTranscriptLoad{}
 	}
 
 	var msgs []protocol.AgentHistoryMessage
+	var curAssistant *protocol.AgentHistoryMessage
+	toolIdxByID := make(map[string]int)
+	openToolIDs := make(map[string]struct{})
+	var latestTS int64
+	var lastEventKind string
+
+	flushAssistant := func() {
+		clear(toolIdxByID)
+		clear(openToolIDs)
+		if curAssistant == nil {
+			return
+		}
+		curAssistant.Text = strings.TrimSpace(curAssistant.Text)
+		curAssistant.Thinking = strings.TrimSpace(curAssistant.Thinking)
+		if curAssistant.Text != "" || curAssistant.Thinking != "" || len(curAssistant.Tools) > 0 {
+			msgs = append(msgs, *curAssistant)
+		}
+		curAssistant = nil
+	}
+	ensureAssistant := func(ts int64) *protocol.AgentHistoryMessage {
+		if curAssistant == nil {
+			curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
+		}
+		if ts > curAssistant.Timestamp {
+			curAssistant.Timestamp = ts
+		}
+		return curAssistant
+	}
+
 	scanLinesSkippingOversized(data, maxTranscriptScanLineBytes, func(line []byte) {
 		if len(line) == 0 || line[0] != '{' {
 			return
 		}
-		var row struct {
-			Role      string          `json:"role"`
-			Type      string          `json:"type"`
-			Text      string          `json:"text"`
-			Content   string          `json:"content"`
-			Thinking  string          `json:"thinking"`
-			Reasoning string          `json:"reasoning_content"`
-			Timestamp json.RawMessage `json:"timestamp"`
-		}
-		if err := json.Unmarshal(line, &row); err != nil {
+		var obj map[string]any
+		if err := json.Unmarshal(line, &obj); err != nil || obj == nil {
 			return
 		}
-		role := strings.ToLower(strings.TrimSpace(row.Role))
+		var ts int64
+		if rawTS, err := json.Marshal(obj["timestamp"]); err == nil {
+			ts = parseFlexibleTimestamp(rawTS)
+			if ts > latestTS {
+				latestTS = ts
+			}
+		}
+		role := strings.ToLower(strings.TrimSpace(getString(obj, "role")))
+		evType := strings.ToLower(strings.TrimSpace(getString(obj, "type", "event")))
 		if role == "" {
-			switch strings.ToLower(strings.TrimSpace(row.Type)) {
+			switch evType {
 			case "user", "user_message":
 				role = "user"
 			case "assistant", "assistant_message":
 				role = "assistant"
+			case "tool", "tool_result", "tool_end":
+				role = "tool"
 			}
 		}
-		if role != "user" && role != "assistant" {
-			return
+
+		switch {
+		case role == "user":
+			txt := strings.TrimSpace(nonEmptyStr(getString(obj, "text"), getString(obj, "content")))
+			if txt == "" {
+				return
+			}
+			flushAssistant()
+			lastEventKind = "user"
+			msgs = append(msgs, protocol.AgentHistoryMessage{
+				Role:      "user",
+				Text:      txt,
+				Timestamp: ts,
+			})
+		case evType == "tool_call" || evType == "tool_use" || evType == "tool_start" || evType == "command" || evType == "file_edit":
+			a := ensureAssistant(ts)
+			id := strings.TrimSpace(getString(obj, "tool_call_id", "call_id", "tool_id", "id"))
+			name := nonEmptyStr(getString(obj, "tool_name", "name", "tool"), evType)
+			summary := summarizeAny(firstNonNil(obj["arguments"], obj["input"], obj["command"], obj["path"]))
+			st := normalizeTranscriptToolStatus(getString(obj, "status"), "running")
+			appendToolTrackedByID(a, toolIdxByID, id, protocol.AgentHistoryToolItem{
+				Name:    name,
+				Summary: truncateUTF8Transcript(summary, maxTranscriptToolSumBytes),
+				Status:  st,
+			})
+			if id != "" && st == "running" {
+				openToolIDs[id] = struct{}{}
+			}
+			lastEventKind = "tool_call"
+		case role == "tool" || evType == "tool_result" || evType == "tool_end":
+			if curAssistant == nil {
+				return
+			}
+			id := strings.TrimSpace(getString(obj, "tool_call_id", "call_id", "tool_id", "id"))
+			if id != "" {
+				delete(openToolIDs, id)
+			}
+			idx := -1
+			if id != "" {
+				if mapped, ok := toolIdxByID[id]; ok {
+					idx = mapped
+				}
+			} else {
+				idx = len(curAssistant.Tools) - 1
+			}
+			if idx >= 0 && idx < len(curAssistant.Tools) {
+				out := cleanHistoryToolOutput(nonEmptyStr(getString(obj, "output", "content", "result"), extractContentText(obj["output"])))
+				if out != "" {
+					curAssistant.Tools[idx].Output = truncateUTF8Transcript(out, maxTranscriptToolOutBytes)
+				}
+				if getBool(obj, "is_error") || isErrorToolStatus(getString(obj, "status")) {
+					curAssistant.Tools[idx].Status = "error"
+				} else {
+					curAssistant.Tools[idx].Status = "success"
+				}
+			}
+			lastEventKind = "tool_result"
+		case evType == "turn_done" || evType == "done" || evType == "result" || evType == "error" || evType == "cancelled":
+			clear(openToolIDs)
+			lastEventKind = "done"
+		case role == "assistant":
+			txt := strings.TrimSpace(nonEmptyStr(getString(obj, "text"), getString(obj, "content")))
+			think := strings.TrimSpace(nonEmptyStr(getString(obj, "thinking"), getString(obj, "reasoning_content")))
+			rawToolCalls := getSlice(obj, "tool_calls")
+			if txt == "" && think == "" && len(rawToolCalls) == 0 {
+				return
+			}
+			a := ensureAssistant(ts)
+			if think != "" {
+				a.Thinking = appendTranscriptSection(a.Thinking, think, "\n\n", maxTranscriptMsgThinkBytes)
+			}
+			for _, rawTC := range rawToolCalls {
+				tcm, ok := rawTC.(map[string]any)
+				if !ok {
+					continue
+				}
+				fn := getMap(tcm, "function")
+				name := nonEmptyStr(getString(fn, "name"), getString(tcm, "name", "tool"))
+				if name == "" {
+					continue
+				}
+				id := strings.TrimSpace(getString(tcm, "id", "call_id"))
+				var sum string
+				if fn != nil {
+					if rawArgs := getString(fn, "arguments"); rawArgs != "" {
+						sum = summarizeToolArgsJSON(rawArgs)
+					} else {
+						sum = summarizeAny(fn["arguments"])
+					}
+				}
+				if sum == "" {
+					sum = summarizeAny(firstNonNil(tcm["arguments"], tcm["input"]))
+				}
+				appendToolTrackedByID(a, toolIdxByID, id, protocol.AgentHistoryToolItem{
+					Name:    name,
+					Summary: truncateUTF8Transcript(sum, maxTranscriptToolSumBytes),
+					Status:  "running",
+				})
+				if id != "" {
+					openToolIDs[id] = struct{}{}
+				}
+			}
+			if txt != "" {
+				a.Text = appendTranscriptSection(a.Text, txt, "\n\n", maxTranscriptMsgTextBytes*2)
+			}
+			if len(rawToolCalls) > 0 {
+				lastEventKind = "tool_call"
+			} else if txt != "" {
+				lastEventKind = "assistant_text"
+			} else {
+				lastEventKind = "thinking"
+			}
 		}
-		txt := strings.TrimSpace(nonEmptyStr(row.Text, row.Content))
-		think := strings.TrimSpace(nonEmptyStr(row.Thinking, row.Reasoning))
-		if txt == "" && think == "" {
-			return
-		}
-		msgs = append(msgs, protocol.AgentHistoryMessage{
-			Role:      role,
-			Text:      txt,
-			Thinking:  think,
-			Timestamp: parseFlexibleTimestamp(row.Timestamp),
-		})
 	})
-	return msgs, fileTruncated
+
+	hasOpenTools := len(openToolIDs) > 0
+	if curAssistant != nil {
+		curAssistant.Text = strings.TrimSpace(curAssistant.Text)
+		curAssistant.Thinking = strings.TrimSpace(curAssistant.Thinking)
+		if curAssistant.Text != "" || curAssistant.Thinking != "" || len(curAssistant.Tools) > 0 {
+			msgs = append(msgs, *curAssistant)
+		}
+		curAssistant = nil
+	}
+
+	lastActivity := maxUnixTime(unixSecToTime(latestTS), fileModTime(target))
+	inProgress := (hasOpenTools && isRecentForWindow(lastActivity, transcriptOpenToolMaxAge)) ||
+		((lastEventKind == "user" || lastEventKind == "tool_call" || lastEventKind == "tool_result" || lastEventKind == "thinking") &&
+			isRecentForWindow(lastActivity, transcriptImplicitTurnMaxAge))
+	msgs, inProgress = finalizeTranscriptActiveState(msgs, inProgress)
+	return rawTranscriptLoad{
+		messages:      msgs,
+		fileTruncated: fileTruncated,
+		inProgress:    inProgress,
+		latestTS:      max(latestTS, latestTranscriptTimestamp(msgs)),
+	}
 }

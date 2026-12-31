@@ -47,7 +47,6 @@ import top.syngnat.deskpeer.core.session.AgentArtifactDownload
 import top.syngnat.deskpeer.core.session.AgentChatMessage
 import top.syngnat.deskpeer.core.session.AgentMessageRole
 import top.syngnat.deskpeer.core.session.extractWorkspaceFileRefs
-import top.syngnat.deskpeer.core.session.groupAgentTools
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
@@ -154,7 +153,6 @@ private fun N4AgentAssistantCard(
 ) {
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(N4TokensGen.RadiusLg)
-    val toolGroups = remember(message.tools) { groupAgentTools(message.tools) }
     val fileRefs = remember(message.text, message.tools) {
         extractWorkspaceFileRefs(message.text + "\n" + message.tools.joinToString("\n") { it.summary })
     }
@@ -224,12 +222,13 @@ private fun N4AgentAssistantCard(
             N4AgentThinkingSection(thinking = message.thinking)
         }
 
-        if (toolGroups.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                toolGroups.forEach { group ->
-                    N4AgentToolGroupCard(group = group, onCopyText = onCopyText)
-                }
-            }
+        if (message.tools.isNotEmpty()) {
+            N4AgentToolActivitySection(
+                messageId = message.id,
+                tools = message.tools,
+                streaming = message.streaming,
+                onCopyText = onCopyText,
+            )
         }
 
         message.pendingApproval?.let { approval ->

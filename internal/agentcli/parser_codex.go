@@ -126,6 +126,9 @@ func (p *StreamParser) parseCodexItem(item map[string]any, phase string) []proto
 		if summary == "" {
 			summary = summarizeAny(item["arguments"])
 		}
+		if summary == "" && (itemType == "file_change" || itemType == "filechange") {
+			summary = summarizeFileChangePaths(item["changes"])
+		}
 		if summary == "" {
 			summary = summarizeAny(item["changes"])
 		}

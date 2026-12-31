@@ -710,6 +710,9 @@ func parseCodexV2Item(item map[string]any, completed bool, streamedItems, seenTo
 			toolName = itemType
 		}
 		summary := getString(item, "command", "query")
+		if summary == "" && itemType == "fileChange" {
+			summary = summarizeFileChangePaths(item["changes"])
+		}
 		if summary == "" {
 			summary = summarizeAny(firstNonNil(item["changes"], item["arguments"]))
 		}

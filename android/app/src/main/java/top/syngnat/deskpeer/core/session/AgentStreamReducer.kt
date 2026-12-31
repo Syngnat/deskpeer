@@ -1119,16 +1119,31 @@ object AgentStreamReducer {
         message: AgentMessage,
     ): AgentSessionState {
         val incomingConv = message.conversationId?.trim().orEmpty()
-        if (incomingConv.isNotEmpty() && state.conversationId.isNotEmpty() && incomingConv != state.conversationId) {
-            return state
-        }
-        if (state.messages.isNotEmpty() || state.isRunning) {
-            return state
+        val isRefresh = message.refresh == true
+        if (isRefresh) {
+            if (incomingConv.isEmpty() || state.conversationId.isEmpty() || incomingConv != state.conversationId || state.isRunning) {
+                return state
+            }
+        } else {
+            if (incomingConv.isNotEmpty() && state.conversationId.isNotEmpty() && incomingConv != state.conversationId) {
+                return state
+            }
+            if (incomingConv.isNotEmpty() && state.conversationId.isEmpty()) {
+                return state
+            }
+            if (state.messages.isNotEmpty() || state.isRunning) {
+                return state
+            }
         }
         val fallbackAgentId = message.agentId?.takeIf { it.isNotBlank() } ?: state.selectedAgentId
         val fallbackAgentName = state.agents.firstOrNull { it.id == fallbackAgentId }?.name?.ifBlank { fallbackAgentId }
             ?: fallbackAgentId
-        val restored = message.messages.orEmpty().mapIndexedNotNull { idx, hm ->
+        val rawMessages = message.messages.orEmpty()
+        val msgBaseOffset = maxOf(0, (message.totalMessages ?: rawMessages.size) - rawMessages.size)
+        val lastAssistantIdx = rawMessages.indexOfLast { !it.role.trim().equals("user", ignoreCase = true) }
+        val convInProgress = message.inProgress == true
+        val restored = rawMessages.mapIndexedNotNull { idx, hm ->
+            val absNum = msgBaseOffset + idx + 1
             val role = if (hm.role.trim().equals("user", ignoreCase = true)) {
                 AgentMessageRole.USER
             } else {
@@ -1136,15 +1151,16 @@ object AgentStreamReducer {
             }
             val text = hm.text.trim()
             val thinking = hm.thinking.trim()
+            val isStreaming = role == AgentMessageRole.ASSISTANT && (hm.inProgress || (convInProgress && idx == lastAssistantIdx))
             val tools = if (role == AgentMessageRole.ASSISTANT) {
                 hm.tools.mapIndexed { tIdx, t ->
-                    val status = if (t.status.trim().equals("error", ignoreCase = true)) {
-                        AgentToolStatus.ERROR
-                    } else {
-                        AgentToolStatus.DONE
+                    val status = when (t.status.trim().lowercase()) {
+                        "error" -> AgentToolStatus.ERROR
+                        "running" -> AgentToolStatus.RUNNING
+                        else -> AgentToolStatus.DONE
                     }
                     AgentToolCard(
-                        id = "ht-$idx-$tIdx",
+                        id = "ht-$absNum-${tIdx + 1}",
                         name = t.name.trim().ifEmpty { "tool" },
                         summary = t.summary.trim(),
                         output = t.output.trim(),
@@ -1154,11 +1170,11 @@ object AgentStreamReducer {
             } else {
                 emptyList()
             }
-            if (text.isEmpty() && thinking.isEmpty() && tools.isEmpty()) {
+            if (text.isEmpty() && thinking.isEmpty() && tools.isEmpty() && !isStreaming) {
                 return@mapIndexedNotNull null
             }
             AgentChatMessage(
-                id = "hist-${idx + 1}",
+                id = "hist-$absNum",
                 role = role,
                 agentId = if (role == AgentMessageRole.ASSISTANT) fallbackAgentId else "",
                 agentName = if (role == AgentMessageRole.ASSISTANT) fallbackAgentName else "",
@@ -1166,7 +1182,16 @@ object AgentStreamReducer {
                 thinking = thinking,
                 tools = tools,
                 model = hm.model.trim(),
-                streaming = false,
+                streaming = isStreaming,
+            )
+        }.toMutableList()
+        if (convInProgress && (restored.isEmpty() || restored.last().role == AgentMessageRole.USER)) {
+            restored += AgentChatMessage(
+                id = "hist-live",
+                role = AgentMessageRole.ASSISTANT,
+                agentId = fallbackAgentId,
+                agentName = fallbackAgentName,
+                streaming = true,
             )
         }
         return state.copy(messages = restored, error = null)

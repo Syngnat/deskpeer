@@ -284,57 +284,115 @@ func codexSQLiteThreadAllowed(codexDir string, policy Policy, convID string) (al
 }
 
 // loadCodexSQLiteTranscript loads chat transcript items for migrated Codex
-// CLI/App threads stored in ~/.codex/thread_history_<N>.sqlite.
-func loadCodexSQLiteTranscript(home string, policy Policy, convID string) ([]protocol.AgentHistoryMessage, bool) {
+// CLI/App threads stored in ~/.codex/thread_history_<N>.sqlite, including live
+// in-progress turn and tool states from thread_turns / thread_items.
+func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTranscriptLoad {
 	codexDir := filepath.Join(home, ".codex")
 	histPath := findLatestCodexSQLite(codexDir, "thread_history_")
 	if histPath == "" {
-		return nil, false
+		return rawTranscriptLoad{}
 	}
 	if len(policy.AllowedRoots) > 0 {
 		allowed, found := codexSQLiteThreadAllowed(codexDir, policy, convID)
 		if !found || !allowed {
-			return nil, false
+			return rawTranscriptLoad{}
 		}
 	}
 	db, err := openReadOnlySQLite(histPath)
 	if err != nil {
-		return nil, false
+		return rawTranscriptLoad{}
 	}
 	defer db.Close()
 
 	if !sqliteTableHasColumn(db, "thread_items", "thread_id") || !sqliteTableHasColumn(db, "thread_items", "item_json") {
-		return nil, false
+		return rawTranscriptLoad{}
+	}
+
+	var latestTurnID string
+	var latestTurnActive bool
+	var latestTurnStartedSec int64
+	if sqliteTableHasColumn(db, "thread_turns", "thread_id") && sqliteTableHasColumn(db, "thread_turns", "status") {
+		turnIDColExpr := `''`
+		if sqliteTableHasColumn(db, "thread_turns", "turn_id") {
+			turnIDColExpr = `COALESCE(turn_id, '')`
+		}
+		hasCompletedAtCol := sqliteTableHasColumn(db, "thread_turns", "completed_at")
+		completedExpr := `NULL`
+		if hasCompletedAtCol {
+			completedExpr = `completed_at`
+		}
+		startedExpr := `0`
+		if sqliteTableHasColumn(db, "thread_turns", "started_at") {
+			startedExpr = `COALESCE(started_at, 0)`
+		}
+		orderExpr := `rowid DESC`
+		if sqliteTableHasColumn(db, "thread_turns", "rollout_ordinal") {
+			orderExpr = `rollout_ordinal DESC`
+		}
+		var tID, tStatus string
+		var rawStarted, rawCompleted any
+		qErr := db.QueryRow(`
+			SELECT `+turnIDColExpr+`, COALESCE(status, ''), `+startedExpr+`, `+completedExpr+`
+			FROM thread_turns
+			WHERE thread_id = ?
+			ORDER BY `+orderExpr+`
+			LIMIT 1
+		`, convID).Scan(&tID, &tStatus, &rawStarted, &rawCompleted)
+		if qErr == nil {
+			latestTurnID = strings.TrimSpace(tID)
+			latestTurnStartedSec = parseSQLiteTimestamp(rawStarted)
+			if isRunningToolStatus(tStatus) {
+				latestTurnActive = true
+			} else if hasCompletedAtCol && rawCompleted == nil && strings.TrimSpace(tStatus) != "" && !isTerminalToolStatus(tStatus) {
+				latestTurnActive = true
+			}
+		}
+	}
+
+	turnIDExpr := `''`
+	if sqliteTableHasColumn(db, "thread_items", "turn_id") {
+		turnIDExpr = `COALESCE(turn_id, '')`
+	}
+	completedMsExpr := `0`
+	hasCompletedMsCol := sqliteTableHasColumn(db, "thread_items", "completed_at_ms")
+	if hasCompletedMsCol {
+		completedMsExpr = `completed_at_ms`
 	}
 
 	type rawItem struct {
-		itemType    string
-		itemJSON    string
-		createdAtMs int64
-		ordinal     int64
+		turnID        string
+		itemType      string
+		itemJSON      string
+		createdAtMs   int64
+		ordinal       int64
+		completedNull bool
 	}
 	rows, err := db.Query(`
-		SELECT COALESCE(item_type, ''), COALESCE(item_json, ''), COALESCE(created_at_ms, 0), COALESCE(rollout_ordinal, 0)
+		SELECT `+turnIDExpr+`, COALESCE(item_type, ''), COALESCE(item_json, ''), COALESCE(created_at_ms, 0), COALESCE(rollout_ordinal, 0), `+completedMsExpr+`
 		FROM thread_items
 		WHERE thread_id = ?
 		ORDER BY rollout_ordinal DESC
 		LIMIT ?
 	`, convID, maxCodexSQLiteHistoryItems+1)
 	if err != nil {
-		return nil, false
+		return rawTranscriptLoad{}
 	}
 	defer rows.Close()
 
 	items := make([]rawItem, 0, 64)
 	for rows.Next() {
 		var it rawItem
-		if err := rows.Scan(&it.itemType, &it.itemJSON, &it.createdAtMs, &it.ordinal); err != nil {
+		var rawCompleted any
+		if err := rows.Scan(&it.turnID, &it.itemType, &it.itemJSON, &it.createdAtMs, &it.ordinal, &rawCompleted); err != nil {
 			continue
+		}
+		if hasCompletedMsCol {
+			it.completedNull = rawCompleted == nil
 		}
 		items = append(items, it)
 	}
 	if len(items) == 0 {
-		return nil, false
+		return rawTranscriptLoad{}
 	}
 	truncated := false
 	if len(items) > maxCodexSQLiteHistoryItems {
@@ -369,24 +427,43 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) ([]pro
 		return curAssistant
 	}
 
+	var latestItemSec int64
+	hasRunningItemInLatestTurn := false
+
 	for _, it := range items {
-		ts := it.createdAtMs / 1000
-		if ts <= 0 && it.createdAtMs > 0 {
-			ts = it.createdAtMs
+		ts := normalizeUnixSeconds(it.createdAtMs)
+		if ts > latestItemSec {
+			latestItemSec = ts
 		}
+		inLatestTurn := latestTurnID == "" || strings.TrimSpace(it.turnID) == latestTurnID
+
 		var payload struct {
-			Type             string          `json:"type"`
-			Text             string          `json:"text"`
-			Command          string          `json:"command"`
-			AggregatedOutput string          `json:"aggregatedOutput"`
-			Output           string          `json:"output"`
-			ToolName         string          `json:"tool_name"`
-			Name             string          `json:"name"`
-			Status           string          `json:"status"`
+			Type                  string          `json:"type"`
+			Text                  string          `json:"text"`
+			Command               string          `json:"command"`
+			AggregatedOutput      string          `json:"aggregatedOutput"`
+			AggregatedOutputSnake string          `json:"aggregated_output"`
+			Output                string          `json:"output"`
+			Tool                  string          `json:"tool"`
+			Server                string          `json:"server"`
+			ToolName              string          `json:"tool_name"`
+			Name                  string          `json:"name"`
+			Status                string          `json:"status"`
+			ExitCode              *int            `json:"exitCode"`
+			ExitCodeSnake         *int            `json:"exit_code"`
+			Query                 string          `json:"query"`
+			Path                  string          `json:"path"`
+			Prompt                string          `json:"prompt"`
+			SavedPath             string          `json:"savedPath"`
+			Arguments        map[string]any  `json:"arguments"`
+			Result           any             `json:"result"`
+			Error            any             `json:"error"`
+			Action           map[string]any  `json:"action"`
 			Content          json.RawMessage `json:"content"`
 			Summary          json.RawMessage `json:"summary"`
 			Changes          []struct {
 				Path string `json:"path"`
+				Diff string `json:"diff"`
 			} `json:"changes"`
 		}
 		if err := json.Unmarshal([]byte(it.itemJSON), &payload); err != nil {
@@ -396,6 +473,28 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) ([]pro
 		if kind == "" {
 			kind = strings.ToLower(strings.TrimSpace(payload.Type))
 		}
+		resolveToolStatus := func() string {
+			defaultStatus := "success"
+			if inLatestTurn && latestTurnActive && it.completedNull {
+				defaultStatus = "running"
+			}
+			st := normalizeTranscriptToolStatus(payload.Status, defaultStatus)
+			exitCode := payload.ExitCode
+			if exitCode == nil {
+				exitCode = payload.ExitCodeSnake
+			}
+			if st == "success" && exitCode != nil && *exitCode != 0 {
+				st = "error"
+			}
+			if st == "success" && payload.Error != nil && hasErrorField(map[string]any{"error": payload.Error}) {
+				st = "error"
+			}
+			if st == "running" && inLatestTurn {
+				hasRunningItemInLatestTurn = true
+			}
+			return st
+		}
+
 		switch kind {
 		case "usermessage", "user_message":
 			txt := extractCodexMessageContent(payload.Content, true)
@@ -421,7 +520,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) ([]pro
 			}
 			a := ensureAssistant(ts)
 			a.Text = appendTranscriptSection(a.Text, txt, "\n\n", maxTranscriptMsgTextBytes*2)
-		case "reasoning":
+		case "reasoning", "magpiereasoning", "magpie_reasoning":
 			txt := extractCodexReasoningSummary(payload.Summary)
 			if txt == "" {
 				txt = extractCodexReasoningSummary(payload.Content)
@@ -433,43 +532,48 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) ([]pro
 			a.Thinking = appendTranscriptSection(a.Thinking, txt, "\n\n", maxTranscriptMsgThinkBytes)
 		case "commandexecution", "command_execution":
 			a := ensureAssistant(ts)
-			if len(a.Tools) < maxTranscriptToolsPerMsg {
-				status := "success"
-				if strings.EqualFold(payload.Status, "failed") || strings.EqualFold(payload.Status, "error") {
-					status = "error"
-				}
-				outText := cleanHistoryToolOutput(payload.AggregatedOutput)
-				if outText == "" {
-					outText = cleanHistoryToolOutput(payload.Output)
-				}
-				a.Tools = append(a.Tools, protocol.AgentHistoryToolItem{
-					Name:    "shell",
-					Summary: sanitizeHistoryTitle(payload.Command),
-					Output:  truncateUTF8Transcript(outText, maxTranscriptToolOutBytes),
-					Status:  status,
-				})
+			outText := cleanHistoryToolOutput(payload.AggregatedOutput)
+			if outText == "" {
+				outText = cleanHistoryToolOutput(payload.AggregatedOutputSnake)
 			}
+			if outText == "" {
+				outText = cleanHistoryToolOutput(payload.Output)
+			}
+			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+				Name:    "shell",
+				Summary: truncateUTF8Transcript(sanitizeHistoryTitle(payload.Command), maxTranscriptToolSumBytes),
+				Output:  truncateUTF8Transcript(outText, maxTranscriptToolOutBytes),
+				Status:  resolveToolStatus(),
+			})
 		case "filechange", "file_change":
 			a := ensureAssistant(ts)
-			if len(a.Tools) < maxTranscriptToolsPerMsg {
-				summary := ""
-				if len(payload.Changes) > 0 {
-					paths := make([]string, 0, len(payload.Changes))
-					for _, ch := range payload.Changes {
-						if p := strings.TrimSpace(ch.Path); p != "" {
-							paths = append(paths, filepath.Base(p))
-						}
-					}
-					summary = sanitizeHistoryTitle(strings.Join(paths, ", "))
-				}
-				a.Tools = append(a.Tools, protocol.AgentHistoryToolItem{
-					Name:    "file_change",
-					Summary: summary,
-					Status:  "success",
+			st := resolveToolStatus()
+			if len(payload.Changes) == 0 {
+				appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+					Name:   "file_change",
+					Status: st,
 				})
+			} else {
+				limit := min(len(payload.Changes), maxPatchToolEntriesPerCall)
+				for idx := 0; idx < limit; idx++ {
+					ch := payload.Changes[idx]
+					p := strings.TrimSpace(ch.Path)
+					if p == "" {
+						continue
+					}
+					appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+						Name:    "file_change",
+						Summary: truncateUTF8Transcript(p, maxTranscriptToolSumBytes),
+						Output:  truncateUTF8Transcript(cleanHistoryToolOutput(ch.Diff), maxTranscriptToolOutBytes),
+						Status:  st,
+					})
+				}
 			}
-		case "mcptoolcall", "mcp_tool_call", "functioncall", "function_call":
-			name := strings.TrimSpace(payload.ToolName)
+		case "mcptoolcall", "mcp_tool_call", "functioncall", "function_call", "dynamictoolcall", "dynamic_tool_call":
+			name := strings.TrimSpace(payload.Tool)
+			if name == "" {
+				name = strings.TrimSpace(payload.ToolName)
+			}
 			if name == "" {
 				name = strings.TrimSpace(payload.Name)
 			}
@@ -477,14 +581,66 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) ([]pro
 				name = "tool"
 			}
 			a := ensureAssistant(ts)
-			if len(a.Tools) < maxTranscriptToolsPerMsg {
-				a.Tools = append(a.Tools, protocol.AgentHistoryToolItem{
-					Name:   name,
-					Status: "success",
-				})
+			outText := cleanHistoryToolOutput(extractContentText(payload.Result))
+			if outText == "" && payload.Error != nil {
+				outText = cleanHistoryToolOutput(extractContentText(payload.Error))
 			}
+			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+				Name:    name,
+				Summary: summarizeToolArgsMap(payload.Arguments),
+				Output:  truncateUTF8Transcript(outText, maxTranscriptToolOutBytes),
+				Status:  resolveToolStatus(),
+			})
+		case "websearch", "web_search":
+			a := ensureAssistant(ts)
+			q := strings.TrimSpace(payload.Query)
+			if q == "" && payload.Action != nil {
+				q = strings.TrimSpace(getString(payload.Action, "query", "url", "pattern"))
+			}
+			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+				Name:    "web_search",
+				Summary: truncateUTF8Transcript(sanitizeHistoryTitle(q), maxTranscriptToolSumBytes),
+				Status:  resolveToolStatus(),
+			})
+		case "imageview", "image_view":
+			a := ensureAssistant(ts)
+			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+				Name:    "view_image",
+				Summary: truncateUTF8Transcript(strings.TrimSpace(payload.Path), maxTranscriptToolSumBytes),
+				Status:  "success",
+			})
+		case "collabagenttoolcall", "collab_agent_tool_call":
+			a := ensureAssistant(ts)
+			name := strings.TrimSpace(payload.Tool)
+			if name == "" {
+				name = "subagent"
+			}
+			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+				Name:    name,
+				Summary: truncateUTF8Transcript(sanitizeHistoryTitle(payload.Prompt), maxTranscriptToolSumBytes),
+				Status:  resolveToolStatus(),
+			})
+		case "imagegeneration", "image_generation":
+			a := ensureAssistant(ts)
+			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+				Name:    "image_generation",
+				Summary: truncateUTF8Transcript(strings.TrimSpace(payload.SavedPath), maxTranscriptToolSumBytes),
+				Status:  resolveToolStatus(),
+			})
 		}
 	}
 	flushAssistant()
-	return msgs, truncated
+
+	latestActivity := maxUnixTime(unixSecToTime(latestTurnStartedSec), unixSecToTime(latestItemSec))
+	if latestActivity.IsZero() {
+		latestActivity = sqliteModTimeWithWAL(histPath)
+	}
+	active := (latestTurnActive || hasRunningItemInLatestTurn) && isRecentForWindow(latestActivity, transcriptExplicitActiveMaxAge)
+	msgs, active = finalizeTranscriptActiveState(msgs, active)
+	return rawTranscriptLoad{
+		messages:      msgs,
+		fileTruncated: truncated,
+		inProgress:    active,
+		latestTS:      max(latestTurnStartedSec, max(latestItemSec, latestTranscriptTimestamp(msgs))),
+	}
 }

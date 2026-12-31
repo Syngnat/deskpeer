@@ -638,6 +638,84 @@ extension DeskPeerCoreVerify {
         let restored = AgentStreamReducer.reduce(state: st, message: msg)
         expect(restored.pendingHistoryLoadRequestId == nil && restored.messages.count == 2 && restored.messages[0].text == "Pull code and install DeskPeer" && restored.messages[1].tools.count == 1, "history_messages restores user and assistant messages")
 
+        let liveRaw = Data("""
+        {
+          "type": "history_messages",
+          "refresh": true,
+          "in_progress": true,
+          "agent_id": "codex",
+          "conversation_id": "conv-agy-1",
+          "messages": [
+            {"role": "user", "text": "Pull code and install DeskPeer"},
+            {
+              "role": "assistant",
+              "text": "Running tests…",
+              "in_progress": true,
+              "tools": [
+                {"name": "file_change", "summary": "main.go", "status": "success"},
+                {"name": "commandExecution", "summary": "go test ./...", "status": "running"}
+              ]
+            }
+          ]
+        }
+        """.utf8)
+        let liveMsg = try Wire.decoder.decode(AgentMessage.self, from: liveRaw)
+        expect(liveMsg.inProgress == true, "AgentMessage decodes top-level in_progress=true")
+        let omittedInProgress = try Wire.decoder.decode(AgentMessage.self, from: Data(#"{"type":"history_messages","conversation_id":"conv-agy-1"}"#.utf8))
+        expect(omittedInProgress.inProgress == nil, "AgentMessage decodes omitted in_progress as nil")
+
+        let wrongConvInit = AgentStreamReducer.reduce(state: st, message: AgentMessage(
+            type: AgentMessage.typeHistoryMessages,
+            conversationId: "other-conv",
+            messages: [AgentHistoryMessage(role: "user", text: "wrong")]
+        ))
+        expect(wrongConvInit.pendingHistoryLoadRequestId == "req-hl-9" && wrongConvInit.messages.isEmpty, "mismatched conversationId preserves pendingHistoryLoadRequestId")
+
+        let refreshed = AgentStreamReducer.reduce(state: restored, message: liveMsg)
+        expect(refreshed.messages.count == 2 && refreshed.messages[1].isStreaming && refreshed.messages[1].tools[1].status == .running, "history_messages live refresh preserves streaming and running tool status")
+        let summary = AgentToolActivityHelper.summarize(tools: refreshed.messages[1].tools, isStreaming: true)
+        expect(summary.contains("运行中") && summary.contains("已编辑 1 个文件") && summary.contains("已运行 1 条命令"), "AgentToolActivityHelper summarizes active edits and commands")
+
+        let multiTools = [
+            AgentToolItem(id: "m1", name: "update_focus", summary: "focus", status: .succeeded),
+            AgentToolItem(id: "m2", name: "update_steps", summary: "steps", status: .succeeded),
+            AgentToolItem(id: "e1", name: "fileChange", summary: "a.go, b.go", status: .succeeded),
+        ]
+        expect(AgentToolActivityHelper.visibleTools(multiTools).count == 1, "AgentToolActivityHelper filters internal meta tools")
+        expect(AgentToolActivityHelper.summarize(tools: multiTools, isStreaming: false).contains("已编辑 2 个文件"), "AgentToolActivityHelper counts multi-file comma-joined edit summaries")
+
+        let userOnlyActive = AgentStreamReducer.reduce(state: refreshed, message: AgentMessage(
+            type: AgentMessage.typeHistoryMessages,
+            agentId: "codex",
+            conversationId: "conv-agy-1",
+            refresh: true,
+            messages: [AgentHistoryMessage(role: "user", text: "Next task")],
+            totalMessages: 10,
+            inProgress: true
+        ))
+        expect(userOnlyActive.messages.count == 2 && userOnlyActive.messages[0].id == "hist-10" && userOnlyActive.messages[1].id == "hist-live" && userOnlyActive.messages[1].isStreaming, "trailing-user active refresh synthesizes hist-live and anchors IDs to totalMessages")
+
+        let settled = AgentStreamReducer.reduce(state: userOnlyActive, message: AgentMessage(
+            type: AgentMessage.typeHistoryMessages,
+            agentId: "codex",
+            conversationId: "conv-agy-1",
+            refresh: true,
+            messages: [
+                AgentHistoryMessage(role: "user", text: "Next task"),
+                AgentHistoryMessage(role: "assistant", text: "Done.", inProgress: false),
+            ],
+            totalMessages: 11,
+            inProgress: false
+        ))
+        expect(!settled.messages[1].isStreaming, "completion refresh settles streaming=false")
+
+        var runningSt = settled
+        runningSt.activeRunId = "run-local-1"
+        expect(AgentStreamReducer.reduce(state: runningSt, message: liveMsg).messages[1].text == "Done.", "active run ignores history refresh push")
+
+        let freshChat = AgentStreamReducer.startNewConversation(state: refreshed)
+        expect(AgentStreamReducer.reduce(state: freshChat, message: liveMsg).messages.isEmpty, "new conversation ignores stale history refresh push")
+
         let oldHost = AgentStreamReducer.reduce(state: st, message: AgentMessage(
             type: AgentMessage.typeError,
             requestId: "req-hl-9",

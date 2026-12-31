@@ -1112,3 +1112,10 @@
 "置顶会话" = "Pin session";
 "取消置顶" = "Unpin session";
 "删除会话" = "Delete session";
+"已编辑 1 个文件" = "Edited 1 file";
+"已编辑 %ld 个文件" = "Edited %ld files";
+"已运行 1 条命令" = "Ran 1 command";
+"已运行 %ld 条命令" = "Ran %ld commands";
+"%ld 项操作" = "%ld actions";
+"已完成 %ld 项操作" = "%ld actions completed";
+"%ld 项操作（%ld 项失败）" = "%ld actions (%ld failed)";

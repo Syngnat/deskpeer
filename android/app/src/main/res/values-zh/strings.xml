@@ -1006,6 +1006,19 @@
     <string name="agent_tool_group_search">正在检索 %1$d 项</string>
     <string name="agent_tool_group_run">正在执行 %1$d 条命令</string>
     <string name="agent_tool_group_other">正在执行 %1$d 个工具</string>
+    <string name="agent_tool_group_read_done">已读取 %1$d 个文件</string>
+    <string name="agent_tool_group_edit_done">已修改 %1$d 个文件</string>
+    <string name="agent_tool_group_search_done">已检索 %1$d 项</string>
+    <string name="agent_tool_group_run_done">已执行 %1$d 条命令</string>
+    <string name="agent_tool_group_other_done">已完成 %1$d 个工具</string>
+    <string name="agent_activity_running">运行中</string>
+    <string name="agent_activity_edited_one">已编辑 1 个文件</string>
+    <string name="agent_activity_edited_many">已编辑 %1$d 个文件</string>
+    <string name="agent_activity_ran_one">已运行 1 条命令</string>
+    <string name="agent_activity_ran_many">已运行 %1$d 条命令</string>
+    <string name="agent_activity_actions_count">%1$d 项操作</string>
+    <string name="agent_activity_actions_completed">已完成 %1$d 项操作</string>
+    <string name="agent_activity_actions_failed">%1$d 项操作（%2$d 失败）</string>
 
     <string name="agent_diff_title">工作区变更 Diff</string>
     <string name="agent_diff_empty">当前工作区暂无未提交变更。</string>
