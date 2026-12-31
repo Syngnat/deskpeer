@@ -699,3 +699,123 @@ public enum AgentTranscriptFormatter {
         return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
+
+public enum AgentToolActivityHelper {
+    public static func visibleTools(_ tools: [AgentToolItem]) -> [AgentToolItem] {
+        tools.filter { tool in
+            let n = tool.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return n != "update_focus" && n != "update_steps"
+        }
+    }
+
+    public static func classify(_ name: String) -> String {
+        switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "edit", "edit_file", "write", "write_file", "write_to_file",
+             "replace_file_content", "multi_replace_file_content",
+             "multiedit", "notebookedit", "file_change", "filechange",
+             "apply_patch", "patch", "str_replace_editor", "str_replace",
+             "create_file", "delete_file", "save_file", "update_file", "modify_file":
+            return "edit"
+        case "bash", "shell", "run_command", "exec", "execute",
+             "command_execution", "commandexecution", "exec_command", "shell_command",
+             "local_shell", "local_shell_call", "run_shell_command", "execute_command",
+             "terminal", "write_stdin", "command", "cmd":
+            return "run"
+        case "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+             "open_file", "view_image", "imageview", "cat", "get_file":
+            return "read"
+        case "grep", "grep_search", "search", "find_by_name", "glob", "list_dir",
+             "ls", "list_files", "web_search", "websearch", "web_search_call",
+             "webfetch", "fetch", "search_web":
+            return "search"
+        default:
+            return "other"
+        }
+    }
+
+    public static func summarize(tools: [AgentToolItem], isStreaming: Bool) -> String {
+        let visible = visibleTools(tools)
+        guard !visible.isEmpty else { return "" }
+        var running = 0
+        var failed = 0
+        var commandsRun = 0
+        var editActions = 0
+        var editedFilesSet = Set<String>()
+        var unlabelledEdits = 0
+        for tc in visible {
+            switch tc.status {
+            case .running: running += 1
+            case .failed: failed += 1
+            case .succeeded: break
+            }
+            switch classify(tc.name) {
+            case "edit":
+                editActions += 1
+                let clean = cleanToolSummary(tc.summary)
+                if clean.isEmpty {
+                    unlabelledEdits += 1
+                } else {
+                    for part in splitMultiFileSummary(clean) {
+                        editedFilesSet.insert(part.replacingOccurrences(of: "\\", with: "/").lowercased())
+                    }
+                }
+            case "run":
+                commandsRun += 1
+            default:
+                break
+            }
+        }
+        let editedFiles = editedFilesSet.count + unlabelledEdits
+        var parts: [String] = []
+        if editedFiles == 1 {
+            parts.append(CoreL10n.t("已编辑 1 个文件"))
+        } else if editedFiles > 1 {
+            parts.append(CoreL10n.f("已编辑 %ld 个文件", editedFiles))
+        }
+        if commandsRun == 1 {
+            parts.append(CoreL10n.t("已运行 1 条命令"))
+        } else if commandsRun > 1 {
+            parts.append(CoreL10n.f("已运行 %ld 条命令", commandsRun))
+        }
+        let breakdown = parts.joined(separator: " · ")
+        if running > 0 || isStreaming {
+            let runningLabel = CoreL10n.t("运行中")
+            if !breakdown.isEmpty {
+                return "\(runningLabel) · \(breakdown)"
+            }
+            let actionsLabel = CoreL10n.f("%ld 项操作", visible.count)
+            return "\(runningLabel) · \(actionsLabel)"
+        }
+        if failed > 0 {
+            let base = CoreL10n.f("%ld 项操作（%ld 项失败）", visible.count, failed)
+            return breakdown.isEmpty ? base : "\(base) · \(breakdown)"
+        }
+        if !breakdown.isEmpty {
+            let other = visible.count - editActions - commandsRun
+            if other > 0 {
+                let doneLabel = CoreL10n.f("已完成 %ld 项操作", visible.count)
+                return "\(doneLabel) · \(breakdown)"
+            }
+            return breakdown
+        }
+        return CoreL10n.f("已完成 %ld 项操作", visible.count)
+    }
+
+    private static func cleanToolSummary(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.count >= 2 && s.hasPrefix("\"") && s.hasSuffix("\"") {
+            s = String(s.dropFirst().dropLast())
+                .replacingOccurrences(of: "\\\\", with: "\\")
+                .replacingOccurrences(of: "\\\"", with: "\"")
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func splitMultiFileSummary(_ clean: String) -> [String] {
+        guard clean.contains(", ") else { return [clean] }
+        let items = clean.components(separatedBy: ", ")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return items.isEmpty ? [clean] : items
+    }
+}

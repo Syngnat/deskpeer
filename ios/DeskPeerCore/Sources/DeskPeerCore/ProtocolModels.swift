@@ -3417,6 +3417,12 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
     public var model: String
     public var timestamp: Int64
     public var tools: [AgentHistoryToolItem]
+    public var inProgress: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case role, text, thinking, model, timestamp, tools
+        case inProgress = "in_progress"
+    }
 
     public init(
         role: String,
@@ -3424,7 +3430,8 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
         thinking: String = "",
         model: String = "",
         timestamp: Int64 = 0,
-        tools: [AgentHistoryToolItem] = []
+        tools: [AgentHistoryToolItem] = [],
+        inProgress: Bool = false
     ) {
         self.role = role
         self.text = text
@@ -3432,6 +3439,7 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
         self.model = model
         self.timestamp = timestamp
         self.tools = tools
+        self.inProgress = inProgress
     }
 
     public init(from decoder: Decoder) throws {
@@ -3442,6 +3450,7 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
         timestamp = try c.decodeIfPresent(Int64.self, forKey: .timestamp) ?? 0
         tools = try c.decodeIfPresent([AgentHistoryToolItem].self, forKey: .tools) ?? []
+        inProgress = try c.decodeIfPresent(Bool.self, forKey: .inProgress) ?? false
     }
 }
 
@@ -4205,6 +4214,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public var messages: [AgentHistoryMessage]?
     public var hasMore: Bool?
     public var totalMessages: Int?
+    public var inProgress: Bool?
     public var data: String?
     public var cols: Int?
     public var rows: Int?
@@ -4281,6 +4291,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         case reasoningEffort = "reasoning_effort"
         case hasMore = "has_more"
         case totalMessages = "total_messages"
+        case inProgress = "in_progress"
         case requestId = "request_id"
         case runId = "run_id"
         case agentId = "agent_id"
@@ -4347,6 +4358,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         messages: [AgentHistoryMessage]? = nil,
         hasMore: Bool? = nil,
         totalMessages: Int? = nil,
+        inProgress: Bool? = nil,
         data: String? = nil,
         cols: Int? = nil,
         rows: Int? = nil,
@@ -4436,6 +4448,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         self.messages = messages
         self.hasMore = hasMore
         self.totalMessages = totalMessages
+        self.inProgress = inProgress
         self.data = data
         self.cols = cols
         self.rows = rows
@@ -4528,6 +4541,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         messages = try c.decodeIfPresent([AgentHistoryMessage].self, forKey: .messages)
         hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore)
         totalMessages = try c.decodeIfPresent(Int.self, forKey: .totalMessages)
+        inProgress = try c.decodeIfPresent(Bool.self, forKey: .inProgress)
         data = try c.decodeIfPresent(String.self, forKey: .data)
         cols = try c.decodeIfPresent(Int.self, forKey: .cols)
         rows = try c.decodeIfPresent(Int.self, forKey: .rows)

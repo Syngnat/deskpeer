@@ -534,9 +534,17 @@ func summarizeAny(val any) string {
 			}
 		}
 		if text == "" {
-			if b, err := json.Marshal(v); err == nil {
+			if paths := summarizeFileChangePaths(v["changes"]); paths != "" {
+				text = paths
+			} else if b, err := json.Marshal(v); err == nil {
 				text = string(b)
 			}
+		}
+	case []any:
+		if paths := summarizeFileChangePaths(v); paths != "" {
+			text = paths
+		} else if b, err := json.Marshal(v); err == nil {
+			text = string(b)
 		}
 	default:
 		if b, err := json.Marshal(v); err == nil {

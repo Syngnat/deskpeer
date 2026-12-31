@@ -429,9 +429,10 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 			s.sendAgentError(msg.RequestID, "", msg.AgentID, "too_many_requests", "too many concurrent agent requests")
 			return
 		}
+		watchSeq := s.bumpAgentHistoryWatchSeq()
 		go func() {
 			defer s.releaseAgentReqSlot()
-			s.handleAgentHistoryLoad(msg)
+			s.handleAgentHistoryLoad(msg, watchSeq)
 		}()
 	case protocol.AgentMsgRun:
 		runID := strings.TrimSpace(msg.RunID)
@@ -443,6 +444,7 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 			s.sendAgentError(msg.RequestID, runID, msg.AgentID, "run_already_active", agentcli.ErrRunAlreadyActive.Error())
 			return
 		}
+		s.bumpAgentHistoryWatchSeq()
 		runGen := s.captureAgentRunGen()
 		go func() {
 			var releaseOnce sync.Once
@@ -719,7 +721,7 @@ func (s *liveSession) handleAgentHistoryList(msg protocol.AgentMessage) {
 	})
 }
 
-func (s *liveSession) handleAgentHistoryLoad(msg protocol.AgentMessage) {
+func (s *liveSession) handleAgentHistoryLoad(msg protocol.AgentMessage, watchSeq uint64) {
 	if s.isAgentClosed() {
 		return
 	}
@@ -740,7 +742,12 @@ func (s *liveSession) handleAgentHistoryLoad(msg protocol.AgentMessage) {
 	if agentKind == "" {
 		agentKind = resolvedAgent.ID
 	}
-	res, err := s.agent.loadAgentConversationTranscript(policy, agentKind, realCwd, msg.ConversationID, limit)
+	convID := strings.TrimSpace(msg.ConversationID)
+	var fp string
+	if !s.isExternalGuest() {
+		fp = s.agent.fingerprintAgentConversationTranscript(policy, agentKind, realCwd, convID)
+	}
+	res, err := s.agent.loadAgentConversationTranscript(policy, agentKind, realCwd, convID, limit)
 	if err != nil {
 		s.sendAgentError(msg.RequestID, "", resolvedAgent.ID, agentCLIErrorCode(err), err.Error())
 		return
@@ -748,13 +755,18 @@ func (s *liveSession) handleAgentHistoryLoad(msg protocol.AgentMessage) {
 	s.sendAgentMsg(protocol.AgentMessage{
 		Type:           protocol.AgentMsgHistoryMessages,
 		RequestID:      msg.RequestID,
+		Refresh:        msg.Refresh,
 		AgentID:        resolvedAgent.ID,
 		Cwd:            realCwd,
-		ConversationID: strings.TrimSpace(msg.ConversationID),
+		ConversationID: convID,
 		Messages:       res.Messages,
 		HasMore:        res.HasMore,
 		TotalMessages:  res.TotalMessages,
+		InProgress:     res.InProgress,
 	})
+	if !s.isExternalGuest() {
+		s.startAgentHistoryWatch(watchSeq, resolvedAgent.ID, agentKind, realCwd, convID, limit, res, fp)
+	}
 }
 
 func fitAgentCatalogToFrame(catalog *protocol.AgentCatalog, requestID string) {
@@ -862,6 +874,10 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		s.sendAgentError(msg.RequestID, runID, msg.AgentID, agentCLIErrorCode(err), err.Error())
 		return
 	}
+	// DeskPeer is now taking over live execution for this session; stop any
+	// external transcript watcher so pushed history snapshots cannot race with
+	// managed streaming events.
+	s.stopAgentHistoryWatch()
 	origCwd := realCwd
 	stagedAttachments, err := s.resolveStagedAttachments(msg.AttachmentIDs, origCwd)
 	if err != nil {

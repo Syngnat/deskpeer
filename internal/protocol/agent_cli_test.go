@@ -581,11 +581,13 @@ func TestAgentHistoryLoadMessagesRoundTripAndValidation(t *testing.T) {
 		{
 			Type:           AgentMsgHistoryMessages,
 			RequestID:      "req-hl-1",
+			Refresh:        true,
 			AgentID:        "agy",
 			Cwd:            "/work/deskpeer",
 			ConversationID: "b659fc32-debe-49d6-8224-c9370d6d9068",
 			HasMore:        true,
 			TotalMessages:  12,
+			InProgress:     true,
 			Messages: []AgentHistoryMessage{
 				{
 					Role:      "user",
@@ -593,13 +595,14 @@ func TestAgentHistoryLoadMessagesRoundTripAndValidation(t *testing.T) {
 					Timestamp: 1797221900,
 				},
 				{
-					Role:      "assistant",
-					Text:      "Pulled latest main and installed DeskPeer.",
-					Thinking:  "Checking git status first.",
-					Model:     "gemini-4",
-					Timestamp: 1797221950,
+					Role:       "assistant",
+					Text:       "Pulled latest main and installed DeskPeer.",
+					Thinking:   "Checking git status first.",
+					Model:      "gemini-4",
+					Timestamp:  1797221950,
+					InProgress: true,
 					Tools: []AgentHistoryToolItem{
-						{Name: "run_command", Summary: "git pull", Status: "success"},
+						{Name: "run_command", Summary: "git pull", Status: "running"},
 					},
 				},
 			},
@@ -619,11 +622,11 @@ func TestAgentHistoryLoadMessagesRoundTripAndValidation(t *testing.T) {
 			t.Fatalf("round-trip mismatch: got %+v, want %+v", got, msg)
 		}
 		if msg.Type == AgentMsgHistoryMessages {
-			if len(got.Messages) != 2 || !got.HasMore || got.TotalMessages != 12 {
+			if len(got.Messages) != 2 || !got.HasMore || got.TotalMessages != 12 || !got.InProgress || !got.Refresh {
 				t.Fatalf("history_messages fields mismatch: %+v", got)
 			}
-			if len(got.Messages[1].Tools) != 1 || got.Messages[1].Tools[0].Name != "run_command" {
-				t.Fatalf("history tool mismatch: %+v", got.Messages[1].Tools)
+			if !got.Messages[1].InProgress || len(got.Messages[1].Tools) != 1 || got.Messages[1].Tools[0].Name != "run_command" || got.Messages[1].Tools[0].Status != "running" {
+				t.Fatalf("history tool mismatch: %+v", got.Messages[1])
 			}
 		}
 	}

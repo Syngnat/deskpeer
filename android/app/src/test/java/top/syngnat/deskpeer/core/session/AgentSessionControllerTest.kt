@@ -927,12 +927,147 @@ class AgentSessionControllerTest {
         assertEquals("Done building DeskPeer.", controller.state.value.messages[1].text)
         assertEquals(1, controller.state.value.messages[1].tools.size)
 
+        // Live server-pushed refresh updates active external conversation in-place and preserves RUNNING tool status.
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    refresh = true,
+                    inProgress = true,
+                    agentId = "claude",
+                    conversationId = "conv-hist-42",
+                    messages = listOf(
+                        AgentHistoryMessage(role = "user", text = "Pull code and build"),
+                        AgentHistoryMessage(
+                            role = "assistant",
+                            text = "Still running full test suite…",
+                            inProgress = true,
+                            tools = listOf(
+                                AgentHistoryToolItem(name = "file_change", summary = "main.go", status = "success"),
+                                AgentHistoryToolItem(name = "commandExecution", summary = "go test ./...", status = "running"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.messages[1].streaming)
+        assertEquals("Still running full test suite…", controller.state.value.messages[1].text)
+        assertEquals(AgentToolStatus.RUNNING, controller.state.value.messages[1].tools[1].status)
+        assertEquals(AgentToolCategory.EDIT, classifyAgentTool(controller.state.value.messages[1].tools[0]))
+        assertEquals(AgentToolCategory.RUN, classifyAgentTool(controller.state.value.messages[1].tools[1]))
+        assertEquals(AgentToolCategory.RUN, classifyAgentTool(AgentToolCard(id = "ws", name = "write_stdin")))
+        assertEquals(AgentToolCategory.READ, classifyAgentTool(AgentToolCard(id = "gf", name = "get_file")))
+
+        // Tool activity summary filters meta-tools, counts comma-joined multi-file edits, and tracks active state.
+        val actSummary = summarizeAgentToolActivity(
+            tools = listOf(
+                AgentToolCard(id = "m1", name = "update_focus", summary = "Running"),
+                AgentToolCard(id = "m2", name = "update_steps", summary = "step 1"),
+                AgentToolCard(id = "e1", name = "fileChange", summary = "a.go, b.go", status = AgentToolStatus.DONE),
+                AgentToolCard(id = "r1", name = "write_stdin", summary = "go test ./...", status = AgentToolStatus.RUNNING),
+            ),
+            streaming = false,
+        )
+        assertEquals(2, actSummary.visibleCount)
+        assertEquals(2, actSummary.editedFiles)
+        assertEquals(1, actSummary.commandsRun)
+        assertTrue(actSummary.isActive)
+
+        // Mismatched conversation refresh must be ignored.
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    refresh = true,
+                    inProgress = false,
+                    agentId = "claude",
+                    conversationId = "other-conv-99",
+                    messages = listOf(AgentHistoryMessage(role = "user", text = "wrong conv")),
+                ),
+            ),
+        )
+        assertEquals(2, controller.state.value.messages.size)
+        assertTrue(controller.state.value.messages[1].streaming)
+
+        // Trailing-user active snapshot synthesizes hist-live placeholder and anchors IDs to totalMessages.
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    refresh = true,
+                    inProgress = true,
+                    totalMessages = 10,
+                    agentId = "claude",
+                    conversationId = "conv-hist-42",
+                    messages = listOf(AgentHistoryMessage(role = "user", text = "Next prompt")),
+                ),
+            ),
+        )
+        assertEquals(2, controller.state.value.messages.size)
+        assertEquals("hist-10", controller.state.value.messages[0].id)
+        assertEquals("hist-live", controller.state.value.messages[1].id)
+        assertTrue(controller.state.value.messages[1].streaming)
+
+        // Final completion refresh settles streaming to false.
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    refresh = true,
+                    inProgress = false,
+                    totalMessages = 11,
+                    agentId = "claude",
+                    conversationId = "conv-hist-42",
+                    messages = listOf(
+                        AgentHistoryMessage(role = "user", text = "Next prompt"),
+                        AgentHistoryMessage(role = "assistant", text = "All settled.", inProgress = false),
+                    ),
+                ),
+            ),
+        )
+        assertFalse(controller.state.value.messages[1].streaming)
+
+        // Active DeskPeer run rejects incoming history refresh pushes.
+        assertTrue(controller.sendAgentPrompt("run locally"))
+        val countDuringRun = controller.state.value.messages.size
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    refresh = true,
+                    inProgress = false,
+                    agentId = "claude",
+                    conversationId = "conv-hist-42",
+                    messages = listOf(AgentHistoryMessage(role = "user", text = "clobber")),
+                ),
+            ),
+        )
+        assertEquals(countDuringRun, controller.state.value.messages.size)
+        controller.cancelAgentRun()
+
         // Switch to PTY -> must open with conversationId = conv-hist-42.
         sent.clear()
         controller.switchAgentMode(AgentInteractionMode.PTY)
         val ptyOpen = sent.lastOrNull { it.type == Wire.AGENT_MSG_PTY_OPEN }
         assertNotNull(ptyOpen)
         assertEquals("conv-hist-42", ptyOpen!!.conversationId)
+
+        // Starting a new chat must ignore late refresh pushes from the previous conversation.
+        controller.newAgentConversation()
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    refresh = true,
+                    inProgress = true,
+                    agentId = "claude",
+                    conversationId = "conv-hist-42",
+                    messages = listOf(AgentHistoryMessage(role = "user", text = "stale push")),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.messages.isEmpty())
     }
 
     @Test fun modelAndReasoningEffortSelectionClampsAndSendsInRunAndPty() {
