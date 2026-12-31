@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.1.73
+
+### 中文
+
+- **修复**：修复通过远程 Agent 查看远端桌面正在运行的长任务对话时，误显示为「已完成」且运行中命令状态不准确的问题，覆盖 Codex、Claude Code、Antigravity、Grok 与 DeepSeek。
+- **修复**：修复远程 Agent 对话记录中缺失已执行命令与已编辑文件的问题，放宽单轮操作记录容量并直接汇总展示已编辑文件数与已运行命令数。
+- **优化**：远程 Agent 查看外部进行中的长任务对话时自动实时推送文字与操作进度更新，无需切换会话再切回，同时保持展开面板稳定不闪烁。
+
+#### 技术细节
+
+- 全原生 Agent 活跃轮次探测、完整工具解析与实时推送（`L-242`：`internal/agentcli/{history_transcript_status.go,history_transcript_codex.go,history_transcript.go,native_codex_sqlite.go,native_deepseek_grok.go,parsers.go,interactive_codex.go,parser_codex.go}`、`internal/agentapp/{agent_cli_history_watch.go,agent_cli_session.go,agent_cli_control.go,agent_cli_framing.go,main.go}`、`internal/protocol/agent_cli.go`）：
+  - Codex SQLite 读取 `thread_turns` 最新一轮状态与 `thread_items.completed_at_ms`（排除历史孤立 `inProgress` 轮次，兼容缺失列与 `interrupted` 终态），并补全多文件 `fileChange`、`mcpToolCall.tool`、`webSearch`、`imageView` 与 `collabAgentToolCall`；Codex Rollout 补齐 `custom_tool_call`（`apply_patch` 列 0 匹配拆分多文件）、`local_shell_call`、`web_search_call`、`mcp_tool_call`、`magpie_reasoning`、`event_msg:item_completed` 及按 `latestTS` 优先择新；Claude Code、Antigravity、Grok 与 DeepSeek 统一支持运行中轮次与未闭合工具探测、虚拟时钟活跃窗口（防未来时间漂移）及 DeepSeek 完整工具解析。
+  - 单轮工具上限扩至 `80` 项（保留尾部最新操作），转录打包与帧裁剪优先剥离旧工具输出再动工具列表；宿主机新增轻量 stat/WAL 指纹监听并经 `history_messages(refresh=true, in_progress=...)` 增量推送，采用单调递增 `agentHistoryWatchSeq` 防乱序并发覆盖、每轮 tick 复检策略/根目录/Agent 启用态并隔离外部访客。
+- 桌面端（12T / N4）、Android 与 iOS 三端协议对齐与无闪烁实时刷新（`cmd/deskpeer/{session_agent_chat.go,session_agent_view.go,i18n.go,ui_n4/session/agent_blocks.go,uibridge/agent_cockpit_helpers.go,uibridge/agent_file_refs.go}`、`android/.../{ProtocolModels.kt,AgentCockpitModels.kt,AgentSessionController.kt,AgentStreamReducer.kt,N4AgentToolGroupCard.kt,N4AgentSessionComponents.kt}`、`ios/.../{ProtocolModels.swift,AgentSessionState.swift,AgentCockpitHelpers.swift,N4AgentChatComponents.swift}`）：
+  - 三端同步兼容 `omitempty` / `decodeIfPresent` 的 `in_progress` 与 `"running"` 工具态，按 `total_messages` 绝对偏移锚定消息与工具 ID 保持展开态稳定；统一扩展工具分类（覆盖 `commandExecution`、`fileChange`、`apply_patch`、`write_stdin`、`get_file` 等）与多文件编辑拆分计数，在运行态绝不误报「已完成」。
+
+### English
+
+- **Fixed**: Fixed remote Agent views showing external long-running conversations as completed while still running across Codex, Claude Code, Antigravity, Grok, and DeepSeek.
+- **Fixed**: Fixed missing executed commands and edited files in remote Agent conversations, increased per-turn action retention, and displayed edited file and command counts directly in the summary bar.
+- **Improved**: Added automatic live progress and text refresh when viewing ongoing external Agent conversations, keeping expanded sections steady without switching conversations.
+
+#### Technical Details
+
+- Cross-agent active turn detection, complete tool parsing, and host live push (`L-242`: `internal/agentcli/{history_transcript_status.go,history_transcript_codex.go,history_transcript.go,native_codex_sqlite.go,native_deepseek_grok.go,parsers.go,interactive_codex.go,parser_codex.go}`, `internal/agentapp/{agent_cli_history_watch.go,agent_cli_session.go,agent_cli_control.go,agent_cli_framing.go,main.go}`, `internal/protocol/agent_cli.go`):
+  - Reads Codex SQLite `thread_turns` (latest turn only, tolerating missing columns and `interrupted` status) and `thread_items.completed_at_ms`, expands multi-file `fileChange`, `mcpToolCall.tool`, `webSearch`, `imageView`, and `collabAgentToolCall`; parses Codex rollout `custom_tool_call` (column-0 `apply_patch` file splitting), `local_shell_call`, `web_search_call`, `mcp_tool_call`, `magpie_reasoning`, and `event_msg:item_completed`, preferring the fresher store by `latestTS`; unifies running-turn/open-tool detection with virtual-clock recency windows across Claude Code, Antigravity, Grok, and DeepSeek (plus full DeepSeek tool restoration).
+  - Raises per-turn tool retention to `80` (tail-preserving) and sheds older tool outputs before dropping tools during transcript packing and frame splitting; adds stat/WAL-fingerprinted host watching pushing `history_messages(refresh=true, in_progress=...)` with monotonic `agentHistoryWatchSeq` race protection, per-tick policy/agent/root re-validation, and external-guest exclusion.
+- Three-client protocol parity and flicker-free live refresh (`cmd/deskpeer/{session_agent_chat.go,session_agent_view.go,i18n.go,ui_n4/session/agent_blocks.go,uibridge/agent_cockpit_helpers.go,uibridge/agent_file_refs.go}`, `android/.../{ProtocolModels.kt,AgentCockpitModels.kt,AgentSessionController.kt,AgentStreamReducer.kt,N4AgentToolGroupCard.kt,N4AgentSessionComponents.kt}`, `ios/.../{ProtocolModels.swift,AgentSessionState.swift,AgentCockpitHelpers.swift,N4AgentChatComponents.swift}`):
+  - Adds backwards-compatible `in_progress` and `"running"` tool status across Go, Android, and iOS; anchors history message/tool IDs to `total_messages` offsets to preserve disclosure state; expands cross-agent tool classification (`commandExecution`, `fileChange`, `apply_patch`, `write_stdin`, `get_file`, etc.) with multi-file edit counting and distinct running vs completed activity headers.
+
 ## 0.1.72
 
 ### 中文
