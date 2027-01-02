@@ -2370,6 +2370,10 @@ public enum AgentStreamReducer {
         let matchesCrewCoordinator = !crewCoordTaskId.isEmpty &&
             (trimmedRawRunId == crewCoordTaskId || trimmedRawTaskId == crewCoordTaskId)
 
+        let bgConv = !ev.conversationId.isEmpty
+            ? ev.conversationId
+            : (messageConvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+
         func handleDetachedBackgroundEventIfNeeded() {
             guard !replay else { return }
             let detached = AgentBackgroundReattach.findDetachedRun(in: state, runId: trimmedRawRunId, taskId: trimmedRawTaskId)
@@ -2377,9 +2381,6 @@ public enum AgentStreamReducer {
                 (!trimmedRawTaskId.isEmpty && (t.taskId == trimmedRawTaskId || t.runId == trimmedRawTaskId)) ||
                     (!trimmedRawRunId.isEmpty && (t.runId == trimmedRawRunId || t.taskId == trimmedRawRunId))
             }
-            let bgConv = !ev.conversationId.isEmpty
-                ? ev.conversationId
-                : (messageConvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
             if (detached != nil || matchedTask != nil) &&
                 (kind == AgentStreamEvent.kindSessionInit || kind == AgentStreamEvent.kindTurnDone) &&
                 !bgConv.isEmpty {

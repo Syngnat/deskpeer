@@ -592,6 +592,9 @@ exit 0
 	var textChunks int
 	for !gotDone {
 		m := recvAgent(t)
+		if m.Type == protocol.AgentMsgTaskUpdate {
+			continue
+		}
 		if m.Type != protocol.AgentMsgEvent || m.Event == nil {
 			t.Fatalf("expected event during run, got %+v", m)
 		}
@@ -624,7 +627,14 @@ exit 0
 
 	// 10. Verify non-owner session neither reads nor pollutes host owner history.
 	sendAgent(t, protocol.AgentMessage{Type: protocol.AgentMsgHistoryList, RequestID: "hist-1"})
-	histMsg := recvAgent(t)
+	var histMsg protocol.AgentMessage
+	for {
+		histMsg = recvAgent(t)
+		if histMsg.Type == protocol.AgentMsgTaskUpdate {
+			continue
+		}
+		break
+	}
 	if histMsg.Type != protocol.AgentMsgHistory || len(histMsg.Sessions) != 0 {
 		t.Fatalf("expected empty history_list for non-owner session, got %+v", histMsg)
 	}
