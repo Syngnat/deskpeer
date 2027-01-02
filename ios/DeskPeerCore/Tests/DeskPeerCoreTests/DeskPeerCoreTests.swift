@@ -6999,7 +6999,7 @@ final class DeskPeerCoreTests: XCTestCase {
                     agentId: "claude",
                     cwd: "/repo",
                     conversationId: "conv-bg",
-                    title = "Background task",
+                    title: "Background task",
                     status: AgentCockpitPolicy.taskStatusRunning
                 )
             )
@@ -7268,19 +7268,19 @@ final class DeskPeerCoreTests: XCTestCase {
         ))
         state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
             type: AgentMessage.typeEvent, runId: "run-1",
-            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, tool: AgentToolCall(id: "tool-1", name: "read_file", summary: "a.swift", status: "running"))
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "tool-1", toolName: "read_file", toolSummary: "a.swift")
         ))
         state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
             type: AgentMessage.typeEvent, runId: "run-1",
-            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, tool: AgentToolCall(id: "tool-2", name: "read_file", summary: "b.swift", status: "running"))
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "tool-2", toolName: "read_file", toolSummary: "b.swift")
         ))
         state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
             type: AgentMessage.typeEvent, runId: "run-1",
-            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, tool: AgentToolCall(id: "tool-1", status: "success"))
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, toolId: "tool-1", toolSuccess: true)
         ))
         state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
             type: AgentMessage.typeEvent, runId: "run-1",
-            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, tool: AgentToolCall(id: "tool-2", status: "success"))
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, toolId: "tool-2", toolSuccess: true)
         ))
         state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
             type: AgentMessage.typeEvent, runId: "run-1",
@@ -7292,7 +7292,7 @@ final class DeskPeerCoreTests: XCTestCase {
         ))
         state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
             type: AgentMessage.typeEvent, runId: "run-1",
-            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, tool: AgentToolCall(id: "tool-3", name: "bash", summary: "swift test", status: "running"))
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "tool-3", toolName: "bash", toolSummary: "swift test")
         ))
         state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
             type: AgentMessage.typeEvent, runId: "run-1",
@@ -7404,7 +7404,7 @@ final class DeskPeerCoreTests: XCTestCase {
         state = AgentStreamReducer.appendUserPrompt(state: state, runId: "run-live", prompt: "Long build")
         state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
             type: AgentMessage.typeEvent, runId: "run-live",
-            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, seq: 3, tool: AgentToolCall(id: "t-build", name: "bash", summary: "cargo build", status: "running")),
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t-build", toolName: "bash", toolSummary: "cargo build", seq: 3),
             seq: 3
         ))
         state.detachedRuns["bg-1"] = AgentDetachedRun(runId: "bg-1", taskId: "bg-1", agentId: "claude", cwd: "/other", conversationId: "conv-bg", prompt: "BG")
@@ -7481,10 +7481,10 @@ final class DeskPeerCoreTests: XCTestCase {
             agents: [claude],
             allowedRoots: ["C:\\", "C:\\Projects\\Alpha", "C:\\Projects\\Beta", "C:\\Projects\\EmptyDir"],
             discoveredWorkspaces: [
-                AgentDiscoveredWorkspace(path: "C:\\", agentIds: ["claude"], sessionCount: 0, lastUsedAt: 999, allowed: true),
-                AgentDiscoveredWorkspace(path: "C:\\Projects\\Alpha", agentIds: ["claude"], sessionCount: 2, lastUsedAt: 100, allowed: true),
-                AgentDiscoveredWorkspace(path: "C:\\Projects\\Beta", agentIds: ["claude"], sessionCount: 1, lastUsedAt: 50, allowed: true),
-                AgentDiscoveredWorkspace(path: "C:\\Projects\\EmptyDir", agentIds: ["claude"], sessionCount: 0, lastUsedAt: 10, allowed: true),
+                AgentDiscoveredWorkspace(path: "C:\\", agentIds: ["claude"], allowed: true, sessionCount: 0, lastUsedAt: 999),
+                AgentDiscoveredWorkspace(path: "C:\\Projects\\Alpha", agentIds: ["claude"], allowed: true, sessionCount: 2, lastUsedAt: 100),
+                AgentDiscoveredWorkspace(path: "C:\\Projects\\Beta", agentIds: ["claude"], allowed: true, sessionCount: 1, lastUsedAt: 50),
+                AgentDiscoveredWorkspace(path: "C:\\Projects\\EmptyDir", agentIds: ["claude"], allowed: true, sessionCount: 0, lastUsedAt: 10),
             ],
             recentSessions: [
                 AgentHistoryItem(agentId: "claude", cwd: "C:\\Projects\\Alpha", conversationId: "conv-alpha", title: "<USER_REQUEST>Refactor auth</USER_REQUEST>", updatedAt: 100),
