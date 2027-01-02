@@ -1501,10 +1501,10 @@ extension DeskPeerCoreVerify {
             "CR #7: selectAgent detaches under original agentId and clears messages, banners, approvals, questions, and steer/armed state"
         )
 
-        try verifyAgentUxFourPillars()
+        verifyAgentUxFourPillars()
     }
 
-    static func verifyAgentUxFourPillars() throws {
+    static func verifyAgentUxFourPillars() {
         let claude = AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true, supportsPty: true)
         var st = AgentSessionState(
             catalogLoaded: true,
