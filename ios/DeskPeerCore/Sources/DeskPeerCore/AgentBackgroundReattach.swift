@@ -145,12 +145,14 @@ public enum AgentBackgroundReattach {
         let cleanErr = errorText.trimmingCharacters(in: .whitespacesAndNewlines)
         var resolvedConv = cleanConv.isEmpty ? (detached?.conversationId.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : cleanConv
         var isWorkerTask = false
+        var matchedBackgroundTask = detached != nil
         for idx in state.tasks.indices {
             let t = state.tasks[idx]
             let matches = (!effTask.isEmpty && (t.taskId == effTask || t.runId == effTask)) ||
                 (!effRun.isEmpty && (t.runId == effRun || t.taskId == effRun)) ||
                 (detached != nil && (t.taskId == detached!.taskId || t.runId == detached!.runId))
             if matches {
+                matchedBackgroundTask = true
                 if t.crewRole.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "worker" {
                     isWorkerTask = true
                 }
@@ -169,7 +171,8 @@ public enum AgentBackgroundReattach {
             }
         }
         let fgConv = state.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !isWorkerTask &&
+        if matchedBackgroundTask &&
+            !isWorkerTask &&
             !resolvedConv.isEmpty &&
             resolvedConv != fgConv &&
             (terminalStatus == AgentCockpitPolicy.taskStatusDone || terminalStatus == AgentCockpitPolicy.taskStatusError) {

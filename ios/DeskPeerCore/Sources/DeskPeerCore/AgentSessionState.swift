@@ -2381,8 +2381,8 @@ public enum AgentStreamReducer {
                 (!trimmedRawTaskId.isEmpty && (t.taskId == trimmedRawTaskId || t.runId == trimmedRawTaskId)) ||
                     (!trimmedRawRunId.isEmpty && (t.runId == trimmedRawRunId || t.taskId == trimmedRawRunId))
             }
-            if (detached != nil || matchedTask != nil) &&
-                (kind == AgentStreamEvent.kindSessionInit || kind == AgentStreamEvent.kindTurnDone) &&
+            guard detached != nil || matchedTask != nil else { return }
+            if (kind == AgentStreamEvent.kindSessionInit || kind == AgentStreamEvent.kindTurnDone) &&
                 !bgConv.isEmpty {
                 let effCwd = (detached?.cwd.isEmpty == false) ? detached!.cwd : (matchedTask?.cwd ?? "")
                 let effTitle = (detached?.prompt.isEmpty == false) ? detached!.prompt : (matchedTask?.title ?? "")
