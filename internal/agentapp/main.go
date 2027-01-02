@@ -333,6 +333,7 @@ type liveSession struct {
 	termOpRunning        bool
 	termShellsPushed     atomic.Bool
 	agentMu              sync.Mutex
+	agentWG              sync.WaitGroup
 	agentClosed          bool
 	agentCatalogSeq      atomic.Uint64
 	agentCatalogSentSeq  uint64

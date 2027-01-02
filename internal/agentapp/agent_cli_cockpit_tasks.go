@@ -185,7 +185,11 @@ func (s *liveSession) handleAgentHandoff(msg protocol.AgentMessage) {
 		Prompt:    handoffPrompt,
 		Task:      &sum,
 	})
-	go s.executeManagedTaskRun(task, taskCtx, mgr, runMsg, policy, targetAgent, realCwd, nil)
+	if !s.spawnAgentWorker(func() {
+		s.executeManagedTaskRun(task, taskCtx, mgr, runMsg, policy, targetAgent, realCwd, nil)
+	}) {
+		_, _ = mgr.CancelTask(newTaskID, s.id, !s.isOwnerSession())
+	}
 }
 
 func (s *liveSession) handleAgentCrossReview(msg protocol.AgentMessage) {

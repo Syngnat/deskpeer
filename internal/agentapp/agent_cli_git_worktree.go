@@ -373,7 +373,14 @@ func (s *liveSession) handleAgentArenaRun(msg protocol.AgentMessage) {
 		s.agentMu.Lock()
 		runGen := s.agentRunGen
 		s.agentMu.Unlock()
-		go s.handleAgentRunWithWorktree(runMsg, runGen, nil, realCwd, wtInfo.Path, policy.AllowedRoots)
+		wtPath := wtInfo.Path
+		if !s.spawnAgentWorker(func() {
+			s.handleAgentRunWithWorktree(runMsg, runGen, nil, realCwd, wtPath, policy.AllowedRoots)
+		}) {
+			rmCtx, rmCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = agentcli.RemoveTaskWorktreeInRoots(rmCtx, realCwd, wtPath, policy.AllowedRoots)
+			rmCancel()
+		}
 	}
 
 	if launchedCount == 0 {

@@ -379,7 +379,9 @@ func (s *liveSession) attachAgentChannel(dc *webrtc.DataChannel) {
 	s.channelsMu.Unlock()
 
 	dc.OnOpen(func() {
-		go s.sendAgentCatalog("", false)
+		s.spawnAgentWorker(func() {
+			s.sendAgentCatalog("", false)
+		})
 	})
 	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 		s.handleAgentMessage(msg.Data)
@@ -387,6 +389,24 @@ func (s *liveSession) attachAgentChannel(dc *webrtc.DataChannel) {
 	dc.OnClose(func() {
 		go s.stopAgentCLI()
 	})
+}
+
+func (s *liveSession) spawnAgentWorker(fn func()) bool {
+	if s == nil || fn == nil {
+		return false
+	}
+	s.agentMu.Lock()
+	if s.agentClosed {
+		s.agentMu.Unlock()
+		return false
+	}
+	s.agentWG.Add(1)
+	s.agentMu.Unlock()
+	go func() {
+		defer s.agentWG.Done()
+		fn()
+	}()
+	return true
 }
 
 func (s *liveSession) attachRejectedAgentOnlyTerminalChannel(dc *webrtc.DataChannel) {
@@ -447,47 +467,57 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 			s.sendAgentError(msg.RequestID, "", "", "too_many_requests", "too many concurrent agent requests")
 			return
 		}
-		go func() {
+		if !s.spawnAgentWorker(func() {
 			defer s.releaseAgentReqSlot()
 			s.sendAgentCatalog(msg.RequestID, msg.Refresh)
-		}()
+		}) {
+			s.releaseAgentReqSlot()
+		}
 	case protocol.AgentMsgAddRoot:
 		if !s.tryAcquireAgentReqSlot() {
 			s.sendAgentError(msg.RequestID, "", "", "too_many_requests", "too many concurrent agent requests")
 			return
 		}
-		go func() {
+		if !s.spawnAgentWorker(func() {
 			defer s.releaseAgentReqSlot()
 			s.handleAgentAddRoot(msg)
-		}()
+		}) {
+			s.releaseAgentReqSlot()
+		}
 	case protocol.AgentMsgListDirs:
 		if !s.tryAcquireAgentReqSlot() {
 			s.sendAgentError(msg.RequestID, "", "", "too_many_requests", "too many concurrent agent requests")
 			return
 		}
-		go func() {
+		if !s.spawnAgentWorker(func() {
 			defer s.releaseAgentReqSlot()
 			s.handleAgentListDirs(msg)
-		}()
+		}) {
+			s.releaseAgentReqSlot()
+		}
 	case protocol.AgentMsgHistoryList:
 		if !s.tryAcquireAgentReqSlot() {
 			s.sendAgentError(msg.RequestID, "", msg.AgentID, "too_many_requests", "too many concurrent agent requests")
 			return
 		}
-		go func() {
+		if !s.spawnAgentWorker(func() {
 			defer s.releaseAgentReqSlot()
 			s.handleAgentHistoryList(msg)
-		}()
+		}) {
+			s.releaseAgentReqSlot()
+		}
 	case protocol.AgentMsgHistoryLoad:
 		if !s.tryAcquireAgentReqSlot() {
 			s.sendAgentError(msg.RequestID, "", msg.AgentID, "too_many_requests", "too many concurrent agent requests")
 			return
 		}
 		watchSeq := s.bumpAgentHistoryWatchSeq()
-		go func() {
+		if !s.spawnAgentWorker(func() {
 			defer s.releaseAgentReqSlot()
 			s.handleAgentHistoryLoad(msg, watchSeq)
-		}()
+		}) {
+			s.releaseAgentReqSlot()
+		}
 	case protocol.AgentMsgRun:
 		runID := strings.TrimSpace(msg.RunID)
 		if runID == "" {
@@ -500,10 +530,12 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 			return
 		}
 		s.bumpAgentHistoryWatchSeq()
-		go func() {
+		if !s.spawnAgentWorker(func() {
 			defer release()
 			s.handleAgentRun(msg, runGen, release)
-		}()
+		}) {
+			release()
+		}
 	case protocol.AgentMsgCancel:
 		s.recordAgentCancelSync(msg.RunID)
 	case protocol.AgentMsgPtyOpen:
@@ -565,20 +597,24 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 				s.sendAgentError(msg.RequestID, "", msg.AgentID, "too_many_requests", "too many concurrent heavy agent operations")
 				return
 			}
-			go func() {
+			if !s.spawnAgentWorker(func() {
 				defer s.releaseAgentHeavySlot()
 				s.dispatchAgentCockpitReq(msg)
-			}()
+			}) {
+				s.releaseAgentHeavySlot()
+			}
 			return
 		}
 		if !s.tryAcquireAgentMetaSlot() {
 			s.sendAgentError(msg.RequestID, "", msg.AgentID, "too_many_requests", "too many concurrent agent requests")
 			return
 		}
-		go func() {
+		if !s.spawnAgentWorker(func() {
 			defer s.releaseAgentMetaSlot()
 			s.dispatchAgentCockpitReq(msg)
-		}()
+		}) {
+			s.releaseAgentMetaSlot()
+		}
 	}
 }
 
@@ -1099,8 +1135,10 @@ func (s *liveSession) handleAgentRunWithWorktree(
 	_, _, _ = task.AttachSubscriber(s.id, 0, false, s.makeTaskSender())
 
 	if aprReq, need := agentcli.EvaluateRunApproval(msg.ApprovalPolicy, msg.Mode, msg.Prompt); need {
-		task.UpdateStatus(mgr, protocol.AgentTaskStatusAwaitingApproval, "", aprReq)
+		var emittedReq protocol.AgentApprovalRequest
 		dec, aErr := task.broker.Request(taskCtx, *aprReq, func(req protocol.AgentApprovalRequest) {
+			emittedReq = req
+			task.UpdateStatus(mgr, protocol.AgentTaskStatusAwaitingApproval, "", &req)
 			task.EmitEvent(mgr, protocol.AgentStreamEvent{
 				Kind:     protocol.AgentEventApprovalRequest,
 				Approval: &req,
@@ -1108,7 +1146,10 @@ func (s *liveSession) handleAgentRunWithWorktree(
 		})
 		if aErr != nil {
 			cleanupCreatedWorktree()
-			resolved := *aprReq
+			resolved := emittedReq
+			if resolved.ID == "" {
+				resolved = *aprReq
+			}
 			resolved.Decision = dec
 			task.EmitEvent(mgr, protocol.AgentStreamEvent{
 				Kind:     protocol.AgentEventApprovalResolved,

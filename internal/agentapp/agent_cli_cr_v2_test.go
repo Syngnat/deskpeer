@@ -493,6 +493,9 @@ func TestConcurrentAgentRunRejectedImmediatelyWithRunAlreadyActive(t *testing.T)
 	releaseFile := filepath.Join(base, "release.flag")
 	mockCLI := filepath.Join(base, "mock-agy")
 	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "acp" ]; then
+  exit 1
+fi
 printf '{"type":"init","conversation_id":"conv-run1"}\n'
 while [ ! -f %q ]; do sleep 0.02; done
 printf '{"type":"turn_done","conversation_id":"conv-run1"}\n'

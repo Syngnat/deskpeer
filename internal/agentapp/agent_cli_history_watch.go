@@ -159,13 +159,17 @@ func (s *liveSession) startAgentHistoryWatch(
 	}
 	prev := s.agentHistoryWatch
 	s.agentHistoryWatch = next
+	s.agentWG.Add(1)
 	s.agentMu.Unlock()
 
 	if prev != nil && prev.cancel != nil {
 		prev.cancel()
 	}
 
-	go s.runAgentHistoryWatchLoop(ctx, done, next, watchSeq, cfg, agentID, agentKind, realCwd, convID, limit, initial, initialFP)
+	go func() {
+		defer s.agentWG.Done()
+		s.runAgentHistoryWatchLoop(ctx, done, next, watchSeq, cfg, agentID, agentKind, realCwd, convID, limit, initial, initialFP)
+	}()
 }
 
 func (s *liveSession) runAgentHistoryWatchLoop(

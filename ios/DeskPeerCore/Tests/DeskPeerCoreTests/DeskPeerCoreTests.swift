@@ -5481,6 +5481,7 @@ final class DeskPeerCoreTests: XCTestCase {
                 AgentDiscoveredWorkspace(path: "/Users/alice/work/active", agentIds: ["codex"], allowed: true, sessionCount: 1, lastUsedAt: 200),
                 AgentDiscoveredWorkspace(path: "/Users/alice/work/empty", agentIds: ["codex"], allowed: true, sessionCount: 0, lastUsedAt: 0),
             ],
+            canManageRoots: true,
             recentSessions: [
                 AgentHistoryItem(agentId: "codex", cwd: "/Users/alice/work/active", conversationId: "active-1", title: "Active", updatedAt: 300),
                 AgentHistoryItem(agentId: "codex", cwd: "/Users/alice/work/old", conversationId: "archived-1", title: "Archived", updatedAt: 250, archived: true),
@@ -5495,6 +5496,9 @@ final class DeskPeerCoreTests: XCTestCase {
             Set(AgentProjectTreeBuilder.build(state: archiveState, archiveFilter: "all").map(\.name)),
             Set(["active", "empty", "old"])
         )
+        var nonOwnerArchiveState = archiveState
+        nonOwnerArchiveState.canManageRoots = false
+        XCTAssertTrue(AgentProjectTreeBuilder.build(state: nonOwnerArchiveState, archiveFilter: "archived").isEmpty)
         let knownSessionCountState = AgentSessionState(
             catalogLoaded: true,
             discoveredWorkspaces: [

@@ -240,9 +240,11 @@ func newAgentLoopbackPair(t *testing.T, ag *agent, controllerID string, trusted 
 		t.Fatal("timed out waiting for agent DataChannel open")
 	}
 	cleanup := func() {
-		ls.close()
 		_ = pcCtrl.Close()
 		_ = pcAgent.Close()
+		ls.close()
+		ag.shutdownAgentTaskManager()
+		ls.agentWG.Wait()
 	}
 	return ls, dcAgent, msgCh, cleanup
 }
