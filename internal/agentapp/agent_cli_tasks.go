@@ -176,6 +176,9 @@ func (a *agent) shutdownAgentTaskManager() {
 	a.agentTaskMu.Lock()
 	mgr := a.agentTasks
 	cancel := a.agentBgCancel
+	a.agentTasks = nil
+	a.agentBgCtx = nil
+	a.agentBgCancel = nil
 	a.agentTaskMu.Unlock()
 	if cancel != nil {
 		cancel()

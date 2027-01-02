@@ -43,52 +43,70 @@ func readSafeRegularFileBounded(filePath string, maxBytes int64) ([]byte, error)
 	}
 	var out []byte
 	err := withConsoleUserImpersonation(func() error {
-		if rErr := winlock.RejectReparsePointPath(cleaned); rErr != nil {
-			return rErr
-		}
-		st, lErr := os.Lstat(cleaned)
-		if lErr != nil {
-			return lErr
-		}
-		if !st.Mode().IsRegular() {
-			return fmt.Errorf("refusing to read non-regular file: %s", cleaned)
-		}
-		if maxBytes > 0 && st.Size() > maxBytes {
-			return fmt.Errorf("file exceeds size limit (%d > %d): %s", st.Size(), maxBytes, cleaned)
-		}
-		f, oErr := os.Open(cleaned)
-		if oErr != nil {
-			return oErr
-		}
-		defer f.Close()
-
-		fst, fErr := f.Stat()
-		if fErr != nil {
-			return fErr
-		}
-		if !fst.Mode().IsRegular() || !os.SameFile(st, fst) {
-			return fmt.Errorf("file changed or is not a regular file during read: %s", cleaned)
-		}
-		if maxBytes > 0 {
-			if fst.Size() > maxBytes {
-				return fmt.Errorf("file exceeds size limit (%d > %d): %s", fst.Size(), maxBytes, cleaned)
-			}
-			data, rErr := io.ReadAll(io.LimitReader(f, maxBytes+1))
-			if rErr != nil {
+		const maxAtomicReplaceRetries = 3
+		for attempt := 0; attempt < maxAtomicReplaceRetries; attempt++ {
+			if rErr := winlock.RejectReparsePointPath(cleaned); rErr != nil {
 				return rErr
 			}
-			if int64(len(data)) > maxBytes {
-				return fmt.Errorf("file exceeded size limit (%d) during read: %s", maxBytes, cleaned)
+			st, lErr := os.Lstat(cleaned)
+			if lErr != nil {
+				return lErr
+			}
+			if !st.Mode().IsRegular() {
+				return fmt.Errorf("refusing to read non-regular file: %s", cleaned)
+			}
+			if maxBytes > 0 && st.Size() > maxBytes {
+				return fmt.Errorf("file exceeds size limit (%d > %d): %s", st.Size(), maxBytes, cleaned)
+			}
+			f, oErr := os.Open(cleaned)
+			if oErr != nil {
+				if os.IsNotExist(oErr) && attempt+1 < maxAtomicReplaceRetries {
+					continue
+				}
+				return oErr
+			}
+
+			fst, fErr := f.Stat()
+			if fErr != nil {
+				_ = f.Close()
+				return fErr
+			}
+			if !fst.Mode().IsRegular() {
+				_ = f.Close()
+				return fmt.Errorf("file changed or is not a regular file during read: %s", cleaned)
+			}
+			if !os.SameFile(st, fst) {
+				_ = f.Close()
+				if attempt+1 < maxAtomicReplaceRetries {
+					continue
+				}
+				return fmt.Errorf("file changed or is not a regular file during read: %s", cleaned)
+			}
+			if maxBytes > 0 {
+				if fst.Size() > maxBytes {
+					_ = f.Close()
+					return fmt.Errorf("file exceeds size limit (%d > %d): %s", fst.Size(), maxBytes, cleaned)
+				}
+				data, rErr := io.ReadAll(io.LimitReader(f, maxBytes+1))
+				_ = f.Close()
+				if rErr != nil {
+					return rErr
+				}
+				if int64(len(data)) > maxBytes {
+					return fmt.Errorf("file exceeded size limit (%d) during read: %s", maxBytes, cleaned)
+				}
+				out = data
+				return nil
+			}
+			data, rErr := io.ReadAll(f)
+			_ = f.Close()
+			if rErr != nil {
+				return rErr
 			}
 			out = data
 			return nil
 		}
-		data, rErr := io.ReadAll(f)
-		if rErr != nil {
-			return rErr
-		}
-		out = data
-		return nil
+		return fmt.Errorf("file changed or is not a regular file during read: %s", cleaned)
 	})
 	if err != nil {
 		return nil, err
