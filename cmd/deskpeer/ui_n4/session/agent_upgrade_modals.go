@@ -286,6 +286,12 @@ func renderAgentContextDrawer(
 			kit.IconKeycap(c, tok, icons.Refresh, tr("Refresh"), 28, true, false, reduceMotion, uAct.RefreshContext)
 			kit.IconKeycap(c, tok, icons.Close, tr("Close"), 28, true, false, reduceMotion, uAct.CloseContext)
 		})
+		if strings.TrimSpace(up.ContextError) != "" {
+			kit.Banner(c, tok, icons.ShieldAlert, tr("Context error"), up.ContextError, styles.ToneDanger, nil)
+			if up.Context == nil {
+				return
+			}
+		}
 		if up.ContextLoading {
 			kit.Banner(c, tok, icons.Info, tr("Inspecting workspace…"), "", styles.ToneNeutral, nil)
 			return

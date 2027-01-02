@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 const maxWindowsShimBytes = 16 * 1024
@@ -67,93 +69,119 @@ func resolveLaunchTarget(goos, absBin string, args []string, searchDirs []string
 // into a direct PE executable (node.exe) plus the verified JavaScript entrypoint
 // inside the shim's own directory tree. It NEVER invokes cmd.exe.
 func ResolveWindowsNpmShim(shimPath string, searchDirs []string) (string, []string, error) {
-	trimmed := strings.TrimSpace(shimPath)
+	trimmed := stripWindowsVerbatimPrefix(strings.TrimSpace(shimPath))
 	if trimmed == "" || !isWindowsBatchExt(trimmed) {
 		return "", nil, ErrUnsupportedWindowsShim
 	}
-	info, err := os.Stat(trimmed)
-	if err != nil || info.IsDir() {
-		return "", nil, fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, err)
+	if isWindowsUNCPath(trimmed) {
+		return "", nil, fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, ErrWindowsUNCExecutable)
 	}
-	if info.Size() <= 0 || info.Size() > maxWindowsShimBytes {
-		return "", nil, fmt.Errorf("%w: unexpected shim size %d", ErrUnsupportedWindowsShim, info.Size())
-	}
-	raw, err := os.ReadFile(trimmed)
-	if err != nil {
-		return "", nil, fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, err)
-	}
-	relScript, nodeFlags, ok := parseNpmShimInvocation(string(raw))
-	directExe := false
-	if !ok {
-		relExe, exeOK := parseNpmDirectExeShimInvocation(string(raw))
-		if !exeOK {
-			return "", nil, ErrUnsupportedWindowsShim
+
+	var outExe string
+	var outArgs []string
+	err := withConsoleUserImpersonation(func() error {
+		if rErr := winlock.RejectReparsePointPath(trimmed); rErr != nil {
+			return fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, rErr)
 		}
-		relScript = relExe
-		directExe = true
-	}
-
-	shimDir := filepath.Dir(trimmed)
-	realShimDir, err := filepath.EvalSymlinks(filepath.Clean(shimDir))
-	if err != nil {
-		return "", nil, fmt.Errorf("%w: resolve shim dir: %v", ErrUnsupportedWindowsShim, err)
-	}
-	realShimDir = stripWindowsVerbatimPrefix(realShimDir)
-	realShimDir, err = filepath.Abs(filepath.Clean(realShimDir))
-	if err != nil {
-		return "", nil, fmt.Errorf("%w: abs shim dir: %v", ErrUnsupportedWindowsShim, err)
-	}
-	realShimDir = stripWindowsVerbatimPrefix(realShimDir)
-
-	var allowedRoot string
-	if directExe {
-		allowedRoot, err = resolveDirectExeShimAllowedRoot(realShimDir, relScript)
-	} else {
-		allowedRoot, err = resolveShimAllowedRoot(realShimDir, relScript)
-	}
-	if err != nil {
-		return "", nil, fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, err)
-	}
-
-	candidateScript := filepath.Join(realShimDir, filepath.FromSlash(relScript))
-	realScript, err := filepath.EvalSymlinks(filepath.Clean(candidateScript))
-	if err != nil {
-		return "", nil, fmt.Errorf("%w: resolve shim target: %v", ErrUnsupportedWindowsShim, err)
-	}
-	realScript = stripWindowsVerbatimPrefix(realScript)
-	realScript, err = filepath.Abs(filepath.Clean(realScript))
-	if err != nil {
-		return "", nil, fmt.Errorf("%w: abs shim target: %v", ErrUnsupportedWindowsShim, err)
-	}
-	realScript = stripWindowsVerbatimPrefix(realScript)
-	if !isPathWithinRoot(allowedRoot, realScript) {
-		return "", nil, fmt.Errorf("%w: shim target escapes allowed directory", ErrUnsupportedWindowsShim)
-	}
-	scriptInfo, err := os.Stat(realScript)
-	if err != nil || !scriptInfo.Mode().IsRegular() {
-		return "", nil, fmt.Errorf("%w: shim target is not a regular file", ErrUnsupportedWindowsShim)
-	}
-	if runtime.GOOS == "windows" && !isWindowsLocalDrivePath(realScript) {
-		return "", nil, fmt.Errorf("%w: shim target must be a local drive path", ErrUnsupportedWindowsShim)
-	}
-	if directExe {
-		if !strings.EqualFold(filepath.Ext(realScript), ".exe") {
-			return "", nil, fmt.Errorf("%w: direct shim target extension is not .exe", ErrUnsupportedWindowsShim)
+		raw, rErr := readSafeRegularFileBounded(trimmed, maxWindowsShimBytes)
+		if rErr != nil {
+			return fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, rErr)
 		}
-		return realScript, nil, nil
-	}
-	if !isAllowedNodeScriptExt(realScript) {
-		return "", nil, fmt.Errorf("%w: shim target extension is not .js/.mjs/.cjs", ErrUnsupportedWindowsShim)
-	}
+		if len(raw) == 0 {
+			return fmt.Errorf("%w: unexpected shim size 0", ErrUnsupportedWindowsShim)
+		}
+		relScript, nodeFlags, ok := parseNpmShimInvocation(string(raw))
+		directExe := false
+		if !ok {
+			relExe, exeOK := parseNpmDirectExeShimInvocation(string(raw))
+			if !exeOK {
+				return ErrUnsupportedWindowsShim
+			}
+			relScript = relExe
+			directExe = true
+		}
 
-	nodeExe, err := findWindowsNodeExe(realShimDir, searchDirs)
+		shimDir := filepath.Clean(filepath.Dir(trimmed))
+		if rErr := winlock.RejectReparsePointPath(shimDir); rErr != nil {
+			return fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, rErr)
+		}
+		realShimDir, sErr := filepath.EvalSymlinks(shimDir)
+		if sErr != nil {
+			return fmt.Errorf("%w: resolve shim dir: %v", ErrUnsupportedWindowsShim, sErr)
+		}
+		realShimDir = stripWindowsVerbatimPrefix(realShimDir)
+		realShimDir, sErr = filepath.Abs(filepath.Clean(realShimDir))
+		if sErr != nil {
+			return fmt.Errorf("%w: abs shim dir: %v", ErrUnsupportedWindowsShim, sErr)
+		}
+		realShimDir = stripWindowsVerbatimPrefix(realShimDir)
+		if isWindowsUNCPath(realShimDir) {
+			return fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, ErrWindowsUNCExecutable)
+		}
+
+		var allowedRoot string
+		if directExe {
+			allowedRoot, sErr = resolveDirectExeShimAllowedRoot(realShimDir, relScript)
+		} else {
+			allowedRoot, sErr = resolveShimAllowedRoot(realShimDir, relScript)
+		}
+		if sErr != nil {
+			return fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, sErr)
+		}
+
+		candidateScript := filepath.Clean(filepath.Join(realShimDir, filepath.FromSlash(relScript)))
+		if rErr := winlock.RejectReparsePointPath(candidateScript); rErr != nil {
+			return fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, rErr)
+		}
+		realScript, sErr := filepath.EvalSymlinks(candidateScript)
+		if sErr != nil {
+			return fmt.Errorf("%w: resolve shim target: %v", ErrUnsupportedWindowsShim, sErr)
+		}
+		realScript = stripWindowsVerbatimPrefix(realScript)
+		realScript, sErr = filepath.Abs(filepath.Clean(realScript))
+		if sErr != nil {
+			return fmt.Errorf("%w: abs shim target: %v", ErrUnsupportedWindowsShim, sErr)
+		}
+		realScript = stripWindowsVerbatimPrefix(realScript)
+		if isWindowsUNCPath(realScript) || winlock.RejectReparsePointPath(realScript) != nil {
+			return fmt.Errorf("%w: unsafe shim target path", ErrUnsupportedWindowsShim)
+		}
+		if !isPathWithinRoot(allowedRoot, realScript) {
+			return fmt.Errorf("%w: shim target escapes allowed directory", ErrUnsupportedWindowsShim)
+		}
+		scriptInfo, sErr := os.Lstat(realScript)
+		if sErr != nil || !scriptInfo.Mode().IsRegular() {
+			return fmt.Errorf("%w: shim target is not a regular file", ErrUnsupportedWindowsShim)
+		}
+		if runtime.GOOS == "windows" && !isWindowsLocalDrivePath(realScript) {
+			return fmt.Errorf("%w: shim target must be a local drive path", ErrUnsupportedWindowsShim)
+		}
+		if directExe {
+			if !strings.EqualFold(filepath.Ext(realScript), ".exe") {
+				return fmt.Errorf("%w: direct shim target extension is not .exe", ErrUnsupportedWindowsShim)
+			}
+			outExe = realScript
+			return nil
+		}
+		if !isAllowedNodeScriptExt(realScript) {
+			return fmt.Errorf("%w: shim target extension is not .js/.mjs/.cjs", ErrUnsupportedWindowsShim)
+		}
+
+		nodeExe, nErr := findWindowsNodeExe(realShimDir, searchDirs)
+		if nErr != nil {
+			return fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, nErr)
+		}
+		prefixArgs := make([]string, 0, len(nodeFlags)+1)
+		prefixArgs = append(prefixArgs, nodeFlags...)
+		prefixArgs = append(prefixArgs, realScript)
+		outExe = nodeExe
+		outArgs = prefixArgs
+		return nil
+	})
 	if err != nil {
-		return "", nil, fmt.Errorf("%w: %v", ErrUnsupportedWindowsShim, err)
+		return "", nil, err
 	}
-	prefixArgs := make([]string, 0, len(nodeFlags)+1)
-	prefixArgs = append(prefixArgs, nodeFlags...)
-	prefixArgs = append(prefixArgs, realScript)
-	return nodeExe, prefixArgs, nil
+	return outExe, outArgs, nil
 }
 
 func resolveDirectExeShimAllowedRoot(realShimDir, relExe string) (string, error) {
@@ -435,23 +463,33 @@ func findWindowsNodeExe(shimDir string, searchDirs []string) (string, error) {
 
 	seen := make(map[string]struct{}, len(candidates))
 	for _, cand := range candidates {
-		cleaned := filepath.Clean(cand)
+		cleaned := stripWindowsVerbatimPrefix(filepath.Clean(cand))
+		if isWindowsUNCPath(cleaned) {
+			continue
+		}
 		key := strings.ToLower(cleaned)
 		if _, dup := seen[key]; dup {
 			continue
 		}
 		seen[key] = struct{}{}
-		info, err := os.Stat(cleaned)
-		if err != nil || info.IsDir() {
+		if winlock.RejectReparsePointPath(cleaned) != nil {
+			continue
+		}
+		info, err := os.Lstat(cleaned)
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		if realNode, rErr := filepath.EvalSymlinks(cleaned); rErr == nil {
-			if absNode, aErr := filepath.Abs(filepath.Clean(realNode)); aErr == nil {
-				return absNode, nil
+			realNode = stripWindowsVerbatimPrefix(filepath.Clean(realNode))
+			if isWindowsUNCPath(realNode) || winlock.RejectReparsePointPath(realNode) != nil {
+				continue
+			}
+			if absNode, aErr := filepath.Abs(realNode); aErr == nil {
+				return stripWindowsVerbatimPrefix(absNode), nil
 			}
 		}
 		if absNode, aErr := filepath.Abs(cleaned); aErr == nil {
-			return absNode, nil
+			return stripWindowsVerbatimPrefix(absNode), nil
 		}
 	}
 	return "", errors.New("node.exe not found for npm shim")

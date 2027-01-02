@@ -194,7 +194,7 @@ func renderMCPClientRow(
 					ui.Text(c, item.Name).FontSize(styles.TextSM).FontWeight(600).TextColor(nameColor).SingleLine()
 					if item.MCPInstalled {
 						if item.ConfigIssue != "" {
-							kit.StatusPill(c, tok, n4MCPConfigIssueLabel(act, item.ConfigIssue), styles.ToneWarning, true)
+							kit.StatusPill(c, tok, n4MCPConfigIssueLabel(act, item.ConfigIssue), styles.ToneDanger, true)
 						} else {
 							kit.StatusPill(c, tok, "MCP", styles.ToneSuccess, true)
 						}
@@ -208,7 +208,7 @@ func renderMCPClientRow(
 					if item.ManagedBy != "" {
 						tone := styles.ToneAccent
 						if item.ConfigIssue != "" {
-							tone = styles.ToneWarning
+							tone = styles.ToneDanger
 						}
 						kit.StatusPill(c, tok, act.Translate("Managed by Magpie"), tone, false)
 					}

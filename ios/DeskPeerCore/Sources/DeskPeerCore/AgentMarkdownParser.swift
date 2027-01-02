@@ -38,16 +38,52 @@ public struct AgentInlineSpan: Equatable, Sendable {
 }
 
 public enum AgentMarkdownParser {
-    public static func parseBlocks(_ raw: String) -> [AgentMarkdownBlock] {
-        let normalized = raw
+    internal struct CheckpointedParseResult {
+        let blocks: [AgentMarkdownBlock]
+        let safePrefix: String
+        let safePrefixBlocks: [AgentMarkdownBlock]
+    }
+
+    internal static func normalizeNewlines(_ raw: String) -> String {
+        guard raw.contains("\r") else { return raw }
+        return raw
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    public static func parseBlocks(_ raw: String) -> [AgentMarkdownBlock] {
+        parseNormalizedWithCheckpoint(normalizeNewlines(raw)).blocks
+    }
+
+    internal static func parseNormalizedWithCheckpoint(_ normalized: String) -> CheckpointedParseResult {
         if normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return []
+            return CheckpointedParseResult(blocks: [], safePrefix: "", safePrefixBlocks: [])
         }
         let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var lineStartCharOffsets: [Int] = []
+        lineStartCharOffsets.reserveCapacity(lines.count + 1)
+        var runningChars = 0
+        for (idx, ln) in lines.enumerated() {
+            lineStartCharOffsets.append(runningChars)
+            runningChars += ln.count
+            if idx < lines.count - 1 {
+                runningChars += 1
+            }
+        }
+        lineStartCharOffsets.append(runningChars)
+
         var out: [AgentMarkdownBlock] = []
         var paraLines: [String] = []
+        var safeCharOffset = 0
+        var safeBlockCount = 0
+
+        func recordSafeCheckpoint(nextLineIndex: Int) {
+            // Only checkpoint after a line that was already terminated by '\n' (nextLineIndex < lines.count).
+            if paraLines.isEmpty && nextLineIndex > 0 && nextLineIndex < lines.count {
+                safeCharOffset = lineStartCharOffsets[nextLineIndex]
+                safeBlockCount = out.count
+            }
+        }
 
         func flushPara() {
             if paraLines.isEmpty { return }
@@ -65,14 +101,17 @@ public enum AgentMarkdownParser {
             if trimmed.isEmpty {
                 flushPara()
                 i += 1
+                recordSafeCheckpoint(nextLineIndex: i)
                 continue
             }
             if let fence = parseFenceOpen(trimmed) {
                 flushPara()
                 i += 1
                 var codeLines: [String] = []
+                var closedFenceLine: Int?
                 while i < lines.count {
                     if isFenceClose(lines[i].trimmingCharacters(in: .whitespaces), ch: fence.ch, minLen: fence.len) {
+                        closedFenceLine = i
                         i += 1
                         break
                     }
@@ -82,18 +121,23 @@ public enum AgentMarkdownParser {
                 var body = codeLines.joined(separator: "\n")
                 while body.hasSuffix("\n") { body.removeLast() }
                 out.append(.codeBlock(language: fence.lang, code: body))
+                if let closedLine = closedFenceLine, closedLine < lines.count - 1 {
+                    recordSafeCheckpoint(nextLineIndex: i)
+                }
                 continue
             }
             if isHorizontalRuleLine(trimmed) {
                 flushPara()
                 out.append(.horizontalRule)
                 i += 1
+                recordSafeCheckpoint(nextLineIndex: i)
                 continue
             }
             if let heading = parseHeadingLine(trimmed) {
                 flushPara()
                 out.append(heading)
                 i += 1
+                recordSafeCheckpoint(nextLineIndex: i)
                 continue
             }
             if i + 1 < lines.count && isTableHeaderPair(line, lines[i + 1]) {
@@ -132,13 +176,16 @@ public enum AgentMarkdownParser {
                 flushPara()
                 out.append(item)
                 i += 1
+                recordSafeCheckpoint(nextLineIndex: i)
                 continue
             }
             paraLines.append(line)
             i += 1
         }
         flushPara()
-        return out
+        let safePrefix = safeCharOffset > 0 ? String(normalized.prefix(safeCharOffset)) : ""
+        let safeBlocks = safeBlockCount > 0 ? Array(out.prefix(safeBlockCount)) : []
+        return CheckpointedParseResult(blocks: out, safePrefix: safePrefix, safePrefixBlocks: safeBlocks)
     }
 
     public static func parseInline(_ raw: String) -> [AgentInlineSpan] {

@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -171,13 +170,30 @@ func startStreamProcess(absBin string, args []string, cwd string, env []string) 
 	return startStreamProcessWithStdin(absBin, args, cwd, env, false)
 }
 
+func startStreamProcessWithEnvTransform(
+	absBin string,
+	args []string,
+	cwd string,
+	env []string,
+	transform func([]string) []string,
+) (streamProcess, error) {
+	if winlock.IsRunningAsSystem() {
+		return startStreamProcessAsConsoleUserWithTransform(absBin, args, cwd, false, transform)
+	}
+	effectiveEnv := env
+	if transform != nil {
+		effectiveEnv = transform(effectiveEnv)
+	}
+	return startStreamProcessCurrentUserWithStdin(absBin, args, cwd, effectiveEnv, false)
+}
+
 func startInteractiveStreamProcess(absBin string, args []string, cwd string, env []string) (streamProcess, error) {
 	return startStreamProcessWithStdin(absBin, args, cwd, env, true)
 }
 
 func startStreamProcessWithStdin(absBin string, args []string, cwd string, env []string, needStdin bool) (streamProcess, error) {
 	if winlock.IsRunningAsSystem() {
-		return startStreamProcessAsConsoleUserWithStdin(absBin, args, cwd, needStdin)
+		return startStreamProcessAsConsoleUserWithTransform(absBin, args, cwd, needStdin, nil)
 	}
 	return startStreamProcessCurrentUserWithStdin(absBin, args, cwd, env, needStdin)
 }
@@ -187,149 +203,11 @@ func startStreamProcessCurrentUser(absBin string, args []string, cwd string, env
 }
 
 func startStreamProcessCurrentUserWithStdin(absBin string, args []string, cwd string, env []string, needStdin bool) (streamProcess, error) {
-	cmd := exec.Command(absBin, args...)
-	cmd.Dir = cwd
-	cmd.Env = env
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: createNoWindowFlag,
+	effectiveEnv := env
+	if len(effectiveEnv) == 0 {
+		effectiveEnv = enrichedEnv()
 	}
-	var stdinR, stdinW *os.File
-	if needStdin {
-		var err error
-		stdinR, stdinW, err = os.Pipe()
-		if err != nil {
-			return nil, fmt.Errorf("create stdin pipe: %w", err)
-		}
-		cmd.Stdin = stdinR
-	}
-	stdoutR, stdoutW, err := os.Pipe()
-	if err != nil {
-		if stdinR != nil {
-			_ = stdinR.Close()
-			_ = stdinW.Close()
-		}
-		return nil, fmt.Errorf("create stdout pipe: %w", err)
-	}
-	stderrR, stderrW, err := os.Pipe()
-	if err != nil {
-		if stdinR != nil {
-			_ = stdinR.Close()
-			_ = stdinW.Close()
-		}
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		return nil, fmt.Errorf("create stderr pipe: %w", err)
-	}
-	cmd.Stdout = stdoutW
-	cmd.Stderr = stderrW
-	job, jobErr := createKillOnCloseJob()
-	if err := cmd.Start(); err != nil {
-		if stdinR != nil {
-			_ = stdinR.Close()
-			_ = stdinW.Close()
-		}
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		_ = stderrR.Close()
-		_ = stderrW.Close()
-		if job != 0 {
-			_ = windows.CloseHandle(job)
-		}
-		return nil, fmt.Errorf("start agent process: %w", err)
-	}
-	if stdinR != nil {
-		_ = stdinR.Close()
-	}
-	_ = stdoutW.Close()
-	_ = stderrW.Close()
-	if jobErr == nil && job != 0 && cmd.Process != nil {
-		if hProc, oErr := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid)); oErr == nil {
-			if aErr := windows.AssignProcessToJobObject(job, hProc); aErr != nil {
-				_ = windows.CloseHandle(job)
-				job = 0
-			}
-			_ = windows.CloseHandle(hProc)
-		} else {
-			_ = windows.CloseHandle(job)
-			job = 0
-		}
-	}
-	p := &windowsExecStreamProcess{
-		cmd:      cmd,
-		job:      job,
-		stdin:    stdinW,
-		stdout:   stdoutR,
-		stderr:   stderrR,
-		waitDone: make(chan struct{}),
-	}
-	go p.reap()
-	return p, nil
-}
-
-type windowsExecStreamProcess struct {
-	mu       sync.Mutex
-	cmd      *exec.Cmd
-	job      windows.Handle
-	stdin    io.WriteCloser
-	stdout   io.ReadCloser
-	stderr   io.ReadCloser
-	waitDone chan struct{}
-	exitCode int
-	waitErr  error
-	termOnce sync.Once
-}
-
-func (p *windowsExecStreamProcess) reap() {
-	defer func() {
-		p.mu.Lock()
-		job := p.job
-		p.job = 0
-		p.mu.Unlock()
-		if job != 0 {
-			terminateAndDrainJob(job)
-		}
-		close(p.waitDone)
-	}()
-	err := p.cmd.Wait()
-	if err == nil {
-		p.exitCode = 0
-		return
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		p.exitCode = exitErr.ExitCode()
-		return
-	}
-	p.exitCode = -1
-	p.waitErr = err
-}
-
-func (p *windowsExecStreamProcess) Stdin() io.WriteCloser { return p.stdin }
-func (p *windowsExecStreamProcess) Stdout() io.ReadCloser { return p.stdout }
-func (p *windowsExecStreamProcess) Stderr() io.ReadCloser { return p.stderr }
-
-func (p *windowsExecStreamProcess) Wait() (int, error) {
-	<-p.waitDone
-	return p.exitCode, p.waitErr
-}
-
-func (p *windowsExecStreamProcess) Terminate() {
-	p.termOnce.Do(func() {
-		if p.stdin != nil {
-			_ = p.stdin.Close()
-		}
-		p.mu.Lock()
-		if p.job != 0 {
-			_ = windows.TerminateJobObject(p.job, 1)
-			p.mu.Unlock()
-			return
-		}
-		p.mu.Unlock()
-		if p.cmd != nil && p.cmd.Process != nil {
-			_ = p.cmd.Process.Kill()
-		}
-	})
+	return spawnWindowsJobProcess(0, absBin, args, cwd, effectiveEnv, needStdin)
 }
 
 func startStreamProcessAsConsoleUser(absBin string, args []string, cwd string) (streamProcess, error) {
@@ -337,43 +215,72 @@ func startStreamProcessAsConsoleUser(absBin string, args []string, cwd string) (
 }
 
 func startStreamProcessAsConsoleUserWithStdin(absBin string, args []string, cwd string, needStdin bool) (streamProcess, error) {
+	return startStreamProcessAsConsoleUserWithTransform(absBin, args, cwd, needStdin, nil)
+}
+
+func startStreamProcessAsConsoleUserWithTransform(
+	absBin string,
+	args []string,
+	cwd string,
+	needStdin bool,
+	transform func([]string) []string,
+) (streamProcess, error) {
 	token, err := acquireActiveConsoleUserToken()
 	if err != nil {
 		return nil, err
 	}
 	defer token.Close()
 
-	// token.Environ(false) internally calls CreateEnvironmentBlock once; only
-	// fall back to a raw CreateEnvironmentBlock call if Environ returns an error.
-	var fallbackEnvBlock *uint16
-	var customEnvUTF16 []uint16
-	var envPtr *uint16
-	if userEnv, envErr := token.Environ(false); envErr == nil && len(userEnv) > 0 {
-		merged := mergePathIntoEnv(terminal.SanitizeChildEnv(userEnv), candidateSearchDirs())
-		customEnvUTF16 = buildWindowsMergedEnvUTF16(merged, nil)
-		if len(customEnvUTF16) > 0 {
-			envPtr = &customEnvUTF16[0]
+	rawUserEnv, envErr := token.Environ(false)
+	if envErr != nil {
+		return nil, fmt.Errorf("query console user environment block: %w", envErr)
+	}
+	mergedEnv, prepErr := prepareConsoleUserProcessEnv(rawUserEnv, candidateSearchDirs(), transform)
+	if prepErr != nil {
+		return nil, prepErr
+	}
+	return spawnWindowsJobProcess(token, absBin, args, cwd, mergedEnv, needStdin)
+}
+
+func spawnWindowsJobProcess(
+	token windows.Token,
+	absBin string,
+	args []string,
+	cwd string,
+	env []string,
+	needStdin bool,
+) (streamProcess, error) {
+	resolvedBin := strings.TrimSpace(absBin)
+	if resolvedBin == "" {
+		return nil, errors.New("executable path is required")
+	}
+	if !filepath.IsAbs(resolvedBin) {
+		if lp, err := exec.LookPath(resolvedBin); err == nil && strings.TrimSpace(lp) != "" {
+			resolvedBin = lp
 		}
-	} else {
-		if err := windows.CreateEnvironmentBlock(&fallbackEnvBlock, token, false); err != nil {
-			return nil, fmt.Errorf("create console user environment block: %w", err)
-		}
-		defer windows.DestroyEnvironmentBlock(fallbackEnvBlock)
-		envPtr = fallbackEnvBlock
 	}
 
-	appName, err := windows.UTF16PtrFromString(absBin)
+	customEnvUTF16 := buildWindowsMergedEnvUTF16(env, nil)
+	var envPtr *uint16
+	if len(customEnvUTF16) > 0 {
+		envPtr = &customEnvUTF16[0]
+	}
+
+	appName, err := windows.UTF16PtrFromString(resolvedBin)
 	if err != nil {
 		return nil, err
 	}
-	cmdLineStr := windows.ComposeCommandLine(append([]string{absBin}, args...))
+	cmdLineStr := windows.ComposeCommandLine(append([]string{resolvedBin}, args...))
 	cmdLine, err := windows.UTF16PtrFromString(cmdLineStr)
 	if err != nil {
 		return nil, err
 	}
-	dirPtr, err := windows.UTF16PtrFromString(cwd)
-	if err != nil {
-		return nil, err
+	var dirPtr *uint16
+	if trimmedCwd := strings.TrimSpace(cwd); trimmedCwd != "" {
+		dirPtr, err = windows.UTF16PtrFromString(trimmedCwd)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	job, err := createKillOnCloseJob()
@@ -382,8 +289,9 @@ func startStreamProcessAsConsoleUserWithStdin(absBin string, args []string, cwd 
 	}
 
 	// Serialize inheritable pipe creation + PROC_THREAD_ATTRIBUTE_HANDLE_LIST +
-	// CreateProcessAsUser + closing child pipe ends so sibling probes or
-	// unrelated LocalSystem handles are never inherited by the user child.
+	// CreateProcess(AsUser) + closing child pipe ends so sibling probes or
+	// unrelated handles are never inherited by the child process, and start with
+	// CREATE_SUSPENDED so the child enters the Job Object before executing.
 	windowsProcCreateMu.Lock()
 
 	sa := &windows.SecurityAttributes{
@@ -498,19 +406,35 @@ func startStreamProcessAsConsoleUserWithStdin(absBin string, args []string, cwd 
 
 	var pi windows.ProcessInformation
 	flags := uint32(createNoWindowFlag | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_SUSPENDED | windows.EXTENDED_STARTUPINFO_PRESENT)
-	createErr := windows.CreateProcessAsUser(
-		token,
-		appName,
-		cmdLine,
-		nil,
-		nil,
-		true,
-		flags,
-		envPtr,
-		dirPtr,
-		&siEx.StartupInfo,
-		&pi,
-	)
+	var createErr error
+	if token != 0 {
+		createErr = windows.CreateProcessAsUser(
+			token,
+			appName,
+			cmdLine,
+			nil,
+			nil,
+			true,
+			flags,
+			envPtr,
+			dirPtr,
+			&siEx.StartupInfo,
+			&pi,
+		)
+	} else {
+		createErr = windows.CreateProcess(
+			appName,
+			cmdLine,
+			nil,
+			nil,
+			true,
+			flags,
+			envPtr,
+			dirPtr,
+			&siEx.StartupInfo,
+			&pi,
+		)
+	}
 	runtime.KeepAlive(handleList)
 	runtime.KeepAlive(attrBuf)
 	runtime.KeepAlive(customEnvUTF16)
@@ -524,7 +448,10 @@ func startStreamProcessAsConsoleUserWithStdin(absBin string, args []string, cwd 
 	if createErr != nil {
 		_ = windows.CloseHandle(job)
 		closeParentEnds()
-		return nil, fmt.Errorf("CreateProcessAsUser(%s): %w", filepath.Base(absBin), createErr)
+		if token != 0 {
+			return nil, fmt.Errorf("CreateProcessAsUser(%s): %w", filepath.Base(resolvedBin), createErr)
+		}
+		return nil, fmt.Errorf("start agent process (%s): %w", filepath.Base(resolvedBin), createErr)
 	}
 
 	if err := windows.AssignProcessToJobObject(job, pi.Process); err != nil {

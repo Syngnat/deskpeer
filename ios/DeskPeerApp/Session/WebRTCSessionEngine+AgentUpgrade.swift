@@ -7,7 +7,7 @@ extension WebRTCSessionEngine {
     public func enqueueAgentPrompt(_ rawPrompt: String) -> Bool {
         let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isClosed(), !trimmed.isEmpty else { return false }
-        if !state.agentState.isRunning {
+        if !state.agentState.isRunning && !state.agentState.externalInProgress {
             return sendAgentPrompt(trimmed)
         }
         var next = state
@@ -60,7 +60,7 @@ extension WebRTCSessionEngine {
 
     func drainNextQueuedOrSteerAgentPromptOnMain(wasCancelled: Bool = false) {
         Task { @MainActor [weak self] in
-            guard let self, !self.isClosed(), !self.state.agentState.isRunning else { return }
+            guard let self, !self.isClosed(), !self.state.agentState.isRunning, !self.state.agentState.externalInProgress else { return }
             var next = self.state
             let nextPrompt: String
             if !next.agentState.pendingSteerPrompt.isEmpty {
@@ -144,7 +144,7 @@ extension WebRTCSessionEngine {
     public func requestAgentGitStatus() {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
-            let cwd = self.state.agentState.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cwd = self.state.agentState.effectiveInspectionCwd
             guard !cwd.isEmpty else { return }
             var next = self.state
             next.agentState.isLoadingGitStatus = true
@@ -162,7 +162,7 @@ extension WebRTCSessionEngine {
     public func stageAgentGitFile(path: String, staged: Bool) {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
-            let cwd = self.state.agentState.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cwd = self.state.agentState.effectiveInspectionCwd
             guard !cwd.isEmpty else { return }
             var next = self.state
             next.agentState.gitActionBusy = true
@@ -190,7 +190,7 @@ extension WebRTCSessionEngine {
         guard !clean.isEmpty else { return }
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
-            let cwd = self.state.agentState.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cwd = self.state.agentState.effectiveInspectionCwd
             guard !cwd.isEmpty else { return }
             var next = self.state
             next.agentState.gitActionBusy = true
@@ -216,7 +216,7 @@ extension WebRTCSessionEngine {
         guard !clean.isEmpty else { return }
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
-            let cwd = self.state.agentState.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cwd = self.state.agentState.effectiveInspectionCwd
             guard !cwd.isEmpty else { return }
             var next = self.state
             next.agentState.gitActionBusy = true

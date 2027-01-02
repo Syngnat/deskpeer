@@ -18,11 +18,16 @@ const (
 	// WorktreesDirName holds isolated DeskPeer-managed Git worktrees inside a
 	// repository root and is automatically added to .git/info/exclude so it
 	// never pollutes git status.
-	WorktreesDirName     = ".deskpeer-worktrees"
-	worktreeBranchPrefix = "deskpeer-wt/"
+	WorktreesDirName       = ".deskpeer-worktrees"
+	worktreeBranchPrefix   = "deskpeer-wt/"
+	maxGitInfoExcludeBytes = 256 * 1024
 )
 
 func ensureWorktreesExcluded(ctx context.Context, repoCwd string) {
+	ensureDeskPeerDirsExcluded(ctx, repoCwd)
+}
+
+func ensureDeskPeerDirsExcluded(ctx context.Context, repoCwd string) {
 	gitDirOut, _, code, err := runGitCommand(ctx, repoCwd, "rev-parse", "--git-common-dir")
 	if err != nil || code != 0 {
 		return
@@ -32,22 +37,154 @@ func ensureWorktreesExcluded(ctx context.Context, repoCwd string) {
 		return
 	}
 	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(repoCwd, gitDir)
+		gitDir = filepath.Join(repoCwd, filepath.FromSlash(gitDir))
 	}
-	excludePath := filepath.Join(gitDir, "info", "exclude")
+	gitDir = stripWindowsVerbatimPrefix(filepath.Clean(gitDir))
+	if isWindowsUNCPath(gitDir) {
+		return
+	}
+	infoDir := filepath.Join(gitDir, "info")
+	excludePath := filepath.Join(infoDir, "exclude")
+
 	_ = WithActiveConsoleUserFS(func() error {
-		_ = os.MkdirAll(filepath.Dir(excludePath), 0o755)
-		existing, _ := os.ReadFile(excludePath)
-		text := string(existing)
-		pattern := WorktreesDirName + "/"
-		if strings.Contains(text, pattern) {
+		if winlock.RejectReparsePointPath(gitDir) != nil {
 			return nil
 		}
-		if text != "" && !strings.HasSuffix(text, "\n") {
-			text += "\n"
+		gInfo, gErr := os.Lstat(gitDir)
+		if gErr != nil || !gInfo.IsDir() || gInfo.Mode()&os.ModeSymlink != 0 {
+			return nil
 		}
-		text += pattern + "\n"
-		return os.WriteFile(excludePath, []byte(text), 0o644)
+		if winlock.RejectReparsePointPath(infoDir) != nil {
+			return nil
+		}
+		if iInfo, iErr := os.Lstat(infoDir); iErr == nil {
+			if !iInfo.IsDir() || iInfo.Mode()&os.ModeSymlink != 0 {
+				return nil
+			}
+		} else if os.IsNotExist(iErr) {
+			if mErr := os.MkdirAll(infoDir, 0o755); mErr != nil {
+				return nil
+			}
+		} else {
+			return nil
+		}
+		if winlock.RejectReparsePointPath(excludePath) != nil {
+			return nil
+		}
+		var text string
+		if exInfo, exErr := os.Lstat(excludePath); exErr == nil {
+			if !exInfo.Mode().IsRegular() || exInfo.Size() > maxGitInfoExcludeBytes {
+				return nil
+			}
+			existing, rErr := readSafeRegularFileBounded(excludePath, maxGitInfoExcludeBytes)
+			if rErr != nil {
+				return nil
+			}
+			text = string(existing)
+		} else if !os.IsNotExist(exErr) {
+			return nil
+		}
+
+		changed := false
+		for _, pattern := range []string{WorktreesDirName + "/", AttachmentsDirName + "/"} {
+			if !gitExcludeContainsPattern(text, pattern) {
+				if text != "" && !strings.HasSuffix(text, "\n") {
+					text += "\n"
+				}
+				text += pattern + "\n"
+				changed = true
+			}
+		}
+		if !changed {
+			return nil
+		}
+		tmp, cErr := os.CreateTemp(infoDir, ".deskpeer-exclude-*")
+		if cErr != nil {
+			return cErr
+		}
+		tmpName := tmp.Name()
+		if _, wErr := tmp.WriteString(text); wErr != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return wErr
+		}
+		if closeErr := tmp.Close(); closeErr != nil {
+			_ = os.Remove(tmpName)
+			return closeErr
+		}
+		if winlock.RejectReparsePointPath(excludePath) != nil {
+			_ = os.Remove(tmpName)
+			return nil
+		}
+		if exInfo, exErr := os.Lstat(excludePath); exErr == nil && !exInfo.Mode().IsRegular() {
+			_ = os.Remove(tmpName)
+			return nil
+		}
+		if rErr := renameWithRetry(tmpName, excludePath); rErr != nil {
+			_ = os.Remove(tmpName)
+			return rErr
+		}
+		return nil
+	})
+}
+
+func gitExcludeContainsPattern(content, pattern string) bool {
+	for _, rawLine := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(rawLine) == pattern {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureSafeWorktreesDir(repoRoot, wtRoot string) error {
+	cleanRepo := stripWindowsVerbatimPrefix(filepath.Clean(strings.TrimSpace(repoRoot)))
+	cleanWT := stripWindowsVerbatimPrefix(filepath.Clean(strings.TrimSpace(wtRoot)))
+	if cleanRepo == "" || cleanWT == "" || isWindowsUNCPath(cleanRepo) || isWindowsUNCPath(cleanWT) {
+		return ErrWorkspaceNotAllowed
+	}
+	return WithActiveConsoleUserFS(func() error {
+		if rErr := winlock.RejectReparsePointPath(cleanRepo); rErr != nil {
+			return rErr
+		}
+		if rErr := winlock.RejectReparsePointPath(cleanWT); rErr != nil {
+			return rErr
+		}
+		if info, lErr := os.Lstat(cleanWT); lErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return errors.New("refusing to use symlinked .deskpeer-worktrees directory")
+			}
+			if !info.IsDir() {
+				return errors.New(".deskpeer-worktrees exists and is not a directory")
+			}
+		} else if !os.IsNotExist(lErr) {
+			return lErr
+		}
+		if mErr := os.MkdirAll(cleanWT, 0o755); mErr != nil {
+			return mErr
+		}
+		if rErr := winlock.RejectReparsePointPath(cleanWT); rErr != nil {
+			return rErr
+		}
+		info, lErr := os.Lstat(cleanWT)
+		if lErr != nil {
+			return lErr
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("unsafe .deskpeer-worktrees directory")
+		}
+		realRepo, rErr := filepath.EvalSymlinks(cleanRepo)
+		if rErr != nil {
+			return rErr
+		}
+		realWT, wErr := filepath.EvalSymlinks(cleanWT)
+		if wErr != nil {
+			return wErr
+		}
+		if !isPathWithinRoot(realRepo, realWT) {
+			return errors.New(".deskpeer-worktrees escapes repository root")
+		}
+		return nil
 	})
 }
 
@@ -142,9 +279,15 @@ func computeWorktreeDiffStats(ctx context.Context, repoRoot, cleanWT string) (fi
 				seen[p] = struct{}{}
 				var raw []byte
 				_ = WithActiveConsoleUserFS(func() error {
-					var rErr error
-					raw, rErr = os.ReadFile(filepath.Join(cleanWT, filepath.FromSlash(p)))
-					return rErr
+					safePath, info, safeOK := verifySafeWorkspaceRegularFile(cleanWT, p)
+					if !safeOK || info.Size() <= 0 || info.Size() > 512*1024 {
+						return nil
+					}
+					data, rErr := readSafeRegularFileBounded(safePath, 512*1024)
+					if rErr == nil {
+						raw = data
+					}
+					return nil
 				})
 				if len(raw) > 0 && len(raw) <= 512*1024 {
 					additions += strings.Count(string(raw), "\n")
@@ -183,9 +326,7 @@ func CreateTaskWorktreeInRoots(ctx context.Context, repoCwd, agentID string, all
 	wtRoot := filepath.Join(repoRoot, WorktreesDirName)
 	wtPath := filepath.Join(wtRoot, wtID)
 
-	if err := WithActiveConsoleUserFS(func() error {
-		return os.MkdirAll(wtRoot, 0o755)
-	}); err != nil {
+	if err := ensureSafeWorktreesDir(repoRoot, wtRoot); err != nil {
 		return protocol.AgentWorktreeInfo{}, "", fmt.Errorf("create worktree root: %w", err)
 	}
 
@@ -250,7 +391,7 @@ func ListTaskWorktreesInRoots(ctx context.Context, repoCwd string, allowedRoots 
 		if rErr == nil && rel != "." && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
 			id := filepath.Base(clean)
 			agentID := id
-			if dash := strings.IndexByte(id, '-'); dash > 0 {
+			if dash := strings.LastIndexByte(id, '-'); dash > 0 {
 				agentID = id[:dash]
 			}
 			files, add, del := computeWorktreeDiffStats(ctx, repoRoot, clean)
@@ -295,8 +436,20 @@ func validateManagedWorktreePath(ctx context.Context, repoCwd, wtPath string, al
 		return "", "", "", errors.New("worktree path is outside DeskPeer managed worktrees")
 	}
 	if err := WithActiveConsoleUserFS(func() error {
+		if isWindowsUNCPath(wtPrefix) || isWindowsUNCPath(cleanWT) {
+			return ErrWorkspaceNotAllowed
+		}
+		if rpErr := winlock.RejectReparsePointPath(wtPrefix); rpErr != nil {
+			return rpErr
+		}
+		if pInfo, lErr := os.Lstat(wtPrefix); lErr != nil || !pInfo.IsDir() || pInfo.Mode()&os.ModeSymlink != 0 {
+			return errors.New("unsafe DeskPeer managed worktrees root")
+		}
 		if rpErr := winlock.RejectReparsePointPath(cleanWT); rpErr != nil {
 			return rpErr
+		}
+		if wInfo, lErr := os.Lstat(cleanWT); lErr != nil || !wInfo.IsDir() || wInfo.Mode()&os.ModeSymlink != 0 {
+			return errors.New("worktree path is not a regular directory")
 		}
 		realPrefix, pErr := filepath.EvalSymlinks(wtPrefix)
 		if pErr != nil {
@@ -334,12 +487,30 @@ func ApplyTaskWorktreeInRoots(ctx context.Context, repoCwd, wtPath string, allow
 		return "", err
 	}
 	// Stage untracked files inside the worktree temporarily using intent-to-add
-	// so `git diff <baseRef>` captures new files alongside committed and unstaged edits.
-	_, _, _, _ = runGitCommand(ctx, cleanWT, "add", "-N", ".")
+	// so `git diff <baseRef>` captures new files alongside committed and unstaged
+	// edits, then always reset those temporary intent-to-add index entries so
+	// cleanWT's index is never polluted (and any pre-staged files stay untouched).
+	var intentToAddFiles []string
+	if untrackedOut, _, uCode, uErr := runGitCommand(ctx, cleanWT, "ls-files", "--others", "--exclude-standard", "--", "."); uErr == nil && uCode == 0 {
+		for _, rawLine := range strings.Split(strings.ReplaceAll(untrackedOut, "\r\n", "\n"), "\n") {
+			p := filepath.ToSlash(strings.TrimSpace(rawLine))
+			if p != "" && !isHiddenDeskPeerGitRelPath(p) {
+				intentToAddFiles = append(intentToAddFiles, p)
+			}
+		}
+	}
+	if len(intentToAddFiles) > 0 {
+		addArgs := append([]string{"add", "-N", "--"}, intentToAddFiles...)
+		_, _, _, _ = runGitCommand(ctx, cleanWT, addArgs...)
+		defer func() {
+			resetArgs := append([]string{"reset", "--"}, intentToAddFiles...)
+			_, _, _, _ = runGitCommand(ctx, cleanWT, resetArgs...)
+		}()
+	}
 	baseRef := resolveWorktreeBaseRef(ctx, repoRoot, cleanWT)
-	patch, _, code, err := runGitCommand(ctx, cleanWT, "diff", "--binary", baseRef, "--", ".", ":!"+AttachmentsDirName)
+	patch, _, code, err := runGitCommand(ctx, cleanWT, "diff", "--binary", baseRef, "--", ".", ":!"+AttachmentsDirName, ":!"+WorktreesDirName)
 	if err != nil || code != 0 {
-		patch, _, code, err = runGitCommand(ctx, cleanWT, "diff", "--binary", baseRef)
+		patch, _, code, err = runGitCommand(ctx, cleanWT, "diff", "--binary", baseRef, "--", ".")
 		if err != nil || code != 0 {
 			return "", errors.New("failed to compute worktree patch")
 		}
@@ -348,11 +519,11 @@ func ApplyTaskWorktreeInRoots(ctx context.Context, repoCwd, wtPath string, allow
 		return "No changes in worktree to apply.", nil
 	}
 	wtRoot := filepath.Join(repoRoot, WorktreesDirName)
+	if err := ensureSafeWorktreesDir(repoRoot, wtRoot); err != nil {
+		return "", err
+	}
 	var patchFile string
 	if err := WithActiveConsoleUserFS(func() error {
-		if mErr := os.MkdirAll(wtRoot, 0o755); mErr != nil {
-			return mErr
-		}
 		f, cErr := os.CreateTemp(wtRoot, ".deskpeer-wt-*.patch")
 		if cErr != nil {
 			return cErr

@@ -178,6 +178,12 @@ func FilterAgentHistory(
 		}
 		res.Items = append(res.Items, h)
 	}
+	sort.SliceStable(res.Items, func(i, j int) bool {
+		if res.Items[i].Pinned != res.Items[j].Pinned {
+			return res.Items[i].Pinned
+		}
+		return res.Items[i].UpdatedAt > res.Items[j].UpdatedAt
+	})
 	return res
 }
 

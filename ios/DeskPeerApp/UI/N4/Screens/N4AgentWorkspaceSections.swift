@@ -125,7 +125,7 @@ struct N4AgentDiscoveredWorkspacesSection: View {
         .padding(.horizontal, N4TokensGen.spaceS3)
         .padding(.vertical, N4TokensGen.spaceS2)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(isSelected ? n4.focusRing : n4.divider, lineWidth: 1))
+        .overlay(shape.strokeBorder(isSelected ? n4.focusRing : n4.divider, lineWidth: 1))
     }
 }
 
@@ -274,6 +274,6 @@ struct N4AgentAllowedWorkspaceSection: View {
         }
         .padding(.horizontal, N4TokensGen.spaceS3)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(AgentPathHelper.pathsEqual(st.selectedCwd, entry.path) ? n4.focusRing : n4.divider, lineWidth: 1))
+        .overlay(shape.strokeBorder(AgentPathHelper.pathsEqual(st.selectedCwd, entry.path) ? n4.focusRing : n4.divider, lineWidth: 1))
     }
 }

@@ -20,8 +20,15 @@ func (cs *controllerSession) renderLegacyOverviewReviewInline(c *ui.Context, p p
 			}
 			ui.Box(c).Grow(1).MinWidth(0)
 			if cpID := legacyLatestCheckpointID(st.Messages); cpID != "" && diff.TotalFiles > 0 {
-				legacyAgentIconButton(c, p, icons.RotateCcw, tr("Undo Turn"), agentBtnSubtle, false, 20, func() {
-					cs.rollbackAgentCheckpoint(cpID)
+				undoArmed := uibridge.ConfirmKeyUndoCheckpoint(cpID) == st.Cockpit.ArmedConfirmKey
+				undoLbl := tr("Undo Turn")
+				undoVar := agentBtnSubtle
+				if undoArmed {
+					undoLbl = tr("Click again to confirm")
+					undoVar = agentBtnDanger
+				}
+				legacyAgentIconButton(c, p, icons.RotateCcw, undoLbl, undoVar, false, 20, func() {
+					cs.confirmOrRollbackAgentCheckpoint(cpID)
 				})
 			}
 			legacyAgentIconOnlyButton(c, p, icons.Refresh, tr("Refresh"), false, false, 20, cs.requestAgentDiff)
@@ -47,7 +54,7 @@ func (cs *controllerSession) renderLegacyOverviewReviewInline(c *ui.Context, p p
 			file := diff.Files[i]
 			fileKey := "review_file:" + file.Path
 			fileOpen := uibridge.IsOverviewSectionExpanded(st.OverviewExpanded, fileKey)
-			cs.renderLegacyOverviewDiffFileItem(c, p, file, fileOpen, func() {
+			cs.renderLegacyOverviewDiffFileItem(c, p, file, fileOpen, st.Cockpit.ArmedConfirmKey, func() {
 				cs.toggleAgentOverviewSection(fileKey)
 			})
 		}
@@ -64,6 +71,7 @@ func (cs *controllerSession) renderLegacyOverviewDiffFileItem(
 	p palette,
 	file uibridge.AgentDiffFileState,
 	expanded bool,
+	armedConfirmKey string,
 	onToggle func(),
 ) {
 	row := ui.ButtonBase(c).Key("legacy-ov-df-"+file.Path).Label(file.Path).Tooltip(file.Path).
@@ -96,8 +104,15 @@ func (cs *controllerSession) renderLegacyOverviewDiffFileItem(
 			legacyAgentIconButton(c, p, icons.Eye, tr("Preview"), agentBtnSubtle, false, 20, func() {
 				cs.openAgentFilePreview(file.Path, 1)
 			})
-			legacyAgentIconButton(c, p, icons.RotateCcw, tr("Revert"), agentBtnSubtle, false, 20, func() {
-				cs.revertAgentDiffFile(file.Path)
+			revArmed := uibridge.ConfirmKeyRevertFile(file.Path) == armedConfirmKey
+			revLbl := tr("Revert")
+			revVar := agentBtnSubtle
+			if revArmed {
+				revLbl = tr("Click again to confirm")
+				revVar = agentBtnDanger
+			}
+			legacyAgentIconButton(c, p, icons.RotateCcw, revLbl, revVar, false, 20, func() {
+				cs.confirmOrRevertAgentDiffFile(file.Path)
 			})
 		})
 		if file.Binary {
@@ -262,6 +277,8 @@ func (cs *controllerSession) renderLegacyOverviewTaskRow(
 	switch strings.ToLower(task.Status) {
 	case "running", "pending":
 		dotColor = p.Accent
+	case "awaiting_approval", "awaiting_input":
+		dotColor = p.Warning
 	case "done", "completed", "succeeded":
 		dotColor = p.Success
 	case "error", "failed":
@@ -306,7 +323,7 @@ func (cs *controllerSession) renderLegacyOverviewTaskRow(
 					cs.subscribeAgentTask(task.TaskID)
 				})
 			}
-			if task.Status == "running" || task.Status == "awaiting_approval" {
+			if task.Status == "running" || task.Status == "awaiting_approval" || task.Status == "awaiting_input" {
 				legacyAgentIconButton(c, p, 0, tr("Cancel"), agentBtnSubtle, false, 20, func() {
 					cs.cancelAgentTask(task.TaskID)
 				})
@@ -342,7 +359,11 @@ func (cs *controllerSession) renderLegacyOverviewArtifactsSection(
 		name := nonEmptyString(strings.TrimSpace(art.Name), uibridge.ShortPathLabel(art.RelPath))
 		ic, _ := icons.ClassifyFile(name, false)
 		cs.renderLegacyOverviewRow(c, p, "legacy-ov-art-"+art.ID, ic, name, false, nil, func() {
-			cs.downloadAgentArtifact(art.ID, art.RelPath)
+			if art.IsImage {
+				cs.openArtifactPreview(art.ID)
+			} else {
+				cs.saveArtifactLocal(art.ID)
+			}
 		})
 	}
 	if len(artifacts) > legacyOverviewMaxArtifacts {

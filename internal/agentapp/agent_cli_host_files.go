@@ -45,7 +45,7 @@ func (s *liveSession) handleAgentHostBrowse(msg protocol.AgentMessage) {
 	reqPath := strings.TrimSpace(msg.Path)
 	wantAllDisks := strings.EqualFold(strings.TrimSpace(msg.Query), "all_disks")
 
-	if s.isExternalGuest() {
+	if !s.isOwnerSession() {
 		s.handleGuestHostBrowse(msg.RequestID, policy, realCwd, reqPath)
 		return
 	}
@@ -268,9 +268,9 @@ func (s *liveSession) handleAgentAttachHostFile(msg protocol.AgentMessage) {
 		s.sendAgentUploadError(msg.RequestID, uploadID, "invalid_path", err.Error())
 		return
 	}
-	if s.isExternalGuest() {
+	if !s.isOwnerSession() {
 		if _, pErr := agentcli.ValidateWorkspaceDir(filepath.Dir(cleanedPath), policy.AllowedRoots); pErr != nil {
-			s.sendAgentUploadError(msg.RequestID, uploadID, "workspace_not_allowed", "external guests may only attach files inside allowed workspaces")
+			s.sendAgentUploadError(msg.RequestID, uploadID, "workspace_not_allowed", "non-owner sessions may only attach files inside allowed workspaces")
 			return
 		}
 	}
@@ -281,6 +281,7 @@ func (s *liveSession) handleAgentAttachHostFile(msg protocol.AgentMessage) {
 		fileName string
 		mimeType string
 		isImg    bool
+		statInfo os.FileInfo
 		statErr  error
 	)
 	_ = agentcli.WithActiveConsoleUserFS(func() error {
@@ -288,7 +289,7 @@ func (s *liveSession) handleAgentAttachHostFile(msg protocol.AgentMessage) {
 			statErr = err
 			return nil
 		}
-		info, err := os.Stat(cleanedPath)
+		info, err := os.Lstat(cleanedPath)
 		if err != nil {
 			statErr = err
 			return nil
@@ -310,6 +311,7 @@ func (s *liveSession) handleAgentAttachHostFile(msg protocol.AgentMessage) {
 			resolved = cleanedPath
 		}
 		realFile = filepath.Clean(resolved)
+		statInfo = info
 		fileSize = info.Size()
 		fileName = filepath.Base(realFile)
 		mimeType = strings.TrimSpace(mime.TypeByExtension(strings.ToLower(filepath.Ext(fileName))))
@@ -332,10 +334,10 @@ func (s *liveSession) handleAgentAttachHostFile(msg protocol.AgentMessage) {
 		return
 	}
 
-	if s.isExternalGuest() {
+	if !s.isOwnerSession() {
 		parentDir := filepath.Dir(realFile)
 		if _, pErr := agentcli.ValidateWorkspaceDir(parentDir, policy.AllowedRoots); pErr != nil {
-			s.sendAgentUploadError(msg.RequestID, uploadID, "workspace_not_allowed", "external guests may only attach files inside allowed workspaces")
+			s.sendAgentUploadError(msg.RequestID, uploadID, "workspace_not_allowed", "non-owner sessions may only attach files inside allowed workspaces")
 			return
 		}
 	}
@@ -419,6 +421,12 @@ func (s *liveSession) handleAgentAttachHostFile(msg protocol.AgentMessage) {
 			return err
 		}
 		defer src.Close()
+		if statInfo != nil {
+			fInfo, fErr := src.Stat()
+			if fErr != nil || !fInfo.Mode().IsRegular() || !os.SameFile(statInfo, fInfo) {
+				return errors.New("source file changed during attachment staging")
+			}
+		}
 		dst, err := os.OpenFile(absPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			return err

@@ -55,12 +55,7 @@ func LoadSessionMeta(path string) (map[string]SessionMetaEntry, error) {
 	if strings.TrimSpace(path) == "" {
 		return make(map[string]SessionMetaEntry), nil
 	}
-	var data []byte
-	err := withConsoleUserImpersonation(func() error {
-		var rErr error
-		data, rErr = os.ReadFile(path)
-		return rErr
-	})
+	data, err := readSafeRegularFileBounded(path, 4<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return make(map[string]SessionMetaEntry), nil
 	}

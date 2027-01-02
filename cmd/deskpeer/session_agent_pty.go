@@ -693,6 +693,7 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		ComposerHandle:         &as.composerHandle,
 		ComposerFocusRequested: composerFocusReq,
 		Running:                as.activeRunID != "",
+		ExternalInProgress:     as.externalInProgress && as.activeRunID == "",
 		StatusBanner:           as.statusBanner,
 		ErrorText:              as.errText,
 		Cockpit:                cs.cockpitSnapshotLocked(as),
@@ -761,6 +762,7 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		ChangeDraft:           func(v string) { cs.setAgentDraft(v) },
 		DismissComposerMenus:  func() { cs.dismissAgentComposerMenus() },
 		SendPrompt:            func() { cs.sendAgentPrompt() },
+		SendPromptNow:         func() { cs.sendAgentPromptNow() },
 		SubmitDraft:           func(v string) bool { return cs.submitAgentDraft(v) },
 		CancelRun:             func() { cs.cancelAgentRun() },
 		ToggleToolCard:        func(mid, tid string) { cs.toggleAgentToolCard(mid, tid) },
@@ -771,6 +773,7 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		PasteClipboardImage:   func() { cs.pasteAgentClipboardImage() },
 		AttachClipboardImage:  func(png []byte) { cs.attachAgentClipboardImageBytes(png) },
 		AttachLocalFiles:      func(paths []string) { cs.attachAgentLocalFiles(paths) },
+		RetryAttachment:       func(id string) { cs.retryAgentAttachment(id) },
 		RemoveAttachment:      func(id string) { cs.removeAgentAttachment(id) },
 		RetryMessage:          func(mid string) { cs.retryAgentMessage(mid) },
 		DismissError:          func() { cs.dismissAgentError() },
@@ -872,10 +875,13 @@ func (cs *controllerSession) selectAgentCwd(path string) {
 	as.dirEntries = nil
 	as.dirPickerOpen = false
 	var cancelUploads []string
+	var refreshDiff, refreshGit, refreshWT, refreshCtx bool
 	if changed {
 		cancelRunID = as.discardActiveRunLocked()
 		as.clearQueueAndSteerLocked()
+		as.externalInProgress = false
 		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
+		refreshDiff, refreshGit, refreshWT, refreshCtx = as.resetWorkspaceScopedCockpitLocked()
 		as.conversationID = ""
 		as.historyLoadReqID = ""
 		as.historyLoading = false
@@ -893,6 +899,7 @@ func (cs *controllerSession) selectAgentCwd(path string) {
 	}
 	if changed {
 		cs.requestAgentHistoryForCurrent()
+		cs.refreshOpenWorkspaceCockpit(refreshDiff, refreshGit, refreshWT, refreshCtx)
 	}
 	if closePTY {
 		cs.closeAgentPTY()
@@ -1103,6 +1110,7 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 	var loadAgentID string
 	var loadCwd string
 	var loadConvID string
+	var refreshDiff, refreshGit, refreshWT, refreshCtx bool
 	as.mu.Lock()
 	for _, h := range as.recentSessions {
 		if h.ConversationID != convID {
@@ -1153,15 +1161,22 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 		}
 		cancelRunID = as.discardActiveRunLocked()
 		as.clearQueueAndSteerLocked()
+		as.externalInProgress = false
 		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
 		as.discardVisibleRunsLocked()
+		as.activeWorktreePath = ""
+		as.activeWorktreeBranch = ""
 		if h.AgentID != "" {
 			as.selectedAgentID = h.AgentID
 		}
 		if h.Cwd != "" {
+			cwdChanged := as.currentCwd != h.Cwd
 			as.currentCwd = h.Cwd
 			as.browseDir = h.Cwd
 			as.dirEntries = nil
+			if cwdChanged {
+				refreshDiff, refreshGit, refreshWT, refreshCtx = as.resetWorkspaceScopedCockpitLocked()
+			}
 		}
 		if desc == nil {
 			desc = findAgentDescriptor(as.agents, as.selectedAgentID)
@@ -1222,6 +1237,7 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 			}
 			as.mu.Unlock()
 		}
+		cs.refreshOpenWorkspaceCockpit(refreshDiff, refreshGit, refreshWT, refreshCtx)
 	}
 	if closePTY {
 		cs.closeAgentPTY()
@@ -1243,8 +1259,11 @@ func (cs *controllerSession) startNewAgentChat() {
 	as.mu.Lock()
 	cancelRunID := as.discardActiveRunLocked()
 	as.clearQueueAndSteerLocked()
+	as.externalInProgress = false
 	cancelUploads := cs.clearAgentPendingAttachmentsLocked()
 	as.discardVisibleRunsLocked()
+	as.activeWorktreePath = ""
+	as.activeWorktreeBranch = ""
 	inPTY := as.viewMode == 1
 	closeBgPTY := !inPTY && as.ptyOpenSent.Load()
 	as.conversationID = ""

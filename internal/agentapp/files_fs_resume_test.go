@@ -424,6 +424,8 @@ func TestFSDownloadReleasesFSReadSemBeforeStreamingSoResumeQueryIsNotStarved(t *
 	}
 	ctrlFSReady := make(chan struct{})
 	ctrlFilesReady := make(chan struct{})
+	agentFSAttached := make(chan struct{})
+	agentFilesAttached := make(chan struct{})
 	ctrlFS.OnOpen(func() { close(ctrlFSReady) })
 	ctrlFiles.OnOpen(func() { close(ctrlFilesReady) })
 	ctrlFS.OnMessage(func(m webrtc.DataChannelMessage) {
@@ -433,40 +435,45 @@ func TestFSDownloadReleasesFSReadSemBeforeStreamingSoResumeQueryIsNotStarved(t *
 	})
 	pcAgent.OnDataChannel(func(dc *webrtc.DataChannel) {
 		ls.attachDataChannel(dc)
+		switch dc.Label() {
+		case protocol.DataChannelFS:
+			close(agentFSAttached)
+		case protocol.DataChannelFiles:
+			close(agentFilesAttached)
+		}
 	})
 
-	pcCtrl.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c != nil {
-			_ = pcAgent.AddICECandidate(c.ToJSON())
-		}
-	})
-	pcAgent.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c != nil {
-			_ = pcCtrl.AddICECandidate(c.ToJSON())
-		}
-	})
 	offer, err := pcCtrl.CreateOffer(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = pcCtrl.SetLocalDescription(offer)
-	_ = pcAgent.SetRemoteDescription(offer)
+	gCtrl := webrtc.GatheringCompletePromise(pcCtrl)
+	if err := pcCtrl.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	<-gCtrl
+	if err := pcAgent.SetRemoteDescription(*pcCtrl.LocalDescription()); err != nil {
+		t.Fatal(err)
+	}
 	answer, err := pcAgent.CreateAnswer(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = pcAgent.SetLocalDescription(answer)
-	_ = pcCtrl.SetRemoteDescription(answer)
-
-	select {
-	case <-ctrlFSReady:
-	case <-time.After(5 * time.Second):
-		t.Fatal("fs channel timeout")
+	gAgent := webrtc.GatheringCompletePromise(pcAgent)
+	if err := pcAgent.SetLocalDescription(answer); err != nil {
+		t.Fatal(err)
 	}
-	select {
-	case <-ctrlFilesReady:
-	case <-time.After(5 * time.Second):
-		t.Fatal("files channel timeout")
+	<-gAgent
+	if err := pcCtrl.SetRemoteDescription(*pcAgent.LocalDescription()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, ready := range []chan struct{}{ctrlFSReady, ctrlFilesReady, agentFSAttached, agentFilesAttached} {
+		select {
+		case <-ready:
+		case <-time.After(8 * time.Second):
+			t.Fatal("fs/files channel attach timeout")
+		}
 	}
 
 	// Block sendFilesMu so 4 concurrent download goroutines stay parked waiting to stream.

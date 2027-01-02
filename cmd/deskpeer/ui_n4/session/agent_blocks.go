@@ -95,8 +95,6 @@ func renderAgentToolCard(c *ui.Context, tok styles.Tokens, cwd, msgID string, tc
 						ui.Text(c, "· "+act.Translate("Running…")).FontSize(styles.TextXS).TextColor(tok.ColorFocusRingSolid).SingleLine().Shrink(0)
 					} else if tc.Status == "error" {
 						ui.Text(c, "· "+statusLbl).FontSize(styles.TextXS).TextColor(tok.ColorDanger).SingleLine().Shrink(0)
-					} else if tc.Status == "running" {
-						ui.Text(c, "· "+statusLbl).FontSize(styles.TextXS).TextColor(tok.ColorFocusRingSolid).SingleLine().Shrink(0)
 					}
 				})
 				return
@@ -126,8 +124,6 @@ func renderAgentToolCard(c *ui.Context, tok styles.Tokens, cwd, msgID string, tc
 					ui.Text(c, "· "+act.Translate("Running…")).FontSize(styles.TextXS).TextColor(tok.ColorFocusRingSolid).SingleLine().Shrink(0)
 				} else if tc.Status == "error" {
 					ui.Text(c, "· "+statusLbl).FontSize(styles.TextXS).TextColor(tok.ColorDanger).SingleLine().Shrink(0)
-				} else if tc.Status == "running" {
-					ui.Text(c, "· "+statusLbl).FontSize(styles.TextXS).TextColor(tok.ColorFocusRingSolid).SingleLine().Shrink(0)
 				}
 				if expandable {
 					ui.Icon(c, icons.SVG(chev)).Size(11, 11).TextColor(tok.ColorTextMuted).Shrink(0)
@@ -169,6 +165,10 @@ func renderAgentToolCard(c *ui.Context, tok styles.Tokens, cwd, msgID string, tc
 
 func renderAgentTextSegments(c *ui.Context, tok styles.Tokens, text string, act uibridge.SessionActions, reduceMotion bool) {
 	renderAgentMarkdownContent(c, tok, text, act, reduceMotion)
+}
+
+func renderAgentTextSegmentsCached(c *ui.Context, tok styles.Tokens, cacheID, text string, act uibridge.SessionActions, reduceMotion bool) {
+	renderAgentMarkdownContentCached(c, tok, cacheID, text, act, reduceMotion)
 }
 
 func formatAgentTurnFooter(msg uibridge.AgentChatMessageState, act uibridge.SessionActions) string {

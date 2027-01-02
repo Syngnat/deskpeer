@@ -1,13 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
 	"strings"
-	"sync"
 
 	"github.com/egoist/mygo/ui"
 
@@ -15,25 +10,11 @@ import (
 	"syngnat.top/deskpeer/internal/ui/desktop/icons"
 )
 
-var legacyArtifactBitmapCache sync.Map
-
 func decodeLegacyArtifactBitmap(art *uibridge.AgentArtifactState) *ui.Bitmap {
 	if art == nil || !art.IsImage || len(art.Data) == 0 {
 		return nil
 	}
-	key := fmt.Sprintf("%s:%d", art.ID, len(art.Data))
-	if cached, ok := legacyArtifactBitmapCache.Load(key); ok {
-		if bmp, ok := cached.(*ui.Bitmap); ok {
-			return bmp
-		}
-	}
-	img, _, err := image.Decode(bytes.NewReader(art.Data))
-	if err != nil {
-		return nil
-	}
-	bmp := ui.NewBitmap(img)
-	legacyArtifactBitmapCache.Store(key, bmp)
-	return bmp
+	return uibridge.DecodeCachedImageBitmap(art.ID, art.Data)
 }
 
 func renderLegacySideDrawer(c *ui.Context, p palette, width float32, onClose func(), body func()) {
@@ -146,6 +127,21 @@ func (cs *controllerSession) renderLegacyAgentDiffPanel(c *ui.Context, p palette
 		return
 	}
 	cs.renderLegacyAgentGitLoopBar(c, p, st)
+	if diff.TotalFiles > 0 {
+		ui.Row(c).WidthPercent(100).Padding(8, 10).Gap(8).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Shrink(0).Children(func() {
+			summary := trf("%d files changed (+%d / -%d)", diff.TotalFiles, diff.TotalAdditions, diff.TotalDeletions)
+			ui.Text(c, summary).FontSize(12).FontWeight(600).TextColor(p.Text).Grow(1)
+			if cpID := legacyLatestCheckpointID(st.Messages); cpID != "" {
+				undoLbl := tr("Undo Turn")
+				if uibridge.ConfirmKeyUndoCheckpoint(cpID) == st.Cockpit.ArmedConfirmKey {
+					undoLbl = tr("Click again to confirm")
+				}
+				legacyAgentIconButton(c, p, icons.RotateCcw, undoLbl, agentBtnDanger, false, 24, func() {
+					cs.confirmOrRollbackAgentCheckpoint(cpID)
+				})
+			}
+		})
+	}
 	if len(diff.Files) == 0 {
 		tText(c, "Working tree is clean.").FontSize(13).TextColor(p.TextMuted)
 		return
@@ -176,18 +172,53 @@ func (cs *controllerSession) renderLegacyAgentDiffPanel(c *ui.Context, p palette
 						legacyAgentIconButton(c, p, 0, stageLbl, agentBtnSubtle, st.Cockpit.Upgrade.GitBusy, 24, func() {
 							cs.stageAgentGitFile(file.Path, !isStaged)
 						})
-						legacyAgentIconButton(c, p, icons.RotateCcw, tr("Revert"), agentBtnSubtle, false, 24, func() { cs.revertAgentDiffFile(file.Path) })
+						legacyAgentIconButton(c, p, 0, tr("Preview"), agentBtnSubtle, false, 24, func() {
+							cs.openAgentFilePreview(file.Path, 1)
+						})
+						revArmed := uibridge.ConfirmKeyRevertFile(file.Path) == st.Cockpit.ArmedConfirmKey
+						revLbl := tr("Revert")
+						revVar := agentBtnSubtle
+						if revArmed {
+							revLbl = tr("Click again to confirm")
+							revVar = agentBtnDanger
+						}
+						legacyAgentIconButton(c, p, icons.RotateCcw, revLbl, revVar, false, 24, func() {
+							cs.confirmOrRevertAgentDiffFile(file.Path)
+						})
 					})
 					if file.Binary {
 						tText(c, "Binary file changed").FontSize(12).TextColor(p.TextMuted)
 						return
 					}
+					expandedAll := diff.ExpandedFiles[file.Path]
+					totalLines := uibridge.CountDiffFileLines(file)
+					if totalLines > uibridge.MaxInitialDiffLinesPerFile {
+						moreLbl := trf("Show all %d lines", totalLines)
+						if expandedAll {
+							moreLbl = tr("Show fewer lines")
+						}
+						legacyAgentIconButton(c, p, 0, moreLbl, agentBtnSubtle, false, 24, func() {
+							cs.toggleAgentDiffFileExpand(file.Path)
+						})
+					}
+					remaining := totalLines
+					if !expandedAll && totalLines > uibridge.MaxInitialDiffLinesPerFile {
+						remaining = uibridge.MaxInitialDiffLinesPerFile
+					}
 					for _, h := range file.Hunks {
+						if remaining <= 0 {
+							break
+						}
+						lines := h.Lines
+						if len(lines) > remaining {
+							lines = lines[:remaining]
+						}
+						remaining -= len(lines)
 						ui.Column(c).WidthPercent(100).Padding(6, 8).Gap(2).Radius(6).Background(p.CardBG).Border(1, p.Border).Children(func() {
 							if strings.TrimSpace(h.Header) != "" {
 								ui.Text(c, h.Header).Font("monospace").FontSize(12).TextColor(p.AccentOnSurface)
 							}
-							for _, ln := range h.Lines {
+							for _, ln := range lines {
 								col := p.Text
 								bg := ui.Transparent
 								if strings.HasPrefix(ln, "+") && !strings.HasPrefix(ln, "+++") {
@@ -227,9 +258,7 @@ func (cs *controllerSession) renderLegacyAgentTasksPanel(c *ui.Context, p palett
 				task := t
 				lbl, _ := uibridge.FormatTaskStatusLabel(task.Status, task.ChangedFiles, tr)
 				tone := badgeNeutral
-				if task.Status == "running" {
-					tone = badgeAccent
-				} else if task.Status == "awaiting_approval" || task.Status == "awaiting_input" {
+				if task.Status == "running" || task.Status == "awaiting_approval" || task.Status == "awaiting_input" {
 					tone = badgeAccent
 				} else if task.Status == "done" {
 					tone = badgeSuccess
@@ -303,11 +332,21 @@ func (cs *controllerSession) renderLegacyAgentArtifactPanel(c *ui.Context, p pal
 		legacyAgentIconButton(c, p, icons.Download, tr("Save"), agentBtnSubtle, false, 28, func() { cs.saveArtifactLocal(art.ID) })
 		legacyAgentIconOnlyButton(c, p, icons.Close, tr("Close"), false, false, 28, cs.closeArtifactPreview)
 	})
+	if strings.TrimSpace(art.ErrorText) != "" {
+		ui.Text(c, art.ErrorText).FontSize(12).TextColor(p.Danger)
+		return
+	}
+	if art.Loading {
+		ui.Text(c, tr("Downloading artifact…")).FontSize(12).TextColor(p.TextMuted)
+		return
+	}
 	if bmp := decodeLegacyArtifactBitmap(art); bmp != nil {
 		ui.Box(c).WidthPercent(100).MaxHeight(440).Center().Radius(10).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
 			ui.Image(c, bmp).MaxWidthPercent(100).MaxHeight(420).Fit(ui.Contain)
 		})
+		return
 	}
+	ui.Text(c, tr("Preview unavailable for this artifact type. Use Save to download locally.")).FontSize(12.5).TextColor(p.TextMuted)
 }
 
 func (cs *controllerSession) renderLegacyAgentHandoffPanel(c *ui.Context, p palette, st uibridge.AgentSessionState) {

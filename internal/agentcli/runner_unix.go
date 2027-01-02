@@ -40,6 +40,20 @@ func startStreamProcess(absBin string, args []string, cwd string, env []string) 
 	return startStreamProcessWithStdin(absBin, args, cwd, env, false)
 }
 
+func startStreamProcessWithEnvTransform(
+	absBin string,
+	args []string,
+	cwd string,
+	env []string,
+	transform func([]string) []string,
+) (streamProcess, error) {
+	effectiveEnv := env
+	if transform != nil {
+		effectiveEnv = transform(effectiveEnv)
+	}
+	return startStreamProcessWithStdin(absBin, args, cwd, effectiveEnv, false)
+}
+
 func startInteractiveStreamProcess(absBin string, args []string, cwd string, env []string) (streamProcess, error) {
 	return startStreamProcessWithStdin(absBin, args, cwd, env, true)
 }
@@ -222,12 +236,9 @@ func probeCommandOutputDirectWithDirs(ctx context.Context, execBin string, execA
 		maxBytes = maxVersionProbeBytes
 	}
 	cmd := exec.CommandContext(ctx, execBin, execArgs...)
-	extraDirs := candidateSearchDirs()
-	if len(searchDirs) > 0 {
-		combined := make([]string, 0, len(searchDirs)+len(extraDirs))
-		combined = append(combined, searchDirs...)
-		combined = append(combined, extraDirs...)
-		extraDirs = combined
+	extraDirs := searchDirs
+	if len(extraDirs) == 0 {
+		extraDirs = candidateSearchDirs()
 	}
 	cmd.Env = mergePathIntoEnv(terminal.SanitizeChildEnv(os.Environ()), extraDirs)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

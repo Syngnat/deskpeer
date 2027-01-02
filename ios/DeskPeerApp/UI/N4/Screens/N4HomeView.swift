@@ -325,13 +325,13 @@ private struct N4ConnectionPrepSheet: View {
                         return L10n.t("连接 AI Agent")
                     case .shell:
                         return L10n.t("连接远程 Shell")
-                    case .desktop:
+                    case .desktop, .portForward:
                         return pin.isEmpty ? L10n.t("立即连接") : L10n.t("使用 PIN 直连")
                     }
                 }()
                 let connectIcon: String = {
                     switch sessionKind {
-                    case .desktop: return "arrow.right"
+                    case .desktop, .portForward: return "arrow.right"
                     case .files: return "folder.badge.gearshape"
                     case .agent, .shell: return "terminal"
                     }

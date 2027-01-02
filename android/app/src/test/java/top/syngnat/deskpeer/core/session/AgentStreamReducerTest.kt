@@ -1055,4 +1055,321 @@ class AgentStreamReducerTest {
         assertTrue(st.messages.last().cancelled)
         assertEquals(AgentToolStatus.ERROR, st.messages.last().tools.single().status)
     }
+
+    @Test fun singleRunWorktreeTracksInspectionCwdClearsOnSwitchAndSessionAcceptIsAgentSessionDecodes() {
+        val acceptWire = Wire.json.decodeFromString<SessionAcceptPayload>("""{"accepted":true,"is_agent_session":true}""")
+        assertEquals(true, acceptWire.isAgentSession)
+        assertTrue(acceptWire.isAgentKind)
+        val acceptKind = Wire.json.decodeFromString<SessionAcceptPayload>("""{"accepted":true,"session_kind":"agent"}""")
+        assertNull(acceptKind.isAgentSession)
+        assertTrue(acceptKind.isAgentKind)
+
+        val base = AgentSessionState(
+            catalogLoaded = true,
+            agents = listOf(agyAgent, customPtyOnly),
+            allowedRoots = listOf("/repo", "/repo2"),
+            selectedAgentId = "agy",
+            selectedCwd = "/repo",
+            useWorktree = true,
+        )
+        var st = AgentStreamReducer.onPromptSubmitted(base, "run-wt-1", "Implement in worktree")
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-wt-1",
+                taskId = "run-wt-1",
+                cwd = "/repo/.deskpeer-worktrees/wt-1",
+                worktreePath = "/repo/.deskpeer-worktrees/wt-1",
+                branch = "dp/wt-1",
+                event = AgentStreamEvent(kind = Wire.AGENT_EVENT_STATUS, status = "Isolated Git worktree ready: dp/wt-1"),
+            ),
+        )
+        assertEquals("/repo/.deskpeer-worktrees/wt-1", st.activeWorktreePath)
+        assertEquals("dp/wt-1", st.activeWorktreeBranch)
+        assertEquals("/repo/.deskpeer-worktrees/wt-1", st.effectiveInspectionCwd)
+
+        // Worktree survives snapshot round-trip across reconnect
+        val restored = AgentStreamReducer.fromSnapshot(AgentStreamReducer.toSnapshot(st))
+        assertEquals("/repo/.deskpeer-worktrees/wt-1", restored.effectiveInspectionCwd)
+
+        // Worktree apply clears activeWorktreePath back to selectedCwd
+        val applied = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_WORKTREE_ACTION_RESULT,
+                cwd = "/repo",
+                worktreePath = "/repo/.deskpeer-worktrees/wt-1",
+                ok = true,
+                message = "Applied worktree",
+                worktrees = emptyList(),
+            ),
+        )
+        assertEquals("", applied.activeWorktreePath)
+        assertEquals("/repo", applied.effectiveInspectionCwd)
+
+        // Switching conversation / workspace / agent clears activeWorktreePath and activeTaskId
+        assertEquals("", AgentStreamReducer.onNewConversation(st).activeWorktreePath)
+        assertEquals("", AgentStreamReducer.onNewConversation(st).activeTaskId)
+        assertEquals("", AgentStreamReducer.onSelectWorkspace(st, "/repo2").activeWorktreePath)
+        assertEquals("", AgentStreamReducer.onSelectAgent(st, "custom-tui").activeWorktreePath)
+    }
+
+    @Test fun batchBTotalToolsPrefixRetentionToolClassifierMultiApprovalReconnectAndProjectTree() {
+        // 1. total_tools ID anchoring, msgBaseOffset > 0 prefix retention, and empty-refresh guard
+        val base = AgentSessionState(
+            catalogLoaded = true,
+            agents = listOf(agyAgent),
+            allowedRoots = listOf("/repo"),
+            selectedAgentId = "agy",
+            selectedCwd = "/repo",
+            conversationId = "conv-live",
+        )
+        var st = AgentStreamReducer.reduce(
+            base,
+            AgentMessage(
+                type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                conversationId = "conv-live",
+                totalMessages = 3,
+                inProgress = true,
+                messages = listOf(
+                    top.syngnat.deskpeer.core.model.AgentHistoryMessage(role = "user", text = "Turn 1"),
+                    top.syngnat.deskpeer.core.model.AgentHistoryMessage(role = "assistant", text = "Reply 1"),
+                    top.syngnat.deskpeer.core.model.AgentHistoryMessage(
+                        role = "assistant",
+                        text = "Working...",
+                        inProgress = true,
+                        totalTools = 85,
+                        tools = listOf(
+                            top.syngnat.deskpeer.core.model.AgentHistoryToolItem(name = "edit_file", summary = "a.kt", status = "running"),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertTrue(st.externalInProgress)
+        assertEquals(listOf("hist-1", "hist-2", "hist-3"), st.messages.map { it.id })
+        assertEquals("ht-3-85", st.messages.last().tools.single().id)
+
+        // Frame-fit refresh sheds prefix (msgBaseOffset = 2) -> retains hist-1 and hist-2
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                conversationId = "conv-live",
+                refresh = true,
+                totalMessages = 3,
+                inProgress = true,
+                messages = listOf(
+                    top.syngnat.deskpeer.core.model.AgentHistoryMessage(
+                        role = "assistant",
+                        text = "Still working...",
+                        inProgress = true,
+                        totalTools = 86,
+                        tools = listOf(
+                            top.syngnat.deskpeer.core.model.AgentHistoryToolItem(name = "edit_file", summary = "b.kt", status = "running"),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(listOf("hist-1", "hist-2", "hist-3"), st.messages.map { it.id })
+        assertEquals("ht-3-86", st.messages.last().tools.single().id)
+
+        // Empty refresh=true never wipes non-empty messages and settles externalInProgress when inProgress=false
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                conversationId = "conv-live",
+                refresh = true,
+                inProgress = false,
+                messages = emptyList(),
+            ),
+        )
+        assertEquals(3, st.messages.size)
+        assertFalse(st.externalInProgress)
+        assertFalse(st.messages.last().streaming)
+
+        // 2. Exact tool classifier & cleanAgentToolSummary
+        assertEquals(AgentToolCategory.OTHER, classifyAgentToolKind("TodoWrite"))
+        assertEquals(AgentToolCategory.OTHER, classifyAgentToolKind("review"))
+        assertEquals(AgentToolCategory.OTHER, classifyAgentToolKind("open_browser"))
+        assertEquals(AgentToolCategory.EDIT, classifyAgentToolKind("create"))
+        assertEquals(AgentToolCategory.SEARCH, classifyAgentToolKind("listfiles"))
+        assertEquals("C:\\work\\a.go…", cleanAgentToolSummary("\"C:\\\\work\\\\a.go…\""))
+        assertEquals("C:\\work\\b.go", cleanAgentToolSummary("\"C:\\\\work\\\\b.go"))
+        val summary = summarizeAgentToolActivity(
+            listOf(
+                AgentToolCard(id = "1", name = "TodoWrite", summary = "task.md", status = AgentToolStatus.DONE),
+                AgentToolCard(id = "2", name = "edit_file", summary = "./src/main.kt", status = AgentToolStatus.DONE),
+                AgentToolCard(id = "3", name = "write_file", summary = "src\\main.kt", status = AgentToolStatus.DONE),
+            ),
+        )
+        assertEquals(1, summary.editedFiles)
+
+        // 3. Multi-approval audit trail & fromSnapshot preserving RUNNING tools when activeTaskId non-blank
+        var runSt = AgentStreamReducer.onPromptSubmitted(base.copy(conversationId = ""), "run-m1", "Deploy")
+        runSt = AgentStreamReducer.reduce(
+            runSt,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-m1",
+                taskId = "run-m1",
+                event = AgentStreamEvent(
+                    kind = Wire.AGENT_EVENT_TOOL_START,
+                    toolId = "t1",
+                    toolName = "bash",
+                    toolSummary = "echo 1",
+                ),
+            ),
+        )
+        runSt = AgentStreamReducer.reduce(
+            runSt,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-m1",
+                taskId = "run-m1",
+                event = AgentStreamEvent(
+                    kind = Wire.AGENT_EVENT_APPROVAL_REQUEST,
+                    approval = top.syngnat.deskpeer.core.model.AgentApprovalRequest(id = "ap-1", title = "First"),
+                ),
+            ),
+        )
+        runSt = AgentStreamReducer.reduce(
+            runSt,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-m1",
+                taskId = "run-m1",
+                event = AgentStreamEvent(
+                    kind = Wire.AGENT_EVENT_APPROVAL_RESOLVED,
+                    approval = top.syngnat.deskpeer.core.model.AgentApprovalRequest(id = "ap-1", title = "First", decision = "allow_once"),
+                ),
+            ),
+        )
+        runSt = AgentStreamReducer.reduce(
+            runSt,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-m1",
+                taskId = "run-m1",
+                event = AgentStreamEvent(
+                    kind = Wire.AGENT_EVENT_APPROVAL_REQUEST,
+                    approval = top.syngnat.deskpeer.core.model.AgentApprovalRequest(id = "ap-2", title = "Second"),
+                ),
+            ),
+        )
+        assertEquals(2, runSt.messages.last().approvals.size)
+        assertEquals("allow_once", runSt.messages.last().approvals[0].decision)
+        assertEquals("ap-2", runSt.messages.last().pendingApproval?.id)
+
+        val snapRestored = AgentStreamReducer.fromSnapshot(AgentStreamReducer.toSnapshot(runSt))
+        assertEquals(AgentToolStatus.RUNNING, snapRestored.messages.last().tools.single().status)
+        val resubscribed = AgentStreamReducer.reduce(
+            snapRestored,
+            AgentMessage(
+                type = Wire.AGENT_MSG_TASK_SUBSCRIBED,
+                taskId = "run-m1",
+                task = top.syngnat.deskpeer.core.model.AgentTaskSummary(
+                    taskId = "run-m1",
+                    runId = "run-m1",
+                    agentId = "agy",
+                    cwd = "/repo",
+                    status = Wire.AGENT_TASK_STATUS_RUNNING,
+                ),
+            ),
+        )
+        assertTrue(resubscribed.messages.last().streaming)
+
+        // 4. LocalizeAgentStatus & AgentProjectTree pinned-first + allowedRoots check
+        val tmpl = AgentStatusTemplates(
+            startingMcp = { "MCP:$it" },
+            mcpReady = { "READY:$it" },
+            retrying = { "RETRY:$it" },
+            planProgress = { "PLAN:$it" },
+            stepProgress = { f, s -> "STEP:$f->$s" },
+            worktreeReady = { "WT:$it" },
+            thinking = "THINK",
+            planning = "PLANNING",
+            running = "RUN",
+            waitingApproval = "WAIT_AP",
+            waitingAnswer = "WAIT_Q",
+        )
+        assertEquals("MCP:github", localizeAgentStatus("Starting MCP server: github", tmpl))
+        assertEquals("STEP:2/5->Run tests", localizeAgentStatus("Step 2/5: Run tests", tmpl))
+
+        val treeState = base.copy(
+            canManageRoots = true,
+            allowedRoots = listOf("/repo"),
+            history = listOf(
+                AgentHistoryItem(agentId = "agy", cwd = "/repo", conversationId = "c-old-pinned", title = "Pinned", updatedAt = 100L, pinned = true),
+                AgentHistoryItem(agentId = "agy", cwd = "/repo", conversationId = "c-newer", title = "Newer", updatedAt = 200L, pinned = false),
+                AgentHistoryItem(agentId = "agy", cwd = "/unallowed/arch", conversationId = "c-arch", title = "Archived", updatedAt = 300L, archived = true),
+            ),
+        )
+        val activeTree = buildAgentProjectTree(treeState, archiveFilter = "active")
+        assertEquals(listOf("c-old-pinned", "c-newer"), activeTree.first { it.path == "/repo" }.sessions.map { it.conversationId })
+        val archivedTree = buildAgentProjectTree(treeState, archiveFilter = "archived")
+        assertFalse(archivedTree.single { it.path == "/unallowed/arch" }.allowed)
+    }
+
+    @Test
+    fun batchCVirtualDiffRowsDefaultCollapsesSecondaryFilesAndCapsHugeHunks() {
+        val hugeLines = (1..350).map { idx -> if (idx % 2 == 0) "+line $idx" else " context $idx" }
+        val files = listOf(
+            top.syngnat.deskpeer.core.model.AgentGitFileDiff(
+                path = "src/Primary.kt",
+                status = "M",
+                additions = 175,
+                deletions = 0,
+                hunks = listOf(
+                    top.syngnat.deskpeer.core.model.AgentGitDiffHunk(
+                        header = "@@ -1,175 +1,350 @@",
+                        lines = hugeLines,
+                    ),
+                ),
+            ),
+            top.syngnat.deskpeer.core.model.AgentGitFileDiff(
+                path = "src/Secondary.kt",
+                status = "A",
+                additions = 10,
+                hunks = listOf(
+                    top.syngnat.deskpeer.core.model.AgentGitDiffHunk(
+                        header = "@@ -0,0 +1,10 @@",
+                        lines = (1..10).map { "+sec $it" },
+                    ),
+                ),
+            ),
+        )
+
+        // Default: only 1st file expanded, capped at 200 diff lines + ShowAllLinesToggle; 2nd file collapsed to header
+        val initialRows = top.syngnat.deskpeer.ui.n4.screens.buildVirtualDiffRows(
+            files = files,
+            expandedFiles = setOf(files[0].path),
+            showAllLinesFiles = emptySet(),
+            stagedFiles = setOf("src/Primary.kt"),
+        )
+        val headers = initialRows.filterIsInstance<top.syngnat.deskpeer.ui.n4.screens.N4VirtualDiffRow.FileHeader>()
+        assertEquals(2, headers.size)
+        assertTrue(headers[0].expanded)
+        assertTrue(headers[0].isStaged)
+        assertFalse(headers[1].expanded)
+        assertEquals(
+            top.syngnat.deskpeer.ui.n4.screens.DEFAULT_DIFF_FILE_LINE_CAP,
+            initialRows.count { it is top.syngnat.deskpeer.ui.n4.screens.N4VirtualDiffRow.DiffLine },
+        )
+        val showAllRow = initialRows.filterIsInstance<top.syngnat.deskpeer.ui.n4.screens.N4VirtualDiffRow.ShowAllLinesToggle>().single()
+        assertEquals(350, showAllRow.totalLines)
+        assertEquals(initialRows.size, initialRows.map { it.key }.distinct().size)
+
+        // Clicking "Show all 350 lines" expands all 350 lines for Primary.kt without affecting collapsed Secondary.kt
+        val expandedRows = top.syngnat.deskpeer.ui.n4.screens.buildVirtualDiffRows(
+            files = files,
+            expandedFiles = setOf(files[0].path),
+            showAllLinesFiles = setOf(files[0].path),
+        )
+        assertEquals(350, expandedRows.count { it is top.syngnat.deskpeer.ui.n4.screens.N4VirtualDiffRow.DiffLine })
+        assertTrue(expandedRows.none { it is top.syngnat.deskpeer.ui.n4.screens.N4VirtualDiffRow.ShowAllLinesToggle })
+    }
 }

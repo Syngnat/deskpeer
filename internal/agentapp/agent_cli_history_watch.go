@@ -13,25 +13,38 @@ import (
 )
 
 var (
-	agentHistoryWatchActiveInterval   = 1500 * time.Millisecond
-	agentHistoryWatchIdleInterval     = 4 * time.Second
-	agentHistoryWatchSlowIdleInterval = 10 * time.Second
-	agentHistoryWatchSlowIdleAfter    = 2 * time.Minute
+	agentHistoryWatchActiveInterval            = 1500 * time.Millisecond
+	agentHistoryWatchIdleInterval              = 4 * time.Second
+	agentHistoryWatchSlowIdleInterval          = 10 * time.Second
+	agentHistoryWatchSlowIdleAfter             = 2 * time.Minute
+	agentHistoryWatchInProgressRecheckInterval = 30 * time.Second
+	agentHistoryWatchNowFn                     = time.Now
 )
 
 type agentHistoryWatchConfig struct {
-	activeInterval   time.Duration
-	idleInterval     time.Duration
-	slowIdleInterval time.Duration
-	slowIdleAfter    time.Duration
+	activeInterval    time.Duration
+	idleInterval      time.Duration
+	slowIdleInterval  time.Duration
+	slowIdleAfter     time.Duration
+	inProgressRecheck time.Duration
+	nowFn             func() time.Time
+}
+
+func (c agentHistoryWatchConfig) now() time.Time {
+	if c.nowFn != nil {
+		return c.nowFn()
+	}
+	return time.Now()
 }
 
 func snapshotAgentHistoryWatchConfig() agentHistoryWatchConfig {
 	cfg := agentHistoryWatchConfig{
-		activeInterval:   agentHistoryWatchActiveInterval,
-		idleInterval:     agentHistoryWatchIdleInterval,
-		slowIdleInterval: agentHistoryWatchSlowIdleInterval,
-		slowIdleAfter:    agentHistoryWatchSlowIdleAfter,
+		activeInterval:    agentHistoryWatchActiveInterval,
+		idleInterval:      agentHistoryWatchIdleInterval,
+		slowIdleInterval:  agentHistoryWatchSlowIdleInterval,
+		slowIdleAfter:     agentHistoryWatchSlowIdleAfter,
+		inProgressRecheck: agentHistoryWatchInProgressRecheckInterval,
+		nowFn:             agentHistoryWatchNowFn,
 	}
 	if cfg.activeInterval <= 0 {
 		cfg.activeInterval = 1500 * time.Millisecond
@@ -45,6 +58,12 @@ func snapshotAgentHistoryWatchConfig() agentHistoryWatchConfig {
 	if cfg.slowIdleAfter <= 0 {
 		cfg.slowIdleAfter = 2 * time.Minute
 	}
+	if cfg.inProgressRecheck <= 0 {
+		cfg.inProgressRecheck = 30 * time.Second
+	}
+	if cfg.nowFn == nil {
+		cfg.nowFn = time.Now
+	}
 	return cfg
 }
 
@@ -52,6 +71,24 @@ type agentHistoryWatcher struct {
 	convID string
 	cancel context.CancelFunc
 	done   chan struct{}
+}
+
+func (s *liveSession) canEmitHistoryWatchSnapshot(watchSeq uint64, agentID, convID string) bool {
+	if s == nil || s.isAgentClosed() || s.agentRunInFlight.Load() {
+		return false
+	}
+	s.agentMu.Lock()
+	seqOK := s.agentHistoryWatchSeq == watchSeq
+	s.agentMu.Unlock()
+	if !seqOK {
+		return false
+	}
+	if s.agent != nil && strings.TrimSpace(convID) != "" {
+		if mgr := s.agent.ensureAgentTaskManager(); mgr != nil && mgr.HasActiveConversation(agentID, convID) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *liveSession) bumpAgentHistoryWatchSeq() uint64 {
@@ -92,12 +129,15 @@ func (s *liveSession) startAgentHistoryWatch(
 	initial agentcli.TranscriptResult,
 	initialFP string,
 ) {
-	if s == nil || s.agent == nil || s.isAgentClosed() || s.isExternalGuest() || s.agentRunInFlight.Load() {
+	if s == nil || s.agent == nil || s.isAgentClosed() || !s.isOwnerSession() || s.agentRunInFlight.Load() {
 		return
 	}
 	convID = strings.TrimSpace(convID)
 	if convID == "" {
 		s.stopAgentHistoryWatch()
+		return
+	}
+	if mgr := s.agent.ensureAgentTaskManager(); mgr != nil && mgr.HasActiveConversation(agentID, convID) {
 		return
 	}
 
@@ -107,7 +147,11 @@ func (s *liveSession) startAgentHistoryWatch(
 	next := &agentHistoryWatcher{convID: convID, cancel: cancel, done: done}
 
 	s.agentMu.Lock()
-	if s.agentClosed || (seq != 0 && seq != s.agentHistoryWatchSeq) || s.agentRunInFlight.Load() {
+	watchSeq := seq
+	if watchSeq == 0 {
+		watchSeq = s.agentHistoryWatchSeq
+	}
+	if s.agentClosed || watchSeq != s.agentHistoryWatchSeq || s.agentRunInFlight.Load() {
 		s.agentMu.Unlock()
 		cancel()
 		close(done)
@@ -115,19 +159,24 @@ func (s *liveSession) startAgentHistoryWatch(
 	}
 	prev := s.agentHistoryWatch
 	s.agentHistoryWatch = next
+	s.agentWG.Add(1)
 	s.agentMu.Unlock()
 
 	if prev != nil && prev.cancel != nil {
 		prev.cancel()
 	}
 
-	go s.runAgentHistoryWatchLoop(ctx, done, next, cfg, agentID, agentKind, realCwd, convID, limit, initial, initialFP)
+	go func() {
+		defer s.agentWG.Done()
+		s.runAgentHistoryWatchLoop(ctx, done, next, watchSeq, cfg, agentID, agentKind, realCwd, convID, limit, initial, initialFP)
+	}()
 }
 
 func (s *liveSession) runAgentHistoryWatchLoop(
 	ctx context.Context,
 	done chan struct{},
 	self *agentHistoryWatcher,
+	watchSeq uint64,
 	cfg agentHistoryWatchConfig,
 	agentID, agentKind, realCwd, convID string,
 	limit int,
@@ -146,13 +195,25 @@ func (s *liveSession) runAgentHistoryWatchLoop(
 	lastFP := initialFP
 	lastDigest := transcriptResultDigest(initial)
 	inProgress := initial.InProgress
-	idleSince := time.Now()
+	activeUntil := initial.ActiveUntil
+	now := cfg.now()
+	idleSince := now
+	lastFullLoad := now
 
 	nextDelay := func() time.Duration {
 		if inProgress {
+			if !activeUntil.IsZero() {
+				rem := activeUntil.Sub(cfg.now())
+				if rem > 0 && rem < cfg.activeInterval {
+					if rem < 25*time.Millisecond {
+						return 25 * time.Millisecond
+					}
+					return rem
+				}
+			}
 			return cfg.activeInterval
 		}
-		if time.Since(idleSince) >= cfg.slowIdleAfter {
+		if cfg.now().Sub(idleSince) >= cfg.slowIdleAfter {
 			return cfg.slowIdleInterval
 		}
 		return cfg.idleInterval
@@ -168,7 +229,7 @@ func (s *liveSession) runAgentHistoryWatchLoop(
 		case <-timer.C:
 		}
 
-		if s.isAgentClosed() || s.isExternalGuest() || s.agentRunInFlight.Load() {
+		if !s.isOwnerSession() || s.isExternalController() || !s.canEmitHistoryWatchSnapshot(watchSeq, agentID, convID) {
 			return
 		}
 		if _, _, allowed := s.evaluateAgentPolicyStillAllowed(agentID, realCwd); !allowed {
@@ -180,13 +241,27 @@ func (s *liveSession) runAgentHistoryWatchLoop(
 		}
 
 		fp := s.agent.fingerprintAgentConversationTranscript(policy, agentKind, realCwd, convID)
-		if fp == lastFP && !inProgress {
-			timer.Reset(nextDelay())
-			continue
+		if fp == lastFP {
+			if !inProgress {
+				timer.Reset(nextDelay())
+				continue
+			}
+			currNow := cfg.now()
+			if !activeUntil.IsZero() {
+				if currNow.Before(activeUntil) {
+					timer.Reset(nextDelay())
+					continue
+				}
+			} else if currNow.Sub(lastFullLoad) < cfg.inProgressRecheck {
+				timer.Reset(nextDelay())
+				continue
+			}
 		}
 
 		res, err := s.agent.loadAgentConversationTranscript(policy, agentKind, realCwd, convID, limit)
-		if ctx.Err() != nil || s.isAgentClosed() || s.agentRunInFlight.Load() {
+		currNow := cfg.now()
+		lastFullLoad = currNow
+		if ctx.Err() != nil || !s.canEmitHistoryWatchSnapshot(watchSeq, agentID, convID) {
 			return
 		}
 		if err != nil {
@@ -201,16 +276,23 @@ func (s *liveSession) runAgentHistoryWatchLoop(
 		lastFP = fp
 		digest := transcriptResultDigest(res)
 		if res.InProgress || digest != lastDigest {
-			idleSince = time.Now()
+			idleSince = currNow
 		}
 		inProgress = res.InProgress
+		activeUntil = res.ActiveUntil
+		if inProgress && !activeUntil.IsZero() && !currNow.Before(activeUntil) {
+			activeUntil = currNow.Add(cfg.inProgressRecheck)
+		}
 
 		if digest != lastDigest {
-			if ctx.Err() != nil || s.isAgentClosed() || s.agentRunInFlight.Load() {
+			if ctx.Err() != nil || !s.canEmitHistoryWatchSnapshot(watchSeq, agentID, convID) {
+				return
+			}
+			if _, _, allowed := s.evaluateAgentPolicyStillAllowed(agentID, realCwd); !allowed {
 				return
 			}
 			lastDigest = digest
-			s.sendAgentMsg(protocol.AgentMessage{
+			s.sendAgentMsgCtx(ctx, protocol.AgentMessage{
 				Type:           protocol.AgentMsgHistoryMessages,
 				Refresh:        true,
 				AgentID:        agentID,

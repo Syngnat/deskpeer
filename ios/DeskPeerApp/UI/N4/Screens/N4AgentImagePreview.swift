@@ -1,37 +1,70 @@
+import DeskPeerCore
 import Foundation
+import ImageIO
 import SwiftUI
 import UIKit
 
 final class AgentAttachmentPreviewStore: @unchecked Sendable {
     static let shared = AgentAttachmentPreviewStore()
+    static let maxCacheBytes = 32 * 1024 * 1024
 
-    private let lock = NSLock()
-    private var dataById: [String: Data] = [:]
-    private var order: [String] = []
-    private let maxEntries = 32
+    private let cache = AgentByteBoundedCache<UIImage>(
+        maxBytes: AgentAttachmentPreviewStore.maxCacheBytes,
+        maxEntries: 96
+    )
 
     func put(id: String, data: Data) {
         let key = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty, !data.isEmpty else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        dataById[key] = data
-        order.removeAll { $0 == key }
-        order.append(key)
-        while order.count > maxEntries {
-            let evicted = order.removeFirst()
-            dataById.removeValue(forKey: evicted)
-        }
+        guard !key.isEmpty, !data.isEmpty, data.count <= Self.maxCacheBytes else { return }
+        guard let decoded = Self.decodePreviewImage(from: data, maxDimensionPx: 1920) else { return }
+        let cost = Self.estimatedByteCost(dataCount: data.count, image: decoded)
+        cache.put(id: key, byteCost: min(Self.maxCacheBytes, cost), value: decoded)
     }
 
     func image(for id: String) -> UIImage? {
-        let key = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return nil }
-        lock.lock()
-        let raw = dataById[key]
-        lock.unlock()
-        guard let raw else { return nil }
-        return UIImage(data: raw)
+        cache.value(for: id)
+    }
+
+    func image(forArtifactId id: String, data: Data) -> UIImage? {
+        let key = "art:\(id.trimmingCharacters(in: .whitespacesAndNewlines))"
+        if let existing = cache.value(for: key) {
+            return existing
+        }
+        guard !data.isEmpty else { return nil }
+        guard let decoded = Self.decodePreviewImage(from: data, maxDimensionPx: 1920) else { return nil }
+        let cost = Self.estimatedByteCost(dataCount: data.count, image: decoded)
+        if cost <= Self.maxCacheBytes {
+            cache.put(id: key, byteCost: cost, value: decoded)
+        }
+        return decoded
+    }
+
+    func clear() {
+        cache.clear()
+    }
+
+    private static func estimatedByteCost(dataCount: Int, image: UIImage) -> Int {
+        if let cg = image.cgImage {
+            return max(dataCount, cg.bytesPerRow * cg.height)
+        }
+        let pxW = Int(image.size.width * image.scale)
+        let pxH = Int(image.size.height * image.scale)
+        return max(dataCount, max(1, pxW * pxH * 4))
+    }
+
+    private static func decodePreviewImage(from data: Data, maxDimensionPx: Int) -> UIImage? {
+        if let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxDimensionPx,
+            ]
+            if let cgImg = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) {
+                return UIImage(cgImage: cgImg)
+            }
+        }
+        return UIImage(data: data)
     }
 }
 

@@ -62,6 +62,21 @@ func resolveGitBinary() (string, error) {
 	return resolved, nil
 }
 
+func shouldStripGitOverrideEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if strings.HasPrefix(upper, "GIT_CONFIG") {
+		return true
+	}
+	switch upper {
+	case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+		"GIT_PREFIX", "GIT_SUPER_PREFIX", "GIT_TERMINAL_PROMPT", "LC_ALL":
+		return true
+	default:
+		return false
+	}
+}
+
 func stripGitRepoOverrideEnv(env []string) []string {
 	out := make([]string, 0, len(env)+2)
 	for _, kv := range env {
@@ -69,10 +84,7 @@ func stripGitRepoOverrideEnv(env []string) []string {
 		if !ok {
 			continue
 		}
-		switch strings.ToUpper(key) {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
-			"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-			"GIT_PREFIX", "GIT_SUPER_PREFIX", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT":
+		if shouldStripGitOverrideEnvKey(key) {
 			continue
 		}
 		out = append(out, kv)
@@ -80,9 +92,93 @@ func stripGitRepoOverrideEnv(env []string) []string {
 	return append(out, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 }
 
+func isHiddenDeskPeerGitRelPath(relSlash string) bool {
+	norm := strings.Trim(strings.ReplaceAll(strings.TrimSpace(relSlash), `\`, "/"), "/")
+	if norm == "" {
+		return false
+	}
+	for _, seg := range strings.Split(norm, "/") {
+		if strings.EqualFold(seg, AttachmentsDirName) || strings.EqualFold(seg, WorktreesDirName) {
+			return true
+		}
+	}
+	return false
+}
+
+func gitShowPrefixSlash(ctx context.Context, realCwd string) string {
+	prefixOut, _, code, err := runGitCommand(ctx, realCwd, "rev-parse", "--show-prefix")
+	if err != nil || code != 0 {
+		return ""
+	}
+	return strings.Trim(filepath.ToSlash(strings.TrimSpace(prefixOut)), "/")
+}
+
+func trimGitRepoPrefix(repoRelPath, prefixSlash string) (string, bool) {
+	p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(repoRelPath)), "./")
+	if p == "" {
+		return "", false
+	}
+	if prefixSlash == "" {
+		return p, true
+	}
+	if strings.HasPrefix(p, prefixSlash+"/") {
+		rel := strings.TrimPrefix(p, prefixSlash+"/")
+		return rel, rel != ""
+	}
+	return "", false
+}
+
+func unquoteGitPorcelainToken(tok string) string {
+	s := strings.TrimSpace(tok)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		if unq, err := strconv.Unquote(s); err == nil {
+			return unq
+		}
+	}
+	return s
+}
+
+func parseGitPorcelainPaths(rawField string) (oldPath, newPath string) {
+	trimmed := strings.TrimSpace(rawField)
+	if trimmed == "" {
+		return "", ""
+	}
+	if idx := strings.Index(trimmed, " -> "); idx >= 0 {
+		oldRaw := unquoteGitPorcelainToken(trimmed[:idx])
+		newRaw := unquoteGitPorcelainToken(trimmed[idx+4:])
+		return filepath.ToSlash(oldRaw), filepath.ToSlash(newRaw)
+	}
+	return "", filepath.ToSlash(unquoteGitPorcelainToken(trimmed))
+}
+
+func validateGitWorkspaceAndToplevelInRoots(ctx context.Context, realCwd string, allowedRoots []string, requireToplevel bool) (string, error) {
+	validCwd := stripWindowsVerbatimPrefix(strings.TrimSpace(realCwd))
+	if len(allowedRoots) > 0 {
+		var err error
+		validCwd, err = ValidateWorkspaceDir(validCwd, allowedRoots)
+		if err != nil {
+			return "", err
+		}
+	}
+	if !isGitRepo(ctx, validCwd) {
+		return "", ErrNotGitRepo
+	}
+	if requireToplevel && len(allowedRoots) > 0 {
+		topOut, _, code, err := runGitCommand(ctx, validCwd, "rev-parse", "--show-toplevel")
+		if err != nil || code != 0 || strings.TrimSpace(topOut) == "" {
+			return "", ErrNotGitRepo
+		}
+		topPath := filepath.Clean(filepath.FromSlash(strings.TrimSpace(topOut)))
+		if _, vErr := ValidateWorkspaceDir(topPath, allowedRoots); vErr != nil {
+			return "", vErr
+		}
+	}
+	return validCwd, nil
+}
+
 func runGitCommand(ctx context.Context, realCwd string, args ...string) (string, string, int, error) {
 	cleanCwd := stripWindowsVerbatimPrefix(strings.TrimSpace(realCwd))
-	if cleanCwd == "" || !filepath.IsAbs(cleanCwd) {
+	if cleanCwd == "" || isWindowsUNCPath(cleanCwd) || !filepath.IsAbs(cleanCwd) {
 		return "", "", -1, ErrWorkspaceInvalid
 	}
 	if err := WithActiveConsoleUserFS(func() error {
@@ -104,8 +200,8 @@ func runGitCommand(ctx context.Context, realCwd string, args ...string) (string,
 		defer cancel()
 	}
 	fullArgs := append([]string{"-C", cleanCwd}, args...)
-	env := stripGitRepoOverrideEnv(terminal.SanitizeChildEnv(os.Environ()))
-	proc, err := startStreamProcess(gitBin, fullArgs, cleanCwd, env)
+	baseEnv := terminal.SanitizeChildEnv(os.Environ())
+	proc, err := startStreamProcessWithEnvTransform(gitBin, fullArgs, cleanCwd, baseEnv, stripGitRepoOverrideEnv)
 	if err != nil {
 		return "", "", -1, err
 	}
@@ -147,28 +243,50 @@ func isGitRepo(ctx context.Context, realCwd string) bool {
 	return err == nil && code == 0 && strings.TrimSpace(out) == "true"
 }
 
-// GitDiff returns a structured, bounded Git diff for realCwd (optionally
-// filtered to a single validated workspace-relative path).
+// GitDiffInRoots validates realCwd against allowedRoots (when non-empty) and
+// returns a structured Git diff strictly scoped to realCwd.
+func GitDiffInRoots(ctx context.Context, realCwd, filterRelPath string, allowedRoots []string) (protocol.AgentGitDiff, error) {
+	validCwd, err := validateGitWorkspaceAndToplevelInRoots(ctx, realCwd, allowedRoots, false)
+	if err != nil {
+		if errors.Is(err, ErrNotGitRepo) {
+			return protocol.AgentGitDiff{IsGitRepo: false}, ErrNotGitRepo
+		}
+		return protocol.AgentGitDiff{}, err
+	}
+	return GitDiff(ctx, validCwd, filterRelPath)
+}
+
+// GitDiff returns a structured, bounded Git diff strictly scoped to realCwd
+// (optionally filtered to a single validated workspace-relative path).
 func GitDiff(ctx context.Context, realCwd, filterRelPath string) (protocol.AgentGitDiff, error) {
 	if !isGitRepo(ctx, realCwd) {
 		return protocol.AgentGitDiff{IsGitRepo: false}, ErrNotGitRepo
 	}
 	var relFilter string
 	if strings.TrimSpace(filterRelPath) != "" {
+		if isHiddenDeskPeerGitRelPath(filterRelPath) {
+			return protocol.AgentGitDiff{}, ErrInvalidRelPath
+		}
 		_, rel, err := ResolveWorkspaceFile(realCwd, filterRelPath)
 		if err != nil && !errors.Is(err, ErrFileNotFound) {
 			return protocol.AgentGitDiff{}, err
 		}
+		if isHiddenDeskPeerGitRelPath(rel) {
+			return protocol.AgentGitDiff{}, ErrInvalidRelPath
+		}
 		relFilter = rel
 	}
 
+	prefixSlash := gitShowPrefixSlash(ctx, realCwd)
 	branchOut, _, _, _ := runGitCommand(ctx, realCwd, "rev-parse", "--abbrev-ref", "HEAD")
 	headOut, _, headCode, _ := runGitCommand(ctx, realCwd, "rev-parse", "--short", "HEAD")
 	hasHead := headCode == 0 && strings.TrimSpace(headOut) != ""
 
-	statusArgs := []string{"status", "--porcelain=v1", "-uall"}
+	statusArgs := []string{"status", "--porcelain=v1", "-uall", "--"}
 	if relFilter != "" {
-		statusArgs = append(statusArgs, "--", relFilter)
+		statusArgs = append(statusArgs, relFilter)
+	} else {
+		statusArgs = append(statusArgs, ".")
 	}
 	statusOut, _, _, err := runGitCommand(ctx, realCwd, statusArgs...)
 	if err != nil {
@@ -182,21 +300,16 @@ func GitDiff(ctx context.Context, realCwd, filterRelPath string) (protocol.Agent
 			continue
 		}
 		xy := rawLine[:2]
-		pathPart := strings.TrimSpace(rawLine[3:])
-		if strings.HasPrefix(pathPart, `"`) && strings.HasSuffix(pathPart, `"`) && len(pathPart) >= 2 {
-			if unq, uErr := strconv.Unquote(pathPart); uErr == nil {
-				pathPart = unq
-			}
+		rawOld, rawNew := parseGitPorcelainPaths(rawLine[3:])
+		pathPart, ok := trimGitRepoPrefix(rawNew, prefixSlash)
+		if !ok || isHiddenDeskPeerGitRelPath(pathPart) {
+			continue
 		}
 		oldPath := ""
-		if idx := strings.Index(pathPart, " -> "); idx >= 0 {
-			oldPath = filepath.ToSlash(pathPart[:idx])
-			pathPart = filepath.ToSlash(pathPart[idx+4:])
-		} else {
-			pathPart = filepath.ToSlash(pathPart)
-		}
-		if strings.HasPrefix(pathPart, AttachmentsDirName+"/") || pathPart == AttachmentsDirName {
-			continue
+		if rawOld != "" {
+			if trimmedOld, oldOK := trimGitRepoPrefix(rawOld, prefixSlash); oldOK && !isHiddenDeskPeerGitRelPath(trimmedOld) {
+				oldPath = trimmedOld
+			}
 		}
 		st := normalizePorcelainStatus(xy)
 		if _, exists := statusByPath[pathPart]; !exists {
@@ -209,18 +322,24 @@ func GitDiff(ctx context.Context, realCwd, filterRelPath string) (protocol.Agent
 		}
 	}
 
-	diffArgs := []string{"diff", "--no-color", "--unified=3"}
+	diffArgs := []string{"diff", "--no-color", "--unified=3", "--relative"}
 	if hasHead {
 		diffArgs = append(diffArgs, "HEAD")
 	}
+	diffArgs = append(diffArgs, "--")
 	if relFilter != "" {
-		diffArgs = append(diffArgs, "--", relFilter)
+		diffArgs = append(diffArgs, relFilter)
+	} else {
+		diffArgs = append(diffArgs, ".")
 	}
 	diffOut, _, _, _ := runGitCommand(ctx, realCwd, diffArgs...)
 	parsedDiffs := parseUnifiedGitDiff(diffOut)
 	for _, pf := range parsedDiffs {
-		if strings.HasPrefix(pf.Path, AttachmentsDirName+"/") || pf.Path == AttachmentsDirName {
+		if pf.Path == "" || isHiddenDeskPeerGitRelPath(pf.Path) {
 			continue
+		}
+		if isHiddenDeskPeerGitRelPath(pf.OldPath) {
+			pf.OldPath = ""
 		}
 		existing, ok := statusByPath[pf.Path]
 		if !ok {
@@ -247,6 +366,15 @@ func GitDiff(ctx context.Context, realCwd, filterRelPath string) (protocol.Agent
 	usedBytes := 0
 	for _, p := range orderedPaths {
 		f := statusByPath[p]
+		if f.Status == "?" && len(f.Hunks) == 0 && !f.Binary && len(result.Files) < maxGitDiffFiles {
+			add, bin, trunc, hunks := synthesizeUntrackedFileDiff(realCwd, f.Path)
+			f.Additions = add
+			f.Binary = bin
+			if trunc {
+				f.Truncated = true
+			}
+			f.Hunks = hunks
+		}
 		result.TotalFiles++
 		result.TotalAdditions += f.Additions
 		result.TotalDeletions += f.Deletions
@@ -261,6 +389,78 @@ func GitDiff(ctx context.Context, realCwd, filterRelPath string) (protocol.Agent
 		result.Files = append(result.Files, f)
 	}
 	return result, nil
+}
+
+const (
+	maxUntrackedDiffBytes     = 128 * 1024
+	maxUntrackedDiffLineBytes = 1024
+)
+
+func synthesizeUntrackedFileDiff(realCwd, relSlash string) (additions int, binary, truncated bool, hunks []protocol.AgentGitDiffHunk) {
+	if isHiddenDeskPeerGitRelPath(relSlash) {
+		return 0, false, false, nil
+	}
+	_ = WithActiveConsoleUserFS(func() error {
+		safePath, info, ok := verifySafeWorkspaceRegularFile(realCwd, relSlash)
+		if !ok || info.Size() == 0 {
+			return nil
+		}
+		f, err := os.Open(safePath)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		fst, err := f.Stat()
+		if err != nil || !fst.Mode().IsRegular() || !os.SameFile(info, fst) {
+			return nil
+		}
+		data, err := io.ReadAll(io.LimitReader(f, maxUntrackedDiffBytes+1))
+		if err != nil || len(data) == 0 {
+			return nil
+		}
+		if len(data) > maxUntrackedDiffBytes {
+			truncated = true
+			data = data[:maxUntrackedDiffBytes]
+		}
+		probeLen := min(len(data), 8192)
+		if bytes.IndexByte(data[:probeLen], 0) >= 0 {
+			binary = true
+			return nil
+		}
+		norm := strings.ReplaceAll(string(data), "\r\n", "\n")
+		norm = strings.TrimSuffix(norm, "\n")
+		if norm == "" {
+			return nil
+		}
+		rawLines := strings.Split(norm, "\n")
+		additions = len(rawLines)
+		limit := len(rawLines)
+		if limit > maxGitHunkLines {
+			limit = maxGitHunkLines
+			truncated = true
+		}
+		plusLines := make([]string, 0, limit)
+		for i := 0; i < limit; i++ {
+			line := rawLines[i]
+			if len(line) > maxUntrackedDiffLineBytes {
+				line = truncateUTF8Transcript(line, maxUntrackedDiffLineBytes)
+				truncated = true
+			}
+			plusLines = append(plusLines, "+"+line)
+		}
+		if len(plusLines) > 0 {
+			hunks = []protocol.AgentGitDiffHunk{{
+				Header:   fmt.Sprintf("@@ -0,0 +1,%d @@", len(plusLines)),
+				OldStart: 0,
+				OldLines: 0,
+				NewStart: 1,
+				NewLines: len(plusLines),
+				Lines:    plusLines,
+			}}
+		}
+		return nil
+	})
+	return additions, binary, truncated, hunks
 }
 
 func clampFileDiffToBudget(f protocol.AgentGitFileDiff, usedBytes, budget int) (protocol.AgentGitFileDiff, int, bool) {
@@ -297,17 +497,30 @@ func clampFileDiffToBudget(f protocol.AgentGitFileDiff, usedBytes, budget int) (
 	return f, usedBytes, f.Truncated
 }
 
+// GitRevertFileInRoots validates realCwd against allowedRoots (when non-empty)
+// and reverts rawRelPath inside realCwd.
+func GitRevertFileInRoots(ctx context.Context, realCwd, rawRelPath string, allowedRoots []string) error {
+	validCwd, err := validateGitWorkspaceAndToplevelInRoots(ctx, realCwd, allowedRoots, false)
+	if err != nil {
+		return err
+	}
+	return GitRevertFile(ctx, validCwd, rawRelPath)
+}
+
 // GitRevertFile reverts a single validated workspace file back to HEAD (or
 // removes it if it is an untracked newly created file).
 func GitRevertFile(ctx context.Context, realCwd, rawRelPath string) error {
 	if !isGitRepo(ctx, realCwd) {
 		return ErrNotGitRepo
 	}
+	if isHiddenDeskPeerGitRelPath(rawRelPath) {
+		return ErrWorkspaceNotAllowed
+	}
 	absPath, relSlash, err := ResolveWorkspaceFile(realCwd, rawRelPath)
 	if err != nil && !errors.Is(err, ErrFileNotFound) {
 		return err
 	}
-	if strings.HasPrefix(relSlash, AttachmentsDirName+"/") || relSlash == AttachmentsDirName {
+	if isHiddenDeskPeerGitRelPath(relSlash) {
 		return ErrWorkspaceNotAllowed
 	}
 	// Check if file is tracked in HEAD/index.

@@ -17,11 +17,13 @@ import (
 )
 
 const (
-	modelsProbeTimeout  = 10 * time.Second
-	modelsCacheTTL      = 60 * time.Second
-	maxModelsProbeBytes = 64 * 1024
-	maxCatalogModels    = 24
-	maxModelDescRunes   = 72
+	modelsProbeTimeout     = 10 * time.Second
+	modelsCacheTTL         = 60 * time.Second
+	negativeModelsCacheTTL = 120 * time.Second
+	maxModelsCacheEntries  = 64
+	maxModelsProbeBytes    = 64 * 1024
+	maxCatalogModels       = 24
+	maxModelDescRunes      = 72
 )
 
 var canonicalEffortOrder = []string{
@@ -65,11 +67,13 @@ type agyModelsCacheKey struct {
 type agyModelsCacheEntry struct {
 	fetchedAt time.Time
 	output    string
+	ok        bool
 }
 
 var (
 	agyModelsMu    sync.Mutex
 	agyModelsCache = make(map[agyModelsCacheKey]agyModelsCacheEntry)
+	modelsNowFunc  = time.Now
 )
 
 // ClearModelsCache clears the in-memory `agy models` probe cache.
@@ -357,10 +361,17 @@ func probeAgyModelsCached(ctx context.Context, binPath string, searchDirs []stri
 		size:    info.Size(),
 		modUnix: info.ModTime().UnixNano(),
 	}
+	now := modelsNowFunc()
 	agyModelsMu.Lock()
-	if entry, ok := agyModelsCache[key]; ok && time.Since(entry.fetchedAt) < modelsCacheTTL {
-		agyModelsMu.Unlock()
-		return entry.output, true
+	if entry, exists := agyModelsCache[key]; exists {
+		ttl := negativeModelsCacheTTL
+		if entry.ok {
+			ttl = modelsCacheTTL
+		}
+		if !now.Before(entry.fetchedAt) && now.Sub(entry.fetchedAt) < ttl {
+			agyModelsMu.Unlock()
+			return entry.output, entry.ok
+		}
 	}
 	agyModelsMu.Unlock()
 
@@ -384,12 +395,40 @@ func probeAgyModelsCached(ctx context.Context, binPath string, searchDirs []stri
 			return probeCommandOutputAsConsoleUser(c, execBin, execArgs, maxModelsProbeBytes)
 		},
 	)
+	storeCached := func(val string, valid bool) {
+		agyModelsMu.Lock()
+		defer agyModelsMu.Unlock()
+		if len(agyModelsCache) >= maxModelsCacheEntries {
+			var oldestKey agyModelsCacheKey
+			var oldestTime time.Time
+			first := true
+			for k, v := range agyModelsCache {
+				if first || v.fetchedAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.fetchedAt
+					first = false
+				}
+			}
+			if !first {
+				delete(agyModelsCache, oldestKey)
+			}
+		}
+		agyModelsCache[key] = agyModelsCacheEntry{
+			fetchedAt: modelsNowFunc(),
+			output:    val,
+			ok:        valid,
+		}
+	}
 	if !ok || strings.TrimSpace(out) == "" {
+		// Memoize negative/timeout probe results (unless the caller's parent ctx
+		// itself was cancelled before the probe finished) so CLIs without a
+		// `models` subcommand (or hung binaries) do not stall repeated refreshes.
+		if ctx.Err() == nil {
+			storeCached("", false)
+		}
 		return "", false
 	}
-	agyModelsMu.Lock()
-	agyModelsCache[key] = agyModelsCacheEntry{fetchedAt: time.Now(), output: out}
-	agyModelsMu.Unlock()
+	storeCached(out, true)
 	return out, true
 }
 
@@ -629,7 +668,7 @@ func discoverCodexModels(home string) AgentModelCatalog {
 	}
 
 	ingestJSON := func(path string) {
-		raw, err := os.ReadFile(path)
+		raw, err := readSafeRegularFileBounded(path, 2<<20)
 		if err != nil || len(raw) == 0 {
 			return
 		}
@@ -674,14 +713,16 @@ func discoverCodexModels(home string) AgentModelCatalog {
 
 	_ = withConsoleUserImpersonation(func() error {
 		cfgPath := filepath.Join(home, ".codex", "config.toml")
-		if raw, err := os.ReadFile(cfgPath); err == nil {
+		if raw, err := readSafeRegularFileBounded(cfgPath, 2<<20); err == nil {
 			configModel, configEffort, catalogPath = parseCodexConfigTOML(string(raw))
 		}
-		if catalogPath != "" {
+		if catalogPath != "" && !isWindowsUNCPath(catalogPath) {
 			if !filepath.IsAbs(catalogPath) {
 				catalogPath = filepath.Join(home, ".codex", catalogPath)
 			}
-			ingestJSON(catalogPath)
+			if !isWindowsUNCPath(catalogPath) {
+				ingestJSON(catalogPath)
+			}
 		}
 		ingestJSON(filepath.Join(home, ".codex", "models_cache.json"))
 		return nil

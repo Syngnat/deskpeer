@@ -331,7 +331,11 @@ func renderAgentOverviewArtifactsSection(
 		}
 		ic, _ := icons.ClassifyFile(name, false)
 		renderOverviewRow(c, tok, "n4-ov-art-"+art.ID, ic, name, false, nil, func() {
-			cAct.DownloadArtifact(art.ID, art.RelPath)
+			if art.IsImage {
+				cAct.PreviewArtifact(art.ID)
+			} else {
+				cAct.SaveArtifactLocal(art.ID)
+			}
 		})
 	}
 	if len(artifacts) > overviewMaxArtifacts {

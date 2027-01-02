@@ -18,6 +18,7 @@ struct N4AgentMessageRow: View {
 
     @State private var toolsExpanded: Bool = false
     @State private var toolsUserToggled: Bool = false
+    @State private var armedUndoCheckpoint: Bool = false
     var body: some View {
         if message.role == .user {
             userBubble
@@ -65,7 +66,7 @@ struct N4AgentMessageRow: View {
                         ProgressView().tint(n4.stageAccent).controlSize(.mini)
                     }
                     if !message.statusText.isEmpty {
-                        Text(message.statusText)
+                        Text(AgentLiveProgressHelper.localizeStatus(message.statusText))
                             .font(.system(size: N4TokensGen.textXs, weight: .medium))
                             .foregroundStyle(n4.stageAccent)
                             .lineLimit(1)
@@ -155,13 +156,13 @@ struct N4AgentMessageRow: View {
                 }
             }
 
-            if let approval = message.approval {
+            ForEach(message.effectiveApprovals) { approval in
                 N4AgentApprovalCard(approval: approval) { decision, optionId in
                     onApprovalDecision(approval.id, decision, optionId)
                 }
             }
 
-            if let question = message.question {
+            ForEach(message.effectiveQuestions) { question in
                 N4AgentQuestionCard(
                     question: question,
                     onSubmit: { answers in onQuestionAnswer(question.id, answers, false) },
@@ -230,14 +231,24 @@ struct N4AgentMessageRow: View {
             }
             .buttonStyle(.plain)
             Button {
-                onRollbackCheckpoint(message.checkpointId)
+                if armedUndoCheckpoint {
+                    armedUndoCheckpoint = false
+                    onRollbackCheckpoint(message.checkpointId)
+                } else {
+                    armedUndoCheckpoint = true
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        armedUndoCheckpoint = false
+                    }
+                }
             } label: {
-                Text(L10n.t("撤销本轮"))
+                let accent = armedUndoCheckpoint ? n4.stageDanger : n4.stageWarning
+                Text(armedUndoCheckpoint ? L10n.t("再次点击确认") : L10n.t("撤销本轮"))
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(n4.stageWarning)
+                    .foregroundStyle(accent)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(n4.stageWarning.opacity(0.16), in: Capsule())
+                    .background(accent.opacity(0.16), in: Capsule())
             }
             .buttonStyle(.plain)
         }
@@ -286,93 +297,5 @@ struct N4AgentMessageRow: View {
         }
         .font(.system(size: N4TokensGen.textXs, design: .monospaced))
         .foregroundStyle(n4.stageMuted)
-    }
-}
-
-private struct N4AgentToolCard: View {
-    @Environment(\.n4Palette) private var n4
-    let tool: AgentToolItem
-    @State private var expanded: Bool = false
-    @State private var userToggled: Bool = false
-
-    private var statusColor: Color {
-        switch tool.status {
-        case .running: return n4.stageWarning
-        case .succeeded: return n4.stageAccent
-        case .failed: return n4.stageDanger
-        }
-    }
-
-    private var statusLabel: String {
-        switch tool.status {
-        case .running: return L10n.t("执行中")
-        case .succeeded: return L10n.t("已完成")
-        case .failed: return L10n.t("失败")
-        }
-    }
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
-        let display = AgentLiveProgressHelper.displayTool(tool)
-        let livePreview = (tool.status == .running && !tool.output.isEmpty && !expanded && !userToggled)
-            ? AgentLiveProgressHelper.liveTailPreview(tool.output, maxLines: 6, maxChars: 480)
-            : ""
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                userToggled = true
-                expanded.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    if tool.status == .running {
-                        ProgressView().tint(statusColor).controlSize(.mini)
-                    } else {
-                        Image(systemName: tool.status == .failed ? "xmark.circle.fill" : "checkmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(statusColor)
-                    }
-                    Text(display.name)
-                        .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(n4.stageText)
-                        .lineLimit(1)
-                    if !display.summary.isEmpty {
-                        Text(display.summary)
-                            .font(.system(size: N4TokensGen.textXs, design: .monospaced))
-                            .foregroundStyle(n4.stageMuted)
-                            .lineLimit(tool.status == .running ? 2 : 1)
-                    }
-                    Spacer(minLength: 4)
-                    Text(statusLabel)
-                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                        .foregroundStyle(statusColor)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(n4.stageMuted)
-                }
-            }
-            .buttonStyle(.plain)
-
-            if !livePreview.isEmpty {
-                Text(livePreview)
-                    .font(.system(size: N4TokensGen.textXs, design: .monospaced))
-                    .foregroundStyle(n4.stageMuted)
-                    .lineLimit(6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(N4TokensGen.spaceS2)
-                    .background(n4.stageBg, in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous))
-            }
-
-            if expanded {
-                Text(tool.output.isEmpty ? L10n.t("暂无输出") : tool.output)
-                    .font(.system(size: N4TokensGen.textXs, design: .monospaced))
-                    .foregroundStyle(tool.output.isEmpty ? n4.stageMuted : n4.stageText)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(N4TokensGen.spaceS2)
-                    .background(n4.stageBg, in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous))
-            }
-        }
-        .padding(N4TokensGen.spaceS2)
-        .background(n4.stageRaised, in: shape)
-        .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
     }
 }

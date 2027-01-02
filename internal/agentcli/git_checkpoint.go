@@ -85,8 +85,11 @@ func CreateGitCheckpoint(ctx context.Context, realCwd, checkpointID string) (*Gi
 	if !isGitRepo(ctx, realCwd) {
 		return nil, nil
 	}
+	ensureDeskPeerDirsExcluded(ctx, realCwd)
+
 	headOut, _, headCode, _ := runGitCommand(ctx, realCwd, "rev-parse", "HEAD")
-	hasHEAD := headCode == 0 && strings.TrimSpace(headOut) != ""
+	headSHA := strings.TrimSpace(headOut)
+	hasHEAD := headCode == 0 && headSHA != ""
 
 	stashSHA := ""
 	if hasHEAD {
@@ -103,7 +106,7 @@ func CreateGitCheckpoint(ctx context.Context, realCwd, checkpointID string) (*Gi
 	untracked := make(map[string]struct{})
 	for _, line := range strings.Split(strings.ReplaceAll(untrackedOut, "\r\n", "\n"), "\n") {
 		p := filepath.ToSlash(strings.TrimSpace(line))
-		if p != "" {
+		if p != "" && !isHiddenDeskPeerGitRelPath(p) {
 			untracked[p] = struct{}{}
 		}
 	}
@@ -111,7 +114,7 @@ func CreateGitCheckpoint(ctx context.Context, realCwd, checkpointID string) (*Gi
 	return &GitCheckpoint{
 		ID:               checkpointID,
 		Cwd:              realCwd,
-		HeadSHA:          strings.TrimSpace(headOut),
+		HeadSHA:          headSHA,
 		HasHEAD:          hasHEAD,
 		StashSHA:         stashSHA,
 		PreTurnUntracked: untracked,
@@ -119,8 +122,10 @@ func CreateGitCheckpoint(ctx context.Context, realCwd, checkpointID string) (*Gi
 	}, nil
 }
 
-// RollbackGitCheckpoint restores tracked files to the pre-turn state and
-// removes untracked files created after the checkpoint (excluding .deskpeer-attachments).
+// RollbackGitCheckpoint restores tracked files and HEAD/index back to the
+// pre-turn state (undoing agent commits and newly staged files) and removes
+// untracked files and symlinks created after the checkpoint (excluding
+// .deskpeer-attachments and .deskpeer-worktrees).
 func RollbackGitCheckpoint(ctx context.Context, cp *GitCheckpoint) (RollbackResult, error) {
 	if cp == nil {
 		return RollbackResult{}, ErrCheckpointNotFound
@@ -129,27 +134,94 @@ func RollbackGitCheckpoint(ctx context.Context, cp *GitCheckpoint) (RollbackResu
 		return RollbackResult{}, ErrNotGitRepo
 	}
 
-	// Snapshot currently modified tracked files for reporting.
-	diffOut, _, _, _ := runGitCommand(ctx, cp.Cwd, "diff", "--name-only", "HEAD")
+	headSHA := strings.TrimSpace(cp.HeadSHA)
+	stashSHA := strings.TrimSpace(cp.StashSHA)
+	targetRef := stashSHA
+	if targetRef == "" && cp.HasHEAD {
+		if headSHA != "" {
+			targetRef = headSHA
+		} else {
+			targetRef = "HEAD"
+		}
+	}
+
+	// Snapshot currently modified/deleted/renamed tracked files relative to the
+	// checkpoint target before resetting HEAD/index. Newly added files (status "A")
+	// that did not exist in targetRef become untracked on reset and are reported in
+	// RemovedFiles when deleted below.
 	var restored []string
-	for _, line := range strings.Split(strings.ReplaceAll(diffOut, "\r\n", "\n"), "\n") {
-		p := filepath.ToSlash(strings.TrimSpace(line))
-		if p != "" {
-			restored = append(restored, p)
+	seenRestored := make(map[string]struct{})
+	if targetRef != "" {
+		diffOut, _, code, err := runGitCommand(ctx, cp.Cwd, "diff", "--name-status", targetRef)
+		if err == nil && code == 0 {
+			for _, rawLine := range strings.Split(strings.ReplaceAll(diffOut, "\r\n", "\n"), "\n") {
+				line := strings.TrimSpace(rawLine)
+				if line == "" {
+					continue
+				}
+				fields := strings.Split(line, "\t")
+				if len(fields) < 2 {
+					continue
+				}
+				statusCode := strings.ToUpper(strings.TrimSpace(fields[0]))
+				if strings.HasPrefix(statusCode, "A") {
+					continue
+				}
+				p := filepath.ToSlash(strings.TrimSpace(fields[len(fields)-1]))
+				if p == "" || isHiddenDeskPeerGitRelPath(p) {
+					continue
+				}
+				if _, dup := seenRestored[p]; !dup {
+					seenRestored[p] = struct{}{}
+					restored = append(restored, p)
+				}
+			}
 		}
 	}
 
 	switch {
-	case cp.StashSHA != "":
-		if _, errOut, code, err := runGitCommand(ctx, cp.Cwd, "checkout", cp.StashSHA, "--", "."); err != nil || code != 0 {
+	case cp.HasHEAD && headSHA != "":
+		// Reset HEAD and the Git index back to cp.HeadSHA first (--mixed leaves
+		// working-tree files intact so PreTurnUntracked files that an agent staged
+		// or committed are demoted back to untracked rather than deleted, while
+		// agent-added files become untracked and are cleaned up below).
+		if _, errOut, code, err := runGitCommand(ctx, cp.Cwd, "reset", "--mixed", headSHA); err != nil || code != 0 {
+			return RollbackResult{}, fmt.Errorf("git reset to checkpoint HEAD failed: %s", strings.TrimSpace(errOut))
+		}
+		if stashSHA != "" {
+			if _, errOut, code, err := runGitCommand(ctx, cp.Cwd, "checkout", stashSHA, "--", "."); err != nil || code != 0 {
+				return RollbackResult{}, fmt.Errorf("git checkout stash snapshot failed: %s", strings.TrimSpace(errOut))
+			}
+			// Best-effort restore of pre-turn staged vs unstaged index split from stash^2.
+			_, _, _, _ = runGitCommand(ctx, cp.Cwd, "reset", stashSHA+"^2", "--", ".")
+		} else {
+			if _, errOut, code, err := runGitCommand(ctx, cp.Cwd, "checkout", headSHA, "--", "."); err != nil || code != 0 {
+				return RollbackResult{}, fmt.Errorf("git checkout checkpoint HEAD failed: %s", strings.TrimSpace(errOut))
+			}
+		}
+	case stashSHA != "":
+		if _, errOut, code, err := runGitCommand(ctx, cp.Cwd, "checkout", stashSHA, "--", "."); err != nil || code != 0 {
 			return RollbackResult{}, fmt.Errorf("git checkout stash snapshot failed: %s", strings.TrimSpace(errOut))
 		}
 	case cp.HasHEAD:
+		if _, errOut, code, err := runGitCommand(ctx, cp.Cwd, "reset", "--mixed", "HEAD"); err != nil || code != 0 {
+			return RollbackResult{}, fmt.Errorf("git reset HEAD failed: %s", strings.TrimSpace(errOut))
+		}
 		if _, errOut, code, err := runGitCommand(ctx, cp.Cwd, "checkout", "HEAD", "--", "."); err != nil || code != 0 {
 			return RollbackResult{}, fmt.Errorf("git checkout HEAD failed: %s", strings.TrimSpace(errOut))
 		}
 	default:
-		_, _, _, _ = runGitCommand(ctx, cp.Cwd, "checkout", "--", ".")
+		// Checkpoint was taken on an unborn branch (no HEAD commit yet). Undo any
+		// initial commit or staged additions made during the turn so newly created
+		// files revert to untracked and are removed below.
+		if _, _, curHeadCode, _ := runGitCommand(ctx, cp.Cwd, "rev-parse", "--verify", "--quiet", "HEAD"); curHeadCode == 0 {
+			if symOut, _, symCode, _ := runGitCommand(ctx, cp.Cwd, "symbolic-ref", "-q", "HEAD"); symCode == 0 && strings.TrimSpace(symOut) != "" {
+				_, _, _, _ = runGitCommand(ctx, cp.Cwd, "update-ref", "-d", strings.TrimSpace(symOut))
+			} else {
+				_, _, _, _ = runGitCommand(ctx, cp.Cwd, "update-ref", "-d", "HEAD")
+			}
+		}
+		_, _, _, _ = runGitCommand(ctx, cp.Cwd, "rm", "--cached", "-r", "--ignore-unmatch", "--", ".")
 	}
 
 	untrackedOut, _, _, err := runGitCommand(ctx, cp.Cwd, "ls-files", "--others", "--exclude-standard")
@@ -158,29 +230,14 @@ func RollbackGitCheckpoint(ctx context.Context, cp *GitCheckpoint) (RollbackResu
 	}
 	var removed []string
 	for _, line := range strings.Split(strings.ReplaceAll(untrackedOut, "\r\n", "\n"), "\n") {
-		rel := filepath.ToSlash(strings.TrimSpace(line))
-		if rel == "" {
-			continue
-		}
-		if strings.HasPrefix(rel, AttachmentsDirName+"/") || rel == AttachmentsDirName {
+		rel := strings.TrimSuffix(filepath.ToSlash(strings.TrimSpace(line)), "/")
+		if rel == "" || isHiddenDeskPeerGitRelPath(rel) {
 			continue
 		}
 		if _, existed := cp.PreTurnUntracked[rel]; existed {
 			continue
 		}
-		absPath, safeRel, rErr := ResolveWorkspaceFile(cp.Cwd, rel)
-		if rErr != nil {
-			continue
-		}
-		if rmErr := WithActiveConsoleUserFS(func() error {
-			if repErr := winlock.RejectReparsePointPath(absPath); repErr != nil {
-				return repErr
-			}
-			if err := os.Remove(absPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			return nil
-		}); rmErr == nil {
+		if safeRel, rmOK := removeUntrackedCheckpointEntry(cp.Cwd, rel); rmOK {
 			removed = append(removed, safeRel)
 		}
 	}
@@ -189,4 +246,94 @@ func RollbackGitCheckpoint(ctx context.Context, cp *GitCheckpoint) (RollbackResu
 		RestoredFiles: restored,
 		RemovedFiles:  removed,
 	}, nil
+}
+
+// removeUntrackedCheckpointEntry deletes an untracked regular file or untracked
+// symlink/reparse leaf inside realCwd (without following the leaf link) after
+// verifying that every ancestor directory under realCwd is a real non-symlink,
+// non-reparse directory.
+func removeUntrackedCheckpointEntry(realCwd, rawRelPath string) (string, bool) {
+	cleanCwd := stripWindowsVerbatimPrefix(strings.TrimSpace(realCwd))
+	if cleanCwd == "" || isWindowsUNCPath(cleanCwd) || !filepath.IsAbs(cleanCwd) {
+		return "", false
+	}
+	norm := strings.TrimSpace(strings.ReplaceAll(rawRelPath, `\`, "/"))
+	if norm == "" || strings.HasPrefix(norm, "/") || strings.ContainsRune(norm, 0) {
+		return "", false
+	}
+	cleanedRel := filepath.Clean(filepath.FromSlash(norm))
+	if !isSafeRelSubpath(cleanedRel) || cleanedRel == "." {
+		return "", false
+	}
+	parts := strings.Split(filepath.ToSlash(cleanedRel), "/")
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." {
+			return "", false
+		}
+	}
+
+	var outRel string
+	removed := false
+	_ = WithActiveConsoleUserFS(func() error {
+		if winlock.RejectReparsePointPath(cleanCwd) != nil {
+			return nil
+		}
+		realBase, bErr := filepath.EvalSymlinks(cleanCwd)
+		if bErr != nil {
+			return nil
+		}
+		realBase = stripWindowsVerbatimPrefix(filepath.Clean(realBase))
+		if isWindowsUNCPath(realBase) || winlock.RejectReparsePointPath(realBase) != nil {
+			return nil
+		}
+
+		parentDir := realBase
+		if len(parts) > 1 {
+			var ok bool
+			parentDir, ok = verifySafeWorkspaceDirChain(realBase, parts[:len(parts)-1]...)
+			if !ok {
+				return nil
+			}
+		}
+		realParent, pErr := filepath.EvalSymlinks(parentDir)
+		if pErr != nil {
+			return nil
+		}
+		realParent = stripWindowsVerbatimPrefix(filepath.Clean(realParent))
+		if !isPathWithinRoot(realBase, realParent) {
+			return nil
+		}
+
+		leafName := parts[len(parts)-1]
+		target := filepath.Join(realParent, leafName)
+		info, lErr := os.Lstat(target)
+		if lErr != nil {
+			if errors.Is(lErr, os.ErrNotExist) {
+				return nil
+			}
+			return lErr
+		}
+		isLinkOrReparse := info.Mode()&os.ModeSymlink != 0 || winlock.IsReparsePoint(target)
+		if !isLinkOrReparse && !info.Mode().IsRegular() {
+			return nil
+		}
+		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		rel, rErr := filepath.Rel(realBase, target)
+		if rErr != nil || !isSafeRelSubpath(rel) || rel == "." {
+			return nil
+		}
+		outRel = filepath.ToSlash(rel)
+		removed = true
+
+		// Best-effort prune of empty untracked parent directories created inside realBase.
+		for cur := realParent; cur != realBase && isPathWithinRoot(realBase, cur); cur = filepath.Dir(cur) {
+			if os.Remove(cur) != nil {
+				break
+			}
+		}
+		return nil
+	})
+	return outRel, removed
 }

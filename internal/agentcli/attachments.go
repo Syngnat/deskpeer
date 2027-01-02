@@ -1,10 +1,17 @@
 package agentcli
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"unicode"
+)
+
+const (
+	maxInlineMultimodalImageBytes = 5 * 1024 * 1024
+	maxTotalInlineMultimodalBytes = 12 * 1024 * 1024
 )
 
 // AttachmentsDirName is the hidden staging subdirectory created inside the
@@ -186,4 +193,163 @@ func formatByteSize(n int64) string {
 	default:
 		return fmt.Sprintf("%d B", n)
 	}
+}
+
+func detectImageMediaType(raw []byte, name, declaredMime string) string {
+	switch {
+	case len(raw) >= 8 && bytes.Equal(raw[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
+		return "image/png"
+	case len(raw) >= 3 && raw[0] == 0xff && raw[1] == 0xd8 && raw[2] == 0xff:
+		return "image/jpeg"
+	case len(raw) >= 6 && (bytes.Equal(raw[:6], []byte("GIF87a")) || bytes.Equal(raw[:6], []byte("GIF89a"))):
+		return "image/gif"
+	case len(raw) >= 12 && bytes.Equal(raw[:4], []byte("RIFF")) && bytes.Equal(raw[8:12], []byte("WEBP")):
+		return "image/webp"
+	case len(raw) >= 2 && bytes.Equal(raw[:2], []byte("BM")):
+		return "image/bmp"
+	}
+	mt := strings.ToLower(strings.TrimSpace(declaredMime))
+	if idx := strings.IndexByte(mt, ';'); idx > 0 {
+		mt = strings.TrimSpace(mt[:idx])
+	}
+	if strings.HasPrefix(mt, "image/") && mt != "image/svg+xml" {
+		if mt == "image/jpg" {
+			return "image/jpeg"
+		}
+		return mt
+	}
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(name))) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".bmp":
+		return "image/bmp"
+	case ".heic":
+		return "image/heic"
+	case ".heif":
+		return "image/heif"
+	case ".avif":
+		return "image/avif"
+	case ".tif", ".tiff":
+		return "image/tiff"
+	default:
+		return ""
+	}
+}
+
+func isClaudeSupportedImageMediaType(mt string) bool {
+	switch mt {
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+		return true
+	default:
+		return false
+	}
+}
+
+type loadedInlineImage struct {
+	data      string
+	mediaType string
+}
+
+func loadInlineImageAttachments(realCwd string, attachments []StagedAttachment, claudeOnly bool) []loadedInlineImage {
+	if len(attachments) == 0 {
+		return nil
+	}
+	ws := stripWindowsVerbatimPrefix(filepath.Clean(strings.TrimSpace(realCwd)))
+	var totalRaw int64
+	var out []loadedInlineImage
+	for _, att := range attachments {
+		if !att.IsImage && !IsImageAttachment(att.Name, att.MimeType) {
+			continue
+		}
+		if att.Size > maxInlineMultimodalImageBytes {
+			continue
+		}
+		cand := stripWindowsVerbatimPrefix(strings.TrimSpace(att.AbsPath))
+		if cand == "" && ws != "" && strings.TrimSpace(att.RelPath) != "" {
+			cand = filepath.Join(ws, filepath.FromSlash(strings.TrimSpace(att.RelPath)))
+		}
+		if cand == "" || !filepath.IsAbs(cand) {
+			continue
+		}
+		cand = filepath.Clean(cand)
+		if ws != "" && !isPathWithinRoot(ws, cand) {
+			continue
+		}
+		raw, err := readSafeRegularFileBounded(cand, maxInlineMultimodalImageBytes)
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		if totalRaw+int64(len(raw)) > maxTotalInlineMultimodalBytes {
+			break
+		}
+		mt := detectImageMediaType(raw, nonEmptyStr(att.Name, cand), att.MimeType)
+		if mt == "" || (claudeOnly && !isClaudeSupportedImageMediaType(mt)) {
+			continue
+		}
+		totalRaw += int64(len(raw))
+		out = append(out, loadedInlineImage{
+			data:      base64.StdEncoding.EncodeToString(raw),
+			mediaType: mt,
+		})
+	}
+	return out
+}
+
+func acpSupportsImageBlocks(initResult map[string]any) bool {
+	if initResult == nil {
+		return false
+	}
+	if getBool(getMap(initResult, "promptCapabilities"), "image") {
+		return true
+	}
+	if getBool(getMap(getMap(initResult, "agentCapabilities"), "promptCapabilities"), "image") {
+		return true
+	}
+	return getBool(getMap(getMap(initResult, "capabilities"), "promptCapabilities"), "image")
+}
+
+func buildACPPromptContentBlocks(realCwd, prompt string, attachments []StagedAttachment, supportsImages bool) []map[string]any {
+	blocks := []map[string]any{
+		{"type": "text", "text": prompt},
+	}
+	if !supportsImages || len(attachments) == 0 {
+		return blocks
+	}
+	for _, img := range loadInlineImageAttachments(realCwd, attachments, false) {
+		blocks = append(blocks, map[string]any{
+			"type":     "image",
+			"data":     img.data,
+			"mimeType": img.mediaType,
+		})
+	}
+	return blocks
+}
+
+func buildClaudeUserContent(realCwd, prompt string, attachments []StagedAttachment) any {
+	imgs := loadInlineImageAttachments(realCwd, attachments, true)
+	if len(imgs) == 0 {
+		return prompt
+	}
+	blocks := make([]map[string]any, 0, len(imgs)+1)
+	for _, img := range imgs {
+		blocks = append(blocks, map[string]any{
+			"type": "image",
+			"source": map[string]any{
+				"type":       "base64",
+				"media_type": img.mediaType,
+				"data":       img.data,
+			},
+		})
+	}
+	blocks = append(blocks, map[string]any{
+		"type": "text",
+		"text": prompt,
+	})
+	return blocks
 }

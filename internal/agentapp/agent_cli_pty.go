@@ -107,7 +107,11 @@ func (s *liveSession) enqueueAgentPtyOp(kind agentPtyOpKind, msg protocol.AgentM
 	}
 	if !s.agentPtyRunning {
 		s.agentPtyRunning = true
-		go s.runAgentPtyWorker()
+		s.agentWG.Add(1)
+		go func() {
+			defer s.agentWG.Done()
+			s.runAgentPtyWorker()
+		}()
 	}
 	return true
 }
@@ -162,9 +166,17 @@ func (s *liveSession) execAgentPtyOpen(op agentPtyOp) {
 		s.sendAgentError(msg.RequestID, "", msg.AgentID, agentCLIErrorCode(err), err.Error())
 		return
 	}
+	mode, _, mErr := s.sanitizeAgentModeAndPolicy(msg.Mode, msg.ApprovalPolicy, &resolvedAgent)
+	if mErr != nil {
+		s.sendAgentError(msg.RequestID, "", resolvedAgent.ID, agentCLIErrorCode(mErr), mErr.Error())
+		return
+	}
+	msg.Mode = mode
 	if s.isPtyOpSuperseded(op.epoch) {
 		return
 	}
+	s.stopAgentHistoryWatch()
+	s.evictWarmStreamRunner()
 
 	runner := s.ensureAgentRunner()
 	if runner == nil || s.isAgentClosed() {
@@ -227,7 +239,13 @@ func (s *liveSession) execAgentPtyOpen(op agentPtyOp) {
 		Cols:           cols,
 		Rows:           rows,
 	})
-	go s.streamAgentPTYOutput(runner, ptySess, writer, resolvedAgent.ID, realCwd, msg.RequestID, op.epoch)
+	if !s.spawnAgentWorker(func() {
+		s.streamAgentPTYOutput(runner, ptySess, writer, resolvedAgent.ID, realCwd, msg.RequestID, op.epoch)
+	}) {
+		writer.close()
+		runner.ClearPTYIf(ptySess)
+		_ = ptySess.Close()
+	}
 }
 
 func (s *liveSession) execAgentPtyResize(op agentPtyOp) {

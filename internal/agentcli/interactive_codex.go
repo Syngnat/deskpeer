@@ -4,13 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 const (
@@ -106,209 +108,83 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 	// all releases, whereas codex-cli <= 0.130 rejects --stdio with exit code 2
 	// and would silently downgrade to non-streaming `codex exec --json` (L-242).
 	args := append([]string{"app-server"}, extra...)
-	mp, err := r.startManagedInteractiveProcess(ctx, req, bin, args, realCwd)
+	ws, runCtx, releaseRun, wasWarm, execBin, execArgs, err := r.acquireCodexAppServerForRun(ctx, req, bin, args, realCwd, mode, extra)
 	if err != nil {
 		return StreamRunResult{}, err
 	}
-	defer mp.releaseRunner()
+	defer releaseRun()
 
 	startedAt := time.Now()
 	emit := makeEventEmitter(req.OnEvent)
-	jw := newJSONLineWriter(mp.proc.Stdin())
 
 	var (
-		nextRPCID     atomic.Int64
-		respMu        sync.Mutex
-		respChans     = make(map[string]chan map[string]any)
-		reqWG         sync.WaitGroup
-		emittedAny    atomic.Bool
-		stateMu       sync.Mutex
+		emittedAny  atomic.Bool
+		stateMu     sync.Mutex
 		threadID    string
 		turnID      string
-		inTokens    int
-		outTokens   int
 		streamState = newCodexAppServerStreamState()
 		turnDoneCh  = make(chan codexTurnCompletion, 1)
-		stdoutDone  = make(chan struct{})
 	)
-
-	sendRPC := func(method string, params any) (string, <-chan map[string]any, error) {
-		idNum := nextRPCID.Add(1)
-		idKey := strconv.FormatInt(idNum, 10)
-		ch := make(chan map[string]any, 1)
-		respMu.Lock()
-		respChans[idKey] = ch
-		respMu.Unlock()
-		if err := jw.WriteJSON(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      idNum,
-			"method":  method,
-			"params":  params,
-		}); err != nil {
-			respMu.Lock()
-			delete(respChans, idKey)
-			respMu.Unlock()
-			return "", nil, err
-		}
-		return idKey, ch, nil
+	binding := &codexTurnBinding{
+		runCtx:      runCtx,
+		req:         req,
+		realCwd:     realCwd,
+		emit:        emit,
+		emittedAny:  &emittedAny,
+		streamState: streamState,
+		turnDoneCh:  turnDoneCh,
 	}
-
-	waitRPC := func(callCtx context.Context, idKey string, ch <-chan map[string]any) (map[string]any, error) {
-		defer func() {
-			respMu.Lock()
-			delete(respChans, idKey)
-			respMu.Unlock()
-		}()
-		select {
-		case resp, ok := <-ch:
-			if !ok {
-				return nil, fmt.Errorf("codex app-server closed before response")
-			}
-			return resp, nil
-		case <-stdoutDone:
-			return nil, fmt.Errorf("codex app-server stdout closed before response")
-		case <-callCtx.Done():
-			return nil, callCtx.Err()
-		}
-	}
+	ws.setBinding(binding)
 
 	stopCancelWatch := make(chan struct{})
 	cancelWatchDone := make(chan struct{})
-	go func() {
-		defer close(cancelWatchDone)
-		select {
-		case <-mp.runCtx.Done():
-			stateMu.Lock()
-			tid, tuid := threadID, turnID
-			stateMu.Unlock()
-			if tid != "" && tuid != "" {
-				_ = jw.WriteJSON(map[string]any{
-					"jsonrpc": "2.0",
-					"id":      nextRPCID.Add(1),
-					"method":  "turn/interrupt",
-					"params":  map[string]any{"threadId": tid, "turnId": tuid},
-				})
+	startCancelWatch := func(target *warmCodexAppServer) {
+		stopCancelWatch = make(chan struct{})
+		cancelWatchDone = make(chan struct{})
+		go func(w *warmCodexAppServer, stopCh <-chan struct{}, doneCh chan<- struct{}) {
+			defer close(doneCh)
+			select {
+			case <-runCtx.Done():
+				stateMu.Lock()
+				tid, tuid := threadID, turnID
+				stateMu.Unlock()
+				if tid != "" && tuid != "" {
+					_ = w.jw.WriteJSON(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      w.nextRPCID.Add(1),
+						"method":  "turn/interrupt",
+						"params":  map[string]any{"threadId": tid, "turnId": tuid},
+					})
+				}
+				w.jw.Close()
+				w.proc.Terminate()
+			case <-stopCh:
 			}
-			jw.Close()
-			mp.proc.Terminate()
-		case <-stopCancelWatch:
-		}
-	}()
+		}(target, stopCancelWatch, cancelWatchDone)
+	}
+	startCancelWatch(ws)
 
-	stdout := mp.proc.Stdout()
-	go func() {
-		defer close(stdoutDone)
-		if stdout == nil {
-			return
-		}
-		defer stdout.Close()
-		readStreamLines(stdout, maxStreamLineBytes, func(line string, _ bool) {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
-				return
-			}
-			var raw map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
-				return
-			}
-			rawID, hasID := raw["id"]
-			rawMethod, hasMethod := raw["method"]
-			if hasMethod && hasID && len(rawID) > 0 && string(rawID) != "null" {
-				var method string
-				_ = json.Unmarshal(rawMethod, &method)
-				var params map[string]any
-				if p, ok := raw["params"]; ok {
-					_ = json.Unmarshal(p, &params)
-				}
-				reqWG.Add(1)
-				go func(rpcID json.RawMessage, m string, p map[string]any) {
-					defer reqWG.Done()
-					handleCodexServerRequest(mp.runCtx, req, jw, rpcID, m, p)
-				}(append(json.RawMessage(nil), rawID...), method, params)
-				return
-			}
-			if hasMethod {
-				var method string
-				_ = json.Unmarshal(rawMethod, &method)
-				var params map[string]any
-				if p, ok := raw["params"]; ok {
-					_ = json.Unmarshal(p, &params)
-				}
-				evs, inTok, outTok, done := streamState.parseNotification(method, params)
-				if inTok > 0 || outTok > 0 {
-					stateMu.Lock()
-					if inTok > 0 {
-						inTokens = inTok
-					}
-					if outTok > 0 {
-						outTokens = outTok
-					}
-					stateMu.Unlock()
-				}
-				for _, ev := range evs {
-					emittedAny.Store(true)
-					emit(ev)
-				}
-				if done != nil {
-					select {
-					case turnDoneCh <- *done:
-					default:
-					}
-				}
-				return
-			}
-			if hasID {
-				var obj map[string]any
-				if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
-					return
-				}
-				idKey := formatJSONRawID(rawID)
-				respMu.Lock()
-				ch := respChans[idKey]
-				respMu.Unlock()
-				if ch != nil {
-					select {
-					case ch <- obj:
-					default:
-					}
-				}
-			}
-		})
-	}()
-
-	cleanup := func(termNow bool) (int, error) {
+	stopWatchOnly := func() {
 		close(stopCancelWatch)
 		<-cancelWatchDone
-		mp.cancel()
-		reqWG.Wait()
-		code, wErr := mp.finishProcess(jw, termNow)
-		<-stdoutDone
-		return code, wErr
 	}
 
-	initCtx, initCancel := context.WithTimeout(mp.runCtx, interactiveRPCInitTimeout)
-	initID, initCh, err := sendRPC("initialize", map[string]any{
-		"clientInfo": map[string]any{
-			"name":    "deskpeer",
-			"version": "1.0",
-		},
-	})
-	if err != nil {
-		initCancel()
-		_, _ = cleanup(true)
-		return StreamRunResult{}, errInteractiveFallback
+	cleanupAndEvict := func(termNow bool) (int, error) {
+		stopWatchOnly()
+		ws.setBinding(nil)
+		return ws.terminateAndDrain(termNow)
 	}
-	initResp, err := waitRPC(initCtx, initID, initCh)
-	initCancel()
-	if err != nil || getMap(initResp, "error") != nil {
-		wasCancelled := mp.runCtx.Err() != nil
-		_, _ = cleanup(true)
-		if wasCancelled {
-			return StreamRunResult{Cancelled: true, DurationMs: time.Since(startedAt).Milliseconds()}, context.Canceled
+
+	if !wasWarm {
+		if initErr := ws.performInitialize(runCtx); initErr != nil {
+			wasCancelled := runCtx.Err() != nil
+			_, _ = cleanupAndEvict(true)
+			if wasCancelled {
+				return StreamRunResult{Cancelled: true, DurationMs: time.Since(startedAt).Milliseconds()}, context.Canceled
+			}
+			return StreamRunResult{}, errInteractiveFallback
 		}
-		return StreamRunResult{}, errInteractiveFallback
 	}
-	_ = jw.WriteJSON(map[string]any{"jsonrpc": "2.0", "method": "initialized"})
 
 	sandboxMode, approvalPolicy := mapCodexAppServerMode(mode)
 	threadParams := map[string]any{
@@ -321,13 +197,34 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 	}
 
 	callThreadRPC := func(method string, params map[string]any) (map[string]any, error) {
-		callCtx, callCancel := context.WithTimeout(mp.runCtx, interactiveRPCInitTimeout)
+		callCtx, callCancel := context.WithTimeout(runCtx, interactiveRPCInitTimeout)
 		defer callCancel()
-		reqID, ch, sendErr := sendRPC(method, params)
+		reqID, ch, sendErr := ws.sendRPC(method, params)
 		if sendErr != nil {
 			return nil, sendErr
 		}
-		return waitRPC(callCtx, reqID, ch)
+		return ws.waitRPC(callCtx, reqID, ch)
+	}
+
+	// Transparent warm-connection respawn if an idle warm process died right as
+	// the first thread RPC was issued.
+	respawnColdIfWarmBroken := func() bool {
+		if !wasWarm || runCtx.Err() != nil || emittedAny.Load() {
+			return false
+		}
+		_, _ = cleanupAndEvict(true)
+		fresh, spawnErr := newWarmCodexAppServer(ws.key, execBin, execArgs, realCwd)
+		if spawnErr != nil {
+			return false
+		}
+		ws = fresh
+		wasWarm = false
+		ws.setBinding(binding)
+		startCancelWatch(ws)
+		if initErr := ws.performInitialize(runCtx); initErr != nil {
+			return false
+		}
+		return true
 	}
 
 	var (
@@ -337,12 +234,15 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 	if convID != "" {
 		threadParams["threadId"] = convID
 		tResp, err = callThreadRPC("thread/resume", threadParams)
+		if err != nil && respawnColdIfWarmBroken() {
+			tResp, err = callThreadRPC("thread/resume", threadParams)
+		}
 		if err == nil && getMap(tResp, "error") != nil {
 			_, rpcMsg := rpcErrorMessage(getMap(tResp, "error"))
 			if isCodexThreadWriterConflict(rpcMsg) {
 				for _, delay := range r.effectiveCodexRetryDelays() {
-					if !sleepWithContext(mp.runCtx, delay) {
-						err = mp.runCtx.Err()
+					if !sleepWithContext(runCtx, delay) {
+						err = runCtx.Err()
 						break
 					}
 					tResp, err = callThreadRPC("thread/resume", threadParams)
@@ -380,8 +280,8 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 						}
 					}
 					if !forkedFromLocked {
-						wasCancelled := mp.runCtx.Err() != nil
-						_, _ = cleanup(true)
+						wasCancelled := runCtx.Err() != nil
+						_, _ = cleanupAndEvict(true)
 						if wasCancelled {
 							return StreamRunResult{Cancelled: true, DurationMs: time.Since(startedAt).Milliseconds()}, context.Canceled
 						}
@@ -396,10 +296,13 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 		}
 	} else {
 		tResp, err = callThreadRPC("thread/start", threadParams)
+		if err != nil && respawnColdIfWarmBroken() {
+			tResp, err = callThreadRPC("thread/start", threadParams)
+		}
 	}
 	if err != nil || getMap(tResp, "error") != nil {
-		wasCancelled := mp.runCtx.Err() != nil
-		_, _ = cleanup(true)
+		wasCancelled := runCtx.Err() != nil
+		_, _ = cleanupAndEvict(true)
 		if wasCancelled {
 			return StreamRunResult{Cancelled: true, DurationMs: time.Since(startedAt).Milliseconds()}, context.Canceled
 		}
@@ -452,11 +355,11 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 		turnParams["effort"] = effort
 	}
 
-	turnCtx, turnCancel := context.WithTimeout(mp.runCtx, interactiveRPCInitTimeout)
+	turnCtx, turnCancel := context.WithTimeout(runCtx, interactiveRPCInitTimeout)
 	var turnResp map[string]any
-	turnRPCID, turnCh, err := sendRPC("turn/start", turnParams)
+	turnRPCID, turnCh, err := ws.sendRPC("turn/start", turnParams)
 	if err == nil {
-		turnResp, err = waitRPC(turnCtx, turnRPCID, turnCh)
+		turnResp, err = ws.waitRPC(turnCtx, turnRPCID, turnCh)
 	}
 	turnCancel()
 	if err != nil || getMap(turnResp, "error") != nil {
@@ -466,8 +369,8 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 		} else {
 			_, errMsg = rpcErrorMessage(getMap(turnResp, "error"))
 		}
-		wasCancelled := mp.runCtx.Err() != nil
-		_, _ = cleanup(true)
+		wasCancelled := runCtx.Err() != nil
+		_, _ = cleanupAndEvict(true)
 		if wasCancelled {
 			emit(protocol.AgentStreamEvent{
 				Kind:           protocol.AgentEventTurnDone,
@@ -492,28 +395,34 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 	select {
 	case c := <-turnDoneCh:
 		completion = &c
-	case <-stdoutDone:
-	case <-mp.runCtx.Done():
+	case <-ws.stdoutDone:
+	case <-runCtx.Done():
 	}
 
-	cancelled := mp.runCtx.Err() != nil
-	if !cancelled && resolvedTID != "" {
-		select {
-		case <-stdoutDone:
-		default:
-			if unsubID, unsubCh, unsubErr := sendRPC("thread/unsubscribe", map[string]any{"threadId": resolvedTID}); unsubErr == nil {
-				uCtx, uCancel := context.WithTimeout(mp.runCtx, codexUnsubscribeGrace)
-				_, _ = waitRPC(uCtx, unsubID, unsubCh)
-				uCancel()
+	cancelled := runCtx.Err() != nil
+	unsubscribedOK := false
+	if !cancelled && completion != nil && resolvedTID != "" && !ws.isDead() {
+		if unsubID, unsubCh, unsubErr := ws.sendRPC("thread/unsubscribe", map[string]any{"threadId": resolvedTID}); unsubErr == nil {
+			uCtx, uCancel := context.WithTimeout(runCtx, codexWarmUnsubscribeTimeout)
+			unsubResp, wErr := ws.waitRPC(uCtx, unsubID, unsubCh)
+			uCancel()
+			if wErr == nil && getMap(unsubResp, "error") == nil {
+				unsubscribedOK = true
 			}
 		}
 	}
-	exitCode, waitErr := cleanup(cancelled)
-	durMs := time.Since(startedAt).Milliseconds()
 
-	stateMu.Lock()
-	inTok, outTok := inTokens, outTokens
-	stateMu.Unlock()
+	var exitCode int
+	var waitErr error
+	if !cancelled && completion != nil && unsubscribedOK && !ws.isDead() {
+		stopWatchOnly()
+		ws.setBinding(nil)
+		r.parkWarmCodex(ws)
+	} else {
+		exitCode, waitErr = cleanupAndEvict(cancelled)
+	}
+	durMs := time.Since(startedAt).Milliseconds()
+	inTok, outTok := binding.tokenTotals()
 
 	if completion != nil {
 		if completion.errMsg != "" {
@@ -565,8 +474,9 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 		}, nil
 	}
 
-	errMsg := formatStderrFailure(strings.TrimSpace(mp.stderrBuf.String()), exitCode, waitErr)
-	if nonRetryErr := streamState.lastNonRetryError(); nonRetryErr != "" && (strings.TrimSpace(mp.stderrBuf.String()) == "" || exitCode == 0) {
+	stderrText := strings.TrimSpace(ws.stderrString())
+	errMsg := formatStderrFailure(stderrText, exitCode, waitErr)
+	if nonRetryErr := streamState.lastNonRetryError(); nonRetryErr != "" && (stderrText == "" || exitCode == 0) {
 		errMsg = nonRetryErr
 	}
 	if !emittedAny.Load() && exitCode != 0 {
@@ -958,6 +868,7 @@ func joinReasoningParts(val any) string {
 func handleCodexServerRequest(
 	ctx context.Context,
 	req StreamRunRequest,
+	realCwd string,
 	jw *jsonLineWriter,
 	rpcID json.RawMessage,
 	method string,
@@ -967,7 +878,7 @@ func handleCodexServerRequest(
 	case "item/commandExecution/requestApproval":
 		handleCodexCommandApproval(ctx, req, jw, rpcID, params)
 	case "item/fileChange/requestApproval":
-		handleCodexFileChangeApproval(ctx, req, jw, rpcID, params)
+		handleCodexFileChangeApproval(ctx, req, realCwd, jw, rpcID, params)
 	case "item/permissions/requestApproval":
 		handleCodexPermissionsApproval(ctx, req, jw, rpcID, params)
 	case "item/tool/requestUserInput":
@@ -977,6 +888,141 @@ func handleCodexServerRequest(
 	default:
 		jw.mustReplyJSONRPCError(rpcID, -32601, "method not supported by DeskPeer client: "+method)
 	}
+}
+
+func extractCodexApprovalCommand(params map[string]any) string {
+	if params == nil {
+		return ""
+	}
+	if cmd := strings.TrimSpace(extractToolArgValueString(params["command"])); cmd != "" {
+		return cmd
+	}
+	if cmd := strings.TrimSpace(extractToolArgValueString(params["parsedCmd"])); cmd != "" {
+		return cmd
+	}
+	if act := getMap(params, "action"); act != nil {
+		if cmd := strings.TrimSpace(extractToolArgValueString(act["command"])); cmd != "" {
+			return cmd
+		}
+	}
+	if sum := strings.TrimSpace(formatCodexCommandSummary(params)); sum != "" {
+		return sum
+	}
+	return strings.TrimSpace(extractToolArgValueString(params["cmd"]))
+}
+
+func classifyCodexApprovalCommandRisk(command string) string {
+	trimmed := strings.TrimSpace(command)
+	if trimmed == "" {
+		// Never silently auto-approve an empty or unparseable command payload.
+		return protocol.AgentRiskHigh
+	}
+	if classifyCommandRisk(trimmed) == protocol.AgentRiskHigh {
+		return protocol.AgentRiskHigh
+	}
+	if unwrapped := strings.TrimSpace(UnwrapShellCommand(trimmed)); unwrapped != "" && unwrapped != trimmed {
+		if classifyCommandRisk(unwrapped) == protocol.AgentRiskHigh {
+			return protocol.AgentRiskHigh
+		}
+	}
+	return protocol.AgentRiskMedium
+}
+
+func classifyCodexFileChangeGrantRisk(workspaceCwd, grantRoot string) string {
+	ws := stripWindowsVerbatimPrefix(strings.TrimSpace(workspaceCwd))
+	grant := stripWindowsVerbatimPrefix(strings.TrimSpace(grantRoot))
+	if ws == "" || grant == "" || strings.ContainsRune(grant, 0) {
+		return protocol.AgentRiskHigh
+	}
+	if isWindowsUNCPath(ws) || isWindowsUNCPath(grant) {
+		return protocol.AgentRiskHigh
+	}
+	for _, seg := range strings.Split(strings.ReplaceAll(grant, `\`, "/"), "/") {
+		if strings.EqualFold(seg, ".git") ||
+			strings.EqualFold(seg, AttachmentsDirName) ||
+			strings.EqualFold(seg, WorktreesDirName) {
+			return protocol.AgentRiskHigh
+		}
+	}
+
+	risk := protocol.AgentRiskHigh
+	_ = WithActiveConsoleUserFS(func() error {
+		if !filepath.IsAbs(ws) || winlock.RejectReparsePointPath(ws) != nil {
+			return nil
+		}
+		realWS, err := filepath.EvalSymlinks(filepath.Clean(ws))
+		if err != nil {
+			return nil
+		}
+		realWS = stripWindowsVerbatimPrefix(filepath.Clean(realWS))
+		if isWindowsUNCPath(realWS) || winlock.RejectReparsePointPath(realWS) != nil {
+			return nil
+		}
+
+		candidate := grant
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(realWS, filepath.FromSlash(strings.ReplaceAll(candidate, `\`, "/")))
+		}
+		candidate = stripWindowsVerbatimPrefix(filepath.Clean(candidate))
+		if isWindowsUNCPath(candidate) || winlock.RejectReparsePointPath(candidate) != nil {
+			return nil
+		}
+
+		// Walk up to the deepest existing ancestor so non-existent subdirectories
+		// about to be created inside realWS can still be canonicalized safely.
+		probe := candidate
+		var tail []string
+		for {
+			if winlock.IsReparsePoint(probe) {
+				return nil
+			}
+			info, lErr := os.Lstat(probe)
+			if lErr == nil {
+				if info.Mode()&os.ModeSymlink != 0 {
+					return nil
+				}
+				break
+			}
+			if !os.IsNotExist(lErr) {
+				return nil
+			}
+			parent := filepath.Dir(probe)
+			if parent == probe {
+				return nil
+			}
+			tail = append(tail, filepath.Base(probe))
+			probe = parent
+		}
+		realProbe, err := filepath.EvalSymlinks(probe)
+		if err != nil {
+			return nil
+		}
+		realProbe = stripWindowsVerbatimPrefix(filepath.Clean(realProbe))
+		if isWindowsUNCPath(realProbe) || winlock.RejectReparsePointPath(realProbe) != nil {
+			return nil
+		}
+		resolvedGrant := realProbe
+		for i := len(tail) - 1; i >= 0; i-- {
+			resolvedGrant = filepath.Join(resolvedGrant, tail[i])
+		}
+		if !isPathWithinRoot(realWS, resolvedGrant) {
+			return nil
+		}
+		rel, rErr := filepath.Rel(realWS, resolvedGrant)
+		if rErr != nil || !isSafeRelSubpath(rel) {
+			return nil
+		}
+		for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+			if strings.EqualFold(seg, ".git") ||
+				strings.EqualFold(seg, AttachmentsDirName) ||
+				strings.EqualFold(seg, WorktreesDirName) {
+				return nil
+			}
+		}
+		risk = protocol.AgentRiskMedium
+		return nil
+	})
+	return risk
 }
 
 func handleCodexCommandApproval(
@@ -990,7 +1036,12 @@ func handleCodexCommandApproval(
 		jw.mustReplyJSONRPC(rpcID, map[string]any{"decision": "decline"})
 		return
 	}
-	command := strings.TrimSpace(getString(params, "command"))
+	command := extractCodexApprovalCommand(params)
+	risk := classifyCodexApprovalCommandRisk(command)
+	detail := command
+	if detail == "" {
+		detail = summarizeAny(params)
+	}
 	reason := strings.TrimSpace(getString(params, "reason"))
 	options, decisionPayloads := parseCodexAvailableDecisions(getSlice(params, "availableDecisions"))
 	if len(options) == 0 {
@@ -1011,8 +1062,8 @@ func handleCodexCommandApproval(
 		Action:   "cli_permission",
 		ToolName: "commandExecution",
 		Title:    "Run shell command",
-		Detail:   truncateInteractiveText(command, 2048),
-		Risk:     classifyCommandRisk(command),
+		Detail:   truncateInteractiveText(detail, 2048),
+		Risk:     risk,
 		Reason:   truncateInteractiveText(reason, 320),
 		Options:  options,
 	}
@@ -1093,6 +1144,7 @@ func parseCodexAvailableDecisions(raw []any) ([]protocol.AgentApprovalOption, ma
 func handleCodexFileChangeApproval(
 	ctx context.Context,
 	req StreamRunRequest,
+	realCwd string,
 	jw *jsonLineWriter,
 	rpcID json.RawMessage,
 	params map[string]any,
@@ -1106,7 +1158,16 @@ func handleCodexFileChangeApproval(
 		{ID: "acceptForSession", Label: "Allow in this session", Decision: protocol.AgentApprovalAllowSession},
 		{ID: "decline", Label: "Deny", Decision: protocol.AgentApprovalDeny},
 	}
-	detail := strings.TrimSpace(getString(params, "grantRoot"))
+	grantRoot := strings.TrimSpace(getString(params, "grantRoot"))
+	wsCwd := strings.TrimSpace(realCwd)
+	if wsCwd == "" {
+		wsCwd = strings.TrimSpace(req.Cwd)
+	}
+	risk := classifyCodexFileChangeGrantRisk(wsCwd, grantRoot)
+	detail := grantRoot
+	if detail == "" {
+		detail = formatCodexFileChangeSummary(firstNonNil(params["changes"], params["fileChanges"]))
+	}
 	if detail == "" {
 		detail = strings.TrimSpace(getString(params, "itemId"))
 	}
@@ -1116,7 +1177,7 @@ func handleCodexFileChangeApproval(
 		ToolName: "fileChange",
 		Title:    "Apply file changes",
 		Detail:   truncateInteractiveText(detail, 1024),
-		Risk:     protocol.AgentRiskMedium,
+		Risk:     risk,
 		Reason:   truncateInteractiveText(strings.TrimSpace(getString(params, "reason")), 320),
 		Options:  options,
 	}

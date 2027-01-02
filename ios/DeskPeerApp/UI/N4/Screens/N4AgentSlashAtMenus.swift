@@ -60,7 +60,7 @@ struct N4AgentSlashAtMenus: View {
         .frame(maxHeight: 200)
         .padding(4)
         .background(n4.stageRaised, in: shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
     }
 
     private func atFileMenu(matches: [AgentFileMatch], loading: Bool) -> some View {
@@ -114,7 +114,7 @@ struct N4AgentSlashAtMenus: View {
         }
         .padding(4)
         .background(n4.stageRaised, in: shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
     }
 }
 
@@ -218,7 +218,7 @@ struct N4AgentChatEmptyState: View {
         .padding(N4TokensGen.spaceS4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(n4.stageSurface, in: shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
         .padding(.top, N4TokensGen.spaceS4)
     }
 }

@@ -1,6 +1,6 @@
 package top.syngnat.deskpeer.ui.n4.screens
 
-import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.AgentAttachmentItem
 import top.syngnat.deskpeer.core.session.AgentAttachmentPreviewStore
@@ -51,13 +54,32 @@ import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
 @Composable
-internal fun rememberAttachmentImageBitmap(attachmentId: String): ImageBitmap? {
-    val bytes = AgentAttachmentPreviewStore.get(attachmentId) ?: return null
-    return remember(attachmentId, bytes.size) {
-        runCatching {
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }.getOrNull()
+internal fun rememberDecodedPreviewBitmap(
+    cacheId: String,
+    bytes: ByteArray?,
+    tier: AgentAttachmentPreviewStore.PreviewTier,
+): Bitmap? {
+    val cleanId = cacheId.trim()
+    if (cleanId.isEmpty() || bytes == null || bytes.isEmpty()) return null
+    val cached = AgentAttachmentPreviewStore.getCachedBitmap(cleanId, tier)
+    val state by produceState<Bitmap?>(initialValue = cached, cleanId, bytes.size, tier) {
+        if (value == null) {
+            value = withContext(Dispatchers.Default) {
+                AgentAttachmentPreviewStore.decodeDownsampledBitmap(cleanId, bytes, tier)
+            }
+        }
     }
+    return state ?: cached
+}
+
+@Composable
+internal fun rememberAttachmentImageBitmap(
+    attachmentId: String,
+    tier: AgentAttachmentPreviewStore.PreviewTier = AgentAttachmentPreviewStore.PreviewTier.THUMB,
+): ImageBitmap? {
+    val bytes = AgentAttachmentPreviewStore.get(attachmentId) ?: return null
+    val bmp = rememberDecodedPreviewBitmap(attachmentId, bytes, tier) ?: return null
+    return remember(bmp) { bmp.asImageBitmap() }
 }
 
 @Composable
@@ -139,10 +161,14 @@ internal fun N4AgentMessageAttachments(attachments: List<AgentAttachmentItem>) {
     if (attachments.isEmpty()) return
     val n4 = LocalN4Palette.current
     val chipShape = RoundedCornerShape(N4TokensGen.RadiusSm)
-    var previewTarget by remember { mutableStateOf<Pair<String, ImageBitmap>?>(null) }
+    var previewTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    previewTarget?.let { (name, bmp) ->
-        N4AgentAttachmentImageLightbox(name = name, bitmap = bmp, onDismiss = { previewTarget = null })
+    previewTarget?.let { (attId, name) ->
+        val fullBmp = rememberAttachmentImageBitmap(attId, AgentAttachmentPreviewStore.PreviewTier.FULL)
+            ?: rememberAttachmentImageBitmap(attId, AgentAttachmentPreviewStore.PreviewTier.THUMB)
+        if (fullBmp != null) {
+            N4AgentAttachmentImageLightbox(name = name, bitmap = fullBmp, onDismiss = { previewTarget = null })
+        }
     }
 
     Row(
@@ -159,7 +185,7 @@ internal fun N4AgentMessageAttachments(attachments: List<AgentAttachmentItem>) {
                         .clip(chipShape)
                         .background(n4.stageRaised, chipShape)
                         .border(1.dp, n4.stageBorder, chipShape)
-                        .clickable(role = Role.Button) { previewTarget = att.name to thumbBitmap },
+                        .clickable(role = Role.Button) { previewTarget = att.id to att.name },
                 ) {
                     Image(
                         bitmap = thumbBitmap,

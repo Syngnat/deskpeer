@@ -333,10 +333,13 @@ type liveSession struct {
 	termOpRunning        bool
 	termShellsPushed     atomic.Bool
 	agentMu              sync.Mutex
+	agentWG              sync.WaitGroup
 	agentClosed          bool
 	agentCatalogSeq      atomic.Uint64
 	agentCatalogSentSeq  uint64
 	agentRunner          *agentcli.Runner
+	agentWarmRunner      *agentcli.Runner
+	agentWarmRunnerBusy  bool
 	agentPtyWriter       *agentPtyWriter
 	agentPtyOps          []agentPtyOp
 	agentPtyRunning      bool
@@ -349,17 +352,22 @@ type liveSession struct {
 	agentPtyRevoked      bool
 	agentRunInFlight     atomic.Bool
 	agentRunGen          uint64
+	agentActiveRunID     string
+	agentActiveRunGen    uint64
+	agentActiveRunDone   chan struct{}
 	agentCancelledRuns   map[string]struct{}
 	agentCancelledOrder  []string
 	agentPendingRuns     map[string]context.CancelFunc
 	agentTransientRoots  []string
 	agentReqSem          chan struct{}
+	agentHeavyReqSem     chan struct{}
 	agentGuestConvs      map[string]bool
 	agentUploads         *agentUploadStore
 	agentHistoryWatch    *agentHistoryWatcher
 	agentHistoryWatchSeq uint64
 	agentPolicyChkAt     atomic.Int64
 	agentPolicyChkMu     sync.Mutex
+	agentPolicyChkKey    string
 	agentSendMu          sync.Mutex
 	textFocusProber      textInputFocusProber
 	agentSendTestFn      func(protocol.AgentMessage)

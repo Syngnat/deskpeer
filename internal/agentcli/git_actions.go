@@ -33,19 +33,51 @@ func validateGitBranchName(branch string) (string, error) {
 	return b, nil
 }
 
+// GitStatusInfoInRoots validates realCwd against allowedRoots (when non-empty)
+// and returns branch, ahead/behind counts, local branches, and staged/modified/
+// untracked file lists strictly scoped to realCwd.
+func GitStatusInfoInRoots(ctx context.Context, realCwd string, allowedRoots []string) (protocol.AgentGitStatus, error) {
+	validCwd, err := validateGitWorkspaceAndToplevelInRoots(ctx, realCwd, allowedRoots, false)
+	if err != nil {
+		if errors.Is(err, ErrNotGitRepo) {
+			return protocol.AgentGitStatus{IsGitRepo: false}, ErrNotGitRepo
+		}
+		return protocol.AgentGitStatus{}, err
+	}
+	return GitStatusInfo(ctx, validCwd)
+}
+
+const (
+	maxGitStatusFilesPerList = 300
+	maxGitStatusBranches     = 300
+)
+
 // GitStatusInfo returns branch, ahead/behind counts, local branches, and
-// staged/modified/untracked file lists for a validated Git workspace.
+// staged/modified/untracked file lists strictly scoped to a validated Git workspace.
 func GitStatusInfo(ctx context.Context, realCwd string) (protocol.AgentGitStatus, error) {
 	if !isGitRepo(ctx, realCwd) {
 		return protocol.AgentGitStatus{IsGitRepo: false}, ErrNotGitRepo
 	}
+	prefixSlash := gitShowPrefixSlash(ctx, realCwd)
 	branchOut, _, _, _ := runGitCommand(ctx, realCwd, "rev-parse", "--abbrev-ref", "HEAD")
+	curBranch := strings.TrimSpace(branchOut)
 	headOut, _, _, _ := runGitCommand(ctx, realCwd, "rev-parse", "--short", "HEAD")
 	branchesOut, _, _, _ := runGitCommand(ctx, realCwd, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
 	var branches []string
+	seenCurBranch := false
 	for _, line := range strings.Split(strings.ReplaceAll(branchesOut, "\r\n", "\n"), "\n") {
-		if b := strings.TrimSpace(line); b != "" && !strings.HasPrefix(b, "deskpeer-wt/") {
+		b := strings.TrimSpace(line)
+		if b == "" || strings.HasPrefix(b, "deskpeer-wt/") {
+			continue
+		}
+		if len(branches) < maxGitStatusBranches {
 			branches = append(branches, b)
+			if b == curBranch {
+				seenCurBranch = true
+			}
+		} else if !seenCurBranch && b == curBranch && len(branches) > 0 {
+			branches[len(branches)-1] = b
+			seenCurBranch = true
 		}
 	}
 
@@ -58,45 +90,46 @@ func GitStatusInfo(ctx context.Context, realCwd string) (protocol.AgentGitStatus
 		}
 	}
 
-	statusOut, _, _, err := runGitCommand(ctx, realCwd, "status", "--porcelain=v1", "-uall")
+	statusOut, _, _, err := runGitCommand(ctx, realCwd, "status", "--porcelain=v1", "-uall", "--", ".")
 	if err != nil {
 		return protocol.AgentGitStatus{}, err
 	}
 	var staged, modified, untracked []string
+	dirty := false
 	for _, rawLine := range strings.Split(strings.ReplaceAll(statusOut, "\r\n", "\n"), "\n") {
 		if len(rawLine) < 4 {
 			continue
 		}
 		x, y := rawLine[0], rawLine[1]
-		pathPart := strings.TrimSpace(rawLine[3:])
-		if strings.HasPrefix(pathPart, `"`) && strings.HasSuffix(pathPart, `"`) && len(pathPart) >= 2 {
-			if unq, uErr := strconv.Unquote(pathPart); uErr == nil {
-				pathPart = unq
-			}
-		}
-		if idx := strings.Index(pathPart, " -> "); idx >= 0 {
-			pathPart = pathPart[idx+4:]
-		}
-		pathPart = filepath.ToSlash(pathPart)
-		if strings.HasPrefix(pathPart, AttachmentsDirName+"/") || pathPart == AttachmentsDirName ||
-			strings.HasPrefix(pathPart, WorktreesDirName+"/") || pathPart == WorktreesDirName {
+		_, rawNew := parseGitPorcelainPaths(rawLine[3:])
+		pathPart, ok := trimGitRepoPrefix(rawNew, prefixSlash)
+		if !ok || isHiddenDeskPeerGitRelPath(pathPart) {
 			continue
 		}
 		if x == '?' && y == '?' {
-			untracked = append(untracked, pathPart)
+			dirty = true
+			if len(untracked) < maxGitStatusFilesPerList {
+				untracked = append(untracked, pathPart)
+			}
 			continue
 		}
 		if x != ' ' && x != '?' {
-			staged = append(staged, pathPart)
+			dirty = true
+			if len(staged) < maxGitStatusFilesPerList {
+				staged = append(staged, pathPart)
+			}
 		}
 		if y != ' ' && y != '?' {
-			modified = append(modified, pathPart)
+			dirty = true
+			if len(modified) < maxGitStatusFilesPerList {
+				modified = append(modified, pathPart)
+			}
 		}
 	}
 
 	return protocol.AgentGitStatus{
 		IsGitRepo:      true,
-		Branch:         strings.TrimSpace(branchOut),
+		Branch:         curBranch,
 		HeadSHA:        strings.TrimSpace(headOut),
 		Branches:       branches,
 		StagedFiles:    staged,
@@ -104,12 +137,75 @@ func GitStatusInfo(ctx context.Context, realCwd string) (protocol.AgentGitStatus
 		UntrackedFiles: untracked,
 		Ahead:          ahead,
 		Behind:         behind,
-		Dirty:          len(staged) > 0 || len(modified) > 0 || len(untracked) > 0,
+		Dirty:          dirty,
 	}, nil
 }
 
+// GitStageFileInRoots validates realCwd against allowedRoots (when non-empty)
+// and stages or unstages relPath strictly within realCwd.
+func GitStageFileInRoots(ctx context.Context, realCwd, relPath string, stage bool, allowedRoots []string) error {
+	validCwd, err := validateGitWorkspaceAndToplevelInRoots(ctx, realCwd, allowedRoots, false)
+	if err != nil {
+		return err
+	}
+	return GitStageFile(ctx, validCwd, relPath, stage)
+}
+
+func hiddenDeskPeerDirPrefix(relSlash string) string {
+	norm := strings.Trim(strings.ReplaceAll(strings.TrimSpace(relSlash), `\`, "/"), "/")
+	if norm == "" {
+		return ""
+	}
+	parts := strings.Split(norm, "/")
+	for i, seg := range parts {
+		if strings.EqualFold(seg, AttachmentsDirName) || strings.EqualFold(seg, WorktreesDirName) {
+			return strings.Join(parts[:i+1], "/")
+		}
+	}
+	return ""
+}
+
+// collectUnignoredHiddenDeskPeerExcludes inspects unignored porcelain entries
+// beneath realCwd and returns ":!<relDir>" pathspecs ONLY for hidden DeskPeer
+// directories that are not already ignored by .git/info/exclude (e.g. if
+// .git/info/exclude was unwritable/symlinked or overridden by .gitignore).
+// Passing ":!<dir>" when <dir> IS already ignored causes Git's addIgnoredFile
+// check to exit with code 1, so excluding only unignored matches keeps both
+// normal and fallback paths working cleanly.
+func collectUnignoredHiddenDeskPeerExcludes(ctx context.Context, realCwd string) []string {
+	prefixSlash := gitShowPrefixSlash(ctx, realCwd)
+	statusOut, _, code, err := runGitCommand(ctx, realCwd, "status", "--porcelain=v1", "-uall", "--", ".")
+	if err != nil || code != 0 || strings.TrimSpace(statusOut) == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var excludes []string
+	for _, rawLine := range strings.Split(strings.ReplaceAll(statusOut, "\r\n", "\n"), "\n") {
+		if len(rawLine) < 4 {
+			continue
+		}
+		_, rawNew := parseGitPorcelainPaths(rawLine[3:])
+		pathPart, ok := trimGitRepoPrefix(rawNew, prefixSlash)
+		if !ok {
+			continue
+		}
+		dirPrefix := hiddenDeskPeerDirPrefix(pathPart)
+		if dirPrefix == "" {
+			continue
+		}
+		key := strings.ToLower(dirPrefix)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		excludes = append(excludes, ":!"+dirPrefix)
+	}
+	return excludes
+}
+
 // GitStageFile stages or unstages a single workspace-relative path (or all files
-// when relPath is "" or ".").
+// inside realCwd when relPath is "", ".", or "*"), never staging hidden
+// DeskPeer attachment/worktree directories.
 func GitStageFile(ctx context.Context, realCwd, relPath string, stage bool) error {
 	if !isGitRepo(ctx, realCwd) {
 		return ErrNotGitRepo
@@ -118,30 +214,49 @@ func GitStageFile(ctx context.Context, realCwd, relPath string, stage bool) erro
 	all := trimmed == "" || trimmed == "." || trimmed == "*"
 	var cleanRel string
 	if !all {
+		if isHiddenDeskPeerGitRelPath(trimmed) {
+			return ErrInvalidRelPath
+		}
 		_, rel, err := ResolveWorkspaceFile(realCwd, trimmed)
 		if err != nil && !errors.Is(err, ErrFileNotFound) {
 			return err
 		}
 		if rel == "" {
-			rel = filepath.ToSlash(filepath.Clean(trimmed))
-			if strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+			rel = filepath.ToSlash(filepath.Clean(filepath.FromSlash(strings.ReplaceAll(trimmed, `\`, "/"))))
+			if rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
 				return ErrInvalidRelPath
 			}
 		}
+		if isHiddenDeskPeerGitRelPath(rel) {
+			return ErrInvalidRelPath
+		}
 		cleanRel = rel
 	}
+
 	var args []string
 	if stage {
+		ensureDeskPeerDirsExcluded(ctx, realCwd)
 		if all {
-			args = []string{"add", "-A"}
+			args = []string{"add", "-A", "--", "."}
+			args = append(args, collectUnignoredHiddenDeskPeerExcludes(ctx, realCwd)...)
 		} else {
 			args = []string{"add", "--", cleanRel}
 		}
 	} else {
-		if all {
-			args = []string{"reset", "HEAD", "--"}
+		_, _, headCode, _ := runGitCommand(ctx, realCwd, "rev-parse", "--verify", "--quiet", "HEAD")
+		hasHead := headCode == 0
+		if hasHead {
+			if all {
+				args = []string{"reset", "HEAD", "--", "."}
+			} else {
+				args = []string{"reset", "HEAD", "--", cleanRel}
+			}
 		} else {
-			args = []string{"reset", "HEAD", "--", cleanRel}
+			if all {
+				args = []string{"rm", "--cached", "-r", "--ignore-unmatch", "--", "."}
+			} else {
+				args = []string{"rm", "--cached", "-r", "--ignore-unmatch", "--", cleanRel}
+			}
 		}
 	}
 	_, stderr, code, err := runGitCommand(ctx, realCwd, args...)
@@ -153,6 +268,16 @@ func GitStageFile(ctx context.Context, realCwd, relPath string, stage bool) erro
 		return fmt.Errorf("git %s failed: %s", args[0], msg)
 	}
 	return nil
+}
+
+// GitCommitInRoots enforces that BOTH realCwd and the repository top-level root
+// reside within allowedRoots (when non-empty) before creating a repository commit.
+func GitCommitInRoots(ctx context.Context, realCwd, message string, allowedRoots []string) (string, error) {
+	validCwd, err := validateGitWorkspaceAndToplevelInRoots(ctx, realCwd, allowedRoots, true)
+	if err != nil {
+		return "", err
+	}
+	return GitCommit(ctx, validCwd, message)
 }
 
 // GitCommit creates a local commit from staged changes with message.
@@ -177,6 +302,17 @@ func GitCommit(ctx context.Context, realCwd, message string) (string, error) {
 	}
 	shaOut, _, _, _ := runGitCommand(ctx, realCwd, "rev-parse", "--short", "HEAD")
 	return strings.TrimSpace(shaOut), nil
+}
+
+// GitCheckoutBranchInRoots enforces that BOTH realCwd and the repository
+// top-level root reside within allowedRoots (when non-empty) before switching
+// or creating a repository-wide branch.
+func GitCheckoutBranchInRoots(ctx context.Context, realCwd, branch string, create bool, allowedRoots []string) (string, error) {
+	validCwd, err := validateGitWorkspaceAndToplevelInRoots(ctx, realCwd, allowedRoots, true)
+	if err != nil {
+		return "", err
+	}
+	return GitCheckoutBranch(ctx, validCwd, branch, create)
 }
 
 // GitCheckoutBranch switches to an existing branch or creates a new branch when create=true.

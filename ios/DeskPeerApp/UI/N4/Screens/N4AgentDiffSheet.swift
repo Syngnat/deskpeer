@@ -8,7 +8,9 @@ struct N4AgentDiffSheet: View {
     let onOpenFile: (String, Int) -> Void
 
     @State private var expandedFiles: Set<String> = []
+    @State private var showAllLinesFiles: Set<String> = []
     @State private var confirmRevertPath: String? = nil
+    private static let defaultFileLineCap = 200
 
     private var st: AgentSessionState { agentStore.state }
 
@@ -113,7 +115,7 @@ struct N4AgentDiffSheet: View {
                     }
                 }
             )
-            .overlay(shape.stroke(isError ? n4.danger.opacity(0.35) : n4.divider, lineWidth: 1))
+            .overlay(shape.strokeBorder(isError ? n4.danger.opacity(0.35) : n4.divider, lineWidth: 1))
     }
 
     private func diffSummaryHeader(_ diff: AgentGitDiff) -> some View {
@@ -137,7 +139,7 @@ struct N4AgentDiffSheet: View {
         }
         .padding(N4TokensGen.spaceS3)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(n4.divider, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.divider, lineWidth: 1))
     }
 
     private func diffFileCard(_ file: AgentGitFileDiff) -> some View {
@@ -181,10 +183,11 @@ struct N4AgentDiffSheet: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(L10n.t("预览文件"))
 
+                let isStaged = st.gitStatus?.stagedFiles.contains(file.path) == true
                 Button {
-                    agentStore.stageGitFile(path: file.path, staged: true)
+                    agentStore.stageGitFile(path: file.path, staged: !isStaged)
                 } label: {
-                    Text(L10n.t("暂存"))
+                    Text(isStaged ? L10n.t("取消暂存") : L10n.t("暂存"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(n4.focusRing)
                         .padding(.horizontal, 8)
@@ -192,6 +195,7 @@ struct N4AgentDiffSheet: View {
                         .background(n4.grooveStart, in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .disabled(st.gitActionBusy)
 
                 Button {
                     confirmRevertPath = file.path
@@ -220,21 +224,37 @@ struct N4AgentDiffSheet: View {
                         .foregroundStyle(n4.textMuted)
                         .padding(N4TokensGen.spaceS2)
                 } else {
+                    let totalLines = file.hunks.reduce(0) { $0 + $1.lines.count }
+                    let showAll = showAllLinesFiles.contains(file.path) || totalLines <= Self.defaultFileLineCap
+                    let displayedHunks = showAll ? file.hunks : cappedHunks(file.hunks, limit: Self.defaultFileLineCap)
                     ScrollView(.horizontal, showsIndicators: true) {
                         VStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(file.hunks.enumerated()), id: \.offset) { _, hunk in
+                            ForEach(Array(displayedHunks.enumerated()), id: \.offset) { _, hunk in
                                 hunkView(hunk)
                             }
                         }
                         .padding(.vertical, 6)
                     }
                     .background(n4.stageBg)
+                    if !showAll {
+                        Button {
+                            showAllLinesFiles.insert(file.path)
+                        } label: {
+                            Text(L10n.f("展开全部 %ld 行", totalLines))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(n4.focusRing)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 7)
+                                .background(n4.stageRaised)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }
         .clipShape(shape)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(n4.divider, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.divider, lineWidth: 1))
     }
 
     private func hunkView(_ hunk: AgentGitDiffHunk) -> some View {
@@ -258,6 +278,24 @@ struct N4AgentDiffSheet: View {
                     .background(isAdd ? n4.stageSuccess.opacity(0.14) : (isDel ? n4.stageDanger.opacity(0.14) : Color.clear))
             }
         }
+    }
+
+    private func cappedHunks(_ hunks: [AgentGitDiffHunk], limit: Int) -> [AgentGitDiffHunk] {
+        var remaining = max(1, limit)
+        var out: [AgentGitDiffHunk] = []
+        for hunk in hunks {
+            guard remaining > 0 else { break }
+            if hunk.lines.count <= remaining {
+                out.append(hunk)
+                remaining -= hunk.lines.count
+            } else {
+                var partial = hunk
+                partial.lines = Array(hunk.lines.prefix(remaining))
+                out.append(partial)
+                remaining = 0
+            }
+        }
+        return out
     }
 
     private func statusColor(_ status: String) -> Color {

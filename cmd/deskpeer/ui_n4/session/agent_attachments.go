@@ -140,6 +140,11 @@ func renderAgentPendingAttachmentChip(
 				aAct.Cockpit.PreviewArtifact(att.ID)
 			}
 			ui.Text(c, att.Name+statusSuffix).FontSize(styles.TextXS).TextColor(labelColor).SingleLine().TruncateMiddle().MaxWidth(170)
+			if att.ErrorText != "" && att.CanRetry {
+				kit.IconKeycap(c, tok, icons.Refresh, act.Translate("Retry attachment"), 20, true, false, reduceMotion, func() {
+					aAct.RetryAttachment(att.ID)
+				})
+			}
 			kit.IconKeycap(c, tok, icons.Close, act.Translate("Remove attachment"), 20, true, false, reduceMotion, func() {
 				aAct.RemoveAttachment(att.ID)
 			})
@@ -152,22 +157,26 @@ func renderAgentPendingAttachmentChip(
 	styles.ApplySurface(chip, tok, styles.SurfaceGroove, false, false).Children(func() {
 		ui.Icon(c, icons.SVG(iconName)).Size(13, 13).TextColor(labelColor)
 		ui.Text(c, att.Name+statusSuffix).FontSize(styles.TextXS).TextColor(labelColor).SingleLine().TruncateMiddle().MaxWidth(200)
+		if att.ErrorText != "" && att.CanRetry {
+			kit.IconKeycap(c, tok, icons.Refresh, act.Translate("Retry attachment"), 20, true, false, reduceMotion, func() {
+				aAct.RetryAttachment(att.ID)
+			})
+		}
 		kit.IconKeycap(c, tok, icons.Close, act.Translate("Remove attachment"), 20, true, false, reduceMotion, func() {
 			aAct.RemoveAttachment(att.ID)
 		})
 	})
 }
 
-func hasReadyOrUploadingAttachments(atts []uibridge.AgentAttachmentState) (hasReady, hasUploading bool) {
+func pendingAttachmentSendFlags(atts []uibridge.AgentAttachmentState) (hasReady, hasBlocking bool) {
 	for _, att := range atts {
-		if att.Uploading {
-			hasUploading = true
+		if att.Uploading || strings.TrimSpace(att.ErrorText) != "" || !att.Ready {
+			hasBlocking = true
+			continue
 		}
-		if att.Ready && att.ErrorText == "" {
-			hasReady = true
-		}
+		hasReady = true
 	}
-	return hasReady, hasUploading
+	return hasReady, hasBlocking
 }
 
 func renderAgentAssistantErrorBanner(

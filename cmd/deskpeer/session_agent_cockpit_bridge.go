@@ -9,6 +9,32 @@ import (
 
 func (cs *controllerSession) cockpitSnapshotLocked(as *sessionAgentState) uibridge.AgentCockpitState {
 	ck := as.ensureCockpitLocked()
+	slashCmds := uibridge.FilterSlashCommandsFor(as.draft, selectedAgentSlashCommandsLocked(as), tr)
+	activeIdx := ck.activeMenuIdx
+	if ck.slashMenuOpen {
+		if len(slashCmds) == 0 {
+			activeIdx = 0
+		} else if activeIdx < 0 || activeIdx >= len(slashCmds) {
+			activeIdx = 0
+		}
+	} else if ck.atMenuOpen {
+		if len(ck.atMatches) == 0 {
+			activeIdx = 0
+		} else if activeIdx < 0 || activeIdx >= len(ck.atMatches) {
+			activeIdx = 0
+		}
+	} else {
+		activeIdx = 0
+	}
+	var diffExpandedCopy map[string]bool
+	if len(ck.diffExpandedFiles) > 0 {
+		diffExpandedCopy = make(map[string]bool, len(ck.diffExpandedFiles))
+		for k, v := range ck.diffExpandedFiles {
+			if v {
+				diffExpandedCopy[k] = true
+			}
+		}
+	}
 	out := uibridge.AgentCockpitState{
 		ApprovalPolicy:   nonEmptyString(ck.approvalPolicy, protocol.AgentApprovalPolicyBalanced),
 		SupportsSnapshot: ck.supportsSnapshot,
@@ -18,7 +44,9 @@ func (cs *controllerSession) cockpitSnapshotLocked(as *sessionAgentState) uibrid
 		AtQuery:          ck.atQuery,
 		AtLoading:        ck.atLoading,
 		SlashMenuOpen:    ck.slashMenuOpen,
-		SlashCommands:    uibridge.FilterSlashCommandsFor(as.draft, selectedAgentSlashCommandsLocked(as), tr),
+		SlashCommands:    slashCmds,
+		ActiveMenuIndex:  activeIdx,
+		ArmedConfirmKey:  ck.activeConfirmKeyLocked(),
 		TasksOpen:        ck.tasksOpen,
 		TasksLoading:     ck.tasksLoading,
 		ActiveTaskID:     ck.activeTaskID,
@@ -37,9 +65,10 @@ func (cs *controllerSession) cockpitSnapshotLocked(as *sessionAgentState) uibrid
 		}
 	}
 	out.Diff = uibridge.AgentDiffState{
-		Open:      ck.diffOpen,
-		Loading:   ck.diffLoading,
-		ErrorText: ck.diffErr,
+		Open:          ck.diffOpen,
+		Loading:       ck.diffLoading,
+		ErrorText:     ck.diffErr,
+		ExpandedFiles: diffExpandedCopy,
 	}
 	if ck.diff != nil {
 		out.Diff.IsGitRepo = ck.diff.IsGitRepo
@@ -130,9 +159,11 @@ func (a *app) buildAgentCockpitActions(cs *controllerSession) uibridge.AgentCock
 		OpenDiff:               func() { cs.openAgentDiffDrawer() },
 		CloseDiff:              func() { cs.closeAgentDiffDrawer() },
 		RefreshDiff:            func() { cs.requestAgentDiff() },
-		RevertDiffFile:         func(p string) { cs.revertAgentDiffFile(p) },
+		ToggleDiffFileExpand:   func(p string) { cs.toggleAgentDiffFileExpand(p) },
+		RevertDiffFile:         func(p string) { cs.confirmOrRevertAgentDiffFile(p) },
 		OpenFilePreview:        func(p string, l int) { cs.openAgentFilePreview(p, l) },
 		CloseFilePreview:       func() { cs.closeAgentFilePreview() },
+		StepComposerMenu:       func(d int) { cs.stepAgentComposerMenu(d) },
 		SelectSlashCommand:     func(cmd string) { cs.selectAgentSlashCommand(cmd) },
 		SelectAtFile:           func(p string) { cs.selectAgentAtFile(p) },
 		CaptureSnapshot:        func() { cs.captureHostSnapshot() },
@@ -148,7 +179,7 @@ func (a *app) buildAgentCockpitActions(cs *controllerSession) uibridge.AgentCock
 		ChangeQuestionOther:    func(qid, iid, txt string) { cs.setAgentQuestionOtherText(qid, iid, txt) },
 		SubmitQuestion:         func(tid, rid, qid string) { cs.submitAgentQuestionAnswer(tid, rid, qid) },
 		CancelQuestion:         func(tid, rid, qid string) { cs.cancelAgentQuestion(tid, rid, qid) },
-		RollbackCheckpoint:     func(cp string) { cs.rollbackAgentCheckpoint(cp) },
+		RollbackCheckpoint:     func(cp string) { cs.confirmOrRollbackAgentCheckpoint(cp) },
 		ToggleTasksDrawer:      func() { cs.toggleAgentTasksDrawer() },
 		RefreshTasks:           func() { cs.refreshAgentTasks() },
 		SubscribeTask:          func(tid string) { cs.subscribeAgentTask(tid) },
@@ -169,6 +200,7 @@ func (a *app) buildAgentCockpitActions(cs *controllerSession) uibridge.AgentCock
 		ChangeHostFileQuery:    func(q string) { cs.setAgentHostFileQuery(q) },
 		AttachHostFile:         func(p string) { cs.attachAgentHostFile(p) },
 		EscalateSession:        func(target string) { cs.escalateAgentSession(target) },
+		EscalateSessionAt:      func(target, cwd string) { cs.escalateAgentSessionAt(target, cwd) },
 		Upgrade:                a.buildAgentUpgradeActions(cs),
 	}
 }

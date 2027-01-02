@@ -300,7 +300,7 @@ func detectWithSearchDirsFor(ctx context.Context, policy Policy, searchDirs []st
 	if prober == nil {
 		probeCapabilities = true
 		prober = func(c context.Context, binPath string) (string, bool) {
-			return probeBinaryVersionInDirs(c, binPath, searchDirs)
+			return probeRawBinaryVersionInDirs(c, binPath, searchDirs)
 		}
 	}
 	policy = normalizePolicy(policy)
@@ -429,8 +429,19 @@ func detectBuiltIn(ctx context.Context, spec builtInSpec, cfg *AgentConfig, sear
 			if explicitPath == "" && !isVersionCompatibleWithBuiltIn(spec, cand, verOrReason, goos) {
 				continue
 			}
+			baseName := candidateBaseNameNoExt(cand, goos)
+			var preprobedHelp string
+			if probeCapabilities && explicitPath == "" && needsCollisionHelpValidation(spec, baseName) {
+				helpCtx, helpCancel := context.WithTimeout(ctx, discoveryCapsProbeSubBudget)
+				helpText, helpOK := probeCollisionHelpText(helpCtx, goos, cand, searchDirs)
+				helpCancel()
+				if !helpOK || !isHelpCompatibleWithBuiltIn(spec.ID, baseName, helpText) {
+					continue
+				}
+				preprobedHelp = helpText
+			}
 			agent.BinaryPath = cand
-			agent.Version = verOrReason
+			agent.Version = cleanVersionLine(verOrReason)
 			agent.Available = true
 			agent.StatusReason = ""
 			if probeCapabilities && spec.ID == KindCodex {
@@ -443,6 +454,9 @@ func detectBuiltIn(ctx context.Context, spec builtInSpec, cfg *AgentConfig, sear
 				if caps.Probed {
 					ApplyCLICapabilities(&agent, caps)
 				}
+			} else if preprobedHelp != "" && spec.ID != KindDeepSeek {
+				caps := ParseCLICapabilitiesFromHelp(spec.ID, preprobedHelp)
+				ApplyCLICapabilities(&agent, caps)
 			}
 			break
 		}
@@ -521,7 +535,7 @@ func detectCustom(ctx context.Context, cfg AgentConfig, searchDirs []string, goo
 		}
 		agent.Available = true
 		if ver, ok := prober(ctx, cfg.BinaryPath); ok {
-			agent.Version = ver
+			agent.Version = cleanVersionLine(ver)
 		}
 		if agent.DisabledByPolicy {
 			agent.StatusReason = "Disabled in host settings"
@@ -670,32 +684,224 @@ func isCandidatePathExcludedForBuiltIn(spec builtInSpec, candPath, goos string) 
 	return false
 }
 
-// isVersionCompatibleWithBuiltIn rejects generic-alias binaries whose --version
-// banner clearly identifies a different product (for example Grok Build's
-// "grok 1.0.112 ..." returned by ~/.grok/bin/agent.exe).
-func isVersionCompatibleWithBuiltIn(spec builtInSpec, candPath, versionLine, goos string) bool {
-	if spec.ID != KindCursor || candidateBaseNameNoExt(candPath, goos) != "agent" {
-		return true
+func isHexCommitString(s string) bool {
+	if len(s) < 7 || len(s) > 64 {
+		return false
 	}
-	lower := strings.ToLower(strings.TrimSpace(versionLine))
-	if lower == "" {
-		return true
-	}
-	if strings.Contains(lower, "cursor") {
-		return true
-	}
-	tokens := strings.FieldsFunc(lower, func(r rune) bool {
-		return unicode.IsSpace(r) || r == '(' || r == ')' || r == '[' || r == ']' || r == '/' || r == ':' || r == ',' || r == '-' || r == '_'
-	})
-	for _, tok := range tokens {
-		if _, blocked := cursorGenericAgentExcludedVersionBrands[tok]; blocked {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
 			return false
 		}
 	}
 	return true
 }
 
+// isElectronIDE3LineVersionOutput detects VS Code / Kiro / Electron IDE
+// `--version` output consisting of `<semver>\n<commit-hash>\n<arch>`.
+func isElectronIDE3LineVersionOutput(raw string) bool {
+	var lines []string
+	for _, l := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		if trimmed := strings.TrimSpace(l); trimmed != "" {
+			lines = append(lines, trimmed)
+			if len(lines) > 4 {
+				return false
+			}
+		}
+	}
+	if len(lines) != 3 {
+		return false
+	}
+	v0 := strings.TrimPrefix(strings.ToLower(lines[0]), "v")
+	if len(v0) == 0 || v0[0] < '0' || v0[0] > '9' || !strings.Contains(v0, ".") {
+		return false
+	}
+	if !isHexCommitString(lines[1]) {
+		return false
+	}
+	switch strings.ToLower(lines[2]) {
+	case "x64", "arm64", "ia32", "x86_64", "aarch64", "arm", "universal":
+		return true
+	default:
+		return false
+	}
+}
+
+// isCursorDateCommitVersion recognizes Cursor Agent CLI's date-stamped build
+// version format `YYYY.MM.DD-<hex>` (e.g. `2026.02.15-9f8a7c1`).
+func isCursorDateCommitVersion(lower string) bool {
+	firstLine := strings.TrimSpace(cleanVersionLine(lower))
+	datePart, hashPart, ok := strings.Cut(firstLine, "-")
+	if !ok || len(datePart) != 10 || datePart[4] != '.' || datePart[7] != '.' {
+		return false
+	}
+	for i, ch := range datePart {
+		if i == 4 || i == 7 {
+			continue
+		}
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	if idx := strings.IndexAny(hashPart, " \t("); idx > 0 {
+		hashPart = hashPart[:idx]
+	}
+	return isHexCommitString(hashPart)
+}
+
+func needsCollisionHelpValidation(spec builtInSpec, baseName string) bool {
+	switch spec.ID {
+	case KindGoose:
+		return baseName == "goose"
+	case KindDeepSeek:
+		return baseName == "dsh"
+	case KindKiro:
+		return baseName == "kiro"
+	case KindCursor:
+		return baseName == "agent"
+	default:
+		return false
+	}
+}
+
+func probeCollisionHelpText(ctx context.Context, goos, binPath string, searchDirs []string) (string, bool) {
+	return probeBinaryHelpWithPolicy(
+		ctx,
+		goos,
+		binPath,
+		[]string{"--help"},
+		searchDirs,
+		winlock.IsRunningAsSystem(),
+		func(c context.Context, execBin string, execArgs []string) (string, bool) {
+			return probeCommandOutputDirectWithDirs(c, execBin, execArgs, searchDirs, maxHelpProbeBytes)
+		},
+		func(c context.Context, execBin string, execArgs []string) (string, bool) {
+			return probeCommandOutputAsConsoleUser(c, execBin, execArgs, maxHelpProbeBytes)
+		},
+	)
+}
+
+func containsAnySubstring(haystack string, needles ...string) bool {
+	for _, n := range needles {
+		if strings.Contains(haystack, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// isHelpCompatibleWithBuiltIn enforces positive/negative `--help` signature
+// checks for collision-prone binary names (goose, dsh, kiro, agent).
+func isHelpCompatibleWithBuiltIn(kind, baseName, helpText string) bool {
+	lower := strings.ToLower(strings.TrimSpace(helpText))
+	if lower == "" {
+		return false
+	}
+	switch kind {
+	case KindGoose:
+		if containsAnySubstring(lower, "pressly", "dbstring", "database migration", "up-by-one", "[sql|go]", "driver dbstring") {
+			return false
+		}
+		return containsAnySubstring(lower, "session", "acp", "mcp", "configure", "agent", "recipe", "schedule")
+	case KindDeepSeek:
+		if containsAnySubstring(lower, "dancer's shell", "dancer", "distributed shell", "remoteshell", "--machine-file", "machine-list") {
+			return false
+		}
+		return containsAnySubstring(lower, "deepseek", "harness", "--prompt", "--model", "--resume", "--json", "headless")
+	case KindKiro:
+		if baseName == "kiro" {
+			if containsAnySubstring(lower, "--install-extension", "--list-extensions", "--disable-extensions", "--reuse-window", "--new-window") {
+				return false
+			}
+			return containsAnySubstring(lower, "kiro-cli", "acp", "chat", "agent", "--prompt", "mcp")
+		}
+	case KindCursor:
+		if baseName == "agent" {
+			return strings.Contains(lower, "cursor")
+		}
+	}
+	return true
+}
+
+// isVersionCompatibleWithBuiltIn rejects collision-prone or generic-alias
+// binaries whose --version output belongs to an unrelated product (e.g.
+// pressly/goose SQL migrations, Dancer's shell dsh, Kiro Electron IDE 3-line
+// output, or non-Cursor `agent` binaries).
+func isVersionCompatibleWithBuiltIn(spec builtInSpec, candPath, versionOutput, goos string) bool {
+	rawTrimmed := strings.TrimSpace(versionOutput)
+	lower := strings.ToLower(rawTrimmed)
+	base := candidateBaseNameNoExt(candPath, goos)
+
+	switch spec.ID {
+	case KindGoose:
+		if lower == "" {
+			return false
+		}
+		if containsAnySubstring(lower, "pressly", "goose version:", "database migration", "sql migration", "dbstring") {
+			return false
+		}
+		return true
+	case KindDeepSeek:
+		if lower == "" {
+			return false
+		}
+		if containsAnySubstring(lower, "dancer's shell", "dancer", "distributed shell", "uekawa", "remoteshell") {
+			return false
+		}
+		return true
+	case KindKiro:
+		if base == "kiro" {
+			if lower == "" || isElectronIDE3LineVersionOutput(rawTrimmed) {
+				return false
+			}
+			if containsAnySubstring(lower, "electron", "visual studio", "--install-extension", "--list-extensions") {
+				return false
+			}
+		}
+		return true
+	case KindCursor:
+		if base != "agent" {
+			return true
+		}
+		if lower == "" || isElectronIDE3LineVersionOutput(rawTrimmed) {
+			return false
+		}
+		if strings.Contains(lower, "cursor") {
+			return true
+		}
+		tokens := strings.FieldsFunc(lower, func(r rune) bool {
+			return unicode.IsSpace(r) || r == '(' || r == ')' || r == '[' || r == ']' || r == '/' || r == ':' || r == ',' || r == '-' || r == '_'
+		})
+		for _, tok := range tokens {
+			if _, blocked := cursorGenericAgentExcludedVersionBrands[tok]; blocked {
+				return false
+			}
+		}
+		// Require positive Cursor identity ("cursor" handled above, or Cursor's
+		// date-commit stamp YYYY.MM.DD-<hex>).
+		return isCursorDateCommitVersion(lower)
+	default:
+		return true
+	}
+}
+
 type versionExecFunc func(ctx context.Context, execBin string, execArgs []string) (string, bool)
+
+func probeRawBinaryVersionInDirs(ctx context.Context, binPath string, searchDirs []string) (string, bool) {
+	return probeBinaryVersionWithPolicy(
+		ctx,
+		runtime.GOOS,
+		binPath,
+		searchDirs,
+		winlock.IsRunningAsSystem(),
+		func(c context.Context, execBin string, execArgs []string) (string, bool) {
+			return probeCommandOutputDirectWithDirs(c, execBin, execArgs, searchDirs, maxVersionProbeBytes)
+		},
+		func(c context.Context, execBin string, execArgs []string) (string, bool) {
+			return probeCommandOutputAsConsoleUser(c, execBin, execArgs, maxVersionProbeBytes)
+		},
+	)
+}
 
 func probeBinaryVersionInDirs(ctx context.Context, binPath string, searchDirs []string) (string, bool) {
 	return probeBinaryVersionWithPolicy(

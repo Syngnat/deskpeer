@@ -704,7 +704,7 @@ extension DeskPeerCoreVerify {
             totalMessages: 10,
             inProgress: true
         ))
-        expect(userOnlyActive.messages.count == 2 && userOnlyActive.messages[0].id == "hist-10" && userOnlyActive.messages[1].id == "hist-live" && userOnlyActive.messages[1].isStreaming, "trailing-user active refresh synthesizes hist-live and anchors IDs to totalMessages")
+        expect(userOnlyActive.messages.count == 4 && userOnlyActive.messages[0].id == "hist-1" && !userOnlyActive.messages[1].isStreaming && userOnlyActive.messages[2].id == "hist-10" && userOnlyActive.messages[3].id == "hist-live" && userOnlyActive.messages[3].isStreaming, "trailing-user active refresh retains settled prefix, synthesizes hist-live, and anchors IDs to totalMessages")
 
         let settled = AgentStreamReducer.reduce(state: userOnlyActive, message: AgentMessage(
             type: AgentMessage.typeHistoryMessages,
@@ -718,11 +718,11 @@ extension DeskPeerCoreVerify {
             totalMessages: 11,
             inProgress: false
         ))
-        expect(!settled.messages[1].isStreaming, "completion refresh settles streaming=false")
+        expect(settled.messages.count == 4 && settled.messages[3].id == "hist-11" && !settled.messages[3].isStreaming, "completion refresh settles streaming=false")
 
         var runningSt = settled
         runningSt.activeRunId = "run-local-1"
-        expect(AgentStreamReducer.reduce(state: runningSt, message: liveMsg).messages[1].text == "Done.", "active run ignores history refresh push")
+        expect(AgentStreamReducer.reduce(state: runningSt, message: liveMsg).messages[3].text == "Done.", "active run ignores history refresh push")
 
         let freshChat = AgentStreamReducer.startNewConversation(state: refreshed)
         expect(AgentStreamReducer.reduce(state: freshChat, message: liveMsg).messages.isEmpty, "new conversation ignores stale history refresh push")
@@ -1161,5 +1161,85 @@ extension DeskPeerCoreVerify {
             AgentProjectTreeBuilder.currentTopBarSubtitle(state: subAgentFallback).isEmpty,
             "top bar subtitle suppresses duplicate agent fallback title when cwd and messages are empty"
         )
+
+        // Batch A verification: SessionKind.portForward, Permissions.forSessionKind, multi-turn taskId, worktree Cwd, dirs/history reqId isolation
+        expect(
+            SessionKind.normalize("port_forward") == .portForward &&
+            Permissions.forSessionKind(.files).files &&
+            !Permissions.forSessionKind(.files).agentCLI &&
+            Permissions.forSessionKind(.shell).terminal &&
+            Permissions.forSessionKind(.desktop).screen,
+            "SessionKind.portForward and guest escalation permission remapping"
+        )
+        var mt = AgentSessionState(agents: [claudeDesc], selectedAgentId: "claude", selectedCwd: "/repo", useWorktree: true)
+        mt = AgentStreamReducer.appendUserPrompt(state: mt, runId: "mt-1", prompt: "Turn 1")
+        mt = AgentStreamReducer.reduce(
+            state: mt,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "mt-1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, conversationId: "c-mt", seq: 3),
+                taskId: "mt-1",
+                seq: 3,
+                branch: "dp/mt-1",
+                worktreePath: "/repo/.deskpeer-worktrees/mt-1"
+            )
+        )
+        expect(mt.effectiveInspectionCwd == "/repo/.deskpeer-worktrees/mt-1", "worktree path overrides effectiveInspectionCwd")
+        mt = AgentStreamReducer.appendUserPrompt(state: mt, runId: "mt-2", prompt: "Turn 2")
+        expect(mt.activeTaskId == "mt-2" && mt.lastSeq == 0, "Turn 2 rotates activeTaskId and resets lastSeq")
+        mt = AgentStreamReducer.reduce(
+            state: mt,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "mt-2",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "ok-turn-2", seq: 1),
+                taskId: "mt-2",
+                seq: 1
+            )
+        )
+        expect(mt.messages.last?.text == "ok-turn-2", "Turn 2 receives live text_delta after Turn 1 discarded")
+
+        // Batch B verification: total_tools, reconnect task_subscribed restoration, tool summary dedupe, multi-approvals
+        let hmB = try? Wire.decoder.decode(
+            AgentHistoryMessage.self,
+            from: Data(#"{"role":"assistant","text":"hi","total_tools":82,"tools":[{"name":"edit_file","summary":"./x.go","status":"done"}]}"#.utf8)
+        )
+        expect(hmB?.totalTools == 82, "AgentHistoryMessage decodes total_tools")
+        expect(
+            AgentToolActivityHelper.classify("listfiles") == "search" &&
+            AgentToolActivityHelper.classify("create") == "edit" &&
+            AgentLiveProgressHelper.displayTool(AgentToolItem(id: "w1", name: "terminal", summary: "/bin/sh -c 'echo ok'", status: .running)).summary == "echo ok",
+            "Batch B tool classification and terminal shell unwrap parity"
+        )
+        let recon = AgentStreamReducer.prepareForReconnect(state: mt)
+        expect(!(recon.messages.last?.isCancelled ?? true), "prepareForReconnect does not mark task-backed run cancelled")
+
+        // Batch C verification: streaming markdown prefix cache, 32 MiB byte-bounded cache, and haptic cue key
+        let mdCache = AgentMarkdownCache(maxEntries: 8)
+        let streamSample = "# Title\n\nIntro `code`.\n\n```go\nvar x = 1\n```\n\nTrailing line"
+        let s1 = mdCache.parseBlocks("# Title\n\nIntro `co")
+        let s2 = mdCache.parseBlocks(streamSample)
+        let s3 = mdCache.parseBlocks(streamSample)
+        expect(
+            s1 == AgentMarkdownParser.parseBlocks("# Title\n\nIntro `co") &&
+            s2 == AgentMarkdownParser.parseBlocks(streamSample) &&
+            s3 == s2 &&
+            mdCache.stats.prefixHits >= 1 &&
+            mdCache.stats.exactHits >= 1,
+            "AgentMarkdownCache reuses completed streaming prefixes and memoizes repeated ticks"
+        )
+
+        let byteCache = AgentByteBoundedCache<Int>(maxBytes: 32 * 1024 * 1024, maxEntries: 16)
+        _ = byteCache.put(id: "a", byteCost: 20 * 1024 * 1024, value: 1)
+        _ = byteCache.put(id: "b", byteCost: 20 * 1024 * 1024, value: 2)
+        expect(
+            byteCache.totalBytes <= 32 * 1024 * 1024 &&
+            byteCache.value(for: "a") == nil &&
+            byteCache.value(for: "b") == 2,
+            "AgentByteBoundedCache enforces 32 MiB byte cap via LRU eviction"
+        )
+        byteCache.clear()
+        expect(byteCache.totalBytes == 0 && byteCache.entryCount == 0, "AgentByteBoundedCache clear() resets bytes and entries")
     }
 }

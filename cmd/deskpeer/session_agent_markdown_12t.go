@@ -10,7 +10,11 @@ import (
 )
 
 func (cs *controllerSession) renderLegacyAgentMarkdownBody(c *ui.Context, p palette, text string) {
-	blocks := uibridge.ParseAgentMarkdownBlocks(text)
+	cs.renderLegacyAgentMarkdownBodyCached(c, p, "", text)
+}
+
+func (cs *controllerSession) renderLegacyAgentMarkdownBodyCached(c *ui.Context, p palette, cacheID, text string) {
+	blocks := uibridge.ParseAgentMarkdownBlocksCached(cacheID, text)
 	if len(blocks) == 0 {
 		return
 	}

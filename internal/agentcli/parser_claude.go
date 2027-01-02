@@ -1,10 +1,56 @@
 package agentcli
 
 import (
+	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
+
+func claudeStreamBlockKey(msgID string, blockIdx int, blockKind string) string {
+	return fmt.Sprintf("%s:%d:%s", msgID, blockIdx, blockKind)
+}
+
+func (p *StreamParser) migrateClaudeAnonBlockKeys(targetMsgID string) {
+	if targetMsgID == "" || len(p.claudeBlockEmitted) == 0 {
+		return
+	}
+	const anonPrefix = "_stream:"
+	for k, n := range p.claudeBlockEmitted {
+		if strings.HasPrefix(k, anonPrefix) {
+			suffix := strings.TrimPrefix(k, anonPrefix)
+			newKey := targetMsgID + ":" + suffix
+			if n > p.claudeBlockEmitted[newKey] {
+				p.claudeBlockEmitted[newKey] = n
+			}
+			delete(p.claudeBlockEmitted, k)
+		}
+	}
+}
+
+func (p *StreamParser) clearClaudeAnonBlockKeys() {
+	const anonPrefix = "_stream:"
+	for k := range p.claudeBlockEmitted {
+		if strings.HasPrefix(k, anonPrefix) {
+			delete(p.claudeBlockEmitted, k)
+		}
+	}
+	p.claudeAnonStreamActive = false
+}
+
+func sliceUTF8FromByteOffset(full string, offset int) string {
+	if offset <= 0 {
+		return full
+	}
+	if offset >= len(full) {
+		return ""
+	}
+	for offset < len(full) && !utf8.RuneStart(full[offset]) {
+		offset++
+	}
+	return full[offset:]
+}
 
 func (p *StreamParser) parseClaude(obj map[string]any) []protocol.AgentStreamEvent {
 	evType := strings.ToLower(getString(obj, "type"))
@@ -42,9 +88,22 @@ func (p *StreamParser) parseClaude(obj map[string]any) []protocol.AgentStreamEve
 		if msg == nil {
 			return nil
 		}
+		msgID := strings.TrimSpace(getString(msg, "id"))
+		if msgID != "" {
+			if p.claudeCurMsgID == "" || p.claudeAnonStreamActive {
+				p.migrateClaudeAnonBlockKeys(msgID)
+				p.claudeAnonStreamActive = false
+			}
+			p.claudeCurMsgID = msgID
+		}
+		useTrackedBlocks := msgID != "" || p.claudeCurMsgID != "" || p.claudeAnonStreamActive
+		effectiveMsgID := msgID
+		if effectiveMsgID == "" {
+			effectiveMsgID = nonEmptyStr(p.claudeCurMsgID, "_stream")
+		}
+
 		var out []protocol.AgentStreamEvent
-		var sawText, sawThinking bool
-		for _, rawBlock := range getSlice(msg, "content") {
+		for blockIdx, rawBlock := range getSlice(msg, "content") {
 			block, ok := rawBlock.(map[string]any)
 			if !ok {
 				continue
@@ -52,20 +111,52 @@ func (p *StreamParser) parseClaude(obj map[string]any) []protocol.AgentStreamEve
 			bType := strings.ToLower(getString(block, "type"))
 			switch bType {
 			case "text":
-				sawText = true
-				if text := getString(block, "text"); text != "" && !p.claudeStreamedText {
+				text := getString(block, "text")
+				if text == "" {
+					continue
+				}
+				if !useTrackedBlocks {
 					out = append(out, protocol.AgentStreamEvent{
 						Kind: protocol.AgentEventTextDelta,
 						Text: text,
 					})
+					continue
+				}
+				key := claudeStreamBlockKey(effectiveMsgID, blockIdx, "text")
+				already := p.claudeBlockEmitted[key]
+				if len(text) > already {
+					deltaText := sliceUTF8FromByteOffset(text, already)
+					p.claudeBlockEmitted[key] = len(text)
+					if deltaText != "" {
+						out = append(out, protocol.AgentStreamEvent{
+							Kind: protocol.AgentEventTextDelta,
+							Text: deltaText,
+						})
+					}
 				}
 			case "thinking":
-				sawThinking = true
-				if thinking := getString(block, "thinking", "text"); thinking != "" && !p.claudeStreamedThinking {
+				thinking := getString(block, "thinking", "text")
+				if thinking == "" {
+					continue
+				}
+				if !useTrackedBlocks {
 					out = append(out, protocol.AgentStreamEvent{
 						Kind: protocol.AgentEventThinkingDelta,
 						Text: thinking,
 					})
+					continue
+				}
+				key := claudeStreamBlockKey(effectiveMsgID, blockIdx, "thinking")
+				already := p.claudeBlockEmitted[key]
+				if len(thinking) > already {
+					deltaThink := sliceUTF8FromByteOffset(thinking, already)
+					p.claudeBlockEmitted[key] = len(thinking)
+					if deltaThink != "" {
+						out = append(out, protocol.AgentStreamEvent{
+							Kind: protocol.AgentEventThinkingDelta,
+							Text: deltaThink,
+						})
+					}
 				}
 			case "tool_use":
 				id := getString(block, "id")
@@ -93,15 +184,11 @@ func (p *StreamParser) parseClaude(obj map[string]any) []protocol.AgentStreamEve
 				}
 			}
 		}
-		if sawText {
-			p.claudeStreamedText = false
-		}
-		if sawThinking {
-			p.claudeStreamedThinking = false
-		}
 		return out
 
 	case "user":
+		p.claudeCurMsgID = ""
+		p.clearClaudeAnonBlockKeys()
 		msg := getMap(obj, "message")
 		if msg == nil {
 			return nil
@@ -128,6 +215,8 @@ func (p *StreamParser) parseClaude(obj map[string]any) []protocol.AgentStreamEve
 
 	case "result":
 		p.sawTurnDone = true
+		p.claudeCurMsgID = ""
+		p.clearClaudeAnonBlockKeys()
 		usage := getMap(obj, "usage")
 		ev := protocol.AgentStreamEvent{
 			Kind:           protocol.AgentEventTurnDone,
@@ -178,12 +267,24 @@ func (p *StreamParser) parseClaudeStreamEvent(ev map[string]any) []protocol.Agen
 	innerType := strings.ToLower(getString(ev, "type"))
 	index := getInt(ev, "index")
 	switch innerType {
+	case "message_start":
+		msg := getMap(ev, "message")
+		if mid := strings.TrimSpace(getString(msg, "id")); mid != "" {
+			p.claudeCurMsgID = mid
+			p.claudeAnonStreamActive = false
+		} else {
+			p.claudeCurMsgID = ""
+			p.clearClaudeAnonBlockKeys()
+		}
+		return nil
 	case "content_block_start":
 		cb := getMap(ev, "content_block")
 		if cb == nil {
 			return nil
 		}
-		if strings.ToLower(getString(cb, "type")) == "tool_use" {
+		cbType := strings.ToLower(getString(cb, "type"))
+		switch cbType {
+		case "tool_use":
 			id := getString(cb, "id")
 			name := getString(cb, "name")
 			if id != "" {
@@ -196,16 +297,47 @@ func (p *StreamParser) parseClaudeStreamEvent(ev map[string]any) []protocol.Agen
 				ToolName:    name,
 				ToolSummary: summarizeAny(cb["input"]),
 			}}
+		case "text":
+			if initText := getString(cb, "text"); initText != "" {
+				mid := p.claudeCurMsgID
+				if mid == "" {
+					mid = "_stream"
+					p.claudeAnonStreamActive = true
+				}
+				p.claudeBlockEmitted[claudeStreamBlockKey(mid, index, "text")] += len(initText)
+				return []protocol.AgentStreamEvent{{
+					Kind: protocol.AgentEventTextDelta,
+					Text: initText,
+				}}
+			}
+		case "thinking":
+			if initThink := getString(cb, "thinking", "text"); initThink != "" {
+				mid := p.claudeCurMsgID
+				if mid == "" {
+					mid = "_stream"
+					p.claudeAnonStreamActive = true
+				}
+				p.claudeBlockEmitted[claudeStreamBlockKey(mid, index, "thinking")] += len(initThink)
+				return []protocol.AgentStreamEvent{{
+					Kind: protocol.AgentEventThinkingDelta,
+					Text: initThink,
+				}}
+			}
 		}
 	case "content_block_delta":
 		delta := getMap(ev, "delta")
 		if delta == nil {
 			return nil
 		}
+		mid := p.claudeCurMsgID
+		if mid == "" {
+			mid = "_stream"
+			p.claudeAnonStreamActive = true
+		}
 		switch strings.ToLower(getString(delta, "type")) {
 		case "text_delta":
 			if text := getString(delta, "text"); text != "" {
-				p.claudeStreamedText = true
+				p.claudeBlockEmitted[claudeStreamBlockKey(mid, index, "text")] += len(text)
 				return []protocol.AgentStreamEvent{{
 					Kind: protocol.AgentEventTextDelta,
 					Text: text,
@@ -213,7 +345,7 @@ func (p *StreamParser) parseClaudeStreamEvent(ev map[string]any) []protocol.Agen
 			}
 		case "thinking_delta":
 			if thinking := getString(delta, "thinking", "text"); thinking != "" {
-				p.claudeStreamedThinking = true
+				p.claudeBlockEmitted[claudeStreamBlockKey(mid, index, "thinking")] += len(thinking)
 				return []protocol.AgentStreamEvent{{
 					Kind: protocol.AgentEventThinkingDelta,
 					Text: thinking,

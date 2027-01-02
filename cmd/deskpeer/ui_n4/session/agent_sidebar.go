@@ -286,6 +286,8 @@ func renderAgentSidebarSessionRow(
 	nowSec int64,
 	act uibridge.SessionActions,
 ) {
+	effAgentID := nonEmptyString(h.AgentID, ag.SelectedAgentID)
+	uAct := act.Agent.Cockpit.Upgrade
 	active := ag.ConversationID != "" && ag.ConversationID == h.ConversationID &&
 		(h.AgentID == "" || ag.SelectedAgentID == "" || ag.SelectedAgentID == h.AgentID)
 	title := strings.TrimSpace(h.Title)
@@ -308,30 +310,53 @@ func renderAgentSidebarSessionRow(
 		fg = tok.ColorTextPrimary
 		weight = 600
 	}
-	row := ui.ButtonBase(c).
-		Key("n4-sb-sess-"+h.AgentID+"-"+h.ConversationID).
-		Label(title).
-		Tooltip(tooltip).
-		WidthPercent(100).
-		Height(26).
-		Padding(0, 8, 0, 22).
-		Gap(6).
-		Radius(styles.RadiusXS).
-		Background(bg).
-		AlignItems(ui.Center)
-	if !active && row.Hovered() {
-		row.Background(tok.SurfaceRaisedCard.From)
-	}
-	row.Children(func() {
-		ui.Text(c, title).FontSize(styles.TextXS).FontWeight(weight).TextColor(fg).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
-		if h.Archived {
-			ui.Icon(c, icons.SVG(icons.FileArchive)).Size(11, 11).TextColor(tok.ColorTextMuted).Shrink(0)
+	ui.Row(c).Key("n4-sb-sess-wrap-"+effAgentID+"-"+h.ConversationID).WidthPercent(100).Gap(2).AlignItems(ui.Center).Children(func() {
+		row := ui.ButtonBase(c).
+			Key("n4-sb-sess-"+effAgentID+"-"+h.ConversationID).
+			Label(title).
+			Tooltip(tooltip).
+			Grow(1).
+			MinWidth(0).
+			Height(26).
+			Padding(0, 6, 0, 22).
+			Gap(5).
+			Radius(styles.RadiusXS).
+			Background(bg).
+			AlignItems(ui.Center)
+		if !active && row.Hovered() {
+			row.Background(tok.SurfaceRaisedCard.From)
 		}
-		if age != "" {
-			ui.Text(c, age).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).Shrink(0)
+		row.Children(func() {
+			ui.Text(c, title).FontSize(styles.TextXS).FontWeight(weight).TextColor(fg).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+			if h.Archived {
+				ui.Icon(c, icons.SVG(icons.FileArchive)).Size(11, 11).TextColor(tok.ColorTextMuted).Shrink(0)
+			}
+			if age != "" {
+				ui.Text(c, age).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).Shrink(0)
+			}
+		})
+		if row.Clicked() {
+			act.Agent.SelectHistory(effAgentID, h.ConversationID)
 		}
+
+		pinIcon := icons.Star
+		pinLbl := act.Translate("Pin session")
+		if h.Pinned {
+			pinIcon = icons.StarFilled
+			pinLbl = act.Translate("Unpin session")
+		}
+		c.Key("n4-sb-pin-" + effAgentID + "-" + h.ConversationID)
+		kit.IconKeycap(c, tok, pinIcon, pinLbl, 20, true, h.Pinned, false, func() {
+			uAct.TogglePinSession(effAgentID, h.ConversationID, !h.Pinned)
+		}).Tooltip(pinLbl)
+		delArmed := uibridge.ConfirmKeyDeleteSession(effAgentID, h.ConversationID) == ag.Cockpit.ArmedConfirmKey
+		delLbl := act.Translate("Delete")
+		if delArmed {
+			delLbl = act.Translate("Click again to confirm")
+		}
+		c.Key("n4-sb-del-" + effAgentID + "-" + h.ConversationID)
+		kit.IconKeycap(c, tok, icons.Trash, delLbl, 20, true, delArmed, false, func() {
+			uAct.DeleteSession(effAgentID, h.ConversationID)
+		}).Tooltip(delLbl)
 	})
-	if row.Clicked() {
-		act.Agent.SelectHistory(h.AgentID, h.ConversationID)
-	}
 }

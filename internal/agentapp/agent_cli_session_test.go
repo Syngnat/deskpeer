@@ -622,23 +622,40 @@ exit 0
 		t.Fatalf("observed agent DataChannel frame %d > %d safe limit", maxAgentFrame.Load(), agentSafeFrameBytes)
 	}
 
-	// 10. Verify local history recorded the conversation and history_list returns it.
+	// 10. Verify non-owner session neither reads nor pollutes host owner history.
 	sendAgent(t, protocol.AgentMessage{Type: protocol.AgentMsgHistoryList, RequestID: "hist-1"})
 	histMsg := recvAgent(t)
-	if histMsg.Type != protocol.AgentMsgHistory || len(histMsg.Sessions) != 1 || histMsg.Sessions[0].ConversationID != "conv-loopback-1" {
-		t.Fatalf("unexpected history response: %+v", histMsg)
+	if histMsg.Type != protocol.AgentMsgHistory || len(histMsg.Sessions) != 0 {
+		t.Fatalf("expected empty history_list for non-owner session, got %+v", histMsg)
+	}
+	if stored, hErr := ag.agentHistoryStore().Load(); hErr != nil || len(stored) != 0 {
+		t.Fatalf("non-owner run must not persist into host owner history: items=%+v err=%v", stored, hErr)
 	}
 
-	// 11. Verify restricted Agent PTY mode launches whitelisted mock CLI with conversation_id,
-	// AND restarting PTY mid-flight suppresses any stale pty_exit from the replaced PTY!
+	// 11. Verify restricted Agent PTY mode rejects unowned conversation resume for non-owner,
+	// launches whitelisted mock CLI, AND restarting PTY mid-flight with session-owned conversation_id
+	// suppresses any stale pty_exit from the replaced PTY!
 	sendAgent(t, protocol.AgentMessage{
 		Type:           protocol.AgentMsgPtyOpen,
-		RequestID:      "pty-old",
+		RequestID:      "pty-unowned",
 		AgentID:        agentcli.KindAgy,
 		Cwd:            subProject,
-		ConversationID: "conv-old",
+		ConversationID: "conv-unowned",
 		Cols:           80,
 		Rows:           24,
+	})
+	ptyUnownedErr := recvAgent(t)
+	if ptyUnownedErr.Type != protocol.AgentMsgError || ptyUnownedErr.ErrorCode != "conversation_not_allowed" {
+		t.Fatalf("expected conversation_not_allowed for unowned PTY resume, got %+v", ptyUnownedErr)
+	}
+
+	sendAgent(t, protocol.AgentMessage{
+		Type:      protocol.AgentMsgPtyOpen,
+		RequestID: "pty-old",
+		AgentID:   agentcli.KindAgy,
+		Cwd:       subProject,
+		Cols:      80,
+		Rows:      24,
 	})
 	ptyOldReady := recvAgent(t)
 	if ptyOldReady.Type != protocol.AgentMsgPtyReady || ptyOldReady.RequestID != "pty-old" {

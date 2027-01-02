@@ -50,7 +50,7 @@ struct N4AgentHandoffSheet: View {
                                 }
                                 .padding(N4TokensGen.spaceS3)
                                 .background(n4.raisedGradient, in: shape)
-                                .overlay(shape.stroke(selected ? n4.focusRing : n4.divider, lineWidth: 1))
+                                .overlay(shape.strokeBorder(selected ? n4.focusRing : n4.divider, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
                         }
@@ -265,7 +265,7 @@ struct N4AgentCrossReviewSheet: View {
             }
             .padding(N4TokensGen.spaceS2)
             .background(n4.raisedGradient, in: shape)
-            .overlay(shape.stroke(checked ? n4.focusRing : n4.divider, lineWidth: 1))
+            .overlay(shape.strokeBorder(checked ? n4.focusRing : n4.divider, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }

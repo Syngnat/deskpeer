@@ -350,6 +350,7 @@ func (cs *controllerSession) startNewAgentChatInWorkspace(cwd string) {
 	var reopenPTY bool
 	var closePTY bool
 	var cwdChanged bool
+	var refreshDiff, refreshGit, refreshWT, refreshCtx bool
 
 	as.mu.Lock()
 	if trimmed != "" {
@@ -360,8 +361,12 @@ func (cs *controllerSession) startNewAgentChatInWorkspace(cwd string) {
 		as.dirPickerOpen = false
 	}
 	cancelRunID = as.discardActiveRunLocked()
+	as.externalInProgress = false
+	as.activeWorktreePath = ""
+	as.activeWorktreeBranch = ""
 	if cwdChanged {
 		as.clearQueueAndSteerLocked()
+		refreshDiff, refreshGit, refreshWT, refreshCtx = as.resetWorkspaceScopedCockpitLocked()
 	}
 	cancelUploads = cs.clearAgentPendingAttachmentsLocked()
 	as.conversationID = ""
@@ -386,6 +391,7 @@ func (cs *controllerSession) startNewAgentChatInWorkspace(cwd string) {
 	}
 	if cwdChanged {
 		cs.requestAgentHistoryForCurrent()
+		cs.refreshOpenWorkspaceCockpit(refreshDiff, refreshGit, refreshWT, refreshCtx)
 	}
 	if closePTY {
 		cs.closeAgentPTY()

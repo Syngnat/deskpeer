@@ -25,7 +25,40 @@ var workspaceRuleCandidates = []string{
 	".agents/AGENTS.md",
 }
 
-var tomlMCPServerRe = regexp.MustCompile(`(?m)^\s*\[mcp_servers\.([A-Za-z0-9._-]+)\]\s*$`)
+var tomlMCPServerHeaderRe = regexp.MustCompile(`(?m)^\s*\[mcp_servers\.([^\]]+)\]\s*$`)
+
+func parseTOMLMCPServerHeaderName(rest string) string {
+	s := strings.TrimSpace(rest)
+	if s == "" {
+		return ""
+	}
+	if s[0] == '"' || s[0] == '\'' {
+		q := s[0]
+		end := 1
+		for end < len(s) {
+			if s[end] == '\\' && q == '"' && end+1 < len(s) {
+				end += 2
+				continue
+			}
+			if s[end] == q {
+				return strings.TrimSpace(s[1:end])
+			}
+			end++
+		}
+		return ""
+	}
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		s = s[:dot]
+	}
+	s = strings.TrimSpace(s)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return ""
+		}
+	}
+	return s
+}
 
 // InspectWorkspaceContext returns a sanitized snapshot of workspace Git state,
 // rule files, Skills, slash commands, and MCP server NAMES ONLY.
@@ -61,10 +94,9 @@ func InspectWorkspaceContextScoped(ctx context.Context, homeOverride, realCwd, a
 	skillSet := make(map[string]struct{})
 
 	_ = WithActiveConsoleUserFS(func() error {
-		// 1. Workspace rule files.
+		// 1. Workspace rule files (strictly non-symlink / non-reparse inside realCwd).
 		for _, rel := range workspaceRuleCandidates {
-			p := filepath.Join(realCwd, filepath.FromSlash(rel))
-			if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			if _, info, ok := verifySafeWorkspaceRegularFile(realCwd, rel); ok {
 				out.RuleFiles = append(out.RuleFiles, protocol.AgentWorkspaceRuleFile{
 					Name:    filepath.Base(rel),
 					RelPath: rel,
@@ -72,15 +104,19 @@ func InspectWorkspaceContextScoped(ctx context.Context, homeOverride, realCwd, a
 				})
 			}
 		}
-		// Scan .cursor/rules/*.mdc and .kiro/steering/*.md
-		for _, subDir := range []string{".cursor/rules", ".kiro/steering"} {
-			dir := filepath.Join(realCwd, filepath.FromSlash(subDir))
+		// Scan .cursor/rules/*.mdc and .kiro/steering/*.md without following symlinks.
+		for _, subParts := range [][]string{{".cursor", "rules"}, {".kiro", "steering"}} {
+			dir, ok := verifySafeWorkspaceDirChain(realCwd, subParts...)
+			if !ok {
+				continue
+			}
+			subDir := strings.Join(subParts, "/")
 			if entries, err := os.ReadDir(dir); err == nil {
 				for _, e := range entries {
-					if e.IsDir() {
+					if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
 						continue
 					}
-					if info, iErr := e.Info(); iErr == nil {
+					if info, ok := lstatRegularNoReparse(filepath.Join(dir, e.Name())); ok {
 						out.RuleFiles = append(out.RuleFiles, protocol.AgentWorkspaceRuleFile{
 							Name:    e.Name(),
 							RelPath: subDir + "/" + e.Name(),
@@ -92,51 +128,66 @@ func InspectWorkspaceContextScoped(ctx context.Context, homeOverride, realCwd, a
 		}
 
 		// 2. Sanitized MCP server names ONLY (workspace + user configs).
-		jsonMCPFiles := []struct {
-			path string
-			key  string
+		wsMCPFiles := []struct {
+			rel string
+			key string
 		}{
-			{filepath.Join(realCwd, ".mcp.json"), "mcpServers"},
-			{filepath.Join(realCwd, ".cursor", "mcp.json"), "mcpServers"},
-			{filepath.Join(realCwd, "opencode.json"), "mcp"},
+			{".mcp.json", "mcpServers"},
+			{".cursor/mcp.json", "mcpServers"},
+			{"opencode.json", "mcp"},
 		}
-		if home != "" {
-			jsonMCPFiles = append(jsonMCPFiles,
-				struct{ path, key string }{filepath.Join(home, ".claude.json"), "mcpServers"},
-				struct{ path, key string }{filepath.Join(home, ".gemini", "antigravity", "mcp_config.json"), "mcpServers"},
-				struct{ path, key string }{filepath.Join(home, ".gemini", "settings.json"), "mcpServers"},
-				struct{ path, key string }{filepath.Join(home, ".cursor", "mcp.json"), "mcpServers"},
-				struct{ path, key string }{filepath.Join(home, ".config", "opencode", "opencode.json"), "mcp"},
-			)
-		}
-		for _, src := range jsonMCPFiles {
-			for _, name := range extractJSONMapKeysOnly(src.path, src.key) {
-				mcpSet[name] = struct{}{}
+		for _, src := range wsMCPFiles {
+			if safePath, _, ok := verifySafeWorkspaceRegularFile(realCwd, src.rel); ok {
+				for _, name := range extractJSONMapKeysOnly(safePath, src.key) {
+					mcpSet[name] = struct{}{}
+				}
 			}
 		}
 		if home != "" {
-			if data, err := os.ReadFile(filepath.Join(home, ".codex", "config.toml")); err == nil {
-				for _, m := range tomlMCPServerRe.FindAllStringSubmatch(string(data), -1) {
-					if len(m) == 2 && strings.TrimSpace(m[1]) != "" {
-						mcpSet[strings.TrimSpace(m[1])] = struct{}{}
+			homeMCPFiles := []struct {
+				path string
+				key  string
+			}{
+				{filepath.Join(home, ".claude.json"), "mcpServers"},
+				{filepath.Join(home, ".gemini", "antigravity", "mcp_config.json"), "mcpServers"},
+				{filepath.Join(home, ".gemini", "settings.json"), "mcpServers"},
+				{filepath.Join(home, ".cursor", "mcp.json"), "mcpServers"},
+				{filepath.Join(home, ".config", "opencode", "opencode.json"), "mcp"},
+			}
+			for _, src := range homeMCPFiles {
+				for _, name := range extractJSONMapKeysOnly(src.path, src.key) {
+					mcpSet[name] = struct{}{}
+				}
+			}
+			if data, err := readSafeRegularFileBounded(filepath.Join(home, ".codex", "config.toml"), 2<<20); err == nil {
+				for _, m := range tomlMCPServerHeaderRe.FindAllStringSubmatch(string(data), -1) {
+					if len(m) == 2 {
+						if name := parseTOMLMCPServerHeaderName(m[1]); name != "" {
+							mcpSet[name] = struct{}{}
+						}
 					}
 				}
 			}
 		}
 
-		// 3. Skills discovered in workspace & user skill roots.
-		skillDirs := []string{
-			filepath.Join(realCwd, ".agents", "skills"),
-			filepath.Join(realCwd, ".claude", "skills"),
-			filepath.Join(realCwd, "skills"),
+		// 3. Skills discovered in workspace & user skill roots (no symlink escape).
+		var skillDirs []string
+		for _, wsSkillSegs := range [][]string{{".agents", "skills"}, {".claude", "skills"}, {"skills"}} {
+			if d, ok := verifySafeWorkspaceDirChain(realCwd, wsSkillSegs...); ok {
+				skillDirs = append(skillDirs, d)
+			}
 		}
 		if home != "" {
-			skillDirs = append(skillDirs,
-				filepath.Join(home, ".claude", "skills"),
-				filepath.Join(home, ".codex", "skills"),
-				filepath.Join(home, ".gemini", "config", "skills"),
-				filepath.Join(home, ".cursor", "skills"),
-			)
+			for _, homeSkillSegs := range [][]string{
+				{".claude", "skills"},
+				{".codex", "skills"},
+				{".gemini", "config", "skills"},
+				{".cursor", "skills"},
+			} {
+				if d, ok := verifySafeDirChainUnderHome(home, homeSkillSegs...); ok {
+					skillDirs = append(skillDirs, d)
+				}
+			}
 		}
 		for _, d := range skillDirs {
 			entries, err := os.ReadDir(d)
@@ -144,10 +195,14 @@ func InspectWorkspaceContextScoped(ctx context.Context, homeOverride, realCwd, a
 				continue
 			}
 			for _, e := range entries {
-				if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				if !e.IsDir() || e.Type()&os.ModeSymlink != 0 || strings.HasPrefix(e.Name(), ".") {
 					continue
 				}
-				if _, sErr := os.Stat(filepath.Join(d, e.Name(), "SKILL.md")); sErr == nil {
+				subDir, ok := verifySafeWorkspaceDirChain(d, e.Name())
+				if !ok {
+					continue
+				}
+				if _, ok := lstatRegularNoReparse(filepath.Join(subDir, "SKILL.md")); ok {
 					skillSet[e.Name()] = struct{}{}
 				}
 			}
@@ -173,8 +228,8 @@ func InspectWorkspaceContextScoped(ctx context.Context, homeOverride, realCwd, a
 // extractJSONMapKeysOnly parses ONLY the top-level key names of root[containerKey]
 // and intentionally discards every value (env, args, headers, tokens).
 func extractJSONMapKeysOnly(path, containerKey string) []string {
-	data, err := os.ReadFile(path)
-	if err != nil || len(data) == 0 || len(data) > 2<<20 {
+	data, err := readSafeRegularFileBounded(path, 2<<20)
+	if err != nil || len(data) == 0 {
 		return nil
 	}
 	var root map[string]json.RawMessage

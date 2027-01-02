@@ -30,17 +30,24 @@ const (
 	// agentMaxBufferedBytes applies SCTP backpressure before queueing more
 	// frames onto DataChannelAgent on slow links.
 	agentMaxBufferedBytes = 512 * 1024
-	// agentMaxConcurrentMetaReqs caps concurrent catalog/list_dirs/history_list
-	// handler goroutines per session.
-	agentMaxConcurrentMetaReqs = 4
+	// agentMaxConcurrentMetaReqs caps concurrent fast metadata / interactive
+	// cockpit queries (catalog, list_dirs, history_*, read_file, search_files,
+	// git_status, git_diff, task_list, task_subscribe, workspace_context, etc.).
+	agentMaxConcurrentMetaReqs = 8
+	// agentMaxConcurrentHeavyReqs isolates long-running or bandwidth-heavy
+	// operations (cross_review, arena_run, download_artifact, host_snapshot,
+	// worktree_apply, worktree_remove, manage_agent) in a dedicated lane so they
+	// can never starve UI navigation or @ autocomplete.
+	agentMaxConcurrentHeavyReqs = 4
 	// agentPtyInputQueueCap bounds buffered async stdin chunks per active PTY.
 	agentPtyInputQueueCap = 64
 )
 
 var (
-	agentBackpressureTimeout       = 5 * time.Second
-	errAgentPTYBackpressure        = errors.New("agent PTY input queue is full")
-	errAgentConversationNotAllowed = errors.New("external guests may only resume conversations started in the current session")
+	agentBackpressureTimeout        = 5 * time.Second
+	agentControlBackpressureTimeout = 20 * time.Second
+	errAgentPTYBackpressure         = errors.New("agent PTY input queue is full")
+	errAgentConversationNotAllowed  = errors.New("external guests may only resume conversations started in the current session")
 )
 
 func (a *agent) effectiveAgentPolicyPath() string {
@@ -191,7 +198,7 @@ func (a *agent) validateAgentSessionRequest(env protocol.Envelope, req protocol.
 		a.sendReject(env, "Remote Agent CLI mode is not enabled on this device.")
 		return errors.New("agent cli mode is disabled")
 	}
-	if strings.HasPrefix(env.DeviceID, "guest-") && !policy.AllowExternalGuest {
+	if (strings.HasPrefix(env.DeviceID, "guest-") || req.ExternalGrant) && !policy.AllowExternalGuest {
 		a.sendReject(env, "External guest access to Agent CLI is disabled on this device.")
 		return errors.New("external guest agent cli access is disabled")
 	}
@@ -211,7 +218,7 @@ func (s *liveSession) isExternalGuest() bool {
 
 func (s *liveSession) recordGuestConvID(convID string) {
 	convID = strings.TrimSpace(convID)
-	if convID == "" || !s.isExternalGuest() {
+	if convID == "" || s.isOwnerSession() {
 		return
 	}
 	s.agentMu.Lock()
@@ -224,7 +231,7 @@ func (s *liveSession) recordGuestConvID(convID string) {
 
 func (s *liveSession) validateGuestConversationResume(convID string) error {
 	convID = strings.TrimSpace(convID)
-	if convID == "" || !s.isExternalGuest() {
+	if convID == "" || s.isOwnerSession() {
 		return nil
 	}
 	s.agentMu.Lock()
@@ -269,7 +276,30 @@ func (s *liveSession) ensureAgentRunner() *agentcli.Runner {
 	return s.agentRunner
 }
 
+func isHeavyAgentRequest(msgType string) bool {
+	switch msgType {
+	case protocol.AgentMsgCrossReview,
+		protocol.AgentMsgArenaRun,
+		protocol.AgentMsgDownloadArtifact,
+		protocol.AgentMsgHostSnapshot,
+		protocol.AgentMsgWorktreeApply,
+		protocol.AgentMsgWorktreeRemove,
+		protocol.AgentMsgManageAgent:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *liveSession) tryAcquireAgentReqSlot() bool {
+	return s.tryAcquireAgentMetaSlot()
+}
+
+func (s *liveSession) releaseAgentReqSlot() {
+	s.releaseAgentMetaSlot()
+}
+
+func (s *liveSession) tryAcquireAgentMetaSlot() bool {
 	s.agentMu.Lock()
 	if s.agentReqSem == nil {
 		s.agentReqSem = make(chan struct{}, agentMaxConcurrentMetaReqs)
@@ -284,9 +314,33 @@ func (s *liveSession) tryAcquireAgentReqSlot() bool {
 	}
 }
 
-func (s *liveSession) releaseAgentReqSlot() {
+func (s *liveSession) releaseAgentMetaSlot() {
 	s.agentMu.Lock()
 	sem := s.agentReqSem
+	s.agentMu.Unlock()
+	if sem != nil {
+		<-sem
+	}
+}
+
+func (s *liveSession) tryAcquireAgentHeavySlot() bool {
+	s.agentMu.Lock()
+	if s.agentHeavyReqSem == nil {
+		s.agentHeavyReqSem = make(chan struct{}, agentMaxConcurrentHeavyReqs)
+	}
+	sem := s.agentHeavyReqSem
+	s.agentMu.Unlock()
+	select {
+	case sem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *liveSession) releaseAgentHeavySlot() {
+	s.agentMu.Lock()
+	sem := s.agentHeavyReqSem
 	s.agentMu.Unlock()
 	if sem != nil {
 		<-sem
@@ -325,7 +379,9 @@ func (s *liveSession) attachAgentChannel(dc *webrtc.DataChannel) {
 	s.channelsMu.Unlock()
 
 	dc.OnOpen(func() {
-		go s.sendAgentCatalog("", false)
+		s.spawnAgentWorker(func() {
+			s.sendAgentCatalog("", false)
+		})
 	})
 	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 		s.handleAgentMessage(msg.Data)
@@ -333,6 +389,24 @@ func (s *liveSession) attachAgentChannel(dc *webrtc.DataChannel) {
 	dc.OnClose(func() {
 		go s.stopAgentCLI()
 	})
+}
+
+func (s *liveSession) spawnAgentWorker(fn func()) bool {
+	if s == nil || fn == nil {
+		return false
+	}
+	s.agentMu.Lock()
+	if s.agentClosed {
+		s.agentMu.Unlock()
+		return false
+	}
+	s.agentWG.Add(1)
+	s.agentMu.Unlock()
+	go func() {
+		defer s.agentWG.Done()
+		fn()
+	}()
+	return true
 }
 
 func (s *liveSession) attachRejectedAgentOnlyTerminalChannel(dc *webrtc.DataChannel) {
@@ -393,65 +467,75 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 			s.sendAgentError(msg.RequestID, "", "", "too_many_requests", "too many concurrent agent requests")
 			return
 		}
-		go func() {
+		if !s.spawnAgentWorker(func() {
 			defer s.releaseAgentReqSlot()
 			s.sendAgentCatalog(msg.RequestID, msg.Refresh)
-		}()
+		}) {
+			s.releaseAgentReqSlot()
+		}
 	case protocol.AgentMsgAddRoot:
 		if !s.tryAcquireAgentReqSlot() {
 			s.sendAgentError(msg.RequestID, "", "", "too_many_requests", "too many concurrent agent requests")
 			return
 		}
-		go func() {
+		if !s.spawnAgentWorker(func() {
 			defer s.releaseAgentReqSlot()
 			s.handleAgentAddRoot(msg)
-		}()
+		}) {
+			s.releaseAgentReqSlot()
+		}
 	case protocol.AgentMsgListDirs:
 		if !s.tryAcquireAgentReqSlot() {
 			s.sendAgentError(msg.RequestID, "", "", "too_many_requests", "too many concurrent agent requests")
 			return
 		}
-		go func() {
+		if !s.spawnAgentWorker(func() {
 			defer s.releaseAgentReqSlot()
 			s.handleAgentListDirs(msg)
-		}()
+		}) {
+			s.releaseAgentReqSlot()
+		}
 	case protocol.AgentMsgHistoryList:
 		if !s.tryAcquireAgentReqSlot() {
 			s.sendAgentError(msg.RequestID, "", msg.AgentID, "too_many_requests", "too many concurrent agent requests")
 			return
 		}
-		go func() {
+		if !s.spawnAgentWorker(func() {
 			defer s.releaseAgentReqSlot()
 			s.handleAgentHistoryList(msg)
-		}()
+		}) {
+			s.releaseAgentReqSlot()
+		}
 	case protocol.AgentMsgHistoryLoad:
 		if !s.tryAcquireAgentReqSlot() {
 			s.sendAgentError(msg.RequestID, "", msg.AgentID, "too_many_requests", "too many concurrent agent requests")
 			return
 		}
 		watchSeq := s.bumpAgentHistoryWatchSeq()
-		go func() {
+		if !s.spawnAgentWorker(func() {
 			defer s.releaseAgentReqSlot()
 			s.handleAgentHistoryLoad(msg, watchSeq)
-		}()
+		}) {
+			s.releaseAgentReqSlot()
+		}
 	case protocol.AgentMsgRun:
 		runID := strings.TrimSpace(msg.RunID)
 		if runID == "" {
 			runID = protocol.NewID()
 		}
 		msg.RunID = runID
-		if !s.agentRunInFlight.CompareAndSwap(false, true) {
+		runGen, release, ok := s.acquireAgentRunInFlight(runID)
+		if !ok {
 			s.sendAgentError(msg.RequestID, runID, msg.AgentID, "run_already_active", agentcli.ErrRunAlreadyActive.Error())
 			return
 		}
 		s.bumpAgentHistoryWatchSeq()
-		runGen := s.captureAgentRunGen()
-		go func() {
-			var releaseOnce sync.Once
-			release := func() { releaseOnce.Do(func() { s.agentRunInFlight.Store(false) }) }
+		if !s.spawnAgentWorker(func() {
 			defer release()
 			s.handleAgentRun(msg, runGen, release)
-		}()
+		}) {
+			release()
+		}
 	case protocol.AgentMsgCancel:
 		s.recordAgentCancelSync(msg.RunID)
 	case protocol.AgentMsgPtyOpen:
@@ -508,14 +592,29 @@ func (s *liveSession) handleAgentMessage(raw []byte) {
 		protocol.AgentMsgWorktreeRemove,
 		protocol.AgentMsgWorkspaceContext,
 		protocol.AgentMsgSessionMetaUpdate:
-		if !s.tryAcquireAgentReqSlot() {
+		if isHeavyAgentRequest(msg.Type) {
+			if !s.tryAcquireAgentHeavySlot() {
+				s.sendAgentError(msg.RequestID, "", msg.AgentID, "too_many_requests", "too many concurrent heavy agent operations")
+				return
+			}
+			if !s.spawnAgentWorker(func() {
+				defer s.releaseAgentHeavySlot()
+				s.dispatchAgentCockpitReq(msg)
+			}) {
+				s.releaseAgentHeavySlot()
+			}
+			return
+		}
+		if !s.tryAcquireAgentMetaSlot() {
 			s.sendAgentError(msg.RequestID, "", msg.AgentID, "too_many_requests", "too many concurrent agent requests")
 			return
 		}
-		go func() {
-			defer s.releaseAgentReqSlot()
+		if !s.spawnAgentWorker(func() {
+			defer s.releaseAgentMetaSlot()
 			s.dispatchAgentCockpitReq(msg)
-		}()
+		}) {
+			s.releaseAgentMetaSlot()
+		}
 	}
 }
 
@@ -587,7 +686,7 @@ func (s *liveSession) sendAgentCatalog(requestID string, forceRefresh bool) {
 		s.sendAgentError(requestID, "", "", "disabled", "Remote Agent CLI mode is disabled on this device.")
 		return
 	}
-	if s.isExternalGuest() && !rawPolicy.AllowExternalGuest {
+	if s.isExternalController() && !rawPolicy.AllowExternalGuest {
 		s.stopActiveAgentWorkload()
 		s.sendAgentError(requestID, "", "", "disabled", "External guest access to Agent CLI is disabled on this device.")
 		return
@@ -600,15 +699,16 @@ func (s *liveSession) sendAgentCatalog(requestID string, forceRefresh bool) {
 		s.sendAgentError(requestID, "", "", "policy_error", err.Error())
 		return
 	}
+	isOwner := s.isOwnerSession()
 	canManage := s.canManageAgentRoots()
 	ctx, cancel := context.WithTimeout(s.sessionContext(), 6*time.Second)
 	detected := s.agent.detectAgentCLIs(ctx, policy, forceRefresh)
-	if !s.isExternalGuest() && s.agent.agentDetectFn == nil {
+	if isOwner && s.agent.agentDetectFn == nil {
 		agentcli.PopulateDetectedAgentModels(ctx, detected, s.agent.agentNativeHome)
 	}
 	cancel()
 	var history []protocol.AgentHistoryItem
-	if !s.isExternalGuest() {
+	if isOwner {
 		history = s.agent.agentHistoryStore().ListActiveWithNative(policy, "", agentcli.MaxCatalogHistoryItems)
 		history = s.applySessionMetaToHistory(history)
 	}
@@ -619,15 +719,13 @@ func (s *liveSession) sendAgentCatalog(requestID string, forceRefresh bool) {
 	if len(rawPolicy.AllowedRoots) == 0 && len(catalog.DiscoveredWorkspaces) > 0 && catalog.DiscoveredWorkspaces[0].Allowed {
 		catalog.DefaultCwd = catalog.DiscoveredWorkspaces[0].Path
 	}
-	if !s.isExternalGuest() {
+	if isOwner {
 		s.agent.populateCatalogSlashCommands(&catalog)
 	}
 	catalog.DefaultApprovalPolicy = protocol.AgentApprovalPolicyBalanced
-	catalog.SupportsSnapshot = !s.isExternalGuest() && !envFlag("DESKPEER_DISABLE_SNAPSHOT")
+	catalog.SupportsSnapshot = isOwner && !envFlag("DESKPEER_DISABLE_SNAPSHOT")
 	catalog.SupportsTasks = true
-	if !s.isExternalGuest() {
-		catalog.ActiveTasks = s.agent.ensureAgentTaskManager().ListForSession(s.id, false)
-	}
+	catalog.ActiveTasks = s.agent.ensureAgentTaskManager().ListForSession(s.id, !isOwner)
 	fitAgentCatalogToFrame(&catalog, requestID)
 	s.agentMu.Lock()
 	if requestID == "" && seq < s.agentCatalogSentSeq {
@@ -659,7 +757,7 @@ func (s *liveSession) handleAgentListDirs(msg protocol.AgentMessage) {
 		s.sendAgentError(msg.RequestID, "", "", "disabled", "Remote Agent CLI mode is disabled on this device.")
 		return
 	}
-	if s.isExternalGuest() && !policy.AllowExternalGuest {
+	if s.isExternalController() && !policy.AllowExternalGuest {
 		s.stopActiveAgentWorkload()
 		s.sendAgentError(msg.RequestID, "", "", "disabled", "External guest access to Agent CLI is disabled on this device.")
 		return
@@ -691,13 +789,13 @@ func (s *liveSession) handleAgentHistoryList(msg protocol.AgentMessage) {
 		s.sendAgentError(msg.RequestID, "", msg.AgentID, "disabled", "Remote Agent CLI mode is disabled on this device.")
 		return
 	}
-	if s.isExternalGuest() && !policy.AllowExternalGuest {
+	if s.isExternalController() && !policy.AllowExternalGuest {
 		s.stopActiveAgentWorkload()
 		s.sendAgentError(msg.RequestID, "", msg.AgentID, "disabled", "External guest access to Agent CLI is disabled on this device.")
 		return
 	}
-	// Never expose host owner's local history or prompt titles to external guests.
-	if s.isExternalGuest() {
+	// Never expose host owner's local history or prompt titles to non-owner sessions.
+	if !s.isOwnerSession() {
 		s.sendAgentMsg(protocol.AgentMessage{
 			Type:      protocol.AgentMsgHistory,
 			RequestID: msg.RequestID,
@@ -744,7 +842,7 @@ func (s *liveSession) handleAgentHistoryLoad(msg protocol.AgentMessage, watchSeq
 	}
 	convID := strings.TrimSpace(msg.ConversationID)
 	var fp string
-	if !s.isExternalGuest() {
+	if s.isOwnerSession() {
 		fp = s.agent.fingerprintAgentConversationTranscript(policy, agentKind, realCwd, convID)
 	}
 	res, err := s.agent.loadAgentConversationTranscript(policy, agentKind, realCwd, convID, limit)
@@ -752,7 +850,10 @@ func (s *liveSession) handleAgentHistoryLoad(msg protocol.AgentMessage, watchSeq
 		s.sendAgentError(msg.RequestID, "", resolvedAgent.ID, agentCLIErrorCode(err), err.Error())
 		return
 	}
-	s.sendAgentMsg(protocol.AgentMessage{
+	if !s.canEmitHistoryWatchSnapshot(watchSeq, resolvedAgent.ID, convID) {
+		return
+	}
+	if !s.sendAgentMsgCtx(s.sessionContext(), protocol.AgentMessage{
 		Type:           protocol.AgentMsgHistoryMessages,
 		RequestID:      msg.RequestID,
 		Refresh:        msg.Refresh,
@@ -763,8 +864,10 @@ func (s *liveSession) handleAgentHistoryLoad(msg protocol.AgentMessage, watchSeq
 		HasMore:        res.HasMore,
 		TotalMessages:  res.TotalMessages,
 		InProgress:     res.InProgress,
-	})
-	if !s.isExternalGuest() {
+	}) {
+		return
+	}
+	if s.isOwnerSession() && s.canEmitHistoryWatchSnapshot(watchSeq, resolvedAgent.ID, convID) {
 		s.startAgentHistoryWatch(watchSeq, resolvedAgent.ID, agentKind, realCwd, convID, limit, res, fp)
 	}
 }
@@ -821,7 +924,7 @@ func (s *liveSession) resolveAgentAndCwd(agentID, rawCwd string) (agentcli.Polic
 		s.stopActiveAgentWorkload()
 		return agentcli.Policy{}, agentcli.DetectedAgent{}, "", errAgentCLIDisabled
 	}
-	if s.isExternalGuest() && !policy.AllowExternalGuest {
+	if s.isExternalController() && !policy.AllowExternalGuest {
 		s.stopActiveAgentWorkload()
 		return agentcli.Policy{}, agentcli.DetectedAgent{}, "", errAgentCLIGuestDisabled
 	}
@@ -849,7 +952,33 @@ var (
 )
 
 func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, releaseInFlight func()) {
+	s.handleAgentRunWithWorktree(msg, runGen, releaseInFlight, "", "", nil)
+}
+
+func (s *liveSession) handleAgentRunWithWorktree(
+	msg protocol.AgentMessage,
+	runGen uint64,
+	releaseInFlight func(),
+	precreatedOrigCwd string,
+	precreatedWorktreePath string,
+	precreatedAllowedRoots []string,
+) {
+	createdOrigCwd := precreatedOrigCwd
+	createdWorktreePath := precreatedWorktreePath
+	createdAllowedRoots := precreatedAllowedRoots
+	cleanupCreatedWorktree := func() {
+		if createdWorktreePath == "" || createdOrigCwd == "" {
+			return
+		}
+		wtPath := createdWorktreePath
+		createdWorktreePath = ""
+		rmCtx, rmCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = agentcli.RemoveTaskWorktreeInRoots(rmCtx, createdOrigCwd, wtPath, createdAllowedRoots)
+		rmCancel()
+	}
+
 	if s.ensureAgentRunner() == nil {
+		cleanupCreatedWorktree()
 		return
 	}
 	runID := strings.TrimSpace(msg.RunID)
@@ -857,6 +986,7 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		runID = protocol.NewID()
 	}
 	if s.isAgentRunCancelled(runID, runGen) {
+		cleanupCreatedWorktree()
 		if releaseInFlight != nil {
 			releaseInFlight()
 		}
@@ -866,25 +996,42 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		return
 	}
 	if err := s.validateGuestConversationResume(msg.ConversationID); err != nil {
+		cleanupCreatedWorktree()
 		s.sendAgentError(msg.RequestID, runID, msg.AgentID, "conversation_not_allowed", err.Error())
 		return
 	}
 	policy, resolvedAgent, realCwd, err := s.resolveAgentAndCwd(msg.AgentID, msg.Cwd)
 	if err != nil {
+		cleanupCreatedWorktree()
 		s.sendAgentError(msg.RequestID, runID, msg.AgentID, agentCLIErrorCode(err), err.Error())
 		return
 	}
+	createdAllowedRoots = policy.AllowedRoots
+	sanitizedMode, sanitizedPolicy, modeErr := s.sanitizeAgentModeAndPolicy(msg.Mode, msg.ApprovalPolicy, &resolvedAgent)
+	if modeErr != nil {
+		cleanupCreatedWorktree()
+		s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, agentCLIErrorCode(modeErr), modeErr.Error())
+		return
+	}
+	msg.Mode = sanitizedMode
+	msg.ApprovalPolicy = sanitizedPolicy
+	isOwner := s.isOwnerSession()
+	nonOwner := !isOwner
 	// DeskPeer is now taking over live execution for this session; stop any
 	// external transcript watcher so pushed history snapshots cannot race with
 	// managed streaming events.
 	s.stopAgentHistoryWatch()
 	origCwd := realCwd
+	if createdOrigCwd == "" {
+		createdOrigCwd = origCwd
+	}
 	stagedAttachments, err := s.resolveStagedAttachments(msg.AttachmentIDs, origCwd)
 	if err != nil {
+		cleanupCreatedWorktree()
 		s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, "attachment_not_found", err.Error())
 		return
 	}
-	if msg.UseWorktree && s.canManageAgentRoots() {
+	if msg.UseWorktree && s.canManageAgentRoots() && createdWorktreePath == "" {
 		wtCtx, wtCancel := context.WithTimeout(s.sessionContext(), 20*time.Second)
 		wtInfo, wtRunCwd, wtErr := agentcli.CreateTaskWorktreeInRoots(wtCtx, origCwd, resolvedAgent.ID, policy.AllowedRoots)
 		wtCancel()
@@ -896,12 +1043,11 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, code, wtErr.Error())
 			return
 		}
+		createdWorktreePath = wtInfo.Path
 		if len(stagedAttachments) > 0 {
 			mirrored, mErr := s.mirrorAttachmentsIntoWorktree(stagedAttachments, wtRunCwd)
 			if mErr != nil {
-				rmCtx, rmCancel := context.WithTimeout(s.sessionContext(), 10*time.Second)
-				_ = agentcli.RemoveTaskWorktreeInRoots(rmCtx, origCwd, wtInfo.Path, policy.AllowedRoots)
-				rmCancel()
+				cleanupCreatedWorktree()
 				s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, "attachment_not_found", mErr.Error())
 				return
 			}
@@ -923,6 +1069,7 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 	}
 	runCtx, cleanupRun, ok := s.beginAgentPendingRun(runID, runGen)
 	if !ok {
+		cleanupCreatedWorktree()
 		if releaseInFlight != nil {
 			releaseInFlight()
 		}
@@ -945,6 +1092,7 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 	task, taskCtx, taskErr := mgr.CreateTask(
 		s.agent.backgroundContext(),
 		taskID,
+		runID,
 		resolvedAgent.ID,
 		resolvedAgent.Name,
 		realCwd,
@@ -953,11 +1101,12 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		msg.Mode,
 		msg.ApprovalPolicy,
 		s.id,
-		s.isExternalGuest(),
+		nonOwner,
 	)
 	if taskErr != nil {
+		cleanupCreatedWorktree()
 		errCode := "task_limit"
-		if errors.Is(taskErr, errAgentConversationBusy) {
+		if errors.Is(taskErr, errAgentConversationBusy) || errors.Is(taskErr, errAgentTaskIDBusy) {
 			errCode = "run_already_active"
 		}
 		s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, errCode, taskErr.Error())
@@ -971,7 +1120,7 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		case <-taskCtx.Done():
 			return
 		case <-runCtx.Done():
-			if s.isExternalGuest() || s.isAgentExplicitlyCancelled(runID, runGen) {
+			if nonOwner || s.isAgentExplicitlyCancelled(runID, runGen) {
 				if t, ok := mgr.Get(taskID); ok {
 					t.mu.Lock()
 					c := t.cancel
@@ -986,15 +1135,21 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 	_, _, _ = task.AttachSubscriber(s.id, 0, false, s.makeTaskSender())
 
 	if aprReq, need := agentcli.EvaluateRunApproval(msg.ApprovalPolicy, msg.Mode, msg.Prompt); need {
-		task.UpdateStatus(mgr, protocol.AgentTaskStatusAwaitingApproval, "", aprReq)
+		var emittedReq protocol.AgentApprovalRequest
 		dec, aErr := task.broker.Request(taskCtx, *aprReq, func(req protocol.AgentApprovalRequest) {
+			emittedReq = req
+			task.UpdateStatus(mgr, protocol.AgentTaskStatusAwaitingApproval, "", &req)
 			task.EmitEvent(mgr, protocol.AgentStreamEvent{
 				Kind:     protocol.AgentEventApprovalRequest,
 				Approval: &req,
 			})
 		})
 		if aErr != nil {
-			resolved := *aprReq
+			cleanupCreatedWorktree()
+			resolved := emittedReq
+			if resolved.ID == "" {
+				resolved = *aprReq
+			}
 			resolved.Decision = dec
 			task.EmitEvent(mgr, protocol.AgentStreamEvent{
 				Kind:     protocol.AgentEventApprovalResolved,
@@ -1004,11 +1159,11 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			if errors.Is(aErr, context.Canceled) {
 				status = protocol.AgentTaskStatusCancelled
 			}
+			task.UpdateStatus(mgr, status, aErr.Error(), nil)
 			if releaseInFlight != nil {
 				releaseInFlight()
 			}
 			s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, "forbidden", aErr.Error())
-			task.UpdateStatus(mgr, status, aErr.Error(), nil)
 			return
 		}
 		task.UpdateStatus(mgr, protocol.AgentTaskStatusRunning, "", nil)
@@ -1019,7 +1174,7 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 	var cpObj *agentcli.GitCheckpoint
 	if cp, cpErr := agentcli.CreateGitCheckpoint(cpCtx, realCwd, cpID); cpErr == nil && cp != nil {
 		cp.OwnerSessionID = s.id
-		cp.ExternalGuest = s.isExternalGuest()
+		cp.ExternalGuest = nonOwner
 		mgr.checkpoints.Put(cp)
 		cpObj = cp
 	} else {
@@ -1038,7 +1193,7 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			return
 		}
 		recordedConv = convID
-		if s.isExternalGuest() {
+		if nonOwner {
 			s.recordGuestConvID(convID)
 			return
 		}
@@ -1127,8 +1282,11 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 	if effectiveMode == "" {
 		effectiveMode = strings.TrimSpace(resolvedAgent.DefaultMode)
 	}
-	taskRunner := agentcli.NewRunner()
-	defer taskRunner.Close()
+	taskRunner, releaseTaskRunner, _ := s.acquireWarmStreamRunner()
+	evictWarm := true
+	defer func() {
+		releaseTaskRunner(evictWarm)
+	}()
 	res, err := taskRunner.RunStream(taskCtx, agentcli.StreamRunRequest{
 		RunID:           runID,
 		Agent:           resolvedAgent,
@@ -1185,7 +1343,7 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			if !s.checkAgentRunPolicyCtx(taskCtx, msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, true) {
 				return
 			}
-			if s.isExternalGuest() && ev.Kind == protocol.AgentEventSessionInit && ev.ConversationID != "" {
+			if nonOwner && ev.Kind == protocol.AgentEventSessionInit && ev.ConversationID != "" {
 				s.recordGuestConvID(ev.ConversationID)
 			}
 			task.EmitEvent(mgr, ev)
@@ -1193,35 +1351,29 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 	})
 	close(stopPolicyWatch)
 	<-policyWatchDone
+	evictWarm = err != nil || res.Cancelled || runRevoked.Load()
 
 	if err != nil {
+		status := protocol.AgentTaskStatusError
+		explicitCancel := errors.Is(err, context.Canceled) && s.isAgentExplicitlyCancelled(runID, runGen)
+		if runRevoked.Load() || explicitCancel {
+			status = protocol.AgentTaskStatusCancelled
+		}
+		task.SetTurnMetrics(msg.ConversationID, cpID, 0)
+		task.UpdateStatus(mgr, status, err.Error(), nil)
 		if releaseInFlight != nil {
 			releaseInFlight()
 		}
-		status := protocol.AgentTaskStatusError
-		if runRevoked.Load() || (errors.Is(err, context.Canceled) && s.isAgentExplicitlyCancelled(runID, runGen)) {
-			status = protocol.AgentTaskStatusCancelled
-		}
-		if runRevoked.Load() {
+		if runRevoked.Load() || explicitCancel {
 			task.EmitEvent(mgr, protocol.AgentStreamEvent{
 				Kind:         protocol.AgentEventTurnDone,
 				Status:       "cancelled",
 				CheckpointID: cpID,
 			})
-			task.UpdateStatus(mgr, status, err.Error(), nil)
-			return
-		}
-		if errors.Is(err, context.Canceled) && s.isAgentExplicitlyCancelled(runID, runGen) {
-			task.EmitEvent(mgr, protocol.AgentStreamEvent{
-				Kind:         protocol.AgentEventTurnDone,
-				Status:       "cancelled",
-				CheckpointID: cpID,
-			})
-			task.UpdateStatus(mgr, status, err.Error(), nil)
+			s.resumeOwnerHistoryWatchAfterRun(isOwner, resolvedAgent, policy, realCwd, strings.TrimSpace(msg.ConversationID))
 			return
 		}
 		s.sendAgentError(msg.RequestID, runID, resolvedAgent.ID, agentCLIErrorCode(err), err.Error())
-		task.UpdateStatus(mgr, status, err.Error(), nil)
 		return
 	}
 
@@ -1230,16 +1382,21 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 	}
 
 	diffCtx, diffCancel := context.WithTimeout(context.Background(), 6*time.Second)
-	diff, _ := agentcli.GitDiff(diffCtx, realCwd, "")
+	diff, _ := agentcli.GitDiffInRoots(diffCtx, realCwd, "", policy.AllowedRoots)
 	diffCancel()
 
 	turnDoneMu.Lock()
 	finalTurnDone := pendingTurnDone
 	turnDoneMu.Unlock()
 
-	if releaseInFlight != nil {
-		releaseInFlight()
+	finalConvID := strings.TrimSpace(res.ConversationID)
+	if finalConvID == "" && finalTurnDone != nil {
+		finalConvID = strings.TrimSpace(finalTurnDone.ConversationID)
 	}
+	if finalConvID == "" {
+		finalConvID = strings.TrimSpace(msg.ConversationID)
+	}
+
 	if finalTurnDone != nil {
 		if runRevoked.Load() {
 			finalTurnDone.Status = "cancelled"
@@ -1248,23 +1405,34 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 		finalTurnDone.ChangedFiles = diff.TotalFiles
 		finalTurnDone.Additions = diff.TotalAdditions
 		finalTurnDone.Deletions = diff.TotalDeletions
-		finalTurnDone.Artifacts = collectTurnOutputArtifacts(mgr, realCwd, cpObj, diff, s.id, s.isExternalGuest())
-		task.EmitEvent(mgr, *finalTurnDone)
+		finalTurnDone.Artifacts = collectTurnOutputArtifacts(mgr, realCwd, cpObj, diff, s.id, nonOwner)
+
+		termStatus := protocol.AgentTaskStatusDone
+		termErr := ""
 		if finalTurnDone.Status == "cancelled" || res.Cancelled {
-			task.UpdateStatus(mgr, protocol.AgentTaskStatusCancelled, "", nil)
+			termStatus = protocol.AgentTaskStatusCancelled
 		} else if res.ExitCode != 0 {
-			task.UpdateStatus(mgr, protocol.AgentTaskStatusError, finalTurnDone.Error, nil)
-		} else {
-			task.UpdateStatus(mgr, protocol.AgentTaskStatusDone, "", nil)
+			termStatus = protocol.AgentTaskStatusError
+			termErr = finalTurnDone.Error
 		}
+		task.SetTurnMetrics(finalConvID, cpID, diff.TotalFiles)
+		task.UpdateStatus(mgr, termStatus, termErr, nil)
+		if releaseInFlight != nil {
+			releaseInFlight()
+		}
+		task.EmitEvent(mgr, *finalTurnDone)
 	} else if runRevoked.Load() {
+		task.SetTurnMetrics(finalConvID, cpID, 0)
+		task.UpdateStatus(mgr, protocol.AgentTaskStatusCancelled, "", nil)
+		if releaseInFlight != nil {
+			releaseInFlight()
+		}
 		task.EmitEvent(mgr, protocol.AgentStreamEvent{
 			Kind:           protocol.AgentEventTurnDone,
 			ConversationID: res.ConversationID,
 			Status:         "cancelled",
 			CheckpointID:   cpID,
 		})
-		task.UpdateStatus(mgr, protocol.AgentTaskStatusCancelled, "", nil)
 	} else {
 		synth := protocol.AgentStreamEvent{
 			Kind:           protocol.AgentEventTurnDone,
@@ -1275,20 +1443,59 @@ func (s *liveSession) handleAgentRun(msg protocol.AgentMessage, runGen uint64, r
 			ChangedFiles:   diff.TotalFiles,
 			Additions:      diff.TotalAdditions,
 			Deletions:      diff.TotalDeletions,
-			Artifacts:      collectTurnOutputArtifacts(mgr, realCwd, cpObj, diff, s.id, s.isExternalGuest()),
+			Artifacts:      collectTurnOutputArtifacts(mgr, realCwd, cpObj, diff, s.id, nonOwner),
 		}
+		termStatus := protocol.AgentTaskStatusDone
 		if res.Cancelled {
 			synth.Status = "cancelled"
+			termStatus = protocol.AgentTaskStatusCancelled
+		} else if res.ExitCode != 0 {
+			termStatus = protocol.AgentTaskStatusError
+		}
+		task.SetTurnMetrics(finalConvID, cpID, diff.TotalFiles)
+		task.UpdateStatus(mgr, termStatus, "", nil)
+		if releaseInFlight != nil {
+			releaseInFlight()
 		}
 		task.EmitEvent(mgr, synth)
-		if res.Cancelled {
-			task.UpdateStatus(mgr, protocol.AgentTaskStatusCancelled, "", nil)
-		} else if res.ExitCode != 0 {
-			task.UpdateStatus(mgr, protocol.AgentTaskStatusError, "", nil)
-		} else {
-			task.UpdateStatus(mgr, protocol.AgentTaskStatusDone, "", nil)
-		}
 	}
+
+	s.resumeOwnerHistoryWatchAfterRun(isOwner, resolvedAgent, policy, realCwd, finalConvID)
+}
+
+func (s *liveSession) resumeOwnerHistoryWatchAfterRun(
+	isOwner bool,
+	resolvedAgent agentcli.DetectedAgent,
+	policy agentcli.Policy,
+	realCwd string,
+	convID string,
+) {
+	convID = strings.TrimSpace(convID)
+	if !isOwner || convID == "" || s == nil || s.agent == nil || s.isAgentClosed() || s.agentRunInFlight.Load() {
+		return
+	}
+	s.agentMu.Lock()
+	if s.agentClosed || s.agentHistoryWatch != nil || s.agentRunInFlight.Load() {
+		s.agentMu.Unlock()
+		return
+	}
+	s.agentHistoryWatchSeq++
+	watchSeq := s.agentHistoryWatchSeq
+	s.agentMu.Unlock()
+
+	agentKind := strings.TrimSpace(resolvedAgent.Kind)
+	if agentKind == "" {
+		agentKind = resolvedAgent.ID
+	}
+	fp := s.agent.fingerprintAgentConversationTranscript(policy, agentKind, realCwd, convID)
+	initial, err := s.agent.loadAgentConversationTranscript(policy, agentKind, realCwd, convID, agentcli.DefaultHistoryTranscriptMaxMessages)
+	if err != nil {
+		initial = agentcli.TranscriptResult{}
+	}
+	if !s.canEmitHistoryWatchSnapshot(watchSeq, resolvedAgent.ID, convID) {
+		return
+	}
+	s.startAgentHistoryWatch(watchSeq, resolvedAgent.ID, agentKind, realCwd, convID, agentcli.DefaultHistoryTranscriptMaxMessages, initial, fp)
 }
 
 func (s *liveSession) sessionContext() context.Context {
@@ -1300,6 +1507,8 @@ func (s *liveSession) sessionContext() context.Context {
 
 func agentCLIErrorCode(err error) string {
 	switch {
+	case errors.Is(err, errAgentFullAccessForbidden):
+		return "forbidden"
 	case errors.Is(err, errAgentCLIDisabled), errors.Is(err, errAgentCLIGuestDisabled):
 		return "disabled"
 	case errors.Is(err, errAgentConversationNotAllowed):
@@ -1316,7 +1525,7 @@ func agentCLIErrorCode(err error) string {
 		return "stream_not_supported"
 	case errors.Is(err, agentcli.ErrPTYNotSupported):
 		return "pty_not_supported"
-	case errors.Is(err, agentcli.ErrRunAlreadyActive), errors.Is(err, errAgentConversationBusy):
+	case errors.Is(err, agentcli.ErrRunAlreadyActive), errors.Is(err, errAgentConversationBusy), errors.Is(err, errAgentTaskIDBusy):
 		return "run_already_active"
 	case errors.Is(err, agentcli.ErrPTYNotActive):
 		return "pty_not_active"

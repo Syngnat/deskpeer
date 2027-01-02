@@ -70,7 +70,7 @@ struct N4AgentTaskBoardSheet: View {
         .padding(N4TokensGen.spaceS3)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(n4.divider, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.divider, lineWidth: 1))
     }
 
     private func taskCard(_ task: AgentTaskSummary) -> some View {
@@ -159,7 +159,7 @@ struct N4AgentTaskBoardSheet: View {
         }
         .padding(N4TokensGen.spaceS3)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(isActive ? n4.focusRing : n4.divider, lineWidth: isActive ? 1.5 : 1))
+        .overlay(shape.strokeBorder(isActive ? n4.focusRing : n4.divider, lineWidth: isActive ? 1.5 : 1))
     }
 
     private func statusColor(_ status: String) -> Color {

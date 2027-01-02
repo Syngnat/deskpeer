@@ -271,15 +271,15 @@ func TestAgentQueueAndSteerAutoDrainOnTurnDone(t *testing.T) {
 		as.mu.Unlock()
 		t.Fatalf("expected 2 queued prompts, got %d", len(up.queue))
 	}
-	// Manual cancel (wasCancelled=true, steerPending="") MUST NOT auto-fire remaining queue.
-	if got := cs.popNextQueuedOrSteerPromptLocked(true); got != "" {
+	// Manual cancel (wasCancelled=true, steerPending=nil) MUST NOT auto-fire remaining queue.
+	if got := cs.popNextQueuedOrSteerPromptLocked(true); got != nil {
 		as.mu.Unlock()
-		t.Fatalf("expected manual cancel not to pop queue, got %q", got)
+		t.Fatalf("expected manual cancel not to pop queue, got %+v", got)
 	}
 	next := cs.popNextQueuedOrSteerPromptLocked(false)
 	as.mu.Unlock()
-	if next != "follow-up step 1" {
-		t.Fatalf("expected first queued prompt, got %q", next)
+	if next == nil || next.text != "follow-up step 1" {
+		t.Fatalf("expected first queued prompt, got %+v", next)
 	}
 
 	// Steer cancels active run and prioritizes steering prompt even when turn ends with cancelled.
@@ -287,8 +287,8 @@ func TestAgentQueueAndSteerAutoDrainOnTurnDone(t *testing.T) {
 	as.mu.Lock()
 	next = cs.popNextQueuedOrSteerPromptLocked(true)
 	as.mu.Unlock()
-	if next != "urgent redirect" {
-		t.Fatalf("expected steer prompt to preempt queue on cancelled turn, got %q", next)
+	if next == nil || next.text != "urgent redirect" {
+		t.Fatalf("expected steer prompt to preempt queue on cancelled turn, got %+v", next)
 	}
 	if len(sent) == 0 || sent[0].Type != protocol.AgentMsgCancel {
 		t.Fatalf("expected steer to cancel running turn first, sent=%+v", sent)

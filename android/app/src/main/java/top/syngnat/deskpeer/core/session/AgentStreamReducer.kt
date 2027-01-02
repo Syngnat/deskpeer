@@ -84,13 +84,21 @@ data class AgentChatMessage(
     val additions: Int = 0,
     val deletions: Int = 0,
     val pendingApproval: AgentApprovalRequest? = null,
+    val approvals: List<AgentApprovalRequest> = emptyList(),
     val pendingQuestion: AgentQuestionRequest? = null,
+    val questions: List<AgentQuestionRequest> = emptyList(),
     val artifacts: List<AgentArtifact> = emptyList(),
     val escalateHint: AgentEscalateHint? = null,
     val activePhase: String = "",
     val startedAtMs: Long = 0L,
     val cancelled: Boolean = false,
-)
+) {
+    val effectiveApprovals: List<AgentApprovalRequest>
+        get() = if (approvals.isNotEmpty()) approvals else listOfNotNull(pendingApproval)
+
+    val effectiveQuestions: List<AgentQuestionRequest>
+        get() = if (questions.isNotEmpty()) questions else listOfNotNull(pendingQuestion)
+}
 
 data class AgentSessionSnapshot(
     val selectedAgentId: String = "",
@@ -104,6 +112,8 @@ data class AgentSessionSnapshot(
     val activeTaskId: String = "",
     val lastTaskSeq: Long = 0L,
     val approvalPolicy: String = Wire.AGENT_APPROVAL_POLICY_BALANCED,
+    val activeWorktreePath: String = "",
+    val activeWorktreeBranch: String = "",
 )
 
 data class AgentSessionState(
@@ -179,7 +189,10 @@ data class AgentSessionState(
     val manageError: String? = null,
     val queuedPrompts: List<String> = emptyList(),
     val pendingSteerPrompt: String = "",
+    val externalInProgress: Boolean = false,
     val useWorktree: Boolean = false,
+    val activeWorktreePath: String = "",
+    val activeWorktreeBranch: String = "",
     val gitStatus: AgentGitStatus? = null,
     val gitStatusLoading: Boolean = false,
     val gitActionBusy: Boolean = false,
@@ -231,6 +244,9 @@ data class AgentSessionState(
 
     val isRunning: Boolean
         get() = !activeRunId.isNullOrBlank()
+
+    val effectiveInspectionCwd: String
+        get() = activeWorktreePath.trim().ifEmpty { selectedCwd.trim() }
 }
 
 sealed interface AgentContentBlock {
@@ -258,14 +274,19 @@ object AgentStreamReducer {
 
     fun fromSnapshot(snapshot: AgentSessionSnapshot?): AgentSessionState {
         if (snapshot == null) return AgentSessionState()
+        val keepRunningTools = snapshot.activeTaskId.isNotBlank()
         val settledMessages = snapshot.messages.map { msg ->
             if (msg.streaming) {
                 msg.copy(
                     streaming = false,
                     activePhase = "",
                     statusText = "",
-                    tools = msg.tools.map { t ->
-                        if (t.status == AgentToolStatus.RUNNING) t.copy(status = AgentToolStatus.ERROR) else t
+                    tools = if (keepRunningTools) {
+                        msg.tools
+                    } else {
+                        msg.tools.map { t ->
+                            if (t.status == AgentToolStatus.RUNNING) t.copy(status = AgentToolStatus.ERROR) else t
+                        }
                     },
                 )
             } else {
@@ -285,6 +306,8 @@ object AgentStreamReducer {
             activeTaskId = snapshot.activeTaskId,
             lastTaskSeq = snapshot.lastTaskSeq,
             approvalPolicy = normalizeApprovalPolicy(snapshot.approvalPolicy),
+            activeWorktreePath = snapshot.activeWorktreePath,
+            activeWorktreeBranch = snapshot.activeWorktreeBranch,
         )
     }
 
@@ -300,6 +323,8 @@ object AgentStreamReducer {
         activeTaskId = state.activeTaskId,
         lastTaskSeq = state.lastTaskSeq,
         approvalPolicy = state.approvalPolicy,
+        activeWorktreePath = state.activeWorktreePath,
+        activeWorktreeBranch = state.activeWorktreeBranch,
     )
 
     fun reduce(
@@ -424,11 +449,14 @@ object AgentStreamReducer {
             startedAtMs = System.currentTimeMillis(),
         )
         return state.copy(
-            messages = state.messages + userMsg + assistantMsg,
+            messages = settleExternalLiveHistory(state.messages) + userMsg + assistantMsg,
             pendingAttachments = if (clearPendingAttachments) emptyList() else state.pendingAttachments,
             activeRunId = runId,
             activeTaskId = runId,
             lastTaskSeq = 0L,
+            externalInProgress = false,
+            activeWorktreePath = if (state.useWorktree) state.activeWorktreePath else "",
+            activeWorktreeBranch = if (state.useWorktree) state.activeWorktreeBranch else "",
             error = null,
             status = "",
         )
@@ -454,6 +482,11 @@ object AgentStreamReducer {
             selectedAgentId = target.id,
             selectedMode = nextMode,
             conversationId = if (changed) "" else base.conversationId,
+            activeTaskId = if (changed) "" else base.activeTaskId,
+            lastTaskSeq = if (changed) 0L else base.lastTaskSeq,
+            externalInProgress = if (changed) false else base.externalInProgress,
+            activeWorktreePath = if (changed) "" else base.activeWorktreePath,
+            activeWorktreeBranch = if (changed) "" else base.activeWorktreeBranch,
             queuedPrompts = if (changed) emptyList() else base.queuedPrompts,
             pendingSteerPrompt = if (changed) "" else base.pendingSteerPrompt,
             interactionMode = nextInteractionMode,
@@ -510,6 +543,11 @@ object AgentStreamReducer {
             selectedCwd = trimmed,
             browsingDir = trimmed,
             conversationId = if (changed) "" else base.conversationId,
+            activeTaskId = if (changed) "" else base.activeTaskId,
+            lastTaskSeq = if (changed) 0L else base.lastTaskSeq,
+            externalInProgress = if (changed) false else base.externalInProgress,
+            activeWorktreePath = if (changed) "" else base.activeWorktreePath,
+            activeWorktreeBranch = if (changed) "" else base.activeWorktreeBranch,
             pendingAttachments = if (changed) emptyList() else base.pendingAttachments,
             queuedPrompts = if (changed) emptyList() else base.queuedPrompts,
             pendingSteerPrompt = if (changed) "" else base.pendingSteerPrompt,
@@ -564,6 +602,11 @@ object AgentStreamReducer {
             queuedPrompts = emptyList(),
             pendingSteerPrompt = "",
             activeRunId = null,
+            activeTaskId = "",
+            lastTaskSeq = 0L,
+            externalInProgress = false,
+            activeWorktreePath = "",
+            activeWorktreeBranch = "",
             status = "",
             error = null,
         )
@@ -578,6 +621,11 @@ object AgentStreamReducer {
             queuedPrompts = emptyList(),
             pendingSteerPrompt = "",
             activeRunId = null,
+            activeTaskId = "",
+            lastTaskSeq = 0L,
+            externalInProgress = false,
+            activeWorktreePath = "",
+            activeWorktreeBranch = "",
             status = "",
             error = null,
             ptyOpening = false,
@@ -880,8 +928,20 @@ object AgentStreamReducer {
             return state
         }
         val nextTaskSeq = if (eventSeq > state.lastTaskSeq) eventSeq else state.lastTaskSeq
+        val isArenaEvent = (runId != null && runId.startsWith("arena-")) ||
+            (runId != null && state.arenaEntries.any { it.runId == runId || it.taskId == runId })
+        val nextWorktreePath = if (!isArenaEvent) {
+            message.worktreePath?.trim()?.takeIf { it.isNotEmpty() } ?: state.activeWorktreePath
+        } else {
+            state.activeWorktreePath
+        }
+        val nextWorktreeBranch = if (!isArenaEvent) {
+            message.branch?.trim()?.takeIf { it.isNotEmpty() } ?: state.activeWorktreeBranch
+        } else {
+            state.activeWorktreeBranch
+        }
 
-        return when (event.kind.trim().lowercase()) {
+        val reduced = when (event.kind.trim().lowercase()) {
             Wire.AGENT_EVENT_SESSION_INIT -> {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
                     msg.copy(
@@ -974,7 +1034,9 @@ object AgentStreamReducer {
             Wire.AGENT_EVENT_APPROVAL_REQUEST -> {
                 val req = event.approval
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
+                    val nextApprovals = if (req != null) upsertApprovalList(msg.approvals, req) else msg.approvals
                     msg.copy(
+                        approvals = nextApprovals,
                         pendingApproval = req ?: msg.pendingApproval,
                         statusText = req?.title?.ifBlank { event.status } ?: event.status,
                         streaming = true,
@@ -988,11 +1050,19 @@ object AgentStreamReducer {
                 )
             }
             Wire.AGENT_EVENT_APPROVAL_RESOLVED -> {
-                val resolvedId = event.approval?.id?.takeIf { it.isNotBlank() }
+                val req = event.approval
+                val resolvedId = req?.id?.takeIf { it.isNotBlank() }
                 val updated = state.messages.map { msg ->
-                    val curApproval = msg.pendingApproval
-                    if (curApproval != null && (resolvedId == null || curApproval.id == resolvedId)) {
-                        msg.copy(pendingApproval = null)
+                    val matchesPending = msg.pendingApproval != null && (resolvedId == null || msg.pendingApproval.id == resolvedId)
+                    val matchesList = resolvedId != null && msg.approvals.any { it.id == resolvedId }
+                    if (matchesPending || matchesList) {
+                        val resolvedObj = req?.copy(decision = req.decision.ifBlank { Wire.AGENT_APPROVAL_ALLOW_ONCE })
+                            ?: msg.pendingApproval?.copy(decision = Wire.AGENT_APPROVAL_ALLOW_ONCE)
+                        val nextApprovals = if (resolvedObj != null) upsertApprovalList(msg.approvals, resolvedObj) else msg.approvals
+                        msg.copy(
+                            approvals = nextApprovals,
+                            pendingApproval = nextApprovals.lastOrNull { it.decision.isBlank() },
+                        )
                     } else {
                         msg
                     }
@@ -1007,7 +1077,9 @@ object AgentStreamReducer {
             Wire.AGENT_EVENT_QUESTION_REQUEST -> {
                 val req = event.question
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
+                    val nextQuestions = if (req != null) upsertQuestionList(msg.questions, req) else msg.questions
                     msg.copy(
+                        questions = nextQuestions,
                         pendingQuestion = req ?: msg.pendingQuestion,
                         statusText = req?.title?.ifBlank { event.status } ?: event.status,
                         streaming = true,
@@ -1021,11 +1093,19 @@ object AgentStreamReducer {
                 )
             }
             Wire.AGENT_EVENT_QUESTION_RESOLVED -> {
-                val resolvedId = event.question?.id?.takeIf { it.isNotBlank() }
+                val req = event.question
+                val resolvedId = req?.id?.takeIf { it.isNotBlank() }
                 val updated = state.messages.map { msg ->
-                    val curQ = msg.pendingQuestion
-                    if (curQ != null && (resolvedId == null || curQ.id == resolvedId)) {
-                        msg.copy(pendingQuestion = null)
+                    val matchesPending = msg.pendingQuestion != null && (resolvedId == null || msg.pendingQuestion.id == resolvedId)
+                    val matchesList = resolvedId != null && msg.questions.any { it.id == resolvedId }
+                    if (matchesPending || matchesList) {
+                        val resolvedObj = req?.copy(status = req.status.ifBlank { Wire.AGENT_QUESTION_STATUS_SUBMITTED })
+                            ?: msg.pendingQuestion?.copy(status = Wire.AGENT_QUESTION_STATUS_SUBMITTED)
+                        val nextQuestions = if (resolvedObj != null) upsertQuestionList(msg.questions, resolvedObj) else msg.questions
+                        msg.copy(
+                            questions = nextQuestions,
+                            pendingQuestion = nextQuestions.lastOrNull { it.status.isBlank() },
+                        )
                     } else {
                         msg
                     }
@@ -1135,6 +1215,11 @@ object AgentStreamReducer {
             }
             else -> state.copy(conversationId = nextConvId, activeTaskId = nextTaskId, lastTaskSeq = nextTaskSeq)
         }
+        return if (reduced.activeWorktreePath != nextWorktreePath || reduced.activeWorktreeBranch != nextWorktreeBranch) {
+            reduced.copy(activeWorktreePath = nextWorktreePath, activeWorktreeBranch = nextWorktreeBranch)
+        } else {
+            reduced
+        }
     }
 
     private fun reduceHistoryMessages(
@@ -1158,14 +1243,22 @@ object AgentStreamReducer {
                 return state
             }
         }
+        val rawMessages = message.messages.orEmpty()
+        val convInProgress = message.inProgress == true
+        if (isRefresh && rawMessages.isEmpty() && state.messages.isNotEmpty()) {
+            val nextMsgs = if (!convInProgress) settleExternalLiveHistory(state.messages) else state.messages
+            return state.copy(
+                messages = nextMsgs,
+                externalInProgress = convInProgress && !state.isRunning,
+                error = null,
+            )
+        }
         val fallbackAgentId = message.agentId?.takeIf { it.isNotBlank() } ?: state.selectedAgentId
         val fallbackAgentName = state.agents.firstOrNull { it.id == fallbackAgentId }?.name?.ifBlank { fallbackAgentId }
             ?: fallbackAgentId
         val prevStartedById = state.messages.associate { it.id to it.startedAtMs }
-        val rawMessages = message.messages.orEmpty()
         val msgBaseOffset = maxOf(0, (message.totalMessages ?: rawMessages.size) - rawMessages.size)
         val lastAssistantIdx = rawMessages.indexOfLast { !it.role.trim().equals("user", ignoreCase = true) }
-        val convInProgress = message.inProgress == true
         val restored = rawMessages.mapIndexedNotNull { idx, hm ->
             val absNum = msgBaseOffset + idx + 1
             val role = if (hm.role.trim().equals("user", ignoreCase = true)) {
@@ -1176,6 +1269,7 @@ object AgentStreamReducer {
             val text = hm.text.trim()
             val thinking = hm.thinking.trim()
             val isStreaming = role == AgentMessageRole.ASSISTANT && (hm.inProgress || (convInProgress && idx == lastAssistantIdx))
+            val toolBaseOffset = maxOf(0, hm.totalTools - hm.tools.size)
             val tools = if (role == AgentMessageRole.ASSISTANT) {
                 hm.tools.mapIndexed { tIdx, t ->
                     val status = when (t.status.trim().lowercase()) {
@@ -1184,7 +1278,7 @@ object AgentStreamReducer {
                         else -> AgentToolStatus.DONE
                     }
                     AgentToolCard(
-                        id = "ht-$absNum-${tIdx + 1}",
+                        id = "ht-$absNum-${toolBaseOffset + tIdx + 1}",
                         name = t.name.trim().ifEmpty { "tool" },
                         summary = t.summary.trim(),
                         output = t.output.trim(),
@@ -1230,7 +1324,81 @@ object AgentStreamReducer {
                 startedAtMs = prevStartedById["hist-live"]?.takeIf { it > 0L } ?: System.currentTimeMillis(),
             )
         }
-        return state.copy(messages = restored, error = null)
+        val merged = if (isRefresh && msgBaseOffset > 0) {
+            val retainedPrefix = state.messages.mapNotNull { old ->
+                val k = parseHistMessageIndex(old.id) ?: return@mapNotNull null
+                if (k > msgBaseOffset) return@mapNotNull null
+                if (old.streaming || old.tools.any { it.status == AgentToolStatus.RUNNING }) {
+                    old.copy(
+                        streaming = false,
+                        activePhase = "",
+                        statusText = "",
+                        tools = old.tools.map { t ->
+                            if (t.status == AgentToolStatus.RUNNING) t.copy(status = AgentToolStatus.DONE) else t
+                        },
+                    )
+                } else {
+                    old
+                }
+            }
+            retainedPrefix + restored
+        } else {
+            restored
+        }
+        return state.copy(
+            messages = merged,
+            externalInProgress = convInProgress && !state.isRunning,
+            error = null,
+        )
+    }
+
+    internal fun settleExternalLiveHistory(messages: List<AgentChatMessage>): List<AgentChatMessage> =
+        messages.mapNotNull { msg ->
+            if (msg.id == "hist-live" && msg.text.isBlank() && msg.thinking.isBlank() && msg.tools.isEmpty()) {
+                return@mapNotNull null
+            }
+            if (msg.runId.isNullOrBlank() && (msg.streaming || msg.tools.any { it.status == AgentToolStatus.RUNNING })) {
+                msg.copy(
+                    streaming = false,
+                    activePhase = "",
+                    statusText = "",
+                    tools = msg.tools.map { t ->
+                        if (t.status == AgentToolStatus.RUNNING) t.copy(status = AgentToolStatus.DONE) else t
+                    },
+                )
+            } else {
+                msg
+            }
+        }
+
+    internal fun upsertApprovalList(
+        existing: List<AgentApprovalRequest>,
+        item: AgentApprovalRequest,
+    ): List<AgentApprovalRequest> {
+        val idx = if (item.id.isNotBlank()) existing.indexOfFirst { it.id == item.id } else -1
+        return if (idx >= 0) {
+            existing.toMutableList().apply { this[idx] = item }
+        } else {
+            existing + item
+        }
+    }
+
+    internal fun upsertQuestionList(
+        existing: List<AgentQuestionRequest>,
+        item: AgentQuestionRequest,
+    ): List<AgentQuestionRequest> {
+        val idx = if (item.id.isNotBlank()) existing.indexOfFirst { it.id == item.id } else -1
+        return if (idx >= 0) {
+            existing.toMutableList().apply { this[idx] = item }
+        } else {
+            existing + item
+        }
+    }
+
+    private fun parseHistMessageIndex(id: String): Int? {
+        if (!id.startsWith("hist-")) return null
+        val num = id.removePrefix("hist-").toIntOrNull() ?: return null
+        return num.takeIf { it > 0 }
     }
 
     private fun reduceError(
@@ -1712,11 +1880,14 @@ private fun trimTrailingSep(path: String): String {
     return stripped
 }
 
-private fun isPathWithinRoot(candidate: String, root: String): Boolean {
-    val ignoreCase = isWindowsPath(root) || isWindowsPath(candidate)
-    if (pathsEqual(candidate, root)) return true
-    val normalizedCand = candidate.replace('\\', '/')
-    val normalizedRoot = root.replace('\\', '/')
+internal fun isPathWithinRoot(candidate: String, root: String): Boolean {
+    val cleanCand = trimTrailingSep(candidate.trim())
+    val cleanRoot = trimTrailingSep(root.trim())
+    if (cleanCand.isEmpty() || cleanRoot.isEmpty()) return false
+    val ignoreCase = isWindowsPath(cleanRoot) || isWindowsPath(cleanCand)
+    if (pathsEqual(cleanCand, cleanRoot)) return true
+    val normalizedCand = cleanCand.replace('\\', '/')
+    val normalizedRoot = cleanRoot.replace('\\', '/')
     if (normalizedRoot == "/") {
         return normalizedCand.startsWith("/")
     }

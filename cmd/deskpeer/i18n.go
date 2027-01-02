@@ -2894,6 +2894,21 @@ var zhHansMessages = map[string]string{
 	"Removed AI guardrail rule: %s":                                                                                            "已移除 AI 安全围栏规则：%s",
 	"Restored default AI app guardrails.":                                                                                      "已恢复默认 AI 应用安全围栏规则。",
 	"Cleared AI audit timeline.":                                                                                               "已清空 AI 操作审计时间线。",
+	"Retry or remove failed attachments before sending.":                                                                       "发送前请先重试或移除上传失败的附件。",
+	"Retry attachment":                                                                                                         "重试附件",
+	"Unstage":                                                                                                                  "取消暂存",
+	"Pin":                                                                                                                      "置顶",
+	"Unpin session":                                                                                                            "取消置顶会话",
+	"Workspace scope":                                                                                                          "工作区范围",
+	"files":                                                                                                                    "个文件",
+	"External CLI is running — Send queues until current turn finishes":                                                        "外部 CLI 正在运行 — 点击发送将排队等待当前回合完成",
+	"Send Now":                                                                                                                 "立即发送",
+	"Context error":                                                                                                            "工作区上下文错误",
+	"Suggestion: %s":                                                                                                           "建议：%s",
+	"Show all %d lines":                                                                                                        "展开全部 %d 行",
+	"Show fewer lines":                                                                                                         "收起超出部分",
+	"Click again to confirm":                                                                                                   "再次点击确认",
+	"↑↓ navigate · Tab/Enter select · Esc dismiss":                                                                             "↑↓ 选择 · Tab/Enter 确认 · Esc 关闭",
 }
 
 var (

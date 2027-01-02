@@ -60,12 +60,15 @@ internal object AgentCockpitReducer {
             val nextActiveTaskId = message.taskId?.takeIf { it.isNotBlank() }
                 ?: task?.taskId?.takeIf { it.isNotBlank() }
                 ?: state.activeTaskId
+            val switchedTask = state.activeTaskId.isNotBlank() && nextActiveTaskId != state.activeTaskId
             val nextSeq = maxOf(state.lastTaskSeq, message.lastSeq ?: 0L, task?.lastSeq ?: 0L)
-            val nextActiveRunId = if (task != null && (task.status == Wire.AGENT_TASK_STATUS_RUNNING ||
+            val isTaskActive = task != null && (
+                task.status == Wire.AGENT_TASK_STATUS_RUNNING ||
                     task.status == Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL ||
-                    task.status == Wire.AGENT_TASK_STATUS_AWAITING_INPUT)
-            ) {
-                task.runId.ifBlank { task.taskId }
+                    task.status == Wire.AGENT_TASK_STATUS_AWAITING_INPUT
+                )
+            val nextActiveRunId = if (isTaskActive) {
+                task!!.runId.ifBlank { task.taskId }
             } else if (task != null) {
                 if (state.activeRunId == task.runId || state.activeRunId == task.taskId) null else state.activeRunId
             } else {
@@ -73,31 +76,72 @@ internal object AgentCockpitReducer {
             }
             val nextDiscarded = state.discardedRunIds
                 .minus(listOfNotNull(task?.runId?.takeIf { it.isNotBlank() }, task?.taskId?.takeIf { it.isNotBlank() }, nextActiveTaskId.takeIf { it.isNotBlank() }).toSet())
-            val hydratedMessages = if (task?.pendingApproval != null || task?.pendingQuestion != null) {
+            val baseMessages = if (isTaskActive || switchedTask) {
+                AgentStreamReducer.settleExternalLiveHistory(state.messages)
+            } else {
+                state.messages
+            }
+            val hydratedMessages = if (task != null && isTaskActive) {
                 val targetRun = task.runId.ifBlank { task.taskId }
-                val idx = state.messages.indexOfLast { it.role == AgentMessageRole.ASSISTANT && (it.runId == targetRun || targetRun.isBlank()) }
+                val idx = baseMessages.indexOfLast { it.role == AgentMessageRole.ASSISTANT && (it.runId == targetRun || targetRun.isBlank()) }
                 if (idx >= 0) {
-                    state.messages.toMutableList().apply {
-                        this[idx] = this[idx].copy(
-                            pendingApproval = task.pendingApproval ?: this[idx].pendingApproval,
-                            pendingQuestion = task.pendingQuestion ?: this[idx].pendingQuestion,
+                    baseMessages.toMutableList().apply {
+                        val curMsg = this[idx]
+                        val nextApprovals = task.pendingApproval?.let { AgentStreamReducer.upsertApprovalList(curMsg.approvals, it) } ?: curMsg.approvals
+                        val nextQuestions = task.pendingQuestion?.let { AgentStreamReducer.upsertQuestionList(curMsg.questions, it) } ?: curMsg.questions
+                        this[idx] = curMsg.copy(
+                            approvals = nextApprovals,
+                            pendingApproval = task.pendingApproval ?: curMsg.pendingApproval,
+                            questions = nextQuestions,
+                            pendingQuestion = task.pendingQuestion ?: curMsg.pendingQuestion,
+                            cancelled = false,
                             streaming = true,
                         )
                     }
-                } else {
-                    state.messages + AgentChatMessage(
+                } else if (task.pendingApproval != null || task.pendingQuestion != null) {
+                    baseMessages + AgentChatMessage(
                         id = "assistant-$targetRun",
                         role = AgentMessageRole.ASSISTANT,
                         runId = targetRun,
                         agentId = task.agentId,
                         agentName = task.agentName.ifBlank { task.agentId },
+                        approvals = listOfNotNull(task.pendingApproval),
                         pendingApproval = task.pendingApproval,
+                        questions = listOfNotNull(task.pendingQuestion),
                         pendingQuestion = task.pendingQuestion,
                         streaming = true,
                     )
+                } else {
+                    baseMessages
+                }
+            } else if (task != null) {
+                val targetRun = task.runId.ifBlank { task.taskId }
+                val idx = baseMessages.indexOfLast { it.role == AgentMessageRole.ASSISTANT && it.runId == targetRun }
+                if (idx >= 0) {
+                    val isDone = task.status == Wire.AGENT_TASK_STATUS_DONE
+                    val isCancelled = task.status == Wire.AGENT_TASK_STATUS_CANCELLED
+                    baseMessages.toMutableList().apply {
+                        val curMsg = this[idx]
+                        this[idx] = curMsg.copy(
+                            streaming = false,
+                            activePhase = "",
+                            statusText = "",
+                            cancelled = if (isDone) false else (isCancelled || curMsg.cancelled),
+                            error = if (!isDone && !isCancelled && task.error.isNotBlank() && curMsg.error.isNullOrBlank()) task.error else curMsg.error,
+                            tools = curMsg.tools.map { t ->
+                                if (t.status == AgentToolStatus.RUNNING) {
+                                    t.copy(status = if (isDone) AgentToolStatus.DONE else AgentToolStatus.ERROR)
+                                } else {
+                                    t
+                                }
+                            },
+                        )
+                    }
+                } else {
+                    baseMessages
                 }
             } else {
-                state.messages
+                baseMessages
             }
             state.copy(
                 tasks = nextTasks,
@@ -106,9 +150,12 @@ internal object AgentCockpitReducer {
                 discardedRunIds = nextDiscarded,
                 messages = hydratedMessages,
                 lastTaskSeq = nextSeq,
+                externalInProgress = if (isTaskActive || switchedTask) false else state.externalInProgress,
                 selectedAgentId = task?.agentId?.takeIf { it.isNotBlank() } ?: state.selectedAgentId,
                 selectedCwd = task?.cwd?.takeIf { it.isNotBlank() } ?: state.selectedCwd,
                 conversationId = task?.conversationId?.takeIf { it.isNotBlank() } ?: state.conversationId,
+                activeWorktreePath = if (switchedTask) "" else state.activeWorktreePath,
+                activeWorktreeBranch = if (switchedTask) "" else state.activeWorktreeBranch,
             )
         }
         Wire.AGENT_MSG_HANDOFF_RESULT -> {
@@ -134,6 +181,8 @@ internal object AgentCockpitReducer {
                 tasks = nextTasks,
                 handoffLoading = false,
                 lastTaskSeq = 0L,
+                activeWorktreePath = message.worktreePath?.trim().orEmpty(),
+                activeWorktreeBranch = message.branch?.trim().orEmpty(),
             )
             val promptText = message.prompt?.takeIf { it.isNotBlank() } ?: task?.title.orEmpty()
             AgentStreamReducer.onPromptSubmitted(
@@ -218,8 +267,16 @@ internal object AgentCockpitReducer {
             } else {
                 null
             }
+            val nextWorktrees = message.worktrees ?: state.worktrees
+            val shouldClearActiveWt = err == null && state.activeWorktreePath.isNotBlank() && (
+                (!message.worktreePath.isNullOrBlank() && pathsEqual(message.worktreePath, state.activeWorktreePath)) ||
+                    (message.worktrees != null && message.worktrees.none { pathsEqual(it.path, state.activeWorktreePath) })
+                )
             state.copy(
                 worktreeActionBusy = false,
+                worktrees = nextWorktrees,
+                activeWorktreePath = if (shouldClearActiveWt) "" else state.activeWorktreePath,
+                activeWorktreeBranch = if (shouldClearActiveWt) "" else state.activeWorktreeBranch,
                 gitActionNotice = if (err == null) message.message.orEmpty() else state.gitActionNotice,
                 error = err ?: state.error,
             )

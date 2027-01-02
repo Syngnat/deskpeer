@@ -19,7 +19,7 @@ func (s *liveSession) taskVisibleToSession(t *managedAgentTask) bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !s.isExternalGuest() {
+	if s.isOwnerSession() {
 		return true
 	}
 	return t.externalGuest && t.ownerSessionID == s.id
@@ -39,7 +39,7 @@ func (s *liveSession) handleAgentTaskList(msg protocol.AgentMessage) {
 		return
 	}
 	mgr := s.agent.ensureAgentTaskManager()
-	tasks := mgr.ListForSession(s.id, s.isExternalGuest())
+	tasks := mgr.ListForSession(s.id, !s.isOwnerSession())
 	s.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgTaskListResult,
 		RequestID: msg.RequestID,
@@ -58,30 +58,7 @@ func (s *liveSession) handleAgentTaskSubscribe(msg protocol.AgentMessage) {
 		s.sendAgentError(msg.RequestID, "", "", "task_not_found", errAgentTaskNotFound.Error())
 		return
 	}
-	sum, replay, truncated := t.AttachSubscriber(s.id, msg.SinceSeq, true, s.makeTaskSender())
-	s.sendAgentMsg(protocol.AgentMessage{
-		Type:      protocol.AgentMsgTaskSubscribed,
-		RequestID: msg.RequestID,
-		TaskID:    sum.TaskID,
-		Task:      &sum,
-		LastSeq:   sum.LastSeq,
-		Truncated: truncated,
-	})
-	for _, ev := range replay {
-		if s.isAgentClosed() {
-			return
-		}
-		evCopy := ev.event
-		s.sendAgentMsg(protocol.AgentMessage{
-			Type:    protocol.AgentMsgEvent,
-			TaskID:  sum.TaskID,
-			RunID:   ev.runID,
-			AgentID: ev.agent,
-			Seq:     ev.seq,
-			Replay:  true,
-			Event:   &evCopy,
-		})
-	}
+	t.SubscribeAndReplay(s.id, msg.RequestID, msg.SinceSeq, true, s.isAgentClosed, s.makeTaskSender())
 }
 
 func (s *liveSession) handleAgentTaskCancel(msg protocol.AgentMessage) {
@@ -89,7 +66,7 @@ func (s *liveSession) handleAgentTaskCancel(msg protocol.AgentMessage) {
 		return
 	}
 	mgr := s.agent.ensureAgentTaskManager()
-	sum, err := mgr.CancelTask(msg.TaskID, s.id, s.isExternalGuest())
+	sum, err := mgr.CancelTask(msg.TaskID, s.id, !s.isOwnerSession())
 	if err != nil {
 		s.sendAgentError(msg.RequestID, msg.TaskID, "", "task_not_found", err.Error())
 		return
@@ -102,11 +79,12 @@ func (s *liveSession) handleAgentTaskDelete(msg protocol.AgentMessage) {
 		return
 	}
 	mgr := s.agent.ensureAgentTaskManager()
-	if err := mgr.DeleteTask(msg.TaskID, s.id, s.isExternalGuest()); err != nil {
+	nonOwner := !s.isOwnerSession()
+	if err := mgr.DeleteTask(msg.TaskID, s.id, nonOwner); err != nil {
 		s.sendAgentError(msg.RequestID, msg.TaskID, "", "task_not_found", err.Error())
 		return
 	}
-	tasks := mgr.ListForSession(s.id, s.isExternalGuest())
+	tasks := mgr.ListForSession(s.id, nonOwner)
 	s.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgTaskListResult,
 		RequestID: msg.RequestID,
@@ -125,6 +103,14 @@ func (s *liveSession) handleAgentHandoff(msg protocol.AgentMessage) {
 		s.sendAgentError(msg.RequestID, "", msg.AgentID, agentCLIErrorCode(err), err.Error())
 		return
 	}
+	sanitizedMode, sanitizedPolicy, modeErr := s.sanitizeAgentModeAndPolicy(msg.Mode, msg.ApprovalPolicy, &targetAgent)
+	if modeErr != nil {
+		s.sendAgentError(msg.RequestID, "", targetAgent.ID, agentCLIErrorCode(modeErr), modeErr.Error())
+		return
+	}
+	msg.Mode = sanitizedMode
+	msg.ApprovalPolicy = sanitizedPolicy
+	s.stopAgentHistoryWatch()
 	mgr := s.agent.ensureAgentTaskManager()
 	var srcAgentID, srcTitle, srcSummary, srcErr string
 	if strings.TrimSpace(msg.SourceTaskID) != "" {
@@ -141,7 +127,7 @@ func (s *liveSession) handleAgentHandoff(msg protocol.AgentMessage) {
 		srcAgentID = strings.TrimSpace(msg.SourceAgentID)
 	}
 	diffCtx, diffCancel := context.WithTimeout(s.sessionContext(), 8*time.Second)
-	diff, _ := agentcli.GitDiff(diffCtx, realCwd, "")
+	diff, _ := agentcli.GitDiffInRoots(diffCtx, realCwd, "", policy.AllowedRoots)
 	diffCancel()
 
 	handoffPrompt := agentcli.BuildHandoffPrompt(srcAgentID, srcTitle, srcSummary, msg.Prompt, diff, srcErr)
@@ -149,10 +135,14 @@ func (s *liveSession) handleAgentHandoff(msg protocol.AgentMessage) {
 	if newTaskID == "" {
 		newTaskID = protocol.NewID()
 	}
+	runID := strings.TrimSpace(msg.RunID)
+	if runID == "" {
+		runID = newTaskID
+	}
 	runMsg := protocol.AgentMessage{
 		Type:           protocol.AgentMsgRun,
 		RequestID:      msg.RequestID,
-		RunID:          newTaskID,
+		RunID:          runID,
 		TaskID:         newTaskID,
 		AgentID:        targetAgent.ID,
 		Cwd:            realCwd,
@@ -165,6 +155,7 @@ func (s *liveSession) handleAgentHandoff(msg protocol.AgentMessage) {
 	task, taskCtx, err := mgr.CreateTask(
 		s.agent.backgroundContext(),
 		newTaskID,
+		runID,
 		targetAgent.ID,
 		targetAgent.Name,
 		realCwd,
@@ -173,11 +164,14 @@ func (s *liveSession) handleAgentHandoff(msg protocol.AgentMessage) {
 		msg.Mode,
 		msg.ApprovalPolicy,
 		s.id,
-		s.isExternalGuest(),
+		!s.isOwnerSession(),
 	)
 	if err != nil {
 		code := "task_limit"
-		s.sendAgentError(msg.RequestID, newTaskID, targetAgent.ID, code, err.Error())
+		if errors.Is(err, errAgentConversationBusy) || errors.Is(err, errAgentTaskIDBusy) {
+			code = "run_already_active"
+		}
+		s.sendAgentError(msg.RequestID, runID, targetAgent.ID, code, err.Error())
 		return
 	}
 	sum, _, _ := task.AttachSubscriber(s.id, 0, true, s.makeTaskSender())
@@ -185,13 +179,17 @@ func (s *liveSession) handleAgentHandoff(msg protocol.AgentMessage) {
 		Type:      protocol.AgentMsgHandoffResult,
 		RequestID: msg.RequestID,
 		TaskID:    newTaskID,
-		RunID:     newTaskID,
+		RunID:     runID,
 		AgentID:   targetAgent.ID,
 		Cwd:       realCwd,
 		Prompt:    handoffPrompt,
 		Task:      &sum,
 	})
-	go s.executeManagedTaskRun(task, taskCtx, mgr, runMsg, policy, targetAgent, realCwd, nil)
+	if !s.spawnAgentWorker(func() {
+		s.executeManagedTaskRun(task, taskCtx, mgr, runMsg, policy, targetAgent, realCwd, nil)
+	}) {
+		_, _ = mgr.CancelTask(newTaskID, s.id, !s.isOwnerSession())
+	}
 }
 
 func (s *liveSession) handleAgentCrossReview(msg protocol.AgentMessage) {
@@ -218,7 +216,7 @@ func (s *liveSession) handleAgentCrossReview(msg protocol.AgentMessage) {
 	}
 
 	diffCtx, diffCancel := context.WithTimeout(s.sessionContext(), 10*time.Second)
-	diff, diffErr := agentcli.GitDiff(diffCtx, realCwd, "")
+	diff, diffErr := agentcli.GitDiffInRoots(diffCtx, realCwd, "", policy.AllowedRoots)
 	diffCancel()
 	if diffErr != nil && !errors.Is(diffErr, agentcli.ErrNotGitRepo) {
 		s.sendAgentError(msg.RequestID, "", reviewer.ID, agentCLIErrorCode(diffErr), diffErr.Error())
@@ -227,23 +225,58 @@ func (s *liveSession) handleAgentCrossReview(msg protocol.AgentMessage) {
 
 	reviewPrompt := agentcli.BuildCrossReviewPrompt(diff, msg.Prompt)
 	reviewMode := agentcli.CrossReviewReadOnlyMode(reviewer.Kind)
+	reviewRunID := "review-" + protocol.NewID()[:12]
 
 	reviewCtx, reviewCancel := context.WithTimeout(s.sessionContext(), 3*time.Minute)
 	defer reviewCancel()
 	runner := agentcli.NewRunner()
 	defer runner.Close()
 
+	var reviewRevoked atomic.Bool
+	stopPolicyWatch := make(chan struct{})
+	policyWatchDone := make(chan struct{})
+	go func() {
+		defer close(policyWatchDone)
+		interval := agentPolicyWatchInterval
+		if interval <= 0 {
+			interval = 2 * time.Second
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopPolicyWatch:
+				return
+			case <-reviewCtx.Done():
+				return
+			case <-s.done:
+				return
+			case <-ticker.C:
+				if !s.checkManagedWorkloadPolicyCtx(reviewCtx, reviewCancel, msg.RequestID, "", reviewer.ID, realCwd, &reviewRevoked, false) {
+					return
+				}
+			}
+		}
+	}()
+
 	var textBuf strings.Builder
 	var textMu sync.Mutex
 	start := time.Now()
 	_, runErr := runner.RunStream(reviewCtx, agentcli.StreamRunRequest{
-		RunID:        "review-" + protocol.NewID()[:12],
+		RunID:        reviewRunID,
 		Agent:        reviewer,
 		Cwd:          realCwd,
 		AllowedRoots: policy.AllowedRoots,
+		HomeDir:      s.agent.agentNativeHome,
 		Prompt:       reviewPrompt,
 		Mode:         reviewMode,
 		OnEvent: func(ev protocol.AgentStreamEvent) {
+			if reviewRevoked.Load() {
+				return
+			}
+			if !s.checkManagedWorkloadPolicyCtx(reviewCtx, reviewCancel, msg.RequestID, "", reviewer.ID, realCwd, &reviewRevoked, true) {
+				return
+			}
 			if ev.Kind == protocol.AgentEventTextDelta && ev.Text != "" {
 				textMu.Lock()
 				textBuf.WriteString(ev.Text)
@@ -251,6 +284,11 @@ func (s *liveSession) handleAgentCrossReview(msg protocol.AgentMessage) {
 			}
 		},
 	})
+	close(stopPolicyWatch)
+	<-policyWatchDone
+	if reviewRevoked.Load() {
+		return
+	}
 	if runErr != nil {
 		s.sendAgentError(msg.RequestID, "", reviewer.ID, agentCLIErrorCode(runErr), runErr.Error())
 		return
@@ -332,6 +370,35 @@ func (s *liveSession) executeManagedTaskRun(
 	var runRevoked atomic.Bool
 	var turnDoneMu sync.Mutex
 	var pendingTurnDone *protocol.AgentStreamEvent
+	cancelManagedTask := func() {
+		_, _ = mgr.CancelTask(task.summary.TaskID, task.ownerSessionID, task.externalGuest)
+	}
+
+	stopPolicyWatch := make(chan struct{})
+	policyWatchDone := make(chan struct{})
+	go func() {
+		defer close(policyWatchDone)
+		interval := agentPolicyWatchInterval
+		if interval <= 0 {
+			interval = 2 * time.Second
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopPolicyWatch:
+				return
+			case <-taskCtx.Done():
+				return
+			case <-s.agent.backgroundContext().Done():
+				return
+			case <-ticker.C:
+				if !s.checkManagedWorkloadPolicyCtx(taskCtx, cancelManagedTask, msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, false) {
+					return
+				}
+			}
+		}
+	}()
 
 	effectiveMode := strings.TrimSpace(msg.Mode)
 	if effectiveMode == "" {
@@ -370,18 +437,24 @@ func (s *liveSession) executeManagedTaskRun(
 			if runRevoked.Load() {
 				return
 			}
-			if s.isExternalGuest() && ev.Kind == protocol.AgentEventSessionInit && ev.ConversationID != "" {
+			if !s.checkManagedWorkloadPolicyCtx(taskCtx, cancelManagedTask, msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, true) {
+				return
+			}
+			if !s.isOwnerSession() && ev.Kind == protocol.AgentEventSessionInit && ev.ConversationID != "" {
 				s.recordGuestConvID(ev.ConversationID)
 			}
 			task.EmitEvent(mgr, ev)
 		},
 	})
+	close(stopPolicyWatch)
+	<-policyWatchDone
 
 	if err != nil {
 		status := protocol.AgentTaskStatusError
-		if errors.Is(err, context.Canceled) {
+		if runRevoked.Load() || errors.Is(err, context.Canceled) {
 			status = protocol.AgentTaskStatusCancelled
 		}
+		task.SetTurnMetrics(msg.ConversationID, cpID, 0)
 		task.UpdateStatus(mgr, status, err.Error(), nil)
 		task.EmitEvent(mgr, protocol.AgentStreamEvent{
 			Kind:         protocol.AgentEventTurnDone,
@@ -392,7 +465,7 @@ func (s *liveSession) executeManagedTaskRun(
 		return
 	}
 
-	if res.ConversationID != "" && (res.ConfirmedConversationID || (!res.Cancelled && res.ExitCode == 0)) && !s.isExternalGuest() {
+	if res.ConversationID != "" && (res.ConfirmedConversationID || (!res.Cancelled && res.ExitCode == 0)) && s.isOwnerSession() {
 		historyTitle := ""
 		reqConvID := strings.TrimSpace(msg.ConversationID)
 		if reqConvID == "" || res.ConversationID != reqConvID {
@@ -408,7 +481,7 @@ func (s *liveSession) executeManagedTaskRun(
 	}
 
 	diffCtx, diffCancel := context.WithTimeout(context.Background(), 6*time.Second)
-	diff, _ := agentcli.GitDiff(diffCtx, realCwd, "")
+	diff, _ := agentcli.GitDiffInRoots(diffCtx, realCwd, "", policy.AllowedRoots)
 	diffCancel()
 
 	turnDoneMu.Lock()
@@ -420,18 +493,24 @@ func (s *liveSession) executeManagedTaskRun(
 			Status: "completed",
 		}
 	}
+	if runRevoked.Load() || res.Cancelled {
+		finalTurnDone.Status = "cancelled"
+	}
 	finalTurnDone.CheckpointID = cpID
 	finalTurnDone.ChangedFiles = diff.TotalFiles
 	finalTurnDone.Additions = diff.TotalAdditions
 	finalTurnDone.Deletions = diff.TotalDeletions
 	finalTurnDone.Artifacts = collectTurnOutputArtifacts(mgr, realCwd, cpObj, diff, task.ownerSessionID, task.externalGuest)
-	task.EmitEvent(mgr, *finalTurnDone)
-	if res.Cancelled {
-		finalTurnDone.Status = "cancelled"
-		task.UpdateStatus(mgr, protocol.AgentTaskStatusCancelled, "", nil)
+
+	termStatus := protocol.AgentTaskStatusDone
+	termErr := ""
+	if runRevoked.Load() || res.Cancelled || finalTurnDone.Status == "cancelled" {
+		termStatus = protocol.AgentTaskStatusCancelled
 	} else if res.ExitCode != 0 {
-		task.UpdateStatus(mgr, protocol.AgentTaskStatusError, finalTurnDone.Error, nil)
-	} else {
-		task.UpdateStatus(mgr, protocol.AgentTaskStatusDone, "", nil)
+		termStatus = protocol.AgentTaskStatusError
+		termErr = finalTurnDone.Error
 	}
+	task.SetTurnMetrics(res.ConversationID, cpID, diff.TotalFiles)
+	task.UpdateStatus(mgr, termStatus, termErr, nil)
+	task.EmitEvent(mgr, *finalTurnDone)
 }

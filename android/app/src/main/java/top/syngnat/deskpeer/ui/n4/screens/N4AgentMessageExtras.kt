@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,6 +24,11 @@ import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,6 +38,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentEscalateHint
 import top.syngnat.deskpeer.core.model.Wire
@@ -75,6 +83,7 @@ internal fun N4AgentFileRefStrip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun N4AgentCheckpointRow(
     checkpointId: String,
@@ -88,10 +97,17 @@ internal fun N4AgentCheckpointRow(
     if (checkpointId.isBlank() && changedFiles <= 0) return
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
-    Row(
+    var armedUndo by remember(checkpointId) { mutableStateOf(false) }
+    LaunchedEffect(armedUndo) {
+        if (armedUndo) {
+            delay(3_000L)
+            armedUndo = false
+        }
+    }
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (changedFiles > 0) {
             Text(
@@ -125,20 +141,33 @@ internal fun N4AgentCheckpointRow(
                     fontFamily = FontFamily.Monospace,
                 )
             }
+            val undoColor = if (armedUndo) n4.stageDanger else n4.warning
+            val undoLabelRes = when {
+                rollingBack -> R.string.agent_checkpoint_undoing
+                armedUndo -> R.string.agent_confirm_tap_again
+                else -> R.string.agent_checkpoint_undo
+            }
             Row(
                 modifier = Modifier
                     .clip(shape)
-                    .background(n4.warning.copy(alpha = 0.14f), shape)
-                    .border(1.dp, n4.warning.copy(alpha = 0.45f), shape)
-                    .clickable(enabled = !rollingBack, role = Role.Button, onClick = onUndoTurn)
+                    .background(undoColor.copy(alpha = 0.16f), shape)
+                    .border(1.dp, undoColor.copy(alpha = 0.48f), shape)
+                    .clickable(enabled = !rollingBack, role = Role.Button) {
+                        if (armedUndo) {
+                            armedUndo = false
+                            onUndoTurn()
+                        } else {
+                            armedUndo = true
+                        }
+                    }
                     .padding(horizontal = 7.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(Icons.Outlined.Undo, contentDescription = null, tint = n4.warning, modifier = Modifier.size(12.dp))
+                Icon(Icons.Outlined.Undo, contentDescription = null, tint = undoColor, modifier = Modifier.size(12.dp))
                 Text(
-                    text = stringResource(if (rollingBack) R.string.agent_checkpoint_undoing else R.string.agent_checkpoint_undo),
-                    color = n4.warning,
+                    text = stringResource(undoLabelRes),
+                    color = undoColor,
                     fontSize = N4TokensGen.TextXs,
                     fontWeight = FontWeight.SemiBold,
                 )

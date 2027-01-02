@@ -25,11 +25,12 @@ func renderAgentComposerCockpitTools(
 		peekLbl = act.Translate("Capturing…")
 	}
 	disabled := ck.SnapshotLoading || !ag.Ready
+	c.Key("agent-peek-btn")
 	btn := kit.IconKeycap(c, tok, icons.Camera, peekLbl, 26, true, false, reduceMotion, func() {
 		if !disabled {
 			cAct.CaptureSnapshot()
 		}
-	}).Key("agent-peek-btn").Tooltip(peekLbl)
+	}).Tooltip(peekLbl)
 	if disabled {
 		btn.Disabled(true).Opacity(0.45)
 	}
@@ -49,14 +50,15 @@ func renderAgentSlashMenu(
 	kit.Groove(c, tok, 8, 10, 4, styles.RadiusSM, func() {
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
 			ui.Text(c, act.Translate("Commands")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextMuted).Grow(1)
-			ui.Text(c, act.Translate("Tab to complete · Esc to dismiss")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
+			ui.Text(c, act.Translate("↑↓ navigate · Tab/Enter select · Esc dismiss")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
 		})
 		ui.Scroll(c).WidthPercent(100).MaxHeight(200).KeepScrollbars(true).ScrollbarStyle(styles.ScrollbarStyle(tok, false)).Children(func() {
 			ui.Column(c).WidthPercent(100).Gap(3).Children(func() {
-				for _, item := range ck.SlashCommands {
+				for idx, item := range ck.SlashCommands {
 					cmd := item
+					selected := idx == ck.ActiveMenuIndex
 					ui.Box(c).Key("slash-" + cmd.Command).WidthPercent(100).Children(func() {
-						kit.ListRow(c, tok, cmd.Command, false, func() {
+						kit.ListRow(c, tok, cmd.Command, selected, func() {
 							cAct.SelectSlashCommand(cmd.Command)
 						}, func() {
 							ui.Text(c, cmd.Command).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary)
@@ -99,10 +101,11 @@ func renderAgentAtMenu(
 		}
 		ui.Scroll(c).WidthPercent(100).MaxHeight(150).KeepScrollbars(true).ScrollbarStyle(styles.ScrollbarStyle(tok, false)).Children(func() {
 			ui.Column(c).WidthPercent(100).Gap(3).Children(func() {
-				for _, m := range ck.AtMatches {
+				for idx, m := range ck.AtMatches {
 					match := m
+					selected := idx == ck.ActiveMenuIndex
 					ui.Box(c).Key("at-" + match.Path).WidthPercent(100).Children(func() {
-						kit.ListRow(c, tok, match.Path, false, func() {
+						kit.ListRow(c, tok, match.Path, selected, func() {
 							cAct.SelectAtFile(match.Path)
 						}, func() {
 							ui.Icon(c, icons.SVG(icons.FileCode)).Size(13, 13).TextColor(tok.ColorTextSecondary)

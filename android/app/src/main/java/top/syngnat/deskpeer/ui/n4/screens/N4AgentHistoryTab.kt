@@ -24,9 +24,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -85,6 +87,13 @@ internal fun N4HistoryListTab(
     var scopeIdx by rememberSaveable(selectedAgentId) { mutableIntStateOf(0) }
     var originFilter by rememberSaveable(selectedAgentId) { mutableStateOf("") }
     var archiveFilter by rememberSaveable(selectedAgentId) { mutableStateOf("active") }
+    var armedDeleteKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(armedDeleteKey) {
+        if (armedDeleteKey != null) {
+            kotlinx.coroutines.delay(3_000L)
+            armedDeleteKey = null
+        }
+    }
 
     val agentItems = history.filter { item ->
         selectedAgentId.isBlank() || item.agentId.equals(selectedAgentId, ignoreCase = true)
@@ -347,13 +356,29 @@ internal fun N4HistoryListTab(
                             modifier = Modifier.size(16.dp),
                         )
                     }
-                    IconButton(onClick = { onDeleteSession(item) }, modifier = Modifier.size(28.dp)) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = stringResource(R.string.agent_session_delete),
-                            tint = n4.danger,
-                            modifier = Modifier.size(16.dp),
+                    val delKey = "${item.agentId}:${item.conversationId}"
+                    if (armedDeleteKey == delKey) {
+                        val pillShape = RoundedCornerShape(N4TokensGen.RadiusXs)
+                        Text(
+                            text = stringResource(R.string.agent_confirm_delete_short),
+                            color = n4.danger,
+                            fontSize = N4TokensGen.TextXs,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(pillShape)
+                                .background(n4.dangerSoft, pillShape)
+                                .clickable { armedDeleteKey = null; onDeleteSession(item) }
+                                .padding(horizontal = 7.dp, vertical = 4.dp),
                         )
+                    } else {
+                        IconButton(onClick = { armedDeleteKey = delKey }, modifier = Modifier.size(28.dp)) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = stringResource(R.string.agent_session_delete),
+                                tint = n4.danger,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }

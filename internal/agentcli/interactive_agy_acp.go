@@ -144,13 +144,14 @@ func (r *Runner) runAgyACPStream(ctx context.Context, req StreamRunRequest, real
 		}
 	}()
 
+	mp.SetStdoutDone(stdoutDone)
 	stdout := mp.proc.Stdout()
 	go func() {
 		defer close(stdoutDone)
 		if stdout == nil {
 			return
 		}
-		defer stdout.Close()
+		defer mp.CloseStdout()
 		readStreamLines(stdout, maxStreamLineBytes, func(line string, _ bool) {
 			trimmed := strings.TrimSpace(line)
 			if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
@@ -317,11 +318,11 @@ func (r *Runner) runAgyACPStream(ctx context.Context, req StreamRunRequest, real
 		Model:          activeModel,
 	})
 
+	supportsImages := acpSupportsImageBlocks(getMap(initResp, "result"))
+	promptBlocks := buildACPPromptContentBlocks(realCwd, prompt, req.Attachments, supportsImages)
 	promptID, promptCh, err := sendRPC("session/prompt", map[string]any{
 		"sessionId": resolvedSID,
-		"prompt": []map[string]any{
-			{"type": "text", "text": prompt},
-		},
+		"prompt":    promptBlocks,
 	})
 	if err != nil {
 		_, _ = cleanup(true)

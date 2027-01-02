@@ -10,9 +10,14 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
+type agentQueuedPrompt struct {
+	text        string
+	attachments []uibridge.AgentAttachmentState
+}
+
 type agentUpgradeState struct {
-	queue        []string
-	steerPending string
+	queue        []agentQueuedPrompt
+	steerPending *agentQueuedPrompt
 
 	manageOpen         bool
 	canManageAgents    bool
@@ -28,6 +33,7 @@ type agentUpgradeState struct {
 	manageShowUnavail  bool
 
 	gitStatus    *protocol.AgentGitStatus
+	gitReqID     string
 	gitBusy      bool
 	gitStatusMsg string
 	gitErr       string
@@ -44,11 +50,13 @@ type agentUpgradeState struct {
 	arenaErr      string
 	arenaEntries  []protocol.AgentArenaEntry
 	worktrees     []protocol.AgentWorktreeInfo
+	worktreeReqID string
 
 	contextOpen    bool
 	contextLoading bool
 	contextErr     string
 	context        *protocol.AgentWorkspaceContext
+	contextReqID   string
 }
 
 func (ck *agentCockpitState) ensureUpgradeLocked() *agentUpgradeState {
@@ -98,6 +106,10 @@ func (cs *controllerSession) handleAgentUpgradeMessage(msg protocol.AgentMessage
 	case protocol.AgentMsgGitStatusResult:
 		as.mu.Lock()
 		up := as.ensureCockpitLocked().ensureUpgradeLocked()
+		if msg.RequestID != "" && up.gitReqID != "" && msg.RequestID != up.gitReqID {
+			as.mu.Unlock()
+			return true
+		}
 		up.gitBusy = false
 		if msg.GitStatus != nil {
 			cp := *msg.GitStatus
@@ -111,6 +123,10 @@ func (cs *controllerSession) handleAgentUpgradeMessage(msg protocol.AgentMessage
 	case protocol.AgentMsgGitActionResult:
 		as.mu.Lock()
 		up := as.ensureCockpitLocked().ensureUpgradeLocked()
+		if msg.RequestID != "" && up.gitReqID != "" && strings.HasPrefix(up.gitReqID, "stale-") {
+			as.mu.Unlock()
+			return true
+		}
 		up.gitBusy = false
 		if msg.GitStatus != nil {
 			cp := *msg.GitStatus
@@ -154,6 +170,10 @@ func (cs *controllerSession) handleAgentUpgradeMessage(msg protocol.AgentMessage
 	case protocol.AgentMsgWorktreeListResult:
 		as.mu.Lock()
 		up := as.ensureCockpitLocked().ensureUpgradeLocked()
+		if msg.RequestID != "" && up.worktreeReqID != "" && msg.RequestID != up.worktreeReqID {
+			as.mu.Unlock()
+			return true
+		}
 		up.worktrees = append([]protocol.AgentWorktreeInfo(nil), msg.Worktrees...)
 		as.mu.Unlock()
 		cs.updateSessionUI(func() {})
@@ -162,6 +182,10 @@ func (cs *controllerSession) handleAgentUpgradeMessage(msg protocol.AgentMessage
 	case protocol.AgentMsgWorktreeActionResult:
 		as.mu.Lock()
 		up := as.ensureCockpitLocked().ensureUpgradeLocked()
+		if msg.RequestID != "" && up.worktreeReqID != "" && strings.HasPrefix(up.worktreeReqID, "stale-") {
+			as.mu.Unlock()
+			return true
+		}
 		up.arenaBusy = false
 		if msg.Worktrees != nil {
 			up.worktrees = append([]protocol.AgentWorktreeInfo(nil), msg.Worktrees...)
@@ -169,6 +193,26 @@ func (cs *controllerSession) handleAgentUpgradeMessage(msg protocol.AgentMessage
 		if msg.OK {
 			up.arenaStatus = msg.Message
 			up.arenaErr = ""
+			if activeWT := strings.TrimSpace(as.activeWorktreePath); activeWT != "" {
+				actionWT := strings.TrimSpace(msg.WorktreePath)
+				matched := actionWT == "" ||
+					uibridge.PathsMatchOrSubdir(activeWT, actionWT) ||
+					uibridge.PathsMatchOrSubdir(actionWT, activeWT)
+				if !matched && msg.Worktrees != nil {
+					stillPresent := false
+					for _, wt := range msg.Worktrees {
+						if uibridge.PathsMatchOrSubdir(activeWT, wt.Path) || uibridge.PathsMatchOrSubdir(wt.Path, activeWT) {
+							stillPresent = true
+							break
+						}
+					}
+					matched = !stillPresent
+				}
+				if matched {
+					as.activeWorktreePath = ""
+					as.activeWorktreeBranch = ""
+				}
+			}
 		} else {
 			up.arenaErr = firstNonEmptyStr(msg.Error, msg.Message)
 		}
@@ -180,6 +224,10 @@ func (cs *controllerSession) handleAgentUpgradeMessage(msg protocol.AgentMessage
 	case protocol.AgentMsgWorkspaceContextResult:
 		as.mu.Lock()
 		up := as.ensureCockpitLocked().ensureUpgradeLocked()
+		if msg.RequestID != "" && up.contextReqID != "" && msg.RequestID != up.contextReqID {
+			as.mu.Unlock()
+			return true
+		}
 		up.contextLoading = false
 		if msg.WorkspaceContext != nil {
 			cp := *msg.WorkspaceContext
@@ -200,26 +248,86 @@ func (cs *controllerSession) handleAgentUpgradeMessage(msg protocol.AgentMessage
 
 // --- Queue & Steer ---
 
+func collectStagedQueueAttachmentsLocked(as *sessionAgentState) ([]uibridge.AgentAttachmentState, bool) {
+	if as == nil || len(as.pendingAttachments) == 0 {
+		return nil, true
+	}
+	out := make([]uibridge.AgentAttachmentState, 0, len(as.pendingAttachments))
+	for _, att := range as.pendingAttachments {
+		if att.uploading {
+			as.errText = tr("Wait for attachments to finish uploading before sending.")
+			return nil, false
+		}
+		if strings.TrimSpace(att.errText) != "" || !att.ready {
+			as.errText = tr("Retry or remove failed attachments before sending.")
+			return nil, false
+		}
+		out = append(out, att.toBridge())
+	}
+	return out, true
+}
+
+func formatQueuedPromptSummary(item agentQueuedPrompt) string {
+	txt := strings.TrimSpace(item.text)
+	if len(item.attachments) == 0 {
+		return txt
+	}
+	if txt != "" {
+		return fmt.Sprintf("%s (+%d)", txt, len(item.attachments))
+	}
+	names := make([]string, 0, len(item.attachments))
+	for _, att := range item.attachments {
+		if n := strings.TrimSpace(att.Name); n != "" {
+			names = append(names, n)
+		}
+	}
+	if len(names) > 0 {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("(+%d)", len(item.attachments))
+}
+
 func (cs *controllerSession) enqueueAgentPrompt(raw string) {
+	_ = cs.enqueueAgentPromptResult(raw)
+}
+
+func (cs *controllerSession) enqueueAgentPromptResult(raw string) bool {
 	text := strings.TrimSpace(raw)
 	as := cs.ensureAgentState()
-	if as == nil || text == "" {
-		return
+	if as == nil {
+		return false
 	}
 	as.mu.Lock()
-	up := as.ensureCockpitLocked().ensureUpgradeLocked()
-	if as.activeRunID == "" {
-		as.draft = ""
+	staged, ok := collectStagedQueueAttachmentsLocked(as)
+	if !ok {
 		as.mu.Unlock()
-		cs.sendAgentPromptWith(text, nil, false)
-		return
+		cs.updateSessionUI(func() {})
+		return false
 	}
-	if len(up.queue) < 8 {
-		up.queue = append(up.queue, text)
-		as.draft = ""
+	if text == "" && len(staged) == 0 {
+		as.mu.Unlock()
+		return false
 	}
+	up := as.ensureCockpitLocked().ensureUpgradeLocked()
+	if as.activeRunID == "" && !as.externalInProgress {
+		as.draft = text
+		as.mu.Unlock()
+		return cs.sendAgentPromptWith(text, nil, true)
+	}
+	if len(up.queue) >= 8 {
+		as.mu.Unlock()
+		return false
+	}
+	up.queue = append(up.queue, agentQueuedPrompt{
+		text:        text,
+		attachments: staged,
+	})
+	as.draft = ""
+	as.pendingAttachments = nil
+	as.errText = ""
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
+	return true
 }
 
 func (cs *controllerSession) removeQueuedAgentPrompt(idx int) {
@@ -244,7 +352,7 @@ func (cs *controllerSession) clearQueuedAgentPrompts() {
 	as.mu.Lock()
 	up := as.ensureCockpitLocked().ensureUpgradeLocked()
 	up.queue = nil
-	up.steerPending = ""
+	up.steerPending = nil
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
 }
@@ -252,19 +360,35 @@ func (cs *controllerSession) clearQueuedAgentPrompts() {
 func (cs *controllerSession) steerAgentPrompt(raw string) {
 	text := strings.TrimSpace(raw)
 	as := cs.ensureAgentState()
-	if as == nil || text == "" {
+	if as == nil {
 		return
 	}
 	as.mu.Lock()
+	staged, ok := collectStagedQueueAttachmentsLocked(as)
+	if !ok {
+		as.mu.Unlock()
+		cs.updateSessionUI(func() {})
+		return
+	}
+	if text == "" && len(staged) == 0 {
+		as.mu.Unlock()
+		return
+	}
 	up := as.ensureCockpitLocked().ensureUpgradeLocked()
 	running := as.activeRunID != ""
 	if !running {
+		as.draft = text
 		as.mu.Unlock()
-		cs.sendAgentPromptWith(text, nil, false)
+		cs.sendAgentPromptWith(text, nil, true)
 		return
 	}
-	up.steerPending = text
+	up.steerPending = &agentQueuedPrompt{
+		text:        text,
+		attachments: staged,
+	}
 	as.draft = ""
+	as.pendingAttachments = nil
+	as.errText = ""
 	as.mu.Unlock()
 	cs.cancelAgentRunInternal(true)
 	cs.updateSessionUI(func() {})
@@ -275,30 +399,35 @@ func (as *sessionAgentState) clearQueueAndSteerLocked() {
 		return
 	}
 	as.cockpit.upgrade.queue = nil
-	as.cockpit.upgrade.steerPending = ""
+	as.cockpit.upgrade.steerPending = nil
 }
 
-func (cs *controllerSession) popNextQueuedOrSteerPromptLocked(wasCancelled bool) string {
+func (cs *controllerSession) popNextQueuedOrSteerPromptLocked(wasCancelled bool) *agentQueuedPrompt {
 	as := cs.agent
 	if as == nil || as.cockpit == nil || as.cockpit.upgrade == nil {
-		return ""
+		return nil
 	}
 	up := as.cockpit.upgrade
-	if strings.TrimSpace(up.steerPending) != "" {
-		next := strings.TrimSpace(up.steerPending)
-		up.steerPending = ""
-		return next
+	if up.steerPending != nil && (strings.TrimSpace(up.steerPending.text) != "" || len(up.steerPending.attachments) > 0) {
+		next := *up.steerPending
+		next.text = strings.TrimSpace(next.text)
+		up.steerPending = nil
+		return &next
 	}
+	up.steerPending = nil
 	if wasCancelled {
 		// User manually stopped the run; do not auto-fire remaining queued prompts.
-		return ""
+		return nil
 	}
 	if len(up.queue) > 0 {
-		next := strings.TrimSpace(up.queue[0])
+		next := up.queue[0]
+		next.text = strings.TrimSpace(next.text)
 		up.queue = up.queue[1:]
-		return next
+		if next.text != "" || len(next.attachments) > 0 {
+			return &next
+		}
 	}
-	return ""
+	return nil
 }
 
 func (cs *controllerSession) handleArenaStreamEventLocked(as *sessionAgentState, runID string, ev *protocol.AgentStreamEvent) (matched bool, refreshWorktrees bool) {
@@ -473,18 +602,20 @@ func (cs *controllerSession) requestAgentGitStatus() {
 	if as == nil {
 		return
 	}
+	reqID := "gst-" + protocol.NewID()[:8]
 	as.mu.Lock()
-	cwd := strings.TrimSpace(as.currentCwd)
+	cwd := as.effectiveTargetCwdLocked()
 	if cwd == "" {
 		as.mu.Unlock()
 		return
 	}
 	up := as.ensureCockpitLocked().ensureUpgradeLocked()
+	up.gitReqID = reqID
 	up.gitBusy = true
 	as.mu.Unlock()
 	if err := cs.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgGitStatus,
-		RequestID: "gst-" + protocol.NewID()[:8],
+		RequestID: reqID,
 		Cwd:       cwd,
 	}); err != nil {
 		as.mu.Lock()
@@ -501,19 +632,21 @@ func (cs *controllerSession) stageAgentGitFile(relPath string, stage bool) {
 	if as == nil {
 		return
 	}
+	reqID := "gs-" + protocol.NewID()[:8]
 	as.mu.Lock()
-	cwd := strings.TrimSpace(as.currentCwd)
+	cwd := as.effectiveTargetCwdLocked()
 	if cwd == "" {
 		as.mu.Unlock()
 		return
 	}
 	up := as.ensureCockpitLocked().ensureUpgradeLocked()
+	up.gitReqID = reqID
 	up.gitBusy = true
 	up.gitErr = ""
 	as.mu.Unlock()
 	if err := cs.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgGitStage,
-		RequestID: "gs-" + protocol.NewID()[:8],
+		RequestID: reqID,
 		Cwd:       cwd,
 		Path:      relPath,
 		Staged:    stage,
@@ -532,8 +665,9 @@ func (cs *controllerSession) submitAgentGitCommit() {
 	if as == nil {
 		return
 	}
+	reqID := "gc-" + protocol.NewID()[:8]
 	as.mu.Lock()
-	cwd := strings.TrimSpace(as.currentCwd)
+	cwd := as.effectiveTargetCwdLocked()
 	up := as.ensureCockpitLocked().ensureUpgradeLocked()
 	msg := strings.TrimSpace(up.commitDraft)
 	if cwd == "" || msg == "" {
@@ -544,12 +678,13 @@ func (cs *controllerSession) submitAgentGitCommit() {
 		cs.updateSessionUI(func() {})
 		return
 	}
+	up.gitReqID = reqID
 	up.gitBusy = true
 	up.gitErr = ""
 	as.mu.Unlock()
 	if err := cs.sendAgentMsg(protocol.AgentMessage{
 		Type:          protocol.AgentMsgGitCommit,
-		RequestID:     "gc-" + protocol.NewID()[:8],
+		RequestID:     reqID,
 		Cwd:           cwd,
 		CommitMessage: msg,
 	}); err != nil {
@@ -567,8 +702,9 @@ func (cs *controllerSession) submitAgentGitCheckout(branch string, create bool) 
 	if as == nil {
 		return
 	}
+	reqID := "gco-" + protocol.NewID()[:8]
 	as.mu.Lock()
-	cwd := strings.TrimSpace(as.currentCwd)
+	cwd := as.effectiveTargetCwdLocked()
 	up := as.ensureCockpitLocked().ensureUpgradeLocked()
 	if strings.TrimSpace(branch) == "" {
 		branch = strings.TrimSpace(up.branchDraft)
@@ -581,12 +717,13 @@ func (cs *controllerSession) submitAgentGitCheckout(branch string, create bool) 
 		cs.updateSessionUI(func() {})
 		return
 	}
+	up.gitReqID = reqID
 	up.gitBusy = true
 	up.gitErr = ""
 	as.mu.Unlock()
 	if err := cs.sendAgentMsg(protocol.AgentMessage{
 		Type:         protocol.AgentMsgGitCheckout,
-		RequestID:    "gco-" + protocol.NewID()[:8],
+		RequestID:    reqID,
 		Cwd:          cwd,
 		Branch:       branch,
 		CreateBranch: create,
@@ -607,15 +744,18 @@ func (cs *controllerSession) requestAgentWorktrees() {
 	if as == nil {
 		return
 	}
+	reqID := "wtl-" + protocol.NewID()[:8]
 	as.mu.Lock()
-	cwd := as.currentCwd
-	as.mu.Unlock()
+	cwd := strings.TrimSpace(as.currentCwd)
 	if cwd == "" {
+		as.mu.Unlock()
 		return
 	}
+	as.ensureCockpitLocked().ensureUpgradeLocked().worktreeReqID = reqID
+	as.mu.Unlock()
 	_ = cs.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgWorktreeList,
-		RequestID: "wtl-" + protocol.NewID()[:8],
+		RequestID: reqID,
 		Cwd:       cwd,
 	})
 }
@@ -679,6 +819,8 @@ func (cs *controllerSession) applyOrRemoveWorktree(wtPath string, apply bool) {
 		return
 	}
 	up := as.ensureCockpitLocked().ensureUpgradeLocked()
+	reqID := "wta-" + protocol.NewID()[:8]
+	up.worktreeReqID = reqID
 	up.arenaBusy = true
 	up.arenaErr = ""
 	as.mu.Unlock()
@@ -688,7 +830,7 @@ func (cs *controllerSession) applyOrRemoveWorktree(wtPath string, apply bool) {
 	}
 	if err := cs.sendAgentMsg(protocol.AgentMessage{
 		Type:         msgType,
-		RequestID:    "wta-" + protocol.NewID()[:8],
+		RequestID:    reqID,
 		Cwd:          cwd,
 		WorktreePath: wtPath,
 	}); err != nil {
@@ -715,13 +857,15 @@ func (cs *controllerSession) requestAgentWorkspaceContext() {
 		return
 	}
 	agentID := as.selectedAgentID
+	reqID := "ctx-" + protocol.NewID()[:8]
 	up := as.ensureCockpitLocked().ensureUpgradeLocked()
+	up.contextReqID = reqID
 	up.contextLoading = true
 	up.contextErr = ""
 	as.mu.Unlock()
 	if err := cs.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgWorkspaceContext,
-		RequestID: "ctx-" + protocol.NewID()[:8],
+		RequestID: reqID,
 		Cwd:       cwd,
 		AgentID:   agentID,
 	}); err != nil {
@@ -785,9 +929,13 @@ func (cs *controllerSession) buildAgentUpgradeSnapshotLocked(as *sessionAgentSta
 	for k, v := range up.arenaSelected {
 		selCopy[k] = v
 	}
+	queueLabels := make([]string, 0, len(up.queue))
+	for _, item := range up.queue {
+		queueLabels = append(queueLabels, formatQueuedPromptSummary(item))
+	}
 	return uibridge.AgentUpgradeState{
-		Queue:              append([]string(nil), up.queue...),
-		SteerPending:       up.steerPending != "",
+		Queue:              queueLabels,
+		SteerPending:       up.steerPending != nil,
 		ManageOpen:         up.manageOpen,
 		CanManageAgents:    up.canManageAgents,
 		AllowExternalGuest: up.allowExternalGuest,
@@ -908,8 +1056,7 @@ func (a *app) buildAgentUpgradeActions(cs *controllerSession) uibridge.AgentUpgr
 			cs.sendSessionMetaUpdate(aid, cid, &p, nil, "")
 		},
 		DeleteSession: func(aid, cid string) {
-			d := true
-			cs.sendSessionMetaUpdate(aid, cid, nil, &d, "")
+			cs.confirmOrDeleteAgentSession(aid, cid)
 		},
 		ExportMarkdown: func() { cs.exportAgentTranscriptMarkdown() },
 	}

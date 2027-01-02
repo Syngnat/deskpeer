@@ -80,7 +80,7 @@ struct N4AgentContextSheet: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(n4.divider, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.divider, lineWidth: 1))
     }
 
     private func chipSection(title: String, items: [String]) -> some View {

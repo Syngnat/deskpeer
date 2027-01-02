@@ -48,6 +48,11 @@ internal fun N4AgentQueueBarBinding(
         prompt = prompt,
         onEnqueue = { if (viewModel.enqueueAgentPrompt(prompt)) onClearPrompt() },
         onSteer = { if (viewModel.steerAgentPrompt(prompt)) onClearPrompt() },
+        onSendNow = {
+            if (viewModel.sendAgentPromptNow(prompt)) {
+                if (prompt.isNotBlank()) onClearPrompt()
+            }
+        },
         onRemoveQueued = viewModel::removeQueuedAgentPrompt,
         onClearQueue = viewModel::clearQueuedAgentPrompts,
     )
@@ -59,11 +64,13 @@ internal fun N4AgentQueueAndSteerStrip(
     prompt: String,
     onEnqueue: () -> Unit,
     onSteer: () -> Unit,
+    onSendNow: () -> Unit = {},
     onRemoveQueued: (Int) -> Unit,
     onClearQueue: () -> Unit,
 ) {
     val showRunningActions = state.isRunning && prompt.isNotBlank()
-    if (state.pendingSteerPrompt.isBlank() && state.queuedPrompts.isEmpty() && !showRunningActions) {
+    val showExternalRunning = state.externalInProgress && !state.isRunning
+    if (!showExternalRunning && state.pendingSteerPrompt.isBlank() && state.queuedPrompts.isEmpty() && !showRunningActions) {
         return
     }
     val n4 = LocalN4Palette.current
@@ -73,6 +80,36 @@ internal fun N4AgentQueueAndSteerStrip(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        if (showExternalRunning) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.agent_external_cli_running_banner),
+                    color = n4.warning,
+                    fontSize = N4TokensGen.TextXs,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (prompt.isNotBlank() || state.queuedPrompts.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.agent_queue_send_now),
+                        color = n4.warning,
+                        fontSize = N4TokensGen.TextXs,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(chipShape)
+                            .background(n4.warning.copy(alpha = 0.16f), chipShape)
+                            .border(1.dp, n4.warning.copy(alpha = 0.5f), chipShape)
+                            .clickable(role = Role.Button, onClick = onSendNow)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
         if (state.pendingSteerPrompt.isNotBlank()) {
             Text(
                 text = "${stringResource(R.string.agent_queue_steering_status)} ${state.pendingSteerPrompt}",
@@ -223,7 +260,7 @@ internal fun N4AgentGitActionsPanel(
             }
         }
         if (state.gitActionNotice.isNotBlank()) {
-            Text(text = state.gitActionNotice, color = n4.success, fontSize = N4TokensGen.TextXs)
+            Text(text = localizeAgentGitNoticeUi(state.gitActionNotice), color = n4.success, fontSize = N4TokensGen.TextXs)
         }
         Row(
             modifier = Modifier.fillMaxWidth(),

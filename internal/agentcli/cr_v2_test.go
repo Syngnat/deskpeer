@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -469,15 +470,29 @@ func TestW8AddAllowedRootStoresCanonicalRealPathAndCustomAgentExpandsTilde(t *te
 	linkDir := filepath.Join(base, "symlink-workspace")
 	if err := os.Symlink(realDir, linkDir); err == nil {
 		p := DefaultPolicy()
-		added, err := p.AddAllowedRoot(linkDir)
-		if err != nil {
-			t.Fatalf("AddAllowedRoot(symlink): %v", err)
-		}
-		if added != wantReal {
-			t.Fatalf("AddAllowedRoot returned %q, want canonical realPath %q", added, wantReal)
-		}
-		if len(p.AllowedRoots) != 1 || p.AllowedRoots[0] != wantReal {
-			t.Fatalf("p.AllowedRoots = %#v, want [%q]", p.AllowedRoots, wantReal)
+		if runtime.GOOS == "windows" {
+			// On Windows, reparse points (symlinks/junctions) are rejected before EvalSymlinks.
+			if _, err := p.AddAllowedRoot(linkDir); err == nil {
+				t.Fatal("AddAllowedRoot(symlink) on Windows should reject reparse point")
+			}
+			added, err := p.AddAllowedRoot(realDir)
+			if err != nil {
+				t.Fatalf("AddAllowedRoot(realDir): %v", err)
+			}
+			if added != wantReal {
+				t.Fatalf("AddAllowedRoot returned %q, want canonical realPath %q", added, wantReal)
+			}
+		} else {
+			added, err := p.AddAllowedRoot(linkDir)
+			if err != nil {
+				t.Fatalf("AddAllowedRoot(symlink): %v", err)
+			}
+			if added != wantReal {
+				t.Fatalf("AddAllowedRoot returned %q, want canonical realPath %q", added, wantReal)
+			}
+			if len(p.AllowedRoots) != 1 || p.AllowedRoots[0] != wantReal {
+				t.Fatalf("p.AllowedRoots = %#v, want [%q]", p.AllowedRoots, wantReal)
+			}
 		}
 	}
 

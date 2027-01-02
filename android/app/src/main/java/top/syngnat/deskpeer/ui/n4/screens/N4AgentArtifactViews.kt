@@ -2,7 +2,6 @@ package top.syngnat.deskpeer.ui.n4.screens
 
 import android.content.ContentValues
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -53,6 +52,7 @@ import androidx.compose.ui.window.DialogProperties
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentArtifact
 import top.syngnat.deskpeer.core.session.AgentArtifactDownload
+import top.syngnat.deskpeer.core.session.AgentAttachmentPreviewStore
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import java.io.File
@@ -68,11 +68,12 @@ internal fun N4AgentHostSnapshotCard(
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
     var zoomOpen by remember { mutableStateOf(false) }
-    val bitmap = remember(snapshot?.bytes) {
-        snapshot?.bytes?.takeIf { it.isNotEmpty() }?.let {
-            runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull()
-        }
-    }
+    val cacheKey = snapshot?.artifact?.id?.takeIf { it.isNotBlank() }?.let { "art:$it" }.orEmpty()
+    val bitmap = rememberDecodedPreviewBitmap(
+        cacheId = cacheKey,
+        bytes = snapshot?.bytes,
+        tier = AgentAttachmentPreviewStore.PreviewTier.THUMB,
+    )
 
     Column(
         modifier = Modifier
@@ -139,8 +140,15 @@ internal fun N4AgentHostSnapshotCard(
         }
     }
 
-    if (zoomOpen && bitmap != null) {
-        N4AgentZoomImageDialog(bitmap = bitmap, onDismiss = { zoomOpen = false })
+    if (zoomOpen) {
+        val fullBmp = rememberDecodedPreviewBitmap(
+            cacheId = cacheKey,
+            bytes = snapshot?.bytes,
+            tier = AgentAttachmentPreviewStore.PreviewTier.FULL,
+        ) ?: bitmap
+        if (fullBmp != null) {
+            N4AgentZoomImageDialog(bitmap = fullBmp, onDismiss = { zoomOpen = false })
+        }
     }
 }
 
@@ -154,12 +162,15 @@ internal fun N4AgentArtifactCard(
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
     var zoomOpen by remember { mutableStateOf(false) }
-    val bitmap = remember(downloaded?.bytes) {
-        if (artifact.isImage && downloaded != null && downloaded.bytes.isNotEmpty()) {
-            runCatching { BitmapFactory.decodeByteArray(downloaded.bytes, 0, downloaded.bytes.size) }.getOrNull()
-        } else {
-            null
-        }
+    val cacheKey = "art:${artifact.id}"
+    val bitmap = if (artifact.isImage) {
+        rememberDecodedPreviewBitmap(
+            cacheId = cacheKey,
+            bytes = downloaded?.bytes,
+            tier = AgentAttachmentPreviewStore.PreviewTier.THUMB,
+        )
+    } else {
+        null
     }
 
     Column(
@@ -230,8 +241,15 @@ internal fun N4AgentArtifactCard(
             )
         }
     }
-    if (zoomOpen && bitmap != null) {
-        N4AgentZoomImageDialog(bitmap = bitmap, onDismiss = { zoomOpen = false })
+    if (zoomOpen) {
+        val fullBmp = rememberDecodedPreviewBitmap(
+            cacheId = cacheKey,
+            bytes = downloaded?.bytes,
+            tier = AgentAttachmentPreviewStore.PreviewTier.FULL,
+        ) ?: bitmap
+        if (fullBmp != null) {
+            N4AgentZoomImageDialog(bitmap = fullBmp, onDismiss = { zoomOpen = false })
+        }
     }
 }
 

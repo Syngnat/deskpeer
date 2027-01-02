@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -16,18 +18,70 @@ import (
 )
 
 const (
-	maxProbeReasonRunes  = 120
-	maxStatusReasonRunes = 140
+	maxProbeReasonRunes         = 120
+	maxStatusReasonRunes        = 140
+	candidateSearchDirsCacheTTL = 15 * time.Second
 )
 
+type searchDirsCacheState struct {
+	envKey    string
+	fetchedAt time.Time
+	dirs      []string
+}
+
+var (
+	searchDirsCacheMu sync.Mutex
+	searchDirsCache   searchDirsCacheState
+	searchDirsNowFunc = time.Now
+)
+
+// ClearSearchDirsCache invalidates the short-TTL candidateSearchDirs cache.
+func ClearSearchDirsCache() {
+	searchDirsCacheMu.Lock()
+	searchDirsCache = searchDirsCacheState{}
+	searchDirsCacheMu.Unlock()
+}
+
+func currentSearchDirsEnvKey(isSys bool) string {
+	var b strings.Builder
+	if isSys {
+		b.WriteString("sys=1|")
+	} else {
+		b.WriteString("sys=0|")
+	}
+	for _, k := range []string{"PATH", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "NVM_HOME", "NVM_SYMLINK", "CODEX_CLI_PATH"} {
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(os.Getenv(k))
+		b.WriteByte('|')
+	}
+	return b.String()
+}
+
 func candidateSearchDirs() []string {
+	isSys := winlock.IsRunningAsSystem()
+	envKey := currentSearchDirsEnvKey(isSys)
+	now := searchDirsNowFunc()
+
+	searchDirsCacheMu.Lock()
+	if searchDirsCache.envKey == envKey &&
+		!searchDirsCache.fetchedAt.IsZero() &&
+		!now.Before(searchDirsCache.fetchedAt) &&
+		now.Sub(searchDirsCache.fetchedAt) < candidateSearchDirsCacheTTL &&
+		len(searchDirsCache.dirs) > 0 {
+		out := append([]string(nil), searchDirsCache.dirs...)
+		searchDirsCacheMu.Unlock()
+		return out
+	}
+	searchDirsCacheMu.Unlock()
+
 	home, _ := os.UserHomeDir()
 	localAppData := os.Getenv("LOCALAPPDATA")
 	appData := os.Getenv("APPDATA")
 	pathEnv := os.Getenv("PATH")
 	pathEnv, home, localAppData, appData = resolveSystemCandidateInputs(
 		runtime.GOOS,
-		winlock.IsRunningAsSystem(),
+		isSys,
 		pathEnv,
 		home,
 		localAppData,
@@ -35,7 +89,17 @@ func candidateSearchDirs() []string {
 		winlock.ActiveConsoleUserHomeDir,
 		winlock.ActiveConsoleUserPath,
 	)
-	return candidateSearchDirsFor(runtime.GOOS, pathEnv, home, localAppData, appData)
+	computed := candidateSearchDirsFor(runtime.GOOS, pathEnv, home, localAppData, appData)
+	if len(computed) > 0 && (!isSys || home != "") {
+		searchDirsCacheMu.Lock()
+		searchDirsCache = searchDirsCacheState{
+			envKey:    envKey,
+			fetchedAt: searchDirsNowFunc(),
+			dirs:      append([]string(nil), computed...),
+		}
+		searchDirsCacheMu.Unlock()
+	}
+	return computed
 }
 
 func resolveSystemCandidateInputs(

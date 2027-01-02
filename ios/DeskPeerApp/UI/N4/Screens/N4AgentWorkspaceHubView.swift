@@ -59,9 +59,28 @@ struct N4AgentWorkspaceHubView: View {
         let nowSec = Int64(Date().timeIntervalSince1970)
         let hasActiveFilters = archiveFilter != "active" || hideEmptyWorkspaces || !originFilter.isEmpty || !searchQuery.isEmpty
         VStack(spacing: 0) {
-            hubTopBar
+            N4AgentWorkspaceHubTopBar(
+                selectableAgents: selectableAgents,
+                selectedAgentId: st.selectedAgentId,
+                hasSelectableAgent: st.hasSelectableAgent,
+                agentLabel: agentLabel,
+                searchOpen: searchOpen,
+                onSelectAgent: { id in
+                    agentStore.selectAgent(id)
+                    agentStore.requestHistory()
+                },
+                onToggleSearch: {
+                    searchOpen.toggle()
+                    if !searchOpen { searchQuery = "" }
+                },
+                onRefresh: {
+                    agentStore.requestCatalog(refresh: true)
+                    agentStore.requestHistory()
+                },
+                onDisconnect: onDisconnect
+            )
             if searchOpen {
-                hubSearchBar
+                N4AgentWorkspaceHubSearchBar(searchQuery: $searchQuery)
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
@@ -81,7 +100,7 @@ struct N4AgentWorkspaceHubView: View {
                         onToggleHideEmpty: { hideEmptyWorkspaces.toggle() }
                     )
                     if hasClientHistory {
-                        originFilterRow
+                        N4AgentWorkspaceOriginFilterRow(originFilter: $originFilter)
                     }
                     if groups.isEmpty {
                         N4AgentWorkspaceEmptyState(hasActiveFilters: hasActiveFilters) {
@@ -102,112 +121,13 @@ struct N4AgentWorkspaceHubView: View {
             .scrollDismissesKeyboard(.interactively)
 
             if !st.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                returnToChatBar
+                N4AgentWorkspaceReturnBar(onBackToChat: onBackToChat)
             }
         }
         .background(n4.stageBg)
         .onChange(of: st.selectedAgentId) { _ in
             originFilter = ""
         }
-    }
-
-    private var hubTopBar: some View {
-        HStack(spacing: 6) {
-            Menu {
-                ForEach(selectableAgents) { opt in
-                    let selected = opt.id.caseInsensitiveCompare(st.selectedAgentId) == .orderedSame
-                    Button {
-                        agentStore.selectAgent(opt.id)
-                        agentStore.requestHistory()
-                    } label: {
-                        let name = opt.name.isEmpty ? opt.id : opt.name
-                        if selected {
-                            Label(name, systemImage: "checkmark")
-                        } else {
-                            Text(name)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(st.hasSelectableAgent ? n4.stageSuccess : n4.stageWarning)
-                        .frame(width: 7, height: 7)
-                    Text(agentLabel)
-                        .font(.system(size: N4TokensGen.textSm, weight: .semibold))
-                        .foregroundStyle(n4.stageText)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(n4.stageMuted)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(n4.stageRaised, in: Capsule())
-                .overlay(Capsule().stroke(n4.stageBorder, lineWidth: 1))
-            }
-
-            Spacer(minLength: 4)
-
-            hubIconButton(
-                systemName: searchOpen ? "xmark" : "magnifyingglass",
-                tint: searchOpen ? n4.stageAccent : n4.stageMuted,
-                label: L10n.t("搜索工作区或会话…")
-            ) {
-                searchOpen.toggle()
-                if !searchOpen { searchQuery = "" }
-            }
-
-            hubIconButton(
-                systemName: "arrow.clockwise",
-                tint: n4.stageMuted,
-                label: L10n.t("刷新")
-            ) {
-                agentStore.requestCatalog(refresh: true)
-                agentStore.requestHistory()
-            }
-
-            hubIconButton(
-                systemName: "power",
-                tint: n4.stageDanger,
-                label: L10n.t("断开"),
-                action: onDisconnect
-            )
-        }
-        .padding(.horizontal, N4TokensGen.spaceS3)
-        .padding(.vertical, 10)
-        .background(n4.stageSurface)
-        .overlay(alignment: .bottom) { Rectangle().fill(n4.stageBorder).frame(height: 1) }
-    }
-
-    private var hubSearchBar: some View {
-        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
-        return HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13))
-                .foregroundStyle(n4.stageMuted)
-            TextField(L10n.t("搜索工作区或会话…"), text: $searchQuery)
-                .font(.system(size: N4TokensGen.textSm))
-                .foregroundStyle(n4.stageText)
-                .autocorrectionDisabled(true)
-                .textInputAutocapitalization(.never)
-            if !searchQuery.isEmpty {
-                Button { searchQuery = "" } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(n4.stageMuted)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(n4.stageRaised, in: shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
-        .padding(.horizontal, N4TokensGen.spaceS3)
-        .padding(.vertical, 8)
-        .background(n4.stageSurface)
-        .overlay(alignment: .bottom) { Rectangle().fill(n4.stageBorder).frame(height: 1) }
     }
 
     private var projectsHeaderRow: some View {
@@ -217,7 +137,7 @@ struct N4AgentWorkspaceHubView: View {
                 .foregroundStyle(n4.stageMuted)
             Spacer(minLength: 4)
             if st.canManageRoots {
-                hubIconButton(
+                N4AgentWorkspaceHubIconButton(
                     systemName: "folder.badge.plus",
                     tint: addRootOpen ? n4.stageAccent : n4.stageMuted,
                     label: L10n.t("添加工作区目录")
@@ -225,7 +145,7 @@ struct N4AgentWorkspaceHubView: View {
                     addRootOpen.toggle()
                 }
             }
-            hubIconButton(
+            N4AgentWorkspaceHubIconButton(
                 systemName: "folder",
                 tint: n4.stageMuted,
                 label: L10n.t("选择工作目录"),
@@ -239,28 +159,7 @@ struct N4AgentWorkspaceHubView: View {
         return N4AgentManualRootSection(agentStore: agentStore)
             .padding(N4TokensGen.spaceS3)
             .background(n4.canvasBg, in: shape)
-            .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
-    }
-
-    private var originFilterRow: some View {
-        HStack(spacing: 6) {
-            originPill(value: "", label: L10n.t("全部"))
-            originPill(value: "cli", label: "CLI")
-            originPill(value: "client", label: L10n.t("客户端"))
-        }
-    }
-
-    private func originPill(value: String, label: String) -> some View {
-        let active = originFilter.caseInsensitiveCompare(value) == .orderedSame
-        return Button { originFilter = value } label: {
-            Text(label)
-                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                .foregroundStyle(active ? n4.stageAccentText : n4.stageMuted)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(active ? n4.stageAccent : n4.stageRaised, in: Capsule())
-        }
-        .buttonStyle(.plain)
+            .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
     }
 
     private func projectSection(_ group: AgentProjectGroup, nowSec: Int64) -> some View {
@@ -356,41 +255,5 @@ struct N4AgentWorkspaceHubView: View {
                 .buttonStyle(.plain)
             }
         }
-    }
-
-    private var returnToChatBar: some View {
-        Button(action: onBackToChat) {
-            HStack {
-                Text(L10n.t("返回当前对话"))
-                    .font(.system(size: N4TokensGen.textSm, weight: .semibold))
-                    .foregroundStyle(n4.stageAccent)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(n4.stageAccent)
-            }
-            .padding(.horizontal, N4TokensGen.spaceS3)
-            .padding(.vertical, 12)
-            .background(n4.stageSurface)
-            .overlay(alignment: .top) { Rectangle().fill(n4.stageBorder).frame(height: 1) }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func hubIconButton(
-        systemName: String,
-        tint: Color,
-        label: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(tint)
-                .frame(width: 34, height: 34)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 }

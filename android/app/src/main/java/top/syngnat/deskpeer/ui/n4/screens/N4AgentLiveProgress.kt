@@ -35,13 +35,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.AgentChatMessage
+import top.syngnat.deskpeer.core.session.AgentStatusTemplates
 import top.syngnat.deskpeer.core.session.AgentToolStatus
 import top.syngnat.deskpeer.core.session.formatAgentElapsed
 import top.syngnat.deskpeer.core.session.formatAgentToolDisplay
 import top.syngnat.deskpeer.core.session.liveTailPreview
+import top.syngnat.deskpeer.core.session.localizeAgentGitNotice
+import top.syngnat.deskpeer.core.session.localizeAgentStatus
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
@@ -153,38 +159,90 @@ internal fun N4AgentLiveToolOutputPreview(output: String) {
 }
 
 @Composable
+internal fun localizeAgentStatusUi(raw: String): String {
+    if (raw.isBlank()) return ""
+    val startingFmt = stringResource(R.string.agent_status_starting_mcp)
+    val readyFmt = stringResource(R.string.agent_status_mcp_ready)
+    val retryFmt = stringResource(R.string.agent_status_retrying)
+    val planFmt = stringResource(R.string.agent_status_plan_progress)
+    val stepFmt = stringResource(R.string.agent_status_step_progress)
+    val wtFmt = stringResource(R.string.agent_status_worktree_ready)
+    val thinking = stringResource(R.string.agent_phase_thinking)
+    val planning = stringResource(R.string.agent_status_planning)
+    val running = stringResource(R.string.agent_streaming_label)
+    val waitingApproval = stringResource(R.string.agent_phase_waiting_approval)
+    val waitingAnswer = stringResource(R.string.agent_phase_waiting_answer)
+    return localizeAgentStatus(
+        raw = raw,
+        templates = AgentStatusTemplates(
+            startingMcp = { String.format(startingFmt, it) },
+            mcpReady = { String.format(readyFmt, it) },
+            retrying = { String.format(retryFmt, it) },
+            planProgress = { String.format(planFmt, it) },
+            stepProgress = { frac, step -> String.format(stepFmt, frac, step) },
+            worktreeReady = { String.format(wtFmt, it) },
+            thinking = thinking,
+            planning = planning,
+            running = running,
+            waitingApproval = waitingApproval,
+            waitingAnswer = waitingAnswer,
+        ),
+    )
+}
+
+@Composable
+internal fun localizeAgentGitNoticeUi(raw: String): String {
+    if (raw.isBlank()) return ""
+    val committedFmt = stringResource(R.string.agent_git_notice_committed)
+    val switchedFmt = stringResource(R.string.agent_git_notice_switched_branch)
+    return localizeAgentGitNotice(
+        raw = raw,
+        staged = stringResource(R.string.agent_git_notice_staged),
+        unstaged = stringResource(R.string.agent_git_notice_unstaged),
+        removedWorktree = stringResource(R.string.agent_git_notice_removed_worktree),
+        committed = { String.format(committedFmt, it) },
+        switchedBranch = { String.format(switchedFmt, it) },
+    )
+}
+
+@Composable
 internal fun N4AgentLiveActivityFooter(message: AgentChatMessage) {
     if (!message.streaming) return
     val n4 = LocalN4Palette.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val baseStartMs = remember(message.id, message.startedAtMs) {
         if (message.startedAtMs > 0L) message.startedAtMs else System.currentTimeMillis()
     }
     var elapsedMs by remember(message.id, baseStartMs) {
         mutableLongStateOf((System.currentTimeMillis() - baseStartMs).coerceAtLeast(0L))
     }
-    LaunchedEffect(message.id, message.streaming, baseStartMs) {
-        while (message.streaming) {
-            elapsedMs = (System.currentTimeMillis() - baseStartMs).coerceAtLeast(0L)
-            delay(1000L)
+    LaunchedEffect(lifecycleOwner, message.id, message.streaming, baseStartMs) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (message.streaming) {
+                elapsedMs = (System.currentTimeMillis() - baseStartMs).coerceAtLeast(0L)
+                delay(1000L)
+            }
         }
     }
 
     val toolFallback = stringResource(R.string.agent_tool_fallback)
     val runningTool = message.tools.lastOrNull { it.status == AgentToolStatus.RUNNING }
+    val pendingApproval = message.effectiveApprovals.lastOrNull { it.decision.isBlank() }
+    val hasPendingQuestion = message.effectiveQuestions.any { it.status.isBlank() || it.status.equals("pending", ignoreCase = true) }
     val activityText = when {
-        message.pendingApproval != null -> {
+        pendingApproval != null -> {
             val base = stringResource(R.string.agent_phase_waiting_approval)
-            val title = message.pendingApproval.title.trim()
+            val title = pendingApproval.title.trim()
             if (title.isNotEmpty()) "$base · $title" else base
         }
-        message.pendingQuestion != null -> stringResource(R.string.agent_phase_waiting_answer)
+        hasPendingQuestion -> stringResource(R.string.agent_phase_waiting_answer)
         runningTool != null -> {
             val (name, summary) = formatAgentToolDisplay(runningTool, toolFallback)
             stringResource(R.string.agent_phase_running_cmd, summary.ifBlank { name })
         }
         message.activePhase == "thinking" -> stringResource(R.string.agent_phase_thinking)
         message.activePhase == "text" && message.text.isNotBlank() -> stringResource(R.string.agent_phase_writing)
-        message.statusText.isNotBlank() -> message.statusText
+        message.statusText.isNotBlank() -> localizeAgentStatusUi(message.statusText)
         message.thinking.isNotBlank() && message.text.isBlank() -> stringResource(R.string.agent_phase_thinking)
         message.text.isNotBlank() -> stringResource(R.string.agent_phase_writing)
         else -> stringResource(R.string.agent_phase_starting)

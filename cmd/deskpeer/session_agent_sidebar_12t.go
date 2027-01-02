@@ -269,7 +269,12 @@ func (cs *controllerSession) renderLegacySidebarProjectGroup(c *ui.Context, p pa
 						uAct.TogglePinSession(agID, h.ConversationID, !h.Pinned)
 					}
 				})
-				legacyAgentIconOnlyButton(c, p, icons.Trash, tr("Delete"), false, false, 20, func() {
+				delArmed := uibridge.ConfirmKeyDeleteSession(agID, h.ConversationID) == st.Cockpit.ArmedConfirmKey
+				delLbl := tr("Delete")
+				if delArmed {
+					delLbl = tr("Click again to confirm")
+				}
+				legacyAgentIconOnlyButton(c, p, icons.Trash, delLbl, delArmed, false, 20, func() {
 					uAct := cs.upgradeActions12T()
 					if uAct.DeleteSession != nil {
 						uAct.DeleteSession(agID, h.ConversationID)

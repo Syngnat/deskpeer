@@ -133,9 +133,12 @@ public enum AgentProjectTreeBuilder {
             if !origin.isEmpty && item.effectiveOrigin != origin { continue }
             let rawCwd = item.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
             let cwd = rawCwd.isEmpty ? selectedCwd : rawCwd
+            let itemAllowed = state.allowedRoots.isEmpty ||
+                state.allowedRoots.contains(where: { AgentPathHelper.isPath(cwd, withinRoot: $0) })
+            if !itemAllowed && !state.canManageRoots { continue }
             guard let acc = ensure(
                 rawPath: cwd,
-                allowed: true,
+                allowed: itemAllowed,
                 lastUsedAt: item.updatedAt,
                 sessionCount: 0
             ) else { continue }
@@ -160,7 +163,10 @@ public enum AgentProjectTreeBuilder {
         var groups: [AgentProjectGroup] = []
         groups.reserveCapacity(allAccums.count)
         for acc in allAccums {
-            let sortedSessions = acc.sessions.sorted { $0.updatedAt > $1.updatedAt }
+            let sortedSessions = acc.sessions.sorted {
+                if $0.pinned != $1.pinned { return $0.pinned }
+                return $0.updatedAt > $1.updatedAt
+            }
             let count = max(sortedSessions.count, acc.sessionCount)
             if hasChildWorkspaces && !acc.isCurrent && sortedSessions.isEmpty && count == 0 && needle.isEmpty {
                 if hasAnyChildProjectPath(parentPath: acc.path, allPaths: allPaths) {

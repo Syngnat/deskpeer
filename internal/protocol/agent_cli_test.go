@@ -689,3 +689,48 @@ func TestAgentHistoryItemArchivedJSONCompatibility(t *testing.T) {
 		t.Fatalf("archived=false should be omitted from wire payload: %s", activeWire)
 	}
 }
+
+func TestAgentHistoryMessageTotalToolsWireAndValidation(t *testing.T) {
+	wire, err := MarshalAgentMessage(AgentMessage{
+		Type: AgentMsgHistoryMessages,
+		Messages: []AgentHistoryMessage{
+			{
+				Role: "user",
+				Text: "run checks",
+			},
+			{
+				Role:       "assistant",
+				Text:       "done",
+				TotalTools: 105,
+				Tools: []AgentHistoryToolItem{
+					{Name: "shell", Summary: "go test ./...", Status: "success"},
+				},
+			},
+		},
+		TotalMessages: 2,
+	})
+	if err != nil {
+		t.Fatalf("MarshalAgentMessage with TotalTools: %v", err)
+	}
+	if !strings.Contains(string(wire), `"total_tools":105`) {
+		t.Fatalf("expected total_tools=105 in wire JSON: %s", wire)
+	}
+	// User message with TotalTools==0 should omit total_tools via omitempty.
+	decoded, err := UnmarshalAgentMessage(wire)
+	if err != nil {
+		t.Fatalf("UnmarshalAgentMessage: %v", err)
+	}
+	if len(decoded.Messages) != 2 || decoded.Messages[0].TotalTools != 0 || decoded.Messages[1].TotalTools != 105 {
+		t.Fatalf("unexpected decoded Messages: %+v", decoded.Messages)
+	}
+
+	// Negative TotalTools must fail validation.
+	if err := ValidateAgentMessage(AgentMessage{
+		Type: AgentMsgHistoryMessages,
+		Messages: []AgentHistoryMessage{
+			{Role: "assistant", TotalTools: -1},
+		},
+	}); err == nil {
+		t.Fatal("expected negative TotalTools to fail ValidateAgentMessage")
+	}
+}

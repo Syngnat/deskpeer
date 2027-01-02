@@ -1,11 +1,9 @@
 package uibridge
 
 import (
-	"fmt"
 	"math"
 	"sort"
 	"strings"
-	"time"
 )
 
 const (
@@ -161,44 +159,8 @@ func collectAgentProjectGroups(
 	}
 
 	for _, h := range recentSessions {
-		hAgent := strings.ToLower(strings.TrimSpace(h.AgentID))
-		if agentID != "" && hAgent != "" && hAgent != agentID {
-			continue
-		}
-		if origin != "" && NormalizeHistoryOrigin(h.Origin, h.Source) != origin {
-			continue
-		}
-		switch archive {
-		case "archived":
-			if !h.Archived {
-				continue
-			}
-		case "all":
-		default:
-			if h.Archived {
-				continue
-			}
-		}
-		cwd := strings.TrimSpace(h.Cwd)
-		if cwd == "" {
-			cwd = strings.TrimSpace(currentCwd)
-		}
-		acc := ensureGroup(cwd, true, h.UpdatedAt, 0)
-		if acc == nil {
-			continue
-		}
-		hasAgentProjects = true
-		cid := strings.TrimSpace(h.ConversationID)
-		if cid == "" {
-			continue
-		}
-		if _, dup := acc.seenConvs[cid]; dup {
-			continue
-		}
-		acc.seenConvs[cid] = struct{}{}
-		acc.group.Sessions = append(acc.group.Sessions, h)
-		if h.UpdatedAt > acc.group.LastUsedAt {
-			acc.group.LastUsedAt = h.UpdatedAt
+		if appendProjectRecentSession(h, agentID, origin, archive, currentCwd, allowedRoots, ensureGroup) {
+			hasAgentProjects = true
 		}
 	}
 	if archive != "archived" && !hasAgentProjects && len(discovered) == 0 {
@@ -210,20 +172,6 @@ func collectAgentProjectGroups(
 		}
 	}
 	return order
-}
-
-func isBareFilesystemRoot(raw string) bool {
-	s := strings.TrimSpace(raw)
-	if s == "" || s == "/" || s == `\` {
-		return true
-	}
-	if len(s) == 2 && isWindowsPath(s) {
-		return true
-	}
-	if len(s) == 3 && isWindowsPath(s) && (s[2] == '\\' || s[2] == '/') {
-		return true
-	}
-	return false
 }
 
 func filterAndSortProjectGroups(order []*projectGroupAccum, query string, hideEmpty bool) []AgentProjectGroup {
@@ -240,6 +188,9 @@ func filterAndSortProjectGroups(order []*projectGroupAccum, query string, hideEm
 	out := make([]AgentProjectGroup, 0, len(order))
 	for _, acc := range order {
 		sort.SliceStable(acc.group.Sessions, func(i, j int) bool {
+			if acc.group.Sessions[i].Pinned != acc.group.Sessions[j].Pinned {
+				return acc.group.Sessions[i].Pinned
+			}
 			return acc.group.Sessions[i].UpdatedAt > acc.group.Sessions[j].UpdatedAt
 		})
 		if len(acc.group.Sessions) > acc.group.SessionCount {
@@ -293,93 +244,4 @@ func filterAndSortProjectGroups(order []*projectGroupAccum, query string, hideEm
 		return pathGroupKey(a.Path) < pathGroupKey(b.Path)
 	})
 	return out
-}
-
-func hasAnyChildPath(parentPath string, allPaths []string) bool {
-	parentKey := pathGroupKey(parentPath)
-	if parentKey == "" {
-		return false
-	}
-	win := isWindowsPath(parentPath)
-	sep := "/"
-	if win {
-		sep = `\`
-	}
-	prefix := parentKey
-	if !strings.HasSuffix(prefix, sep) {
-		prefix += sep
-	}
-	for _, p := range allPaths {
-		k := pathGroupKey(p)
-		if k != "" && k != parentKey && strings.HasPrefix(k, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-// CurrentConversationTitle returns the active conversation's title for header breadcrumbs.
-func CurrentConversationTitle(ag AgentSessionState, fallback string) string {
-	if cid := strings.TrimSpace(ag.ConversationID); cid != "" {
-		for _, h := range ag.RecentSessions {
-			if h.ConversationID == cid && strings.TrimSpace(h.Title) != "" {
-				return strings.TrimSpace(h.Title)
-			}
-		}
-	}
-	for _, m := range ag.Messages {
-		if m.Role == "user" && strings.TrimSpace(m.Text) != "" {
-			t := strings.TrimSpace(strings.ReplaceAll(m.Text, "\n", " "))
-			runes := []rune(t)
-			if len(runes) > 48 {
-				return string(runes[:48]) + "…"
-			}
-			return t
-		}
-	}
-	return fallback
-}
-
-// FormatRelativeAge formats a Unix timestamp into AGY-style compact age ("1m", "2h", "3d").
-func FormatRelativeAge(unixSec int64, nowSec int64) string {
-	if unixSec <= 0 {
-		return ""
-	}
-	if nowSec <= 0 {
-		nowSec = time.Now().Unix()
-	}
-	diff := nowSec - unixSec
-	if diff < 60 {
-		return "now"
-	}
-	if diff < 3600 {
-		return fmt.Sprintf("%dm", diff/60)
-	}
-	if diff < 86400 {
-		return fmt.Sprintf("%dh", diff/3600)
-	}
-	days := diff / 86400
-	if days < 30 {
-		return fmt.Sprintf("%dd", days)
-	}
-	return fmt.Sprintf("%dw", days/7)
-}
-
-func pathGroupKey(p string) string {
-	trimmed := strings.TrimSpace(p)
-	if trimmed == "" {
-		return ""
-	}
-	win := isWindowsPath(trimmed)
-	norm := normalizeRemotePath(trimmed, win)
-	if win {
-		return strings.ToLower(norm)
-	}
-	return norm
-}
-
-func pathsEqualRemote(a, b string) bool {
-	ka := pathGroupKey(a)
-	kb := pathGroupKey(b)
-	return ka != "" && ka == kb
 }

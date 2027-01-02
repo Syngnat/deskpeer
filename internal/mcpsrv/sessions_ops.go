@@ -18,6 +18,7 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
+	"syngnat.top/deskpeer/internal/agentcli"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/filetransfer"
 	"syngnat.top/deskpeer/internal/input"
@@ -923,8 +924,25 @@ func (b *LiveBackend) FilesUpload(ctx context.Context, req FilesUploadRequest) (
 	}, nil
 }
 
+func normalizeMCPAgentPermissionMode(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	switch strings.ToLower(trimmed) {
+	case "auto_edit", "auto-edit":
+		return agentcli.ModeApproveForMe
+	case "plan", "read-only":
+		return strings.ToLower(trimmed)
+	}
+	if canon := agentcli.CanonicalPermissionMode(trimmed); canon != "" {
+		return canon
+	}
+	return trimmed
+}
+
 func (s *mcpSession) sendAgentMsg(ctx context.Context, msg protocol.AgentMessage) error {
-	raw, err := json.Marshal(msg)
+	raw, err := protocol.MarshalAgentMessage(msg)
 	if err != nil {
 		return err
 	}
@@ -941,6 +959,97 @@ func (s *mcpSession) sendAgentMsg(ctx context.Context, msg protocol.AgentMessage
 	return s.channels.Agent.SendText(string(raw))
 }
 
+func (s *mcpSession) fetchAgentTaskList(ctx context.Context) ([]protocol.AgentTaskSummary, error) {
+	ch := make(chan agentTaskListWaitResult, 1)
+	reqID := "tl-" + protocol.NewID()[:8]
+	s.agentMu.Lock()
+	s.agentTaskWaiter = append(s.agentTaskWaiter, ch)
+	s.agentMu.Unlock()
+
+	removeWaiter := func() {
+		s.agentMu.Lock()
+		keep := s.agentTaskWaiter[:0]
+		for _, w := range s.agentTaskWaiter {
+			if w != ch {
+				keep = append(keep, w)
+			}
+		}
+		s.agentTaskWaiter = keep
+		s.agentMu.Unlock()
+	}
+
+	if err := s.sendAgentMsg(ctx, protocol.AgentMessage{
+		Type:      protocol.AgentMsgTaskList,
+		RequestID: reqID,
+	}); err != nil {
+		removeWaiter()
+		return nil, err
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			return nil, res.err
+		}
+		return res.tasks, nil
+	case <-s.doneCh():
+		removeWaiter()
+		return nil, errors.New("remote session disconnected while listing AI Agent tasks")
+	case <-waitCtx.Done():
+		removeWaiter()
+		s.agentMu.Lock()
+		var fallback []protocol.AgentTaskSummary
+		if s.agentCatalog != nil {
+			fallback = append([]protocol.AgentTaskSummary(nil), s.agentCatalog.ActiveTasks...)
+		}
+		s.agentMu.Unlock()
+		return fallback, nil
+	}
+}
+
+func matchRemoteTaskForMCP(tasks []protocol.AgentTaskSummary, agentID, convID, runID, taskID string, requireActive bool) (protocol.AgentTaskSummary, bool) {
+	normAgent := strings.TrimSpace(agentID)
+	normConv := strings.TrimSpace(convID)
+	normRun := strings.TrimSpace(runID)
+	normTask := strings.TrimSpace(taskID)
+
+	var finishedMatch *protocol.AgentTaskSummary
+	for i := range tasks {
+		t := tasks[i]
+		active := isMCPTaskActiveStatus(t.Status)
+		if requireActive && !active {
+			continue
+		}
+		matched := false
+		switch {
+		case normTask != "" && t.TaskID == normTask:
+			matched = true
+		case normRun != "" && (t.RunID == normRun || t.TaskID == normRun):
+			matched = true
+		case normConv != "" && (t.ConversationID == normConv || t.TaskID == normConv || t.RunID == normConv):
+			if normAgent == "" || strings.EqualFold(t.AgentID, normAgent) {
+				matched = true
+			}
+		}
+		if !matched {
+			continue
+		}
+		if active {
+			return t, true
+		}
+		if finishedMatch == nil {
+			cp := t
+			finishedMatch = &cp
+		}
+	}
+	if !requireActive && finishedMatch != nil {
+		return *finishedMatch, true
+	}
+	return protocol.AgentTaskSummary{}, false
+}
+
 func (b *LiveBackend) AgentList(ctx context.Context, sessionID string) (map[string]any, error) {
 	s, err := b.getSession(sessionID)
 	if err != nil {
@@ -954,25 +1063,49 @@ func (b *LiveBackend) AgentList(ctx context.Context, sessionID string) (map[stri
 			return nil, err
 		}
 	}
-	ch := make(chan *protocol.AgentCatalog, 1)
+	ch := make(chan agentCatalogWaitResult, 1)
+	reqID := "cat-" + protocol.NewID()[:8]
 	s.agentMu.Lock()
-	if s.agentCatalog != nil {
-		cat := *s.agentCatalog
-		s.agentMu.Unlock()
-		return map[string]any{"catalog": cat}, nil
-	}
 	s.agentCatWaiter = append(s.agentCatWaiter, ch)
 	s.agentMu.Unlock()
 
-	_ = s.sendAgentMsg(ctx, protocol.AgentMessage{Type: protocol.AgentMsgCatalog, RequestID: "cat-" + protocol.NewID()[:8]})
+	removeWaiter := func() {
+		s.agentMu.Lock()
+		keep := s.agentCatWaiter[:0]
+		for _, w := range s.agentCatWaiter {
+			if w != ch {
+				keep = append(keep, w)
+			}
+		}
+		s.agentCatWaiter = keep
+		s.agentMu.Unlock()
+	}
+
+	if err := s.sendAgentMsg(ctx, protocol.AgentMessage{
+		Type:      protocol.AgentMsgCatalog,
+		RequestID: reqID,
+		Refresh:   true,
+	}); err != nil {
+		removeWaiter()
+		return nil, err
+	}
+
 	waitCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	select {
-	case cat := <-ch:
-		return map[string]any{"catalog": cat}, nil
+	case res := <-ch:
+		if res.err != nil {
+			return nil, res.err
+		}
+		if res.catalog == nil {
+			return nil, errors.New("empty AI Agent catalog returned by remote host")
+		}
+		return map[string]any{"catalog": *res.catalog}, nil
 	case <-s.doneCh():
+		removeWaiter()
 		return nil, errors.New("remote session disconnected while waiting for AI Agent catalog")
 	case <-waitCtx.Done():
+		removeWaiter()
 		return nil, errors.New("timed out waiting for remote AI Agent catalog")
 	}
 }
@@ -989,15 +1122,97 @@ func (b *LiveBackend) AgentRun(ctx context.Context, req AgentRunRequest) (map[st
 		return nil, fmt.Errorf("deskpeer_agent_run requires an 'agent', 'desktop', or 'omni' session (current kind: %s)", s.kind)
 	}
 	agentID := strings.TrimSpace(req.AgentID)
+	remoteConvID := strings.TrimSpace(req.RemoteSessionID)
+
+	if req.Cancel {
+		targetRunID := strings.TrimSpace(req.RunID)
+		targetTaskID := strings.TrimSpace(req.TaskID)
+		s.agentMu.Lock()
+		if col := s.agentRunActive; col != nil {
+			matches := (targetRunID == "" && targetTaskID == "" && remoteConvID == "") ||
+				(targetRunID != "" && col.runID == targetRunID) ||
+				(targetTaskID != "" && col.taskID == targetTaskID) ||
+				(remoteConvID != "" && col.remoteSessionID == remoteConvID)
+			if matches {
+				if targetRunID == "" {
+					targetRunID = col.runID
+				}
+				if targetTaskID == "" {
+					targetTaskID = col.taskID
+				}
+			}
+		}
+		s.agentMu.Unlock()
+
+		if targetRunID == "" && targetTaskID == "" && remoteConvID != "" {
+			if tasks, lErr := s.fetchAgentTaskList(ctx); lErr == nil {
+				if matched, ok := matchRemoteTaskForMCP(tasks, agentID, remoteConvID, "", "", true); ok {
+					targetTaskID = matched.TaskID
+					targetRunID = matched.RunID
+				}
+			}
+		}
+		if targetTaskID != "" {
+			_ = s.sendAgentMsg(ctx, protocol.AgentMessage{
+				Type:   protocol.AgentMsgTaskCancel,
+				TaskID: targetTaskID,
+			})
+		}
+		if targetRunID != "" || targetTaskID == "" {
+			if err := s.sendAgentMsg(ctx, protocol.AgentMessage{
+				Type:  protocol.AgentMsgCancel,
+				RunID: targetRunID,
+			}); err != nil && targetTaskID == "" {
+				return nil, err
+			}
+		}
+		resp := map[string]any{
+			"ok":        true,
+			"cancelled": true,
+		}
+		if targetRunID != "" {
+			resp["run_id"] = targetRunID
+		}
+		if targetTaskID != "" {
+			resp["task_id"] = targetTaskID
+		}
+		if remoteConvID != "" {
+			resp["remote_session_id"] = remoteConvID
+		}
+		return resp, nil
+	}
+
+	targetTaskID := strings.TrimSpace(req.TaskID)
 	prompt := strings.TrimSpace(req.Prompt)
+	normMode := normalizeMCPAgentPermissionMode(req.PermissionMode)
+
+	// Poll / collect buffered replay output for an existing background task_id when prompt is omitted.
+	if targetTaskID != "" && prompt == "" {
+		return b.pollAgentTaskByID(ctx, s, targetTaskID, agentID, remoteConvID, normMode, req.TimeoutSec)
+	}
+
 	if agentID == "" || prompt == "" {
 		return nil, errors.New("agent_id and prompt are required")
 	}
 
 	runID := "run-" + protocol.NewID()[:12]
+	taskID := targetTaskID
+	if taskID == "" {
+		taskID = runID
+	}
+	reqID := "req-" + protocol.NewID()[:8]
 	col := &agentRunCollector{
-		runID:  runID,
-		doneCh: make(chan agentRunOutcome, 1),
+		reqID:           reqID,
+		runID:           runID,
+		taskID:          taskID,
+		agentID:         agentID,
+		mode:            normMode,
+		remoteSessionID: remoteConvID,
+		allowReattach:   remoteConvID != "",
+		reattachCh:      make(chan struct{}, 1),
+		startedCh:       make(chan struct{}, 1),
+		initCh:          make(chan struct{}, 1),
+		doneCh:          make(chan agentRunOutcome, 1),
 	}
 	s.agentMu.Lock()
 	if s.agentRunActive != nil {
@@ -1009,14 +1224,15 @@ func (b *LiveBackend) AgentRun(ctx context.Context, req AgentRunRequest) (map[st
 
 	sendErr := s.sendAgentMsg(ctx, protocol.AgentMessage{
 		Type:           protocol.AgentMsgRun,
-		RequestID:      "req-" + protocol.NewID()[:8],
+		RequestID:      reqID,
 		RunID:          runID,
+		TaskID:         taskID,
 		AgentID:        agentID,
 		Cwd:            strings.TrimSpace(req.Cwd),
 		Prompt:         prompt,
 		Model:          strings.TrimSpace(req.Model),
-		Mode:           strings.TrimSpace(req.PermissionMode),
-		ConversationID: strings.TrimSpace(req.RemoteSessionID),
+		Mode:           normMode,
+		ConversationID: remoteConvID,
 		UseWorktree:    req.UseWorktree,
 	})
 	if sendErr != nil {
@@ -1028,6 +1244,10 @@ func (b *LiveBackend) AgentRun(ctx context.Context, req AgentRunRequest) (map[st
 		return nil, sendErr
 	}
 
+	if req.Background {
+		return b.awaitBackgroundTaskLaunch(ctx, s, col, agentID, runID, taskID)
+	}
+
 	timeout := time.Duration(req.TimeoutSec) * time.Second
 	if timeout <= 0 {
 		timeout = 180 * time.Second
@@ -1037,51 +1257,360 @@ func (b *LiveBackend) AgentRun(ctx context.Context, req AgentRunRequest) (map[st
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	select {
-	case out := <-col.doneCh:
+	for {
+		select {
+		case <-col.reattachCh:
+			tasks, lErr := s.fetchAgentTaskList(runCtx)
+			matched, ok := protocol.AgentTaskSummary{}, false
+			if lErr == nil {
+				matched, ok = matchRemoteTaskForMCP(tasks, agentID, remoteConvID, "", "", false)
+			}
+			if !ok {
+				s.agentMu.Lock()
+				if s.agentRunActive == col {
+					s.agentRunActive = nil
+				}
+				s.agentMu.Unlock()
+				return nil, errors.New("this conversation already has an active run in progress on the host")
+			}
+			s.agentMu.Lock()
+			col.taskID = matched.TaskID
+			col.runID = firstNonEmpty(matched.RunID, matched.TaskID)
+			col.reattached = true
+			if matched.ConversationID != "" {
+				col.remoteSessionID = matched.ConversationID
+			}
+			s.agentMu.Unlock()
+
+			subErr := s.sendAgentMsg(runCtx, protocol.AgentMessage{
+				Type:      protocol.AgentMsgTaskSubscribe,
+				RequestID: "ts-" + protocol.NewID()[:8],
+				TaskID:    matched.TaskID,
+				SinceSeq:  0,
+			})
+			if subErr != nil {
+				s.agentMu.Lock()
+				if s.agentRunActive == col {
+					s.agentRunActive = nil
+				}
+				s.agentMu.Unlock()
+				return nil, subErr
+			}
+
+		case out := <-col.doneCh:
+			if out.errMsg != "" {
+				return nil, errors.New(out.errMsg)
+			}
+			resp := map[string]any{
+				"ok":                true,
+				"run_id":            firstNonEmpty(out.runID, runID),
+				"agent_id":          agentID,
+				"remote_session_id": out.remoteSessionID,
+				"exit_code":         out.exitCode,
+				"output":            out.text,
+				"thinking":          truncateText(out.thinking, 2000),
+				"tools":             out.tools,
+			}
+			if out.taskID != "" {
+				resp["task_id"] = out.taskID
+			}
+			if out.reattached {
+				resp["reattached"] = true
+			}
+			return resp, nil
+
+		case <-s.doneCh():
+			s.agentMu.Lock()
+			if s.agentRunActive == col {
+				s.agentRunActive = nil
+			}
+			s.agentMu.Unlock()
+			return nil, errors.New("remote session disconnected during AI Agent execution")
+
+		case <-runCtx.Done():
+			s.agentMu.Lock()
+			activeRunID := firstNonEmpty(col.runID, runID)
+			activeTaskID := col.taskID
+			reattached := col.reattached
+			if s.agentRunActive == col {
+				s.agentRunActive = nil
+			}
+			partial := col.text.String()
+			thinking := truncateText(col.thinking.String(), 2000)
+			tools := append([]map[string]any(nil), col.tools...)
+			statusMsg := col.statusMsg
+			remoteSessID := col.remoteSessionID
+			s.agentMu.Unlock()
+
+			if !reattached {
+				_ = s.sendAgentMsg(context.Background(), protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: activeRunID})
+			}
+			resp := map[string]any{
+				"ok":             false,
+				"timed_out":      true,
+				"run_id":         activeRunID,
+				"partial_output": partial,
+			}
+			if activeTaskID != "" {
+				resp["task_id"] = activeTaskID
+			}
+			if reattached {
+				resp["reattached"] = true
+			}
+			if remoteSessID != "" {
+				resp["remote_session_id"] = remoteSessID
+			}
+			if statusMsg != "" {
+				resp["status"] = statusMsg
+			}
+			if thinking != "" {
+				resp["thinking"] = thinking
+			}
+			if len(tools) > 0 {
+				resp["tools"] = tools
+			}
+			return resp, nil
+		}
+	}
+}
+
+func (b *LiveBackend) awaitBackgroundTaskLaunch(
+	ctx context.Context,
+	s *mcpSession,
+	col *agentRunCollector,
+	agentID, runID, taskID string,
+) (map[string]any, error) {
+	detachAndSnapshot := func() map[string]any {
+		s.agentMu.Lock()
+		if s.agentRunActive == col {
+			s.agentRunActive = nil
+		}
+		remoteSessID := col.remoteSessionID
+		statusMsg := col.statusMsg
+		partial := col.text.String()
+		s.agentMu.Unlock()
+
+		resp := map[string]any{
+			"ok":         true,
+			"background": true,
+			"status":     protocol.AgentTaskStatusRunning,
+			"task_id":    taskID,
+			"run_id":     runID,
+			"agent_id":   agentID,
+		}
+		if remoteSessID != "" {
+			resp["remote_session_id"] = remoteSessID
+		}
+		if statusMsg != "" {
+			resp["status_message"] = statusMsg
+		}
+		if partial != "" {
+			resp["partial_output"] = partial
+		}
+		return resp
+	}
+
+	finishFromOutcome := func(out agentRunOutcome) (map[string]any, error) {
 		if out.errMsg != "" {
 			return nil, errors.New(out.errMsg)
 		}
-		return map[string]any{
+		resp := map[string]any{
 			"ok":                true,
-			"run_id":            runID,
+			"background":        true,
+			"status":            protocol.AgentTaskStatusDone,
+			"task_id":           firstNonEmpty(out.taskID, taskID),
+			"run_id":            firstNonEmpty(out.runID, runID),
 			"agent_id":          agentID,
 			"remote_session_id": out.remoteSessionID,
 			"exit_code":         out.exitCode,
 			"output":            out.text,
 			"thinking":          truncateText(out.thinking, 2000),
 			"tools":             out.tools,
-		}, nil
+		}
+		return resp, nil
+	}
+
+	startupTimer := time.NewTimer(1500 * time.Millisecond)
+	defer startupTimer.Stop()
+
+	select {
+	case out := <-col.doneCh:
+		return finishFromOutcome(out)
+	case <-col.initCh:
+		return detachAndSnapshot(), nil
+	case <-col.startedCh:
+		// Wait briefly in case session_init with conversation_id arrives right after first status event.
+		initGrace := time.NewTimer(200 * time.Millisecond)
+		defer initGrace.Stop()
+		select {
+		case out := <-col.doneCh:
+			return finishFromOutcome(out)
+		case <-col.initCh:
+			return detachAndSnapshot(), nil
+		case <-initGrace.C:
+			return detachAndSnapshot(), nil
+		case <-ctx.Done():
+			return detachAndSnapshot(), nil
+		}
+	case <-startupTimer.C:
+		return detachAndSnapshot(), nil
 	case <-s.doneCh():
 		s.agentMu.Lock()
 		if s.agentRunActive == col {
 			s.agentRunActive = nil
 		}
 		s.agentMu.Unlock()
-		return nil, errors.New("remote session disconnected during AI Agent execution")
-	case <-runCtx.Done():
-		_ = s.sendAgentMsg(context.Background(), protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: runID})
+		return nil, errors.New("remote session disconnected while launching background AI Agent task")
+	case <-ctx.Done():
 		s.agentMu.Lock()
 		if s.agentRunActive == col {
 			s.agentRunActive = nil
 		}
+		s.agentMu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+func (b *LiveBackend) pollAgentTaskByID(
+	ctx context.Context,
+	s *mcpSession,
+	targetTaskID, agentID, remoteConvID, normMode string,
+	timeoutSec int,
+) (map[string]any, error) {
+	var initialSummary *protocol.AgentTaskSummary
+	if tasks, lErr := s.fetchAgentTaskList(ctx); lErr == nil && len(tasks) > 0 {
+		if matched, ok := matchRemoteTaskForMCP(tasks, agentID, "", targetTaskID, targetTaskID, false); ok {
+			cp := matched
+			initialSummary = &cp
+			targetTaskID = matched.TaskID
+			if agentID == "" {
+				agentID = matched.AgentID
+			}
+			if remoteConvID == "" {
+				remoteConvID = matched.ConversationID
+			}
+		}
+	}
+
+	subReqID := "ts-" + protocol.NewID()[:8]
+	col := &agentRunCollector{
+		reqID:           subReqID,
+		taskID:          targetTaskID,
+		agentID:         agentID,
+		mode:            normMode,
+		remoteSessionID: remoteConvID,
+		reattached:      true,
+		replayReadyCh:   make(chan struct{}, 1),
+		doneCh:          make(chan agentRunOutcome, 1),
+	}
+	if initialSummary != nil {
+		col.runID = firstNonEmpty(initialSummary.RunID, initialSummary.TaskID)
+		col.taskStatus = initialSummary.Status
+		col.taskError = initialSummary.Error
+	}
+
+	s.agentMu.Lock()
+	if s.agentRunActive != nil {
+		s.agentMu.Unlock()
+		return nil, errors.New("another remote AI Agent run or subscription is already active on this session")
+	}
+	s.agentRunActive = col
+	s.agentMu.Unlock()
+
+	if err := s.sendAgentMsg(ctx, protocol.AgentMessage{
+		Type:      protocol.AgentMsgTaskSubscribe,
+		RequestID: subReqID,
+		TaskID:    targetTaskID,
+		SinceSeq:  0,
+	}); err != nil {
+		s.agentMu.Lock()
+		if s.agentRunActive == col {
+			s.agentRunActive = nil
+		}
+		s.agentMu.Unlock()
+		return nil, err
+	}
+
+	formatOutcome := func(out agentRunOutcome) (map[string]any, error) {
+		if out.errorCode == "task_not_found" {
+			return nil, errors.New(out.errMsg)
+		}
+		status := firstNonEmpty(out.taskStatus, protocol.AgentTaskStatusDone)
+		if out.errMsg != "" {
+			if status == "" || isMCPTaskActiveStatus(status) || status == protocol.AgentTaskStatusDone {
+				status = protocol.AgentTaskStatusError
+			}
+			resp := map[string]any{
+				"ok":                false,
+				"status":            status,
+				"error":             out.errMsg,
+				"task_id":           firstNonEmpty(out.taskID, targetTaskID),
+				"run_id":            firstNonEmpty(out.runID, targetTaskID),
+				"remote_session_id": out.remoteSessionID,
+				"exit_code":         out.exitCode,
+				"output":            out.text,
+				"thinking":          truncateText(out.thinking, 2000),
+				"tools":             out.tools,
+			}
+			if agentID != "" {
+				resp["agent_id"] = agentID
+			}
+			return resp, nil
+		}
+		resp := map[string]any{
+			"ok":                true,
+			"status":            protocol.AgentTaskStatusDone,
+			"task_id":           firstNonEmpty(out.taskID, targetTaskID),
+			"run_id":            firstNonEmpty(out.runID, targetTaskID),
+			"remote_session_id": out.remoteSessionID,
+			"exit_code":         out.exitCode,
+			"output":            out.text,
+			"thinking":          truncateText(out.thinking, 2000),
+			"tools":             out.tools,
+		}
+		if agentID != "" {
+			resp["agent_id"] = agentID
+		}
+		return resp, nil
+	}
+
+	snapshotActive := func(timedOut bool) map[string]any {
+		s.agentMu.Lock()
+		if s.agentRunActive == col {
+			s.agentRunActive = nil
+		}
+		status := firstNonEmpty(col.taskStatus, protocol.AgentTaskStatusRunning)
+		effRunID := firstNonEmpty(col.runID, targetTaskID)
+		effAgent := firstNonEmpty(col.agentID, agentID)
+		remoteSessID := col.remoteSessionID
 		partial := col.text.String()
 		thinking := truncateText(col.thinking.String(), 2000)
 		tools := append([]map[string]any(nil), col.tools...)
 		statusMsg := col.statusMsg
-		remoteSessID := col.remoteSessionID
+		lastSeq := col.lastSeq
 		s.agentMu.Unlock()
+
 		resp := map[string]any{
-			"ok":             false,
-			"timed_out":      true,
-			"run_id":         runID,
+			"ok":             true,
+			"background":     true,
+			"status":         status,
+			"task_id":        targetTaskID,
+			"run_id":         effRunID,
+			"output":         partial,
 			"partial_output": partial,
+			"last_seq":       lastSeq,
+		}
+		if timedOut {
+			resp["timed_out"] = true
+		}
+		if effAgent != "" {
+			resp["agent_id"] = effAgent
 		}
 		if remoteSessID != "" {
 			resp["remote_session_id"] = remoteSessID
 		}
 		if statusMsg != "" {
-			resp["status"] = statusMsg
+			resp["status_message"] = statusMsg
 		}
 		if thinking != "" {
 			resp["thinking"] = thinking
@@ -1089,7 +1618,62 @@ func (b *LiveBackend) AgentRun(ctx context.Context, req AgentRunRequest) (map[st
 		if len(tools) > 0 {
 			resp["tools"] = tools
 		}
-		return resp, nil
+		return resp
+	}
+
+	// Instant status + buffered replay poll when timeout_sec <= 0.
+	if timeoutSec <= 0 {
+		pollTimer := time.NewTimer(4 * time.Second)
+		defer pollTimer.Stop()
+		select {
+		case out := <-col.doneCh:
+			return formatOutcome(out)
+		case <-col.replayReadyCh:
+			// Check non-blocking doneCh once in case terminal TurnDone triggered both.
+			select {
+			case out := <-col.doneCh:
+				return formatOutcome(out)
+			default:
+			}
+			return snapshotActive(false), nil
+		case <-s.doneCh():
+			s.agentMu.Lock()
+			if s.agentRunActive == col {
+				s.agentRunActive = nil
+			}
+			s.agentMu.Unlock()
+			return nil, errors.New("remote session disconnected while polling AI Agent task")
+		case <-pollTimer.C:
+			return snapshotActive(false), nil
+		case <-ctx.Done():
+			s.agentMu.Lock()
+			if s.agentRunActive == col {
+				s.agentRunActive = nil
+			}
+			s.agentMu.Unlock()
+			return nil, ctx.Err()
+		}
+	}
+
+	waitDur := time.Duration(timeoutSec) * time.Second
+	if waitDur > 600*time.Second {
+		waitDur = 600 * time.Second
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, waitDur)
+	defer cancel()
+
+	select {
+	case out := <-col.doneCh:
+		return formatOutcome(out)
+	case <-s.doneCh():
+		s.agentMu.Lock()
+		if s.agentRunActive == col {
+			s.agentRunActive = nil
+		}
+		s.agentMu.Unlock()
+		return nil, errors.New("remote session disconnected while waiting for AI Agent task")
+	case <-waitCtx.Done():
+		return snapshotActive(true), nil
 	}
 }
 

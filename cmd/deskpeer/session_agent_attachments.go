@@ -26,7 +26,9 @@ type agentPendingAttachment struct {
 	size        int64
 	isImage     bool
 	relPath     string
+	localPath   string
 	hostPath    string
+	rawData     []byte
 	previewData []byte
 	uploading   bool
 	progress    float32
@@ -50,6 +52,7 @@ func (a *agentPendingAttachment) toBridge() uibridge.AgentAttachmentState {
 		Uploading:   a.uploading,
 		Progress:    a.progress,
 		Ready:       a.ready,
+		CanRetry:    a.errText != "" && !a.uploading && (len(a.rawData) > 0 || strings.TrimSpace(a.localPath) != "" || strings.TrimSpace(a.hostPath) != ""),
 		ErrorText:   a.errText,
 	}
 }
@@ -124,7 +127,10 @@ func (cs *controllerSession) attachAgentLocalFiles(paths []string) {
 		cs.setAgentErrText(tr("Select an allowed workspace directory first."))
 		return
 	}
-	copied := append([]string(nil), paths...)
+	copied := sanitizeDroppedLocalPaths(paths)
+	if len(copied) == 0 {
+		return
+	}
 	go func() {
 		for _, p := range copied {
 			trimmed := strings.TrimSpace(p)
@@ -199,10 +205,14 @@ func (cs *controllerSession) uploadAgentAttachmentFile(path string) {
 	if idx := strings.IndexByte(mimeType, ';'); idx >= 0 {
 		mimeType = strings.TrimSpace(mimeType[:idx])
 	}
-	cs.uploadAgentAttachmentBytes(name, mimeType, data)
+	cs.uploadAgentAttachmentBytesWithSource(name, mimeType, path, data)
 }
 
 func (cs *controllerSession) uploadAgentAttachmentBytes(name, mimeType string, data []byte) {
+	cs.uploadAgentAttachmentBytesWithSource(name, mimeType, "", data)
+}
+
+func (cs *controllerSession) uploadAgentAttachmentBytesWithSource(name, mimeType, localPath string, data []byte) {
 	as := cs.ensureAgentState()
 	if as == nil {
 		return
@@ -227,16 +237,19 @@ func (cs *controllerSession) uploadAgentAttachmentBytes(name, mimeType string, d
 		return
 	}
 	uploadID := protocol.NewID()
+	rawCopy := append([]byte(nil), data...)
 	var previewCopy []byte
-	if isImg && len(data) > 0 {
-		previewCopy = append([]byte(nil), data...)
+	if isImg && len(rawCopy) > 0 {
+		previewCopy = rawCopy
 	}
 	item := &agentPendingAttachment{
 		id:          uploadID,
 		name:        safeName,
 		mimeType:    strings.TrimSpace(mimeType),
-		size:        int64(len(data)),
+		size:        int64(len(rawCopy)),
 		isImage:     isImg,
+		localPath:   strings.TrimSpace(localPath),
+		rawData:     rawCopy,
 		previewData: previewCopy,
 		uploading:   true,
 		progress:    0,
@@ -375,6 +388,7 @@ func (cs *controllerSession) handleAgentUploadAck(msg protocol.AgentMessage) {
 			att.progress = 1
 			att.ready = true
 			att.errText = ""
+			att.rawData = nil
 			if msg.Attachment.RelPath != "" {
 				att.relPath = msg.Attachment.RelPath
 			}
@@ -401,6 +415,7 @@ func (cs *controllerSession) removeAgentAttachment(id string) {
 	for _, att := range as.pendingAttachments {
 		if att.id == targetID {
 			att.cancelled = true
+			att.rawData = nil
 			found = true
 			continue
 		}
@@ -415,6 +430,120 @@ func (cs *controllerSession) removeAgentAttachment(id string) {
 		})
 		cs.updateSessionUI(func() {})
 	}
+}
+
+func (cs *controllerSession) retryAgentAttachment(id string) {
+	as := cs.ensureAgentState()
+	targetID := strings.TrimSpace(id)
+	if as == nil || targetID == "" {
+		return
+	}
+	newUploadID := protocol.NewID()
+	as.mu.Lock()
+	cwd := strings.TrimSpace(as.currentCwd)
+	if cwd == "" {
+		as.errText = tr("Select an allowed workspace directory first.")
+		as.mu.Unlock()
+		cs.updateSessionUI(func() {})
+		return
+	}
+	var target *agentPendingAttachment
+	for _, att := range as.pendingAttachments {
+		if att.id == targetID {
+			target = att
+			break
+		}
+	}
+	if target == nil || target.uploading || strings.TrimSpace(target.errText) == "" {
+		as.mu.Unlock()
+		return
+	}
+	hostPath := strings.TrimSpace(target.hostPath)
+	localPath := strings.TrimSpace(target.localPath)
+	rawCopy := append([]byte(nil), target.rawData...)
+	if hostPath == "" && localPath == "" && len(rawCopy) == 0 {
+		as.mu.Unlock()
+		return
+	}
+	target.id = newUploadID
+	target.cancelled = false
+	target.uploading = true
+	target.ready = false
+	target.errText = ""
+	target.progress = 0
+	if hostPath != "" {
+		target.progress = 0.5
+	}
+	if target.isImage && len(target.previewData) > 0 {
+		ck := as.ensureCockpitLocked()
+		ck.artifactsByID[newUploadID] = &agentArtifactDownload{
+			state: uibridge.AgentArtifactState{
+				ID:       newUploadID,
+				Name:     target.name,
+				MimeType: target.mimeType,
+				Size:     int64(len(target.previewData)),
+				IsImage:  true,
+				Data:     target.previewData,
+			},
+		}
+	}
+	var hostReqID string
+	if hostPath != "" {
+		hostReqID = protocol.NewID()
+		as.ensureCockpitLocked().hostAttachReqID = hostReqID
+	}
+	as.errText = ""
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+
+	if hostPath != "" {
+		if err := cs.sendAgentMsg(protocol.AgentMessage{
+			Type:      protocol.AgentMsgAttachHostFile,
+			RequestID: hostReqID,
+			UploadID:  newUploadID,
+			Cwd:       cwd,
+			Path:      hostPath,
+		}); err != nil {
+			as.mu.Lock()
+			if target.id == newUploadID && !target.cancelled {
+				target.uploading = false
+				target.ready = false
+				target.errText = err.Error()
+				as.errText = err.Error()
+			}
+			as.mu.Unlock()
+			cs.updateSessionUI(func() {})
+		}
+		return
+	}
+
+	go func() {
+		data := rawCopy
+		if len(data) == 0 && localPath != "" {
+			readBytes, err := os.ReadFile(localPath)
+			if err != nil {
+				errMsg := readableError(err)
+				as.mu.Lock()
+				if target.id == newUploadID && !target.cancelled {
+					target.uploading = false
+					target.ready = false
+					target.errText = errMsg
+					as.errText = errMsg
+				}
+				as.mu.Unlock()
+				cs.updateSessionUI(func() {})
+				return
+			}
+			data = readBytes
+			as.mu.Lock()
+			if target.id == newUploadID && !target.cancelled {
+				target.rawData = append([]byte(nil), data...)
+				target.size = int64(len(data))
+			}
+			as.mu.Unlock()
+		}
+		cs.streamAgentAttachmentUpload(target, cwd, data)
+	}()
 }
 
 func (cs *controllerSession) clearAgentPendingAttachmentsLocked() []string {

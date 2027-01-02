@@ -121,20 +121,19 @@ func extractRecommendedChoice(raw string) (string, bool) {
 }
 
 func classifyCommandRisk(command string) string {
-	lower := strings.ToLower(strings.TrimSpace(command))
-	if lower == "" {
+	trimmed := strings.TrimSpace(command)
+	if trimmed == "" {
 		return protocol.AgentRiskMedium
 	}
+	if _, matched := matchHighRiskShellCommand(trimmed, true); matched {
+		return protocol.AgentRiskHigh
+	}
+	lower := strings.ToLower(trimmed)
 	for _, rule := range highRiskRules {
 		for _, marker := range rule.markers {
 			if strings.Contains(lower, marker) {
 				return protocol.AgentRiskHigh
 			}
-		}
-	}
-	for _, marker := range []string{"sc.exe ", "sc ", "net stop", "taskkill", "kill ", "pkill ", "chmod ", "chown ", "rm ", "del ", "git push", "git reset", "npm publish", "docker rm"} {
-		if strings.Contains(lower, marker) {
-			return protocol.AgentRiskHigh
 		}
 	}
 	return protocol.AgentRiskMedium
@@ -183,11 +182,29 @@ type managedInteractiveProc struct {
 	runCtx        context.Context
 	cancel        context.CancelFunc
 	runState      *activeRunState
+	procWaitDone  chan struct{}
+	waitCode      int
+	waitErr       error
+	stdoutMu      sync.Mutex
+	stdoutDone    <-chan struct{}
+	closeStdout   func()
 	stderrBuf     bytes.Buffer
 	stderrLimited *limitedBuffer
 	stderrDone    chan struct{}
 	closeStderr   func()
 	releaseRunner func()
+}
+
+func (m *managedInteractiveProc) SetStdoutDone(ch <-chan struct{}) {
+	m.stdoutMu.Lock()
+	m.stdoutDone = ch
+	m.stdoutMu.Unlock()
+}
+
+func (m *managedInteractiveProc) CloseStdout() {
+	if m != nil && m.closeStdout != nil {
+		m.closeStdout()
+	}
 }
 
 func (r *Runner) startManagedInteractiveProcess(
@@ -265,13 +282,24 @@ func (r *Runner) startManagedInteractiveProcess(
 	r.startMu.Unlock()
 
 	m := &managedInteractiveProc{
-		proc:       proc,
-		runCtx:     runCtx,
-		cancel:     cancel,
-		runState:   runState,
-		stderrDone: make(chan struct{}),
+		proc:         proc,
+		runCtx:       runCtx,
+		cancel:       cancel,
+		runState:     runState,
+		procWaitDone: make(chan struct{}),
+		stderrDone:   make(chan struct{}),
 	}
 	m.stderrLimited = &limitedBuffer{buf: &m.stderrBuf, max: maxStderrBytes}
+
+	stdout := proc.Stdout()
+	var closeStdoutOnce sync.Once
+	m.closeStdout = func() {
+		closeStdoutOnce.Do(func() {
+			if stdout != nil {
+				_ = stdout.Close()
+			}
+		})
+	}
 
 	stderr := proc.Stderr()
 	var closeStderrOnce sync.Once
@@ -291,6 +319,11 @@ func (r *Runner) startManagedInteractiveProcess(
 	} else {
 		close(m.stderrDone)
 	}
+
+	go func() {
+		m.waitCode, m.waitErr = proc.Wait()
+		close(m.procWaitDone)
+	}()
 
 	var releaseOnce sync.Once
 	m.releaseRunner = func() {
@@ -313,26 +346,30 @@ func (m *managedInteractiveProc) finishProcess(jw *jsonLineWriter, terminateImme
 	}
 	if terminateImmediately {
 		m.proc.Terminate()
-	}
-	waitCh := make(chan struct{})
-	var exitCode int
-	var waitErr error
-	go func() {
-		exitCode, waitErr = m.proc.Wait()
-		close(waitCh)
-	}()
-
-	if !terminateImmediately {
+		<-m.procWaitDone
+	} else {
 		timer := time.NewTimer(interactiveShutdownGrace)
 		select {
-		case <-waitCh:
+		case <-m.procWaitDone:
 			timer.Stop()
 		case <-timer.C:
 			m.proc.Terminate()
-			<-waitCh
+			<-m.procWaitDone
 		}
-	} else {
-		<-waitCh
+	}
+
+	m.stdoutMu.Lock()
+	stdoutDone := m.stdoutDone
+	m.stdoutMu.Unlock()
+	if stdoutDone != nil {
+		outDrain := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-stdoutDone:
+			outDrain.Stop()
+		case <-outDrain.C:
+			m.CloseStdout()
+			<-stdoutDone
+		}
 	}
 
 	drainTimer := time.NewTimer(250 * time.Millisecond)
@@ -343,7 +380,7 @@ func (m *managedInteractiveProc) finishProcess(jw *jsonLineWriter, terminateImme
 		m.closeStderr()
 		<-m.stderrDone
 	}
-	return exitCode, waitErr
+	return m.waitCode, m.waitErr
 }
 
 func makeEventEmitter(onEvent func(protocol.AgentStreamEvent)) func(protocol.AgentStreamEvent) {

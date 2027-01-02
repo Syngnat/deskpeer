@@ -72,7 +72,7 @@ func renderAgentFileRefsStrip(
 	act uibridge.SessionActions,
 	reduceMotion bool,
 ) {
-	refs := uibridge.ExtractFileRefsWithContext(msg.Text, cwd, msg.Tools)
+	refs := uibridge.ExtractFileRefsWithContextCached(msg.ID, msg.Text, cwd, msg.Tools)
 	if len(refs) == 0 {
 		return
 	}
@@ -97,6 +97,7 @@ func renderAgentCheckpointRow(
 	c *ui.Context,
 	tok styles.Tokens,
 	msg uibridge.AgentChatMessageState,
+	armedConfirmKey string,
 	act uibridge.SessionActions,
 	reduceMotion bool,
 ) {
@@ -117,15 +118,29 @@ func renderAgentCheckpointRow(
 				ReduceMotion: reduceMotion,
 			}, cAct.OpenDiff)
 		}
-		if strings.TrimSpace(msg.CheckpointID) != "" {
-			kit.KeycapButton(c, tok, act.Translate("Undo Turn"), kit.ButtonOpts{
-				Key:          "undo-" + msg.CheckpointID,
-				Icon:         icons.RotateCcw,
-				Height:       24,
-				ReduceMotion: reduceMotion,
-			}, func() {
-				cAct.RollbackCheckpoint(msg.CheckpointID)
-			})
+		if cpID := strings.TrimSpace(msg.CheckpointID); cpID != "" {
+			armed := uibridge.ConfirmKeyUndoCheckpoint(cpID) == armedConfirmKey
+			undoLbl := act.Translate("Undo Turn")
+			if armed {
+				undoLbl = act.Translate("Click again to confirm")
+				kit.DangerButton(c, tok, undoLbl, true, kit.ButtonOpts{
+					Key:          "undo-" + cpID,
+					Icon:         icons.RotateCcw,
+					Height:       24,
+					ReduceMotion: reduceMotion,
+				}, func() {
+					cAct.RollbackCheckpoint(cpID)
+				})
+			} else {
+				kit.KeycapButton(c, tok, undoLbl, kit.ButtonOpts{
+					Key:          "undo-" + cpID,
+					Icon:         icons.RotateCcw,
+					Height:       24,
+					ReduceMotion: reduceMotion,
+				}, func() {
+					cAct.RollbackCheckpoint(cpID)
+				})
+			}
 		}
 	})
 }
@@ -240,7 +255,7 @@ func renderAgentEscalateHint(
 			Height:       24,
 			ReduceMotion: reduceMotion,
 		}, func() {
-			act.Agent.Cockpit.EscalateSession(hint.Target)
+			act.Agent.Cockpit.EscalateSessionAt(hint.Target, hint.Cwd)
 		})
 	})
 }

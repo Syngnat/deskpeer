@@ -39,12 +39,9 @@ func probeCommandOutputDirectWithDirs(ctx context.Context, execBin string, execA
 		maxBytes = maxVersionProbeBytes
 	}
 	cmd := exec.CommandContext(ctx, execBin, execArgs...)
-	extraDirs := candidateSearchDirs()
-	if len(searchDirs) > 0 {
-		combined := make([]string, 0, len(searchDirs)+len(extraDirs))
-		combined = append(combined, searchDirs...)
-		combined = append(combined, extraDirs...)
-		extraDirs = combined
+	extraDirs := searchDirs
+	if len(extraDirs) == 0 {
+		extraDirs = candidateSearchDirs()
 	}
 	cmd.Env = mergePathIntoEnv(terminal.SanitizeChildEnv(os.Environ()), extraDirs)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -153,27 +150,60 @@ func probeCommandOutputAsConsoleUser(ctx context.Context, execBin string, execAr
 	}()
 
 	var outBuf, errBuf bytes.Buffer
+	stdout := proc.Stdout()
+	stderr := proc.Stderr()
+	var closeStdoutOnce, closeStderrOnce sync.Once
+	closeStdout := func() {
+		closeStdoutOnce.Do(func() {
+			if stdout != nil {
+				_ = stdout.Close()
+			}
+		})
+	}
+	closeStderr := func() {
+		closeStderrOnce.Do(func() {
+			if stderr != nil {
+				_ = stderr.Close()
+			}
+		})
+	}
+
 	var wg sync.WaitGroup
-	if stdout := proc.Stdout(); stdout != nil {
+	if stdout != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer stdout.Close()
+			defer closeStdout()
 			_, _ = io.Copy(&limitedBuffer{buf: &outBuf, max: maxBytes}, stdout)
 		}()
 	}
-	if stderr := proc.Stderr(); stderr != nil {
+	if stderr != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer stderr.Close()
+			defer closeStderr()
 			_, _ = io.Copy(&limitedBuffer{buf: &errBuf, max: maxBytes}, stderr)
 		}()
 	}
-	wg.Wait()
+	ioDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(ioDone)
+	}()
+
 	code, waitErr := proc.Wait()
 	close(stopWatch)
 	<-watchDone
+
+	drainTimer := time.NewTimer(250 * time.Millisecond)
+	select {
+	case <-ioDone:
+		drainTimer.Stop()
+	case <-drainTimer.C:
+		closeStdout()
+		closeStderr()
+		<-ioDone
+	}
 	if ctx.Err() != nil || waitErr != nil || code != 0 {
 		runErr := waitErr
 		if runErr == nil && code != 0 {

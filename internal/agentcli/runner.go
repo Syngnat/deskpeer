@@ -103,6 +103,10 @@ type Runner struct {
 	activeRun        *activeRunState
 	ptySess          *terminal.Session
 	codexRetryDelays []time.Duration
+	warmMu           sync.Mutex
+	warmCodex        *warmCodexAppServer
+	warmIdleTTL      time.Duration
+	warmNow          func() time.Time
 }
 
 func (r *Runner) effectiveCodexRetryDelays() []time.Duration {
@@ -559,8 +563,10 @@ func (r *Runner) runOneShotStreamAttempt(
 }
 
 // Cancel cancels the currently running stream invocation (if runID is empty or
-// matches the active runID). It returns true if a run was signaled to stop.
+// matches the active runID) and immediately evicts any idle warm session. It
+// returns true if an active run was signaled to stop.
 func (r *Runner) Cancel(runID string) bool {
+	r.EvictWarmSessions()
 	r.mu.Lock()
 	active := r.activeRun
 	r.mu.Unlock()
@@ -616,9 +622,10 @@ func (r *Runner) OpenPTY(req PTYOpenRequest) (*terminal.Session, error) {
 	}
 
 	// Serialize start/transition so a concurrent RunStream cannot interleave
-	// while OpenPTY cancels a prior run and spawns the restricted PTY.
+	// while OpenPTY cancels a prior run, evicts any warm session, and spawns PTY.
 	r.startMu.Lock()
 	defer r.startMu.Unlock()
+	r.EvictWarmSessions()
 
 	r.mu.Lock()
 	if r.closed {
@@ -738,7 +745,8 @@ func (r *Runner) ClearPTYIf(sess *terminal.Session) bool {
 	return false
 }
 
-// Close terminates any running stream process and closes any active PTY.
+// Close terminates any running stream process, evicts any warm session, and
+// closes any active PTY.
 func (r *Runner) Close() error {
 	r.mu.Lock()
 	r.closed = true
@@ -746,6 +754,8 @@ func (r *Runner) Close() error {
 	sess := r.ptySess
 	r.ptySess = nil
 	r.mu.Unlock()
+
+	r.EvictWarmSessions()
 
 	if active != nil {
 		active.cancel()
@@ -964,6 +974,21 @@ func mergePathIntoEnv(base []string, extraDirs []string) []string {
 
 func enrichedEnv() []string {
 	return ensureUTF8LocaleEnv(mergePathIntoEnv(terminal.SanitizeChildEnv(os.Environ()), candidateSearchDirs()))
+}
+
+func prepareConsoleUserProcessEnv(rawUserEnv, searchDirs []string, transform func([]string) []string) ([]string, error) {
+	sanitized := terminal.SanitizeChildEnv(rawUserEnv)
+	if len(sanitized) == 0 {
+		return nil, errors.New("refusing to launch with empty or unsanitized console user environment")
+	}
+	merged := mergePathIntoEnv(sanitized, searchDirs)
+	if transform != nil {
+		merged = transform(merged)
+	}
+	if len(merged) == 0 {
+		return nil, errors.New("console user environment became empty after sanitization")
+	}
+	return merged, nil
 }
 
 func extraPATHOverlay() []string {

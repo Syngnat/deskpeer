@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
 	_ "modernc.org/sqlite"
+
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 const (
@@ -62,6 +65,53 @@ func ensureAgyConversationImportedForActiveUser(homeOverride, convID string) err
 	})
 }
 
+func ensureSafeAgyDirChainUnderHome(home string, create bool, segments ...string) (string, bool, error) {
+	base := stripWindowsVerbatimPrefix(strings.TrimSpace(home))
+	if base == "" || isWindowsUNCPath(base) {
+		return "", false, errors.New("unsafe user home directory")
+	}
+	cur := filepath.Clean(base)
+	if winlock.IsReparsePoint(cur) {
+		return "", false, errors.New("refusing to traverse reparse-point home directory")
+	}
+	if info, err := os.Lstat(cur); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", false, errors.New("user home directory does not exist or is a symlink")
+	}
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, `/\`) {
+			return "", false, errors.New("invalid directory segment")
+		}
+		cur = filepath.Join(cur, seg)
+		if winlock.IsReparsePoint(cur) {
+			return "", false, fmt.Errorf("refusing to traverse reparse point: %s", cur)
+		}
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if os.IsNotExist(err) {
+				if !create {
+					return "", false, nil
+				}
+				if mErr := os.Mkdir(cur, 0o700); mErr != nil && !os.IsExist(mErr) {
+					return "", false, mErr
+				}
+				if winlock.IsReparsePoint(cur) {
+					return "", false, fmt.Errorf("refusing to traverse reparse point after mkdir: %s", cur)
+				}
+				info, err = os.Lstat(cur)
+				if err != nil {
+					return "", false, err
+				}
+			} else {
+				return "", false, err
+			}
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", false, fmt.Errorf("refusing to traverse symlink or non-directory: %s", cur)
+		}
+	}
+	return cur, true, nil
+}
+
 // EnsureAgyConversationImported ensures an Antigravity Desktop/IDE Client
 // conversation under <home>/.gemini/antigravity/ is cloned into the isolated
 // Antigravity CLI store (<home>/.gemini/antigravity-cli/) before launching
@@ -85,28 +135,55 @@ func EnsureAgyConversationImported(home, convID string) error {
 	agyImportMu.Lock()
 	defer agyImportMu.Unlock()
 
-	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
-	clientDir := filepath.Join(home, ".gemini", "antigravity")
-	cliConvDir := filepath.Join(cliDir, "conversations")
-	clientConvDir := filepath.Join(clientDir, "conversations")
+	if existingCLIConvDir, exists, cErr := ensureSafeAgyDirChainUnderHome(home, false, ".gemini", "antigravity-cli", "conversations"); cErr != nil {
+		return cErr
+	} else if exists {
+		dstDB := filepath.Join(existingCLIConvDir, safeID+".db")
+		dstPB := filepath.Join(existingCLIConvDir, safeID+".pb")
+		if fileExistsNonDir(dstDB) || fileExistsNonDir(dstPB) {
+			return nil
+		}
+	}
 
+	clientConvDir, clientExists, err := ensureSafeAgyDirChainUnderHome(home, false, ".gemini", "antigravity", "conversations")
+	if err != nil {
+		return err
+	}
+	if !clientExists {
+		return nil
+	}
+
+	srcDB := filepath.Join(clientConvDir, safeID+".db")
+	srcPB := filepath.Join(clientConvDir, safeID+".pb")
+	_, hasSrcDB := lstatRegularNoReparse(srcDB)
+	_, hasSrcPB := lstatRegularNoReparse(srcPB)
+	if !hasSrcDB && !hasSrcPB {
+		return nil
+	}
+
+	cliConvDir, _, err := ensureSafeAgyDirChainUnderHome(home, true, ".gemini", "antigravity-cli", "conversations")
+	if err != nil {
+		return err
+	}
 	dstDB := filepath.Join(cliConvDir, safeID+".db")
 	dstPB := filepath.Join(cliConvDir, safeID+".pb")
 	if fileExistsNonDir(dstDB) || fileExistsNonDir(dstPB) {
 		return nil
 	}
 
-	srcDB := filepath.Join(clientConvDir, safeID+".db")
-	srcPB := filepath.Join(clientConvDir, safeID+".pb")
-
 	imported := false
 	switch {
-	case isRegularFileNoSymlink(srcDB):
+	case hasSrcDB:
+		if pathExistsLstat(srcDB + "-wal") {
+			if _, ok := lstatRegularNoReparse(srcDB + "-wal"); !ok {
+				return errors.New("refusing to read symlink/reparse source WAL file")
+			}
+		}
 		if err := importAgySQLiteConversation(srcDB, dstDB); err != nil {
 			return err
 		}
 		imported = true
-	case isRegularFileNoSymlink(srcPB):
+	case hasSrcPB:
 		if err := copyFileAtomic(srcPB, dstPB, 0o600); err != nil {
 			return err
 		}
@@ -116,23 +193,27 @@ func EnsureAgyConversationImported(home, convID string) error {
 	}
 
 	if imported {
-		srcBrain := filepath.Join(clientDir, "brain", safeID)
-		dstBrain := filepath.Join(cliDir, "brain", safeID)
-		if isDirNoSymlink(srcBrain) && !pathExistsLstat(dstBrain) {
-			_ = copyDirAtomicSafe(srcBrain, dstBrain, agyImportMaxBrainBytes, agyImportMaxBrainFiles)
+		if srcBrain, brainOK, bErr := ensureSafeAgyDirChainUnderHome(home, false, ".gemini", "antigravity", "brain", safeID); bErr == nil && brainOK {
+			if dstBrainRoot, _, dErr := ensureSafeAgyDirChainUnderHome(home, true, ".gemini", "antigravity-cli", "brain"); dErr == nil {
+				dstBrain := filepath.Join(dstBrainRoot, safeID)
+				if !pathExistsLstat(dstBrain) {
+					_ = copyDirAtomicSafe(srcBrain, dstBrain, agyImportMaxBrainBytes, agyImportMaxBrainFiles)
+				}
+			}
 		}
 
 		if srcAnnDir, ok := verifySafeDirChainUnderHome(home, ".gemini", "antigravity", "annotations"); ok {
 			srcAnn := filepath.Join(srcAnnDir, safeID+".pbtxt")
-			dstAnnDir := filepath.Join(cliDir, "annotations")
-			dstAnn := filepath.Join(dstAnnDir, safeID+".pbtxt")
-			if srcInfo, ok := lstatRegularNoReparse(srcAnn); ok &&
-				(!pathExistsLstat(dstAnnDir) || isDirNoSymlink(dstAnnDir)) &&
-				!pathExistsLstat(dstAnn) {
-				if err := copyFileAtomic(srcAnn, dstAnn, 0o600); err == nil {
-					// Preserve source mtime so the one-time CLI snapshot never spuriously
-					// outranks subsequent Desktop Client edits or unarchives.
-					_ = os.Chtimes(dstAnn, srcInfo.ModTime(), srcInfo.ModTime())
+			if srcInfo, ok := lstatRegularNoReparse(srcAnn); ok {
+				if dstAnnDir, _, aErr := ensureSafeAgyDirChainUnderHome(home, true, ".gemini", "antigravity-cli", "annotations"); aErr == nil {
+					dstAnn := filepath.Join(dstAnnDir, safeID+".pbtxt")
+					if !pathExistsLstat(dstAnn) {
+						if err := copyFileAtomic(srcAnn, dstAnn, 0o600); err == nil {
+							// Preserve source mtime so the one-time CLI snapshot never spuriously
+							// outranks subsequent Desktop Client edits or unarchives.
+							_ = os.Chtimes(dstAnn, srcInfo.ModTime(), srcInfo.ModTime())
+						}
+					}
 				}
 			}
 		}
@@ -183,8 +264,16 @@ func sqliteVacuumInto(srcDB, dstDB string) error {
 	if !strings.HasPrefix(slashed, "/") {
 		slashed = "/" + slashed
 	}
-	dsn := "file:" + slashed + "?mode=ro&_pragma=busy_timeout(2000)"
-	db, err := sql.Open("sqlite", dsn)
+	u := &url.URL{
+		Scheme: "file",
+		Path:   slashed,
+	}
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Add("_pragma", "busy_timeout(2000)")
+	q.Add("_pragma", "query_only(ON)")
+	u.RawQuery = q.Encode()
+	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return err
 	}

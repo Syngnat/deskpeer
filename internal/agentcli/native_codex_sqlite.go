@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -103,39 +104,39 @@ func scanCodexStateSQLite(
 	}
 	defer db.Close()
 
-	if !sqliteTableHasColumn(db, "threads", "id") || !sqliteTableHasColumn(db, "threads", "cwd") {
+	if !sqliteTableHasColumnCached(db, dbPath, "threads", "id") || !sqliteTableHasColumnCached(db, dbPath, "threads", "cwd") {
 		return
 	}
 
 	nameExpr := `''`
-	if sqliteTableHasColumn(db, "threads", "name") {
+	if sqliteTableHasColumnCached(db, dbPath, "threads", "name") {
 		nameExpr = `COALESCE(name, '')`
 	}
 	titleExpr := `''`
-	if sqliteTableHasColumn(db, "threads", "title") {
+	if sqliteTableHasColumnCached(db, dbPath, "threads", "title") {
 		titleExpr = `COALESCE(title, '')`
 	}
 	firstMsgExpr := `''`
-	if sqliteTableHasColumn(db, "threads", "first_user_message") {
+	if sqliteTableHasColumnCached(db, dbPath, "threads", "first_user_message") {
 		firstMsgExpr = `COALESCE(first_user_message, '')`
 	}
 	sourceExpr := `''`
-	if sqliteTableHasColumn(db, "threads", "source") {
+	if sqliteTableHasColumnCached(db, dbPath, "threads", "source") {
 		sourceExpr = `COALESCE(source, '')`
 	}
 	updatedExpr := `COALESCE(updated_at, 0)`
 	orderExpr := `COALESCE(updated_at, 0)`
-	if sqliteTableHasColumn(db, "threads", "updated_at_ms") {
+	if sqliteTableHasColumnCached(db, dbPath, "threads", "updated_at_ms") {
 		updatedExpr = `CASE WHEN COALESCE(updated_at_ms, 0) > 0 THEN updated_at_ms ELSE COALESCE(updated_at, 0) END`
 		orderExpr = `CASE WHEN COALESCE(updated_at_ms, 0) > 0 THEN updated_at_ms ELSE COALESCE(updated_at, 0) * 1000 END`
 	}
 	whereParts := []string{`COALESCE(cwd, '') != ''`}
-	hasArchivedColumn := sqliteTableHasColumn(db, "threads", "archived")
+	hasArchivedColumn := sqliteTableHasColumnCached(db, dbPath, "threads", "archived")
 	archivedSelect := `0`
 	if hasArchivedColumn {
 		archivedSelect = `COALESCE(archived, 0)`
 	}
-	if sqliteTableHasColumn(db, "threads", "attached_thread_parent_id") {
+	if sqliteTableHasColumnCached(db, dbPath, "threads", "attached_thread_parent_id") {
 		whereParts = append(whereParts, `COALESCE(attached_thread_parent_id, '') = ''`)
 	}
 
@@ -265,7 +266,7 @@ func codexSQLiteThreadAllowed(codexDir string, policy Policy, convID string) (al
 	}
 	defer db.Close()
 
-	if !sqliteTableHasColumn(db, "threads", "id") || !sqliteTableHasColumn(db, "threads", "cwd") {
+	if !sqliteTableHasColumnCached(db, statePath, "threads", "id") || !sqliteTableHasColumnCached(db, statePath, "threads", "cwd") {
 		return false, false
 	}
 	var cwd string
@@ -304,29 +305,32 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 	}
 	defer db.Close()
 
-	if !sqliteTableHasColumn(db, "thread_items", "thread_id") || !sqliteTableHasColumn(db, "thread_items", "item_json") {
+	if !sqliteTableHasColumnCached(db, histPath, "thread_items", "thread_id") || !sqliteTableHasColumnCached(db, histPath, "thread_items", "item_json") {
 		return rawTranscriptLoad{}
 	}
 
 	var latestTurnID string
 	var latestTurnActive bool
+	var latestTurnTerminal bool
+	var latestTurnFailed bool
 	var latestTurnStartedSec int64
-	if sqliteTableHasColumn(db, "thread_turns", "thread_id") && sqliteTableHasColumn(db, "thread_turns", "status") {
+	var latestTurnCompletedSec int64
+	if sqliteTableHasColumnCached(db, histPath, "thread_turns", "thread_id") && sqliteTableHasColumnCached(db, histPath, "thread_turns", "status") {
 		turnIDColExpr := `''`
-		if sqliteTableHasColumn(db, "thread_turns", "turn_id") {
+		if sqliteTableHasColumnCached(db, histPath, "thread_turns", "turn_id") {
 			turnIDColExpr = `COALESCE(turn_id, '')`
 		}
-		hasCompletedAtCol := sqliteTableHasColumn(db, "thread_turns", "completed_at")
+		hasCompletedAtCol := sqliteTableHasColumnCached(db, histPath, "thread_turns", "completed_at")
 		completedExpr := `NULL`
 		if hasCompletedAtCol {
 			completedExpr = `completed_at`
 		}
 		startedExpr := `0`
-		if sqliteTableHasColumn(db, "thread_turns", "started_at") {
+		if sqliteTableHasColumnCached(db, histPath, "thread_turns", "started_at") {
 			startedExpr = `COALESCE(started_at, 0)`
 		}
 		orderExpr := `rowid DESC`
-		if sqliteTableHasColumn(db, "thread_turns", "rollout_ordinal") {
+		if sqliteTableHasColumnCached(db, histPath, "thread_turns", "rollout_ordinal") {
 			orderExpr = `rollout_ordinal DESC`
 		}
 		var tID, tStatus string
@@ -340,21 +344,42 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 		`, convID).Scan(&tID, &tStatus, &rawStarted, &rawCompleted)
 		if qErr == nil {
 			latestTurnID = strings.TrimSpace(tID)
-			latestTurnStartedSec = parseSQLiteTimestamp(rawStarted)
-			if isRunningToolStatus(tStatus) {
+			latestTurnStartedSec = advanceLatestTranscriptTS(0, parseSQLiteTimestamp(rawStarted))
+			completedNonNull := false
+			if hasCompletedAtCol && rawCompleted != nil {
+				latestTurnCompletedSec = advanceLatestTranscriptTS(0, parseSQLiteTimestamp(rawCompleted))
+				switch v := rawCompleted.(type) {
+				case string:
+					completedNonNull = strings.TrimSpace(v) != ""
+				case []byte:
+					completedNonNull = strings.TrimSpace(string(v)) != ""
+				case int64:
+					completedNonNull = v > 0
+				case float64:
+					completedNonNull = v > 0
+				default:
+					completedNonNull = latestTurnCompletedSec > 0
+				}
+			}
+			trimmedStatus := strings.TrimSpace(tStatus)
+			if isTerminalToolStatus(trimmedStatus) || completedNonNull {
+				latestTurnTerminal = true
+				latestTurnActive = false
+				latestTurnFailed = isErrorToolStatus(trimmedStatus) || strings.EqualFold(trimmedStatus, "interrupted")
+			} else if isRunningToolStatus(trimmedStatus) {
 				latestTurnActive = true
-			} else if hasCompletedAtCol && rawCompleted == nil && strings.TrimSpace(tStatus) != "" && !isTerminalToolStatus(tStatus) {
+			} else if hasCompletedAtCol && !completedNonNull && trimmedStatus != "" {
 				latestTurnActive = true
 			}
 		}
 	}
 
 	turnIDExpr := `''`
-	if sqliteTableHasColumn(db, "thread_items", "turn_id") {
+	if sqliteTableHasColumnCached(db, histPath, "thread_items", "turn_id") {
 		turnIDExpr = `COALESCE(turn_id, '')`
 	}
 	completedMsExpr := `0`
-	hasCompletedMsCol := sqliteTableHasColumn(db, "thread_items", "completed_at_ms")
+	hasCompletedMsCol := sqliteTableHasColumnCached(db, histPath, "thread_items", "completed_at_ms")
 	if hasCompletedMsCol {
 		completedMsExpr = `completed_at_ms`
 	}
@@ -364,48 +389,106 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 		itemType      string
 		itemJSON      string
 		createdAtMs   int64
+		completedSec  int64
 		ordinal       int64
 		completedNull bool
 	}
-	rows, err := db.Query(`
-		SELECT `+turnIDExpr+`, COALESCE(item_type, ''), COALESCE(item_json, ''), COALESCE(created_at_ms, 0), COALESCE(rollout_ordinal, 0), `+completedMsExpr+`
-		FROM thread_items
-		WHERE thread_id = ?
-		ORDER BY rollout_ordinal DESC
-		LIMIT ?
-	`, convID, maxCodexSQLiteHistoryItems+1)
-	if err != nil {
-		return rawTranscriptLoad{}
-	}
-	defer rows.Close()
 
+	cursorKey := codexSQLiteCursorKey{dbPath: filepath.Clean(histPath), convID: convID}
+	cachedCursor, hasCursor := lookupCodexSQLiteCursor(cursorKey)
+	useCursor := false
 	items := make([]rawItem, 0, 64)
-	for rows.Next() {
-		var it rawItem
-		var rawCompleted any
-		if err := rows.Scan(&it.turnID, &it.itemType, &it.itemJSON, &it.createdAtMs, &it.ordinal, &rawCompleted); err != nil {
-			continue
-		}
-		if hasCompletedMsCol {
-			it.completedNull = rawCompleted == nil
-		}
-		items = append(items, it)
-	}
-	if len(items) == 0 {
-		return rawTranscriptLoad{}
-	}
-	truncated := false
-	if len(items) > maxCodexSQLiteHistoryItems {
-		truncated = true
-		items = items[:maxCodexSQLiteHistoryItems]
-	}
-	// Reverse DESC rows back into chronological ASC order.
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].ordinal < items[j].ordinal
-	})
 
-	var msgs []protocol.AgentHistoryMessage
+	if hasCursor && cachedCursor.settledBeforeOrdinal > 0 {
+		incRows, qErr := db.Query(`
+			SELECT `+turnIDExpr+`, COALESCE(item_type, ''), COALESCE(item_json, ''), COALESCE(created_at_ms, 0), COALESCE(rollout_ordinal, 0), `+completedMsExpr+`
+			FROM thread_items
+			WHERE thread_id = ? AND rollout_ordinal >= ?
+			ORDER BY rollout_ordinal ASC
+			LIMIT ?
+		`, convID, cachedCursor.settledBeforeOrdinal, maxCodexSQLiteHistoryItems+1)
+		if qErr == nil {
+			for incRows.Next() {
+				var it rawItem
+				var rawCompleted any
+				if err := incRows.Scan(&it.turnID, &it.itemType, &it.itemJSON, &it.createdAtMs, &it.ordinal, &rawCompleted); err != nil {
+					continue
+				}
+				if hasCompletedMsCol {
+					it.completedNull = rawCompleted == nil
+					if rawCompleted != nil {
+						it.completedSec = advanceLatestTranscriptTS(0, parseSQLiteTimestamp(rawCompleted))
+					}
+				}
+				items = append(items, it)
+			}
+			_ = incRows.Close()
+			if len(items) > 0 && len(items) <= maxCodexSQLiteHistoryItems && items[len(items)-1].ordinal >= cachedCursor.lastMaxOrdinal {
+				useCursor = true
+			} else {
+				items = items[:0]
+			}
+		}
+	}
+
+	truncated := false
+	if !useCursor {
+		rows, err := db.Query(`
+			SELECT `+turnIDExpr+`, COALESCE(item_type, ''), COALESCE(item_json, ''), COALESCE(created_at_ms, 0), COALESCE(rollout_ordinal, 0), `+completedMsExpr+`
+			FROM thread_items
+			WHERE thread_id = ?
+			ORDER BY rollout_ordinal DESC
+			LIMIT ?
+		`, convID, maxCodexSQLiteHistoryItems+1)
+		if err != nil {
+			return rawTranscriptLoad{}
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var it rawItem
+			var rawCompleted any
+			if err := rows.Scan(&it.turnID, &it.itemType, &it.itemJSON, &it.createdAtMs, &it.ordinal, &rawCompleted); err != nil {
+				continue
+			}
+			if hasCompletedMsCol {
+				it.completedNull = rawCompleted == nil
+				if rawCompleted != nil {
+					it.completedSec = advanceLatestTranscriptTS(0, parseSQLiteTimestamp(rawCompleted))
+				}
+			}
+			items = append(items, it)
+		}
+		if len(items) == 0 {
+			return rawTranscriptLoad{}
+		}
+		if len(items) > maxCodexSQLiteHistoryItems {
+			truncated = true
+			items = items[:maxCodexSQLiteHistoryItems]
+		}
+		// Reverse DESC rows back into chronological ASC order.
+		sort.Slice(items, func(i, j int) bool {
+			return items[i].ordinal < items[j].ordinal
+		})
+	}
+
+	var ring boundedTranscriptMsgRing
+	latestItemSec := int64(0)
+	if useCursor {
+		ring = cachedCursor.settledMsgs.clone()
+		latestItemSec = cachedCursor.latestSettledSec
+		truncated = ring.droppedPrefix > 0
+	}
 	var curAssistant *protocol.AgentHistoryMessage
+	var settledRing boundedTranscriptMsgRing
+	var settledBeforeOrdinal int64
+	var latestSettledSec int64
+	if useCursor {
+		settledRing = cachedCursor.settledMsgs.clone()
+		settledBeforeOrdinal = cachedCursor.settledBeforeOrdinal
+		latestSettledSec = cachedCursor.latestSettledSec
+	}
+
 	flushAssistant := func() {
 		if curAssistant == nil {
 			return
@@ -413,7 +496,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 		curAssistant.Text = strings.TrimSpace(curAssistant.Text)
 		curAssistant.Thinking = strings.TrimSpace(curAssistant.Thinking)
 		if curAssistant.Text != "" || curAssistant.Thinking != "" || len(curAssistant.Tools) > 0 {
-			msgs = append(msgs, *curAssistant)
+			ring.append(*curAssistant)
 		}
 		curAssistant = nil
 	}
@@ -421,29 +504,31 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 		if curAssistant == nil {
 			curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
 		}
-		if ts > curAssistant.Timestamp {
+		if isPlausibleTranscriptUnixSec(ts) && ts > curAssistant.Timestamp {
 			curAssistant.Timestamp = ts
 		}
 		return curAssistant
 	}
 
-	var latestItemSec int64
 	hasRunningItemInLatestTurn := false
+	var maxSeenOrdinal int64
 
 	for _, it := range items {
-		ts := normalizeUnixSeconds(it.createdAtMs)
-		if ts > latestItemSec {
-			latestItemSec = ts
+		if it.ordinal > maxSeenOrdinal {
+			maxSeenOrdinal = it.ordinal
 		}
+		ts := normalizeUnixSeconds(it.createdAtMs)
+		latestItemSec = advanceLatestTranscriptTS(latestItemSec, ts)
+		latestItemSec = advanceLatestTranscriptTS(latestItemSec, it.completedSec)
 		inLatestTurn := latestTurnID == "" || strings.TrimSpace(it.turnID) == latestTurnID
 
 		var payload struct {
 			Type                  string          `json:"type"`
 			Text                  string          `json:"text"`
-			Command               string          `json:"command"`
+			Command               json.RawMessage `json:"command"`
 			AggregatedOutput      string          `json:"aggregatedOutput"`
 			AggregatedOutputSnake string          `json:"aggregated_output"`
-			Output                string          `json:"output"`
+			Output                json.RawMessage `json:"output"`
 			Tool                  string          `json:"tool"`
 			Server                string          `json:"server"`
 			ToolName              string          `json:"tool_name"`
@@ -455,13 +540,13 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 			Path                  string          `json:"path"`
 			Prompt                string          `json:"prompt"`
 			SavedPath             string          `json:"savedPath"`
-			Arguments        map[string]any  `json:"arguments"`
-			Result           any             `json:"result"`
-			Error            any             `json:"error"`
-			Action           map[string]any  `json:"action"`
-			Content          json.RawMessage `json:"content"`
-			Summary          json.RawMessage `json:"summary"`
-			Changes          []struct {
+			Arguments             json.RawMessage `json:"arguments"`
+			Result                json.RawMessage `json:"result"`
+			Error                 json.RawMessage `json:"error"`
+			Action                map[string]any  `json:"action"`
+			Content               json.RawMessage `json:"content"`
+			Summary               json.RawMessage `json:"summary"`
+			Changes               []struct {
 				Path string `json:"path"`
 				Diff string `json:"diff"`
 			} `json:"changes"`
@@ -473,12 +558,19 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 		if kind == "" {
 			kind = strings.ToLower(strings.TrimSpace(payload.Type))
 		}
-		resolveToolStatus := func() string {
+		resolveToolStatus := func(rawOut string) string {
 			defaultStatus := "success"
-			if inLatestTurn && latestTurnActive && it.completedNull {
+			if inLatestTurn && !latestTurnTerminal && latestTurnActive && it.completedNull {
 				defaultStatus = "running"
 			}
 			st := normalizeTranscriptToolStatus(payload.Status, defaultStatus)
+			if st == "running" && (!inLatestTurn || latestTurnTerminal) {
+				if inLatestTurn && latestTurnFailed {
+					st = "error"
+				} else {
+					st = "success"
+				}
+			}
 			exitCode := payload.ExitCode
 			if exitCode == nil {
 				exitCode = payload.ExitCodeSnake
@@ -486,10 +578,13 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 			if st == "success" && exitCode != nil && *exitCode != 0 {
 				st = "error"
 			}
-			if st == "success" && payload.Error != nil && hasErrorField(map[string]any{"error": payload.Error}) {
+			if st == "success" && rawJSONHasNonNull(payload.Error) {
 				st = "error"
 			}
-			if st == "running" && inLatestTurn {
+			if st == "success" && rawOut != "" && codexOutputIndicatesError(rawOut) {
+				st = "error"
+			}
+			if st == "running" && inLatestTurn && !latestTurnTerminal {
 				hasRunningItemInLatestTurn = true
 			}
 			return st
@@ -505,7 +600,12 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 				continue
 			}
 			flushAssistant()
-			msgs = append(msgs, protocol.AgentHistoryMessage{
+			if it.ordinal > 0 && ring.droppedPrefix+len(ring.msgs) > 0 {
+				settledRing = ring.clone()
+				settledBeforeOrdinal = it.ordinal
+				latestSettledSec = latestItemSec
+			}
+			ring.append(protocol.AgentHistoryMessage{
 				Role:      "user",
 				Text:      txt,
 				Timestamp: ts,
@@ -532,22 +632,26 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 			a.Thinking = appendTranscriptSection(a.Thinking, txt, "\n\n", maxTranscriptMsgThinkBytes)
 		case "commandexecution", "command_execution":
 			a := ensureAssistant(ts)
-			outText := cleanHistoryToolOutput(payload.AggregatedOutput)
-			if outText == "" {
-				outText = cleanHistoryToolOutput(payload.AggregatedOutputSnake)
+			var cmdVal any
+			_ = json.Unmarshal(payload.Command, &cmdVal)
+			cmdStr := extractToolArgValueString(cmdVal)
+			rawOut := strings.TrimSpace(payload.AggregatedOutput)
+			if rawOut == "" {
+				rawOut = strings.TrimSpace(payload.AggregatedOutputSnake)
 			}
-			if outText == "" {
-				outText = cleanHistoryToolOutput(payload.Output)
+			if rawOut == "" {
+				rawOut = extractRawToolOutputString(payload.Output)
 			}
+			outText := cleanHistoryToolOutput(unwrapCodexOutputDisplayText(rawOut))
 			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
 				Name:    "shell",
-				Summary: truncateUTF8Transcript(sanitizeHistoryTitle(payload.Command), maxTranscriptToolSumBytes),
+				Summary: truncateUTF8Transcript(sanitizeHistoryTitle(cmdStr), maxTranscriptToolSumBytes),
 				Output:  truncateUTF8Transcript(outText, maxTranscriptToolOutBytes),
-				Status:  resolveToolStatus(),
+				Status:  resolveToolStatus(rawOut),
 			})
 		case "filechange", "file_change":
 			a := ensureAssistant(ts)
-			st := resolveToolStatus()
+			st := resolveToolStatus("")
 			if len(payload.Changes) == 0 {
 				appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
 					Name:   "file_change",
@@ -581,15 +685,19 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 				name = "tool"
 			}
 			a := ensureAssistant(ts)
-			outText := cleanHistoryToolOutput(extractContentText(payload.Result))
-			if outText == "" && payload.Error != nil {
-				outText = cleanHistoryToolOutput(extractContentText(payload.Error))
+			rawOut := extractRawToolOutputString(payload.Result)
+			if rawOut == "" && rawJSONHasNonNull(payload.Output) {
+				rawOut = extractRawToolOutputString(payload.Output)
 			}
+			if rawOut == "" && rawJSONHasNonNull(payload.Error) {
+				rawOut = extractRawToolOutputString(payload.Error)
+			}
+			outText := cleanHistoryToolOutput(unwrapCodexOutputDisplayText(rawOut))
 			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
 				Name:    name,
-				Summary: summarizeToolArgsMap(payload.Arguments),
+				Summary: summarizeToolArgsRaw(payload.Arguments),
 				Output:  truncateUTF8Transcript(outText, maxTranscriptToolOutBytes),
-				Status:  resolveToolStatus(),
+				Status:  resolveToolStatus(rawOut),
 			})
 		case "websearch", "web_search":
 			a := ensureAssistant(ts)
@@ -600,7 +708,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
 				Name:    "web_search",
 				Summary: truncateUTF8Transcript(sanitizeHistoryTitle(q), maxTranscriptToolSumBytes),
-				Status:  resolveToolStatus(),
+				Status:  resolveToolStatus(""),
 			})
 		case "imageview", "image_view":
 			a := ensureAssistant(ts)
@@ -618,29 +726,52 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
 				Name:    name,
 				Summary: truncateUTF8Transcript(sanitizeHistoryTitle(payload.Prompt), maxTranscriptToolSumBytes),
-				Status:  resolveToolStatus(),
+				Status:  resolveToolStatus(""),
 			})
 		case "imagegeneration", "image_generation":
 			a := ensureAssistant(ts)
 			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
 				Name:    "image_generation",
 				Summary: truncateUTF8Transcript(strings.TrimSpace(payload.SavedPath), maxTranscriptToolSumBytes),
-				Status:  resolveToolStatus(),
+				Status:  resolveToolStatus(""),
 			})
 		}
 	}
 	flushAssistant()
-
-	latestActivity := maxUnixTime(unixSecToTime(latestTurnStartedSec), unixSecToTime(latestItemSec))
-	if latestActivity.IsZero() {
-		latestActivity = sqliteModTimeWithWAL(histPath)
+	msgs := cloneHistoryMessageSlice(ring.msgs)
+	if settledBeforeOrdinal > 0 && maxSeenOrdinal >= settledBeforeOrdinal {
+		storeCodexSQLiteCursor(codexSQLiteCursorEntry{
+			key:                  cursorKey,
+			settledMsgs:          settledRing,
+			settledBeforeOrdinal: settledBeforeOrdinal,
+			lastMaxOrdinal:       maxSeenOrdinal,
+			latestSettledSec:     latestSettledSec,
+		})
 	}
-	active := (latestTurnActive || hasRunningItemInLatestTurn) && isRecentForWindow(latestActivity, transcriptExplicitActiveMaxAge)
+
+	latestSQLiteSec := max(latestTurnStartedSec, max(latestTurnCompletedSec, latestItemSec))
+	// Do NOT fall back to sqliteModTimeWithWAL(histPath) when a thread lacks row
+	// timestamps: thread_history_<N>.sqlite is shared across all Codex threads, so
+	// unrelated WAL writes would spuriously mark undated threads as active.
+	latestActivity := unixSecToTime(latestSQLiteSec)
+	active := false
+	var activeUntil time.Time
+	if !latestTurnTerminal && (latestTurnActive || hasRunningItemInLatestTurn) {
+		if ok, dl := activeWindowDeadline(latestActivity, transcriptExplicitActiveMaxAge); ok {
+			active = true
+			activeUntil = dl
+		}
+	}
 	msgs, active = finalizeTranscriptActiveState(msgs, active)
+	if !active {
+		activeUntil = time.Time{}
+	}
 	return rawTranscriptLoad{
 		messages:      msgs,
-		fileTruncated: truncated,
+		totalMessages: ring.droppedPrefix + len(msgs),
+		fileTruncated: truncated || ring.droppedPrefix > 0,
 		inProgress:    active,
-		latestTS:      max(latestTurnStartedSec, max(latestItemSec, latestTranscriptTimestamp(msgs))),
+		latestTS:      max(latestSQLiteSec, latestTranscriptTimestamp(msgs)),
+		activeUntil:   activeUntil,
 	}
 }

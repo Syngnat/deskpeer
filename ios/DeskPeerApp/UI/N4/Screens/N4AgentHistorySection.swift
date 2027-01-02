@@ -9,6 +9,7 @@ struct N4AgentHistorySection: View {
     @State private var scopeAllWorkspaces = false
     @State private var originFilter = ""
     @State private var archiveFilter = "active"
+    @State private var armedDeleteKey: String? = nil
 
     private var st: AgentSessionState { agentStore.state }
 
@@ -259,21 +260,43 @@ struct N4AgentHistorySection: View {
             .buttonStyle(.plain)
             .accessibilityLabel(item.pinned ? L10n.t("取消置顶") : L10n.t("置顶会话"))
 
+            let deleteKey = "\(item.agentId):\(item.conversationId)"
+            let isArmedDelete = armedDeleteKey == deleteKey
             Button(role: .destructive) {
-                agentStore.deleteSession(item)
+                if isArmedDelete {
+                    armedDeleteKey = nil
+                    agentStore.deleteSession(item)
+                } else {
+                    armedDeleteKey = deleteKey
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        if armedDeleteKey == deleteKey {
+                            armedDeleteKey = nil
+                        }
+                    }
+                }
             } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 13))
-                    .foregroundStyle(n4.danger)
-                    .frame(width: 26, height: 26)
+                if isArmedDelete {
+                    Text(L10n.t("确认删除"))
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(n4.danger)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(n4.dangerSoft, in: Capsule())
+                } else {
+                    Image(systemName: "trash")
+                        .font(.system(size: 13))
+                        .foregroundStyle(n4.danger)
+                        .frame(width: 26, height: 26)
+                }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(L10n.t("删除会话"))
+            .accessibilityLabel(isArmedDelete ? L10n.t("确认删除") : L10n.t("删除会话"))
         }
         .padding(N4TokensGen.spaceS3)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(isActive ? n4.focusRing : n4.divider, lineWidth: isActive ? 1.5 : 1))
+        .overlay(shape.strokeBorder(isActive ? n4.focusRing : n4.divider, lineWidth: isActive ? 1.5 : 1))
         .opacity(unavailable ? 0.6 : 1.0)
     }
 }

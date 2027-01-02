@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -20,12 +21,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
@@ -36,9 +36,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Wire
-import top.syngnat.deskpeer.core.session.AgentInteractionMode
 import top.syngnat.deskpeer.core.session.AgentSlashCommand
 import top.syngnat.deskpeer.core.session.SessionEngine
+import top.syngnat.deskpeer.core.session.latestPendingPromptCueKey
+import top.syngnat.deskpeer.core.session.shouldKeepAgentScreenOn
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 
 @Composable
@@ -53,6 +54,7 @@ fun N4AgentSessionScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
     val activity = remember(context) { context.findN4Activity() }
     val ioScope = rememberCoroutineScope()
     val copiedLabel = stringResource(R.string.agent_copied)
@@ -121,10 +123,24 @@ fun N4AgentSessionScreen(
         }
     }
 
-    DisposableEffect(activity) {
+    val keepScreenOn = shouldKeepAgentScreenOn(agentState)
+    DisposableEffect(activity, keepScreenOn) {
         if (activity == null) return@DisposableEffect onDispose { }
-        activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (keepScreenOn) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         onDispose { activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+
+    var lastCuedPromptKey by rememberSaveable { mutableStateOf("") }
+    val pendingCueKey = latestPendingPromptCueKey(agentState)
+    LaunchedEffect(pendingCueKey) {
+        if (!pendingCueKey.isNullOrEmpty() && pendingCueKey != lastCuedPromptKey) {
+            lastCuedPromptKey = pendingCueKey
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
     }
 
     DisposableEffect(lifecycleOwner, engine) {
@@ -149,30 +165,18 @@ fun N4AgentSessionScreen(
 
     fun handleSlashCommand(cmd: AgentSlashCommand) {
         prompt = ""
-        when (cmd) {
-            AgentSlashCommand.DIFF -> {
-                showDiff = true
-                viewModel.requestAgentGitDiff()
-            }
-            AgentSlashCommand.TEST -> viewModel.sendAgentPrompt("Run the project tests and summarize any failures.")
-            AgentSlashCommand.UNDO -> {
-                val cp = agentState.messages.lastOrNull { it.checkpointId.isNotBlank() }?.checkpointId.orEmpty()
-                if (cp.isNotBlank()) viewModel.rollbackAgentCheckpoint(cp) else viewModel.showNotice(noCheckpointMsg)
-            }
-            AgentSlashCommand.STATUS -> {
-                showTasks = true
-                viewModel.refreshAgentTasks()
-            }
-            AgentSlashCommand.SCREENSHOT -> viewModel.requestAgentHostSnapshot()
-            AgentSlashCommand.REVIEW -> {
-                collabInitialTab = 1
+        executeAgentSlashCommand(
+            cmd = cmd,
+            viewModel = viewModel,
+            agentState = agentState,
+            noCheckpointMsg = noCheckpointMsg,
+            onOpenDiff = { showDiff = true },
+            onOpenTasks = { showTasks = true },
+            onOpenCollabTab = { tab ->
+                collabInitialTab = tab
                 showCollab = true
-            }
-            AgentSlashCommand.HANDOFF -> {
-                collabInitialTab = 0
-                showCollab = true
-            }
-        }
+            },
+        )
     }
 
     if (showWorkspaceHub && agentState.catalogLoaded && agentState.agents.isNotEmpty()) {
@@ -233,138 +237,41 @@ fun N4AgentSessionScreen(
             onClearAgentError = viewModel::clearAgentError,
         )
 
-        when {
-            !agentState.catalogLoaded -> {
-                N4AgentCatalogLoadingPane(
-                    agentState = agentState,
-                    onRetry = { viewModel.refreshAgentCatalog() },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            agentState.agents.isEmpty() -> {
-                N4AgentNoAgentsPane(
-                    catalogLoading = agentState.catalogLoading,
-                    onRefresh = { viewModel.refreshAgentCatalog() },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            agentState.interactionMode == AgentInteractionMode.PTY -> {
-                N4AgentPtyPane(
-                    agentState = agentState,
-                    onBackToChat = { viewModel.switchAgentMode(AgentInteractionMode.CHAT) },
-                    onOpenWorkspacePicker = { openPickerTab(1) },
-                    onOpenModelSheet = { showModelSheet = true },
-                    onSendText = viewModel::sendAgentPtyText,
-                    onSendBytes = viewModel::sendAgentPtyBytes,
-                    onResize = viewModel::resizeAgentPty,
-                    onClear = viewModel::clearAgentPty,
-                    onRestart = viewModel::restartAgentPty,
-                    onCopyOutput = ::copyToClipboard,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            else -> {
-                N4AgentChatBody(
-                    agentState = agentState,
-                    onCopyText = ::copyToClipboard,
-                    onRetryMessage = { viewModel.retryAgentMessage(it) },
-                    onApprovalDecision = { id, dec, optId -> viewModel.sendAgentApprovalDecision(id, dec, optionId = optId) },
-                    onQuestionAnswer = { qid, ans, cancel -> viewModel.sendAgentQuestionAnswer(qid, ans, cancel) },
-                    onUndoCheckpoint = { cpId -> viewModel.rollbackAgentCheckpoint(cpId) },
-                    onOpenDiff = {
-                        showDiff = true
-                        viewModel.requestAgentGitDiff()
-                    },
-                    onOpenFile = { path, line ->
-                        viewModel.readAgentWorkspaceFile(path, startLine = line, maxLines = 200)
-                    },
-                    onDownloadArtifact = { artifact ->
-                        viewModel.downloadAgentArtifact(artifactId = artifact.id, path = artifact.relPath.ifBlank { null })
-                    },
-                    onSaveArtifact = { artifact, bytes ->
-                        ioScope.launch {
-                            val ok = withContext(Dispatchers.IO) { saveArtifactBytesToDownloads(context, artifact, bytes) }
-                            viewModel.showNotice(if (ok) String.format(savedNoticeFmt, artifact.name) else saveFailedMsg)
-                        }
-                    },
-                    onEscalate = { target, cwd ->
-                        viewModel.escalateAgentSession(target, cwd.ifBlank { agentState.selectedCwd })
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
-                val modes = agentState.selectedAgent?.modes.orEmpty()
-                val agentDisplayName = agentState.selectedAgent?.name?.ifBlank { agentState.selectedAgentId }
-                    ?: agentState.selectedAgentId
-                N4AgentComposerBar(
-                    agentState = agentState,
-                    prompt = prompt,
-                    onPromptChange = { prompt = it },
-                    agentName = agentDisplayName,
-                    availableModes = modes,
-                    selectedMode = agentState.selectedMode,
-                    pendingAttachments = agentState.pendingAttachments,
-                    fileSearchResults = agentState.fileSearchResults,
-                    fileSearchLoading = agentState.fileSearchLoading,
-                    supportsSnapshot = agentState.supportsSnapshot,
-                    snapshotLoading = agentState.snapshotLoading,
-                    pendingSnapshot = agentState.pendingHostSnapshot,
-                    onPickPhotos = {
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    onPickFiles = { filePicker.launch(arrayOf("*/*")) },
-                    onPickRemoteFiles = {
-                        showHostFiles = true
-                        viewModel.browseAgentHostFiles(agentState.selectedCwd)
-                    },
-                    onAnnotateAttachment = { att ->
-                        val bmp = cachedImageBitmaps[att.name]
-                            ?: agentState.downloadedArtifacts.values.firstOrNull { it.artifact.attachmentId == att.id }
-                                ?.bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-                        if (bmp != null) {
-                            annotateTarget = N4AnnotateTarget(att.id, att.name, bmp)
-                        } else {
-                            pendingAnnotateAttachmentId = att.id
-                            annotatePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        }
-                    },
-                    onRemoveAttachment = viewModel::removeAgentAttachment,
-                    onSearchFiles = { q -> viewModel.searchAgentWorkspaceFiles(q) },
-                    onSlashSuggestion = { item ->
-                        if (item.builtIn != null) handleSlashCommand(item.builtIn) else prompt = "${item.command} "
-                    },
-                    onOpenModelSheet = { showModelSheet = true },
-                    onPeekHostSnapshot = { viewModel.requestAgentHostSnapshot() },
-                    onAttachHostSnapshot = {
-                        agentState.pendingHostSnapshot?.bytes?.let { bytes ->
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { bmp ->
-                                val name = agentState.pendingHostSnapshot?.artifact?.name ?: "snapshot.png"
-                                cachedImageBitmaps[name] = bmp
-                            }
-                        }
-                        viewModel.attachAgentHostSnapshot()
-                    },
-                    onDismissHostSnapshot = viewModel::clearAgentPendingHostSnapshot,
-                    onSelectMode = viewModel::selectAgentMode,
-                    onToggleWorktree = viewModel::setAgentUseWorktree,
-                    isRunning = agentState.isRunning,
-                    canSend = agentState.canSend,
-                    hasReadyAttachments = agentState.hasReadyAttachments,
-                    canAttach = agentState.selectedCwd.isNotBlank() && !agentState.isRunning,
-                    onSend = {
-                        val toSend = AgentSlashCommand.normalizeSlashInput(prompt).trim()
-                        val exactSlash = AgentSlashCommand.entries.firstOrNull { it.command.equals(toSend, ignoreCase = true) }
-                        if (exactSlash != null) {
-                            handleSlashCommand(exactSlash)
-                        } else if ((toSend.isNotEmpty() || agentState.hasReadyAttachments) && viewModel.sendAgentPrompt(toSend)) {
-                            prompt = ""
-                        }
-                    },
-                    onStop = viewModel::cancelAgentRun,
-                    queueBar = { N4AgentQueueBarBinding(viewModel, agentState, prompt) { prompt = "" } },
-                )
-            }
-        }
+        N4AgentSessionActiveBody(
+            viewModel = viewModel,
+            agentState = agentState,
+            prompt = prompt,
+            onPromptChange = { prompt = it },
+            context = context,
+            ioScope = ioScope,
+            savedNoticeFmt = savedNoticeFmt,
+            saveFailedMsg = saveFailedMsg,
+            cachedImageBitmaps = cachedImageBitmaps,
+            onCopyText = ::copyToClipboard,
+            onOpenWorkspacePicker = { openPickerTab(1) },
+            onOpenModelSheet = { showModelSheet = true },
+            onOpenDiff = { showDiff = true },
+            onPickPhotos = {
+                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onPickFiles = { filePicker.launch(arrayOf("*/*")) },
+            onPickRemoteFiles = {
+                showHostFiles = true
+                viewModel.browseAgentHostFiles(agentState.selectedCwd)
+            },
+            onAnnotateAttachment = { att ->
+                val bmp = cachedImageBitmaps[att.name]
+                    ?: agentState.downloadedArtifacts.values.firstOrNull { it.artifact.attachmentId == att.id }
+                        ?.bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                if (bmp != null) {
+                    annotateTarget = N4AnnotateTarget(att.id, att.name, bmp)
+                } else {
+                    pendingAnnotateAttachmentId = att.id
+                    annotatePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+            },
+            onSlashCommand = ::handleSlashCommand,
+        )
     }
     }
 

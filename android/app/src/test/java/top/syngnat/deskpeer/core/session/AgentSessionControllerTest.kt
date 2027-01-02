@@ -990,7 +990,7 @@ class AgentSessionControllerTest {
         assertEquals(2, controller.state.value.messages.size)
         assertTrue(controller.state.value.messages[1].streaming)
 
-        // Trailing-user active snapshot synthesizes hist-live placeholder and anchors IDs to totalMessages.
+        // Trailing-user active snapshot retains settled hist-1..hist-2 prefix, synthesizes hist-live placeholder, and anchors IDs to totalMessages.
         controller.handleRawMessage(
             encode(
                 AgentMessage(
@@ -1004,12 +1004,15 @@ class AgentSessionControllerTest {
                 ),
             ),
         )
-        assertEquals(2, controller.state.value.messages.size)
-        assertEquals("hist-10", controller.state.value.messages[0].id)
-        assertEquals("hist-live", controller.state.value.messages[1].id)
-        assertTrue(controller.state.value.messages[1].streaming)
+        assertEquals(4, controller.state.value.messages.size)
+        assertEquals("hist-1", controller.state.value.messages[0].id)
+        assertEquals("hist-2", controller.state.value.messages[1].id)
+        assertFalse(controller.state.value.messages[1].streaming)
+        assertEquals("hist-10", controller.state.value.messages[2].id)
+        assertEquals("hist-live", controller.state.value.messages[3].id)
+        assertTrue(controller.state.value.messages[3].streaming)
 
-        // Final completion refresh settles streaming to false.
+        // Final completion refresh settles streaming to false while retaining hist-1..hist-2 prefix.
         controller.handleRawMessage(
             encode(
                 AgentMessage(
@@ -1026,7 +1029,9 @@ class AgentSessionControllerTest {
                 ),
             ),
         )
-        assertFalse(controller.state.value.messages[1].streaming)
+        assertEquals(4, controller.state.value.messages.size)
+        assertEquals("hist-11", controller.state.value.messages[3].id)
+        assertFalse(controller.state.value.messages[3].streaming)
 
         // Active DeskPeer run rejects incoming history refresh pushes.
         assertTrue(controller.sendAgentPrompt("run locally"))
@@ -1158,5 +1163,294 @@ class AgentSessionControllerTest {
         assertTrue(fullWidthMatches.any { it.command == "/diff" && !it.isCli })
         val planOnly = AgentSlashCommand.matchingAll("／pl", codexDesc.slashCommands)
         assertEquals(listOf("/plan"), planOnly.map { it.command })
+    }
+
+    @Test fun singleRunWorktreeRoutesGitDiffStatusCommitAndReadFileToWorktreeCwd() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude),
+                        allowedRoots = listOf("/repo"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/repo",
+                    ),
+                ),
+            ),
+        )
+
+        controller.setUseWorktree(true)
+        assertTrue(controller.sendAgentPrompt("Edit files in isolated worktree"))
+        val runMsg = sent.last { it.type == Wire.AGENT_MSG_RUN }
+        assertEquals("/repo", runMsg.cwd)
+        assertEquals(true, runMsg.useWorktree)
+
+        val wtPath = "/repo/.deskpeer-worktrees/claude-wt-99"
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runMsg.runId,
+                    taskId = runMsg.runId,
+                    cwd = wtPath,
+                    worktreePath = wtPath,
+                    branch = "dp/claude-wt-99",
+                    event = AgentStreamEvent(
+                        kind = Wire.AGENT_EVENT_STATUS,
+                        status = "Isolated Git worktree ready: dp/claude-wt-99",
+                    ),
+                ),
+            ),
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runMsg.runId,
+                    taskId = runMsg.runId,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TURN_DONE, conversationId = "conv-wt"),
+                ),
+            ),
+        )
+        assertEquals(wtPath, controller.state.value.activeWorktreePath)
+
+        sent.clear()
+        assertTrue(controller.requestGitDiff())
+        assertEquals(wtPath, sent.last { it.type == Wire.AGENT_MSG_GIT_DIFF }.cwd)
+
+        assertTrue(controller.requestGitStatus())
+        assertEquals(wtPath, sent.last { it.type == Wire.AGENT_MSG_GIT_STATUS }.cwd)
+
+        assertTrue(controller.stageGitFile("a.kt", staged = true))
+        assertEquals(wtPath, sent.last { it.type == Wire.AGENT_MSG_GIT_STAGE }.cwd)
+
+        assertTrue(controller.commitGit("feat: worktree commit"))
+        assertEquals(wtPath, sent.last { it.type == Wire.AGENT_MSG_GIT_COMMIT }.cwd)
+
+        assertTrue(controller.readWorkspaceFile("a.kt", startLine = 1, maxLines = 50))
+        assertEquals(wtPath, sent.last { it.type == Wire.AGENT_MSG_READ_FILE }.cwd)
+
+        // Worktree apply itself still targets main repo selectedCwd with worktreePath = wtPath
+        assertTrue(controller.applyWorktree(wtPath))
+        val applyMsg = sent.last { it.type == Wire.AGENT_MSG_WORKTREE_APPLY }
+        assertEquals("/repo", applyMsg.cwd)
+        assertEquals(wtPath, applyMsg.worktreePath)
+
+        // After worktree_action_result ok=true, inspection routes back to /repo
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_WORKTREE_ACTION_RESULT,
+                    cwd = "/repo",
+                    worktreePath = wtPath,
+                    ok = true,
+                    message = "Applied isolated worktree",
+                    worktrees = emptyList(),
+                ),
+            ),
+        )
+        assertEquals("", controller.state.value.activeWorktreePath)
+        assertTrue(controller.requestGitDiff())
+        assertEquals("/repo", sent.last { it.type == Wire.AGENT_MSG_GIT_DIFF }.cwd)
+    }
+
+    @Test fun externalInProgressQueuesDefaultSendAutoDrainsOnCompletionAndSendNowSettlesLiveBubble() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude),
+                        allowedRoots = listOf("/repo"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/repo",
+                        supportsTasks = true,
+                    ),
+                ),
+            ),
+        )
+
+        // Open an externally running conversation
+        assertTrue(
+            controller.openAgentConversation(
+                AgentHistoryItem(agentId = "claude", cwd = "/repo", conversationId = "conv-ext", title = "External"),
+            ),
+        )
+        val loadReq = sent.last { it.type == Wire.AGENT_MSG_HISTORY_LOAD }
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    requestId = loadReq.requestId,
+                    conversationId = "conv-ext",
+                    inProgress = true,
+                    totalMessages = 2,
+                    messages = listOf(
+                        AgentHistoryMessage(role = "user", text = "External prompt"),
+                        AgentHistoryMessage(
+                            role = "assistant",
+                            text = "External streaming...",
+                            inProgress = true,
+                            tools = listOf(AgentHistoryToolItem(name = "bash", summary = "sleep 5", status = "running")),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.externalInProgress)
+        assertTrue(controller.state.value.messages.last().streaming)
+
+        // Default send queues while external CLI is running instead of spawning colliding run
+        sent.clear()
+        assertTrue(controller.sendAgentPrompt("Queued follow-up"))
+        assertTrue(sent.none { it.type == Wire.AGENT_MSG_RUN })
+        assertEquals(listOf("Queued follow-up"), controller.state.value.queuedPrompts)
+
+        // When refresh=true reports inProgress=false, queued prompt auto-drains into AgentMsgRun
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    conversationId = "conv-ext",
+                    refresh = true,
+                    inProgress = false,
+                    totalMessages = 2,
+                    messages = listOf(
+                        AgentHistoryMessage(role = "user", text = "External prompt"),
+                        AgentHistoryMessage(role = "assistant", text = "External done", inProgress = false),
+                    ),
+                ),
+            ),
+        )
+        val drainedRun = sent.lastOrNull { it.type == Wire.AGENT_MSG_RUN }
+        assertNotNull(drainedRun)
+        assertEquals("Queued follow-up", drainedRun!!.prompt)
+        assertTrue(controller.state.value.queuedPrompts.isEmpty())
+
+        // Finish drained run, re-enter externalInProgress, and verify sendAgentPromptNow settles hist-* & hist-live
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = drainedRun.runId,
+                    taskId = drainedRun.runId,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TURN_DONE, conversationId = "conv-ext"),
+                ),
+            ),
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    conversationId = "conv-ext",
+                    refresh = true,
+                    inProgress = true,
+                    totalMessages = 3,
+                    messages = listOf(
+                        AgentHistoryMessage(role = "user", text = "External turn 2"),
+                    ),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.externalInProgress)
+        assertEquals("hist-live", controller.state.value.messages.last().id)
+
+        sent.clear()
+        assertTrue(controller.sendAgentPromptNow("Take over immediately"))
+        assertNotNull(sent.lastOrNull { it.type == Wire.AGENT_MSG_RUN })
+        assertFalse(controller.state.value.externalInProgress)
+        assertTrue(controller.state.value.messages.none { it.id == "hist-live" })
+        assertTrue(controller.state.value.messages.filter { it.runId.isNullOrBlank() }.none { it.streaming })
+    }
+
+    @Test
+    fun batchCPreviewStore32MiBLruCapDownsampleAndDynamicWakeHapticPolicy() {
+        AgentAttachmentPreviewStore.clear()
+        try {
+            val twelveMiB = 12 * 1024 * 1024
+            AgentAttachmentPreviewStore.put("img-a", ByteArray(twelveMiB) { 1 })
+            AgentAttachmentPreviewStore.put("img-b", ByteArray(twelveMiB) { 2 })
+            assertEquals(24 * 1024 * 1024, AgentAttachmentPreviewStore.totalBytes())
+
+            // Touch img-a so img-b becomes the LRU victim when img-c exceeds 32 MiB
+            assertNotNull(AgentAttachmentPreviewStore.get("img-a"))
+            AgentAttachmentPreviewStore.put("img-c", ByteArray(twelveMiB) { 3 })
+            assertTrue(AgentAttachmentPreviewStore.totalBytes() <= AgentAttachmentPreviewStore.MAX_TOTAL_BYTES)
+            assertNotNull(AgentAttachmentPreviewStore.get("img-a"))
+            assertEquals(null, AgentAttachmentPreviewStore.get("img-b"))
+            assertNotNull(AgentAttachmentPreviewStore.get("img-c"))
+
+            //Replacing existing key accounts byte delta accurately; >32 MiB single item is rejected
+            AgentAttachmentPreviewStore.put("img-a", ByteArray(1024) { 4 })
+            assertEquals(twelveMiB + 1024, AgentAttachmentPreviewStore.totalBytes())
+            AgentAttachmentPreviewStore.put("too-big", ByteArray(AgentAttachmentPreviewStore.MAX_TOTAL_BYTES + 1))
+            assertEquals(null, AgentAttachmentPreviewStore.get("too-big"))
+
+            // Downsample factor for 4K host snapshot into THUMB (384) and FULL (1920)
+            assertEquals(8, AgentAttachmentPreviewStore.calculateInSampleSize(3840, 2160, 384))
+            assertEquals(2, AgentAttachmentPreviewStore.calculateInSampleSize(3840, 2160, 1920))
+            assertEquals(1, AgentAttachmentPreviewStore.calculateInSampleSize(320, 240, 384))
+
+            AgentAttachmentPreviewStore.clear()
+            assertEquals(0, AgentAttachmentPreviewStore.totalBytes())
+            assertEquals(0, AgentAttachmentPreviewStore.entryCount())
+        } finally {
+            AgentAttachmentPreviewStore.clear()
+        }
+
+        // Dynamic wake-lock policy & pending approval/question haptic cue keys
+        val idle = AgentSessionState()
+        assertFalse(shouldKeepAgentScreenOn(idle))
+        assertTrue(shouldKeepAgentScreenOn(idle.copy(activeRunId = "run-1")))
+        assertTrue(shouldKeepAgentScreenOn(idle.copy(externalInProgress = true)))
+        assertTrue(shouldKeepAgentScreenOn(idle.copy(interactionMode = AgentInteractionMode.PTY)))
+
+        assertEquals(null, latestPendingPromptCueKey(idle))
+        val withPendingAp = idle.copy(
+            messages = listOf(
+                AgentChatMessage(
+                    id = "m1",
+                    role = AgentMessageRole.ASSISTANT,
+                    approvals = listOf(
+                        top.syngnat.deskpeer.core.model.AgentApprovalRequest(id = "ap-1", decision = "allow_once"),
+                        top.syngnat.deskpeer.core.model.AgentApprovalRequest(id = "ap-2", decision = ""),
+                    ),
+                ),
+            ),
+        )
+        assertEquals("ap:ap-2", latestPendingPromptCueKey(withPendingAp))
+        val withPendingQ = idle.copy(
+            messages = listOf(
+                AgentChatMessage(
+                    id = "m2",
+                    role = AgentMessageRole.ASSISTANT,
+                    questions = listOf(
+                        top.syngnat.deskpeer.core.model.AgentQuestionRequest(id = "q-9", status = ""),
+                    ),
+                ),
+            ),
+        )
+        assertEquals("q:q-9", latestPendingPromptCueKey(withPendingQ))
     }
 }

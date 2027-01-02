@@ -39,6 +39,7 @@ func ClearDetectionCache() {
 	discoveryCache = discoveryCacheEntry{}
 	discoveryInFlight = nil
 	discoveryCacheMu.Unlock()
+	ClearSearchDirsCache()
 	ClearCapabilitiesCache()
 	ClearModelsCache()
 }

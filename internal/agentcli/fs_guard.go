@@ -3,6 +3,10 @@ package agentcli
 import (
 	"bufio"
 	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -20,6 +24,153 @@ func WithActiveConsoleUserFS(fn func() error) error {
 
 func withConsoleUserImpersonation(fn func() error) error {
 	return WithActiveConsoleUserFS(fn)
+}
+
+// readSafeRegularFileBounded reads a regular non-symlink, non-reparse, non-UNC
+// file with an explicit byte limit and post-open os.SameFile verification under
+// active console-user impersonation.
+func readSafeRegularFileBounded(filePath string, maxBytes int64) ([]byte, error) {
+	trimmed := stripWindowsVerbatimPrefix(strings.TrimSpace(filePath))
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+		return nil, errors.New("file path is empty or invalid")
+	}
+	if isWindowsUNCPath(trimmed) {
+		return nil, ErrWindowsUNCExecutable
+	}
+	cleaned := filepath.Clean(trimmed)
+	if isWindowsUNCPath(cleaned) {
+		return nil, ErrWindowsUNCExecutable
+	}
+	var out []byte
+	err := withConsoleUserImpersonation(func() error {
+		const maxAtomicReplaceRetries = 3
+		for attempt := 0; attempt < maxAtomicReplaceRetries; attempt++ {
+			if rErr := winlock.RejectReparsePointPath(cleaned); rErr != nil {
+				return rErr
+			}
+			st, lErr := os.Lstat(cleaned)
+			if lErr != nil {
+				return lErr
+			}
+			if !st.Mode().IsRegular() {
+				return fmt.Errorf("refusing to read non-regular file: %s", cleaned)
+			}
+			if maxBytes > 0 && st.Size() > maxBytes {
+				return fmt.Errorf("file exceeds size limit (%d > %d): %s", st.Size(), maxBytes, cleaned)
+			}
+			f, oErr := os.Open(cleaned)
+			if oErr != nil {
+				if os.IsNotExist(oErr) && attempt+1 < maxAtomicReplaceRetries {
+					continue
+				}
+				return oErr
+			}
+
+			fst, fErr := f.Stat()
+			if fErr != nil {
+				_ = f.Close()
+				return fErr
+			}
+			if !fst.Mode().IsRegular() {
+				_ = f.Close()
+				return fmt.Errorf("file changed or is not a regular file during read: %s", cleaned)
+			}
+			if !os.SameFile(st, fst) {
+				_ = f.Close()
+				if attempt+1 < maxAtomicReplaceRetries {
+					continue
+				}
+				return fmt.Errorf("file changed or is not a regular file during read: %s", cleaned)
+			}
+			if maxBytes > 0 {
+				if fst.Size() > maxBytes {
+					_ = f.Close()
+					return fmt.Errorf("file exceeds size limit (%d > %d): %s", fst.Size(), maxBytes, cleaned)
+				}
+				data, rErr := io.ReadAll(io.LimitReader(f, maxBytes+1))
+				_ = f.Close()
+				if rErr != nil {
+					return rErr
+				}
+				if int64(len(data)) > maxBytes {
+					return fmt.Errorf("file exceeded size limit (%d) during read: %s", maxBytes, cleaned)
+				}
+				out = data
+				return nil
+			}
+			data, rErr := io.ReadAll(f)
+			_ = f.Close()
+			if rErr != nil {
+				return rErr
+			}
+			out = data
+			return nil
+		}
+		return fmt.Errorf("file changed or is not a regular file during read: %s", cleaned)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// verifySafeWorkspaceDirChain walks each relative directory segment beneath
+// realBase and rejects symlinks, Windows reparse points, and UNC paths.
+func verifySafeWorkspaceDirChain(realBase string, segments ...string) (string, bool) {
+	base := stripWindowsVerbatimPrefix(strings.TrimSpace(realBase))
+	if base == "" || isWindowsUNCPath(base) {
+		return "", false
+	}
+	cur := filepath.Clean(base)
+	if winlock.IsReparsePoint(cur) {
+		return "", false
+	}
+	for _, seg := range segments {
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, `/\`) {
+			return "", false
+		}
+		cur = filepath.Join(cur, seg)
+		if winlock.IsReparsePoint(cur) {
+			return "", false
+		}
+		info, err := os.Lstat(cur)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", false
+		}
+	}
+	return cur, true
+}
+
+// verifySafeWorkspaceRegularFile verifies that relSlash resolves strictly
+// beneath realBase without traversing any symlinked/reparse intermediate
+// directory and points to a regular non-reparse file.
+func verifySafeWorkspaceRegularFile(realBase, relSlash string) (string, os.FileInfo, bool) {
+	norm := strings.TrimSpace(strings.ReplaceAll(relSlash, `\`, "/"))
+	if norm == "" || strings.HasPrefix(norm, "/") || strings.ContainsRune(norm, 0) {
+		return "", nil, false
+	}
+	parts := strings.Split(norm, "/")
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." {
+			return "", nil, false
+		}
+	}
+	dirPath := stripWindowsVerbatimPrefix(filepath.Clean(strings.TrimSpace(realBase)))
+	if len(parts) > 1 {
+		var ok bool
+		dirPath, ok = verifySafeWorkspaceDirChain(dirPath, parts[:len(parts)-1]...)
+		if !ok {
+			return "", nil, false
+		}
+	} else if dirPath == "" || isWindowsUNCPath(dirPath) || winlock.IsReparsePoint(dirPath) {
+		return "", nil, false
+	}
+	leaf := filepath.Join(dirPath, parts[len(parts)-1])
+	info, ok := lstatRegularNoReparse(leaf)
+	if !ok {
+		return "", nil, false
+	}
+	return leaf, info, true
 }
 
 // stripWindowsVerbatimPrefix normalizes Windows extended-length verbatim paths

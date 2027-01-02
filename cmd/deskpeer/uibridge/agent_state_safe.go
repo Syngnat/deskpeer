@@ -112,6 +112,9 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	if out.SendPrompt == nil {
 		out.SendPrompt = func() {}
 	}
+	if out.SendPromptNow == nil {
+		out.SendPromptNow = out.SendPrompt
+	}
 	if out.SubmitDraft == nil {
 		out.SubmitDraft = func(text string) bool {
 			out.ChangeDraft(text)
@@ -150,6 +153,9 @@ func (a AgentSessionActions) safeInteractionAndPty() AgentSessionActions {
 	}
 	if out.AttachLocalFiles == nil {
 		out.AttachLocalFiles = func([]string) {}
+	}
+	if out.RetryAttachment == nil {
+		out.RetryAttachment = func(string) {}
 	}
 	if out.RemoveAttachment == nil {
 		out.RemoveAttachment = func(string) {}

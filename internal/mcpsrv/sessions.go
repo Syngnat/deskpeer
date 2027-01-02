@@ -14,9 +14,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pion/webrtc/v4"
 
+	"syngnat.top/deskpeer/internal/agentcli"
 	"syngnat.top/deskpeer/internal/buildinfo"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
@@ -91,9 +93,36 @@ type screenshotOutcome struct {
 	err  error
 }
 
+type agentCatalogWaitResult struct {
+	reqID   string
+	catalog *protocol.AgentCatalog
+	err     error
+}
+
+type agentTaskListWaitResult struct {
+	reqID string
+	tasks []protocol.AgentTaskSummary
+	err   error
+}
+
 type agentRunCollector struct {
+	reqID           string
 	runID           string
+	taskID          string
+	agentID         string
+	mode            string
 	remoteSessionID string
+	taskStatus      string
+	taskError       string
+	replayTargetSeq int64
+	lastSeq         int64
+	subscribed      bool
+	allowReattach   bool
+	reattached      bool
+	reattachCh      chan struct{}
+	startedCh       chan struct{}
+	initCh          chan struct{}
+	replayReadyCh   chan struct{}
 	text            strings.Builder
 	thinking        strings.Builder
 	tools           []map[string]any
@@ -102,6 +131,11 @@ type agentRunCollector struct {
 }
 
 type agentRunOutcome struct {
+	runID           string
+	taskID          string
+	errorCode       string
+	taskStatus      string
+	reattached      bool
 	remoteSessionID string
 	text            string
 	thinking        string
@@ -183,11 +217,12 @@ type mcpSession struct {
 	termExecMu      sync.Mutex
 
 	// Agent state
-	agentMu        sync.Mutex
-	agentCatalog   *protocol.AgentCatalog
-	agentCatWaiter []chan *protocol.AgentCatalog
-	agentRunActive *agentRunCollector
-	agentSendMu    sync.Mutex
+	agentMu         sync.Mutex
+	agentCatalog    *protocol.AgentCatalog
+	agentCatWaiter  []chan agentCatalogWaitResult
+	agentTaskWaiter []chan agentTaskListWaitResult
+	agentRunActive  *agentRunCollector
+	agentSendMu     sync.Mutex
 
 	// Port-Forwarding state
 	pfMu         sync.Mutex
@@ -1588,6 +1623,213 @@ func (s *mcpSession) handleTerminalMessage(data []byte) {
 	}
 }
 
+func shouldMCPAutoApprove(mode string, req protocol.AgentApprovalRequest) bool {
+	effectiveMode := strings.TrimSpace(mode)
+	if effectiveMode == "" {
+		effectiveMode = agentcli.ModeAsk
+	}
+	if agentcli.ShouldAutoApproveInteractiveRequest(effectiveMode, protocol.AgentApprovalPolicyBalanced, req) {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Action), "agent_run") && agentcli.IsFullAccessAgentMode(effectiveMode) {
+		return true
+	}
+	return false
+}
+
+func isMCPTaskActiveStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case protocol.AgentTaskStatusRunning, protocol.AgentTaskStatusAwaitingApproval, protocol.AgentTaskStatusAwaitingInput:
+		return true
+	default:
+		return false
+	}
+}
+
+func agentMsgMatchesCollector(col *agentRunCollector, msg protocol.AgentMessage) bool {
+	if col == nil {
+		return false
+	}
+	if col.taskID != "" && msg.TaskID != "" {
+		return col.taskID == msg.TaskID
+	}
+	if col.runID != "" && msg.RunID != "" {
+		return col.runID == msg.RunID
+	}
+	return true
+}
+
+func (s *mcpSession) handleCollectorApprovalLocked(col *agentRunCollector, runID, taskID string, apr protocol.AgentApprovalRequest) (finished bool, postUnlock func()) {
+	effRunID := firstNonEmpty(runID, col.runID)
+	effTaskID := firstNonEmpty(taskID, col.taskID)
+	if shouldMCPAutoApprove(col.mode, apr) {
+		dec, optID := agentcli.SelectAutoApproveOption(apr)
+		if dec == "" {
+			dec = protocol.AgentApprovalAllowOnce
+		}
+		return false, func() {
+			_ = s.sendAgentMsg(context.Background(), protocol.AgentMessage{
+				Type:       protocol.AgentMsgApprovalDecision,
+				RunID:      effRunID,
+				TaskID:     effTaskID,
+				ApprovalID: apr.ID,
+				Decision:   dec,
+				OptionID:   optID,
+			})
+		}
+	}
+
+	errMsg := fmt.Sprintf(
+		"remote AI Agent requested interactive approval (%s, risk=%s) under permission_mode=%q; re-run with permission_mode='approve-for-me' or 'full-access' if authorized",
+		firstNonEmpty(apr.Title, apr.Reason, apr.Action, "permission_required"),
+		firstNonEmpty(apr.Risk, "unknown"),
+		firstNonEmpty(col.mode, agentcli.ModeAsk),
+	)
+	outcome := agentRunOutcome{
+		runID:           effRunID,
+		taskID:          effTaskID,
+		reattached:      col.reattached,
+		remoteSessionID: col.remoteSessionID,
+		text:            col.text.String(),
+		thinking:        col.thinking.String(),
+		tools:           col.tools,
+		errMsg:          errMsg,
+	}
+	s.agentRunActive = nil
+	return true, func() {
+		_ = s.sendAgentMsg(context.Background(), protocol.AgentMessage{
+			Type:       protocol.AgentMsgApprovalDecision,
+			RunID:      effRunID,
+			TaskID:     effTaskID,
+			ApprovalID: apr.ID,
+			Decision:   protocol.AgentApprovalDeny,
+		})
+		if effRunID != "" {
+			_ = s.sendAgentMsg(context.Background(), protocol.AgentMessage{
+				Type:  protocol.AgentMsgCancel,
+				RunID: effRunID,
+			})
+		}
+		if effTaskID != "" {
+			_ = s.sendAgentMsg(context.Background(), protocol.AgentMessage{
+				Type:   protocol.AgentMsgTaskCancel,
+				TaskID: effTaskID,
+			})
+		}
+		select {
+		case col.doneCh <- outcome:
+		default:
+		}
+	}
+}
+
+func (s *mcpSession) handleCollectorQuestionLocked(col *agentRunCollector, runID, taskID string, q protocol.AgentQuestionRequest) func() {
+	effRunID := firstNonEmpty(runID, col.runID)
+	effTaskID := firstNonEmpty(taskID, col.taskID)
+	qSummary := strings.TrimSpace(q.Title)
+	if qSummary == "" && len(q.Questions) > 0 {
+		qSummary = firstNonEmpty(q.Questions[0].Question, q.Questions[0].Header)
+	}
+	if qSummary == "" {
+		qSummary = "clarification required"
+	}
+	errMsg := fmt.Sprintf(
+		"remote AI Agent asked an interactive question (%s) during headless MCP execution; clarify requirements in prompt and re-run",
+		truncateText(qSummary, 240),
+	)
+	outcome := agentRunOutcome{
+		runID:           effRunID,
+		taskID:          effTaskID,
+		reattached:      col.reattached,
+		remoteSessionID: col.remoteSessionID,
+		text:            col.text.String(),
+		thinking:        col.thinking.String(),
+		tools:           col.tools,
+		errMsg:          errMsg,
+	}
+	s.agentRunActive = nil
+	return func() {
+		_ = s.sendAgentMsg(context.Background(), protocol.AgentMessage{
+			Type:       protocol.AgentMsgQuestionAnswer,
+			RunID:      effRunID,
+			TaskID:     effTaskID,
+			QuestionID: q.ID,
+			Cancelled:  true,
+		})
+		if effRunID != "" {
+			_ = s.sendAgentMsg(context.Background(), protocol.AgentMessage{
+				Type:  protocol.AgentMsgCancel,
+				RunID: effRunID,
+			})
+		}
+		if effTaskID != "" {
+			_ = s.sendAgentMsg(context.Background(), protocol.AgentMessage{
+				Type:   protocol.AgentMsgTaskCancel,
+				TaskID: effTaskID,
+			})
+		}
+		select {
+		case col.doneCh <- outcome:
+		default:
+		}
+	}
+}
+
+func recordCollectorToolEvent(col *agentRunCollector, ev *protocol.AgentStreamEvent) {
+	if col == nil || ev == nil {
+		return
+	}
+	if ev.Kind == protocol.AgentEventToolUpdate {
+		if ev.ToolID != "" {
+			for i := len(col.tools) - 1; i >= 0; i-- {
+				if id, _ := col.tools[i]["tool_id"].(string); id == ev.ToolID {
+					if ev.Status != "" {
+						col.tools[i]["status"] = ev.Status
+					}
+					if ev.ToolSummary != "" {
+						col.tools[i]["summary"] = truncateText(ev.ToolSummary, 400)
+					}
+					if ev.ToolOutput != "" {
+						col.tools[i]["output"] = truncateText(ev.ToolOutput, 800)
+					}
+					return
+				}
+			}
+		}
+		if len(col.tools) > 0 {
+			last := col.tools[len(col.tools)-1]
+			lastName, _ := last["name"].(string)
+			if ev.ToolName == "" || strings.EqualFold(lastName, ev.ToolName) {
+				if ev.Status != "" {
+					last["status"] = ev.Status
+				}
+				if ev.ToolSummary != "" {
+					last["summary"] = truncateText(ev.ToolSummary, 400)
+				}
+				if ev.ToolOutput != "" {
+					last["output"] = truncateText(ev.ToolOutput, 800)
+				}
+				return
+			}
+		}
+	}
+	name := firstNonEmpty(ev.ToolName, ev.ToolID)
+	if name == "" {
+		return
+	}
+	entry := map[string]any{
+		"kind":    ev.Kind,
+		"name":    name,
+		"status":  ev.Status,
+		"summary": truncateText(ev.ToolSummary, 400),
+		"output":  truncateText(ev.ToolOutput, 800),
+	}
+	if ev.ToolID != "" {
+		entry["tool_id"] = ev.ToolID
+	}
+	col.tools = append(col.tools, entry)
+}
+
 func (s *mcpSession) handleAgentMessage(data []byte) {
 	var msg protocol.AgentMessage
 	if err := json.Unmarshal(data, &msg); err != nil {
@@ -1604,20 +1846,150 @@ func (s *mcpSession) handleAgentMessage(data []byte) {
 			s.agentMu.Unlock()
 			for _, ch := range waiters {
 				select {
-				case ch <- &cp:
+				case ch <- agentCatalogWaitResult{reqID: msg.RequestID, catalog: &cp}:
 				default:
 				}
 			}
 		}
+	case protocol.AgentMsgTaskListResult:
+		tasksCopy := append([]protocol.AgentTaskSummary(nil), msg.Tasks...)
+		s.agentMu.Lock()
+		waiters := s.agentTaskWaiter
+		s.agentTaskWaiter = nil
+		s.agentMu.Unlock()
+		for _, ch := range waiters {
+			select {
+			case ch <- agentTaskListWaitResult{reqID: msg.RequestID, tasks: tasksCopy}:
+			default:
+			}
+		}
+	case protocol.AgentMsgTaskSubscribed:
+		s.agentMu.Lock()
+		col := s.agentRunActive
+		if col == nil || (col.taskID != "" && msg.TaskID != "" && col.taskID != msg.TaskID) {
+			s.agentMu.Unlock()
+			return
+		}
+		col.subscribed = true
+		col.replayTargetSeq = msg.LastSeq
+		if msg.Task != nil {
+			col.taskStatus = msg.Task.Status
+			col.taskError = msg.Task.Error
+			if msg.Task.AgentID != "" && col.agentID == "" {
+				col.agentID = msg.Task.AgentID
+			}
+			if msg.Task.LastSeq > col.replayTargetSeq {
+				col.replayTargetSeq = msg.Task.LastSeq
+			}
+			if msg.Task.ConversationID != "" {
+				col.remoteSessionID = msg.Task.ConversationID
+			}
+			if msg.Task.RunID != "" {
+				col.runID = msg.Task.RunID
+			}
+			var postUnlock func()
+			if msg.Task.PendingApproval != nil {
+				finished, fn := s.handleCollectorApprovalLocked(col, msg.Task.RunID, msg.Task.TaskID, *msg.Task.PendingApproval)
+				postUnlock = fn
+				if finished {
+					s.agentMu.Unlock()
+					if postUnlock != nil {
+						postUnlock()
+					}
+					return
+				}
+			}
+			if msg.Task.PendingQuestion != nil {
+				qFn := s.handleCollectorQuestionLocked(col, msg.Task.RunID, msg.Task.TaskID, *msg.Task.PendingQuestion)
+				s.agentMu.Unlock()
+				if postUnlock != nil {
+					postUnlock()
+				}
+				if qFn != nil {
+					qFn()
+				}
+				return
+			}
+			if !isMCPTaskActiveStatus(msg.Task.Status) && msg.Task.LastSeq == 0 {
+				errMsg := ""
+				switch strings.ToLower(strings.TrimSpace(msg.Task.Status)) {
+				case protocol.AgentTaskStatusCancelled:
+					errMsg = firstNonEmpty(msg.Task.Error, "remote AI Agent task was cancelled")
+				case protocol.AgentTaskStatusError, "failed":
+					errMsg = firstNonEmpty(msg.Task.Error, "remote AI Agent task failed")
+				}
+				outcome := agentRunOutcome{
+					runID:           col.runID,
+					taskID:          col.taskID,
+					taskStatus:      msg.Task.Status,
+					reattached:      col.reattached,
+					remoteSessionID: col.remoteSessionID,
+					text:            col.text.String(),
+					thinking:        col.thinking.String(),
+					tools:           col.tools,
+					errMsg:          errMsg,
+				}
+				s.agentRunActive = nil
+				s.agentMu.Unlock()
+				if postUnlock != nil {
+					postUnlock()
+				}
+				select {
+				case col.doneCh <- outcome:
+				default:
+				}
+				return
+			}
+			if col.replayReadyCh != nil && col.replayTargetSeq == 0 {
+				select {
+				case col.replayReadyCh <- struct{}{}:
+				default:
+				}
+			}
+			if postUnlock != nil {
+				s.agentMu.Unlock()
+				postUnlock()
+				return
+			}
+		} else if col.replayReadyCh != nil && col.replayTargetSeq == 0 {
+			select {
+			case col.replayReadyCh <- struct{}{}:
+			default:
+			}
+		}
+		s.agentMu.Unlock()
+	case protocol.AgentMsgTaskUpdate:
+		if msg.Task == nil {
+			return
+		}
+		s.agentMu.Lock()
+		col := s.agentRunActive
+		if col != nil && col.taskID != "" && (col.taskID == msg.TaskID || col.taskID == msg.Task.TaskID) {
+			col.taskStatus = msg.Task.Status
+			if msg.Task.Error != "" {
+				col.taskError = msg.Task.Error
+			}
+			if msg.Task.ConversationID != "" {
+				col.remoteSessionID = msg.Task.ConversationID
+			}
+		}
+		s.agentMu.Unlock()
 	case protocol.AgentMsgEvent:
 		if msg.Event == nil {
 			return
 		}
 		s.agentMu.Lock()
 		col := s.agentRunActive
-		if col == nil || (col.runID != "" && msg.RunID != "" && col.runID != msg.RunID) {
+		if !agentMsgMatchesCollector(col, msg) {
 			s.agentMu.Unlock()
 			return
+		}
+		if msg.Seq > 0 {
+			if msg.Seq <= col.lastSeq {
+				s.agentMu.Unlock()
+				return
+			}
+			col.lastSeq = msg.Seq
 		}
 		ev := msg.Event
 		if msg.ConversationID != "" {
@@ -1626,30 +1998,70 @@ func (s *mcpSession) handleAgentMessage(data []byte) {
 		if ev.ConversationID != "" {
 			col.remoteSessionID = ev.ConversationID
 		}
+		if col.startedCh != nil {
+			select {
+			case col.startedCh <- struct{}{}:
+			default:
+			}
+		}
+		if col.initCh != nil && (ev.Kind == protocol.AgentEventSessionInit || col.remoteSessionID != "") {
+			select {
+			case col.initCh <- struct{}{}:
+			default:
+			}
+		}
 		switch ev.Kind {
 		case protocol.AgentEventTextDelta:
 			col.text.WriteString(ev.Text)
 		case protocol.AgentEventThinkingDelta:
 			col.thinking.WriteString(ev.Text)
-		case protocol.AgentEventToolStart, protocol.AgentEventToolEnd:
-			if ev.ToolName != "" {
-				col.tools = append(col.tools, map[string]any{
-					"kind":    ev.Kind,
-					"name":    ev.ToolName,
-					"status":  ev.Status,
-					"summary": truncateText(ev.ToolSummary, 400),
-					"output":  truncateText(ev.ToolOutput, 800),
-				})
-			}
+		case protocol.AgentEventToolStart, protocol.AgentEventToolUpdate, protocol.AgentEventToolEnd:
+			recordCollectorToolEvent(col, ev)
 		case protocol.AgentEventStatus:
-			col.statusMsg = ev.Text
+			col.statusMsg = firstNonEmpty(ev.Status, ev.Text)
+		case protocol.AgentEventApprovalRequest:
+			var postUnlock func()
+			if ev.Approval != nil {
+				_, postUnlock = s.handleCollectorApprovalLocked(col, msg.RunID, msg.TaskID, *ev.Approval)
+			}
+			s.agentMu.Unlock()
+			if postUnlock != nil {
+				postUnlock()
+			}
+			return
+		case protocol.AgentEventQuestionRequest:
+			var postUnlock func()
+			if ev.Question != nil {
+				postUnlock = s.handleCollectorQuestionLocked(col, msg.RunID, msg.TaskID, *ev.Question)
+			}
+			s.agentMu.Unlock()
+			if postUnlock != nil {
+				postUnlock()
+			}
+			return
 		case protocol.AgentEventTurnDone:
+			errMsg := strings.TrimSpace(ev.Error)
+			statusLower := strings.ToLower(strings.TrimSpace(ev.Status))
+			if errMsg == "" {
+				switch {
+				case statusLower == "cancelled" || statusLower == protocol.AgentTaskStatusCancelled:
+					errMsg = "remote AI Agent run was cancelled"
+				case statusLower == "error" || statusLower == "failed":
+					errMsg = firstNonEmpty(col.statusMsg, "remote AI Agent run failed")
+				case ev.ExitCode != 0:
+					errMsg = fmt.Sprintf("remote AI Agent exited with code %d", ev.ExitCode)
+				}
+			}
 			outcome := agentRunOutcome{
+				runID:           col.runID,
+				taskID:          col.taskID,
+				reattached:      col.reattached,
 				remoteSessionID: col.remoteSessionID,
 				text:            col.text.String(),
 				thinking:        col.thinking.String(),
 				tools:           col.tools,
 				exitCode:        ev.ExitCode,
+				errMsg:          errMsg,
 			}
 			s.agentRunActive = nil
 			s.agentMu.Unlock()
@@ -1660,8 +2072,12 @@ func (s *mcpSession) handleAgentMessage(data []byte) {
 			return
 		case protocol.AgentEventError:
 			outcome := agentRunOutcome{
+				runID:           col.runID,
+				taskID:          col.taskID,
+				reattached:      col.reattached,
 				remoteSessionID: col.remoteSessionID,
 				text:            col.text.String(),
+				thinking:        col.thinking.String(),
 				tools:           col.tools,
 				errMsg:          firstNonEmpty(ev.Error, ev.Text, "remote agent error"),
 			}
@@ -1673,15 +2089,66 @@ func (s *mcpSession) handleAgentMessage(data []byte) {
 			}
 			return
 		}
+		if col.subscribed && col.replayReadyCh != nil && col.lastSeq >= col.replayTargetSeq {
+			select {
+			case col.replayReadyCh <- struct{}{}:
+			default:
+			}
+		}
 		s.agentMu.Unlock()
 	case protocol.AgentMsgError:
+		errText := firstNonEmpty(msg.Error, msg.Message, "remote agent error")
 		s.agentMu.Lock()
+		if len(s.agentCatWaiter) > 0 && (strings.HasPrefix(msg.RequestID, "cat-") || (msg.RunID == "" && !strings.HasPrefix(msg.RequestID, "tl-") && s.agentRunActive == nil)) {
+			waiters := s.agentCatWaiter
+			s.agentCatWaiter = nil
+			s.agentMu.Unlock()
+			for _, ch := range waiters {
+				select {
+				case ch <- agentCatalogWaitResult{reqID: msg.RequestID, err: errors.New(errText)}:
+				default:
+				}
+			}
+			return
+		}
+		if len(s.agentTaskWaiter) > 0 && strings.HasPrefix(msg.RequestID, "tl-") {
+			waiters := s.agentTaskWaiter
+			s.agentTaskWaiter = nil
+			s.agentMu.Unlock()
+			for _, ch := range waiters {
+				select {
+				case ch <- agentTaskListWaitResult{reqID: msg.RequestID, err: errors.New(errText)}:
+				default:
+				}
+			}
+			return
+		}
 		col := s.agentRunActive
-		if col != nil && (msg.RunID == "" || col.runID == msg.RunID) {
+		if col != nil && (msg.RunID == "" || col.runID == msg.RunID || (col.reqID != "" && msg.RequestID == col.reqID)) {
+			if msg.ErrorCode == "run_already_active" && col.allowReattach {
+				col.allowReattach = false
+				reattachCh := col.reattachCh
+				s.agentMu.Unlock()
+				if reattachCh != nil {
+					select {
+					case reattachCh <- struct{}{}:
+					default:
+					}
+				}
+				return
+			}
 			s.agentRunActive = nil
 			s.agentMu.Unlock()
 			select {
-			case col.doneCh <- agentRunOutcome{errMsg: firstNonEmpty(msg.Error, msg.Message, "remote agent error")}:
+			case col.doneCh <- agentRunOutcome{
+				runID:           col.runID,
+				taskID:          col.taskID,
+				errorCode:       msg.ErrorCode,
+				taskStatus:      col.taskStatus,
+				reattached:      col.reattached,
+				remoteSessionID: col.remoteSessionID,
+				errMsg:          errText,
+			}:
 			default:
 			}
 			return
@@ -1691,10 +2158,17 @@ func (s *mcpSession) handleAgentMessage(data []byte) {
 }
 
 func truncateText(s string, maxLen int) string {
+	if maxLen <= 0 {
+		return ""
+	}
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "…"
+	limit := maxLen
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit] + "…"
 }
 
 func firstNonEmpty(vals ...string) string {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,7 +16,20 @@ func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.A
 	cs.handleAgentStreamEventWithMeta("", runID, 0, ev)
 }
 
+func (cs *controllerSession) handleAgentStreamEventMsg(msg protocol.AgentMessage) {
+	cs.handleAgentStreamEventWithWorktree(msg.TaskID, msg.RunID, msg.Seq, msg.WorktreePath, msg.Branch, msg.Event)
+}
+
 func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string, msgSeq int64, ev *protocol.AgentStreamEvent) {
+	cs.handleAgentStreamEventWithWorktree(taskID, runID, msgSeq, "", "", ev)
+}
+
+func (cs *controllerSession) handleAgentStreamEventWithWorktree(
+	taskID, runID string,
+	msgSeq int64,
+	worktreePath, worktreeBranch string,
+	ev *protocol.AgentStreamEvent,
+) {
 	as := cs.ensureAgentState()
 	if as == nil || ev == nil {
 		return
@@ -39,6 +53,11 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 	if trimmedRunID != "" && as.isRunDiscardedLocked(trimmedRunID) {
 		as.mu.Unlock()
 		return
+	}
+	if wt := strings.TrimSpace(worktreePath); wt != "" &&
+		(trimmedRunID == "" || as.activeRunID == "" || trimmedRunID == as.activeRunID) {
+		as.activeWorktreePath = wt
+		as.activeWorktreeBranch = strings.TrimSpace(worktreeBranch)
 	}
 	msg := as.ensureAssistantMessageLocked(trimmedRunID)
 	ck := as.ensureCockpitLocked()
@@ -240,8 +259,8 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		}
 		as.statusBanner = ""
 		as.chatScrollSeq++
-		if nextQueued := cs.popNextQueuedOrSteerPromptLocked(cancelled); nextQueued != "" {
-			go cs.sendAgentPromptWith(nextQueued, nil, false)
+		if nextQueued := cs.popNextQueuedOrSteerPromptLocked(cancelled); nextQueued != nil {
+			go cs.sendAgentPromptWith(nextQueued.text, nextQueued.attachments, false)
 		}
 	case protocol.AgentEventError:
 		errText := strings.TrimSpace(ev.Error)
@@ -264,9 +283,12 @@ func (cs *controllerSession) handleAgentStreamEventWithMeta(taskID, runID string
 		}
 		as.statusBanner = ""
 		as.chatScrollSeq++
-		if nextQueued := cs.popNextQueuedOrSteerPromptLocked(false); nextQueued != "" {
-			go cs.sendAgentPromptWith(nextQueued, nil, false)
+		if nextQueued := cs.popNextQueuedOrSteerPromptLocked(false); nextQueued != nil {
+			go cs.sendAgentPromptWith(nextQueued.text, nextQueued.attachments, false)
 		}
+	}
+	if !throttle {
+		as.cancelPendingUIRefreshLocked()
 	}
 	as.mu.Unlock()
 
@@ -535,6 +557,9 @@ func (cs *controllerSession) selectAgent(agentID string) {
 	if changed {
 		cancelRunID = as.discardActiveRunLocked()
 		as.clearQueueAndSteerLocked()
+		as.externalInProgress = false
+		as.activeWorktreePath = ""
+		as.activeWorktreeBranch = ""
 		as.conversationID = ""
 		as.historyLoadReqID = ""
 		as.historyLoading = false
@@ -763,6 +788,79 @@ func (cs *controllerSession) setAgentDraft(val string) {
 	cs.updateAgentComposerMenus(val)
 }
 
+func (as *sessionAgentState) hasStreamingHistoryLocked() bool {
+	if as == nil {
+		return false
+	}
+	if as.externalInProgress {
+		return true
+	}
+	for _, m := range as.messages {
+		if m != nil && m.runID == "" && m.streaming {
+			return true
+		}
+	}
+	return false
+}
+
+func (as *sessionAgentState) settleExternalLiveHistoryLocked() {
+	if as == nil {
+		return
+	}
+	as.externalInProgress = false
+	if len(as.messages) == 0 {
+		return
+	}
+	next := as.messages[:0]
+	for _, m := range as.messages {
+		if m == nil {
+			continue
+		}
+		if m.id == "hist-live" &&
+			strings.TrimSpace(m.text) == "" &&
+			strings.TrimSpace(m.thinking) == "" &&
+			len(m.tools) == 0 &&
+			m.approval == nil &&
+			len(m.approvals) == 0 &&
+			len(m.questions) == 0 &&
+			len(m.artifacts) == 0 {
+			continue
+		}
+		if m.runID == "" {
+			if m.streaming {
+				m.streaming = false
+				m.activePhase = ""
+				if !m.toolsUserToggled {
+					m.toolsExpanded = false
+				}
+				if !m.thinkingUserToggled {
+					m.thinkingExpanded = false
+				}
+			}
+			settleRunningToolsLocked(m, "success")
+			for _, tc := range m.tools {
+				if tc != nil && !tc.userToggled {
+					tc.expanded = false
+				}
+			}
+		}
+		next = append(next, m)
+	}
+	as.messages = next
+}
+
+func parseHistMessageSeq(id string) (int, bool) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(id), "hist-")
+	if !ok || rest == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(rest)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
 func (cs *controllerSession) submitAgentDraft(text string) bool {
 	trimmed := strings.TrimSpace(text)
 	if uibridge.IsDeskPeerSlashShortcut(trimmed) {
@@ -777,7 +875,26 @@ func (cs *controllerSession) sendAgentPrompt() {
 	_ = cs.sendAgentPromptResult()
 }
 
+func (cs *controllerSession) sendAgentPromptNow() {
+	_ = cs.sendAgentPromptNowResult()
+}
+
 func (cs *controllerSession) sendAgentPromptResult() bool {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return false
+	}
+	as.mu.Lock()
+	prompt := strings.TrimSpace(as.draft)
+	queueForExternal := as.externalInProgress && as.activeRunID == ""
+	as.mu.Unlock()
+	if queueForExternal {
+		return cs.enqueueAgentPromptResult(prompt)
+	}
+	return cs.sendAgentPromptWith(prompt, nil, true)
+}
+
+func (cs *controllerSession) sendAgentPromptNowResult() bool {
 	as := cs.ensureAgentState()
 	if as == nil {
 		return false
@@ -810,10 +927,14 @@ func (cs *controllerSession) sendAgentPromptWith(
 				cs.updateSessionUI(func() {})
 				return false
 			}
-			if att.ready && att.errText == "" {
-				readyIDs = append(readyIDs, att.id)
-				readyStates = append(readyStates, att.toBridge())
+			if strings.TrimSpace(att.errText) != "" || !att.ready {
+				as.errText = tr("Retry or remove failed attachments before sending.")
+				as.mu.Unlock()
+				cs.updateSessionUI(func() {})
+				return false
 			}
+			readyIDs = append(readyIDs, att.id)
+			readyStates = append(readyStates, att.toBridge())
 		}
 	} else {
 		for _, att := range overrideAttachments {
@@ -868,6 +989,7 @@ func (cs *controllerSession) sendAgentPromptWith(
 		as.mu.Unlock()
 		return false
 	}
+	as.settleExternalLiveHistoryLocked()
 	if usePendingComposer {
 		as.draft = ""
 		as.pendingAttachments = nil
@@ -879,6 +1001,8 @@ func (cs *controllerSession) sendAgentPromptWith(
 	as.modelQuery = ""
 	as.effortPickerOpen = false
 	ck.activeTaskID = runID
+	as.activeWorktreePath = ""
+	as.activeWorktreeBranch = ""
 	as.errText = ""
 	as.statusBanner = ""
 	as.historyLoadReqID = ""
@@ -947,7 +1071,7 @@ func (cs *controllerSession) cancelAgentRunInternal(fromSteer bool) {
 	}
 	as.mu.Lock()
 	if !fromSteer && as.cockpit != nil && as.cockpit.upgrade != nil {
-		as.cockpit.upgrade.steerPending = ""
+		as.cockpit.upgrade.steerPending = nil
 	}
 	runID := as.activeRunID
 	if runID == "" {
@@ -1029,8 +1153,13 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 	as.mu.Lock()
 	if isRefresh {
 		// Server-pushed or manual live refresh snapshots must strictly match the
-		// currently active conversation and never clobber an active DeskPeer run.
+		// currently active conversation and never clobber an active DeskPeer run
+		// or an in-flight authoritative history_load request.
 		if convID == "" || as.conversationID == "" || convID != as.conversationID || as.activeRunID != "" {
+			as.mu.Unlock()
+			return
+		}
+		if reqID == "" && as.historyLoadReqID != "" {
 			as.mu.Unlock()
 			return
 		}
@@ -1052,16 +1181,39 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 			return
 		}
 	}
-	if reqID == "" || reqID == as.historyLoadReqID {
-		if !isRefresh || reqID == as.historyLoadReqID {
-			as.historyLoadReqID = ""
-			as.historyLoading = false
-		}
+	matchedLoadReq := reqID != "" && as.historyLoadReqID != "" && reqID == as.historyLoadReqID
+	if matchedLoadReq || (!isRefresh && reqID == "" && as.historyLoadReqID != "") {
+		as.historyLoadReqID = ""
+		as.historyLoading = false
 	}
-	// Do not overwrite messages on an initial non-refresh load if the user has
+	// Do not overwrite messages on an unsolicited non-refresh load if the user has
 	// already started sending or messages were already populated.
-	if (!isRefresh && len(as.messages) > 0) || as.activeRunID != "" {
+	if (!isRefresh && !matchedLoadReq && len(as.messages) > 0) || as.activeRunID != "" {
 		as.mu.Unlock()
+		return
+	}
+	if matchedLoadReq || !isRefresh {
+		as.statusBanner = ""
+	}
+
+	// Never wipe non-empty messages on an empty live refresh slice (Seam B.3).
+	if isRefresh && len(msg.Messages) == 0 && len(as.messages) > 0 {
+		var nextQueued *agentQueuedPrompt
+		if msg.InProgress {
+			as.externalInProgress = true
+			cs.startAgentElapsedTickerLocked(as)
+		} else {
+			as.settleExternalLiveHistoryLocked()
+			if as.activeRunID == "" && !as.hasStreamingHistoryLocked() {
+				as.stopElapsedTickerLocked()
+			}
+			nextQueued = cs.popNextQueuedOrSteerPromptLocked(false)
+		}
+		as.mu.Unlock()
+		if nextQueued != nil {
+			go cs.sendAgentPromptWith(nextQueued.text, nextQueued.attachments, false)
+		}
+		cs.updateSessionUI(func() {})
 		return
 	}
 
@@ -1124,7 +1276,29 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 	}
 
 	msgBaseOffset := max(0, msg.TotalMessages-len(msg.Messages))
-	restored := make([]*agentChatMessage, 0, len(msg.Messages)+1)
+	restored := make([]*agentChatMessage, 0, len(as.messages)+len(msg.Messages)+1)
+	if isRefresh && msgBaseOffset > 0 && len(as.messages) > 0 {
+		for _, old := range as.messages {
+			if old == nil {
+				continue
+			}
+			if seq, ok := parseHistMessageSeq(old.id); ok && seq <= msgBaseOffset {
+				if old.streaming {
+					old.streaming = false
+					old.activePhase = ""
+					if !old.toolsUserToggled {
+						old.toolsExpanded = false
+					}
+					if !old.thinkingUserToggled {
+						old.thinkingExpanded = false
+					}
+					settleRunningToolsLocked(old, "success")
+				}
+				restored = append(restored, old)
+			}
+		}
+	}
+
 	for i, hm := range msg.Messages {
 		role := strings.ToLower(strings.TrimSpace(hm.Role))
 		if role != "user" {
@@ -1152,6 +1326,10 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 				startedAt = time.Now()
 			}
 		}
+		toolsExpanded := isStreaming
+		if prevExp.toolsToggled {
+			toolsExpanded = prevExp.tools
+		}
 		m := &agentChatMessage{
 			id:                  msgID,
 			role:                role,
@@ -1161,13 +1339,14 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 			thinking:            thinking,
 			thinkingExpanded:    prevExp.thinking,
 			thinkingUserToggled: prevExp.thinkingToggled,
-			toolsExpanded:       prevExp.tools,
+			toolsExpanded:       toolsExpanded,
 			toolsUserToggled:    prevExp.toolsToggled,
 			startedAt:           startedAt,
 			model:               strings.TrimSpace(hm.Model),
 			streaming:           isStreaming,
 		}
 		if role == "assistant" {
+			toolBaseOffset := max(0, hm.TotalTools-len(hm.Tools))
 			for idx, ht := range hm.Tools {
 				status := strings.ToLower(strings.TrimSpace(ht.Status))
 				switch status {
@@ -1175,7 +1354,7 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 				default:
 					status = "success"
 				}
-				toolID := fmt.Sprintf("ht-%d-%d", absNum, idx+1)
+				toolID := fmt.Sprintf("ht-%d-%d", absNum, toolBaseOffset+idx+1)
 				tc := &agentChatTool{
 					id:          toolID,
 					name:        strings.TrimSpace(ht.Name),
@@ -1204,6 +1383,10 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 		if startedAt.IsZero() {
 			startedAt = time.Now()
 		}
+		liveToolsExp := true
+		if livePrev.toolsToggled {
+			liveToolsExp = livePrev.tools
+		}
 		restored = append(restored, &agentChatMessage{
 			id:                  "hist-live",
 			role:                "assistant",
@@ -1211,7 +1394,7 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 			agentName:           agentName,
 			thinkingExpanded:    livePrev.thinking,
 			thinkingUserToggled: livePrev.thinkingToggled,
-			toolsExpanded:       livePrev.tools,
+			toolsExpanded:       liveToolsExp,
 			toolsUserToggled:    livePrev.toolsToggled,
 			startedAt:           startedAt,
 			streaming:           true,
@@ -1220,6 +1403,16 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 
 	as.messages = restored
 	as.historyHasMore = msg.HasMore
+	as.externalInProgress = msg.InProgress && as.activeRunID == ""
+	if as.activeRunID != "" || as.hasStreamingHistoryLocked() {
+		cs.startAgentElapsedTickerLocked(as)
+	} else {
+		as.stopElapsedTickerLocked()
+	}
+	var nextQueued *agentQueuedPrompt
+	if isRefresh && !msg.InProgress && as.activeRunID == "" {
+		nextQueued = cs.popNextQueuedOrSteerPromptLocked(false)
+	}
 	if len(restored) > 0 {
 		as.chatScrollSeq++
 		if !isRefresh {
@@ -1227,6 +1420,9 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 		}
 	}
 	as.mu.Unlock()
+	if nextQueued != nil {
+		go cs.sendAgentPromptWith(nextQueued.text, nextQueued.attachments, false)
+	}
 	cs.updateSessionUI(func() {})
 }
 

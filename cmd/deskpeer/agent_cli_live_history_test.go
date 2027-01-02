@@ -99,10 +99,16 @@ func TestAgentHistoryLiveRefreshAndToolBreakdownInN4And12T(t *testing.T) {
 				t.Fatalf("must NOT show completed header while turn is still running; texts=%v", tt.Texts())
 			}
 
-			// User expands thinking & tools group -> live refresh must preserve both and update text in-place!
+			// Streaming history opens with tools auto-expanded so live commands are visible (L-242).
+			if !snap.Messages[1].ToolsExpanded || snap.Messages[1].ThinkingExpanded {
+				t.Fatalf("expected streaming history ToolsExpanded=true and ThinkingExpanded=false on open, got tools=%v thinking=%v", snap.Messages[1].ToolsExpanded, snap.Messages[1].ThinkingExpanded)
+			}
+
+			// User expands thinking & manually toggles tools group -> live refresh must preserve both and update text in-place!
 			asstID := snap.Messages[1].ID
 			cs.toggleAgentThinking(asstID)
-			cs.toggleAgentToolsGroup(asstID)
+			cs.toggleAgentToolsGroup(asstID) // manual collapse -> false
+			cs.toggleAgentToolsGroup(asstID) // manual re-expand -> true (ToolsUserToggled=true)
 			// Render expanded running tools in both N4 and 12T to ensure running tool card renders cleanly.
 			tt.Frame()
 
@@ -182,9 +188,9 @@ func TestAgentHistoryLiveRefreshAndToolBreakdownInN4And12T(t *testing.T) {
 			})
 			cs.handleAgentMessage(windowShiftWire)
 			snapWin := cs.agentSnapshot()
-			// Trailing user with InProgress=true synthesizes hist-live assistant placeholder; hist-2 keeps expanded flags.
-			if len(snapWin.Messages) != 3 || snapWin.Messages[0].ID != asstID || !snapWin.Messages[0].ToolsExpanded || snapWin.Messages[2].ID != "hist-live" || !snapWin.Messages[2].Streaming {
-				t.Fatalf("expected rolling window ID preservation + hist-live placeholder, got %+v", snapWin.Messages)
+			// Prefix hist-1 is retained across windowed refresh, hist-2 keeps expanded flags, and trailing user with InProgress=true synthesizes hist-live placeholder.
+			if len(snapWin.Messages) != 4 || snapWin.Messages[0].ID != "hist-1" || snapWin.Messages[1].ID != asstID || !snapWin.Messages[1].ToolsExpanded || snapWin.Messages[3].ID != "hist-live" || !snapWin.Messages[3].Streaming {
+				t.Fatalf("expected prefix retention + rolling window ID preservation + hist-live placeholder, got %+v", snapWin.Messages)
 			}
 
 			// Active DeskPeer run (activeRunID != "") must reject incoming refresh pushes!
@@ -193,7 +199,7 @@ func TestAgentHistoryLiveRefreshAndToolBreakdownInN4And12T(t *testing.T) {
 			as.activeRunID = "active-run-1"
 			as.mu.Unlock()
 			cs.handleAgentMessage(refreshWire)
-			if len(cs.agentSnapshot().Messages) != 3 {
+			if len(cs.agentSnapshot().Messages) != 4 {
 				t.Fatalf("refresh push clobbered active DeskPeer run")
 			}
 			as.mu.Lock()

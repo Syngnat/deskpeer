@@ -1,10 +1,8 @@
 package top.syngnat.deskpeer.ui.n4.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,30 +18,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
-import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.ScreenshotMonitor
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,8 +43,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,134 +53,8 @@ import top.syngnat.deskpeer.core.session.AgentAttachmentItem
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.core.session.AgentSlashCommand
 import top.syngnat.deskpeer.core.session.AgentSlashSuggestion
-import top.syngnat.deskpeer.core.session.AgentToolCard
-import top.syngnat.deskpeer.core.session.AgentToolStatus
-import top.syngnat.deskpeer.core.session.formatAgentToolDisplay
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
-import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
-
-@Composable
-internal fun N4AgentToolCallCard(
-    tool: AgentToolCard,
-    onCopyText: (String) -> Unit,
-) {
-    val n4 = LocalN4Palette.current
-    var expanded by remember(tool.id) { mutableStateOf(false) }
-    var userToggled by remember(tool.id) { mutableStateOf(false) }
-    val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
-    val (displayToolName, displaySummary) = formatAgentToolDisplay(tool, stringResource(R.string.agent_tool_fallback))
-    val badgeFg = when (tool.status) {
-        AgentToolStatus.RUNNING -> n4.warning
-        AgentToolStatus.DONE -> n4.stageAccent
-        AgentToolStatus.ERROR -> n4.stageDanger
-    }
-    val badgeLabel = stringResource(
-        when (tool.status) {
-            AgentToolStatus.RUNNING -> R.string.agent_tool_running
-            AgentToolStatus.DONE -> R.string.agent_tool_done
-            AgentToolStatus.ERROR -> R.string.agent_tool_error
-        },
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(n4.stageRaised, shape)
-            .border(1.dp, n4.stageBorder, shape)
-            .clickable {
-                userToggled = true
-                expanded = !expanded
-            }
-            .padding(horizontal = N4TokensGen.SpaceS2, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (tool.status == AgentToolStatus.RUNNING) {
-                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.6.dp, color = badgeFg)
-            } else {
-                Icon(Icons.Outlined.Build, contentDescription = null, tint = badgeFg, modifier = Modifier.size(14.dp))
-            }
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = displayToolName,
-                    color = n4.stageText,
-                    fontSize = N4TokensGen.TextXs,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = if (displaySummary.isNotBlank()) Modifier.widthIn(max = 120.dp) else Modifier,
-                )
-                if (displaySummary.isNotBlank()) {
-                    Text(
-                        text = displaySummary,
-                        color = n4.stageMuted,
-                        fontSize = N4TokensGen.TextXs,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = if (tool.status == AgentToolStatus.RUNNING) 2 else 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-            DesignStatusPill(
-                text = badgeLabel,
-                foregroundColor = badgeFg,
-                backgroundColor = badgeFg.copy(alpha = 0.16f),
-                dot = false,
-            )
-            Icon(
-                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                contentDescription = null,
-                tint = n4.stageMuted,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        if (tool.status == AgentToolStatus.RUNNING && tool.output.isNotBlank() && !expanded && !userToggled) {
-            N4AgentLiveToolOutputPreview(output = tool.output)
-        }
-        AnimatedVisibility(visible = expanded) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 4.dp)) {
-                if (displaySummary.isNotBlank()) {
-                    Text(displaySummary, color = n4.stageMuted, fontSize = N4TokensGen.TextXs, fontFamily = FontFamily.Monospace)
-                }
-                val outputText = tool.output.trim()
-                if (outputText.isEmpty()) {
-                    Text(stringResource(R.string.agent_tool_output_empty), color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
-                } else {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        N4AgentCopyButton(onClick = { onCopyText(outputText) })
-                    }
-                    SelectionContainer {
-                        Text(
-                            text = outputText,
-                            color = n4.stageText,
-                            fontSize = N4TokensGen.TextXs,
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 16.sp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(N4TokensGen.RadiusXs))
-                                .background(n4.stageBg)
-                                .horizontalScroll(rememberScrollState())
-                                .padding(8.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 internal fun N4AgentComposerBar(

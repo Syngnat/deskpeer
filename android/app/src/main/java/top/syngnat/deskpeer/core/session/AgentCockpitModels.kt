@@ -130,27 +130,31 @@ data class AgentToolGroup(
         get() = tools.any { it.status == AgentToolStatus.ERROR }
 }
 
-fun classifyAgentTool(tool: AgentToolCard): AgentToolCategory {
-    val name = tool.name.trim().lowercase()
-    return when {
-        name == "write_stdin" || name == "terminal" ->
-            AgentToolCategory.RUN
-        name == "get_file" || name.contains("read") || name.contains("view") || name.contains("cat") || name.contains("open") ->
-            AgentToolCategory.READ
-        name.contains("edit") || name.contains("write") || name.contains("patch") || name.contains("replace") ||
-            name.contains("filechange") || name.contains("file_change") ||
-            name == "create_file" || name == "delete_file" || name == "save_file" ||
-            name == "update_file" || name == "modify_file" ->
+fun classifyAgentToolKind(rawName: String): AgentToolCategory =
+    when (rawName.trim().lowercase()) {
+        "create", "edit", "edit_file", "write", "write_file", "write_to_file",
+        "replace_file_content", "multi_replace_file_content",
+        "multiedit", "notebookedit", "file_change", "filechange",
+        "apply_patch", "patch", "str_replace_editor", "str_replace",
+        "create_file", "delete_file", "save_file", "update_file", "modify_file" ->
             AgentToolCategory.EDIT
-        name.contains("grep") || name.contains("glob") || name.contains("search") || name.contains("find") ||
-            name.contains("list") || name.contains("fetch") ->
-            AgentToolCategory.SEARCH
-        name.contains("bash") || name.contains("exec") || name.contains("run") || name.contains("shell") ||
-            name.contains("test") || name.contains("cmd") || name.contains("command") ->
+        "bash", "shell", "run_command", "exec", "execute",
+        "command_execution", "commandexecution", "exec_command", "shell_command",
+        "local_shell", "local_shell_call", "run_shell_command", "execute_command",
+        "terminal", "write_stdin", "command", "cmd" ->
             AgentToolCategory.RUN
+        "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+        "open_file", "view_image", "imageview", "cat", "get_file" ->
+            AgentToolCategory.READ
+        "grep", "grep_search", "search", "find_by_name", "glob", "list_dir",
+        "ls", "list_files", "listfiles", "web_search", "websearch", "web_search_call",
+        "webfetch", "fetch", "search_web" ->
+            AgentToolCategory.SEARCH
         else -> AgentToolCategory.OTHER
     }
-}
+
+fun classifyAgentTool(tool: AgentToolCard): AgentToolCategory =
+    classifyAgentToolKind(tool.name)
 
 fun unwrapAgentShellCommand(raw: String): String {
     val s = raw.trim()
@@ -273,11 +277,11 @@ fun formatAgentToolDisplay(tool: AgentToolCard, fallbackName: String = "Tool"): 
         "contextcompaction", "context_compaction" -> "Context"
         else -> rawName.ifBlank { fallbackName }
     }
-    val rawSummary = tool.summary.trim()
-    val displaySummary = if (rawSummary.isNotEmpty() && classifyAgentTool(tool) == AgentToolCategory.RUN) {
-        unwrapAgentShellCommand(rawSummary)
+    val cleanSummary = cleanAgentToolSummary(tool.summary)
+    val displaySummary = if (cleanSummary.isNotEmpty() && classifyAgentTool(tool) == AgentToolCategory.RUN) {
+        unwrapAgentShellCommand(cleanSummary)
     } else {
-        rawSummary
+        cleanSummary
     }
     return displayName to displaySummary
 }
@@ -330,12 +334,94 @@ data class AgentToolActivitySummary(
 fun cleanAgentToolSummary(raw: String): String {
     var s = raw.trim()
     if (s.isEmpty()) return ""
-    if (s.length >= 2 && s.startsWith("\"") && s.endsWith("\"")) {
+    if (s.length >= 2 && s.startsWith("\"") && s.endsWith("\"") && !s.endsWith("…\"")) {
         s = s.substring(1, s.length - 1)
+            .replace("\\\\", "\\")
+            .replace("\\\"", "\"")
+    } else if (s.startsWith("\"") && s.endsWith("…\"")) {
+        val inner = s.substring(1, s.length - 2)
+            .replace("\\\\", "\\")
+            .replace("\\\"", "\"")
+        s = "$inner…"
+    } else if (s.startsWith("\"") && s.contains("\\\\")) {
+        s = s.substring(1)
             .replace("\\\\", "\\")
             .replace("\\\"", "\"")
     }
     return s.replace('\r', ' ').replace('\n', ' ').trim()
+}
+
+data class AgentStatusTemplates(
+    val startingMcp: (String) -> String,
+    val mcpReady: (String) -> String,
+    val retrying: (String) -> String,
+    val planProgress: (String) -> String,
+    val stepProgress: (String, String) -> String,
+    val worktreeReady: (String) -> String,
+    val thinking: String,
+    val planning: String,
+    val running: String,
+    val waitingApproval: String,
+    val waitingAnswer: String,
+)
+
+fun localizeAgentStatus(raw: String, templates: AgentStatusTemplates): String {
+    val s = raw.trim()
+    if (s.isEmpty()) return ""
+    if (s.startsWith("Starting MCP server: ")) {
+        return templates.startingMcp(s.removePrefix("Starting MCP server: ").trim())
+    }
+    if (s.startsWith("MCP ready: ")) {
+        return templates.mcpReady(s.removePrefix("MCP ready: ").trim())
+    }
+    if (s.startsWith("Retrying: ")) {
+        return templates.retrying(s.removePrefix("Retrying: ").trim())
+    }
+    if (s.startsWith("Plan progress: ")) {
+        return templates.planProgress(s.removePrefix("Plan progress: ").trim())
+    }
+    if (s.startsWith("Isolated Git worktree ready: ")) {
+        return templates.worktreeReady(s.removePrefix("Isolated Git worktree ready: ").trim())
+    }
+    if (s.startsWith("Step ")) {
+        val rest = s.removePrefix("Step ")
+        val sep = rest.indexOf(": ")
+        if (sep > 0) {
+            val frac = rest.substring(0, sep).trim()
+            val step = rest.substring(sep + 2).trim()
+            if (frac.contains('/')) {
+                return templates.stepProgress(frac, step)
+            }
+        }
+    }
+    return when (s.lowercase()) {
+        "thinking…", "thinking..." -> templates.thinking
+        "planning…", "planning..." -> templates.planning
+        "running", "running…", "running..." -> templates.running
+        "waiting for approval" -> templates.waitingApproval
+        "waiting for your answer" -> templates.waitingAnswer
+        else -> s
+    }
+}
+
+fun localizeAgentGitNotice(
+    raw: String,
+    staged: String,
+    unstaged: String,
+    removedWorktree: String,
+    committed: (String) -> String,
+    switchedBranch: (String) -> String,
+): String {
+    val s = raw.trim()
+    if (s.isEmpty()) return ""
+    return when {
+        s == "Staged changes." -> staged
+        s == "Unstaged changes." -> unstaged
+        s == "Removed isolated worktree." -> removedWorktree
+        s.startsWith("Committed ") -> committed(s.removePrefix("Committed ").trim())
+        s.startsWith("Switched to branch ") -> switchedBranch(s.removePrefix("Switched to branch ").trim())
+        else -> s
+    }
 }
 
 fun summarizeAgentToolActivity(
@@ -578,3 +664,24 @@ fun formatAgentTranscriptMarkdown(state: AgentSessionState): String = buildStrin
         }
     }
 }.trim()
+
+internal fun shouldKeepAgentScreenOn(state: AgentSessionState): Boolean =
+    state.isRunning || state.externalInProgress || state.interactionMode == AgentInteractionMode.PTY
+
+internal fun latestPendingPromptCueKey(state: AgentSessionState): String? {
+    for (i in state.messages.lastIndex downTo 0) {
+        val msg = state.messages[i]
+        if (msg.role != AgentMessageRole.ASSISTANT) continue
+        val pendingAp = msg.effectiveApprovals.lastOrNull { it.decision.isBlank() }
+        if (pendingAp != null) {
+            return "ap:${pendingAp.id.ifBlank { msg.id }}"
+        }
+        val pendingQ = msg.effectiveQuestions.lastOrNull {
+            it.status.isBlank() || it.status.equals("pending", ignoreCase = true)
+        }
+        if (pendingQ != null) {
+            return "q:${pendingQ.id.ifBlank { msg.id }}"
+        }
+    }
+    return null
+}

@@ -1,6 +1,8 @@
 package repoguard
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -71,20 +73,21 @@ func TestMobileAgentComposerAndModelLayoutZeroClipping(t *testing.T) {
 		t.Errorf("iOS N4AgentPtyView.swift must render zero-clipping N4AgentPtySubHeaderBar")
 	}
 
-	iosBorderFiles := [][]string{
-		{"ios", "DeskPeerApp", "UI", "N4", "Screens", "N4AgentModelEffortMenus.swift"},
-		{"ios", "DeskPeerApp", "UI", "N4", "Screens", "N4AgentModePicker.swift"},
-		{"ios", "DeskPeerApp", "UI", "N4", "Screens", "N4AgentSessionChrome.swift"},
-		{"ios", "DeskPeerApp", "UI", "N4", "Screens", "N4AgentPtyView.swift"},
-		{"ios", "DeskPeerApp", "UI", "N4", "Screens", "N4AgentQueueAndGitPanels.swift"},
-		{"ios", "DeskPeerApp", "UI", "N4", "Screens", "N4AgentHostFilePicker.swift"},
-		{"ios", "DeskPeerApp", "UI", "N4", "Screens", "N4AgentAttachments.swift"},
-		{"ios", "DeskPeerApp", "UI", "N4", "Screens", "N4AgentFilterRows.swift"},
+	iosBorderFiles, err := filepath.Glob(repoPath("ios", "DeskPeerApp", "UI", "N4", "Screens", "N4Agent*.swift"))
+	if err != nil {
+		t.Fatalf("glob iOS N4Agent*.swift: %v", err)
 	}
-	for _, parts := range iosBorderFiles {
-		src := stripCodeComments(readRepoFile(t, parts...))
+	if len(iosBorderFiles) == 0 {
+		t.Fatal("expected iOS N4Agent*.swift files under ios/DeskPeerApp/UI/N4/Screens")
+	}
+	for _, fullPath := range iosBorderFiles {
+		raw, rErr := os.ReadFile(fullPath)
+		if rErr != nil {
+			t.Fatalf("read %s: %v", fullPath, rErr)
+		}
+		src := stripCodeComments(string(raw))
 		if swiftOverlayOuterStrokeRe.MatchString(src) {
-			t.Errorf("%s uses outer-expanding .overlay(...stroke(...)); use .strokeBorder(...) to prevent border clipping", strings.Join(parts, "/"))
+			t.Errorf("%s uses outer-expanding .overlay(...stroke(...)); use .strokeBorder(...) to prevent border clipping", filepath.Base(fullPath))
 		}
 	}
 }
