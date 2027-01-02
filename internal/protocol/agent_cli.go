@@ -370,6 +370,7 @@ type AgentHistoryMessage struct {
 	Model      string                 `json:"model,omitempty"`
 	Timestamp  int64                  `json:"timestamp,omitempty"`
 	Tools      []AgentHistoryToolItem `json:"tools,omitempty"`
+	TotalTools int                    `json:"total_tools,omitempty"`
 	InProgress bool                   `json:"in_progress,omitempty"`
 }
 
@@ -592,6 +593,11 @@ func ValidateAgentMessage(msg AgentMessage) error {
 	if msg.Size < 0 || msg.Offset < 0 || msg.Seq < 0 || msg.SinceSeq < 0 || msg.LastSeq < 0 ||
 		msg.StartLine < 0 || msg.MaxLines < 0 || msg.Limit < 0 || msg.MonitorID < 0 || msg.MaxWidth < 0 || msg.TotalMessages < 0 {
 		return errors.New("agent message numeric bounds must be non-negative")
+	}
+	for _, m := range msg.Messages {
+		if m.TotalTools < 0 {
+			return errors.New("agent history message total_tools must be non-negative")
+		}
 	}
 	if len(msg.AttachmentIDs) > AgentMaxAttachmentsPerRun {
 		return fmt.Errorf("agent run exceeds maximum of %d attachments", AgentMaxAttachmentsPerRun)

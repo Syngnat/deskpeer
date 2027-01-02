@@ -118,6 +118,7 @@ public enum SessionKind: String, Codable, Equatable, CaseIterable, Sendable {
     case files = "files"
     case agent = "agent"
     case shell = "shell"
+    case portForward = "port_forward"
 
     public static func normalize(_ value: String?) -> SessionKind {
         switch (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -127,6 +128,8 @@ public enum SessionKind: String, Codable, Equatable, CaseIterable, Sendable {
             return .agent
         case SessionKind.shell.rawValue:
             return .shell
+        case SessionKind.portForward.rawValue:
+            return .portForward
         default:
             return .desktop
         }
@@ -1709,6 +1712,37 @@ public struct Permissions: Codable, Equatable, Sendable {
             agentCLI: false,
             portForward: true
         )
+    }
+
+    public static func fullControl() -> Permissions {
+        Permissions(
+            screen: true,
+            mouse: true,
+            keyboard: true,
+            clipboard: true,
+            clipboardFiles: true,
+            files: true,
+            audioSystem: true,
+            audioMic: false,
+            terminal: false,
+            agentCLI: false,
+            portForward: false
+        )
+    }
+
+    public static func forSessionKind(_ kind: SessionKind) -> Permissions {
+        switch kind {
+        case .agent:
+            return .agentOnly()
+        case .files:
+            return .filesOnly()
+        case .shell:
+            return .shellOnly()
+        case .portForward:
+            return .portForwardOnly()
+        case .desktop:
+            return .fullControl()
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -3417,10 +3451,12 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
     public var model: String
     public var timestamp: Int64
     public var tools: [AgentHistoryToolItem]
+    public var totalTools: Int
     public var inProgress: Bool
 
     enum CodingKeys: String, CodingKey {
         case role, text, thinking, model, timestamp, tools
+        case totalTools = "total_tools"
         case inProgress = "in_progress"
     }
 
@@ -3431,6 +3467,7 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
         model: String = "",
         timestamp: Int64 = 0,
         tools: [AgentHistoryToolItem] = [],
+        totalTools: Int = 0,
         inProgress: Bool = false
     ) {
         self.role = role
@@ -3439,6 +3476,7 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
         self.model = model
         self.timestamp = timestamp
         self.tools = tools
+        self.totalTools = totalTools
         self.inProgress = inProgress
     }
 
@@ -3450,6 +3488,7 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
         timestamp = try c.decodeIfPresent(Int64.self, forKey: .timestamp) ?? 0
         tools = try c.decodeIfPresent([AgentHistoryToolItem].self, forKey: .tools) ?? []
+        totalTools = try c.decodeIfPresent(Int.self, forKey: .totalTools) ?? 0
         inProgress = try c.decodeIfPresent(Bool.self, forKey: .inProgress) ?? false
     }
 }

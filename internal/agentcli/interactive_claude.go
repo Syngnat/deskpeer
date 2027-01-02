@@ -93,7 +93,7 @@ func (r *Runner) runClaudeInteractiveStream(ctx context.Context, req StreamRunRe
 		"type": "user",
 		"message": map[string]any{
 			"role":    "user",
-			"content": prompt,
+			"content": buildClaudeUserContent(realCwd, prompt, req.Attachments),
 		},
 	}); err != nil {
 		_, _ = mp.finishProcess(jw, true)
@@ -122,13 +122,14 @@ func (r *Runner) runClaudeInteractiveStream(ctx context.Context, req StreamRunRe
 		emittedAny atomic.Bool
 		stdoutDone = make(chan struct{})
 	)
+	mp.SetStdoutDone(stdoutDone)
 	stdout := mp.proc.Stdout()
 	go func() {
 		defer close(stdoutDone)
 		if stdout == nil {
 			return
 		}
-		defer stdout.Close()
+		defer mp.CloseStdout()
 		readStreamLines(stdout, maxStreamLineBytes, func(line string, truncated bool) {
 			trimmed := strings.TrimSpace(line)
 			if trimmed == "" {
@@ -161,13 +162,20 @@ func (r *Runner) runClaudeInteractiveStream(ctx context.Context, req StreamRunRe
 		})
 	}()
 
-	<-stdoutDone
+	// Unblock as soon as stdout reaches EOF, the Claude CLI process exits, or
+	// runCtx is cancelled so detached grandchildren inheriting stdout can never
+	// wedge Runner.activeRun before finishProcess drains and closes stdout.
+	select {
+	case <-stdoutDone:
+	case <-mp.procWaitDone:
+	case <-mp.runCtx.Done():
+	}
 	cancelled := mp.runCtx.Err() != nil
 	close(stopCancelWatch)
 	<-cancelWatchDone
+	exitCode, waitErr := mp.finishProcess(jw, cancelled)
 	mp.cancel()
 	reqWG.Wait()
-	exitCode, waitErr := mp.finishProcess(jw, cancelled)
 
 	durMs := time.Since(startedAt).Milliseconds()
 	confirmedConvID := parser.ConfirmedConversationID() || (!cancelled && exitCode == 0 && waitErr == nil && parser.ConversationID() != "")

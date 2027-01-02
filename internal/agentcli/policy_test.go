@@ -197,18 +197,28 @@ func TestValidateWorkspaceDirBlocksTraversalAndSymlinkEscape(t *testing.T) {
 		if got, err := ValidateWorkspaceDir(escapeLink, roots); err == nil {
 			t.Fatalf("symlink escape was NOT blocked: got %q", got)
 		}
-		// Symlink staying inside allowed root must resolve and succeed.
-		realSub, _ := filepath.EvalSymlinks(sub)
-		got, err := ValidateWorkspaceDir(insideLink, roots)
-		if err != nil {
-			t.Fatalf("inside symlink should succeed: %v", err)
-		}
-		if got != realSub {
-			t.Fatalf("inside symlink resolved to %q, want %q", got, realSub)
-		}
-		// Allowed root configured via symlink must still permit target inside it.
-		if _, err := ValidateWorkspaceDir(sub, []string{rootSymlink}); err != nil {
-			t.Fatalf("symlinked root should allow nested dir: %v", err)
+		if runtime.GOOS == "windows" {
+			// On Windows, reparse points (symlinks/junctions) are rejected before EvalSymlinks.
+			if got, err := ValidateWorkspaceDir(insideLink, roots); err == nil {
+				t.Fatalf("windows reparse-point workspace dir should be blocked, got %q", got)
+			}
+			if got, err := ValidateWorkspaceDir(sub, []string{rootSymlink}); err == nil {
+				t.Fatalf("windows reparse-point allowed root should be blocked, got %q", got)
+			}
+		} else {
+			// On POSIX, symlink staying inside allowed root resolves and succeeds.
+			realSub, _ := filepath.EvalSymlinks(sub)
+			got, err := ValidateWorkspaceDir(insideLink, roots)
+			if err != nil {
+				t.Fatalf("inside symlink should succeed: %v", err)
+			}
+			if got != realSub {
+				t.Fatalf("inside symlink resolved to %q, want %q", got, realSub)
+			}
+			// Allowed root configured via symlink must still permit target inside it.
+			if _, err := ValidateWorkspaceDir(sub, []string{rootSymlink}); err != nil {
+				t.Fatalf("symlinked root should allow nested dir: %v", err)
+			}
 		}
 	}
 }

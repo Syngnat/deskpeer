@@ -205,6 +205,7 @@ struct N4AgentChatComposer: View {
     let onCancel: () -> Void
     var onEnqueue: () -> Void = {}
     var onSteer: () -> Void = {}
+    var onSendNow: () -> Void = {}
     var onRemoveQueued: (Int) -> Void = { _ in }
     var onClearQueue: () -> Void = {}
     var onToggleWorktree: (Bool) -> Void = { _ in }
@@ -238,6 +239,7 @@ struct N4AgentChatComposer: View {
                 promptText: promptText,
                 onEnqueue: onEnqueue,
                 onSteer: onSteer,
+                onSendNow: onSendNow,
                 onRemoveQueued: onRemoveQueued,
                 onClearQueue: onClearQueue
             )

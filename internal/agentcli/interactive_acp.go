@@ -179,13 +179,14 @@ func (r *Runner) runGenericACPStream(ctx context.Context, req StreamRunRequest, 
 		}
 	}()
 
+	mp.SetStdoutDone(stdoutDone)
 	stdout := mp.proc.Stdout()
 	go func() {
 		defer close(stdoutDone)
 		if stdout == nil {
 			return
 		}
-		defer stdout.Close()
+		defer mp.CloseStdout()
 		readStreamLines(stdout, maxStreamLineBytes, func(line string, _ bool) {
 			trimmed := strings.TrimSpace(line)
 			if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
@@ -312,17 +313,37 @@ func (r *Runner) runGenericACPStream(ctx context.Context, req StreamRunRequest, 
 		} else {
 			err = sErr
 		}
-		// Fallback to session/load or session/new if the agent does not support session/resume.
-		if err != nil || getMap(sessResp, "error") != nil {
-			newID, newCh, nErr := sendRPC("session/new", map[string]any{
-				"cwd":        realCwd,
-				"mcpServers": []any{},
-			})
-			if nErr == nil {
-				sessResp, err = waitRPC(sessCtx, newID, newCh)
-			} else {
-				err = nErr
+		// Standard ACP v1 agents implement session/load rather than session/resume.
+		// If session/resume fails with -32601 (method not found / unsupported), try
+		// session/load; if both fail, return errInteractiveFallback rather than
+		// silently wiping conversation history via session/new.
+		if err == nil && getMap(sessResp, "error") != nil {
+			errCode, errMsg := rpcErrorMessage(getMap(sessResp, "error"))
+			lowerMsg := strings.ToLower(errMsg)
+			if errCode == -32601 ||
+				strings.Contains(lowerMsg, "method not found") ||
+				strings.Contains(lowerMsg, "unknown method") ||
+				strings.Contains(lowerMsg, "not supported") {
+				loadID, loadCh, lErr := sendRPC("session/load", map[string]any{
+					"sessionId":  convID,
+					"cwd":        realCwd,
+					"mcpServers": []any{},
+				})
+				if lErr == nil {
+					sessResp, err = waitRPC(sessCtx, loadID, loadCh)
+				} else {
+					err = lErr
+				}
 			}
+		}
+		if err != nil || getMap(sessResp, "error") != nil {
+			sessCancel()
+			wasCancelled := mp.runCtx.Err() != nil
+			_, _ = cleanup(true)
+			if wasCancelled {
+				return StreamRunResult{Cancelled: true, DurationMs: time.Since(startedAt).Milliseconds()}, context.Canceled
+			}
+			return StreamRunResult{}, errInteractiveFallback
 		}
 	} else {
 		newID, newCh, sErr := sendRPC("session/new", map[string]any{
@@ -379,11 +400,11 @@ func (r *Runner) runGenericACPStream(ctx context.Context, req StreamRunRequest, 
 		Model:          activeModel,
 	})
 
+	supportsImages := acpSupportsImageBlocks(getMap(initResp, "result"))
+	promptBlocks := buildACPPromptContentBlocks(realCwd, prompt, req.Attachments, supportsImages)
 	promptID, promptCh, err := sendRPC("session/prompt", map[string]any{
 		"sessionId": resolvedSID,
-		"prompt": []map[string]any{
-			{"type": "text", "text": prompt},
-		},
+		"prompt":    promptBlocks,
 	})
 	if err != nil {
 		_, _ = cleanup(true)

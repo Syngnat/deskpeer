@@ -43,11 +43,20 @@ extension WebRTCSessionEngine {
             }
             var next = self.state
             for i in next.agentState.messages.indices {
+                for j in next.agentState.messages[i].approvals.indices where next.agentState.messages[i].approvals[j].id == cleanId {
+                    next.agentState.messages[i].approvals[j].decision = decision
+                    if let opt = cleanOptId, !opt.isEmpty {
+                        next.agentState.messages[i].approvals[j].optionId = opt
+                    }
+                }
                 if next.agentState.messages[i].approval?.id == cleanId {
                     next.agentState.messages[i].approval?.decision = decision
                     if let opt = cleanOptId, !opt.isEmpty {
                         next.agentState.messages[i].approval?.optionId = opt
                     }
+                }
+                if !next.agentState.messages[i].approvals.isEmpty {
+                    next.agentState.messages[i].approval = next.agentState.messages[i].approvals.last(where: { $0.decision.isEmpty }) ?? next.agentState.messages[i].approvals.last
                 }
             }
             if next.agentState.pendingApproval?.id == cleanId {
@@ -87,11 +96,20 @@ extension WebRTCSessionEngine {
             let status = cancelled ? AgentCockpitPolicy.questionStatusCancelled : AgentCockpitPolicy.questionStatusSubmitted
             var next = self.state
             for i in next.agentState.messages.indices {
+                for j in next.agentState.messages[i].questions.indices where next.agentState.messages[i].questions[j].id == cleanId {
+                    next.agentState.messages[i].questions[j].status = status
+                    if !cancelled {
+                        next.agentState.messages[i].questions[j].answers = answers
+                    }
+                }
                 if next.agentState.messages[i].question?.id == cleanId {
                     next.agentState.messages[i].question?.status = status
                     if !cancelled {
                         next.agentState.messages[i].question?.answers = answers
                     }
+                }
+                if !next.agentState.messages[i].questions.isEmpty {
+                    next.agentState.messages[i].question = next.agentState.messages[i].questions.last(where: { $0.status.isEmpty }) ?? next.agentState.messages[i].questions.last
                 }
             }
             if next.agentState.pendingQuestion?.id == cleanId {
@@ -104,7 +122,7 @@ extension WebRTCSessionEngine {
     public func requestAgentGitDiff(path: String? = nil, checkpointId: String? = nil) {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
-            let cwd = self.state.agentState.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cwd = self.state.agentState.effectiveInspectionCwd
             guard !cwd.isEmpty else { return }
             var next = self.state
             next.agentState.isLoadingDiff = true
@@ -131,7 +149,7 @@ extension WebRTCSessionEngine {
         guard !trimmedPath.isEmpty else { return }
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
-            let cwd = self.state.agentState.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cwd = self.state.agentState.effectiveInspectionCwd
             guard !cwd.isEmpty else { return }
             let msg = AgentMessage(
                 type: AgentMessage.typeGitRevertFile,
@@ -153,7 +171,7 @@ extension WebRTCSessionEngine {
         guard !trimmed.isEmpty else { return }
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
-            let cwd = self.state.agentState.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cwd = self.state.agentState.effectiveInspectionCwd
             guard !cwd.isEmpty else { return }
             let msg = AgentMessage(
                 type: AgentMessage.typeRollbackCheckpoint,
@@ -174,7 +192,7 @@ extension WebRTCSessionEngine {
         guard !trimmedPath.isEmpty else { return }
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
-            let cwd = self.state.agentState.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cwd = self.state.agentState.effectiveInspectionCwd
             guard !cwd.isEmpty else { return }
             var next = self.state
             next.agentState.isLoadingFilePreview = true
@@ -200,7 +218,7 @@ extension WebRTCSessionEngine {
     public func searchAgentWorkspaceFiles(query: String, limit: Int = 30) {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
-            let cwd = self.state.agentState.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cwd = self.state.agentState.effectiveInspectionCwd
             guard !cwd.isEmpty else { return }
             var next = self.state
             next.agentState.isSearchingFiles = true

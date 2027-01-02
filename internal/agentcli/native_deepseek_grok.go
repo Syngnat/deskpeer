@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -272,14 +273,11 @@ func loadGrokTranscript(home string, policy Policy, convID string) rawTranscript
 				summary = getString(update, "title")
 			}
 			st := normalizeTranscriptToolStatus(getString(update, "status"), "running")
-			appendToolTrackedByID(curAssistant, toolIdxByID, id, protocol.AgentHistoryToolItem{
+			appendToolTrackedByIDAndOpen(curAssistant, toolIdxByID, openToolIDs, id, protocol.AgentHistoryToolItem{
 				Name:    name,
 				Summary: truncateUTF8Transcript(summary, maxTranscriptToolSumBytes),
 				Status:  st,
 			})
-			if id != "" && st == "running" {
-				openToolIDs[id] = struct{}{}
-			}
 			lastEventKind = "tool_call"
 		case "tool_call_update":
 			if curAssistant == nil {
@@ -309,8 +307,15 @@ func loadGrokTranscript(home string, policy Policy, convID string) rawTranscript
 			} else if isRunningToolStatus(status) {
 				curAssistant.Tools[idx].Status = "running"
 			}
-		case "turn_done", "done", "result", "stop", "turn_complete", "error", "cancelled", "canceled":
-			clear(openToolIDs)
+		case "error", "cancelled", "canceled", "turn_aborted", "turn_failed", "aborted", "failed":
+			failOpenTranscriptTools(curAssistant, toolIdxByID, openToolIDs)
+			lastEventKind = "done"
+		case "turn_done", "done", "result", "stop", "turn_complete":
+			if getBool(update, "is_error") || isErrorToolStatus(getString(update, "status")) {
+				failOpenTranscriptTools(curAssistant, toolIdxByID, openToolIDs)
+			} else {
+				clear(openToolIDs)
+			}
 			lastEventKind = "done"
 		}
 	})
@@ -325,16 +330,38 @@ func loadGrokTranscript(home string, policy Policy, convID string) rawTranscript
 		curAssistant = nil
 	}
 
-	mtime := fileModTime(updatesPath)
-	inProgress := (hasOpenTools && isRecentForWindow(mtime, transcriptOpenToolMaxAge)) ||
-		((lastEventKind == "user" || lastEventKind == "thinking" || lastEventKind == "tool_call" || lastEventKind == "tool_running" || lastEventKind == "tool_update") &&
-			isRecentForWindow(mtime, transcriptImplicitTurnMaxAge))
+	mtime := safeFileModTime(updatesPath)
+	inProgress := false
+	var activeUntil time.Time
+	if hasOpenTools {
+		if ok, dl := activeWindowDeadline(mtime, transcriptOpenToolMaxAge); ok {
+			inProgress = true
+			activeUntil = maxUnixTime(activeUntil, dl)
+		}
+	}
+	isImplicitGrokActive := lastEventKind == "user" || lastEventKind == "thinking" ||
+		lastEventKind == "tool_call" || lastEventKind == "tool_running" || lastEventKind == "tool_update" ||
+		(fileTruncated && lastEventKind != "" && lastEventKind != "done")
+	if isImplicitGrokActive {
+		if ok, dl := activeWindowDeadline(mtime, transcriptImplicitTurnMaxAge); ok {
+			inProgress = true
+			activeUntil = maxUnixTime(activeUntil, dl)
+		}
+	}
 	msgs, inProgress = finalizeTranscriptActiveState(msgs, inProgress)
+	if !inProgress {
+		activeUntil = time.Time{}
+	}
+	var mtimeSec int64
+	if !mtime.IsZero() {
+		mtimeSec = mtime.Unix()
+	}
 	return rawTranscriptLoad{
 		messages:      msgs,
 		fileTruncated: fileTruncated,
 		inProgress:    inProgress,
-		latestTS:      max(mtime.Unix(), latestTranscriptTimestamp(msgs)),
+		latestTS:      max(mtimeSec, latestTranscriptTimestamp(msgs)),
+		activeUntil:   activeUntil,
 	}
 }
 
@@ -527,7 +554,7 @@ func loadDeepSeekTranscript(home string, policy Policy, convID string) rawTransc
 		if curAssistant == nil {
 			curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
 		}
-		if ts > curAssistant.Timestamp {
+		if isPlausibleTranscriptUnixSec(ts) && ts > curAssistant.Timestamp {
 			curAssistant.Timestamp = ts
 		}
 		return curAssistant
@@ -544,9 +571,7 @@ func loadDeepSeekTranscript(home string, policy Policy, convID string) rawTransc
 		var ts int64
 		if rawTS, err := json.Marshal(obj["timestamp"]); err == nil {
 			ts = parseFlexibleTimestamp(rawTS)
-			if ts > latestTS {
-				latestTS = ts
-			}
+			latestTS = advanceLatestTranscriptTS(latestTS, ts)
 		}
 		role := strings.ToLower(strings.TrimSpace(getString(obj, "role")))
 		evType := strings.ToLower(strings.TrimSpace(getString(obj, "type", "event")))
@@ -580,14 +605,11 @@ func loadDeepSeekTranscript(home string, policy Policy, convID string) rawTransc
 			name := nonEmptyStr(getString(obj, "tool_name", "name", "tool"), evType)
 			summary := summarizeAny(firstNonNil(obj["arguments"], obj["input"], obj["command"], obj["path"]))
 			st := normalizeTranscriptToolStatus(getString(obj, "status"), "running")
-			appendToolTrackedByID(a, toolIdxByID, id, protocol.AgentHistoryToolItem{
+			appendToolTrackedByIDAndOpen(a, toolIdxByID, openToolIDs, id, protocol.AgentHistoryToolItem{
 				Name:    name,
 				Summary: truncateUTF8Transcript(summary, maxTranscriptToolSumBytes),
 				Status:  st,
 			})
-			if id != "" && st == "running" {
-				openToolIDs[id] = struct{}{}
-			}
 			lastEventKind = "tool_call"
 		case role == "tool" || evType == "tool_result" || evType == "tool_end":
 			if curAssistant == nil {
@@ -617,8 +639,15 @@ func loadDeepSeekTranscript(home string, policy Policy, convID string) rawTransc
 				}
 			}
 			lastEventKind = "tool_result"
-		case evType == "turn_done" || evType == "done" || evType == "result" || evType == "error" || evType == "cancelled":
-			clear(openToolIDs)
+		case isTerminalErrorTurnEvent(evType):
+			failOpenTranscriptTools(curAssistant, toolIdxByID, openToolIDs)
+			lastEventKind = "done"
+		case evType == "turn_done" || evType == "done" || evType == "result":
+			if getBool(obj, "is_error") || isErrorToolStatus(getString(obj, "status")) {
+				failOpenTranscriptTools(curAssistant, toolIdxByID, openToolIDs)
+			} else {
+				clear(openToolIDs)
+			}
 			lastEventKind = "done"
 		case role == "assistant":
 			txt := strings.TrimSpace(nonEmptyStr(getString(obj, "text"), getString(obj, "content")))
@@ -653,14 +682,11 @@ func loadDeepSeekTranscript(home string, policy Policy, convID string) rawTransc
 				if sum == "" {
 					sum = summarizeAny(firstNonNil(tcm["arguments"], tcm["input"]))
 				}
-				appendToolTrackedByID(a, toolIdxByID, id, protocol.AgentHistoryToolItem{
+				appendToolTrackedByIDAndOpen(a, toolIdxByID, openToolIDs, id, protocol.AgentHistoryToolItem{
 					Name:    name,
 					Summary: truncateUTF8Transcript(sum, maxTranscriptToolSumBytes),
 					Status:  "running",
 				})
-				if id != "" {
-					openToolIDs[id] = struct{}{}
-				}
 			}
 			if txt != "" {
 				a.Text = appendTranscriptSection(a.Text, txt, "\n\n", maxTranscriptMsgTextBytes*2)
@@ -685,15 +711,33 @@ func loadDeepSeekTranscript(home string, policy Policy, convID string) rawTransc
 		curAssistant = nil
 	}
 
-	lastActivity := maxUnixTime(unixSecToTime(latestTS), fileModTime(target))
-	inProgress := (hasOpenTools && isRecentForWindow(lastActivity, transcriptOpenToolMaxAge)) ||
-		((lastEventKind == "user" || lastEventKind == "tool_call" || lastEventKind == "tool_result" || lastEventKind == "thinking") &&
-			isRecentForWindow(lastActivity, transcriptImplicitTurnMaxAge))
+	lastActivity := maxUnixTime(unixSecToTime(latestTS), safeFileModTime(target))
+	inProgress := false
+	var activeUntil time.Time
+	if hasOpenTools {
+		if ok, dl := activeWindowDeadline(lastActivity, transcriptOpenToolMaxAge); ok {
+			inProgress = true
+			activeUntil = maxUnixTime(activeUntil, dl)
+		}
+	}
+	isImplicitDSHActive := lastEventKind == "user" || lastEventKind == "tool_call" ||
+		lastEventKind == "tool_result" || lastEventKind == "thinking" ||
+		(fileTruncated && lastEventKind != "" && lastEventKind != "done" && lastEventKind != "assistant_text")
+	if isImplicitDSHActive {
+		if ok, dl := activeWindowDeadline(lastActivity, transcriptImplicitTurnMaxAge); ok {
+			inProgress = true
+			activeUntil = maxUnixTime(activeUntil, dl)
+		}
+	}
 	msgs, inProgress = finalizeTranscriptActiveState(msgs, inProgress)
+	if !inProgress {
+		activeUntil = time.Time{}
+	}
 	return rawTranscriptLoad{
 		messages:      msgs,
 		fileTruncated: fileTruncated,
 		inProgress:    inProgress,
 		latestTS:      max(latestTS, latestTranscriptTimestamp(msgs)),
+		activeUntil:   activeUntil,
 	}
 }

@@ -92,7 +92,10 @@ fun buildAgentProjectTree(
             if (itemOrigin != origin) return@forEach
         }
         val cwd = item.cwd.trim().ifBlank { state.selectedCwd.trim() }
-        val acc = ensure(cwd, allowed = true, lastUsedAt = item.updatedAt, sessionCount = 0)
+        val itemAllowed = state.allowedRoots.isEmpty() ||
+            isPathWithinAnyRoot(cwd, state.allowedRoots)
+        if (!itemAllowed && !state.canManageRoots) return@forEach
+        val acc = ensure(cwd, allowed = itemAllowed, lastUsedAt = item.updatedAt, sessionCount = 0)
             ?: return@forEach
         hasAgentProjects = true
         val cid = item.conversationId.trim()
@@ -113,7 +116,10 @@ fun buildAgentProjectTree(
     val allPaths = allAccums.map { it.path }
 
     return allAccums.mapNotNull { acc ->
-        val sortedSessions = acc.sessions.sortedByDescending { it.updatedAt }
+        val sortedSessions = acc.sessions.sortedWith(
+            compareByDescending<AgentHistoryItem> { it.pinned }
+                .thenByDescending { it.updatedAt },
+        )
         val count = maxOf(sortedSessions.size, acc.sessionCount)
         if (hasChildWorkspaces && !acc.isCurrent && sortedSessions.isEmpty() && count == 0 && needle.isEmpty()) {
             if (hasAnyChildProjectPath(acc.path, allPaths)) return@mapNotNull null

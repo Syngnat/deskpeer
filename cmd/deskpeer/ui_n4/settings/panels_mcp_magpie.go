@@ -96,7 +96,7 @@ func renderN4MagpieHubCard(
 					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, item.Name).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary).SingleLine()
 						if item.ConfigIssue != "" {
-							kit.StatusPill(c, tok, n4MCPConfigIssueLabel(act, item.ConfigIssue), styles.ToneWarning, true)
+							kit.StatusPill(c, tok, n4MCPConfigIssueLabel(act, item.ConfigIssue), styles.ToneDanger, true)
 						} else {
 							kit.StatusPill(c, tok, "MCP", styles.ToneSuccess, true)
 						}
@@ -146,7 +146,7 @@ func renderN4MagpieManagedChips(
 ) {
 	dotColor := tok.ColorSuccess
 	if item.ConfigIssue != "" {
-		dotColor = tok.ColorWarning
+		dotColor = tok.ColorDanger
 	}
 	visible := item.ManagedClientNames
 	hidden := 0

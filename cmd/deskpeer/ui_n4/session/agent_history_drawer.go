@@ -87,6 +87,8 @@ func renderAgentHistoryDrawer(c *ui.Context, tok styles.Tokens, ag uibridge.Agen
 
 		if ag.ErrorText != "" {
 			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("AI Agent error"), ag.ErrorText, styles.ToneDanger, nil)
+		} else if strings.TrimSpace(ag.StatusBanner) != "" {
+			kit.Banner(c, tok, icons.Info, act.Translate("Status"), ag.StatusBanner, styles.ToneNeutral, nil)
 		}
 
 		ui.Scroll(c).Key("n4-hist-list-scroll").WidthPercent(100).Grow(1).MinHeight(0).
@@ -208,10 +210,11 @@ func renderAgentHistoryRow(
 		originTone = styles.ToneSuccess
 	}
 
-	ui.Box(c).Key("hist-" + h.AgentID + "-" + h.ConversationID).WidthPercent(100).Children(func() {
+	effAgentID := nonEmptyString(h.AgentID, ag.SelectedAgentID)
+	ui.Box(c).Key("hist-" + effAgentID + "-" + h.ConversationID).WidthPercent(100).Children(func() {
 		uAct := aAct.Cockpit.Upgrade
 		kit.ListRow(c, tok, title, active, func() {
-			aAct.SelectHistory(h.AgentID, h.ConversationID)
+			aAct.SelectHistory(effAgentID, h.ConversationID)
 		}, func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -224,15 +227,23 @@ func renderAgentHistoryRow(
 					}
 					kit.StatusPill(c, tok, originLabel, originTone, false)
 					pinIcon := icons.Star
+					pinLbl := act.Translate("Pin session")
 					if h.Pinned {
 						pinIcon = icons.StarFilled
+						pinLbl = act.Translate("Unpin session")
 					}
-					kit.IconKeycap(c, tok, pinIcon, act.Translate("Pin session"), 22, true, h.Pinned, false, func() {
-						uAct.TogglePinSession(h.AgentID, h.ConversationID, !h.Pinned)
+					kit.IconKeycap(c, tok, pinIcon, pinLbl, 22, true, h.Pinned, false, func() {
+						uAct.TogglePinSession(effAgentID, h.ConversationID, !h.Pinned)
 					})
-					kit.IconKeycap(c, tok, icons.Trash, act.Translate("Delete"), 22, true, false, false, func() {
-						uAct.DeleteSession(h.AgentID, h.ConversationID)
-					})
+					delArmed := uibridge.ConfirmKeyDeleteSession(effAgentID, h.ConversationID) == ag.Cockpit.ArmedConfirmKey
+					delLbl := act.Translate("Delete")
+					if delArmed {
+						delLbl = act.Translate("Click again to confirm")
+					}
+					c.Key("n4-hist-del-" + effAgentID + "-" + h.ConversationID)
+					kit.IconKeycap(c, tok, icons.Trash, delLbl, 22, true, delArmed, false, func() {
+						uAct.DeleteSession(effAgentID, h.ConversationID)
+					}).Tooltip(delLbl)
 				})
 				meta := uibridge.ShortPathLabel(h.Cwd)
 				if h.UpdatedLabel != "" {

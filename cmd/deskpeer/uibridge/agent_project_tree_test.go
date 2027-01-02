@@ -197,3 +197,40 @@ func TestFilterAgentHistoryArchiveCountsAndModes(t *testing.T) {
 		t.Fatalf("all workspaces result = %+v", allWorkspaces)
 	}
 }
+
+func TestBuildAgentProjectTreeAndFilterHistorySortPinnedFirstAndCheckAllowedRoots(t *testing.T) {
+	allowedRoots := []string{"/work/allowed"}
+	sessions := []AgentHistoryOption{
+		{AgentID: "agy", Cwd: "/work/allowed", ConversationID: "newer-unpinned", Title: "Newer Unpinned", UpdatedAt: 500, Pinned: false},
+		{AgentID: "agy", Cwd: "/work/allowed", ConversationID: "older-pinned", Title: "Older Pinned", UpdatedAt: 200, Pinned: true},
+		{AgentID: "agy", Cwd: "/work/outside", ConversationID: "outside-sess", Title: "Outside Root", UpdatedAt: 400, Archived: true},
+	}
+
+	groups := BuildAgentProjectTree("agy", "", nil, allowedRoots, sessions, "", "", AgentProjectTreeOptions{ArchiveFilter: "all"})
+	if len(groups) != 2 {
+		t.Fatalf("expected 2 groups, got %+v", groups)
+	}
+	var allowedGrp, outsideGrp *AgentProjectGroup
+	for i := range groups {
+		switch groups[i].Path {
+		case "/work/allowed":
+			allowedGrp = &groups[i]
+		case "/work/outside":
+			outsideGrp = &groups[i]
+		}
+	}
+	if allowedGrp == nil || !allowedGrp.Allowed {
+		t.Fatalf("expected /work/allowed Allowed=true, got %+v", allowedGrp)
+	}
+	if outsideGrp == nil || outsideGrp.Allowed {
+		t.Fatalf("expected /work/outside Allowed=false against allowedRoots, got %+v", outsideGrp)
+	}
+	if len(allowedGrp.Sessions) != 2 || allowedGrp.Sessions[0].ConversationID != "older-pinned" {
+		t.Fatalf("expected pinned session sorted first in project tree, got %+v", allowedGrp.Sessions)
+	}
+
+	filtered := FilterAgentHistory(sessions, "agy", "/work/allowed", false, "", "", "active")
+	if len(filtered.Items) != 2 || filtered.Items[0].ConversationID != "older-pinned" {
+		t.Fatalf("expected pinned session sorted first in FilterAgentHistory, got %+v", filtered.Items)
+	}
+}

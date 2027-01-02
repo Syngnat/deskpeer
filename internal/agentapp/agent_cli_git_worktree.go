@@ -11,18 +11,29 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
+func gitCockpitErrorCode(err error) string {
+	if errors.Is(err, agentcli.ErrNotGitRepo) {
+		return "not_git_repo"
+	}
+	code := agentCLIErrorCode(err)
+	if code != string(protocol.ErrorCodeAgentCLI) {
+		return code
+	}
+	return "git_error"
+}
+
 func (s *liveSession) handleAgentGitStatus(msg protocol.AgentMessage) {
 	if s.isAgentClosed() {
 		return
 	}
-	_, realCwd, err := s.resolveAgentWorkspaceOnly(msg.Cwd)
+	policy, realCwd, err := s.resolveAgentWorkspaceOnly(msg.Cwd)
 	if err != nil {
 		s.sendAgentError(msg.RequestID, "", "", agentCLIErrorCode(err), err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.sessionContext(), 15*time.Second)
 	defer cancel()
-	st, err := agentcli.GitStatusInfo(ctx, realCwd)
+	st, err := agentcli.GitStatusInfoInRoots(ctx, realCwd, policy.AllowedRoots)
 	if err != nil {
 		code := agentCLIErrorCode(err)
 		if errors.Is(err, agentcli.ErrNotGitRepo) {
@@ -47,18 +58,18 @@ func (s *liveSession) handleAgentGitStage(msg protocol.AgentMessage) {
 		s.sendAgentError(msg.RequestID, "", "", "forbidden", "Git write operations are restricted to the trusted account owner.")
 		return
 	}
-	_, realCwd, err := s.resolveAgentWorkspaceOnly(msg.Cwd)
+	policy, realCwd, err := s.resolveAgentWorkspaceOnly(msg.Cwd)
 	if err != nil {
 		s.sendAgentError(msg.RequestID, "", "", agentCLIErrorCode(err), err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.sessionContext(), 15*time.Second)
 	defer cancel()
-	if err := agentcli.GitStageFile(ctx, realCwd, msg.Path, msg.Staged); err != nil {
-		s.sendAgentError(msg.RequestID, "", "", "git_error", err.Error())
+	if err := agentcli.GitStageFileInRoots(ctx, realCwd, msg.Path, msg.Staged, policy.AllowedRoots); err != nil {
+		s.sendAgentError(msg.RequestID, "", "", gitCockpitErrorCode(err), err.Error())
 		return
 	}
-	st, _ := agentcli.GitStatusInfo(ctx, realCwd)
+	st, _ := agentcli.GitStatusInfoInRoots(ctx, realCwd, policy.AllowedRoots)
 	verb := "Unstaged"
 	if msg.Staged {
 		verb = "Staged"
@@ -83,19 +94,19 @@ func (s *liveSession) handleAgentGitCommit(msg protocol.AgentMessage) {
 		s.sendAgentError(msg.RequestID, "", "", "forbidden", "Git commit is restricted to the trusted account owner.")
 		return
 	}
-	_, realCwd, err := s.resolveAgentWorkspaceOnly(msg.Cwd)
+	policy, realCwd, err := s.resolveAgentWorkspaceOnly(msg.Cwd)
 	if err != nil {
 		s.sendAgentError(msg.RequestID, "", "", agentCLIErrorCode(err), err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.sessionContext(), 20*time.Second)
 	defer cancel()
-	sha, err := agentcli.GitCommit(ctx, realCwd, msg.CommitMessage)
+	sha, err := agentcli.GitCommitInRoots(ctx, realCwd, msg.CommitMessage, policy.AllowedRoots)
 	if err != nil {
-		s.sendAgentError(msg.RequestID, "", "", "git_error", err.Error())
+		s.sendAgentError(msg.RequestID, "", "", gitCockpitErrorCode(err), err.Error())
 		return
 	}
-	st, _ := agentcli.GitStatusInfo(ctx, realCwd)
+	st, _ := agentcli.GitStatusInfoInRoots(ctx, realCwd, policy.AllowedRoots)
 	s.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgGitActionResult,
 		RequestID: msg.RequestID,
@@ -115,19 +126,19 @@ func (s *liveSession) handleAgentGitCheckout(msg protocol.AgentMessage) {
 		s.sendAgentError(msg.RequestID, "", "", "forbidden", "Git checkout is restricted to the trusted account owner.")
 		return
 	}
-	_, realCwd, err := s.resolveAgentWorkspaceOnly(msg.Cwd)
+	policy, realCwd, err := s.resolveAgentWorkspaceOnly(msg.Cwd)
 	if err != nil {
 		s.sendAgentError(msg.RequestID, "", "", agentCLIErrorCode(err), err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.sessionContext(), 20*time.Second)
 	defer cancel()
-	branch, err := agentcli.GitCheckoutBranch(ctx, realCwd, msg.Branch, msg.CreateBranch)
+	branch, err := agentcli.GitCheckoutBranchInRoots(ctx, realCwd, msg.Branch, msg.CreateBranch, policy.AllowedRoots)
 	if err != nil {
-		s.sendAgentError(msg.RequestID, "", "", "git_error", err.Error())
+		s.sendAgentError(msg.RequestID, "", "", gitCockpitErrorCode(err), err.Error())
 		return
 	}
-	st, _ := agentcli.GitStatusInfo(ctx, realCwd)
+	st, _ := agentcli.GitStatusInfoInRoots(ctx, realCwd, policy.AllowedRoots)
 	s.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgGitActionResult,
 		RequestID: msg.RequestID,
@@ -247,10 +258,17 @@ func (s *liveSession) handleAgentArenaRun(msg protocol.AgentMessage) {
 	if s.isAgentClosed() {
 		return
 	}
-	if !s.canManageAgentRoots() {
+	if !s.isOwnerSession() {
 		s.sendAgentError(msg.RequestID, "", "", "forbidden", "Multi-Agent Arena is restricted to the trusted account owner.")
 		return
 	}
+	sanitizedMode, sanitizedPolicy, modeErr := s.sanitizeAgentModeAndPolicy(msg.Mode, msg.ApprovalPolicy, nil)
+	if modeErr != nil {
+		s.sendAgentError(msg.RequestID, "", "", agentCLIErrorCode(modeErr), modeErr.Error())
+		return
+	}
+	msg.Mode = sanitizedMode
+	msg.ApprovalPolicy = sanitizedPolicy
 	prompt := strings.TrimSpace(msg.Prompt)
 	if prompt == "" {
 		s.sendAgentError(msg.RequestID, "", "", "invalid_request", "Prompt is required for Multi-Agent Arena.")
@@ -285,8 +303,7 @@ func (s *liveSession) handleAgentArenaRun(msg protocol.AgentMessage) {
 
 	arenaID := "arena-" + protocol.NewID()[:10]
 	entries := make([]protocol.AgentArenaEntry, 0, len(agentIDs))
-	launchedCount := 0
-
+	resolvedList := make([]agentcli.DetectedAgent, 0, len(agentIDs))
 	for _, id := range agentIDs {
 		resolved, rErr := agentcli.ResolveEnabledAgent(detected, id)
 		if rErr != nil {
@@ -297,6 +314,25 @@ func (s *liveSession) handleAgentArenaRun(msg protocol.AgentMessage) {
 			})
 			continue
 		}
+		resolvedList = append(resolvedList, resolved)
+	}
+	if len(resolvedList) > 0 {
+		mgr := s.agent.ensureAgentTaskManager()
+		if avail := mgr.AvailableSlots(); len(resolvedList) > avail {
+			s.sendAgentError(
+				msg.RequestID,
+				"",
+				"",
+				"task_limit",
+				fmt.Sprintf("Multi-Agent Arena requires %d available background task slots (%d currently free).", len(resolvedList), avail),
+			)
+			return
+		}
+	}
+	s.stopAgentHistoryWatch()
+
+	launchedCount := 0
+	for _, resolved := range resolvedList {
 		wtCtx, wtCancel := context.WithTimeout(s.sessionContext(), 20*time.Second)
 		wtInfo, targetCwd, wtErr := agentcli.CreateTaskWorktreeInRoots(wtCtx, realCwd, resolved.ID, policy.AllowedRoots)
 		wtCancel()
@@ -337,7 +373,7 @@ func (s *liveSession) handleAgentArenaRun(msg protocol.AgentMessage) {
 		s.agentMu.Lock()
 		runGen := s.agentRunGen
 		s.agentMu.Unlock()
-		go s.handleAgentRun(runMsg, runGen, nil)
+		go s.handleAgentRunWithWorktree(runMsg, runGen, nil, realCwd, wtInfo.Path, policy.AllowedRoots)
 	}
 
 	if launchedCount == 0 {

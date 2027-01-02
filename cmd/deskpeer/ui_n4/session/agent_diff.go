@@ -21,6 +21,7 @@ func renderAgentDiffDrawer(
 ) {
 	diff := ag.Cockpit.Diff
 	cAct := act.Agent.Cockpit
+	armedKey := ag.Cockpit.ArmedConfirmKey
 	kit.SideDrawerOverlay(c, tok, act.Translate("Workspace Diff"), 540, cAct.CloseDiff, func() {
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Icon(c, icons.SVG(icons.GitDiff)).Size(16, 16).TextColor(tok.ColorTextPrimary)
@@ -45,7 +46,12 @@ func renderAgentDiffDrawer(
 				summary := fmt.Sprintf(act.Translate("%d files changed (+%d / -%d)"), diff.TotalFiles, diff.TotalAdditions, diff.TotalDeletions)
 				ui.Text(c, summary).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1)
 				if cpID := latestCheckpointID(ag.Messages); cpID != "" {
-					kit.DangerButton(c, tok, act.Translate("Undo Turn"), false, kit.ButtonOpts{
+					armed := uibridge.ConfirmKeyUndoCheckpoint(cpID) == armedKey
+					undoLbl := act.Translate("Undo Turn")
+					if armed {
+						undoLbl = act.Translate("Click again to confirm")
+					}
+					kit.DangerButton(c, tok, undoLbl, armed, kit.ButtonOpts{
 						Icon:         icons.RotateCcw,
 						Height:       26,
 						ReduceMotion: reduceMotion,
@@ -63,32 +69,54 @@ func renderAgentDiffDrawer(
 					return
 				}
 				for _, file := range diff.Files {
-					renderAgentDiffFileCard(c, tok, file, act, reduceMotion)
+					renderAgentDiffFileCard(c, tok, file, diff.ExpandedFiles[file.Path], armedKey, ag.Cockpit.Upgrade, act, reduceMotion)
 				}
 			})
 		})
 	})
 }
 
+func isDiffFileStaged(up uibridge.AgentUpgradeState, path string) bool {
+	if up.GitStatus == nil {
+		return false
+	}
+	for _, sf := range up.GitStatus.StagedFiles {
+		if sf == path {
+			return true
+		}
+	}
+	return false
+}
+
 func renderAgentDiffFileCard(
 	c *ui.Context,
 	tok styles.Tokens,
 	file uibridge.AgentDiffFileState,
+	expandedAllLines bool,
+	armedKey string,
+	up uibridge.AgentUpgradeState,
 	act uibridge.SessionActions,
 	reduceMotion bool,
 ) {
 	cAct := act.Agent.Cockpit
+	isStaged := isDiffFileStaged(up, file.Path)
+	stageLbl := act.Translate("Stage")
+	if isStaged {
+		stageLbl = act.Translate("Unstage")
+	}
+	revertArmed := uibridge.ConfirmKeyRevertFile(file.Path) == armedKey
 	kit.Card(c, tok, 10, 12, 8, func() {
 		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 			kit.StatusPill(c, tok, file.Status, diffStatusTone(file.Status), false)
 			ui.Text(c, file.Path).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
 			ui.Text(c, fmt.Sprintf("+%d", file.Additions)).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorSuccess)
 			ui.Text(c, fmt.Sprintf("-%d", file.Deletions)).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorDanger)
-			kit.KeycapButton(c, tok, act.Translate("Stage"), kit.ButtonOpts{
+			kit.KeycapButton(c, tok, stageLbl, kit.ButtonOpts{
 				Height:       22,
+				Disabled:     up.GitBusy,
 				ReduceMotion: reduceMotion,
 			}, func() {
-				cAct.Upgrade.StageGitFile(file.Path, true)
+				cAct.Upgrade.StageGitFile(file.Path, !isStaged)
 			})
 			kit.KeycapButton(c, tok, act.Translate("Preview"), kit.ButtonOpts{
 				Height:       22,
@@ -96,30 +124,78 @@ func renderAgentDiffFileCard(
 			}, func() {
 				cAct.OpenFilePreview(file.Path, 1)
 			})
-			kit.KeycapButton(c, tok, act.Translate("Revert"), kit.ButtonOpts{
-				Icon:         icons.RotateCcw,
-				Height:       22,
-				ReduceMotion: reduceMotion,
-			}, func() {
-				cAct.RevertDiffFile(file.Path)
-			})
+			if revertArmed {
+				kit.DangerButton(c, tok, act.Translate("Click again to confirm"), true, kit.ButtonOpts{
+					Icon:         icons.RotateCcw,
+					Height:       22,
+					ReduceMotion: reduceMotion,
+				}, func() {
+					cAct.RevertDiffFile(file.Path)
+				})
+			} else {
+				kit.KeycapButton(c, tok, act.Translate("Revert"), kit.ButtonOpts{
+					Icon:         icons.RotateCcw,
+					Height:       22,
+					ReduceMotion: reduceMotion,
+				}, func() {
+					cAct.RevertDiffFile(file.Path)
+				})
+			}
 		})
 		if file.Binary {
 			ui.Text(c, act.Translate("Binary file changed")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
 			return
 		}
-		for _, hunk := range file.Hunks {
-			renderAgentDiffHunk(c, tok, hunk)
-		}
+		renderAgentDiffHunksBounded(c, tok, file, expandedAllLines, act, reduceMotion)
 	})
 }
 
-func renderAgentDiffHunk(c *ui.Context, tok styles.Tokens, hunk uibridge.AgentDiffHunkState) {
-	kit.Groove(c, tok, 6, 8, 2, styles.RadiusSM, func() {
-		if strings.TrimSpace(hunk.Header) != "" {
-			ui.Text(c, hunk.Header).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary)
+func renderAgentDiffHunksBounded(
+	c *ui.Context,
+	tok styles.Tokens,
+	file uibridge.AgentDiffFileState,
+	expandedAllLines bool,
+	act uibridge.SessionActions,
+	reduceMotion bool,
+) {
+	totalLines := uibridge.CountDiffFileLines(file)
+	if totalLines > uibridge.MaxInitialDiffLinesPerFile {
+		lbl := fmt.Sprintf(act.Translate("Show all %d lines"), totalLines)
+		if expandedAllLines {
+			lbl = act.Translate("Show fewer lines")
 		}
-		for _, line := range hunk.Lines {
+		kit.KeycapButton(c, tok, lbl, kit.ButtonOpts{
+			Key:          "n4-diff-more-" + file.Path,
+			Height:       24,
+			ReduceMotion: reduceMotion,
+		}, func() {
+			act.Agent.Cockpit.ToggleDiffFileExpand(file.Path)
+		})
+	}
+	remaining := totalLines
+	capped := !expandedAllLines && totalLines > uibridge.MaxInitialDiffLinesPerFile
+	if capped {
+		remaining = uibridge.MaxInitialDiffLinesPerFile
+	}
+	for _, hunk := range file.Hunks {
+		if remaining <= 0 {
+			break
+		}
+		lines := hunk.Lines
+		if len(lines) > remaining {
+			lines = lines[:remaining]
+		}
+		remaining -= len(lines)
+		renderAgentDiffHunk(c, tok, hunk.Header, lines)
+	}
+}
+
+func renderAgentDiffHunk(c *ui.Context, tok styles.Tokens, header string, lines []string) {
+	kit.Groove(c, tok, 6, 8, 2, styles.RadiusSM, func() {
+		if strings.TrimSpace(header) != "" {
+			ui.Text(c, header).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary)
+		}
+		for _, line := range lines {
 			fg := tok.ColorTextPrimary
 			bg := ui.Transparent
 			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {

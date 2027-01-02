@@ -39,6 +39,7 @@ struct MinimalAssistView: View {
         case .files: return Permissions.filesOnly()
         case .agent: return Permissions.agentOnly()
         case .shell: return Permissions.shellOnly()
+        case .portForward: return Permissions.portForwardOnly()
         case .desktop: return permissionsForMode
         }
     }
@@ -48,13 +49,13 @@ struct MinimalAssistView: View {
         case .files: return L10n.t("连接文件传输")
         case .agent: return L10n.t("连接 AI Agent")
         case .shell: return L10n.t("连接远程 Shell")
-        case .desktop: return connectMode == 0 ? L10n.t("发起连接请求") : L10n.t("PIN 免确认连接")
+        case .desktop, .portForward: return connectMode == 0 ? L10n.t("发起连接请求") : L10n.t("PIN 免确认连接")
         }
     }
 
     private var connectIcon: String {
         switch sessionKind {
-        case .desktop: return "arrow.right"
+        case .desktop, .portForward: return "arrow.right"
         case .files: return "folder.badge.gearshape"
         case .agent, .shell: return "terminal"
         }

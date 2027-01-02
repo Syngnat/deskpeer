@@ -100,6 +100,7 @@ type AgentAttachmentState struct {
 	Uploading   bool
 	Progress    float32
 	Ready       bool
+	CanRetry    bool
 	ErrorText   string
 }
 
@@ -185,6 +186,7 @@ type AgentSessionState struct {
 	ComposerHandle         *ui.Handle
 	ComposerFocusRequested bool
 	Running                bool
+	ExternalInProgress     bool
 	StatusBanner           string
 	ErrorText              string
 	Cockpit                AgentCockpitState
@@ -256,6 +258,7 @@ type AgentSessionActions struct {
 	ChangeDraft           func(string)
 	DismissComposerMenus  func()
 	SendPrompt            func()
+	SendPromptNow         func()
 	SubmitDraft           func(text string) bool
 	CancelRun             func()
 	ToggleToolCard        func(msgID, toolID string)
@@ -266,6 +269,7 @@ type AgentSessionActions struct {
 	PasteClipboardImage   func()
 	AttachClipboardImage  func(png []byte)
 	AttachLocalFiles      func(paths []string)
+	RetryAttachment       func(id string)
 	RemoveAttachment      func(id string)
 	RetryMessage          func(msgID string)
 	DismissError          func()

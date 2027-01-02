@@ -63,7 +63,7 @@ func (cs *controllerSession) requestAgentDiff() {
 	}
 	reqID := protocol.NewID()
 	as.mu.Lock()
-	cwd := strings.TrimSpace(as.currentCwd)
+	cwd := as.effectiveTargetCwdLocked()
 	ck := as.ensureCockpitLocked()
 	if cwd == "" {
 		ck.diffLoading = false
@@ -92,13 +92,91 @@ func (cs *controllerSession) requestAgentDiff() {
 	}
 }
 
+func (cs *controllerSession) toggleAgentDiffFileExpand(path string) {
+	as := cs.ensureAgentState()
+	p := strings.TrimSpace(path)
+	if as == nil || p == "" {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	if ck.diffExpandedFiles == nil {
+		ck.diffExpandedFiles = make(map[string]bool)
+	}
+	ck.diffExpandedFiles[p] = !ck.diffExpandedFiles[p]
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) armOrConfirmAgentDestructive(key string) bool {
+	as := cs.ensureAgentState()
+	if as == nil || strings.TrimSpace(key) == "" {
+		return false
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	confirmed := ck.armOrConfirmLocked(key)
+	if !confirmed && ck.confirmNowFn == nil {
+		armedKey := key
+		ck.confirmTimer = time.AfterFunc(destructiveConfirmTTL+50*time.Millisecond, func() {
+			if cs.closed.Load() {
+				return
+			}
+			as.mu.Lock()
+			expired := ck.confirmKey == armedKey && ck.activeConfirmKeyLocked() == ""
+			as.mu.Unlock()
+			if expired {
+				cs.updateSessionUI(func() {})
+			}
+		})
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+	return confirmed
+}
+
+func (cs *controllerSession) confirmOrRevertAgentDiffFile(path string) {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return
+	}
+	if !cs.armOrConfirmAgentDestructive(uibridge.ConfirmKeyRevertFile(p)) {
+		return
+	}
+	cs.revertAgentDiffFile(p)
+}
+
+func (cs *controllerSession) confirmOrRollbackAgentCheckpoint(checkpointID string) {
+	cp := strings.TrimSpace(checkpointID)
+	if cp == "" {
+		return
+	}
+	if !cs.armOrConfirmAgentDestructive(uibridge.ConfirmKeyUndoCheckpoint(cp)) {
+		return
+	}
+	cs.rollbackAgentCheckpoint(cp)
+}
+
+func (cs *controllerSession) confirmOrDeleteAgentSession(agentID, convID string) {
+	cid := strings.TrimSpace(convID)
+	if cid == "" {
+		return
+	}
+	aid := strings.TrimSpace(agentID)
+	if !cs.armOrConfirmAgentDestructive(uibridge.ConfirmKeyDeleteSession(aid, cid)) {
+		return
+	}
+	delTrue := true
+	cs.sendSessionMetaUpdate(aid, cid, nil, &delTrue, "")
+}
+
 func (cs *controllerSession) revertAgentDiffFile(path string) {
 	as := cs.ensureAgentState()
 	if as == nil || strings.TrimSpace(path) == "" {
 		return
 	}
 	as.mu.Lock()
-	cwd := strings.TrimSpace(as.currentCwd)
+	cwd := as.effectiveTargetCwdLocked()
 	as.mu.Unlock()
 	if cwd == "" {
 		return
@@ -128,8 +206,11 @@ func (cs *controllerSession) openAgentFilePreview(path string, line int) {
 		startLine = line - 20
 	}
 	as.mu.Lock()
-	cwd := strings.TrimSpace(as.currentCwd)
+	cwd := as.effectiveTargetCwdLocked()
 	relPath := uibridge.RelativizeWorkspacePath(cwd, parsedPath)
+	if as.activeWorktreePath != "" && strings.TrimSpace(as.currentCwd) != "" {
+		relPath = uibridge.RelativizeWorkspacePath(strings.TrimSpace(as.currentCwd), relPath)
+	}
 	if relPath == "" {
 		relPath = strings.TrimSpace(path)
 	}
@@ -204,11 +285,28 @@ func (cs *controllerSession) updateAgentComposerMenus(draft string) {
 	as.mu.Lock()
 	slashCmds := uibridge.FilterSlashCommandsFor(draft, selectedAgentSlashCommandsLocked(as), tr)
 	ck := as.ensureCockpitLocked()
+	prevSlashOpen := ck.slashMenuOpen
+	prevAtOpen := ck.atMenuOpen
 	ck.slashMenuOpen = len(slashCmds) > 0
 	ck.atMenuOpen = atActive
 	prevQuery := ck.atQuery
 	ck.atQuery = atQuery
-	cwd := strings.TrimSpace(as.currentCwd)
+	if !ck.slashMenuOpen && !ck.atMenuOpen {
+		ck.activeMenuIdx = 0
+	} else if ck.slashMenuOpen {
+		if !prevSlashOpen {
+			ck.activeMenuIdx = 0
+		} else if ck.activeMenuIdx >= len(slashCmds) {
+			ck.activeMenuIdx = max(0, len(slashCmds)-1)
+		}
+	} else if ck.atMenuOpen {
+		if !prevAtOpen || atQuery != prevQuery {
+			ck.activeMenuIdx = 0
+		} else if len(ck.atMatches) > 0 && ck.activeMenuIdx >= len(ck.atMatches) {
+			ck.activeMenuIdx = len(ck.atMatches) - 1
+		}
+	}
+	cwd := as.effectiveTargetCwdLocked()
 	needSearch := atActive && cwd != "" && (atQuery != prevQuery || len(ck.atMatches) == 0) && time.Since(ck.atLastSentAt) > 120*time.Millisecond
 	var reqID string
 	if needSearch {
@@ -240,6 +338,7 @@ func (cs *controllerSession) dismissAgentComposerMenus() {
 	changed := ck.slashMenuOpen || ck.atMenuOpen || as.modelPickerOpen || as.effortPickerOpen
 	ck.slashMenuOpen = false
 	ck.atMenuOpen = false
+	ck.activeMenuIdx = 0
 	as.modelPickerOpen = false
 	as.modelQuery = ""
 	as.effortPickerOpen = false
@@ -247,6 +346,30 @@ func (cs *controllerSession) dismissAgentComposerMenus() {
 	if changed {
 		cs.updateSessionUI(func() {})
 	}
+}
+
+func (cs *controllerSession) stepAgentComposerMenu(delta int) {
+	as := cs.ensureAgentState()
+	if as == nil || delta == 0 {
+		return
+	}
+	as.mu.Lock()
+	ck := as.ensureCockpitLocked()
+	count := 0
+	if ck.slashMenuOpen {
+		count = len(uibridge.FilterSlashCommandsFor(as.draft, selectedAgentSlashCommandsLocked(as), tr))
+	} else if ck.atMenuOpen {
+		count = len(ck.atMatches)
+	}
+	if count <= 0 {
+		ck.activeMenuIdx = 0
+		as.mu.Unlock()
+		return
+	}
+	next := (ck.activeMenuIdx + (delta % count) + count) % count
+	ck.activeMenuIdx = next
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
 }
 
 func (cs *controllerSession) selectAgentSlashCommand(cmd string) {
@@ -262,6 +385,7 @@ func (cs *controllerSession) selectAgentSlashCommand(cmd string) {
 			as.draft = trimmed + " "
 			ck := as.ensureCockpitLocked()
 			ck.slashMenuOpen = false
+			ck.activeMenuIdx = 0
 			as.composerFocusPending = true
 			as.mu.Unlock()
 			cs.updateSessionUI(func() {})
@@ -271,7 +395,9 @@ func (cs *controllerSession) selectAgentSlashCommand(cmd string) {
 	cs.setAgentDraft("")
 	if as != nil {
 		as.mu.Lock()
-		as.ensureCockpitLocked().slashMenuOpen = false
+		ck := as.ensureCockpitLocked()
+		ck.slashMenuOpen = false
+		ck.activeMenuIdx = 0
 		as.mu.Unlock()
 	}
 	switch c {
@@ -302,6 +428,7 @@ func (cs *controllerSession) selectAgentAtFile(path string) {
 	ck := as.ensureCockpitLocked()
 	ck.atMenuOpen = false
 	ck.atQuery = ""
+	ck.activeMenuIdx = 0
 	as.composerFocusPending = true
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
@@ -400,7 +527,7 @@ func (cs *controllerSession) downloadAgentArtifact(artifactID, relPath string) {
 		return
 	}
 	as.mu.Lock()
-	cwd := strings.TrimSpace(as.currentCwd)
+	cwd := as.effectiveTargetCwdLocked()
 	as.mu.Unlock()
 	if err := cs.sendAgentMsg(protocol.AgentMessage{
 		Type:       protocol.AgentMsgDownloadArtifact,
@@ -531,6 +658,18 @@ func (cs *controllerSession) saveArtifactLocal(artifactID string) {
 }
 
 func (cs *controllerSession) promptSaveArtifactBytes(name string, data []byte) {
+	if cs != nil && cs.agent != nil {
+		cs.agent.mu.Lock()
+		var saveFn func(string, []byte)
+		if cs.agent.cockpit != nil {
+			saveFn = cs.agent.cockpit.saveArtifactFn
+		}
+		cs.agent.mu.Unlock()
+		if saveFn != nil {
+			saveFn(name, data)
+			return
+		}
+	}
 	var parent *mygo.Window
 	if cs.app != nil {
 		parent = cs.app.sessionWin.Load()
@@ -596,7 +735,7 @@ func (cs *controllerSession) rollbackAgentCheckpoint(checkpointID string) {
 		return
 	}
 	as.mu.Lock()
-	cwd := strings.TrimSpace(as.currentCwd)
+	cwd := as.effectiveTargetCwdLocked()
 	as.mu.Unlock()
 	if err := cs.sendAgentMsg(protocol.AgentMessage{
 		Type:         protocol.AgentMsgRollbackCheckpoint,
@@ -653,7 +792,12 @@ func (cs *controllerSession) subscribeAgentTask(taskID string) {
 	}
 	as.mu.Lock()
 	ck := as.ensureCockpitLocked()
-	sinceSeq := ck.taskSeqs[tid]
+	var sinceSeq int64
+	if ck.activeTaskID == tid {
+		sinceSeq = ck.taskSeqs[tid]
+	} else {
+		delete(ck.taskSeqs, tid)
+	}
 	ck.tasksOpen = false
 	as.mu.Unlock()
 	if err := cs.sendAgentMsg(protocol.AgentMessage{
@@ -767,7 +911,7 @@ func (cs *controllerSession) startAgentCrossReview(reviewerAgentID string, openD
 	ck.reviewLoading = true
 	ck.reviewErr = ""
 	ck.reviewReqID = reqID
-	cwd := as.currentCwd
+	cwd := as.effectiveTargetCwdLocked()
 	srcAgent := as.selectedAgentID
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})

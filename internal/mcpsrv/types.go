@@ -388,6 +388,10 @@ type AgentRunRequest struct {
 	PermissionMode  string `json:"permission_mode"`
 	RemoteSessionID string `json:"remote_session_id"`
 	UseWorktree     bool   `json:"use_worktree"`
+	Background      bool   `json:"background,omitempty"`
+	Cancel          bool   `json:"cancel,omitempty"`
+	RunID           string `json:"run_id,omitempty"`
+	TaskID          string `json:"task_id,omitempty"`
 	TimeoutSec      int    `json:"timeout_sec"`
 }
 

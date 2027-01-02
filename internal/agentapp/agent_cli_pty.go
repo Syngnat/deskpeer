@@ -162,9 +162,17 @@ func (s *liveSession) execAgentPtyOpen(op agentPtyOp) {
 		s.sendAgentError(msg.RequestID, "", msg.AgentID, agentCLIErrorCode(err), err.Error())
 		return
 	}
+	mode, _, mErr := s.sanitizeAgentModeAndPolicy(msg.Mode, msg.ApprovalPolicy, &resolvedAgent)
+	if mErr != nil {
+		s.sendAgentError(msg.RequestID, "", resolvedAgent.ID, agentCLIErrorCode(mErr), mErr.Error())
+		return
+	}
+	msg.Mode = mode
 	if s.isPtyOpSuperseded(op.epoch) {
 		return
 	}
+	s.stopAgentHistoryWatch()
+	s.evictWarmStreamRunner()
 
 	runner := s.ensureAgentRunner()
 	if runner == nil || s.isAgentClosed() {

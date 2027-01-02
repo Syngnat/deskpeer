@@ -90,12 +90,20 @@ func (a *app) runMCPSelfHealOnce() {
 func (a *app) detectedMCPClientMap() map[mcpsrv.ClientID]bool {
 	if agSt := a.getAgentCLISettingsState(); agSt != nil {
 		agSt.mu.Lock()
-		if agSt.detectedOnce && !agSt.detecting && len(agSt.detected) > 0 {
+		waitCh := agSt.detectDone
+		if agSt.detectedOnce && !agSt.detecting {
 			snap := append([]agentcli.DetectedAgent(nil), agSt.detected...)
 			agSt.mu.Unlock()
 			return mcpsrv.DetectedCLIsFromAgents(snap)
 		}
 		agSt.mu.Unlock()
+		if waitCh != nil {
+			<-waitCh
+			agSt.mu.Lock()
+			snap := append([]agentcli.DetectedAgent(nil), agSt.detected...)
+			agSt.mu.Unlock()
+			return mcpsrv.DetectedCLIsFromAgents(snap)
+		}
 	}
 	return mcpsrv.DetectHostCLIs(context.Background())
 }
@@ -412,7 +420,7 @@ func (a *app) buildBridgeMCPSettingsStateWithAutoLoad(autoLoad bool) uibridge.MC
 		MCPAuthReady:    st.mcpAuthReady,
 		DesktopMintable: st.desktopMintable,
 		ReadOnly:        st.readOnly,
-		Busy:            st.busy,
+		Busy:            st.busy || st.loading,
 		Status:          st.status,
 		StatusNeutral:   st.statusNeutral,
 		Error:           st.errText,

@@ -119,7 +119,7 @@ struct N4AgentImageAnnotator: View {
                     Circle()
                         .fill(opt.color)
                         .frame(width: 22, height: 22)
-                        .overlay(Circle().stroke(colorIndex == idx ? n4.stageText : Color.clear, lineWidth: 2))
+                        .overlay(Circle().strokeBorder(colorIndex == idx ? n4.stageText : Color.clear, lineWidth: 2))
                 }
                 .buttonStyle(.plain)
             }

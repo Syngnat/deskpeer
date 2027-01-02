@@ -106,6 +106,8 @@ extension N4AgentSessionView {
         promptText = ""
         switch cmd {
         case .diff:
+            agentStore.requestGitDiff()
+            agentStore.requestGitStatus()
             showDiffSheet = true
         case .test:
             _ = agentStore.sendPrompt(L10n.t("请运行当前工作区的测试套件并汇报结果。"))
@@ -114,11 +116,11 @@ extension N4AgentSessionView {
             if let lastCp = agentState.messages.last(where: { !$0.checkpointId.isEmpty })?.checkpointId {
                 agentStore.rollbackCheckpoint(lastCp)
             } else {
-                showDiffSheet = true
+                agentStore.showCockpitNotice(L10n.t("当前对话尚无已记录的检查点。"))
             }
         case .status:
-            agentStore.requestGitDiff()
-            showDiffSheet = true
+            agentStore.requestTaskList()
+            showTaskBoardSheet = true
         case .screenshot:
             agentStore.requestHostSnapshot()
         case .review:

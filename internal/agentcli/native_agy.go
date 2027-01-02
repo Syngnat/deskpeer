@@ -136,11 +136,11 @@ func scanAntigravityConversationDB(home, storeSubDir string, includeArchived boo
 	}
 	defer db.Close()
 
-	summaryCols, err := sqliteTableColumns(db, "conversation_summaries")
+	summaryCols, err := sqliteTableColumnsCached(db, dbPath, "conversation_summaries")
 	if err != nil || len(summaryCols) == 0 {
 		return nil
 	}
-	parentCols, err := sqliteTableColumns(db, "conversation_parents")
+	parentCols, err := sqliteTableColumnsCached(db, dbPath, "conversation_parents")
 	if err != nil {
 		return nil
 	}
@@ -341,19 +341,48 @@ func sqliteTableHasColumn(db *sql.DB, tableName, colName string) bool {
 	return cols[strings.ToLower(strings.TrimSpace(colName))]
 }
 
+func isSQLiteBusyOrLockedErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "database is locked") ||
+		strings.Contains(lower, "database table is locked") ||
+		strings.Contains(lower, "sqlite_busy") ||
+		strings.Contains(lower, "sqlite_locked")
+}
+
 func openReadOnlySQLite(dbPath string) (*sql.DB, error) {
 	dsn := sqliteReadOnlyDSN(dbPath, false)
-	db, err := sql.Open("sqlite", dsn)
-	if err == nil {
-		if pingErr := db.Ping(); pingErr == nil {
+	db, openErr := sql.Open("sqlite", dsn)
+	if openErr == nil {
+		pingErr := db.Ping()
+		if pingErr == nil {
 			db.SetMaxOpenConns(1)
 			return db, nil
 		}
 		_ = db.Close()
+		// Never fall back to immutable=1 on SQLITE_BUSY / SQLITE_LOCKED: reading
+		// an actively-written WAL database with immutable=1 ignores -wal/-shm and
+		// risks corrupt mid-checkpoint page reads or missing live turns.
+		if isSQLiteBusyOrLockedErr(pingErr) {
+			return nil, pingErr
+		}
+	} else if isSQLiteBusyOrLockedErr(openErr) {
+		return nil, openErr
 	}
-	// Fallback to immutable=1 when the database directory is read-only or WAL/SHM cannot be created.
+	// Fallback to immutable=1 only when the database directory is read-only and
+	// no live WAL/SHM sidecars are present.
+	for _, sidecar := range []string{dbPath + "-wal", dbPath + "-shm"} {
+		if pathExistsLstat(sidecar) {
+			if openErr != nil {
+				return nil, openErr
+			}
+			return nil, os.ErrPermission
+		}
+	}
 	immDSN := sqliteReadOnlyDSN(dbPath, true)
-	db, err = sql.Open("sqlite", immDSN)
+	db, err := sql.Open("sqlite", immDSN)
 	if err != nil {
 		return nil, err
 	}
@@ -524,23 +553,67 @@ func parseSQLiteTimestamp(raw any) int64 {
 	}
 }
 
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
+}
+
+func parseTimezoneLessTimestamp(layout, s string) (time.Time, bool) {
+	tUTC, errUTC := time.Parse(layout, s)
+	tLocal, errLocal := time.ParseInLocation(layout, s, time.Local)
+	if errUTC != nil && errLocal != nil {
+		return time.Time{}, false
+	}
+	if errLocal != nil {
+		return tUTC, true
+	}
+	if errUTC != nil {
+		return tLocal, true
+	}
+	now := transcriptNowFunc()
+	maxFuture := now.Add(5 * time.Minute)
+	localPlausible := !tLocal.After(maxFuture)
+	utcPlausible := !tUTC.After(maxFuture)
+	if localPlausible && !utcPlausible {
+		return tLocal, true
+	}
+	if utcPlausible && !localPlausible {
+		return tUTC, true
+	}
+	if absDuration(now.Sub(tLocal)) <= absDuration(now.Sub(tUTC)) {
+		return tLocal, true
+	}
+	return tUTC, true
+}
+
 func parseTimestampString(raw string) int64 {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return 0
 	}
-	layouts := []string{
+	zonedLayouts := []string{
 		time.RFC3339Nano,
 		time.RFC3339,
 		"2006-01-02 15:04:05.999999999Z07:00",
 		"2006-01-02 15:04:05Z07:00",
 		"2006-01-02 15:04:05.999999999-0700",
 		"2006-01-02 15:04:05-0700",
+	}
+	for _, layout := range zonedLayouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.Unix()
+		}
+	}
+	tzLessLayouts := []string{
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02T15:04:05",
 		"2006-01-02 15:04:05.999999999",
 		"2006-01-02 15:04:05",
 	}
-	for _, layout := range layouts {
-		if t, err := time.Parse(layout, s); err == nil {
+	for _, layout := range tzLessLayouts {
+		if t, ok := parseTimezoneLessTimestamp(layout, s); ok {
 			return t.Unix()
 		}
 	}

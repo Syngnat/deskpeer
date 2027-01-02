@@ -97,7 +97,7 @@ struct N4AgentWorkspaceSheet: View {
         }
         .padding(N4TokensGen.spaceS3)
         .background(n4.dangerSoft, in: shape)
-        .overlay(shape.stroke(n4.danger.opacity(0.35), lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.danger.opacity(0.35), lineWidth: 1))
     }
 
     private var catalogLoadingState: some View {
@@ -130,7 +130,7 @@ struct N4AgentWorkspaceSheet: View {
         .padding(N4TokensGen.spaceS4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(n4.divider, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.divider, lineWidth: 1))
     }
 }
 
@@ -208,7 +208,7 @@ struct N4AgentListSection: View {
             }
             .padding(N4TokensGen.spaceS3)
             .background(n4.raisedGradient, in: shape)
-            .overlay(shape.stroke((selected && selectable) ? n4.focusRing : n4.divider, lineWidth: 1))
+            .overlay(shape.strokeBorder((selected && selectable) ? n4.focusRing : n4.divider, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .disabled(!selectable)

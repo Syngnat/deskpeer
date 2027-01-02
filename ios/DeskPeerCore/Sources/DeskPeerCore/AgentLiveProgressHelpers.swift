@@ -45,10 +45,9 @@ public enum AgentLiveProgressHelper {
         default:
             displayName = rawName.isEmpty ? "Tool" : rawName
         }
-        let rawSummary = tool.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isShellLike = norm.contains("bash") || norm.contains("exec") || norm.contains("run") ||
-            norm.contains("shell") || norm.contains("cmd") || norm.contains("command")
-        let displaySummary = (!rawSummary.isEmpty && isShellLike) ? unwrapShellCommand(rawSummary) : rawSummary
+        let cleanSummary = AgentToolActivityHelper.cleanToolSummary(tool.summary)
+        let isShellLike = AgentToolActivityHelper.classify(rawName) == "run"
+        let displaySummary = (!cleanSummary.isEmpty && isShellLike) ? unwrapShellCommand(cleanSummary) : cleanSummary
         return (displayName, displaySummary)
     }
 
@@ -93,18 +92,110 @@ public enum AgentLiveProgressHelper {
         return String(format: "%dh %02dm", hours, remMins)
     }
 
+    public static func localizeStatus(_ raw: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        if s.hasPrefix("Starting MCP server: ") {
+            let rest = String(s.dropFirst("Starting MCP server: ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return CoreL10n.f("正在启动 MCP 服务：%@", rest)
+        }
+        if s.hasPrefix("MCP ready: ") {
+            let rest = String(s.dropFirst("MCP ready: ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return CoreL10n.f("MCP 已就绪：%@", rest)
+        }
+        if s.hasPrefix("Retrying: ") {
+            let rest = String(s.dropFirst("Retrying: ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return CoreL10n.f("正在重试：%@", rest)
+        }
+        if s.hasPrefix("Plan progress: ") {
+            let rest = String(s.dropFirst("Plan progress: ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return CoreL10n.f("计划进度：%@", rest)
+        }
+        if s.hasPrefix("Isolated Git worktree ready: ") {
+            let rest = String(s.dropFirst("Isolated Git worktree ready: ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return CoreL10n.f("隔离 Git 工作树已就绪：%@", rest)
+        }
+        if s.hasPrefix("Step ") {
+            let rest = String(s.dropFirst("Step ".count))
+            if let colonRange = rest.range(of: ": ") {
+                let frac = String(rest[..<colonRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let step = String(rest[colonRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if frac.contains("/") {
+                    return CoreL10n.f("步骤 %@：%@", frac, step)
+                }
+            }
+        }
+        switch s.lowercased() {
+        case "thinking…", "thinking...":
+            return CoreL10n.t("思考中…")
+        case "planning…", "planning...":
+            return CoreL10n.t("规划中…")
+        case "running", "running…", "running...":
+            return CoreL10n.t("执行中…")
+        case "waiting for approval":
+            return CoreL10n.t("等待审批确认")
+        case "waiting for your answer":
+            return CoreL10n.t("等待你的回答")
+        default:
+            return CoreL10n.t(s)
+        }
+    }
+
+    public static func localizeGitNotice(_ raw: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        switch s {
+        case "Staged changes.":
+            return CoreL10n.t("已暂存更改。")
+        case "Unstaged changes.":
+            return CoreL10n.t("已取消暂存更改。")
+        case "Removed isolated worktree.":
+            return CoreL10n.t("已移除隔离工作树。")
+        default:
+            if s.hasPrefix("Committed ") {
+                let sha = String(s.dropFirst("Committed ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                return CoreL10n.f("已提交 %@", sha)
+            }
+            if s.hasPrefix("Switched to branch ") {
+                let branch = String(s.dropFirst("Switched to branch ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                return CoreL10n.f("已切换至分支 %@", branch)
+            }
+            return s
+        }
+    }
+
+    public static func latestPendingPromptCueKey(in state: AgentSessionState) -> String? {
+        for message in state.messages.reversed() where message.role == .assistant {
+            if let ap = message.effectiveApprovals.last(where: {
+                $0.decision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }) {
+                let id = ap.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                return "ap:\(id.isEmpty ? message.id : id)"
+            }
+            if let q = message.effectiveQuestions.last(where: {
+                let st = $0.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return st.isEmpty || st == "pending"
+            }) {
+                let id = q.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                return "q:\(id.isEmpty ? message.id : id)"
+            }
+        }
+        return nil
+    }
+
     public static func liveActivityText(for message: AgentChatMessage) -> String {
-        if let ap = message.approval,
-           ap.decision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let ap = message.effectiveApprovals.last(where: {
+            $0.decision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) {
             let base = CoreL10n.t("等待审批确认")
             let title = ap.title.trimmingCharacters(in: .whitespacesAndNewlines)
             return title.isEmpty ? base : "\(base) · \(title)"
         }
-        if let q = message.question {
-            let st = q.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if st.isEmpty || st == "pending" {
-                return CoreL10n.t("等待你的回答")
-            }
+        if message.effectiveQuestions.contains(where: {
+            let st = $0.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return st.isEmpty || st == "pending"
+        }) {
+            return CoreL10n.t("等待你的回答")
         }
         if let runningTool = message.tools.last(where: { $0.status == .running }) {
             let disp = displayTool(runningTool)
@@ -119,7 +210,7 @@ public enum AgentLiveProgressHelper {
         }
         let st = message.statusText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !st.isEmpty {
-            return st
+            return localizeStatus(st)
         }
         if !message.thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

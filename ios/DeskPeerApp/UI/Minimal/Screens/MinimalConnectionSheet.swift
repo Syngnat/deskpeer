@@ -25,13 +25,13 @@ struct MinimalConnectionSheet: View {
         case .files: return L10n.t("连接文件传输")
         case .agent: return L10n.t("连接 AI Agent")
         case .shell: return L10n.t("连接远程 Shell")
-        case .desktop: return pin.isEmpty ? L10n.t("立即连接") : L10n.t("使用 PIN 直连")
+        case .desktop, .portForward: return pin.isEmpty ? L10n.t("立即连接") : L10n.t("使用 PIN 直连")
         }
     }
 
     private var connectIcon: String {
         switch sessionKind {
-        case .desktop: return "arrow.right"
+        case .desktop, .portForward: return "arrow.right"
         case .files: return "folder.badge.gearshape"
         case .agent, .shell: return "terminal"
         }

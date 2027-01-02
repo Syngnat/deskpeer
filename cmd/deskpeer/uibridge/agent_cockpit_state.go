@@ -78,6 +78,7 @@ type AgentDiffState struct {
 	TotalDeletions int
 	Truncated      bool
 	CheckpointID   string
+	ExpandedFiles  map[string]bool
 	Files          []AgentDiffFileState
 }
 
@@ -181,6 +182,8 @@ type AgentCockpitState struct {
 	AtMatches        []AgentFileMatchState
 	SlashMenuOpen    bool
 	SlashCommands    []AgentSlashCommand
+	ActiveMenuIndex  int
+	ArmedConfirmKey  string
 	TasksOpen        bool
 	TasksLoading     bool
 	ActiveTaskID     string
@@ -199,9 +202,11 @@ type AgentCockpitActions struct {
 	OpenDiff               func()
 	CloseDiff              func()
 	RefreshDiff            func()
+	ToggleDiffFileExpand   func(path string)
 	RevertDiffFile         func(path string)
 	OpenFilePreview        func(path string, line int)
 	CloseFilePreview       func()
+	StepComposerMenu       func(delta int)
 	SelectSlashCommand     func(cmd string)
 	SelectAtFile           func(path string)
 	CaptureSnapshot        func()
@@ -238,6 +243,7 @@ type AgentCockpitActions struct {
 	ChangeHostFileQuery    func(query string)
 	AttachHostFile         func(path string)
 	EscalateSession        func(target string) // "desktop", "files", "shell"
+	EscalateSessionAt      func(target, cwd string)
 	Upgrade                AgentUpgradeActions
 }
 
@@ -256,6 +262,9 @@ func (a AgentCockpitActions) Safe() AgentCockpitActions {
 	if out.RefreshDiff == nil {
 		out.RefreshDiff = func() {}
 	}
+	if out.ToggleDiffFileExpand == nil {
+		out.ToggleDiffFileExpand = func(string) {}
+	}
 	if out.RevertDiffFile == nil {
 		out.RevertDiffFile = func(string) {}
 	}
@@ -264,6 +273,9 @@ func (a AgentCockpitActions) Safe() AgentCockpitActions {
 	}
 	if out.CloseFilePreview == nil {
 		out.CloseFilePreview = func() {}
+	}
+	if out.StepComposerMenu == nil {
+		out.StepComposerMenu = func(int) {}
 	}
 	if out.SelectSlashCommand == nil {
 		out.SelectSlashCommand = func(string) {}
@@ -359,6 +371,11 @@ func (a AgentCockpitActions) Safe() AgentCockpitActions {
 	}
 	if out.EscalateSession == nil {
 		out.EscalateSession = func(string) {}
+	}
+	if out.EscalateSessionAt == nil {
+		out.EscalateSessionAt = func(target, _ string) {
+			out.EscalateSession(target)
+		}
 	}
 	fillHostFilePickerActionDefaults(&out)
 	out.Upgrade = out.Upgrade.Safe()

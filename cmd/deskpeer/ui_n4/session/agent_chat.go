@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -135,6 +136,10 @@ func renderAgentChatBanners(
 				kit.IconKeycap(c, tok, icons.Close, act.Translate("Close"), 24, true, false, reduceMotion, aAct.DismissError)
 			})
 		})
+	} else if uibridge.ShouldShowChatStatusBanner(ag) {
+		ui.Box(c).Key("n4-agent-status-banner").WidthPercent(100).Shrink(0).Children(func() {
+			kit.Banner(c, tok, icons.Info, ag.StatusBanner, "", styles.ToneNeutral, nil)
+		})
 	}
 }
 
@@ -198,10 +203,10 @@ func renderAgentMessage(
 			renderAgentGroupedTools(c, tok, ag.CurrentCwd, msg, act, reduceMotion)
 		}
 
-		for _, item := range uibridge.BuildAgentMessageTimeline(msg) {
+		for itemIdx, item := range uibridge.BuildAgentMessageTimeline(msg) {
 			switch item.Kind {
 			case "text":
-				renderAgentTextSegments(c, tok, item.Text, act, reduceMotion)
+				renderAgentTextSegmentsCached(c, tok, fmt.Sprintf("%s:%d", msg.ID, itemIdx), item.Text, act, reduceMotion)
 			case "approval":
 				if item.Approval != nil {
 					renderAgentSingleApprovalCard(c, tok, *item.Approval, act, reduceMotion)
@@ -217,7 +222,7 @@ func renderAgentMessage(
 
 		renderAgentFileRefsStrip(c, tok, ag.CurrentCwd, msg, act, reduceMotion)
 		renderAgentArtifactCards(c, tok, msg.Artifacts, act, reduceMotion)
-		renderAgentCheckpointRow(c, tok, msg, act, reduceMotion)
+		renderAgentCheckpointRow(c, tok, msg, ag.Cockpit.ArmedConfirmKey, act, reduceMotion)
 		renderAgentEscalateHint(c, tok, msg.EscalateHint, act, reduceMotion)
 
 		if msg.Streaming {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +17,8 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/winlock"
 )
+
+var errUploadTargetExists = errors.New("upload target already exists")
 
 const (
 	agentMaxConcurrentUploads  = 4
@@ -88,6 +91,23 @@ func (store *agentUploadStore) reservedBytesLocked() int64 {
 	return total
 }
 
+func (store *agentUploadStore) hasTargetPathLocked(absPath string) bool {
+	if store == nil || strings.TrimSpace(absPath) == "" {
+		return false
+	}
+	for _, up := range store.inFlight {
+		if up != nil && agentPathsEqual(up.absPath, absPath) {
+			return true
+		}
+	}
+	for _, st := range store.staged {
+		if st.att.AbsPath != "" && agentPathsEqual(st.att.AbsPath, absPath) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *liveSession) handleAgentUploadStart(msg protocol.AgentMessage) {
 	if s == nil || s.agent == nil || s.isAgentClosed() {
 		return
@@ -103,7 +123,7 @@ func (s *liveSession) handleAgentUploadStart(msg protocol.AgentMessage) {
 		s.sendAgentUploadError(msg.RequestID, uploadID, "disabled", "Remote Agent CLI mode is disabled on this device.")
 		return
 	}
-	if s.isExternalGuest() && !policy.AllowExternalGuest {
+	if s.isExternalController() && !policy.AllowExternalGuest {
 		s.stopActiveAgentWorkload()
 		s.sendAgentUploadError(msg.RequestID, uploadID, "disabled", "External guest access to Agent CLI is disabled on this device.")
 		return
@@ -141,6 +161,11 @@ func (s *liveSession) handleAgentUploadStart(msg protocol.AgentMessage) {
 		s.sendAgentUploadError(msg.RequestID, uploadID, "upload_exists", "upload_id is already staged")
 		return
 	}
+	if store.hasTargetPathLocked(absPath) {
+		store.mu.Unlock()
+		s.sendAgentUploadError(msg.RequestID, uploadID, "upload_exists", "upload target path is already staged or in progress")
+		return
+	}
 	if len(store.inFlight) >= agentMaxConcurrentUploads {
 		store.mu.Unlock()
 		s.sendAgentUploadError(msg.RequestID, uploadID, "too_many_requests", "too many concurrent attachment uploads")
@@ -166,21 +191,27 @@ func (s *liveSession) handleAgentUploadStart(msg protocol.AgentMessage) {
 		if err := winlock.RejectReparsePointPath(absPath); err != nil {
 			return err
 		}
-		if fi, lErr := os.Lstat(absPath); lErr == nil {
-			if fi.Mode()&os.ModeSymlink != 0 {
-				return errors.New("refusing to overwrite symlink attachment target")
-			}
-			_ = os.Remove(absPath)
+		if _, lErr := os.Lstat(absPath); lErr == nil {
+			return errUploadTargetExists
+		} else if !errors.Is(lErr, os.ErrNotExist) {
+			return lErr
 		}
 		opened, oErr := os.OpenFile(absPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if oErr != nil {
+			if errors.Is(oErr, os.ErrExist) {
+				return errUploadTargetExists
+			}
 			return oErr
 		}
 		f = opened
 		return nil
 	})
 	if fsErr != nil {
-		s.sendAgentUploadError(msg.RequestID, uploadID, "upload_failed", fsErr.Error())
+		code := "upload_failed"
+		if errors.Is(fsErr, errUploadTargetExists) {
+			code = "upload_exists"
+		}
+		s.sendAgentUploadError(msg.RequestID, uploadID, code, fsErr.Error())
 		return
 	}
 
@@ -423,14 +454,43 @@ func (s *liveSession) mirrorAttachmentsIntoWorktree(src []agentcli.StagedAttachm
 			return err
 		}
 		for _, att := range src {
-			raw, rErr := os.ReadFile(att.AbsPath)
+			if err := winlock.RejectReparsePointPath(att.AbsPath); err != nil {
+				return fmt.Errorf("unsafe staged attachment %q: %w", att.Name, err)
+			}
+			fi, lErr := os.Lstat(att.AbsPath)
+			if lErr != nil {
+				return fmt.Errorf("stat staged attachment %q: %w", att.Name, lErr)
+			}
+			if !fi.Mode().IsRegular() {
+				return fmt.Errorf("staged attachment %q is not a regular file", att.Name)
+			}
+			if fi.Size() > protocol.AgentMaxAttachmentBytes {
+				return fmt.Errorf("staged attachment %q exceeds maximum size (%d bytes)", att.Name, protocol.AgentMaxAttachmentBytes)
+			}
+			srcFile, oErr := os.Open(att.AbsPath)
+			if oErr != nil {
+				return fmt.Errorf("open staged attachment %q: %w", att.Name, oErr)
+			}
+			fInfo, stErr := srcFile.Stat()
+			if stErr != nil || !fInfo.Mode().IsRegular() || !os.SameFile(fi, fInfo) {
+				_ = srcFile.Close()
+				return fmt.Errorf("staged attachment %q changed during copy", att.Name)
+			}
+			raw, rErr := io.ReadAll(io.LimitReader(srcFile, protocol.AgentMaxAttachmentBytes+1))
+			_ = srcFile.Close()
 			if rErr != nil {
 				return fmt.Errorf("read staged attachment %q: %w", att.Name, rErr)
+			}
+			if int64(len(raw)) > protocol.AgentMaxAttachmentBytes {
+				return fmt.Errorf("staged attachment %q exceeds maximum size (%d bytes)", att.Name, protocol.AgentMaxAttachmentBytes)
 			}
 			diskName := filepath.Base(att.AbsPath)
 			dstAbs := filepath.Join(attDir, diskName)
 			if err := winlock.RejectReparsePointPath(dstAbs); err != nil {
 				return err
+			}
+			if dstFI, dErr := os.Lstat(dstAbs); dErr == nil && dstFI.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("refusing to overwrite symlink worktree attachment %q", diskName)
 			}
 			if wErr := os.WriteFile(dstAbs, raw, 0o600); wErr != nil {
 				return wErr
@@ -511,10 +571,10 @@ func (s *liveSession) cleanupAgentUploads() {
 		inFlight = append(inFlight, up)
 	}
 	clear(store.inFlight)
-	paths := make([]string, 0, len(store.staged))
+	stagedItems := make([]stagedAgentUpload, 0, len(store.staged))
 	for _, st := range store.staged {
 		if !st.notOwned && st.att.AbsPath != "" {
-			paths = append(paths, st.att.AbsPath)
+			stagedItems = append(stagedItems, st)
 		}
 	}
 	clear(store.staged)
@@ -529,17 +589,63 @@ func (s *liveSession) cleanupAgentUploads() {
 	for _, up := range inFlight {
 		abortActiveUpload(up)
 	}
-	if len(paths) > 0 || len(dirs) > 0 {
+
+	var mgr *agentTaskManager
+	if s.isOwnerSession() && s.agent != nil {
+		mgr = s.agent.ensureAgentTaskManager()
+	}
+
+	var paths []string
+	deferredByCwd := make(map[string]*deferredAttachmentCleanup)
+	getDeferred := func(cwd string) *deferredAttachmentCleanup {
+		key := filepath.Clean(strings.TrimSpace(cwd))
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
+		d, ok := deferredByCwd[key]
+		if !ok {
+			d = &deferredAttachmentCleanup{cwd: cwd}
+			deferredByCwd[key] = d
+		}
+		return d
+	}
+
+	for _, st := range stagedItems {
+		if mgr != nil && strings.TrimSpace(st.cwd) != "" && mgr.HasActiveTaskInWorkspace(st.cwd) {
+			d := getDeferred(st.cwd)
+			d.files = append(d.files, st.att.AbsPath)
+			continue
+		}
+		paths = append(paths, st.att.AbsPath)
+	}
+
+	var immediateDirs []string
+	for _, dir := range dirs {
+		parentCwd := filepath.Dir(dir)
+		if mgr != nil && strings.TrimSpace(parentCwd) != "" && mgr.HasActiveTaskInWorkspace(parentCwd) {
+			d := getDeferred(parentCwd)
+			d.dirs = append(d.dirs, dir)
+			continue
+		}
+		immediateDirs = append(immediateDirs, dir)
+	}
+
+	if len(paths) > 0 || len(immediateDirs) > 0 {
 		_ = agentcli.WithActiveConsoleUserFS(func() error {
 			for _, p := range paths {
 				_ = os.Remove(p)
 			}
-			for _, d := range dirs {
+			for _, d := range immediateDirs {
 				// Only succeeds when the directory is empty.
 				_ = os.Remove(d)
 			}
 			return nil
 		})
+	}
+	if mgr != nil {
+		for _, d := range deferredByCwd {
+			mgr.DeferAttachmentCleanup(d.cwd, d.files, d.dirs)
+		}
 	}
 }
 
@@ -577,19 +683,21 @@ func ensureSafeAttachmentsDir(realCwd, attDir string) error {
 }
 
 func shortUploadPrefix(uploadID string) string {
+	trimmed := strings.TrimSpace(uploadID)
 	var b strings.Builder
-	for _, r := range uploadID {
+	for _, r := range trimmed {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
-			if b.Len() >= 10 {
+			if b.Len() >= 8 {
 				break
 			}
 		}
 	}
 	if b.Len() == 0 {
-		return "att"
+		b.WriteString("att")
 	}
-	return b.String()
+	sum := sha256.Sum256([]byte(trimmed))
+	return b.String() + "_" + hex.EncodeToString(sum[:4])
 }
 
 func agentPathsEqual(a, b string) bool {

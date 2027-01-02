@@ -1,12 +1,59 @@
 import DeskPeerCore
 import SwiftUI
 
+private final class N4MarkdownAttributedStringCache: @unchecked Sendable {
+    static let shared = N4MarkdownAttributedStringCache()
+
+    private struct Key: Hashable {
+        let raw: String
+        let dark: Bool
+        let colorRole: UInt8
+        let fontDeciPt: Int
+        let bold: Bool
+    }
+
+    private let lock = NSLock()
+    private var entries: [Key: AttributedString] = [:]
+    private var order: [Key] = []
+    private let maxEntries = 256
+
+    func getOrBuild(
+        raw: String,
+        dark: Bool,
+        colorRole: UInt8,
+        fontSize: CGFloat,
+        bold: Bool,
+        builder: () -> AttributedString
+    ) -> AttributedString {
+        let key = Key(raw: raw, dark: dark, colorRole: colorRole, fontDeciPt: Int((fontSize * 10).rounded()), bold: bold)
+        lock.lock()
+        if let cached = entries[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let built = builder()
+        lock.lock()
+        if entries[key] == nil {
+            entries[key] = built
+            order.append(key)
+            while order.count > maxEntries {
+                let evicted = order.removeFirst()
+                entries.removeValue(forKey: evicted)
+            }
+        }
+        lock.unlock()
+        return built
+    }
+}
+
 struct N4AgentMarkdownView: View {
     @Environment(\.n4Palette) private var n4
     let markdown: String
 
     var body: some View {
-        let blocks = AgentMarkdownParser.parseBlocks(markdown)
+        let blocks = AgentMarkdownCache.shared.parseBlocks(markdown)
         if !blocks.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
@@ -141,7 +188,7 @@ struct N4AgentMarkdownView: View {
                     }
                 }
                 .clipShape(shape)
-                .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+                .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
             }
         }
     }
@@ -166,38 +213,48 @@ struct N4AgentMarkdownView: View {
         fontSize: CGFloat,
         baseWeight: Font.Weight
     ) -> AttributedString {
-        var combined = AttributedString()
-        let spans = AgentMarkdownParser.parseInline(raw)
-        for sp in spans {
-            var part = AttributedString(sp.text)
-            let weight: Font.Weight = sp.bold ? .bold : baseWeight
-            if sp.code {
-                var font = Font.system(size: max(11, fontSize - 1), weight: weight, design: .monospaced)
-                if sp.italic { font = font.italic() }
-                part.font = font
-                part.foregroundColor = n4.stageText
-                part.backgroundColor = n4.stageRaised
-                if sp.strike { part.strikethroughStyle = .single }
-            } else {
-                var font = Font.system(size: fontSize, weight: weight)
-                if sp.italic { font = font.italic() }
-                part.font = font
-                if let urlStr = sp.linkURL {
-                    part.foregroundColor = n4.stageAccent
-                    part.underlineStyle = .single
-                    if let url = URL(string: urlStr) {
-                        part.link = url
-                    }
-                } else if sp.strike {
-                    part.foregroundColor = n4.stageMuted
-                    part.strikethroughStyle = .single
+        let isMuted = baseColor == n4.stageMuted
+        let isBold = baseWeight == .bold || baseWeight == .semibold
+        return N4MarkdownAttributedStringCache.shared.getOrBuild(
+            raw: raw,
+            dark: n4.dark,
+            colorRole: isMuted ? 1 : 0,
+            fontSize: fontSize,
+            bold: isBold
+        ) {
+            var combined = AttributedString()
+            let spans = AgentMarkdownParser.parseInline(raw)
+            for sp in spans {
+                var part = AttributedString(sp.text)
+                let weight: Font.Weight = sp.bold ? .bold : baseWeight
+                if sp.code {
+                    var font = Font.system(size: max(11, fontSize - 1), weight: weight, design: .monospaced)
+                    if sp.italic { font = font.italic() }
+                    part.font = font
+                    part.foregroundColor = n4.stageText
+                    part.backgroundColor = n4.stageRaised
+                    if sp.strike { part.strikethroughStyle = .single }
                 } else {
-                    part.foregroundColor = baseColor
+                    var font = Font.system(size: fontSize, weight: weight)
+                    if sp.italic { font = font.italic() }
+                    part.font = font
+                    if let urlStr = sp.linkURL {
+                        part.foregroundColor = n4.stageAccent
+                        part.underlineStyle = .single
+                        if let url = URL(string: urlStr) {
+                            part.link = url
+                        }
+                    } else if sp.strike {
+                        part.foregroundColor = n4.stageMuted
+                        part.strikethroughStyle = .single
+                    } else {
+                        part.foregroundColor = baseColor
+                    }
                 }
+                combined.append(part)
             }
-            combined.append(part)
+            return combined
         }
-        return combined
     }
 
     private func textAlignment(for align: String) -> TextAlignment {

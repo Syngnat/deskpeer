@@ -1082,6 +1082,7 @@ class SessionEngine(
     fun fixAgentReviewFindings(findings: List<top.syngnat.deskpeer.core.model.AgentReviewFinding>): Boolean =
         agentController.fixReviewFindings(findings)
     fun enqueueAgentPrompt(prompt: String): Boolean = agentController.enqueuePrompt(prompt)
+    fun sendAgentPromptNow(prompt: String): Boolean = agentController.sendAgentPromptNow(prompt)
     fun removeQueuedAgentPrompt(index: Int) = agentController.removeQueuedPrompt(index)
     fun clearQueuedAgentPrompts() = agentController.clearQueuedPrompts()
     fun steerAgentPrompt(prompt: String): Boolean = agentController.steerPrompt(prompt)
@@ -1107,8 +1108,11 @@ class SessionEngine(
         agentController.deleteSession(item)
     fun formatAgentTranscriptMarkdown(): String = agentController.formatTranscriptMarkdown()
 
-    fun close(userInitiated: Boolean = true) {
+    fun close(userInitiated: Boolean = true, preserveAgentCache: Boolean = false) {
         if (!closed.compareAndSet(false, true)) return
+        if (!preserveAgentCache) {
+            AgentAttachmentPreviewStore.clear()
+        }
         val current = stateFlow.value
         if (userInitiated && current.phase != SessionPhase.ERROR) {
             stateFlow.update { it.copy(phase = SessionPhase.ENDED, statusDetail = appContext.getString(R.string.session_status_disconnected)) }

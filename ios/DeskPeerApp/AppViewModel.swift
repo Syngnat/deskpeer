@@ -229,6 +229,8 @@ final class SessionAgentStore: ObservableObject {
     func requestHistory() { engine?.requestAgentHistory() }
     @discardableResult
     func sendPrompt(_ prompt: String) -> Bool { engine?.sendAgentPrompt(prompt) ?? false }
+    @discardableResult
+    func sendPromptNow(_ prompt: String) -> Bool { engine?.sendAgentPromptNow(prompt) ?? false }
     func uploadAttachment(name: String, mimeType: String, data: Data) {
         engine?.uploadAgentAttachment(name: name, mimeType: mimeType, data: data)
     }
@@ -1870,22 +1872,23 @@ final class AppViewModel: ObservableObject {
         let statusMsg = L10n.t("正在切换会话模式…")
         switch target {
         case .device(let device, let pin, let permissions, _):
+            let devicePerms: Permissions? = (permissions == nil || kind == .desktop) ? nil : Permissions.forSessionKind(kind)
             await connectToDevice(
                 device,
                 pin: pin,
                 forceTurn: lastSessionForceTurn,
-                permissions: kind == .desktop ? nil : permissions,
+                permissions: devicePerms,
                 sessionKind: kind,
                 initialCwd: effectiveCwd,
                 initialStatusDetail: statusMsg
             )
-        case .guest(let code, let pin, let permissions, _):
+        case .guest(let code, let pin, _, _):
             await connectGuestCode(
                 code,
                 pin: pin,
                 requireUnattended: !(pin ?? "").isEmpty,
                 forceTurn: lastSessionForceTurn,
-                permissions: permissions,
+                permissions: Permissions.forSessionKind(kind),
                 sessionKind: kind,
                 initialCwd: effectiveCwd,
                 reuseExistingGuestSession: true,
@@ -1949,7 +1952,12 @@ final class AppViewModel: ObservableObject {
         return nil
     }
 
-    func disconnectSession(clearGuest: Bool = true, resumeSync: Bool = true, resetAutoRetry: Bool = true) {
+    func disconnectSession(
+        clearGuest: Bool = true,
+        resumeSync: Bool = true,
+        resetAutoRetry: Bool = true,
+        preserveAgentCache: Bool = false
+    ) {
         if resetAutoRetry {
             p2pAutoRetryCount = 0
             autoRetryTask?.cancel()
@@ -1968,6 +1976,9 @@ final class AppViewModel: ObservableObject {
         sessionTerminalStore.publish(nil)
         sessionAgentStore.bind(nil)
         sessionFileManagerStore.bind(nil)
+        if !preserveAgentCache {
+            AgentAttachmentPreviewStore.shared.clear()
+        }
         if clearGuest {
             Task { await api.clearGuest() }
         }
@@ -1988,11 +1999,17 @@ final class AppViewModel: ObservableObject {
 
     private func attachSession(_ engine: WebRTCSessionEngine, isGuest: Bool, resetAutoRetry: Bool = true) {
         stopAccountSyncLoop()
+        let isSameTarget = activeSessionEngine?.targetDeviceId == engine.targetDeviceId
         let preservedResumeSnapshot: FileTransferReconnectSnapshot? =
-            (activeSessionEngine?.targetDeviceId == engine.targetDeviceId)
+            isSameTarget
             ? activeSessionEngine?.captureFileTransferResumeSnapshot()
             : nil
-        disconnectSession(clearGuest: !isGuest, resumeSync: false, resetAutoRetry: resetAutoRetry)
+        disconnectSession(
+            clearGuest: !isGuest,
+            resumeSync: false,
+            resetAutoRetry: resetAutoRetry,
+            preserveAgentCache: isSameTarget && !resetAutoRetry
+        )
         if let preservedResumeSnapshot {
             engine.restoreFileTransferResumeSnapshot(preservedResumeSnapshot)
         }

@@ -131,95 +131,115 @@ func renderAgentModelPickerPanel(
 		})
 
 		ui.Scroll(c).WidthPercent(100).MaxHeight(200).KeepScrollbars(true).ScrollbarStyle(styles.ScrollbarStyle(tok, false)).Children(func() {
-			ui.Column(c).WidthPercent(100).Gap(3).Children(func() {
-				if lowerQuery == "" || strings.Contains(strings.ToLower(act.Translate("Agent Default")), lowerQuery) || strings.Contains("default", lowerQuery) {
-					defSub := act.Translate("Follow remote Agent default configuration")
-					if strings.TrimSpace(opt.DefaultModel) != "" {
-						defSub = fmt.Sprintf("%s · %s", act.Translate("Agent Default"), opt.DefaultModel)
-					}
-					ui.Box(c).Key("agent-model-opt-default").WidthPercent(100).Children(func() {
-						kit.ListRow(c, tok, act.Translate("Agent Default"), ag.SelectedModel == "", func() {
-							aAct.SelectModel("")
-						}, func() {
-							ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-								ui.Text(c, act.Translate("Agent Default")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary)
-								ui.Text(c, defSub).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
-							})
-							if ag.SelectedModel == "" {
-								ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(tok.ColorFocusRingSolid)
-							}
-						})
-					})
-				}
+			renderAgentModelPickerList(c, tok, ag, opt, query, lowerQuery, act.Translate, aAct)
+		})
+	})
+}
 
-				selectedInCatalog := ag.SelectedModel == ""
-				matchCount := 0
-				models := uibridge.EffectiveAgentModels(opt)
-				for _, item := range models {
-					m := item
-					if strings.EqualFold(m.ID, ag.SelectedModel) {
-						selectedInCatalog = true
-					}
-					if lowerQuery != "" &&
-						!strings.Contains(strings.ToLower(m.ID), lowerQuery) &&
-						!strings.Contains(strings.ToLower(m.Label), lowerQuery) &&
-						!strings.Contains(strings.ToLower(m.Description), lowerQuery) {
-						continue
-					}
-					matchCount++
-					active := strings.EqualFold(ag.SelectedModel, m.ID)
-					title := strings.TrimSpace(m.Label)
-					if title == "" {
-						title = m.ID
-					}
-					ui.Box(c).Key("agent-model-opt-" + m.ID).WidthPercent(100).Children(func() {
-						kit.ListRow(c, tok, title, active, func() {
-							aAct.SelectModel(m.ID)
-						}, func() {
-							ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-								ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, title).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine().TruncateMiddle()
-									if !strings.EqualFold(title, m.ID) {
-										ui.Text(c, m.ID).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
-									}
-								})
-								if strings.TrimSpace(m.Description) != "" {
-									ui.Text(c, m.Description).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
-								}
-							})
-							if strings.EqualFold(m.ID, opt.DefaultModel) {
-								kit.StatusPill(c, tok, act.Translate("Default"), styles.ToneNeutral, false)
-							}
-							if active {
-								ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(tok.ColorFocusRingSolid)
-							}
-						})
+func renderAgentModelPickerList(
+	c *ui.Context,
+	tok styles.Tokens,
+	ag uibridge.AgentSessionState,
+	opt uibridge.AgentOption,
+	query, lowerQuery string,
+	tr func(string) string,
+	aAct uibridge.AgentSessionActions,
+) {
+	ui.Column(c).WidthPercent(100).Gap(3).Children(func() {
+		if lowerQuery == "" || strings.Contains(strings.ToLower(tr("Agent Default")), lowerQuery) || strings.Contains("default", lowerQuery) {
+			defSub := tr("Follow remote Agent default configuration")
+			if strings.TrimSpace(opt.DefaultModel) != "" {
+				defSub = fmt.Sprintf("%s · %s", tr("Agent Default"), opt.DefaultModel)
+			}
+			ui.Box(c).Key("agent-model-opt-default").WidthPercent(100).Children(func() {
+				kit.ListRow(c, tok, tr("Agent Default"), ag.SelectedModel == "", func() {
+					aAct.SelectModel("")
+				}, func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+						ui.Text(c, tr("Agent Default")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary)
+						ui.Text(c, defSub).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
 					})
-				}
+					if ag.SelectedModel == "" {
+						ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(tok.ColorFocusRingSolid)
+					}
+				})
+			})
+		}
 
-				if !selectedInCatalog && strings.TrimSpace(ag.SelectedModel) != "" &&
-					(lowerQuery == "" || strings.Contains(strings.ToLower(ag.SelectedModel), lowerQuery)) {
-					cur := ag.SelectedModel
-					matchCount++
-					ui.Box(c).Key("agent-model-opt-custom").WidthPercent(100).Children(func() {
-						kit.ListRow(c, tok, cur, true, func() {
-							aAct.SelectModel(cur)
-						}, func() {
-							ui.Text(c, cur).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
-							kit.StatusPill(c, tok, act.Translate("Custom model"), styles.ToneAccent, false)
-							ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(tok.ColorFocusRingSolid)
-						})
-					})
-				}
+		selectedInCatalog := ag.SelectedModel == ""
+		matchCount := 0
+		models := uibridge.EffectiveAgentModels(opt)
+		for _, item := range models {
+			m := item
+			if strings.EqualFold(m.ID, ag.SelectedModel) {
+				selectedInCatalog = true
+			}
+			if lowerQuery != "" &&
+				!strings.Contains(strings.ToLower(m.ID), lowerQuery) &&
+				!strings.Contains(strings.ToLower(m.Label), lowerQuery) &&
+				!strings.Contains(strings.ToLower(m.Description), lowerQuery) {
+				continue
+			}
+			matchCount++
+			renderAgentModelCatalogItem(c, tok, m, opt.DefaultModel, ag.SelectedModel, tr, aAct)
+		}
 
-				if len(models) == 0 && query == "" {
-					ui.Text(c, act.Translate("No host model list discovered; enter any model ID above to override.")).
-						FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
-				} else if matchCount == 0 && query != "" {
-					ui.Text(c, act.Translate("No matching models — click Use to apply this custom model ID.")).
-						FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
+		if !selectedInCatalog && strings.TrimSpace(ag.SelectedModel) != "" &&
+			(lowerQuery == "" || strings.Contains(strings.ToLower(ag.SelectedModel), lowerQuery)) {
+			cur := ag.SelectedModel
+			matchCount++
+			ui.Box(c).Key("agent-model-opt-custom").WidthPercent(100).Children(func() {
+				kit.ListRow(c, tok, cur, true, func() {
+					aAct.SelectModel(cur)
+				}, func() {
+					ui.Text(c, cur).Font(styles.FontMono).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
+					kit.StatusPill(c, tok, tr("Custom model"), styles.ToneAccent, false)
+					ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(tok.ColorFocusRingSolid)
+				})
+			})
+		}
+
+		if len(models) == 0 && query == "" {
+			ui.Text(c, tr("No host model list discovered; enter any model ID above to override.")).
+				FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
+		} else if matchCount == 0 && query != "" {
+			ui.Text(c, tr("No matching models — click Use to apply this custom model ID.")).
+				FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
+		}
+	})
+}
+
+func renderAgentModelCatalogItem(
+	c *ui.Context,
+	tok styles.Tokens,
+	m uibridge.AgentModelOption,
+	defaultModel, selectedModel string,
+	tr func(string) string,
+	aAct uibridge.AgentSessionActions,
+) {
+	active := strings.EqualFold(selectedModel, m.ID)
+	title := nonEmptyString(strings.TrimSpace(m.Label), m.ID)
+	ui.Box(c).Key("agent-model-opt-" + m.ID).WidthPercent(100).Children(func() {
+		kit.ListRow(c, tok, title, active, func() {
+			aAct.SelectModel(m.ID)
+		}, func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, title).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine().TruncateMiddle()
+					if !strings.EqualFold(title, m.ID) {
+						ui.Text(c, m.ID).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
+					}
+				})
+				if strings.TrimSpace(m.Description) != "" {
+					ui.Text(c, m.Description).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
 				}
 			})
+			if strings.EqualFold(m.ID, defaultModel) {
+				kit.StatusPill(c, tok, tr("Default"), styles.ToneNeutral, false)
+			}
+			if active {
+				ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(tok.ColorFocusRingSolid)
+			}
 		})
 	})
 }

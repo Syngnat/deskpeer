@@ -13,7 +13,7 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 	if a.gate == nil {
 		a.gate = unattended.NewGate()
 	}
-	external := strings.HasPrefix(env.DeviceID, "guest-")
+	external := strings.HasPrefix(env.DeviceID, "guest-") || payload.ExternalGrant
 	if err := a.gate.BeginAttemptFor(external); err != nil {
 		a.sendReject(env, "Too many attempts. Try again later.")
 		return err

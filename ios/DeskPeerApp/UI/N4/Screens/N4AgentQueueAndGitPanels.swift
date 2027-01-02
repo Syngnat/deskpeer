@@ -15,14 +15,38 @@ struct N4AgentQueueAndSteerStrip: View {
     let promptText: String
     let onEnqueue: () -> Void
     let onSteer: () -> Void
+    var onSendNow: () -> Void = {}
     let onRemoveQueued: (Int) -> Void
     let onClearQueue: () -> Void
 
     var body: some View {
         let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
         let showRunningActions = agentState.isRunning && !trimmed.isEmpty
-        if !agentState.pendingSteerPrompt.isEmpty || !agentState.queuedPrompts.isEmpty || showRunningActions {
+        let showExternalRunning = agentState.externalInProgress && !agentState.isRunning
+        if showExternalRunning || !agentState.pendingSteerPrompt.isEmpty || !agentState.queuedPrompts.isEmpty || showRunningActions {
             VStack(alignment: .leading, spacing: 5) {
+                if showExternalRunning {
+                    HStack(spacing: 6) {
+                        ProgressView().tint(n4.stageWarning).controlSize(.mini)
+                        Text(L10n.t("外部 CLI 正在运行，发送将自动加入待发队列。"))
+                            .font(.system(size: N4TokensGen.textXs))
+                            .foregroundStyle(n4.stageWarning)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        if !trimmed.isEmpty || !agentState.queuedPrompts.isEmpty {
+                            Button(action: onSendNow) {
+                                Text(L10n.t("立即发送"))
+                                    .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                                    .foregroundStyle(n4.stageWarning)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(n4.stageWarning.opacity(0.16), in: Capsule())
+                                    .overlay(Capsule().strokeBorder(n4.stageWarning.opacity(0.55), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
                 if !agentState.pendingSteerPrompt.isEmpty {
                     Text(L10n.t("正在打断并转向下一轮…") + " " + agentState.pendingSteerPrompt)
                         .font(.system(size: N4TokensGen.textXs))

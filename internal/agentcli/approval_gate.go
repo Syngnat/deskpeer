@@ -64,25 +64,20 @@ func EvaluateRunApproval(approvalPolicy, mode, prompt string) (*protocol.AgentAp
 	policy := protocol.NormalizeAgentApprovalPolicy(approvalPolicy)
 	normMode := strings.ToLower(strings.TrimSpace(mode))
 	isReadOnly := normMode == "plan" || normMode == "read-only"
-	lowerPrompt := strings.ToLower(strings.TrimSpace(prompt))
 
 	if IsFullAccessAgentMode(normMode) && policy != protocol.AgentApprovalPolicyStrict {
 		return nil, false
 	}
 
-	for _, rule := range highRiskRules {
-		for _, m := range rule.markers {
-			if strings.Contains(lowerPrompt, m) {
-				return &protocol.AgentApprovalRequest{
-					ID:     protocol.NewID(),
-					Action: "agent_run",
-					Title:  rule.title,
-					Detail: truncateUTF8(strings.TrimSpace(prompt), 360),
-					Risk:   rule.risk,
-					Reason: rule.reason,
-				}, true
-			}
-		}
+	if rule, matched := matchPromptHighRiskRunCommand(prompt); matched {
+		return &protocol.AgentApprovalRequest{
+			ID:     protocol.NewID(),
+			Action: "agent_run",
+			Title:  rule.title,
+			Detail: truncateUTF8(strings.TrimSpace(prompt), 360),
+			Risk:   rule.risk,
+			Reason: rule.reason,
+		}, true
 	}
 
 	if policy == protocol.AgentApprovalPolicyStrict && !isReadOnly {
@@ -97,6 +92,22 @@ func EvaluateRunApproval(approvalPolicy, mode, prompt string) (*protocol.AgentAp
 	}
 
 	return nil, false
+}
+
+// EvaluateRunApprovalForAgent behaves like EvaluateRunApproval while avoiding
+// redundant pre-spawn prompts on natural-language multi-line chats when the
+// selected adapter enforces live mid-turn interactive CLI tool permission gates.
+func EvaluateRunApprovalForAgent(req StreamRunRequest, approvalPolicy string) (*protocol.AgentApprovalRequest, bool) {
+	policy := protocol.NormalizeAgentApprovalPolicy(approvalPolicy)
+	if shouldUseInteractiveStream(req) && req.OnApproval != nil && policy != protocol.AgentApprovalPolicyStrict {
+		trimmed := strings.TrimSpace(req.Prompt)
+		// Only gate pre-spawn if the entire single-line prompt is itself a direct
+		// high-risk command; otherwise defer to the adapter's exact mid-turn tool gate.
+		if strings.Contains(trimmed, "\n") || strings.Contains(trimmed, "?") {
+			return nil, false
+		}
+	}
+	return EvaluateRunApproval(approvalPolicy, req.Mode, req.Prompt)
 }
 
 // IsAutoApproveAgentMode reports whether mode auto-approves routine tool
@@ -309,16 +320,11 @@ func (b *ApprovalBroker) ResolveOption(approvalID, decision, optionID string) (p
 	id := strings.TrimSpace(approvalID)
 	dec := strings.ToLower(strings.TrimSpace(decision))
 	optID := strings.TrimSpace(optionID)
-	if !protocol.IsValidAgentApprovalDecision(dec) {
-		return protocol.AgentApprovalRequest{}, errors.New("invalid approval decision")
-	}
+
 	b.mu.Lock()
 	pa, ok := b.pending[id]
-	if ok {
-		delete(b.pending, id)
-	}
-	b.mu.Unlock()
 	if !ok {
+		b.mu.Unlock()
 		return protocol.AgentApprovalRequest{}, ErrApprovalNotFound
 	}
 	if optID != "" && len(pa.req.Options) > 0 {
@@ -329,6 +335,13 @@ func (b *ApprovalBroker) ResolveOption(approvalID, decision, optionID string) (p
 			}
 		}
 	}
+	if !protocol.IsValidAgentApprovalDecision(dec) {
+		b.mu.Unlock()
+		return protocol.AgentApprovalRequest{}, errors.New("invalid approval decision")
+	}
+	delete(b.pending, id)
+	b.mu.Unlock()
+
 	req := pa.req
 	req.Decision = dec
 	req.OptionID = optID

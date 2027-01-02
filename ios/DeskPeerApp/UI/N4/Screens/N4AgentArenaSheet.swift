@@ -82,7 +82,7 @@ struct N4AgentArenaSheet: View {
                     }
                     .padding(10)
                     .background(checked ? n4.grooveStart : n4.raisedStart, in: shape)
-                    .overlay(shape.stroke(checked ? n4.focusRing : n4.divider, lineWidth: 1))
+                    .overlay(shape.strokeBorder(checked ? n4.focusRing : n4.divider, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
             }
@@ -189,6 +189,6 @@ struct N4AgentArenaSheet: View {
         }
         .padding(10)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(n4.divider, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.divider, lineWidth: 1))
     }
 }

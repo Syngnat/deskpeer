@@ -96,12 +96,7 @@ func LoadHistory(path string) ([]protocol.AgentHistoryItem, error) {
 }
 
 func loadHistoryLocked(path string) ([]protocol.AgentHistoryItem, error) {
-	var data []byte
-	err := withConsoleUserImpersonation(func() error {
-		var rErr error
-		data, rErr = os.ReadFile(path)
-		return rErr
-	})
+	data, err := readSafeRegularFileBounded(path, 4<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

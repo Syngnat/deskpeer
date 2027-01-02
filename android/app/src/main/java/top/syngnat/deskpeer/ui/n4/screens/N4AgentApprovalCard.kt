@@ -27,6 +27,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
@@ -44,6 +45,50 @@ internal fun N4AgentApprovalCard(
 ) {
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(N4TokensGen.RadiusMd)
+    if (approval.decision.isNotBlank()) {
+        val isDeny = approval.decision.equals(Wire.AGENT_APPROVAL_DENY, ignoreCase = true)
+        val badgeColor = if (isDeny) n4.stageDanger else n4.success
+        val decisionText = when (approval.decision.trim().lowercase()) {
+            Wire.AGENT_APPROVAL_ALLOW_ONCE -> stringResource(R.string.agent_approval_resolved_allow_once)
+            Wire.AGENT_APPROVAL_ALLOW_SESSION -> stringResource(R.string.agent_approval_resolved_allow_session)
+            Wire.AGENT_APPROVAL_ALLOW_ALWAYS -> stringResource(R.string.agent_approval_resolved_allow_always)
+            Wire.AGENT_APPROVAL_DENY -> stringResource(R.string.agent_approval_resolved_deny)
+            else -> approval.decision
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(n4.stageRaised, shape)
+                .border(1.dp, n4.stageBorder, shape)
+                .padding(horizontal = N4TokensGen.SpaceS2, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = if (isDeny) Icons.Outlined.Close else Icons.Outlined.Check,
+                contentDescription = null,
+                tint = badgeColor,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = approval.title.ifBlank { approval.action },
+                color = n4.stageText,
+                fontSize = N4TokensGen.TextXs,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            DesignStatusPill(
+                text = decisionText,
+                foregroundColor = badgeColor,
+                backgroundColor = badgeColor.copy(alpha = 0.14f),
+                dot = false,
+            )
+        }
+        return
+    }
     val riskColor = when (approval.risk.trim().lowercase()) {
         Wire.AGENT_RISK_HIGH -> n4.stageDanger
         Wire.AGENT_RISK_LOW -> n4.success

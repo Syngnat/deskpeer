@@ -95,101 +95,8 @@ func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 			})
 		})
 
-		if len(ag.Agents) > 0 {
-			kit.VerticalDivider(c, tok, 22)
-			var selectable []uibridge.AgentOption
-			var unavailable []uibridge.AgentOption
-			for _, opt := range ag.Agents {
-				if opt.Selectable() {
-					selectable = append(selectable, opt)
-				} else {
-					unavailable = append(unavailable, opt)
-				}
-			}
-			ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).MaxWidth(280).Height(32).Scrollbars(false).Children(func() {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Height(32).Children(func() {
-					for _, opt := range selectable {
-						item := opt
-						selected := item.ID == ag.SelectedAgentID
-						btnKey := "agent-select-" + item.ID
-						if selected {
-							kit.PrimaryButton(c, tok, item.Name, kit.ButtonOpts{
-								Key:          btnKey,
-								Height:       28,
-								Radius:       styles.RadiusPill,
-								ReduceMotion: reduceMotion,
-							}, func() { aAct.SelectAgent(item.ID) })
-						} else {
-							kit.KeycapButton(c, tok, item.Name, kit.ButtonOpts{
-								Key:          btnKey,
-								Height:       28,
-								Radius:       styles.RadiusPill,
-								ReduceMotion: reduceMotion,
-							}, func() { aAct.SelectAgent(item.ID) })
-						}
-					}
-					if len(unavailable) > 0 && len(selectable) > 0 {
-						summary := formatUnavailableAgentsSummary(ag.Agents, act.Translate)
-						kit.StatusPill(c, tok, fmt.Sprintf(act.Translate("Other %d unavailable"), len(unavailable)), styles.ToneNeutral, false).Tooltip(summary)
-					} else if len(selectable) == 0 {
-						for _, opt := range unavailable {
-							item := opt
-							kit.KeycapButton(c, tok, formatAgentOptionLabel(item, act.Translate), kit.ButtonOpts{
-								Key:          "agent-select-" + item.ID,
-								Tooltip:      agentOptionTooltip(item, act.Translate),
-								Height:       28,
-								Radius:       styles.RadiusPill,
-								Disabled:     true,
-								ReduceMotion: reduceMotion,
-							}, nil)
-						}
-					}
-				})
-			})
-		}
-
-		if ag.ViewMode == 1 {
-			cwdLabel := uibridge.ShortPathLabel(ag.CurrentCwd)
-			if cwdLabel == "" {
-				cwdLabel = act.Translate("Select workspace")
-			}
-			kit.KeycapButton(c, tok, cwdLabel, kit.ButtonOpts{
-				Icon:         icons.Folder,
-				TrailingIcon: icons.ChevronDown,
-				Height:       30,
-				ReduceMotion: reduceMotion,
-			}, aAct.ToggleDirPicker)
-		}
-
-		kit.IconKeycap(c, tok, icons.Refresh, act.Translate("Refresh catalog"), 30, false, false, reduceMotion, aAct.RefreshCatalog).
-			Tooltip(act.Translate("Refresh catalog"))
-
-		up := ag.Cockpit.Upgrade
-		uAct := aAct.Cockpit.Upgrade
-		if up.CanManageAgents {
-			kit.IconKeycap(c, tok, icons.Sliders, act.Translate("Manage Host AI Agents"), 30, false, up.ManageOpen, reduceMotion, uAct.OpenManager).
-				Tooltip(act.Translate("Manage Host AI Agents"))
-		}
-		if ag.ViewMode == 0 {
-			kit.IconKeycap(c, tok, icons.Grid, act.Translate("Multi-Agent Arena"), 30, false, up.ArenaOpen, reduceMotion, uAct.OpenArena).
-				Tooltip(act.Translate("Multi-Agent Arena"))
-			kit.IconKeycap(c, tok, icons.FileCode, act.Translate("Workspace Context"), 30, false, up.ContextOpen, reduceMotion, uAct.OpenContext).
-				Tooltip(act.Translate("Workspace Context"))
-			kit.IconKeycap(c, tok, icons.Download, act.Translate("Export Markdown"), 30, false, false, reduceMotion, uAct.ExportMarkdown).
-				Tooltip(act.Translate("Export Markdown"))
-		}
-
-		if ag.ViewMode == 1 {
-			histTip := act.Translate("History")
-			histCount := uibridge.FilterAgentHistory(ag.RecentSessions, ag.SelectedAgentID, ag.CurrentCwd, true, "", "").AllCount
-			if histCount > 0 {
-				histTip = fmt.Sprintf("%s (%d)", histTip, histCount)
-			}
-			kit.IconKeycap(c, tok, icons.Clock, act.Translate("History"), 30, false, ag.HistoryOpen, reduceMotion, aAct.ToggleHistory).
-				Tooltip(histTip)
-			kit.IconKeycap(c, tok, icons.Plus, act.Translate("New Chat"), 30, false, false, reduceMotion, aAct.NewChat).
-				Tooltip(act.Translate("New Chat"))
-		}
+		renderAgentTopBarAgentPills(c, tok, ag, aAct, act.Translate, reduceMotion)
+		renderAgentTopBarActions(c, tok, ag, aAct, act.Translate, reduceMotion)
 
 		ui.Box(c).Grow(1).MinWidth(0).HeightPercent(100).DragWindow()
 
@@ -223,5 +130,115 @@ func renderAgentTopBar(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 	})
 	if ag.ViewMode == 0 {
 		ui.Box(c).WidthPercent(100).Height(1).Background(tok.ColorDivider).Shrink(0)
+	}
+}
+
+func renderAgentTopBarAgentPills(
+	c *ui.Context,
+	tok styles.Tokens,
+	ag uibridge.AgentSessionState,
+	aAct uibridge.AgentSessionActions,
+	tr func(string) string,
+	reduceMotion bool,
+) {
+	if len(ag.Agents) == 0 {
+		return
+	}
+	kit.VerticalDivider(c, tok, 22)
+	var selectable []uibridge.AgentOption
+	var unavailable []uibridge.AgentOption
+	for _, opt := range ag.Agents {
+		if opt.Selectable() {
+			selectable = append(selectable, opt)
+		} else {
+			unavailable = append(unavailable, opt)
+		}
+	}
+	ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).MaxWidth(280).Height(32).Scrollbars(false).Children(func() {
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Height(32).Children(func() {
+			for _, opt := range selectable {
+				item := opt
+				selected := item.ID == ag.SelectedAgentID
+				btnOpts := kit.ButtonOpts{
+					Key:          "agent-select-" + item.ID,
+					Height:       28,
+					Radius:       styles.RadiusPill,
+					ReduceMotion: reduceMotion,
+				}
+				if selected {
+					kit.PrimaryButton(c, tok, item.Name, btnOpts, func() { aAct.SelectAgent(item.ID) })
+				} else {
+					kit.KeycapButton(c, tok, item.Name, btnOpts, func() { aAct.SelectAgent(item.ID) })
+				}
+			}
+			if len(unavailable) > 0 && len(selectable) > 0 {
+				summary := formatUnavailableAgentsSummary(ag.Agents, tr)
+				kit.StatusPill(c, tok, fmt.Sprintf(tr("Other %d unavailable"), len(unavailable)), styles.ToneNeutral, false).Tooltip(summary)
+			} else if len(selectable) == 0 {
+				for _, opt := range unavailable {
+					item := opt
+					kit.KeycapButton(c, tok, formatAgentOptionLabel(item, tr), kit.ButtonOpts{
+						Key:          "agent-select-" + item.ID,
+						Tooltip:      agentOptionTooltip(item, tr),
+						Height:       28,
+						Radius:       styles.RadiusPill,
+						Disabled:     true,
+						ReduceMotion: reduceMotion,
+					}, nil)
+				}
+			}
+		})
+	})
+}
+
+func renderAgentTopBarActions(
+	c *ui.Context,
+	tok styles.Tokens,
+	ag uibridge.AgentSessionState,
+	aAct uibridge.AgentSessionActions,
+	tr func(string) string,
+	reduceMotion bool,
+) {
+	if ag.ViewMode == 1 {
+		cwdLabel := uibridge.ShortPathLabel(ag.CurrentCwd)
+		if cwdLabel == "" {
+			cwdLabel = tr("Select workspace")
+		}
+		kit.KeycapButton(c, tok, cwdLabel, kit.ButtonOpts{
+			Icon:         icons.Folder,
+			TrailingIcon: icons.ChevronDown,
+			Height:       30,
+			ReduceMotion: reduceMotion,
+		}, aAct.ToggleDirPicker)
+	}
+
+	kit.IconKeycap(c, tok, icons.Refresh, tr("Refresh catalog"), 30, false, false, reduceMotion, aAct.RefreshCatalog).
+		Tooltip(tr("Refresh catalog"))
+
+	up := ag.Cockpit.Upgrade
+	uAct := aAct.Cockpit.Upgrade
+	if up.CanManageAgents {
+		kit.IconKeycap(c, tok, icons.Sliders, tr("Manage Host AI Agents"), 30, false, up.ManageOpen, reduceMotion, uAct.OpenManager).
+			Tooltip(tr("Manage Host AI Agents"))
+	}
+	if ag.ViewMode == 0 {
+		kit.IconKeycap(c, tok, icons.Grid, tr("Multi-Agent Arena"), 30, false, up.ArenaOpen, reduceMotion, uAct.OpenArena).
+			Tooltip(tr("Multi-Agent Arena"))
+		kit.IconKeycap(c, tok, icons.FileCode, tr("Workspace Context"), 30, false, up.ContextOpen, reduceMotion, uAct.OpenContext).
+			Tooltip(tr("Workspace Context"))
+		kit.IconKeycap(c, tok, icons.Download, tr("Export Markdown"), 30, false, false, reduceMotion, uAct.ExportMarkdown).
+			Tooltip(tr("Export Markdown"))
+	}
+
+	if ag.ViewMode == 1 {
+		histTip := tr("History")
+		histCount := uibridge.FilterAgentHistory(ag.RecentSessions, ag.SelectedAgentID, ag.CurrentCwd, true, "", "").AllCount
+		if histCount > 0 {
+			histTip = fmt.Sprintf("%s (%d)", histTip, histCount)
+		}
+		kit.IconKeycap(c, tok, icons.Clock, tr("History"), 30, false, ag.HistoryOpen, reduceMotion, aAct.ToggleHistory).
+			Tooltip(histTip)
+		kit.IconKeycap(c, tok, icons.Plus, tr("New Chat"), 30, false, false, reduceMotion, aAct.NewChat).
+			Tooltip(tr("New Chat"))
 	}
 }

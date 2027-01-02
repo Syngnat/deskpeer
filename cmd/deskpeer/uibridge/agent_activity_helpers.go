@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 // UnwrapAgentShellCommand strips common Windows/Unix shell wrappers
@@ -177,8 +178,15 @@ func LiveToolOutputPreview(raw string, maxLines, maxRunes int) string {
 }
 
 func tailTextPreview(raw string, maxLines, maxRunes int) string {
-	norm := strings.ReplaceAll(strings.TrimSpace(raw), "\r\n", "\n")
-	if norm == "" {
+	end := len(raw)
+	for end > 0 {
+		r, sz := utf8.DecodeLastRuneInString(raw[:end])
+		if r != ' ' && r != '\t' && r != '\r' && r != '\n' {
+			break
+		}
+		end -= sz
+	}
+	if end == 0 {
 		return ""
 	}
 	if maxLines <= 0 {
@@ -187,22 +195,48 @@ func tailTextPreview(raw string, maxLines, maxRunes int) string {
 	if maxRunes <= 0 {
 		maxRunes = 400
 	}
-	lines := strings.Split(norm, "\n")
+
+	lineStart := 0
+	linesSeen := 1
 	truncated := false
-	if len(lines) > maxLines {
-		lines = lines[len(lines)-maxLines:]
-		truncated = true
+	for i := end - 1; i >= 0; i-- {
+		if raw[i] == '\n' {
+			if linesSeen >= maxLines {
+				lineStart = i + 1
+				if strings.TrimSpace(raw[:i]) != "" {
+					truncated = true
+				}
+				break
+			}
+			linesSeen++
+		}
 	}
-	joined := strings.TrimSpace(strings.Join(lines, "\n"))
-	runes := []rune(joined)
-	if len(runes) > maxRunes {
-		joined = strings.TrimSpace(string(runes[len(runes)-maxRunes:]))
-		truncated = true
+
+	runeStart := end
+	runesSeen := 0
+	for runeStart > lineStart && runesSeen < maxRunes {
+		r, sz := utf8.DecodeLastRuneInString(raw[:runeStart])
+		runeStart -= sz
+		if r != '\r' {
+			runesSeen++
+		}
 	}
-	if truncated && !strings.HasPrefix(joined, "…") {
-		return "… " + joined
+	if runeStart > lineStart {
+		if strings.TrimSpace(raw[:runeStart]) != "" {
+			truncated = true
+		}
+		lineStart = runeStart
 	}
-	return joined
+
+	tail := strings.TrimSpace(strings.ReplaceAll(raw[lineStart:end], "\r\n", "\n"))
+	tail = strings.ReplaceAll(tail, "\r", "\n")
+	if tail == "" {
+		return ""
+	}
+	if truncated && !strings.HasPrefix(tail, "…") {
+		return "… " + tail
+	}
+	return tail
 }
 
 // FormatAgentElapsed formats a positive millisecond duration as a compact timer
@@ -317,4 +351,18 @@ func FormatAgentTerminalStatus(msg AgentChatMessageState, tr func(string) string
 		return tr("Failed"), "danger"
 	}
 	return tr("Completed"), "success"
+}
+
+// ShouldShowChatStatusBanner reports whether StatusBanner should render above
+// the Chat Stream viewport. Transient history-resume banners are suppressed in
+// Chat Stream to avoid vertical layout jumps on session switches (L-028).
+func ShouldShowChatStatusBanner(ag AgentSessionState) bool {
+	s := strings.TrimSpace(ag.StatusBanner)
+	if s == "" || ag.ErrorText != "" || ag.DirPickerOpen || ag.HistoryOpen {
+		return false
+	}
+	if !ag.Running && (strings.HasPrefix(s, "Resuming session:") || strings.HasPrefix(s, "正在恢复会话：")) {
+		return false
+	}
+	return true
 }

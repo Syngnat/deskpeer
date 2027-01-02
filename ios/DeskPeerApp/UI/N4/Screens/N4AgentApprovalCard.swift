@@ -65,7 +65,7 @@ struct N4AgentApprovalCard: View {
             .padding(.horizontal, N4TokensGen.spaceS2)
             .padding(.vertical, 6)
             .background(n4.stageRaised, in: shape)
-            .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+            .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
         } else {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -129,7 +129,7 @@ struct N4AgentApprovalCard: View {
         }
         .padding(N4TokensGen.spaceS2)
         .background(n4.stageRaised, in: shape)
-        .overlay(shape.stroke(riskColor.opacity(0.45), lineWidth: 1))
+        .overlay(shape.strokeBorder(riskColor.opacity(0.45), lineWidth: 1))
         }
     }
 
@@ -156,7 +156,7 @@ struct N4AgentApprovalCard: View {
                     .foregroundStyle(accent)
                     .frame(width: 20, height: 20)
                     .background(n4.stageRaised, in: Circle())
-                    .overlay(Circle().stroke(n4.stageBorder, lineWidth: 1))
+                    .overlay(Circle().strokeBorder(n4.stageBorder, lineWidth: 1))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(option.label.isEmpty ? fallbackOptionLabel(option.decision, fallback: option.id) : option.label)
@@ -180,7 +180,7 @@ struct N4AgentApprovalCard: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 7)
             .background(bg, in: shape)
-            .overlay(shape.stroke(border, lineWidth: 1))
+            .overlay(shape.strokeBorder(border, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
@@ -264,7 +264,7 @@ struct N4AgentApprovalPolicyMenu: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(n4.stageRaised, in: Capsule())
-            .overlay(Capsule().stroke(n4.stageBorder, lineWidth: 1))
+            .overlay(Capsule().strokeBorder(n4.stageBorder, lineWidth: 1))
         }
     }
 }

@@ -921,6 +921,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun enqueueAgentPrompt(prompt: String): Boolean =
         sessionEngine?.enqueueAgentPrompt(prompt) ?: false
 
+    fun sendAgentPromptNow(prompt: String): Boolean =
+        sessionEngine?.sendAgentPromptNow(prompt) ?: false
+
     fun removeQueuedAgentPrompt(index: Int) {
         sessionEngine?.removeQueuedAgentPrompt(index)
     }
@@ -2290,7 +2293,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         accountSyncJob = null
         runCatching { accountSyncSocket?.close() }
         accountSyncSocket = null
-        sessionEngine?.close()
+        sessionEngine?.close(preserveAgentCache = initialAgentSnapshot != null)
         if (resetRetry) {
             p2pAutoRetryCount = 0
         }

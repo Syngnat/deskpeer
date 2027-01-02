@@ -39,6 +39,7 @@ import top.syngnat.deskpeer.core.model.AgentQuestionAnswerItem
 import top.syngnat.deskpeer.core.model.AgentQuestionChoice
 import top.syngnat.deskpeer.core.model.AgentQuestionItem
 import top.syngnat.deskpeer.core.model.AgentQuestionRequest
+import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
@@ -51,6 +52,53 @@ internal fun N4AgentQuestionCard(
 ) {
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(N4TokensGen.RadiusMd)
+    if (question.status.isNotBlank()) {
+        val isSkipped = question.status.equals(Wire.AGENT_QUESTION_STATUS_CANCELLED, ignoreCase = true)
+        val badgeText = stringResource(
+            if (isSkipped) R.string.agent_question_resolved_skipped else R.string.agent_question_resolved_answered,
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(n4.stageRaised, shape)
+                .border(1.dp, n4.stageBorder, shape)
+                .padding(horizontal = N4TokensGen.SpaceS2, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = question.title.ifBlank { stringResource(R.string.agent_question_title) },
+                    color = n4.stageText,
+                    fontSize = N4TokensGen.TextXs,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                DesignStatusPill(
+                    text = badgeText,
+                    foregroundColor = n4.stageMuted,
+                    backgroundColor = n4.stageBg,
+                    dot = false,
+                )
+            }
+            if (!isSkipped && question.answers.isNotEmpty()) {
+                val summary = question.answers.mapNotNull { ans ->
+                    val item = question.questions.firstOrNull { it.id == ans.questionId }
+                    val parts = ans.selected.map { sid -> item?.options?.firstOrNull { it.id == sid }?.label ?: sid } +
+                        listOfNotNull(ans.otherText.trim().takeIf { it.isNotEmpty() })
+                    parts.takeIf { it.isNotEmpty() }?.joinToString(", ")
+                }.joinToString(" · ")
+                if (summary.isNotEmpty()) {
+                    Text(text = summary, color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
+                }
+            }
+        }
+        return
+    }
     val selectedByItem = remember(question.id) { mutableStateMapOf<String, List<String>>() }
     val otherByItem = remember(question.id) { mutableStateMapOf<String, String>() }
 

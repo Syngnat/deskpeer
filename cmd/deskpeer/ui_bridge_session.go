@@ -520,7 +520,19 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.FullscreenHandleDragY = a.fullscreenHandleDragY
 
 	diagOpen := cs.diagnosticsOpen.Load()
-	if diagOpen || st.Terminal.IsShellSession || st.Agent.Active || st.Files.Standalone {
+	nonVideoSession := st.Agent.Active || st.Terminal.IsShellSession || st.Files.Standalone
+	if nonVideoSession {
+		tel, rttHist, _ := cs.telemetrySnapshot()
+		pathLbl := "P2P"
+		if cs.forceRelay || cs.videoRelayActive.Load() {
+			pathLbl = "TURN"
+		}
+		st.Diagnostics = uibridge.SessionDiagnosticsState{
+			RTTMs:      tel.RTTMs,
+			PathLabel:  pathLbl,
+			RTTHistory: rttHist,
+		}
+	} else if diagOpen {
 		tel, rttHist, bitrate := cs.telemetrySnapshot()
 		pathLbl := "P2P"
 		if cs.forceRelay || cs.videoRelayActive.Load() {
@@ -545,20 +557,20 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 		}
 		scalePct, drawW, drawH := cs.renderScaleSnapshot(c)
 		st.Diagnostics = uibridge.SessionDiagnosticsState{
-			Open:        diagOpen,
-			RTTMs:       tel.RTTMs,
-			FPS:         fpsVal,
-			PacketLoss:  lossPct,
-			BitrateMbps: bitrate,
+			Open:         diagOpen,
+			RTTMs:        tel.RTTMs,
+			FPS:          fpsVal,
+			PacketLoss:   lossPct,
+			BitrateMbps:  bitrate,
 			CodecLabel:   cs.activeVideoCodecLabel(),
 			Resolution:   resLbl,
 			RefreshLabel: cs.displayRefreshDrawerLabel(),
 			ScaleLabel:   formatRenderScaleLabel(scalePct, drawW, drawH),
 			ClarityHint:  cs.clarityDiagnosticHint(scalePct),
 			CursorHint:   cs.localCursorDiagnosticHint(),
-			PathLabel:   pathLbl,
-			DecodeMode:  cs.decoderModeDiagnostic(),
-			RTTHistory:  rttHist,
+			PathLabel:    pathLbl,
+			DecodeMode:   cs.decoderModeDiagnostic(),
+			RTTHistory:   rttHist,
 		}
 	}
 

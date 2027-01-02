@@ -2,6 +2,7 @@ package agentapp
 
 import (
 	"context"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -63,7 +64,18 @@ func waitAgentBackpressure(
 	return isOpen()
 }
 
-func (s *liveSession) waitAgentChannelBackpressureCtx(ctx context.Context, dc *webrtc.DataChannel) bool {
+func isTerminalAgentControlFrame(msg protocol.AgentMessage) bool {
+	switch msg.Type {
+	case protocol.AgentMsgError, protocol.AgentMsgPtyExit:
+		return true
+	case protocol.AgentMsgEvent:
+		return msg.Event != nil && (msg.Event.Kind == protocol.AgentEventTurnDone || msg.Event.Kind == protocol.AgentEventError)
+	default:
+		return false
+	}
+}
+
+func (s *liveSession) waitAgentChannelBackpressureWithTimeout(ctx context.Context, dc *webrtc.DataChannel, timeout time.Duration) bool {
 	if dc == nil {
 		return false
 	}
@@ -73,8 +85,12 @@ func (s *liveSession) waitAgentChannelBackpressureCtx(ctx context.Context, dc *w
 		dc.BufferedAmount,
 		s.done,
 		s.sessionContext().Done(),
-		agentBackpressureTimeout,
+		timeout,
 	)
+}
+
+func (s *liveSession) waitAgentChannelBackpressureCtx(ctx context.Context, dc *webrtc.DataChannel) bool {
+	return s.waitAgentChannelBackpressureWithTimeout(ctx, dc, agentBackpressureTimeout)
 }
 
 func (s *liveSession) waitAgentChannelBackpressure(dc *webrtc.DataChannel) bool {
@@ -98,11 +114,15 @@ func (s *liveSession) sendAgentMsgCtx(ctx context.Context, msg protocol.AgentMes
 	if ctx != nil && ctx.Err() != nil {
 		return false
 	}
+	bpTimeout := agentBackpressureTimeout
+	if isTerminalAgentControlFrame(msg) && agentControlBackpressureTimeout > bpTimeout {
+		bpTimeout = agentControlBackpressureTimeout
+	}
 	frames := splitAgentMessageToFit(msg, agentSafeFrameBytes)
 	s.agentSendMu.Lock()
 	defer s.agentSendMu.Unlock()
 	for _, wire := range frames {
-		if !s.waitAgentChannelBackpressureCtx(ctx, dc) {
+		if !s.waitAgentChannelBackpressureWithTimeout(ctx, dc, bpTimeout) {
 			return false
 		}
 		if err := dc.SendText(string(wire)); err != nil {
@@ -225,15 +245,25 @@ func splitAgentMessageToFit(msg protocol.AgentMessage, maxBytes int) [][]byte {
 				}
 			}
 			last.Tools = nil
+			origText := trimmed.Messages[0].Text
 			capBytes := maxBytes / 2
-			for capBytes >= 128 {
-				last.Text = truncateUTF8String(trimmed.Messages[0].Text, capBytes)
+			if len(origText) < capBytes {
+				capBytes = len(origText)
+			}
+			for capBytes >= 16 {
+				last.Text = truncateUTF8String(origText, capBytes)
 				trimmed.Messages = []protocol.AgentHistoryMessage{last}
 				trimmed.HasMore = true
 				if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
 					return [][]byte{wire}
 				}
 				capBytes /= 2
+			}
+			last.Text = ""
+			trimmed.Messages = []protocol.AgentHistoryMessage{last}
+			trimmed.HasMore = true
+			if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+				return [][]byte{wire}
 			}
 			trimmed.Messages = nil
 			trimmed.HasMore = true
@@ -256,6 +286,18 @@ func splitAgentMessageToFit(msg protocol.AgentMessage, maxBytes int) [][]byte {
 				catCopy.DiscoveredWorkspaces = catCopy.DiscoveredWorkspaces[:len(catCopy.DiscoveredWorkspaces)/2]
 				if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
 					return [][]byte{wire}
+				}
+			}
+			if len(catCopy.ActiveTasks) > 0 {
+				catCopy.ActiveTasks = compactTaskSummariesForFrame(catCopy.ActiveTasks)
+				if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+					return [][]byte{wire}
+				}
+				for len(catCopy.ActiveTasks) > 0 {
+					catCopy.ActiveTasks = catCopy.ActiveTasks[:len(catCopy.ActiveTasks)/2]
+					if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+						return [][]byte{wire}
+					}
 				}
 			}
 			for len(catCopy.AllowedRoots) > 0 {
@@ -290,6 +332,38 @@ func splitAgentMessageToFit(msg protocol.AgentMessage, maxBytes int) [][]byte {
 				}
 			}
 		}
+	case protocol.AgentMsgTaskListResult:
+		trimmed := msg
+		if len(trimmed.Tasks) > 0 {
+			trimmed.Tasks = compactTaskSummariesForFrame(trimmed.Tasks)
+			if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+				return [][]byte{wire}
+			}
+			for len(trimmed.Tasks) > 0 {
+				trimmed.Tasks = trimmed.Tasks[:len(trimmed.Tasks)/2]
+				if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+					return [][]byte{wire}
+				}
+			}
+		}
+	case protocol.AgentMsgGitStatusResult, protocol.AgentMsgGitActionResult:
+		if msg.GitStatus != nil {
+			if wire, ok := fitGitStatusMessageToFrame(msg, maxBytes); ok {
+				return [][]byte{wire}
+			}
+		}
+	case protocol.AgentMsgFilePreview:
+		if msg.FilePreview != nil {
+			if wire, ok := fitFilePreviewMessageToFrame(msg, maxBytes); ok {
+				return [][]byte{wire}
+			}
+		}
+	case protocol.AgentMsgGitDiffResult:
+		if msg.GitDiff != nil {
+			if wire, ok := fitGitDiffMessageToFrame(msg, maxBytes); ok {
+				return [][]byte{wire}
+			}
+		}
 	case protocol.AgentMsgError:
 		trimmed := msg
 		capBytes := maxBytes
@@ -320,4 +394,141 @@ func splitAgentMessageToFit(msg protocol.AgentMessage, maxBytes int) [][]byte {
 		return nil
 	}
 	return [][]byte{fallback}
+}
+
+func compactTaskSummariesForFrame(tasks []protocol.AgentTaskSummary) []protocol.AgentTaskSummary {
+	out := make([]protocol.AgentTaskSummary, len(tasks))
+	for i, t := range tasks {
+		cp := t
+		cp.Title = truncateUTF8String(cp.Title, 160)
+		cp.Error = truncateUTF8String(cp.Error, 256)
+		cp.PendingApproval = nil
+		cp.PendingQuestion = nil
+		out[i] = cp
+	}
+	return out
+}
+
+func fitGitStatusMessageToFrame(msg protocol.AgentMessage, maxBytes int) ([]byte, bool) {
+	if msg.GitStatus == nil {
+		return nil, false
+	}
+	stCopy := *msg.GitStatus
+	stCopy.Branches = append([]string(nil), stCopy.Branches...)
+	stCopy.StagedFiles = append([]string(nil), stCopy.StagedFiles...)
+	stCopy.ModifiedFiles = append([]string(nil), stCopy.ModifiedFiles...)
+	stCopy.UntrackedFiles = append([]string(nil), stCopy.UntrackedFiles...)
+	hadDirty := stCopy.Dirty || len(stCopy.StagedFiles) > 0 || len(stCopy.ModifiedFiles) > 0 || len(stCopy.UntrackedFiles) > 0
+	stCopy.Dirty = hadDirty
+
+	trimmed := msg
+	trimmed.GitStatus = &stCopy
+
+	shrinkSlice := func(sl *[]string) ([]byte, bool) {
+		for len(*sl) > 0 {
+			*sl = (*sl)[:len(*sl)/2]
+			if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+				return wire, true
+			}
+		}
+		return nil, false
+	}
+	if wire, ok := shrinkSlice(&stCopy.Branches); ok {
+		return wire, true
+	}
+	if wire, ok := shrinkSlice(&stCopy.UntrackedFiles); ok {
+		return wire, true
+	}
+	if wire, ok := shrinkSlice(&stCopy.ModifiedFiles); ok {
+		return wire, true
+	}
+	if wire, ok := shrinkSlice(&stCopy.StagedFiles); ok {
+		return wire, true
+	}
+	if msg.Type == protocol.AgentMsgGitActionResult {
+		trimmed.GitStatus = nil
+		if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+			return wire, true
+		}
+	}
+	return nil, false
+}
+
+func fitFilePreviewMessageToFrame(msg protocol.AgentMessage, maxBytes int) ([]byte, bool) {
+	if msg.FilePreview == nil {
+		return nil, false
+	}
+	fpCopy := *msg.FilePreview
+	trimmed := msg
+	trimmed.FilePreview = &fpCopy
+	orig := fpCopy.Content
+	capBytes := maxBytes * 3 / 4
+	if len(orig) < capBytes {
+		capBytes = len(orig)
+	}
+	for capBytes >= 64 {
+		cut := capBytes
+		for cut > 0 && !utf8.RuneStart(orig[cut]) {
+			cut--
+		}
+		if nl := strings.LastIndexByte(orig[:cut], '\n'); nl > cut/2 {
+			cut = nl
+		}
+		fpCopy.Content = orig[:cut]
+		fpCopy.Truncated = true
+		if fpCopy.StartLine > 0 {
+			lines := strings.Count(fpCopy.Content, "\n") + 1
+			if fpCopy.Content == "" {
+				lines = 0
+			}
+			fpCopy.EndLine = fpCopy.StartLine + lines - 1
+			if fpCopy.EndLine < fpCopy.StartLine {
+				fpCopy.EndLine = fpCopy.StartLine
+			}
+		}
+		if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+			return wire, true
+		}
+		capBytes /= 2
+	}
+	fpCopy.Content = ""
+	fpCopy.Truncated = true
+	if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+		return wire, true
+	}
+	return nil, false
+}
+
+func fitGitDiffMessageToFrame(msg protocol.AgentMessage, maxBytes int) ([]byte, bool) {
+	if msg.GitDiff == nil {
+		return nil, false
+	}
+	diffCopy := *msg.GitDiff
+	files := make([]protocol.AgentGitFileDiff, len(diffCopy.Files))
+	copy(files, diffCopy.Files)
+	diffCopy.Files = files
+	trimmed := msg
+	trimmed.GitDiff = &diffCopy
+
+	// Phase 1: progressively strip hunks from trailing files while preserving file list summaries.
+	for i := len(diffCopy.Files) - 1; i >= 0; i-- {
+		if len(diffCopy.Files[i].Hunks) == 0 {
+			continue
+		}
+		diffCopy.Files[i].Hunks = nil
+		diffCopy.Files[i].Truncated = true
+		diffCopy.Truncated = true
+		if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+			return wire, true
+		}
+	}
+	// Phase 2: halve file entries until frame fits.
+	for len(diffCopy.Files) > 0 {
+		diffCopy.Files = diffCopy.Files[:len(diffCopy.Files)/2]
+		diffCopy.Truncated = true
+		if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+			return wire, true
+		}
+	}
+	return nil, false
 }

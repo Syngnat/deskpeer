@@ -54,7 +54,7 @@ internal object GuestJoinValidator {
 internal fun isAgentAcceptCompatible(
     requestedAgent: Boolean,
     accept: SessionAcceptPayload,
-): Boolean = !requestedAgent || SessionKind.normalize(accept.sessionKind) == SessionKind.AGENT
+): Boolean = !requestedAgent || accept.isAgentKind
 
 internal fun isShellAcceptCompatible(
     requestedShell: Boolean,

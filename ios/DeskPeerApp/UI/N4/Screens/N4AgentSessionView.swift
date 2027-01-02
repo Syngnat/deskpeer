@@ -29,6 +29,7 @@ struct N4AgentSessionView: View {
     @State var autoFollowBottom: Bool = true
     @State private var pickedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter: Bool = false
+    @State private var lastCuedPromptKey: String = ""
 
     private var chrome: SessionChromeSnapshot {
         chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
@@ -38,11 +39,11 @@ struct N4AgentSessionView: View {
         agentStore.state
     }
 
-    private var hasWorkspace: Bool {
+    var hasWorkspace: Bool {
         !agentState.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var activeAgentTitle: String {
+    var activeAgentTitle: String {
         if let agent = agentState.selectedAgent, !agent.name.isEmpty {
             return agent.name
         }
@@ -57,12 +58,6 @@ struct N4AgentSessionView: View {
         guard !cwd.isEmpty else { return L10n.t("未选择工作目录") }
         let last = AgentPathHelper.lastComponent(of: cwd)
         return last.isEmpty ? cwd : last
-    }
-
-    private var scrollToken: String {
-        let last = agentState.messages.last
-        let toolWeight = last?.tools.reduce(0) { $0 + $1.output.count + ($1.status == .running ? 1 : 2) } ?? 0
-        return "\(agentState.messages.count):\(last?.text.count ?? 0):\(last?.thinking.count ?? 0):\(last?.tools.count ?? 0):\(toolWeight):\(last?.statusText.count ?? 0):\(last?.activePhase ?? ""):\(last?.isCancelled ?? false):\(last?.approval?.id ?? ""):\(last?.approval?.decision ?? ""):\(last?.question?.id ?? ""):\(last?.question?.status ?? ""):\(last?.error?.count ?? 0):\(last?.isStreaming ?? false)"
     }
 
     var body: some View {
@@ -171,6 +166,13 @@ struct N4AgentSessionView: View {
                             onCancel: { agentStore.cancelRun() },
                             onEnqueue: { if agentStore.enqueuePrompt(promptText) { promptText = "" } },
                             onSteer: { if agentStore.steerPrompt(promptText) { promptText = "" } },
+                            onSendNow: {
+                                let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if agentStore.sendPromptNow(trimmed) {
+                                    autoFollowBottom = true
+                                    if !trimmed.isEmpty { promptText = "" }
+                                }
+                            },
                             onRemoveQueued: { agentStore.removeQueuedPrompt(at: $0) },
                             onClearQueue: { agentStore.clearQueuedPrompts() },
                             onToggleWorktree: { agentStore.setUseWorktree($0) }
@@ -233,6 +235,12 @@ struct N4AgentSessionView: View {
         .onAppear { AppOrientationController.shared.resetToDefault() }
         .onDisappear { AppOrientationController.shared.resetToDefault() }
         .onChange(of: scenePhase) { newPhase in engine.setBackgrounded(newPhase != .active) }
+        .onChange(of: AgentLiveProgressHelper.latestPendingPromptCueKey(in: agentState)) { cueKey in
+            if let cueKey, !cueKey.isEmpty, cueKey != lastCuedPromptKey {
+                lastCuedPromptKey = cueKey
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            }
+        }
         .onChange(of: pickedPhotoItems) { items in
             guard !items.isEmpty else { return }
             pickedPhotoItems = []
@@ -256,129 +264,5 @@ struct N4AgentSessionView: View {
             agentStore.listDirs(cwd: dir)
         }
         agentStore.requestHistory()
-    }
-
-    private func resolvedBanner(warning: String?) -> (text: String, isError: Bool)? {
-        if let err = agentState.errorBanner, !err.isEmpty {
-            let duplicatedInChat = agentState.interactionMode == .chat && agentState.messages.last?.error == err
-            if agentState.interactionMode == .pty, let ptyErr = agentState.ptyError, !ptyErr.isEmpty {
-                // N4AgentPtyView already renders ptyError; avoid stacking duplicate error banners.
-            } else if duplicatedInChat {
-                // Assistant error card already shows this error; avoid duplicate top banner.
-            } else {
-                return (err, true)
-            }
-        }
-        if let warn = warning, !warn.isEmpty {
-            return (warn, false)
-        }
-        return nil
-    }
-
-    private var chatTimeline: some View {
-        ScrollViewReader { proxy in
-            ZStack(alignment: .bottomTrailing) {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
-                        if agentState.messages.isEmpty {
-                            N4AgentChatEmptyState(
-                                agentState: agentState,
-                                activeAgentTitle: activeAgentTitle,
-                                hasWorkspace: hasWorkspace,
-                                onRefreshCatalog: { agentStore.requestCatalog(refresh: true) },
-                                onOpenPicker: openWorkspacePicker
-                            )
-                        } else {
-                            if let snap = agentState.latestSnapshot {
-                                N4AgentSnapshotCard(snapshot: snap) {
-                                    agentStore.attachDownloadedSnapshot(snap)
-                                }
-                            }
-                            ForEach(agentState.messages) { msg in
-                                N4AgentMessageRow(
-                                    message: msg,
-                                    downloadedArtifacts: agentState.downloadedArtifacts,
-                                    canRetry: agentState.canSendPrompt,
-                                    onRetry: { _ = agentStore.retryMessage(msg.id) },
-                                    onOpenFile: { path, line in
-                                        previewFileTarget = AgentFileReference(path: path, line: line)
-                                    },
-                                    onApprovalDecision: { aid, dec, optId in
-                                        agentStore.sendApprovalDecision(approvalId: aid, decision: dec, taskId: agentState.activeTaskId, runId: msg.runId, optionId: optId)
-                                    },
-                                    onQuestionAnswer: { qid, ans, cancel in
-                                        agentStore.sendQuestionAnswer(questionId: qid, answers: ans, cancelled: cancel, taskId: agentState.activeTaskId, runId: msg.runId)
-                                    },
-                                    onRollbackCheckpoint: { cid in
-                                        agentStore.rollbackCheckpoint(cid)
-                                    },
-                                    onOpenDiff: { showDiffSheet = true },
-                                    onDownloadArtifact: { art in
-                                        agentStore.downloadArtifact(artifactId: art.id, path: art.relPath)
-                                    },
-                                    onEscalateHint: { hint in
-                                        let kind = SessionKind.normalize(hint.target)
-                                        let cwd = hint.cwd.isEmpty ? (agentState.selectedCwd.isEmpty ? nil : agentState.selectedCwd) : hint.cwd
-                                        onEscalate(kind, cwd)
-                                    }
-                                )
-                            }
-                        }
-                        Color.clear
-                            .frame(height: 1)
-                            .id("n4-agent-chat-bottom")
-                            .onAppear { autoFollowBottom = true }
-                    }
-                    .padding(.horizontal, N4TokensGen.spaceS3)
-                    .padding(.vertical, N4TokensGen.spaceS3)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 8).onChanged { val in
-                        if val.translation.height > 12 { autoFollowBottom = false }
-                    }
-                )
-                .onChange(of: scrollToken) { _ in
-                    guard autoFollowBottom else { return }
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        proxy.scrollTo("n4-agent-chat-bottom", anchor: .bottom)
-                    }
-                }
-
-                if !autoFollowBottom && !agentState.messages.isEmpty {
-                    Button {
-                        autoFollowBottom = true
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            proxy.scrollTo("n4-agent-chat-bottom", anchor: .bottom)
-                        }
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(n4.stageAccentText)
-                            .frame(width: 34, height: 34)
-                            .background(n4.stageAccent, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(N4TokensGen.spaceS3)
-                    .accessibilityLabel(L10n.t("滚动到底部"))
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(n4.stageBg)
-    }
-
-    private func submitPrompt() {
-        let trimmed = AgentSlashCommand.normalizeSlashInput(promptText)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if let cmd = AgentSlashCommand(rawValue: trimmed.lowercased()), !agentState.hasReadyAttachments {
-            handleSlashCommand(cmd)
-            return
-        }
-        guard (!trimmed.isEmpty || agentState.hasReadyAttachments), agentState.canSendPrompt else { return }
-        if agentStore.sendPrompt(trimmed) {
-            autoFollowBottom = true
-            promptText = ""
-        }
     }
 }

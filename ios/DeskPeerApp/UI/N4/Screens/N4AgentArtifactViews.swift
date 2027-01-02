@@ -35,7 +35,7 @@ struct N4AgentSnapshotCard: View {
                 .buttonStyle(.plain)
             }
 
-            if let uiImage = UIImage(data: snapshot.data) {
+            if let uiImage = AgentAttachmentPreviewStore.shared.image(forArtifactId: snapshot.id, data: snapshot.data) {
                 Button {
                     showFullScreen = true
                 } label: {
@@ -53,7 +53,7 @@ struct N4AgentSnapshotCard: View {
         }
         .padding(N4TokensGen.spaceS2)
         .background(n4.stageRaised, in: shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
     }
 }
 
@@ -160,7 +160,7 @@ struct N4AgentArtifactsStrip: View {
                 }
             }
 
-            if art.isImage, let local, let img = UIImage(data: local.data) {
+            if art.isImage, let local, let img = AgentAttachmentPreviewStore.shared.image(forArtifactId: art.id, data: local.data) {
                 Image(uiImage: img)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
@@ -170,7 +170,7 @@ struct N4AgentArtifactsStrip: View {
         }
         .padding(N4TokensGen.spaceS2)
         .background(n4.stageRaised, in: shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
     }
 
     private func exportToShareSheet(_ item: AgentDownloadedArtifact) {

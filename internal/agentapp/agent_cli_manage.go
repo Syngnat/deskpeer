@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"syngnat.top/deskpeer/internal/agentcli"
+	"syngnat.top/deskpeer/internal/filetransfer"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/winlock"
 )
@@ -37,6 +38,7 @@ func (s *liveSession) handleAgentManage(msg protocol.AgentMessage) {
 		agentcli.ClearCapabilitiesCache()
 		agentcli.ClearModelsCache()
 		s.agent.invalidateAgentWorkspacesCache()
+		s.agent.invalidateAllSessionsPolicyCheckCache()
 		s.sendAgentMsg(protocol.AgentMessage{
 			Type:         protocol.AgentMsgManageAgentResult,
 			RequestID:    msg.RequestID,
@@ -229,6 +231,10 @@ func (a *agent) revokeAgentSessionsForPolicyChange(origin *liveSession, policy a
 	if a == nil {
 		return
 	}
+	a.invalidateAllSessionsPolicyCheckCache()
+	ownerExpanded := agentcli.ExpandOwnerPolicyForHostDrives(policy, a.effectiveAgentNativeHome(), filetransfer.ListLocalDriveRoots())
+	a.ensureAgentTaskManager().CancelTasksForPolicyChange(policy, ownerExpanded.AllowedRoots, disabledAgentID, removedRoot)
+
 	seen := make(map[*liveSession]struct{})
 	var targets []*liveSession
 	if origin != nil {
@@ -252,7 +258,8 @@ func (a *agent) revokeAgentSessionsForPolicyChange(origin *liveSession, policy a
 	a.mu.Unlock()
 
 	for _, ls := range targets {
-		if !policy.Enabled || (ls.isExternalGuest() && !policy.AllowExternalGuest) {
+		ls.invalidateAgentPolicyCheckCache()
+		if !policy.Enabled || (ls.isExternalController() && !policy.AllowExternalGuest) {
 			ls.stopActiveAgentWorkload()
 			continue
 		}

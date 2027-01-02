@@ -9,9 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
-	"time"
 
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/winlock"
@@ -676,19 +674,28 @@ func effectiveUserHomeDir() string {
 
 func canonicalExistingDir(raw string) (string, bool) {
 	trimmed := stripWindowsVerbatimPrefix(strings.TrimSpace(raw))
-	if trimmed == "" || strings.ContainsRune(trimmed, 0) || !filepath.IsAbs(trimmed) {
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) || isWindowsUNCPath(trimmed) || !filepath.IsAbs(trimmed) {
 		return "", false
 	}
 	cleaned := filepath.Clean(trimmed)
+	if isWindowsUNCPath(cleaned) || winlock.RejectReparsePointPath(cleaned) != nil {
+		return "", false
+	}
 	info, err := os.Stat(cleaned)
 	if err != nil || !info.IsDir() {
 		return "", false
 	}
 	if realPath, err := filepath.EvalSymlinks(cleaned); err == nil {
 		cleaned = filepath.Clean(stripWindowsVerbatimPrefix(realPath))
+		if isWindowsUNCPath(cleaned) || winlock.RejectReparsePointPath(cleaned) != nil {
+			return "", false
+		}
 	}
 	if abs, err := filepath.Abs(cleaned); err == nil {
 		cleaned = filepath.Clean(stripWindowsVerbatimPrefix(abs))
+	}
+	if isWindowsUNCPath(cleaned) || winlock.RejectReparsePointPath(cleaned) != nil {
+		return "", false
 	}
 	return stripWindowsVerbatimPrefix(cleaned), true
 }
@@ -776,20 +783,7 @@ func parseFlexibleTimestamp(raw json.RawMessage) int64 {
 		if err := json.Unmarshal(trimmed, &s); err != nil {
 			return 0
 		}
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return 0
-		}
-		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-			return t.Unix()
-		}
-		if t, err := time.Parse(time.RFC3339, s); err == nil {
-			return t.Unix()
-		}
-		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-			return normalizeUnixSeconds(n)
-		}
-		return 0
+		return parseTimestampString(s)
 	}
 	var f float64
 	if err := json.Unmarshal(trimmed, &f); err == nil && f > 0 {

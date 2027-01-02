@@ -28,12 +28,14 @@ type agentCockpitState struct {
 	latestSnapshot        *uibridge.AgentArtifactState
 	previewArtifactID     string
 	artifactsByID         map[string]*agentArtifactDownload
+	saveArtifactFn        func(name string, data []byte)
 
-	diffOpen    bool
-	diffLoading bool
-	diffErr     string
-	diffReqID   string
-	diff        *protocol.AgentGitDiff
+	diffOpen          bool
+	diffLoading       bool
+	diffErr           string
+	diffReqID         string
+	diffExpandedFiles map[string]bool
+	diff              *protocol.AgentGitDiff
 
 	filePreviewOpen         bool
 	filePreviewLoading      bool
@@ -53,6 +55,12 @@ type agentCockpitState struct {
 	atLastSentAt time.Time
 
 	slashMenuOpen bool
+	activeMenuIdx int
+
+	confirmKey   string
+	confirmUntil time.Time
+	confirmNowFn func() time.Time
+	confirmTimer *time.Timer
 
 	tasksOpen    bool
 	tasksLoading bool
@@ -87,11 +95,63 @@ type agentCockpitState struct {
 
 func newAgentCockpitState() *agentCockpitState {
 	return &agentCockpitState{
-		approvalPolicy: protocol.AgentApprovalPolicyBalanced,
-		artifactsByID:  make(map[string]*agentArtifactDownload),
-		taskSeqs:       make(map[string]int64),
-		reviewChecked:  make(map[string]bool),
+		approvalPolicy:    protocol.AgentApprovalPolicyBalanced,
+		artifactsByID:     make(map[string]*agentArtifactDownload),
+		diffExpandedFiles: make(map[string]bool),
+		taskSeqs:          make(map[string]int64),
+		reviewChecked:     make(map[string]bool),
 	}
+}
+
+const destructiveConfirmTTL = 3 * time.Second
+
+func (ck *agentCockpitState) nowLocked() time.Time {
+	if ck != nil && ck.confirmNowFn != nil {
+		return ck.confirmNowFn()
+	}
+	return time.Now()
+}
+
+func (ck *agentCockpitState) activeConfirmKeyLocked() string {
+	if ck == nil || ck.confirmKey == "" {
+		return ""
+	}
+	if !ck.nowLocked().Before(ck.confirmUntil) {
+		ck.confirmKey = ""
+		ck.confirmUntil = time.Time{}
+		return ""
+	}
+	return ck.confirmKey
+}
+
+func (ck *agentCockpitState) clearConfirmLocked() {
+	if ck == nil {
+		return
+	}
+	ck.confirmKey = ""
+	ck.confirmUntil = time.Time{}
+	if ck.confirmTimer != nil {
+		ck.confirmTimer.Stop()
+		ck.confirmTimer = nil
+	}
+}
+
+func (ck *agentCockpitState) armOrConfirmLocked(key string) bool {
+	if ck == nil || strings.TrimSpace(key) == "" {
+		return false
+	}
+	now := ck.nowLocked()
+	if ck.confirmKey == key && now.Before(ck.confirmUntil) {
+		ck.clearConfirmLocked()
+		return true
+	}
+	if ck.confirmTimer != nil {
+		ck.confirmTimer.Stop()
+		ck.confirmTimer = nil
+	}
+	ck.confirmKey = key
+	ck.confirmUntil = now.Add(destructiveConfirmTTL)
+	return false
 }
 
 func (as *sessionAgentState) ensureCockpitLocked() *agentCockpitState {
@@ -99,6 +159,103 @@ func (as *sessionAgentState) ensureCockpitLocked() *agentCockpitState {
 		as.cockpit = newAgentCockpitState()
 	}
 	return as.cockpit
+}
+
+func (as *sessionAgentState) effectiveTargetCwdLocked() string {
+	if as == nil {
+		return ""
+	}
+	if wt := strings.TrimSpace(as.activeWorktreePath); wt != "" {
+		return wt
+	}
+	return strings.TrimSpace(as.currentCwd)
+}
+
+func (as *sessionAgentState) resetWorkspaceScopedCockpitLocked() (refreshDiff, refreshGitStatus, refreshWorktrees, refreshContext bool) {
+	if as == nil {
+		return false, false, false, false
+	}
+	as.activeWorktreePath = ""
+	as.activeWorktreeBranch = ""
+	ck := as.ensureCockpitLocked()
+	staleReqID := "stale-" + protocol.NewID()[:8]
+
+	ck.diff = nil
+	ck.diffLoading = false
+	ck.diffErr = ""
+	ck.diffReqID = staleReqID
+	ck.diffExpandedFiles = make(map[string]bool)
+	ck.clearConfirmLocked()
+
+	ck.filePreviewOpen = false
+	ck.filePreviewLoading = false
+	ck.filePreviewErr = ""
+	ck.filePreviewReqID = staleReqID
+	ck.filePreviewPath = ""
+	ck.filePreviewLine = 0
+	ck.filePreviewResolveReqID = ""
+	ck.filePreviewResolvedOnce = false
+	ck.filePreview = nil
+
+	ck.atMenuOpen = false
+	ck.atQuery = ""
+	ck.atLoading = false
+	ck.atReqID = staleReqID
+	ck.atMatches = nil
+	ck.activeMenuIdx = 0
+
+	ck.review = nil
+	ck.reviewLoading = false
+	ck.reviewErr = ""
+	ck.reviewReqID = staleReqID
+	ck.reviewChecked = make(map[string]bool)
+
+	up := ck.ensureUpgradeLocked()
+	up.gitStatus = nil
+	up.gitBusy = false
+	up.gitStatusMsg = ""
+	up.gitErr = ""
+	up.commitDraft = ""
+	up.branchDraft = ""
+	up.createBranch = false
+	up.gitReqID = staleReqID
+
+	up.worktrees = nil
+	up.arenaEntries = nil
+	up.arenaBusy = false
+	up.arenaStatus = ""
+	up.arenaErr = ""
+	up.worktreeReqID = staleReqID
+
+	up.context = nil
+	up.contextLoading = false
+	up.contextErr = ""
+	up.contextReqID = staleReqID
+
+	hasCwd := strings.TrimSpace(as.currentCwd) != ""
+	refreshDiff = hasCwd && (ck.diffOpen || uibridge.IsOverviewSectionExpanded(as.overviewExpanded, uibridge.OverviewSectionReview))
+	refreshGitStatus = hasCwd && ck.diffOpen
+	refreshWorktrees = hasCwd && up.arenaOpen
+	refreshContext = hasCwd && up.contextOpen
+	return refreshDiff, refreshGitStatus, refreshWorktrees, refreshContext
+}
+
+func (cs *controllerSession) refreshOpenWorkspaceCockpit(refreshDiff, refreshGitStatus, refreshWorktrees, refreshContext bool) {
+	if cs == nil {
+		return
+	}
+	if refreshDiff {
+		cs.requestAgentDiff()
+	}
+	if refreshGitStatus {
+		cs.requestAgentGitStatus()
+	}
+	if refreshWorktrees {
+		cs.requestAgentWorktrees()
+	}
+	if refreshContext {
+		cs.requestAgentWorkspaceContext()
+	}
 }
 
 func (cs *controllerSession) handleAgentCockpitCatalogLocked(cat *protocol.AgentCatalog) {
@@ -170,6 +327,7 @@ func (cs *controllerSession) handleGitDiffResult(msg protocol.AgentMessage) {
 	ck.diffLoading = false
 	ck.diffErr = ""
 	ck.diff = msg.GitDiff
+	ck.diffExpandedFiles = make(map[string]bool)
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
 }
@@ -224,7 +382,7 @@ func (cs *controllerSession) handleSearchFilesResult(msg protocol.AgentMessage) 
 			ck.filePreviewLoading = true
 			ck.filePreviewErr = ""
 			ck.filePreview = &protocol.AgentFilePreview{Path: resolved}
-			cwd := strings.TrimSpace(as.currentCwd)
+			cwd := as.effectiveTargetCwdLocked()
 			retryRead = &protocol.AgentMessage{
 				Type:      protocol.AgentMsgReadFile,
 				RequestID: reqID,
@@ -256,6 +414,11 @@ func (cs *controllerSession) handleSearchFilesResult(msg protocol.AgentMessage) 
 	}
 	ck.atLoading = false
 	ck.atMatches = append([]protocol.AgentFileMatch(nil), msg.Files...)
+	if len(ck.atMatches) == 0 {
+		ck.activeMenuIdx = 0
+	} else if ck.activeMenuIdx >= len(ck.atMatches) {
+		ck.activeMenuIdx = len(ck.atMatches) - 1
+	}
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
 }
@@ -313,9 +476,14 @@ func (cs *controllerSession) handleArtifactMeta(msg protocol.AgentMessage) {
 	if msg.Attachment != nil && state.AttachmentID == "" {
 		state.AttachmentID = msg.Attachment.ID
 	}
+	prevSaveOnDone := false
+	if prev, ok := ck.artifactsByID[artID]; ok && prev != nil {
+		prevSaveOnDone = prev.saveOnDone
+	}
 	dl := &agentArtifactDownload{
 		state:      state,
 		attachment: msg.Attachment,
+		saveOnDone: prevSaveOnDone,
 	}
 	if art.Size > 0 && art.Size <= protocol.AgentMaxArtifactBytes {
 		dl.buf = make([]byte, 0, art.Size)
@@ -449,12 +617,53 @@ func (cs *controllerSession) handleTaskListResult(msg protocol.AgentMessage) {
 
 func (cs *controllerSession) handleTaskSubscribed(msg protocol.AgentMessage) {
 	as := cs.ensureAgentState()
+	var refreshDiff, refreshGit, refreshWT, refreshCtx bool
 	as.mu.Lock()
 	ck := as.ensureCockpitLocked()
-	delete(as.discardedRuns, strings.TrimSpace(msg.TaskID))
+	prevTaskID := strings.TrimSpace(ck.activeTaskID)
+	prevConvID := strings.TrimSpace(as.conversationID)
+	prevCwd := strings.TrimSpace(as.currentCwd)
+	targetTaskID := strings.TrimSpace(msg.TaskID)
+	var targetRunID, nextConvID, nextCwd string
+	if msg.Task != nil {
+		if strings.TrimSpace(msg.Task.TaskID) != "" {
+			targetTaskID = strings.TrimSpace(msg.Task.TaskID)
+		}
+		targetRunID = strings.TrimSpace(msg.Task.RunID)
+		nextConvID = strings.TrimSpace(msg.Task.ConversationID)
+		nextCwd = strings.TrimSpace(msg.Task.Cwd)
+	}
+	sameTask := prevTaskID != "" && targetTaskID != "" && prevTaskID == targetTaskID
+	sameConv := prevConvID != "" && nextConvID != "" && prevConvID == nextConvID
+	hasTargetMsg := (targetRunID != "" && as.findMessageByRunLocked(targetRunID) != nil) ||
+		(targetTaskID != "" && as.findMessageByRunLocked(targetTaskID) != nil)
+	if as.activeRunID != "" && as.activeRunID != targetRunID && as.activeRunID != targetTaskID {
+		_ = as.discardActiveRunLocked()
+	}
+	as.settleExternalLiveHistoryLocked()
+	if !sameTask && !sameConv && !hasTargetMsg {
+		as.discardVisibleRunsLocked()
+		as.messages = nil
+		as.historyLoadReqID = ""
+		as.historyLoading = false
+		as.historyHasMore = false
+		as.clearQueueAndSteerLocked()
+		as.activeWorktreePath = ""
+		as.activeWorktreeBranch = ""
+	}
+	if nextCwd != "" && nextCwd != prevCwd {
+		as.currentCwd = nextCwd
+		as.browseDir = nextCwd
+		as.dirEntries = nil
+		refreshDiff, refreshGit, refreshWT, refreshCtx = as.resetWorkspaceScopedCockpitLocked()
+	}
+	delete(as.discardedRuns, targetTaskID)
+	if targetTaskID != "" {
+		ck.activeTaskID = targetTaskID
+	}
 	if msg.Task != nil {
 		delete(as.discardedRuns, strings.TrimSpace(msg.Task.TaskID))
-		delete(as.discardedRuns, strings.TrimSpace(msg.Task.RunID))
+		delete(as.discardedRuns, targetRunID)
 		upsertTaskLocked(ck, *msg.Task)
 		ck.activeTaskID = msg.Task.TaskID
 		if msg.Task.Cwd != "" {
@@ -465,6 +674,8 @@ func (cs *controllerSession) handleTaskSubscribed(msg protocol.AgentMessage) {
 		}
 		if msg.Task.ConversationID != "" {
 			as.conversationID = msg.Task.ConversationID
+		} else if !sameTask && !sameConv && !hasTargetMsg {
+			as.conversationID = ""
 		}
 		if msg.Task.RunID != "" && (msg.Task.Status == protocol.AgentTaskStatusRunning ||
 			msg.Task.Status == protocol.AgentTaskStatusAwaitingApproval ||
@@ -490,6 +701,7 @@ func (cs *controllerSession) handleTaskSubscribed(msg protocol.AgentMessage) {
 		ck.taskSeqs[msg.TaskID] = msg.LastSeq
 	}
 	as.mu.Unlock()
+	cs.refreshOpenWorkspaceCockpit(refreshDiff, refreshGit, refreshWT, refreshCtx)
 	cs.updateSessionUI(func() {})
 }
 
@@ -531,6 +743,7 @@ func (cs *controllerSession) handleHandoffResult(msg protocol.AgentMessage) {
 		runID = strings.TrimSpace(msg.TaskID)
 	}
 	if runID != "" {
+		as.settleExternalLiveHistoryLocked()
 		as.activeRunID = runID
 		as.msgSeq++
 		as.messages = append(as.messages, &agentChatMessage{
@@ -613,7 +826,7 @@ func (cs *controllerSession) handleAgentCockpitErrorLocked(msg protocol.AgentMes
 		case ck.filePreviewReqID:
 			code := strings.ToLower(strings.TrimSpace(msg.ErrorCode))
 			target := strings.TrimSpace(ck.filePreviewPath)
-			cwd := strings.TrimSpace(as.currentCwd)
+			cwd := as.effectiveTargetCwdLocked()
 			if (code == "file_not_found" || strings.Contains(strings.ToLower(msg.Error), "not found")) &&
 				!ck.filePreviewResolvedOnce &&
 				cwd != "" &&

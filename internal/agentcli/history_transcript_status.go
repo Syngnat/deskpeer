@@ -1,6 +1,7 @@
 package agentcli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,10 +27,13 @@ const (
 var transcriptNowFunc = time.Now
 
 type rawTranscriptLoad struct {
-	messages      []protocol.AgentHistoryMessage
-	fileTruncated bool
-	inProgress    bool
-	latestTS      int64
+	messages          []protocol.AgentHistoryMessage
+	totalMessages     int
+	realTotalMessages int
+	fileTruncated     bool
+	inProgress        bool
+	latestTS          int64
+	activeUntil       time.Time
 }
 
 type patchFileEntry struct {
@@ -37,15 +41,57 @@ type patchFileEntry struct {
 	diff string
 }
 
-func isRecentForWindow(ts time.Time, maxAge time.Duration) bool {
-	if ts.IsZero() {
-		return false
+func activeWindowDeadline(ts time.Time, maxAge time.Duration) (bool, time.Time) {
+	if ts.IsZero() || maxAge <= 0 {
+		return false, time.Time{}
 	}
 	now := transcriptNowFunc()
 	if ts.After(now.Add(5 * time.Minute)) {
+		return false, time.Time{}
+	}
+	deadline := ts.Add(maxAge)
+	if now.After(deadline) {
+		return false, time.Time{}
+	}
+	return true, deadline
+}
+
+func isRecentForWindow(ts time.Time, maxAge time.Duration) bool {
+	ok, _ := activeWindowDeadline(ts, maxAge)
+	return ok
+}
+
+func isPlausibleTranscriptUnixSec(sec int64) bool {
+	if sec <= 0 {
 		return false
 	}
-	return now.Sub(ts) <= maxAge
+	norm := normalizeUnixSeconds(sec)
+	return norm <= transcriptNowFunc().Add(5*time.Minute).Unix()
+}
+
+func advanceLatestTranscriptTS(curLatest, candidate int64) int64 {
+	if candidate <= 0 {
+		return curLatest
+	}
+	norm := normalizeUnixSeconds(candidate)
+	if !isPlausibleTranscriptUnixSec(norm) {
+		return curLatest
+	}
+	if norm > curLatest {
+		return norm
+	}
+	return curLatest
+}
+
+func safeFileModTime(path string) time.Time {
+	mt := fileModTime(path)
+	if mt.IsZero() {
+		return time.Time{}
+	}
+	if mt.After(transcriptNowFunc().Add(5 * time.Minute)) {
+		return time.Time{}
+	}
+	return mt
 }
 
 func maxUnixTime(a, b time.Time) time.Time {
@@ -127,6 +173,10 @@ func appendBoundedAssistantTool(cur *protocol.AgentHistoryMessage, item protocol
 	if cur == nil {
 		return -1
 	}
+	if cur.TotalTools < len(cur.Tools) {
+		cur.TotalTools = len(cur.Tools)
+	}
+	cur.TotalTools++
 	if len(cur.Tools) >= maxTranscriptToolsPerMsg {
 		// Drop the oldest tool so long-running turns always retain the most recent
 		// commands, file edits, and currently running actions.
@@ -141,9 +191,16 @@ func appendBoundedAssistantTool(cur *protocol.AgentHistoryMessage, item protocol
 // shiftToolIndexMap adjusts index values after appendBoundedAssistantTool evicts
 // index 0 from a full tool slice.
 func shiftToolIndexMap(m map[string]int) {
+	shiftToolIndexMapAndOpen(m, nil)
+}
+
+func shiftToolIndexMapAndOpen(m map[string]int, openIDs map[string]struct{}) {
 	for k, idx := range m {
 		if idx <= 0 {
 			delete(m, k)
+			if openIDs != nil {
+				delete(openIDs, k)
+			}
 		} else {
 			m[k] = idx - 1
 		}
@@ -162,17 +219,148 @@ func shiftPendingToolIndices(pending []int) {
 }
 
 func appendToolTrackedByID(cur *protocol.AgentHistoryMessage, byID map[string]int, id string, item protocol.AgentHistoryToolItem) {
+	appendToolTrackedByIDAndOpen(cur, byID, nil, id, item)
+}
+
+func appendToolTrackedByIDAndOpen(
+	cur *protocol.AgentHistoryMessage,
+	byID map[string]int,
+	openIDs map[string]struct{},
+	id string,
+	item protocol.AgentHistoryToolItem,
+) {
 	if cur == nil {
 		return
 	}
 	evicted := len(cur.Tools) >= maxTranscriptToolsPerMsg
 	idx := appendBoundedAssistantTool(cur, item)
 	if evicted && byID != nil {
-		shiftToolIndexMap(byID)
+		shiftToolIndexMapAndOpen(byID, openIDs)
 	}
 	if id = strings.TrimSpace(id); id != "" && byID != nil && idx >= 0 {
 		byID[id] = idx
 	}
+	if id != "" && openIDs != nil && item.Status == "running" {
+		openIDs[id] = struct{}{}
+	}
+}
+
+func failOpenTranscriptTools(cur *protocol.AgentHistoryMessage, byID map[string]int, openIDs map[string]struct{}) {
+	if cur != nil {
+		if byID != nil && openIDs != nil {
+			for id := range openIDs {
+				if idx, ok := byID[id]; ok && idx >= 0 && idx < len(cur.Tools) {
+					cur.Tools[idx].Status = "error"
+				}
+			}
+		}
+		for i := range cur.Tools {
+			if cur.Tools[i].Status == "running" {
+				cur.Tools[i].Status = "error"
+			}
+		}
+	}
+	if openIDs != nil {
+		clear(openIDs)
+	}
+}
+
+func isTerminalErrorTurnEvent(ev string) bool {
+	switch strings.ToLower(strings.TrimSpace(ev)) {
+	case "turn_aborted", "turn_failed", "task_aborted", "task_failed", "error", "cancelled", "canceled", "aborted", "failed", "interrupted":
+		return true
+	default:
+		return false
+	}
+}
+
+func rawJSONHasNonNull(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed != "" && trimmed != "null" && trimmed != `""` && trimmed != "{}" && trimmed != "[]"
+}
+
+func summarizeToolArgsRaw(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	switch trimmed[0] {
+	case '{':
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err == nil {
+			return summarizeToolArgsMap(m)
+		}
+	case '"':
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			if sum := summarizeToolArgsJSON(s); sum != "" {
+				return sum
+			}
+			return truncateUTF8Transcript(sanitizeHistoryTitle(s), maxTranscriptToolSumBytes)
+		}
+	default:
+		var v any
+		if err := json.Unmarshal(raw, &v); err == nil {
+			return truncateUTF8Transcript(summarizeAny(v), maxTranscriptToolSumBytes)
+		}
+	}
+	return ""
+}
+
+func extractRawToolOutputString(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			return s
+		}
+		return ""
+	}
+	// Preserve JSON objects with exit_code metadata intact for codexOutputIndicatesError,
+	// or extract readable text when it is a content block object/array.
+	if trimmed[0] == '{' {
+		var env struct {
+			Output        *string `json:"output"`
+			ExitCode      *int    `json:"exit_code"`
+			ExitCodeCamel *int    `json:"exitCode"`
+			Metadata      *struct {
+				ExitCode      *int `json:"exit_code"`
+				ExitCodeCamel *int `json:"exitCode"`
+			} `json:"metadata"`
+		}
+		if err := json.Unmarshal(raw, &env); err == nil && (env.Output != nil || env.ExitCode != nil || env.ExitCodeCamel != nil || env.Metadata != nil) {
+			return trimmed
+		}
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err == nil {
+		return extractContentText(v)
+	}
+	return trimmed
+}
+
+func unwrapCodexOutputDisplayText(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) > 1 && trimmed[0] == '{' {
+		var env struct {
+			Output *string `json:"output"`
+			Error  any     `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &env); err == nil {
+			if env.Output != nil && strings.TrimSpace(*env.Output) != "" {
+				return *env.Output
+			}
+			if env.Error != nil {
+				if errTxt := strings.TrimSpace(extractContentText(env.Error)); errTxt != "" {
+					return errTxt
+				}
+			}
+		}
+	}
+	return raw
 }
 
 // finalizeTranscriptActiveState aligns message-level InProgress flags and tool
@@ -371,6 +559,40 @@ func codexOutputIndicatesError(output string) bool {
 	if trimmed == "" {
 		return false
 	}
+	if trimmed[0] == '{' {
+		var env struct {
+			Output        *string `json:"output"`
+			Error         any     `json:"error"`
+			ExitCode      *int    `json:"exit_code"`
+			ExitCodeCamel *int    `json:"exitCode"`
+			Metadata      *struct {
+				ExitCode      *int `json:"exit_code"`
+				ExitCodeCamel *int `json:"exitCode"`
+			} `json:"metadata"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &env); err == nil {
+			if env.Metadata != nil {
+				if env.Metadata.ExitCode != nil {
+					return *env.Metadata.ExitCode != 0
+				}
+				if env.Metadata.ExitCodeCamel != nil {
+					return *env.Metadata.ExitCodeCamel != 0
+				}
+			}
+			if env.ExitCode != nil {
+				return *env.ExitCode != 0
+			}
+			if env.ExitCodeCamel != nil {
+				return *env.ExitCodeCamel != 0
+			}
+			if env.Error != nil && hasErrorField(map[string]any{"error": env.Error}) {
+				return true
+			}
+			if env.Output != nil {
+				return codexOutputIndicatesError(*env.Output)
+			}
+		}
+	}
 	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
 	hasHeaderExitCode := false
 	limit := min(len(lines), 8)
@@ -406,7 +628,10 @@ func codexOutputIndicatesError(output string) bool {
 		return false
 	}
 	firstLower := strings.ToLower(strings.TrimSpace(lines[0]))
-	return strings.HasPrefix(firstLower, "error:") || strings.HasPrefix(firstLower, "failed to ")
+	return strings.HasPrefix(firstLower, "error:") ||
+		strings.HasPrefix(firstLower, "failed to ") ||
+		strings.HasPrefix(firstLower, "apply_patch verification failed") ||
+		strings.Contains(firstLower, "apply_patch verification failed")
 }
 
 // TranscriptFingerprintForHome returns a lightweight stat-only fingerprint of

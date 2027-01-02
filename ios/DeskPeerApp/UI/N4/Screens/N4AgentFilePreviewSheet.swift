@@ -164,6 +164,6 @@ struct N4AgentCodeBlockCard: View {
             .background(n4.stageBg)
         }
         .clipShape(shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
     }
 }

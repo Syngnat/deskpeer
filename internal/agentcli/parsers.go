@@ -32,8 +32,9 @@ type StreamParser struct {
 	lastNotice              string
 	conversationID          string
 	confirmedConversationID bool
-	claudeStreamedText      bool
-	claudeStreamedThinking  bool
+	claudeCurMsgID          string
+	claudeAnonStreamActive  bool
+	claudeBlockEmitted      map[string]int
 	claudeToolByIndex       map[int]string
 	seenToolStart           map[string]bool
 	codexStreamedLen        map[string]int
@@ -44,10 +45,11 @@ type StreamParser struct {
 // NewStreamParser creates a per-run parser for the specified agent kind.
 func NewStreamParser(kind string) *StreamParser {
 	return &StreamParser{
-		kind:              strings.ToLower(strings.TrimSpace(kind)),
-		claudeToolByIndex: make(map[int]string),
-		seenToolStart:     make(map[string]bool),
-		codexStreamedLen:  make(map[string]int),
+		kind:               strings.ToLower(strings.TrimSpace(kind)),
+		claudeBlockEmitted: make(map[string]int),
+		claudeToolByIndex:  make(map[int]string),
+		seenToolStart:      make(map[string]bool),
+		codexStreamedLen:   make(map[string]int),
 	}
 }
 

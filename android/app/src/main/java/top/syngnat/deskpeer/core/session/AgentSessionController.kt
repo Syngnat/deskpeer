@@ -114,8 +114,12 @@ internal class AgentSessionController(
         if (shouldOpenPty) {
             openPtyInternal(cur)
         }
-        if (cur.catalogLoaded && cur.supportsTasks && cur.activeTaskId.isNotBlank()) {
-            subscribeTask(cur.activeTaskId, cur.lastTaskSeq)
+        if (cur.catalogLoaded) {
+            if (cur.supportsTasks && cur.activeTaskId.isNotBlank()) {
+                subscribeTask(cur.activeTaskId, cur.lastTaskSeq)
+            } else if (cur.conversationId.isNotBlank() && cur.activeTaskId.isBlank() && !cur.isRunning) {
+                reloadActiveConversationHistory(cur)
+            }
         }
     }
 
@@ -458,6 +462,8 @@ internal class AgentSessionController(
                 }
                 if (next.supportsTasks && next.activeTaskId.isNotBlank() && prev.activeTaskId == next.activeTaskId) {
                     subscribeTask(next.activeTaskId, next.lastTaskSeq)
+                } else if (next.conversationId.isNotBlank() && next.activeTaskId.isBlank() && !next.isRunning) {
+                    reloadActiveConversationHistory(next)
                 }
             }
             Wire.AGENT_MSG_DIRS -> {
@@ -474,8 +480,11 @@ internal class AgentSessionController(
                     }
                 }
                 if (!accepted) return
-                stateFlow.update {
+                val next = stateFlow.updateAndGet {
                     AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
+                }
+                if (!next.externalInProgress && !next.isRunning && next.queuedPrompts.isNotEmpty()) {
+                    drainNextQueuedOrSteerPrompt(wasCancelled = false)
                 }
             }
             Wire.AGENT_MSG_HOST_BROWSE_RESULT -> {
@@ -492,8 +501,11 @@ internal class AgentSessionController(
                     }
                 }
                 if (!accepted) return
-                stateFlow.update {
+                val next = stateFlow.updateAndGet {
                     AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
+                }
+                if (!next.externalInProgress && !next.isRunning && next.queuedPrompts.isNotEmpty()) {
+                    drainNextQueuedOrSteerPrompt(wasCancelled = false)
                 }
             }
             Wire.AGENT_MSG_HISTORY_MESSAGES -> {
@@ -515,8 +527,11 @@ internal class AgentSessionController(
                     }
                 }
                 if (!accepted) return
-                stateFlow.update {
+                val next = stateFlow.updateAndGet {
                     AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
+                }
+                if (!next.externalInProgress && !next.isRunning && next.queuedPrompts.isNotEmpty()) {
+                    drainNextQueuedOrSteerPrompt(wasCancelled = false)
                 }
             }
             Wire.AGENT_MSG_EVENT -> {
@@ -968,7 +983,26 @@ internal class AgentSessionController(
         }
     }
 
-    fun sendAgentPrompt(prompt: String): Boolean = sendAgentPromptInternal(prompt, overrideAttachments = null)
+    fun sendAgentPrompt(prompt: String): Boolean {
+        val trimmed = prompt.trim()
+        val cur = stateFlow.value
+        if (cur.externalInProgress && !cur.hasReadyAttachments && trimmed.isNotEmpty()) {
+            return enqueuePrompt(trimmed)
+        }
+        return sendAgentPromptInternal(prompt, overrideAttachments = null)
+    }
+
+    fun sendAgentPromptNow(prompt: String): Boolean {
+        val trimmed = prompt.trim()
+        val cur = stateFlow.value
+        if (trimmed.isNotEmpty() || cur.hasReadyAttachments) {
+            return sendAgentPromptInternal(trimmed, overrideAttachments = null)
+        }
+        if (cur.queuedPrompts.isEmpty()) return false
+        val first = cur.queuedPrompts.first()
+        stateFlow.update { it.copy(queuedPrompts = it.queuedPrompts.drop(1)) }
+        return sendAgentPromptInternal(first, overrideAttachments = null)
+    }
 
     private fun sendAgentPromptInternal(
         prompt: String,
@@ -1202,6 +1236,29 @@ internal class AgentSessionController(
         return true
     }
 
+    private fun reloadActiveConversationHistory(cur: AgentSessionState) {
+        if (isClosed() || !isChannelOpen()) return
+        val convId = cur.conversationId.trim()
+        if (convId.isEmpty()) return
+        val reqId = Wire.newId()
+        synchronized(lock) { pendingHistoryLoadRequestId = reqId }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_HISTORY_LOAD,
+                requestId = reqId,
+                agentId = cur.selectedAgentId.ifBlank { null },
+                cwd = cur.selectedCwd.ifBlank { null },
+                conversationId = convId,
+                limit = 40,
+            ),
+        )
+        if (!sent) {
+            synchronized(lock) {
+                if (pendingHistoryLoadRequestId == reqId) pendingHistoryLoadRequestId = null
+            }
+        }
+    }
+
     fun newAgentConversation() {
         if (isClosed()) return
         synchronized(lock) { pendingHistoryLoadRequestId = null }
@@ -1354,7 +1411,25 @@ internal class AgentSessionController(
             stateFlow.update { st ->
                 st.copy(
                     messages = st.messages.map { msg ->
-                        if (msg.pendingApproval?.id == approvalId) msg.copy(pendingApproval = null) else msg
+                        val hasMatch = msg.pendingApproval?.id == approvalId || msg.approvals.any { it.id == approvalId }
+                        if (hasMatch) {
+                            val baseItem = msg.approvals.firstOrNull { it.id == approvalId } ?: msg.pendingApproval
+                            val updatedItem = baseItem?.copy(
+                                decision = decision,
+                                optionId = optionId?.takeIf { it.isNotBlank() } ?: baseItem.optionId,
+                            )
+                            val nextApprovals = if (updatedItem != null) {
+                                AgentStreamReducer.upsertApprovalList(msg.approvals, updatedItem)
+                            } else {
+                                msg.approvals
+                            }
+                            msg.copy(
+                                approvals = nextApprovals,
+                                pendingApproval = nextApprovals.lastOrNull { it.decision.isBlank() },
+                            )
+                        } else {
+                            msg
+                        }
                     },
                 )
             }
@@ -1389,10 +1464,29 @@ internal class AgentSessionController(
             ),
         )
         if (sent) {
+            val resolvedStatus = if (cancelled) Wire.AGENT_QUESTION_STATUS_CANCELLED else Wire.AGENT_QUESTION_STATUS_SUBMITTED
             stateFlow.update { st ->
                 st.copy(
                     messages = st.messages.map { msg ->
-                        if (msg.pendingQuestion?.id == questionId) msg.copy(pendingQuestion = null) else msg
+                        val hasMatch = msg.pendingQuestion?.id == questionId || msg.questions.any { it.id == questionId }
+                        if (hasMatch) {
+                            val baseItem = msg.questions.firstOrNull { it.id == questionId } ?: msg.pendingQuestion
+                            val updatedItem = baseItem?.copy(
+                                status = resolvedStatus,
+                                answers = if (cancelled) emptyList() else answers,
+                            )
+                            val nextQuestions = if (updatedItem != null) {
+                                AgentStreamReducer.upsertQuestionList(msg.questions, updatedItem)
+                            } else {
+                                msg.questions
+                            }
+                            msg.copy(
+                                questions = nextQuestions,
+                                pendingQuestion = nextQuestions.lastOrNull { it.status.isBlank() },
+                            )
+                        } else {
+                            msg
+                        }
                     },
                 )
             }
@@ -1402,7 +1496,7 @@ internal class AgentSessionController(
 
     fun requestGitDiff(path: String? = null, checkpointId: String? = null): Boolean {
         if (isClosed()) return false
-        val cwd = stateFlow.value.selectedCwd.trim()
+        val cwd = stateFlow.value.effectiveInspectionCwd
         if (cwd.isEmpty()) {
             stateFlow.update { it.copy(error = workspaceRequiredErrorMessage()) }
             return false
@@ -1429,7 +1523,7 @@ internal class AgentSessionController(
 
     fun revertGitFile(path: String, checkpointId: String? = null): Boolean {
         if (isClosed() || path.isBlank()) return false
-        val cwd = stateFlow.value.selectedCwd.trim()
+        val cwd = stateFlow.value.effectiveInspectionCwd
         if (cwd.isEmpty() || !isChannelOpen()) return false
         stateFlow.update { it.copy(revertingPath = path, error = null) }
         val sent = sendMessage(
@@ -1449,7 +1543,7 @@ internal class AgentSessionController(
 
     fun rollbackCheckpoint(checkpointId: String): Boolean {
         if (isClosed() || checkpointId.isBlank()) return false
-        val cwd = stateFlow.value.selectedCwd.trim()
+        val cwd = stateFlow.value.effectiveInspectionCwd
         if (cwd.isEmpty() || !isChannelOpen()) return false
         stateFlow.update { it.copy(rollingBackCheckpointId = checkpointId, error = null) }
         val sent = sendMessage(
@@ -1468,7 +1562,7 @@ internal class AgentSessionController(
 
     fun readWorkspaceFile(path: String, startLine: Int = 1, maxLines: Int = 200): Boolean {
         if (isClosed() || path.isBlank()) return false
-        val cwd = stateFlow.value.selectedCwd.trim()
+        val cwd = stateFlow.value.effectiveInspectionCwd
         if (cwd.isEmpty() || !isChannelOpen()) return false
         stateFlow.update { it.copy(filePreviewLoading = true, error = null) }
         val sent = sendMessage(
@@ -1493,7 +1587,7 @@ internal class AgentSessionController(
 
     fun searchWorkspaceFiles(query: String, limit: Int = 30): Boolean {
         if (isClosed()) return false
-        val cwd = stateFlow.value.selectedCwd.trim()
+        val cwd = stateFlow.value.effectiveInspectionCwd
         if (cwd.isEmpty() || !isChannelOpen()) return false
         stateFlow.update { it.copy(fileSearchQuery = query, fileSearchLoading = true) }
         val sent = sendMessage(
@@ -1816,7 +1910,7 @@ internal class AgentSessionController(
         if (isClosed()) return false
         val trimmed = prompt.trim()
         if (trimmed.isEmpty()) return false
-        if (!stateFlow.value.isRunning) {
+        if (!stateFlow.value.isRunning && !stateFlow.value.externalInProgress) {
             return sendAgentPrompt(trimmed)
         }
         stateFlow.update { st ->
@@ -1868,7 +1962,7 @@ internal class AgentSessionController(
     private fun drainNextQueuedOrSteerPrompt(wasCancelled: Boolean = false) {
         if (isClosed() || !isChannelOpen()) return
         val cur = stateFlow.value
-        if (cur.isRunning) return
+        if (cur.isRunning || cur.externalInProgress) return
         val nextPrompt: String? = when {
             cur.pendingSteerPrompt.isNotBlank() -> {
                 val p = cur.pendingSteerPrompt
@@ -1938,7 +2032,7 @@ internal class AgentSessionController(
 
     fun requestGitStatus(): Boolean {
         if (isClosed() || !isChannelOpen()) return false
-        val cwd = stateFlow.value.selectedCwd.trim()
+        val cwd = stateFlow.value.effectiveInspectionCwd
         if (cwd.isEmpty()) return false
         stateFlow.update { it.copy(gitStatusLoading = true) }
         val sent = sendMessage(
@@ -1954,7 +2048,7 @@ internal class AgentSessionController(
 
     fun stageGitFile(path: String, staged: Boolean): Boolean {
         if (isClosed() || !isChannelOpen()) return false
-        val cwd = stateFlow.value.selectedCwd.trim()
+        val cwd = stateFlow.value.effectiveInspectionCwd
         if (cwd.isEmpty()) return false
         stateFlow.update { it.copy(gitActionBusy = true, gitActionNotice = "", error = null) }
         val sent = sendMessage(
@@ -1972,7 +2066,7 @@ internal class AgentSessionController(
 
     fun commitGit(message: String): Boolean {
         if (isClosed() || !isChannelOpen()) return false
-        val cwd = stateFlow.value.selectedCwd.trim()
+        val cwd = stateFlow.value.effectiveInspectionCwd
         val clean = message.trim()
         if (cwd.isEmpty() || clean.isEmpty()) return false
         stateFlow.update { it.copy(gitActionBusy = true, gitActionNotice = "", error = null) }
@@ -1990,7 +2084,7 @@ internal class AgentSessionController(
 
     fun checkoutGitBranch(branch: String, create: Boolean): Boolean {
         if (isClosed() || !isChannelOpen()) return false
-        val cwd = stateFlow.value.selectedCwd.trim()
+        val cwd = stateFlow.value.effectiveInspectionCwd
         val clean = branch.trim()
         if (cwd.isEmpty() || clean.isEmpty()) return false
         stateFlow.update { it.copy(gitActionBusy = true, gitActionNotice = "", error = null) }

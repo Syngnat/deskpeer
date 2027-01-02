@@ -302,7 +302,26 @@ extension WebRTCSessionEngine {
     @MainActor
     @discardableResult
     public func sendAgentPrompt(_ rawPrompt: String) -> Bool {
-        sendAgentPromptInternal(rawPrompt, overrideAttachments: nil)
+        let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cur = state.agentState
+        if cur.externalInProgress && !cur.hasReadyAttachments && !trimmed.isEmpty {
+            return enqueueAgentPrompt(trimmed)
+        }
+        return sendAgentPromptInternal(rawPrompt, overrideAttachments: nil)
+    }
+
+    @MainActor
+    @discardableResult
+    public func sendAgentPromptNow(_ rawPrompt: String) -> Bool {
+        let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty || state.agentState.hasReadyAttachments {
+            return sendAgentPromptInternal(trimmed, overrideAttachments: nil)
+        }
+        guard !state.agentState.queuedPrompts.isEmpty else { return false }
+        var next = state
+        let queued = next.agentState.queuedPrompts.removeFirst()
+        state = next
+        return sendAgentPromptInternal(queued, overrideAttachments: nil)
     }
 
     @MainActor
@@ -334,7 +353,7 @@ extension WebRTCSessionEngine {
         guard !prompt.isEmpty || !attachmentsToSend.isEmpty else { return false }
         let attachmentIds = attachmentsToSend.map(\.id).filter { !$0.isEmpty }
         let runId = Wire.newId()
-        let taskId = (current.activeTaskId?.isEmpty == false) ? current.activeTaskId! : runId
+        let taskId = runId
         let msg = AgentMessage(
             type: AgentMessage.typeRun,
             requestId: Wire.newId(),
@@ -763,6 +782,15 @@ extension WebRTCSessionEngine {
                 !self.withStateLock({ self.agentPtyOpening || self.agentPtyReady }) {
                 self.reopenAgentPtyOnMain()
             }
+            if st.catalogLoaded {
+                if st.supportsTasks, let tid = st.activeTaskId, !tid.isEmpty {
+                    self.subscribeToAgentTask(tid, sinceSeq: st.lastSeq)
+                } else if !st.conversationId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                    (st.activeTaskId?.isEmpty ?? true) &&
+                    !st.isRunning {
+                    self.reloadActiveAgentHistoryOnMain()
+                }
+            }
         }
     }
 
@@ -1008,6 +1036,10 @@ extension WebRTCSessionEngine {
                    let taskIdToReplay = reduced.activeTaskId ?? reduced.activeRunId,
                    !taskIdToReplay.isEmpty {
                     self.subscribeToAgentTask(taskIdToReplay, sinceSeq: reduced.lastSeq)
+                } else if !reduced.conversationId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                    (reduced.activeTaskId?.isEmpty ?? true) &&
+                    !reduced.isRunning {
+                    self.reloadActiveAgentHistoryOnMain()
                 }
                 if previousMode == .pty && reduced.interactionMode == .chat {
                     self.closeAgentPtyChannelOnMain()
@@ -1052,8 +1084,35 @@ extension WebRTCSessionEngine {
                 } else if kind == AgentStreamEvent.kindError {
                     self.drainNextQueuedOrSteerAgentPromptOnMain(wasCancelled: false)
                 }
+            } else if msgType == AgentMessage.typeHistoryMessages {
+                if !self.state.agentState.externalInProgress &&
+                    !self.state.agentState.isRunning &&
+                    !self.state.agentState.queuedPrompts.isEmpty {
+                    self.drainNextQueuedOrSteerAgentPromptOnMain(wasCancelled: false)
+                }
             }
         }
+    }
+
+    private func reloadActiveAgentHistoryOnMain() {
+        guard !isClosed() else { return }
+        let cur = state.agentState
+        let convId = cur.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !convId.isEmpty else { return }
+        let reqId = Wire.newId()
+        var next = state
+        next.agentState.pendingHistoryLoadRequestId = reqId
+        state = next
+        _ = sendAgentMessage(
+            AgentMessage(
+                type: AgentMessage.typeHistoryLoad,
+                requestId: reqId,
+                agentId: cur.selectedAgentId.isEmpty ? nil : cur.selectedAgentId,
+                cwd: cur.selectedCwd.isEmpty ? nil : cur.selectedCwd,
+                conversationId: convId,
+                limit: 40
+            )
+        )
     }
 
     private func scheduleDebouncedPtyResize(expectedGeneration: UInt64) {

@@ -17,7 +17,18 @@ func renderAgentMarkdownContent(
 	act uibridge.SessionActions,
 	reduceMotion bool,
 ) {
-	blocks := uibridge.ParseAgentMarkdownBlocks(text)
+	renderAgentMarkdownContentCached(c, tok, "", text, act, reduceMotion)
+}
+
+func renderAgentMarkdownContentCached(
+	c *ui.Context,
+	tok styles.Tokens,
+	cacheID string,
+	text string,
+	act uibridge.SessionActions,
+	reduceMotion bool,
+) {
+	blocks := uibridge.ParseAgentMarkdownBlocksCached(cacheID, text)
 	if len(blocks) == 0 {
 		return
 	}

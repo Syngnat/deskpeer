@@ -789,7 +789,11 @@ data class SessionAcceptPayload(
     @SerialName("nat_type") val natType: String? = null,
     @SerialName("nat_port_step") val natPortStep: Int? = null,
     @SerialName("initial_cwd") val initialCwd: String? = null,
+    @SerialName("is_agent_session") val isAgentSession: Boolean? = null,
 ) {
+    val isAgentKind: Boolean
+        get() = isAgentSession == true || SessionKind.normalize(sessionKind) == SessionKind.AGENT
+
     val isShellSession: Boolean
         get() = SessionKind.normalize(sessionKind) == SessionKind.SHELL
 
@@ -1396,6 +1400,7 @@ data class AgentHistoryMessage(
     val model: String = "",
     val timestamp: Long = 0L,
     val tools: List<AgentHistoryToolItem> = emptyList(),
+    @SerialName("total_tools") val totalTools: Int = 0,
     @SerialName("in_progress") val inProgress: Boolean = false,
 )
 

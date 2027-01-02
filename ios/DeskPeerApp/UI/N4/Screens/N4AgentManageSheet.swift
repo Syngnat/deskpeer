@@ -74,7 +74,7 @@ struct N4AgentManageSheet: View {
         .disabled(st.manageBusy)
         .padding(N4TokensGen.spaceS3)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(n4.divider, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.divider, lineWidth: 1))
     }
 
     private var agentListSection: some View {
@@ -148,7 +148,7 @@ struct N4AgentManageSheet: View {
         }
         .padding(N4TokensGen.spaceS3)
         .background(n4.raisedGradient, in: shape)
-        .overlay(shape.stroke(n4.divider, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.divider, lineWidth: 1))
     }
 
     private var customAgentSection: some View {
@@ -205,7 +205,7 @@ struct N4AgentManageSheet: View {
                 }
                 .padding(N4TokensGen.spaceS3)
                 .background(n4.raisedGradient, in: shape)
-                .overlay(shape.stroke(n4.divider, lineWidth: 1))
+                .overlay(shape.strokeBorder(n4.divider, lineWidth: 1))
             }
         }
     }

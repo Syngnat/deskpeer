@@ -366,6 +366,7 @@ exit 0
 	ls := &liveSession{
 		agent:       ag,
 		id:          "sess-agent-loopback",
+		trusted:     true,
 		headless:    true,
 		agentOnly:   true,
 		permissions: protocol.AgentOnlyPermissions(),

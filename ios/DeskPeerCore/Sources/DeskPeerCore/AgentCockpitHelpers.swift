@@ -96,6 +96,12 @@ public enum AgentCockpitReducer {
         case AgentMessage.typeTaskSubscribed:
             state.isLoadingTasks = false
             if let task = message.task {
+                let switchedTask = (state.activeTaskId != nil && !state.activeTaskId!.isEmpty && state.activeTaskId != task.taskId)
+                if switchedTask {
+                    state.activeWorktreePath = ""
+                    state.activeWorktreeBranch = ""
+                    AgentStreamReducer.settleExternalLiveHistoryInPlace(&state)
+                }
                 upsertTask(task, in: &state.tasks)
                 state.activeTaskId = task.taskId
                 if !task.agentId.isEmpty {
@@ -113,14 +119,69 @@ public enum AgentCockpitReducer {
                 }
                 state.pendingApproval = task.pendingApproval
                 state.pendingQuestion = task.pendingQuestion
-                if task.status == AgentCockpitPolicy.taskStatusRunning ||
+                let rid = task.runId.isEmpty ? task.taskId : task.runId
+                let msgIdx = state.messages.lastIndex(where: { $0.role == .assistant && ($0.runId == rid || $0.id == rid) })
+                let isActiveTask = (task.status == AgentCockpitPolicy.taskStatusRunning ||
                     task.status == AgentCockpitPolicy.taskStatusAwaitingApproval ||
-                    task.status == AgentCockpitPolicy.taskStatusAwaitingInput {
-                    let rid = task.runId.isEmpty ? task.taskId : task.runId
+                    task.status == AgentCockpitPolicy.taskStatusAwaitingInput)
+                if isActiveTask {
+                    AgentStreamReducer.settleExternalLiveHistoryInPlace(&state)
                     state.activeRunId = rid
                     state.discardedRunIds.remove(rid)
+                    state.discardedRunOrder.removeAll { $0 == rid }
+                    if let idx = msgIdx {
+                        state.messages[idx].isStreaming = true
+                        state.messages[idx].isCancelled = false
+                        if let apr = task.pendingApproval {
+                            AgentStreamReducer.upsertApproval(apr, in: &state.messages[idx])
+                        }
+                        if let q = task.pendingQuestion {
+                            AgentStreamReducer.upsertQuestion(q, in: &state.messages[idx])
+                        }
+                    } else if task.pendingApproval != nil || task.pendingQuestion != nil {
+                        var created = AgentChatMessage(
+                            id: rid,
+                            runId: rid,
+                            role: .assistant,
+                            isStreaming: true,
+                            agentId: task.agentId,
+                            agentName: task.agentName.isEmpty ? task.agentId : task.agentName,
+                            startedAt: Date()
+                        )
+                        if let apr = task.pendingApproval {
+                            AgentStreamReducer.upsertApproval(apr, in: &created)
+                        }
+                        if let q = task.pendingQuestion {
+                            AgentStreamReducer.upsertQuestion(q, in: &created)
+                        }
+                        state.messages.append(created)
+                    }
                 } else {
                     state.activeRunId = nil
+                    if let idx = msgIdx {
+                        state.messages[idx].isStreaming = false
+                        state.messages[idx].activePhase = ""
+                        state.messages[idx].statusText = ""
+                        if task.status == AgentCockpitPolicy.taskStatusDone {
+                            state.messages[idx].isCancelled = false
+                            for tIdx in state.messages[idx].tools.indices where state.messages[idx].tools[tIdx].status == .running {
+                                state.messages[idx].tools[tIdx].status = .succeeded
+                            }
+                        } else if task.status == AgentCockpitPolicy.taskStatusCancelled {
+                            state.messages[idx].isCancelled = true
+                            for tIdx in state.messages[idx].tools.indices where state.messages[idx].tools[tIdx].status == .running {
+                                state.messages[idx].tools[tIdx].status = .failed
+                            }
+                        } else if task.status == AgentCockpitPolicy.taskStatusError {
+                            state.messages[idx].isCancelled = false
+                            if !task.error.isEmpty && (state.messages[idx].error?.isEmpty ?? true) {
+                                state.messages[idx].error = task.error
+                            }
+                            for tIdx in state.messages[idx].tools.indices where state.messages[idx].tools[tIdx].status == .running {
+                                state.messages[idx].tools[tIdx].status = .failed
+                            }
+                        }
+                    }
                 }
             } else if let tid = message.taskId, !tid.isEmpty {
                 state.activeTaskId = tid
@@ -149,6 +210,7 @@ public enum AgentCockpitReducer {
             }
 
         case AgentMessage.typeHandoffResult:
+            AgentStreamReducer.settleExternalLiveHistoryInPlace(&state)
             if let task = message.task {
                 upsertTask(task, in: &state.tasks)
             }
@@ -166,6 +228,8 @@ public enum AgentCockpitReducer {
             if !newTaskId.isEmpty {
                 state.activeTaskId = newTaskId
             }
+            state.activeWorktreePath = message.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            state.activeWorktreeBranch = message.branch?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             state.conversationId = message.task?.conversationId ?? ""
             state.lastSeq = 0
             if !newRunId.isEmpty {
@@ -251,7 +315,8 @@ public enum AgentCockpitReducer {
                 state.gitActionNotice = ""
             } else {
                 state.diffError = nil
-                state.gitActionNotice = message.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let rawNotice = message.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                state.gitActionNotice = AgentLiveProgressHelper.localizeGitNotice(rawNotice)
             }
 
         case AgentMessage.typeArenaResult:
@@ -272,13 +337,29 @@ public enum AgentCockpitReducer {
 
         case AgentMessage.typeWorktreeActionResult:
             state.worktreeActionBusy = false
+            if let list = message.worktrees {
+                state.worktrees = list
+            }
             if message.ok == false {
                 let err = message.error?.trimmingCharacters(in: .whitespacesAndNewlines)
                     ?? message.message?.trimmingCharacters(in: .whitespacesAndNewlines)
                     ?? ""
                 state.errorBanner = err.isEmpty ? CoreL10n.t("工作树操作失败") : err
-            } else if let msg = message.message?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty {
-                state.cockpitNotice = msg
+            } else {
+                if !state.activeWorktreePath.isEmpty {
+                    let targetWt = message.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let matchesTarget = !targetWt.isEmpty && AgentPathHelper.pathsEqual(state.activeWorktreePath, targetWt)
+                    let missingFromList = message.worktrees.map { list in
+                        !list.contains(where: { AgentPathHelper.pathsEqual($0.path, state.activeWorktreePath) })
+                    } ?? false
+                    if matchesTarget || missingFromList {
+                        state.activeWorktreePath = ""
+                        state.activeWorktreeBranch = ""
+                    }
+                }
+                if let msg = message.message?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty {
+                    state.cockpitNotice = AgentLiveProgressHelper.localizeGitNotice(msg)
+                }
             }
 
         case AgentMessage.typeWorkspaceContextResult:
@@ -710,7 +791,7 @@ public enum AgentToolActivityHelper {
 
     public static func classify(_ name: String) -> String {
         switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "edit", "edit_file", "write", "write_file", "write_to_file",
+        case "create", "edit", "edit_file", "write", "write_file", "write_to_file",
              "replace_file_content", "multi_replace_file_content",
              "multiedit", "notebookedit", "file_change", "filechange",
              "apply_patch", "patch", "str_replace_editor", "str_replace",
@@ -725,7 +806,7 @@ public enum AgentToolActivityHelper {
              "open_file", "view_image", "imageview", "cat", "get_file":
             return "read"
         case "grep", "grep_search", "search", "find_by_name", "glob", "list_dir",
-             "ls", "list_files", "web_search", "websearch", "web_search_call",
+             "ls", "list_files", "listfiles", "web_search", "websearch", "web_search_call",
              "webfetch", "fetch", "search_web":
             return "search"
         default:
@@ -742,11 +823,16 @@ public enum AgentToolActivityHelper {
         var editActions = 0
         var editedFilesSet = Set<String>()
         var unlabelledEdits = 0
+        var activeTool: AgentToolItem? = nil
         for tc in visible {
             switch tc.status {
-            case .running: running += 1
-            case .failed: failed += 1
-            case .succeeded: break
+            case .running:
+                running += 1
+                activeTool = tc
+            case .failed:
+                failed += 1
+            case .succeeded:
+                break
             }
             switch classify(tc.name) {
             case "edit":
@@ -756,7 +842,13 @@ public enum AgentToolActivityHelper {
                     unlabelledEdits += 1
                 } else {
                     for part in splitMultiFileSummary(clean) {
-                        editedFilesSet.insert(part.replacingOccurrences(of: "\\", with: "/").lowercased())
+                        var normPath = part.replacingOccurrences(of: "\\", with: "/")
+                        while normPath.hasPrefix("./") {
+                            normPath.removeFirst(2)
+                        }
+                        if !normPath.isEmpty {
+                            editedFilesSet.insert(normPath.lowercased())
+                        }
                     }
                 }
             case "run":
@@ -765,6 +857,12 @@ public enum AgentToolActivityHelper {
                 break
             }
         }
+        let activeToolSummary: String = {
+            guard let tc = activeTool else { return "" }
+            let clean = cleanToolSummary(tc.summary)
+            guard !clean.isEmpty else { return "" }
+            return classify(tc.name) == "run" ? AgentLiveProgressHelper.unwrapShellCommand(clean) : clean
+        }()
         let editedFiles = editedFilesSet.count + unlabelledEdits
         var parts: [String] = []
         if editedFiles == 1 {
@@ -780,8 +878,14 @@ public enum AgentToolActivityHelper {
         let breakdown = parts.joined(separator: " · ")
         if running > 0 || isStreaming {
             let runningLabel = CoreL10n.t("运行中")
+            if !breakdown.isEmpty && !activeToolSummary.isEmpty {
+                return "\(runningLabel) · \(breakdown) · \(activeToolSummary)"
+            }
             if !breakdown.isEmpty {
                 return "\(runningLabel) · \(breakdown)"
+            }
+            if !activeToolSummary.isEmpty {
+                return "\(runningLabel) · \(activeToolSummary)"
             }
             let actionsLabel = CoreL10n.f("%ld 项操作", visible.count)
             return "\(runningLabel) · \(actionsLabel)"
@@ -801,13 +905,25 @@ public enum AgentToolActivityHelper {
         return CoreL10n.f("已完成 %ld 项操作", visible.count)
     }
 
-    private static func cleanToolSummary(_ raw: String) -> String {
+    public static func cleanToolSummary(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.count >= 2 && s.hasPrefix("\"") && s.hasSuffix("\"") {
+        guard !s.isEmpty else { return "" }
+        if s.count >= 2 && s.hasPrefix("\"") && s.hasSuffix("\"") && !s.hasSuffix("…\"") {
             s = String(s.dropFirst().dropLast())
                 .replacingOccurrences(of: "\\\\", with: "\\")
                 .replacingOccurrences(of: "\\\"", with: "\"")
+        } else if s.hasPrefix("\"") && s.hasSuffix("…\"") {
+            let inner = String(s.dropFirst().dropLast(2))
+                .replacingOccurrences(of: "\\\\", with: "\\")
+                .replacingOccurrences(of: "\\\"", with: "\"")
+            s = inner + "…"
+        } else if s.hasPrefix("\"") && s.contains("\\\\") {
+            s = String(s.dropFirst())
+                .replacingOccurrences(of: "\\\\", with: "\\")
+                .replacingOccurrences(of: "\\\"", with: "\"")
         }
+        s = s.replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

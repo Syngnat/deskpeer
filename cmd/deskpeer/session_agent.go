@@ -91,6 +91,8 @@ type sessionAgentState struct {
 	mu                    sync.Mutex
 	catalogLoaded         bool
 	catalogFallbackTimer  *time.Timer
+	refreshTimer          *time.Timer
+	refreshSeq            uint64
 	elapsedTickerStop     chan struct{}
 	viewMode              int // 0=chat stream, 1=raw CLI PTY
 	agents                []protocol.AgentDescriptor
@@ -139,6 +141,11 @@ type sessionAgentState struct {
 	pendingAttachments    []*agentPendingAttachment
 	pickAttachmentsFn     func() ([]string, error)
 	activeRunID           string
+	externalInProgress    bool
+	elapsedVisibleFn      func() bool
+	elapsedTickHook       func()
+	activeWorktreePath    string
+	activeWorktreeBranch  string
 	discardedRuns         map[string]struct{}
 	discardedOrder        []string
 	draft                 string
@@ -469,6 +476,7 @@ func (cs *controllerSession) handleAgentChannelClosed() {
 			settleRunningToolsLocked(m, "error")
 		}
 		as.activeRunID = ""
+		as.externalInProgress = false
 		as.statusBanner = ""
 		as.stopElapsedTickerLocked()
 	}
@@ -501,15 +509,42 @@ func (cs *controllerSession) cleanupAgentTimers() {
 		as.ptyResizeTimer.Stop()
 		as.ptyResizeTimer = nil
 	}
+	if as.cockpit != nil {
+		as.cockpit.clearConfirmLocked()
+		as.cockpit.artifactsByID = make(map[string]*agentArtifactDownload)
+		as.cockpit.latestSnapshot = nil
+		as.cockpit.previewArtifactID = ""
+	}
 	as.stopElapsedTickerLocked()
 	as.mu.Unlock()
 }
 
 func (as *sessionAgentState) stopElapsedTickerLocked() {
-	if as != nil && as.elapsedTickerStop != nil {
+	if as == nil {
+		return
+	}
+	as.cancelPendingUIRefreshLocked()
+	if as.elapsedTickerStop != nil {
 		close(as.elapsedTickerStop)
 		as.elapsedTickerStop = nil
 	}
+}
+
+func (cs *controllerSession) canTickAgentElapsedUILocked(as *sessionAgentState) bool {
+	if cs == nil || cs.closed.Load() {
+		return false
+	}
+	if as != nil && as.elapsedVisibleFn != nil {
+		return as.elapsedVisibleFn()
+	}
+	if cs.app == nil {
+		return false
+	}
+	win := cs.app.sessionWin.Load()
+	if win == nil || win.IsDestroyed() || win.IsMinimized() || !cs.isActiveTab() {
+		return false
+	}
+	return true
 }
 
 func (cs *controllerSession) startAgentElapsedTickerLocked(as *sessionAgentState) {
@@ -530,7 +565,7 @@ func (cs *controllerSession) startAgentElapsedTickerLocked(as *sessionAgentState
 					return
 				}
 				as.mu.Lock()
-				stillActive := as.activeRunID != "" && as.elapsedTickerStop == stopCh
+				stillActive := (as.activeRunID != "" || as.hasStreamingHistoryLocked()) && as.elapsedTickerStop == stopCh
 				if !stillActive {
 					if as.elapsedTickerStop == stopCh {
 						close(as.elapsedTickerStop)
@@ -539,9 +574,14 @@ func (cs *controllerSession) startAgentElapsedTickerLocked(as *sessionAgentState
 					as.mu.Unlock()
 					return
 				}
+				canTick := cs.canTickAgentElapsedUILocked(as)
+				hook := as.elapsedTickHook
 				as.mu.Unlock()
-				// Respect L-027: only refresh UI when a session window is actually present.
-				if cs.app != nil && cs.app.sessionWin.Load() != nil {
+				// Respect L-027: only refresh UI when the session window is active and not minimized.
+				if canTick {
+					if hook != nil {
+						hook()
+					}
 					cs.updateSessionUI(func() {})
 				}
 			}
@@ -673,6 +713,18 @@ func (cs *controllerSession) refreshAgentCatalog() {
 	}
 }
 
+func (as *sessionAgentState) cancelPendingUIRefreshLocked() {
+	if as == nil {
+		return
+	}
+	as.refreshSeq++
+	if as.refreshTimer != nil {
+		as.refreshTimer.Stop()
+		as.refreshTimer = nil
+	}
+	as.refreshPending.Store(false)
+}
+
 func (cs *controllerSession) scheduleAgentUIRefresh() {
 	as := cs.ensureAgentState()
 	if as == nil {
@@ -681,13 +733,24 @@ func (cs *controllerSession) scheduleAgentUIRefresh() {
 	if !as.refreshPending.CompareAndSwap(false, true) {
 		return
 	}
-	time.AfterFunc(33*time.Millisecond, func() {
+	as.mu.Lock()
+	as.refreshSeq++
+	seq := as.refreshSeq
+	as.refreshTimer = time.AfterFunc(33*time.Millisecond, func() {
+		as.mu.Lock()
+		if as.refreshSeq != seq {
+			as.mu.Unlock()
+			return
+		}
+		as.refreshTimer = nil
 		as.refreshPending.Store(false)
+		as.mu.Unlock()
 		if cs.closed.Load() {
 			return
 		}
 		cs.updateSessionUI(func() {})
 	})
+	as.mu.Unlock()
 }
 
 func (cs *controllerSession) handleAgentMessage(raw []byte) {
@@ -745,7 +808,7 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 	case protocol.AgentMsgHistoryMessages:
 		cs.handleAgentHistoryMessages(msg)
 	case protocol.AgentMsgEvent:
-		cs.handleAgentStreamEventWithMeta(msg.TaskID, msg.RunID, msg.Seq, msg.Event)
+		cs.handleAgentStreamEventMsg(msg)
 	case protocol.AgentMsgPtyReady:
 		var needResize bool
 		var targetCols, targetRows int
@@ -942,9 +1005,13 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	cwdChanged := prevCwd != "" && as.currentCwd != prevCwd
 	lostSelection := !selectedSelectable || len(as.allowedRoots) == 0 || strings.TrimSpace(as.currentCwd) == ""
 	var cancelUploads []string
+	var refreshDiff, refreshGit, refreshWT, refreshCtx bool
 	if agentChanged || cwdChanged || lostSelection {
 		cancelRunID = as.discardActiveRunLocked()
 		as.clearQueueAndSteerLocked()
+		as.externalInProgress = false
+		as.activeWorktreePath = ""
+		as.activeWorktreeBranch = ""
 		as.conversationID = ""
 		as.historyLoadReqID = ""
 		as.historyLoading = false
@@ -952,6 +1019,7 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	}
 	if cwdChanged || len(as.allowedRoots) == 0 {
 		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
+		refreshDiff, refreshGit, refreshWT, refreshCtx = as.resetWorkspaceScopedCockpitLocked()
 	}
 
 	if selected != nil && selectedSelectable && strings.TrimSpace(as.currentCwd) != "" {
@@ -991,6 +1059,7 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	if needArchiveHistory {
 		cs.requestAgentHistoryForCurrent()
 	}
+	cs.refreshOpenWorkspaceCockpit(refreshDiff, refreshGit, refreshWT, refreshCtx)
 	cs.updateSessionUI(func() {
 		if statusTitle != "" {
 			cs.status = "AI Agent · " + statusTitle

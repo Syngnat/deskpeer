@@ -192,7 +192,11 @@ private fun N4AgentAssistantCard(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp, color = n4.stageAccent)
                     Text(
-                        text = message.statusText.ifBlank { stringResource(R.string.agent_streaming_label) },
+                        text = if (message.statusText.isNotBlank()) {
+                            localizeAgentStatusUi(message.statusText)
+                        } else {
+                            stringResource(R.string.agent_streaming_label)
+                        },
                         color = n4.stageAccent,
                         fontSize = N4TokensGen.TextXs,
                         maxLines = 1,
@@ -222,14 +226,14 @@ private fun N4AgentAssistantCard(
             )
         }
 
-        message.pendingApproval?.let { approval ->
+        message.effectiveApprovals.forEach { approval ->
             N4AgentApprovalCard(
                 approval = approval,
                 onDecision = { decision, optionId -> onApprovalDecision(approval.id, decision, optionId) },
             )
         }
 
-        message.pendingQuestion?.let { question ->
+        message.effectiveQuestions.forEach { question ->
             N4AgentQuestionCard(
                 question = question,
                 onSubmit = { answers -> onQuestionAnswer(question.id, answers, false) },

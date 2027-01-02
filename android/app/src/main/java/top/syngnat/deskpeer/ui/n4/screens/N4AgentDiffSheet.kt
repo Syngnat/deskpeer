@@ -3,7 +3,6 @@ package top.syngnat.deskpeer.ui.n4.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
@@ -26,24 +24,25 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import top.syngnat.deskpeer.R
-import top.syngnat.deskpeer.core.model.AgentGitDiff
-import top.syngnat.deskpeer.core.model.AgentGitFileDiff
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
-import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,6 +62,26 @@ internal fun N4AgentDiffSheet(
     val n4 = LocalN4Palette.current
     val diff = state.gitDiff
     val latestCheckpoint = state.messages.lastOrNull { it.checkpointId.isNotBlank() }?.checkpointId.orEmpty()
+    val firstFilePath = diff?.files?.firstOrNull()?.path
+    var expandedFiles by remember(firstFilePath) {
+        mutableStateOf(if (firstFilePath != null) setOf(firstFilePath) else emptySet())
+    }
+    var showAllLinesFiles by remember(firstFilePath) { mutableStateOf(emptySet<String>()) }
+    var armedRevertPath by remember { mutableStateOf<String?>(null) }
+    var armedHeaderUndo by remember(latestCheckpoint) { mutableStateOf(false) }
+
+    LaunchedEffect(armedRevertPath) {
+        if (armedRevertPath != null) {
+            delay(3_000L)
+            armedRevertPath = null
+        }
+    }
+    LaunchedEffect(armedHeaderUndo) {
+        if (armedHeaderUndo) {
+            delay(3_000L)
+            armedHeaderUndo = false
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -109,22 +128,30 @@ internal fun N4AgentDiffSheet(
                 ) {
                     if (latestCheckpoint.isNotBlank()) {
                         val cpShape = RoundedCornerShape(N4TokensGen.RadiusSm)
+                        val undoAccent = if (armedHeaderUndo) n4.stageDanger else n4.warning
                         Row(
                             modifier = Modifier
                                 .clip(cpShape)
-                                .background(n4.warningSoft, cpShape)
-                                .border(1.dp, n4.warning.copy(alpha = 0.45f), cpShape)
+                                .background(undoAccent.copy(alpha = 0.16f), cpShape)
+                                .border(1.dp, undoAccent.copy(alpha = 0.50f), cpShape)
                                 .clickable(enabled = state.rollingBackCheckpointId == null, role = Role.Button) {
-                                    onRollbackCheckpoint(latestCheckpoint)
+                                    if (armedHeaderUndo) {
+                                        armedHeaderUndo = false
+                                        onRollbackCheckpoint(latestCheckpoint)
+                                    } else {
+                                        armedHeaderUndo = true
+                                    }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(Icons.Outlined.Undo, contentDescription = null, tint = n4.warning, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Outlined.Undo, contentDescription = null, tint = undoAccent, modifier = Modifier.size(14.dp))
                             Text(
-                                text = stringResource(R.string.agent_checkpoint_undo),
-                                color = n4.warning,
+                                text = stringResource(
+                                    if (armedHeaderUndo) R.string.agent_confirm_tap_again else R.string.agent_checkpoint_undo,
+                                ),
+                                color = undoAccent,
                                 fontSize = N4TokensGen.TextXs,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -177,150 +204,88 @@ internal fun N4AgentDiffSheet(
                             onCheckoutBranch = onCheckoutBranch,
                         )
                     }
+                    val stagedSet = remember(state.gitStatus?.stagedFiles) {
+                        state.gitStatus?.stagedFiles?.toSet().orEmpty()
+                    }
+                    val virtualRows = remember(diff.files, expandedFiles, showAllLinesFiles, stagedSet) {
+                        buildVirtualDiffRows(
+                            files = diff.files,
+                            expandedFiles = expandedFiles,
+                            showAllLinesFiles = showAllLinesFiles,
+                            stagedFiles = stagedSet,
+                        )
+                    }
                     LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                        verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
                     ) {
-                        items(diff.files, key = { it.path }) { file ->
-                            N4AgentDiffFileCard(
-                                file = file,
-                                reverting = state.revertingPath == file.path,
-                                onStage = { onStageFile(file.path, true) },
-                                onRevert = { onRevertFile(file.path) },
-                                onOpenFile = { onOpenFile(file.path) },
-                            )
+                        items(
+                            items = virtualRows,
+                            key = { it.key },
+                            contentType = { it.contentType },
+                        ) { row ->
+                            when (row) {
+                                is N4VirtualDiffRow.FileHeader -> {
+                                    Box(modifier = Modifier.padding(top = 6.dp)) {
+                                        N4AgentDiffFileHeaderRow(
+                                            row = row,
+                                            reverting = state.revertingPath == row.file.path,
+                                            armedRevert = armedRevertPath == row.file.path,
+                                            gitBusy = state.gitActionBusy,
+                                            onToggleExpand = {
+                                                expandedFiles = if (row.expanded) {
+                                                    expandedFiles - row.file.path
+                                                } else {
+                                                    expandedFiles + row.file.path
+                                                }
+                                            },
+                                            onOpenFile = { onOpenFile(row.file.path) },
+                                            onToggleStage = { onStageFile(row.file.path, !row.isStaged) },
+                                            onTapRevert = {
+                                                if (armedRevertPath == row.file.path) {
+                                                    armedRevertPath = null
+                                                    onRevertFile(row.file.path)
+                                                } else {
+                                                    armedRevertPath = row.file.path
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                                is N4VirtualDiffRow.BinaryNotice -> {
+                                    Text(
+                                        text = stringResource(R.string.agent_diff_binary),
+                                        color = n4.stageMuted,
+                                        fontSize = N4TokensGen.TextXs,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(n4.stageBg)
+                                            .padding(10.dp),
+                                    )
+                                }
+                                is N4VirtualDiffRow.HunkHeader -> {
+                                    N4AgentDiffCodeLineRow(text = row.header, isHunkHeader = true)
+                                }
+                                is N4VirtualDiffRow.DiffLine -> {
+                                    N4AgentDiffCodeLineRow(text = row.text, isHunkHeader = false)
+                                }
+                                is N4VirtualDiffRow.ShowAllLinesToggle -> {
+                                    Text(
+                                        text = stringResource(R.string.agent_diff_show_all_lines, row.totalLines),
+                                        color = n4.stageAccent,
+                                        fontSize = N4TokensGen.TextXs,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(n4.stageSurface)
+                                            .clickable(role = Role.Button) {
+                                                showAllLinesFiles = showAllLinesFiles + row.filePath
+                                            }
+                                            .padding(vertical = 7.dp),
+                                    )
+                                }
+                            }
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun N4AgentDiffFileCard(
-    file: AgentGitFileDiff,
-    reverting: Boolean,
-    onStage: () -> Unit,
-    onRevert: () -> Unit,
-    onOpenFile: () -> Unit,
-) {
-    val n4 = LocalN4Palette.current
-    val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
-    val statusColor = when (file.status.uppercase()) {
-        "A", "?" -> n4.success
-        "D" -> n4.stageDanger
-        else -> n4.warning
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(n4.stageSurface, shape)
-            .border(1.dp, n4.stageBorder, shape),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(n4.stageRaised)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            DesignStatusPill(
-                text = file.status.ifBlank { "M" },
-                foregroundColor = statusColor,
-                backgroundColor = statusColor.copy(alpha = 0.16f),
-                dot = false,
-            )
-            Text(
-                text = file.path,
-                color = n4.stageAccent,
-                fontSize = N4TokensGen.TextXs,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(role = Role.Button, onClick = onOpenFile),
-            )
-            Text(
-                text = "+${file.additions} -${file.deletions}",
-                color = n4.stageMuted,
-                fontSize = N4TokensGen.TextXs,
-                fontFamily = FontFamily.Monospace,
-            )
-            val revShape = RoundedCornerShape(N4TokensGen.RadiusXs)
-            Text(
-                text = stringResource(R.string.agent_git_stage_file),
-                color = n4.stageAccent,
-                fontSize = N4TokensGen.TextXs,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .clip(revShape)
-                    .background(n4.stageAccent.copy(alpha = 0.14f), revShape)
-                    .clickable(role = Role.Button, onClick = onStage)
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-            )
-            Text(
-                text = stringResource(if (reverting) R.string.agent_diff_reverting else R.string.agent_diff_revert),
-                color = n4.stageDanger,
-                fontSize = N4TokensGen.TextXs,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .clip(revShape)
-                    .background(n4.stageDanger.copy(alpha = 0.14f), revShape)
-                    .clickable(enabled = !reverting, role = Role.Button, onClick = onRevert)
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-            )
-        }
-        if (file.binary) {
-            Text(
-                text = stringResource(R.string.agent_diff_binary),
-                color = n4.stageMuted,
-                fontSize = N4TokensGen.TextXs,
-                modifier = Modifier.padding(10.dp),
-            )
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(n4.stageBg)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 6.dp),
-            ) {
-                file.hunks.forEach { hunk ->
-                    if (hunk.header.isNotBlank()) {
-                        Text(
-                            text = hunk.header,
-                            color = n4.stageAccent,
-                            fontSize = N4TokensGen.TextXs,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                    hunk.lines.forEach { line ->
-                        val bg = when {
-                            line.startsWith("+") -> n4.success.copy(alpha = 0.16f)
-                            line.startsWith("-") -> n4.stageDanger.copy(alpha = 0.16f)
-                            else -> Color.Transparent
-                        }
-                        val fg = when {
-                            line.startsWith("+") -> n4.success
-                            line.startsWith("-") -> n4.stageDanger
-                            else -> n4.stageText
-                        }
-                        Text(
-                            text = line,
-                            color = fg,
-                            fontSize = N4TokensGen.TextXs,
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 16.sp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(bg)
-                                .padding(horizontal = 8.dp, vertical = 1.dp),
-                        )
                     }
                 }
             }

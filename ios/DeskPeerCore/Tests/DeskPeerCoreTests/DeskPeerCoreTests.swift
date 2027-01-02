@@ -5233,7 +5233,7 @@ final class DeskPeerCoreTests: XCTestCase {
         let multiSummary = AgentToolActivityHelper.summarize(tools: multiTools, isStreaming: false)
         XCTAssertTrue(multiSummary.contains("已编辑 2 个文件"))
 
-        // Trailing-user in_progress=true synthesizes hist-live placeholder and anchors IDs to totalMessages.
+        // Trailing-user in_progress=true retains settled hist-1..hist-2 prefix, synthesizes hist-live placeholder, and anchors IDs to totalMessages.
         let userOnlyActive = AgentStreamReducer.reduce(state: refreshed, message: AgentMessage(
             type: AgentMessage.typeHistoryMessages,
             agentId: "codex",
@@ -5243,12 +5243,15 @@ final class DeskPeerCoreTests: XCTestCase {
             totalMessages: 10,
             inProgress: true
         ))
-        XCTAssertEqual(userOnlyActive.messages.count, 2)
-        XCTAssertEqual(userOnlyActive.messages[0].id, "hist-10")
-        XCTAssertEqual(userOnlyActive.messages[1].id, "hist-live")
-        XCTAssertTrue(userOnlyActive.messages[1].isStreaming)
+        XCTAssertEqual(userOnlyActive.messages.count, 4)
+        XCTAssertEqual(userOnlyActive.messages[0].id, "hist-1")
+        XCTAssertEqual(userOnlyActive.messages[1].id, "hist-2")
+        XCTAssertFalse(userOnlyActive.messages[1].isStreaming)
+        XCTAssertEqual(userOnlyActive.messages[2].id, "hist-10")
+        XCTAssertEqual(userOnlyActive.messages[3].id, "hist-live")
+        XCTAssertTrue(userOnlyActive.messages[3].isStreaming)
 
-        // Completion push settles streaming=false.
+        // Completion push settles streaming=false while retaining hist-1..hist-2 prefix.
         let settled = AgentStreamReducer.reduce(state: userOnlyActive, message: AgentMessage(
             type: AgentMessage.typeHistoryMessages,
             agentId: "codex",
@@ -5261,7 +5264,9 @@ final class DeskPeerCoreTests: XCTestCase {
             totalMessages: 11,
             inProgress: false
         ))
-        XCTAssertFalse(settled.messages[1].isStreaming)
+        XCTAssertEqual(settled.messages.count, 4)
+        XCTAssertEqual(settled.messages[3].id, "hist-11")
+        XCTAssertFalse(settled.messages[3].isStreaming)
 
         // Active run & mismatched conversationId reject refresh pushes.
         var runningSt = settled
@@ -5274,7 +5279,7 @@ final class DeskPeerCoreTests: XCTestCase {
             messages: [AgentHistoryMessage(role: "user", text: "leak")],
             inProgress: true
         ))
-        XCTAssertEqual(wrongConvRefresh.messages[1].text, "Done.")
+        XCTAssertEqual(wrongConvRefresh.messages[3].text, "Done.")
 
         // Starting a new chat ignores late refresh pushes from the previous conversation.
         let freshChat = AgentStreamReducer.startNewConversation(state: refreshed)
@@ -6079,6 +6084,426 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(st.messages.last?.activePhase, "")
         XCTAssertTrue(st.messages.last!.isCancelled)
         XCTAssertEqual(st.messages.last?.tools.first?.status, .failed)
+    }
+
+    func testBatchAMultiTurnTaskIdWorktreeSyncEscalationAndDirsHistoryRequestGuard() throws {
+        // 1. SessionKind.portForward wire parity + Permissions.forSessionKind guest escalation mapping
+        XCTAssertEqual(SessionKind.normalize("port_forward"), .portForward)
+        XCTAssertEqual(SessionKind.normalize(" PORT_FORWARD "), .portForward)
+        let filesEsc = Permissions.forSessionKind(.files)
+        XCTAssertTrue(filesEsc.files && !filesEsc.agentCLI && !filesEsc.screen)
+        let shellEsc = Permissions.forSessionKind(.shell)
+        XCTAssertTrue(shellEsc.terminal && !shellEsc.agentCLI && !shellEsc.screen)
+        let desktopEsc = Permissions.forSessionKind(.desktop)
+        XCTAssertTrue(desktopEsc.screen && desktopEsc.mouse && desktopEsc.keyboard && desktopEsc.files && !desktopEsc.agentCLI)
+        let pfEsc = Permissions.forSessionKind(.portForward)
+        XCTAssertTrue(pfEsc.portForward && !pfEsc.agentCLI && !pfEsc.screen)
+
+        // 2. P0-1 Multi-turn activeTaskId / lastSeq lifecycle: Turn 2 must get its own taskId and accept seq=1..N
+        let claude = AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true)
+        let codex = AgentDescriptor(id: "codex", name: "Codex", available: true, supportsStream: true)
+        var st = AgentSessionState(
+            catalogLoaded: true,
+            agents: [claude, codex],
+            allowedRoots: ["/repo", "/repo2"],
+            selectedAgentId: "claude",
+            selectedCwd: "/repo",
+            useWorktree: true
+        )
+
+        st = AgentStreamReducer.appendUserPrompt(state: st, runId: "run-1", prompt: "Turn 1")
+        XCTAssertEqual(st.activeRunId, "run-1")
+        XCTAssertEqual(st.activeTaskId, "run-1")
+        XCTAssertEqual(st.lastSeq, 0)
+
+        // Single-run worktree event populates activeWorktreePath / activeWorktreeBranch & effectiveInspectionCwd
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-1",
+                cwd: "/repo/.deskpeer-worktrees/wt-1",
+                taskId: "run-1",
+                seq: 1,
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindStatus, seq: 1, status: "Isolated Git worktree ready: dp/wt-1"),
+                branch: "dp/wt-1",
+                worktreePath: "/repo/.deskpeer-worktrees/wt-1"
+            )
+        )
+        XCTAssertEqual(st.activeWorktreePath, "/repo/.deskpeer-worktrees/wt-1")
+        XCTAssertEqual(st.activeWorktreeBranch, "dp/wt-1")
+        XCTAssertEqual(st.effectiveInspectionCwd, "/repo/.deskpeer-worktrees/wt-1")
+
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-1",
+                taskId: "run-1",
+                seq: 15,
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, seq: 15, conversationId: "conv-1")
+            )
+        )
+        XCTAssertNil(st.activeRunId)
+        XCTAssertTrue(st.discardedRunIds.contains("run-1"))
+        XCTAssertEqual(st.lastSeq, 15)
+        // Worktree remains inspectable after Turn 1 finishes until applied/removed or switched
+        XCTAssertEqual(st.effectiveInspectionCwd, "/repo/.deskpeer-worktrees/wt-1")
+
+        // Turn 2 in the same conversation updates activeTaskId to run-2 and resets lastSeq to 0
+        st = AgentStreamReducer.appendUserPrompt(state: st, runId: "run-2", prompt: "Turn 2")
+        XCTAssertEqual(st.activeRunId, "run-2")
+        XCTAssertEqual(st.activeTaskId, "run-2")
+        XCTAssertEqual(st.lastSeq, 0)
+
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-2",
+                taskId: "run-2",
+                seq: 1,
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, seq: 1, text: "Turn 2 live reply")
+            )
+        )
+        XCTAssertEqual(st.messages.last?.text, "Turn 2 live reply")
+
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-2",
+                taskId: "run-2",
+                seq: 2,
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, seq: 2, conversationId: "conv-1")
+            )
+        )
+        XCTAssertNil(st.activeRunId)
+        XCTAssertFalse(st.messages.last!.isStreaming)
+
+        // Worktree apply/remove clears activeWorktreePath back to selectedCwd
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeWorktreeActionResult,
+                cwd: "/repo",
+                ok: true,
+                message: "Applied worktree",
+                worktreePath: "/repo/.deskpeer-worktrees/wt-1",
+                worktrees: []
+            )
+        )
+        XCTAssertEqual(st.activeWorktreePath, "")
+        XCTAssertEqual(st.effectiveInspectionCwd, "/repo")
+
+        // Conversation/workspace/agent switches all reset activeTaskId, lastSeq, and activeWorktreePath
+        st.activeWorktreePath = "/repo/.deskpeer-worktrees/wt-2"
+        let newChat = AgentStreamReducer.startNewConversation(state: st)
+        XCTAssertNil(newChat.activeTaskId)
+        XCTAssertEqual(newChat.lastSeq, 0)
+        XCTAssertEqual(newChat.activeWorktreePath, "")
+
+        let openedHist = AgentStreamReducer.openHistory(
+            state: st,
+            item: AgentHistoryItem(agentId: "claude", cwd: "/repo", conversationId: "conv-hist", title: "Old")
+        )
+        XCTAssertNil(openedHist.activeTaskId)
+        XCTAssertEqual(openedHist.lastSeq, 0)
+        XCTAssertEqual(openedHist.activeWorktreePath, "")
+
+        let switchedWs = AgentStreamReducer.selectWorkspace(state: st, cwd: "/repo2")
+        XCTAssertNil(switchedWs.activeTaskId)
+        XCTAssertEqual(switchedWs.lastSeq, 0)
+        XCTAssertEqual(switchedWs.activeWorktreePath, "")
+
+        let switchedAg = AgentStreamReducer.selectAgent(state: st, agentId: "codex")
+        XCTAssertNil(switchedAg.activeTaskId)
+        XCTAssertEqual(switchedAg.lastSeq, 0)
+        XCTAssertEqual(switchedAg.activeWorktreePath, "")
+
+        // 3. Concurrent typeDirs / list_dirs error must NOT wipe pendingHistoryLoadRequestId
+        var histSt = openedHist
+        histSt.pendingHistoryLoadRequestId = "hist-req-42"
+        histSt.pendingListDirsRequestId = "dirs-req-1"
+        histSt = AgentStreamReducer.reduce(
+            state: histSt,
+            message: AgentMessage(type: AgentMessage.typeDirs, requestId: "dirs-req-1", cwd: "/repo", dirs: [])
+        )
+        XCTAssertEqual(histSt.pendingHistoryLoadRequestId, "hist-req-42")
+
+        histSt.pendingListDirsRequestId = "dirs-req-2"
+        histSt = AgentStreamReducer.reduce(
+            state: histSt,
+            message: AgentMessage(type: AgentMessage.typeError, requestId: "dirs-req-2", errorCode: "not_found", error: "dir error")
+        )
+        XCTAssertEqual(histSt.pendingHistoryLoadRequestId, "hist-req-42")
+    }
+
+    func testBatchBTotalToolsPrefixRetentionExternalWatchReconnectClassifierMultiApprovalsAndProjectTree() throws {
+        // 1. total_tools wire decode + ID anchoring + prefix retention + empty-refresh guard + externalInProgress
+        let rawHm = Data(#"{"role":"assistant","text":"working","total_tools":90,"in_progress":true,"tools":[{"name":"edit_file","summary":"./src/a.swift","status":"running"}]}"#.utf8)
+        let decodedHm = try Wire.decoder.decode(AgentHistoryMessage.self, from: rawHm)
+        XCTAssertEqual(decodedHm.totalTools, 90)
+
+        let claude = AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true)
+        var st = AgentSessionState(
+            catalogLoaded: true,
+            agents: [claude],
+            allowedRoots: ["/repo"],
+            canManageRoots: true,
+            selectedAgentId: "claude",
+            selectedCwd: "/repo",
+            conversationId: "conv-live"
+        )
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeHistoryMessages,
+                conversationId: "conv-live",
+                messages: [
+                    AgentHistoryMessage(role: "user", text: "Turn 1"),
+                    AgentHistoryMessage(role: "assistant", text: "Reply 1"),
+                    decodedHm
+                ],
+                totalMessages: 3,
+                inProgress: true
+            )
+        )
+        XCTAssertTrue(st.externalInProgress)
+        XCTAssertEqual(st.messages.map(\.id), ["hist-1", "hist-2", "hist-3"])
+        XCTAssertEqual(st.messages.last?.tools.first?.id, "ht-3-90")
+
+        // Prefix retention when refresh=true drops front messages (msgBaseOffset = 2)
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeHistoryMessages,
+                conversationId: "conv-live",
+                refresh: true,
+                messages: [
+                    AgentHistoryMessage(
+                        role: "assistant",
+                        text: "Updated tail",
+                        tools: [AgentHistoryToolItem(name: "edit_file", summary: "src/b.swift", status: "running")],
+                        totalTools: 91,
+                        inProgress: true
+                    )
+                ],
+                totalMessages: 3,
+                inProgress: true
+            )
+        )
+        XCTAssertEqual(st.messages.map(\.id), ["hist-1", "hist-2", "hist-3"])
+        XCTAssertEqual(st.messages.last?.tools.first?.id, "ht-3-91")
+
+        // Empty refresh=true preserves messages and settles externalInProgress when inProgress=false
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeHistoryMessages,
+                conversationId: "conv-live",
+                refresh: true,
+                messages: [],
+                inProgress: false
+            )
+        )
+        XCTAssertEqual(st.messages.count, 3)
+        XCTAssertFalse(st.externalInProgress)
+        XCTAssertFalse(st.messages.last!.isStreaming)
+
+        // Takeover while external hist-live is streaming removes hist-live and settles prior hist-* bubbles
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeHistoryMessages,
+                conversationId: "conv-live",
+                refresh: true,
+                messages: [AgentHistoryMessage(role: "user", text: "Turn 2")],
+                totalMessages: 4,
+                inProgress: true
+            )
+        )
+        XCTAssertEqual(st.messages.last?.id, "hist-live")
+        st = AgentStreamReducer.appendUserPrompt(state: st, runId: "takeover-1", prompt: "Take over")
+        XCTAssertFalse(st.externalInProgress)
+        XCTAssertFalse(st.messages.contains(where: { $0.id == "hist-live" }))
+        XCTAssertTrue(st.messages.filter { $0.runId.isEmpty }.allSatisfy { !$0.isStreaming })
+
+        // 2. prepareForReconnect preserves non-cancelled message & running tools when activeTaskId exists, and task_subscribed restores isStreaming
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "takeover-1",
+                taskId: "takeover-1",
+                seq: 1,
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, seq: 1, toolId: "t1", toolName: "terminal", toolSummary: "/bin/zsh -lc 'go test'")
+            )
+        )
+        let reconnecting = AgentStreamReducer.prepareForReconnect(state: st)
+        let pausedMsg = reconnecting.messages.last!
+        XCTAssertFalse(pausedMsg.isCancelled)
+        XCTAssertEqual(pausedMsg.tools.first?.status, .running)
+
+        let resub = AgentStreamReducer.reduce(
+            state: reconnecting,
+            message: AgentMessage(
+                type: AgentMessage.typeTaskSubscribed,
+                taskId: "takeover-1",
+                task: AgentTaskSummary(taskId: "takeover-1", runId: "takeover-1", agentId: "claude", cwd: "/repo", status: "running")
+            )
+        )
+        XCTAssertTrue(resub.messages.last!.isStreaming)
+        XCTAssertFalse(resub.messages.last!.isCancelled)
+        XCTAssertEqual(resub.activeRunId, "takeover-1")
+
+        // 3. Multi-approval list, tool classifier/summary/unwrap parity, LocalizeAgentStatus, and ProjectTree pinned sort + allowedRoots
+        var multi = resub
+        multi = AgentStreamReducer.reduce(
+            state: multi,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "takeover-1",
+                taskId: "takeover-1",
+                seq: 2,
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindApprovalRequest, seq: 2, approval: AgentApprovalRequest(id: "a1", title: "First"))
+            )
+        )
+        multi = AgentStreamReducer.reduce(
+            state: multi,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "takeover-1",
+                taskId: "takeover-1",
+                seq: 3,
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindApprovalResolved, seq: 3, approval: AgentApprovalRequest(id: "a1", title: "First", decision: "allow_once"))
+            )
+        )
+        multi = AgentStreamReducer.reduce(
+            state: multi,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "takeover-1",
+                taskId: "takeover-1",
+                seq: 4,
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindApprovalRequest, seq: 4, approval: AgentApprovalRequest(id: "a2", title: "Second"))
+            )
+        )
+        XCTAssertEqual(multi.messages.last?.effectiveApprovals.count, 2)
+        XCTAssertEqual(multi.messages.last?.effectiveApprovals.first?.decision, "allow_once")
+
+        XCTAssertEqual(AgentToolActivityHelper.classify("listfiles"), "search")
+        XCTAssertEqual(AgentToolActivityHelper.classify("create"), "edit")
+        XCTAssertEqual(AgentToolActivityHelper.cleanToolSummary(#""C:\\work\\a.swift…""#), #"C:\work\a.swift…"#)
+        let dedupSummary = AgentToolActivityHelper.summarize(
+            tools: [
+                AgentToolItem(id: "1", name: "edit_file", summary: "./a.swift", status: .succeeded),
+                AgentToolItem(id: "2", name: "write_file", summary: "a.swift", status: .succeeded),
+                AgentToolItem(id: "3", name: "terminal", summary: "/bin/zsh -lc 'npm test'", status: .running)
+            ],
+            isStreaming: true
+        )
+        XCTAssertTrue(dedupSummary.contains("1 个文件") && dedupSummary.contains("npm test"))
+        XCTAssertEqual(
+            AgentLiveProgressHelper.displayTool(AgentToolItem(id: "3", name: "write_stdin", summary: "/bin/sh -c 'ls -la'", status: .running)).summary,
+            "ls -la"
+        )
+        XCTAssertTrue(AgentLiveProgressHelper.localizeStatus("Starting MCP server: linear").contains("linear"))
+        XCTAssertTrue(AgentLiveProgressHelper.localizeStatus("Step 1/3: Build").contains("1/3"))
+
+        var treeState = st
+        treeState.recentSessions = [
+            AgentHistoryItem(agentId: "claude", cwd: "/repo", conversationId: "c-pin", title: "Pinned", updatedAt: 50, pinned: true),
+            AgentHistoryItem(agentId: "claude", cwd: "/repo", conversationId: "c-new", title: "Newer", updatedAt: 100, pinned: false),
+            AgentHistoryItem(agentId: "claude", cwd: "/outside/arch", conversationId: "c-arch", title: "Out", updatedAt: 200, archived: true)
+        ]
+        let activeGroups = AgentProjectTreeBuilder.build(state: treeState, archiveFilter: "active")
+        XCTAssertEqual(activeGroups.first(where: { $0.path == "/repo" })?.sessions.map(\.conversationId), ["c-pin", "c-new"])
+        let archivedGroups = AgentProjectTreeBuilder.build(state: treeState, archiveFilter: "archived")
+        XCTAssertEqual(archivedGroups.first(where: { $0.path == "/outside/arch" })?.allowed, false)
+    }
+
+    func testBatchCMarkdownStreamingPrefixCacheByteBoundedPreviewCacheAndHapticCueKey() {
+        // 1. Streaming prefix cache matches full AgentMarkdownParser output at every incremental step & memoizes 1Hz ticks
+        let mdCache = AgentMarkdownCache(maxEntries: 16)
+        let fullDoc = """
+        # Release Plan
+
+        First paragraph with `inline code` and [link](https://example.com).
+
+        - [x] Verify wire parity
+        - [ ] Run Android lintDebug
+
+        ```swift
+        func greet() -> String {
+            return "hello"
+        }
+        ```
+
+        | Platform | Budget |
+        | :--- | ---: |
+        | iOS | 32 MiB |
+        | Android | 32 MiB |
+
+        > Final blockquote summary across
+        > two lines of streaming text.
+        """
+        let chars = Array(fullDoc)
+        var step = 5
+        while step <= chars.count {
+            let prefix = String(chars.prefix(step))
+            let cachedBlocks = mdCache.parseBlocks(prefix)
+            let expectedBlocks = AgentMarkdownParser.parseBlocks(prefix)
+            XCTAssertEqual(cachedBlocks, expectedBlocks, "Mismatch at streaming length \(step)")
+            step += 9
+        }
+        let finalBlocks = mdCache.parseBlocks(fullDoc)
+        XCTAssertEqual(finalBlocks, AgentMarkdownParser.parseBlocks(fullDoc))
+        let beforeTickStats = mdCache.stats
+        XCTAssertGreaterThan(beforeTickStats.prefixHits, 0)
+
+        // Simulated 1Hz TimelineView elapsed ticks hit exact cache with zero additional full/prefix parses
+        for _ in 0..<5 {
+            XCTAssertEqual(mdCache.parseBlocks(fullDoc), finalBlocks)
+        }
+        let afterTickStats = mdCache.stats
+        XCTAssertEqual(afterTickStats.exactHits, beforeTickStats.exactHits + 5)
+        XCTAssertEqual(afterTickStats.fullParses, beforeTickStats.fullParses)
+
+        // 2. 32 MiB AgentByteBoundedCache LRU eviction, touch-on-read, replacement accounting, and clear()
+        let maxBytes = 32 * 1024 * 1024
+        let twelveMiB = 12 * 1024 * 1024
+        let previewCache = AgentByteBoundedCache<String>(maxBytes: maxBytes, maxEntries: 32)
+        XCTAssertTrue(previewCache.put(id: "img-a", byteCost: twelveMiB, value: "decoded-a"))
+        XCTAssertTrue(previewCache.put(id: "img-b", byteCost: twelveMiB, value: "decoded-b"))
+        XCTAssertEqual(previewCache.totalBytes, 24 * 1024 * 1024)
+        // Touch img-a so img-b is evicted when img-c pushes total > 32 MiB
+        XCTAssertEqual(previewCache.value(for: "img-a"), "decoded-a")
+        XCTAssertTrue(previewCache.put(id: "img-c", byteCost: twelveMiB, value: "decoded-c"))
+        XCTAssertLessThanOrEqual(previewCache.totalBytes, maxBytes)
+        XCTAssertEqual(previewCache.value(for: "img-a"), "decoded-a")
+        XCTAssertNil(previewCache.value(for: "img-b"))
+        XCTAssertEqual(previewCache.value(for: "img-c"), "decoded-c")
+        XCTAssertFalse(previewCache.put(id: "oversize", byteCost: maxBytes + 1, value: "nope"))
+        previewCache.clear()
+        XCTAssertEqual(previewCache.totalBytes, 0)
+        XCTAssertEqual(previewCache.entryCount, 0)
+
+        // 3. Pending approval / question haptic cue key helper
+        var cueState = AgentSessionState()
+        XCTAssertNil(AgentLiveProgressHelper.latestPendingPromptCueKey(in: cueState))
+        cueState.messages = [
+            AgentChatMessage(
+                id: "m-cue",
+                role: .assistant,
+                text: "",
+                approvals: [
+                    AgentApprovalRequest(id: "ap-done", decision: "allow_once"),
+                    AgentApprovalRequest(id: "ap-live", decision: "")
+                ]
+            )
+        ]
+        XCTAssertEqual(AgentLiveProgressHelper.latestPendingPromptCueKey(in: cueState), "ap:ap-live")
     }
 
 }

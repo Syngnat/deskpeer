@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -48,7 +50,7 @@ import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.design.components.Segmented as DesignSegmented
 import top.syngnat.deskpeer.ui.design.components.SegmentItem
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun N4AgentReviewHandoffSheet(
     state: AgentSessionState,
@@ -139,7 +141,11 @@ internal fun N4AgentReviewHandoffSheet(
                 )
             } else {
                 Text(stringResource(R.string.agent_review_reviewer_label), color = n4.textMuted, fontSize = N4TokensGen.TextXs)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     val autoShape = RoundedCornerShape(N4TokensGen.RadiusSm)
                     val isAuto = reviewerId.isBlank()
                     Text(

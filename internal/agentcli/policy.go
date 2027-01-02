@@ -157,12 +157,7 @@ func LoadPolicy(path string) (Policy, error) {
 	if strings.TrimSpace(path) == "" {
 		return Policy{}, errors.New("agent cli policy path is required")
 	}
-	var data []byte
-	err := withConsoleUserImpersonation(func() error {
-		var rErr error
-		data, rErr = os.ReadFile(path)
-		return rErr
-	})
+	data, err := readSafeRegularFileBounded(path, 2<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return DefaultPolicy(), nil
 	}
@@ -497,21 +492,33 @@ func (p *Policy) RemoveCustomAgent(id string) bool {
 }
 
 // AddAllowedRoot validates that dir exists and is a directory, resolves it to
-// its canonical real path (following symlinks), and appends it to AllowedRoots
-// if not already present.
+// its canonical real path (following symlinks on POSIX while rejecting Windows
+// UNC/reparse points), and appends it to AllowedRoots if not already present.
 func (p *Policy) AddAllowedRoot(dir string) (string, error) {
 	trimmed := stripWindowsVerbatimPrefix(strings.TrimSpace(dir))
 	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
 		return "", errors.New("directory path is required")
 	}
+	if isWindowsUNCPath(trimmed) {
+		return "", fmt.Errorf("%w: UNC/network paths are not allowed", ErrWorkspaceNotAllowed)
+	}
 	trimmed = stripWindowsVerbatimPrefix(expandUserHomePath(trimmed))
+	if isWindowsUNCPath(trimmed) {
+		return "", fmt.Errorf("%w: UNC/network paths are not allowed", ErrWorkspaceNotAllowed)
+	}
 	abs, err := filepath.Abs(filepath.Clean(trimmed))
 	if err != nil {
 		return "", fmt.Errorf("resolve directory: %w", err)
 	}
 	abs = stripWindowsVerbatimPrefix(abs)
+	if isWindowsUNCPath(abs) {
+		return "", fmt.Errorf("%w: UNC/network paths are not allowed", ErrWorkspaceNotAllowed)
+	}
 	var realPath string
 	if err := withConsoleUserImpersonation(func() error {
+		if rErr := winlock.RejectReparsePointPath(abs); rErr != nil {
+			return fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, rErr)
+		}
 		info, sErr := os.Stat(abs)
 		if sErr != nil {
 			return fmt.Errorf("stat directory: %w", sErr)
@@ -524,11 +531,21 @@ func (p *Policy) AddAllowedRoot(dir string) (string, error) {
 			return fmt.Errorf("resolve directory symlinks: %w", eErr)
 		}
 		resolved = stripWindowsVerbatimPrefix(resolved)
+		if isWindowsUNCPath(resolved) {
+			return fmt.Errorf("%w: UNC/network paths are not allowed", ErrWorkspaceNotAllowed)
+		}
 		canonical, aErr := filepath.Abs(filepath.Clean(resolved))
 		if aErr != nil {
 			return fmt.Errorf("resolve directory: %w", aErr)
 		}
-		realPath = stripWindowsVerbatimPrefix(filepath.Clean(canonical))
+		canonical = stripWindowsVerbatimPrefix(filepath.Clean(canonical))
+		if isWindowsUNCPath(canonical) {
+			return fmt.Errorf("%w: UNC/network paths are not allowed", ErrWorkspaceNotAllowed)
+		}
+		if rErr := winlock.RejectReparsePointPath(canonical); rErr != nil {
+			return fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, rErr)
+		}
+		realPath = canonical
 		return nil
 	}); err != nil {
 		return "", err
@@ -536,12 +553,17 @@ func (p *Policy) AddAllowedRoot(dir string) (string, error) {
 	key := pathDedupKey(realPath)
 	for _, existing := range p.AllowedRoots {
 		exReal := stripWindowsVerbatimPrefix(existing)
-		_ = withConsoleUserImpersonation(func() error {
-			if r, rErr := filepath.EvalSymlinks(filepath.Clean(exReal)); rErr == nil {
-				exReal = stripWindowsVerbatimPrefix(filepath.Clean(r))
-			}
-			return nil
-		})
+		if !isWindowsUNCPath(exReal) {
+			_ = withConsoleUserImpersonation(func() error {
+				if winlock.RejectReparsePointPath(exReal) != nil {
+					return nil
+				}
+				if r, rErr := filepath.EvalSymlinks(filepath.Clean(exReal)); rErr == nil {
+					exReal = stripWindowsVerbatimPrefix(filepath.Clean(r))
+				}
+				return nil
+			})
+		}
 		if pathDedupKey(existing) == key || pathDedupKey(exReal) == key {
 			return existing, nil
 		}
@@ -697,9 +719,10 @@ func ExpandOwnerPolicyForHome(policy Policy, home string, discovered []protocol.
 }
 
 // ValidateWorkspaceDir verifies that cwd is an existing directory contained
-// within at least one directory in allowedRoots after calling filepath.Clean
-// and filepath.EvalSymlinks on BOTH root and target. It blocks "..", prefix
-// spoofing (/work vs /work2), and symlink escapes out of allowedRoots.
+// within at least one directory in allowedRoots after rejecting UNC paths and
+// Windows reparse points and calling filepath.Clean + filepath.EvalSymlinks on
+// BOTH root and target. It blocks "..", prefix spoofing (/work vs /work2), and
+// symlink escapes out of allowedRoots.
 func ValidateWorkspaceDir(cwd string, allowedRoots []string) (string, error) {
 	if len(allowedRoots) == 0 {
 		return "", ErrNoAllowedRoots
@@ -708,22 +731,40 @@ func ValidateWorkspaceDir(cwd string, allowedRoots []string) (string, error) {
 	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
 		return "", fmt.Errorf("%w: empty or invalid path", ErrWorkspaceInvalid)
 	}
+	if isWindowsUNCPath(trimmed) {
+		return "", fmt.Errorf("%w: UNC/network workspace paths are not allowed", ErrWorkspaceNotAllowed)
+	}
 	if !filepath.IsAbs(trimmed) {
 		return "", fmt.Errorf("%w: workspace path must be absolute", ErrWorkspaceNotAllowed)
 	}
 	var matched string
 	err := withConsoleUserImpersonation(func() error {
 		cleanTarget := filepath.Clean(trimmed)
+		if isWindowsUNCPath(cleanTarget) {
+			return fmt.Errorf("%w: UNC/network workspace paths are not allowed", ErrWorkspaceNotAllowed)
+		}
+		if rErr := winlock.RejectReparsePointPath(cleanTarget); rErr != nil {
+			return fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, rErr)
+		}
 		realTarget, err := filepath.EvalSymlinks(cleanTarget)
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, err)
 		}
 		realTarget = stripWindowsVerbatimPrefix(realTarget)
+		if isWindowsUNCPath(realTarget) {
+			return fmt.Errorf("%w: UNC/network workspace paths are not allowed", ErrWorkspaceNotAllowed)
+		}
 		realTarget, err = filepath.Abs(filepath.Clean(realTarget))
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, err)
 		}
 		realTarget = stripWindowsVerbatimPrefix(realTarget)
+		if isWindowsUNCPath(realTarget) {
+			return fmt.Errorf("%w: UNC/network workspace paths are not allowed", ErrWorkspaceNotAllowed)
+		}
+		if rErr := winlock.RejectReparsePointPath(realTarget); rErr != nil {
+			return fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, rErr)
+		}
 		info, err := os.Stat(realTarget)
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, err)
@@ -734,19 +775,29 @@ func ValidateWorkspaceDir(cwd string, allowedRoots []string) (string, error) {
 
 		for _, root := range allowedRoots {
 			rootTrimmed := stripWindowsVerbatimPrefix(strings.TrimSpace(root))
-			if rootTrimmed == "" || strings.ContainsRune(rootTrimmed, 0) || !filepath.IsAbs(rootTrimmed) {
+			if rootTrimmed == "" || strings.ContainsRune(rootTrimmed, 0) || isWindowsUNCPath(rootTrimmed) || !filepath.IsAbs(rootTrimmed) {
 				continue
 			}
-			realRoot, err := filepath.EvalSymlinks(filepath.Clean(rootTrimmed))
+			cleanRoot := filepath.Clean(rootTrimmed)
+			if isWindowsUNCPath(cleanRoot) || winlock.RejectReparsePointPath(cleanRoot) != nil {
+				continue
+			}
+			realRoot, err := filepath.EvalSymlinks(cleanRoot)
 			if err != nil {
 				continue
 			}
 			realRoot = stripWindowsVerbatimPrefix(realRoot)
+			if isWindowsUNCPath(realRoot) {
+				continue
+			}
 			realRoot, err = filepath.Abs(filepath.Clean(realRoot))
 			if err != nil {
 				continue
 			}
 			realRoot = stripWindowsVerbatimPrefix(realRoot)
+			if isWindowsUNCPath(realRoot) || winlock.RejectReparsePointPath(realRoot) != nil {
+				continue
+			}
 			rootInfo, err := os.Stat(realRoot)
 			if err != nil || !rootInfo.IsDir() {
 				continue
@@ -906,23 +957,34 @@ func listAllowedRootEntries(allowedRoots []string) []protocol.AgentDirEntry {
 }
 
 func hasVisibleSubdir(dir string, allowedRoots []string) bool {
-	entries, err := os.ReadDir(dir)
+	if isWindowsUNCPath(dir) || winlock.RejectReparsePointPath(dir) != nil {
+		return false
+	}
+	f, err := os.Open(dir)
 	if err != nil {
 		return false
 	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if shouldSkipSubdir(name) {
-			continue
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			if _, err := ValidateWorkspaceDir(filepath.Join(dir, name), allowedRoots); err == nil {
+	defer f.Close()
+
+	for {
+		batch, rErr := f.ReadDir(64)
+		for _, entry := range batch {
+			name := entry.Name()
+			if shouldSkipSubdir(name) {
+				continue
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				if _, vErr := ValidateWorkspaceDir(filepath.Join(dir, name), allowedRoots); vErr == nil {
+					return true
+				}
+				continue
+			}
+			if entry.IsDir() {
 				return true
 			}
-			continue
 		}
-		if entry.IsDir() {
-			return true
+		if rErr != nil {
+			break
 		}
 	}
 	return false

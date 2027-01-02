@@ -20,6 +20,7 @@ type agentCLISettingsState struct {
 	mu              sync.Mutex
 	loaded          bool
 	detecting       bool
+	detectDone      chan struct{}
 	detectedOnce    bool
 	redetectPending bool
 	redetectForce   bool
@@ -164,6 +165,8 @@ func (a *app) detectAgentCLIsAsync(force bool) {
 		return
 	}
 	st.detecting = true
+	doneCh := make(chan struct{})
+	st.detectDone = doneCh
 	st.redetectPending = false
 	st.redetectForce = false
 	pol := st.policy
@@ -175,6 +178,11 @@ func (a *app) detectAgentCLIsAsync(force bool) {
 		detectFn = agentcli.DetectCached
 	}
 	go func() {
+		var closeOnce sync.Once
+		signalDone := func() {
+			closeOnce.Do(func() { close(doneCh) })
+		}
+		defer signalDone()
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		found := detectFn(ctx, pol, force)
@@ -192,6 +200,10 @@ func (a *app) detectAgentCLIsAsync(force bool) {
 			st.discoveredWorkspaces = workspaces
 			st.detecting = false
 			st.detectedOnce = true
+			if st.detectDone == doneCh {
+				st.detectDone = nil
+			}
+			signalDone()
 			pending := st.redetectPending
 			pendingForce := st.redetectForce
 			st.redetectPending = false

@@ -11,7 +11,8 @@ struct N4AgentQuestionCard: View {
     @State private var otherByItem: [String: String] = [:]
 
     private var isResolved: Bool {
-        !question.status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let st = question.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !st.isEmpty && st != "pending"
     }
 
     private var canSubmit: Bool {
@@ -35,7 +36,7 @@ struct N4AgentQuestionCard: View {
         }
         .padding(N4TokensGen.spaceS2)
         .background(n4.stageRaised, in: shape)
-        .overlay(shape.stroke(isResolved ? n4.stageBorder : n4.stageAccent.opacity(0.50), lineWidth: 1))
+        .overlay(shape.strokeBorder(isResolved ? n4.stageBorder : n4.stageAccent.opacity(0.50), lineWidth: 1))
         .onChange(of: question.id) { _ in
             selectedByItem = [:]
             otherByItem = [:]
@@ -93,7 +94,7 @@ struct N4AgentQuestionCard: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
                         .background(n4.stageBg, in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous).stroke(n4.stageBorder, lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous).strokeBorder(n4.stageBorder, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
 
@@ -199,7 +200,7 @@ struct N4AgentQuestionCard: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 7)
             .background(isSelected ? n4.stageAccent.opacity(0.14) : n4.stageBg, in: shape)
-            .overlay(shape.stroke(isSelected ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+            .overlay(shape.strokeBorder(isSelected ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
@@ -211,7 +212,7 @@ struct N4AgentQuestionCard: View {
             shape
                 .fill(selected ? n4.stageAccent : n4.stageRaised)
                 .frame(width: 16, height: 16)
-                .overlay(shape.stroke(selected ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+                .overlay(shape.strokeBorder(selected ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
             if selected {
                 if multiSelect {
                     Image(systemName: "checkmark")
@@ -251,7 +252,7 @@ struct N4AgentQuestionCard: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
         .background(n4.stageBg, in: shape)
-        .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
+        .overlay(shape.strokeBorder(n4.stageBorder, lineWidth: 1))
     }
 
     private var resolvedSummary: some View {
