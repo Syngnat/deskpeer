@@ -236,7 +236,36 @@ func resolveAuthorizedWorktreeRepoRoot(ctx context.Context, repoCwd string, allo
 	return repoRoot, relSubdir, nil
 }
 
+// ResolveWorktreeSubdir returns the path inside wtPath corresponding to
+// repoCwd's relative subdirectory within the Git repository root (or wtPath
+// itself if repoCwd is at the repo root or the subdirectory does not exist in
+// wtPath).
+func ResolveWorktreeSubdir(ctx context.Context, repoCwd, wtPath string, allowedRoots []string) string {
+	cleanWT := filepath.Clean(strings.TrimSpace(wtPath))
+	if cleanWT == "" {
+		return ""
+	}
+	_, relSubdir, err := resolveAuthorizedWorktreeRepoRoot(ctx, repoCwd, allowedRoots)
+	if err != nil || relSubdir == "" {
+		return cleanWT
+	}
+	candidate := filepath.Join(cleanWT, relSubdir)
+	var isDir bool
+	_ = WithActiveConsoleUserFS(func() error {
+		st, sErr := os.Stat(candidate)
+		isDir = sErr == nil && st.IsDir()
+		return nil
+	})
+	if isDir {
+		return candidate
+	}
+	return cleanWT
+}
+
 func resolveWorktreeBaseRef(ctx context.Context, repoRoot, cleanWT string) string {
+	if recorded := readWorktreeBaseMarker(ctx, cleanWT); recorded != "" {
+		return recorded
+	}
 	mainHead, _, code, err := runGitCommand(ctx, repoRoot, "rev-parse", "HEAD")
 	if err == nil && code == 0 && strings.TrimSpace(mainHead) != "" {
 		mbOut, _, mbCode, mbErr := runGitCommand(ctx, cleanWT, "merge-base", "HEAD", strings.TrimSpace(mainHead))
@@ -315,13 +344,36 @@ func CreateTaskWorktree(ctx context.Context, repoCwd, agentID string) (protocol.
 // escalation) and returns both the worktree metadata and the corresponding
 // subdirectory working path inside the new worktree.
 func CreateTaskWorktreeInRoots(ctx context.Context, repoCwd, agentID string, allowedRoots []string) (protocol.AgentWorktreeInfo, string, error) {
+	return CreateNamedTaskWorktreeInRoots(ctx, repoCwd, agentID, "", "", allowedRoots)
+}
+
+// CreateNamedTaskWorktree creates an isolated Git worktree with an optional
+// human-readable nameSlug and baseRef (defaulting to HEAD when empty).
+func CreateNamedTaskWorktree(ctx context.Context, repoCwd, agentID, nameSlug, baseRef string) (protocol.AgentWorktreeInfo, error) {
+	info, _, err := CreateNamedTaskWorktreeInRoots(ctx, repoCwd, agentID, nameSlug, baseRef, nil)
+	return info, err
+}
+
+// CreateNamedTaskWorktreeInRoots creates an isolated Git worktree at
+// <repoRoot>/.deskpeer-worktrees/<id> on branch deskpeer-wt/<id> starting from
+// baseRef (or HEAD when empty), enforcing allowedRoots on the resolved Git
+// repository root and bootstrapping optional .worktreeinclude regular files.
+func CreateNamedTaskWorktreeInRoots(ctx context.Context, repoCwd, agentID, nameSlug, baseRef string, allowedRoots []string) (protocol.AgentWorktreeInfo, string, error) {
+	return createNamedTaskWorktreeInRoots(ctx, repoCwd, agentID, nameSlug, baseRef, allowedRoots, true)
+}
+
+func createNamedTaskWorktreeInRoots(ctx context.Context, repoCwd, agentID, nameSlug, baseRef string, allowedRoots []string, bootstrapInclude bool) (protocol.AgentWorktreeInfo, string, error) {
 	repoRoot, relSubdir, err := resolveAuthorizedWorktreeRepoRoot(ctx, repoCwd, allowedRoots)
+	if err != nil {
+		return protocol.AgentWorktreeInfo{}, "", err
+	}
+	resolvedBaseSHA, err := resolveValidatedBaseCommit(ctx, repoRoot, baseRef)
 	if err != nil {
 		return protocol.AgentWorktreeInfo{}, "", err
 	}
 	ensureWorktreesExcluded(ctx, repoRoot)
 
-	wtID := fmt.Sprintf("%s-%s", sanitizeWorktreeSegment(agentID), protocol.NewID()[:8])
+	wtID := buildManagedWorktreeID(agentID, nameSlug)
 	branch := worktreeBranchPrefix + wtID
 	wtRoot := filepath.Join(repoRoot, WorktreesDirName)
 	wtPath := filepath.Join(wtRoot, wtID)
@@ -330,7 +382,7 @@ func CreateTaskWorktreeInRoots(ctx context.Context, repoCwd, agentID string, all
 		return protocol.AgentWorktreeInfo{}, "", fmt.Errorf("create worktree root: %w", err)
 	}
 
-	_, stderr, code, err := runGitCommand(ctx, repoRoot, "worktree", "add", "-b", branch, wtPath, "HEAD")
+	_, stderr, code, err := runGitCommand(ctx, repoRoot, "worktree", "add", "-b", branch, wtPath, resolvedBaseSHA)
 	if err != nil || code != 0 {
 		errText := strings.TrimSpace(stderr)
 		if errText == "" && err != nil {
@@ -338,6 +390,11 @@ func CreateTaskWorktreeInRoots(ctx context.Context, repoCwd, agentID string, all
 		}
 		return protocol.AgentWorktreeInfo{}, "", fmt.Errorf("git worktree add failed: %s", errText)
 	}
+	writeWorktreeBaseMarker(ctx, wtPath, resolvedBaseSHA)
+	if bootstrapInclude {
+		_ = BootstrapWorktreeInclude(repoRoot, wtPath)
+	}
+
 	runCwd := wtPath
 	if relSubdir != "" {
 		candidate := filepath.Join(wtPath, relSubdir)
@@ -358,6 +415,19 @@ func CreateTaskWorktreeInRoots(ctx context.Context, repoCwd, agentID string, all
 		AgentID:   strings.TrimSpace(agentID),
 		CreatedAt: time.Now().UTC().Unix(),
 	}, runCwd, nil
+}
+
+func buildManagedWorktreeID(agentID, nameSlug string) string {
+	shortID := protocol.NewID()[:8]
+	trimmedSlug := strings.TrimSpace(nameSlug)
+	if trimmedSlug == "" {
+		return fmt.Sprintf("%s-%s", sanitizeWorktreeSegment(agentID), shortID)
+	}
+	slugSeg := sanitizeWorktreeSegment(trimmedSlug)
+	if strings.TrimSpace(agentID) == "" {
+		return fmt.Sprintf("%s-%s", slugSeg, shortID)
+	}
+	return fmt.Sprintf("%s-%s-%s", sanitizeWorktreeSegment(agentID), slugSeg, shortID)
 }
 
 // ListTaskWorktrees lists active DeskPeer-managed worktrees under repoCwd with

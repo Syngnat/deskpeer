@@ -222,6 +222,9 @@ type mcpSession struct {
 	agentCatWaiter  []chan agentCatalogWaitResult
 	agentTaskWaiter []chan agentTaskListWaitResult
 	agentRunActive  *agentRunCollector
+	agentCrewCache  map[string]protocol.AgentCrewRunSummary
+	agentCrewWaiter []chan agentCrewListWaitResult
+	agentCrewActive *agentCrewCollector
 	agentSendMu     sync.Mutex
 
 	// Port-Forwarding state
@@ -1841,6 +1844,9 @@ func (s *mcpSession) handleAgentMessage(data []byte) {
 			cp := *msg.Catalog
 			s.agentMu.Lock()
 			s.agentCatalog = &cp
+			for _, cr := range cp.ActiveCrews {
+				s.cacheCrewSummaryLocked(cr)
+			}
 			waiters := s.agentCatWaiter
 			s.agentCatWaiter = nil
 			s.agentMu.Unlock()
@@ -2096,6 +2102,8 @@ func (s *mcpSession) handleAgentMessage(data []byte) {
 			}
 		}
 		s.agentMu.Unlock()
+	case protocol.AgentMsgCrewSnapshot, protocol.AgentMsgCrewListResult:
+		s.handleCrewAgentMessage(msg)
 	case protocol.AgentMsgError:
 		errText := firstNonEmpty(msg.Error, msg.Message, "remote agent error")
 		s.agentMu.Lock()
@@ -2120,6 +2128,13 @@ func (s *mcpSession) handleAgentMessage(data []byte) {
 				case ch <- agentTaskListWaitResult{reqID: msg.RequestID, err: errors.New(errText)}:
 				default:
 				}
+			}
+			return
+		}
+		if postFn, handled := s.handleCrewAgentErrorLocked(msg, errText); handled {
+			s.agentMu.Unlock()
+			if postFn != nil {
+				postFn()
 			}
 			return
 		}

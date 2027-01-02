@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"unicode/utf8"
 
@@ -324,6 +325,19 @@ func (cs *controllerSession) renderLegacyAgentStage(c *ui.Context, p palette) {
 				ui.Box(c).WidthPercent(100).Height(1).Background(p.Border)
 			}
 
+			if st.ViewMode == 0 && !st.DirPickerOpen && !st.HistoryOpen {
+				if ny, ok := uibridge.FirstBackgroundNeedsYou(st, tr); ok {
+					ui.Row(c).Key("legacy-agent-bg-needs-you-"+ny.ConversationID).WidthPercent(100).Padding(8, 16).Gap(10).Background(p.WarningSoft).AlignItems(ui.Center).Shrink(0).Children(func() {
+						ui.Icon(c, icons.SVG(icons.Bell)).Size(15, 15).TextColor(p.Warning)
+						ui.Text(c, ny.BannerText).FontSize(12).FontWeight(600).TextColor(p.Warning).Grow(1).SingleLine().TruncateMiddle()
+						legacyAgentIconButton(c, p, 0, tr("Switch"), agentBtnSolidAccent, false, 26, func() {
+							cs.selectAgentHistoryFor(ny.AgentID, ny.ConversationID)
+						})
+					})
+					ui.Box(c).WidthPercent(100).Height(1).Background(p.Border)
+				}
+			}
+
 			if st.ErrorText != "" && !st.DirPickerOpen && !st.HistoryOpen {
 				ui.Row(c).Key("legacy-agent-status-banner").WidthPercent(100).Padding(8, 16).Gap(8).Background(p.DangerSoft).AlignItems(ui.Center).Shrink(0).Children(func() {
 					ui.Icon(c, icons.SVG(icons.ShieldAlert)).Size(16, 16).TextColor(p.Danger)
@@ -345,12 +359,19 @@ func (cs *controllerSession) renderLegacyAgentStage(c *ui.Context, p palette) {
 					cs.renderLegacyAgentPTYBody(c, p, st)
 				})
 			} else if st.SidebarOpen {
+				chatReadyToDrop := legacyAgentReadyToSend(st)
 				sbWidth := uibridge.ClampAgentSidebarWidth(st.SidebarWidth)
 				c.Key("legacy-agent-split")
 				sp := ui.Split(c, &sbWidth, func() {
 					cs.renderLegacyAgentProjectSidebar(c, p, st)
 				}, func() {
-					ui.Row(c).Fill().Background(p.CardBG).Children(func() {
+					mainPane := ui.Row(c).Key("legacy-agent-chat-main-pane").Fill().Background(p.CardBG)
+					if chatReadyToDrop {
+						if dropped := mainPane.DroppedFiles(); len(dropped) > 0 {
+							cs.handleDroppedLocalPaths(dropped, "")
+						}
+					}
+					mainPane.Children(func() {
 						if len(st.Messages) > 0 {
 							cs.renderLegacyAgentTimelineRail(c, p, st)
 						}
@@ -366,7 +387,14 @@ func (cs *controllerSession) renderLegacyAgentStage(c *ui.Context, p palette) {
 					cs.setAgentSidebarWidth(uibridge.ClampAgentSidebarWidth(sbWidth))
 				}
 			} else {
-				ui.Row(c).Key("legacy-agent-chat-stage").WidthPercent(100).Grow(1).MinHeight(0).Background(p.CardBG).Children(func() {
+				chatReadyToDrop := legacyAgentReadyToSend(st)
+				mainPane := ui.Row(c).Key("legacy-agent-chat-stage").WidthPercent(100).Grow(1).MinHeight(0).Background(p.CardBG)
+				if chatReadyToDrop {
+					if dropped := mainPane.DroppedFiles(); len(dropped) > 0 {
+						cs.handleDroppedLocalPaths(dropped, "")
+					}
+				}
+				mainPane.Children(func() {
 					if len(st.Messages) > 0 {
 						cs.renderLegacyAgentTimelineRail(c, p, st)
 					}
@@ -382,6 +410,19 @@ func (cs *controllerSession) renderLegacyAgentStage(c *ui.Context, p palette) {
 
 		cs.renderLegacyAgentCockpitPanels(c, p, st)
 	})
+}
+
+func legacyAgentReadyToSend(st uibridge.AgentSessionState) bool {
+	var activeOpt uibridge.AgentOption
+	var hasOpt bool
+	for _, opt := range st.Agents {
+		if opt.ID == st.SelectedAgentID {
+			activeOpt = opt
+			hasOpt = true
+			break
+		}
+	}
+	return (!hasOpt || activeOpt.Selectable()) && st.SelectedAgentID != "" && st.CurrentCwd != ""
 }
 
 func legacySelectedAgentDisplayName(st uibridge.AgentSessionState) string {
@@ -679,9 +720,10 @@ func (cs *controllerSession) renderLegacyAgentHistory(c *ui.Context, p palette, 
 				}
 				for _, item := range filtered.Items {
 					h := item
-					title := strings.TrimSpace(h.Title)
-					if title == "" {
-						title = h.ConversationID
+					title := uibridge.FormatAgentSessionTitle(h.Title, h.ConversationID, tr)
+					liveStatus := h.LiveStatus
+					if liveStatus == "" && st.ConversationStatuses != nil {
+						liveStatus = st.ConversationStatuses[h.ConversationID]
 					}
 					active := h.ConversationID == st.ConversationID && (h.AgentID == "" || st.SelectedAgentID == "" || h.AgentID == st.SelectedAgentID)
 					resVar := agentBtnSubtle
@@ -709,6 +751,16 @@ func (cs *controllerSession) renderLegacyAgentHistory(c *ui.Context, p palette, 
 						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 							ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 								ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
+								switch liveStatus {
+								case "awaiting_approval":
+									pillBadge(c, p, tr("Needs Approval"), badgeWarning)
+								case "awaiting_input":
+									pillBadge(c, p, tr("Needs Input"), badgeWarning)
+								case "running":
+									pillBadge(c, p, tr("Running"), badgeAccent)
+								case "unread_done":
+									pillBadge(c, p, tr("Completed"), badgeSuccess)
+								}
 								if h.Pinned {
 									pillBadge(c, p, tr("Pinned"), badgeAccent)
 								}
@@ -749,98 +801,114 @@ func (cs *controllerSession) renderLegacyAgentHistory(c *ui.Context, p palette, 
 }
 
 func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette, st uibridge.AgentSessionState) {
-	if st.ScrollToMessageID == "" {
-		uibridge.ApplyAutoScroll(st.ChatScroll, st.ChatScrollFollow, st.ChatForceToBottom)
+	cs.renderLegacyAgentCrewInspectBanner(c, p, st)
+	if st.ScrollToMessageID == "" && st.ChatForceToBottom {
+		uibridge.ApplyAutoScroll(st.ChatScroll, false, true)
 	}
-	chatScroll := ui.Scroll(c).Key("legacy-agent-chat-scroll").WidthPercent(100).Grow(1).MinHeight(0).
-		KeepScrollbars(true).ScrollbarStyle(p.scrollbarStyle(false))
-	if st.ChatScroll != nil {
-		chatScroll.TrackScroll(st.ChatScroll)
-	}
-	chatScroll.Children(func() {
-		ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Padding(8, 14, 18, 6).Children(func() {
-			ui.Column(c).Width(780).MaxWidthPercent(100).Gap(16).Children(func() {
-				if len(st.Messages) == 0 {
-					return
-				}
-				for idx, msg := range st.Messages {
-					m := msg
-					if m.Role == "user" {
-						topPad := float32(0)
-						if idx > 0 {
-							topPad = 10
-						}
-						row := ui.Row(c).Key("legacy-msg-"+m.ID).WidthPercent(100).Padding(topPad, 0, 0, 0).Justify(ui.End)
-						if st.ScrollToMessageID != "" && st.ScrollToMessageID == m.ID {
-							row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
-						}
-						row.Children(func() {
-							ui.Column(c).MaxWidthPercent(74).Padding(10, 14).Gap(6).Radius(14).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
-								if len(m.Attachments) > 0 {
-									ui.Row(c).WidthPercent(100).Gap(8).Wrap().Children(func() {
-										for _, item := range m.Attachments {
-											att := item
-											if att.IsImage {
-												if bmp := uibridge.DecodeCachedImageBitmap(att.ID, att.PreviewData); bmp != nil {
-													btn := ui.ButtonBase(c).
-														Key("legacy-uimg-"+att.ID).
-														Label(att.Name).
-														Tooltip(tr("Preview")+" · "+att.Name).
-														Radius(10).
-														Background(p.AccentBottom).
-														Border(1, p.AccentSoftBorder).
-														Clip()
-													btn.Children(func() {
-														ui.Column(c).Width(176).Gap(0).Children(func() {
-															ui.Box(c).Width(176).Height(104).Background(p.CardBG).Center().Clip().Children(func() {
-																ui.Image(c, bmp).Width(176).Height(104).Fit(ui.Cover)
-															})
-															ui.Row(c).Width(176).Padding(4, 8).Gap(5).AlignItems(ui.Center).Children(func() {
-																ui.Icon(c, icons.SVG(icons.FileImage)).Size(12, 12).TextColor(p.AccentText)
-																ui.Text(c, att.Name).FontSize(12).TextColor(p.AccentText).Grow(1).SingleLine().TruncateMiddle()
+	scrollWrap := ui.Box(c).Key("legacy-agent-chat-scroll-wrap").WidthPercent(100).Grow(1).MinHeight(0)
+	scrollWrap.Children(func() {
+		chatScroll := ui.Scroll(c).Key("legacy-agent-chat-scroll").Fill().
+			KeepScrollbars(true).ScrollbarStyle(p.scrollbarStyle(false))
+		if st.ChatScroll != nil {
+			chatScroll.TrackScroll(st.ChatScroll)
+		}
+		chatScroll.Children(func() {
+			ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Padding(8, 14, 18, 6).Children(func() {
+				ui.Column(c).Width(780).MaxWidthPercent(100).Gap(16).Children(func() {
+					for idx, msg := range st.Messages {
+						m := msg
+						if m.Role == "user" {
+							topPad := float32(0)
+							if idx > 0 {
+								topPad = 10
+							}
+							row := ui.Row(c).Key("legacy-msg-"+m.ID).WidthPercent(100).Padding(topPad, 0, 0, 0).Justify(ui.End)
+							if st.ScrollToMessageID != "" && st.ScrollToMessageID == m.ID {
+								row.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
+							}
+							row.Children(func() {
+								ui.Column(c).MaxWidthPercent(74).Padding(10, 14).Gap(6).Radius(14).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
+									if len(m.Attachments) > 0 {
+										ui.Row(c).WidthPercent(100).Gap(8).Wrap().Children(func() {
+											for _, item := range m.Attachments {
+												att := item
+												if att.IsImage {
+													if bmp := uibridge.DecodeCachedImageBitmap(att.ID, att.PreviewData); bmp != nil {
+														btn := ui.ButtonBase(c).
+															Key("legacy-uimg-"+att.ID).
+															Label(att.Name).
+															Tooltip(tr("Preview")+" · "+att.Name).
+															Radius(10).
+															Background(p.AccentBottom).
+															Border(1, p.AccentSoftBorder).
+															Clip()
+														btn.Children(func() {
+															ui.Column(c).Width(176).Gap(0).Children(func() {
+																ui.Box(c).Width(176).Height(104).Background(p.CardBG).Center().Clip().Children(func() {
+																	ui.Image(c, bmp).Width(176).Height(104).Fit(ui.Cover)
+																})
+																ui.Row(c).Width(176).Padding(4, 8).Gap(5).AlignItems(ui.Center).Children(func() {
+																	ui.Icon(c, icons.SVG(icons.FileImage)).Size(12, 12).TextColor(p.AccentText)
+																	ui.Text(c, att.Name).FontSize(12).TextColor(p.AccentText).Grow(1).SingleLine().TruncateMiddle()
+																})
 															})
 														})
-													})
-													if btn.Clicked() {
-														cs.openArtifactPreview(att.ID)
+														if btn.Clicked() {
+															cs.openArtifactPreview(att.ID)
+														}
+														continue
 													}
-													continue
+												}
+												ic := icons.File
+												if att.IsImage {
+													ic = icons.FileImage
+												}
+												btn := ui.ButtonBase(c).
+													Key("legacy-uatt-"+att.ID).
+													Label(att.Name).
+													Padding(4, 9).
+													Gap(5).
+													Radius(999).
+													Background(p.AccentBottom).
+													Border(1, p.AccentSoftBorder).
+													AlignItems(ui.Center)
+												btn.Children(func() {
+													ui.Icon(c, icons.SVG(ic)).Size(12, 12).TextColor(p.AccentText)
+													ui.Text(c, att.Name).FontSize(12).TextColor(p.AccentText).SingleLine().TruncateMiddle().MaxWidth(200)
+												})
+												if btn.Clicked() && att.IsImage {
+													cs.openArtifactPreview(att.ID)
 												}
 											}
-											ic := icons.File
-											if att.IsImage {
-												ic = icons.FileImage
-											}
-											btn := ui.ButtonBase(c).
-												Key("legacy-uatt-"+att.ID).
-												Label(att.Name).
-												Padding(4, 9).
-												Gap(5).
-												Radius(999).
-												Background(p.AccentBottom).
-												Border(1, p.AccentSoftBorder).
-												AlignItems(ui.Center)
-											btn.Children(func() {
-												ui.Icon(c, icons.SVG(ic)).Size(12, 12).TextColor(p.AccentText)
-												ui.Text(c, att.Name).FontSize(12).TextColor(p.AccentText).SingleLine().TruncateMiddle().MaxWidth(200)
-											})
-											if btn.Clicked() && att.IsImage {
-												cs.openArtifactPreview(att.ID)
-											}
-										}
-									})
-								}
-								if strings.TrimSpace(m.Text) != "" {
-									ui.Text(c, m.Text).FontSize(13).LineHeight(1.5).TextColor(p.Text).Selectable()
-								}
+										})
+									}
+									if strings.TrimSpace(m.Text) != "" {
+										ui.Text(c, m.Text).FontSize(13).LineHeight(1.5).TextColor(p.Text).Selectable()
+									}
+								})
 							})
-						})
-						continue
+							continue
+						}
+						cs.renderLegacyAssistantMessage(c, p, st, m)
 					}
-					cs.renderLegacyAssistantMessage(c, p, st, m)
-				}
+					cs.renderLegacyAgentCrewDock(c, p, st)
+				})
 			})
 		})
+		if !st.ChatAutoFollow && st.ChatScroll != nil && st.ChatScroll.MaxY > 48 {
+			hasNew := st.ChatHasNewOutput || st.Running || st.ExternalInProgress
+			lbl := tr("↓ Scroll to bottom")
+			variant := agentBtnSubtle
+			if hasNew {
+				lbl = tr("↓ New output")
+				variant = agentBtnSolidAccent
+			}
+			ui.Row(c).Key("legacy-agent-scroll-bottom-overlay").
+				Absolute().Left(0).Right(0).Bottom(10).Justify(ui.Center).PassThrough().
+				Children(func() {
+					legacyAgentIconButton(c, p, 0, lbl, variant, false, 28, cs.scrollAgentChatToBottom).Radius(999)
+				})
+		}
 	})
 
 	// Unified elevated Composer Dock Card (centered to match chat column)
@@ -870,9 +938,6 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 	}
 
 	composerRoot := ui.Column(c).Key("legacy-agent-composer-root").WidthPercent(100).AlignItems(ui.Center).Shrink(0)
-	if dropped := composerRoot.DroppedFiles(); len(dropped) > 0 {
-		cs.handleDroppedLocalPaths(dropped, "")
-	}
 	composerRoot.Children(func() {
 		ui.Column(c).Width(920).MaxWidthPercent(100).Padding(10, 14, 10, 14).Gap(8).Radius(14).
 			Background(p.CardBG).Border(1, p.BorderStrong).Shadow(0, 4, 16, 0, p.CardShadow).Children(func() {
@@ -889,6 +954,7 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 			}
 			cs.renderLegacyAgentQueueStrip(c, p, st)
 			cs.renderLegacyAgentModelEffortPanels(c, p, st, activeOpt, hasOpt)
+			cs.renderLegacyAgentCrewPoolPanel(c, p, st)
 			if len(st.PendingAttachments) > 0 {
 				stripH := float32(34)
 				for _, att := range st.PendingAttachments {
@@ -949,37 +1015,54 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 			}
 
 			draft := st.Draft
-			ui.Box(c).Key("legacy-agent-composer-box").WidthPercent(100).Children(func() {
-				ta := ui.TextAreaBase(c, &draft).
-					Label(tr("Prompt")).
-					Placeholder(tr("Ask the remote AI Agent… (/ for commands, @ for files)")).
-					Lines(2, 5).
-					WidthPercent(100).
-					FocusRing(false).
-					FontSize(13).
-					TextColor(p.Text).
-					PlaceholderColor(p.TextMuted).
-					OnPaste(func(string) bool {
-						if !agentReadyToSend {
-							return false
-						}
-						return uibridge.TryPasteAgentClipboardMedia(svc, cs.attachAgentClipboardImageBytes, cs.attachAgentLocalFiles)
-					}).
-					OnTextKey(func(k ui.TextKey) bool {
-						return cs.handleLegacyAgentComposerTextKey(k, st, agentReadyToSend, hasReadyAtt, hasBlockingAtt)
-					})
-				if st.ComposerHandle != nil {
-					ta.Bind(st.ComposerHandle)
+			syncPending := st.ComposerSyncPending
+			if cs.agent != nil {
+				cs.agent.mu.Lock()
+				if cs.agent.composerSyncPending {
+					draft = cs.agent.draft
+					syncPending = true
+					cs.agent.composerSyncPending = false
+					cs.agent.composerFocusPending = false
 				}
-				if st.ComposerFocusRequested {
-					ta.Focus(ui.FocusOptions{PreventScroll: true})
-					end := utf8.RuneCountInString(draft)
-					ta.SetTextSelection(end, end)
-				}
-				if ta.Changed() {
-					cs.setAgentDraft(draft)
-				}
-			})
+				cs.agent.mu.Unlock()
+			}
+			ui.Box(c).Key("legacy-agent-composer-box").WidthPercent(100).
+				ObserveInput(cs.observeAgentComposerInput).
+				Children(func() {
+					ta := ui.TextAreaBase(c, &draft).
+						Label(tr("Prompt")).
+						Placeholder(tr("Ask the remote AI Agent… (/ for commands, @ for files)")).
+						Lines(2, 5).
+						WidthPercent(100).
+						FocusRing(false).
+						FontSize(13).
+						TextColor(p.Text).
+						PlaceholderColor(p.TextMuted).
+						OnPaste(func(string) bool {
+							if !agentReadyToSend {
+								return false
+							}
+							return uibridge.TryPasteAgentClipboardMedia(svc, cs.attachAgentClipboardImageBytes, cs.attachAgentLocalFiles)
+						}).
+						OnTextKey(func(k ui.TextKey) bool {
+							return cs.handleLegacyAgentComposerTextKey(k, st, agentReadyToSend, hasReadyAtt, hasBlockingAtt)
+						})
+					if st.ComposerHandle != nil {
+						ta.Bind(st.ComposerHandle)
+					}
+					if syncPending {
+						ta.ReplaceText(0, math.MaxInt, draft)
+						ta.Focus(ui.FocusOptions{PreventScroll: true})
+						end := utf8.RuneCountInString(draft)
+						ta.SetTextSelection(end, end)
+					} else if st.ComposerFocusRequested {
+						ta.Focus(ui.FocusOptions{PreventScroll: true})
+						end := utf8.RuneCountInString(draft)
+						ta.SetTextSelection(end, end)
+					} else if ta.Changed() {
+						cs.setAgentDraft(draft)
+					}
+				})
 
 			ui.Box(c).Key("legacy-agent-composer-divider").Height(1).WidthPercent(100).Background(p.Border)
 
@@ -991,6 +1074,7 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 				cs.renderLegacyAgentAttachMenuButton(c, p, !agentReadyToSend)
 				legacyAgentIconOnlyButton(c, p, icons.Camera, peekLbl, false, st.Cockpit.SnapshotLoading || !st.Ready, 26, cs.captureHostSnapshot)
 				cs.renderLegacyAgentWorktreeToggle(c, p, st)
+				cs.renderLegacyAgentCrewComposerChip(c, p, st)
 				if hasOpt && (st.SelectedAgentID != "" || len(activeOpt.Modes) > 0) {
 					ui.Box(c).Width(1).Height(16).Background(p.Border)
 					cs.renderLegacyAgentModelEffortChips(c, p, st, activeOpt, hasOpt, 26, true)
@@ -1068,6 +1152,8 @@ func (cs *controllerSession) renderLegacyAgentChatBody(c *ui.Context, p palette,
 					})
 				}
 				ui.Box(c).Grow(1).MinWidth(6)
+				ui.Text(c, tr("Enter to send · Shift+Enter for new line")).
+					FontSize(11).TextColor(p.TextMuted).SingleLine().Shrink(1)
 
 				if st.Running {
 					uAct := cs.upgradeActions12T()
@@ -1110,54 +1196,53 @@ func (cs *controllerSession) renderLegacyAssistantMessage(c *ui.Context, p palet
 				}
 			})
 		}
-		if strings.TrimSpace(m.Thinking) != "" {
-			chev := icons.ChevronRight
-			if m.ThinkingExpanded {
-				chev = icons.ChevronDown
-			}
-			showLiveThinking := m.Streaming && !m.ThinkingExpanded && !m.ThinkingUserToggled
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-				btn := ui.ButtonBase(c).
-					Key("legacy-think-btn-"+m.ID).
-					Label(tr("Thinking")).
-					Padding(3, 6, 3, 2).
-					Gap(5).
-					Radius(6).
-					AlignItems(ui.Center)
-				if btn.Hovered() {
-					btn.Background(p.SurfaceHover)
-				}
-				btn.Children(func() {
-					if m.Streaming && m.ActivePhase == "thinking" {
-						ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Accent).Shrink(0)
-					}
-					ui.Text(c, tr("Thinking")).FontSize(12).FontWeight(500).TextColor(p.TextMuted)
-					ui.Icon(c, icons.SVG(chev)).Size(12, 12).TextColor(p.TextMuted)
-				})
-				if btn.Clicked() {
-					cs.toggleAgentThinking(m.ID)
-				}
-			})
-			if m.ThinkingExpanded {
-				ui.Column(c).WidthPercent(100).Padding(4, 4, 8, 16).Gap(8).Children(func() {
-					for _, para := range uibridge.SplitThinkingParagraphs(m.Thinking) {
-						ui.Text(c, para).FontSize(12.5).LineHeight(1.55).TextColor(p.TextMuted).Selectable()
-					}
-				})
-			} else if showLiveThinking {
-				if preview := uibridge.LiveThinkingPreview(m.Thinking, 5, 420); preview != "" {
-					ui.Column(c).Key("legacy-think-live-"+m.ID).WidthPercent(100).Padding(6, 10).Radius(8).
-						Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
-						ui.Text(c, preview).FontSize(12).LineHeight(1.5).TextColor(p.TextMuted).Selectable()
-					})
-				}
-			}
-		}
-		if len(m.Tools) > 0 {
-			cs.renderLegacyAgentGroupedTools(c, p, st.CurrentCwd, m)
-		}
 		for itemIdx, item := range uibridge.BuildAgentMessageTimeline(m) {
 			switch item.Kind {
+			case "thinking":
+				blockKey := nonEmptyString(item.BlockKey, nonEmptyString(item.GroupKey, m.ID+":think:1"))
+				expanded, showLiveThinking := uibridge.ResolveTimelineThinkingState(m, item)
+				chev := icons.ChevronRight
+				if expanded {
+					chev = icons.ChevronDown
+				}
+				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+					btn := ui.ButtonBase(c).
+						Key("legacy-think-btn-"+blockKey).
+						Label(tr("Thinking")).
+						Padding(3, 6, 3, 2).
+						Gap(5).
+						Radius(6).
+						AlignItems(ui.Center)
+					if btn.Hovered() {
+						btn.Background(p.SurfaceHover)
+					}
+					btn.Children(func() {
+						if m.Streaming && item.StreamingPhase {
+							ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Accent).Shrink(0)
+						}
+						ui.Text(c, tr("Thinking")).FontSize(12).FontWeight(500).TextColor(p.TextMuted)
+						ui.Icon(c, icons.SVG(chev)).Size(12, 12).TextColor(p.TextMuted)
+					})
+					if btn.Clicked() {
+						cs.toggleAgentTimelineGroup(m.ID, blockKey)
+					}
+				})
+				if expanded {
+					ui.Column(c).WidthPercent(100).Padding(4, 4, 8, 16).Gap(8).Children(func() {
+						for _, para := range uibridge.SplitThinkingParagraphs(item.Text) {
+							ui.Text(c, para).FontSize(12.5).LineHeight(1.55).TextColor(p.TextMuted).Selectable()
+						}
+					})
+				} else if showLiveThinking {
+					if preview := uibridge.LiveThinkingPreview(item.Text, 5, 420); preview != "" {
+						ui.Column(c).Key("legacy-think-live-"+blockKey).WidthPercent(100).Padding(6, 10).Radius(8).
+							Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
+							ui.Text(c, preview).FontSize(12).LineHeight(1.5).TextColor(p.TextMuted).Selectable()
+						})
+					}
+				}
+			case "tool_group":
+				cs.renderLegacyTimelineToolGroup(c, p, st.CurrentCwd, m, item)
 			case "text":
 				cs.renderLegacyAgentMarkdownBodyCached(c, p, fmt.Sprintf("%s:%d", m.ID, itemIdx), item.Text)
 			case "approval":
@@ -1175,14 +1260,12 @@ func (cs *controllerSession) renderLegacyAssistantMessage(c *ui.Context, p palet
 		cs.renderLegacyAgentMessageExtras(c, p, st.CurrentCwd, st.Cockpit.ArmedConfirmKey, m)
 		if m.Streaming {
 			activity := uibridge.FormatAgentLiveActivity(m, tr)
-			elapsed := uibridge.FormatAgentElapsed(m.ElapsedMs)
+			elapsed := uibridge.FormatAgentLiveTimer(m.ElapsedMs)
 			ui.Row(c).Key("legacy-live-activity-"+m.ID).WidthPercent(100).Padding(6, 10).Gap(8).
 				Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Width(7).Height(7).Radius(4).Background(p.Accent).Shrink(0)
 				ui.Text(c, activity).FontSize(12).FontWeight(500).TextColor(p.Text).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
-				if elapsed != "" {
-					ui.Text(c, elapsed).Font("monospace").FontSize(11.5).TextColor(p.TextMuted).SingleLine().Shrink(0)
-				}
+				ui.Text(c, elapsed).Font("monospace").FontSize(11.5).TextColor(p.TextMuted).SingleLine().Shrink(0)
 			})
 		} else if strings.TrimSpace(m.StatusText) != "" && !m.Cancelled {
 			ui.Text(c, m.StatusText).FontSize(12).TextColor(p.TextMuted)
@@ -1309,13 +1392,23 @@ func (cs *controllerSession) renderLegacyAgentToolCard(c *ui.Context, p palette,
 		})
 		if expandable && tc.Expanded {
 			bodyText := strings.TrimSpace(tc.Output)
+			displayText, _, canToggleFull := uibridge.CapToolOutputForDisplay(bodyText, tc.FullOutput)
 			ui.Box(c).WidthPercent(100).Padding(2, 0, 4, 16).Children(func() {
 				ui.Column(c).WidthPercent(100).Padding(8, 12).Gap(5).Radius(8).Background(p.SurfaceSubtle).Children(func() {
-					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, tr("Tool output")).FontSize(11.5).FontWeight(500).TextColor(p.TextMuted).Grow(1)
+						if canToggleFull {
+							toggleLbl := tr("Show full output")
+							if tc.FullOutput {
+								toggleLbl = tr("Show tail only")
+							}
+							legacyAgentIconButton(c, p, 0, toggleLbl, agentBtnSubtle, false, 22, func() {
+								cs.toggleAgentToolFullOutput(msgID, tc.ID)
+							})
+						}
 						legacyAgentIconOnlyButton(c, p, icons.Copy, tr("Copy"), false, false, 22, func() { cs.copyAgentText(bodyText) })
 					})
-					ui.Text(c, bodyText).Font("monospace").FontSize(11.5).LineHeight(1.45).TextColor(p.TextMuted).Selectable()
+					ui.Text(c, displayText).Font("monospace").FontSize(11.5).LineHeight(1.45).TextColor(p.TextMuted).Selectable()
 				})
 			})
 		} else if tc.Status == "running" && expandable && !tc.UserToggled {
@@ -1503,11 +1596,90 @@ func (cs *controllerSession) renderLegacyAgentMessageBody(c *ui.Context, p palet
 	cs.renderLegacyAgentMarkdownBody(c, p, text)
 }
 
+func (cs *controllerSession) renderLegacyTimelineToolGroup(
+	c *ui.Context,
+	p palette,
+	cwd string,
+	m uibridge.AgentChatMessageState,
+	item uibridge.AgentTimelineItem,
+) {
+	if len(item.Tools) == 0 {
+		return
+	}
+	if len(item.Tools) == 1 {
+		cs.renderLegacyAgentToolCard(c, p, cwd, m.ID, item.Tools[0])
+		return
+	}
+	groupKey := nonEmptyString(item.GroupKey, m.ID+":tgrp")
+	allExpanded, explicitlyCollapsed, groupStreaming := uibridge.ResolveTimelineToolGroupState(m, item)
+	summary := uibridge.SummarizeToolsActivity(item.Tools, groupStreaming, tr)
+	chev := icons.ChevronRight
+	if allExpanded {
+		chev = icons.ChevronDown
+	}
+	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+		btn := ui.ButtonBase(c).
+			Key("legacy-toolgrp-" + groupKey).
+			Label(summary).
+			MaxWidthPercent(100).
+			Padding(3, 6, 3, 2).
+			Gap(5).
+			Radius(6).
+			AlignItems(ui.Center)
+		if btn.Hovered() {
+			btn.Background(p.SurfaceHover)
+		}
+		btn.Children(func() {
+			if groupStreaming {
+				ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Accent).Shrink(0)
+			}
+			ui.Text(c, summary).FontSize(12).FontWeight(500).TextColor(p.TextMuted).SingleLine().TruncateMiddle().MinWidth(0)
+			ui.Icon(c, icons.SVG(chev)).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
+		})
+		if btn.Clicked() {
+			cs.toggleAgentTimelineGroup(m.ID, groupKey)
+		}
+	})
+	if allExpanded {
+		ui.Column(c).WidthPercent(100).Padding(2, 0, 6, 14).Gap(3).Children(func() {
+			for _, tool := range item.Tools {
+				cs.renderLegacyAgentToolCard(c, p, cwd, m.ID, tool)
+			}
+		})
+		return
+	}
+	if explicitlyCollapsed {
+		return
+	}
+	var attentionTools []uibridge.AgentToolCardState
+	for _, tc := range item.Tools {
+		if tc.Status == "running" || tc.Status == "error" {
+			attentionTools = append(attentionTools, tc)
+		}
+	}
+	if len(attentionTools) > 0 {
+		ui.Column(c).Key("legacy-toolgrp-auto-"+groupKey).WidthPercent(100).Padding(2, 0, 6, 14).Gap(3).Children(func() {
+			for _, tc := range attentionTools {
+				cs.renderLegacyAgentToolCard(c, p, cwd, m.ID, tc)
+			}
+		})
+	}
+}
+
 func (cs *controllerSession) handleLegacyAgentComposerTextKey(
 	k ui.TextKey,
 	st uibridge.AgentSessionState,
 	agentReadyToSend, hasReadyAtt, hasBlockingAtt bool,
 ) bool {
+	if st.IMEComposing || cs.isAgentComposerIMEComposing() {
+		switch k.Key {
+		case ui.KeyEnter, ui.KeyUp, ui.KeyDown, ui.KeyTab, ui.KeyEscape:
+			return false
+		}
+	}
+	if k.Key == ui.KeyEnter && k.Mods&ui.Shift != 0 {
+		return false
+	}
 	ck := st.Cockpit
 	slashActive := ck.SlashMenuOpen && len(ck.SlashCommands) > 0
 	atActive := ck.AtMenuOpen && len(ck.AtMatches) > 0
@@ -1517,7 +1689,7 @@ func (cs *controllerSession) handleLegacyAgentComposerTextKey(
 		}
 		return idx
 	}
-	if k.Key == ui.KeyEscape && (ck.SlashMenuOpen || ck.AtMenuOpen || st.ModelPickerOpen || st.EffortPickerOpen) {
+	if k.Key == ui.KeyEscape && (ck.SlashMenuOpen || ck.AtMenuOpen || st.ModelPickerOpen || st.EffortPickerOpen || st.CrewPoolOpen) {
 		cs.dismissAgentComposerMenus()
 		return true
 	}
@@ -1576,7 +1748,13 @@ func (cs *controllerSession) handleLegacyAgentComposerTextKey(
 	if k.Mods != 0 && k.Mods != ui.Ctrl && k.Mods != ui.Super {
 		return false
 	}
-	if st.Running || !agentReadyToSend || hasBlockingAtt || (strings.TrimSpace(k.Text()) == "" && !hasReadyAtt) {
+	if !agentReadyToSend || hasBlockingAtt || (strings.TrimSpace(k.Text()) == "" && !hasReadyAtt) {
+		return true
+	}
+	if st.Running {
+		if cs.enqueueAgentPromptResult(k.Text()) {
+			k.SetText("")
+		}
 		return true
 	}
 	if cs.submitAgentDraft(k.Text()) {

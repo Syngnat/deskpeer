@@ -529,8 +529,19 @@ func TestAgentBatchBHistoryWatchStormGuardPostRunResumeAndPolicyCacheKey(t *test
 		Cwd:            wsDir,
 		ConversationID: convID,
 	}, ownerSess.bumpAgentHistoryWatchSeq())
-	if activeMsgs := drainOwner(); len(activeMsgs) != 0 {
-		t.Fatalf("history_load during active AgentTaskManager conversation should be suppressed, got %+v", activeMsgs)
+	activeMsgs := drainOwner()
+	if len(activeMsgs) < 2 ||
+		activeMsgs[0].Type != protocol.AgentMsgHistoryMessages ||
+		activeMsgs[0].InProgress ||
+		activeMsgs[1].Type != protocol.AgentMsgTaskSubscribed ||
+		activeMsgs[1].TaskID != "active-conv-t1" {
+		t.Fatalf("expected settled history_messages(InProgress=false) + task_subscribed reattach for active conversation, got %+v", activeMsgs)
+	}
+	ownerSess.agentMu.Lock()
+	activeConvWatch := ownerSess.agentHistoryWatch
+	ownerSess.agentMu.Unlock()
+	if activeConvWatch != nil {
+		t.Fatalf("history_load during active AgentTaskManager conversation must NOT start external watcher, got %+v", activeConvWatch)
 	}
 
 	// Verify policy check 1s cache is keyed on (agentID, cwd, policyMtime):

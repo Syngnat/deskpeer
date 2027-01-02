@@ -49,6 +49,8 @@ import top.syngnat.deskpeer.core.net.SignalEvent
 import top.syngnat.deskpeer.core.net.SignalSocket
 import top.syngnat.deskpeer.core.net.WakeOutcomePolicy
 import top.syngnat.deskpeer.core.session.AgentInteractionMode
+import top.syngnat.deskpeer.core.session.AgentPersistedSession
+import top.syngnat.deskpeer.core.session.AgentReconnectPolicy
 import top.syngnat.deskpeer.core.session.AgentSessionSnapshot
 import top.syngnat.deskpeer.core.session.GuestJoinInputValidation
 import top.syngnat.deskpeer.core.session.GuestJoinValidator
@@ -245,6 +247,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var appInForeground: Boolean = true
     private var p2pAutoRetryCount: Int = 0
+    private var agentReconnectCount: Int = 0
+    private var agentReconnectJob: Job? = null
+    @Volatile
+    private var userDisconnectedSession: Boolean = false
     private var pendingGuestPin: String? = null
     @Volatile
     private var registeredControllerId: String? = null
@@ -261,9 +267,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var registerCodeCooldownJob: Job? = null
     private var authCapsLoadedUrl: String? = null
 
+    private fun loadPersistedAgentSession(deviceId: String): AgentPersistedSession? {
+        if (deviceId.isBlank()) return null
+        return AgentPersistedSession.decode(
+            preferences.getString(AgentPersistedSession.prefKey(deviceId), null),
+        )
+    }
+
+    private fun savePersistedAgentSession(deviceId: String, session: AgentPersistedSession) {
+        if (deviceId.isBlank() || !session.isMeaningful) return
+        preferences.edit()
+            .putString(AgentPersistedSession.prefKey(deviceId), AgentPersistedSession.encode(session))
+            .apply()
+    }
+
     init {
         viewModelScope.launch {
             SessionServiceBus.disconnectRequests.collect {
+                userDisconnectedSession = true
+                agentReconnectJob?.cancel()
+                agentReconnectJob = null
                 pendingGuestPin = null
                 sessionEngine?.close()
                 SessionForegroundService.stop(app)
@@ -990,6 +1013,76 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun formatAgentTranscriptMarkdown(): String =
         sessionEngine?.formatAgentTranscriptMarkdown() ?: ""
 
+    fun requestAgentGitDiffForCwd(cwdOverride: String?): Boolean =
+        sessionEngine?.requestAgentGitDiff(cwdOverride = cwdOverride) ?: false
+
+    fun clearAgentGitDiffOverride() {
+        sessionEngine?.clearAgentGitDiffOverride()
+    }
+
+    fun setAgentCrewModeEnabled(enabled: Boolean) {
+        sessionEngine?.setAgentCrewModeEnabled(enabled)
+    }
+
+    fun setAgentCrewAllowedAgents(agentIds: List<String>) {
+        sessionEngine?.setAgentCrewAllowedAgents(agentIds)
+    }
+
+    fun toggleAgentCrewAllowedAgent(agentId: String) {
+        sessionEngine?.toggleAgentCrewAllowedAgent(agentId)
+    }
+
+    fun setAgentCrewMaxParallel(maxParallel: Int) {
+        sessionEngine?.setAgentCrewMaxParallel(maxParallel)
+    }
+
+    fun setAgentCrewSheetOpen(open: Boolean) {
+        sessionEngine?.setAgentCrewSheetOpen(open)
+    }
+
+    fun setAgentCrewSteerTarget(dispatchId: String?, interrupt: Boolean = true) {
+        sessionEngine?.setAgentCrewSteerTarget(dispatchId, interrupt)
+    }
+
+    fun selectActiveAgentCrew(crewId: String) {
+        sessionEngine?.selectActiveAgentCrew(crewId)
+    }
+
+    fun dismissFinishedAgentCrew() {
+        sessionEngine?.dismissFinishedAgentCrew()
+    }
+
+    fun requestAgentCrewList(): Boolean =
+        sessionEngine?.requestAgentCrewList() ?: false
+
+    fun startAgentCrew(prompt: String, allowedAgents: List<String>? = null, maxParallel: Int? = null): Boolean =
+        sessionEngine?.startAgentCrew(prompt, allowedAgents, maxParallel) ?: false
+
+    fun sendAgentCrewAction(crewAction: String, crewId: String? = null, dispatchId: String? = null): Boolean =
+        sessionEngine?.sendAgentCrewAction(crewAction, crewId, dispatchId) ?: false
+
+    fun confirmOrArmAgentCrewAction(
+        crewAction: String,
+        crewId: String? = null,
+        dispatchId: String? = null,
+    ): Boolean = sessionEngine?.confirmOrArmAgentCrewAction(crewAction, crewId, dispatchId) ?: false
+
+    fun sendAgentCrewMessage(
+        prompt: String,
+        dispatchId: String? = null,
+        interrupt: Boolean = true,
+        crewId: String? = null,
+    ): Boolean = sessionEngine?.sendAgentCrewMessage(prompt, dispatchId, interrupt, crewId) ?: false
+
+    fun resolveAgentCrewGate(gateId: String, resolution: String, crewId: String? = null): Boolean =
+        sessionEngine?.resolveAgentCrewGate(gateId, resolution, crewId) ?: false
+
+    fun inspectAgentCrewWorkerStream(worker: top.syngnat.deskpeer.core.model.AgentCrewWorker): Boolean =
+        sessionEngine?.inspectAgentCrewWorkerStream(worker) ?: false
+
+    fun inspectAgentCrewCoordinatorStream(): Boolean =
+        sessionEngine?.inspectAgentCrewCoordinatorStream() ?: false
+
     fun uploadAgentBytes(name: String, mimeType: String, bytes: ByteArray) {
         val engine = sessionEngine ?: return
         viewModelScope.launch(Dispatchers.IO) {
@@ -1428,12 +1521,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnectSession() {
+        userDisconnectedSession = true
+        agentReconnectJob?.cancel()
+        agentReconnectJob = null
         pendingGuestPin = null
         sessionEngine?.close()
         SessionForegroundService.stop(app)
     }
 
     fun leaveSession(onDone: () -> Unit) {
+        userDisconnectedSession = true
+        agentReconnectJob?.cancel()
+        agentReconnectJob = null
+        agentReconnectCount = 0
         pendingGuestPin = null
         sessionEngine?.close()
         sessionEngine = null
@@ -1482,6 +1582,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         registerCodeCooldownJob?.cancel()
         registerCodeCooldownJob = null
         authCapsLoadedUrl = null
+        userDisconnectedSession = true
+        agentReconnectJob?.cancel()
+        agentReconnectJob = null
+        agentReconnectCount = 0
         sessionJob?.cancel()
         sessionJob = null
         viewModelScope.launch {
@@ -1555,6 +1659,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         registerCodeCooldownJob?.cancel()
         registerCodeCooldownJob = null
         authCapsLoadedUrl = null
+        userDisconnectedSession = true
+        agentReconnectJob?.cancel()
+        agentReconnectJob = null
+        agentReconnectCount = 0
         pendingGuestPin = null
         sessionEngine?.close()
         sessionEngine = null
@@ -2293,9 +2401,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         accountSyncJob = null
         runCatching { accountSyncSocket?.close() }
         accountSyncSocket = null
+        agentReconnectJob?.cancel()
+        agentReconnectJob = null
         sessionEngine?.close(preserveAgentCache = initialAgentSnapshot != null)
         if (resetRetry) {
             p2pAutoRetryCount = 0
+            agentReconnectCount = 0
+            userDisconnectedSession = false
         }
         val normalizedKind = SessionKind.normalize(sessionKind)
         lastSessionTarget = target
@@ -2353,12 +2465,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             cachedTurnProbes = turnSnapshot.turnProbes.values.toList(),
             turnProbesFresh = turnProbesFresh,
             initialAgentSnapshot = initialAgentSnapshot,
+            initialAgentPersistedSession = if (normalizedKind == SessionKind.AGENT && initialAgentSnapshot == null) {
+                loadPersistedAgentSession(target.id)
+            } else {
+                null
+            },
             initialTerminalShellId = initialTerminalShellId,
             initialCwd = initialCwd,
             onAgentApprovalRequested = { req ->
                 if (!appInForeground) {
                     top.syngnat.deskpeer.service.AgentApprovalNotifier.notifyIfAllowed(app, target.name, req)
                 }
+            },
+            onAgentContextChanged = { persisted ->
+                savePersistedAgentSession(target.id, persisted)
             },
             onTurnNodesDiscovered = ::onSessionTurnNodesUpdated,
         )
@@ -2395,6 +2515,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         publishSessionState(engine.state.value)
         sessionJob = viewModelScope.launch {
             engine.state.collect { state ->
+                if (state.phase == SessionPhase.CONNECTED) {
+                    agentReconnectCount = 0
+                }
                 val retryTarget = lastSessionTarget
                 if (state.phase == SessionPhase.ERROR &&
                     state.canAutoRetryP2P &&
@@ -2410,6 +2533,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             error = null,
                             canRetryWithTurn = false,
                             canAutoRetryP2P = false,
+                            reconnectingAgent = state.agentMode && engine.exportAgentSnapshot() != null,
                             statusDetail = retryMsg,
                         ),
                     )
@@ -2431,6 +2555,63 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     return@collect
+                }
+                val isAgentSession = lastSessionKind == SessionKind.AGENT || state.agentMode
+                val unexpectedDrop = state.phase == SessionPhase.ERROR ||
+                    (state.phase == SessionPhase.ENDED && !state.remoteExplicitlyEnded && !userDisconnectedSession)
+                if (isAgentSession && unexpectedDrop && retryTarget != null) {
+                    val turnUnavailable = state.error == app.getString(R.string.session_error_turn_unavailable)
+                    val decision = AgentReconnectPolicy.decide(
+                        isAgentMode = true,
+                        userDisconnected = userDisconnectedSession,
+                        remoteExplicitlyEnded = state.remoteExplicitlyEnded,
+                        everConnected = state.everConnected,
+                        attemptSoFar = agentReconnectCount,
+                        wasForceTurn = engine.isForceTurn,
+                        isGuest = lastSessionGuest,
+                        hasPin = !lastSessionPin.isNullOrBlank(),
+                        turnUnavailableError = turnUnavailable,
+                    )
+                    if (decision.shouldReconnect) {
+                        agentReconnectCount = decision.nextAttempt
+                        val savedSnapshot = engine.exportAgentSnapshot()
+                        val retryStatus = app.getString(
+                            R.string.agent_status_reconnecting_attempt,
+                            decision.nextAttempt,
+                            AgentReconnectPolicy.MAX_ATTEMPTS,
+                        )
+                        publishSessionState(
+                            state.copy(
+                                phase = SessionPhase.CONNECTING,
+                                error = null,
+                                canRetryWithTurn = false,
+                                canAutoRetryP2P = false,
+                                reconnectingAgent = true,
+                                statusDetail = retryStatus,
+                            ),
+                        )
+                        agentReconnectJob?.cancel()
+                        agentReconnectJob = viewModelScope.launch {
+                            if (decision.delayMs > 0L) {
+                                delay(decision.delayMs)
+                            }
+                            if (userDisconnectedSession || sessionEngine !== engine || lastSessionTarget?.id != retryTarget.id) {
+                                return@launch
+                            }
+                            launchEngine(
+                                target = retryTarget,
+                                pin = lastSessionPin,
+                                guest = lastSessionGuest,
+                                forceTurnOverride = decision.forceTurn,
+                                requestedPermissions = lastSessionPermissions,
+                                sessionKind = SessionKind.AGENT,
+                                resetRetry = false,
+                                initialStatusDetail = retryStatus,
+                                initialAgentSnapshot = savedSnapshot,
+                            )
+                        }
+                        return@collect
+                    }
                 }
                 publishSessionState(state)
                 if (state.phase == SessionPhase.ENDED || state.phase == SessionPhase.ERROR) {
@@ -2544,6 +2725,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         customIceJob?.cancel()
         passwordResetCooldownJob?.cancel()
         registerCodeCooldownJob?.cancel()
+        agentReconnectJob?.cancel()
         sessionEngine?.close()
         SessionForegroundService.stop(app)
         super.onCleared()

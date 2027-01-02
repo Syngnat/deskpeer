@@ -4,8 +4,8 @@ import SwiftUI
 extension N4AgentSessionView {
     var scrollToken: String {
         let last = agentState.messages.last
-        let toolWeight = last?.tools.reduce(0) { $0 + $1.output.count + ($1.status == .running ? 1 : 2) } ?? 0
-        return "\(agentState.messages.count):\(last?.text.count ?? 0):\(last?.thinking.count ?? 0):\(last?.tools.count ?? 0):\(toolWeight):\(last?.statusText.count ?? 0):\(last?.activePhase ?? ""):\(last?.isCancelled ?? false):\(last?.approval?.id ?? ""):\(last?.approval?.decision ?? ""):\(last?.question?.id ?? ""):\(last?.question?.status ?? ""):\(last?.error?.count ?? 0):\(last?.isStreaming ?? false)"
+        let toolWeight = last?.tools.reduce(0) { $0 + min($1.output.count, 512) + ($1.status == .running ? 1 : 2) } ?? 0
+        return "\(agentState.messages.count):\(last?.blocks.count ?? 0):\(last?.text.count ?? 0):\(last?.thinking.count ?? 0):\(last?.tools.count ?? 0):\(toolWeight):\(last?.statusText.count ?? 0):\(last?.activePhase ?? ""):\(last?.isCancelled ?? false):\(last?.approvals.count ?? 0):\(last?.approval?.decision ?? ""):\(last?.questions.count ?? 0):\(last?.question?.status ?? ""):\(last?.error?.count ?? 0):\(last?.isStreaming ?? false)"
     }
 
     func resolvedBanner(warning: String?) -> (text: String, isError: Bool)? {
@@ -77,27 +77,49 @@ extension N4AgentSessionView {
                         Color.clear
                             .frame(height: 1)
                             .id("n4-agent-chat-bottom")
-                            .onAppear { autoFollowBottom = true }
+                            .onAppear {
+                                stickyScroll.handleBottomVisibilityChanged(
+                                    visible: true,
+                                    now: ProcessInfo.processInfo.systemUptime
+                                )
+                            }
+                            .onDisappear {
+                                stickyScroll.handleBottomVisibilityChanged(
+                                    visible: false,
+                                    now: ProcessInfo.processInfo.systemUptime
+                                )
+                            }
                     }
                     .padding(.horizontal, N4TokensGen.spaceS3)
                     .padding(.vertical, N4TokensGen.spaceS3)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .simultaneousGesture(
-                    DragGesture(minimumDistance: 8).onChanged { val in
-                        if val.translation.height > 12 { autoFollowBottom = false }
+                    DragGesture(minimumDistance: 6).onChanged { val in
+                        stickyScroll.handleDrag(
+                            translationWidth: Double(val.translation.width),
+                            translationHeight: Double(val.translation.height),
+                            now: ProcessInfo.processInfo.systemUptime
+                        )
                     }
                 )
-                .onChange(of: scrollToken) { _ in
-                    guard autoFollowBottom else { return }
+                .onChange(of: agentState.conversationId) { _ in
+                    stickyScroll.resetToBottom()
+                }
+                .onChange(of: agentState.messages.count) { newCount in
+                    guard stickyScroll.autoFollowBottom, newCount > 0 else { return }
                     withAnimation(.easeOut(duration: 0.16)) {
                         proxy.scrollTo("n4-agent-chat-bottom", anchor: .bottom)
                     }
                 }
+                .onChange(of: scrollToken) { _ in
+                    guard stickyScroll.autoFollowBottom else { return }
+                    proxy.scrollTo("n4-agent-chat-bottom", anchor: .bottom)
+                }
 
-                if !autoFollowBottom && !agentState.messages.isEmpty {
+                if !stickyScroll.autoFollowBottom && !agentState.messages.isEmpty {
                     Button {
-                        autoFollowBottom = true
+                        stickyScroll.resetToBottom()
                         withAnimation(.easeOut(duration: 0.18)) {
                             proxy.scrollTo("n4-agent-chat-bottom", anchor: .bottom)
                         }
@@ -127,7 +149,7 @@ extension N4AgentSessionView {
         }
         guard (!trimmed.isEmpty || agentState.hasReadyAttachments), agentState.canSendPrompt else { return }
         if agentStore.sendPrompt(trimmed) {
-            autoFollowBottom = true
+            stickyScroll.resetToBottom()
             promptText = ""
         }
     }

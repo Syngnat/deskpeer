@@ -387,8 +387,12 @@ type AgentRunRequest struct {
 	Model           string `json:"model"`
 	PermissionMode  string `json:"permission_mode"`
 	RemoteSessionID string `json:"remote_session_id"`
-	UseWorktree     bool   `json:"use_worktree"`
-	Background      bool   `json:"background,omitempty"`
+	UseWorktree     bool     `json:"use_worktree"`
+	CrewMode        bool     `json:"crew_mode,omitempty"`
+	AllowedAgents   []string `json:"allowed_agents,omitempty"`
+	MaxParallel     int      `json:"max_parallel,omitempty"`
+	CrewID          string   `json:"crew_id,omitempty"`
+	Background      bool     `json:"background,omitempty"`
 	Cancel          bool   `json:"cancel,omitempty"`
 	RunID           string `json:"run_id,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
@@ -665,8 +669,11 @@ type JobStartRequest struct {
 	Model           string `json:"model,omitempty"`
 	PermissionMode  string `json:"permission_mode,omitempty"`
 	RemoteSessionID string `json:"remote_session_id,omitempty"`
-	UseWorktree     bool   `json:"use_worktree,omitempty"`
-	TimeoutSec      int    `json:"timeout_sec,omitempty"`
+	UseWorktree     bool     `json:"use_worktree,omitempty"`
+	CrewMode        bool     `json:"crew_mode,omitempty"`
+	AllowedAgents   []string `json:"allowed_agents,omitempty"`
+	MaxParallel     int      `json:"max_parallel,omitempty"`
+	TimeoutSec      int      `json:"timeout_sec,omitempty"`
 }
 
 type MobileListRequest struct {

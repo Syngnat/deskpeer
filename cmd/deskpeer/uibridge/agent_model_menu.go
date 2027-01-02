@@ -278,6 +278,7 @@ const (
 	OverviewSectionTasksAll     = "tasks_all"
 	OverviewSectionArtifacts    = "artifacts"
 	OverviewSectionArtifactsAll = "artifacts_all"
+	OverviewSectionCrew         = "crew"
 )
 
 // IsOverviewSectionExpanded reports whether a right-hand Overview accordion section
@@ -289,7 +290,7 @@ func IsOverviewSectionExpanded(expanded map[string]bool, key string) bool {
 		}
 	}
 	switch key {
-	case OverviewSectionCollab, OverviewSectionTasks, OverviewSectionArtifacts:
+	case OverviewSectionCollab, OverviewSectionTasks, OverviewSectionArtifacts, OverviewSectionCrew:
 		return true
 	default:
 		return false

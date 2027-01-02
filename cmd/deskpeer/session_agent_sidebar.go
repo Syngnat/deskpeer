@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
-	"syngnat.top/deskpeer/internal/protocol"
 )
 
 const agentSidebarWidthSaveDelay = 180 * time.Millisecond
@@ -22,10 +21,13 @@ func (a *app) agentSidebarWidth() float32 {
 
 func (a *app) agentSidebarHideEmptyWorkspaces() bool {
 	if a == nil {
-		return false
+		return true
 	}
 	a.sidebarWidthMu.Lock()
-	hide := a.localPrefs.AgentSidebarHideEmpty
+	hide := true
+	if a.localPrefs.AgentSidebarHideEmptyInit {
+		hide = a.localPrefs.AgentSidebarHideEmpty
+	}
 	a.sidebarWidthMu.Unlock()
 	return hide
 }
@@ -43,27 +45,70 @@ func (a *app) agentSidebarArchiveFilter() string {
 	return normalizeAgentSidebarArchiveFilter(raw)
 }
 
+func cloneLocalUIPrefs(src LocalUIPrefs) LocalUIPrefs {
+	snap := src
+	if len(src.RecentDialCodes) > 0 {
+		snap.RecentDialCodes = append([]RecentDialEntry(nil), src.RecentDialCodes...)
+	}
+	if len(src.AgentLastSessions) > 0 {
+		copied := make(map[string]AgentLastDeviceSession, len(src.AgentLastSessions))
+		for k, v := range src.AgentLastSessions {
+			copied[k] = v
+		}
+		snap.AgentLastSessions = copied
+	}
+	if len(src.PreferredWakeRelays) > 0 {
+		copied := make(map[string]string, len(src.PreferredWakeRelays))
+		for k, v := range src.PreferredWakeRelays {
+			copied[k] = v
+		}
+		snap.PreferredWakeRelays = copied
+	}
+	return snap
+}
+
+func (a *app) writeLocalPrefsSerialized() {
+	if a == nil {
+		return
+	}
+	a.localPrefsWriteMu.Lock()
+	defer a.localPrefsWriteMu.Unlock()
+	a.sidebarWidthMu.Lock()
+	snap := cloneLocalUIPrefs(a.localPrefs)
+	a.sidebarWidthMu.Unlock()
+	_ = saveLocalPrefs(snap)
+}
+
+func (a *app) scheduleLocalPrefsSaveLocked(delay time.Duration) {
+	if a.sidebarWidthTimer != nil {
+		a.sidebarWidthTimer.Stop()
+		a.sidebarWidthTimer = nil
+	}
+	a.sidebarWidthSnap = cloneLocalUIPrefs(a.localPrefs)
+	a.sidebarWidthPending = true
+	a.sidebarWidthTimer = time.AfterFunc(delay, a.flushPendingSidebarWidth)
+}
+
 func (a *app) persistAgentSidebarFilters(hideEmpty bool, archiveFilter string) {
 	if a == nil {
 		return
 	}
 	norm := normalizeAgentSidebarArchiveFilter(archiveFilter)
 	a.sidebarWidthMu.Lock()
-	changed := a.localPrefs.AgentSidebarHideEmpty != hideEmpty ||
+	changed := !a.localPrefs.AgentSidebarHideEmptyInit ||
+		a.localPrefs.AgentSidebarHideEmpty != hideEmpty ||
 		normalizeAgentSidebarArchiveFilter(a.localPrefs.AgentSidebarArchiveFilter) != norm
 	a.localPrefs.AgentSidebarHideEmpty = hideEmpty
+	a.localPrefs.AgentSidebarHideEmptyInit = true
 	a.localPrefs.AgentSidebarArchiveFilter = norm
-	snap := a.localPrefs
-	if len(snap.RecentDialCodes) > 0 {
-		snap.RecentDialCodes = append([]RecentDialEntry(nil), snap.RecentDialCodes...)
-	}
 	if a.sidebarWidthPending {
 		a.sidebarWidthSnap.AgentSidebarHideEmpty = hideEmpty
+		a.sidebarWidthSnap.AgentSidebarHideEmptyInit = true
 		a.sidebarWidthSnap.AgentSidebarArchiveFilter = norm
 	}
 	a.sidebarWidthMu.Unlock()
 	if changed {
-		_ = saveLocalPrefs(snap)
+		a.writeLocalPrefsSerialized()
 	}
 }
 
@@ -75,23 +120,17 @@ func (a *app) persistAgentSidebarWidth(width float32, immediate bool) {
 
 	a.sidebarWidthMu.Lock()
 	a.localPrefs.AgentSidebarWidth = clamped
-	snap := a.localPrefs
-	if len(snap.RecentDialCodes) > 0 {
-		snap.RecentDialCodes = append([]RecentDialEntry(nil), snap.RecentDialCodes...)
-	}
-	if a.sidebarWidthTimer != nil {
-		a.sidebarWidthTimer.Stop()
-		a.sidebarWidthTimer = nil
-	}
-	a.sidebarWidthSnap = snap
 	if immediate {
+		if a.sidebarWidthTimer != nil {
+			a.sidebarWidthTimer.Stop()
+			a.sidebarWidthTimer = nil
+		}
 		a.sidebarWidthPending = false
 		a.sidebarWidthMu.Unlock()
-		_ = saveLocalPrefs(snap)
+		a.writeLocalPrefsSerialized()
 		return
 	}
-	a.sidebarWidthPending = true
-	a.sidebarWidthTimer = time.AfterFunc(agentSidebarWidthSaveDelay, a.flushPendingSidebarWidth)
+	a.scheduleLocalPrefsSaveLocked(agentSidebarWidthSaveDelay)
 	a.sidebarWidthMu.Unlock()
 }
 
@@ -113,9 +152,8 @@ func (a *app) flushPendingSidebarWidth() {
 		a.sidebarWidthTimer.Stop()
 		a.sidebarWidthTimer = nil
 	}
-	snap := a.sidebarWidthSnap
 	a.sidebarWidthMu.Unlock()
-	_ = saveLocalPrefs(snap)
+	a.writeLocalPrefsSerialized()
 }
 
 func (cs *controllerSession) setAgentSidebarWidth(width float32) {
@@ -345,7 +383,6 @@ func (cs *controllerSession) startNewAgentChatInWorkspace(cwd string) {
 		return
 	}
 	trimmed := strings.TrimSpace(cwd)
-	var cancelRunID string
 	var cancelUploads []string
 	var reopenPTY bool
 	var closePTY bool
@@ -353,6 +390,10 @@ func (cs *controllerSession) startNewAgentChatInWorkspace(cwd string) {
 	var refreshDiff, refreshGit, refreshWT, refreshCtx bool
 
 	as.mu.Lock()
+	as.detachActiveRunForNavigationLocked()
+	as.settleExternalLiveHistoryLocked()
+	as.discardVisibleRunsLocked()
+	as.stopElapsedTickerLocked()
 	if trimmed != "" {
 		cwdChanged = as.currentCwd != trimmed
 		as.currentCwd = trimmed
@@ -360,12 +401,11 @@ func (cs *controllerSession) startNewAgentChatInWorkspace(cwd string) {
 		as.dirEntries = nil
 		as.dirPickerOpen = false
 	}
-	cancelRunID = as.discardActiveRunLocked()
+	as.clearQueueAndSteerLocked()
 	as.externalInProgress = false
 	as.activeWorktreePath = ""
 	as.activeWorktreeBranch = ""
 	if cwdChanged {
-		as.clearQueueAndSteerLocked()
 		refreshDiff, refreshGit, refreshWT, refreshCtx = as.resetWorkspaceScopedCockpitLocked()
 	}
 	cancelUploads = cs.clearAgentPendingAttachmentsLocked()
@@ -378,6 +418,10 @@ func (cs *controllerSession) startNewAgentChatInWorkspace(cwd string) {
 	as.statusBanner = ""
 	as.historyOpen = false
 	as.composerFocusPending = true
+	as.chatForceScrollBottom = true
+	as.chatScrollTracker.AutoFollow = true
+	as.chatScrollTracker.HasNewOutput = false
+	as.resetCrewNavigationLocked(true)
 	if as.viewMode == 1 {
 		reopenPTY = true
 	} else if as.ptyOpenSent.Load() {
@@ -385,10 +429,8 @@ func (cs *controllerSession) startNewAgentChatInWorkspace(cwd string) {
 	}
 	as.mu.Unlock()
 
+	cs.persistAgentLastSession()
 	cs.sendCancelUploads(cancelUploads)
-	if cancelRunID != "" {
-		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
-	}
 	if cwdChanged {
 		cs.requestAgentHistoryForCurrent()
 		cs.refreshOpenWorkspaceCockpit(refreshDiff, refreshGit, refreshWT, refreshCtx)

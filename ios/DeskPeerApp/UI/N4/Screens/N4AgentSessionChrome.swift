@@ -120,6 +120,9 @@ struct N4AgentTopBar: View {
                     Button { onOpenUpgradeSheet(.arena) } label: {
                         Label(L10n.t("多 Agent 竞技场"), systemImage: "square.grid.2x2")
                     }
+                    Button { onOpenUpgradeSheet(.crew) } label: {
+                        Label(L10n.t("智脑协同编排"), systemImage: "sparkles")
+                    }
                 }
                 if agentState.canManageAgents {
                     Button { onOpenUpgradeSheet(.manage) } label: {
@@ -209,12 +212,18 @@ struct N4AgentChatComposer: View {
     var onRemoveQueued: (Int) -> Void = { _ in }
     var onClearQueue: () -> Void = {}
     var onToggleWorktree: (Bool) -> Void = { _ in }
+    var onToggleCrewMode: (Bool) -> Void = { _ in }
+    var onOpenCrewSheet: () -> Void = {}
+    var onToggleSteerInterrupt: (Bool) -> Void = { _ in }
+    var onClearSteerTarget: () -> Void = {}
     @FocusState private var composerFocused: Bool
 
     var body: some View {
         let cardShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusLg, style: .continuous)
         let ready = hasAgent && hasWorkspace
-        let canSend = (!promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasReadyAttachments) && canSendPrompt && !isRunning
+        let hasSteerTarget = !(agentState.steerTargetDispatchId ?? "").isEmpty
+        let showStop = isRunning && !hasSteerTarget
+        let canSend = (!promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasReadyAttachments) && canSendPrompt && !showStop
         let placeholder = !hasAgent
             ? L10n.t("请先选择可用的远程 Agent")
             : (!hasWorkspace ? L10n.t("请先配置或选择允许的工作目录") : L10n.t("输入任务或问题，发送给远程 Agent…"))
@@ -234,6 +243,13 @@ struct N4AgentChatComposer: View {
                 onRemove: onRemoveAttachment
             )
 
+            N4AgentCrewPoolHeaderBar(agentState: agentState, onOpenCrewSheet: onOpenCrewSheet)
+            N4AgentCrewSteerStrip(
+                agentState: agentState,
+                onToggleInterrupt: onToggleSteerInterrupt,
+                onClearSteer: onClearSteerTarget
+            )
+
             N4AgentQueueAndSteerStrip(
                 agentState: agentState,
                 promptText: promptText,
@@ -251,7 +267,7 @@ struct N4AgentChatComposer: View {
                     .foregroundStyle(n4.stageText)
                     .lineLimit(1...5)
                     .focused($composerFocused)
-                    .disabled(!ready && !isRunning)
+                    .disabled(!ready && !isRunning && !hasSteerTarget)
                     .frame(minHeight: 30, alignment: .leading)
 
                 if hasAgent {
@@ -279,10 +295,16 @@ struct N4AgentChatComposer: View {
                     ) {
                         onToggleWorktree(!agentState.useWorktree)
                     }
+                    N4AgentCrewToggleButton(
+                        active: agentState.crewModeEnabled,
+                        disabled: !ready || (isRunning && !hasSteerTarget),
+                        onToggle: { onToggleCrewMode(!agentState.crewModeEnabled) },
+                        onOpenSheet: onOpenCrewSheet
+                    )
 
                     Spacer(minLength: 4)
 
-                    if isRunning {
+                    if showStop {
                         Button(action: onCancel) {
                             Image(systemName: "stop.fill")
                                 .font(.system(size: 12, weight: .bold))
@@ -320,7 +342,7 @@ struct N4AgentChatComposer: View {
     }
 
     private var compactAttachControls: some View {
-        let enabled = hasWorkspace && !isRunning
+        let enabled = hasWorkspace
         return HStack(spacing: 2) {
             PhotosPicker(
                 selection: $photoItems,
@@ -343,7 +365,7 @@ struct N4AgentChatComposer: View {
                 onAttachHostFile: onAttachHostFile
             )
 
-            if hasWorkspace && !isRunning {
+            if hasWorkspace {
                 Button(action: onPeekHost) {
                     Group {
                         if isCapturingSnapshot {

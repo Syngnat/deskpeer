@@ -43,7 +43,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.AgentChatMessage
 import top.syngnat.deskpeer.core.session.AgentStatusTemplates
 import top.syngnat.deskpeer.core.session.AgentToolStatus
-import top.syngnat.deskpeer.core.session.formatAgentElapsed
+import top.syngnat.deskpeer.core.session.formatAgentElapsedClock
 import top.syngnat.deskpeer.core.session.formatAgentToolDisplay
 import top.syngnat.deskpeer.core.session.liveTailPreview
 import top.syngnat.deskpeer.core.session.localizeAgentGitNotice
@@ -137,9 +137,18 @@ internal fun N4AgentThinkingSection(
     }
 }
 
+internal const val MAX_INLINE_TOOL_PREVIEW_CHARS = 280
+internal const val MAX_INLINE_TOOL_PREVIEW_LINES = 4
+
 @Composable
 internal fun N4AgentLiveToolOutputPreview(output: String) {
-    val preview = remember(output) { liveTailPreview(output, maxLines = 6, maxChars = 480) }
+    val preview = remember(output) {
+        liveTailPreview(
+            output,
+            maxLines = MAX_INLINE_TOOL_PREVIEW_LINES,
+            maxChars = MAX_INLINE_TOOL_PREVIEW_CHARS,
+        )
+    }
     if (preview.isBlank()) return
     val n4 = LocalN4Palette.current
     Text(
@@ -148,7 +157,7 @@ internal fun N4AgentLiveToolOutputPreview(output: String) {
         fontSize = N4TokensGen.TextXs,
         fontFamily = FontFamily.Monospace,
         lineHeight = 15.sp,
-        maxLines = 6,
+        maxLines = MAX_INLINE_TOOL_PREVIEW_LINES,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .fillMaxWidth()
@@ -167,11 +176,16 @@ internal fun localizeAgentStatusUi(raw: String): String {
     val planFmt = stringResource(R.string.agent_status_plan_progress)
     val stepFmt = stringResource(R.string.agent_status_step_progress)
     val wtFmt = stringResource(R.string.agent_status_worktree_ready)
+    val startingAgentFmt = stringResource(R.string.agent_status_starting_agent)
     val thinking = stringResource(R.string.agent_phase_thinking)
     val planning = stringResource(R.string.agent_status_planning)
     val running = stringResource(R.string.agent_streaming_label)
     val waitingApproval = stringResource(R.string.agent_phase_waiting_approval)
     val waitingAnswer = stringResource(R.string.agent_phase_waiting_answer)
+    val preparingCheckpoint = stringResource(R.string.agent_status_preparing_checkpoint)
+    val startingGeneric = stringResource(R.string.agent_status_starting_generic)
+    val waitingModel = stringResource(R.string.agent_status_waiting_model)
+    val reconnectingTask = stringResource(R.string.agent_status_reconnecting_task)
     return localizeAgentStatus(
         raw = raw,
         templates = AgentStatusTemplates(
@@ -186,6 +200,11 @@ internal fun localizeAgentStatusUi(raw: String): String {
             running = running,
             waitingApproval = waitingApproval,
             waitingAnswer = waitingAnswer,
+            preparingCheckpoint = preparingCheckpoint,
+            startingAgent = { String.format(startingAgentFmt, it) },
+            startingGeneric = startingGeneric,
+            waitingModelResponse = waitingModel,
+            reconnectingTask = reconnectingTask,
         ),
     )
 }
@@ -206,25 +225,41 @@ internal fun localizeAgentGitNoticeUi(raw: String): String {
 }
 
 @Composable
-internal fun N4AgentLiveActivityFooter(message: AgentChatMessage) {
-    if (!message.streaming) return
+internal fun N4AgentStreamingElapsedClock(
+    messageId: String,
+    streaming: Boolean,
+    startedAtMs: Long,
+) {
+    if (!streaming) return
     val n4 = LocalN4Palette.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val baseStartMs = remember(message.id, message.startedAtMs) {
-        if (message.startedAtMs > 0L) message.startedAtMs else System.currentTimeMillis()
+    val baseStartMs = remember(messageId, startedAtMs) {
+        if (startedAtMs > 0L) startedAtMs else System.currentTimeMillis()
     }
-    var elapsedMs by remember(message.id, baseStartMs) {
+    var elapsedMs by remember(messageId, baseStartMs) {
         mutableLongStateOf((System.currentTimeMillis() - baseStartMs).coerceAtLeast(0L))
     }
-    LaunchedEffect(lifecycleOwner, message.id, message.streaming, baseStartMs) {
+    LaunchedEffect(lifecycleOwner, messageId, streaming, baseStartMs) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (message.streaming) {
+            while (streaming) {
                 elapsedMs = (System.currentTimeMillis() - baseStartMs).coerceAtLeast(0L)
                 delay(1000L)
             }
         }
     }
+    Text(
+        text = formatAgentElapsedClock(elapsedMs),
+        color = n4.stageMuted,
+        fontSize = N4TokensGen.TextXs,
+        fontFamily = FontFamily.Monospace,
+        maxLines = 1,
+    )
+}
 
+@Composable
+internal fun N4AgentLiveActivityFooter(message: AgentChatMessage) {
+    if (!message.streaming) return
+    val n4 = LocalN4Palette.current
     val toolFallback = stringResource(R.string.agent_tool_fallback)
     val runningTool = message.tools.lastOrNull { it.status == AgentToolStatus.RUNNING }
     val pendingApproval = message.effectiveApprovals.lastOrNull { it.decision.isBlank() }
@@ -247,7 +282,6 @@ internal fun N4AgentLiveActivityFooter(message: AgentChatMessage) {
         message.text.isNotBlank() -> stringResource(R.string.agent_phase_writing)
         else -> stringResource(R.string.agent_phase_starting)
     }
-    val elapsedLabel = formatAgentElapsed(elapsedMs)
     val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
     Row(
         modifier = Modifier
@@ -273,14 +307,11 @@ internal fun N4AgentLiveActivityFooter(message: AgentChatMessage) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (elapsedLabel.isNotEmpty()) {
-            Text(
-                text = elapsedLabel,
-                color = n4.stageMuted,
-                fontSize = N4TokensGen.TextXs,
-                fontFamily = FontFamily.Monospace,
-            )
-        }
+        N4AgentStreamingElapsedClock(
+            messageId = message.id,
+            streaming = message.streaming,
+            startedAtMs = message.startedAtMs,
+        )
     }
 }
 

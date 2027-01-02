@@ -2502,18 +2502,14 @@ func (cs *controllerSession) trySilentP2PRetry(reason string) bool {
 }
 
 func (cs *controllerSession) endActiveSessionWithNotice(errMsg, appStatus, csStatus string) {
-	if cs == nil || cs.app == nil || cs.closed.Load() {
-		return
-	}
-	cs.app.update(func() {
-		if cs.app.hasSession(cs) && !cs.closed.Load() {
-			cs.app.markSessionTabEnded(cs, errMsg, appStatus, csStatus, false)
-		}
-	})
+	cs.endActiveSessionWithNoticeOpts(errMsg, appStatus, csStatus, true)
 }
 
 func (cs *controllerSession) failActiveSession(reason, appStatus string) {
 	if cs == nil || cs.app == nil {
+		return
+	}
+	if cs.tryScheduleAgentAutoReconnect(reason) {
 		return
 	}
 	cs.app.update(func() {
@@ -2710,7 +2706,7 @@ func (cs *controllerSession) handleSignalEnvelope(env protocol.Envelope) bool {
 			notice = trf("Remote session ended: %s", formatSignalingError(reason))
 		}
 		log.Printf("session %s ended by peer: reason=%q", cs.id, reason)
-		cs.endActiveSessionWithNotice(notice, "Closed by peer", "Closed by peer")
+		cs.endActiveSessionWithNoticeOpts(notice, "Closed by peer", "Closed by peer", false)
 		return false
 	case protocol.TypeError:
 		var payload protocol.ErrorPayload

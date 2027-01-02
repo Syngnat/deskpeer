@@ -31,7 +31,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,7 +45,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,6 +88,10 @@ internal fun N4AgentComposerBar(
     onDismissHostSnapshot: () -> Unit,
     onSelectMode: (String) -> Unit,
     onToggleWorktree: (Boolean) -> Unit,
+    onToggleCrewMode: (Boolean) -> Unit = {},
+    onOpenCrewSheet: () -> Unit = {},
+    onToggleSteerInterrupt: (Boolean) -> Unit = {},
+    onClearSteerTarget: () -> Unit = {},
     isRunning: Boolean,
     canSend: Boolean,
     hasReadyAttachments: Boolean,
@@ -100,11 +109,19 @@ internal fun N4AgentComposerBar(
     } else {
         stringResource(R.string.agent_composer_placeholder_generic)
     }
-    val cliSlashCommands = agentState.selectedAgent?.slashCommands.orEmpty()
-    val slashMatches = remember(prompt, cliSlashCommands) {
-        AgentSlashCommand.matchingAll(prompt, cliSlashCommands)
+    var fieldValue by remember {
+        mutableStateOf(TextFieldValue(text = prompt, selection = TextRange(prompt.length)))
     }
-    val atQuery = remember(prompt) { extractActiveAtQuery(prompt) }
+    if (fieldValue.text != prompt) {
+        fieldValue = TextFieldValue(text = prompt, selection = TextRange(prompt.length))
+    }
+    val cliSlashCommands = agentState.selectedAgent?.slashCommands.orEmpty()
+    val slashMatches = remember(fieldValue.text, cliSlashCommands) {
+        AgentSlashCommand.matchingAll(fieldValue.text, cliSlashCommands)
+    }
+    val atQuery = remember(fieldValue.text, fieldValue.selection.start) {
+        findActiveAtQueryAtCursor(fieldValue.text, fieldValue.selection.start)?.query
+    }
     LaunchedEffect(atQuery) {
         if (atQuery != null) {
             onSearchFiles(atQuery)
@@ -121,12 +138,34 @@ internal fun N4AgentComposerBar(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (slashMatches.isNotEmpty()) {
-            N4AgentSlashCommandMenu(commands = slashMatches, onSelect = onSlashSuggestion)
+            N4AgentSlashCommandMenu(
+                commands = slashMatches,
+                onSelect = { item ->
+                    if (item.builtIn == null) {
+                        val (nextText, nextCursor) = applySlashCommandSelection(item.command)
+                        fieldValue = TextFieldValue(text = nextText, selection = TextRange(nextCursor))
+                        onPromptChange(nextText)
+                    } else {
+                        fieldValue = TextFieldValue(text = "", selection = TextRange.Zero)
+                        onSlashSuggestion(item)
+                    }
+                    runCatching { focusRequester.requestFocus() }
+                },
+            )
         } else if (atQuery != null) {
             N4AgentAtFileMenu(
                 files = fileSearchResults,
                 loading = fileSearchLoading,
-                onSelectFile = { match -> onPromptChange(applyAtFileSelection(prompt, match.path)) },
+                onSelectFile = { match ->
+                    val (nextText, nextCursor) = applyAtFileSelectionAtCursor(
+                        text = fieldValue.text,
+                        cursor = fieldValue.selection.start,
+                        filePath = match.path,
+                    )
+                    fieldValue = TextFieldValue(text = nextText, selection = TextRange(nextCursor))
+                    onPromptChange(nextText)
+                    runCatching { focusRequester.requestFocus() }
+                },
             )
         }
         N4AgentHostSnapshotCard(
@@ -139,6 +178,15 @@ internal fun N4AgentComposerBar(
             attachments = pendingAttachments,
             onAnnotate = onAnnotateAttachment,
             onRemove = onRemoveAttachment,
+        )
+        N4AgentCrewPoolHeaderBar(
+            agentState = agentState,
+            onOpenCrewSheet = onOpenCrewSheet,
+        )
+        N4AgentCrewSteerStrip(
+            agentState = agentState,
+            onToggleInterrupt = onToggleSteerInterrupt,
+            onClearSteer = onClearSteerTarget,
         )
         queueBar()
         val cardShape = RoundedCornerShape(N4TokensGen.RadiusLg)
@@ -157,12 +205,17 @@ internal fun N4AgentComposerBar(
                     .defaultMinSize(minHeight = 32.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                if (prompt.isEmpty()) {
+                if (fieldValue.text.isEmpty()) {
                     Text(placeholder, color = n4.stageMuted, fontSize = N4TokensGen.TextBase, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 BasicTextField(
-                    value = prompt,
-                    onValueChange = onPromptChange,
+                    value = fieldValue,
+                    onValueChange = { next ->
+                        fieldValue = next
+                        if (next.text != prompt) {
+                            onPromptChange(next.text)
+                        }
+                    },
                     maxLines = 5,
                     textStyle = TextStyle(color = n4.stageText, fontSize = N4TokensGen.TextBase, lineHeight = 20.sp),
                     cursorBrush = SolidColor(n4.stageAccent),
@@ -211,6 +264,7 @@ internal fun N4AgentComposerBar(
                     N4AgentSlashTriggerButton(
                         disabled = isRunning,
                         onClick = {
+                            fieldValue = TextFieldValue(text = "/", selection = TextRange(1))
                             onPromptChange("/")
                             runCatching { focusRequester.requestFocus() }
                         },
@@ -220,22 +274,30 @@ internal fun N4AgentComposerBar(
                         disabled = isRunning,
                         onToggle = { onToggleWorktree(!agentState.useWorktree) },
                     )
+                    N4AgentCrewToggleButton(
+                        active = agentState.crewModeEnabled,
+                        disabled = isRunning && agentState.steerTargetDispatchId.isNullOrBlank(),
+                        onToggle = { onToggleCrewMode(!agentState.crewModeEnabled) },
+                        onOpenSheet = onOpenCrewSheet,
+                    )
                 }
-                val actionColor = if (isRunning) n4.stageDanger else n4.stageAccent
-                val actionEnabled = isRunning || (canSend && (prompt.isNotBlank() || hasReadyAttachments))
+                val hasSteerTarget = !agentState.steerTargetDispatchId.isNullOrBlank()
+                val showStop = isRunning && !hasSteerTarget
+                val actionColor = if (showStop) n4.stageDanger else n4.stageAccent
+                val actionEnabled = showStop || (canSend && (prompt.isNotBlank() || hasReadyAttachments))
                 Box(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
                         .background(if (actionEnabled) actionColor else n4.stageRaised, CircleShape)
                         .clickable(enabled = actionEnabled, role = Role.Button) {
-                            if (isRunning) onStop() else onSend()
+                            if (showStop) onStop() else onSend()
                         }
                         .semantics { contentDescription = sendDesc },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = if (isRunning) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.Send,
+                        imageVector = if (showStop) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.Send,
                         contentDescription = null,
                         tint = if (actionEnabled) n4.stageAccentText else n4.stageMuted,
                         modifier = Modifier.size(18.dp),

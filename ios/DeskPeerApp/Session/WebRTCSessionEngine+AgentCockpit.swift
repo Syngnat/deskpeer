@@ -26,11 +26,22 @@ extension WebRTCSessionEngine {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
             let cur = self.state.agentState
+            let explicitTask = taskId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTask = (explicitTask?.isEmpty == false) ? explicitTask : cur.activeTaskId
+            let cleanRun = runId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedRun: String?
+            if let cleanRun, !cleanRun.isEmpty {
+                resolvedRun = cleanRun
+            } else if let explicitTask, !explicitTask.isEmpty, explicitTask != cur.activeTaskId {
+                resolvedRun = explicitTask
+            } else {
+                resolvedRun = cur.activeRunId
+            }
             let msg = AgentMessage(
                 type: AgentMessage.typeApprovalDecision,
                 requestId: Wire.newId(),
-                runId: runId ?? cur.activeRunId,
-                taskId: taskId ?? cur.activeTaskId,
+                runId: resolvedRun,
+                taskId: resolvedTask,
                 approvalId: cleanId,
                 decision: decision,
                 optionId: (cleanOptId?.isEmpty == false) ? cleanOptId : nil
@@ -62,6 +73,12 @@ extension WebRTCSessionEngine {
             if next.agentState.pendingApproval?.id == cleanId {
                 next.agentState.pendingApproval = nil
             }
+            AgentCrewReducer.resolveWorkerApprovalOptimistic(
+                approvalId: cleanId,
+                decision: decision,
+                optionId: cleanOptId,
+                in: &next.agentState
+            )
             self.state = next
         }
     }
@@ -78,11 +95,22 @@ extension WebRTCSessionEngine {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
             let cur = self.state.agentState
+            let explicitTask = taskId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTask = (explicitTask?.isEmpty == false) ? explicitTask : cur.activeTaskId
+            let cleanRun = runId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedRun: String?
+            if let cleanRun, !cleanRun.isEmpty {
+                resolvedRun = cleanRun
+            } else if let explicitTask, !explicitTask.isEmpty, explicitTask != cur.activeTaskId {
+                resolvedRun = explicitTask
+            } else {
+                resolvedRun = cur.activeRunId
+            }
             let msg = AgentMessage(
                 type: AgentMessage.typeQuestionAnswer,
                 requestId: Wire.newId(),
-                runId: runId ?? cur.activeRunId,
-                taskId: taskId ?? cur.activeTaskId,
+                runId: resolvedRun,
+                taskId: resolvedTask,
                 questionId: cleanId,
                 answers: cancelled ? nil : answers,
                 cancelled: cancelled
@@ -115,13 +143,24 @@ extension WebRTCSessionEngine {
             if next.agentState.pendingQuestion?.id == cleanId {
                 next.agentState.pendingQuestion = nil
             }
+            AgentCrewReducer.resolveWorkerQuestionOptimistic(
+                questionId: cleanId,
+                answers: answers,
+                cancelled: cancelled,
+                in: &next.agentState
+            )
             self.state = next
         }
     }
 
-    public func requestAgentGitDiff(path: String? = nil, checkpointId: String? = nil) {
+    public func requestAgentGitDiff(path: String? = nil, checkpointId: String? = nil, cwdOverride: String? = nil) {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
+            if let cwdOverride {
+                var pre = self.state
+                pre.agentState.diffCwdOverride = cwdOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.state = pre
+            }
             let cwd = self.state.agentState.effectiveInspectionCwd
             guard !cwd.isEmpty else { return }
             var next = self.state
@@ -141,6 +180,15 @@ extension WebRTCSessionEngine {
                 failed.agentState.diffError = err.localizedMessage
                 self.state = failed
             }
+        }
+    }
+
+    public func clearAgentGitDiffOverride() {
+        DispatchQueue.main.async {
+            guard !self.isClosed(), !self.state.agentState.diffCwdOverride.isEmpty else { return }
+            var next = self.state
+            next.agentState.diffCwdOverride = ""
+            self.state = next
         }
     }
 
@@ -419,23 +467,30 @@ extension WebRTCSessionEngine {
         guard !trimmed.isEmpty else { return }
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
+            let subReqId = Wire.newId()
             let switching = self.state.agentState.activeTaskId != trimmed
+            var next = self.state
             if switching {
-                var next = self.state
-                next.agentState.activeTaskId = trimmed
-                next.agentState.lastSeq = sinceSeq
-                next.agentState.messages = []
-                self.state = next
+                next.agentState = AgentStreamReducer.detachActiveRunForTaskSwitch(
+                    state: next.agentState,
+                    targetTaskId: trimmed,
+                    sinceSeq: sinceSeq
+                )
             }
+            next.agentState.pendingTaskSubscribeRequestId = subReqId
+            self.state = next
             if case .failure(let err) = self.sendAgentMessage(
                 AgentMessage(
                     type: AgentMessage.typeTaskSubscribe,
-                    requestId: Wire.newId(),
+                    requestId: subReqId,
                     taskId: trimmed,
                     sinceSeq: sinceSeq
                 )
             ) {
                 var failed = self.state
+                if failed.agentState.pendingTaskSubscribeRequestId == subReqId {
+                    failed.agentState.pendingTaskSubscribeRequestId = nil
+                }
                 failed.agentState.errorBanner = err.localizedMessage
                 self.state = failed
             }
@@ -531,6 +586,289 @@ extension WebRTCSessionEngine {
             next.agentState.cockpitNotice = nil
             self.state = next
         }
+    }
+
+    // MARK: - Agent Crew Multi-Agent Orchestration Actions
+
+    public func setAgentCrewModeEnabled(_ enabled: Bool) {
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            var next = self.state
+            next.agentState.crewModeEnabled = enabled
+            if !enabled {
+                next.agentState.steerTargetDispatchId = nil
+            }
+            self.state = next
+        }
+    }
+
+    public func setAgentCrewAllowedAgents(_ agentIds: [String]) {
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            var next = self.state
+            next.agentState.crewAllowedAgents = AgentCrewReducer.sanitizeAllowedAgents(
+                agentIds,
+                agents: next.agentState.agents
+            )
+            self.state = next
+        }
+    }
+
+    public func toggleAgentCrewAllowedAgent(_ agentId: String) {
+        let clean = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            var next = self.state
+            var pool = next.agentState.crewAllowedAgents
+            if let idx = pool.firstIndex(of: clean) {
+                pool.remove(at: idx)
+            } else {
+                pool.append(clean)
+            }
+            next.agentState.crewAllowedAgents = AgentCrewReducer.sanitizeAllowedAgents(
+                pool,
+                agents: next.agentState.agents
+            )
+            self.state = next
+        }
+    }
+
+    public func setAgentCrewMaxParallel(_ value: Int) {
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            var next = self.state
+            next.agentState.crewMaxParallel = AgentCrewReducer.clampMaxParallel(value)
+            self.state = next
+        }
+    }
+
+    public func setAgentCrewSheetOpen(_ open: Bool) {
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            var next = self.state
+            next.agentState.crewSheetOpen = open
+            self.state = next
+            if open && self.state.agentState.supportsCrew {
+                self.requestAgentCrewList()
+            }
+        }
+    }
+
+    public func setAgentCrewSteerTarget(dispatchId: String?, interrupt: Bool = true) {
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            let clean = dispatchId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            var next = self.state
+            next.agentState.steerTargetDispatchId = (clean?.isEmpty == false) ? clean : nil
+            next.agentState.steerInterrupt = interrupt
+            self.state = next
+        }
+    }
+
+    public func selectActiveAgentCrew(_ crewId: String) {
+        let clean = crewId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            var next = self.state
+            guard let found = next.agentState.crewHistory.first(where: { $0.crewId == clean }) else { return }
+            next.agentState.activeCrew = found
+            next.agentState.armedCrewAction = ""
+            next.agentState.armedCrewActionAtMs = 0
+            self.state = next
+        }
+    }
+
+    public func dismissFinishedAgentCrew() {
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            var next = self.state
+            if let cur = next.agentState.activeCrew, AgentCrewReducer.isCrewTerminal(cur.status) {
+                next.agentState.activeCrew = nil
+                next.agentState.armedCrewAction = ""
+                next.agentState.armedCrewActionAtMs = 0
+                next.agentState.steerTargetDispatchId = nil
+                self.state = next
+            }
+        }
+    }
+
+    public func requestAgentCrewList() {
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            let cwd = self.state.agentState.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+            let msg = AgentMessage(
+                type: AgentMessage.typeCrewList,
+                requestId: "crw-" + String(Wire.newId().prefix(12)),
+                cwd: cwd.isEmpty ? nil : cwd
+            )
+            _ = self.sendAgentMessage(msg)
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    public func startAgentCrew(prompt: String, allowedAgents: [String]? = nil, maxParallel: Int? = nil) -> Bool {
+        guard !isClosed() else { return false }
+        let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        var next = state
+        next.agentState.crewModeEnabled = true
+        if let allowedAgents {
+            next.agentState.crewAllowedAgents = AgentCrewReducer.sanitizeAllowedAgents(allowedAgents, agents: next.agentState.agents)
+        }
+        if let maxParallel {
+            next.agentState.crewMaxParallel = AgentCrewReducer.clampMaxParallel(maxParallel)
+        }
+        state = next
+        return sendAgentPrompt("/crew \(cleanPrompt)")
+    }
+
+    public func sendAgentCrewAction(_ crewAction: String, crewId: String? = nil, dispatchId: String? = nil) {
+        let cleanAction = crewAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanAction.isEmpty else { return }
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            let resolvedCrewId = (crewId?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? self.state.agentState.activeCrew?.crewId
+                ?? ""
+            guard !resolvedCrewId.isEmpty else { return }
+            let cleanDispatch = (dispatchId?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            let msg = AgentMessage(
+                type: AgentMessage.typeCrewAction,
+                requestId: "crw-" + String(Wire.newId().prefix(12)),
+                crewId: resolvedCrewId,
+                dispatchId: cleanDispatch,
+                crewAction: cleanAction
+            )
+            if case .failure(let err) = self.sendAgentMessage(msg) {
+                var failed = self.state
+                failed.agentState.errorBanner = err.localizedMessage
+                self.state = failed
+            }
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    public func confirmOrArmAgentCrewAction(
+        _ crewAction: String,
+        crewId: String? = nil,
+        dispatchId: String? = nil,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> Bool {
+        guard !isClosed() else { return false }
+        var next = state
+        let confirmed = AgentCrewReducer.armOrConfirmTwoTapAction(crewAction, nowMs: nowMs, in: &next.agentState)
+        state = next
+        if confirmed {
+            sendAgentCrewAction(crewAction, crewId: crewId, dispatchId: dispatchId)
+        }
+        return confirmed
+    }
+
+    @MainActor
+    @discardableResult
+    func sendAgentCrewMessageSync(
+        prompt: String,
+        dispatchId: String? = nil,
+        interrupt: Bool = true,
+        crewId: String? = nil,
+        attachmentIds: [String]? = nil
+    ) -> Bool {
+        guard !isClosed() else { return false }
+        let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedCrewId = (crewId?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? state.agentState.activeCrew?.crewId
+            ?? ""
+        guard !resolvedCrewId.isEmpty, (!cleanPrompt.isEmpty || !(attachmentIds?.isEmpty ?? true)) else { return false }
+        let cleanDispatch = (dispatchId?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+        let msg = AgentMessage(
+            type: AgentMessage.typeCrewSend,
+            requestId: "crw-" + String(Wire.newId().prefix(12)),
+            prompt: cleanPrompt,
+            attachmentIds: (attachmentIds?.isEmpty == false) ? attachmentIds : nil,
+            crewId: resolvedCrewId,
+            dispatchId: cleanDispatch,
+            interrupt: interrupt ? true : nil
+        )
+        switch sendAgentMessage(msg) {
+        case .success:
+            return true
+        case .failure(let err):
+            var failed = state
+            failed.agentState.errorBanner = err.localizedMessage
+            state = failed
+            return false
+        }
+    }
+
+    public func sendAgentCrewMessage(
+        prompt: String,
+        dispatchId: String? = nil,
+        interrupt: Bool = true,
+        crewId: String? = nil
+    ) {
+        Task { @MainActor [weak self] in
+            _ = self?.sendAgentCrewMessageSync(
+                prompt: prompt,
+                dispatchId: dispatchId,
+                interrupt: interrupt,
+                crewId: crewId
+            )
+        }
+    }
+
+    public func resolveAgentCrewGate(gateId: String, resolution: String, crewId: String? = nil) {
+        let cleanGate = gateId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRes = resolution.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanGate.isEmpty, !cleanRes.isEmpty else { return }
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            let resolvedCrewId = (crewId?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? self.state.agentState.activeCrew?.crewId
+                ?? ""
+            guard !resolvedCrewId.isEmpty else { return }
+            let shortDecision = (cleanRes.utf8.count <= 64) ? cleanRes : nil
+            let msg = AgentMessage(
+                type: AgentMessage.typeCrewGateResolve,
+                requestId: "crw-" + String(Wire.newId().prefix(12)),
+                prompt: cleanRes,
+                decision: shortDecision,
+                message: cleanRes,
+                crewId: resolvedCrewId,
+                gateId: cleanGate
+            )
+            switch self.sendAgentMessage(msg) {
+            case .success:
+                var next = self.state
+                AgentCrewReducer.resolveGateOptimistic(
+                    crewId: resolvedCrewId,
+                    gateId: cleanGate,
+                    resolution: cleanRes,
+                    in: &next.agentState
+                )
+                self.state = next
+            case .failure(let err):
+                var failed = self.state
+                failed.agentState.errorBanner = err.localizedMessage
+                self.state = failed
+            }
+        }
+    }
+
+    public func inspectAgentCrewWorkerStream(_ worker: AgentCrewWorker) {
+        let bg = worker.backgroundTaskId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = worker.taskId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = bg.isEmpty ? fallback : bg
+        guard !target.isEmpty else { return }
+        subscribeToAgentTask(target, sinceSeq: 0)
+    }
+
+    public func inspectAgentCrewCoordinatorStream() {
+        let coord = state.agentState.activeCrew?.coordinatorTaskId.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !coord.isEmpty else { return }
+        subscribeToAgentTask(coord, sinceSeq: 0)
     }
 
     func handleArtifactCockpitMessage(_ msg: AgentMessage) {

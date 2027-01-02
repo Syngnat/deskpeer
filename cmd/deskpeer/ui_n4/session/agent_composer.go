@@ -1,6 +1,7 @@
 package session
 
 import (
+	"math"
 	"strings"
 	"unicode/utf8"
 
@@ -33,10 +34,29 @@ func renderAgentComposer(
 		})
 	}
 
-	composerRoot := ui.Column(c).Key("n4-agent-composer-root").WidthPercent(100).AlignItems(ui.Center).Shrink(0)
-	if dropped := composerRoot.DroppedFiles(); len(dropped) > 0 && agentReadyToSend {
-		aAct.AttachLocalFiles(dropped)
+	var menuSyncedDraft *string
+	menuAct := act
+	menuAct.Agent.Cockpit.SelectSlashCommand = func(cmd string) {
+		trimmed := strings.TrimSpace(cmd)
+		if !uibridge.IsDeskPeerSlashShortcut(strings.ToLower(trimmed)) && trimmed != "" {
+			if !strings.HasPrefix(trimmed, "/") {
+				trimmed = "/" + trimmed
+			}
+			completed := trimmed + " "
+			menuSyncedDraft = &completed
+		} else {
+			empty := ""
+			menuSyncedDraft = &empty
+		}
+		aAct.Cockpit.SelectSlashCommand(cmd)
 	}
+	menuAct.Agent.Cockpit.SelectAtFile = func(path string) {
+		completed := uibridge.ApplyAtCompletion(draft, path)
+		menuSyncedDraft = &completed
+		aAct.Cockpit.SelectAtFile(path)
+	}
+
+	composerRoot := ui.Column(c).Key("n4-agent-composer-root").WidthPercent(100).AlignItems(ui.Center).Shrink(0)
 	composerRoot.Children(func() {
 		kit.Card(c, tok, 10, 12, 8, func() {
 			if ag.Cockpit.LatestSnapshot != nil {
@@ -51,12 +71,12 @@ func renderAgentComposer(
 			}
 			if ag.Cockpit.SlashMenuOpen && len(ag.Cockpit.SlashCommands) > 0 {
 				ui.Box(c).Key("n4-agent-slash-menu").WidthPercent(100).Children(func() {
-					renderAgentSlashMenu(c, tok, ag.Cockpit, act, reduceMotion)
+					renderAgentSlashMenu(c, tok, ag.Cockpit, menuAct, reduceMotion)
 				})
 			}
 			if ag.Cockpit.AtMenuOpen {
 				ui.Box(c).Key("n4-agent-at-menu").WidthPercent(100).Children(func() {
-					renderAgentAtMenu(c, tok, ag.Cockpit, act, reduceMotion)
+					renderAgentAtMenu(c, tok, ag.Cockpit, menuAct, reduceMotion)
 				})
 			}
 			if ag.ModelPickerOpen {
@@ -67,6 +87,11 @@ func renderAgentComposer(
 			if ag.EffortPickerOpen {
 				ui.Box(c).Key("n4-agent-effort-picker").WidthPercent(100).Children(func() {
 					renderAgentEffortPickerPanel(c, tok, ag, opt, hasOpt, act, reduceMotion)
+				})
+			}
+			if ag.CrewPoolOpen {
+				ui.Box(c).Key("n4-agent-crew-pool").WidthPercent(100).Children(func() {
+					renderAgentCrewPoolPanel(c, tok, ag, act, reduceMotion)
 				})
 			}
 			if len(ag.PendingAttachments) > 0 {
@@ -80,8 +105,12 @@ func renderAgentComposer(
 				})
 			}
 
-			box := ui.Box(c).Key("n4-agent-composer-box").WidthPercent(100).Padding(8, 12).Radius(styles.RadiusMD)
+			box := ui.Box(c).Key("n4-agent-composer-box").WidthPercent(100).Padding(8, 12).Radius(styles.RadiusMD).
+				ObserveInput(aAct.ObserveComposerInput)
 			styles.ApplySurface(box, tok, styles.SurfaceGroove, false, box.FocusWithin()).Children(func() {
+				if menuSyncedDraft != nil {
+					draft = *menuSyncedDraft
+				}
 				ta := ui.TextAreaBase(c, &draft).
 					Label(act.Translate("Prompt")).
 					Placeholder(act.Translate("Ask the remote AI Agent… (/ for commands, @ for files)")).
@@ -103,12 +132,16 @@ func renderAgentComposer(
 				if ag.ComposerHandle != nil {
 					ta.Bind(ag.ComposerHandle)
 				}
-				if ag.ComposerFocusRequested {
+				if menuSyncedDraft != nil || ag.ComposerSyncPending {
+					ta.ReplaceText(0, math.MaxInt, draft)
 					ta.Focus(ui.FocusOptions{PreventScroll: true})
 					end := utf8.RuneCountInString(draft)
 					ta.SetTextSelection(end, end)
-				}
-				if ta.Changed() {
+				} else if ag.ComposerFocusRequested {
+					ta.Focus(ui.FocusOptions{PreventScroll: true})
+					end := utf8.RuneCountInString(draft)
+					ta.SetTextSelection(end, end)
+				} else if ta.Changed() {
 					aAct.ChangeDraft(draft)
 				}
 			})
@@ -157,6 +190,7 @@ func renderAgentComposerFooterRow(
 		renderAgentAttachMenuButton(c, tok, attachDisabled, act, reduceMotion)
 		renderAgentComposerCockpitTools(c, tok, ag, agentReadyToSend, act, reduceMotion)
 		renderAgentWorktreeToggle(c, tok, ag.Cockpit.Upgrade, aAct.Cockpit.Upgrade, act.Translate, reduceMotion)
+		renderAgentCrewComposerChip(c, tok, ag, act, reduceMotion)
 
 		if hasOpt && (ag.SelectedAgentID != "" || len(opt.Modes) > 0) {
 			kit.VerticalDivider(c, tok, 16)
@@ -165,6 +199,8 @@ func renderAgentComposerFooterRow(
 		}
 
 		ui.Box(c).Grow(1).MinWidth(4)
+		ui.Text(c, act.Translate("Enter to send · Shift+Enter for new line")).
+			FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().Shrink(1)
 		if ag.Running {
 			canQueue := (strings.TrimSpace(draft) != "" || hasReadyAtt) && !hasBlockingAtt
 			if canQueue {
@@ -221,11 +257,20 @@ func handleAgentComposerTextKey(
 	aAct uibridge.AgentSessionActions,
 	agentReadyToSend, hasReadyAtt, hasBlockingAtt bool,
 ) bool {
+	if ag.IMEComposing || aAct.IsIMEComposing() {
+		switch k.Key {
+		case ui.KeyEnter, ui.KeyUp, ui.KeyDown, ui.KeyTab, ui.KeyEscape:
+			return false
+		}
+	}
+	if k.Key == ui.KeyEnter && k.Mods&ui.Shift != 0 {
+		return false
+	}
 	ck := ag.Cockpit
 	slashActive := ck.SlashMenuOpen && len(ck.SlashCommands) > 0
 	atActive := ck.AtMenuOpen && len(ck.AtMatches) > 0
 
-	if k.Key == ui.KeyEscape && (ck.SlashMenuOpen || ck.AtMenuOpen || ag.ModelPickerOpen || ag.EffortPickerOpen) {
+	if k.Key == ui.KeyEscape && (ck.SlashMenuOpen || ck.AtMenuOpen || ag.ModelPickerOpen || ag.EffortPickerOpen || ag.CrewPoolOpen) {
 		aAct.DismissComposerMenus()
 		return true
 	}
@@ -287,7 +332,13 @@ func handleAgentComposerTextKey(
 	if k.Mods != 0 && k.Mods != ui.Ctrl && k.Mods != ui.Super {
 		return false
 	}
-	if ag.Running || !agentReadyToSend || hasBlockingAtt || (strings.TrimSpace(k.Text()) == "" && !hasReadyAtt) {
+	if !agentReadyToSend || hasBlockingAtt || (strings.TrimSpace(k.Text()) == "" && !hasReadyAtt) {
+		return true
+	}
+	if ag.Running {
+		if aAct.EnqueuePrompt(k.Text()) {
+			k.SetText("")
+		}
 		return true
 	}
 	if aAct.SubmitDraft(k.Text()) {

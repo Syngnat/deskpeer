@@ -52,6 +52,9 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	if out.ScrollToMessage == nil {
 		out.ScrollToMessage = func(string) {}
 	}
+	if out.ScrollToBottom == nil {
+		out.ScrollToBottom = func() {}
+	}
 	if out.ToggleSidebarGroup == nil {
 		out.ToggleSidebarGroup = func(string) {}
 	}
@@ -115,12 +118,27 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	if out.SendPromptNow == nil {
 		out.SendPromptNow = out.SendPrompt
 	}
+	if out.EnqueuePrompt == nil {
+		out.EnqueuePrompt = func(text string) bool {
+			if out.Cockpit.Upgrade.EnqueuePrompt != nil {
+				out.Cockpit.Upgrade.EnqueuePrompt(text)
+				return true
+			}
+			return false
+		}
+	}
 	if out.SubmitDraft == nil {
 		out.SubmitDraft = func(text string) bool {
 			out.ChangeDraft(text)
 			out.SendPrompt()
 			return true
 		}
+	}
+	if out.ObserveComposerInput == nil {
+		out.ObserveComposerInput = func(ui.InputEvent) {}
+	}
+	if out.IsIMEComposing == nil {
+		out.IsIMEComposing = func() bool { return false }
 	}
 	return out.safeInteractionAndPty()
 }
@@ -132,6 +150,12 @@ func (a AgentSessionActions) safeInteractionAndPty() AgentSessionActions {
 	}
 	if out.ToggleToolCard == nil {
 		out.ToggleToolCard = func(string, string) {}
+	}
+	if out.ToggleToolFullOutput == nil {
+		out.ToggleToolFullOutput = func(string, string) {}
+	}
+	if out.ToggleTimelineGroup == nil {
+		out.ToggleTimelineGroup = func(string, string) {}
 	}
 	if out.ToggleApprovalsGroup == nil {
 		out.ToggleApprovalsGroup = func(string, string) {}
@@ -203,5 +227,6 @@ func (a AgentSessionActions) safeInteractionAndPty() AgentSessionActions {
 		out.ExitPty = func() {}
 	}
 	out.Cockpit = out.Cockpit.Safe()
+	out.fillCrewActionDefaults()
 	return out
 }

@@ -35,6 +35,17 @@ type DefaultDataChannels struct {
 	Input        bool `json:"input"`
 }
 
+// AgentLastDeviceSession records the last workspace, agent CLI, and conversation
+// viewed on a target remote host so reopening Agent Mode resumes seamlessly.
+type AgentLastDeviceSession struct {
+	Cwd            string `json:"cwd,omitempty"`
+	AgentID        string `json:"agent_id,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	UpdatedAt      int64  `json:"updated_at,omitempty"`
+}
+
+const maxSavedAgentDeviceSessions = 64
+
 // LocalUIPrefs persists non-secret client preferences alongside the cached account preset.
 type LocalUIPrefs struct {
 	ServerURL                 string                    `json:"server_url"`
@@ -58,10 +69,12 @@ type LocalUIPrefs struct {
 	Shortcuts                 ShortcutPrefs             `json:"shortcuts,omitempty"`
 	OnboardingDismissed       bool                      `json:"onboarding_dismissed,omitempty"`
 	BiometricUnlock           bool                      `json:"biometric_unlock,omitempty"`
-	AgentSidebarWidth         int                       `json:"agent_sidebar_width,omitempty"`
-	AgentSidebarHideEmpty     bool                      `json:"agent_sidebar_hide_empty,omitempty"`
-	AgentSidebarArchiveFilter string                    `json:"agent_sidebar_archive_filter,omitempty"`
-	PreferredWakeRelays       map[string]string         `json:"preferred_wake_relays,omitempty"`
+	AgentSidebarWidth         int                               `json:"agent_sidebar_width,omitempty"`
+	AgentSidebarHideEmpty     bool                              `json:"agent_sidebar_hide_empty"`
+	AgentSidebarHideEmptyInit bool                              `json:"agent_sidebar_hide_empty_init,omitempty"`
+	AgentSidebarArchiveFilter string                            `json:"agent_sidebar_archive_filter,omitempty"`
+	AgentLastSessions         map[string]AgentLastDeviceSession `json:"agent_last_sessions,omitempty"`
+	PreferredWakeRelays       map[string]string                 `json:"preferred_wake_relays,omitempty"`
 }
 
 func defaultLocalUIPrefs() LocalUIPrefs {
@@ -80,7 +93,9 @@ func defaultLocalUIPrefs() LocalUIPrefs {
 			Audio:        true,
 			Input:        true,
 		},
-		Shortcuts: defaultShortcutPrefs(),
+		Shortcuts:                 defaultShortcutPrefs(),
+		AgentSidebarHideEmpty:     true,
+		AgentSidebarHideEmptyInit: true,
 	}
 }
 
@@ -106,6 +121,7 @@ func loadLocalPrefsFromPath(path string) LocalUIPrefs {
 		return def
 	}
 	loaded := def
+	loaded.AgentSidebarHideEmptyInit = false
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return def
 	}
@@ -252,11 +268,51 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 	p.IMEInputMode = normalizeIMEInputMode(p.IMEInputMode)
 	p.DecoderMode = normalizeDesktopDecoderMode(p.DecoderMode)
 	p.PreferredTURNNode = protocol.NormalizeTURNHost(p.PreferredTURNNode)
+	if !p.AgentSidebarHideEmptyInit {
+		p.AgentSidebarHideEmpty = true
+		p.AgentSidebarHideEmptyInit = true
+	}
 	if p.AgentSidebarWidth != 0 {
 		p.AgentSidebarWidth = int(uibridge.ClampAgentSidebarWidth(float32(p.AgentSidebarWidth)))
 	}
 	if strings.TrimSpace(p.AgentSidebarArchiveFilter) != "" {
 		p.AgentSidebarArchiveFilter = normalizeAgentSidebarArchiveFilter(p.AgentSidebarArchiveFilter)
+	}
+	if len(p.AgentLastSessions) > 0 {
+		cleaned := make(map[string]AgentLastDeviceSession, len(p.AgentLastSessions))
+		for k, v := range p.AgentLastSessions {
+			tk := strings.TrimSpace(k)
+			entry := AgentLastDeviceSession{
+				Cwd:            strings.TrimSpace(v.Cwd),
+				AgentID:        strings.TrimSpace(v.AgentID),
+				ConversationID: strings.TrimSpace(v.ConversationID),
+				UpdatedAt:      v.UpdatedAt,
+			}
+			if tk != "" && (entry.Cwd != "" || entry.AgentID != "" || entry.ConversationID != "") {
+				cleaned[tk] = entry
+			}
+		}
+		for len(cleaned) > maxSavedAgentDeviceSessions {
+			var oldestKey string
+			var oldestTS int64
+			first := true
+			for k, v := range cleaned {
+				if first || v.UpdatedAt < oldestTS {
+					oldestKey = k
+					oldestTS = v.UpdatedAt
+					first = false
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(cleaned, oldestKey)
+		}
+		if len(cleaned) > 0 {
+			p.AgentLastSessions = cleaned
+		} else {
+			p.AgentLastSessions = nil
+		}
 	}
 	if len(p.PreferredWakeRelays) > 0 {
 		cleaned := make(map[string]string, len(p.PreferredWakeRelays))

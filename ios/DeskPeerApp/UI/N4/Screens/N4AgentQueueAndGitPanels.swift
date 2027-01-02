@@ -5,6 +5,7 @@ enum N4AgentUpgradeSheet: String, Identifiable {
     case manage
     case arena
     case context
+    case crew
 
     var id: String { rawValue }
 }
@@ -21,9 +22,11 @@ struct N4AgentQueueAndSteerStrip: View {
 
     var body: some View {
         let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let showRunningActions = agentState.isRunning && !trimmed.isEmpty
+        let hasReadyAtt = agentState.hasReadyAttachments && !agentState.hasUploadingAttachments
+        let showRunningActions = agentState.isRunning && (!trimmed.isEmpty || hasReadyAtt)
         let showExternalRunning = agentState.externalInProgress && !agentState.isRunning
-        if showExternalRunning || !agentState.pendingSteerPrompt.isEmpty || !agentState.queuedPrompts.isEmpty || showRunningActions {
+        let hasPendingSteer = agentState.pendingSteerRequested || !agentState.pendingSteerPrompt.isEmpty
+        if showExternalRunning || hasPendingSteer || !agentState.queuedPrompts.isEmpty || showRunningActions {
             VStack(alignment: .leading, spacing: 5) {
                 if showExternalRunning {
                     HStack(spacing: 6) {
@@ -33,7 +36,7 @@ struct N4AgentQueueAndSteerStrip: View {
                             .foregroundStyle(n4.stageWarning)
                             .lineLimit(2)
                         Spacer(minLength: 4)
-                        if !trimmed.isEmpty || !agentState.queuedPrompts.isEmpty {
+                        if !trimmed.isEmpty || hasReadyAtt || !agentState.queuedPrompts.isEmpty {
                             Button(action: onSendNow) {
                                 Text(L10n.t("立即发送"))
                                     .font(.system(size: N4TokensGen.textXs, weight: .semibold))
@@ -47,8 +50,11 @@ struct N4AgentQueueAndSteerStrip: View {
                         }
                     }
                 }
-                if !agentState.pendingSteerPrompt.isEmpty {
-                    Text(L10n.t("正在打断并转向下一轮…") + " " + agentState.pendingSteerPrompt)
+                if hasPendingSteer {
+                    let steerText = agentState.pendingSteerPrompt.isEmpty
+                        ? L10n.t("正在打断并转向下一轮…")
+                        : (L10n.t("正在打断并转向下一轮…") + " " + agentState.pendingSteerPrompt)
+                    Text(steerText)
                         .font(.system(size: N4TokensGen.textXs))
                         .foregroundStyle(n4.stageWarning)
                         .lineLimit(1)
@@ -101,8 +107,9 @@ struct N4AgentQueueAndSteerStrip: View {
                     .buttonStyle(.plain)
             }
             ForEach(Array(agentState.queuedPrompts.enumerated()), id: \.offset) { idx, item in
+                let itemLabel = item.isEmpty ? L10n.t("发送附件") : item
                 HStack(spacing: 6) {
-                    Text("\(idx + 1). \(item)")
+                    Text("\(idx + 1). \(itemLabel)")
                         .font(.system(size: N4TokensGen.textXs))
                         .foregroundStyle(n4.stageText)
                         .lineLimit(1)

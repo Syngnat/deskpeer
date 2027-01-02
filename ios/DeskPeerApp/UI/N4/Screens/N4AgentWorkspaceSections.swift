@@ -11,8 +11,19 @@ struct N4AgentDiscoveredWorkspacesSection: View {
     private var visibleWorkspaces: [AgentDiscoveredWorkspace] {
         let aid = st.selectedAgentId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return st.discoveredWorkspaces
-            .filter { $0.allowed || st.canManageRoots }
+            .filter { ws in
+                guard ws.allowed || st.canManageRoots else { return false }
+                if ws.sessionCount <= 0 &&
+                    AgentPathHelper.isBareFilesystemRoot(ws.path) &&
+                    !AgentPathHelper.pathsEqual(st.selectedCwd, ws.path) {
+                    return false
+                }
+                return true
+            }
             .sorted { a, b in
+                let aActive = AgentBackgroundStatusHelper.hasActiveTask(inWorkspace: a.path, agentId: aid, in: st)
+                let bActive = AgentBackgroundStatusHelper.hasActiveTask(inWorkspace: b.path, agentId: aid, in: st)
+                if aActive != bActive { return aActive }
                 let aMatch = !aid.isEmpty && a.agentIds.contains { $0.lowercased() == aid }
                 let bMatch = !aid.isEmpty && b.agentIds.contains { $0.lowercased() == aid }
                 if aMatch != bMatch { return aMatch }

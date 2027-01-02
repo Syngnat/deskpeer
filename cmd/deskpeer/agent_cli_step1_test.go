@@ -172,8 +172,8 @@ func TestAgentPerMessageNameInterleavedBlocksAndHistoryValidation(t *testing.T) 
 	}
 	drain()
 
-	// Switch to Codex CLI -> earlier assistant message MUST keep "Antigravity CLI"!
-	cs.selectAgent("codex")
+	// Re-selecting the same agent keeps current conversation bubbles and identity intact.
+	cs.selectAgent("agy")
 	drain()
 	st := cs.agentSnapshot()
 	if len(st.Messages) != 2 {
@@ -181,7 +181,7 @@ func TestAgentPerMessageNameInterleavedBlocksAndHistoryValidation(t *testing.T) 
 	}
 	assistant := st.Messages[1]
 	if assistant.AgentID != "agy" || assistant.AgentName != "Antigravity CLI" {
-		t.Fatalf("switching agent mutated earlier message identity: id=%q name=%q", assistant.AgentID, assistant.AgentName)
+		t.Fatalf("re-selecting same agent mutated message identity: id=%q name=%q", assistant.AgentID, assistant.AgentName)
 	}
 	if !strings.Contains(assistant.Text, "Checking the file first.\n\nEverything looks clean.") {
 		t.Fatalf("expected clean newline separation across tool call, got %q", assistant.Text)
@@ -190,11 +190,20 @@ func TestAgentPerMessageNameInterleavedBlocksAndHistoryValidation(t *testing.T) 
 		t.Fatalf("expected interleaved [text, tool, text] blocks, got %+v", assistant.Blocks)
 	}
 
+	// Switch to Codex CLI -> resets conversationID and clears stale Antigravity bubbles from screen.
+	cs.selectAgent("codex")
+	drain()
+	st = cs.agentSnapshot()
+	if st.SelectedAgentID != "codex" || st.ConversationID != "" || len(st.Messages) != 0 {
+		t.Fatalf("expected switching agent to clear stale messages and conversationID; selected=%q conv=%q msgs=%d",
+			st.SelectedAgentID, st.ConversationID, len(st.Messages))
+	}
+
 	// Attempt to resume history for unavailable "claude" -> MUST reject and keep current state.
 	cs.selectAgentHistory("conv-unavail")
 	drain()
 	st = cs.agentSnapshot()
-	if st.SelectedAgentID != "codex" || len(st.Messages) != 2 || !strings.Contains(st.ErrorText, "Claude Code CLI") {
+	if st.SelectedAgentID != "codex" || len(st.Messages) != 0 || !strings.Contains(st.ErrorText, "Claude Code CLI") {
 		t.Fatalf("expected unavailable history agent to be rejected cleanly; selected=%q msgs=%d err=%q", st.SelectedAgentID, len(st.Messages), st.ErrorText)
 	}
 }

@@ -77,6 +77,24 @@ struct N4AgentLiveThinkingCard: View {
     }
 }
 
+struct N4AgentLiveElapsedBadge: View {
+    @Environment(\.n4Palette) private var n4
+    let startedAt: Date?
+
+    @State private var fallbackStart: Date = Date()
+
+    var body: some View {
+        let baseStart = startedAt ?? fallbackStart
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let elapsedSecs = max(0, Int(ctx.date.timeIntervalSince(baseStart)))
+            Text(AgentLiveProgressHelper.formatElapsedClock(seconds: elapsedSecs))
+                .font(.system(size: N4TokensGen.textXs, weight: .medium, design: .monospaced))
+                .foregroundStyle(n4.stageMuted)
+                .lineLimit(1)
+        }
+    }
+}
+
 struct N4AgentLiveActivityFooter: View {
     @Environment(\.n4Palette) private var n4
     let message: AgentChatMessage
@@ -91,7 +109,7 @@ struct N4AgentLiveActivityFooter: View {
 
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let elapsedSecs = max(0, Int(ctx.date.timeIntervalSince(baseStart)))
-            let elapsedText = AgentLiveProgressHelper.formatElapsed(seconds: elapsedSecs)
+            let elapsedText = AgentLiveProgressHelper.formatElapsedClock(seconds: elapsedSecs)
             HStack(spacing: 8) {
                 ProgressView()
                     .tint(hasRunningTool ? n4.stageWarning : n4.stageAccent)

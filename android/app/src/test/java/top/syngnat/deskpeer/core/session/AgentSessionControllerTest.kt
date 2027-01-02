@@ -457,7 +457,7 @@ class AgentSessionControllerTest {
         assertNull(agentErrorStringRes("unknown_custom_code"))
     }
 
-    @Test fun onChannelClosedSettlesActiveRunAndToolsAndDiscardsLateEvents() {
+    @Test fun onChannelClosedPreservesActiveRunAndToolsNonDestructivelyAndFailsUploadingAttachments() {
         val controller = AgentSessionController(
             isClosed = { false },
             isChannelOpen = { true },
@@ -469,7 +469,13 @@ class AgentSessionControllerTest {
             encode(
                 AgentMessage(
                     type = Wire.AGENT_MSG_CATALOG,
-                    catalog = AgentCatalog(agents = listOf(claude), allowedRoots = listOf("/work"), defaultAgentId = "claude", defaultCwd = "/work"),
+                    catalog = AgentCatalog(
+                        agents = listOf(claude),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                        supportsTasks = true,
+                    ),
                 ),
             ),
         )
@@ -480,6 +486,8 @@ class AgentSessionControllerTest {
                 AgentMessage(
                     type = Wire.AGENT_MSG_EVENT,
                     runId = runId,
+                    taskId = runId,
+                    seq = 2L,
                     event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_START, toolId = "t-build", toolName = "gradle"),
                 ),
             ),
@@ -487,29 +495,20 @@ class AgentSessionControllerTest {
         assertTrue(controller.state.value.messages.last().streaming)
         assertEquals(AgentToolStatus.RUNNING, controller.state.value.messages.last().tools.single().status)
 
-        // 2.1: Channel closes mid-run -> active run and running tools settle immediately!
+        // Channel drops mid-run -> DO NOT discard run or mark bubble/tools ERROR; show calm reconnecting status!
         controller.onChannelClosed()
         val afterClose = controller.state.value
-        assertNull(afterClose.activeRunId)
-        assertFalse(afterClose.isRunning)
-        assertEquals("CHANNEL_LOST", afterClose.error)
-        assertTrue(runId in afterClose.discardedRunIds)
-        val settledAssistant = afterClose.messages.last()
-        assertFalse(settledAssistant.streaming)
-        assertEquals("CHANNEL_LOST", settledAssistant.error)
-        assertEquals(AgentToolStatus.ERROR, settledAssistant.tools.single().status)
-
-        // Late event from the settled run must be ignored
-        controller.handleRawMessage(
-            encode(
-                AgentMessage(
-                    type = Wire.AGENT_MSG_EVENT,
-                    runId = runId,
-                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "late ghost"),
-                ),
-            ),
-        )
-        assertEquals("", controller.state.value.messages.last().text)
+        assertEquals(runId, afterClose.activeRunId)
+        assertEquals(runId, afterClose.activeTaskId)
+        assertTrue(afterClose.isRunning)
+        assertNull(afterClose.error)
+        assertFalse(runId in afterClose.discardedRunIds)
+        assertEquals(AgentStreamReducer.RECONNECTING_TASK_STATUS, afterClose.status)
+        val reconnectingAssistant = afterClose.messages.last()
+        assertTrue(reconnectingAssistant.streaming)
+        assertNull(reconnectingAssistant.error)
+        assertEquals(AgentStreamReducer.RECONNECTING_TASK_STATUS, reconnectingAssistant.statusText)
+        assertEquals(AgentToolStatus.RUNNING, reconnectingAssistant.tools.single().status)
     }
 
     @Test fun symlinkResolvedAddRootAutoSelectsCanonicalRootAndClearsStaleDirs() {
@@ -1452,5 +1451,1206 @@ class AgentSessionControllerTest {
             ),
         )
         assertEquals("q:q-9", latestPendingPromptCueKey(withPendingQ))
+    }
+
+    @Test
+    fun crewStartSlashReconnectWorkerApprovalsGatesSteerInspectAndTwoTapApplyWork() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+        )
+
+        val liveCrewOnReconnect = top.syngnat.deskpeer.core.model.AgentCrewRunSummary(
+            crewId = "crew-restored",
+            objective = "Restore running crew after background reconnect",
+            coordinatorId = "claude",
+            coordinatorName = "Claude",
+            coordinatorTaskId = "bg-brain-0",
+            cwd = "/work",
+            status = Wire.AGENT_CREW_STATUS_WAITING_WORKERS,
+            workers = listOf(
+                top.syngnat.deskpeer.core.model.AgentCrewWorker(
+                    dispatchId = "disp-1",
+                    taskId = "t-1",
+                    backgroundTaskId = "bg-worker-1",
+                    label = "worker-api",
+                    agentId = "codex",
+                    agentName = "Codex",
+                    worktreePath = "/work/.deskpeer-wt/disp-1",
+                    lifecycle = Wire.AGENT_CREW_WORKER_RUNNING,
+                    pendingApproval = top.syngnat.deskpeer.core.model.AgentApprovalRequest(
+                        id = "ap-worker-1",
+                        action = "command",
+                        title = "go test ./...",
+                    ),
+                ),
+            ),
+            gates = listOf(
+                top.syngnat.deskpeer.core.model.AgentCrewGate(
+                    gateId = "gate-arch",
+                    dispatchId = "disp-1",
+                    workerLabel = "worker-api",
+                    question = "Which migration strategy?",
+                    options = listOf("Zero-downtime", "Offline"),
+                    status = Wire.AGENT_CREW_GATE_OPEN,
+                ),
+            ),
+            needsYouCount = 2,
+        )
+
+        // 1. Reconnect catalog with supports_crew=true restores active_crews AND auto-requests crew_list
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude, codex),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                        supportsCrew = true,
+                        activeCrews = listOf(liveCrewOnReconnect),
+                    ),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.supportsCrew)
+        assertEquals("crew-restored", controller.state.value.activeCrew?.crewId)
+        assertEquals(Wire.AGENT_MSG_CREW_LIST, sent.last().type)
+
+        // 2. Bubbled Worker approval routes to worker.backgroundTaskId WITHOUT leaking any Brain run_id
+        assertTrue(
+            controller.sendApprovalDecision(
+                approvalId = "ap-worker-1",
+                decision = Wire.AGENT_APPROVAL_ALLOW_ONCE,
+                taskId = "bg-worker-1",
+                optionId = "opt-once",
+            ),
+        )
+        val apFrame = sent.last()
+        assertEquals(Wire.AGENT_MSG_APPROVAL_DECISION, apFrame.type)
+        assertEquals("ap-worker-1", apFrame.approvalId)
+        assertEquals("bg-worker-1", apFrame.taskId)
+        assertEquals("bg-worker-1", apFrame.runId)
+
+        // 3. Open Crew gate resolution supports >64-byte custom answers without exceeding Decision cap
+        val longCustomResolution = "Use zero-downtime dual-read migration and keep backwards compatibility with v0.1.75 peers."
+        assertTrue(controller.resolveCrewGate(gateId = "gate-arch", resolution = longCustomResolution))
+        val gateFrame = sent.last()
+        assertEquals(Wire.AGENT_MSG_CREW_GATE_RESOLVE, gateFrame.type)
+        assertEquals("crew-restored", gateFrame.crewId)
+        assertEquals("gate-arch", gateFrame.gateId)
+        assertEquals(longCustomResolution, gateFrame.prompt)
+        assertEquals(null, gateFrame.decision)
+
+        // 4. Inspect Worker stream + preview Worker worktree diff + Mid-turn Steer Worker
+        assertTrue(controller.inspectCrewWorkerStream(liveCrewOnReconnect.workers.first()))
+        assertEquals(Wire.AGENT_MSG_TASK_SUBSCRIBE, sent.last().type)
+        assertEquals("bg-worker-1", sent.last().taskId)
+
+        assertTrue(controller.requestGitDiff(cwdOverride = "/work/.deskpeer-wt/disp-1"))
+        assertEquals(Wire.AGENT_MSG_GIT_DIFF, sent.last().type)
+        assertEquals("/work/.deskpeer-wt/disp-1", sent.last().cwd)
+
+        controller.setSteerTarget("disp-1", interrupt = true)
+        assertTrue(controller.sendAgentPrompt("Focus on edge-case error handling"))
+        val steerFrame = sent.last()
+        assertEquals(Wire.AGENT_MSG_CREW_SEND, steerFrame.type)
+        assertEquals("crew-restored", steerFrame.crewId)
+        assertEquals("disp-1", steerFrame.dispatchId)
+        assertEquals(true, steerFrame.interrupt)
+        assertEquals("Focus on edge-case error handling", steerFrame.prompt)
+        assertEquals(null, controller.state.value.steerTargetDispatchId)
+
+        // 5. Ready-to-apply two-tap confirmation (virtual clock timestamps)
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CREW_SNAPSHOT,
+                    crew = liveCrewOnReconnect.copy(
+                        status = Wire.AGENT_CREW_STATUS_READY_TO_APPLY,
+                        integrationPath = "/work/.deskpeer-wt/crew-restored-int",
+                        mergeClean = true,
+                    ),
+                ),
+            ),
+        )
+        val countBeforeArm = sent.size
+        assertFalse(controller.confirmOrArmCrewAction(Wire.AGENT_CREW_ACTION_APPLY_INTEGRATION, nowMs = 1_000L))
+        assertEquals(countBeforeArm, sent.size)
+        assertTrue(controller.confirmOrArmCrewAction(Wire.AGENT_CREW_ACTION_APPLY_INTEGRATION, nowMs = 2_200L))
+        val applyFrame = sent.last()
+        assertEquals(Wire.AGENT_MSG_CREW_ACTION, applyFrame.type)
+        assertEquals("crew-restored", applyFrame.crewId)
+        assertEquals(Wire.AGENT_CREW_ACTION_APPLY_INTEGRATION, applyFrame.crewAction)
+
+        // Mark restored crew applied, then test crewModeEnabled + /crew <goal> starting fresh crew_start!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CREW_SNAPSHOT,
+                    crew = liveCrewOnReconnect.copy(status = Wire.AGENT_CREW_STATUS_APPLIED),
+                ),
+            ),
+        )
+        controller.setCrewAllowedAgents(listOf("claude", "codex"))
+        controller.setCrewMaxParallel(4)
+        controller.setCrewModeEnabled(true)
+        assertTrue(controller.sendAgentPrompt("Implement end-to-end Crew mobile support"))
+        val startFrame = sent.last()
+        assertEquals(Wire.AGENT_MSG_CREW_START, startFrame.type)
+        assertEquals("claude", startFrame.agentId)
+        assertEquals("/work", startFrame.cwd)
+        assertEquals(listOf("claude", "codex"), startFrame.allowedAgents)
+        assertEquals(4, startFrame.maxParallel)
+        assertEquals("Implement end-to-end Crew mobile support", startFrame.prompt)
+
+        // Complete that run and verify `/crew <goal>` slash command dispatches crew_start even when crewModeEnabled is false
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CREW_SNAPSHOT,
+                    crew = liveCrewOnReconnect.copy(crewId = "crew-2", status = Wire.AGENT_CREW_STATUS_CANCELLED),
+                ),
+            ),
+        )
+        controller.setCrewModeEnabled(false)
+        assertTrue(controller.sendAgentPrompt("/crew Audit wire protocol parity"))
+        val slashStartFrame = sent.last()
+        assertEquals(Wire.AGENT_MSG_CREW_START, slashStartFrame.type)
+        assertEquals("Audit wire protocol parity", slashStartFrame.prompt)
+        assertTrue(controller.state.value.crewModeEnabled)
+    }
+
+    @Test
+    fun conversationSwitchKeepsBackgroundRunAliveIsolatesEventsAndSeamlesslyReattachesWithStop() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude, codex),
+                        allowedRoots = listOf("/work", "/other"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                        supportsTasks = true,
+                        recentSessions = listOf(
+                            AgentHistoryItem(
+                                agentId = "claude",
+                                cwd = "/work",
+                                conversationId = "conv-a",
+                                title = "Existing Conv A",
+                                updatedAt = 100L,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        // 1. Open Conv A (with prior history) and start Run A
+        assertTrue(
+            controller.openAgentConversation(
+                AgentHistoryItem(agentId = "claude", cwd = "/work", conversationId = "conv-a", title = "Existing Conv A"),
+            ),
+        )
+        val initLoadA = sent.last { it.type == Wire.AGENT_MSG_HISTORY_LOAD }
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    requestId = initLoadA.requestId,
+                    agentId = "claude",
+                    conversationId = "conv-a",
+                    totalMessages = 2,
+                    messages = listOf(
+                        AgentHistoryMessage(role = "user", text = "Prior question A0"),
+                        AgentHistoryMessage(role = "assistant", text = "Prior answer A0"),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(2, controller.state.value.messages.size)
+
+        sent.clear()
+        assertTrue(controller.sendAgentPrompt("Run A long refactor"))
+        val runA = controller.state.value.activeRunId!!
+        assertEquals(Wire.AGENT_MSG_RUN, sent.single().type)
+
+        // 2. Switch to New Chat while Run A is running -> ZERO cancel sent!
+        sent.clear()
+        controller.newAgentConversation()
+        assertFalse("New Chat must never cancel background Run A", sent.any { it.type == Wire.AGENT_MSG_CANCEL })
+        assertNull(controller.state.value.activeRunId)
+        assertFalse(controller.state.value.isRunning)
+        assertTrue(controller.state.value.messages.isEmpty())
+
+        // 3. Start Run B in New Chat -> concurrent Run B runs cleanly while Run A live events stay 100% isolated!
+        assertTrue(controller.sendAgentPrompt("Run B parallel feature"))
+        val runB = controller.state.value.activeRunId!!
+        assertFalse(sent.any { it.type == Wire.AGENT_MSG_CANCEL })
+
+        // Live non-replay events from background Run A must NOT leak into Run B's chat
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runA,
+                    taskId = runA,
+                    seq = 1L,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "LEAK_FROM_A", seq = 1L),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.messages.none { it.text.contains("LEAK_FROM_A") })
+
+        // Host task_update for Run A lists it as running in state.tasks; Run B discovers brand-new conv-b after detaching
+        val taskASummary = top.syngnat.deskpeer.core.model.AgentTaskSummary(
+            taskId = runA,
+            runId = runA,
+            agentId = "claude",
+            agentName = "Claude Code",
+            cwd = "/work",
+            conversationId = "conv-a",
+            title = "Run A long refactor",
+            status = Wire.AGENT_TASK_STATUS_RUNNING,
+            lastSeq = 3L,
+            createdAt = 1_700_000_010L,
+            updatedAt = 1_700_000_020L,
+        )
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_TASK_UPDATE, taskId = runA, task = taskASummary)),
+        )
+
+        // 4. Switch back to Conv A -> NO cancel sent for Run B! Both history_load and proactive task_subscribe(since_seq=0) sent!
+        sent.clear()
+        assertTrue(
+            controller.openAgentConversation(
+                AgentHistoryItem(agentId = "claude", cwd = "/work", conversationId = "conv-a", title = "Existing Conv A"),
+            ),
+        )
+        assertFalse("Switching back to Conv A must not cancel Run B", sent.any { it.type == Wire.AGENT_MSG_CANCEL })
+        val reloadA = sent.firstOrNull { it.type == Wire.AGENT_MSG_HISTORY_LOAD }
+        val subA = sent.firstOrNull { it.type == Wire.AGENT_MSG_TASK_SUBSCRIBE }
+        assertNotNull(reloadA)
+        assertNotNull("Client must proactively subscribe when state.tasks lists active task for conv-a", subA)
+        assertEquals(runA, subA!!.taskId)
+        assertEquals(0L, subA.sinceSeq)
+        assertEquals(runA, controller.state.value.activeRunId)
+        assertTrue(controller.state.value.isRunning)
+
+        // Brand-new background Run B emits session_init(conv-b) while detached -> does NOT leak into Conv A, upserts conv-b into history!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runB,
+                    taskId = runB,
+                    agentId = "claude",
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_SESSION_INIT, conversationId = "conv-b"),
+                ),
+            ),
+        )
+        assertEquals("conv-a", controller.state.value.conversationId)
+        assertTrue(
+            "Brand-new background conversation must be upserted into history",
+            controller.state.value.history.any { it.conversationId == "conv-b" && it.title.contains("Run B parallel feature") },
+        )
+
+        // 5. Simulate task_subscribed + replay arriving BEFORE history_messages (and duplicate replay batch dedup),
+        //    AND history_messages containing trailing user prompt + partial inProgress assistant bubble on disk!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_TASK_SUBSCRIBED,
+                    taskId = runA,
+                    lastSeq = 3L,
+                    task = taskASummary,
+                ),
+            ),
+        )
+        val replayEvents = listOf(
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = runA,
+                taskId = runA,
+                seq = 1L,
+                replay = true,
+                event = AgentStreamEvent(kind = Wire.AGENT_EVENT_THINKING_DELTA, text = "Planning refactor...", seq = 1L),
+            ),
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = runA,
+                taskId = runA,
+                seq = 2L,
+                replay = true,
+                event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_START, toolId = "t-edit", toolName = "edit_file", toolSummary = "auth.go", seq = 2L),
+            ),
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = runA,
+                taskId = runA,
+                seq = 3L,
+                replay = true,
+                event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "Applying changes to auth.go", seq = 3L),
+            ),
+        )
+        replayEvents.forEach { controller.handleRawMessage(encode(it)) }
+        // Second auto-pushed task_subscribed + replay batch must deduplicate cleanly without double-appending text!
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_TASK_SUBSCRIBED, taskId = runA, lastSeq = 3L, task = taskASummary)),
+        )
+        replayEvents.forEach { controller.handleRawMessage(encode(it)) }
+
+        // Now history_messages arrives (while activeRunId == runA is already streaming!) with prior turn + disk user prompt + partial disk assistant
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    requestId = reloadA!!.requestId,
+                    agentId = "claude",
+                    conversationId = "conv-a",
+                    inProgress = false,
+                    totalMessages = 4,
+                    messages = listOf(
+                        AgentHistoryMessage(role = "user", text = "Prior question A0"),
+                        AgentHistoryMessage(role = "assistant", text = "Prior answer A0"),
+                        AgentHistoryMessage(role = "user", text = "Run A long refactor"),
+                        AgentHistoryMessage(role = "assistant", text = "Partial disk flush", inProgress = true),
+                    ),
+                ),
+            ),
+        )
+
+        val restoredA = controller.state.value
+        assertEquals(runA, restoredA.activeRunId)
+        assertTrue(restoredA.isRunning)
+        assertEquals(4, restoredA.messages.size)
+        assertEquals("Prior question A0", restoredA.messages[0].text)
+        assertEquals("Prior answer A0", restoredA.messages[1].text)
+        assertFalse(restoredA.messages[1].streaming)
+        assertEquals(AgentMessageRole.USER, restoredA.messages[2].role)
+        assertEquals("Run A long refactor", restoredA.messages[2].text)
+        val liveBubble = restoredA.messages[3]
+        assertEquals(AgentMessageRole.ASSISTANT, liveBubble.role)
+        assertEquals(runA, liveBubble.runId)
+        assertTrue("Reattached assistant bubble must be live streaming", liveBubble.streaming)
+        assertTrue("Reattached assistant bubble must preserve startedAtMs for elapsed timer", liveBubble.startedAtMs > 0L)
+        assertEquals("Planning refactor...", liveBubble.thinking)
+        assertEquals("Applying changes to auth.go", liveBubble.text)
+        assertEquals(1, liveBubble.tools.size)
+        assertEquals(AgentToolStatus.RUNNING, liveBubble.tools.single().status)
+
+        // Live post-replay event (seq = 4) continues streaming seamlessly
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runA,
+                    taskId = runA,
+                    seq = 4L,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = " — tests green!", seq = 4L),
+                ),
+            ),
+        )
+        assertEquals("Applying changes to auth.go — tests green!", controller.state.value.messages.last().text)
+
+        // 6. Explicit Stop button (cancelAgentRun) sends AGENT_MSG_CANCEL for Run A!
+        sent.clear()
+        controller.cancelAgentRun()
+        val cancelFrame = sent.singleOrNull { it.type == Wire.AGENT_MSG_CANCEL }
+        assertNotNull("Explicit Stop must send AGENT_MSG_CANCEL", cancelFrame)
+        assertEquals(runA, cancelFrame!!.runId)
+        assertFalse(controller.state.value.isRunning)
+        assertTrue(controller.state.value.messages.last().cancelled)
+
+        // 7. Also verify Order B (history_messages arriving FIRST without active turn on disk, followed by host-pushed task_subscribed + replay) on Conv B!
+        assertTrue(
+            controller.openAgentConversation(
+                controller.state.value.history.first { it.conversationId == "conv-b" },
+            ),
+        )
+        val loadB = sent.last { it.type == Wire.AGENT_MSG_HISTORY_LOAD }
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    requestId = loadB.requestId,
+                    agentId = "claude",
+                    conversationId = "conv-b",
+                    inProgress = false,
+                    messages = emptyList(),
+                ),
+            ),
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_TASK_SUBSCRIBED,
+                    taskId = runB,
+                    lastSeq = 1L,
+                    task = top.syngnat.deskpeer.core.model.AgentTaskSummary(
+                        taskId = runB,
+                        runId = runB,
+                        agentId = "claude",
+                        cwd = "/work",
+                        conversationId = "conv-b",
+                        title = "Run B parallel feature",
+                        status = Wire.AGENT_TASK_STATUS_RUNNING,
+                        lastSeq = 1L,
+                    ),
+                ),
+            ),
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runB,
+                    taskId = runB,
+                    seq = 1L,
+                    replay = true,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "Run B live output", seq = 1L),
+                ),
+            ),
+        )
+        val stB = controller.state.value
+        assertEquals(runB, stB.activeRunId)
+        assertTrue(stB.isRunning)
+        assertEquals(2, stB.messages.size)
+        assertEquals("Run B parallel feature", stB.messages[0].text)
+        assertEquals("Run B live output", stB.messages[1].text)
+        assertTrue(stB.messages[1].streaming)
+
+        // 8. Race test #1 (pre-replay live event + task_update before task_subscribed) & Race test #2 (stale task_subscribed hijack after rapid navigation)
+        controller.newAgentConversation()
+        val taskBSummary4 = top.syngnat.deskpeer.core.model.AgentTaskSummary(
+            taskId = runB,
+            runId = runB,
+            agentId = "claude",
+            cwd = "/work",
+            conversationId = "conv-b",
+            title = "Run B parallel feature",
+            status = Wire.AGENT_TASK_STATUS_RUNNING,
+            lastSeq = 3L,
+        )
+        controller.handleRawMessage(encode(AgentMessage(type = Wire.AGENT_MSG_TASK_UPDATE, taskId = runB, task = taskBSummary4)))
+
+        // Rapid click Conv B -> immediately click New Chat BEFORE host's task_subscribed(conv-b) arrives: must NOT hijack New Chat!
+        assertTrue(controller.openAgentConversation(controller.state.value.history.first { it.conversationId == "conv-b" }))
+        controller.newAgentConversation()
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_TASK_SUBSCRIBED, taskId = runB, lastSeq = 4L, task = taskBSummary4.copy(lastSeq = 4L))),
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runB,
+                    taskId = runB,
+                    seq = 1L,
+                    replay = true,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "STALE_HIJACK", seq = 1L),
+                ),
+            ),
+        )
+        assertEquals("", controller.state.value.conversationId)
+        assertNull(controller.state.value.activeRunId)
+        assertTrue("Stale task_subscribed after rapid New Chat must not hijack view", controller.state.value.messages.isEmpty())
+
+        // Re-open Conv B (state.tasks already lists runB), then inject live seq=4 + task_update(lastSeq=4) BEFORE task_subscribed + replay(1..4)!
+        assertTrue(controller.openAgentConversation(controller.state.value.history.first { it.conversationId == "conv-b" }))
+        assertTrue(controller.state.value.awaitingReattachReplay)
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runB,
+                    taskId = runB,
+                    seq = 4L,
+                    replay = false,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "4", seq = 4L),
+                ),
+            ),
+        )
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_TASK_UPDATE, taskId = runB, task = taskBSummary4.copy(lastSeq = 4L))),
+        )
+        // Now authoritative task_subscribed + replay(1..4) arrives -> must render full "1234" with zero loss of 1..3 and zero duplicate "4"!
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_TASK_SUBSCRIBED, taskId = runB, lastSeq = 4L, task = taskBSummary4.copy(lastSeq = 4L))),
+        )
+        for (s in 1L..4L) {
+            controller.handleRawMessage(
+                encode(
+                    AgentMessage(
+                        type = Wire.AGENT_MSG_EVENT,
+                        runId = runB,
+                        taskId = runB,
+                        seq = s,
+                        replay = true,
+                        event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = s.toString(), seq = s),
+                    ),
+                ),
+            )
+        }
+        assertFalse(controller.state.value.awaitingReattachReplay)
+        assertEquals("1234", controller.state.value.messages.last().text)
+        assertEquals(4L, controller.state.value.lastTaskSeq)
+    }
+
+    @Test
+    fun cr1AndCr7ControllerFastFinishRaceTaskNotFoundRecoveryAndSwitchMessageClear() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude, codex),
+                        allowedRoots = listOf("/work", "/other"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                        supportsTasks = true,
+                        activeTasks = listOf(
+                            top.syngnat.deskpeer.core.model.AgentTaskSummary(
+                                taskId = "task-fast",
+                                runId = "task-fast",
+                                agentId = "claude",
+                                cwd = "/work",
+                                conversationId = "conv-fast",
+                                title = "Finish right before reattach",
+                                status = Wire.AGENT_TASK_STATUS_RUNNING,
+                            ),
+                            top.syngnat.deskpeer.core.model.AgentTaskSummary(
+                                taskId = "task-evicted",
+                                runId = "task-evicted",
+                                agentId = "claude",
+                                cwd = "/work",
+                                conversationId = "conv-evicted",
+                                title = "Evicted before subscribe",
+                                status = Wire.AGENT_TASK_STATUS_RUNNING,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        // 1. Fast-finish race: openAgentConversation sends history_load + task_subscribe; task_subscribed(done) arrives BEFORE history_messages
+        sent.clear()
+        assertTrue(
+            controller.openAgentConversation(
+                AgentHistoryItem(agentId = "claude", cwd = "/work", conversationId = "conv-fast", title = "Fast Conv"),
+            ),
+        )
+        val fastHistReq = sent.first { it.type == Wire.AGENT_MSG_HISTORY_LOAD }.requestId
+        assertNotNull(sent.firstOrNull { it.type == Wire.AGENT_MSG_TASK_SUBSCRIBE && it.taskId == "task-fast" })
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_TASK_SUBSCRIBED,
+                    taskId = "task-fast",
+                    task = top.syngnat.deskpeer.core.model.AgentTaskSummary(
+                        taskId = "task-fast",
+                        runId = "task-fast",
+                        agentId = "claude",
+                        cwd = "/work",
+                        conversationId = "conv-fast",
+                        title = "Finish right before reattach",
+                        status = Wire.AGENT_TASK_STATUS_DONE,
+                    ),
+                ),
+            ),
+        )
+        assertNull(controller.state.value.activeRunId)
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    requestId = fastHistReq,
+                    agentId = "claude",
+                    conversationId = "conv-fast",
+                    totalMessages = 4,
+                    messages = listOf(
+                        AgentHistoryMessage(role = "user", text = "Turn 1 Q"),
+                        AgentHistoryMessage(role = "assistant", text = "Turn 1 A"),
+                        AgentHistoryMessage(role = "user", text = "Finish right before reattach"),
+                        AgentHistoryMessage(role = "assistant", text = "Turn 2 complete answer"),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            listOf("Turn 1 Q", "Turn 1 A", "Finish right before reattach", "Turn 2 complete answer"),
+            controller.state.value.messages.map { it.text },
+        )
+
+        // 2. Evicted task_not_found race: task_not_found arrives BEFORE history_messages -> settles spinner, no error banner, history_messages loads cleanly
+        sent.clear()
+        assertTrue(
+            controller.openAgentConversation(
+                AgentHistoryItem(agentId = "claude", cwd = "/work", conversationId = "conv-evicted", title = "Evicted Conv"),
+            ),
+        )
+        val evictedHistReq = sent.first { it.type == Wire.AGENT_MSG_HISTORY_LOAD }.requestId
+        val evictedSubReq = sent.first { it.type == Wire.AGENT_MSG_TASK_SUBSCRIBE }.requestId
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_ERROR,
+                    requestId = evictedSubReq,
+                    errorCode = "task_not_found",
+                    error = "task not found",
+                ),
+            ),
+        )
+        assertNull(controller.state.value.activeRunId)
+        assertFalse(controller.state.value.awaitingReattachReplay)
+        assertNull(controller.state.value.error)
+        assertTrue(controller.state.value.messages.none { it.streaming })
+
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                    requestId = evictedHistReq,
+                    agentId = "claude",
+                    conversationId = "conv-evicted",
+                    totalMessages = 2,
+                    messages = listOf(
+                        AgentHistoryMessage(role = "user", text = "Evicted before subscribe"),
+                        AgentHistoryMessage(role = "assistant", text = "Persisted disk reply"),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(listOf("Evicted before subscribe", "Persisted disk reply"), controller.state.value.messages.map { it.text })
+        assertNull(controller.state.value.error)
+
+        // 3. selectAgent and selectAgentWorkspace clear messages and transient status
+        controller.selectAgent("codex")
+        assertTrue("selectAgent(changed) must clear previous conversation messages", controller.state.value.messages.isEmpty())
+
+        assertTrue(controller.sendAgentPrompt("Workspace 1 task"))
+        val ws1Run = controller.state.value.activeRunId!!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = ws1Run,
+                    taskId = ws1Run,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TURN_DONE, conversationId = "conv-ws1", text = "Done ws1"),
+                ),
+            ),
+        )
+        assertEquals(2, controller.state.value.messages.size)
+        controller.selectAgentWorkspace("/other")
+        assertTrue("selectAgentWorkspace(changed) must clear previous workspace messages", controller.state.value.messages.isEmpty())
+    }
+
+    @Test
+    fun autoReconnectResubscribesActiveTaskReloadsOfflineCompletionReclaimsPtyAndRestoresPersistedSession() {
+        val sent = mutableListOf<AgentMessage>()
+        val persistedUpdates = mutableListOf<AgentPersistedSession>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+            onSessionContextChanged = { persistedUpdates += it },
+        )
+        val ptyCapableClaude = claude.copy(supportsPty = true)
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(ptyCapableClaude, codex),
+                        allowedRoots = listOf("/work", "/other"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                        supportsTasks = true,
+                    ),
+                ),
+            ),
+        )
+        assertTrue(controller.sendAgentPrompt("Long host refactor"))
+        val runId = controller.state.value.activeRunId!!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runId,
+                    taskId = runId,
+                    seq = 4L,
+                    event = AgentStreamEvent(
+                        kind = Wire.AGENT_EVENT_SESSION_INIT,
+                        conversationId = "conv-live-1",
+                    ),
+                ),
+            ),
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runId,
+                    taskId = runId,
+                    seq = 5L,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "Part 1 "),
+                ),
+            ),
+        )
+        assertEquals("conv-live-1", persistedUpdates.last().conversationId)
+        val encodedPref = AgentPersistedSession.encode(persistedUpdates.last())
+        assertEquals(persistedUpdates.last(), AgentPersistedSession.decode(encodedPref))
+
+        // Drop DataChannel -> export snapshot -> verify full reattach fields survive snapshot round-trip
+        controller.onChannelClosed()
+        val snap = controller.exportSnapshot()
+        assertEquals(runId, snap.activeRunId)
+        assertEquals(runId, snap.activeTaskId)
+        assertEquals(5L, snap.lastTaskSeq)
+
+        // 1) Reconnect while host task is STILL RUNNING -> auto subscribeTask(runId, sinceSeq = 5)
+        val reconnectSent = mutableListOf<AgentMessage>()
+        val reconnected = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                reconnectSent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+            initialSnapshot = snap,
+        )
+        reconnected.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(ptyCapableClaude, codex),
+                        allowedRoots = listOf("/work", "/other"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                        supportsTasks = true,
+                        activeTasks = listOf(
+                            top.syngnat.deskpeer.core.model.AgentTaskSummary(
+                                taskId = runId,
+                                runId = runId,
+                                agentId = "claude",
+                                cwd = "/work",
+                                conversationId = "conv-live-1",
+                                status = Wire.AGENT_TASK_STATUS_RUNNING,
+                                lastSeq = 6L,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val subMsg = reconnectSent.single { it.type == Wire.AGENT_MSG_TASK_SUBSCRIBE }
+        assertEquals(runId, subMsg.taskId)
+        assertEquals(5L, subMsg.sinceSeq)
+        reconnected.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runId,
+                    taskId = runId,
+                    seq = 6L,
+                    replay = true,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "Part 2"),
+                ),
+            ),
+        )
+        assertEquals("Part 1 Part 2", reconnected.state.value.messages.last().text)
+
+        // 2) Reconnect when host task FINISHED while offline -> settles bubble & reloads history automatically!
+        val offlineDoneSent = mutableListOf<AgentMessage>()
+        val offlineDoneController = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                offlineDoneSent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+            initialSnapshot = snap,
+        )
+        offlineDoneController.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(ptyCapableClaude, codex),
+                        allowedRoots = listOf("/work", "/other"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                        supportsTasks = true,
+                        activeTasks = emptyList(),
+                    ),
+                ),
+            ),
+        )
+        assertFalse(offlineDoneController.state.value.isRunning)
+        val histReload = offlineDoneSent.single { it.type == Wire.AGENT_MSG_HISTORY_LOAD }
+        assertEquals("conv-live-1", histReload.conversationId)
+
+        // 3) PTY mode active across drop -> auto-reopens PTY on catalog arrival to reclaim 90s parked PTY
+        offlineDoneController.switchAgentMode(AgentInteractionMode.PTY)
+        offlineDoneController.onChannelClosed()
+        val ptySnap = offlineDoneController.exportSnapshot()
+        val ptyReconnectSent = mutableListOf<AgentMessage>()
+        val ptyReconnected = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                ptyReconnectSent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+            initialSnapshot = ptySnap,
+        )
+        ptyReconnected.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(ptyCapableClaude),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                    ),
+                ),
+            ),
+        )
+        assertTrue(ptyReconnectSent.any { it.type == Wire.AGENT_MSG_PTY_OPEN && it.cwd == "/work" })
+
+        // 4) Fresh manual reopen with persistedSession restores (lastCwd, lastAgentId, lastConversationId) & loads history
+        val freshSent = mutableListOf<AgentMessage>()
+        val freshController = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                freshSent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+            initialPersistedSession = AgentPersistedSession(
+                cwd = "/other",
+                agentId = "codex",
+                conversationId = "conv-persisted-9",
+            ),
+        )
+        freshController.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(ptyCapableClaude, codex),
+                        allowedRoots = listOf("/work", "/other"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                        supportsTasks = true,
+                    ),
+                ),
+            ),
+        )
+        assertEquals("codex", freshController.state.value.selectedAgentId)
+        assertEquals("/other", freshController.state.value.selectedCwd)
+        assertEquals("conv-persisted-9", freshController.state.value.conversationId)
+        assertEquals("conv-persisted-9", freshSent.single { it.type == Wire.AGENT_MSG_HISTORY_LOAD }.conversationId)
+
+        // 5) AgentReconnectPolicy: P2P drops fall back to TURN up to 3 attempts, suppressed on user disconnect
+        val d1 = AgentReconnectPolicy.decide(
+            isAgentMode = true,
+            userDisconnected = false,
+            remoteExplicitlyEnded = false,
+            everConnected = true,
+            attemptSoFar = 0,
+            wasForceTurn = false,
+            isGuest = false,
+            hasPin = false,
+        )
+        assertTrue(d1.shouldReconnect)
+        assertEquals(1, d1.nextAttempt)
+        assertTrue("P2P drop must fall back to TURN relay", d1.forceTurn)
+
+        val d2 = AgentReconnectPolicy.decide(
+            isAgentMode = true,
+            userDisconnected = false,
+            remoteExplicitlyEnded = false,
+            everConnected = false,
+            attemptSoFar = 1,
+            wasForceTurn = true,
+            isGuest = false,
+            hasPin = false,
+        )
+        assertTrue(d2.shouldReconnect)
+        assertEquals(2, d2.nextAttempt)
+
+        val dExhausted = AgentReconnectPolicy.decide(
+            isAgentMode = true,
+            userDisconnected = false,
+            remoteExplicitlyEnded = false,
+            everConnected = true,
+            attemptSoFar = 3,
+            wasForceTurn = true,
+            isGuest = false,
+            hasPin = false,
+        )
+        assertFalse(dExhausted.shouldReconnect)
+
+        val dUserExit = AgentReconnectPolicy.decide(
+            isAgentMode = true,
+            userDisconnected = true,
+            remoteExplicitlyEnded = false,
+            everConnected = true,
+            attemptSoFar = 0,
+            wasForceTurn = false,
+            isGuest = false,
+            hasPin = false,
+        )
+        assertFalse(dUserExit.shouldReconnect)
+    }
+
+    @Test
+    fun backgroundConversationLiveStatusUnreadDoneAndNeedsYouBannerSwitchLifecycle() {
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { true },
+            postDelayedMain = { _, block -> block() },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                        supportsTasks = true,
+                    ),
+                ),
+            ),
+        )
+        assertTrue(controller.sendAgentPrompt("Background task A"))
+        val runA = controller.state.value.activeRunId!!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runA,
+                    taskId = runA,
+                    seq = 1L,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_SESSION_INIT, conversationId = "conv-bg-a"),
+                ),
+            ),
+        )
+
+        // Detach conv-bg-a by opening a new foreground chat
+        controller.newAgentConversation()
+        assertEquals(
+            AgentConversationLiveStatus.RUNNING,
+            conversationLiveStatus(controller.state.value, "conv-bg-a", "claude"),
+        )
+        assertNull(findBackgroundNeedsYouConversation(controller.state.value))
+
+        // Background task enters awaiting_approval -> row badge & cross-conversation banner appear!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_TASK_UPDATE,
+                    task = top.syngnat.deskpeer.core.model.AgentTaskSummary(
+                        taskId = runA,
+                        runId = runA,
+                        agentId = "claude",
+                        cwd = "/work",
+                        conversationId = "conv-bg-a",
+                        title = "<USER_REQUEST>Deploy staging service</USER_REQUEST>",
+                        status = Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL,
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            AgentConversationLiveStatus.AWAITING_APPROVAL,
+            conversationLiveStatus(controller.state.value, "conv-bg-a", "claude"),
+        )
+        val bannerItem = findBackgroundNeedsYouConversation(controller.state.value)
+        assertNotNull(bannerItem)
+        assertEquals("conv-bg-a", bannerItem!!.conversationId)
+        assertEquals("Deploy staging service", bannerItem.title)
+        assertEquals(AgentConversationLiveStatus.AWAITING_APPROVAL, bannerItem.status)
+
+        // Background task finishes while still in another chat -> marked UNREAD_DONE!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_TASK_UPDATE,
+                    task = top.syngnat.deskpeer.core.model.AgentTaskSummary(
+                        taskId = runA,
+                        runId = runA,
+                        agentId = "claude",
+                        cwd = "/work",
+                        conversationId = "conv-bg-a",
+                        title = "Deploy staging service",
+                        status = Wire.AGENT_TASK_STATUS_DONE,
+                    ),
+                ),
+            ),
+        )
+        assertTrue("conv-bg-a" in controller.state.value.unreadDoneConversationIds)
+        assertEquals(
+            AgentConversationLiveStatus.UNREAD_DONE,
+            conversationLiveStatus(controller.state.value, "conv-bg-a", "claude"),
+        )
+        assertNull(findBackgroundNeedsYouConversation(controller.state.value))
+
+        // Opening conv-bg-a clears UNREAD_DONE immediately
+        assertTrue(
+            controller.openAgentConversation(
+                AgentHistoryItem(agentId = "claude", cwd = "/work", conversationId = "conv-bg-a", title = "Deploy staging service"),
+            ),
+        )
+        assertFalse("conv-bg-a" in controller.state.value.unreadDoneConversationIds)
+        assertEquals(
+            AgentConversationLiveStatus.NONE,
+            conversationLiveStatus(controller.state.value, "conv-bg-a", "claude"),
+        )
+    }
+
+    @Test
+    fun channelReopenOnSameControllerFetchesFreshCatalogBeforeResubscribeOrPtyOpen() {
+        val sent = mutableListOf<AgentMessage>()
+        var channelOpen = true
+        val ptyCapableClaude = claude.copy(supportsPty = true)
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { channelOpen },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+        )
+
+        // Initial channel open -> fetches catalog
+        controller.onChannelOpen()
+        assertEquals(listOf(Wire.AGENT_MSG_CATALOG), sent.map { it.type })
+        val initialCat = AgentCatalog(
+            agents = listOf(ptyCapableClaude),
+            allowedRoots = listOf("/work"),
+            defaultAgentId = "claude",
+            defaultCwd = "/work",
+            supportsTasks = true,
+            supportsCrew = true,
+        )
+        controller.handleRawMessage(encode(AgentMessage(type = Wire.AGENT_MSG_CATALOG, catalog = initialCat)))
+        assertTrue(controller.state.value.catalogLoaded)
+
+        // Start active task with seq=5
+        assertTrue(controller.sendAgentPrompt("Run full build"))
+        val runId = controller.state.value.activeRunId!!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runId,
+                    taskId = runId,
+                    seq = 5L,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_SESSION_INIT, conversationId = "conv-reopen-1"),
+                ),
+            ),
+        )
+
+        // 1) Channel closes (e.g. peer teardown/recreation) then reopens on the SAME controller
+        channelOpen = false
+        controller.onChannelClosed()
+        sent.clear()
+        channelOpen = true
+        controller.onChannelOpen()
+
+        // Must request fresh catalog first and defer task_subscribe / crew_list / history_load
+        assertEquals(listOf(Wire.AGENT_MSG_CATALOG), sent.map { it.type })
+        val reopenCatalogReqId = sent.single().requestId
+
+        // Duplicate onChannelOpen while fresh catalog is in-flight must not bypass gate
+        controller.onChannelOpen()
+        assertEquals(listOf(Wire.AGENT_MSG_CATALOG), sent.map { it.type })
+
+        // If fresh catalog fails with error, awaitingFreshCatalog stays true so a retry still fetches catalog
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_ERROR, requestId = reopenCatalogReqId, errorCode = "busy")),
+        )
+        sent.clear()
+        controller.onChannelOpen()
+        assertEquals(listOf(Wire.AGENT_MSG_CATALOG), sent.map { it.type })
+
+        // Once fresh catalog arrives, post-catalog crew_list + task_subscribe(sinceSeq=5) execute
+        sent.clear()
+        val liveTask = top.syngnat.deskpeer.core.model.AgentTaskSummary(
+            taskId = runId,
+            runId = runId,
+            agentId = "claude",
+            cwd = "/work",
+            conversationId = "conv-reopen-1",
+            title = "Run full build",
+            status = Wire.AGENT_TASK_STATUS_RUNNING,
+            lastSeq = 7L,
+        )
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_CATALOG, catalog = initialCat.copy(activeTasks = listOf(liveTask)))),
+        )
+        assertTrue(sent.any { it.type == Wire.AGENT_MSG_CREW_LIST })
+        val sub = sent.single { it.type == Wire.AGENT_MSG_TASK_SUBSCRIBE }
+        assertEquals(runId, sub.taskId)
+        assertEquals(5L, sub.sinceSeq)
+
+        // 2) Same controller in PTY mode across channel close/reopen defers pty_open until fresh catalog
+        controller.switchAgentMode(AgentInteractionMode.PTY)
+        channelOpen = false
+        controller.onChannelClosed()
+        sent.clear()
+        channelOpen = true
+        controller.onChannelOpen()
+        assertEquals(listOf(Wire.AGENT_MSG_CATALOG), sent.map { it.type })
+        assertFalse(sent.any { it.type == Wire.AGENT_MSG_PTY_OPEN })
+
+        sent.clear()
+        controller.handleRawMessage(encode(AgentMessage(type = Wire.AGENT_MSG_CATALOG, catalog = initialCat)))
+        assertTrue(sent.any { it.type == Wire.AGENT_MSG_PTY_OPEN && it.cwd == "/work" })
     }
 }

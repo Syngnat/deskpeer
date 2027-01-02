@@ -259,6 +259,7 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
     public var activePhase: String
     public var startedAt: Date?
     public var isCancelled: Bool
+    public var blocks: [AgentMessageBlock]
 
     public init(
         id: String,
@@ -290,7 +291,8 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
         escalateHint: AgentEscalateHint? = nil,
         activePhase: String = "",
         startedAt: Date? = nil,
-        isCancelled: Bool = false
+        isCancelled: Bool = false,
+        blocks: [AgentMessageBlock] = []
     ) {
         self.id = id
         self.runId = runId
@@ -324,6 +326,7 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
         self.activePhase = activePhase
         self.startedAt = startedAt
         self.isCancelled = isCancelled
+        self.blocks = blocks
     }
 
     public var effectiveApprovals: [AgentApprovalRequest] {
@@ -463,6 +466,7 @@ public enum AgentErrorText {
 
 public struct AgentSessionState: Equatable, Sendable {
     public var catalogLoaded: Bool
+    public var awaitingFreshCatalog: Bool
     public var agents: [AgentDescriptor]
     public var allowedRoots: [String]
     public var discoveredWorkspaces: [AgentDiscoveredWorkspace]
@@ -480,13 +484,17 @@ public struct AgentSessionState: Equatable, Sendable {
     public var isLoadingDirs: Bool
     public var pendingListDirsRequestId: String?
     public var pendingHistoryLoadRequestId: String?
+    public var pendingTaskSubscribeRequestId: String?
     public var isRefreshingCatalog: Bool
     public var addingRootPath: String?
     public var pendingAddRootRequestId: String?
     public var messages: [AgentChatMessage]
     public var pendingAttachments: [AgentAttachmentItem]
     public var activeRunId: String?
+    public var awaitingReattachReplay: Bool
     public var discardedRunIds: Set<String>
+    public var detachedRuns: [String: AgentDetachedRun]
+    var detachedRunOrder: [String]
     var discardedRunOrder: [String]
     var staleListDirsRequestIds: [String]
     public var ptyGeneration: UInt64
@@ -540,6 +548,7 @@ public struct AgentSessionState: Equatable, Sendable {
     public var manageError: String?
     public var queuedPrompts: [String]
     public var pendingSteerPrompt: String
+    public var pendingSteerRequested: Bool
     public var externalInProgress: Bool
     public var useWorktree: Bool
     public var activeWorktreePath: String
@@ -556,9 +565,23 @@ public struct AgentSessionState: Equatable, Sendable {
     public var arenaError: String?
     public var workspaceContext: AgentWorkspaceContext?
     public var isLoadingWorkspaceContext: Bool
+    public var supportsCrew: Bool
+    public var crewModeEnabled: Bool
+    public var crewAllowedAgents: [String]
+    public var crewMaxParallel: Int
+    public var activeCrew: AgentCrewRunSummary?
+    public var crewHistory: [AgentCrewRunSummary]
+    public var crewSheetOpen: Bool
+    public var steerTargetDispatchId: String?
+    public var steerInterrupt: Bool
+    public var armedCrewAction: String
+    public var armedCrewActionAtMs: Int64
+    public var diffCwdOverride: String
+    public var unreadDoneConversationIds: Set<String>
 
     public init(
         catalogLoaded: Bool = false,
+        awaitingFreshCatalog: Bool = false,
         agents: [AgentDescriptor] = [],
         allowedRoots: [String] = [],
         discoveredWorkspaces: [AgentDiscoveredWorkspace] = [],
@@ -580,7 +603,9 @@ public struct AgentSessionState: Equatable, Sendable {
         messages: [AgentChatMessage] = [],
         pendingAttachments: [AgentAttachmentItem] = [],
         activeRunId: String? = nil,
+        awaitingReattachReplay: Bool = false,
         discardedRunIds: Set<String> = [],
+        detachedRuns: [String: AgentDetachedRun] = [:],
         ptyGeneration: UInt64 = 0,
         ptyReady: Bool = false,
         ptyExited: Bool = false,
@@ -634,6 +659,7 @@ public struct AgentSessionState: Equatable, Sendable {
         manageError: String? = nil,
         queuedPrompts: [String] = [],
         pendingSteerPrompt: String = "",
+        pendingSteerRequested: Bool = false,
         externalInProgress: Bool = false,
         useWorktree: Bool = false,
         activeWorktreePath: String = "",
@@ -649,9 +675,24 @@ public struct AgentSessionState: Equatable, Sendable {
         arenaEntries: [AgentArenaEntry] = [],
         arenaError: String? = nil,
         workspaceContext: AgentWorkspaceContext? = nil,
-        isLoadingWorkspaceContext: Bool = false
+        isLoadingWorkspaceContext: Bool = false,
+        supportsCrew: Bool = false,
+        crewModeEnabled: Bool = false,
+        crewAllowedAgents: [String] = [],
+        crewMaxParallel: Int = AgentCrewPolicy.defaultMaxParallel,
+        activeCrew: AgentCrewRunSummary? = nil,
+        crewHistory: [AgentCrewRunSummary] = [],
+        crewSheetOpen: Bool = false,
+        steerTargetDispatchId: String? = nil,
+        steerInterrupt: Bool = true,
+        armedCrewAction: String = "",
+        armedCrewActionAtMs: Int64 = 0,
+        diffCwdOverride: String = "",
+        pendingTaskSubscribeRequestId: String? = nil,
+        unreadDoneConversationIds: Set<String> = []
     ) {
         self.catalogLoaded = catalogLoaded
+        self.awaitingFreshCatalog = awaitingFreshCatalog
         self.agents = agents
         self.allowedRoots = allowedRoots
         self.discoveredWorkspaces = discoveredWorkspaces
@@ -669,13 +710,17 @@ public struct AgentSessionState: Equatable, Sendable {
         self.isLoadingDirs = isLoadingDirs
         self.pendingListDirsRequestId = pendingListDirsRequestId
         self.pendingHistoryLoadRequestId = pendingHistoryLoadRequestId
+        self.pendingTaskSubscribeRequestId = pendingTaskSubscribeRequestId
         self.isRefreshingCatalog = isRefreshingCatalog
         self.addingRootPath = addingRootPath
         self.pendingAddRootRequestId = pendingAddRootRequestId
         self.messages = messages
         self.pendingAttachments = pendingAttachments
         self.activeRunId = activeRunId
+        self.awaitingReattachReplay = awaitingReattachReplay
         self.discardedRunIds = discardedRunIds
+        self.detachedRuns = detachedRuns
+        self.detachedRunOrder = Array(detachedRuns.keys)
         self.discardedRunOrder = Array(discardedRunIds)
         self.staleListDirsRequestIds = []
         self.ptyGeneration = ptyGeneration
@@ -729,6 +774,7 @@ public struct AgentSessionState: Equatable, Sendable {
         self.manageError = manageError
         self.queuedPrompts = queuedPrompts
         self.pendingSteerPrompt = pendingSteerPrompt
+        self.pendingSteerRequested = pendingSteerRequested
         self.externalInProgress = externalInProgress
         self.useWorktree = useWorktree
         self.activeWorktreePath = activeWorktreePath
@@ -745,11 +791,26 @@ public struct AgentSessionState: Equatable, Sendable {
         self.arenaError = arenaError
         self.workspaceContext = workspaceContext
         self.isLoadingWorkspaceContext = isLoadingWorkspaceContext
+        self.supportsCrew = supportsCrew
+        self.crewModeEnabled = crewModeEnabled
+        self.crewAllowedAgents = crewAllowedAgents
+        self.crewMaxParallel = AgentCrewReducer.clampMaxParallel(crewMaxParallel)
+        self.activeCrew = activeCrew
+        self.crewHistory = crewHistory
+        self.crewSheetOpen = crewSheetOpen
+        self.steerTargetDispatchId = steerTargetDispatchId
+        self.steerInterrupt = steerInterrupt
+        self.armedCrewAction = armedCrewAction
+        self.armedCrewActionAtMs = armedCrewActionAtMs
+        self.diffCwdOverride = diffCwdOverride
+        self.unreadDoneConversationIds = unreadDoneConversationIds
     }
 
     public var isRunning: Bool { activeRunId != nil }
 
     public var effectiveInspectionCwd: String {
+        let diffOverride = diffCwdOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !diffOverride.isEmpty { return diffOverride }
         let wt = activeWorktreePath.trimmingCharacters(in: .whitespacesAndNewlines)
         if !wt.isEmpty { return wt }
         return selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -802,7 +863,8 @@ public struct AgentSessionState: Equatable, Sendable {
     }
 
     public var canSendPrompt: Bool {
-        hasSelectableAgent && !selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRunning && !hasUploadingAttachments
+        let hasSteerTarget = !(steerTargetDispatchId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return hasSelectableAgent && !selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!isRunning || hasSteerTarget) && !hasUploadingAttachments
     }
 
     public var currentDirEntries: [AgentDirEntry] {
@@ -847,6 +909,10 @@ public enum AgentStreamReducer {
     private static let truncationPrefix = "…(truncated)\n"
     private static let truncationSuffix = "\n…(truncated)"
 
+    public static var reconnectingBackgroundStatusText: String {
+        CoreL10n.t("网络重连中，后台任务仍在主机继续运行…")
+    }
+
     public static func beginAddRoot(state: AgentSessionState, cwd: String, requestId: String) -> AgentSessionState {
         let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return state }
@@ -885,6 +951,11 @@ public enum AgentStreamReducer {
             }
             next.isRefreshingCatalog = false
             next.errorBanner = nil
+            if next.statusBanner == reconnectingBackgroundStatusText &&
+                next.activeRunId == nil &&
+                !next.tasks.contains(where: { AgentBackgroundReattach.isActiveTaskStatus($0.status) }) {
+                next.statusBanner = nil
+            }
             if next.interactionMode == .pty && next.hasSelectableAgent && !next.selectedCwd.isEmpty {
                 next.ptyError = nil
             }
@@ -917,6 +988,23 @@ public enum AgentStreamReducer {
             let msgReqId = message.requestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let incomingConv = message.conversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let isRefresh = message.refresh == true
+            let hasHistMessages = next.messages.contains(where: { parseHistMessageIndex($0.id) != nil || $0.id == "hist-live" })
+            let reattachingRunId: String = {
+                guard !isRefresh, let rid = next.activeRunId?.trimmingCharacters(in: .whitespacesAndNewlines), !rid.isEmpty else {
+                    return ""
+                }
+                return rid
+            }()
+            let matchedLoadReq = !msgReqId.isEmpty && msgReqId == next.pendingHistoryLoadRequestId
+            let hasSettledTaskTurnOnly = !isRefresh &&
+                reattachingRunId.isEmpty &&
+                next.messages.contains(where: { !$0.runId.isEmpty && !$0.id.hasPrefix("hist-") }) &&
+                (matchedLoadReq || (
+                    !incomingConv.isEmpty &&
+                        !next.conversationId.isEmpty &&
+                        incomingConv == next.conversationId &&
+                        (!hasHistMessages && next.messages.allSatisfy({ !$0.runId.isEmpty }))
+                ))
             if isRefresh {
                 if incomingConv.isEmpty || next.conversationId.isEmpty || incomingConv != next.conversationId || next.isRunning {
                     return next
@@ -940,7 +1028,13 @@ public enum AgentStreamReducer {
                 if msgReqId.isEmpty || msgReqId == next.pendingHistoryLoadRequestId {
                     next.pendingHistoryLoadRequestId = nil
                 }
-                if !next.messages.isEmpty || next.isRunning {
+                if hasHistMessages && !matchedLoadReq {
+                    return next
+                }
+                if reattachingRunId.isEmpty && !next.messages.isEmpty && !hasSettledTaskTurnOnly && !matchedLoadReq {
+                    return next
+                }
+                if !reattachingRunId.isEmpty && next.messages.contains(where: { $0.runId != reattachingRunId }) && !matchedLoadReq {
                     return next
                 }
             }
@@ -970,8 +1064,8 @@ public enum AgentStreamReducer {
             for (idx, hm) in rawMessages.enumerated() {
                 let absNum = msgBaseOffset + idx + 1
                 let role: AgentMessageRole = hm.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "user" ? .user : .assistant
-                let text = hm.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let thinking = hm.thinking.trimmingCharacters(in: .whitespacesAndNewlines)
+                var text = hm.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                var thinking = hm.thinking.trimmingCharacters(in: .whitespacesAndNewlines)
                 let isStreaming = role == .assistant && (hm.inProgress || (convInProgress && idx == lastAssistantIdx))
                 let toolBaseOffset = max(0, hm.totalTools - hm.tools.count)
                 let tools: [AgentToolItem] = role == .assistant ? hm.tools.enumerated().map { tIdx, t in
@@ -986,15 +1080,94 @@ public enum AgentStreamReducer {
                         status = .succeeded
                     }
                     let name = t.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cleanId = t.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let simpleId = "ht-\(tIdx + 1)"
+                    let referencedSimple = hm.blocks.contains {
+                        $0.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "tool" &&
+                            $0.toolId.trimmingCharacters(in: .whitespacesAndNewlines) == simpleId
+                    }
+                    let resolvedId: String
+                    if !cleanId.isEmpty {
+                        resolvedId = cleanId
+                    } else if referencedSimple || hm.totalTools <= 0 {
+                        resolvedId = simpleId
+                    } else {
+                        resolvedId = "ht-\(absNum)-\(toolBaseOffset + tIdx + 1)"
+                    }
                     return AgentToolItem(
-                        id: "ht-\(absNum)-\(toolBaseOffset + tIdx + 1)",
+                        id: resolvedId,
                         name: name.isEmpty ? "tool" : name,
                         summary: t.summary.trimmingCharacters(in: .whitespacesAndNewlines),
                         output: t.output.trimmingCharacters(in: .whitespacesAndNewlines),
                         status: status
                     )
                 } : []
-                if text.isEmpty && thinking.isEmpty && tools.isEmpty && !isStreaming {
+                let chatBlocks: [AgentMessageBlock] = {
+                    guard role == .assistant else { return [] }
+                    if !hm.blocks.isEmpty {
+                        var converted: [AgentMessageBlock] = []
+                        var seenToolIds = Set<String>()
+                        for hb in hm.blocks {
+                            switch hb.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                            case AgentMessageBlock.kindThinking:
+                                let bt = hb.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !bt.isEmpty else { continue }
+                                if converted.last?.kind == AgentMessageBlock.kindThinking {
+                                    converted[converted.count - 1].text += "\n\n" + bt
+                                } else {
+                                    converted.append(AgentMessageBlock(kind: AgentMessageBlock.kindThinking, text: bt))
+                                }
+                            case AgentMessageBlock.kindText:
+                                let bt = hb.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !bt.isEmpty else { continue }
+                                if converted.last?.kind == AgentMessageBlock.kindText {
+                                    converted[converted.count - 1].text += "\n\n" + bt
+                                } else {
+                                    converted.append(AgentMessageBlock(kind: AgentMessageBlock.kindText, text: bt))
+                                }
+                            case AgentMessageBlock.kindTool:
+                                let tid = hb.toolId.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !tid.isEmpty && tools.contains(where: { $0.id == tid }) && seenToolIds.insert(tid).inserted {
+                                    converted.append(AgentMessageBlock(kind: AgentMessageBlock.kindTool, toolId: tid))
+                                }
+                            default:
+                                break
+                            }
+                        }
+                        for tool in tools where seenToolIds.insert(tool.id).inserted {
+                            converted.append(AgentMessageBlock(kind: AgentMessageBlock.kindTool, toolId: tool.id))
+                        }
+                        if !converted.isEmpty {
+                            return converted
+                        }
+                    }
+                    var fallback: [AgentMessageBlock] = []
+                    if !thinking.isEmpty {
+                        fallback.append(AgentMessageBlock(kind: AgentMessageBlock.kindThinking, text: thinking))
+                    }
+                    for tool in tools {
+                        fallback.append(AgentMessageBlock(kind: AgentMessageBlock.kindTool, toolId: tool.id))
+                    }
+                    if !text.isEmpty {
+                        fallback.append(AgentMessageBlock(kind: AgentMessageBlock.kindText, text: text))
+                    }
+                    return fallback
+                }()
+                if role == .assistant {
+                    if text.isEmpty {
+                        text = chatBlocks
+                            .filter { $0.kind == AgentMessageBlock.kindText && !$0.text.isEmpty }
+                            .map(\.text)
+                            .joined(separator: "\n\n")
+                    }
+                    if thinking.isEmpty {
+                        thinking = chatBlocks
+                            .filter { $0.kind == AgentMessageBlock.kindThinking && !$0.text.isEmpty }
+                            .map(\.text)
+                            .joined(separator: "\n\n")
+                    }
+                }
+                if text.isEmpty && thinking.isEmpty && tools.isEmpty && chatBlocks.isEmpty && !isStreaming {
                     continue
                 }
                 let msgId = "hist-\(absNum)"
@@ -1022,7 +1195,8 @@ public enum AgentStreamReducer {
                     isStreaming: isStreaming,
                     agentId: role == .assistant ? resolvedAgentId : "",
                     agentName: role == .assistant ? resolvedAgentName : "",
-                    startedAt: startedAt
+                    startedAt: startedAt,
+                    blocks: chatBlocks
                 ))
             }
             if convInProgress && (restored.isEmpty || restored.last?.role == .user) {
@@ -1036,24 +1210,61 @@ public enum AgentStreamReducer {
                     startedAt: prevStartedById["hist-live"] ?? Date()
                 ))
             }
-            if isRefresh && msgBaseOffset > 0 {
-                var retainedPrefix: [AgentChatMessage] = []
-                for var old in next.messages {
-                    guard let k = parseHistMessageIndex(old.id), k <= msgBaseOffset else { continue }
-                    if old.isStreaming || old.tools.contains(where: { $0.status == .running }) {
-                        old.isStreaming = false
-                        old.activePhase = ""
-                        old.statusText = ""
-                        finishRunningTools(in: &old, failed: false)
-                    }
-                    retainedPrefix.append(old)
-                }
-                if !retainedPrefix.isEmpty {
-                    restored = retainedPrefix + restored
-                }
+            if !reattachingRunId.isEmpty {
+                let settledHist = AgentBackgroundReattach.stripTrailingPartialHistoryAssistant(
+                    restored,
+                    stripTrailingStreamingAssistant: true
+                )
+                let activeTurnMsgs = next.messages.filter { $0.runId == reattachingRunId }
+                let matchedTask = next.tasks.first(where: {
+                    $0.taskId == next.activeTaskId || $0.runId == reattachingRunId || $0.taskId == reattachingRunId
+                })
+                let detached = AgentBackgroundReattach.findDetachedRun(in: next, runId: reattachingRunId, taskId: next.activeTaskId)
+                next.messages = AgentBackgroundReattach.hydrateActiveTaskTurn(
+                    priorMessages: settledHist,
+                    existingActiveTurn: activeTurnMsgs,
+                    targetRun: reattachingRunId,
+                    agentId: resolvedAgentId,
+                    agentName: resolvedAgentName,
+                    taskTitle: matchedTask?.title ?? "",
+                    taskCreatedAtSec: matchedTask?.createdAt ?? 0,
+                    pendingApproval: matchedTask?.pendingApproval,
+                    pendingQuestion: matchedTask?.pendingQuestion,
+                    detached: detached
+                )
+                next.externalInProgress = false
+                next.errorBanner = nil
+                return next
             }
-            next.messages = restored
+            if hasSettledTaskTurnOnly {
+                let trailingRunMsgs = next.messages.filter { !$0.runId.isEmpty && !$0.id.hasPrefix("hist-") }
+                next.messages = AgentBackgroundReattach.mergeFinishedTurnWithDiskHistory(
+                    restored: restored,
+                    existingMessages: trailingRunMsgs
+                )
+            } else {
+                if isRefresh && msgBaseOffset > 0 {
+                    var retainedPrefix: [AgentChatMessage] = []
+                    for var old in next.messages {
+                        guard let k = parseHistMessageIndex(old.id), k <= msgBaseOffset else { continue }
+                        if old.isStreaming || old.tools.contains(where: { $0.status == .running }) {
+                            old.isStreaming = false
+                            old.activePhase = ""
+                            old.statusText = ""
+                            finishRunningTools(in: &old, failed: false)
+                        }
+                        retainedPrefix.append(old)
+                    }
+                    if !retainedPrefix.isEmpty {
+                        restored = retainedPrefix + restored
+                    }
+                }
+                next.messages = restored
+            }
             next.externalInProgress = convInProgress && !next.isRunning
+            if next.statusBanner == reconnectingBackgroundStatusText && !next.isRunning {
+                next.statusBanner = nil
+            }
             next.errorBanner = nil
 
         case AgentMessage.typeEvent:
@@ -1062,6 +1273,9 @@ public enum AgentStreamReducer {
                     ev,
                     runId: message.runId,
                     taskId: message.taskId,
+                    agentId: message.agentId,
+                    messageConvId: message.conversationId,
+                    messageSeq: message.seq ?? 0,
                     worktreePath: message.worktreePath,
                     branch: message.branch,
                     replay: message.replay ?? false,
@@ -1077,6 +1291,7 @@ public enum AgentStreamReducer {
             next.errorBanner = nil
             if let cid = message.conversationId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
                 next.conversationId = cid
+                next.unreadDoneConversationIds.remove(cid)
             }
 
         case AgentMessage.typePtyExit:
@@ -1108,10 +1323,60 @@ public enum AgentStreamReducer {
              AgentMessage.typeSessionMetaResult:
             AgentCockpitReducer.reduce(message: message, state: &next)
 
+        case AgentMessage.typeCrewSnapshot,
+             AgentMessage.typeCrewListResult:
+            AgentCrewReducer.reduce(message: message, state: &next)
+
         case AgentMessage.typeError:
             let rawRunId = message.runId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawTaskId = message.taskId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let msgReqId = message.requestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let errCodeLower = message.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let matchedSubReq = !msgReqId.isEmpty && msgReqId == next.pendingTaskSubscribeRequestId
+            if matchedSubReq {
+                next.pendingTaskSubscribeRequestId = nil
+            }
+            if errCodeLower == "task_not_found" {
+                let resolvedTaskErr = AgentErrorText.localized(code: message.errorCode, fallback: message.error)
+                let activeTaskNonEmpty = !(next.activeTaskId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                let matchesReattachOrActive = next.awaitingReattachReplay ||
+                    matchedSubReq ||
+                    (!rawTaskId.isEmpty && (rawTaskId == next.activeTaskId || rawTaskId == next.activeRunId)) ||
+                    (!rawRunId.isEmpty && (rawRunId == next.activeTaskId || rawRunId == next.activeRunId)) ||
+                    (rawRunId.isEmpty && rawTaskId.isEmpty && activeTaskNonEmpty)
+                if matchesReattachOrActive {
+                    AgentBackgroundReattach.recoverFromTaskNotFound(
+                        runId: rawRunId,
+                        taskId: rawTaskId,
+                        resolvedError: resolvedTaskErr,
+                        in: &next
+                    )
+                    return next
+                }
+                if !rawRunId.isEmpty || !rawTaskId.isEmpty {
+                    AgentBackgroundReattach.removeDetachedRun(runId: rawRunId, taskId: rawTaskId, in: &next)
+                    next.tasks.removeAll { t in
+                        (!rawTaskId.isEmpty && (t.taskId == rawTaskId || t.runId == rawTaskId)) ||
+                            (!rawRunId.isEmpty && (t.runId == rawRunId || t.taskId == rawRunId))
+                    }
+                    if !rawRunId.isEmpty && next.discardedRunIds.contains(rawRunId) {
+                        return next
+                    }
+                }
+            }
             if !rawRunId.isEmpty && next.discardedRunIds.contains(rawRunId) {
+                let hasBgEntry = AgentBackgroundReattach.findDetachedRun(in: next, runId: rawRunId, taskId: rawTaskId) != nil ||
+                    next.tasks.contains(where: { $0.runId == rawRunId || $0.taskId == rawRunId })
+                if hasBgEntry {
+                    let resolvedBg = AgentErrorText.localized(code: message.errorCode, fallback: message.error)
+                    AgentBackgroundReattach.markTaskFinished(
+                        runId: rawRunId,
+                        taskId: rawTaskId,
+                        terminalStatus: AgentCockpitPolicy.taskStatusError,
+                        errorText: resolvedBg,
+                        in: &next
+                    )
+                }
                 return next
             }
             if rawRunId.isEmpty && !msgReqId.isEmpty && next.staleListDirsRequestIds.contains(msgReqId) {
@@ -1208,7 +1473,16 @@ public enum AgentStreamReducer {
                 }
                 if next.activeRunId == rawRunId {
                     next.activeRunId = nil
+                    next.pendingApproval = nil
+                    next.pendingQuestion = nil
                 }
+                AgentBackgroundReattach.markTaskFinished(
+                    runId: rawRunId,
+                    taskId: rawTaskId.isEmpty ? next.activeTaskId : rawTaskId,
+                    terminalStatus: AgentCockpitPolicy.taskStatusError,
+                    errorText: resolved,
+                    in: &next
+                )
             } else {
                 next.manageBusy = false
                 next.isLoadingGitStatus = false
@@ -1325,6 +1599,7 @@ public enum AgentStreamReducer {
         next.activeRunId = runId
         next.activeTaskId = runId
         next.lastSeq = 0
+        next.awaitingReattachReplay = false
         if !next.useWorktree {
             next.activeWorktreePath = ""
             next.activeWorktreeBranch = ""
@@ -1344,34 +1619,40 @@ public enum AgentStreamReducer {
         return next
     }
 
+    public static func pauseForTransportDisconnect(state: AgentSessionState) -> AgentSessionState {
+        var next = state
+        applyNonDestructiveReconnectStatus(&next)
+        if !next.ptyExited {
+            next.ptyReady = false
+        }
+        next.awaitingFreshCatalog = true
+        next.isLoadingDirs = false
+        next.pendingListDirsRequestId = nil
+        next.isRefreshingCatalog = false
+        next.addingRootPath = nil
+        next.pendingAddRootRequestId = nil
+        return next
+    }
+
     public static func prepareForReconnect(state: AgentSessionState) -> AgentSessionState {
         var next = state
-        let hasReconnectableTask = (next.activeTaskId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-        if hasReconnectableTask {
-            if let active = next.activeRunId, !active.isEmpty,
-               let idx = next.messages.lastIndex(where: { $0.role == .assistant && $0.runId == active }) {
-                next.messages[idx].isStreaming = false
-                next.messages[idx].activePhase = ""
-                next.messages[idx].statusText = ""
-            }
-            next.activeRunId = nil
-        } else {
-            discardActiveRunInPlace(&next, messageError: nil)
-        }
+        applyNonDestructiveReconnectStatus(&next)
         settleExternalLiveHistoryInPlace(&next)
         clearPtyStateInPlace(&next)
         next.ptyGeneration &+= 1
+        next.awaitingFreshCatalog = true
         next.dirsByPath = [:]
         next.isLoadingDirs = false
         next.pendingListDirsRequestId = nil
         next.pendingHistoryLoadRequestId = nil
+        next.pendingTaskSubscribeRequestId = nil
         next.staleListDirsRequestIds.removeAll()
         next.isRefreshingCatalog = false
         next.addingRootPath = nil
         next.pendingAddRootRequestId = nil
         next.pendingAttachments = []
-        next.queuedPrompts = []
         next.pendingSteerPrompt = ""
+        next.pendingSteerRequested = false
         next.manageBusy = false
         next.isLoadingGitStatus = false
         next.gitActionBusy = false
@@ -1380,6 +1661,71 @@ public enum AgentStreamReducer {
         next.worktreeActionBusy = false
         next.isLoadingWorkspaceContext = false
         next.errorBanner = nil
+        return next
+    }
+
+    private static func applyNonDestructiveReconnectStatus(_ state: inout AgentSessionState) {
+        let activeRun = state.activeRunId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let activeTask = state.activeTaskId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasActiveForeground = !activeRun.isEmpty || !activeTask.isEmpty
+        if hasActiveForeground {
+            let resolvedRun = !activeRun.isEmpty ? activeRun : activeTask
+            let resolvedTask = !activeTask.isEmpty ? activeTask : activeRun
+            state.activeRunId = resolvedRun
+            state.activeTaskId = resolvedTask
+            AgentBackgroundReattach.unignoreRunIds([resolvedRun, resolvedTask], in: &state)
+            if let idx = state.messages.lastIndex(where: { $0.role == .assistant && ($0.runId == resolvedRun || $0.id == resolvedRun) }) {
+                state.messages[idx].isStreaming = true
+                state.messages[idx].isCancelled = false
+                state.messages[idx].statusText = reconnectingBackgroundStatusText
+            }
+            state.statusBanner = reconnectingBackgroundStatusText
+        } else if !state.detachedRuns.isEmpty ||
+            state.tasks.contains(where: { AgentBackgroundReattach.isActiveTaskStatus($0.status) }) {
+            state.statusBanner = reconnectingBackgroundStatusText
+        }
+    }
+
+    public static func adoptActiveCatalogTask(_ task: AgentTaskSummary, in state: AgentSessionState) -> AgentSessionState {
+        var next = state
+        let targetRun = task.runId.isEmpty ? task.taskId : task.runId
+        guard !targetRun.isEmpty else { return next }
+        AgentBackgroundReattach.unignoreRunIds([targetRun, task.taskId], in: &next)
+        if !task.agentId.isEmpty {
+            next.selectedAgentId = task.agentId
+        }
+        if !task.cwd.isEmpty {
+            next.selectedCwd = task.cwd
+            next.browsingDir = task.cwd
+        }
+        let cleanConv = task.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanConv.isEmpty {
+            next.conversationId = cleanConv
+            next.unreadDoneConversationIds.remove(cleanConv)
+        }
+        let detached = AgentBackgroundReattach.findDetachedRun(in: next, runId: targetRun, taskId: task.taskId)
+        let aname = resolvedAgentDisplayName(in: next, agentId: next.selectedAgentId)
+        let priorHist = next.messages.filter { $0.id.hasPrefix("hist-") }
+        let existingActive = next.messages.filter { $0.runId == targetRun }
+        next.messages = AgentBackgroundReattach.hydrateActiveTaskTurn(
+            priorMessages: priorHist,
+            existingActiveTurn: existingActive,
+            targetRun: targetRun,
+            agentId: next.selectedAgentId,
+            agentName: aname,
+            taskTitle: task.title,
+            taskCreatedAtSec: task.createdAt,
+            pendingApproval: task.pendingApproval,
+            pendingQuestion: task.pendingQuestion,
+            detached: detached
+        )
+        next.activeRunId = targetRun
+        next.activeTaskId = task.taskId
+        next.lastSeq = 0
+        next.awaitingReattachReplay = true
+        next.pendingApproval = task.pendingApproval
+        next.pendingQuestion = task.pendingQuestion
+        next.externalInProgress = false
         return next
     }
 
@@ -1402,6 +1748,19 @@ public enum AgentStreamReducer {
         return next
     }
 
+    public static func detachActiveRunForTaskSwitch(state: AgentSessionState, targetTaskId: String, sinceSeq: Int64 = 0) -> AgentSessionState {
+        var next = state
+        AgentBackgroundReattach.detachActiveRunInPlace(&next)
+        let targetRun = next.tasks.first(where: { $0.taskId == targetTaskId })?.runId ?? ""
+        AgentBackgroundReattach.unignoreRunIds([targetTaskId, targetRun], in: &next)
+        next.activeTaskId = targetTaskId
+        next.lastSeq = sinceSeq
+        next.awaitingReattachReplay = (sinceSeq <= 0)
+        next.messages = []
+        next.errorBanner = nil
+        return next
+    }
+
     public static func selectAgent(state: AgentSessionState, agentId: String) -> AgentSessionState {
         var next = state
         let trimmed = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1411,6 +1770,12 @@ public enum AgentStreamReducer {
         }
         let previousMode = next.interactionMode
         let changed = (next.selectedAgentId != trimmed)
+        if changed {
+            AgentBackgroundReattach.detachActiveRunInPlace(&next)
+            for msg in next.messages where !msg.runId.isEmpty {
+                recordDiscardedRunId(msg.runId, in: &next)
+            }
+        }
         next.selectedAgentId = trimmed
         if let agent = next.agents.first(where: { $0.id == trimmed }) {
             if changed || next.selectedMode.isEmpty || (!agent.modes.isEmpty && !agent.modes.contains(next.selectedMode)) {
@@ -1422,16 +1787,25 @@ public enum AgentStreamReducer {
             clearPtyStateInPlace(&next)
         }
         if changed {
-            discardActiveRunInPlace(&next, messageError: nil)
             next.conversationId = ""
+            next.messages = []
             next.activeTaskId = nil
             next.lastSeq = 0
             next.externalInProgress = false
             next.activeWorktreePath = ""
             next.activeWorktreeBranch = ""
             next.pendingHistoryLoadRequestId = nil
+            next.pendingTaskSubscribeRequestId = nil
             next.queuedPrompts = []
             next.pendingSteerPrompt = ""
+            next.activeCrew = AgentCrewReducer.pickCrewForWorkspace(history: next.crewHistory, cwd: next.selectedCwd)
+            next.pendingApproval = nil
+            next.pendingQuestion = nil
+            next.steerTargetDispatchId = nil
+            next.armedCrewAction = ""
+            next.armedCrewActionAtMs = 0
+            next.diffCwdOverride = ""
+            next.statusBanner = nil
             next.errorBanner = nil
         }
         return next
@@ -1442,19 +1816,32 @@ public enum AgentStreamReducer {
         let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return next }
         if !AgentPathHelper.pathsEqual(next.selectedCwd, trimmed) {
-            discardActiveRunInPlace(&next, messageError: nil)
+            AgentBackgroundReattach.detachActiveRunInPlace(&next)
+            for msg in next.messages where !msg.runId.isEmpty {
+                recordDiscardedRunId(msg.runId, in: &next)
+            }
             next.selectedCwd = trimmed
             next.browsingDir = trimmed
             next.conversationId = ""
+            next.messages = []
             next.activeTaskId = nil
             next.lastSeq = 0
             next.externalInProgress = false
             next.activeWorktreePath = ""
             next.activeWorktreeBranch = ""
             next.pendingHistoryLoadRequestId = nil
+            next.pendingTaskSubscribeRequestId = nil
             next.pendingAttachments = []
             next.queuedPrompts = []
             next.pendingSteerPrompt = ""
+            next.activeCrew = AgentCrewReducer.pickCrewForWorkspace(history: next.crewHistory, cwd: trimmed)
+            next.pendingApproval = nil
+            next.pendingQuestion = nil
+            next.steerTargetDispatchId = nil
+            next.armedCrewAction = ""
+            next.armedCrewActionAtMs = 0
+            next.diffCwdOverride = ""
+            next.statusBanner = nil
             next.errorBanner = nil
         }
         return next
@@ -1526,7 +1913,7 @@ public enum AgentStreamReducer {
             }
         }
         let previousMode = next.interactionMode
-        discardActiveRunInPlace(&next, messageError: nil)
+        AgentBackgroundReattach.detachActiveRunInPlace(&next)
         for msg in next.messages where !msg.runId.isEmpty {
             recordDiscardedRunId(msg.runId, in: &next)
         }
@@ -1549,40 +1936,94 @@ public enum AgentStreamReducer {
             next.browsingDir = item.cwd
         }
         next.conversationId = item.conversationId
+        next.unreadDoneConversationIds.remove(item.conversationId.trimmingCharacters(in: .whitespacesAndNewlines))
         next.pendingHistoryLoadRequestId = nil
-        next.messages = []
+        next.pendingTaskSubscribeRequestId = nil
         next.pendingAttachments = []
         next.queuedPrompts = []
         next.pendingSteerPrompt = ""
-        next.activeRunId = nil
-        next.activeTaskId = nil
+        next.pendingSteerRequested = false
+        if let activeTask = AgentBackgroundReattach.findActiveTaskForConversation(
+            tasks: next.tasks,
+            agentId: next.selectedAgentId,
+            conversationId: item.conversationId
+        ) {
+            let targetRun = activeTask.runId.isEmpty ? activeTask.taskId : activeTask.runId
+            AgentBackgroundReattach.unignoreRunIds([targetRun, activeTask.taskId], in: &next)
+            let detached = AgentBackgroundReattach.findDetachedRun(in: next, runId: targetRun, taskId: activeTask.taskId)
+            let aname = resolvedAgentDisplayName(in: next, agentId: next.selectedAgentId)
+            next.messages = AgentBackgroundReattach.hydrateActiveTaskTurn(
+                priorMessages: [],
+                existingActiveTurn: [],
+                targetRun: targetRun,
+                agentId: next.selectedAgentId,
+                agentName: aname,
+                taskTitle: activeTask.title,
+                taskCreatedAtSec: activeTask.createdAt,
+                pendingApproval: activeTask.pendingApproval,
+                pendingQuestion: activeTask.pendingQuestion,
+                detached: detached
+            )
+            next.activeRunId = targetRun
+            next.activeTaskId = activeTask.taskId
+            next.awaitingReattachReplay = true
+            next.pendingApproval = activeTask.pendingApproval
+            next.pendingQuestion = activeTask.pendingQuestion
+        } else {
+            next.messages = []
+            next.activeRunId = nil
+            next.activeTaskId = nil
+            next.awaitingReattachReplay = false
+            next.pendingApproval = nil
+            next.pendingQuestion = nil
+        }
         next.lastSeq = 0
         next.externalInProgress = false
         next.activeWorktreePath = ""
         next.activeWorktreeBranch = ""
+        next.activeCrew = AgentCrewReducer.pickCrewForWorkspace(
+            history: next.crewHistory,
+            cwd: next.selectedCwd,
+            conversationId: item.conversationId
+        )
+        next.steerTargetDispatchId = nil
+        next.armedCrewAction = ""
+        next.armedCrewActionAtMs = 0
+        next.diffCwdOverride = ""
         next.errorBanner = nil
-        next.statusBanner = item.title.isEmpty ? nil : item.title
+        let cleanItemTitle = AgentTitleSanitizer.sanitize(item.title, conversationId: item.conversationId)
+        next.statusBanner = cleanItemTitle.isEmpty ? nil : cleanItemTitle
         return next
     }
 
     public static func startNewConversation(state: AgentSessionState) -> AgentSessionState {
         var next = state
-        discardActiveRunInPlace(&next, messageError: nil)
+        AgentBackgroundReattach.detachActiveRunInPlace(&next)
         for msg in next.messages where !msg.runId.isEmpty {
             recordDiscardedRunId(msg.runId, in: &next)
         }
         next.conversationId = ""
         next.pendingHistoryLoadRequestId = nil
+        next.pendingTaskSubscribeRequestId = nil
         next.messages = []
         next.pendingAttachments = []
         next.queuedPrompts = []
         next.pendingSteerPrompt = ""
+        next.pendingSteerRequested = false
         next.activeRunId = nil
         next.activeTaskId = nil
         next.lastSeq = 0
+        next.awaitingReattachReplay = false
+        next.pendingApproval = nil
+        next.pendingQuestion = nil
         next.externalInProgress = false
         next.activeWorktreePath = ""
         next.activeWorktreeBranch = ""
+        next.activeCrew = nil
+        next.steerTargetDispatchId = nil
+        next.armedCrewAction = ""
+        next.armedCrewActionAtMs = 0
+        next.diffCwdOverride = ""
         next.errorBanner = nil
         next.statusBanner = nil
         return next
@@ -1616,6 +2057,10 @@ public enum AgentStreamReducer {
         if previous == .pty && state.interactionMode == .chat {
             clearPtyStateInPlace(&state)
         }
+    }
+
+    internal static func recordDiscardedRunIdInternal(_ runId: String, in state: inout AgentSessionState) {
+        recordDiscardedRunId(runId, in: &state)
     }
 
     private static func recordDiscardedRunId(_ runId: String, in state: inout AgentSessionState) {
@@ -1654,6 +2099,7 @@ public enum AgentStreamReducer {
     private static func discardActiveRunInPlace(_ state: inout AgentSessionState, messageError: String?) {
         guard let active = state.activeRunId, !active.isEmpty else { return }
         recordDiscardedRunId(active, in: &state)
+        AgentBackgroundReattach.removeDetachedRun(runId: active, taskId: state.activeTaskId, in: &state)
         if let idx = state.messages.lastIndex(where: { $0.role == .assistant && $0.runId == active }) {
             state.messages[idx].isStreaming = false
             state.messages[idx].activePhase = ""
@@ -1666,6 +2112,9 @@ public enum AgentStreamReducer {
             finishRunningTools(in: &state.messages[idx], failed: true)
         }
         state.activeRunId = nil
+        state.awaitingReattachReplay = false
+        state.pendingApproval = nil
+        state.pendingQuestion = nil
     }
 
     internal static func settleExternalLiveHistoryInPlace(_ state: inout AgentSessionState) {
@@ -1693,6 +2142,10 @@ public enum AgentStreamReducer {
             message.approvals.append(req)
         }
         message.approval = message.approvals.last(where: { $0.decision.isEmpty }) ?? message.approvals.last
+        let cleanId = req.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanId.isEmpty && !message.blocks.contains(where: { $0.kind == AgentMessageBlock.kindApproval && $0.approvalId == cleanId }) {
+            message.blocks.append(AgentMessageBlock(kind: AgentMessageBlock.kindApproval, approvalId: cleanId))
+        }
     }
 
     internal static func upsertQuestion(_ req: AgentQuestionRequest, in message: inout AgentChatMessage) {
@@ -1702,6 +2155,10 @@ public enum AgentStreamReducer {
             message.questions.append(req)
         }
         message.question = message.questions.last(where: { $0.status.isEmpty }) ?? message.questions.last
+        let cleanId = req.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanId.isEmpty && !message.blocks.contains(where: { $0.kind == AgentMessageBlock.kindQuestion && $0.questionId == cleanId }) {
+            message.blocks.append(AgentMessageBlock(kind: AgentMessageBlock.kindQuestion, questionId: cleanId))
+        }
     }
 
     private static func parseHistMessageIndex(_ id: String) -> Int? {
@@ -1734,6 +2191,7 @@ public enum AgentStreamReducer {
             catalog.allowedRoots.contains(where: { AgentPathHelper.pathsEqual($0, pendingRoot) })
         let wasLoaded = state.catalogLoaded
         state.catalogLoaded = true
+        state.awaitingFreshCatalog = false
         state.agents = catalog.agents
         state.allowedRoots = catalog.allowedRoots
         state.discoveredWorkspaces = catalog.discoveredWorkspaces
@@ -1747,7 +2205,41 @@ public enum AgentStreamReducer {
         }
         state.supportsSnapshot = catalog.supportsSnapshot
         state.supportsTasks = catalog.supportsTasks
-        if !catalog.activeTasks.isEmpty {
+        if catalog.supportsTasks {
+            let activeIds = Set(catalog.activeTasks.map(\.taskId))
+            let curCid = state.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+            var retainedTerminal: [AgentTaskSummary] = []
+            for var old in state.tasks where !activeIds.contains(old.taskId) {
+                if AgentBackgroundReattach.isActiveTaskStatus(old.status) {
+                    old.status = AgentCockpitPolicy.taskStatusDone
+                    let oldCid = old.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if wasLoaded && !oldCid.isEmpty && oldCid != curCid &&
+                        old.crewRole.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "worker" {
+                        state.unreadDoneConversationIds.insert(oldCid)
+                    }
+                }
+                retainedTerminal.append(old)
+            }
+            state.tasks = catalog.activeTasks + retainedTerminal
+            if wasLoaded {
+                let activeRunIds = Set(catalog.activeTasks.flatMap { [$0.taskId, $0.runId] }.filter { !$0.isEmpty })
+                let fgRun = state.activeRunId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let fgTask = state.activeTaskId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                for (key, detached) in state.detachedRuns {
+                    if !activeRunIds.contains(detached.taskId) &&
+                        !activeRunIds.contains(detached.runId) &&
+                        detached.runId != fgRun &&
+                        detached.taskId != fgTask {
+                        let dCid = detached.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !dCid.isEmpty && dCid != curCid {
+                            state.unreadDoneConversationIds.insert(dCid)
+                        }
+                        state.detachedRuns.removeValue(forKey: key)
+                        state.detachedRunOrder.removeAll { $0 == key }
+                    }
+                }
+            }
+        } else if !catalog.activeTasks.isEmpty {
             state.tasks = catalog.activeTasks
         }
         state.dirsByPath = [:]
@@ -1832,10 +2324,12 @@ public enum AgentStreamReducer {
         if agentChanged || cwdChanged || catalog.allowedRoots.isEmpty {
             state.queuedPrompts = []
             state.pendingSteerPrompt = ""
+            state.pendingSteerRequested = false
         }
         if cwdChanged || catalog.allowedRoots.isEmpty {
             state.pendingAttachments = []
         }
+        AgentCrewReducer.applyCatalog(catalog, to: &state)
     }
 
     private static func applyUploadAck(_ message: AgentMessage, to state: inout AgentSessionState) {
@@ -1861,39 +2355,199 @@ public enum AgentStreamReducer {
         _ ev: AgentStreamEvent,
         runId rawRunId: String?,
         taskId rawTaskId: String? = nil,
+        agentId rawAgentId: String? = nil,
+        messageConvId: String? = nil,
+        messageSeq: Int64 = 0,
         worktreePath rawWorktreePath: String? = nil,
         branch rawBranch: String? = nil,
         replay: Bool = false,
         to state: inout AgentSessionState
     ) {
-        if ev.seq > 0 {
-            if replay && ev.seq <= state.lastSeq {
-                return
+        let trimmedRawRunId = rawRunId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedRawTaskId = rawTaskId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let kind = ev.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let crewCoordTaskId = state.activeCrew?.coordinatorTaskId.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let matchesCrewCoordinator = !crewCoordTaskId.isEmpty &&
+            (trimmedRawRunId == crewCoordTaskId || trimmedRawTaskId == crewCoordTaskId)
+
+        func handleDetachedBackgroundEventIfNeeded() {
+            guard !replay else { return }
+            let detached = AgentBackgroundReattach.findDetachedRun(in: state, runId: trimmedRawRunId, taskId: trimmedRawTaskId)
+            let matchedTask = state.tasks.first { t in
+                (!trimmedRawTaskId.isEmpty && (t.taskId == trimmedRawTaskId || t.runId == trimmedRawTaskId)) ||
+                    (!trimmedRawRunId.isEmpty && (t.runId == trimmedRawRunId || t.taskId == trimmedRawRunId))
             }
-            if ev.seq > state.lastSeq {
-                state.lastSeq = ev.seq
+            let bgConv = !ev.conversationId.isEmpty
+                ? ev.conversationId
+                : (messageConvId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+            if (detached != nil || matchedTask != nil) &&
+                (kind == AgentStreamEvent.kindSessionInit || kind == AgentStreamEvent.kindTurnDone) &&
+                !bgConv.isEmpty {
+                let effCwd = (detached?.cwd.isEmpty == false) ? detached!.cwd : (matchedTask?.cwd ?? "")
+                let effTitle = (detached?.prompt.isEmpty == false) ? detached!.prompt : (matchedTask?.title ?? "")
+                AgentBackgroundReattach.onBackgroundConversationDiscovered(
+                    runId: trimmedRawRunId,
+                    taskId: trimmedRawTaskId,
+                    agentId: rawAgentId ?? detached?.agentId ?? matchedTask?.agentId,
+                    cwd: effCwd,
+                    conversationId: bgConv,
+                    titleHint: effTitle,
+                    in: &state
+                )
+            }
+            if kind == AgentStreamEvent.kindApprovalRequest, let ap = ev.approval {
+                AgentBackgroundReattach.updateBackgroundTaskPromptState(
+                    runId: trimmedRawRunId,
+                    taskId: trimmedRawTaskId,
+                    agentId: rawAgentId,
+                    conversationId: bgConv,
+                    approval: ap,
+                    question: nil,
+                    resolvedApprovalId: nil,
+                    resolvedQuestionId: nil,
+                    in: &state
+                )
+            } else if kind == AgentStreamEvent.kindQuestionRequest, let q = ev.question {
+                AgentBackgroundReattach.updateBackgroundTaskPromptState(
+                    runId: trimmedRawRunId,
+                    taskId: trimmedRawTaskId,
+                    agentId: rawAgentId,
+                    conversationId: bgConv,
+                    approval: nil,
+                    question: q,
+                    resolvedApprovalId: nil,
+                    resolvedQuestionId: nil,
+                    in: &state
+                )
+            } else if kind == AgentStreamEvent.kindApprovalResolved, let ap = ev.approval {
+                AgentBackgroundReattach.updateBackgroundTaskPromptState(
+                    runId: trimmedRawRunId,
+                    taskId: trimmedRawTaskId,
+                    agentId: rawAgentId,
+                    conversationId: bgConv,
+                    approval: nil,
+                    question: nil,
+                    resolvedApprovalId: ap.id,
+                    resolvedQuestionId: nil,
+                    in: &state
+                )
+            } else if kind == AgentStreamEvent.kindQuestionResolved, let q = ev.question {
+                AgentBackgroundReattach.updateBackgroundTaskPromptState(
+                    runId: trimmedRawRunId,
+                    taskId: trimmedRawTaskId,
+                    agentId: rawAgentId,
+                    conversationId: bgConv,
+                    approval: nil,
+                    question: nil,
+                    resolvedApprovalId: nil,
+                    resolvedQuestionId: q.id,
+                    in: &state
+                )
+            } else if kind == AgentStreamEvent.kindTurnDone {
+                let cancelled = ev.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "cancelled"
+                let terminalStatus: String
+                if cancelled {
+                    terminalStatus = AgentCockpitPolicy.taskStatusCancelled
+                } else if ev.exitCode != 0 || !ev.error.isEmpty {
+                    terminalStatus = AgentCockpitPolicy.taskStatusError
+                } else {
+                    terminalStatus = AgentCockpitPolicy.taskStatusDone
+                }
+                AgentBackgroundReattach.markTaskFinished(
+                    runId: trimmedRawRunId,
+                    taskId: trimmedRawTaskId,
+                    terminalStatus: terminalStatus,
+                    errorText: ev.error,
+                    conversationId: bgConv,
+                    in: &state
+                )
+            } else if kind == AgentStreamEvent.kindError {
+                let errText = !ev.error.isEmpty ? ev.error : ev.text
+                AgentBackgroundReattach.markTaskFinished(
+                    runId: trimmedRawRunId,
+                    taskId: trimmedRawTaskId,
+                    terminalStatus: AgentCockpitPolicy.taskStatusError,
+                    errorText: errText,
+                    conversationId: bgConv,
+                    in: &state
+                )
             }
         }
-        let trimmedRawRunId = rawRunId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
         if !replay && !trimmedRawRunId.isEmpty && state.discardedRunIds.contains(trimmedRawRunId) {
+            handleDetachedBackgroundEventIfNeeded()
+            return
+        }
+        if !replay && trimmedRawRunId.isEmpty && !trimmedRawTaskId.isEmpty && state.discardedRunIds.contains(trimmedRawTaskId) {
+            handleDetachedBackgroundEventIfNeeded()
             return
         }
         let resolvedRunId: String
         if !trimmedRawRunId.isEmpty {
             resolvedRunId = trimmedRawRunId
+        } else if !trimmedRawTaskId.isEmpty && (state.activeTaskId != trimmedRawTaskId || state.activeRunId == nil) {
+            resolvedRunId = trimmedRawTaskId
         } else if let active = state.activeRunId, !active.isEmpty {
             resolvedRunId = active
-        } else if let taskId = rawTaskId?.trimmingCharacters(in: .whitespacesAndNewlines), !taskId.isEmpty {
-            resolvedRunId = taskId
+        } else if !trimmedRawTaskId.isEmpty {
+            resolvedRunId = trimmedRawTaskId
         } else {
             return
         }
         if !replay && state.discardedRunIds.contains(resolvedRunId) {
+            handleDetachedBackgroundEventIfNeeded()
             return
         }
         if let arenaIdx = state.arenaEntries.firstIndex(where: { $0.runId == resolvedRunId || $0.taskId == resolvedRunId }) {
-            let arenaKind = ev.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if arenaKind == AgentStreamEvent.kindTurnDone {
+            if kind == AgentStreamEvent.kindApprovalRequest, let ap = ev.approval {
+                AgentBackgroundReattach.updateBackgroundTaskPromptState(
+                    runId: trimmedRawRunId,
+                    taskId: trimmedRawTaskId,
+                    agentId: rawAgentId,
+                    conversationId: bgConv,
+                    approval: ap,
+                    question: nil,
+                    resolvedApprovalId: nil,
+                    resolvedQuestionId: nil,
+                    in: &state
+                )
+            } else if kind == AgentStreamEvent.kindQuestionRequest, let q = ev.question {
+                AgentBackgroundReattach.updateBackgroundTaskPromptState(
+                    runId: trimmedRawRunId,
+                    taskId: trimmedRawTaskId,
+                    agentId: rawAgentId,
+                    conversationId: bgConv,
+                    approval: nil,
+                    question: q,
+                    resolvedApprovalId: nil,
+                    resolvedQuestionId: nil,
+                    in: &state
+                )
+            } else if kind == AgentStreamEvent.kindApprovalResolved, let ap = ev.approval {
+                AgentBackgroundReattach.updateBackgroundTaskPromptState(
+                    runId: trimmedRawRunId,
+                    taskId: trimmedRawTaskId,
+                    agentId: rawAgentId,
+                    conversationId: bgConv,
+                    approval: nil,
+                    question: nil,
+                    resolvedApprovalId: ap.id,
+                    resolvedQuestionId: nil,
+                    in: &state
+                )
+            } else if kind == AgentStreamEvent.kindQuestionResolved, let q = ev.question {
+                AgentBackgroundReattach.updateBackgroundTaskPromptState(
+                    runId: trimmedRawRunId,
+                    taskId: trimmedRawTaskId,
+                    agentId: rawAgentId,
+                    conversationId: bgConv,
+                    approval: nil,
+                    question: nil,
+                    resolvedApprovalId: nil,
+                    resolvedQuestionId: q.id,
+                    in: &state
+                )
+            } else if kind == AgentStreamEvent.kindTurnDone {
                 let cancelled = ev.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "cancelled"
                 if cancelled {
                     state.arenaEntries[arenaIdx].status = "cancelled"
@@ -1903,7 +2557,7 @@ public enum AgentStreamReducer {
                 } else {
                     state.arenaEntries[arenaIdx].status = "done"
                 }
-            } else if arenaKind == AgentStreamEvent.kindError {
+            } else if kind == AgentStreamEvent.kindError {
                 state.arenaEntries[arenaIdx].status = "error"
                 state.arenaEntries[arenaIdx].error = !ev.error.isEmpty ? ev.error : ev.text
             }
@@ -1912,8 +2566,31 @@ public enum AgentStreamReducer {
         if resolvedRunId.hasPrefix("arena-") && resolvedRunId != state.activeRunId {
             return
         }
-        if !replay, let active = state.activeRunId, !active.isEmpty, resolvedRunId != active {
+        if !replay, let active = state.activeRunId, !active.isEmpty, resolvedRunId != active, !matchesCrewCoordinator {
+            handleDetachedBackgroundEventIfNeeded()
             return
+        }
+        let effectiveRunId = (matchesCrewCoordinator && state.activeRunId != nil) ? state.activeRunId! : resolvedRunId
+        let matchesReplayTarget = replay && (
+            (!trimmedRawTaskId.isEmpty && state.activeTaskId == trimmedRawTaskId) ||
+                (state.activeRunId != nil && state.activeRunId == effectiveRunId)
+        )
+        if replay && !matchesReplayTarget && !matchesCrewCoordinator {
+            return
+        }
+        let eventSeq = max(ev.seq, messageSeq)
+        let allowTrack = matchesReplayTarget || (state.activeRunId == effectiveRunId) || matchesCrewCoordinator || (!trimmedRawTaskId.isEmpty && state.activeTaskId == trimmedRawTaskId && state.activeRunId != nil)
+        if !allowTrack {
+            handleDetachedBackgroundEventIfNeeded()
+            return
+        }
+        if eventSeq > 0 {
+            if replay && eventSeq <= state.lastSeq {
+                return
+            }
+            if eventSeq > state.lastSeq {
+                state.lastSeq = eventSeq
+            }
         }
         if let wt = rawWorktreePath?.trimmingCharacters(in: .whitespacesAndNewlines), !wt.isEmpty {
             state.activeWorktreePath = wt
@@ -1923,22 +2600,18 @@ public enum AgentStreamReducer {
         }
 
         let msgIndex: Int
-        if let existing = state.messages.lastIndex(where: { $0.role == .assistant && $0.runId == resolvedRunId }) {
+        if let existing = state.messages.lastIndex(where: { $0.role == .assistant && $0.runId == effectiveRunId }) {
             if !replay && state.activeRunId == nil && !state.messages[existing].isStreaming {
                 return
             }
             msgIndex = existing
         } else {
-            let allowCreate = replay || (state.activeRunId == resolvedRunId) || (rawTaskId != nil && state.activeTaskId == rawTaskId)
-            guard allowCreate else {
-                return
-            }
             let aid = state.selectedAgentId
             let aname = resolvedAgentDisplayName(in: state, agentId: aid)
             state.messages.append(
                 AgentChatMessage(
-                    id: resolvedRunId,
-                    runId: resolvedRunId,
+                    id: effectiveRunId,
+                    runId: effectiveRunId,
                     role: .assistant,
                     isStreaming: true,
                     agentId: aid,
@@ -1950,19 +2623,25 @@ public enum AgentStreamReducer {
             msgIndex = state.messages.count - 1
         }
 
-        let kind = ev.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if state.statusBanner == reconnectingBackgroundStatusText {
+            state.statusBanner = nil
+        }
+
         switch kind {
         case AgentStreamEvent.kindSessionInit:
             state.messages[msgIndex].isStreaming = true
             state.messages[msgIndex].isCancelled = false
             if !ev.conversationId.isEmpty {
                 state.conversationId = ev.conversationId
+                state.unreadDoneConversationIds.remove(ev.conversationId)
             }
             if !ev.model.isEmpty {
                 state.messages[msgIndex].model = ev.model
             }
             if !ev.status.isEmpty {
                 state.messages[msgIndex].statusText = ev.status
+            } else if state.messages[msgIndex].statusText == reconnectingBackgroundStatusText {
+                state.messages[msgIndex].statusText = ""
             }
             if state.messages[msgIndex].startedAt == nil {
                 state.messages[msgIndex].startedAt = Date()
@@ -1971,14 +2650,37 @@ public enum AgentStreamReducer {
         case AgentStreamEvent.kindThinkingDelta:
             state.messages[msgIndex].isStreaming = true
             state.messages[msgIndex].isCancelled = false
+            if !ev.text.isEmpty &&
+                !state.messages[msgIndex].thinking.isEmpty &&
+                state.messages[msgIndex].blocks.last?.kind != AgentMessageBlock.kindThinking &&
+                !state.messages[msgIndex].thinking.hasSuffix("\n") &&
+                !ev.text.hasPrefix("\n") {
+                appendCappedHead(&state.messages[msgIndex].thinking, delta: "\n\n", maxBytes: maxThinkingBytes)
+            }
             appendCappedHead(&state.messages[msgIndex].thinking, delta: ev.text, maxBytes: maxThinkingBytes)
+            appendThinkingBlock(ev.text, to: &state.messages[msgIndex].blocks)
             state.messages[msgIndex].activePhase = "thinking"
             clearTransientStatus(&state.messages[msgIndex].statusText)
 
         case AgentStreamEvent.kindTextDelta:
             state.messages[msgIndex].isStreaming = true
             state.messages[msgIndex].isCancelled = false
+            if !ev.text.isEmpty &&
+                !state.messages[msgIndex].text.isEmpty &&
+                state.messages[msgIndex].blocks.last?.kind != AgentMessageBlock.kindText {
+                let curText = state.messages[msgIndex].text
+                if !curText.hasSuffix("\n\n") && !ev.text.hasPrefix("\n\n") {
+                    if curText.hasSuffix("\n") && ev.text.hasPrefix("\n") {
+                        // Combined already yields a double-newline paragraph break.
+                    } else if curText.hasSuffix("\n") || ev.text.hasPrefix("\n") {
+                        appendCappedHead(&state.messages[msgIndex].text, delta: "\n", maxBytes: maxMessageTextBytes)
+                    } else {
+                        appendCappedHead(&state.messages[msgIndex].text, delta: "\n\n", maxBytes: maxMessageTextBytes)
+                    }
+                }
+            }
             appendCappedHead(&state.messages[msgIndex].text, delta: ev.text, maxBytes: maxMessageTextBytes)
+            appendTextBlock(ev.text, to: &state.messages[msgIndex].blocks)
             state.messages[msgIndex].activePhase = "text"
             clearTransientStatus(&state.messages[msgIndex].statusText)
 
@@ -2008,6 +2710,7 @@ public enum AgentStreamReducer {
                     )
                 )
             }
+            appendToolBlockIfNeeded(toolId: tid, to: &state.messages[msgIndex].blocks)
             state.messages[msgIndex].activePhase = "tool"
             clearTransientStatus(&state.messages[msgIndex].statusText)
 
@@ -2038,8 +2741,10 @@ public enum AgentStreamReducer {
                         status: .running
                     )
                 )
+                appendToolBlockIfNeeded(toolId: tid, to: &state.messages[msgIndex].blocks)
             }
             state.messages[msgIndex].activePhase = "tool"
+            clearTransientStatus(&state.messages[msgIndex].statusText)
 
         case AgentStreamEvent.kindToolEnd:
             state.messages[msgIndex].isStreaming = true
@@ -2073,6 +2778,7 @@ public enum AgentStreamReducer {
                         status: finalStatus
                     )
                 )
+                appendToolBlockIfNeeded(toolId: tid, to: &state.messages[msgIndex].blocks)
             }
             state.messages[msgIndex].activePhase = state.messages[msgIndex].tools.contains(where: { $0.status == .running }) ? "tool" : ""
 
@@ -2155,23 +2861,52 @@ public enum AgentStreamReducer {
             if !ev.error.isEmpty {
                 state.messages[msgIndex].error = ev.error
             }
-            finishRunningTools(in: &state.messages[msgIndex], failed: cancelled || ev.exitCode != 0 || !ev.error.isEmpty)
-            recordDiscardedRunId(resolvedRunId, in: &state)
-            if state.activeRunId == resolvedRunId {
+            let failed = cancelled || ev.exitCode != 0 || !ev.error.isEmpty
+            finishRunningTools(in: &state.messages[msgIndex], failed: failed)
+            recordDiscardedRunId(effectiveRunId, in: &state)
+            if state.activeRunId == effectiveRunId {
                 state.activeRunId = nil
+                state.pendingApproval = nil
+                state.pendingQuestion = nil
             }
+            let terminalStatus: String
+            if cancelled {
+                terminalStatus = AgentCockpitPolicy.taskStatusCancelled
+            } else if failed {
+                terminalStatus = AgentCockpitPolicy.taskStatusError
+            } else {
+                terminalStatus = AgentCockpitPolicy.taskStatusDone
+            }
+            AgentBackgroundReattach.markTaskFinished(
+                runId: effectiveRunId,
+                taskId: trimmedRawTaskId.isEmpty ? state.activeTaskId : trimmedRawTaskId,
+                terminalStatus: terminalStatus,
+                errorText: ev.error,
+                conversationId: state.conversationId,
+                in: &state
+            )
 
         case AgentStreamEvent.kindError:
             let errText = !ev.error.isEmpty ? ev.error : (!ev.text.isEmpty ? ev.text : CoreL10n.t("远程 AI Agent 执行失败"))
-            recordDiscardedRunId(resolvedRunId, in: &state)
+            recordDiscardedRunId(effectiveRunId, in: &state)
             state.messages[msgIndex].isStreaming = false
             state.messages[msgIndex].activePhase = ""
             state.messages[msgIndex].statusText = ""
             state.messages[msgIndex].error = errText
             finishRunningTools(in: &state.messages[msgIndex], failed: true)
-            if state.activeRunId == resolvedRunId {
+            if state.activeRunId == effectiveRunId {
                 state.activeRunId = nil
+                state.pendingApproval = nil
+                state.pendingQuestion = nil
             }
+            AgentBackgroundReattach.markTaskFinished(
+                runId: effectiveRunId,
+                taskId: trimmedRawTaskId.isEmpty ? state.activeTaskId : trimmedRawTaskId,
+                terminalStatus: AgentCockpitPolicy.taskStatusError,
+                errorText: errText,
+                conversationId: state.conversationId,
+                in: &state
+            )
 
         default:
             break
@@ -2269,6 +3004,36 @@ public enum AgentStreamReducer {
         return ""
     }
 
+    private static func appendThinkingBlock(_ delta: String, to blocks: inout [AgentMessageBlock]) {
+        guard !delta.isEmpty else { return }
+        if blocks.last?.kind == AgentMessageBlock.kindThinking {
+            appendCappedHead(&blocks[blocks.count - 1].text, delta: delta, maxBytes: maxThinkingBytes)
+        } else {
+            var created = ""
+            appendCappedHead(&created, delta: delta, maxBytes: maxThinkingBytes)
+            blocks.append(AgentMessageBlock(kind: AgentMessageBlock.kindThinking, text: created))
+        }
+    }
+
+    private static func appendTextBlock(_ delta: String, to blocks: inout [AgentMessageBlock]) {
+        guard !delta.isEmpty else { return }
+        if blocks.last?.kind == AgentMessageBlock.kindText {
+            appendCappedHead(&blocks[blocks.count - 1].text, delta: delta, maxBytes: maxMessageTextBytes)
+        } else {
+            var created = ""
+            appendCappedHead(&created, delta: delta, maxBytes: maxMessageTextBytes)
+            blocks.append(AgentMessageBlock(kind: AgentMessageBlock.kindText, text: created))
+        }
+    }
+
+    private static func appendToolBlockIfNeeded(toolId: String, to blocks: inout [AgentMessageBlock]) {
+        let clean = toolId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if !blocks.contains(where: { $0.kind == AgentMessageBlock.kindTool && $0.toolId == clean }) {
+            blocks.append(AgentMessageBlock(kind: AgentMessageBlock.kindTool, toolId: clean))
+        }
+    }
+
     private static func finishRunningTools(in message: inout AgentChatMessage, failed: Bool) {
         for idx in message.tools.indices where message.tools[idx].status == .running {
             message.tools[idx].status = failed ? .failed : .succeeded
@@ -2276,8 +3041,17 @@ public enum AgentStreamReducer {
     }
 
     private static func clearTransientStatus(_ statusText: inout String) {
+        if statusText == reconnectingBackgroundStatusText {
+            statusText = ""
+            return
+        }
         let norm = statusText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if norm == "running" || norm == "running…" || norm == "thinking…" || norm == "planning…" {
+        if norm == "running" || norm == "running…" || norm == "running..." ||
+            norm == "thinking…" || norm == "thinking..." ||
+            norm == "planning…" || norm == "planning..." ||
+            norm == "preparing workspace checkpoint…" || norm == "preparing workspace checkpoint..." ||
+            norm == "waiting for model response…" || norm == "waiting for model response..." ||
+            norm == "starting…" || norm == "starting..." || norm.hasPrefix("starting ") {
             statusText = ""
         }
     }
@@ -2344,6 +3118,15 @@ public enum AgentMarkdownSplitter {
 }
 
 public enum AgentPathHelper {
+    public static func isBareFilesystemRoot(_ rawPath: String) -> Bool {
+        let s = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty || s == "/" || s == "\\" { return true }
+        let chars = Array(s)
+        let isDrive = chars.count >= 2 && chars[1] == ":" && chars[0].isLetter
+        if chars.count == 2 && isDrive { return true }
+        return chars.count == 3 && isDrive && (chars[2] == "\\" || chars[2] == "/")
+    }
+
     public static func normalizedKey(_ rawPath: String) -> String {
         var trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }

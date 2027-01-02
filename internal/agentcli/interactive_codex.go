@@ -115,7 +115,8 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 	defer releaseRun()
 
 	startedAt := time.Now()
-	emit := makeEventEmitter(req.OnEvent)
+	var sawModelDelta atomic.Bool
+	emit := makeTrackedEventEmitter(req.OnEvent, &sawModelDelta)
 
 	var (
 		emittedAny  atomic.Bool
@@ -213,7 +214,7 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 			return false
 		}
 		_, _ = cleanupAndEvict(true)
-		fresh, spawnErr := newWarmCodexAppServer(ws.key, execBin, execArgs, realCwd)
+		fresh, spawnErr := newWarmCodexAppServerWithOrchEnv(ws.key, execBin, execArgs, realCwd, req.OrchEnv)
 		if spawnErr != nil {
 			return false
 		}
@@ -357,6 +358,12 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 
 	turnCtx, turnCancel := context.WithTimeout(runCtx, interactiveRPCInitTimeout)
 	var turnResp map[string]any
+	if !sawModelDelta.Load() {
+		emit(protocol.AgentStreamEvent{
+			Kind:   protocol.AgentEventStatus,
+			Status: WaitingForModelResponseStatus,
+		})
+	}
 	turnRPCID, turnCh, err := ws.sendRPC("turn/start", turnParams)
 	if err == nil {
 		turnResp, err = ws.waitRPC(turnCtx, turnRPCID, turnCh)
@@ -400,8 +407,9 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 	}
 
 	cancelled := runCtx.Err() != nil
+	isolateOrchEnv := len(req.OrchEnv) > 0
 	unsubscribedOK := false
-	if !cancelled && completion != nil && resolvedTID != "" && !ws.isDead() {
+	if !isolateOrchEnv && !cancelled && completion != nil && resolvedTID != "" && !ws.isDead() {
 		if unsubID, unsubCh, unsubErr := ws.sendRPC("thread/unsubscribe", map[string]any{"threadId": resolvedTID}); unsubErr == nil {
 			uCtx, uCancel := context.WithTimeout(runCtx, codexWarmUnsubscribeTimeout)
 			unsubResp, wErr := ws.waitRPC(uCtx, unsubID, unsubCh)
@@ -414,7 +422,7 @@ func (r *Runner) runCodexAppServerStream(ctx context.Context, req StreamRunReque
 
 	var exitCode int
 	var waitErr error
-	if !cancelled && completion != nil && unsubscribedOK && !ws.isDead() {
+	if !isolateOrchEnv && !cancelled && completion != nil && unsubscribedOK && !ws.isDead() {
 		stopWatchOnly()
 		ws.setBinding(nil)
 		r.parkWarmCodex(ws)
@@ -523,13 +531,13 @@ func mapCodexAppServerMode(mode string) (sandbox, approvalPolicy string) {
 }
 
 type codexAppServerStreamState struct {
-	mu                sync.Mutex
-	streamedItems     map[string]bool
-	seenTools         map[string]bool
-	hasThinking       bool
-	lastReasoningID   string
-	hasTurnContent    bool
-	lastNonRetryErr   string
+	mu              sync.Mutex
+	streamedItems   map[string]bool
+	seenTools       map[string]bool
+	hasThinking     bool
+	lastReasoningID string
+	hasTurnContent  bool
+	lastNonRetryErr string
 }
 
 func newCodexAppServerStreamState() *codexAppServerStreamState {

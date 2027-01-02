@@ -30,12 +30,28 @@ func (cs *controllerSession) setFileDragOver(over bool) {
 	}
 }
 
+func (cs *controllerSession) isAgentReadyToSend() bool {
+	if cs == nil || !cs.isAgentMode() || cs.agent == nil {
+		return false
+	}
+	as := cs.agent
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.viewMode != 0 || strings.TrimSpace(as.selectedAgentID) == "" || strings.TrimSpace(as.currentCwd) == "" {
+		return false
+	}
+	if desc := findAgentDescriptor(as.agents, as.selectedAgentID); desc != nil && !agentDescriptorSelectable(*desc) {
+		return false
+	}
+	return true
+}
+
 func (cs *controllerSession) canAcceptDroppedFiles() bool {
 	if cs == nil || cs.closed.Load() || cs.ended.Load() || cs.isShellMode() {
 		return false
 	}
 	if cs.isAgentMode() {
-		return true
+		return cs.isAgentReadyToSend()
 	}
 	return cs.filesAvailable() && cs.permissionSnapshot().Files
 }
@@ -83,6 +99,9 @@ func (cs *controllerSession) handleDroppedLocalPaths(rawPaths []string, explicit
 		return
 	}
 	if cs.isAgentMode() {
+		if !cs.isAgentReadyToSend() {
+			return
+		}
 		paths := sanitizeDroppedLocalPaths(rawPaths)
 		if len(paths) == 0 {
 			cs.showSessionToast(tr("No valid local files or folders to send"), badgeNeutral)

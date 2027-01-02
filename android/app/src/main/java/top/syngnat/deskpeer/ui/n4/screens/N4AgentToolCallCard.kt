@@ -44,6 +44,8 @@ import top.syngnat.deskpeer.ui.design.components.StatusPill as DesignStatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
+internal const val MAX_EXPANDED_TOOL_OUTPUT_CHARS = 4000
+
 @Composable
 internal fun N4AgentToolCallCard(
     tool: AgentToolCard,
@@ -52,6 +54,7 @@ internal fun N4AgentToolCallCard(
     val n4 = LocalN4Palette.current
     var expanded by remember(tool.id) { mutableStateOf(false) }
     var userToggled by remember(tool.id) { mutableStateOf(false) }
+    var showFullOutput by remember(tool.id) { mutableStateOf(false) }
     val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
     val (displayToolName, displaySummary) = formatAgentToolDisplay(tool, stringResource(R.string.agent_tool_fallback))
     val badgeFg = when (tool.status) {
@@ -142,12 +145,37 @@ internal fun N4AgentToolCallCard(
                 if (outputText.isEmpty()) {
                     Text(stringResource(R.string.agent_tool_output_empty), color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
                 } else {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    val isTruncated = outputText.length > MAX_EXPANDED_TOOL_OUTPUT_CHARS &&
+                        (tool.status == AgentToolStatus.RUNNING || !showFullOutput)
+                    val displayOutput = if (isTruncated) {
+                        "…\n" + outputText.takeLast(MAX_EXPANDED_TOOL_OUTPUT_CHARS)
+                    } else {
+                        outputText
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isTruncated && tool.status != AgentToolStatus.RUNNING) {
+                            Text(
+                                text = stringResource(R.string.agent_tool_output_show_more),
+                                color = n4.stageAccent,
+                                fontSize = N4TokensGen.TextXs,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(N4TokensGen.RadiusXs))
+                                    .clickable { showFullOutput = true }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        } else {
+                            Row {}
+                        }
                         N4AgentCopyButton(onClick = { onCopyText(outputText) })
                     }
                     SelectionContainer {
                         Text(
-                            text = outputText,
+                            text = displayOutput,
                             color = n4.stageText,
                             fontSize = N4TokensGen.TextXs,
                             fontFamily = FontFamily.Monospace,

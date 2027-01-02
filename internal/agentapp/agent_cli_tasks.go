@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	maxConcurrentAgentTasks    = 6
+	maxConcurrentAgentTasks    = 10
 	maxRetainedAgentTasks      = 24
 	maxTaskEventBuffer         = 512
 	maxRegisteredArtifacts     = 256
@@ -68,22 +68,23 @@ type taskSubscriber struct {
 	detached     bool
 }
 
-func (sub *taskSubscriber) deliver(msg protocol.AgentMessage) {
+func (sub *taskSubscriber) deliver(msg protocol.AgentMessage) bool {
 	if sub == nil || sub.sendFn == nil {
-		return
+		return false
 	}
 	sub.deliverMu.Lock()
 	defer sub.deliverMu.Unlock()
 	if sub.detached {
-		return
+		return false
 	}
 	if msg.Type == protocol.AgentMsgEvent && !msg.Replay && msg.Seq > 0 {
 		if msg.Seq <= sub.lastEventSeq {
-			return
+			return true
 		}
 		sub.lastEventSeq = msg.Seq
 	}
 	sub.sendFn(msg)
+	return true
 }
 
 func isAgentTaskActiveStatus(st string) bool {
@@ -93,35 +94,39 @@ func isAgentTaskActiveStatus(st string) bool {
 }
 
 type managedAgentTask struct {
-	mu             sync.Mutex
-	summary        protocol.AgentTaskSummary
-	ownerSessionID string
-	externalGuest  bool
-	cancelling     bool
-	cancel         context.CancelFunc
-	broker         *agentcli.ApprovalBroker
-	questionBroker *agentcli.QuestionBroker
-	events         []bufferedTaskEvent
-	truncated      bool
-	lastSummaryTxt string
-	lastError      string
-	subs           map[string]*taskSubscriber
+	mu                  sync.Mutex
+	summary             protocol.AgentTaskSummary
+	prompt              string
+	attachments         []protocol.AgentAttachment
+	ownerSessionID      string
+	externalGuest       bool
+	cancelling          bool
+	cancel              context.CancelFunc
+	broker              *agentcli.ApprovalBroker
+	questionBroker      *agentcli.QuestionBroker
+	events              []bufferedTaskEvent
+	truncated           bool
+	lastSummaryTxt      string
+	lastError           string
+	onInteractiveChange func(*protocol.AgentApprovalRequest, *protocol.AgentQuestionRequest)
+	subs                map[string]*taskSubscriber
 }
 
 type agentTaskManager struct {
-	mu               sync.Mutex
-	tasks            map[string]*managedAgentTask
-	checkpoints      *agentcli.CheckpointStore
-	sessionAllows    map[string]*sessionAllowState
-	detachedSessions map[string]bool
-	artifacts        map[string]registeredArtifact
-	artifactOrder    []string
-	deferredUploads  []deferredAttachmentCleanup
-	persistPath      string
-	persistSeq       uint64
-	persistMu        sync.Mutex
-	persistedSeq     uint64
-	closed           bool
+	mu                sync.Mutex
+	tasks             map[string]*managedAgentTask
+	checkpoints       *agentcli.CheckpointStore
+	sessionAllows     map[string]*sessionAllowState
+	detachedSessions  map[string]bool
+	artifacts         map[string]registeredArtifact
+	artifactOrder     []string
+	deferredUploads   []deferredAttachmentCleanup
+	persistPath       string
+	persistSeq        uint64
+	persistMu         sync.Mutex
+	persistedSeq      uint64
+	closed            bool
+	onOwnerTaskUpdate func(task *managedAgentTask, sum protocol.AgentTaskSummary, alreadyNotified map[string]bool)
 }
 
 func newAgentTaskManager(persistPath string) *agentTaskManager {
@@ -164,7 +169,11 @@ func (a *agent) ensureAgentTaskManager() *agentTaskManager {
 	a.agentTaskMu.Lock()
 	defer a.agentTaskMu.Unlock()
 	if a.agentTasks == nil {
-		a.agentTasks = newAgentTaskManager(a.effectiveAgentTasksPath())
+		mgr := newAgentTaskManager(a.effectiveAgentTasksPath())
+		mgr.onOwnerTaskUpdate = func(task *managedAgentTask, sum protocol.AgentTaskSummary, alreadyNotified map[string]bool) {
+			a.broadcastOwnerTaskUpdate(nil, task, sum, alreadyNotified)
+		}
+		a.agentTasks = mgr
 	}
 	return a.agentTasks
 }
@@ -173,6 +182,8 @@ func (a *agent) shutdownAgentTaskManager() {
 	if a == nil {
 		return
 	}
+	a.purgeAllParkedPTYs()
+	a.shutdownAgentCrewManager()
 	a.agentTaskMu.Lock()
 	mgr := a.agentTasks
 	cancel := a.agentBgCancel
@@ -215,6 +226,7 @@ func (m *agentTaskManager) loadPersisted() {
 			}
 			sum.UpdatedAt = now
 		}
+		sum.Title = agentcli.SanitizeConversationTitle(sum.Title, sum.ConversationID)
 		sum.Error = clampTaskErrorSummary(sum.Error)
 		m.tasks[sum.TaskID] = &managedAgentTask{
 			summary:        sum,
@@ -238,6 +250,7 @@ func (m *agentTaskManager) snapshotPersistableLocked() ([]protocol.AgentTaskSumm
 		t.mu.Lock()
 		if !t.externalGuest {
 			sum := t.summary
+			sum.Title = agentcli.SanitizeConversationTitle(sum.Title, sum.ConversationID)
 			sum.Error = clampTaskErrorSummary(sum.Error)
 			sum.PendingApproval = nil
 			sum.PendingQuestion = nil
@@ -426,9 +439,7 @@ func (m *agentTaskManager) CreateTask(
 		m.evictOldestFinishedLocked()
 	}
 	now := time.Now().UTC().Unix()
-	if strings.TrimSpace(title) == "" {
-		title = "Agent task"
-	}
+	cleanTitle := agentcli.SanitizeConversationTitle(title, convID)
 	ctx, cancel := context.WithCancel(parentCtx)
 	allowKey := ownerSessionID
 	if !externalGuest && allowKey == "" {
@@ -448,7 +459,7 @@ func (m *agentTaskManager) CreateTask(
 			AgentName:      agentName,
 			Cwd:            cwd,
 			ConversationID: convID,
-			Title:          truncateTaskTitle(title, 80),
+			Title:          cleanTitle,
 			Status:         protocol.AgentTaskStatusRunning,
 			Mode:           mode,
 			ApprovalPolicy: protocol.NormalizeAgentApprovalPolicy(approvalPolicy),
@@ -519,13 +530,24 @@ func agentWorkspacesOverlapInSameWorktree(a, b string) bool {
 }
 
 func (m *agentTaskManager) HasActiveConversation(agentID, convID string) bool {
+	return m.FindActiveTaskByConversation(agentID, convID) != nil
+}
+
+func (m *agentTaskManager) FindActiveTaskByConversation(agentID, convID string) *managedAgentTask {
+	return m.FindActiveTaskByConversationForSession(agentID, convID, "", false)
+}
+
+func (m *agentTaskManager) FindActiveTaskByConversationForSession(
+	agentID, convID, sessionID string,
+	externalGuest bool,
+) *managedAgentTask {
 	if m == nil {
-		return false
+		return nil
 	}
 	normAgent := strings.TrimSpace(agentID)
 	normConv := strings.TrimSpace(convID)
 	if normConv == "" {
-		return false
+		return nil
 	}
 	m.mu.Lock()
 	tasks := make([]*managedAgentTask, 0, len(m.tasks))
@@ -534,20 +556,32 @@ func (m *agentTaskManager) HasActiveConversation(agentID, convID string) bool {
 	}
 	m.mu.Unlock()
 
+	var best *managedAgentTask
+	var bestUpdated int64
+	var bestOwner bool
 	for _, t := range tasks {
 		t.mu.Lock()
 		st := t.summary.Status
+		cancelling := t.cancelling
 		tAgent := strings.TrimSpace(t.summary.AgentID)
 		tConv := strings.TrimSpace(t.summary.ConversationID)
+		tUpdated := t.summary.UpdatedAt
+		visible := !externalGuest || (t.externalGuest && t.ownerSessionID == sessionID)
+		isOwnerTask := !t.externalGuest
 		t.mu.Unlock()
-		if !isAgentTaskActiveStatus(st) {
+		if !visible || cancelling || !isAgentTaskActiveStatus(st) {
 			continue
 		}
-		if tConv == normConv && (normAgent == "" || strings.EqualFold(tAgent, normAgent)) {
-			return true
+		if tConv != normConv || (normAgent != "" && !strings.EqualFold(tAgent, normAgent)) {
+			continue
+		}
+		if best == nil || (isOwnerTask && !bestOwner) || (isOwnerTask == bestOwner && tUpdated >= bestUpdated) {
+			best = t
+			bestUpdated = tUpdated
+			bestOwner = isOwnerTask
 		}
 	}
-	return false
+	return best
 }
 
 func (m *agentTaskManager) HasActiveTaskInWorkspace(realCwd string) bool {
@@ -730,7 +764,28 @@ func (m *agentTaskManager) ListForSession(sessionID string, externalGuest bool) 
 }
 
 func (m *agentTaskManager) CancelTask(taskID, sessionID string, externalGuest bool) (protocol.AgentTaskSummary, error) {
-	t, ok := m.Get(taskID)
+	trimmed := strings.TrimSpace(taskID)
+	if m == nil || trimmed == "" {
+		return protocol.AgentTaskSummary{}, errAgentTaskNotFound
+	}
+	t, ok := m.Get(trimmed)
+	if !ok {
+		m.mu.Lock()
+		for _, cand := range m.tasks {
+			if cand == nil {
+				continue
+			}
+			cand.mu.Lock()
+			matchRun := strings.TrimSpace(cand.summary.RunID) == trimmed && isAgentTaskActiveStatus(cand.summary.Status)
+			cand.mu.Unlock()
+			if matchRun {
+				t = cand
+				ok = true
+				break
+			}
+		}
+		m.mu.Unlock()
+	}
 	if !ok {
 		return protocol.AgentTaskSummary{}, errAgentTaskNotFound
 	}
@@ -1160,6 +1215,101 @@ func (t *managedAgentTask) SubscribeAndReplay(
 	}
 }
 
+func (t *managedAgentTask) subscriberForSession(sessionID string) *taskSubscriber {
+	if t == nil || sessionID == "" {
+		return nil
+	}
+	t.mu.Lock()
+	sub := t.subs[sessionID]
+	t.mu.Unlock()
+	return sub
+}
+
+func (t *managedAgentTask) SetPromptContext(prompt string, staged []agentcli.StagedAttachment) {
+	if t == nil {
+		return
+	}
+	var atts []protocol.AgentAttachment
+	if len(staged) > 0 {
+		atts = make([]protocol.AgentAttachment, 0, len(staged))
+		for _, st := range staged {
+			atts = append(atts, protocol.AgentAttachment{
+				ID:       st.ID,
+				Name:     st.Name,
+				MimeType: st.MimeType,
+				Size:     st.Size,
+				IsImage:  st.IsImage,
+				RelPath:  st.RelPath,
+			})
+		}
+	}
+	t.mu.Lock()
+	t.prompt = prompt
+	t.attachments = atts
+	t.mu.Unlock()
+}
+
+func (t *managedAgentTask) PromptContext() (string, []protocol.AgentAttachment) {
+	if t == nil {
+		return "", nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.prompt, append([]protocol.AgentAttachment(nil), t.attachments...)
+}
+
+func (t *managedAgentTask) SetConversationID(m *agentTaskManager, convID string) (protocol.AgentTaskSummary, bool, map[string]bool) {
+	if t == nil {
+		return protocol.AgentTaskSummary{}, false, nil
+	}
+	trimmed := strings.TrimSpace(convID)
+	if trimmed == "" {
+		return protocol.AgentTaskSummary{}, false, nil
+	}
+	t.mu.Lock()
+	changed := strings.TrimSpace(t.summary.ConversationID) != trimmed
+	t.summary.ConversationID = trimmed
+	sanitized := agentcli.SanitizeConversationTitle(t.summary.Title, trimmed)
+	if sanitized != t.summary.Title {
+		t.summary.Title = sanitized
+		changed = true
+	}
+	if changed {
+		t.summary.UpdatedAt = time.Now().UTC().Unix()
+	}
+	sum := t.summary
+	var subs []*taskSubscriber
+	var notified map[string]bool
+	if changed {
+		notified = make(map[string]bool, len(t.subs))
+		for sid, sub := range t.subs {
+			if sub != nil && sub.pushTaskUpdates {
+				subs = append(subs, sub)
+				if sid != "" {
+					notified[sid] = true
+				}
+			}
+		}
+	}
+	t.mu.Unlock()
+
+	if !changed {
+		return sum, false, nil
+	}
+	msg := protocol.AgentMessage{
+		Type:   protocol.AgentMsgTaskUpdate,
+		TaskID: sum.TaskID,
+		Task:   &sum,
+	}
+	for _, sub := range subs {
+		sub.deliver(msg)
+	}
+	if m != nil {
+		m.persist()
+	}
+	return sum, true, notified
+}
+
 func (t *managedAgentTask) SetTurnMetrics(convID, checkpointID string, changedFiles int) {
 	if t == nil {
 		return
@@ -1277,23 +1427,39 @@ func (t *managedAgentTask) updateTaskState(
 		t.summary.Error = clamped
 		t.lastError = clamped
 	}
+	type subEntry struct {
+		sid string
+		sub *taskSubscriber
+	}
 	ownerSID := t.ownerSessionID
+	isGuest := t.externalGuest
 	sum := t.summary
-	subs := make([]*taskSubscriber, 0, len(t.subs))
-	for _, sub := range t.subs {
-		if sub.pushTaskUpdates {
-			subs = append(subs, sub)
+	onInteractive := t.onInteractiveChange
+	subs := make([]subEntry, 0, len(t.subs))
+	for sid, sub := range t.subs {
+		if sub != nil && sub.pushTaskUpdates {
+			subs = append(subs, subEntry{sid: sid, sub: sub})
 		}
 	}
 	t.mu.Unlock()
+
+	if onInteractive != nil {
+		onInteractive(pending, pendingQuestion)
+	}
 
 	msg := protocol.AgentMessage{
 		Type:   protocol.AgentMsgTaskUpdate,
 		TaskID: sum.TaskID,
 		Task:   &sum,
 	}
-	for _, sub := range subs {
-		sub.deliver(msg)
+	notified := make(map[string]bool, len(subs))
+	for _, entry := range subs {
+		if entry.sub.deliver(msg) && entry.sid != "" {
+			notified[entry.sid] = true
+		}
+	}
+	if m != nil && !isGuest && m.onOwnerTaskUpdate != nil {
+		m.onOwnerTaskUpdate(t, sum, notified)
 	}
 	if m != nil {
 		if terminal {

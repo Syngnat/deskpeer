@@ -192,10 +192,28 @@ func startInteractiveStreamProcess(absBin string, args []string, cwd string, env
 }
 
 func startStreamProcessWithStdin(absBin string, args []string, cwd string, env []string, needStdin bool) (streamProcess, error) {
+	return startStreamProcessWithStdinAndTransform(absBin, args, cwd, env, needStdin, nil)
+}
+
+func startStreamProcessWithStdinAndTransform(
+	absBin string,
+	args []string,
+	cwd string,
+	env []string,
+	needStdin bool,
+	transform func([]string) []string,
+) (streamProcess, error) {
 	if winlock.IsRunningAsSystem() {
-		return startStreamProcessAsConsoleUserWithTransform(absBin, args, cwd, needStdin, nil)
+		return startStreamProcessAsConsoleUserWithTransform(absBin, args, cwd, needStdin, transform)
 	}
-	return startStreamProcessCurrentUserWithStdin(absBin, args, cwd, env, needStdin)
+	effectiveEnv := env
+	if len(effectiveEnv) == 0 {
+		effectiveEnv = enrichedEnv()
+	}
+	if transform != nil {
+		effectiveEnv = transform(effectiveEnv)
+	}
+	return startStreamProcessCurrentUserWithStdin(absBin, args, cwd, effectiveEnv, needStdin)
 }
 
 func startStreamProcessCurrentUser(absBin string, args []string, cwd string, env []string) (streamProcess, error) {

@@ -220,6 +220,10 @@ func splitAgentMessageToFit(msg protocol.AgentMessage, maxBytes int) [][]byte {
 		if len(trimmed.Messages) == 1 {
 			last := trimmed.Messages[0]
 			if len(last.Tools) > 0 {
+				last.Tools = append([]protocol.AgentHistoryToolItem(nil), last.Tools...)
+			}
+			agentcli.NormalizeHistoryMessageBlocks(&last, -1, -1)
+			if len(last.Tools) > 0 {
 				toolsCopy := append([]protocol.AgentHistoryToolItem(nil), last.Tools...)
 				for i := range toolsCopy {
 					toolsCopy[i].Output = ""
@@ -232,6 +236,7 @@ func splitAgentMessageToFit(msg protocol.AgentMessage, maxBytes int) [][]byte {
 				}
 			}
 			last.Thinking = ""
+			agentcli.StripHistoryMessageThinkingBlocks(&last)
 			trimmed.Messages = []protocol.AgentHistoryMessage{last}
 			trimmed.HasMore = true
 			if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
@@ -239,19 +244,31 @@ func splitAgentMessageToFit(msg protocol.AgentMessage, maxBytes int) [][]byte {
 			}
 			for len(last.Tools) > 1 {
 				last.Tools = last.Tools[len(last.Tools)/2:]
+				agentcli.SyncHistoryMessageToolBlocks(&last)
 				trimmed.Messages = []protocol.AgentHistoryMessage{last}
 				if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
 					return [][]byte{wire}
 				}
 			}
 			last.Tools = nil
-			origText := trimmed.Messages[0].Text
-			capBytes := maxBytes / 2
-			if len(origText) < capBytes {
-				capBytes = len(origText)
+			agentcli.SyncHistoryMessageToolBlocks(&last)
+			origText := last.Text
+			origBlocks := append([]protocol.AgentHistoryBlock(nil), last.Blocks...)
+			blockTextBytes := 0
+			for _, blk := range origBlocks {
+				if blk.Kind == "text" {
+					blockTextBytes += len(blk.Text)
+				}
+			}
+			capBytes := maxBytes / 3
+			maxSrcText := max(len(origText), blockTextBytes)
+			if maxSrcText < capBytes {
+				capBytes = maxSrcText
 			}
 			for capBytes >= 16 {
 				last.Text = truncateUTF8String(origText, capBytes)
+				last.Blocks = append([]protocol.AgentHistoryBlock(nil), origBlocks...)
+				agentcli.CapHistoryMessageBlockText(&last, capBytes)
 				trimmed.Messages = []protocol.AgentHistoryMessage{last}
 				trimmed.HasMore = true
 				if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
@@ -260,6 +277,7 @@ func splitAgentMessageToFit(msg protocol.AgentMessage, maxBytes int) [][]byte {
 				capBytes /= 2
 			}
 			last.Text = ""
+			last.Blocks = nil
 			trimmed.Messages = []protocol.AgentHistoryMessage{last}
 			trimmed.HasMore = true
 			if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
@@ -295,6 +313,20 @@ func splitAgentMessageToFit(msg protocol.AgentMessage, maxBytes int) [][]byte {
 				}
 				for len(catCopy.ActiveTasks) > 0 {
 					catCopy.ActiveTasks = catCopy.ActiveTasks[:len(catCopy.ActiveTasks)/2]
+					if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+						return [][]byte{wire}
+					}
+				}
+			}
+			if len(catCopy.ActiveCrews) > 0 {
+				for level := 1; level <= 4; level++ {
+					catCopy.ActiveCrews = compactCrewSummariesForFrame(catCopy.ActiveCrews, level)
+					if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
+						return [][]byte{wire}
+					}
+				}
+				for len(catCopy.ActiveCrews) > 0 {
+					catCopy.ActiveCrews = catCopy.ActiveCrews[:len(catCopy.ActiveCrews)/2]
 					if wire, err := protocol.MarshalAgentMessage(trimmed); err == nil && len(wire) <= maxBytes {
 						return [][]byte{wire}
 					}
@@ -363,6 +395,16 @@ func splitAgentMessageToFit(msg protocol.AgentMessage, maxBytes int) [][]byte {
 			if wire, ok := fitGitDiffMessageToFrame(msg, maxBytes); ok {
 				return [][]byte{wire}
 			}
+		}
+	case protocol.AgentMsgCrewSnapshot:
+		if msg.Crew != nil {
+			if wire, ok := fitCrewSnapshotMessageToFrame(msg, maxBytes); ok {
+				return [][]byte{wire}
+			}
+		}
+	case protocol.AgentMsgCrewListResult:
+		if wire, ok := fitCrewListMessageToFrame(msg, maxBytes); ok {
+			return [][]byte{wire}
 		}
 	case protocol.AgentMsgError:
 		trimmed := msg

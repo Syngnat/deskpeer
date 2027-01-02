@@ -167,6 +167,11 @@ func (cs *controllerSession) closeAgentPTY() {
 	if !as.ptyOpenSent.Swap(false) {
 		return
 	}
+	if as.reconnectingReplace.Load() {
+		// Leave the host's 90s parked PTY alive so the replacement reconnected
+		// tab can seamlessly reclaim it via AgentMsgPtyOpen.
+		return
+	}
 	_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgPtyClose})
 }
 
@@ -477,6 +482,7 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			HasChildren: d.HasChildren,
 		})
 	}
+	convStatuses := as.computeConversationLiveStatusesLocked()
 	hist := make([]uibridge.AgentHistoryOption, 0, len(as.recentSessions))
 	for _, h := range as.recentSessions {
 		lbl := ""
@@ -494,6 +500,7 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			Origin:         h.Origin,
 			Archived:       h.Archived,
 			Pinned:         h.Pinned,
+			LiveStatus:     convStatuses[strings.TrimSpace(h.ConversationID)],
 		})
 	}
 	msgs := make([]uibridge.AgentChatMessageState, 0, len(as.messages))
@@ -508,6 +515,7 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 				Status:      tc.status,
 				Expanded:    tc.expanded,
 				UserToggled: tc.userToggled,
+				FullOutput:  tc.fullOutput,
 			})
 		}
 		blocks := make([]uibridge.AgentMessageBlock, 0, len(m.blocks))
@@ -519,6 +527,13 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 				ApprovalID: blk.approvalID,
 				QuestionID: blk.questionID,
 			})
+		}
+		var blockExpandedCopy map[string]bool
+		if len(m.blockExpanded) > 0 {
+			blockExpandedCopy = make(map[string]bool, len(m.blockExpanded))
+			for k, v := range m.blockExpanded {
+				blockExpandedCopy[k] = v
+			}
 		}
 		var approvalsExpandedCopy map[string]bool
 		if len(m.approvalsExpanded) > 0 {
@@ -571,26 +586,27 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			ToolsExpanded:       m.toolsExpanded,
 			ToolsUserToggled:    m.toolsUserToggled,
 			Blocks:              blocks,
+			BlockExpanded:       blockExpandedCopy,
 			Streaming:           m.streaming,
 			ActivePhase:         m.activePhase,
 			ElapsedMs:           elapsedMs,
 			Cancelled:           m.cancelled,
 			Model:               m.model,
-			StatusText:       m.statusText,
-			ErrorText:        m.errorText,
-			DurationMs:       m.durationMs,
-			InputTokens:      m.inputTokens,
-			OutputTokens:     m.outputTokens,
-			CheckpointID:     m.checkpointID,
-			ChangedFiles:     m.changedFiles,
-			Additions:        m.additions,
-			Deletions:        m.deletions,
-			Approval:          approvalCopy,
-			Approvals:         approvalsCopy,
-			ApprovalsExpanded: approvalsExpandedCopy,
-			Questions:         questionsCopy,
-			Artifacts:        append([]uibridge.AgentArtifactState(nil), m.artifacts...),
-			EscalateHint:     hintCopy,
+			StatusText:          m.statusText,
+			ErrorText:           m.errorText,
+			DurationMs:          m.durationMs,
+			InputTokens:         m.inputTokens,
+			OutputTokens:        m.outputTokens,
+			CheckpointID:        m.checkpointID,
+			ChangedFiles:        m.changedFiles,
+			Additions:           m.additions,
+			Deletions:           m.deletions,
+			Approval:            approvalCopy,
+			Approvals:           approvalsCopy,
+			ApprovalsExpanded:   approvalsExpandedCopy,
+			Questions:           questionsCopy,
+			Artifacts:           append([]uibridge.AgentArtifactState(nil), m.artifacts...),
+			EscalateHint:        hintCopy,
 		})
 	}
 	pendingAtts := make([]uibridge.AgentAttachmentState, 0, len(as.pendingAttachments))
@@ -599,15 +615,29 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 	}
 	chatFollow := false
 	chatForce := false
+	chatAutoFollow := true
+	chatHasNew := false
 	composerFocusReq := false
+	composerSyncReq := false
 	if as.viewMode == 0 {
 		chatFollow = as.chatScrollSeq != as.chatScrollAppliedSeq
 		as.chatScrollAppliedSeq = as.chatScrollSeq
 		chatForce = as.chatForceScrollBottom
 		as.chatForceScrollBottom = false
-		if as.composerFocusPending && !as.dirPickerOpen && !as.historyOpen && !as.modelPickerOpen && !as.effortPickerOpen {
+		if as.scrollToMessageID == "" {
+			chatAutoFollow, chatHasNew = as.chatScrollTracker.Sync(&as.chatScroll, chatFollow, chatForce)
+		} else {
+			chatAutoFollow = as.chatScrollTracker.AutoFollow
+			chatHasNew = as.chatScrollTracker.HasNewOutput
+		}
+		noModalOpen := !as.dirPickerOpen && !as.historyOpen && !as.modelPickerOpen && !as.effortPickerOpen
+		if as.composerFocusPending && noModalOpen {
 			composerFocusReq = true
 			as.composerFocusPending = false
+		}
+		if as.composerSyncPending && noModalOpen {
+			composerSyncReq = true
+			as.composerSyncPending = false
 		}
 	}
 	ptyFollow := false
@@ -649,7 +679,7 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 	}
 	ptyAlive := as.ptyOpenSent.Load() && !as.ptyExited
 	ptyMouseTracking := as.ptyScreen != nil && as.ptyScreen.MouseMode() != terminal.MouseModeNone
-	return uibridge.AgentSessionState{
+	out := uibridge.AgentSessionState{
 		Active:                 true,
 		Ready:                  as.ready.Load(),
 		CatalogLoaded:          as.catalogLoaded,
@@ -690,12 +720,15 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		Messages:               msgs,
 		PendingAttachments:     pendingAtts,
 		Draft:                  as.draft,
+		IMEComposing:           cs.isAgentComposerIMEComposing(),
 		ComposerHandle:         &as.composerHandle,
 		ComposerFocusRequested: composerFocusReq,
+		ComposerSyncPending:    composerSyncReq,
 		Running:                as.activeRunID != "",
 		ExternalInProgress:     as.externalInProgress && as.activeRunID == "",
 		StatusBanner:           as.statusBanner,
 		ErrorText:              as.errText,
+		ConversationStatuses:   convStatuses,
 		Cockpit:                cs.cockpitSnapshotLocked(as),
 		PtyAlive:               ptyAlive,
 		PtyReady:               as.ptyReady,
@@ -716,12 +749,16 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 		PtyFocusRequested:      ptyFocusReq,
 		ChatScroll:             &as.chatScroll,
 		PtyScroll:              &as.ptyScroll,
-		ChatScrollFollow:       chatFollow,
+		ChatScrollFollow:       chatFollow && chatAutoFollow,
+		ChatAutoFollow:         chatAutoFollow,
+		ChatHasNewOutput:       chatHasNew,
 		PtyScrollFollow:        ptyFollow,
 		ChatForceToBottom:      chatForce,
 		ScrollToMessageID:      scrollToMsgID,
 		ActiveTimelineMsgID:    activeTimelineMsgID,
 	}
+	cs.populateCrewSnapshotLocked(as, &out)
+	return out
 }
 
 func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSessionActions {
@@ -742,6 +779,7 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		ToggleOverview:        func() { cs.toggleAgentOverview() },
 		ToggleOverviewSection: func(sec string) { cs.toggleAgentOverviewSection(sec) },
 		ScrollToMessage:       func(id string) { cs.scrollToAgentMessage(id) },
+		ScrollToBottom:        func() { cs.scrollAgentChatToBottom() },
 		ToggleSidebarGroup:    func(p string) { cs.toggleAgentSidebarGroup(p) },
 		ToggleSidebarShowAll:  func(p string) { cs.toggleAgentSidebarShowAll(p) },
 		SetSidebarShowEmpty:   func(show bool) { cs.setAgentSidebarShowEmpty(show) },
@@ -763,9 +801,14 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		DismissComposerMenus:  func() { cs.dismissAgentComposerMenus() },
 		SendPrompt:            func() { cs.sendAgentPrompt() },
 		SendPromptNow:         func() { cs.sendAgentPromptNow() },
+		EnqueuePrompt:         func(v string) bool { return cs.enqueueAgentPromptResult(v) },
 		SubmitDraft:           func(v string) bool { return cs.submitAgentDraft(v) },
+		ObserveComposerInput:  func(ev ui.InputEvent) { cs.observeAgentComposerInput(ev) },
+		IsIMEComposing:        func() bool { return cs.isAgentComposerIMEComposing() },
 		CancelRun:             func() { cs.cancelAgentRun() },
 		ToggleToolCard:        func(mid, tid string) { cs.toggleAgentToolCard(mid, tid) },
+		ToggleToolFullOutput:  func(mid, tid string) { cs.toggleAgentToolFullOutput(mid, tid) },
+		ToggleTimelineGroup:   func(mid, gk string) { cs.toggleAgentTimelineGroup(mid, gk) },
 		ToggleApprovalsGroup:  func(mid, gk string) { cs.toggleAgentApprovalsGroup(mid, gk) },
 		ToggleThinking:        func(mid string) { cs.toggleAgentThinking(mid) },
 		CopyText:              func(txt string) { cs.copyAgentText(txt) },
@@ -784,14 +827,29 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		HandlePtyPointer: func(ev ui.InputEvent, padX, padY, fontSize, lineHeight float32) bool {
 			return cs.handleAgentPtyPointer(ev, padX, padY, fontSize, lineHeight)
 		},
-		ResizePty:     func(cols, rows int) { cs.updateAgentPtyViewport(cols, rows) },
-		PastePty:      func() { cs.pasteToAgentPty() },
-		CopyPtyOutput: func() { cs.copyAgentPtyOutput() },
-		SelectAllPty:  func() { cs.selectAllAgentPtyOutput() },
-		ClearPty:      func() { cs.clearAgentPtyScreen() },
-		RestartPty:    func() { cs.restartAgentPTY() },
-		ExitPty:       func() { cs.exitAgentPTY() },
-		Cockpit:       a.buildAgentCockpitActions(cs),
+		ResizePty:                  func(cols, rows int) { cs.updateAgentPtyViewport(cols, rows) },
+		PastePty:                   func() { cs.pasteToAgentPty() },
+		CopyPtyOutput:              func() { cs.copyAgentPtyOutput() },
+		SelectAllPty:               func() { cs.selectAllAgentPtyOutput() },
+		ClearPty:                   func() { cs.clearAgentPtyScreen() },
+		RestartPty:                 func() { cs.restartAgentPTY() },
+		ExitPty:                    func() { cs.exitAgentPTY() },
+		Cockpit:                    a.buildAgentCockpitActions(cs),
+		ToggleCrewMode:             func() { cs.toggleAgentCrewMode() },
+		ToggleCrewPool:             func() { cs.toggleAgentCrewPool() },
+		ToggleCrewAllowedAgent:     func(id string) { cs.toggleAgentCrewAllowedAgent(id) },
+		SetCrewMaxParallel:         func(n int) { cs.setAgentCrewMaxParallel(n) },
+		TriggerCrewAction:          func(cid, act, did string) { cs.triggerAgentCrewAction(cid, act, did) },
+		SendCrewMessage:            func(cid, did, txt string, intr bool) { cs.sendAgentCrewMessage(cid, did, txt, intr) },
+		ResolveCrewGate:            func(cid, gid, res string) { cs.resolveAgentCrewGate(cid, gid, res) },
+		InspectCrewWorker:          func(cid, did string) { cs.inspectAgentCrewWorker(cid, did) },
+		ExitCrewWorkerInspect:      func() { cs.exitAgentCrewWorkerInspect() },
+		PreviewCrewDiff:            func(p string) { cs.previewAgentCrewDiff(p) },
+		ToggleCrewDock:             func() { cs.toggleAgentCrewDock() },
+		SelectCrewRun:              func(cid string) { cs.selectAgentCrewRun(cid) },
+		ToggleCrewWorkerSteer:      func(did string) { cs.toggleAgentCrewWorkerSteer(did) },
+		ChangeCrewWorkerSteerDraft: func(did, txt string) { cs.setAgentCrewWorkerSteerDraft(did, txt) },
+		ChangeCrewGateDraft:        func(gid, txt string) { cs.setAgentCrewGateDraft(gid, txt) },
 	}
 }
 
@@ -864,12 +922,19 @@ func (cs *controllerSession) selectAgentCwd(path string) {
 	if as == nil || strings.TrimSpace(path) == "" {
 		return
 	}
-	var cancelRunID string
 	var reopenPTY bool
 	var closePTY bool
 	as.mu.Lock()
 	trimmed := strings.TrimSpace(path)
 	changed := as.currentCwd != trimmed
+	if changed {
+		as.detachActiveRunForNavigationLocked()
+		as.settleExternalLiveHistoryLocked()
+		as.discardVisibleRunsLocked()
+		as.messages = nil
+		as.statusBanner = ""
+		as.stopElapsedTickerLocked()
+	}
 	as.currentCwd = trimmed
 	as.browseDir = trimmed
 	as.dirEntries = nil
@@ -877,7 +942,6 @@ func (cs *controllerSession) selectAgentCwd(path string) {
 	var cancelUploads []string
 	var refreshDiff, refreshGit, refreshWT, refreshCtx bool
 	if changed {
-		cancelRunID = as.discardActiveRunLocked()
 		as.clearQueueAndSteerLocked()
 		as.externalInProgress = false
 		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
@@ -886,6 +950,10 @@ func (cs *controllerSession) selectAgentCwd(path string) {
 		as.historyLoadReqID = ""
 		as.historyLoading = false
 		as.historyHasMore = false
+		as.chatForceScrollBottom = true
+		as.chatScrollTracker.AutoFollow = true
+		as.chatScrollTracker.HasNewOutput = false
+		as.resetCrewNavigationLocked(false)
 		if as.viewMode == 1 {
 			reopenPTY = true
 		} else if as.ptyOpenSent.Load() {
@@ -894,10 +962,8 @@ func (cs *controllerSession) selectAgentCwd(path string) {
 	}
 	as.mu.Unlock()
 	cs.sendCancelUploads(cancelUploads)
-	if cancelRunID != "" {
-		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
-	}
 	if changed {
+		cs.persistAgentLastSession()
 		cs.requestAgentHistoryForCurrent()
 		cs.refreshOpenWorkspaceCockpit(refreshDiff, refreshGit, refreshWT, refreshCtx)
 	}
@@ -1098,11 +1164,11 @@ func (cs *controllerSession) selectAgentHistory(convID string) {
 
 func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 	as := cs.ensureAgentState()
-	if as == nil || strings.TrimSpace(convID) == "" {
+	trimmedConvID := strings.TrimSpace(convID)
+	if as == nil || trimmedConvID == "" {
 		return
 	}
 	targetAgent := strings.TrimSpace(agentID)
-	var cancelRunID string
 	var cancelUploads []string
 	var reopenPTY bool
 	var closePTY bool
@@ -1110,14 +1176,20 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 	var loadAgentID string
 	var loadCwd string
 	var loadConvID string
+	var reattachTaskID string
 	var refreshDiff, refreshGit, refreshWT, refreshCtx bool
 	as.mu.Lock()
-	for _, h := range as.recentSessions {
-		if h.ConversationID != convID {
-			continue
-		}
-		if targetAgent != "" && !strings.EqualFold(h.AgentID, targetAgent) {
-			continue
+	if h, ok := as.lookupOrSynthesizeHistoryItemLocked(targetAgent, trimmedConvID); ok {
+		if as.viewMode == 0 &&
+			as.activeRunID != "" &&
+			as.conversationID == h.ConversationID &&
+			(h.AgentID == "" || strings.EqualFold(as.selectedAgentID, h.AgentID)) &&
+			as.findMessageByRunLocked(as.activeRunID) != nil {
+			as.historyOpen = false
+			as.errText = ""
+			as.mu.Unlock()
+			cs.updateSessionUI(func() {})
+			return
 		}
 		var desc *protocol.AgentDescriptor
 		if h.AgentID != "" {
@@ -1159,11 +1231,13 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 			cs.updateSessionUI(func() {})
 			return
 		}
-		cancelRunID = as.discardActiveRunLocked()
+		as.detachActiveRunForNavigationLocked()
+		as.settleExternalLiveHistoryLocked()
 		as.clearQueueAndSteerLocked()
 		as.externalInProgress = false
 		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
 		as.discardVisibleRunsLocked()
+		as.stopElapsedTickerLocked()
 		as.activeWorktreePath = ""
 		as.activeWorktreeBranch = ""
 		if h.AgentID != "" {
@@ -1199,10 +1273,9 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 			closePTY = true
 		}
 		as.conversationID = h.ConversationID
-		title := strings.TrimSpace(h.Title)
-		if title == "" {
-			title = h.ConversationID
-		}
+		as.clearConversationUnreadDoneLocked(h.ConversationID)
+		as.resetCrewNavigationLocked(false)
+		title := uibridge.FormatAgentSessionTitle(h.Title, h.ConversationID, tr)
 		loadReqID = protocol.NewID()
 		loadAgentID = as.selectedAgentID
 		loadCwd = as.currentCwd
@@ -1214,14 +1287,15 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 		as.errText = ""
 		as.statusBanner = trf("Resuming session: %s", title)
 		as.historyOpen = false
-		break
+		as.chatForceScrollBottom = true
+		as.chatScrollTracker.AutoFollow = true
+		as.chatScrollTracker.HasNewOutput = false
+		reattachTaskID = cs.prepareReattachForConversationLocked(as, loadAgentID, loadConvID)
 	}
 	as.mu.Unlock()
 	cs.sendCancelUploads(cancelUploads)
-	if cancelRunID != "" {
-		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
-	}
 	if loadConvID != "" {
+		cs.persistAgentLastSession()
 		if err := cs.sendAgentMsg(protocol.AgentMessage{
 			Type:           protocol.AgentMsgHistoryLoad,
 			RequestID:      loadReqID,
@@ -1236,6 +1310,14 @@ func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 				as.historyLoading = false
 			}
 			as.mu.Unlock()
+		}
+		if reattachTaskID != "" {
+			_ = cs.sendAgentMsg(protocol.AgentMessage{
+				Type:      protocol.AgentMsgTaskSubscribe,
+				RequestID: "tsub-" + protocol.NewID()[:8],
+				TaskID:    reattachTaskID,
+				SinceSeq:  0,
+			})
 		}
 		cs.refreshOpenWorkspaceCockpit(refreshDiff, refreshGit, refreshWT, refreshCtx)
 	}
@@ -1257,11 +1339,13 @@ func (cs *controllerSession) startNewAgentChat() {
 		return
 	}
 	as.mu.Lock()
-	cancelRunID := as.discardActiveRunLocked()
+	as.detachActiveRunForNavigationLocked()
+	as.settleExternalLiveHistoryLocked()
 	as.clearQueueAndSteerLocked()
 	as.externalInProgress = false
 	cancelUploads := cs.clearAgentPendingAttachmentsLocked()
 	as.discardVisibleRunsLocked()
+	as.stopElapsedTickerLocked()
 	as.activeWorktreePath = ""
 	as.activeWorktreeBranch = ""
 	inPTY := as.viewMode == 1
@@ -1274,11 +1358,13 @@ func (cs *controllerSession) startNewAgentChat() {
 	as.statusBanner = ""
 	as.errText = ""
 	as.historyOpen = false
+	as.chatForceScrollBottom = true
+	as.chatScrollTracker.AutoFollow = true
+	as.chatScrollTracker.HasNewOutput = false
+	as.resetCrewNavigationLocked(true)
 	as.mu.Unlock()
+	cs.persistAgentLastSession()
 	cs.sendCancelUploads(cancelUploads)
-	if cancelRunID != "" {
-		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
-	}
 	if closeBgPTY {
 		cs.closeAgentPTY()
 	}

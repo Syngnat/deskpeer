@@ -53,9 +53,9 @@ func scanCodexMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, 
 			if id == "" {
 				return
 			}
-			title := sanitizeHistoryTitle(row.ThreadName)
+			title := SanitizeConversationTitle(row.ThreadName, id)
 			if title == "" {
-				title = sanitizeHistoryTitle(row.Title)
+				title = SanitizeConversationTitle(row.Title, id)
 			}
 			ts := parseFlexibleTimestamp(row.UpdatedAt)
 			cwd := strings.TrimSpace(row.Cwd)

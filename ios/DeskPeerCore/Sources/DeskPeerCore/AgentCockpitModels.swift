@@ -638,6 +638,9 @@ public struct AgentTaskSummary: Codable, Identifiable, Equatable, Sendable {
     public var error: String
     public var pendingApproval: AgentApprovalRequest?
     public var pendingQuestion: AgentQuestionRequest?
+    public var crewId: String
+    public var dispatchId: String
+    public var crewRole: String
 
     public var id: String { taskId }
 
@@ -656,6 +659,9 @@ public struct AgentTaskSummary: Codable, Identifiable, Equatable, Sendable {
         case updatedAt = "updated_at"
         case pendingApproval = "pending_approval"
         case pendingQuestion = "pending_question"
+        case crewId = "crew_id"
+        case dispatchId = "dispatch_id"
+        case crewRole = "crew_role"
     }
 
     public init(
@@ -676,7 +682,10 @@ public struct AgentTaskSummary: Codable, Identifiable, Equatable, Sendable {
         updatedAt: Int64 = 0,
         error: String = "",
         pendingApproval: AgentApprovalRequest? = nil,
-        pendingQuestion: AgentQuestionRequest? = nil
+        pendingQuestion: AgentQuestionRequest? = nil,
+        crewId: String = "",
+        dispatchId: String = "",
+        crewRole: String = ""
     ) {
         self.taskId = taskId
         self.runId = runId
@@ -696,6 +705,9 @@ public struct AgentTaskSummary: Codable, Identifiable, Equatable, Sendable {
         self.error = error
         self.pendingApproval = pendingApproval
         self.pendingQuestion = pendingQuestion
+        self.crewId = crewId
+        self.dispatchId = dispatchId
+        self.crewRole = crewRole
     }
 
     public init(from decoder: Decoder) throws {
@@ -718,6 +730,9 @@ public struct AgentTaskSummary: Codable, Identifiable, Equatable, Sendable {
         error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
         pendingApproval = try c.decodeIfPresent(AgentApprovalRequest.self, forKey: .pendingApproval)
         pendingQuestion = try c.decodeIfPresent(AgentQuestionRequest.self, forKey: .pendingQuestion)
+        crewId = try c.decodeIfPresent(String.self, forKey: .crewId) ?? ""
+        dispatchId = try c.decodeIfPresent(String.self, forKey: .dispatchId) ?? ""
+        crewRole = try c.decodeIfPresent(String.self, forKey: .crewRole) ?? ""
     }
 }
 

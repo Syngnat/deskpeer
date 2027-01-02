@@ -130,16 +130,23 @@ extension DeskPeerCoreVerify {
 
         adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, exitCode: 0)))
 
-        // 6. Per-message agentName survives agent switch + prepareForReconnect preserves conversation
+        // 6. Switching agent clears stale messages while preserving original agentName prior to switch + prepareForReconnect preserves conversation
+        expect(adv.messages.first(where: { $0.runId == "r-live" && $0.role == .assistant })?.agentName == "Claude Code", "First assistant keeps original agentName")
         adv = AgentStreamReducer.selectAgent(state: adv, agentId: "codex")
+        expect(adv.messages.isEmpty, "selectAgent(changed) clears previous agent messages")
         adv = AgentStreamReducer.appendUserPrompt(state: adv, runId: "r-codex", prompt: "Second")
-        let a1 = adv.messages.first(where: { $0.runId == "r-live" && $0.role == .assistant })
         let a2 = adv.messages.first(where: { $0.runId == "r-codex" && $0.role == .assistant })
-        expect(a1?.agentName == "Claude Code", "First assistant keeps original agentName")
         expect(a2?.agentName == "OpenAI Codex", "Second assistant gets new agentName")
 
         let recon = AgentStreamReducer.prepareForReconnect(state: adv)
-        expect(recon.messages.count == adv.messages.count && recon.selectedAgentId == "codex" && recon.activeRunId == nil, "prepareForReconnect preserves messages/agent while settling activeRunId")
+        expect(
+            recon.messages.count == adv.messages.count &&
+            recon.selectedAgentId == "codex" &&
+            recon.activeRunId == "r-codex" &&
+            !recon.discardedRunIds.contains("r-codex") &&
+            recon.messages.last?.statusText == AgentStreamReducer.reconnectingBackgroundStatusText,
+            "prepareForReconnect preserves messages/agent and keeps activeRunId alive non-destructively"
+        )
 
         // 7. kindError discards runId so trailing turn_done after New Chat is ignored
         adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-codex", event: AgentStreamEvent(kind: AgentStreamEvent.kindError, error: "boom")))

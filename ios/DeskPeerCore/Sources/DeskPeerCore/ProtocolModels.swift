@@ -3423,12 +3423,18 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
 }
 
 public struct AgentHistoryToolItem: Codable, Equatable, Sendable {
+    public var id: String
     public var name: String
     public var summary: String
     public var output: String
     public var status: String
 
-    public init(name: String, summary: String = "", output: String = "", status: String = "") {
+    enum CodingKeys: String, CodingKey {
+        case id, name, summary, output, status
+    }
+
+    public init(id: String = "", name: String, summary: String = "", output: String = "", status: String = "") {
+        self.id = id
         self.name = name
         self.summary = summary
         self.output = output
@@ -3437,10 +3443,35 @@ public struct AgentHistoryToolItem: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
         output = try c.decodeIfPresent(String.self, forKey: .output) ?? ""
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+    }
+}
+
+public struct AgentHistoryBlock: Codable, Equatable, Sendable {
+    public var kind: String
+    public var text: String
+    public var toolId: String
+
+    enum CodingKeys: String, CodingKey {
+        case kind, text
+        case toolId = "tool_id"
+    }
+
+    public init(kind: String, text: String = "", toolId: String = "") {
+        self.kind = kind
+        self.text = text
+        self.toolId = toolId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        toolId = try c.decodeIfPresent(String.self, forKey: .toolId) ?? ""
     }
 }
 
@@ -3451,11 +3482,12 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
     public var model: String
     public var timestamp: Int64
     public var tools: [AgentHistoryToolItem]
+    public var blocks: [AgentHistoryBlock]
     public var totalTools: Int
     public var inProgress: Bool
 
     enum CodingKeys: String, CodingKey {
-        case role, text, thinking, model, timestamp, tools
+        case role, text, thinking, model, timestamp, tools, blocks
         case totalTools = "total_tools"
         case inProgress = "in_progress"
     }
@@ -3467,6 +3499,7 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
         model: String = "",
         timestamp: Int64 = 0,
         tools: [AgentHistoryToolItem] = [],
+        blocks: [AgentHistoryBlock] = [],
         totalTools: Int = 0,
         inProgress: Bool = false
     ) {
@@ -3476,6 +3509,7 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
         self.model = model
         self.timestamp = timestamp
         self.tools = tools
+        self.blocks = blocks
         self.totalTools = totalTools
         self.inProgress = inProgress
     }
@@ -3488,6 +3522,7 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
         timestamp = try c.decodeIfPresent(Int64.self, forKey: .timestamp) ?? 0
         tools = try c.decodeIfPresent([AgentHistoryToolItem].self, forKey: .tools) ?? []
+        blocks = try c.decodeIfPresent([AgentHistoryBlock].self, forKey: .blocks) ?? []
         totalTools = try c.decodeIfPresent(Int.self, forKey: .totalTools) ?? 0
         inProgress = try c.decodeIfPresent(Bool.self, forKey: .inProgress) ?? false
     }
@@ -3826,6 +3861,408 @@ public struct AgentWorkspaceContext: Codable, Equatable, Sendable {
     }
 }
 
+public struct AgentCrewTask: Codable, Identifiable, Equatable, Sendable {
+    public var taskId: String
+    public var title: String
+    public var spec: String
+    public var deps: [String]
+    public var assignedDispatchId: String
+    public var agentId: String
+    public var role: String
+    public var status: String
+    public var progressNote: String
+    public var result: String
+    public var failureCount: Int
+    public var circuitBroken: Bool
+
+    public var id: String { taskId }
+
+    enum CodingKeys: String, CodingKey {
+        case title, spec, deps, role, status, result
+        case taskId = "task_id"
+        case assignedDispatchId = "assigned_dispatch_id"
+        case agentId = "agent_id"
+        case progressNote = "progress_note"
+        case failureCount = "failure_count"
+        case circuitBroken = "circuit_broken"
+    }
+
+    public init(
+        taskId: String = "",
+        title: String = "",
+        spec: String = "",
+        deps: [String] = [],
+        assignedDispatchId: String = "",
+        agentId: String = "",
+        role: String = "",
+        status: String = "",
+        progressNote: String = "",
+        result: String = "",
+        failureCount: Int = 0,
+        circuitBroken: Bool = false
+    ) {
+        self.taskId = taskId
+        self.title = title
+        self.spec = spec
+        self.deps = deps
+        self.assignedDispatchId = assignedDispatchId
+        self.agentId = agentId
+        self.role = role
+        self.status = status
+        self.progressNote = progressNote
+        self.result = result
+        self.failureCount = failureCount
+        self.circuitBroken = circuitBroken
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        taskId = try c.decodeIfPresent(String.self, forKey: .taskId) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        spec = try c.decodeIfPresent(String.self, forKey: .spec) ?? ""
+        deps = try c.decodeIfPresent([String].self, forKey: .deps) ?? []
+        assignedDispatchId = try c.decodeIfPresent(String.self, forKey: .assignedDispatchId) ?? ""
+        agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? ""
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        progressNote = try c.decodeIfPresent(String.self, forKey: .progressNote) ?? ""
+        result = try c.decodeIfPresent(String.self, forKey: .result) ?? ""
+        failureCount = try c.decodeIfPresent(Int.self, forKey: .failureCount) ?? 0
+        circuitBroken = try c.decodeIfPresent(Bool.self, forKey: .circuitBroken) ?? false
+    }
+}
+
+public struct AgentCrewWorker: Codable, Identifiable, Equatable, Sendable {
+    public var dispatchId: String
+    public var taskId: String
+    public var backgroundTaskId: String
+    public var label: String
+    public var role: String
+    public var agentId: String
+    public var agentName: String
+    public var model: String
+    public var worktreeMode: String
+    public var worktreePath: String
+    public var branch: String
+    public var lifecycle: String
+    public var outcome: String
+    public var keepOpen: Bool
+    public var changedFiles: Int
+    public var additions: Int
+    public var deletions: Int
+    public var progressNote: String
+    public var latestMail: String
+    public var startedAt: Int64
+    public var updatedAt: Int64
+    public var error: String
+    public var pendingApproval: AgentApprovalRequest?
+    public var pendingQuestion: AgentQuestionRequest?
+
+    public var id: String { dispatchId }
+
+    enum CodingKeys: String, CodingKey {
+        case label, role, model, branch, lifecycle, outcome, additions, deletions, error
+        case dispatchId = "dispatch_id"
+        case taskId = "task_id"
+        case backgroundTaskId = "background_task_id"
+        case agentId = "agent_id"
+        case agentName = "agent_name"
+        case worktreeMode = "worktree_mode"
+        case worktreePath = "worktree_path"
+        case keepOpen = "keep_open"
+        case changedFiles = "changed_files"
+        case progressNote = "progress_note"
+        case latestMail = "latest_mail"
+        case startedAt = "started_at"
+        case updatedAt = "updated_at"
+        case pendingApproval = "pending_approval"
+        case pendingQuestion = "pending_question"
+    }
+
+    public init(
+        dispatchId: String = "",
+        taskId: String = "",
+        backgroundTaskId: String = "",
+        label: String = "",
+        role: String = "",
+        agentId: String = "",
+        agentName: String = "",
+        model: String = "",
+        worktreeMode: String = "",
+        worktreePath: String = "",
+        branch: String = "",
+        lifecycle: String = "",
+        outcome: String = "",
+        keepOpen: Bool = false,
+        changedFiles: Int = 0,
+        additions: Int = 0,
+        deletions: Int = 0,
+        progressNote: String = "",
+        latestMail: String = "",
+        startedAt: Int64 = 0,
+        updatedAt: Int64 = 0,
+        error: String = "",
+        pendingApproval: AgentApprovalRequest? = nil,
+        pendingQuestion: AgentQuestionRequest? = nil
+    ) {
+        self.dispatchId = dispatchId
+        self.taskId = taskId
+        self.backgroundTaskId = backgroundTaskId
+        self.label = label
+        self.role = role
+        self.agentId = agentId
+        self.agentName = agentName
+        self.model = model
+        self.worktreeMode = worktreeMode
+        self.worktreePath = worktreePath
+        self.branch = branch
+        self.lifecycle = lifecycle
+        self.outcome = outcome
+        self.keepOpen = keepOpen
+        self.changedFiles = changedFiles
+        self.additions = additions
+        self.deletions = deletions
+        self.progressNote = progressNote
+        self.latestMail = latestMail
+        self.startedAt = startedAt
+        self.updatedAt = updatedAt
+        self.error = error
+        self.pendingApproval = pendingApproval
+        self.pendingQuestion = pendingQuestion
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dispatchId = try c.decodeIfPresent(String.self, forKey: .dispatchId) ?? ""
+        taskId = try c.decodeIfPresent(String.self, forKey: .taskId) ?? ""
+        backgroundTaskId = try c.decodeIfPresent(String.self, forKey: .backgroundTaskId) ?? ""
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
+        agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? ""
+        agentName = try c.decodeIfPresent(String.self, forKey: .agentName) ?? ""
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        worktreeMode = try c.decodeIfPresent(String.self, forKey: .worktreeMode) ?? ""
+        worktreePath = try c.decodeIfPresent(String.self, forKey: .worktreePath) ?? ""
+        branch = try c.decodeIfPresent(String.self, forKey: .branch) ?? ""
+        lifecycle = try c.decodeIfPresent(String.self, forKey: .lifecycle) ?? ""
+        outcome = try c.decodeIfPresent(String.self, forKey: .outcome) ?? ""
+        keepOpen = try c.decodeIfPresent(Bool.self, forKey: .keepOpen) ?? false
+        changedFiles = try c.decodeIfPresent(Int.self, forKey: .changedFiles) ?? 0
+        additions = try c.decodeIfPresent(Int.self, forKey: .additions) ?? 0
+        deletions = try c.decodeIfPresent(Int.self, forKey: .deletions) ?? 0
+        progressNote = try c.decodeIfPresent(String.self, forKey: .progressNote) ?? ""
+        latestMail = try c.decodeIfPresent(String.self, forKey: .latestMail) ?? ""
+        startedAt = try c.decodeIfPresent(Int64.self, forKey: .startedAt) ?? 0
+        updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
+        error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+        pendingApproval = try c.decodeIfPresent(AgentApprovalRequest.self, forKey: .pendingApproval)
+        pendingQuestion = try c.decodeIfPresent(AgentQuestionRequest.self, forKey: .pendingQuestion)
+    }
+}
+
+public struct AgentCrewGate: Codable, Identifiable, Equatable, Sendable {
+    public var gateId: String
+    public var taskId: String
+    public var dispatchId: String
+    public var workerLabel: String
+    public var question: String
+    public var options: [String]
+    public var status: String
+    public var resolution: String
+    public var createdAt: Int64
+
+    public var id: String { gateId }
+
+    enum CodingKeys: String, CodingKey {
+        case question, options, status, resolution
+        case gateId = "gate_id"
+        case taskId = "task_id"
+        case dispatchId = "dispatch_id"
+        case workerLabel = "worker_label"
+        case createdAt = "created_at"
+    }
+
+    public init(
+        gateId: String = "",
+        taskId: String = "",
+        dispatchId: String = "",
+        workerLabel: String = "",
+        question: String = "",
+        options: [String] = [],
+        status: String = "",
+        resolution: String = "",
+        createdAt: Int64 = 0
+    ) {
+        self.gateId = gateId
+        self.taskId = taskId
+        self.dispatchId = dispatchId
+        self.workerLabel = workerLabel
+        self.question = question
+        self.options = options
+        self.status = status
+        self.resolution = resolution
+        self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        gateId = try c.decodeIfPresent(String.self, forKey: .gateId) ?? ""
+        taskId = try c.decodeIfPresent(String.self, forKey: .taskId) ?? ""
+        dispatchId = try c.decodeIfPresent(String.self, forKey: .dispatchId) ?? ""
+        workerLabel = try c.decodeIfPresent(String.self, forKey: .workerLabel) ?? ""
+        question = try c.decodeIfPresent(String.self, forKey: .question) ?? ""
+        options = try c.decodeIfPresent([String].self, forKey: .options) ?? []
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        resolution = try c.decodeIfPresent(String.self, forKey: .resolution) ?? ""
+        createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
+    }
+}
+
+public struct AgentCrewRunSummary: Codable, Identifiable, Equatable, Sendable {
+    public var crewId: String
+    public var objective: String
+    public var coordinatorId: String
+    public var coordinatorName: String
+    public var coordinatorTaskId: String
+    public var conversationId: String
+    public var allowedAgents: [String]
+    public var cwd: String
+    public var baseRef: String
+    public var integrationPath: String
+    public var integrationBranch: String
+    public var mergeClean: Bool
+    public var conflictFiles: [String]
+    public var totalChangedFiles: Int
+    public var totalAdditions: Int
+    public var totalDeletions: Int
+    public var checkpointId: String
+    public var status: String
+    public var statusNote: String
+    public var maxParallel: Int
+    public var needsYouCount: Int
+    public var tasks: [AgentCrewTask]
+    public var workers: [AgentCrewWorker]
+    public var gates: [AgentCrewGate]
+    public var createdAt: Int64
+    public var updatedAt: Int64
+    public var error: String
+
+    public var id: String { crewId }
+
+    enum CodingKeys: String, CodingKey {
+        case objective, cwd, status, tasks, workers, gates, error
+        case crewId = "crew_id"
+        case coordinatorId = "coordinator_id"
+        case coordinatorName = "coordinator_name"
+        case coordinatorTaskId = "coordinator_task_id"
+        case conversationId = "conversation_id"
+        case allowedAgents = "allowed_agents"
+        case baseRef = "base_ref"
+        case integrationPath = "integration_path"
+        case integrationBranch = "integration_branch"
+        case mergeClean = "merge_clean"
+        case conflictFiles = "conflict_files"
+        case totalChangedFiles = "total_changed_files"
+        case totalAdditions = "total_additions"
+        case totalDeletions = "total_deletions"
+        case checkpointId = "checkpoint_id"
+        case statusNote = "status_note"
+        case maxParallel = "max_parallel"
+        case needsYouCount = "needs_you_count"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+
+    public init(
+        crewId: String = "",
+        objective: String = "",
+        coordinatorId: String = "",
+        coordinatorName: String = "",
+        coordinatorTaskId: String = "",
+        conversationId: String = "",
+        allowedAgents: [String] = [],
+        cwd: String = "",
+        baseRef: String = "",
+        integrationPath: String = "",
+        integrationBranch: String = "",
+        mergeClean: Bool = false,
+        conflictFiles: [String] = [],
+        totalChangedFiles: Int = 0,
+        totalAdditions: Int = 0,
+        totalDeletions: Int = 0,
+        checkpointId: String = "",
+        status: String = "",
+        statusNote: String = "",
+        maxParallel: Int = 0,
+        needsYouCount: Int = 0,
+        tasks: [AgentCrewTask] = [],
+        workers: [AgentCrewWorker] = [],
+        gates: [AgentCrewGate] = [],
+        createdAt: Int64 = 0,
+        updatedAt: Int64 = 0,
+        error: String = ""
+    ) {
+        self.crewId = crewId
+        self.objective = objective
+        self.coordinatorId = coordinatorId
+        self.coordinatorName = coordinatorName
+        self.coordinatorTaskId = coordinatorTaskId
+        self.conversationId = conversationId
+        self.allowedAgents = allowedAgents
+        self.cwd = cwd
+        self.baseRef = baseRef
+        self.integrationPath = integrationPath
+        self.integrationBranch = integrationBranch
+        self.mergeClean = mergeClean
+        self.conflictFiles = conflictFiles
+        self.totalChangedFiles = totalChangedFiles
+        self.totalAdditions = totalAdditions
+        self.totalDeletions = totalDeletions
+        self.checkpointId = checkpointId
+        self.status = status
+        self.statusNote = statusNote
+        self.maxParallel = maxParallel
+        self.needsYouCount = needsYouCount
+        self.tasks = tasks
+        self.workers = workers
+        self.gates = gates
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.error = error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        crewId = try c.decodeIfPresent(String.self, forKey: .crewId) ?? ""
+        objective = try c.decodeIfPresent(String.self, forKey: .objective) ?? ""
+        coordinatorId = try c.decodeIfPresent(String.self, forKey: .coordinatorId) ?? ""
+        coordinatorName = try c.decodeIfPresent(String.self, forKey: .coordinatorName) ?? ""
+        coordinatorTaskId = try c.decodeIfPresent(String.self, forKey: .coordinatorTaskId) ?? ""
+        conversationId = try c.decodeIfPresent(String.self, forKey: .conversationId) ?? ""
+        allowedAgents = try c.decodeIfPresent([String].self, forKey: .allowedAgents) ?? []
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        baseRef = try c.decodeIfPresent(String.self, forKey: .baseRef) ?? ""
+        integrationPath = try c.decodeIfPresent(String.self, forKey: .integrationPath) ?? ""
+        integrationBranch = try c.decodeIfPresent(String.self, forKey: .integrationBranch) ?? ""
+        mergeClean = try c.decodeIfPresent(Bool.self, forKey: .mergeClean) ?? false
+        conflictFiles = try c.decodeIfPresent([String].self, forKey: .conflictFiles) ?? []
+        totalChangedFiles = try c.decodeIfPresent(Int.self, forKey: .totalChangedFiles) ?? 0
+        totalAdditions = try c.decodeIfPresent(Int.self, forKey: .totalAdditions) ?? 0
+        totalDeletions = try c.decodeIfPresent(Int.self, forKey: .totalDeletions) ?? 0
+        checkpointId = try c.decodeIfPresent(String.self, forKey: .checkpointId) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        statusNote = try c.decodeIfPresent(String.self, forKey: .statusNote) ?? ""
+        maxParallel = try c.decodeIfPresent(Int.self, forKey: .maxParallel) ?? 0
+        needsYouCount = try c.decodeIfPresent(Int.self, forKey: .needsYouCount) ?? 0
+        tasks = try c.decodeIfPresent([AgentCrewTask].self, forKey: .tasks) ?? []
+        workers = try c.decodeIfPresent([AgentCrewWorker].self, forKey: .workers) ?? []
+        gates = try c.decodeIfPresent([AgentCrewGate].self, forKey: .gates) ?? []
+        createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
+        updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
+        error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
+}
+
 public struct AgentCatalog: Codable, Equatable, Sendable {
     public var agents: [AgentDescriptor]
     public var allowedRoots: [String]
@@ -3841,6 +4278,8 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
     public var supportsSnapshot: Bool
     public var supportsTasks: Bool
     public var activeTasks: [AgentTaskSummary]
+    public var supportsCrew: Bool
+    public var activeCrews: [AgentCrewRunSummary]
 
     enum CodingKeys: String, CodingKey {
         case agents
@@ -3857,6 +4296,8 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         case supportsSnapshot = "supports_snapshot"
         case supportsTasks = "supports_tasks"
         case activeTasks = "active_tasks"
+        case supportsCrew = "supports_crew"
+        case activeCrews = "active_crews"
     }
 
     public init(
@@ -3873,7 +4314,9 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         defaultApprovalPolicy: String = "",
         supportsSnapshot: Bool = false,
         supportsTasks: Bool = false,
-        activeTasks: [AgentTaskSummary] = []
+        activeTasks: [AgentTaskSummary] = [],
+        supportsCrew: Bool = false,
+        activeCrews: [AgentCrewRunSummary] = []
     ) {
         self.agents = agents
         self.allowedRoots = allowedRoots
@@ -3889,6 +4332,8 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         self.supportsSnapshot = supportsSnapshot
         self.supportsTasks = supportsTasks
         self.activeTasks = activeTasks
+        self.supportsCrew = supportsCrew
+        self.activeCrews = activeCrews
     }
 
     public init(from decoder: Decoder) throws {
@@ -3907,6 +4352,8 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         supportsSnapshot = try c.decodeIfPresent(Bool.self, forKey: .supportsSnapshot) ?? false
         supportsTasks = try c.decodeIfPresent(Bool.self, forKey: .supportsTasks) ?? false
         activeTasks = try c.decodeIfPresent([AgentTaskSummary].self, forKey: .activeTasks) ?? []
+        supportsCrew = try c.decodeIfPresent(Bool.self, forKey: .supportsCrew) ?? false
+        activeCrews = try c.decodeIfPresent([AgentCrewRunSummary].self, forKey: .activeCrews) ?? []
     }
 }
 
@@ -4233,6 +4680,13 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public static let typeWorkspaceContextResult = "workspace_context_result"
     public static let typeSessionMetaUpdate = "session_meta_update"
     public static let typeSessionMetaResult = "session_meta_result"
+    public static let typeCrewStart = "crew_start"
+    public static let typeCrewAction = "crew_action"
+    public static let typeCrewSend = "crew_send"
+    public static let typeCrewGateResolve = "crew_gate_resolve"
+    public static let typeCrewSnapshot = "crew_snapshot"
+    public static let typeCrewList = "crew_list"
+    public static let typeCrewListResult = "crew_list_result"
     public static let typeError = "error"
 
     public var type: String
@@ -4324,9 +4778,18 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public var title: String?
     public var error: String?
     public var errorCode: String?
+    public var crewId: String?
+    public var dispatchId: String?
+    public var gateId: String?
+    public var crewAction: String?
+    public var allowedAgents: [String]?
+    public var maxParallel: Int?
+    public var interrupt: Bool?
+    public var crew: AgentCrewRunSummary?
+    public var crews: [AgentCrewRunSummary]?
 
     enum CodingKeys: String, CodingKey {
-        case type, cwd, prompt, mode, model, refresh, catalog, dirs, event, sessions, messages, data, cols, rows, size, offset, sha256, attachment, replay, path, query, limit, decision, answers, cancelled, ok, message, truncated, files, artifact, tasks, task, review, error, branch, staged, worktrees, pinned, deleted, title
+        case type, cwd, prompt, mode, model, refresh, catalog, dirs, event, sessions, messages, data, cols, rows, size, offset, sha256, attachment, replay, path, query, limit, decision, answers, cancelled, ok, message, truncated, files, artifact, tasks, task, review, error, branch, staged, worktrees, pinned, deleted, title, interrupt, crew, crews
         case reasoningEffort = "reasoning_effort"
         case hasMore = "has_more"
         case totalMessages = "total_messages"
@@ -4376,6 +4839,12 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         case arenaEntries = "arena_entries"
         case workspaceContext = "workspace_context"
         case errorCode = "error_code"
+        case crewId = "crew_id"
+        case dispatchId = "dispatch_id"
+        case gateId = "gate_id"
+        case crewAction = "crew_action"
+        case allowedAgents = "allowed_agents"
+        case maxParallel = "max_parallel"
     }
 
     public init(
@@ -4467,7 +4936,16 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         deleted: Bool? = nil,
         title: String? = nil,
         error: String? = nil,
-        errorCode: String? = nil
+        errorCode: String? = nil,
+        crewId: String? = nil,
+        dispatchId: String? = nil,
+        gateId: String? = nil,
+        crewAction: String? = nil,
+        allowedAgents: [String]? = nil,
+        maxParallel: Int? = nil,
+        interrupt: Bool? = nil,
+        crew: AgentCrewRunSummary? = nil,
+        crews: [AgentCrewRunSummary]? = nil
     ) {
         self.type = type
         self.requestId = requestId
@@ -4558,6 +5036,15 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         self.title = title
         self.error = error
         self.errorCode = errorCode
+        self.crewId = crewId
+        self.dispatchId = dispatchId
+        self.gateId = gateId
+        self.crewAction = crewAction
+        self.allowedAgents = allowedAgents
+        self.maxParallel = maxParallel
+        self.interrupt = interrupt
+        self.crew = crew
+        self.crews = crews
     }
 
     public init(from decoder: Decoder) throws {
@@ -4651,5 +5138,14 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         title = try c.decodeIfPresent(String.self, forKey: .title)
         error = try c.decodeIfPresent(String.self, forKey: .error)
         errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
+        crewId = try c.decodeIfPresent(String.self, forKey: .crewId)
+        dispatchId = try c.decodeIfPresent(String.self, forKey: .dispatchId)
+        gateId = try c.decodeIfPresent(String.self, forKey: .gateId)
+        crewAction = try c.decodeIfPresent(String.self, forKey: .crewAction)
+        allowedAgents = try c.decodeIfPresent([String].self, forKey: .allowedAgents)
+        maxParallel = try c.decodeIfPresent(Int.self, forKey: .maxParallel)
+        interrupt = try c.decodeIfPresent(Bool.self, forKey: .interrupt)
+        crew = try c.decodeIfPresent(AgentCrewRunSummary.self, forKey: .crew)
+        crews = try c.decodeIfPresent([AgentCrewRunSummary].self, forKey: .crews)
     }
 }

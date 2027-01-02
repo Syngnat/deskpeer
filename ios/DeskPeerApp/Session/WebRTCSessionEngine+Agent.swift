@@ -112,10 +112,6 @@ extension WebRTCSessionEngine {
             }
             let previousMode = self.state.agentState.interactionMode
             let previousAgent = self.state.agentState.selectedAgentId
-            if previousAgent != trimmed,
-               let activeRun = self.state.agentState.activeRunId, !activeRun.isEmpty {
-                _ = self.sendAgentMessage(AgentMessage(type: AgentMessage.typeCancel, requestId: Wire.newId(), runId: activeRun))
-            }
             let nextAgentState = AgentStreamReducer.selectAgent(state: self.state.agentState, agentId: trimmed)
             var next = self.state
             next.agentState = nextAgentState
@@ -141,9 +137,6 @@ extension WebRTCSessionEngine {
             let previousCwd = self.state.agentState.selectedCwd
             let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty && !AgentPathHelper.pathsEqual(previousCwd, trimmed) {
-                if let activeRun = self.state.agentState.activeRunId, !activeRun.isEmpty {
-                    _ = self.sendAgentMessage(AgentMessage(type: AgentMessage.typeCancel, requestId: Wire.newId(), runId: activeRun))
-                }
                 self.cancelPendingAgentUploadsOnHost(self.state.agentState.pendingAttachments)
             }
             let nextAgentState = AgentStreamReducer.selectWorkspace(state: self.state.agentState, cwd: cwd)
@@ -304,7 +297,7 @@ extension WebRTCSessionEngine {
     public func sendAgentPrompt(_ rawPrompt: String) -> Bool {
         let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let cur = state.agentState
-        if cur.externalInProgress && !cur.hasReadyAttachments && !trimmed.isEmpty {
+        if cur.externalInProgress && (!trimmed.isEmpty || cur.hasReadyAttachments) && !cur.hasUploadingAttachments {
             return enqueueAgentPrompt(trimmed)
         }
         return sendAgentPromptInternal(rawPrompt, overrideAttachments: nil)
@@ -332,6 +325,33 @@ extension WebRTCSessionEngine {
         let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isClosed() else { return false }
         let current = state.agentState
+        let slashCrewGoal = AgentCrewReducer.parseCrewSlashGoal(prompt)
+        if let slashCrewGoal, slashCrewGoal.isEmpty, overrideAttachments == nil, !current.hasReadyAttachments {
+            var next = state
+            next.agentState.crewModeEnabled = true
+            next.agentState.crewSheetOpen = true
+            next.agentState.errorBanner = nil
+            state = next
+            return true
+        }
+        if slashCrewGoal == nil,
+           let steerDispatchId = current.steerTargetDispatchId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !steerDispatchId.isEmpty,
+           let activeCrew = current.activeCrew {
+            guard !prompt.isEmpty else { return false }
+            let ok = sendAgentCrewMessageSync(
+                prompt: prompt,
+                dispatchId: steerDispatchId,
+                interrupt: current.steerInterrupt,
+                crewId: activeCrew.crewId
+            )
+            if ok {
+                var next = state
+                next.agentState.steerTargetDispatchId = nil
+                state = next
+            }
+            return ok
+        }
         let cwd = current.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !current.isRunning,
               current.hasSelectableAgent,
@@ -350,33 +370,94 @@ extension WebRTCSessionEngine {
             }
             attachmentsToSend = current.pendingAttachments.filter { $0.ready && ($0.error?.isEmpty ?? true) }
         }
-        guard !prompt.isEmpty || !attachmentsToSend.isEmpty else { return false }
+        let effectivePrompt = slashCrewGoal ?? prompt
+        guard !effectivePrompt.isEmpty || !attachmentsToSend.isEmpty else { return false }
         let attachmentIds = attachmentsToSend.map(\.id).filter { !$0.isEmpty }
+        let shouldStartCrew = (slashCrewGoal != nil) ||
+            (current.crewModeEnabled && !AgentCrewReducer.isCrewRunningOnThread(current.activeCrew))
+        if !shouldStartCrew && current.crewModeEnabled && AgentCrewReducer.isCrewRunningOnThread(current.activeCrew) {
+            let activeCrewId = current.activeCrew?.crewId ?? ""
+            let ok = sendAgentCrewMessageSync(
+                prompt: effectivePrompt,
+                dispatchId: nil,
+                interrupt: false,
+                crewId: activeCrewId,
+                attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds
+            )
+            if ok {
+                let uid = Wire.newId()
+                var next = state
+                next.agentState.messages.append(
+                    AgentChatMessage(
+                        id: "\(uid)-user",
+                        runId: uid,
+                        role: .user,
+                        text: effectivePrompt,
+                        attachments: attachmentsToSend,
+                        isStreaming: false
+                    )
+                )
+                if overrideAttachments == nil {
+                    next.agentState.pendingAttachments = []
+                }
+                next.agentState.errorBanner = nil
+                state = next
+            }
+            return ok
+        }
         let runId = Wire.newId()
         let taskId = runId
-        let msg = AgentMessage(
-            type: AgentMessage.typeRun,
-            requestId: Wire.newId(),
-            runId: runId,
-            agentId: current.selectedAgentId,
-            cwd: cwd,
-            prompt: prompt,
-            conversationId: current.conversationId.isEmpty ? nil : current.conversationId,
-            mode: current.selectedMode.isEmpty ? nil : current.selectedMode,
-            model: current.selectedModel.isEmpty ? nil : current.selectedModel,
-            reasoningEffort: current.selectedEffort.isEmpty ? nil : current.selectedEffort,
-            attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds,
-            taskId: taskId,
-            approvalPolicy: current.approvalPolicy,
-            useWorktree: current.useWorktree ? true : nil
-        )
+        let allowedPool = shouldStartCrew
+            ? AgentCrewReducer.sanitizeAllowedAgents(current.crewAllowedAgents, agents: current.agents)
+            : []
+        let msg: AgentMessage
+        if shouldStartCrew {
+            msg = AgentMessage(
+                type: AgentMessage.typeCrewStart,
+                requestId: Wire.newId(),
+                runId: runId,
+                agentId: current.selectedAgentId,
+                cwd: cwd,
+                prompt: effectivePrompt,
+                conversationId: current.conversationId.isEmpty ? nil : current.conversationId,
+                mode: current.selectedMode.isEmpty ? nil : current.selectedMode,
+                model: current.selectedModel.isEmpty ? nil : current.selectedModel,
+                reasoningEffort: current.selectedEffort.isEmpty ? nil : current.selectedEffort,
+                attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds,
+                taskId: taskId,
+                approvalPolicy: current.approvalPolicy,
+                allowedAgents: allowedPool.isEmpty ? nil : allowedPool,
+                maxParallel: AgentCrewReducer.clampMaxParallel(current.crewMaxParallel)
+            )
+        } else {
+            msg = AgentMessage(
+                type: AgentMessage.typeRun,
+                requestId: Wire.newId(),
+                runId: runId,
+                agentId: current.selectedAgentId,
+                cwd: cwd,
+                prompt: effectivePrompt,
+                conversationId: current.conversationId.isEmpty ? nil : current.conversationId,
+                mode: current.selectedMode.isEmpty ? nil : current.selectedMode,
+                model: current.selectedModel.isEmpty ? nil : current.selectedModel,
+                reasoningEffort: current.selectedEffort.isEmpty ? nil : current.selectedEffort,
+                attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds,
+                taskId: taskId,
+                approvalPolicy: current.approvalPolicy,
+                useWorktree: current.useWorktree ? true : nil
+            )
+        }
         switch sendAgentMessage(msg) {
         case .success:
+            var baseState = current
+            if slashCrewGoal != nil {
+                baseState.crewModeEnabled = true
+            }
             var next = state
             next.agentState = AgentStreamReducer.appendUserPrompt(
-                state: current,
+                state: baseState,
                 runId: runId,
-                prompt: prompt,
+                prompt: effectivePrompt,
                 attachments: attachmentsToSend,
                 clearPendingAttachments: overrideAttachments == nil
             )
@@ -528,6 +609,7 @@ extension WebRTCSessionEngine {
             }
             var next = self.state
             next.agentState.pendingSteerPrompt = ""
+            next.agentState.pendingSteerRequested = false
             next.agentState = AgentStreamReducer.discardActiveRun(state: next.agentState, error: errText)
             self.state = next
         }
@@ -604,15 +686,12 @@ extension WebRTCSessionEngine {
                     return
                 }
             }
-            let previousMode = self.state.agentState.interactionMode
-            if let activeRun = self.state.agentState.activeRunId, !activeRun.isEmpty {
-                _ = self.sendAgentMessage(AgentMessage(type: AgentMessage.typeCancel, requestId: Wire.newId(), runId: activeRun))
-            }
             self.cancelPendingAgentUploadsOnHost(self.state.agentState.pendingAttachments)
             var next = self.state
             next.agentState = AgentStreamReducer.openHistory(state: next.agentState, item: item)
             let convId = next.agentState.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
             var historyLoadMsg: AgentMessage?
+            var taskSubscribeMsg: AgentMessage?
             if !convId.isEmpty {
                 let reqId = Wire.newId()
                 next.agentState.pendingHistoryLoadRequestId = reqId
@@ -624,10 +703,25 @@ extension WebRTCSessionEngine {
                     conversationId: convId,
                     limit: 40
                 )
+                if let activeTaskId = next.agentState.activeTaskId,
+                   !activeTaskId.isEmpty,
+                   next.agentState.isRunning {
+                    let subReqId = Wire.newId()
+                    next.agentState.pendingTaskSubscribeRequestId = subReqId
+                    taskSubscribeMsg = AgentMessage(
+                        type: AgentMessage.typeTaskSubscribe,
+                        requestId: subReqId,
+                        taskId: activeTaskId,
+                        sinceSeq: 0
+                    )
+                }
             }
             self.state = next
             if let historyLoadMsg {
                 _ = self.sendAgentMessage(historyLoadMsg)
+            }
+            if let taskSubscribeMsg {
+                _ = self.sendAgentMessage(taskSubscribeMsg)
             }
             if next.agentState.interactionMode == .pty {
                 self.reopenAgentPtyOnMain()
@@ -640,9 +734,6 @@ extension WebRTCSessionEngine {
     public func newAgentConversation() {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
-            if let activeRun = self.state.agentState.activeRunId, !activeRun.isEmpty {
-                _ = self.sendAgentMessage(AgentMessage(type: AgentMessage.typeCancel, requestId: Wire.newId(), runId: activeRun))
-            }
             self.cancelPendingAgentUploadsOnHost(self.state.agentState.pendingAttachments)
             var next = self.state
             next.agentState = AgentStreamReducer.startNewConversation(state: next.agentState)
@@ -783,6 +874,9 @@ extension WebRTCSessionEngine {
                 self.reopenAgentPtyOnMain()
             }
             if st.catalogLoaded {
+                if st.supportsCrew {
+                    self.requestAgentCrewList()
+                }
                 if st.supportsTasks, let tid = st.activeTaskId, !tid.isEmpty {
                     self.subscribeToAgentTask(tid, sinceSeq: st.lastSeq)
                 } else if !st.conversationId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -978,14 +1072,36 @@ extension WebRTCSessionEngine {
                 let currentGen = self.withStateLock { self.agentPtyGeneration }
                 guard currentGen == capturedGen else { return }
             }
-            let previousMode = self.state.agentState.interactionMode
-            let prevAgentId = self.state.agentState.selectedAgentId
-            let prevCwd = self.state.agentState.selectedCwd
-            let prevBrowsingDir = self.state.agentState.browsingDir
-            let hadAddingRoot = (self.state.agentState.addingRootPath != nil)
-            let previousPtyError = self.state.agentState.ptyError
-            let wasPtyReady = self.state.agentState.ptyReady
-            var reduced = AgentStreamReducer.reduce(state: self.state.agentState, message: msg)
+            let beforeState = self.state.agentState
+            let previousMode = beforeState.interactionMode
+            let prevAgentId = beforeState.selectedAgentId
+            let prevCwd = beforeState.selectedCwd
+            let prevBrowsingDir = beforeState.browsingDir
+            let prevActiveRunId = beforeState.activeRunId
+            let prevDiscardedRunIds = beforeState.discardedRunIds
+            let prevDetachedRuns = beforeState.detachedRuns
+            let prevTasks = beforeState.tasks
+            let prevCrewCoordTaskId = beforeState.activeCrew?.coordinatorTaskId.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let hadAddingRoot = (beforeState.addingRootPath != nil)
+            let previousPtyError = beforeState.ptyError
+            let wasPtyReady = beforeState.ptyReady
+            var reduced = AgentStreamReducer.reduce(state: beforeState, message: msg)
+            let catalogPlan: AgentPostCatalogPlan? = (msgType == AgentMessage.typeCatalog)
+                ? msg.catalog.map {
+                    AgentPostCatalogPlan.plan(
+                        beforeCatalog: beforeState,
+                        afterCatalog: reduced,
+                        catalog: $0,
+                        hasExplicitInitialCwd: self.initialCwd != nil
+                    )
+                }
+                : nil
+            if let adopt = catalogPlan?.adoptTask {
+                reduced = AgentStreamReducer.adoptActiveCatalogTask(adopt, in: reduced)
+            }
+            if let subId = catalogPlan?.subscribeTaskId, !subId.isEmpty, reduced.activeTaskId == nil {
+                reduced.activeTaskId = subId
+            }
             if msgType == AgentMessage.typeError {
                 reduced.isLoadingDiff = false
                 reduced.isLoadingFilePreview = false
@@ -1032,13 +1148,15 @@ extension WebRTCSessionEngine {
                 if !reduced.browsingDir.isEmpty && (browsingChanged || finishedAddingRoot) {
                     self.listAgentDirs(cwd: reduced.browsingDir)
                 }
-                if reduced.supportsTasks,
-                   let taskIdToReplay = reduced.activeTaskId ?? reduced.activeRunId,
-                   !taskIdToReplay.isEmpty {
-                    self.subscribeToAgentTask(taskIdToReplay, sinceSeq: reduced.lastSeq)
-                } else if !reduced.conversationId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                    (reduced.activeTaskId?.isEmpty ?? true) &&
-                    !reduced.isRunning {
+                if reduced.supportsCrew {
+                    self.requestAgentCrewList()
+                }
+                if let subId = catalogPlan?.subscribeTaskId, !subId.isEmpty {
+                    self.subscribeToAgentTask(subId, sinceSeq: catalogPlan?.subscribeSinceSeq ?? 0)
+                }
+                if let histCid = catalogPlan?.loadHistoryConversationId,
+                   !histCid.isEmpty,
+                   self.state.agentState.pendingHistoryLoadRequestId == nil {
                     self.reloadActiveAgentHistoryOnMain()
                 }
                 if previousMode == .pty && reduced.interactionMode == .chat {
@@ -1057,6 +1175,13 @@ extension WebRTCSessionEngine {
                         self.state = failed
                     }
                 }
+            } else if msgType == AgentMessage.typeCrewSnapshot {
+                if self.state.agentState.activeCrew?.status.caseInsensitiveCompare(AgentCrewPolicy.statusApplied) == .orderedSame {
+                    self.requestAgentGitStatus()
+                    if self.state.agentState.latestDiff != nil {
+                        self.requestAgentGitDiff()
+                    }
+                }
             } else if (msgType == AgentMessage.typeGitRevertResult || msgType == AgentMessage.typeRollbackResult),
                       msg.ok == true,
                       self.state.agentState.latestDiff != nil {
@@ -1073,16 +1198,52 @@ extension WebRTCSessionEngine {
                 let isArenaRun = !evRunId.isEmpty &&
                     (self.state.agentState.arenaEntries.contains(where: { $0.runId == evRunId || $0.taskId == evRunId }) ||
                         (evRunId.hasPrefix("arena-") && evRunId != self.state.agentState.activeRunId))
+                let evTaskId = msg.taskId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let matchesCrewCoord = !prevCrewCoordTaskId.isEmpty && (evRunId == prevCrewCoordTaskId || evTaskId == prevCrewCoordTaskId)
+                let wasForegroundRun = prevActiveRunId != nil &&
+                    !(msg.replay != true && !evRunId.isEmpty && prevDiscardedRunIds.contains(evRunId)) &&
+                    (evRunId.isEmpty || evRunId == prevActiveRunId || matchesCrewCoord)
                 if isArenaRun {
                     if kind == AgentStreamEvent.kindTurnDone || kind == AgentStreamEvent.kindError {
                         self.requestAgentWorktrees()
                     }
                 } else if kind == AgentStreamEvent.kindTurnDone {
-                    let wasCancelled = ev.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "cancelled"
-                    self.requestAgentHistory()
-                    self.drainNextQueuedOrSteerAgentPromptOnMain(wasCancelled: wasCancelled)
+                    let wasDetached = (!evRunId.isEmpty && prevDetachedRuns[evRunId] != nil) ||
+                        (!evTaskId.isEmpty && prevDetachedRuns[evTaskId] != nil) ||
+                        prevDetachedRuns.values.contains(where: {
+                            (!evRunId.isEmpty && ($0.runId == evRunId || $0.taskId == evRunId)) ||
+                                (!evTaskId.isEmpty && ($0.taskId == evTaskId || $0.runId == evTaskId))
+                        }) ||
+                        prevTasks.contains(where: {
+                            (!evTaskId.isEmpty && ($0.taskId == evTaskId || $0.runId == evTaskId)) ||
+                                (!evRunId.isEmpty && ($0.runId == evRunId || $0.taskId == evRunId))
+                        })
+                    if wasForegroundRun || wasDetached {
+                        self.requestAgentHistory()
+                    }
+                    if wasForegroundRun {
+                        let wasCancelled = ev.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "cancelled"
+                        self.drainNextQueuedOrSteerAgentPromptOnMain(wasCancelled: wasCancelled)
+                    }
                 } else if kind == AgentStreamEvent.kindError {
-                    self.drainNextQueuedOrSteerAgentPromptOnMain(wasCancelled: false)
+                    if wasForegroundRun {
+                        self.drainNextQueuedOrSteerAgentPromptOnMain(wasCancelled: false)
+                    }
+                }
+            } else if msgType == AgentMessage.typeTaskSubscribed {
+                if let task = msg.task,
+                   AgentBackgroundReattach.isTerminalTaskStatus(task.status),
+                   !self.state.agentState.conversationId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   self.state.agentState.pendingHistoryLoadRequestId == nil {
+                    self.reloadActiveAgentHistoryOnMain()
+                }
+            } else if msgType == AgentMessage.typeError {
+                let errCode = msg.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                if errCode == "task_not_found",
+                   !self.state.agentState.conversationId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   !self.state.agentState.isRunning,
+                   self.state.agentState.pendingHistoryLoadRequestId == nil {
+                    self.reloadActiveAgentHistoryOnMain()
                 }
             } else if msgType == AgentMessage.typeHistoryMessages {
                 if !self.state.agentState.externalInProgress &&

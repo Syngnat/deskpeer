@@ -18,6 +18,7 @@ func BuiltinAgentSlashCommands(tr func(string) string) []AgentSlashCommand {
 		{Command: "/screenshot", Description: tr("Capture host screen snapshot"), Scope: "deskpeer"},
 		{Command: "/review", Description: tr("Cross-review current diff with another Agent"), Scope: "deskpeer"},
 		{Command: "/handoff", Description: tr("Hand off task context to another Agent"), Scope: "deskpeer"},
+		{Command: "/crew", Description: tr("Launch multi-agent AI Crew on an objective"), Scope: "deskpeer"},
 	}
 }
 
@@ -30,6 +31,22 @@ func IsDeskPeerSlashShortcut(cmd string) bool {
 	default:
 		return false
 	}
+}
+
+// ParseCrewSlashCommand parses "/crew <objective>" (or bare "/crew") from a composer draft.
+func ParseCrewSlashCommand(raw string) (objective string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < len("/crew") || !strings.EqualFold(trimmed[:len("/crew")], "/crew") {
+		return "", false
+	}
+	rest := trimmed[len("/crew"):]
+	if rest != "" {
+		r := rest[0]
+		if r != ' ' && r != '\t' && r != '\n' && r != '\r' {
+			return "", false
+		}
+	}
+	return strings.TrimSpace(rest), true
 }
 
 // FilterSlashCommands returns matching DeskPeer slash commands when draft starts with '/' on a single token.

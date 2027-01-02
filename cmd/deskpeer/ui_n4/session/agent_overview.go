@@ -51,6 +51,7 @@ func renderAgentOverviewPanel(
 						Children(func() {
 							renderAgentOverviewHeader(c, tok, act, reduceMotion)
 							renderAgentOverviewPrimaryActions(c, tok, ag, act, reduceMotion)
+							renderAgentOverviewCrewSection(c, tok, ag, act, reduceMotion)
 							ui.Box(c).WidthPercent(100).Height(1).Background(tok.ColorDivider).Margin(4, 0)
 							renderAgentOverviewCollabSection(c, tok, ag, act, reduceMotion)
 							ui.Box(c).WidthPercent(100).Height(1).Background(tok.ColorDivider).Margin(4, 0)

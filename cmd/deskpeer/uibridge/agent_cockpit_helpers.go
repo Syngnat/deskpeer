@@ -28,6 +28,7 @@ func SummarizeToolsActivity(tools []AgentToolCardState, streaming bool, tr func(
 	editedFilesSet := make(map[string]struct{})
 	unlabelledEdits := 0
 	var activeTool *AgentToolCardState
+	activeOrdinal := 0
 
 	for i := range visible {
 		tc := visible[i]
@@ -35,6 +36,7 @@ func SummarizeToolsActivity(tools []AgentToolCardState, streaming bool, tr func(
 		case "running":
 			running++
 			activeTool = &visible[i]
+			activeOrdinal = i + 1
 		case "error":
 			failed++
 		}
@@ -79,7 +81,11 @@ func SummarizeToolsActivity(tools []AgentToolCardState, streaming bool, tr func(
 
 	if running > 0 || streaming {
 		var parts []string
-		parts = append(parts, tr("Running"))
+		runHeader := tr("Running")
+		if running > 0 && len(visible) >= 2 && activeOrdinal > 0 {
+			runHeader = fmt.Sprintf("%s (%d/%d)", tr("Running"), activeOrdinal, len(visible))
+		}
+		parts = append(parts, runHeader)
 		if breakdown != "" {
 			parts = append(parts, breakdown)
 		} else {

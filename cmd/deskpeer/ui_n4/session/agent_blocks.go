@@ -141,14 +141,28 @@ func renderAgentToolCard(c *ui.Context, tok styles.Tokens, cwd, msgID string, tc
 			outWrap := ui.Box(c).WidthPercent(100).Padding(2, 0, 4, 16)
 			motion.ApplyCollapseTransition(outWrap, "tool-out-"+msgID+"-"+tc.ID, reduceMotion).Children(func() {
 				bodyText := strings.TrimSpace(tc.Output)
+				displayText, _, canToggleFull := uibridge.CapToolOutputForDisplay(bodyText, tc.FullOutput)
 				ui.Column(c).WidthPercent(100).Padding(8, 12).Gap(6).Radius(styles.RadiusSM).Background(tok.ColorCanvasBG).Children(func() {
-					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, act.Translate("Tool output")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextMuted).Grow(1)
+						if canToggleFull {
+							toggleLbl := act.Translate("Show full output")
+							if tc.FullOutput {
+								toggleLbl = act.Translate("Show tail only")
+							}
+							kit.KeycapButton(c, tok, toggleLbl, kit.ButtonOpts{
+								Key:          "tool-full-" + msgID + "-" + tc.ID,
+								Height:       22,
+								ReduceMotion: reduceMotion,
+							}, func() {
+								act.Agent.ToggleToolFullOutput(msgID, tc.ID)
+							})
+						}
 						kit.IconKeycap(c, tok, icons.Copy, act.Translate("Copy"), 22, true, false, reduceMotion, func() {
 							act.Agent.CopyText(bodyText)
 						})
 					})
-					ui.Text(c, bodyText).Font(styles.FontMono).FontSize(styles.TextXS).LineHeight(1.45).TextColor(tok.ColorTextSecondary).Selectable()
+					ui.Text(c, displayText).Font(styles.FontMono).FontSize(styles.TextXS).LineHeight(1.45).TextColor(tok.ColorTextSecondary).Selectable()
 				})
 			})
 		} else if tc.Status == "running" && expandable && !tc.UserToggled {

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"syngnat.top/deskpeer/internal/protocol"
@@ -55,6 +56,10 @@ type StreamRunRequest struct {
 	// OnPTYClosed, when non-nil, is invoked right as RunStream tears down an
 	// active restricted PTY after pre-flight validation succeeds.
 	OnPTYClosed func()
+	// OrchEnv injects strictly allowlisted DESKPEER_ORCH_* environment variables
+	// after terminal.SanitizeChildEnv for Crew Coordinator/Worker dispatches and
+	// bypasses shared warm daemon reuse so per-dispatch tokens stay isolated.
+	OrchEnv map[string]string
 }
 
 // StreamRunResult summarizes a completed or cancelled streaming Agent CLI run.
@@ -234,7 +239,8 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 	}()
 
 	isCodexResume := strings.EqualFold(req.Agent.Kind, KindCodex) && strings.TrimSpace(req.ConversationID) != ""
-	attempt, err := r.runOneShotStreamAttempt(runCtx, req, realCwd, execBin, execArgs, req.ConversationID, "", isCodexResume, false)
+	emittedWaitingStatus := false
+	attempt, err := r.runOneShotStreamAttempt(runCtx, req, realCwd, execBin, execArgs, req.ConversationID, "", isCodexResume, false, &emittedWaitingStatus)
 	if err != nil {
 		return StreamRunResult{}, err
 	}
@@ -248,7 +254,7 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 		if !sleepWithContext(runCtx, delay) {
 			return r.emitOneShotCancelled(req, attempt.startedAt), nil
 		}
-		attempt, err = r.runOneShotStreamAttempt(runCtx, req, realCwd, execBin, execArgs, req.ConversationID, "", true, false)
+		attempt, err = r.runOneShotStreamAttempt(runCtx, req, realCwd, execBin, execArgs, req.ConversationID, "", true, false, &emittedWaitingStatus)
 		if err != nil {
 			return StreamRunResult{}, err
 		}
@@ -265,7 +271,7 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 	if !req.Agent.Capabilities.Probed || req.Agent.Capabilities.CodexExecFork {
 		if forkBin, forkArgs, fErr := buildCodexForkStreamCmd(req.Agent, cmdReq); fErr == nil {
 			if forkExecBin, forkExecArgs, lErr := resolveLaunchTarget(runtime.GOOS, forkBin, forkArgs, candidateSearchDirs()); lErr == nil {
-				forkAttempt, forkRunErr := r.runOneShotStreamAttempt(runCtx, req, realCwd, forkExecBin, forkExecArgs, "", codexAutoForkStatusNotice, false, true)
+				forkAttempt, forkRunErr := r.runOneShotStreamAttempt(runCtx, req, realCwd, forkExecBin, forkExecArgs, "", codexAutoForkStatusNotice, false, true, &emittedWaitingStatus)
 				if forkRunErr == nil && !forkAttempt.failedBeforeOutput {
 					return forkAttempt.res, nil
 				}
@@ -328,26 +334,43 @@ func (r *Runner) runOneShotStreamAttempt(
 	forkNotice string,
 	suppressCodexLockTerminal bool,
 	suppressEmptyFailureTerminal bool,
+	emittedWaitingStatus *bool,
 ) (oneShotAttemptOutcome, error) {
 	if err := runCtx.Err(); err != nil {
 		return oneShotAttemptOutcome{}, err
 	}
 
-	proc, err := startStreamProcess(execBin, execArgs, realCwd, enrichedEnv())
+	proc, err := startStreamProcessWithStdinAndTransform(execBin, execArgs, realCwd, enrichedEnv(), false, applyOrchEnvOverlay(req.OrchEnv))
 	if err != nil {
 		return oneShotAttemptOutcome{}, err
 	}
 
 	startedAt := time.Now()
 	emittedAny := false
+	var sawModelDelta atomic.Bool
+	var emitMu sync.Mutex
 	forkNoticeEmitted := false
 	emitRaw := func(ev protocol.AgentStreamEvent) {
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		if isModelResponseDeltaEvent(ev.Kind) {
+			sawModelDelta.Store(true)
+		} else if ev.Kind == protocol.AgentEventStatus && ev.Status == WaitingForModelResponseStatus && sawModelDelta.Load() {
+			return
+		}
 		if req.OnEvent == nil {
 			return
 		}
 		for _, chunk := range SplitStreamEvent(ev, safeEventChunkBytes) {
 			req.OnEvent(chunk)
 		}
+	}
+	if emittedWaitingStatus != nil && !*emittedWaitingStatus && !sawModelDelta.Load() {
+		*emittedWaitingStatus = true
+		emitRaw(protocol.AgentStreamEvent{
+			Kind:   protocol.AgentEventStatus,
+			Status: WaitingForModelResponseStatus,
+		})
 	}
 	emit := func(ev protocol.AgentStreamEvent) {
 		if forkNotice != "" {

@@ -199,7 +199,46 @@ object Wire {
     const val AGENT_MSG_WORKSPACE_CONTEXT_RESULT = "workspace_context_result"
     const val AGENT_MSG_SESSION_META_UPDATE = "session_meta_update"
     const val AGENT_MSG_SESSION_META_RESULT = "session_meta_result"
+    const val AGENT_MSG_CREW_START = "crew_start"
+    const val AGENT_MSG_CREW_ACTION = "crew_action"
+    const val AGENT_MSG_CREW_SEND = "crew_send"
+    const val AGENT_MSG_CREW_GATE_RESOLVE = "crew_gate_resolve"
+    const val AGENT_MSG_CREW_SNAPSHOT = "crew_snapshot"
+    const val AGENT_MSG_CREW_LIST = "crew_list"
+    const val AGENT_MSG_CREW_LIST_RESULT = "crew_list_result"
     const val AGENT_MSG_ERROR = "error"
+
+    const val AGENT_CREW_STATUS_PLANNING = "planning"
+    const val AGENT_CREW_STATUS_WAITING_WORKERS = "waiting_workers"
+    const val AGENT_CREW_STATUS_WAKING_BRAIN = "waking_brain"
+    const val AGENT_CREW_STATUS_REVIEWING = "reviewing"
+    const val AGENT_CREW_STATUS_NEEDS_YOU = "needs_you"
+    const val AGENT_CREW_STATUS_READY_TO_APPLY = "ready_to_apply"
+    const val AGENT_CREW_STATUS_APPLIED = "applied"
+    const val AGENT_CREW_STATUS_FAILED = "failed"
+    const val AGENT_CREW_STATUS_CANCELLED = "cancelled"
+
+    const val AGENT_CREW_TASK_PENDING = "pending"
+    const val AGENT_CREW_TASK_READY = "ready"
+    const val AGENT_CREW_TASK_DISPATCHED = "dispatched"
+    const val AGENT_CREW_TASK_COMPLETED = "completed"
+    const val AGENT_CREW_TASK_FAILED = "failed"
+    const val AGENT_CREW_TASK_BLOCKED = "blocked"
+
+    const val AGENT_CREW_WORKER_RUNNING = "running"
+    const val AGENT_CREW_WORKER_DORMANT = "dormant"
+    const val AGENT_CREW_WORKER_EXITED = "exited"
+
+    const val AGENT_CREW_GATE_OPEN = "open"
+    const val AGENT_CREW_GATE_RESOLVED = "resolved"
+
+    const val AGENT_CREW_ACTION_CANCEL = "cancel"
+    const val AGENT_CREW_ACTION_STOP_WORKER = "stop_worker"
+    const val AGENT_CREW_ACTION_KEEP_OPEN = "keep_open"
+    const val AGENT_CREW_ACTION_RELEASE = "release"
+    const val AGENT_CREW_ACTION_MERGE_CHECK = "merge_check"
+    const val AGENT_CREW_ACTION_APPLY_INTEGRATION = "apply_integration"
+    const val AGENT_CREW_ACTION_DISCARD = "discard"
 
     const val AGENT_MANAGE_TOGGLE_AGENT = "toggle_agent"
     const val AGENT_MANAGE_UPSERT_OVERRIDE = "upsert_override"
@@ -1214,6 +1253,97 @@ data class AgentTaskSummary(
     val error: String = "",
     @SerialName("pending_approval") val pendingApproval: AgentApprovalRequest? = null,
     @SerialName("pending_question") val pendingQuestion: AgentQuestionRequest? = null,
+    @SerialName("crew_id") val crewId: String = "",
+    @SerialName("dispatch_id") val dispatchId: String = "",
+    @SerialName("crew_role") val crewRole: String = "",
+)
+
+@Serializable
+data class AgentCrewTask(
+    @SerialName("task_id") val taskId: String = "",
+    val title: String = "",
+    val spec: String = "",
+    val deps: List<String> = emptyList(),
+    @SerialName("assigned_dispatch_id") val assignedDispatchId: String = "",
+    @SerialName("agent_id") val agentId: String = "",
+    val role: String = "",
+    val status: String = "",
+    @SerialName("progress_note") val progressNote: String = "",
+    val result: String = "",
+    @SerialName("failure_count") val failureCount: Int = 0,
+    @SerialName("circuit_broken") val circuitBroken: Boolean = false,
+)
+
+@Serializable
+data class AgentCrewWorker(
+    @SerialName("dispatch_id") val dispatchId: String = "",
+    @SerialName("task_id") val taskId: String = "",
+    @SerialName("background_task_id") val backgroundTaskId: String = "",
+    val label: String = "",
+    val role: String = "",
+    @SerialName("agent_id") val agentId: String = "",
+    @SerialName("agent_name") val agentName: String = "",
+    val model: String = "",
+    @SerialName("worktree_mode") val worktreeMode: String = "",
+    @SerialName("worktree_path") val worktreePath: String = "",
+    val branch: String = "",
+    val lifecycle: String = "",
+    val outcome: String = "",
+    @SerialName("keep_open") val keepOpen: Boolean = false,
+    @SerialName("changed_files") val changedFiles: Int = 0,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    @SerialName("progress_note") val progressNote: String = "",
+    @SerialName("latest_mail") val latestMail: String = "",
+    @SerialName("started_at") val startedAt: Long = 0L,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+    val error: String = "",
+    @SerialName("pending_approval") val pendingApproval: AgentApprovalRequest? = null,
+    @SerialName("pending_question") val pendingQuestion: AgentQuestionRequest? = null,
+)
+
+@Serializable
+data class AgentCrewGate(
+    @SerialName("gate_id") val gateId: String = "",
+    @SerialName("task_id") val taskId: String = "",
+    @SerialName("dispatch_id") val dispatchId: String = "",
+    @SerialName("worker_label") val workerLabel: String = "",
+    val question: String = "",
+    val options: List<String> = emptyList(),
+    val status: String = "",
+    val resolution: String = "",
+    @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+@Serializable
+data class AgentCrewRunSummary(
+    @SerialName("crew_id") val crewId: String = "",
+    val objective: String = "",
+    @SerialName("coordinator_id") val coordinatorId: String = "",
+    @SerialName("coordinator_name") val coordinatorName: String = "",
+    @SerialName("coordinator_task_id") val coordinatorTaskId: String = "",
+    @SerialName("conversation_id") val conversationId: String = "",
+    @SerialName("allowed_agents") val allowedAgents: List<String> = emptyList(),
+    val cwd: String = "",
+    @SerialName("base_ref") val baseRef: String = "",
+    @SerialName("integration_path") val integrationPath: String = "",
+    @SerialName("integration_branch") val integrationBranch: String = "",
+    @SerialName("merge_clean") val mergeClean: Boolean = false,
+    @SerialName("conflict_files") val conflictFiles: List<String> = emptyList(),
+    @SerialName("total_changed_files") val totalChangedFiles: Int = 0,
+    @SerialName("total_additions") val totalAdditions: Int = 0,
+    @SerialName("total_deletions") val totalDeletions: Int = 0,
+    @SerialName("checkpoint_id") val checkpointId: String = "",
+    val status: String = "",
+    @SerialName("status_note") val statusNote: String = "",
+    @SerialName("max_parallel") val maxParallel: Int = 0,
+    @SerialName("needs_you_count") val needsYouCount: Int = 0,
+    val tasks: List<AgentCrewTask> = emptyList(),
+    val workers: List<AgentCrewWorker> = emptyList(),
+    val gates: List<AgentCrewGate> = emptyList(),
+    @SerialName("created_at") val createdAt: Long = 0L,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+    val error: String = "",
 )
 
 @Serializable
@@ -1337,6 +1467,8 @@ data class AgentCatalog(
     @SerialName("supports_snapshot") val supportsSnapshot: Boolean = false,
     @SerialName("supports_tasks") val supportsTasks: Boolean = false,
     @SerialName("active_tasks") val activeTasks: List<AgentTaskSummary> = emptyList(),
+    @SerialName("supports_crew") val supportsCrew: Boolean = false,
+    @SerialName("active_crews") val activeCrews: List<AgentCrewRunSummary> = emptyList(),
 )
 
 @Serializable
@@ -1386,10 +1518,18 @@ data class AgentAttachment(
 
 @Serializable
 data class AgentHistoryToolItem(
+    val id: String = "",
     val name: String = "",
     val summary: String = "",
     val output: String = "",
     val status: String = "",
+)
+
+@Serializable
+data class AgentHistoryBlock(
+    val kind: String = "",
+    val text: String = "",
+    @SerialName("tool_id") val toolId: String = "",
 )
 
 @Serializable
@@ -1400,6 +1540,7 @@ data class AgentHistoryMessage(
     val model: String = "",
     val timestamp: Long = 0L,
     val tools: List<AgentHistoryToolItem> = emptyList(),
+    val blocks: List<AgentHistoryBlock> = emptyList(),
     @SerialName("total_tools") val totalTools: Int = 0,
     @SerialName("in_progress") val inProgress: Boolean = false,
 )
@@ -1514,6 +1655,15 @@ data class AgentMessage(
     @SerialName("error_code") val errorCode: String? = null,
     @SerialName("refresh") val refresh: Boolean? = null,
     @SerialName("in_progress") val inProgress: Boolean? = null,
+    @SerialName("crew_id") val crewId: String? = null,
+    @SerialName("dispatch_id") val dispatchId: String? = null,
+    @SerialName("gate_id") val gateId: String? = null,
+    @SerialName("crew_action") val crewAction: String? = null,
+    @SerialName("allowed_agents") val allowedAgents: List<String>? = null,
+    @SerialName("max_parallel") val maxParallel: Int? = null,
+    val interrupt: Boolean? = null,
+    val crew: AgentCrewRunSummary? = null,
+    val crews: List<AgentCrewRunSummary>? = null,
 ) {
     companion object {
         fun encodePtyData(raw: ByteArray): String =

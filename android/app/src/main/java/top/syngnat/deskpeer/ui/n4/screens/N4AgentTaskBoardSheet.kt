@@ -39,6 +39,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentTaskSummary
 import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.session.AgentSessionState
+import top.syngnat.deskpeer.core.session.sanitizeAgentConversationTitle
 import top.syngnat.deskpeer.core.session.shortPathLabel
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
@@ -184,9 +185,10 @@ private fun N4AgentTaskRow(
                 dot = false,
             )
         }
-        if (task.title.isNotBlank()) {
+        val cleanTitle = sanitizeAgentConversationTitle(task.title)
+        if (cleanTitle.isNotBlank()) {
             Text(
-                text = task.title,
+                text = cleanTitle,
                 color = n4.stageText,
                 fontSize = N4TokensGen.TextSm,
                 maxLines = 2,

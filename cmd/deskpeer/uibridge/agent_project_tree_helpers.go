@@ -47,14 +47,19 @@ func hasAnyChildPath(parentPath string, allPaths []string) bool {
 func CurrentConversationTitle(ag AgentSessionState, fallback string) string {
 	if cid := strings.TrimSpace(ag.ConversationID); cid != "" {
 		for _, h := range ag.RecentSessions {
-			if h.ConversationID == cid && strings.TrimSpace(h.Title) != "" {
-				return strings.TrimSpace(h.Title)
+			if h.ConversationID == cid {
+				if clean := SanitizeAgentSessionTitle(h.Title, cid); clean != "" {
+					return clean
+				}
 			}
 		}
 	}
 	for _, m := range ag.Messages {
 		if m.Role == "user" && strings.TrimSpace(m.Text) != "" {
-			t := strings.TrimSpace(strings.ReplaceAll(m.Text, "\n", " "))
+			t := SanitizeAgentSessionTitle(m.Text, ag.ConversationID)
+			if t == "" {
+				continue
+			}
 			runes := []rune(t)
 			if len(runes) > 48 {
 				return string(runes[:48]) + "…"

@@ -58,6 +58,24 @@ func startInteractiveStreamProcess(absBin string, args []string, cwd string, env
 	return startStreamProcessWithStdin(absBin, args, cwd, env, true)
 }
 
+func startStreamProcessWithStdinAndTransform(
+	absBin string,
+	args []string,
+	cwd string,
+	env []string,
+	needStdin bool,
+	transform func([]string) []string,
+) (streamProcess, error) {
+	effectiveEnv := env
+	if len(effectiveEnv) == 0 {
+		effectiveEnv = enrichedEnv()
+	}
+	if transform != nil {
+		effectiveEnv = transform(effectiveEnv)
+	}
+	return startStreamProcessWithStdin(absBin, args, cwd, effectiveEnv, needStdin)
+}
+
 func startStreamProcessWithStdin(absBin string, args []string, cwd string, env []string, needStdin bool) (streamProcess, error) {
 	cmd := exec.Command(absBin, args...)
 	cmd.Dir = cwd

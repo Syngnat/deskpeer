@@ -6,7 +6,8 @@ extension WebRTCSessionEngine {
     @discardableResult
     public func enqueueAgentPrompt(_ rawPrompt: String) -> Bool {
         let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isClosed(), !trimmed.isEmpty else { return false }
+        let hasReadyAtt = state.agentState.hasReadyAttachments && !state.agentState.hasUploadingAttachments
+        guard !isClosed(), (!trimmed.isEmpty || hasReadyAtt) else { return false }
         if !state.agentState.isRunning && !state.agentState.externalInProgress {
             return sendAgentPrompt(trimmed)
         }
@@ -32,6 +33,7 @@ extension WebRTCSessionEngine {
         var next = state
         next.agentState.queuedPrompts = []
         next.agentState.pendingSteerPrompt = ""
+        next.agentState.pendingSteerRequested = false
         state = next
     }
 
@@ -39,7 +41,8 @@ extension WebRTCSessionEngine {
     @discardableResult
     public func steerAgentPrompt(_ rawPrompt: String) -> Bool {
         let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isClosed(), !trimmed.isEmpty else { return false }
+        let hasReadyAtt = state.agentState.hasReadyAttachments && !state.agentState.hasUploadingAttachments
+        guard !isClosed(), (!trimmed.isEmpty || hasReadyAtt) else { return false }
         guard let activeRunId = state.agentState.activeRunId, !activeRunId.isEmpty else {
             return sendAgentPrompt(trimmed)
         }
@@ -47,9 +50,11 @@ extension WebRTCSessionEngine {
         // so the steered prompt never collides with the tearing-down subprocess (run_already_active).
         var next = state
         next.agentState.pendingSteerPrompt = trimmed
+        next.agentState.pendingSteerRequested = true
         let sendRes = sendAgentMessage(AgentMessage(type: AgentMessage.typeCancel, requestId: Wire.newId(), runId: activeRunId))
         if case .failure(let err) = sendRes {
             next.agentState.pendingSteerPrompt = ""
+            next.agentState.pendingSteerRequested = false
             next.agentState = AgentStreamReducer.discardActiveRun(state: next.agentState, error: err.localizedMessage)
             state = next
             return false
@@ -63,9 +68,10 @@ extension WebRTCSessionEngine {
             guard let self, !self.isClosed(), !self.state.agentState.isRunning, !self.state.agentState.externalInProgress else { return }
             var next = self.state
             let nextPrompt: String
-            if !next.agentState.pendingSteerPrompt.isEmpty {
+            if next.agentState.pendingSteerRequested || !next.agentState.pendingSteerPrompt.isEmpty {
                 nextPrompt = next.agentState.pendingSteerPrompt
                 next.agentState.pendingSteerPrompt = ""
+                next.agentState.pendingSteerRequested = false
             } else if !wasCancelled && !next.agentState.queuedPrompts.isEmpty {
                 nextPrompt = next.agentState.queuedPrompts.removeFirst()
             } else {

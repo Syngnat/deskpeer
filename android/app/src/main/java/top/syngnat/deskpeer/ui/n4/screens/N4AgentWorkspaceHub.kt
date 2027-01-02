@@ -33,6 +33,8 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.core.session.buildAgentProjectTree
+import top.syngnat.deskpeer.core.session.conversationLiveStatus
+import top.syngnat.deskpeer.core.session.shouldEffectiveHideEmptyWorkspaces
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
@@ -55,20 +57,29 @@ internal fun N4AgentWorkspaceHub(
     var addRootOpen by rememberSaveable { mutableStateOf(false) }
     var originFilter by rememberSaveable { mutableStateOf("") }
     var archiveFilter by rememberSaveable { mutableStateOf("active") }
-    var hideEmptyWorkspaces by rememberSaveable { mutableStateOf(false) }
+    var hideEmptyWorkspaces by rememberSaveable { mutableStateOf(true) }
     val expandedAll = remember { mutableStateMapOf<String, Boolean>() }
 
-    val groups = remember(agentState, originFilter, searchQuery, archiveFilter, hideEmptyWorkspaces) {
+    val effectiveHideEmpty = remember(agentState, hideEmptyWorkspaces, originFilter, searchQuery, archiveFilter) {
+        shouldEffectiveHideEmptyWorkspaces(
+            state = agentState,
+            hideEmptyRequested = hideEmptyWorkspaces,
+            originFilter = originFilter,
+            query = searchQuery,
+            archiveFilter = archiveFilter,
+        )
+    }
+    val groups = remember(agentState, originFilter, searchQuery, archiveFilter, effectiveHideEmpty) {
         buildAgentProjectTree(
             state = agentState,
             originFilter = originFilter,
             query = searchQuery,
             archiveFilter = archiveFilter,
-            hideEmptyWorkspaces = hideEmptyWorkspaces,
+            hideEmptyWorkspaces = effectiveHideEmpty,
         )
     }
     val hasActiveFilters = archiveFilter != "active" ||
-        hideEmptyWorkspaces ||
+        effectiveHideEmpty ||
         originFilter.isNotBlank() ||
         searchQuery.isNotBlank()
     val hasClientHistory = remember(agentState.history, agentState.selectedAgentId) {
@@ -194,6 +205,9 @@ internal fun N4AgentWorkspaceHub(
                             activeConversationId = agentState.conversationId,
                             expandedAll = expandedAll[group.path] == true,
                             nowSec = nowSec,
+                            liveStatusOf = { item ->
+                                conversationLiveStatus(agentState, item.conversationId, item.agentId)
+                            },
                             onNewChatInProject = {
                                 if (group.allowed) {
                                     onNewChatInProject(group.path)

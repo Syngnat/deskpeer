@@ -64,7 +64,8 @@ func (r *Runner) runAgyACPStream(ctx context.Context, req StreamRunRequest, real
 	defer mp.releaseRunner()
 
 	startedAt := time.Now()
-	emit := makeEventEmitter(req.OnEvent)
+	var sawModelDelta atomic.Bool
+	emit := makeTrackedEventEmitter(req.OnEvent, &sawModelDelta)
 	jw := newJSONLineWriter(mp.proc.Stdin())
 
 	var (
@@ -320,6 +321,12 @@ func (r *Runner) runAgyACPStream(ctx context.Context, req StreamRunRequest, real
 
 	supportsImages := acpSupportsImageBlocks(getMap(initResp, "result"))
 	promptBlocks := buildACPPromptContentBlocks(realCwd, prompt, req.Attachments, supportsImages)
+	if !sawModelDelta.Load() {
+		emit(protocol.AgentStreamEvent{
+			Kind:   protocol.AgentEventStatus,
+			Status: WaitingForModelResponseStatus,
+		})
+	}
 	promptID, promptCh, err := sendRPC("session/prompt", map[string]any{
 		"sessionId": resolvedSID,
 		"prompt":    promptBlocks,

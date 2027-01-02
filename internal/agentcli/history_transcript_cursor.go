@@ -94,6 +94,11 @@ func cloneSingleHistoryMessage(m protocol.AgentHistoryMessage) protocol.AgentHis
 		copy(tools, m.Tools)
 		m.Tools = tools
 	}
+	if len(m.Blocks) > 0 {
+		blocks := make([]protocol.AgentHistoryBlock, len(m.Blocks))
+		copy(blocks, m.Blocks)
+		m.Blocks = blocks
+	}
 	return m
 }
 

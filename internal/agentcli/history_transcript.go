@@ -270,6 +270,7 @@ func (p *agyTranscriptParser) flushAssistant() {
 	}
 	p.curAssistant.Text = strings.TrimSpace(p.curAssistant.Text)
 	p.curAssistant.Thinking = strings.TrimSpace(p.curAssistant.Thinking)
+	finalizeAssistantHistoryBlocks(p.curAssistant)
 	if p.curAssistant.Text != "" || p.curAssistant.Thinking != "" || len(p.curAssistant.Tools) > 0 {
 		p.ring.append(*p.curAssistant)
 	}
@@ -352,7 +353,10 @@ func (p *agyTranscriptParser) feedLine(line []byte) {
 			p.curAssistant.Timestamp = ts
 		}
 		if thinking != "" {
-			p.curAssistant.Thinking = appendTranscriptSection(p.curAssistant.Thinking, thinking, "\n\n", maxTranscriptMsgThinkBytes)
+			appendAssistantThinking(p.curAssistant, thinking, "\n\n")
+		}
+		if content != "" {
+			appendAssistantText(p.curAssistant, content, "\n\n")
 		}
 		for _, tc := range row.ToolCalls {
 			name := strings.TrimSpace(tc.Name)
@@ -374,6 +378,7 @@ func (p *agyTranscriptParser) feedLine(line []byte) {
 			}
 			evicted := len(p.curAssistant.Tools) >= maxTranscriptToolsPerMsg
 			idx := appendBoundedAssistantTool(p.curAssistant, protocol.AgentHistoryToolItem{
+				ID:      cid,
 				Name:    name,
 				Summary: summarizeToolArgsMap(tc.Args),
 				Status:  "running",
@@ -388,9 +393,6 @@ func (p *agyTranscriptParser) feedLine(line []byte) {
 				hasStep:   hasStep,
 				name:      name,
 			})
-		}
-		if content != "" {
-			p.curAssistant.Text = appendTranscriptSection(p.curAssistant.Text, content, "\n\n", maxTranscriptMsgTextBytes*2)
 		}
 		if len(row.ToolCalls) == 0 {
 			p.lastSigType = "PLANNER_FINAL"
@@ -488,6 +490,7 @@ func (p *agyTranscriptParser) finalize(fileTruncated bool, fileMtime time.Time, 
 		}
 		cur.Text = strings.TrimSpace(cur.Text)
 		cur.Thinking = strings.TrimSpace(cur.Thinking)
+		finalizeAssistantHistoryBlocks(&cur)
 		if cur.Text != "" || cur.Thinking != "" || len(cur.Tools) > 0 {
 			msgs = append(msgs, cur)
 		}
@@ -736,6 +739,7 @@ func (p *claudeTranscriptParser) flushAssistant() {
 	}
 	p.curAssistant.Text = strings.TrimSpace(p.curAssistant.Text)
 	p.curAssistant.Thinking = strings.TrimSpace(p.curAssistant.Thinking)
+	finalizeAssistantHistoryBlocks(p.curAssistant)
 	if p.curAssistant.Text != "" || p.curAssistant.Thinking != "" || len(p.curAssistant.Tools) > 0 {
 		p.ring.append(*p.curAssistant)
 	}
@@ -816,8 +820,8 @@ func (p *claudeTranscriptParser) feedLine(line []byte) {
 			Timestamp: ts,
 		})
 	case "assistant":
-		text, thinking, tools, toolIDs := extractClaudeAssistantContent(row.Message.Content)
-		if text == "" && thinking == "" && len(tools) == 0 {
+		segments := extractClaudeAssistantSegments(row.Message.Content)
+		if len(segments) == 0 {
 			return
 		}
 		if p.curAssistant == nil {
@@ -829,27 +833,28 @@ func (p *claudeTranscriptParser) feedLine(line []byte) {
 		if isPlausibleTranscriptUnixSec(ts) && ts > p.curAssistant.Timestamp {
 			p.curAssistant.Timestamp = ts
 		}
-		if thinking != "" {
-			p.curAssistant.Thinking = appendTranscriptSection(p.curAssistant.Thinking, thinking, "\n\n", maxTranscriptMsgThinkBytes)
-		}
-		for i, tc := range tools {
-			var tid string
-			if i < len(toolIDs) {
-				tid = strings.TrimSpace(toolIDs[i])
+		hasTools := false
+		hasText := false
+		for _, seg := range segments {
+			switch seg.kind {
+			case "thinking":
+				appendAssistantThinking(p.curAssistant, seg.text, "\n\n")
+			case "text":
+				hasText = true
+				appendAssistantText(p.curAssistant, seg.text, "\n\n")
+			case "tool":
+				hasTools = true
+				appendToolTrackedByIDAndOpen(p.curAssistant, p.toolIdxByID, p.openToolIDs, seg.toolID, seg.tool)
 			}
-			appendToolTrackedByIDAndOpen(p.curAssistant, p.toolIdxByID, p.openToolIDs, tid, tc)
-		}
-		if text != "" {
-			p.curAssistant.Text = appendTranscriptSection(p.curAssistant.Text, text, "\n\n", maxTranscriptMsgTextBytes*2)
 		}
 		stopReason := strings.ToLower(strings.TrimSpace(row.Message.StopReason))
 		switch {
 		case stopReason == "end_turn" || stopReason == "stop_sequence" || stopReason == "max_tokens":
 			p.lastEventKind = "assistant_end_turn"
 			clear(p.openToolIDs)
-		case len(tools) > 0 || stopReason == "tool_use":
+		case hasTools || stopReason == "tool_use":
 			p.lastEventKind = "assistant_tool_use"
-		case text != "" && stopReason == "":
+		case hasText && stopReason == "":
 			p.lastEventKind = "assistant_text_unknown"
 		default:
 			p.lastEventKind = "assistant_partial"
@@ -864,6 +869,7 @@ func (p *claudeTranscriptParser) finalize(fileTruncated bool, fileMtime time.Tim
 		cur := cloneSingleHistoryMessage(*p.curAssistant)
 		cur.Text = strings.TrimSpace(cur.Text)
 		cur.Thinking = strings.TrimSpace(cur.Thinking)
+		finalizeAssistantHistoryBlocks(&cur)
 		if cur.Text != "" || cur.Thinking != "" || len(cur.Tools) > 0 {
 			msgs = append(msgs, cur)
 		}
@@ -963,20 +969,29 @@ func extractClaudeUserMessageText(raw json.RawMessage) string {
 	return strings.TrimSpace(strings.Join(parts, "\n"))
 }
 
-func extractClaudeAssistantContent(raw json.RawMessage) (string, string, []protocol.AgentHistoryToolItem, []string) {
+type claudeAssistantSegment struct {
+	kind   string // "thinking", "text", or "tool"
+	text   string
+	toolID string
+	tool   protocol.AgentHistoryToolItem
+}
+
+func extractClaudeAssistantSegments(raw json.RawMessage) []claudeAssistantSegment {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
-		return "", "", nil, nil
+		return nil
 	}
 	if trimmed[0] == '"' {
 		var s string
 		if err := json.Unmarshal(raw, &s); err == nil {
-			return strings.TrimSpace(s), "", nil, nil
+			if t := strings.TrimSpace(s); t != "" {
+				return []claudeAssistantSegment{{kind: "text", text: t}}
+			}
 		}
-		return "", "", nil, nil
+		return nil
 	}
 	if trimmed[0] != '[' {
-		return "", "", nil, nil
+		return nil
 	}
 	var blocks []struct {
 		Type     string         `json:"type"`
@@ -987,37 +1002,36 @@ func extractClaudeAssistantContent(raw json.RawMessage) (string, string, []proto
 		Input    map[string]any `json:"input"`
 	}
 	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return "", "", nil, nil
+		return nil
 	}
-	var textParts []string
-	var thinkParts []string
-	var tools []protocol.AgentHistoryToolItem
-	var toolIDs []string
+	out := make([]claudeAssistantSegment, 0, len(blocks))
 	for _, b := range blocks {
 		switch strings.ToLower(strings.TrimSpace(b.Type)) {
 		case "text":
 			if t := strings.TrimSpace(b.Text); t != "" {
-				textParts = append(textParts, t)
+				out = append(out, claudeAssistantSegment{kind: "text", text: t})
 			}
 		case "thinking":
 			if t := strings.TrimSpace(b.Thinking); t != "" {
-				thinkParts = append(thinkParts, t)
+				out = append(out, claudeAssistantSegment{kind: "thinking", text: t})
 			}
 		case "tool_use":
 			if name := strings.TrimSpace(b.Name); name != "" {
-				tools = append(tools, protocol.AgentHistoryToolItem{
-					Name:    name,
-					Summary: summarizeToolArgsMap(b.Input),
-					Status:  "running",
+				tid := strings.TrimSpace(b.ID)
+				out = append(out, claudeAssistantSegment{
+					kind:   "tool",
+					toolID: tid,
+					tool: protocol.AgentHistoryToolItem{
+						ID:      tid,
+						Name:    name,
+						Summary: summarizeToolArgsMap(b.Input),
+						Status:  "running",
+					},
 				})
-				toolIDs = append(toolIDs, strings.TrimSpace(b.ID))
 			}
 		}
 	}
-	return strings.TrimSpace(strings.Join(textParts, "\n\n")),
-		strings.TrimSpace(strings.Join(thinkParts, "\n\n")),
-		tools,
-		toolIDs
+	return out
 }
 
 func applyClaudeToolResults(raw json.RawMessage, cur *protocol.AgentHistoryMessage, toolIdxByID map[string]int, openToolIDs map[string]struct{}) bool {
@@ -1481,6 +1495,7 @@ func packTranscriptMessagesWithTotalFloor(
 			m.Tools[j].Summary = truncateUTF8Transcript(strings.TrimSpace(m.Tools[j].Summary), maxTranscriptToolSumBytes)
 			m.Tools[j].Output = truncateUTF8Transcript(strings.TrimSpace(m.Tools[j].Output), maxTranscriptToolOutBytes)
 		}
+		NormalizeHistoryMessageBlocks(&m, maxTranscriptMsgThinkBytes, maxTranscriptMsgTextBytes)
 		wire, err := json.Marshal(m)
 		if err != nil {
 			continue
@@ -1510,20 +1525,24 @@ func packTranscriptMessagesWithTotalFloor(
 		}
 		if len(selected) == 0 && cost > maxBytes {
 			// Ensure at least the most recent turn fits safely inside maxBytes while
-			// preserving its tool summary list before dropping tools as a last resort.
+			// preserving its tool summary list and chronological block order before
+			// dropping tools as a last resort.
 			m.Thinking = ""
+			StripHistoryMessageThinkingBlocks(&m)
 			if w, wErr := json.Marshal(m); wErr == nil {
 				cost = len(w) + 2
 			}
 			if cost > maxBytes {
-				budget := max(512, maxBytes/2)
+				budget := max(256, maxBytes/4)
 				m.Text = truncateUTF8Transcript(m.Text, budget)
+				CapHistoryMessageBlockText(&m, budget)
 				if w, wErr := json.Marshal(m); wErr == nil {
 					cost = len(w) + 2
 				}
 			}
 			for cost > maxBytes && len(m.Tools) > 1 {
 				m.Tools = m.Tools[len(m.Tools)/2:]
+				SyncHistoryMessageToolBlocks(&m)
 				if w, wErr := json.Marshal(m); wErr == nil {
 					cost = len(w) + 2
 				} else {
@@ -1532,7 +1551,10 @@ func packTranscriptMessagesWithTotalFloor(
 			}
 			if cost > maxBytes {
 				m.Tools = nil
-				m.Text = truncateUTF8Transcript(m.Text, max(512, maxBytes-512))
+				SyncHistoryMessageToolBlocks(&m)
+				halfBudget := max(256, (maxBytes-512)/2)
+				m.Text = truncateUTF8Transcript(m.Text, halfBudget)
+				CapHistoryMessageBlockText(&m, halfBudget)
 				if w2, err2 := json.Marshal(m); err2 == nil {
 					cost = len(w2) + 2
 				}

@@ -296,9 +296,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             }
             return requestedPermissions ?? Permissions(screen: true, mouse: true, keyboard: true, clipboard: true, files: true, terminal: true)
         }()
+        let cleanInitialCwd = initialCwd?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let restoredAgentState: AgentSessionState = {
             if isAgent, let initialAgentState {
                 return AgentStreamReducer.prepareForReconnect(state: initialAgentState)
+            }
+            if isAgent, !cleanInitialCwd.isEmpty {
+                return AgentSessionState(selectedCwd: cleanInitialCwd, browsingDir: cleanInitialCwd)
             }
             return AgentSessionState()
         }()
@@ -330,7 +334,6 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.filesModeFlag = isFiles
         self.agentAwaitingFreshCatalog = isAgent
         self.terminalRequestedShellId = cleanInitialShellId
-        let cleanInitialCwd = initialCwd?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.initialCwd = cleanInitialCwd.isEmpty ? nil : cleanInitialCwd
         self.agentPtyGeneration = restoredAgentState.ptyGeneration
         self.state = SessionUiState(
@@ -598,7 +601,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         }
     }
 
-    public func close() {
+    public func close(preserveRemoteAgentPty: Bool = false) {
         let (wasClosed, socket, pc, runningStats, devId, bgCoordinator, openAgentPtyChannel, openTerminalCloseSpec, activePhotoImports) = withStateLock { () -> (Bool, SignalSocket?, RTCPeerConnection?, Task<Void, Never>?, String, SessionBackgroundCoordinator?, RTCDataChannel?, (RTCDataChannel, String)?, [Task<Void, Never>]) in
             if closed {
                 return (true, nil, nil, nil, "", nil, nil, nil, [])
@@ -630,7 +633,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             signalSocket = nil
             let p = peerConnection
             peerConnection = nil
-            let closingAgentCh: RTCDataChannel? = (agentPtyOpenSent || agentPtyOpening || agentPtyReady) ? agentChannel : nil
+            let closingAgentCh: RTCDataChannel? = (!preserveRemoteAgentPty && !fatalHandled && (agentPtyOpenSent || agentPtyOpening || agentPtyReady)) ? agentChannel : nil
             let closingTermSpec: (RTCDataChannel, String)? = (terminalOpenSent && terminalChannel != nil)
                 ? (terminalChannel!, terminalActiveRequestId)
                 : nil
@@ -2963,39 +2966,51 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
         } else if dataChannel.label == DataChannelLabels.agent {
             if isOpen {
                 onAgentChannelOpen()
-            } else if dataChannel.readyState == .closed || dataChannel.readyState == .closing {
-                let nextGen = withStateLock { () -> UInt64 in
-                    agentPtyOpenSent = false
-                    agentPtyOpening = false
-                    agentPtyReady = false
-                    agentPtyActiveRequestId = nil
-                    agentPtyPendingReady = false
-                    agentPtyPublishScheduled = false
-                    agentPtyResizeWorkItem?.cancel()
-                    agentPtyResizeWorkItem = nil
-                    agentPtyGeneration &+= 1
-                    agentCatalogRequested = false
-                    agentAwaitingFreshCatalog = true
-                    agentPendingListDirsRequestId = nil
-                    agentStaleListDirsRequestIds.removeAll()
-                    if agentModeFlag && backgroundPolicy.isBackgrounded {
-                        _ = backgroundPolicy.onTransportEvent(.disconnected)
+            } else {
+                let channelState = dataChannel.readyState
+                if channelState == .closed || channelState == .closing {
+                    let isChannelClosed = (channelState == .closed)
+                    let (nextGen, shouldFailForeground) = withStateLock { () -> (UInt64, Bool) in
+                        agentPtyOpenSent = false
+                        agentPtyOpening = false
+                        agentPtyReady = false
+                        agentPtyActiveRequestId = nil
+                        agentPtyPendingReady = false
+                        agentPtyPublishScheduled = false
+                        agentPtyResizeWorkItem?.cancel()
+                        agentPtyResizeWorkItem = nil
+                        agentPtyGeneration &+= 1
+                        agentCatalogRequested = false
+                        agentAwaitingFreshCatalog = true
+                        agentPendingListDirsRequestId = nil
+                        agentStaleListDirsRequestIds.removeAll()
+                        if agentModeFlag && backgroundPolicy.isBackgrounded {
+                            _ = backgroundPolicy.onTransportEvent(.disconnected)
+                        }
+                        let fgClosed = isChannelClosed &&
+                            !closed &&
+                            !fatalHandled &&
+                            agentModeFlag &&
+                            everConnected &&
+                            !backgroundPolicy.isBackgrounded
+                        return (agentPtyGeneration, fgClosed)
                     }
-                    return agentPtyGeneration
-                }
-                let disconnectedErr = L10n.t("Agent 通道已断开")
-                updateState {
-                    $0.agentState.ptyGeneration = nextGen
-                    $0.agentState.isLoadingDirs = false
-                    $0.agentState.pendingListDirsRequestId = nil
-                    $0.agentState.isRefreshingCatalog = false
-                    $0.agentState.addingRootPath = nil
-                    $0.agentState.pendingAddRootRequestId = nil
-                    if $0.agentState.activeRunId != nil {
-                        $0.agentState = AgentStreamReducer.discardActiveRun(state: $0.agentState, error: disconnectedErr)
-                    }
-                    if !$0.agentState.ptyExited {
-                        $0.agentState.ptyReady = false
+                    if shouldFailForeground {
+                        DispatchQueue.main.async {
+                            var next = self.state
+                            next.agentState.ptyGeneration = nextGen
+                            next.agentState = AgentStreamReducer.pauseForTransportDisconnect(state: next.agentState)
+                            self.state = next
+                        }
+                        let msg = forceTurn
+                            ? L10n.t("TURN 中继连接中断")
+                            : (L10n.t("P2P 直连已中断，可尝试重新连接或启用 TURN") + p2pDiagSuffix())
+                        fail(msg, canRetryWithTurn: !forceTurn)
+                    } else {
+                        updateState {
+                            $0.agentState.ptyGeneration = nextGen
+                            $0.agentState = AgentStreamReducer.pauseForTransportDisconnect(state: $0.agentState)
+                        }
                     }
                 }
             }

@@ -6,6 +6,9 @@ struct N4AgentToolCard: View {
     let tool: AgentToolItem
     @State private var expanded: Bool = false
     @State private var userToggled: Bool = false
+    @State private var showFullOutput: Bool = false
+
+    private static let expandedOutputCapChars = 2400
 
     private var statusColor: Color {
         switch tool.status {
@@ -27,7 +30,7 @@ struct N4AgentToolCard: View {
         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
         let display = AgentLiveProgressHelper.displayTool(tool)
         let livePreview = (tool.status == .running && !tool.output.isEmpty && !expanded && !userToggled)
-            ? AgentLiveProgressHelper.liveTailPreview(tool.output, maxLines: 6, maxChars: 480)
+            ? AgentLiveProgressHelper.liveTailPreview(tool.output, maxLines: 3, maxChars: 200)
             : ""
         VStack(alignment: .leading, spacing: 6) {
             Button {
@@ -67,20 +70,34 @@ struct N4AgentToolCard: View {
                 Text(livePreview)
                     .font(.system(size: N4TokensGen.textXs, design: .monospaced))
                     .foregroundStyle(n4.stageMuted)
-                    .lineLimit(6)
+                    .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(N4TokensGen.spaceS2)
                     .background(n4.stageBg, in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous))
             }
 
             if expanded {
-                Text(tool.output.isEmpty ? L10n.t("暂无输出") : tool.output)
-                    .font(.system(size: N4TokensGen.textXs, design: .monospaced))
-                    .foregroundStyle(tool.output.isEmpty ? n4.stageMuted : n4.stageText)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(N4TokensGen.spaceS2)
-                    .background(n4.stageBg, in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous))
+                let capped = (tool.status == .running || !showFullOutput) && tool.output.count > Self.expandedOutputCapChars
+                let shownOutput = capped ? "…\n" + String(tool.output.suffix(Self.expandedOutputCapChars)) : tool.output
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(tool.output.isEmpty ? L10n.t("暂无输出") : shownOutput)
+                        .font(.system(size: N4TokensGen.textXs, design: .monospaced))
+                        .foregroundStyle(tool.output.isEmpty ? n4.stageMuted : n4.stageText)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if capped && tool.status != .running {
+                        Button {
+                            showFullOutput = true
+                        } label: {
+                            Text(L10n.t("展开全部输出"))
+                                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                                .foregroundStyle(n4.stageAccent)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(N4TokensGen.spaceS2)
+                .background(n4.stageBg, in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous))
             }
         }
         .padding(N4TokensGen.spaceS2)

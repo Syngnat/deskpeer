@@ -3,7 +3,6 @@ package agentapp
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,6 +57,8 @@ func (s *liveSession) handleAgentTaskSubscribe(msg protocol.AgentMessage) {
 		s.sendAgentError(msg.RequestID, "", "", "task_not_found", errAgentTaskNotFound.Error())
 		return
 	}
+	s.agentTaskSubMu.Lock()
+	defer s.agentTaskSubMu.Unlock()
 	t.SubscribeAndReplay(s.id, msg.RequestID, msg.SinceSeq, true, s.isAgentClosed, s.makeTaskSender())
 }
 
@@ -66,10 +67,14 @@ func (s *liveSession) handleAgentTaskCancel(msg protocol.AgentMessage) {
 		return
 	}
 	mgr := s.agent.ensureAgentTaskManager()
-	sum, err := mgr.CancelTask(msg.TaskID, s.id, !s.isOwnerSession())
+	nonOwner := !s.isOwnerSession()
+	sum, err := mgr.CancelTask(msg.TaskID, s.id, nonOwner)
 	if err != nil {
 		s.sendAgentError(msg.RequestID, msg.TaskID, "", "task_not_found", err.Error())
 		return
+	}
+	if !nonOwner {
+		s.agent.ensureAgentCrewManager().notifyTaskOrRunCancelled(&sum, msg.TaskID, "Cancelled by user.")
 	}
 	s.recordAgentCancelSync(sum.RunID)
 }
@@ -110,7 +115,7 @@ func (s *liveSession) handleAgentHandoff(msg protocol.AgentMessage) {
 	}
 	msg.Mode = sanitizedMode
 	msg.ApprovalPolicy = sanitizedPolicy
-	s.stopAgentHistoryWatch()
+	s.stopAgentHistoryWatchForConversation(msg.ConversationID)
 	mgr := s.agent.ensureAgentTaskManager()
 	var srcAgentID, srcTitle, srcSummary, srcErr string
 	if strings.TrimSpace(msg.SourceTaskID) != "" {
@@ -174,6 +179,7 @@ func (s *liveSession) handleAgentHandoff(msg protocol.AgentMessage) {
 		s.sendAgentError(msg.RequestID, runID, targetAgent.ID, code, err.Error())
 		return
 	}
+	task.SetPromptContext(handoffPrompt, nil)
 	sum, _, _ := task.AttachSubscriber(s.id, 0, true, s.makeTaskSender())
 	s.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgHandoffResult,
@@ -318,6 +324,7 @@ func (s *liveSession) executeManagedTaskRun(
 	stagedAttachments []agentcli.StagedAttachment,
 ) {
 	runID := task.summary.RunID
+	task.SetPromptContext(msg.Prompt, stagedAttachments)
 	// 1. Check Graded Shield approval gate before creating checkpoint / spawning.
 	if aprReq, need := agentcli.EvaluateRunApproval(msg.ApprovalPolicy, msg.Mode, msg.Prompt); need {
 		task.UpdateStatus(mgr, protocol.AgentTaskStatusAwaitingApproval, "", aprReq)
@@ -350,6 +357,10 @@ func (s *liveSession) executeManagedTaskRun(
 	}
 
 	// 2. Create lightweight non-polluting pre-turn Git checkpoint.
+	task.EmitEvent(mgr, protocol.AgentStreamEvent{
+		Kind:   protocol.AgentEventStatus,
+		Status: "Preparing workspace checkpoint…",
+	})
 	cpID := "cp-" + runID
 	cpCtx, cpCancel := context.WithTimeout(taskCtx, 8*time.Second)
 	var cpObj *agentcli.GitCheckpoint
@@ -404,6 +415,18 @@ func (s *liveSession) executeManagedTaskRun(
 	if effectiveMode == "" {
 		effectiveMode = strings.TrimSpace(resolvedAgent.DefaultMode)
 	}
+	if s.isOwnerSession() && !task.externalGuest && s.agent != nil {
+		s.agent.purgeParkedPTYsForRun(resolvedAgent.ID, realCwd, realCwd, msg.ConversationID)
+	}
+	agentDisplayName := strings.TrimSpace(resolvedAgent.Name)
+	if agentDisplayName == "" {
+		agentDisplayName = resolvedAgent.ID
+	}
+	task.EmitEvent(mgr, protocol.AgentStreamEvent{
+		Kind:   protocol.AgentEventStatus,
+		Status: "Starting " + agentDisplayName + "…",
+	})
+	var sessionInitSynced atomic.Bool
 	res, err := runner.RunStream(taskCtx, agentcli.StreamRunRequest{
 		RunID:           runID,
 		Agent:           resolvedAgent,
@@ -440,8 +463,16 @@ func (s *liveSession) executeManagedTaskRun(
 			if !s.checkManagedWorkloadPolicyCtx(taskCtx, cancelManagedTask, msg.RequestID, runID, resolvedAgent.ID, realCwd, &runRevoked, true) {
 				return
 			}
-			if !s.isOwnerSession() && ev.Kind == protocol.AgentEventSessionInit && ev.ConversationID != "" {
-				s.recordGuestConvID(ev.ConversationID)
+			if ev.Kind == protocol.AgentEventSessionInit && strings.TrimSpace(ev.ConversationID) != "" {
+				if !s.isOwnerSession() {
+					s.recordGuestConvID(ev.ConversationID)
+				}
+				s.stopAgentHistoryWatchForConversation(ev.ConversationID)
+				sum, changed, notified := task.SetConversationID(mgr, ev.ConversationID)
+				if changed || sessionInitSynced.CompareAndSwap(false, true) {
+					sessionInitSynced.Store(true)
+					s.broadcastOwnerTaskUpdate(task, sum, notified)
+				}
 			}
 			task.EmitEvent(mgr, ev)
 		},
@@ -466,11 +497,7 @@ func (s *liveSession) executeManagedTaskRun(
 	}
 
 	if res.ConversationID != "" && (res.ConfirmedConversationID || (!res.Cancelled && res.ExitCode == 0)) && s.isOwnerSession() {
-		historyTitle := ""
-		reqConvID := strings.TrimSpace(msg.ConversationID)
-		if reqConvID == "" || res.ConversationID != reqConvID {
-			historyTitle = fmt.Sprintf("%s", truncateTaskTitle(msg.Prompt, 80))
-		}
+		historyTitle := agentcli.SanitizeConversationTitle(msg.Prompt, res.ConversationID)
 		_, _ = agentcli.RecordHistory(s.agent.effectiveAgentHistoryPath(), protocol.AgentHistoryItem{
 			AgentID:        resolvedAgent.ID,
 			Cwd:            realCwd,

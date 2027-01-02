@@ -4,12 +4,13 @@
 
 - 负责：
   - **远程 AI Agent 模式（`session_kind = "agent"`）**：无画面、无键鼠/音频/自由 Shell，经 WebRTC 可靠 `agent` DataChannel 与被控端白名单 AI Agent（14 个内置 Agent：`claude`、`codex`、`gemini`、`agy`、`dsh`、`grok`、`opencode`、`cursor`、`copilot`、`kimi`、`qwen`、`goose`、`kiro`、`aider`，以及支持 `acp` / `prompt_flag` / `pty_only` 的自定义 Agent）交互，支持：
-    - 交互式流式引擎（JSON-RPC 2.0 ACP、`claude stream-json`、`codex app-server`），单会话顺序轮次复用温热 `Runner` 与 3 分钟空闲 TTL 的 `codex app-server` 温热进程池（轮次间 `thread/unsubscribe` 释放写锁，取消/打开 PTY/策略吊销/会话关闭时立即驱逐销毁），并为支持多模态的 ACP（`promptCapabilities.image`）与 Claude 流式会话直传原生 Base64 图片内容块；
-    - 子目录与多仓隔离的 Git 闭环（`Git*InRoots`：`git_diff`、`git_status`、`git_stage`、`git_commit`、`git_checkout`、`git_revert_file`），严格通过 `--relative` 与 `-- .` 限定在当前 `realCwd` 子目录，跨全仓写操作（`git_commit` / `git_checkout`）强校验 `--show-toplevel` 位于 `AllowedRoots` 内，且自动过滤并向 `.git/info/exclude` 写入 `.deskpeer-attachments/` 与 `.deskpeer-worktrees/`；
-    - 运行中消息队列与即时转向（Queue & Steer）：宿主机在释放 `agentRunInFlight` 与发送 `turn_done` 前先将 `AgentTaskManager` 任务置为终态，取消中的任务标记 `cancelling` 免除同会话忙锁并做有界前序拆解等待；外部本地 CLI 正在写入同一会话（`in_progress = true`）时，三端默认将发送路由至等待队列并在外部轮次结束时自动派发，同时提供显式 `Send Now` 立即接管且自动结算历史流式气泡；
-    - 零 I/O 风暴的实时会话监听（`agent_cli_history_watch.go`）：底层转录器维护有界 `.jsonl` 增量字节游标缓存与 `TranscriptResult.ActiveUntil` 活跃截止时间；指纹未变且未达 `ActiveUntil` 时零磁盘/SQLite/zstd 读取，号主轮次结束后自动恢复监听，且按 `AgentHistoryMessage.TotalTools` 锚定工具折叠 ID（`ht-<msg>-<tool>`）以跨 80 条截断保持展开态；
-    - 双通道请求并发隔离（`agent_cli_session.go`）：快速元数据与交互查询（`catalog`、`list_dirs`、`add_root`、`history_*`、`read_file`、`search_files`、`git_status`、`git_diff`、`task_list`、`task_subscribe`、`workspace_context`、`session_meta_update`）走独立 `metaSem`，与重型操作（`agent_cross_review`、`arena_run`、`download_artifact`、`host_snapshot`、`worktree_apply`、`worktree_remove`、`manage_agent`）的 `heavyJobSem` 彻底隔离；
-    - 隔离 Git Worktree、多 Agent 竞技场（`arena_run`，创建 Worktree 前预检空闲任务槽位，前置失败自动回收 Worktree）、接力（`agent_handoff`）、交叉审查（`agent_cross_review`，接入 2s 策略吊销守卫）、每轮无污染 Git 检查点（`rollback_checkpoint`，活跃任务写期间拒绝并发回滚/还原）及持久化后台任务（`AgentTaskManager`：锁外原子临时文件 `Sync()` + 重试改名落盘，按订阅者 `deliverMu` 严格串行化 `task_subscribed` + `replay` 与实时增量，终态自动压缩回放输出并将错误摘要截断至 1 KiB UTF-8）。
+    - 交互式流式引擎（JSON-RPC 2.0 ACP、`claude stream-json`、`codex app-server`），单会话顺序轮次复用温热 `Runner` 与 3 分钟空闲 TTL 的 `codex app-server` 温热进程池（注入 `OrchEnv` 的 Crew 子进程自动绕过共享温热池以严格隔离单派发令牌），并为支持多模态的 ACP 与 Claude 流式会话直传原生 Base64 图片内容块；
+    - **Agent Crew 多智能体智脑编排（号主专属 `isOwnerSession()`）**：
+      - 主控智脑（Coordinator Brain）与隔离子工作区 Worker 通过宿主机 `127.0.0.1:0` 环回 HTTP RPC（`deskpeer-agent orch` / `DeskPeer --orch`）协同，按角色下发 256 位随机能力令牌并以 `crypto/subtle.ConstantTimeCompare` 常量时间校验（Coordinator 令牌仅限当前 `crew_id` 的 DAG/派发/合并指令；Worker 令牌严格绑定 `(crew_id, task_id, dispatch_id)` 且仅放行 `note`、`ask`、`done`、`inbox`，跨角色调用一律返回 `forbidden`，嵌套深度硬限为 `1`）；
+      - 零轮询 0 Token 休眠与 `800ms` 合并唤醒：Coordinator 首轮通过 `orch fanout` 并发启动至多 `max_parallel`（`1..6`，默认 `4`，宿主机后台任务总槽位上限 `10`）个 `new-child` 隔离 Git Worktree Worker（自动按安全白名单复制 `.worktreeinclude` 常规文件，拒绝符号链接/路径穿越/大小超限）后立即结束轮次（`waiting_workers`）；Worker `note`（`<= 500` 字符）仅推送 `crew_snapshot` 不唤醒智脑，Worker `done`（自动解锁下游 `pending -> ready` DAG 节点）、`ask` 或未调 `done` 异常退出（`escalation: exited`）按 `800ms` 窗口合并（或全部运行中 Worker 落定后立即）以保存的 `conversation_id` 自动唤醒智脑；同一任务连续失败 3 次自动触发 `circuit_broken = true` 熔断；
+      - 双层提问与审批冒泡（`Needs You`）：Worker `ask` 先唤醒智脑由 `orch reply` 自动回复并唤醒休眠 Worker，确需人类决策时由智脑调 `orch gate-ask-user` 挂起等待 `crew_gate_resolve`；Worker 运行中未被 `ShouldAutoApproveInteractiveRequest` 自动放行的工具审批/提问同步镜像至 `worker.pending_approval` / `pending_question`（共享底层 `managedAgentTask.broker`），从 Crew Dock 或任务看板任一入口批准即刻放行；支持运行中 `--interrupt` 转向与对 `dormant` 已完成 Worker 基于原 `conversation_id` + Worktree 追加续跑；
+      - 预集成三方合并与可回滚应用：`orch merge-check` / `merge-run` 在独立 `deskpeer-wt/<crew>-integration` Worktree 执行三方合并并汇总冲突与总增删统计，`orch finish` 进入 `ready_to_apply` 绝不污染主工作区；用户触发 `apply_integration` 时先在主工作区创建 `GitCheckpoint`（记录 `checkpoint_id` 支持一键回滚），再应用补丁并自动回收非 `keep_open` 子 Worktree；
+    - 子目录与多仓隔离的 Git 闭环（`Git*InRoots`）、运行中消息队列与即时转向（Queue & Steer）、零 I/O 风暴的实时会话监听（`agent_cli_history_watch.go`）、双通道请求并发隔离（`metaSem` 与重型 `heavyJobSem`，含 `crew_start` / `crew_action`）、多 Agent 竞技场（`arena_run`）、接力（`agent_handoff`）、交叉审查（`agent_cross_review`）及持久化后台任务（`AgentTaskManager`）。
   - **远程 Shell 模式（`session_kind = "shell"`）**：无画面、无键鼠/音频/文件传输，经 `terminal` DataChannel 提供交互式系统 Shell 终端，支持多 Shell 自动探测、同账号默认 Shell 配置与会话内按白名单 ID 实时切换。
 - 不负责：
   - 图形桌面视频流、鼠标/键盘注入、音频采集、隐私黑屏与屏幕自动解锁/锁屏（`agent` 与 `shell` 会话中桌面控制指令为严格 no-op，也不触发物理显示器枚举）。
@@ -17,9 +18,10 @@
 ## 真源
 
 - 协议与权限：
-  - `internal/protocol/messages.go`、`internal/protocol/permissions.go`、`internal/protocol/agent_cli*.go`、`internal/protocol/terminal.go`
+  - `internal/protocol/messages.go`、`internal/protocol/permissions.go`、`internal/protocol/agent_cli*.go`（含 `agent_cli_crew.go`）、`internal/protocol/terminal.go`
   - 移动端镜像：`android/.../core/model/ProtocolModels.kt`、`ios/DeskPeerCore/Sources/DeskPeerCore/ProtocolModels.swift`
-- 宿主机配置与状态文件：
+- 宿主机编排、配置与状态文件：
+  - `internal/agentcli/{orch_rpc,orch_cli,orch_preamble,git_worktree*}.go`、`internal/agentapp/agent_cli_crew_*.go`
   - `agent-cli-policy.json`、`agent-cli-sessions.json`、`agent-cli-session-meta.json`、`agent-cli-tasks.json`（`internal/agentcli/`、`internal/agentapp/agent_cli_tasks.go`）
   - `host-policy.json`、`host-session.json`、`host-approval.json`（`internal/hostsession/`）
 - 唯一写入点：
@@ -30,37 +32,35 @@
 ```text
 控制端（Desktop 12T/N4 · Android N4 · iOS N4 · DeskPeer MCP）
   -> deskpeer-server (WebSocket 信令透传 session_kind 与 ExternalGrant)
-  -> deskpeer-agent (main.go -> approval.go / unattended_request.go / agent_cli_session.go)
+  -> deskpeer-agent / DeskPeer --agent (main.go -> agent_cli_session.go)
        ├─ agent: AgentOnlyPermissions() -> WebRTC "agent" DC (metaSem / heavyJobSem / 56 KiB 分帧裁剪)
-       │           -> isOwnerSession() 权限门禁 & sanitizeAgentModeAndPolicy
-       │           -> AgentTaskManager & 温热 Runner -> internal/agentcli (ACP / stream-json / app-server / PTY)
+       │           ├─ 单 Agent / Arena / Handoff -> AgentTaskManager & Runner -> internal/agentcli
+       │           └─ Agent Crew (isOwnerSession 专属) -> agentCrewManager (127.0.0.1:0 Loopback /orch RPC)
+       │                 -> Coordinator & Worktree Workers (`DESKPEER_ORCH_*` -> `deskpeer-agent orch` / `DeskPeer --orch`)
        └─ shell: ShellOnlyPermissions() -> WebRTC "terminal" DC -> terminal_session.go -> internal/terminal
 ```
 
 ## 状态与不变量
 
 - **统一号主隔离（`isOwnerSession()`）与空 `AllowedRoots` 失败关闭**：
-  - 仅当 `s.trusted && !s.isExternalGuest() && !s.externalGrant` 时判定为可信号主会话（`isOwnerSession() == true`）；跨账号授权（`ExternalGrant`）与 `guest-*` 均归入外部控制端（`isExternalController()`），统一受 `policy.AllowExternalGuest`、`unattended.json` 的 `allow_external` 及独立外部 PIN 限流桶约束。
-  - **仅号主会话**在内存中自动展开 `$HOME`、本机物理磁盘根目录（`filetransfer.ListLocalDriveRoots()`）与当次会话 `add_root` 临时目录；任何非号主会话（`guest-*`、`externalGrant`、非信任 `attended`）绝不自动展开 `$HOME` 或磁盘，若 `agent-cli-policy.json` 未显式配置 `allowed_roots` 则严格返回空列表并以 `ErrNoAllowedRoots` 失败关闭。
-  - `manage_agent`、`add_root`、`host_snapshot`、`git_revert_file`、`arena_run`、宿主机原生会话历史/转录本/实时 `agentHistoryWatch` 以及号主后台任务/检查点/产物均仅对 `isOwnerSession()` 开放；非号主 `host_browse` 与 `attach_host_file` 严格限制在 `policy.AllowedRoots` 内，且断连时自动取消非号主任务、从不写入号主任务持久化文件。
-  - **非号主权限模式钳制**：非号主会话显式请求 `full-access`（含 `yolo` / `danger-full-access` / `bypassPermissions` / `always-approve`）直接返回 `forbidden`，其余非只读模式（含宿主机默认模式）在 `run`、`arena_run`、`handoff`、`pty_open` 全路径强制钳制为 `ask`（审批策略不高于 `balanced`）。
-- **附件、路径与分帧安全**：
-  - `shortUploadPrefix` 附加完整 `uploadID` 的 4 字节 SHA-256 摘要并以 `O_CREATE|O_EXCL` 拒绝覆盖已有文件；号主断连时若工作区仍有分离运行的后台任务，`.deskpeer-attachments` 延迟至该工作区活跃任务全部结束后自动清理；产物下载与 Worktree 附件镜像均执行 `Lstat` 常规文件/大小校验 + 打开后 `os.SameFile` 防替换校验。
-  - `splitAgentMessageToFit` 对 `history_messages`（至少保留最后 1 条截断消息）、`catalog`（含 `active_tasks`）、`task_list_result`、`git_status_result`、`git_action_result`、`file_preview`、`git_diff_result` 执行渐进裁剪，保证单帧 ≤ `56 KiB`；终态控制帧（`turn_done`、`pty_exit`、`error`）享有 `20s` 背压预算，`artifact_chunk` 遇丢帧立即中止且绝不补发虚假 `artifact_done`。
-- **Windows `LocalSystem` 安全边界**：
-  - 启动前必经 `winlock.VerifyActiveConsoleUserSID` 校验，并以 `CREATE_SUSPENDED` + `AssignProcessToJobObject` + `ResumeThread` 在目标控制台用户令牌下运行；Git 子进程在纯净用户环境块上强制剥离 `GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE`、`GIT_COMMON_DIR`、`GIT_CONFIG*` 等仓库重定向变量（空环境块直接失败关闭），Windows npm `.cmd` shim 解析同样在用户模拟与 `RejectReparsePointPath` 下执行。
+  - 仅当 `s.trusted && !s.isExternalGuest() && !s.externalGrant` 时判定为可信号主会话（`isOwnerSession() == true`）；非号主绝不自动展开 `$HOME` 或本机磁盘，空 `allowed_roots` 严格以 `ErrNoAllowedRoots` 失败关闭。
+  - `crew_start`、`crew_action`、`crew_send`、`crew_gate_resolve`、`manage_agent`、`add_root`、`host_snapshot`、`git_revert_file`、`arena_run`、宿主机原生会话历史与号主后台任务/检查点均仅对 `isOwnerSession()` 开放（`Catalog.SupportsCrew == isOwnerSession()`）；非号主权限模式强制拒绝 `full-access` 并钳制为不高于 `ask` / `balanced`。
+- **环回 `orch` 能力边界与分帧安全**：
+  - `ValidateOrchLoopbackURL` 仅接受显式环回 IP `http://127.0.0.1:<port>/...`，绕过系统 HTTP 代理并禁止重定向防令牌外泄；子进程环境在 `terminal.SanitizeChildEnv` 之后仅覆盖 6 个白名单 `DESKPEER_ORCH_*` 变量。
+  - `splitAgentMessageToFit` 对 `history_messages`、`catalog`（含 `active_tasks` 与 `active_crews`）、`task_list_result`、`crew_snapshot`、`crew_list_result`、`git_status_result`、`git_action_result`、`file_preview`、`git_diff_result` 执行渐进裁剪，保证单帧 ≤ `56 KiB`。
+- **策略吊销即时收敛**：`revokeAgentSessionsForPolicyChange` 同步吊销受影响的会话任务与活跃 Crew Run（`CancelCrewsForPolicyChange`）并作废对应环回令牌。
 
 ## 失败语义
 
-- **校验 / 权限失败**：非号主访问号主专属能力或请求 `full-access` 返回 `forbidden`；未配置白名单目录的非号主请求返回 `no_allowed_roots`；活跃任务写期间执行 `git_revert_file` 或 `rollback_checkpoint`，以及活跃 `task_id` / 会话冲突均返回 `run_already_active`；1s 策略检查缓存按 `(agentID, cwd, policyMtime)` 建键并在 `manage_agent` / `add_root` 时立即失效，吊销策略同步取消会话与 `AgentTaskManager` 中受影响的后台任务。
-- **断连与重连恢复**：号主后台任务在 WebRTC 断连后继续运行，三端重连后通过 `task_subscribe(since_seq)` 无缝续接实时流或重拉 `history_load`。
+- **校验 / 权限失败**：非号主调用号主专属能力或 Worker 令牌越权调用 Coordinator `orch` 指令均返回 `forbidden`；任务连续 3 次失败触发 `circuit_broken` 拒绝盲目重试；`apply_integration` 遇合并冲突拒绝写入主工作区并保留集成 Worktree 供修复。
+- **断连与重连恢复**：号主后台任务与活跃 Crew Run 在 WebRTC 断连后继续运行，控制端重连后经 `catalog.active_crews` / `crew_list` 与 `task_subscribe(since_seq)` 自动恢复完整状态与实时流。
 
 ## 验证
 
 ```bash
-bash tools/verify-local.sh --all
+go test -count=1 ./internal/repoguard
 CGO_ENABLED=1 go test -race -count=1 ./internal/protocol ./internal/agentcli
-CGO_ENABLED=1 go test -race -count=1 -run "Test.*(Agent|Unattended)" ./internal/agentapp ./cmd/deskpeer
+CGO_ENABLED=1 go test -race -count=1 -run "Test.*(Agent|Crew|Orch)" ./internal/agentapp ./cmd/deskpeer
 ```
 
 ## 已知边界 / 未确认

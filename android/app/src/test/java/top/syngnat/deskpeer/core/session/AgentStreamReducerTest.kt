@@ -4,6 +4,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -450,11 +451,12 @@ class AgentStreamReducerTest {
         assertEquals("", controller.state.value.conversationId)
         assertNull(controller.state.value.error)
 
-        // Mid-run agent switch must cancel active run and discard late events from old agent.
+        // Mid-run agent switch must NOT cancel active background run while still isolating new view from live background events.
+        sentFrames.clear()
         controller.sendAgentPrompt("second task")
         val secondRunId = controller.state.value.activeRunId!!
         controller.selectAgent("codex")
-        assertTrue(sentFrames.any { it.type == Wire.AGENT_MSG_CANCEL && it.runId == secondRunId })
+        assertFalse(sentFrames.any { it.type == Wire.AGENT_MSG_CANCEL })
         assertNull(controller.state.value.activeRunId)
         assertEquals("codex", controller.state.value.selectedAgentId)
         controller.handleRawMessage(
@@ -468,14 +470,46 @@ class AgentStreamReducerTest {
             ),
         )
         assertEquals("", controller.state.value.conversationId)
+        assertTrue(controller.state.value.history.any { it.conversationId == "agy-conv" && it.agentId == "agy" })
 
-        // Mid-run workspace switch must also cancel active run and discard late events.
+        // Mid-run workspace switch, New Chat, and conversation switch must also NOT send cancel while isolating live events.
+        sentFrames.clear()
         controller.sendAgentPrompt("third task")
         val thirdRunId = controller.state.value.activeRunId!!
         controller.selectAgentWorkspace("/other")
-        assertTrue(sentFrames.any { it.type == Wire.AGENT_MSG_CANCEL && it.runId == thirdRunId })
+        assertFalse(sentFrames.any { it.type == Wire.AGENT_MSG_CANCEL })
         assertNull(controller.state.value.activeRunId)
         assertEquals("/other", controller.state.value.selectedCwd)
+
+        sentFrames.clear()
+        controller.sendAgentPrompt("fourth task")
+        val fourthRunId = controller.state.value.activeRunId!!
+        controller.newAgentConversation()
+        assertFalse(sentFrames.any { it.type == Wire.AGENT_MSG_CANCEL })
+        assertNull(controller.state.value.activeRunId)
+        controller.handleRawMessage(
+            Wire.json.encodeToString(
+                AgentMessage.serializer(),
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = fourthRunId,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "bg text"),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.messages.isEmpty())
+
+        sentFrames.clear()
+        controller.sendAgentPrompt("fifth task")
+        controller.openAgentConversation(
+            top.syngnat.deskpeer.core.model.AgentHistoryItem(
+                agentId = "agy",
+                cwd = "/work",
+                conversationId = "agy-conv",
+                title = "second task",
+            ),
+        )
+        assertFalse(sentFrames.any { it.type == Wire.AGENT_MSG_CANCEL })
     }
 
     @Test fun closedChannelAndOversizePromptFailWithoutLockingRunState() {
@@ -1371,5 +1405,657 @@ class AgentStreamReducerTest {
         )
         assertEquals(350, expandedRows.count { it is top.syngnat.deskpeer.ui.n4.screens.N4VirtualDiffRow.DiffLine })
         assertTrue(expandedRows.none { it is top.syngnat.deskpeer.ui.n4.screens.N4VirtualDiffRow.ShowAllLinesToggle })
+    }
+
+    @Test
+    fun crewProtocolModelsWireRoundTripOmitemptyDefaultsAndReducerLifecycle() {
+        // 1. Sparse Go omitempty JSON defaults
+        val sparseSummary = Wire.json.decodeFromString<top.syngnat.deskpeer.core.model.AgentCrewRunSummary>("""{"crew_id":"crew-sparse"}""")
+        assertEquals("crew-sparse", sparseSummary.crewId)
+        assertFalse(sparseSummary.mergeClean)
+        assertEquals(0, sparseSummary.maxParallel)
+        assertTrue(sparseSummary.tasks.isEmpty())
+        assertTrue(sparseSummary.workers.isEmpty())
+        assertTrue(sparseSummary.gates.isEmpty())
+
+        val sparseTaskSummary = Wire.json.decodeFromString<top.syngnat.deskpeer.core.model.AgentTaskSummary>("""{"task_id":"t-1","status":"running"}""")
+        assertEquals("", sparseTaskSummary.crewId)
+        assertEquals("", sparseTaskSummary.dispatchId)
+        assertEquals("", sparseTaskSummary.crewRole)
+
+        // 2. Full wire JSON round-trip of crew_snapshot
+        val fullCrew = top.syngnat.deskpeer.core.model.AgentCrewRunSummary(
+            crewId = "crew-1",
+            objective = "Build Agent Crew mobile UI",
+            coordinatorId = "claude",
+            coordinatorName = "Claude Code",
+            coordinatorTaskId = "bg-brain-1",
+            conversationId = "conv-crew-1",
+            allowedAgents = listOf("claude", "codex"),
+            cwd = "/work",
+            baseRef = "HEAD",
+            integrationPath = "/work/.deskpeer-wt/crew-1-integration",
+            integrationBranch = "deskpeer/crew-1-integration",
+            mergeClean = false,
+            totalChangedFiles = 4,
+            totalAdditions = 120,
+            totalDeletions = 15,
+            status = Wire.AGENT_CREW_STATUS_WAITING_WORKERS,
+            statusNote = "0 idle tokens while workers build",
+            maxParallel = 4,
+            needsYouCount = 0,
+            tasks = listOf(
+                top.syngnat.deskpeer.core.model.AgentCrewTask(
+                    taskId = "task-a",
+                    title = "Wire protocol",
+                    status = Wire.AGENT_CREW_TASK_COMPLETED,
+                ),
+                top.syngnat.deskpeer.core.model.AgentCrewTask(
+                    taskId = "task-b",
+                    title = "Mobile UI",
+                    deps = listOf("task-a"),
+                    assignedDispatchId = "disp-2",
+                    agentId = "codex",
+                    role = "builder",
+                    status = Wire.AGENT_CREW_TASK_DISPATCHED,
+                ),
+            ),
+            workers = listOf(
+                top.syngnat.deskpeer.core.model.AgentCrewWorker(
+                    dispatchId = "disp-2",
+                    taskId = "task-b",
+                    backgroundTaskId = "bg-worker-2",
+                    label = "mobile-ui",
+                    role = "builder",
+                    agentId = "codex",
+                    agentName = "Codex",
+                    worktreeMode = "new-child",
+                    worktreePath = "/work/.deskpeer-wt/disp-2",
+                    branch = "deskpeer/disp-2",
+                    lifecycle = Wire.AGENT_CREW_WORKER_RUNNING,
+                    changedFiles = 2,
+                    additions = 80,
+                    deletions = 5,
+                    progressNote = "Implementing N4 dock",
+                ),
+            ),
+            createdAt = 100L,
+            updatedAt = 120L,
+        )
+        val encoded = Wire.json.encodeToString(
+            AgentMessage.serializer(),
+            AgentMessage(type = Wire.AGENT_MSG_CREW_SNAPSHOT, crew = fullCrew),
+        )
+        val decoded = Wire.json.decodeFromString(AgentMessage.serializer(), encoded)
+        assertEquals(Wire.AGENT_MSG_CREW_SNAPSHOT, decoded.type)
+        assertEquals(fullCrew, decoded.crew)
+
+        // 3. Slash goal parsing
+        assertEquals("Refactor auth", AgentCrewReducer.parseCrewSlashGoal("/crew Refactor auth"))
+        assertEquals("", AgentCrewReducer.parseCrewSlashGoal("／CREW"))
+        assertNull(AgentCrewReducer.parseCrewSlashGoal("/crews something"))
+
+        // 4. Reducer lifecycle: catalog restoration -> waiting_workers wake-lock -> needs_you haptic -> ready_to_apply -> two-tap confirm -> applied
+        var st = AgentStreamReducer.reduce(
+            AgentSessionState(),
+            AgentMessage(
+                type = Wire.AGENT_MSG_CATALOG,
+                catalog = AgentCatalog(
+                    agents = listOf(agyAgent),
+                    allowedRoots = listOf("/work"),
+                    defaultAgentId = "agy",
+                    defaultCwd = "/work",
+                    supportsCrew = true,
+                    activeCrews = listOf(fullCrew),
+                ),
+            ),
+        )
+        assertTrue(st.supportsCrew)
+        assertEquals("crew-1", st.activeCrew?.crewId)
+        assertNull(st.activeRunId)
+        // Even while Brain sleeps at 0 tokens (activeRunId == null), FLAG_KEEP_SCREEN_ON stays active during waiting_workers!
+        assertTrue(shouldKeepAgentScreenOn(st))
+        assertEquals(1, AgentCrewReducer.completedTaskCount(st.activeCrew!!))
+
+        // Needs You snapshot triggers haptic increase and releases compute wake-lock while parked on user
+        val prevNeeds = AgentCrewReducer.effectiveNeedsYouCount(st.activeCrew)
+        val needsYouCrew = fullCrew.copy(
+            status = Wire.AGENT_CREW_STATUS_NEEDS_YOU,
+            needsYouCount = 2,
+            workers = listOf(
+                fullCrew.workers.first().copy(
+                    pendingApproval = top.syngnat.deskpeer.core.model.AgentApprovalRequest(
+                        id = "ap-w2",
+                        action = "shell",
+                        title = "Run gradle test",
+                    ),
+                ),
+            ),
+            gates = listOf(
+                top.syngnat.deskpeer.core.model.AgentCrewGate(
+                    gateId = "gate-1",
+                    dispatchId = "disp-2",
+                    workerLabel = "mobile-ui",
+                    question = "Keep legacy 12t fallback?",
+                    options = listOf("Yes", "No"),
+                    status = Wire.AGENT_CREW_GATE_OPEN,
+                ),
+            ),
+        )
+        st = AgentStreamReducer.reduce(st, AgentMessage(type = Wire.AGENT_MSG_CREW_SNAPSHOT, crew = needsYouCrew))
+        val nextNeeds = AgentCrewReducer.effectiveNeedsYouCount(st.activeCrew)
+        assertTrue(AgentCrewReducer.shouldTriggerNeedsYouHaptic(prevNeeds, nextNeeds))
+        assertFalse(shouldKeepAgentScreenOn(st))
+
+        st = AgentCrewReducer.onGateResolvedOptimistic(st, "crew-1", "gate-1", "Yes")
+        st = AgentCrewReducer.onWorkerApprovalResolvedOptimistic(st, "ap-w2", Wire.AGENT_APPROVAL_ALLOW_ONCE, null)
+        assertEquals(0, AgentCrewReducer.effectiveNeedsYouCount(st.activeCrew))
+
+        // Ready to apply + virtual clock two-tap confirmation window (L-108: zero Thread.sleep)
+        val readyCrew = fullCrew.copy(
+            status = Wire.AGENT_CREW_STATUS_READY_TO_APPLY,
+            mergeClean = true,
+        )
+        st = AgentStreamReducer.reduce(st, AgentMessage(type = Wire.AGENT_MSG_CREW_SNAPSHOT, crew = readyCrew))
+        assertTrue(AgentCrewReducer.isCrewReadyToApply(st.activeCrew))
+        assertFalse(shouldKeepAgentScreenOn(st))
+
+        val (armedSt, firstTapConfirmed) = AgentCrewReducer.armOrConfirmTwoTapAction(
+            st,
+            Wire.AGENT_CREW_ACTION_APPLY_INTEGRATION,
+            nowMs = 1_000L,
+        )
+        assertFalse(firstTapConfirmed)
+        assertEquals(Wire.AGENT_CREW_ACTION_APPLY_INTEGRATION, armedSt.armedCrewAction)
+
+        // Expired second tap (> 4000ms later) re-arms instead of confirming
+        val (rearmedSt, expiredConfirmed) = AgentCrewReducer.armOrConfirmTwoTapAction(
+            armedSt,
+            Wire.AGENT_CREW_ACTION_APPLY_INTEGRATION,
+            nowMs = 6_500L,
+        )
+        assertFalse(expiredConfirmed)
+
+        // Second tap within 4000ms confirms and clears armed state
+        val (confirmedSt, secondTapConfirmed) = AgentCrewReducer.armOrConfirmTwoTapAction(
+            rearmedSt,
+            Wire.AGENT_CREW_ACTION_APPLY_INTEGRATION,
+            nowMs = 8_000L,
+        )
+        assertTrue(secondTapConfirmed)
+        assertEquals("", confirmedSt.armedCrewAction)
+    }
+
+    @Test
+    fun cr1AndCr7BackgroundCompletionFastFinishHistoryRaceTaskNotFoundAndContextSwitchCleanup() {
+        val codexAgent = AgentDescriptor(
+            id = "codex",
+            name = "OpenAI Codex",
+            kind = "codex",
+            available = true,
+            supportsStream = true,
+            supportsPty = true,
+            modes = listOf("ask", "approve-for-me"),
+            defaultMode = "approve-for-me",
+        )
+        val base = AgentStreamReducer.reduce(
+            AgentSessionState(),
+            AgentMessage(
+                type = Wire.AGENT_MSG_CATALOG,
+                catalog = AgentCatalog(
+                    agents = listOf(agyAgent, codexAgent),
+                    allowedRoots = listOf("/repo", "/other"),
+                    defaultAgentId = "agy",
+                    defaultCwd = "/repo",
+                    supportsTasks = true,
+                ),
+            ),
+        )
+
+        // 1. CR #1A: Detached background turn_done & error mark state.tasks terminal and purge detachedRuns
+        var st = AgentStreamReducer.onOpenConversation(
+            base,
+            AgentHistoryItem(agentId = "agy", cwd = "/repo", conversationId = "conv-bg-1", title = "BG 1"),
+        )
+        st = AgentStreamReducer.onPromptSubmitted(st, "run-bg-1", "Background job 1")
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_TASK_UPDATE,
+                taskId = "run-bg-1",
+                task = top.syngnat.deskpeer.core.model.AgentTaskSummary(
+                    taskId = "run-bg-1",
+                    runId = "run-bg-1",
+                    agentId = "agy",
+                    cwd = "/repo",
+                    conversationId = "conv-bg-1",
+                    title = "Background job 1",
+                    status = Wire.AGENT_TASK_STATUS_RUNNING,
+                ),
+            ),
+        )
+        st = AgentStreamReducer.onNewConversation(st)
+        assertNotNull(st.detachedRuns["run-bg-1"])
+        assertEquals(Wire.AGENT_TASK_STATUS_RUNNING, st.tasks.single { it.taskId == "run-bg-1" }.status)
+
+        // Background turn_done arrives BEFORE any task_update(done)
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-bg-1",
+                taskId = "run-bg-1",
+                event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TURN_DONE, conversationId = "conv-bg-1", exitCode = 0),
+            ),
+        )
+        assertNull("Detached run must be removed on background turn_done", st.detachedRuns["run-bg-1"])
+        assertEquals(Wire.AGENT_TASK_STATUS_DONE, st.tasks.single { it.taskId == "run-bg-1" }.status)
+
+        // Re-opening conv-bg-1 must NOT mistake the finished background task for active!
+        st = AgentStreamReducer.onOpenConversation(
+            st,
+            AgentHistoryItem(agentId = "agy", cwd = "/repo", conversationId = "conv-bg-1", title = "BG 1"),
+        )
+        assertNull(st.activeRunId)
+        assertFalse(st.awaitingReattachReplay)
+        assertTrue(st.messages.isEmpty())
+
+        // Background AGENT_EVENT_ERROR and terminal task_list_result / task_update also purge detachedRuns
+        st = AgentStreamReducer.onPromptSubmitted(st, "run-bg-err", "Background failing job")
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_TASK_UPDATE,
+                taskId = "run-bg-err",
+                task = top.syngnat.deskpeer.core.model.AgentTaskSummary(
+                    taskId = "run-bg-err",
+                    runId = "run-bg-err",
+                    agentId = "agy",
+                    cwd = "/repo",
+                    conversationId = "conv-bg-1",
+                    status = Wire.AGENT_TASK_STATUS_RUNNING,
+                ),
+            ),
+        )
+        st = AgentStreamReducer.onNewConversation(st)
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-bg-err",
+                taskId = "run-bg-err",
+                event = AgentStreamEvent(kind = Wire.AGENT_EVENT_ERROR, error = "exit 1"),
+            ),
+        )
+        assertNull(st.detachedRuns["run-bg-err"])
+        assertEquals(Wire.AGENT_TASK_STATUS_ERROR, st.tasks.single { it.taskId == "run-bg-err" }.status)
+
+        st = AgentStreamReducer.onPromptSubmitted(st, "run-bg-list", "Detached list cleanup")
+        st = AgentStreamReducer.onNewConversation(st)
+        assertNotNull(st.detachedRuns["run-bg-list"])
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_TASK_LIST_RESULT,
+                tasks = listOf(
+                    top.syngnat.deskpeer.core.model.AgentTaskSummary(
+                        taskId = "run-bg-list",
+                        runId = "run-bg-list",
+                        agentId = "agy",
+                        cwd = "/repo",
+                        status = Wire.AGENT_TASK_STATUS_CANCELLED,
+                    ),
+                ),
+            ),
+        )
+        assertNull(st.detachedRuns["run-bg-list"])
+
+        // 2. CR #1B: history_messages vs fast-finish race (task_subscribed(status="done") arrives BEFORE history_messages)
+        val fastTaskRunning = top.syngnat.deskpeer.core.model.AgentTaskSummary(
+            taskId = "run-fast",
+            runId = "run-fast",
+            agentId = "agy",
+            cwd = "/repo",
+            conversationId = "conv-fast",
+            title = "Fast finish prompt",
+            status = Wire.AGENT_TASK_STATUS_RUNNING,
+        )
+        var fastSt = base.copy(tasks = listOf(fastTaskRunning))
+        fastSt = AgentStreamReducer.onOpenConversation(
+            fastSt,
+            AgentHistoryItem(agentId = "agy", cwd = "/repo", conversationId = "conv-fast", title = "Fast Conv"),
+        )
+        assertEquals("run-fast", fastSt.activeRunId)
+        assertEquals(2, fastSt.messages.size) // pre-hydrated user + streaming placeholder assistant
+
+        // Host's task_subscribed arrives FIRST with status="done" -> clears activeRunId while non-hist-* bubbles remain
+        fastSt = AgentStreamReducer.reduce(
+            fastSt,
+            AgentMessage(
+                type = Wire.AGENT_MSG_TASK_SUBSCRIBED,
+                taskId = "run-fast",
+                task = fastTaskRunning.copy(status = Wire.AGENT_TASK_STATUS_DONE),
+            ),
+        )
+        assertNull(fastSt.activeRunId)
+        assertFalse(fastSt.messages.last().streaming)
+
+        // Now history_messages arrives with full disk transcript -> MUST NOT be dropped and MUST NOT duplicate final turn!
+        fastSt = AgentStreamReducer.reduce(
+            fastSt,
+            AgentMessage(
+                type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                agentId = "agy",
+                conversationId = "conv-fast",
+                totalMessages = 4,
+                messages = listOf(
+                    top.syngnat.deskpeer.core.model.AgentHistoryMessage(role = "user", text = "Earlier Q"),
+                    top.syngnat.deskpeer.core.model.AgentHistoryMessage(role = "assistant", text = "Earlier A"),
+                    top.syngnat.deskpeer.core.model.AgentHistoryMessage(role = "user", text = "Fast finish prompt"),
+                    top.syngnat.deskpeer.core.model.AgentHistoryMessage(role = "assistant", text = "Authoritative disk answer"),
+                ),
+            ),
+        )
+        assertEquals(4, fastSt.messages.size)
+        assertEquals(listOf("Earlier Q", "Earlier A", "Fast finish prompt", "Authoritative disk answer"), fastSt.messages.map { it.text })
+
+        // 3. CR #1C: task_not_found during awaitingReattachReplay clears spinner, purges stale task/detachedRun, and keeps history clean
+        val evictedTask = top.syngnat.deskpeer.core.model.AgentTaskSummary(
+            taskId = "run-evicted",
+            runId = "run-evicted",
+            agentId = "agy",
+            cwd = "/repo",
+            conversationId = "conv-evicted",
+            title = "Evicted prompt",
+            status = Wire.AGENT_TASK_STATUS_RUNNING,
+        )
+        var evSt = base.copy(
+            tasks = listOf(evictedTask),
+            detachedRuns = mapOf("run-evicted" to AgentDetachedRun(runId = "run-evicted", agentId = "agy", cwd = "/repo", conversationId = "conv-evicted", prompt = "Evicted prompt")),
+        )
+        evSt = AgentStreamReducer.onOpenConversation(
+            evSt,
+            AgentHistoryItem(agentId = "agy", cwd = "/repo", conversationId = "conv-evicted", title = "Evicted"),
+        )
+        assertTrue(evSt.awaitingReattachReplay)
+        assertEquals("run-evicted", evSt.activeRunId)
+
+        // Order 1: history_messages arrives first (appending reattach placeholder), then task_not_found arrives
+        evSt = AgentStreamReducer.reduce(
+            evSt,
+            AgentMessage(
+                type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                agentId = "agy",
+                conversationId = "conv-evicted",
+                totalMessages = 2,
+                messages = listOf(
+                    top.syngnat.deskpeer.core.model.AgentHistoryMessage(role = "user", text = "Evicted prompt"),
+                    top.syngnat.deskpeer.core.model.AgentHistoryMessage(role = "assistant", text = "Disk answer before eviction"),
+                ),
+            ),
+        )
+        evSt = AgentStreamReducer.reduce(
+            evSt,
+            AgentMessage(
+                type = Wire.AGENT_MSG_ERROR,
+                errorCode = "task_not_found",
+                error = "task not found",
+            ),
+        )
+        assertNull(evSt.activeRunId)
+        assertFalse(evSt.awaitingReattachReplay)
+        assertTrue(evSt.detachedRuns.isEmpty())
+        assertTrue(evSt.tasks.isEmpty())
+        assertNull("No bogus error banner when conversation history loaded cleanly", evSt.error)
+        assertEquals(listOf("Evicted prompt", "Disk answer before eviction"), evSt.messages.map { it.text })
+        assertTrue(evSt.messages.none { it.streaming })
+
+        // 4. CR #7: onSelectAgent(changed) and onSelectWorkspace(changed) clear stale messages, status, steerTargetDispatchId, and armedCrewAction
+        val crewRepo = top.syngnat.deskpeer.core.model.AgentCrewRunSummary(
+            crewId = "crew-repo",
+            cwd = "/repo",
+            status = Wire.AGENT_CREW_STATUS_WAITING_WORKERS,
+        )
+        val crewTerminal = top.syngnat.deskpeer.core.model.AgentCrewRunSummary(
+            crewId = "crew-done",
+            cwd = "/repo",
+            status = Wire.AGENT_CREW_STATUS_APPLIED,
+        )
+        val dirtyState = base.copy(
+            conversationId = "conv-dirty",
+            messages = listOf(
+                AgentChatMessage(id = "u1", role = AgentMessageRole.USER, text = "Old prompt"),
+                AgentChatMessage(id = "a1", role = AgentMessageRole.ASSISTANT, text = "Old reply"),
+            ),
+            status = "Running checks...",
+            activeCrew = crewTerminal,
+            crewHistory = listOf(crewTerminal, crewRepo),
+            steerTargetDispatchId = "disp-stale",
+            armedCrewAction = Wire.AGENT_CREW_ACTION_APPLY_INTEGRATION,
+            armedCrewActionAtMs = 12345L,
+        )
+        // Selecting same agent is a no-op for messages
+        assertEquals(2, AgentStreamReducer.onSelectAgent(dirtyState, "agy").messages.size)
+
+        val afterAgentSwitch = AgentStreamReducer.onSelectAgent(dirtyState, "codex")
+        assertEquals("codex", afterAgentSwitch.selectedAgentId)
+        assertTrue(afterAgentSwitch.messages.isEmpty())
+        assertEquals("", afterAgentSwitch.status)
+        assertNull(afterAgentSwitch.steerTargetDispatchId)
+        assertEquals("", afterAgentSwitch.armedCrewAction)
+        assertEquals(0L, afterAgentSwitch.armedCrewActionAtMs)
+        assertEquals("crew-repo", afterAgentSwitch.activeCrew?.crewId)
+
+        val afterWsSwitch = AgentStreamReducer.onSelectWorkspace(dirtyState, "/other")
+        assertEquals("/other", afterWsSwitch.selectedCwd)
+        assertTrue(afterWsSwitch.messages.isEmpty())
+        assertEquals("", afterWsSwitch.status)
+        assertNull(afterWsSwitch.steerTargetDispatchId)
+        assertEquals("", afterWsSwitch.armedCrewAction)
+        assertEquals(0L, afterWsSwitch.armedCrewActionAtMs)
+        assertNull(afterWsSwitch.activeCrew)
+    }
+
+    @Test
+    fun chronologicalInterleavedBlocksAndTimelineGroupContiguousToolsAndSeparateTextParagraphs() {
+        var st = AgentSessionState(
+            catalogLoaded = true,
+            agents = listOf(
+                top.syngnat.deskpeer.core.model.AgentDescriptor(
+                    id = "claude",
+                    name = "Claude",
+                    available = true,
+                    supportsStream = true,
+                ),
+            ),
+            selectedAgentId = "claude",
+            selectedCwd = "/work",
+        )
+        st = AgentStreamReducer.onPromptSubmitted(st, runId = "run-tl", prompt = "Inspect and fix")
+
+        fun ev(event: top.syngnat.deskpeer.core.model.AgentStreamEvent) {
+            st = AgentStreamReducer.reduce(
+                st,
+                AgentMessage(type = Wire.AGENT_MSG_EVENT, runId = "run-tl", taskId = "run-tl", event = event),
+            )
+        }
+
+        ev(top.syngnat.deskpeer.core.model.AgentStreamEvent(kind = Wire.AGENT_EVENT_THINKING_DELTA, text = "Analyzing codebase..."))
+        ev(top.syngnat.deskpeer.core.model.AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "First paragraph."))
+        ev(top.syngnat.deskpeer.core.model.AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_START, toolId = "t-hidden", toolName = "update_focus", toolSummary = "Focusing"))
+        ev(top.syngnat.deskpeer.core.model.AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_START, toolId = "t-1", toolName = "read_file", toolSummary = "Read A.kt"))
+        ev(top.syngnat.deskpeer.core.model.AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_START, toolId = "t-2", toolName = "grep_search", toolSummary = "Grep foo"))
+        ev(top.syngnat.deskpeer.core.model.AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_END, toolId = "t-1", status = "done"))
+        ev(top.syngnat.deskpeer.core.model.AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_END, toolId = "t-2", status = "done"))
+        ev(top.syngnat.deskpeer.core.model.AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "Second paragraph"))
+        ev(top.syngnat.deskpeer.core.model.AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = " continued."))
+        ev(top.syngnat.deskpeer.core.model.AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_START, toolId = "t-3", toolName = "edit_file", toolSummary = "Edit A.kt"))
+        ev(
+            top.syngnat.deskpeer.core.model.AgentStreamEvent(
+                kind = Wire.AGENT_EVENT_APPROVAL_REQUEST,
+                approval = top.syngnat.deskpeer.core.model.AgentApprovalRequest(id = "ap-1", title = "Allow shell"),
+            ),
+        )
+        ev(
+            top.syngnat.deskpeer.core.model.AgentStreamEvent(
+                kind = Wire.AGENT_EVENT_QUESTION_REQUEST,
+                question = top.syngnat.deskpeer.core.model.AgentQuestionRequest(id = "q-1", title = "Which target?"),
+            ),
+        )
+        ev(top.syngnat.deskpeer.core.model.AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "All done."))
+
+        val assistant = st.messages.last()
+        assertEquals(
+            "First paragraph.\n\nSecond paragraph continued.\n\nAll done.",
+            assistant.text,
+        )
+
+        val timeline = buildAgentMessageTimeline(assistant)
+        assertEquals(
+            listOf(
+                AgentTimelineItem.KIND_THINKING,
+                AgentTimelineItem.KIND_TEXT,
+                AgentTimelineItem.KIND_TOOL_GROUP,
+                AgentTimelineItem.KIND_TEXT,
+                AgentTimelineItem.KIND_TOOL_GROUP,
+                AgentTimelineItem.KIND_APPROVAL,
+                AgentTimelineItem.KIND_QUESTION,
+                AgentTimelineItem.KIND_TEXT,
+            ),
+            timeline.map { it.kind },
+        )
+        assertEquals("Analyzing codebase...", timeline[0].text)
+        assertEquals("First paragraph.", timeline[1].text)
+        assertEquals(listOf("t-1", "t-2"), timeline[2].tools.map { it.id })
+        assertEquals("Second paragraph continued.", timeline[3].text)
+        assertEquals(listOf("t-3"), timeline[4].tools.map { it.id })
+        assertEquals("ap-1", timeline[5].approval?.id)
+        assertEquals("q-1", timeline[6].question?.id)
+        assertEquals("All done.", timeline[7].text)
+    }
+
+    @Test
+    fun reduceHistoryMessagesPreservesToolIdsConvertsBlocks1To1AndFallsBackWhenBlocksEmpty() {
+        val base = AgentSessionState(
+            catalogLoaded = true,
+            selectedAgentId = "claude",
+            selectedCwd = "/work",
+            conversationId = "conv-hist-blocks",
+        )
+        val reduced = AgentStreamReducer.reduce(
+            base,
+            AgentMessage(
+                type = Wire.AGENT_MSG_HISTORY_MESSAGES,
+                agentId = "claude",
+                conversationId = "conv-hist-blocks",
+                messages = listOf(
+                    top.syngnat.deskpeer.core.model.AgentHistoryMessage(
+                        role = "assistant",
+                        thinking = "Step 1 thought",
+                        text = "Intro\n\nOutro",
+                        tools = listOf(
+                            top.syngnat.deskpeer.core.model.AgentHistoryToolItem(id = "call-explicit", name = "read_file", status = "done"),
+                            top.syngnat.deskpeer.core.model.AgentHistoryToolItem(id = "", name = "bash", status = "done"),
+                        ),
+                        blocks = listOf(
+                            top.syngnat.deskpeer.core.model.AgentHistoryBlock(kind = "thinking", text = "Step 1 thought"),
+                            top.syngnat.deskpeer.core.model.AgentHistoryBlock(kind = "text", text = "Intro"),
+                            top.syngnat.deskpeer.core.model.AgentHistoryBlock(kind = "tool", toolId = "call-explicit"),
+                            top.syngnat.deskpeer.core.model.AgentHistoryBlock(kind = "tool", toolId = "ht-2"),
+                            top.syngnat.deskpeer.core.model.AgentHistoryBlock(kind = "text", text = "Outro"),
+                        ),
+                    ),
+                    top.syngnat.deskpeer.core.model.AgentHistoryMessage(
+                        role = "assistant",
+                        thinking = "Legacy thought",
+                        text = "Legacy final answer",
+                        tools = listOf(
+                            top.syngnat.deskpeer.core.model.AgentHistoryToolItem(id = "", name = "grep", status = "done"),
+                        ),
+                        blocks = emptyList(),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(2, reduced.messages.size)
+
+        val interleaved = reduced.messages[0]
+        assertEquals(listOf("call-explicit", "ht-2"), interleaved.tools.map { it.id })
+        val tl1 = buildAgentMessageTimeline(interleaved)
+        assertEquals(
+            listOf(
+                AgentTimelineItem.KIND_THINKING,
+                AgentTimelineItem.KIND_TEXT,
+                AgentTimelineItem.KIND_TOOL_GROUP,
+                AgentTimelineItem.KIND_TEXT,
+            ),
+            tl1.map { it.kind },
+        )
+        assertEquals("Intro", tl1[1].text)
+        assertEquals(listOf("call-explicit", "ht-2"), tl1[2].tools.map { it.id })
+        assertEquals("Outro", tl1[3].text)
+
+        val fallback = reduced.messages[1]
+        assertEquals(listOf("ht-1"), fallback.tools.map { it.id })
+        val tl2 = buildAgentMessageTimeline(fallback)
+        assertEquals(
+            listOf(
+                AgentTimelineItem.KIND_THINKING,
+                AgentTimelineItem.KIND_TOOL_GROUP,
+                AgentTimelineItem.KIND_TEXT,
+            ),
+            tl2.map { it.kind },
+        )
+    }
+
+    @Test
+    fun liveStageLocalizationElapsedClockAndCursorPreservingAtSlashHelpers() {
+        val templates = AgentStatusTemplates(
+            startingMcp = { "MCP:$it" },
+            mcpReady = { "READY:$it" },
+            retrying = { "RETRY:$it" },
+            planProgress = { "PLAN:$it" },
+            stepProgress = { f, s -> "STEP:$f:$s" },
+            worktreeReady = { "WT:$it" },
+            thinking = "THINKING",
+            planning = "PLANNING",
+            running = "RUNNING",
+            waitingApproval = "WAIT_APPROVAL",
+            waitingAnswer = "WAIT_ANSWER",
+            preparingCheckpoint = "ZH_PREPARING_CHECKPOINT",
+            startingAgent = { "ZH_STARTING[$it]" },
+            startingGeneric = "ZH_STARTING_GENERIC",
+            waitingModelResponse = "ZH_WAITING_MODEL",
+            reconnectingTask = "ZH_RECONNECTING_TASK",
+        )
+        assertEquals("ZH_PREPARING_CHECKPOINT", localizeAgentStatus("Preparing workspace checkpoint…", templates))
+        assertEquals("ZH_STARTING[Codex]", localizeAgentStatus("Starting Codex…", templates))
+        assertEquals("ZH_STARTING_GENERIC", localizeAgentStatus("Starting …", templates))
+        assertEquals("ZH_WAITING_MODEL", localizeAgentStatus("Waiting for model response…", templates))
+        assertEquals(
+            "ZH_RECONNECTING_TASK",
+            localizeAgentStatus(AgentStreamReducer.RECONNECTING_TASK_STATUS, templates),
+        )
+
+        assertEquals("00:00", formatAgentElapsedClock(0L))
+        assertEquals("00:05", formatAgentElapsedClock(5_400L))
+        assertEquals("01:05", formatAgentElapsedClock(65_000L))
+        assertEquals("1:02:05", formatAgentElapsedClock(3_725_000L))
+
+        val midPrompt = "Check @AgentS in core"
+        val cursorAfterQuery = "Check @AgentS".length
+        val match = top.syngnat.deskpeer.ui.n4.screens.findActiveAtQueryAtCursor(midPrompt, cursorAfterQuery)
+        assertEquals("AgentS", match?.query)
+        val (replaced, nextCursor) = top.syngnat.deskpeer.ui.n4.screens.applyAtFileSelectionAtCursor(
+            text = midPrompt,
+            cursor = cursorAfterQuery,
+            filePath = "android/AgentStreamReducer.kt",
+        )
+        assertEquals("Check @android/AgentStreamReducer.kt in core", replaced)
+        assertEquals("Check @android/AgentStreamReducer.kt ".length, nextCursor)
+
+        val (slashText, slashCursor) = top.syngnat.deskpeer.ui.n4.screens.applySlashCommandSelection("/compact")
+        assertEquals("/compact ", slashText)
+        assertEquals("/compact ".length, slashCursor)
     }
 }

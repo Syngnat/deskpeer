@@ -187,12 +187,12 @@ func scanCodexStateSQLite(
 				continue
 			}
 			ts := parseSQLiteTimestamp(rawTS)
-			displayTitle := sanitizeHistoryTitle(name)
+			displayTitle := SanitizeConversationTitle(name, id)
 			if displayTitle == "" {
-				displayTitle = sanitizeHistoryTitle(title)
+				displayTitle = SanitizeConversationTitle(title, id)
 			}
 			if displayTitle == "" {
-				displayTitle = sanitizeHistoryTitle(firstMsg)
+				displayTitle = SanitizeConversationTitle(firstMsg, id)
 			}
 			origin := classifyCodexOrigin(source)
 			if wantWorkspaces && !archived {
@@ -378,6 +378,10 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 	if sqliteTableHasColumnCached(db, histPath, "thread_items", "turn_id") {
 		turnIDExpr = `COALESCE(turn_id, '')`
 	}
+	itemIDExpr := `''`
+	if sqliteTableHasColumnCached(db, histPath, "thread_items", "item_id") {
+		itemIDExpr = `COALESCE(item_id, '')`
+	}
 	completedMsExpr := `0`
 	hasCompletedMsCol := sqliteTableHasColumnCached(db, histPath, "thread_items", "completed_at_ms")
 	if hasCompletedMsCol {
@@ -386,6 +390,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 
 	type rawItem struct {
 		turnID        string
+		itemID        string
 		itemType      string
 		itemJSON      string
 		createdAtMs   int64
@@ -401,7 +406,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 
 	if hasCursor && cachedCursor.settledBeforeOrdinal > 0 {
 		incRows, qErr := db.Query(`
-			SELECT `+turnIDExpr+`, COALESCE(item_type, ''), COALESCE(item_json, ''), COALESCE(created_at_ms, 0), COALESCE(rollout_ordinal, 0), `+completedMsExpr+`
+			SELECT `+turnIDExpr+`, `+itemIDExpr+`, COALESCE(item_type, ''), COALESCE(item_json, ''), COALESCE(created_at_ms, 0), COALESCE(rollout_ordinal, 0), `+completedMsExpr+`
 			FROM thread_items
 			WHERE thread_id = ? AND rollout_ordinal >= ?
 			ORDER BY rollout_ordinal ASC
@@ -411,7 +416,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 			for incRows.Next() {
 				var it rawItem
 				var rawCompleted any
-				if err := incRows.Scan(&it.turnID, &it.itemType, &it.itemJSON, &it.createdAtMs, &it.ordinal, &rawCompleted); err != nil {
+				if err := incRows.Scan(&it.turnID, &it.itemID, &it.itemType, &it.itemJSON, &it.createdAtMs, &it.ordinal, &rawCompleted); err != nil {
 					continue
 				}
 				if hasCompletedMsCol {
@@ -434,7 +439,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 	truncated := false
 	if !useCursor {
 		rows, err := db.Query(`
-			SELECT `+turnIDExpr+`, COALESCE(item_type, ''), COALESCE(item_json, ''), COALESCE(created_at_ms, 0), COALESCE(rollout_ordinal, 0), `+completedMsExpr+`
+			SELECT `+turnIDExpr+`, `+itemIDExpr+`, COALESCE(item_type, ''), COALESCE(item_json, ''), COALESCE(created_at_ms, 0), COALESCE(rollout_ordinal, 0), `+completedMsExpr+`
 			FROM thread_items
 			WHERE thread_id = ?
 			ORDER BY rollout_ordinal DESC
@@ -448,7 +453,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 		for rows.Next() {
 			var it rawItem
 			var rawCompleted any
-			if err := rows.Scan(&it.turnID, &it.itemType, &it.itemJSON, &it.createdAtMs, &it.ordinal, &rawCompleted); err != nil {
+			if err := rows.Scan(&it.turnID, &it.itemID, &it.itemType, &it.itemJSON, &it.createdAtMs, &it.ordinal, &rawCompleted); err != nil {
 				continue
 			}
 			if hasCompletedMsCol {
@@ -495,6 +500,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 		}
 		curAssistant.Text = strings.TrimSpace(curAssistant.Text)
 		curAssistant.Thinking = strings.TrimSpace(curAssistant.Thinking)
+		finalizeAssistantHistoryBlocks(curAssistant)
 		if curAssistant.Text != "" || curAssistant.Thinking != "" || len(curAssistant.Tools) > 0 {
 			ring.append(*curAssistant)
 		}
@@ -523,6 +529,8 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 		inLatestTurn := latestTurnID == "" || strings.TrimSpace(it.turnID) == latestTurnID
 
 		var payload struct {
+			ID                    string          `json:"id"`
+			CallID                string          `json:"call_id"`
 			Type                  string          `json:"type"`
 			Text                  string          `json:"text"`
 			Command               json.RawMessage `json:"command"`
@@ -590,6 +598,8 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 			return st
 		}
 
+		nativeToolID := nonEmptyStr(strings.TrimSpace(payload.CallID), nonEmptyStr(strings.TrimSpace(payload.ID), strings.TrimSpace(it.itemID)))
+
 		switch kind {
 		case "usermessage", "user_message":
 			txt := extractCodexMessageContent(payload.Content, true)
@@ -619,7 +629,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 				continue
 			}
 			a := ensureAssistant(ts)
-			a.Text = appendTranscriptSection(a.Text, txt, "\n\n", maxTranscriptMsgTextBytes*2)
+			appendAssistantText(a, txt, "\n\n")
 		case "reasoning", "magpiereasoning", "magpie_reasoning":
 			txt := extractCodexReasoningSummary(payload.Summary)
 			if txt == "" {
@@ -629,7 +639,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 				continue
 			}
 			a := ensureAssistant(ts)
-			a.Thinking = appendTranscriptSection(a.Thinking, txt, "\n\n", maxTranscriptMsgThinkBytes)
+			appendAssistantThinking(a, txt, "\n\n")
 		case "commandexecution", "command_execution":
 			a := ensureAssistant(ts)
 			var cmdVal any
@@ -644,6 +654,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 			}
 			outText := cleanHistoryToolOutput(unwrapCodexOutputDisplayText(rawOut))
 			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+				ID:      nativeToolID,
 				Name:    "shell",
 				Summary: truncateUTF8Transcript(sanitizeHistoryTitle(cmdStr), maxTranscriptToolSumBytes),
 				Output:  truncateUTF8Transcript(outText, maxTranscriptToolOutBytes),
@@ -654,6 +665,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 			st := resolveToolStatus("")
 			if len(payload.Changes) == 0 {
 				appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+					ID:     nativeToolID,
 					Name:   "file_change",
 					Status: st,
 				})
@@ -666,6 +678,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 						continue
 					}
 					appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+						ID:      nativeToolID,
 						Name:    "file_change",
 						Summary: truncateUTF8Transcript(p, maxTranscriptToolSumBytes),
 						Output:  truncateUTF8Transcript(cleanHistoryToolOutput(ch.Diff), maxTranscriptToolOutBytes),
@@ -694,6 +707,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 			}
 			outText := cleanHistoryToolOutput(unwrapCodexOutputDisplayText(rawOut))
 			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+				ID:      nativeToolID,
 				Name:    name,
 				Summary: summarizeToolArgsRaw(payload.Arguments),
 				Output:  truncateUTF8Transcript(outText, maxTranscriptToolOutBytes),
@@ -706,6 +720,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 				q = strings.TrimSpace(getString(payload.Action, "query", "url", "pattern"))
 			}
 			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+				ID:      nativeToolID,
 				Name:    "web_search",
 				Summary: truncateUTF8Transcript(sanitizeHistoryTitle(q), maxTranscriptToolSumBytes),
 				Status:  resolveToolStatus(""),
@@ -713,6 +728,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 		case "imageview", "image_view":
 			a := ensureAssistant(ts)
 			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+				ID:      nativeToolID,
 				Name:    "view_image",
 				Summary: truncateUTF8Transcript(strings.TrimSpace(payload.Path), maxTranscriptToolSumBytes),
 				Status:  "success",
@@ -724,6 +740,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 				name = "subagent"
 			}
 			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+				ID:      nativeToolID,
 				Name:    name,
 				Summary: truncateUTF8Transcript(sanitizeHistoryTitle(payload.Prompt), maxTranscriptToolSumBytes),
 				Status:  resolveToolStatus(""),
@@ -731,6 +748,7 @@ func loadCodexSQLiteTranscript(home string, policy Policy, convID string) rawTra
 		case "imagegeneration", "image_generation":
 			a := ensureAssistant(ts)
 			appendBoundedAssistantTool(a, protocol.AgentHistoryToolItem{
+				ID:      nativeToolID,
 				Name:    "image_generation",
 				Summary: truncateUTF8Transcript(strings.TrimSpace(payload.SavedPath), maxTranscriptToolSumBytes),
 				Status:  resolveToolStatus(""),

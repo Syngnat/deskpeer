@@ -56,9 +56,9 @@ func scanAntigravityMetadata(home string, res *nativeDiscoveryResult, wantWorksp
 	}
 
 	type explicitTitleChoice struct {
-		title      string
-		fromAnn    bool
-		updatedAt  int64
+		title     string
+		fromAnn   bool
+		updatedAt int64
 	}
 	bestTitles := make(map[string]explicitTitleChoice)
 	for _, c := range candidates {
@@ -270,20 +270,21 @@ func scanAntigravityConversationDB(home, storeSubDir string, includeArchived boo
 
 		ts := parseSQLiteTimestamp(rawTime)
 		origin := classifyAntigravityOrigin(home, convID, source, appDataDir)
-		cleanTitle := sanitizeHistoryTitle(title)
-		annHasTitle := ann.title != ""
+		cleanTitle := SanitizeConversationTitle(title, convID)
+		annCleanTitle := SanitizeConversationTitle(ann.title, convID)
+		annHasTitle := annCleanTitle != ""
 		if annHasTitle {
-			cleanTitle = ann.title
+			cleanTitle = annCleanTitle
 		}
 		explicitTitle := cleanTitle != ""
 		if cleanTitle == "" {
-			cleanTitle = sanitizeHistoryTitle(preview)
+			cleanTitle = SanitizeConversationTitle(preview, convID)
 		}
 		if cleanTitle == "" && len(rawSummary) > 0 {
 			if len(rawSummary) > maxAntigravitySummaryBlob {
 				rawSummary = rawSummary[:maxAntigravitySummaryBlob]
 			}
-			cleanTitle = sanitizeHistoryTitle(extractProtobufField1String(rawSummary))
+			cleanTitle = SanitizeConversationTitle(extractProtobufField1String(rawSummary), convID)
 			explicitTitle = cleanTitle != ""
 		}
 

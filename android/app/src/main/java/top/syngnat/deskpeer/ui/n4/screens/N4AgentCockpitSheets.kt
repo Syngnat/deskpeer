@@ -3,6 +3,7 @@ package top.syngnat.deskpeer.ui.n4.screens
 import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
 import top.syngnat.deskpeer.AppViewModel
+import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.session.AgentAttachmentItem
 import top.syngnat.deskpeer.core.session.AgentSessionState
@@ -21,6 +22,7 @@ internal fun N4AgentCockpitSheets(
     pickerInitialTab: Int,
     onDismissPicker: () -> Unit,
     showDiff: Boolean,
+    onOpenDiff: () -> Unit = {},
     onDismissDiff: () -> Unit,
     showTasks: Boolean,
     onDismissTasks: () -> Unit,
@@ -74,7 +76,35 @@ internal fun N4AgentCockpitSheets(
                 viewModel.readAgentWorkspaceFile(path, startLine = 1, maxLines = 200)
             },
             onRollbackCheckpoint = { cpId -> viewModel.rollbackAgentCheckpoint(cpId) },
-            onDismiss = onDismissDiff,
+            onDismiss = {
+                viewModel.clearAgentGitDiffOverride()
+                onDismissDiff()
+            },
+        )
+    }
+
+    if (agentState.crewSheetOpen) {
+        N4AgentCrewSheet(
+            state = agentState,
+            onToggleCrewMode = viewModel::setAgentCrewModeEnabled,
+            onSetAutoPool = { viewModel.setAgentCrewAllowedAgents(emptyList()) },
+            onTogglePoolAgent = viewModel::toggleAgentCrewAllowedAgent,
+            onSelectMaxParallel = viewModel::setAgentCrewMaxParallel,
+            onRefreshCrews = { viewModel.requestAgentCrewList() },
+            onSelectCrew = viewModel::selectActiveAgentCrew,
+            onInspectWorker = { worker -> viewModel.inspectAgentCrewWorkerStream(worker) },
+            onSteerWorker = { worker ->
+                viewModel.setAgentCrewSteerTarget(worker.dispatchId, agentState.steerInterrupt)
+            },
+            onStopWorker = { worker ->
+                viewModel.sendAgentCrewAction(Wire.AGENT_CREW_ACTION_STOP_WORKER, dispatchId = worker.dispatchId)
+            },
+            onPreviewDiffCwd = { wtPath ->
+                onOpenDiff()
+                viewModel.requestAgentGitDiffForCwd(wtPath)
+            },
+            onConfirmOrArmAction = { action -> viewModel.confirmOrArmAgentCrewAction(action) },
+            onDismiss = { viewModel.setAgentCrewSheetOpen(false) },
         )
     }
 
@@ -93,8 +123,23 @@ internal fun N4AgentCockpitSheets(
             state = agentState,
             onRefresh = { viewModel.refreshAgentTasks() },
             onSelectTask = { task ->
-                val since = if (task.taskId == agentState.activeTaskId) agentState.lastTaskSeq else 0L
-                viewModel.subscribeAgentTask(task.taskId, sinceSeq = since)
+                if (task.taskId != agentState.activeTaskId &&
+                    task.conversationId.isNotBlank() &&
+                    !task.crewRole.equals("worker", ignoreCase = true)
+                ) {
+                    viewModel.openAgentConversation(
+                        AgentHistoryItem(
+                            agentId = task.agentId,
+                            cwd = task.cwd,
+                            conversationId = task.conversationId,
+                            title = task.title,
+                            updatedAt = maxOf(task.updatedAt, task.createdAt),
+                        ),
+                    )
+                } else {
+                    val since = if (task.taskId == agentState.activeTaskId) agentState.lastTaskSeq else 0L
+                    viewModel.subscribeAgentTask(task.taskId, sinceSeq = since)
+                }
             },
             onCancelTask = { taskId -> viewModel.cancelAgentTask(taskId) },
             onDeleteTask = { taskId -> viewModel.deleteAgentTask(taskId) },

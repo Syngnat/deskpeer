@@ -193,6 +193,12 @@ struct N4AgentHistorySection: View {
         }()
         let badgeFG = origin == "client" ? n4.success : (origin == "cli" ? n4.focusRing : n4.textSecondary)
         let badgeBG = origin == "client" ? n4.successSoft : n4.grooveStart
+        let title = AgentTitleSanitizer.displayTitle(item.title, conversationId: item.conversationId)
+        let liveBadge = AgentBackgroundStatusHelper.badge(
+            forConversationId: item.conversationId,
+            agentId: item.agentId,
+            in: st
+        )
 
         return HStack(spacing: 6) {
             Button {
@@ -203,11 +209,14 @@ struct N4AgentHistorySection: View {
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(item.title.isEmpty ? item.conversationId : item.title)
+                        Text(title)
                             .font(.system(size: N4TokensGen.textSm, weight: .semibold))
                             .foregroundStyle(n4.textPrimary)
                             .lineLimit(1)
                         Spacer(minLength: 4)
+                        if let liveBadge {
+                            N4AgentConversationLiveBadgePill(badge: liveBadge, useStagePalette: false)
+                        }
                         if item.pinned {
                             Text(L10n.t("已置顶"))
                                 .font(.system(size: N4TokensGen.textXs, weight: .semibold))

@@ -132,7 +132,7 @@ internal fun N4AgentToolActivitySection(
 }
 
 @Composable
-private fun formatAgentToolActivitySummary(summary: AgentToolActivitySummary): String {
+internal fun formatAgentToolActivitySummary(summary: AgentToolActivitySummary): String {
     val detailParts = buildList {
         when (summary.editedFiles) {
             1 -> add(stringResource(R.string.agent_activity_edited_one))

@@ -263,7 +263,7 @@ func ApplyAutoScroll(scroll *ui.ScrollState, follow, force bool) {
 	if scroll == nil {
 		return
 	}
-	if force || (follow && (scroll.MaxY <= 0 || scroll.Y >= scroll.MaxY-32)) {
+	if force || (follow && (scroll.MaxY <= 0 || scroll.Y >= scroll.MaxY-stickyScrollDetachThresholdPx)) {
 		scroll.Y = math.MaxFloat32
 	}
 }

@@ -96,8 +96,9 @@ struct N4AgentTaskBoardSheet: View {
                     .background(color.opacity(0.16), in: Capsule())
             }
 
-            if !task.title.isEmpty {
-                Text(task.title)
+            let cleanTitle = AgentTitleSanitizer.sanitize(task.title, conversationId: task.conversationId)
+            if !cleanTitle.isEmpty {
+                Text(cleanTitle)
                     .font(.system(size: N4TokensGen.textSm))
                     .foregroundStyle(n4.textPrimary)
                     .lineLimit(2)
@@ -118,7 +119,21 @@ struct N4AgentTaskBoardSheet: View {
 
             HStack(spacing: 8) {
                 Button {
-                    agentStore.subscribeToTask(task.taskId, sinceSeq: isActive ? st.lastSeq : 0)
+                    if !isActive &&
+                        !task.conversationId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                        task.crewRole.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "worker" {
+                        agentStore.openHistory(
+                            AgentHistoryItem(
+                                agentId: task.agentId,
+                                cwd: task.cwd,
+                                conversationId: task.conversationId,
+                                title: task.title,
+                                updatedAt: max(task.updatedAt, task.createdAt)
+                            )
+                        )
+                    } else {
+                        agentStore.subscribeToTask(task.taskId, sinceSeq: isActive ? st.lastSeq : 0)
+                    }
                     dismiss()
                 } label: {
                     Text(isActive ? L10n.t("当前已接入") : L10n.t("切换接入"))

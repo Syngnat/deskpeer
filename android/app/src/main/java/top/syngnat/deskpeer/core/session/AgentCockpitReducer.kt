@@ -46,10 +46,39 @@ internal object AgentCockpitReducer {
                 error = err ?: state.error,
             )
         }
-        Wire.AGENT_MSG_TASK_LIST_RESULT -> state.copy(
-            tasks = sortTasks(message.tasks.orEmpty()),
-            tasksLoading = false,
-        )
+        Wire.AGENT_MSG_TASK_LIST_RESULT -> {
+            val incomingTasks = message.tasks.orEmpty()
+            var nextDetached = state.detachedRuns
+            var nextUnread = state.unreadDoneConversationIds
+            for (t in incomingTasks) {
+                if (AgentBackgroundReattach.isTerminalTaskStatus(t.status)) {
+                    val targetRun = t.runId.ifBlank { t.taskId }
+                    val prevTask = state.tasks.firstOrNull { it.taskId == t.taskId || (targetRun.isNotEmpty() && it.runId == targetRun) }
+                    val detached = AgentBackgroundReattach.findDetachedRun(nextDetached, targetRun, t.taskId)
+                    val wasActive = detached != null || (prevTask != null && AgentBackgroundReattach.isActiveTaskStatus(prevTask.status))
+                    val cid = t.conversationId.trim().ifEmpty { detached?.conversationId?.trim().orEmpty() }
+                    if (!t.crewRole.equals("worker", ignoreCase = true) &&
+                        wasActive &&
+                        t.status == Wire.AGENT_TASK_STATUS_DONE &&
+                        cid.isNotEmpty() &&
+                        cid != state.conversationId.trim()
+                    ) {
+                        nextUnread = nextUnread + cid
+                    }
+                    nextDetached = AgentBackgroundReattach.removeDetachedRun(
+                        nextDetached,
+                        targetRun,
+                        t.taskId,
+                    )
+                }
+            }
+            state.copy(
+                tasks = sortTasks(incomingTasks),
+                detachedRuns = nextDetached,
+                unreadDoneConversationIds = nextUnread,
+                tasksLoading = false,
+            )
+        }
         Wire.AGENT_MSG_TASK_UPDATE -> {
             val updated = message.task ?: return state
             upsertTask(state, updated)
@@ -60,103 +89,168 @@ internal object AgentCockpitReducer {
             val nextActiveTaskId = message.taskId?.takeIf { it.isNotBlank() }
                 ?: task?.taskId?.takeIf { it.isNotBlank() }
                 ?: state.activeTaskId
-            val switchedTask = state.activeTaskId.isNotBlank() && nextActiveTaskId != state.activeTaskId
-            val nextSeq = maxOf(state.lastTaskSeq, message.lastSeq ?: 0L, task?.lastSeq ?: 0L)
-            val isTaskActive = task != null && (
-                task.status == Wire.AGENT_TASK_STATUS_RUNNING ||
-                    task.status == Wire.AGENT_TASK_STATUS_AWAITING_APPROVAL ||
-                    task.status == Wire.AGENT_TASK_STATUS_AWAITING_INPUT
+            val targetRun = task?.let { it.runId.ifBlank { it.taskId } }.orEmpty()
+            var stateWithHistory = state
+            if (task != null && !task.crewRole.equals("worker", ignoreCase = true) && task.conversationId.isNotBlank()) {
+                stateWithHistory = AgentBackgroundReattach.onBackgroundConversationDiscovered(
+                    state = stateWithHistory,
+                    runId = targetRun,
+                    taskId = task.taskId,
+                    agentId = task.agentId,
+                    cwd = task.cwd,
+                    conversationId = task.conversationId,
+                    titleHint = task.title,
+                    updatedAtSec = maxOf(task.updatedAt, task.createdAt),
                 )
-            val nextActiveRunId = if (isTaskActive) {
-                task!!.runId.ifBlank { task.taskId }
-            } else if (task != null) {
-                if (state.activeRunId == task.runId || state.activeRunId == task.taskId) null else state.activeRunId
-            } else {
-                state.activeRunId
             }
-            val nextDiscarded = state.discardedRunIds
-                .minus(listOfNotNull(task?.runId?.takeIf { it.isNotBlank() }, task?.taskId?.takeIf { it.isNotBlank() }, nextActiveTaskId.takeIf { it.isNotBlank() }).toSet())
-            val baseMessages = if (isTaskActive || switchedTask) {
-                AgentStreamReducer.settleExternalLiveHistory(state.messages)
-            } else {
-                state.messages
+            if (task != null && AgentBackgroundReattach.isTerminalTaskStatus(task.status)) {
+                stateWithHistory = stateWithHistory.copy(
+                    detachedRuns = AgentBackgroundReattach.removeDetachedRun(
+                        stateWithHistory.detachedRuns,
+                        targetRun,
+                        task.taskId,
+                    ),
+                )
             }
-            val hydratedMessages = if (task != null && isTaskActive) {
-                val targetRun = task.runId.ifBlank { task.taskId }
-                val idx = baseMessages.indexOfLast { it.role == AgentMessageRole.ASSISTANT && (it.runId == targetRun || targetRun.isBlank()) }
-                if (idx >= 0) {
-                    baseMessages.toMutableList().apply {
-                        val curMsg = this[idx]
-                        val nextApprovals = task.pendingApproval?.let { AgentStreamReducer.upsertApprovalList(curMsg.approvals, it) } ?: curMsg.approvals
-                        val nextQuestions = task.pendingQuestion?.let { AgentStreamReducer.upsertQuestionList(curMsg.questions, it) } ?: curMsg.questions
-                        this[idx] = curMsg.copy(
-                            approvals = nextApprovals,
-                            pendingApproval = task.pendingApproval ?: curMsg.pendingApproval,
-                            questions = nextQuestions,
-                            pendingQuestion = task.pendingQuestion ?: curMsg.pendingQuestion,
-                            cancelled = false,
-                            streaming = true,
-                        )
-                    }
-                } else if (task.pendingApproval != null || task.pendingQuestion != null) {
-                    baseMessages + AgentChatMessage(
-                        id = "assistant-$targetRun",
-                        role = AgentMessageRole.ASSISTANT,
-                        runId = targetRun,
-                        agentId = task.agentId,
-                        agentName = task.agentName.ifBlank { task.agentId },
-                        approvals = listOfNotNull(task.pendingApproval),
-                        pendingApproval = task.pendingApproval,
-                        questions = listOfNotNull(task.pendingQuestion),
-                        pendingQuestion = task.pendingQuestion,
-                        streaming = true,
+            val isStaleHijack = task != null &&
+                ((targetRun.isNotEmpty() && targetRun in stateWithHistory.discardedRunIds) ||
+                    (task.taskId.isNotEmpty() && task.taskId in stateWithHistory.discardedRunIds)) &&
+                stateWithHistory.activeTaskId != task.taskId &&
+                (task.conversationId.isBlank() || stateWithHistory.conversationId.trim() != task.conversationId.trim())
+            if (isStaleHijack) {
+                stateWithHistory.copy(tasks = nextTasks)
+            } else {
+                val switchedConv = task != null &&
+                    stateWithHistory.conversationId.isNotBlank() &&
+                    task.conversationId.isNotBlank() &&
+                    stateWithHistory.conversationId.trim() != task.conversationId.trim()
+                val switchedTask = stateWithHistory.activeTaskId.isNotBlank() && nextActiveTaskId != stateWithHistory.activeTaskId
+                val wasAwaitingInitialReplay = stateWithHistory.awaitingReattachReplay
+                val alreadyReplayedForThisTask = !wasAwaitingInitialReplay &&
+                    !switchedConv &&
+                    !switchedTask &&
+                    stateWithHistory.activeTaskId.isNotBlank() &&
+                    stateWithHistory.activeTaskId == nextActiveTaskId &&
+                    stateWithHistory.lastTaskSeq > 0L &&
+                    targetRun.isNotEmpty() &&
+                    stateWithHistory.messages.any { it.role == AgentMessageRole.ASSISTANT && it.runId == targetRun }
+                val nextSeq = if (alreadyReplayedForThisTask) stateWithHistory.lastTaskSeq else 0L
+                val isTaskActive = task != null && AgentBackgroundReattach.isActiveTaskStatus(task.status)
+                val nextActiveRunId = if (isTaskActive) {
+                    targetRun
+                } else if (task != null) {
+                    if (stateWithHistory.activeRunId == task.runId || stateWithHistory.activeRunId == task.taskId) null else stateWithHistory.activeRunId
+                } else {
+                    stateWithHistory.activeRunId
+                }
+                val nextDiscarded = stateWithHistory.discardedRunIds
+                    .minus(
+                        listOfNotNull(
+                            targetRun.takeIf { it.isNotBlank() },
+                            task?.runId?.takeIf { it.isNotBlank() },
+                            task?.taskId?.takeIf { it.isNotBlank() },
+                            nextActiveTaskId.takeIf { it.isNotBlank() },
+                        ).toSet(),
                     )
-                } else {
-                    baseMessages
-                }
-            } else if (task != null) {
-                val targetRun = task.runId.ifBlank { task.taskId }
-                val idx = baseMessages.indexOfLast { it.role == AgentMessageRole.ASSISTANT && it.runId == targetRun }
-                if (idx >= 0) {
-                    val isDone = task.status == Wire.AGENT_TASK_STATUS_DONE
-                    val isCancelled = task.status == Wire.AGENT_TASK_STATUS_CANCELLED
-                    baseMessages.toMutableList().apply {
-                        val curMsg = this[idx]
-                        this[idx] = curMsg.copy(
-                            streaming = false,
-                            activePhase = "",
-                            statusText = "",
-                            cancelled = if (isDone) false else (isCancelled || curMsg.cancelled),
-                            error = if (!isDone && !isCancelled && task.error.isNotBlank() && curMsg.error.isNullOrBlank()) task.error else curMsg.error,
-                            tools = curMsg.tools.map { t ->
-                                if (t.status == AgentToolStatus.RUNNING) {
-                                    t.copy(status = if (isDone) AgentToolStatus.DONE else AgentToolStatus.ERROR)
-                                } else {
-                                    t
-                                }
-                            },
-                        )
+                val hydratedMessages = if (task != null && isTaskActive) {
+                    val priorSource = if (switchedConv || (switchedTask && task.conversationId.isBlank())) {
+                        emptyList()
+                    } else {
+                        stateWithHistory.messages.filterNot { it.runId == targetRun }
+                    }
+                    val settledPrior = AgentBackgroundReattach.stripTrailingPartialHistoryAssistant(
+                        messages = priorSource,
+                        stripTrailingStreamingAssistant = true,
+                    )
+                    val existingActiveTurn = when {
+                        switchedConv -> emptyList()
+                        wasAwaitingInitialReplay -> stateWithHistory.messages.filter {
+                            it.runId == targetRun && it.role == AgentMessageRole.USER
+                        }
+                        else -> stateWithHistory.messages.filter { it.runId == targetRun }
+                    }
+                    val preReplayStartedAt = stateWithHistory.messages
+                        .lastOrNull { it.runId == targetRun && it.role == AgentMessageRole.ASSISTANT }
+                        ?.startedAtMs
+                        ?.takeIf { it > 0L }
+                    val rawDetached = AgentBackgroundReattach.findDetachedRun(stateWithHistory.detachedRuns, targetRun, task.taskId)
+                    val detached = if (rawDetached != null && rawDetached.startedAtMs <= 0L && preReplayStartedAt != null) {
+                        rawDetached.copy(startedAtMs = preReplayStartedAt)
+                    } else {
+                        rawDetached
+                    }
+                    val agentDisplayName = stateWithHistory.agents.firstOrNull { it.id == task.agentId }
+                        ?.name
+                        ?.takeIf { it.isNotBlank() }
+                        ?: task.agentName.ifBlank { task.agentId }
+                    AgentBackgroundReattach.hydrateActiveTaskTurn(
+                        priorMessages = settledPrior,
+                        existingActiveTurn = existingActiveTurn,
+                        targetRun = targetRun,
+                        agentId = task.agentId,
+                        agentName = agentDisplayName,
+                        taskTitle = task.title,
+                        taskCreatedAtSec = task.createdAt,
+                        pendingApproval = task.pendingApproval,
+                        pendingQuestion = task.pendingQuestion,
+                        detached = detached,
+                    )
+                } else if (task != null) {
+                    val baseMessages = if (switchedTask || switchedConv) {
+                        AgentStreamReducer.settleExternalLiveHistory(stateWithHistory.messages)
+                    } else {
+                        stateWithHistory.messages
+                    }
+                    val idx = baseMessages.indexOfLast { it.role == AgentMessageRole.ASSISTANT && it.runId == targetRun }
+                    if (idx >= 0) {
+                        val isDone = task.status == Wire.AGENT_TASK_STATUS_DONE
+                        val isCancelled = task.status == Wire.AGENT_TASK_STATUS_CANCELLED
+                        baseMessages.toMutableList().apply {
+                            val curMsg = this[idx]
+                            this[idx] = curMsg.copy(
+                                streaming = false,
+                                activePhase = "",
+                                statusText = "",
+                                cancelled = if (isDone) false else (isCancelled || curMsg.cancelled),
+                                error = if (!isDone && !isCancelled && task.error.isNotBlank() && curMsg.error.isNullOrBlank()) task.error else curMsg.error,
+                                tools = curMsg.tools.map { t ->
+                                    if (t.status == AgentToolStatus.RUNNING) {
+                                        t.copy(status = if (isDone) AgentToolStatus.DONE else AgentToolStatus.ERROR)
+                                    } else {
+                                        t
+                                    }
+                                },
+                            )
+                        }
+                    } else {
+                        baseMessages
                     }
                 } else {
-                    baseMessages
+                    stateWithHistory.messages
                 }
-            } else {
-                baseMessages
+                val resolvedConvId = task?.conversationId?.takeIf { it.isNotBlank() } ?: stateWithHistory.conversationId
+                stateWithHistory.copy(
+                    tasks = nextTasks,
+                    activeTaskId = nextActiveTaskId,
+                    activeRunId = nextActiveRunId,
+                    awaitingReattachReplay = false,
+                    discardedRunIds = nextDiscarded,
+                    unreadDoneConversationIds = if (resolvedConvId.isNotBlank()) {
+                        stateWithHistory.unreadDoneConversationIds - resolvedConvId.trim()
+                    } else {
+                        stateWithHistory.unreadDoneConversationIds
+                    },
+                    messages = hydratedMessages,
+                    lastTaskSeq = nextSeq,
+                    externalInProgress = if (isTaskActive || switchedTask || switchedConv) false else stateWithHistory.externalInProgress,
+                    selectedAgentId = task?.agentId?.takeIf { it.isNotBlank() } ?: stateWithHistory.selectedAgentId,
+                    selectedCwd = task?.cwd?.takeIf { it.isNotBlank() } ?: stateWithHistory.selectedCwd,
+                    conversationId = resolvedConvId,
+                    activeWorktreePath = if (switchedTask || switchedConv) "" else stateWithHistory.activeWorktreePath,
+                    activeWorktreeBranch = if (switchedTask || switchedConv) "" else stateWithHistory.activeWorktreeBranch,
+                    status = if (stateWithHistory.status == AgentStreamReducer.RECONNECTING_TASK_STATUS) "" else stateWithHistory.status,
+                )
             }
-            state.copy(
-                tasks = nextTasks,
-                activeTaskId = nextActiveTaskId,
-                activeRunId = nextActiveRunId,
-                discardedRunIds = nextDiscarded,
-                messages = hydratedMessages,
-                lastTaskSeq = nextSeq,
-                externalInProgress = if (isTaskActive || switchedTask) false else state.externalInProgress,
-                selectedAgentId = task?.agentId?.takeIf { it.isNotBlank() } ?: state.selectedAgentId,
-                selectedCwd = task?.cwd?.takeIf { it.isNotBlank() } ?: state.selectedCwd,
-                conversationId = task?.conversationId?.takeIf { it.isNotBlank() } ?: state.conversationId,
-                activeWorktreePath = if (switchedTask) "" else state.activeWorktreePath,
-                activeWorktreeBranch = if (switchedTask) "" else state.activeWorktreeBranch,
-            )
         }
         Wire.AGENT_MSG_HANDOFF_RESULT -> {
             val task = message.task
@@ -313,11 +407,93 @@ internal object AgentCockpitReducer {
     }
 
     fun upsertTask(state: AgentSessionState, task: AgentTaskSummary): AgentSessionState {
-        val nextTasks = upsertTaskList(state.tasks, task)
-        val isCurrent = state.activeTaskId.isNotBlank() && state.activeTaskId == task.taskId
-        val nextSeq = if (isCurrent) maxOf(state.lastTaskSeq, task.lastSeq) else state.lastTaskSeq
-        return state.copy(
+        var base = state
+        if (!task.crewRole.equals("worker", ignoreCase = true) && task.conversationId.isNotBlank()) {
+            base = AgentBackgroundReattach.onBackgroundConversationDiscovered(
+                state = base,
+                runId = task.runId.ifBlank { task.taskId },
+                taskId = task.taskId,
+                agentId = task.agentId,
+                cwd = task.cwd,
+                conversationId = task.conversationId,
+                titleHint = task.title,
+                updatedAtSec = maxOf(task.updatedAt, task.createdAt),
+            )
+        }
+        val nextTasks = upsertTaskList(base.tasks, task)
+        val isCurrent = base.activeTaskId.isNotBlank() && base.activeTaskId == task.taskId
+        val nextSeq = if (isCurrent && !base.awaitingReattachReplay) maxOf(base.lastTaskSeq, task.lastSeq) else base.lastTaskSeq
+        val isTerminal = AgentBackgroundReattach.isTerminalTaskStatus(task.status)
+        val targetRun = task.runId.ifBlank { task.taskId }
+        val prevTask = base.tasks.firstOrNull { it.taskId == task.taskId || (targetRun.isNotEmpty() && it.runId == targetRun) }
+        val detached = AgentBackgroundReattach.findDetachedRun(base.detachedRuns, targetRun, task.taskId)
+        val wasTrackedActive = detached != null || (prevTask != null && AgentBackgroundReattach.isActiveTaskStatus(prevTask.status))
+        val taskConv = task.conversationId.trim().ifEmpty { detached?.conversationId?.trim().orEmpty() }
+        val nextUnread = when {
+            !task.crewRole.equals("worker", ignoreCase = true) &&
+                isTerminal &&
+                wasTrackedActive &&
+                task.status == Wire.AGENT_TASK_STATUS_DONE &&
+                taskConv.isNotEmpty() &&
+                taskConv != base.conversationId.trim() -> base.unreadDoneConversationIds + taskConv
+            !isTerminal && taskConv.isNotEmpty() -> base.unreadDoneConversationIds - taskConv
+            else -> base.unreadDoneConversationIds
+        }
+        val nextDetached = if (isTerminal) {
+            AgentBackgroundReattach.removeDetachedRun(base.detachedRuns, targetRun, task.taskId)
+        } else {
+            base.detachedRuns
+        }
+        val matchesForegroundRun = base.activeRunId == task.runId || base.activeRunId == task.taskId
+        val nextActiveRunId = if (isTerminal && matchesForegroundRun) {
+            null
+        } else {
+            base.activeRunId
+        }
+        val nextAwaitingReplay = if (isTerminal && (isCurrent || matchesForegroundRun)) {
+            false
+        } else {
+            base.awaitingReattachReplay
+        }
+        val nextMessages = if (isTerminal && (isCurrent || matchesForegroundRun) && targetRun.isNotBlank()) {
+            val isDone = task.status == Wire.AGENT_TASK_STATUS_DONE
+            val isCancelled = task.status == Wire.AGENT_TASK_STATUS_CANCELLED
+            base.messages.map { curMsg ->
+                if (curMsg.role == AgentMessageRole.ASSISTANT && curMsg.runId == targetRun && curMsg.streaming) {
+                    curMsg.copy(
+                        streaming = false,
+                        activePhase = "",
+                        statusText = "",
+                        pendingApproval = null,
+                        pendingQuestion = null,
+                        cancelled = if (isDone) false else (isCancelled || curMsg.cancelled),
+                        error = if (!isDone && !isCancelled && task.error.isNotBlank() && curMsg.error.isNullOrBlank()) {
+                            task.error
+                        } else {
+                            curMsg.error
+                        },
+                        tools = curMsg.tools.map { t ->
+                            if (t.status == AgentToolStatus.RUNNING) {
+                                t.copy(status = if (isDone) AgentToolStatus.DONE else AgentToolStatus.ERROR)
+                            } else {
+                                t
+                            }
+                        },
+                    )
+                } else {
+                    curMsg
+                }
+            }
+        } else {
+            base.messages
+        }
+        return base.copy(
             tasks = nextTasks,
+            detachedRuns = nextDetached,
+            unreadDoneConversationIds = nextUnread,
+            activeRunId = nextActiveRunId,
+            awaitingReattachReplay = nextAwaitingReplay,
+            messages = nextMessages,
             lastTaskSeq = nextSeq,
         )
     }

@@ -105,6 +105,7 @@ private fun slashCommandDescRes(cmd: AgentSlashCommand): Int = when (cmd) {
     AgentSlashCommand.SCREENSHOT -> R.string.agent_slash_screenshot_desc
     AgentSlashCommand.REVIEW -> R.string.agent_slash_review_desc
     AgentSlashCommand.HANDOFF -> R.string.agent_slash_handoff_desc
+    AgentSlashCommand.CREW -> R.string.agent_slash_crew_desc
 }
 
 @Composable
@@ -171,18 +172,61 @@ internal fun N4AgentAtFileMenu(
     }
 }
 
-internal fun extractActiveAtQuery(prompt: String): String? {
-    if (prompt.isEmpty()) return null
-    val idx = prompt.lastIndexOf('@')
-    if (idx < 0) return null
-    if (idx > 0 && !prompt[idx - 1].isWhitespace()) return null
-    val tail = prompt.substring(idx + 1)
-    if (tail.any { it.isWhitespace() }) return null
-    return tail
+internal data class AgentAtQueryMatch(
+    val query: String,
+    val startIndex: Int,
+    val endIndex: Int,
+)
+
+internal fun findActiveAtQueryAtCursor(text: String, cursor: Int): AgentAtQueryMatch? {
+    if (text.isEmpty()) return null
+    val safeCursor = cursor.coerceIn(0, text.length)
+    val prefix = text.substring(0, safeCursor)
+    val atIdx = prefix.lastIndexOf('@')
+    if (atIdx < 0) return null
+    if (atIdx > 0 && !prefix[atIdx - 1].isWhitespace()) return null
+    val queryPart = prefix.substring(atIdx + 1)
+    if (queryPart.any { it.isWhitespace() }) return null
+    var tokenEnd = safeCursor
+    while (tokenEnd < text.length && !text[tokenEnd].isWhitespace()) {
+        tokenEnd++
+    }
+    return AgentAtQueryMatch(query = queryPart, startIndex = atIdx, endIndex = tokenEnd)
 }
 
-internal fun applyAtFileSelection(prompt: String, filePath: String): String {
-    val idx = prompt.lastIndexOf('@')
-    if (idx < 0) return "@$filePath "
-    return prompt.substring(0, idx) + "@$filePath "
+internal fun extractActiveAtQuery(prompt: String): String? =
+    findActiveAtQueryAtCursor(prompt, prompt.length)?.query
+
+internal fun applyAtFileSelectionAtCursor(
+    text: String,
+    cursor: Int,
+    filePath: String,
+): Pair<String, Int> {
+    val match = findActiveAtQueryAtCursor(text, cursor)
+    if (match == null) {
+        val idx = text.lastIndexOf('@')
+        if (idx < 0) {
+            val inserted = "@$filePath "
+            return inserted to inserted.length
+        }
+        val next = text.substring(0, idx) + "@$filePath "
+        return next to next.length
+    }
+    val prefix = text.substring(0, match.startIndex)
+    val suffix = text.substring(match.endIndex)
+    val token = "@$filePath"
+    val needsSpace = suffix.isEmpty() || !suffix[0].isWhitespace()
+    val insertion = if (needsSpace) "$token " else token
+    val newText = prefix + insertion + suffix
+    val newCursor = (prefix.length + token.length + 1).coerceAtMost(newText.length)
+    return newText to newCursor
+}
+
+internal fun applyAtFileSelection(prompt: String, filePath: String): String =
+    applyAtFileSelectionAtCursor(prompt, prompt.length, filePath).first
+
+internal fun applySlashCommandSelection(command: String): Pair<String, Int> {
+    val clean = command.trim()
+    val inserted = if (clean.isEmpty()) "/" else "$clean "
+    return inserted to inserted.length
 }
