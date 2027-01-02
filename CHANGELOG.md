@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.1.75
+
+### 中文
+
+- **修复**：修复 iOS 端远程 AI Agent 在同一对话连续发送第二轮消息后，回复与进度卡住不再刷新的问题，并改善切后台重连后的实时任务续接。
+- **新增**：观看远端正在运行的外部 AI 对话时，新消息默认加入等待队列并在当前轮次结束后自动发出，也支持点击「立即发送」直接接管而不残留旧的运行中气泡。
+- **新增**：桌面端远程 AI Agent 支持直接拖拽本地文件添加附件与键盘上下键选择命令或文件补全；三端对还原文件、撤销轮次和删除会话统一加入二次确认防误触。
+- **优化**：大幅降低长对话实时监听、超长代码差异展开与多图预览的资源占用，连续多轮对话响应更快，移动端空闲时自动释放屏幕常亮并在待审批时提供轻触觉提醒。
+- **安全**：全面收紧跨账号授权与访客会话的远程 AI Agent 目录隔离与权限上限，限制单仓子目录代码变更范围，避免越权访问工作区外的目录或自动跳过操作审批。
+
+#### 技术细节
+
+- 统一号主隔离门禁、路径/Git 沙箱与协议修复（`L-245`：`internal/agentapp/{agent_cli_control,agent_cli_session,agent_cli_cockpit,agent_cli_cockpit_tasks,agent_cli_tasks,agent_cli_uploads,agent_cli_git_worktree,agent_cli_host_files,agent_cli_manage,agent_cli_pty,unattended_request}.go`、`internal/agentcli/{git_ops,git_actions,git_checkpoint,git_worktree,runner_windows,win_shim,interactive_codex,approval_gate,fs_guard,policy,risk_classifier}.go`、`internal/protocol/agent_cli.go`、`internal/mcpsrv/{sessions,sessions_ops,sessions_power,tools_schema,types}.go`）：
+  - 引入 `(s *liveSession) isOwnerSession()`（`s.trusted && !s.isExternalGuest() && !s.externalGrant`）与 `isExternalController()`，跨账号 `ExternalGrant` 统一纳入 `AllowExternalGuest`、`unattended.json` `allow_external` 及外部 PIN 限流桶；非号主会话在 `AllowedRoots` 为空时严格失败关闭（`ErrNoAllowedRoots`）、拒绝 `full-access`（`forbidden`）并在 `run`/`arena_run`/`handoff`/`pty_open` 全路径钳制为 `ask`；非号主任务与检查点按会话隔离并在断连时立即取消，号主断连时若有活跃后台任务则延迟清理 `.deskpeer-attachments`。
+  - 新增 `Git*InRoots` 将 `git_diff`、`git_status`、`git_stage` 限定于 `realCwd`（`--relative` / `-- .`，剥离 `--show-prefix`、排除 `.deskpeer-attachments` 与 `.deskpeer-worktrees` 并支持未诞生 `HEAD` 取消暂存），全仓 `git_commit`/`git_checkout` 强校验 `--show-toplevel` 在 `AllowedRoots` 内；`RollbackGitCheckpoint` 先 `git reset --mixed <HeadSHA>` 回退代理提交与新增暂存并安全清理未跟踪符号链接；Windows `LocalSystem` 子进程与 npm `.cmd` shim 接入用户环境净化、`CREATE_SUSPENDED` 入 Job Object 及先于 `EvalSymlinks`/`Stat` 的 UNC/`RejectReparsePointPath`/`os.SameFile` 校验；补齐壳命令解包与复合管道风险分类器。
+  - 修复 iOS `sendAgentPromptInternal` 复用旧 `activeTaskId` 导致第 2 轮起流式冻结的缺陷，同时宿主机 `CreateTask` 显式绑定 `runID`、在释放 `agentRunInFlight` 与发送 `turn_done` 前先置任务终态、锁外原子落盘并经订阅者 `deliverMu` 串行化 `task_subscribed` + `replay` 与实时增量；扩展 `deskpeer_agent_run` 支持无头审批/提问快败或自动放行、`background: true` 异步启动、`task_id` 回放轮询、`cancel: true` 及断连自动 `task_subscribe` 续接。
+- 零 I/O 风暴实时监听、温热进程池、双通道并发与三端渲染/交互升级（`internal/agentcli/{history_transcript*,native_codex_sqlite,native_agy*,interactive_codex_warm,interactive_acp,interactive_claude,parser_claude,discovery*,attachments}.go`、`internal/agentapp/{agent_cli_history_watch,agent_cli_framing}.go`、`cmd/deskpeer/**`、`android/**`、`ios/**`）：
+  - 新增 `AgentHistoryMessage.TotalTools`（`total_tools` 三端对齐锚定 `ht-<msg>-<tool>` 展开态）、32 槽 `.jsonl` 字节偏移增量游标与 SQLite `PRAGMA`/序号游标缓存、`TranscriptResult.ActiveUntil` 零读取门禁、1 槽 3 分钟空闲 TTL 的 `codex app-server` 温热进程池（轮次间 `thread/unsubscribe` 释放写锁）、`metaSem`/`heavyJobSem` 双通道请求并发隔离，以及 ACP（`promptCapabilities.image`）与 Claude 原生 Base64 图片块直传。
+  - 三端支持外部 `in_progress` 安全排队、外部轮次结束自动派发与 `Send Now` 无僵尸气泡接管；桌面端隔离非视频会话显示器枚举（修复 Windows `-race` 默认 `checkptr` 崩溃），新增本地文件拖拽上传、`/` 与 `@` 菜单键盘导航、12T/N4 双主题功能对齐及 Markdown/文件引用/32 项位图 LRU 缓存与单文件 200 行差异折叠；Android 与 iOS 补齐切后台/重连任务恢复、32 MiB 降采样图片预览 LRU 缓存、iOS 前缀缓存流式 Markdown、Android 虚拟化折叠 Diff 列表、动态 `FLAG_KEEP_SCREEN_ON`、待审批轻触觉提醒以及还原/撤销/删除二次确认。
+
+### English
+
+- **Fixed**: Fixed iOS Remote AI Agent freezing on the second and later turns in the same conversation, and improved live task resumption after app backgrounding or reconnection.
+- **New**: Sending a message while watching an active external AI conversation now queues automatically until the turn finishes, with a Send Now option for immediate takeover.
+- **New**: Added local file drag-and-drop and keyboard navigation for command and file menus on Desktop, plus two-step confirmation for reverting files, undoing turns, and deleting sessions across all platforms.
+- **Improved**: Reduced disk, memory, and rendering overhead for live conversation watching, large diffs, and image previews, sped up consecutive turns, and released mobile screen wake locks when idle.
+- **Security**: Tightened workspace isolation and permission limits for cross-account grants and guest sessions in Remote AI Agent, scoping subdirectory Git actions strictly within allowed folders.
+
+#### Technical Details
+
+- Unified owner isolation, Git/path sandboxing, and wire lifecycle fixes (`L-245`: `internal/agentapp/{agent_cli_control,agent_cli_session,agent_cli_cockpit,agent_cli_cockpit_tasks,agent_cli_tasks,agent_cli_uploads,agent_cli_git_worktree,agent_cli_host_files,agent_cli_manage,agent_cli_pty,unattended_request}.go`, `internal/agentcli/{git_ops,git_actions,git_checkpoint,git_worktree,runner_windows,win_shim,interactive_codex,approval_gate,fs_guard,policy,risk_classifier}.go`, `internal/protocol/agent_cli.go`, `internal/mcpsrv/{sessions,sessions_ops,sessions_power,tools_schema,types}.go`):
+  - Enforces `isOwnerSession()` (`s.trusted && !s.isExternalGuest() && !s.externalGrant`) across session/unattended gates, policy revocation, history/tasks/snapshots, and `host_browse`/`attach_host_file`; fails closed with `ErrNoAllowedRoots` when `AllowedRoots` is empty for any non-owner session, rejects non-owner `full-access` (`forbidden`), and clamps non-owner modes to `ask` across `run`, `arena_run`, `handoff`, and `pty_open`.
+  - Adds `Git*InRoots` helpers scoping `git_diff`, `git_status`, and `git_stage` to `realCwd` (`--relative`, `-- .`, excluding `.deskpeer-attachments`/`.deskpeer-worktrees`, unborn-`HEAD` unstage fallback) while verifying `--show-toplevel` containment on `git_commit`/`git_checkout`; upgrades `RollbackGitCheckpoint` to undo agent commits/staged additions and untracked symlinks; hardens Windows `LocalSystem` Git env sanitization, `CREATE_SUSPENDED` Job Object assignment, pre-`EvalSymlinks` UNC/`RejectReparsePointPath`/`os.SameFile` checks, and shell-aware command risk classification.
+  - Fixes iOS multi-turn `activeTaskId` rotation (`taskId = runId`, `lastSeq = 0`) and host `CreateTask` explicit `runID` binding, transitions tasks to terminal status before releasing `agentRunInFlight` or emitting `turn_done`, serializes `task_subscribed` + `replay` against live deltas via per-subscriber `deliverMu`, and extends `deskpeer_agent_run` with headless approval/question handling, `background: true`, `task_id` replay polling, `cancel: true`, and `task_subscribe` auto-reattach.
+- Zero-I/O live watching, warm process pool, two-lane concurrency, and 3-client UX/rendering upgrades (`internal/agentcli/{history_transcript*,native_codex_sqlite,native_agy*,interactive_codex_warm,interactive_acp,interactive_claude,parser_claude,discovery*,attachments}.go`, `internal/agentapp/{agent_cli_history_watch,agent_cli_framing}.go`, `cmd/deskpeer/**`, `android/**`, `ios/**`):
+  - Adds `AgentHistoryMessage.TotalTools` (`total_tools`) disclosure anchoring, a 32-entry `.jsonl` incremental byte-offset cursor & SQLite `PRAGMA`/ordinal cache, `TranscriptResult.ActiveUntil` zero-read gating, a 3-minute idle warm `codex app-server` pool (`thread/unsubscribe` between turns), `metaSem`/`heavyJobSem` request isolation, and native Base64 multimodal image blocks for ACP and Claude.
+  - Adds external `in_progress` queueing with auto-drain and zombie-free `Send Now` takeover across Desktop, Android, and iOS; skips Win32 monitor enumeration in non-video Desktop sessions (fixing Windows `-race` default `checkptr` crashes); adds Desktop local file drag-and-drop, `/` & `@` keyboard navigation, 12T/N4 parity, memoized Markdown/file-ref/bitmap caches, and 200-line per-file diff folding; adds mobile background/reconnect task recovery, 32 MiB downsampled image preview LRU caches, iOS prefix-cached streaming Markdown, Android virtualized collapsible diff rows, dynamic `FLAG_KEEP_SCREEN_ON`, pending-approval haptics, and two-step destructive action confirmation.
+
 ## 0.1.74
 
 ### 中文
