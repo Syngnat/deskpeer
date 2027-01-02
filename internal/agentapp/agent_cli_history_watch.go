@@ -288,6 +288,9 @@ func (s *liveSession) runAgentHistoryWatchLoop(
 			if ctx.Err() != nil || !s.canEmitHistoryWatchSnapshot(watchSeq, agentID, convID) {
 				return
 			}
+			if _, _, allowed := s.evaluateAgentPolicyStillAllowed(agentID, realCwd); !allowed {
+				return
+			}
 			lastDigest = digest
 			s.sendAgentMsgCtx(ctx, protocol.AgentMessage{
 				Type:           protocol.AgentMsgHistoryMessages,
