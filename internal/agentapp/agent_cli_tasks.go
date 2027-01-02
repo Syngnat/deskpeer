@@ -1008,7 +1008,6 @@ func (t *managedAgentTask) RequestInteractiveApproval(
 	m *agentTaskManager,
 	aprReq protocol.AgentApprovalRequest,
 ) (string, string, error) {
-	t.UpdateStatus(m, protocol.AgentTaskStatusAwaitingApproval, "", &aprReq)
 	var emittedReq protocol.AgentApprovalRequest
 	dec, optID, err := t.broker.RequestWithOption(ctx, aprReq, func(req protocol.AgentApprovalRequest) {
 		emittedReq = req
@@ -1040,7 +1039,6 @@ func (t *managedAgentTask) RequestInteractiveQuestion(
 	m *agentTaskManager,
 	qReq protocol.AgentQuestionRequest,
 ) ([]protocol.AgentQuestionAnswerItem, bool, error) {
-	t.UpdateQuestionStatus(m, protocol.AgentTaskStatusAwaitingInput, &qReq)
 	var emittedReq protocol.AgentQuestionRequest
 	answers, cancelled, err := t.questionBroker.Request(ctx, qReq, func(req protocol.AgentQuestionRequest) {
 		emittedReq = req

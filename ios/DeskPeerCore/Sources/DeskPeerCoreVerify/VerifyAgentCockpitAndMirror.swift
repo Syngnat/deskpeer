@@ -1178,9 +1178,9 @@ extension DeskPeerCoreVerify {
             message: AgentMessage(
                 type: AgentMessage.typeEvent,
                 runId: "mt-1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, conversationId: "c-mt", seq: 3),
                 taskId: "mt-1",
                 seq: 3,
-                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, seq: 3, conversationId: "c-mt"),
                 branch: "dp/mt-1",
                 worktreePath: "/repo/.deskpeer-worktrees/mt-1"
             )
@@ -1193,19 +1193,19 @@ extension DeskPeerCoreVerify {
             message: AgentMessage(
                 type: AgentMessage.typeEvent,
                 runId: "mt-2",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "ok-turn-2", seq: 1),
                 taskId: "mt-2",
-                seq: 1,
-                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, seq: 1, text: "ok-turn-2")
+                seq: 1
             )
         )
         expect(mt.messages.last?.text == "ok-turn-2", "Turn 2 receives live text_delta after Turn 1 discarded")
 
         // Batch B verification: total_tools, reconnect task_subscribed restoration, tool summary dedupe, multi-approvals
-        let hmB = try Wire.decoder.decode(
+        let hmB = try? Wire.decoder.decode(
             AgentHistoryMessage.self,
             from: Data(#"{"role":"assistant","text":"hi","total_tools":82,"tools":[{"name":"edit_file","summary":"./x.go","status":"done"}]}"#.utf8)
         )
-        expect(hmB.totalTools == 82, "AgentHistoryMessage decodes total_tools")
+        expect(hmB?.totalTools == 82, "AgentHistoryMessage decodes total_tools")
         expect(
             AgentToolActivityHelper.classify("listfiles") == "search" &&
             AgentToolActivityHelper.classify("create") == "edit" &&

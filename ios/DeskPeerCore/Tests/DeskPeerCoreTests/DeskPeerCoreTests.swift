@@ -6123,9 +6123,9 @@ final class DeskPeerCoreTests: XCTestCase {
                 type: AgentMessage.typeEvent,
                 runId: "run-1",
                 cwd: "/repo/.deskpeer-worktrees/wt-1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindStatus, status: "Isolated Git worktree ready: dp/wt-1", seq: 1),
                 taskId: "run-1",
                 seq: 1,
-                event: AgentStreamEvent(kind: AgentStreamEvent.kindStatus, seq: 1, status: "Isolated Git worktree ready: dp/wt-1"),
                 branch: "dp/wt-1",
                 worktreePath: "/repo/.deskpeer-worktrees/wt-1"
             )
@@ -6139,9 +6139,9 @@ final class DeskPeerCoreTests: XCTestCase {
             message: AgentMessage(
                 type: AgentMessage.typeEvent,
                 runId: "run-1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, conversationId: "conv-1", seq: 15),
                 taskId: "run-1",
-                seq: 15,
-                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, seq: 15, conversationId: "conv-1")
+                seq: 15
             )
         )
         XCTAssertNil(st.activeRunId)
@@ -6161,9 +6161,9 @@ final class DeskPeerCoreTests: XCTestCase {
             message: AgentMessage(
                 type: AgentMessage.typeEvent,
                 runId: "run-2",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "Turn 2 live reply", seq: 1),
                 taskId: "run-2",
-                seq: 1,
-                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, seq: 1, text: "Turn 2 live reply")
+                seq: 1
             )
         )
         XCTAssertEqual(st.messages.last?.text, "Turn 2 live reply")
@@ -6173,9 +6173,9 @@ final class DeskPeerCoreTests: XCTestCase {
             message: AgentMessage(
                 type: AgentMessage.typeEvent,
                 runId: "run-2",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, conversationId: "conv-1", seq: 2),
                 taskId: "run-2",
-                seq: 2,
-                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, seq: 2, conversationId: "conv-1")
+                seq: 2
             )
         )
         XCTAssertNil(st.activeRunId)
@@ -6234,7 +6234,7 @@ final class DeskPeerCoreTests: XCTestCase {
         histSt.pendingListDirsRequestId = "dirs-req-2"
         histSt = AgentStreamReducer.reduce(
             state: histSt,
-            message: AgentMessage(type: AgentMessage.typeError, requestId: "dirs-req-2", errorCode: "not_found", error: "dir error")
+            message: AgentMessage(type: AgentMessage.typeError, requestId: "dirs-req-2", error: "dir error", errorCode: "not_found")
         )
         XCTAssertEqual(histSt.pendingHistoryLoadRequestId, "hist-req-42")
     }
@@ -6335,9 +6335,9 @@ final class DeskPeerCoreTests: XCTestCase {
             message: AgentMessage(
                 type: AgentMessage.typeEvent,
                 runId: "takeover-1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t1", toolName: "terminal", toolSummary: "/bin/zsh -lc 'go test'", seq: 1),
                 taskId: "takeover-1",
-                seq: 1,
-                event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, seq: 1, toolId: "t1", toolName: "terminal", toolSummary: "/bin/zsh -lc 'go test'")
+                seq: 1
             )
         )
         let reconnecting = AgentStreamReducer.prepareForReconnect(state: st)
@@ -6364,9 +6364,9 @@ final class DeskPeerCoreTests: XCTestCase {
             message: AgentMessage(
                 type: AgentMessage.typeEvent,
                 runId: "takeover-1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindApprovalRequest, seq: 2, approval: AgentApprovalRequest(id: "a1", title: "First")),
                 taskId: "takeover-1",
-                seq: 2,
-                event: AgentStreamEvent(kind: AgentStreamEvent.kindApprovalRequest, seq: 2, approval: AgentApprovalRequest(id: "a1", title: "First"))
+                seq: 2
             )
         )
         multi = AgentStreamReducer.reduce(
@@ -6374,9 +6374,9 @@ final class DeskPeerCoreTests: XCTestCase {
             message: AgentMessage(
                 type: AgentMessage.typeEvent,
                 runId: "takeover-1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindApprovalResolved, seq: 3, approval: AgentApprovalRequest(id: "a1", title: "First", decision: "allow_once")),
                 taskId: "takeover-1",
-                seq: 3,
-                event: AgentStreamEvent(kind: AgentStreamEvent.kindApprovalResolved, seq: 3, approval: AgentApprovalRequest(id: "a1", title: "First", decision: "allow_once"))
+                seq: 3
             )
         )
         multi = AgentStreamReducer.reduce(
@@ -6384,9 +6384,9 @@ final class DeskPeerCoreTests: XCTestCase {
             message: AgentMessage(
                 type: AgentMessage.typeEvent,
                 runId: "takeover-1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindApprovalRequest, seq: 4, approval: AgentApprovalRequest(id: "a2", title: "Second")),
                 taskId: "takeover-1",
-                seq: 4,
-                event: AgentStreamEvent(kind: AgentStreamEvent.kindApprovalRequest, seq: 4, approval: AgentApprovalRequest(id: "a2", title: "Second"))
+                seq: 4
             )
         )
         XCTAssertEqual(multi.messages.last?.effectiveApprovals.count, 2)
